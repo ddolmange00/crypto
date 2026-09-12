@@ -1,0 +1,59 @@
+00_auto_trade\src\auto_trade\learn\attribution.py original lines 164-222
+def validate_cash_capture_v2(payload: Mapping) -> None:
+    """Strict numeric eligibility shared by review storage and read-only consumers."""
+    if (
+        payload.get("capture_metric_version") != "cash_capture.v2"
+        or payload.get("capture_basis") != "position_lifecycle_net_cash_quote"
+        or payload.get("capture_path_basis") != "observed_book_taker_samples"
+        or payload.get("capture_knowledge_basis") != "reconciled_as_of"
+        or payload.get("capture_status") not in {"available", "unavailable"}
+        or payload.get("capture_coverage") not in {
+            "sample_grid_complete", "sampled_incomplete", "terminal_only", "unavailable",
+        }
+        or payload.get("capture_reason") not in CASH_CAPTURE_V2_REASONS
+        or not isinstance(payload.get("capture_source_digest"), str)
+        or len(payload["capture_source_digest"]) != 64
+        or any(c not in "0123456789abcdef" for c in payload["capture_source_digest"])
+    ):
+        raise ValueError("invalid cash_capture.v2 evidence contract")
+    for key in ("capture_sample_count", "capture_expected_sample_count"):
+        value = payload.get(key)
+        if type(value) is not int or value < 0:
+            raise ValueError("cash sample counts must be nonnegative integers")
+    for key in ("capture_terminal_net_pnl", "capture_peak_net_pnl", "capture_max_gap_seconds"):
+        value = payload.get(key)
+        if value is not None and not _finite(value):
+            raise ValueError("cash values must be finite, never bool")
+    gap = payload.get("capture_max_gap_seconds")
+    if gap is not None and gap < 0:
+        raise ValueError("negative cash sampling gap")
+    ratio = payload.get("capture_ratio")
+    if payload["capture_status"] == "available":
+        terminal, peak = payload.get("capture_terminal_net_pnl"), payload.get("capture_peak_net_pnl")
+        if (
+            payload["capture_coverage"] != "sample_grid_complete"
+            or payload["capture_reason"] != "reconciled_sample_grid"
+            or not _finite(terminal) or not _finite(peak) or peak <= 0 or peak < terminal
+            or not _finite(ratio) or not math.isclose(ratio, terminal / peak, rel_tol=1e-12, abs_tol=1e-12)
+            or payload["capture_sample_count"] < 1
+            or payload["capture_expected_sample_count"] < 1
+            or payload["capture_sample_count"] < payload["capture_expected_sample_count"]
+            or gap is None
+            or payload.get("capture_quote_asset") not in {"USDT", "USDC"}
+        ):
+            raise ValueError("cash_capture.v2 ratio lacks comparable sampled cash")
+    elif ratio is not None:
+        raise ValueError("unavailable cash capture requires null ratio")
+    elif (payload["capture_reason"] == "reconciled_sample_grid"
+          or (payload["capture_coverage"] == "sample_grid_complete"
+              and payload["capture_reason"] != "nonpositive_cash_peak")):
+        raise ValueError("unavailable capture contradicts its coverage/reason")
+    if payload["capture_coverage"] == "terminal_only" and (
+        payload["capture_reason"] != "liquidatable_cash_path_not_recorded"
+        or not _finite(payload.get("capture_terminal_net_pnl"))
+        or payload.get("capture_peak_net_pnl") is not None
+        or payload["capture_sample_count"] != 0
+        or payload["capture_expected_sample_count"] != 0
+    ):
+        raise ValueError("terminal-only capture cannot attest book samples")
+

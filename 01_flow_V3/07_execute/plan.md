@@ -274,7 +274,7 @@ defer: PROTECT-after-partial 수량 계약(08 TIGHTEN/배선 슬라이스 — pl
 2. [x] 실제 공개 depth와 X7/X6를 재사용하는 `paper_queue_model_v1` 표본 계약. 같은 후보/승인 수량의 maker·taker 선택 양쪽에서 최초 book·taker 기준값·수수료·측정 지평·소스/정책 정체성을 고정한다. 주문·포지션·학습 수익 원장은 측정으로 만들지 않는다. strict depth/dust·정규화 비용·codec 검증 반영.
 3. [x] 선택과 독립적인 측정 생산·영속·collector 연결. fixed deadline까지 tape markout, 첫 실제 postdeadline book 영속. coverage와 receipt/evaluation을 분리해 deadline10/coverage20/book30도 coverage20으로 완료한다. raw evidence·중복·재시작·gap·COMMIT 가시성·inclusive full-page tail 검증. 기본 17초/요청8초에서 주문 우선·양쪽 전진 및 비중첩 cadence 검증 157 passed.
 4. [x] 소비: 같은 심볼/방향/트리거/지평/모델·요율 계약의 **알려진 성숙 후보 전체**로 비교한다. 미측정 후보를 빼고 완료 표본만 고르면 선택편향이 생기므로 `sample_cohort`가 결측 ID도 전달한다. 하나라도 필요한 비용이 없으면 비교 미측정·명시적 사유, 진입은 taker 경로. AS·wait 분모는 최초 mid, 최초 taker 대비 추가 비용만 집계. 승인 예정 q로 비교 후 최종 risk 재검·q 동일성, LONG/SHORT q1/q2 실 소비 경로 검증 139 passed. 저장소·pure 98 passed, 후속 cohort/store/entry 173 passed. 새 전체 회귀는 세션 결과에서 별도로 기록한다.
-5. [ ] 재생: 실제 aggTrades/captured book 입력 계약을 연결하고 동일 시계·공유자본의 maker/taker 비교를 실행. 봉에서 tape를 발명하거나 모델 표본을 실체결·성과 증거로 승격하지 않는다.
+5. [~] 재생: 실제 aggTrades/captured book 입력 계약 연결과 동일 외생 시계·공유자본의 캡처/MODEL 제한 pair 실행 완료. 초기36틱 제한 pair 두 비교에서만 위험 평가/체결0이었다. 이후3,037틱 MODEL tail은 양쪽 위험평가·진입·종결 각1건이며 maker0이다. historical maker 노출·경제 비교는 잔여다. 봉에서 tape를 발명하거나 모델 표본을 실체결·성과 증거로 승격하지 않는다.
 
 ### 다음 재생 계약 (09-10 조사)
 
@@ -297,3 +297,158 @@ captured depth는 archive 시리즈를 가장하지 않는 manifest 첨부 계�
 checksum 재검증, inclusive 1000행 tail, 미래 receipt 차단/재조회 시각 불변, nq 3상태/ID 연속성,
 tape-only·실제 depth·모델북 등급 구분을 검증한다. 정확한 과거 조회 재현에는 cutoff 외 당시 revision
 집합 증거가 필요하다는 read-only seal 제한도 재생의 증거 등급에 포함한다.
+
+### 09-11 후속 실행 계약
+
+- [x] 공개 tape의 `quantity` 원문과 선택적 `normal_quantity`(RPI 제외)를 분리한다. 0은 실제 0,
+  미제공은 미확인으로 보존한다. 새 큐 계산은 제공된 normal 수량을 사용하고, 미제공 q는 기존
+  모델 가정임을 명시한다. MODEL 버전을 분리하고 과거 표본·복구 proof의 재현성과 digest를 보존한다.
+- [x] aggTrades archive 등록·파티션 로더·PIT transport와 캡처 호가 manifest를 연결한다.
+  캡처 receipt는 재조회로 새로 찍지 않으며, archive event-time 가정과 실제 수신 증거를 구분한다.
+- [~] 기존 공유 계좌 replay driver의 passive tape·만료 시계에 연결하고 기존 experiment에서
+  maker/taker 비교를 실행한다. 입력 coverage와 체결 모델 등급을 보고하며 데이터 결측은 숨기지 않는다.
+- 검증: parser/nq 3상태·long/short 큐·원장 codec/recovery·동일 tape poll 분할·과거 버전·checksum·
+  미래 receipt 차단·재생 드라이버 통합 테스트. 모두 TEMP 저장소에 격리하며 운영 재시작은 하지 않는다.
+- 당시 통합 결과: **엔진7669 passed/1 skipped + 소비자177 passed**, 659파일 검증 중 변경0.
+  nq 극소 잔량 보존·REST 관측 재사용의 검수 반례도 보완했다.
+  [후속 결과](../../pipeline/results/session_20260911_algorithm_continuation.md).
+
+### 09-11 S12 A/B 실행 범위 확정
+
+- 공통 동결 소스의 별도 사본 두 개를 기존 `replay.experiment` source 축으로 비교한다. A는
+  `entry/execution_policy.resolve_entry_execution`의 최종 passive 선택만 taker로 돌리되
+  comparison·passive_candidate를 유지한다. B는 현행 비용 기반 선택이다. 공통 측정·최종 Risk
+  재검·reservation·부분체결 보호·Manage 경로와 기본 설정은 동일하다. 새로운 운영 토글은 없다.
+- 원 캡처 입력으로 19:47:00~19:49:55 UTC의 제한된 pair를 먼저 실행한다. 두 receipt를 지나지만
+  체결·비용 표본·maker 노출을 보장하는 창은 아니다. 실행 의미는 후보→승인→측정→성숙 cohort→
+  선택→체결/보호 원장으로 확인한다. 양쪽 0체결을 정책 동등성으로 해석하지 않는다.
+- 모델 호가 비교는 별도 입력 identity에서 캡처 첨부를 명시적으로 제외하고 원본을 보존한다.
+  같은 실제 tape·봉·funding과 같은 모델북 가정을 두 arm에 적용한다. nq 미제공·event-time
+  가정·MODELED 체결을 명시한다. tape 하루만으로 완전한 KST 평가일·성과 우위를 주장하지 않는다.
+- 저장된 성공 표본만 이식하거나 같은 표본을 여러 ID로 복제하지 않는다. 비용 표본 하한 7건과
+  수익 비교 하한 7일은 다른 계약이다. 동일 외생 grid·window·초기 공유자본을 검증하며,
+  정책 결과에 따른 동적 deadline 차이를 모든 내부 tick의 동일성으로 표현하지 않는다.
+- [조사 지도·실행 기준](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab_mapping.md).
+  source diff/hash·실제 명령·원 출력은 같은 증거 묶음의 `s12_ab/`에 보존한다.
+
+36틱 pair의 진입 정체는 네 원장에서 동일한 RF3 short의 `waiting_for_approach` 36회로 확인했다.
+mark가 band 하단보다 낮아 trigger가 성립하지 않았으며, 위험 평가/측정 생성 이전의 정상 대기였다.
+원 캡처의 최초 receipt 전 404와 MODEL의 정상 depth를 이 원인과 혼동하지 않는다.
+[실행·원장 대조](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/results.md).
+
+후속은 **같은 시작 19:47:00부터 이미 확보한 09-09 tape의 끝 23:59:55까지** MODEL pair로 고정했다.
+warmup55906·5초 grid·max3036·arm당900초 한도로 사전 고정한다. 자연 발생 후보의 접근→위험→측정→
+집행 선택 경로를 확인하며 사후 승리 구간 탐색·임계 조정·cohort 주입을 하지 않는다. 동결 A/B329파일과
+입력 identity는 그대로다. 이후 S11 소스 변경은 이 동결 실험의 입력이 아니며 현재 작업 트리와의 차이는
+명시적으로 기록한다. 시간 초과는 중단 결과로 보존하고 자동 확대하지 않는다. 이 창도 완전한 KST 평가일이
+없으므로 성과 승격 판단과 분리한다.
+
+실행 결과: 최초 하니스는14.593초에 중단됐고, arm A는8.797초에 종료 코드1073807364로 조기 종료됐다(900초 timeout 아님).
+해당 프로세스의 종료를 확인한 뒤 원 출력·실패 기록을 보존하고 **같은 조건으로1회 재시도**했다.
+`tail_retry1`은 양쪽 exit0(A538.61초/B608.39초), 공통3,036외생틱+각1동적만료틱이다.
+양쪽 위험평가·진입·종결 포지션은 각각1건, 체결은 진입1+청산5건(부분 포함)이며 maker0이다.
+비용 측정은 각각 root1개가 완료됐고29revision을29표본으로 세지 않는다. MODEL 현금 대사는 확인됐지만
+`INCONCLUSIVE_NO_PASSIVE_SELECTION` 및 `no_paired_days`로 정책 효과는 미측정이다.
+[원 출력·원장 집계](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/tail_retry1_metrics.json).
+
+### 09-11 S12 chronological 기능 검증 완료
+
+- [x] 실제 collector와 공통 측정 저장소로 비중첩7개 taker 창의 원 지평 이후 표본을 생산한다.
+  저장소 재개방 후8번째 진입이 비용 비교·최종 Risk를 거쳐 maker를 선택하고, 부분/전체 체결·
+  동일 tick STOP 보호·이전 STOP 취소·예약 해제·중복0까지 기존 실행 경로로 검증했다.
+- 관련427 passed에 신규 node1개가 포함된다. 당시 **엔진7740 passed/1 skipped·소비자347 passed**,
+  663파일 각 실행 전후·실행 간 동일 검증이 이 테스트를 포함한다. 중첩 검사 수를 합산하지 않는다.
+- 이는 창마다 fresh portfolio를 쓰는 synthetic MODEL 기능 증거다. 자연 historical 노출·공유자본
+  수익 비교가 아니며 기존 tail의 maker0·INCONCLUSIVE 판정은 유지한다. S12 큐는 열린 상태다.
+  [기능·원장 증거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_exposure/results.md) ·
+  [최신 통합](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_witness/results.md).
+
+### 09-11 후속 — 실행 선언 철회와 accepted maker 대사 완료
+
+- [x] 최초 철회를 기존 intent CAS→prepare/claim/passive accept/taker-fill에 연결한다. 각 집행 write
+  transaction의 공통 guard가 신규 노출을 거절하며 `available_at=None`은 observed_at을 사용한다.
+- [x] CLAIMED+durable acceptance는 신규 권한 거절 전에 복구한다. PREPARED는 deterministic NEW,
+  NEW/PARTIAL/FILLED는 기존 drive로 보내 실제 체결·수수료 대사와 STOP 보호를 먼저 수행한다.
+  현재 취소 cutoff를 고정하고 해당 시각까지 tape coverage를 확인한 뒤 잔여 정산·fallback 금지를 적용한다.
+- [x] 철회 metadata/schema 손상은 typed `EntryDeclarationInvalid`로 구분한다. accepted maker 대사·
+  보호 뒤 명시적 취소 사유로 처리하며 I/O·lock·호출 시각 오류를 삼키지 않는다. generic abandon도
+  durable acceptance를 가진 의무를 해제하지 않는다. ADD·kill·fence·보호/축소 정책은 유지한다.
+- R2에서 accept→NEW 크래시와 손상 NEW/PARTIAL의 **두 S1 종결**. QA64·독립14시나리오
+  (첫13통과+prepare fixture 교정1재검증)·별도23검사는 전체 회귀와 합산하지 않는다.
+  **최종 엔진7830 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**.
+  [구현·검증](../../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution/results.md) ·
+  [R2 검수 종결](../../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution/safety_review_r2_report.md).
+  S12 historical maker0·경제 비교 미측정은 유지하며 운영 재시작은 하지 않았다.
+
+### 09-11 S12 경제 비교 준비 — 측정 등록의 원자성 보완 (검증 완료)
+
+현재 반례는 effect prepare 후 별도 측정 DB의 open 실패가 대상 자체를 cohort에서 지우는 S1이다.
+성공7건+누락1건이 성공7건으로 소비된다. [실행 반례·호출 지도](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/economic_contract_refute_20260911.md).
+
+- 승인된 공통 candidate의 기존 `PassiveMeasurementSpec` 원문(book/q/context/최초기한)을
+  `EffectStore.prepare`의 승인·예약 transaction에 함께 등록한다. maker/taker 선택은 등록 조건이 아니다.
+- 기존 post-COMMIT write fence로 등록 가시성을 증명한다. 별도 measurement DB에 open이 실패하거나
+  그 직전 종료돼도 성숙 대상은 남는다. 최초 spec으로만 전달하며 새 호가·재시작 시각으로 재작성하지 않는다.
+- 소비자는 등록 목록과 measurement revision의 PIT cohort를 대조한다. root 누락·불일치·가시성 미확인은
+  통계 미측정으로 남긴다. 이전 버전 대상은 기존 cost-context token으로 대조하며 불명 시각은 발명하지 않는다.
+- 이미 accepted된 maker 체결·부분체결 STOP·잔여 정산은 기존 경로를 유지한다. 부속 저장 실패는
+  새 승인 원장의 실패와 구분한다. 자동 부속 DB 재처리는 이번 수정 범위가 아니다.
+- 검증: 기존 실제 7성공+birth 실패 반례, prepare rollback/crash, 재개방·중복/상충 spec,
+  원 기한·post-COMMIT 가시성·legacy 누락·hard-ineligible, maker/taker 공통 등록 및 기존 보호 회귀.
+  TEMP 경로에서 관련 pytest→독립 safety/quant REFUTE→보완→전체 엔진/소비자를 실제 실행한다.
+  운영 DB·봇·collector는 시작하지 않으며 historical 수익 우위를 이 기능검증으로 주장하지 않는다.
+
+
+실행 결과: **엔진7865 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 신규 QA29개, 독립 quant 원 반례/12개/3개 그룹, safety4시나리오/82회귀는 겹치는 별도 증거다. context binding·확인된 future 제외·UTC/KST codec 대사를 보완했다. [소스·실행·검수](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md). S12 historical 경제 비교는 완료되지 않았다.
+
+
+### 09-11 S12 고정 core5 역사 비교 — 실행 중
+
+경제 창은 archive 공급 metadata로 KST09-03~09를 사전 고정했다. raw 봉/mark/metrics는07-24~09-09, 1m mark seed07-23, tape09-02~09-09다. 9월 funding archive 결측은 보존하고 실제 history500행/심볼의 원금리·mark·밀리초·수신시각과 기존 coverage proof를 사용한다. book/체결은MODELED, archive eventtime와 SNAPSHOT_AT_DOWNLOAD 가정은 명시한다. cold enrollment 이전 손익도 전 기간 분모에 포함한다.
+
+actual common axis에서 `--step 1m --warmup-ticks 58499 --max-ticks 120972`를 검증했다. 자원확인36좌표 pair는267.718초·예정36/실제37틱/arm, 공유seed10000, 오류0·완전일0이며 2시험을 원장에 보존했다. 전체7일 pair는 동일 source/config/universe로 실행 중이다. **엔진7926 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 완료 후 실제 날짜 목록·maker route/부분체결/잔여·cohort/PIT·전체 현금 경로를 대사한다. [증거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md).
+
+
+<a id="dx04-execute"></a>
+## 2026-09-11 DX04 캠페인 체결·귀속의 원자성
+
+**전제:** 중앙 DX04·DX05/04·06 소유 계약. 체결은 기존 paper Execute 하나가 소유한다.
+**Files:** `00_auto_trade/src/auto_trade/execute/models.py:170/255`, `infra/effect_store.py`,
+`app/entry_execution.py`, `app/manage_execution.py`. DX04의 store/model 작성자는 lead 하나다.
+**Consumes:** campaign/layer 관계가 결속된 기존 ApprovedOrder + authoritative fill.
+**Produces:** 기존 position/cash/funding/fee 원장과 같은 transaction에서 생성되는 fill→layer 관계 및 증분 잔량.
+
+09-13 정상 캠페인 dispatch provenance 확장(구현·통합 검증 진행): 기존 `prepare`/`prepare_management`에
+선택적 typed `campaign_dispatch_ref`를 전달하고 동일 `execution_order_facts`에 immutable metadata로 보존한다.
+참조는 현재 campaign/revision/decision PK와 ADD 재개 때의 original revision/decision을 식별한다.
+기존 ApprovedOrder의 normal source_decision_id/intent ID·digest, reservation·order payload는 원형을 보존한다.
+현재 선택·quantity cap·원 source/TTL 및 exact target를 실제 prepare transaction에서 검증하고,
+claim/resume/아직 실행되지 않은 paper fill에서도 저장된 참조를 재검증한다. 과거 row에 현재 근거를 backfill하지 않는다.
+정상 REDUCE의 target/근거 변경과 ADD 재개 권한을 같은 provenance 계약에서 판별하되,
+P0/P1·보호 복구·이미 accepted maker의 실제 늦은 체결은 이 일반 목표 유효성 때문에 차단하지 않는다.
+이는 별도 실행기/예약기/주문 경로가 아니며, verifier·writer·Learn reader까지 영향을 검색한 뒤 최소 확장한다.
+원격 실주문·서명 능력은 추가하지 않는다. 재개/만료/target drift/중복/후봉인·현금·보호 반례의 실행 증거로만 완료한다.
+앱→prepare 배선 후 실제 앱 **54 passed/119.32s**이며 successor/expiry를 commit·prepare·fill 직전에 끼운
+반례와 새 journal 이후 미실행 taker fill 거부·취소, 실제 typed trace를 포함한다
+([실행](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/verification/campaign_dispatch_app_after.txt)).
+이는 U1 origin 복원, 모든 legacy 소비자·최종 소스 동결 전체 검증 완료를 뜻하지 않는다.
+
+- [ ] 1. 최초 승인 직후·prepare 직후·claim 직후·accept 직후·partial fill 직후·취소 확정 직전의 crash fixture를 확장한다.
+- [ ] 2. 신규 layer attribution이 실패하면 같은 물리 fill 원자 기록이 성공한 것처럼 표시하지 않는다.
+  durable fill ID/digest로 복구·재처리하고 수량·위험·수수료를 한 번만 가산한다.
+- [ ] 3. partial reduce는 부모 보호수량과 살아 있는 레이어 잔량을 같은 실제 fill로 줄인다.
+  취소 응답과 fill 경합에서 아직 체결 가능한 주문의 reservation을 조기 해제하지 않는다.
+  선택 레이어의 최초 가격으로 realized pnl을 재계산하지 않는다. 부모 blended fill의 실제 cash와
+  잔여 초기위험/fee/funding 비례 배분을 레이어로 귀속하며 1@100+1@200→1@180의 실제 이익30을 검증한다.
+- [ ] 4. hedge도 기존 증가 승인→prepare/claim/보호배치 경로를 통과한다. 계정모드 전환 API나
+  Binance signed 주문 코드를 만들지 않는다. 한쪽만 체결된 hedge의 전체 gross·보호·복구를 검증한다.
+
+필수 불변식: `sum(layer attributed fill qty)=physical fill qty`,
+`sum(layer remaining qty)=position remaining qty`, `protection qty=position remaining qty`;
+금액 rounding 오차는 통화/venue 정밀도에서 한 번 처리하고 잔차를 기록한다.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/execute tests/auto_trade/infra/test_effect_store.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/app/test_manage_cash_path.py
+```
+Expected: 기존 maker MODEL·실체결·현금 대사와 원 episode 철회 계약 보존. 테스트 수행 중 기존 S12 고정 arm이나
+운영 DB를 수정하지 않는다.

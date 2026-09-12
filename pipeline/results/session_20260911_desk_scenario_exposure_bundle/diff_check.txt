@@ -1,0 +1,17 @@
+exit_code=0
+warning: in the working copy of '01_flow_V3/00_app/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/01_observe/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/01_observe/research.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/04_scenario/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/04_scenario/research.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/05_entry/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/06_risk/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/07_execute/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/08_manage/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/09_learn/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/10_infra/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/11_replay/plan.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/CHECKLIST.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/DESIGN_DESK_V2.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of '01_flow_V3/PLAN.md', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'PHASE.md', LF will be replaced by CRLF the next time Git touches it

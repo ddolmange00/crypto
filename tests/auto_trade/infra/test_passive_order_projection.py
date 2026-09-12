@@ -214,6 +214,58 @@ def test_cancel_waits_for_tape_coverage_through_the_latched_request_instant(tmp_
     assert terminal.terminal_reason == "canceled:invalidation"
 
 
+def test_cancel_request_visibility_uses_source_and_seal_and_retry_is_noop(tmp_path, monkeypatch):
+    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.infra.exposure_targets import _assert_runtime_visible
+
+    path = tmp_path / "effects.db"
+    clock = [NOW]
+    store = SqliteEffectStore(path, knowledge_clock=lambda: clock[0])
+    _accept(store)
+    clock[0] = NOW + timedelta(seconds=20)
+    monkeypatch.setattr(store, "_seal_after_commit", lambda *_: None)
+    assert not store.cancel_passive_order(COID, reason="target-reduce", expected_version=0,
+                                          requested_at=NOW + timedelta(seconds=5))
+    with store._connect() as connection:
+        with pytest.raises(ApprovalConflict, match="unsealed"):
+            _assert_runtime_visible(connection, clock[0])
+        before = tuple(connection.iterdump())
+    # An unchanged cancellation cannot manufacture a newer receipt or hit the clock.
+    store._knowledge_clock = lambda: pytest.fail("unchanged request sampled the clock")
+    assert not store.cancel_passive_order(COID, reason="different", expected_version=1,
+                                          requested_at=NOW + timedelta(seconds=30))
+    with store._connect() as connection:
+        assert tuple(connection.iterdump()) == before
+    reopened = SqliteEffectStore(path, knowledge_clock=lambda: NOW + timedelta(seconds=25))
+    assert reopened.read_effect_transitions(as_of=NOW + timedelta(seconds=25))
+    with reopened._connect() as connection:
+        with pytest.raises(ApprovalConflict, match="newer|future"):
+            _assert_runtime_visible(connection, NOW + timedelta(seconds=21))
+        _assert_runtime_visible(connection, NOW + timedelta(seconds=25))
+    pending = reopened.read_passive_order(COID)
+    assert pending.working and pending.cancel_requested_at == NOW + timedelta(seconds=5)
+    assert pending.state.filled_quantity == 0.0  # request is not an acknowledgement
+
+
+def test_regressed_cancel_request_rolls_back_latch_and_transition(tmp_path):
+    clock = [NOW]
+    store = SqliteEffectStore(tmp_path / "effects.db", knowledge_clock=lambda: clock[0])
+    _accept(store)
+    _accept(store, client_order_id="second-maker")
+    clock[0] = NOW + timedelta(seconds=20)
+    assert not store.cancel_passive_order(COID, reason="first", expected_version=0,
+                                          requested_at=NOW + timedelta(seconds=5))
+    with store._connect() as connection:
+        before = tuple(connection.iterdump())
+    clock[0] = NOW + timedelta(seconds=10)
+    with pytest.raises(ValueError, match="regressed"):
+        store.cancel_passive_order("second-maker", reason="second", expected_version=0,
+                                   requested_at=NOW + timedelta(seconds=6))
+    with store._connect() as connection:
+        assert tuple(connection.iterdump()) == before
+    assert store.read_passive_order("second-maker").cancel_requested_at is None
+
+
 def test_cancel_latch_survives_additive_migration_and_store_restarts(tmp_path):
     path = tmp_path / "legacy-effects.db"
     store = SqliteEffectStore(path)
@@ -510,6 +562,25 @@ def test_read_only_cost_sample_obeys_fallback_commit_visibility(tmp_path, visibi
     reader = SqliteEffectStore(_DB, read_only=True, initialize=False)
     sample = reader.passive_entry_execution_samples("BTCUSDT", as_of=NOW + timedelta(minutes=5))[0]
     assert sample.fallback_taker_price == (100.2 if visibility_minutes == 2 else None)
+
+
+def test_terminal_source_clock_blocks_regressed_successor_after_failed_seal(tmp_path):
+    store = _store(tmp_path)
+    _accept(store)
+    _accept(store, client_order_id="second-maker")
+    instants = iter((NOW+timedelta(seconds=20), NOW+timedelta(seconds=1)))
+    store._knowledge_clock = lambda: next(instants)
+    assert store.advance_passive_order(COID, state=_fresh_state(),
+        coverage_as_of=NOW+timedelta(seconds=1), expected_version=0, terminal_reason="expired")
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute("SELECT terminal_visible_at FROM passive_order_projections WHERE client_order_id=?", (COID,)).fetchone() == (None,)
+    store._knowledge_clock = lambda: NOW+timedelta(seconds=5)
+    with pytest.raises(ValueError, match="regressed"):
+        store.advance_passive_order("second-maker", state=_fresh_state(),
+            coverage_as_of=NOW+timedelta(seconds=5), expected_version=0, terminal_reason="expired")
+    assert store.read_passive_order("second-maker").working
+    assert store.read_passive_order("second-maker").version == 0
+    store.close()
 
 
 def test_unsealed_terminal_after_crash_is_not_backdated_by_recovery(tmp_path, monkeypatch):

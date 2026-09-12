@@ -1,0 +1,28 @@
+FFFF                                                                     [100%]
+================================== FAILURES ===================================
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-arbiter] _
+tests\auto_trade\app\test_management_allocation_batch.py:471: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    assert first not in payload["intent_bindings"] and second in payload["intent_bindings"]
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'intent_bindings'
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-zero_weight] _
+tests\auto_trade\app\test_management_allocation_batch.py:471: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    assert first not in payload["intent_bindings"] and second in payload["intent_bindings"]
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'intent_bindings'
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-arbiter] _
+tests\auto_trade\app\test_management_allocation_batch.py:471: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    assert first not in payload["intent_bindings"] and second in payload["intent_bindings"]
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'intent_bindings'
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-zero_weight] _
+tests\auto_trade\app\test_management_allocation_batch.py:471: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    assert first not in payload["intent_bindings"] and second in payload["intent_bindings"]
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   KeyError: 'intent_bindings'
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-arbiter]
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-zero_weight]
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-arbiter]
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-zero_weight]
+4 failed, 40 deselected in 1.84s

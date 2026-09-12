@@ -24,11 +24,10 @@ the difference between "measured quiet" and "blind").
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Sequence
 
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.models import CandleBar, LiquidationCascadeFact
 from auto_trade.observe.quality import ReceptionStatus
 from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.sources.binance_ws import (
@@ -49,55 +48,6 @@ CASCADE_ATR15_PERIOD = 14
 CASCADE_ATR15_WINDOW_BARS = wilder_lookback(CASCADE_ATR15_PERIOD)
 
 
-@dataclass(frozen=True)
-class LiquidationCascadeFact:
-    """One symbol's cascade judgment at one frame (pure output — conditions carries it).
-
-    ``active`` is a JUDGMENT (all three spec conditions measured true). ``usable=False`` means
-    the judgment could not be made — ``reason`` says why — and the overlay stays inactive with
-    that reason in coverage (blind ≠ measured-quiet).
-    """
-
-    usable: bool
-    active: bool
-    reason: str
-    #: "long_liquidation" (forced sells, down-wick) / "short_liquidation" mirror — set iff active.
-    cascade_side: Optional[str] = None
-    #: The dominant side's closed-minute notional (measured, post-cap) — journal/evidence value.
-    bucket_liq_usdt: float = 0.0
-    reception_status: ReceptionStatus = ReceptionStatus.MISSING
-    coverage_start: Optional[datetime] = None
-    coverage_end: Optional[datetime] = None
-    last_received_at: Optional[datetime] = None
-    calculation_version: str = "liquidation_cascade_v3"
-    source: str = "unwired"
-    available_at: Optional[datetime] = None
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.reason, str) or not self.reason:
-            raise ValueError("reason must be a non-empty string")
-        if self.active and not self.usable:
-            raise ValueError("an unusable fact cannot be active")
-        if self.active and self.cascade_side not in ("long_liquidation", "short_liquidation"):
-            raise ValueError("an active fact must carry its cascade side")
-        if (
-            isinstance(self.bucket_liq_usdt, bool)
-            or not isinstance(self.bucket_liq_usdt, (int, float))
-            or not math.isfinite(self.bucket_liq_usdt)
-            or self.bucket_liq_usdt < 0.0
-        ):
-            raise ValueError("bucket_liq_usdt must be finite and non-negative")
-        for name in ("coverage_start", "coverage_end", "last_received_at"):
-            value = getattr(self, name)
-            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-                raise ValueError(f"{name} must be timezone-aware when present")
-        if self.available_at is not None and (
-            self.available_at.tzinfo is None or self.available_at.utcoffset() is None
-        ):
-            raise ValueError("available_at must be timezone-aware when present")
-        if not self.source.strip() or not self.calculation_version.strip():
-            raise ValueError("source and calculation_version must be non-empty")
-
 
 def _read_metadata(read: Optional[ForceOrderRead]) -> dict:
     if read is None:
@@ -109,6 +59,7 @@ def _read_metadata(read: Optional[ForceOrderRead]) -> dict:
         "last_received_at": read.last_received_at,
         "source": read.source,
         "available_at": read.available_at,
+        "observation": read,
     }
 
 
@@ -147,7 +98,7 @@ def classify_liquidation_cascade(
         read.reception_status is ReceptionStatus.CONNECTED
         or (read.coverage_start is not None and read.coverage_start > read.closed_minute_start)
     )
-    # A partial sum lower-bounds volume, but not side dominance: omitted BUY
+    # A partial representative sum does not establish side dominance: omitted BUY
     # liquidations can overturn a measured SELL majority (and its reversal test).
     if partially_observed:
         return _abstain("feed_gap(minute_partially_observed)", read)

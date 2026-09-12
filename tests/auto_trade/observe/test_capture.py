@@ -92,6 +92,85 @@ def test_cold_force_order_reader_reports_coverage_gap_without_capture_exception(
     assert "force-order read failed" not in caplog.text
 
 
+def test_same_capture_preserves_typed_liquidation_revision_in_frame_identity(monkeypatch):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from auto_trade.observe.models import condition_witnesses_from_json
+    from auto_trade.observe.sources import binance_ws
+
+    class ReceiptClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return BASE.astimezone(tz or timezone.utc)
+
+    monkeypatch.setattr(binance_ws, "datetime", ReceiptClock)
+    collector = binance_ws.ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (BASE - timedelta(seconds=30)).timestamp()
+
+    def capture():
+        return build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
+                                  fetch_limits=SCAN_FETCH_LIMITS, force_order_reader=collector.read)
+
+    first = capture()
+    collector._ingest(json.dumps({"e": "forceOrder", "E": int((BASE - timedelta(seconds=10)).timestamp() * 1000),
+        "o": {"s": "BTCUSDT", "S": "SELL", "l": "3",
+        "ap": "100", "T": int((BASE - timedelta(seconds=10)).timestamp() * 1000)}}))
+    second = capture()
+    assert first.coherent_watermark == second.coherent_watermark
+    assert first.captured_at == second.captured_at
+    assert first.frame_id != second.frame_id
+    assert second.frame_id == capture().frame_id
+    fact = second.market_conditions.liquidation_cascade
+    assert not fact.usable and fact.reason == "feed_gap(minute_partially_observed)"
+    raw = fact.observation
+    assert raw.closed_long_liq_notional == 300 and raw.closed_short_liq_notional == 0
+    assert raw.bucket_received_at == BASE
+    assert raw.connection_started_at == BASE - timedelta(seconds=30)
+    assert raw.exhaustive is False
+    assert raw.calculation_version == "force_order_closed_minute_v4"
+    assert raw.notional_semantics == "proportional_capped_l_times_ap_proxy"
+    assert raw.uncapped_long_proxy_usdt == "300" and raw.uncapped_short_proxy_usdt == "0"
+    assert len(raw.snapshots) == 1 and raw.snapshots[0].first_received_at == BASE
+    restored = condition_witnesses_from_json(second.market_conditions.witnesses_json())
+    assert restored["liquidation_cascade"] == fact
+    assert restored["liquidation_cascade"].observation.evidence_id == raw.evidence_id
+    assert first.market_conditions.revision == second.market_conditions.revision
+
+    # The real capture witness crosses the strict parser with original raw evidence.
+    # Mutations must fail there, before the existing store/replay consumers use it.
+    from copy import deepcopy
+    from dataclasses import FrozenInstanceError
+    encoded = json.loads(second.market_conditions.witnesses_json())
+    observation = encoded["liquidation_cascade"]["observation"]
+    assert observation["snapshots"][0]["raw_json"] == raw.snapshots[0].raw_json
+    assert observation["snapshots"][0]["first_received_at"] == BASE.isoformat()
+    with pytest.raises(FrozenInstanceError):
+        raw.snapshots[0].duplicate_count = 7
+    mutations = [
+        ("uncapped_long_proxy_usdt", "301"),
+        ("closed_long_liq_notional", 301.0),
+        ("bucket_received_at", (BASE - timedelta(microseconds=1)).isoformat()),
+        ("snapshots", observation["snapshots"] * 2),
+    ]
+    for field, value in mutations:
+        tampered = deepcopy(encoded)
+        tampered["liquidation_cascade"]["observation"][field] = value
+        with pytest.raises(ValueError):
+            condition_witnesses_from_json(json.dumps(tampered))
+    for field, value in [
+        ("first_received_at", (BASE + timedelta(microseconds=1)).isoformat()),
+        ("last_received_at", (BASE + timedelta(microseconds=1)).isoformat()),
+        ("duplicate_count", True),
+        ("duplicate_count", -1),
+        ("raw_json", raw.snapshots[0].raw_json.replace('"BTCUSDT"', '"ETHUSDT"')),
+        ("raw_json", raw.snapshots[0].raw_json.replace('"l": "3"', '"l": true')),
+    ]:
+        tampered = deepcopy(encoded)
+        tampered["liquidation_cascade"]["observation"]["snapshots"][0][field] = value
+        with pytest.raises(ValueError):
+            condition_witnesses_from_json(json.dumps(tampered))
+
+
 # ── O5 wiring contract: watermark-truncated closed H1, fixed window, fraction ──
 
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 from scripts.analysis import capture_audit as ca
 from scripts.analysis import backfill_exit_review_cell_key as bf
 
@@ -192,3 +194,123 @@ def test_backfill_skips_already_attributed_and_unresolvable_rows(tmp_path):
     )
     assert updates == []
     assert stats == {"total": 2, "already": 1, "resolved": 0, "unresolvable": 1}
+
+
+# ------------------------------------------------------------------ capture provenance
+
+
+@pytest.mark.parametrize("recorded_peak", [None, 1.5])
+def test_null_capture_is_not_recreated_from_either_peak_source(tmp_path, recorded_peak):
+    db = _learning_db(tmp_path, [_review(
+        PID, realized_net_r=0.375, peak_favorable_r=recorded_peak,
+    )])
+    with sqlite3.connect(db) as con:
+        con.execute("INSERT INTO manage_decisions VALUES (?, ?)",
+                    (PID, json.dumps({"max_favorable_r": 1.5})))
+    before = db.read_bytes()
+    con = ca._connect(db)
+    try:
+        row = ca._load(con, {PID: ("A5", "trend", "long", "day")})[0]
+    finally:
+        con.close()
+    assert row["ratio"] is None
+    assert row["capture_ratio"] is None
+    assert row["peak"] == 1.5
+    assert row["recorded"] is (recorded_peak is not None)
+    assert row["cell"] == "A5|trend|long|day"
+    assert db.read_bytes() == before
+
+
+def test_unversioned_recorded_ratio_is_preserved_only_as_legacy(tmp_path):
+    db = _learning_db(tmp_path, [_review(PID, capture_ratio=0.25)])
+    con = ca._connect(db)
+    try:
+        row = ca._load(con)[0]
+    finally:
+        con.close()
+    assert row["ratio"] is None
+    assert row["legacy_ratio"] == 0.25
+    assert row["capture_ratio"] == 0.25
+
+
+def test_legacy_report_does_not_infer_cash_giveback(tmp_path, capsys):
+    db = _learning_db(tmp_path, [
+        _review("winner", realized_net_r=0.375, peak_favorable_r=1.5, capture_ratio=0.25),
+        _review("loser", realized_net_r=-0.5, peak_favorable_r=1.5),
+    ])
+    assert ca.main(["--db", str(db), "--runtime-db", str(tmp_path / "absent"),
+                    "--min-n", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "승자 포획률: 중앙" not in output
+    assert "반납량" not in output
+    assert "테이블에 두고 나온" not in output
+    assert "반납 +" not in output
+    assert "legacy" in output
+    assert "유효/승" in output
+
+
+def _cash_review(position_id, **changes):
+    # Actual producer dataclass: this fixture changes when the shared contract changes.
+    from dataclasses import asdict
+    from auto_trade.learn.attribution import CashCapture
+
+    evidence = CashCapture(reason="liquidatable_cash_path_not_recorded",
+                           terminal_net_pnl=7.5, coverage="terminal_only")
+    fields = {"capture_" + key: value for key, value in asdict(evidence).items()}
+    fields.update(changes)
+    return _review(position_id, **fields)
+
+
+def test_terminal_only_cash_preserves_reason_without_reconstructing_ratio(tmp_path):
+    db = _learning_db(tmp_path, [_cash_review(PID)])
+    con = ca._connect(db)
+    try:
+        row = ca._load(con)[0]
+    finally:
+        con.close()
+    assert row["ratio"] is None
+    assert row["legacy_ratio"] is None
+    assert row["capture_classification"] == "unavailable"
+    assert row["capture_metric_version"] == "cash_capture.v1"
+    assert row["capture_reason"] == "liquidatable_cash_path_not_recorded"
+    assert row["capture_terminal_net_pnl"] == 7.5
+
+
+@pytest.mark.parametrize("changes, classification", [
+    ({"capture_metric_version": "cash_capture.v999"}, "unsupported_version"),
+    ({"capture_status": "available", "capture_ratio": 0.5}, "invalid_contract"),
+    ({"capture_basis": "mixed_r"}, "invalid_contract"),
+    ({"capture_coverage": "complete"}, "invalid_contract"),
+    ({"capture_reason": None}, "invalid_contract"),
+    ({"capture_ratio": float("inf")}, "invalid_contract"),
+    ({"capture_terminal_net_pnl": True}, "invalid_contract"),
+    ({"capture_terminal_net_pnl": float("nan")}, "invalid_contract"),
+])
+def test_unverified_cash_contract_cannot_enter_statistics(tmp_path, changes, classification):
+    db = _learning_db(tmp_path, [_cash_review(PID, **changes)])
+    con = ca._connect(db)
+    try:
+        row = ca._load(con)[0]
+    finally:
+        con.close()
+    assert row["capture_classification"] == classification
+    assert row["ratio"] is None
+    assert row["legacy_ratio"] is None
+
+
+def test_cash_coverage_includes_rows_without_r_and_keeps_legacy_separate(tmp_path, capsys):
+    db = _learning_db(tmp_path, [
+        _review("legacy", realized_net_r=0.375, capture_ratio=0.25),
+        _cash_review("cash", realized_net_r=None),
+    ])
+    assert ca.main(["--db", str(db), "--runtime-db", str(tmp_path / "absent"),
+                    "--min-n", "1"]) == 0
+    output = capsys.readouterr().out
+    assert "청산 2건" in output
+    assert "R 유효 1/2건" in output
+    assert "검증된 포획률 0/2건" in output
+    assert "legacy 기록 비율 1건" in output
+    assert "cash_capture.v1" in output
+    assert "terminal_only" in output
+    assert "liquidatable_cash_path_not_recorded" in output
+    assert "legacy_unversioned" in output

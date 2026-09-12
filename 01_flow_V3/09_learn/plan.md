@@ -95,6 +95,14 @@ suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager
 - initial strategy R immutable, blended execution R separate.
 - external/inferred/stale artifact flags.
 
+#### 2026-09-11 연구 보강 구현 계약 (S13/S14)
+
+- [x] 기존 체결 원장에서 종결 수량·진입비용 배분·펀딩 완전성을 대사해 현금 기준 종결손익을 기록한다. BlendedR/EntryR 나눗셈은 새 포획률로 생산하지 않는다.
+- [x] `exit_review` → 일일 복기·capture audit·Desk에 metric version/basis/coverage/reason 또는 명시적 legacy/미측정 계약을 전달했다. 과거 payload는 유지하고 검증되지 않은 legacy 비율을 새 지표와 합치거나 결측을 재산출하지 않는다.
+- [x] 일일 복기에 한 read transaction의 현재 현금·체결·펀딩·잔량 대사를 연결했다. 소급청산 funding 역보정도 반영한다. 과거 account-day equity와 현재 누적 상태를 혼동하지 않으며 정렬된 mark가 없는 equity는 미확인으로 남긴다.
+- [ ] 실제 수량·실행 가능 book·비용이 결속된 보유 중 현금 경로의 peak/coverage 생산은 S12 이후 S13/S14 잔여. terminal-only 관측은 현금 포획률 완성이 아니다.
+- 검증: learn610, 최종 소비자172, 전체 엔진7435 passed/1 skipped. 임시 DB 테스트와 현재 원장 mode=ro 대사 일치. [실행·독립 검수](../../pipeline/results/session_20260911_algorithm_improvements.md).
+
 ### L3 point-in-time attribution
 
 - future available feature deliberate leakage test.
@@ -279,3 +287,91 @@ k·졸업 임계·band threshold = Stage 2 실측(캠페인 n_eff=200은 캠페�
   learning-loop lookahead/approval-boundary REFUTE. 결과는 `pipeline/results/session_*`에 저장하고 같은 증거로
   중앙 PLAN/CHECKLIST를 동기화한다. **결과:** [2026-07-24 증거](../../pipeline/results/session_20260724_learning_birth_attribution_recovery.md)
   — 125/125 provenance 폐쇄, 3208 passed, S0=0. `/deep-review`는 weekly limit로 미실행임을 증거에 명시했다.
+
+## 2026-09-11 연구 후속 — 보유 중 현금 경로
+
+- [x] 기존 manage 관측 book·수량·체결/비용/펀딩 경제 기준을 한 원장 조회에 결속하고,
+  raw 관측·기대 표본·누락·개정을 저장한다. 추가 관측 REST 없이 보호 실행 후 기록한다.
+- [x] 기존 청산 시뮬레이터의 실행 가능 가격으로 현금 경로와 terminal 포함 peak를 계산한다.
+  늦은 펀딩·소급 청산·ADD/부분축소·receipt 이전 경제 상태 혼용을 검증한다.
+- [x] 실제 exit-review 생산·보강 append와 소비자에 연결한다. 역사 복기를 덮지 않고,
+  sampled book coverage와 전체 시장 경로를 구분한다. 결측은 포획률로 채우지 않는다.
+- 검증: manage→원장→복기 통합, depth 부족·중복·재시작·PIT·역사 payload 보존. 운영 DB는 변경하지 않는다.
+- 결과: 엔진7669 passed/1 skipped + 소비자177 passed, 659파일 검증 중 변경0.
+  가용성은 모든 기대 UTC slot과 모든 저장 관측 시도의 정합성을 요구한다. 실패를 나중 성공으로
+  덮지 않으며, 새 읽기가 없는 구간은 unavailable이다. [증거](../../pipeline/results/session_20260911_algorithm_continuation.md).
+
+
+<a id="dx08-learn"></a>
+## 2026-09-11 DX08 캠페인 귀속·보정·복기
+
+중앙 DX08/S14를 소유한다. DOCX §9/§12/§14의 '값이 커 보임'과 실제 이후 성과를 분리한다.
+**Files:** `00_auto_trade/src/auto_trade/learn/attribution.py:468/825`, `learn/calibration.py`,
+`learn/effective_n.py`, `learn/paired_block.py`, `learn/trials.py`, `learn/exit_review.py`,
+`learn/excursion_stats.py`, `scripts/analysis/daily_self_review.py`, `dashboard/crypto_reader.py`.
+`learn.trials.Campaign`은 연구 정체성으로 보존하며 거래의 `trade_campaign_id`를 별도 필드로 연결한다.
+
+**Consumes:** DX04 실제 fill/cash/layer 관계, DX02/03 당시 근거·가설·horizon, DX05/06 결정과 거절,
+DX08 replay의 독립 OOS outcomes와 coverage. **Produces:** 캠페인/레이어/패밀리별 attribution과 calibration
+artifact, 기존 Desk/일일복기의 trace. 미래 outcome은 predictor input에 합치지 않는다.
+
+### 귀속·분모 계약
+
+**09-13 실행 판단 연결 보완(진행):** `learn/join_closure.py`의 기존 risk join은 원 intent/decision/approval을,
+관리 join은 `ManageDecisionRecord.decision_id`를 사용한다. 새 캠페인 REDUCE의 실제 결정은
+`campaign_management_decisions_v1`에 있으므로 일반 선출 기록으로 위장하지 않는다. 기존 order facts의
+`CampaignDispatchRef(campaign_id, campaign_revision, decision_id, origin_revision, origin_decision_id)`와
+PIT `ExecutionTraceV1`을 통해 해당 봉인 행을 연결한다. ADD의 원 06 결정 ID는 보존하고 캠페인 참조는
+그 옆의 승인 근거로 검증한다. 미봉인·미래·다른 parent/action/ref, 중복 효과는 GAP/CONFLICT이며 과거
+source clock을 현재 receipt로 바꾸지 않는다. 원본 ADD 재개의 origin도 같은 관계에서 추적한다.
+기존 join/attribution/exit-review 소비자와 일일복기 경로를 조사한 뒤 배선하며 helper 단독을 운영 연결로
+표시하지 않는다. source→fill→보호→outcome, read-only 반복/시점 경계, 실제 SQLite 통합 반례로 검증한다.
+
+- 기존 `aggregate_realized_economics`와 `attribute_position`을 유지하고 신규
+  `aggregate_trade_campaign_economics(position_attributions, layer_allocations, *, campaign, fills, as_of)`를 attribution.py에 추가했다.
+  입력은 해당 campaign의 검증된 position IDs만; 산출은 실제 pnl/fee/funding/slippage·초기위험합·잔여 노출·coverage다.
+  09-13 귀속 **73 passed**, 기존 daily JSON/한글 요약 연결 **76 passed**. 전날 증가 위험의 생애 분모,
+  늦은 funding의 현재/과거 cutoff, 실제 두 campaign 부모의 현금 분리를 검증했다.
+  producer funding/order coverage 및 fill별 배분 metadata는 후속이며 완결 승률 표본을 창작하지 않는다.
+  [구현·출력·해시](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_campaign_execution/a5_implementation.md).
+- `campaign_net_R = sum(actual_net_pnl_cash) / sum(initial_risk_cash)`로 같은 실제 위험 단위를 사용한다.
+  layer별 R의 합/단순평균으로 대체하지 않는다. 초기위험 0/미확인에는 None+이유를 준다.
+  실제 수수료/펀딩이 이미 net pnl에 포함된 경우 다시 빼지 않는다.
+  여기 분모는 캠페인의 실제 증가 fill별 초기위험을 고유 fill ID로 한 번씩 합친 deployed risk다.
+  부분청산에 배분한 위험과 open 잔여 위험을 다시 총 초기위험에 가산하지 않는다.
+  전체 캠페인 realized-to-date R(분모=누적 deployed)과 닫힌 slice R(분모=실제 allocated risk)을 별도 표기하고,
+  미실현 MTM을 realized numerator에 섞지 않는다. 원 레이어 진입가 기준 가상 성과는 analytical 필드에만 둔다.
+- 같은 setup의 LEG1/LEG2/ADD·부분체결은 독립 승률 표본으로 세지 않는다. campaign/layer/position/trade fill
+  분모를 모두 표시하고, open/failed-birth/cancelled/partial/censored campaign도 원장에 남긴다.
+- open campaign의 MTM과 closed realized를 분리한다. 기존 cash capture·peak·MFE·fees·funding 잔차 대사를 유지한다.
+  본 DOCX 추가 기능의 성과를 기존7일 arm에 소급 귀속하지 않는다.
+
+### 검증·보정 순서
+
+- [ ] 1. 계좌 현금↔position↔layer↔campaign 네 합계와 cross-position contamination oracle을 만든다.
+- [ ] 2. scenario kind는 중첩 가능하므로 calibration label을 먼저 등록한다. 같은 symbol/horizon의
+  mutually-exclusive outcome 분류(정의된 구조 지속/전환/범위/미판정) 또는 각 사건별 binary 목표 중
+  하나를 선택해 label_version으로 봉인한다. 중첩 weight를 multiclass 확률로 바로 평가하지 않는다.
+- [ ] 3. train/calibration/test 시간창·horizon·purge gap·holdout을 기존 trial 원장에 먼저 등록한다.
+  isotonic/logistic 보정 후보를 동일 OOS로 비교하고, 부족한 표본은 INCONCLUSIVE로 보고한다.
+  test 결과로 calibrator/임계를 반복 선택하지 않는다.
+- [ ] 4. calibration artifact가 생긴 경우에만 probability label/Brier/reliability를 제공한다.
+  그 전에는 evidence strength·transition lag·재현성·안정성과 weighted scenario value를 표시한다.
+- [ ] 5. scenario/regime/family/side/style별 expectancy·PF·평균R·churn·target error·layer contribution·
+  add-after-loss frequency·campaign max loss·margin breach를 실제 단위/표본수와 함께 낸다.
+- [ ] 6. 오류/드리프트/기여 변화로 개선 후보를 만들고 기존 S14 승격 규칙·S15 정책버전과 연결한다.
+  LLM 제안은 설명/초안이며 독립 주문·무검증 파라미터 변경 권한이 없다.
+
+```python
+# 신규 tests/auto_trade/learn/test_trade_campaign_attribution.py의 닫힌식 반례.
+net_cash = 12.0 - 6.0
+initial_risk_cash = 10.0 + 30.0
+assert net_cash / initial_risk_cash == 0.15
+assert net_cash / initial_risk_cash != (12.0 / 10.0 + -6.0 / 30.0)
+```
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/learn tests/auto_trade/infra/test_cash_path_store.py tests/auto_trade/app/test_manage_cash_path.py tests/test_daily_self_review.py tests/test_desk_interpretation.py
+```
+Expected: cash/qty/denominator identity 일치, label/available_at 미래 오염 반례 차단. 수익 개선이 나오지 않은
+검증 도구 완성을 성능 개선으로 표현하지 않는다.

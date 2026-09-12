@@ -3,7 +3,7 @@
 One tick: reap expired scenarios, then for each active (non-expired) scenario/leg run
 the pure :func:`watch_leg` verdict and reflect it durably.
 
-  * NOOP / DEFER        → leave the leg row untouched.
+  * NOOP / DEFER        → preserve lifecycle; persist contiguous validation progress.
   * EVENT               → ``reduce_leg`` then CAS-write the new runtime (a lost CAS is
                           skipped; the frame re-reads next tick — at-least-once safe).
   * INTENT              → same CAS advance, and the emitted :class:`EntryIntent` is
@@ -28,9 +28,10 @@ outbox (``read_ready_intents`` / ``mark_consumed`` CAS). Issuing the order itsel
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Mapping, Optional, Tuple
+import math
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Callable, Mapping, Optional, Protocol, Tuple
 
 from auto_trade.app.opportunity_gate import (
     DEFER_ARBITER,
@@ -38,8 +39,10 @@ from auto_trade.app.opportunity_gate import (
     AdmissionReport,
     PendingEntryIntent,
 )
-from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
-from auto_trade.entry.lifecycle import reduce_leg
+from auto_trade.entry.invalidation import ClosedBarValidation, InvalidationEvaluatorRegistry
+from auto_trade.entry.lifecycle import (
+    EntryEvent, EntryEventType, LegState, can_publish_setup_terminal, reduce_leg,
+)
 from auto_trade.entry.models import EntryIntent
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.entry.watcher import QUARTER_COOLOFF_SECONDS, WatchAction, watch_leg
@@ -51,9 +54,66 @@ from auto_trade.learn.watch_disposition import (
     STAGE_WATCH,
     LegDisposition,
 )
-from auto_trade.observe.models import SymbolSnapshot
+from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe, timeframe_seconds
 from auto_trade.observe.quality import FreshnessPolicy
 from auto_trade.scenario.models import LegRole
+
+
+class ClosedCandleSource(Protocol):
+    def closed_candles(
+        self, symbol: str, timeframe: Timeframe, start_open: datetime, end_open: datetime,
+    ) -> tuple[CandleBar, ...]: ...
+
+
+# Same bounded public-range unit as the protective backfill. This is I/O work
+# sizing, not a trading cooldown or a second operating mode.
+_MAX_VALIDATION_BACKFILL_BARS = 1000
+
+
+def _validate_history(
+    registry, scenario, leg, snapshot, cursor, *, source, decision_clock,
+    now, monotonic_now, cache,
+) -> tuple[ClosedBarValidation, datetime, float]:
+    """Restore one missing chunk outside SQLite, then evaluate at its knowledge clock."""
+    tf = Timeframe(leg.trigger.timeframe)
+    bars = tuple(snapshot.candles.get(tf, ()))
+    available = max(snapshot.captured_at, cursor.available_at if cursor is not None else snapshot.captured_at)
+    if available > now or snapshot.coherent_watermark > now:
+        raise ValueError("invalidation evidence unavailable at decision time")
+    assessment = registry.validate_closed_history(
+        scenario, leg, snapshot, bars=bars, cursor=cursor, available_at=available,
+    )
+    if assessment.invalidated_at is not None or assessment.missing_range is None or source is None:
+        return assessment, now, monotonic_now
+    if decision_clock is None:
+        raise ValueError("candle recovery requires the injected decision clock")
+    start, stop = assessment.missing_range
+    stop = min(stop, start + timedelta(seconds=timeframe_seconds(tf) * _MAX_VALIDATION_BACKFILL_BARS))
+    key = (scenario.symbol, tf, start, stop)
+    if key not in cache:
+        try:
+            recovered = tuple(source.closed_candles(*key))
+            failure = None
+        except Exception as exc:  # public range failure leaves a named missing interval
+            recovered, failure = (), exc
+        received_now, received_monotonic = decision_clock()
+        if received_now < now or received_monotonic < monotonic_now:
+            raise ValueError("candle recovery clock moved backwards")
+        cache[key] = (recovered, received_now, received_monotonic, failure)
+    recovered, received_now, received_monotonic, failure = cache[key]
+    now, monotonic_now = max(now, received_now), max(monotonic_now, received_monotonic)
+    if failure is not None:
+        return assessment, now, monotonic_now
+    if any(bar.open_time < start or bar.close_time > stop for bar in recovered):
+        raise ValueError("recovered candle lies outside requested closed interval")
+    # Do not augment the trigger snapshot or retain derived facts on this history.
+    # Only the declared candle-local invalidation evaluator sees these rows.
+    assessment = registry.validate_closed_history(
+        scenario, leg, snapshot, bars=bars + recovered, cursor=cursor,
+        available_at=max(available, received_now),
+    )
+    return assessment, now, monotonic_now
 
 
 @dataclass(frozen=True)
@@ -136,6 +196,8 @@ def run_scenario_watch_tick(
     opportunity_gate,
     protected_scenario_ids: Optional[frozenset[str]] = None,
     quarter_cooloff_seconds: Optional[float] = None,
+    closed_candle_source: Optional[ClosedCandleSource] = None,
+    decision_clock: Optional[Callable[[], tuple[datetime, float]]] = None,
 ) -> WatchTickReport:
     # Freshness triple is not optional here (I-3a ownership): refuse to run rather than
     # evaluate any leg without the decision clock + mark policy that watch_leg re-grades
@@ -171,6 +233,7 @@ def run_scenario_watch_tick(
     # invalidation spec is still needed by the exit/manage lanes while the position is open).
     reaped = store.reap_expired(now, protected_scenario_ids=protected_scenario_ids)
     active = store.active_scenarios(now)
+    history_cache = {}
 
     scenarios_watched = 0
     legs_evaluated = 0
@@ -187,6 +250,60 @@ def run_scenario_watch_tick(
     # expiry) are facts, not opportunities — they CAS immediately as before.
     pending_commits: list[tuple] = []  # (stored, stored_leg, result)
     leg_dispositions: list[LegDisposition] = []
+
+    # Complete blocking recovery BEFORE evaluating any trigger. Otherwise a later
+    # symbol's GET can age an already-pending intent or the next symbol's mark.
+    validations = {}
+    validation_failures = {}
+    history_clock_used = False
+
+    def refresh_history_clock():
+        nonlocal now, monotonic_now, history_clock_used
+        history_clock_used = True
+        next_now, next_monotonic = decision_clock()
+        if (
+            not isinstance(next_now, datetime) or next_now.tzinfo is None
+            or not math.isfinite(next_monotonic)
+            or next_now < now or next_monotonic < monotonic_now
+        ):
+            raise ValueError("candle recovery clock moved backwards or is invalid")
+        # Retain a valid pair even if range/cadence validation raises AFTER I/O.
+        now, monotonic_now = next_now, next_monotonic
+        return now, monotonic_now
+
+    for stored in active:
+        candidate = stored.candidate
+        snapshot = snapshots.get(candidate.symbol)
+        if (snapshot is None or snapshot.symbol != candidate.symbol
+            or snapshot.captured_at < candidate.created_at
+            or snapshot.data_health.state is DataHealthState.UNUSABLE):
+            continue
+        specs = {leg.leg_id: leg for leg in candidate.legs}
+        for stored_leg in stored.legs:
+            spec = specs.get(stored_leg.leg_id)
+            if (spec is None or spec.role is LegRole.ADD
+                or not can_publish_setup_terminal(stored_leg.runtime.state)):
+                continue
+            key = (candidate.scenario_id, spec.leg_id)
+            try:
+                if invalidation_evaluators.validation_contract(candidate, spec) is None:
+                    continue
+                validations[key], now, monotonic_now = _validate_history(
+                    invalidation_evaluators, candidate, spec, snapshot, stored_leg.validation,
+                    source=closed_candle_source,
+                    decision_clock=refresh_history_clock if decision_clock is not None else None,
+                    now=now, monotonic_now=monotonic_now, cache=history_cache,
+                )
+            except Exception as exc:
+                validation_failures[key] = exc
+    clock_unavailable = False
+    if history_clock_used:
+        try:
+            refresh_history_clock()
+        except Exception:
+            # A missing/invalid decision clock cannot grade freshness. The next
+            # tick retries through the existing data-validity contract.
+            clock_unavailable = True
 
     for stored in active:
         snapshot = snapshots.get(stored.candidate.symbol)
@@ -214,6 +331,45 @@ def run_scenario_watch_tick(
                     # it. LEG1/LEG2 (plan-time split entries) are unaffected — only ADD is skipped.
                     continue
                 legs_evaluated += 1
+                if stored_leg.runtime.state in (
+                    LegState.WAITING, LegState.APPROACHING, LegState.ARMED
+                ):
+                    declaration_reason = store.read_entry_declaration_denial(
+                        stored.candidate.scenario_id, decision_as_of=now
+                    )
+                    if declaration_reason is not None:
+                        if (declaration_reason != "intent_semantic_stale"
+                                or now < stored_leg.runtime.last_occurred_at):
+                            deferred += 1
+                            defer_codes[declaration_reason] = defer_codes.get(declaration_reason, 0) + 1
+                            leg_dispositions.append(_leg_disposition(
+                                stored, stored_leg, STAGE_WATCH, declaration_reason
+                            ))
+                            continue
+                        revision = stored_leg.revision + 1
+                        event = EntryEvent(
+                            event_id=f"declaration-withdrawn:{stored.candidate.scenario_id}:{stored_leg.leg_id}:{revision}",
+                            scenario_id=stored.candidate.scenario_id,
+                            leg_id=stored_leg.leg_id, kind=EntryEventType.RISK_DENIED,
+                            revision=revision, occurred_at=now,
+                        )
+                        if store.apply_leg_event(
+                            stored.candidate.scenario_id, stored_leg.leg_id,
+                            reduce_leg(stored_leg.runtime, event),
+                            expected_revision=stored_leg.revision,
+                        ):
+                            events_applied += 1
+                            leg_dispositions.append(_leg_disposition(
+                                stored, stored_leg, STAGE_EVENT, declaration_reason
+                            ))
+                        else:
+                            events_conflicted += 1
+                        continue
+                key = (stored.candidate.scenario_id, stored_leg.leg_id)
+                validation = validations.get(key)
+                failure = validation_failures.get(key)
+                if failure is not None and not isinstance(failure, ValueError):
+                    raise failure
                 result = watch_leg(
                     stored.candidate,
                     leg_spec,
@@ -225,7 +381,21 @@ def run_scenario_watch_tick(
                     monotonic_now=monotonic_now,
                     mark_freshness_policy=mark_freshness_policy,
                     quarter_cooloff_seconds=cooloff_seconds,
+                    validation=validation,
+                    validation_unavailable=failure is not None,
+                    decision_clock_unavailable=clock_unavailable,
                 )
+                if validation is not None:
+                    result = replace(result, validation=validation.cursor)
+                if (result.action in (WatchAction.NOOP, WatchAction.DEFER)
+                    and result.validation is not None and result.validation != stored_leg.validation):
+                    if not store.apply_leg_validation(
+                        stored.candidate.scenario_id, stored_leg.leg_id, result.validation,
+                        expected_revision=stored_leg.runtime.revision,
+                        expected_validation=stored_leg.validation,
+                    ):
+                        events_conflicted += 1
+                        continue
                 if result.action is WatchAction.NOOP:
                     noop += 1
                     # Alive-but-not-at-band is a funnel state too (a leg that never approaches
@@ -245,7 +415,7 @@ def run_scenario_watch_tick(
                 # since advanced carries a later ``last_occurred_at`` — an out-of-order
                 # snapshot between the two would regress ``reduce_leg`` (event time cannot
                 # regress). Defer here so the reduce is never even reached.
-                if snapshot.captured_at < stored_leg.runtime.last_occurred_at:
+                if result.event.occurred_at < stored_leg.runtime.last_occurred_at:
                     deferred += 1
                     defer_codes["reverse_snapshot"] = defer_codes.get("reverse_snapshot", 0) + 1
                     leg_dispositions.append(
@@ -269,6 +439,8 @@ def run_scenario_watch_tick(
                     stored_leg.leg_id,
                     new_runtime,
                     expected_revision=stored_leg.runtime.revision,
+                    **({"validation": result.validation, "expected_validation": stored_leg.validation}
+                       if result.validation is not None else {}),
                 )
                 if not applied:
                     events_conflicted += 1
@@ -313,6 +485,18 @@ def run_scenario_watch_tick(
         for stored, stored_leg, result in pending_commits:
             key = (stored.candidate.scenario_id, stored_leg.leg_id)
             if key not in admission.admitted:
+                try:
+                    if result.validation is not None and result.validation != stored_leg.validation:
+                        if not store.apply_leg_validation(
+                            stored.candidate.scenario_id, stored_leg.leg_id, result.validation,
+                            expected_revision=stored_leg.runtime.revision,
+                            expected_validation=stored_leg.validation,
+                        ):
+                            events_conflicted += 1
+                            continue
+                except Exception as exc:
+                    leg_errors.append((key[0], key[1], f"{type(exc).__name__}: {exc}"))
+                    continue
                 deferred += 1
                 code = admission.deferred.get(key, DEFER_ARBITER)
                 defer_codes[code] = defer_codes.get(code, 0) + 1
@@ -333,6 +517,8 @@ def run_scenario_watch_tick(
                     # sizing and to re-check a partial fill. A process-wide "latest allocation"
                     # would hand that lane a solve this candidate was never in (S07 검수, Codex ②).
                     allocation=admission.allocations.get(key),
+                    **({"validation": result.validation, "expected_validation": stored_leg.validation}
+                       if result.validation is not None else {}),
                 )
                 if not applied:
                     events_conflicted += 1

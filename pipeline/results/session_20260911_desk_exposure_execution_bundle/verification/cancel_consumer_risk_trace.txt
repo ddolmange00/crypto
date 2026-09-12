@@ -1,0 +1,17 @@
+
+tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-version] FAILED [  1%]
+
+================================== FAILURES ===================================
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-version] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, deferred=0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, deferred=0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-version]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+============================== 1 failed in 1.90s ==============================

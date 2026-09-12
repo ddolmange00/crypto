@@ -1,0 +1,24 @@
+# Passive declaration integration — test worker handoff
+
+Completed and own test file frozen on 2026-09-11. Production changes belong to lead/Poincare; this worker changed only `tests/auto_trade/app/test_passive_entry_lifecycle.py` and `semantic_execution/passive*` artifacts. No additional agents spawned, operational runtime used, source changed, dependencies installed, environment modified, or commit made. Safe-probe: production stores only instantiate under pytest TEMP SQLite paths; source extraction for baseline also uses OS TEMP. No operational database was opened.
+
+## Contract exercised
+
+- Eight cases: actual `write_candidate` with same owner/side/geometry, new scenario ID, changed blueprint version or thesis condition labels; NEW/PARTIAL crossed with same-process/restart while cancellation is pending. Immutable candidate and intent JSON bytes remain identical before/after writes, pending restart, and settlement.
+- First semantic knowledge at +12s, actual cancellation requested at +20s. Pending cancellation keeps the original cutoff, holds residual reservation, and does not duplicate economics. A tape fill at +18s arrives after cancellation request: it is recorded exactly once at maker price/fee, protected by a real STOP row, and credited to the parent. Residual reservation becomes consumed with all three residual axes cleared. Existing filled quantity remains open and protected. No taker fill row is present. Duplicate runs and a fresh store/pipeline assembly remain identical through +130s.
+- Two claim→passive accept races: inside the real accept call, after the outbox is CLAIMED, real `write_candidate` withdraws the declaration. Acceptance creates no passive row or fill; reservation releases and original candidate/intent payloads survive unchanged.
+- V6 two cases: after fallback's last precheck, immediately before `record_execution`, a real declaration write changes the same passive client's contract. Both zero-fill and partial maker histories block taker residual exposure. Prior maker quantity, fees, parent protection credit and residual settlement remain correct; repeated tick adds nothing.
+
+The existing fake book/tape and measured-cost fixture select the passive route. No authority table rows, completed measurement rows, or sample counters were injected by these new tests. This validates lifecycle/permission behavior, not historical maker efficacy, performance, or collector tape completeness. Collector reduction is separately covered by existing tape tests; here `advance_passive_order` supplies its existing durable boundary.
+
+## Executed evidence
+
+1. `passive_sealed_baseline`: previous full-engine source ZIP SHA256 `1a7d05e47132fdf76ccacc2c59b0a859e51fb317fe15696fec520f8d02195687` extracted to a separate TEMP workspace, with only the new test file and pytest project configuration supplied. **12 real assertion failures, 0 errors**: missing cancel cutoff (8), incorrect accept (2), taker fallback fill (2). No ImportError, schema/fixture failure, or source implementation override. The live checkout's ScenarioStore test changed while that isolated run executed; it was not the execution source. Retained ZIP identity and isolated-source verification distinguish these facts.
+2. `passive_integration02`: working implementation passed10, failed2 V6 cases; 653 files stable. Found a real guard bypass when optional `event.available_at=None` skipped the declaration helper. Details and lead's resolution in `passive_findings.md`.
+3. `passive_full03`: **60 passed**, 0 failures/errors/skips; pytest25.51s (XML24.719s, wrapper27.546s), 2026-09-11T03:07:01.392657Z→03:07:28.938272Z. **653 engine/test files identical before/after.** Source ZIP SHA256 `0143549854a14f324a4cbc88d0a39abe4a5381da45ebd1237d8ef7fda97f74e3`. This includes the 12 new cases plus48 existing cases; counts must not be summed with overlapping executions.
+
+Command: `.venv/Scripts/python.exe -B pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution/passive_run.py full03` (runner records exact pytest command, before/after hashes, source archive, timestamps, XML and log).
+
+Earlier `passive_first` and `passive_corrected_baseline` are retained development evidence. The latter name is historical: source wiring had already advanced. One stale fake book timestamp and one wrong SQL column location were test defects, corrected by the worker; they are not product findings. Use the isolated sealed run for the clean red comparison.
+
+`git diff --check` for the owned test passed (Git emitted only its standard LF→CRLF conversion notice). Existing test/helper function bodies remain unchanged, verified by AST against the prior sealed source. The current scoped pass is not a new full engine certification; lead owns the wider integrated regression and final seal.

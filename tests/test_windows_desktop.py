@@ -236,6 +236,8 @@ def test_windows_detached_grandchild_does_not_hold_parent_capture_pipe():
 
 def test_llm_cycle_runs_only_the_three_advisory_producers(monkeypatch):
     from scripts.ops import crypto_desk
+    from scripts.ops import desk_jobs
+    monkeypatch.setattr(desk_jobs, "llm_full_cycle_due", lambda: True)
 
     calls: list[list[str]] = []
 

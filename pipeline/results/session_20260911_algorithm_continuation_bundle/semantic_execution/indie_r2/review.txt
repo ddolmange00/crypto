@@ -1,0 +1,69 @@
+
+
+Here's a detailed analysis of the provided code snippets, focusing on potential issues and bugs:
+
+1. **Line 2021-2023 in _cancel_working_passive:**
+   - **Issue:** The code sets `reason` to `None` if `refusal_reason` is not None, which might incorrectly bypass the reason assignment, leading to potential miscommunication of the cancellation reason.
+   - **Suggestion:** Ensure that `reason` is correctly set based on `refusal_reason` to maintain accurate cancellation information.
+
+2. **Line 2028-2029 in _cancel_working_passive:**
+   - **Issue:** After handling exceptions, the code proceeds to record a new client order and read the projection, which might interfere with the existing state if the order is already partially filled.
+   - **Suggestion:** Verify the current state of the projection before proceeding to avoid state conflicts.
+
+3. **Line 2472-2475 in _settle_terminal_passive:**
+   - **Issue:** The code attempts to read a stale projection and apply protections, which could overwrite existing state if the projection is already in a different condition.
+   - **Suggestion:** Implement checks to ensure the projection is in the expected state before applying new protections.
+
+4. **Line 2481-2483 in _settle_terminal_passive:**
+   - **Issue:** The code raises an error if a filled row lacks a recorded final fill, which might not account for all possible reasons for this scenario.
+   - **Suggestion:** Consider additional error conditions or log more detailed information to handle this case more comprehensively.
+
+5. **Line 2514 in _settle_terminal_passive:**
+   - **Issue:** The code applies interim protection regardless of the order's current state, which might not be necessary and could conflict with existing conditions.
+   - **Suggestion:** Only apply protection if the order is in a partially filled state and no other conditions apply.
+
+**Summary of Findings:**
+
+- **Lines 2021-2023:** Potential issue with setting `reason` to `None` incorrectly.
+- **Lines 2028-2029:** Risk of interfering with existing projection state.
+- **Lines 2472-2475:** Possible overwrite of existing projection state.
+- **Lines 2481-2483:** Incomplete handling of scenarios where a filled row lacks a recorded fill.
+- **Line 2514:** Unnecessary application of protection in all partially filled states.
+
+**Final Answer:**
+
+The code contains potential issues in exception handling, state management, and reason assignment. Specifically:
+
+1. **Lines 2021-2023:** Incorrectly setting `reason` to `None` may bypass proper cancellation communication.
+2. **Lines 2028-2029:** Risk of interfering with existing projection state.
+3. **Lines 2472-2475:** Potential overwrite of projection state.
+4. **Lines 2481-2483:** Incomplete handling of filled row scenarios.
+5. **Line 2514:** Unnecessary protection application.
+
+These issues could lead to incorrect outcomes or miscommunication, requiring adjustments in state checks, exception handling, and reason assignment.
+
+```python
+# Sample code with comments addressing potential issues
+def _cancel_working_passive(self, ...):
+    try:
+        if exception.type == KillReTripConflict:
+            reason = "passive_kill_re trip"
+        elif exception.type == released_reservation_conflict:
+            reason = "passive_released"
+        else:
+            reason = "unknown"
+        if reason == "passive_kill_re trip":
+            self._reason = reason
+        elif reason == "passive_released":
+            self._reason = reason
+        else:
+            self._reason = "unknown"
+    except Exception as e:
+        self._reason = str(e)
+    finally:
+        if self._projection.status == ExecutionStatus.PARTIALLY_FILLED:
+            self._arm_interim_passive_protection(...)
+        self._settle_residual(...)
+```
+
+This revised code includes proper exception handling, correct reason assignment, and checks to prevent state interference.

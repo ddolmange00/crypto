@@ -1,0 +1,4 @@
+.............................                                            [100%]
+29 passed, 237 deselected in 6.52s
+
+{"evidence": "C:\\Users\\ddolm\\orca\\crypto\\pipeline\\results\\session_20260911_algorithm_continuation_bundle\\s12_ab\\enrollment_qa_20260911_r4.json", "exit_code": 0, "source_unchanged": true, "source_changes": []}

@@ -1,0 +1,15 @@
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+........................................................................ [ 81%]
+...............................................F.                        [100%]
+================================== FAILURES ===================================
+_ test_actual_cancelled_unfilled_campaign_remains_visible_with_unknown_order_coverage _
+tests\auto_trade\learn\test_trade_campaign_attribution.py:398: in test_actual_cancelled_unfilled_campaign_remains_visible_with_unknown_order_coverage
+    assert after.state == "unfunded" and "order_coverage_unknown" in after.reasons
+E   AssertionError: assert ('failed_birth' == 'unfunded'
+E     
+E     - unfunded
+E     + failed_birth)
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/learn/test_trade_campaign_attribution.py::test_actual_cancelled_unfilled_campaign_remains_visible_with_unknown_order_coverage
+1 failed, 264 passed in 222.60s (0:03:42)

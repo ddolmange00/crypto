@@ -80,12 +80,22 @@ from auto_trade.learn.attribution import (
     RegretKind,
     aggregate_realized_economics,
     attribute_position,
+    derive_cash_capture,
+    CashCapture,
+    CASH_CAPTURE_KEYS,
+    cash_capture_payload,
+    derive_cash_path_capture,
+    validate_cash_capture_v2,
 )
+from auto_trade.infra.effect_store import cash_path_digest
+from auto_trade.learn.events import build_event
 from auto_trade.learn.excursion_stats import (
+    MARK_PATH_BASIS,
     ExcursionMeasures,
     PositionExcursion,
     SqlitePositionExcursionStore,
     derive_excursion,
+    derive_mark_path_excursion,
 )
 from auto_trade.manage.charter import kappa_scale_for
 from auto_trade.manage.journal import ManageDecisionRecord, decision_record_digest
@@ -94,6 +104,7 @@ from auto_trade.manage.kill_counterfactual import (
     DISPOSITION_OBSERVED,
 )
 import auto_trade.learn.attribution as _attribution_module
+import auto_trade.learn.excursion_stats as _excursion_module
 import auto_trade.learn.counterfactual as _counterfactual_module
 import auto_trade.manage.kill_counterfactual as _kill_counterfactual_module
 import auto_trade.manage.journal as _manage_journal_module
@@ -107,6 +118,7 @@ def _review_code_digest() -> str:
     paths = (
         Path(__file__),
         Path(_attribution_module.__file__),
+        Path(_excursion_module.__file__),
         Path(_manage_journal_module.__file__),
     )
     digest = hashlib.sha256()
@@ -138,6 +150,75 @@ def _counterfactual_code_digest() -> str:
 
 
 _COUNTERFACTUAL_CODE_DIGEST = _counterfactual_code_digest()
+
+
+def read_reviews_with_cash_capture(
+    path: str | Path, *, as_of: datetime, limit: Optional[int] = None,
+) -> Tuple[dict, ...]:
+    """Read-only consumer API: immutable verdict plus latest visible capture supplement.
+
+    No constructor, migrations, visibility sealing, or historical UPDATE. Only capture fields
+    are superseded. A historical mixed-R ratio is exposed as legacy_ratio, never recomputed.
+    Older schemas without both review/visibility timestamps attest no visible rows. The table's
+    position_id is authoritative for the returned join key; stored payloads remain unchanged.
+    """
+    if as_of.tzinfo is None or (limit is not None and (type(limit) is not int or limit < 1)):
+        raise ValueError("invalid review cutoff/limit")
+    connection = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("BEGIN")
+        tables = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "exit_reviews" not in tables:
+            return ()
+        columns = {r["name"] for r in connection.execute("PRAGMA table_info(exit_reviews)")}
+        if not {"reviewed_at", "visible_at"}.issubset(columns):
+            return ()
+        rows = connection.execute("SELECT rowid AS ordinal, * FROM exit_reviews").fetchall()
+        supplements = (
+            connection.execute(
+                "SELECT rowid AS ordinal, * FROM cash_capture_supplements_v2 "
+                "WHERE recorded_at <= ? AND visible_at <= ? ORDER BY recorded_at, rowid",
+                (as_of.timestamp(), as_of.timestamp()),
+            ).fetchall() if "cash_capture_supplements_v2" in tables else ()
+        )
+        connection.execute("COMMIT")
+    finally:
+        connection.close()
+    latest = {}
+    for row in supplements:
+        payload = json.loads(row["payload_json"])
+        validate_cash_capture_v2(payload)
+        if cash_path_digest([row["position_id"], payload, row["code_digest"]]) != row["revision_id"]:
+            raise ExitReviewConflict("cash supplement source digest mismatch")
+        latest[row["position_id"]] = (row, payload)
+    eligible = [
+        row for row in rows if row["reviewed_at"] is not None and row["visible_at"] is not None
+        and datetime.fromisoformat(row["reviewed_at"]) <= as_of
+        and datetime.fromisoformat(row["visible_at"]) <= as_of
+    ]
+    eligible.sort(key=lambda row: (datetime.fromisoformat(row["reviewed_at"]), row["ordinal"]),
+                  reverse=True)
+    output = []
+    for row in eligible[:limit]:
+        payload = json.loads(row["payload_json"])
+        if payload.get("capture_metric_version") == "cash_capture.v1":
+            _record_from_row(row)  # retain the exact v1 strict-null/terminal evidence contract
+        if payload.get("capture_metric_version") is None and payload.get("capture_ratio") is not None:
+            payload["legacy_ratio"] = payload["capture_ratio"]
+            payload["capture_ratio"] = None
+        if row["position_id"] in latest:
+            supplement, fields = latest[row["position_id"]]
+            payload.update(fields)
+            payload["capture_supplement_id"] = supplement["revision_id"]
+            payload["capture_supplement_available_at"] = datetime.fromtimestamp(
+                supplement["visible_at"], timezone.utc,
+            ).isoformat()
+        if payload.get("capture_metric_version") == "cash_capture.v2":
+            validate_cash_capture_v2(payload)
+        payload["position_id"] = row["position_id"]
+        output.append(payload)
+    return tuple(output)
 
 logger = logging.getLogger(__name__)
 
@@ -195,16 +276,11 @@ def verdict_for(regret_kind: RegretKind) -> str:
 def capture_ratio(
     realized_net_r: Optional[float], peak_favorable_r: Optional[float]
 ) -> Optional[float]:
-    """실현 ÷ 보유중 최고점 = 벌 수 있었던 것 중 실제로 챙긴 비율. 판정 불가면 ``None``.
+    """Legacy scalar division, retained solely for historical research reproducibility.
 
-    대표님 2026-07-26: "너무 익절을 빨리한다는 뜻 아니야?" — 그 질문을 상시 계기판으로 만든 값이다.
-    1.0 = 꼭지에서 청산 · 0.4 = 60% 반납 · 음수 = 수익권 갔다가 손실로 마감.
-
-    ``None`` 을 돌려주는 경우(0 이나 1 로 위장하지 않는다 — 결측을 값으로 바꾸면 집계 평균이 조용히
-    오염된다):
-      * 실현 R 또는 피크가 결측/비유한 → 분자·분모 자체가 없음
-      * **피크 <= 0** → 한 번도 유리하게 가지 않은 포지션. "얼마를 뱉었나"라는 질문이 성립하지 않고
-        (뱉을 것이 없었다), 0 으로 나누거나 부호가 뒤집힌 비율을 만들어 통계를 망친다.
+    These arguments do NOT prove comparable R bases or path coverage. The exit-review producer
+    uses ``derive_cash_capture`` instead. This helper must not label a ratio as cash captured or
+    regenerate missing historical values. Negative historical outputs remain unclamped.
     """
     if realized_net_r is None or peak_favorable_r is None:
         return None
@@ -242,6 +318,54 @@ def marks_to_post_exit_candles(
             )
         )
     return tuple(candles)
+
+
+def _entry_per_unit_risk(fills: Sequence[ShadowFillRecord]) -> Optional[float]:
+    """1R in PRICE for this position: the ORIGINAL entry's ``initial_risk_cash / quantity``.
+
+    This is the denominator ``app/manage_execution._favorable_r`` pins for the position's whole
+    life — an ADD deliberately does NOT re-base it (re-basing would reset a proven runner's R). ADD
+    fills are therefore excluded here, and the mark-path excursion lands in the SAME EntryR unit the
+    decision-sampled series is already in. ``None`` when no ENTRY fill carries a usable risk.
+    """
+    entries = tuple(fill for fill in fills if fill.action is OrderAction.ENTRY)
+    if not entries:
+        return None
+    quantity = math.fsum(float(fill.quantity) for fill in entries)
+    risk_cash = math.fsum(float(fill.initial_risk_cash) for fill in entries)
+    if not math.isfinite(quantity) or quantity <= 0.0:
+        return None
+    if not math.isfinite(risk_cash) or risk_cash <= 0.0:
+        return None
+    return risk_cash / quantity
+
+
+def _average_entry_schedule(
+    fills: Sequence[ShadowFillRecord],
+) -> Tuple[Tuple[datetime, float], ...]:
+    """The running average entry price and the instant each value took effect.
+
+    One entry per quantity-INCREASING fill (ENTRY/ADD), which is exactly where the reference price
+    of ``favorable_r`` moves; a REDUCE drops open quantity without touching the average entry, so
+    it contributes no basis change. Malformed fills (non-positive quantity/price) are skipped rather
+    than folded into an average they would corrupt.
+    """
+    schedule: List[Tuple[datetime, float]] = []
+    quantity = 0.0
+    notional = 0.0
+    for fill in sorted(
+        (f for f in fills if f.action in (OrderAction.ENTRY, OrderAction.ADD)),
+        key=lambda f: (f.observed_at, f.event_id),
+    ):
+        size, price = float(fill.quantity), float(fill.price)
+        if not math.isfinite(size) or size <= 0.0:
+            continue
+        if not math.isfinite(price) or price <= 0.0:
+            continue
+        quantity += size
+        notional += size * price
+        schedule.append((fill.observed_at, notional / quantity))
+    return tuple(schedule)
 
 
 def birth_cell_key(fills: Sequence[ShadowFillRecord]) -> Optional[CellKey]:
@@ -350,12 +474,24 @@ class ExitReviewRecord:
     # 포획률 계측 (2026-07-26 — 대표님 "너무 익절을 빨리한다"의 상시 계기판).
     # ``peak_favorable_r`` = 보유 **중** 도달했던 최대 유리 이동(EntryR). markout_* 은 청산 *이후*
     # 경로라 "먹을 수 있었는데 뱉은 양"을 못 잰다 — 그 분모가 여기 있다.
-    # ``capture_ratio`` = realized_net_r / peak_favorable_r. 1.0=꼭지 청산, 0.4=60% 반납, 음수=수익권
-    # 갔다가 손실 마감. 피크가 0 이하(한 번도 유리하게 안 감)면 비율이 의미 없으므로 ``None``
-    # (0 이나 1 로 위장하면 집계 평균이 오염된다 — 결측은 결측으로).
-    # 실측 기준선(2026-07-26, 99건): 승자 포획률 **중앙값 39%**, 승자 평균 MFE 1.097R → 실현 0.428R.
+    # Unversioned historical ratios divided BlendedR by EntryR: preserve their bytes, but never
+    # pool them with versioned cash evidence. New rows explicitly carry availability and basis.
     peak_favorable_r: Optional[float] = None
     capture_ratio: Optional[float] = None
+    capture_metric_version: Optional[str] = None
+    capture_status: Optional[str] = None
+    capture_basis: Optional[str] = None
+    capture_coverage: Optional[str] = None
+    capture_reason: Optional[str] = None
+    capture_terminal_net_pnl: Optional[float] = None
+    capture_peak_net_pnl: Optional[float] = None
+    capture_path_basis: Optional[str] = None
+    capture_knowledge_basis: Optional[str] = None
+    capture_sample_count: Optional[int] = None
+    capture_expected_sample_count: Optional[int] = None
+    capture_max_gap_seconds: Optional[float] = None
+    capture_source_digest: Optional[str] = None
+    capture_quote_asset: Optional[str] = None
     # 보유-중 여정 계측 (M-A, 2026-09-05 — 대표님 "R 을 미리 정하지 말고 유동적으로"의 데이터 반쪽).
     # 셋 다 청산 *이전*, 봇이 그 순간 실제로 본 값(결정 저널 ``favorable_r`` / ``max_favorable_r``)
     # 에서만 접는다 — markout(청산 이후)은 여기 섞이지 않는다.
@@ -371,6 +507,28 @@ class ExitReviewRecord:
     peak_giveback_r: Optional[float] = None
     time_to_peak_seconds: Optional[float] = None
     excursion_sample_count: Optional[int] = None
+    excursion_basis: Optional[str] = None
+    excursion_coverage: Optional[str] = None
+    excursion_max_gap_seconds: Optional[float] = None
+    # 마크 경로 여정 계측 (U2-4, 2026-09-13) — 위 7개와 **같은 양을 다른 증거로** 잰 두 번째 계열이다.
+    # 위 계열은 결정이 journal 된 순간들만 본다: 두 manage 틱 사이에 열렸다 닫힌 낙폭은 아예 존재한 적이
+    # 없는 것이 된다(실제로 MAE 가 과소 보고된다). 이 계열은 포지션이 열려 있던 구간의 **관측 마크
+    # 시계열**을 같은 EntryR 단위로 접어 그 사이를 메운다(``learn.excursion_stats.
+    # derive_mark_path_excursion``). 둘은 **절대 한 분위수에 섞지 않는다** — 측정계가 다르다.
+    #
+    # ``mark_path_basis`` = ``mark_path_entry_r``(항상), ``mark_path_coverage`` = ``mark_sampled``
+    # (절대 "complete" 가 아니다 — 이것도 표본 경로이지 시장의 진짜 극값이 아니다),
+    # ``mark_path_max_gap_seconds`` = 보유구간 양 끝을 포함한 최대 미관측 구간.
+    # ``None`` = 정직한 결측(마크 부재 / 리스크 분모 부재) → payload 에서 키 자체가 빠져 구버전 row 와
+    # byte-identical 하다.
+    mark_path_mfe_r: Optional[float] = None
+    mark_path_mae_r: Optional[float] = None
+    mark_path_peak_giveback_r: Optional[float] = None
+    mark_path_time_to_peak_seconds: Optional[float] = None
+    mark_path_sample_count: Optional[int] = None
+    mark_path_basis: Optional[str] = None
+    mark_path_coverage: Optional[str] = None
+    mark_path_max_gap_seconds: Optional[float] = None
     # 손익 귀속 사슬 (P2-D0-c, 2026-07-26) — WHOSE trade this verdict judges. The four
     # :class:`~auto_trade.scenario.edge.CellKey` axes of the position's BIRTH cell, flattened one
     # scalar per axis, read from the ENTRY fills at verdict time (:func:`birth_cell_key`).
@@ -431,6 +589,31 @@ class ExitReviewRecord:
     review_config_digest: Optional[str] = None
 
     def __post_init__(self) -> None:
+        if self.capture_metric_version == "cash_capture.v2":
+            validate_cash_capture_v2({key: getattr(self, key) for key in CASH_CAPTURE_KEYS})
+        elif self.capture_metric_version is not None:
+            if (
+                self.capture_metric_version != "cash_capture.v1"
+                or self.capture_status != "unavailable"
+                or self.capture_basis != "position_lifecycle_net_cash_quote"
+                or self.capture_ratio is not None
+            ):
+                raise ValueError("cash_capture.v1 cannot claim an available path ratio")
+            if self.capture_coverage == "terminal_only":
+                if (self.capture_reason != "liquidatable_cash_path_not_recorded"
+                        or isinstance(self.capture_terminal_net_pnl, bool)
+                        or not isinstance(self.capture_terminal_net_pnl, (int, float))
+                        or not math.isfinite(self.capture_terminal_net_pnl)):
+                    raise ValueError("terminal_only capture requires verified finite terminal cash")
+            elif self.capture_coverage != "unavailable" or (
+                self.capture_terminal_net_pnl is not None or self.capture_reason not in {
+                    "position_not_closed", "fill_identity_invalid", "fill_quantity_invalid",
+                    "funding_incomplete", "terminal_cash_missing", "terminal_cash_does_not_reconcile",
+                }
+            ):
+                raise ValueError("unavailable capture requires a failure reason and no terminal cash")
+        elif any(getattr(self, key) is not None for key in _CAPTURE_KEYS):
+            raise ValueError("cash capture evidence requires its metric version")
         fill_ids = tuple(str(value).strip() for value in self.source_fill_event_ids)
         decision_ids = tuple(str(value).strip() for value in self.source_decision_ids)
         if any(not value for value in (*fill_ids, *decision_ids)):
@@ -773,6 +956,31 @@ _EXCURSION_KEYS: Tuple[str, ...] = (
     "peak_giveback_r",
     "time_to_peak_seconds",
     "excursion_sample_count",
+    "excursion_basis",
+    "excursion_coverage",
+    "excursion_max_gap_seconds",
+)
+
+# The U2-4 mark-path excursion axes — the SECOND labelled series, serialized under the same sparse
+# discipline so a pre-slice payload stays byte-identical.
+_MARK_PATH_KEYS: Tuple[str, ...] = (
+    "mark_path_mfe_r",
+    "mark_path_mae_r",
+    "mark_path_peak_giveback_r",
+    "mark_path_time_to_peak_seconds",
+    "mark_path_sample_count",
+    "mark_path_basis",
+    "mark_path_coverage",
+    "mark_path_max_gap_seconds",
+)
+
+_CAPTURE_KEYS: Tuple[str, ...] = (
+    "capture_metric_version", "capture_status", "capture_basis", "capture_coverage",
+    "capture_reason", "capture_terminal_net_pnl",
+    "capture_peak_net_pnl", "capture_path_basis", "capture_knowledge_basis",
+    "capture_sample_count", "capture_expected_sample_count", "capture_max_gap_seconds",
+    "capture_source_digest",
+    "capture_quote_asset",
 )
 
 _SOURCE_KEYS: Tuple[str, ...] = (
@@ -848,7 +1056,9 @@ def _payload_json(record: ExitReviewRecord) -> str:
     # P2-D0-c cell axes are SPARSE: present only when the birth cell resolved. An unresolvable cell
     # therefore serializes to the EXACT pre-slice bytes, so a re-presented legacy payload is an
     # idempotent no-op rather than a false :class:`ExitReviewConflict`.
-    for key in _CELL_KEYS + _EXCURSION_KEYS + _KILL_KEYS + _SOURCE_KEYS:
+    for key in (
+        _CELL_KEYS + _EXCURSION_KEYS + _MARK_PATH_KEYS + _CAPTURE_KEYS + _KILL_KEYS + _SOURCE_KEYS
+    ):
         value = getattr(record, key)
         if value is not None:
             payload[key] = value
@@ -895,7 +1105,9 @@ class SqliteExitReviewStore:
         # 슬라이스 이전과 byte-identical 하다 — dormant 플래그가 아니라 "미배선" 상태다.
         excursion_store: SqlitePositionExcursionStore | None = None,
         knowledge_clock=None,
+        cash_capture_ledger=None,
     ) -> None:
+        self._cash_capture_ledger = cash_capture_ledger
         if horizon_bars <= 0:
             raise ValueError("horizon_bars must be positive")
         if not math.isfinite(regret_threshold_r) or regret_threshold_r < 0:
@@ -947,6 +1159,21 @@ class SqliteExitReviewStore:
                     time.sleep(0.05 * (attempt + 1))
             connection.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS cash_capture_supplements_v2 (
+                    revision_id TEXT PRIMARY KEY,
+                    position_id TEXT NOT NULL,
+                    prior_revision_id TEXT,
+                    recorded_at REAL NOT NULL,
+                    visible_at REAL,
+                    code_digest TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cash_supplement_position
+                    ON cash_capture_supplements_v2(position_id, recorded_at);
+                CREATE TABLE IF NOT EXISTS cash_capture_ledger_deliveries_v2 (
+                    revision_id TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS exit_reviews (
                     position_id TEXT PRIMARY KEY,
                     symbol TEXT NOT NULL,
@@ -1117,6 +1344,93 @@ class SqliteExitReviewStore:
             rows = connection.execute(query, params).fetchall()
         return tuple(_record_from_row(row) for row in rows)
 
+    def _record_cash_supplement(self, position_id: str, capture: CashCapture, now: datetime) -> None:
+        payload = cash_capture_payload(capture)
+        validate_cash_capture_v2(payload)
+        revision_id = cash_path_digest([position_id, payload, self._review_code_digest])
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                existing = connection.execute(
+                    "SELECT revision_id FROM cash_capture_supplements_v2 WHERE revision_id = ?",
+                    (revision_id,),
+                ).fetchone()
+                if existing is None:
+                    prior = connection.execute(
+                        "SELECT revision_id FROM cash_capture_supplements_v2 WHERE position_id = ? "
+                        "ORDER BY recorded_at DESC, rowid DESC LIMIT 1", (position_id,),
+                    ).fetchone()
+                    recorded_at = max(now, self._knowledge_clock())
+                    connection.execute(
+                        "INSERT INTO cash_capture_supplements_v2 VALUES (?, ?, ?, ?, NULL, ?, ?)",
+                        (revision_id, position_id, None if prior is None else prior["revision_id"],
+                         recorded_at.timestamp(), self._review_code_digest,
+                         json.dumps(payload, sort_keys=True, allow_nan=False)),
+                    )
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        self.reconcile_cash_capture_ledger(position_id=position_id)
+
+    def reconcile_cash_capture_ledger(self, *, position_id: Optional[str] = None) -> int:
+        """Deliver every pending immutable revision, including pre-seal/ack crash recovery.
+
+        Acknowledgements are separate from source payloads. A crash after ledger append but before
+        acknowledgement retries the same envelope; the ledger's idempotent append owns deduplication.
+        The batch caller drains all positions even when today's fill/source readers return nothing.
+        """
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                connection.execute(
+                    "UPDATE cash_capture_supplements_v2 SET visible_at = MAX(?, recorded_at) "
+                    "WHERE visible_at IS NULL", (self._knowledge_clock().timestamp(),),
+                )
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+            if self._cash_capture_ledger is None:
+                return 0
+            query = (
+                "SELECT source.* FROM cash_capture_supplements_v2 source "
+                "LEFT JOIN cash_capture_ledger_deliveries_v2 delivered "
+                "ON delivered.revision_id = source.revision_id "
+                "WHERE delivered.revision_id IS NULL AND source.visible_at IS NOT NULL"
+            )
+            parameters = ()
+            if position_id is not None:
+                query += " AND source.position_id = ?"
+                parameters = (position_id,)
+            saved_rows = connection.execute(query + " ORDER BY source.rowid", parameters).fetchall()
+        delivered = 0
+        for saved in saved_rows:
+            payload = json.loads(saved["payload_json"])
+            validate_cash_capture_v2(payload)
+            revision_id = saved["revision_id"]
+            if cash_path_digest([saved["position_id"], payload, saved["code_digest"]]) != revision_id:
+                raise ExitReviewConflict("cash supplement source digest mismatch")
+            at = datetime.fromtimestamp(saved["visible_at"], timezone.utc)
+            event = build_event(
+                event_type="cash_capture.supplement", source="cash_capture",
+                source_sequence=revision_id,
+                payload=dict(payload, revision_id=revision_id,
+                             prior_revision_id=saved["prior_revision_id"]),
+                event_time=at, observed_at=at, ingested_at=at, available_at=at,
+                position_id=saved["position_id"], schema_version=2,
+            )
+            self._cash_capture_ledger.append(event)
+            with self._connect() as connection:
+                connection.execute(
+                    "INSERT OR IGNORE INTO cash_capture_ledger_deliveries_v2 VALUES (?, ?)",
+                    (revision_id, event.event_id),
+                )
+            delivered += 1
+        return delivered
+
     def _reviewed_ids(self) -> frozenset[str]:
         with self._connect() as connection:
             rows = connection.execute("SELECT position_id FROM exit_reviews").fetchall()
@@ -1132,6 +1446,7 @@ class SqliteExitReviewStore:
         mark_reader: MarkSeriesReader,
         now: datetime,
         kill_reader: Optional[KillEpisodeReader] = None,
+        cash_path_reader=None,
     ) -> int:
         """Review every CLOSED, markout-mature, not-yet-reviewed position; return rows written.
 
@@ -1140,6 +1455,10 @@ class SqliteExitReviewStore:
         here writes any trading/decision state — only the ``exit_reviews`` verdict rows.
         """
         _aware(now, "now")
+        try:
+            self.reconcile_cash_capture_ledger()
+        except Exception:
+            logger.warning("cash supplement index recovery deferred", exc_info=True)
         fills = tuple(
             fill
             for fill in fill_reader.read_shadow_fills(as_of=now)
@@ -1167,6 +1486,16 @@ class SqliteExitReviewStore:
         already = self._reviewed_ids()
         written = 0
         for position_id, position_fills in grouped.items():
+            capture = None
+            if cash_path_reader is not None:
+                try:
+                    capture = derive_cash_path_capture(
+                        position_fills, cash_path_reader.read_cash_path(position_id, as_of=now),
+                    )
+                    self._record_cash_supplement(position_id, capture, now)
+                except Exception:
+                    logger.warning("cash path review deferred position=%s", position_id, exc_info=True)
+                    continue
             if position_id in already:
                 continue
             try:
@@ -1177,6 +1506,7 @@ class SqliteExitReviewStore:
                     mark_reader=mark_reader,
                     now=now,
                     kill_episodes=tuple(kill_episodes.get(position_id, ())),
+                    cash_capture=capture,
                 ):
                     written += 1
             except ExitReviewConflict:
@@ -1208,6 +1538,7 @@ class SqliteExitReviewStore:
         mark_reader: MarkSeriesReader,
         now: datetime,
         kill_episodes: Sequence[KillEpisode] = (),
+        cash_capture: Optional[CashCapture] = None,
     ) -> bool:
         exit_fills = tuple(fill for fill in fills if fill.action in _EXIT_ACTIONS)
         if exit_fills and not all(fill.funding_complete for fill in exit_fills):
@@ -1273,7 +1604,34 @@ class SqliteExitReviewStore:
             ),
             opened_at=attribution.opened_at,
             peak_favorable_r=attribution.peak_favorable_r,
+            closed_at=closed_at,
         )
+        # U2-4: the SAME holding interval, folded from the observation plane's marks instead of
+        # the decision journal. ``marks_after`` takes a KNOWLEDGE cut (``until``), not an event
+        # upper bound, so the window's event side is closed here: marks strictly after the open and
+        # at-or-before the close, known no later than the review clock the rest of this verdict uses.
+        # Nothing post-close can reach it, so the PIT contract is the decision series' contract.
+        mark_path = ExcursionMeasures(
+            mfe_r=None, mae_r=None, peak_giveback_r=None, time_to_peak_seconds=None,
+            sample_count=0, basis=MARK_PATH_BASIS,
+        )
+        if attribution.opened_at is not None and _side.lower() in ("long", "short"):
+            in_trade_marks = tuple(
+                (observed_at, price)
+                for observed_at, price in mark_reader.marks_after(
+                    symbol, attribution.opened_at, until=now
+                )
+                if observed_at <= closed_at
+            )
+            mark_path = derive_mark_path_excursion(
+                in_trade_marks,
+                side=_side.lower(),
+                per_unit_risk_price=_entry_per_unit_risk(fills),
+                entry_basis=_average_entry_schedule(fills),
+                opened_at=attribution.opened_at,
+                closed_at=closed_at,
+            )
+        capture = cash_capture if cash_capture is not None else derive_cash_capture(fills)
         kill = _join_kill_episodes(
             kill_episodes,
             fills=fills,
@@ -1309,15 +1667,28 @@ class SqliteExitReviewStore:
             terminal_action=attribution.terminal_action,
             terminal_reason=attribution.terminal_reason,
             peak_favorable_r=attribution.peak_favorable_r,
-            capture_ratio=capture_ratio(
-                attribution.economics.realized_net_r, attribution.peak_favorable_r
-            ),
+            **cash_capture_payload(capture),
             mae_r=excursion.mae_r,
             peak_giveback_r=excursion.peak_giveback_r,
             time_to_peak_seconds=excursion.time_to_peak_seconds,
             excursion_sample_count=(
                 excursion.sample_count if excursion.sample_count else None
             ),
+            excursion_basis=excursion.basis,
+            excursion_coverage=excursion.coverage,
+            excursion_max_gap_seconds=excursion.max_gap_seconds,
+            mark_path_mfe_r=mark_path.mfe_r,
+            mark_path_mae_r=mark_path.mae_r,
+            mark_path_peak_giveback_r=mark_path.peak_giveback_r,
+            mark_path_time_to_peak_seconds=mark_path.time_to_peak_seconds,
+            mark_path_sample_count=(
+                mark_path.sample_count if mark_path.sample_count else None
+            ),
+            mark_path_basis=mark_path.basis if mark_path.sample_count else None,
+            mark_path_coverage=(
+                mark_path.coverage if mark_path.sample_count else None
+            ),
+            mark_path_max_gap_seconds=mark_path.max_gap_seconds,
             cell_strategy_id=None if cell is None else cell.strategy_id,
             cell_regime=None if cell is None else cell.regime,
             cell_side=None if cell is None else cell.side.value,
@@ -1732,6 +2103,7 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         markout_final_r=payload["markout_final_r"],
         peak_favorable_r=payload.get("peak_favorable_r"),
         capture_ratio=payload.get("capture_ratio"),
+        **{key: payload.get(key) for key in _CAPTURE_KEYS},
         markout_peak_r=payload.get("markout_peak_r"),
         markout_peak_offset_seconds=payload.get("markout_peak_offset_seconds"),
         markout_trough_r=payload.get("markout_trough_r"),
@@ -1757,6 +2129,12 @@ def _record_from_row(row: sqlite3.Row) -> ExitReviewRecord:
         peak_giveback_r=payload.get("peak_giveback_r"),
         time_to_peak_seconds=payload.get("time_to_peak_seconds"),
         excursion_sample_count=payload.get("excursion_sample_count"),
+        excursion_basis=payload.get("excursion_basis"),
+        excursion_coverage=payload.get("excursion_coverage"),
+        excursion_max_gap_seconds=payload.get("excursion_max_gap_seconds"),
+        # Sparse U2-4 mark-path axes: absent -> None (a pre-slice row, or a position whose holding
+        # interval recorded no usable mark). Never reconstructed on read.
+        **{key: payload.get(key) for key in _MARK_PATH_KEYS},
         # Sparse P2-KX kill-join axes: absent -> None (a pre-slice row, or a position that never met
         # a kill while open).
         kill_epoch=payload.get("kill_epoch"),

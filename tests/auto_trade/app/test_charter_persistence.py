@@ -62,8 +62,16 @@ _SPEC = ManagementCharterSpec(
 
 
 def _seed_scenario(path, *, spec=_SPEC) -> None:
-    """Persist the intent's scenario row so the fill lane can read its charter declaration."""
-    SqliteScenarioStore(path).write_candidate(replace(_scenario(), charter_spec=spec))
+    """Persist the intent's scenario row so the fill lane can read its charter declaration.
+
+    Every store the harness opens on this file runs on the fixture's virtual clock
+    (``_build``: "wall-clock scenario INSERTs cannot be visible to an evaluation in
+    historical NOW"), so this second writer must too — a wall-clock receipt here parks the
+    durable visibility fence in the future and the pipeline's own writes are then refused.
+    """
+    SqliteScenarioStore(path, knowledge_clock=lambda: NOW).write_candidate(
+        replace(_scenario(), charter_spec=spec)
+    )
 
 
 def _charter_row(path) -> tuple:

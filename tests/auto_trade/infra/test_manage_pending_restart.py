@@ -128,6 +128,59 @@ def _fill_count(path, client_order_id) -> int:
     return int(row[0])
 
 
+def test_execution_identity_reads_one_owner_without_history_or_writes(tmp_path, monkeypatch):
+    path = tmp_path / "identity.sqlite3"
+    cutoff = NOW + timedelta(seconds=20)
+    store = SqliteEffectStore(path, knowledge_clock=lambda: cutoff)
+    entry, projection, _decision, _lease_value = _open_position(store, path)
+    reduce = _reduce(entry, projection, quantity=entry.quantity * 0.5,
+                     client_order_id="identity-reduce")
+    store.prepare_management(reduce)
+    with sqlite3.connect(path) as connection:
+        before = tuple(connection.iterdump())
+
+    def forbid_clock():
+        pytest.fail("identity lookup must not observe or seal a new clock")
+
+    connect = store._connect
+
+    def connect_without_history():
+        connection = connect()
+        # An actual SQLite authorizer makes a hidden full-fill-history scan fail.
+        connection.set_authorizer(lambda action, table, *_args:
+            sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "shadow_account_fills"
+            else sqlite3.SQLITE_OK)
+        return connection
+
+    monkeypatch.setattr(store, "_connect", connect_without_history)
+    monkeypatch.setattr(store, "_knowledge_clock", forbid_clock)
+    assert store.read_execution_order_identity(entry.client_order_id, as_of=cutoff) == (
+        _position_id(entry), OrderAction.ENTRY)
+    assert store.read_execution_order_identity(reduce.client_order_id, as_of=cutoff) == (
+        _position_id(entry), OrderAction.REDUCE)
+    assert store.read_execution_order_identity("unknown-order", as_of=cutoff) is None
+    with sqlite3.connect(path) as connection:
+        assert tuple(connection.iterdump()) == before
+
+
+@pytest.mark.parametrize("unsealed", [False, True])
+def test_execution_identity_rejects_future_or_unsealed_runtime(tmp_path, unsealed):
+    path = tmp_path / "identity-fence.sqlite3"
+    cutoff = NOW + timedelta(seconds=20)
+    store = SqliteEffectStore(path, knowledge_clock=lambda: cutoff)
+    entry, _projection, _decision, _lease_value = _open_position(store, path)
+    if unsealed:
+        with sqlite3.connect(path) as connection:
+            connection.execute("UPDATE effect_transitions_v1 SET visible_at=NULL")
+    with sqlite3.connect(path) as connection:
+        before = tuple(connection.iterdump())
+    with pytest.raises(ApprovalConflict, match="unsealed|newer|future"):
+        store.read_execution_order_identity(entry.client_order_id,
+            as_of=cutoff if unsealed else cutoff - timedelta(seconds=1))
+    with sqlite3.connect(path) as connection:
+        assert tuple(connection.iterdump()) == before
+
+
 def _flatten_order(entry_order, projection, *, client_order_id: str):
     approval = ManagementApproval(
         management_approval_id=f"flatten-{client_order_id}",
@@ -1162,6 +1215,10 @@ def test_stale_exit_sweep_seals_the_orphan_before_a_second_frame(tmp_path) -> No
     store.prepare_management(first)
     assert store.claim(first, _reduce_context(first), lease).acquired
     assert _pending(store, entry_order) is not None
+    from auto_trade.infra.exposure_targets import _book
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        assert [row["client_order_id"] for row in _book(connection)["orders"]] == [first.client_order_id]
 
     sealed = store.abandon_stale_management_exit(
         first.client_order_id, NOW + timedelta(seconds=6), lease, reason="stale_exit_swept"
@@ -1169,6 +1226,14 @@ def test_stale_exit_sweep_seals_the_orphan_before_a_second_frame(tmp_path) -> No
     assert sealed is True
     assert store.outbox_state(first.client_order_id) is EffectState.DENIED
     assert _pending(store, entry_order) is None  # DENIED 는 pending 스키마에 부재 = 봉인 완료
+    # The projection remains PREPARED, but the authoritative effect can never
+    # execute it. Joint targets/campaign R must agree with the pending reader.
+    assert store.read_projection(first.client_order_id).status is ExecutionStatus.PREPARED
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        book = _book(connection)
+        assert book["orders"] == []
+        assert sum(row["quantity"] for row in book["positions"]) == open_before
     # 멱등: 이미 terminal 인 행의 재봉인은 False(재기록 없음)
     assert (
         store.abandon_stale_management_exit(

@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, time as day_time, timedelta, timezone
 from pathlib import Path
 
 
@@ -128,6 +128,19 @@ def _aware(value: datetime, name: str) -> None:
         raise ValueError(f"{name} must be timezone-aware")
 
 
+def _utc_now() -> datetime:
+    """Default registry clock — a **module-level** function, never a lambda.
+
+    ``SqliteTrialLedger`` crosses a process boundary by value: the parallel batch lane
+    (``replay/batch._batch_replays``) submits the ledger to a *spawn* ``ProcessPoolExecutor``,
+    so every attribute it holds must pickle. A default ``clock=lambda: ...`` is pickled by
+    qualified name and ``SqliteTrialLedger.<lambda>`` does not exist at module scope →
+    ``PicklingError``, i.e. the durable-ledger requirement that gates ``workers=2`` would be
+    satisfied by an object that can never reach the worker (2026-09-13).
+    """
+    return datetime.now(timezone.utc)
+
+
 @dataclass(frozen=True)
 class Campaign:
     campaign_id: str
@@ -187,14 +200,112 @@ class HoldoutAccess:
     trial_id: str = ""
 
 
+@dataclass(frozen=True)
+class TrialWindow:
+    """Physical whole-account KST calendar interval, independent of dataset hashes."""
+    start: date
+    end: date
+
+    def __post_init__(self):
+        if type(self.start) is not date or type(self.end) is not date or self.start >= self.end:
+            raise ValueError("trial window must be a nonempty KST date interval")
+
+
+@dataclass(frozen=True)
+class GrowthLookRequest:
+    candidate_id: str
+    spec_digest: str
+    look_index: int
+    window: TrialWindow
+
+    def __post_init__(self):
+        for name in ("candidate_id", "spec_digest"):
+            value = getattr(self, name)
+            if type(value) is not str or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be canonical nonempty text")
+        if type(self.look_index) is not int or self.look_index < 1 or type(self.window) is not TrialWindow:
+            raise ValueError("growth look needs a positive integer index and typed window")
+
+
+@dataclass(frozen=True)
+class GrowthLookReceipt:
+    trial_id: str
+    campaign_id: str
+    candidate_id: str
+    spec_digest: str
+    look_index: int
+    window: TrialWindow
+    code_digest: str
+    policy_digest: str
+    data_identity: str
+    requested_at: datetime
+    written_at: datetime
+    durable: bool = False
+
+
+def _window_clock(window, trial, requested_at, observed_at, last_written=None):
+    if type(window) is not TrialWindow:
+        raise ValueError("a typed physical trial window is required")
+    _aware(requested_at, "requested_at")
+    _aware(observed_at, "observed_at")
+    end = datetime.combine(window.end, day_time(), tzinfo=timezone(timedelta(hours=9)))
+    if not max(end, trial.created_at) <= requested_at <= observed_at:
+        raise ValueError("window/trial/access must precede the actual registry clock")
+    if last_written is not None and observed_at < last_written:
+        raise ValueError("physical trial registry clock regressed")
+
+
+def _growth_request(growth, window, trial, campaign):
+    if growth is None:
+        return
+    if (type(growth) is not GrowthLookRequest or growth.window != window
+            or trial.hypothesis != "s18:" + growth.spec_digest
+            or campaign.acceptance_spec_digest != growth.spec_digest):
+        raise ValueError("growth registry campaign/trial/spec lineage mismatch")
+
+
+def _growth_receipt(growth, trial, access, written, *, durable=False):
+    return GrowthLookReceipt(trial.trial_id, trial.campaign_id, growth.candidate_id,
+        growth.spec_digest, growth.look_index, growth.window, trial.code_digest,
+        trial.config_digest, trial.data_digest, access.requested_at, written, durable)
+
+
+class _GrowthBoundLedger:
+    """Adapter for the EXISTING acceptance loader guard; no statistical evaluator here."""
+    def __init__(self, ledger, spec):
+        self.ledger = ledger
+        self.request = GrowthLookRequest(spec.candidate_id, spec.digest, spec.look_index,
+                                        TrialWindow(spec.window_start, spec.window_end))
+
+    def register_campaign(self, campaign):
+        return self.ledger.register_campaign(campaign)
+
+    def open_final_holdout(self, trial, **kwargs):
+        return self.ledger.open_final_holdout(trial, window=self.request.window, growth=self.request, **kwargs)
+
+
 class InMemoryTrialLedger:
     """Same contract as :class:`SqliteTrialLedger` (the durable one) — tests/ephemeral use."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, clock=_utc_now) -> None:
         self._lock = threading.RLock()
         self._campaigns: dict[str, Campaign] = {}
         self._trials: dict[str, TrialRecord] = {}
         self._holdout_access: dict[str, HoldoutAccess] = {}
+        self._clock = clock
+        self._windows: dict[str, tuple[TrialWindow, datetime]] = {}
+        self._growth_looks: dict[str, GrowthLookReceipt] = {}
+
+    def for_growth(self, spec):
+        return _GrowthBoundLedger(self, spec)
+
+    def read_growth_look(self, trial_id):
+        with self._lock:
+            return self._growth_looks.get(trial_id)
+
+    def next_growth_look_index(self):
+        with self._lock:
+            return len(self._holdout_access) + 1
 
     def register_campaign(self, campaign: Campaign) -> Campaign:
         with self._lock:
@@ -206,7 +317,7 @@ class InMemoryTrialLedger:
             self._campaigns[campaign.campaign_id] = campaign
             return campaign
 
-    def append_trial(self, trial: TrialRecord) -> TrialRecord:
+    def append_trial(self, trial: TrialRecord, *, window: TrialWindow | None = None) -> TrialRecord:
         if trial.mode == TRIAL_MODE_FINAL_HOLDOUT:
             raise RuntimeError(_append_only_research_message())
         with self._lock:
@@ -222,7 +333,13 @@ class InMemoryTrialLedger:
             if existing is not None:
                 if not _same_trial(existing, trial):
                     raise RuntimeError("trial id conflict")
+                if window is not None and (trial.trial_id not in self._windows or self._windows[trial.trial_id][0] != window):
+                    raise RuntimeError("physical trial window conflict; no retroactive attestation")
                 return existing
+            if window is not None:
+                observed = self._clock()
+                _window_clock(window, trial, observed, observed, max((w[1] for w in self._windows.values()), default=None))
+                self._windows[trial.trial_id] = (window, observed)
             self._trials[trial.trial_id] = trial
             return trial
 
@@ -233,6 +350,8 @@ class InMemoryTrialLedger:
         requested_at: datetime,
         reason: str,
         data_identity: str,
+        window: TrialWindow | None = None,
+        growth: GrowthLookRequest | None = None,
     ) -> HoldoutAccess:
         """Spend this campaign's final holdout ONCE — sealed on the DATA, not on the names.
 
@@ -263,6 +382,7 @@ class InMemoryTrialLedger:
             campaign = self._campaigns.get(campaign_id)
             if campaign is None:
                 raise RuntimeError("campaign does not exist")
+            _growth_request(growth, window, trial, campaign)
             spent_here = self._holdout_access.get(campaign_id)
             if spent_here is not None:
                 # 같은 런의 재실행만 멱등이다 — 그 판정 근거는 **열람이 이 행에 결속돼 있다**는
@@ -273,6 +393,15 @@ class InMemoryTrialLedger:
                     and bound is not None
                     and _same_trial(bound, trial)
                 ):
+                    if window is not None:
+                        recorded = self._windows.get(trial.trial_id)
+                        if recorded is None or recorded[0] != window:
+                            raise RuntimeError("physical trial window conflict; no retroactive attestation")
+                        _window_clock(window, trial, requested_at, self._clock(),
+                                      max(w[1] for w in self._windows.values()))
+                        if growth is not None and self._growth_looks.get(trial.trial_id) != _growth_receipt(
+                                growth, trial, spent_here, recorded[1]):
+                            raise RuntimeError("growth look receipt conflict; no retroactive attestation")
                     return spent_here
                 raise RuntimeError(
                     "campaign is sealed: final holdout was already accessed"
@@ -329,6 +458,17 @@ class InMemoryTrialLedger:
             # **다른 시험**뿐이다(같은 id·다른 정체성 = 충돌).
             if trial.trial_id in self._trials:
                 raise RuntimeError("trial id conflict")
+            if window is not None:
+                observed = self._clock()
+                _window_clock(window, trial, requested_at, observed,
+                              max((w[1] for w in self._windows.values()), default=None))
+                if any(tid not in self._windows for tid in self._trials) or any(
+                        a.trial_id not in self._windows for a in self._holdout_access.values()):
+                    raise RuntimeError("physical trial history is unattested; legacy windows are unknown")
+                if any(window.start < w.end and w.start < window.end for w, _ in self._windows.values()):
+                    raise RuntimeError("physical evaluation window was already consumed")
+                if growth is not None and growth.look_index != len(self._holdout_access) + 1:
+                    raise RuntimeError("global growth look index conflict")
             access = HoldoutAccess(
                 campaign_id=campaign_id,
                 holdout_id=campaign.final_holdout_id,
@@ -339,6 +479,10 @@ class InMemoryTrialLedger:
             )
             self._holdout_access[campaign_id] = access
             self._trials[trial.trial_id] = trial
+            if window is not None:
+                self._windows[trial.trial_id] = (window, observed)
+                if growth is not None:
+                    self._growth_looks[trial.trial_id] = _growth_receipt(growth, trial, access, observed)
             return access
 
 
@@ -354,10 +498,31 @@ class SqliteTrialLedger:
     the use is committed durably, so a restart cannot re-open an already-spent holdout.
     """
 
-    def __init__(self, path: str | Path, *, connect_timeout: float = 1.0) -> None:
+    def __init__(self, path: str | Path, *, connect_timeout: float = 1.0,
+                 clock=_utc_now) -> None:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
+        self._clock = clock
         self._initialize()
+
+    def for_growth(self, spec):
+        return _GrowthBoundLedger(self, spec)
+
+    def read_growth_look(self, trial_id):
+        connection = self._connect()
+        try:
+            row = connection.execute("SELECT * FROM growth_look_registrations_v1 WHERE trial_id=?", (trial_id,)).fetchone()
+            return None if row is None else _growth_from_row(row)
+        finally:
+            connection.close()
+
+    def next_growth_look_index(self):
+        """Advisory next k; open_final_holdout performs the authoritative atomic CAS."""
+        connection = self._connect()
+        try:
+            return connection.execute("SELECT COUNT(*)+1 FROM holdout_access").fetchone()[0]
+        finally:
+            connection.close()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
@@ -403,6 +568,21 @@ class SqliteTrialLedger:
                     reason TEXT NOT NULL,
                     data_identity TEXT NOT NULL DEFAULT '',
                     trial_id TEXT
+                );
+                CREATE TABLE IF NOT EXISTS physical_trial_windows_v1 (
+                    trial_id TEXT PRIMARY KEY, window_start TEXT NOT NULL,
+                    window_end TEXT NOT NULL, written_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_physical_trial_window
+                    ON physical_trial_windows_v1(window_start,window_end);
+                CREATE TABLE IF NOT EXISTS growth_look_registrations_v1 (
+                    trial_id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL,
+                    candidate_id TEXT NOT NULL, spec_digest TEXT NOT NULL,
+                    look_index INTEGER NOT NULL UNIQUE CHECK(look_index>0),
+                    window_start TEXT NOT NULL, window_end TEXT NOT NULL,
+                    code_digest TEXT NOT NULL, policy_digest TEXT NOT NULL,
+                    data_identity TEXT NOT NULL, requested_at TEXT NOT NULL,
+                    written_at TEXT NOT NULL
                 );
                 """
             )
@@ -474,7 +654,7 @@ class SqliteTrialLedger:
         finally:
             connection.close()
 
-    def append_trial(self, trial: TrialRecord) -> TrialRecord:
+    def append_trial(self, trial: TrialRecord, *, window: TrialWindow | None = None) -> TrialRecord:
         if trial.mode == TRIAL_MODE_FINAL_HOLDOUT:
             raise RuntimeError(_append_only_research_message())
         connection = self._connect()
@@ -506,8 +686,16 @@ class SqliteTrialLedger:
                 stored = _trial_from_row(row)
                 if not _same_trial(stored, trial):
                     raise RuntimeError("trial id conflict")
+                if window is not None:
+                    row = connection.execute("SELECT * FROM physical_trial_windows_v1 WHERE trial_id=?", (trial.trial_id,)).fetchone()
+                    if row is None or _window_from_row(row) != window:
+                        raise RuntimeError("physical trial window conflict; no retroactive attestation")
                 connection.execute("COMMIT")
                 return stored
+            if window is not None:
+                observed = self._clock()
+                _window_clock(window, trial, observed, observed, _last_window_clock(connection))
+                _insert_window(connection, trial.trial_id, window, observed)
             _insert_trial(connection, trial)
             connection.execute("COMMIT")
             return trial
@@ -529,6 +717,8 @@ class SqliteTrialLedger:
         requested_at: datetime,
         reason: str,
         data_identity: str,
+        window: TrialWindow | None = None,
+        growth: GrowthLookRequest | None = None,
     ) -> HoldoutAccess:
         """Spend the final holdout ONCE, writing its lineage row in the SAME transaction.
 
@@ -547,6 +737,7 @@ class SqliteTrialLedger:
             ).fetchone()
             if campaign is None:
                 raise RuntimeError("campaign does not exist")
+            _growth_request(growth, window, trial, _campaign_from_row(campaign))
             spent = connection.execute(
                 "SELECT * FROM holdout_access WHERE campaign_id = ?",
                 (campaign_id,),
@@ -563,6 +754,16 @@ class SqliteTrialLedger:
                     and _same_trial(_trial_from_row(bound), trial)
                 ):
                     replay = _access_from_row(spent)
+                    if window is not None:
+                        recorded = connection.execute("SELECT * FROM physical_trial_windows_v1 WHERE trial_id=?",
+                                                      (trial.trial_id,)).fetchone()
+                        if recorded is None or _window_from_row(recorded) != window:
+                            raise RuntimeError("physical trial window conflict; no retroactive attestation")
+                        _window_clock(window, trial, requested_at, self._clock(), _last_window_clock(connection))
+                        row = connection.execute("SELECT * FROM growth_look_registrations_v1 WHERE trial_id=?", (trial.trial_id,)).fetchone()
+                        if growth is not None and (row is None or _growth_from_row(row) != _growth_receipt(
+                                growth, trial, replay, datetime.fromisoformat(recorded["written_at"]), durable=True)):
+                            raise RuntimeError("growth look receipt conflict; no retroactive attestation")
                     connection.execute("COMMIT")
                     return replay
                 raise RuntimeError(
@@ -623,6 +824,19 @@ class SqliteTrialLedger:
             ).fetchone()
             if existing is not None:
                 raise RuntimeError("trial id conflict")
+            if window is not None:
+                observed = self._clock()
+                _window_clock(window, trial, requested_at, observed, _last_window_clock(connection))
+                if connection.execute("SELECT 1 FROM trial_records t LEFT JOIN physical_trial_windows_v1 w "
+                    "USING(trial_id) WHERE w.trial_id IS NULL LIMIT 1").fetchone() or connection.execute(
+                    "SELECT 1 FROM holdout_access h LEFT JOIN physical_trial_windows_v1 w USING(trial_id) "
+                    "WHERE w.trial_id IS NULL LIMIT 1").fetchone():
+                    raise RuntimeError("physical trial history is unattested; legacy windows are unknown")
+                if connection.execute("SELECT 1 FROM physical_trial_windows_v1 WHERE window_start<? AND window_end>? LIMIT 1",
+                                      (window.end.isoformat(), window.start.isoformat())).fetchone():
+                    raise RuntimeError("physical evaluation window was already consumed")
+                if growth is not None and growth.look_index != connection.execute("SELECT COUNT(*)+1 FROM holdout_access").fetchone()[0]:
+                    raise RuntimeError("global growth look index conflict")
             access = HoldoutAccess(
                 campaign_id=campaign_id,
                 holdout_id=campaign["final_holdout_id"],
@@ -646,6 +860,14 @@ class SqliteTrialLedger:
             )
             # 같은 트랜잭션 — 열람과 그 계보 행은 함께 커밋되거나 함께 사라진다.
             _insert_trial(connection, trial)
+            if window is not None:
+                _insert_window(connection, trial.trial_id, window, observed)
+                if growth is not None:
+                    receipt = _growth_receipt(growth, trial, access, observed, durable=True)
+                    connection.execute("INSERT INTO growth_look_registrations_v1 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (receipt.trial_id, receipt.campaign_id, receipt.candidate_id, receipt.spec_digest,
+                         receipt.look_index, window.start.isoformat(), window.end.isoformat(), trial.code_digest,
+                         trial.config_digest, trial.data_digest, _iso(requested_at), _iso(observed)))
             connection.execute("COMMIT")
             return access
         except Exception:
@@ -658,6 +880,26 @@ class SqliteTrialLedger:
             raise
         finally:
             connection.close()
+
+
+def _window_from_row(row):
+    return TrialWindow(date.fromisoformat(row["window_start"]), date.fromisoformat(row["window_end"]))
+
+
+def _last_window_clock(connection):
+    value = connection.execute("SELECT MAX(written_at) FROM physical_trial_windows_v1").fetchone()[0]
+    return None if value is None else datetime.fromisoformat(value)
+
+
+def _insert_window(connection, trial_id, window, observed):
+    connection.execute("INSERT INTO physical_trial_windows_v1 VALUES (?,?,?,?)",
+                       (trial_id, window.start.isoformat(), window.end.isoformat(), _iso(observed)))
+
+
+def _growth_from_row(row):
+    return GrowthLookReceipt(row["trial_id"], row["campaign_id"], row["candidate_id"], row["spec_digest"],
+        row["look_index"], _window_from_row(row), row["code_digest"], row["policy_digest"], row["data_identity"],
+        datetime.fromisoformat(row["requested_at"]), datetime.fromisoformat(row["written_at"]), True)
 
 
 def _insert_trial(connection: sqlite3.Connection, trial: TrialRecord) -> None:
@@ -715,4 +957,3 @@ def _trial_from_row(row: sqlite3.Row) -> TrialRecord:
         created_at=datetime.fromisoformat(row["created_at"]),
         mode=row["mode"],
     )
-

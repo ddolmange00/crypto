@@ -1,0 +1,101 @@
+historical transport served no data: no captured depth received by this clock
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+depth census fetch failed symbol=ETHUSDT
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\capture.py", line 354, in build_symbol_frame
+    depth_snapshot = source.depth(symbol, OBI_DEPTH_LIMIT)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\arms\A\00_auto_trade\src\auto_trade\observe\sources\binance_rest.py", line 1246, in depth
+    raise ValueError(f"depth fetch failed for {symbol}: {reason}")
+ValueError: depth fetch failed for ETHUSDT: http_status:404
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]

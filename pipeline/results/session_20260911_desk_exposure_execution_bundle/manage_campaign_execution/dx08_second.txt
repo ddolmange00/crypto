@@ -1,0 +1,14 @@
+.........FF........................                                      [100%]
+================================== FAILURES ===================================
+_ test_fee_rebate_and_signed_slippage_are_reported_without_deducting_again[False] _
+tests\auto_trade\learn\test_trade_campaign_attribution.py:157: in test_fee_rebate_and_signed_slippage_are_reported_without_deducting_again
+    from auto_trade.common import Side
+E   ModuleNotFoundError: No module named 'auto_trade.common'
+_ test_fee_rebate_and_signed_slippage_are_reported_without_deducting_again[True] _
+tests\auto_trade\learn\test_trade_campaign_attribution.py:157: in test_fee_rebate_and_signed_slippage_are_reported_without_deducting_again
+    from auto_trade.common import Side
+E   ModuleNotFoundError: No module named 'auto_trade.common'
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/learn/test_trade_campaign_attribution.py::test_fee_rebate_and_signed_slippage_are_reported_without_deducting_again[False]
+FAILED tests/auto_trade/learn/test_trade_campaign_attribution.py::test_fee_rebate_and_signed_slippage_are_reported_without_deducting_again[True]
+2 failed, 33 passed in 7.43s

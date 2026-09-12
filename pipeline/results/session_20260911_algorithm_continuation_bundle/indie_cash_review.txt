@@ -1,0 +1,16 @@
+[independent-review] model=deepseek-r1:7b via http://localhost:11434/v1  focus=learning-loop
+⚠️ 모델-독립이나 추론력은 gpt-5.5 미만. accepted/rejected/uncertain 3분류 후 실코드 대조하여 채택(0-A/0-D). S0는 ChatGPT-웹 수동검수 교차 권장.
+
+======================================================================
+INDEPENDENT ADVERSARIAL REVIEW  (deepseek-r1:7b, non-Claude)
+======================================================================
+The code in `validate_cash_capture_v2` performs several checks to validate cash capture evidence, but there are potential vulnerabilities in the validation logic and checks.
+
+** severity: S2 (normal) **
+
+The code lacks explicit validation for certain edge cases, such as when the gap is zero or when the ratio is exactly 1. Additionally, the checks for sample counts and cash values could be more comprehensive to prevent manipulation. The code does not verify the source of the data beyond the digest, which could be a vector for attacks.
+
+** VERDICT: S0 present? yes **
+
+The code does not explicitly check for real-money leaks or bypassing policy_break, but the checks for sample counts and cash values could inadvertently allow manipulation that bypasses these safeguards.
+======================================================================

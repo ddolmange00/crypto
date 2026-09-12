@@ -1,0 +1,1 @@
+[error] openai 라이브러리 필요: pip install openai

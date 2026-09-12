@@ -54,8 +54,9 @@ from auto_trade.entry.lifecycle import (
     LegState,
     reduce_leg,
 )
-from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
+from auto_trade.infra.visibility_clock import attest_visibility_clock
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
     EntryExecutionPreference,
@@ -70,6 +71,7 @@ from auto_trade.scenario.models import (
     ThesisKind,
     PriceBand,
     ScenarioCandidate,
+    ScenarioHypothesis,
     TargetSpec,
     ThesisPlan,
     TriggerSpec,
@@ -405,6 +407,10 @@ def _candidate_payload(candidate: ScenarioCandidate) -> dict:
         "thesis_plan": _thesis_payload(candidate.thesis_plan),
         "market_overlays": list(candidate.market_overlays),
         "charter_spec": _charter_spec_payload(candidate.charter_spec),
+        **({"closed_setup_source_digest": candidate.closed_setup_source_digest}
+           if candidate.closed_setup_source_digest is not None else {}),
+        **({"closed_setup_at": candidate.closed_setup_at.isoformat()}
+           if candidate.closed_setup_at is not None else {}),
     }
 
 
@@ -464,7 +470,8 @@ def geometry_digest_from_payload(payload: dict) -> str:
     setup 이 쇼크 경계마다 SUPERSEDE 폭주·대기창 리셋; ceiling 은 targets[0].band 복제라
     정보 0), ``charter_spec``/``leg.on_fail``/``add_reserve_frac``(안정성 미검증 — 과소
     편입은 false NOOP=보수적 고정, 과잉 편입은 dedup 파괴라 비대칭적으로 안전한 쪽).
-    이들의 변화는 유지되는 최초 row 의 값이 대표한다.
+    이 제외 목록은 v4 geometry 지문의 역사적 계약이다. 실행 선언의 변경은 별도의
+    ``semantic_digest_from_payload``가 비교하며 geometry 컬럼/버전은 그대로 유지한다.
     """
     exit_policy = payload["payoff"].get("exit_policy")
     doc = {
@@ -507,6 +514,41 @@ def geometry_digest_from_payload(payload: dict) -> str:
     ).hexdigest()
 
 
+def semantic_digest_from_payload(payload: dict) -> str:
+    """Fingerprint declared execution premises, independently of the v4 geometry.
+
+    Thesis condition labels are contract keys (including not-yet-evaluable labels),
+    not prose or observed truth values. Their order/duplicates do not change the
+    declared set. Blueprint identity/version, leg failure policy and allocation
+    declarations must also survive a same-geometry rescan.
+
+    Claim/path wording, frame/evidence/anchor IDs, overlays, clocks/durations, ATR
+    noise and birth-derived exit/charter context retain their original-row semantics.
+    Changing those policies requires a blueprint version change, not hashing every
+    observation. This is a dedup key, NOT an intent/approval revision token.
+
+    Derive both sides from candidate_json inside the write transaction: no stored
+    column, migration or restart backfill can drift from this contract.
+    """
+    thesis = payload["thesis_plan"]
+    doc = {
+        "schema": 1,
+        "blueprint_id": payload["blueprint_id"],
+        "blueprint_version": payload["blueprint_version"],
+        "disqualifiers": sorted(set(thesis["disqualifiers"])),
+        "eligibility_conditions": sorted(set(thesis["eligibility_conditions"])),
+        "leg_failure_policies": [
+            {"role": leg["role"], "on_fail": leg["on_fail"]}
+            for leg in payload["legs"]
+        ],
+        "leg_fractions": payload["allocation"]["leg_fractions"],
+        "add_reserve_frac": payload["allocation"]["add_reserve_frac"],
+    }
+    return hashlib.sha256(
+        json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 def deserialize_candidate(encoded: str) -> ScenarioCandidate:
     payload = json.loads(encoded)
     return ScenarioCandidate(
@@ -541,6 +583,9 @@ def deserialize_candidate(encoded: str) -> ScenarioCandidate:
         # charter existed is legitimately absent and must stay readable. Absent -> no charter, which
         # is exactly the legacy state (no threshold depends on it).
         charter_spec=_charter_spec_from(payload.get("charter_spec")),
+        closed_setup_source_digest=payload.get("closed_setup_source_digest"),
+        closed_setup_at=(None if payload.get("closed_setup_at") is None
+                         else datetime.fromisoformat(payload["closed_setup_at"])),
     )
 
 
@@ -567,6 +612,59 @@ def deserialize_runtime(encoded: str) -> LegRuntime:
         last_occurred_at=datetime.fromisoformat(payload["last_occurred_at"]),
         seen_event_ids=frozenset(payload["seen_event_ids"]),
     )
+
+
+def serialize_validation(validation: ValidationCursor) -> str:
+    """Encode an explicit validation proof; this store does not evaluate market history."""
+    if not isinstance(validation, ValidationCursor):
+        raise ValueError("validation must be a ValidationCursor")
+    return json.dumps({
+        "contract_digest": validation.contract_digest,
+        "timeframe": validation.timeframe,
+        "evaluated_through": validation.evaluated_through.isoformat(),
+        "available_at": validation.available_at.isoformat(),
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def deserialize_validation(encoded: Optional[str]) -> Optional[ValidationCursor]:
+    """NULL/corrupt proof means unknown, without discarding its leg or READY intent."""
+    if encoded is None:
+        return None
+    try:
+        payload = json.loads(encoded)
+        return ValidationCursor(
+            contract_digest=payload["contract_digest"],
+            timeframe=payload["timeframe"],
+            evaluated_through=datetime.fromisoformat(payload["evaluated_through"]),
+            available_at=datetime.fromisoformat(payload["available_at"]),
+        )
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        _LOG.warning("scenario_store: unreadable validation cursor; history unknown (%s)", error)
+        return None
+
+
+def _leg_validation_matches(
+    connection: sqlite3.Connection, scenario_id: str, leg_id: str,
+    validation: ValidationCursor, *, expected_revision: int,
+    expected_validation: Optional[ValidationCursor],
+) -> bool:
+    """Read/compare under the caller's BEGIN IMMEDIATE lock, including corrupt-as-unknown."""
+    row = connection.execute(
+        "SELECT revision, validation_json FROM scenario_legs WHERE scenario_id = ? AND leg_id = ?",
+        (scenario_id, leg_id),
+    ).fetchone()
+    if row is None or row["revision"] != expected_revision:
+        return False
+    current = deserialize_validation(row["validation_json"])
+    if current != expected_validation:
+        return False
+    if current is not None:
+        if validation.available_at < current.available_at:
+            raise ValueError("validation available_at must not retreat")
+        if (validation.contract_digest, validation.timeframe) == (current.contract_digest, current.timeframe):
+            if validation.evaluated_through < current.evaluated_through:
+                raise ValueError("validation evaluated_through must not retreat for the same contract/timeframe")
+    return True
 
 
 # ── EntryIntent codec (durable intent outbox — byte-stable round-trip) ──
@@ -695,6 +793,7 @@ class StoredLeg:
     leg_id: str
     runtime: LegRuntime
     revision: int
+    validation: Optional[ValidationCursor] = None
 
 
 @dataclass(frozen=True)
@@ -717,6 +816,91 @@ def _evidence_time_us(value: datetime, name: str) -> int:
     _require_aware(value, name)
     delta = value.astimezone(timezone.utc) - _EVIDENCE_EPOCH
     return (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+@dataclass(frozen=True)
+class ScenarioLegRuntimeReceiptV1:
+    """The original physical write of one runtime revision; not a market receipt."""
+
+    scenario_id: str
+    leg_id: str
+    revision: int
+    runtime: LegRuntime
+    runtime_json: str
+    runtime_digest: str
+    written_at: datetime
+    visible_at: Optional[datetime]
+    schema_version: int = 1
+
+
+class LegRuntimeReceiptUnavailable(ValueError):
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"leg runtime receipt unavailable: {reason}")
+
+
+def _leg_runtime_receipt(row: Mapping[str, object]) -> ScenarioLegRuntimeReceiptV1:
+    """Validate stored original bytes, including pending rows during seal recovery."""
+    runtime = deserialize_runtime(row["runtime_json"])
+    if (type(row["schema_version"]) is not int or row["schema_version"] != 1
+            or type(row["revision"]) is not int or type(runtime.revision) is not int
+            or (runtime.scenario_id, runtime.leg_id, runtime.revision) != (
+                row["scenario_id"], row["leg_id"], row["revision"])
+            or serialize_runtime(runtime) != row["runtime_json"]
+            or hashlib.sha256(row["runtime_json"].encode("utf-8")).hexdigest() != row["runtime_digest"]):
+        raise ValueError("leg runtime receipt identity or raw digest differs")
+    written, visible = row["written_at_us"], row["visible_at_us"]
+    if (type(written) is not int
+            or written < _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at")
+            or (visible is not None and (type(visible) is not int or visible < written))):
+        raise ValueError("leg runtime receipt physical clocks differ")
+    return ScenarioLegRuntimeReceiptV1(
+        scenario_id=runtime.scenario_id, leg_id=runtime.leg_id, revision=runtime.revision,
+        runtime=runtime, runtime_json=row["runtime_json"], runtime_digest=row["runtime_digest"],
+        written_at=_EVIDENCE_EPOCH + timedelta(microseconds=written),
+        visible_at=None if visible is None else _EVIDENCE_EPOCH + timedelta(microseconds=visible),
+    )
+
+
+def read_leg_runtime_receipt(
+    connection: sqlite3.Connection, scenario_id: str, leg_id: str, *, as_of: datetime,
+) -> ScenarioLegRuntimeReceiptV1:
+    """Verify the exact current leg in the caller's transaction, without any writes.
+
+    A single join reads runtime + receipt together. A newer/unsealed current head
+    cannot fall back to an older historical revision. No BEGIN/COMMIT, row-factory
+    change, migration, clock observation or legacy backfill belongs to this read.
+    SQLite/IO errors propagate; unavailable source evidence has an explicit reason.
+    """
+    _evidence_time_us(as_of, "as_of")
+    tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' "
+        "AND name IN ('scenario_legs','scenario_leg_runtime_receipts_v1')")}
+    if len(tables) != 2:
+        raise LegRuntimeReceiptUnavailable("legacy_schema")
+    cursor = connection.execute("""SELECT l.runtime_json AS current_runtime_json,
+        l.revision AS current_revision, r.* FROM scenario_legs l
+        LEFT JOIN scenario_leg_runtime_receipts_v1 r ON r.scenario_id=l.scenario_id
+            AND r.leg_id=l.leg_id AND r.revision=l.revision
+        WHERE l.scenario_id=? AND l.leg_id=?""", (scenario_id, leg_id))
+    row = cursor.fetchone()
+    if row is None:
+        raise LegRuntimeReceiptUnavailable("missing_leg")
+    values = dict(zip((item[0] for item in cursor.description), row))
+    if values["revision"] is None:
+        raise LegRuntimeReceiptUnavailable("missing_receipt")
+    try:
+        receipt = _leg_runtime_receipt(values)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise LegRuntimeReceiptUnavailable("invalid_receipt") from exc
+    if (receipt.scenario_id != scenario_id or receipt.leg_id != leg_id
+            or receipt.revision != values["current_revision"]
+            or receipt.runtime_json != values["current_runtime_json"]):
+        raise LegRuntimeReceiptUnavailable("current_runtime_mismatch")
+    if receipt.visible_at is None:
+        raise LegRuntimeReceiptUnavailable("unsealed")
+    if receipt.written_at > as_of or receipt.visible_at > as_of:
+        raise LegRuntimeReceiptUnavailable("future")
+    return receipt
 
 
 def _entry_evidence_pair(candidate_json: str, intent_json: str) -> tuple[ScenarioCandidate, EntryIntent]:
@@ -832,6 +1016,142 @@ def read_entry_evidence(
         connection.close()
 
 
+def _declaration_candidate(encoded: str) -> tuple[ScenarioCandidate, dict]:
+    """Decode a carried declaration without rewriting its original JSON bytes."""
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("entry declaration duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"entry declaration nonfinite JSON constant: {value}")
+
+    payload = json.loads(encoded, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    if type(payload["blueprint_version"]) is not int:
+        raise ValueError("entry declaration blueprint_version must be INTEGER")
+    candidate = deserialize_candidate(encoded)
+    for key in ("scenario_id", "strategy_id", "symbol", "blueprint_id"):
+        if payload[key] != getattr(candidate, key):
+            raise ValueError(f"entry declaration {key} is not normalized")
+    return candidate, payload
+
+
+def _entry_declaration_record(row: Mapping[str, object]) -> dict[str, object]:
+    """Validate the immutable first withdrawal, including an unfinished seal.
+
+    Raw SHA256 binds the complete carried JSON; the two existing digests prove the
+    narrower same-geometry/different-declaration relation. No legacy row is rehashed
+    or given a withdrawal merely by reading it.
+    """
+    try:
+        result = dict(row)
+        if type(result["schema_version"]) is not int or result["schema_version"] != 1:
+            raise ValueError("unsupported entry declaration schema_version")
+        if type(result["geometry_version"]) is not int or result["geometry_version"] != 4:
+            raise ValueError("unsupported entry declaration geometry_version")
+        originals = []
+        for prefix in ("original", "proposed"):
+            raw = result[f"{prefix}_candidate_json"]
+            candidate, payload = _declaration_candidate(raw)
+            for suffix, expected in (
+                ("candidate_sha256", hashlib.sha256(raw.encode("utf-8")).hexdigest()),
+                ("semantic_digest", semantic_digest_from_payload(payload)),
+                ("geometry_digest", geometry_digest_from_payload(payload)),
+            ):
+                if result[f"{prefix}_{suffix}"] != expected:
+                    raise ValueError(f"entry declaration {prefix}_{suffix} mismatch")
+            originals.append(candidate)
+        original, proposed = originals
+        if result["scenario_id"] != original.scenario_id:
+            raise ValueError("entry declaration original scenario_id mismatch")
+        if result["proposed_scenario_id"] != proposed.scenario_id:
+            raise ValueError("entry declaration proposed scenario_id mismatch")
+        if original.scenario_id == proposed.scenario_id:
+            raise ValueError("entry declaration must preserve distinct candidate identities")
+        if (original.symbol, original.strategy_id, original.side) != (
+            proposed.symbol, proposed.strategy_id, proposed.side
+        ):
+            raise ValueError("entry declaration owner mismatch")
+        if result["original_geometry_digest"] != result["proposed_geometry_digest"]:
+            raise ValueError("entry declaration geometry mismatch")
+        if result["original_semantic_digest"] == result["proposed_semantic_digest"]:
+            raise ValueError("entry declaration semantics did not change")
+        if proposed.created_at < original.created_at:
+            raise ValueError("entry declaration proposal precedes original")
+        if (original.blueprint_id == proposed.blueprint_id
+                and proposed.blueprint_version < original.blueprint_version):
+            raise ValueError("entry declaration blueprint version regressed")
+        recorded = result["recorded_at_us"]
+        if type(recorded) is not int:
+            raise ValueError("entry declaration recorded_at_us must be INTEGER")
+        _EVIDENCE_EPOCH + timedelta(microseconds=recorded)
+        if recorded < max(
+            _evidence_time_us(original.created_at, "original.created_at"),
+            _evidence_time_us(proposed.created_at, "proposed.created_at"),
+        ):
+            raise ValueError("entry declaration recorded clock precedes source timestamps")
+        visible = result["visible_at_us"]
+        if visible is not None:
+            if type(visible) is not int:
+                raise ValueError("entry declaration visible_at_us must be INTEGER")
+            _EVIDENCE_EPOCH + timedelta(microseconds=visible)
+            if visible < recorded:
+                raise ValueError("entry declaration visible clock precedes recorded clock")
+        return result
+    except (KeyError, TypeError, AttributeError, OverflowError) as exc:
+        raise ValueError(f"invalid entry declaration: {exc}") from exc
+
+
+class EntryDeclarationInvalid(ValueError):
+    """An explicit declaration record cannot be trusted; it grants no new permission."""
+
+
+def entry_declaration_denial(
+    connection: sqlite3.Connection, scenario_id: str, *, decision_as_of: datetime,
+) -> str | None:
+    """Current ENTRY execution guard on the caller's transaction, not a PIT query.
+
+    A future/unsealed withdrawal requires reevaluation; it must not disappear behind
+    a historical cutoff. Missing legacy/standalone tables carry no explicit withdrawal.
+    Callers own the write fence and restrict this guard to ENTRY, excluding ADD and
+    reconciliation of already accepted maker fills. Corruption is never permission.
+    """
+    cutoff = _evidence_time_us(decision_as_of, "decision_as_of")
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    try:
+        if cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_declaration_withdrawals'"
+        ).fetchone() is None:
+            return None
+        try:
+            row = cursor.execute(
+                "SELECT * FROM entry_declaration_withdrawals WHERE scenario_id = ?", (scenario_id,),
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such column" in str(exc):
+                raise EntryDeclarationInvalid("invalid entry declaration table schema") from exc
+            raise
+        if row is None:
+            return None
+        try:
+            record = _entry_declaration_record(row)
+        except ValueError as exc:
+            raise EntryDeclarationInvalid(str(exc)) from exc
+        if record["scenario_id"] != scenario_id:
+            raise EntryDeclarationInvalid("entry declaration requested identity mismatch")
+        if record["visible_at_us"] is None:
+            return "entry_declaration_unsealed"
+        if cutoff < record["recorded_at_us"] or cutoff < record["visible_at_us"]:
+            return "entry_declaration_clock_stale"
+        return "intent_semantic_stale"
+    finally:
+        cursor.close()
+
+
 class LegRevisionMismatch(ValueError):
     """CAS 무결성 위반 — per-row 격리로 삼키지 않고 read 전체를 죽이는 유일한 read 오류.
 
@@ -840,7 +1160,9 @@ class LegRevisionMismatch(ValueError):
     거래하면 stuck leg 위에 mutation 이 쌓인다. fail-loud 유지(기존 tripwire 계약)."""
 
 
-def _stored_leg_from_row(leg_id: str, runtime_json: str, revision: int) -> StoredLeg:
+def _stored_leg_from_row(
+    leg_id: str, runtime_json: str, revision: int, validation_json: Optional[str] = None,
+) -> StoredLeg:
     """Build a StoredLeg, asserting the revision column agrees with the serialized runtime.
 
     The ``revision`` column and ``runtime.revision`` are written together under one CAS, so
@@ -854,7 +1176,37 @@ def _stored_leg_from_row(leg_id: str, runtime_json: str, revision: int) -> Store
             f"leg revision mismatch: column={revision} runtime={runtime.revision} "
             f"(scenario={runtime.scenario_id} leg={leg_id})"
         )
-    return StoredLeg(leg_id=leg_id, runtime=runtime, revision=revision)
+    return StoredLeg(
+        leg_id=leg_id, runtime=runtime, revision=revision,
+        validation=deserialize_validation(validation_json),
+    )
+
+
+def _hypothesis_set_digest(hypotheses: Tuple[ScenarioHypothesis, ...]) -> str:
+    return hashlib.sha256(json.dumps(sorted((item.hypothesis_id, item.digest) for item in hypotheses),
+                                    separators=(",", ":")).encode()).hexdigest()
+
+
+def hypothesis_set_history(
+    connection: sqlite3.Connection, *, symbol: str, as_of: datetime, limit: int = 100,
+) -> list[dict]:
+    """Read existing sealed sets without constructing a writer or migrating the DB."""
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("hypothesis history limit must be in [1,1000]")
+    cutoff = _evidence_time_us(as_of, "as_of")
+    cursor = connection.cursor()
+    cursor.row_factory = sqlite3.Row
+    try:
+        if cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hypothesis_sets'").fetchone() is None:
+            return []
+        rows = cursor.execute("""SELECT * FROM hypothesis_sets WHERE symbol=?
+            AND as_of_us<=? AND written_at_us<=? AND visible_at_us<=? ORDER BY seq DESC LIMIT ?""",
+            (symbol, cutoff, cutoff, cutoff, limit)).fetchall()
+        return [{"set_digest": row["set_digest"], "as_of_us": row["as_of_us"],
+                 "available_at_us": row["visible_at_us"],
+                 "hypotheses": json.loads(row["payload_json"])} for row in rows]
+    finally:
+        cursor.close()
 
 
 class SqliteScenarioStore:
@@ -867,6 +1219,8 @@ class SqliteScenarioStore:
         self._knowledge_clock = knowledge_clock if knowledge_clock is not None else lambda: datetime.now(timezone.utc)
         self._pool = SqliteConnectionPool(self._path, timeout=10, name="scenario_store")
         self._initialize()
+        self._seal_campaign_archives()
+        self._seal_leg_runtime_receipts()
 
     def _connect(self) -> sqlite3.Connection:
         return self._pool.connect()
@@ -875,6 +1229,102 @@ class SqliteScenarioStore:
         """Close the pooled connections this store opened (teardown; safe to repeat)."""
 
         self._pool.close()
+
+    def _record_leg_runtime_receipt(
+        self, connection: sqlite3.Connection, runtime: LegRuntime, *, written_at: Optional[datetime] = None,
+    ) -> Optional[int]:
+        """Append only after the original runtime INSERT/CAS wins, in that same TX.
+
+        Returns the physical clock this write actually observed, or ``None`` when the exact
+        same revision bytes are already recorded: an identical replay is a no-op that samples
+        no clock and rewrites nothing, and only a DIFFERENT payload under the same identity is
+        a conflict. That is the shape the sibling ``scenario_candidate_receipts_v1`` write uses
+        (``write_candidate``); the BEFORE INSERT trigger stays as the raw-SQL fence behind it.
+
+        The stored ``written_at_us`` floors that observation at the event it records, so a
+        receipt is never dated before its own runtime event (``_leg_runtime_receipt`` enforces
+        that invariant on read), while the visibility fence keeps seeing only the physical
+        clock — the event floor never becomes the clock.
+        """
+        if not connection.in_transaction:
+            raise RuntimeError("leg runtime receipt requires its source write transaction")
+        encoded = serialize_runtime(runtime)
+        prior = connection.execute(
+            "SELECT runtime_json FROM scenario_leg_runtime_receipts_v1 "
+            "WHERE scenario_id=? AND leg_id=? AND revision=?",
+            (runtime.scenario_id, runtime.leg_id, runtime.revision)).fetchone()
+        if prior is not None:
+            if prior["runtime_json"] != encoded:
+                raise ValueError("leg runtime receipt immutable identity conflict")
+            return None  # exact replay: no new clock observation, no rewrite
+        actual = self._knowledge_clock() if written_at is None else written_at
+        observed = _evidence_time_us(actual, "knowledge_clock")
+        written = max(observed, _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at"))
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        attest_visibility_clock(connection, "scenario_leg_runtime", observed / 1e6)
+        connection.execute("""INSERT INTO scenario_leg_runtime_receipts_v1
+            (scenario_id,leg_id,revision,runtime_json,runtime_digest,written_at_us,visible_at_us,schema_version)
+            VALUES (?,?,?,?,?,?,NULL,1)""",
+            (runtime.scenario_id, runtime.leg_id, runtime.revision, encoded, digest, written))
+        return observed
+
+    def _seal_leg_runtime_receipts(self) -> None:
+        """Publish committed pending revisions at actual recovery time, never reconstruct them."""
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            rows = connection.execute("SELECT * FROM scenario_leg_runtime_receipts_v1 "
+                                      "WHERE visible_at_us IS NULL").fetchall()
+            if not rows:
+                connection.execute("COMMIT")
+                return  # A sealed retry observes no clock and changes no row.
+            for row in rows:
+                _leg_runtime_receipt(row)  # stored bytes must still parse before they become visible
+            visible = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+            attest_visibility_clock(connection, "scenario_leg_runtime", visible / 1e6)
+            # A receipt whose event floor is still ahead of the actual clock becomes visible at
+            # that floor — the same MAX(written_at, ?) seal the candidate archive uses — so the
+            # fence above records the physical observation and the row never predates its event.
+            connection.execute("UPDATE scenario_leg_runtime_receipts_v1 "
+                               "SET visible_at_us=MAX(written_at_us,?) WHERE visible_at_us IS NULL",
+                               (visible,))
+            connection.execute("COMMIT")
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def _seal_leg_runtime_receipts_soft(self) -> None:
+        try:
+            self._seal_leg_runtime_receipts()
+        except Exception:
+            try:
+                _LOG.warning("leg runtime source CAS committed; receipt seal remains pending", exc_info=True)
+            except Exception:
+                pass  # A logger failure cannot misreport a durable CAS result.
+
+    def _seal_campaign_archives(self) -> None:
+        """Recovery fence for candidate receipts and pruned campaign lifecycles."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table, scope in (("scenario_candidate_receipts_v1", "scenario_candidates"),
+                                 ("campaign_episode_archives_v1", "campaign_episodes")):
+                if (connection.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() is None
+                        or connection.execute(f"SELECT 1 FROM {table} WHERE visible_at IS NULL LIMIT 1").fetchone() is None):
+                    continue
+                actual = self._knowledge_clock()
+                _require_aware(actual, "campaign source clock")
+                attest_visibility_clock(connection, scope, actual.timestamp())
+                connection.execute(f"UPDATE {table} SET visible_at=MAX(written_at,?) WHERE visible_at IS NULL",
+                                   (actual.timestamp(),))
+
+    def _seal_campaign_archives_soft(self) -> None:
+        try:
+            self._seal_campaign_archives()
+        except Exception:
+            _LOG.warning("campaign source COMMIT may have succeeded; receipt/archive seal remains pending", exc_info=True)
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -900,9 +1350,39 @@ class SqliteScenarioStore:
                     leg_id TEXT NOT NULL,
                     runtime_json TEXT NOT NULL,
                     revision INTEGER NOT NULL,
+                    validation_json TEXT,
                     UNIQUE (scenario_id, leg_id),
                     FOREIGN KEY (scenario_id) REFERENCES scenarios(scenario_id)
                 );
+                -- Runtime history survives source pruning. Legacy rows are not backfilled.
+                CREATE TABLE IF NOT EXISTS scenario_leg_runtime_receipts_v1 (
+                    scenario_id TEXT NOT NULL, leg_id TEXT NOT NULL,
+                    revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0),
+                    runtime_json TEXT NOT NULL, runtime_digest TEXT NOT NULL,
+                    written_at_us INTEGER NOT NULL CHECK(typeof(written_at_us)='integer'),
+                    visible_at_us INTEGER CHECK(visible_at_us IS NULL OR
+                        (typeof(visible_at_us)='integer' AND visible_at_us>=written_at_us)),
+                    schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version=1),
+                    PRIMARY KEY (scenario_id,leg_id,revision)
+                );
+                CREATE INDEX IF NOT EXISTS idx_leg_runtime_receipts_pending
+                    ON scenario_leg_runtime_receipts_v1(visible_at_us) WHERE visible_at_us IS NULL;
+                CREATE TRIGGER IF NOT EXISTS leg_runtime_receipt_no_replace
+                BEFORE INSERT ON scenario_leg_runtime_receipts_v1
+                WHEN EXISTS(SELECT 1 FROM scenario_leg_runtime_receipts_v1
+                    WHERE scenario_id=NEW.scenario_id AND leg_id=NEW.leg_id AND revision=NEW.revision)
+                BEGIN SELECT RAISE(ABORT, 'leg runtime receipt immutable identity'); END;
+                CREATE TRIGGER IF NOT EXISTS leg_runtime_receipt_no_delete
+                BEFORE DELETE ON scenario_leg_runtime_receipts_v1
+                BEGIN SELECT RAISE(ABORT, 'leg runtime receipts are permanent'); END;
+                CREATE TRIGGER IF NOT EXISTS leg_runtime_receipt_seal_only
+                BEFORE UPDATE ON scenario_leg_runtime_receipts_v1
+                WHEN OLD.visible_at_us IS NOT NULL OR NEW.visible_at_us IS NULL
+                    OR NEW.scenario_id IS NOT OLD.scenario_id OR NEW.leg_id IS NOT OLD.leg_id
+                    OR NEW.revision IS NOT OLD.revision OR NEW.runtime_json IS NOT OLD.runtime_json
+                    OR NEW.runtime_digest IS NOT OLD.runtime_digest OR NEW.written_at_us IS NOT OLD.written_at_us
+                    OR NEW.schema_version IS NOT OLD.schema_version
+                BEGIN SELECT RAISE(ABORT, 'leg runtime receipt permits only its first seal'); END;
                 CREATE TABLE IF NOT EXISTS intents (
                     intent_id TEXT PRIMARY KEY,
                     intent_json TEXT NOT NULL,
@@ -950,6 +1430,49 @@ class SqliteScenarioStore:
                     OR NEW.recorded_at_us IS NOT OLD.recorded_at_us
                     OR NEW.schema_version IS NOT OLD.schema_version
                 BEGIN SELECT RAISE(ABORT, 'entry evidence permits only its first seal'); END;
+                -- One irreversible withdrawal per immutable episode. Reaping source rows
+                -- cannot erase it; an A -> B -> A proposal cannot restore ENTRY authority.
+                CREATE TABLE IF NOT EXISTS entry_declaration_withdrawals (
+                    scenario_id TEXT PRIMARY KEY NOT NULL,
+                    proposed_scenario_id TEXT NOT NULL,
+                    original_candidate_json TEXT NOT NULL,
+                    proposed_candidate_json TEXT NOT NULL,
+                    original_candidate_sha256 TEXT NOT NULL,
+                    proposed_candidate_sha256 TEXT NOT NULL,
+                    original_semantic_digest TEXT NOT NULL,
+                    proposed_semantic_digest TEXT NOT NULL,
+                    original_geometry_digest TEXT NOT NULL,
+                    proposed_geometry_digest TEXT NOT NULL,
+                    recorded_at_us INTEGER NOT NULL CHECK(typeof(recorded_at_us) = 'integer'),
+                    visible_at_us INTEGER CHECK(visible_at_us IS NULL OR
+                        (typeof(visible_at_us) = 'integer' AND visible_at_us >= recorded_at_us)),
+                    schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version = 1),
+                    geometry_version INTEGER NOT NULL DEFAULT 4 CHECK(geometry_version = 4)
+                );
+                CREATE TRIGGER IF NOT EXISTS entry_declaration_no_replace
+                BEFORE INSERT ON entry_declaration_withdrawals
+                WHEN EXISTS(SELECT 1 FROM entry_declaration_withdrawals WHERE scenario_id = NEW.scenario_id)
+                BEGIN SELECT RAISE(ABORT, 'entry declaration immutable identity'); END;
+                CREATE TRIGGER IF NOT EXISTS entry_declaration_no_delete
+                BEFORE DELETE ON entry_declaration_withdrawals
+                BEGIN SELECT RAISE(ABORT, 'entry declaration is permanent'); END;
+                CREATE TRIGGER IF NOT EXISTS entry_declaration_seal_only
+                BEFORE UPDATE ON entry_declaration_withdrawals
+                WHEN OLD.visible_at_us IS NOT NULL OR NEW.visible_at_us IS NULL
+                    OR NEW.scenario_id IS NOT OLD.scenario_id
+                    OR NEW.proposed_scenario_id IS NOT OLD.proposed_scenario_id
+                    OR NEW.original_candidate_json IS NOT OLD.original_candidate_json
+                    OR NEW.proposed_candidate_json IS NOT OLD.proposed_candidate_json
+                    OR NEW.original_candidate_sha256 IS NOT OLD.original_candidate_sha256
+                    OR NEW.proposed_candidate_sha256 IS NOT OLD.proposed_candidate_sha256
+                    OR NEW.original_semantic_digest IS NOT OLD.original_semantic_digest
+                    OR NEW.proposed_semantic_digest IS NOT OLD.proposed_semantic_digest
+                    OR NEW.original_geometry_digest IS NOT OLD.original_geometry_digest
+                    OR NEW.proposed_geometry_digest IS NOT OLD.proposed_geometry_digest
+                    OR NEW.recorded_at_us IS NOT OLD.recorded_at_us
+                    OR NEW.schema_version IS NOT OLD.schema_version
+                    OR NEW.geometry_version IS NOT OLD.geometry_version
+                BEGIN SELECT RAISE(ABORT, 'entry declaration permits only its first seal'); END;
                 -- Reap-path index: ``reap_expired`` filters ``WHERE expires_at <= now`` every
                 -- watch tick. Without this, that filter is a full table scan; with the unbounded
                 -- accumulation of no-clock-expiry (sentinel) scenarios the scan grew large enough
@@ -978,6 +1501,78 @@ class SqliteScenarioStore:
                 """
             )
             self._migrate_setup_columns(connection)
+            connection.execute("""CREATE TABLE IF NOT EXISTS scenario_candidate_receipts_v1 (
+                scenario_id TEXT PRIMARY KEY, candidate_json TEXT NOT NULL,
+                written_at REAL NOT NULL, visible_at REAL)""")
+            connection.execute("CREATE INDEX IF NOT EXISTS idx_candidate_receipts_unsealed "
+                               "ON scenario_candidate_receipts_v1(visible_at) WHERE visible_at IS NULL")
+            connection.execute("""CREATE TABLE IF NOT EXISTS hypothesis_sets (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                as_of_us INTEGER NOT NULL,
+                set_digest TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                written_at_us INTEGER NOT NULL,
+                visible_at_us INTEGER
+            )""")
+            connection.execute("""CREATE INDEX IF NOT EXISTS idx_hypothesis_sets_symbol
+                ON hypothesis_sets(symbol, seq DESC)""")
+            pending = [row[0] for row in connection.execute(
+                "SELECT scenario_id FROM entry_declaration_withdrawals WHERE visible_at_us IS NULL"
+            ).fetchall()]
+        for scenario_id in pending:
+            self._seal_entry_declaration_soft(scenario_id)
+        self._seal_hypotheses()
+
+    def _seal_hypotheses(self) -> None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM hypothesis_sets WHERE visible_at_us IS NULL LIMIT 1").fetchone() is None:
+                return
+            seal = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+            attest_visibility_clock(connection, "hypothesis_sets", seal / 1e6)
+            connection.execute("""UPDATE hypothesis_sets
+                SET visible_at_us=MAX(?,written_at_us,as_of_us) WHERE visible_at_us IS NULL""", (seal,))
+
+    def read_hypotheses(self, symbol: str, *, as_of: datetime) -> Tuple[ScenarioHypothesis, ...]:
+        with self._connect() as connection:
+            payloads = hypothesis_set_history(connection, symbol=symbol, as_of=as_of, limit=1)
+        return tuple(ScenarioHypothesis.from_payload(item) for item in payloads[0]["hypotheses"]) if payloads else ()
+
+    def record_hypotheses(
+        self, symbol: str, hypotheses: Tuple[ScenarioHypothesis, ...], *, as_of: datetime,
+        previous: Tuple[ScenarioHypothesis, ...] = (),
+    ) -> bool:
+        """CAS the whole normalized set, preserving episode clocks and terminal states."""
+        if any(item.symbol != symbol or item.created_at > as_of for item in hypotheses):
+            raise ValueError("hypothesis set symbol/cutoff mismatch")
+        if len({item.hypothesis_id for item in hypotheses}) != len(hypotheses):
+            raise ValueError("duplicate hypothesis identity")
+        digest = _hypothesis_set_digest(hypotheses)
+        expected = _hypothesis_set_digest(previous)
+        at = _evidence_time_us(as_of, "as_of")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute("""SELECT set_digest,as_of_us FROM hypothesis_sets
+                WHERE symbol=? ORDER BY seq DESC LIMIT 1""", (symbol,)).fetchone()
+            if prior is not None and at < prior["as_of_us"]:
+                raise ValueError("hypothesis write is out of order")
+            inserted = prior is None or prior["set_digest"] != digest
+            if inserted:
+                if prior is not None and prior["set_digest"] != expected:
+                    raise ValueError("hypothesis set revision conflict")
+                written_at_us = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                attest_visibility_clock(connection, "hypothesis_sets", written_at_us / 1e6)
+                connection.execute("""INSERT INTO hypothesis_sets
+                    (symbol,as_of_us,set_digest,payload_json,written_at_us) VALUES (?,?,?,?,?)""", (
+                        symbol, at, digest, json.dumps([item.payload() for item in hypotheses],
+                        sort_keys=True, separators=(",", ":"), allow_nan=False),
+                        written_at_us,
+                    ))
+        # A crash here leaves a committed but invisible set; reopening seals it at
+        # recovery time. It never becomes historically visible at the earlier event.
+        self._seal_hypotheses()
+        return inserted
 
     @staticmethod
     def _migrate_setup_columns(connection: sqlite3.Connection) -> None:
@@ -994,6 +1589,11 @@ class SqliteScenarioStore:
         for column in ("symbol", "strategy_id", "side", "geometry_digest"):
             if column not in columns:
                 connection.execute(f"ALTER TABLE scenarios ADD COLUMN {column} TEXT")
+        leg_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(scenario_legs)").fetchall()
+        }
+        if "validation_json" not in leg_columns:
+            connection.execute("ALTER TABLE scenario_legs ADD COLUMN validation_json TEXT")
         # S07 (R4 2-c): the per-candidate allocation stamp on the intent outbox. Additive; legacy
         # rows stay NULL, which reads as "admitted with no allocation context".
         intent_columns = {
@@ -1091,9 +1691,10 @@ class SqliteScenarioStore:
         전이 규칙 (codex 설계조사 — 원자 BEGIN IMMEDIATE 한 트랜잭션):
 
         * 동일 ``scenario_id`` 실재 → :data:`WRITE_REPLAY_NOOP` (같은 프레임 재생 — advanced leg
-          를 절대 초기화하지 않는 기존 계약 유지).
+          를 절대 초기화하지 않는 기존 계약 유지). 단 semantic 계약이 다르면 ``ValueError``:
+          기존 ID/원장/outbox는 불변이며 의미 개정은 생산자가 새 scenario_id로 전달해야 한다.
         * 같은 setup(symbol×strategy_id×side)의 ACTIVE 형제 중 **전 레그 WAITING/rev0(pristine)**
-          이고 geometry_digest 동일한 row 실재 → 그 row 유지 + 나머지 pristine 형제 정리 후
+          이고 geometry_digest·semantic_digest 모두 동일한 row 실재 → 그 row 유지 + 나머지 pristine 형제 정리 후
           :data:`WRITE_REPLAY_NOOP` — created_at 을 갱신하지 않으므로 트리거 대기창은 재시작되지
           않는다(정책 불변).
         * 진행 레그(WAITING 아님 또는 rev>0)를 가진 형제 **또는 READY intent 가 참조하는 형제**
@@ -1119,15 +1720,33 @@ class SqliteScenarioStore:
         payload_text = serialize_candidate(candidate)
         payload = json.loads(payload_text)
         digest = geometry_digest_from_payload(payload)
+        semantic_digest = semantic_digest_from_payload(payload)
+        seal_scenario_ids: list[str] = []
+        seal_campaign = False
+        source_committed = False
+        runtime_committed = False
         connection = self._connect()
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("BEGIN IMMEDIATE")
+            withdrawn = connection.execute(
+                "SELECT * FROM entry_declaration_withdrawals WHERE scenario_id = ?",
+                (candidate.scenario_id,),
+            ).fetchone()
+            if withdrawn is not None:
+                record = _entry_declaration_record(withdrawn)
+                if record["original_semantic_digest"] != semantic_digest:
+                    raise ValueError("scenario_id semantic conflict: use a new scenario_id")
             exists = connection.execute(
-                "SELECT 1 FROM scenarios WHERE scenario_id = ?",
+                "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
                 (candidate.scenario_id,),
             ).fetchone()
             if exists is not None:
+                existing_semantics = semantic_digest_from_payload(
+                    json.loads(exists["candidate_json"])
+                )
+                if existing_semantics != semantic_digest:
+                    raise ValueError("scenario_id semantic conflict: use a new scenario_id")
                 connection.execute("COMMIT")
                 return WRITE_REPLAY_NOOP
 
@@ -1173,20 +1792,33 @@ class SqliteScenarioStore:
                         error,
                     )
             progressed = False
-            # (id, geometry, pristine). Same-geometry replay is valid only for a still-pristine
+            # (id, geometry, semantics, pristine). Replay requires both identities and a pristine
             # sibling. A fully terminal sibling represents completed prior work, so a renewed
             # candidate must replace it even when its geometry is byte-identical.
-            replaceable_rows: list[tuple[str, Optional[str], bool]] = []
+            replaceable_rows: list[tuple[str, Optional[str], str, bool]] = []
             for sibling in siblings:
                 if sibling["scenario_id"] in ready_scenario_ids:
                     progressed = True
+                    try:
+                        original, _ = _declaration_candidate(sibling["candidate_json"])
+                        if original.scenario_id != sibling["scenario_id"]:
+                            raise ValueError("stored sibling identity mismatch")
+                    except (KeyError, TypeError, ValueError, AttributeError):
+                        continue  # preserve an unreadable READY root, never fabricate proof
+                    if self._record_entry_declaration(
+                        connection, original, sibling["candidate_json"], candidate, payload_text,
+                    ):
+                        seal_scenario_ids.append(original.scenario_id)
                     continue
                 leg_rows = connection.execute(
                     "SELECT leg_id, runtime_json, revision FROM scenario_legs WHERE scenario_id = ?",
                     (sibling["scenario_id"],),
                 ).fetchall()
                 try:
-                    sibling_payload = json.loads(sibling["candidate_json"])
+                    original, sibling_payload = _declaration_candidate(sibling["candidate_json"])
+                    if original.scenario_id != sibling["scenario_id"]:
+                        raise ValueError("stored sibling identity mismatch")
+                    sibling_semantic_digest = semantic_digest_from_payload(sibling_payload)
                     roles = {
                         leg["leg_id"]: leg["role"]
                         for leg in sibling_payload.get("legs", ())
@@ -1234,7 +1866,7 @@ class SqliteScenarioStore:
                         for leg_id, revision, runtime in runtimes
                     ):
                         raise ValueError("candidate/runtime leg identity mismatch")
-                except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                except (json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError):
                     progressed = True  # unreadable sibling is preserved fail-closed
                     continue
                 pristine = bool(runtimes) and all(
@@ -1259,12 +1891,19 @@ class SqliteScenarioStore:
                 if not pristine:
                     if not resolved_terminal:
                         progressed = True
+                        if self._record_entry_declaration(
+                            connection, original, sibling["candidate_json"], candidate, payload_text,
+                        ):
+                            seal_scenario_ids.append(original.scenario_id)
                         continue
                 replaceable_rows.append(
-                    (sibling["scenario_id"], sibling["geometry_digest"], pristine)
+                    (sibling["scenario_id"], sibling["geometry_digest"], sibling_semantic_digest, pristine)
                 )
 
             def _prune(scenario_ids: list[str]) -> None:
+                nonlocal seal_campaign
+                from auto_trade.infra.trade_campaign_ledger import archive_campaign_episodes
+                seal_campaign = archive_campaign_episodes(connection, scenario_ids, clock=self._knowledge_clock) or seal_campaign
                 for stale_id in scenario_ids:
                     connection.execute(
                         "DELETE FROM scenario_legs WHERE scenario_id = ?", (stale_id,)
@@ -1277,25 +1916,26 @@ class SqliteScenarioStore:
                 # 진행이 있으면 pristine 은 same-geometry 라도 대표가 아니다 — 전부 정리하고
                 # 신규도 받지 않는다 (codex 검수 S2: 종전엔 same-geometry pristine 이 NOOP 로
                 # 살아남아 진행/pristine 이중 잔존했다).
-                _prune([scenario_id for scenario_id, _, _ in replaceable_rows])
+                _prune([scenario_id for scenario_id, _, _, _ in replaceable_rows])
                 connection.execute("COMMIT")
+                source_committed = True
                 return WRITE_SKIPPED_PROGRESS
 
-            same_geometry_kept = next(
+            same_contract_kept = next(
                 (
                     scenario_id
-                    for scenario_id, sibling_digest, pristine in replaceable_rows
-                    if pristine and sibling_digest == digest
+                    for scenario_id, sibling_digest, sibling_semantics, pristine in replaceable_rows
+                    if pristine and sibling_digest == digest and sibling_semantics == semantic_digest
                 ),
                 None,
             )  # DESC 첫 = 최신 하나만 유지
             pruned = [
                 scenario_id
-                for scenario_id, _, _ in replaceable_rows
-                if scenario_id != same_geometry_kept
+                for scenario_id, _, _, _ in replaceable_rows
+                if scenario_id != same_contract_kept
             ]
             _prune(pruned)
-            if same_geometry_kept is not None:
+            if same_contract_kept is not None:
                 connection.execute("COMMIT")
                 return WRITE_REPLAY_NOOP
 
@@ -1324,6 +1964,17 @@ class SqliteScenarioStore:
                     digest,
                 ),
             )
+            actual = self._knowledge_clock()
+            _require_aware(actual, "candidate source clock")
+            attest_visibility_clock(connection, "scenario_candidates", actual.timestamp())
+            receipt = connection.execute("SELECT candidate_json FROM scenario_candidate_receipts_v1 WHERE scenario_id=?",
+                                         (candidate.scenario_id,)).fetchone()
+            if receipt is not None and receipt[0] != payload_text:
+                raise ValueError("candidate receipt immutable identity conflict")
+            if receipt is None:
+                connection.execute("INSERT INTO scenario_candidate_receipts_v1 VALUES (?,?,?,NULL)",
+                                   (candidate.scenario_id, payload_text, max(actual, candidate.created_at).timestamp()))
+                seal_campaign = True
             for leg in candidate.legs:
                 runtime = LegRuntime(
                     scenario_id=candidate.scenario_id,
@@ -1346,7 +1997,9 @@ class SqliteScenarioStore:
                         0,
                     ),
                 )
+                self._record_leg_runtime_receipt(connection, runtime, written_at=actual)
             connection.execute("COMMIT")
+            runtime_committed = True
             return WRITE_SUPERSEDED if pruned else WRITE_INSERTED
         except Exception:
             # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
@@ -1356,6 +2009,114 @@ class SqliteScenarioStore:
             if connection.in_transaction:
                 connection.execute("ROLLBACK")
             raise
+        finally:
+            connection.close()
+            if source_committed:
+                for scenario_id in seal_scenario_ids:
+                    self._seal_entry_declaration_soft(scenario_id)
+            if seal_campaign:
+                self._seal_campaign_archives_soft()
+            if runtime_committed:
+                self._seal_leg_runtime_receipts_soft()
+
+    def _record_entry_declaration(
+        self, connection: sqlite3.Connection, original: ScenarioCandidate, original_json: str,
+        proposed: ScenarioCandidate, proposed_json: str,
+    ) -> bool:
+        """Called only for protected roots under write_candidate's existing write fence."""
+        previous = connection.execute(
+            "SELECT * FROM entry_declaration_withdrawals WHERE scenario_id = ?",
+            (original.scenario_id,),
+        ).fetchone()
+        if previous is not None:
+            record = _entry_declaration_record(previous)
+            if record["original_candidate_json"] != original_json:
+                raise ValueError("entry declaration original candidate conflict")
+            return record["visible_at_us"] is None  # retry the original seal, never replace it
+        if (original.symbol, original.strategy_id, original.side) != (
+            proposed.symbol, proposed.strategy_id, proposed.side
+        ):
+            return False
+        if proposed.created_at < original.created_at:
+            return False
+        if (original.blueprint_id == proposed.blueprint_id
+                and proposed.blueprint_version < original.blueprint_version):
+            return False
+        record = {
+            "scenario_id": original.scenario_id, "proposed_scenario_id": proposed.scenario_id,
+            "original_candidate_json": original_json, "proposed_candidate_json": proposed_json,
+            "schema_version": 1, "geometry_version": 4, "visible_at_us": None,
+        }
+        for prefix, raw in (("original", original_json), ("proposed", proposed_json)):
+            payload = json.loads(raw)
+            record[f"{prefix}_candidate_sha256"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+            record[f"{prefix}_geometry_digest"] = geometry_digest_from_payload(payload)
+            record[f"{prefix}_semantic_digest"] = semantic_digest_from_payload(payload)
+        if (record["original_geometry_digest"] != record["proposed_geometry_digest"]
+                or record["original_semantic_digest"] == record["proposed_semantic_digest"]):
+            return False
+        record["recorded_at_us"] = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+        _entry_declaration_record(record)
+        attest_visibility_clock(connection, "entry_declaration_withdrawals", record["recorded_at_us"] / 1e6)
+        connection.execute(
+            """INSERT INTO entry_declaration_withdrawals (
+                scenario_id, proposed_scenario_id, original_candidate_json, proposed_candidate_json,
+                original_candidate_sha256, proposed_candidate_sha256, original_semantic_digest,
+                proposed_semantic_digest, original_geometry_digest, proposed_geometry_digest,
+                recorded_at_us, visible_at_us, schema_version, geometry_version
+            ) VALUES (:scenario_id, :proposed_scenario_id, :original_candidate_json, :proposed_candidate_json,
+                :original_candidate_sha256, :proposed_candidate_sha256, :original_semantic_digest,
+                :proposed_semantic_digest, :original_geometry_digest, :proposed_geometry_digest,
+                :recorded_at_us, :visible_at_us, :schema_version, :geometry_version)""", record,
+        )
+        return True
+
+    def _seal_entry_declaration_soft(self, scenario_id: str) -> None:
+        try:
+            self._seal_entry_declaration(scenario_id)
+        except Exception:
+            try:
+                _LOG.warning(
+                    "entry declaration seal failed after source COMMIT for scenario_id=%s; "
+                    "original preserved; withdrawal remains effective while unsealed",
+                    scenario_id, exc_info=True,
+                )
+            except Exception:
+                pass  # a broken logger cannot undo or misreport the durable source COMMIT
+
+    def _seal_entry_declaration(self, scenario_id: str) -> bool:
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM entry_declaration_withdrawals WHERE scenario_id = ?", (scenario_id,),
+            ).fetchone()
+            if row is None:
+                connection.execute("COMMIT")
+                return False
+            record = _entry_declaration_record(row)
+            if record["visible_at_us"] is None:
+                visible = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                if visible < record["recorded_at_us"]:
+                    raise ValueError("entry declaration seal clock precedes recorded/source time")
+                attest_visibility_clock(connection, "entry_declaration_withdrawals", visible / 1e6)
+                connection.execute(
+                    "UPDATE entry_declaration_withdrawals SET visible_at_us = ? "
+                    "WHERE scenario_id = ? AND visible_at_us IS NULL", (visible, scenario_id),
+                )
+            connection.execute("COMMIT")
+            return True
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def read_entry_declaration_denial(self, scenario_id: str, *, decision_as_of: datetime) -> str | None:
+        connection = self._connect()
+        try:
+            return entry_declaration_denial(connection, scenario_id, decision_as_of=decision_as_of)
         finally:
             connection.close()
 
@@ -1405,7 +2166,7 @@ class SqliteScenarioStore:
                         continue
                     leg_rows = connection.execute(
                         """
-                        SELECT leg_id, runtime_json, revision
+                        SELECT leg_id, runtime_json, revision, validation_json
                         FROM scenario_legs
                         WHERE scenario_id = ?
                         ORDER BY leg_id
@@ -1414,7 +2175,7 @@ class SqliteScenarioStore:
                     ).fetchall()
                     legs = tuple(
                         _stored_leg_from_row(
-                            lrow["leg_id"], lrow["runtime_json"], int(lrow["revision"])
+                            lrow["leg_id"], lrow["runtime_json"], int(lrow["revision"]), lrow["validation_json"]
                         )
                         for lrow in leg_rows
                     )
@@ -1461,7 +2222,7 @@ class SqliteScenarioStore:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT leg_id, runtime_json, revision
+                SELECT leg_id, runtime_json, revision, validation_json
                 FROM scenario_legs
                 WHERE scenario_id = ? AND leg_id = ?
                 """,
@@ -1470,8 +2231,42 @@ class SqliteScenarioStore:
         if row is None:
             return None
         return _stored_leg_from_row(
-            row["leg_id"], row["runtime_json"], int(row["revision"])
+            row["leg_id"], row["runtime_json"], int(row["revision"]), row["validation_json"]
         )
+
+    def apply_leg_validation(
+        self, scenario_id: str, leg_id: str, validation: ValidationCursor, *,
+        expected_revision: int, expected_validation: Optional[ValidationCursor],
+    ) -> bool:
+        """CAS validation progress only; runtime, state revision and outbox remain untouched.
+
+        Stale revision/cursor returns False. A matching writer proposing regressing proof
+        raises ValueError. A new contract/timeframe may restart history, but availability
+        never retreats. The caller owns proof completeness and evaluator semantics.
+        """
+        encoded = serialize_validation(validation)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            if not _leg_validation_matches(
+                connection, scenario_id, leg_id, validation,
+                expected_revision=expected_revision, expected_validation=expected_validation,
+            ):
+                connection.execute("COMMIT")
+                return False
+            updated = connection.execute(
+                "UPDATE scenario_legs SET validation_json = ? "
+                "WHERE scenario_id = ? AND leg_id = ? AND revision = ?",
+                (encoded, scenario_id, leg_id, expected_revision),
+            ).rowcount
+            connection.execute("COMMIT")
+            return updated == 1
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def apply_leg_event(
         self,
@@ -1482,6 +2277,8 @@ class SqliteScenarioStore:
         expected_revision: int,
         intent: Optional[EntryIntent] = None,
         allocation: Optional[object] = None,
+        validation: Optional[ValidationCursor] = None,
+        expected_validation: Optional[ValidationCursor] = None,
     ) -> bool:
         """Compare-and-swap the leg runtime forward by exactly one revision.
 
@@ -1509,6 +2306,10 @@ class SqliteScenarioStore:
         admission whose size ceiling did not persist would let the entry lane size the leg with no
         ceiling at all after a crash. ``None`` (a gate with no allocation context, a unit scope)
         writes NULLs, which the reader reports as "no binding recorded" — never as "ceiling 0".
+
+        Explicit ``validation`` also CAS-compares the decoded old cursor in this transaction
+        and commits the new cursor with the runtime/intent/evidence. ``None`` preserves the
+        legacy revision-only CAS and leaves any existing cursor byte-for-byte unchanged.
         """
         if runtime.revision != expected_revision + 1:
             raise ValueError(
@@ -1520,24 +2321,39 @@ class SqliteScenarioStore:
             intent.scenario_id != scenario_id or intent.leg_id != leg_id
         ):
             raise ValueError("intent does not belong to the advancing leg")
+        validation_json = None if validation is None else serialize_validation(validation)
         connection = self._connect()
         seal_intent_id = None
         try:
             connection.execute("BEGIN IMMEDIATE")
+            if intent is not None and intent.leg_role is not LegRole.ADD and entry_declaration_denial(
+                connection, intent.scenario_id, decision_as_of=intent.created_at,
+            ) is not None:
+                connection.execute("COMMIT")
+                return False  # stale watch read: no leg/cursor/outbox/evidence mutation
+            if validation is not None and not _leg_validation_matches(
+                connection, scenario_id, leg_id, validation,
+                expected_revision=expected_revision, expected_validation=expected_validation,
+            ):
+                connection.execute("COMMIT")
+                return False
             updated = connection.execute(
                 """
                 UPDATE scenario_legs
-                SET runtime_json = ?, revision = ?
+                SET runtime_json = ?, revision = ?, validation_json = COALESCE(?, validation_json)
                 WHERE scenario_id = ? AND leg_id = ? AND revision = ?
                 """,
                 (
                     serialize_runtime(runtime),
                     runtime.revision,
+                    validation_json,
                     scenario_id,
                     leg_id,
                     expected_revision,
                 ),
             ).rowcount
+            if updated == 1:
+                runtime_written = self._record_leg_runtime_receipt(connection, runtime)
             if updated == 1 and intent is not None:
                 intent_json = serialize_intent(intent)
                 source_row = connection.execute(
@@ -1586,9 +2402,15 @@ class SqliteScenarioStore:
                         )
                     # Legacy outbox replay must never manufacture an original entry record.
                 elif archived is None:
-                    recorded_at_us = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                    # The leg CAS already observed the clock inside this TX; an exact receipt
+                    # replay observed none, so genuinely new evidence takes its own reading.
+                    recorded_at_us = (
+                        runtime_written if runtime_written is not None
+                        else _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                    )
                     if recorded_at_us < _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at"):
                         raise ValueError("entry evidence recorded clock precedes source leg event")
+                    attest_visibility_clock(connection, "entry_evidence", recorded_at_us / 1e6)
                     record = {
                         "intent_id": intent.intent_id, "decision_id": intent.decision_id,
                         "scenario_id": scenario_id, "intent_payload_digest": intent.payload_digest,
@@ -1634,6 +2456,8 @@ class SqliteScenarioStore:
                     # A broken logging handler must not misreport a durable source CAS.
                     # The NULL seal remains the persistent indicator requiring recovery.
                     pass
+        if updated == 1:
+            self._seal_leg_runtime_receipts_soft()
         return updated == 1
 
     def seal_entry_evidence(self, intent_id: str) -> bool:
@@ -1656,6 +2480,7 @@ class SqliteScenarioStore:
                 visible = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
                 if visible < record["recorded_at_us"]:
                     raise ValueError("entry evidence seal clock precedes recorded/source time")
+                attest_visibility_clock(connection, "entry_evidence", visible / 1e6)
                 connection.execute(
                     "UPDATE entry_evidence SET visible_at_us = ? "
                     "WHERE intent_id = ? AND visible_at_us IS NULL", (visible, intent_id),
@@ -1797,6 +2622,7 @@ class SqliteScenarioStore:
         if event_kind not in allowed:
             raise ValueError("intent resolution event must be a zero-exposure terminal event")
         connection = self._connect()
+        runtime_written = committed = False
         try:
             connection.execute("BEGIN IMMEDIATE")
             intent_row = connection.execute(
@@ -1862,6 +2688,8 @@ class SqliteScenarioStore:
                 ).rowcount
                 if updated_leg != 1:
                     raise RuntimeError("intent resolution lost owning-leg CAS")
+                self._record_leg_runtime_receipt(connection, resolved)
+                runtime_written = True
             updated_intent = connection.execute(
                 "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
                 (INTENT_CONSUMED, intent_id, INTENT_READY),
@@ -1869,6 +2697,7 @@ class SqliteScenarioStore:
             if updated_intent != 1:
                 raise RuntimeError("intent resolution lost READY consume CAS")
             connection.execute("COMMIT")
+            committed = True
             return True
         except Exception:
             if connection.in_transaction:
@@ -1876,6 +2705,8 @@ class SqliteScenarioStore:
             raise
         finally:
             connection.close()
+            if committed and runtime_written:
+                self._seal_leg_runtime_receipts_soft()
 
     def reap_intents(
         self,
@@ -1910,6 +2741,7 @@ class SqliteScenarioStore:
         _require_aware(now, "now")
         protected = protected_intent_ids or frozenset()
         connection = self._connect()
+        runtime_written = committed = False
         try:
             connection.execute("BEGIN IMMEDIATE")
             rows = connection.execute(
@@ -1953,6 +2785,7 @@ class SqliteScenarioStore:
                             (intent.scenario_id, intent.leg_id),
                         ).fetchone()
                         if leg_row is not None:
+                            expired_runtime = None
                             try:
                                 runtime = deserialize_runtime(leg_row["runtime_json"])
                                 revision = int(leg_row["revision"])
@@ -1991,6 +2824,7 @@ class SqliteScenarioStore:
                                     ).rowcount
                                     if updated_leg != 1:
                                         raise RuntimeError("intent expiry lost owning-leg CAS")
+                                    expired_runtime = expired
                             except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
                                 updated = connection.execute(
                                     "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",
@@ -2005,12 +2839,18 @@ class SqliteScenarioStore:
                                     error,
                                 )
                                 continue
+                            if expired_runtime is not None:
+                                # Outside corrupt-row quarantine: clock/receipt failure must
+                                # roll back the entire runtime + outbox transaction.
+                                self._record_leg_runtime_receipt(connection, expired_runtime)
+                                runtime_written = True
                         doomed.append(row["intent_id"])
             for intent_id in doomed:
                 connection.execute(
                     "DELETE FROM intents WHERE intent_id = ?", (intent_id,)
                 )
             connection.execute("COMMIT")
+            committed = True
             return len(doomed)
         except Exception:
             # Only roll back a transaction that actually began. When ``BEGIN IMMEDIATE`` itself
@@ -2022,6 +2862,8 @@ class SqliteScenarioStore:
             raise
         finally:
             connection.close()
+            if committed and runtime_written:
+                self._seal_leg_runtime_receipts_soft()
 
     def reap_expired(
         self,
@@ -2071,6 +2913,8 @@ class SqliteScenarioStore:
                 _require_aware(expires_at, "stored expires_at")
                 if expires_at <= now:
                     expired.append(row["scenario_id"])
+            from auto_trade.infra.trade_campaign_ledger import archive_campaign_episodes
+            seal_campaign = archive_campaign_episodes(connection, expired, clock=self._knowledge_clock)
             for scenario_id in expired:
                 connection.execute(
                     "DELETE FROM scenario_legs WHERE scenario_id = ?", (scenario_id,)
@@ -2079,6 +2923,8 @@ class SqliteScenarioStore:
                     "DELETE FROM scenarios WHERE scenario_id = ?", (scenario_id,)
                 )
             connection.execute("COMMIT")
+            if seal_campaign:
+                self._seal_campaign_archives_soft()
             return len(expired)
         except Exception:
             # Guard the ROLLBACK: when ``BEGIN IMMEDIATE`` itself failed (SQLITE_BUSY — the write
@@ -2316,6 +3162,8 @@ class SqliteScenarioStore:
                 chunk = doomed[start : start + batch_size]
                 placeholders = ",".join("?" * len(chunk))
                 connection.execute("BEGIN IMMEDIATE")
+                from auto_trade.infra.trade_campaign_ledger import archive_campaign_episodes
+                seal_campaign = archive_campaign_episodes(connection, chunk, clock=self._knowledge_clock)
                 connection.execute(
                     f"DELETE FROM scenario_legs WHERE scenario_id IN ({placeholders})",
                     chunk,
@@ -2325,6 +3173,8 @@ class SqliteScenarioStore:
                     chunk,
                 ).rowcount
                 connection.execute("COMMIT")
+                if seal_campaign:
+                    self._seal_campaign_archives_soft()
                 # Count rows ACTUALLY removed, not chunk length: the watch-lane clock reaper shares
                 # this protect-set SSOT and may have deleted a genuinely-dead row first, so an
                 # already-gone id must not inflate the count (which the caller compares to the cap).
@@ -2350,9 +3200,13 @@ __all__ = [
     "deserialize_candidate",
     "deserialize_intent",
     "deserialize_runtime",
+    "deserialize_validation",
     "serialize_candidate",
     "serialize_intent",
     "serialize_runtime",
+    "serialize_validation",
     "read_entry_evidence",
     "validate_entry_evidence",
+    "entry_declaration_denial",
+    "EntryDeclarationInvalid",
 ]

@@ -76,6 +76,39 @@ def test_exchange_clock_owns_the_decision_wall_clock() -> None:
     assert ticks._wall_now() != rogue_wall
 
 
+def test_watch_threads_range_source_and_injected_completion_clock(monkeypatch) -> None:
+    pair = _PairClock()
+    source = object()
+    ticks = _build_ticks(exchange_clock=pair, closed_candle_source=source)
+    captured = {}
+    def watch(*args, **kwargs):
+        captured.update(kwargs)
+        return MagicMock(leg_errors=(), defer_codes={})
+    monkeypatch.setattr("auto_trade.app.ticks.run_scenario_watch_tick", watch)
+    ticks._run_watch_sync({}, pair._wall, pair._monotonic)
+    assert captured["closed_candle_source"] is source
+    assert captured["decision_clock"]() == (pair._wall, pair._monotonic)
+
+
+def test_exit_review_forwards_cash_reader_with_unchanged_cutoff() -> None:
+    pair = _PairClock()
+    review = MagicMock()
+    effect = object()
+    ticks = _build_ticks(exchange_clock=pair, effect_store=effect, exit_review_store=review)
+    now = pair._wall
+    ticks._run_exit_review_sync(now)
+    review.review_matured_positions.assert_called_once_with(
+        fill_reader=ticks._shadow_fill_reader,
+        cash_path_reader=effect,
+        decision_reader=ticks._exit_review_decision_reader,
+        mark_reader=ticks._exit_review_mark_reader,
+        now=now,
+        kill_reader=ticks._exit_review_kill_reader,
+    )
+    assert review.review_matured_positions.call_args.kwargs["now"] is now
+    assert pair.pair_calls == 0
+
+
 def test_watch_tick_reads_the_injected_pair_not_host_monotonic() -> None:
     """watch 의 (now, monotonic) = 주입 시계 페어 1회 — host 좌표 미사용."""
     pair = _PairClock()

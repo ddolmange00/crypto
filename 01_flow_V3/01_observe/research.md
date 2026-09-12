@@ -641,3 +641,58 @@ untouched holdout 전에는 이번 출력을 정확도 향상이나 매매 신�
 **착수 전 미확인 3건(추정 금지 항목):** ① 아카이브 4심볼의 **분 단위 결측 파티션 수**(매니페스트에 `status:"missing"` 검색 0건이나 전 4개 파일 전수 확인은 미실시) ② 5년 창에서 `synchronized_samples` 통과 표본 수·RAM(실행 필요) ③ S06 이 `replay/loader.py` 내부 계약을 바꿀지 여부(현재 `provider` 시그니처 기준으로만 설계).
 
 END_OF_S10_PREMAP
+
+## 2026-09-11 데이터 증분가치·소비 권한 조사
+[통합 연구](../../pipeline/results/session_20260911_algorithm_research.md) §5~7. 공식 원천의 시간·revision·coverage와 화면/관리/위험/전략 소비를 구분한다. macro 연구의 상반된 결과를 고려해 고정 방향·일괄 이벤트 차단을 가정하지 않는다. TradingView는 동일 OHLCV의 중복근거 가능성으로 후순위. 현재 S12 tape/book과 기존 EventWindow/MarketContext를 재사용하며 새 수집기는 시작하지 않았다.
+
+
+### 2026-09-11 연구 보강 반영
+
+기존 `pipeline/results/session_20260911_algorithm_research.md` 보강: 계좌 대사·경제 단위, intent 이후 의미 계약, 기존 취소/재시작/OCO 및 maker MODEL 구현 대조, 데이터별 coverage·공식 문헌 정정, 발견별 증거 단계와 재현 bundle. 기존 방어 부재·maker 영구 무표본 주장은 기각. 운영/측정/연구 우선순위를 분리했으며 알고리즘 구현 상태는 변경하지 않음. root 기존 계약 테스트 276 passed.
+
+### 2026-09-11 대표 snapshot 집계 의미 재대조
+
+로컬 aibrain `orderflow_microstructure.md` §1.6·3.2·5와 기존 S11 mapping/witness 증거를 먼저 확인했다.
+[Binance 공식 stream 계약](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/ws-streams/market#all-market-liquidation-order-streams)은 심볼별 1000ms 구간의 최신 대표 snapshot이며, `l`/`z`/`q`와 `ap`의 의미를 구별한다. 공개 필드에 안정적인 order/trade ID가 없으므로 snapshot 사이에서 주문별 증분을 복원한다는 주장은 하지 않는다.
+
+현재 수집기는 각 delivery를 합산하고 50M 잔여 상한을 먼저 도착한 방향부터 채운다. 이는 동일 원문 반복과 도착 순서에 대한 반례 대상이다. `l * ap`도 마지막 체결 가격이 없는 상태의 추정치이며 정확한 체결액으로 해석할 수 없다. 보완 방향은 원문·첫 receipt·snapshot 식별 근거와 추정 단위를 보존하고, 중복 제외 뒤 양방향 합계에 비례 상한을 적용하는 것이다. 생략된 시장 사건과 transport 관측 범위를 계속 구분한다.
+
+같은 공식 문서에 추가된 `st`는 UM/CM 구분이다. 기존 심볼 제한에 더해 명시적인 CM 자료를 UM 수량으로 섞지 않는 조건을 검증한다. 신규 endpoint·연결 시작은 이 작업에 포함하지 않는다. Jina 경유 공식 원문은 `s11_snapshot_semantics/official_market_jina_20260911.txt`에 보존했으며 SHA256은 `ae8a841db65d9133e7bb258e6012790e4001213fb347a9a74a4973e0d27369d8`이다. 이번 검토는 자료 의미·실행 반례 검증이며 수익 우위의 증거가 아니다.
+
+
+### 2026-09-11 capture 오차와 판단 시점의 분리
+
+실제 TEMP store→기본20표본 reader→funding_crowding에서 source가판단보다0.5초 뒤인 행이 rank0.05→1.0과 미리 발화를 만들었다. source를8hgrid로 낮춘 뒤 검사하면 원시각을 잃으므로 최신 대표값 선택 전 strict cutoff가 필요하다. OI/taker는 실제 source timestamp를 반환하고 reader에서strict필터링하므로 같은 inspected factor경로의 미래 수치 누설은 재현되지 않았다. 기존capture tolerance를지우지않고 source/availability두상한을분리했다. 엔진8011 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일. [원 반례·독립 대조](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_funding_causality/results.md).
+
+
+## 2026-09-11 DX 데이터 확보와 정의 검증
+
+대표님 제공 DOCX P085~P114/§11 및 이미지의 청산 히트맵·롱숏·고래·거래소 데이터를 조사했다.
+**공식 문서 접근 확인이며 유료 API 또는 운영 수집 성공 검증은 아니다.** 조회 시각 2026-09-11.
+원문 추출·검색/문서 원문·두 역할 코드 매핑은
+`pipeline/results/session_20260911_desk_scenario_exposure_bundle/`에 보존한다.
+
+| ID | 공식 근거와 확인 내용 | 적용/제한 |
+|---|---|---|
+| SRC-BN | [Binance 시장 데이터](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data): `/futures/data/globalLongShortAccountRatio`, `/futures/data/topLongShortAccountRatio`, `/futures/data/topLongShortPositionRatio`. top 두 API는 현재 X-MBX-APIKEY 필수로 문서화 | global 계좌수/상위 계좌수/상위 포지션을 분리. 상위 포지션은 margin balance 상위20% 사용자 집단. 현재 무키 접근은 보장하지 않음 |
+| SRC-BN-SDK | [Binance 공식 connector](https://github.com/binance/binance-futures-connector-python/blob/main/binance/websocket/um_futures/websocket_client.py)의 liquidation_order는 심볼별 1000ms 구간 최신 snapshot만 기술 | 실제 청산 전수로 해석하지 않음. 구 WS 문서 URL은 현재 소개 페이지로 이동하여 본문 증거가 아니었음; 운영 endpoint 현행성은 다음 단발 read에서 확인 |
+| SRC-CG | [CoinGlass pair liquidation heatmap model1](https://docs.coinglass.com/reference/liquidation-heatmap): `GET https://open-api-v4.coinglass.com/api/futures/liquidation/heatmap/model1`, CG-API-KEY, Professional/Enterprise | 시장·레버리지 자료로 계산한 추정 구간. y_axis·sparse cell·candles·range/모델 출처 보존. 차트용 구독과 API 이용권을 같다고 가정하지 않음 |
+| SRC-GN-API | [Glassnode API Setup](https://docs.glassnode.com/basic-api/api.md): Professional API, Advanced Light API, api_key 또는 X-Api-Key. Light는 14일 역사·일단위·하루50calls·bulk불가 | 화면상의 '최근1시간/24시간 변화'를 일별 Light값으로 가짜 생산하지 않음. metric·asset·exchange·resolution별 권한을 확인 |
+| SRC-GN-PIT | [Glassnode PIT](https://docs.glassnode.com/data/point-in-time-metrics): 과거 개정 없는 PIT, computed_at과 실제 공개 사이 지연, metric별 시작 coverage | computed_at≤decision만으로 당시 수신 가능한 값이라고 간주하지 않음. 과거 PIT 없는 기간은 일반 history와 분리 |
+| SRC-CQ-FLOW | [CryptoQuant exchange flows](https://userguide.cryptoquant.com/api/btc-exchange-flows): BTC netflow `/btc/exchange-flows/netflow`, 거래소 주소 분류 갱신으로 과거 변경 가능, PIT 미지원 명시 | 순유입은 inflow−outflow. 현재 다운로드 이력을 과거 투자자가 알던 값으로 주장 금지 |
+| SRC-CQ-WHALE | [CryptoQuant flow indicator](https://userguide.cryptoquant.com/api/btc-flow-indicator): `/btc/flow-indicator/exchange-whale-ratio`, 상위10개 유입 거래액/전체 유입액; bearer/API 권한 필요 | 지갑 전체 잔고나 선물 롱숏비가 아님. 문서의 Professional/Premium 토큰 조건과 실제 구독을 재확인 |
+| SRC-HL | [Hyperliquid Info](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/info-endpoint): 공개 정보 조회 경로. 기존 collector는 clearinghouseState 기반 cohort | 기존 관측 기능 재사용. 선택 지갑의 포지션/명목 변화이며 온체인 전체 순유입이 아님 |
+
+토큰/보유 플랜/최신 비용/재배포 허용범위는 확인하지 않았다. 필요한 원천은 가격을 지어내지 않고
+다음 DX00에서 **endpoint별 포함 플랜·요청량·보존기간·비용·권한 확인 결과**로 결정한다.
+수동 발급·구독이 없으면 무료/기존 원천으로 진행하되 요청한 유료 원천 작업 자체는 미완료로 남긴다.
+
+로컬 대조 핵심: top-account는 `test_binance_rest.py:1492`에서 요청 제외를 검증한다.
+top-position/글로벌 producer는 `binance_rest.py:940`, Desk top raw는 `desk_data.py:5665`의
+`log(global/top)`이다. `infra/market_data.py:92`와 `urllib_transport.py:225`는 credential을 거부한다.
+따라서 최신 top-* 문서와 현 client의 불일치는 UI 배치만으로 해결되지 않는다.
+예측 heatmap·온체인 flow/supply producer 미발견 범위는 observe/infra/scripts/ops/dashboard/tests이며,
+PROJECTED_LIQUIDATION enum·stablecoin 뉴스 키워드는 수집 구현의 증거가 아니다.
+
+**Disposition:** 기존 liquidation/flow/Hyperliquid는 재사용, 새 heatmap/온체인은 DX01 공통 원장 확장,
+시점·원천 혼합/대리값을 실측값으로 표시하는 방법은 기각. Brier/수익성 주장은 DX08 평가 전 보류.

@@ -20,7 +20,7 @@ from auto_trade.app.bootstrap import AssembledRuntime, build_runtime, config_bra
 from auto_trade.app.fees import resolve_round_trip_cost_fraction, resolve_taker_fee
 from auto_trade.execution_costs import min_cost_recovery_reward_fraction
 from auto_trade.strategy.models import Side
-from auto_trade.app.types import RuntimePhase
+from auto_trade.app.types import DEFAULT_MANAGE_INTERVAL_SECONDS, RuntimePhase
 from auto_trade.risk.economic_geometry import DEFAULT_RECLAIM_REGION_SPAN_MULT
 from auto_trade.infra.config import (
     APP_CALIBRATION_INTERVAL_KEY,
@@ -119,6 +119,50 @@ def _build(tmp_path, config=None, transport=None, **build_kwargs) -> AssembledRu
     )
 
 
+def test_covariance_cache_observes_same_tick_revision_and_stress_expiry(tmp_path):
+    from datetime import timedelta
+    from auto_trade.app.bootstrap import _ObservationCovarianceSource
+    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+
+    known = [BASE]
+    store = SqliteObservationSnapshotStore(tmp_path / "covariance.sqlite3", knowledge_clock=lambda: known[0])
+    step = timedelta(minutes=1)
+    try:
+        for i in range(40):
+            coordinate = BASE - (39 - i) * step
+            known[0] = coordinate
+            for symbol, factor in (("BTCUSDT", 1.), ("ETHUSDT", 2.)):
+                store.record(symbol, coordinate, captured_at=coordinate, frame_id=f"{symbol}:{i}",
+                    data_health="healthy", regime="trend", overlays="", condition_evidence="[]",
+                    condition_revision=0, level_book_quality="valid", levels_json="{}",
+                    mark_price=100 + factor * (i * .1 + i % 3), tick_as_of=coordinate)
+        source = _ObservationCovarianceSource(store, ("BTCUSDT", "ETHUSDT"), step=step)
+        source.STRESS_WINDOW = timedelta(minutes=10)
+        initial = source(BASE)
+        assert initial.normal.sample_count == 39 and initial.stress.sample_count == 9
+        assert source(BASE) is initial
+        # Same row count / last coordinate, different visible historical mark.
+        known[0] = BASE + timedelta(seconds=1)
+        corrected_at = BASE - 20 * step
+        store.record("BTCUSDT", corrected_at, captured_at=known[0], frame_id="corrected",
+            data_health="healthy", regime="trend", overlays="", condition_evidence="[]",
+            condition_revision=0, level_book_quality="valid", levels_json="{}",
+            mark_price=120., tick_as_of=corrected_at)
+        assert source(BASE) is initial  # the revision was not yet known
+        revised = source(known[0])
+        assert revised.normal.sample_count == initial.normal.sample_count
+        assert revised.normal.matrix != initial.normal.matrix
+        fresh = _ObservationCovarianceSource(store, ("BTCUSDT", "ETHUSDT"), step=step)
+        fresh.STRESS_WINDOW = source.STRESS_WINDOW
+        assert revised == fresh(known[0])
+        aged = source(BASE + 2 * step)
+        assert aged.stress.sample_count == 7
+        assert aged.normal == revised.normal
+        assert aged == fresh(BASE + 2 * step)
+    finally:
+        store.close()
+
+
 def test_build_runtime_assembles_every_port(tmp_path) -> None:
     assembled = _build(tmp_path)
     assert assembled.controller is not None
@@ -128,6 +172,9 @@ def test_build_runtime_assembles_every_port(tmp_path) -> None:
     # Live decision frame (2026-09-05): the watch tick re-anchors snapshots on the SAME stream-backed
     # source the entry/manage lanes read — one quote seam, no second source.
     assert assembled.ticks._live_quote_source is assembled.source
+    # Entry/Exit recover through one existing public range source, also in replay.
+    assert assembled.ticks._closed_candle_source is assembled.ticks._exit_pipeline._backfill_source
+    assert assembled.ticks._closed_candle_source.source is assembled.source
     # 05 watch-lane DEFER census (2026-09-06): the durable plane the daily report reads is the
     # SAME object the watch tick writes — a None here would silence the census in production.
     assert assembled.watch_disposition_store is not None
@@ -138,6 +185,144 @@ def test_build_runtime_assembles_every_port(tmp_path) -> None:
     assert assembled.ticks._entry_pipeline._passive_measurement_store is cost_store
     assert assembled.ticks._entry_pipeline._passive_statistics_source is None
     assert assembled.ticks._passive_tape_collector._measurement_store is cost_store
+
+
+@pytest.mark.parametrize("reader_failure_after_valid", [False, True])
+@pytest.mark.parametrize("delivered_snapshot", [False, True])
+def test_bootstrap_recovers_persisted_liquidation_cutoff_without_connection(
+    tmp_path, monkeypatch, reader_failure_after_valid, delivered_snapshot,
+):
+    from auto_trade.app.types import TickContext
+    from auto_trade.observe.models import condition_witnesses_from_json
+    from auto_trade.observe.quality import ReceptionStatus
+    from datetime import timedelta
+    from time import monotonic
+
+    first = _build(tmp_path)
+    try:
+        collector = first.workers._force_order_collector
+        collector._covered_since_wall = (BASE - timedelta(minutes=2)).timestamp()
+        if delivered_snapshot:
+            from auto_trade.observe.sources import binance_ws
+
+            class ReceiptClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return BASE.astimezone(tz or timezone.utc)
+
+            monkeypatch.setattr(binance_ws, "datetime", ReceiptClock)
+            event_ms = int((BASE - timedelta(seconds=10)).timestamp() * 1000)
+            raw = json.dumps({"e": "forceOrder", "E": event_ms, "st": 1,
+                "o": {"s": "BTCUSDT", "S": "SELL", "o": "LIMIT", "f": "IOC",
+                      "q": "26", "p": "100000", "ap": "100000", "X": "FILLED",
+                      "l": "26", "z": "26", "T": event_ms}})
+            collector._ingest(raw)
+            collector._ingest(raw)
+        started = monotonic()
+        report = asyncio.run(first.ticks._scan_pipeline.run_scan(
+            TickContext(tick_id="recovery", started_monotonic=started, deadline_monotonic=started + 30.)
+        ))
+        assert len(report.outcomes) == 2
+        assert all(outcome.error is None for outcome in report.outcomes)
+        row = first.observation_snapshot_store.latest("BTCUSDT", as_of=BASE)
+        assert row is not None and row.visible_at == BASE
+        fact = condition_witnesses_from_json(row.condition_witnesses_json)["liquidation_cascade"]
+        if delivered_snapshot:
+            assert fact.reception_status is ReceptionStatus.DELIVERED
+            assert fact.observation.closed_long_liq_notional == 2600000.0
+            assert fact.observation.closed_short_liq_notional == 0
+        else:
+            assert fact.reception_status is ReceptionStatus.NO_EVENT
+        if reader_failure_after_valid:
+            def failed_read(*args):
+                raise RuntimeError("reader unavailable")
+            monkeypatch.setattr(collector, "read", failed_read)
+            started = monotonic()
+            asyncio.run(first.ticks._scan_pipeline.run_scan(TickContext(
+                tick_id="failed-read", started_monotonic=started, deadline_monotonic=started + 30.)))
+            failure = first.observation_snapshot_store.latest("BTCUSDT", as_of=BASE)
+            assert failure.frame_id != row.frame_id
+            failed_fact = condition_witnesses_from_json(failure.condition_witnesses_json)["liquidation_cascade"]
+            assert failed_fact.observation is None and not failed_fact.usable
+            first.observation_snapshot_store.record("BTCUSDT", BASE, captured_at=BASE,
+                frame_id="malformed-newer-witness", data_health="degraded", regime="unknown",
+                overlays="", condition_evidence="[]", condition_revision=0,
+                level_book_quality="unusable", levels_json="{}", condition_witnesses_json="{broken")
+    finally:
+        first.close()
+    restarted = _build(tmp_path)
+    try:
+        read = restarted.workers._force_order_collector.read("BTCUSDT", BASE)
+        assert read.connected is False and read.closed_minute_start is None
+        assert read.reception_status is not ReceptionStatus.NO_EVENT
+        assert read.recovered_as_of == BASE
+        assert read.recovered_evidence_id == fact.observation.evidence_id
+        assert read.discarded_through_minute == int(BASE.timestamp() // 60) - 1
+        assert read.closed_long_liq_notional == read.closed_short_liq_notional == 0
+    finally:
+        restarted.close()
+
+
+@pytest.mark.parametrize("interval", [None, 7.0])
+def test_cash_capture_shares_manage_cadence_clock_and_ledger(tmp_path, interval) -> None:
+    clock = VirtualClock(BASE)
+    tuning = {} if interval is None else {APP_MANAGE_INTERVAL_KEY: interval}
+    assembled = _build(tmp_path, config=_config(**tuning), clock=clock)
+    try:
+        manage = assembled.ticks._manage_pipeline
+        expected = DEFAULT_MANAGE_INTERVAL_SECONDS if interval is None else interval
+        assert manage._cash_sample_interval_seconds == expected
+        assert manage._cash_sample_interval_seconds == (
+            assembled.workers._loops["manage"]._policy.interval_seconds
+        )
+        assert manage._cash_observation_clock == clock.now
+        assert manage._cash_observation_clock() == BASE
+        assert assembled.exit_review_store._cash_capture_ledger is assembled.event_ledger
+    finally:
+        assembled.close()
+
+
+def test_entry_declaration_uses_bootstrap_clock_and_survives_reassembly(tmp_path):
+    import sqlite3
+    from dataclasses import replace
+    from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
+    from tests.auto_trade.entry.test_models_idempotency import _scenario
+
+    clock = VirtualClock(BASE)
+    assembled = _build(tmp_path, clock=clock)
+    candidate = replace(_scenario(), created_at=BASE - timedelta(minutes=1),
+                        expires_at=BASE + timedelta(minutes=5))
+    store = assembled.scenario_store
+    store.write_candidate(candidate)
+    leg = candidate.legs[0]
+    initial = store.read_leg(candidate.scenario_id, leg.leg_id)
+    approached = reduce_leg(initial.runtime, EntryEvent(
+        event_id="clock-bound-approach", scenario_id=candidate.scenario_id, leg_id=leg.leg_id,
+        kind=EntryEventType.APPROACHED, revision=1, occurred_at=BASE,
+    ))
+    assert store.apply_leg_event(candidate.scenario_id, leg.leg_id, approached, expected_revision=0)
+    proposed = replace(candidate, scenario_id="clock-bound-revised",
+                       blueprint_version=candidate.blueprint_version + 1, created_at=BASE)
+    assert store.write_candidate(proposed) == "skipped_progress"
+    with sqlite3.connect(store._path) as connection:
+        recorded, visible = connection.execute(
+            "SELECT recorded_at_us, visible_at_us FROM entry_declaration_withdrawals"
+        ).fetchone()
+    assert recorded == visible == int(BASE.timestamp() * 1_000_000)
+    assert store.read_entry_declaration_denial(candidate.scenario_id, decision_as_of=BASE) == "intent_semantic_stale"
+    assembled.close()
+
+    reborn = _build(tmp_path, clock=VirtualClock(BASE + timedelta(seconds=3)))
+    try:
+        assert reborn.scenario_store.read_entry_declaration_denial(
+            candidate.scenario_id, decision_as_of=BASE + timedelta(seconds=3)
+        ) == "intent_semantic_stale"
+        with sqlite3.connect(reborn.scenario_store._path) as connection:
+            assert connection.execute(
+                "SELECT recorded_at_us, visible_at_us FROM entry_declaration_withdrawals"
+            ).fetchone() == (recorded, visible)
+    finally:
+        reborn.close()
 
 
 def test_fee_co_injection_is_the_real_path(tmp_path) -> None:

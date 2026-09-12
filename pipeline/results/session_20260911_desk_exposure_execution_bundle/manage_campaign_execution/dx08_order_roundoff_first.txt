@@ -1,0 +1,11 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+____ test_fill_delivery_order_roundoff_is_not_a_different_position_vintage ____
+tests\auto_trade\learn\test_trade_campaign_attribution.py:161: in test_fill_delivery_order_roundoff_is_not_a_different_position_vintage
+    assert sum(f.fee_quote for f in fills) != sum(f.fee_quote for f in reversed(fills))
+E   assert 1.0 != 1.0
+E    +  where 1.0 = sum(<generator object test_fill_delivery_order_roundoff_is_not_a_different_position_vintage.<locals>.<genexpr> at 0x000001FCEFDE84C0>)
+E    +  and   1.0 = sum(<generator object test_fill_delivery_order_roundoff_is_not_a_different_position_vintage.<locals>.<genexpr> at 0x000001FCF20790C0>)
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/learn/test_trade_campaign_attribution.py::test_fill_delivery_order_roundoff_is_not_a_different_position_vintage
+1 failed in 0.84s

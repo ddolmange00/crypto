@@ -1,0 +1,699 @@
+FFFFFFFFFFFFFFFFFFFFFF.FFFFFFFFFFF..FFFFF........FFFFFFFFFFFFFFF........ [ 75%]
+.FFFF.FFFFFFFFFFFFFF...F                                                 [100%]
+================================== FAILURES ===================================
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-version] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-labels] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-partial-version] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-partial-labels] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-new-version] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-new-labels] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-partial-version] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-partial-labels] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:160: in test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_write_between_claim_and_passive_accept_denies_new_order[version] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:280: in test_declaration_write_between_claim_and_passive_accept_denies_new_order
+    assert report.claim_denied == 1 and report.intent_errors == ()
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).claim_denied
+_ test_declaration_write_between_claim_and_passive_accept_denies_new_order[labels] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:280: in test_declaration_write_between_claim_and_passive_accept_denies_new_order
+    assert report.claim_denied == 1 and report.intent_errors == ()
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).claim_denied
+_ test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill[new] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:312: in test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill[partial] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:312: in test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel[app-dispatch] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:449: in test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel
+    assert len(first.intent_errors) == 1
+E   assert 0 == 1
+E    +  where 0 = len(())
+E    +    where () = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).intent_errors
+_ test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel[direct-store-guard] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:449: in test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel
+    assert len(first.intent_errors) == 1
+E   assert 0 == 1
+E    +  where 0 = len(())
+E    +    where () = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).intent_errors
+_ test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual[new] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:493: in test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual[partial] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:493: in test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+___________ test_passive_claim_accepts_resting_and_preserves_intent ___________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:557: in test_passive_claim_accepts_resting_and_preserves_intent
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+____ test_tape_partial_records_delta_with_maker_fee_and_partially_consumes ____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:576: in test_tape_partial_records_delta_with_maker_fee_and_partially_consumes
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+______ test_coverage_conflict_after_partial_still_arms_the_observed_fill ______
+tests\auto_trade\app\test_passive_entry_lifecycle.py:617: in test_coverage_conflict_after_partial_still_arms_the_observed_fill
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+______ test_terminal_race_keeps_partial_residual_until_fallback_settles _______
+tests\auto_trade\app\test_passive_entry_lifecycle.py:669: in test_terminal_race_keeps_partial_residual_until_fallback_settles
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+________ test_terminal_passive_preserves_intent_until_late_settlement _________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:704: in test_terminal_passive_preserves_intent_until_late_settlement
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_____________ test_second_partial_supersedes_the_generation_stop ______________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:744: in test_second_partial_supersedes_the_generation_stop
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__________ test_terminal_filled_places_full_protection_and_consumes ___________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:812: in test_terminal_filled_places_full_protection_and_consumes
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+____________ test_expired_zero_fill_falls_back_to_taker_and_fills _____________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:836: in test_expired_zero_fill_falls_back_to_taker_and_fills
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+________ test_thin_book_partial_fallback_settles_the_terminal_residual ________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:859: in test_thin_book_partial_fallback_settles_the_terminal_residual
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+____ test_expired_partial_fallback_records_weighted_average_and_both_fees _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:894: in test_expired_partial_fallback_records_weighted_average_and_both_fees
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+______ test_kill_after_accept_cancels_zero_fill_and_releases_everything _______
+tests\auto_trade\app\test_passive_entry_lifecycle.py:956: in test_kill_after_accept_cancels_zero_fill_and_releases_everything
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__ test_kill_after_partial_cancels_residual_but_keeps_the_protected_position __
+tests\auto_trade\app\test_passive_entry_lifecycle.py:983: in test_kill_after_partial_cancels_residual_but_keeps_the_protected_position
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_____ test_pre_cancel_tape_fill_is_settled_even_after_kill_epoch_advanced _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1016: in test_pre_cancel_tape_fill_is_settled_even_after_kill_epoch_advanced
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+______________ test_invalidation_while_resting_cancels_the_order ______________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1050: in test_invalidation_while_resting_cancels_the_order
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_durable_watcher_invalidation_cancels_resting_order_after_mark_reclaims _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1086: in test_durable_watcher_invalidation_cancels_resting_order_after_mark_reclaims
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__ test_fill_observed_before_watcher_invalidation_is_recorded_and_protected ___
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1127: in test_fill_observed_before_watcher_invalidation_is_recorded_and_protected
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_______ test_restart_parity_after_partial_converges_without_duplicates ________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1164: in test_restart_parity_after_partial_converges_without_duplicates
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1292: in test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order
+    assert report.claim_denied == 1
+E   assert 0 == 1
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).claim_denied
+_____ test_passive_accept_idempotent_replay_survives_later_setup_terminal _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1300: in test_passive_accept_idempotent_replay_survives_later_setup_terminal
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+____ test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1384: in test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__ test_realized_wait_loss_beyond_the_comparison_budget_refuses_the_fallback __
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1424: in test_realized_wait_loss_beyond_the_comparison_budget_refuses_the_fallback
+    harness = _accept(tmp_path, passive_statistics=_wait_loss_sensitive_statistics())
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_________ test_the_route_decision_basis_is_durable_on_the_order_facts _________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1446: in test_the_route_decision_basis_is_durable_on_the_order_facts
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+___ test_nullable_acceptance_budget_does_not_invent_a_restart_limit[legacy] ___
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1564: in test_nullable_acceptance_budget_does_not_invent_a_restart_limit
+    harness = _accept(tmp_path, passive_statistics=statistics)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_____ test_nullable_acceptance_budget_does_not_invent_a_restart_limit[p1] _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1564: in test_nullable_acceptance_budget_does_not_invent_a_restart_limit
+    harness = _accept(tmp_path, passive_statistics=statistics)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_review_exact_drift_case_uses_original_quote_budget_without_fresh_statistics _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1590: in test_review_exact_drift_case_uses_original_quote_budget_without_fresh_statistics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.0-False-long] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.0-False-short] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.01-True-long] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.01-True-short] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.25-False-long] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.25-False-short] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.26-True-long] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.26-True-short] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25--0.5-False-long] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25--0.5-False-short] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[None-2.0-False-long] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[None-2.0-False-short] _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1637: in test_fixed_quote_budget_direction_zero_equality_and_missing_semantics
+    harness = _accept(tmp_path)
+              ^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_______ test_abandon_zero_fill_terminalizes_effect_and_consumes_intent ________
+tests\auto_trade\app\test_passive_conflict_resolution.py:379: in test_abandon_zero_fill_terminalizes_effect_and_consumes_intent
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+________ test_entry_lane_applies_recovery_proof_under_its_effect_fence ________
+tests\auto_trade\app\test_passive_conflict_resolution.py:421: in test_entry_lane_applies_recovery_proof_under_its_effect_fence
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_recovery_crash_between_proof_apply_and_finalize_stays_blocked_then_converges _
+tests\auto_trade\app\test_passive_conflict_resolution.py:462: in test_recovery_crash_between_proof_apply_and_finalize_stays_blocked_then_converges
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+______ test_recovery_apply_rejects_arguments_diverging_from_stored_proof ______
+tests\auto_trade\app\test_passive_conflict_resolution.py:507: in test_recovery_apply_rejects_arguments_diverging_from_stored_proof
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_converges _
+tests\auto_trade\app\test_passive_conflict_resolution.py:578: in test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_converges
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__ test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome __
+tests\auto_trade\app\test_passive_conflict_resolution.py:641: in test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome
+    harness = _accept_entry(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_terminal_settlement_then_finalize_crash_is_swept_without_ready_intent __
+tests\auto_trade\app\test_passive_conflict_resolution.py:702: in test_terminal_settlement_then_finalize_crash_is_swept_without_ready_intent
+    harness = _accept_entry(tmp_path, effect_store_cls=_FailFinalizeOnceStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+____ test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept ____
+tests\auto_trade\app\test_passive_conflict_resolution.py:758: in test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept
+    harness = _accept_entry(tmp_path, effect_store_cls=_FailFinalizeOnceStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_____ test_pre_cancel_recovery_completes_existing_partial_and_protection ______
+tests\auto_trade\app\test_passive_conflict_resolution.py:811: in test_pre_cancel_recovery_completes_existing_partial_and_protection
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition[recover] _
+tests\auto_trade\app\test_passive_conflict_resolution.py:874: in test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition[abandon] _
+tests\auto_trade\app\test_passive_conflict_resolution.py:874: in test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__ test_zero_fill_abandon_survives_reservation_expiry_without_losing_intent ___
+tests\auto_trade\app\test_passive_conflict_resolution.py:938: in test_zero_fill_abandon_survives_reservation_expiry_without_losing_intent
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+__ test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill __
+tests\auto_trade\app\test_passive_conflict_resolution.py:974: in test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_ test_abandon_partial_preserves_confirmed_fill_and_protection_while_settling_residual _
+tests\auto_trade\app\test_passive_conflict_resolution.py:1016: in test_abandon_partial_preserves_confirmed_fill_and_protection_while_settling_residual
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_____ test_abandon_partial_refuses_when_projection_is_not_fully_protected _____
+tests\auto_trade\app\test_passive_conflict_resolution.py:1066: in test_abandon_partial_refuses_when_projection_is_not_fully_protected
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+___ test_abandon_partial_refuses_when_tape_and_execution_projection_diverge ___
+tests\auto_trade\app\test_passive_conflict_resolution.py:1123: in test_abandon_partial_refuses_when_tape_and_execution_projection_diverge
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+_____ test_operator_cli_is_dry_run_by_default_and_stages_only_with_apply ______
+tests\auto_trade\app\test_passive_conflict_resolution.py:1171: in test_operator_cli_is_dry_run_by_default_and_stages_only_with_apply
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+________ test_operator_cli_abandon_requires_explicit_unknown_fill_ack _________
+tests\auto_trade\app\test_passive_conflict_resolution.py:1231: in test_operator_cli_abandon_requires_explicit_unknown_fill_ack
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+____ test_actual_cli_command_retry_is_idempotent_despite_new_request_clock ____
+tests\auto_trade\app\test_passive_conflict_resolution.py:1325: in test_actual_cli_command_retry_is_idempotent_despite_new_request_clock
+    harness = _accept_entry(tmp_path)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_passive_entry_lifecycle.py:75: in _accept
+    assert report.resting == 1 and report.consumed == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-version]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-new-labels]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-partial-version]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[same-process-partial-labels]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-new-version]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-new-labels]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-partial-version]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts[restart-pending-partial-labels]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_write_between_claim_and_passive_accept_denies_new_order[version]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_write_between_claim_and_passive_accept_denies_new_order[labels]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill[new]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill[partial]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel[app-dispatch]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel[direct-store-guard]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual[new]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual[partial]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_passive_claim_accepts_resting_and_preserves_intent
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_tape_partial_records_delta_with_maker_fee_and_partially_consumes
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_coverage_conflict_after_partial_still_arms_the_observed_fill
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_race_keeps_partial_residual_until_fallback_settles
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_passive_preserves_intent_until_late_settlement
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_second_partial_supersedes_the_generation_stop
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_filled_places_full_protection_and_consumes
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_expired_zero_fill_falls_back_to_taker_and_fills
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_thin_book_partial_fallback_settles_the_terminal_residual
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_expired_partial_fallback_records_weighted_average_and_both_fees
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_kill_after_accept_cancels_zero_fill_and_releases_everything
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_kill_after_partial_cancels_residual_but_keeps_the_protected_position
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_pre_cancel_tape_fill_is_settled_even_after_kill_epoch_advanced
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_invalidation_while_resting_cancels_the_order
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_durable_watcher_invalidation_cancels_resting_order_after_mark_reclaims
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fill_observed_before_watcher_invalidation_is_recorded_and_protected
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_restart_parity_after_partial_converges_without_duplicates
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_passive_accept_idempotent_replay_survives_later_setup_terminal
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_realized_wait_loss_beyond_the_comparison_budget_refuses_the_fallback
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_the_route_decision_basis_is_durable_on_the_order_facts
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_nullable_acceptance_budget_does_not_invent_a_restart_limit[legacy]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_nullable_acceptance_budget_does_not_invent_a_restart_limit[p1]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_review_exact_drift_case_uses_original_quote_budget_without_fresh_statistics
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.0-False-long]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.0-False-short]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.01-True-long]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.0-0.01-True-short]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.25-False-long]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.25-False-short]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.26-True-long]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25-0.26-True-short]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25--0.5-False-long]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[0.25--0.5-False-short]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[None-2.0-False-long]
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_fixed_quote_budget_direction_zero_equality_and_missing_semantics[None-2.0-False-short]
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_abandon_zero_fill_terminalizes_effect_and_consumes_intent
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_entry_lane_applies_recovery_proof_under_its_effect_fence
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_recovery_crash_between_proof_apply_and_finalize_stays_blocked_then_converges
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_recovery_apply_rejects_arguments_diverging_from_stored_proof
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_converges
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_terminal_settlement_then_finalize_crash_is_swept_without_ready_intent
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_pre_cancel_recovery_completes_existing_partial_and_protection
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition[recover]
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_followup_gap_supersedes_old_recovery_and_allows_a_fresh_disposition[abandon]
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_zero_fill_abandon_survives_reservation_expiry_without_losing_intent
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_abandon_partial_preserves_confirmed_fill_and_protection_while_settling_residual
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_abandon_partial_refuses_when_projection_is_not_fully_protected
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_abandon_partial_refuses_when_tape_and_execution_projection_diverge
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_operator_cli_is_dry_run_by_default_and_stages_only_with_apply
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_operator_cli_abandon_requires_explicit_unknown_fill_ack
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_actual_cli_command_retry_is_idempotent_despite_new_request_clock
+72 failed, 24 passed in 28.95s

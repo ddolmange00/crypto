@@ -8,6 +8,7 @@ the frozen ScenarioCandidate / LegRuntime contract (byte-identical re-serialize)
 from __future__ import annotations
 
 import json
+import hashlib
 import sqlite3
 from dataclasses import fields, replace
 from datetime import datetime, timedelta, timezone
@@ -25,7 +26,7 @@ from auto_trade.entry.lifecycle import (
     LegState,
     reduce_leg,
 )
-from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
 from auto_trade.infra import scenario_store as _store_mod
 from auto_trade.infra.scenario_store import (
     WRITE_INSERTED,
@@ -226,7 +227,8 @@ def test_codec_payload_covers_every_dataclass_field() -> None:
     # must have a matching payload key. A new defaulted field added to any of these without
     # a codec update would silently round-trip to its default (quiet data loss) — comparing
     # payload keys to dataclasses.fields() fails loudly here instead.
-    candidate = _candidate()
+    candidate = replace(_candidate(), closed_setup_source_digest="closed-setup-window",
+                        closed_setup_at=NOW)
     cases = [
         (_store_mod._candidate_payload(candidate), ScenarioCandidate),
         (_store_mod._leg_payload(candidate.legs[1]), LegSpec),  # leg-2 sets not_before
@@ -240,6 +242,11 @@ def test_codec_payload_covers_every_dataclass_field() -> None:
     ]
     for payload, cls in cases:
         assert set(payload) == {f.name for f in fields(cls)}, cls.__name__
+
+    assert deserialize_candidate(serialize_candidate(candidate)) == candidate
+    legacy = _candidate()
+    assert "closed_setup_at" not in json.loads(serialize_candidate(legacy))
+    assert deserialize_candidate(serialize_candidate(legacy)) == legacy
 
     # LegRuntime's payload is built inline in serialize_runtime — parse it back and compare.
     runtime = LegRuntime(
@@ -1342,6 +1349,174 @@ def test_same_setup_same_geometry_is_a_replay_noop_across_frames(tmp_path) -> No
     assert [row.candidate.scenario_id for row in rows] == ["scn-f1"]  # created_at 불변(대기창 유지)
 
 
+@pytest.mark.parametrize(
+    "change",
+    ["disqualifiers", "eligibility_conditions", "blueprint_id", "blueprint_version",
+     "on_fail", "allocation"],
+)
+def test_same_geometry_semantic_revision_replaces_pristine_after_restart(
+    tmp_path, change
+) -> None:
+    original = _setup_pair("semantic-old")
+    if change == "allocation":
+        original = replace(
+            original,
+            legs=(replace(original.legs[0], allocation_frac=0.5), original.legs[1]),
+            allocation=replace(original.allocation, leg_fractions={LegRole.LEG1: 0.5, LegRole.LEG2: 0.4}),
+        )
+    revised = replace(original, scenario_id="semantic-new", created_at=NOW + timedelta(seconds=1))
+    if change in {"disqualifiers", "eligibility_conditions"}:
+        revised = replace(
+            revised,
+            thesis_plan=replace(revised.thesis_plan, **{change: (
+                "htf_trend_bias_flipped" if change == "disqualifiers" else "risk_overlays_absent",
+            )}),
+        )
+    elif change == "blueprint_id":
+        revised = replace(revised, blueprint_id="A_PULLBACK_SWING_V2")
+    elif change == "blueprint_version":
+        revised = replace(revised, blueprint_version=2)
+    elif change == "on_fail":
+        revised = replace(revised, legs=(replace(revised.legs[0], on_fail="cancel_leg"), revised.legs[1]))
+    else:
+        revised = replace(revised, allocation=replace(
+            revised.allocation,
+            add_reserve_frac=0.1,
+        ))
+    assert _store_mod.geometry_digest_from_payload(json.loads(serialize_candidate(original))) == (
+        _store_mod.geometry_digest_from_payload(json.loads(serialize_candidate(revised)))
+    )
+    store = _store(tmp_path)
+    assert store.write_candidate(original) == WRITE_INSERTED
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.write_candidate(revised) == WRITE_SUPERSEDED
+    persisted = SqliteScenarioStore(store._path).active_scenarios(revised.created_at)
+    assert [row.candidate for row in persisted] == [revised]
+    assert all(leg.runtime.state is LegState.WAITING and leg.revision == 0 for leg in persisted[0].legs)
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM scenario_legs WHERE scenario_id = ?", (original.scenario_id,)
+        ).fetchone()[0] == 0
+    assert reopened.write_candidate(revised) == WRITE_REPLAY_NOOP
+
+
+def test_semantic_observation_wording_and_clock_refresh_preserves_wait_window(tmp_path) -> None:
+    original = _setup_pair("semantic-birth")
+    original = replace(original, thesis_plan=replace(
+        original.thesis_plan, disqualifiers=("regime_flip", "htf_trend_bias_flipped"),
+    ))
+    revised = replace(
+        original, scenario_id="semantic-refresh", input_digest="next-input",
+        frame_id="next-frame", opinion_id="next-opinion",
+        created_at=NOW + timedelta(minutes=1), expires_at=NOW + timedelta(hours=2),
+        thesis_plan=replace(
+            original.thesis_plan, thesis_id="next-thesis", claim="new explanation",
+            expected_path="new wording", evidence_refs=("new-observation",),
+            geometry_refs=("new-anchor-ref",), invalidation_ref="new-anchor-ref",
+            eligibility_conditions=("trend", "healthy", "healthy"),
+            disqualifiers=("htf_trend_bias_flipped", "regime_flip", "regime_flip"),
+        ),
+        legs=tuple(replace(leg, trigger=replace(
+            leg.trigger, not_before=NOW + timedelta(minutes=2), max_wait_seconds=7200,
+        )) for leg in original.legs),
+        invalidation=replace(original.invalidation, noise_buffer=11.0),
+        allocation=replace(original.allocation, reason="new allocation explanation"),
+        payoff=replace(original.payoff, max_holding_seconds=14400),
+        market_overlays=("VOL_SHOCK",),
+    )
+    store = _store(tmp_path)
+    store.write_candidate(original)
+    before = store.active_scenarios(NOW)
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.write_candidate(revised) == WRITE_REPLAY_NOOP
+    assert reopened.active_scenarios(revised.created_at) == before
+
+
+@pytest.mark.parametrize("state", [
+    LegState.APPROACHING, LegState.ARMED, LegState.INTENT_EMITTED,
+    LegState.SUBMISSION_PENDING, LegState.WORKING, LegState.PARTIALLY_FILLED,
+    LegState.CANCEL_PENDING, LegState.CANCELLED, LegState.REJECTED, LegState.FILLED,
+    LegState.PROTECTIVE_RECONCILE_REQUIRED,
+])
+def test_semantic_revision_preserves_progress_and_partial_after_restart(tmp_path, state) -> None:
+    original = _setup_pair("semantic-progress")
+    revised = replace(original, scenario_id="semantic-revised", thesis_plan=replace(
+        original.thesis_plan, disqualifiers=("htf_trend_bias_flipped",),
+    ))
+    store = _store(tmp_path)
+    store.write_candidate(original)
+    _force_leg(store, original, "leg-1", state)
+    before = store.active_scenarios(NOW)
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.write_candidate(revised) == WRITE_SKIPPED_PROGRESS
+    assert reopened.active_scenarios(NOW) == before
+
+
+def test_semantic_revision_preserves_ready_intent_with_pristine_legs_on_restart(tmp_path) -> None:
+    original = _setup_pair("semantic-ready")
+    revised = replace(original, scenario_id="semantic-ready-new", blueprint_version=2)
+    store = _store(tmp_path)
+    store.write_candidate(original)
+    intent = _intent_for(original)
+    encoded = serialize_intent(intent)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute(
+            "INSERT INTO intents (intent_id, intent_json, state, created_at) VALUES (?, ?, 'ready', ?)",
+            (intent.intent_id, encoded, NOW.isoformat()),
+        )
+    before = store.active_scenarios(NOW)
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.write_candidate(revised) == WRITE_SKIPPED_PROGRESS
+    assert reopened.active_scenarios(NOW) == before
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute("SELECT intent_json, state FROM intents").fetchall() == [(encoded, "ready")]
+
+
+@pytest.mark.parametrize("with_intent", [False, True])
+def test_semantic_same_id_collision_is_explicit_and_preserves_immutable_outbox(
+    tmp_path, with_intent
+) -> None:
+    original = _setup_pair("semantic-immutable-id")
+    revised = replace(original, thesis_plan=replace(
+        original.thesis_plan, disqualifiers=("htf_trend_bias_flipped",),
+    ))
+    store = _store(tmp_path)
+    store.write_candidate(original)
+    if with_intent:
+        intent = _intent_for(original)
+        _force_leg(store, original, "leg-1", LegState.INTENT_EMITTED, intent=intent)
+    reopened = SqliteScenarioStore(store._path)
+    with sqlite3.connect(store._path) as connection:
+        before = list(connection.iterdump())
+    with pytest.raises(ValueError, match="scenario_id semantic conflict"):
+        reopened.write_candidate(revised)
+    with sqlite3.connect(store._path) as connection:
+        assert list(connection.iterdump()) == before
+    assert reopened.write_candidate(original) == WRITE_REPLAY_NOOP
+    assert reopened.active_scenarios(NOW)[0].candidate == original
+
+
+@pytest.mark.parametrize("damage", ["missing_thesis", "invalid_conditions"])
+def test_semantic_unreadable_sibling_is_preserved_fail_closed(tmp_path, damage) -> None:
+    original = _setup_pair("semantic-damaged")
+    store = _store(tmp_path)
+    store.write_candidate(original)
+    payload = json.loads(serialize_candidate(original))
+    if damage == "missing_thesis":
+        del payload["thesis_plan"]
+    else:
+        payload["thesis_plan"]["disqualifiers"] = None
+    encoded = json.dumps(payload)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("UPDATE scenarios SET candidate_json = ?", (encoded,))
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.write_candidate(_setup_pair("semantic-damaged-new")) == WRITE_SKIPPED_PROGRESS
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute("SELECT scenario_id, candidate_json FROM scenarios").fetchall() == [
+            (original.scenario_id, encoded),
+        ]
+
+
 def test_same_setup_geometry_drift_supersedes_the_pristine_row(tmp_path) -> None:
     store = _store(tmp_path)
     assert store.write_candidate(_setup_pair("scn-g1", boundary=61000.0)) == WRITE_INSERTED
@@ -1879,3 +2054,660 @@ def test_a_malformed_leg_blob_cannot_break_store_construction(tmp_path) -> None:
             "FROM scenario_legs"
         ).fetchall()
     assert rows == [(None,)]  # 손상 = 상태 NULL(투영에서 제외)이지 질의 전체 실패가 아니다
+
+
+def _validation(*, digest="predicate-v1", timeframe="15m", through=10, available=20):
+    return ValidationCursor(
+        contract_digest=digest, timeframe=timeframe,
+        evaluated_through=NOW + timedelta(minutes=through),
+        available_at=NOW + timedelta(minutes=available),
+    )
+
+
+def test_validation_codec_round_trip_preserves_aware_proof() -> None:
+    proof = _validation()
+    encoded = _store_mod.serialize_validation(proof)
+    assert _store_mod.deserialize_validation(encoded) == proof
+    assert _store_mod.serialize_validation(_store_mod.deserialize_validation(encoded)) == encoded
+    assert set(json.loads(encoded)) == {field.name for field in fields(ValidationCursor)}
+    with pytest.raises(ValueError, match="ValidationCursor"):
+        _store_mod.serialize_validation(None)
+
+
+def test_validation_additive_migration_retains_legacy_runtime_and_ready(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    _force_leg(store, candidate, "leg-1", LegState.INTENT_EMITTED, intent=intent)
+    prior = store.active_scenarios(NOW)
+    store.close()
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("ALTER TABLE scenario_legs DROP COLUMN validation_json")
+        before = connection.execute("SELECT * FROM intents").fetchall()
+    for _ in range(2):
+        reopened = SqliteScenarioStore(store._path)
+        assert reopened.active_scenarios(NOW) == prior
+        assert reopened.read_leg(candidate.scenario_id, "leg-1").validation is None
+        assert reopened.read_ready_intents() == (intent,)
+        reopened.close()
+    with sqlite3.connect(store._path) as connection:
+        columns = {row[1]: row for row in connection.execute("PRAGMA table_info(scenario_legs)")}
+        assert columns["validation_json"][3] == 0  # nullable, no fabricated historical proof
+        assert connection.execute("SELECT validation_json FROM scenario_legs").fetchall() == [(None,), (None,)]
+        assert connection.execute("SELECT * FROM intents").fetchall() == before
+
+
+@pytest.mark.parametrize("encoded", [
+    None, "{broken", "{}", "null", "[]",
+    '{"contract_digest":"v1","timeframe":"15m","evaluated_through":"2026-07-18T12:00:00","available_at":"2026-07-18T12:01:00+00:00"}',
+    '{"contract_digest":"v1","timeframe":"15m","evaluated_through":"2026-07-18T12:02:00+00:00","available_at":"2026-07-18T12:01:00+00:00"}',
+])
+def test_validation_unknown_reads_preserve_runtime_ready_and_allow_explicit_repair(tmp_path, encoded) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    _force_leg(store, candidate, "leg-1", LegState.INTENT_EMITTED, intent=intent)
+    prior = store.active_scenarios(NOW)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("UPDATE scenario_legs SET validation_json = ? WHERE leg_id = 'leg-1'", (encoded,))
+        before = list(connection.iterdump())
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.active_scenarios(NOW) == prior
+    assert reopened.read_leg(candidate.scenario_id, "leg-1").validation is None
+    assert reopened.read_ready_intents() == (intent,)
+    with sqlite3.connect(store._path) as connection:
+        assert list(connection.iterdump()) == before
+    proof = _validation()
+    assert reopened.apply_leg_validation(
+        candidate.scenario_id, "leg-1", proof, expected_revision=1, expected_validation=None,
+    )
+    recovered = SqliteScenarioStore(store._path)
+    leg = recovered.read_leg(candidate.scenario_id, "leg-1")
+    assert leg.validation == proof
+    assert leg.runtime == prior[0].legs[0].runtime
+    assert leg.revision == 1
+    assert recovered.active_scenarios(NOW)[0].legs[0] == leg
+    assert recovered.read_ready_intents() == (intent,)
+
+
+def test_validation_cursor_cas_compares_decoded_values_at_unchanged_revision(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    second = SqliteScenarioStore(store._path)
+    proof = _validation()
+    assert store.apply_leg_validation("scn-1", "leg-1", proof, expected_revision=0, expected_validation=None)
+    before = second.read_leg("scn-1", "leg-1")
+    assert not second.apply_leg_validation("scn-1", "leg-1", _validation(through=11), expected_revision=0, expected_validation=None)
+    assert not second.apply_leg_validation("scn-1", "leg-1", proof, expected_revision=1, expected_validation=proof)
+    assert not second.apply_leg_validation("scn-1", "missing", proof, expected_revision=0, expected_validation=None)
+    assert second.read_leg("scn-1", "leg-1") == before
+    # SQL raw bytes differ, but equal instants in an offset timezone represent the same proof.
+    payload = json.loads(_store_mod.serialize_validation(proof))
+    offset = timezone(timedelta(hours=9))
+    payload["evaluated_through"] = proof.evaluated_through.astimezone(offset).isoformat()
+    payload["available_at"] = proof.available_at.astimezone(offset).isoformat()
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("UPDATE scenario_legs SET validation_json = ? WHERE leg_id = 'leg-1'", (json.dumps(payload, indent=2),))
+    advanced = _validation(through=11)
+    assert second.apply_leg_validation("scn-1", "leg-1", advanced, expected_revision=0, expected_validation=proof)
+    assert second.read_leg("scn-1", "leg-1") == replace(before, validation=advanced)
+
+
+@pytest.mark.parametrize("event", [False, True])
+@pytest.mark.parametrize("proof,allowed", [
+    (_validation(), True),
+    (_validation(through=11, available=21), True),
+    (_validation(through=9), False),
+    (_validation(available=19), False),
+    (_validation(digest="predicate-v2", through=1), True),
+    (_validation(digest="predicate-v2", through=1, available=19), False),
+    (_validation(timeframe="1h", through=1), True),
+])
+def test_validation_monotonicity_and_contract_reset(tmp_path, proof, allowed, event) -> None:
+    store = _store(tmp_path)
+    store.write_candidate(_candidate())
+    old = _validation()
+    assert store.apply_leg_validation("scn-1", "leg-1", old, expected_revision=0, expected_validation=None)
+    before = store.read_leg("scn-1", "leg-1")
+    def apply():
+        if event:
+            return store.apply_leg_event(
+                "scn-1", "leg-1", reduce_leg(before.runtime, _approach()),
+                expected_revision=0, validation=proof, expected_validation=old,
+            )
+        return store.apply_leg_validation("scn-1", "leg-1", proof, expected_revision=0, expected_validation=old)
+    if allowed:
+        assert apply()
+        current = store.read_leg("scn-1", "leg-1")
+        assert current.validation == proof
+        assert current.revision == int(event)
+    else:
+        with pytest.raises(ValueError, match="must not retreat"):
+            apply()
+        assert store.read_leg("scn-1", "leg-1") == before
+
+
+def test_validation_event_intent_evidence_commit_and_cursor_conflict_are_atomic(tmp_path) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    before = store.read_leg("scn-1", "leg-1")
+    proof = _validation()
+    event = reduce_leg(before.runtime, _approach())
+    assert store.apply_leg_validation("scn-1", "leg-1", proof, expected_revision=0, expected_validation=None)
+    # A second watcher saw the same leg revision but evaluated from a stale cursor.
+    with sqlite3.connect(store._path) as connection:
+        prior_dump = list(connection.iterdump())
+    assert not store.apply_leg_event(
+        "scn-1", "leg-1", event, expected_revision=0, intent=intent,
+        validation=_validation(through=11), expected_validation=None,
+    )
+    with sqlite3.connect(store._path) as connection:
+        assert list(connection.iterdump()) == prior_dump
+    assert store.read_ready_intents() == ()
+    advanced = _validation(through=11)
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", event, expected_revision=0, intent=intent,
+        validation=advanced, expected_validation=proof,
+    )
+    reopened = SqliteScenarioStore(store._path)
+    assert reopened.read_leg("scn-1", "leg-1") == replace(before, runtime=event, revision=1, validation=advanced)
+    assert reopened.read_ready_intents() == (intent,)
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute("SELECT intent_json FROM entry_evidence").fetchall() == [(serialize_intent(intent),)]
+
+
+@pytest.mark.parametrize("failure", ["outbox_conflict", "evidence_insert"])
+def test_validation_rolls_back_with_event_intent_and_evidence_failure(tmp_path, failure) -> None:
+    store = _store(tmp_path)
+    candidate = _candidate()
+    store.write_candidate(candidate)
+    intent = _intent_for(candidate)
+    before = store.read_leg("scn-1", "leg-1")
+    with sqlite3.connect(store._path) as connection:
+        if failure == "outbox_conflict":
+            forged = replace(intent, allocation_frac=intent.allocation_frac / 2)
+            forged = replace(forged, payload_digest=expected_entry_intent_payload_digest(forged))
+            connection.execute("INSERT INTO intents (intent_id, intent_json, state, created_at) VALUES (?, ?, 'ready', ?)",
+                               (forged.intent_id, serialize_intent(forged), NOW.isoformat()))
+        else:
+            connection.execute("CREATE TRIGGER fail_validation_archive BEFORE INSERT ON entry_evidence BEGIN SELECT RAISE(ABORT, 'archive failure'); END")
+        prior_dump = list(connection.iterdump())
+    with pytest.raises((ValueError, sqlite3.IntegrityError), match="conflict|archive failure"):
+        store.apply_leg_event(
+            "scn-1", "leg-1", reduce_leg(before.runtime, _approach()), expected_revision=0,
+            intent=intent, validation=_validation(), expected_validation=None,
+        )
+    assert store.read_leg("scn-1", "leg-1") == before
+    with sqlite3.connect(store._path) as connection:
+        assert list(connection.iterdump()) == prior_dump
+
+
+@pytest.mark.parametrize("encoded", ["{corrupt", _store_mod.serialize_validation(_validation())])
+def test_validation_none_keeps_legacy_event_cas_and_cursor_bytes(tmp_path, encoded) -> None:
+    store = _store(tmp_path)
+    store.write_candidate(_candidate())
+    before = store.read_leg("scn-1", "leg-1")
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("UPDATE scenario_legs SET validation_json = ? WHERE leg_id = 'leg-1'", (encoded,))
+    assert store.apply_leg_event(
+        "scn-1", "leg-1", reduce_leg(before.runtime, _approach()), expected_revision=0,
+        validation=None, expected_validation=_validation(digest="ignored-legacy-expectation"),
+    )
+    with sqlite3.connect(store._path) as connection:
+        assert connection.execute("SELECT validation_json FROM scenario_legs WHERE leg_id = 'leg-1'").fetchone()[0] == encoded
+
+
+# First irreversible execution-declaration withdrawal (same immutable scenario episode).
+
+def _declaration_rows(path):
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        return [dict(row) for row in connection.execute(
+            "SELECT * FROM entry_declaration_withdrawals ORDER BY scenario_id"
+        )]
+
+
+def _declaration_sources(path):
+    with sqlite3.connect(path) as connection:
+        return {name: connection.execute(f"SELECT * FROM {name} ORDER BY 1, 2").fetchall()
+                for name in ("scenarios", "scenario_legs", "intents", "entry_evidence")}
+
+
+@pytest.fixture
+def declaration_case(tmp_path):
+    clock = [NOW + timedelta(minutes=10)]
+    store = SqliteScenarioStore(tmp_path / "declaration.db", knowledge_clock=lambda: clock[0])
+    original = _setup_pair("declaration-original")
+    proposed = replace(original, scenario_id="declaration-proposed", blueprint_version=2,
+                       created_at=NOW + timedelta(seconds=1))
+    store.write_candidate(original)
+    _force_leg(store, original, "leg-1", LegState.ARMED)
+    try:
+        yield store, original, proposed, clock
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("protected", ["ready", "partial"])
+@pytest.mark.parametrize("change", ["blueprint_version", "blueprint_id", "disqualifiers",
+                                    "eligibility_conditions", "on_fail", "allocation"])
+def test_declaration_protected_root_withdraws_and_keeps_raw_sources(tmp_path, protected, change):
+    clock = NOW + timedelta(minutes=10)
+    store = SqliteScenarioStore(tmp_path / "raw.db", knowledge_clock=lambda: clock)
+    original = _setup_pair("original")
+    if change == "allocation":
+        original = replace(original, legs=(replace(original.legs[0], allocation_frac=0.5), original.legs[1]),
+                           allocation=replace(original.allocation,
+                               leg_fractions={LegRole.LEG1: 0.5, LegRole.LEG2: 0.4}))
+    proposed = replace(original, scenario_id="proposed", created_at=NOW + timedelta(seconds=1))
+    if change in {"disqualifiers", "eligibility_conditions"}:
+        proposed = replace(proposed, thesis_plan=replace(proposed.thesis_plan, **{change: ("revised",)}))
+    elif change == "blueprint_version":
+        proposed = replace(proposed, blueprint_version=2)
+    elif change == "blueprint_id":
+        proposed = replace(proposed, blueprint_id="new-blueprint")
+    elif change == "on_fail":
+        proposed = replace(proposed, legs=(replace(proposed.legs[0], on_fail="cancel_leg"), proposed.legs[1]))
+    else:
+        proposed = replace(proposed, allocation=replace(proposed.allocation, add_reserve_frac=0.1))
+    try:
+        store.write_candidate(original)
+        raw = json.dumps(json.loads(serialize_candidate(original)), indent=3, ensure_ascii=False) + "\n"
+        intent = _intent_for(original)
+        with sqlite3.connect(store._path) as connection:
+            connection.execute("UPDATE scenarios SET candidate_json = ?", (raw,))
+            if protected == "ready":
+                connection.execute("INSERT INTO intents (intent_id,intent_json,state,created_at) VALUES (?,?,'ready',?)",
+                                   (intent.intent_id, serialize_intent(intent), intent.created_at.isoformat()))
+        if protected == "partial":
+            _force_leg(store, original, "leg-1", LegState.PARTIALLY_FILLED, intent=intent)
+        before = _declaration_sources(store._path)
+        assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+        assert _declaration_sources(store._path) == before
+        row, = _declaration_rows(store._path)
+        assert row["original_candidate_json"] == raw
+        assert row["proposed_candidate_json"] == serialize_candidate(proposed)
+        for prefix in ("original", "proposed"):
+            assert row[f"{prefix}_candidate_sha256"] == hashlib.sha256(
+                row[f"{prefix}_candidate_json"].encode()).hexdigest()
+        assert row["original_geometry_digest"] == row["proposed_geometry_digest"]
+        assert row["original_semantic_digest"] != row["proposed_semantic_digest"]
+        assert store.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock) == "intent_semantic_stale"
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("change", ["observation", "geometry", "older", "lower_version", "owner", "symbol", "side"])
+def test_declaration_no_false_withdrawal(declaration_case, change):
+    store, original, proposed, clock = declaration_case
+    if change == "observation":
+        proposed = replace(original, scenario_id="observation-only", frame_id="new-frame", input_digest="new-input",
+            opinion_id="new-opinion", created_at=NOW + timedelta(seconds=1), market_overlays=("VOL_SHOCK",),
+            thesis_plan=replace(original.thesis_plan, claim="new prose", expected_path="new path",
+                disqualifiers=("regime_flip", "regime_flip"), eligibility_conditions=("trend", "healthy", "trend")),
+            allocation=replace(original.allocation, reason="new wording"),
+            legs=tuple(replace(leg, trigger=replace(leg.trigger, max_wait_seconds=7200,
+                not_before=NOW + timedelta(minutes=2))) for leg in original.legs))
+    elif change == "geometry":
+        proposed = replace(proposed, invalidation=replace(proposed.invalidation, boundary=60500))
+    elif change == "older":
+        proposed = replace(proposed, created_at=original.created_at - timedelta(microseconds=1))
+    elif change == "lower_version":
+        # A newer episode was born on version 2; version 1 must not withdraw it.
+        store.close()
+        with sqlite3.connect(store._path) as connection:
+            payload = json.loads(serialize_candidate(original))
+            payload["blueprint_version"] = 2
+            connection.execute("UPDATE scenarios SET candidate_json = ?", (json.dumps(payload),))
+        proposed = replace(proposed, blueprint_version=1)
+    elif change == "owner":
+        proposed = replace(proposed, strategy_id="different-owner")
+    elif change == "symbol":
+        proposed = replace(proposed, symbol="ETHUSDT")
+    else:
+        proposed = replace(proposed, side=Side.SHORT)
+    store.write_candidate(proposed)
+    assert _declaration_rows(store._path) == []
+    assert store.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0]) is None
+
+
+def test_declaration_aba_restart_reaping_and_new_episode(declaration_case):
+    store, original, proposed, clock = declaration_case
+    assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+    row, = _declaration_rows(store._path)
+    assert store.write_candidate(original) == WRITE_REPLAY_NOOP
+    assert store.write_candidate(replace(original, scenario_id="old-declaration-again")) == WRITE_SKIPPED_PROGRESS
+    assert store.write_candidate(replace(proposed, scenario_id="third-declaration", blueprint_version=3)) == WRITE_SKIPPED_PROGRESS
+    assert _declaration_rows(store._path) == [row]
+    with sqlite3.connect(store._path) as connection:
+        before = list(connection.iterdump())
+    with pytest.raises(ValueError, match="scenario_id semantic conflict"):
+        store.write_candidate(replace(proposed, scenario_id=original.scenario_id))
+    with sqlite3.connect(store._path) as connection:
+        assert list(connection.iterdump()) == before
+    store.close()
+    clock[0] += timedelta(hours=2)
+    reopened = SqliteScenarioStore(store._path, knowledge_clock=lambda: clock[0])
+    try:
+        assert _declaration_rows(store._path) == [row]
+        assert reopened.reap_expired(clock[0]) == 1
+        assert _declaration_rows(store._path) == [row]
+        # A reaped episode's permanent record still rejects same-ID semantic reuse.
+        with sqlite3.connect(store._path) as connection:
+            reaped_dump = list(connection.iterdump())
+        with pytest.raises(ValueError, match="scenario_id semantic conflict"):
+            reopened.write_candidate(replace(proposed, scenario_id=original.scenario_id))
+        with sqlite3.connect(store._path) as connection:
+            assert list(connection.iterdump()) == reaped_dump
+        fresh = replace(original, scenario_id="fresh-episode", created_at=clock[0], expires_at=clock[0]+timedelta(hours=1))
+        assert reopened.write_candidate(fresh) == WRITE_INSERTED
+        assert reopened.read_entry_declaration_denial(fresh.scenario_id, decision_as_of=clock[0]) is None
+        assert reopened.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0]) == "intent_semantic_stale"
+    finally:
+        reopened.close()
+
+
+def test_declaration_physical_commit_and_two_owner_fences(declaration_case, monkeypatch):
+    store, original, proposed, clock = declaration_case
+    connect = store._connect
+    recorded = clock[0]
+    visible = recorded + timedelta(minutes=5)
+    committed = []
+    samples = []
+    other = SqliteScenarioStore(store._path, knowledge_clock=lambda: clock[0])
+
+    def knowledge_clock():
+        with sqlite3.connect(store._path, timeout=0) as writer:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                writer.execute("BEGIN IMMEDIATE")
+        samples.append(clock[0])
+        return clock[0]
+
+    class DelayedCommit:
+        def __init__(self, connection):
+            self.connection = connection
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+        def execute(self, sql, *args):
+            if sql == "COMMIT" and not committed:
+                assert other.read_entry_declaration_denial(original.scenario_id, decision_as_of=visible) is None
+                assert _declaration_rows(store._path) == []
+                clock[0] = visible
+                result = self.connection.execute(sql, *args)
+                committed.append("source")
+                assert other.read_entry_declaration_denial(original.scenario_id, decision_as_of=visible) == "entry_declaration_unsealed"
+                return result
+            return self.connection.execute(sql, *args)
+    monkeypatch.setattr(store, "_connect", lambda: DelayedCommit(connect()))
+    monkeypatch.setattr(store, "_knowledge_clock", knowledge_clock)
+    try:
+        assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+        assert samples == [recorded, visible]
+        row, = _declaration_rows(store._path)
+        assert row["recorded_at_us"] == _store_mod._evidence_time_us(recorded, "recorded")
+        assert row["visible_at_us"] == _store_mod._evidence_time_us(visible, "visible")
+        for cutoff in (recorded - timedelta(microseconds=1), recorded, visible - timedelta(microseconds=1)):
+            assert other.read_entry_declaration_denial(original.scenario_id, decision_as_of=cutoff) == "entry_declaration_clock_stale"
+        assert other.read_entry_declaration_denial(original.scenario_id, decision_as_of=visible) == "intent_semantic_stale"
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("failure", ["seal", "clock", "logger"])
+def test_declaration_failed_seal_is_durable_and_restart_uses_present(declaration_case, monkeypatch, caplog, failure):
+    store, original, proposed, clock = declaration_case
+    before = _declaration_sources(store._path)
+    if failure == "clock":
+        times = iter([clock[0], clock[0] - timedelta(microseconds=1)])
+        monkeypatch.setattr(store, "_knowledge_clock", lambda: next(times))
+    else:
+        monkeypatch.setattr(store, "_seal_entry_declaration", lambda _: (_ for _ in ()).throw(RuntimeError("seal failed")))
+    if failure == "logger":
+        monkeypatch.setattr(_store_mod._LOG, "warning", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("logger failed")))
+    assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+    assert _declaration_sources(store._path) == before
+    row, = _declaration_rows(store._path)
+    assert row["visible_at_us"] is None
+    assert store.read_entry_declaration_denial(original.scenario_id, decision_as_of=NOW) == "entry_declaration_unsealed"
+    if failure != "logger":
+        assert "original preserved" in caplog.text
+    store.close()
+    clock[0] += timedelta(hours=2)
+    recovered = SqliteScenarioStore(store._path, knowledge_clock=lambda: clock[0])
+    try:
+        sealed, = _declaration_rows(store._path)
+        assert sealed == dict(row, visible_at_us=_store_mod._evidence_time_us(clock[0], "present"))
+        assert recovered.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0]-timedelta(microseconds=1)) == "entry_declaration_clock_stale"
+        assert recovered.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0]) == "intent_semantic_stale"
+    finally:
+        recovered.close()
+
+
+@pytest.mark.parametrize("failure", ["insert", "commit", "recorded_clock"])
+def test_declaration_source_failure_rolls_back_every_mutation(declaration_case, monkeypatch, failure):
+    store, original, proposed, clock = declaration_case
+    if failure == "insert":
+        with sqlite3.connect(store._path) as connection:
+            connection.execute("CREATE TRIGGER declaration_insert_failure BEFORE INSERT ON entry_declaration_withdrawals BEGIN SELECT RAISE(ABORT, 'source failure'); END")
+    elif failure == "recorded_clock":
+        clock[0] = proposed.created_at - timedelta(microseconds=1)
+    else:
+        connect = store._connect
+        class FailedCommit:
+            def __init__(self, connection):
+                self.connection = connection
+            def __getattr__(self, name):
+                return getattr(self.connection, name)
+            def execute(self, sql, *args):
+                if sql == "COMMIT":
+                    raise sqlite3.OperationalError("source failure")
+                return self.connection.execute(sql, *args)
+        monkeypatch.setattr(store, "_connect", lambda: FailedCommit(connect()))
+    with sqlite3.connect(store._path) as connection:
+        before = list(connection.iterdump())
+    with pytest.raises((ValueError, sqlite3.DatabaseError), match="source failure|clock precedes"):
+        store.write_candidate(proposed)
+    with sqlite3.connect(store._path) as connection:
+        assert list(connection.iterdump()) == before
+
+
+@pytest.mark.parametrize("unsealed", [False, True])
+@pytest.mark.parametrize("mutation", ["delete", "replace", "identity", "json", "hash", "clock", "unseal"])
+def test_declaration_sql_immutability(declaration_case, monkeypatch, unsealed, mutation):
+    store, _, proposed, _ = declaration_case
+    if unsealed:
+        monkeypatch.setattr(store, "_seal_entry_declaration", lambda _: False)
+    store.write_candidate(proposed)
+    before = _declaration_rows(store._path)
+    sql = {
+        "delete": "DELETE FROM entry_declaration_withdrawals",
+        "replace": "INSERT OR REPLACE INTO entry_declaration_withdrawals SELECT * FROM entry_declaration_withdrawals",
+        "identity": "UPDATE entry_declaration_withdrawals SET proposed_scenario_id='changed', visible_at_us=recorded_at_us",
+        "json": "UPDATE entry_declaration_withdrawals SET original_candidate_json='{}', visible_at_us=recorded_at_us",
+        "hash": "UPDATE entry_declaration_withdrawals SET proposed_semantic_digest='wrong', visible_at_us=recorded_at_us",
+        "clock": "UPDATE entry_declaration_withdrawals SET recorded_at_us=recorded_at_us+1, visible_at_us=recorded_at_us+2",
+        "unseal": "UPDATE entry_declaration_withdrawals SET visible_at_us=NULL",
+    }[mutation]
+    with sqlite3.connect(store._path) as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="entry declaration"):
+            connection.execute(sql)
+    assert _declaration_rows(store._path) == before
+
+
+@pytest.mark.parametrize("field,value", [
+    ("schema_version", 2), ("geometry_version", 3), ("proposed_scenario_id", "forged"),
+    ("original_candidate_sha256", "0"*64), ("proposed_candidate_sha256", "0"*64),
+    ("original_semantic_digest", "0"*64), ("proposed_geometry_digest", "0"*64),
+    ("recorded_at_us", 0), ("visible_at_us", "bad"), ("original_candidate_json", "{}"),
+])
+def test_declaration_guard_rejects_corruption_without_swallowing(declaration_case, field, value):
+    store, original, proposed, clock = declaration_case
+    store.write_candidate(proposed)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("DROP TRIGGER entry_declaration_seal_only")
+        connection.execute("PRAGMA ignore_check_constraints=ON")
+        connection.execute(f"UPDATE entry_declaration_withdrawals SET {field}=?", (value,))
+    with pytest.raises(ValueError):
+        store.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0])
+
+
+def test_declaration_missing_legacy_and_connection_transaction_are_unchanged(tmp_path):
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE legacy(value TEXT)")
+        connection.execute("INSERT INTO legacy VALUES ('uncommitted')")
+        assert connection.in_transaction
+        assert _store_mod.entry_declaration_denial(connection, "old", decision_as_of=NOW) is None
+        assert connection.row_factory is None
+        assert connection.in_transaction
+        assert connection.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [("legacy",)]
+        with pytest.raises(ValueError, match="timezone-aware"):
+            _store_mod.entry_declaration_denial(connection, "old", decision_as_of=NOW.replace(tzinfo=None))
+
+
+@pytest.mark.parametrize("state", [LegState.APPROACHING, LegState.ARMED])
+@pytest.mark.parametrize("seal", [True, False])
+def test_declaration_fences_stale_watch_intent_without_cas_or_cursor_mutation(declaration_case, monkeypatch, state, seal):
+    store, original, proposed, clock = declaration_case
+    _force_leg(store, original, "leg-1", state)
+    before = store.read_leg(original.scenario_id, "leg-1")
+    intent = _intent_for(original)
+    runtime = replace(before.runtime, revision=before.revision+1, state=LegState.INTENT_EMITTED)
+    if not seal:
+        monkeypatch.setattr(store, "_seal_entry_declaration", lambda _: False)
+    store.write_candidate(proposed)
+    sources = _declaration_sources(store._path)
+    assert not store.apply_leg_event(original.scenario_id, "leg-1", runtime,
+        expected_revision=before.revision, intent=intent, validation=_validation(), expected_validation=None)
+    assert _declaration_sources(store._path) == sources
+    # The following watch tick may terminalize the old episode without manufacturing an intent.
+    terminal = replace(before.runtime, revision=before.revision+1, state=LegState.RISK_DENIED)
+    assert store.apply_leg_event(original.scenario_id, "leg-1", terminal, expected_revision=before.revision)
+    assert store.read_leg(original.scenario_id, "leg-1").runtime.state is LegState.RISK_DENIED
+
+
+def test_declaration_concurrent_owners_keep_first_complete_record(declaration_case):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    store, original, proposed, clock = declaration_case
+    other = SqliteScenarioStore(store._path, knowledge_clock=lambda: clock[0])
+    barrier = Barrier(2)
+    third = replace(proposed, scenario_id="another-proposal", blueprint_version=3)
+    def write(owner, candidate):
+        barrier.wait(timeout=5)
+        return owner.write_candidate(candidate)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [executor.submit(write, store, proposed), executor.submit(write, other, third)]
+            assert [future.result(timeout=15) for future in futures] == [WRITE_SKIPPED_PROGRESS]*2
+        row, = _declaration_rows(store._path)
+        assert row["proposed_candidate_json"] in (serialize_candidate(proposed), serialize_candidate(third))
+        assert row["visible_at_us"] is not None
+        assert store.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0]) == "intent_semantic_stale"
+    finally:
+        other.close()
+
+
+@pytest.mark.parametrize("boundary", ["update", "commit_before", "commit_after"])
+def test_declaration_seal_sql_failure_keeps_actual_durable_result(declaration_case, monkeypatch, boundary):
+    store, original, proposed, clock = declaration_case
+    seal = store._seal_entry_declaration
+    connect = store._connect
+    class BrokenSeal:
+        def __init__(self, connection):
+            self.connection = connection
+        def __getattr__(self, name):
+            return getattr(self.connection, name)
+        def execute(self, sql, *args):
+            if boundary == "update" and sql.startswith("UPDATE entry_declaration_withdrawals"):
+                raise sqlite3.OperationalError("seal update failure")
+            if boundary.startswith("commit") and sql == "COMMIT":
+                if boundary == "commit_after":
+                    self.connection.execute(sql, *args)
+                raise sqlite3.OperationalError("seal commit failure")
+            return self.connection.execute(sql, *args)
+    def break_seal(scenario_id):
+        with monkeypatch.context() as local:
+            local.setattr(store, "_connect", lambda: BrokenSeal(connect()))
+            return seal(scenario_id)
+    monkeypatch.setattr(store, "_seal_entry_declaration", break_seal)
+    before = _declaration_sources(store._path)
+    assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+    assert _declaration_sources(store._path) == before
+    row, = _declaration_rows(store._path)
+    landed = boundary == "commit_after"
+    assert (row["visible_at_us"] is not None) is landed
+    assert store.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock[0]) == (
+        "intent_semantic_stale" if landed else "entry_declaration_unsealed")
+    # A second owner recovers only missing seals at its real present, never re-seals landed ones.
+    clock[0] += timedelta(minutes=5)
+    other = SqliteScenarioStore(store._path, knowledge_clock=lambda: clock[0])
+    try:
+        recovered, = _declaration_rows(store._path)
+        assert recovered["visible_at_us"] == (row["visible_at_us"] if landed else
+            _store_mod._evidence_time_us(clock[0], "present"))
+    finally:
+        other.close()
+
+
+def test_declaration_one_proposal_covers_all_matching_protected_roots(declaration_case):
+    store, original, proposed, clock = declaration_case
+    # Historical DBs may contain multiple protected siblings. Preserve each root and its intent.
+    sibling = replace(original, scenario_id="second-protected-root")
+    encoded = serialize_candidate(sibling)
+    payload = json.loads(encoded)
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("INSERT INTO scenarios (scenario_id,candidate_json,created_at,expires_at,status,symbol,strategy_id,side,geometry_digest) VALUES (?,?,?,?,'active',?,?,?,?)",
+            (sibling.scenario_id, encoded, sibling.created_at.isoformat(), sibling.expires_at.isoformat(),
+             sibling.symbol, sibling.strategy_id, sibling.side.value, _store_mod.geometry_digest_from_payload(payload)))
+        for leg in sibling.legs:
+            runtime = LegRuntime(sibling.scenario_id, leg.leg_id, LegState.PARTIALLY_FILLED, 1, NOW, frozenset())
+            connection.execute("INSERT INTO scenario_legs (scenario_id,leg_id,runtime_json,revision) VALUES (?,?,?,1)",
+                (sibling.scenario_id, leg.leg_id, serialize_runtime(runtime)))
+    before = _declaration_sources(store._path)
+    assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+    assert _declaration_sources(store._path) == before
+    assert {row["scenario_id"] for row in _declaration_rows(store._path)} == {original.scenario_id, sibling.scenario_id}
+    for candidate in (original, sibling):
+        assert store.read_entry_declaration_denial(candidate.scenario_id, decision_as_of=clock[0]) == "intent_semantic_stale"
+
+
+@pytest.mark.parametrize("state", ["ready", "progressed"])
+def test_declaration_unreadable_protected_original_cannot_generate_proof(declaration_case, state):
+    store, original, proposed, clock = declaration_case
+    if state == "ready":
+        intent = _intent_for(original)
+        with sqlite3.connect(store._path) as connection:
+            connection.execute("INSERT INTO intents (intent_id,intent_json,state,created_at) VALUES (?,?,'ready',?)",
+                (intent.intent_id, serialize_intent(intent), intent.created_at.isoformat()))
+    with sqlite3.connect(store._path) as connection:
+        connection.execute("UPDATE scenarios SET candidate_json='{}'")
+    before = _declaration_sources(store._path)
+    assert store.write_candidate(proposed) == WRITE_SKIPPED_PROGRESS
+    assert _declaration_sources(store._path) == before
+    assert _declaration_rows(store._path) == []
+
+
+def test_declaration_add_intent_and_existing_protection_update_are_outside_rule(tmp_path):
+    clock = NOW + timedelta(minutes=10)
+    store = SqliteScenarioStore(tmp_path / "add.db", knowledge_clock=lambda: clock)
+    original = _setup_pair("has-add")
+    original = replace(original,
+        legs=(original.legs[0], replace(original.legs[1], role=LegRole.ADD)),
+        allocation=replace(original.allocation, leg_fractions={LegRole.LEG1:0.6, LegRole.ADD:0.4}))
+    try:
+        store.write_candidate(original)
+        _force_leg(store, original, "leg-1", LegState.PARTIALLY_FILLED)
+        assert store.write_candidate(replace(original, scenario_id="new-add-declaration", blueprint_version=2)) == WRITE_SKIPPED_PROGRESS
+        assert store.read_entry_declaration_denial(original.scenario_id, decision_as_of=clock) == "intent_semantic_stale"
+        _force_leg(store, original, "leg-2", LegState.INTENT_EMITTED, intent=_intent_for(original, "leg-2"))
+        _force_leg(store, original, "leg-1", LegState.PROTECTIVE_RECONCILE_REQUIRED)
+        assert store.read_ready_intents() == (_intent_for(original, "leg-2"),)
+        assert store.read_leg(original.scenario_id, "leg-1").runtime.state is LegState.PROTECTIVE_RECONCILE_REQUIRED
+    finally:
+        store.close()

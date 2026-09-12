@@ -193,6 +193,42 @@ class BriefingObservationStore:
             ).fetchall()
         return [str(row["name"]) for row in rows if not str(row["name"]).startswith("sqlite_")]
 
+    def capture_monthly_history(self, payload: Mapping[str, Any]) -> bool:
+        """Store a current-vintage monthly reference, never a fabricated release."""
+        row = dict(payload)
+        if row.get("schema") != "macro_monthly_series.v1":
+            raise ValueError("monthly schema must be macro_monthly_series.v1")
+        kind = str(row.get("kind") or "")
+        if kind not in {"CPI", "CORE_CPI_MOM", "NFP", "UNEMPLOYMENT",
+                        "AVERAGE_HOURLY_EARNINGS_MOM", "FED_FUNDS_EFFECTIVE"}:
+            raise ValueError("unsupported monthly series")
+        received = _iso_utc(row.get("received_at_utc"), "received_at_utc")
+        row["received_at_utc"] = received
+        row["source_url"] = _sanitized_https_url(row.get("source_url"), "source_url")
+        seen = set()
+        for point in row.get("points") or []:
+            period = str(point.get("period") or "")
+            if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period) or period in seen:
+                raise ValueError("invalid or duplicate monthly period")
+            seen.add(period)
+            for key in ("index_value", "actual", "previous"):
+                value = point.get(key)
+                if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
+                    raise ValueError("monthly values must be finite numbers or null")
+        if not seen:
+            raise ValueError("empty monthly series")
+        body = _canonical(row)
+        with closing(self._connect()) as connection:
+            # Separate optional table: live macro_release.v1 initialization/contract unchanged.
+            connection.execute("CREATE TABLE IF NOT EXISTS macro_monthly_history (kind TEXT NOT NULL, received_at_utc TEXT NOT NULL, payload_json TEXT NOT NULL, PRIMARY KEY(kind,received_at_utc))")
+            existing = connection.execute("SELECT payload_json FROM macro_monthly_history WHERE kind=? AND received_at_utc=?", (kind, received)).fetchone()
+            if existing:
+                if existing[0] == body:
+                    return False
+                raise ValueError("immutable monthly history conflict")
+            connection.execute("INSERT INTO macro_monthly_history VALUES (?,?,?)", (kind, received, body))
+        return True
+
     def journal_mode(self) -> str:
         with closing(self._connect()) as connection:
             return str(connection.execute("PRAGMA journal_mode").fetchone()[0])

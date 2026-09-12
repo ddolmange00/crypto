@@ -1,0 +1,26 @@
+
+
+Here's the step-by-step analysis of the provided code:
+
+1. **effect_store.py (lines 4277-4303):**
+   - **Issue:** The `_ensure_passive_measurement_enrollment` function raises `ApprovalConflict` when `replay=True`, preventing data rollbacks. This could be a real-money leak if the system relies on rollbacks for certain operations.
+   - **Severity:** S1 (Risk Miscalculation)
+   - **Fix:** Modify the function to handle rollbacks properly when `replay=True`.
+
+2. **passive_measurement_store.py (lines 580-632):**
+   - **Issue:** The `unmeasured` set is populated based on spec mismatches or None values, but the `_open_passive_measurement` function doesn't handle exceptions, potentially leaving measurements unopened.
+   - **Severity:** S1 (Risk Miscalculation)
+   - **Fix:** Ensure that exceptions in `_open_passive_measurement` are caught and handled appropriately, possibly by logging and retrying.
+
+3. **passive_measurement_store.py (lines 625-627):**
+   - **Issue:** The logic for adding to `unmeasured` may miss cases where `filled_quantity` is zero but neither `adverse_selection_bps` nor `realized_wait_loss_bps` is None.
+   - **Severity:** S2 (Logic Bug)
+   - **Fix:** Adjust the condition to include cases where `filled_quantity` is zero but other conditions aren't met.
+
+4. **entry_execution.py (lines 2682-2691):**
+   - **Issue:** The `_open_passive_measurement` function logs a warning but doesn't retry or handle exceptions, which could leave measurements unopened.
+   - **Severity:** S1 (Risk Miscalculation)
+   - **Fix:** Implement exception handling to retry the measurement opening process.
+
+**Final Verdict:**
+- **S0 present?** No

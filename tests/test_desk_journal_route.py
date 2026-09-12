@@ -14,7 +14,12 @@ from scripts.ops import desk_data
 
 
 @pytest.fixture
-def journal_server(monkeypatch):
+def journal_server(monkeypatch, tmp_path):
+    from dashboard.desk_interpretation import initialize_archive
+
+    archive = tmp_path / "ollama_desk_brief.sqlite3"
+    initialize_archive(archive)
+    monkeypatch.setattr(desk, "_interpretation_db_path", lambda: archive)
     calls = []
 
     class Reader:
@@ -100,6 +105,75 @@ def test_journal_labels_preserve_unknowns_missing_and_original_payload():
     assert decorated["events"][0]["action_label"] == "new_action"
     assert decorated["events"][0]["reason_label"] == "new_reason"
     assert "action_label" not in original["events"][0]
+
+
+def _sealed_reading_fixture(flag=False):
+    return {"original_entry": {"status": "complete", "clock_quality": "sealed", "source": "entry_evidence",
+            "thesis": {"claim": "a fresh bearish imbalance holds after a closed-candle midpoint reclaim",
+                       "expected_path": "the reclaimed imbalance rotates toward the next confirmed support",
+                       "eligibility_conditions": ["data_healthy", "fvg_anchor_fresh"],
+                       "disqualifiers": ["closed_bar_traverses_fvg_far_edge"]},
+            "trigger": {"confirmed_beyond_band": flag, "observed_at": "2026-09-10T07:00:49Z",
+                        "facts": {"trigger_confirmation": "anchor_fresh_and_mark_inside_fvg_band",
+                                  "trigger_timeframe": "15m"}}}}
+
+
+def test_entry_reading_preserves_original_and_distinguishes_fvg_window():
+    import copy
+    original = _sealed_reading_fixture()
+    before = copy.deepcopy(original)
+    reading = desk_data.trade_journal_labels(original)["entry_reading"]
+    assert original == before
+    assert reading["available"] and reading["label"] == "기록 기반 해석"
+    assert "하락 FVG" in reading["summary"]
+    assert "다음 확인된 지지" in reading["expected_path"]
+    assert "관측 마크가 들어옴" in " ".join(reading["observed_trigger"])
+    assert "돌파" not in " ".join(reading["observed_trigger"])
+    assert reading["confirmed_beyond_band"] is False
+    assert reading["conditions"] == ["입력 데이터가 정상이어야 함", "가격 불균형 구간이 아직 유효해야 함"]
+    assert "관통하면 무효" in reading["disqualifiers"][0]
+
+
+@pytest.mark.parametrize("flag,expected", [(True,"진입 구간 바깥에서 확인됨"),
+    (False,"진입 구간 바깥 확인은 기록되지 않음"), (None,"진입 구간 바깥 확인 여부 미기록")])
+def test_entry_reading_boolean_trigger_is_not_inferred_from_claim(flag,expected):
+    original = _sealed_reading_fixture(flag)
+    original["original_entry"]["trigger"]["facts"] = {}
+    reading = desk_data.trade_journal_labels(original)["entry_reading"]
+    assert reading["observed_trigger"] == [expected]
+
+
+@pytest.mark.parametrize("status,quality", [("invalid","sealed"),("complete","legacy_unverified"),
+    ("partial","sealed"),("complete","pit_complete")])
+def test_entry_reading_does_not_promote_unverified_original(status,quality):
+    original = _sealed_reading_fixture()
+    original["original_entry"].update(status=status,clock_quality=quality)
+    decorated = desk_data.trade_journal_labels(original)
+    reading = decorated["entry_reading"]
+    assert not reading["available"] and reading["summary"] is None
+    assert reading["reason"] and reading["clock_quality"] == quality
+    assert decorated["original_entry"] == original["original_entry"]
+
+
+def test_entry_reading_unknown_prose_and_codes_remain_visible():
+    original = _sealed_reading_fixture()
+    original["original_entry"]["thesis"].update(claim="new exact claim",expected_path="new exact path",
+                                               eligibility_conditions=["new_condition"])
+    reading = desk_data.trade_journal_labels(original)["entry_reading"]
+    assert reading["summary"] == "new exact claim"
+    assert reading["expected_path"] == "new exact path"
+    assert reading["conditions"] == ["new_condition"]
+    assert {row["raw"] for row in reading["untranslated"]} == {"new exact claim","new exact path","new_condition"}
+
+
+def test_entry_reading_reuses_general_pullback_and_breakout_templates():
+    original = _sealed_reading_fixture(True)
+    original["original_entry"]["thesis"]["claim"] = "accepted breakout retests former resistance as support on a closed-bar acceptance hold"
+    reading = desk_data.trade_journal_labels(original)["entry_reading"]
+    assert "이전 저항을 지지로 재확인" in reading["summary"]
+    assert "마감 봉의 돌파 수용 유지 조건" in reading["summary"]
+    original["original_entry"]["thesis"]["claim"] = "trend pullback rejects structural resistance and resumes lower"
+    assert "구조적 저항" in desk_data.trade_journal_labels(original)["entry_reading"]["summary"]
 
 
 def test_paged_journal_replays_exact_clock_and_decorates_rows(journal_server):

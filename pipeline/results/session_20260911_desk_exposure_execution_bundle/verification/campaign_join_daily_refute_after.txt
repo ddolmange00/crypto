@@ -1,0 +1,23 @@
+........................................................................ [ 50%]
+............................................................FFF......... [100%]
+================================== FAILURES ===================================
+__ test_campaign_daily_report_uses_lifetime_cash_risk_and_same_actual_cutoff __
+tests\test_daily_self_review.py:1676: in test_campaign_daily_report_uses_lifetime_cash_risk_and_same_actual_cutoff
+    assert "campaign.funding_complete" in section["missing_producer_fields"]
+E   AssertionError: assert 'campaign.funding_complete' in []
+_ test_campaign_daily_late_funding_replaces_snapshot_without_resetting_risk_or_old_cutoff _
+tests\test_daily_self_review.py:1712: in test_campaign_daily_late_funding_replaces_snapshot_without_resetting_risk_or_old_cutoff
+    assert charged["signed_funding_cash"] is None  # source has not supplied complete funding cash metadata
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   assert -3.0 is None
+_ test_campaign_daily_late_completion_changes_only_current_closed_slice_coverage _
+tests\test_daily_self_review.py:1735: in test_campaign_daily_late_completion_changes_only_current_closed_slice_coverage
+    assert current["state"] == "closed" and current["sample_count"] == 0
+E   AssertionError: assert ('closed' == 'closed'
+E     
+E       closed and 1 == 0)
+=========================== short test summary info ===========================
+FAILED tests/test_daily_self_review.py::test_campaign_daily_report_uses_lifetime_cash_risk_and_same_actual_cutoff
+FAILED tests/test_daily_self_review.py::test_campaign_daily_late_funding_replaces_snapshot_without_resetting_risk_or_old_cutoff
+FAILED tests/test_daily_self_review.py::test_campaign_daily_late_completion_changes_only_current_closed_slice_coverage
+3 failed, 141 passed in 65.22s (0:01:05)

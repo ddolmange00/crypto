@@ -669,6 +669,35 @@ def test_a_missing_required_partition_refuses_the_run(tmp_path) -> None:
         run_replay(dataset_root, runs_root=tmp_path / "runs", max_ticks=1)
 
 
+def test_captured_levels_without_event_clock_have_honest_top_of_book_grade(tmp_path):
+    from dataclasses import replace
+    from auto_trade.replay.dataset import CapturedDepthFile
+    from auto_trade.replay.transport import captured_depth_content_digest
+    root = build_dataset(tmp_path)
+    manifest = DatasetManifest.read(root / MANIFEST_FILENAME)
+    received = datetime(2026, 6, 1, 0, 14, 59, 800000, tzinfo=timezone.utc)
+    source = "passive_measurement_decision_book"
+    frame = f"depth:{SYMBOL}:10:{received.isoformat()}"
+    payload = dict(lastUpdateId=10, bids=[["99", "10"]], asks=[["101", "10"]])
+    capture = dict(symbol=SYMBOL, source=source, event_time=None, received_at=received.isoformat(),
+                   payload=payload, source_frame_id=frame, content_sha256=captured_depth_content_digest(
+                       symbol=SYMBOL, source=source, event_time=None, received_at=received,
+                       payload=payload, source_frame_id=frame))
+    raw = json.dumps(dict(schema="captured_depth.v1", symbol=SYMBOL, source=source,
+                          snapshots=[capture])).encode()
+    (root / "depth.json").write_bytes(raw)
+    replace(manifest, captured_depth=CapturedDepthFile(
+        "depth.json", hashlib.sha256(raw).hexdigest(), len(raw), SYMBOL, source)).write(
+            root / MANIFEST_FILENAME, built_at=received)
+    report = run_replay(root, runs_root=tmp_path / "runs", max_ticks=1)
+    assert report.fidelity.order_book_depth == "CAPTURED_BOOK_LEVELS"
+    assert report.fidelity.top_of_book == "ABSENT"
+    assert report.fidelity.execution == "MODELED"
+    assert report.fidelity.captured_depth_coverage[SYMBOL] == dict(
+        snapshot_count=1, event_time_count=0, first_received_at=received.isoformat(),
+        last_received_at=received.isoformat(), continuous_book_coverage=False)
+
+
 def test_a_missing_book_ticker_partition_still_runs(tmp_path) -> None:
     """선택 시리즈(bookTicker)의 부재는 거부 사유가 아니다 — 아카이브가 아예 안 낸다."""
     dataset_root = build_dataset(tmp_path)
@@ -1150,6 +1179,19 @@ def test_the_snapshot_gap_is_measured_against_the_replayed_window_end(tmp_path) 
         - datetime(END_DATE.year, END_DATE.month, END_DATE.day, tzinfo=timezone.utc)
     ).days
     assert expected > manifest_basis
+
+
+def test_snapshot_before_the_replay_window_is_not_reported_as_zero_days_after(tmp_path) -> None:
+    server_at = datetime(2026, 5, 28, 12, tzinfo=timezone.utc)
+    body = json.dumps(json.loads(EXCHANGE_INFO_BODY) | {"serverTime": int(server_at.timestamp() * 1000)})
+    dataset = build_dataset(tmp_path / "btc", exchange_info_body=body)
+
+    report = run_replay(dataset, runs_root=tmp_path / "runs", max_ticks=1)
+
+    expected = (report.window_end - server_at).days
+    assert expected > 0
+    assert f"snapshot taken {expected} day(s) before the window end" in report.fidelity.exchange_info_note
+    assert "day(s) after the window end" not in report.fidelity.exchange_info_note
 
 
 def test_the_boundary_defer_is_not_lost_because_the_cooloff_expiry_is_a_coordinate() -> None:
@@ -3289,7 +3331,8 @@ def test_the_experiment_runner_reads_only_keys_this_report_actually_produces(tmp
 _S06_MEMO = (levels_profile_module, "_range_overlap_histogram")
 
 
-def test_the_s06_histogram_memo_cannot_change_a_traded_run(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("memo_kind", ("histogram", "hurst"))
+def test_the_s06_histogram_memo_cannot_change_a_traded_run(tmp_path, monkeypatch, memo_kind) -> None:
     """가속 on/off 가 같은 입력에서 **run_id·report·체결 원장까지 동일**하다 (S06 채택 조건).
 
     창은 생애 하니스다 — 진입·부분청산·완전청산·성숙 복기가 전부 든 창이라야 "동일하다"가
@@ -3297,7 +3340,10 @@ def test_the_s06_histogram_memo_cannot_change_a_traded_run(tmp_path, monkeypatch
     것도 함께 잠근다: 적중 0 이면 이 테스트는 같은 코드를 두 번 돌린 것에 불과하다.
     """
     dataset = build_scripted_dataset(tmp_path, lifecycle=True)
-    module, name = _S06_MEMO
+    from auto_trade.observe import indicators
+
+    module, name = (_S06_MEMO if memo_kind == "histogram"
+                    else (indicators, "_cached_hurst_exponent"))
     getattr(module, name).cache_clear()
 
     warm, warm_dir = _run_lifecycle(tmp_path, dataset=dataset, runs="runs-cached")
@@ -3358,3 +3404,87 @@ def test_three_datasets_replay_byte_identically_in_either_order(tmp_path) -> Non
         tmp_path / "runs-forward" / forward.run_id / "observation_snapshots.sqlite3"
     ).latest_all()
     assert sorted(row.symbol for row in observations) == sorted(symbols)
+
+
+def test_archive_tape_driver_projects_partial_and_full_fills_with_same_tick_protection(tmp_path):
+    """Real archive codec → REST parser → collector → existing entry/economic store."""
+    import asyncio
+    from auto_trade.app.passive_tape import PassiveTapeCollector
+    from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
+    from tests.auto_trade.app.test_passive_entry_lifecycle import _accept
+    from tests.auto_trade.risk.test_engine import NOW as accepted_at
+
+    (tmp_path / "runtime").mkdir()
+    harness = _accept(tmp_path / "runtime")
+    order = harness.effect_store.read_passive_order(harness.client_order_id)
+    partition = accepted_at.date().isoformat()
+    rows = (
+        f"1,{order.limit_price},{order.state.effective_queue_remaining + 0.4},1,1,"
+        f"{int((accepted_at + timedelta(seconds=4)).timestamp() * 1000)},true\n"
+        f"2,{order.limit_price},{order.requested_quantity - 0.4},2,2,"
+        f"{int((accepted_at + timedelta(seconds=14)).timestamp() * 1000)},true\n"
+    )
+    payload = _zip_bytes("tape.csv", rows)
+    dataset = tmp_path / "tape"
+    dataset.mkdir()
+    (dataset / "tape.zip").write_bytes(payload)
+    DatasetManifest(
+        dataset_id="driver-tape-fixture", symbol=order.symbol,
+        start_date=accepted_at.date(), end_date=accepted_at.date(), intervals=("1m",),
+        files=(DatasetFile("aggTrades", "", partition, "tape.zip", FileStatus.PRESENT,
+                           hashlib.sha256(payload).hexdigest(), len(payload)),),
+    ).write(dataset / MANIFEST_FILENAME, built_at=accepted_at)
+    clock = VirtualClock(accepted_at)
+    transport = driver_module._ObservedHistoricalTransport(clock=clock, dataset=load_dataset(dataset).provider)
+    collector = PassiveTapeCollector(effect_store=harness.effect_store,
+                                    source=BinancePublicRestSource(transport=transport))
+    filled = []
+    calls = []
+
+    async def noop(*_args):
+        pass
+
+    class Boot:
+        acquire_singleton = staticmethod(lambda: _lease())
+        open_store = staticmethod(noop)
+        set_weapon_ids = staticmethod(noop)
+        close_store = staticmethod(noop)
+
+        async def reconcile(self):
+            return SimpleNamespace(ready_for_new_entries=True)
+
+    async def _lease():
+        return SimpleNamespace(release=noop)
+
+    class Ticks:
+        scan_tick = watch_tick = exit_tick = manage_tick = exit_review_tick = kill_tick = staticmethod(noop)
+
+        def set_boot_ready(self, ready):
+            assert ready
+
+        def close(self):
+            pass
+
+        async def passive_tape_tick(self, _context):
+            report = collector.collect_once(clock.now())
+            assert report.errors == ()
+            calls.append((clock.now(), "tape"))
+
+        async def entry_tick(self, _context):
+            harness.pipeline.run_once(clock.now())
+            projection = harness.effect_store.read_projection(harness.client_order_id)
+            assert projection.protected_quantity == pytest.approx(projection.cumulative_filled_quantity)
+            filled.append(projection.cumulative_filled_quantity)
+            calls.append((clock.now(), "entry"))
+
+    runtime = SimpleNamespace(boot=Boot(), ticks=Ticks(), weapons=SimpleNamespace(weapon_ids=()),
+                              effect_store=harness.effect_store, scenario_store=harness.scenario_store,
+                              passive_measurement_store=None)
+    asyncio.run(driver_module._drive(
+        runtime, clock=clock, transport=transport,
+        boundaries=tuple(driver_module._coordinate(accepted_at + timedelta(seconds=n)) for n in (5, 10, 15)),
+        cooloff_seconds=0.0, passive_tape_enabled=True,
+    ))
+    assert filled == pytest.approx([0.4, 0.4, order.requested_quantity])
+    assert [lane for _, lane in calls] == ["tape", "entry"] * 3
+    assert not harness.effect_store.read_passive_order(harness.client_order_id).working

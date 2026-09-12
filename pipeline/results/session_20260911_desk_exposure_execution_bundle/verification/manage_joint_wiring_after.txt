@@ -1,0 +1,196 @@
+...............F
+================================== FAILURES ===================================
+____________ test_latching_partial_exit_never_zeno_loops_into_dust ____________
+
+    def test_latching_partial_exit_never_zeno_loops_into_dust() -> None:
+        # ZENO REGRESSION (2026-07-20 live incident, BNBUSDT scenario-5e12dc1babfed77d21e2): a LATCHING
+        # situation (SCENARIO_EXPIRED — permanently true once the expiry instant passes) resolves to a
+        # FRACTIONAL PARTIAL_EXIT (``exit_fraction * open_quantity``, recomputed against the CURRENT
+        # residual every tick). With no episode-consumption bound the reduce quantity decays
+        # geometrically (q_n = f(1-f)^n * Q0) and never reaches zero, minting one dust fill per watch
+        # tick forever — 47 sub-1e-6 fills vs 49 real ones in the live ledger. The #6 tp1_residual_floor
+        # cap did NOT bound it because that cap was gated on TP1_REACHED being the firing situation.
+        #
+        # Contract locked: the durable partial-exit runner floor is pinned on the FIRST partial of ANY
+        # situation and caps every later partial, so repeated latching ticks exhaust to HOLD instead of
+        # nibbling. The fixture scenario expires at BASE+30m (see _WATERMARK), so a decision clock past
+        # it latches SCENARIO_EXPIRED on every tick.
+        # Driven at the defective seam (``_execute_plan``'s ReduceDirective branch) with the live
+        # incident's exact numbers: exit_fraction 0.4826 against BNBUSDT's 34.671-unit open. The venue
+        # side is stubbed (no store/book needed) and the durable floor is threaded tick-to-tick exactly
+        # as ``_fill_reduce``'s first-write-wins marker persists it.
+        from types import SimpleNamespace
+    
+        from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+        from auto_trade.manage.intent import BracketSupersede, ReduceDirective, SupersedeScope
+        from auto_trade.manage.models import MANAGE_POLICY_VERSION, Situation
+    
+        exit_fraction = 0.4826
+        open_quantity = 34.671
+        original_open = open_quantity
+        durable_floor = None  # the position row's tp1_residual_floor (None until first pinned)
+        reduced_quantities: list[float] = []
+    
+        pipeline = object.__new__(ManageExecutionPipeline)
+        # Stub the venue side: record the quantity the lane actually sends, report a full fill, and
+        # skip the residual re-arm (returning no coids short-circuits before ``_supersede``).
+        def _record_reduce(plan, approval, position, mark, lease, now, **kwargs):
+            reduced_quantities.append(approval.quantity)
+            _record_reduce.floor = kwargs.get("partial_floor")
+            return "full"
+    
+        pipeline._market_reduce = _record_reduce
+        pipeline._arm_residual_stop = lambda *a, **k: ()
+    
+        for _ in range(12):
+            approval = ManagementApproval(
+                management_approval_id="mnga-expired",
+                position_ref=PositionRef(
+                    scenario_id="s", leg_id="l", symbol="BNBUSDT", side=Side.LONG
+                ),
+                action=OrderAction.REDUCE,
+                quantity=exit_fraction * open_quantity,  # the per-tick re-application (intent.py:575)
+                close_position=False,
+                stop_price=None,
+                take_profit_price=None,
+                issued_at=_WATERMARK,
+                expires_at=_WATERMARK + timedelta(minutes=1),
+            )
+            plan = SimpleNamespace(
+                directive=ReduceDirective(
+                    approval=approval,
+                    supersede=BracketSupersede(
+                        reason="partial reduce residual re-arm",
+                        residual_quantity=open_quantity - approval.quantity,
+                        full_close=False,
+                        scope=SupersedeScope.ALL_PROTECTIVE_LEGS,
+                    ),
+                ),
+                # The LATCHING driver: SCENARIO_EXPIRED, never TP1 (elected or suppressed). The
+                # ``policy_version`` is the LATTICE's own stamp — the Zeno cap is bypassed only for the
+                # absolute-target producers (SIGNAL_DECAY / the declarative playbook), so a stub without
+                # it would exercise a decision shape the real resolver never emits.
+                decision=SimpleNamespace(
+                    situation=Situation.SCENARIO_EXPIRED,
+                    suppressed_situations=frozenset(),
+                    idempotency_key="mng-expired",
+                    policy_version=MANAGE_POLICY_VERSION,
+                ),
+            )
+            position = SimpleNamespace(
+                open_quantity=open_quantity,
+                tp1_residual_floor=durable_floor,
+                entry_client_order_id="v3e-zeno",
+                # 2026-08-05 partial gap guard 가 읽는 실물 필드 — 빈 튜플 = 살아있는 STOP 레그
+                # 없음 → 가드 미적용(이 테스트의 관심사인 Zeno 루프 판정만 남긴다).
+                protective_legs=(),
+            )
+            _record_reduce.floor = None
+            before = len(reduced_quantities)
+>           pipeline._execute_plan(plan, position, 573.1, object(), _WATERMARK)
+
+tests\auto_trade\app\test_manage_execution.py:788: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <auto_trade.app.manage_execution.ManageExecutionPipeline object at 0x00000212B8240BF0>
+plan = namespace(directive=ReduceDirective(approval=ManagementApproval(management_approval_id='mnga-expired', position_ref=Po...nario_expired'>, suppressed_situations=frozenset(), idempotency_key='mng-expired', policy_version='manage:resolve:v5'))
+position = namespace(open_quantity=34.671, tp1_residual_floor=None, entry_client_order_id='v3e-zeno', protective_legs=())
+mark = 573.1, lease = <object object at 0x00000212B80C02B0>
+now = datetime.datetime(2026, 7, 18, 12, 6, tzinfo=datetime.timezone.utc)
+snapshot = None, expected_protection_topology = None
+
+    def _execute_plan(
+        self,
+        plan: ManageTickPlan,
+        position: OpenProtectedPosition,
+        mark: float,
+        lease: OwnerLease,
+        now: datetime,
+        *,
+        snapshot: SymbolSnapshot | None = None,
+        expected_protection_topology: Optional[
+            Tuple[ProtectionExpectationV1, ...]
+        ] = None,
+    ) -> _Outcome:
+        funding_schedule = None if snapshot is None else snapshot.funding_schedule
+        directive = plan.directive
+        if directive is None:
+            return _HOLD  # HOLD, deferred ADD, or a soft builder that abstained (journaled above)
+    
+        if isinstance(directive, FlattenDirective):
+            result = self._market_reduce(
+                plan,
+                directive.approval,
+                position,
+                mark,
+                lease,
+                now,
+                funding_schedule=funding_schedule,
+            )
+            if result == "denied":
+                return _HOLD
+            if result == "partial":
+                return _Outcome(partial=True)  # thin book — old bracket keeps protecting (F3)
+            # Full close: the position row is gone. Cancel the now-orphaned legs (best effort — the
+            # exit lane's live-position join excludes them regardless; skipped cleanly on a crash-
+            # resume where the position no longer reads).
+            self._supersede(
+                position,
+                SupersedeScope.ALL_PROTECTIVE_LEGS,
+                plan.decision.idempotency_key,
+                lease,
+                now,
+                frozenset(),
+            )
+            return _Outcome(flattened=True)
+    
+        if isinstance(directive, ReduceDirective):
+            # A partial at/past the TP1 coordinate banks the tp1_consumed marker ATOMICALLY with the
+            # reduce fill (42i-a repeated-TP1 fix) — committed only on a full fill, so the next
+            # tick's frame suppresses the target. Gated on TP1_REACHED being AMONG THE FIRING
+            # situations (elected OR suppressed), not just elected. Since S3 the fact is P4 HOLD
+            # (never elected beside a partial), so on this branch it is always a SUPPRESSED
+            # observation under the elected P<=3 partial — the marker still banks (a reduce at/past
+            # the coordinate consumed it; keeping the fact firing forever would only churn the
+            # journal). The attribution label stays the elected situation (M9 consumes
+            # suppressed_situations); only the marker banks. We are inside the ReduceDirective
+            # branch, so a PARTIAL actually executes; a HOLD tick never reaches here.
+            # Playbook reduces PRESERVE the lattice's situation for journal honesty, so a manual
+            # step firing on a TP1_REACHED (P4 HOLD) tick would otherwise bank ``tp1_consumed`` and
+            # permanently suppress the scenario's own TP1 (2-lens A1/S3-H, 2026-08-02). The marker
+            # belongs to the lattice: a manual partial is a DECLARED coordinate, not the scenario's
+            # TP1 being consumed — exclude playbook provenance from the marker bank.
+            tp1_partial = not is_playbook_decision(plan.decision) and (
+                plan.decision.situation is Situation.TP1_REACHED
+                or Situation.TP1_REACHED in plan.decision.suppressed_situations
+            )
+            # ZENO GUARD (2026-07-20 live incident): the durable runner floor caps EVERY partial,
+            # not just TP1's. A PARTIAL_EXIT reduces ``exit_fraction * open_quantity`` recomputed
+            # against the CURRENT residual each tick (intent.py:575), so a LATCHING situation — one
+            # that stays true once true (SCENARIO_EXPIRED past its expiry instant,
+            # TIME_BUDGET_EXHAUSTED past its deadline) or merely persists for many ticks
+            # (REGIME_TRANSITION, ADVERSE_LIQUIDITY_SHIFT, EVENT_WINDOW_APPROACHING) — re-fires the
+            # fraction forever: q_n = f(1-f)^n * Q0, a geometric decay that approaches zero without
+            # reaching it, minting one dust fill per tick (live: 47 sub-1e-6 fills on BNBUSDT
+            # scenario-5e12dc1babfed77d21e2 in 8 minutes, half of all fills that session, poisoning
+            # the 09 attribution ledger). Only TP1 was bounded before (its ``tp1_partial`` gate), and
+            # the incident's driver was SCENARIO_EXPIRED, so nothing capped it.
+            #
+            # Pinning the floor on the FIRST partial of ANY situation makes the episode terminal:
+            # the second latching tick finds ``allowed == open_now - floor <= 0`` and exhausts to
+            # HOLD, leaving the runner on its protective stop. This never blocks risk REDUCTION that
+            # matters — a situation severe enough to warrant leaving is a FULL_EXIT / EXIT_ONLY
+            # (a FlattenDirective, which does not pass through here), and PARTIAL_EXIT is only ever
+            # the conviction-softened leg. One partial episode per position, then hold-or-flatten.
+            approval = directive.approval
+>           if plan.decision.campaign_plan is not None or plan.decision.situation is Situation.SIGNAL_DECAY or is_playbook_decision(
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                plan.decision
+            ):
+E           AttributeError: 'types.SimpleNamespace' object has no attribute 'campaign_plan'
+
+00_auto_trade\src\auto_trade\app\manage_execution.py:3742: AttributeError
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_manage_execution.py::test_latching_partial_exit_never_zeno_loops_into_dust
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed, 15 passed in 17.65s

@@ -1,0 +1,79 @@
+FILE 00_auto_trade/src/auto_trade/infra/effect_store.py
+4305:     def passive_measurement_expectations(
+4306:         self, context_key: str, as_of: datetime,
+4307:     ) -> tuple[PassiveMeasurementExpectation, ...]:
+4308:         """Reconcile the measurement denominator against committed approvals.
+4309: 
+4310:         Modern rows preserve the exact spec, even if delivery never happened.
+4311:         Old cost-context facts prove candidate identities, but cannot invent a
+4312:         lost book/deadline. The measurement reader resolves those identities from
+4313:         original roots or returns explicit missing evidence. Unsealed mature
+4314:         enrollment is unavailable evidence, never an empty successful cohort.
+4315:         """
+4316:         if not isinstance(context_key, str) or not context_key.strip():
+4317:             raise ValueError("measurement context must be nonempty")
+4318:         if as_of.tzinfo is None or as_of.utcoffset() is None:
+4319:             raise ValueError("measurement cutoff must be timezone-aware")
+4320:         cutoff = as_of.timestamp()
+4321:         token = ",passive_cost_context=" + hashlib.sha256(context_key.encode()).hexdigest() + ","
+4322:         connection = self._connect()
+4323:         try:
+4324:             self._seal_effect_transition_visibility(connection)
+4325:             rows = connection.execute(
+4326:                 "SELECT observation_id, spec_json, available_at, written_at, visible_at "
+4327:                 "FROM passive_measurement_enrollments_v1 WHERE context_key=? ORDER BY observation_id",
+4328:                 (context_key,),
+4329:             ).fetchall()
+4330:             result = []
+4331:             for row in rows:
+4332:                 spec = decode_measurement_spec(row["spec_json"])
+4333:                 if (spec.observation_id, spec.context_key) != (row["observation_id"], context_key):
+4334:                     raise ValueError("measurement enrollment identity conflict")
+4335:                 if spec.deadline > as_of:
+4336:                     continue
+4337:                 clocks = [row[name] for name in ("available_at", "written_at", "visible_at")]
+4338:                 if any(type(v) not in (float, int) or not math.isfinite(v)
+4339:                        or v < spec.accepted_at.timestamp() for v in clocks) or clocks != sorted(clocks):
+4340:                     raise ValueError("mature measurement enrollment visibility is unverified")
+4341:                 if max(clocks) > cutoff:
+4342:                     # Confirmed future birth cannot censor an earlier cohort.
+4343:                     continue
+4344:                 result.append(PassiveMeasurementExpectation(spec.observation_id, spec))
+4345:             legacy = connection.execute(
+4346:                 "SELECT f.client_order_id, f.prepared_at, f.execution_cost_basis, "
+4347:                 "f.symbol, f.position_side, f.order_quantity, "
+4348:                 "t.available_at, t.written_at, t.visible_at "
+4349:                 "FROM execution_order_facts f "
+4350:                 "JOIN effect_outbox o ON o.client_order_id=f.client_order_id AND o.action='entry' "
+4351:                 "LEFT JOIN passive_measurement_enrollments_v1 e ON e.observation_id=f.client_order_id "
+4352:                 "LEFT JOIN effect_transitions_v1 t ON t.client_order_id=f.client_order_id "
+4353:                 "AND t.entity_kind='execution_projection' AND t.from_state IS NULL AND t.to_state='prepared' "
+4354:                 "WHERE e.observation_id IS NULL AND instr(',' || f.execution_cost_basis || ',', ?) > 0 "
+4355:                 "ORDER BY f.client_order_id",
+4356:                 (token,),
+4357:             ).fetchall()
+4358:             for row in legacy:
+4359:                 prepared = datetime.fromisoformat(row["prepared_at"])
+4360:                 if prepared.tzinfo is None or prepared.utcoffset() is None:
+4361:                     raise ValueError("legacy measurement preparation clock is unverified")
+4362:                 if prepared > as_of:
+4363:                     continue
+4364:                 clocks = [row[name] for name in ("available_at", "written_at", "visible_at")]
+4365:                 if any(type(v) not in (float, int) or not math.isfinite(v)
+4366:                        or v < prepared.timestamp() for v in clocks) or clocks != sorted(clocks):
+4367:                     raise ValueError("legacy measurement enrollment visibility is unverified")
+4368:                 if max(clocks) > cutoff:
+4369:                     continue
+4370:                 contexts = [part for part in row["execution_cost_basis"].split(",")
+4371:                             if part.startswith("passive_cost_context=")]
+4372:                 if contexts != [token.strip(",")]:
+4373:                     raise ValueError("legacy measurement context tokens conflict")
+4374:                 quantity = row["order_quantity"]
+4375:                 if type(quantity) not in (float, int) or not math.isfinite(quantity) or quantity <= 0:
+4376:                     raise ValueError("legacy measurement approved quantity is unverified")
+4377:                 result.append(PassiveMeasurementExpectation(
+4378:                     row["client_order_id"], None, row["symbol"], Side(row["position_side"]), quantity,
+4379:                 ))
+4380:             return tuple(result)
+4381:         finally:
+4382:             connection.close()

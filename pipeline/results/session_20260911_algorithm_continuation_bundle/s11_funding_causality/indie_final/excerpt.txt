@@ -1,0 +1,221 @@
+FILE infra/flow_observations.py
+243:     def read_window_snapshot(
+244:         self,
+245:         symbol: str,
+246:         *,
+247:         oi_since: datetime,
+248:         taker_since: datetime,
+249:         funding_since: datetime,
+250:         as_of: datetime,
+251:     ) -> FlowObservationWindow:
+252:         """Read every factor series under one WAL snapshot and one PIT ceiling.
+253: 
+254:         Separate connections can observe a writer commit between OI, taker, and funding queries,
+255:         yielding a context that never existed at one instant.  The explicit read transaction pins a
+256:         single WAL end-mark across all three selects; late/future rows remain excluded by ``as_of``.
+257:         """
+258:         normalized = symbol.strip().upper()
+259:         if not normalized:
+260:             raise ValueError("symbol must be non-empty")
+261:         as_of_epoch = _epoch(as_of, "as_of")
+262:         connection = self._connect()
+263:         try:
+264:             connection.execute("BEGIN")
+265:             oi_rows = connection.execute(
+266:                 """
+267:                 SELECT open_interest_event_time AS event_time, open_interest AS value,
+268:                        MAX(available_at) AS available_at
+269:                 FROM flow_observations
+270:                 WHERE symbol = ? AND observed_at >= ? AND observed_at <= ?
+271:                   AND available_at IS NOT NULL AND available_at <= ?
+272:                   AND open_interest IS NOT NULL AND open_interest_event_time IS NOT NULL
+273:                   AND open_interest_event_time >= ? AND open_interest_event_time <= ?
+274:                 GROUP BY open_interest_event_time
+275:                 ORDER BY open_interest_event_time ASC
+276:                 """,
+277:                 (
+278:                     normalized,
+279:                     _epoch(oi_since, "oi_since"),
+280:                     as_of_epoch,
+281:                     as_of_epoch,
+282:                     _epoch(oi_since, "oi_since"),
+283:                     as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS,
+284:                 ),
+285:             ).fetchall()
+286:             mark_rows = connection.execute(
+287:                 """
+288:                 SELECT observed_at AS event_time, mark_price AS value, available_at
+289:                 FROM flow_observations
+290:                 WHERE symbol = ? AND observed_at >= ? AND observed_at <= ?
+291:                   AND available_at IS NOT NULL AND available_at <= ?
+292:                   AND mark_price IS NOT NULL
+293:                 ORDER BY observed_at ASC
+294:                 """,
+295:                 (normalized, _epoch(oi_since, "oi_since"), as_of_epoch, as_of_epoch),
+296:             ).fetchall()
+297:             taker_rows = connection.execute(
+298:                 """
+299:                 SELECT taker_event_time AS event_time, taker_ratio AS value,
+300:                        MAX(available_at) AS available_at
+301:                 FROM flow_observations
+302:                 WHERE symbol = ?
+303:                   AND observed_at >= ? AND observed_at <= ?
+304:                   AND available_at IS NOT NULL AND available_at <= ?
+305:                   AND taker_ratio IS NOT NULL AND taker_event_time IS NOT NULL
+306:                   AND taker_event_time >= ? AND taker_event_time <= ?
+307:                 GROUP BY taker_event_time
+308:                 ORDER BY taker_event_time ASC
+309:                 """,
+310:                 (
+311:                     normalized,
+312:                     _epoch(taker_since, "taker_since"),
+313:                     as_of_epoch,
+314:                     as_of_epoch,
+315:                     _epoch(taker_since, "taker_since"),
+316:                     as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS,
+317:                 ),
+318:             ).fetchall()
+319:             # Apply the actual source cutoff BEFORE choosing a representative for each grid.
+320:             # Flooring first would hide a future source time inside an already-open 8h window.
+321:             # Capture's clock-skew tolerance admits storage, never decision statistics.
+322:             funding_rows = connection.execute(
+323:                 """
+324:                 SELECT
+325:                     CAST(funding_event_time / ? AS INTEGER) AS grid,
+326:                     funding_rate AS value,
+327:                     funding_event_time AS current_event_time,
+328:                     MAX(observed_at) AS obs,
+329:                     available_at AS available_at
+330:                 FROM flow_observations
+331:                 WHERE symbol = ?
+332:                   AND observed_at >= ? AND observed_at <= ?
+333:                   AND available_at IS NOT NULL AND available_at <= ?
+334:                   AND funding_rate IS NOT NULL AND funding_event_time IS NOT NULL
+335:                   AND funding_event_time >= ? AND funding_event_time <= ?
+336:                 GROUP BY grid
+337:                 ORDER BY grid ASC
+338:                 """,
+339:                 (
+340:                     _FUNDING_SETTLEMENT_GRID_SECONDS,
+341:                     normalized,
+342:                     _epoch(funding_since, "funding_since"),
+343:                     as_of_epoch,
+344:                     as_of_epoch,
+345:                     _epoch(funding_since, "funding_since"),
+346:                     as_of_epoch,
+347:                 ),
+348:             ).fetchall()
+349:             connection.execute("COMMIT")
+350:         except Exception:
+351:             try:
+352:                 connection.execute("ROLLBACK")
+353:             except sqlite3.Error:
+354:                 pass
+355:             raise
+356:         finally:
+357:             connection.close()
+358:         return FlowObservationWindow(
+359:             oi=tuple((row["event_time"], row["value"]) for row in oi_rows),
+360:             mark=tuple((row["event_time"], row["value"]) for row in mark_rows),
+361:             taker=tuple((row["event_time"], row["value"]) for row in taker_rows),
+362:             funding=tuple(
+363:                 (float(row["grid"]) * _FUNDING_SETTLEMENT_GRID_SECONDS, row["value"])
+364:                 for row in funding_rows
+365:             ),
+366:             oi_available_at=max(
+367:                 (row["available_at"] for row in oi_rows), default=None
+368:             ),
+369:             mark_available_at=max(
+370:                 (row["available_at"] for row in mark_rows), default=None
+371:             ),
+372:             taker_available_at=max(
+373:                 (row["available_at"] for row in taker_rows), default=None
+374:             ),
+375:             funding_available_at=max(
+376:                 (row["available_at"] for row in funding_rows), default=None
+377:             ),
+378:             funding_current_event_time=(
+379:                 funding_rows[-1]["current_event_time"] if funding_rows else None
+380:             ),
+381:         )
+
+FILE infra/flow_observations.py
+445:     def funding_settlements(
+446:         self, symbol: str, since: datetime, as_of: datetime
+447:     ) -> List[Tuple[float, float]]:
+448:         """Distinct 8h-settlement ``(grid_epoch, funding_rate)`` windows in ``[since, as_of]``.
+449: 
+450:         Deduped to the 8h settlement GRID (not the continuous funding event_time — see
+451:         :data:`_FUNDING_SETTLEMENT_GRID_SECONDS`), taking the LATEST-observed funding in each window
+452:         (``MAX(observed_at)`` — the reading closest to that settlement) as its representative. So a 30d
+453:         percentile ranks against ~90 distinct settlement windows, and the current (forming) window's
+454:         latest funding is the value being ranked (the last row).
+455: 
+456:         Source time is strictly causal before grouping, matching read_window_snapshot; a newer
+457:         captured-but-future row cannot replace the last eligible row in its grid.
+458:         """
+459:         normalized = symbol.strip().upper()
+460:         with self._connect() as connection:
+461:             rows = connection.execute(
+462:                 """
+463:                 SELECT
+464:                     CAST(funding_event_time / ? AS INTEGER) AS grid,
+465:                     funding_rate AS value,
+466:                     MAX(observed_at) AS obs
+467:                 FROM flow_observations
+468:                 WHERE symbol = ?
+469:                   AND observed_at >= ? AND observed_at <= ?
+470:                   AND available_at IS NOT NULL AND available_at <= ?
+471:                   AND funding_rate IS NOT NULL AND funding_event_time IS NOT NULL
+472:                   AND funding_event_time >= ? AND funding_event_time <= ?
+473:                 GROUP BY grid
+474:                 ORDER BY grid ASC
+475:                 """,
+476:                 (
+477:                     _FUNDING_SETTLEMENT_GRID_SECONDS,
+478:                     normalized,
+479:                     _epoch(since, "since"),
+480:                     _epoch(as_of, "as_of"),
+481:                     _epoch(as_of, "as_of"),
+482:                     _epoch(since, "since"),
+483:                     _epoch(as_of, "as_of"),
+484:                 ),
+485:             ).fetchall()
+486:         # Representative epoch = the grid window start (grid * 8h); value = the MAX(observed_at) row's
+487:         # funding_rate (SQLite's bare-column-follows-MAX rule).
+488:         return [
+489:             (float(row["grid"]) * _FUNDING_SETTLEMENT_GRID_SECONDS, row["value"]) for row in rows
+490:         ]
+
+FILE app/flow_reader.py
+365: def _event_epoch_is_fresh(
+366:     event_epoch: Optional[float], as_of_epoch: float, max_age_seconds: float
+367: ) -> bool:
+368:     if event_epoch is None or not math.isfinite(event_epoch):
+369:         return False
+370:     age = as_of_epoch - event_epoch
+371:     return 0.0 <= age <= max_age_seconds
+
+FILE app/flow_reader.py
+453:         funding = snapshot.funding
+454:         # The SQL reader filters raw source time before grid selection. For injected readers,
+455:         # also reject a future current representative even when its grid epoch looks causal.
+456:         # Its predecessor's raw event clock is unavailable here, so keep the factor unavailable
+457:         # rather than relabeling an older representative as a fresh current reading.
+458:         if (
+459:             snapshot.funding_current_event_time is not None
+460:             and snapshot.funding_current_event_time > as_of_epoch
+461:         ):
+462:             funding = funding[:-1]
+463:         funding = _strictly_causal_samples(funding, as_of_epoch)
+464:         funding_current_fresh = _event_epoch_is_fresh(
+465:             snapshot.funding_current_event_time,
+466:             as_of_epoch,
+467:             config.funding_current_max_age_sec,
+468:         )
+469:         funding_pct_rank = (
+470:             funding_percentile(funding, config.funding_min_samples)
+471:             if funding_current_fresh
+472:             else None
+473:         )
+474: 

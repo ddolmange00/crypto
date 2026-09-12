@@ -41,6 +41,9 @@ class OpportunityCandidate:
     #: 순서와 06 이 실제로 승인하는 순서가 갈라진다(Codex REFUTE S1). ``None`` = 자를 모르는
     #: 조립(단위테스트·도구)이며 그때는 생산 분모 그대로 랭킹한다(종전 거동).
     risk_per_unit_quote: Optional[float] = None
+    #: Request identity for multiple physical parents of one scenario. Evidence
+    #: keeps its original scenario_id; legacy candidates use that id as the key.
+    selection_key: Optional[str] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -54,6 +57,10 @@ class OpportunityCandidate:
             if not value:
                 raise ValueError(f"{name} must be non-empty")
             object.__setattr__(self, name, value.upper() if name == "symbol" else value)
+        if self.selection_key is not None:
+            if not isinstance(self.selection_key, str) or not self.selection_key.strip():
+                raise ValueError("selection_key must be non-empty text when provided")
+            object.__setattr__(self, "selection_key", self.selection_key.strip())
         if self.edge.scenario_id != self.scenario_id or self.feasibility.scenario_id != self.scenario_id:
             raise ValueError("candidate edge/feasibility identity mismatch")
         if self.edge.side is not self.side:
@@ -90,6 +97,7 @@ class ArbitrationDecision:
     selected_scenario_ids: Tuple[str, ...]
     deferred_scenario_ids: Tuple[str, ...]
     reason: str
+    selected_keys: Tuple[str, ...] = ()
 
 
 class OpportunityArbiter:
@@ -105,6 +113,7 @@ class OpportunityArbiter:
             -candidate.edge.net_r_mean,
             -capacity,
             candidate.scenario_id,
+            candidate.selection_key or candidate.scenario_id,
         )
 
     def decide(
@@ -126,8 +135,10 @@ class OpportunityArbiter:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         ordered = tuple(sorted(candidates, key=self._rank))
+        if len({c.selection_key or c.scenario_id for c in ordered}) != len(ordered):
+            raise ValueError("duplicate candidate selection identity")
         if not ordered:
-            return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_candidates")
+            return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_candidates", selected_keys=())
         if heat_budget.unknown_reason is not None:
             # CARRY the producer's own diagnosis. ``risk/heat.project_heat`` names exactly why the
             # budget is unknown (``portfolio_heat_unknown_stop:<position_id>`` — an open position
@@ -142,6 +153,7 @@ class OpportunityArbiter:
                 (),
                 tuple(sorted(candidate.scenario_id for candidate in ordered)),
                 f"heat_budget_unavailable:{heat_budget.unknown_reason}",
+                selected_keys=(),
             )
 
         deferred = []
@@ -179,8 +191,9 @@ class OpportunityArbiter:
                     (),
                     tuple(sorted(deferred)),
                     "candidate_data_or_capacity_degraded",
+                    selected_keys=(),
                 )
-            return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_positive_net_edge")
+            return ArbitrationDecision(ArbitrationAction.FLAT, (), (), "no_positive_net_edge", selected_keys=())
 
         selected = []
         portfolio_remaining_cash = heat_budget.portfolio_remaining_cash
@@ -219,6 +232,7 @@ class OpportunityArbiter:
                 (),
                 tuple(sorted(deferred)),
                 "portfolio_or_capacity_conflict",
+                selected_keys=(),
             )
         action = ArbitrationAction.SELECT_ONE if len(selected) == 1 else ArbitrationAction.SELECT_SET
         return ArbitrationDecision(
@@ -226,6 +240,7 @@ class OpportunityArbiter:
             tuple(item.scenario_id for item in selected),
             tuple(sorted(set(deferred))),
             "selected_by_net_edge_capacity_and_portfolio_constraints",
+            selected_keys=tuple(item.selection_key or item.scenario_id for item in selected),
         )
 
 

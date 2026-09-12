@@ -621,10 +621,10 @@ def build_reduce_directive(
 ) -> ReduceDirective:
     """Assemble the partial risk-reducing directive for a PARTIAL_EXIT decision.
 
-    Reduces ``exit_fraction * open_quantity`` (must leave more than dust residual — a sub-dust
-    residual is a full close and must take the FULL_EXIT/flatten path) and supersedes every
-    protective leg so the residual bracket is re-armed to match. Raises on a non-RISK_REDUCE
-    route or any action other than PARTIAL_EXIT.
+    Reduces the original fraction, or the campaign controller's canonical
+    absolute quantity, and re-arms the positive residual. The fraction guard
+    applies to fraction proposals; a positive absolute target is preserved.
+    Raises on a non-RISK_REDUCE route or any action other than PARTIAL_EXIT.
 
     TP1∩BE carve-out (42j-a): a PARTIAL_EXIT geometry may ALSO carry a ``stop_price`` — the entry-price
     breakeven candidate (``breakeven_stop`` = entry, no fee buffer) the service computes when
@@ -644,6 +644,18 @@ def build_reduce_directive(
     position = frame.position
     open_quantity = _open_qty(position)
     quantity = geometry.exit_fraction * open_quantity
+    if decision.campaign_plan is not None:
+        # The controller already quantized the absolute target delta. Preserve
+        # that exact quantity through approval/order; fraction round trips can
+        # move even a legal grid value by one representable number.
+        canonical = decision.campaign_plan.requested_quantity
+        if canonical is None or (decision.position_id, decision.position_version) != (
+                position.position_id, position.position_version):
+            raise ValueError("campaign partial requires its exact parent and requested quantity")
+        if not math.isclose(quantity, canonical, rel_tol=0.0,
+                            abs_tol=4 * max(math.ulp(quantity), math.ulp(canonical))):
+            raise ValueError("campaign partial geometry differs from its requested quantity")
+        quantity = canonical
     if not math.isfinite(quantity) or quantity <= 0:
         raise ValueError("partial exit quantity must be positive")
     residual = open_quantity - quantity
@@ -653,7 +665,7 @@ def build_reduce_directive(
     # to dust; the 2026-07-20 Zeno incident ran 47 ticks straight through it at a constant residual
     # ratio of 0.517. The absolute bound on a repeated partial belongs to the durable runner floor
     # (``_cap_partial_reduce`` in the app lane), which caps the EPISODE rather than the single tick.
-    if residual <= 0 or residual / open_quantity < DUST_RESIDUAL_FRACTION:
+    if residual <= 0 or (decision.campaign_plan is None and residual / open_quantity < DUST_RESIDUAL_FRACTION):
         raise ValueError(
             "partial exit leaves dust residual (full close); use FULL_EXIT / EXIT_ONLY"
         )

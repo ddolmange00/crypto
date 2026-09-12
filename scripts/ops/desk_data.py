@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import hashlib
+import copy
+import html
 import json
 import math
 import os
@@ -35,6 +37,7 @@ if str(PROJECT_ROOT / "00_auto_trade" / "src") not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT / "00_auto_trade" / "src"))
 
 _SNAPSHOT_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observation_snapshots.sqlite3"
+_SOURCE_AVAILABILITY_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "source_availability.sqlite3"
 
 # 공개 마켓데이터 호스트는 하드코딩하지 않는다 — allowlist SSOT(infra/endpoints.py)에서 파생.
 from auto_trade.infra.endpoints import PublicMarketDataEndpoint
@@ -50,6 +53,15 @@ from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
 from auto_trade.levels.swing import build_swing_levels
 from auto_trade.observe.conditions import classify_market_conditions
+# 빗각(대각선) 도면은 엔진 수식을 **그대로** 쓴다 — 표시층이 기울기·피벗을 다시
+# 유도하면 같은 화면에 두 자가 생긴다(이원화). 여기서는 import 만 하고 편집하지 않는다.
+from auto_trade.observe.indicators import (
+    TREND_ATR_PERIOD,
+    confirmed_swing_highs,
+    confirmed_swing_lows,
+    normalized_slope,
+    warmed_wilder_atr,
+)
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.macro_collector import macro_source_capabilities
 from auto_trade.observe.models import (
@@ -285,6 +297,122 @@ def trade_journal_labels(payload: dict) -> dict:
              "reason_label": reason_label(row.get("reason"))}
             for row in out["events"]
         ]
+    entry = payload.get("original_entry")
+    if isinstance(entry, dict):
+        reading = {"available": False, "reason": None, "label": "기록 기반 해석", "summary": None, "logic": [],
+                   "observed_trigger": [], "expected_path": None, "conditions": [],
+                   "disqualifiers": [], "untranslated": [], "source": entry.get("source"),
+                   "status": entry.get("status"), "clock_quality": entry.get("clock_quality"),
+                   "basis": "저장된 진입 근거의 결정론적 한국어 설명 · 새 판단 아님"}
+        out["entry_reading"] = reading
+        if entry.get("status") != "complete" or entry.get("clock_quality") != "sealed":
+            reading["reason"] = "진입 원본의 완전성과 당시 보존이 검증되지 않아 해석을 보류합니다."
+            return out
+        # Exact producer templates: weapons/*/blueprint.py. Unknown prose stays
+        # verbatim; strategy identity alone never substitutes for a saved claim.
+        phrases = {
+            "a fresh bullish imbalance holds after a closed-candle midpoint reclaim": "마감한 봉이 상승 FVG(가격 불균형 구간)의 중간값을 회복했고, 아직 유효한 구간이 지지를 유지한다는 판단",
+            "a fresh bearish imbalance holds after a closed-candle midpoint reclaim": "마감한 봉이 하락 FVG(가격 불균형 구간)의 중간값을 되찾았고, 아직 유효한 구간이 저항을 유지한다는 판단",
+            "trend pullback holds structural support and resumes higher": "추세 눌림이 구조적 지지에서 멈추고 상승을 재개한다는 판단",
+            "trend pullback rejects structural resistance and resumes lower": "추세 반등이 구조적 저항에서 막히고 하락을 재개한다는 판단",
+            "accepted breakout retests former resistance as support": "수용된 상승 돌파 뒤 이전 저항을 지지로 재확인한다는 판단",
+            "accepted breakdown retests former support as resistance": "수용된 하락 이탈 뒤 이전 지지를 저항으로 재확인한다는 판단",
+            "a controlled upward M15 impulse resumes after a bounded shallow retrace": "15분 상승 충격파가 제한된 얕은 눌림 뒤 재개된다는 판단",
+            "a controlled downward M15 impulse resumes after a bounded shallow rebound": "15분 하락 충격파가 제한된 얕은 반등 뒤 재개된다는 판단",
+            "a HTF-aligned 15m pullback breaks the prior bar's extreme and continues toward the nearest structural level": "상위 시간대 추세와 정렬된 15분 눌림이 이전 봉의 극값을 넘어 가까운 구조적 가격대로 이어진다는 판단",
+            "a 15m Bollinger squeeze breaks the band and extends toward the nearest structural level": "15분 볼린저 밴드 수축 후 돌파가 가까운 구조적 가격대로 이어진다는 판단",
+            "a 5m Supertrend flip aligns with the 1h trend and continues toward the nearest structural level": "5분 슈퍼트렌드 전환이 1시간 추세와 정렬되어 가까운 구조적 가격대로 이어진다는 판단",
+            "a closed bullish rejection rotates toward an untouched higher UTC-session POC": "마감 봉의 상승 반전이 아직 닿지 않은 위쪽 세션 최대 거래량 가격대로 향한다는 판단",
+            "a closed bearish rejection rotates toward an untouched lower UTC-session POC": "마감 봉의 하락 반전이 아직 닿지 않은 아래쪽 세션 최대 거래량 가격대로 향한다는 판단",
+            "an established rising trendline holds on a projected retest": "확인된 상승 추세선의 현재 투영 위치가 재시험에서 지지를 유지한다는 판단",
+            "an established falling trendline rejects a projected retest": "확인된 하락 추세선의 현재 투영 위치가 재시험에서 저항을 유지한다는 판단",
+            "a native 3m lower-envelope rejection rotates back to the frozen range mean": "3분 하단 밴드의 하락 거부 뒤 사전에 고정한 박스권 평균으로 복귀한다는 판단",
+            "a native 3m upper-envelope rejection rotates back to the frozen range mean": "3분 상단 밴드의 상승 거부 뒤 사전에 고정한 박스권 평균으로 복귀한다는 판단",
+            "sell-side liquidity sweep reclaims the range support edge": "매도측 유동성을 쓸고 내려간 뒤 박스권 지지 경계를 회복한다는 판단",
+            "buy-side liquidity sweep rejects the range resistance edge": "매수측 유동성을 쓸고 올라간 뒤 박스권 저항 경계에서 되밀린다는 판단",
+            "the reclaimed imbalance rotates toward the next confirmed resistance": "회복한 불균형 구간에서 다음 확인된 저항까지 이동하는 경로",
+            "the reclaimed imbalance rotates toward the next confirmed support": "되찾은 불균형 구간에서 다음 확인된 지지까지 이동하는 경로",
+            "support reclaim then continuation to overhead resistance": "지지를 회복한 뒤 위쪽 저항까지 상승을 이어가는 경로",
+            "resistance rejection then continuation to underlying support": "저항에서 막힌 뒤 아래쪽 지지까지 하락을 이어가는 경로",
+            "retest holds then price expands toward next overhead structure": "재시험의 지지가 유지된 뒤 다음 위쪽 구조까지 확장하는 경로",
+            "retest rejects then price expands toward next underlying structure": "재시험의 저항이 유지된 뒤 다음 아래쪽 구조까지 확장하는 경로",
+            "the pullback break holds and price extends to the nearest structure": "눌림 돌파를 유지하며 가까운 구조적 가격대로 이어지는 경로",
+            "the squeeze break holds and price extends to the nearest structure": "수축 구간 돌파를 유지하며 가까운 구조적 가격대로 이어지는 경로",
+            "the Supertrend flip holds and price extends to the nearest structure": "슈퍼트렌드 전환을 유지하며 가까운 구조적 가격대로 이어지는 경로",
+            "price retraces shallowly, reclaims the impulse leg, and extends toward one measured move": "얕은 되돌림 뒤 충격파를 회복하고 한 차례 측정된 파동 폭만큼 확장하는 경로",
+            "closed reversal rotates through the prior value void into the untouched POC band": "마감 봉 반전 뒤 이전 저거래량 구간을 지나 미접촉 최대 거래량 구간으로 향하는 경로",
+            "the confirmed bounce retests dynamic support before rotating to resistance": "확인된 반등이 움직이는 지지를 재시험한 뒤 저항으로 향하는 경로",
+            "the confirmed rejection retests dynamic resistance before rotating to support": "확인된 반락이 움직이는 저항을 재시험한 뒤 지지로 향하는 경로",
+            "outer-band rejection holds and price rotates to the frozen pre-trigger mean": "외곽 밴드의 거부가 유지되고 트리거 전에 고정한 평균으로 돌아가는 경로",
+            "the crowded side unwinds and price rotates to the nearest structural level": "혼잡한 방향의 포지션이 풀리며 가까운 구조적 가격대로 돌아가는 경로",
+            "failed breakdown rotates through the range toward resistance": "하락 이탈 실패 뒤 박스권을 통과해 저항으로 향하는 경로",
+            "failed breakout rotates through the range toward support": "상승 돌파 실패 뒤 박스권을 통과해 지지로 향하는 경로",
+        }
+        codes = {
+            "data_healthy": "입력 데이터가 정상이어야 함", "closed_bar_data_healthy": "마감 봉 데이터가 정상이어야 함",
+            "closed_h1_m15_data_healthy": "1시간·15분 마감 봉 데이터가 정상이어야 함",
+            "native_m3_data_healthy": "원본 3분 봉 데이터가 정상이어야 함",
+            "fvg_anchor_fresh": "가격 불균형 구간이 아직 유효해야 함",
+            "npoc_untouched": "목표 최대 거래량 가격대가 아직 미접촉이어야 함",
+            "trendline_anchor_fresh": "추세선 기준점이 아직 유효해야 함", "retest_pending": "재시험을 기다리는 조건",
+            "trend_regime": "추세 국면 조건", "breakout_regime": "돌파 국면 조건",
+            "risk_overlays_absent": "위험 오버레이가 없어야 함",
+            "new_closed_retrace_reclaim_required": "새 마감 봉의 되돌림 회복 확인이 필요함",
+            "closed_bar_traverses_fvg_far_edge": "마감 봉이 가격 불균형 구간의 반대쪽 경계를 관통하면 무효",
+            "closed_bar_invalidates_structure": "마감 봉이 설계 구조를 무효화하면 성립하지 않음",
+            "closed_bar_loses_projected_trendline": "마감 봉이 투영 추세선을 잃으면 무효",
+            "session_poc_touched": "목표 세션 최대 거래량 가격대가 이미 접촉됨",
+            "reversal_structure_failed": "반전 구조 실패", "range_regime_ended": "박스권 국면 종료",
+            "trend_regime_started": "추세 국면 시작", "impulse_origin_failed": "충격파 시작점 붕괴",
+            "trend_alignment_ended": "추세 정렬 해제", "squeeze_break_failed": "수축 구간 돌파 실패",
+            "supertrend_flip_reversed": "슈퍼트렌드 전환이 다시 뒤집힘",
+            "target_distance_consumed_by_execution_cost": "집행 비용이 목표까지의 거리를 소진함",
+            "mean_distance_consumed_by_execution_cost": "집행 비용이 평균까지의 거리를 소진함",
+            "fade_distance_consumed_by_execution_cost": "집행 비용이 역추세 목표까지의 거리를 소진함",
+            "execution_cost_consumed_measured_move": "집행 비용이 예상 파동 폭을 소진함",
+            "anchor_fresh_and_mark_inside_fvg_band": "유효한 FVG 기준 구간 안에 관측 마크가 들어옴",
+            "fvg_reclaim_entry_window": "FVG 회복 후 진입 가능 구간",
+        }
+        def translated(value, field):
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                reading["untranslated"].append({"field": field, "raw": value})
+                return json.dumps(value, ensure_ascii=False)
+            label = phrases.get(value) or codes.get(value) or GATE_REASON_KR.get(value) or SITUATION_KR.get(value)
+            if label is None:
+                suffix = " on a closed-bar acceptance hold"
+                if value.endswith(suffix) and value[:-len(suffix)] in phrases:
+                    label = phrases[value[:-len(suffix)]] + " · 마감 봉의 돌파 수용 유지 조건"
+            if label is None:
+                reading["untranslated"].append({"field": field, "raw": value})
+                return value
+            return label
+        thesis = entry.get("thesis") if isinstance(entry.get("thesis"), dict) else {}
+        trigger = entry.get("trigger") if isinstance(entry.get("trigger"), dict) else {}
+        facts = trigger.get("facts") if isinstance(trigger.get("facts"), dict) else {}
+        reading.update(available=True, summary=translated(thesis.get("claim"), "thesis.claim"),
+                       expected_path=translated(thesis.get("expected_path"), "thesis.expected_path"))
+        for field, key in (("eligibility_conditions", "conditions"), ("disqualifiers", "disqualifiers")):
+            raw = thesis.get(field)
+            reading[key] = [translated(v, "thesis." + field) for v in (raw if isinstance(raw, list) else [raw] if raw is not None else [])]
+        if reading["summary"]:
+            reading["logic"].append("저장된 진입 논지: " + reading["summary"])
+        else:
+            reading["reason"] = "저장된 진입 논지 문장이 없습니다."
+        position = payload.get("position") or {}
+        strategy = position.get("strategy_id") or position.get("signal_engine")
+        if strategy:
+            reading["logic"].append("전략: " + _WEAPON_KR.get(strategy, strategy))
+        for key in ("trigger_event", "trigger_confirmation"):
+            if facts.get(key) is not None:
+                reading["observed_trigger"].append(translated(facts[key], "trigger.facts." + key))
+        flag = trigger.get("confirmed_beyond_band")
+        reading["confirmed_beyond_band"] = flag
+        reading["observed_trigger"].append("진입 구간 바깥에서 확인됨" if flag is True else
+                                            "진입 구간 바깥 확인은 기록되지 않음" if flag is False else "진입 구간 바깥 확인 여부 미기록")
+        reading["observed_at"] = trigger.get("observed_at")
+        reading["trigger_timeframe"] = facts.get("trigger_timeframe")
     return out
 
 
@@ -458,13 +586,184 @@ def _latest_snapshot(symbol: str) -> dict | None:
     conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
     try:
-        row = conn.execute(
-            "SELECT * FROM observation_snapshots WHERE symbol = ? ORDER BY seq DESC LIMIT 1",
-            (symbol,),
-        ).fetchone()
+        from auto_trade.infra.observation_snapshots import latest_observation_rows
+        rows = latest_observation_rows(conn, symbol=symbol)
+        row = rows[0] if rows else None
         return dict(row) if row else None
     finally:
         conn.close()
+
+
+def market_decision_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
+    """One explicit cutoff for engine evidence, hypotheses and their causal timeline.
+
+    Pure journal projection: it neither constructs a writer nor refreshes vendor
+    data. Current query time and the engine's saved judgment time stay distinct.
+    """
+    from auto_trade.infra.observation_snapshots import market_evidence_history
+    from auto_trade.infra.scenario_store import hypothesis_set_history
+    cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+        raise ValueError("decision read cutoff must be timezone-aware")
+    if symbol not in SYMBOLS:
+        raise ValueError("unsupported decision symbol")
+    result = {"schema": "desk_market_decision.v1", "symbol": symbol,
+              "queried_at": cutoff.isoformat(), "market_state": None, "state_digest": None,
+              "hypotheses": [], "timeline": [], "status": "missing", "failures": [],
+              "weight_semantics": "overlapping_evidence_share", "probability": None}
+    histories = []
+    for name, path, reader in (("market_evidence", _SNAPSHOT_DB, market_evidence_history),
+                               ("hypotheses", _RUNTIME_DB, hypothesis_set_history)):
+        if not path.exists():
+            result["failures"].append(name + ":not_recorded")
+            histories.append([])
+            continue
+        try:
+            connection = sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=2.)
+            try:
+                connection.execute("PRAGMA query_only=ON")
+                histories.append(reader(connection, symbol=symbol, as_of=cutoff, limit=100))
+            finally:
+                connection.close()
+        except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+            result["failures"].append(name + ":" + type(exc).__name__)
+            histories.append([])
+    states, sets = histories
+    if states:
+        current = states[0]
+        state = current["state"]
+        result["market_state"], result["state_digest"] = state, current["state_digest"]
+        expired = [item["ref_id"] for item in state.get("items", ())
+                   if cutoff >= datetime.fromisoformat(item["expires_at"])]
+        result["status"] = "stale" if expired else "current"
+        result["expired_refs_at_query"] = expired
+        result["recorded_available_at"] = current["available_at"]
+        for row in states:
+            result["timeline"].append({"event_id": row["transition_id"], "kind": "market_state",
+                "at": row["state"]["as_of"], "available_at": row["available_at"],
+                "reason": row["reason"], "source_state_digest": row["state_digest"],
+                "previous_state_digest": row["previous_state_digest"]})
+    if sets:
+        result["hypotheses"] = [dict(item,
+            context_matches_current=item["source_state_digest"] == result["state_digest"],
+            expired_at_query=cutoff >= datetime.fromisoformat(item["expires_at"]),
+        ) for item in sets[0]["hypotheses"]]
+        seen = set()
+        for saved in reversed(sets):
+            for item in saved["hypotheses"]:
+                key = (item["hypothesis_id"], item["state"], item["source_state_digest"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                # Expiry events come from 04's saved transition, never from a
+                # browser clock inventing a completed engine action.
+                result["timeline"].append({"event_id": "hypothesis:"+":".join(key),
+                    "kind": "scenario", "at": datetime.fromtimestamp(saved["as_of_us"]/1e6, timezone.utc).isoformat(),
+                    "available_at": datetime.fromtimestamp(saved["available_at_us"]/1e6, timezone.utc).isoformat(),
+                    "reason": item["transition_reason"], "hypothesis_id": item["hypothesis_id"],
+                    "source_state_digest": item["source_state_digest"], "state": item["state"]})
+    result["timeline"].sort(key=lambda item: (datetime.fromisoformat(item["at"]), item["event_id"]), reverse=True)
+    if result["failures"] and result["status"] == "current":
+        result["status"] = "partial"
+    return result
+
+
+def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
+    """Saved metric values and definition-specific history; no vendor fetch/key access."""
+    from dataclasses import asdict
+    from auto_trade.infra.source_availability import SourceAvailabilityStore
+    from auto_trade.observe.models import SourceMetricIdentity
+    cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None or symbol not in SYMBOLS:
+        raise ValueError("source projection requires an allowed symbol and aware cutoff")
+    result = {"schema": "desk_source_evidence.v1", "symbol": symbol, "as_of": cutoff.isoformat(),
+              "series": [], "available": False, "reason": "source_history_not_recorded",
+              "history_limit": 360, "interpretation": "recorded_values_not_direction_votes"}
+    if not _SOURCE_AVAILABILITY_DB.exists():
+        return result
+    store = SourceAvailabilityStore(_SOURCE_AVAILABILITY_DB, read_only=True)
+    try:
+        with store.read_only_connection() as conn:
+            definitions = conn.execute("SELECT DISTINCT s.identity_json FROM source_series s "
+                "JOIN source_visibility v USING(series_digest) WHERE v.available_at<=? "
+                "AND json_extract(s.identity_json, '$.asset')=? ORDER BY s.series_digest",
+                (cutoff.astimezone(timezone.utc).isoformat(timespec="microseconds"), symbol[:-4])).fetchall()
+        for definition in definitions:
+            identity = SourceMetricIdentity(**json.loads(definition[0]))
+            # Raw book/trade/window arrays stay in the evidence store. Their values
+            # already have purpose-built chart and microstructure projections.
+            if identity.metric in {"rest_response", "depth_snapshot", "aggregate_trades_window", "ohlcv_window", "book_ticker_snapshot"}:
+                continue
+            # One extra observation proves truncation without loading the full
+            # retained history or cutting a group before its revisions resolve.
+            readings = store.history(identity, decision_at=cutoff, limit=361)
+            current = store.latest(identity, decision_at=cutoff)
+            metadata = None
+            if current.availability is not None:
+                metadata = {key: value.isoformat() if isinstance(value, datetime) else value
+                            for key, value in asdict(current.availability).items()}
+            history = []
+            for reading in readings[-360:]:
+                fact = reading.availability
+                stamp = None if fact is None else ((fact.model_issued_at if fact.evidence_kind == "model" else None)
+                                                   or fact.measurement_end or fact.measurement_start)
+                value = reading.recorded_value
+                history.append({"captured_at": None if stamp is None else stamp.isoformat(),
+                    "actual": value if type(value) in (int, float) else None,
+                    "status": reading.status, "reason": reading.reason,
+                    "available_at": None if fact is None else fact.available_at.isoformat(),
+                    "revision_id": None if fact is None else fact.revision_id})
+            result["series"].append({"series_id": identity.digest, "identity": asdict(identity),
+                "status": current.status, "reason": current.reason, "metadata": metadata,
+                "recorded_value": current.recorded_value, "decision_value": current.value,
+                "history": history, "history_truncated": len(readings) > 360})
+        result["available"] = True
+        result["reason"] = None if result["series"] else "source_history_not_recorded"
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        result["reason"] = "source_read:" + type(exc).__name__
+    finally:
+        store.close()
+    return result
+
+
+def trade_campaign_read_model(*, as_of: datetime | None = None) -> dict:
+    """Read recorded layer ownership and physical cash at one explicit cutoff."""
+    from dataclasses import asdict
+    from auto_trade.infra.trade_campaign_ledger import campaign_projection
+    from auto_trade.infra.effect_store import position_identity
+    from auto_trade.infra.exposure_targets import read_latest_targets, read_only_exposure_connection
+    cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+        raise ValueError("campaign read cutoff must be timezone-aware")
+    result = {"schema": "desk_trade_campaigns.v1", "as_of": cutoff.isoformat(),
+              "available": False, "campaigns": [], "reason": "campaigns_not_recorded",
+              "exposure_targets": None, "exposure_basis": None}
+    if not _RUNTIME_DB.exists():
+        return result
+    try:
+        with read_only_exposure_connection(_RUNTIME_DB) as connection:
+            result["campaigns"] = list(campaign_projection(connection, as_of=cutoff))
+            targets = read_latest_targets(connection, decision_at=cutoff)
+            if targets is not None and targets.symbols:
+                payload = asdict(targets)
+                for rows in payload.values():
+                    for row in rows:
+                        row["as_of"] = row["as_of"].isoformat()
+                for row, target in zip(payload["symbols"], targets.symbols):
+                    row.update(gross_notional_usdt=target.gross_notional_usdt,
+                               net_notional_usdt=target.net_notional_usdt)
+                result["exposure_targets"] = payload
+                basis = connection.execute("SELECT book_json FROM exposure_targets_v1 WHERE decision_revision=?",
+                                           (targets.symbols[0].decision_revision,)).fetchone()
+                result["exposure_basis"] = json.loads(basis[0])
+                for order in result["exposure_basis"]["orders"]:
+                    order["position_id"] = position_identity(order["scenario_id"], order["leg_id"],
+                                                            order["symbol"], order["position_side"])
+        result["available"] = True
+        result["reason"] = None if result["campaigns"] else "campaigns_not_recorded"
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        result["reason"] = "campaign_read:" + type(exc).__name__
+    return result
 
 
 def _levels_kr(levels: dict, mark: float | None) -> dict:
@@ -960,6 +1259,13 @@ def _news():
                 title = (item.findtext("title") or "").strip()
                 pub = (item.findtext("pubDate") or "").strip()
                 link = (item.findtext("link") or "").strip()
+                # Preserve feed-provided text; no separate article request is made.
+                content = item.findtext("{http://purl.org/rss/1.0/modules/content/}encoded") or ""
+                description = item.findtext("description") or ""
+                excerpt = html.unescape(re.sub(r"<[^>]+>", " ", content or description))
+                excerpt = re.sub(r"\s+", " ", excerpt).strip()
+                excerpt_truncated = len(excerpt) > 12000
+                excerpt = excerpt[:12000]
                 if title:
                     try:
                         published_at = _desk_time_axis(parsedate_to_datetime(pub))
@@ -971,6 +1277,9 @@ def _news():
                         "published_time_axis": published_at,
                         "link": link,
                         "source": source,
+                        "excerpt": excerpt,
+                        "excerpt_source": "rss_content" if content else "rss_description" if description else None,
+                        "excerpt_truncated": excerpt_truncated,
                     })
                 if len(items) >= 6:
                     break
@@ -979,6 +1288,237 @@ def _news():
         except Exception:
             continue
     return None
+
+
+def briefing_content_snapshot(kind: str, row: dict, *, context: dict | None = None) -> dict:
+    """Normalize one display document without fetching or interpreting anything.
+
+    Source identity excludes row order and live polling clocks. Exact original
+    fields remain in the retained snapshot; edited source text creates a new
+    evidence version under the same source identity.
+    """
+    if kind not in {"news", "people", "whales"} or not isinstance(row, dict):
+        raise ValueError("unsupported briefing content")
+    context = context or {}
+    original = {key: value for key, value in row.items()
+                if key not in {"evidence_id", "interpretation", "detail_url", "desk_evidence", "desk_interpretation"}}
+    title = str(row.get("title") or row.get("headline") or row.get("claim") or "")
+    excerpt = str(row.get("excerpt") or row.get("description") or row.get("text") or "")
+    source = str(row.get("source") or row.get("provider") or row.get("display_name") or row.get("person_id") or "")
+    url = str(row.get("url") or row.get("link") or "")
+    published = row.get("published_at_utc") or row.get("published_at") or row.get("ts") or row.get("published")
+    collected = row.get("collected_at_utc") or row.get("observed_at") or row.get("collected_at")
+    native_id = row.get("source_id") or row.get("post_id") or row.get("news_id") or row.get("seq")
+    if kind == "whales":
+        asset = str(row.get("asset") or "")
+        title = f"{asset} 공개 지갑 포지션 집계"
+        source = str(context.get("source") or "Hyperliquid public wallet consensus")
+        published = collected = context.get("captured_at")
+        native_id = [asset, context.get("cohort_digest")]
+        observation = {key: context.get(key) for key in (
+            "captured_at", "cohort_digest", "coverage_ratio", "attempted_wallets", "successful_wallets")}
+        history = [point for point in (context.get("history") or [])
+                   if isinstance(point, dict) and point.get("asset") == asset
+                   and str(point.get("captured_at") or "") <= str(published or "")]
+        history.sort(key=lambda point: str(point.get("captured_at") or ""))
+        history_fields = ("asset", "captured_at", "long_notional", "short_notional", "net_notional",
+                          "notional_long_ratio", "wallet_count", "cohort_digest", "coverage_ratio",
+                          "same_cohort_as_previous", "attempted_wallets", "successful_wallets")
+        observation["recent_history"] = [{key: point.get(key) for key in history_fields} for point in history[-6:]]
+        observation["history_note"] = (context.get("history_meta") or {}).get("note")
+        observation["history_available"] = (context.get("history_meta") or {}).get("available")
+        observation["history_reason"] = (context.get("history_meta") or {}).get("reason")
+        observation["history_truncated"] = len(history) > 6
+    else:
+        observation = {}
+    identity = [kind, native_id] if native_id is not None else [kind, source, url or [published, title]]
+    digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    basis = "observed_snapshot" if kind == "whales" else "excerpt" if excerpt.strip() else "headline_only"
+    return {
+        "schema": "desk.content.v1", "source_id": kind + "_" + digest[:32], "kind": kind,
+        "title": title, "excerpt": excerpt, "source": source, "url": url,
+        "published_at": published, "collected_at": collected,
+        "mapped_assets": row.get("mapped_assets") or row.get("asset_scope") or row.get("symbols") or [],
+        "body_basis": basis,
+        "evidence_limit_kr": ("제목만 근거이며 원문 본문은 수집되지 않았습니다." if basis == "headline_only"
+                              else "수집된 발췌문 기준이며 기사 전체를 읽었다는 뜻은 아닙니다." if basis == "excerpt"
+                              else "수집된 공개 지갑 모집단의 자산별 집계이며 전체 시장이나 개인의 의도를 뜻하지 않습니다."),
+        "observation": observation, "original": original,
+    }
+
+
+def _macro_model_forecast(series: dict) -> dict:
+    """One-month statistical reference with chronological, current-vintage tests.
+
+    Fixed AR(1) versus persistence: 36 adjacent-month pairs, 12 selection origins,
+    12 later evaluation origins. Evaluation targets never enter their own fit
+    or model selection. Revised historical values are NOT real-time vintages.
+    """
+    result = {"available": False, "reason": None, "kind": series.get("kind"),
+              "unit": series.get("unit"), "target_period": None, "cutoff_period": None,
+              "data_received_at_utc": series.get("received_at_utc"),
+              "vintage": "current_at_collection", "method": None, "estimate": None,
+              "interval": None, "sample_count": 0, "training_window_pairs": 36, "validation": None,
+              "training_basis": "valid_adjacent_calendar_month_pairs_no_imputation",
+              "value": None, "lower": None, "upper": None, "interval_level": .8,
+              "trained_through": None, "training_count": 0, "validation_count": 0,
+              "mae": None, "naive_mae": None,
+              "note": "통계 참고예측이며 조사 컨센서스·LLM 예측이 아닙니다. 수정된 현재 vintage의 시간순 검증으로, 당시 실시간 예측 성적이 아닙니다."}
+    points = {}
+    for point in series.get("points") or []:
+        period = str(point.get("period") or "")
+        if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period) or period in points:
+            return {**result, "reason": "INVALID_OR_DUPLICATE_PERIOD"}
+        points[period] = point
+    valid = sorted(p for p, row in points.items() if not isinstance(row.get("actual"), bool) and _finite(row.get("actual")))
+    if not valid:
+        return {**result, "reason": "NO_OBSERVED_ACTUAL"}
+    def shift(period, count):
+        year, month = map(int, period.split("-"))
+        ordinal = year * 12 + month - 1 + count
+        return f"{ordinal // 12:04d}-{ordinal % 12 + 1:02d}"
+    cutoff = valid[-1]
+    result.update(cutoff_period=cutoff, trained_through=cutoff, target_period=shift(cutoff, 1))
+    valid_set = set(valid)
+    pairs = [(points[shift(period, -1)], points[period]) for period in valid
+             if shift(period, -1) in valid_set]
+    result["sample_count"] = len(pairs)
+    if len(pairs) < 60:
+        return {**result, "reason": "NEED_60_VALID_ADJACENT_MONTH_PAIRS"}
+    used_rows = [row for pair in pairs[-60:] for row in pair] + [points[cutoff]]
+    clocks = [str(row.get("received_at_utc") or series.get("received_at_utc") or "") for row in used_rows]
+    try:
+        parsed = [datetime.fromisoformat(clock.replace("Z", "+00:00")) for clock in clocks]
+        if any(value.utcoffset() is None for value in parsed):
+            raise ValueError("timezone required")
+        result["data_received_at_utc"] = max(parsed).isoformat()
+    except (TypeError, ValueError):
+        return {**result, "reason": "UNKNOWN_DATA_VINTAGE_TIME"}
+    def ar1(train, last_actual):
+        xs = [float(pair[0]["actual"]) for pair in train]
+        ys = [float(pair[1]["actual"]) for pair in train]
+        xmean, ymean = sum(xs) / len(xs), sum(ys) / len(ys)
+        variance = sum((x - xmean) ** 2 for x in xs)
+        slope = sum((x - xmean) * (y - ymean) for x, y in zip(xs, ys)) / variance if variance > 1e-12 else 0.0
+        # Bound explosive fits and shrink the coefficient slightly; constants
+        # are fixed, not tuned on the validation targets.
+        slope = max(-0.98, min(0.98, slope)) * len(xs) / (len(xs) + 3)
+        return ymean + slope * (last_actual - xmean)
+    checks = []
+    for index in range(len(pairs) - 24, len(pairs)):
+        train = pairs[index - 36:index]
+        prior, target = pairs[index]
+        checks.append({"period": target["period"], "prior_period": prior["period"],
+                       "train_end_period": train[-1][1]["period"],
+                       "train_pair_periods": [[x["period"], y["period"]] for x, y in train],
+                       "actual": float(target["actual"]), "ar1": ar1(train, float(prior["actual"])),
+                       "naive": float(prior["actual"])})
+    def mae(checks, method):
+        return sum(abs(row[method] - row["actual"]) for row in checks) / len(checks)
+    selection, evaluation = checks[:12], checks[12:]
+    method = "ar1" if mae(selection, "ar1") < mae(selection, "naive") else "naive"
+    last_actual = float(points[cutoff]["actual"])
+    estimate = ar1(pairs[-36:], last_actual) if method == "ar1" else last_actual
+    errors = sorted(abs(row[method] - row["actual"]) for row in evaluation)
+    radius = errors[min(len(errors), math.ceil((len(errors) + 1) * .8)) - 1]
+    result.update(available=True, method="AR1_36_PAIRS" if method == "ar1" else "NAIVE_LAST_MONTH", estimate=estimate,
+                  value=estimate, lower=estimate-radius, upper=estimate+radius, training_count=36,
+                  validation_count=12, mae=mae(evaluation, method), naive_mae=mae(evaluation, "naive"),
+                  interval={"level": .8, "lower": estimate - radius, "upper": estimate + radius,
+                            "method": "empirical_absolute_one_step_errors", "calibration_count": len(errors),
+                            "note": "최근 검증 오차의 경험적 구간이며 미래 80% 적중을 보장하지 않습니다."},
+                  validation={"scheme": "rolling_one_step_current_vintage", "selection_count": 12, "test_count": 12,
+                              "mae": mae(evaluation, method), "naive_mae": mae(evaluation, "naive"),
+                              "ar1_mae": mae(evaluation, "ar1"),
+                              "beats_naive": mae(evaluation, method) < mae(evaluation, "naive"),
+                              "selection_ar1_mae": mae(selection, "ar1"), "selection_naive_mae": mae(selection, "naive"),
+                              "points": [{**row, "prediction": row[method]} for row in evaluation]})
+    return result
+
+
+def macro_history_with_releases(history: dict, releases: list) -> dict:
+    """Join observed survey consensus only on exact kind/month/unit identities.
+
+    Prefer a newer observed release vintage for the exact month/unit, preserving
+    the displaced reference in historical_vintage. Never synthesize past surveys.
+    """
+    def rate_unit(kind, unit):
+        # Producer kind contracts distinguish headline CPI YoY from core CPI
+        # MoM even when a retained release uses the older generic '%' label.
+        declared = {"CPI": "% YoY", "CORE_CPI_MOM": "% MoM"}.get(kind)
+        return declared if declared and unit in {"%", declared} else unit
+
+    candidates = {}
+    for release in releases:
+        if (not isinstance(release, dict) or isinstance(release.get("survey_consensus"), bool)
+                or not _finite(release.get("survey_consensus"))):
+            continue
+        kind = str(release.get("kind") or "").upper()
+        key = (kind, str(release.get("reference_period") or ""), rate_unit(kind, str(release.get("unit") or "")))
+        if not all(key) or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", key[1]):
+            continue
+        try:
+            captured = datetime.fromisoformat(str(release.get("consensus_captured_at_utc") or "").replace("Z", "+00:00"))
+            published = datetime.fromisoformat(str(release.get("released_at_utc") or release.get("scheduled_at_utc") or "").replace("Z", "+00:00"))
+            if captured.utcoffset() is None or published.utcoffset() is None or captured >= published:
+                continue
+        except (ValueError, TypeError):
+            continue
+        if key not in candidates or captured > candidates[key][0]:
+            candidates[key] = (captured, release)
+    def stamp(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed.timestamp() if parsed.utcoffset() is not None else None
+        except (TypeError, ValueError):
+            return None
+    actuals = {}
+    for release in releases:
+        if not isinstance(release, dict) or not _finite(release.get("actual")):
+            continue
+        kind = str(release.get("kind") or "").upper()
+        key = (kind, str(release.get("reference_period") or ""), rate_unit(kind, str(release.get("unit") or "")))
+        clock = stamp(release.get("actual_captured_at_utc") or release.get("received_at_utc"))
+        if clock is not None and (key not in actuals or clock > actuals[key][0]):
+            actuals[key] = (clock, release)
+    series = []
+    for original in history.get("series") or []:
+        points = []
+        kind = str(original.get("kind") or "").upper()
+        for point in original.get("points") or []:
+            copy = dict(point)
+            point_key = (kind, str(point.get("period") or ""), rate_unit(kind, str(original.get("unit") or "")))
+            observed = actuals.get(point_key)
+            history_clock = stamp(point.get("received_at_utc") or original.get("received_at_utc"))
+            if observed and history_clock is not None and observed[0] > history_clock:
+                release = observed[1]
+                copy["historical_vintage"] = dict(point)
+                copy.update(actual=release["actual"], previous=release.get("previous"),
+                            previous_initial=release.get("previous_initial"), previous_revised=release.get("previous_revised"),
+                            previous_basis=release.get("previous_basis"), source_url=release.get("source_url"),
+                            received_at_utc=release.get("actual_captured_at_utc") or release.get("received_at_utc"),
+                            actual_captured_at_utc=release.get("actual_captured_at_utc") or release.get("received_at_utc"),
+                            analysis=release.get("analysis"), actual_basis="NEWER_OBSERVED_RELEASE_VINTAGE")
+            match = candidates.get((kind, str(point.get("period") or ""), rate_unit(kind, str(original.get("unit") or ""))))
+            if match and point.get("survey_consensus") is None:
+                release = match[1]
+                copy.update(survey_consensus=release["survey_consensus"],
+                            consensus_source=release.get("consensus_source"),
+                            consensus_source_unit=release.get("unit"),
+                            consensus_rate_basis=rate_unit(kind, str(release.get("unit") or "")),
+                            consensus_captured_at_utc=release["consensus_captured_at_utc"],
+                            consensus_event_id=release.get("event_id"))
+            points.append(copy)
+        latest = next((p for p in reversed(sorted(points, key=lambda p: str(p.get("period") or ""))) if _finite(p.get("actual"))), None)
+        latest_analysis = (latest or {}).get("analysis")
+        if latest is not None and not latest_analysis:
+            latest_analysis = _macro_surface_rows([{**latest, "kind": kind, "unit": original.get("unit"),
+                                                    "reference_period": latest.get("period")}])[0]["analysis"]
+        series.append({**original, "points": points, "model_forecast": _macro_model_forecast({**original, "points": points}),
+                       "latest_analysis": latest_analysis,
+                       "latest_analysis_period": (latest or {}).get("period")})
+    return {**history, "series": series,
+            "previous_basis": "previous는 같은 수집 vintage의 전월값입니다. 최초발표·수정발표 값이 아닙니다."}
 
 
 def _calendar_with_releases(calendar, releases):
@@ -1056,11 +1596,20 @@ def _macro_surface_rows(releases):
             f"reaction.{asset}" for asset, value in reactions.items() if value is None
         )
         actual = row.get("actual")
+        previous = row.get("previous")
+        trend = None
+        if _finite(actual) and _finite(previous):
+            trend = round(float(actual) - float(previous), 8)
         consensus = row.get("survey_consensus")
         surprise = row.get("surprise")
         revision = row.get("revision")
         if actual is None:
-            what_changed = "발표 전 — 공식 실제값을 기다립니다."
+            release_clock = row.get("released_at_utc") or row.get("scheduled_at_utc")
+            try:
+                pending = datetime.fromisoformat(str(release_clock).replace("Z", "+00:00")) > datetime.now(timezone.utc)
+            except (ValueError, TypeError):
+                pending = False
+            what_changed = "발표 전 — 공식 실제값을 기다립니다." if pending else "공식 실제값 미확보 — 발표 시각과 원천 수집 상태를 확인합니다."
         elif consensus is None:
             what_changed = "공식 실제값은 수집됐지만 시장 예상치가 없어 상회·하회 해석을 보류합니다."
         elif surprise is None:
@@ -1070,9 +1619,44 @@ def _macro_surface_rows(releases):
                 "하회" if float(surprise) < 0 else "일치"
             )
             what_changed = f"실제값이 시장 예상 대비 {direction}했습니다."
+        if trend is not None:
+            delta_unit = "%p" if str(row.get("unit") or "").startswith("%") else str(row.get("unit") or "")
+            movement = "상승" if trend > 0 else "하락" if trend < 0 else "동일"
+            what_changed = f"{row.get('reference_period', '')} 실제 {actual}{row.get('unit') or ''}, 전월 관측 대비 {abs(trend):.4g}{delta_unit} {movement}. " + what_changed
         if revision is not None and float(revision) != 0.0:
             revision_direction = "상향" if float(revision) > 0 else "하향"
             what_changed += f" 이전치는 {revision_direction} 수정됐습니다."
+
+        kind = str(row.get("kind") or "").upper()
+        economic_context = "비교 가능한 실제값이 부족해 경제적 방향 해석을 보류합니다."
+        if trend is not None:
+            if kind in {"CPI", "CORE_CPI_MOM", "AVERAGE_HOURLY_EARNINGS_MOM"}:
+                subject = "임금 상승률" if kind == "AVERAGE_HOURLY_EARNINGS_MOM" else "물가 상승률"
+                economic_context = (
+                    f"{subject} 둔화는 긴축 부담이 줄어드는 근거입니다. 다만 금리 기대와 크립토 가격에 이미 반영됐을 수 있습니다."
+                    if trend < 0 else
+                    f"{subject} 확대는 금리 인하 기대를 제약할 수 있습니다. 근원 물가·임금과 미국 금리 반응의 동행 여부를 확인합니다."
+                    if trend > 0 else
+                    f"{subject}이 전월과 같아 이 지표만으로 정책 기대의 변화를 설명하기 어렵습니다."
+                )
+                if trend < 0 and float(actual) > 0:
+                    economic_context += " 상승률 하락이며 물가·임금 수준 자체의 하락을 뜻하지 않습니다."
+            elif kind == "NFP":
+                economic_context = (
+                    "고용 증가세 둔화는 금리 인하 기대와 경기 약화 우려를 함께 만듭니다. 실업률 상승·임금 둔화가 겹치는지 확인해야 합니다."
+                    if trend < 0 else
+                    "고용 증가세 확대는 경기 지지 근거인 동시에 긴축 장기화 요인입니다. 임금과 물가가 함께 오르는지에 따라 해석이 달라집니다."
+                    if trend > 0 else "고용 증감 규모가 전월과 같습니다. 실업률·임금·이전치 수정이 다음 판단 근거입니다."
+                )
+                if float(actual) < 0:
+                    economic_context = "고용은 순감소 상태입니다. 전월보다 감소 폭이 줄어도 고용 증가로 해석하지 않습니다. 경기 위험과 실업률·임금·이전치 수정을 함께 확인합니다."
+            elif kind == "UNEMPLOYMENT":
+                economic_context = (
+                    "실업률 상승은 노동시장 약화 근거입니다. 금리 인하 기대만 보기보다 고용 감소와 경기 위험을 함께 확인합니다."
+                    if trend > 0 else
+                    "실업률 하락은 노동시장 견조함을 시사합니다. 고용 증가인지 경제활동 참여 감소인지 고용보고서 세부 구성을 확인합니다."
+                    if trend < 0 else "실업률은 전월과 같습니다. 고용 증감과 임금 변화가 추가 판단 근거입니다."
+                )
 
         observed_reactions = {
             key: value for key, value in reactions.items() if value is not None
@@ -1101,6 +1685,11 @@ def _macro_surface_rows(releases):
         row["analysis"] = {
             "schema": "macro_release_analysis.v1",
             "what_changed": what_changed,
+            "economic_context": economic_context,
+            "trend": trend,
+            "trend_basis": row.get("previous_basis"),
+            "reference_period": row.get("reference_period"),
+            "received_at_utc": row.get("received_at_utc"),
             "surprise": surprise,
             "revision": revision,
             "components": components,
@@ -1162,17 +1751,30 @@ def markets_payload(reader=None) -> dict:
     public_figures = dict(briefing["public_figures"])
     public_figures.update(desk_lane_freshness("public-figures"))
     calendar = _cached("macro_calendar", 3600.0, _calendar)
+    # Decide the fallback before pulling RSS; saved observations are already
+    # the preferred news source on /api/markets.
+    saved_news = bot_news(reader) if reader is not None else None
+    news = saved_news or _cached("news", 300.0, _news)
+    # These three sources are independent. Join every worker before returning,
+    # retaining each source's existing cache, failure reason and timestamps.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        quote_futures = {
+            "us_indices": pool.submit(_cached, "us_indices", 120.0, _us_indices),
+            "crypto": pool.submit(_cached, "crypto_board", 30.0, _crypto_board),
+            "global": pool.submit(_cached, "btc_dominance", 300.0, _btc_dominance),
+        }
+        quotes = {name: future.result() for name, future in quote_futures.items()}
     now = datetime.now(timezone.utc)
     payload = {
-        "us_indices": _cached("us_indices", 120.0, _us_indices),
+        "us_indices": quotes["us_indices"],
         "macro_capabilities": _macro_capabilities(),
-        "crypto": _cached("crypto_board", 30.0, _crypto_board),
-        "global": _cached("btc_dominance", 300.0, _btc_dominance),
+        "crypto": quotes["crypto"],
+        "global": quotes["global"],
         "calendar": _calendar_with_releases(
             calendar, macro_releases.get("rows") or []
         ),
         "calendar_guide": CALENDAR_GUIDE,
-        "news": _cached("news", 300.0, _news),
+        "news": news,
         "macro_releases": macro_releases,
         "public_figures": public_figures,
         "briefing_source_health": briefing["source_health"],
@@ -1465,6 +2067,7 @@ def trade_extras(reader) -> dict:
     calibration = status.get("calibration") or {}
     liveness = status.get("liveness") or {}
     return {
+        "trade_campaigns": trade_campaign_read_model(),
         "risk": risk_block,
         "gate": {
             "recent": recent,
@@ -1770,8 +2373,18 @@ def _r4_empty_geometry_census(path: Path, *, reason: str | None = None) -> dict:
 
 
 def _r4_geometry_census() -> dict:
+    """Share one short-lived, dated census between portfolio and risk-policy GETs."""
+    path = _risk_decisions_db_path().resolve()
+    key = f"r4_geometry_census:{path}"
+    value = _cached(key, 5.0, lambda: _read_r4_geometry_census(path))
+    if not isinstance(value, dict):
+        return _r4_empty_geometry_census(path, reason=_cached_reason(key) or "S03 원장 조회 미확인")
+    # A consumer may decorate its response; it cannot modify the shared snapshot.
+    return copy.deepcopy(value)
+
+
+def _read_r4_geometry_census(path: Path) -> dict:
     """Read S03 geometry facts in SQLite read-only mode; absent JSON stays missing."""
-    path = _risk_decisions_db_path()
     result = _r4_empty_geometry_census(path)
     as_of = datetime.now(timezone.utc)
     result["as_of_kst"] = as_of.astimezone(KST).isoformat(timespec="seconds")
@@ -1783,6 +2396,7 @@ def _r4_geometry_census() -> dict:
         connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
         try:
             connection.execute("PRAGMA query_only=ON")
+            connection.execute("BEGIN")
             columns = {
                 str(row[1])
                 for row in connection.execute("PRAGMA table_info(risk_decisions)").fetchall()
@@ -2400,6 +3014,9 @@ def briefing_evidence(reader) -> dict:
             "headline": _text(row.get("title") or row.get("headline"), 240),
             "source": _text(row.get("source") or row.get("provider"), 80),
             "published_at": _text(row.get("published") or row.get("published_at"), 80),
+            "excerpt": _text(row.get("excerpt"), 1200),
+            "source_id": row.get("seq") or row.get("source_id"),
+            "url": row.get("url") or row.get("link"),
         }
         for row in news_rows[:6]
         if isinstance(row, dict) and (row.get("title") or row.get("headline"))
@@ -2431,10 +3048,11 @@ def briefing_evidence(reader) -> dict:
     people_section = markets.get("public_figures") or {}
     public_posts = [
         {
-            "person": _text(row.get("person_name") or row.get("person_id"), 100),
+            "person": _text(row.get("display_name") or row.get("person_name") or row.get("person_id"), 100),
             "published_at_utc": _text(row.get("published_at_utc"), 80),
-            "text": _text(row.get("text") or row.get("title"), 280),
-            "asset_scope": row.get("asset_scope") if isinstance(row.get("asset_scope"), list) else [],
+            "text": _text(row.get("excerpt") or row.get("text") or row.get("title"), 1200),
+            "asset_scope": row.get("mapped_assets") or row.get("asset_scope") or [],
+            "source_id": row.get("post_id"), "url": row.get("url"),
         }
         for row in (people_section.get("rows") or [])[:4]
         if isinstance(row, dict)
@@ -2777,15 +3395,25 @@ def _scenario_tp1_zone(scenario_id: str) -> dict | None:
     return None
 
 
-def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
-    """진입/청산 마커 — 죽은 V2 chart_markers 대체: shadow_account_fills 직독(재배선)."""
+def _fill_markers(symbol: str, limit: int = 60) -> list[dict]:
+    """진입/청산 마커 — 죽은 V2 chart_markers 대체: shadow_account_fills 직독(재배선).
+
+    구 payload 는 ``entry`` 불리언 하나뿐이라 화면이 **롱과 숏을 구분하지 못했다**
+    (2026-09-13 대표님 지적: "롱인지 숏인지 표시가 없다"). 방향(side)·역할(action)·
+    청산 실현 R(net_r)·청산 사유를 **한 질의로** 같이 싣는다 — 마커 하나가 그 체결의
+    방향·역할·결과를 스스로 말하게 하는 것이 이 payload 의 계약이다.
+
+    ``limit`` 은 하루치가 화면에 남도록 60 (구 30). 진입 체결의 ``net_r`` 은 원장에서
+    NULL 이고(실현 손익은 청산에서만 생긴다) 그것을 0 으로 위장하지 않는다.
+    """
     if not _RUNTIME_DB.exists():
         return []
     conn = sqlite3.connect(f"file:{_RUNTIME_DB}?mode=ro", uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
-            "SELECT position_id, side, action, price, observed_at FROM shadow_account_fills "
+            "SELECT position_id, side, action, price, quantity, net_r, close_reason, observed_at "
+            "FROM shadow_account_fills "
             "WHERE position_id LIKE ? ORDER BY observed_at DESC LIMIT ?",
             (f"%:{symbol}:%", limit),
         ).fetchall()
@@ -2793,15 +3421,22 @@ def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
         conn.close()
     out = []
     for row in rows:
+        # 원장 실값 = entry/add/reduce/protect (grok T2 실측: 'enter' 0건 — 구 오타로
+        # 진입 167건이 전부 청산 삼각형(▼)으로 그려졌다).
+        action = row["action"]
+        entry = action in ("entry", "add")
+        side = str(row["side"] or "").lower()
         out.append({
             "ts": row["observed_at"],
             "price": row["price"],
-            # 원장 실값 = entry/add/reduce/protect (grok T2 실측: 'enter' 0건 — 구 오타로
-            # 진입 167건이 전부 청산 삼각형(▼)으로 그려졌다).
-            "entry": row["action"] in ("entry", "add"),
-            "side": row["side"],
-            "label": _FILL_ACTION_KR.get(row["action"])
-            or EXIT_REASON_KR.get(row["action"], row["action"]),
+            "entry": entry,
+            "action": action,
+            "side": side if side in ("long", "short") else None,
+            "quantity": float(row["quantity"]) if _finite(row["quantity"]) else None,
+            "net_r": float(row["net_r"]) if (not entry and _finite(row["net_r"])) else None,
+            "close_reason": row["close_reason"] if not entry else None,
+            "label": _FILL_ACTION_KR.get(action)
+            or EXIT_REASON_KR.get(action, action),
         })
     return out
 
@@ -2814,14 +3449,21 @@ def _fill_markers(symbol: str, limit: int = 30) -> list[dict]:
 # 1h는 현재 레짐 SSOT의 고정 Hurst 창(480 returns = 481 closed bars)을
 # 충족해야 한다. 화면 차트는 아래 observe_extras에서 마지막 120개만 잘라 보내므로
 # 계산 창을 늘려도 첫 화면의 payload/시각 밀도는 커지지 않는다.
-_CHART_TFS = {"1m": 120, "3m": 120, "5m": 120, "15m": 120, "1h": 500, "4h": 180}
+# 표시(차트) 창 = **요청된 TF 하나만** 이 큰 창으로 받는다. 2026-09-13 대표님 지적
+# "캔들이 너무 적다" 의 해결이지만, 전 TF 를 동시에 키우면 12초 폴링마다 Binance
+# 가중치가 15 → 26 으로 뛴다(limit 구간별 weight: ≤100=1 · 101~499=2 · 500~1000=5).
+# 그래서 4h 표시창은 480(=weight 2)에서 멈춘다 — 500 을 넘는 순간 가중치가 2→5 다.
+# 1h 만 600(weight 5)인데, 1h 는 문맥창이 이미 500(weight 5)이라 증가분이 0 이다.
+# 결과: 어느 TF 를 봐도 폴링당 총 가중치 15 로 **평평**하다(계산 = 아래 문맥표와 합).
+_CHART_TFS = {"1m": 360, "3m": 360, "5m": 480, "15m": 480, "1h": 600, "4h": 480}
 _INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
                 "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
-# LevelBook structural suffix contract (levels/book.py).  Chart rendering still
-# receives only its last 120 rows; the live Desk level plane fetches enough closed
-# history for the same H1/H4 geometry the bot uses when it is running.
-_LIVE_LEVEL_LIMITS = dict(_CHART_TFS)
+# LevelBook structural suffix contract (levels/book.py).  문맥(구조·방향·레짐) 창은
+# 표시 창과 **분리**된 자기 표다 — 차트가 더 긴 지평을 보여줘도 구조/방향 판독의 창은
+# 오늘과 같은 값으로 고정된다(표시 변경이 판독을 바꾸면 그 자체로 이원화다).
+# 표시 TF 는 위 ``_CHART_TFS`` 로 더 길게 받은 뒤 소비 직전 이 길이로 잘라 쓴다.
+_LIVE_LEVEL_LIMITS = {"1m": 120, "3m": 120, "5m": 120, "15m": 120, "1h": 500, "4h": 180}
 #: 표시용 LevelConfig 재해석 주기(초). ``_runtime_tuning_value`` 는 호출마다 파일을 읽으므로
 #: 관찰 폴링(12초)마다 심볼×레벨 경로에서 재읽기를 하지 않도록 짧게 캐시한다 — 다이얼을
 #: 바꾸면 이 시간 안에 화면이 따라온다.
@@ -2872,30 +3514,42 @@ _HISTORICAL_D1_TTL_S = 6 * 60 * 60.0
 _HISTORICAL_D1_CLOSE_GUARD = timedelta(minutes=15)
 
 
-def _klines(symbol: str, tf: str) -> list[dict]:
+def _klines(symbol: str, tf: str, limit: int | None = None) -> list[dict]:
+    """공개 kline 창 — ``limit`` 미지정이면 문맥(구조·방향) 창 길이."""
+    window = int(limit if limit is not None else _LIVE_LEVEL_LIMITS[tf])
     raw = _get_json(
-        f"{_PUBLIC_REST}/fapi/v1/klines?symbol={symbol}&interval={tf}&limit={_CHART_TFS[tf]}"
+        f"{_PUBLIC_REST}/fapi/v1/klines?symbol={symbol}&interval={tf}&limit={window}"
     )
     return _parse_public_klines(raw, tf)
 
 
-def _live_kline_windows(symbol: str) -> tuple[dict[str, list[dict]], dict[str, str]]:
+def _live_kline_windows(
+    symbol: str, display_tf: str | None = None
+) -> tuple[dict[str, list[dict]], dict[str, str]]:
     """Fetch all public observation windows concurrently, isolated per timeframe.
 
     This is the Desk's public-read observation plane.  It creates no runtime,
     store, order client, key, or signed request.  A failed timeframe remains an
     explicit failure while the other windows continue to render.
+
+    ``display_tf`` 하나만 표시 창(``_CHART_TFS``)으로 받고 나머지는 문맥 창
+    (``_LIVE_LEVEL_LIMITS``)을 유지한다 — 12초 폴링의 요청 가중치를 평평하게 두기 위한
+    분리이며, 캐시 키에 창 길이를 실어 TF 를 바꿔도 작은 창이 재사용되지 않게 한다.
     """
 
     rows_by_tf: dict[str, list[dict]] = {}
     failures: dict[str, str] = {}
 
+    def window(tf: str) -> int:
+        return _CHART_TFS[tf] if tf == display_tf else _LIVE_LEVEL_LIMITS[tf]
+
     def load(tf: str) -> tuple[str, list[dict] | None]:
-        key = f"klines:{symbol}:{tf}"
+        limit = window(tf)
+        key = f"klines:{symbol}:{tf}:{limit}"
         rows = _cached(
             key,
             _LIVE_KLINE_TTL_S,
-            lambda: _klines(symbol, tf),
+            lambda: _klines(symbol, tf, limit),
         )
         return tf, rows
 
@@ -2913,7 +3567,7 @@ def _live_kline_windows(symbol: str) -> tuple[dict[str, list[dict]], dict[str, s
             else:
                 failures.setdefault(
                     tf,
-                    _cached_reason(f"klines:{symbol}:{tf}")
+                    _cached_reason(f"klines:{symbol}:{tf}:{window(tf)}")
                     or "empty public kline window",
                 )
     return rows_by_tf, failures
@@ -2980,6 +3634,171 @@ def _rows_to_candles(rows: list[dict]) -> tuple[CandleBar, ...]:
             taker_buy_quote_volume=row.get("taker_buy_quote"),
         ))
     return tuple(candles)
+
+
+# ── 빗각(대각선) 도면 ───────────────────────────────────────────────────────
+# 2026-09-13 대표님 지적: 차트에 **수평선만** 있고 봇이 실제로 읽는 "빗각"(기울기)이 없다.
+# 두 종류만 그린다 — ①엔진의 회귀 기울기선(``normalized_slope`` 가 재는 바로 그 선)과
+# ②확정 스윙 피벗 두 점을 잇는 추세선(저항/지지). 셋 이상은 클러터다.
+#
+# 정직성 계약(astra 검수): 두 도면 모두 **과거 구간은 사후(hindsight)** 다. 회귀선은 마지막
+# 확정봉이 닫혀야 결정되고, 추세선은 나중 피벗이 확정되는 봉(``i2 + k``)에서야 알 수 있다.
+# 그래서 ``confirmed_at``(그 선이 처음 알 수 있게 된 시각)을 실어 보내고 렌더러는 그 앞을
+# 파선, 뒤를 실선으로 그린다 — 사후 구간을 실선으로 그리면 "그때 이미 보였다"는 거짓말이 된다.
+_DRAWING_EXTEND_BARS = 5        # 오른쪽 투영 길이(봉)
+_TRENDLINE_TOUCH_ATR = 0.15     # 접촉 판정 허용폭(ATR 배수)
+_TRENDLINE_MIN_PIVOT_SPAN = 3   # 두 피벗이 이보다 붙어 있으면 선이 아니라 잡음이다
+#: 가격축 기준 — 이 도면들은 전부 **선형** 가격에서 적합했다(로그 가격 기울기가 아니다).
+_DRAWING_PRICE_AXIS = "linear"
+
+
+def _bar_open_ms(bar: CandleBar) -> int:
+    return int(bar.open_time.timestamp() * 1000.0)
+
+
+def _bar_boundary_ms(bar: CandleBar) -> int:
+    """봉이 닫힌 경계(= 다음 봉의 시가 시각) — ``CandleBar.close_time`` 은 exclusive."""
+    return int(bar.close_time.timestamp() * 1000.0)
+
+
+def _pivot_trendline(
+    series: tuple[CandleBar, ...],
+    pivots: tuple[tuple[int, float], ...],
+    *,
+    role: str,
+    role_kr: str,
+    atr: float,
+    pivot_k: int,
+    interval_ms: int,
+    tf: str,
+) -> dict | None:
+    """가장 최근 확정 피벗 두 개를 잇는 추세선 1개(없으면 ``None``)."""
+    if len(pivots) < 2:
+        return None
+    (index_a, price_a), (index_b, price_b) = pivots[-2], pivots[-1]
+    span = index_b - index_a
+    if span < _TRENDLINE_MIN_PIVOT_SPAN:
+        return None
+    slope = (price_b - price_a) / span
+    # 기울기 0 = 수평선이고 그것은 이미 레벨 평면이 그린다 — 빗각이 아니다.
+    if not math.isfinite(slope) or slope == 0.0:
+        return None
+    last_index = len(series) - 1
+
+    def at(index: float) -> float:
+        return price_a + slope * (index - index_a)
+
+    price_from, price_to = at(index_a), at(last_index + _DRAWING_EXTEND_BARS)
+    if not (math.isfinite(price_from) and math.isfinite(price_to)):
+        return None
+    if price_from <= 0.0 or price_to <= 0.0:
+        return None
+    tolerance = _TRENDLINE_TOUCH_ATR * atr
+    touches = 2  # 앵커 두 점은 정의상 접촉이다
+    for index in range(index_a + 1, last_index + 1):
+        if index == index_b:
+            continue
+        extreme = series[index].high if role == "resistance" else series[index].low
+        if abs(extreme - at(index)) <= tolerance:
+            touches += 1
+    return {
+        "kind": "trendline", "tf": tf, "role": role,
+        "from": {"t": _bar_open_ms(series[index_a]), "price": price_from},
+        "to": {"t": _bar_open_ms(series[last_index]) + _DRAWING_EXTEND_BARS * interval_ms,
+               "price": price_to},
+        # 나중 피벗이 확정된 봉이 닫힌 순간부터 이 선은 알 수 있었다(그 앞은 사후).
+        "confirmed_at": _bar_boundary_ms(series[index_b + pivot_k]),
+        "touches": touches,
+        "calc_window": last_index - index_a + 1,
+        "price_axis": _DRAWING_PRICE_AXIS,
+        "label": f"{role_kr} 추세선 · {touches}회 접촉",
+    }
+
+
+def _chart_drawings(rows: list[dict], tf: str) -> list[dict]:
+    """확정봉 창의 빗각 도면 — 회귀 기울기선 1개 + 저항/지지 추세선 각 최대 1개.
+
+    ``rows`` = ``_parse_public_klines`` 행(진행봉 포함). 진행봉은 리페인트하므로
+    ``_rows_to_candles`` 가 걷어낸 **확정봉만** 쓴다(no-lookahead).
+    """
+    interval_ms = _INTERVAL_MS.get(tf)
+    if not interval_ms:
+        return []
+    series = _rows_to_candles(rows)
+    if len(series) < 2:
+        return []
+    atr = warmed_wilder_atr(series, TREND_ATR_PERIOD)
+    out: list[dict] = []
+    last = series[-1]
+    right_edge_ms = _bar_open_ms(last) + _DRAWING_EXTEND_BARS * interval_ms
+
+    closes = tuple(bar.close for bar in series)
+    lookback = TREND_ATR_PERIOD
+    slope_atr_per_bar = normalized_slope(closes, atr, lookback)
+    if slope_atr_per_bar is not None and atr:
+        # ``normalized_slope`` = 봉당 기울기 ÷ ATR. 되곱해 가격축 기울기를 복원한다
+        # (여기서 최소자승을 다시 풀면 엔진과 다른 수식이 생긴다).
+        slope = slope_atr_per_bar * atr
+        window = closes[-lookback:]
+        mean_x = (lookback - 1) / 2.0
+        mean_y = sum(window) / lookback
+        price_from = mean_y + slope * (0.0 - mean_x)
+        price_to = mean_y + slope * ((lookback - 1) + _DRAWING_EXTEND_BARS - mean_x)
+        if (math.isfinite(price_from) and math.isfinite(price_to)
+                and price_from > 0.0 and price_to > 0.0):
+            out.append({
+                "kind": "regression", "tf": tf,
+                "from": {"t": _bar_open_ms(series[-lookback]), "price": price_from},
+                "to": {"t": right_edge_ms, "price": price_to},
+                # 적합은 마지막 확정봉이 닫혀야 끝난다 — 창 전체가 사후 구간이다.
+                "confirmed_at": _bar_boundary_ms(last),
+                "slope_atr_per_bar": slope_atr_per_bar,
+                "lookback": lookback,
+                "price_axis": _DRAWING_PRICE_AXIS,
+                "label": f"회귀 빗각 {lookback}봉 · {slope_atr_per_bar:+.2f} ATR/봉",
+            })
+
+    if atr and math.isfinite(atr) and atr > 0.0:
+        pivot_k = _live_level_config().swing_pivot_k
+        for role, role_kr, pivots in (
+            ("resistance", "저항", confirmed_swing_highs(series, pivot_k)),
+            ("support", "지지", confirmed_swing_lows(series, pivot_k)),
+        ):
+            line = _pivot_trendline(
+                series, pivots, role=role, role_kr=role_kr, atr=atr,
+                pivot_k=pivot_k, interval_ms=interval_ms, tf=tf,
+            )
+            if line:
+                out.append(line)
+    return out
+
+
+#: 화면이 실제로 읽는 캔들 필드(shell.html 의 두 렌더러 = paintWatchChart). 진행봉 메타·
+#: taker/quote 집계는 **서버 내부 파생 평면**이 쓰는 것이고 전선으로 나갈 이유가 없다 —
+#: 표시 창을 120→480봉으로 늘리면서 안 읽는 필드까지 4배로 실어 보내면 12초 폴링이 그만큼
+#: 무거워진다. 여기서 자르는 것은 표시 사본뿐이고 ``rows_by_tf`` 원본은 그대로다.
+_WIRE_CANDLE_FIELDS = ("t", "o", "h", "l", "c", "v")
+
+
+def _wire_candles(rows: list[dict]) -> list[dict]:
+    return [{key: row[key] for key in _WIRE_CANDLE_FIELDS if key in row} for row in rows or ()]
+
+
+def _chart_cutoff(rows: list[dict], tf: str) -> dict:
+    """표시 캔들의 시각 기준 — 데스크 GET 은 엔진 프레임과 **별개 취득**이다.
+
+    같은 봉이라도 데스크가 따로 부른 GET 이므로 엔진이 그 tick 에 본 revision 과
+    다를 수 있다. 화면이 그 사실을 말할 수 있게 취득시각과 마지막 확정봉 종료시각을 싣는다.
+    """
+    fetched_at = None
+    last_closed_close_ms = None
+    for row in rows or ():
+        if _finite(row.get("fetched_at")):
+            fetched_at = float(row["fetched_at"])
+        if row.get("is_closed") and _finite(row.get("close_ms")):
+            last_closed_close_ms = int(row["close_ms"])
+    return {"tf": tf, "fetched_at": fetched_at,
+            "last_closed_close_ms": last_closed_close_ms}
 
 
 def _fetch_historical_daily_candles(
@@ -4399,13 +5218,19 @@ def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dic
 def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
     tf = tf if tf in _CHART_TFS else "15m"
-    rows_by_tf, kline_failures = _live_kline_windows(symbol)
+    rows_by_tf, kline_failures = _live_kline_windows(symbol, tf)
     for mtf in _CHART_TFS:
         rows_by_tf.setdefault(mtf, [])
-    # Rendering 120 bars remains stable even though H1/H4 fetch a longer structural suffix.
-    candles = rows_by_tf[tf][-120:]
-    momentum, momentum_meta, live_bar_flow = _direction_inputs_from_klines(rows_by_tf)
-    live_regime = _direction_live_regime(rows_by_tf.get("1h") or [])
+    # 화면은 받은 표시 창 전체를 그린다(구 구현은 여기서 120개로 잘라 "캔들이 적다"의 원인이었다).
+    candles = rows_by_tf[tf]
+    # 파생 평면(구조·방향·레짐·검증표)은 **문맥 창**으로 잘라 오늘과 같은 판독을 유지한다 —
+    # 표시 창을 늘린 것이 판독값을 움직이면 그것이 이원화다.
+    derived_by_tf = {
+        mtf: (rows[-_LIVE_LEVEL_LIMITS[mtf]:] if mtf in _LIVE_LEVEL_LIMITS else rows)
+        for mtf, rows in rows_by_tf.items()
+    }
+    momentum, momentum_meta, live_bar_flow = _direction_inputs_from_klines(derived_by_tf)
+    live_regime = _direction_live_regime(derived_by_tf.get("1h") or [])
     live_market = _cached(f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol)) or {}
     try:
         historical_candles = _historical_daily_window(symbol)
@@ -4416,7 +5241,7 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     try:
         live_structure = _build_live_structure(
             symbol,
-            rows_by_tf,
+            derived_by_tf,
             live_market,
             kline_failures,
             historical_candles=historical_candles,
@@ -4429,6 +5254,12 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
             "reason": f"{type(exc).__name__}: {exc}", "failures": kline_failures,
         }
     markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
+    # 빗각 도면 — 한 평면의 실패가 가격/구조/마커를 지우지 않는다(사유는 숨기지 않고 싣는다).
+    try:
+        drawings = _chart_drawings(candles, tf)
+        drawings_reason = None
+    except Exception as exc:
+        drawings, drawings_reason = [], f"{type(exc).__name__}: {exc}"
 
     status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
     # 도면 = 원장 직독(심볼별 최신 활성·만료 제외) — reader 40캡 잠식과 무관
@@ -4473,8 +5304,10 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     direction["regime"] = live_regime.get("label")
     direction["bot_regime_context"] = bot_regime
 
-    extras = {"candles": candles, "chart_tf": tf, "momentum": momentum,
+    extras = {"candles": _wire_candles(candles), "chart_tf": tf, "momentum": momentum,
               "momentum_meta": momentum_meta,
+              "drawings": drawings, "drawings_reason": drawings_reason,
+              "chart_cutoff": _chart_cutoff(candles, tf),
               "markers": markers, "plan": plan, "flow": flow, "direction": direction,
               "live_structure": live_structure,
               "live_bar_flow": live_bar_flow,
@@ -4484,8 +5317,11 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     panel = direction_panel(symbol)
     extras["direction_panel"] = panel
     extras["data_catalog"] = _observation_catalog(
-        rows_by_tf, momentum_meta, live_market, panel, snapshot, live_structure
+        derived_by_tf, momentum_meta, live_market, panel, snapshot, live_structure
     )
+    extras["decision"] = market_decision_read_model(symbol)
+    extras["source_evidence"] = source_evidence_read_model(symbol,
+        as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))
     return extras
 
 
@@ -4543,7 +5379,8 @@ def bot_news(reader) -> list[dict] | None:
         panel = _cached("v3_news_panel", 30.0, lambda: _build_news_panel(limit=6)) or {}
         items = (panel.get("items") or [])[:6]
         return [
-            {"title": item.get("headline"), "source": item.get("provider"), "link": item.get("url")}
+            {**item, "title": item.get("headline"), "source": item.get("provider"), "link": item.get("url"),
+             "published_at": item.get("ts")}
             for item in items
             if item.get("headline")
         ] or None
@@ -5392,16 +6229,27 @@ def _oi_quadrant_axis(symbol: str):
     end_at, end_oi = points[-1]
     span_s = end_at - start_at
     event_age_s = time.time() - end_at
+    max_event_age_s = _DIRECTION_MAX_EVENT_AGE_S["oi_quadrant"]
     if not 3300.0 <= span_s <= 3900.0:
         raise ValueError(f"openInterestHist span {span_s:.0f}s outside 55~65m")
-    if not math.isfinite(event_age_s) or not -5.0 <= event_age_s <= 600.0:
+    if not math.isfinite(event_age_s) or not -5.0 <= event_age_s <= max_event_age_s:
         raise ValueError(f"openInterestHist event age {event_age_s:.0f}s invalid/stale")
     if min(start_oi, end_oi) <= 0.0:
         raise ValueError("openInterestHist non-positive OI")
-    prices = _closed_klines(symbol, "5m", 14)
-    if len(prices) < 13:
+    # A fresh OI release can trail the latest closed price by two buckets.
+    # Read enough history for the existing 600s freshness bound, then join
+    # each actual OI timestamp instead of taking an unrelated latest window.
+    price_limit = len(points) + math.ceil(max_event_age_s / 300.0) + 1
+    available_prices = _closed_klines(symbol, "5m", price_limit)
+    if len(available_prices) < len(points):
         raise ValueError("5m closed price window unavailable for OI joint state")
-    prices = prices[-13:]
+    prices = []
+    for timestamp, _value in points:
+        matches = [bar for bar in available_prices
+                   if abs(float(bar["close_ms"]) / 1000.0 - timestamp) <= 5.0]
+        if len(matches) != 1:
+            raise ValueError("OI/price window clocks differ: missing or ambiguous closed bucket")
+        prices.append(matches[0])
     price_start = float(prices[0]["close_ms"]) / 1000.0
     price_end = float(prices[-1]["close_ms"]) / 1000.0
     if abs(price_start - start_at) > 5.0 or abs(price_end - end_at) > 5.0:
@@ -6908,13 +7756,21 @@ def market_view_payload(*, now: float | None = None) -> dict:
         return {"available": False, "reason": "관측 스냅샷 원장(observation_snapshots.sqlite3) 없음"}
     conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
     try:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(observation_snapshots)")}
-        if "market_view_json" not in columns:
-            return {"available": False, "reason": "원장에 market_view_json 컬럼 없음(배치 2 이전 스키마)"}
-        row = conn.execute(
-            "SELECT market_view_json FROM observation_snapshots "
-            "WHERE market_view_json IS NOT NULL ORDER BY seq DESC LIMIT 1"
-        ).fetchone()
+        from auto_trade.infra.observation_snapshots import observation_read_snapshot, _observation_visibility
+        with observation_read_snapshot(conn) as cursor:
+            columns = {row[1] for row in cursor.execute("PRAGMA table_info(observation_snapshots)")}
+            if "market_view_json" not in columns:
+                return {"available": False, "reason": "원장에 market_view_json 컬럼 없음(배치 2 이전 스키마)"}
+            clocks = {"written_at", "visible_at"} & columns
+            if clocks and len(clocks) != 2:
+                raise sqlite3.DatabaseError("unsupported partial observation knowledge-clock schema")
+            visible, params = _observation_visibility(None, has_clocks=bool(clocks))
+            coordinate = "COALESCE(tick_as_of, captured_at)" if "tick_as_of" in columns else "captured_at"
+            row = cursor.execute(
+                "SELECT market_view_json FROM observation_snapshots "
+                "WHERE market_view_json IS NOT NULL AND " + visible
+                + f" ORDER BY {coordinate} DESC, captured_at DESC, seq DESC LIMIT 1", params,
+            ).fetchone()
     finally:
         conn.close()
     if not row or not row[0]:

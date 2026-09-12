@@ -43,6 +43,7 @@ from auto_trade.observe.indicators import (
     wilder_lookback,
 )
 from auto_trade.observe.models import CandleBar
+from auto_trade.observe import indicators as indicators_module
 from auto_trade.strategy import primitives
 from auto_trade.weapons.BM1_momentum_burst_scalp import detectors as bm1_detectors
 
@@ -136,6 +137,86 @@ def test_warmed_wilder_organs_are_prefix_independent() -> None:
 
 
 # --------------------------------------------------------- confirmed swings
+
+
+@pytest.fixture
+def hurst_cache():
+    cache = indicators_module._cached_hurst_exponent
+    cache.cache_clear()
+    yield cache
+    cache.cache_clear()
+
+
+def _hurst_closes():
+    return tuple(100.0 + 0.2 * math.sin(i) + 0.001 * i for i in range(481))
+
+
+@pytest.mark.parametrize("cap", (10, 20, 50, 100))
+def test_hurst_cache_matches_raw_bits_and_reuses_fresh_returns(hurst_cache, cap):
+    closes = _hurst_closes()
+    returns = [math.log(b / a) for a, b in zip(closes, closes[1:])]
+    expected = indicators_module.hurst_exponent(returns, max_lag=cap)
+    value = indicators_module.hurst_from_closes(list(closes), max_lag_cap=cap)
+    assert (None if value is None else value.hex()) == (None if expected is None else expected.hex())
+    fresh = tuple(float(str(value)) for value in closes)
+    assert fresh == closes and all(a is not b for a, b in zip(fresh, closes))
+    assert indicators_module.hurst_from_closes(fresh, max_lag_cap=cap) == value
+    assert hurst_cache.cache_info().hits == 1 and hurst_cache.cache_info().misses == 1
+
+
+def test_hurst_cache_distinguishes_return_and_lag_changes(hurst_cache):
+    closes = _hurst_closes()
+    for values, cap in ((closes, 20), (closes, 50), (closes[:-1] + (101.0,), 50)):
+        returns = [math.log(b / a) for a, b in zip(values, values[1:])]
+        expected = indicators_module.hurst_exponent(returns, max_lag=cap)
+        assert indicators_module.hurst_from_closes(values, max_lag_cap=cap).hex() == expected.hex()
+    assert hurst_cache.cache_info().misses == 3
+
+
+def test_hurst_cache_preserves_short_flat_and_nonfinite_contract(hurst_cache, monkeypatch):
+    for values in ((), (1.0,), (1.0, 2.0, 3.0), (100.0,) * 481):
+        assert indicators_module.hurst_from_closes(values) is None
+    assert hurst_cache.cache_info().currsize == 1  # only the flat, sufficiently long input
+    raw = indicators_module.hurst_exponent
+    seen = []
+
+    def record(series, **kwargs):
+        seen.append(tuple(series))
+        return raw(series, **kwargs)
+
+    monkeypatch.setattr(indicators_module, "hurst_exponent", record)
+    values = (1.0,) * 480 + (float("inf"),)
+    expected = raw([0.0] * 479 + [float("inf")], max_lag=50)
+    assert indicators_module.hurst_from_closes(values) == expected
+    assert len(seen) == 1 and math.isinf(seen[0][-1])
+    assert hurst_cache.cache_info().currsize == 1
+
+
+@pytest.mark.parametrize("cap", (True, False, 20.0, -1, 0, None))
+def test_hurst_cache_preserves_existing_lag_contract(hurst_cache, cap):
+    closes = _hurst_closes()
+    returns = [math.log(b / a) for a, b in zip(closes, closes[1:])]
+    try:
+        expected = indicators_module.hurst_exponent(returns, max_lag=min(cap, 240))
+    except (TypeError, ValueError) as error:
+        with pytest.raises(type(error)):
+            indicators_module.hurst_from_closes(closes, max_lag_cap=cap)
+    else:
+        assert indicators_module.hurst_from_closes(closes, max_lag_cap=cap) == expected
+
+
+def test_hurst_cache_is_bounded_and_eviction_preserves_values(hurst_cache):
+    closes = _hurst_closes()
+    for index in range(129):
+        revised = closes[:-1] + (closes[-1] + index * 0.01,)
+        returns = tuple(math.log(b / a) for a, b in zip(revised, revised[1:]))
+        expected = indicators_module.hurst_exponent(returns, max_lag=50)
+        assert indicators_module.hurst_from_closes(revised).hex() == expected.hex()
+    assert hurst_cache.cache_info().currsize == hurst_cache.cache_info().maxsize == 128
+    before = hurst_cache.cache_info()
+    returns = tuple(math.log(b / a) for a, b in zip(closes, closes[1:]))
+    assert indicators_module.hurst_from_closes(closes).hex() == indicators_module.hurst_exponent(returns, max_lag=50).hex()
+    assert hurst_cache.cache_info().misses == before.misses + 1
 
 
 def _low_series(lows):

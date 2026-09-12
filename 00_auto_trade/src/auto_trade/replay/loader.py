@@ -50,6 +50,13 @@ R1-4 실측 — 5년 창을 위해 아예 ``--skip-series bookTicker`` 로 요�
 transport 가 라이브와 같은 404 로 정직하게 표현한다. 어떤 시리즈를 못 실었는지는
 :attr:`LoadedDataset.unloaded_series` 로 드러나고 리포트가 인용한다(숨김 금지 §3-O⑤).
 ``bookDepth`` 는 애초에 다운로드 계획에도 서빙 경로에도 없다(±% 누적 버킷 = 호가 레벨 복원 불가).
+
+S12: explicitly selected ``aggTrades`` uses seven-column daily archives, O(partitions)
+tail indices and a two-partition LRU. It never invents ``nq`` or a receive clock.
+An optional ``manifest.captured_depth`` file carries ``schema: captured_depth.v1``,
+``symbol``, ``source`` and ``snapshots``. Each snapshot is a CapturedDepthSnapshot
+document (original receipt, nullable event, levels payload, canonical content hash,
+optional source_frame_id). File checksums certify exported bytes, not original HTTP.
 """
 
 from __future__ import annotations
@@ -57,16 +64,22 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import logging
 import zipfile
 from array import array
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import parse_qsl, urlsplit
 
 from auto_trade.replay.dataset import (
+    AGG_TRADES,
     BOOK_TICKER,
     FUNDING_RATE,
     KLINES,
@@ -80,6 +93,10 @@ from auto_trade.replay.dataset import (
     parse_exchange_info_document,
 )
 from auto_trade.replay.transport import (
+    AGG_TRADES_SERIES,
+    CAPTURED_DEPTH_SERIES,
+    CAPTURED_FUNDING_REPLAY_SOURCE,
+    CapturedDepthSnapshot,
     BOOK_TICKER_SERIES,
     FUNDING_RATE_SERIES,
     HistoricalDatasetGap,
@@ -88,8 +105,18 @@ from auto_trade.replay.transport import (
     METRICS_SERIES,
     SeriesKey,
 )
+from auto_trade.observe.models import FundingSettlementFact
+from auto_trade.observe.sources.base import TransportResponse
+from auto_trade.observe.sources.binance_rest import (
+    BinancePublicRestSource, FUNDING_RATE_HISTORY_PATH, parse_aggregate_trades,
+)
+from auto_trade.infra.endpoints import BINANCE_PUBLIC_USDM_REST_URL
 
 logger = logging.getLogger(__name__)
+AGG_TRADES_CSV_HEADER = (
+    "agg_trade_id", "price", "quantity", "first_trade_id", "last_trade_id",
+    "transact_time", "is_buyer_maker",
+)
 
 
 # ── 실측 CSV 열 규약 (모듈 docstring 표) ──────────────────────────────────────────
@@ -136,6 +163,7 @@ _METRICS_SYMBOL_COLUMN = "symbol"
 # 아카이브 시리즈 이름 → transport 시리즈 어휘. 둘은 우연히 같지만(같은 아카이브 디렉터리
 # 이름을 양쪽이 채택), 매핑을 명시해 한쪽이 바뀌면 여기서 걸리게 한다.
 _SERIES_VOCABULARY: Mapping[str, str] = {
+    AGG_TRADES.name: AGG_TRADES_SERIES,
     KLINES.name: KLINES_SERIES,
     MARK_PRICE_KLINES.name: MARK_PRICE_KLINES_SERIES,
     FUNDING_RATE.name: FUNDING_RATE_SERIES,
@@ -366,6 +394,98 @@ class _PartitionedSeries(AbcSequence):
             yield from self._partition(index)
 
 
+class _PartitionedAggregateTrades(AbcSequence):
+    """Daily archive tape: O(partitions) index and at most two resident partitions.
+
+    Only checksum-verified complete UTC daily partitions prove coverage. Missing
+    days remain gaps even if the next ID happens to be contiguous. No per-print
+    coordinate array or full-history sort/materialization is retained.
+    """
+
+    def __init__(self, root: Path, entries: Sequence[DatasetFile], *, symbol: str):
+        self._root, self._symbol = root, symbol
+        self._entries = tuple(sorted(entries, key=lambda entry: entry.partition))
+        self._offsets = [0]
+        self._last_ids, self._last_times = [], []
+        self._cache = OrderedDict()
+        self._coverage = []
+        previous = None
+        previous_end = None
+        for entry in self._entries:
+            try:
+                day = datetime.strptime(entry.partition, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            except ValueError as exc:
+                raise DatasetIntegrityError("aggTrades needs UTC daily partitions") from exc
+            start = int(day.timestamp() * 1000)
+            end = start + 86_400_000
+            if previous_end is not None and start < previous_end:
+                raise DatasetIntegrityError("duplicate/overlapping aggTrades partition")
+            rows = self._parse_partition(entry)
+            for row in rows:
+                if not start <= row["T"] < end:
+                    raise DatasetIntegrityError("aggTrades event outside its UTC daily partition")
+                if previous is not None:
+                    if row["a"] <= previous["a"] or row["T"] < previous["T"]:
+                        raise DatasetIntegrityError("aggTrades IDs/events go backwards")
+                    if (previous["T"] >= start or start == previous_end) and row["a"] != previous["a"] + 1:
+                        raise DatasetIntegrityError("aggTrades ID gap across adjacent partitions")
+                previous = row
+            self._offsets.append(self._offsets[-1] + len(rows))
+            self._last_ids.append(-1 if previous is None else previous["a"])
+            self._last_times.append(-1 if previous is None else previous["T"])
+            if self._coverage and self._coverage[-1][1] == start:
+                self._coverage[-1] = (self._coverage[-1][0], end)
+            else:
+                self._coverage.append((start, end))
+            previous_end = end
+            del rows
+
+    def _parse_partition(self, entry):
+        return tuple(_parse_member(entry, _verified_bytes(self._root, entry), symbol=self._symbol))
+
+    def _partition(self, index):
+        rows = self._cache.get(index)
+        if rows is None:
+            # Evict before parsing so the resident bound holds during replacement, too.
+            if len(self._cache) >= 2:
+                self._cache.popitem(last=False)
+            rows = self._parse_partition(self._entries[index])
+            self._cache[index] = rows
+        self._cache.move_to_end(index)
+        return rows
+
+    @property
+    def coverage_intervals_ms(self):
+        """Proven UTC daily intervals, half-open; not inferred from first/last print."""
+        return tuple(self._coverage)
+
+    @property
+    def resident_partitions(self):
+        return len(self._cache)
+
+    def __len__(self):
+        return self._offsets[-1]
+
+    def bisect_coordinate(self, name: str, value: int, *, right: bool = False) -> int:
+        """Search partition tails first; parse only the partition containing the boundary."""
+        tails = self._last_ids if name == "a" else self._last_times
+        search = bisect_right if right else bisect_left
+        index = search(tails, value)
+        if index == len(self._entries):
+            return len(self)
+        return self._offsets[index] + search(self._partition(index), value, key=lambda row: row[name])
+
+    def __getitem__(self, item):
+        if isinstance(item, slice):
+            return [self[index] for index in range(*item.indices(len(self)))]
+        if item < 0:
+            item += len(self)
+        if not 0 <= item < len(self):
+            raise IndexError(item)
+        index = _bisect_right_list(self._offsets, item) - 1
+        return self._partition(index)[item - self._offsets[index]]
+
+
 def _bisect_right_list(offsets: Sequence[int], value: int) -> int:
     lower, upper = 0, len(offsets)
     while lower < upper:
@@ -379,6 +499,22 @@ def _bisect_right_list(offsets: Sequence[int], value: int) -> int:
 
 #: kline 행에서 closeTime 이 있는 칸 (색인이 읽는 유일한 좌표 — 헤더 규약에서 파생).
 _CLOSE_TIME_COLUMN = KLINE_CSV_HEADER.index("close_time")
+
+
+@dataclass(frozen=True)
+class CapturedFundingCoverage:
+    """Inclusive first/last settlements in one verified, ordered REST response.
+
+    No cadence extrapolation: neither the month name, the GET receipt nor a full
+    limit page certifies time before the first or after the last returned fact.
+    """
+
+    start: datetime
+    end: datetime
+    received_at: datetime
+    source: str
+    body_sha256: str
+    replay_availability: str = "eventtime_assumed"
 
 
 @dataclass(frozen=True)
@@ -400,19 +536,20 @@ class LoadedDataset:
 
     manifest: DatasetManifest
     #: SeriesKey -> 그 시리즈를 만드는 thunk. 값은 첫 호출에서 만들어져 캐시된다.
-    builders: Mapping[SeriesKey, Callable[[], Tuple[object, ...]]]
+    builders: Mapping[SeriesKey, Callable[[], Sequence[object]]]
     #: 계획에는 있었으나 이 로더가 싣지 않은 시리즈(리포트가 인용한다).
     unloaded_series: Tuple[str, ...] = ()
     #: 거래소 규칙 스냅샷의 **와이어 텍스트 그대로**(없으면 ``None``). transport 가 이것을
     #: ``/fapi/v1/exchangeInfo`` 응답 몸통으로 그대로 되돌려준다 — 재직렬화·변형 0.
     exchange_info: Optional[str] = None
+    captured_funding_coverage: Optional[CapturedFundingCoverage] = None
     #: 이미 만들어진 시리즈(첫 요청 이후). frozen dataclass 이므로 생성자에서 채우지 않는다.
-    _materialized: Dict[SeriesKey, Tuple[object, ...]] = field(
+    _materialized: Dict[SeriesKey, Sequence[object]] = field(
         default_factory=dict, repr=False, compare=False
     )
 
     @property
-    def series(self) -> Mapping[SeriesKey, Tuple[object, ...]]:
+    def series(self) -> Mapping[SeriesKey, Sequence[object]]:
         """이미 만들어진 시리즈만 보여주는 view (진단·테스트용).
 
         **이 속성을 순회해 데이터셋 전체를 훑지 말 것** — 그러면 지연 로딩의 의미가 사라진다.
@@ -439,6 +576,46 @@ class LoadedDataset:
         rows = builder()
         self._materialized[key] = rows
         return rows
+
+    def captured_funding_covers_missing(
+        self, entry: DatasetFile, *, start: Optional[datetime] = None,
+        end: Optional[datetime] = None,
+    ) -> bool:
+        """Whether capture proves this missing month's needed *inclusive* run span.
+
+        Default is the full manifest date window (UTC). Explicit instants must
+        lie inside it. Only a real MISSING fundingRate entry in this manifest
+        qualifies; metadata never changes that entry to PRESENT. A nonintersecting
+        month returns False, leaving irrelevant-partition policy to the driver.
+        """
+        proof = self.captured_funding_coverage
+        if (proof is None or self.manifest.captured_funding is None
+                or entry.series != FUNDING_RATE.name or entry.interval
+                or entry not in self.manifest.missing_files):
+            return False
+        if (start is None) != (end is None):
+            raise ValueError("funding coverage needs both start and end")
+        first = datetime.combine(self.manifest.start_date, datetime.min.time(), timezone.utc)
+        last = datetime.combine(self.manifest.end_date + timedelta(days=1), datetime.min.time(), timezone.utc)
+        last -= timedelta(microseconds=1)
+        start, end = (first, last) if start is None else (start, end)
+        if (not isinstance(start, datetime) or start.utcoffset() is None
+                or not isinstance(end, datetime) or end.utcoffset() is None or end < start):
+            raise ValueError("funding coverage window must be aware and ordered")
+        if start < first or end > last:
+            return False
+        try:
+            month = datetime.strptime(entry.partition, "%Y-%m").replace(tzinfo=timezone.utc)
+        except ValueError:
+            return False
+        next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        needed_start = max(start, month)
+        needed_end = min(end, next_month - timedelta(microseconds=1))
+        if needed_start > needed_end:
+            return False
+        # First consumption rechecks bytes and archive conflicts before issuing a proof.
+        self.provider(SeriesKey(FUNDING_RATE_SERIES, self.manifest.symbol))
+        return proof.start <= needed_start <= needed_end <= proof.end
 
     def bar_close_times(self, interval: str) -> Tuple[int, ...]:
         """``interval`` 봉의 closeTime(ms) 오름차순 — 드라이버의 전진 좌표.
@@ -506,6 +683,25 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
         key: _series_builder(root, key, entries, symbol=manifest.symbol)
         for key, entries in entries_by_key.items()
     }
+    if manifest.captured_depth is not None:
+        # Declaration survives even an empty attachment: transport must not model-fallback.
+        _load_captured_depth(root, manifest)
+        builders[SeriesKey(CAPTURED_DEPTH_SERIES, manifest.symbol)] = (
+            lambda: _load_captured_depth(root, manifest)
+        )
+    funding_coverage = None
+    if manifest.captured_funding is not None:
+        key = SeriesKey(FUNDING_RATE_SERIES, manifest.symbol)
+        archive_builder = builders.get(key)
+
+        def funding_builder():
+            captured, _proof = _load_captured_funding(root, manifest)
+            archived = () if archive_builder is None else archive_builder()
+            return _merge_funding_rows(archived, captured)
+
+        captured, funding_coverage = _load_captured_funding(root, manifest)
+        _merge_funding_rows(() if archive_builder is None else archive_builder(), captured)
+        builders[key] = funding_builder
     if manifest.excluded_series:
         # 의도적 미요청이라 이 로더에게는 "안 실은 시리즈"가 아니다(unloaded 와 다른 사실).
         # 그래도 침묵하지 않는다: 어떤 축이 데이터로 존재하지 않는 런인지 로그에 남긴다.
@@ -543,6 +739,7 @@ def load_dataset(dataset_dir: str | Path) -> LoadedDataset:
         builders=builders,
         unloaded_series=unloaded,
         exchange_info=_load_exchange_info(root, manifest),
+        captured_funding_coverage=funding_coverage,
     )
 
 
@@ -552,7 +749,7 @@ def _series_builder(
     entries: Sequence[DatasetFile],
     *,
     symbol: str,
-) -> Callable[[], Tuple[object, ...]]:
+) -> Callable[[], Sequence[object]]:
     """한 시리즈를 **요청 시점에** 만드는 thunk (바이트 검증 → 파싱 → 정렬).
 
     로드 시점과 규칙이 같다 — 순서만 미룬다. sha256 재대조도 여기서 일어나므로 손상된
@@ -560,6 +757,9 @@ def _series_builder(
     (게이트④의 보장은 "런이 소비하는 바이트를 대조한다"이지 "언제 대조하느냐"가 아니다).
     """
     ordered = tuple(entries)
+
+    if key.series == AGG_TRADES_SERIES:
+        return lambda: _PartitionedAggregateTrades(root, ordered, symbol=symbol)
 
     if key.series in (KLINES_SERIES, MARK_PRICE_KLINES_SERIES):
         # 봉 계열만 파티션 지연 — 이 둘이 5년 RAM 의 대부분이다(1m 두 시리즈만 3.6GB).
@@ -591,7 +791,141 @@ def _series_builder(
     return _build
 
 
-# ── 거래소 규칙 스냅샷 ─────────────────────────────────────────────────────────────
+# ── Captured evidence and exchange rule snapshots ─────────────────────────────
+def _load_captured_funding(
+    root: Path, manifest: DatasetManifest,
+) -> Tuple[Tuple[Mapping[str, object], ...], CapturedFundingCoverage]:
+    attachment = manifest.captured_funding
+    raw_file = _verified_payload(
+        root / attachment.relative_path, root=root, sha256=attachment.sha256,
+        size_bytes=attachment.size_bytes, label=attachment.relative_path,
+    )
+    try:
+        document = json.loads(raw_file)
+        if (document["schema"] != "funding_history_capture.v1"
+                or document["symbol"] != attachment.symbol
+                or document["source"] != attachment.source
+                or type(document["status_code"]) is not int or document["status_code"] != 200
+                or document["hash_scope"] != "decoded_utf8_response_body"):
+            raise ValueError("funding capture schema/identity/status/hash scope mismatch")
+        receipt = datetime.fromisoformat(document["received_at"])
+        if receipt.utcoffset() is None or receipt != attachment.received_at:
+            raise ValueError("funding capture original receipt mismatch")
+        body = document["body"]
+        if (not isinstance(body, str) or hashlib.sha256(body.encode("utf-8")).hexdigest()
+                != document["body_sha256"] or document["body_sha256"] != attachment.body_sha256):
+            raise ValueError("funding capture body checksum mismatch")
+        url = urlsplit(document["request_url"])
+        pairs = parse_qsl(url.query, keep_blank_values=True, strict_parsing=True)
+        params = dict(pairs)
+        if (f"{url.scheme}://{url.netloc}" != BINANCE_PUBLIC_USDM_REST_URL
+                or url.path != FUNDING_RATE_HISTORY_PATH or url.fragment
+                or len(params) != len(pairs) or set(params) != {"symbol", "limit"}
+                or params["symbol"] != attachment.symbol):
+            raise ValueError("funding capture requires the original symbol/limit public history GET")
+        limit = int(params["limit"])
+        response = TransportResponse(status_code=200, body=body, headers=(),
+                                     received_time=receipt, received_monotonic=0.0)
+
+        class RetainedResponse:
+            def fetch(self, request):
+                if (request.method != "GET" or urlsplit(request.url).path != FUNDING_RATE_HISTORY_PATH
+                        or dict(parse_qsl(urlsplit(request.url).query)) != params):
+                    raise ValueError("funding parser requested a different captured response")
+                return response
+
+        # Existing public parser is the economic/type authority; this adapter cannot network.
+        parsed = BinancePublicRestSource(RetainedResponse()).funding_rate_history(
+            attachment.symbol, limit=limit,
+        )
+        raw_rows = json.loads(body)
+        if not parsed or len(parsed) > limit or len(raw_rows) != len(parsed):
+            raise ValueError("funding capture has no complete nonempty response")
+        if not isinstance(document["facts"], list) or len(document["facts"]) != len(parsed):
+            raise ValueError("funding capture facts count mismatch")
+        for raw, fact, saved in zip(raw_rows, parsed, document["facts"]):
+            if (raw.get("symbol") != attachment.symbol
+                    or type(raw.get("fundingTime")) is not int
+                    or type(raw.get("fundingRate")) not in (str, int, float)
+                    or type(raw.get("markPrice")) not in (str, int, float)
+                    or datetime.fromtimestamp(raw["fundingTime"] / 1000, timezone.utc) != fact.settlement_at
+                    or fact.settlement_at > receipt or fact.source != attachment.source
+                    or "_markPriceSource" in raw):
+                raise ValueError("funding capture row symbol/time/order/source mismatch")
+            for name in ("funding_rate", "mark_price"):
+                if type(saved[name]) not in (int, float):
+                    raise ValueError("funding capture saved economics must be numeric")
+            expected = FundingSettlementFact(
+                settlement_at=datetime.fromisoformat(saved["settlement_at"]),
+                funding_rate=saved["funding_rate"], mark_price=saved["mark_price"],
+                available_at=datetime.fromisoformat(saved["available_at"]), source=saved["source"],
+            )
+            if expected != fact:
+                raise ValueError("funding capture parsed facts mismatch")
+        coverage = CapturedFundingCoverage(
+            parsed[0].settlement_at, parsed[-1].settlement_at, receipt,
+            attachment.source, attachment.body_sha256, attachment.replay_availability,
+        )
+        rows = tuple({**row, "_markPriceSource": CAPTURED_FUNDING_REPLAY_SOURCE,
+                      "_captureReceivedAt": attachment.received_at.isoformat(),
+                      "_captureBodySha256": attachment.body_sha256,
+                      "_replayAvailability": attachment.replay_availability} for row in raw_rows)
+        return rows, coverage
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise DatasetIntegrityError(f"invalid captured funding {attachment.relative_path}: {exc}") from exc
+
+
+def _merge_funding_rows(archive: Sequence[object], capture: Sequence[object]) -> Tuple[object, ...]:
+    """Deduplicate exact settlement identity; capture supplies the original charge mark."""
+    archive_times = {int(row["fundingTime"]) for row in archive}
+    capture_times = {int(row["fundingTime"]) for row in capture}
+    if archive_times and capture_times:
+        first = max(min(archive_times), min(capture_times))
+        last = min(max(archive_times), max(capture_times))
+        if ({stamp for stamp in archive_times if first <= stamp <= last}
+                != {stamp for stamp in capture_times if first <= stamp <= last}):
+            raise DatasetIntegrityError("archive/capture funding settlement set conflict")
+    by_time = {}
+    for raw in (*archive, *capture):
+        stamp = int(raw["fundingTime"])
+        prior = by_time.get(stamp)
+        if prior is not None:
+            try:
+                for key in ("fundingRate", "markPrice"):
+                    if key in prior and key in raw and Decimal(str(prior[key])) != Decimal(str(raw[key])):
+                        raise DatasetIntegrityError(f"archive/capture funding conflict at {stamp}: {key}")
+            except InvalidOperation as exc:
+                raise DatasetIntegrityError(f"invalid funding overlap economics at {stamp}") from exc
+        by_time[stamp] = dict(raw)
+    return tuple(by_time[stamp] for stamp in sorted(by_time))
+
+
+def _load_captured_depth(root: Path, manifest: DatasetManifest) -> Tuple[CapturedDepthSnapshot, ...]:
+    attachment = manifest.captured_depth
+    payload = _verified_payload(
+        root / attachment.relative_path, root=root, sha256=attachment.sha256,
+        size_bytes=attachment.size_bytes, label=attachment.relative_path,
+    )
+    try:
+        document = json.loads(payload)
+        if (document["schema"] != "captured_depth.v1"
+                or document["symbol"] != attachment.symbol
+                or document["source"] != attachment.source
+                or not isinstance(document["snapshots"], list)):
+            raise ValueError("captured depth attachment schema/identity mismatch")
+        rows = tuple(CapturedDepthSnapshot.from_document(row) for row in document["snapshots"])
+        for row in rows:
+            if row.symbol != attachment.symbol or row.source != attachment.source:
+                raise ValueError("captured depth record identity mismatch")
+        rows = tuple(sorted(rows, key=lambda row: row.received_at))
+        for before, after in zip(rows, rows[1:]):
+            if before.received_at == after.received_at and before != after:
+                raise ValueError("ambiguous captured depth at the same receipt")
+        return rows
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
+        raise DatasetIntegrityError(f"invalid captured depth {attachment.relative_path}: {exc}") from exc
+
+
 def _load_exchange_info(root: Path, manifest: DatasetManifest) -> Optional[str]:
     """규칙 스냅샷을 읽어 검증한다 — 없으면 그 결과(폴백 편향)를 로드마다 1회 말한다.
 
@@ -718,7 +1052,46 @@ def _parse_csv(
         return _parse_metrics_csv(
             reader, where=where, symbol=symbol, header_only=header_only
         )
+    if entry.series == AGG_TRADES.name:
+        return _parse_agg_trades_csv(reader, where=where, symbol=symbol, header_only=header_only)
     raise DatasetIntegrityError(f"no CSV contract for series {entry.series} ({where})")
+
+
+def _parse_agg_trades_csv(reader, *, where: str, symbol: str, header_only: bool) -> List[object]:
+    rows = []
+    saw_content = False
+    previous = None
+    for index, raw in enumerate(reader):
+        if not raw:
+            continue
+        first = not saw_content
+        saw_content = True
+        if first and _is_header(raw[0]):
+            _require_header(raw, AGG_TRADES_CSV_HEADER, where=where)
+            if header_only:
+                break
+            continue
+        if len(raw) != 7:
+            raise DatasetIntegrityError(f"{where} row {index}: aggTrades requires seven archive columns")
+        try:
+            maker = raw[6].strip().lower()
+            if maker not in ("true", "false"):
+                raise ValueError("is_buyer_maker must be true/false")
+            row = {"a": int(raw[0]), "p": raw[1], "q": raw[2], "f": int(raw[3]),
+                   "l": int(raw[4]), "T": int(raw[5]), "m": maker == "true"}
+            # Same typed validation as the live parser. Absent nq remains absent, not q or 0.
+            parse_aggregate_trades([row], symbol=symbol)
+            if previous is not None and (row["a"] != previous["a"] + 1 or row["T"] < previous["T"]):
+                raise ValueError("noncontiguous IDs or decreasing event time")
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise DatasetIntegrityError(f"{where} row {index}: {exc}") from exc
+        if header_only:
+            break
+        rows.append(row)
+        previous = row
+    if not saw_content:
+        raise DatasetIntegrityError(f"{where}: empty archive cannot prove tape coverage")
+    return rows
 
 
 def _parse_kline_csv(reader, *, where: str, header_only: bool = False) -> List[object]:
@@ -857,10 +1230,12 @@ def _int_cell(value: str, *, where: str, index: int) -> int:
 
 
 __all__ = [
+    "AGG_TRADES_CSV_HEADER",
     "FUNDING_CSV_HEADER",
     "KLINE_CSV_HEADER",
     "METRICS_REQUIRED_COLUMNS",
     "UNLOADED_SERIES",
     "LoadedDataset",
+    "CapturedFundingCoverage",
     "load_dataset",
 ]

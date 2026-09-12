@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from auto_trade.entry.trigger import ladder_add_never_arms_evaluator, mark_inside_band_evaluator
+import pytest
+
+from auto_trade.entry.trigger import ladder_add_never_arms_evaluator
 from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
 from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
 from auto_trade.observe.health import DataHealth, DataHealthState
@@ -18,6 +21,7 @@ from auto_trade.strategy.spec import StrategyState
 from auto_trade.weapons.L1_fvg_reclaim_day.evaluators import (
     INVALIDATION_EVALUATORS,
     TRIGGER_EVALUATORS,
+    birth_fvg_mark_window_evaluator,
 )
 from auto_trade.weapons.L1_fvg_reclaim_day.manifest import SPEC
 
@@ -74,22 +78,48 @@ def _mark_only_snapshot() -> SymbolSnapshot:
 
 
 def test_l1_active_mark_window_uses_owned_fail_closed_evaluators() -> None:
-    assessment = mark_inside_band_evaluator(
+    assessment = birth_fvg_mark_window_evaluator(
         _leg(),
         Side.LONG,
         _mark_only_snapshot(),
     )
 
     assert assessment.confirmed is True
+    assert assessment.facts["fvg_freshness_revalidated"] is False
+    assert assessment.facts["fvg_freshness_scope"] == "detector_intermediate_bars_at_birth"
+    assert assessment.facts["fvg_entry_check"] == "current_mark_inside_saved_band"
     assert SPEC.state is StrategyState.ACTIVE
     assert SPEC.disabled_reason == ""
     assert TRIGGER_EVALUATORS == {
         (
             "fvg_reclaim_entry_window",
             "anchor_fresh_and_mark_inside_fvg_band",
-        ): mark_inside_band_evaluator,
+        ): birth_fvg_mark_window_evaluator,
         LADDER_ADD_TRIGGER_KEY: ladder_add_never_arms_evaluator,
     }
     assert INVALIDATION_EVALUATORS == {
         "closed_bar_beyond_fvg_far_edge": closed_boundary_invalidation_evaluator,
     }
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_fvg_birth_evidence_identifies_its_exact_wick_window(side) -> None:
+    from tests.auto_trade.strategy.test_fvg_reclaim import (
+        _bearish_reclaim_bars, _bullish_reclaim_bars, _evaluate,
+    )
+
+    bars = list(_bullish_reclaim_bars() if side is Side.LONG else _bearish_reclaim_bars())
+    # The birth reclaim candle may pierce the far edge: it is explicitly excluded
+    # by the existing detector policy, not evidence of a pristine current anchor.
+    bars[-1] = replace(bars[-1], **({"low": 100.0} if side is Side.LONG else {"high": 104.0}))
+    opinion = next(item for item in _evaluate(tuple(bars)) if item.side is side)
+    anchor = opinion.micro_anchors[0]
+    facts = opinion.detections[0].facts
+    assert facts["fvg_freshness_scope"] == "intermediate_bars_before_birth_reclaim"
+    assert facts["fvg_freshness_after"] == anchor.confirmed_at.isoformat()
+    assert facts["fvg_freshness_through"] == bars[-2].close_time.isoformat()
+    assert facts["fvg_reclaim_bar_excluded"] == bars[-1].close_time.isoformat()
+    assert facts["fvg_freshness_price"] == ("low" if side is Side.LONG else "high")
+    assert facts["fvg_freshness_boundary"] == (
+        anchor.band.low if side is Side.LONG else anchor.band.high
+    )

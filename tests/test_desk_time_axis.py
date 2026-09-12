@@ -19,7 +19,7 @@ _MISSING_DISPLAY = "— / 계측 없음"
 
 
 def _ui_source() -> str:
-    return crypto_desk._desk_ui_source_bundle()
+    return crypto_desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -207,8 +207,8 @@ def test_recent_performance_distinguishes_pre_ledger_missing_from_observed_zero(
     assert [row["observed_zero"] for row in result] == [False, True, False, False]
 
     ui = _ui_source()
-    assert "calendarMetricDisplay(d, 'count'" in ui
-    assert "calendarMetricDisplay(d, 'net_r_sum'" in ui
+    assert "calendarMetricDisplay(row,'count'" in ui
+    assert "calendarMetricDisplay(row,'net_r_sum'" in ui
     assert "row.observed_zero === true" in ui
     assert "관측 0" in ui
 

@@ -1,0 +1,39 @@
+FF                                                                       [100%]
+================================== FAILURES ===================================
+___ test_absolute_partial_keeps_positive_target_below_legacy_fraction_floor ___
+tests\auto_trade\manage\test_campaign_controller.py:562: in test_absolute_partial_keeps_positive_target_below_legacy_fraction_floor
+    directive = build_reduce_directive(result, frame, issued_at=NOW, ttl_sec=30)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\manage\intent.py:669: in build_reduce_directive
+    raise ValueError(
+E   ValueError: partial exit leaves dust residual (full close); use FULL_EXIT / EXIT_ONLY
+__ test_absolute_positive_target_retains_small_legal_residual_and_protection __
+tests\auto_trade\app\test_manage_campaign_execution.py:843: in test_absolute_positive_target_retains_small_legal_residual_and_protection
+    totals = _joint(campaign, pending)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_manage_campaign_execution.py:143: in _joint
+    assert errors == [], errors
+E   AssertionError: [('campaign-85167306bf23f476496c54a0bfda890cc9f737f995139cf1bc07a2c44d279175', "AttributeError: 'sqlite3.Row' object has no attribute 'intent'")]
+E   assert [('campaign-8...te 'intent'")] == []
+E     
+E     Left contains one more item: ('campaign-85167306bf23f476496c54a0bfda890cc9f737f995139cf1bc07a2c44d279175', "AttributeError: 'sqlite3.Row' object has no attribute 'intent'")
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/manage/test_campaign_controller.py::test_absolute_partial_keeps_positive_target_below_legacy_fraction_floor
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_absolute_positive_target_retains_small_legal_residual_and_protection
+2 failed, 259 deselected in 3.12s

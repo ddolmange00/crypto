@@ -13,8 +13,8 @@ Design (fail-soft observation plane — never on the protective path):
   Nothing downstream awaits it; readers take a point-in-time :class:`ForceOrderRead` under a lock.
 * Events fold into PER-SYMBOL 1-MINUTE notional buckets (aibrain orderflow spec §1.6): side
   ``SELL`` = a LONG position force-closed (long-liquidation notional), ``BUY`` = short mirror.
-  Each bucket is capped at :data:`BUCKET_NOTIONAL_CAP_USDT` (spec: "비정상 폭증 가능 → 1분 윈도우
-  cap 50M") so one glitch print cannot saturate the classifier.
+  Exact uncapped proxy sums are retained; a single proportional projection bounds their sum at
+  :data:`BUCKET_NOTIONAL_CAP_USDT` (50M), preserving both-side proportions independent of arrival order.
 * HONEST COVERAGE (3채널 REFUTE S1 봉합): liquidations are sparse, so data recency is NEITHER
   liveness nor coverage. Liveness = the connection is open now (the library keepalive kills a dead
   link in ~40s). Coverage = the link was up for the judged minute's WHOLE span (``covered_since``)
@@ -33,9 +33,10 @@ import math
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Deque, Dict, Optional, Tuple
+from decimal import Decimal
+from typing import Deque, Dict, Mapping, Optional, Tuple
 
 from auto_trade.infra.endpoints import (
     BINANCE_PUBLIC_USDM_WEBSOCKET_URL,
@@ -43,7 +44,10 @@ from auto_trade.infra.endpoints import (
 )
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.quality import ReceptionStatus
-from auto_trade.observe.source_fields import STREAM_SOURCE_NAME
+from auto_trade.observe.models import (
+    FORCE_ORDER_PROXY_CAP_USDT, FORCE_ORDER_RAW_LIMIT, FORCE_ORDER_SNAPSHOT_LIMIT,
+    ForceOrderRead, ForceOrderSnapshot, _exact_proxy_add, _project_force_order_proxy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +56,7 @@ logger = logging.getLogger(__name__)
 #: inventing a scale table would be a guess, 0-A).
 CASCADE_NOTIONAL_FLOOR_USDT = 5_000_000.0
 #: Same spec — per-minute bucket cap ("1분 윈도우 cap 50M USDT").
-BUCKET_NOTIONAL_CAP_USDT = 50_000_000.0
+BUCKET_NOTIONAL_CAP_USDT = FORCE_ORDER_PROXY_CAP_USDT
 #: Watcher cadence: the in-loop stop watcher wakes this often (seconds).
 _WATCH_INTERVAL_SECONDS = 1.0
 #: Bucket history kept per symbol (minutes) — the classifier needs 1 closed minute; 30 gives the
@@ -63,101 +67,55 @@ _RECONNECT_BACKOFF_CAP = 60.0
 
 
 
+
 @dataclass(frozen=True)
-class ForceOrderRead:
-    """Point-in-time view of one symbol's liquidation flow (the classifier's only input).
+class _ForceOrderBucket:
+    """Uncapped state; the legacy three-value view is a projection, never accumulation input."""
 
-    ``closed_*`` fields describe the LAST CLOSED minute strictly before ``as_of``'s minute — and
-    they are populated ONLY when that minute was actually OBSERVED (3채널 REFUTE S1 봉합): observed
-    = the link was up for the minute's WHOLE span (``covered_since <= minute start``) or events for
-    it were actually folded. A warmup/reconnect/partial-gap minute returns
-    ``closed_minute_start=None`` so the classifier abstains — blind is NEVER measured-quiet.
-    ``connected`` reports the current link only if its epoch began by ``as_of``;
-    past connection epochs are not reconstructed. Data recency alone cannot prove
-    a quiet event-driven feed is disconnected.
-    """
+    minute: int
+    long_proxy: Decimal = Decimal(0)
+    short_proxy: Decimal = Decimal(0)
+    cap: float = BUCKET_NOTIONAL_CAP_USDT
+    snapshots: Tuple[ForceOrderSnapshot, ...] = ()
+    diagnostic: Optional[str] = None
+    dropped_snapshot_count: int = 0
+    latest_source_ms: int = 0
 
-    symbol: str
-    as_of: datetime
-    connected: bool
-    closed_minute_start: Optional[datetime]
-    closed_long_liq_notional: float
-    closed_short_liq_notional: float
-    reception_status: ReceptionStatus = ReceptionStatus.MISSING
-    coverage_start: Optional[datetime] = None
-    coverage_end: Optional[datetime] = None
-    last_received_at: Optional[datetime] = None
-    calculation_version: str = "force_order_closed_minute_v3"
-    source: str = STREAM_SOURCE_NAME
-    available_at: Optional[datetime] = None
+    def __iter__(self):
+        yield self.minute
+        yield from _project_force_order_proxy(self.long_proxy, self.short_proxy, self.cap)
 
-    def __post_init__(self) -> None:
-        for name in ("closed_long_liq_notional", "closed_short_liq_notional"):
-            value = getattr(self, name)
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(value)
-                or value < 0.0
-            ):
-                raise ValueError(f"{name} must be finite and non-negative")
-        for name in ("as_of", "coverage_start", "coverage_end", "last_received_at"):
-            value = getattr(self, name)
-            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
-                raise ValueError(f"{name} must be timezone-aware when present")
-            if name != "as_of" and value is not None and value > self.as_of:
-                raise ValueError(f"{name} cannot follow as_of")
-        if self.available_at is None:
-            object.__setattr__(self, "available_at", self.as_of)
-        elif self.available_at.tzinfo is None or self.available_at.utcoffset() is None:
-            raise ValueError("available_at must be timezone-aware")
-        if self.available_at > self.as_of:
-            raise ValueError("force-order availability cannot follow as_of")
-        if (
-            self.coverage_start is not None
-            and self.coverage_end is not None
-            and self.coverage_end < self.coverage_start
-        ):
-            raise ValueError("force-order coverage_end cannot precede coverage_start")
-        if not isinstance(self.reception_status, ReceptionStatus):
-            object.__setattr__(
-                self, "reception_status", ReceptionStatus(self.reception_status)
-            )
-        if not self.calculation_version.strip():
-            raise ValueError("calculation_version must be non-empty")
-        if self.source != STREAM_SOURCE_NAME:
-            raise ValueError("force-order source must retain Binance USD-M WS provenance")
+    def __getitem__(self, index):
+        return self.minute if index == 0 else tuple(self)[index]
 
 
 def fold_force_order_event(
-    buckets: Deque[Tuple[int, float, float]],
+    buckets: Deque[_ForceOrderBucket],
     *,
     side: str,
-    notional: float,
+    notional: float | Decimal,
     event_ms: int,
     cap: float = BUCKET_NOTIONAL_CAP_USDT,
     history: int = _BUCKET_HISTORY_MINUTES,
+    snapshot: Optional[ForceOrderSnapshot] = None,
+    rejected_reason: Optional[str] = None,
+    latest_source_ms: int = 0,
 ) -> None:
-    """Fold ONE liquidation event into a symbol's minute-bucket deque (pure on its arguments).
+    """Retain unique representative snapshots, then project their exact uncapped sums.
 
-    Extracted from the collector so the bucket arithmetic (minute attribution, side split, cap,
-    history bound) is lockable without a websocket. ``side`` is the ORDER side of the forced
-    close: ``SELL`` = long liquidation, ``BUY`` = short liquidation (Binance forceOrder payload).
-
-    The cap bounds the MINUTE'S SUM (aibrain §5 "1분 윈도우 cap 50M" — grok REFUTE: per-side caps
-    let one window carry 100M). A late event for a RETAINED past minute folds into that minute
-    (quant REFUTE S3-4: no consumer reads a bucket inside its own minute, so folding is safe and
-    dropping under-counted exactly the whipsaw minutes the fades most need); only minutes already
-    evicted from history are immutable.
+    The optional raw evidence shares the same 30-bucket eviction/connection epoch as
+    arithmetic. A malformed or retention-limited bucket is unavailable, never quiet.
+    The no-snapshot form remains a pure arithmetic helper for explicit contributions.
     """
-    if not math.isfinite(notional) or notional <= 0.0:
-        return
-    if side not in ("SELL", "BUY"):
-        return
+    if snapshot is None and rejected_reason is None:
+        if isinstance(notional, bool) or not math.isfinite(notional) or notional <= 0 or side not in ("SELL", "BUY"):
+            return
+    if not math.isfinite(cap) or cap <= 0 or history <= 0:
+        raise ValueError("force-order cap and history must be positive")
     minute = int(event_ms // 60_000)
     index = None
     if not buckets or minute > buckets[-1][0]:
-        buckets.append((minute, 0.0, 0.0))
+        buckets.append(_ForceOrderBucket(minute, cap=cap))
         while len(buckets) > history:
             buckets.popleft()
         index = len(buckets) - 1
@@ -172,19 +130,44 @@ def fold_force_order_event(
             # A retained interval may have had no earlier event. Its first late
             # print still belongs between the surrounding minute buckets.
             rows = list(buckets)
-            rows.append((minute, 0.0, 0.0))
+            rows.append(_ForceOrderBucket(minute, cap=cap))
             rows.sort(key=lambda row: row[0])
             buckets.clear()
             buckets.extend(rows[-min(history, buckets.maxlen or history):])
             index = next(i for i, row in enumerate(buckets) if row[0] == minute)
-    bucket_minute, long_notional, short_notional = buckets[index]
-    room = max(0.0, cap - (long_notional + short_notional))
-    added = min(room, notional)
+    bucket = buckets[index]
+    raw = list(bucket.snapshots)
+    diagnostic = bucket.diagnostic
+    dropped = bucket.dropped_snapshot_count
+    if snapshot is not None:
+        identity = snapshot.payload_digest
+        for i, previous in enumerate(raw):
+            if previous.payload_digest == identity:
+                # Preserve the first body/receipt even when the duplicate uses other whitespace.
+                raw[i] = replace(previous, duplicate_count=previous.duplicate_count + 1,
+                                 last_received_at=max(previous.last_received_at, snapshot.last_received_at))
+                buckets[index] = replace(bucket, snapshots=tuple(raw),
+                                         diagnostic=bucket.diagnostic or snapshot.diagnostic)
+                return
+        if len(raw) >= FORCE_ORDER_SNAPSHOT_LIMIT:
+            rejected_reason = "snapshot_retention_limit"
+        else:
+            raw.append(snapshot)
+            diagnostic = diagnostic or snapshot.diagnostic
+    if rejected_reason is not None:
+        diagnostic = diagnostic or rejected_reason
+        dropped += 1
+    long_notional, short_notional = bucket.long_proxy, bucket.short_proxy
+    # Rejected operands cannot be laundered by q/p fallback or a positive product.
+    added = Decimal(0) if rejected_reason or (snapshot is not None and snapshot.diagnostic) else Decimal(str(notional))
     if side == "SELL":
-        long_notional += added
-    else:
-        short_notional += added
-    buckets[index] = (bucket_minute, long_notional, short_notional)
+        long_notional = _exact_proxy_add(long_notional, added)
+    elif side == "BUY":
+        short_notional = _exact_proxy_add(short_notional, added)
+    buckets[index] = _ForceOrderBucket(
+        minute, long_notional, short_notional, cap, tuple(raw), diagnostic, dropped,
+        max(bucket.latest_source_ms, latest_source_ms),
+    )
 
 
 class ForceOrderCollector:
@@ -195,6 +178,7 @@ class ForceOrderCollector:
         symbols: Tuple[str, ...],
         *,
         websocket_base_url: str = BINANCE_PUBLIC_USDM_WEBSOCKET_URL,
+        prior_observations: Optional[Mapping[str, ForceOrderRead]] = None,
     ) -> None:
         if websocket_base_url != BINANCE_PUBLIC_USDM_WEBSOCKET_URL:
             # 안전 렌즈 S3-12: the ONE ws host is the endpoint contract's public constant — a
@@ -209,13 +193,23 @@ class ForceOrderCollector:
             .url
         )
         self._lock = threading.Lock()
-        self._buckets: Dict[str, Deque[Tuple[int, float, float]]] = {}
+        self._buckets: Dict[str, Deque[_ForceOrderBucket]] = {}
         #: Wall-clock second the CURRENT connection has been up since; None while down. The
         #: coverage epoch (REFUTE S1): a minute is observed iff covered_since <= its start.
         self._covered_since_wall: Optional[float] = None
         self._last_received_at: Dict[str, datetime] = {}
         self._bucket_received_at: Dict[str, Dict[int, datetime]] = {}
         self._unavailable_through_minute: Dict[str, int] = {}
+        # Restore only evidence/cutoffs. No prior bucket or connection becomes live.
+        self._recovered: Dict[str, Tuple[datetime, str]] = {}
+        for symbol, prior in (prior_observations or {}).items():
+            if symbol not in self._symbols or not isinstance(prior, ForceOrderRead) or prior.symbol != symbol:
+                raise ValueError("force-order recovery must match configured symbol")
+            self._recovered[symbol] = (prior.as_of, prior.evidence_id)
+            self._unavailable_through_minute[symbol] = max(
+                int(prior.as_of.timestamp() // 60) - 1,
+                prior.discarded_through_minute or 0,
+            )
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -277,9 +271,15 @@ class ForceOrderCollector:
                     backoff = _RECONNECT_BACKOFF_START
                     with self._lock:
                         self._covered_since_wall = time.time()
+                        # Reconnect discards the previous in-memory buckets. Keep that
+                        # boundary for audit and historical reads instead of erasing it.
+                        for symbol in self._symbols:
+                            self._unavailable_through_minute[symbol] = max(
+                                self._unavailable_through_minute.get(symbol, 0),
+                                int(self._covered_since_wall // 60) - 1,
+                            )
                         self._last_received_at.clear()
                         self._bucket_received_at.clear()
-                        self._unavailable_through_minute.clear()
                         self._buckets.clear()
 
                     async def watch_stop() -> None:
@@ -297,6 +297,10 @@ class ForceOrderCollector:
                             if self._stop.is_set():
                                 break
                     finally:
+                        # Stream end is known before async context cleanup or retry
+                        # can suspend. Neither may extend this connection's coverage.
+                        with self._lock:
+                            self._covered_since_wall = None
                         watcher.cancel()
             except Exception as error:  # noqa: BLE001 — reconnect with backoff, never die
                 if self._stop.is_set():
@@ -318,35 +322,47 @@ class ForceOrderCollector:
     # ── fold ─────────────────────────────────────────────────────────────────────────────────
     def _ingest(self, message: str) -> None:
         try:
+            # Permissive parse ONLY routes recognized invalid bodies to diagnostics.
+            # ForceOrderSnapshot validates strict full JSON before any measured arithmetic.
             payload = json.loads(message)
-            order = payload.get("o") or {}
-            symbol = str(order.get("s", "")).upper()
+            if not isinstance(payload, dict) or not isinstance(payload.get("o"), dict):
+                return
+            order = payload["o"]
+            symbol = str(order.get("s", "")).strip().upper()
             if symbol not in self._symbols:
                 return
             side = str(order.get("S", ""))
-            # 퀀트 S2-6: notional = FILLED quantity x its average price. ``l`` (last-filled qty)
-            # is additive across a partial-fill order's events; ``q`` (ORIGINAL qty) mixes the
-            # unfilled remainder into the notional and double-bases against ``ap`` (avg of the
-            # FILLED part). Fallback keeps legacy payloads countable. U-1 (문서 대조 잔여): the
-            # stream is snapshot-throttled server-side (aibrain §3.2 "1초 throttle"), so the
-            # bucket volume is a CENSORED LOWER BOUND of true liquidation flow.
-            # This does not prove the uncensored total or its dominant side.
-            quantity = float(order.get("l") or order.get("q") or 0.0)
-            price = float(order.get("ap") or order.get("p") or 0.0)
-            event_ms = int(order.get("T") or payload.get("E") or 0)
-            notional = quantity * price
-            if event_ms <= 0 or side not in ("SELL", "BUY") or not math.isfinite(notional) or notional <= 0.0:
-                return
+            received_at = datetime.now(timezone.utc)
+            # l * ORDER-average ap is ONLY a representative snapshot proxy, neither
+            # per-fill notional nor a lower bound or whole-market side measurement.
+            clocks = [value for value in (order.get("T"), payload.get("E"))
+                      if type(value) is int and value > 0]
+            # No usable T: route a diagnostic by E, or the receipt's closed minute.
+            # This route never becomes a measured trade-time fallback.
+            routable_clocks = [value for value in clocks if value < 253402300800000]
+            event_ms = routable_clocks[0] if routable_clocks else (int(received_at.timestamp() // 60) - 1) * 60000
+            snapshot = None
+            rejected_reason = None
+            notional = Decimal(0)
+            if len(message) > FORCE_ORDER_RAW_LIMIT:
+                rejected_reason = "snapshot_raw_retention_limit"
+            else:
+                snapshot = ForceOrderSnapshot(message, received_at, received_at)
+                try:
+                    _, side, event_ms, notional = snapshot.proxy_fields()
+                except ValueError:
+                    pass  # The typed raw diagnostic taints its bucket below.
             with self._lock:
                 buckets = self._buckets.setdefault(
                     symbol, deque(maxlen=_BUCKET_HISTORY_MINUTES)
                 )
                 previous_minutes = {minute for minute, _, _ in buckets}
                 fold_force_order_event(
-                    buckets, side=side, notional=notional, event_ms=event_ms
+                    buckets, side=side, notional=notional, event_ms=event_ms,
+                    snapshot=snapshot, rejected_reason=rejected_reason,
+                    latest_source_ms=max(clocks, default=0),
                 )
-                received_at = datetime.now(timezone.utc)
-                self._last_received_at[symbol] = received_at
+                self._last_received_at[symbol] = max(self._last_received_at.get(symbol, received_at), received_at)
                 retained = {minute for minute, _, _ in buckets}
                 receipts = self._bucket_received_at.setdefault(symbol, {})
                 minute = event_ms // 60_000
@@ -370,6 +386,8 @@ class ForceOrderCollector:
         if as_of.tzinfo is None or as_of.utcoffset() is None:
             raise ValueError("as_of must be timezone-aware")
         symbol = symbol.upper()
+        if symbol not in self._symbols:
+            raise ValueError("symbol is not configured for this force-order collector")
         closed_minute = int(as_of.timestamp() // 60) - 1
         minute_start_seconds = closed_minute * 60
         with self._lock:
@@ -378,15 +396,35 @@ class ForceOrderCollector:
             connected = covered_since is not None and covered_since <= as_of.timestamp()
             bucket_received_at = self._bucket_received_at.get(symbol, {}).get(closed_minute)
             unavailable_through = self._unavailable_through_minute.get(symbol)
+            recovery = self._recovered.get(symbol)
             long_notional = 0.0
             short_notional = 0.0
             found = False
-            for bucket_minute, bucket_long, bucket_short in self._buckets.get(
-                symbol, ()
-            ):
+            retained_bucket = None
+            for bucket in self._buckets.get(symbol, ()):
+                bucket_minute, bucket_long, bucket_short = bucket
                 if bucket_minute == closed_minute:
+                    retained_bucket = bucket
                     long_notional, short_notional, found = bucket_long, bucket_short, True
                     break
+        metadata = {
+            "calculation_version": "force_order_closed_minute_v4",
+            "notional_semantics": "proportional_capped_l_times_ap_proxy",
+            "deduplication_semantics": "canonical_full_payload_once_per_epoch",
+            "cap_semantics": "single_proportional_50000000_usdt",
+            "connection_started_at": (
+                datetime.fromtimestamp(covered_since, tz=timezone.utc) if connected else None
+            ),
+            "bucket_received_at": (
+                bucket_received_at if bucket_received_at is not None and bucket_received_at <= as_of else None
+            ),
+            "discarded_through_minute": (
+                unavailable_through if unavailable_through is not None
+                and unavailable_through < int(as_of.timestamp() // 60) else None
+            ),
+            "recovered_as_of": recovery[0] if recovery is not None and recovery[0] <= as_of else None,
+            "recovered_evidence_id": recovery[1] if recovery is not None and recovery[0] <= as_of else None,
+        }
         # The scan cutoff predates some concurrent WS arrivals. A mutable minute
         # cannot be reconstructed before its latest fold; do not backdate it.
         # Track this per bucket so a newer open-minute event cannot hide an
@@ -394,11 +432,13 @@ class ForceOrderCollector:
         if (unavailable_through is not None and closed_minute <= unavailable_through) or (
             covered_since is not None and not connected
         ) or (
-            found and (bucket_received_at is None or bucket_received_at > as_of)
+            found and (bucket_received_at is None or bucket_received_at > as_of
+                       or retained_bucket.latest_source_ms > as_of.timestamp() * 1000)
         ):
             return ForceOrderRead(
                 symbol, as_of, connected, None, 0.0, 0.0,
                 reception_status=ReceptionStatus.MISSING,
+                **metadata,
             )
         if last_received_at is not None and last_received_at > as_of:
             last_received_at = bucket_received_at
@@ -406,6 +446,7 @@ class ForceOrderCollector:
             connected and covered_since is not None and covered_since <= minute_start_seconds
         )
         observed = found or fully_observed
+        diagnostic = retained_bucket.diagnostic if retained_bucket is not None else None
         if not connected:
             reception_status = ReceptionStatus.DISCONNECTED
         elif found and fully_observed:
@@ -416,6 +457,8 @@ class ForceOrderCollector:
             reception_status = ReceptionStatus.NO_EVENT
         else:
             reception_status = ReceptionStatus.CONNECTED
+        if diagnostic is not None:
+            reception_status = ReceptionStatus.MISSING
         minute_start = datetime.fromtimestamp(minute_start_seconds, tz=timezone.utc)
         minute_end = minute_start + timedelta(minutes=1)
         coverage_start = (
@@ -431,15 +474,23 @@ class ForceOrderCollector:
             connected=connected,
             closed_minute_start=(
                 minute_start
-                if observed
+                if observed and diagnostic is None
                 else None
             ),
-            closed_long_liq_notional=long_notional if observed else 0.0,
-            closed_short_liq_notional=short_notional if observed else 0.0,
+            closed_long_liq_notional=long_notional if observed and diagnostic is None else 0.0,
+            closed_short_liq_notional=short_notional if observed and diagnostic is None else 0.0,
+            snapshots=retained_bucket.snapshots if retained_bucket is not None else (),
+            uncapped_long_proxy_usdt=(str(retained_bucket.long_proxy) if found else "0")
+                if observed and diagnostic is None else None,
+            uncapped_short_proxy_usdt=(str(retained_bucket.short_proxy) if found else "0")
+                if observed and diagnostic is None else None,
+            snapshot_diagnostic=diagnostic,
+            dropped_snapshot_count=retained_bucket.dropped_snapshot_count if found else 0,
             reception_status=reception_status,
             coverage_start=coverage_start,
             coverage_end=minute_end if coverage_start is not None else None,
             last_received_at=last_received_at,
+            **metadata,
         )
 
 

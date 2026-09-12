@@ -20,12 +20,14 @@ from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.queue_model import PassiveTapeState
 from auto_trade.execution_costs import PassiveFillStatistics
-from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
+from auto_trade.infra.effect_store import ApprovalConflict, EffectState, SqliteEffectStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.scenario_store import deserialize_candidate
 from auto_trade.risk.models import ReservationState
 from auto_trade.scenario.models import EntryExecutionPreference
 from tests.auto_trade.app.test_entry_execution import (
     _build,
+    _deep_book,
     _reservation_state,
 )
 from tests.auto_trade.entry.test_models_idempotency import (
@@ -89,6 +91,468 @@ def _reservation_id(harness) -> str:
     return row[0]
 
 
+def _declaration_originals(harness):
+    """Read immutable birth payloads, independently of the new denial helper."""
+    with sqlite3.connect(harness.path) as connection:
+        candidate = connection.execute(
+            "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
+            (harness.intent.scenario_id,),
+        ).fetchone()[0]
+        intent = connection.execute(
+            "SELECT intent_json FROM intents WHERE intent_id = ?",
+            (harness.intent.intent_id,),
+        ).fetchone()[0]
+    return candidate, intent
+
+
+def _write_changed_declaration(harness, *, known_at, change):
+    original = deserialize_candidate(_declaration_originals(harness)[0])
+    changed = replace(
+        original,
+        scenario_id=f"{original.scenario_id}-declaration-{change}",
+        created_at=known_at,
+        frame_id="later-observation-same-price-geometry",
+        **(
+            {"blueprint_version": original.blueprint_version + 1}
+            if change == "version"
+            else {"thesis_plan": replace(
+                original.thesis_plan,
+                disqualifiers=original.thesis_plan.disqualifiers + ("reclaim_lost",),
+            )}
+        ),
+    )
+    store = SqliteScenarioStore(harness.path, knowledge_clock=lambda: known_at)
+    try:
+        store.write_candidate(changed)
+    finally:
+        store.close()
+    return changed
+
+
+def _declaration_economics(harness):
+    with sqlite3.connect(harness.path) as connection:
+        return (
+            connection.execute("SELECT COUNT(*) FROM execution_events").fetchone()[0],
+            connection.execute(
+                "SELECT event_id, quantity, fee_quote, liquidity_role FROM shadow_account_fills "
+                "WHERE client_order_id = ? ORDER BY event_id",
+                (harness.client_order_id,),
+            ).fetchall(),
+            connection.execute(
+                "SELECT fees_paid FROM shadow_account_state WHERE singleton_id = 1"
+            ).fetchone()[0],
+            connection.execute(
+                "SELECT state, residual_risk_cash, residual_notional, residual_initial_margin "
+                "FROM risk_reservations WHERE reservation_id = ?",
+                (_reservation_id(harness),),
+            ).fetchone(),
+        )
+
+
+@pytest.mark.parametrize("change", ["version", "labels"])
+@pytest.mark.parametrize("initial_fill", [0.0, 0.4], ids=["new", "partial"])
+@pytest.mark.parametrize("restart", [False, True], ids=["same-process", "restart-pending"])
+def test_declaration_withdrawal_cancels_residual_and_preserves_late_maker_facts(
+    tmp_path, change, initial_fill, restart
+):
+    """A real rescan retracts entry permission, never pre-cancel economic facts."""
+    clock = [NOW]
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+    harness.pipeline._knowledge_clock = lambda: clock[0]
+    original_payloads = _declaration_originals(harness)
+    if initial_fill:
+        assert harness.effect_store.advance_passive_order(
+            harness.client_order_id, state=_tape(initial_fill, cursor=10, seconds=5),
+            coverage_as_of=NOW + timedelta(seconds=6), expected_version=0,
+        )
+        clock[0] = NOW + timedelta(seconds=10)
+        assert harness.pipeline.run_once(clock[0]).resting == 1
+        assert harness.effect_store.read_projection(harness.client_order_id).protected_quantity == pytest.approx(initial_fill)
+    known_at = NOW + timedelta(seconds=12)
+    _write_changed_declaration(harness, known_at=known_at, change=change)
+    assert _declaration_originals(harness) == original_payloads
+    # The executor first observes the declaration later; cancellation must not be
+    # backdated to the rescan or to the last market frame.
+    cancel_at = NOW + timedelta(seconds=20)
+    clock[0] = cancel_at
+    report = harness.pipeline.run_once(clock[0])
+    assert report.resting == 1 and report.intent_errors == ()
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert pending.working and pending.cancel_requested_at == cancel_at
+    assert pending.cancel_requested_at > known_at
+    reservation_id = _reservation_id(harness)
+    assert _reservation_state(harness.path, reservation_id) == (
+        "partially_consumed" if initial_fill else "reserved"
+    )
+    before_pending_retry = _declaration_economics(harness)
+    if restart:
+        harness.scenario_store.close()
+        harness.effect_store.close()
+        harness = _build(
+            tmp_path, intent=_passive_intent(), seed_intent=False,
+            effect_store_kwargs={"knowledge_clock": lambda: clock[0]},
+        )
+        harness.pipeline._knowledge_clock = lambda: clock[0]
+    clock[0] = cancel_at + timedelta(seconds=1)
+    assert harness.pipeline.run_once(clock[0]).resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert pending.working and pending.cancel_requested_at == cancel_at
+    assert _declaration_economics(harness) == before_pending_retry
+    assert _declaration_originals(harness) == original_payloads
+    # Tape arrives after the cancel request, describing a fill AFTER declaration
+    # knowledge but BEFORE actual cancellation. Both NEW and PARTIAL must credit it.
+    cumulative = initial_fill + 0.3
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=_tape(cumulative, cursor=20, seconds=18),
+        coverage_as_of=cancel_at + timedelta(seconds=1), expected_version=pending.version,
+    )
+    clock[0] = cancel_at + timedelta(seconds=2)
+    report = harness.pipeline.run_once(clock[0])
+    assert report.partially_filled == 1 and report.intent_errors == ()
+    terminal = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert not terminal.working and terminal.terminal_reason.startswith("canceled:")
+    assert terminal.cancel_requested_at == cancel_at
+    parent = harness.effect_store.read_projection(harness.client_order_id)
+    assert parent.status is ExecutionStatus.PARTIALLY_FILLED
+    assert parent.cumulative_filled_quantity == pytest.approx(cumulative)
+    assert parent.average_fill_price == pytest.approx(99.9)
+    assert parent.protected_quantity == pytest.approx(cumulative)
+    active = dict(parent.active_protection_quantities)
+    assert len(active) == 1
+    stop_id, credit = next(iter(active.items()))
+    assert credit == pytest.approx(cumulative)
+    stop = harness.effect_store.read_projection(stop_id)
+    assert stop.status is ExecutionStatus.NEW
+    assert stop.requested_quantity == pytest.approx(cumulative)
+    assert stop.last_observed_at == clock[0]
+    with sqlite3.connect(harness.path) as connection:
+        facts = connection.execute(
+            "SELECT o.action, f.parent_client_order_id, f.order_kind, f.order_quantity, f.stop_price "
+            "FROM execution_order_facts f JOIN effect_outbox o USING(client_order_id) "
+            "WHERE f.client_order_id = ?", (stop_id,),
+        ).fetchone()
+    assert facts[:3] == ("protect", harness.client_order_id, "stop_market")
+    assert facts[3] == pytest.approx(cumulative)
+    assert facts[4] == harness.effect_store.read_approved_stop_price(harness.client_order_id)
+    _, fills, fees, reservation = _declaration_economics(harness)
+    assert len(fills) == (2 if initial_fill else 1)
+    assert all(row[3] == "maker" for row in fills)  # taker fallback exposure = 0
+    assert sum(row[1] for row in fills) == pytest.approx(cumulative)
+    assert sum(row[2] for row in fills) == pytest.approx(cumulative * 99.9 * 0.0002)
+    assert fees == pytest.approx(cumulative * 99.9 * 0.0002)
+    assert reservation == ("consumed", None, None, None)
+    assert harness.effect_store.has_open_shadow_position(harness.client_order_id)
+    assert not harness.scenario_store.read_ready_intents()
+    assert _declaration_originals(harness) == original_payloads
+    before_repeat = _declaration_economics(harness)
+    harness.scenario_store.close()
+    harness.effect_store.close()
+    harness = _build(
+        tmp_path, intent=_passive_intent(), seed_intent=False,
+        effect_store_kwargs={"knowledge_clock": lambda: clock[0]},
+    )
+    harness.pipeline._knowledge_clock = lambda: clock[0]
+    for seconds in (23, 130):
+        clock[0] = NOW + timedelta(seconds=seconds)
+        assert harness.pipeline.run_once(clock[0]).intent_errors == ()
+        assert _declaration_economics(harness) == before_repeat
+        assert harness.effect_store.read_projection(harness.client_order_id) == parent
+    harness.scenario_store.close()
+    harness.effect_store.close()
+
+
+@pytest.mark.parametrize("change", ["version", "labels"])
+def test_declaration_write_between_claim_and_passive_accept_denies_new_order(tmp_path, change):
+    class _WithdrawBeforeAcceptStore(SqliteEffectStore):
+        def accept_passive_order(self, **kwargs):
+            assert self.outbox_state(kwargs["client_order_id"]) is EffectState.CLAIMED
+            _write_changed_declaration(harness, known_at=NOW, change=change)
+            assert _declaration_originals(harness) == original_payloads
+            return super().accept_passive_order(**kwargs)
+
+    harness = _build(
+        tmp_path, intent=_passive_intent(), seed_via_scenario=True,
+        effect_store_cls=_WithdrawBeforeAcceptStore,
+        effect_store_kwargs={"knowledge_clock": lambda: NOW},
+    )
+    original_payloads = _declaration_originals(harness)
+    report = harness.pipeline.run_once(NOW)
+    assert report.claim_denied == 1 and report.intent_errors == ()
+    assert harness.effect_store.read_passive_order(harness.client_order_id) is None
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "released"
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection is None or projection.cumulative_filled_quantity == 0
+    with sqlite3.connect(harness.path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM shadow_account_fills").fetchone()[0] == 0
+    assert _declaration_originals(harness) == original_payloads
+    assert not harness.scenario_store.read_ready_intents()
+    harness.scenario_store.close()
+    harness.effect_store.close()
+
+
+@pytest.mark.parametrize("initial_fill", [0.0, 0.4], ids=["new", "partial"])
+def test_declaration_write_after_fallback_precheck_blocks_same_client_taker_fill(
+    tmp_path, initial_fill
+):
+    clock = [NOW]
+
+    class _WithdrawBeforeFallbackStore(SqliteEffectStore):
+        raced = False
+
+        def record_execution(self, event, lease, **kwargs):
+            if event.liquidity_role == "taker" and not self.raced:
+                assert event.client_order_id == harness.client_order_id
+                assert self.read_passive_order(event.client_order_id) is not None
+                self.raced = True
+                _write_changed_declaration(harness, known_at=clock[0], change="version")
+                assert _declaration_originals(harness) == original_payloads
+            return super().record_execution(event, lease, **kwargs)
+
+    harness = _accept(
+        tmp_path, effect_store_cls=_WithdrawBeforeFallbackStore,
+        effect_store_kwargs={"knowledge_clock": lambda: clock[0]},
+        depth_books=[_deep_book(), _deep_book(), _deep_book(received_at=NOW + timedelta(seconds=128))],
+    )
+    harness.pipeline._knowledge_clock = lambda: clock[0]
+    original_payloads = _declaration_originals(harness)
+    if initial_fill:
+        assert harness.effect_store.advance_passive_order(
+            harness.client_order_id, state=_tape(initial_fill, cursor=10, seconds=5),
+            coverage_as_of=NOW + timedelta(seconds=6), expected_version=0,
+        )
+        clock[0] = NOW + timedelta(seconds=10)
+        assert harness.pipeline.run_once(clock[0]).resting == 1
+    working = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=_tape(initial_fill, cursor=20, seconds=30, queue=3),
+        coverage_as_of=NOW + timedelta(seconds=125), expected_version=working.version,
+        terminal_reason="expired",
+    )
+    clock[0] = NOW + timedelta(seconds=130)
+    report = harness.pipeline.run_once(clock[0])
+    assert harness.effect_store.raced, "test must reach the taker fill transaction"
+    assert report.intent_errors == () and report.filled == 0
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(initial_fill)
+    assert projection.protected_quantity == pytest.approx(initial_fill)
+    _, fills, fees, reservation = _declaration_economics(harness)
+    assert len(fills) == (1 if initial_fill else 0)
+    assert all(row[3] == "maker" for row in fills)
+    assert fees == pytest.approx(initial_fill * 99.9 * 0.0002)
+    assert reservation == ("consumed" if initial_fill else "released", None, None, None)
+    assert not harness.scenario_store.read_ready_intents()
+    assert _declaration_originals(harness) == original_payloads
+    before_repeat = _declaration_economics(harness)
+    clock[0] += timedelta(seconds=1)
+    assert harness.pipeline.run_once(clock[0]).intent_errors == ()
+    assert _declaration_economics(harness) == before_repeat
+    harness.scenario_store.close()
+    harness.effect_store.close()
+
+
+def _r2_assert_maker_protected(harness, *, quantity, fill_count):
+    """Account, STOP and parent credit must agree; a tape projection alone is insufficient."""
+    parent = harness.effect_store.read_projection(harness.client_order_id)
+    assert parent.cumulative_filled_quantity == pytest.approx(quantity)
+    assert parent.protected_quantity == pytest.approx(quantity)
+    assert parent.status is ExecutionStatus.PARTIALLY_FILLED
+    active = dict(parent.active_protection_quantities)
+    assert len(active) == 1
+    stop_id, credit = next(iter(active.items()))
+    assert credit == pytest.approx(quantity)
+    stop = harness.effect_store.read_projection(stop_id)
+    assert stop.status is ExecutionStatus.NEW
+    assert stop.requested_quantity == pytest.approx(quantity)
+    with sqlite3.connect(harness.path) as connection:
+        stop_fact = connection.execute(
+            "SELECT parent_client_order_id, order_kind, order_quantity, stop_price "
+            "FROM execution_order_facts WHERE client_order_id = ?", (stop_id,),
+        ).fetchone()
+    assert stop_fact[:2] == (harness.client_order_id, "stop_market")
+    assert stop_fact[2] == pytest.approx(quantity)
+    assert stop_fact[3] == harness.effect_store.read_approved_stop_price(harness.client_order_id)
+    _, fills, fees, _ = _declaration_economics(harness)
+    assert len(fills) == fill_count
+    assert all(fill[3] == "maker" for fill in fills)
+    assert sum(fill[1] for fill in fills) == pytest.approx(quantity)
+    assert fees == pytest.approx(quantity * 99.9 * 0.0002)
+    assert sum(fill[2] for fill in fills) == pytest.approx(fees)
+
+
+def _r2_restart(harness, tmp_path, clock):
+    harness.scenario_store.close()
+    harness.effect_store.close()
+    reborn = _build(
+        tmp_path, intent=_passive_intent(), seed_intent=False,
+        effect_store_kwargs={"knowledge_clock": lambda: clock[0]},
+    )
+    reborn.pipeline._knowledge_clock = lambda: clock[0]
+    return reborn
+
+
+def _r2_complete_cancel(harness, *, clock, quantity, fill_count, originals):
+    cutoff = NOW + timedelta(seconds=20)
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert pending.working and pending.cancel_requested_at == cutoff
+    assert harness.scenario_store.read_ready_intents()
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "partially_consumed"
+    # Partial coverage is not authority to release the residual. Retry is a no-op.
+    before = _declaration_economics(harness)
+    clock[0] = cutoff + timedelta(seconds=1)
+    assert harness.pipeline.run_once(clock[0]).resting == 1
+    assert _declaration_economics(harness) == before
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=pending.state, coverage_as_of=cutoff,
+        expected_version=pending.version,
+    )
+    clock[0] = cutoff + timedelta(seconds=2)
+    report = harness.pipeline.run_once(clock[0])
+    assert report.partially_filled == 1 and report.intent_errors == ()
+    terminal = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert not terminal.working and terminal.cancel_requested_at == cutoff
+    assert terminal.terminal_reason == "canceled:" + pending.cancel_reason
+    _r2_assert_maker_protected(harness, quantity=quantity, fill_count=fill_count)
+    assert _declaration_economics(harness)[3] == ("consumed", None, None, None)
+    assert not harness.scenario_store.read_ready_intents()
+    assert _declaration_originals(harness) == originals
+    before = _declaration_economics(harness)
+    clock[0] = NOW + timedelta(seconds=130)
+    assert harness.pipeline.run_once(clock[0]).intent_errors == ()
+    assert _declaration_economics(harness) == before  # no fallback after the old deadline
+
+
+@pytest.mark.parametrize("check_abandon_api", [False, True], ids=["app-dispatch", "direct-store-guard"])
+def test_r2_accepted_before_new_crash_withdrawal_reconciles_before_cancel(
+    tmp_path, check_abandon_api
+):
+    clock = [NOW]
+
+    class _CrashBeforeNewStore(SqliteEffectStore):
+        crashed = False
+
+        def record_execution(self, event, lease, **kwargs):
+            if event.status is ExecutionStatus.NEW and not self.crashed:
+                self.crashed = True
+                assert self.read_passive_order(event.client_order_id).working
+                raise RuntimeError("simulated crash after accepted commit before NEW")
+            return super().record_execution(event, lease, **kwargs)
+
+    harness = _build(
+        tmp_path, intent=_passive_intent(), seed_via_scenario=True,
+        effect_store_cls=_CrashBeforeNewStore,
+        effect_store_kwargs={"knowledge_clock": lambda: clock[0]},
+    )
+    harness.pipeline._knowledge_clock = lambda: clock[0]
+    originals = _declaration_originals(harness)
+    first = harness.pipeline.run_once(clock[0])
+    assert len(first.intent_errors) == 1
+    assert "after accepted commit before NEW" in first.intent_errors[0][1]
+    assert harness.effect_store.read_projection(harness.client_order_id).status is ExecutionStatus.PREPARED
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.CLAIMED
+    assert _reservation_state(harness.path, _reservation_id(harness)) == "reserved"
+    _write_changed_declaration(harness, known_at=NOW + timedelta(seconds=12), change="version")
+    # The process died before NEW; the accepted maker's tape arrives during downtime.
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=_tape(0.3, cursor=10, seconds=18),
+        coverage_as_of=NOW + timedelta(seconds=19), expected_version=0,
+    )
+    clock[0] = NOW + timedelta(seconds=20)
+    if check_abandon_api:
+        # Separate matrix arm: a valid lease cannot turn accepted PREPARED into
+        # zero exposure. The app-only arm reaches the original dispatch regression.
+        lease = harness.pipeline._lease_store.acquire(
+            "effect-outbox", harness.pipeline._lease_owner_id, clock[0], harness.pipeline._lease_ttl
+        )
+        before_abandon = _declaration_economics(harness)
+        with pytest.raises(ApprovalConflict, match="accepted passive entry requires reconciliation"):
+            harness.effect_store.resume_entry_or_abandon(
+                harness.client_order_id, clock[0], lease, forced_reason="intent_semantic_stale"
+            )
+        assert _declaration_economics(harness) == before_abandon
+        assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.CLAIMED
+    harness = _r2_restart(harness, tmp_path, clock)
+    report = harness.pipeline.run_once(clock[0])
+    assert report.intent_errors == ()
+    assert report.resting == 1 and report.consumed == 0
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert pending.working and pending.cancel_requested_at == clock[0]
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.CLAIMED
+    assert _declaration_originals(harness) == originals
+    _r2_assert_maker_protected(harness, quantity=0.3, fill_count=1)
+    _r2_complete_cancel(harness, clock=clock, quantity=0.3, fill_count=1, originals=originals)
+    harness.scenario_store.close()
+    harness.effect_store.close()
+
+
+@pytest.mark.parametrize("initial_fill", [0.0, 0.4], ids=["new", "partial"])
+def test_r2_corrupt_declaration_keeps_accepted_maker_fact_and_cancels_residual(
+    tmp_path, initial_fill
+):
+    clock = [NOW]
+    harness = _accept(tmp_path, effect_store_kwargs={"knowledge_clock": lambda: clock[0]})
+    harness.pipeline._knowledge_clock = lambda: clock[0]
+    assert harness.path.resolve().is_relative_to(tmp_path.resolve())
+    originals = _declaration_originals(harness)
+    if initial_fill:
+        assert harness.effect_store.advance_passive_order(
+            harness.client_order_id, state=_tape(initial_fill, cursor=10, seconds=5),
+            coverage_as_of=NOW + timedelta(seconds=6), expected_version=0,
+        )
+        clock[0] = NOW + timedelta(seconds=10)
+        assert harness.pipeline.run_once(clock[0]).resting == 1
+    _write_changed_declaration(harness, known_at=NOW + timedelta(seconds=12), change="version")
+    # Fault injection is restricted to this TEMP database. Restore its guards after
+    # corrupting one metadata hash; all candidate/intent and economic records are intact.
+    with sqlite3.connect(harness.path) as connection:
+        triggers = connection.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type='trigger' "
+            "AND tbl_name='entry_declaration_withdrawals'"
+        ).fetchall()
+        assert triggers
+        for name, _ in triggers:
+            connection.execute('DROP TRIGGER "' + name.replace('"', '""') + '"')
+        assert connection.execute(
+            "UPDATE entry_declaration_withdrawals SET original_candidate_sha256=? WHERE scenario_id=?",
+            ("0" * 64, harness.intent.scenario_id),
+        ).rowcount == 1
+        for _, sql in triggers:
+            connection.execute(sql)
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    cumulative = initial_fill + 0.3
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id, state=_tape(cumulative, cursor=20, seconds=18),
+        coverage_as_of=NOW + timedelta(seconds=19), expected_version=pending.version,
+    )
+    clock[0] = NOW + timedelta(seconds=20)
+    report = harness.pipeline.run_once(clock[0])
+    # Assert economics first: a caught metadata error is still a regression if it
+    # strands a real accepted fill without its STOP, as the original probe showed.
+    _r2_assert_maker_protected(harness, quantity=cumulative, fill_count=2 if initial_fill else 1)
+    assert report.intent_errors == () and report.resting == 1
+    pending = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert pending.working and pending.cancel_requested_at == clock[0]
+    # Storage remains strict; only the accepted-obligation dispatcher may convert
+    # this typed metadata failure into cancellation after recording/protecting facts.
+    with pytest.raises(ValueError, match="original_candidate_sha256 mismatch"):
+        harness.scenario_store.read_entry_declaration_denial(
+            harness.intent.scenario_id, decision_as_of=clock[0]
+        )
+    assert pending.cancel_reason == "entry_declaration_invalid"
+    harness = _r2_restart(harness, tmp_path, clock)
+    _r2_complete_cancel(
+        harness, clock=clock, quantity=cumulative,
+        fill_count=2 if initial_fill else 1, originals=originals,
+    )
+    with sqlite3.connect(harness.path) as connection:
+        assert connection.execute(
+            "SELECT original_candidate_sha256 FROM entry_declaration_withdrawals WHERE scenario_id=?",
+            (harness.intent.scenario_id,),
+        ).fetchone()[0] == "0" * 64  # preserve corruption evidence, no quiet rewrite
+    harness.scenario_store.close()
+    harness.effect_store.close()
+
+
 def test_passive_claim_accepts_resting_and_preserves_intent(tmp_path):
     harness = _accept(tmp_path)
     row = harness.effect_store.read_passive_order(harness.client_order_id)
@@ -110,6 +574,9 @@ def test_passive_claim_accepts_resting_and_preserves_intent(tmp_path):
 
 def test_tape_partial_records_delta_with_maker_fee_and_partially_consumes(tmp_path):
     harness = _accept(tmp_path)
+    approved_quantity = harness.effect_store.read_projection(
+        harness.client_order_id
+    ).requested_quantity
     assert harness.effect_store.advance_passive_order(
         harness.client_order_id,
         state=_tape(0.4, cursor=10, seconds=5.0),
@@ -131,7 +598,7 @@ def test_tape_partial_records_delta_with_maker_fee_and_partially_consumes(tmp_pa
             "FROM risk_reservations WHERE reservation_id = ?",
             (reservation_id,),
         ).fetchone()
-    fraction = 1.0 - 0.4 / 15.0  # E-1: 승인 수량 15.0
+    fraction = 1.0 - 0.4 / approved_quantity
     assert row[1] == pytest.approx(row[0] * fraction)
     assert row[3] == pytest.approx(row[2] * fraction)
     # 보호: generation STOP 이 같은 tick 에 무장되고 protected == cumulative.
@@ -179,8 +646,8 @@ def test_terminal_race_keeps_partial_residual_until_fallback_settles(tmp_path):
     """A collector terminal commit racing the delta must not retire residual capacity."""
 
     class _TerminalDuringPartialRecordStore(SqliteEffectStore):
-        def __init__(self, path):
-            super().__init__(path)
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
             self._raced = False
 
         def record_execution(self, event, lease, **kwargs):
@@ -211,6 +678,9 @@ def test_terminal_race_keeps_partial_residual_until_fallback_settles(tmp_path):
             _deep_book(received_at=NOW + timedelta(seconds=128)),
         ],
     )
+    approved_quantity = harness.effect_store.read_projection(
+        harness.client_order_id
+    ).requested_quantity
     assert harness.effect_store.advance_passive_order(
         harness.client_order_id,
         state=_tape(0.4, cursor=10, seconds=5.0),
@@ -229,7 +699,7 @@ def test_terminal_race_keeps_partial_residual_until_fallback_settles(tmp_path):
     assert second.filled == 1
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(approved_quantity)
     assert _reservation_state(harness.path, _reservation_id(harness)) == "consumed"
 
 
@@ -346,9 +816,12 @@ def test_short_passive_partial_arms_a_stop_above_the_fill(tmp_path):
 
 def test_terminal_filled_places_full_protection_and_consumes(tmp_path):
     harness = _accept(tmp_path)
+    approved_quantity = harness.effect_store.read_projection(
+        harness.client_order_id
+    ).requested_quantity
     assert harness.effect_store.advance_passive_order(
         harness.client_order_id,
-        state=_tape(15.0, cursor=30, seconds=20.0),
+        state=_tape(approved_quantity, cursor=30, seconds=20.0),
         coverage_as_of=NOW + timedelta(seconds=21),
         expected_version=0,
         terminal_reason="filled",
@@ -357,6 +830,8 @@ def test_terminal_filled_places_full_protection_and_consumes(tmp_path):
     assert report.filled == 1 and report.consumed == 1
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
+    assert projection.cumulative_filled_quantity == pytest.approx(approved_quantity)
+    assert projection.protected_quantity == pytest.approx(approved_quantity)
     assert projection.average_fill_price == pytest.approx(99.9)
     actives = _active_protections(harness)
     assert f"protect:{harness.client_order_id}" in actives  # 최종 full STOP(X6 기계)
@@ -435,6 +910,9 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
             _deep_book(received_at=NOW + timedelta(seconds=128)),
         ],
     )
+    approved_quantity = harness.effect_store.read_projection(
+        harness.client_order_id
+    ).requested_quantity
     assert harness.effect_store.advance_passive_order(
         harness.client_order_id,
         state=_tape(0.4, cursor=10, seconds=5.0),
@@ -453,7 +931,7 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
     assert report.filled == 1
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
-    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+    assert projection.cumulative_filled_quantity == pytest.approx(approved_quantity)
     # blended 평균과 maker/taker delta fee를 실제 fill ledger 두 행으로 정확히 검산한다.
     with sqlite3.connect(harness.path) as connection:
         fills = [
@@ -474,9 +952,9 @@ def test_expired_partial_fallback_records_weighted_average_and_both_fees(tmp_pat
     assert maker_qty == pytest.approx(0.4)
     assert maker_price == pytest.approx(99.9)
     assert maker_role == "maker"
-    assert taker_qty == pytest.approx(14.6)
+    assert taker_qty == pytest.approx(approved_quantity - maker_qty)
     assert taker_role == "taker"
-    expected_average = (maker_qty * maker_price + taker_qty * taker_price) / 15.0
+    expected_average = (maker_qty * maker_price + taker_qty * taker_price) / approved_quantity
     assert projection.average_fill_price == pytest.approx(expected_average)
     assert maker_fee == pytest.approx(maker_qty * maker_price * 0.0002)
     assert taker_fee == pytest.approx(taker_qty * taker_price * 0.0004)
@@ -724,8 +1202,8 @@ def test_restart_parity_after_partial_converges_without_duplicates(tmp_path):
 
 def test_accept_crash_before_new_record_converges_on_resume(tmp_path):
     class _FlakyPassiveNewStore(SqliteEffectStore):
-        def __init__(self, path):
-            super().__init__(path)
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
             self._refused = False
 
         def record_execution(self, event, lease, **kwargs):
@@ -752,8 +1230,8 @@ def test_accept_crash_before_new_record_converges_on_resume(tmp_path):
 
 def test_claim_crash_before_accept_is_released_fail_closed(tmp_path):
     class _FlakyAcceptStore(SqliteEffectStore):
-        def __init__(self, path):
-            super().__init__(path)
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
             self._refused = False
 
         def accept_passive_order(self, **kwargs):
@@ -780,8 +1258,8 @@ def test_claim_crash_before_accept_is_released_fail_closed(tmp_path):
 
 def test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order(tmp_path):
     class _InvalidateBeforePassiveAcceptStore(SqliteEffectStore):
-        def __init__(self, path):
-            super().__init__(path)
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
             self._raced = False
 
         def accept_passive_order(self, **kwargs):
@@ -794,7 +1272,7 @@ def test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order(
                         (kwargs["client_order_id"],),
                     ).fetchone()
                 assert facts is not None
-                store = SqliteScenarioStore(self._path)
+                store = SqliteScenarioStore(self._path, knowledge_clock=lambda: NOW)
                 current = store.read_leg(facts["scenario_id"], facts["leg_id"])
                 assert current is not None
                 invalidated = reduce_leg(
@@ -881,8 +1359,8 @@ def test_passive_accept_idempotent_replay_survives_later_setup_terminal(tmp_path
 
 def test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure(tmp_path):
     class _InvalidateBeforeFallbackFillStore(SqliteEffectStore):
-        def __init__(self, path):
-            super().__init__(path)
+        def __init__(self, path, **kwargs):
+            super().__init__(path, **kwargs)
             self._raced = False
 
         def record_execution(self, event, lease, **kwargs):
@@ -896,7 +1374,9 @@ def test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure(tmp_pat
                             "WHERE client_order_id = ?",
                             (event.client_order_id,),
                         ).fetchone()
-                    store = SqliteScenarioStore(self._path)
+                    store = SqliteScenarioStore(
+                        self._path, knowledge_clock=lambda: event.observed_at
+                    )
                     current = store.read_leg(facts["scenario_id"], facts["leg_id"])
                     invalidated = reduce_leg(
                         current.runtime,

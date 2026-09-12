@@ -1,0 +1,606 @@
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+slow blocking operation passive_tape on background pool: queue-wait 0.00s run 76.78s (warn at wait>=5.0s or run>=30.0s)
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=BNBUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=ETHUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=SOLUSDT index_price=source:invalid[missing_key:indexPrice]
+snapshot fields dropped symbol=XRPUSDT index_price=source:invalid[missing_key:indexPrice]
+cash path observation failed position=scenario-bcf4e09537c8adb39c41:leg1:ETHUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+cash path observation failed position=scenario-b58fc457376c273d532c:leg1:SOLUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\historical_arms_20260911\arms\A\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1621, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable

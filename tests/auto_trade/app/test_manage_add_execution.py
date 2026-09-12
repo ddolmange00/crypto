@@ -32,6 +32,7 @@ import pytest
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.manage_execution import ManageExecutionPipeline
+from auto_trade.app.entry_service import _campaign_cost_arguments
 from auto_trade.execute.lifecycle import ExecutionStatus
 from auto_trade.execute.models import OrderKind, build_reduce_order
 from auto_trade.manage.intent import SupersedeScope, build_add_intent
@@ -58,7 +59,7 @@ from auto_trade.risk.models import (
 from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.strategy.models import Side
 
-from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
+from tests.auto_trade.app.test_exit_execution import _open_bracketed_position as _open_entry_position
 from tests.auto_trade.scan_fixtures import BASE
 
 _ADD_NOW = BASE + timedelta(minutes=6)
@@ -133,6 +134,10 @@ def _publish_mark(assembled, mark, watermark, *, regime=MarketRegime.TREND):
     price touch is a P4 HOLD observation and no longer drives a partial by itself).
     """
     from auto_trade.observe.quality import Observed
+
+    clock = assembled.ticks._exchange_clock
+    if clock.now() < watermark:
+        clock.advance_to(watermark)
 
     candle = CandleBar(
         open_time=BASE,
@@ -237,12 +242,18 @@ _ADD_LIMITS = RiskLimits(
 )
 
 
+def _open_bracketed_position(tmp_path):
+    # A small initial leg leaves real room in the FIRST root budget for the ADD.
+    return _open_entry_position(tmp_path, entry_limits=replace(
+        _ADD_LIMITS, max_symbol_notional_fraction=0.5))
+
+
 def _add_pipeline(assembled):
     return ManageExecutionPipeline(
         effect_store=assembled.effect_store,
         scenario_store=assembled.scenario_store,
         snapshot_source=assembled.snapshot_registry,
-        book_source=assembled.source,
+        book_source=_FixtureClockSource(_FutureDepth(assembled.source, _ADD_NOW), assembled),
         bracket_source=assembled.bracket_port,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
@@ -254,6 +265,8 @@ def _add_pipeline(assembled):
         # REAL reducer so its versions match the durable authority the claim CAS re-reads.
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
 
 
@@ -265,7 +278,29 @@ def _lease(assembled):
 
 def _run_add(assembled, pipeline, intent):
     _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
+    pipeline._book_source = _FixtureClockSource(pipeline._book_source, assembled)
     return pipeline._execute_add(intent, _ADD_MARK, _lease(assembled), _ADD_NOW)
+
+
+class _FixtureClockSource:
+    """Advance the injected virtual clock when the fixture delivers its book.
+
+    Payload timestamps are preserved; the simulated reader/writer cannot claim
+    receipt of a future book while its own clock remains pinned before receipt.
+    """
+
+    def __init__(self, source, assembled):
+        self.source = source
+        self.clock = assembled.ticks._exchange_clock
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+    def depth(self, *args):
+        book = self.source.depth(*args)
+        if book.received_at is not None and self.clock.now() < book.received_at:
+            self.clock.advance_to(book.received_at)
+        return book
 
 
 # ============================ gate 1 — entry-only byte-identical ============================
@@ -299,8 +334,35 @@ def test_add_fills_blends_and_zeros_protection_debt(tmp_path) -> None:
 
     pipeline = _add_pipeline(assembled)
     intent = _add_intent(before)
+    admitted = []
+    real_admission = pipeline._add_admission
+
+    def capture_admission(**kwargs):
+        binding = real_admission(**kwargs)
+        admitted.append((kwargs, binding))
+        return binding
+
+    pipeline._add_admission = capture_admission
     filled = _run_add(assembled, pipeline, intent)
     assert filled is True
+    (request, binding), = admitted
+    assert request["intent"] is intent
+    assert request["position"].position_id == intent.position_id
+    assert request["candidate"].scenario_id == intent.scenario_id
+    assert request["campaign_capacity"] is not None
+    add_coid = f"mng-add:{intent.manage_intent_id}"
+    assert assembled.effect_store.read_allocation_binding(add_coid) == (
+        binding.allocation_version, binding.distribution_digest)
+    # Verify the actual published solve's binding, never a synthetic app stamp.
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        target = connection.execute(
+            "SELECT b.parent_kind,b.parent_id,b.intent_id,t.allocation_version,"
+            "t.distribution_digest FROM exposure_order_bindings_v1 b "
+            "JOIN exposure_targets_v1 t USING(binding_digest) WHERE b.client_order_id=?",
+            (add_coid,),
+        ).fetchone()
+    assert target == ("position", intent.position_id, intent.manage_intent_id,
+                      binding.allocation_version, binding.distribution_digest)
 
     after = assembled.effect_store.read_open_protective_positions()[0]
     # Blend: ONE position row, grown quantity, version advanced, average entry moved.
@@ -450,6 +512,8 @@ def test_add_fill_observed_at_is_the_consumed_book_receive_time_not_tick_now(tmp
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
     intent = _add_intent(before)
 
@@ -481,6 +545,8 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
     # S03: 06 은 ~64k 북에서 65,030 목표를 승인한다(진입 밴드 대비 보상 충분). 체결 읽기가 65k 로
     # 이동하면 남는 보상은 30 인데 그 좌표의 왕복 수수료는 65 라 — 정확히 맞아도 손실이다.
@@ -550,6 +616,8 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
     _publish_mark(assembled, _ADD_MARK, retry_at)
     retry_lease = assembled.ownership_store.acquire(
@@ -591,6 +659,8 @@ def test_add_book_after_reservation_expiry_is_atomically_abandoned(tmp_path) -> 
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
     intent = _add_intent(before)
 
@@ -652,6 +722,8 @@ def test_add_fill_that_loses_ladder_fee_benefit_is_atomically_abandoned(tmp_path
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
     # 06 prices a band wholly below the actual position average (pass). The execution book then
     # jumps to 65k and erases that improvement before the fill commits.
@@ -715,6 +787,8 @@ def test_an_add_fill_past_the_old_drift_ceiling_now_blends(
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
 
     intent = _add_intent(before)
@@ -1521,7 +1595,8 @@ def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> N
         scenario_id=intent.scenario_id, cell_key=intent.cell_key,
         client_order_id=add_coid, quantity=decision.approval.quantity,
     )
-    assembled.effect_store.prepare(order, decision.reservation, planned_add_leg_id="add-leg-2")
+    assembled.effect_store.prepare(order, decision.reservation, planned_add_leg_id="add-leg-2",
+                                   **_campaign_cost_arguments(decision, pipeline._limits))
     ctx = ApprovalContext(
         now=_ADD_NOW, portfolio_version=order.portfolio_version,
         reservation_version=order.reservation_version, bracket_version=order.bracket_version,
@@ -1554,9 +1629,11 @@ def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> N
 @pytest.mark.parametrize(
     ("parent_change", "expected_reason"),
     (
-        ("position_gone", "position_gone_before_add_fill"),
-        ("position_version", "position_version_changed_before_add_fill"),
-        ("protection_missing", "protection_missing_before_add_fill"),
+        # The durable target/campaign guards now reject these crash images
+        # before the app's second parent check or any public-book fill.
+        ("position_gone", "exposure recheck: exposure physical parents changed"),
+        ("position_version", "exposure recheck: exposure parent quantity/cost/version is not explained by own fills"),
+        ("protection_missing", "campaign_risk_unavailable"),
         ("stop_into_band", "add_band_crosses_current_stop"),
         ("protection_debt", "protection_debt_before_add_fill"),
         ("fill_crosses_stop", "add_fill_crosses_current_stop"),
@@ -1593,6 +1670,7 @@ def test_crash_resumed_claim_revalidates_parent_safety(
         order,
         decision.reservation,
         planned_add_leg_id=intent.planned_add_leg_id,
+        **_campaign_cost_arguments(decision, pipeline._limits),
     )
     assert assembled.effect_store.claim(
         order,
@@ -1725,6 +1803,8 @@ def test_crash_resumed_claim_revalidates_parent_safety(
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=assembled.portfolio_store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=lambda: _ADD_NOW,
     )
     resume_lease = assembled.ownership_store.acquire(
         "effect-outbox",
@@ -1734,7 +1814,9 @@ def test_crash_resumed_claim_revalidates_parent_safety(
     )
 
     assert resumed._execute_add(intent, _ADD_MARK, resume_lease, resume_at) is False
-    assert assembled.effect_store.read_projection(add_coid).status is ExecutionStatus.PREPARED
+    add_projection = assembled.effect_store.read_projection(add_coid)
+    assert add_projection.status is ExecutionStatus.PREPARED
+    assert add_projection.cumulative_filled_quantity == 0.0
     with sqlite3.connect(assembled.effect_store._path) as connection:
         row = connection.execute(
             "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
@@ -1829,6 +1911,7 @@ def test_short_add_actual_fill_gates_are_directionally_symmetric(
                             f"{before.position_side.value}"
                         ),
                         side=Side.SHORT,
+                        position_version=before.position_version,
                         quantity=before.open_quantity,
                         entry_price=before.average_entry_price,
                         mark_price=102.0,
@@ -1858,6 +1941,7 @@ def test_short_add_actual_fill_gates_are_directionally_symmetric(
         latency_adverse_move_bps=0.0,
         calibration_store=_FakeCalibration(),
         portfolio_port=_ShortPortfolio(),
+        knowledge_clock=lambda: _ADD_NOW,
     )
     intent = _add_intent(
         before,

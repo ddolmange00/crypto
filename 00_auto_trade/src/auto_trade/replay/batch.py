@@ -41,7 +41,9 @@ import io
 import json
 import logging
 import tarfile
+from concurrent.futures import Future, ProcessPoolExecutor
 from datetime import datetime, timezone
+from multiprocessing import get_context
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence
 
@@ -299,6 +301,62 @@ def _existing_report(
     return document
 
 
+class _BatchReplayFailure(RuntimeError):
+    """A pickle-safe row failure containing the original exception type and text."""
+
+
+def _replay_document(directories, strategy_id, playbook, *, runs_root,
+                     step_interval, trial_ledger, campaign_id, note):
+    """One isolated replay; scorecard/history writes remain in the parent."""
+    try:
+        try:
+            report = run_replay(
+                directories, bundle=_scoring_bundle(strategy_id, playbook), runs_root=runs_root,
+                step_interval=step_interval, trial_ledger=trial_ledger,
+                campaign_id=campaign_id, holdout_reason=f"{note}: {strategy_id}",
+            )
+            return report.as_document(), False
+        except ReplayStoreExists as exc:
+            doc = _existing_report(
+                runs_root, exc.run_id,
+                expected_runtime_source_digest=runtime_source_content_digest(),
+            )
+            if doc is None:
+                raise
+            return doc, True
+    except Exception as exc:
+        # Custom replay exceptions can have non-message constructors. Transport only
+        # their original display text, not an object that unpickles with changed args.
+        raise _BatchReplayFailure(f"{type(exc).__name__}: {exc}") from None
+
+
+def _batch_replays(directories, ids, supplied, *, workers, **kwargs):
+    # Duplicate ids must keep the old run-then-reuse order, never race for one store.
+    if workers == 1 or len(ids) != len(set(ids)):
+        for strategy_id in ids:
+            future = Future()
+            try:
+                future.set_result(_replay_document(
+                    directories, strategy_id,
+                    supplied.get(strategy_id, BASELINE_SCORING_PLAYBOOK), **kwargs,
+                ))
+            except Exception as exc:
+                future.set_exception(exc)
+            yield future
+        return
+    if not ids:
+        return
+    # Spawn prevents inherited SQLite handles, virtual clocks and indicator state.
+    # Only the durable trial ledger is shared; each run retains its own store.
+    with ProcessPoolExecutor(max_workers=min(workers, len(ids)),
+                             mp_context=get_context("spawn")) as executor:
+        futures = [executor.submit(
+            _replay_document, directories, strategy_id,
+            supplied.get(strategy_id, BASELINE_SCORING_PLAYBOOK), **kwargs,
+        ) for strategy_id in ids]
+        yield from futures  # Stable input order, including errors and reused reports.
+
+
 def run_batch(
     dataset_dirs: str | Path | Sequence[str | Path],
     *,
@@ -311,6 +369,7 @@ def run_batch(
     trial_ledger: object,
     campaign_id: str,
     hypothesis: str = "strategy sweep",
+    workers: int = 1,
 ) -> Path:
     """전략별 1런 성적표를 쓰고 그 JSON 경로를 돌려준다.
 
@@ -328,7 +387,15 @@ def run_batch(
     19 전략 전량이 **미기록**으로 지나갔다 — 그러면 다중 시험 보정(DSR/PBO)의 분모가 될 시도
     전량이 원장에 없다. 조용한 미기록 대신 큰 실패로 막는다. 스윕은 최종 홀드아웃을 열지
     않는다(``final_holdout=False``): 열람은 승격 평가 런의 명시 행위다.
+    ``workers`` = 1 or 2 replay processes. The caller allocates these slots within
+    the global replay/RAM budget; this does not assert that other runs are idle.
+    Parallel runs require a durable SQLite trial ledger. Repeated strategy ids
+    retain sequential execution so exact retries cannot race for the same store.
     """
+    if type(workers) is not int or workers not in (1, 2):
+        raise ValueError("workers must be 1 or 2")
+    if workers > 1 and not isinstance(trial_ledger, SqliteTrialLedger):
+        raise ValueError("parallel batch requires a durable SqliteTrialLedger")
     if trial_ledger is None:
         raise ValueError(
             "a batch must record its lineage: pass a trial_ledger (19 unrecorded sweep runs "
@@ -376,7 +443,12 @@ def run_batch(
     window_start = max(str(document.get("start_date")) for document in manifests)
     window_end = min(str(document.get("end_date")) for document in manifests)
     rows: List[Dict[str, object]] = []
-    for index, strategy_id in enumerate(ids, start=1):
+    replays = _batch_replays(
+        directories, ids, supplied, workers=workers, runs_root=runs_root,
+        step_interval=step_interval, trial_ledger=trial_ledger,
+        campaign_id=str(campaign_id).strip(), note=note,
+    )
+    for index, (strategy_id, replay) in enumerate(zip(ids, replays), start=1):
         playbook = supplied.get(strategy_id, BASELINE_SCORING_PLAYBOOK)
         # 어떤 매뉴얼이 이 행을 채점했는가 — 성공·실패·재사용 무관하게 먼저 적는다(런이 죽어도
         # "무엇을 채점하려 했는지"는 남아야 한다).
@@ -389,28 +461,8 @@ def run_batch(
             "playbook_source": "supplied" if strategy_id in supplied else "baseline",
         }
         try:
-            bundle = _scoring_bundle(strategy_id, playbook)
-            try:
-                report = run_replay(
-                    directories, bundle=bundle, runs_root=runs_root,
-                    step_interval=step_interval,
-                    trial_ledger=trial_ledger,
-                    campaign_id=str(campaign_id).strip(),
-                    # 이 행이 무엇을 시험했는지 — 전략마다 다른 trial 행이 된다(번들이 결속
-                    # 키에 들어가므로 19 런 = 19 trial).
-                    holdout_reason=f"{note}: {strategy_id}",
-                )
-                doc = report.as_document()
-            except ReplayStoreExists as exc:
-                # 같은 입력 재실행 = typed clean-store refusal → 기존 리포트 재사용.
-                # 경로 문자열을 '/'로 파싱하지 않는다(Windows '\\' 경로와 동일 계약).
-                doc = _existing_report(
-                    runs_root,
-                    exc.run_id,
-                    expected_runtime_source_digest=runtime_source_content_digest(),
-                )
-                if doc is None:
-                    raise
+            doc, reused = replay.result()
+            if reused:
                 row["reused"] = True
             economics = doc.get("economics") or {}
             funnel = doc.get("funnel") or {}
@@ -481,6 +533,8 @@ def run_batch(
                     })
             except Exception as exc:
                 row["quant_error"] = f"{type(exc).__name__}: {exc}"
+        except _BatchReplayFailure as exc:
+            row["error"] = str(exc)
         except Exception as exc:  # 한 전략 실패가 배치를 죽이지 않는다 — 실패는 실패로 기록
             row["error"] = f"{type(exc).__name__}: {exc}"
         # 소스 스냅샷 + 변천사 원장 (성공·실패 무관 — "이 코드로 이 결과"가 기록의 본질)
@@ -584,6 +638,8 @@ def main() -> None:
     )
     parser.add_argument("--strategies", default="", help="comma ids (default: all weapons)")
     parser.add_argument("--runs-root", default=DEFAULT_RUNS_ROOT)
+    parser.add_argument("--workers", type=int, choices=(1, 2), default=1,
+                        help="replay process slots within the global replay/RAM budget")
     parser.add_argument(
         "--batches-root",
         default=DEFAULT_BATCHES_ROOT,
@@ -636,6 +692,7 @@ def main() -> None:
         trial_ledger=ledger,
         campaign_id=args.campaign.strip(),
         hypothesis=args.hypothesis,
+        workers=args.workers,
     )
 
 

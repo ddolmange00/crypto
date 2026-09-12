@@ -407,10 +407,18 @@ class SqliteRiskDecisionStore:
         connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
         capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
         capture_runtime_id: Optional[str] = None,
+        read_only: bool = False,
     ) -> None:
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
-        self._initialize()
+        self._read_only = bool(read_only)
+        if self._read_only:
+            if capture_manifest is not None:
+                raise ValueError("read-only risk source cannot own capture writes")
+            if not Path(self._path).is_file():
+                raise FileNotFoundError(self._path)
+        else:
+            self._initialize()
         self._capture_coordinator = (
             None
             if capture_manifest is None
@@ -423,7 +431,8 @@ class SqliteRiskDecisionStore:
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(
-            self._path, timeout=self._connect_timeout, isolation_level=None
+            Path(self._path).resolve().as_uri() + "?mode=ro" if self._read_only else self._path,
+            timeout=self._connect_timeout, isolation_level=None, uri=self._read_only,
         )
         connection.row_factory = sqlite3.Row
         return connection

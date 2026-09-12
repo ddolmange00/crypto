@@ -1,0 +1,76 @@
+FFFF                                                                     [100%]
+================================== FAILURES ===================================
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-arbiter] _
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:780: in allocate_management_intents
+    return self._allocate_management_intents(tuple(requests), portfolio, now=now, target_requests=tuple(target_requests))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:904: in _allocate_management_intents
+    targets = self._publish_exposure_targets(allocation, priced, portfolio, outstanding, as_of, selected,
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:1012: in _publish_exposure_targets
+    raise ValueError("management increase requires explicit desired-source supersession")
+E   ValueError: management increase requires explicit desired-source supersession
+
+The above exception was the direct cause of the following exception:
+tests\auto_trade\app\test_management_allocation_batch.py:460: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    result = gate.allocate_management_intents(requests, portfolio, now=now)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:782: in allocate_management_intents
+    raise ApprovalConflict("management exposure allocation: " + str(exc)) from exc
+E   auto_trade.execute.approval.ApprovalConflict: management exposure allocation: management increase requires explicit desired-source supersession
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-zero_weight] _
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:780: in allocate_management_intents
+    return self._allocate_management_intents(tuple(requests), portfolio, now=now, target_requests=tuple(target_requests))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:904: in _allocate_management_intents
+    targets = self._publish_exposure_targets(allocation, priced, portfolio, outstanding, as_of, selected,
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:1012: in _publish_exposure_targets
+    raise ValueError("management increase requires explicit desired-source supersession")
+E   ValueError: management increase requires explicit desired-source supersession
+
+The above exception was the direct cause of the following exception:
+tests\auto_trade\app\test_management_allocation_batch.py:460: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    result = gate.allocate_management_intents(requests, portfolio, now=now)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:782: in allocate_management_intents
+    raise ApprovalConflict("management exposure allocation: " + str(exc)) from exc
+E   auto_trade.execute.approval.ApprovalConflict: management exposure allocation: management increase requires explicit desired-source supersession
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-arbiter] _
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:780: in allocate_management_intents
+    return self._allocate_management_intents(tuple(requests), portfolio, now=now, target_requests=tuple(target_requests))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:904: in _allocate_management_intents
+    targets = self._publish_exposure_targets(allocation, priced, portfolio, outstanding, as_of, selected,
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:1012: in _publish_exposure_targets
+    raise ValueError("management increase requires explicit desired-source supersession")
+E   ValueError: management increase requires explicit desired-source supersession
+
+The above exception was the direct cause of the following exception:
+tests\auto_trade\app\test_management_allocation_batch.py:460: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    result = gate.allocate_management_intents(requests, portfolio, now=now)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:782: in allocate_management_intents
+    raise ApprovalConflict("management exposure allocation: " + str(exc)) from exc
+E   auto_trade.execute.approval.ApprovalConflict: management exposure allocation: management increase requires explicit desired-source supersession
+_ test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-zero_weight] _
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:780: in allocate_management_intents
+    return self._allocate_management_intents(tuple(requests), portfolio, now=now, target_requests=tuple(target_requests))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:904: in _allocate_management_intents
+    targets = self._publish_exposure_targets(allocation, priced, portfolio, outstanding, as_of, selected,
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:1012: in _publish_exposure_targets
+    raise ValueError("management increase requires explicit desired-source supersession")
+E   ValueError: management increase requires explicit desired-source supersession
+
+The above exception was the direct cause of the following exception:
+tests\auto_trade\app\test_management_allocation_batch.py:460: in test_withheld_increase_retains_its_source_without_blocking_selected_peer
+    result = gate.allocate_management_intents(requests, portfolio, now=now)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\app\opportunity_gate.py:782: in allocate_management_intents
+    raise ApprovalConflict("management exposure allocation: " + str(exc)) from exc
+E   auto_trade.execute.approval.ApprovalConflict: management exposure allocation: management increase requires explicit desired-source supersession
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-arbiter]
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[False-zero_weight]
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-arbiter]
+FAILED tests/auto_trade/app/test_management_allocation_batch.py::test_withheld_increase_retains_its_source_without_blocking_selected_peer[True-zero_weight]
+4 failed, 40 deselected in 2.53s

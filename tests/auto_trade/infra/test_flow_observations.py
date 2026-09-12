@@ -331,3 +331,75 @@ def test_legacy_oi_is_not_backfilled_with_the_scan_watermark(tmp_path) -> None:
             "SELECT open_interest_event_time FROM flow_observations"
         ).fetchone()[0]
     assert value is None
+
+
+
+@pytest.mark.parametrize("with_prior", [False, True])
+@pytest.mark.parametrize("source_offset_us", [-1, 0, 1, 500000])
+def test_funding_source_cutoff_precedes_latest_group_selection(tmp_path, with_prior, source_offset_us):
+    store = _store(tmp_path)
+    prior = T - timedelta(seconds=1)
+    if with_prior:
+        store.record("BTCUSDT", prior, funding_rate=0.01, funding_event_time=prior)
+    event = T + timedelta(microseconds=source_offset_us)
+    # The write-side health tolerance still permits the tiny source-clock lead.
+    assert store.record("BTCUSDT", T, funding_rate=0.5, funding_event_time=event, available_at=T)
+    window = store.read_window_snapshot("BTCUSDT", oi_since=T-timedelta(days=30),
+        taker_since=T-timedelta(days=30), funding_since=T-timedelta(days=30), as_of=T)
+    grid = float(math.floor(T.timestamp() / 28800) * 28800)
+    expected = [(grid, 0.5)] if source_offset_us <= 0 else ([(grid, 0.01)] if with_prior else [])
+    assert list(window.funding) == expected
+    assert store.funding_settlements("BTCUSDT", T-timedelta(days=30), T) == expected
+    expected_clock = event if source_offset_us <= 0 else (prior if with_prior else None)
+    assert window.funding_current_event_time == (expected_clock.timestamp() if expected_clock else None)
+    assert window.funding_available_at == (T.timestamp() if source_offset_us <= 0 else
+                                         prior.timestamp() if with_prior else None)
+    if source_offset_us > 0:
+        # Inclusive source boundary, same retained row, no recollection/rewrite.
+        later = store.read_window_snapshot("BTCUSDT", oi_since=T-timedelta(days=30),
+            taker_since=T-timedelta(days=30), funding_since=T-timedelta(days=30), as_of=event)
+        assert later.funding == ((grid, 0.5),)
+        assert later.funding_current_event_time == event.timestamp()
+    store.close()
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_funding_source_and_availability_ceilings_survive_reopen(tmp_path, reopen):
+    path = tmp_path / "funding.sqlite3"
+    store = SqliteFlowObservationStore(path)
+    prior = T - timedelta(seconds=1)
+    store.record("BTCUSDT", prior, funding_rate=0.01, funding_event_time=prior)
+    visible = T + timedelta(seconds=0.5)
+    store.record("BTCUSDT", T, funding_rate=0.5, funding_event_time=T, available_at=visible)
+    if reopen:
+        store.close()
+        store = SqliteFlowObservationStore(path)
+    grid = float(math.floor(T.timestamp() / 28800) * 28800)
+    for as_of, expected in [(T, 0.01), (visible, 0.5)]:
+        window = store.read_window_snapshot("BTCUSDT", oi_since=T-timedelta(days=30),
+            taker_since=T-timedelta(days=30), funding_since=T-timedelta(days=30), as_of=as_of)
+        assert window.funding == ((grid, expected),)
+        assert store.funding_settlements("BTCUSDT", T-timedelta(days=30), as_of) == [(grid, expected)]
+    store.close()
+
+
+
+@pytest.mark.parametrize("hour", [0, 8, 16])
+@pytest.mark.parametrize("with_prior", [False, True])
+def test_funding_eight_hour_rollover_does_not_create_future_grid(tmp_path, hour, with_prior):
+    store = _store(tmp_path)
+    boundary = T.replace(hour=hour)
+    cutoff = boundary - timedelta(microseconds=1)
+    prior = boundary - timedelta(seconds=1)
+    if with_prior:
+        store.record("BTCUSDT", prior, funding_rate=0.01, funding_event_time=prior)
+    store.record("BTCUSDT", cutoff, funding_rate=0.5, funding_event_time=boundary, available_at=cutoff)
+    since = boundary-timedelta(days=30)
+    old_grid = float(math.floor(prior.timestamp()/28800)*28800)
+    expected = [(old_grid, 0.01)] if with_prior else []
+    assert store.funding_settlements("BTCUSDT", since, cutoff) == expected
+    window = store.read_window_snapshot("BTCUSDT", oi_since=since, taker_since=since,
+        funding_since=since, as_of=cutoff)
+    assert list(window.funding) == expected
+    assert store.funding_settlements("BTCUSDT", since, boundary) == expected + [(boundary.timestamp(), 0.5)]
+    store.close()

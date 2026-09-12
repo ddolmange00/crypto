@@ -1,0 +1,111 @@
+[
+  {
+    "case": "substep",
+    "fixture_db": "C:\\Users\\ddolm\\orca\\crypto\\.tmp\\dx-cash-audit\\floor-resume-substep-kzkcdok7\\runtime.sqlite3",
+    "initial_quantity": 0.078,
+    "desired_delta": 0.0005,
+    "step": 0.001,
+    "min_quantity": 0.002,
+    "min_notional": 100.0,
+    "supplied_floor": 0,
+    "quantized_delta": 0.0,
+    "totals": {
+      "flattened": 0,
+      "reduced": 1,
+      "rearmed": 0,
+      "partial": 0,
+      "added": 0
+    },
+    "errors": [],
+    "fills": [
+      {
+        "quantity": 0.0005,
+        "price": 63999.0,
+        "fee_quote": 0.0,
+        "realized_pnl": -0.004200049999999464
+      }
+    ],
+    "economic_changed": true,
+    "journal_floor": 0.0
+  },
+  {
+    "case": "substep_with_lot_floor",
+    "fixture_db": "C:\\Users\\ddolm\\orca\\crypto\\.tmp\\dx-cash-audit\\floor-resume-substep_with_lot_floor-8s_enb63\\runtime.sqlite3",
+    "initial_quantity": 0.078,
+    "desired_delta": 0.0005,
+    "step": 0.001,
+    "min_quantity": 0.002,
+    "min_notional": 100.0,
+    "supplied_floor": 64.0,
+    "quantized_delta": 0.0,
+    "totals": {
+      "flattened": 0,
+      "reduced": 0,
+      "rearmed": 0,
+      "partial": 0,
+      "added": 0
+    },
+    "errors": [],
+    "fills": [],
+    "economic_changed": false,
+    "journal_floor": 64.0
+  },
+  {
+    "case": "off_grid_above_floor",
+    "fixture_db": "C:\\Users\\ddolm\\orca\\crypto\\.tmp\\dx-cash-audit\\floor-resume-off_grid_above_floor-3swlahdv\\runtime.sqlite3",
+    "initial_quantity": 0.078,
+    "desired_delta": 0.0025,
+    "step": 0.001,
+    "min_quantity": 0.002,
+    "min_notional": 100.0,
+    "supplied_floor": 64.0,
+    "quantized_delta": 0.002,
+    "totals": {
+      "flattened": 0,
+      "reduced": 1,
+      "rearmed": 0,
+      "partial": 0,
+      "added": 0
+    },
+    "errors": [],
+    "fills": [
+      {
+        "quantity": 0.0025000000000000005,
+        "price": 63999.0,
+        "fee_quote": 0.0,
+        "realized_pnl": -0.021000249999997327
+      }
+    ],
+    "economic_changed": true,
+    "journal_floor": 64.0
+  },
+  {
+    "case": "p0_with_large_floor",
+    "fixture_db": "C:\\Users\\ddolm\\orca\\crypto\\.tmp\\dx-cash-audit\\floor-resume-p0_with_large_floor-h5arwmdz\\runtime.sqlite3",
+    "initial_quantity": 0.078,
+    "desired_delta": 0.0005,
+    "step": 0.001,
+    "min_quantity": 0.002,
+    "min_notional": 100.0,
+    "supplied_floor": 9984.0,
+    "quantized_delta": 0.0,
+    "totals": {
+      "flattened": 1,
+      "reduced": 0,
+      "rearmed": 0,
+      "partial": 0,
+      "added": 0
+    },
+    "errors": [],
+    "fills": [
+      {
+        "quantity": 0.078,
+        "price": 63998.99999999999,
+        "fee_quote": 0.0,
+        "realized_pnl": -0.655207800000484
+      }
+    ],
+    "economic_changed": true,
+    "journal_floor": 9984.0
+  }
+]

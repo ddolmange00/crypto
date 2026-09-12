@@ -1,0 +1,13 @@
+.F                                                                       [100%]
+================================== FAILURES ===================================
+___ test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit ___
+tests\auto_trade\infra\test_trade_campaign_ledger.py:82: in test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit
+    half = ExecutionEvent(event_id="first-half", client_order_id=order.client_order_id,
+<string>:22: in __init__
+    ???
+00_auto_trade\src\auto_trade\execute\lifecycle.py:216: in __post_init__
+    raise ValueError("fee_quote and liquidity_role must be provided together")
+E   ValueError: fee_quote and liquidity_role must be provided together
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit
+1 failed, 1 passed, 5 deselected in 1.29s

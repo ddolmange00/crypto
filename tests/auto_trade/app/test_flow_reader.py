@@ -327,3 +327,80 @@ def test_reader_rejects_naive_as_of(tmp_path) -> None:
     reader = FlowObservationReader(_FakeStore())
     with pytest.raises(ValueError):
         reader.read("BTCUSDT", datetime(2026, 7, 19, 12, 0))
+
+
+
+def test_default_funding_factor_excludes_future_source_before_grouping_and_reopen(tmp_path):
+    from dataclasses import replace
+    from auto_trade.manage.flow_facts import evaluate_flow_factors
+    path = tmp_path / "funding-factor.sqlite3"
+    store = SqliteFlowObservationStore(path)
+    for i in range(19, 0, -1):
+        when = NOW - timedelta(hours=8*i)
+        store.record("BTCUSDT", when, funding_rate=0.001*i, funding_event_time=when)
+    mark_then = NOW - timedelta(seconds=3602)
+    store.record("BTCUSDT", mark_then, mark_price=100.0)
+    prior = NOW - timedelta(seconds=1)
+    store.record("BTCUSDT", prior, mark_price=95.0, funding_rate=0.00001, funding_event_time=prior)
+    reader = FlowObservationReader(store)  # actual default min-n = 20
+    control = reader.read("BTCUSDT", NOW)
+    frame = replace(_long_frame(), mark_price=95.0)
+    factors = evaluate_flow_factors(frame, control, AdverseFlowConfig())
+    assert control.funding_pct_rank == 0.05 and factors[2].state.value == "not_fired"
+    event = NOW + timedelta(seconds=0.5)
+    store.record("BTCUSDT", NOW, funding_rate=0.5, funding_event_time=event, available_at=NOW)
+    for reopen in (False, True):
+        if reopen:
+            store.close()
+            store = SqliteFlowObservationStore(path)
+            reader = FlowObservationReader(store)
+        current = reader.read("BTCUSDT", NOW)
+        assert current == control  # includes baseline count, raw, center/scale and sample digest
+        assert evaluate_flow_factors(frame, current, AdverseFlowConfig()) == factors
+        later = reader.read("BTCUSDT", event)
+        assert later.funding_pct_rank == 1.0
+        assert evaluate_flow_factors(frame, later, AdverseFlowConfig())[2].state.value == "fired"
+    store.close()
+
+
+def test_future_only_funding_has_no_baseline_sample_or_digest_contribution(tmp_path):
+    import hashlib
+    store = SqliteFlowObservationStore(tmp_path / "future-only.sqlite3")
+    store.record("BTCUSDT", NOW, funding_rate=0.5,
+                 funding_event_time=NOW+timedelta(seconds=0.5), available_at=NOW)
+    read = FlowObservationReader(store).read("BTCUSDT", NOW)
+    fact = next(item for item in read.evidence if item.metric_id == "funding_pct_rank")
+    assert read.funding_pct_rank is None
+    assert fact.sample_n == fact.baseline_n == 0
+    assert fact.current_raw is None and fact.available_at_epoch is None
+    assert fact.sample_digest == hashlib.sha256(b"[]").hexdigest()
+    assert fact.missing_reason == "missing_current"
+    store.close()
+
+
+def test_reader_rejects_future_current_funding_clock_from_nonconforming_store():
+    funding = [((NOW - timedelta(hours=8*i)).timestamp(), 0.001*i) for i in range(19, 0, -1)]
+    funding.append(((NOW+timedelta(seconds=0.5)).timestamp(), 0.5))
+    read = FlowObservationReader(_FakeStore(funding=funding)).read("BTCUSDT", NOW)
+    assert read.funding_pct_rank is None
+    fact = next(item for item in read.evidence if item.metric_id == "funding_pct_rank")
+    assert fact.status == "unevaluable"
+    assert fact.sample_n == fact.baseline_n == 19
+    from auto_trade.app.flow_reader import _sample_digest
+    assert fact.sample_digest == _sample_digest(funding[:-1])
+
+
+
+def test_future_current_clock_on_pregrouped_window_cannot_enter_evidence():
+    from auto_trade.app.flow_reader import _sample_digest
+    prior = tuple(((NOW-timedelta(hours=8*i)).timestamp(), 0.001*i) for i in range(19, 0, -1))
+    grid = float(int(NOW.timestamp()//28800)*28800)
+    class PregroupedStore:
+        def read_window_snapshot(self, *args, **kwargs):
+            return FlowObservationWindow(oi=(), mark=(), taker=(), funding=prior+((grid, 0.5),),
+                funding_current_event_time=NOW.timestamp()+0.5)
+    read = FlowObservationReader(PregroupedStore()).read("BTCUSDT", NOW)
+    fact = next(item for item in read.evidence if item.metric_id == "funding_pct_rank")
+    assert read.funding_pct_rank is None
+    assert fact.sample_n == fact.baseline_n == 19
+    assert fact.sample_digest == _sample_digest(prior)

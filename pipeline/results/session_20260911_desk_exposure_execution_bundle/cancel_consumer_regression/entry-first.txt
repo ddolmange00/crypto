@@ -1,0 +1,134 @@
+..................F.FFFFFFFF.FF....FF....F.............................. [ 63%]
+..................................F......                                [100%]
+================================== FAILURES ===================================
+__ test_crash_between_claim_and_fill_resumes_without_leaking_the_reservation __
+tests\auto_trade\app\test_entry_execution.py:1294: in test_crash_between_claim_and_fill_resumes_without_leaking_the_reservation
+    harness = _build(tmp_path, effect_store_cls=_FlakyFillStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+____ test_two_same_symbol_leg1_in_one_tick_fills_one_and_denies_the_second ____
+tests\auto_trade\app\test_entry_execution.py:1414: in test_two_same_symbol_leg1_in_one_tick_fills_one_and_denies_the_second
+    assert report.filled == 1
+E   assert 0 == 1
+E    +  where 0 = EntryExecutionReport(ready=2, reaped=0, filled=0, partially_filled=0, risk_denied=2, claim_denied=0, zero_fill=0, defe...0, consumed=2, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).filled
+______________ test_reap_expired_reservations_runs_at_tick_head _______________
+tests\auto_trade\app\test_entry_execution.py:1436: in test_reap_expired_reservations_runs_at_tick_head
+    harness = _build(tmp_path, effect_store_cls=_FlakyClaimStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyClaimStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_______ test_claimed_orphan_reservation_is_released_after_intent_expiry _______
+tests\auto_trade\app\test_entry_execution.py:1461: in test_claimed_orphan_reservation_is_released_after_intent_expiry
+    harness = _build(tmp_path, effect_store_cls=_FlakyFillStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_________ test_kill_tripped_during_downtime_abandons_the_resume_fill __________
+tests\auto_trade\app\test_entry_execution.py:1488: in test_kill_tripped_during_downtime_abandons_the_resume_fill
+    harness = _build(tmp_path, effect_store_cls=_FlakyFillStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+________ test_crash_between_prepare_and_claim_defers_without_consuming ________
+tests\auto_trade\app\test_entry_execution.py:1521: in test_crash_between_prepare_and_claim_defers_without_consuming
+    harness = _build(tmp_path, effect_store_cls=_FlakyClaimStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyClaimStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+____ test_crash_between_fill_and_protection_resumes_and_places_protection _____
+tests\auto_trade\app\test_entry_execution.py:1546: in test_crash_between_fill_and_protection_resumes_and_places_protection
+    harness = _build(tmp_path, effect_store_cls=_FlakyProtectionStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyProtectionStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_____ test_kill_tripped_between_claim_and_fill_recovers_in_the_same_tick ______
+tests\auto_trade\app\test_entry_execution.py:1588: in test_kill_tripped_between_claim_and_fill_recovers_in_the_same_tick
+    harness = _build(tmp_path, effect_store_cls=_KillRaceStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _KillRaceStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+___ test_kill_tripped_then_cleared_between_claim_and_fill_recovers_on_epoch ___
+tests\auto_trade\app\test_entry_execution.py:1621: in test_kill_tripped_then_cleared_between_claim_and_fill_recovers_on_epoch
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _KillRaceStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_ test_filled_but_unprotected_intent_survives_ttl_and_protects_on_late_resume _
+tests\auto_trade\app\test_entry_execution.py:1669: in test_filled_but_unprotected_intent_survives_ttl_and_protects_on_late_resume
+    harness = _build(tmp_path, effect_store_cls=_FlakyProtectionStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyProtectionStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+__ test_late_resume_protection_is_timestamped_now_not_backdated_to_the_fill ___
+tests\auto_trade\app\test_entry_execution.py:1699: in test_late_resume_protection_is_timestamped_now_not_backdated_to_the_fill
+    harness = _build(tmp_path, effect_store_cls=_FlakyProtectionStore)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyProtectionStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_____ test_terminal_cas_after_claim_is_rechecked_in_the_fill_transaction ______
+tests\auto_trade\app\test_entry_execution.py:1814: in test_terminal_cas_after_claim_is_rechecked_in_the_fill_transaction
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _InvalidateBeforeFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_ test_restart_with_claimed_entry_and_durable_invalidation_denies_without_fill _
+tests\auto_trade\app\test_entry_execution.py:1846: in test_restart_with_claimed_entry_and_durable_invalidation_denies_without_fill
+    crashed = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_________ test_entry_declaration_withdrawal_survives_claimed_restart __________
+tests\auto_trade\app\test_entry_execution.py:1976: in test_entry_declaration_withdrawal_survives_claimed_restart
+    crashed = _build(tmp_path, effect_store_cls=_FlakyFillStore, seed_via_scenario=True)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: _FlakyFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_ test_chronological_collector_measurements_select_maker_and_protect_partial_fill _
+tests\auto_trade\app\test_entry_execution.py:3915: in test_chronological_collector_measurements_select_maker_and_protect_partial_fill
+    _seed_scenario_handoff(harness.scenario_store, scenario, intent)
+tests\auto_trade\app\test_entry_execution.py:476: in _seed_scenario_handoff
+    assert store.apply_leg_event(
+00_auto_trade\src\auto_trade\infra\scenario_store.py:2210: in apply_leg_event
+    raise ValueError("entry evidence recorded clock precedes source leg event")
+E   ValueError: entry evidence recorded clock precedes source leg event
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_entry_execution.py::test_crash_between_claim_and_fill_resumes_without_leaking_the_reservation
+FAILED tests/auto_trade/app/test_entry_execution.py::test_two_same_symbol_leg1_in_one_tick_fills_one_and_denies_the_second
+FAILED tests/auto_trade/app/test_entry_execution.py::test_reap_expired_reservations_runs_at_tick_head
+FAILED tests/auto_trade/app/test_entry_execution.py::test_claimed_orphan_reservation_is_released_after_intent_expiry
+FAILED tests/auto_trade/app/test_entry_execution.py::test_kill_tripped_during_downtime_abandons_the_resume_fill
+FAILED tests/auto_trade/app/test_entry_execution.py::test_crash_between_prepare_and_claim_defers_without_consuming
+FAILED tests/auto_trade/app/test_entry_execution.py::test_crash_between_fill_and_protection_resumes_and_places_protection
+FAILED tests/auto_trade/app/test_entry_execution.py::test_kill_tripped_between_claim_and_fill_recovers_in_the_same_tick
+FAILED tests/auto_trade/app/test_entry_execution.py::test_kill_tripped_then_cleared_between_claim_and_fill_recovers_on_epoch
+FAILED tests/auto_trade/app/test_entry_execution.py::test_filled_but_unprotected_intent_survives_ttl_and_protects_on_late_resume
+FAILED tests/auto_trade/app/test_entry_execution.py::test_late_resume_protection_is_timestamped_now_not_backdated_to_the_fill
+FAILED tests/auto_trade/app/test_entry_execution.py::test_terminal_cas_after_claim_is_rechecked_in_the_fill_transaction
+FAILED tests/auto_trade/app/test_entry_execution.py::test_restart_with_claimed_entry_and_durable_invalidation_denies_without_fill
+FAILED tests/auto_trade/app/test_entry_execution.py::test_entry_declaration_withdrawal_survives_claimed_restart
+FAILED tests/auto_trade/app/test_entry_execution.py::test_chronological_collector_measurements_select_maker_and_protect_partial_fill
+15 failed, 98 passed in 34.57s

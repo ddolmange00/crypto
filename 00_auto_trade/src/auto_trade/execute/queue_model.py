@@ -279,7 +279,9 @@ def advance_passive_fill(
                 _at_or_through(aggregate.price, limit_price, side)
                 and _queue_consuming(side, aggregate.buyer_is_maker)
             ):
-                quantity = aggregate.quantity
+                # Ordinary depth excludes RPI orders. A supplied nq=0 must never
+                # drain its queue; old archives lacking nq retain the explicit q model.
+                quantity = aggregate.queue_quantity
                 if queue_remaining > 0:
                     consumed = min(queue_remaining, quantity)
                     queue_remaining -= consumed

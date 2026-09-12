@@ -12,6 +12,7 @@
 ===========================  =========================================================
 ``runtime.sqlite3``          ``shadow_account_fills`` (진입/추가/청산 건수·drift·슬리피지) ·
                              ``execution_order_facts`` (position → strategy 귀속)
+                             campaign/layer/cash 관계(같은 as_of의 기존 09 reducer)
 ``learning.sqlite3``         ``exit_reviews`` (승률·E[R]·payoff·실현 R 분포·무기별 성적) ·
                              ``manage_decisions`` (액션 실행률·hold 비율) ·
                              ``decision_contexts`` (``MANAGE_POLICY_VERSION`` 코호트) ·
@@ -35,6 +36,8 @@
   ``watch_dispositions.sqlite3`` 에 있고(그 전 가동분은 ``WatchTickReport.defer_codes`` 인메모리라
   "미기록"으로 적는다), 06 원장의 실제 deny 사유 census 와 ``observation_snapshots`` 의 market_view
   선택 상태는 따로 낸다(셋을 한 숫자로 섞지 않는다).
+* campaign 현금/R은 조회 시점까지 **생애 전체**이며 하루 성과와 별개다. 기존 09 reducer를
+  재사용하고, funding·주문·배분 증명 결측은 완결 승률 표본으로 집계하지 않는다.
 
 사용:
 
@@ -51,6 +54,7 @@ import sqlite3
 import statistics
 import sys
 import zlib
+from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
@@ -64,6 +68,19 @@ if str(_AUTO_TRADE_SRC) not in sys.path:
 
 from auto_trade.observe.us_session import kst_calendar_day, kst_day_bounds  # noqa: E402
 from auto_trade.entry.lifecycle import LegState  # noqa: E402
+from auto_trade.infra.observation_snapshots import (  # noqa: E402
+    _observation_visibility, observation_read_snapshot,
+)
+from auto_trade.infra.effect_store import SqliteEffectStore  # noqa: E402
+from auto_trade.infra.decision_journal import SqliteDecisionJournal, DecisionJournalConflict  # noqa: E402
+from auto_trade.execute.approval import ApprovalConflict  # noqa: E402
+from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal  # noqa: E402
+from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore  # noqa: E402
+from auto_trade.learn.join_closure import build_join_closure_manifests  # noqa: E402
+from auto_trade.learn.attribution import (  # noqa: E402
+    CASH_CAPTURE_KEYS, aggregate_trade_campaign_economics, attribute_position, validate_cash_capture_v2,
+)
+from auto_trade.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 
@@ -89,8 +106,8 @@ SAMPLE_SUFFICIENCY_DAYS = 14
 
 # Exit-review capture semantics. The stored payload remains immutable; this is the reader's
 # explicit interpretation contract and ``review_code_digest`` is the persisted policy cohort axis.
-CAPTURE_RATIO_POLICY_VERSION = "capture_ratio.v1"
-CAPTURE_RATIO_INTRODUCED_ON = "2026-07-26"
+CAPTURE_RATIO_POLICY_VERSION = "cash_capture.v2"
+CAPTURE_RATIO_INTRODUCED_ON = "2026-09-11"
 
 # Decision-funnel axis names and order are shared by the daily report and Desk.  Keep labels,
 # units, and binding keys here so another surface cannot silently invent a different funnel.
@@ -172,6 +189,350 @@ def _query(path: Path, missing: str, run: Callable[[sqlite3.Connection], dict]) 
         return {"available": False, "reason": f"{missing} 읽기 실패: {exc}"}
     finally:
         connection.close()
+
+
+def account_reconciliation_section(runtime_db: Path) -> dict:
+    """Reconcile current cash and quantities in ONE read transaction.
+
+    This is a current ledger integrity check, never a historical account-day return.
+    Net close-fill P&L already allocates entry fees/funding; summing it and charging
+    those costs again would double count. Use gross fills and settlement events.
+    Mark-to-market equity needs a separately aligned price snapshot and is unavailable
+    here; ``last_equity`` is an older reducer checkpoint, not a current mark.
+    """
+    def run(connection: sqlite3.Connection) -> dict:
+        connection.execute("BEGIN")
+        started = datetime.now(timezone.utc).isoformat()
+        account = connection.execute(
+            "SELECT seed_equity, cash_balance, realized_pnl, fees_paid, funding_pnl "
+            "FROM shadow_account_state WHERE singleton_id = 1"
+        ).fetchone()
+        if account is None:
+            raise ValueError("shadow account state is unavailable")
+
+        def finite(value: Any, name: str) -> float:
+            values = _numbers([value])
+            if not values:
+                raise ValueError(f"non-finite or missing {name}")
+            return values[0]
+
+        def aware_time(value: Any, name: str) -> datetime:
+            if not isinstance(value, str):
+                raise ValueError(f"missing {name}")
+            moment = datetime.fromisoformat(value)
+            if moment.tzinfo is None or moment.utcoffset() is None:
+                raise ValueError(f"naive {name}")
+            return moment
+
+        state = {key: finite(account[key], key) for key in account.keys()}
+        # Read raw rows: SQLite SUM silently ignores NULL, which would turn an
+        # incomplete ledger into a plausible zero. Preserve that as unavailable.
+        fills = connection.execute(
+            "SELECT position_id, action, quantity, realized_pnl, fee_quote, observed_at "
+            "FROM shadow_account_fills"
+        ).fetchall()
+        settlements = connection.execute(
+            "SELECT position_id, funding_amount, observed_at FROM shadow_funding_settlements"
+        ).fetchall()
+        positions = connection.execute(
+            "SELECT position_id, quantity FROM shadow_account_positions"
+        ).fetchall()
+        gross = math.fsum(finite(row["realized_pnl"], "fill.realized_pnl") for row in fills)
+        fees = math.fsum(finite(row["fee_quote"], "fill.fee_quote") for row in fills)
+        expected_cash = math.fsum((state["seed_equity"], gross, -fees))
+        tolerance = max(1e-8, abs(state["seed_equity"]) * 1e-12)
+        quantity_parts: dict[str, list[float]] = {}
+        entry_quantities: dict[str, list[float]] = {}
+        last_close: dict[str, datetime] = {}
+        close_fills = 0
+        for row in fills:
+            pid = row["position_id"]
+            if not isinstance(pid, str) or not pid:
+                raise ValueError("fill position_id is unavailable")
+            quantity = finite(row["quantity"], "fill.quantity")
+            if quantity <= 0:
+                raise ValueError("fill quantity must be positive")
+            action = row["action"]
+            if action in ("entry", "add"):
+                sign = 1
+                entry_quantities.setdefault(pid, []).append(quantity)
+            elif action in ("reduce", "protect"):
+                sign = -1
+                close_fills += 1
+                observed = aware_time(row["observed_at"], "close.observed_at")
+                last_close[pid] = max(observed, last_close.get(pid, observed))
+            else:
+                raise ValueError(f"unsupported fill action: {action}")
+            quantity_parts.setdefault(pid, []).append(sign * quantity)
+        actual = {}
+        for row in positions:
+            quantity = finite(row["quantity"], "position.quantity")
+            if quantity <= 0:
+                raise ValueError("open position quantity must be positive")
+            actual[row["position_id"]] = quantity
+        mismatches = []
+        closed_positions: set[str] = set()
+        for pid in sorted(set(quantity_parts) | set(actual)):
+            expected = math.fsum(quantity_parts.get(pid, ()))
+            quantity_tolerance = max(1e-12, math.fsum(entry_quantities.get(pid, ())) * 1e-10)
+            residual = actual.get(pid, 0.0) - expected
+            if abs(residual) > quantity_tolerance or expected < -quantity_tolerance:
+                mismatches.append({"position_id": pid, "residual": residual,
+                                   "expected": expected, "actual": actual.get(pid, 0.0)})
+            elif pid in entry_quantities and pid not in actual:
+                closed_positions.add(pid)
+        funding_parts, reversed_parts = [], []
+        for row in settlements:
+            pid = row["position_id"]
+            if pid not in entry_quantities:
+                raise ValueError("funding position has no entry evidence")
+            amount = finite(row["funding_amount"], "funding_amount")
+            observed = aware_time(row["observed_at"], "funding.observed_at")
+            # effect_store's full-close correction reverses funding observed
+            # AFTER a backdated close, preserving its source row for audit.
+            # Match that observed_at contract, not settlement_grid/available_at.
+            if pid in closed_positions and observed > last_close[pid]:
+                reversed_parts.append(amount)
+            else:
+                funding_parts.append(amount)
+        funding = math.fsum(funding_parts)
+        residuals = {
+            "cash": state["cash_balance"] - expected_cash,
+            "realized_pnl": state["realized_pnl"] - gross,
+            "fees_paid": state["fees_paid"] - fees,
+            "funding_pnl": state["funding_pnl"] - funding,
+        }
+        reconciled = all(abs(value) <= tolerance for value in residuals.values()) and not mismatches
+        return {
+            "available": True,
+            "reason": None if reconciled else "ledger reconciliation mismatch",
+            "unit": "account quote currency",
+            "schema": "account_reconciliation.v1",
+            "scope": "current_committed_ledger_snapshot",
+            "read_started_at": started,
+            "read_completed_at": datetime.now(timezone.utc).isoformat(),
+            "historical_as_of": None,
+            "reconciled": reconciled,
+            "cash_tolerance": tolerance,
+            "residuals": residuals,
+            "quantity_mismatches": mismatches,
+            "state": state,
+            "fill_gross_pnl": gross,
+            "fill_fees": fees,
+            "settlement_funding": funding,
+            "funding_reversed_after_close": math.fsum(reversed_parts),
+            "funding_reversed_row_count": len(reversed_parts),
+            "expected_cash_balance": expected_cash,
+            "cash_including_funding": state["cash_balance"] + state["funding_pnl"],
+            "fill_count": len(fills),
+            "close_fill_count": close_fills,
+            "fully_closed_position_count": len(closed_positions),
+            "open_position_count": len(positions),
+            "equity": None,
+            "equity_reason": "aligned current position marks unavailable",
+            "coverage": "stored fills, settlements and current account only; no market-path proof",
+            "definition": {
+                "cash_balance": "seed_equity + sum(fill.realized_pnl) - sum(fill.fee_quote)",
+                "equity": "cash_balance + funding_pnl + aligned_unrealized_pnl",
+                "close_net_pnl": "already allocates entry fees and funding; not added to cash again",
+                "settlements": "native shadow funding minus post-close observed reversals; unsupported types not assumed zero",
+            },
+        }
+    return _query(runtime_db, "계좌 대사", run)
+
+
+def trade_campaigns_section(runtime_db: Path, *, as_of: datetime) -> dict:
+    """Actual campaign lifetime snapshots at the report clock, not day-filtered R.
+
+    Reuse the effect store's PIT readers and existing position/campaign reducers.
+    Closed immutable exit-review verdicts cannot supply today's open/partial or
+    revised funding economics. No verdict, source receipt, or store is written.
+    Each call replaces the mapping keyed by campaign ID; it never adds previous
+    report snapshots to this one. Cash amounts/R stay per campaign, not pooled
+    across potentially different quote assets or mixed coverage.
+    """
+    out = {
+        **_section("campaign lifetime cash / deployed risk; closed-slice allocated R"),
+        "schema": "trade_campaign_attribution_report.v1",
+        "as_of": as_of.isoformat(),
+        "scope": "campaign_lifetime_as_of_report_generation",
+        "day_filtered": False,
+        "campaigns": {},
+        "campaign_count": None,
+        "attributed_campaign_count": None,
+        "unavailable_campaign_count": None,
+        "settled_sample_count": None,
+        "wins": None,
+        "win_rate": None,
+        "coverage": "unavailable",
+        "coverage_counts": {},
+        "state_counts": {},
+        "unattributed_position_ids": None,
+        "unattributed_fill_ids": None,
+        "missing_producer_fields": [],
+        "definition": {
+            "campaign_net_r": "actual cumulative net cash / unique ENTRY+ADD fill initial risk",
+            "closed_slice_net_r": "known funding-complete exit net / exit allocated initial risk",
+            "sample": "one fully covered settled campaign; never one rung, fill, position or report read",
+            "unrealized_mtm": "not included",
+            "position_context": "existing attribute_position, economics-only records=(); no new exit verdict",
+        },
+    }
+
+    def run(connection: sqlite3.Connection) -> dict:
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("campaign report cutoff must be timezone-aware")
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        required = {"trade_campaigns_v1", "inventory_layers_v1", "layer_fill_attributions_v1", "campaign_cash_events_v1"}
+        if required - tables:
+            return {"available": False, "reason": "missing_campaign_tables: " + ", ".join(sorted(required-tables))}
+        reader = SqliteEffectStore(runtime_db, initialize=False, read_only=True)
+        try:
+            sources = reader.read_trade_campaigns(as_of=as_of)
+            fills = reader.read_shadow_fills(as_of=as_of)
+        finally:
+            reader.close()
+
+        # Normalize repeated deliveries, not economics. Different content under
+        # one physical fill ID cannot be resolved by picking whichever came last.
+        unique_fills = {}
+        for fill in fills:
+            if fill.event_id in unique_fills and unique_fills[fill.event_id] != fill:
+                raise ValueError("conflicting duplicate physical fill")
+            unique_fills[fill.event_id] = fill
+        grouped = {}
+        for fill in unique_fills.values():
+            grouped.setdefault(fill.position_id, []).append(fill)
+        campaigns, errors, parent_owners = {}, {}, {}
+        missing_fields = set()
+        for source in sources:
+            campaign_id = source["trade_campaign_id"]
+            if not isinstance(campaign_id, str) or not campaign_id:
+                raise ValueError("campaign identity unavailable")
+            if campaign_id in campaigns and campaigns[campaign_id] != source:
+                errors[campaign_id] = "conflicting campaign snapshots at one cutoff"
+            campaigns[campaign_id] = source
+            for name in ("signed_funding_cash", "funding_complete", "order_coverage_complete", "pending_order_ids"):
+                if name not in source:
+                    missing_fields.add("campaign." + name)
+            for layer in source["layers"]:
+                parent_owners.setdefault(layer["parent_position_id"], set()).add(campaign_id)
+                if "fill_allocations" not in layer:
+                    missing_fields.add("layers[*].fill_allocations")
+        for owners in parent_owners.values():
+            if len(owners) > 1:
+                for campaign_id in owners:
+                    errors[campaign_id] = "physical parent belongs to multiple campaigns"
+
+        # Exactly one call to the existing reducer for each recorded parent;
+        # empty prepared layers also remain represented. No mirrored R formula.
+        positions = {}
+        for parent, owners in parent_owners.items():
+            try:
+                positions[parent] = attribute_position(position_id=parent, records=(), fills=tuple(grouped.get(parent, ())))
+            except (ValueError, TypeError, ArithmeticError) as exc:
+                for campaign_id in owners:
+                    errors[campaign_id] = f"position attribution unavailable: {exc}"
+        rows, successful = {}, []
+        for campaign_id, source in sorted(campaigns.items()):
+            try:
+                if campaign_id in errors:
+                    raise ValueError(errors[campaign_id])
+                parents = sorted({layer["parent_position_id"] for layer in source["layers"]})
+                attribution = aggregate_trade_campaign_economics(
+                    tuple(positions[parent] for parent in parents), source["layers"], campaign=source,
+                    fills=tuple(fill for parent in parents for fill in grouped.get(parent, ())), as_of=as_of,
+                )
+                payload = asdict(attribution)
+                payload.update(as_of=as_of.isoformat(), available=True, symbol=source.get("symbol"))
+                rows[campaign_id] = payload
+                successful.append(attribution)
+            except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
+                rows[campaign_id] = {
+                    "trade_campaign_id": campaign_id, "as_of": as_of.isoformat(), "available": False,
+                    "reason": f"{type(exc).__name__}: {exc}", "coverage": "unavailable",
+                    "net_cash": None, "campaign_net_r": None, "closed_slice_net_r": None, "sample_count": None,
+                }
+        unattributed = sorted(set(grouped)-set(parent_owners))
+        complete_read = len(successful) == len(campaigns) and not unattributed
+        samples = sum(item.sample_count for item in successful) if complete_read else None
+        wins = sum(item.is_win is True for item in successful) if samples else None
+        coverage_counts, state_counts = {}, {}
+        for row in rows.values():
+            _bump(coverage_counts, row["coverage"])
+        for item in successful:
+            _bump(state_counts, item.state)
+        complete = complete_read and all(item.coverage == "complete" for item in successful)
+        return {
+            "available": bool(successful) or (not campaigns and not unattributed),
+            "reason": None if complete else "campaign attribution or source coverage incomplete",
+            "campaigns": rows, "campaign_count": len(campaigns), "attributed_campaign_count": len(successful),
+            "unavailable_campaign_count": len(campaigns)-len(successful),
+            "settled_sample_count": samples, "wins": wins, "win_rate": wins/samples if samples else None,
+            "coverage": "complete" if complete else "partial" if successful else "unavailable",
+            "coverage_counts": coverage_counts, "state_counts": state_counts,
+            "unattributed_position_ids": unattributed,
+            "unattributed_fill_ids": sorted(fill.event_id for parent in unattributed for fill in grouped[parent]),
+            "missing_producer_fields": sorted(missing_fields),
+        }
+
+    try:
+        out.update(_query(runtime_db, "campaign 원장", run))
+    except (KeyError, TypeError, ArithmeticError, ApprovalConflict) as exc:
+        out.update(available=False, reason=f"campaign source contract unavailable: {type(exc).__name__}: {exc}")
+    return out
+
+
+def campaign_lineage_section(runtime_db: Path, learning_db: Path, risk_db: Path, *, as_of: datetime) -> dict:
+    """Existing 09 join for recorded campaign parents; rows are not trade samples."""
+    out = {**_section("sealed campaign decision → original Risk/manage → actual effect/fill"),
+        "as_of": as_of.isoformat(), "scope": "recorded_campaign_parent_lifetime",
+        "schema": "campaign_lineage_report.v1", "manifest_count": None,
+        "status_counts": {}, "manifests": [], "source_status": {},
+        "definition": "provenance rows only; never a win-rate denominator or atomic cross-database snapshot"}
+    try:
+        if not runtime_db.is_file():
+            raise FileNotFoundError(runtime_db)
+        journal = CampaignManagementJournal(runtime_db, clock=lambda: as_of, read_only=True)
+        records = journal.records_with_inputs(as_of=as_of)
+        parents = {p.position_id for snapshot, _ in records for p in snapshot.view.parents}
+        effects = SqliteEffectStore(runtime_db, initialize=False, read_only=True)
+        try:
+            all_traces = effects.read_execution_traces(as_of=as_of)
+            parents.update(t.position_id for t in all_traces if t.campaign_dispatch_ref is not None)
+            traces = tuple(t for t in all_traces if t.position_id in parents)
+            dispositions = effects.read_post_risk_dispositions(as_of=as_of)
+        finally:
+            effects.close()
+        source_status = {"campaign": "available", "execution": "available"}
+        manages, risks = (), ()
+        try:
+            manages = tuple(r for r in SqliteDecisionJournal(learning_db, read_only=True).records(as_of=as_of)
+                            if r.position_id in parents)
+            source_status["manage"] = "available"
+        except (OSError, sqlite3.Error, ValueError, DecisionJournalConflict) as exc:
+            source_status["manage"] = f"unavailable: {type(exc).__name__}: {exc}"
+        try:
+            intent_ids = {t.source_intent_id for t in traces if t.source_intent_id is not None}
+            risks = tuple(r for r in SqliteRiskDecisionStore(risk_db, read_only=True).records()
+                          if r.position_id in parents or r.intent_id in intent_ids)
+            source_status["risk"] = "available"
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            source_status["risk"] = f"unavailable: {type(exc).__name__}: {exc}"
+        manifests = build_join_closure_manifests(as_of=as_of, campaign_records=records,
+            execution_traces=traces, manage_records=manages, risk_records=risks,
+            post_risk_dispositions=dispositions)
+        counts = {}
+        for item in manifests:
+            _bump(counts, item.closure_status.value)
+        out.update(available=True, reason=None if all(v == "available" for v in source_status.values())
+            else "some decision sources are unavailable; gaps remain explicit",
+            manifest_count=len(manifests), status_counts=counts,
+            manifests=[{**asdict(item), "as_of": item.as_of.isoformat(),
+                        "semantic_digest": item.semantic_digest} for item in manifests], source_status=source_status)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, ApprovalConflict) as exc:
+        out.update(available=False, reason=f"campaign lineage unavailable: {type(exc).__name__}: {exc}")
+    return out
 
 
 def _numbers(values: Iterable[Any]) -> list[float]:
@@ -525,7 +886,7 @@ def _r_bucket(value: float) -> str:
     return _R_BUCKETS[-1][0]
 
 
-def outcomes_section(learning_db: Path, kst_day: str) -> dict:
+def outcomes_section(learning_db: Path, kst_day: str, *, as_of: Optional[datetime] = None) -> dict:
     """그 날 **종결된** 포지션의 성적 — 봇이 남긴 ``realized_net_r`` 의 인용·합산.
 
     * ``win_rate`` = ``realized_net_r > 0`` 인 비율 (R 값이 있는 행만 분모).
@@ -533,11 +894,22 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
     * ``payoff`` = 평균 이익 R / |평균 손실 R| — 손실이 0건이면 정의되지 않으므로 ``None``.
     """
 
+    cutoff = as_of or datetime.now(timezone.utc)
+
     def run(connection: sqlite3.Connection) -> dict:
         out = _section("종결 포지션(행)")
+        overlays: dict[str, dict] = {}
+        capture_read_error = None
+        try:
+            overlays = {
+                p["position_id"]: p for p in read_reviews_with_cash_capture(learning_db, as_of=cutoff)
+                if p.get("capture_metric_version") == "cash_capture.v2"
+            }
+        except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError, ExitReviewConflict) as exc:
+            capture_read_error = f"{type(exc).__name__}: {exc}"
         day = _kst_day_expr("closed_at")
         rows = connection.execute(
-            "SELECT verdict, regret_kind, realized_net_r, payload_json "  # noqa: S608
+            "SELECT position_id, verdict, regret_kind, realized_net_r, payload_json "  # noqa: S608
             f"FROM exit_reviews WHERE {day} = ?",
             (kst_day,),
         ).fetchall()
@@ -551,7 +923,13 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
         verdicts: dict[str, int] = {}
         regrets: dict[str, int] = {}
         channels: dict[str, int] = {}
+        legacy_captures: list[float] = []
         captures: list[float] = []
+        terminal_cash: list[float] = []
+        cash_by_asset: dict[str, list[float]] = {}
+        capture_metric_versions: dict[str, int] = {}
+        capture_unavailable_reasons: dict[str, int] = {}
+        capture_coverage: dict[str, int] = {}
         maes: list[float] = []
         holds: list[float] = []
         capture_field_absent = 0
@@ -573,9 +951,54 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
                 capture_values = _numbers([payload.get("capture_ratio")])
                 if "capture_ratio" not in payload:
                     capture_field_absent += 1
-                if capture_values:
+                legacy_version = payload.get("capture_metric_version")
+                capture_payload = dict(payload)
+                overlay = overlays.get(row["position_id"])
+                if overlay is not None:
+                    capture_payload.update({k: overlay[k] for k in CASH_CAPTURE_KEYS if k in overlay})
+                metric_version = capture_payload.get("capture_metric_version")
+                _bump(capture_metric_versions, str(metric_version or "legacy_unversioned"))
+                _bump(capture_coverage, str(capture_payload.get("capture_coverage") or "unproven"))
+                if metric_version == "cash_capture.v2":
+                    try:
+                        validate_cash_capture_v2(capture_payload)
+                    except (ValueError, TypeError):
+                        _bump(capture_unavailable_reasons, "invalid_capture_contract")
+                    else:
+                        if overlay is None:
+                            _bump(capture_unavailable_reasons, "capture_visibility_unproven")
+                        else:
+                            if capture_payload["capture_status"] == "available":
+                                captures.append(capture_payload["capture_ratio"])
+                            else:
+                                _bump(capture_unavailable_reasons, capture_payload["capture_reason"])
+                            amount = _numbers([capture_payload.get("capture_terminal_net_pnl")])
+                            if amount:
+                                terminal_cash.extend(amount)
+                                asset = str(capture_payload.get("capture_quote_asset") or "unspecified")
+                                cash_by_asset.setdefault(asset, []).extend(amount)
+                elif metric_version == "cash_capture.v1":
+                    # v1 proves terminal cash only. A ratio on that version is invalid,
+                    # even if a malformed payload claims status='available'. A later path
+                    # metric needs its own explicit interpretation/coverage contract.
+                    reason = str(payload.get("capture_reason") or "capture_reason_missing")
+                    if payload.get("capture_ratio") is not None:
+                        reason = "unexpected_ratio_for_terminal_only_metric"
+                    _bump(capture_unavailable_reasons, reason)
+                    if (payload.get("capture_basis") == "position_lifecycle_net_cash_quote"
+                            and payload.get("capture_coverage") == "terminal_only"
+                            and payload.get("capture_status") == "unavailable"
+                            and reason == "liquidatable_cash_path_not_recorded"):
+                        terminal_cash.extend(_numbers([payload.get("capture_terminal_net_pnl")]))
+                        cash_by_asset.setdefault("unspecified", []).extend(
+                            _numbers([payload.get("capture_terminal_net_pnl")]))
+                else:
+                    _bump(capture_unavailable_reasons,
+                          "legacy_unit_and_coverage_unproven" if not metric_version
+                          else "unsupported_capture_metric_version")
+                if capture_values and not legacy_version:
                     capture = capture_values[0]
-                    captures.append(capture)
+                    legacy_captures.append(capture)
                     _bump(
                         capture_policy_versions,
                         str(payload.get("review_code_digest") or "legacy_unversioned"),
@@ -663,28 +1086,46 @@ def outcomes_section(learning_db: Path, kst_day: str) -> dict:
                 "missing": len(rows) - len(captures),
                 "field_absent": capture_field_absent,
                 "median": _median(captures),
-                "minimum": round(min(captures), 6) if captures else None,
-                "maximum": round(max(captures), 6) if captures else None,
-                "negative": sum(1 for value in captures if value < 0.0),
-                "below_minus_one": sum(1 for value in captures if value < -1.0),
-                "negative_causes": _census(capture_negative_causes),
-                "formula_mismatches": capture_formula_mismatches,
+                "minimum": min(captures) if captures else None,
+                "maximum": max(captures) if captures else None,
+                "negative": sum(value < 0 for value in captures),
+                "below_minus_one": sum(value < -1 for value in captures),
+                "read_error": capture_read_error,
+                "unavailable_reasons": _census(capture_unavailable_reasons),
+                "coverage": _census(capture_coverage),
+                "terminal_cash": {"n": len(terminal_cash), "unit": "quote currency",
+                                  "sum": (math.fsum(terminal_cash)
+                                          if terminal_cash and len(cash_by_asset) == 1 else None)},
+                "terminal_cash_by_asset": {
+                    asset: {"n": len(values), "sum": math.fsum(values)}
+                    for asset, values in sorted(cash_by_asset.items())
+                },
                 "definition": {
                     "policy_version": CAPTURE_RATIO_POLICY_VERSION,
                     "introduced_on": CAPTURE_RATIO_INTRODUCED_ON,
-                    "numerator": "realized_net_r",
-                    "numerator_unit": "EntryR",
-                    "denominator": "peak_favorable_r_when_positive",
-                    "denominator_unit": "EntryR",
+                    "numerator": "terminal_net_pnl",
+                    "numerator_unit": "quote currency",
+                    "denominator": "peak_observed_book_taker_net_cash_when_positive",
+                    "denominator_unit": "quote currency",
                     "result_unit": "ratio",
                     "negative_policy": "preserve_unclamped",
-                    "policy_cohort_field": "review_code_digest",
+                    "policy_cohort_field": "capture_metric_version",
                 },
-                "policy_versions": _census(capture_policy_versions),
-                "cause_note": (
-                    "음수는 수익권(MFE>0)을 거친 뒤 손실로 종결된 값이며 보존한다. "
-                    "-1 미만은 작은 양의 MFE 분모보다 실현 손실 절대값이 커서 발생할 수 있다."
-                ),
+                "policy_versions": _census(capture_metric_versions),
+                "cause_note": "관측 호가와 종결 현금의 비교입니다. 관측 사이 시장 전체의 최대값은 미확인입니다.",
+                "legacy_ratio": {
+                    "n": len(legacy_captures),
+                    "median": _median(legacy_captures),
+                    "minimum": min(legacy_captures) if legacy_captures else None,
+                    "maximum": max(legacy_captures) if legacy_captures else None,
+                    "negative": sum(1 for value in legacy_captures if value < 0),
+                    "below_minus_one": sum(1 for value in legacy_captures if value < -1),
+                    "negative_causes": _census(capture_negative_causes),
+                    "formula_mismatches": capture_formula_mismatches,
+                    "policy_versions": _census(capture_policy_versions),
+                    "basis": "BlendedR / decision-sampled EntryR; comparability unproven",
+                    "use_for_capture_or_policy": False,
+                },
             },
             "holding_seconds_median": _median(holds),
             "by_strategy": [
@@ -961,6 +1402,42 @@ def watch_defer_counts(watch_db: Optional[Path], start: datetime, end: datetime)
 # ── 절 4. market_view (노출 예산 · 선택 상태 · 05 후보 보류) ─────────────────────────
 
 
+def _observation_history_window(
+    connection: sqlite3.Connection, start: datetime, end: datetime,
+) -> list[sqlite3.Row]:
+    """All frame revisions observed in [start,end) and known strictly before end.
+
+    This census counts rows, not latest projections. Legacy unknown physical
+    clocks use captured-at; written but unsealed rows are never counted.
+    """
+    with observation_read_snapshot(connection) as cursor:
+        columns = {row["name"] for row in cursor.execute(
+            "PRAGMA table_info(observation_snapshots)"
+        )}
+        clocks = {"written_at", "visible_at"} & columns
+        if clocks and len(clocks) != 2:
+            raise sqlite3.DatabaseError("unsupported partial observation knowledge-clock schema")
+        clause, _ = _observation_visibility(None, has_clocks=bool(clocks))
+        clause += " AND observed_at>=? AND observed_at<? AND captured_at<?"
+        args = (start.timestamp(), end.timestamp(), end.timestamp())
+        if clocks:
+            clause += " AND (written_at IS NULL OR written_at<?) AND (visible_at IS NULL OR visible_at<?)"
+            args += (end.timestamp(), end.timestamp())
+        return cursor.execute(
+            "SELECT * FROM observation_snapshots WHERE " + clause, args,
+        ).fetchall()
+
+
+def _observation_count_units(rows: Sequence[sqlite3.Row]) -> dict:
+    unique = len({(row["symbol"], row["observed_at"]) for row in rows})
+    return {
+        "count_unit": "observation_frame_revision_rows",
+        "unique_observations": unique,
+        "extra_revisions": len(rows) - unique,
+        "knowledge_cutoff": "strictly_before_window_end",
+    }
+
+
 def market_view_section(
     snapshots_db: Path, start: datetime, end: datetime, *, watch_db: Optional[Path] = None
 ) -> dict:
@@ -978,11 +1455,7 @@ def market_view_section(
 
     def run(connection: sqlite3.Connection) -> dict:
         out = _section("관측 스냅샷(행)")
-        rows = connection.execute(
-            "SELECT market_view_json FROM observation_snapshots "
-            "WHERE observed_at >= ? AND observed_at < ?",
-            (start.timestamp(), end.timestamp()),
-        ).fetchall()
+        rows = _observation_history_window(connection, start, end)
         recorded = 0
         active = 0
         unreadable = 0
@@ -1020,6 +1493,7 @@ def market_view_section(
             "available": True,
             "reason": None if rows else "이 창에 관측 스냅샷 없음",
             "snapshots": len(rows),
+            **_observation_count_units(rows),
             "with_market_view": recorded,
             "without_market_view": len(rows) - recorded,
             "unreadable": unreadable,
@@ -2043,12 +2517,7 @@ def data_quality_section(snapshots_db: Path, start: datetime, end: datetime) -> 
 
     def run(connection: sqlite3.Connection) -> dict:
         out = _section("관측 스냅샷(행)")
-        rows = connection.execute(
-            "SELECT symbol, data_health, level_book_quality, mark_price, index_price, "
-            "obi_json, tick_as_of FROM observation_snapshots "
-            "WHERE observed_at >= ? AND observed_at < ?",
-            (start.timestamp(), end.timestamp()),
-        ).fetchall()
+        rows = _observation_history_window(connection, start, end)
         health: dict[str, int] = {}
         quality: dict[str, int] = {}
         symbols: dict[str, int] = {}
@@ -2064,6 +2533,7 @@ def data_quality_section(snapshots_db: Path, start: datetime, end: datetime) -> 
             "available": True,
             "reason": None if rows else "이 창에 관측 스냅샷 없음",
             "snapshots": len(rows),
+            **_observation_count_units(rows),
             "data_health": _census(health),
             "level_book_quality": _census(quality),
             "by_symbol": _census(symbols),
@@ -2246,7 +2716,11 @@ def build_report(
         "weapon_states": weapon_states,
         "thresholds": dials,
         "fills": fills_section(base / "runtime.sqlite3", day),
-        "outcomes": outcomes_section(base / "learning.sqlite3", day),
+        "account_reconciliation": account_reconciliation_section(base / "runtime.sqlite3"),
+        "trade_campaigns": trade_campaigns_section(base / "runtime.sqlite3", as_of=moment),
+        "campaign_lineage": campaign_lineage_section(base / "runtime.sqlite3", base / "learning.sqlite3",
+            base / "risk_decisions.sqlite3", as_of=moment),
+        "outcomes": outcomes_section(base / "learning.sqlite3", day, as_of=moment),
         "sample_sufficiency": sample_sufficiency(base / "learning.sqlite3", day),
         "risk_census": risk_census_section(base / "risk_decisions.sqlite3", start, end),
         "market_view": market_view_section(
@@ -2354,9 +2828,34 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
             f"(n={capture.get('n')}/{outcomes.get('closes')}, 음수 {capture.get('negative')}, "
             f"<-1 {capture.get('below_minus_one')})"
         )
+        if capture.get("cause_note"):
+            lines.append(str(capture["cause_note"]))
         out.append("\n".join(lines))
     else:
         out.append(f"📊 성적 — 미확인: {outcomes.get('reason')}")
+
+    campaigns = report.get("trade_campaigns") or {}
+    if campaigns.get("available"):
+        body = [f"캠페인(조회 시점 생애누적) — {campaigns.get('campaign_count')}개 · "
+                f"완결 표본 {_num(campaigns.get('settled_sample_count'), 0)} · "
+                f"coverage {campaigns.get('coverage')}"]
+        for campaign_id, item in list(campaigns.get("campaigns", {}).items())[:2]:
+            body.append(f"{item.get('symbol') or campaign_id}: 실제 현금 {_num(item.get('net_cash'))} · "
+                f"누적 R {_num(item.get('campaign_net_r'), 3)} / "
+                f"닫힌 slice R {_num(item.get('closed_slice_net_r'), 3)} · {item.get('coverage')}")
+        body.append("보고일 하루 성과와 별도 · funding/주문/배분 증명 결측은 미확인")
+        out.append("\n".join(body))
+    elif campaigns:
+        out.append(f"캠페인 — 미확인: {campaigns.get('reason')}")
+
+    lineage = report.get("campaign_lineage") or {}
+    if lineage.get("available"):
+        counts = lineage.get("status_counts") or {}
+        out.append(f"실행 근거 연결 — 누락 {counts.get('gap', 0)} · 불일치 {counts.get('conflict', 0)} · "
+            f"미실행 대기 {counts.get('pending_execution', 0)} · 과거 증명 미확인 {counts.get('legacy_unverified', 0)}\n"
+            "연결 상태 수이며 거래 표본 수가 아닙니다")
+    elif lineage:
+        out.append(f"실행 근거 연결 — 미확인: {lineage.get('reason')}")
 
     fills = report.get("fills") or {}
     if fills.get("available"):
@@ -2373,6 +2872,15 @@ def _blocks(report: Mapping[str, Any]) -> list[str]:
         )
     else:
         out.append(f"🎯 체결 — 미확인: {fills.get('reason')}")
+
+    reconciliation = report.get("account_reconciliation") or {}
+    if reconciliation.get("available"):
+        status = "일치" if reconciliation.get("reconciled") else "불일치"
+        out.append(
+            f"계좌 대사(조회 시점 누적) — {status} · 열린 포지션 "
+            f"{reconciliation.get('open_position_count')}개 · "
+            "평가자산은 같은 시점 가격이 없어 미측정"
+        )
 
     risk = report.get("risk_census") or {}
     if risk.get("available"):

@@ -217,6 +217,9 @@ def build_symbol_snapshot(
     # Preserve the historical frame identity when no settlement source was mounted.  A non-empty
     # settlement set is raw point-in-time market evidence (not a candle-derived advisory), so it
     # must participate in identity; the absent optional source must not rewrite every legacy frame.
+    witnesses = market_conditions.witnesses_json()
+    if witnesses is not None:
+        identity["condition_witnesses"] = json.loads(witnesses)
     if funding_settlements:
         identity["funding_settlements"] = [
             {

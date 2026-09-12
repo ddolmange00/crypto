@@ -133,8 +133,11 @@ class _RaisingBracket:
 
 
 def _manage_pipeline(
-    assembled, *, bracket_source=None, disqualifier_config=None, flow_reads_source=None
+    assembled, *, bracket_source=None, disqualifier_config=None, flow_reads_source=None,
+    capture_manifest=None,
 ):
+    # ``capture_manifest`` defaults to None (no coordinator) like most unit scopes; pass the real
+    # manifest to exercise the capture-receipt lanes the composition root always wires.
     return ManageExecutionPipeline(
         effect_store=assembled.effect_store,
         scenario_store=assembled.scenario_store,
@@ -149,6 +152,7 @@ def _manage_pipeline(
         latency_adverse_move_bps=0.0,
         disqualifier_config=disqualifier_config,
         flow_reads_source=flow_reads_source,
+        capture_manifest=capture_manifest,
     )
 
 

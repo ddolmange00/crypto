@@ -8,7 +8,10 @@ untouched session POC, the magnet thesis is consumed and the scenario is void.
 
 from __future__ import annotations
 
-from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
+from auto_trade.entry.invalidation import (
+    ClosedBarTerminalEvaluator,
+    closed_boundary_invalidation_evaluator,
+)
 from auto_trade.entry.trigger import mark_inside_band_evaluator
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
@@ -63,7 +66,11 @@ TRIGGER_EVALUATORS = {
     ): mark_inside_band_evaluator,
 }
 INVALIDATION_EVALUATORS = {
-    "closed_break_or_poc_pretouch": naked_poc_magnet_invalidation_evaluator,
+    # Candle-only composite: entry folds post-birth terminal events while direct
+    # calls retain the existing latest-close / post-birth POC-touch contract.
+    "closed_break_or_poc_pretouch": ClosedBarTerminalEvaluator(
+        naked_poc_magnet_invalidation_evaluator, context_bars=0
+    ),
 }
 
 

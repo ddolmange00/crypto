@@ -24,6 +24,10 @@ from auto_trade.learn.capture_completeness import CaptureResult, CaptureStatus
 from auto_trade.learn.exit_review import ExitReviewRecord
 from auto_trade.learn.risk_decisions import RiskDecisionRecord, RiskVerdict
 from auto_trade.manage.journal import ManageDecisionRecord, decision_record_digest
+from auto_trade.manage.models import ManageAction
+from auto_trade.infra.trade_campaign_ledger import (
+    CampaignManagementSnapshot, CampaignManagementReceipt,
+)
 
 
 class EdgeStatus(str, Enum):
@@ -42,6 +46,7 @@ class ClosureStatus(str, Enum):
     POSITION_CLOSED = "position_closed"
     GAP = "gap"
     PENDING_CROSS_WAL = "pending_cross_wal"
+    PENDING_EXECUTION = "pending_execution"
     CONFLICT = "conflict"
     LEGACY_UNVERIFIED = "legacy_unverified"
 
@@ -115,6 +120,12 @@ class ManageDecisionReader(Protocol):
     def records(self) -> Tuple[ManageDecisionRecord, ...]: ...
 
 
+class CampaignManagementReader(Protocol):
+    def records_with_inputs(self, *, as_of: datetime) -> tuple[
+        tuple[CampaignManagementSnapshot, CampaignManagementReceipt], ...
+    ]: ...
+
+
 class ExecutionTraceReader(Protocol):
     def read_execution_traces(self, *, as_of: datetime) -> tuple[ExecutionTraceV1, ...]: ...
 
@@ -184,6 +195,165 @@ def _trace_matches_allowed_risk(
         and trace.source_approval_id == record.approval_id
         and trace.source_reservation_id == record.reservation_id
     )
+
+
+def _campaign_index(records, as_of):
+    """Index source-reader-verified history, retaining original cuts and identities."""
+    indexed = {}
+    for snapshot, receipt in records:
+        if receipt.visible_at is None or max(
+                receipt.source_cutoff, receipt.written_at, receipt.visible_at) > as_of:
+            continue
+        if (snapshot.input_digest, snapshot.view.trade_campaign_id, snapshot.view.revision,
+                snapshot.thesis_root_id, snapshot.source_cutoff) != (
+                receipt.input_digest, receipt.trade_campaign_id, receipt.revision,
+                receipt.thesis_root_id, receipt.source_cutoff):
+            raise ValueError("campaign snapshot and receipt identity differ")
+        for decision in receipt.decisions:
+            key = (receipt.trade_campaign_id, receipt.revision, decision.decision_id)
+            value = (snapshot, receipt, decision)
+            if key in indexed and indexed[key] != value:
+                raise ValueError("conflicting campaign decision records")
+            indexed[key] = value
+    return indexed
+
+
+def _campaign_trace_edges(trace, indexed):
+    """Historical provenance only: expiry today cannot erase an accepted old fill."""
+    ref = trace.campaign_dispatch_ref
+    if ref is None:
+        return (), None
+    key = (ref.campaign_id, ref.campaign_revision, ref.decision_id)
+    item = indexed.get(key)
+    if item is None:
+        return (_edge("campaign_selection", EdgeStatus.MISSING, ref.decision_id,
+                      "exact sealed campaign revision is unavailable at this cut"),), ClosureStatus.GAP
+    snapshot, receipt, decision = item
+    if receipt.selection_digest is None:
+        return (_edge("campaign_selection", EdgeStatus.LEGACY_UNVERIFIED, ref.decision_id,
+                      "historical selection has no recorded digest"),), ClosureStatus.LEGACY_UNVERIFIED
+    plan = decision.campaign_plan
+    parent = next((p for p in snapshot.view.parents if p.position_id == trace.position_id), None)
+    expected_action = ("add" if decision.action is ManageAction.ADD_PARTIAL else
+                       "reduce" if decision.action in (ManageAction.PARTIAL_EXIT,
+                           ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY) else None)
+    conflict = (parent is None or decision.position_id != trace.position_id or plan is None
+        or trace.action.value != expected_action or decision.position_version != parent.position_version
+        or (plan.trade_campaign_id, plan.campaign_revision, plan.target_decision_revision,
+            plan.target_binding_digest) != (receipt.trade_campaign_id, receipt.revision,
+                snapshot.target.decision_revision, snapshot.target.binding_digest)
+        or plan.requested_quantity is None or trace.requested_quantity <= 0
+        or not math.isfinite(trace.requested_quantity)
+        or (trace.requested_quantity > plan.requested_quantity and not math.isclose(
+            trace.requested_quantity, plan.requested_quantity, rel_tol=1e-12, abs_tol=0))
+        or trace.prepared_at is None or trace.prepared_at < receipt.visible_at)
+    edges = [_edge("campaign_selection", EdgeStatus.PRESENT, receipt.selection_digest),
+             _edge("campaign_target", EdgeStatus.PRESENT, snapshot.target.binding_digest)]
+    if expected_action == "reduce":
+        conflict |= trace.source_decision_id != decision.decision_id or ref.origin_revision is not None
+        if parent is not None and parent.desired_decision is not None:
+            edges.append(_edge("normal_manage_source", EdgeStatus.PRESENT,
+                               parent.desired_decision.decision_id))
+    elif expected_action == "add":
+        origin = None if plan is None else plan.add_origin
+        if origin is None:
+            conflict |= ref.origin_revision is not None
+            origin_item = item
+        else:
+            conflict |= (ref.origin_revision, ref.origin_decision_id) != (origin.revision, origin.decision_id)
+            origin_item = indexed.get((ref.campaign_id, origin.revision, origin.decision_id))
+        if origin_item is None:
+            return tuple(edges) + (_edge("campaign_add_origin", EdgeStatus.MISSING,
+                ref.origin_decision_id, "original election is unavailable at this cut"),), ClosureStatus.GAP
+        original_snapshot, original_receipt, original_decision = origin_item
+        if original_receipt.selection_digest is None:
+            return tuple(edges) + (_edge("campaign_add_origin", EdgeStatus.LEGACY_UNVERIFIED,
+                original_decision.decision_id),), ClosureStatus.LEGACY_UNVERIFIED
+        raw = next((p.get("add_intent") for p in json.loads(original_snapshot.input_json)["plans"]
+                    if p["position_id"] == trace.position_id), None)
+        current_raw = next((p.get("add_intent") for p in json.loads(snapshot.input_json)["plans"]
+                            if p["position_id"] == trace.position_id), None)
+        original_plan = original_decision.campaign_plan
+        conflict |= (raw is None or original_decision.action is not ManageAction.ADD_PARTIAL
+            or original_plan is None or original_plan.add_origin is not None
+            or original_decision.position_id != trace.position_id)
+        if raw is not None and original_plan is not None:
+            conflict |= ((trace.source_intent_id, trace.source_intent_digest, trace.source_decision_id) != (
+                raw["manage_intent_id"], raw["payload_digest"], raw["decision_id"])
+                or (current_raw is not None and current_raw != raw)
+                or (current_raw is None and origin is None)
+                or original_plan.planned_add_leg_id != raw["planned_add_leg_id"]
+                or original_plan.requested_quantity is None
+                or trace.requested_quantity > original_plan.requested_quantity
+                or trace.prepared_at is None
+                or trace.prepared_at < datetime.fromisoformat(raw["created_at"])
+                or trace.prepared_at >= datetime.fromisoformat(raw["expires_at"]))
+            if origin is not None:
+                conflict |= (origin.quantity_cap != original_plan.requested_quantity
+                    or origin.expires_at != datetime.fromisoformat(raw["expires_at"]))
+        edges.append(_edge("campaign_add_origin", EdgeStatus.PRESENT, original_receipt.selection_digest))
+    if conflict:
+        edges.append(_edge("campaign_order_identity", EdgeStatus.CONFLICT, trace.client_order_id,
+                           "order parent/action/quantity/original intent differs from its sealed selection"))
+        return tuple(edges), ClosureStatus.CONFLICT
+    edges.append(_edge("campaign_order_identity", EdgeStatus.PRESENT, trace.client_order_id))
+    return tuple(edges), None
+
+
+def _normal_decision_matches(record, decision):
+    return (record.decision_id, record.position_id, record.frame_id, record.position_version,
+            record.situation, record.action, record.route, record.suppressed_situations) == (
+        decision.decision_id, decision.position_id, decision.frame_id, decision.position_version,
+        decision.situation.value, decision.action.value, decision.required_downstream_route.value,
+        tuple(s.value for s in decision.suppressed_situations))
+
+
+def _residual_protection_edge(position_id, traces):
+    """Compare stop remainder with independent signed, unique physical fills.
+
+    Parent topology is derived from child facts by the execution reader. Matching
+    those two views alone cannot prove coverage of the actual remaining position.
+    This is total physical coverage, not an invented per-layer allocation proof.
+    """
+    own = {}
+    fill_owners = {}
+    for trace in traces:
+        if trace.position_id != position_id:
+            continue
+        if trace.client_order_id in own and own[trace.client_order_id] != trace:
+            return _edge("residual_protection_quantity", EdgeStatus.CONFLICT,
+                reason="conflicting duplicate physical order"), ClosureStatus.CONFLICT
+        own[trace.client_order_id] = trace
+        for event in trace.fill_event_ids:
+            if event in fill_owners and fill_owners[event] != trace.client_order_id:
+                return _edge("residual_protection_quantity", EdgeStatus.CONFLICT,
+                    reason="one physical fill belongs to multiple orders"), ClosureStatus.CONFLICT
+            fill_owners[event] = trace.client_order_id
+    if any(t.state_clock_quality != "pit_complete" for t in own.values()):
+        return _edge("residual_protection_quantity", EdgeStatus.LEGACY_UNVERIFIED,
+            reason="physical fill/protection state is not PIT complete"), ClosureStatus.LEGACY_UNVERIFIED
+    quantities = []
+    stops = []
+    for trace in own.values():
+        quantity = trace.cumulative_filled_quantity
+        if not math.isfinite(quantity) or quantity < 0 or (bool(trace.fill_event_ids) != (quantity > 0)):
+            return _edge("residual_protection_quantity", EdgeStatus.CONFLICT,
+                reason="physical fill identities and cumulative quantity disagree"), ClosureStatus.CONFLICT
+        if trace.action.value in {"entry", "add", "reduce", "protect"}:
+            quantities.append(quantity * (1 if trace.action.value in {"entry", "add"} else -1))
+        if (trace.action.value == "protect" and trace.order_kind is OrderKind.STOP_MARKET
+                and trace.projection_status in {"new", "partially_filled"}):
+            remainder = trace.requested_quantity - quantity
+            if not math.isfinite(remainder) or remainder <= 0:
+                return _edge("residual_protection_quantity", EdgeStatus.CONFLICT,
+                    reason="active stop has no positive executable remainder"), ClosureStatus.CONFLICT
+            stops.append(remainder)
+    residual, protected = math.fsum(quantities), math.fsum(stops)
+    tolerance = 8 * max((math.ulp(abs(q)) for q in quantities), default=0.0)
+    equal = residual > 0 and protected > 0 and math.isclose(residual, protected, rel_tol=1e-12, abs_tol=tolerance)
+    return _edge("residual_protection_quantity", EdgeStatus.PRESENT if equal else EdgeStatus.CONFLICT,
+        reason=f"physical_remaining={residual:.17g};active_stop_remaining={protected:.17g}"), (
+            None if equal else ClosureStatus.CONFLICT)
 
 
 def _execution_edges(
@@ -482,6 +652,7 @@ def build_join_closure_manifests(
     calibration_outcomes: Iterable[CalibrationOutcomeRefV1] = (),
     calibration_position_ids: Iterable[str] = (),
     exit_reviews: Iterable[ExitReviewRecord] = (),
+    campaign_records: Iterable[tuple[CampaignManagementSnapshot, CampaignManagementReceipt]] = (),
 ) -> Tuple[JoinClosureManifestV1, ...]:
     """Union-root join that preserves risk-only and effect-only orphans.
 
@@ -492,6 +663,7 @@ def build_join_closure_manifests(
         raise ValueError("as_of must be timezone-aware")
     risks = tuple(record for record in risk_records if record.available_at <= as_of)
     manages = tuple(record for record in manage_records if record.available_at <= as_of)
+    campaigns = _campaign_index(campaign_records, as_of)
     traces = tuple(execution_traces)
     trace_ids = frozenset(item.client_order_id for item in traces)
     fill_ids_by_position: dict[str, frozenset[str]] = {}
@@ -724,6 +896,24 @@ def build_join_closure_manifests(
             if trace.position_id == record.position_id
             and trace.action.value == record.directive_action
         )
+        refinements = tuple(sorted({decision.decision_id
+            for snapshot, receipt, decision in campaigns.values()
+            if receipt.selection_digest is not None
+            and decision.position_id == record.position_id
+            and any(p.position_id == record.position_id and p.desired_decision is not None
+                and _normal_decision_matches(record, p.desired_decision)
+                for p in snapshot.view.parents)}))
+        if not decision_matches and refinements:
+            results.append(JoinClosureManifestV1(
+                as_of=as_of, root_kind="manage", root_id=record.decision_id,
+                root_digest=decision_record_digest(record), source_decision_id=record.decision_id,
+                client_order_id=None, position_id=record.position_id, fill_event_ids=(),
+                edges=(_edge("manage_decision", EdgeStatus.PRESENT, record.decision_id),
+                    _edge("campaign_refinement", EdgeStatus.PRESENT, _id_set_digest(refinements),
+                          "execution belongs to the separately sealed campaign selection"),
+                    _edge("effect", EdgeStatus.NOT_APPLICABLE)),
+                closure_status=ClosureStatus.COMPLETE_NO_EFFECT))
+            continue
         if len(matches) != 1:
             conflict = bool(decision_matches)
             duplicate = len(matches) > 1
@@ -820,6 +1010,41 @@ def build_join_closure_manifests(
     for trace in traces:
         if trace.client_order_id in consumed_orders:
             continue
+        if trace.action.value == "reduce" and trace.campaign_dispatch_ref is not None:
+            provenance, provenance_status = _campaign_trace_edges(trace, campaigns)
+            if sum(t.campaign_dispatch_ref == trace.campaign_dispatch_ref for t in traces) != 1:
+                provenance += (_edge("campaign_attempt_count", EdgeStatus.CONFLICT,
+                    reason="one reduce selection produced multiple execution attempts"),)
+                provenance_status = ClosureStatus.CONFLICT
+            execution_edges, status = _execution_edges(
+                trace, outcome=outcome_by_position.get(trace.position_id),
+                legacy_outcome_present=trace.position_id in legacy_outcome_ids,
+                outcome_source_conflict=outcome_conflicts.get(trace.position_id, False),
+                review=review_by_position.get(trace.position_id),
+                review_source_conflict=review_conflicts.get(trace.position_id, False), risk_required=False)
+            if trace.fill_event_ids and trace.position_open and trace.projection_status != "partially_filled":
+                # Current residual protection is carried by each actual ENTRY/ADD
+                # parent's PIT projection, not by the reduction's former plan.
+                funded = tuple(p for p in traces if p.position_id == trace.position_id
+                    and p.action.value in {"entry", "add"} and p.fill_event_ids)
+                children = tuple(p for p in traces if p.position_id == trace.position_id
+                    and p.action.value == "protect" and p.order_kind is OrderKind.STOP_MARKET
+                    and p.projection_status in {"new", "partially_filled"})
+                topology = tuple((p.client_order_id, child_id, quantity) for p in funded
+                                 for child_id, quantity in p.active_protection_quantities)
+                execution_edges, status = _require_protection_children(execution_edges, status,
+                    expected=True, expected_topology=topology, children=children)
+            ref = trace.campaign_dispatch_ref
+            results.append(JoinClosureManifestV1(as_of=as_of, root_kind="campaign_manage",
+                root_id=ref.decision_id, root_digest=next((e.evidence_id for e in provenance
+                    if e.edge == "campaign_selection" and e.status is EdgeStatus.PRESENT), None),
+                source_decision_id=trace.source_decision_id, client_order_id=trace.client_order_id,
+                position_id=trace.position_id, fill_event_ids=trace.fill_event_ids,
+                edges=provenance + (_edge("risk", EdgeStatus.NOT_APPLICABLE),) + execution_edges,
+                closure_status=(ClosureStatus.CONFLICT if status is ClosureStatus.CONFLICT
+                    else provenance_status or status)))
+            consumed_orders.add(trace.client_order_id)
+            continue
         if (
             trace.action.value == "protect"
             and
@@ -891,7 +1116,53 @@ def build_join_closure_manifests(
                 ),
             )
         )
-    return tuple(results)
+    # ADD keeps its original Risk root and denominator. Campaign lineage only
+    # adds evidence to that same result; it never creates a second fill outcome.
+    trace_by_id = {t.client_order_id: t for t in traces}
+    decorated = []
+    for result in results:
+        trace = trace_by_id.get(result.client_order_id)
+        if trace is not None and trace.campaign_dispatch_ref is not None and trace.action.value == "add":
+            evidence, status = _campaign_trace_edges(trace, campaigns)
+            result = replace(result, edges=result.edges + evidence,
+                closure_status=(ClosureStatus.CONFLICT if ClosureStatus.CONFLICT in (result.closure_status, status)
+                    else result.closure_status if result.closure_status is ClosureStatus.GAP
+                    else status or result.closure_status))
+        if (trace is not None and trace.fill_event_ids and trace.position_open
+                and result.root_kind in {"risk", "manage", "campaign_manage"}):
+            coverage_edge, coverage_status = _residual_protection_edge(trace.position_id, traces)
+            covered_edges = tuple(replace(edge, status=coverage_edge.status, reason=coverage_edge.reason)
+                if edge.edge == "protection_children" and edge.status is EdgeStatus.PRESENT
+                    and coverage_status is not None else edge for edge in result.edges)
+            result = replace(result, edges=covered_edges + (coverage_edge,),
+                closure_status=(ClosureStatus.CONFLICT if ClosureStatus.CONFLICT in (
+                    result.closure_status, coverage_status) else result.closure_status
+                    if result.closure_status is ClosureStatus.GAP else coverage_status or result.closure_status))
+        decorated.append(result)
+    referenced = {(t.campaign_dispatch_ref.campaign_id, t.campaign_dispatch_ref.campaign_revision,
+        t.campaign_dispatch_ref.decision_id) for t in traces if t.campaign_dispatch_ref is not None}
+    for key, (snapshot, receipt, decision) in campaigns.items():
+        if key in referenced or decision.action not in (ManageAction.ADD_PARTIAL,
+                ManageAction.PARTIAL_EXIT, ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
+            continue
+        # An election is not a fill. Preserve crash/deferral/censoring in the
+        # census instead of silently dropping selections with no prepared order.
+        resumed = tuple(sorted({t.client_order_id for t in traces if t.campaign_dispatch_ref is not None
+            and (t.campaign_dispatch_ref.campaign_id, t.campaign_dispatch_ref.origin_revision,
+                 t.campaign_dispatch_ref.origin_decision_id) == key}))
+        decorated.append(JoinClosureManifestV1(as_of=as_of, root_kind="campaign_selection",
+            root_id=decision.decision_id, root_digest=receipt.selection_digest,
+            source_decision_id=decision.decision_id, client_order_id=None,
+            position_id=decision.position_id, fill_event_ids=(),
+            edges=(_edge("campaign_selection", EdgeStatus.PRESENT if receipt.selection_digest
+                        else EdgeStatus.LEGACY_UNVERIFIED, receipt.selection_digest),
+                _edge("effect", EdgeStatus.NOT_APPLICABLE if resumed else EdgeStatus.PENDING,
+                    _id_set_digest(resumed) if resumed else None,
+                    "original intent resumed under a later selection" if resumed else
+                    "no order prepared for this selection by as_of")),
+            closure_status=(ClosureStatus.LEGACY_UNVERIFIED if receipt.selection_digest is None else
+                ClosureStatus.COMPLETE_NO_EFFECT if resumed else ClosureStatus.PENDING_EXECUTION)))
+    return tuple(decorated)
 
 
 def read_join_closure_manifests(
@@ -904,6 +1175,7 @@ def read_join_closure_manifests(
     exit_review_store: Optional[ExitReviewReader] = None,
     capture_manifest: Optional[CaptureManifestReader] = None,
     capture_attempt_ids: Iterable[str] = (),
+    campaign_journal: Optional[CampaignManagementReader] = None,
 ) -> Tuple[JoinClosureManifestV1, ...]:
     """Offline source-store adapter; every source is read once at the caller's cut.
 
@@ -941,6 +1213,8 @@ def read_join_closure_manifests(
             if exit_review_store is None
             else tuple(exit_review_store.reviews(as_of=as_of))
         ),
+        campaign_records=(() if campaign_journal is None
+                          else campaign_journal.records_with_inputs(as_of=as_of)),
     )
     attempt_ids = tuple(str(value).strip() for value in capture_attempt_ids)
     if any(not value for value in attempt_ids) or len(attempt_ids) != len(set(attempt_ids)):
@@ -972,11 +1246,20 @@ def read_join_closure_manifests(
     }
 
     def capture_proves(manifest: JoinClosureManifestV1) -> bool:
+        missing = {edge.edge for edge in manifest.edges if edge.status is EdgeStatus.MISSING}
+        # There is no campaign capture plane today. An unrelated effect receipt
+        # cannot prove settlement of a missing selection, target or original PK.
+        if any(name.startswith("campaign_") for name in missing):
+            return False
         required = {
             edge_planes[edge.edge]
             for edge in manifest.edges
             if edge.status is EdgeStatus.MISSING and edge.edge in edge_planes
         }
+        if "decision_or_risk_root" in missing:
+            requires_risk = any(edge.edge == "reservation" and edge.status is not EdgeStatus.NOT_APPLICABLE
+                                for edge in manifest.edges)
+            required.add(CapturePlane.RISK_DECISION if requires_risk else CapturePlane.MANAGE_DECISION)
         if not required:
             return True
         scopes = {

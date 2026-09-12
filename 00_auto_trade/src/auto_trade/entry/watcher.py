@@ -10,7 +10,7 @@ from enum import Enum
 from typing import Optional
 
 from auto_trade.entry.idempotency import build_entry_intent
-from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
+from auto_trade.entry.invalidation import ClosedBarValidation, InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import (
     EntryEvent,
     EntryEventType,
@@ -18,7 +18,7 @@ from auto_trade.entry.lifecycle import (
     LegState,
     can_publish_setup_terminal,
 )
-from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot
@@ -54,6 +54,7 @@ class WatchResult:
     code: str
     event: Optional[EntryEvent] = None
     intent: Optional[EntryIntent] = None
+    validation: Optional[ValidationCursor] = None
 
     def __post_init__(self) -> None:
         if not self.code.strip():
@@ -73,6 +74,7 @@ def _event(
     runtime: LegRuntime,
     snapshot: SymbolSnapshot,
     kind: EntryEventType,
+    occurred_at: Optional[datetime] = None,
 ) -> EntryEvent:
     revision = runtime.revision + 1
     raw = "|".join(
@@ -91,7 +93,7 @@ def _event(
         leg_id=runtime.leg_id,
         kind=kind,
         revision=revision,
-        occurred_at=snapshot.captured_at,
+        occurred_at=occurred_at or snapshot.captured_at,
     )
 
 
@@ -130,6 +132,9 @@ def watch_leg(
     monotonic_now: Optional[float] = None,
     mark_freshness_policy: Optional[FreshnessPolicy] = None,
     quarter_cooloff_seconds: float = QUARTER_COOLOFF_SECONDS,
+    validation: Optional[ClosedBarValidation] = None,
+    validation_unavailable: bool = False,
+    decision_clock_unavailable: bool = False,
 ) -> WatchResult:
     # A non-finite or negative cooloff would silently turn the boundary gate into "never fire"
     # (inf) or "always fire" (negative) — refuse it loudly instead. The operator surface cannot
@@ -158,6 +163,13 @@ def watch_leg(
         return _defer("snapshot_precedes_scenario")
     if not can_publish_setup_terminal(runtime.state):
         return _noop("leg_not_watchable")
+    decision_at = snapshot.captured_at
+    if validation is not None:
+        if validation.cursor.contract_digest != invalidation_evaluators.validation_contract(scenario, leg):
+            raise ValueError("validation does not belong to scenario contract")
+        decision_at = max(decision_at, validation.cursor.available_at, now or decision_at)
+        if decision_at > (now or snapshot.captured_at):
+            raise ValueError("validation unavailable at decision time")
     trigger_reference = leg.trigger.not_before or scenario.created_at
     # TWO DISTINCT BOUNDS, deliberately kept separate (2026-07-22):
     #   * ``scenario.expires_at`` — the SETUP's lifetime. Now normally ``None``: a thesis dies when
@@ -176,7 +188,7 @@ def watch_leg(
         LegState.APPROACHING,
         LegState.ARMED,
     )
-    expired = triggerable and snapshot.captured_at >= leg_deadline
+    expired = triggerable and decision_at >= leg_deadline
     # DATA-QUALITY / ENTRY-SAFETY BOUNDARY (대표님 2026-07-21) — the same split 04 uses
     # (scenario/materializer.py), so the two lanes cannot drift apart.
     #
@@ -202,7 +214,7 @@ def watch_leg(
         return WatchResult(
             WatchAction.EVENT,
             "scenario_expired",
-            _event(runtime, snapshot, EntryEventType.EXPIRED),
+            _event(runtime, snapshot, EntryEventType.EXPIRED, decision_at),
         )
     if snapshot.data_health.state is DataHealthState.UNUSABLE:
         return _defer("data_unusable")
@@ -226,16 +238,27 @@ def watch_leg(
     # outside this lane.
 
     try:
-        invalidated = invalidation_evaluators.evaluate(scenario, leg, snapshot)
+        if validation_unavailable:
+            raise ValueError("closed invalidation history unavailable")
+        if validation is None:
+            invalidated = invalidation_evaluators.evaluate_since_creation(scenario, leg, snapshot)
+        else:
+            invalidated = validation.invalidated_at is not None
+            if not invalidated and validation.missing_range is not None:
+                raise ValueError("closed invalidation history incomplete")
     except ValueError:
         # Data insufficiency (no mark / no candles / bad cadence) — a legitimate, quiet defer.
         if expired:
             return WatchResult(
                 WatchAction.EVENT,
                 "scenario_expired",
-                _event(runtime, snapshot, EntryEventType.EXPIRED),
+                _event(runtime, snapshot, EntryEventType.EXPIRED, decision_at),
             )
-        return _defer("invalidation_rule_unavailable")
+        return _defer(
+            "decision_clock_unavailable" if decision_clock_unavailable else
+            "invalidation_history_incomplete" if validation is not None and validation.missing_range
+            else "invalidation_rule_unavailable"
+        )
     # A KeyError (unregistered rule) is DELIBERATELY not caught (E3b 협소화, 2026-08-01): a
     # registry gap is a configuration error that boot invariant ⑧ already fails closed on, and
     # letting it hide inside a quiet defer is exactly how 5/8 blueprints once died silently as
@@ -244,13 +267,13 @@ def watch_leg(
         return WatchResult(
             WatchAction.EVENT,
             "scenario_invalidated",
-            _event(runtime, snapshot, EntryEventType.INVALIDATED),
+            _event(runtime, snapshot, EntryEventType.INVALIDATED, decision_at),
         )
     if expired:
         return WatchResult(
             WatchAction.EVENT,
             "scenario_expired",
-            _event(runtime, snapshot, EntryEventType.EXPIRED),
+            _event(runtime, snapshot, EntryEventType.EXPIRED, decision_at),
         )
 
     # Setup invalidation/expiry stays observable after intent emission, but no later state may
@@ -258,6 +281,10 @@ def watch_leg(
     # producers; placing it above them was the E4b producer-loss root cause.
     if not triggerable:
         return _noop("leg_not_triggerable")
+    if decision_clock_unavailable:
+        # Previously known terminal facts above remain publishable. Only a new
+        # trigger needs a current clock with which to grade mark freshness.
+        return _defer("decision_clock_unavailable")
 
     if (
         leg.trigger.not_before is not None
@@ -306,7 +333,7 @@ def watch_leg(
         return WatchResult(
             WatchAction.EVENT,
             "leg_approached",
-            _event(runtime, snapshot, EntryEventType.APPROACHED),
+            _event(runtime, snapshot, EntryEventType.APPROACHED, decision_at),
         )
     if runtime.state is LegState.APPROACHING:
         if not assessment.confirmed:
@@ -314,7 +341,7 @@ def watch_leg(
         return WatchResult(
             WatchAction.EVENT,
             "leg_armed",
-            _event(runtime, snapshot, EntryEventType.ARMED),
+            _event(runtime, snapshot, EntryEventType.ARMED, decision_at),
         )
 
     if not assessment.confirmed:
@@ -351,13 +378,18 @@ def watch_leg(
         return _defer("quarter_boundary_cooloff")
     evidence = TriggerEvidence(
         frame_id=snapshot.frame_id,
-        observed_at=snapshot.captured_at,
+        observed_at=decision_at,
         evidence_refs=assessment.evidence_refs,
         facts={
             **assessment.facts,
             "trigger_event": leg.trigger.event,
             "trigger_confirmation": leg.trigger.confirmation,
             "trigger_timeframe": leg.trigger.timeframe,
+            **({
+                "validation_contract_digest": validation.cursor.contract_digest,
+                "validation_evaluated_through": validation.cursor.evaluated_through.isoformat(),
+                "validation_available_at": validation.cursor.available_at.isoformat(),
+            } if validation is not None else {}),
         },
         # 트리거가 선언한 확정 위치를 intent 로 관통시킨다 — 진입 레인은 evaluator 를 다시
         # 부를 수 없으므로(그 순간의 스냅샷이 없다) 이 사실은 여기서만 실릴 수 있다.
@@ -383,7 +415,7 @@ def watch_leg(
     return WatchResult(
         WatchAction.INTENT,
         "entry_intent_emitted",
-        _event(runtime, snapshot, EntryEventType.INTENT_EMITTED),
+        _event(runtime, snapshot, EntryEventType.INTENT_EMITTED, decision_at),
         intent,
     )
 

@@ -47,6 +47,14 @@ def _row_availability(row: sqlite3.Row) -> str:
     return value if value is not None else row["observed_at"]
 
 
+def _row_optional(row: sqlite3.Row, name: str):
+    """A column's value, or ``None`` when this row's schema predates the column."""
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
+
+
 def _aware(value: datetime, name: str) -> None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware")
@@ -347,11 +355,15 @@ class GraduationCandidate:
 
 
 # Declared semantic version of the graduation math (shrinkage form, LCB,
-# n_eff estimator, band cuts). Bump ONLY when a change alters what a stored
+# n_eff estimator, band cuts, SAMPLE GRAIN). Bump ONLY when a change alters what a stored
 # monotonicity proof attests to — cosmetic edits must not brick the store
 # (a whole-file byte digest did exactly that: any comment change invalidated
 # every persisted graduation proof).
-_CODE_DIGEST = "calibration-model-v1"
+#
+# v2 (2026-09-13, U2-1 S0): the sample unit moved from one POSITION ROW to one CAMPAIGN EPISODE
+# (:meth:`SqliteCalibrationStore._episodes`). Every statistic below is now folded on that grain, so
+# a proof written under v1 attests to a different estimator and must not be read as current.
+_CODE_DIGEST = "calibration-model-v2"
 
 # Raised when a store instance tries to write graduation evidence after ANOTHER instance rebound the
 # stored contract digests: its dials are no longer the store's dials, so the write would attach
@@ -394,6 +406,35 @@ def _upper_order_statistic(values: Sequence[float], quantile: float) -> float:
     ordered = sorted(values)
     index = min(len(ordered) - 1, math.ceil(quantile * len(ordered)) - 1)
     return ordered[max(0, index)]
+
+
+@dataclass(frozen=True)
+class _CellEpisode:
+    """One CAMPAIGN EPISODE — the unit every cell statistic is a sample OF (U2-1 S0).
+
+    A campaign can be legged into many positions, and each position writes its own observation row
+    carrying a RATIO (``net_r`` = its cash over its own risk). Averaging those ratios makes the
+    cell's edge depend on how the campaign happened to be cut: outcomes -1, -1, +1 average -0.333,
+    but slicing the winner into 100 equal-R positions moves the same cash to +0.961. This type is
+    that defect's fix — members are re-summed on CASH over CASH (the aggregation
+    ``learn/attribution.aggregate_trade_campaign_economics`` already uses for an actual campaign:
+    realized-to-date cash over deployed risk), so the episode's value is the same number no matter
+    how many rows it arrived in.
+
+    ``position_ids`` is retained because the proof digest must bind to the exact rows folded (a
+    re-legged campaign is a DIFFERENT sample even when its aggregate is identical). A singleton
+    episode takes its row's stored values verbatim — no arithmetic, hence byte-identical to the
+    pre-slice fold for every legacy row.
+    """
+
+    episode_id: str
+    position_ids: tuple[str, ...]
+    net_r: float
+    cost_r: float
+    opened_at: str
+    observed_at: str
+    available_at: str
+    correlation_cluster: str
 
 
 @dataclass(frozen=True)
@@ -466,6 +507,7 @@ class SqliteCalibrationStore:
         self._config_digest = _config_digest(self._config)
         self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._reported_birth_rejections: set[str] = set()
+        self._reported_episode_degradations: set[str] = set()
         self._capture_coordinator = (
             None
             if capture_manifest is None
@@ -586,6 +628,32 @@ class SqliteCalibrationStore:
                     "UPDATE calibration_observations SET available_at = observed_at "
                     "WHERE available_at IS NULL"
                 )
+            # SPLIT-INVARIANT SAMPLE GRAIN (U2-1 S0, 2026-09-13 — additive, no backfill).
+            # ``net_r``/``cost_r`` are RATIOS, and a mean of ratios is not invariant to how the same
+            # cash was cut into rows: three independent outcomes -1, -1, +1 average -0.333, but
+            # slicing the winner into 100 equal-R positions moves that mean to +0.961 — the cell's
+            # edge becomes a function of how the campaign happened to be legged.  Two columns fix
+            # the grain instead of patching the estimator:
+            #   * ``risk_cash``  = SUM(exit ``initial_risk_cash``), the denominator both ratios were
+            #     divided by, so members of one episode can be re-summed on CASH (numerator) over
+            #     CASH (denominator) exactly as ``learn/attribution`` aggregates a campaign.
+            #   * ``episode_id`` = the campaign this position belongs to when the campaign relation
+            #     is recorded, else NULL = "this position IS its own episode" (the pre-slice grain).
+            # Legacy rows stay NULL and are therefore singleton episodes whose statistics are
+            # byte-identical to the pre-slice fold — nothing is imputed backwards.
+            for column, declaration in (
+                ("risk_cash", "REAL"),
+                ("episode_id", "TEXT"),
+            ):
+                if column not in columns:
+                    connection.execute(
+                        "ALTER TABLE calibration_observations "
+                        f"ADD COLUMN {column} {declaration}"
+                    )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_calibration_observation_episode "
+                "ON calibration_observations (episode_id)"
+            )
             self._bind_store_contract(connection)
 
     @staticmethod
@@ -791,6 +859,50 @@ class SqliteCalibrationStore:
             return "conflicting_birth_cluster"
         return "unknown_birth_attribution_failure"
 
+    @staticmethod
+    def _campaign_episode_ids(
+        reader: ShadowFillReader, *, as_of: datetime
+    ) -> dict[str, str]:
+        """``{position_id: trade_campaign_id}`` at ``as_of`` - the fold's aggregation grain.
+
+        OPTIONAL CAPABILITY, not a new dependency: the production reader IS the effect store
+        (``app/bootstrap.py`` passes ``shadow_fill_reader=effect_store``), which owns the recorded
+        campaign relation through ``read_trade_campaigns``; a reader without it (every unit
+        assembly, and a runtime whose campaign tables were never installed) yields an empty map and
+        the grain degrades to "one position = one episode", which is exactly the pre-slice fold.
+        The projection is read at the SAME ``as_of`` cut as the fills, so a campaign edge that was
+        not yet visible cannot retro-group an older observation.
+
+        A position claimed by two campaigns is corruption of a physical relation, so it is DROPPED
+        from the map (that position stays its own episode) rather than being assigned to whichever
+        campaign was read first.
+        """
+        read = getattr(reader, "read_trade_campaigns", None)
+        if read is None:
+            return {}
+        mapping: dict[str, str] = {}
+        conflicts: set[str] = set()
+        for campaign in read(as_of=as_of):
+            campaign_id = campaign.get("trade_campaign_id")
+            if not isinstance(campaign_id, str) or not campaign_id.strip():
+                continue
+            for layer in campaign.get("layers", ()) or ():
+                parent = layer.get("parent_position_id")
+                if not isinstance(parent, str) or not parent.strip():
+                    continue
+                existing = mapping.get(parent)
+                if existing is not None and existing != campaign_id:
+                    conflicts.add(parent)
+                mapping[parent] = campaign_id
+        for parent in conflicts:
+            logger.warning(
+                "calibration episode grain: position %s is claimed by more than one campaign - "
+                "folded as its own episode",
+                parent,
+            )
+            mapping.pop(parent, None)
+        return mapping
+
     def refresh_from_shadow_fills(
         self, reader: ShadowFillReader, *, as_of: datetime
     ) -> int:
@@ -965,6 +1077,7 @@ class SqliteCalibrationStore:
             and fill.available_at is not None
             and fill.available_at <= as_of
         )
+        episode_ids = self._campaign_episode_ids(reader, as_of=as_of)
         grouped: dict[str, list[ShadowFillRecord]] = {}
         for fill in fills:
             _aware(fill.observed_at, "fill observed_at")
@@ -1097,6 +1210,7 @@ class SqliteCalibrationStore:
                         "SELECT * FROM calibration_observations WHERE position_id = ?",
                         (position_id,),
                     ).fetchone()
+                    episode_id = episode_ids.get(position_id)
                     if existing is None:
                         # ``available_at`` = fold 시각(이 지식이 store 에 들어온 순간) —
                         # backdated observed_at 과 독립인 PIT 가용시계(codex S0).
@@ -1105,10 +1219,11 @@ class SqliteCalibrationStore:
                             INSERT INTO calibration_observations (
                                 position_id, strategy_id, regime, side, style,
                                 net_r, cost_r, opened_at, observed_at,
-                                correlation_cluster, source_event_ids, available_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                correlation_cluster, source_event_ids, available_at,
+                                risk_cash, episode_id
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (*values, _timestamp(as_of)),
+                            (*values, _timestamp(as_of), float(total_risk_cash), episode_id),
                         )
                         inserted += 1
                     else:
@@ -1160,13 +1275,36 @@ class SqliteCalibrationStore:
                                     INSERT INTO calibration_observations (
                                         position_id, strategy_id, regime, side, style,
                                         net_r, cost_r, opened_at, observed_at,
-                                        correlation_cluster, source_event_ids, available_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        correlation_cluster, source_event_ids, available_at,
+                                        risk_cash, episode_id
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                                     """,
-                                    (*values, _timestamp(as_of)),
+                                    (
+                                        *values,
+                                        _timestamp(as_of),
+                                        float(total_risk_cash),
+                                        episode_id,
+                                    ),
                                 )
                             else:
                                 raise ValueError("calibration observation conflict")
+                        else:
+                            # The row is proven identical on every immutable fact above, so the
+                            # risk denominator recomputed here IS the one its stored ``net_r`` was
+                            # divided by - filling it in is recovering a fact the pre-slice schema
+                            # simply had no column for, not revising one. COALESCE keeps it
+                            # write-once: a recorded grain is never overwritten by a later read of
+                            # the campaign relation.
+                            connection.execute(
+                                """
+                                UPDATE calibration_observations
+                                SET risk_cash = COALESCE(risk_cash, ?),
+                                    episode_id = COALESCE(episode_id, ?)
+                                WHERE position_id = ?
+                                  AND (risk_cash IS NULL OR episode_id IS NULL)
+                                """,
+                                (float(total_risk_cash), episode_id, position_id),
+                            )
                     revision_id, revision_digest, revision_written = self._append_outcome_revision(
                         connection,
                         position_id=position_id,
@@ -1480,38 +1618,146 @@ class SqliteCalibrationStore:
             (*self._key_values(cell_key), _timestamp(now)),
         ).fetchone()
 
+    def _episodes(
+        self, observations: tuple[sqlite3.Row, ...]
+    ) -> tuple[_CellEpisode, ...]:
+        """Fold observation ROWS into the campaign EPISODES a cell statistic samples (U2-1 S0).
+
+        Grouping key = ``(episode_id or position_id, correlation_cluster)``. The cluster rides in
+        the key deliberately: it is the dependence coordinate ``effective_sample_size`` consumes, so
+        merging rows that disagree on it would manufacture one sample with no single cluster. Rows
+        of one campaign that disagree therefore stay SEPARATE episodes rather than being collapsed
+        under an arbitrarily chosen cluster.
+
+        A multi-row episode is aggregated on CASH: ``net_r = SUM(net_r_i * risk_i) / SUM(risk_i)``
+        (identically ``SUM(net cash) / SUM(risk cash)``, since each row's ratio was divided by
+        exactly that row's ``risk_cash``), and ``cost_r`` the same way on the fee numerator. That is
+        the split-invariance: re-legging the same cash into more rows cannot move the value. When
+        any member lacks a usable ``risk_cash`` the weights are unknown, so the episode is NOT
+        merged - its rows stay singletons (the pre-slice grain) and the degradation is logged once
+        per episode rather than being averaged over silently.
+        """
+        grouped: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        for row in observations:
+            episode_id = _row_optional(row, "episode_id")
+            key = (
+                str(episode_id) if episode_id else str(row["position_id"]),
+                str(row["correlation_cluster"]),
+            )
+            grouped.setdefault(key, []).append(row)
+        episodes: list[_CellEpisode] = []
+        for (episode_id, cluster), rows in grouped.items():
+            episodes.extend(self._fold_episode(episode_id, cluster, rows))
+        return tuple(
+            sorted(
+                episodes,
+                key=lambda episode: (
+                    episode.available_at,
+                    episode.observed_at,
+                    episode.episode_id,
+                ),
+            )
+        )
+
+    def _fold_episode(
+        self, episode_id: str, cluster: str, rows: list[sqlite3.Row]
+    ) -> tuple[_CellEpisode, ...]:
+        def singleton(row: sqlite3.Row) -> _CellEpisode:
+            return _CellEpisode(
+                episode_id=str(row["position_id"]),
+                position_ids=(str(row["position_id"]),),
+                net_r=float(row["net_r"]),
+                cost_r=float(row["cost_r"]),
+                opened_at=row["opened_at"],
+                observed_at=row["observed_at"],
+                available_at=_row_availability(row),
+                correlation_cluster=str(row["correlation_cluster"]),
+            )
+
+        if len(rows) == 1:
+            return (singleton(rows[0]),)
+        risks = [_row_optional(row, "risk_cash") for row in rows]
+        if any(
+            value is None
+            or isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or float(value) <= 0.0
+            for value in risks
+        ):
+            if episode_id not in self._reported_episode_degradations:
+                self._reported_episode_degradations.add(episode_id)
+                logger.warning(
+                    "calibration episode %s spans %d positions but lacks per-row risk_cash - "
+                    "folded as separate position episodes (pre-campaign grain)",
+                    episode_id,
+                    len(rows),
+                )
+            return tuple(singleton(row) for row in rows)
+        weights = [float(value) for value in risks]
+        total_risk = math.fsum(weights)
+        net_r = (
+            math.fsum(
+                float(row["net_r"]) * weight for row, weight in zip(rows, weights)
+            )
+            / total_risk
+        )
+        cost_r = (
+            math.fsum(
+                float(row["cost_r"]) * weight for row, weight in zip(rows, weights)
+            )
+            / total_risk
+        )
+        return (
+            _CellEpisode(
+                episode_id=episode_id,
+                position_ids=tuple(sorted(str(row["position_id"]) for row in rows)),
+                net_r=net_r,
+                cost_r=cost_r,
+                opened_at=min(row["opened_at"] for row in rows),
+                observed_at=max(row["observed_at"] for row in rows),
+                available_at=max(_row_availability(row) for row in rows),
+                correlation_cluster=cluster,
+            ),
+        )
+
     @staticmethod
     def _effective_observations(
-        observations: tuple[sqlite3.Row, ...],
+        episodes: tuple[_CellEpisode, ...],
     ) -> tuple[EffectiveObservation, ...]:
         return tuple(
             EffectiveObservation(
-                position_id=row["position_id"],
-                net_r=float(row["net_r"]),
-                opened_at=datetime.fromisoformat(row["opened_at"]),
-                closed_at=datetime.fromisoformat(row["observed_at"]),
-                correlation_cluster=row["correlation_cluster"],
+                position_id=episode.episode_id,
+                net_r=episode.net_r,
+                opened_at=datetime.fromisoformat(episode.opened_at),
+                closed_at=datetime.fromisoformat(episode.observed_at),
+                correlation_cluster=episode.correlation_cluster,
             )
-            for row in observations
+            for episode in episodes
         )
 
-    @classmethod
-    def _effective_n(cls, observations: tuple[sqlite3.Row, ...]) -> float:
-        return effective_sample_size(cls._effective_observations(observations))
+    def _effective_n(self, observations: tuple[sqlite3.Row, ...]) -> float:
+        return effective_sample_size(
+            self._effective_observations(self._episodes(observations))
+        )
 
-    @staticmethod
-    def _data_digest(observations: tuple[sqlite3.Row, ...]) -> str:
+    def _data_digest(self, observations: tuple[sqlite3.Row, ...]) -> str:
+        by_position = {str(row["position_id"]): row for row in observations}
         payload = [
             {
-                "closed_at": row["observed_at"],
-                "cluster": row["correlation_cluster"],
-                "cost_r": float(row["cost_r"]),
-                "net_r": float(row["net_r"]),
-                "opened_at": row["opened_at"],
-                "position_id": row["position_id"],
-                "source_event_ids": json.loads(row["source_event_ids"]),
+                "closed_at": episode.observed_at,
+                "cluster": episode.correlation_cluster,
+                "cost_r": episode.cost_r,
+                "episode_id": episode.episode_id,
+                "net_r": episode.net_r,
+                "opened_at": episode.opened_at,
+                "position_ids": list(episode.position_ids),
+                "source_event_ids": [
+                    json.loads(by_position[position_id]["source_event_ids"])
+                    for position_id in episode.position_ids
+                ],
             }
-            for row in observations
+            for episode in self._episodes(observations)
         ]
         encoded = json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
@@ -1541,11 +1787,15 @@ class SqliteCalibrationStore:
             observations = tuple(
                 row for row in observations if row["observed_at"] >= cutoff
             )
-        n_eff = self._effective_n(observations)
+        # SAMPLE UNIT = EPISODE (U2-1 S0). Everything below - mean, variance, the LCB it feeds,
+        # the cost tail and n_eff - is computed over campaign episodes, never over raw position
+        # rows, so re-legging one campaign into more positions cannot move a single statistic.
+        episodes = self._episodes(observations)
+        n_eff = effective_sample_size(self._effective_observations(episodes))
         if n_eff <= 0:
             return None
-        net_values = [float(row["net_r"]) for row in observations]
-        cost_values = [float(row["cost_r"]) for row in observations]
+        net_values = [episode.net_r for episode in episodes]
+        cost_values = [episode.cost_r for episode in episodes]
         raw_net_r = sum(net_values) / len(net_values)
         mean_cost_r = sum(cost_values) / len(cost_values)
         cost_r_tail = max(

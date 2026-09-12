@@ -1,0 +1,28 @@
+RISK_REASONS ('campaign_risk_unavailable',)
+CAPACITY CampaignRiskCapacity(thesis_root_id='thesis-1', as_of=datetime.datetime(2026, 7, 16, 12, 2, tzinfo=datetime.timezone.utc), portfolio_version=3, availability='unavailable', initial_risk_budget_cash=None, loss_high_water_cash=None, active_stop_risk_cash=None, pending_risk_cash=None, remaining_cost_tail_cash=None, source_scenario_id='scenario-1', source_thesis_id='thesis-1')
+EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, deferred=0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+CANDIDATE_RECEIPT [(1789226204.356159, 1789226204.360158)]
+INTENDED_FIXTURE_CUTOFF 1784203320.0
+Traceback (most recent call last):
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\shutil.py", line 633, in _rmtree_unsafe
+    os.unlink(fullname)
+PermissionError: [WinError 32] 다른 프로세스가 파일을 사용 중이기 때문에 프로세스가 액세스 할 수 없습니다: 'C:\\Users\\ddolm\\AppData\\Local\\Temp\\dx-cancel-consumer-8ygqoa5m\\entry-exec.sqlite3'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<stdin>", line 13, in <module>
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 950, in __exit__
+    self.cleanup()
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 954, in cleanup
+    self._rmtree(self.name, ignore_errors=self._ignore_cleanup_errors)
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 934, in _rmtree
+    _shutil.rmtree(name, onexc=onexc)
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\shutil.py", line 781, in rmtree
+    return _rmtree_unsafe(path, onexc)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\shutil.py", line 635, in _rmtree_unsafe
+    onexc(os.unlink, fullname, err)
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\tempfile.py", line 909, in onexc
+    _os.unlink(path)
+PermissionError: [WinError 32] 다른 프로세스가 파일을 사용 중이기 때문에 프로세스가 액세스 할 수 없습니다: 'C:\\Users\\ddolm\\AppData\\Local\\Temp\\dx-cancel-consumer-8ygqoa5m\\entry-exec.sqlite3'

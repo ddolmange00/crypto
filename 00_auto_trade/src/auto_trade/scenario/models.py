@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
@@ -27,6 +29,112 @@ def _aware(value: datetime, name: str) -> None:
 def _finite(value: float, name: str) -> None:
     if not math.isfinite(value):
         raise ValueError(f"{name} must be finite")
+
+
+@dataclass(frozen=True)
+class TradeCampaignSpec:
+    """A trading thesis lifetime; unrelated to the research holdout campaign."""
+
+    trade_campaign_id: str
+    symbol: str
+    thesis_root_id: str
+    opened_at: datetime
+    initial_risk_budget_cash: float
+    budget_policy_version: str
+    source_state_digest: Optional[str]
+
+    def __post_init__(self) -> None:
+        for name in ("trade_campaign_id", "symbol", "thesis_root_id", "budget_policy_version"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _aware(self.opened_at, "opened_at")
+        if (isinstance(self.initial_risk_budget_cash, bool)
+                or not math.isfinite(self.initial_risk_budget_cash)
+                or self.initial_risk_budget_cash <= 0):
+            raise ValueError("campaign risk budget must be positive finite cash")
+        if self.source_state_digest is not None:
+            _text(self.source_state_digest, "source_state_digest")
+
+
+@dataclass(frozen=True)
+class InventoryLayerRef:
+    trade_campaign_id: str
+    layer_id: str
+    planned_leg_id: str
+    parent_position_id: Optional[str]
+    entry_role: str
+    evidence_digest: str
+
+    def __post_init__(self) -> None:
+        for name in ("trade_campaign_id", "layer_id", "planned_leg_id", "evidence_digest"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        if self.entry_role not in {"scout", "confirmation", "conviction"}:
+            raise ValueError("invalid campaign entry role")
+        if self.parent_position_id is not None:
+            _text(self.parent_position_id, "parent_position_id")
+
+
+@dataclass(frozen=True)
+class ScenarioHypothesis:
+    hypothesis_id: str
+    episode_key: str
+    symbol: str
+    kind: str
+    side: Side
+    horizon: str
+    weight: Optional[float]
+    state: str
+    created_at: datetime
+    expires_at: datetime
+    invalidation_refs: Tuple[str, ...]
+    evidence_refs: Tuple[str, ...]
+    source_state_digest: str
+    policy_version: str
+    strategy_id: str
+    opinion_ids: Tuple[str, ...]
+    transition_reason: str
+    declaration_key: Optional[str] = None
+    setup_source_digest: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        for name in ("hypothesis_id", "episode_key", "symbol", "horizon", "source_state_digest",
+                     "policy_version", "strategy_id", "transition_reason"):
+            _text(getattr(self, name), name)
+        if self.kind not in {"continuation", "countertrend", "reversal", "range"}:
+            raise ValueError("unknown hypothesis kind")
+        for name in ("declaration_key", "setup_source_digest"):
+            if getattr(self, name) is not None:
+                _text(getattr(self, name), name)
+        if self.state not in {"watching", "active", "triggerable", "completed", "invalid", "expired"}:
+            raise ValueError("unknown hypothesis state")
+        if not isinstance(self.side, Side):
+            raise ValueError("hypothesis side must be Side")
+        if self.weight is not None and (not math.isfinite(self.weight) or not 0 <= self.weight <= 1):
+            raise ValueError("hypothesis weight must be in [0,1] or unknown")
+        _aware(self.created_at, "created_at")
+        _aware(self.expires_at, "expires_at")
+        if self.expires_at < self.created_at:
+            raise ValueError("hypothesis expires before creation")
+        for name in ("invalidation_refs", "evidence_refs", "opinion_ids"):
+            object.__setattr__(self, name, tuple(sorted(set(getattr(self, name)))))
+
+    def payload(self) -> dict:
+        return dict(asdict(self), side=self.side.value, created_at=self.created_at.isoformat(),
+                    expires_at=self.expires_at.isoformat())
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "ScenarioHypothesis":
+        return cls(**dict(payload, side=Side(payload["side"]),
+                          created_at=datetime.fromisoformat(payload["created_at"]),
+                          expires_at=datetime.fromisoformat(payload["expires_at"])))
+
+    @property
+    def digest(self) -> str:
+        payload = self.payload()
+        # New frame/opinion delivery identifiers cannot add a state confirmation.
+        payload.pop("opinion_ids")
+        payload.pop("transition_reason")
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                         allow_nan=False).encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -458,6 +566,10 @@ class ScenarioCandidate:
     # it, and entry idempotency keys stay byte-identical. ``None`` = no charter is resolvable for
     # positions born from this scenario (an un-migrated weapon, or an uncomputable birth ATR).
     charter_spec: Optional[ManagementCharterSpec] = None
+    # Closed setup evidence, independent of geometry, receipt clocks and scores.
+    # None cannot prove a fresh episode after a completed trading campaign.
+    closed_setup_source_digest: Optional[str] = None
+    closed_setup_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -471,6 +583,12 @@ class ScenarioCandidate:
         ):
             object.__setattr__(self, name, _text(getattr(self, name), name))
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
+        if self.closed_setup_source_digest is not None:
+            _text(self.closed_setup_source_digest, "closed_setup_source_digest")
+        if self.closed_setup_at is not None:
+            _aware(self.closed_setup_at, "closed_setup_at")
+            if self.closed_setup_source_digest is None or self.closed_setup_at > self.created_at:
+                raise ValueError("closed setup clock requires a causal source digest")
         if self.blueprint_version <= 0:
             raise ValueError("blueprint_version must be positive")
         _aware(self.created_at, "created_at")

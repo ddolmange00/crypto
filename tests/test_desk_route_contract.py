@@ -21,7 +21,7 @@ import scripts.ops.desk_data as desk_data
 from auto_trade.infra.config import CORE_SYMBOLS
 
 
-SCREENS = ("briefing", "trading", "observe", "backtest", "development")
+SCREENS = ("brief", "watch", "trade", "btest", "grow")
 RENDERER_MODULES = ("ops", "opportunity", "portfolio", "research", "learning")
 MODULES = (
     "shell.html",
@@ -51,6 +51,11 @@ class _Reader:
 
 @pytest.fixture()
 def contract_server(monkeypatch, tmp_path):
+    from dashboard.desk_interpretation import initialize_archive
+
+    archive = tmp_path / "ollama_desk_brief.sqlite3"
+    initialize_archive(archive)
+    monkeypatch.setattr(desk, "_interpretation_db_path", lambda: archive)
     admin = {
         "kill": {"available": True, "kill_entries": 0},
         "liveness": {"today": {}, "signals": []},
@@ -59,7 +64,7 @@ def contract_server(monkeypatch, tmp_path):
     }
     trade_extras = {
         "today": {}, "risk": {}, "decisions": [], "scenario_queue": {"rows": []},
-        "gate": {"recent": []}, "reason": None,
+        "gate": {"recent": []}, "reason": None, "calibration_note": None,
     }
     monkeypatch.setattr(desk, "_fetch_v3_admin", lambda: admin)
     monkeypatch.setitem(sys.modules, "desk_data", desk_data)
@@ -82,6 +87,7 @@ def contract_server(monkeypatch, tmp_path):
     monkeypatch.setattr(desk, "_briefing", lambda: {
         "available": True, "desk_view": {}, "ai": None, "kst_day": "2026-09-08",
         "recent_days": [], "recent_days_denominator": {}, "sections": [], "llm": {},
+        "costs": {}, "funnel": {}, "today_exit_count": 0,
     })
     monkeypatch.setattr(desk, "_replay_datasets", lambda: [])
     monkeypatch.setattr(desk, "_replay_bundles", lambda: [])
@@ -109,8 +115,17 @@ def contract_server(monkeypatch, tmp_path):
         "momentum_meta": {},
         "plan": {},
         "data_catalog": {},
+        # 빗각 도면 + 표시 캔들 시각 기준(2026-09-13) — 차트가 읽는 키는 전부 생산돼야 한다.
+        "drawings": [],
+        "drawings_reason": None,
+        "chart_cutoff": {"tf": "15m", "fetched_at": None, "last_closed_close_ms": None},
     })
-    monkeypatch.setattr(desk_data, "observe_extras", lambda *_args: {"chart_tf": "15m"})
+    monkeypatch.setattr(desk_data, "observe_extras", lambda *_args: {"chart_tf": "15m", "source_evidence": {
+        "schema": "desk_source_evidence.v1", "symbol": "BTCUSDT", "series": [], "available": False,
+    }, "decision": {
+        "schema": "desk_market_decision.v1", "symbol": "BTCUSDT", "status": "missing",
+        "market_state": None, "hypotheses": [], "timeline": [],
+    }})
     monkeypatch.setattr(desk_data, "order_book_payload", lambda _symbol: {"available": True})
     monkeypatch.setattr(desk_data, "market_view_for_symbol", lambda _symbol: {"available": True})
     monkeypatch.setattr(desk_data, "depth_ladder_payload", lambda _symbol: {"available": True})
@@ -226,8 +241,8 @@ def _read_keys(source: str, function: str, variable: str) -> set[str]:
     return keys
 
 
-def _contracts() -> dict[str, dict[str, list[str]]]:
-    """Derive route keys from production renderers; no hand-maintained key JSON."""
+def _historical_r4_contracts() -> dict[str, dict[str, list[str]]]:
+    """Compatibility only: retained R4 endpoints/modules, not the active inline UI."""
     root = Path("scripts/ops/desk")
     sources = {name: (root / name).read_text(encoding="utf-8") for name in MODULES}
     contracts: dict[str, dict[str, set[str]]] = {}
@@ -241,6 +256,21 @@ def _contracts() -> dict[str, dict[str, list[str]]]:
         screen: {route: sorted(keys) for route, keys in routes.items()}
         for screen, routes in contracts.items()
     }
+
+def _contracts() -> dict[str, dict[str, list[str]]]:
+    """Route contracts derive only from the active inline document."""
+    source = desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
+    bindings = {
+        'brief': [('renderBriefSnapshot','brief','/api/briefing'), ('renderBriefSnapshot','tradeNow','/api/trade')],
+        'watch': [('fillWatch','j','/api/observe')],
+        'trade': [('renderStatus','s','/api/status'), ('loadTrade','j','/api/trade'), ('loadPerf','j','/api/overview')],
+        'btest': [('loadBtest','setup','/api/replay/setup'), ('loadBtest','j','/api/bundle_drafts'), ('btLoadEntries','j','/api/replay/entries')],
+        'grow': [('loadRoster','j','/api/roster'), ('loadGraduation','j','/api/graduation'), ('loadGrow','j','/api/insights'), ('loadLlmReviews','j','/api/llm/reviews')],
+    }
+    return {screen: {route: sorted(_read_keys(source, function, variable))
+                     for function, variable, route in rows}
+            for screen, rows in bindings.items()}
+
 
 def _assert_widget_contract(
     contracts: dict[str, dict[str, list[str]]], payloads: dict[str, dict]
@@ -262,7 +292,7 @@ const src = fs.readFileSync(process.argv[1], 'utf8');
 const payload = JSON.parse(fs.readFileSync(0, 'utf8'));
 const nodes = new Map();
 const $ = id => {
-  if (!nodes.has(id)) nodes.set(id, { id, innerHTML: '', style: {}, classList: { add() {}, remove() {}, toggle() {} } });
+  if (!nodes.has(id)) nodes.set(id, { id, innerHTML: '', style: {}, querySelector() { return null; }, classList: { add() {}, remove() {}, toggle() {} } });
   return nodes.get(id);
 };
 const MISSING_DISPLAY = '— / 계측 없음';
@@ -270,12 +300,14 @@ const esc = value => String(value == null ? '' : value).replace(/[&<>"']/g, c =>
 const isNum = value => value !== null && value !== undefined && isFinite(Number(value));
 const num = (value, digits = 2) => isNum(value) ? Number(value).toLocaleString(undefined, {maximumFractionDigits: digits}) : MISSING_DISPLAY;
 const whyText = (reason, fallback) => `<span class="why missing">${MISSING_DISPLAY} · ${esc(reason || fallback || '사유 미기재')}</span>`;
-eval(src + '\n;globalThis.__renderPortfolioBoard = renderPortfolioBoard;');
+const start = src.indexOf('function obiRow(');
+const end = src.indexOf('function renderOrderBookCard(', start);
+eval(src.slice(start,end) + '\n;globalThis.__renderPortfolioBoard = renderMarketBand;');
 globalThis.__renderPortfolioBoard(payload);
-process.stdout.write($("portfolio-market").innerHTML);
+process.stdout.write($("trade-market").innerHTML);
 """
     proc = subprocess.run(
-        [node, "-e", script, str(Path("scripts/ops/desk/portfolio.js").resolve())],
+        [node, "-e", script, str(Path("scripts/ops/desk/shell.html").resolve())],
         input=json.dumps(payload, ensure_ascii=False),
         capture_output=True,
         text=True,
@@ -287,6 +319,7 @@ process.stdout.write($("portfolio-market").innerHTML);
 
 
 def _render_r4_widgets(payloads: dict[str, dict]) -> dict[str, str]:
+    """Retained standalone R4 module compatibility; never appended to the active shell."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node executable is required for the Desk renderer contract")
@@ -345,7 +378,7 @@ def _run_universe_probe() -> dict:
 const fs = require('fs');
 const vm = require('vm');
 const html = fs.readFileSync(process.argv[1], 'utf8');
-const opportunity = fs.readFileSync(process.argv[2], 'utf8');
+
 const common = html.match(/<script>\s*(const H =[\s\S]*?)<\/script>/)[1];
 const nodes = new Map();
 function node(id) {
@@ -369,8 +402,9 @@ const sandbox = {
   location: {hash: ''}, history: {replaceState() {}},
   fetch(url) { fetches.push(String(url)); return Promise.resolve({ok: true, json: async () => ({})}); },
   setInterval() { return 1; }, clearInterval() {}, setTimeout() { return 1; }, clearTimeout() {},
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   requestAnimationFrame(fn) { fn(); return 1; },
-  matchMedia() { return {matches: false}; },
+  matchMedia() { return {matches: false, addEventListener() {}}; },
   URL, Date, Math, JSON, Object, Array, Number, String, Boolean, Map, Set, Promise, Error,
   isFinite, isNaN, parseFloat, parseInt, encodeURIComponent,
   confirm() { return false; }, prompt() { return ''; }, alert() {},
@@ -387,14 +421,14 @@ renderStatus(__status);
 const __success = {syms:[...SYMS], curSym, tabs:$('sym-tabs').innerHTML};
 renderStatus(null);
 const __failure = {syms:[...SYMS], curSym, tabs:$('sym-tabs').innerHTML, lastStatusUniverse:[...lastStatus.universe]};
-SYMS = []; curSym = ''; watchWarmPromise = null; curPage = 'opportunity';
+SYMS = []; curSym = ''; watchWarmPromise = null; curPage = 'watch';
 const __before = fetches.length;
 warmWatchAtBoot(); loadWatch(true);
 const __empty = {fetches:fetches.slice(__before), tabs:$('sym-tabs').innerHTML, body:$('watch-main').innerHTML};
 curPage = 'hub'; renderStatus(__status);
 globalThis.__result = {success:__success, failure:__failure, empty:__empty, recoveredTabs:$('sym-tabs').innerHTML};
 `;
-new vm.Script(common + '\n' + opportunity + '\n' + epilogue, {filename:'desk-universe-probe.js'}).runInContext(sandbox);
+new vm.Script(common.replace('initSidebar();', '').replace(/\nboot\(\);\s*$/, '') + '\n' + epilogue, {filename:'desk-universe-probe.js'}).runInContext(sandbox);
 process.stdout.write(JSON.stringify(sandbox.__result));
 """
     proc = subprocess.run(
@@ -403,7 +437,6 @@ process.stdout.write(JSON.stringify(sandbox.__result));
             "-e",
             script,
             str(Path("scripts/ops/desk/shell.html").resolve()),
-            str(Path("scripts/ops/desk/opportunity.js").resolve()),
         ],
         capture_output=True,
         text=True,
@@ -417,7 +450,7 @@ process.stdout.write(JSON.stringify(sandbox.__result));
 def test_seven_modules_have_one_shell_five_screens_and_one_chart_stack():
     root = Path("scripts/ops/desk")
     assert tuple(path.name for path in sorted(root.iterdir())) == tuple(sorted(MODULES))
-    bundle = desk._desk_ui_source_bundle()
+    bundle = desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     for screen in SCREENS:
         assert f'id="pg-{screen}"' in bundle
         assert f"{screen}:" in bundle
@@ -427,30 +460,13 @@ def test_seven_modules_have_one_shell_five_screens_and_one_chart_stack():
     assert "s.crossOrigin = 'anonymous'" in bundle
 
 
-def test_screen_modules_do_not_call_functions_owned_by_another_screen_module():
-    root = Path("scripts/ops/desk")
-    screen_sources = {
-        f"{screen}.js": (root / f"{screen}.js").read_text(encoding="utf-8")
-        for screen in RENDERER_MODULES
-    }
-    consumers = {
-        **screen_sources,
-        "charts.js": (root / "charts.js").read_text(encoding="utf-8"),
-    }
-    for owner, source in screen_sources.items():
-        functions = re.findall(
-            r"(?m)^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(",
-            source,
-        )
-        for function in functions:
-            for consumer, consumer_source in consumers.items():
-                if consumer == owner:
-                    continue
-                if owner == "ops.js" and consumer == "charts.js" and function == "setTradeHTML":
-                    continue  # Shared stable rendering preserves chart-metric folds and focus.
-                assert not re.search(rf"\b{re.escape(function)}\b", consumer_source), (
-                    f"{consumer}가 {owner}의 {function}을 교차 참조합니다"
-                )
+def test_active_shell_does_not_load_dormant_screen_modules():
+    shell = desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
+    assert not re.findall(r'<script[^>]+src=["\']/desk/', shell)
+    script = shell[shell.index('<script>'):shell.rindex('</script>')]
+    definitions = re.findall(r'(?m)^(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(', script)
+    assert len(definitions) == len(set(definitions)), 'duplicate inline function declarations'
+    assert script.count('const LWC_SRC =') == 1
 
 
 def test_status_failure_keeps_last_universe_redraws_tabs_and_blocks_empty_observe():
@@ -462,7 +478,7 @@ def test_status_failure_keeps_last_universe_redraws_tabs_and_blocks_empty_observ
     assert result["failure"]["lastStatusUniverse"] == ["BTCUSDT", "ETHUSDT"]
     assert result["failure"]["tabs"] == result["success"]["tabs"]
     assert result["empty"]["fetches"] == []
-    assert "서버 유니버스 미수신" in result["empty"]["tabs"]
+    assert result["empty"]["tabs"] == "", "유니버스 미수신 시 이전 심볼 버튼을 남기지 않습니다"
     assert "빈 심볼 관찰 요청 차단" in result["empty"]["body"] or (
         "서버 유니버스 미수신" in result["empty"]["body"]
     )
@@ -471,7 +487,7 @@ def test_status_failure_keeps_last_universe_redraws_tabs_and_blocks_empty_observ
 
 def test_root_and_allowlisted_modules_preserve_security_headers(contract_server):
     body, headers = _get(contract_server, "/")
-    assert b'id="pg-briefing"' in body
+    assert b'id="pg-brief"' in body
     assert headers["X-Frame-Options"] == "DENY"
     assert headers["Content-Security-Policy"] == "frame-ancestors 'none'"
     assert headers["X-Crypto-Desk-Server"] == "1"
@@ -492,7 +508,7 @@ def test_status_projects_the_infra_universe_without_a_ui_symbol_array(contract_s
     body, _headers = _get(contract_server, "/api/status")
     status = json.loads(body)
     assert status["universe"] == list(CORE_SYMBOLS) == list(desk_data.SYMBOLS)
-    bundle = desk._desk_ui_source_bundle()
+    bundle = desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     assert "let SYMS = [];" in bundle and "s.universe.filter" in bundle
     assert not re.search(r"(?:const|let|var)\s+SYMS\s*=\s*\[[^\]]*USDT", bundle)
     assert "SYMS.map(s => s.replace('USDT', '')).map" in bundle
@@ -505,13 +521,16 @@ def test_status_projects_the_infra_universe_without_a_ui_symbol_array(contract_s
                 array,
             )
         }
-        assert len(literals & ticker_literals) < 2, f"하드코딩 티커 목록: {array}"
+        if len(literals & ticker_literals) >= 2:
+            # Macro reaction axes are a fixed API schema, separate from the trading universe.
+            assert array == "['BTC','ETH','NQ','DXY']", f"하드코딩 거래 유니버스: {array}"
+    assert "SYMS = s.universe.filter" in bundle
     assert "DOGEUSDT" not in bundle
 
 
 def test_five_screen_widget_routes_produce_every_js_read_key(contract_server):
     contracts = _contracts()
-    assert tuple(contracts) == RENDERER_MODULES
+    assert tuple(contracts) == SCREENS
     paths = {route for routes in contracts.values() for route in routes}
     payloads = {}
     for route in paths:
@@ -520,6 +539,8 @@ def test_five_screen_widget_routes_produce_every_js_read_key(contract_server):
         payloads[route] = json.loads(body)
     _assert_widget_contract(contracts, payloads)
 
+    for route in ("/api/growth_policy", "/api/portfolio", "/api/sizing_cells", "/api/risk_policy", "/api/trials"):
+        payloads[route] = json.loads(_get(contract_server, route)[0])
     expected_slices = {
         "/api/growth_policy": "S15",
         "/api/portfolio": "S15",
@@ -580,7 +601,7 @@ def test_each_r4_route_missing_key_is_detected_from_renderer_source(
         ("learning", "/api/growth_policy", "r4_growth_policy_payload", "evaluation_horizon_kst_days"),
         ("learning", "/api/risk_policy", "r4_risk_policy_payload", "baseline_total"),
     )
-    contracts = _contracts()
+    contracts = _historical_r4_contracts()
     for screen, route, producer_name, removed_key in cases:
         original = getattr(desk_data, producer_name)
 
@@ -625,7 +646,7 @@ def test_r4_producer_failure_keeps_schema_and_renders_as_missing(
         assert payload["units"]
         assert payload["reason"].startswith("조회 실패 —")
 
-    contracts = _contracts()
+    contracts = _historical_r4_contracts()
     r4_contracts = {
         screen: {route: keys for route, keys in screen_routes.items() if route in routes}
         for screen, screen_routes in contracts.items()
@@ -666,7 +687,7 @@ def test_producer_key_removal_reaches_response_and_missing_renderer(
     body, _headers = _get(contract_server, "/api/trade")
     payload = json.loads(body)
     assert "unit_r_fraction" not in payload["exposure"]
-    assert "exposure" in _contracts()["portfolio"]["/api/trade"]
+    assert "exposure" in _read_keys(desk._DESK_SHELL_PATH.read_text(encoding="utf-8"), "renderMarketBand", "j")
 
     rendered = _render_portfolio(payload)
     assert "— / 계측 없음" in rendered
@@ -681,6 +702,36 @@ def test_portfolio_partial_exposure_keeps_reason_below_compact_summary():
     assert "원장 일부 손상 &lt;sample&gt;" in rendered
     assert "0.00R" in rendered
     assert "— / 계측 없음" in rendered
+
+
+def test_r4_census_is_shared_across_routes_and_consumers_cannot_mutate_it(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    db = tmp_path / "shared-census.sqlite3"
+    with sqlite3.connect(db) as connection:
+        connection.execute("CREATE TABLE risk_decisions (seq INTEGER PRIMARY KEY, lane TEXT, verdict TEXT, evaluated_at REAL)")
+        connection.execute("INSERT INTO risk_decisions VALUES (1,'entry','allowed',0)")
+    monkeypatch.setattr(desk_data, "_risk_decisions_db_path", lambda: db)
+    original = desk_data._read_r4_geometry_census
+    calls, lock = [], threading.Lock()
+    def read(path):
+        with lock:
+            calls.append(path)
+        return original(path)
+    monkeypatch.setattr(desk_data, "_read_r4_geometry_census", read)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        responses = list(pool.map(lambda _: desk_data._r4_geometry_census(), range(8)))
+    assert len(calls) == 1 and all(row["total_rows"] == 1 for row in responses)
+    responses[0]["baseline_total"]["evaluated_n"] = 999
+    assert desk_data.r4_portfolio_payload()["geometry_total_rows"] == 1
+    assert desk_data.r4_risk_policy_payload()["baseline_total"]["evaluated_n"] != 999
+    assert len(calls) == 1
+    now = desk_data.time.monotonic()
+    monkeypatch.setattr(desk_data.time, "monotonic", lambda: now + 6)
+    with sqlite3.connect(db) as connection:
+        connection.execute("INSERT INTO risk_decisions VALUES (2,'entry','denied',0)")
+    assert desk_data.r4_portfolio_payload()["geometry_total_rows"] == 2
+    assert len(calls) == 2
 
 
 def test_r4_geometry_census_uses_only_instrumented_rows_and_preserves_missing(
@@ -979,35 +1030,25 @@ def test_mobile_dom_keeps_each_screen_first_decision_host_and_native_tables():
     shell = desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     parser = _ScreenParser()
     parser.feed(shell)
-    expected = {
-        "briefing": "briefing-summary",
-        "trading": "perf-strip",
-        "observe": "watch-strip",
-        "backtest": "btest-strip",
-        "development": "grow-strip",
-    }
-    for screen, host in expected.items():
-        assert host in parser.first_hosts[screen], f"{screen}: 첫 결정 객체 접근 host 누락"
-    css = re.sub(r"\s+", "", shell.split("</style>")[0])
-    phone_css = css.split("@media(max-width:760px)", 1)[1]
-    assert "min-height:44px" in phone_css
-    assert "table:not(.tv-lightweight-chartstable){display:block;max-width:100%;overflow-x:auto;}" in phone_css
-    assert "td:not(.tv-lightweight-charts*)[colspan]{white-space:normal;}" in phone_css
+    for screen in SCREENS:
+        assert f'{screen}-strip' in parser.first_hosts[screen]
+    css = re.sub(r'\s+', '', shell.split('</style>')[0])
+    assert '@media(max-width:800px)' in css
+    assert 'overflow-x:auto' in css
+    assert '.brief-panel' in css and '.brief-board' in css
+    assert 'aria-controls="desk-sidebar"' in shell
 
 
 def test_routes_keyboard_polling_cards_and_forbidden_copy_contracts():
-    bundle = desk._desk_ui_source_bundle()
-    assert "const SCREEN_NAMES = ['briefing','trading','observe','backtest','development'];" in bundle
-    for token in ("SCREEN_NAMES[Number(event.key)-1]", "event.key==='Escape'",
-                  "window.addEventListener('hashchange',routeFromHash)", "clearPageTimers()",
-                  "document.hidden", "const WATCH_POLL_MS = 12000;", "chooseDeskView", "aria-selected",
-                  "data-journal-page", "tradeAsOf", "page_complete", "catalogue-scroll", "evidence-scroll"):
+    bundle = desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
+    for token in ('brief: loadBrief', 'watch: loadWatch', 'trade: loadTrade', 'btest: loadBtest', 'grow: loadGrow',
+                  "event.key === 'Escape'", "window.addEventListener('hashchange', routeFromHash)",
+                  'clearPageTimers()', 'document.hidden', 'watchTimer = setInterval(',
+                  'renderBriefPanels(', 'restoreFolds(panel)', 'aria-expanded'):
         assert token in bundle
-    assert "data-trade-more" not in bundle
-    assert "이전 거래 10건 더 보기" not in bundle
-    for host in ("trade-journal-list","trade-evidence","performance-costs","grow-right","portfolio-r4","log-view"):
+    for host in ('trade-left','trade-right','perf-left','perf-right','grow-right','log-view'):
         assert f'id="{host}"' in bundle
-    assert "통과율" not in bundle
+    assert '통과율' not in bundle
 
 
 @pytest.mark.parametrize("available", [True, False])
@@ -1021,6 +1062,46 @@ def test_trade_keeps_position_availability_distinct_from_admin(contract_server, 
     assert payload["positions_reason"] == (None if available else "fixture ledger failed")
 
 
+@pytest.mark.parametrize("pnl,qty,age", [(12.5, 2.0, 1.5), (-4.5, 0.25, 0), (0, 0, 0), (None, None, None)])
+def test_trade_preserves_position_amounts_and_mark_provenance(contract_server, monkeypatch, pnl, qty, age):
+    row = {"position_id": "fixture-position", "symbol": "BTCUSDT", "side": "LONG",
+           "entry_price": 60000, "mark_price": 60005, "qty": qty,
+           "unrealized_pnl_usdt": pnl, "roe_pct": pnl,
+           "mark_observed_at": "2026-09-10T01:02:03+00:00" if age is not None else None,
+           "mark_age_min": age, "mark_source": '<img src=x onerror="bad()">',
+           "unrealized_basis": "reader supplied; no API recalculation", "hold_min": 12,
+           "stop_loss": 59900, "take_profit_1": 60200, "leverage": 5}
+    monkeypatch.setattr(_Reader, "v3_account", lambda self, limit: {
+        "available": True, "account": {}, "open_positions": [row]})
+    payload = json.loads(_get(contract_server, "/api/trade")[0])
+    assert payload["positions_available"] is True
+    assert len(payload["open_positions"]) == 1
+    projected = payload["open_positions"][0]
+    for field, value in row.items():
+        if field != "side":
+            assert projected[field] == value, field
+    assert projected["direction"] == "LONG"
+
+
+@pytest.mark.parametrize("kind", ["planned_band", "reserve_only", "single"])
+def test_trade_preserves_design_bands_without_replacing_live_protection(contract_server, monkeypatch, kind):
+    plan = {"enter1_low": 99, "enter1_high": 101,
+            "enter2_low": 95 if kind == "planned_band" else None,
+            "enter2_high": 96 if kind == "planned_band" else None,
+            "add_plan": {"kind": kind, "note": "saved allocation"},
+            "sl": 90, "targets": [{"low": 110, "high": 112}]}
+    row = {"position_id": "position-a", "symbol": "BTCUSDT", "plan": plan,
+           "plan_source": "saved design", "plan_reason": None, "queue_state": "triggered",
+           "stop_loss": 97, "take_profit_1": None, "live_tp_note": "TP cancelled"}
+    monkeypatch.setattr(_Reader, "v3_account", lambda self, limit: {
+        "available": True, "account": {}, "open_positions": [row]})
+    projected = json.loads(_get(contract_server, "/api/trade")[0])["open_positions"][0]
+    for key, value in row.items():
+        assert projected[key] == value
+    assert projected["stop_loss"] != plan["sl"]
+    assert projected["take_profit_1"] is None
+
+
 def test_rejected_route_quotes_projection_and_resolves_explicit_paths(contract_server, monkeypatch, tmp_path):
     from dashboard import crypto_reader, rejected_journal
     calls = []
@@ -1032,5 +1113,8 @@ def test_rejected_route_quotes_projection_and_resolves_explicit_paths(contract_s
         calls.append(kwargs)
         return expected
     monkeypatch.setattr(rejected_journal, "rejected_journal", project)
-    assert json.loads(_get(contract_server, "/api/rejected")[0]) == expected
+    response = json.loads(_get(contract_server, "/api/rejected")[0])
+    assert {key: response[key] for key in expected} == expected
+    assert response["desk_evidence"]["state"] == "saved"
+    assert response["desk_interpretation"]["state"] == "pending"
     assert calls == [{"learning_path": learning, "risk_path": risk}]

@@ -31,7 +31,8 @@ from auto_trade.observe.models import PublicAggregateTrade
 from auto_trade.strategy.models import Side
 
 
-PASSIVE_MEASUREMENT_MODEL_VERSION = "paper_queue_model_v1"
+PASSIVE_MEASUREMENT_MODEL_VERSION = "paper_queue_model_v2"
+_LEGACY_MODEL_VERSION = "paper_queue_model_v1"
 PASSIVE_MEASUREMENT_PROVENANCE = "MODEL"
 
 
@@ -142,7 +143,7 @@ class PassiveMeasurementSpec:
         _number(self.latency_adverse_move_bps, "latency_adverse_move_bps")
         if self.side is Side.SHORT and self.latency_adverse_move_bps >= 10_000:
             raise ValueError("latency adverse move produces a non-positive price")
-        if self.model_version != PASSIVE_MEASUREMENT_MODEL_VERSION:
+        if self.model_version not in (PASSIVE_MEASUREMENT_MODEL_VERSION, _LEGACY_MODEL_VERSION):
             raise ValueError("unsupported measurement model_version")
 
     @property
@@ -170,6 +171,21 @@ class PassiveMeasurementSpec:
             values[name] = datetime.fromisoformat(values[name])
         values["decision_book"] = _book_from_dict(values["decision_book"])
         return cls(**values)
+
+
+@dataclass(frozen=True)
+class PassiveMeasurementExpectation:
+    """An approved candidate independent of successful measurement delivery.
+
+    Legacy order facts can prove identity without preserving the original spec.
+    That absence must never be repaired with a newly observed book or deadline.
+    """
+
+    observation_id: str
+    spec: PassiveMeasurementSpec | None
+    symbol: str | None = None
+    side: Side | None = None
+    requested_quantity: float | None = None
 
 
 @dataclass(frozen=True)
@@ -386,13 +402,17 @@ def advance_passive_measurement(
     # invented dust as a measured full fill. Per-row conservation catches the
     # snap identically across all caller page partitions, including later rows.
     for batch in ((aggregate,) for aggregate in aggregates) if aggregates else ((),):
+        # Frozen v1 measurements keep their original q-only arithmetic, including
+        # pending observations completed after an upgrade. New cohorts use v2 only.
+        if spec.model_version == _LEGACY_MODEL_VERSION:
+            batch = tuple(replace(item, normal_quantity=None) for item in batch)
         advanced = advance_passive_fill(
             symbol=spec.symbol, side=spec.side, requested_quantity=spec.requested_quantity,
             limit_price=spec.limit_price, state=tape, aggregates=batch,
             accepted_at=spec.accepted_at, deadline=spec.deadline, as_of=as_of,
         )
         if batch:
-            available = max(0.0, batch[0].quantity - tape.effective_queue_remaining)
+            available = max(0.0, batch[0].queue_quantity - tape.effective_queue_remaining)
             upper = min(spec.requested_quantity, tape.filled_quantity + available)
             unsupported_quantity |= advanced.state.filled_quantity > upper
         tape = advanced.state
@@ -431,6 +451,6 @@ def passive_measurement_sample(state: PassiveMeasurementState) -> PassiveEntrySa
 
 __all__ = [
     "PASSIVE_MEASUREMENT_MODEL_VERSION", "PASSIVE_MEASUREMENT_PROVENANCE",
-    "PassiveMeasurementSpec", "PassiveMeasurementState", "start_passive_measurement",
+    "PassiveMeasurementExpectation", "PassiveMeasurementSpec", "PassiveMeasurementState", "start_passive_measurement",
     "advance_passive_measurement", "passive_measurement_sample",
 ]

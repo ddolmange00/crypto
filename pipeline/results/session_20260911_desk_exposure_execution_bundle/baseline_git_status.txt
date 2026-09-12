@@ -1,0 +1,154 @@
+ M 00_auto_trade/src/auto_trade/app/bootstrap.py
+ M 00_auto_trade/src/auto_trade/app/entry_execution.py
+ M 00_auto_trade/src/auto_trade/app/entry_service.py
+ M 00_auto_trade/src/auto_trade/app/flow_reader.py
+ M 00_auto_trade/src/auto_trade/app/manage_execution.py
+ M 00_auto_trade/src/auto_trade/app/scan.py
+ M 00_auto_trade/src/auto_trade/app/ticks.py
+ M 00_auto_trade/src/auto_trade/app/watch.py
+ M 00_auto_trade/src/auto_trade/entry/invalidation.py
+ M 00_auto_trade/src/auto_trade/entry/lifecycle.py
+ M 00_auto_trade/src/auto_trade/entry/models.py
+ M 00_auto_trade/src/auto_trade/entry/watcher.py
+ M 00_auto_trade/src/auto_trade/execute/passive_measurement.py
+ M 00_auto_trade/src/auto_trade/execute/queue_model.py
+ M 00_auto_trade/src/auto_trade/infra/briefing_observations.py
+ M 00_auto_trade/src/auto_trade/infra/capture_receipts.py
+ M 00_auto_trade/src/auto_trade/infra/effect_store.py
+ M 00_auto_trade/src/auto_trade/infra/flow_observations.py
+ M 00_auto_trade/src/auto_trade/infra/observation_snapshots.py
+ M 00_auto_trade/src/auto_trade/infra/passive_measurement_store.py
+ M 00_auto_trade/src/auto_trade/infra/scenario_store.py
+ M 00_auto_trade/src/auto_trade/infra/telegram_desk.py
+ M 00_auto_trade/src/auto_trade/learn/attribution.py
+ M 00_auto_trade/src/auto_trade/learn/excursion_stats.py
+ M 00_auto_trade/src/auto_trade/learn/exit_review.py
+ M 00_auto_trade/src/auto_trade/observe/builder.py
+ M 00_auto_trade/src/auto_trade/observe/cascade.py
+ M 00_auto_trade/src/auto_trade/observe/conditions.py
+ M 00_auto_trade/src/auto_trade/observe/indicators.py
+ M 00_auto_trade/src/auto_trade/observe/models.py
+ M 00_auto_trade/src/auto_trade/observe/sources/binance_rest.py
+ M 00_auto_trade/src/auto_trade/observe/sources/binance_streams.py
+ M 00_auto_trade/src/auto_trade/observe/sources/binance_ws.py
+ M 00_auto_trade/src/auto_trade/replay/dataset.py
+ M 00_auto_trade/src/auto_trade/replay/driver.py
+ M 00_auto_trade/src/auto_trade/replay/experiment.py
+ M 00_auto_trade/src/auto_trade/replay/loader.py
+ M 00_auto_trade/src/auto_trade/replay/report.py
+ M 00_auto_trade/src/auto_trade/replay/transport.py
+ M 00_auto_trade/src/auto_trade/weapons/L1_fvg_reclaim_day/detectors.py
+ M 00_auto_trade/src/auto_trade/weapons/L1_fvg_reclaim_day/evaluators.py
+ M 00_auto_trade/src/auto_trade/weapons/L2_naked_poc_magnet_scalp/evaluators.py
+ M 01_flow_V3/00_app/plan.md
+ M 01_flow_V3/01_observe/plan.md
+ M 01_flow_V3/01_observe/research.md
+ M 01_flow_V3/04_scenario/plan.md
+ M 01_flow_V3/04_scenario/research.md
+ M 01_flow_V3/05_entry/plan.md
+ M 01_flow_V3/05_entry/research.md
+ M 01_flow_V3/06_risk/plan.md
+ M 01_flow_V3/07_execute/plan.md
+ M 01_flow_V3/07_execute/research.md
+ M 01_flow_V3/08_manage/plan.md
+ M 01_flow_V3/08_manage/research.md
+ M 01_flow_V3/09_learn/plan.md
+ M 01_flow_V3/09_learn/research.md
+ M 01_flow_V3/10_infra/plan.md
+ M 01_flow_V3/11_replay/plan.md
+ M 01_flow_V3/11_replay/research.md
+ M 01_flow_V3/CHECKLIST.md
+ M 01_flow_V3/DESIGN_DESK_V2.md
+ M 01_flow_V3/PLAN.md
+ M PHASE.md
+ M dashboard/crypto_reader.py
+ M pipeline/results/session_20260910_task_workbench.md
+ M scripts/analysis/capture_audit.py
+ M scripts/analysis/daily_self_review.py
+ M scripts/llm/ollama_desk_brief.py
+ M scripts/macro/fetch_macro_releases.py
+ M scripts/ops/crypto_desk.py
+ M scripts/ops/desk/charts.js
+ M scripts/ops/desk/opportunity.js
+ M scripts/ops/desk/ops.js
+ M scripts/ops/desk/shell.html
+ M scripts/ops/desk/workbench.js
+ M scripts/ops/desk_data.py
+ M scripts/ops/desk_jobs.py
+ M tests/auto_trade/app/test_bootstrap_runtime.py
+ M tests/auto_trade/app/test_entry_execution.py
+ M tests/auto_trade/app/test_flow_reader.py
+ M tests/auto_trade/app/test_passive_conflict_resolution.py
+ M tests/auto_trade/app/test_passive_entry_lifecycle.py
+ M tests/auto_trade/app/test_scan_observation_snapshot.py
+ M tests/auto_trade/app/test_ticks_clock_seam.py
+ M tests/auto_trade/app/test_watch.py
+ M tests/auto_trade/entry/test_watcher.py
+ M tests/auto_trade/execute/test_passive_fill.py
+ M tests/auto_trade/execute/test_passive_measurement.py
+ M tests/auto_trade/infra/test_effect_store.py
+ M tests/auto_trade/infra/test_flow_observations.py
+ M tests/auto_trade/infra/test_observation_snapshots.py
+ M tests/auto_trade/infra/test_passive_measurement_store.py
+ M tests/auto_trade/infra/test_scenario_store.py
+ M tests/auto_trade/infra/test_telegram_desk.py
+ M tests/auto_trade/learn/test_exit_review.py
+ M tests/auto_trade/observe/test_binance_rest.py
+ M tests/auto_trade/observe/test_builder.py
+ M tests/auto_trade/observe/test_capture.py
+ M tests/auto_trade/observe/test_cascade.py
+ M tests/auto_trade/observe/test_conditions.py
+ M tests/auto_trade/observe/test_indicators.py
+ M tests/auto_trade/replay/test_dataset.py
+ M tests/auto_trade/replay/test_driver.py
+ M tests/auto_trade/replay/test_experiment.py
+ M tests/auto_trade/replay/test_report.py
+ M tests/auto_trade/replay/test_transport.py
+ M tests/auto_trade/weapons/test_l1_fvg_evaluators.py
+ M tests/auto_trade/weapons/test_l2_naked_poc_evaluators.py
+ M tests/desk_chart_harness.mjs
+ M tests/test_briefing_observations.py
+ M tests/test_capture_audit_cell_decomposition.py
+ M tests/test_crypto_dashboard_app.py
+ M tests/test_crypto_desk.py
+ M tests/test_daily_self_review.py
+ M tests/test_desk_active_plans.py
+ M tests/test_desk_direction_axes.py
+ M tests/test_desk_jobs.py
+ M tests/test_desk_journal_route.py
+ M tests/test_desk_route_contract.py
+ M tests/test_desk_time_axis.py
+ M tests/test_windows_desktop.py
+?? dashboard/desk_interpretation.py
+?? pipeline/material_intake/2026-09-11_crypto_data_and_algorithm_audit.md
+?? pipeline/material_intake/2026-09-11_desk_scenario_exposure.md
+?? pipeline/results/session_20260910_briefing_algorithms_and_watch.md
+?? pipeline/results/session_20260910_briefing_editorial.md
+?? pipeline/results/session_20260910_briefing_layout.md
+?? pipeline/results/session_20260910_macro_forecast_live_interpretation.md
+?? pipeline/results/session_20260910_navigation_performance.md
+?? pipeline/results/session_20260910_ui_hierarchy_review.md
+?? pipeline/results/session_20260910_ui_information_details.md
+?? pipeline/results/session_20260910_ui_only_restore.md
+?? pipeline/results/session_20260910_watch_trade_density.md
+?? pipeline/results/session_20260911_algorithm_continuation.md
+?? pipeline/results/session_20260911_algorithm_continuation_bundle/
+?? pipeline/results/session_20260911_algorithm_improvements.md
+?? pipeline/results/session_20260911_algorithm_improvements_bundle/
+?? pipeline/results/session_20260911_algorithm_research.html
+?? pipeline/results/session_20260911_algorithm_research.md
+?? pipeline/results/session_20260911_algorithm_research_bundle/
+?? pipeline/results/session_20260911_desk_exposure_execution_bundle/
+?? pipeline/results/session_20260911_desk_scenario_exposure.md
+?? pipeline/results/session_20260911_desk_scenario_exposure_bundle/
+?? pipeline/results/session_20260911_trade_master_detail.md
+?? tests/auto_trade/app/test_manage_cash_path.py
+?? tests/auto_trade/infra/test_cash_path_store.py
+?? tests/auto_trade/learn/test_cash_capture.py
+?? tests/auto_trade/observe/test_observed_depth.py
+?? tests/auto_trade/replay/test_loader.py
+?? tests/desk_briefing_harness.cjs
+?? tests/desk_navigation_harness.cjs
+?? tests/test_desk_historical_series.py
+?? tests/test_desk_interpretation.py
+?? tests/test_desk_navigation_data.py

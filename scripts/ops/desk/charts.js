@@ -22,6 +22,16 @@ const LWC_TIMEOUT_MS = 5000;   // 오프라인에서 화면이 늦게 뜨지 않
 const TV_ATTRIB = '<div class="tv-attrib">Charts by '
   + '<a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView</a></div>';
 let lwcPromise = null, lwcState = 'idle', lwcPending = null;   // idle | loading | ready | failed
+// Light HTS palette shared by the native chart and the offline canvas renderer.
+// Keep text and primary lines opaque; tint secondary marks and area overlays.
+const CHART_THEME = {
+  surface: '#ffffff', text: '#475569', grid: '#e2e7ee', border: '#cbd5e1',
+  up: '#c24147', down: '#2563aa', annotation: '#9a6500', target: '#166534',
+  secondary: '#64748b',
+  volumeUp: 'rgba(194,65,71,0.75)', volumeDown: 'rgba(37,99,170,0.75)',
+  entryFill: 'rgba(154,101,0,0.10)', drawdownFill: 'rgba(37,99,170,0.12)',
+  levelRgb: { resistance: '194,65,71', support: '37,99,170', node: '71,85,105' },
+};
 
 function lwcLib() {
   const L = window.LightweightCharts;
@@ -62,7 +72,7 @@ function lwcWhenReady(repaint) {
 
 /* ── 관찰 차트: 두 렌더러가 공유하는 데이터 판정(이원화 방지) ── */
 const LV_ROLE_KR = { resistance: '저항', support: '지지', node: '매물대' };
-const LV_ROLE_RGB = { resistance: '255,69,58', support: '10,132,255', node: '235,235,245' };
+const LV_ROLE_RGB = CHART_THEME.levelRgb;
 function lvColor(role, alpha) { return `rgba(${LV_ROLE_RGB[role] || LV_ROLE_RGB.node},${alpha})`; }
 /* 구조층 = 서버가 합류·중복을 이미 병합해 역할당 5개 이하로 낸 **구간(live_structure.zones)**
    이다. 구 구현은 원시 levels(가까운 지지 10 + 저항 10 + 노드 8)를 그대로 뿌려 15분 차트에
@@ -199,7 +209,7 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro) 
     prevT = t;
     bars.push({ time: t, open: c.o, high: c.h, low: c.l, close: c.c });
   if (isNum(c.v)) {
-    vols.push({ time: t, value: Number(c.v), color: c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)' });
+    vols.push({ time: t, value: Number(c.v), color: c.c >= c.o ? CHART_THEME.volumeUp : CHART_THEME.volumeDown });
   }
   }
   if (bars.length < 2) throw new Error(`유효 캔들 ${bars.length}개 — 시간축 조립 불가`);
@@ -210,20 +220,22 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro) 
     host.innerHTML = '';
     const chart = lib.createChart(host, {
       autoSize: true,
-      layout: { background: { color: 'transparent' }, textColor: 'rgba(226,230,242,0.66)',
+      layout: { background: { color: CHART_THEME.surface }, textColor: CHART_THEME.text,
                 fontSize: 11, attributionLogo: true },
-      grid: { vertLines: { color: 'rgba(148,155,175,0.07)' }, horzLines: { color: 'rgba(148,155,175,0.07)' } },
-      rightPriceScale: { borderColor: 'rgba(148,155,175,0.14)', scaleMargins: { top: 0.05, bottom: 0.16 } },
-      timeScale: { borderColor: 'rgba(148,155,175,0.14)', timeVisible: true, secondsVisible: false },
-      crosshair: { mode: lib.CrosshairMode.Normal },
+      grid: { vertLines: { color: CHART_THEME.grid }, horzLines: { color: CHART_THEME.grid } },
+      rightPriceScale: { borderColor: CHART_THEME.border, scaleMargins: { top: 0.05, bottom: 0.16 } },
+      timeScale: { borderColor: CHART_THEME.border, timeVisible: true, secondsVisible: false },
+      crosshair: { mode: lib.CrosshairMode.Normal,
+        vertLine: { color: CHART_THEME.secondary, labelBackgroundColor: CHART_THEME.text },
+        horzLine: { color: CHART_THEME.secondary, labelBackgroundColor: CHART_THEME.text } },
       localization: { locale: 'ko-KR' },
     });
     // 국내 관례 유지: 상승 빨강 / 하락 파랑. 마지막가 점선 = 캔버스판 '현재' 선의 네이티브 대응.
     const candle = chart.addSeries(lib.CandlestickSeries, {
-      upColor: '#FF453A', downColor: '#0A84FF',
-      borderUpColor: '#FF453A', borderDownColor: '#0A84FF',
-      wickUpColor: '#FF453A', wickDownColor: '#0A84FF',
-      priceLineVisible: true, priceLineColor: 'rgba(245,245,247,0.55)',
+      upColor: CHART_THEME.up, downColor: CHART_THEME.down,
+      borderUpColor: CHART_THEME.up, borderDownColor: CHART_THEME.down,
+      wickUpColor: CHART_THEME.up, wickDownColor: CHART_THEME.down,
+      priceLineVisible: true, priceLineColor: CHART_THEME.text,
       priceLineStyle: lib.LineStyle.Dashed, priceLineWidth: 1,
     });
     const vol = chart.addSeries(lib.HistogramSeries, {
@@ -273,28 +285,28 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro) 
     if (x.layer === 'zone' && x.high > x.low) {
       // 구간의 경계 두 줄(밴드) — 중심선 하나로 접으면 '어디까지가 그 구간인지'가 사라진다.
       for (const edge of [x.low, x.high]) addLine(`edge:${x.role}:${edge}`,
-        { price: edge, color: lvColor(x.role, 0.24), lineWidth: 1,
+        { price: edge, color: lvColor(x.role, 0.5), lineWidth: 1,
           lineStyle: lib.LineStyle.SparseDotted, axisLabelVisible: false, title: '' });
     }
     addLine(`lv:${x.role}:${x.layer}:${x.price}:${x.label || ''}`, x.layer === 'zone'
-      ? { price: x.price, color: lvColor(x.role, 0.82), lineWidth: x.weight, lineStyle: lib.LineStyle.Dashed,
+      ? { price: x.price, color: lvColor(x.role, 1), lineWidth: x.weight, lineStyle: lib.LineStyle.Dashed,
           axisLabelVisible: true, title: x.label }
       : x.layer === 'micro'
-      ? { price: x.price, color: lvColor(x.role, 0.3), lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+      ? { price: x.price, color: lvColor(x.role, 0.75), lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
           axisLabelVisible: false, title: '' }
-      : { price: x.price, color: lvColor(x.role, 0.22), lineWidth: 1, lineStyle: lib.LineStyle.SparseDotted,
+      : { price: x.price, color: lvColor(x.role, 0.75), lineWidth: 1, lineStyle: lib.LineStyle.SparseDotted,
           axisLabelVisible: false, title: '' });
   }
   if (plan) {
     // 트리거 전 도면이지 활성 손절/익절이 아니다 — 얇은 점선 + '대기' 라벨(캔버스판과 동일 계약).
     if (plan.stop != null && plan.stop >= range.lo && plan.stop <= range.hi) {
       addLine(`plan:stop:${plan.stop}`,
-        { price: plan.stop, color: 'rgba(255,69,58,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+        { price: plan.stop, color: CHART_THEME.up, lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
           axisLabelVisible: true, title: '대기손절' });
     }
     if (plan.tp1 != null && plan.tp1 >= range.lo && plan.tp1 <= range.hi) {
       addLine(`plan:tp1:${plan.tp1}`,
-        { price: plan.tp1, color: 'rgba(48,209,88,0.7)', lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
+        { price: plan.tp1, color: CHART_THEME.target, lineWidth: 1, lineStyle: lib.LineStyle.Dashed,
           axisLabelVisible: true, title: '대기익절' });
     }
   }
@@ -325,7 +337,7 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro) 
     const ts = Date.parse(m.ts);
     if (!(ts >= t0 && ts <= t1)) return null;
     return { time: nearestBar(Math.floor(ts / 1000)), position: m.entry ? 'belowBar' : 'aboveBar',
-             shape: m.entry ? 'arrowUp' : 'arrowDown', color: '#FFD60A',
+             shape: m.entry ? 'arrowUp' : 'arrowDown', color: CHART_THEME.annotation,
              text: (m.entry ? '진입' : '청산') + (m.price != null ? ' ' + num(m.price, 1) : '') };
   }).filter(Boolean).sort((a, b) => a.time - b.time);
   if (lwcWatch.markers) lwcWatch.markers.setMarkers(mk);
@@ -340,7 +352,7 @@ function makeEntryBandPrimitive() {
     draw(target) {
       if (!state.series || !state.bands.length) return;
       target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
-        ctx.fillStyle = 'rgba(255,214,10,0.07)';
+        ctx.fillStyle = CHART_THEME.entryFill;
         for (const b of state.bands) {
           const yHigh = state.series.priceToCoordinate(b.high);
           const yLow = state.series.priceToCoordinate(b.low);
@@ -413,12 +425,14 @@ function renderSeriesLwc(lib, id, host, seriesList, opts) {
     host.innerHTML = '';
     const chart = lib.createChart(host, {
       autoSize: true,
-      layout: { background: { color: 'transparent' }, textColor: 'rgba(226,230,242,0.55)',
+      layout: { background: { color: CHART_THEME.surface }, textColor: CHART_THEME.text,
                 fontSize: 10, attributionLogo: true },
-      grid: { vertLines: { visible: false }, horzLines: { color: 'rgba(148,155,175,0.07)' } },
-      rightPriceScale: { borderColor: 'rgba(148,155,175,0.14)', scaleMargins: { top: 0.12, bottom: 0.08 } },
-      timeScale: { borderColor: 'rgba(148,155,175,0.14)', timeVisible: false },
-      crosshair: { mode: lib.CrosshairMode.Normal },
+      grid: { vertLines: { visible: false }, horzLines: { color: CHART_THEME.grid } },
+      rightPriceScale: { borderColor: CHART_THEME.border, scaleMargins: { top: 0.12, bottom: 0.08 } },
+      timeScale: { borderColor: CHART_THEME.border, timeVisible: false },
+      crosshair: { mode: lib.CrosshairMode.Normal,
+        vertLine: { color: CHART_THEME.secondary, labelBackgroundColor: CHART_THEME.text },
+        horzLine: { color: CHART_THEME.secondary, labelBackgroundColor: CHART_THEME.text } },
       handleScale: { axisPressedMouseMove: false },
       localization: { locale: 'ko-KR' },
     });
@@ -448,7 +462,7 @@ function renderSeriesLwc(lib, id, host, seriesList, opts) {
     let api;
     if (s.bars) {
       api = st.chart.addSeries(lib.HistogramSeries, { ...common, base: 0 });
-      api.setData(pts.map(p => ({ ...p, color: p.value >= 0 ? 'rgba(255,69,58,0.85)' : 'rgba(10,132,255,0.85)' })));
+      api.setData(pts.map(p => ({ ...p, color: p.value >= 0 ? CHART_THEME.up : CHART_THEME.down })));
     } else if (s.fill) {
       // 0 기준 채움(언더워터) — 캔버스판이 0선까지 칠하던 것과 같은 의미를 baseline 이 준다.
       api = st.chart.addSeries(lib.BaselineSeries, {
@@ -526,19 +540,28 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
   if (!canvas || !candles.length) return;
   const ctx = canvas.getContext('2d');
   const { W, Hh } = fitCanvasDpr(canvas, ctx);
+  ctx.fillStyle = CHART_THEME.surface;
+  ctx.fillRect(0, 0, W, Hh);
   const PADR = 150, volH = Math.round(Hh * 0.12), priceH = Hh - volH - 8;
   // 구간 선별·역할 재분류·세로 창은 lightweight-charts 경로와 같은 판정을 쓴다(이원화 방지).
   const kept = watchChartLevels(st || {}, candles[candles.length - 1].c, showMicro);
   const { lo, hi } = watchChartRange(candles, kept, plan);
   const X = (i) => (i / (candles.length - 1)) * (W - PADR - 16) + 8;
   const Y = (v) => priceH - ((v - lo) / (hi - lo)) * (priceH - 20) - 10;
+  // Thin guides on the same price/time window; leave plot geometry unchanged.
+  ctx.strokeStyle = CHART_THEME.grid; ctx.lineWidth = 1; ctx.setLineDash([]);
+  for (let i = 0; i <= 4; i++) {
+    const y = Y(lo + (hi - lo) * i / 4), x = X((candles.length - 1) * i / 4);
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W - PADR, y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, 10); ctx.lineTo(x, priceH - 10); ctx.stroke();
+  }
   const measuredVolumes = candles.filter(c => isNum(c.v)).map(c => Number(c.v));
   const vmax = Math.max(...measuredVolumes, 1);
   const bw = Math.max(2, (W - PADR - 24) / candles.length * 0.62);
   candles.forEach((c, i) => {
     if (!isNum(c.v)) return;
     const h = (Number(c.v) / vmax) * (volH - 4);
-    ctx.fillStyle = c.c >= c.o ? 'rgba(255,69,58,0.28)' : 'rgba(10,132,255,0.28)';
+    ctx.fillStyle = c.c >= c.o ? CHART_THEME.volumeUp : CHART_THEME.volumeDown;
     ctx.fillRect(X(i) - bw / 2, Hh - h - 2, bw, h);
   });
   const inRange = kept.filter(x => x.price >= lo && x.price <= hi);
@@ -549,34 +572,34 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
   }
   for (const x of inRange.filter(x0 => x0.layer !== 'zone')) {
     // 단기 구간 = 얇은 파선 · 매물대 = 더 옆은 점선(구조 구간과 한눈에 구분).
-    ctx.strokeStyle = lvColor(x.role, x.layer === 'micro' ? 0.3 : 0.22); ctx.lineWidth = 1;
+    ctx.strokeStyle = lvColor(x.role, 0.75); ctx.lineWidth = 1;
     ctx.setLineDash(x.layer === 'micro' ? [4, 4] : [2, 6]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR, Y(x.price)); ctx.stroke();
   }
   const labeled = [];
   for (const x of inRange.filter(x0 => x0.layer === 'zone').sort((a, b) => Y(a.price) - Y(b.price))) {
-    ctx.strokeStyle = lvColor(x.role, 0.8); ctx.lineWidth = x.weight; ctx.setLineDash([7, 5]);
+    ctx.strokeStyle = lvColor(x.role, 1); ctx.lineWidth = x.weight; ctx.setLineDash([7, 5]);
     ctx.beginPath(); ctx.moveTo(0, Y(x.price)); ctx.lineTo(W - PADR + 4, Y(x.price)); ctx.stroke();
     // 우측 여백(150px)에는 좌표 한 줄이 한계라 근거(TF·합류·확인)는 아래 작은 줄로 내린다 —
     // 같은 사실을 lightweight-charts 는 축 라벨 제목(x.label)에 통째로 싣는다.
-    labeled.push({ y: Y(x.price), color: lvColor(x.role, 0.95),
+    labeled.push({ y: Y(x.price), color: lvColor(x.role, 1),
                    text: `${x.head} ${num(x.price, 1)}`, sub: x.sub });
   }
   if (plan) {
     // 이 도면은 항상 '대기'(트리거 전 시나리오 — 활성 포지션 SL/TP 아님, 2026-08-01 대표님
     // 실지적: 굵은 실선이 활성 손절처럼 읽혔다) — 얇은 점선 + '대기' 라벨로 완화.
     if (plan.stop != null && plan.stop >= lo && plan.stop <= hi) {
-      ctx.strokeStyle = 'rgba(255,69,58,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
+      ctx.strokeStyle = CHART_THEME.up; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
       ctx.beginPath(); ctx.moveTo(0, Y(plan.stop)); ctx.lineTo(W - PADR + 4, Y(plan.stop)); ctx.stroke();
-      labeled.push({ y: Y(plan.stop), color: 'rgba(255,69,58,0.85)', text: '대기손절 ' + num(plan.stop, 1) });
+      labeled.push({ y: Y(plan.stop), color: CHART_THEME.up, text: '대기손절 ' + num(plan.stop, 1) });
     }
     if (plan.tp1 != null && plan.tp1 >= lo && plan.tp1 <= hi) {
-      ctx.strokeStyle = 'rgba(48,209,88,0.7)'; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
+      ctx.strokeStyle = CHART_THEME.target; ctx.lineWidth = 1.4; ctx.setLineDash([4, 5]);
       ctx.beginPath(); ctx.moveTo(0, Y(plan.tp1)); ctx.lineTo(W - PADR + 4, Y(plan.tp1)); ctx.stroke();
-      labeled.push({ y: Y(plan.tp1), color: 'rgba(48,209,88,0.85)', text: '대기익절 ' + num(plan.tp1, 1) });
+      labeled.push({ y: Y(plan.tp1), color: CHART_THEME.target, text: '대기익절 ' + num(plan.tp1, 1) });
     }
     for (const band of watchEntryBands(plan)) {
-      ctx.fillStyle = 'rgba(255,214,10,0.07)';
+      ctx.fillStyle = CHART_THEME.entryFill;
       ctx.fillRect(0, Math.min(Y(band.low), Y(band.high)), W - PADR,
         Math.abs(Y(band.high) - Y(band.low)) || 2);
     }
@@ -584,15 +607,15 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
   ctx.setLineDash([]);
   candles.forEach((c, i) => {
     const up = c.c >= c.o;
-    ctx.strokeStyle = ctx.fillStyle = up ? '#FF453A' : '#0A84FF';
+    ctx.strokeStyle = ctx.fillStyle = up ? CHART_THEME.up : CHART_THEME.down;
     ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.moveTo(X(i), Y(c.h)); ctx.lineTo(X(i), Y(c.l)); ctx.stroke();
     ctx.fillRect(X(i) - bw / 2, Math.min(Y(c.o), Y(c.c)), bw, Math.max(2, Math.abs(Y(c.c) - Y(c.o))));
   });
   const last = candles[candles.length - 1].c;
-  ctx.strokeStyle = 'rgba(245,245,247,0.55)'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
+  ctx.strokeStyle = CHART_THEME.text; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
   ctx.beginPath(); ctx.moveTo(0, Y(last)); ctx.lineTo(W - PADR + 4, Y(last)); ctx.stroke(); ctx.setLineDash([]);
-  labeled.push({ y: Y(last), color: '#F5F5F7', text: '현재 ' + num(last, 1), bold: true });
+  labeled.push({ y: Y(last), color: CHART_THEME.text, text: '현재 ' + num(last, 1), bold: true });
   labeled.sort((a, b) => a.y - b.y);
   for (let i = 1; i < labeled.length; i++) {
     if (labeled[i].y - labeled[i - 1].y < 28) labeled[i].y = labeled[i - 1].y + 28;
@@ -602,7 +625,7 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
     ctx.fillStyle = L.color; ctx.font = (L.bold ? '600 ' : '') + '17px -apple-system';
     ctx.fillText(L.text, W - PADR + 10, y);
     if (L.sub) {
-      ctx.fillStyle = 'rgba(226,230,242,0.55)'; ctx.font = '11px -apple-system';
+      ctx.fillStyle = CHART_THEME.text; ctx.font = '11px -apple-system';
       ctx.fillText(L.sub, W - PADR + 10, Math.min(Hh - 1, y + 12));
     }
   }
@@ -610,7 +633,7 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro) {
   (markers || []).forEach(m => {
     const ts = Date.parse(m.ts); if (!(ts >= t0 && ts <= t1)) return;
     const i = Math.min(candles.length - 1, Math.max(0, Math.round((ts - t0) / tfMs)));
-    ctx.fillStyle = '#FFD60A'; ctx.font = '22px -apple-system';
+    ctx.fillStyle = CHART_THEME.annotation; ctx.font = '22px -apple-system';
     ctx.fillText(m.entry ? '▲' : '▼', X(i) - 8, Y(m.price) + (m.entry ? 26 : -12));
   });
 }
@@ -619,10 +642,12 @@ function drawSeries(canvas, seriesList, opts = {}) {
   const tip = $(canvas.id + '-tip');
   const ctx = canvas.getContext('2d');
   const { W, Hh } = fitCanvasDpr(canvas, ctx);
+  ctx.fillStyle = CHART_THEME.surface;
+  ctx.fillRect(0, 0, W, Hh);
   const padL = 52, padR = 12, padT = 12, padB = 28;
   const all = seriesList.flatMap(s => s.data).filter(v => v != null && isFinite(v));
   if (!all.length) {
-    ctx.fillStyle = 'rgba(235,235,245,0.35)'; ctx.font = '22px -apple-system';
+    ctx.fillStyle = CHART_THEME.text; ctx.font = '22px -apple-system';
     ctx.fillText('데이터 없음', padL, Hh / 2); return;
   }
   let lo = Math.min(...all, opts.zero ? 0 : Infinity), hi = Math.max(...all, opts.zero ? 0 : -Infinity);
@@ -633,28 +658,28 @@ function drawSeries(canvas, seriesList, opts = {}) {
   const Y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (Hh - padT - padB);
 
   // axes
-  ctx.strokeStyle = 'rgba(235,235,245,0.12)'; ctx.lineWidth = 1;
+  ctx.strokeStyle = CHART_THEME.border; ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(padL, padT); ctx.lineTo(padL, Hh - padB); ctx.lineTo(W - padR, Hh - padB); ctx.stroke();
-  ctx.fillStyle = 'rgba(235,235,245,0.4)'; ctx.font = '18px -apple-system';
+  ctx.fillStyle = CHART_THEME.text; ctx.font = '18px -apple-system';
   const ticks = 4;
   for (let i = 0; i <= ticks; i++) {
     const v = lo + (hi - lo) * (i / ticks);
     const y = Y(v);
     ctx.fillText(v.toFixed(opts.digits != null ? opts.digits : 1), 4, y + 5);
-    ctx.strokeStyle = 'rgba(235,235,245,0.06)';
+    ctx.strokeStyle = CHART_THEME.grid;
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
   }
   if (opts.labels && opts.labels.length) {
     const labs = opts.labels;
     const idxs = [0, Math.floor((labs.length - 1) / 2), labs.length - 1];
-    ctx.fillStyle = 'rgba(235,235,245,0.35)';
+    ctx.fillStyle = CHART_THEME.text;
     idxs.forEach(i => {
       if (labs[i] == null) return;
       ctx.fillText(String(labs[i]).slice(5, 10) || String(labs[i]).slice(0, 10), X(i, labs.length) - 20, Hh - 6);
     });
   }
   if (lo < 0 && hi > 0) {
-    ctx.strokeStyle = 'rgba(235,235,245,0.2)'; ctx.lineWidth = 1;
+    ctx.strokeStyle = CHART_THEME.secondary; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(padL, Y(0)); ctx.lineTo(W - padR, Y(0)); ctx.stroke();
   }
   for (const s of seriesList) {
@@ -663,7 +688,7 @@ function drawSeries(canvas, seriesList, opts = {}) {
       const bw = Math.max(2, (W - padL - padR) / n * 0.65);
       for (let i = 0; i < n; i++) {
         const v = s.data[i]; if (v == null) continue;
-        ctx.fillStyle = v >= 0 ? 'rgba(255,69,58,0.85)' : 'rgba(10,132,255,0.85)';
+        ctx.fillStyle = v >= 0 ? CHART_THEME.up : CHART_THEME.down;
         ctx.fillRect(X(i, n) - bw / 2, Math.min(Y(0), Y(v)), bw, Math.abs(Y(v) - Y(0)) || 1);
       }
       continue;
@@ -728,20 +753,20 @@ function renderPerfCharts(s, rebuild) {
     if (paint !== perfPaintRequest || host !== $('perf-charts')) return;
     paintSeriesChart('ch-daily', [
       { data: daily.map(d => d.pnl), bars: true, name: '일 PnL' },
-      { data: daily.map(d => d.cumulative), color: 'rgba(245,245,247,0.55)', width: 1.5, name: '누적' },
+      { data: daily.map(d => d.cumulative), color: CHART_THEME.text, width: 1.5, name: '누적' },
     ], { zero: true, labels: daily.map(d => d.date + (d.observed_zero === true ? ' · 관측 0' : '')), times: daily.map(d => chartDaySec(d.date)), digits: 0 });
     paintSeriesChart('ch-mtm', [
-      { data: mtm.map(p => p.equity_pct), color: '#FF453A', name: '시가%' },
-      { data: mtm.map(p => p.realized_pct), color: '#8E8E93', width: 1.5, name: '실현%' },
+      { data: mtm.map(p => p.equity_pct), color: CHART_THEME.up, name: '시가%' },
+      { data: mtm.map(p => p.realized_pct), color: CHART_THEME.secondary, width: 1.5, name: '실현%' },
     ], { zero: true, labels: mtm.map(p => (p.ts || '').slice(0, 10)), times: mtm.map(p => chartTsSec(p.ts)), digits: 1 });
     const gDates = growth.map(p => p.date);
     const bMap = Object.fromEntries(bench.map(p => [p.date, p.btc_cum_pct]));
     paintSeriesChart('ch-growth', [
-      { data: growth.map(p => p.growth_pct), color: '#FF453A', name: '성장' },
-      { data: gDates.map(d => bMap[d] ?? null), color: '#8E8E93', width: 1.5, dash: true, name: 'BTC' },
+      { data: growth.map(p => p.growth_pct), color: CHART_THEME.up, name: '성장' },
+      { data: gDates.map(d => bMap[d] ?? null), color: CHART_THEME.secondary, width: 1.5, dash: true, name: 'BTC' },
     ], { zero: true, labels: gDates, times: gDates.map(chartDaySec), digits: 1 });
     paintSeriesChart('ch-uw', [
-      { data: uw.map(p => p.drawdown_pct), color: '#0A84FF', fill: 'rgba(10,132,255,0.12)', name: '낙폭' },
+      { data: uw.map(p => p.drawdown_pct), color: CHART_THEME.down, fill: CHART_THEME.drawdownFill, name: '낙폭' },
     ], { zero: true, labels: uw.map(p => p.date), times: uw.map(p => chartDaySec(p.date)), digits: 1 });
   }));
 }

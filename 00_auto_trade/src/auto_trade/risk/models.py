@@ -8,7 +8,7 @@ from datetime import datetime
 from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Optional, Tuple
+from typing import Literal, Mapping, Optional, Tuple
 
 from auto_trade.execution_costs import RoundTripCostRates
 from auto_trade.risk.economic_geometry import EconomicGeometry
@@ -423,8 +423,14 @@ class PositionRisk:
     stop_price: Optional[float]
     leverage: int
     correlation_cluster: str
+    # None is an unversioned legacy read, never evidence for an ADD approval.
+    position_version: Optional[int] = None
 
     def __post_init__(self) -> None:
+        if self.position_version is not None and (
+            type(self.position_version) is not int or self.position_version < 0
+        ):
+            raise ValueError("position_version must be a non-negative integer or None")
         object.__setattr__(self, "position_id", _text(self.position_id, "position_id"))
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
         object.__setattr__(
@@ -503,7 +509,7 @@ class OpenPositionContext:
         object.__setattr__(self, "symbol", _text(self.symbol, "symbol").upper())
         if not isinstance(self.side, Side):
             raise ValueError("side must be a Side")
-        if self.position_version < 0:
+        if type(self.position_version) is not int or self.position_version < 0:
             raise ValueError("position_version must be non-negative")
         _positive(self.open_quantity, "open_quantity")
         _positive(self.entry_price, "entry_price")
@@ -941,7 +947,484 @@ class RiskDecision:
             raise ValueError("denied decision requires reasons and no approval")
 
 
+def _exposure_amount(value: object, name: str, *, optional: bool = False) -> Optional[float]:
+    if value is None and optional:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite non-negative number")
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite non-negative number")
+    return float(value)
+
+
+def _exposure_text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be non-empty text")
+    return value.strip()
+
+
+def _exposure_version(value: object, name: str) -> None:
+    if type(value) is not int or value < 0:
+        raise ValueError(f"{name} must be a non-negative integer")
+
+
+class ExposureDemandValidity(str, Enum):
+    WINDOW = "window"
+    EPISODE = "episode"
+
+
+class ExposureReleaseDisposition(str, Enum):
+    RETAINED = "retained"
+    CONDITIONAL = "conditional"
+    UNKNOWN = "unknown"
+    RESTORED = "restored"
+    CONSUMED = "consumed"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ParentExposureRelease:
+    """Exact reduction predecessor and a separately witnessed increase intent.
+
+    This is neither a new quantity target nor cash/position authority. Publication
+    can conditionally select it; only a bound physical positive fill consumes it.
+    """
+
+    request_id: str
+    parent_position_id: str
+    supersedes_request_id: str
+    increase_intent_id: str
+    increase_intent_payload_digest: str
+    increase_parent_key: Tuple[str, str]
+    planned_leg_id: str
+    source_kind: Literal["manage_decision", "scenario_candidate"]
+    source_ref_id: str
+    source_digest: str
+    source_evidence_digest: str
+    available_at: datetime
+    validity_kind: ExposureDemandValidity
+    expires_at: Optional[datetime] = None
+    episode_id: Optional[str] = None
+
+    def __post_init__(self):
+        for name in ("request_id", "parent_position_id", "supersedes_request_id",
+                     "increase_intent_id", "increase_intent_payload_digest", "planned_leg_id",
+                     "source_ref_id", "source_digest", "source_evidence_digest"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        if self.request_id == self.supersedes_request_id:
+            raise ValueError("release cannot supersede itself")
+        if (type(self.increase_parent_key) is not tuple or len(self.increase_parent_key) != 2
+                or self.increase_parent_key[0] not in ("position", "planned_leg")):
+            raise ValueError("release requires an exact typed increase owner key")
+        owner = _exposure_text(self.increase_parent_key[1], "increase parent id")
+        object.__setattr__(self, "increase_parent_key", (self.increase_parent_key[0], owner))
+        if self.source_kind not in ("manage_decision", "scenario_candidate"):
+            raise ValueError("release requires an existing normal source kind")
+        if not isinstance(self.available_at, datetime):
+            raise ValueError("release availability must be datetime")
+        _aware(self.available_at, "available_at")
+        if not isinstance(self.validity_kind, ExposureDemandValidity):
+            raise ValueError("release requires typed validity")
+        if self.validity_kind is ExposureDemandValidity.WINDOW:
+            if not isinstance(self.expires_at, datetime):
+                raise ValueError("window release requires original expiry")
+            _aware(self.expires_at, "expires_at")
+            if self.expires_at <= self.available_at or self.episode_id is not None:
+                raise ValueError("window release has invalid lifetime")
+        elif self.expires_at is not None:
+            raise ValueError("episode release cannot invent a time expiry")
+        else:
+            object.__setattr__(self, "episode_id", _exposure_text(self.episode_id, "episode_id"))
+
+    def status_at(self, decision_at: datetime) -> str:
+        if not isinstance(decision_at, datetime):
+            raise ValueError("decision_at must be datetime")
+        _aware(decision_at, "decision_at")
+        if decision_at < self.available_at:
+            return "future"
+        return "expired" if self.expires_at is not None and decision_at >= self.expires_at else "active"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ParentExposureDemand:
+    """An elected absolute goal, independent of later allocation/physical versions.
+
+    An absent demand means no source change; desired_quantity=None is unknown,
+    and zero is an explicit flat goal. A window's expiry never becomes Q+I.
+    Episode validity requires a durable source episode, not a guessed deadline.
+    """
+
+    request_id: str
+    parent_position_id: str
+    symbol: str
+    side: Side
+    source_position_version: int
+    source_quantity: float
+    source_pending_increase_quantity: float
+    desired_quantity: Optional[float]
+    source_decision_id: str
+    source_decision_digest: str
+    source_evidence_digest: str
+    source_policy_version: str
+    available_at: datetime
+    validity_kind: ExposureDemandValidity
+    expires_at: Optional[datetime] = None
+    episode_id: Optional[str] = None
+    supersedes_request_id: Optional[str] = None
+
+    def __post_init__(self):
+        for name in ("request_id", "parent_position_id", "symbol", "source_decision_id",
+                     "source_decision_digest", "source_evidence_digest", "source_policy_version"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        object.__setattr__(self, "symbol", self.symbol.upper())
+        if not isinstance(self.side, Side) or not isinstance(self.validity_kind, ExposureDemandValidity):
+            raise ValueError("demand requires typed side and validity_kind")
+        _exposure_version(self.source_position_version, "source_position_version")
+        for name in ("source_quantity", "source_pending_increase_quantity", "desired_quantity"):
+            object.__setattr__(self, name, _exposure_amount(getattr(self, name), name,
+                                                        optional=name == "desired_quantity"))
+        base = _exposure_amount(self.source_quantity + self.source_pending_increase_quantity, "source Q+I")
+        if self.desired_quantity is not None and self.desired_quantity > base:
+            raise ValueError("reduction demand exceeds source Q+I")
+        if not isinstance(self.available_at, datetime):
+            raise ValueError("demand availability must be datetime")
+        _aware(self.available_at, "available_at")
+        if self.validity_kind is ExposureDemandValidity.WINDOW:
+            if not isinstance(self.expires_at, datetime):
+                raise ValueError("window demand requires expires_at")
+            _aware(self.expires_at, "expires_at")
+            if self.expires_at <= self.available_at or self.episode_id is not None:
+                raise ValueError("window demand has invalid lifetime")
+        else:
+            object.__setattr__(self, "episode_id", _exposure_text(self.episode_id, "episode_id"))
+            if self.expires_at is not None:
+                raise ValueError("episode demand cannot invent a time expiry")
+        if self.supersedes_request_id is not None:
+            object.__setattr__(self, "supersedes_request_id", _exposure_text(self.supersedes_request_id, "supersedes_request_id"))
+            if self.supersedes_request_id == self.request_id:
+                raise ValueError("demand cannot supersede itself")
+
+    def status_at(self, decision_at: datetime) -> str:
+        if not isinstance(decision_at, datetime):
+            raise ValueError("decision_at must be datetime")
+        _aware(decision_at, "decision_at")
+        if decision_at < self.available_at:
+            return "future"
+        if self.expires_at is not None and decision_at >= self.expires_at:
+            return "expired"
+        return "unknown" if self.desired_quantity is None else "active"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExposureCoordinates:
+    """One valuation/version coordinate shared by every level of a target vector."""
+
+    symbol: str
+    as_of: datetime
+    portfolio_version: int
+    reservation_version: int
+    decision_revision: int
+    binding_digest: str
+    policy_version: str
+    valuation_price: float
+    unit: str = "USDT"
+
+    def __post_init__(self) -> None:
+        for name in ("symbol", "binding_digest", "policy_version"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        object.__setattr__(self, "symbol", self.symbol.upper())
+        if not isinstance(self.as_of, datetime):
+            raise ValueError("as_of must be an aware datetime")
+        _aware(self.as_of, "as_of")
+        for name in ("portfolio_version", "reservation_version", "decision_revision"):
+            _exposure_version(getattr(self, name), name)
+        if self.unit != "USDT":
+            raise ValueError("exposure unit must be USDT notional")
+        price = _exposure_amount(self.valuation_price, "valuation_price")
+        if price == 0:
+            raise ValueError("valuation_price must be positive")
+        object.__setattr__(self, "valuation_price", price)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExposureTarget(ExposureCoordinates):
+    target_long_notional_usdt: Optional[float]
+    target_short_notional_usdt: Optional[float]
+    direction_preference: Optional[float]
+    equity_cash: float
+    approved_risk_capacity_cash: Optional[float]
+    source_state_digest: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in ("target_long_notional_usdt", "target_short_notional_usdt",
+                     "approved_risk_capacity_cash"):
+            object.__setattr__(self, name, _exposure_amount(getattr(self, name), name, optional=True))
+        equity = _exposure_amount(self.equity_cash, "equity_cash")
+        if equity == 0:
+            raise ValueError("equity_cash must be positive")
+        object.__setattr__(self, "equity_cash", equity)
+        if self.direction_preference is not None:
+            value = self.direction_preference
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not -1 <= value <= 1:
+                raise ValueError("direction_preference must be within [-1,1] or None")
+        object.__setattr__(self, "source_state_digest", _exposure_text(self.source_state_digest, "source_state_digest"))
+        if self.gross_notional_usdt is not None and not math.isfinite(self.gross_notional_usdt):
+            raise ValueError("gross notional overflow")
+
+    @property
+    def allocation_binding_digest(self) -> str:
+        return self.binding_digest
+
+    @property
+    def gross_notional_usdt(self) -> Optional[float]:
+        if self.target_long_notional_usdt is None or self.target_short_notional_usdt is None:
+            return None
+        return self.target_long_notional_usdt + self.target_short_notional_usdt
+
+    @property
+    def net_notional_usdt(self) -> Optional[float]:
+        if self.target_long_notional_usdt is None or self.target_short_notional_usdt is None:
+            return None
+        return self.target_long_notional_usdt - self.target_short_notional_usdt
+
+
+@dataclass(frozen=True, kw_only=True)
+class CampaignExposureTarget(ExposureCoordinates):
+    campaign_id: str
+    side: Side
+    target_notional_usdt: Optional[float]
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        object.__setattr__(self, "campaign_id", _exposure_text(self.campaign_id, "campaign_id"))
+        if not isinstance(self.side, Side):
+            raise ValueError("target side must be Side")
+        object.__setattr__(self, "target_notional_usdt", _exposure_amount(
+            self.target_notional_usdt, "target_notional_usdt", optional=True))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ParentExposureTarget(CampaignExposureTarget):
+    parent_position_id: Optional[str] = None
+    planned_leg_id: Optional[str] = None
+    position_version: Optional[int] = None
+    requested_notional_usdt: Optional[float] = None
+    release_request_id: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if (self.parent_position_id is None) == (self.planned_leg_id is None):
+            raise ValueError("target needs exactly one parent_position_id or planned_leg_id")
+        for name in ("parent_position_id", "planned_leg_id"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        if self.parent_position_id is not None:
+            _exposure_version(self.position_version, "position_version")
+        elif self.position_version is not None:
+            raise ValueError("unfilled planned leg has no position_version")
+        object.__setattr__(self, "requested_notional_usdt", _exposure_amount(
+            self.requested_notional_usdt, "requested_notional_usdt", optional=True))
+        if self.release_request_id is not None:
+            object.__setattr__(self, "release_request_id", _exposure_text(self.release_request_id, "release_request_id"))
+            if self.requested_notional_usdt is None or self.requested_notional_usdt == 0:
+                raise ValueError("release target retains a known positive original request")
+        if (self.release_request_id is None and self.requested_notional_usdt is not None and self.target_notional_usdt is not None
+                and self.target_notional_usdt > self.requested_notional_usdt):
+            raise ValueError("executable target exceeds request")
+
+    @property
+    def parent_key(self) -> Tuple[str, str]:
+        return (("position", self.parent_position_id) if self.parent_position_id is not None
+                else ("planned_leg", self.planned_leg_id))
+
+    @property
+    def unallocated_notional_usdt(self) -> Optional[float]:
+        if self.requested_notional_usdt is None or self.target_notional_usdt is None:
+            return None
+        return max(0.0, self.requested_notional_usdt - self.target_notional_usdt)
+
+
+@dataclass(frozen=True)
+class ExposureTargetSet:
+    """Conserving symbol -> campaign -> parent vector; never a risk approval."""
+
+    symbols: Tuple[ExposureTarget, ...]
+    campaigns: Tuple[CampaignExposureTarget, ...]
+    parents: Tuple[ParentExposureTarget, ...]
+
+    def __post_init__(self) -> None:
+        for name, cls in (("symbols", ExposureTarget), ("campaigns", CampaignExposureTarget),
+                          ("parents", ParentExposureTarget)):
+            rows = tuple(getattr(self, name))
+            if any(type(row) is not cls for row in rows):
+                raise ValueError(f"{name} contains the wrong target type")
+            object.__setattr__(self, name, rows)
+        rows = self.symbols + self.campaigns + self.parents
+        if not rows:
+            return
+        for field_name in ("as_of", "portfolio_version", "reservation_version", "decision_revision",
+                           "binding_digest", "policy_version", "unit"):
+            if any(getattr(row, field_name) != getattr(rows[0], field_name) for row in rows):
+                raise ValueError(f"target vector has mixed {field_name}")
+        symbols = {row.symbol: row for row in self.symbols}
+        campaigns = {(row.symbol, row.campaign_id, row.side): row for row in self.campaigns}
+        if len(symbols) != len(self.symbols) or len(campaigns) != len(self.campaigns):
+            raise ValueError("duplicate symbol/campaign target")
+        if len({row.parent_key for row in self.parents}) != len(self.parents):
+            raise ValueError("a parent target cannot be spent in multiple campaigns or sides")
+        for campaign_id in {row.campaign_id for row in self.campaigns}:
+            if len({row.symbol for row in self.campaigns if row.campaign_id == campaign_id}) != 1:
+                raise ValueError("one campaign cannot own multiple symbols")
+        for row in self.parents + self.campaigns:
+            if row.symbol not in symbols or row.valuation_price != symbols[row.symbol].valuation_price:
+                raise ValueError("target symbol/valuation mismatch")
+        parent_groups = {(row.symbol, row.campaign_id, row.side) for row in self.parents}
+        if parent_groups != set(campaigns):
+            raise ValueError("parent/campaign ownership mismatch")
+        def total(values):
+            values = tuple(values)
+            return None if any(value is None for value in values) else math.fsum(values)
+        def conserved(actual, expected):
+            if actual is None or expected is None:
+                return actual is expected
+            return math.isclose(actual, expected, rel_tol=1e-12, abs_tol=1e-12)
+        for key, campaign in campaigns.items():
+            amount = total(row.target_notional_usdt for row in self.parents
+                           if (row.symbol, row.campaign_id, row.side) == key)
+            if not conserved(campaign.target_notional_usdt, amount):
+                raise ValueError("parent/campaign target conservation failed")
+        for symbol, target in symbols.items():
+            for side, field_name in ((Side.LONG, "target_long_notional_usdt"), (Side.SHORT, "target_short_notional_usdt")):
+                amount = total(row.target_notional_usdt for row in self.campaigns
+                               if row.symbol == symbol and row.side is side)
+                if not conserved(getattr(target, field_name), amount):
+                    raise ValueError("campaign/symbol target conservation failed")
+
+
+@dataclass(frozen=True)
+class PendingExposureOrder:
+    """Executable residual, including cancel-pending; caller binds it to one parent."""
+
+    order_id: str
+    kind: str
+    remaining_notional_usdt: float
+    cancel_pending: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "order_id", _exposure_text(self.order_id, "order_id"))
+        if self.kind not in {"increase", "reduce"}:
+            raise ValueError("pending order kind must be increase or reduce")
+        object.__setattr__(self, "remaining_notional_usdt", _exposure_amount(self.remaining_notional_usdt, "remaining_notional_usdt"))
+        if type(self.cancel_pending) is not bool:
+            raise ValueError("cancel_pending must be bool")
+
+
+@dataclass(frozen=True)
+class ExposureTargetDelta:
+    increase_notional_usdt: float
+    reduce_notional_usdt: float
+    cancel_requests: Tuple[Tuple[str, str], ...]  # (order_id, deterministic request_id)
+    action_id: str
+    reason: str
+
+    def __post_init__(self) -> None:
+        for name in ("increase_notional_usdt", "reduce_notional_usdt"):
+            object.__setattr__(self, name, _exposure_amount(getattr(self, name), name))
+        if self.increase_notional_usdt and self.reduce_notional_usdt:
+            raise ValueError("a parent delta cannot increase and reduce simultaneously")
+        requests = tuple(tuple(request) for request in self.cancel_requests)
+        for request in requests:
+            if len(request) != 2:
+                raise ValueError("cancel request must be (order_id, request_id)")
+            for value in request:
+                _exposure_text(value, "cancel request")
+        if len({request[0] for request in requests}) != len(requests):
+            raise ValueError("duplicate cancellation target")
+        object.__setattr__(self, "cancel_requests", requests)
+        for name in ("action_id", "reason"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+
+
+@dataclass(frozen=True)
+class CampaignBudgetState:
+    """B and L belong to a thesis root, including re-add and campaign aliases."""
+
+    thesis_root_id: str
+    initial_risk_budget_cash: float
+    loss_high_water_cash: float
+    policy_version: str
+
+    def __post_init__(self) -> None:
+        for name in ("thesis_root_id", "policy_version"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        for name in ("initial_risk_budget_cash", "loss_high_water_cash"):
+            object.__setattr__(self, name, _exposure_amount(getattr(self, name), name))
+
+
+@dataclass(frozen=True)
+class CampaignBudgetEvaluation:
+    state: CampaignBudgetState
+    net_realized_cash: Optional[float]
+    active_stop_risk_cash: Optional[float]
+    pending_risk_cash: Optional[float]
+    remaining_cost_tail_cash: Optional[float]
+    remaining_risk_cash: Optional[float]
+    reason: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class CampaignRiskCapacity:
+    """Root-wide exposure BEFORE the increment under review, at a known cutoff.
+
+    The producer proves root identity/newness and unique physical cash coverage.
+    None is unknown, never a zero balance. Only demonstrably new roots carry
+    no initial budget with all four used terms explicitly zero. Durable B/L
+    remain owned by CampaignBudgetState and the cash ledger, not this projection.
+    """
+
+    thesis_root_id: str
+    as_of: datetime
+    portfolio_version: int
+    availability: Literal["new", "known", "unavailable"]
+    initial_risk_budget_cash: Optional[float]
+    loss_high_water_cash: Optional[float]
+    active_stop_risk_cash: Optional[float]
+    pending_risk_cash: Optional[float]
+    remaining_cost_tail_cash: Optional[float]
+    # Independently bound candidate alias, preserving immutable intent/thesis IDs
+    # when a later geometry declaration belongs to an older trading root.
+    source_scenario_id: Optional[str] = None
+    source_thesis_id: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "thesis_root_id", _exposure_text(self.thesis_root_id, "thesis_root_id"))
+        if (self.source_scenario_id is None) != (self.source_thesis_id is None):
+            raise ValueError("campaign declaration identity requires both source fields")
+        for name in ("source_scenario_id", "source_thesis_id"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        if not isinstance(self.as_of, datetime):
+            raise ValueError("as_of must be an aware datetime")
+        _aware(self.as_of, "as_of")
+        _exposure_version(self.portfolio_version, "portfolio_version")
+        if self.availability not in {"new", "known", "unavailable"}:
+            raise ValueError("campaign availability must be new, known or unavailable")
+        used_names = ("loss_high_water_cash", "active_stop_risk_cash", "pending_risk_cash",
+                      "remaining_cost_tail_cash")
+        for name in ("initial_risk_budget_cash", *used_names):
+            object.__setattr__(self, name, _exposure_amount(getattr(self, name), name, optional=True))
+        if self.availability == "new" and (
+            self.initial_risk_budget_cash is not None or any(getattr(self, name) != 0 for name in used_names)
+        ):
+            raise ValueError("new campaign requires no initial B and explicit zero used amounts")
+        if self.availability == "known" and self.initial_risk_budget_cash is None:
+            raise ValueError("known campaign requires its initial budget")
+
+
 __all__ = [
+    "ExposureCoordinates", "ExposureTarget", "CampaignExposureTarget", "ParentExposureTarget",
+    "ExposureTargetSet", "PendingExposureOrder", "ExposureTargetDelta",
+    "CampaignBudgetState", "CampaignBudgetEvaluation", "CampaignRiskCapacity",
     "OpenPositionContext",
     "PortfolioRiskSnapshot",
     "PositionRisk",

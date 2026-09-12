@@ -1,0 +1,21 @@
+................................F....................................... [ 86%]
+...........                                                              [100%]
+================================== FAILURES ===================================
+___ test_terminal_source_clock_blocks_regressed_successor_after_failed_seal ___
+tests\auto_trade\infra\test_passive_order_projection.py:531: in test_terminal_source_clock_blocks_regressed_successor_after_failed_seal
+    assert sample.fallback_taker_price == (100.2 if visibility_minutes == 2 else None)
+                                                    ^^^^^^^^^^^^^^^^^^
+E   NameError: name 'visibility_minutes' is not defined
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.infra.effect_store:effect_store.py:6158 evidence visibility seal failed after commit (advance_passive_order); the committed rows stay durable and the next writable reader seals them at a later, defensible clock
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\effect_store.py", line 6156, in _seal_after_commit
+    self._seal_effect_transition_visibility(connection)
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\effect_store.py", line 6278, in _seal_effect_transition_visibility
+    attest_visibility_clock(connection, "effect_store", visible_at.timestamp())
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\visibility_clock.py", line 24, in attest_visibility_clock
+    raise ValueError("visibility clock regressed behind its durable observation")
+ValueError: visibility clock regressed behind its durable observation
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_passive_order_projection.py::test_terminal_source_clock_blocks_regressed_successor_after_failed_seal
+1 failed, 82 passed in 7.65s

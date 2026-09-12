@@ -9,7 +9,11 @@
  * node 에서 못 띄우므로, 라이브러리 자리에는 호출을 기록하는 스파이를 둔다. 스파이가 받는
  * API 이름·인자 모양은 v5.2.1 표준 번들과 typings.d.ts 로 대조한 것이다(세션 증거).
  *
- * 실행: node tests/desk_chart_harness.mjs      (실패 시 exit 1 + 사유 출력)
+ * 기본: node tests/desk_chart_harness.mjs — 현재 활성 인라인 차트 47개 계약.
+ * 비활성 모듈 호환성(⑤~⑧ 포함):
+ *   node tests/desk_chart_harness.mjs --dormant-modules --compat-shell <이전 모듈형 shell.html>
+ * 이전 모듈형 셸은 명시적인 fixture 입력이며 현재 앱 검증 합계에 포함하지 않는다.
+ * 실패 시 exit 1 + 사유 출력.
  */
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,8 +21,16 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const UI_PATH = process.env.DESK_UI_PATH || join(HERE, '..', 'scripts', 'ops', 'desk', 'shell.html');
-const UI_DIR = dirname(UI_PATH);
+const DEFAULT_UI_PATH = join(HERE, '..', 'scripts', 'ops', 'desk', 'shell.html');
+const DORMANT_MODULES = process.argv.includes('--dormant-modules');
+const compatIndex = process.argv.indexOf('--compat-shell');
+const compatShell = compatIndex < 0 ? null : process.argv[compatIndex + 1];
+if (DORMANT_MODULES && (!compatShell || compatShell.startsWith('--'))) {
+  throw new Error('--dormant-modules requires --compat-shell <previous modular shell.html>; the active inline shell cannot stand in for it.');
+}
+if (!DORMANT_MODULES && compatIndex >= 0) throw new Error('--compat-shell is only valid with --dormant-modules');
+const UI_PATH = DORMANT_MODULES ? compatShell : (process.env.DESK_UI_PATH || DEFAULT_UI_PATH);
+const UI_DIR = dirname(DEFAULT_UI_PATH);
 
 const failures = [];
 const notes = [];
@@ -27,22 +39,57 @@ function check(name, cond, detail) {
   else failures.push(`  FAIL ${name}${detail ? ' — ' + detail : ''}`);
 }
 
+// Observe emitted ink, not production theme tokens or CSS/computed-style globals.
+function rgba(color) {
+  if (/^#[\da-f]{6}$/i.test(color || '')) {
+    return [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16)).concat(1);
+  }
+  const m = String(color).match(/^rgba?\(([^)]+)\)$/);
+  if (!m) return [NaN, NaN, NaN, NaN];
+  const values = m[1].split(',').map(Number);
+  return values.length === 3 ? [...values, 1] : values;
+}
+function contrast(color, background = '#ffffff') {
+  const fg = rgba(color), bg = rgba(background);
+  const luminance = rgb => rgb.slice(0, 3).map(v => {
+    const c = v / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  }).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const a = luminance(fg.slice(0, 3).map((c, i) => c * fg[3] + bg[i] * (1 - fg[3])));
+  const b = luminance(bg);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+function sameRgb(a, b) { return rgba(a).slice(0, 3).every((v, i) => v === rgba(b)[i]); }
+function amberFill(color) {
+  const [r, g, b, a] = rgba(color);
+  return r > g && g > b && a > 0 && a < 0.25 && contrast(color) > 1.05;
+}
+
 /* ── DOM 스텁 (렌더 이음매가 실제로 만지는 표면만) ────────────────────────── */
 function makeCtx() {
-  const ops = [];
+  const ops = [], paints = [];
+  let path = [], dash = [];
+  const paint = (kind, args, color) => paints.push({
+    kind, args, color, path: [...path], dash: [...dash], lineWidth: target.lineWidth,
+  });
   const target = {
-    ops,
-    setLineDash: (...a) => ops.push(['setLineDash', ...a]),
+    ops, paints, fillStyle: '#000000', strokeStyle: '#000000', lineWidth: 1,
+    setLineDash: (...a) => { dash = [...a[0]]; ops.push(['setLineDash', ...a]); },
     // 백킹 스토어 배율(devicePixelRatio) 보정이 만지는 표면 — 좌표계는 ×2 공간 그대로다.
     setTransform: (...a) => ops.push(['setTransform', ...a]),
-    beginPath: () => ops.push(['beginPath']),
-    moveTo: (...a) => ops.push(['moveTo', ...a]),
-    lineTo: (...a) => ops.push(['lineTo', ...a]),
-    stroke: () => ops.push(['stroke']),
-    fill: () => ops.push(['fill']),
+    beginPath: () => { path = []; ops.push(['beginPath']); },
+    moveTo: (...a) => { path.push(['moveTo', ...a]); ops.push(['moveTo', ...a]); },
+    lineTo: (...a) => { path.push(['lineTo', ...a]); ops.push(['lineTo', ...a]); },
+    stroke: () => { paint('stroke', [], target.strokeStyle); ops.push(['stroke']); },
+    fill: () => { paint('fill', [], target.fillStyle); ops.push(['fill']); },
     closePath: () => ops.push(['closePath']),
-    fillRect: (...a) => ops.push(['fillRect', ...a]),
-    fillText: (...a) => ops.push(['fillText', ...a]),
+    // 빗각 투영선은 가격 영역에 클립해 그린다 — 그 표면도 스파이가 기록한다.
+    save: () => ops.push(['save']),
+    restore: () => ops.push(['restore']),
+    rect: (...a) => { path.push(['rect', ...a]); ops.push(['rect', ...a]); },
+    clip: () => ops.push(['clip']),
+    fillRect: (...a) => { paint('fillRect', a, target.fillStyle); ops.push(['fillRect', ...a]); },
+    fillText: (...a) => { paint('fillText', a, target.fillStyle); ops.push(['fillText', ...a]); },
     measureText: () => ({ width: 10 }),
   };
   return new Proxy(target, {
@@ -150,7 +197,10 @@ function makeLibSpy() {
         removeSeries(s) { chart.series = chart.series.filter(x => x !== s); },
         removePriceLine() { },
         remove() { chart.removed = true; },
-        timeScale: () => ({ fitContent() { chart.fitted += 1; } }),
+        timeScale: () => ({
+          fitContent() { chart.fitted += 1; },
+          setVisibleLogicalRange(range) { chart.logicalRange = range; },
+        }),
         subscribeCrosshairMove(h) { chart.crosshairHandlers.push(h); },
         applyOptions(o) { Object.assign(chart.options, o); },
       };
@@ -166,13 +216,18 @@ function makeLibSpy() {
   return { lib, log };
 }
 
-/* ── 샌드박스 (공통 셸 + 여섯 JS 모듈을 서버 순서로 실행) ────────────────── */
+/* ── 활성 인라인 / 명시적 비활성 모듈 호환성을 별도 소스로 실행 ─────────── */
 const HTML = readFileSync(UI_PATH, 'utf-8');
 const commonMatch = HTML.match(/<script>\s*(const H =[\s\S]*?)<\/script>/);
 if (!commonMatch) throw new Error('공통 셸 스크립트를 찾지 못했습니다');
 const common = commonMatch[1];
-const modules = ['charts.js', 'ops.js', 'opportunity.js', 'portfolio.js', 'research.js', 'learning.js']
-  .map(name => readFileSync(join(UI_DIR, name), 'utf-8'));
+if (DORMANT_MODULES && /const LWC_SRC\s*=/.test(common)) {
+  throw new Error('Compatibility fixture must be the previous modular shell, not the active inline document.');
+}
+const modules = DORMANT_MODULES
+  ? ['charts.js', 'ops.js', 'opportunity.js', 'portfolio.js', 'research.js', 'learning.js']
+    .map(name => readFileSync(join(UI_DIR, name), 'utf-8'))
+  : [];
 const SRC = [common, ...modules].join('\n');
 // 하니스 전용 후미(프로덕션 파일 미변경): 스크립트 렉시컬 스코프의 상태를 관측·주입한다.
 const EPILOGUE = `
@@ -181,7 +236,7 @@ const EPILOGUE = `
 ;globalThis.__setPerf = (v) => { lastPerfSeries = v; };
 ;globalThis.__setPage = (v) => { curPage = v; };
 ;globalThis.__seriesCount = () => lwcSeriesCharts.size;
-;globalThis.__setTradingView = v => { deskViews.trading = v; };
+${DORMANT_MODULES ? ';globalThis.__setTradingView = v => { deskViews.trading = v; };' : ''}
 `;
 
 function boot({ scriptMode }) {
@@ -212,12 +267,14 @@ function boot({ scriptMode }) {
     fetch: () => new Promise(() => { }),   // 영원히 미결 = boot() 이 부작용 없이 멈춘다
     localStorage: { getItem: () => null, setItem() { }, removeItem() { } },
     ResizeObserver: class { observe() { } unobserve() { } disconnect() { } },
+    matchMedia: () => ({ matches: false, addEventListener() { }, removeEventListener() { } }),
+    dispatchEvent() { }, Event: class { },
     devicePixelRatio: 2,
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  new vm.Script(SRC + EPILOGUE, { filename: 'desk-v2-bundle.js' }).runInContext(sandbox);
+  new vm.Script(SRC + EPILOGUE, { filename: DORMANT_MODULES ? 'dormant-desk-module-compat.js' : 'active-desk-inline.js' }).runInContext(sandbox);
   return { sandbox, doc, scripts, getLib: () => libSpy };
 }
 
@@ -256,9 +313,32 @@ const PLAN = {
   entry_low: 60100, entry_high: 60250,
   pending_legs: [{ leg_id: 'leg-1', role: 'core', entry_low: 60100, entry_high: 60250 }],
 };
+/* 마커 = 방향(롱/숏)·역할(진입/추가/부분청산/보호주문)·실현 R 을 싣는 /api/observe 계약.
+   구 fixture 는 entry 불리언뿐이라 "롱인지 숏인지"를 검증할 수 없었다(2026-09-13). */
 const MARKERS = [
-  { ts: new Date(T0 + 5 * TF).toISOString(), price: 60070, entry: true },
-  { ts: new Date(T0 + 20 * TF).toISOString(), price: 60220, entry: false },
+  { ts: new Date(T0 + 5 * TF).toISOString(), price: 60070, entry: true, action: 'entry',
+    side: 'long', quantity: 0.3, net_r: null, close_reason: null, label: '진입' },
+  { ts: new Date(T0 + 9 * TF).toISOString(), price: 60110, entry: true, action: 'add',
+    side: 'long', quantity: 0.1, net_r: null, close_reason: null, label: '추가 진입' },
+  { ts: new Date(T0 + 14 * TF).toISOString(), price: 60160, entry: true, action: 'entry',
+    side: 'short', quantity: 0.2, net_r: null, close_reason: null, label: '진입' },
+  { ts: new Date(T0 + 20 * TF).toISOString(), price: 60220, entry: false, action: 'reduce',
+    side: 'long', quantity: 0.2, net_r: 0.82, close_reason: 'manage:target_zone_reached',
+    label: '부분 청산' },
+  { ts: new Date(T0 + 24 * TF).toISOString(), price: 60180, entry: false, action: 'protect',
+    side: 'short', quantity: 0.2, net_r: -1.04, close_reason: 'protect:stop', label: '보호주문 체결 (SL/TP)' },
+];
+/* 빗각 도면 = 서버가 확정봉에서 적합한 회귀선/추세선. confirmed_at 앞은 사후 구간(파선). */
+const DRAWINGS = [
+  { kind: 'regression', tf: '15m', from: { t: T0 + 15 * TF, price: 60150 },
+    to: { t: T0 + 34 * TF, price: 60340 }, confirmed_at: T0 + 29 * TF + TF,
+    slope_atr_per_bar: 0.42, lookback: 14, price_axis: 'linear', label: '회귀 빗각 14봉 · +0.42 ATR/봉' },
+  { kind: 'trendline', tf: '15m', role: 'resistance', from: { t: T0 + 4 * TF, price: 60800 },
+    to: { t: T0 + 34 * TF, price: 60900 }, confirmed_at: T0 + 8 * TF, touches: 3,
+    calc_window: 26, price_axis: 'linear', label: '저항 추세선 · 3회 접촉' },
+  { kind: 'trendline', tf: '15m', role: 'support', from: { t: T0 + 6 * TF, price: 59500 },
+    to: { t: T0 + 34 * TF, price: 59800 }, confirmed_at: T0 + 10 * TF, touches: 2,
+    calc_window: 24, price_axis: 'linear', label: '지지 추세선 · 2회 접촉' },
 ];
 const DAILY = Array.from({ length: 12 }, (_, i) => ({
   date: `2026-08-${String(i + 1).padStart(2, '0')}`, pnl: i % 3 === 0 ? -12.5 : 8.25, cumulative: i * 3,
@@ -270,7 +350,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   const h = boot({ scriptMode: 'ok' });
   h.sandbox.window.LightweightCharts = spy.lib;
 
-  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
+  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true, DRAWINGS);
 
   const canvas = h.doc.getElementById('bot-chart');
   const box = h.doc.getElementById('bot-chart-lwc');
@@ -285,7 +365,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   check('①-5 캔들 시간축 = 초 단위 오름차순', candleS?.data?.[0]?.time === Math.floor(T0 / 1000)
     && candleS.data.every((b, i, a) => i === 0 || b.time > a[i - 1].time), `t0=${candleS?.data?.[0]?.time}`);
   check('①-6 거래량 히스토그램 = 전 캔들 + 방향색', volS?.data?.length === CANDLES.length
-    && /rgba\(255,69,58/.test(volS.data[1].color), `n=${volS?.data?.length}`);
+    && rgba(volS.data[1].color)[0] > rgba(volS.data[1].color)[2], `n=${volS?.data?.length}`);
   check('①-7 거래량 = 오버레이 스케일(가격축 분리)', volS?.options?.priceScaleId === ''
     && volS?.scaleOptions?.scaleMargins?.top === 0.88, JSON.stringify(volS?.scaleOptions));
   const titles = (candleS?.priceLines || []).map(l => l.title);
@@ -315,23 +395,57 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
     useMediaCoordinateSpace: (fn) => fn({ context: { set fillStyle(v) { bandOps.push(['style', v]); }, fillRect: (...a) => bandOps.push(['fillRect', ...a]) }, mediaSize: { width: 800, height: 360 } }),
   });
   check('①-13 진입밴드 = 팬 전폭 사각형 1개', bandOps.filter(o => o[0] === 'fillRect').length === 1
-    && bandOps.some(o => o[0] === 'style' && /255,214,10/.test(o[1])), JSON.stringify(bandOps));
+    && bandOps.some(o => o[0] === 'style' && (DORMANT_MODULES ? amberFill(o[1]) : /255,214,10/.test(o[1]))), JSON.stringify(bandOps));
   const mk = spy.log.seriesMarkers[0]?.markers || [];
-  check('①-14 진입/청산 마커 2개(화살표)', mk.length === 2 && mk[0].shape === 'arrowUp' && mk[1].shape === 'arrowDown',
-    JSON.stringify(mk));
+  check('①-14 마커 5개 = 롱▲(아래) / 숏▼(위) / 청산●', mk.length === MARKERS.length
+    && mk[0].shape === 'arrowUp' && mk[0].position === 'belowBar'
+    && mk[2].shape === 'arrowDown' && mk[2].position === 'aboveBar'
+    && mk[3].shape === 'circle' && mk[4].shape === 'circle', JSON.stringify(mk));
+  check('①-14b 방향색 = 캔들 상승/하락 상수 재사용', mk[0].color === candleS.options.upColor
+    && mk[2].color === candleS.options.downColor, `${mk[0]?.color}|${mk[2]?.color}|${candleS?.options?.upColor}`);
+  check('①-14c 추가 진입 = 같은 모양·작은 크기', mk[1].shape === 'arrowUp' && mk[1].size < mk[0].size
+    && /추가/.test(mk[1].text), JSON.stringify(mk[1]));
+  check('①-14d 청산 색 = 실현 R 부호(+상승색 / -하락색)', mk[3].color === candleS.options.upColor
+    && mk[4].color === candleS.options.downColor, `${mk[3]?.color}|${mk[4]?.color}`);
+  check('①-14e 청산 텍스트 = 역할 + 실현 R', mk[3].text === '청산 +0.8R' && mk[4].text === '보호 -1.0R',
+    `${mk[3]?.text}|${mk[4]?.text}`);
   check('①-15 마커 시간 = 캔들 시각에 스냅', mk.every(m => candleS.data.some(b => b.time === m.time)), JSON.stringify(mk));
+  // 빗각(대각선) — 도면 3개가 (사후 파선 + 확정 실선) 두 조각씩 = 선 시리즈 6개.
+  const lineS = chart?.series.filter(s => s.kind === 'Line') || [];
+  check('①-15b 빗각 = 도면당 파선+실선 2조각', lineS.length === 6
+    && lineS.filter(l => l.options.lineStyle === spy.lib.LineStyle.Dashed).length === 3
+    && lineS.filter(l => l.options.lineStyle === spy.lib.LineStyle.Solid).length === 3,
+    JSON.stringify(lineS.map(l => [l.options.lineStyle, l.options.title, l.data?.length])));
+  check('①-15c 빗각 = 2점 선분 · 마지막 값/가격선/크로스헤어 표식 없음', lineS.every(l => l.data?.length === 2
+    && l.options.lastValueVisible === false && l.options.priceLineVisible === false
+    && l.options.crosshairMarkerVisible === false), '');
+  check('①-15d 빗각은 세로 창을 끌지 않는다', lineS.every(l => l.options.autoscaleInfoProvider() === null), '');
+  check('①-15e 빗각 색 = 회귀 강조색 + 저항/지지 역할색', lineS.some(l => l.options.color === '#FFD60A')
+    && lineS.some(l => /255,69,58/.test(String(l.options.color)))
+    && lineS.some(l => /10,132,255/.test(String(l.options.color))),
+    JSON.stringify(lineS.map(l => l.options.color)));
+  check('①-15f 라벨은 확정(실선) 조각만 — 사후 조각은 무명',
+    lineS.filter(l => l.options.title).length === 3
+    && lineS.filter(l => l.options.title).every(l => l.options.lineStyle === spy.lib.LineStyle.Solid),
+    JSON.stringify(lineS.map(l => [l.options.title, l.options.lineStyle])));
+  check('①-15g 확정 이후 실선이 우측 투영 끝까지 간다',
+    lineS.some(l => l.options.lineStyle === spy.lib.LineStyle.Solid
+      && l.data[1].time === Math.floor((T0 + 34 * TF) / 1000)), '');
+  check('①-15h 기본 시야 = 최근 150봉 창(fitContent 대체)',
+    chart.logicalRange && chart.logicalRange.to === CANDLES.length + 3
+    && chart.logicalRange.from === Math.max(0, CANDLES.length - 150), JSON.stringify(chart.logicalRange));
 
   // 통계 차트도 같은 이음매를 탄다
   h.sandbox.paintSeriesChart('ch-daily', [
     { data: DAILY.map(d => d.pnl), bars: true, name: '일 PnL' },
-    { data: DAILY.map(d => d.cumulative), color: 'rgba(245,245,247,0.55)', width: 1.5, name: '누적' },
+    { data: DAILY.map(d => d.cumulative), color: '#475569', width: 1.5, name: '누적' },
   ], { zero: true, labels: DAILY.map(d => d.date), times: DAILY.map(d => h.sandbox.chartDaySec(d.date)), digits: 0 });
   const perfChart = spy.log.charts[1];
   const perfCanvas = h.doc.getElementById('ch-daily');
   check('①-16 통계 차트 = 막대+선 시리즈', perfChart?.series.map(s => s.kind).join(',') === 'Histogram,Line',
     perfChart?.series.map(s => s.kind).join(','));
   check('①-17 통계 차트도 캔버스 미사용', (perfCanvas._ctx?.ops.length || 0) === 0, `ops=${perfCanvas._ctx?.ops.length}`);
-  check('①-18 막대 부호별 색', perfChart?.series[0].data[0].color.includes('10,132,255'), '');
+  check('①-18 막대 부호별 색', rgba(perfChart?.series[0].data[0].color)[2] > rgba(perfChart?.series[0].data[0].color)[0], '');
   check('①-19 크로스헤어 툴팁 배선', perfChart?.crosshairHandlers.length === 1, '');
 
   // 귀속 표기(설정으로 끌 수 없는 템플릿 상수)
@@ -350,7 +464,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   h.sandbox.__setWatch({ candles: CANDLES });
   h.sandbox.__setPage('watch');
 
-  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
+  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true, DRAWINGS);
   const canvas = h.doc.getElementById('bot-chart');
   const box = h.doc.getElementById('bot-chart-lwc');
   const ops = canvas._ctx?.ops || [];
@@ -364,18 +478,27 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
     && ops.some(o => o[0] === 'fillText' && /1h\+4h/.test(String(o[1]))), '');
   check('②-6 도면 대기손절/대기익절 라벨', ops.some(o => o[0] === 'fillText' && /대기손절/.test(String(o[1])))
     && ops.some(o => o[0] === 'fillText' && /대기익절/.test(String(o[1]))), '');
-  const bandIdx = ops.findIndex(o => o[0] === 'set:fillStyle' && /255,214,10/.test(String(o[1])));
-  check('②-7 진입밴드 음영(노랑) = 전폭 사각형', bandIdx > 0 && ops[bandIdx + 1]?.[0] === 'fillRect'
+  const bandIdx = ops.findIndex(o => o[0] === 'set:fillStyle' && amberFill(o[1]));
+  check('②-7 진입밴드 음영(앰버) = 전폭 사각형', bandIdx > 0 && ops[bandIdx + 1]?.[0] === 'fillRect'
     && ops[bandIdx + 1][3] > 1000, JSON.stringify(ops[bandIdx + 1]));
-  check('②-8 마커 ▲▼', ops.some(o => o[0] === 'fillText' && String(o[1]) === '▲')
-    && ops.some(o => o[0] === 'fillText' && String(o[1]) === '▼'), '');
+  check('②-8 마커 ▲▼● + 방향·결과 라벨', ops.some(o => o[0] === 'fillText' && String(o[1]) === '▲')
+    && ops.some(o => o[0] === 'fillText' && String(o[1]) === '▼')
+    && ops.some(o => o[0] === 'fillText' && String(o[1]) === '●')
+    && ops.some(o => o[0] === 'fillText' && String(o[1]) === '롱 진입')
+    && ops.some(o => o[0] === 'fillText' && String(o[1]) === '숏 진입')
+    && ops.some(o => o[0] === 'fillText' && String(o[1]) === '청산 +0.8R'), '');
+  const clipAt = ops.findIndex(o => o[0] === 'clip');
+  check('②-8b 빗각 = 클립된 파선/실선 세그먼트 6개', clipAt > 0
+    && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1][0] === 5).length === 3
+    && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1].length === 0).length >= 3,
+    JSON.stringify(ops.slice(clipAt).filter(o => o[0] === 'setLineDash').slice(0, 10)));
   check('②-9 컨테이너 전환', box.style.display === 'none' && canvas.style.display === '', '');
 
   // 폴링(재렌더)에서 CDN 을 다시 때리지 않는다 — 실패는 실패로 유지.
   // 로더 promise 의 .then 이 실제로 돌아간 뒤(마이크로태스크 flush) 다시 그려야 유효한 검증이다.
   await Promise.resolve();
   await Promise.resolve();
-  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
+  h.sandbox.paintWatchChart(CANDLES, MARKERS, STRUCTURE, PLAN, TF, true, DRAWINGS);
   check('②-10 재시도 폭주 없음', h.scripts.length === 1, `scripts=${h.scripts.length}`);
 
   h.sandbox.paintSeriesChart('ch-daily', [
@@ -400,7 +523,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
     canvas.style.display === '' && (canvas._ctx?.ops.length || 0) === 0, `ops=${canvas._ctx?.ops.length}`);
 
   let threw2 = null;
-  try { h.sandbox.paintSeriesChart('ch-uw', [{ data: [], color: '#0A84FF', name: '낙폭' }], { zero: true, labels: [], times: [], digits: 1 }); }
+  try { h.sandbox.paintSeriesChart('ch-uw', [{ data: [], color: '#2563aa', name: '낙폭' }], { zero: true, labels: [], times: [], digits: 1 }); }
   catch (e) { threw2 = e; }
   const uwOps = h.doc.getElementById('ch-uw')._ctx?.ops || [];
   check('③-4 통계 무데이터 예외 없음', threw2 === null, String(threw2));
@@ -431,6 +554,7 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   check('④-5 재렌더가 실데이터를 실었다', daily?.series[0].data?.length === DAILY.length, `n=${daily?.series[0].data?.length}`);
 }
 
+if (DORMANT_MODULES) {
 /* TV's compact states must recover and ignore responses for a replaced view. */
 {
   const h = boot({ scriptMode: 'fail' });
@@ -528,8 +652,144 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   }
 }
 
+/* ── ⑧ Light HTS contract: actual LWC options and canvas paint output ──────
+ * Text >= 4.5:1, essential marks >= 3:1 on white/offwhite. Grid and translucent
+ * areas are deliberately quieter. Exercise real producers (all four performance
+ * charts), including positive/negative bars, both candle directions and no data.
+ * No theme extraction: a broken palette must fail even if both renderers agree.
+ */
+const LIGHT_SURFACES = ['#ffffff', '#f8fafc'];
+const legible = (color, minimum) => LIGHT_SURFACES.every(bg => contrast(color, bg) >= minimum);
+const lightSurface = color => rgba(color)[3] === 1 && contrast(color, '#000000') >= 18;
+const gridVisible = color => sameRgb(color, '#e2e7ee') && contrast(color) >= 1.15 && contrast(color) <= 1.5;
+const MIXED_CANDLES = CANDLES.map((c, i) => i % 2 ? { ...c, o: c.c, c: c.o } : { ...c });
+const PERF_DATA = {
+  daily: DAILY,
+  mtm_curve: DAILY.map(d => ({ ts: d.date + 'T00:00:00Z', equity_pct: d.cumulative, realized_pct: d.pnl })),
+  growth_curve: DAILY.map(d => ({ date: d.date, growth_pct: d.cumulative })),
+  underwater: DAILY.map(d => ({ date: d.date, drawdown_pct: -Math.abs(d.pnl) })),
+  growth_benchmark: DAILY.map(d => ({ date: d.date, btc_cum_pct: 2 })),
+};
+const PERF_IDS = ['ch-daily', 'ch-mtm', 'ch-growth', 'ch-uw'];
+function nativeSurface(chart) {
+  const o = chart?.options;
+  return lightSurface(o?.layout?.background?.color) && sameRgb(o?.layout?.textColor, '#475569')
+    && legible(o?.layout?.textColor, 4.5) && gridVisible(o?.grid?.horzLines?.color)
+    && ['vertLine', 'horzLine'].every(axis => legible(o?.crosshair?.[axis]?.color, 3)
+      && contrast('#ffffff', o?.crosshair?.[axis]?.labelBackgroundColor) >= 4.5);
+}
+function canvasSurface(canvas) {
+  const p = canvas?._ctx?.paints || [], first = p[0];
+  const labels = p.filter(x => x.kind === 'fillText');
+  const grids = p.filter(x => x.kind === 'stroke' && gridVisible(x.color));
+  return first?.kind === 'fillRect' && lightSurface(first.color)
+    && first.args.join() === [0, 0, canvas.clientWidth * 2, canvas.clientHeight * 2].join()
+    && labels.length > 0 && labels.every(x => legible(x.color, 4.5))
+    && grids.length >= 5 && grids.every(x => x.lineWidth === 1);
+}
+{
+  const h = boot({ scriptMode: 'ok' }), spy = makeLibSpy();
+  h.sandbox.LightweightCharts = spy.lib;
+  h.sandbox.paintWatchChart(MIXED_CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
+  const chart = spy.log.charts[0], candle = chart.series.find(s => s.kind === 'Candlestick');
+  const volume = chart.series.find(s => s.kind === 'Histogram');
+  check('⑧-L1 관찰 LWC 밝은 바탕·축 4.5:1·격자·크로스헤어', nativeSurface(chart)
+    && gridVisible(chart.options.grid.vertLines.color));
+  check('⑧-L2 관찰 몸통·심지·경계 방향색과 현재가 선 3:1',
+    ['upColor', 'borderUpColor', 'wickUpColor'].every(k => sameRgb(candle.options[k], '#c24147') && legible(candle.options[k], 3))
+    && ['downColor', 'borderDownColor', 'wickDownColor'].every(k => sameRgb(candle.options[k], '#2563aa') && legible(candle.options[k], 3))
+    && legible(candle.options.priceLineColor, 3));
+  check('⑧-L3 양방향 거래량 = 흰색 합성 후에도 3:1', volume.data.length === MIXED_CANDLES.length
+    && volume.data.every((p, i) => sameRgb(p.color, i % 2 ? '#2563aa' : '#c24147') && legible(p.color, 3)));
+  const labeled = candle.priceLines.filter(l => l.axisLabelVisible);
+  check('⑧-L4 구조·대기 가격라벨 색 4.5:1 / 단기·매물대 선 3:1', labeled.length === 4
+    && labeled.every(l => legible(l.color, 4.5))
+    && [60180, 60300].every(price => candle.priceLines.some(l => l.price === price && legible(l.color, 3))));
+  const markers = spy.log.seriesMarkers[0].markers;
+  check('⑧-L5 진입·청산 마커 = 지정 앰버·4.5:1', markers.length === 2
+    && markers.every(m => sameRgb(m.color, '#9a6500') && legible(m.color, 4.5)));
+  const ctx = makeCtx();
+  candle.primitives[0].paneViews()[0].renderer().draw({
+    useMediaCoordinateSpace: fn => fn({ context: ctx, mediaSize: { width: 800, height: 360 } }),
+  });
+  check('⑧-L6 진입 음영 = 보이는 옅은 앰버·마커 가독성 유지', ctx.paints.length === 1
+    && amberFill(ctx.paints[0].color) && contrast(ctx.paints[0].color) < 1.5);
+
+  h.sandbox.renderPerfCharts(PERF_DATA);
+  for (const id of PERF_IDS) {
+    const chart = spy.log.charts.find(c => c.container.id === id + '-lwc');
+    check('⑧-L ' + id + ' 실생산 성과 차트 밝은 바탕·축·격자', nativeSurface(chart));
+    const series = chart?.series || [];
+    check('⑧-L ' + id + ' 실제 막대·비교선·영역 경계 3:1', series.length === (id === 'ch-uw' ? 1 : 2)
+      && series.every(s => s.data?.length > 0 && (s.kind === 'Histogram'
+        ? s.data.every(p => sameRgb(p.color, p.value >= 0 ? '#c24147' : '#2563aa') && legible(p.color, 3))
+        : s.kind === 'Baseline'
+        ? legible(s.options.topLineColor, 3) && legible(s.options.bottomLineColor, 3)
+          && contrast(s.options.bottomFillColor1) > 1.05 && contrast(s.options.bottomFillColor1) < 1.5
+        : legible(s.options.color, 3))));
+  }
+}
+{
+  const h = boot({ scriptMode: 'fail' });
+  h.sandbox.paintWatchChart(MIXED_CANDLES, MARKERS, STRUCTURE, PLAN, TF, true);
+  const canvas = h.doc.getElementById('bot-chart'), paints = canvas._ctx.paints;
+  check('⑧-C1 오프라인 관찰 = 밝은 바탕·전 라벨 4.5:1·얇은 격자', canvasSurface(canvas));
+  const bodies = paints.filter(p => p.kind === 'fillRect' && rgba(p.color)[3] === 1
+    && (sameRgb(p.color, '#c24147') || sameRgb(p.color, '#2563aa')));
+  check('⑧-C2 실제 양방향 캔들 몸통·심지 3:1', bodies.length === MIXED_CANDLES.length
+    && bodies.every((p, i) => sameRgb(p.color, i % 2 ? '#2563aa' : '#c24147') && legible(p.color, 3))
+    && paints.filter(p => p.kind === 'stroke' && p.dash.length === 0
+      && (sameRgb(p.color, '#c24147') || sameRgb(p.color, '#2563aa'))).length === MIXED_CANDLES.length);
+  const volume = paints.filter(p => p.kind === 'fillRect' && rgba(p.color)[3] > 0.25 && rgba(p.color)[3] < 1);
+  check('⑧-C3 실제 양방향 거래량 = 흰색 합성 후 3:1', volume.length === MIXED_CANDLES.length
+    && volume.every((p, i) => sameRgb(p.color, i % 2 ? '#2563aa' : '#c24147') && legible(p.color, 3)));
+  const current = paints.find(p => p.kind === 'fillText' && /^현재 /.test(p.args[0]));
+  const annotations = paints.filter(p => p.kind === 'fillText' && /^[▲▼]$/.test(p.args[0]));
+  check('⑧-C4 실제 현재가·앰버 마커 잉크 4.5:1', sameRgb(current?.color, '#475569')
+    && annotations.length === 2 && annotations.every(p => sameRgb(p.color, '#9a6500') && legible(p.color, 4.5)));
+  const supporting = paints.filter(p => p.kind === 'stroke' && p.dash.length > 0);
+  check('⑧-C5 실제 구조·단기·매물대·도면·현재가 선 3:1', supporting.length === 7
+    && supporting.every(p => legible(p.color, 3)));
+  const band = paints.filter(p => p.kind === 'fillRect' && amberFill(p.color));
+  check('⑧-C6 실제 진입 음영 = 보이는 옅은 앰버', band.length === 1 && contrast(band[0].color) < 1.5);
+
+  h.sandbox.renderPerfCharts(PERF_DATA);
+  for (const id of PERF_IDS) {
+    const canvas = h.doc.getElementById(id), paints = canvas._ctx?.paints || [];
+    check('⑧-C ' + id + ' 실생산 성과 차트 밝은 바탕·전 라벨·격자', canvasSurface(canvas));
+    // Multi-point paths are the actual performance series; axes/grid have <= 3 vertices.
+    const lines = paints.filter(p => p.kind === 'stroke' && p.path.length > 3);
+    const bars = paints.filter(p => p.kind === 'fillRect'
+      && (sameRgb(p.color, '#c24147') || sameRgb(p.color, '#2563aa')));
+    const area = paints.filter(p => p.kind === 'fill');
+    check('⑧-C ' + id + ' 실제 막대·비교선·영역 경계 3:1', lines.length === (id === 'ch-daily' || id === 'ch-uw' ? 1 : 2)
+      && lines.every(p => legible(p.color, 3))
+      && (id !== 'ch-daily' || (bars.length === DAILY.length && bars.every((p, i) =>
+        sameRgb(p.color, DAILY[i].pnl >= 0 ? '#c24147' : '#2563aa') && legible(p.color, 3))))
+      && (id !== 'ch-uw' || (area.length === 1 && contrast(area[0].color) > 1.05 && contrast(area[0].color) < 1.5)));
+  }
+  h.sandbox.paintSeriesChart('ch-empty', [{ data: [] }], { times: [] });
+  const empty = h.doc.getElementById('ch-empty')._ctx.paints;
+  check('⑧-C7 데이터 없음 = 밝은 바탕·실제 안내문 4.5:1', lightSurface(empty[0]?.color)
+    && empty.some(p => p.kind === 'fillText' && p.args[0] === '데이터 없음' && legible(p.color, 4.5)));
+}
+{
+  const h = boot({ scriptMode: 'ok' });
+  h.sandbox.__setPerf(PERF_DATA);
+  h.sandbox.renderPerfCharts(PERF_DATA);
+  const initial = h.doc.getElementById('ch-daily');
+  const lightBeforeLoad = canvasSurface(initial);
+  await Promise.resolve(); await Promise.resolve();
+  const charts = h.getLib().log.charts;
+  check('⑧-T1 지연 CDN 도착 전후 밝은 차트 유지', lightBeforeLoad && initial.style.display === 'none'
+    && charts.length === 4 && charts.every(nativeSurface));
+}
+
+} // Explicit dormant-module compatibility only; none of ⑤~⑧ runs in active mode.
+
 const total = notes.length + failures.length;
-console.log(`desk chart render harness — ${total - failures.length}/${total} pass`);
+console.log(`desk chart render harness [${DORMANT_MODULES ? 'DORMANT module compatibility — not active UI' : 'ACTIVE inline UI'}] — ${total - failures.length}/${total} pass`);
+if (!DORMANT_MODULES) console.log('Dormant module contracts ⑤–⑧ are preserved in --dormant-modules mode and excluded from the active total.');
 for (const n of notes) console.log(n);
 for (const f of failures) console.log(f);
 if (failures.length) {

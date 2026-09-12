@@ -15,6 +15,7 @@ from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.models import (
     MarketOverlay,
     MarketRegime,
+    MarketEvidenceState,
     SymbolSnapshot,
     Timeframe,
     gating_overlays,
@@ -33,11 +34,12 @@ from auto_trade.scenario.models import (
     LegRole,
     ManagementCharterSpec,
     ScenarioCandidate,
+    ScenarioHypothesis,
     ThesisKind,
     determine_exit_style,
 )
 from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion
+from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion, Side
 from auto_trade.strategy.spec import StrategyState
 
 
@@ -53,6 +55,124 @@ _CHARTER_ATR_PERIOD = 14
 #: 그대로 저장하고 로스터 계약 테스트가 같은 상수를 읽는다(세 곳이 각자 리터럴을 들면 하나만
 #: 고쳐도 조용히 어긋난다 — ``strategy/evaluator.DETECTOR_CONFIGURATION_ERROR_PREFIX`` 와 동일 규율).
 PASSIVE_OBSERVE_CODE = "passive_observe"
+
+
+def closed_setup_source_digest(state: MarketEvidenceState, *, decision_at: datetime) -> str | None:
+    """A closed setup source event; a later receipt or changing score is not one."""
+    if decision_at.tzinfo is None or decision_at.utcoffset() is None or state.as_of > decision_at:
+        raise ValueError("closed setup requires a causal market state")
+    refs = tuple(sorted(item.ref_id for item in state.items
+        if item.role == "setup" and item.group == "price_structure"
+        and item.available_at <= decision_at < item.expires_at and item.strength is not None))
+    return hashlib.sha256(json.dumps(refs).encode()).hexdigest() if refs else None
+
+
+def build_hypothesis_set(
+    state: MarketEvidenceState, opinions: tuple[StrategyOpinion, ...], *,
+    previous: tuple[ScenarioHypothesis, ...], decision_at: datetime,
+) -> tuple[ScenarioHypothesis, ...]:
+    """Concurrent, overlapping setup interpretations on the existing opinion path.
+
+    Membership comes from structure, side and the original setup declaration,
+    never a threshold on display strength. Expiry belongs to this explanatory
+    hypothesis, independently of the physical leg's execution lifetime.
+    """
+    if decision_at.tzinfo is None or decision_at.utcoffset() is None or state.as_of > decision_at:
+        raise ValueError("hypothesis decision requires an aware causal market state")
+    if any(item.symbol != state.symbol or item.created_at > decision_at for item in previous):
+        raise ValueError("hypothesis history is cross-symbol or future")
+    priors = {item.episode_key: item for item in previous}
+    result: dict[str, ScenarioHypothesis] = {}
+    supports: dict[str, dict[str, float]] = {}
+    terminal = {"completed", "invalid", "expired"}
+    for item in previous:
+        if item.state in terminal:
+            result[item.episode_key] = item
+        elif decision_at >= item.expires_at:
+            result[item.episode_key] = replace(item, state="expired", weight=None,
+                                                transition_reason="scenario_expired")
+        else:
+            result[item.episode_key] = replace(item, state="watching", weight=None,
+                                                transition_reason="support_unavailable")
+    fresh_items = tuple(item for item in state.items
+                        if item.available_at <= decision_at < item.expires_at and item.strength is not None)
+    structure = next((item for item in fresh_items if item.role == "structure"), None)
+    context = next((item.structural_direction for item in fresh_items if item.role == "context"), None)
+    # A new closed setup window is a new source event. Receipt clocks, frame IDs,
+    # display scores and changing micro-ticks cannot renew a declaration's TTL.
+    setup_digest = closed_setup_source_digest(state, decision_at=decision_at)
+    for opinion in sorted(opinions, key=lambda item: item.opinion_id):
+        if opinion.symbol != state.symbol:
+            raise ValueError("opinion symbol differs from evidence")
+        if opinion.disposition is not OpinionDisposition.CANDIDATE or opinion.disqualifiers:
+            continue
+        detections = tuple(item for item in opinion.detections
+                           if item.observed_at <= decision_at < item.expires_at and not item.disqualifiers)
+        if not detections:
+            continue
+        sign = 1 if opinion.side is Side.LONG else -1
+        structural_direction = structure.structural_direction if structure is not None else None
+        trend = (1 if structural_direction == "up" else -1 if structural_direction == "down" else None)
+        usable = structure is not None and state.trend_strength is not None and (
+            trend is not None or state.regime == MarketRegime.RANGE.value)
+        if state.regime == MarketRegime.RANGE.value:
+            kinds = ("range",)
+        elif trend is None or trend == 0:
+            # Direction is unknown; preserve the opinion as an unweighted watch.
+            kinds = ("continuation",)
+        elif sign * trend > 0:
+            kinds = ("continuation",)
+        else:
+            confirmed = context == ("up" if opinion.side is Side.LONG else "down")
+            kinds = ("countertrend", "reversal") if confirmed else ("countertrend",)
+        for kind in kinds:
+            root = {"symbol": state.symbol, "strategy": opinion.strategy_id, "side": opinion.side.value,
+                    "kind": kind, "anchors": sorted(opinion.anchor_hints),
+                    "premise": opinion.invalidation_intent, "blueprint": opinion.blueprint_id}
+            declaration = hashlib.sha256(json.dumps(root, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            family = sorted((item for item in previous
+                if (item.declaration_key or item.episode_key) == declaration),
+                key=lambda item: (item.created_at, item.hypothesis_id))
+            prior = family[-1] if family else None
+            if prior is not None and result[prior.episode_key].state in terminal:
+                if setup_digest is None or prior.setup_source_digest is None or setup_digest == prior.setup_source_digest:
+                    continue
+                # The former episode stays terminal in its durable revision;
+                # current membership keeps only the new episode for this declaration.
+                for old in family:
+                    result.pop(old.episode_key, None)
+                prior = None
+            key = prior.episode_key if prior is not None else hashlib.sha256(
+                (declaration + ":" + (setup_digest or "unknown_setup")).encode()).hexdigest()
+            created = min(item.observed_at for item in detections) if prior is None else prior.created_at
+            expires = min(item.expires_at for item in detections) if prior is None else prior.expires_at
+            groups = supports.setdefault(key, {})
+            for detection in detections:
+                group = detection.evidence_group.value
+                # One independent group contributes at most once. An overlapping
+                # interpretation shares its support instead of duplicating it.
+                contribution = min(opinion.group_scores.get(detection.evidence_group, 0),
+                                   detection.strength * detection.reliability) / len(kinds)
+                groups[group] = max(groups.get(group, 0), contribution)
+            refs = tuple(sorted(set(state.evidence_refs + state.counter_evidence_refs)))
+            hypothesis_id = prior.hypothesis_id if prior is not None else "hypothesis-" + hashlib.sha256(
+                (key + ":" + created.isoformat()).encode()).hexdigest()[:24]
+            result[key] = ScenarioHypothesis(
+                hypothesis_id, key, state.symbol, kind, opinion.side, opinion.style, None,
+                "active" if usable and refs else "watching", created, expires,
+                (opinion.invalidation_intent,), refs, state.digest, state.policy_version + "/hypothesis-v2",
+                opinion.strategy_id, (opinion.opinion_id,),
+                "initial_hypothesis" if prior is None else "source_revised",
+                declaration, setup_digest if prior is None else prior.setup_source_digest,
+            )
+    total = sum(sum(groups.values()) for key, groups in supports.items() if result[key].state == "active")
+    for key, item in tuple(result.items()):
+        if item.state == "active" and total > 0:
+            result[key] = replace(item, weight=sum(supports.get(key, {}).values()) / total)
+        prior = priors.get(key)
+        if prior is not None and prior.digest == result[key].digest:
+            result[key] = replace(result[key], transition_reason=prior.transition_reason)
+    return tuple(sorted(result.values(), key=lambda item: item.hypothesis_id))
 
 
 class MaterializationAction(str, Enum):
@@ -455,6 +575,23 @@ def materialize_scenario(
     exit_policy = _build_exit_policy(
         blueprint, candidate, snapshot, external_deadline=external_deadline
     )
+    if snapshot.market_evidence is not None:
+        state = snapshot.market_evidence
+        setup_items = tuple(item for item in state.items if item.role == "setup"
+            and item.group == "price_structure" and item.strength is not None
+            and item.available_at <= state.as_of < item.expires_at)
+        setup_closes = tuple(snapshot.candles.get(Timeframe(item.timeframe), ())[-1].close_time
+            for item in setup_items if snapshot.candles.get(Timeframe(item.timeframe)))
+        setup_at = (min(setup_closes) if setup_items and len(setup_closes) == len(setup_items)
+                    and max(setup_closes) <= candidate.created_at else None)
+        candidate = replace(candidate,
+            closed_setup_source_digest=closed_setup_source_digest(state, decision_at=state.as_of),
+            closed_setup_at=setup_at,
+            thesis_plan=replace(
+            candidate.thesis_plan,
+            evidence_refs=tuple(dict.fromkeys(candidate.thesis_plan.evidence_refs +
+                ("market_state:" + state.digest,) + state.evidence_refs + state.counter_evidence_refs)),
+        ))
     if exit_policy is not None:
         candidate = replace(
             candidate, payoff=replace(candidate.payoff, exit_policy=exit_policy)

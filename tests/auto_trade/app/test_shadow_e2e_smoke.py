@@ -182,14 +182,14 @@ def _patched_effect_store(effect_store_cls):
         bootstrap.build_fee_injected_stores = original
 
 
-def _build(tmp_path, *, transport=None, effect_store_cls=None):
+def _build(tmp_path, *, transport=None, effect_store_cls=None, config=None):
     """Compose the real runtime with the fake transport; return (assembled, weapons, transport).
 
     ``transport`` reuse lets a restarted runtime share the same fake wire; ``effect_store_cls``
     injects a crash-injecting store into the real fee co-injection (integration crash tests).
     """
     transport = transport if transport is not None else FakeRuntimeTransport()
-    config = _config()
+    config = _config() if config is None else config
     replay_clock = VirtualClock(BASE)
     if effect_store_cls is None:
         assembled = build_runtime(

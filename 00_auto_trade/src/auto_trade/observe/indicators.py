@@ -440,12 +440,22 @@ def hurst_from_closes(
     ]
     if len(returns) < 4:
         return None
-    value = hurst_exponent(
-        returns, max_lag=min(max_lag_cap, max(1, len(returns) // 2))
-    )
+    max_lag = min(max_lag_cap, max(1, len(returns) // 2))
+    # Key the math's actual log-return input, after the existing conversion.
+    # Other lag types/nonfinite inputs keep the original raw behavior.
+    if type(max_lag) is int and all(math.isfinite(value) for value in returns):
+        value = _cached_hurst_exponent(tuple(returns), max_lag)
+    else:
+        value = hurst_exponent(returns, max_lag=max_lag)
     if value is None or not math.isfinite(value):
         return None
     return value
+
+
+@lru_cache(maxsize=128)
+def _cached_hurst_exponent(returns: Tuple[float, ...], max_lag: int) -> Optional[float]:
+    """Bounded reuse of the unchanged R/S calculation; no frame/decision caching."""
+    return hurst_exponent(returns, max_lag=max_lag)
 
 
 # ─────────────────────────── EMA stack + 빗각 (DC-4) ───────────────────────────

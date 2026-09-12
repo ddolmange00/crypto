@@ -234,3 +234,187 @@ CalibrationStore/CellKey = 09 E5c에서 구현·05→09→06 생산경로 배선
   검증 = `test_edge_arbiter.py`, `test_arbiter_universe.py`, `test_opportunity_gate.py` + 작성자 외 검수.
   공통 환산 적용 후80통과, 최종 엔진 전체7298통과/1skip.
   [보존·조회·실측 통합 증거](../../pipeline/results/session_20260910_decision_evidence_desk.md).
+
+## 2026-09-11 — 가격 도면과 실행 의미 동일성
+
+- [x] `scenario_store`가 geometry와 별도로 blueprint 버전·typed thesis 조건·leg 실패 정책·배분 선언의 의미 지문을 비교한다. pristine 형제의 의미 변경은 기존 supersede 경로에 연결하며, 같은 ID의 의미 충돌은 거부한다. 참고 문구·관측 갱신은 대기창을 초기화하지 않는다.
+- [x] 진행 레그·부분체결 상태·READY intent·손상된 형제 보존을 기존 write transaction에서 검증했다. 저장소100통과 및 작성자 외 안전 검수; 전체 통합 결과는 [1차 구현 결과](../../pipeline/results/session_20260911_algorithm_improvements.md)가 소유한다.
+- [x] 이 지문 자체를 새 intent 토큰으로 승격하는 초기 제안은 대체했다. 아래 원 episode 최초 철회와 기존 identity를 재사용해 발행·집행 권한을 결속했다. 전 전략 지속 전제·FVG/coverage 재평가 완성은 잔여다.
+
+### 09-11 후속 — 실행 선언 철회를 기존 진입 episode에 결속 (구현·검증 완료)
+
+같은 owner·side·v4 geometry에서 실행 선언이 바뀌면, 진행 중 원본 candidate/intent를 보존하면서
+그 episode의 **미체결 ENTRY 권한**을 철회한다. 참고 문구·관측 frame·cursor 전진은 철회가 아니다.
+기존 `scenario_id → intent.payload_digest → approval → execution_order_facts`가 원본을 식별하므로
+새 intent/approval 토큰이나 평행 주문 경로를 만들지 않는다. 최초 철회 사실은 기존 main_db에
+원본·제시된 후보 JSON과 의미 지문·물리 지식 시각을 보존한다. 동일 episode는 원래 선언이 다시
+제시돼도 권한을 복원하지 않으며, 별도의 새 episode와 이미 체결된 부분의 관리 정책은 유지한다.
+
+- 생산: `write_candidate`의 READY/progress 보호 분기에서 실제 같은 geometry 선언 변경을 기록한다.
+  원본보다 오래된 후보·같은 blueprint의 낮은 버전은 새 철회 근거로 삼지 않는다. 불변 원본은 덮지 않는다.
+- 시점: source COMMIT 후 write fence로 seal한다. 중간 실패는 unsealed로 남기고 재시작 시 현재
+  knowledge clock으로 복구한다. guard는 현재 주문 행동의 권한 검사이며 역사/학습 분석 소비를
+  새로 연결한 것이 아니다. 철회 row가 있는데 미봉인이면 unsealed, decision clock이 recorded/visible
+  이전이면 clock-stale로 신규 권한을 거절한다. 미래 row를 cutoff로 숨겨 과거 주문을 허용하지 않는다.
+- 소비: 최초 철회→intent CAS/prepare/claim/passive accept/taker-fill을 같은 DB의 각 write transaction에
+  결속했다. pre-intent는 `RISK_DENIED`로 종결하고 구조 무효화 사실을 만들지 않는다. accepted maker는
+  durable acceptance 복구·부분체결 대사·STOP 보호를 먼저 수행한 뒤 현재 취소 cutoff를 고정하며,
+  그 시각까지 tape coverage가 확인된 뒤 잔여만 정산한다. 손상 metadata도 신규 권한을 허용하지 않는다.
+- 검증: TEMP SQLite·fake clock/book/tape로 이전 선언의 prepare/claim/accept/fill 경합, 부분체결과
+  늦은 tape·취소 cutoff·재시작·ABA·새 episode 격리·관측만 변경·legacy 원본 보존을 검사한다.
+  기존 `tests/auto_trade/infra/test_scenario_store.py`, `app/test_entry_execution.py`,
+  `app/test_passive_entry_lifecycle.py` 및 효과 저장소·위험·집행 회귀의 실제 출력으로 판정한다.
+
+최종 **엔진7830 passed/1 skipped·소비자347 passed**, 663파일 각 실행 전후·실행 간 동일이다.
+accept→NEW 크래시와 철회 metadata 손상의 두 S1은 R2 반례 보완·독립 재검수로 종결했다.
+[구현·검수·검증](../../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution/results.md).
+초기 [코드 지도](../../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution_mapping.md)의
+토큰·카운터 제안은 [설계 반증](../../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution_design_refute.md)으로
+대체됐다. ADD·기체결 관리 정책은 유지하며 전 술어/FVG 지속 유효성이나 전체 목표의 완료는 아니다.
+
+
+<a id="dx03"></a>
+## 2026-09-11 DX03 동시 시나리오와 전략 의견
+
+09-13 leg 사건의 물리적 가시성 보완 착수: `scenario_store.py`의 birth, `apply_leg_event`,
+intent outcome/expiry CAS는 runtime/revision을 저장하지만 no-intent 사건의 원 write/seal 증명이 없다.
+U1 reader는 이 경우 terminal rung 재개를 거부하고 origin을 보존한다. 실제 `last_occurred_at`은 사건 시각이므로
+이를 receipt로 소급 사용하지 않는다. 같은 기존 store/transaction에 exact scenario·leg·revision별 원 runtime
+및 물리 write/seal 근거를 기록하고, 모든 runtime writer와 복구를 같은 계약으로 연결한다.
+기존 과거 행에는 새 receipt를 채우지 않으며 legacy/unsealed/future/corrupt는 미확인으로 남긴다.
+validation-only cursor CAS는 runtime의 새 사건을 만들지 않는다. W가 source/tests, B가 U1 소비자를 소유한다.
+birth/no-intent 무효화/expiry, CAS 패배·중복, seal 실패·재기동, 시계 역행·legacy·원문 변경을 임시 DB로 검증한다.
+근거는 [U1 인수](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/campaign_dispatch_results.md)의
+terminal rung 경계이며, 전 전략 전제 검토 전체 완료와 구분한다.
+
+> 구현 진행 중. scan/store/Desk 연결·동시3가설·원 TTL·신규 closed setup·수신 실패 중 expiry를 검증했다.
+> 지속 전략 전제와 실제 물리 상태 번역은 잔여다. [증거](../../pipeline/results/session_20260911_desk_exposure_execution.md).
+> DOCX §5~6/부록 A를 기존 시나리오 생애에 흡수하며 별도 전략/주문 엔진을 만들지 않는다.
+
+**Files:** `00_auto_trade/src/auto_trade/scenario/models.py`, `scenario/materializer.py:329`,
+`scenario/arbiter.py`, `strategy/models.py:207`, `app/scan.py:1314`, `infra/scenario_store.py`.
+기존 `StrategyOpinion → ScenarioCandidate → ThesisPlan` 및 `LegSpec/AllocationPlan`을 재사용한다.
+검증: `tests/auto_trade/scenario/test_materializer.py`, `test_models_geometry.py`,
+`test_arbiter_universe.py`, `tests/auto_trade/entry/test_watcher.py`, 신규 `tests/auto_trade/scenario/test_hypothesis_set.py`.
+
+**Interface proposal:** 기존 `scenario/models.py`에 `ScenarioHypothesis`(id, kind, side, horizon,
+weight, state, created_at, expires_at, invalidation_refs, evidence_refs, source_state_digest,
+policy_version)를 추가한다. kind는 continuation/countertrend/reversal/range, state는
+watching/active/triggerable/completed/invalid/expired다. 기존 물리 leg의 runtime state와 별개이며
+동일 의미를 번역하는 표를 `infra/scenario_store.py` serializer 옆 테스트에 고정한다.
+
+신규 순수 함수 signature는 `build_hypothesis_set(state: MarketEvidenceState, opinions: tuple[StrategyOpinion, ...], *, previous: tuple[ScenarioHypothesis, ...], decision_at: datetime) -> tuple[ScenarioHypothesis, ...]`이며 `scenario/materializer.py`가 소유한다.
+app 조립이 기존 scenario store의 previous를 전달한다(최초는 빈 tuple). 동일 episode의 생성·만료시각을
+매 호출마다 새로 만들지 않는다. 04가 `decision_at>=expires_at`인 가설을 expired로 바꾸고,
+`hypothesis_id/expires_at/decision_at/previous_digest/next_digest/reason=scenario_expired` 사건을 저장한다.
+사건 정체성은 hypothesis·원 만료경계·상태 전이로 고정하며 수신/폴링 횟수로 늘리지 않는다.
+00 app/Desk가 DX02 source 변화와 이 시나리오 사건을 합친다. Observe 함수에 시나리오 입력을 역주입하지 않는다.
+이 가설 TTL 계약은 기존 물리 leg/outbox의 취소·철회·체결 유효시각 계약을 변경하지 않는다.
+유효 의견의 기존 독립 evidence 그룹별 support를 합산하되 같은 그룹을 중복 제거한 뒤
+`weight_i = nonnegative_support_i / sum(nonnegative_support)`로 정규화한다.
+총 support=0 또는 필수 근거 미확인은 weight=None이며 균등확률을 발명하지 않는다.
+점수의 인과적 정규화는 DX02 정책 버전을
+그대로 소비한다. 다중 라벨 가설은 상호배타 확률이 아니며 range에도 명확한 기간·구조 정의를 둔다.
+시나리오별 발화 가능성은 정의된 구조/필수 근거/TTL로 판단한다. 문서 예시처럼 낮은 연속 점수로
+새로운 enable/disable membership gate를 만들지 않는다. HTF bias는 이미 S07이 조건부 배분 입력으로
+사용하므로 과거 '하락이면 롱 금지' 경로를 복구하지 않는다.
+
+- [ ] 1. 동시에 숏 continuation·롱 countertrend·롱 reversal 후보가 존재하는 fixture를 작성한다.
+  4H 하락/15m 반등을 다수결로 숏 하나에 축약하면 실패해야 한다.
+- [ ] 2. 가설과 원본 candidate/strategy ID를 연결하고 ThesisPlan.evidence_refs·disqualifiers로 배선한다.
+  매번 새 시나리오 ID를 발급하지 말고 현재 episode/digest/revision 계약을 따른다.
+- [ ] 3. activation/maintain/transition 판단은 구조 사건과 서로 다른 evidence revision을 소비한다.
+  무효화/expiry는 hysteresis와 무관하게 처리하고 종료된 episode를 자동 부활시키지 않는다.
+- [ ] 4. 지속 FVG/L1/L2 및 전 전략의 계속 유효한 전제 검사를 기존 watcher/invalidation 경로에서 수행한다.
+  새로운 가설 분류가 기존 전략별 broker 호출이나 전용 env 분기를 만들지 않았는지 호출 그래프로 확인한다.
+- [ ] 5. source state digest·가설 이동 원인·TTL·현재 도면과 최초 선언을 원장/Desk에 함께 제공한다.
+
+필수 assertion: 유효 weight 총합≈1(미확인 집합은 None), 동일 입력·decision 시각의 재생 결과 동일,
+만료 직전/정확/직후, 늦은 반대 근거, 동일 source 반복, 생성 후 FVG 침범, 선행 declaration 철회.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/scenario tests/auto_trade/entry tests/auto_trade/app/test_watch.py tests/auto_trade/weapons/test_l1_fvg_evaluators.py tests/auto_trade/weapons/test_l2_naked_poc_evaluators.py
+```
+
+<a id="dx04"></a>
+## 2026-09-11 DX04 TradeCampaign과 레이어 관계
+
+진행: 기존 effect prepare/fill transaction·campaign/layer 관계·실제 평단 선택청산·재시작을 검증했다.
+관련147검증과 후속 exact-parent/version 소비자 테스트 근거는 [실행 결과](../../pipeline/results/session_20260911_desk_exposure_execution.md).
+DX05의 B/L 영속·승인 상한 및 목표 소비 통합은 아직 잔여다.
+
+**Problem:** 현재 LEG1/LEG2/ADD·포지션·관리 생애는 존재한다. DOCX의 캠페인은 이를 묶는 지속 목표와
+손익 귀속 단위다. 기존 `learn/trials.py:132 Campaign`은 연구 holdout campaign이므로 재사용/개명하지 않는다.
+
+**Files:** `scenario/models.py`, `infra/scenario_store.py:385` candidate serializer,
+`entry/models.py:84`, `execute/models.py:170` PositionRef/:255 ApprovedOrder,
+`infra/effect_store.py:621` position identity, `manage/models.py` 및 `manage/journal.py`.
+공용 model/store 수정은 lead 단일 작성자. Entry·Execute 소비 변경은 각각 소유 plan의 DX04 절을 따른다.
+
+**신규 공통 관계:**
+
+```python
+@dataclass(frozen=True)
+class TradeCampaignSpec:  # scenario/models.py
+    trade_campaign_id: str
+    symbol: str
+    thesis_root_id: str
+    opened_at: datetime
+    initial_risk_budget_cash: float
+    budget_policy_version: str
+    source_state_digest: str
+
+@dataclass(frozen=True)
+class InventoryLayerRef:  # scenario/models.py
+    trade_campaign_id: str
+    layer_id: str
+    planned_leg_id: str
+    parent_position_id: str | None
+    entry_role: str  # scout/confirmation/conviction; LEG1/LEG2/ADD와 독립 역할
+    evidence_digest: str
+```
+
+- campaign ID는 최초 thesis root+생성 사건에 결속하며 refresh/partial fill/restart 때 유지한다.
+  같은 심볼이라는 이유로 다른 전략·thesis·기간의 포지션을 합치지 않는다. 하나의 primary campaign은
+  해당 thesis 생애를 소유하고 hedge는 상대 campaign/position에 대한 명시 관계로 보존한다.
+- 기존 position/order/intent ID는 바꾸지 않는다. ADD는 지정 부모의 수량을 늘리는 실제 행동을 유지하고,
+  레이어는 그 체결의 귀속 slice로 기록한다. 새 3개 position을 임의로 만들어 ADD 전제를 깨지 않는다.
+- 이미 존재하는 여러 LEG 포지션은 각 parent_position_id로 구분한다. `risk/management.py:260`의
+  `len(same_symbol_side)==1` 전제는 단순 삭제하지 않고 **position_id 일치·수량·버전·방향 검증**으로
+  일반화한다(DX05). 부모를 증명할 수 없는 legacy 요청은 fail-closed로 유지한다.
+- 기본 부분청산 귀속은 동일 부모의 살아 있는 레이어 수량 비례, rounding 잔여는 고정 layer_id 순으로
+  처리한다. 역할 선택 청산은 별도 요청에 `layer_id`가 명시될 때만 해당 수량 안에서 가능하다.
+  선택은 수량 귀속이며 물리 원장의 평단 회계를 바꾸지 않는다. 실제 realized pnl/fee/funding/초기위험
+  증분은 부모 fill 원장이 산출한 금액을 닫힌 수량 귀속대로 배분하고 rounding 잔차도 함께 보존한다.
+  예: 1@100+1@200의 부모 평단150에서180에1을 닫으면 실제 gross pnl은30이다.
+  첫 레이어를 선택했다고80으로 기록하지 않는다. 원 진입가 기준80은 별도 `analytical_origin_pnl`로만
+  비교할 수 있으며 실제 cash/net_R 합계에 포함하지 않는다. 남은 레이어의 실제 회계 원가는 부모 잔여
+  blended basis와 대사하고 최초 체결가 기록은 변경하지 않는다.
+  위험 분모·진입비용·funding은 기존 `effect_store.py:10028`의 잔여량 비례 배분을 그대로 소비한다.
+  layer 선택과 별개로 이미 실현분에 배분된 초기위험+아직 미배분된 초기위험=실제 증가 fill의 초기위험합이다.
+- 20/30/50·3레이어 고정은 예시다. 기존 AllocationPlan과 risk 승인 수량을 따른다.
+  ENTRY role, lifecycle stage(SEED/PROOF 등), confidence를 동일 enum으로 합치지 않는다.
+- 미이관 legacy 행은 `trade_campaign_id=None, provenance=legacy_unattributed`로 표시한다.
+  소급 grouping은 원래 관계를 증명할 때만 별도 migration receipt로 남긴다.
+
+- [ ] 1. 첫 부분체결·추가체결·ADD·부분청산·재시작 fixture에서 기존 position identity 불변을 잠근다.
+- [ ] 2. `infra/effect_store.py`의 기존 체결 transaction에 append-only campaign/layer fill 관계를 추가한다.
+  fill ID unique + raw digest 충돌 검사; 같은 체결 재처리는 수량/예산을 다시 가산하지 않는다.
+- [ ] 3. scenario→intent→approval→order→fill→journal에 동일 관계를 전달한다.
+  `infra/scenario_store.py`에서 구 schema를 읽고 새 schema로 왕복하며 의미 digest 변경을 version으로 명시한다.
+- [ ] 4. fresh DB 및 기존 fixture 복사 DB에서 migration/close/reopen/crash recovery를 검증한다.
+  prepare만 성공·fill 실패인 경우 레이어를 체결 완료로 만들지 않는다.
+- [ ] 5. 부모별·캠페인별 수량/실현손익/수수료/펀딩/위험원금 합을 기존 원장과 대사한다.
+
+```python
+# 신규 테스트 fixture의 보존식(각 항은 저장된 실제 체결로 산출).
+assert sum(layer.open_qty for layer in parent_layers) == parent.open_qty
+assert sum(layer.fee_cash for layer in campaign_layers) == campaign.actual_fee_cash
+assert len({fill.fill_id for fill in recorded_fills}) == len(recorded_fills)
+```
+
+신규 테스트: `tests/auto_trade/infra/test_trade_campaign_ledger.py`.
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/infra/test_scenario_store.py tests/auto_trade/infra/test_effect_store.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/learn/test_attribution.py tests/auto_trade/learn/test_attribution_isolation.py
+```
+Expected: 기존 거래·연구 campaign의 의미 보존, 중복 체결/교차 부모 귀속 반례 차단. production migration 실행은 DX09에서 처리한다.

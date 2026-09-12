@@ -75,7 +75,9 @@ from auto_trade.app.composition import (
     WeaponParameterOverrideError,
     validate_parameter_overrides,
 )
-from auto_trade.app.types import TickContext
+from auto_trade.app.types import (
+    DEFAULT_ENTRY_INTERVAL_SECONDS, DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS, TickContext,
+)
 from auto_trade.entry.watcher import (
     ENTRY_QUARTER_COOLOFF_SECONDS_KEY,
     QUARTER_COOLOFF_SECONDS,
@@ -85,7 +87,9 @@ from auto_trade.entry.watcher import (
     _seconds_into_quarter,
 )
 from auto_trade.execute.models import OrderAction
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.config import (
+    APP_ENTRY_INTERVAL_KEY, EXECUTION_PASSIVE_POLL_INTERVAL_KEY, RuntimeConfig, RuntimeMode,
+)
 from auto_trade.observe.indicators import INDICATOR_WARMUP_CONTRACT_VERSION
 from auto_trade.infra.market_data import PublicRestRequest
 from auto_trade.infra.notify import TelegramNotifier
@@ -112,6 +116,7 @@ from auto_trade.replay.loader import LoadedDataset
 from auto_trade.replay.transport import (
     HistoricalDatasetGap,
     HistoricalTransport,
+    SeriesKey,
 )
 from auto_trade.replay.universe import (
     DatasetRef,
@@ -430,6 +435,10 @@ class ReplayFidelity:
     #: 모델 북 파라미터 전량(모델을 끈 런은 빈 매핑). 이 블록이 없으면 MODELED 등급은
     #: "무엇을 가정했는지 말하지 않는 라벨"이 된다 — 등급과 가정은 항상 함께 실린다.
     book_model: Mapping[str, object] = field(default_factory=dict)
+    aggregate_tape: Mapping[str, str] = field(default_factory=dict)
+    captured_depth_sources: Mapping[str, str] = field(default_factory=dict)
+    captured_depth_coverage: Mapping[str, object] = field(default_factory=dict)
+    captured_funding_sources: Mapping[str, object] = field(default_factory=dict)
 
     def as_document(self) -> Dict[str, object]:
         document: Dict[str, object] = dict(sorted(asdict(self).items()))
@@ -464,6 +473,9 @@ class ReplayTimeAxis:
     ticks: int
     #: 이 런의 쿼터 경계 쿨오프(초) — 라이브와 같은 값이어야 판정이 같다.
     quarter_cooloff_seconds: float
+    #: Tape runs use this exogenous grid in BOTH experiment arms, independent of orders.
+    planned_passive: int = 0
+    passive_grid_seconds: float = 0.0
 
     def as_document(self) -> Dict[str, object]:
         return dict(sorted(asdict(self).items()))
@@ -819,7 +831,30 @@ def run_replay(
     # 다르고, 7일 창에 좌표 10개가 는다(= 정산이 그 순간에 관측된다). KST 자정은 5m/15m/1h 격자
     # 위지만 4h 격자(00/04/08/12/16/20 UTC) 밖이라 4h 런에서 하루 한 좌표가 늘어난다.
     event_axis = universe.event_boundaries(start_ms=bars[0], end_ms=bars[-1])
-    boundaries = tuple(sorted(set(bars) | set(event_axis.coordinates)))
+    tape_symbols = frozenset(
+        loaded.manifest.symbol for loaded in universe.datasets
+        if any(key.series == "aggTrades" for key in loaded.planned_series)
+    )
+    captured_depth_symbols = tuple(sorted(
+        loaded.manifest.symbol for loaded in universe.datasets
+        if any(key.series == "capturedDepth" for key in loaded.planned_series)
+    ))
+    passive_grid_seconds = 0.0
+    passive_coordinates = ()
+    if tape_symbols:
+        passive_grid_seconds = min(
+            float(config.numeric_tuning.get(APP_ENTRY_INTERVAL_KEY, DEFAULT_ENTRY_INTERVAL_SECONDS)),
+            float(config.numeric_tuning.get(EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
+                                            DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS)),
+        )
+        if not math.isfinite(passive_grid_seconds) or passive_grid_seconds <= 0:
+            raise ReplayRefused("passive replay cadence must be finite and positive")
+        grid_ms = max(1, math.ceil(passive_grid_seconds * 1000))
+        grid_stop = bars[-1] + 1
+        if max_ticks is not None and max_ticks > 0:
+            grid_stop = min(grid_stop, bars[0] + grid_ms * max_ticks)
+        passive_coordinates = range(bars[0], grid_stop, grid_ms)
+    boundaries = tuple(sorted(set(bars) | set(event_axis.coordinates) | set(passive_coordinates)))
     if max_ticks is not None:
         if max_ticks < 1:
             raise ReplayRefused("max_ticks must be >= 1")
@@ -828,6 +863,7 @@ def run_replay(
     planned = frozenset(boundaries)
     funding_coordinates = frozenset(event_axis.funding) & planned
     midnight_coordinates = frozenset(event_axis.midnight) & planned
+    passive_planned = frozenset(passive_coordinates) & planned
     # 시간 동작 계약 (2026-09-08 검수 S1 #1): 리플레이는 **라이브와 같은 쿨오프**를 쓴다. 구판은
     # 조립에서 0.0 을 주입해 게이트를 껐고, 그래서 경계 +5ms 의 같은 후보가 라이브에서는 DEFER,
     # 리플레이에서는 INTENT 였다(= 다른 시스템을 채점). 해석 규칙은 라이브 조립과 같다
@@ -862,7 +898,11 @@ def run_replay(
 
     # 첫 틱 시각 = 첫 step 봉이 닫힌 그 다음 ms. 시계는 그 지점에서 시작해 앞으로만 간다.
     start = _instant(boundaries[0])
-    clock = VirtualClock(start)
+    # Captures can predate the replay window. Epoch-based virtual monotonic coordinates
+    # retain their true age without clamping a negative receipt to a fresh origin.
+    clock = VirtualClock(start, monotonic_origin_seconds=(
+        start.timestamp() if captured_depth_symbols else 0.0
+    ))
     transport = _ObservedHistoricalTransport(
         clock=clock,
         # 심볼 → 데이터셋 라우팅은 유니버스가 소유한다(transport 무수정 — 이 자리는 이미
@@ -877,6 +917,7 @@ def run_replay(
         # **다른 run_id** 다(재현성 축 유지). 유니버스는 한 데이터셋의 바이트만 서빙한다
         # (병합 금지 — 선택 규칙과 근거는 ``replay/universe._resolve_exchange_info``).
         exchange_info=universe.exchange_info,
+        captured_depth_symbols=captured_depth_symbols,
     )
     if not isinstance(transport, HistoricalTransport):  # 게이트② (구조적 오배선 차단)
         raise ReplayRefused("replay requires a HistoricalTransport (live transport refused)")
@@ -949,6 +990,7 @@ def run_replay(
                 transport=transport,
                 boundaries=boundaries,
                 cooloff_seconds=cooloff_seconds,
+                passive_tape_enabled=bool(tape_symbols),
             )
         )
         _refuse_misconfigured_run(runtime, base_path=base_path)
@@ -985,6 +1027,8 @@ def run_replay(
                 deadline=deadline_ticks,
                 ticks=len(boundaries) + deadline_ticks,
                 quarter_cooloff_seconds=cooloff_seconds,
+                planned_passive=len(passive_planned),
+                passive_grid_seconds=passive_grid_seconds,
             ),
         )
         # 성적표를 런 store 옆에 남긴다: 리포트가 호출자의 메모리에만 있으면 그 런의 결과는
@@ -1006,6 +1050,7 @@ async def _drive(
     transport: _ObservedHistoricalTransport,
     boundaries: Sequence[int],
     cooloff_seconds: float,
+    passive_tape_enabled: bool = False,
 ) -> int:
     """boot → (좌표마다 레인 순서대로 한 바퀴) → 정리. 돌려주는 값 = **동적** 좌표 수.
 
@@ -1074,6 +1119,14 @@ async def _drive(
             clock.advance_to(now)
             started = time.monotonic()
             for lane in _LIVE_LANE_ORDER:
+                # A prior maker's newly known fills are projected by the ordinary entry
+                # lane immediately after tape, including its generation protection.
+                if lane == "entry" and passive_tape_enabled:
+                    await ticks.passive_tape_tick(TickContext(
+                        tick_id=f"replay:{index}:passive_tape",
+                        started_monotonic=started,
+                        deadline_monotonic=started + _TICK_BUDGET_SECONDS,
+                    ))
                 await lanes[lane](
                     TickContext(
                         tick_id=f"replay:{index}:{lane}",
@@ -1083,7 +1136,8 @@ async def _drive(
                 )
             _refuse_dataset_gap(transport, tick_index=index)
             for coordinate in _deadline_coordinates(
-                runtime, now=now, cooloff_seconds=cooloff_seconds
+                runtime, now=now, cooloff_seconds=cooloff_seconds,
+                include_passive=passive_tape_enabled,
             ):
                 if boundary_ms < coordinate <= last_planned and coordinate not in scheduled:
                     scheduled.add(coordinate)
@@ -1098,7 +1152,8 @@ async def _drive(
 
 
 def _deadline_coordinates(
-    runtime: AssembledRuntime, *, now: datetime, cooloff_seconds: float
+    runtime: AssembledRuntime, *, now: datetime, cooloff_seconds: float,
+    include_passive: bool = False,
 ) -> Tuple[int, ...]:
     """지금 살아있는 상태가 가진 만료 시각의 전진 좌표 (없으면 빈 튜플).
 
@@ -1126,6 +1181,15 @@ def _deadline_coordinates(
             coordinates.add(_coordinate(expires_at))
     for intent in store.read_ready_intents():
         coordinates.add(_coordinate(intent.expires_at))
+    if include_passive:
+        for order in runtime.effect_store.working_passive_orders():
+            # Aggregate T == deadline is inclusive; expiry needs the first later ms.
+            coordinates.add(_coordinate(order.deadline))
+            coordinates.add(_coordinate(order.deadline + timedelta(milliseconds=1)))
+        if runtime.passive_measurement_store is not None:
+            for observation in runtime.passive_measurement_store.pending():
+                coordinates.add(_coordinate(observation.state.spec.deadline))
+                coordinates.add(_coordinate(observation.state.spec.deadline + timedelta(milliseconds=1)))
     if scenarios and cooloff_seconds > 0.0:
         elapsed = _seconds_into_quarter(now)
         if elapsed < cooloff_seconds:
@@ -1320,7 +1384,7 @@ def _refuse_incomplete_dataset(loaded: LoadedDataset) -> None:
     holes = [
         entry
         for entry in loaded.manifest.missing_files
-        if entry.series in REQUIRED_SERIES
+        if entry.series in REQUIRED_SERIES and not loaded.captured_funding_covers_missing(entry)
     ]
     if holes:
         sample = ", ".join(
@@ -1605,10 +1669,47 @@ def _fidelity(
     model = transport.book_model
     modeled = model is not None
     book_grade = MODELED_GRADE if modeled else ABSENT_FIDELITY_GRADE
+    tape_sources = {
+        loaded.manifest.symbol: "ARCHIVE_EVENT_TIME_ASSUMED"
+        for loaded in universe.datasets
+        if any(key.series == "aggTrades" for key in loaded.planned_series)
+    }
+    depth_sources = {
+        loaded.manifest.symbol: loaded.manifest.captured_depth.source
+        for loaded in universe.datasets if loaded.manifest.captured_depth is not None
+    }
+    if depth_sources:
+        book_grade = ("CAPTURED_BOOK_LEVELS" if len(depth_sources) == len(universe.symbols)
+                      else "MIXED_CAPTURED_" + book_grade)
+    depth_coverage = {}
+    top_grades = set()
+    funding_sources = {}
+    for loaded in universe.datasets:
+        symbol = loaded.manifest.symbol
+        if symbol in depth_sources:
+            snapshots = loaded.provider(SeriesKey("capturedDepth", symbol))
+            events = sum(s.event_time is not None for s in snapshots)
+            depth_coverage[symbol] = dict(
+                snapshot_count=len(snapshots), event_time_count=events,
+                first_received_at=snapshots[0].received_at.isoformat() if snapshots else None,
+                last_received_at=snapshots[-1].received_at.isoformat() if snapshots else None,
+                continuous_book_coverage=False,
+            )
+            top_grades.add("CAPTURED_EVENT_TIME_SNAPSHOTS" if events else ABSENT_FIDELITY_GRADE)
+        else:
+            top_grades.add(MODELED_GRADE if modeled else ABSENT_FIDELITY_GRADE)
+        funding = loaded.manifest.captured_funding
+        if funding is not None:
+            funding_sources[symbol] = dict(
+                source=funding.source, received_at=funding.received_at.isoformat(),
+                body_sha256=funding.body_sha256, replay_availability=funding.replay_availability,
+            )
+    top_grade = next(iter(top_grades)) if len(top_grades) == 1 else "MIXED_" + "_".join(sorted(top_grades))
     snapshot_served = transport.serves_exchange_info
     # 스냅샷↔재생 창 거리 정량화(2렌즈 A7): 등급 문자열만으로는 "몇 달 뒤 규칙"과 "당일 규칙"이
     # 같은 SNAPSHOT_AT_DOWNLOAD 로 읽힌다 — 기계 판독 가능한 일수를 note 에 싣는다.
     snapshot_gap_days: Optional[int] = None
+    snapshot_direction = "after"
     exchange_info = universe.exchange_info
     if snapshot_served and exchange_info:
         try:
@@ -1618,13 +1719,11 @@ def _fidelity(
             # 않는다 — 실측에서 실제 1,698일 시차가 17일로 표시됐다(데이터 적격성을 수십 배
             # 좋게 보이게 하는 방향의 오류).
             if isinstance(server_ms, int):
-                snapshot_gap_days = max(
-                    0,
-                    (
-                        datetime.fromtimestamp(server_ms / 1000, tz=timezone.utc)
-                        - window_end
-                    ).days,
+                snapshot_gap = (
+                    datetime.fromtimestamp(server_ms / 1000, tz=timezone.utc) - window_end
                 )
+                snapshot_gap_days = abs(snapshot_gap).days
+                snapshot_direction = "before" if snapshot_gap < timedelta(0) else "after"
         except (ValueError, TypeError, AttributeError):
             snapshot_gap_days = None  # 정량 실패는 미기재(추정 금지) — 등급·산문은 그대로
     return ReplayFidelity(
@@ -1632,13 +1731,19 @@ def _fidelity(
         # premiumIndex 는 아카이브 두 시리즈(markPriceKlines 종가 + 직전 정산 fundingRate)로
         # 조립된다 — 와이어 객체 자체가 아카이브에 없으므로 EXACT 가 아니라 DERIVED.
         mark_price="ARCHIVE_DERIVED",
-        funding_rate="ARCHIVE_DERIVED",
+        funding_rate=("MIXED_ARCHIVE_CAPTURE_EVENT_TIME_ASSUMED" if funding_sources else "ARCHIVE_DERIVED"),
         # OI·LSR·taker 는 아카이브 5분 프린트 그대로(열↔경로 대조 실측, transport 모듈 표).
         derived_metrics="ARCHIVE_EXACT_5M",
-        top_of_book=book_grade,
+        top_of_book=top_grade,
         order_book_depth=book_grade,
-        execution=EXECUTION_FIDELITY_GRADE if modeled else ABSENT_FIDELITY_GRADE,
+        execution=EXECUTION_FIDELITY_GRADE if modeled or depth_sources else ABSENT_FIDELITY_GRADE,
         execution_note=(
+            ("Captured book levels retain their original receipt and content identity; gaps are "
+             "not replaced by modeled depth. These are sampled snapshots, not a continuous "
+             "queue reconstruction or original HTTP-wire archive. Fills remain MODEL; archive "
+             "tape availability assumes event time and missing nq retains the legacy total-q "
+             "volume assumption. A capture without venue event time cannot supply bookTicker.")
+            if depth_sources else
             (
                 "archive bookDepth is a ±% cumulative bucket (no price levels) and bookTicker is "
                 "unpublished after 2024-03, so the book is never reconstructed from data: fills "
@@ -1663,7 +1768,7 @@ def _fidelity(
                 "serverTime, never a merged document), which is an APPROXIMATION: it holds the "
                 "venue rules as of the dataset BUILD, not as of the replayed window"
                 + (
-                    f" (snapshot taken {snapshot_gap_days} day(s) after the window end)"
+                    f" (snapshot taken {snapshot_gap_days} day(s) {snapshot_direction} the window end)"
                     if snapshot_gap_days is not None
                     else ""
                 )
@@ -1689,6 +1794,10 @@ def _fidelity(
         unserved_path_requests=dict(transport.unserved_path_requests),
         unloaded_series=universe.unloaded_series,
         book_model=dict(model.parameters()) if model is not None else {},
+        aggregate_tape=tape_sources,
+        captured_depth_sources=depth_sources,
+        captured_depth_coverage=depth_coverage,
+        captured_funding_sources=funding_sources,
     )
 
 

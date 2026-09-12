@@ -42,7 +42,6 @@ from typing import List, Optional, Protocol, Sequence, Tuple
 
 from auto_trade.infra.flow_observations import FlowObservationWindow
 from auto_trade.manage.flow_facts import FlowMetricEvidence, FlowReads
-from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
 from auto_trade.observe.robust_stats import MAD_TO_SIGMA, median_sorted, percentile_rank, robust_zscore
 from auto_trade.observe.source_fields import MARK_FIELD, field_freshness_policy
 
@@ -369,7 +368,7 @@ def _event_epoch_is_fresh(
     if event_epoch is None or not math.isfinite(event_epoch):
         return False
     age = as_of_epoch - event_epoch
-    return -FUTURE_SKEW_TOLERANCE_SECONDS <= age <= max_age_seconds
+    return 0.0 <= age <= max_age_seconds
 
 
 class FlowObservationReader:
@@ -451,7 +450,17 @@ class FlowObservationReader:
             signed_run(taker, config.taker_run_max_bars) if taker_current_fresh else None
         )
 
-        funding = list(snapshot.funding)
+        funding = snapshot.funding
+        # The SQL reader filters raw source time before grid selection. For injected readers,
+        # also reject a future current representative even when its grid epoch looks causal.
+        # Its predecessor's raw event clock is unavailable here, so keep the factor unavailable
+        # rather than relabeling an older representative as a fresh current reading.
+        if (
+            snapshot.funding_current_event_time is not None
+            and snapshot.funding_current_event_time > as_of_epoch
+        ):
+            funding = funding[:-1]
+        funding = _strictly_causal_samples(funding, as_of_epoch)
         funding_current_fresh = _event_epoch_is_fresh(
             snapshot.funding_current_event_time,
             as_of_epoch,

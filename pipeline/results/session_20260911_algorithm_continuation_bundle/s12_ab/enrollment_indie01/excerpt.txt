@@ -1,0 +1,234 @@
+FILE 00_auto_trade/src/auto_trade/infra/effect_store.py
+4276:     def _ensure_passive_measurement_enrollment(
+4277:         self, connection: sqlite3.Connection, observation_id: str,
+4278:         spec: PassiveMeasurementSpec | None, *, replay: bool = False,
+4279:     ) -> None:
+4280:         """Write only in the original approval transaction; never backfill a new book."""
+4281:         existing = connection.execute(
+4282:             "SELECT spec_json FROM passive_measurement_enrollments_v1 WHERE observation_id=?",
+4283:             (observation_id,),
+4284:         ).fetchone()
+4285:         if spec is None:
+4286:             return
+4287:         encoded = json.dumps(spec.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+4288:         if existing is not None:
+4289:             if existing["spec_json"] != encoded:
+4290:                 raise ApprovalConflict("passive measurement enrollment is immutable")
+4291:             return
+4292:         if replay:
+4293:             raise ApprovalConflict("cannot reconstruct a missing original measurement enrollment")
+4294:         written_at = self._knowledge_clock()
+4295:         if written_at.tzinfo is None or written_at.utcoffset() is None:
+4296:             raise ValueError("measurement enrollment clock must be timezone-aware")
+4297:         connection.execute(
+4298:             "INSERT INTO passive_measurement_enrollments_v1 "
+4299:             "(observation_id, context_key, spec_json, available_at, written_at) VALUES (?, ?, ?, ?, ?)",
+4300:             (observation_id, spec.context_key, encoded, spec.accepted_at.timestamp(),
+4301:              max(written_at, spec.accepted_at).timestamp()),
+4302:         )
+
+FILE 00_auto_trade/src/auto_trade/infra/effect_store.py
+4304:     def passive_measurement_expectations(
+4305:         self, context_key: str, as_of: datetime,
+4306:     ) -> tuple[PassiveMeasurementExpectation, ...]:
+4307:         """Reconcile the measurement denominator against committed approvals.
+4308: 
+4309:         Modern rows preserve the exact spec, even if delivery never happened.
+4310:         Old cost-context facts prove candidate identities, but cannot invent a
+4311:         lost book/deadline. The measurement reader resolves those identities from
+4312:         original roots or returns explicit missing evidence. Unsealed mature
+4313:         enrollment is unavailable evidence, never an empty successful cohort.
+4314:         """
+4315:         if not isinstance(context_key, str) or not context_key.strip():
+4316:             raise ValueError("measurement context must be nonempty")
+4317:         if as_of.tzinfo is None or as_of.utcoffset() is None:
+4318:             raise ValueError("measurement cutoff must be timezone-aware")
+4319:         cutoff = as_of.timestamp()
+4320:         token = ",passive_cost_context=" + hashlib.sha256(context_key.encode()).hexdigest() + ","
+4321:         connection = self._connect()
+4322:         try:
+4323:             self._seal_effect_transition_visibility(connection)
+4324:             rows = connection.execute(
+4325:                 "SELECT observation_id, spec_json, available_at, written_at, visible_at "
+4326:                 "FROM passive_measurement_enrollments_v1 WHERE context_key=? ORDER BY observation_id",
+4327:                 (context_key,),
+4328:             ).fetchall()
+4329:             result = []
+4330:             for row in rows:
+4331:                 spec = PassiveMeasurementSpec.from_dict(json.loads(row["spec_json"]))
+4332:                 if (spec.observation_id, spec.context_key) != (row["observation_id"], context_key):
+4333:                     raise ValueError("measurement enrollment identity conflict")
+4334:                 if spec.deadline > as_of:
+4335:                     continue
+4336:                 clocks = [row[name] for name in ("available_at", "written_at", "visible_at")]
+4337:                 if any(type(v) not in (float, int) or not math.isfinite(v)
+4338:                        or v < spec.accepted_at.timestamp() or v > cutoff for v in clocks):
+4339:                     raise ValueError("mature measurement enrollment visibility is unverified")
+4340:                 result.append(PassiveMeasurementExpectation(spec.observation_id, spec))
+4341:             legacy = connection.execute(
+4342:                 "SELECT f.client_order_id, f.prepared_at, "
+4343:                 "t.available_at, t.written_at, t.visible_at "
+4344:                 "FROM execution_order_facts f "
+4345:                 "LEFT JOIN passive_measurement_enrollments_v1 e ON e.observation_id=f.client_order_id "
+4346:                 "LEFT JOIN effect_transitions_v1 t ON t.client_order_id=f.client_order_id "
+4347:                 "AND t.entity_kind='execution_projection' AND t.from_state IS NULL AND t.to_state='prepared' "
+4348:                 "WHERE e.observation_id IS NULL AND instr(',' || f.execution_cost_basis || ',', ?) > 0 "
+4349:                 "ORDER BY f.client_order_id",
+4350:                 (token,),
+4351:             ).fetchall()
+4352:             for row in legacy:
+4353:                 prepared = datetime.fromisoformat(row["prepared_at"])
+4354:                 if prepared.tzinfo is None or prepared.utcoffset() is None:
+4355:                     raise ValueError("legacy measurement preparation clock is unverified")
+4356:                 if prepared > as_of:
+4357:                     continue
+4358:                 clocks = [row[name] for name in ("available_at", "written_at", "visible_at")]
+4359:                 if any(type(v) not in (float, int) or not math.isfinite(v) or v > cutoff for v in clocks):
+4360:                     raise ValueError("legacy measurement enrollment visibility is unverified")
+4361:                 result.append(PassiveMeasurementExpectation(row["client_order_id"], None))
+4362:             return tuple(result)
+4363:         finally:
+4364:             connection.close()
+
+FILE 00_auto_trade/src/auto_trade/infra/passive_measurement_store.py
+517:     def sample_cohort(
+518:         self, context_key: str, as_of: datetime, *,
+519:         expectations: tuple[PassiveMeasurementExpectation, ...] = (),
+520:     ) -> PassiveMeasurementCohort:
+521:         """Mature MODEL evidence and explicit missing members at a knowledge cutoff.
+522: 
+523:         A context key must encode the caller's conditioning/configuration contract.
+524:         All known candidates whose original deadline has elapsed belong, including
+525:         pending backlog, thin books and failed tape. Selecting only completed rows
+526:         would favor fillable/easy observations. Later revisions cannot erase an
+527:         earlier candidate from a historical query. Unknown birth clocks stay unknown.
+528:         """
+529:         if not isinstance(context_key, str) or not context_key.strip():
+530:             raise ValueError("context_key must be a non-empty string")
+531:         cutoff = _micros(as_of)
+532:         with closing(self._connect()) as connection:
+533:             if not self._read_only:
+534:                 self._seal_visibility(connection)
+535:             columns = {row["name"] for row in connection.execute(
+536:                 "PRAGMA table_info(passive_measurement_revisions_v1)"
+537:             )}
+538:             if not {"coverage_at", "evaluation_at", "available_at", "written_at", "visible_at"} <= columns:
+539:                 if expectations:
+540:                     raise ValueError("measurement revision visibility is unavailable")
+541:                 return PassiveMeasurementCohort((), ())
+542:             rows = connection.execute("""
+543:                 WITH visible AS (
+544:                     SELECT r.* FROM passive_measurements_v1 m
+545:                     JOIN passive_measurement_revisions_v1 r
+546:                         ON r.observation_id=m.observation_id AND r.version<=m.version
+547:                     WHERE m.context_key=? AND m.model_version=?
+548:                     AND NOT EXISTS (
+549:                         SELECT 1 FROM passive_measurement_revisions_v1 p
+550:                         WHERE p.observation_id=r.observation_id AND p.version<=r.version
+551:                             AND (typeof(p.available_at)!='integer' OR p.available_at>?
+552:                                 OR typeof(p.written_at)!='integer' OR p.written_at>?
+553:                                 OR typeof(p.visible_at)!='integer' OR p.visible_at>?
+554:                                 OR typeof(p.as_of)!='integer' OR p.as_of>?)
+555:                     )
+556:                 )
+557:                 SELECT r.* FROM visible r
+558:                 WHERE NOT EXISTS (
+559:                     SELECT 1 FROM visible newer
+560:                     WHERE newer.observation_id=r.observation_id AND newer.version>r.version
+561:                 )
+562:                 ORDER BY r.observation_id
+563:             """, (context_key, PASSIVE_MEASUREMENT_MODEL_VERSION,
+564:                   cutoff, cutoff, cutoff, cutoff)).fetchall()
+565:             result = []
+566:             unmeasured = set()
+567:             visible_specs = {
+568:                 row["observation_id"]: _loads(row["state_json"]).spec for row in rows
+569:             }
+570:             for expected in expectations:
+571:                 if type(expected) is not PassiveMeasurementExpectation:
+572:                     raise ValueError("invalid measurement expectation")
+573:                 original = expected.spec
+574:                 if original is not None:
+575:                     if original.context_key != context_key or original.observation_id != expected.observation_id:
+576:                         raise ValueError("measurement expectation identity mismatch")
+577:                     if original.deadline > as_of:
+578:                         continue
+579:                 actual = visible_specs.get(expected.observation_id)
+580:                 if actual is None or (original is not None and actual.to_dict() != original.to_dict()):
+581:                     unmeasured.add(expected.observation_id)
+582:             for row in rows:
+583:                 state = _loads(row["state_json"])
+584:                 spec = state.spec
+585:                 if spec.context_key != context_key or spec.model_version != PASSIVE_MEASUREMENT_MODEL_VERSION:
+586:                     continue
+587:                 if _micros(spec.deadline) > cutoff:
+588:                     continue
+589:                 valid = (
+590:                     row["status"] == "completed" and row["sample_json"] is not None
+591:                     and type(row["coverage_complete"]) is int and row["coverage_complete"] == 1
+592:                     and type(row["coverage_at"]) is int and row["coverage_at"] <= cutoff
+593:                     and type(row["evaluation_at"]) is int and row["evaluation_at"] <= cutoff
+594:                     and state.closed and state.closed_reason == "horizon_complete"
+595:                     and state.unevaluable_reason is None
+596:                 )
+597:                 boundaries = [spec.accepted_at, state.coverage_as_of]
+598:                 if state.completion_book is not None:
+599:                     boundaries.append(state.completion_book.as_of)
+600:                 valid = valid and all(_micros(boundary) <= cutoff for boundary in boundaries)
+601:                 if not valid:
+602:                     unmeasured.add(spec.observation_id)
+603:                     continue
+604:                 sample = self._stored(row).sample
+605:                 if (
+606:                     (sample.filled_quantity > 0 and sample.adverse_selection_bps is None)
+607:                     or (sample.filled_quantity < sample.requested_quantity
+608:                         and sample.realized_wait_loss_bps is None)
+609:                 ):
+610:                     unmeasured.add(spec.observation_id)
+611:                     continue
+612:                 result.append(sample)
+613:             return PassiveMeasurementCohort(tuple(result), tuple(sorted(unmeasured)))
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+2651:     def _passive_measurement_spec(
+2652:         self, intent: EntryIntent, order: ApprovedOrder, plan: Optional[EntryExecutionPlan],
+2653:         depth: OrderBookSnapshot, now: datetime,
+2654:     ) -> Optional[PassiveMeasurementSpec]:
+2655:         candidate = None if plan is None else plan.passive_candidate
+2656:         if self._passive_measurement_store is None or candidate is None:
+2657:             return None
+2658:         context = self._passive_measurement_context(intent)
+2659:         if context is None:
+2660:             # Legacy intents cannot participate in any conditioned cost cohort.
+2661:             # Their resolver already records an explicit missing-context reason;
+2662:             # do not invent a trigger or interrupt their economic obligations.
+2663:             logger.warning("passive measurement trigger context unavailable: %s", order.client_order_id)
+2664:             return None
+2665:         book = self._shadow_book(intent.symbol, depth)
+2666:         observed_at = self._knowledge_clock()
+2667:         if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+2668:             raise ValueError("measurement knowledge clock must be timezone-aware")
+2669:         accepted_at = max(now, book.as_of, observed_at)
+2670:         return PassiveMeasurementSpec(
+2671:             observation_id=order.client_order_id,
+2672:             symbol=intent.symbol, side=intent.side,
+2673:             requested_quantity=order.quantity, limit_price=candidate.limit_price,
+2674:             accepted_at=accepted_at,
+2675:             deadline=accepted_at + timedelta(seconds=candidate.max_wait_seconds),
+2676:             decision_book=book, context_key=context,
+2677:             taker_fee_rate=self._taker_fee_rate, maker_fee_rate=self._maker_fee_rate,
+2678:             latency_adverse_move_bps=self._latency_adverse_move_bps,
+2679:             cancellation_credit_ratio=self._passive_cancellation_credit_ratio,
+2680:         )
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+2682:     def _open_passive_measurement(self, spec: Optional[PassiveMeasurementSpec]) -> None:
+2683:         store = self._passive_measurement_store
+2684:         if store is None or spec is None:
+2685:             return
+2686:         try:
+2687:             store.open(spec, available_at=spec.accepted_at)
+2688:         except Exception:
+2689:             # The independent approval ledger already preserves this candidate.
+2690:             # Delivery failure cannot erase it from the future cost denominator.
+2691:             logger.warning("passive measurement birth unavailable: %s", spec.observation_id, exc_info=True)

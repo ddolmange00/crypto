@@ -14,13 +14,14 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from auto_trade.execution_costs import PassiveEntrySample
+from auto_trade.execution_costs import PassiveEntrySample, RoundTripCostRates
 from auto_trade.execute.approval import (
     ApprovalConflict,
     ApprovalContext,
 )
 from auto_trade.execute.models import (
     ApprovedOrder,
+    CampaignDispatchRef,
     OrderAction,
     OrderKind,
     WorkingType,
@@ -43,6 +44,10 @@ from auto_trade.execute.protection import (
     protection_lost_from_cancellation,
 )
 from auto_trade.execute.queue_model import PassiveTapeState, advance_passive_fill
+from auto_trade.execute.passive_measurement import (
+    PassiveMeasurementExpectation, PassiveMeasurementSpec,
+)
+from auto_trade.execute.shadow import ShadowBook
 from auto_trade.infra.kill import AuthorityVersionSnapshot, AuthorityVersionStore
 from auto_trade.infra.capture_receipts import (
     CapturePlane,
@@ -50,9 +55,21 @@ from auto_trade.infra.capture_receipts import (
     CaptureReceiptIntent,
     install_capture_receipt_schema,
     record_capture_receipt,
+    read_capture_receipt_in_transaction,
 )
 from auto_trade.infra.ownership import OwnerLease, OwnershipConflict
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
+from auto_trade.infra.visibility_clock import attest_visibility_clock
+from auto_trade.infra.passive_measurement_store import encode_measurement_spec, decode_measurement_spec
+from auto_trade.infra.exposure_targets import bind_order_target, order_target_denial
+from auto_trade.infra.trade_campaign_ledger import (
+    bind_campaign_order, bind_layer_close, campaign_projection, install_campaign_schema,
+    record_layer_fill, record_campaign_funding, record_campaign_cash_event, seal_campaign_visibility,
+    read_campaign_capacity, bind_campaign_cost, campaign_order_budget_denial,
+    campaign_dispatch_ref_required, validate_campaign_dispatch_ref, campaign_dispatch_denial,
+    decode_campaign_dispatch_ref, _management_json,
+)
+from auto_trade.scenario.models import InventoryLayerRef, TradeCampaignSpec
 # S7: the SignalFlow plane's row + aggregate VALUE types. Same direction as the ``execute`` /
 # ``scenario`` / ``risk`` imports above — this store persists upper layers' frozen records and owns no
 # vocabulary of its own for them (``manage`` imports nothing from ``infra``, so the direction is
@@ -160,6 +177,10 @@ def passive_recovery_proof_digest(
                 "price": item.price,
                 "quantity": item.quantity,
                 "buyer_is_maker": item.buyer_is_maker,
+                **({"normal_quantity": item.normal_quantity}
+                   if item.normal_quantity is not None else {}),
+                **({"reception_basis": item.reception_basis}
+                   if item.reception_basis != "request_response" else {}),
             }
             for item in aggregates
         ],
@@ -337,6 +358,21 @@ class ShadowFillRecord:
     funding_complete: bool = False
     #: B7+B3-①: WHY the close-side fill exists (order-facts lineage). None = entry/add or legacy.
     close_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class CashPathRead:
+    """Frozen observation inputs at a knowledge cut, never a continuous market path."""
+
+    observations: tuple[dict, ...] = ()
+    settlements: tuple[dict, ...] = ()
+    funding_schedule: dict | None = None
+
+
+def cash_path_digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(
+        value, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -682,6 +718,29 @@ class PendingExitEffect:
     since: Optional[datetime] = None
 
 
+def _fold_effect_transition_states(transition_rows):
+    """Fold already PIT-filtered, ordinal-ordered receipts for read consumers."""
+    groups = {}
+    for transition in transition_rows:
+        groups.setdefault((transition["client_order_id"], transition["entity_kind"]), []).append(transition)
+    states, invalid = {}, set()
+    for key, group in groups.items():
+        client_order_id, _ = key
+        if any(item["transition_ordinal"] is None for item in group) or len({item["entity_id"] for item in group}) != 1:
+            invalid.add(client_order_id)
+            continue
+        prior, prior_ordinal = None, 0
+        for item in group:
+            ordinal = int(item["transition_ordinal"])
+            if ordinal <= prior_ordinal or item["from_state"] != prior:
+                invalid.add(client_order_id)
+                break
+            prior, prior_ordinal = item["to_state"], ordinal
+        else:
+            states[key] = str(prior)
+    return states, invalid
+
+
 @dataclass(frozen=True)
 class ExecutionTraceV1:
     """One read-transaction projection of an order's execution lineage.
@@ -719,6 +778,7 @@ class ExecutionTraceV1:
     active_protection_quantities: tuple[tuple[str, float], ...] = ()
     state_clock_quality: str = "current_state_only"
     schema_version: int = 1
+    campaign_dispatch_ref: Optional[CampaignDispatchRef] = None
 
 
 @dataclass(frozen=True)
@@ -1208,8 +1268,21 @@ class SqliteEffectStore:
                     feasibility_digest TEXT,
                     allocation_version TEXT,
                     distribution_digest TEXT,
-                    execution_cost_basis TEXT
+                    execution_cost_basis TEXT,
+                    campaign_dispatch_ref_json TEXT
                 );
+                CREATE TABLE IF NOT EXISTS passive_measurement_enrollments_v1 (
+                    observation_id TEXT PRIMARY KEY,
+                    context_key TEXT NOT NULL,
+                    spec_json TEXT NOT NULL,
+                    available_at REAL NOT NULL,
+                    written_at REAL NOT NULL,
+                    visible_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_passive_enrollment_context
+                    ON passive_measurement_enrollments_v1 (context_key, observation_id);
+                CREATE INDEX IF NOT EXISTS idx_passive_enrollment_unsealed
+                    ON passive_measurement_enrollments_v1 (visible_at) WHERE visible_at IS NULL;
                 CREATE TABLE IF NOT EXISTS post_risk_dispositions (
                     semantic_digest TEXT PRIMARY KEY,
                     decision_id TEXT NOT NULL,
@@ -1335,8 +1408,29 @@ class SqliteEffectStore:
                     available_at TEXT,
                     written_at TEXT,
                     source_digest TEXT,
+                    visible_at REAL,
                     PRIMARY KEY (position_id, settlement_grid)
                 );
+                CREATE TABLE IF NOT EXISTS position_cash_observations_v1 (
+                    observation_id TEXT PRIMARY KEY,
+                    position_id TEXT NOT NULL,
+                    attempted_at REAL NOT NULL,
+                    available_at REAL NOT NULL,
+                    written_at REAL NOT NULL,
+                    visible_at REAL,
+                    payload_json TEXT NOT NULL,
+                    payload_digest TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_cash_observation_position
+                    ON position_cash_observations_v1(position_id, attempted_at);
+                CREATE INDEX IF NOT EXISTS idx_cash_observation_unsealed
+                    ON position_cash_observations_v1(visible_at) WHERE visible_at IS NULL;
+                CREATE INDEX IF NOT EXISTS idx_cash_source_fills
+                    ON shadow_account_fills(position_id, observed_at);
+                CREATE INDEX IF NOT EXISTS idx_cash_source_orders
+                    ON execution_order_facts(scenario_id, leg_id, symbol, position_side);
+                CREATE INDEX IF NOT EXISTS idx_cash_source_effects
+                    ON effect_transitions_v1(client_order_id, event_observed_at);
                 CREATE TABLE IF NOT EXISTS shadow_funding_coverage_v1 (
                     position_id TEXT PRIMARY KEY,
                     symbol TEXT NOT NULL,
@@ -1348,7 +1442,8 @@ class SqliteEffectStore:
                     checked_through TEXT NOT NULL,
                     expected_grids_json TEXT NOT NULL,
                     complete INTEGER NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    visible_at REAL
                 );
                 CREATE TABLE IF NOT EXISTS shadow_fill_economics_revisions_v1 (
                     revision_id TEXT PRIMARY KEY,
@@ -1680,6 +1775,7 @@ class SqliteEffectStore:
                             f"ALTER TABLE execution_order_facts ADD COLUMN {name} TEXT"
                         )
                 for name, sql_type in (
+                    ("campaign_dispatch_ref_json", "TEXT"),
                     ("source_decision_id", "TEXT"),
                     ("source_intent_id", "TEXT"),
                     ("source_intent_digest", "TEXT"),
@@ -1830,6 +1926,14 @@ class SqliteEffectStore:
                         connection.execute(
                             f"ALTER TABLE shadow_funding_settlements ADD COLUMN {name} TEXT"
                         )
+                for table in ("shadow_funding_settlements", "shadow_funding_coverage_v1"):
+                    columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+                    if "visible_at" not in columns:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN visible_at REAL")
+                    connection.execute(
+                        f"CREATE INDEX IF NOT EXISTS idx_{table}_unsealed "
+                        f"ON {table}(visible_at) WHERE visible_at IS NULL"
+                    )
                 connection.execute(
                     "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_funding_exact_source "
                     "ON shadow_funding_settlements(position_id, source_digest) "
@@ -2095,6 +2199,7 @@ class SqliteEffectStore:
                     """
                 )
                 AuthorityVersionStore.initialize_schema(connection)
+                install_campaign_schema(connection)
                 connection.execute(
                     """
                     INSERT OR IGNORE INTO shadow_account_state (
@@ -2318,10 +2423,17 @@ class SqliteEffectStore:
                     )
                 return False
             setup_reason = self._entry_setup_terminal_reason_for_client_order(
-                connection, client_order_id
+                connection, client_order_id, decision_as_of=accepted_at
             )
             if setup_reason is not None:
                 raise EntrySetupTerminalConflict(setup_reason)
+            authority = AuthorityVersionStore.read_from_connection(connection)
+            campaign_reason = self._campaign_dispatch_denial(connection, client_order_id) or order_target_denial(connection,
+                client_order_id=client_order_id, decision_at=accepted_at) or campaign_order_budget_denial(connection,
+                client_order_id=client_order_id, as_of=accepted_at,
+                portfolio_version=authority.portfolio_version)
+            if campaign_reason is not None:
+                raise ApprovalConflict(campaign_reason)
             connection.execute(
                 """
                 INSERT INTO passive_order_projections (
@@ -2493,10 +2605,8 @@ class SqliteEffectStore:
             for row in rows
         )
 
-    def _passive_terminal_knowledge_at(self) -> str:
-        instant = self._knowledge_clock()
-        if instant.tzinfo is None or instant.utcoffset() is None:
-            raise ValueError("knowledge_clock must return a timezone-aware datetime")
+    def _passive_terminal_knowledge_at(self, connection: sqlite3.Connection) -> str:
+        instant = self._source_write_clock(connection)
         return instant.astimezone(timezone.utc).isoformat()
 
     def working_passive_orders(self) -> tuple["PassiveOrderRow", ...]:
@@ -2963,6 +3073,10 @@ class SqliteEffectStore:
                     "quantity": item.quantity,
                     "event_time": item.event_time.astimezone(timezone.utc).isoformat(),
                     "buyer_is_maker": item.buyer_is_maker,
+                    **({"normal_quantity": item.normal_quantity}
+                       if item.normal_quantity is not None else {}),
+                    **({"reception_basis": item.reception_basis}
+                       if item.reception_basis != "request_response" else {}),
                 }
                 for item in proof.aggregates
             ],
@@ -3121,6 +3235,8 @@ class SqliteEffectStore:
                     quantity=float(item["quantity"]),
                     event_time=datetime.fromisoformat(item["event_time"]),
                     buyer_is_maker=bool(item["buyer_is_maker"]),
+                    normal_quantity=item.get("normal_quantity"),
+                    reception_basis=item.get("reception_basis", "request_response"),
                 )
                 for item in raw_aggregates
             ),
@@ -3350,7 +3466,7 @@ class SqliteEffectStore:
                         if authority_rejected
                         else row["proof_terminal_reason"]
                     ),
-                    self._passive_terminal_knowledge_at()
+                    self._passive_terminal_knowledge_at(connection)
                     if terminal_recovery or authority_rejected else None,
                     next_version, row["client_order_id"], int(row["version"]),
                     expected_recovering,
@@ -3900,7 +4016,7 @@ class SqliteEffectStore:
                     coverage_as_of.astimezone(timezone.utc).isoformat(),
                     0 if terminal_reason is not None else 1,
                     terminal_reason,
-                    self._passive_terminal_knowledge_at() if terminal_reason is not None else None,
+                    self._passive_terminal_knowledge_at(connection) if terminal_reason is not None else None,
                     client_order_id.strip(),
                     expected_version,
                 ),
@@ -3970,7 +4086,17 @@ class SqliteEffectStore:
                             expected_version,
                         ),
                     )
+                    # The request remains executable residual until tape covers
+                    # its cutoff. Its publication is nevertheless a new fact:
+                    # exposure/controller reads must not see the latch before
+                    # the source COMMIT, or after an unsealed recovery.
+                    self._append_operational_transition(
+                        connection, entity_kind="passive_cancel", entity_id=client_order_id.strip(),
+                        client_order_id=client_order_id.strip(), from_state=None,
+                        to_state="requested", reason=latched_reason, available_at=latched_at,
+                    )
                     connection.execute("COMMIT")
+                    self._seal_after_commit(connection, "cancel_passive_request")
                     return False
             coverage_as_of = datetime.fromisoformat(row["coverage_as_of"])
             if coverage_as_of < latched_at:
@@ -3987,7 +4113,7 @@ class SqliteEffectStore:
                 """,
                 (
                     f"canceled:{latched_reason}",
-                    self._passive_terminal_knowledge_at(),
+                    self._passive_terminal_knowledge_at(connection),
                     client_order_id.strip(),
                     expected_version,
                 ),
@@ -4201,6 +4327,147 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
+    def _ensure_passive_measurement_enrollment(
+        self, connection: sqlite3.Connection, observation_id: str,
+        spec: PassiveMeasurementSpec | None, *, replay: bool = False,
+    ) -> None:
+        """Write only in the original approval transaction; never backfill a new book."""
+        existing = connection.execute(
+            "SELECT spec_json FROM passive_measurement_enrollments_v1 WHERE observation_id=?",
+            (observation_id,),
+        ).fetchone()
+        if spec is None:
+            return
+        encoded = encode_measurement_spec(spec)
+        if existing is not None:
+            if existing["spec_json"] != encoded:
+                raise ApprovalConflict("passive measurement enrollment is immutable")
+            return
+        if replay:
+            raise ApprovalConflict("cannot reconstruct a missing original measurement enrollment")
+        written_at = self._source_write_clock(connection)
+        if written_at.tzinfo is None or written_at.utcoffset() is None:
+            raise ValueError("measurement enrollment clock must be timezone-aware")
+        connection.execute(
+            "INSERT INTO passive_measurement_enrollments_v1 "
+            "(observation_id, context_key, spec_json, available_at, written_at) VALUES (?, ?, ?, ?, ?)",
+            (observation_id, spec.context_key, encoded, spec.accepted_at.timestamp(),
+             max(written_at, spec.accepted_at).timestamp()),
+        )
+
+    def passive_measurement_expectations(
+        self, context_key: str, as_of: datetime,
+    ) -> tuple[PassiveMeasurementExpectation, ...]:
+        """Reconcile the measurement denominator against committed approvals.
+
+        Modern rows preserve the exact spec, even if delivery never happened.
+        Old cost-context facts prove candidate identities, but cannot invent a
+        lost book/deadline. The measurement reader resolves those identities from
+        original roots or returns explicit missing evidence. Unsealed mature
+        enrollment is unavailable evidence, never an empty successful cohort.
+        """
+        if not isinstance(context_key, str) or not context_key.strip():
+            raise ValueError("measurement context must be nonempty")
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("measurement cutoff must be timezone-aware")
+        cutoff = as_of.timestamp()
+        token = ",passive_cost_context=" + hashlib.sha256(context_key.encode()).hexdigest() + ","
+        connection = self._connect()
+        try:
+            self._seal_effect_transition_visibility(connection)
+            rows = connection.execute(
+                "SELECT observation_id, spec_json, available_at, written_at, visible_at "
+                "FROM passive_measurement_enrollments_v1 WHERE context_key=? ORDER BY observation_id",
+                (context_key,),
+            ).fetchall()
+            result = []
+            for row in rows:
+                spec = decode_measurement_spec(row["spec_json"])
+                if (spec.observation_id, spec.context_key) != (row["observation_id"], context_key):
+                    raise ValueError("measurement enrollment identity conflict")
+                if spec.deadline > as_of:
+                    continue
+                clocks = [row[name] for name in ("available_at", "written_at", "visible_at")]
+                if any(type(v) not in (float, int) or not math.isfinite(v)
+                       or v < spec.accepted_at.timestamp() for v in clocks) or clocks != sorted(clocks):
+                    raise ValueError("mature measurement enrollment visibility is unverified")
+                if max(clocks) > cutoff:
+                    # Confirmed future birth cannot censor an earlier cohort.
+                    continue
+                result.append(PassiveMeasurementExpectation(spec.observation_id, spec))
+            legacy = connection.execute(
+                "SELECT f.client_order_id, f.prepared_at, f.execution_cost_basis, "
+                "f.symbol, f.position_side, f.order_quantity, "
+                "t.available_at, t.written_at, t.visible_at "
+                "FROM execution_order_facts f "
+                "JOIN effect_outbox o ON o.client_order_id=f.client_order_id AND o.action='entry' "
+                "LEFT JOIN passive_measurement_enrollments_v1 e ON e.observation_id=f.client_order_id "
+                "LEFT JOIN effect_transitions_v1 t ON t.client_order_id=f.client_order_id "
+                "AND t.entity_kind='execution_projection' AND t.from_state IS NULL AND t.to_state='prepared' "
+                "WHERE e.observation_id IS NULL AND instr(',' || f.execution_cost_basis || ',', ?) > 0 "
+                "ORDER BY f.client_order_id",
+                (token,),
+            ).fetchall()
+            for row in legacy:
+                prepared = datetime.fromisoformat(row["prepared_at"])
+                if prepared.tzinfo is None or prepared.utcoffset() is None:
+                    raise ValueError("legacy measurement preparation clock is unverified")
+                if prepared > as_of:
+                    continue
+                clocks = [row[name] for name in ("available_at", "written_at", "visible_at")]
+                if any(type(v) not in (float, int) or not math.isfinite(v)
+                       or v < prepared.timestamp() for v in clocks) or clocks != sorted(clocks):
+                    raise ValueError("legacy measurement enrollment visibility is unverified")
+                if max(clocks) > cutoff:
+                    continue
+                contexts = [part for part in row["execution_cost_basis"].split(",")
+                            if part.startswith("passive_cost_context=")]
+                if contexts != [token.strip(",")]:
+                    raise ValueError("legacy measurement context tokens conflict")
+                quantity = row["order_quantity"]
+                if type(quantity) not in (float, int) or not math.isfinite(quantity) or quantity <= 0:
+                    raise ValueError("legacy measurement approved quantity is unverified")
+                result.append(PassiveMeasurementExpectation(
+                    row["client_order_id"], None, row["symbol"], Side(row["position_side"]), quantity,
+                ))
+            return tuple(result)
+        finally:
+            connection.close()
+
+    def _campaign_ref_for_prepare(self, connection, order, ref, *, planned_add_leg_id=None):
+        if ref is not None and type(ref) is not CampaignDispatchRef:
+            raise ApprovalConflict("campaign_dispatch_ref_invalid")
+        encoded = None if ref is None else _management_json(ref)
+        old = connection.execute("SELECT campaign_dispatch_ref_json FROM execution_order_facts WHERE client_order_id=?",
+                                 (order.client_order_id,)).fetchone()
+        if old is not None:
+            if encoded is not None and encoded != old[0]:
+                raise ApprovalConflict("campaign_dispatch_ref_immutable")
+            decode_campaign_dispatch_ref(old[0])
+            return old[0]  # Replay preserves first-write truth, including legacy NULL.
+        if ref is None:
+            if campaign_dispatch_ref_required(connection, order, planned_add_leg_id=planned_add_leg_id):
+                raise ApprovalConflict("campaign_dispatch_ref_required")
+            return None
+        validate_campaign_dispatch_ref(connection, ref, order=order, planned_add_leg_id=planned_add_leg_id,
+            as_of=self._knowledge_clock())
+        return encoded
+
+    @staticmethod
+    def _write_campaign_dispatch_ref(connection, client_order_id, encoded):
+        if encoded is not None:
+            changed = connection.execute("UPDATE execution_order_facts SET campaign_dispatch_ref_json=? "
+                "WHERE client_order_id=? AND campaign_dispatch_ref_json IS NULL", (encoded, client_order_id)).rowcount
+            if changed != 1:
+                raise ApprovalConflict("campaign_dispatch_ref_immutable")
+
+    def _campaign_dispatch_denial(self, connection, client_order_id):
+        ref = connection.execute("SELECT campaign_dispatch_ref_json FROM execution_order_facts WHERE client_order_id=?",
+                                 (client_order_id,)).fetchone()
+        if ref is None or ref[0] is None:
+            return None
+        return campaign_dispatch_denial(connection, client_order_id=client_order_id, as_of=self._knowledge_clock())
+
     def prepare(
         self,
         order: ApprovedOrder,
@@ -4208,6 +4475,12 @@ class SqliteEffectStore:
         *,
         fail_after_statement: int | None = None,
         planned_add_leg_id: str | None = None,
+        passive_measurement_spec: PassiveMeasurementSpec | None = None,
+        campaign_spec: TradeCampaignSpec | None = None,
+        inventory_layer: InventoryLayerRef | None = None,
+        campaign_cost_rates: RoundTripCostRates | None = None,
+        campaign_unpaid_entry_book_quote: float | None = None,
+        campaign_dispatch_ref: CampaignDispatchRef | None = None,
     ) -> EffectOutcome:
         if order.action not in (OrderAction.ENTRY, OrderAction.ADD):
             raise ValueError(
@@ -4231,11 +4504,29 @@ class SqliteEffectStore:
             observed_at=order.approved_at,
         )
         self._validate_binding(order, reservation)
+        if (campaign_cost_rates is None) != (campaign_unpaid_entry_book_quote is None):
+            raise ApprovalConflict("campaign cost policy and book quote must be supplied together")
+        if passive_measurement_spec is not None:
+            spec = passive_measurement_spec
+            if (
+                type(spec) is not PassiveMeasurementSpec or order.action is not OrderAction.ENTRY
+                or (spec.observation_id, spec.symbol, spec.side, spec.requested_quantity)
+                != (order.client_order_id, order.symbol, self._position_side(order), order.quantity)
+                or spec.accepted_at < order.approved_at
+            ):
+                raise ApprovalConflict("passive measurement does not bind the approved entry")
+            contexts = [part for part in order.execution_cost_basis.split(",")
+                        if part.startswith("passive_cost_context=")]
+            expected_context = "passive_cost_context=" + hashlib.sha256(spec.context_key.encode()).hexdigest()
+            if contexts and contexts != [expected_context]:
+                raise ApprovalConflict("passive measurement differs from the approved cost context")
         connection = self._connect()
         statements = 0
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("BEGIN IMMEDIATE")
+            dispatch_json = self._campaign_ref_for_prepare(connection, order, campaign_dispatch_ref,
+                planned_add_leg_id=planned_add_leg_id)
             row = connection.execute(
                 """
                 SELECT a.*, o.state AS outbox_state, o.action AS outbox_action,
@@ -4271,8 +4562,43 @@ class SqliteEffectStore:
                     approval_id=order.approval_id,
                     record=binding_telemetry,
                 )
+                self._ensure_passive_measurement_enrollment(
+                    connection, order.client_order_id, passive_measurement_spec, replay=True,
+                )
+                campaign_binding = connection.execute(
+                    "SELECT 1 FROM campaign_order_bindings_v1 WHERE client_order_id = ?",
+                    (order.client_order_id,),
+                ).fetchone()
+                if campaign_binding:
+                    bind_campaign_order(connection, order, reservation,
+                        position_id=self._position_id(order), planned_add_leg_id=planned_add_leg_id,
+                        written_at=max(self._knowledge_clock(), order.approved_at),
+                        spec=campaign_spec, layer=inventory_layer)
+                elif campaign_spec is not None or inventory_layer is not None:
+                    raise ApprovalConflict("legacy order campaign attribution requires migration evidence")
+                if campaign_cost_rates is not None:
+                    bind_campaign_cost(connection, order, rates=campaign_cost_rates,
+                        unpaid_entry_book_quote=campaign_unpaid_entry_book_quote,
+                        written_at=max(self._knowledge_clock(), order.approved_at))
                 connection.execute("COMMIT")
+                self._seal_after_commit(connection, "prepare_replay")
                 return EffectOutcome(False, EffectState(row["outbox_state"]), "replay")
+
+            if order.action is OrderAction.ENTRY:
+                from auto_trade.infra.scenario_store import entry_declaration_denial
+
+                declaration_reason = entry_declaration_denial(
+                    connection, order.scenario_id, decision_as_of=order.approved_at
+                )
+                if declaration_reason is not None:
+                    raise EntrySetupTerminalConflict(declaration_reason)
+
+            if campaign_cost_rates is not None:
+                from auto_trade.infra.exposure_targets import _assert_runtime_visible
+                _assert_runtime_visible(connection, max(self._knowledge_clock(), order.approved_at))
+
+            bind_order_target(connection, order,
+                decision_at=max(self._knowledge_clock(), order.approved_at), replay=True)
 
             existing_reservation = connection.execute(
                 "SELECT * FROM risk_reservations WHERE reservation_id = ?",
@@ -4410,6 +4736,18 @@ class SqliteEffectStore:
                 correlation_cluster=reservation.correlation_cluster,
                 planned_add_leg_id=planned_add_leg_id,
             )
+            self._write_campaign_dispatch_ref(connection, order.client_order_id, dispatch_json)
+            self._ensure_passive_measurement_enrollment(
+                connection, order.client_order_id, passive_measurement_spec,
+            )
+            bind_campaign_order(connection, order, reservation,
+                position_id=self._position_id(order), planned_add_leg_id=planned_add_leg_id,
+                written_at=max(self._knowledge_clock(), order.approved_at),
+                spec=campaign_spec, layer=inventory_layer)
+            if campaign_cost_rates is not None:
+                bind_campaign_cost(connection, order, rates=campaign_cost_rates,
+                    unpaid_entry_book_quote=campaign_unpaid_entry_book_quote,
+                    written_at=max(self._knowledge_clock(), order.approved_at))
             statements += 1
             self._inject_failure(statements, fail_after_statement)
             connection.execute(
@@ -4478,6 +4816,12 @@ class SqliteEffectStore:
                 (order.client_order_id,),
             ).fetchone()
             prepared_at = datetime.fromisoformat(prepared_row["prepared_at"])
+            campaign_reason = campaign_order_budget_denial(connection,
+                client_order_id=order.client_order_id,
+                as_of=max(self._knowledge_clock(), order.approved_at),
+                portfolio_version=order.portfolio_version, preparing=True)
+            if campaign_reason is not None:
+                raise ReservationCapExceeded(campaign_reason)
             for entity_kind, entity_id, to_state in (
                 ("approval", order.approval_id, EffectState.READY.value),
                 ("effect", f"effect:{order.approval_id}", EffectState.READY.value),
@@ -4509,13 +4853,15 @@ class SqliteEffectStore:
         finally:
             connection.close()
 
-    def prepare_management(self, order: ApprovedOrder) -> EffectOutcome:
+    def prepare_management(self, order: ApprovedOrder, *, selected_layer_id: str | None = None,
+                           campaign_dispatch_ref: CampaignDispatchRef | None = None) -> EffectOutcome:
         if order.action not in (OrderAction.PROTECT, OrderAction.REDUCE):
             raise ValueError("management prepare requires PROTECT or REDUCE action")
         connection = self._connect()
         try:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("BEGIN IMMEDIATE")
+            dispatch_json = self._campaign_ref_for_prepare(connection, order, campaign_dispatch_ref)
             row = connection.execute(
                 """
                 SELECT a.*, o.state AS outbox_state, o.action AS outbox_action,
@@ -4573,12 +4919,26 @@ class SqliteEffectStore:
                         "UPDATE effect_outbox SET payload_digest = ? WHERE approval_id = ?",
                         (order.payload_digest, order.approval_id),
                     )
+                    # The durable close-layer selection binds the SAME payload identity as the
+                    # two rows above (``bind_layer_close`` refuses a selection whose digest no
+                    # longer matches its order). A pre-source/legacy upgrade that rewrote only
+                    # the approval+outbox would strand this row on the retired digest and make
+                    # every later replay of this client_order_id an unrecoverable
+                    # "close layer selection conflict" — carry the upgrade to all three.
+                    connection.execute(
+                        "UPDATE layer_close_selections_v1 SET payload_digest = ? "
+                        "WHERE client_order_id = ?",
+                        (order.payload_digest, order.client_order_id),
+                    )
                 if row["outbox_action"] is None:
                     connection.execute(
                         "UPDATE effect_outbox SET action = ? WHERE approval_id = ?",
                         (order.action.value, order.approval_id),
                     )
                 self._ensure_order_facts(connection, order, correlation_cluster=None)
+                bind_layer_close(connection, order, position_id=self._position_id(order),
+                    selected_layer_id=selected_layer_id,
+                    written_at=max(self._knowledge_clock(), order.approved_at), replay=True)
                 connection.execute(
                     "UPDATE execution_projections SET close_position = ? "
                     "WHERE client_order_id = ?",
@@ -4623,6 +4983,10 @@ class SqliteEffectStore:
                 ),
             )
             self._ensure_order_facts(connection, order, correlation_cluster=None)
+            self._write_campaign_dispatch_ref(connection, order.client_order_id, dispatch_json)
+            bind_layer_close(connection, order, position_id=self._position_id(order),
+                selected_layer_id=selected_layer_id,
+                written_at=max(self._knowledge_clock(), order.approved_at), replay=False)
             projection = ExecutionProjection.new(
                 order.client_order_id,
                 requested_quantity=order.quantity,
@@ -4731,6 +5095,13 @@ class SqliteEffectStore:
 
             authority = AuthorityVersionStore.read_from_connection(connection)
             reason = self._durable_denial_reason(order, context.now, row, authority)
+            if reason is None:
+                reason = self._campaign_dispatch_denial(connection, order.client_order_id)
+            if reason is None and order.action in (OrderAction.ENTRY, OrderAction.ADD):
+                reason = order_target_denial(connection,
+                    client_order_id=order.client_order_id, decision_at=context.now) or campaign_order_budget_denial(connection,
+                    client_order_id=order.client_order_id, as_of=context.now,
+                    portfolio_version=authority.portfolio_version)
             if reason is None and order.action in (OrderAction.ENTRY, OrderAction.ADD):
                 # maker E (설계 §② 7): coverage conflict(UNKNOWN_DATA)로 동결된 working
                 # maker 가 같은 심볼에 있으면 그 심볼의 실제 체결 노출량을 증명할 수 없다 —
@@ -4746,7 +5117,7 @@ class SqliteEffectStore:
                     reason = "passive_tape_unknown"
             if reason is None and order.action is OrderAction.ENTRY:
                 reason = self._entry_setup_terminal_reason(
-                    connection, order.scenario_id, order.leg_id
+                    connection, order.scenario_id, order.leg_id, decision_as_of=context.now
                 )
             if reason is None and order.action is OrderAction.REDUCE:
                 # 설계패스 장치 ② (slice 42h): a management REDUCE (partial reduce or
@@ -4980,6 +5351,13 @@ class SqliteEffectStore:
                 # outbox state alone is not proof that abandoning is safe. Never rewrite an
                 # already-filled economic effect to DENIED or release its consumed risk cap.
                 raise ApprovalConflict("entry is no longer claimed and unfilled")
+            if connection.execute(
+                "SELECT 1 FROM passive_order_projections WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone() is not None:
+                # Acceptance may commit before its deterministic NEW event. PREPARED alone
+                # cannot prove zero exposure: the collector can already owe historical fills.
+                raise ApprovalConflict("accepted passive entry requires reconciliation before abandonment")
             authority = AuthorityVersionStore.read_from_connection(connection)
             reservation_active = (
                 row["reservation_state"] == ReservationState.RESERVED.value
@@ -5015,8 +5393,13 @@ class SqliteEffectStore:
             elif forced_reason is not None:
                 reason = forced_reason
             else:
-                connection.execute("COMMIT")
-                return None
+                reason = self._campaign_dispatch_denial(connection, client_order_id) or order_target_denial(connection,
+                    client_order_id=client_order_id, decision_at=now) or campaign_order_budget_denial(connection,
+                    client_order_id=client_order_id, as_of=now,
+                    portfolio_version=authority.portfolio_version)
+                if reason is None:
+                    connection.execute("COMMIT")
+                    return None
             outbox_updated = connection.execute(
                 """
                 UPDATE effect_outbox
@@ -5122,6 +5505,7 @@ class SqliteEffectStore:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("now must be timezone-aware")
         with self._connect() as connection:
+            connection.execute("BEGIN")
             row = connection.execute(
                 """
                 SELECT o.state AS outbox_state, o.action AS outbox_action,
@@ -5145,6 +5529,16 @@ class SqliteEffectStore:
             ):
                 raise ApprovalConflict("reverify requires a risk-increasing effect")
             authority = AuthorityVersionStore.read_from_connection(connection)
+            declaration_reason = None
+            if row["outbox_action"] == OrderAction.ENTRY.value:
+                declaration_reason = self._entry_setup_terminal_reason_for_client_order(
+                    connection, client_order_id, decision_as_of=now
+                )
+            campaign_reason = order_target_denial(connection,
+                client_order_id=client_order_id, decision_at=now) or campaign_order_budget_denial(connection,
+                client_order_id=client_order_id, as_of=now,
+                portfolio_version=authority.portfolio_version)
+            connection.execute("COMMIT")
         reservation_live = row["reservation_state"] in (
             ReservationState.RESERVED.value,
             ReservationState.PARTIALLY_CONSUMED.value,
@@ -5168,7 +5562,7 @@ class SqliteEffectStore:
             return "reservation_expiry_missing"
         if reservation_expires_at < now:
             return "reservation_expired"
-        return None
+        return declaration_reason or campaign_reason
 
     def abandon_working_passive_entry(
         self,
@@ -5397,7 +5791,7 @@ class SqliteEffectStore:
                     )
                 if identity is None or identity["reservation_id"] is None:
                     raise ApprovalConflict("passive residual settlement identity is missing")
-                changed_at = self._knowledge_clock()
+                changed_at = self._source_write_clock(connection)
                 self._append_operational_transition(
                     connection,
                     entity_kind="reservation",
@@ -5455,6 +5849,7 @@ class SqliteEffectStore:
         lease: OwnerLease,
         *,
         reason: str,
+        campaign_cancel_decision_id: str | None = None,
     ) -> bool:
         """Seal an orphaned, never-settled REDUCE effect (M10 stale-exit recovery sweep).
 
@@ -5483,8 +5878,10 @@ class SqliteEffectStore:
         AGE-BLIND BY CONTRACT (grok REFUTE, 2026-08-05): this primitive does not judge
         staleness — a freshly-claimed row passed in IS sealed. The freshness predicate
         (``_exit_pending_fresh``, protection-window bound) is owned by the manage sweep, the
-        only production caller; never call this against an effect you have not first proven
-        orphaned. FULL-FLATTEN EXEMPTION: ``close_position`` rows are NOT sealable (returns
+        original production caller; never call this against an effect you have not first proven
+        orphaned. A supplied campaign_cancel_decision_id instead requires an exact sealed newer
+        target cancelling an earlier ordinary campaign partial, verified in this transaction.
+        FULL-FLATTEN EXEMPTION: ``close_position`` rows are NOT sealable (returns
         False) — a duplicate flatten is harmless (the second closes nothing), so sealing one
         buys no dup protection and could only DELAY a kill/full exit while a frozen frame
         keeps re-firing the same idempotency key.
@@ -5529,6 +5926,10 @@ class SqliteEffectStore:
                 raise ApprovalConflict(
                     "abandon_stale_management_exit requires a REDUCE effect"
                 )
+            if campaign_cancel_decision_id is not None:
+                from auto_trade.infra.trade_campaign_ledger import validate_campaign_reduce_cancellation
+                validate_campaign_reduce_cancellation(connection, client_order_id=client_order_id,
+                    decision_id=campaign_cancel_decision_id, request_id=reason, now=now)
             sealable = (
                 EffectState(row["outbox_state"])
                 in (EffectState.READY, EffectState.CLAIMED)
@@ -5670,7 +6071,8 @@ class SqliteEffectStore:
         """
         if available_at < event_observed_at:
             raise ValueError("effect transition available_at cannot precede event time")
-        written_at = self._knowledge_clock()
+        physical_written_at = self._knowledge_clock()
+        written_at = physical_written_at
         if written_at.tzinfo is None or written_at.utcoffset() is None:
             raise ValueError("knowledge_clock must return a timezone-aware datetime")
         if written_at < available_at:
@@ -5698,6 +6100,7 @@ class SqliteEffectStore:
             if existing["source_digest"] != source_digest:
                 raise ApprovalConflict("effect transition payload conflict")
             return transition_id
+        attest_visibility_clock(connection, "effect_store", physical_written_at.timestamp())
         ordinal = int(
             connection.execute(
                 "SELECT COALESCE(MAX(transition_ordinal), 0) AS last_ordinal "
@@ -5737,7 +6140,7 @@ class SqliteEffectStore:
         entity_kind: str,
         entity_id: str,
         client_order_id: str,
-        from_state: str,
+        from_state: Optional[str],
         to_state: str,
         reason: str,
         available_at: datetime,
@@ -5859,6 +6262,14 @@ class SqliteEffectStore:
                 exc_info=True,
             )
 
+    def _source_write_clock(self, connection: sqlite3.Connection) -> datetime:
+        """Attest the actual physical write observation before applying event floors."""
+        observed = self._knowledge_clock()
+        if observed.tzinfo is None or observed.utcoffset() is None:
+            raise ValueError("knowledge_clock must return a timezone-aware datetime")
+        attest_visibility_clock(connection, "effect_store", observed.timestamp())
+        return observed
+
     def _seal_effect_transition_visibility(self, connection: sqlite3.Connection) -> None:
         """Seal committed transitions at a later, defensible knowledge instant.
 
@@ -5877,8 +6288,15 @@ class SqliteEffectStore:
             visible_at = self._knowledge_clock()
             if visible_at.tzinfo is None or visible_at.utcoffset() is None:
                 raise ValueError("knowledge_clock must return a timezone-aware datetime")
+            changes_before = connection.total_changes
+            seal_campaign_visibility(connection, visible_at)
             connection.execute(
                 "UPDATE effect_transitions_v1 "
+                "SET visible_at = MAX(?, available_at, written_at) WHERE visible_at IS NULL",
+                (visible_at.timestamp(),),
+            )
+            connection.execute(
+                "UPDATE passive_measurement_enrollments_v1 "
                 "SET visible_at = MAX(?, available_at, written_at) WHERE visible_at IS NULL",
                 (visible_at.timestamp(),),
             )
@@ -5910,6 +6328,31 @@ class SqliteEffectStore:
                         row["revision_id"],
                     ),
                 )
+            # Cash-path raw funding needs the same physical fence as its derived fill revision.
+            # Coverage is a mutable projection: every producer UPDATE clears its old seal.
+            funding_rows = connection.execute(
+                "SELECT position_id, settlement_grid, available_at, written_at "
+                "FROM shadow_funding_settlements WHERE visible_at IS NULL "
+                "AND source_digest IS NOT NULL AND available_at IS NOT NULL AND written_at IS NOT NULL"
+            ).fetchall()
+            for row in funding_rows:
+                connection.execute(
+                    "UPDATE shadow_funding_settlements SET visible_at = ? "
+                    "WHERE position_id = ? AND settlement_grid = ?",
+                    (max(visible_at, datetime.fromisoformat(row["available_at"]),
+                         datetime.fromisoformat(row["written_at"])).timestamp(),
+                     row["position_id"], row["settlement_grid"]),
+                )
+            coverage_rows = connection.execute(
+                "SELECT position_id, schedule_available_at, updated_at "
+                "FROM shadow_funding_coverage_v1 WHERE visible_at IS NULL"
+            ).fetchall()
+            for row in coverage_rows:
+                connection.execute(
+                    "UPDATE shadow_funding_coverage_v1 SET visible_at = ? WHERE position_id = ?",
+                    (max(visible_at, datetime.fromisoformat(row["schedule_available_at"]),
+                         datetime.fromisoformat(row["updated_at"])).timestamp(), row["position_id"]),
+                )
             # A terminal tape watermark is an event boundary, not proof that its state was
             # visible before the source transaction committed. Match the existing fill/transition
             # post-commit seal; legacy rows without a recorded knowledge time stay unknown.
@@ -5928,6 +6371,11 @@ class SqliteEffectStore:
                         row["client_order_id"],
                     ),
                 )
+            # A read or exact retry with nothing to seal is a durable no-op. The
+            # clock fence belongs to newly visible facts, not to polling. Check
+            # before COMMIT so regression rolls every tentative seal back.
+            if connection.total_changes != changes_before:
+                attest_visibility_clock(connection, "effect_store", visible_at.timestamp())
             connection.commit()
         except Exception:
             if connection.in_transaction:
@@ -6110,6 +6558,15 @@ class SqliteEffectStore:
                 return tuple(replayed)
             self._assert_protective_batch_completeness(connection, normalized)
             for event in normalized:
+                before = connection.execute("SELECT cumulative_filled_quantity FROM execution_projections WHERE client_order_id=?",
+                                            (event.client_order_id,)).fetchone()
+                accepted_maker = event.liquidity_role == "maker" and connection.execute(
+                    "SELECT 1 FROM passive_order_projections WHERE client_order_id=?", (event.client_order_id,)).fetchone() is not None
+                if (before is not None and before[0] == 0 and event.cumulative_filled_quantity > 0
+                        and not accepted_maker):
+                    reason = self._campaign_dispatch_denial(connection, event.client_order_id)
+                    if reason is not None:
+                        raise ApprovalConflict(reason)
                 self._assert_entry_setup_not_terminal(connection, event)
             updated = tuple(
                 self._record_lifecycle_event_in_transaction(
@@ -6608,6 +7065,224 @@ class SqliteEffectStore:
             charter_digest=None if charter_digest is None else str(charter_digest),
         )
 
+    def record_cash_observation(
+        self, position_id: str, *, attempted_at: datetime, book: ShadowBook | None,
+        sampling_interval_seconds: float, taker_fee_rate: float,
+        latency_adverse_move_bps: float, unavailable_reason: str = "book_unavailable",
+        capture_expectation: CaptureReceiptIntent | None = None,
+    ) -> CaptureReceipt | None:
+        """Freeze a book and its entire saved economic vintage after protective execution.
+
+        No network, no execution, no repricing of a saved current quantity with an older book.
+        Invalid/missing books are durable observations too. A source receipt commits atomically.
+        """
+        if self._read_only:
+            raise RuntimeError("read-only effect store cannot record cash observations")
+        if not position_id or attempted_at.tzinfo is None:
+            raise ValueError("cash observation requires identity and an aware attempt clock")
+        for name, value in (
+            ("sampling_interval_seconds", sampling_interval_seconds),
+            ("taker_fee_rate", taker_fee_rate),
+            ("latency_adverse_move_bps", latency_adverse_move_bps),
+        ):
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"invalid {name}")
+        if sampling_interval_seconds <= 0 or taker_fee_rate >= 1:
+            raise ValueError("invalid cash sampling/cost contract")
+        if book is not None and not isinstance(book, ShadowBook):
+            raise ValueError("cash observation requires a typed ShadowBook")
+        raw_book = None if book is None else {
+            "bids": [[x.price, x.quantity] for x in book.bids],
+            "asks": [[x.price, x.quantity] for x in book.asks],
+            "as_of": book.as_of.isoformat(), "source_frame_id": book.source_frame_id,
+            "digest": book.content_digest,
+        }
+        request = dict(
+            position_id=position_id, attempted_at=attempted_at.isoformat(), book=raw_book,
+            sampling_interval_seconds=sampling_interval_seconds,
+            taker_fee_rate=taker_fee_rate, latency_adverse_move_bps=latency_adverse_move_bps,
+            unavailable_reason=unavailable_reason,
+        )
+        request_digest = cash_path_digest(request)
+        observation_id = cash_path_digest([position_id, attempted_at.isoformat()])
+        expectation = capture_expectation
+        if expectation is not None and (
+            expectation.plane is not CapturePlane.CASH_PATH or expectation.expected != 1
+            or expectation.source_store != self.capture_source_store
+            or expectation.scope_key != observation_id
+            or expectation.expectation_digest != observation_id
+        ):
+            raise ValueError("cash receipt expectation does not bind the observation")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                physical_observed_at = self._knowledge_clock()
+                known_at = max(attempted_at, physical_observed_at)
+                existing = connection.execute(
+                    "SELECT payload_json, payload_digest FROM position_cash_observations_v1 "
+                    "WHERE observation_id = ?", (observation_id,),
+                ).fetchone()
+                if existing is not None:
+                    payload = json.loads(existing["payload_json"])
+                    if payload["request_digest"] != request_digest:
+                        raise ApprovalConflict("cash observation identity has different inputs")
+                    digest = existing["payload_digest"]
+                else:
+                    attest_visibility_clock(connection, "effect_store", physical_observed_at.timestamp())
+                    position = connection.execute(
+                        "SELECT * FROM shadow_account_positions WHERE position_id = ?", (position_id,),
+                    ).fetchone()
+                    fills = connection.execute(
+                        "SELECT * FROM shadow_account_fills WHERE position_id = ? "
+                        "ORDER BY observed_at, event_id", (position_id,),
+                    ).fetchall()
+                    root = next((f for f in fills if f["action"] == OrderAction.ENTRY.value), None)
+                    facts = None if root is None else connection.execute(
+                        "SELECT scenario_id, leg_id, symbol, position_side FROM execution_order_facts "
+                        "WHERE client_order_id = ?", (root["client_order_id"],),
+                    ).fetchone()
+                    effects = [] if facts is None else connection.execute(
+                        "SELECT t.* FROM effect_transitions_v1 t JOIN execution_order_facts f "
+                        "ON f.client_order_id = t.client_order_id "
+                        "WHERE f.scenario_id = ? AND f.leg_id = ? AND f.symbol = ? AND "
+                        "f.position_side = ?", tuple(facts),
+                    ).fetchall()
+                    last_effect = max(
+                        [datetime.fromisoformat(f["observed_at"]) for f in fills]
+                        + [datetime.fromtimestamp(e["event_observed_at"], timezone.utc) for e in effects],
+                        default=attempted_at,
+                    )
+                    reason = None
+                    if position is None or not fills:
+                        reason = "position_not_open"
+                    elif facts is None:
+                        reason = "economic_vintage_unavailable"
+                    elif book is None:
+                        reason = unavailable_reason
+                    elif book.as_of > attempted_at:
+                        reason = "book_future"
+                    elif book.as_of < last_effect:
+                        reason = "book_cross_vintage"
+                    elif any(
+                        f["available_at"] is None or f["visible_at"] is None
+                        or datetime.fromisoformat(f["available_at"]) > known_at
+                        or float(f["visible_at"]) > known_at.timestamp() for f in fills
+                    ) or any(
+                        e["visible_at"] is None or max(
+                            e["available_at"], e["written_at"], e["visible_at"],
+                        ) > known_at.timestamp() for e in effects
+                    ):
+                        reason = "economic_vintage_unavailable"
+                    payload = dict(
+                        **request, schema_version=1, observation_id=observation_id,
+                        request_digest=request_digest, status="recorded" if reason is None else "unavailable",
+                        reason=reason, knowledge_as_of=known_at.isoformat(),
+                        last_effect_at=last_effect.isoformat(),
+                        open_quantity=None if position is None else float(position["quantity"]),
+                        position_side=None if position is None else position["side"],
+                        symbol=None if facts is None else facts["symbol"],
+                        quote_asset=None if facts is None else next(
+                            (asset for asset in ("USDT", "USDC") if facts["symbol"].endswith(asset)), None),
+                        position_version=None if position is None else position["position_version"],
+                        fill_refs=[[f["event_id"], f["action"], float(f["quantity"]), float(f["price"]),
+                                    float(f["fee_quote"]), f["observed_at"]] for f in fills],
+                        effect_refs=[[e["transition_id"], e["source_digest"]] for e in effects],
+                    )
+                    digest = cash_path_digest(payload)
+                    connection.execute(
+                        "INSERT INTO position_cash_observations_v1 VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+                        (observation_id, position_id, attempted_at.timestamp(), known_at.timestamp(),
+                         known_at.timestamp(), json.dumps(payload, sort_keys=True, allow_nan=False), digest),
+                    )
+                receipt = None
+                if expectation is not None:
+                    prior_receipt = read_capture_receipt_in_transaction(connection, expectation.attempt_id)
+                    if prior_receipt is None:
+                        attest_visibility_clock(connection, "effect_store", physical_observed_at.timestamp())
+                    receipt = prior_receipt or CaptureReceipt(
+                        attempt_id=expectation.attempt_id, plane=CapturePlane.CASH_PATH,
+                        source_store=self.capture_source_store, source_key=observation_id,
+                        source_digest=digest, expectation_digest=expectation.expectation_digest,
+                        written=int(existing is None), duplicate=int(existing is not None),
+                        conflict=0, error=0, committed_at=known_at, source_available_at=known_at,
+                    )
+                    if (receipt.source_key != observation_id or receipt.source_digest != digest
+                            or receipt.expectation_digest != expectation.expectation_digest
+                            or receipt.plane is not CapturePlane.CASH_PATH):
+                        raise ApprovalConflict("cash receipt belongs to different source evidence")
+                    record_capture_receipt(connection, receipt)
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+            # Post-commit fence; crash leaves NULL, never a fabricated historical visibility.
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                visible_at = self._knowledge_clock().timestamp()
+                updated = connection.execute(
+                    "UPDATE position_cash_observations_v1 SET visible_at = "
+                    "MAX(?, available_at, written_at) WHERE visible_at IS NULL", (visible_at,),
+                ).rowcount
+                if updated:
+                    attest_visibility_clock(connection, "effect_store", visible_at)
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        return receipt
+
+    def read_cash_path(self, position_id: str, *, as_of: datetime) -> CashPathRead:
+        """One read transaction; no sealing, initialization, or writes in this reader.
+
+        Raw funding needs physical visibility just like fill economics. If the current mutable
+        coverage revision is newer than the cut, omit it; do not reconstruct an older schedule.
+        """
+        if as_of.tzinfo is None:
+            raise ValueError("cash path cutoff must be aware")
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            try:
+                rows = connection.execute(
+                    "SELECT * FROM position_cash_observations_v1 WHERE position_id = ? "
+                    "AND available_at <= ? AND written_at <= ? AND visible_at <= ? "
+                    "ORDER BY attempted_at, observation_id",
+                    (position_id, as_of.timestamp(), as_of.timestamp(), as_of.timestamp()),
+                ).fetchall()
+                settlements = connection.execute(
+                    "SELECT * FROM shadow_funding_settlements WHERE position_id = ? "
+                    "ORDER BY settlement_grid", (position_id,),
+                ).fetchall()
+                schedule = connection.execute(
+                    "SELECT * FROM shadow_funding_coverage_v1 WHERE position_id = ?", (position_id,),
+                ).fetchone()
+                connection.execute("COMMIT")
+            except Exception:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+                raise
+        observations = []
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if cash_path_digest(payload) != row["payload_digest"]:
+                raise ApprovalConflict("cash observation payload digest mismatch")
+            observations.append(dict(payload, payload_digest=row["payload_digest"],
+                                     visible_at=row["visible_at"]))
+        eligible = tuple(dict(s) for s in settlements if s["source_digest"]
+                         and s["available_at"] and s["written_at"]
+                         and "visible_at" in s.keys() and s["visible_at"] is not None
+                         and s["visible_at"] <= as_of.timestamp()
+                         and datetime.fromisoformat(s["available_at"]) <= as_of
+                         and datetime.fromisoformat(s["written_at"]) <= as_of)
+        schedule_payload = None
+        if (schedule is not None and "visible_at" in schedule.keys() and schedule["visible_at"] is not None
+                and schedule["visible_at"] <= as_of.timestamp()
+                and datetime.fromisoformat(schedule["schedule_available_at"]) <= as_of
+                and datetime.fromisoformat(schedule["updated_at"]) <= as_of):
+            schedule_payload = dict(schedule)
+        return CashPathRead(tuple(observations), eligible, schedule_payload)
+
     def note_position_mark(self, position_id: str, mark_price: float) -> None:
         """Fold a coherent mark into ONE position's favorable high-water mark (by position_id).
 
@@ -6763,7 +7438,8 @@ class SqliteEffectStore:
             )
             side = Side(position["side"])
             accrued = 0.0
-            written_at = self._knowledge_clock()
+            physical_written_at = self._knowledge_clock()
+            written_at = physical_written_at
             if written_at < now:
                 written_at = now
             for fact in sorted(eligible, key=lambda item: item.settlement_at):
@@ -6815,6 +7491,9 @@ class SqliteEffectStore:
                     )
                     inserted = True
                 if inserted:
+                    attest_visibility_clock(connection, "effect_store", physical_written_at.timestamp())
+                    record_campaign_funding(connection, position_id=position_id,
+                        settlement_grid=settlement_grid, written_at=written_at)
                     connection.execute(
                         "UPDATE shadow_account_state SET funding_pnl = funding_pnl + ? "
                         "WHERE singleton_id = 1",
@@ -6842,6 +7521,7 @@ class SqliteEffectStore:
                         ),
                     )
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "accrue_exact_funding")
             return accrued
         except Exception:
             if connection.in_transaction:
@@ -7033,6 +7713,8 @@ class SqliteEffectStore:
                     ),
                 )
                 if cursor.rowcount > 0:
+                    record_campaign_funding(connection, position_id=position_id,
+                        settlement_grid=grid, written_at=max(now, self._source_write_clock(connection)))
                     connection.execute(
                         "UPDATE shadow_account_state "
                         "SET funding_pnl = funding_pnl + ? WHERE singleton_id = 1",
@@ -7040,6 +7722,7 @@ class SqliteEffectStore:
                     )
                     accrued += amount
             connection.execute("COMMIT")
+            self._seal_after_commit(connection, "legacy_funding_cash")
             return accrued
         except Exception:
             # Only roll back a transaction that actually began — if BEGIN IMMEDIATE itself failed
@@ -7364,7 +8047,7 @@ class SqliteEffectStore:
                 status = row["status"]
                 resolved = status is not None and ExecutionStatus(status) in _TERMINAL
                 if resolved:
-                    changed_at = self._knowledge_clock()
+                    changed_at = self._source_write_clock(connection)
                     updated = connection.execute(
                         "UPDATE effect_outbox SET state = ? WHERE client_order_id = ? "
                         "AND state = ?",
@@ -7566,7 +8249,7 @@ class SqliteEffectStore:
                 status = row["status"]
                 if status is None or ExecutionStatus(status) not in _TERMINAL:
                     continue  # still in-flight (a live resting stop) — never touched
-                changed_at = self._knowledge_clock()
+                changed_at = self._source_write_clock(connection)
                 updated = connection.execute(
                     "UPDATE effect_outbox SET state = ? WHERE client_order_id = ? AND state = ?",
                     (
@@ -7641,7 +8324,7 @@ class SqliteEffectStore:
                 ),
             ).fetchall()
             for row in rows:
-                changed_at = self._knowledge_clock()
+                changed_at = self._source_write_clock(connection)
                 updated = connection.execute(
                     "UPDATE effect_outbox SET state = ?, reason = ? "
                     "WHERE client_order_id = ? AND state IN (?, ?)",
@@ -8211,6 +8894,39 @@ class SqliteEffectStore:
             and since <= fill.observed_at <= as_of
             for fill in self.read_shadow_fills(as_of=as_of)
         )
+
+    def read_campaign_risk_capacity(self, *, scenario_id: str, symbol: str, side: Side,
+                                   as_of: datetime, portfolio_version: int, rates,
+                                   exclude_client_order_id: str | None = None):
+        """Coherent current cash/position/reservation input to existing 06 sizing."""
+        with self._connect() as connection:
+            connection.execute("SAVEPOINT campaign_risk_read")
+            try:
+                capacity = read_campaign_capacity(connection, scenario_id=scenario_id, symbol=symbol,
+                    side=side, as_of=as_of, portfolio_version=portfolio_version, rates=rates,
+                    exclude_client_order_id=exclude_client_order_id)
+                if capacity is None:
+                    return None
+                from auto_trade.infra.exposure_targets import _assert_runtime_visible
+                try:
+                    _assert_runtime_visible(connection, as_of)
+                    if AuthorityVersionStore.read_from_connection(connection).portfolio_version != portfolio_version:
+                        raise ApprovalConflict("campaign portfolio snapshot changed")
+                except ApprovalConflict:
+                    return replace(capacity, availability="unavailable", loss_high_water_cash=None,
+                        active_stop_risk_cash=None, pending_risk_cash=None, remaining_cost_tail_cash=None)
+                return capacity
+            finally:
+                connection.execute("RELEASE campaign_risk_read")
+
+    def read_trade_campaigns(self, *, as_of: datetime) -> tuple[dict, ...]:
+        """Read-only relation/cash projection; never seals or migrates on a GET."""
+        with self._connect() as connection:
+            connection.execute("SAVEPOINT campaign_read")
+            try:
+                return campaign_projection(connection, as_of=as_of)
+            finally:
+                connection.execute("RELEASE campaign_read")
 
     def read_shadow_fills(
         self, *, as_of: datetime
@@ -8983,12 +9699,22 @@ class SqliteEffectStore:
         connection: sqlite3.Connection,
         scenario_id: str,
         leg_id: str,
+        *,
+        decision_as_of: datetime | None = None,
     ) -> str | None:
         """Return a durable zero-exposure setup reason inside the caller's transaction.
 
         A missing lifecycle row is allowed for legacy/out-of-band test fixtures; when a row
         exists its serialized runtime is the authority, not a duplicated state column.
         """
+        if decision_as_of is not None:
+            from auto_trade.infra.scenario_store import entry_declaration_denial
+
+            reason = entry_declaration_denial(
+                connection, scenario_id, decision_as_of=decision_as_of
+            )
+            if reason is not None:
+                return reason
         table = connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_legs'"
         ).fetchone()
@@ -9019,6 +9745,8 @@ class SqliteEffectStore:
         cls,
         connection: sqlite3.Connection,
         client_order_id: str,
+        *,
+        decision_as_of: datetime | None = None,
     ) -> str | None:
         row = connection.execute(
             "SELECT f.scenario_id, f.leg_id, o.action "
@@ -9030,7 +9758,7 @@ class SqliteEffectStore:
         if row is None or row["action"] != OrderAction.ENTRY.value:
             return None
         return cls._entry_setup_terminal_reason(
-            connection, row["scenario_id"], row["leg_id"]
+            connection, row["scenario_id"], row["leg_id"], decision_as_of=decision_as_of
         )
 
     @classmethod
@@ -9056,8 +9784,26 @@ class SqliteEffectStore:
         ).fetchone()
         if passive is not None and event.liquidity_role == "maker":
             return
+        # A kill that tripped inside the claim->fill window is owned by the CLASSIFIED TOCTOU
+        # guard (``_assert_entry_authority_unchanged`` -> ``KillReTripConflict``), which the
+        # entry lane recovers from (resume_entry_or_abandon -> CLAIM_DENIED). The campaign /
+        # exposure recheck below reads that same authority row as part of its shared-version
+        # book, so evaluating it first would re-label a kill as an unclassified "external
+        # source book changed" ApprovalConflict and strip the lane of that recovery. Both
+        # verdicts abort this transaction; only the order of diagnosis changes. Read-only and
+        # idempotent — the lifecycle write below runs the same guard again.
+        cls._assert_entry_authority_unchanged(connection, event)
+        authority = AuthorityVersionStore.read_from_connection(connection)
+        campaign_reason = order_target_denial(connection, client_order_id=event.client_order_id,
+            decision_at=event.available_at if event.available_at is not None else event.observed_at) or campaign_order_budget_denial(connection,
+            client_order_id=event.client_order_id,
+            as_of=event.available_at if event.available_at is not None else event.observed_at,
+            portfolio_version=authority.portfolio_version)
+        if campaign_reason is not None:
+            raise ApprovalConflict(campaign_reason)
         reason = cls._entry_setup_terminal_reason_for_client_order(
-            connection, event.client_order_id
+            connection, event.client_order_id,
+            decision_as_of=event.available_at if event.available_at is not None else event.observed_at,
         )
         if reason is not None:
             raise EntrySetupTerminalConflict(reason)
@@ -9492,7 +10238,8 @@ class SqliteEffectStore:
                                 checked_through=excluded.checked_through,
                                 expected_grids_json=excluded.expected_grids_json,
                                 complete=excluded.complete,
-                                updated_at=excluded.updated_at
+                                updated_at=excluded.updated_at,
+                                visible_at=NULL
                             """,
                             (
                                 position_id,
@@ -9571,8 +10318,9 @@ class SqliteEffectStore:
             close_observed_at = event.observed_at
             total_position_funding = 0.0
             future_funding_after_close = 0.0
+            reversed_funding_sources = []
             for settlement in connection.execute(
-                "SELECT funding_amount, observed_at FROM shadow_funding_settlements "
+                "SELECT settlement_grid, source_digest, funding_amount, observed_at FROM shadow_funding_settlements "
                 "WHERE position_id = ?",
                 (position_id,),
             ).fetchall():
@@ -9581,6 +10329,7 @@ class SqliteEffectStore:
                     total_position_funding += settled_amount
                 else:
                     future_funding_after_close += settled_amount
+                    reversed_funding_sources.append((settlement["settlement_grid"], settlement["source_digest"], settled_amount))
             allocated_funding_prior = float(
                 connection.execute(
                     """
@@ -9633,6 +10382,14 @@ class SqliteEffectStore:
                         "SET funding_pnl = funding_pnl - ? WHERE singleton_id = 1",
                         (future_funding_after_close,),
                     )
+                    record_campaign_cash_event(connection, position_id=position_id,
+                        event_key="funding-close-correction:" + event.event_id,
+                        realized_pnl_cash=0.0, paid_fee_cash=0.0,
+                        signed_funding_cash=-future_funding_after_close,
+                        source_digest=hashlib.sha256(json.dumps(sorted(reversed_funding_sources),
+                            separators=(",", ":")).encode()).hexdigest(),
+                        available_at=event.available_at or event.observed_at,
+                        written_at=self._source_write_clock(connection))
                 # Preserve per-grid settlements as immutable economic provenance.  The mutable
                 # accrual cursor is retired, but deleting the source rows would make the closing
                 # fill's allocated funding impossible to audit or replay.
@@ -9766,6 +10523,10 @@ class SqliteEffectStore:
                 int(funding_complete),
             ),
         )
+        record_layer_fill(connection, event_id=event.event_id, client_order_id=event.client_order_id,
+            position_id=position_id, action=action, quantity=delta_quantity,
+            economics_digest=birth_economics_digest,
+            written_at=max(self._source_write_clock(connection), event.available_at or event.observed_at))
         connection.execute(
             """
             UPDATE shadow_account_state
@@ -10237,6 +10998,8 @@ class SqliteEffectStore:
                                 fact.digest,
                             ),
                         )
+                        record_campaign_funding(connection, position_id=position_id,
+                            settlement_grid=grid, written_at=max(written_at, self._source_write_clock(connection)))
                         connection.execute(
                             "UPDATE shadow_account_state SET funding_pnl = funding_pnl + ? "
                             "WHERE singleton_id = 1",
@@ -10290,7 +11053,8 @@ class SqliteEffectStore:
                         checked_through=excluded.checked_through,
                         expected_grids_json=excluded.expected_grids_json,
                         complete=excluded.complete,
-                        updated_at=excluded.updated_at
+                        updated_at=excluded.updated_at,
+                        visible_at=NULL
                     """,
                     (
                         position_id,
@@ -10479,6 +11243,47 @@ class SqliteEffectStore:
             results.append(record)
         return tuple(results)
 
+    def read_management_exposure_basis(self, *, as_of: datetime):
+        """Read physical Q/I and original desired sources in one read transaction.
+
+        Source writers, allocation and seals retain their existing owners. This
+        reader never turns missing/expired desired evidence into a zero target.
+        """
+        from auto_trade.infra.exposure_targets import read_exposure_owners, read_exposure_demand_sources
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            return (read_exposure_owners(connection, decision_at=as_of),
+                    read_exposure_demand_sources(connection, decision_at=as_of))
+
+    def read_execution_order_identity(
+        self, client_order_id: str, *, as_of: datetime,
+    ) -> tuple[str, OrderAction] | None:
+        """Read one immutable physical owner/action, without materializing fill history.
+
+        The current-state visibility fence is the same one used to capture its
+        exposure target. Reading identity never seals or mutates source evidence.
+        """
+        from auto_trade.infra.exposure_targets import _assert_runtime_visible
+        if not isinstance(as_of, datetime) or as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        client_order_id = client_order_id.strip()
+        if not client_order_id:
+            raise ValueError("client_order_id must be non-empty")
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            _assert_runtime_visible(connection, as_of)
+            row = connection.execute(
+                "SELECT f.scenario_id,f.leg_id,f.symbol,f.position_side,o.action,f.prepared_at "
+                "FROM execution_order_facts f JOIN effect_outbox o USING(client_order_id) "
+                "WHERE f.client_order_id=?", (client_order_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            if row["prepared_at"] is None or datetime.fromisoformat(row["prepared_at"]) > as_of:
+                raise ApprovalConflict("execution identity has no available prepare receipt")
+            return (position_identity(row["scenario_id"], row["leg_id"], row["symbol"], row["position_side"]),
+                    OrderAction(row["action"]))
+
     def read_execution_traces(self, *, as_of: datetime) -> tuple[ExecutionTraceV1, ...]:
         """Read execution provenance and current projection in one SQLite snapshot.
 
@@ -10608,35 +11413,7 @@ class SqliteEffectStore:
                 position_quantities[row["position_id"]] = (
                     position_quantities.get(row["position_id"], 0.0) + signed
                 )
-        transition_groups: dict[tuple[str, str], list[sqlite3.Row]] = {}
-        for transition in transition_rows:
-            transition_groups.setdefault(
-                (transition["client_order_id"], transition["entity_kind"]), []
-            ).append(transition)
-        transition_states: dict[tuple[str, str], str] = {}
-        invalid_transition_clients: set[str] = set()
-        for key, group in transition_groups.items():
-            client_order_id, _entity_kind = key
-            if any(item["transition_ordinal"] is None for item in group):
-                invalid_transition_clients.add(client_order_id)
-                continue
-            if len({item["entity_id"] for item in group}) != 1:
-                invalid_transition_clients.add(client_order_id)
-                continue
-            prior = None
-            valid = True
-            prior_ordinal = 0
-            for item in group:
-                ordinal = int(item["transition_ordinal"])
-                if ordinal <= prior_ordinal or item["from_state"] != prior:
-                    valid = False
-                    break
-                prior = item["to_state"]
-                prior_ordinal = ordinal
-            if not valid:
-                invalid_transition_clients.add(client_order_id)
-                continue
-            transition_states[key] = str(prior)
+        transition_states, invalid_transition_clients = _fold_effect_transition_states(transition_rows)
         traces = []
         for row in rows:
             approved_at = (
@@ -10676,6 +11453,8 @@ class SqliteEffectStore:
             traces.append(
                 ExecutionTraceV1(
                     client_order_id=row["client_order_id"],
+                    campaign_dispatch_ref=(decode_campaign_dispatch_ref(row["campaign_dispatch_ref_json"])
+                        if pit_complete and "campaign_dispatch_ref_json" in row.keys() else None),
                     source_decision_id=row["source_decision_id"],
                     source_intent_id=row["source_intent_id"],
                     source_intent_digest=row["source_intent_digest"],
@@ -10856,7 +11635,7 @@ class SqliteEffectStore:
                 # so floor it, exactly as ``_append_effect_transition`` floors ``written_at`` at
                 # ``available_at``. Live behaviour is unchanged: the default clock is the wall clock,
                 # which is already past the approval.
-                + (max(self._knowledge_clock(), order.approved_at).isoformat(),)
+                + (max(self._source_write_clock(connection), order.approved_at).isoformat(),)
                 + provenance_values[6:]
                 + allocation_values,
             )

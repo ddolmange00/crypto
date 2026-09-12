@@ -1,0 +1,185 @@
+FILE 00_auto_trade/src/auto_trade/infra/scenario_store.py, function entry_declaration_denial
+1014: def entry_declaration_denial(
+1015:     connection: sqlite3.Connection, scenario_id: str, *, decision_as_of: datetime,
+1016: ) -> str | None:
+1017:     """Current ENTRY execution guard on the caller's transaction, not a PIT query.
+1018: 
+1019:     A future/unsealed withdrawal requires reevaluation; it must not disappear behind
+1020:     a historical cutoff. Missing legacy/standalone tables carry no explicit withdrawal.
+1021:     Callers own the write fence and restrict this guard to ENTRY, excluding ADD and
+1022:     reconciliation of already accepted maker fills. Corruption is never permission.
+1023:     """
+1024:     cutoff = _evidence_time_us(decision_as_of, "decision_as_of")
+1025:     cursor = connection.cursor()
+1026:     cursor.row_factory = sqlite3.Row
+1027:     try:
+1028:         if cursor.execute(
+1029:             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='entry_declaration_withdrawals'"
+1030:         ).fetchone() is None:
+1031:             return None
+1032:         try:
+1033:             row = cursor.execute(
+1034:                 "SELECT * FROM entry_declaration_withdrawals WHERE scenario_id = ?", (scenario_id,),
+1035:             ).fetchone()
+1036:         except sqlite3.OperationalError as exc:
+1037:             if "no such column" in str(exc):
+1038:                 raise ValueError("invalid entry declaration table schema") from exc
+1039:             raise
+1040:         if row is None:
+1041:             return None
+1042:         record = _entry_declaration_record(row)
+1043:         if record["scenario_id"] != scenario_id:
+1044:             raise ValueError("entry declaration requested identity mismatch")
+1045:         if record["visible_at_us"] is None:
+1046:             return "entry_declaration_unsealed"
+1047:         if cutoff < record["recorded_at_us"] or cutoff < record["visible_at_us"]:
+1048:             return "entry_declaration_clock_stale"
+1049:         return "intent_semantic_stale"
+1050:     finally:
+1051:         cursor.close()
+
+FILE 00_auto_trade/src/auto_trade/infra/effect_store.py, function _entry_setup_terminal_reason
+9291:     def _entry_setup_terminal_reason(
+9292:         connection: sqlite3.Connection,
+9293:         scenario_id: str,
+9294:         leg_id: str,
+9295:         *,
+9296:         decision_as_of: datetime | None = None,
+9297:     ) -> str | None:
+9298:         """Return a durable zero-exposure setup reason inside the caller's transaction.
+9299: 
+9300:         A missing lifecycle row is allowed for legacy/out-of-band test fixtures; when a row
+9301:         exists its serialized runtime is the authority, not a duplicated state column.
+9302:         """
+9303:         if decision_as_of is not None:
+9304:             from auto_trade.infra.scenario_store import entry_declaration_denial
+9305: 
+9306:             reason = entry_declaration_denial(
+9307:                 connection, scenario_id, decision_as_of=decision_as_of
+9308:             )
+9309:             if reason is not None:
+9310:                 return reason
+9311:         table = connection.execute(
+9312:             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scenario_legs'"
+9313:         ).fetchone()
+9314:         if table is None:
+9315:             # EffectStore remains a valid standalone component for legacy/offline consumers.
+9316:             # Production's shared runtime DB has the table; absence means there is no lifecycle
+9317:             # authority to consult, not that an arbitrary SQL failure should be swallowed.
+9318:             return None
+9319:         row = connection.execute(
+9320:             "SELECT runtime_json FROM scenario_legs WHERE scenario_id = ? AND leg_id = ?",
+9321:             (scenario_id, leg_id),
+9322:         ).fetchone()
+9323:         if row is None:
+9324:             return None
+9325:         from auto_trade.infra.scenario_store import deserialize_runtime
+9326: 
+9327:         state = deserialize_runtime(row["runtime_json"]).state.value
+9328:         return {
+9329:             "invalidated": "intent_invalidated",
+9330:             "expired": "intent_expired",
+9331:             "risk_denied": "intent_risk_denied",
+9332:             "rejected": "intent_rejected",
+9333:             "cancelled": "intent_cancelled",
+9334:         }.get(state)
+
+FILE 00_auto_trade/src/auto_trade/infra/effect_store.py, function _entry_setup_terminal_reason_for_client_order
+9337:     def _entry_setup_terminal_reason_for_client_order(
+9338:         cls,
+9339:         connection: sqlite3.Connection,
+9340:         client_order_id: str,
+9341:         *,
+9342:         decision_as_of: datetime | None = None,
+9343:     ) -> str | None:
+9344:         row = connection.execute(
+9345:             "SELECT f.scenario_id, f.leg_id, o.action "
+9346:             "FROM execution_order_facts f "
+9347:             "JOIN effect_outbox o ON o.client_order_id = f.client_order_id "
+9348:             "WHERE f.client_order_id = ?",
+9349:             (client_order_id,),
+9350:         ).fetchone()
+9351:         if row is None or row["action"] != OrderAction.ENTRY.value:
+9352:             return None
+9353:         return cls._entry_setup_terminal_reason(
+9354:             connection, row["scenario_id"], row["leg_id"], decision_as_of=decision_as_of
+9355:         )
+
+FILE 00_auto_trade/src/auto_trade/infra/effect_store.py, function _assert_entry_setup_not_terminal
+9358:     def _assert_entry_setup_not_terminal(
+9359:         cls,
+9360:         connection: sqlite3.Connection,
+9361:         event: ExecutionEvent,
+9362:     ) -> None:
+9363:         """Close claim->taker-fill TOCTOU without censoring accepted maker facts.
+9364: 
+9365:         Once a passive acceptance row exists, subsequent tape fills are economic facts and
+9366:         remain recordable through the existing cancel-cutoff contract.  Before acceptance,
+9367:         and for taker fills, a terminal setup aborts the transaction atomically.
+9368:         """
+9369:         if event.status not in (
+9370:             ExecutionStatus.FILLED,
+9371:             ExecutionStatus.PARTIALLY_FILLED,
+9372:         ):
+9373:             return
+9374:         passive = connection.execute(
+9375:             "SELECT 1 FROM passive_order_projections WHERE client_order_id = ?",
+9376:             (event.client_order_id,),
+9377:         ).fetchone()
+9378:         if passive is not None and event.liquidity_role == "maker":
+9379:             return
+9380:         reason = cls._entry_setup_terminal_reason_for_client_order(
+9381:             connection, event.client_order_id,
+9382:             decision_as_of=event.available_at if event.available_at is not None else event.observed_at,
+9383:         )
+9384:         if reason is not None:
+9385:             raise EntrySetupTerminalConflict(reason)
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py, function _cancel_working_passive
+2345:     def _cancel_working_passive(
+2346:         self,
+2347:         intent: EntryIntent,
+2348:         projection: ExecutionProjection,
+2349:         row: PassiveOrderRow,
+2350:         lease: OwnerLease,
+2351:         now: datetime,
+2352:         *,
+2353:         reason: str,
+2354:     ) -> EntryExecutionOutcome:
+2355:         """working maker 의 명시 취소 — zero-fill 은 전체 방면, partial 은 잔여만 정산.
+2356: 
+2357:         cancel/fill race 보수 계약: 이 시점까지 durable 로 기록된 체결은 전부 유효하다
+2358:         (drive A 단계가 tape 를 먼저 반영) — 취소가 그것을 되돌리지 않는다."""
+2359:         client_order_id = projection.client_order_id
+2360:         if reason in (
+2361:             "intent_semantic_stale", "entry_declaration_unsealed", "entry_declaration_clock_stale"
+2362:         ):
+2363:             # A declaration is permission to request cancellation, not a retroactive tape cutoff.
+2364:             # Re-read the execution clock after the durable guard and retain any earlier latch.
+2365:             requested_now = self._knowledge_clock()
+2366:             if not isinstance(requested_now, datetime) or requested_now.tzinfo is None or requested_now.utcoffset() is None:
+2367:                 raise ValueError("declaration cancellation requires an aware knowledge clock")
+2368:             now = max(now, requested_now)
+2369:         if not self._effect_store.cancel_passive_order(
+2370:             client_order_id,
+2371:             reason=reason,
+2372:             expected_version=row.version,
+2373:             requested_at=now,
+2374:         ):
+2375:             # First call latches cancel_requested_at; collector remains working until its
+2376:             # durable tape coverage reaches that instant. CAS races also retry from truth.
+2377:             return EntryExecutionOutcome.RESTING
+2378:         logger.info(
+2379:             "passive maker canceled %s %s (%s) filled=%.10g/%.10g",
+2380:             row.symbol, client_order_id, reason,
+2381:             projection.cumulative_filled_quantity, projection.requested_quantity,
+2382:         )
+2383:         if projection.cumulative_filled_quantity == 0.0:
+2384:             self._abandon_zero_fill_passive(
+2385:                 intent, projection, row, lease, now, reason=reason
+2386:             )
+2387:             return self._refusal_outcome(reason=reason)
+2388:         self._arm_interim_passive_protection(intent, projection, lease, now)
+2389:         self._effect_store.settle_passive_residual(client_order_id)
+2390:         self._scenario_store.mark_consumed(intent.intent_id)
+2391:         return EntryExecutionOutcome.PARTIALLY_FILLED

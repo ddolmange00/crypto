@@ -22,18 +22,36 @@ from auto_trade.entry.invalidation import (
     closed_boundary_invalidation_evaluator,
 )
 from auto_trade.entry.lifecycle import LegState
-from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.scenario_store import SqliteScenarioStore, WRITE_SUPERSEDED
 from auto_trade.observe.quality import FreshnessPolicy
 
 from tests.auto_trade.entry.test_watcher import (
     _invalidation_registry,
     _registry,
-    _scenario,
-    _snapshot,
+    _scenario as _original_scenario,
+    _snapshot as _original_snapshot,
 )
 
 
 POLICY = FreshnessPolicy(5.0, 5.0)
+
+
+def _scenario():
+    # The store-backed watcher now proves a real UTC candle grid. Birth just
+    # before noon makes the noon close post-birth; the original trigger deadline
+    # still starts at noon, independently of the invalidation birth boundary.
+    base = _original_scenario()
+    return replace(base, created_at=base.created_at - timedelta(minutes=1), legs=tuple(
+        replace(leg, trigger=replace(leg.trigger, not_before=base.created_at)) for leg in base.legs
+    ))
+
+
+def _snapshot(**kwargs):
+    from auto_trade.observe.models import Timeframe
+    snapshot = _original_snapshot(**kwargs)
+    end = snapshot.captured_at.replace(minute=0, second=0, microsecond=0)
+    candle = replace(snapshot.candles[Timeframe.H1][0], open_time=end - timedelta(hours=1), close_time=end)
+    return replace(snapshot, candles={Timeframe.H1: (candle,)})
 
 
 def _store(tmp_path) -> SqliteScenarioStore:
@@ -186,7 +204,7 @@ def test_tick_persists_post_intent_closed_bar_invalidation_without_reemitting(tm
     assert len(ready_before) == 1
 
     invalidating = _snapshot(
-        at=live.captured_at + timedelta(seconds=1),
+        at=live.captured_at + timedelta(hours=1),
         mark=100.0,
         close=93.5,
     )
@@ -401,13 +419,11 @@ def test_tick_threads_the_quarter_cooloff_dial_into_watch_leg(tmp_path) -> None:
     # is explicitly narrowed — i.e. run_scenario_watch_tick actually threads the dial.
     from datetime import datetime, timezone
 
-    from tests.auto_trade.entry.test_watcher import _snapshot as _snapshot_at
-
     boundary_now = datetime(2026, 7, 16, 12, 0, 3, tzinfo=timezone.utc)
     store = _store(tmp_path)
     scenario = _scenario()
     store.write_candidate(scenario)
-    snapshot = _snapshot_at(at=boundary_now)
+    snapshot = _snapshot(at=boundary_now)
     snapshots = {scenario.symbol: snapshot}
 
     first = _tick(store, snapshots, now=boundary_now)  # WAITING -> APPROACHING
@@ -447,6 +463,64 @@ class _DeferAllGate:
 class _BoomGate:
     def admit(self, pending, *, now):
         raise RuntimeError("gate blew up")
+
+
+@pytest.mark.parametrize("advance_ticks", [1, 2])
+def test_declared_entry_withdrawal_retires_preintent_and_allows_new_episode(tmp_path, advance_ticks):
+    scenario = _scenario()
+    snapshot = _snapshot()
+    store = SqliteScenarioStore(tmp_path / "scenarios.db", knowledge_clock=lambda: snapshot.captured_at)
+    store.write_candidate(scenario)
+    snapshots = {scenario.symbol: snapshot}
+    for _ in range(advance_ticks):
+        assert _tick(store, snapshots, now=snapshot.captured_at).events_applied == 1
+    revised = replace(scenario, scenario_id="revised-entry-episode",
+                      created_at=snapshot.captured_at, blueprint_version=scenario.blueprint_version + 1)
+    assert store.write_candidate(revised) == "skipped_progress"
+
+    report = _tick(store, snapshots, now=snapshot.captured_at)
+
+    assert report.intents == () and report.leg_errors == ()
+    assert report.events_applied == 1
+    assert [(d.stage, d.code) for d in report.leg_dispositions] == [("event", "intent_semantic_stale")]
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).runtime.state is LegState.RISK_DENIED
+    assert store.read_ready_intents() == ()
+    repeat = _tick(store, snapshots, now=snapshot.captured_at)
+    assert repeat.intents == () and repeat.events_applied == 0
+    assert store.write_candidate(revised) == WRITE_SUPERSEDED
+    renewed = _tick(store, snapshots, now=snapshot.captured_at)
+    assert renewed.events_applied == 1 and renewed.leg_errors == ()
+    assert store.read_leg(revised.scenario_id, revised.legs[0].leg_id).runtime.state is LegState.APPROACHING
+
+
+def test_declaration_change_during_arbitration_cannot_commit_old_intent(tmp_path):
+    scenario = _scenario()
+    snapshot = _snapshot()
+    store = SqliteScenarioStore(tmp_path / "scenarios.db", knowledge_clock=lambda: snapshot.captured_at)
+    store.write_candidate(scenario)
+    snapshots = {scenario.symbol: snapshot}
+    for _ in range(2):
+        assert _tick(store, snapshots, now=snapshot.captured_at).events_applied == 1
+    armed = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    calls = []
+
+    class ReviseDuringAdmission:
+        def admit(self, pending, *, now):
+            assert len(pending) == 1
+            calls.append(now)
+            revised = replace(scenario, scenario_id="arbitration-declaration-change",
+                              created_at=now, blueprint_version=scenario.blueprint_version + 1)
+            assert store.write_candidate(revised) == "skipped_progress"
+            return AdmitAllGate().admit(pending, now=now)
+
+    report = _tick(store, snapshots, now=snapshot.captured_at, opportunity_gate=ReviseDuringAdmission())
+    assert calls == [snapshot.captured_at]
+    assert report.intents == () and report.events_conflicted == 1 and report.leg_errors == ()
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id) == armed
+    assert store.read_ready_intents() == ()
+    retired = _tick(store, snapshots, now=snapshot.captured_at)
+    assert retired.events_applied == 1 and retired.intents == () and retired.leg_errors == ()
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).runtime.state is LegState.RISK_DENIED
 
 
 def test_watch_requires_an_opportunity_gate(tmp_path) -> None:
@@ -573,3 +647,351 @@ def test_lifecycle_events_and_noops_are_reported_per_leg_for_the_funnel_census(t
     fourth = _tick(store, snapshots, **kw)
     assert fourth.intents == ()
     assert codes(fourth) == [("noop", "leg_not_triggerable")]
+
+
+class _HistorySource:
+    def __init__(self, bars):
+        self.bars = bars
+        self.calls = []
+
+    def closed_candles(self, symbol, timeframe, start, stop):
+        self.calls.append((symbol, timeframe, start, stop))
+        return tuple(bar for bar in self.bars if start <= bar.open_time and bar.close_time <= stop)
+
+
+def _coverage_setup(*, side=None, count=3, breach=None):
+    from auto_trade.observe.models import CandleBar, Timeframe
+    from auto_trade.strategy.models import Side
+    scenario = _original_scenario()
+    scenario = replace(scenario, side=side or Side.LONG, legs=tuple(
+        replace(leg, trigger=replace(leg.trigger, max_wait_seconds=86400)) for leg in scenario.legs
+    ))
+    boundary = scenario.invalidation.boundary
+    sign = 1 if scenario.side is Side.LONG else -1
+    bars = tuple(CandleBar(
+        scenario.created_at + timedelta(hours=index),
+        scenario.created_at + timedelta(hours=index + 1),
+        boundary, boundary + 3, boundary - 3,
+        boundary - sign if index == breach else boundary + sign, 100,
+    ) for index in range(count))
+    snapshot = replace(_original_snapshot(at=bars[-1].close_time + timedelta(seconds=20)),
+                       candles={Timeframe.H1: (bars[-1],)})
+    return scenario, snapshot, bars
+
+
+def _set_state(store, scenario, state):
+    prior = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    runtime = replace(prior.runtime, state=state, revision=prior.revision + 1)
+    assert store.apply_leg_event(scenario.scenario_id, prior.leg_id, runtime, expected_revision=prior.revision)
+
+
+@pytest.mark.parametrize("side_name", ("LONG", "SHORT"))
+@pytest.mark.parametrize("window", ("evicted", "interior", "empty"))
+@pytest.mark.parametrize("state", (LegState.WAITING, LegState.WORKING, LegState.PARTIALLY_FILLED))
+def test_history_recovery_finds_missed_breach_and_persists_terminal(tmp_path, side_name, window, state):
+    from auto_trade.observe.models import Timeframe
+    from auto_trade.strategy.models import Side
+    scenario, snapshot, bars = _coverage_setup(side=Side[side_name], breach=1)
+    visible = {"evicted": (bars[2],), "interior": (bars[0], bars[2]), "empty": ()}[window]
+    snapshot = replace(snapshot, candles={Timeframe.H1: visible})
+    source = _HistorySource(bars)
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    _set_state(store, scenario, state)
+    available = snapshot.captured_at + timedelta(seconds=1)
+    report = _tick(store, {scenario.symbol: snapshot}, now=snapshot.captured_at,
+                   closed_candle_source=source, decision_clock=lambda: (available, 3.0))
+    assert report.leg_errors == ()
+    assert report.events_applied == 1 and report.intents == ()
+    reopened = _store(tmp_path)
+    row = reopened.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert row.runtime.state is LegState.INVALIDATED
+    assert row.runtime.last_occurred_at == available
+    assert row.validation.evaluated_through == bars[0].close_time
+    assert row.validation.available_at == available
+    assert len(source.calls) == 1
+
+
+def test_history_chunks_resume_from_durable_cut_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr("auto_trade.app.watch._MAX_VALIDATION_BACKFILL_BARS", 2)
+    scenario, snapshot, bars = _coverage_setup(count=5)
+    source = _HistorySource(bars)
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    kwargs = dict(now=snapshot.captured_at, closed_candle_source=source,
+                  decision_clock=lambda: (snapshot.captured_at, 2.0))
+    first = _tick(store, {scenario.symbol: snapshot}, **kwargs)
+    row = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert first.defer_codes == {"invalidation_history_incomplete": 1}
+    assert row.revision == 0 and row.runtime.state is LegState.WAITING
+    assert row.validation.evaluated_through == bars[1].close_time
+    store.close()
+    reopened = _store(tmp_path)
+    second = _tick(reopened, {scenario.symbol: snapshot}, **kwargs)
+    assert second.leg_errors == () and not second.defer_codes
+    final = reopened.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert final.validation.evaluated_through == bars[-1].close_time
+    assert [(call[2], call[3]) for call in source.calls] == [
+        (bars[0].open_time, bars[1].close_time), (bars[2].open_time, bars[3].close_time),
+    ]
+    _tick(reopened, {scenario.symbol: snapshot}, **kwargs)
+    assert len(source.calls) == 2
+
+
+def test_incomplete_source_never_certifies_an_interior_hole(tmp_path):
+    scenario, snapshot, bars = _coverage_setup(count=4)
+    source = _HistorySource((bars[0], bars[2]))
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    kwargs = dict(now=snapshot.captured_at, closed_candle_source=source,
+                  decision_clock=lambda: (snapshot.captured_at, 2.0))
+    first = _tick(store, {scenario.symbol: snapshot}, **kwargs)
+    assert first.defer_codes == {"invalidation_history_incomplete": 1}
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).validation.evaluated_through == bars[0].close_time
+    source.bars = bars
+    second = _tick(store, {scenario.symbol: snapshot}, **kwargs)
+    # The next request starts at the first unproved close, not the returned tail.
+    assert source.calls[-1][2:] == (bars[1].open_time, bars[2].close_time)
+    assert second.defer_codes == {}  # snapshot's final bar closes the rest of the run
+
+
+def test_changed_validation_digest_restarts_at_birth_without_reusing_old_coverage(tmp_path):
+    from auto_trade.entry.models import ValidationCursor
+    scenario, snapshot, bars = _coverage_setup()
+    source = _HistorySource(bars)
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    old = ValidationCursor("previous-contract", "1h", bars[-1].close_time, snapshot.captured_at)
+    assert store.apply_leg_validation(scenario.scenario_id, scenario.legs[0].leg_id, old,
+                                     expected_revision=0, expected_validation=None)
+    report = _tick(store, {scenario.symbol: snapshot}, now=snapshot.captured_at,
+                   closed_candle_source=source, decision_clock=lambda: (snapshot.captured_at, 2.0))
+    assert report.leg_errors == () and not report.defer_codes
+    assert source.calls[0][2] == scenario.created_at
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).validation.contract_digest != old.contract_digest
+
+
+@pytest.mark.parametrize("delay", (1, 10))
+def test_recovery_keeps_trigger_frame_and_regrades_mark_at_receipt(tmp_path, delay):
+    from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
+    scenario, snapshot, bars = _coverage_setup()
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    _set_state(store, scenario, LegState.ARMED)
+    seen = []
+    def trigger(leg, side, actual):
+        seen.append(actual)
+        return TriggerAssessment(True, True, ("original-frame-confirmation",), {"source": "original"})
+    leg = scenario.legs[0]
+    registry = TriggerEvaluatorRegistry({(leg.trigger.event, leg.trigger.confirmation): trigger})
+    available = snapshot.captured_at + timedelta(seconds=delay)
+    report = run_scenario_watch_tick(
+        store, {scenario.symbol: snapshot}, registry, _invalidation_registry(),
+        now=snapshot.captured_at, monotonic_now=2.0, mark_freshness_policy=POLICY,
+        opportunity_gate=AdmitAllGate(), closed_candle_source=_HistorySource(bars),
+        decision_clock=lambda: (available, 2.0 + delay),
+    )
+    assert report.leg_errors == ()
+    if delay == 10:
+        assert report.defer_codes == {"mark_stale": 1}
+        assert not seen and not report.intents
+    else:
+        assert seen == [snapshot] and seen[0] is snapshot
+        intent, = report.intents
+        assert intent.created_at == available
+        assert intent.trigger_evidence.facts["validation_available_at"] == available.isoformat()
+        assert len(snapshot.candles[next(iter(snapshot.candles))]) == 1
+    assert store.read_leg(scenario.scenario_id, leg.leg_id).validation.evaluated_through == bars[-1].close_time
+
+
+@pytest.mark.parametrize("fault", ("future_bar", "wall_regression", "monotonic_regression"))
+def test_bad_recovery_evidence_cannot_advance_or_emit(tmp_path, fault):
+    scenario, snapshot, bars = _coverage_setup()
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    class BadSource:
+        def closed_candles(self, *args):
+            return (replace(bars[0], open_time=snapshot.captured_at,
+                            close_time=snapshot.captured_at + timedelta(hours=1)),) if fault == "future_bar" else bars[:2]
+    now = snapshot.captured_at - timedelta(seconds=1) if fault == "wall_regression" else snapshot.captured_at
+    mono = 1.0 if fault == "monotonic_regression" else 2.0
+    report = _tick(store, {scenario.symbol: snapshot}, now=snapshot.captured_at,
+                   closed_candle_source=BadSource(), decision_clock=lambda: (now, mono))
+    assert report.intents == () and report.events_applied == 0
+    expected = "invalidation_rule_unavailable" if fault == "future_bar" else "decision_clock_unavailable"
+    assert report.defer_codes == {expected: 1}
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).validation is None
+
+
+@pytest.mark.parametrize("value", (False, True))
+def test_generic_callback_stays_current_without_candles_or_backfill(tmp_path, value):
+    scenario, snapshot, _ = _coverage_setup()
+    snapshot = replace(snapshot, candles={})
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    _set_state(store, scenario, LegState.WORKING)
+    seen = []
+    def predicate(candidate, leg, actual):
+        seen.append(actual)
+        return value
+    source = _HistorySource(())
+    report = run_scenario_watch_tick(
+        store, {scenario.symbol: snapshot}, _registry(),
+        InvalidationEvaluatorRegistry({scenario.invalidation.observation_rule: predicate}),
+        now=snapshot.captured_at, monotonic_now=2.0, mark_freshness_policy=POLICY,
+        opportunity_gate=AdmitAllGate(), closed_candle_source=source,
+    )
+    assert seen == [snapshot] and seen[0] is snapshot and not source.calls
+    assert report.events_applied == int(value) and report.leg_errors == ()
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).validation is None
+
+
+def test_recovered_terminal_keeps_ready_payload_after_restart(tmp_path):
+    from auto_trade.observe.models import Timeframe
+    scenario, late, bars = _coverage_setup(breach=1)
+    initial = _original_snapshot(at=scenario.created_at + timedelta(seconds=20))
+    initial = replace(initial, candles={Timeframe.H1: (replace(
+        initial.candles[Timeframe.H1][0],
+        open_time=scenario.created_at - timedelta(hours=1), close_time=scenario.created_at,
+    ),)})
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    for _ in range(3):
+        report = _tick(store, {scenario.symbol: initial}, now=initial.captured_at)
+        assert report.leg_errors == ()
+    ready = store.read_ready_intents()
+    assert len(ready) == 1
+    store.close()
+    reopened = _store(tmp_path)
+    report = _tick(reopened, {scenario.symbol: late}, now=late.captured_at,
+                   closed_candle_source=_HistorySource(bars), decision_clock=lambda: (late.captured_at, 2.0))
+    assert report.leg_errors == () and report.events_applied == 1
+    assert reopened.read_leg(scenario.scenario_id, scenario.legs[0].leg_id).runtime.state is LegState.INVALIDATED
+    assert reopened.read_ready_intents() == ready
+
+
+@pytest.mark.parametrize("recovery_first", (False, True))
+@pytest.mark.parametrize("malformed", (False, True))
+def test_all_candidates_use_clock_after_last_recovery_even_when_it_is_invalid(tmp_path, recovery_first, malformed):
+    from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
+    from auto_trade.observe.models import Timeframe
+    base, snapshot, bars = _coverage_setup()
+    ready = replace(base, scenario_id="a-ready" if not recovery_first else "z-ready")
+    recovering = replace(base, scenario_id="z-recovering" if not recovery_first else "a-recovering", symbol="ETHUSDT")
+    ready_frame = replace(snapshot, candles={Timeframe.H1: bars})
+    recovering_frame = replace(snapshot, symbol=recovering.symbol)
+    store = _store(tmp_path)
+    for candidate in (ready, recovering):
+        store.write_candidate(candidate)
+        _set_state(store, candidate, LegState.ARMED)
+    order = [stored.candidate.scenario_id for stored in store.active_scenarios(snapshot.captured_at)]
+    assert (order[0] == recovering.scenario_id) == recovery_first
+    calls = []
+    class DelayedSource(_HistorySource):
+        def closed_candles(self, *args):
+            calls.append(args)
+            if malformed:
+                return (replace(bars[0], open_time=bars[0].open_time + timedelta(seconds=1)),)
+            return super().closed_candles(*args)
+    trigger_calls = []
+    def trigger(leg, side, actual):
+        trigger_calls.append(actual.symbol)
+        return TriggerAssessment(True, True, ("confirmation",), {})
+    leg = ready.legs[0]
+    report = run_scenario_watch_tick(
+        store, {ready.symbol: ready_frame, recovering.symbol: recovering_frame},
+        TriggerEvaluatorRegistry({(leg.trigger.event, leg.trigger.confirmation): trigger}),
+        _invalidation_registry(), now=snapshot.captured_at, monotonic_now=2.0,
+        mark_freshness_policy=POLICY, opportunity_gate=AdmitAllGate(),
+        closed_candle_source=DelayedSource(bars),
+        decision_clock=lambda: (snapshot.captured_at + timedelta(seconds=10), 12.0),
+    )
+    assert len(calls) == 1 and calls[0][0] == recovering.symbol
+    assert report.intents == () and store.read_ready_intents() == ()
+    assert trigger_calls == []
+    assert report.defer_codes["mark_stale"] == (1 if malformed else 2)
+    if malformed:
+        assert report.defer_codes["invalidation_rule_unavailable"] == 1
+
+
+def test_no_new_closed_bar_keeps_cursor_and_avoids_noop_write(tmp_path, monkeypatch):
+    scenario, snapshot, bars = _coverage_setup()
+    store = _store(tmp_path)
+    store.write_candidate(scenario)
+    _set_state(store, scenario, LegState.WORKING)
+    _tick(store, {scenario.symbol: snapshot}, now=snapshot.captured_at,
+          closed_candle_source=_HistorySource(bars), decision_clock=lambda: (snapshot.captured_at, 2.0))
+    before = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    newer = replace(snapshot, captured_at=snapshot.captured_at + timedelta(seconds=2))
+    def unexpected(*args, **kwargs):
+        raise AssertionError("unchanged proof must not request a write transaction")
+    monkeypatch.setattr(store, "apply_leg_validation", unexpected)
+    report = _tick(store, {scenario.symbol: newer}, now=newer.captured_at)
+    assert report.noop == 1 and report.leg_errors == ()
+    assert store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id) == before
+
+
+def test_final_clock_failure_preserves_known_terminal_and_unknown_rule_error(tmp_path):
+    from auto_trade.observe.models import Timeframe
+    base, snapshot, bars = _coverage_setup(breach=1)
+    terminal = replace(base, scenario_id="a-terminal")
+    recovering = replace(base, scenario_id="b-recovery", symbol="ETHUSDT")
+    unknown = replace(base, scenario_id="c-unknown", symbol="SOLUSDT",
+                      invalidation=replace(base.invalidation, observation_rule="unknown-rule"))
+    store = _store(tmp_path)
+    for candidate in (terminal, recovering, unknown):
+        store.write_candidate(candidate)
+    snapshots = {
+        terminal.symbol: replace(snapshot, candles={Timeframe.H1: bars}),
+        recovering.symbol: replace(snapshot, symbol=recovering.symbol),
+        unknown.symbol: replace(snapshot, symbol=unknown.symbol),
+    }
+    # B recovers a non-breaching prefix. The final completion-clock read fails.
+    source = _HistorySource(tuple(replace(bar, close=base.invalidation.boundary + 1) for bar in bars))
+    calls = []
+    def clock():
+        calls.append(1)
+        if len(calls) > 1:
+            raise ValueError("clock unavailable")
+        return snapshot.captured_at + timedelta(seconds=1), 3.0
+    report = _tick(store, snapshots, now=snapshot.captured_at,
+                   closed_candle_source=source, decision_clock=clock)
+    assert report.intents == ()
+    assert store.read_leg(terminal.scenario_id, terminal.legs[0].leg_id).runtime.state is LegState.INVALIDATED
+    assert store.read_leg(recovering.scenario_id, recovering.legs[0].leg_id).runtime.state is LegState.WAITING
+    assert report.defer_codes == {"decision_clock_unavailable": 1}
+    assert len(report.leg_errors) == 1 and "unknown invalidation evaluator" in report.leg_errors[0][2]
+
+
+def test_arbiter_deferred_cursor_write_error_is_isolated_from_admitted_leg(tmp_path, monkeypatch):
+    from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
+    from auto_trade.observe.models import Timeframe
+    base, snapshot, bars = _coverage_setup()
+    a = replace(base, scenario_id="a-held")
+    b = replace(base, scenario_id="b-admitted", symbol="ETHUSDT")
+    store = _store(tmp_path)
+    for candidate in (a, b):
+        store.write_candidate(candidate)
+        _set_state(store, candidate, LegState.ARMED)
+    class Gate:
+        def admit(self, pending, *, now):
+            return AdmissionReport(admitted=frozenset({(b.scenario_id, b.legs[0].leg_id)}),
+                                   deferred={(a.scenario_id, a.legs[0].leg_id): "arbiter_deferred"})
+    original = store.apply_leg_validation
+    def fail_held(scenario_id, *args, **kwargs):
+        if scenario_id == a.scenario_id:
+            raise OSError("isolated cursor write failure")
+        return original(scenario_id, *args, **kwargs)
+    monkeypatch.setattr(store, "apply_leg_validation", fail_held)
+    leg = base.legs[0]
+    triggers = TriggerEvaluatorRegistry({(leg.trigger.event, leg.trigger.confirmation):
+        lambda *args: TriggerAssessment(True, True, ("confirmation",), {})})
+    report = run_scenario_watch_tick(
+        store, {candidate.symbol: replace(snapshot, symbol=candidate.symbol, candles={Timeframe.H1: bars})
+                for candidate in (a, b)}, triggers, _invalidation_registry(),
+        now=snapshot.captured_at, monotonic_now=2.0, mark_freshness_policy=POLICY, opportunity_gate=Gate(),
+    )
+    assert len(report.leg_errors) == 1 and "isolated cursor write failure" in report.leg_errors[0][2]
+    assert [intent.scenario_id for intent in report.intents] == [b.scenario_id]
+    assert store.read_leg(a.scenario_id, leg.leg_id).validation is None
+    assert store.read_leg(b.scenario_id, leg.leg_id).runtime.state is LegState.INTENT_EMITTED

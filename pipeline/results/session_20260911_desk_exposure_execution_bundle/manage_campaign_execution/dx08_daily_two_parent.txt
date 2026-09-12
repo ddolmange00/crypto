@@ -1,0 +1,13 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+____ test_campaign_daily_real_two_campaigns_keep_each_physical_parent_cash ____
+tests\test_daily_self_review.py:1770: in test_campaign_daily_real_two_campaigns_keep_each_physical_parent_cash
+    effects.prepare(order, decision.reservation, **COST)
+00_auto_trade\src\auto_trade\infra\effect_store.py:4720: in prepare
+    bind_campaign_order(connection, order, reservation,
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:739: in bind_campaign_order
+    raise ApprovalConflict("campaign root already belongs to another episode")
+E   auto_trade.execute.approval.ApprovalConflict: campaign root already belongs to another episode
+=========================== short test summary info ===========================
+FAILED tests/test_daily_self_review.py::test_campaign_daily_real_two_campaigns_keep_each_physical_parent_cash
+1 failed in 1.77s

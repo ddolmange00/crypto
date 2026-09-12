@@ -1,0 +1,18 @@
+# Research brief R1 — Data expansion & per-timeframe change-rate features for a crypto perp bot
+
+You are a senior quant researcher with 20 years of crypto/FX derivatives trading experience. Use live web search. Cite primary sources (exchange API docs, papers, vendor docs) with URLs. Be concrete: formulas, parameter ranges, endpoint names, rate limits. Do NOT invent endpoints or numbers; mark anything unverified as "unverified".
+
+## Context (existing system — do not redesign it)
+- Binance USD-M perpetual futures, paper-shadow (no order/signing code). Symbols: BTCUSDT, ETHUSDT, SOLUSDT, XRPUSDT, BNBUSDT.
+- Public data only, no API keys held. Currently collected per symbol every ~45s via REST: klines 1m/3m/5m/15m/1h/4h (closed bars only, ~145–270 bars per TF), premiumIndex (mark/index/funding), fundingRate history, openInterest, bookTicker, depth, aggTrades, globalLongShortAccountRatio, topLongShortPositionRatio, takerlongshortRatio. WebSocket: bookTicker, depth@100ms, !forceOrder@arr (liquidation prints; on our host markPrice/kline/aggTrade streams deliver 0 frames). Extra: Hyperliquid public cohort positions, Deribit public option data (GEX), FRED macro, news.
+- Point-in-time discipline: every observation carries received_at / available_at; a decision may only read data whose available_at ≤ decision time.
+- No CoinGlass / Glassnode / CryptoQuant paid API.
+
+## Questions
+1. **Estimated liquidation heatmap from public data.** Explain concretely how vendors (CoinGlass model1, Hyblock, Coinalyze) estimate liquidation levels from price + open-interest changes + assumed leverage tiers, and give a defensible open algorithm we can implement: (a) how to attribute ΔOI per bar to new long/short positions (use taker buy/sell ratio, price move, funding sign?), (b) leverage tier priors for BTC/ETH/alts (retail vs whales) and how to calibrate them against realized !forceOrder prints, (c) maintenance-margin schedule use (Binance tiers) for liquidation price, (d) decay/consumption of levels when price trades through them, (e) validation metrics (how well predicted clusters match realized liquidation volume). Provide formulas and a data-structure suggestion (price-bin × time grid).
+2. **Per-timeframe change-rate features.** For OI, funding, long/short ratios, taker ratio, CVD, depth imbalance, price, ATR/realized vol, basis: recommend horizons per timeframe (1m/5m/15m/1h/4h), normalization (z-score window vs percentile-rank vs log-diff), and how to combine level + velocity + acceleration. Which of these have documented predictive value for 5m–4h horizons in crypto perps (cite papers/blogs with data)? Give the "TF role" framework professionals use (4H regime / 1H structure / 15m setup / 5m trigger / 1m execution) with concrete rules for each role.
+3. **Additional free public data with incremental value** — for each: endpoint, auth requirement (must be none), rate limit, update frequency, PIT caveats, and expected use: spot–perp basis & spot CVD (Binance spot aggTrades), cross-exchange funding/OI (Bybit, OKX, Bitget public APIs), Binance options public data, stablecoin supply/flows (DefiLlama, etc.), Fear & Greed, ETF flows, exchange netflow proxies, on-chain public sources without keys (mempool.space, blockchain.com, etc.). Rank by (value ÷ implementation cost).
+4. **Data-integrity practices**: gap/sequence validation for depth deltas, kline revision handling, clock-skew handling, detecting silently stale feeds, and per-source coverage accounting. Recommend a minimal receipt schema.
+
+## Output format
+Markdown. Sections 1–4. Each recommendation: what, formula/rule, parameters, evidence (URL), implementation cost (S/M/L), and pitfalls. End with a ranked top-10 implementation list.

@@ -25,7 +25,9 @@ from pathlib import Path
 import pytest
 
 from auto_trade.learn.excursion_stats import (
+    DECISION_SAMPLED_BASIS,
     GIVEBACK_K_FLOOR_UNTIL_PROMOTION,
+    MARK_PATH_BASIS,
     MIN_CELL_SAMPLE,
     ManagementCoefficient,
     PositionExcursion,
@@ -33,6 +35,7 @@ from auto_trade.learn.excursion_stats import (
     SqlitePositionExcursionStore,
     coefficient_evidence,
     derive_excursion,
+    derive_mark_path_excursion,
     giveback_mult_raw,
     quantile,
 )
@@ -781,3 +784,91 @@ def test_opening_a_migrated_ledger_twice_is_idempotent(tmp_path):
     store = _store(tmp_path)
     store.record(_excursion("p:leg1:BTCUSDT:long", net_r=1.0, giveback=0.4))
     assert len(store.excursions(as_of=NOW + timedelta(days=1))) == 1
+
+
+# ── U2-4: 마크 경로 계열 (같은 EntryR 단위, 다른 증거) ────────────────────────
+
+
+def _marks(*pairs):
+    return tuple((NOW + timedelta(minutes=minute), price) for minute, price in pairs)
+
+
+def test_the_two_bases_are_named_and_never_the_same_label():
+    """Two measurement systems, two labels — a consumer must always be able to tell them apart."""
+    assert DECISION_SAMPLED_BASIS != MARK_PATH_BASIS
+    assert derive_excursion((), opened_at=None, peak_favorable_r=None).basis == (
+        DECISION_SAMPLED_BASIS
+    )
+    assert derive_mark_path_excursion(
+        (), side="long", per_unit_risk_price=100.0, entry_basis=(),
+        opened_at=None, closed_at=None,
+    ).basis == MARK_PATH_BASIS
+
+
+def test_the_mark_path_prices_each_mark_against_the_average_entry_of_its_own_moment():
+    """An ADD moves the reference price; it does NOT re-base the risk denominator.
+
+    ENTRY 1 @ 100 then ADD 1 @ 110 makes the average entry 105 from the ADD instant on, exactly as
+    ``app/manage_execution._favorable_r`` behaves. The denominator stays the ORIGINAL entry's
+    per-unit risk (100), so a proven runner's R is not reset by its own pyramid.
+    """
+    measures = derive_mark_path_excursion(
+        _marks((3, 110.0), (7, 110.0)),
+        side="long",
+        per_unit_risk_price=100.0,
+        entry_basis=((NOW, 100.0), (NOW + timedelta(minutes=5), 105.0)),
+        opened_at=NOW,
+        closed_at=NOW + timedelta(minutes=10),
+    )
+
+    # 110 is +0.10R against the pre-ADD basis and +0.05R against the post-ADD basis.
+    assert measures.mfe_r == pytest.approx(0.10)
+    assert measures.peak_giveback_r == pytest.approx(0.05)
+    assert measures.mae_r == pytest.approx(0.0)
+    assert measures.sample_count == 2
+    assert measures.coverage == "mark_sampled"
+
+
+def test_the_mark_path_refuses_instead_of_fabricating_an_excursion():
+    """No risk denominator, no basis, no usable mark -> honest absence, never a zero."""
+    empty_reasons = (
+        dict(per_unit_risk_price=None),
+        dict(per_unit_risk_price=0.0),
+        dict(entry_basis=()),
+        dict(marks=()),
+        dict(marks=_marks((3, 0.0))),                       # a non-positive price is not a price
+        dict(entry_basis=((NOW + timedelta(minutes=9), 100.0),)),  # basis starts after the mark
+    )
+    for override in empty_reasons:
+        base = dict(
+            marks=_marks((3, 110.0)),
+            side="long",
+            per_unit_risk_price=100.0,
+            entry_basis=((NOW, 100.0),),
+            opened_at=NOW,
+            closed_at=NOW + timedelta(minutes=10),
+        )
+        base.update(override)
+        marks = base.pop("marks")
+        measures = derive_mark_path_excursion(marks, **base)
+        assert measures.mfe_r is None and measures.mae_r is None
+        assert measures.peak_giveback_r is None and measures.sample_count == 0
+        assert measures.coverage == "unavailable"
+        assert measures.basis == MARK_PATH_BASIS
+
+
+def test_the_mark_path_mirrors_for_a_short():
+    """A favourable move is positive for both sides (the ``favorable_r`` sign contract)."""
+    measures = derive_mark_path_excursion(
+        _marks((3, 90.0), (6, 120.0)),
+        side="short",
+        per_unit_risk_price=100.0,
+        entry_basis=((NOW, 100.0),),
+        opened_at=NOW,
+        closed_at=NOW + timedelta(minutes=10),
+    )
+
+    assert measures.mfe_r == pytest.approx(0.10)    # price down 10 is +0.10R for a short
+    assert measures.mae_r == pytest.approx(0.20)    # price up 20 is -0.20R
+    assert measures.peak_giveback_r == pytest.approx(0.30)
+    assert measures.max_gap_seconds == pytest.approx(240.0)  # the 4 minutes to the close

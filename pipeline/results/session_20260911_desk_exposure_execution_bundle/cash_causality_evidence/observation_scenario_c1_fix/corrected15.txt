@@ -1,0 +1,17 @@
+SOURCE_CLOCK_REGRESSION market clocks= [(1, 1789128000.0, 1789128020.0, None)] descendant_visible= False
+.SOURCE_CLOCK_REGRESSION hypothesis clocks= [(1, 1789128000000000, 1789128020000000, None)] descendant_visible= False
+.FUNDING_REVERSAL funding_amount= -3.0 physical_net= -1.5150000000000001 campaign_net= -1.5150000000000003 physical_funding= 0.0
+.FUNDING_REVERSAL funding_amount= 3.0 physical_net= -1.5150000000000001 campaign_net= -1.5150000000000003 physical_funding= 0.0
+.LATE_RECEIPT past_unchanged=True count=2 net= -3.7575000000000003
+.CUMULATIVE_FUTURE_FLOOR past_unchanged=True late_net= -5.7575
+.HWM_RETRY high_water= 3.7575000000000003 net= 0.24249999999999972
+.REOPEN_BEFORE_OTHER_READ cash_net= -0.7575000000000001 expected_net= -3.7575000000000003
+RO_SEAL_RECOVERY readonly_dump_unchanged=True recovery_after_writable_read=True
+.DURABLE_READONLY market regression_rejected=True dump_unchanged=True
+.DURABLE_READONLY hypothesis regression_rejected=True dump_unchanged=True
+..LATE_CLOSED_FUNDING physical_net= -4.515000000000001 allocated_funding_cash= -3.0 past_unchanged=True
+.PHYSICAL_PARENT multiple_owner_rejected=True physical_rollback=True
+.CAMPAIGN_ALIAS new_name_same_root_rejected=True
+.SEAL_SQL_FAILURE source_cash_durable=True all_seals_rolled_back=True recovery_honest=True
+.
+15 passed in 1.95s

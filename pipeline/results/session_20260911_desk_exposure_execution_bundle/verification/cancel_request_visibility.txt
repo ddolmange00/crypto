@@ -1,0 +1,12 @@
+..........F.............................................                 [100%]
+================================== FAILURES ===================================
+____ test_cancel_request_visibility_uses_source_and_seal_and_retry_is_noop ____
+tests\auto_trade\infra\test_passive_order_projection.py:241: in test_cancel_request_visibility_uses_source_and_seal_and_retry_is_noop
+    with pytest.raises(ApprovalConflict, match="newer|future"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: Regex pattern did not match.
+E     Expected regex: 'newer|future'
+E     Actual message: 'runtime effect evidence is unsealed'
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_passive_order_projection.py::test_cancel_request_visibility_uses_source_and_seal_and_retry_is_noop
+1 failed, 55 passed in 10.67s

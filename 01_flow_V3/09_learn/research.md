@@ -146,3 +146,15 @@ overlapping holding period는 의존한다. n_eff는 다음을 함께 보고한�
 9. DSR/PBO/FDR threshold 하나라도 실패하면 numeric prior 미승격.
 10. learning code에서 broker/mainnet/hard-cap mutation import 0.
 
+## 2026-09-11 연구 보강판 구현 대조
+
+[보강 연구](../../pipeline/results/session_20260911_algorithm_research.md) §4.1/4.6의 반례를 기존
+`attribution → exit_review → daily_self_review/capture_audit/Desk`에 대조했다. 종결 수량·비용 배분과
+펀딩 완전성이 확인되면 종결 현금은 산출할 수 있지만, 결정 표본의 EntryR 극값에는 수량 변화·실행 가능한
+book·당시 비용 경로가 없다. 따라서 `cash_capture.v1`은 terminal-only이고 비율은 미측정이며, 역사
+BlendedR/EntryR 진단은 별도로 보존한다. 이는 수익 효과의 증거가 아니다.
+
+계좌 대사에서는 `effect_store`의 소급청산이 이후 관측된 funding을 계좌에서 역보정하면서 원문 행을
+보존한다는 계약을 확인했다. raw SUM만으로 대사하면 오탐·미탐이 생겨 observed_at/종결 수량을 결속했다.
+실행·검수·남은 현금 경로 계약은 [1차 구현 결과](../../pipeline/results/session_20260911_algorithm_improvements.md)가 소유한다.
+

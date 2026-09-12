@@ -262,3 +262,34 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 ### I3b-a 부분 판정 (2026-07-18 lead — codex STOP 해소: adapter-독립 부분만 슬라이스 14, 수렴은 X9 이관)
 1. **지금(I3b-a)**: ①`risk_reservations.expires_at` persistence(claimed_at 패턴 migration — **기존 NULL 행 = 만료 없음 취급**, reaper 대상 제외) ②만료 reaper: `RESERVED ∧ expires_at<now ∧ 미claim` → RELEASED(cap 회수 — prepare-crash 매매0 봉합 핵심). 경계 = exclusive(expires_at 정각은 유효) ③**DENIED effect의 reservation = 같은 트랜잭션 내 원자 RELEASED**(거부된 진입이 cap을 잡을 이유 없음) ④projection FILLED terminal → reservation CONSUMED(late-fill 단조 수렴이 lifecycle에 기구현이라 filled 방향 안전) ⑤관리 NULL-reservation 행 = reaper/전이 무접촉.
 2. **X9 이관(명시)**: zero-fill terminal의 RELEASED 확정(late-fill 허용과 충돌 — settlement horizon 결정 필요. 그 전까지 zero-fill terminal = RELEASE_PENDING 유지 = active 집합에 남아 cap 보수 점유) · CLAIMED→UNKNOWN_RECONCILE 원자 경계 · shadow requery port 대수·client_order_id 재조회 권위.
+
+
+<a id="dx09-infra"></a>
+## 2026-09-11 DX01/DX04/DX09 원천·관계·복구 인프라
+
+중앙 DX 실행과 01의 SourceAvailability, 04의 TradeCampaignSpec/InventoryLayerRef를 구현할 때 적용한다.
+**Files:** `00_auto_trade/src/auto_trade/infra/market_data.py`, `infra/observation_snapshots.py`,
+`infra/flow_observations.py`, `infra/scenario_store.py`, `infra/effect_store.py`,
+`infra/hyperliquid_observations.py`, `app/bootstrap.py`, `scripts/ops/crypto_desk.py`, `scripts/ops/desk_jobs.py`.
+
+- [ ] 공급자 keyless market data와 별도 credential이 필요한 analytics data transport를 타입·host/path·header로 분리한다.
+  기존 Binance PublicMarketDataRequestBuilder/UrllibPublicRestTransport의 credential/signature 금지 guard를
+  완화하지 않는다. 키 필요한 Binance top-*는 무조건 public transport에 주입하는 대신 데이터 전용 경계가
+  현행 정책에 허용되는지 확인하고, 미충족이면 해당 metric을 auth_required로 남긴다.
+- [ ] 새로운 analytics transport는 HTTP GET·고정 vendor host·metric path allowlist·redirect 거부·timeout·
+  secret redaction·429 retry-after 상한을 가진다. request header는 허용 vendor key만, 임의 cookie/authorization
+  주입은 거부한다. 거래/계정 endpoint 경로는 네트워크 전에 차단한다.
+  기존 Hyperliquid의 공개 정보 POST 예외는 그대로 두고 일반 mutation POST 허용으로 확대하지 않는다.
+- [ ] raw/revision/capture 완료 시점→정규화→가시성, fill/cash→layer attribution transaction,
+  append-only relation의 migration·idempotency·cross-position isolation을 임시 DB에서 검증한다.
+- [ ] source collector singleflight/cadence·캐시·partial publication·지연·quota/실패 receipt를 보존한다.
+  키 보유/불보유·해당 plan 권한·실제 endpoint 성공을 서로 다른 상태로 기록한다.
+- [ ] DX09에서 S16 정기 발화·S17 control/keepalive·재시작 후 source/position/reservation 복구를 검증한다.
+  외부 control 저장소를 현재 plan 작성 권한만으로 편집하지 않는다. 실제 다음 GOAL의 상시 위임·workspace 권한을 따른다.
+
+기존 transport 거부 반례와 신규 analytics transport 테스트(계획 경로 `tests/auto_trade/infra/test_analytics_transport.py`)
+에는 임의 host/order/account path·redirect·secret URL/log·API 키 부족·권한403·429·timeout·NaN 응답을 포함한다.
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/infra/test_market_data.py tests/auto_trade/observe/test_urllib_transport.py tests/auto_trade/infra/test_effect_store.py tests/auto_trade/infra/test_scenario_store.py tests/auto_trade/infra/test_manage_pending_restart.py tests/auto_trade/app/test_boot_reconcile_i5.py tests/auto_trade/app/test_loops_architecture.py tests/test_desk_jobs.py
+```
+Expected: 기존 무인증 market 경계와 모든 귀속/재시작 assertion 보존. vendor transport mock 성공은 현재 계정 권한의 증거가 아니다.

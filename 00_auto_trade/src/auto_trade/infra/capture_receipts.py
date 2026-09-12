@@ -32,6 +32,7 @@ class CapturePlane(str, Enum):
     EFFECT = "effect"
     FILL = "fill"
     FUNDING_SETTLEMENT = "funding_settlement"
+    CASH_PATH = "cash_path"
     EXIT_REVIEW = "exit_review"
     OUTCOME = "outcome"
     COUNTERFACTUAL_OUTCOME = "counterfactual_outcome"
@@ -295,19 +296,25 @@ def _receipt_from_row(row: sqlite3.Row) -> CaptureReceipt:
     return receipt
 
 
+def read_capture_receipt_in_transaction(
+    connection: sqlite3.Connection, attempt_id: str,
+) -> Optional[CaptureReceipt]:
+    row = connection.execute(
+        "SELECT rowid, * FROM capture_receipts WHERE attempt_id = ?",
+        (_text(attempt_id, "attempt_id"),),
+    ).fetchone()
+    return None if row is None else _receipt_from_row(row)
+
+
 def read_capture_receipt(
     path: str | Path, attempt_id: str, *, connect_timeout: float = 5.0
 ) -> Optional[CaptureReceipt]:
     connection = sqlite3.connect(str(path), timeout=float(connect_timeout))
     connection.row_factory = sqlite3.Row
     try:
-        row = connection.execute(
-            "SELECT rowid, * FROM capture_receipts WHERE attempt_id = ?",
-            (_text(attempt_id, "attempt_id"),),
-        ).fetchone()
+        return read_capture_receipt_in_transaction(connection, attempt_id)
     finally:
         connection.close()
-    return None if row is None else _receipt_from_row(row)
 
 
 def read_capture_receipts(

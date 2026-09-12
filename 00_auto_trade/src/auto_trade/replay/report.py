@@ -65,14 +65,15 @@ from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.execute.models import OrderAction
+from auto_trade.infra.observation_snapshots import _observation_visibility, observation_read_snapshot
 from auto_trade.learn.risk_decisions import RiskLane, RiskVerdict
 from auto_trade.manage.models import Situation
 
 logger = logging.getLogger(__name__)
 
-#: 관측 평면의 한 시계열 = (관측시각, 값, **수집시각**) 평행 배열. 세 번째 축이 PIT 계약의
-#: 나머지 절반이다 — :func:`_value_at` 이 두 시계를 모두 대조한다(늦게 수집된 행은 그 수집
-#: 시점 전에는 존재하지 않는다). 값의 타입은 소비자별로 다르다(마크=float, 레짐=str).
+#: (observed time, nullable value, knowledge time) parallel arrays. Knowledge is
+#: max(captured, written, visible); legacy unknown physical clocks use captured.
+#: None is a superseding observation, never permission to revive an older value.
 _Series = Tuple[List[float], List, List[float]]
 
 
@@ -1271,11 +1272,14 @@ class DailyEquityPoint:
         return {
             "day": self.day,
             "at": self.at.isoformat(),
-            "equity": _round(self.equity),
+            # Statistical round-trip: rounding tiny positive equity to zero
+            # would manufacture a bankruptcy when this curve is reopened.
+            "equity": self.equity,
             "cash": _round(self.cash),
             "funding": _round(self.funding),
             "unrealized": _round(self.unrealized),
-            "log_return": _round(self.log_return),
+            # Statistical input: preserve float round-trip precision, not display precision.
+            "log_return": self.log_return,
             "traded": self.traded,
             "terminal": self.terminal,
             "reason": self.reason,
@@ -1324,7 +1328,7 @@ class DailyEquityCurve:
         document: dict[str, object] = {
             "available": self.available,
             "definition": DAILY_EQUITY_DEFINITION,
-            "baseline_equity": _round(self.baseline_equity),
+            "baseline_equity": self.baseline_equity,
             "n_days": len(self.days),
             "missing_days": sum(1 for day in self.days if day.equity is None),
             "no_trade_days": sum(1 for day in self.days if not day.traded),
@@ -1338,6 +1342,113 @@ class DailyEquityCurve:
         return document
 
 
+def growth_evidence_from_daily_equity(
+    curve: DailyEquityCurve, *, candidate_id: str, policy_digest: str,
+    code_digest: str, data_identity: str,
+):
+    """Read-only S18 adapter; supplied lineage must come from the actual run.
+
+    The owner in learn/acceptance evaluates and seals trials. This adapter opens
+    no store and never rounds, fills missing days, or manufactures a zero arm.
+    """
+    from auto_trade.learn.acceptance import GrowthEvidence
+
+    problems: List[str] = []
+    if not curve.available:
+        problems.append(f"daily_equity_unavailable:{curve.reason}")
+    prior = curve.baseline_equity
+    if type(prior) not in (int, float) or not math.isfinite(prior):
+        problems.append("missing_or_invalid_baseline_equity")
+    rows: List[Tuple[date, Optional[float]]] = []
+    terminal = type(prior) in (int, float) and math.isfinite(prior) and prior <= 0
+    for point in curve.days:
+        day = date.fromisoformat(point.day)
+        expected_at = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=_KST)
+        if point.at != expected_at:
+            problems.append(f"invalid_kst_close:{point.day}")
+        equity = point.equity
+        finite_equity = type(equity) in (int, float) and math.isfinite(equity)
+        if point.terminal not in (None, "bankrupt"):
+            problems.append(f"unknown_terminal:{point.day}")
+        if terminal or point.terminal == "bankrupt" or (finite_equity and equity <= 0):
+            terminal = True
+            value = -math.inf
+        else:
+            value = point.log_return
+            if not finite_equity:
+                problems.append(f"missing_or_invalid_equity:{point.day}")
+            if (finite_equity and equity > 0 and type(prior) in (int, float)
+                    and math.isfinite(prior) and prior > 0 and type(value) in (int, float) and math.isfinite(value)):
+                # Difference of logs avoids ratio overflow; tolerate only rounding
+                # error, not serializer rounding that turns subthreshold into pass.
+                measured = math.log(equity) - math.log(prior)
+                if not math.isclose(value, measured, rel_tol=1e-12, abs_tol=1e-12):
+                    problems.append(f"log_equity_mismatch:{point.day}")
+            elif value is not None:
+                problems.append(f"unverifiable_daily_log_return:{point.day}")
+        rows.append((day, value))
+        prior = equity
+    return GrowthEvidence(candidate_id, policy_digest, code_digest, data_identity, tuple(rows), tuple(dict.fromkeys(problems)))
+
+
+def growth_evaluation_document(evaluation, *, registration=None) -> dict[str, object]:
+    """Serialize existing stage verdicts with an exact durable look/window receipt.
+
+    This never opens a dataset or writes a registry. The existing acceptance
+    evaluator must have used ledger.for_growth(spec) BEFORE its lazy loader.
+    Without that receipt its conservative, unattested result is unchanged.
+    ACCEPT here concerns M2/M3/M4 statistical evidence, not execution fidelity or
+    proof of achievable live economic performance.
+    """
+    from auto_trade.learn.acceptance import AcceptanceDisposition, GrowthEvaluation
+    from auto_trade.learn.trials import GrowthLookReceipt, TrialWindow
+
+    if type(evaluation) is not GrowthEvaluation:
+        raise ValueError("a typed growth evaluation is required")
+    document = evaluation.as_document()
+    if registration is None:
+        return document
+    if type(registration) is not GrowthLookReceipt or evaluation.holdout_access is None:
+        raise ValueError("growth registration requires a bound holdout evaluation")
+    spec, access = evaluation.spec, evaluation.holdout_access
+    actual = (registration.trial_id, registration.campaign_id, registration.candidate_id,
+        registration.spec_digest, registration.look_index, registration.window,
+        registration.code_digest, registration.policy_digest, registration.data_identity,
+        registration.requested_at)
+    expected = (spec.trial_id, spec.campaign_id, spec.candidate_id, spec.digest, spec.look_index,
+        TrialWindow(spec.window_start, spec.window_end), spec.code_digest, spec.policy_digest,
+        spec.data_identity, access.requested_at)
+    if (actual != expected or (access.trial_id, access.campaign_id, access.data_identity) !=
+            (spec.trial_id, spec.campaign_id, spec.data_identity)
+            or registration.written_at.tzinfo is None or registration.written_at.utcoffset() is None
+            or registration.written_at < access.requested_at):
+        raise ValueError("growth look/window receipt differs from evaluated lineage")
+    document["registry"] = {
+        "scope": "all_final_holdouts_in_shared_trial_ledger", "look_index": registration.look_index,
+        "trial_id": registration.trial_id, "spec_digest": registration.spec_digest,
+        "candidate_id": registration.candidate_id, "campaign_id": registration.campaign_id,
+        "code_digest": registration.code_digest, "policy_digest": registration.policy_digest,
+        "data_identity": registration.data_identity, "window_start": registration.window.start.isoformat(),
+        "window_end": registration.window.end.isoformat(), "timezone": "Asia/Seoul",
+        "requested_at": _iso(registration.requested_at), "written_at": _iso(registration.written_at),
+        "durable": registration.durable,
+    }
+    attested = {"holdout_not_bound", "look_sequence_not_attested", "physical_window_overlap_not_attested"}
+    document["unresolved"] = [reason for reason in evaluation.unresolved if reason not in attested]
+    if registration.durable is not True:
+        document["unresolved"].append("trial_registry_not_durable")
+    dispositions = [stage.disposition for stage in evaluation.stages]
+    incomplete = ({s.stage for s in evaluation.stages} != {"M2", "M3", "M4"} or len(evaluation.stages) != 3)
+    if document["unresolved"] or incomplete or AcceptanceDisposition.INCONCLUSIVE in dispositions:
+        final = AcceptanceDisposition.INCONCLUSIVE
+    elif AcceptanceDisposition.REJECT in dispositions:
+        final = AcceptanceDisposition.REJECT
+    else:
+        final = AcceptanceDisposition.ACCEPT
+    document["final_disposition"] = final.value
+    return document
+
+
 def _kst_midnights(start: datetime, end: datetime) -> Tuple[datetime, ...]:
     """``[start, end]`` 안의 KST 자정 순간들 — 좌표 SSOT 는 유니버스가 소유한다.
 
@@ -1348,11 +1459,16 @@ def _kst_midnights(start: datetime, end: datetime) -> Tuple[datetime, ...]:
     """
     from auto_trade.replay.universe import _kst_midnight_coordinates
 
-    start_ms = int(start.timestamp() * 1000)
-    end_ms = int(end.timestamp() * 1000)
+    # The calendar takes midnight-1ms coordinates, while this API takes instants.
+    # Integer timedelta arithmetic avoids rounding sub-ms bounds through float timestamps.
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    millisecond = timedelta(milliseconds=1)
+    start_ms = (start - epoch) // millisecond - 1
+    end_ms = (end - epoch) // millisecond - 1
     return tuple(
-        datetime.fromtimestamp((coordinate + 1) / 1000.0, tz=timezone.utc)
+        instant
         for coordinate in _kst_midnight_coordinates(start_ms, end_ms)
+        if start <= (instant := epoch + (coordinate + 1) * millisecond) <= end
     )
 
 
@@ -2283,20 +2399,28 @@ def _read_observations(
 ) -> Tuple[Dict[str, _Series], Dict[str, _Series]]:
     """심볼별 (마크 시계열, 레짐 시계열). 파일이 없으면 둘 다 빈 사전 = '미기록'.
 
-    **두 시계를 다 싣는다** (S05 검수 S0): 관측 원장의 PIT 계약은 ``observed_at`` 하나가 아니라
-    ``observed_at ≤ until AND captured_at ≤ until`` 이다(``infra/observation_snapshots.py:406-408``
-    — 늦게 도착한 마크는 시장 사건 시각을 유지하되 프로세스가 실제로 알기 전에는 보이면 안
-    된다). 여기서 ``captured_at`` 을 버리면 자정 10 초 뒤에 수집된 값이 자정 평가자산에 들어가
-    W_d 가 미래를 먹는다 — 그래서 열을 함께 읽어 :func:`_value_at` 이 둘 다 대조한다.
+    Keep every sealed revision. ``_value_at`` applies its knowledge cutoff before
+    choosing a revision, so a future backfill cannot remove the earlier known row.
+    Legacy rows have unknown physical clocks and retain captured-at fallback.
     """
     connection = _connect_readonly(path)
     if connection is None:
         return {}, {}
     try:
-        rows = connection.execute(
-            "SELECT symbol, observed_at, captured_at, mark_price, regime FROM "
-            "observation_snapshots ORDER BY symbol, observed_at"
-        ).fetchall()
+        with observation_read_snapshot(connection) as cursor:
+            columns = {row["name"] for row in cursor.execute(
+                "PRAGMA table_info(observation_snapshots)"
+            )}
+            clocks = {"written_at", "visible_at"} & columns
+            if clocks and len(clocks) != 2:
+                raise sqlite3.DatabaseError("unsupported partial observation knowledge-clock schema")
+            clause, args = _observation_visibility(None, has_clocks=bool(clocks))
+            clock_columns = ", written_at, visible_at" if clocks else ""
+            rows = cursor.execute(
+                "SELECT symbol, observed_at, captured_at, mark_price, regime" + clock_columns
+                + " FROM observation_snapshots WHERE " + clause
+                + " ORDER BY symbol, observed_at, captured_at, seq", args,
+            ).fetchall()
     except sqlite3.Error as exc:
         logger.warning("quant report cannot read observation snapshots: %s", exc)
         return {}, {}
@@ -2309,18 +2433,20 @@ def _read_observations(
         symbol = str(row["symbol"]).upper()
         at = float(row["observed_at"])
         captured = float(row["captured_at"])
-        mark = _optional_float(row["mark_price"])
-        if mark is not None and mark > 0:
-            times, values, stamps = marks.setdefault(symbol, ([], [], []))
-            times.append(at)
-            values.append(mark)
-            stamps.append(captured)
+        knowledge = max([captured] + [float(row[name]) for name in clocks if row[name] is not None])
+        try:
+            mark = _optional_float(row["mark_price"])
+        except (TypeError, ValueError):
+            mark = None  # Malformed legacy mark is still a superseding observation.
+        times, values, stamps = marks.setdefault(symbol, ([], [], []))
+        times.append(at)
+        values.append(mark if mark is not None and mark > 0 else None)
+        stamps.append(knowledge)
         regime = _optional_text(row["regime"])
-        if regime:
-            times_r, values_r, stamps_r = regimes.setdefault(symbol, ([], [], []))
-            times_r.append(at)
-            values_r.append(regime)
-            stamps_r.append(captured)
+        times_r, values_r, stamps_r = regimes.setdefault(symbol, ([], [], []))
+        times_r.append(at)
+        values_r.append(regime)
+        stamps_r.append(knowledge)
     return marks, regimes
 
 
@@ -2529,19 +2655,17 @@ def _market_return(
 def _value_at(series, at: float):
     """``at`` 시점에 **그 프로세스가 실제로 들고 있던** 마지막 관측. 없으면 None.
 
-    두 시계를 다 대조한다(``observed_at ≤ at`` **그리고** ``captured_at ≤ at``) — 관측 원장이
-    라이브에서 쓰는 그 PIT 계약 그대로다(``infra/observation_snapshots.py:406-408``). 시장
-    사건 시각만 보면, 자정 직전에 일어난 일이지만 자정 뒤에 수집된 행이 자정 좌표에 섞인다.
-    관측시각 역순으로 내려가며 수집시각이 늦은 행을 건너뛴다(백필 행은 보통 소수라 첫 후보에서
-    끝난다).
+    Both observed and knowledge times must be <= at. Within an observed coordinate,
+    captured time then seq rank revisions. Skip future knowledge first; a known
+    None returns immediately, suppressing an older valid mark or regime.
     """
     if not series:
         return None
-    times, values, captured = series
+    times, values, knowledge = series
     index = bisect_right(times, at)
     while index > 0:
         index -= 1
-        if captured[index] <= at:
+        if knowledge[index] <= at:
             return values[index]
     return None
 

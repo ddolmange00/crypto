@@ -1678,3 +1678,13 @@ END_OF_S07_PREMAP
 > 관측 평면**에서 Σ̂ 를 추정하므로(같은 `_ObservationCovarianceSource` 를 `build_runtime` 이 주입) 아카이브
 > 커버리지 문제는 발생하지 않는다. **BNB 부재는 실재**(데이터셋 없음) → 5심볼 공동 Σ̂ 의 리플레이 재현
 > 불가, 라이브는 영향 없음.
+
+## 2026-09-13 — 진입 게이트 스케일러 판정표 (포인터)
+
+06 리스크 레인의 진입 차단 게이트(`risk/engine.py`·`risk/sizing.py`·`risk/management.py`·`infra/kill.py`)
+행은 **진입 레인 전 구간과 한 표로** 유지한다(층별 분산 시 같은 임계의 3소비자 비대칭을 못 본다):
+[`01_flow_V3/05_entry/research.md` §2026-09-13 진입 게이트 인벤토리 → 스케일러 판정표 (G1)](../05_entry/research.md).
+요지 = 06 의 hard-block 은 대부분 **안전 불변식(kill·리스크 캡·증거금·청산거리·거래소 제약)이라 제외**
+이고, 전환 판정 대상은 `size_below_economic_floor`(`risk/sizing.py:644-650`)·`hazard_shrunk_to_dust`
+(`:608`)·`entry_region_verdict` 3소비자뿐이다. hazard 다이얼(`risk/hazard_sizing_policy.py`)은 이미 연속이며
+PRINCIPLES §3-O④ 의 잔재는 다이얼이 아니라 **다이얼의 착지점(경제 바닥)**에 있다.

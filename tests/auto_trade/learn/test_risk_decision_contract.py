@@ -83,6 +83,34 @@ def _store(tmp_path) -> SqliteRiskDecisionStore:
     return SqliteRiskDecisionStore(tmp_path / "risk_decisions.sqlite3")
 
 
+def test_read_only_risk_source_preserves_database_and_cannot_record(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "risk source.sqlite3"
+    writer = SqliteRiskDecisionStore(path)
+    original = _allowed()
+    writer.record(original)
+    with sqlite3.connect(path) as connection:
+        before = tuple(connection.iterdump())
+    monkeypatch.setattr(SqliteRiskDecisionStore, "_initialize", lambda self: pytest.fail("read migrated source"))
+    reader = SqliteRiskDecisionStore(path, read_only=True)
+    assert reader.records() == [original] and reader.count() == 1
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        reader.record(_record(intent_id="another"))
+    with sqlite3.connect(path) as connection:
+        assert tuple(connection.iterdump()) == before
+
+
+def test_read_only_risk_source_never_creates_missing_file_or_capture_writer(tmp_path):
+    path = tmp_path / "missing.sqlite3"
+    with pytest.raises(FileNotFoundError):
+        SqliteRiskDecisionStore(path, read_only=True)
+    assert not path.exists()
+    manifest = SqliteCaptureCompletenessManifest(tmp_path / "capture.sqlite3")
+    with pytest.raises(ValueError, match="capture writes"):
+        SqliteRiskDecisionStore(path, read_only=True, capture_manifest=manifest)
+    assert not path.exists()
+
+
 def test_risk_source_receipts_distinguish_write_duplicate_and_logical_conflict(
     tmp_path,
 ) -> None:

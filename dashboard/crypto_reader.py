@@ -2213,6 +2213,21 @@ def _read_v3_account(
     verdicts_by_pid, verdicts_ok, verdicts_reason = _read_exit_verdicts_by_position(
         _learning_db, exit_pids,
     )
+    # Pure read-only reader: its visibility cutoff and source digest authorize only
+    # the capture fields. Historical verdicts and the sampled-R diagnostics stay intact.
+    from auto_trade.learn.attribution import CASH_CAPTURE_KEYS
+    from auto_trade.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture
+    captures_by_pid: dict[str, dict] = {}
+    capture_read_error = None
+    if exit_pids and Path(_learning_db).exists():
+        try:
+            captures_by_pid = {
+                p["position_id"]: p for p in read_reviews_with_cash_capture(_learning_db, as_of=now)
+                if p.get("capture_metric_version") == "cash_capture.v2"
+                and p.get("position_id") in exit_pids
+            }
+        except (sqlite3.Error, ValueError, KeyError, TypeError, IndexError, ExitReviewConflict) as exc:
+            capture_read_error = f"{type(exc).__name__}: {exc}"
 
     # ── 열린 포지션의 진행 R(현재·MFE·MAE) — 같은 저널을 열린 pid 로 한 번 더 읽는다.
     # 봇은 이 셋 중 MFE 만 durable 필드(``peak_favorable_price``)로 갖고, 현재 R·MAE 는 관리 tick
@@ -2289,8 +2304,15 @@ def _read_v3_account(
             "mfe_r": mfe,
             "realized_net_r": realized,
             "fill_net_r": e.get("net_r"),
-            "capture_ratio": capture,
-            "capture_note": cap_note,
+            # This read-model has sampled EntryR extrema, not an executable cash
+            # path. Preserve its old diagnostic separately; do not resurrect a
+            # ratio the versioned exit-review producer intentionally leaves null.
+            "capture_ratio": None,
+            "capture_note": cap_note or "현금 청산 경로 미기록 — 포획률 미측정",
+            "capture_status": "unavailable",
+            "capture_coverage": "decision_sampled_r_only",
+            "legacy_capture_ratio": capture,
+            "legacy_capture_basis": "realized R / decision-sampled price MFE R",
             "has_add": has_add,
             "suppressed_unique": core.get("suppressed_unique") or [],
             "design_targets": targets,
@@ -2300,6 +2322,15 @@ def _read_v3_account(
             "verdict": verdicts_by_pid.get(pid),
             "regret_status": _REGRET_PENDING,
         }
+        cash_capture = captures_by_pid.get(pid)
+        if cash_capture is not None:
+            e["review"].update({k: cash_capture[k] for k in CASH_CAPTURE_KEYS if k in cash_capture})
+            e["review"]["capture_note"] = (
+                "관측 호가 청산 표본과 종결 현금 비교 — 관측 사이 최대값은 미확인"
+                if cash_capture["capture_status"] == "available"
+                else f"현금 포획률 미측정: {cash_capture['capture_reason']}"
+            )
+        e["review"]["capture_read_error"] = capture_read_error
 
     daily_map: dict[str, list[float]] = {}  # date -> [net_pnl_sum, count]
     total_closed = 0
@@ -2712,6 +2743,81 @@ def _read_briefing_observations(now: datetime | None = None) -> dict[str, Any]:
     }
 
 
+def _read_macro_history(path: Path | None = None, *, now: datetime | None = None) -> dict[str, Any]:
+    """Read current-vintage monthly references without claiming release-time knowledge."""
+    target = path or Path(__file__).resolve().parents[1] / "data" / "reference" / "macro_monthly_history.sqlite3"
+    cutoff = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    result = {"schema":"macro_monthly_history.v1", "available":False, "series":[],
+              "reason":None, "as_of":cutoff, "observational_only":True,
+              "note":"최신 수집 vintage의 월별 참고자료. 과거 발표시각에 알려졌던 값이 아니며 예상치를 추정하지 않습니다."}
+    if not target.exists():
+        result["reason"] = "월별 역사자료 미확보"
+        return result
+    connection = None
+    try:
+        connection = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+        rows = connection.execute("SELECT payload_json FROM macro_monthly_history o WHERE received_at_utc<=? AND received_at_utc=(SELECT MAX(i.received_at_utc) FROM macro_monthly_history i WHERE i.kind=o.kind AND i.received_at_utc<=?) ORDER BY kind", (cutoff,cutoff)).fetchall()
+        series = [json.loads(row[0]) for row in rows]
+        if any(s.get("schema") != "macro_monthly_series.v1" for s in series):
+            raise ValueError("monthly schema mismatch")
+        for s in series:
+            points = s.get("points") or []
+            s["coverage"] = {"start":points[0]["period"] if points else None,
+                             "end":points[-1]["period"] if points else None,"months":len(points),
+                             "actual_months":sum(p.get("actual") is not None for p in points)}
+        result.update(available=bool(series), series=series, reason=None if series else "조회 시각 이전 월별 수집자료 없음")
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        result["reason"] = f"월별 참고자료 읽기 실패: {type(exc).__name__}"
+    finally:
+        if connection is not None:
+            connection.close()
+    return result
+
+
+def _read_hyperliquid_history(path: Path | None = None, *, now: datetime | None = None) -> dict[str, Any]:
+    """All saved captures, with population/coverage changes visible; never infer flows."""
+    target = path or _v3_hyperliquid_db_path()
+    cutoff = (now or datetime.now(timezone.utc)).timestamp()
+    result = {"schema":"hyperliquid_history.v1","available":False,"history":[],"reason":None,
+              "observational_only":True,"note":"명목 변화는 가격·모집단·수집범위 변화도 포함하며 자금 유입/매수량이 아닙니다. 저장된 capture부터 표시합니다."}
+    if not target.exists():
+        result["reason"] = "공개 지갑 capture 이력 미생성"
+        return result
+    connection = None
+    try:
+        connection = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute("SELECT r.*,c.asset,c.payload_json FROM hl_capture_runs r LEFT JOIN hl_consensus c ON c.capture_id=r.capture_id WHERE r.captured_at+r.capture_span_seconds<=? ORDER BY r.captured_at,r.capture_id,c.asset", (cutoff,)).fetchall()
+        previous = {}
+        capture_count = set()
+        history = []
+        for row in rows:
+            capture_count.add(row["capture_id"])
+            asset = row["asset"]
+            if not asset or str(asset).lower().startswith("xyz:"):
+                continue
+            payload = json.loads(row["payload_json"])
+            attempted, successful = row["attempted_wallets"], row["successful_wallets"]
+            prior = previous.get(asset)
+            point = {"asset":asset,"capture_id":row["capture_id"],
+                     "captured_at":datetime.fromtimestamp(row["captured_at"],timezone.utc).isoformat(),
+                     "capture_span_seconds":row["capture_span_seconds"],
+                     "cohort_digest":row["cohort_digest"], "coverage_ratio":successful/attempted if attempted else None,
+                     "attempted_wallets":attempted,"successful_wallets":successful,
+                     "same_cohort_as_previous":None if prior is None else prior["cohort_digest"]==row["cohort_digest"],
+                     **{key:payload.get(key) for key in ("long_notional","short_notional","net_notional","notional_long_ratio","wallet_count")}}
+            previous[asset] = point
+            history.append(point)
+        result.update(available=bool(history),history=history,capture_count=len(capture_count),
+                      reason=None if history else "조회 시각 이전 크립토 포지션 capture 없음")
+    except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
+        result["reason"] = f"공개 지갑 이력 읽기 실패: {type(exc).__name__}"
+    finally:
+        if connection is not None:
+            connection.close()
+    return result
+
+
 def _read_hyperliquid_cohort(now: datetime | None = None) -> dict[str, Any]:
     """Read the latest public-wallet consensus without importing bot code.
 
@@ -2972,7 +3078,7 @@ def _read_v3_observation_snapshots(
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
     """심볼별 최신 관찰 스냅샷 → ``({SYMBOL: story}, blank_reason)`` (read-only, fail-soft).
 
-    ``latest_all`` 과 동일 의미(``seq IN (SELECT MAX(seq) GROUP BY symbol)``)로 심볼별 최신 1행을
+    저장소의 동일한 관측·개정 시각 순서와 가시성 규칙으로 심볼별 최신 1행을
     읽는다. 파일 부재/비어있음/읽기 실패는 **조용한 폴백이 아니라** 사유 문자열로 돌려준다 —
     화면이 "관찰 데이터 축적 중" 을 정직하게 표기하도록(숨김≠해결 §3-N⑤-전제).
     """
@@ -2985,13 +3091,8 @@ def _read_v3_observation_snapshots(
         return out, f"관찰 원장 열기 실패: {exc}"
     now = datetime.now(timezone.utc)
     try:
-        rows = conn.execute(
-            "SELECT symbol, observed_at, captured_at, mark_price, data_health, regime, overlays, "
-            "condition_evidence, condition_revision, level_book_quality, levels_json "
-            "FROM observation_snapshots "
-            "WHERE seq IN (SELECT MAX(seq) FROM observation_snapshots GROUP BY symbol) "
-            "ORDER BY symbol ASC"
-        ).fetchall()
+        from auto_trade.infra.observation_snapshots import latest_observation_rows
+        rows = latest_observation_rows(conn)
     except sqlite3.Error as exc:
         conn.close()
         return out, f"관찰 원장 조회 실패: {exc}"
@@ -4976,7 +5077,7 @@ def _build_news_panel(limit: int = 10) -> dict[str, Any]:
     try:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT observed_at, published_at, headline, source, url "
+            "SELECT seq, observed_at, published_at, headline, source, url "
             "FROM news_observations ORDER BY published_at DESC, seq DESC LIMIT ?",
             (int(max(1, limit)),),
         ).fetchall()
@@ -4994,6 +5095,9 @@ def _build_news_panel(limit: int = 10) -> dict[str, Any]:
     for r in rows:
         newest_observed = max(newest_observed, float(r["observed_at"] or 0.0))
         items.append({
+            "seq": r["seq"],
+            "observed_at": r["observed_at"],
+            "published_at": r["published_at"],
             "headline": r["headline"],
             "provider": r["source"],
             "url": r["url"],
@@ -5862,6 +5966,14 @@ class CryptoReader:
     def hyperliquid_cohort(self) -> dict[str, Any]:
         """Public whale/proven-trader consensus; display-only and fail-soft."""
         return _read_hyperliquid_cohort()
+
+    def macro_history(self) -> dict[str, Any]:
+        """Full monthly reference history, separate from real-time macro releases."""
+        return _read_macro_history()
+
+    def hyperliquid_history(self) -> dict[str, Any]:
+        """Read-only historical public-wallet notionals and cohort coverage."""
+        return _read_hyperliquid_history()
 
     def briefing_observations(self) -> dict[str, Any]:
         """Macro/public facts at one cutoff; display-only, PIT, and fail-soft."""

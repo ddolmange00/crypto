@@ -1,0 +1,69 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\ddolm\AppData\Local\Programs\Python\Python312\python.exe
+rootdir: C:\Users\ddolm\orca\crypto
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 9 items / 8 deselected / 1 selected
+
+tests/auto_trade/app/test_manage_campaign_execution.py::test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add FAILED [100%]
+
+================================== FAILURES ===================================
+___ test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add ___
+
+campaign = namespace(assembled=AssembledRuntime(controller=<auto_trade.app.runtime.RuntimeController object at 0x000002720D7A3380...on_ids=(), close_position=False, last_observed_at=datetime.datetime(2026, 7, 18, 12, 0, tzinfo=datetime.timezone.utc)))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002720D9532F0>
+
+    def test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add(campaign, monkeypatch):
+        pending = _pending(campaign)
+        economics = _economics(campaign)
+        with monkeypatch.context() as patch:
+            def crash_after_commit(*args, **kwargs):
+                raise RuntimeError("fixture crash after campaign commit before dispatch")
+            patch.setattr(campaign.pipeline, "_dispatch_campaign_decision", crash_after_commit)
+            errors = []
+            totals = campaign.pipeline._execute_campaign_plans((pending,), _lease(campaign.assembled), _ADD_NOW, errors)
+            assert totals["added"] == 0 and len(errors) == 1
+            assert "fixture crash after campaign commit" in errors[0][1]
+        first, = _receipts(campaign)
+        assert json.loads(first["decisions_json"])[0]["action"] == ManageAction.ADD_PARTIAL.value
+>       assert _economics(campaign) == economics
+E       AssertionError: assert {'shadow_acco..., ...},), ...} == {'shadow_acco..., ...},), ...}
+E         
+E         Omitting 4 identical items, use -vv to show
+E         Differing items:
+E         {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E         
+E         Full diff:
+E           {...
+E         
+E         ...Full output truncated (122 lines hidden), use '-vv' to show
+
+campaign   = namespace(assembled=AssembledRuntime(controller=<auto_trade.app.runtime.RuntimeController object at 0x000002720D7A3380...on_ids=(), close_position=False, last_observed_at=datetime.datetime(2026, 7, 18, 12, 0, tzinfo=datetime.timezone.utc)))
+crash_after_commit = <function test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add.<locals>.crash_after_commit at 0x000002720D7A6E80>
+economics  = {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl':...f737f995139cf1bc07a2c44d279175', 'parent_position_id': 'scenario-a2300aaaef54656bba5d:leg-1:BTCUSDT:long', ...},), ...}
+errors     = [('v3e-5eb3273c9826bb63e1d1178b', 'RuntimeError: fixture crash after campaign commit before dispatch')]
+first      = {'trade_campaign_id': 'campaign-85167306bf23f476496c54a0bfda890cc9f737f995139cf1bc07a2c44d279175', 'revision': 1, 'the...d': 'thesis-a2300aaaef54656b', 'input_digest': '9f62ba19bb69f2b3652a401b5e1efc8316b4ccfcbdaf179fb084db34b8f43af0', ...}
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x000002720D9532F0>
+patch      = <_pytest.monkeypatch.MonkeyPatch object at 0x000002720D8B62D0>
+pending    = _PendingCampaignPlan(position=OpenProtectedPosition(entry_client_order_id='v3e-5eb3273c9826bb63e1d1178b', entry_projec...lability=(), market_evidence=None), evidence_digest='5b7d276e5ef8c5a167c9c0263874b77465fa33b1cd7e132cfcf43e2af796ca8a')
+totals     = {'flattened': 0, 'reduced': 0, 'rearmed': 0, 'partial': 0, ...}
+
+tests\auto_trade\app\test_manage_campaign_execution.py:220: AssertionError
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add
+======================= 1 failed, 8 deselected in 2.19s =======================

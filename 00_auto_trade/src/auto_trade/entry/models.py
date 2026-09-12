@@ -31,6 +31,28 @@ def _aware(value: datetime, name: str) -> None:
 
 
 @dataclass(frozen=True)
+class ValidationCursor:
+    """Contiguous closed-bar proof, separate from a leg's lifecycle revision.
+
+    The digest binds the predicate and its immutable inputs. A different digest
+    cannot reuse this proof. Availability is a knowledge clock, never bar time.
+    """
+
+    contract_digest: str
+    timeframe: str
+    evaluated_through: datetime
+    available_at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("contract_digest", "timeframe"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _aware(self.evaluated_through, "evaluated_through")
+        _aware(self.available_at, "available_at")
+        if self.available_at < self.evaluated_through:
+            raise ValueError("validation availability cannot precede evaluated bars")
+
+
+@dataclass(frozen=True)
 class TriggerEvidence:
     frame_id: str
     observed_at: datetime
@@ -143,4 +165,4 @@ def target_near_edge(intent: EntryIntent) -> Optional[float]:
     return band.low if intent.side is Side.LONG else band.high
 
 
-__all__ = ["EntryIntent", "TriggerEvidence", "target_near_edge"]
+__all__ = ["EntryIntent", "TriggerEvidence", "ValidationCursor", "target_near_edge"]

@@ -477,3 +477,87 @@ python3 scripts/diagnostics/safety_invariant_check.py
 
 ### 미확인
 WeaponManifest·composition·startup coordinator·AuthorityVersionStore 전부 코드 미존재(설계 확정만) — 00 구현은 03 S9·10 I3c/I5b 착지 후. CadencedLoop의 supervisor 등록 방식 = composition 부재로 조건부 flag.
+
+
+<a id="dx00"></a>
+## 2026-09-11 DX00 다음 GOAL 인수
+
+**목적:** 중앙 `PLAN.md#desk-exposure-goal`의 DX00~09와 기존 잔여 큐를 zero-context에서 실행한다.
+09-11 대표님 명시 GOAL로 착수했다. baseline806파일·원문해시·실행 경로·S12 RUNNING을 인수했다.
+공급 권한과 실제 수신/운영 반영은 진행 중이다. [실행 근거](../../pipeline/results/session_20260911_desk_exposure_execution.md).
+
+- [ ] 1. PHASE→CHECKLIST→중앙 DX→각 오너 plan→
+  `pipeline/results/session_20260911_desk_scenario_exposure.md`와 이전 algorithm_continuation 인계를 읽는다.
+  source.docx SHA256 `92b533eae43b04127080abaaeb4813f3b19a3d57e95207d16c714b0cbb24f33d` 및
+  원문 P001~P385·참조 이미지·requirements coverage를 bundle에서 확인한다.
+- [ ] 2. git dirty·실제 source/테스트 hash·설정 구조를 확인한다. 기존 엔진8011/1skip·소비자347은
+  이전 동결 소스의 증거이며 현재 새 작업의 회귀 결과가 아니다. 사용자가 바꾼 내용을 되돌리지 않는다.
+- [ ] 3. 11 replay의 DX08 절에 따라 기존 S12 고정 A/B 실제 상태를 판정한다. 원 PID를 생성시각/command line 없이
+  신뢰하지 않는다. 실행중·미확인·완료·실패를 나누고 중복 기동하지 않는다. running이면 독립 DX01/07 준비를 계속한다.
+- [ ] 4. provider별 공식 문서·보유권한·실응답·payload·보존 시작·coverage inventory를 DX01에 채운다.
+  현재 무료/유료 선호와 credential 보유는 미확인이다. 답이 없으면 기존 보유 우선, 새 구매/발급은 하지 않는다.
+  단순 '키 있나요'로 모든 작업을 멈추지 말고 parser/저장/무료 원천/fixture/UI/엔진 구현을 병행한다.
+- [ ] 5. 현재 제공되는 shell/인라인 함수, engine 조립, 장기 process의 resource budget을 확인하고
+  task_packet으로 영향 파일을 고정한다. live 자원 probe는 `safe-probe`, UI는 `impeccable`을 적용한다.
+
+```powershell
+.venv/Scripts/python.exe -B scripts/research/session_bootstrap.py --latest 3
+.venv/Scripts/python.exe -B scripts/research/task_packet.py --goal 'DX data scenario exposure campaign integration' --paths 00_auto_trade/src/auto_trade/observe/models.py 00_auto_trade/src/auto_trade/scenario/models.py 00_auto_trade/src/auto_trade/risk/models.py 00_auto_trade/src/auto_trade/manage/models.py 00_auto_trade/src/auto_trade/app/bootstrap.py scripts/ops/crypto_desk.py scripts/ops/desk/shell.html
+```
+Expected: 현재 phase/인수경로와 실제 영향·검수 역할 출력. 이 명령은 구현/운영 상태 검증을 대신하지 않는다.
+
+<a id="dx07"></a>
+## 2026-09-11 DX07 Desk의 같은 시점 데이터 조립
+
+**Files:** `scripts/ops/crypto_desk.py:1608`, `scripts/ops/desk_data.py`,
+`scripts/ops/desk/shell.html`, `dashboard/crypto_reader.py`, `dashboard/desk_interpretation.py`,
+`00_auto_trade/src/auto_trade/app/bootstrap.py`, `app/scan.py`, `app/watch.py`, `app/manage_execution.py`.
+UI 세부 구현과 테스트는 `DESIGN_DESK_V2.md#desk-image-20260911`의 DX07을 소유 계약으로 삼는다.
+
+- [ ] source→snapshot→MarketEvidenceState→ScenarioHypothesis→TradeCampaignView/ExposureTarget→Desk read model을
+  명시 dependency injection으로 연결한다. 읽기 요청 때문에 새 store/collector를 중복 기동하지 않는다.
+- [ ] source의 빠른 tick, 중간 positioning, 느린 onchain/cohort를 각 원래 cadence로 수집·캐시한다.
+  화면 3초 poll을 onchain freshness라고 표시하지 않는다. 엔진 결정시점과 현재 조회값의 차이도 함께 보여준다.
+- [ ] `/api/observe`·`/api/trade` 확장 필드의 source digest/as_of를 보존하고 원천 조회는 서버에서 수행한다.
+  새 endpoint는 조회용 serializer만; UI 클릭으로 vendor 가입/계정조회/주문이 발생하지 않는다.
+- [ ] 기존 GET/POST·권한·origin·poll 취소·단일인스턴스·graceful shutdown/lease를 유지한다.
+  리포트의 예시 비율·threshold를 UI에서 계산해 engine에 전달하지 않는다.
+
+<a id="dx09"></a>
+## 2026-09-11 DX09 통합·회귀·최종 인계
+
+- [ ] 1. DX01~06과 S06/S10/S11/S12/S13~S18의 **중앙 체크박스 및 실제 잔여 계약**을 대조한다.
+  같은 S13/S15 작업을 DX 작업과 중복 구현하지 않는다. 미완료/외부의존/평가불가를 항목별로 남긴다.
+- [ ] 2. fixture에서 Observe→의견→Scenario→Entry→Risk→Execute→Manage→Learn을 실제 조립해
+  partial/add/reduce/re-add/hedge/kill/expiry/restart·cash 대사를 검증한다. dead helper만으로 완료하지 않는다.
+- [ ] 3. 관련 테스트→엔진 전체→Desk/복기 소비자→실브라우저의 순으로 검사한다.
+  source/test hashes를 각 실행 전후와 실행 간 비교하고 변경됐다면 결과를 동일 버전으로 합산하지 않는다.
+- [ ] 4. review-priority는 데이터 인과성·포지션/현금 2렌즈와 기존 deep/indie-review를 적용한다.
+  unavailable 채널·실행 실패·모델 계열·findings의 accepted/rejected/uncertain 근거를 기록한다.
+- [ ] 5. 기존 §15.5 위임과 최신 대표님 지시 범위에서 필요한 paper/Desk 반영을 수행한다.
+  포지션·pending·kill·source identity·복구·정기 발화가 실제 반영됐는지 확인한다. 스키마 migration은
+  백업·fixture 이행 결과·single instance/복구 증거를 먼저 마련한다. 이번 계획 세션에는 실행하지 않는다.
+  - 09-13 S16 정기 pickup은 기존 registry/실제24h start·done·receipt로 확인했다. 새 scheduler가
+    필요한 상태는 아니다. 일부 thread/job 중복은 기존 slot 소유 규약의 skip이며 신규 생산 성공과
+    구분한다. Direction 예약 실패92건과 LLM 마지막 full-cycle 오류의 회복 검증은 남아 있다.
+    [읽기 전용 감사](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/s16_control/results.md).
+  - OI 발표와 최신 가격의 서로 다른 5m 창을 비교하는 코드 반례를 수정했다. 기존600s 신선도 범위의
+    과거 확정봉을 충분히 읽고 13개 OI 시각에 정확히 대응시킨다. 늦은 발표 뒤 반대 가격·중간봉 누락
+    반례 포함 방향 축53 passed, 공용 freshness 상한 재사용 후 표적3 passed. 원 운영 ValueError와의
+    직접 일치·자연 예약 재실행 회복은 미확인이다. [출력](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/verification/s16_oi_alignment.txt).
+- [ ] 6. 원문 requirement coverage·실제원천 표본·모델/현금/시점·5화면 증거와 다음 조건을 같은 세션 결과에 남긴다.
+  Phase는 검증된 milestone만, CHECKLIST는 지시별 한 줄만 동기화한다.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade
+.venv/Scripts/python.exe -m pytest -q tests/test_crypto_desk.py tests/test_crypto_dashboard_app.py tests/test_desk_direction_axes.py tests/test_desk_historical_series.py tests/test_desk_interpretation.py tests/test_desk_time_axis.py tests/test_desk_route_contract.py tests/test_daily_self_review.py tests/test_hyperliquid_dashboard.py
+node tests/desk_chart_harness.mjs
+node tests/desk_navigation_harness.cjs
+.venv/Scripts/python.exe -B scripts/diagnostics/safety_invariant_check.py --paths 00_auto_trade/src/auto_trade scripts/ops/crypto_desk.py dashboard/crypto_reader.py
+```
+위 명령의 pass 수는 실행 후만 기입한다. 느린 회귀를 중단했다면 통과가 아니다.
+브라우저 실제 width/state 검증은 Desk §23에 따른다. 기존 `scripts/ops/desk`의 dormant 테스트와 실제 UI 결과를 구분한다.
+
+**종료 판정:** 모든 구현/검증 결과가 있는 항목은 complete, 구독/새 키/접근권한 미충족은 blocked_external,
+OOS 표본 부족·효과 불확실은 INCONCLUSIVE, 사용자가 하지 말라고 한 범위는 명시 보류다.
+전체 GOAL을 자료명세/예쁜 화면/표적 테스트 성공으로 축소하지 않으며, 자원·사용시간만으로 완료 선언하지 않는다.

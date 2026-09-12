@@ -575,3 +575,274 @@ scan persistence, replay provenance를 관련 테스트로 잠근다.
 - [x] cold-start6red/보관 경계2red 재현 후 cascade+capture61passed, observe+bootstrap+scan1103passed.
   실제 capture 경합과 동일 bucket 두 번 수신도 이전 커밋/현행 함수 대조로 확인했다.
 - 검수·재기동·최종 전체 회귀 근거는 [S12 통합 세션 §15](../../pipeline/results/session_20260909_s12_total_cost_execution.md)에 둔다.
+
+## 2026-09-11 S11 연결 종료 계약 보완
+
+- [x] 실제 stream 종료를 알게 된 시점에 연결 epoch를 즉시 닫는다. 정상 종료·예외·취소 뒤
+  socket cleanup/backoff의 await 중 과거 epoch로 새 닫힌 분을 NO_EVENT로 판정하지 않는다.
+  기존 하나의 collector·locked read·cold-start·partial abstain·전략 임계는 유지한다.
+- [x] 기존 `_loop`를 fake async connection/clock으로 실행해 분 경계·종료·재연결을 재현한다.
+  수정 전 반례와 수정 후 cascade/capture/연결 소비 경계 검증을 같은 증거 묶음에 보존한다.
+- scope = `observe/sources/binance_ws.py`, `tests/auto_trade/observe/test_cascade.py`.
+  실제 collector·운영 DB를 사용하지 않는다. fullengine7669/1skip 이후 변경으로 별도 식별한다.
+- 당시 후속으로 남긴 typed coverage witness·동일 watermark revision·재시작 폐기 경계 보존은
+  아래 관측 개정 계약에서 구현·검증했다. 이 연결 종료 검증만으로 전체 패밀리 완료를 주장하지 않는다.
+  [S11 조사 근거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_contract_mapping.md).
+- 결과: red7→green0, lead 관측·부팅·스캔1,140 passed, 659파일 검증 중 변경0. sol 독립3/122 및
+  watcher 취소 경합 검수 accepted 결함0. 이전 전체 회귀와 별도인 두 파일 변경이다.
+  [반례·변경·검증](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_disconnect/results.md).
+
+## 2026-09-11 S11 관측 개정·영속 근거 계약 (구현·검증 완료, 패밀리 잔여)
+
+- 목적: 같은 coherent watermark에서 바뀐 외부 관측을 잃지 않고 당시 판정과 함께 보존한다.
+  `ForceOrderRead`와 `LiquidationCascadeFact`를 기존 leaf model로 이동(기존 import 경로 alias 유지)하고
+  `MarketConditionSet`에 typed fact를 연결한다. 대표 snapshot/비전수·원 집계 양쪽·receipt·연결 epoch·
+  폐기 경계를 기록한다. 집계 수식, threshold, 전략 roster는 이 작업에서 바꾸지 않는다.
+- identity: builder는 존재하는 typed 외부 witness를 frame identity에 포함한다. 관측 revision은
+  scenario geometry/semantic revision과 별개이며 신규 주문 경로 또는 대기창 초기화 계약이 아니다.
+- store: `observation_snapshots`의 기존 행/seq/열 값을 보존하는 원자적 schema migration으로
+  UNIQUE를 `(symbol, observed_at, frame_id)`로 확장한다. 동일 frame 재기록은 no-op, 같은 watermark의
+  새 frame은 append한다. nullable `condition_witnesses_json`, `written_at`, `visible_at`를 추가한다.
+  새 행은 source COMMIT 이후 seal하고, 중간 장애 행은 재시작 당시 clock으로 seal한다. legacy의
+  unknown physical clock을 조작하지 않는다. actual runtime/replay의 exchange clock을 주입한다.
+- reads: latest는 watermark→captured_at→seq 순서다. observed/captured/written/visible cutoff를 먼저
+  적용하고 개정을 선택하며 최신 NULL 가격은 과거 값을 되살리지 않는다. schema probe와 SELECT를
+  같은 read snapshot에 묶어 migration 경합도 차단했다. Desk/Telegram·replay/일일 리포트까지 연결했고
+  일일 census는 frame revision과 고유 관측 수를 구분한다. 저장 실패는 기존 fail-soft이다.
+- covariance: 정확한 가격 panel과 stress 표본 구성을 cache key에 반영해 동일 watermark 가격 수정과
+  기간 만료가 과거 추정값에 가려지지 않도록 보완했다.
+- restart: 보관 기간(기본3일)의 최신 유효 raw read를 스트리밍으로 찾아 cutoff/폐기 경계/identity만
+  복구한다. 새 오류·NULL·손상 witness가 이전 복구 근거를 지우지 않으며 전체 행 수 제한은 없다.
+  과거 bucket·coverage는 되살리지 않는다. 신규 연결은 신규 epoch이며 downtime은 NO_EVENT가 아니다.
+- 검증: TEMP SQLite에서 legacy migration 원본 보존, 동일 frame 중복/동시 append, 같은 watermark
+  두 판정, 과거 cutoff, COMMIT/seal 장애·재시작, empty/full/partial/future/discarded read를 검증한다.
+  `tests/auto_trade/observe`, observation store, scan/bootstrap, markout/covariance 소비 경계를 실행한다.
+  운영 collector/DB/봇은 사용하지 않는다. 증거는 기존 continuation bundle의 `s11_witness/`에 둔다.
+
+- 최종 검증: **엔진7740 passed/1 skipped + 소비자347 passed**, 663파일 각 실행 전후·실행 간 동일.
+  skip은 Windows symlink 권한 부족이다. raw-less 미래 시각·schema 경합·복구/신선도 반례를 보완하고
+  작성자 외 맥락 독립 검수로 재확인했다. S11 패밀리 전체·집계 의미·수익 우위는 완료 범위가 아니다.
+  [검증·검수 종결](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_witness/results.md).
+
+## 2026-09-11 S11 대표 snapshot 원문·중복·집계 의미 (해당 계약 검증 완료)
+
+- 목적: forceOrder 수신 원문에서 판정·저장까지 자료의 경제 단위와 중복 의미를 보존한다.
+  기존 수집기 → `ForceOrderRead` → cascade → frame → observation store 경로를 확장한다.
+  S12 고정 역사 A/B 소스·입력은 별도 동결되어 있으며 이 작업으로 교체하지 않는다.
+- 공식 원문에서 `l`은 마지막 체결 수량, `z`는 누적 체결 수량, `ap`는 주문 평균가,
+  `q`는 원주문 수량임을 재확인했다. `l * ap`는 관측용 추정치이며 실제 개별 체결액이나
+  전수 청산액의 하한으로 주장하지 않는다. 원주문 수량·지정가 fallback으로 결측을 채우지 않는다.
+- 기존 v3 witness는 그대로 해석하고 새 계산 버전을 분리한다. 고유 snapshot 원문·첫 수신 시각,
+  중복 횟수·집계 전 양방향 추정치를 typed witness에 결속한다. 식별자는 전체 snapshot 내용과
+  사건 시각에 근거하며, 공개되지 않은 order/trade ID 또는 snapshot 사이 누적 차액을 추정하지 않는다.
+- 양방향 집계 뒤 기존 50M 상한을 같은 비율로 적용해 수신 순서로 우세 방향이 뒤집히지 않게 한다.
+  누락·오류·미래 수신·보관 밖 자료·재연결의 불확실성은 기존 abstain/폐기 경계에 전달한다.
+  새 collector·주문 경로·env 토글·전략 임계·로스터 변경은 없다.
+- 작성 = Sartre(collector/model 및 해당 observe 테스트), 검수 = Einstein(실행 반례),
+  Euclid(산술·식별 가능성), lead(저장·복구·통합). 사용 가능한 동일 Astra 계열의 맥락 독립 검수이며
+  Sol/Terra/Luna 또는 서로 다른 모델 계열 검수를 수행했다고 주장하지 않는다.
+- 검증: 보존된 7926/1skip 소스에서 red, 수정 소스에서 observe/capture/store 및 관련 소비 경계;
+  TEMP SQLite에서 원문 round-trip·동일 watermark 개정·과거 cutoff·재시작을 실행한다.
+  최종 전체 회귀·소비자 검증은 소스 동결 후 실행한다. 실제 실행 결과 전 완료로 표시하지 않는다.
+  근거 경로: `pipeline/results/session_20260911_algorithm_continuation_bundle/s11_snapshot_semantics/`.
+
+
+실행 결과: 작성자 최종129 passed·독립 QA 최종6그룹·저장/실제 부팅 재시작 경계와 **엔진7991 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 기반7926 소스의 실제 중복5.2M 반례를2.6M으로 교정했고, v3 고정 evidence ID를 보존했다. 초기 검수의 두 malformed read 예외도 별도 red→green→독립 재검증으로 종결했다. [증거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_snapshot_semantics/results.md).
+
+다음 S11 교정 계약: capture의1초 허용 오차는 보존하되 판단은 실제 source event_time<=as_of인 표본만 쓴다. 현재 funding grid의 최신행 선택 전에 미래 source를 제외하여 같은 grid의 유효한 이전 표본을 유지한다. 실제 TEMP store→reader(default min-n20)→funding_crowding에서 +0.5초 표본이 rank0.05→1.0, not_fired→fired를 만들었다. 아직 교정 완료가 아니며 S12 frozen 입력의 도달성도 별도 확인한다. 실제 현금 FundingSettlementFact 경로와 8시간 표본의 의미 보강은 이 시점 결함과 구분한다. [원 재현](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_funding_causality/initial_probe.json).
+
+
+### 09-11 펀딩 source 시점 S0 — 해당 결함 검증 완료
+
+capture의1초 허용 오차는 보존하며 두 funding query의 실제 source cutoff를 GROUP BY/최신행 선택 전에 적용했다. 같은 grid의 과거 causal 표본·물리 availability를 유지하며 reader도 미래 최신 raw clock/대표값을 통계·증거에서 제외한다. 기반14fail/36pass→관련97pass, 독립 raw-row oracle·엔진8011 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일. 실제 정산 cash 경로·임계·로스터·운영 runtime은 바꾸지 않았다. 이로써 위 진행 중 S0 표기를 종결하며 펀딩 표본의8시간 grid 의미 정리는 후속으로 남긴다. [근거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_funding_causality/results.md).
+
+
+<a id="dx01"></a>
+## 2026-09-11 DX01 실데이터 공급·시점·coverage 계약
+
+> 명시 GOAL 구현 진행 중. 원천 타입/store·공급자 parser/transport·native response sink→catalog→scan과 읽기 전용 Desk를 연결했다.
+> 실운영 coverage/권한과 동일 point raw receipt 개정 보완은 진행 중이다. [실행 근거](../../pipeline/results/session_20260911_desk_exposure_execution.md).
+> Goal: 이미지와 DOCX §4/§11에 필요한 실제 데이터를 같은 관측 원장으로 연결한다. 현재 운영 수집 성공은 미확인이다.
+
+### 읽을 코드와 변경 소유권
+
+- 기존 생산자: `00_auto_trade/src/auto_trade/observe/sources/binance_rest.py:940` positioning_fields,
+  `binance_ws.py:173` ForceOrderCollector, `observe/capture.py:326`, `observe/hyperliquid_collector.py:41`.
+- 기존 저장/소비: `infra/flow_observations.py`, `infra/observation_snapshots.py`,
+  `infra/hyperliquid_observations.py`, `app/scan.py:1831`, `app/flow_reader.py`,
+  `scripts/ops/desk_data.py:5665` _lsr_axes / :6240 record_direction_feed,
+  `dashboard/crypto_reader.py:2777` hyperliquid_history. 위 경로의 `infra/`와 `app/`는 `00_auto_trade/src/auto_trade/` 아래다.
+- 공통형 확장: `observe/models.py`, `observe/source_fields.py`. 새 공급자는 기존 sources 디렉터리에
+  `coinglass_source.py`, `onchain_source.py`를 추가할 수 있다(신규 계획 경로). vendor transport는 `infra/market_data.py`의
+  무인증 Binance 경로와 섞지 않고 명시된 데이터 host/path/header만 가진 요청형으로 같은 관측 기반에 흡수한다.
+  사용자 키는 fixture·브라우저·로그·query URL에 담지 않는다. 기존 Binance credential 거부 테스트는 그대로 통과시킨다.
+
+### 공급 및 정규화 계약
+
+| 요구 | 현재 확인된 기반 | 구현할 차이·외부 의존성 |
+|---|---|---|
+| 전체 롱숏 계좌비 | global-account producer·Desk 축 존재 | 계좌수 기준 비율·분모·period·timestamp를 저장하고 최신값/변화를 나눔 |
+| 상위 계좌비 / 상위 포지션비 | top-position 배선, top-account 요청 제외 assertion 존재 | 둘을 별도 metric으로 수집. 최신 Binance 문서의 top-* 키 요구와 무인증 transport 충돌 해결 필요. 무키 가능하다고 가정하지 않음 |
+| 실제 청산 | representative snapshot·witness·연결 coverage·raw 보존 | 가격/시간별 관측 시계열·velocity. `exhaustive=False`와 cap 전후 의미를 유지; 관측 안 됨과 0 구분 |
+| 추정 청산 히트맵 | 해당 producer/store/renderer는 조사 범위에서 미발견 | CoinGlass v4 pair model1, Professional/Enterprise+키 필요. 가격×시간 cell, 모델버전·range·exchange·단위를 보존 |
+| OI·funding·basis | 기존 flow store/reader·mark/index·정산 producer | OI 물량/USDT를 분리; basis `(mark-index)/index`; 8h grid 관측 rate와 실제 settlement를 다른 metric으로 보존 |
+| CVD·aggressor·spot/perp | 기존 확정봉 delta/CVD·호가 기반 | 현물/선물, base qty/quote notional/비중/기울기를 분리. ±10bp OBI와 top10 depth를 혼합하지 않음 |
+| Hyperliquid 고래·트레이더 | cohort collector/store/Desk history 존재 | 기존 15분·stale30분 표본과 시점별 cohort membership 재사용. 포지션 명목 변화≠순유입; venue와 표본수 표시 |
+| 거래소 netflow·reserves·온체인 whale | 수치 producer는 조사 범위에서 미발견 | Glassnode PIT 또는 CryptoQuant. chain/asset/exchange/주소집합 revision·확정 시점·단위를 저장. 최신 주소 라벨로 과거 거래를 재분류하지 않음 |
+| stablecoin 흐름 | 뉴스 키워드가 수치 공급 계약은 아님 | supply/mint/burn와 거래소 netflow 별도. USDT/USDC·체인·중복 bridge·issuer treasury 이동을 분리; 관련 지표가 없는 심볼은 unsupported |
+
+온체인 provider는 보유 권한 내에서 하나의 metric에 하나를 선택한다. vendor 간 정의가 같다는 증거 없이
+일별 값을 서로 이어 붙이지 않는다. 최신 공식 근거·정확 경로는 이 계층 research의 DX 절을 사용한다.
+`CoinGlass 문서의 real-time`은 SLA·실제 수신 지연의 증거가 아니다. 토큰·구독 보유는 아직 미확인이다.
+가정: 응답 없는 유료 선호 질문은 기존 구독 우선·추가 구매 미승인으로 처리한다.
+
+**신규 schema 제안(실제 구현 전 dataclass/serializer로 고정):**
+
+```python
+# observe/models.py; 명칭은 기존 fact를 감싸는 공통 메타데이터이며 중복 계산 엔진이 아니다.
+@dataclass(frozen=True)
+class SourceMetricIdentity:
+    provider: str
+    metric: str
+    asset: str
+    chain: str | None
+    venue: str | None
+    population: str
+    population_version: str
+    period: str  # 표본 해상도; 5m/15m을 다른 series로 구분
+    query_definition_digest: str  # 모델 range 등 값 정의를 바꾸는 인자; 단순 pagination은 제외
+    unit: str
+    method_version: str
+
+@dataclass(frozen=True)
+class SourceAvailability:
+    identity: SourceMetricIdentity
+    observation_key: str  # series + 관측 대상 창/좌표; receipt와 독립
+    evidence_kind: str  # observation/proxy/model
+    measurement_start: datetime | None
+    measurement_end: datetime | None
+    model_issued_at: datetime | None
+    forecast_target_start: datetime | None
+    forecast_target_end: datetime | None
+    computed_at: datetime | None
+    published_at: datetime | None
+    received_at: datetime
+    available_at: datetime
+    revision_id: str
+    supersedes_revision_id: str | None
+    revision_order: int | None  # vendor 정의로 증명할 때만; 문자열 정렬/수신순서로 발명하지 않음
+    receipt_id: str
+    raw_digest: str
+    status: str  # current/stale/missing/unsupported/auth_required/rate_limited/invalid
+    coverage_basis: str  # wallets/connected_time/expected_bars/model_cells 등
+    coverage_domain_digest: str  # 모집단·기간·가격영역 및 누락 interval/cell 목록의 저장 참조
+    coverage_numerator: int | None
+    coverage_denominator: int | None
+    exhaustive: bool
+    proxy_definition_digest: str | None  # 산식·cap·집계 전후 버전
+    computation_admissibility: str  # usable/partial/unusable/unknown; freshness와 독립
+    admissibility_reason: str
+```
+
+- Consumes: 공급자의 원문과 호출 시작/수신/영속 완료 시각; 관측 또는 추정 metric의 identity.
+- Produces: 기존 snapshot/flow 원장이 참조하는 metadata+raw digest, Desk `data_catalog`/시계열.
+- 관측/발행 timestamp 없으면 received_only 사실로 남긴다. 과거 event timestamp만으로 available_at을 소급하지 않는다.
+  Glassnode computed_at도 API 공개 시각과 같다고 가정하지 않는다. DX08의 historical 가시성 등급을 함께 저장한다.
+- raw response append→정규화 검증→capture 완료→가시화 순서. 동일 응답 digest는 중복 fact/증거 점수를 늘리지 않으며,
+  수정값은 revision으로 추가한다. 관측 창 종료 후 공개되는 값은 당시 창에 선반영하지 않는다.
+- measurement는 이미 발생한 입력의 관측창이고 forecast target은 모델이 설명하는 미래 대상창이다.
+  observation/proxy의 실제 관측 종료가 decision_at 이후이면 제외한다. model은 확인된 issued/published/available
+  시각이 cutoff 이내일 때 미래 forecast target을 가질 수 있다. 미래 target을 실제 미래 관측으로 간주하거나
+  반대로 실제 미래 관측을 모델로 바꿔 허용하지 않는다. 모델 입력창이 미공개이면 그 한계도 metadata로 보존한다.
+- series(정의·period·모집단/모델 version) → observation(대상 창/좌표) → revision(개정 계보) → receipt(수신 사건)를
+  구분한다. 같은 구판을 재수신해도 새 fact나 새 개정이 아니다. cutoff에서 먼저 `available_at<=cutoff`인
+  revision만 고르고 그 안에서 증명된 revision_order/supersedes 관계로 최신 개정을 택한다.
+  새 개정 다음 구판을 늦게 받았다는 이유로 되돌아가지 않는다. 공급자가 개정 순서를 제공하지 않으면
+  비교 불가 상태를 보존하고 마지막으로 증명된 값 또는 unknown을 반환하는 policy_version을 고정한다.
+  수신 순서를 공급자 개정 순서로 가장하지 않는다. append-only receipt와 최초 가시성은 재시작 후에도 유지한다.
+- coverage는 비율 하나가 아니다. 지갑8/10, 연결8/10분, 모델cell8/10의 basis/domain을 표시하고
+  누락 interval/cell·미지원 가격대·실제 관측0·모델 추정치를 구분한다. fresh라도 계산창에 공백이 있으면
+  velocity/CVD 연속 차분의 usable 여부를 별도로 판정한다. snapshot proxy의 산식·cap 전/후 값을 보존하고,
+  clipping 경계의 증감을 실제 청산 velocity로 해석하지 않는다. sparse heatmap의 빈 cell은0으로 메우지 않는다.
+
+### 실행 단계와 검증
+
+- [ ] 1. 위 9행을 `(provider,metric,asset,venue,period)` 단위 inventory로 고정한다. 현 계약/실응답/권한 확인을 따로 기록하고,
+  expected·available·usable 표본 수와 실패 이유를 저장한다. 새 credential 없이 실행 가능한 공개 단발 검증은 격리 경로에서 수행한다.
+- [ ] 2. 테스트에 원문 fixture와 수신 시각을 넣어 성공·실패·오래됨·미래 source·단위 오류·권한 오류·429·부분 응답을 구분한다.
+  heatmap malformed sparse index, 비정렬/중복 시각, NaN/Inf/음수 amount는 명시 거절; 합법 0은 보존한다.
+- [ ] 3. 기존 producer→원장→frame→Desk를 확장한다. 현재 `log(global/top)` raw를 상위 포지션 비율로 라벨링하지 않는다.
+  8h funding 표본 의미를 정정하고 기존 settled-cash 경로는 그대로 참조한다.
+- [ ] 4. 권한 있는 유료 공급자는 sanitized 실제 응답·최초/최종 event·표본 수·지연·hash를 저장한다.
+  없으면 parser/원장/UI fixture 검증까지 마치고 그 원천만 blocked_external로 남긴다. 모형 heatmap을 생성해 유료 원천 성공으로 대체하지 않는다.
+- [ ] 5. 미래값이 현재 cutoff에 안 보이는지 임시 DB close/reopen과 revision 재수신으로 증명한다. 전체 expected symbol/metric coverage를 보고한다.
+  5m/15m identity, 구판→개정→구판 재수신, future-target model 허용/미래 실제 관측 거절,
+  같은80%지만 누락 위치가 다른 입력, proxy cap 경계·sparse 미관측의 반례를 포함한다.
+
+추가 테스트 위치(신규): `tests/auto_trade/observe/test_market_data_providers.py`,
+`tests/auto_trade/infra/test_source_availability.py`. 아래는 구현할 시간 계약의 필수 assertion이다.
+
+```python
+# tmp_path + fixture만 사용; 공급자 과거값을 오늘 받았을 때 과거 decision에서 접근 불가.
+assert measurement_end < decision_at < received_at <= available_at
+assert eligible_for_decision(observation, decision_at) is False
+assert eligible_for_decision(observation, available_at) is True
+# eligible_for_decision(observation: SourceAvailability, decision_at: datetime) -> bool
+# 는 evidence_kind별 관측/발행 시각·available_at·계산 admissibility를 검증하는 신규 순수 함수다.
+# observe/models.py에 두며 forecast_target_end가 미래라는 이유만으로 model을 거부하지 않는다.
+```
+
+기존 회귀 명령:
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/observe/test_binance_rest.py tests/auto_trade/observe/test_cascade.py tests/auto_trade/observe/test_capture.py tests/auto_trade/observe/test_urllib_transport.py tests/auto_trade/infra/test_market_data.py tests/auto_trade/infra/test_flow_observations.py tests/auto_trade/infra/test_observation_snapshots.py tests/auto_trade/app/test_flow_reader.py tests/auto_trade/infra/test_hyperliquid_observations.py tests/test_hyperliquid_dashboard.py tests/test_desk_historical_series.py tests/test_desk_direction_axes.py
+```
+Expected: 기존 보호 assertion 유지, 새 반례는 교정 전 실패/후 성공. 실행 수는 실제 출력만 기록한다.
+
+<a id="dx02"></a>
+## 2026-09-11 DX02 근거·반증·추세와 전환 상태
+
+**Files:** `observe/models.py`, `observe/market_view.py:540`, `observe/conditions.py`, `observe/indicators.py`,
+`observe/builder.py`, `app/scan.py`, `infra/observation_snapshots.py`; 표시는 `scripts/ops/desk_data.py`와
+`dashboard/desk_interpretation.py`. 테스트는 기존 `tests/auto_trade/observe/test_market_view.py`, `test_conditions.py`,
+`test_builder.py`, `tests/test_desk_interpretation.py`에 확장하고 신규 `tests/auto_trade/observe/test_market_evidence.py`를 추가한다.
+
+- Consumes: DX01 SourceAvailability를 통과한 기존 TrendFacts/BarFlowFacts/OBI/MarketConditionSet, 구조 anchor,
+  이벤트 원문/발표/수신시각, 이전에 저장한 MarketState.
+- Produces: `MarketEvidenceState`(신규 observe/models.py): symbol, as_of, horizon,
+  trend_strength, reversal_pressure, regime, evidence_refs, counter_evidence_refs, unavailable_refs,
+  previous_state_digest, policy_version, transition_reason. 두 강도는 유한 [-1,1] 또는 None이다.
+- `build_market_evidence_state(snapshot: SymbolSnapshot, previous: MarketEvidenceState | None, *, decision_at: datetime) -> MarketEvidenceState`
+  (신규 observe/market_view.py)로 기존 사실을 종합한다. 현재 4H/1H 구조 역할, 15m setup, 5m trigger,
+  tick execution은 역할이며 4개 TF 다수결이 아니다. 더 짧은 전략 TF도 기존 선언을 존중한다.
+- 그룹별 기여는 같은 raw digest·동일 파생 입력을 중복 투표하지 않는다. 산식·정규화 창·분모·quality·가용성은
+  policy_version으로 재현한다. 기존 direction.evidence_balance/calibration.note를 계속 제공하고 확률 필드는 null로 둔다.
+- TRANSITION은 이전 추세 약화와 반대 구조 확인을 별도 기록한다. 이벤트 위험은 상태 overlay이므로 EVENT가
+  구조 방향을 덮어쓰지 않는다. 구조 무효화는 점수 hysteresis보다 우선한다.
+
+- [ ] 1. 4H 하락/15m 반등, failed breakdown, spot/perp 반대 수급, sparse/stale, 동일 사실 반복 fixture를 만든다.
+- [ ] 2. 두 축과 4TF 역할·독립 그룹·반증·data missing을 기존 snapshot에 저장한다.
+- [ ] 3. source 개정 사건의 dedup과 시간 경과로 생기는 파생 상태 전이를 분리한다.
+  새 revision뿐 아니라 source silence·freshness 만료 경계를 explicit decision_at으로 평가하고
+  old→new와 `source_revised/freshness_expired` 이유를 Timeline에 남긴다.
+  전이 ID는 기존 상태 digest·다음 상태 digest·만료 원인/경계에 결속한다. 같은 입력+같은 평가 시각은
+  멱등이며 만료 이후 폴링마다 같은 전이를 반복하지 않는다. 만료 사건은 confirmation 횟수를 늘리지 않는다.
+  새 응답 없이 만료 직전→정확 경계→직후·DB 재시작을 검증한다. 새벽/KST 전환도 UTC event identity를 바꾸지 않는다.
+  scenario TTL은 DX03이 저장된 hypothesis ID/만료시각으로 판정해 `scenario_expired`를 생산한다.
+  00 app/Desk read model이 이 사건을 같은 Timeline에 합치며 Observe가 Scenario를 역으로 읽지 않는다.
+- [ ] 4. engine과 Desk가 동일 digest를 소비하는지 확인하고 LLM 설명은 그 digest의 근거 ID만 인용하도록 묶는다.
+  생성 지연·다른 시점·invalid 수치는 기존 failure receipt와 함께 노출한다.
+
+```python
+# 신규 helper의 예상 동작; fixture snapshot은 기존 builder fixture로 만든다.
+a = build_market_evidence_state(snapshot, previous=None, decision_at=decision_at)
+b = build_market_evidence_state(snapshot, previous=a, decision_at=decision_at)
+assert b.evidence_refs == a.evidence_refs
+assert b.trend_strength == a.trend_strength
+assert b.reversal_pressure == a.reversal_pressure
+# DB writer는 같은 입력·평가 시각의 반복에는 이력을 추가하지 않는다.
+# 같은 snapshot이라도 freshness 경계가 지난 평가에서는 전이1건을 추가하며 재처리 때는0건이다.
+```
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/observe/test_market_view.py tests/auto_trade/observe/test_conditions.py tests/auto_trade/observe/test_builder.py tests/auto_trade/observe/test_indicators.py tests/test_desk_direction_axes.py tests/test_desk_interpretation.py
+```
+Expected: 입력의 인과성·부호·독립 표본 수 보존. 예시 -0.74/+0.58이나 0.60/0.48/0.40을 production 기본값으로 복사하지 않는다.

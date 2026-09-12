@@ -393,3 +393,137 @@ hard invalidation 우선·zone+confirmed add 공존·legacy TP 회귀·전체 co
   precommit에서 다시 확인하고, 거부된 물리 attempt와 논리 rung 소비 identity를 분리했다.
 - [x] 독립 safety/quant REFUTE 결과 accepted S0~S2 없음. 상세 증거:
   [`session_20260726_tp_sl_judgment_zone_and_cost_floor.md`](../../pipeline/results/session_20260726_tp_sl_judgment_zone_and_cost_floor.md).
+
+
+<a id="dx06"></a>
+## 2026-09-11 DX06 캠페인·노출 제어와 재진입·헤지
+
+> 구현 진행. 순수 캠페인 reducer와 DX04/DX05 승인·목표 연결을 검증하고 실제 관리 실행을 조립 중이다.
+> 2026-09-12 루트/진입/ADD/목표 통합 249 passed의 원문은
+> `pipeline/results/session_20260911_desk_exposure_execution_bundle/verification/root_app_final_integration.txt`다.
+> 현재 source에서 `ManageDecision→DownstreamRoute`가 증가/감소를 나누고, ADD는
+> `app/manage_execution.py:6413`의 기존 승인 경로를 통과한다. 대체 execution 경로는 없다.
+
+**Files:** `00_auto_trade/src/auto_trade/manage/models.py:89/113/258`, `manage/lifecycle.py:42`,
+`manage/outlook.py`, `manage/adds.py`, `manage/journal.py:492`, `app/manage_execution.py:3218`,
+`risk/management.py`, `scenario/arbiter.py:190`, `infra/effect_store.py`.
+저장/가시성·보호·cash를 바꾸는 부분은 DX04/DX05 오너와 lead가 순차 통합한다.
+
+### 상태와 제어 계약
+
+신규 `TradeCampaignView`는 `manage/models.py`에 두며, `trade_campaign_id`, as_of,
+state, layer/position 관계, 실제 remaining qty/cash, 현재/목표 long·short notional,
+active/pending risk, initial/remaining budget, margin 상태, invalidation,
+last_evidence_digest, last_target_digest, revision을 가진 읽기 전용 투영이다.
+`TradeCampaignState`는 FLAT/SCOUT/BUILDING/FULL/HARVESTING/REDUCING/HEDGED/INVALIDATED/EMERGENCY_EXIT다.
+기존 position lifecycle의 SEED/PROOF/TREND_ALIVE 등의 상태는 각 포지션의 상태로 계속 보존한다.
+
+`propose_campaign_actions(view: TradeCampaignView, target: CampaignExposureTarget) -> tuple[ManageDecision, ...]`
+를 기존 ManageDecision을 생산하는 신규 순수 reducer로 `manage/lifecycle.py`에 구현한다.
+실행·wall clock·store 접근은 하지 않는다. 호출은 기존 run_manage_tick 조립에서 한다.
+심볼 목표를 각 캠페인에 그대로 전달하지 않는다. DX05가 배분한 부모별 target 벡터만 소비하고,
+position별 관리 loop 밖에서 캠페인/decision revision당 한 번 호출한다. view의 pending은 증가 I와
+축소 R 및 각 cancel_pending 상태를 모두 포함한다. 목표와 충돌하는 취소 경합은 먼저 정리하고,
+신규 일반 축소는 `max(0,Q-T-R)`, 증가는 경합 정리 후 DX05 headroom을 사용한다.
+긴급 보호의 즉시 축소와 late fill 재보호는 이 일반 대기 규칙보다 우선한다.
+
+2026-09-12 실행 조립: 기존 per-position 판단과 긴급·보호 directive를 먼저 처리하고,
+일반 계획의 사실/ADD 후보를 수집한다. 보호 적용 뒤 실제 부모·pending·portfolio를 다시 읽어
+기존 공동 allocator가 전체 관리 후보를 한 번에 풀고, 그 정확한 target revision을 캠페인별
+순수 reducer가 한 번 소비한다. ADD 입력 구성과 06 평가는 기존 함수를 확장해 공유하며,
+집행 직전 실제 상태 재검증·동일 binding·prepare/claim을 유지한다. 새 source 없이 확인 횟수를
+늘리거나 심볼 aggregate를 각 부모에 복제하지 않는다. 검증은 다중 부모 합계/취소 잔량,
+보호 우선순위, fill 뒤 stale target, 재시작/동일 근거 반복 및 기존 ADD 통합 회귀로 증명한다.
+
+| 상태/사건 | 계획할 행동 | 검증할 경계 |
+|---|---|---|
+| FLAT | 새 setup과 승인 가능한 첫 leg가 있을 때 SCOUT 제안 | 반복 target만으로 진입하지 않음 |
+| SCOUT/BUILDING | 새 증거·새 planned leg·잔여 budget이면 ADD | 가격이 불리해졌다는 이유만의 ADD 금지 |
+| FULL | 목표 범위 유지·축소·보호; 추가 증거는 기록 | 같은 budget으로 무한 증액 금지 |
+| HARVESTING | 실제 TP/부분청산·trailing; 새 근거의 re-add | 이미 소비된 rung/종결 포지션 부활 금지 |
+| REDUCING | 충돌 pending 취소 후 기존 reduce 잔량을 차감한 실제 필요량 요청 | 중복 reduce·stale version·초과 청산 금지 |
+| HEDGED | 관계가 있는 양 방향을 각각 보호·비용/증거금 집계 | net0을 무위험으로 해석하지 않음 |
+| INVALIDATED | pending increase 취소·신규 ADD 불허·risk-reduce 탈출 | cancel_pending 중 잔량/예약/뒤늦은 fill 보호 |
+| EMERGENCY_EXIT | 기존 보호/close 경로 | 새로운 hedge는 gross 증가이므로 긴급 risk-reduce로 위장 금지 |
+
+### 리밸런싱과 hedge의 설계 결정
+
+- 기본 목표 이동은 해당 side 축소→반대 방향 setup/06 승인 순서다. target 변화만으로 무조건 반대 주문을 생성하지 않는다.
+- 문서의 양방향 inventory 요구도 구현 범위에 포함한다. 다만 현재 일반 04 arbiter와 06 LEG1은
+  같은 심볼 반대 포지션을 거부한다(`tests/auto_trade/risk/test_engine.py:1403`). 저장 key가 side를 포함한다고
+  hedge를 이미 지원하는 것은 아니다. **DX06은 이 전제의 명시적 확장 task**다.
+- 별도 account mode/외부 주문 어댑터 없이 paper 장부의 명시 hedge relation으로 표현한다.
+  hedge proposal에는 상대 campaign/position ID, 유지 목적·만료·source digest·추가 gross/fee/funding/margin을 묶는다.
+  04/06은 유효한 동일 policy-version의 hedge 관계에만 후보 공존을 허용하며, 일반 반대 진입 거부는 유지한다.
+  전체 budget·kill·보호·bracket·symbol 가드를 모두 통과해야 하며 포지션 상계로 위험을 차감하지 않는다.
+- hedge 선택은 동일 잔여 horizon에서 축소/반전/hedge의 예상 순비용·gross 위험 비교로 설명한다.
+  추정 불가능하면 기존 축소 경로를 선택하고 `hedge_economics_unavailable`을 기록한다.
+  근거 없는 '헤지가 더 안전' 판단이나 ECV 연구점수 hard gate는 금지한다.
+- 양쪽 신규 진입으로 구성된 hedge는 두 주문을 원자 체결했다고 가정하지 않는다.
+  한쪽만 fill·다른 쪽 reject/timeout·disconnect일 때 remaining risk를 즉시 계산하고 보호/축소한다.
+- reduction·실제 stop·partial fill은 기존 07 경로가 소유한다. add와 hedge 증가는 06을 통과하며,
+  kill 상황에서도 risk-reduce는 열려 있다. INVALIDATED 이후 자동 신규 hedge로 위험을 늘리지 않는다.
+
+### 실행 단계·반례
+
+09-13 재개 계약 채택(U1): 새 근거의 ADD 허락 소비와 미실행 원 intent의 재개를 구분한다.
+실제 journal commit→effect 전 중단 및 CLAIMED zero-fill 반례·기존 retry primitive는
+[조사/실행 증거](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_campaign_execution/floor_resume_design.md)에 있다.
+사용자 GOAL의 재시작/zero-fill retry 계약에 따라 유효 원본을 보존해 재개하는 방향을 채택한다.
+`last_evidence_digest` 삭제, 원 TTL 연장, 원 budget 재충전, old target 덮어쓰기는 하지 않는다.
+
+- 구현된 `CampaignAddOriginRef(campaign_id, revision, decision_id, quantity_cap, expires_at)`는 기존 journal PK의
+  full ManageIntent·원 quantity cap·원 source/TTL을 참조한다. 최신 journal에 미완료 참조를 carry하고
+  `pending_add_origins(..., as_of)`가 exact sealed PK 조회와 현재 actual fill/rung 상태를 대조한다.
+- 실제 보호 뒤 joint batch 입력에 원 intent를 복원한다. fresh permission과 exact origin resume를 구분하며
+  기존 current 06/target/budget/cost/parent/version·rung·원 TTL을 모두 재검증한다. 최초 cap 이상으로 키우지 않는다.
+- effect가 없는 경우 현재 공동 승인 후 최초 prepare, old target을 가진 CLAIMED zero-fill은 기존 atomic
+  deny+release 후 다음 bounded tick에 원 intent로 다음 attempt를 판단한다. unknown/missing expiry는 release하지 않는다.
+  positive partial/full은 원 rung을 소비하며 추가 top-up 대신 기존 보호 복구만 수행한다.
+- prepare/claim/fill에서 현재 선택과 원본을 연결하는 metadata는 07의 기존 transaction에 결속한다.
+  원 normal source_decision_id를 캠페인 ID로 덮어쓰지 않는다. 미실행 원본 없음/만료/same-E 새 허락 금지와
+  유효 원본 exactly-once 재개는 서로 다른 테스트다.
+- 09-13 U1 앱·순수 관리·공동 배분 통합 **2104 passed / 250.60s**.
+  유효 CLAIMED는 새 publication/승인 전에 같은 attempt로 재개하고, READY 만료는 기존 resolver의
+  예약 해제 후 다음 attempt를 사용한다(READY 이력을 DENIED로 바꾸는 계약 아님).
+  final RiskGate 거절은 원 선택의 같은 DB disposition으로 보존하며 seal 실패는 원 written_at을 유지해 복구한다.
+  별도 맥락 검수 **25 tests + TTL 경합 probe 1** 통과. 모델 독립 검수·전체 DX06 완료 판정은 아니다.
+  [통합 출력](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/verification/campaign_origin_lead_combined.txt) ·
+  [검수](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_desired_refute.md).
+
+- [x] 1. `tests/auto_trade/manage/test_campaign_controller.py`의 상태×사건·동일 입력·Q/I/R·취소·unknown·P0/P1·P2/P3·좌표 반례155건과 기존 관리 전체 **1939 passed in 5.62s**. [실행/역할 검수](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_campaign_results.md).
+- [~] 2. DX04 ledger에서 view를 만들고 DX05 캠페인/부모 target과 I/R·취소 상태를 소비한다.
+  실행 생애는 실제 주문/체결 결과, 근거 무효화·TTL 전이는 저장된 시점 사건으로 각각 전이시킨다.
+- [~] 3. deadband·hysteresis의 이전 상태·채택 원인·policy version을 기존 decision journal에 보존한다.
+  source digest가 같으면 확인 횟수/ADD 기회가 늘지 않는다. 재시작한 reducer가 같은 행동 ID를 산출한다.
+  09-13: 기존 runtime DB의 `CampaignManagementJournal.capture→commit→recover`를 연결했다.
+  복수 root는 실제 효과 전에 모두 선택 기록을 commit하고, exact request binding으로 기존 06/07을 사용한다.
+  raw market/닫힌봉/flow/매크로 값 digest는 polling receipt·frame·자체 수량 변경과 구분한다.
+  기존 관리161·조립31 및 journal/루트85회귀는 통과했다. 후속 정상 축소 source는 원 선출/capped directive의 D를
+  target payload와 함께 저장하고 source/decision을 controller에 복원한다. 일반 runner floor는 기존 체결 marker,
+  SIGNAL_DECAY는 기존 절대 ratchet을 유지한다. 06 source/gate/store215·controller164,
+  실제 정상 축소/강화/중단 후 HOLD 재개3·run_once 선행할당1·빈 포지션 FLAT1을 검증했다.
+  마지막 청산은 주문 권한 없는 기존 journal의 별도 lifecycle observation으로 기록하고 funding 완료/root 승계와 구분한다.
+  lot/비용 floor·미실행 ADD 재개·새 ADD의 명시적 source 해제 및 전체 통합 검증은 진행 중이다.
+- [ ] 4. hedge relation 검증과 일반 opposite-entry 가드를 구분해 04→06→07 실제 호출 테스트를 작성·구현한다.
+  부모/side/campaign 불일치·한쪽 체결·margin 증가·gross cap·kill·protection debt를 반증한다.
+- [ ] 5. S13 각 패밀리의 thesis 재평가·지속 FVG·TP ladder·trailing·giveback·partial/re-add를 같은 view에 연결한다.
+  기존 현금 포획률·peak/MFE 원장을 정책 개선의 실측 입력과 사후 평가로 분리한다.
+- [ ] 6. 임시 store close/reopen, fill→journal 중단, target update race를 재현해 이중 action/예산 재활용이 없는지 검증한다.
+  동일 논리 leg의 0-fill retry는 예산 소모가 아니며, 새 re-add도 같은 thesis-root B/L을 상속한다.
+  두 캠페인 Q40+40/T100에서 합계20만 증가하고 이미 축소60 대기인 Q100/T40에서는 추가 축소0이어야 한다.
+
+```python
+# 새 reducer 테스트에서 고정 fixture view/target은 immutable이고 I/O가 없다.
+first = propose_campaign_actions(view, target)
+again = propose_campaign_actions(view, target)
+assert first == again
+# 실제 적용 이후에는 updated_view의 pending/filled 수량으로 추가 요청이 없어야 한다.
+assert propose_campaign_actions(updated_view_at_target, target) == ()
+```
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/manage tests/auto_trade/risk/test_management_intent.py tests/auto_trade/risk/test_engine.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/infra/test_manage_pending_restart.py tests/auto_trade/app/test_boot_reconcile_i5.py tests/auto_trade/app/test_manage_cash_path.py
+```
+Expected: 동일 입력/재시작 결정 동일, 반대 포지션 예외는 검증된 hedge relation에만 한정,
+계좌 cash/qty·gross/margin·보호 수량 대사. 수익 개선은 DX08에서 별도 검증한다.

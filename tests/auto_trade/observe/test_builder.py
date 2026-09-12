@@ -48,6 +48,29 @@ def _conditions():
     return MarketConditionSet(MarketRegime.TREND, frozenset(), ("trend",), NOW, 1)
 
 
+@pytest.mark.parametrize("time_field", ["available_at", "coverage_start", "coverage_end", "last_received_at"])
+def test_rawless_condition_witness_cannot_bypass_capture_boundary(time_field):
+    from auto_trade.observe.models import LiquidationCascadeFact
+    from auto_trade.observe.conditions import classify_market_conditions
+
+    fact = LiquidationCascadeFact(usable=True, active=True, reason="counterexample",
+        cascade_side="long_liquidation", **{time_field: NOW + timedelta(seconds=1)})
+    with pytest.raises(ValueError, match="cannot follow captured_at"):
+        classify_market_conditions(candles_1h=(), funding=None, captured_at=NOW,
+                                   liquidation_cascade=fact)
+    with pytest.raises(ValueError, match="cannot follow captured_at"):
+        build_symbol_snapshot(symbol="BTCUSDT", captured_at=NOW, monotonic_now=10.,
+            fields={}, candles={}, requirements=(),
+            market_conditions=replace(_conditions(), liquidation_cascade=fact))
+
+
+def test_condition_witness_rejects_reversed_coverage():
+    from auto_trade.observe.models import LiquidationCascadeFact
+    with pytest.raises(ValueError, match="coverage_end"):
+        LiquidationCascadeFact(usable=False, active=False, reason="invalid",
+            coverage_start=NOW, coverage_end=NOW - timedelta(seconds=1))
+
+
 def _bar(close_at):
     return CandleBar(
         close_at - timedelta(hours=1),

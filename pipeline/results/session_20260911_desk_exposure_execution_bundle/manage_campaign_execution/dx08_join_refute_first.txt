@@ -1,0 +1,28 @@
+{"actual_protected_quantity": 0.047, "actual_remaining_quantity": 0.047, "case": "echoed_underprotection", "fault_protected_quantity": 0.0235, "protection_edge": "present", "reason": "count=1;quantity=0.0235", "status": "position_open"}
+F{"adapter_no_capture_status": "gap", "case": "missing_risk_capture", "exact_fill_occurrences": 1, "missing_risk_status": "gap", "valid_status": "position_open"}
+.
+================================== FAILURES ===================================
+___ test_actual_residual_protection_is_not_proved_by_echoed_child_quantity ____
+pipeline\results\session_20260911_desk_exposure_execution_bundle\manage_campaign_execution\test_dx08_join_refute_readonly.py:45: in test_actual_residual_protection_is_not_proved_by_echoed_child_quantity
+    assert protection.status is not EdgeStatus.PRESENT
+E   AssertionError: assert <EdgeStatus.PRESENT: 'present'> is not <EdgeStatus.PRESENT: 'present'>
+E    +  where <EdgeStatus.PRESENT: 'present'> = JoinEdgeV1(edge='protection_children', status=<EdgeStatus.PRESENT: 'present'>, evidence_id='0beff0a95aeae64fec42105a61a64a78cbe4ebf15ca6c7f36b04e97d8b62e563', reason='count=1;quantity=0.0235').status
+E    +  and   <EdgeStatus.PRESENT: 'present'> = EdgeStatus.PRESENT
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_campaign_execution/test_dx08_join_refute_readonly.py::test_actual_residual_protection_is_not_proved_by_echoed_child_quantity
+1 failed, 1 passed in 3.29s

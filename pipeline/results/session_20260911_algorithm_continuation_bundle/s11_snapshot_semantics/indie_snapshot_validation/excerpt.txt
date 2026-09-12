@@ -1,0 +1,204 @@
+FILE observe/models.py
+166: def _strict_evidence_json(value: str, *, decimal_numbers: bool = False):
+167:     def unique_object(pairs):
+168:         result = {}
+169:         for key, item in pairs:
+170:             if key in result:
+171:                 raise ValueError(f"duplicate condition witness key: {key}")
+172:             result[key] = item
+173:         return result
+174: 
+175:     def invalid_constant(constant):
+176:         raise ValueError(f"non-finite condition witness: {constant}")
+177: 
+178:     def finite_float(value):
+179:         number = float(value)
+180:         if not math.isfinite(number):
+181:             invalid_constant(value)
+182:         return number
+183: 
+184:     return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_constant,
+185:                       parse_float=Decimal if decimal_numbers else finite_float)
+
+FILE observe/models.py
+230: class ForceOrderSnapshot:
+231:     """One retained content identity, not an exchange order or fill identity.
+232: 
+233:     l * ap is a snapshot proxy: ap is the ORDER average, not the last fill price.
+234:     Rejected recognized bodies remain raw evidence with a derived diagnostic.
+235:     """
+236: 
+237:     raw_json: str
+238:     first_received_at: datetime
+239:     last_received_at: datetime
+240:     duplicate_count: int = 0
+241: 
+242:     def __post_init__(self) -> None:
+243:         if not isinstance(self.raw_json, str) or not 0 < len(self.raw_json) <= FORCE_ORDER_RAW_LIMIT:
+244:             raise ValueError("snapshot raw body exceeds retention contract")
+245:         for name in ("first_received_at", "last_received_at"):
+246:             value = getattr(self, name)
+247:             if not isinstance(value, datetime):
+248:                 raise ValueError(f"snapshot {name} must be a datetime")
+249:             _aware(value, name)
+250:         if self.last_received_at < self.first_received_at:
+251:             raise ValueError("snapshot last receipt cannot precede first receipt")
+252:         if type(self.duplicate_count) is not int or self.duplicate_count < 0:
+253:             raise ValueError("snapshot duplicate count must be a non-negative integer")
+254:         if self.duplicate_count == 0 and self.first_received_at != self.last_received_at:
+255:             raise ValueError("unique snapshot must have one receipt")
+256: 
+257:     @property
+258:     def payload_digest(self) -> str:
+259:         try:
+260:             canonical = _snapshot_canonical_json(_strict_evidence_json(self.raw_json, decimal_numbers=True))
+261:         except (ValueError, TypeError, RecursionError):
+262:             canonical = "invalid_raw:" + self.raw_json
+263:         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+264: 
+265:     def proxy_fields(self) -> tuple[str, str, int, Decimal]:
+266:         """Validate measured operands; q/p/E are never substitutes for l/ap/T."""
+267:         try:
+268:             payload = _strict_evidence_json(self.raw_json, decimal_numbers=True)
+269:         except (ValueError, RecursionError) as exc:
+270:             raise ValueError("invalid_snapshot_json") from exc
+271:         if not isinstance(payload, dict) or not isinstance(payload.get("o"), dict):
+272:             raise ValueError("invalid_snapshot_order")
+273:         if "st" in payload and (type(payload["st"]) is not int or payload["st"] != 1):
+274:             raise ValueError("unsupported_snapshot_market_type")
+275:         if payload.get("e") != "forceOrder":
+276:             raise ValueError("invalid_snapshot_event_type")
+277:         if type(payload.get("E")) is not int or not 0 < payload["E"] < 253402300800000:
+278:             raise ValueError("invalid_snapshot_event_clock")
+279:         order = payload["o"]
+280:         symbol, side, trade_ms = order.get("s"), order.get("S"), order.get("T")
+281:         if not isinstance(symbol, str) or not symbol or symbol != symbol.strip().upper():
+282:             raise ValueError("invalid_snapshot_symbol")
+283:         if side not in ("SELL", "BUY"):
+284:             raise ValueError("invalid_snapshot_side")
+285:         if type(trade_ms) is not int or not 0 < trade_ms < 253402300800000:
+286:             raise ValueError("invalid_snapshot_trade_clock")
+287:         operands = []
+288:         for field in ("l", "ap"):
+289:             value = order.get(field)
+290:             if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)) or len(str(value)) > 128:
+291:                 raise ValueError(f"invalid_snapshot_{field}")
+292:             try:
+293:                 decimal = Decimal(str(value))
+294:                 bounded = float(decimal)
+295:             except (ValueError, InvalidOperation, OverflowError) as exc:
+296:                 raise ValueError(f"invalid_snapshot_{field}") from exc
+297:             if not decimal.is_finite() or not math.isfinite(bounded) or bounded <= 0:
+298:                 raise ValueError(f"invalid_snapshot_{field}")
+299:             operands.append(decimal)
+300:         with localcontext(Context()) as context:
+301:             context.prec = sum(len(value.as_tuple().digits) for value in operands)
+302:             proxy = operands[0] * operands[1]
+303:         return symbol, side, trade_ms, proxy
+304: 
+305:     @property
+306:     def diagnostic(self) -> Optional[str]:
+307:         try:
+308:             self.proxy_fields()
+309:         except ValueError as exc:
+310:             return str(exc)
+311:         return None
+312: 
+313:     @classmethod
+314:     def from_payload(cls, payload: Mapping) -> "ForceOrderSnapshot":
+315:         values = dict(payload)
+316:         for name in ("first_received_at", "last_received_at"):
+317:             values[name] = datetime.fromisoformat(values[name])
+318:         return cls(**values)
+
+FILE observe/models.py
+428:     def _validate_snapshots(self) -> None:
+429:         if (self.deduplication_semantics != "canonical_full_payload_once_per_epoch"
+430:                 or self.cap_semantics != "single_proportional_50000000_usdt"):
+431:             raise ValueError("unsupported snapshot arithmetic semantics")
+432:         if type(self.snapshots) is not tuple or len(self.snapshots) > FORCE_ORDER_SNAPSHOT_LIMIT:
+433:             raise ValueError("snapshot retention must be an immutable bounded tuple")
+434:         if type(self.dropped_snapshot_count) is not int or self.dropped_snapshot_count < 0:
+435:             raise ValueError("invalid dropped snapshot count")
+436:         if self.snapshot_diagnostic is not None and (
+437:             not isinstance(self.snapshot_diagnostic, str) or not self.snapshot_diagnostic
+438:         ):
+439:             raise ValueError("invalid snapshot diagnostic")
+440:         if self.snapshots:
+441:             if not all(isinstance(item, ForceOrderSnapshot) for item in self.snapshots):
+442:                 raise ValueError("snapshot evidence must be typed")
+443:             latest_receipt = max(item.last_received_at for item in self.snapshots)
+444:             if (self.bucket_received_at is None or self.bucket_received_at < latest_receipt
+445:                     or (not self.dropped_snapshot_count and self.bucket_received_at != latest_receipt)
+446:                     or self.last_received_at is None or self.last_received_at < self.bucket_received_at):
+447:                 raise ValueError("snapshot receipts disagree with bucket receipt")
+448:             if self.reception_status is ReceptionStatus.NO_EVENT:
+449:                 raise ValueError("retained snapshots cannot claim no event")
+450:         if self.closed_minute_start is not None and (
+451:             self.closed_minute_start.timestamp() != (int(self.as_of.timestamp() // 60) - 1) * 60
+452:         ):
+453:             raise ValueError("snapshot read must describe the last closed minute")
+454:         seen = set()
+455:         long, short = Decimal(0), Decimal(0)
+456:         invalid = False
+457:         for snapshot in self.snapshots:
+458:             if not isinstance(snapshot, ForceOrderSnapshot):
+459:                 raise ValueError("snapshot evidence must be typed")
+460:             if snapshot.last_received_at > self.as_of:
+461:                 raise ValueError("snapshot receipt cannot follow as_of")
+462:             if self.connection_started_at is not None and snapshot.first_received_at < self.connection_started_at:
+463:                 raise ValueError("snapshot receipt cannot precede its connection epoch")
+464:             # Also check clocks/symbol on rejected bodies; a diagnostic is evidence,
+465:             # not permission to carry future or another symbol's raw input.
+466:             try:
+467:                 raw = _strict_evidence_json(snapshot.raw_json, decimal_numbers=True)
+468:             except (ValueError, RecursionError):
+469:                 raw = None
+470:             if isinstance(raw, dict) and isinstance(raw.get("o"), dict):
+471:                 if raw["o"].get("s") != self.symbol:
+472:                     raise ValueError("snapshot symbol disagrees with read")
+473:                 for source_ms in (raw.get("E"), raw["o"].get("T")):
+474:                     if type(source_ms) is int and source_ms > self.as_of.timestamp() * 1000:
+475:                         raise ValueError("snapshot source clock cannot follow as_of")
+476:             digest = snapshot.payload_digest
+477:             if digest in seen:
+478:                 raise ValueError("duplicate snapshot identity in witness")
+479:             seen.add(digest)
+480:             try:
+481:                 symbol, side, trade_ms, proxy = snapshot.proxy_fields()
+482:             except ValueError:
+483:                 invalid = True
+484:                 continue
+485:             if symbol != self.symbol:
+486:                 raise ValueError("snapshot symbol disagrees with read")
+487:             if trade_ms > self.as_of.timestamp() * 1000:
+488:                 raise ValueError("snapshot trade clock cannot follow as_of")
+489:             if self.closed_minute_start is not None and trade_ms // 60000 != int(self.closed_minute_start.timestamp() // 60):
+490:                 raise ValueError("snapshot minute disagrees with read")
+491:             if side == "SELL":
+492:                 long = _exact_proxy_add(long, proxy)
+493:             else:
+494:                 short = _exact_proxy_add(short, proxy)
+495:         tainted = invalid or self.dropped_snapshot_count > 0 or self.snapshot_diagnostic is not None
+496:         if tainted:
+497:             if (self.snapshot_diagnostic is None or self.closed_minute_start is not None
+498:                     or self.reception_status is not ReceptionStatus.MISSING
+499:                     or self.closed_long_liq_notional or self.closed_short_liq_notional
+500:                     or self.uncapped_long_proxy_usdt is not None or self.uncapped_short_proxy_usdt is not None):
+501:                 raise ValueError("rejected snapshots must remain unavailable, not measured")
+502:             return
+503:         if self.closed_minute_start is None:
+504:             if (self.snapshots or self.uncapped_long_proxy_usdt is not None
+505:                     or self.uncapped_short_proxy_usdt is not None
+506:                     or self.closed_long_liq_notional or self.closed_short_liq_notional):
+507:                 raise ValueError("unavailable read cannot claim snapshot measurements")
+508:             return
+509:         for name, expected in (("uncapped_long_proxy_usdt", long), ("uncapped_short_proxy_usdt", short)):
+510:             value = getattr(self, name)
+511:             try:
+512:                 if not isinstance(value, str) or Decimal(value) != expected:
+513:                     raise ValueError("snapshot raw sum disagrees with witness")
+514:             except InvalidOperation as exc:
+515:                 raise ValueError("invalid snapshot raw sum") from exc
+516:         if (self.closed_long_liq_notional, self.closed_short_liq_notional) != _project_force_order_proxy(long, short):
+517:             raise ValueError("snapshot projection disagrees with witness")

@@ -1,0 +1,3 @@
+{"case": "readonly_unexecuted_selection", "legacy_status": "legacy_unverified", "readonly_connections": 3, "source_clock_calls": 0, "source_dump_unchanged": true, "status": "pending_execution"}
+.
+1 passed, 2 deselected in 3.25s

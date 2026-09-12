@@ -17,6 +17,7 @@ from auto_trade.app.entry_service import _client_order_id
 from auto_trade.app.types import TickContext
 from auto_trade.execute.models import OrderAction, OrderKind
 from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
+from auto_trade.replay.clock import VirtualClock
 from auto_trade.strategy.models import Side
 
 from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport
@@ -64,7 +65,12 @@ def _drive_entry(tmp_path, spy):
     """Real runtime with the spy notifier; walk scan->watch->entry to open one position."""
     config = _config()
     transport = FakeRuntimeTransport()
-    assembled = build_runtime(config, base_path=tmp_path, transport=transport, notifier=spy)
+    # Same pinned timeline the e2e fixtures use (``test_shadow_e2e_smoke._build``): the ticks
+    # below are driven at the historical BASE, and the entry decision clamps its decision clock
+    # up to the runtime's own clock — a wall-clock runtime would evaluate a BASE-aged intent as
+    # ``intent_stale``/``portfolio_snapshot_stale`` and deny it.
+    assembled = build_runtime(config, base_path=tmp_path, transport=transport, notifier=spy,
+                              clock=VirtualClock(BASE))
     weapons = firing_assembly()
     scan = _pinned_scan(assembled, weapons, config)
 

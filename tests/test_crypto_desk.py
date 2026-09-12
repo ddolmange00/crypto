@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -23,6 +24,15 @@ from pathlib import Path
 import pytest
 
 import scripts.ops.crypto_desk as desk
+
+
+@pytest.fixture(autouse=True)
+def isolated_interpretation_store(monkeypatch, tmp_path):
+    from dashboard.desk_interpretation import initialize_archive
+
+    path = tmp_path / "ollama_desk_brief.sqlite3"
+    initialize_archive(path)
+    monkeypatch.setattr(desk, "_interpretation_db_path", lambda: path)
 
 
 @pytest.fixture()
@@ -857,7 +867,7 @@ def test_the_backtest_page_renders_comparison_and_variation(desk_server):
     # 같은 계열). 서명이 같으면 재렌더하지 않고, 실패 카드 뒤에는 서명을 지워 복구를 막지 않는다.
     assert "host.getAttribute('data-sig') === signature && $('bt-var-strategy')" in ui
     assert "host.getAttribute('data-sig') === signature && $('bt-cmp-body')" in ui
-    assert "$('bt-var-dials').replaceWith(previousDials)" in ui
+    assert "$('bt-var-strategy').value" in ui and 'btLoadDials' in ui
     assert "host.removeAttribute('data-sig')" in ui
 
 
@@ -896,30 +906,25 @@ def test_replay_compare_server_payload_never_emits_the_banned_candidate_label(
 
 
 def test_the_desk_layout_contract_reaches_every_page():
-    """신 5화면의 첫 판독 영역과 KPI 표면이 모두 존재한다."""
-
     ui = _ui_source()
-    for strip in ("trade-strip", "watch-strip", "portfolio-strip", "btest-strip", "roster-strip"):
-        assert f'id="{strip}"' in ui, f"KPI 스트립 없음: {strip}"
-    for screen in ("briefing", "trading", "observe", "backtest", "development"):
-        assert f'id="pg-{screen}"' in ui
-    assert ui.count('class="page-tabs"') == 4
+    for page in ('brief', 'watch', 'trade', 'btest', 'grow'):
+        assert f'id="pg-{page}"' in ui
+        assert f'id="{page}-strip"' in ui
+    for view in ('ops', 'strat', 'perf'):
+        assert f'id="view-{view}"' in ui
+    assert 'id="perf-strip"' in ui
 
 
-def test_atlas_desk_shell_and_responsive_contract_are_wired():
-    """공통 앱 프레임과 거래 선택→근거 패널, 모바일 전환을 보존한다."""
+def test_desk_sidebar_and_full_width_briefing_contract_are_wired():
     ui = _ui_source()
-    for selector in ("atlas-topbar", "atlas-wordmark", "hub-main", "page-heading"):
-        assert selector in ui
-    # Wide monitors retain the reading gutter; a fixed page cap must not leave
-    # a second blank column outside the actual audit column.
-    assert "max-width: 88rem" not in ui
-    assert 'class="decision-workspace"' in ui
-    assert 'id="trade-evidence"' in ui
-    assert "@media (max-width:760px)" in ui
-    assert ".trade-detail-open .decision-list { display:none; }" in ui
-    for title in ("브리핑", "자동매매", "관측", "백테스트", "자가발전"):
-        assert f"<h1>{title}</h1>" in ui
+    for token in ('id="sidebar-toggle"', 'aria-controls="desk-sidebar"',
+                  'function setSidebar(', 'function toggleSidebar(',
+                  "localStorage.setItem('crypto-desk.sidebar'", 'sidebar-closed',
+                  '.brief-board', '.brief-panel.primary', '.brief-panel.companion'):
+        assert token in ui
+    assert '>ATLAS<' not in ui
+    for title in ('브리핑','자동매매','관찰','백테스트','자가발전'):
+        assert f'<h1>{title}</h1>' in ui
 
 
 def test_watch_uses_live_structure_and_atlas_information_order():
@@ -946,10 +951,10 @@ def test_watch_uses_live_structure_and_atlas_information_order():
 
 def test_desk_hash_routes_cover_five_screens_and_legacy_links():
     ui = _ui_source()
-    for needle in ("function routeFromHash()", "window.addEventListener('hashchange',routeFromHash)",
-                   "ops:['trading','history']", "perf:['trading','performance']",
-                   "watch:['observe','symbol']", "research:['backtest','run']",
-                   "learning:['development','diagnosis']", "#observe:context:${briefLens}"):
+    for needle in ("function routeFromHash()", "window.addEventListener('hashchange', routeFromHash)",
+                   'brief: loadBrief', 'watch: loadWatch', 'trade: loadTrade',
+                   'btest: loadBtest', 'grow: loadGrow', "dest === 'perf'",
+                   "history.replaceState(null, '', '#trade:perf')", "#brief:${briefLens}"):
         assert needle in ui
 
 
@@ -1424,31 +1429,16 @@ def test_daily_rollup_names_a_missing_ledger_instead_of_faking_zero(tmp_path):
 
 _UI_DIR = Path("scripts/ops/desk")
 _UI_SHELL = _UI_DIR / "shell.html"
-_UI_MODULES = tuple(
-    _UI_DIR / name
-    for name in (
-        "charts.js",
-        "ops.js",
-        "opportunity.js",
-        "portfolio.js",
-        "research.js",
-        "learning.js",
-    )
-)
-
-
 def _ui_source() -> str:
-    return desk._desk_ui_source_bundle()
+    """Only the inline document actually served by the restored five-page UI."""
+    return _UI_SHELL.read_text(encoding="utf-8")
 
 
 def _ui_script() -> str:
-    html = _UI_SHELL.read_text(encoding="utf-8")
+    html = _ui_source()
     marker = "<script>\nconst H ="
     start = html.index(marker) + len("<script>\n")
-    common = html[start:html.index("</script>", start)]
-    return common + "\n" + "\n".join(
-        path.read_text(encoding="utf-8") for path in _UI_MODULES
-    )
+    return html[start:html.index("</script>", start)]
 
 
 def _node() -> str:
@@ -1516,6 +1506,7 @@ def test_desk_ui_script_parses():
 
 def test_briefing_observations_are_wired_through_markets_and_lenses(monkeypatch):
     desk_data = _desk_data()
+    monkeypatch.setattr(desk_data, "bot_news", lambda reader: None)
     for name in ("_us_indices", "_crypto_board", "_btc_dominance", "_calendar", "_news"):
         monkeypatch.setattr(desk_data, name, lambda: None)
     desk_data._CACHE.clear()
@@ -1573,7 +1564,9 @@ def test_crypto_briefing_evidence_joins_live_structure_scenarios_news_and_whales
             "global": {"btc_dominance": 58.2, "total_mcap_change_24h": 2.1},
             "calendar": [{"kind": "cpi", "label": "미국 CPI", "at_utc": "2026-08-22T12:30:00+00:00", "d_days": 1}],
             "macro_releases": {"rows": []},
-            "public_figures": {"rows": []},
+            "public_figures": {"rows": [{"post_id": "official-1", "display_name": "공식 기관",
+                                         "title": "Original title", "excerpt": "공식 원문 발췌",
+                                         "mapped_assets": ["BTC"], "url": "https://example.test/post"}]},
             "news": [],
         },
     )
@@ -1663,6 +1656,9 @@ def test_crypto_briefing_evidence_joins_live_structure_scenarios_news_and_whales
     assert packet["btc"]["structure"]["level_reaction"]["bounce_state"] == "BETWEEN_LEVELS"
     assert packet["btc"]["scenarios"][0]["entry_low"] == 99_000
     assert packet["catalysts"]["news"][0]["headline"] == "ETF 순유입 증가"
+    post = packet["catalysts"]["public_posts"][0]
+    assert post["person"] == "공식 기관" and post["text"] == "공식 원문 발췌"
+    assert post["asset_scope"] == ["BTC"] and post["source_id"] == "official-1"
     assert packet["whales"]["rows"][0]["long_ratio"] == 0.7
 
 
@@ -1784,16 +1780,15 @@ def test_crypto_first_ai_fields_are_escaped_and_rendered_with_lineage():
     assert "${esc(ai.last_error.detail || '')}" in ui
 
 
-def test_task_pages_split_history_performance_and_observation_sources():
+def test_five_pages_preserve_their_existing_controls_and_observation_sources():
     ui = _ui_source()
-    for host in ('briefing-summary','briefing-board','trade-performance','trade-history','trade-rejected',
-                 'observe-symbol','observe-context','observe-scenarios','observe-sources',
-                 'backtest-run','backtest-compare','backtest-drafts','development-diagnosis',
-                 'development-strategies','development-policy','development-health'):
+    for host in ('brief-left','brief-lenses','trade-left','trade-right','perf-charts',
+                 'watch-main','sym-tabs','btest-left-extra','btest-variation','btest-compare',
+                 'grow-left','grow-right','roster-body'):
         assert f'id="{host}"' in ui
-    for consumer in ('m.macro_releases','m.public_figures','m.briefing_source_health',
+    for consumer in ('markets.macro_releases','m.public_figures','m.briefing_source_health',
                      'analysis.reactions','analysis.counter_case','analysis.invalidates_at',
-                     'safeLink(row.url','configureWatchPanels','loadObservationCatalogue'):
+                     'safeLink(chosen?.url','j.data_catalog'):
         assert consumer in ui
 
 
@@ -1937,7 +1932,7 @@ def test_macro_scheduler_wakes_at_the_pre_release_window(monkeypatch):
     )
     monkeypatch.setattr(macro_calendar, "all_events", lambda: (event,))
 
-    assert desk._macro_refresh_seconds(now) == 11.5 * 3600
+    assert desk._macro_refresh_seconds(now) == 3600
     assert desk._macro_refresh_seconds(
         datetime(2026, 9, 4, 11, 30, tzinfo=timezone.utc)
     ) == 120.0
@@ -2073,10 +2068,10 @@ def test_positions_surface_shows_entry_leverage_and_kst_liveness():
     assert "' KST'" in ui.replace('`', "'") or "KST`" in ui
     # ④ 폰 표 = 자기 스크롤(overflow clip 짤림 방지), colspan 서술행은 줄바꿈 유지
     css = re.sub(r"\s+", "", ui.split("</style>")[0])
-    phone_css = css.split("@media(max-width:760px)", 1)[1]
-    assert "table:not(.tv-lightweight-chartstable){display:block;max-width:100%;overflow-x:auto;}" in phone_css
-    assert "td:not(.tv-lightweight-charts*)[colspan]{white-space:normal;}" in phone_css
-    assert ".screenbutton,.screen.btn" in phone_css and "min-height:44px" in phone_css
+    phone_css = css.split("@media(max-width:36rem)", 1)[1]
+    assert "table{display:block;overflow-x:auto;" in phone_css
+    assert "td[colspan]{white-space:normal;" in phone_css
+    assert ".btn.mini,.tabsbutton,.brief-lensesbutton,.btnrow.btn{min-height:2.75rem;" in css
 
 
 def test_extract_bot_alive_falls_back_to_lock_probe_when_enumeration_unavailable():
@@ -2114,8 +2109,9 @@ def test_percent_first_performance_surfaces_are_wired():
     # 소비: 헬퍼 + 성과 스트립 % 병기 + 운영 탭 오늘 실현 셀
     assert "function fmtQuoteWithPct" in ui
     assert "fmtQuoteWithPct(a.total_realized_net, a.seed)" in ui
-    assert "fmtQuoteWithPct(perf.today_realized,perf.seed)" in ui
-    assert "cell('현금잔고'" in ui and "cell('누적 수익률'" in ui
+    assert "fmtQuoteWithPct(perf.today_realized, perf.seed)" in ui
+    assert "cell('현금 잔고 · USDT'" in ui and "cell('현금 잔고 수익률'" in ui
+    assert "오늘 실현 · USDT / 초기 시드 %" in ui
     assert ui.count("fmtQuoteWithPct(") >= 5  # 정의 1 + 소비 4(누적·오늘·미실현·운영탭)
 
 
@@ -2848,13 +2844,15 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
                 "c.fee_share_of_realized_loss", "c.fee_share_basis",
                 "c.net_after_costs", "c.net_after_costs_basis", "c.realized_pnl_gross"):
         assert key in ui, f"비용 축이 생산된 키를 읽지 않습니다: {key}"
-    assert "setTradeHTML('performance-costs', costsCard(costs, 't2'))" in ui #          # 정의 1 + 운영·성과 2
-    assert "costsCard(brief.costs" not in ui and "costsCard(tradeCosts" in ui
+    assert "costsCard(costs, 't2')" in ui and "setIfChanged('perf-left'," in ui
+    assert "briefResultsCard(tradeBrief, tradeCosts)" in ui and "${costsMetrics(costs)}" in ui
+    assert "costsCard(brief.costs" not in ui
     assert "누적 수수료" in ui and "비용 차감 net" in ui
     # ② 깔때기 — 9축 + 단위 주의문(단 사이 비율 자체를 만들지 않음)
     assert "function funnelCard(" in ui and 'class="funnel"' in ui
     assert "fn.unit_note" in ui
-    assert "funnelCard(fn" in ui and "funnelCard(brief.funnel" not in ui
+    assert "funnelCard(j.funnel" in ui
+    assert "funnelCard(brief.funnel" not in ui
     for key in ("fn.axes", "axis.label", "axis.unit", "axis.today", "axis.all_time",
                  "metric.display", "metric.valid_n", "metric.missing_n", "metric.reason",
                  "fn.calendar_day_denominator", "fn.as_of_kst"):
@@ -2874,35 +2872,24 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
 
 
 def test_briefing_is_crypto_first_and_survives_polling_rerender():
-    """기회 맥락 재배치: 시장 스트립(히어로 1개) · crypto-first · 운영 카드 중복 없음 ·
-    폴링 재렌더가 접힘 상태를 지우지 않고 같은 응답으로 렌즈를 그린다."""
     ui = _ui_source()
-    # ① 기회 맥락 스트립은 시장 근거만 소유한다.
-    for label in ("BTC 24h", "서버 유니버스", "시장 데이터 나이"):
-        assert label in ui, f"기회 맥락 스트립 슬롯 누락: {label}"
-    brief_start = ui.index("async function loadBrief()")
-    brief_fn = ui[brief_start:ui.index("function renderOrderBookCard", brief_start)]
-    assert brief_fn.count(", true)") == 1, "브리핑 스트립 히어로는 1개만"
-    # ② 좌열 = 코어 테이프 → BTC 도면 → 크립토 → 촉매 → 미국(t3) → AI → 고래
-    # 2026-09-05: 자리 → 코어 5 테이프(가격·호가 압력·시장관) → BTC 도면 → … (테이프는 매매 표면 인용)
-    assert "const todayLeft = tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;" in ui
-    assert "오늘의 촉매" in ui
-    assert "const seatCard" not in brief_fn
-    for key in ("p.sl_distance_r", "p.tp1_distance_r", "p.mfe_r", "p.hold_min"):
-        assert key in ui, f"운영 포지션 카드가 생산된 키를 읽지 않습니다: {key}"
-    # ③ 우열은 결정 근거인 뉴스·달력만 유지한다. 깔때기·운영·성과는 소유 화면으로 통합됐다.
-    assert "const todayRight =" in brief_fn and "최근 뉴스" in brief_fn
-    assert 'data-fold="brief-cal"' in ui and "function restoreFolds(" in ui
-    assert "restoreFolds($('pg-observe'))" in ui and "function setTradeHTML(" in ui
-    # ④ 폴링 재렌더는 diff 대입만 — 같은 내용이면 파싱·레이아웃을 만들지 않는다
-    for host in ("'brief-left'", "'brief-right'", "'trade-left'", "'trade-right'",
-                 "'perf-left'", "'perf-right'"):
-        assert f"setIfChanged({host}," in ui or f"setTradeHTML({host}," in ui, f"폴링 host 가 diff 대입을 쓰지 않습니다: {host}"
-    assert "$('brief-right').innerHTML =" not in ui and "$('trade-right').innerHTML =" not in ui
-    # ⑤ 렌즈 전환은 이미 받은 응답으로 그린다(렌즈마다 재fetch 하지 않는다)
-    assert brief_fn.count("await Promise.all(") == 1
-    # ⑥ 개발 메모 톤 서브카피 폐기(제품 톤)
-    assert "AI는 관측을 옮길 뿐" not in ui
+    body = ui[ui.index('function renderBriefSnapshot('):ui.index('function renderMarketBand(')]
+    for token in ("item('ai',aiCard", "item('upcoming',upcomingCard", "item('account',",
+                  "item('positions',seatCard", "item('markets',marketCard",
+                  "item('news',newsCard", "item('whales',cohortCard", "item('calendar',calFold",
+                  "item('health',healthCard", "restoreFolds($('pg-brief'))"):
+        assert token in body
+    today = body[body.rindex('renderBriefPanels(['):]
+    assert today.index("item('ai'") < today.index("item('markets'") < today.index("item('positions'") < today.index("item('account'")
+    assert "item('funnel'" not in today and "item('recent'" not in today
+    panels = ui[ui.index('function renderBriefPanels('):ui.index('function costsMetrics(')]
+    for token in ('root.insertBefore(', 'setIfChanged(id, item.html)', 'restoreFolds(panel)',
+                  'foldState.set(detail.dataset.fold, detail.open)', 'replacement?.focus({preventScroll:true})'):
+        assert token in panels
+    assert "$('brief-right').hidden = true" in panels
+    for host in ('trade-left','trade-right','perf-left','perf-right'):
+        assert f"setIfChanged('{host}'," in ui
+
 
 
 # ── 2026-09-05 캠페인 3차 표면화: 시장관 · 호가북 · 노출 예산 · WS 평면 · 유동 관리 표본 ────────
@@ -3045,16 +3032,16 @@ def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_ph
     """시장관은 기회 근거, 노출·호가판은 포트폴리오, 심볼 호가북은 기회 상세에 배선한다."""
     ui = _ui_source()
     for needle in (
-        'id="portfolio-market"', 'id="side-orderbook"',
-        "function renderPortfolioBoard(j)", "function renderOrderBookCard(j)",
-        "renderPortfolioBoard(j);", "renderOrderBookCard(j);", "function opportunityMarketContext(mv)",
+        'id="trade-market"', 'id="side-orderbook"',
+        "function renderMarketBand(j)", "function renderOrderBookCard(j)",
+        "renderMarketBand(j);", "renderOrderBookCard(j);", "function renderMarketBand(j)",
         "j.exposure || {}", "j.stream_plane || {}", "j.order_books || {}",
         "j.excursion_census || {}", "j.order_book || {}", "j.market_view",
         "mv.ranks", "ex.gross_r", "sp.silent", "ob.bid_share_pct",
         "xc.coefficient_rows",
-        '.obi-bar .bid { background:var(--rise); } .obi-bar .ask { background:var(--fall); }',
-        "@media (prefers-reduced-motion:reduce)",
-        "transition:none !important",
+        '.obi-bar i.bid { background: var(--rise); } .obi-bar i.ask { background: var(--fall); }',
+        "@media (prefers-reduced-motion: reduce)",
+        "transition: none",
     ):
         assert needle in ui, f"시장관/호가북 UI 배선 누락: {needle}"
     # S07: 고정 R 상한이 폐기돼 노출 게이지(``budgetBar`` · ``.budget-bar`` · role="meter")도 함께
@@ -3062,7 +3049,7 @@ def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_ph
     for retired in ("function budgetBar(", ".budget-bar", 'role="meter"'):
         assert retired not in ui, f"S07 에서 제거된 노출 게이지 잔존: {retired}"
     # 빈 값·실패는 사유로 말한다(빈칸 침묵 금지)
-    for reason in ("(mv && mv.reason) || '시장관 미확인'", "ex.reason || '노출 미확인'",
+    for reason in ("mv.reason || '시장관 미확인'", "ex.reason || '노출 미확인'",
                    "sp.reason || 'WS 평면 미확인'", "ob.reason_kr || ob.reason || '호가북 미확인'"):
         assert reason in ui, f"사유 표기 누락: {reason}"
     # 서버 계약: /api/trade 가 5개 섹션을 싣고 /api/observe 가 심볼 호가북·시장관 멤버십을 싣는다
@@ -3122,15 +3109,17 @@ def test_depth_ladder_marks_walls_and_cumulative_shares_without_interpreting():
 def test_opportunity_tape_and_ladder_keep_ops_journal_in_its_owner_screen():
     ui = _ui_source()
     for needle in (
-        "const tapeCard = ", "코어 5 테이프", "tradeNow.market_view", "(tradeNow || {}).order_books",
+        "const marketCard = ", "호가 매수/매도", "tradeNow.market_view", "(tradeNow || {}).order_books",
         "관리 판정 저널", "j.decisions",
         "function ladderHtml(lad)", "ladderHtml(j.depth_ladder || {})", 'role="table" aria-label="호가 사다리',
-        ".ladder .wall .n::after", "lwcWatch.candle.update(b);", "lwcWatch.bars = bars;",
-        '<meta name="theme-color"', "touch-action:manipulation;",
-        "text-wrap:balance;", "min-height:44px;",
+        ".ladder .lrow.wall .n::after", "lwcWatch.candle.update(b);", "lwcWatch.bars = bars;",
+        '<meta name="theme-color"', "touch-action: manipulation;",
+        "text-wrap: balance;", "min-height: 2.75rem;",
     ):
         assert needle in ui, f"브리핑 테이프/피드·호가 사다리·터치 타깃 배선 누락: {needle}"
-    assert "const feedCard = " not in ui and "봇 결정 피드" not in ui
+    assert "const feedCard = " not in ui
+    trade = ui[ui.index("async function loadTrade()"):ui.index("async function loadPerf()")]
+    assert "관리 판정 저널" in trade and "recentDaysCard(tradeBrief)" in trade
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
     assert 'payload["depth_ladder"] = desk_data.depth_ladder_payload(' in server
 
@@ -3147,6 +3136,263 @@ def _fee_pinned(desk_data, monkeypatch, taker: float) -> float:
     )
     desk_data._CACHE.pop("live-level-config:v1", None)
     return 2.0 * taker
+
+
+def _drawing_rows(desk_data, closes, tf="15m", *, wick=5.0):
+    """확정봉 행(``_parse_public_klines`` 모양) — 빗각 도면 단위테스트의 결정론적 입력."""
+    interval = desk_data._INTERVAL_MS[tf]
+    rows = []
+    for index, close in enumerate(closes):
+        open_ms = 1_700_000_000_000 + index * interval
+        rows.append({
+            "t": open_ms, "close_ms": open_ms + interval - 1,
+            "o": close, "h": close + wick, "l": close - wick, "c": close, "v": 100.0,
+            "quote_volume": None, "trade_count": None,
+            "taker_buy": None, "taker_buy_quote": None,
+            "is_closed": True, "progress": 1.0, "fetched_at": 1_700_000_500.0,
+        })
+    return rows
+
+
+def _fills_db(path, rows):
+    """마커 원장 최소 스키마(실 컬럼명·실값) — 데스크가 읽는 그대로."""
+    import sqlite3
+
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute(
+            "CREATE TABLE shadow_account_fills ("
+            "event_id TEXT PRIMARY KEY, position_id TEXT, action TEXT, side TEXT,"
+            " quantity REAL, price REAL, net_r REAL, close_reason TEXT, observed_at TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO shadow_account_fills (event_id, position_id, action, side, quantity,"
+            " price, net_r, close_reason, observed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_fill_markers_carry_side_role_and_realised_r(tmp_path, monkeypatch):
+    """마커 하나가 **방향·역할·결과**를 스스로 말한다.
+
+    구 payload 는 ``entry`` 불리언 하나뿐이라 화면이 롱/숏을 구분하지 못했다(2026-09-13
+    대표님 지적). 진입 체결의 실현 R 은 원장에서 NULL 이고 그것을 0 으로 위장하지 않는다.
+    """
+    desk_data = _desk_data()
+    db = tmp_path / "runtime.sqlite3"
+    _fills_db(db, [
+        ("e1", "scenario-a:leg1:BTCUSDT:long", "entry", "long", 0.3, 60000.0, None, None,
+         "2026-09-12T10:00:00+00:00"),
+        ("e2", "scenario-a:leg1:BTCUSDT:long", "add", "long", 0.1, 60100.0, None, None,
+         "2026-09-12T10:30:00+00:00"),
+        ("e3", "scenario-a:leg1:BTCUSDT:long", "reduce", "long", 0.2, 60800.0, 0.82,
+         "manage:target_zone_reached", "2026-09-12T11:00:00+00:00"),
+        ("e4", "scenario-b:leg1:BTCUSDT:short", "protect", "short", 0.2, 60900.0, -1.04,
+         "protect:stop", "2026-09-12T12:00:00+00:00"),
+        ("e5", "scenario-c:leg1:ETHUSDT:short", "entry", "short", 1.0, 2500.0, None, None,
+         "2026-09-12T12:30:00+00:00"),
+    ])
+    monkeypatch.setattr(desk_data, "_RUNTIME_DB", db)
+
+    markers = {row["ts"]: row for row in desk_data._fill_markers("BTCUSDT")}
+    assert len(markers) == 4                      # 다른 심볼(ETHUSDT)은 섞이지 않는다
+    entry = markers["2026-09-12T10:00:00+00:00"]
+    assert entry["side"] == "long" and entry["action"] == "entry" and entry["entry"] is True
+    assert entry["net_r"] is None and entry["close_reason"] is None
+    assert entry["quantity"] == 0.3 and entry["label"] == "진입"
+    add = markers["2026-09-12T10:30:00+00:00"]
+    assert add["action"] == "add" and add["entry"] is True and add["label"] == "추가 진입"
+    exit_row = markers["2026-09-12T11:00:00+00:00"]
+    assert exit_row["entry"] is False and exit_row["action"] == "reduce"
+    assert exit_row["net_r"] == pytest.approx(0.82)
+    assert exit_row["close_reason"] == "manage:target_zone_reached"
+    protect = markers["2026-09-12T12:00:00+00:00"]
+    assert protect["side"] == "short" and protect["net_r"] == pytest.approx(-1.04)
+    assert protect["label"] == "보호주문 체결 (SL/TP)"
+    # 하루치가 화면에 남도록 기본 창은 60행이다(구 30).
+    assert inspect.signature(desk_data._fill_markers).parameters["limit"].default == 60
+
+
+def test_chart_drawings_regression_reuses_the_engine_slope_and_projects_right():
+    """회귀 빗각 = 엔진의 ``normalized_slope`` 그대로(ATR 단위) + 우측 5봉 투영."""
+    desk_data = _desk_data()
+    from auto_trade.observe.indicators import (
+        TREND_ATR_PERIOD, normalized_slope, warmed_wilder_atr,
+    )
+
+    closes = [100.0 + 0.5 * i for i in range(200)]
+    rows = _drawing_rows(desk_data, closes)
+    series = desk_data._rows_to_candles(rows)
+    expected = normalized_slope(
+        tuple(bar.close for bar in series),
+        warmed_wilder_atr(series, TREND_ATR_PERIOD), TREND_ATR_PERIOD,
+    )
+    assert expected is not None and expected > 0          # 상승 창 → 양(+) 기울기
+
+    drawings = desk_data._chart_drawings(rows, "15m")
+    line = next(d for d in drawings if d["kind"] == "regression")
+    assert line["slope_atr_per_bar"] == pytest.approx(expected)
+    assert line["lookback"] == TREND_ATR_PERIOD
+    assert line["price_axis"] == "linear"
+    interval = desk_data._INTERVAL_MS["15m"]
+    # 창 = 마지막 lookback 봉, 오른쪽으로 정확히 5봉 연장.
+    assert line["from"]["t"] == rows[-TREND_ATR_PERIOD]["t"]
+    assert line["to"]["t"] == rows[-1]["t"] + 5 * interval
+    # 기울기는 ATR 로 정규화돼 있다 — 가격축 기울기로 되돌리면 두 끝점이 일치한다.
+    atr = warmed_wilder_atr(series, TREND_ATR_PERIOD)
+    span = (line["to"]["t"] - line["from"]["t"]) / interval
+    assert (line["to"]["price"] - line["from"]["price"]) / span == pytest.approx(expected * atr)
+    # 적합은 마지막 확정봉이 닫혀야 끝난다 = 창 전체가 사후 구간(파선).
+    assert line["confirmed_at"] == rows[-1]["close_ms"] + 1
+    assert all(math.isfinite(line[end]["price"]) for end in ("from", "to"))
+    # 하락 창은 부호가 뒤집힌다(부호를 잃지 않는다).
+    falling = desk_data._chart_drawings(
+        _drawing_rows(desk_data, [200.0 - 0.5 * i for i in range(200)]), "15m")
+    assert next(d for d in falling if d["kind"] == "regression")["slope_atr_per_bar"] < 0
+
+
+def test_chart_drawings_trendlines_anchor_on_confirmed_pivots_and_skip_degenerate():
+    """추세선 = 최근 확정 피벗 2점. 확정 시각·접촉수·연장은 계산이고 추정이 아니다."""
+    desk_data = _desk_data()
+    from auto_trade.observe.indicators import confirmed_swing_highs
+
+    closes = [100.0 + 0.5 * i + 8.0 * math.sin(i / 5.0) for i in range(200)]
+    rows = _drawing_rows(desk_data, closes)
+    series = desk_data._rows_to_candles(rows)
+    pivot_k = desk_data._live_level_config().swing_pivot_k
+    highs = confirmed_swing_highs(series, pivot_k)
+
+    drawings = desk_data._chart_drawings(rows, "15m")
+    roles = [d["role"] for d in drawings if d["kind"] == "trendline"]
+    assert roles == ["resistance", "support"]           # 역할당 1개, 그 이상은 클러터다
+    line = next(d for d in drawings if d.get("role") == "resistance")
+    anchor_index, anchor_price = highs[-2]
+    newer_index, _newer_price = highs[-1]
+    assert line["from"]["t"] == rows[anchor_index]["t"]
+    assert line["from"]["price"] == pytest.approx(anchor_price)
+    # 확정 시각 = 나중 피벗이 확정된 봉(i2 + k)이 닫힌 순간 — 그 앞은 사후 구간이다.
+    assert line["confirmed_at"] == rows[newer_index + pivot_k]["close_ms"] + 1
+    assert line["from"]["t"] < line["confirmed_at"] < line["to"]["t"]
+    assert line["to"]["t"] == rows[-1]["t"] + 5 * desk_data._INTERVAL_MS["15m"]
+    assert line["touches"] >= 2 and line["calc_window"] == len(series) - anchor_index
+    assert line["price_axis"] == "linear"
+
+    # 수평(기울기 0)은 레벨 평면이 이미 그린다 — 빗각으로 중복 발행하지 않는다.
+    flat = desk_data._chart_drawings(
+        _drawing_rows(desk_data, [100.0 + (2.0 if i % 10 == 5 else 0.0) for i in range(200)]),
+        "15m")
+    assert [d for d in flat if d["kind"] == "trendline"] == []
+    # 확정봉이 ATR 창에 못 미치면 아무 선도 지어내지 않는다.
+    assert desk_data._chart_drawings(_drawing_rows(desk_data, closes[:40]), "15m") == []
+    assert desk_data._chart_drawings([], "15m") == []
+    assert desk_data._chart_drawings(rows, "7m") == []
+
+
+def test_chart_cutoff_publishes_the_display_fetch_clock():
+    """표시 캔들은 엔진 프레임과 **별개 GET** 이다 — 그 시각을 숨기지 않고 싣는다."""
+    desk_data = _desk_data()
+    rows = _drawing_rows(desk_data, [100.0, 101.0, 102.0])
+    rows.append({**rows[-1], "t": rows[-1]["t"] + desk_data._INTERVAL_MS["15m"],
+                 "is_closed": False, "progress": 0.4})
+    cutoff = desk_data._chart_cutoff(rows, "15m")
+    assert cutoff["tf"] == "15m"
+    assert cutoff["fetched_at"] == pytest.approx(1_700_000_500.0)
+    # 진행봉은 확정 시계를 끌어올리지 못한다(리페인트 = 거짓 시각).
+    assert cutoff["last_closed_close_ms"] == rows[-2]["close_ms"]
+    assert desk_data._chart_cutoff([], "15m") == {
+        "tf": "15m", "fetched_at": None, "last_closed_close_ms": None}
+
+
+def test_wire_candles_carry_only_the_fields_the_chart_reads():
+    """전선 사본 = 렌더러가 읽는 6필드. 표시 창을 4배로 늘린 값이 폴링 무게가 되지 않는다.
+
+    진행봉 메타(``is_closed``/``progress``)·taker/quote 집계는 **서버 내부** 파생 평면이 쓰는
+    필드다. 화면은 t/o/h/l/c/v 만 읽으므로(shell.html paintWatchChart) 그것만 내보낸다 —
+    원본 ``rows_by_tf`` 는 잘리지 않는다(빗각·시각 기준 계산이 그 위에서 돈다).
+    """
+    desk_data = _desk_data()
+    rows = _drawing_rows(desk_data, [100.0, 101.0, 102.0])
+    wire = desk_data._wire_candles(rows)
+    assert [set(row) for row in wire] == [{"t", "o", "h", "l", "c", "v"}] * 3
+    assert wire[0]["t"] == rows[0]["t"] and wire[2]["c"] == pytest.approx(102.0)
+    assert rows[0]["is_closed"] is True          # 원본은 그대로
+    assert desk_data._wire_candles([]) == []
+    # 렌더러가 읽는 필드 집합과 어긋나면 차트가 조용히 빈다 — 그 계약을 여기서 잠근다.
+    ui = _ui_source()
+    for field in ("c.o", "c.h", "c.l", "c.c", "c.v", "candles[0].t"):
+        assert field in ui, f"렌더러가 읽는 캔들 필드 계약 이탈: {field}"
+
+
+def test_display_window_is_decoupled_from_the_context_window():
+    """표시 창을 늘려도 구조·방향 판독 창은 그대로다 — 그리고 폴링 요청 가중치는 평평하다."""
+    desk_data = _desk_data()
+    assert set(desk_data._CHART_TFS) == set(desk_data._LIVE_LEVEL_LIMITS)
+    for tf, display in desk_data._CHART_TFS.items():
+        assert display >= desk_data._LIVE_LEVEL_LIMITS[tf]
+        assert display <= 1000                       # Binance klines 한 요청 상한
+
+    def weight(limit):                               # Binance USD-M klines 가중치 구간
+        return 1 if limit <= 100 else 2 if limit < 500 else 5
+
+    context_total = sum(weight(n) for n in desk_data._LIVE_LEVEL_LIMITS.values())
+    for display_tf in desk_data._CHART_TFS:
+        total = sum(
+            weight(desk_data._CHART_TFS[tf] if tf == display_tf
+                   else desk_data._LIVE_LEVEL_LIMITS[tf])
+            for tf in desk_data._LIVE_LEVEL_LIMITS
+        )
+        assert total == context_total, f"{display_tf} 표시가 폴링 가중치를 올린다: {total}"
+
+
+def test_live_kline_windows_only_widen_the_requested_timeframe(monkeypatch):
+    """큰 창은 **요청된 TF 하나만** — 나머지 다섯은 문맥 창을 유지한다(요청 예산)."""
+    desk_data = _desk_data()
+    asked: dict[str, int] = {}
+
+    def fake_klines(symbol, tf, limit=None):
+        asked[tf] = int(limit if limit is not None else desk_data._LIVE_LEVEL_LIMITS[tf])
+        return [{"t": 0, "close_ms": 1, "c": 1.0, "is_closed": True}]
+
+    monkeypatch.setattr(desk_data, "_klines", fake_klines)
+    monkeypatch.setattr(desk_data, "_cached", lambda _key, _ttl, producer: producer())
+
+    desk_data._live_kline_windows("BTCUSDT", "5m")
+    assert asked["5m"] == desk_data._CHART_TFS["5m"]
+    for tf in desk_data._LIVE_LEVEL_LIMITS:
+        if tf != "5m":
+            assert asked[tf] == desk_data._LIVE_LEVEL_LIMITS[tf]
+    asked.clear()
+    desk_data._live_kline_windows("BTCUSDT")         # 표시 TF 없음 = 전부 문맥 창
+    assert asked == dict(desk_data._LIVE_LEVEL_LIMITS)
+
+
+def test_watch_chart_marks_direction_role_and_result():
+    """차트가 롱/숏·추가진입·청산 결과를 **모양과 색**으로 말한다(두 렌더러 공통 판정)."""
+    ui = _ui_source()
+    for needle in (
+        "function watchMarkerStyle(m)",          # 두 렌더러가 같은 판정을 쓴다
+        "const CH_UP = '#FF453A', CH_DOWN = '#0A84FF', CH_ACCENT = '#FFD60A'",
+        "shape: style.long ? 'arrowUp' : 'arrowDown'",
+        "shape: 'circle'",
+        "size: style.add ? 0.7 : 1",
+        "function watchDrawingSegments(drawings)",
+        "seg.solid ? lib.LineStyle.Solid : lib.LineStyle.Dashed",
+        "setVisibleLogicalRange(",
+        "WATCH_VISIBLE_BARS", "CANVAS_WATCH_BARS",
+        "▲ 롱 진입", "▼ 숏 진입", "● 청산",       # 범례
+        "회귀 빗각", "저항 추세선", "지지 추세선", "파선 = 확정 전 사후 구간",
+        'id="chart-cutoff"', "엔진 프레임과 revision 이 다를 수 있음",
+    ):
+        assert needle in ui, f"차트 마커·빗각 배선 누락: {needle}"
+    script = _ui_script()
+    # 판정 함수는 정의 1 + lwc 1 + 캔버스 1 — 렌더러마다 다시 쓰면 그것이 이원화다.
+    assert script.count("watchMarkerStyle(") == 3
+    assert script.count("watchDrawingSegments(") == 3
+    # 구 마커(방향 없는 노란 화살표)는 남지 않는다.
+    assert "color: '#FFD60A'," not in script
 
 
 def test_watch_chart_draws_merged_zones_instead_of_raw_levels():
@@ -3428,7 +3674,7 @@ def test_ui_names_missing_and_preserves_observed_zero():
     assert "row.observed_zero === true" in ui
     assert "관측 0" in ui
     assert "unproducedDisplay(" not in ui
-    assert "num(account.balance)" in ui
+    assert "num(a.balance)" in ui
     assert "a.return_pct != null" in ui
     # S07: ``budgetBar`` 는 고정 2R/2R/3R 상한과 함께 제거됐다(상한 없는 게이지 금지). 노출은
     # 이제 값으로 읽히고, 미확인은 여전히 사유와 함께 표시된다.
@@ -3449,8 +3695,6 @@ def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
         r"\.get\([^\n]*,\s*0(?:\.0+)?\)|\.setdefault\([^\n]*,\s*0(?:\.0+)?\)"
     )
     allowed = {
-        "tradeEvidenceScroll.get(next) ?? 0": "선택 상세 스크롤 위치의 초기값",
-        "$('catalogue-scroll')?.scrollTop ?? 0": "수집 데이터 스크롤 위치의 초기값",
         "queue_state_counts.get(state_kr, 0)": "시나리오 상태 건수 누적",
         "counts.get(q, 0)": "품질별 건수 누적",
         "kinds.get(k, 0)": "아쉬움 유형 건수 누적",
@@ -3479,7 +3723,7 @@ def test_zero_fallbacks_are_limited_to_explicit_counter_initializers():
 
     assert unexpected == []
     assert seen == set(allowed)
-    assert len(occurrences) == len(allowed) == 13
+    assert len(occurrences) == len(allowed) == 11
 
 
 # ── 엣지 패밀리 라벨 (S08) — 데스크가 영어 원값을 노출하지 않는지 ──

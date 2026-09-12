@@ -11,7 +11,7 @@ import pytest
 
 from auto_trade.execute.passive_measurement import (
     advance_passive_measurement, passive_measurement_sample, start_passive_measurement,
-    PassiveMeasurementSpec,
+    PassiveMeasurementExpectation, PassiveMeasurementSpec,
 )
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel
 from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
@@ -45,6 +45,67 @@ def trade(aggregate_id=1, *, seconds=1, quantity=5.0, price=100.0, available_at=
         "BTCUSDT", aggregate_id, aggregate_id * 2, aggregate_id * 2 + 1,
         price, quantity, at, True, available_at=available_at,
     )
+
+
+def test_aggregate_codec_preserves_normal_quantity_and_legacy_bytes():
+    from auto_trade.infra.passive_measurement_store import _dumps, _loads
+    raw = trade()
+    legacy = _dumps(raw)
+    assert "normal_quantity" not in legacy
+    assert _dumps(_loads(legacy)) == legacy
+    for volume in (0.0, 2.0):
+        current = replace(raw, normal_quantity=volume)
+        assert _loads(_dumps(current)) == current
+        assert _dumps(current) != legacy
+    archived = replace(raw, reception_basis="archive_event_time_assumed")
+    assert _loads(_dumps(archived)) == archived
+    assert "reception_basis" not in legacy
+
+
+@pytest.mark.parametrize("root_state", ["absent", "future_visible", "conflict", "matching", "matching_offset", "legacy_absent"])
+def test_enrollment_qa_reconciles_missing_unseen_and_conflicting_roots(stores, root_state):
+    create, clock, _ = stores
+    store = create()
+    original = spec()
+    expected = PassiveMeasurementExpectation(
+        original.observation_id, None if root_state == "legacy_absent" else original,
+    )
+    if root_state == "matching_offset":
+        offset = timezone(timedelta(hours=9))
+        expected = PassiveMeasurementExpectation(original.observation_id, replace(
+            original, accepted_at=original.accepted_at.astimezone(offset),
+            deadline=original.deadline.astimezone(offset),
+            decision_book=replace(original.decision_book, as_of=original.decision_book.as_of.astimezone(offset)),
+        ))
+    if root_state not in ("absent", "legacy_absent"):
+        actual = replace(original, maker_fee_rate=0.0003) if root_state == "conflict" else original
+        clock[0] = DEADLINE + timedelta(seconds=1) if root_state == "future_visible" else NOW
+        store.open(actual, NOW)
+        clock[0] = max(clock[0], DEADLINE)
+        assert finish(store)
+    reader = create(read_only=True)
+    before = reader.sample_cohort(CONTEXT, DEADLINE - timedelta(microseconds=1), expectations=(expected,))
+    if root_state != "legacy_absent":
+        assert before.unmeasured_observation_ids == ()
+    cohort = reader.sample_cohort(CONTEXT, DEADLINE, expectations=(expected,))
+    assert cohort.unmeasured_observation_ids == (() if root_state in ("matching", "matching_offset") else (original.observation_id,))
+    if root_state in ("matching", "matching_offset"):
+        assert len(cohort.samples) == 1
+    elif root_state in ("absent", "future_visible", "legacy_absent"):
+        assert cohort.samples == ()
+
+
+def test_enrollment_qa_legacy_identity_resolves_original_root_and_deadline(stores):
+    create, clock, _ = stores
+    store = create()
+    store.open(spec(), NOW)
+    expected = (PassiveMeasurementExpectation("candidate-1", None),)
+    assert store.sample_cohort(CONTEXT, DEADLINE - timedelta(microseconds=1), expectations=expected).unmeasured_observation_ids == ()
+    assert store.sample_cohort(CONTEXT, DEADLINE, expectations=expected).unmeasured_observation_ids == ("candidate-1",)
+    clock[0] = DEADLINE
+    assert finish(store)
+    cohort = create(read_only=True).sample_cohort(CONTEXT, DEADLINE, expectations=expected)
+    assert len(cohort.samples) == 1 and cohort.unmeasured_observation_ids == ()
 
 
 @pytest.fixture

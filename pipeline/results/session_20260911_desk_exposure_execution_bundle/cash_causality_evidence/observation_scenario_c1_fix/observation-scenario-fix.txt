@@ -1,0 +1,15 @@
+........................................F............................... [ 23%]
+........................................................................ [ 47%]
+........................................................................ [ 71%]
+........................................................................ [ 95%]
+..............                                                           [100%]
+================================== FAILURES ===================================
+________ test_seal_takes_write_fence_before_clock_and_never_backdates _________
+tests\auto_trade\infra\test_observation_snapshots.py:512: in test_seal_takes_write_fence_before_clock_and_never_backdates
+    assert len(checks) == 3  # startup seal, source write, post-COMMIT seal
+    ^^^^^^^^^^^^^^^^^^^^^^^
+E   assert 2 == 3
+E    +  where 2 = len([True, True])
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_observation_snapshots.py::test_seal_takes_write_fence_before_clock_and_never_backdates
+1 failed, 301 passed in 12.93s

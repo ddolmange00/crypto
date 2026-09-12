@@ -46,6 +46,11 @@ from auto_trade.observe.source_fields import (
 from auto_trade.replay import transport as transport_module
 from auto_trade.replay.clock import VirtualClock
 from auto_trade.replay.transport import (
+    AGG_TRADES_SERIES,
+    CAPTURED_DEPTH_SERIES,
+    CAPTURED_FUNDING_REPLAY_SOURCE,
+    CapturedDepthSnapshot,
+    captured_depth_content_digest,
     BOOK_DEPTH_SERIES,
     BOOK_TICKER_SERIES,
     FUNDING_RATE_SERIES,
@@ -56,6 +61,34 @@ from auto_trade.replay.transport import (
     HistoricalTransport,
     SeriesKey,
 )
+
+
+class _CoveredTape(list):
+    """In-memory stand-in for the loader's verified UTC partition coverage contract."""
+    coverage_intervals_ms = ()
+
+
+def _tape(rows, *coverage):
+    result = _CoveredTape(rows)
+    result.coverage_intervals_ms = coverage
+    return result
+
+
+def _trade(aggregate_id, event_ms, **extra):
+    return {"a": aggregate_id, "p": "60000", "q": "3", "f": aggregate_id,
+            "l": aggregate_id, "T": event_ms, "m": True, **extra}
+
+
+def _captured(*, event=None, receipt=None, **payload_extra):
+    receipt = receipt or START + timedelta(seconds=3, microseconds=123456)
+    source = "passive_measurement_decision_book"
+    payload = {"lastUpdateId": 876, "bids": [["60000", "2"], ["59999", "3"]],
+               "asks": [["60001", "4"], ["60002", "5"]], **payload_extra}
+    return CapturedDepthSnapshot(
+        SYMBOL, source, event, receipt, json.dumps(payload),
+        captured_depth_content_digest(symbol=SYMBOL, source=source, event_time=event,
+                                      received_at=receipt, payload=payload),
+    )
 
 
 SYMBOL = "BTCUSDT"
@@ -159,6 +192,169 @@ def _wired(minutes: float = 5.0, *, dataset_rows: dict = None):
 
 def _request(path: str, parameters: dict) -> PublicRestRequest:
     return PublicMarketDataRequestBuilder.binance_usdm().rest(path, parameters)
+
+
+def test_tape_now_boundary_and_1000_same_timestamp_id_tail():
+    clock = VirtualClock(START)
+    event_ms = _ms(0)
+    rows = _tape([_trade(n, event_ms) for n in range(1001)] + [_trade(1001, event_ms + 1)],
+                 (event_ms, event_ms + 86400000))
+    transport = HistoricalTransport(clock=clock, dataset={SeriesKey(AGG_TRADES_SERIES, SYMBOL): rows})
+    def page(**params):
+        return transport.fetch(_request(binance_rest.AGG_TRADES_PATH, {"symbol": SYMBOL, **params}))
+    first = page(startTime=event_ms, limit=1000)
+    assert len(json.loads(first.body)) == 1000
+    assert json.loads(first.body)[-1]["a"] == 999
+    assert dict(first.headers)[binance_rest.AGG_TRADES_SOURCE_HEADER] == "eventtime_assumed"
+    assert dict(first.headers)["x-auto-trade-agg-trades-coverage-through-ms"] == str(event_ms - 1)
+    second = page(fromId=1000, limit=1000)
+    assert [row["a"] for row in json.loads(second.body)] == [1000]
+    assert dict(second.headers)["x-auto-trade-agg-trades-coverage-through-ms"] == str(event_ms)
+    assert json.loads(page(fromId=1001).body) == []  # next print is still future
+    clock.advance(0.001)
+    assert [row["a"] for row in json.loads(page(fromId=1001).body)] == [1001]
+    assert json.loads(page(fromId=1002).body) == []  # verified daily archive tail
+
+
+@pytest.mark.parametrize("coverage", [(), ((0, 1),)])
+def test_tape_unknown_or_expired_coverage_cannot_return_a_short_page(coverage):
+    clock = VirtualClock(START)
+    rows = _tape([_trade(9, _ms(0))], *coverage)
+    transport = HistoricalTransport(clock=clock, dataset={SeriesKey(AGG_TRADES_SERIES, SYMBOL): rows})
+    with pytest.raises(HistoricalDatasetGap, match="coverage"):
+        transport.fetch(_request(binance_rest.AGG_TRADES_PATH, {"symbol": SYMBOL, "startTime": _ms(0)}))
+
+
+def test_tape_exact_partition_end_is_not_covered_and_missing_tape_is_not_empty():
+    clock = VirtualClock(START)
+    clock.advance(86400)
+    rows = _tape([_trade(9, _ms(0))], (_ms(0), _ms(0) + 86400000))
+    request = _request(binance_rest.AGG_TRADES_PATH, {"symbol": SYMBOL, "fromId": 10})
+    with pytest.raises(HistoricalDatasetGap, match="coverage"):
+        HistoricalTransport(clock=clock, dataset={SeriesKey(AGG_TRADES_SERIES, SYMBOL): rows}).fetch(request)
+    with pytest.raises(HistoricalDatasetGap):
+        HistoricalTransport(clock=clock, dataset={}).fetch(request)
+
+
+@pytest.mark.parametrize("extra, expected", [({}, None), ({"nq": "0"}, 0.0), ({"nq": "1.25"}, 1.25)])
+def test_tape_preserves_optional_normal_quantity_through_native_consumer(extra, expected):
+    clock = VirtualClock(START)
+    rows = _tape([_trade(9, _ms(0), **extra)], (_ms(0), _ms(0) + 86400000))
+    transport = HistoricalTransport(clock=clock, dataset={SeriesKey(AGG_TRADES_SERIES, SYMBOL): rows})
+    trade = BinancePublicRestSource(transport).agg_trades(SYMBOL, start_time=START)[0]
+    assert trade.quantity == 3.0
+    assert trade.normal_quantity == expected
+    assert trade.reception_basis == "archive_event_time_assumed"
+
+
+def test_capture_receipt_gates_visibility_and_stays_original_after_query_clock_advances():
+    from auto_trade.replay.book_model import ModeledBook
+
+    clock = VirtualClock(START)
+    record = _captured(event=START)
+    transport = HistoricalTransport(clock=clock, dataset={SeriesKey(CAPTURED_DEPTH_SERIES, SYMBOL): [record]},
+                                    captured_depth_symbols=(SYMBOL,), book_model=ModeledBook())
+    request = _request(DEPTH_PATH, {"symbol": SYMBOL, "limit": 1})
+    assert transport.fetch(request).status_code == 404
+    clock.advance(3.123456)
+    response = transport.fetch(request)
+    assert response.status_code == 200
+    assert response.received_time == record.received_at
+    assert response.received_monotonic == pytest.approx(3.123456)
+    assert json.loads(response.body)["bids"] == [["60000", "2"]]
+    headers = dict(response.headers)
+    assert headers["x-auto-trade-depth-basis"] == "CAPTURED_BOOK_LEVELS"
+    assert headers["x-auto-trade-depth-content-sha256"] == record.content_sha256
+    assert headers["x-auto-trade-depth-content-hash-scope"] == "canonical_capture_document"
+    clock.advance(30)
+    later = transport.fetch(request)
+    assert later.received_time == response.received_time
+    assert later.received_monotonic == response.received_monotonic
+    book = BinancePublicRestSource(transport).depth(SYMBOL, 1)
+    assert book.received_at == record.received_at
+    quote = BinancePublicRestSource(transport).book_ticker(SYMBOL)
+    assert quote.event_time == START
+
+
+def test_capture_unknown_event_time_remains_null_and_ticker_is_unavailable():
+    clock = VirtualClock(START)
+    clock.advance(5)
+    record = _captured()
+    transport = HistoricalTransport(clock=clock, dataset={SeriesKey(CAPTURED_DEPTH_SERIES, SYMBOL): [record]},
+                                    captured_depth_symbols=(SYMBOL,))
+    response = transport.fetch(_request(DEPTH_PATH, {"symbol": SYMBOL}))
+    assert response.status_code == 200
+    assert "T" not in json.loads(response.body) and "E" not in json.loads(response.body)
+    assert dict(response.headers)["x-auto-trade-depth-event-time"] == ""
+    assert transport.fetch(_request(BOOK_TICKER_PATH, {"symbol": SYMBOL})).status_code == 404
+
+
+@pytest.mark.parametrize("rows", [None, []])
+def test_declared_capture_absence_never_falls_back_to_model(rows):
+    from auto_trade.replay.book_model import ModeledBook
+
+    clock = VirtualClock(START)
+    clock.advance(300)
+    data = dataset()
+    if rows is not None:
+        data[SeriesKey(CAPTURED_DEPTH_SERIES, SYMBOL)] = rows
+    transport = HistoricalTransport(clock=clock, dataset=data, book_model=ModeledBook(),
+                                    captured_depth_symbols=(SYMBOL,))
+    for path in (DEPTH_PATH, BOOK_TICKER_PATH):
+        assert transport.fetch(_request(path, {"symbol": SYMBOL})).status_code == 404
+
+
+def test_capture_rejects_future_event_and_disagreement_with_retained_wire_event():
+    with pytest.raises(ValueError, match="follows original receipt"):
+        _captured(event=START + timedelta(seconds=5))
+    with pytest.raises(ValueError, match="wire event"):
+        _captured(T=_ms(0))
+    with pytest.raises(ValueError, match="disagrees"):
+        _captured(event=START, T=_ms(0) + 1)
+
+
+def test_capture_source_frame_identity_is_hash_bound_and_checked_against_receipt():
+    from dataclasses import replace
+
+    record = _captured()
+    frame = f"depth:{SYMBOL}:876:{record.received_at.isoformat()}"
+    def with_frame(value):
+        return replace(record, source_frame_id=value, content_sha256=captured_depth_content_digest(
+            symbol=record.symbol, source=record.source, event_time=record.event_time,
+            received_at=record.received_at, payload=json.loads(record.payload_json), source_frame_id=value))
+    assert with_frame(frame).source_frame_id == frame
+    with pytest.raises(ValueError, match="checksum"):
+        replace(record, source_frame_id=frame)
+    with pytest.raises(ValueError, match="update ID"):
+        with_frame(frame.replace(":876:", ":877:"))
+    with pytest.raises(ValueError, match="original receipt"):
+        with_frame(f"depth:{SYMBOL}:876:{START.isoformat()}")
+
+
+def test_capture_before_monotonic_origin_is_unavailable_without_receipt_relabeling():
+    clock = VirtualClock(START + timedelta(seconds=10))
+    record = _captured()
+    transport = HistoricalTransport(clock=clock, dataset={SeriesKey(CAPTURED_DEPTH_SERIES, SYMBOL): [record]},
+                                    captured_depth_symbols=(SYMBOL,))
+    response = transport.fetch(_request(DEPTH_PATH, {"symbol": SYMBOL}))
+    assert response.status_code == 404
+    assert "monotonic origin" in response.body
+
+
+def test_captured_funding_mark_survives_conflicting_candle_anchor_and_query_time_changes():
+    rows = dataset()
+    original = {"symbol": SYMBOL, "fundingTime": _ms(0), "fundingRate": "-0.00001",
+                "markPrice": "2466.98020155", "_markPriceSource": CAPTURED_FUNDING_REPLAY_SOURCE,
+                "_captureReceivedAt": (START + timedelta(days=1)).isoformat(),
+                "_replayAvailability": "eventtime_assumed"}
+    rows[SeriesKey(FUNDING_RATE_SERIES, SYMBOL)] = [original]
+    clock, transport = _wired(dataset_rows=rows)
+    # The candle anchor is ~60000; capture charge mark must remain ~2467.
+    request = _request(FUNDING_RATE_HISTORY_PATH, {"symbol": SYMBOL})
+    first = json.loads(transport.fetch(request).body)[0]
+    clock.advance(60)
+    second = json.loads(transport.fetch(request).body)[0]
+    assert first == second == original
 
 
 # -- shape parity with the live wire -----------------------------------------
@@ -590,13 +786,8 @@ def test_unserved_allowlist_paths_fail_loudly_and_are_enumerated() -> None:
 
     assert transport_module.SERVED_REST_PATHS <= _PUBLIC_REST_PATHS
     unserved = _PUBLIC_REST_PATHS - transport_module.SERVED_REST_PATHS
-    # 남는 경로는 정확히 이 다섯이다(늘어나면 방침을 다시 적어야 한다).
-    # aggTrades (maker 캠페인 슬라이스 A, 2026-08-05): 라이브 maker tape 입력 —
-    # 리플레이 데이터셋에 tape 소스가 실릴 때까지(캠페인 후속 슬라이스) 리플레이에선
-    # loud 실패가 정직하다(200 위장 = 빈 tape 를 "체결 없음"으로 둔갑 — X7 contiguous
-    # 증명 위반).
+    # aggTrades now serves verified archive partitions; absent tape still raises a gap.
     assert unserved == {
-        "/fapi/v1/aggTrades",
         "/fapi/v1/depth",
         "/fapi/v1/exchangeInfo",
         "/fapi/v1/time",

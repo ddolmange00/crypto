@@ -1,0 +1,29 @@
+
+
+The code contains a security flaw in the handling of "entry_declaration_unsealed" as a terminal reason in the `_cancel_working_passive` function. This reason should be treated as terminal, but the current implementation does not account for it, leading to unintended behavior.
+
+**Step-by-Step Explanation:**
+
+1. **Review of `scenario_store.py`:**
+   - The `entry_declaration_denial` function correctly checks if the entry is still valid based on `recorded_at_us` and `visible_at_us` timestamps relative to `cutoff`. If either timestamp is before `cutoff`, it returns an appropriate error message. This logic is correct.
+
+2. **Review of `effect_store.py`:**
+   - The `_entry_setup_terminal_reason` and `_entry_setup_terminal_reason_for_client_order` functions correctly handle their respective conditions. They return appropriate reasons or raise conflicts as needed. No issues found here.
+
+3. **Review of `entry_execution.py`:**
+   - The `_cancel_working_passive` function checks if the reason is one of the terminal reasons, including "intent_semantic_stale", "entry_declaration_unsealed", and "entry_declaration_clock_stale". However, the tuple of reasons in lines 2360-2362 does not include "entry_declaration_unsealed", causing it to be treated as a non-terminal reason. This leads to the function returning `EntryExecutionOutcome.RESTING` instead of raising an error, which is incorrect because "entry_declaration_unsealed" is a valid terminal reason.
+
+**Conclusion:**
+The key issue is in `entry_execution.py` where "entry_declaration_unsealed" is not included in the list of terminal reasons. This omission allows the function to incorrectly handle this reason, potentially leading to security vulnerabilities by not raising the appropriate error.
+
+**Suggested Fix:**
+Update the tuple of reasons in `_cancel_working_passive` to include "entry_declaration_unsealed" so that it is treated as a terminal reason, and the function raises an error as expected.
+
+```python
+if reason in (
+    "intent_semantic_stale", "entry_declaration_unsealed", "entry_declaration_clock_stale"
+):
+    # ... existing code ...
+```
+
+This change ensures that "entry_declaration_unsealed" is correctly handled as a terminal reason, preventing the unintended return of `RESTING` and instead raising an error.

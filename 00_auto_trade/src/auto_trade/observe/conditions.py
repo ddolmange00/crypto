@@ -732,6 +732,8 @@ def classify_market_conditions(
     """
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
+    if liquidation_cascade is not None:
+        liquidation_cascade.validate_as_of(captured_at)
     if h1_observed_at is not None and (
         h1_observed_at.tzinfo is None or h1_observed_at.utcoffset() is None
     ):
@@ -869,6 +871,7 @@ def classify_market_conditions(
         evidence=tuple(evidence),
         entered_at=entered_at,
         revision=revision,
+        liquidation_cascade=liquidation_cascade,
     )
 
 

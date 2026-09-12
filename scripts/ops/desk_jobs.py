@@ -53,7 +53,9 @@ _LANES = {
     },
     "llm-scheduler": {
         "function": "_llm_scheduler_loop",
-        "interval_seconds": max(60, desk._LLM_REFRESH_SECONDS),
+        # One serial lane: content drains every five minutes, full advisory
+        # producers retain their existing cadence through durable receipts.
+        "interval_seconds": min(300, max(60, desk._LLM_REFRESH_SECONDS)),
         # Three serial producers each own a 720s timeout (2160s total). Keep a
         # four-minute process/SQLite margin inside the control-job budget.
         "timeout_seconds": 2400,
@@ -117,6 +119,24 @@ def _connect_receipts() -> sqlite3.Connection:
         """
     )
     return connection
+
+
+def llm_full_cycle_due(*, now: datetime | None = None) -> bool:
+    """Content receipts must not postpone the existing full-producer cadence."""
+    connection = _connect_receipts()
+    try:
+        row = connection.execute(
+            "SELECT started_at_utc FROM desk_job_once WHERE lane='llm-scheduler' "
+            "AND status IN ('OK','ERROR') AND json_valid(summary_json) AND ("
+            "json_extract(summary_json,'$.details.full_cycle')=1 OR ("
+            "json_type(summary_json,'$.details.full_cycle') IS NULL AND "
+            "json_type(summary_json,'$.details.producers')='object')) "
+            "ORDER BY started_at_utc DESC LIMIT 1"
+        ).fetchone()
+    finally:
+        connection.close()
+    last = _parse_iso(row['started_at_utc']) if row is not None else None
+    return last is None or (now or _utc_now()) - last >= timedelta(seconds=max(60, desk._LLM_REFRESH_SECONDS))
 
 
 def _claim(
@@ -285,6 +305,12 @@ def _macro_slot_or_skip(started: datetime) -> tuple[str | None, dict | None]:
     next_due = _parse_iso(details.get("next_due_at_utc") if isinstance(details, dict) else None)
     if next_due is None:
         return _slot_start(started, int(_LANES["macro-releases"]["interval_seconds"])), None
+    # Old receipts scheduled a full day ahead. Normalize only the in-memory due
+    # instant, anchored to the completed run, so callers share a stable claim key.
+    # Never anchor to `started`: doing so would postpone work on every poll.
+    anchor = _parse_iso(latest.get("started_kst")) or _parse_iso(latest.get("finished_at_utc"))
+    if anchor is not None:
+        next_due = min(next_due, anchor + timedelta(hours=1))
     if started < next_due:
         return None, {
             "next_due_at_utc": _iso(next_due),

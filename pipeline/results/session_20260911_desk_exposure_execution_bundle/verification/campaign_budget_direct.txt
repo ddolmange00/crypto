@@ -1,0 +1,15 @@
+.F                                                                       [100%]
+================================== FAILURES ===================================
+___ test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit ___
+tests\auto_trade\infra\test_trade_campaign_ledger.py:84: in test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit
+    store.record_execution(rest, lease)
+00_auto_trade\src\auto_trade\infra\effect_store.py:6368: in record_execution
+    return self.record_execution_batch(
+00_auto_trade\src\auto_trade\infra\effect_store.py:6455: in record_execution_batch
+    self._assert_entry_setup_not_terminal(connection, event)
+00_auto_trade\src\auto_trade\infra\effect_store.py:9672: in _assert_entry_setup_not_terminal
+    raise ApprovalConflict(campaign_reason)
+E   auto_trade.execute.approval.ApprovalConflict: campaign_risk_unavailable
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit
+1 failed, 1 passed, 5 deselected in 1.84s

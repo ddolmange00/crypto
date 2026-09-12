@@ -445,6 +445,173 @@ def test_intrabar_mark_breach_does_not_override_closed_bar_rule():
     assert result.code != "scenario_invalidated"
 
 
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+@pytest.mark.parametrize("state", (
+    LegState.ARMED, LegState.WORKING, LegState.PARTIALLY_FILLED, LegState.CANCEL_PENDING,
+))
+def test_post_birth_closed_breach_cannot_be_erased_by_recovery(side, state):
+    scenario = replace(_scenario(), side=side)
+    boundary = scenario.invalidation.boundary
+    sign = 1 if side is Side.LONG else -1
+    end = NOW + timedelta(hours=2)
+    bad = CandleBar(NOW, NOW + timedelta(hours=1), boundary, boundary + 3,
+                    boundary - 3, boundary - sign, 100.0)
+    good = CandleBar(bad.close_time, end, boundary, boundary + 3,
+                     boundary - 3, boundary + sign, 100.0)
+    snapshot = replace(_snapshot(at=end), candles={Timeframe.H1: (bad, good)})
+    runtime = _runtime(scenario, state, revision=3)
+
+    result = _watch(scenario, scenario.legs[0], runtime, snapshot)
+
+    assert result.code == "scenario_invalidated"
+    assert result.intent is None
+    terminal = reduce_leg(runtime, result.event)
+    assert terminal.state is LegState.INVALIDATED
+    assert _watch(scenario, scenario.legs[0], terminal, snapshot).action is WatchAction.NOOP
+    # The manage lane deliberately tolerates a recovered latest close. Entry's
+    # terminal event fold must not silently replace that current-state contract.
+    from auto_trade.entry.invalidation import closed_boundary_invalidation_evaluator
+    assert closed_boundary_invalidation_evaluator(scenario, scenario.legs[0], snapshot) is False
+
+
+@pytest.mark.parametrize("creation_offset", (0, 30))
+def test_closed_breach_at_or_before_birth_cannot_kill_a_new_setup(creation_offset):
+    birth = NOW + timedelta(minutes=creation_offset)
+    scenario = replace(_scenario(), created_at=birth)
+    snapshot = _snapshot(at=NOW, close=93.0)
+    snapshot = replace(snapshot, captured_at=birth + timedelta(seconds=20))
+    result = _watch(scenario, scenario.legs[0], _runtime(scenario, LegState.WORKING), snapshot)
+    assert result.action is WatchAction.NOOP
+    assert result.code == "leg_not_triggerable"
+
+
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+def test_boundary_equality_is_not_a_post_birth_breach(side):
+    scenario = replace(_scenario(), side=side)
+    snapshot = _snapshot(close=scenario.invalidation.boundary)
+    assert _invalidation_registry().evaluate_since_creation(
+        scenario, scenario.legs[0], snapshot
+    ) is False
+
+
+def test_invalidation_birth_bound_is_independent_of_trigger_not_before():
+    scenario = _scenario()
+    leg = replace(scenario.legs[0], trigger=replace(
+        scenario.legs[0].trigger, not_before=NOW + timedelta(minutes=5)
+    ))
+    scenario = replace(scenario, legs=(leg, *scenario.legs[1:]))
+    result = _watch(scenario, leg, _runtime(scenario), _snapshot(close=93.0))
+    assert result.code == "scenario_invalidated"
+
+
+def test_missing_closed_history_still_defers_entry():
+    scenario = _scenario()
+    snapshot = replace(_snapshot(), candles={})
+    result = _watch(scenario, scenario.legs[0], _runtime(scenario), snapshot)
+    assert result.code == "invalidation_rule_unavailable"
+
+
+@pytest.mark.parametrize("history", ("absent", "at_birth"))
+@pytest.mark.parametrize("value", (False, True, None))
+def test_non_candle_callback_keeps_its_contract_without_post_birth_bars(history, value):
+    scenario = _scenario()
+    snapshot = _snapshot(at=NOW)
+    if history == "absent":
+        snapshot = replace(snapshot, candles={})
+    calls = []
+
+    def field_predicate(_scenario, _leg, current):
+        calls.append(current)
+        return value
+
+    registry = InvalidationEvaluatorRegistry({scenario.invalidation.observation_rule: field_predicate})
+    if value is None:
+        with pytest.raises(TypeError, match="invalidation evaluator must return bool"):
+            registry.evaluate_since_creation(scenario, scenario.legs[0], snapshot)
+    else:
+        assert registry.evaluate_since_creation(scenario, scenario.legs[0], snapshot) is value
+    assert calls == [snapshot]
+
+
+def test_terminal_registry_preserves_multi_bar_predicate_context():
+    from auto_trade.entry.invalidation import ClosedBarTerminalEvaluator
+    scenario = _scenario()
+    before = _snapshot(at=NOW).candles[Timeframe.H1][0]
+    after = _snapshot(at=NOW + timedelta(hours=1)).candles[Timeframe.H1][0]
+    snapshot = replace(_snapshot(at=after.close_time), candles={Timeframe.H1: (before, after)})
+    seen = []
+
+    def needs_context(_scenario, _leg, evidence):
+        seen.append(evidence.candles[Timeframe.H1])
+        return len(seen[-1]) == 2
+
+    registry = InvalidationEvaluatorRegistry({
+        scenario.invalidation.observation_rule: ClosedBarTerminalEvaluator(needs_context)
+    })
+    assert registry.evaluate_since_creation(scenario, scenario.legs[0], snapshot) is True
+    assert seen == [(before, after)]
+    assert registry.validation_contract(scenario, scenario.legs[0]) is None
+
+
+def test_missed_breach_terminal_survives_store_restart(tmp_path):
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+
+    scenario = _scenario()
+    leg = scenario.legs[0]
+    first = _snapshot(at=NOW + timedelta(hours=1), close=93.0)
+    recovered = _snapshot(at=NOW + timedelta(hours=2))
+    snapshot = replace(recovered, candles={
+        Timeframe.H1: (*first.candles[Timeframe.H1], *recovered.candles[Timeframe.H1])
+    })
+    path = tmp_path / "terminal.sqlite3"
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: snapshot.captured_at)
+    try:
+        store.write_candidate(scenario)
+        original = store.read_leg(scenario.scenario_id, leg.leg_id)
+        result = _watch(scenario, leg, original.runtime, snapshot)
+        assert result.code == "scenario_invalidated"
+        terminal = reduce_leg(original.runtime, result.event)
+        assert store.apply_leg_event(
+            scenario.scenario_id, leg.leg_id, terminal, expected_revision=original.revision
+        )
+        assert not store.apply_leg_event(
+            scenario.scenario_id, leg.leg_id, terminal, expected_revision=original.revision
+        )
+    finally:
+        store.close()
+    restarted = SqliteScenarioStore(path, knowledge_clock=lambda: snapshot.captured_at)
+    try:
+        restored = restarted.read_leg(scenario.scenario_id, leg.leg_id)
+        assert restored.runtime == terminal
+        assert _watch(scenario, leg, restored.runtime, recovered).action is WatchAction.NOOP
+        assert restarted.read_ready_intents() == ()
+    finally:
+        restarted.close()
+
+
+@pytest.mark.parametrize("event_kind", ("boundary_break", "poc_touch", "prebirth_touch"))
+def test_terminal_registry_keeps_l2_composite_event_semantics(event_kind):
+    from tests.auto_trade.weapons.test_l2_naked_poc_evaluators import (
+        NOW as birth, _candle_snapshot, _m15, _scenario as l2_scenario,
+    )
+    from auto_trade.weapons.L2_naked_poc_magnet_scalp.evaluators import (
+        INVALIDATION_EVALUATORS as l2_invalidations,
+    )
+
+    scenario = l2_scenario(Side.LONG)
+    if event_kind == "boundary_break":
+        event_bar = _m15(birth, 100.0, 100.5, 98.5, 99.0)
+    else:
+        start = birth - timedelta(minutes=15) if event_kind == "prebirth_touch" else birth
+        event_bar = _m15(start, 101.0, 102.1, 100.9, 101.5)
+    clean = _m15(event_bar.close_time, 101.0, 101.5, 100.5, 101.0)
+    snapshot = _candle_snapshot((event_bar, clean), clean.close_time)
+    registry = InvalidationEvaluatorRegistry(l2_invalidations)
+    assert registry.evaluate_since_creation(scenario, scenario.legs[0], snapshot) is (
+        event_kind != "prebirth_touch"
+    )
+
+
 def test_unknown_invalidation_observation_rule_raises_loudly():
     """E3b 협소화(2026-08-01): 미등록 rule은 조용한 defer가 아니라 KeyError로 크게 죽는다.
 
@@ -887,3 +1054,66 @@ def test_expiry_beats_the_quarter_cooloff_no_zombie_defer_past_deadline() -> Non
     )
     assert result.action is WatchAction.EVENT
     assert result.code == "scenario_expired"
+
+
+@pytest.mark.parametrize("offset", (0, 30))
+def test_validation_cursor_starts_with_bar_that_closes_after_birth(offset):
+    scenario = replace(_scenario(), created_at=NOW + timedelta(minutes=offset))
+    before = _snapshot(at=NOW, close=93.0).candles[Timeframe.H1][0]
+    after = _snapshot(at=NOW + timedelta(hours=1), close=93.0).candles[Timeframe.H1][0]
+    snapshot = _snapshot(at=after.close_time)
+    registry = _invalidation_registry()
+    result = registry.validate_closed_history(
+        scenario, scenario.legs[0], snapshot, bars=(before, after), cursor=None,
+        available_at=snapshot.captured_at,
+    )
+    assert result.invalidated_at == after.close_time
+    assert result.cursor.evaluated_through == NOW
+
+
+def test_durable_validation_does_not_certify_past_an_omitted_bar():
+    scenario = _scenario()
+    first = _snapshot(at=NOW + timedelta(hours=1)).candles[Timeframe.H1][0]
+    last = _snapshot(at=NOW + timedelta(hours=3)).candles[Timeframe.H1][0]
+    snapshot = _snapshot(at=last.close_time)
+    result = _invalidation_registry().validate_closed_history(
+        scenario, scenario.legs[0], snapshot, bars=(first, last), cursor=None,
+        available_at=snapshot.captured_at,
+    )
+    assert result.invalidated_at is None
+    assert result.cursor.evaluated_through == first.close_time
+    assert result.missing_range == (first.close_time, last.open_time)
+
+
+def test_validation_contract_change_cannot_skip_an_old_breach():
+    scenario = _scenario()
+    registry = _invalidation_registry()
+    first = _snapshot(at=NOW + timedelta(hours=1)).candles[Timeframe.H1][0]
+    last = _snapshot(at=NOW + timedelta(hours=2)).candles[Timeframe.H1][0]
+    snapshot = _snapshot(at=last.close_time)
+    original = registry.validate_closed_history(
+        scenario, scenario.legs[0], snapshot, bars=(first, last), cursor=None,
+        available_at=snapshot.captured_at,
+    )
+    revised = replace(scenario, invalidation=replace(scenario.invalidation, boundary=102.0))
+    result = registry.validate_closed_history(
+        revised, revised.legs[0], snapshot, bars=(first, last), cursor=original.cursor,
+        available_at=snapshot.captured_at,
+    )
+    assert result.cursor.contract_digest != original.cursor.contract_digest
+    assert result.invalidated_at == first.close_time
+
+
+def test_validation_rejects_a_frame_older_than_its_durable_proof():
+    scenario = _scenario()
+    registry = _invalidation_registry()
+    snapshot = _snapshot(at=NOW + timedelta(hours=1))
+    proof = registry.validate_closed_history(
+        scenario, scenario.legs[0], snapshot, bars=snapshot.candles[Timeframe.H1], cursor=None,
+        available_at=snapshot.captured_at + timedelta(seconds=1),
+    ).cursor
+    with pytest.raises(ValueError, match="availability cannot move backwards"):
+        registry.validate_closed_history(
+            scenario, scenario.legs[0], snapshot, bars=(), cursor=proof,
+            available_at=snapshot.captured_at,
+        )

@@ -182,6 +182,7 @@ def _portfolio(**overrides) -> PortfolioRiskSnapshot:
         positions=(
             PositionRisk(
                 position_id="position-eth-1",
+                position_version=11,
                 symbol=SYMBOL,
                 side=Side.LONG,
                 quantity=OPEN_QUANTITY,
@@ -329,6 +330,7 @@ def test_the_minimum_unit_boundary_is_inclusive():
             positions=(
                 PositionRisk(
                     position_id="position-eth-1",
+                    position_version=11,
                     symbol=SYMBOL,
                     side=Side.LONG,
                     quantity=0.16,

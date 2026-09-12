@@ -1,0 +1,16 @@
+..................F...........F..........                                [100%]
+================================== FAILURES ===================================
+______ test_open_funded_parent_requires_exact_active_protection_topology ______
+tests\auto_trade\learn\test_join_closure.py:288: in test_open_funded_parent_requires_exact_active_protection_topology
+    assert any(
+E   assert False
+E    +  where False = any(<generator object test_open_funded_parent_requires_exact_active_protection_topology.<locals>.<genexpr> at 0x000001CFD33A39F0>)
+_ test_completed_partial_reduce_joins_exact_multi_parent_protection_topology __
+tests\auto_trade\learn\test_join_closure.py:801: in test_completed_partial_reduce_joins_exact_multi_parent_protection_topology
+    assert any(
+E   assert False
+E    +  where False = any(<generator object test_completed_partial_reduce_joins_exact_multi_parent_protection_topology.<locals>.<genexpr> at 0x000001CFD5D917D0>)
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/learn/test_join_closure.py::test_open_funded_parent_requires_exact_active_protection_topology
+FAILED tests/auto_trade/learn/test_join_closure.py::test_completed_partial_reduce_joins_exact_multi_parent_protection_topology
+2 failed, 39 passed in 42.58s

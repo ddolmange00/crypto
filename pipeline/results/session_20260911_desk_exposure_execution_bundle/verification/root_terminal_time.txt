@@ -1,0 +1,54 @@
+...FF.......F....                                                        [100%]
+================================== FAILURES ===================================
+___ test_fresh_closed_setup_after_durable_terminal_gets_new_root_with_proof ___
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:121: in test_fresh_closed_setup_after_durable_terminal_gets_new_root_with_proof
+    identity, capacity = query(effects, revised, clock[0])
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:48: in query
+    identity = resolve_campaign_identity(connection, scenario_id=candidate.scenario_id,
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:339: in resolve_campaign_identity
+    _completed_root_proof(connection, latest["trade_campaign_id"], cutoff=cutoff))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:242: in _completed_root_proof
+    terminals = connection.execute("SELECT entity_kind,to_state,available_at,written_at,visible_at "
+E   sqlite3.OperationalError: no such column: sequence
+_ test_unsealed_archive_cannot_prove_a_new_root_and_recovery_is_not_backdated _
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:158: in test_unsealed_archive_cannot_prove_a_new_root_and_recovery_is_not_backdated
+    assert query(effects, revised, clock[0])[0].predecessor_id == original.campaign_id
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:48: in query
+    identity = resolve_campaign_identity(connection, scenario_id=candidate.scenario_id,
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:339: in resolve_campaign_identity
+    _completed_root_proof(connection, latest["trade_campaign_id"], cutoff=cutoff))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:242: in _completed_root_proof
+    terminals = connection.execute("SELECT entity_kind,to_state,available_at,written_at,visible_at "
+E   sqlite3.OperationalError: no such column: sequence
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.infra.scenario_store:scenario_store.py:1166 campaign source COMMIT may have succeeded; receipt/archive seal remains pending
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\scenario_store.py", line 1164, in _seal_campaign_archives_soft
+    self._seal_campaign_archives()
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\infra\test_campaign_root_lifecycle.py", line 151, in <lambda>
+    monkeypatch.setattr(scenarios, "_seal_campaign_archives", lambda: (_ for _ in ()).throw(RuntimeError("crash")))
+                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\infra\test_campaign_root_lifecycle.py", line 151, in <genexpr>
+    monkeypatch.setattr(scenarios, "_seal_campaign_archives", lambda: (_ for _ in ()).throw(RuntimeError("crash")))
+RuntimeError: crash
+___________ test_setup_before_actual_order_abandon_is_not_successor ___________
+pipeline\results\session_20260911_desk_exposure_execution_bundle\root_causality_review\test_root_boundaries.py:36: in test_setup_before_actual_order_abandon_is_not_successor
+    result, capacity = query(effects, revised, clock[0])
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:48: in query
+    identity = resolve_campaign_identity(connection, scenario_id=candidate.scenario_id,
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:339: in resolve_campaign_identity
+    _completed_root_proof(connection, latest["trade_campaign_id"], cutoff=cutoff))
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:242: in _completed_root_proof
+    terminals = connection.execute("SELECT entity_kind,to_state,available_at,written_at,visible_at "
+E   sqlite3.OperationalError: no such column: sequence
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_campaign_root_lifecycle.py::test_fresh_closed_setup_after_durable_terminal_gets_new_root_with_proof
+FAILED tests/auto_trade/infra/test_campaign_root_lifecycle.py::test_unsealed_archive_cannot_prove_a_new_root_and_recovery_is_not_backdated
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/root_causality_review/test_root_boundaries.py::test_setup_before_actual_order_abandon_is_not_successor
+3 failed, 14 passed in 3.51s

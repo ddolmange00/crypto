@@ -9,6 +9,7 @@ gap-through 자기가격 체결·inside-spread front-of-queue)은 여기 increme
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -225,3 +226,22 @@ def test_full_fill_and_markout_are_invariant_to_poll_partition(side, partition):
     assert final.outcome is expected.outcome is PassiveOutcome.FILLED
     assert final.state == expected.state
     assert final.state.worst_markout_bps == pytest.approx(-100.0)
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_non_rpi_volume_drains_queue_without_dropping_zero_volume_ids(side):
+    price = 100.0 if side is Side.LONG else 100.5
+    initial = open_passive_state(side=side, limit_price=price, book=_book())
+    queue = initial.effective_queue_remaining
+    raw = tuple(replace(_agg(index, price, 100.0, index,
+                            seller_taker=side is Side.LONG), normal_quantity=volume)
+                for index, volume in enumerate((0.0, queue, 1.0), start=1))
+    zero = _advance(initial, raw[:1], as_of_s=1, side=side, limit=price)
+    assert zero.state.last_aggregate_id == 1
+    assert zero.state.effective_queue_remaining == queue and zero.delta_filled_quantity == 0
+    ahead = _advance(zero.state, raw[1:2], as_of_s=2, side=side, limit=price)
+    assert ahead.state.effective_queue_remaining == 0 and ahead.delta_filled_quantity == 0
+    final = _advance(ahead.state, raw[2:], as_of_s=3, side=side, limit=price)
+    together = _advance(initial, raw, as_of_s=3, side=side, limit=price)
+    assert final.state == together.state
+    assert final.state.last_aggregate_id == 3 and final.state.filled_quantity == 1.0

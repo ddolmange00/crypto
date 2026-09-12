@@ -101,6 +101,62 @@ _LLM_STATE: dict = {
 _ALLOWED_CTL = {("bot", "start"), ("bot", "stop"), ("bot", "restart")}
 
 
+def _interpretation_db_path() -> Path:
+    from dashboard.desk_interpretation import STORE_NAME
+
+    return PROJECT_ROOT / "data" / "auto_trade_runtime" / STORE_NAME
+
+
+def _capture_desk_response(path: str, payload: dict) -> dict:
+    """Archive selected data GETs, after assembly, without changing existing fields."""
+    from dashboard.desk_interpretation import capture_response
+
+    parsed = urllib.parse.urlsplit(path)
+    if parsed.path in {"/api/markets", "/api/hyperliquid/cohort"}:
+        from dashboard.desk_interpretation import capture_content
+        from scripts.ops.desk_data import briefing_content_snapshot
+
+        def content_rows(kind, rows, context=None):
+            if not isinstance(rows, list):
+                return rows
+            return [{**row, **capture_content(_interpretation_db_path(),
+                        briefing_content_snapshot(kind, row, context=context))}
+                    if isinstance(row, dict) else row for row in rows]
+
+        # Copy the producer payload: cached source rows never acquire generated
+        # prose or archive metadata and never become their own next model input.
+        if parsed.path == "/api/markets":
+            people = payload.get("public_figures")
+            return {**payload, "news": content_rows("news", payload.get("news")),
+                    "public_figures": ({**people, "rows": content_rows("people", people.get("rows"))}
+                                       if isinstance(people, dict) else people)}
+        return {**payload, "rows": content_rows("whales", payload.get("rows"), payload)}
+    panels = {
+        "/api/trade": "trade", "/api/trade/journal": "trade_journal",
+        "/api/briefing": "briefing", "/api/observe": "observe",
+        "/api/rejected": "rejected", "/api/insights": "insights", "/api/roster": "roster",
+        "/api/replay/entries": "replay_entries", "/api/replay/compare": "replay_compare",
+        "/api/replay/result": "replay_result",
+    }
+    panel = panels.get(parsed.path)
+    if panel is None:
+        return payload
+    query = urllib.parse.parse_qs(parsed.query)
+    keys = {
+        "observe": ("symbol", "tf"), "trade_journal": ("position_id", "page", "page_size", "as_of"),
+        "replay_compare": ("a", "b"),
+    }.get(panel, ())
+    params = {key: query[key][0] for key in keys if key in query}
+    if panel == "observe":
+        params["symbol"] = str(payload.get("symbol") or params.get("symbol") or "BTCUSDT").upper()
+        params["tf"] = params.get("tf") or "15m"
+    source_ref = parsed.path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
+    scope_params = {key: value for key, value in params.items() if key != "as_of"}
+    scope = panel + (":" + ":".join(scope_params[key] for key in sorted(scope_params)) if scope_params else "")
+    return capture_response(_interpretation_db_path(), payload, scope=scope, panel=panel,
+                            source_ref=source_ref, source_cutoff=params.get("as_of"))
+
+
 def autotrade_enabled() -> bool:
     """자동매매 토글 상태. 파일 존재 = ON."""
     try:
@@ -440,11 +496,11 @@ def _macro_refresh_seconds(now: datetime) -> float:
         return 60.0
     if nearest <= 60 * 60:
         return 120.0
-    # A blind 24h sleep can jump over tomorrow's T-1h release window.  Sleep until that
-    # boundary (capped at one day), then re-evaluate and enter the 120/60/30s cadence.
+    # Recheck hourly even outside release windows (source retries and daily history).
+    # Wake sooner when approaching T-1h, then enter the 120/60/30s cadence.
     future = [delta for delta in deltas if delta > 60 * 60]
     until_window = min((delta - 60 * 60 for delta in future), default=86400.0)
-    return max(30.0, min(86400.0, until_window))
+    return max(30.0, min(3600.0, until_window))
 
 
 def _macro_release_cycle(*, once: bool = False) -> dict:
@@ -456,18 +512,25 @@ def _macro_release_cycle(*, once: bool = False) -> dict:
     data_dir.mkdir(parents=True, exist_ok=True)
     wall_now = datetime.now(timezone.utc)
     try:
-        receipt = collect_macro(data_dir, now=wall_now)
+        receipt = collect_macro(data_dir, now=wall_now,
+                                    history_path=PROJECT_ROOT / "data" / "reference" / "macro_monthly_history.sqlite3")
         inserted = int(receipt["inserted"])
         details = {
             "rows": int(receipt["rows"]),
             "inserted": inserted,
             "row_errors": int(receipt["row_errors"]),
             "skipped_sources": list(receipt.get("skipped_sources") or []),
+            "sources": receipt.get("sources") or {},
         }
         _append_boot_log(
             f"macro briefing captured: {receipt['inserted']}/{receipt['rows']} new rows"
         )
-        return {"processed": inserted, "errors": [], "details": details}
+        errors = [f"{source}: {item.get('error_code') or item.get('status')}"
+                  for source, item in (receipt.get("sources") or {}).items()
+                  if item.get("status") != "OK"]
+        if receipt["row_errors"]:
+            errors.append(f"macro row validation: {receipt['row_errors']}")
+        return {"processed": inserted, "errors": errors, "details": details}
     except Exception as exc:  # noqa: BLE001 — public source failure is isolated
         detail = f"macro: {type(exc).__name__}: {exc}"
         _append_boot_log(f"macro briefing refresh failed: {detail}")
@@ -577,6 +640,9 @@ def _llm_status(*, probe: bool = False) -> dict:
 def _llm_cycle() -> dict:
     """Run all advisory producers once; no output enters the order path."""
     import datetime as _dt
+    from scripts.ops import desk_jobs
+
+    full_cycle = desk_jobs.llm_full_cycle_due()
 
     with _LLM_STATE_LOCK:
         _LLM_STATE["last_started_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
@@ -589,6 +655,7 @@ def _llm_cycle() -> dict:
             "processed": 0,
             "errors": [f"ollama: {reason}"],
             "details": {
+                "full_cycle": full_cycle,
                 "skipped": True,
                 "reason": reason,
             },
@@ -596,17 +663,22 @@ def _llm_cycle() -> dict:
 
     processed = 0
     errors: list[str] = []
-    for name, script in _LLM_PRODUCERS:
+    producers = _LLM_PRODUCERS if full_cycle else (("desk_content", _LLM_PRODUCERS[0][1]),)
+    for name, script in producers:
         started = time.monotonic()
         try:
             cmd = [_python_bin(windowed=False), str(script)]
+            if not full_cycle:
+                cmd.append("--content-only")
+            # The same desk producer also drains up to five saved page snapshots.
+            timeout = 1020.0 if name == "desk_brief" else 600.0 if name == "desk_content" else 720.0
             if _IS_WINDOWS:
                 proc = _win_helpers().run_hidden(
                     cmd,
                     cwd=PROJECT_ROOT,
                     capture_output=True,
                     text=True,
-                    timeout=720.0,
+                    timeout=timeout,
                 )
             else:
                 proc = subprocess.run(
@@ -614,7 +686,7 @@ def _llm_cycle() -> dict:
                     cwd=str(PROJECT_ROOT),
                     capture_output=True,
                     text=True,
-                    timeout=720.0,
+                    timeout=timeout,
                 )
             lines = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
             result = {
@@ -641,7 +713,7 @@ def _llm_cycle() -> dict:
     return {
         "processed": processed,
         "errors": errors,
-        "details": {"producers": json.loads(json.dumps(_LLM_STATE["producers"]))},
+        "details": {"full_cycle": full_cycle, "producers": json.loads(json.dumps(_LLM_STATE["producers"]))},
     }
 
 
@@ -1588,6 +1660,8 @@ class DeskHandler(BaseHTTPRequestHandler):
         self.send_header("X-Crypto-Desk-Server", "1")
 
     def _json(self, code: int, payload: dict) -> None:
+        if code == 200 and self.command == "GET":
+            payload = _capture_desk_response(self.path, payload)
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1613,6 +1687,31 @@ class DeskHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 — http.server contract
         request_path = urllib.parse.urlsplit(self.path).path
+        history_readers = {
+            "/api/macro/history": ("macro_history", "macro_history"),
+            "/api/hyperliquid/history": ("hyperliquid_history", "hyperliquid_history"),
+        }
+        if request_path in history_readers:
+            key, method = history_readers[request_path]
+            payload = _cached(key, lambda: getattr(_reader(), method)())
+            self._json(200, payload or _unavailable(key))
+            return
+        if request_path == "/api/interpretation":
+            from dashboard.desk_interpretation import read_interpretation
+
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            ids = query.get("evidence_id", [])
+            if len(ids) != 1 or len(ids[0]) > 100 or not ids[0].startswith("ev_"):
+                self._json(400, {"available": False, "error": "one evidence_id is required"})
+                return
+            self._json(200, read_interpretation(_interpretation_db_path(), ids[0]))
+            return
+        if request_path == "/api/replay/result":
+            state = dict(_REPLAY_STATE)
+            self._json(200, {"available": state.get("status") == "done" and isinstance(state.get("report"), dict),
+                             "status": state.get("status"), "report": state.get("report"),
+                             "dataset": state.get("dataset"), "error": state.get("error")})
+            return
         if request_path == "/" or request_path.startswith("/index"):
             try:
                 body = _DESK_SHELL_PATH.read_text(encoding="utf-8").encode("utf-8")
@@ -1709,16 +1808,18 @@ class DeskHandler(BaseHTTPRequestHandler):
             # 헤지펀드 브리핑 재료(미장·크립토·캘린더·뉴스) — desk_data가 섹션별 fail-soft 캐시 소유.
             import desk_data
             payload = desk_data.markets_payload(_reader())
-            # 봇 수집 뉴스(임팩트 관측 동반)가 있으면 우선, RSS는 폴백.
-            bot_items = desk_data.bot_news(_reader())
-            if bot_items:
-                payload["news"] = bot_items
+            history = _cached("macro_history", lambda: _reader().macro_history()) or _unavailable("macro_history")
+            payload = {**payload, "macro_history": desk_data.macro_history_with_releases(
+                history, (payload.get("macro_releases") or {}).get("rows") or [])}
             self._json(200, payload)
             return
         if self.path == "/api/hyperliquid/cohort":
             payload = _cached("hyperliquid_cohort", _reader().hyperliquid_cohort)
             payload = payload or _unavailable("hyperliquid_cohort")
-            self._json(200, {**payload, **_lane_freshness("hyperliquid-cohort")})
+            history = _cached("hyperliquid_history", lambda: _reader().hyperliquid_history()) or _unavailable("hyperliquid_history")
+            self._json(200, {**payload, **_lane_freshness("hyperliquid-cohort"),
+                             "history": history.get("history") or [],
+                             "history_meta": {key: value for key, value in history.items() if key != "history"}})
             return
         if self.path.startswith("/api/observe/ai"):
             # AI 방향성 판독 — LLM 생성이 수십 초라 페이지 로딩과 분리(UI 가 비동기로 채움)
@@ -1926,8 +2027,11 @@ class DeskHandler(BaseHTTPRequestHandler):
                     "manage_decision_count": row.get("manage_decision_count"),
                     **_position_r_geometry(row),
                     "entry_price": row.get("entry_price"),
+                    "qty": row.get("qty"),
                     "mark_price": row.get("mark_price"),
                     "mark_source": row.get("mark_source"),
+                    "mark_observed_at": row.get("mark_observed_at"),
+                    "mark_age_min": row.get("mark_age_min"),
                     "unrealized_pnl_usdt": row.get("unrealized_pnl_usdt"),
                     "unrealized_basis": row.get("unrealized_basis"),
                     "roe_pct": row.get("roe_pct"),
@@ -1940,6 +2044,13 @@ class DeskHandler(BaseHTTPRequestHandler):
                     "trade_style": row.get("trade_style"),
                     "hold_min": row.get("hold_min"),
                     "plan_brief": row.get("plan_brief"),
+                    # Preserve the reader's saved design bands, distinct from
+                    # filled prices and current protective orders.
+                    "plan": plan or None,
+                    "plan_reason": row.get("plan_reason"),
+                    "plan_source": row.get("plan_source"),
+                    "queue_state": row.get("queue_state"),
+                    "live_tp_note": row.get("live_tp_note"),
                     "add_plan_note": (add_plan or {}).get("note"),
                     "design_sl": row.get("design_sl"),
                 })
@@ -2155,6 +2266,12 @@ def _desk_owns_port(port: int, *, timeout: float = 3.0) -> bool:
 
 def serve() -> None:
     server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
+    from dashboard.desk_interpretation import initialize_archive
+
+    try:
+        initialize_archive(_interpretation_db_path())
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).exception("Desk evidence archive unavailable; data responses remain available")
     state = _NotifierState()
     threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
     threading.Thread(target=_direction_recorder_loop, daemon=True, name="direction-recorder").start()

@@ -32,6 +32,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
@@ -190,6 +191,7 @@ _KLINES_RANGE_MAX_PAGES = 5
 _FUNDING_INFO_SUCCESS_TTL_SECONDS = 300.0
 _FUNDING_INFO_FAILURE_TTL_SECONDS = 15.0
 _FUNDING_INFO_SOURCE_HEADER = "x-auto-trade-funding-info-source"
+AGG_TRADES_SOURCE_HEADER = "x-auto-trade-agg-trades-source"
 # Minimum finite baseline sample size before a robust z is trustworthy — the
 # legacy divergence_zscore default (positioning.py:115). Below it the pair drops.
 _DIVERGENCE_MIN_SAMPLES = 20
@@ -563,6 +565,9 @@ def parse_aggregate_trades(
             last_trade_id = row["l"]
             price = float(row["p"])
             quantity = float(row["q"])
+            if "nq" in row and (row["nq"] is None or isinstance(row["nq"], bool)):
+                raise ValueError("nq must be numeric when provided")
+            normal_quantity = float(row["nq"]) if "nq" in row else None
             event_ms = row["T"]
             buyer_is_maker = row["m"]
         except (KeyError, TypeError, ValueError) as exc:
@@ -588,6 +593,7 @@ def parse_aggregate_trades(
                 quantity=quantity,
                 event_time=datetime.fromtimestamp(event_ms / 1000.0, tz=timezone.utc),
                 buyer_is_maker=buyer_is_maker,
+                normal_quantity=normal_quantity,
             )
         )
     return tuple(trades)
@@ -672,12 +678,28 @@ class BinancePublicRestSource:
         request_builder: Optional[PublicMarketDataRequestBuilder] = None,
         *,
         monotonic: Callable[[], float] = time.monotonic,
+        response_sink: Optional[Callable[[str, Mapping[str, object], TransportResponse], None]] = None,
     ) -> None:
+        if response_sink is not None and not callable(response_sink):
+            raise TypeError("response sink must be callable")
         self._transport = transport
         self._builder = request_builder or PublicMarketDataRequestBuilder.binance_usdm()
         self._monotonic = monotonic
+        self._response_sink = response_sink
         self._funding_info_lock = threading.Lock()
         self._funding_info_cache: Optional[_FundingInfoRead] = None
+        self._observed_depth_lock = threading.Lock()
+        self._observed_depths: dict[str, OrderBookSnapshot] = {}
+
+    def set_response_sink(
+        self, sink: Callable[[str, Mapping[str, object], TransportResponse], None],
+    ) -> None:
+        """Bind the optional evidence sink during bootstrap, before requests begin."""
+        if not callable(sink):
+            raise TypeError("response sink must be callable")
+        if self._response_sink is not None:
+            raise ValueError("response sink is already bound")
+        self._response_sink = sink
 
     # -- public field producers ---------------------------------------------
 
@@ -1237,7 +1259,26 @@ class BinancePublicRestSource:
         if failure is not None:
             reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
             raise ValueError(f"depth fetch failed for {symbol}: {reason}")
-        return depth_to_book(payload, received_at=response.received_time)
+        book = depth_to_book(payload, received_at=response.received_time)
+        # Parsing must succeed before publishing. A slower earlier response must not
+        # rewind the passive observation, while this caller still gets its own response.
+        with self._observed_depth_lock:
+            previous = self._observed_depths.get(symbol)
+            if previous is None or book.received_at >= previous.received_at:
+                self._observed_depths[symbol] = book
+        return book
+
+    def observed_depth(self, symbol: str) -> Optional[OrderBookSnapshot]:
+        """Latest validated depth response already read for this symbol; never fetch.
+
+        The immutable book retains its original receipt and levels. This accessor
+        neither promises freshness nor restamps evidence: consumers must check their
+        own observation cutoff, sampling window, and economic-state vintage.
+        Execution ``depth()`` continues to fetch on every call.
+        """
+        _validate_symbol(symbol)
+        with self._observed_depth_lock:
+            return self._observed_depths.get(symbol)
 
     def agg_trades(
         self,
@@ -1282,12 +1323,19 @@ class BinancePublicRestSource:
                 start_ms += 1
             parameters["startTime"] = start_ms
         response = self._request(AGG_TRADES_PATH, parameters)
-        payload, failure = self._decode(response, list)
+        # A successful empty page is a valid no-new-trades tail. Empty HTTP bodies,
+        # bad JSON and non-200 responses still carry no coverage evidence.
+        payload, failure = self._decode(response, list, allow_empty=True)
         if failure is not None:
             reason = failure.meta.errors[0] if failure.meta.errors else "unavailable"
             raise ValueError(f"agg trades fetch failed for {symbol}: {reason}")
+        evidence_source = dict(response.headers).get(AGG_TRADES_SOURCE_HEADER)
+        if evidence_source not in (None, "eventtime_assumed"):
+            raise ValueError("unsupported aggregate replay source")
         return tuple(
-            replace(trade, available_at=response.received_time)
+            replace(trade, available_at=response.received_time,
+                    reception_basis=("archive_event_time_assumed" if evidence_source
+                                     else "request_response"))
             for trade in parse_aggregate_trades(payload, symbol=symbol)
         )
 
@@ -1456,6 +1504,13 @@ class BinancePublicRestSource:
     def _request(self, path: str, parameters: Mapping[str, object]) -> TransportResponse:
         request = self._builder.rest(path, parameters)
         response = self._transport.fetch(request)
+        if self._response_sink is not None:
+            try:
+                # Synchronous capture seals before the frame reads captured_at.
+                # The sink gets immutable params and the identical response; no GET.
+                self._response_sink(path, MappingProxyType(dict(parameters)), response)
+            except Exception:  # optional evidence must preserve parsing/cooldown semantics
+                logger.warning("public response evidence sink failed")
         if response.status_code in COOLDOWN_STATUS_CODES:
             raise CooldownRequired(
                 status_code=response.status_code,
@@ -1468,7 +1523,7 @@ class BinancePublicRestSource:
         return response
 
     def _decode(
-        self, response: TransportResponse, expected_type: type
+        self, response: TransportResponse, expected_type: type, *, allow_empty: bool = False
     ) -> Tuple[Optional[object], Optional[Observed[float]]]:
         if response.status_code != 200:
             return None, self._failure(
@@ -1493,7 +1548,7 @@ class BinancePublicRestSource:
                 FieldQuality.INVALID,
                 f"unexpected_payload_type:{type(payload).__name__}",
             )
-        if not payload:
+        if not payload and not allow_empty:
             return None, self._failure(
                 response, FieldQuality.MISSING, "empty_response"
             )

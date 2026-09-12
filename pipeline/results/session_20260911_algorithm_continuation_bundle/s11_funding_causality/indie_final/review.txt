@@ -1,0 +1,21 @@
+
+
+The issue identified in the code pertains to the handling of the `as_of` parameter in the SQL queries, which could lead to a bounded lookahead. The key points are:
+
+1. **Inconsistent Use of `as_of` in SQL Queries**: The `oi_rows` and `mark_rows` use `as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS` while `taker_rows` and `funding_rows` use `as_of_epoch`. This inconsistency might allow for a lookahead beyond intended, especially if `FUTURE_SKEW_TOLERANCE_SECONDS` is significant.
+
+2. **Incorrect Cutoff in `strictly_causal_samples`**: The initial selection of rows includes data up to a future time (`as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS`), which might not be correctly filtered out by the `strictly_causal_samples` function, potentially including future data in the final list.
+
+3. **Potential Misuse of `as_of` Parameter**: If `as_of` is not correctly set or if the SQL is not properly bounded, it could allow for data beyond the intended time frame, introducing a lookahead.
+
+**Fix Suggestion**:
+Adjust the SQL queries for `oi_rows` and `mark_rows` to use `as_of_epoch` instead of adding the future tolerance. This ensures that all data is strictly causal before `as_of`, preventing any unintended lookahead.
+
+**Grading**:
+- **Severity**: High (4/5)
+- **Confidence**: High
+- **Likelihood of Issue**: High
+- **Impact**: High
+- **Fix Likelihood**: High
+
+The fix is to modify the SQL queries to use `as_of_epoch` for all relevant rows, ensuring that the data is strictly causal and preventing any lookahead bias.

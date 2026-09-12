@@ -18,8 +18,8 @@ own leg budgets is still denied if the combined position breaches a hard line:
   per-trade and group R budget (Goal.md §4.3 "blended 전체 재승인"); as a trail/BE shrinks the open
   risk the add budget frees again (Turtle sequencing accounting), and an already-exhausted budget
   denies ``no_addable_quantity``.
-* **Context↔portfolio consistency (F5).** The handed ``OpenPositionContext`` must match exactly one
-  same-symbol/same-side durable position (quantity + leverage), else ``position_context_mismatch``
+* **Context↔portfolio consistency (F5).** The handed ``OpenPositionContext`` must match its exact
+  durable parent (id, symbol, side, quantity, leverage and version), else ``position_context_mismatch``
   (fail-closed against a phantom or stale context).
 * **Blended isolated liquidation buffer.** The whole position (existing + add) must keep MM+buffer
   at the planned stop on the blended average / combined quantity.
@@ -64,8 +64,9 @@ from auto_trade.risk.economic_geometry import (
 from auto_trade.risk.engine import _identity, _source_digest
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.liquidation import projected_liquidation_price
-from auto_trade.risk.joint_allocation import AllocationBinding
+from auto_trade.risk.joint_allocation import AllocationBinding, campaign_unpaid_cost_per_unit
 from auto_trade.risk.models import (
+    CampaignRiskCapacity,
     OpenPositionContext,
     PortfolioRiskSnapshot,
     ReservationState,
@@ -115,8 +116,14 @@ def evaluate_management_intent(
     attempt_identity: Optional[str] = None,
     sizing_trace: Optional[SizingTrace] = None,
     allocation_binding: Optional[AllocationBinding] = None,
+    campaign_capacity: Optional[CampaignRiskCapacity] = None,
+    campaign_thesis_root_id: Optional[str] = None,
 ) -> RiskDecision:
     """Approve or deny an 08 risk-increasing ADD against blended portfolio state.
+
+    With ``campaign_capacity``, ``campaign_thesis_root_id`` must independently
+    identify the parent's durable root. Missing provenance cannot be inferred
+    from capacity itself. None capacity preserves the isolated legacy interface.
 
     Accumulates *all* identity/eligibility denial reasons (never first-only, like entry). On
     success returns a :class:`RiskDecision` carrying a position-bound RiskApproval (worst-fill add
@@ -257,19 +264,19 @@ def evaluate_management_intent(
         reasons.append("venue_bracket_unusable")
 
     # ---- context <-> portfolio consistency (F5, fail-closed) -----------------
-    same_symbol_side = [
+    parent_rows = [
         item
         for item in portfolio.positions
-        if item.symbol == intent.symbol and item.side is intent.side
+        if item.position_id == position.position_id
     ]
     if (
-        len(same_symbol_side) != 1
-        or not math.isclose(
-            same_symbol_side[0].quantity, position.open_quantity, rel_tol=1e-9, abs_tol=1e-12
-        )
-        or not math.isclose(
-            same_symbol_side[0].leverage, position.leverage, rel_tol=1e-9, abs_tol=1e-12
-        )
+        len(parent_rows) != 1
+        or parent_rows[0].symbol != position.symbol
+        or parent_rows[0].side is not position.side
+        or parent_rows[0].quantity != position.open_quantity
+        or parent_rows[0].leverage != position.leverage
+        or parent_rows[0].position_version is None
+        or parent_rows[0].position_version != position.position_version
     ):
         reasons.append("position_context_mismatch")
 
@@ -398,6 +405,15 @@ def evaluate_management_intent(
     existing_leg_risk_cash = position.open_quantity * max(existing_loss_distance, 0.0)
     resolved = resolve_leg_sizing(
         geometry=risk_geo,
+        campaign_capacity=campaign_capacity,
+        campaign_thesis_root_id=campaign_thesis_root_id,
+        decision_at=now,
+        increment_unpaid_cost_quote=(None if campaign_capacity is None else campaign_unpaid_cost_per_unit(
+            side=intent.side, rates=limits.cost_rates, stop_price=risk_geo.stop_price,
+            entry_price=risk_geo.entry_price,
+            unpaid_entry_book_quote=max(0.0, (geometry.adverse_entry - risk_geo.entry_price)
+                if intent.side is Side.LONG else (risk_geo.entry_price - geometry.adverse_entry)),
+        )),
         # S03 (b): 이 레인의 R 은 R_pos(= |worst fill − 현 스톱|)이고 feasibility 도 같은 분모로
         # 생산된다. 소비 지점을 명시해 두 자가 갈라질 여지를 없앤다.
         execution_cost_tail_r=feasibility.cost_tail_r_for(risk_geo.stop_distance_quote),

@@ -29,6 +29,7 @@ for _path in (
         sys.path.insert(0, str(_path))
 
 import daily_self_review as review  # noqa: E402
+from tests.auto_trade.app.test_manage_campaign_execution import campaign
 from auto_trade.observe.us_session import (  # noqa: E402
     kst_calendar_day as shared_kst_calendar_day,
     kst_day_bounds as shared_kst_day_bounds,
@@ -38,6 +39,61 @@ KST = review.KST
 FIXED_NOW = datetime(2026, 9, 5, 0, 5, tzinfo=KST).astimezone(timezone.utc)
 
 
+def test_campaign_lineage_report_uses_actual_read_only_sources_and_preserves_risk_root(campaign, monkeypatch):
+    from tests.auto_trade.app.test_manage_campaign_execution import _pending, _joint
+    pipeline = campaign.pipeline
+    pipeline._risk_decision_store = campaign.assembled.ticks._manage_pipeline._risk_decision_store
+    assert _joint(campaign, _pending(campaign))["added"] == 1
+    runtime = Path(campaign.assembled.effect_store.capture_source_path)
+    risk = Path(pipeline._risk_decision_store._path)
+    learning = Path(campaign.assembled.ticks._manage_pipeline._decision_journal._path)
+    at = campaign.assembled.ticks._exchange_clock.now()
+    before = {path: _campaign_db_image(path) for path in (runtime, risk, learning)}
+    connect = sqlite3.connect
+    def read_only_connect(database, *args, **kwargs):
+        assert kwargs.get("uri") is True and "mode=ro" in str(database)
+        return connect(database, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", read_only_connect)
+        report = review.campaign_lineage_section(runtime, learning, risk, as_of=at)
+        assert review.campaign_lineage_section(runtime, learning, risk, as_of=at) == report
+    assert report["available"], report
+    assert all(state == "available" for state in report["source_status"].values())
+    actual_add = next(t for t in campaign.assembled.effect_store.read_execution_traces(as_of=at)
+                      if t.action.value == "add")
+    row, = (r for r in report["manifests"] if r["client_order_id"] == actual_add.client_order_id)
+    assert row["root_kind"] == "risk" and row["closure_status"] == "position_open"
+    assert any(e["edge"] == "campaign_add_origin" and e["status"] == "present" for e in row["edges"])
+    json.dumps(report)
+    with monkeypatch.context() as patch:
+        patch.setattr(review.CampaignManagementJournal, "records_with_inputs", lambda self, **kw: ())
+        missing = review.campaign_lineage_section(runtime, learning, risk, as_of=at)
+    missing_row, = (r for r in missing["manifests"] if r["client_order_id"] == actual_add.client_order_id)
+    assert missing_row["closure_status"] == "gap"
+    assert any(e["edge"] == "campaign_selection" and e["status"] == "missing" for e in missing_row["edges"])
+    for path, image in before.items():
+        assert _campaign_db_image(path) == image
+
+
+def test_campaign_lineage_missing_runtime_does_not_create_file(tmp_path):
+    runtime = tmp_path / "not-created.sqlite3"
+    result = review.campaign_lineage_section(runtime, tmp_path / "learning.sqlite3",
+        tmp_path / "risk.sqlite3", as_of=FIXED_NOW)
+    assert result["available"] is False and result["manifest_count"] is None
+    assert not runtime.exists()
+
+
+def test_campaign_report_preserves_source_integrity_failure_as_unavailable(campaign_report_source, monkeypatch):
+    from auto_trade.execute.approval import ApprovalConflict
+    def corrupt_source(*args, **kwargs):
+        raise ApprovalConflict("fixture immutable campaign source mismatch")
+    monkeypatch.setattr(review.SqliteEffectStore, "read_trade_campaigns", corrupt_source)
+    result = review.trade_campaigns_section(campaign_report_source.path, as_of=campaign_report_source.clock[0])
+    assert result["available"] is False
+    assert "immutable campaign source mismatch" in result["reason"]
+    assert result["settled_sample_count"] is None
+
+
 # ── 픽스처 원장 (실 스키마의 **사용 컬럼**만 재현) ─────────────────────────────────
 
 
@@ -45,6 +101,157 @@ def _connect(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(str(path))
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def _reconciliation_runtime(tmp_path: Path, *, split_exit: bool = True) -> Path:
+    from auto_trade.infra.effect_store import SqliteEffectStore
+
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path, shadow_seed_equity=1000.0)
+    store.close()
+    fills = [("entry", 1.0, 0.0, 1.0), ("add", 1.0, 0.0, 1.0)]
+    fills += ([("reduce", 0.5, 7.5, 0.5), ("protect", 1.5, 22.5, 1.5)]
+              if split_exit else [("protect", 2.0, 30.0, 2.0)])
+    connection = _connect(path)
+    with connection:
+        for index, (action, quantity, gross, fee) in enumerate(fills):
+            connection.execute(
+                "INSERT INTO shadow_account_fills "
+                "(event_id,client_order_id,position_id,action,side,quantity,price,"
+                "realized_pnl,fee_quote,initial_risk_cash,allocated_entry_fee_quote,observed_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"f{index}", f"o{index}", "p1", action, "long", quantity,
+                 120.0, gross, fee, 10.0, 0.0, FIXED_NOW.isoformat()),
+            )
+        connection.execute(
+            "UPDATE shadow_account_state SET cash_balance=1026, realized_pnl=30, "
+            "fees_paid=4, funding_pnl=-1 WHERE singleton_id=1"
+        )
+        connection.execute(
+            "INSERT INTO shadow_funding_settlements "
+            "(position_id,settlement_grid,funding_amount,mark,funding_rate,observed_at) "
+            "VALUES ('p1',1,-1,120,0.001,?)", (FIXED_NOW.isoformat(),)
+        )
+    connection.close()  # finish WAL checkpoint before taking a byte baseline
+    return path
+
+
+def test_account_reconciliation_preserves_cash_across_add_and_fill_splitting(tmp_path):
+    split = tmp_path / "split"
+    merged = tmp_path / "merged"
+    split.mkdir()
+    merged.mkdir()
+    first_path = _reconciliation_runtime(split)
+    before = first_path.read_bytes()
+    first = review.account_reconciliation_section(first_path)
+    second = review.account_reconciliation_section(_reconciliation_runtime(merged, split_exit=False))
+    assert first_path.read_bytes() == before
+    for result in (first, second):
+        assert result["reconciled"] is True
+        assert result["residuals"] == dict(cash=0.0, realized_pnl=0.0, fees_paid=0.0, funding_pnl=0.0)
+        assert result["cash_including_funding"] == pytest.approx(1025.0)
+        assert result["fully_closed_position_count"] == 1
+        assert result["equity"] is None
+        assert result["historical_as_of"] is None
+    assert first["close_fill_count"] == 2
+    assert second["close_fill_count"] == 1
+
+
+@pytest.mark.parametrize("column", ["cash_balance", "realized_pnl", "fees_paid", "funding_pnl"])
+def test_account_reconciliation_exposes_each_projection_mismatch(tmp_path, column):
+    path = _reconciliation_runtime(tmp_path)
+    with _connect(path) as connection:
+        connection.execute(f"UPDATE shadow_account_state SET {column}={column}+1")
+    result = review.account_reconciliation_section(path)
+    assert result["available"] is True
+    assert result["reconciled"] is False
+    assert result["reason"] == "ledger reconciliation mismatch"
+
+
+def test_account_reconciliation_distinguishes_open_quantity_and_missing_funding(tmp_path):
+    path = _reconciliation_runtime(tmp_path)
+    with _connect(path) as connection:
+        connection.execute(
+            "INSERT INTO shadow_account_positions "
+            "(position_id,symbol,side,quantity,average_entry_price) "
+            "VALUES ('p1','BTCUSDT','long',0.1,105)"
+        )
+    result = review.account_reconciliation_section(path)
+    assert result["reconciled"] is False
+    assert result["quantity_mismatches"][0]["residual"] == pytest.approx(0.1)
+    with _connect(path) as connection:
+        connection.execute("DROP TABLE shadow_funding_settlements")
+    result = review.account_reconciliation_section(path)
+    assert result["available"] is False
+    assert "shadow_funding_settlements" in result["reason"]
+
+
+def test_account_reconciliation_keeps_one_snapshot_during_concurrent_write(tmp_path, monkeypatch):
+    path = _reconciliation_runtime(tmp_path)
+    original_ro = review._ro
+    writes = []
+
+    def ro_with_writer(db_path):
+        connection = original_ro(db_path)
+
+        def update_after_account_read(sql):
+            if sql.startswith("SELECT position_id, action"):
+                with _connect(path) as writer:
+                    writer.execute("UPDATE shadow_account_state SET cash_balance=cash_balance+1")
+                writes.append(True)
+        connection.set_trace_callback(update_after_account_read)
+        return connection
+
+    monkeypatch.setattr(review, "_ro", ro_with_writer)
+    result = review.account_reconciliation_section(path)
+    assert writes == [True]
+    assert result["reconciled"] is True
+    monkeypatch.setattr(review, "_ro", original_ro)
+    assert review.account_reconciliation_section(path)["reconciled"] is False
+
+
+def test_account_reconciliation_funding_receipt_and_fee_rebate_count_once(tmp_path):
+    path = _reconciliation_runtime(tmp_path)
+    with _connect(path) as connection:
+        connection.execute("UPDATE shadow_funding_settlements SET funding_amount=2")
+        connection.execute("UPDATE shadow_account_fills SET fee_quote=-1 WHERE event_id='f0'")
+        connection.execute(
+            "UPDATE shadow_account_state SET cash_balance=1028, fees_paid=2, funding_pnl=2"
+        )
+    result = review.account_reconciliation_section(path)
+    assert result["reconciled"] is True
+    assert result["cash_including_funding"] == 1030
+    assert result["fill_fees"] == 2
+    assert result["settlement_funding"] == 2
+
+
+def test_account_reconciliation_rejects_nonfinite_projection(tmp_path):
+    path = _reconciliation_runtime(tmp_path)
+    with _connect(path) as connection:
+        connection.execute("UPDATE shadow_account_state SET cash_balance=?", (float("inf"),))
+    result = review.account_reconciliation_section(path)
+    assert result["available"] is False
+    assert "non-finite or missing cash_balance" in result["reason"]
+
+
+@pytest.mark.parametrize("late_amount", [-7.0, 7.0])
+def test_account_reconciliation_excludes_reversed_post_close_funding(tmp_path, late_amount):
+    path = _reconciliation_runtime(tmp_path)
+    with _connect(path) as connection:
+        connection.execute(
+            "INSERT INTO shadow_funding_settlements "
+            "(position_id,settlement_grid,funding_amount,mark,funding_rate,observed_at) "
+            "VALUES ('p1',2,?,120,0.001,?)",
+            (late_amount, (FIXED_NOW + timedelta(seconds=1)).isoformat()),
+        )
+    result = review.account_reconciliation_section(path)
+    assert result["reconciled"] is True
+    assert result["funding_reversed_after_close"] == late_amount
+    assert result["funding_reversed_row_count"] == 1
+    assert result["settlement_funding"] == -1.0
+    with _connect(path) as connection:
+        connection.execute("UPDATE shadow_account_state SET funding_pnl=funding_pnl+?", (late_amount,))
+    assert review.account_reconciliation_section(path)["reconciled"] is False
 
 
 def _make_runtime(data_dir: Path, fills=()) -> Path:
@@ -197,6 +404,137 @@ def _make_snapshots(data_dir: Path, rows=()) -> Path:
         )
     connection.close()
     return path
+
+
+def test_observation_censuses_count_only_revisions_known_before_window_end(tmp_path, monkeypatch):
+    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+
+    start = datetime(2026, 9, 3, 15, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    now = [start]
+    path = tmp_path / "snapshots.sqlite3"
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: now[0])
+
+    def record(frame, observed=start, captured=None):
+        assert store.record(
+            "BTCUSDT", observed, captured_at=captured or observed, frame_id=frame,
+            mark_price=100, regime="trend", data_health="valid", overlays="",
+            condition_evidence="", condition_revision=1, level_book_quality="valid",
+            levels_json="{}", market_view_json=json.dumps({"inputs_active": True}),
+        )
+
+    record("original")  # Inclusive start.
+    now[0] = start + timedelta(hours=1)
+    record("revision", captured=now[0])
+    record("second-coordinate", observed=now[0])
+    record("observed-at-end", observed=end)
+    record("captured-at-end", captured=end)
+    # Post-COMMIT visible time matters independently of the written time.
+    now[0] = end - timedelta(seconds=1)
+    seal = store._seal_after_commit
+
+    def seal_at_end(connection):
+        now[0] = end
+        seal(connection)
+
+    monkeypatch.setattr(store, "_seal_after_commit", seal_at_end)
+    record("sealed-at-end")
+    # Physical observations are monotonic under C1. Write the end-stamped row
+    # after the delayed seal, preserving both distinct boundary assertions.
+    now[0] = end
+    monkeypatch.setattr(store, "_seal_after_commit", seal)
+    record("written-at-end")
+    monkeypatch.setattr(store, "_seal_after_commit", lambda connection: None)
+    record("unsealed")
+
+    for section in (review.market_view_section, review.data_quality_section):
+        result = section(path, start, end)
+        assert result["available"] is True
+        assert result["snapshots"] == 3
+        assert result["count_unit"] == "observation_frame_revision_rows"
+        assert result["unique_observations"] == 2
+        assert result["extra_revisions"] == 1
+        assert result["knowledge_cutoff"] == "strictly_before_window_end"
+        # A later completed cut includes the newly known rows, still excluding unsealed.
+        later = section(path, start, end + timedelta(seconds=1))
+        assert later["snapshots"] == 7
+        assert later["unique_observations"] == 3
+        assert later["extra_revisions"] == 4
+
+
+@pytest.mark.parametrize("nullable_clocks", [False, True])
+def test_observation_censuses_legacy_capture_cut_and_revision_units(tmp_path, nullable_clocks):
+    start = datetime(2026, 9, 3, 15, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    path = _make_snapshots(tmp_path, [
+        ("BTCUSDT", start, "valid", None),
+        ("BTCUSDT", start, "degraded", None),
+        ("ETHUSDT", start, "valid", None),
+        ("SOLUSDT", end, "valid", None),
+    ])
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE observation_snapshots SET captured_at=? WHERE symbol='ETHUSDT'",
+                           (end.timestamp(),))
+        if nullable_clocks:
+            connection.execute("ALTER TABLE observation_snapshots ADD COLUMN written_at REAL")
+            connection.execute("ALTER TABLE observation_snapshots ADD COLUMN visible_at REAL")
+    for section in (review.market_view_section, review.data_quality_section):
+        result = section(path, start, end)
+        assert result["available"] is True
+        assert result["snapshots"] == 2
+        assert result["unique_observations"] == 1
+        assert result["extra_revisions"] == 1
+
+
+def test_observation_censuses_partial_knowledge_schema_is_explicitly_unavailable(tmp_path):
+    start = datetime(2026, 9, 3, 15, tzinfo=timezone.utc)
+    path = _make_snapshots(tmp_path, [("BTCUSDT", start, "valid", None)])
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE observation_snapshots ADD COLUMN written_at REAL")
+    for section in (review.market_view_section, review.data_quality_section):
+        result = section(path, start, start + timedelta(days=1))
+        assert result["available"] is False
+        assert "partial observation knowledge-clock schema" in result["reason"]
+
+
+@pytest.mark.parametrize("caller_transaction", [False, True])
+def test_observation_censuses_schema_migration_is_one_snapshot(tmp_path, caller_transaction):
+    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+    from tests.auto_trade.infra.test_observation_snapshots import _legacy_database
+    from tests.auto_trade.replay.test_report import _schema_migration_reader, _history_snapshot, DAY
+
+    path = tmp_path / "legacy-race.sqlite3"
+    _legacy_database(path)
+    with sqlite3.connect(path) as setup:
+        setup.execute("PRAGMA journal_mode=WAL")
+        setup.execute("UPDATE observation_snapshots SET observed_at=?, captured_at=?",
+                      (DAY.timestamp(), DAY.timestamp()))
+    setup.close()
+
+    def migrate():
+        store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: DAY + timedelta(seconds=20))
+        try:
+            _history_snapshot(store, "future-clock", captured=DAY, mark=900)
+        finally:
+            store.close()
+
+    reader = _schema_migration_reader(path, migrate, "SELECT * FROM observation_snapshots WHERE")
+    try:
+        if caller_transaction:
+            reader.execute("BEGIN")
+        rows = review._observation_history_window(reader, DAY, DAY + timedelta(seconds=5))
+        assert reader.fired
+        assert [row["frame_id"] for row in rows] == ["legacy"]
+        assert reader.in_transaction is caller_transaction
+        if caller_transaction:
+            # The caller's outer snapshot remains usable after helper release.
+            assert reader.execute("SELECT COUNT(*) FROM observation_snapshots").fetchone()[0] == 1
+            reader.rollback()
+        assert reader.execute("SELECT COUNT(*) FROM observation_snapshots").fetchone()[0] == 2
+        # A fresh coherent schema read also excludes the physically late revision.
+        assert len(review._observation_history_window(reader, DAY, DAY + timedelta(seconds=5))) == 1
+    finally:
+        reader.close()
 
 
 def _make_scans(data_dir: Path, rows=()) -> Path:
@@ -462,25 +800,142 @@ def test_outcomes_quote_the_ledger_and_define_payoff_honestly(populated: Path) -
         "missing_policy": "preserve_as_missing_never_zero_fill",
     }
     capture = outcomes["capture_ratio"]
-    assert capture["n"] == 3 and capture["missing"] == 0
-    assert capture["minimum"] == pytest.approx(-162.0)
-    assert capture["negative"] == 2 and capture["below_minus_one"] == 1
-    assert capture["formula_mismatches"] == 0
-    assert capture["negative_causes"] == [
+    assert capture["n"] == 0 and capture["missing"] == 3
+    assert capture["median"] is None
+    legacy = capture["legacy_ratio"]
+    assert legacy["n"] == 3
+    assert legacy["minimum"] == pytest.approx(-162.0)
+    assert legacy["negative"] == 2 and legacy["below_minus_one"] == 1
+    assert legacy["use_for_capture_or_policy"] is False
+    assert legacy["formula_mismatches"] == 0
+    assert legacy["negative_causes"] == [
         {"code": "negative_realized_net_r_over_positive_peak", "count": 2}
     ]
     assert capture["definition"] == {
-        "policy_version": "capture_ratio.v1",
-        "introduced_on": "2026-07-26",
-        "numerator": "realized_net_r",
-        "numerator_unit": "EntryR",
-        "denominator": "peak_favorable_r_when_positive",
-        "denominator_unit": "EntryR",
+        "policy_version": "cash_capture.v2",
+        "introduced_on": "2026-09-11",
+        "numerator": "terminal_net_pnl",
+        "numerator_unit": "quote currency",
+        "denominator": "peak_observed_book_taker_net_cash_when_positive",
+        "denominator_unit": "quote currency",
         "result_unit": "ratio",
         "negative_policy": "preserve_unclamped",
-        "policy_cohort_field": "review_code_digest",
+        "policy_cohort_field": "capture_metric_version",
     }
-    assert capture["policy_versions"] == [{"code": "review-v1", "count": 3}]
+    assert capture["policy_versions"] == [{"code": "legacy_unversioned", "count": 3}]
+    assert legacy["policy_versions"] == [{"code": "review-v1", "count": 3}]
+
+
+def test_cash_capture_consumer_preserves_legacy_and_terminal_only_evidence(tmp_path):
+    payload = {
+        "capture_metric_version": "cash_capture.v1", "capture_status": "unavailable",
+        "capture_basis": "position_lifecycle_net_cash_quote", "capture_coverage": "terminal_only",
+        "capture_reason": "liquidatable_cash_path_not_recorded",
+        "capture_terminal_net_pnl": 30.0, "capture_ratio": None,
+        "realized_net_r": 2.0, "peak_favorable_r": 1.5,
+    }
+    day = "2026-09-04T01:00:00+00:00"
+    path = _make_learning(tmp_path, exits=[
+        (day, 2.0, payload),
+        (day, 2.0, {"capture_ratio": 4/3, "peak_favorable_r": 1.5}),
+        (day, 2.0, {**payload, "capture_ratio": 4/3, "capture_status": "available"}),
+        (day, 2.0, {**payload, "capture_metric_version": "unknown.v99"}),
+    ])
+    before = path.read_bytes()
+    result = review.outcomes_section(path, "2026-09-04")["capture_ratio"]
+    assert path.read_bytes() == before
+    assert result["median"] is None and result["n"] == 0
+    assert result["legacy_ratio"]["n"] == 1
+    assert result["legacy_ratio"]["median"] == pytest.approx(4/3, abs=1e-6)
+    assert result["terminal_cash"] == {"n": 1, "unit": "quote currency", "sum": 30.0}
+    reasons = {row["code"]: row["count"] for row in result["unavailable_reasons"]}
+    assert reasons["unexpected_ratio_for_terminal_only_metric"] == 1
+    assert reasons["unsupported_capture_metric_version"] == 1
+
+
+def test_visible_cash_supplement_changes_capture_without_rewriting_legacy_outcome(tmp_path):
+    from auto_trade.infra.effect_store import cash_path_digest
+    from auto_trade.learn.exit_review import read_reviews_with_cash_capture
+    from scripts.analysis import capture_audit
+    at = _utc("2026-09-04T02:00:00+00:00")
+    closed = "2026-09-04T01:00:00+00:00"
+    path = _make_learning(tmp_path, exits=[(closed, -2.0, {
+        "capture_ratio": -8.0, "realized_net_r": -2.0, "peak_favorable_r": .25,
+    })])
+    fields = dict(
+        capture_metric_version="cash_capture.v2", capture_status="available",
+        capture_basis="position_lifecycle_net_cash_quote", capture_coverage="sample_grid_complete",
+        capture_reason="reconciled_sample_grid", capture_terminal_net_pnl=-30., capture_ratio=-1.5,
+        capture_peak_net_pnl=20., capture_path_basis="observed_book_taker_samples",
+        capture_knowledge_basis="reconciled_as_of", capture_sample_count=2,
+        capture_expected_sample_count=2, capture_max_gap_seconds=300.,
+        capture_source_digest="a" * 64, capture_quote_asset="USDT",
+    )
+    with _connect(path) as con:
+        con.execute("UPDATE exit_reviews SET visible_at=?", (closed,))
+        con.execute("CREATE TABLE cash_capture_supplements_v2 ("
+                    "position_id TEXT, payload_json TEXT, code_digest TEXT, revision_id TEXT, "
+                    "recorded_at REAL, visible_at REAL)")
+        for offset, payload in ((0, fields), (60, dict(
+            fields, capture_status="unavailable", capture_ratio=None,
+            capture_coverage="sampled_incomplete", capture_reason="cash_path_gap"))):
+            con.execute("INSERT INTO cash_capture_supplements_v2 VALUES (?,?,?,?,?,?)", (
+                "p0", json.dumps(payload), "code", cash_path_digest(["p0", payload, "code"]),
+                at.timestamp() + offset, at.timestamp() + offset))
+    con.close()
+    before = path.read_bytes()
+    initial = review.outcomes_section(path, "2026-09-04", as_of=at)
+    later = review.outcomes_section(path, "2026-09-04", as_of=at + timedelta(minutes=1))
+    assert initial["closes"] == later["closes"] == 1
+    assert initial["sum_net_r"] == later["sum_net_r"] == -2
+    assert initial["capture_ratio"]["median"] == -1.5
+    assert initial["capture_ratio"]["legacy_ratio"]["median"] == -8
+    assert later["capture_ratio"]["median"] is None
+    assert later["capture_ratio"]["unavailable_reasons"] == [{"code": "cash_path_gap", "count": 1}]
+    assert review.outcomes_section(path, "2026-09-04", as_of=at) == initial
+    with capture_audit._connect(path) as audit_con:
+        overlays = {p["position_id"]: p for p in read_reviews_with_cash_capture(path, as_of=at)}
+        audit = capture_audit._load(audit_con, capture_overlays=overlays)
+    audit_con.close()
+    assert audit[0]["ratio"] == -1.5 and audit[0]["legacy_ratio"] == -8
+    assert path.read_bytes() == before
+
+
+def test_cash_v2_base_row_requires_visible_time_and_valid_finite_contract(tmp_path):
+    fields = dict(
+        capture_metric_version="cash_capture.v2", capture_status="available",
+        capture_basis="position_lifecycle_net_cash_quote", capture_coverage="sample_grid_complete",
+        capture_reason="reconciled_sample_grid", capture_terminal_net_pnl=30., capture_ratio=.6,
+        capture_peak_net_pnl=50., capture_path_basis="observed_book_taker_samples",
+        capture_knowledge_basis="reconciled_as_of", capture_sample_count=2,
+        capture_expected_sample_count=2, capture_max_gap_seconds=300.,
+        capture_source_digest="b" * 64, capture_quote_asset="USDT",
+    )
+    at = _utc("2026-09-04T02:00:00+00:00")
+    path = _make_learning(tmp_path, exits=[("2026-09-04T01:00:00+00:00", 2., fields)])
+    assert review.outcomes_section(path, "2026-09-04", as_of=at)["capture_ratio"]["n"] == 0
+    with _connect(path) as con:
+        con.execute("UPDATE exit_reviews SET visible_at=?", (at.isoformat(),))
+    assert review.outcomes_section(path, "2026-09-04", as_of=at)["capture_ratio"]["median"] == .6
+    with _connect(path) as con:
+        con.execute("UPDATE exit_reviews SET payload_json=?", (json.dumps(dict(fields, capture_ratio=True)),))
+    invalid = review.outcomes_section(path, "2026-09-04", as_of=at)["capture_ratio"]
+    assert invalid["n"] == 0 and invalid["read_error"]
+
+
+@pytest.mark.parametrize("invalid_ratio", [True, False, float("nan"), float("inf"), "0.5"])
+def test_cash_capture_consumer_rejects_every_nonnull_ratio(tmp_path, invalid_ratio):
+    path = _make_learning(tmp_path, exits=[("2026-09-04T01:00:00+00:00", 2.0, {
+        "capture_metric_version": "cash_capture.v1", "capture_status": "unavailable",
+        "capture_basis": "position_lifecycle_net_cash_quote", "capture_coverage": "terminal_only",
+        "capture_reason": "liquidatable_cash_path_not_recorded",
+        "capture_terminal_net_pnl": 30.0, "capture_ratio": invalid_ratio,
+    })])
+    result = review.outcomes_section(path, "2026-09-04")["capture_ratio"]
+    assert result["terminal_cash"]["n"] == 0
+    assert result["unavailable_reasons"] == [
+        {"code": "unexpected_ratio_for_terminal_only_metric", "count": 1}
+    ]
 
 
 def test_payoff_is_none_with_a_reason_when_there_is_no_loss(tmp_path: Path) -> None:
@@ -1124,3 +1579,305 @@ def test_structured_funnel_measurement_requires_an_explicit_display() -> None:
     """dict/list repr가 운영 UI에 그대로 새지 않도록 구조값은 표시 포맷을 강제한다."""
     with pytest.raises(ValueError, match="display"):
         review._axis_measurement({"approved": 1}, available=True, valid_n=1)
+
+
+# DX08: actual campaign producers, never hand-written economic rows.
+@pytest.fixture
+def campaign_report_source(tmp_path):
+    from types import SimpleNamespace
+    from auto_trade.execute.models import ManagementApproval, PositionRef, OrderAction, build_reduce_order
+    from auto_trade.infra.ownership import SqliteOwnershipStore
+    from tests.auto_trade.execute.test_models_approval import NOW, _context
+    from tests.auto_trade.infra.test_campaign_root_lifecycle import prepared
+    from tests.auto_trade.infra.test_shadow_account_ledger import _fill
+
+    clock, scenarios, effects, candidate, entry, decision = prepared(tmp_path)
+    try:
+        lease = SqliteOwnershipStore(effects.capture_source_path).acquire(
+            "effect-outbox", "daily-campaign", NOW, timedelta(days=2))
+        assert effects.claim(entry, _context(decision), lease).acquired
+        clock[0] = NOW + timedelta(seconds=1)
+        projection = effects.record_execution(_fill(entry, event_id="daily-entry", price=entry.reference_price,
+            observed_at=clock[0], available_at=clock[0]), lease)
+        # The entry risk/fee belongs to the previous KST day. The day report
+        # must still keep it in this campaign's lifetime denominator/cash.
+        clock[0] = NOW + timedelta(hours=4)
+        approval = ManagementApproval(management_approval_id="daily-partial", position_ref=PositionRef(
+            entry.scenario_id, entry.leg_id, entry.symbol, entry.side), action=OrderAction.REDUCE,
+            quantity=entry.quantity/4, close_position=False, stop_price=None, take_profit_price=None,
+            issued_at=clock[0], expires_at=clock[0]+timedelta(minutes=5))
+        reduce = build_reduce_order(approval, projection, client_order_id="daily-partial", close_reason="manage:test")
+        effects.prepare_management(reduce)
+        effects.record_execution(_fill(reduce, event_id="daily-partial-fill", price=entry.reference_price+2,
+            observed_at=clock[0], available_at=clock[0]), lease)
+        parent, = effects.read_shadow_account().open_positions
+        yield SimpleNamespace(clock=clock, effects=effects, scenarios=scenarios, entry=entry, parent=parent,
+            partial=reduce, lease=lease, base=NOW, path=Path(effects.capture_source_path), candidate=candidate)
+    finally:
+        scenarios.close()
+        effects.close()
+
+
+def _campaign_db_image(path):
+    connection = sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro", uri=True)
+    try:
+        return tuple(connection.iterdump())
+    finally:
+        connection.close()
+
+
+def test_campaign_daily_report_uses_lifetime_cash_risk_and_same_actual_cutoff(campaign_report_source, monkeypatch):
+    state = campaign_report_source
+    at = state.clock[0]
+    day = at.astimezone(KST).date()
+    original_connect = sqlite3.connect
+    calls = []
+    def read_only_fixture_connect(database, *args, **kwargs):
+        text = str(database).replace("\\", "/")
+        assert str(state.path.parent.resolve()).replace("\\", "/") in text
+        assert "mode=ro" in text and kwargs.get("uri") is True
+        return original_connect(database, *args, **kwargs)
+    real_reader = review.SqliteEffectStore
+    class TracedReader(real_reader):
+        def __init__(self, path, **options):
+            assert options == {"initialize": False, "read_only": True}
+            def forbidden_clock():
+                raise AssertionError("report must not attest or sample a source write clock")
+            super().__init__(path, knowledge_clock=forbidden_clock, **options)
+        def read_trade_campaigns(self, *, as_of):
+            calls.append(("campaign", as_of))
+            return super().read_trade_campaigns(as_of=as_of)
+        def read_shadow_fills(self, *, as_of):
+            calls.append(("fills", as_of))
+            return super().read_shadow_fills(as_of=as_of)
+    before = _campaign_db_image(state.path)
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", read_only_fixture_connect)
+        patch.setattr(review, "SqliteEffectStore", TracedReader)
+        report = review.build_report(kst_day=day, data_dir=state.path.parent, generated_at=at)
+        rendered = review.render_korean(report)
+    assert calls == [("campaign", at), ("fills", at)]
+    section = report["trade_campaigns"]
+    assert section["available"] is True and section["as_of"] == at.isoformat()
+    assert section["campaign_count"] == section["attributed_campaign_count"] == 1
+    row, = section["campaigns"].values()
+    fills = state.effects.read_shadow_fills(as_of=at)
+    entry, = [f for f in fills if f.action.value == "entry"]
+    assert report["fills"]["entries"] == 0 and report["fills"]["reduces"] == 1
+    assert row["entry_fill_count"] == 1 and row["exit_fill_count"] == 1
+    assert row["deployed_initial_risk_cash"] == entry.initial_risk_cash > 0
+    assert row["allocated_initial_risk_cash"] == pytest.approx(entry.initial_risk_cash/4)
+    assert row["net_cash"] == pytest.approx(sum(f.realized_pnl-f.fee_quote for f in fills))
+    assert row["paid_fee_cash"] == pytest.approx(sum(f.fee_quote for f in fills))
+    assert row["campaign_net_r"] == pytest.approx(row["net_cash"]/entry.initial_risk_cash)
+    assert row["closed_slice_net_r"] is None and "exit_funding_incomplete" in row["reasons"]
+    assert section["coverage"] == "partial" and section["settled_sample_count"] == 0
+    assert section["wins"] is section["win_rate"] is None
+    assert section["missing_producer_fields"] == []
+    assert row["funding_complete"] is False and row["layer_allocation_complete"] is True
+    assert row["order_coverage_complete"] is True
+    assert "조회 시점 생애누적" in rendered and "닫힌 slice R 미확인" in rendered
+    assert "보고일 하루 성과와 별도" in rendered
+    assert _campaign_db_image(state.path) == before
+    assert json.loads(json.dumps(section))["campaigns"][row["trade_campaign_id"]]["net_cash"] == row["net_cash"]
+    again = review.build_report(kst_day=day, data_dir=state.path.parent, generated_at=at)
+    other_day = review.build_report(kst_day=day-timedelta(days=1), data_dir=state.path.parent, generated_at=at)
+    assert again["trade_campaigns"] == other_day["trade_campaigns"] == section
+    early = review.trade_campaigns_section(state.path, as_of=state.base+timedelta(seconds=1))
+    opened, = early["campaigns"].values()
+    assert opened["state"] == "open" and opened["exit_fill_count"] == 0
+    assert opened["net_cash"] == pytest.approx(-entry.fee_quote)
+    assert opened["deployed_initial_risk_cash"] == row["deployed_initial_risk_cash"]
+    assert opened["allocated_initial_risk_cash"] == 0 and opened["closed_slice_net_r"] is None
+
+
+def test_campaign_daily_late_funding_replaces_snapshot_without_resetting_risk_or_old_cutoff(campaign_report_source):
+    from auto_trade.observe.models import FundingSettlementFact
+    state = campaign_report_source
+    settled = state.base+timedelta(hours=8)
+    receipt = settled+timedelta(hours=1)
+    day = settled.astimezone(KST).date()
+    before = review.build_report(kst_day=day, data_dir=state.path.parent, generated_at=settled)["trade_campaigns"]
+    fact = FundingSettlementFact(settlement_at=settled, available_at=receipt,
+        funding_rate=3/(state.parent.quantity*state.parent.average_entry_price), mark_price=state.parent.average_entry_price)
+    state.clock[0] = receipt
+    assert state.effects.accrue_exact_position_funding(state.parent.position_id, settlements=(fact,), now=receipt) == pytest.approx(-3)
+    image = _campaign_db_image(state.path)
+    after = review.build_report(kst_day=day, data_dir=state.path.parent, generated_at=receipt)["trade_campaigns"]
+    original, = before["campaigns"].values()
+    charged, = after["campaigns"].values()
+    assert after["campaigns"].keys() == before["campaigns"].keys()
+    assert charged["net_cash"] == pytest.approx(original["net_cash"]-3)
+    assert charged["deployed_initial_risk_cash"] == original["deployed_initial_risk_cash"]
+    assert charged["paid_fee_cash"] == original["paid_fee_cash"]
+    assert charged["campaign_net_r"] == pytest.approx(charged["net_cash"]/charged["deployed_initial_risk_cash"])
+    assert charged["signed_funding_cash"] == pytest.approx(-3)
+    assert after["settled_sample_count"] == 0 and after["wins"] is None
+    assert review.build_report(kst_day=day, data_dir=state.path.parent, generated_at=settled)["trade_campaigns"] == before
+    assert review.build_report(kst_day=day, data_dir=state.path.parent, generated_at=receipt)["trade_campaigns"] == after
+    assert _campaign_db_image(state.path) == image
+    assert state.effects.accrue_exact_position_funding(state.parent.position_id, settlements=(fact,), now=receipt) == 0
+    assert review.trade_campaigns_section(state.path, as_of=receipt) == after
+
+
+def test_campaign_daily_late_completion_changes_only_current_closed_slice_coverage(tmp_path):
+    from tests.auto_trade.infra.test_campaign_management_root_receipt import _closed_root, _complete_zero_cash_funding
+    with _closed_root(tmp_path) as state:
+        close_at = state.clock[0]
+        day = close_at.astimezone(KST).date()
+        before = review.build_report(kst_day=day, data_dir=tmp_path, generated_at=close_at)["trade_campaigns"]
+        at = _complete_zero_cash_funding(state)
+        image = _campaign_db_image(state.effects.capture_source_path)
+        after = review.build_report(kst_day=day, data_dir=tmp_path, generated_at=at)["trade_campaigns"]
+        old, = before["campaigns"].values()
+        current, = after["campaigns"].values()
+        assert old["closed_slice_net_r"] is None
+        assert current["closed_slice_net_r"] == pytest.approx(current["net_cash"]/current["allocated_initial_risk_cash"])
+        assert current["net_cash"] == old["net_cash"] and current["campaign_net_r"] == old["campaign_net_r"]
+        source, = state.effects.read_trade_campaigns(as_of=at)
+        assert source["funding_complete"] is True and source["order_coverage_complete"] is True
+        assert source["pending_order_ids"] == ()
+        assert all(f.funding_complete is True for f in state.effects.read_shadow_fills(as_of=at)
+                   if f.action.value in ("reduce", "protect"))
+        assert current["state"] == "closed" and current["sample_count"] == 1
+        assert after["settled_sample_count"] == 1 and after["coverage"] == "complete"
+        assert after["win_rate"] == float(current["net_cash"] > 0)
+        assert review.build_report(kst_day=day, data_dir=tmp_path, generated_at=close_at)["trade_campaigns"] == before
+        assert _campaign_db_image(state.effects.capture_source_path) == image
+
+
+@pytest.mark.parametrize("source_kind", ["missing_file", "legacy", "empty_current"])
+def test_campaign_daily_distinguishes_missing_metadata_from_known_empty(tmp_path, source_kind):
+    path = tmp_path/"runtime.sqlite3"
+    if source_kind == "legacy":
+        _make_runtime(tmp_path)
+    elif source_kind == "empty_current":
+        store = review.SqliteEffectStore(path, knowledge_clock=lambda: FIXED_NOW)
+        store.close()
+    before = _campaign_db_image(path) if path.exists() else None
+    report = review.build_report(kst_day=date(2026, 9, 4), data_dir=tmp_path, generated_at=FIXED_NOW)
+    section = report["trade_campaigns"]
+    if source_kind == "empty_current":
+        assert section["available"] is True and section["campaign_count"] == 0
+        assert section["settled_sample_count"] == 0 and section["win_rate"] is None
+    else:
+        assert section["available"] is False and section["campaign_count"] is section["settled_sample_count"] is None
+        assert section["coverage"] == "unavailable" and section["campaigns"] == {}
+        assert "trade_campaigns" in report["unavailable_sections"]
+        assert "캠페인 — 미확인" in review.render_korean(report)
+    assert (_campaign_db_image(path) if path.exists() else None) == before
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "different_parent", "two_campaign_owners", "conflicting_snapshot", "unbound_fill"])
+def test_campaign_daily_preserves_identity_and_does_not_double_count_delivery(campaign_report_source, monkeypatch, fault):
+    from copy import deepcopy
+    from dataclasses import replace
+    state = campaign_report_source
+    at = state.clock[0]
+    before = review.trade_campaigns_section(state.path, as_of=at)
+    real_sources = review.SqliteEffectStore.read_trade_campaigns
+    real_fills = review.SqliteEffectStore.read_shadow_fills
+    def sources(reader, *, as_of):
+        rows = real_sources(reader, as_of=as_of)
+        duplicate = deepcopy(rows[0])
+        if fault == "duplicate":
+            return (*rows, duplicate)
+        if fault == "different_parent":
+            duplicate["layers"][0]["parent_position_id"] = "not-the-recorded-parent"
+            return (duplicate,)
+        if fault == "two_campaign_owners":
+            duplicate["trade_campaign_id"] = "other-campaign"
+            duplicate["layers"][0]["trade_campaign_id"] = "other-campaign"
+            return (*rows, duplicate)
+        if fault == "conflicting_snapshot":
+            duplicate["cumulative_net_cash"] += 1
+            return (*rows, duplicate)
+        return rows
+    def fills(reader, *, as_of):
+        rows = real_fills(reader, as_of=as_of)
+        if fault == "unbound_fill":
+            return (*rows, replace(rows[0], event_id="orphan-entry", position_id="unrelated-parent"))
+        return rows
+    image = _campaign_db_image(state.path)
+    monkeypatch.setattr(review.SqliteEffectStore, "read_trade_campaigns", sources)
+    monkeypatch.setattr(review.SqliteEffectStore, "read_shadow_fills", fills)
+    actual = review.trade_campaigns_section(state.path, as_of=at)
+    if fault == "duplicate":
+        assert actual == before
+    elif fault == "unbound_fill":
+        assert actual["campaigns"] == before["campaigns"]
+        assert actual["unattributed_position_ids"] == ["unrelated-parent"]
+        assert actual["unattributed_fill_ids"] == ["orphan-entry"]
+        assert actual["settled_sample_count"] is actual["wins"] is None
+    else:
+        assert actual["unavailable_campaign_count"] == len(actual["campaigns"])
+        assert all(row["available"] is False and row["campaign_net_r"] is None for row in actual["campaigns"].values())
+        assert actual["settled_sample_count"] is actual["win_rate"] is None
+    assert _campaign_db_image(state.path) == image
+
+
+def test_campaign_daily_real_two_campaigns_keep_each_physical_parent_cash(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.infra.ownership import SqliteOwnershipStore
+    from tests.auto_trade.entry.test_models_idempotency import _scenario
+    from tests.auto_trade.execute import test_models_approval as approval_fixture
+    from tests.auto_trade.execute.test_models_approval import NOW, _context
+    from tests.auto_trade.infra.test_campaign_root_lifecycle import COST
+    from tests.auto_trade.infra.test_effect_store import _ready_authority
+    from tests.auto_trade.infra.test_shadow_account_ledger import _fill, _reduce
+
+    clock = [NOW]
+    path = tmp_path/"runtime.sqlite3"
+    scenarios = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    effects = review.SqliteEffectStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        prepared = []
+        for symbol in ("BTCUSDT", "ETHUSDT"):
+            original = _scenario()
+            candidate = replace(original, scenario_id=f"daily-scenario:{symbol}", symbol=symbol,
+                thesis_plan=replace(original.thesis_plan, thesis_id=f"daily-root:{symbol}"),
+                closed_setup_source_digest=f"daily-source:{symbol}", closed_setup_at=original.created_at)
+            # Feed this exact independent source through the existing real
+            # intent/risk/order fixture; do not reuse its default shared root.
+            with monkeypatch.context() as patch:
+                patch.setattr(approval_fixture, "_scenario", lambda: candidate)
+                order, decision = approval_fixture._order(symbol=symbol)
+            scenarios.write_candidate(candidate)
+            effects.prepare(order, decision.reservation, **COST)
+            prepared.append((order, decision))
+        _ready_authority(effects, prepared[0][0])
+        lease = SqliteOwnershipStore(path).acquire("effect-outbox", "daily-two", NOW, timedelta(minutes=10))
+        for order, decision in prepared:
+            assert effects.claim(order, _context(decision), lease).acquired
+        clock[0] = NOW+timedelta(seconds=2)
+        projections = {}
+        for order, _ in prepared:
+            projections[order.symbol] = effects.record_execution(_fill(order, event_id=f"daily-entry:{order.symbol}",
+                price=order.reference_price, observed_at=clock[0], available_at=clock[0]), lease)
+        btc = prepared[0][0]
+        clock[0] += timedelta(seconds=1)
+        partial = _reduce(btc, projections[btc.symbol], quantity=btc.quantity/4, client_order_id="daily-btc-only-partial")
+        effects.prepare_management(partial)
+        effects.record_execution(_fill(partial, event_id="daily-btc-only-exit", price=btc.reference_price+2,
+            observed_at=clock[0], available_at=clock[0]), lease)
+        at = clock[0]
+        image = _campaign_db_image(path)
+        section = review.build_report(kst_day=at.astimezone(KST).date(), data_dir=tmp_path, generated_at=at)["trade_campaigns"]
+        assert section["available"] is True and section["campaign_count"] == section["attributed_campaign_count"] == 2
+        rows = {row["symbol"]: row for row in section["campaigns"].values()}
+        assert set(rows) == {"BTCUSDT", "ETHUSDT"}
+        assert rows["BTCUSDT"]["state"] == "partial" and rows["ETHUSDT"]["state"] == "open"
+        assert set(rows["BTCUSDT"]["position_ids"]).isdisjoint(rows["ETHUSDT"]["position_ids"])
+        fills = effects.read_shadow_fills(as_of=at)
+        for row in rows.values():
+            own = [fill for fill in fills if fill.position_id in row["position_ids"]]
+            assert row["net_cash"] == pytest.approx(sum(fill.realized_pnl-fill.fee_quote for fill in own))
+            assert row["entry_fill_count"] == row["position_count"] == 1
+            assert set(row["entry_fill_ids"]) == {fill.event_id for fill in own if fill.action.value == "entry"}
+        assert rows["BTCUSDT"]["net_cash"] > 0 > rows["ETHUSDT"]["net_cash"]
+        assert section["settled_sample_count"] == 0 and section["win_rate"] is None
+        assert _campaign_db_image(path) == image
+    finally:
+        scenarios.close()
+        effects.close()

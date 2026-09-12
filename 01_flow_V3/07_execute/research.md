@@ -349,3 +349,75 @@ maker 방향 true/false를 실제 파싱으로 검증했다. 이 2020년 객체�
 새 runtime 수집이나 실제 재생은 실행하지 않았다. 다음 구현은 기존 로더·transport의 입력 계약 → captured book과
 시계/coverage 결속 → 현재 driver의 passive 레인/만료 → 기존 paired A/B 순서다. 수신 latency가
 없는 archive를 실제 지식시점 데이터로 포장하거나 모델북으로 actual-depth 등급을 채우지 않는다.
+
+## 2026-09-11 — 실제 재생 배선과 입력 한계 확인
+
+공식 [USD-M 시장 데이터 문서](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/market-data)의
+`nq` 정의와 [공개 데이터 저장소](https://github.com/binance/binance-public-data)의 futures 7열을 다시 확인했다.
+q 원문과 RPI 제외 nq를 분리하고, 0인 nq도 aggregate ID 연속성에는 남긴다. nq가 없는 자료는
+기존 total-q 모델 가정이다. 새로운 모델 버전과 역사 v1 계산을 구분하며 미측정을 실제 0으로 바꾸지 않는다.
+
+원장을 mode=ro로 열어 현재 committed 측정 기록 10건·revision143건을 별도 SQLite snapshot으로
+보존했다. `session_20260911_algorithm_continuation_bundle/passive_measurements_snapshot.json`에
+export 시각·SHA256·조회 범위를 기록했다. 당시 revision 집합을 과거에 봉인한 자료는 아니며,
+저장 book은 raw HTTP 응답 전체가 아닌 실제 호가 레벨 projection이다. 원래 receipt·source_frame_id를
+보존하되, 저장하지 않은 거래소 event timestamp는 추정하지 않는다.
+
+실제 zip→loader→transport→REST parser→collector→entry pipeline 통합 중 `aggTrades []`가
+공통 `_decode`에서 MISSING으로 거절되는 반례를 발견했다. 기존 collector 테스트의 fake source는
+빈 tuple을 직접 반환해 이 경로를 통과하지 않았다. 정상 200 빈 배열에 한정해 tail로 처리하고,
+빈 본문·잘못된 JSON/형태·HTTP 실패는 계속 거절한다. 부분체결의 즉시 보호까지 통합 검증한다.
+
+입력의 추가 한계: 기존 ETH 08-29~09-04 manifest에도 2026-09 월별 fundingRate가 MISSING이다.
+실제 보존 호가의 09-09 창을 재생하려면 아직 미발행인 월 아카이브 대신, 기존 공개 funding history의
+출처·coverage·시점 가정이 명시된 별도 입력 계약이 필요하다. 필수 데이터 가드를 풀거나 REST 자료를
+공표된 월 아카이브로 위장하지 않는다.
+## 2026-09-11 후속 반증·실제 입력 검증
+
+공식 ETH 09-09 aggTrades 1,089,588행의 7열에는 nq가 없었다. production loader/parser와
+원 checksum을 대조했다. 120초 실제 결정 구간 1,100행 및 원 호가 2개를 1회/24회로 분할한
+MODEL 측정 상태는 같았다. maker 0/0.714 ETH이며 잔량 taker 기준값이 남았다. 무체결을
+maker 성과로 해석하지 않는다. 해당 capture는 HTTP 원문이 아닌 원장 decoded levels이고
+event clock은 없어 top-of-book EXACT가 아니다. 상세 원자료·해시는
+[continuation bundle](../../pipeline/results/session_20260911_algorithm_continuation_bundle/README.md).
+
+Heisenberg REFUTE에서 큐의 nq 소비와 별개로 측정 보존 상한이 q를 사용한 미세 경계 결함을
+발견했다(H1·S2). `passive_measurement.advance_passive_measurement`의 v1 변환 이후 상한도
+`queue_quantity`로 맞췄다. 롱/숏·재시작/분할 4개 반례 red→green, 관련137개 통과. 새 nq
+등급이 과거 q-only 원장 산식을 바꾸지 않도록 기존 버전·optional codec 규율을 유지했다.
+
+9월 monthly funding ZIP의 미발행은 MISSING으로 보존한다. 실제 기존 public funding-history
+응답의 파일 hash·body hash·원 receipt·typed facts를 묶은 별도 첨부만 해당 구간을 보완한다.
+archive와 겹친 정산시각 집합·rate/mark 충돌은 거부하며, 검증된 first/last 범위 밖을 coverage로
+주장하지 않는다. 역사 공개 지연은 event-time 가정이며 원 receipt를 과거로 고치지 않는다.
+
+## 2026-09-11 S12 등록 분모의 원자성 — 실제 반례와 보완
+
+기존 known-root cohort는 미측정을 보존했지만, effect prepare 후 별도 DB의 root open이 실패하면
+대상 자체를 볼 수 없었다. 실제 TEMP pipeline에서 성공7개+실패한 birth1개가 성공7개 통계로 소비됐다.
+승인 원장의 common candidate 등록을 같은 transaction에 묶고 원래 spec·시각을 보존하는 보완을 채택했다.
+생산자 `app/entry_service.py:263,440`→`infra/effect_store.py:_ensure_passive_measurement_enrollment`→
+`app/entry_execution.py:2651`의 원 spec 전달→`passive_measurement_expectations` 및
+`infra/passive_measurement_store.py:531 sample_cohort` 대조가 기존 비용 reader로 연결된다.
+
+독립 검수에서 추가 발견한 context A 승인/spec B 누락, 미래 birth의 과거 검열, 동등한 KST/UTC 원본의
+거짓 충돌은 각각 binding 검증·확인된 future 제외·기존 strict codec 공유로 보완했다. legacy는 기존
+ENTRY/context token/물리 시각/승인 symbol·side·q를 대조하고 불명 원본은 발명하지 않는다.
+자동 부속 DB 재처리 및 all-history 결측 정책 변경은 이 보완 범위가 아니다.
+
+QA 신규29개, 독립 quant 원 반례/추가12개/원장 mutation3개 그룹, safety4개 실제 장애 경로 및82개
+회귀로 확인했다(서로 겹치는 기능검증이며 합산 금지). 실제 maker0.4→0.7 체결·STOP0.7·수수료·
+kill/expiry·잔여 정산·중복0을 확인했다. 전체 엔진 회귀는 별도 진행 중이다.
+[상세 결과·소스·원 출력](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md).
+
+입력 조사에서는 core5의 연속40일 준비+완전 KST7일 실호가/실tape 충분성을 입증하지 못했다.
+기존 ETH 하루1,089,588행·호가 receipt2개와 과거 MODEL tail의 maker0·INCONCLUSIVE는 유지한다.
+자료 부족을 성공 표본 이식이나 반복 ID 생성으로 메우지 않는다.
+
+
+최종 통합 증거 추가: **엔진7865 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 소비자 socket 최초 실패·단독 재검사·전체 재검사를 모두 보존한다. [최종 결과](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md).
+
+
+### 2026-09-11 core5 고정 입력과 증거 수준
+
+익명 공식CHECKSUM270회에서09-09 공통공급/09-10 미공급을 확인해 결과와 무관하게 창을 선택했다. 신규2293개 다운로드는공표SHA, 기존882개 고유입력은보존manifest/SHA를 대조했다. 최종3175PRESENT archive(343259927bytes), 9월funding5MISSING+별도원history2500행, 봉1127520행·tape22852554행을 canonical parser로 검증했다. 연속L2는 없으며 개별120초 보존root10개/호가13개를 일주일호가로 승격하지 않는다. [실증·한계](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md). 공식 파일/체크섬 규약: [Binance public data](https://github.com/binance/binance-public-data).

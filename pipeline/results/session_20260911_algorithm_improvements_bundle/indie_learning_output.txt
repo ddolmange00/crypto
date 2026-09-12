@@ -1,0 +1,2 @@
+[independent-review] model=deepseek-r1:7b via http://localhost:11434/v1  focus=learning-loop
+[error] LLM 호출 실패: Error code: 400 - {'error': {'message': '{"error":{"code":400,"message":"request (8942 tokens) exceeds the available context size (4096 tokens), try increasing it","type":"exceed_context_size_error","n_prompt_tokens":8942,"n_ctx":4096}}', 'type': 'invalid_request_error', 'param': None, 'code': None}}

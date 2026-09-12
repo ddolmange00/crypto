@@ -259,7 +259,7 @@ def test_all_simultaneously_pending_legs_are_exposed_not_silently_dropped(
 def test_ui_renderer_consumes_secondary_pending_legs_and_bands() -> None:
     import scripts.ops.crypto_desk as crypto_desk
 
-    html = crypto_desk._desk_ui_source_bundle()
+    html = crypto_desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     assert "(j.plan?.pending_legs || []).slice(1)" in html
     # 진입밴드 조립은 U3 이후 두 렌더러(lightweight-charts primitive · 캔버스)가 공유하는
     # watchEntryBands 하나가 소유한다 — pending_legs 전부가 밴드가 되는 계약은 그대로다.

@@ -37,6 +37,35 @@ class WorkingType(str, Enum):
     MARK_PRICE = "MARK_PRICE"
 
 
+@dataclass(frozen=True)
+class CampaignDispatchRef:
+    """Exact journal authority, stored separately from immutable order identity."""
+
+    campaign_id: str
+    campaign_revision: int
+    decision_id: str
+    origin_revision: Optional[int] = None
+    origin_decision_id: Optional[str] = None
+
+    def __post_init__(self):
+        for name in ("campaign_id", "decision_id", "origin_decision_id"):
+            value = getattr(self, name)
+            if value is None and name == "origin_decision_id":
+                continue
+            if type(value) is not str or not value.strip() or value != value.strip():
+                raise ValueError(f"{name} must be a nonempty exact identity")
+        for name in ("campaign_revision", "origin_revision"):
+            value = getattr(self, name)
+            if value is None and name == "origin_revision":
+                continue
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if (self.origin_revision is None) != (self.origin_decision_id is None):
+            raise ValueError("campaign origin revision/decision must be supplied together")
+        if self.origin_revision is not None and self.origin_revision > self.campaign_revision:
+            raise ValueError("campaign origin cannot follow the current decision")
+
+
 def _text(value: str, name: str) -> str:
     normalized = value.strip()
     if not normalized:
@@ -1100,6 +1129,7 @@ def build_reduce_order(
 
 __all__ = [
     "ApprovedOrder",
+    "CampaignDispatchRef",
     "ManagementApproval",
     "OrderAction",
     "OrderKind",

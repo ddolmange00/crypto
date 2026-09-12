@@ -31,14 +31,16 @@ Discipline (mirrors ``manage.journal`` purity):
 from __future__ import annotations
 
 import math
+import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.execute.models import OrderAction
-from auto_trade.infra.effect_store import ShadowFillRecord
+from auto_trade.infra.effect_store import ShadowFillRecord, CashPathRead, cash_path_digest
+from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 from auto_trade.manage.disqualifiers import unevaluable_disqualifier_labels
 from auto_trade.manage.journal import (
     DecisionContextSnapshotV1,
@@ -109,6 +111,322 @@ def quantity_reconciles(exit_quantity: float, entry_quantity: float) -> bool:
 #     ADD. Do NOT compare an EntryR to a BlendedR directly.
 BlendedR = float
 EntryR = float
+
+
+@dataclass(frozen=True)
+class CashCapture:
+    """Versioned evidence for terminal net cash / peak liquidatable net cash.
+
+    The current fill reader proves terminal economics only. Neither decision EntryR extrema nor
+    post-exit marks carry the held quantity, executable depth and settled/accrued costs at each
+    in-trade instant. Consequently this producer cannot claim an available path ratio, even without
+    ADD. Terminal cash remains useful evidence; it must not stand in for an unobserved path maximum.
+    """
+
+    reason: str
+    terminal_net_pnl: Optional[float] = None
+    coverage: str = "unavailable"
+    metric_version: str = "cash_capture.v1"
+    basis: str = "position_lifecycle_net_cash_quote"
+    status: str = "unavailable"
+    ratio: Optional[float] = None
+    peak_net_pnl: Optional[float] = None
+    path_basis: Optional[str] = None
+    knowledge_basis: Optional[str] = None
+    sample_count: Optional[int] = None
+    expected_sample_count: Optional[int] = None
+    max_gap_seconds: Optional[float] = None
+    source_digest: Optional[str] = None
+    quote_asset: Optional[str] = None
+
+
+CASH_CAPTURE_KEYS = tuple("capture_" + name for name in (
+    "metric_version", "status", "basis", "coverage", "reason", "terminal_net_pnl", "ratio",
+    "peak_net_pnl", "path_basis", "knowledge_basis", "sample_count", "expected_sample_count",
+    "max_gap_seconds", "source_digest", "quote_asset",
+))
+
+CASH_CAPTURE_V2_REASONS = frozenset({
+    "reconciled_sample_grid", "nonpositive_cash_peak", "cash_path_gap",
+    "sampling_policy_mismatch", "cash_path_source_invalid", "cash_path_economics_mismatch",
+    "book_depth_incomplete", "book_cross_vintage", "book_future", "book_unavailable",
+    "economic_vintage_unavailable", "position_not_open", "quote_currency_unavailable",
+    "liquidatable_cash_path_not_recorded", "position_not_closed", "fill_identity_invalid",
+    "fill_quantity_invalid", "funding_incomplete", "terminal_cash_missing",
+    "terminal_cash_does_not_reconcile",
+})
+
+
+def cash_capture_payload(capture: CashCapture) -> dict:
+    return {key: getattr(capture, key.removeprefix("capture_")) for key in CASH_CAPTURE_KEYS}
+
+
+def validate_cash_capture_v2(payload: Mapping) -> None:
+    """Strict numeric eligibility shared by review storage and read-only consumers."""
+    if (
+        payload.get("capture_metric_version") != "cash_capture.v2"
+        or payload.get("capture_basis") != "position_lifecycle_net_cash_quote"
+        or payload.get("capture_path_basis") != "observed_book_taker_samples"
+        or payload.get("capture_knowledge_basis") != "reconciled_as_of"
+        or payload.get("capture_status") not in {"available", "unavailable"}
+        or payload.get("capture_coverage") not in {
+            "sample_grid_complete", "sampled_incomplete", "terminal_only", "unavailable",
+        }
+        or payload.get("capture_reason") not in CASH_CAPTURE_V2_REASONS
+        or not isinstance(payload.get("capture_source_digest"), str)
+        or len(payload["capture_source_digest"]) != 64
+        or any(c not in "0123456789abcdef" for c in payload["capture_source_digest"])
+    ):
+        raise ValueError("invalid cash_capture.v2 evidence contract")
+    for key in ("capture_sample_count", "capture_expected_sample_count"):
+        value = payload.get(key)
+        if type(value) is not int or value < 0:
+            raise ValueError("cash sample counts must be nonnegative integers")
+    for key in ("capture_terminal_net_pnl", "capture_peak_net_pnl", "capture_max_gap_seconds"):
+        value = payload.get(key)
+        if value is not None and not _finite(value):
+            raise ValueError("cash values must be finite, never bool")
+    gap = payload.get("capture_max_gap_seconds")
+    if gap is not None and gap < 0:
+        raise ValueError("negative cash sampling gap")
+    ratio = payload.get("capture_ratio")
+    if payload["capture_status"] == "available":
+        terminal, peak = payload.get("capture_terminal_net_pnl"), payload.get("capture_peak_net_pnl")
+        if (
+            payload["capture_coverage"] != "sample_grid_complete"
+            or payload["capture_reason"] != "reconciled_sample_grid"
+            or not _finite(terminal) or not _finite(peak) or peak <= 0 or peak < terminal
+            or not _finite(ratio) or not math.isclose(ratio, terminal / peak, rel_tol=1e-12, abs_tol=1e-12)
+            or payload["capture_sample_count"] < 1
+            or payload["capture_expected_sample_count"] < 1
+            or payload["capture_sample_count"] < payload["capture_expected_sample_count"]
+            or gap is None
+            or payload.get("capture_quote_asset") not in {"USDT", "USDC"}
+        ):
+            raise ValueError("cash_capture.v2 ratio lacks comparable sampled cash")
+    elif ratio is not None:
+        raise ValueError("unavailable cash capture requires null ratio")
+    elif (payload["capture_reason"] == "reconciled_sample_grid"
+          or (payload["capture_coverage"] == "sample_grid_complete"
+              and payload["capture_reason"] != "nonpositive_cash_peak")):
+        raise ValueError("unavailable capture contradicts its coverage/reason")
+    if payload["capture_coverage"] == "terminal_only" and (
+        payload["capture_reason"] != "liquidatable_cash_path_not_recorded"
+        or not _finite(payload.get("capture_terminal_net_pnl"))
+        or payload.get("capture_peak_net_pnl") is not None
+        or payload["capture_sample_count"] != 0
+        or payload["capture_expected_sample_count"] != 0
+    ):
+        raise ValueError("terminal-only capture cannot attest book samples")
+
+
+def derive_cash_path_capture(fills: Sequence[ShadowFillRecord], path: CashPathRead) -> CashCapture:
+    """Reconcile saved book samples with lifecycle cash, as revised at the caller's cutoff.
+
+    A complete UTC sampling grid is NOT a continuous-market maximum. Terminal cash belongs
+    to the peak set but cannot, by itself, establish path coverage.
+    Metric availability requires both a valid sample in every UTC slot and consistency
+    of every saved attempt; this is a metric definition, not a trading gate.
+    """
+    terminal = derive_cash_capture(fills)
+    # Currency comes from the saved execution-order facts, not a parsed position identifier.
+    currencies = {
+        (o.get("symbol"), o.get("quote_asset")) for o in path.observations
+        if fills and o.get("position_id") == fills[0].position_id
+    }
+    quote_asset = None
+    if len(currencies) == 1:
+        symbol, quote = next(iter(currencies))
+        if isinstance(symbol, str) and quote in {"USDT", "USDC"} and symbol.endswith(quote):
+            quote_asset = quote
+    source_digest = cash_path_digest({
+        "fills": [[f.event_id, f.economics_digest, f.quantity, f.price, f.fee_quote,
+                   f.net_pnl, f.allocated_funding_quote, f.funding_complete] for f in fills],
+        "observations": [o["payload_digest"] for o in path.observations],
+        "settlements": list(path.settlements), "schedule": path.funding_schedule,
+    })
+    result = replace(
+        terminal, metric_version="cash_capture.v2", path_basis="observed_book_taker_samples",
+        knowledge_basis="reconciled_as_of", source_digest=source_digest,
+        sample_count=0, expected_sample_count=0,
+        quote_asset=quote_asset,
+    )
+    if terminal.terminal_net_pnl is None:
+        return result
+    if not path.observations:
+        return result
+    if quote_asset is None:
+        return replace(result, coverage="unavailable", reason="quote_currency_unavailable")
+    if len({o["observation_id"] for o in path.observations}) != len(path.observations):
+        return replace(result, coverage="unavailable", reason="cash_path_source_invalid")
+    opened = min(f.observed_at for f in fills if f.action in _ENTRY_ACTIONS)
+    closed = max(f.observed_at for f in fills if f.action in _EXIT_ACTIONS)
+    observations = [o for o in path.observations
+                    if opened <= datetime.fromisoformat(o["attempted_at"]) < closed]
+    if not observations:
+        return result
+    intervals = {o["sampling_interval_seconds"] for o in observations}
+    if len(intervals) != 1:
+        return replace(result, coverage="sampled_incomplete", reason="sampling_policy_mismatch")
+    interval = intervals.pop()
+    if not _finite(interval) or interval <= 0:
+        return replace(result, coverage="unavailable", reason="cash_path_source_invalid")
+    first_slot = math.floor(opened.timestamp() / interval)
+    last_slot = math.ceil(closed.timestamp() / interval) - 1
+    # Every slot intersecting [open, close) needs a book. Terminal is an additional cash endpoint.
+    expected = last_slot - first_slot + 1
+    samples = []
+    covered_slots = set()
+    failure = None
+    side = next(f.side for f in fills if f.action in _ENTRY_ACTIONS)
+    sign = 1 if side.value == "long" else -1
+    funding = {int(s["settlement_grid"]): s for s in path.settlements}
+    schedule = path.funding_schedule
+    expected_funding = set() if schedule is None else set(json.loads(schedule["expected_grids_json"]))
+    if (schedule is None or schedule["complete"] != 1
+            or datetime.fromisoformat(schedule["checked_through"]) < closed
+            or datetime.fromisoformat(schedule["opened_at"]) > opened):
+        failure = "funding_incomplete"
+    for observation in observations:
+        slot = math.floor(datetime.fromisoformat(observation["attempted_at"]).timestamp() / interval)
+        if observation["status"] != "recorded":
+            failure = failure or observation["reason"]
+            continue
+        try:
+            raw = observation["book"]
+            if (observation.get("position_id") != fills[0].position_id
+                    or observation.get("position_side") != side.value
+                    or observation.get("quote_asset") != quote_asset):
+                failure = failure or "cash_path_economics_mismatch"
+                continue
+            at = datetime.fromisoformat(raw["as_of"])
+            if (at < datetime.fromisoformat(observation["last_effect_at"])
+                    or math.floor(at.timestamp() / interval) != slot):
+                failure = failure or "book_cross_vintage"
+                continue
+            prefix = sorted((f for f in fills if f.observed_at <= at),
+                            key=lambda f: (f.observed_at, f.event_id))
+            refs = [[f.event_id, f.action.value, f.quantity, f.price, f.fee_quote,
+                     f.observed_at.isoformat()] for f in prefix]
+            if refs != observation["fill_refs"]:
+                failure = failure or "cash_path_economics_mismatch"
+                continue
+            q = math.fsum(f.quantity if f.action in _ENTRY_ACTIONS else -f.quantity for f in prefix)
+            if q <= 0 or not quantity_reconciles(q, observation["open_quantity"]):
+                failure = failure or "cash_path_economics_mismatch"
+                continue
+            grids = {g for g in expected_funding if opened.timestamp() <= g <= at.timestamp()}
+            if schedule is None or not grids <= funding.keys():
+                failure = failure or "funding_incomplete"
+                continue
+            book = ShadowBook(
+                bids=tuple(ShadowLevel(*level) for level in raw["bids"]),
+                asks=tuple(ShadowLevel(*level) for level in raw["asks"]),
+                source_frame_id=raw["source_frame_id"], as_of=at,
+            )
+            if book.content_digest != raw["digest"]:
+                failure = failure or "cash_path_source_invalid"
+                continue
+            close_side = Side.SHORT if sign == 1 else Side.LONG
+            liquidation = simulate_aggressive_fill(
+                side=close_side, requested_quantity=q,
+                reference_price=(book.bids[0].price + book.asks[0].price) / 2,
+                book=book, accepted_at=at, taker_fee_rate=observation["taker_fee_rate"],
+                latency_adverse_move_bps=observation["latency_adverse_move_bps"],
+            )
+            if not quantity_reconciles(liquidation.filled_quantity, q):
+                failure = failure or "book_depth_incomplete"
+                continue
+            cash = math.fsum(
+                [-sign * (f.quantity if f.action in _ENTRY_ACTIONS else -f.quantity) * f.price
+                 - f.fee_quote for f in prefix]
+                + [float(funding[g]["funding_amount"]) for g in grids]
+                + [sign * liquidation.filled_notional, -liquidation.fee_quote]
+            )
+            if not _finite(cash):
+                raise ValueError("nonfinite liquidation cash")
+            samples.append((at, cash))
+            covered_slots.add(slot)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            failure = failure or "cash_path_source_invalid"
+    # Preserve backdated-close reversal: retained post-close settlements do NOT enter cash.
+    terminal_grids = {g for g in expected_funding if opened.timestamp() <= g <= closed.timestamp()}
+    if not terminal_grids <= funding.keys():
+        failure = "funding_incomplete"
+    else:
+        terminal_cash = math.fsum(
+            [-sign * (f.quantity if f.action in _ENTRY_ACTIONS else -f.quantity) * f.price
+             - f.fee_quote for f in fills]
+            + [float(funding[g]["funding_amount"]) for g in terminal_grids]
+        )
+        if not math.isclose(terminal_cash, terminal.terminal_net_pnl, rel_tol=1e-9, abs_tol=1e-9):
+            failure = "terminal_cash_does_not_reconcile"
+    times = [opened] + sorted(at for at, _ in samples) + [closed]
+    peak = max([terminal.terminal_net_pnl] + [cash for _, cash in samples])
+    result = replace(result, peak_net_pnl=peak, sample_count=len(samples),
+                     expected_sample_count=expected,
+                     max_gap_seconds=max((b - a).total_seconds() for a, b in zip(times, times[1:])))
+    if failure or len(covered_slots) != expected or not samples:
+        return replace(result, coverage="sampled_incomplete", reason=failure or "cash_path_gap")
+    if peak <= 0:
+        return replace(result, coverage="sample_grid_complete", reason="nonpositive_cash_peak")
+    return replace(result, status="available", coverage="sample_grid_complete",
+                   reason="reconciled_sample_grid", ratio=terminal.terminal_net_pnl / peak)
+
+
+def derive_cash_capture(fills: Sequence[ShadowFillRecord]) -> CashCapture:
+    """Audit the existing lifecycle cash contract without manufacturing an executable price path.
+
+    Terminal cash is sum(exit net_pnl), including allocated funding and signed fees/rebates once,
+    independent of R availability. Verify closure, unique source identity and the fill accounting
+    equation (effect_store's allocation contract). No mutation, historical recomputation or policy
+    input. An actual path producer would require a new metric version and its own coverage proof.
+    """
+    if not fills:
+        return CashCapture("position_not_closed")
+    if (len({f.position_id for f in fills}) != 1
+            or len({f.event_id for f in fills}) != len(fills)
+            or any(not f.event_id or not f.position_id for f in fills)):
+        return CashCapture("fill_identity_invalid")
+    if any(f.action not in _ENTRY_ACTIONS + _EXIT_ACTIONS
+           or not _finite(f.quantity) or f.quantity <= 0 for f in fills):
+        return CashCapture("fill_quantity_invalid")
+    entries = tuple(f for f in fills if f.action in _ENTRY_ACTIONS)
+    exits = tuple(f for f in fills if f.action in _EXIT_ACTIONS)
+    entry_quantity = sum(f.quantity for f in entries)
+    exit_quantity = sum(f.quantity for f in exits)
+    if not _finite(entry_quantity) or not _finite(exit_quantity):
+        return CashCapture("fill_quantity_invalid")
+    if not entries or not exits or not quantity_reconciles(exit_quantity, entry_quantity):
+        return CashCapture("position_not_closed")
+    if not all(f.funding_complete is True for f in exits):
+        return CashCapture("funding_incomplete")
+    if (any(not _finite(f.fee_quote) for f in fills)
+            or any(not _finite(value) for f in exits for value in (
+                f.realized_pnl, f.net_pnl, f.allocated_entry_fee_quote, f.allocated_funding_quote,
+            ))):
+        return CashCapture("terminal_cash_missing")
+    # Same-currency arithmetic only; tolerances admit floating-point allocation noise, not a
+    # mismatched risk denominator. Signed entry fees may be rebates and must not be clipped.
+    try:
+        if not math.isclose(
+            math.fsum(f.fee_quote for f in entries),
+            math.fsum(f.allocated_entry_fee_quote for f in exits), rel_tol=1e-9, abs_tol=1e-9,
+        ) or any(not math.isclose(
+            float(f.net_pnl),
+            math.fsum((f.realized_pnl, -f.fee_quote, -f.allocated_entry_fee_quote,
+                       f.allocated_funding_quote)), rel_tol=1e-9, abs_tol=1e-9,
+        ) for f in exits):
+            return CashCapture("terminal_cash_does_not_reconcile")
+        terminal = math.fsum(float(f.net_pnl) for f in exits)
+    except OverflowError:
+        return CashCapture("terminal_cash_missing")
+    if not _finite(terminal):
+        return CashCapture("terminal_cash_missing")
+    return CashCapture(
+        reason="liquidatable_cash_path_not_recorded", terminal_net_pnl=terminal,
+        coverage="terminal_only",
+    )
 
 
 # --------------------------------------------------------------------------- realized economics
@@ -596,11 +914,334 @@ def attribute_position(
     )
 
 
+@dataclass(frozen=True)
+class TradeCampaignLayerAttribution:
+    layer_id: str
+    parent_position_id: str
+    fill_ids: Tuple[str, ...]
+    remaining_quantity: Optional[float]
+    funded_initial_risk_cash: Optional[float]
+    allocated_initial_risk_cash: Optional[float]
+    remaining_initial_risk_cash: Optional[float]
+    remaining_accounting_basis_price: Optional[float]
+    remaining_accounting_cost_cash: Optional[float]
+    realized_pnl_cash: Optional[float]
+    paid_fee_cash: Optional[float]
+    closed_slice_net_pnl: Optional[float]
+
+
+@dataclass(frozen=True)
+class TradeCampaignAttribution:
+    """One actual campaign at one caller-read cutoff; never a calibration input.
+
+    campaign_net_r is realized-to-date *cash* / unique funded ENTRY+ADD risk,
+    including fees/funding already paid on still-open inventory. It is not the
+    closed-slice R or a sum/mean of layer R. Only a fully covered, physically
+    closed, settled campaign contributes one sample; rungs contribute none.
+    """
+
+    trade_campaign_id: str
+    thesis_root_id: str
+    as_of: datetime
+    position_ids: Tuple[str, ...]
+    entry_fill_ids: Tuple[str, ...]
+    exit_fill_ids: Tuple[str, ...]
+    layers: Tuple[TradeCampaignLayerAttribution, ...]
+    state: str
+    coverage: str
+    reasons: Tuple[str, ...]
+    position_count: int
+    layer_count: int
+    entry_fill_count: int
+    exit_fill_count: int
+    sample_count: int
+    is_win: Optional[bool]
+    realized_pnl_cash: Optional[float]
+    paid_fee_cash: Optional[float]
+    signed_funding_cash: Optional[float]
+    net_cash: Optional[float]
+    deployed_initial_risk_cash: Optional[float]
+    allocated_initial_risk_cash: Optional[float]
+    remaining_initial_risk_cash: Optional[float]
+    remaining_quantity: Optional[float]
+    remaining_accounting_cost_cash: Optional[float]
+    campaign_net_r: Optional[float]
+    closed_slice_net_pnl: Optional[float]
+    closed_slice_net_r: Optional[float]
+    slippage_cash: Optional[float]
+    funding_complete: Optional[bool]
+    layer_allocation_complete: bool
+    order_coverage_complete: bool
+
+
+def aggregate_trade_campaign_economics(
+    position_attributions: Sequence[PositionAttribution],
+    layer_allocations: Sequence[Mapping],
+    *,
+    campaign: Mapping,
+    fills: Sequence[ShadowFillRecord],
+    as_of: datetime,
+) -> TradeCampaignAttribution:
+    """Join one campaign_projection row, its layers, and same-as_of physical fills.
+
+    The caller reads both durable producers at exactly as_of and groups fills
+    by the recorded physical parent IDs, never symbol/scenario-name similarity.
+    No I/O or visibility fabrication occurs here. Conflicting identity/source
+    inputs raise ValueError; absent economic/coverage metadata remains unknown.
+    Legacy projection net_pnl (which skips NULL exits) is deliberately not used.
+    Exact duplicate fill deliveries are idempotent; conflicting duplicates fail.
+
+    Optional projection extensions are campaign signed_funding_cash,
+    funding_complete, order_coverage_complete and pending_order_ids, and each
+    layer's fill_allocations ({event_id, share, signed_quantity}). The current
+    producer may omit them: known cash/deployed R remains reportable, but a
+    settled sample is unavailable. Original fill receipts do not attest late
+    economics revisions; reading both producers at as_of is the caller's
+    contract, not something this reducer can prove from a naked fill tuple.
+    Consumers replace snapshots by campaign identity; never sum sample_count
+    across repeated reads of the same campaign.
+    """
+    if as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("campaign attribution cutoff must be timezone-aware")
+    if datetime.fromisoformat(campaign["as_of"]) != as_of:
+        raise ValueError("campaign and fill read cutoffs must match")
+    campaign_id, root_id = campaign["trade_campaign_id"], campaign["thesis_root_id"]
+    if not all(isinstance(value, str) and value.strip() for value in (campaign_id, root_id)):
+        raise ValueError("campaign attribution requires recorded root identity")
+    if campaign.get("provenance") != "recorded":
+        raise ValueError("campaign attribution requires recorded provenance")
+    reasons = set()
+
+    def number(value):
+        return float(value) if _finite(value) else None
+
+    def total(values):
+        values = tuple(values)
+        if any(not _finite(value) for value in values):
+            return None
+        try:
+            return number(math.fsum(values))
+        except OverflowError:
+            return None
+
+    def reconciles(actual, expected, reason):
+        if actual is None or expected is None:
+            reasons.add(reason + "_unknown")
+        elif not math.isclose(actual, expected, rel_tol=1e-9, abs_tol=1e-9):
+            raise ValueError(reason + " mismatch")
+
+    def receipt(row):
+        for key in ("written_at", "visible_at"):
+            value = row.get(key)
+            if not _finite(value):
+                reasons.add("source_receipt_unknown")
+            elif value > as_of.timestamp():
+                raise ValueError("campaign attribution source is from the future")
+
+    receipt(campaign)
+    layers = tuple(layer_allocations)
+    indexed_layers = {row["layer_id"]: row for row in layers}
+    if len(indexed_layers) != len(layers) or any(not isinstance(key, str) or not key for key in indexed_layers):
+        raise ValueError("duplicate or invalid campaign layer identity")
+    if len({row["layer_id"] for row in campaign["layers"]}) != len(campaign["layers"]):
+        raise ValueError("duplicate recorded campaign layer identity")
+    if indexed_layers != {row["layer_id"]: row for row in campaign["layers"]}:
+        raise ValueError("layer selection must cover the exact recorded campaign")
+    parents = {row["parent_position_id"] for row in layers}
+    if any(not isinstance(parent, str) or not parent for parent in parents):
+        raise ValueError("campaign requires physical parent identities")
+    membership = {}
+    for layer in layers:
+        receipt(layer)
+        if layer["trade_campaign_id"] != campaign_id:
+            raise ValueError("layer belongs to another campaign")
+        for name in ("open_qty", "funded_initial_risk_cash", "allocated_initial_risk_cash", "remaining_initial_risk_cash"):
+            if _finite(layer.get(name)) and layer[name] < -1e-9:
+                raise ValueError("negative layer inventory or risk")
+        ids = tuple(layer["fill_ids"])
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate fill within one layer")
+        for event_id in ids:
+            membership.setdefault(event_id, []).append(layer)
+
+    unique = {}
+    for fill in fills:
+        if not fill.event_id or fill.position_id not in parents:
+            raise ValueError("fill belongs to another physical parent")
+        if fill.action not in _ENTRY_ACTIONS + _EXIT_ACTIONS or not _finite(fill.quantity) or fill.quantity <= 0:
+            raise ValueError("invalid campaign fill action or quantity")
+        if (fill.observed_at.tzinfo is None or fill.observed_at.utcoffset() is None
+                or fill.observed_at > as_of):
+            raise ValueError("campaign fill is from the future or has no timezone")
+        if fill.available_at is None:
+            reasons.add("fill_receipt_unknown")
+        elif (fill.available_at.tzinfo is None or fill.available_at.utcoffset() is None
+              or fill.available_at > as_of):
+            raise ValueError("campaign fill receipt is from the future or has no timezone")
+        if fill.event_id in unique and unique[fill.event_id] != fill:
+            raise ValueError("conflicting duplicate campaign fill")
+        unique[fill.event_id] = fill
+    if set(unique) != set(membership):
+        raise ValueError("campaign layer/fill coverage differs")
+    for event_id, owners in membership.items():
+        fill = unique[event_id]
+        if any(row["parent_position_id"] != fill.position_id for row in owners):
+            raise ValueError("layer fill crosses physical parents")
+        if fill.action in _ENTRY_ACTIONS and len(owners) != 1:
+            raise ValueError("funded entry fill has more than one origin layer")
+
+    positions = {}
+    for position in position_attributions:
+        if position.position_id in positions:
+            raise ValueError("duplicate campaign position attribution")
+        positions[position.position_id] = position
+    if set(positions) != parents:
+        raise ValueError("position attributions must cover exact campaign parents")
+    for parent, attribution in positions.items():
+        own = tuple(fill for fill in unique.values() if fill.position_id == parent)
+        if attribution.economics != aggregate_realized_economics(own):
+            raise ValueError("position attribution differs from the supplied fill vintage")
+        if any(value is not None and value > as_of for value in (attribution.opened_at, attribution.closed_at)):
+            raise ValueError("position attribution is from the future")
+
+    entries = tuple(fill for fill in unique.values() if fill.action in _ENTRY_ACTIONS)
+    exits = tuple(fill for fill in unique.values() if fill.action in _EXIT_ACTIONS)
+    gross = total(fill.realized_pnl for fill in unique.values())
+    fees = total(fill.fee_quote for fill in unique.values())
+    deployed = total(fill.initial_risk_cash for fill in entries)
+    allocated = total(fill.initial_risk_cash for fill in exits)
+    remaining = total(row.get("remaining_initial_risk_cash") for row in layers)
+    quantity = total(row.get("open_qty") for row in layers)
+    for label, value in (("deployed_risk", deployed), ("allocated_risk", allocated),
+                         ("remaining_risk", remaining), ("remaining_quantity", quantity)):
+        if value is None:
+            reasons.add(label + "_unknown")
+        elif value < -1e-9:
+            raise ValueError(label + " is negative")
+    reconciles(number(campaign.get("realized_pnl")), gross, "campaign_realized_cash")
+    reconciles(number(campaign.get("fee_cash")), fees, "campaign_paid_fees")
+    for parent in parents:
+        own_fills = tuple(fill for fill in unique.values() if fill.position_id == parent)
+        own_layers = tuple(row for row in layers if row["parent_position_id"] == parent)
+        funded = total(fill.initial_risk_cash for fill in own_fills if fill.action in _ENTRY_ACTIONS)
+        closed = total(fill.initial_risk_cash for fill in own_fills if fill.action in _EXIT_ACTIONS)
+        residual = total(row.get("remaining_initial_risk_cash") for row in own_layers)
+        reconciles(total(row.get("funded_initial_risk_cash") for row in own_layers), funded, "parent_funded_risk")
+        reconciles(total(row.get("allocated_initial_risk_cash") for row in own_layers), closed, "parent_allocated_risk")
+        reconciles(total((closed, residual)), funded, "parent_risk_partition")
+        reconciles(total(row.get("open_qty") for row in own_layers), total(
+            fill.quantity if fill.action in _ENTRY_ACTIONS else -fill.quantity for fill in own_fills), "parent_inventory")
+
+    allocation_complete = all(isinstance(row.get("fill_allocations"), (list, tuple)) for row in layers)
+    contributions = {}
+    if allocation_complete:
+        shares = {}
+        for layer in layers:
+            rows = layer["fill_allocations"]
+            if {row["event_id"] for row in rows} != set(layer["fill_ids"]) or len(rows) != len(layer["fill_ids"]):
+                raise ValueError("layer allocation identities differ")
+            for row in rows:
+                fill = unique[row["event_id"]]
+                share, signed = number(row.get("share")), number(row.get("signed_quantity"))
+                if share is None or not 0 < share <= 1 or signed is None:
+                    raise ValueError("invalid layer allocation share")
+                expected = fill.quantity * share * (1 if fill.action in _ENTRY_ACTIONS else -1)
+                reconciles(signed, expected, "layer_signed_quantity")
+                shares.setdefault(fill.event_id, []).append(share)
+            contributions[layer["layer_id"]] = rows
+        for values in shares.values():
+            reconciles(total(values), 1.0, "physical_fill_allocation")
+    else:
+        reasons.add("layer_allocation_shares_unknown")
+
+    layer_results = []
+    for layer in sorted(layers, key=lambda row: row["layer_id"]):
+        rows = contributions.get(layer["layer_id"])
+        layer_net = None
+        if rows is not None:
+            def weighted(field, selected_rows):
+                return total(getattr(unique[row["event_id"]], field) * row["share"]
+                    if _finite(getattr(unique[row["event_id"]], field)) else None for row in selected_rows)
+
+            reconciles(number(layer.get("open_qty")), total(row["signed_quantity"] for row in rows), "layer_inventory")
+            for key, actions in (("funded_initial_risk_cash", _ENTRY_ACTIONS), ("allocated_initial_risk_cash", _EXIT_ACTIONS)):
+                reconciles(number(layer.get(key)), weighted("initial_risk_cash", (
+                    row for row in rows if unique[row["event_id"]].action in actions)), "layer_" + key)
+            closed_rows = [(unique[row["event_id"]], row["share"]) for row in rows
+                           if unique[row["event_id"]].action in _EXIT_ACTIONS]
+            if all(fill.funding_complete is True for fill, _ in closed_rows):
+                layer_net = total(None if fill.net_pnl is None else fill.net_pnl * share for fill, share in closed_rows)
+            for key, field in (("realized_pnl", "realized_pnl"), ("fee_cash", "fee_quote")):
+                reconciles(number(layer.get(key)), weighted(field, rows), "layer_" + key)
+        layer_results.append(TradeCampaignLayerAttribution(layer["layer_id"], layer["parent_position_id"],
+            tuple(sorted(layer["fill_ids"])), number(layer.get("open_qty")), number(layer.get("funded_initial_risk_cash")),
+            number(layer.get("allocated_initial_risk_cash")), number(layer.get("remaining_initial_risk_cash")),
+            number(layer.get("remaining_accounting_basis_price")), number(layer.get("remaining_accounting_cost_cash")),
+            number(layer.get("realized_pnl")), number(layer.get("fee_cash")), layer_net))
+
+    funding_complete = campaign.get("funding_complete")
+    if type(funding_complete) is not bool:
+        funding_complete = None
+        reasons.add("campaign_funding_coverage_unknown")
+    elif not funding_complete:
+        reasons.add("campaign_funding_incomplete")
+    exit_funding_complete = all(fill.funding_complete is True for fill in exits)
+    if not exit_funding_complete:
+        reasons.add("exit_funding_incomplete")
+    closed_net = total(fill.net_pnl for fill in exits) if exit_funding_complete else None
+    if closed_net is None:
+        reasons.add("closed_slice_net_unknown")
+    for fill in exits:
+        if _finite(fill.net_pnl):
+            reconciles(number(fill.net_pnl), total((fill.realized_pnl, -fill.fee_quote,
+                -fill.allocated_entry_fee_quote, fill.allocated_funding_quote)), "exit_cash_equation")
+    cash, funding = number(campaign.get("cumulative_net_cash")), number(campaign.get("signed_funding_cash"))
+    if cash is None:
+        reasons.add("actual_campaign_cash_unknown")
+    if funding is None:
+        reasons.add("actual_funding_cash_unknown")
+    else:
+        reconciles(cash, total((gross, None if fees is None else -fees, funding)), "actual_cash_equation")
+    order_complete = campaign.get("order_coverage_complete") is True and isinstance(campaign.get("pending_order_ids"), (list, tuple))
+    if not order_complete:
+        reasons.add("order_coverage_unknown")
+    pending = bool(campaign.get("pending_order_ids")) if order_complete else None
+    funded_parents = {fill.position_id for fill in entries}
+    physically_closed = (bool(entries) and quantity is not None and quantity_reconciles(quantity, 0.0)
+                         and remaining == 0.0
+                         and all(positions[parent].economics.is_closed for parent in funded_parents))
+    if physically_closed and exit_funding_complete:
+        reconciles(cash, closed_net, "closed_campaign_cash")
+    state = ("failed_birth" if not entries and order_complete and not pending else "unfunded" if not entries else
+             "closed" if physically_closed else "partial" if exits else "open")
+    if pending:
+        reasons.add("orders_pending")
+    positive_risk = deployed is not None and deployed > 0 and all(
+        _finite(fill.initial_risk_cash) and fill.initial_risk_cash > 0 for fill in entries)
+    if not positive_risk:
+        reasons.add("initial_risk_zero_or_unknown")
+    known_source = not ({"source_receipt_unknown", "fill_receipt_unknown"} & reasons)
+    campaign_r = number(cash / deployed) if cash is not None and positive_risk and known_source else None
+    slice_r = number(closed_net / allocated) if closed_net is not None and allocated is not None and allocated > 0 and known_source else None
+    slippage = total((fill.price - fill.benchmark_price) * fill.quantity * (1 if fill.side is Side.LONG else -1)
+        if _finite(fill.benchmark_price) and fill.benchmark_price > 0 and _finite(fill.price) else None
+        for fill in unique.values())
+    sample = int(physically_closed and not reasons and campaign_r is not None)
+    return TradeCampaignAttribution(campaign_id, root_id, as_of, tuple(sorted(parents)),
+        tuple(sorted(fill.event_id for fill in entries)), tuple(sorted(fill.event_id for fill in exits)),
+        tuple(layer_results), state, "complete" if not reasons else "partial" if cash is not None else "unavailable",
+        tuple(sorted(reasons)), len(parents), len(layers), len(entries), len(exits), sample,
+        campaign_r > 0 if sample else None, gross, fees, funding, cash, deployed, allocated, remaining, quantity,
+        total(row.get("remaining_accounting_cost_cash") for row in layers), campaign_r, closed_net, slice_r,
+        slippage, funding_complete, allocation_complete, order_complete)
+
+
 def _peak_favorable_r(records: Sequence[ManageDecisionRecord]) -> Optional[float]:
     """보유 중 도달했던 최대 유리 이동(EntryR). 기록이 없거나 전부 결측이면 ``None``.
 
-    각 결정 레코드의 ``max_favorable_r``은 그 시점까지의 running peak 이므로 최댓값이 곧 포지션
-    전체의 MFE 다. 유한값만 취해 NaN/inf 가 분모로 새는 것을 막는다.
+    각 결정 레코드의 ``max_favorable_r``은 그 시점까지의 running peak 이다. 저장된 표본의 최댓값이며
+    압축/관측 공백을 포함한 시장 전체 극값이나 실행 가능한 현금 최고점을 증명하지 않는다.
+    유한값만 취해 NaN/inf 가 분모로 새는 것을 막는다.
     """
     values = [
         float(r.max_favorable_r)
@@ -733,8 +1374,11 @@ __all__ = [
     "Markout",
     "PositionAttribution",
     "RealizedEconomics",
+    "TradeCampaignAttribution",
+    "TradeCampaignLayerAttribution",
     "RegretKind",
     "aggregate_realized_economics",
+    "aggregate_trade_campaign_economics",
     "attribute_position",
     "classify_exit_regret",
     "compute_markout",

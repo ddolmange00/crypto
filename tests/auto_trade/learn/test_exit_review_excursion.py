@@ -341,3 +341,103 @@ def test_a_record_set_whose_first_record_lacks_the_census_still_finds_the_birth_
     assert _run(review_store, records) == 1
     (row,) = census.excursions(as_of=EXIT_AT + timedelta(hours=4))
     assert row.kappa_scale == pytest.approx(1.0)  # 2 ATR = the Turtle anchor
+
+
+# ── U2-4: 결정 표본 계열 vs 마크 경로 계열 ────────────────────────────────────
+
+
+class _MarkPathReader:
+    """A faithful ``marks_after`` stub: marks STRICTLY after ``after`` (the event lower bound)."""
+
+    def __init__(self, marks: tuple[tuple[datetime, float], ...]) -> None:
+        self._marks = marks
+
+    def marks_after(self, symbol, after, *, until=None):
+        return tuple((at, price) for at, price in self._marks if at > after)
+
+
+def _run_with_marks(review_store, records, marks):
+    return review_store.review_matured_positions(
+        fill_reader=_FillReader(_winner_fills()),
+        decision_reader=_DecisionReader(records),
+        mark_reader=_MarkPathReader(marks),
+        now=EXIT_AT + timedelta(hours=3),
+    )
+
+
+def test_a_drop_between_two_decisions_is_invisible_to_the_decision_series_and_visible_on_the_marks(
+    tmp_path,
+):
+    """The measurement gap this slice closes, made executable (U2-4).
+
+    LONG 1 @ 100 with 100 of risk, so 1R = 100 in price. Two decisions, both taken while price sat
+    at 120 (+0.2R). BETWEEN them price fell to 60 (-0.4R) and came back — a drawdown that used 40%
+    of the position's risk and that the decision journal never sampled. The decision-sampled series
+    is therefore *correct about what the bot saw* and reports an MAE of 0; only the mark path can
+    say the drop happened, which is precisely why the two series stay separate and labelled.
+    """
+    review_store, _census = _stores(tmp_path)
+    records = (_decision("d1", 5, 0.2, 0.2), _decision("d2", 15, 0.2, 0.2))
+    marks = (
+        (NOW + timedelta(minutes=5), 120.0),
+        (NOW + timedelta(minutes=10), 60.0),   # the drop, between the two decisions
+        (NOW + timedelta(minutes=15), 120.0),  # and the recovery
+        (NOW + timedelta(minutes=20), 130.0),
+    )
+
+    assert _run_with_marks(review_store, records, marks) == 1
+    review = review_store.read(POSITION_ID)
+
+    # The decision-sampled series: never below entry at any sampled instant.
+    assert review.excursion_basis == "decision_samples_entry_r"
+    assert review.mae_r == pytest.approx(0.0)
+    assert review.peak_giveback_r == pytest.approx(0.0)
+    # The mark-path series: the drop, and the give-back measured from the running peak.
+    assert review.mark_path_basis == "mark_path_entry_r"
+    assert review.mark_path_mae_r == pytest.approx(0.4)
+    assert review.mark_path_peak_giveback_r == pytest.approx(0.6)
+    assert review.mark_path_mfe_r == pytest.approx(0.3)
+    assert review.mark_path_time_to_peak_seconds == pytest.approx(1200.0)
+    assert review.mark_path_sample_count == 4
+    # A sampled path is never sold as the market's exact extreme: coverage names the sampling and
+    # the widest unobserved stretch (here the 10 minutes between the last mark and the close).
+    assert review.mark_path_coverage == "mark_sampled"
+    assert review.mark_path_max_gap_seconds == pytest.approx(600.0)
+
+
+def test_the_mark_path_series_round_trips_and_never_borrows_a_post_exit_mark(tmp_path):
+    """Marks after the close belong to the markout plane, never to the in-trade journey."""
+    review_store, _census = _stores(tmp_path)
+    records = (_decision("d1", 5, 0.2, 0.2),)
+    marks = (
+        (NOW + timedelta(minutes=10), 60.0),
+        (EXIT_AT + timedelta(minutes=5), 400.0),   # post-exit: markout evidence only
+        (EXIT_AT + timedelta(minutes=10), 400.0),
+    )
+
+    assert _run_with_marks(review_store, records, marks) == 1
+    review = review_store.read(POSITION_ID)
+
+    assert review.mark_path_sample_count == 1
+    assert review.mark_path_mfe_r == pytest.approx(-0.4)  # the ONE in-trade mark, not the +3R after
+    assert review.mark_path_mae_r == pytest.approx(0.4)
+
+    payload = _payload(tmp_path)
+    assert payload["mark_path_basis"] == "mark_path_entry_r"
+    assert payload["mark_path_coverage"] == "mark_sampled"
+    reopened = SqliteExitReviewStore(tmp_path / "learning.sqlite3", horizon_bars=2)
+    assert reopened.read(POSITION_ID) == review
+    assert not reopened.record(review)
+
+
+def test_a_holding_interval_with_no_marks_omits_the_mark_path_axes_entirely(tmp_path):
+    """No marks -> the eight keys are absent, so a pre-slice payload stays byte-identical."""
+    review_store, _census = _stores(tmp_path)
+    assert _run_with_marks(review_store, (_decision("d1", 5, 0.2, 0.2),), ()) == 1
+
+    review = review_store.read(POSITION_ID)
+    payload = _payload(tmp_path)
+
+    assert review.mark_path_sample_count is None
+    assert review.mark_path_basis is None
+    assert not [key for key in payload if key.startswith("mark_path_")]

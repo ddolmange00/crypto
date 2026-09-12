@@ -1,0 +1,37 @@
+FILE report.py
+1343: def _kst_midnights(start: datetime, end: datetime) -> Tuple[datetime, ...]:
+1344:     """``[start, end]`` 안의 KST 자정 순간들 — 좌표 SSOT 는 유니버스가 소유한다.
+1345: 
+1346:     ``replay/universe._kst_midnight_coordinates`` 가 전진 좌표(자정−1ms)를 만드는 그 함수이고,
+1347:     리플레이의 kill·리스크 일 경계가 실제로 밟는 순간이 그것이다. 여기서 같은 달력 산수를 두
+1348:     번째로 구현하면 "리포트가 부르는 자정"과 "런이 밟은 자정"이 갈라진다(사설 이름을 그대로
+1349:     쓰는 이유 = ``universe.py`` 에 공개 별칭을 새로 만들지 않기 위함, driver 의 전례와 동일).
+1350:     """
+1351:     from auto_trade.replay.universe import _kst_midnight_coordinates
+1352: 
+1353:     # The calendar takes midnight-1ms coordinates, while this API takes instants.
+1354:     # Integer timedelta arithmetic avoids rounding sub-ms bounds through float timestamps.
+1355:     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+1356:     millisecond = timedelta(milliseconds=1)
+1357:     start_ms = (start - epoch) // millisecond - 1
+1358:     end_ms = (end - epoch) // millisecond - 1
+1359:     return tuple(
+1360:         instant
+1361:         for coordinate in _kst_midnight_coordinates(start_ms, end_ms)
+1362:         if start <= (instant := epoch + (coordinate + 1) * millisecond) <= end
+1363:     )
+
+FILE universe.py
+308: def _kst_midnight_coordinates(start_ms: int, end_ms: int) -> Tuple[int, ...]:
+309:     """``[start_ms, end_ms]`` 안의 KST 자정 전진 좌표(자정 시각 − 1ms)."""
+310:     day = datetime.fromtimestamp(start_ms / 1000.0, tz=timezone.utc).astimezone(_KST).date()
+311:     coordinates = []
+312:     while True:
+313:         midnight = datetime(day.year, day.month, day.day, tzinfo=_KST)
+314:         coordinate = int(midnight.timestamp() * 1000) - 1
+315:         if coordinate > end_ms:
+316:             break
+317:         if coordinate >= start_ms:
+318:             coordinates.append(coordinate)
+319:         day = day + timedelta(days=1)
+320:     return tuple(coordinates)

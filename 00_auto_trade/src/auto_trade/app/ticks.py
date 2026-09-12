@@ -237,11 +237,13 @@ class RuntimeTicks:
         # counts of every held verdict (watcher defers + opportunity-gate holds). None = replay /
         # direct harnesses (byte-identical); production bootstrap always injects the store.
         watch_disposition_store=None,
+        closed_candle_source=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
         self._trigger_evaluators = trigger_evaluators
         self._invalidation_evaluators = invalidation_evaluators
+        self._closed_candle_source = closed_candle_source
         self._snapshot_registry = snapshot_registry
         self._mark_freshness_policy = mark_freshness_policy
         self._entry_pipeline = entry_pipeline
@@ -1023,6 +1025,11 @@ class RuntimeTicks:
             opportunity_gate=self._opportunity_gate,
             protected_scenario_ids=protected_scenario_ids,
             quarter_cooloff_seconds=self._quarter_cooloff_seconds,
+            closed_candle_source=self._closed_candle_source,
+            decision_clock=(
+                self._exchange_clock.now_with_monotonic
+                if self._exchange_clock is not None else None
+            ),
         )
         # safety S1 (2026-08-01): the per-leg isolation inside the watch tick swallows evaluator
         # exceptions into the report — discarding it made a leg that throws EVERY tick invisible
@@ -1169,6 +1176,7 @@ class RuntimeTicks:
         # dedicated exit_reviews plane — never any decision/trading state (lookahead firewall).
         self._exit_review_store.review_matured_positions(
             fill_reader=self._shadow_fill_reader,
+            cash_path_reader=self._effect_store,
             decision_reader=self._exit_review_decision_reader,
             mark_reader=self._exit_review_mark_reader,
             now=now,

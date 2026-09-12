@@ -87,10 +87,19 @@ import hashlib
 import json
 import math
 import threading
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence, Tuple
+
+from auto_trade.execution_costs import RoundTripCostRates, entry_leg_cost_quote, exit_leg_cost_quote
+from auto_trade.risk.models import (
+    CampaignBudgetEvaluation, CampaignBudgetState, CampaignExposureTarget, CampaignRiskCapacity,
+    ExposureCoordinates, ExposureTarget, ExposureTargetDelta, ExposureTargetSet,
+    OpenPositionContext, ParentExposureTarget, ParentExposureDemand, ParentExposureRelease,
+    ExposureReleaseDisposition, PendingExposureOrder, Side,
+    _exposure_amount, _exposure_text, _exposure_version,
+)
 
 #: Identity of the allocation CONTRACT (the maths + the field set), stamped onto every approval so
 #: a fill can tell that it is being re-checked under the same contract it was approved under. Bump
@@ -1794,7 +1803,474 @@ class LegacyMembershipPolicy:
         return None
 
 
+@dataclass(frozen=True, kw_only=True)
+class ExposureAllocationInput:
+    """An existing allocation column's owner and measured quantity coordinates.
+
+    allocation_key=None represents an incumbent with no free allocation column.
+    pending_increase_quantity includes cancel-pending executable residuals. Repeated
+    columns of one parent must carry identical incumbent facts; they are counted once.
+    risk_per_quantity_cash is the approved worst-fill-to-stop distance in USDT/base unit.
+    """
+
+    allocation_key: Optional[str]
+    campaign_id: str
+    symbol: str
+    side: Side
+    as_of: datetime
+    portfolio_version: int
+    reservation_version: int
+    valuation_price: float
+    filled_quantity: float
+    pending_increase_quantity: float
+    risk_per_quantity_cash: Optional[float]
+    requested_increase_quantity: Optional[float]
+    parent_position_id: Optional[str] = None
+    planned_leg_id: Optional[str] = None
+    position_version: Optional[int] = None
+    unit: str = "USDT"
+    desired_exposure: Optional[ParentExposureDemand] = None
+    desired_release: Optional[ParentExposureRelease] = None
+    release_disposition: Optional[ExposureReleaseDisposition] = None
+
+    def __post_init__(self) -> None:
+        # Reuse the output contract's validation, without pretending this input is a target.
+        check = ParentExposureTarget(
+            symbol=self.symbol, side=self.side, campaign_id=self.campaign_id, as_of=self.as_of,
+            portfolio_version=self.portfolio_version, reservation_version=self.reservation_version,
+            decision_revision=0, binding_digest="input-validation", policy_version="input-validation",
+            valuation_price=self.valuation_price, unit=self.unit, target_notional_usdt=None,
+            parent_position_id=self.parent_position_id, planned_leg_id=self.planned_leg_id,
+            position_version=self.position_version,
+        )
+        for name in ("symbol", "campaign_id", "parent_position_id", "planned_leg_id", "valuation_price"):
+            object.__setattr__(self, name, getattr(check, name))
+        if self.allocation_key is not None:
+            object.__setattr__(self, "allocation_key", _exposure_text(self.allocation_key, "allocation_key"))
+        for name in ("filled_quantity", "pending_increase_quantity", "risk_per_quantity_cash", "requested_increase_quantity"):
+            object.__setattr__(self, name, _exposure_amount(
+                getattr(self, name), name, optional=name in {"risk_per_quantity_cash", "requested_increase_quantity"}))
+        if self.risk_per_quantity_cash == 0:
+            raise ValueError("risk_per_quantity_cash must be positive or None")
+        if self.parent_position_id is None and self.filled_quantity != 0:
+            raise ValueError("filled inventory requires a physical parent id")
+        demand = self.desired_exposure
+        if demand is not None:
+            if type(demand) is not ParentExposureDemand:
+                raise ValueError("desired_exposure must be ParentExposureDemand")
+            if (demand.parent_position_id, demand.symbol, demand.side) != (self.parent_position_id, self.symbol, self.side):
+                raise ValueError("desired exposure parent/symbol/side mismatch")
+            if demand.source_position_version > self.position_version or demand.available_at > self.as_of:
+                raise ValueError("desired exposure source is from the future")
+            if self.allocation_key is not None and self.desired_release is None:
+                raise ValueError("a reduction demand cannot consume a free increase column")
+        release = self.desired_release
+        if release is None:
+            if self.release_disposition is not None:
+                raise ValueError("release disposition requires its retained relationship")
+        else:
+            if type(release) is not ParentExposureRelease or not isinstance(self.release_disposition, ExposureReleaseDisposition):
+                raise ValueError("release projection requires typed relationship and disposition")
+            if self.release_disposition is ExposureReleaseDisposition.RETAINED:
+                raise ValueError("retained source has no selected release")
+            if demand is not None and (release.parent_position_id != demand.parent_position_id or demand.desired_quantity in (None, 0)):
+                raise ValueError("release must retain its ordinary nonterminal predecessor")
+            if release.available_at > self.as_of:
+                raise ValueError("release source is from the future")
+            if (self.allocation_key is not None and self.release_disposition is not ExposureReleaseDisposition.CONSUMED
+                    and (self.allocation_key != release.increase_intent_id or self.parent_key != release.increase_parent_key)):
+                raise ValueError("release free column belongs to another intent/owner")
+
+    @property
+    def parent_key(self) -> Tuple[str, str]:
+        return (("position", self.parent_position_id) if self.parent_position_id is not None
+                else ("planned_leg", self.planned_leg_id))
+
+
+def _exposure_digest(payload: dict) -> str:
+    def encode(value):
+        if isinstance(value, datetime):
+            return value.astimezone(timezone.utc).isoformat()
+        raise TypeError(f"unsupported exposure digest value {type(value).__name__}")
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False, default=encode).encode()).hexdigest()
+
+
+def _known_total(values) -> Optional[float]:
+    values = tuple(values)
+    if any(value is None for value in values):
+        return None
+    return _exposure_amount(math.fsum(values), "total")
+
+
+def build_exposure_targets(
+    result: Optional[AllocationResult], inputs: Sequence[ExposureAllocationInput], *,
+    as_of: datetime, portfolio_version: int, reservation_version: int, decision_revision: int,
+    equity_cash: float, risk_unit_cash: float, source_state_digests: Mapping[str, str],
+    policy_version: str, direction_preferences: Optional[Mapping[str, Optional[float]]] = None,
+) -> ExposureTargetSet:
+    """Convert the EXISTING free R vector to conserving executable notional targets.
+
+    Existing filled/pending commitments are retained once per parent. A zero free R
+    means no new increase, never liquidation of those commitments. Missing result or
+    positive R with an unknown conversion yields None, not a fabricated flat target.
+    This adapter estimates no mu, Kelly fraction, probability, or EVSI. It grants no
+    reservation/submit authority; prepare/claim must recheck these versions atomically.
+    """
+    rows = tuple(inputs)
+    if any(type(row) is not ExposureAllocationInput for row in rows):
+        raise ValueError("inputs must be ExposureAllocationInput")
+    rows = tuple(sorted(rows, key=lambda row: (row.symbol, row.campaign_id, row.side.value,
+                                              row.parent_key, row.allocation_key or "")))
+    equity = _exposure_amount(equity_cash, "equity_cash")
+    risk_unit = _exposure_amount(risk_unit_cash, "risk_unit_cash")
+    if equity == 0 or risk_unit == 0:
+        raise ValueError("equity_cash and risk_unit_cash must be positive")
+    if not isinstance(as_of, datetime) or as_of.tzinfo is None or as_of.utcoffset() is None:
+        raise ValueError("as_of must be an aware datetime")
+    for name, value in (("portfolio_version", portfolio_version), ("reservation_version", reservation_version),
+                        ("decision_revision", decision_revision)):
+        _exposure_version(value, name)
+    policy_version = _exposure_text(policy_version, "policy_version")
+    source_digests = dict(source_state_digests)
+    symbols = {row.symbol for row in rows}
+    if set(source_digests) != symbols:
+        raise ValueError("source state digests must match allocated symbols exactly")
+    for symbol, digest in source_digests.items():
+        _exposure_text(digest, f"source_state_digest:{symbol}")
+    preferences = dict(direction_preferences or {})
+    if set(preferences) - symbols:
+        raise ValueError("direction preference has an unallocated symbol")
+    keys = [row.allocation_key for row in rows if row.allocation_key is not None]
+    if len(set(keys)) != len(keys):
+        raise ValueError("allocation column cannot be assigned more than once")
+    weights = None
+    if result is not None:
+        if not isinstance(result, AllocationResult):
+            raise ValueError("result must be AllocationResult or None")
+        if result.covariance.window_end is not None and result.covariance.window_end > as_of:
+            raise ValueError("allocation distribution is from the future")
+        weights = {key: _exposure_amount(value, "allocated R") for key, value in result.weights.items()}
+        if set(weights) != set(keys):
+            raise ValueError("every free allocation column must have exactly one owner")
+        allocated = _exposure_amount(result.allocated_r, "allocated_r")
+        capital = _exposure_amount(result.capital_r, "capital_r")
+        if not math.isclose(math.fsum(weights.values()), allocated, rel_tol=1e-12, abs_tol=1e-12):
+            raise ValueError("allocation total differs from its columns")
+        if allocated > capital + 1e-12:
+            raise ValueError("allocation exceeds capital")
+        _exposure_text(result.allocation_version, "allocation_version")
+        _exposure_text(result.distribution_digest, "distribution_digest")
+    groups = {}
+    for row in rows:
+        if (row.as_of, row.portfolio_version, row.reservation_version) != (as_of, portfolio_version, reservation_version):
+            raise ValueError("allocation input snapshot/version mismatch")
+        group = groups.setdefault(row.parent_key, [])
+        if group:
+            for name in ("campaign_id", "symbol", "side", "valuation_price", "filled_quantity",
+                         "pending_increase_quantity", "position_version", "desired_exposure",
+                         "desired_release", "release_disposition"):
+                if getattr(group[0], name) != getattr(row, name):
+                    raise ValueError(f"one parent has conflicting {name}")
+            if row.allocation_key is None or group[0].allocation_key is None:
+                raise ValueError("incumbent cannot be registered twice")
+        group.append(row)
+    # A release edge can point at a separately declared planned leg, but can
+    # never move another parent's base inventory or spend its free column.
+    releases = {}
+    for row in rows:
+        release = row.desired_release
+        if release is None:
+            continue
+        prior = releases.setdefault(release.parent_position_id, (release, row.release_disposition))
+        if prior != (release, row.release_disposition):
+            raise ValueError("one source parent has conflicting release requests")
+        original = groups.get(("position", release.parent_position_id))
+        if original is None or original[0].desired_exposure is None:
+            raise ValueError("release requires its retained source owner in the same vector")
+        if (row.campaign_id, row.symbol, row.side) != (original[0].campaign_id, original[0].symbol, original[0].side):
+            raise ValueError("release crosses campaign/symbol/side")
+    released = {}
+    for parent, (release, disposition) in releases.items():
+        if disposition is ExposureReleaseDisposition.CONSUMED:
+            released[parent] = True
+        elif disposition is ExposureReleaseDisposition.RESTORED:
+            released[parent] = False
+        elif disposition is ExposureReleaseDisposition.UNKNOWN:
+            released[parent] = None
+        elif release.status_at(as_of) != "active":
+            released[parent] = False
+        else:
+            column = next((r for r in rows if r.allocation_key == release.increase_intent_id
+                           and r.parent_key == release.increase_parent_key), None)
+            r = None if weights is None or column is None else weights[column.allocation_key]
+            released[parent] = (None if r is None or (r > 0 and column.risk_per_quantity_cash is None)
+                                else r > 0)
+    binding_digest = _exposure_digest({
+        "allocation_version": None if result is None else result.allocation_version,
+        "distribution_digest": None if result is None else result.distribution_digest,
+        "weights_r": weights, "inputs": [asdict(row) for row in rows],
+        "as_of": as_of, "portfolio_version": portfolio_version, "reservation_version": reservation_version,
+        "decision_revision": decision_revision, "risk_unit_cash": risk_unit, "equity_cash": equity,
+        "sources": source_digests, "policy_version": policy_version, "direction_preferences": preferences,
+    })
+    def coordinates(row):
+        return dict(symbol=row.symbol, as_of=as_of, portfolio_version=portfolio_version,
+                    reservation_version=reservation_version, decision_revision=decision_revision,
+                    binding_digest=binding_digest, policy_version=policy_version,
+                    valuation_price=row.valuation_price, unit=row.unit)
+    parents = []
+    for key in sorted(groups):
+        group = groups[key]
+        first = group[0]
+        base = (first.filled_quantity + first.pending_increase_quantity) * first.valuation_price
+        demand = first.desired_exposure
+        release_effect = released.get(first.parent_position_id, False)
+        if demand is not None and release_effect is not True:
+            active = weights is not None and demand.status_at(as_of) == "active"
+            parents.append(ParentExposureTarget(
+                **coordinates(first), campaign_id=first.campaign_id, side=first.side,
+                parent_position_id=first.parent_position_id, position_version=first.position_version,
+                target_notional_usdt=(min(demand.desired_quantity,
+                    first.filled_quantity + first.pending_increase_quantity) * first.valuation_price
+                    if active and release_effect is not None else None),
+                requested_notional_usdt=(None if demand.desired_quantity is None
+                                        else demand.desired_quantity * first.valuation_price),
+            ))
+            continue
+        increments, requests = [], []
+        for row in group:
+            r = None if weights is None else (0.0 if row.allocation_key is None else weights[row.allocation_key])
+            quantity = (None if r is None or (r > 0 and row.risk_per_quantity_cash is None)
+                        else 0.0 if r == 0 else r * risk_unit / row.risk_per_quantity_cash)
+            if (quantity is not None and row.requested_increase_quantity is not None
+                    and quantity > row.requested_increase_quantity + 1e-12):
+                raise ValueError("allocation exceeds the declared request")
+            increments.append(None if quantity is None else quantity * row.valuation_price)
+            requests.append(None if row.requested_increase_quantity is None
+                            else row.requested_increase_quantity * row.valuation_price)
+        increment, requested = _known_total(increments), _known_total(requests)
+        parents.append(ParentExposureTarget(
+            **coordinates(first), campaign_id=first.campaign_id, side=first.side,
+            parent_position_id=first.parent_position_id, planned_leg_id=first.planned_leg_id,
+            position_version=first.position_version,
+            target_notional_usdt=None if increment is None else base + increment,
+            release_request_id=(first.desired_release.request_id if demand is not None and release_effect is True else None),
+            requested_notional_usdt=((None if demand.desired_quantity is None else demand.desired_quantity * first.valuation_price)
+                                    if demand is not None else None if requested is None else base + requested),
+        ))
+    campaigns = []
+    for symbol, campaign, side in sorted({(row.symbol, row.campaign_id, row.side) for row in parents}):
+        members = [row for row in parents if (row.symbol, row.campaign_id, row.side) == (symbol, campaign, side)]
+        campaigns.append(CampaignExposureTarget(**coordinates(members[0]), campaign_id=campaign, side=side,
+                         target_notional_usdt=_known_total(row.target_notional_usdt for row in members)))
+    targets = []
+    for symbol in sorted(symbols):
+        first = next(row for row in rows if row.symbol == symbol)
+        targets.append(ExposureTarget(
+            **coordinates(first),
+            target_long_notional_usdt=_known_total(row.target_notional_usdt for row in campaigns if row.symbol == symbol and row.side is Side.LONG),
+            target_short_notional_usdt=_known_total(row.target_notional_usdt for row in campaigns if row.symbol == symbol and row.side is Side.SHORT),
+            direction_preference=preferences.get(symbol), equity_cash=equity,
+            approved_risk_capacity_cash=None if weights is None else math.fsum(
+                weights[row.allocation_key] * risk_unit for row in rows if row.symbol == symbol and row.allocation_key is not None),
+            source_state_digest=source_digests[symbol],
+        ))
+    return ExposureTargetSet(tuple(targets), tuple(campaigns), tuple(parents))
+
+
+def increase_headroom(target_notional: float, filled_notional: float, pending_increase_notional: float) -> float:
+    target, filled, pending = (_exposure_amount(value, name) for value, name in (
+        (target_notional, "target_notional"), (filled_notional, "filled_notional"),
+        (pending_increase_notional, "pending_increase_notional")))
+    return max(0.0, target - filled - pending)
+
+
+def reconcile_exposure_target(
+    target: ParentExposureTarget, *, observed: ExposureCoordinates,
+    parent_position_id: Optional[str], planned_leg_id: Optional[str], position_version: Optional[int], side: Side,
+    filled_notional_usdt: float, pending_orders: Sequence[PendingExposureOrder],
+    emergency: bool = False, rebalance_floor_notional_usdt: float = 0.0,
+) -> ExposureTargetDelta:
+    """Pure parent reducer. Emergency means flatten actual inventory via the protective lane.
+
+    Pending orders must be that parent's executable residuals at observed's valuation.
+    Confirmed cancels/fills are removed by the ledger caller, never by this function.
+    The optional floor is supplied from tick/lot and current turnover-cost policy.
+    """
+    if type(target) is not ParentExposureTarget or not isinstance(observed, ExposureCoordinates):
+        raise ValueError("typed target and observed coordinates required")
+    if parent_position_id is not None:
+        _exposure_version(position_version, "position_version")
+    if (parent_position_id, planned_leg_id, position_version) != (target.parent_position_id, target.planned_leg_id, target.position_version):
+        raise ValueError("parent identity/version mismatch")
+    if side is not target.side:
+        raise ValueError("parent side mismatch")
+    for name in ExposureCoordinates.__dataclass_fields__:
+        if getattr(target, name) != getattr(observed, name):
+            raise ValueError(f"exposure snapshot {name} mismatch")
+    if type(emergency) is not bool:
+        raise ValueError("emergency must be bool")
+    filled = _exposure_amount(filled_notional_usdt, "filled_notional_usdt")
+    floor = _exposure_amount(rebalance_floor_notional_usdt, "rebalance_floor_notional_usdt")
+    orders = tuple(pending_orders)
+    if any(type(order) is not PendingExposureOrder for order in orders):
+        raise ValueError("pending_orders must contain PendingExposureOrder")
+    if len({order.order_id for order in orders}) != len(orders):
+        raise ValueError("duplicate pending order")
+    orders = tuple(sorted((order for order in orders if order.remaining_notional_usdt > 0), key=lambda order: order.order_id))
+    increase_pending = math.fsum(order.remaining_notional_usdt for order in orders if order.kind == "increase")
+    reduce_pending = math.fsum(order.remaining_notional_usdt for order in orders if order.kind == "reduce")
+    desired = 0.0 if emergency else target.target_notional_usdt
+    # Q * price and (Q - filled) * price can differ from the original absolute
+    # target by a few representable numbers. Bound only those multiply/divide/
+    # subtract roundoff steps; the economic lot/cost floor remains caller-owned.
+    tolerance = (0.0 if emergency or desired is None else 4 * max(
+        math.ulp(value) for value in (filled, desired, increase_pending, reduce_pending)))
+    cancels = []
+    for order in orders:
+        conflict = (desired is not None and (
+            (order.kind == "increase" and increase_pending - max(0.0, desired - filled) > tolerance)
+            or (order.kind == "reduce" and not emergency
+                and reduce_pending - max(0.0, filled - desired) > tolerance)))
+        if conflict:
+            request = _exposure_digest({"parent": target.parent_key, "revision": target.decision_revision,
+                                       "binding": target.binding_digest, "order_id": order.order_id, "action": "cancel"})
+            cancels.append((order.order_id, "exposure-cancel-" + request))
+    increase = reduce = 0.0
+    if desired is None:
+        reason = "target_unavailable"
+    elif emergency:
+        reduce = max(0.0, filled - reduce_pending)
+        reason = "emergency_reduce" if reduce else "protection_already_pending"
+    elif cancels or any(order.cancel_pending for order in orders):
+        reason = "cancel_confirmation_pending"
+    elif filled > desired:
+        reduce = max(0.0, filled - desired - reduce_pending)
+        reason = "reduce" if reduce else "target_already_committed"
+    elif reduce_pending == 0:
+        increase = increase_headroom(desired, filled, increase_pending)
+        reason = "increase" if increase else "target_already_committed"
+    else:
+        reason = "reduction_pending"
+    if not emergency and 0 < max(increase, reduce) <= tolerance:
+        increase = reduce = 0.0
+        reason = "target_already_committed"
+    if not emergency and 0 < max(increase, reduce) < floor:
+        increase = reduce = 0.0
+        reason = "below_rebalance_cost_or_lot_floor"
+    action = _exposure_digest({"target": asdict(target), "filled": filled,
+                              "orders": [asdict(order) for order in orders], "emergency": emergency,
+                              "floor": floor, "increase": increase, "reduce": reduce})
+    return ExposureTargetDelta(increase, reduce, tuple(cancels), "exposure-action-" + action, reason)
+
+
+def entry_stop_risk_cash(*, quantity: float, entry_price: float, stop_price: Optional[float], side: Side) -> Optional[float]:
+    """Remaining accounting cost -> stop loss, NOT mark -> stop heat."""
+    quantity = _exposure_amount(quantity, "quantity")
+    entry = _exposure_amount(entry_price, "entry_price")
+    stop = _exposure_amount(stop_price, "stop_price", optional=True)
+    if entry == 0 or stop == 0 or not isinstance(side, Side):
+        raise ValueError("entry/stop must be positive and side must be Side")
+    if quantity == 0:
+        return 0.0
+    if stop is None:
+        return None
+    loss_distance = entry - stop if side is Side.LONG else stop - entry
+    return _exposure_amount(quantity * max(0.0, loss_distance), "entry_stop_risk_cash")
+
+
+def evaluate_campaign_budget(
+    state: CampaignBudgetState, *, realized_pnl_cash: Optional[float], paid_fee_cash: Optional[float],
+    signed_funding_cash: Optional[float], active_positions: Sequence[OpenPositionContext],
+    pending_risk_cash: Optional[float], remaining_cost_tail_cash: Optional[float],
+) -> CampaignBudgetEvaluation:
+    """B >= L + active entry-stop risk + pending + UNPAID tail (pure).
+
+    Cash inputs are cumulative unique cash-ledger events for state.thesis_root_id.
+    The caller owns dedup, root lifetime and durable L; allocated learning fees are
+    not additional cash events. Cancellation alone changes neither N nor L.
+    """
+    if type(state) is not CampaignBudgetState:
+        raise ValueError("state must be CampaignBudgetState")
+    fee = _exposure_amount(paid_fee_cash, "paid_fee_cash", optional=True)
+    pending = _exposure_amount(pending_risk_cash, "pending_risk_cash", optional=True)
+    tail = _exposure_amount(remaining_cost_tail_cash, "remaining_cost_tail_cash", optional=True)
+    pnl = None if realized_pnl_cash is None else _finite(realized_pnl_cash, "realized_pnl_cash")
+    funding = None if signed_funding_cash is None else _finite(signed_funding_cash, "signed_funding_cash")
+    positions = tuple(active_positions)
+    if any(type(position) is not OpenPositionContext for position in positions):
+        raise ValueError("active_positions must contain OpenPositionContext")
+    if len({position.position_id for position in positions}) != len(positions):
+        raise ValueError("duplicate active parent")
+    active = _known_total(entry_stop_risk_cash(quantity=position.open_quantity,
+        entry_price=position.entry_price, stop_price=position.current_stop, side=position.side) for position in positions)
+    net = None if any(value is None for value in (pnl, fee, funding)) else _finite(math.fsum((pnl, -fee, funding)), "net_realized_cash")
+    updated = state if net is None else replace(state, loss_high_water_cash=max(state.loss_high_water_cash, max(0.0, -net)))
+    used = _known_total((updated.loss_high_water_cash, active, pending, tail)) if net is not None else None
+    remaining = None if used is None else max(0.0, state.initial_risk_budget_cash - used)
+    reason = ("campaign_risk_unavailable" if remaining is None else "campaign_budget_exceeded"
+              if used > state.initial_risk_budget_cash else "campaign_budget_exhausted" if remaining == 0 else "campaign_budget_available")
+    return CampaignBudgetEvaluation(updated, net, active, pending, tail, remaining, reason)
+
+
+def campaign_remaining_risk_cash(
+    capacity: CampaignRiskCapacity, *, current_group_budget_cash: float,
+) -> Optional[float]:
+    """One subtraction from GROSS B; caller owns root/cutoff/version validation.
+
+    Existing active and pending exposures exclude the increment under review.
+    They must not be deducted once here and again from an already-net group B.
+    Rechecking a prepared order includes its own reservation exactly once.
+    """
+    if type(capacity) is not CampaignRiskCapacity:
+        raise ValueError("capacity must be CampaignRiskCapacity")
+    current = _exposure_amount(current_group_budget_cash, "current_group_budget_cash")
+    if capacity.availability == "unavailable":
+        return None
+    used = _known_total((capacity.loss_high_water_cash, capacity.active_stop_risk_cash,
+                         capacity.pending_risk_cash, capacity.remaining_cost_tail_cash))
+    if used is None:
+        return None
+    budget = current if capacity.availability == "new" else min(current, capacity.initial_risk_budget_cash)
+    return max(0.0, budget - used)
+
+
+def campaign_unpaid_cost_per_unit(
+    *, side: Side, rates: RoundTripCostRates, stop_price: Optional[float],
+    entry_price: Optional[float], unpaid_entry_book_quote: Optional[float],
+) -> Optional[float]:
+    """Future execution cash only, per quantity unit, at each leg's own price.
+
+    entry_price=None means an ALREADY FILLED active remainder: EXIT only. For
+    an unfilled increment, book_quote is the adverse move not already included
+    in entry_price/stop risk; fees and latency apply at that moved entry price.
+    Unknown required coordinates return None. Rates are the existing execution
+    cost model; entry feasibility is not invented exit book/funding evidence.
+    """
+    if not isinstance(side, Side) or not isinstance(rates, RoundTripCostRates):
+        raise ValueError("campaign costs require Side and RoundTripCostRates")
+    stop = _exposure_amount(stop_price, "stop_price", optional=True)
+    entry = _exposure_amount(entry_price, "entry_price", optional=True)
+    book = _exposure_amount(unpaid_entry_book_quote, "unpaid_entry_book_quote", optional=True)
+    if stop == 0 or entry == 0:
+        raise ValueError("campaign entry/stop prices must be positive")
+    if entry is None and book not in (None, 0):
+        raise ValueError("active quantity cannot owe an entry book move")
+    if stop is None or (entry is not None and book is None):
+        return None
+    exit_cost = exit_leg_cost_quote(side=side, exit_price=stop, rates=rates)
+    if entry is None:
+        return _exposure_amount(exit_cost, "unpaid_exit_cost")
+    adverse_entry = entry + book if side is Side.LONG else entry - book
+    cost = book + entry_leg_cost_quote(side=side, entry_price=adverse_entry, rates=rates) + exit_cost
+    return _exposure_amount(cost, "unpaid_increment_cost")
+
+
 __all__ = [
+    "ExposureAllocationInput", "build_exposure_targets", "increase_headroom",
+    "reconcile_exposure_target", "entry_stop_risk_cash", "evaluate_campaign_budget",
+    "campaign_remaining_risk_cash", "campaign_unpaid_cost_per_unit",
     "ALLOCATION_CAPITAL_EXHAUSTED",
     "ALLOCATION_CONTRACT_VERSION",
     "ALLOCATION_NO_HEADROOM",

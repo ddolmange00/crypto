@@ -1,0 +1,23 @@
+ M 00_auto_trade/src/auto_trade/infra/briefing_observations.py
+ M 00_auto_trade/src/auto_trade/observe/builder.py
+ M dashboard/crypto_reader.py
+ M scripts/llm/ollama_desk_brief.py
+ M scripts/ops/crypto_desk.py
+ M scripts/ops/desk/charts.js
+ M scripts/ops/desk/opportunity.js
+ M scripts/ops/desk/ops.js
+ M scripts/ops/desk/shell.html
+ M scripts/ops/desk/workbench.js
+ M scripts/ops/desk_data.py
+ M scripts/ops/desk_jobs.py
+ M tests/test_crypto_desk.py
+ M tests/test_desk_active_plans.py
+ M tests/test_desk_direction_axes.py
+ M tests/test_desk_jobs.py
+ M tests/test_desk_journal_route.py
+ M tests/test_desk_route_contract.py
+ M tests/test_desk_time_axis.py
+?? dashboard/desk_interpretation.py
+?? tests/test_desk_historical_series.py
+?? tests/test_desk_interpretation.py
+?? tests/test_desk_navigation_data.py

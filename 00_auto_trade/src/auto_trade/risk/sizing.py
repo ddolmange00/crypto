@@ -17,11 +17,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Dict, Mapping, Optional, Tuple, Union
 
 from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.heat import HeatBudget
+from auto_trade.risk.joint_allocation import campaign_remaining_risk_cash
 from auto_trade.risk.models import (
+    CampaignRiskCapacity,
     PortfolioRiskSnapshot,
     ReservationState,
     RiskLimits,
@@ -277,6 +280,10 @@ def resolve_leg_sizing(
     size_multiplier: float = 1.0,
     execution_cost_tail_r: Optional[float] = None,
     trace: Optional[SizingTrace] = None,
+    campaign_capacity: Optional[CampaignRiskCapacity] = None,
+    increment_unpaid_cost_quote: Optional[float] = None,
+    decision_at: Optional[datetime] = None,
+    campaign_thesis_root_id: Optional[str] = None,
 ) -> Union[ResolvedSizing, str]:
     """Min-combine an edge target against every remaining budget + liquidation buffer.
 
@@ -285,6 +292,14 @@ def resolve_leg_sizing(
     ``zero_capacity_reason`` — when provided — short-circuits to that reason if the pre-margin
     remaining capacity is already zero (a follow-on add whose blended exposure fills a cap),
     leaving the entry caller (``None``) byte-identical.
+
+    ``campaign_capacity`` adds root lifetime B/L and unpaid cash to this same
+    min-combine. It requires an independently bound ``campaign_thesis_root_id``,
+    aware ``decision_at``, and known per-unit ``increment_unpaid_cost_quote``.
+    Capacity shares the portfolio version and is visible by decision_at; its
+    cutoff need not equal portfolio.as_of. None preserves isolated legacy calls.
+    Existing campaign amounts exclude this increment. The cash cap uses gross
+    current group B and deducts L/active/pending/tail exactly once.
 
     ``existing_leg_risk_cash`` (F4) nets the position's already-open risk out of the per-trade
     *and* group R budget so the *blended* position owns one per-trade R (Goal.md §4.3 "blended
@@ -351,6 +366,32 @@ def resolve_leg_sizing(
     The size is never raised to reach a minimum. It applies to BOTH risk-increasing lanes (this is
     their shared min-combine) and to NO risk-reducing lane (an exit does not size here at all).
     """
+    # Explicit campaign context is separate from absent legacy context. It never
+    # obtains a wall clock or guesses a zero unpaid cost. Portfolio.as_of can lag
+    # the actual evaluation cutoff (e.g. after an approval-time book receipt).
+    if campaign_capacity is not None:
+        if type(campaign_capacity) is not CampaignRiskCapacity:
+            raise ValueError("campaign_capacity must be CampaignRiskCapacity")
+        if campaign_thesis_root_id is None:
+            return _traced(trace, "campaign_root_unavailable")
+        if not isinstance(campaign_thesis_root_id, str) or not campaign_thesis_root_id.strip():
+            raise ValueError("campaign_thesis_root_id must be nonempty text")
+        if campaign_capacity.thesis_root_id != campaign_thesis_root_id:
+            return _traced(trace, "campaign_root_mismatch")
+        if decision_at is None:
+            return _traced(trace, "campaign_evaluation_time_unavailable")
+        if (not isinstance(decision_at, datetime) or decision_at.tzinfo is None
+                or decision_at.utcoffset() is None):
+            raise ValueError("decision_at must be timezone-aware")
+        if campaign_capacity.portfolio_version != portfolio.version:
+            return _traced(trace, "campaign_portfolio_version_mismatch")
+        if campaign_capacity.as_of > decision_at or portfolio.as_of > decision_at:
+            return _traced(trace, "campaign_capacity_from_future")
+        if increment_unpaid_cost_quote is not None and (
+            type(increment_unpaid_cost_quote) not in (int, float)
+            or not math.isfinite(increment_unpaid_cost_quote) or increment_unpaid_cost_quote < 0
+        ):
+            raise ValueError("increment_unpaid_cost_quote must be finite and non-negative")
     if (
         isinstance(size_multiplier, bool)
         or not isinstance(size_multiplier, (int, float))
@@ -489,6 +530,19 @@ def resolve_leg_sizing(
         "symbol_notional": remaining_symbol_notional,
         "venue_bracket": max(0.0, bracket.max_notional - active_same_symbol_notional),
     }
+    campaign_remaining = None
+    if campaign_capacity is not None:
+        campaign_remaining = campaign_remaining_risk_cash(
+            campaign_capacity, current_group_budget_cash=group_risk_cap_cash,
+        )
+        if campaign_remaining is None or increment_unpaid_cost_quote is None:
+            return _traced(trace, "campaign_risk_unavailable", candidates)
+        unit_cash = geometry.stop_distance_quote + increment_unpaid_cost_quote
+        if not math.isfinite(unit_cash):
+            return _traced(trace, "campaign_risk_unavailable", candidates)
+        candidates["campaign_budget"] = (campaign_remaining / unit_cash) * geometry.entry_price
+        if campaign_remaining <= 0:
+            return _traced(trace, "campaign_budget_exhausted", candidates)
     if edge.graduated:
         candidates["edge_capacity"] = edge.capacity_notional
     if max_risk_cash is not None:
@@ -572,6 +626,10 @@ def resolve_leg_sizing(
     # A risk-REDUCING exit never routes through here — an exit must be able to leave a position whose
     # residual is below minQty, and a real venue applies different rules to reduce-only orders.
     quantized_quantity = bracket.quantize_quantity(quantity)
+    if campaign_remaining is not None and quantized_quantity * unit_cash > campaign_remaining:
+        # The venue's IEEE grid snapping must not raise a campaign ceiling.
+        # Refuse before approval; never change an approved quantity downstream.
+        return _traced(trace, "campaign_budget_exceeded", candidates)
     if not bracket.meets_venue_minimums(quantized_quantity, geometry.entry_price):
         return _traced(trace, "below_venue_minimum", candidates)
     if forced_leverage is None and limits.min_size_fraction_of_intent > 0:

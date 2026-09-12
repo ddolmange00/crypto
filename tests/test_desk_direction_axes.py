@@ -659,6 +659,11 @@ def test_observe_extras_wires_public_live_inputs_not_old_reader_funding(monkeypa
     assert "-12.3000%" not in crowding["text"]
     assert result["direction"]["regime"] == "추세"
     assert result["direction"]["bot_regime_context"] == "횡보"
+    # 차트 평면도 같은 payload 로 도달한다 — 빗각·표시 시각 기준이 조용히 빠지지 않게 잠근다.
+    assert isinstance(result["drawings"], list) and result["drawings_reason"] is None
+    assert set(result["chart_cutoff"]) == {"tf", "fetched_at", "last_closed_close_ms"}
+    assert result["chart_cutoff"]["tf"] == result["chart_tf"]
+    assert all(set(row) <= {"t", "o", "h", "l", "c", "v"} for row in result["candles"])
 
 
 def test_live_structure_reuses_closed_level_book_and_current_mark() -> None:
@@ -1066,7 +1071,7 @@ def test_direction_ai_cannot_select_context_only_group_as_direction_evidence(mon
 
 def test_watch_ai_payload_cache_rehydrates_rebuilt_dom() -> None:
     import scripts.ops.crypto_desk as crypto_desk
-    html = crypto_desk._desk_ui_source_bundle()
+    html = crypto_desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     assert "const watchAiState = new Map()" in html
     assert "renderWatchAi(cached.payload)" in html
     assert "WATCH_AI_RECHECK_MS = 10000" in html
@@ -1119,7 +1124,7 @@ def test_active_low_timeframes_are_exposed_and_m3_rsi_is_not_strategy_verdict() 
     assert "충족/차단을 판정하지 않음" in text
 
     import scripts.ops.crypto_desk as crypto_desk
-    html = crypto_desk._desk_ui_source_bundle()
+    html = crypto_desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     for token in ("'1m': '1분'", "'3m': '3분'", "'5m': '5분'", "'3m': '3'"):
         assert token in html
 
@@ -1183,7 +1188,7 @@ def test_saved_flow_range_vol_and_trend_keep_coverage_and_null_semantics() -> No
     assert desk_data._range_vol_kr("not-json") == []
 
     import scripts.ops.crypto_desk as crypto_desk
-    html = crypto_desk._desk_ui_source_bundle()
+    html = crypto_desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
     assert 'id="side-facts"' in html
     assert "저장 파생 팩트" in html
     assert "표본/기준/창" in html
@@ -1221,6 +1226,29 @@ def test_oi_quadrant_uses_public_event_window_not_bot_database(monkeypatch) -> N
     points[5]["timestamp"] = points[4]["timestamp"]
     with pytest.raises(ValueError, match="contiguous 5m"):
         desk_data._oi_quadrant_axis("BTCUSDT")
+
+
+@pytest.mark.parametrize("lag_buckets", [1, 2])
+def test_oi_joint_window_matches_fresh_delayed_release_not_newer_price(monkeypatch, lag_buckets):
+    base = 1_000_000.0
+    points = [{"timestamp": int((base + i * 300) * 1000), "sumOpenInterest": str(100 + i)}
+              for i in range(13)]
+    # The newest prices reverse, but belong AFTER the OI observation window.
+    prices = [{"close_ms": int((base + i * 300) * 1000 - 1),
+               "c": 100 + i if i <= 12 else 50} for i in range(13 + lag_buckets)]
+    calls = []
+    monkeypatch.setattr(desk_data, "_get_json", lambda _url: points)
+    monkeypatch.setattr(desk_data, "_closed_klines",
+        lambda symbol, interval, limit: calls.append((symbol, interval, limit)) or prices)
+    monkeypatch.setattr(desk_data.time, "time", lambda: base + (12 + lag_buckets) * 300)
+    axis = desk_data._oi_quadrant_axis("ETHUSDT")[0]
+    assert axis["lean"] == "long"
+    assert "가격 +12.00%" in axis["value"]
+    assert axis["event_time"] == base + 3600
+    assert calls == [("ETHUSDT", "5m", 16)]
+    prices.pop(5)
+    with pytest.raises(ValueError, match="window unavailable|missing or ambiguous"):
+        desk_data._oi_quadrant_axis("ETHUSDT")
 
 
 def test_iv_spread_enforces_documented_7_to_45_day_expiry(monkeypatch) -> None:

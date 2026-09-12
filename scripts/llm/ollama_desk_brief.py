@@ -37,6 +37,9 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from scripts.llm.ollama_client import generate_json, ollama_model  # noqa: E402
+from dashboard.desk_interpretation import (  # noqa: E402
+    drain_pending, initialize_archive, read_interpretation, record_result, resolve_ref, save_evidence,
+)
 
 _STORE_NAME = "ollama_desk_brief.sqlite3"
 
@@ -138,6 +141,8 @@ def _ensure_store(path: Path) -> sqlite3.Connection:
         "  error_code TEXT, error_detail TEXT,"
         "  CHECK(status IN ('OK','ERROR')))"
     )
+    con.commit()
+    initialize_archive(path)
     return con
 
 
@@ -446,13 +451,32 @@ def main() -> int:
         help="산출 store + Desk 관측 원장 위치(열린 포지션 등 '지금 상태'는 공유 컨텍스트 소관)",
     )
     ap.add_argument("--model", default=ollama_model())
+    ap.add_argument("--content-only", action="store_true", help="저장 콘텐츠 해석만 처리; 전체 브리핑 생성 제외")
     args = ap.parse_args()
     dd = Path(args.data_dir)
 
     con = _ensure_store(_store_path(dd))
+    # The existing lane drains persisted page responses; it never calls their GET producers.
+    drained = drain_pending(_store_path(dd), model=args.model, generate=generate_json)
+    print(f"저장 화면 해석: {drained['processed']}건, 오류 {len(drained['errors'])}건")
+    if args.content_only:
+        con.close()
+        return 1 if drained["errors"] else 0
     attempted_at = _now_iso()
     try:
         facts = _gather_facts(dd)
+    except Exception as exc:
+        _record_attempt(con, attempted_at=attempted_at, model=args.model, status="ERROR", error=exc)
+        con.close()
+        raise
+    try:
+        evidence_id = save_evidence(_store_path(dd), facts, scope="market_brief", panel="market_brief",
+                                    source_ref="ollama_desk_brief._gather_facts")
+        saved = read_interpretation(_store_path(dd), evidence_id)
+        if not saved["available"]:
+            raise ValueError("persisted market facts unavailable")
+        # Inference consumes the committed snapshot, not the mutable gathered object.
+        facts = saved["raw_snapshot"]
     except Exception as exc:
         _record_attempt(con, attempted_at=attempted_at, model=args.model, status="ERROR", error=exc)
         con.close()
@@ -463,15 +487,33 @@ def main() -> int:
     if not core_assets and not (btc.get("structure") or {}).get("available"):
         error = ValueError("NoCryptoEvidence: core asset board and BTC structure are both unavailable")
         _record_attempt(con, attempted_at=attempted_at, model=args.model, status="ERROR", error=error)
+        record_result(_store_path(dd), evidence_id, model=args.model, error=error)
         con.close()
         print("크립토 시세·구조 근거 없음 — 데스크 해석 생략.")
-        return 0
+        return 1 if drained["errors"] else 0
     print(f"Ollama({args.model}) 데스크 해석 생성 ...")
     digest = _input_digest(facts)
     input_as_of = crypto_evidence.get("as_of") or facts.get("context_as_of")
     try:
         r = _brief_with_retries(args.model, facts)
         generated_at = _now_iso()
+        refs = []
+        for identity in r["evidence_ids"]:
+            ref = ("/" if identity in {"us_indices", "open_positions"} else "/crypto_evidence/") + identity.replace(".", "/")
+            try:
+                resolve_ref(facts, ref)
+            except ValueError:
+                continue
+            refs.append(ref)
+        if not refs:
+            raise ValueError("market brief has no refs in retained input")
+        record_result(_store_path(dd), evidence_id, model=args.model, result={
+            "summary": r["market_thesis"],
+            "findings": [{"text": r[field], "refs": refs} for field in (
+                "crypto_state", "structure_read", "tactical_plan", "catalyst_watch", "risk_watch")],
+            "caveats": r["caveats"],
+        })
+        r["desk_evidence"] = saved["desk_evidence"]
         encoded = json.dumps(r, ensure_ascii=False, separators=(",", ":"))
         con.execute(
             "INSERT OR IGNORE INTO desk_brief_history "
@@ -493,6 +535,8 @@ def main() -> int:
             input_digest=digest, input_as_of=input_as_of,
         )
     except Exception as exc:
+        con.rollback()
+        record_result(_store_path(dd), evidence_id, model=args.model, error=exc)
         _record_attempt(
             con, attempted_at=attempted_at, model=args.model, status="ERROR",
             input_digest=digest, input_as_of=input_as_of, error=exc,
@@ -501,7 +545,7 @@ def main() -> int:
     finally:
         con.close()
     print(f"완료: 데스크 해석 → {_store_path(dd)}")
-    return 0
+    return 1 if drained["errors"] else 0
 
 
 if __name__ == "__main__":

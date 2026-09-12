@@ -1,0 +1,196 @@
+..................................FF........F...F                        [100%]
+================================== FAILURES ===================================
+_ test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[market] _
+
+tmp_path = WindowsPath('C:/Users/ddolm/AppData/Local/Temp/pytest-of-ddolm/pytest-3154/test_source_clock_forward_then0')
+kind = 'market'
+
+    @pytest.mark.parametrize('kind', ['market','hypothesis'])
+    def test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant(tmp_path, kind):
+        t = MARKET_NOW
+        clock = [t]
+        if kind == 'market':
+            store = SqliteObservationSnapshotStore(tmp_path/'market.db',knowledge_clock=lambda:clock[0])
+            first = build_market_evidence_state(snapshot(),None,decision_at=t)
+            second = replace(first,regime='range',previous_state_digest=first.digest,transition_reason='source_revised')
+            write = lambda value, previous: store.record_market_evidence(value)
+            read = lambda cut: store.latest_market_evidence('BTCUSDT',as_of=cut)
+            table, columns = 'market_evidence_states','seq,as_of,written_at,visible_at'
+        else:
+            store = SqliteScenarioStore(tmp_path/'hypothesis.db',knowledge_clock=lambda:clock[0])
+            first = build_hypothesis_set(market(),opinions(),previous=(),decision_at=t)
+            second = tuple(replace(item,state='watching',weight=None) for item in first)
+            write = lambda value, previous: store.record_hypotheses('BTCUSDT',value,as_of=t,previous=previous)
+            read = lambda cut: store.read_hypotheses('BTCUSDT',as_of=cut)
+            table, columns = 'hypothesis_sets','seq,as_of_us,written_at_us,visible_at_us'
+        try:
+            # Two real reads of the supplied knowledge clock: source at +20, seal at +0.
+            sequence = iter([t+timedelta(seconds=20),t])
+            store._knowledge_clock = lambda:next(sequence)
+            try:
+                write(first,())
+            except (ValueError,RuntimeError):
+                pass
+            store._knowledge_clock = lambda:t+timedelta(seconds=5)
+            assert not read(t+timedelta(seconds=5))
+            try:
+                write(second,first)
+            except (ValueError,RuntimeError):
+                pass
+            actual = read(t+timedelta(seconds=5))
+            with sqlite3.connect(store._path) as c:
+                clocks = c.execute(f'SELECT {columns} FROM {table} ORDER BY seq').fetchall()
+                print('SOURCE_CLOCK_REGRESSION',kind,'clocks=',clocks,'descendant_visible=',bool(actual))
+>           assert not actual, 'descendant used source committed at +20 but became visible at +5'
+E           AssertionError: descendant used source committed at +20 but became visible at +5
+E           assert not MarketEvidenceState(symbol='BTCUSDT', as_of=datetime.datetime(2026, 9, 11, 12, 0, tzinfo=datetime.timezone.utc), horiz...e.timezone.utc), reason='taker_delta_over_base_volume', structural_direction=None)), overlays=(), source_provenance=())
+
+pipeline\results\session_20260911_desk_exposure_execution_bundle\cash_causality_evidence\test_cash_review.py:128: AssertionError
+---------------------------- Captured stdout call -----------------------------
+SOURCE_CLOCK_REGRESSION market clocks= [(1, 1789128000.0, 1789128020.0, 1789128020.0), (2, 1789128000.0, 1789128005.0, 1789128005.0)] descendant_visible= True
+_ test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[hypothesis] _
+
+tmp_path = WindowsPath('C:/Users/ddolm/AppData/Local/Temp/pytest-of-ddolm/pytest-3154/test_source_clock_forward_then1')
+kind = 'hypothesis'
+
+    @pytest.mark.parametrize('kind', ['market','hypothesis'])
+    def test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant(tmp_path, kind):
+        t = MARKET_NOW
+        clock = [t]
+        if kind == 'market':
+            store = SqliteObservationSnapshotStore(tmp_path/'market.db',knowledge_clock=lambda:clock[0])
+            first = build_market_evidence_state(snapshot(),None,decision_at=t)
+            second = replace(first,regime='range',previous_state_digest=first.digest,transition_reason='source_revised')
+            write = lambda value, previous: store.record_market_evidence(value)
+            read = lambda cut: store.latest_market_evidence('BTCUSDT',as_of=cut)
+            table, columns = 'market_evidence_states','seq,as_of,written_at,visible_at'
+        else:
+            store = SqliteScenarioStore(tmp_path/'hypothesis.db',knowledge_clock=lambda:clock[0])
+            first = build_hypothesis_set(market(),opinions(),previous=(),decision_at=t)
+            second = tuple(replace(item,state='watching',weight=None) for item in first)
+            write = lambda value, previous: store.record_hypotheses('BTCUSDT',value,as_of=t,previous=previous)
+            read = lambda cut: store.read_hypotheses('BTCUSDT',as_of=cut)
+            table, columns = 'hypothesis_sets','seq,as_of_us,written_at_us,visible_at_us'
+        try:
+            # Two real reads of the supplied knowledge clock: source at +20, seal at +0.
+            sequence = iter([t+timedelta(seconds=20),t])
+            store._knowledge_clock = lambda:next(sequence)
+            try:
+                write(first,())
+            except (ValueError,RuntimeError):
+                pass
+            store._knowledge_clock = lambda:t+timedelta(seconds=5)
+            assert not read(t+timedelta(seconds=5))
+            try:
+                write(second,first)
+            except (ValueError,RuntimeError):
+                pass
+            actual = read(t+timedelta(seconds=5))
+            with sqlite3.connect(store._path) as c:
+                clocks = c.execute(f'SELECT {columns} FROM {table} ORDER BY seq').fetchall()
+                print('SOURCE_CLOCK_REGRESSION',kind,'clocks=',clocks,'descendant_visible=',bool(actual))
+>           assert not actual, 'descendant used source committed at +20 but became visible at +5'
+E           AssertionError: descendant used source committed at +20 but became visible at +5
+E           assert not (ScenarioHypothesis(hypothesis_id='hypothesis-2ade563acf3aaffc391cfa49', episode_key='10a7edbcd4ebfa2eae2c30f48ad5c690...3d7b325cabeb896e3eb0b6b5cfbf', setup_source_digest='484dae2b1e0a22caaac059c36b02c56ba78472afcc3c2146a3f9a89b1e87df94'))
+
+pipeline\results\session_20260911_desk_exposure_execution_bundle\cash_causality_evidence\test_cash_review.py:128: AssertionError
+---------------------------- Captured stdout call -----------------------------
+SOURCE_CLOCK_REGRESSION hypothesis clocks= [(1, 1789128000000000, 1789128020000000, 1789128020000000), (2, 1789128000000000, 1789128005000000, 1789128005000000)] descendant_visible= True
+______ test_effect_descendant_close_cannot_precede_future_written_entry _______
+
+tmp_path = WindowsPath('C:/Users/ddolm/AppData/Local/Temp/pytest-of-ddolm/pytest-3154/test_effect_descendant_close_c0')
+
+    def test_effect_descendant_close_cannot_precede_future_written_entry(tmp_path):
+>       store,clock,parent,stop,lease,entry,owner,authority=open_position(tmp_path,source_ahead=True)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+pipeline\results\session_20260911_desk_exposure_execution_bundle\cash_causality_evidence\test_cash_review.py:294: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+pipeline\results\session_20260911_desk_exposure_execution_bundle\cash_causality_evidence\test_cash_review.py:66: in open_position
+    stop = _active_stop(store, order, projection, lease)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_effect_store.py:79: in _active_stop
+    store.prepare_management(stop)
+00_auto_trade\src\auto_trade\infra\effect_store.py:4863: in prepare_management
+    self._ensure_order_facts(connection, order, correlation_cluster=None)
+00_auto_trade\src\auto_trade\infra\effect_store.py:11419: in _ensure_order_facts
+    + (max(self._source_write_clock(connection), order.approved_at).isoformat(),)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\infra\effect_store.py:6122: in _source_write_clock
+    attest_visibility_clock(connection, "effect_store", observed.timestamp())
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+connection = <auto_trade.infra.sqlite_conn.PooledConnection object at 0x000001D4368AC750>
+scope = 'effect_store', observed = 1784203382.0
+
+    def attest_visibility_clock(connection: sqlite3.Connection, scope: str, observed: float) -> None:
+        """Reject clock regression under the caller's existing SQLite write fence.
+    
+        This is the actual clock observation, not a source/event timestamp floor.
+        Unsealed source rows remain retryable until the clock catches up. The fence
+        survives reopening and source retention/reaping; it never rewrites receipts.
+        """
+        if not connection.in_transaction:
+            raise RuntimeError("visibility clock requires the caller's write transaction")
+        if not scope or isinstance(observed, bool) or not math.isfinite(observed):
+            raise ValueError("visibility clock requires finite epoch seconds and a scope")
+        connection.execute("""CREATE TABLE IF NOT EXISTS visibility_clocks_v1 (
+            scope TEXT PRIMARY KEY, last_observed REAL NOT NULL)""")
+        row = connection.execute("SELECT last_observed FROM visibility_clocks_v1 WHERE scope = ?",
+                                 (scope,)).fetchone()
+        if row is not None and observed < float(row[0]):
+>           raise ValueError("visibility clock regressed behind its durable observation")
+E           ValueError: visibility clock regressed behind its durable observation
+
+00_auto_trade\src\auto_trade\infra\visibility_clock.py:24: ValueError
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.infra.effect_store:effect_store.py:6110 evidence visibility seal failed after commit (record_execution_batch); the committed rows stay durable and the next writable reader seals them at a later, defensible clock
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\effect_store.py", line 6108, in _seal_after_commit
+    self._seal_effect_transition_visibility(connection)
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\effect_store.py", line 6230, in _seal_effect_transition_visibility
+    attest_visibility_clock(connection, "effect_store", visible_at.timestamp())
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\visibility_clock.py", line 24, in attest_visibility_clock
+    raise ValueError("visibility clock regressed behind its durable observation")
+ValueError: visibility clock regressed behind its durable observation
+_______ test_seal_sql_failure_rolls_back_all_visibility_not_source_cash _______
+
+tmp_path = WindowsPath('C:/Users/ddolm/AppData/Local/Temp/pytest-of-ddolm/pytest-3154/test_seal_sql_failure_rolls_ba0')
+
+    def test_seal_sql_failure_rolls_back_all_visibility_not_source_cash(tmp_path):
+        store,clock,parent,stop,lease,entry,owner,authority=open_position(tmp_path)
+        try:
+            at=NOW+timedelta(hours=8)
+            clock[0]=at
+            before=store.read_trade_campaigns(as_of=at)
+            with sqlite3.connect(store._path) as c:
+                c.execute("CREATE TRIGGER audit_fail_seal BEFORE UPDATE OF visible_at ON campaign_cash_events_v1 "
+                    "WHEN OLD.visible_at IS NULL BEGIN SELECT RAISE(ABORT,'injected visibility write failure'); END")
+            assert store.accrue_exact_position_funding(parent.position_id,
+                settlements=(funding(parent,at,at,-3.),),now=at)==pytest.approx(-3.)
+            assert store.read_trade_campaigns(as_of=at)==before
+            with sqlite3.connect(store._path) as c:
+                assert c.execute('SELECT visible_at FROM campaign_cash_events_v1 ORDER BY sequence DESC LIMIT 1').fetchone()[0] is None
+                assert c.execute('SELECT visible_at FROM shadow_funding_settlements').fetchone()[0] is None
+>               assert c.execute("SELECT last_observed FROM visibility_clocks_v1 WHERE scope='effect_store'").fetchone()[0] < at.timestamp()
+E               assert 1784232180.0 < 1784232180.0
+E                +  where 1784232180.0 = <built-in method timestamp of datetime.datetime object at 0x000001D43667F4E0>()
+E                +    where <built-in method timestamp of datetime.datetime object at 0x000001D43667F4E0> = datetime.datetime(2026, 7, 16, 20, 3, tzinfo=datetime.timezone.utc).timestamp
+
+pipeline\results\session_20260911_desk_exposure_execution_bundle\cash_causality_evidence\test_cash_review.py:388: AssertionError
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.infra.effect_store:effect_store.py:6110 evidence visibility seal failed after commit (accrue_exact_funding); the committed rows stay durable and the next writable reader seals them at a later, defensible clock
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\effect_store.py", line 6108, in _seal_after_commit
+    self._seal_effect_transition_visibility(connection)
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\effect_store.py", line 6144, in _seal_effect_transition_visibility
+    seal_campaign_visibility(connection, visible_at)
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py", line 86, in seal_campaign_visibility
+    connection.execute(f"UPDATE {table} SET visible_at = MAX(?, written_at) WHERE visible_at IS NULL",
+sqlite3.IntegrityError: injected visibility write failure
+=========================== short test summary info ===========================
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/cash_causality_evidence/test_cash_review.py::test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[market]
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/cash_causality_evidence/test_cash_review.py::test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[hypothesis]
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/cash_causality_evidence/test_cash_review.py::test_effect_descendant_close_cannot_precede_future_written_entry
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/cash_causality_evidence/test_cash_review.py::test_seal_sql_failure_rolls_back_all_visibility_not_source_cash
+4 failed, 45 passed in 9.07s

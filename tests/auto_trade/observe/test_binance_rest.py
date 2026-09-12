@@ -1700,6 +1700,51 @@ def test_agg_trades_rejects_a_gapped_tape_fail_closed() -> None:
         source.agg_trades("BTCUSDT", from_id=5000)
 
 
+@pytest.mark.parametrize("nq, expected", [(None, None), ("0", 0.0), ("0.125", 0.125)])
+def test_aggregate_normal_quantity_preserves_missing_zero_and_positive(nq, expected):
+    rows = _agg_rows(5000, 1)
+    if nq is not None:
+        rows[0]["nq"] = nq
+    transport = RecordingTransport({AGG_PATH: _response(json.dumps(rows))})
+    trade = BinancePublicRestSource(transport=transport).agg_trades("BTCUSDT", from_id=5000)[0]
+    assert trade.quantity == 0.25 and trade.normal_quantity == expected
+    assert trade.queue_quantity == (0.25 if expected is None else expected)
+    assert trade.queue_quantity_basis == ("legacy_total_quantity_assumed" if expected is None else "non_rpi_quantity")
+
+
+@pytest.mark.parametrize("nq", [None, True, -1, "NaN", "Infinity", "0.251", "bad"])
+def test_aggregate_rejects_malformed_provided_normal_quantity(nq):
+    rows = _agg_rows(5000, 1)
+    rows[0]["nq"] = nq
+    transport = RecordingTransport({AGG_PATH: _response(json.dumps(rows))})
+    with pytest.raises(ValueError):
+        BinancePublicRestSource(transport=transport).agg_trades("BTCUSDT", from_id=5000)
+
+
+def test_aggregate_empty_success_is_a_tail_but_missing_or_failed_response_is_not():
+    from dataclasses import replace
+    valid = RecordingTransport({AGG_PATH: _response("[]")})
+    assert BinancePublicRestSource(transport=valid).agg_trades("BTCUSDT", from_id=5000) == ()
+    for body in ("", " ", "null", "{}", "broken"):
+        source = BinancePublicRestSource(transport=RecordingTransport({AGG_PATH: _response(body)}))
+        with pytest.raises(ValueError):
+            source.agg_trades("BTCUSDT", from_id=5000)
+    failed = RecordingTransport({AGG_PATH: replace(_response("[]"), status_code=503)})
+    with pytest.raises(ValueError, match="http_status:503"):
+        BinancePublicRestSource(transport=failed).agg_trades("BTCUSDT", from_id=5000)
+
+
+def test_aggregate_replay_receipt_assumption_is_preserved_in_typed_fact():
+    from dataclasses import replace
+    from auto_trade.observe.sources.binance_rest import AGG_TRADES_SOURCE_HEADER
+    response = replace(_response(json.dumps(_agg_rows(5000, 1))),
+                       headers=((AGG_TRADES_SOURCE_HEADER, "eventtime_assumed"),))
+    source = BinancePublicRestSource(transport=RecordingTransport({AGG_PATH: response}))
+    trade = source.agg_trades("BTCUSDT", from_id=5000)[0]
+    assert trade.reception_basis == "archive_event_time_assumed"
+    assert trade.available_at == response.received_time
+
+
 def test_spot_provenance_cannot_masquerade_as_a_futures_aggregate_trade() -> None:
     with pytest.raises(ValueError, match="source identity mismatch for aggregate_trade"):
         PublicAggregateTrade(

@@ -316,6 +316,9 @@ class SqliteFlowObservationStore:
                     as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS,
                 ),
             ).fetchall()
+            # Apply the actual source cutoff BEFORE choosing a representative for each grid.
+            # Flooring first would hide a future source time inside an already-open 8h window.
+            # Capture's clock-skew tolerance admits storage, never decision statistics.
             funding_rows = connection.execute(
                 """
                 SELECT
@@ -340,7 +343,7 @@ class SqliteFlowObservationStore:
                     as_of_epoch,
                     as_of_epoch,
                     _epoch(funding_since, "funding_since"),
-                    as_of_epoch + FUTURE_SKEW_TOLERANCE_SECONDS,
+                    as_of_epoch,
                 ),
             ).fetchall()
             connection.execute("COMMIT")
@@ -449,6 +452,9 @@ class SqliteFlowObservationStore:
         (``MAX(observed_at)`` — the reading closest to that settlement) as its representative. So a 30d
         percentile ranks against ~90 distinct settlement windows, and the current (forming) window's
         latest funding is the value being ranked (the last row).
+
+        Source time is strictly causal before grouping, matching read_window_snapshot; a newer
+        captured-but-future row cannot replace the last eligible row in its grid.
         """
         normalized = symbol.strip().upper()
         with self._connect() as connection:
@@ -474,7 +480,7 @@ class SqliteFlowObservationStore:
                     _epoch(as_of, "as_of"),
                     _epoch(as_of, "as_of"),
                     _epoch(since, "since"),
-                    _epoch(as_of, "as_of") + FUTURE_SKEW_TOLERANCE_SECONDS,
+                    _epoch(as_of, "as_of"),
                 ),
             ).fetchall()
         # Representative epoch = the grid window start (grid * 8h); value = the MAX(observed_at) row's

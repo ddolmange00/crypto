@@ -605,6 +605,7 @@ class SqlitePortfolioSnapshotStore:
                     stop_price=stop_price,
                     leverage=leverages.pop(),
                     correlation_cluster=configured_cluster,
+                    position_version=int(row["position_version"]),
                 )
             )
         return tuple(result), frozenset(forced_unprotected)

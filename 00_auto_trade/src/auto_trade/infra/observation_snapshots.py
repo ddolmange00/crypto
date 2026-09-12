@@ -6,7 +6,7 @@ volume-profile levels, data health), but V3 persisted none of it: the snapshot i
 ephemeral and only the derived flow series (:mod:`auto_trade.infra.flow_observations`) reached
 disk. So a downstream consumer (the dashboard) could show an observation story ONLY for a symbol
 that happened to materialize a scenario — a symbol the bot saw, judged, and moved on from left no
-trace. This store is that missing producer: one append-only row per symbol per scan tick carrying a
+trace. This store persists each distinct observation frame, including same-watermark revisions, as a
 FAITHFUL SUMMARY of what the bot actually observed and judged on — never a re-derivation.
 
 "봇 사고의 거울" discipline (feedback_dashboard_mirror_of_bot): every field stored here is a value
@@ -22,15 +22,16 @@ on the manage tick's critical write lock) NOR ``learning.sqlite3`` (decision att
 is the scan lane (~30s cadence, per-symbol executor threads); isolating it on its own WAL file means
 an observation append never contends for a trading write lock. Same subordinate-plane discipline as
 the flow sink: WAL, a short connect timeout (fail-soft in ~1s under contention), one connection
-per writer thread, idempotent ``INSERT OR IGNORE`` on ``(symbol, observed_at)`` so a crash-replayed
+per writer thread, idempotent conflict handling on ``(symbol, observed_at, frame_id)`` so a crash-replayed
 scan tick is a no-op.
 
 Timestamps are REAL epoch seconds (UTC), never ISO strings — unambiguous range/order, exactly the
 coordinate the "latest per symbol" read needs.
 
-Schema growth is an additive, nullable column + an idempotent ALTER (:meth:`_migrate`): every reader in
-the tree selects EXPLICIT columns (``dashboard/crypto_reader``, ``infra/telegram_desk``) or maps by
-name, so appending one never disturbs them, and a pre-column row stays valid unrewritten.
+Schema growth preserves legacy column values and nullable metadata. S11 transactionally expands
+the identity constraint while retaining explicit sequence values, future columns and auxiliary
+indexes/triggers. New rows are visible only after source-COMMIT then a separate visibility seal;
+legacy rows retain unknown physical clocks and captured-at fallback.
 
 Retention: rows are fat (they carry a JSON level summary), so the default window is short (3 days) —
 enough for a dashboard to render a recent observation trail without unbounded growth. The dashboard's
@@ -42,20 +43,28 @@ No order path, no signing — a pure durable observation sink.
 from __future__ import annotations
 
 import math
+import json
+import logging
+import re
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, Generator, List, Optional, Sequence, Tuple
+from uuid import uuid4
 
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
+from auto_trade.infra.visibility_clock import attest_visibility_clock
+from auto_trade.observe.models import MarketEvidenceState
 
 # Same subordinate-plane discipline as the flow sink: the observation plane is never on the tick's
 # critical path, so its connect timeout is short and it fails soft (~1s) under any residual
 # contention rather than stalling scan.
 _CONNECT_TIMEOUT_SECONDS = 1.0
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -145,24 +154,135 @@ class ObservationSnapshotRow:
     # flag from ``selection_active``: the three-symbol membership rule it used to gate is gone.
     # NULL = the row predates the column, or no view had been published yet (first tick after boot).
     market_view_json: Optional[str] = None
+    condition_witnesses_json: Optional[str] = None
+    written_at: Optional[datetime] = None
+    visible_at: Optional[datetime] = None
 
 
 def _epoch(value: datetime, name: str) -> float:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware")
-    return value.timestamp()
+    result = value.timestamp()
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite")
+    return result
 
 
 def _aware(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, tz=timezone.utc)
 
 
+def _observation_visibility(
+    as_of: Optional[datetime], *, has_clocks: bool = True,
+) -> tuple[str, tuple]:
+    # Legacy NULL/NULL clocks are explicitly unknown: retain captured-at fallback.
+    # New written-but-unsealed rows never enter reads, even without a cutoff.
+    seal = ("((written_at IS NULL AND visible_at IS NULL) OR visible_at IS NOT NULL)"
+            if has_clocks else "1=1")
+    if as_of is None:
+        return seal, ()
+    upper = _epoch(as_of, "as_of")
+    clause = seal + " AND observed_at<=? AND captured_at<=?"
+    args = (upper, upper)
+    if has_clocks:
+        clause += " AND (written_at IS NULL OR written_at<=?) AND (visible_at IS NULL OR visible_at<=?)"
+        args += (upper, upper)
+    return clause, args
+
+
+@contextmanager
+def observation_read_snapshot(
+    connection: sqlite3.Connection,
+) -> Generator[sqlite3.Cursor, None, None]:
+    """Yield a Row cursor pinned to one read snapshot, preserving the caller's transaction.
+
+    SAVEPOINT alone is deferred. Reading sqlite_master before yielding establishes
+    the snapshot so schema inspection and later data reads cannot straddle migration.
+    Only our savepoint is released/rolled back; an existing outer transaction and
+    the connection's row factory remain owned by the caller. Works with mode=ro.
+    The yielded cursor belongs to this context and must not be closed by callers.
+    """
+    cursor = connection.cursor()
+    savepoint = "observation_read_" + uuid4().hex
+    started = False
+    try:
+        cursor.row_factory = sqlite3.Row
+        cursor.execute(f"SAVEPOINT {savepoint}")
+        started = True
+        try:
+            cursor.execute("SELECT name FROM sqlite_master LIMIT 1").fetchall()
+            yield cursor
+        except BaseException:
+            cursor.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            raise
+        finally:
+            if started:
+                cursor.execute(f"RELEASE SAVEPOINT {savepoint}")
+    finally:
+        cursor.close()
+
+
+def latest_observation_rows(
+    connection: sqlite3.Connection, *, symbol: Optional[str] = None,
+    as_of: Optional[datetime] = None,
+) -> list[sqlite3.Row]:
+    """Read latest sealed rows using ONLY the supplied connection (including mode=ro).
+
+    No store construction, migration, write or connection setting is performed.
+    Schema and row reads share a dedicated read savepoint; any outer transaction is preserved.
+    Legacy schemas without knowledge columns use captured-at fallback. A partially
+    migrated clock schema is rejected explicitly, never treated as trusted legacy.
+    Returns all original columns as sqlite3.Row without changing the connection's
+    row factory, preserving nullable witness/clock fields for downstream consumers.
+    """
+    with observation_read_snapshot(connection) as cursor:
+        columns = {row["name"] for row in cursor.execute("PRAGMA table_info(observation_snapshots)")}
+        clocks = {"written_at", "visible_at"} & columns
+        if clocks and len(clocks) != 2:
+            raise sqlite3.DatabaseError("unsupported partial observation knowledge-clock schema")
+        clause, args = _observation_visibility(as_of, has_clocks=bool(clocks))
+        if symbol is not None:
+            clause += " AND symbol=?"
+            args += (symbol.strip().upper(),)
+        return cursor.execute(f"""
+            WITH ranked AS (
+                SELECT seq, ROW_NUMBER() OVER (
+                    PARTITION BY symbol ORDER BY observed_at DESC, captured_at DESC, seq DESC
+                ) AS revision_rank FROM observation_snapshots WHERE {clause}
+            )
+            SELECT observation_snapshots.* FROM observation_snapshots
+            JOIN ranked ON ranked.seq=observation_snapshots.seq
+            WHERE ranked.revision_rank=1 ORDER BY observation_snapshots.symbol
+        """, args).fetchall()
+
+
+def market_evidence_history(
+    connection: sqlite3.Connection, *, symbol: str, as_of: datetime, limit: int = 100,
+) -> list[dict]:
+    """Read a bounded, sealed timeline from an existing (possibly read-only) DB."""
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("timeline limit must be in [1,1000]")
+    cutoff = _epoch(as_of, "as_of")
+    with observation_read_snapshot(connection) as cursor:
+        if cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_evidence_states'").fetchone() is None:
+            return []
+        rows = cursor.execute("""SELECT * FROM market_evidence_states
+            WHERE symbol=? AND as_of<=? AND written_at<=? AND visible_at<=?
+            ORDER BY seq DESC LIMIT ?""", (symbol.strip().upper(), cutoff, cutoff, cutoff, limit)).fetchall()
+        return [{"transition_id": f"market:{row['symbol']}:{row['seq']}:{row['state_digest']}",
+                 "state_digest": row["state_digest"], "previous_state_digest": row["previous_digest"],
+                 "reason": row["reason"], "available_at": _aware(row["visible_at"]).isoformat(),
+                 "state": json.loads(row["payload_json"])} for row in rows]
+
+
 class SqliteObservationSnapshotStore:
     """Durable (WAL) append-only observation-summary history: record + latest reads + retention."""
 
     def __init__(
-        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS
+        self, path: str | Path, *, connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
+        knowledge_clock: Optional[Callable[[], datetime]] = None
     ) -> None:
+        self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._path = str(path)
         self._connect_timeout = float(connect_timeout)
         # Rate-limit state for maybe_prune (production prunes at most once per interval; tests call
@@ -173,7 +293,13 @@ class SqliteObservationSnapshotStore:
         self._pool = SqliteConnectionPool(
             self._path, timeout=self._connect_timeout, name="observation_snapshots"
         )
-        self._initialize()
+        try:
+            self._initialize()
+            with self._connect() as connection:
+                self._seal_visibility(connection)
+        except BaseException:
+            self.close()
+            raise
 
     def _connect(self) -> sqlite3.Connection:
         return self._pool.connect()
@@ -193,7 +319,8 @@ class SqliteObservationSnapshotStore:
                     if attempt == 2:
                         raise
                     time.sleep(0.05 * (attempt + 1))
-            connection.executescript(
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS observation_snapshots (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -216,15 +343,33 @@ class SqliteObservationSnapshotStore:
                     obi_json TEXT,
                     tick_as_of REAL,
                     market_view_json TEXT,
-                    UNIQUE (symbol, observed_at)
+                    condition_witnesses_json TEXT,
+                    written_at REAL,
+                    visible_at REAL,
+                    UNIQUE (symbol, observed_at, frame_id)
                 );
                 """
             )
             self._migrate(connection)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS market_evidence_states (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    as_of REAL NOT NULL,
+                    state_digest TEXT NOT NULL,
+                    previous_digest TEXT,
+                    reason TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    written_at REAL NOT NULL,
+                    visible_at REAL
+                )
+            """)
+            connection.execute("""CREATE INDEX IF NOT EXISTS idx_market_evidence_symbol_seq
+                ON market_evidence_states(symbol, seq DESC)""")
 
     @staticmethod
     def _migrate(connection: sqlite3.Connection) -> None:
-        """Idempotent DDL append for a database created before a column existed.
+        """Transactional identity migration plus nullable schema growth.
 
         ``CREATE TABLE IF NOT EXISTS`` is a no-op on an existing table, so a live 3-day history opened
         by a newer build would otherwise lack ``bar_flow_json`` / ``range_vol_json`` and every append
@@ -233,33 +378,172 @@ class SqliteObservationSnapshotStore:
         stay valid unrewritten — a pre-column row honestly reports "not recorded" rather than a
         fabricated reading. New summary columns are appended to this list, never inserted mid-table.
         """
-        columns = {
-            row["name"]
-            for row in connection.execute("PRAGMA table_info(observation_snapshots)").fetchall()
-        }
-        for column in ("bar_flow_json", "range_vol_json", "trend_json"):
+        # Inspect/rebuild before any additive ALTER. Unsupported schemas fail atomically.
+        SqliteObservationSnapshotStore._migrate_identity(connection)
+        columns = {row["name"] for row in connection.execute(
+            "PRAGMA table_info(observation_snapshots)"
+        )}
+        for column, kind in (
+            ("bar_flow_json", "TEXT"), ("range_vol_json", "TEXT"), ("trend_json", "TEXT"),
+            ("index_price", "REAL"), ("obi_json", "TEXT"), ("tick_as_of", "REAL"),
+            ("market_view_json", "TEXT"), ("condition_witnesses_json", "TEXT"),
+            ("written_at", "REAL"), ("visible_at", "REAL"),
+        ):
             if column not in columns:
-                connection.execute(
-                    f"ALTER TABLE observation_snapshots ADD COLUMN {column} TEXT"
-                )
-        if "index_price" not in columns:
-            connection.execute(
-                "ALTER TABLE observation_snapshots ADD COLUMN index_price REAL"
-            )
-        if "obi_json" not in columns:
-            connection.execute(
-                "ALTER TABLE observation_snapshots ADD COLUMN obi_json TEXT"
-            )
-        if "tick_as_of" not in columns:
-            connection.execute(
-                "ALTER TABLE observation_snapshots ADD COLUMN tick_as_of REAL"
-            )
-        if "market_view_json" not in columns:
-            connection.execute(
-                "ALTER TABLE observation_snapshots ADD COLUMN market_view_json TEXT"
-            )
+                connection.execute(f"ALTER TABLE observation_snapshots ADD COLUMN {column} {kind}")
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_observation_snapshots_unsealed
+            ON observation_snapshots(visible_at)
+            WHERE visible_at IS NULL AND written_at IS NOT NULL
+        """)
+
+    @staticmethod
+    def _migrate_identity(connection: sqlite3.Connection) -> None:
+        table = "observation_snapshots"
+        indexes = connection.execute(f"PRAGMA index_list({table})").fetchall()
+        old = []
+        current = False
+        for index in indexes:
+            if not index["unique"]:
+                continue
+            name = index["name"].replace('"', '""')
+            keys = tuple(row["name"] for row in connection.execute(f'PRAGMA index_info("{name}")'))
+            if keys == ("symbol", "observed_at"):
+                old.append(index)
+            if keys == ("symbol", "observed_at", "frame_id") and not index["partial"]:
+                current = True
+        if not old:
+            if not current:
+                raise ValueError("unsupported observation identity schema")
+            return
+        sql = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()[0]
+        pattern = r"\bUNIQUE\s*\(\s*symbol\s*,\s*observed_at\s*\)"
+        # Match SQL code only, never a future column's literal/default or a comment.
+        masked = re.sub(
+            r"'(?:(?:'')|[^'])*'|\"(?:(?:\"\")|[^\"])*\"|`[^`]*`|\[[^\]]*\]|--[^\r\n]*|/\*[\s\S]*?\*/",
+            lambda match: " " * len(match.group()), sql,
+        )
+        matches = list(re.finditer(pattern, masked, re.I))
+        if len(old) != 1 or old[0]["origin"] != "u" or len(matches) != 1:
+            raise ValueError("unsupported legacy observation identity constraint")
+        info = connection.execute(f"PRAGMA table_xinfo({table})").fetchall()
+        if any(row["hidden"] for row in info):
+            raise ValueError("unsupported generated observation column")
+        # A table rebuild must not rewrite/cascade foreign objects. Refuse them before DDL.
+        objects = connection.execute("SELECT type, name, tbl_name, sql FROM sqlite_master").fetchall()
+        for obj in objects:
+            if obj["type"] == "table":
+                name = obj["name"].replace('"', '""')
+                refs = connection.execute(f'PRAGMA foreign_key_list("{name}")').fetchall()
+                if any(obj["name"] == table or ref["table"].lower() == table for ref in refs):
+                    raise ValueError("unsupported observation foreign-key dependency")
+            if obj["type"] == "view" and re.search(r"\bobservation_snapshots\b", obj["sql"] or "", re.I):
+                raise ValueError("unsupported observation view dependency")
+        auxiliary = [obj["sql"] for obj in objects
+                     if obj["tbl_name"] == table and obj["type"] in ("index", "trigger") and obj["sql"]]
+        sequence = connection.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone()
+        match = matches[0]
+        replacement = sql[:match.start()] + "UNIQUE (symbol, observed_at, frame_id)" + sql[match.end():]
+        replacement, count = re.subn(
+            r'^(CREATE\s+TABLE\s+)(?:"observation_snapshots"|observation_snapshots)(?=\s*\()',
+            r'\1observation_snapshots_s11_migration', replacement, count=1, flags=re.I,
+        )
+        if count != 1:
+            raise ValueError("unsupported observation CREATE TABLE syntax")
+        connection.execute(replacement)
+        names = ",".join('"' + row["name"].replace('"', '""') + '"' for row in info)
+        connection.execute(f"INSERT INTO observation_snapshots_s11_migration ({names}) SELECT {names} FROM {table}")
+        connection.execute(f"DROP TABLE {table}")
+        connection.execute(f"ALTER TABLE observation_snapshots_s11_migration RENAME TO {table}")
+        for statement in auxiliary:
+            connection.execute(statement)
+        if sequence is not None:
+            connection.execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name=?", (sequence[0], table))
+
+    def _seal_visibility(self, connection: sqlite3.Connection) -> None:
+        """Attest already-committed source rows, taking the write fence BEFORE the clock."""
+        if connection.in_transaction:
+            raise RuntimeError("visibility sealing requires a committed source transaction")
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            pending = connection.execute("""SELECT 1 FROM observation_snapshots
+                WHERE visible_at IS NULL AND written_at IS NOT NULL
+                  AND typeof(written_at) IN ('real', 'integer') LIMIT 1""").fetchone()
+            if pending is None and connection.execute(
+                "SELECT 1 FROM market_evidence_states WHERE visible_at IS NULL LIMIT 1"
+            ).fetchone() is None:
+                connection.commit()
+                return  # An exact retry or reopen must not advance the physical fence.
+            sealed = _epoch(self._knowledge_clock(), "knowledge_clock")
+            attest_visibility_clock(connection, "observation_snapshots", sealed)
+            connection.execute("""
+                UPDATE observation_snapshots
+                SET visible_at = MAX(?, written_at, captured_at, observed_at)
+                WHERE visible_at IS NULL AND written_at IS NOT NULL
+                  AND typeof(written_at) IN ('real', 'integer')
+            """, (sealed,))
+            connection.execute("""
+                UPDATE market_evidence_states SET visible_at=MAX(?, written_at, as_of)
+                WHERE visible_at IS NULL
+            """, (sealed,))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+
+    def _seal_after_commit(self, connection: sqlite3.Connection) -> None:
+        try:
+            self._seal_visibility(connection)
+        except Exception:
+            logger.warning("observation committed but visibility remains unsealed", exc_info=True)
 
     # -- write ---------------------------------------------------------------
+
+    def record_market_evidence(self, state: MarketEvidenceState) -> bool:
+        """Append a real state transition; repeated polls do not add confirmations.
+
+        Shares the existing post-COMMIT visibility fence. An unsealed committed
+        transition participates in dedup/recovery but remains invisible to readers.
+        """
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute("""SELECT state_digest, as_of FROM market_evidence_states
+                WHERE symbol=? ORDER BY seq DESC LIMIT 1""", (state.symbol,)).fetchone()
+            as_of = _epoch(state.as_of, "as_of")
+            if prior is not None and as_of < prior["as_of"]:
+                raise ValueError("market evidence transition is out of order")
+            if prior is not None and prior["state_digest"] == state.digest:
+                connection.commit()
+                self._seal_after_commit(connection)
+                return False
+            if prior is not None and prior["state_digest"] != state.previous_state_digest:
+                raise ValueError("market evidence ancestry conflict")
+            written_at = _epoch(self._knowledge_clock(), "knowledge_clock")
+            attest_visibility_clock(connection, "observation_snapshots", written_at)
+            connection.execute("""INSERT INTO market_evidence_states
+                (symbol,as_of,state_digest,previous_digest,reason,payload_json,written_at)
+                VALUES (?,?,?,?,?,?,?)""", (
+                    state.symbol, as_of, state.digest, state.previous_state_digest,
+                    state.transition_reason,
+                    json.dumps(state.payload(), sort_keys=True, separators=(",", ":"), allow_nan=False),
+                    written_at,
+                ))
+            connection.commit()
+            self._seal_after_commit(connection)
+            return True
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
+    def latest_market_evidence(self, symbol: str, *, as_of: datetime) -> Optional[MarketEvidenceState]:
+        with self._connect() as connection:
+            rows = market_evidence_history(connection, symbol=symbol, as_of=as_of, limit=1)
+        return MarketEvidenceState.from_payload(rows[0]["state"]) if rows else None
 
     def record(
         self,
@@ -283,11 +567,12 @@ class SqliteObservationSnapshotStore:
         obi_json: Optional[str] = None,
         tick_as_of: Optional[datetime] = None,
         market_view_json: Optional[str] = None,
+        condition_witnesses_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
 
-        Idempotent: a duplicate ``(symbol, observed_at)`` (a crash-replayed scan tick with the same
-        coherent watermark) is an ``INSERT OR IGNORE`` no-op and returns False. ``mark_price``,
+        Idempotent: a duplicate ``(symbol, observed_at, frame_id)`` (a crash-replayed scan tick with the same
+        coherent watermark and frame) is a no-op and returns False. A changed frame appends a revision. ``mark_price``,
         ``bar_flow_json`` and ``range_vol_json`` are the nullable fields — a symbol whose mark graded
         non-VALID still gets a row (with the health diagnosis explaining why), so the observation plane
         is never blank for a degraded symbol, and a producer that derived no flow / range-vol facts
@@ -301,18 +586,33 @@ class SqliteObservationSnapshotStore:
             raise ValueError("frame_id must be non-empty")
         connection = self._connect()
         try:
+            connection.execute("BEGIN IMMEDIATE")
+            observed_epoch = _epoch(observed_at, "observed_at")
+            if connection.execute(
+                "SELECT 1 FROM observation_snapshots WHERE symbol=? AND observed_at=? AND frame_id=?",
+                (normalized, observed_epoch, frame),
+            ).fetchone() is not None:
+                connection.commit()
+                self._seal_after_commit(connection)
+                return False
+            written_at = _epoch(self._knowledge_clock(), "knowledge_clock")
+            # Persist the actual observation before any source/event visibility floor.
+            # A post-COMMIT clock regression must not make a descendant visible earlier.
+            attest_visibility_clock(connection, "observation_snapshots", written_at)
             cursor = connection.execute(
                 """
-                INSERT OR IGNORE INTO observation_snapshots (
+                INSERT INTO observation_snapshots (
                     symbol, observed_at, captured_at, frame_id, mark_price, data_health,
                     regime, overlays, condition_evidence, condition_revision,
                     level_book_quality, levels_json, bar_flow_json, range_vol_json,
-                    trend_json, index_price, obi_json, tick_as_of, market_view_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trend_json, index_price, obi_json, tick_as_of, market_view_json,
+                    condition_witnesses_json, written_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, observed_at, frame_id) DO NOTHING
                 """,
                 (
                     normalized,
-                    _epoch(observed_at, "observed_at"),
+                    observed_epoch,
                     _epoch(captured_at, "captured_at"),
                     frame,
                     _finite_or_none(mark_price),
@@ -330,138 +630,103 @@ class SqliteObservationSnapshotStore:
                     None if obi_json is None else str(obi_json),
                     None if tick_as_of is None else _epoch(tick_as_of, "tick_as_of"),
                     None if market_view_json is None else str(market_view_json),
+                    None if condition_witnesses_json is None else str(condition_witnesses_json),
+                    written_at,
                 ),
             )
-            return cursor.rowcount > 0
+            inserted = cursor.rowcount > 0
+            connection.commit()
+            self._seal_after_commit(connection)
+            return inserted
+        except BaseException:
+            connection.rollback()
+            raise
         finally:
             connection.close()
 
     # -- read ----------------------------------------------------------------
 
-    def latest(self, symbol: str) -> Optional[ObservationSnapshotRow]:
-        """The most recent observation summary for ``symbol`` (highest ``observed_at``), or None."""
-        normalized = symbol.strip().upper()
+    def latest(self, symbol: str, *, as_of: Optional[datetime] = None) -> Optional[ObservationSnapshotRow]:
+        """Latest sealed revision by watermark, capture, sequence; optional knowledge cut."""
         with self._connect() as connection:
-            row = connection.execute(
-                """
-                SELECT * FROM observation_snapshots
-                WHERE symbol = ?
-                ORDER BY observed_at DESC
-                LIMIT 1
-                """,
-                (normalized,),
-            ).fetchone()
-        return _row_to_summary(row) if row is not None else None
+            rows = latest_observation_rows(connection, symbol=symbol, as_of=as_of)
+        return _row_to_summary(rows[0]) if rows else None
 
-    def latest_all(self) -> List[ObservationSnapshotRow]:
-        """The most recent summary for every symbol, ascending by symbol (the dashboard grid).
-
-        ``seq`` is a monotonic autoincrement, so ``MAX(seq)`` per symbol is the last-inserted (=
-        latest ``observed_at``) row for that symbol — the always-visible current observation.
-        """
+    def latest_all(self, *, as_of: Optional[datetime] = None) -> List[ObservationSnapshotRow]:
+        """Latest sealed revision per symbol; late history cannot replace newer observations."""
         with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT * FROM observation_snapshots
-                WHERE seq IN (SELECT MAX(seq) FROM observation_snapshots GROUP BY symbol)
-                ORDER BY symbol ASC
-                """
-            ).fetchall()
+            rows = latest_observation_rows(connection, as_of=as_of)
         return [_row_to_summary(row) for row in rows]
+
+    def iter_recent(
+        self, symbol: str, *, as_of: datetime, since: datetime,
+    ) -> Generator[ObservationSnapshotRow, None, None]:
+        """Stream all visible revisions captured in [since, as_of], newest capture first.
+
+        The same snapshot covers the whole scan; batches are 128 rows, with no total
+        row cap. Market/capture/write/visibility clocks are bounded before returning
+        evidence. Legacy unknown physical clocks retain captured-at fallback.
+        Use ``with contextlib.closing(store.iter_recent(...)) as rows`` when breaking
+        early so the generator releases its read cursor, savepoint and pooled handle.
+        """
+        lower = _epoch(since, "since")
+        clause, args = _observation_visibility(as_of)
+        connection = self._connect()
+        try:
+            with observation_read_snapshot(connection) as cursor:
+                cursor.execute(f"""
+                    SELECT * FROM observation_snapshots
+                    WHERE symbol=? AND captured_at>=? AND {clause}
+                    ORDER BY captured_at DESC, seq DESC
+                """, (symbol.strip().upper(), lower, *args))
+                while rows := cursor.fetchmany(128):
+                    for row in rows:
+                        yield _row_to_summary(row)
+        finally:
+            connection.close()
 
     def marks_after(
         self, symbol: str, after: datetime, *, until: Optional[datetime] = None
     ) -> List[Tuple[datetime, float]]:
-        """The observed ``(observed_at, mark_price)`` pairs for ``symbol`` in ``(after, until]``.
+        """One latest visible revision per watermark in (after, until].
 
-        The post-hoc exit-review markout plane (:mod:`auto_trade.learn.exit_review`) reads this: after
-        a position closes, its markout is the price CONTINUATION the bot observed AFTER the exit, and
-        the only durable per-symbol price series the bot recorded is this observation plane's marks.
-        Rows are filtered to ``observed_at`` STRICTLY greater than ``after`` (the close instant — the
-        same ``open_time > closed_at`` post-exit exclusion :func:`compute_markout` applies) and, when
-        ``until`` is given, at-or-before it (a point-in-time upper bound so a review at ``now`` never
-        reads a mark stamped after ``now``). The physical ``captured_at`` clock is bounded by the
-        same cut: a late/backfilled mark may keep its market event time, but it cannot appear before
-        the process actually knew it. Only rows with a non-NULL ``mark_price`` are returned (a
-        degraded-mark row carries no price continuation). Ascending by ``observed_at``.
-
-        This is a pure read of already-observed marks — never a re-derivation. The consumer wraps each
-        mark as the close of a post-exit price point; nothing here judges or re-computes anything.
+        Filter knowledge clocks BEFORE ranking. A newly abstained mark supersedes an
+        older price, so NULL filtering happens AFTER ranking (no resurrection).
         """
-        normalized = symbol.strip().upper()
-        lower = _epoch(after, "after")
-        upper = None if until is None else _epoch(until, "until")
+        clause, args = _observation_visibility(until)
         with self._connect() as connection:
-            if upper is None:
-                rows = connection.execute(
-                    """
-                    SELECT observed_at, mark_price FROM observation_snapshots
-                    WHERE symbol = ? AND observed_at > ? AND mark_price IS NOT NULL
-                    ORDER BY observed_at ASC
-                    """,
-                    (normalized, lower),
-                ).fetchall()
-            else:
-                rows = connection.execute(
-                    """
-                    SELECT observed_at, mark_price FROM observation_snapshots
-                    WHERE symbol = ? AND observed_at > ? AND observed_at <= ?
-                      AND captured_at <= ?
-                      AND mark_price IS NOT NULL
-                    ORDER BY observed_at ASC
-                    """,
-                    (normalized, lower, upper, upper),
-                ).fetchall()
+            rows = connection.execute(f"""
+                SELECT observed_at, mark_price FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY observed_at ORDER BY captured_at DESC, seq DESC
+                    ) AS revision_rank FROM observation_snapshots
+                    WHERE symbol=? AND observed_at>? AND {clause}
+                ) WHERE revision_rank=1 AND mark_price IS NOT NULL ORDER BY observed_at
+            """, (symbol.strip().upper(), _epoch(after, "after"), *args)).fetchall()
         return [(_aware(row["observed_at"]), float(row["mark_price"])) for row in rows]
 
     def marks_by_tick(
-        self,
-        symbols: Sequence[str],
-        after: datetime,
-        *,
-        until: datetime,
+        self, symbols: Sequence[str], after: datetime, *, until: datetime,
     ) -> List[Tuple[datetime, str, float]]:
-        """``(tick_as_of, symbol, mark_price)`` rows in ``(after, until]``, for a covariance panel.
-
-        S07 (R4 §2-c item 1: "공분산은 동기화된 손익에서 추정하고"). A cross-symbol covariance is
-        only legitimate when the readings share a clock, and ``observed_at`` does NOT: the scan lane
-        reads its clock once per symbol, so per-symbol capture drifts seconds-to-tens-of-seconds
-        inside one tick. ``tick_as_of`` is the tick's own start coordinate — identical for every
-        symbol of that tick — so grouping on it is what makes the returns synchronous. Rows whose
-        ``tick_as_of`` was never written (pre-column history) are excluded rather than approximated
-        by ``observed_at``.
-
-        POINT-IN-TIME HONEST, exactly as :meth:`marks_after`: both the market coordinate
-        (``tick_as_of``) and the physical knowledge clock (``captured_at``) are bounded by ``until``,
-        so an estimate made at ``now`` can never read a mark the process learned afterwards. This is
-        a pure read of already-observed marks — the return series and the covariance are derived by
-        the risk layer (``risk/joint_allocation``), never here.
-
-        Ascending by ``(tick_as_of, symbol)`` so the caller's panel is deterministic.
-        """
+        """One visible snapshot per symbol/tick, with all clocks filtered before ranking."""
         normalized = sorted({symbol.strip().upper() for symbol in symbols})
         if not normalized:
             return []
-        lower = _epoch(after, "after")
-        upper = _epoch(until, "until")
+        clause, args = _observation_visibility(until)
         placeholders = ",".join("?" for _ in normalized)
         with self._connect() as connection:
-            rows = connection.execute(
-                f"""
-                SELECT tick_as_of, symbol, mark_price FROM observation_snapshots
-                WHERE symbol IN ({placeholders})
-                  AND tick_as_of IS NOT NULL
-                  AND tick_as_of > ? AND tick_as_of <= ?
-                  AND captured_at <= ?
-                  AND mark_price IS NOT NULL
-                ORDER BY tick_as_of ASC, symbol ASC
-                """,
-                (*normalized, lower, upper, upper),
-            ).fetchall()
-        return [
-            (_aware(row["tick_as_of"]), str(row["symbol"]), float(row["mark_price"]))
-            for row in rows
-        ]
+            rows = connection.execute(f"""
+                SELECT tick_as_of, symbol, mark_price FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY symbol, tick_as_of
+                        ORDER BY observed_at DESC, captured_at DESC, seq DESC
+                    ) AS revision_rank FROM observation_snapshots
+                    WHERE symbol IN ({placeholders}) AND tick_as_of>? AND tick_as_of<=?
+                      AND {clause}
+                ) WHERE revision_rank=1 AND mark_price IS NOT NULL
+                ORDER BY tick_as_of, symbol
+            """, (*normalized, _epoch(after, "after"), _epoch(until, "until"), *args)).fetchall()
+        return [(_aware(row["tick_as_of"]), str(row["symbol"]), float(row["mark_price"])) for row in rows]
 
     # -- retention -----------------------------------------------------------
 
@@ -525,6 +790,9 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
             if "tick_as_of" in row.keys() and row["tick_as_of"] is not None
             else None
         ),
+        condition_witnesses_json=(row["condition_witnesses_json"] if "condition_witnesses_json" in row.keys() else None),
+        written_at=(_aware(row["written_at"]) if "written_at" in row.keys() and row["written_at"] is not None else None),
+        visible_at=(_aware(row["visible_at"]) if "visible_at" in row.keys() and row["visible_at"] is not None else None),
         market_view_json=(
             row["market_view_json"] if "market_view_json" in row.keys() else None
         ),
@@ -547,4 +815,6 @@ __all__ = [
     "ObservationSnapshotConfig",
     "ObservationSnapshotRow",
     "SqliteObservationSnapshotStore",
+    "latest_observation_rows",
+    "observation_read_snapshot",
 ]

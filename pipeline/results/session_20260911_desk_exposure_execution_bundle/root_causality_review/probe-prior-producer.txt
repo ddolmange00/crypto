@@ -1,0 +1,11 @@
+ACTUAL_PRIOR_PRODUCER {"original_budget": 100.0, "capacity": {"thesis_root_id": "thesis-next", "as_of": "2026-07-16 12:04:02+00:00", "portfolio_version": 0, "availability": "unavailable", "initial_risk_budget_cash": null, "loss_high_water_cash": null, "active_stop_risk_cash": null, "pending_risk_cash": null, "remaining_cost_tail_cash": null, "source_scenario_id": "scenario-next", "source_thesis_id": "thesis-next"}, "remaining_with_doubled_current_policy": null}
+F
+================================== FAILURES ===================================
+_______ test_actual_prior_binding_producer_cannot_reset_original_budget _______
+pipeline\results\session_20260911_desk_exposure_execution_bundle\root_causality_review\test_root_refute.py:166: in test_actual_prior_binding_producer_cannot_reset_original_budget
+    assert capacity.availability != "new" and remaining <= original_budget
+                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: '<=' not supported between instances of 'NoneType' and 'float'
+=========================== short test summary info ===========================
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/root_causality_review/test_root_refute.py::test_actual_prior_binding_producer_cannot_reset_original_budget
+1 failed, 4 deselected in 1.11s

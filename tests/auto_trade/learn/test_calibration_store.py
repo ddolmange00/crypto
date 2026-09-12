@@ -1584,3 +1584,267 @@ def test_published_edge_prices_the_cost_tail_in_its_lower_bound(tmp_path):
     assert edge.net_r_lcb == pytest.approx(edge.gross_r_lcb - edge.cost_r_tail)
     assert edge.net_r_lcb < stats.shrunk_lcb  # the tail premium bit
     assert edge.net_r_lcb <= edge.net_r_mean
+
+
+# ── U2-1: 표본 단위 = 캠페인 에피소드 (분할 불변) ─────────────────────────────
+
+
+@dataclass
+class CampaignShadowFillReader(StaticShadowFillReader):
+    """A fill reader that ALSO carries the recorded campaign relation (the effect store does)."""
+
+    campaigns: tuple[dict, ...] = ()
+
+    def read_trade_campaigns(self, *, as_of: datetime):
+        return self.campaigns
+
+
+def _closed_position(
+    position_id: str,
+    *,
+    opened_at: datetime,
+    closed_at: datetime,
+    net_r: float,
+    risk_cash: float,
+    cost_r: float = 0.02,
+) -> tuple[ShadowFillRecord, ...]:
+    """One fully closed position: a funded ENTRY and the REDUCE that realizes it."""
+    return (
+        _fill(
+            f"{position_id}-entry",
+            OrderAction.ENTRY,
+            1.0,
+            opened_at,
+            net_r=None,
+            position_id=position_id,
+            initial_risk_cash=risk_cash,
+        ),
+        _fill(
+            f"{position_id}-exit",
+            OrderAction.REDUCE,
+            1.0,
+            closed_at,
+            net_r=net_r,
+            position_id=position_id,
+            initial_risk_cash=risk_cash,
+            fee_quote=cost_r * risk_cash,
+        ),
+    )
+
+
+def _cell_statistics(tmp_path, name, fills, campaigns=()):
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / f"{name}.sqlite3", config=_config()
+    )
+    reader = CampaignShadowFillReader(tuple(fills), [], tuple(campaigns))
+    store.refresh_from_shadow_fills(reader, as_of=NOW)
+    key = CellKey("A_pullback_swing", "trend", Side.LONG, "swing")
+    with store._connect() as connection:
+        observations = store._observations(connection, key, NOW)
+    return store, observations
+
+
+def _profit_factor(episodes):
+    """PF on the SAME grain the cell samples: sum of winning R over |sum of losing R|."""
+    wins = sum(episode.net_r for episode in episodes if episode.net_r > 0)
+    losses = -sum(episode.net_r for episode in episodes if episode.net_r < 0)
+    return wins / losses if losses > 0 else None
+
+
+def _split_campaign_fills(*, legs: int, opened_at: datetime, closed_at: datetime):
+    """One winning campaign legged into ``legs`` equal-R positions spanning [opened, closed]."""
+    span = (closed_at - opened_at) / legs
+    fills: list[ShadowFillRecord] = []
+    position_ids: list[str] = []
+    for index in range(legs):
+        position_id = f"camp-win-{index:03d}:leg1:BTCUSDT:LONG"
+        position_ids.append(position_id)
+        leg_open = opened_at + span * index
+        fills.extend(
+            _closed_position(
+                position_id,
+                opened_at=leg_open,
+                closed_at=leg_open + span,
+                net_r=1.0,
+                risk_cash=100.0 / legs,
+            )
+        )
+    campaign = {
+        "trade_campaign_id": "camp-win",
+        "layers": [
+            {"parent_position_id": position_id} for position_id in position_ids
+        ],
+    }
+    return tuple(fills), (campaign,)
+
+
+def test_campaign_split_moves_the_cell_mean_when_rows_are_the_sample_unit(tmp_path):
+    """The defect this slice closes, made executable (U2-1, reviewer counter-example).
+
+    Three independent outcomes -1R, -1R, +1R average -0.333R. Legging the WINNER into 100 equal-R
+    positions changes no cash whatsoever, yet a mean taken over position ROWS reports +0.961R — the
+    cell's measured edge becomes a function of how the campaign happened to be cut. Without the
+    campaign relation there is nothing to group by, so this is what the row grain still produces.
+    """
+    losers = (
+        _closed_position(
+            "lossA:leg1:BTCUSDT:LONG",
+            opened_at=NOW - timedelta(hours=9),
+            closed_at=NOW - timedelta(hours=8),
+            net_r=-1.0,
+            risk_cash=100.0,
+        )
+        + _closed_position(
+            "lossB:leg1:BTCUSDT:LONG",
+            opened_at=NOW - timedelta(hours=7),
+            closed_at=NOW - timedelta(hours=6),
+            net_r=-1.0,
+            risk_cash=100.0,
+        )
+    )
+    split, _campaigns = _split_campaign_fills(
+        legs=100,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+    )
+
+    _store, ungrouped = _cell_statistics(tmp_path, "ungrouped", losers + split)
+    store = _store
+    stats = store._statistics(ungrouped)
+
+    assert len(ungrouped) == 102
+    assert stats is not None
+    assert stats.raw_net_r == pytest.approx(98.0 / 102.0)  # +0.9608, not -0.3333
+
+
+def test_campaign_episode_grain_is_invariant_to_how_the_campaign_was_legged(tmp_path):
+    """Same cash, 1 position or 100: expectancy, PF, variance-fed LCB and n_eff must not move.
+
+    The winning campaign is the SAME +100 quote on the SAME 100 risk over the SAME interval; only
+    the number of rows it arrived in differs. Every statistic is asserted, not just the mean,
+    because the LCB (variance) and ``n_eff`` are what the graduation gates actually read.
+    """
+    losers = (
+        _closed_position(
+            "lossA:leg1:BTCUSDT:LONG",
+            opened_at=NOW - timedelta(hours=9),
+            closed_at=NOW - timedelta(hours=8),
+            net_r=-1.0,
+            risk_cash=100.0,
+        )
+        + _closed_position(
+            "lossB:leg1:BTCUSDT:LONG",
+            opened_at=NOW - timedelta(hours=7),
+            closed_at=NOW - timedelta(hours=6),
+            net_r=-1.0,
+            risk_cash=100.0,
+        )
+    )
+    whole = _closed_position(
+        "camp-win-000:leg1:BTCUSDT:LONG",
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=1.0,
+        risk_cash=100.0,
+    )
+    split, campaigns = _split_campaign_fills(
+        legs=100,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+    )
+
+    unsplit_store, unsplit_rows = _cell_statistics(
+        tmp_path, "unsplit", losers + whole
+    )
+    split_store, split_rows = _cell_statistics(
+        tmp_path, "split", losers + split, campaigns
+    )
+
+    assert len(unsplit_rows) == 3 and len(split_rows) == 102
+    unsplit_episodes = unsplit_store._episodes(unsplit_rows)
+    split_episodes = split_store._episodes(split_rows)
+    assert len(unsplit_episodes) == 3 and len(split_episodes) == 3
+
+    unsplit_stats = unsplit_store._statistics(unsplit_rows)
+    split_stats = split_store._statistics(split_rows)
+    assert unsplit_stats is not None and split_stats is not None
+
+    # Expectancy: the honest -1/3, unchanged by the legging.
+    assert unsplit_stats.raw_net_r == pytest.approx(-1.0 / 3.0)
+    assert split_stats.raw_net_r == pytest.approx(unsplit_stats.raw_net_r)
+    # Cost, the variance-fed lower bound, the shrunk point estimate and n_eff all follow.
+    assert split_stats.mean_cost_r == pytest.approx(unsplit_stats.mean_cost_r)
+    assert split_stats.cost_r_tail == pytest.approx(unsplit_stats.cost_r_tail)
+    assert split_stats.shrunk_net_r == pytest.approx(unsplit_stats.shrunk_net_r)
+    assert split_stats.shrunk_lcb == pytest.approx(unsplit_stats.shrunk_lcb)
+    assert split_stats.n_eff == pytest.approx(unsplit_stats.n_eff)
+    # PF on the same grain: +1R of wins against 2R of losses either way.
+    assert _profit_factor(split_episodes) == pytest.approx(
+        _profit_factor(unsplit_episodes)
+    )
+    assert _profit_factor(unsplit_episodes) == pytest.approx(0.5)
+
+
+def test_split_campaign_episode_carries_every_member_row_in_the_proof_digest(tmp_path):
+    """Aggregating the VALUE must not erase WHICH rows produced it.
+
+    A re-legged campaign is a different sample even when its aggregate is identical, so the episode
+    keeps every member ``position_id`` and the data digest — what a monotonicity proof binds to —
+    differs between the two leggings even though the statistics do not.
+    """
+    opened_at, closed_at = NOW - timedelta(hours=5), NOW - timedelta(hours=4)
+    whole = _closed_position(
+        "camp-win-000:leg1:BTCUSDT:LONG",
+        opened_at=opened_at,
+        closed_at=closed_at,
+        net_r=1.0,
+        risk_cash=100.0,
+    )
+    split, campaigns = _split_campaign_fills(
+        legs=4, opened_at=opened_at, closed_at=closed_at
+    )
+
+    unsplit_store, unsplit_rows = _cell_statistics(
+        tmp_path, "digest-unsplit", whole
+    )
+    split_store, split_rows = _cell_statistics(
+        tmp_path, "digest-split", split, campaigns
+    )
+
+    (episode,) = split_store._episodes(split_rows)
+    assert episode.episode_id == "camp-win"
+    assert len(episode.position_ids) == 4
+    assert episode.net_r == pytest.approx(1.0)
+    assert episode.opened_at == unsplit_rows[0]["opened_at"]
+    assert episode.observed_at == unsplit_rows[0]["observed_at"]
+    assert split_store._data_digest(split_rows) != unsplit_store._data_digest(
+        unsplit_rows
+    )
+
+
+def test_legacy_rows_without_a_recorded_risk_denominator_stay_position_episodes(tmp_path):
+    """No campaign relation (and no ``risk_cash``) → the pre-slice grain, byte-for-byte."""
+    store, rows = _cell_statistics(
+        tmp_path,
+        "legacy",
+        _closed_position(
+            "solo:leg1:BTCUSDT:LONG",
+            opened_at=NOW - timedelta(hours=3),
+            closed_at=NOW - timedelta(hours=2),
+            net_r=0.5,
+            risk_cash=100.0,
+        ),
+    )
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE calibration_observations SET risk_cash = NULL, episode_id = NULL"
+        )
+        connection.commit()
+        legacy = store._observations(connection, CellKey(
+            "A_pullback_swing", "trend", Side.LONG, "swing"
+        ), NOW)
+
+    (episode,) = store._episodes(legacy)
+    assert episode.episode_id == "solo:leg1:BTCUSDT:LONG"
+    assert episode.position_ids == ("solo:leg1:BTCUSDT:LONG",)
+    assert episode.net_r == pytest.approx(0.5)

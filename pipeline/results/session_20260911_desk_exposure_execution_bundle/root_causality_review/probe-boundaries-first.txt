@@ -1,0 +1,16 @@
+FFUTURE_EVENT {'fence': [(1784203380.0,)], 'receipt': [(1784289780.0, 1784289780.0)], 'samples': 4}
+.EXACT_NOOP {'clock_delta': 0, 'availability': 'new'}
+.SOURCE_ROLLBACK {'samples': 1, 'database_unchanged': True}
+.SEAL_REOPEN {'at_original_cutoff': 'unavailable', 'at_reopen_cutoff': 'new', 'receipt': [(1784203380.0, 1784203381.0)]}
+.
+================================== FAILURES ===================================
+___________ test_setup_before_actual_order_abandon_is_not_successor ___________
+pipeline\results\session_20260911_desk_exposure_execution_bundle\root_causality_review\test_root_boundaries.py:30: in test_setup_before_actual_order_abandon_is_not_successor
+    assert effects.resume_entry_or_abandon(order.client_order_id, clock[0], lease,
+E   AssertionError: assert 'reservation_expired' == 'scenario_invalidated'
+E     
+E     - scenario_invalidated
+E     + reservation_expired
+=========================== short test summary info ===========================
+FAILED pipeline/results/session_20260911_desk_exposure_execution_bundle/root_causality_review/test_root_boundaries.py::test_setup_before_actual_order_abandon_is_not_successor
+1 failed, 4 passed in 1.84s

@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from auto_trade.entry.invalidation import (
+    ClosedBarTerminalEvaluator,
+    InvalidationEvaluatorRegistry,
+    closed_boundary_invalidation_evaluator,
+)
 from auto_trade.entry.trigger import mark_inside_band_evaluator
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
@@ -330,8 +337,92 @@ def test_l2_wires_owned_evaluators_and_is_observed() -> None:
     """
     assert TRIGGER_EVALUATORS == {_TRIGGER_KEY: mark_inside_band_evaluator}
     assert INVALIDATION_EVALUATORS == {
-        _INVALIDATION_RULE: naked_poc_magnet_invalidation_evaluator,
+        _INVALIDATION_RULE: ClosedBarTerminalEvaluator(naked_poc_magnet_invalidation_evaluator, context_bars=0),
     }
     assert SPEC.state is StrategyState.PASSIVE_OBSERVE
     assert SPEC.state.runs_detectors and not SPEC.state.may_materialize
     assert SPEC.disabled_reason == ""
+
+
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+@pytest.mark.parametrize("event_kind", ("boundary_break", "poc_touch"))
+@pytest.mark.parametrize("close_offset_minutes", (-15, 0, 15))
+def test_production_terminal_registry_preserves_postbirth_events_after_recovery(
+    side, event_kind, close_offset_minutes
+):
+    scenario = _scenario(side)
+    event_open = NOW + timedelta(minutes=close_offset_minutes - 15)
+    if event_kind == "boundary_break":
+        prices = (100.0, 100.5, 98.5, 99.0) if side is Side.LONG else (102.0, 104.0, 102.0, 103.5)
+    else:
+        prices = (101.0, 102.1, 100.9, 101.5) if side is Side.LONG else (100.9, 101.0, 100.1, 100.5)
+    event_bar = _m15(event_open, *prices)
+    clean_prices = (101.0, 101.5, 100.5, 101.0) if side is Side.LONG else (102.0, 102.5, 101.5, 102.0)
+    clean = _m15(max(NOW, event_bar.close_time), *clean_prices)
+    snapshot = _candle_snapshot((event_bar, clean), clean.close_time)
+    registry = InvalidationEvaluatorRegistry(INVALIDATION_EVALUATORS)
+
+    assert registry.evaluate_since_creation(scenario, scenario.legs[0], snapshot) is (
+        close_offset_minutes > 0
+    )
+    # Entry folds events; direct evaluation still sees a recovered current close
+    # and retains only the already-existing postbirth POC consumption rule.
+    expected_current = event_kind == "poc_touch" and close_offset_minutes > 0
+    assert naked_poc_magnet_invalidation_evaluator(scenario, scenario.legs[0], snapshot) is expected_current
+    assert registry.evaluate(scenario, scenario.legs[0], snapshot) is expected_current
+    assert closed_boundary_invalidation_evaluator(scenario, scenario.legs[0], snapshot) is False
+
+
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+@pytest.mark.parametrize("close_offset_minutes", (0, 15))
+def test_production_terminal_birth_bound_with_no_recovery_bar(side, close_offset_minutes):
+    scenario = _scenario(side)
+    prices = (100.0, 100.5, 98.5, 99.0) if side is Side.LONG else (102.0, 104.0, 102.0, 103.5)
+    bar = _m15(NOW + timedelta(minutes=close_offset_minutes - 15), *prices)
+    snapshot = _candle_snapshot((bar,), bar.close_time)
+    registry = InvalidationEvaluatorRegistry(INVALIDATION_EVALUATORS)
+    assert registry.evaluate(scenario, scenario.legs[0], snapshot) is True
+    assert registry.evaluate_since_creation(scenario, scenario.legs[0], snapshot) is (
+        close_offset_minutes > 0
+    )
+
+
+@pytest.mark.parametrize("side", (Side.LONG, Side.SHORT))
+@pytest.mark.parametrize("kind", ("boundary", "poc"))
+def test_production_l2_recovers_evicted_terminal_through_watch_store(tmp_path, side, kind):
+    from auto_trade.app.opportunity_gate import AdmitAllGate
+    from auto_trade.app.watch import run_scenario_watch_tick
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.entry.trigger import TriggerEvaluatorRegistry
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.observe.quality import FreshnessPolicy
+    from tests.auto_trade.app.test_watch import _HistorySource
+    scenario = _scenario(side)
+    if side is Side.LONG:
+        safe = (100.0, 101.0, 99.8, 100.5)
+        event = (100.0, 100.5, 98.5, 99.0) if kind == "boundary" else (100.0, 102.1, 99.8, 100.5)
+    else:
+        safe = (102.0, 102.8, 101.0, 102.0)
+        event = (102.0, 104.0, 102.0, 103.5) if kind == "boundary" else (102.0, 102.8, 100.1, 102.0)
+    bars = (_m15(NOW, *safe), _m15(NOW + timedelta(minutes=15), *event),
+            _m15(NOW + timedelta(minutes=30), *safe))
+    snapshot = _candle_snapshot((bars[-1],), bars[-1].close_time)
+    store = SqliteScenarioStore(tmp_path / "l2.db")
+    store.write_candidate(scenario)
+    source = _HistorySource(bars)
+    available = snapshot.captured_at + timedelta(seconds=1)
+    report = run_scenario_watch_tick(
+        store, {scenario.symbol: snapshot}, TriggerEvaluatorRegistry(TRIGGER_EVALUATORS),
+        InvalidationEvaluatorRegistry(INVALIDATION_EVALUATORS), now=snapshot.captured_at,
+        monotonic_now=1.0, mark_freshness_policy=FreshnessPolicy(5, 5),
+        opportunity_gate=AdmitAllGate(), closed_candle_source=source,
+        decision_clock=lambda: (available, 2.0),
+    )
+    assert report.leg_errors == () and report.events_applied == 1
+    assert report.intents == ()
+    row = store.read_leg(scenario.scenario_id, scenario.legs[0].leg_id)
+    assert row.runtime.state is LegState.INVALIDATED
+    assert row.validation.evaluated_through == bars[0].close_time
+    assert row.runtime.last_occurred_at == available
+    # Manage's direct evaluator still reads the recovered current frame only.
+    assert naked_poc_magnet_invalidation_evaluator(scenario, scenario.legs[0], snapshot) is False

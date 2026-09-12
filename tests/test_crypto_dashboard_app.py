@@ -2148,8 +2148,11 @@ def test_v3_account_exit_review_quotes_bot_values(tmp_path, monkeypatch):
     assert rv["mfe_r"] == 2.5
     # 실현 net-R = Σnet_pnl / Σinitial_risk_cash = 100/200 = 0.5 (봇 net-R 공식)
     assert rv["realized_net_r"] == 0.5
-    # 캡처율 = 0.5 / 2.5 = 0.2 (순수 산술, ADD 없음)
-    assert abs(rv["capture_ratio"] - 0.2) < 1e-9
+    # Historical R diagnostic stays separate from an unobserved cash-path ratio.
+    assert rv["capture_ratio"] is None
+    assert abs(rv["legacy_capture_ratio"] - 0.2) < 1e-9
+    assert rv["capture_coverage"] == "decision_sampled_r_only"
+    assert "미측정" in rv["capture_note"]
     assert rv["has_add"] is False
     # 억눌린 대안(distinct)
     assert rv["suppressed_unique"] == ["REGIME_TRANSITION"]
@@ -2165,6 +2168,47 @@ def test_v3_account_exit_review_quotes_bot_values(tmp_path, monkeypatch):
     assert a["review_meta"]["verdicts_available"] is False
     assert a["review_meta"]["verdict_count"] == 0
     assert "판정 대기" in a["review_meta"]["regret_status"]
+
+
+@pytest.mark.parametrize("visibility,ratio", [("2026-07-21T00:00:00+00:00", .6),
+                                             (None, None),
+                                             ("2099-07-21T00:00:00+00:00", None)])
+def test_v3_account_quotes_visible_cash_path_without_rewriting_r_diagnostics(
+    tmp_path, monkeypatch, visibility, ratio,
+):
+    db = tmp_path / "runtime.sqlite3"
+    pid = _seed_review_runtime(db)
+    learning = tmp_path / "learning.sqlite3"
+    _make_v3_journal(learning, [
+        _v3_record("d1", pid, "2026-07-20T01:30:00+00:00", "TREND_ALIVE", "HOLD",
+                   favorable_r=1.8, max_favorable_r=2.5),
+    ])
+    fields = dict(
+        position_id=pid, capture_metric_version="cash_capture.v2", capture_status="available",
+        capture_basis="position_lifecycle_net_cash_quote", capture_coverage="sample_grid_complete",
+        capture_reason="reconciled_sample_grid", capture_terminal_net_pnl=30., capture_ratio=.6,
+        capture_peak_net_pnl=50., capture_path_basis="observed_book_taker_samples",
+        capture_knowledge_basis="reconciled_as_of", capture_sample_count=2,
+        capture_expected_sample_count=2, capture_max_gap_seconds=300.,
+        capture_source_digest="b" * 64, capture_quote_asset="USDT",
+    )
+    with sqlite3.connect(learning) as con:
+        con.execute("CREATE TABLE exit_reviews (position_id TEXT, reviewed_at TEXT, visible_at TEXT, "
+                    "payload_json TEXT, verdict TEXT, regret_kind TEXT, markout_final_r REAL)")
+        con.execute("INSERT INTO exit_reviews VALUES (?,?,?,?,?,?,?)", (
+            pid, "2026-07-21T00:00:00+00:00", visibility, json.dumps(fields), "good", "captured", .1))
+    con.close()
+    before = learning.read_bytes()
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+    monkeypatch.setenv("CRYPTO_V3_LEARNING_DB", str(learning))
+    review = CryptoReader(tmp_path / "x.json").v3_account()["exits"][0]["review"]
+    assert review["capture_ratio"] == ratio
+    assert review["legacy_capture_ratio"] == pytest.approx(.2)
+    assert review["realized_net_r"] == .5
+    if ratio is not None:
+        assert review["capture_coverage"] == "sample_grid_complete"
+        assert "관측 사이 최대값은 미확인" in review["capture_note"]
+    assert learning.read_bytes() == before
 
 
 def test_v3_account_exit_review_missing_journal_honest(tmp_path, monkeypatch):

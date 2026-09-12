@@ -132,7 +132,7 @@ class _RaisingMarkReader:
 
 
 def _mark_store(tmp_path) -> SqliteObservationSnapshotStore:
-    return SqliteObservationSnapshotStore(tmp_path / "observation_snapshots.sqlite3")
+    return SqliteObservationSnapshotStore(tmp_path / "observation_snapshots.sqlite3", knowledge_clock=lambda: NOW)
 
 
 def _record_mark(

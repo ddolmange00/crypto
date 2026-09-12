@@ -1,0 +1,92 @@
+..FFFFFF...................F.                                            [100%]
+================================== FAILURES ===================================
+_ test_close_boundary_wire_and_funding_equal_prior_materialized_index[0-False] _
+tests\auto_trade\replay\test_s06_acceleration.py:80: in test_close_boundary_wire_and_funding_equal_prior_materialized_index
+    expected = old.fetch(request)
+               ^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:605: in fetch
+    payload = self._premium_index_payload(parameters, now_ms=now_ms)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:908: in _premium_index_payload
+    raise HistoricalDatasetGap(
+E   auto_trade.replay.transport.HistoricalDatasetGap: no mark-price bar closed at or before 1772323200000ms for BTCUSDT
+_ test_close_boundary_wire_and_funding_equal_prior_materialized_index[0-True] _
+tests\auto_trade\replay\test_s06_acceleration.py:80: in test_close_boundary_wire_and_funding_equal_prior_materialized_index
+    expected = old.fetch(request)
+               ^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:605: in fetch
+    payload = self._premium_index_payload(parameters, now_ms=now_ms)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:908: in _premium_index_payload
+    raise HistoricalDatasetGap(
+E   auto_trade.replay.transport.HistoricalDatasetGap: no mark-price bar closed at or before 1772323200000ms for BTCUSDT
+_ test_close_boundary_wire_and_funding_equal_prior_materialized_index[1-False] _
+tests\auto_trade\replay\test_s06_acceleration.py:80: in test_close_boundary_wire_and_funding_equal_prior_materialized_index
+    expected = old.fetch(request)
+               ^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:605: in fetch
+    payload = self._premium_index_payload(parameters, now_ms=now_ms)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:908: in _premium_index_payload
+    raise HistoricalDatasetGap(
+E   auto_trade.replay.transport.HistoricalDatasetGap: no mark-price bar closed at or before 1772323200001ms for BTCUSDT
+_ test_close_boundary_wire_and_funding_equal_prior_materialized_index[1-True] _
+tests\auto_trade\replay\test_s06_acceleration.py:80: in test_close_boundary_wire_and_funding_equal_prior_materialized_index
+    expected = old.fetch(request)
+               ^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:605: in fetch
+    payload = self._premium_index_payload(parameters, now_ms=now_ms)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:908: in _premium_index_payload
+    raise HistoricalDatasetGap(
+E   auto_trade.replay.transport.HistoricalDatasetGap: no mark-price bar closed at or before 1772323200001ms for BTCUSDT
+_ test_close_boundary_wire_and_funding_equal_prior_materialized_index[59999-False] _
+tests\auto_trade\replay\test_s06_acceleration.py:80: in test_close_boundary_wire_and_funding_equal_prior_materialized_index
+    expected = old.fetch(request)
+               ^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:605: in fetch
+    payload = self._premium_index_payload(parameters, now_ms=now_ms)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:908: in _premium_index_payload
+    raise HistoricalDatasetGap(
+E   auto_trade.replay.transport.HistoricalDatasetGap: no mark-price bar closed at or before 1772323259999ms for BTCUSDT
+_ test_close_boundary_wire_and_funding_equal_prior_materialized_index[59999-True] _
+tests\auto_trade\replay\test_s06_acceleration.py:80: in test_close_boundary_wire_and_funding_equal_prior_materialized_index
+    expected = old.fetch(request)
+               ^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:605: in fetch
+    payload = self._premium_index_payload(parameters, now_ms=now_ms)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+00_auto_trade\src\auto_trade\replay\transport.py:908: in _premium_index_payload
+    raise HistoricalDatasetGap(
+E   auto_trade.replay.transport.HistoricalDatasetGap: no mark-price bar closed at or before 1772323259999ms for BTCUSDT
+___ test_batch_order_error_lineage_and_retry_equal_with_concurrent_fixture ____
+tests\auto_trade\replay\test_s06_acceleration.py:171: in test_batch_order_error_lineage_and_retry_equal_with_concurrent_fixture
+    assert connection.execute("SELECT count(*) FROM holdout_accesses").fetchone() == (0,)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   sqlite3.OperationalError: no such table: holdout_accesses
+---------------------------- Captured stdout call -----------------------------
+[1/3] a: closes=1 net_r=0.25
+[2/3] b: ERROR ValueError: fixture failure
+[3/3] c: closes=1 net_r=0.25
+batch written: C:\Users\ddolm\orca\crypto\.tmp\dx-cash-audit\s06-pure\test_batch_order_error_lineage0\batches\fixture__5m.json (3 strategies)
+[1/3] a: closes=1 net_r=0.25
+[2/3] b: ERROR ValueError: fixture failure
+[3/3] c: closes=1 net_r=0.25
+batch written: C:\Users\ddolm\orca\crypto\.tmp\dx-cash-audit\s06-pure\test_batch_order_error_lineage0\batches\fixture__5m.json (3 strategies)
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.replay.batch:batch.py:569 batch 1/3 a ok
+WARNING  auto_trade.replay.batch:batch.py:569 batch 2/3 b ERROR ValueError: fixture failure
+WARNING  auto_trade.replay.batch:batch.py:569 batch 3/3 c ok
+WARNING  auto_trade.replay.batch:batch.py:569 batch 1/3 a ok
+WARNING  auto_trade.replay.batch:batch.py:569 batch 2/3 b ERROR ValueError: fixture failure
+WARNING  auto_trade.replay.batch:batch.py:569 batch 3/3 c ok
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_close_boundary_wire_and_funding_equal_prior_materialized_index[0-False]
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_close_boundary_wire_and_funding_equal_prior_materialized_index[0-True]
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_close_boundary_wire_and_funding_equal_prior_materialized_index[1-False]
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_close_boundary_wire_and_funding_equal_prior_materialized_index[1-True]
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_close_boundary_wire_and_funding_equal_prior_materialized_index[59999-False]
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_close_boundary_wire_and_funding_equal_prior_materialized_index[59999-True]
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_batch_order_error_lineage_and_retry_equal_with_concurrent_fixture
+7 failed, 22 passed in 1.62s

@@ -9,6 +9,9 @@ it never edits ``macro_calendar.py`` and never imports an order, account, or bro
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
+import io
 import email.utils
 import json
 import math
@@ -160,13 +163,13 @@ def _fetch_json(
     return decoded, raw
 
 
-def _fetch_bytes(url: str, *, timeout: float = 15.0) -> bytes:
+def _fetch_bytes(url: str, *, timeout: float = 15.0, max_bytes: int = _MAX_RESPONSE_BYTES) -> bytes:
     request = urllib.request.Request(
         url, headers={"User-Agent": _UA, "Accept": "text/calendar,text/plain"}
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        raw = response.read(_MAX_RESPONSE_BYTES + 1)
-    if len(raw) > _MAX_RESPONSE_BYTES:
+        raw = response.read(max_bytes + 1)
+    if len(raw) > max_bytes:
         raise ValueError("macro response exceeded size cap")
     return raw
 
@@ -387,121 +390,47 @@ def _base_release(
     }
 
 
+def _month_offset(period: str, offset: int) -> str:
+    year, month = map(int, period.split("-"))
+    ordinal = year * 12 + month - 1 + offset
+    return f"{ordinal // 12:04d}-{ordinal % 12 + 1:02d}"
+
+
 def build_bls_release_rows(payload: Mapping[str, Any], *, now: datetime) -> list[dict[str, Any]]:
+    """Calendar-key arithmetic: missing months never shift comparison denominators."""
     now = _utc(now)
     points = _series_points(payload)
-    cpi_event, nfp_event = _recent_event("CPI", now), _recent_event("NFP", now)
-    rows: list[dict[str, Any]] = []
-
-    headline = points.get("CUUR0000SA0") or []
-    if (
-        cpi_event
-        and len(headline) >= 13
-        and headline[12][1]
-        and headline[0][0] == _previous_month(cpi_event)
-    ):
-        latest_period, latest_value = headline[0]
-        row = _base_release(
-            kind="CPI",
-            reference_period=latest_period,
-            scheduled=cpi_event,
-            now=now,
-            source_url="https://www.bls.gov/news.release/cpi.nr0.htm",
-        )
-        row.update(
-            actual=round((latest_value / headline[12][1] - 1.0) * 100.0, 4),
-            previous_initial=round((headline[1][1] / headline[13][1] - 1.0) * 100.0, 4)
-            if len(headline) >= 14 and headline[13][1]
-            else None,
-            unit="% YoY",
-            actual_source="BLS",
-            quality="OFFICIAL_ONLY",
-        )
-        rows.append(row)
-
-    core = points.get("CUSR0000SA0L1E") or []
-    if (
-        cpi_event
-        and len(core) >= 2
-        and core[1][1]
-        and core[0][0] == _previous_month(cpi_event)
-    ):
-        latest_period, latest_value = core[0]
-        row = _base_release(
-            kind="CORE_CPI_MOM",
-            reference_period=latest_period,
-            scheduled=cpi_event,
-            now=now,
-            source_url="https://www.bls.gov/news.release/cpi.nr0.htm",
-        )
-        row.update(
-            actual=round((latest_value / core[1][1] - 1.0) * 100.0, 4),
-            unit="% MoM",
-            actual_source="BLS",
-            quality="OFFICIAL_ONLY",
-        )
-        rows.append(row)
-
-    payroll = points.get("CES0000000001") or []
-    if (
-        nfp_event
-        and len(payroll) >= 2
-        and payroll[0][0] == _previous_month(nfp_event)
-    ):
-        latest_period, latest_value = payroll[0]
-        row = _base_release(
-            kind="NFP",
-            reference_period=latest_period,
-            scheduled=nfp_event,
-            now=now,
-            source_url="https://www.bls.gov/news.release/empsit.nr0.htm",
-        )
-        row.update(
-            actual=round(latest_value - payroll[1][1], 3),
-            unit="thousand",
-            actual_source="BLS",
-            quality="OFFICIAL_ONLY",
-        )
-        rows.append(row)
-
-    unemployment = points.get("LNS14000000") or []
-    if (
-        nfp_event
-        and unemployment
-        and unemployment[0][0] == _previous_month(nfp_event)
-    ):
-        period, value = unemployment[0]
-        row = _base_release(
-            kind="UNEMPLOYMENT",
-            reference_period=period,
-            scheduled=nfp_event,
-            now=now,
-            source_url="https://www.bls.gov/news.release/empsit.nr0.htm",
-        )
-        row.update(actual=value, unit="%", actual_source="BLS", quality="OFFICIAL_ONLY")
-        rows.append(row)
-
-    earnings = points.get("CES0500000003") or []
-    if (
-        nfp_event
-        and len(earnings) >= 2
-        and earnings[1][1]
-        and earnings[0][0] == _previous_month(nfp_event)
-    ):
-        period, value = earnings[0]
-        row = _base_release(
-            kind="AVERAGE_HOURLY_EARNINGS_MOM",
-            reference_period=period,
-            scheduled=nfp_event,
-            now=now,
-            source_url="https://www.bls.gov/news.release/empsit.nr0.htm",
-        )
-        row.update(
-            actual=round((value / earnings[1][1] - 1.0) * 100.0, 4),
-            unit="% MoM",
-            actual_source="BLS",
-            quality="OFFICIAL_ONLY",
-        )
+    definitions = (
+        ("CPI", "CUUR0000SA0", "CPI", 12, "% YoY"),
+        ("CORE_CPI_MOM", "CUSR0000SA0L1E", "CPI", 1, "% MoM"),
+        ("NFP", "CES0000000001", "NFP", 1, "thousand"),
+        ("UNEMPLOYMENT", "LNS14000000", "NFP", 0, "%"),
+        ("AVERAGE_HOURLY_EARNINGS_MOM", "CES0500000003", "NFP", 1, "% MoM"),
+    )
+    rows = []
+    for kind, series_id, event_kind, lag, unit in definitions:
+        event = _recent_event(event_kind, now)
+        values = dict(points.get(series_id) or [])
+        if not event or not values:
+            continue
+        period = _previous_month(event)
+        if period not in values:
+            continue
+        def measured(month):
+            value = values.get(month)
+            if value is None or lag == 0:
+                return value
+            prior = values.get(_month_offset(month, -lag))
+            if prior is None or (kind != "NFP" and prior == 0):
+                return None
+            return round(value - prior, 3) if kind == "NFP" else round((value / prior - 1) * 100, 4)
+        row = _base_release(kind=kind, reference_period=period, scheduled=event, now=now,
+                            source_url="https://www.bls.gov/news.release/" + ("cpi" if event_kind == "CPI" else "empsit") + ".nr0.htm")
+        actual, previous = measured(period), measured(_month_offset(period, -1))
+        row.update(actual=actual, previous=previous, previous_period=_month_offset(period, -1),
+                   previous_basis="동일 수집 vintage의 전월 관측값 · 최초 발표치 아님",
+                   unit=unit, actual_source="BLS", actual_captured_at_utc=_iso(now), quality="OFFICIAL_ONLY" if actual is not None else "OFFICIAL_INCOMPLETE",
+                   actual_reason=None if actual is not None else "비교 기준월 관측값 없음", series_id=series_id)
         rows.append(row)
     return rows
 
@@ -618,6 +547,8 @@ def collect_macro_releases(
             _present_series, shape_warning = _validate_bls_payload(bls_payload)
             bls_rows = build_bls_release_rows(bls_payload, now=moment)
             official.extend(bls_rows)
+            if any(row.get("actual") is None for row in bls_rows):
+                shape_warning = shape_warning or "BLS_COMPARISON_MONTH_MISSING"
             health["BLS"] = {
                 "status": "OK" if bls_rows and shape_warning is None else "STALE",
                 "row_count": len(bls_rows),
@@ -690,6 +621,8 @@ def run_collection_cycle(
     now: datetime | None = None,
     fetch_json=None,
     fetch_bytes=None,
+    history_path: Path | None = None,
+    history_fetch_bytes=None,
 ) -> dict[str, Any]:
     moment = _utc(now or datetime.now(timezone.utc))
     store = BriefingObservationStore(data_dir / "macro_releases.sqlite3")
@@ -725,6 +658,14 @@ def run_collection_cycle(
             last_attempt is None
             or (moment - last_attempt).total_seconds() >= 24 * 3600
         )
+    # Public unregistered BLS budget: at most one attempt/hour (24/day).
+    bls_health = next((row for row in existing_health if row.get("source") == "BLS"), None)
+    if bls_health and bls_health.get("last_attempt_at"):
+        try:
+            if (moment - _parse_iso(bls_health["last_attempt_at"])).total_seconds() < 3600:
+                skip_sources.add("BLS")
+        except ValueError:
+            pass
     rows, health = collect_macro_releases(
         now=moment,
         fetch_json=fetch_json,
@@ -756,12 +697,16 @@ def run_collection_cycle(
             # snapshot erase an already observed official release.  Carry immutable factual
             # fields forward while recording the current source-health failure separately.
             if row.get("actual") is None and prior.get("actual") is not None:
+                row["actual_captured_at_utc"] = prior.get("actual_captured_at_utc") or prior.get("received_at_utc")
                 for key in (
                     "released_at_utc",
                     "actual",
                     "model_nowcast",
                     "previous_initial",
                     "previous_revised",
+                    "previous",
+                    "previous_period",
+                    "previous_basis",
                     "unit",
                     "actual_source",
                     "source_url",
@@ -817,6 +762,25 @@ def run_collection_cycle(
         error_code=None if row_errors == 0 else "ROW_VALIDATION_ERROR",
         next_retry_at=None,
     )
+    # Same lane refreshes the reference artifact. Injected source tests opt in
+    # with history_fetch_bytes so fixture runs never make unintended network calls.
+    if fetch_json is None or history_fetch_bytes is not None:
+        prior_history = next((r for r in existing_health if r.get("source") == "FRED_HISTORY"), {})
+        attempted = prior_history.get("last_attempt_at")
+        due = attempted is None or (moment - _parse_iso(attempted)).total_seconds() >= 86400
+        if due:
+            try:
+                summary = collect_monthly_history(history_path or data_dir / "macro_monthly_history.sqlite3",
+                                                  now=moment, fetch_bytes=history_fetch_bytes)
+                receipt = {"status": "ERROR" if summary.get("errors") else summary.get("status", "OK"),
+                           "row_count": sum(r["points"] for r in summary["series"]),
+                           "error_code": json.dumps(summary["errors"], ensure_ascii=False) if summary.get("errors") else None}
+            except Exception as exc:
+                receipt = {"status": "ERROR", "row_count": 0, "error_code": f"{type(exc).__name__}: {exc}"}
+            health["FRED_HISTORY"] = receipt
+            store.record_source_health(source="FRED_HISTORY", status=receipt["status"],
+                last_attempt_at=_iso(moment), last_success_at=_iso(moment) if receipt["status"] == "OK" else None,
+                row_count=receipt["row_count"], error_code=receipt["error_code"], next_retry_at=None)
     return {
         "rows": len(rows),
         "inserted": inserted,
@@ -826,10 +790,160 @@ def run_collection_cycle(
     }
 
 
+_MONTHLY_SERIES = {
+    "CPI": ("CPIAUCNS", "미국 CPI 전년비", "% YoY", 12),
+    "CORE_CPI_MOM": ("CPILFESL", "미국 근원 CPI 전월비", "% MoM", 1),
+    "NFP": ("PAYEMS", "미국 비농업 고용 전월 증감", "thousand", 1),
+    "UNEMPLOYMENT": ("UNRATE", "미국 실업률", "%", 0),
+    "AVERAGE_HOURLY_EARNINGS_MOM": ("CES0500000003", "미국 평균 시간당 임금 전월비", "% MoM", 1),
+    "FED_FUNDS_EFFECTIVE": ("FEDFUNDS", "미국 실효 연방기금금리 월평균", "%", 0),
+}
+
+
+def build_monthly_history(raw: bytes, *, kind: str, now: datetime) -> dict:
+    """FRED's BLS series, current vintage; month labels are not release dates.
+
+    Source IDs and transformations are explicit in _MONTHLY_SERIES. FEDFUNDS
+    is the monthly effective rate, not a FOMC target or decision forecast.
+    Full CSV exports avoid BLS unregistered API's 10-year request window.
+    """
+    series_id, label, unit, lag = _MONTHLY_SERIES[kind]
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+    if not reader.fieldnames or "observation_date" not in reader.fieldnames or series_id not in reader.fieldnames:
+        raise ValueError("invalid FRED monthly CSV schema")
+    indices = {}
+    for row in reader:
+        date = datetime.strptime(row["observation_date"], "%Y-%m-%d")
+        if date.day != 1:
+            raise ValueError("monthly observations must use month start")
+        period = date.strftime("%Y-%m")
+        if period in indices:
+            raise ValueError("duplicate monthly period")
+        if period > _utc(now).strftime("%Y-%m"):
+            raise ValueError("future monthly observation")
+        indices[period] = _number(row[series_id])
+    def shifted(period, months):
+        year, month = map(int, period.split("-"))
+        ordinal = year * 12 + month - 1 - months
+        return f"{ordinal // 12:04d}-{ordinal % 12 + 1:02d}"
+    rates = {}
+    for period, value in indices.items():
+        base = indices.get(shifted(period, lag))
+        if lag == 0:
+            rates[period] = value
+        elif kind == "NFP":
+            rates[period] = round(value - base, 3) if value is not None and base is not None else None
+        else:
+            rates[period] = round((value / base - 1) * 100, 4) if value is not None and base is not None and base > 0 else None
+    url = f"https://fred.stlouisfed.org/series/{series_id}"
+    received = _iso(now)
+    return {"schema":"macro_monthly_series.v1", "kind":kind, "label":label,
+            "unit":unit, "source":"Federal Reserve via FRED" if kind == "FED_FUNDS_EFFECTIVE" else "BLS via FRED", "source_url":url,
+            "series_id":series_id, "received_at_utc":received,
+            "raw_sha256":hashlib.sha256(raw).hexdigest(), "vintage":"current_at_collection",
+            "note":"월별 참고자료. 발표시각/최초발표 vintage 아님. previous는 같은 vintage의 전월값이며 예상치는 미관측 시 null.",
+            "points":[{"period":period,"index_value":indices[period],"actual":rates[period],
+                       "previous":rates.get(shifted(period,1)), "survey_consensus":None,
+                       "model_nowcast":None,"previous_initial":None,"previous_revised":None,
+                       "source_url":url,"received_at_utc":received}
+                      for period in sorted(indices)]}
+
+
+_CLEVELAND_NOWCASTS = {
+    "CPI": ("year", "CPI Inflation", "Year-over-year percent change", "% YoY"),
+    "CORE_CPI_MOM": ("month", "Core CPI Inflation", "Month-over-month percent change", "% MoM"),
+}
+
+
+def build_official_nowcasts(raw: bytes, *, kind: str, now: datetime) -> list[dict]:
+    """Parse exact target/rate identities; vertical lines consume no data index."""
+    basis, name, axis, unit = _CLEVELAND_NOWCASTS[kind]
+    url = f"https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_{basis}.json?sc_lang=en"
+    charts = json.loads(raw)
+    if not isinstance(charts, list):
+        raise ValueError("Cleveland chart array required")
+    result, seen = [], set()
+    for entry in charts:
+        chart = entry["chart"]
+        year, month = map(int, str(chart["subcaption"]).split("-"))
+        period = datetime(year, month, 1).strftime("%Y-%m")
+        if period in seen or chart.get("yaxisname") != axis:
+            raise ValueError("duplicate target or mismatched nowcast rate basis")
+        seen.add(period)
+        categories = [row for group in entry["categories"] for row in group["category"]
+                      if str(row.get("vline", "")).lower() not in {"true", "1"}]
+        datasets = [row for row in entry["dataset"] if row.get("seriesname") == name]
+        if len(datasets) != 1 or len(datasets[0]["data"]) != len(categories):
+            raise ValueError("nowcast series/category alignment mismatch")
+        latest = None
+        for category, observation in zip(categories, datasets[0]["data"]):
+            value = _number(observation.get("value"))
+            if value is not None:
+                latest = (category.get("label"), value)
+        if latest:
+            result.append({"target_period": period, "value": latest[1], "unit": unit,
+                           "source": "Federal Reserve Bank of Cleveland", "source_url": url,
+                           "as_of_date": latest[0], "published_label": chart.get("_comment"),
+                           "publication_timezone": None, "collected_at_utc": _iso(now),
+                           "classification": "MODEL_NOWCAST"})
+    return sorted(result, key=lambda row: row["target_period"])
+
+
+def collect_monthly_history(path: Path, *, now: datetime | None = None, fetch_bytes=None,
+                            nowcast_fetch_bytes=None) -> dict:
+    """Refresh reference history for explicit backfills or the existing daily macro lane."""
+    moment = now or datetime.now(timezone.utc)
+    fetcher = fetch_bytes or _fetch_bytes
+    series, errors = [], []
+    official, official_health = {}, {}
+    # Fixture source injection never opens an additional network route implicitly.
+    nowcast_fetcher = nowcast_fetch_bytes or (None if fetch_bytes is not None else
+                                             lambda url: _fetch_bytes(url, max_bytes=10_000_000))
+    for kind, (basis, *_rest) in _CLEVELAND_NOWCASTS.items():
+        url = f"https://www.clevelandfed.org/-/media/files/webcharts/inflationnowcasting/nowcast_{basis}.json?sc_lang=en"
+        official[kind] = []
+        official_health[kind] = {"status": "NOT_REQUESTED", "reason": "fixture nowcast source not injected"}
+        if nowcast_fetcher is not None:
+            try:
+                raw = nowcast_fetcher(url)
+                official[kind] = build_official_nowcasts(raw, kind=kind, now=moment)
+                if not official[kind]:
+                    raise ValueError("no valid official nowcast observations")
+                official_health[kind] = {"status": "OK", "reason": None, "source_url": url,
+                                         "collected_at_utc": _iso(moment), "raw_sha256": hashlib.sha256(raw).hexdigest()}
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                official_health[kind] = {"status": "ERROR", "reason": reason, "source_url": url,
+                                         "collected_at_utc": _iso(moment)}
+                errors.append({"kind": kind, "source": "CLEVELAND_NOWCAST", "source_url": url, "error": reason})
+    store = BriefingObservationStore(path)
+    for kind, (series_id, _label, _unit, _lag) in _MONTHLY_SERIES.items():
+        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}&cosd=1913-01-01"
+        try:
+            raw = fetcher(url)
+            payload = build_monthly_history(raw, kind=kind, now=moment)
+            if kind in official:
+                payload.update(official_nowcasts=official[kind], official_nowcast_health=official_health[kind])
+            store.capture_monthly_history(payload)
+            series.append(payload)
+        except Exception as exc:
+            errors.append({"kind":kind,"source_url":url,"error":f"{type(exc).__name__}: {exc}"})
+    return {"path":str(path), "status":"PARTIAL" if errors and series else "ERROR" if errors else "OK",
+            "errors":errors, "official_nowcast_health":official_health,
+            "series":[{"kind":s["kind"],"points":len(s["points"]),
+            "first":s["points"][0]["period"],"last":s["points"][-1]["period"],
+            "raw_sha256":s["raw_sha256"]} for s in series]}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", default=str(PROJECT_ROOT / "data" / "auto_trade_runtime"))
+    parser.add_argument("--monthly-history", type=Path, help="explicit reference SQLite artifact destination; does not run live collectors")
     args = parser.parse_args(argv)
+    if args.monthly_history:
+        result = collect_monthly_history(args.monthly_history)
+        print(json.dumps(result, ensure_ascii=False))
+        return 0 if result["status"] == "OK" else 1
     result = run_collection_cycle(Path(args.data_dir))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     usable = any(receipt.get("status") == "OK" for receipt in result["sources"].values())

@@ -568,8 +568,8 @@ function buildWatchSkeleton() {
             ${Object.keys(TF_KR).map(tf => `<button class="btn mini ${tf === curTf ? 'onx' : ''}" onclick="setTf('${tf}')">${TF_KR[tf]}</button>`).join('')}
           </span></h3>
         <div class="chart-wrap">
-          <div class="chart-lwc" id="bot-chart-lwc" style="width:100%;height:260px;display:none"></div>
-          <canvas id="bot-chart" style="width:100%;height:260px"></canvas>
+          <div class="chart-lwc" id="bot-chart-lwc" style="width:100%;height:360px;display:none"></div>
+          <canvas id="bot-chart" style="width:100%;height:360px"></canvas>
         </div>
         ${TV_ATTRIB}
         <div style="font-size:11px;color:var(--tertiary);margin-top:6px" id="chart-legend"></div>
@@ -726,8 +726,8 @@ function fillWatch(j, silent) {
   if (d) {
     const vCls = d.decision === 'LONG_BIAS' ? 'r' : (d.decision === 'SHORT_BIAS' ? 'f' : '');
     const vChip = d.decision === 'ABSTAIN'
-      ? `<span class="chip dim" style="font-size:15px;padding:4px 12px">${esc(d.verdict || '판독 보류')}</span>`
-      : `<span class="${vCls}" style="font-size:22px;font-weight:700">${esc(d.verdict)}</span>`;
+      ? `<span class="chip dim" style="font-size:12.5px;padding:2px 5px">${esc(d.verdict || '판독 보류')}</span>`
+      : `<span class="${vCls}" style="font-size:14px;font-weight:650">${esc(d.verdict)}</span>`;
     const reasonRows = d.groups || d.reasons || [];
     const rl = reasonRows.slice(0, 1).map(x =>
       `<div class="line watch-primary-reason" style="display:flex;gap:8px;align-items:baseline">
@@ -738,8 +738,8 @@ function fillWatch(j, silent) {
     const cal = d.calibration || {};
     const balance = isNum(d.evidence_balance) ? Number(d.evidence_balance) : null;
     const balanceLabel = balance === null ? MISSING_DISPLAY : `${balance > 0 ? '+' : ''}${balance.toFixed(2)}`;
-    setIfChanged('side-direction', `<div class="card t1" style="height:100%"><h3>근거 기반 방향 해석 <span class="note">${esc(d.target_horizon || '')} · 읽기 전용</span></h3>
-      <div style="display:flex;align-items:baseline;gap:12px;padding:4px 0 8px">${vChip}
+    setIfChanged('side-direction', `<div class="card t1"><h3>현재 관측 방향 <span class="note">${esc(d.target_horizon || '')} · 읽기 전용</span></h3>
+      <div style="display:flex;align-items:baseline;gap:8px;padding:2px 0">${vChip}
         <span style="font-size:12px;color:var(--tertiary)">근거 균형 ${balanceLabel} · 독립 기여 ${countDisplay(d.decisive_group_count, '그룹')}</span></div>
       ${rl || '<div class="line" style="color:var(--secondary)">현재 공개 관측 근거가 아직 없습니다.</div>'}
       <details style="margin-top:4px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">근거·모순·무효화 전문</summary>
@@ -766,22 +766,13 @@ function fillWatch(j, silent) {
     const zPrice = (z) => z ? Number(z.mid ?? z.price) : null;
     const zBand = (z) => !z ? MISSING_DISPLAY : (z.low != null && z.high != null
       ? `${num(z.low, 2)}–${num(z.high, 2)}` : num(z.price, 2));
-    const zoneCell = (z, role, label) => `<div class="zone"><div class="role">${label}</div>
-      <div class="price ${role === 'support' ? 'f' : 'r'}">${zBand(z)}</div>
-      <div class="why">${z ? `${isNum(z.distance_pct) ? Number(z.distance_pct).toFixed(2) + '%' : MISSING_DISPLAY} · ${z.historical ? '상장 이력 ' : ''}${esc((z.timeframes || []).join('+') || z.label || '참조')} ${isNum(z.touch_count) ? `· ${countDisplay(z.touch_count, '회 확인')}` : (isNum(z.confluence) ? `· ${countDisplay(z.confluence, '중 합류')}` : '')}` : '확정 근거 없음'}</div></div>`;
+    const zoneCell=(z,role,label)=>`<tr><td>${label}</td><td class="${role==='support'?'f':'r'}">${zBand(z)}</td><td>${z && isNum(z.distance_pct)?Number(z.distance_pct).toFixed(2)+'%':MISSING_DISPLAY}</td><td>${z?esc((z.timeframes || []).join('+') || z.label || '참조'):'확정 근거 없음'}</td></tr>`;
     const sourceAge = isNum(liveStructure.as_of) ? Math.max(0, (Date.now() / 1000 - Number(liveStructure.as_of))).toFixed(0) : null;
     const historyMeta = historyStructure.available
       ? `상장 이후 일봉 ${countDisplay(historyStructure.bar_count, '개')} · ${fmtDeskTime(historyStructure.first_open_at, {dateOnly:true})}~${fmtDeskTime(historyStructure.last_closed_at, {dateOnly:true})}${historyStructure.price_discovery ? ' · Binance 선물 가격 발견' : ''}`
       : `상장 이력 ${MISSING_DISPLAY}${historyStructure.reason ? ' · ' + esc(historyStructure.reason) : ''}`;
-    setIfChanged('side-levelmap', `<div class="watch-zone-map"><div class="watch-zone-head"><h3>현재 구간 지도</h3>
-        <span class="state">${esc(structureRead.label || '판독 보류')}</span></div>
-      <div class="watch-zone-verdict">${esc(structureRead.evidence || liveStructure.reason || '확정 구조를 계산하지 못했습니다.')}</div>
-      ${structureRead.next_check ? `<div class="watch-zone-checks"><b>다음</b> ${esc(structureRead.next_check)}${structureRead.invalidation ? `<br><b>무효</b> ${esc(structureRead.invalidation)}` : ''}</div>` : ''}
-      <div class="watch-range"><span class="edge lo">하단 ${sup ? Number(sup.distance_pct).toFixed(2) + '%' : MISSING_DISPLAY}</span>
-        <span class="mark">${planReferencePrice != null ? num(planReferencePrice, 2) : '현재가 —'}</span>
-        <span class="edge hi">상단 ${res ? '+' + Math.abs(Number(res.distance_pct)).toFixed(2) + '%' : MISSING_DISPLAY}</span></div>
-      <div class="watch-zone-list">${zoneCell(sup, 'support', '가까운 하단')}${zoneCell(res, 'resistance', '가까운 상단')}</div>
-      <div class="watch-live-meta">${esc(liveStructure.source || '공개 원천 미확인')} · ${sourceAge == null ? `수신시각 ${MISSING_DISPLAY}` : sourceAge + '초 전 · ' + fmtDeskTime(liveStructure.as_of)} · 표시 전용 / 주문 capability 0<br>${historyMeta}<br>봇 저장본: ${botEye}</div></div>`);
+    setIfChanged('side-levelmap', `<div class="card watch-zone-map"><h3>현재 가격대 <span class="note">${esc(structureRead.label || '판독 보류')}</span></h3><table class="level-summary-table"><thead><tr><th>구간</th><th>가격</th><th>거리</th><th>근거</th></tr></thead><tbody>${zoneCell(sup,'support','하단')}${zoneCell(res,'resistance','상단')}</tbody></table><details data-fold="level-reading:${esc(j.symbol)}"><summary>구조 판독·무효화·출처</summary><p>${esc(structureRead.evidence || liveStructure.reason || '확정 구조 미확인')}</p>${structureRead.next_check?`<p>다음 확인 · ${esc(structureRead.next_check)}</p>`:''}${structureRead.invalidation?`<p>무효화 · ${esc(structureRead.invalidation)}</p>`:''}<p class="note">${esc(liveStructure.source || '공개 원천 미확인')} · ${sourceAge==null?'수신 시각 미확인':fmtDeskTime(liveStructure.as_of)}<br>${historyMeta}<br>봇 저장본: ${botEye}</p></details></div>`);
+
   }
 
   // 방향 데이터 패널 — 풀폭 축 타일 그리드(2026-08-04 가독성 개편). 한 타일 = 한 축의 전부:
@@ -789,86 +780,13 @@ function fillWatch(j, silent) {
   const dp = j.direction_panel;
   if (dp && dp.available && $('side-dirpanel')) {
     const axes = dp.axes || [];
-    // 표시 전용 정규화 범위 — 축 라벨은 원장 조인 키라 불변(desk_data.py 소유). center=null 이면
-    // 좌→우 수준 미터, 있으면 중심 눈금 대비 편차 미터. 미등록 라벨 = 미터 생략(정직 폴백).
-    const AXVIZ = {
-      '현물-선물 괴리(basis)': { min: -30, max: 30, center: 0 },
-      '펀딩비': { min: -0.002, max: 0.002, center: 0 },
-      '개미 롱/숏 비율(LSR)': { min: 0.5, max: 1.5, center: 1 },
-      '상위 트레이더 비율(top)': { min: 0.5, max: 1.5, center: 1 },
-      'DVOL(옵션 기대변동성)': { min: 20, max: 120, center: null },
-      '풋-콜 IV 스프레드(10% OTM)': { min: -12, max: 12, center: 0 },
-      '김치프리미엄': { min: -5, max: 5, center: 0 },
-      '공포탐욕지수': { min: 0, max: 100, center: 50 },
-      '일목 구도(1d)': { min: -0.08, max: 0.08, center: 0 },
-      '돈치안 20일 위치(1d)': { min: -0.2, max: 1.2, center: 0.5 },
-      '현물 CVD(1h)': { min: -0.4, max: 0.4, center: 0 },
-      '현물-선물 CVD 괴리(1h)': { min: -0.4, max: 0.4, center: 0 },
-      '시간대 변동성(30d)': { min: 0, max: 100, center: 50 },
-      // raw = 1시간 ΔOI%(4상한 축) — 표시 정규화 ±3% (grok T2: 미등록으로 미터 영구 공백이던 축)
-      '미결제약정×가격 4상한': { min: -3, max: 3, center: 0 },
-      // '청산 캐스케이드 감시'는 상태 문자열 축(raw 없음)이라 미터 대상이 아님 — 아래 meterHtml
-      // 이 raw 없는 축은 미터 줄 자체를 그리지 않는다(빈 미터가 정상처럼 보이는 착시 제거).
-    };
-    const GROUPS = [
-      ['파생 포지셔닝', ['현물-선물 괴리(basis)', '펀딩비', '개미 롱/숏 비율(LSR)', '상위 트레이더 비율(top)', '미결제약정×가격 4상한', '청산 캐스케이드 감시']],
-      ['옵션 · 심리', ['DVOL(옵션 기대변동성)', '풋-콜 IV 스프레드(10% OTM)', '김치프리미엄', '공포탐욕지수']],
-      ['구조 · 추세 (1d)', ['일목 구도(1d)', '돈치안 20일 위치(1d)']],
-      ['현물 수급 (1h)', ['현물 CVD(1h)', '현물-선물 CVD 괴리(1h)']],
-      ['변동성', ['시간대 변동성(30d)']],
-    ];
-    const meterHtml = (a) => {
-      const vz = AXVIZ[a.label];
-      if (!vz || a.raw == null || !isFinite(a.raw)) return '';
-      const span = vz.max - vz.min;
-      const posOf = (x) => Math.max(0, Math.min(100, (x - vz.min) / span * 100));
-      const cls = a.lean === 'long' ? 'pos' : (a.lean === 'short' ? 'neg' : 'flat');
-      if (vz.center == null) {
-        return `<div class="meter ${cls}"><span class="fill" style="left:0;width:${posOf(a.raw)}%"></span></div>`;
-      }
-      const c = posOf(vz.center), p = posOf(a.raw);
-      const left = Math.min(c, p), width = Math.max(0.8, Math.abs(p - c));
-      return `<div class="meter ${cls}"><span class="fill" style="left:${left}%;width:${width}%"></span><span class="tick" style="left:${c}%"></span></div>`;
-    };
-    const sideTx = (lean) => lean === 'long' ? '<span class="side r">롱</span>'
-      : (lean === 'short' ? '<span class="side f">숏</span>' : '');
-    const axisQ = { current: '현재', received_only: '수신시각만', stale: '오래됨', unusable: '사용 불가' };
-    const tile = (a) => {
-      const lean = a.lean === 'long' || a.lean === 'short' ? a.lean : 'neutral';
-      return `<div class="glance-axis" title="${esc((a.read || '') + ' · ' + (a.source || '원천 미표기'))}">
-      <div class="hd"><span class="dot ${lean}"></span><span class="lb">${esc(a.label || '')}</span></div>
-      <div class="vl">${esc(a.value == null ? MISSING_DISPLAY : a.value)}${sideTx(lean)}</div>
-      ${meterHtml(a)}
-      <div class="rd">${esc(a.read || '')}</div>
-      <div style="font-size:9px;color:var(--tertiary);margin-top:3px">${esc(axisQ[a.quality] || a.quality || '품질 미표기')}</div></div>`;
-    };
-    const ordered = [];
-    const byLabel = new Map(axes.map(a => [a.label, a]));
-    const used = new Set();
-    for (const [, labels] of GROUPS) for (const label of labels) {
-      if (byLabel.has(label)) { ordered.push(byLabel.get(label)); used.add(label); }
-    }
-    ordered.push(...axes.filter(a => !used.has(a.label)));
-    const volatilityAxis = byLabel.get('시간대 변동성(30d)');
-    const primaryAxes = ordered.filter(a => a.label !== '시간대 변동성(30d)');
-    const grid = primaryAxes.map(tile).join('');
-    const volatilityContext = volatilityAxis
-      ? `변동성 맥락 ${esc(volatilityAxis.value == null ? MISSING_DISPLAY : volatilityAxis.value)} · ${esc(axisQ[volatilityAxis.quality] || volatilityAxis.quality || '품질 미표기')}`
-      : `변동성 맥락 ${MISSING_DISPLAY} · 미수집`;
-    const t = dp.tally || { long: 0, short: 0, neutral: 0 };
-    const tot = Math.max(1, t.long + t.short + t.neutral);
-    const fails = (dp.failures || []).length
-      ? `<div style="font-size:11px;color:var(--warn);margin-top:8px">수집 실패 축: ${esc(dp.failures.join(', '))}</div>` : '';
-    flashSet('side-dirpanel', `<div class="card t2"><h3>핵심 방향 ${primaryAxes.length}/14축
-        <span class="note">현재값·품질 우선 · 호버 시 판독/원천 전문 · ${volatilityContext}</span>
-        <span class="grow" style="display:flex;align-items:center;gap:10px;font-weight:400;font-size:12px">
-          <span>라벨 수(미보정) <b style="font-size:13px">${dp.tilt}</b></span>
-          <span class="tiltbar" style="width:120px">
-            <i class="L" style="width:${t.long / tot * 100}%"></i><i class="N" style="width:${t.neutral / tot * 100}%"></i><i class="S" style="width:${t.short / tot * 100}%"></i></span>
-          <span style="color:var(--tertiary)">롱 ${t.long} · 중립 ${t.neutral} · 숏 ${t.short}</span>
-        </span></h3>
-      <div class="axes watch-glance">${grid}</div>${fails}
-      <div class="watch-axis-foot" style="font-size:11px;color:var(--tertiary);margin-top:8px">${dp.note || ''}${dp.feed && dp.feed.available ? ` · <b>영구 기록 중</b> — 누적 ${countDisplay(dp.feed.rows, '행')}(6심볼 × 5분)` : ` · ${esc((dp.feed && dp.feed.reason) || `영구 기록 ${MISSING_DISPLAY}`)}`}</div></div>`);
+    const axisQ = { current:'현재', received_only:'수신시각만', stale:'오래됨', unusable:'사용 불가' };
+    const primaryAxes=axes.filter(a=>a.label!=='시간대 변동성(30d)');
+    const volatility=axes.find(a=>a.label==='시간대 변동성(30d)');
+    const axisRow=a=>`<tr><td>${esc(a.label || '')}</td><td>${esc(a.value ?? MISSING_DISPLAY)} <span class="${a.lean==='long'?'r':a.lean==='short'?'f':'sub'}">${a.lean==='long'?'롱':a.lean==='short'?'숏':'중립'}</span></td><td><details class="axis-reading" data-fold="axis:${esc(j.symbol)}:${esc(a.label)}"><summary>${esc(a.read || '판독 미기록')}</summary><p>${esc(a.read || '판독 미기록')}</p><p class="note">${esc(axisQ[a.quality] || a.quality || '품질 미표기')} · ${esc(a.source || '원천 미표기')}</p><pre class="log">${esc(JSON.stringify(a,null,2))}</pre></details></td></tr>`;
+    const table=rows=>`<table class="direction-table"><thead><tr><th>관측 축</th><th>값·방향</th><th>규칙 판독·원천</th></tr></thead><tbody>${rows.map(axisRow).join('')}</tbody></table>`;
+    const split=Math.ceil(primaryAxes.length/2), t=dp.tally || {};
+    flashSet('side-dirpanel', `<div class="card"><h3>방향 근거 ${primaryAxes.length}/14축 <span class="note">라벨 집계 · 확률 아님: 롱 ${countDisplay(t.long)} / 중립 ${countDisplay(t.neutral)} / 숏 ${countDisplay(t.short)}</span></h3><div class="direction-tables">${table(primaryAxes.slice(0,split))}${table(primaryAxes.slice(split))}</div><details data-fold="direction-context"><summary>변동성 맥락·수집 상태</summary><p>${volatility?esc(volatility.value ?? MISSING_DISPLAY)+' · '+esc(volatility.read || ''):MISSING_DISPLAY}</p><p>${esc(dp.note || '')}</p>${(dp.failures || []).length?`<p class="missing">수집 실패 축: ${esc(dp.failures.join(', '))}</p>`:''}<p class="note">${dp.feed?.available?'영구 기록 '+countDisplay(dp.feed.rows,'행'):esc(dp.feed?.reason || '영구 기록 미확인')}</p></details></div>`);
   } else if ($('side-dirpanel')) {
     // 전 축 실패여도 서버는 failures[] 로 사유를 준다 — 패널을 지워 실패를 숨기지 않는다(T2 검수).
     const fails = (dp && dp.failures && dp.failures.length)

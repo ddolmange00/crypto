@@ -159,6 +159,7 @@ BOOK_TICKER = ArchiveSeries("bookTicker", _DAILY, False)
 METRICS = ArchiveSeries("metrics", _DAILY, False)
 # fundingRate는 월 파티션만 존재한다(일 파티션 404 실측) — 8시간 정산이라 일 zip을 안 낸다.
 FUNDING_RATE = ArchiveSeries("fundingRate", _MONTHLY, False)
+AGG_TRADES = ArchiveSeries("aggTrades", _DAILY, False)
 
 ARCHIVE_SERIES: Tuple[ArchiveSeries, ...] = (
     KLINES,
@@ -166,17 +167,21 @@ ARCHIVE_SERIES: Tuple[ArchiveSeries, ...] = (
     BOOK_TICKER,
     METRICS,
     FUNDING_RATE,
+    AGG_TRADES,
 )
 _SERIES_BY_NAME = {series.name: series for series in ARCHIVE_SERIES}
 _SERIES_ORDER = {series.name: index for index, series in enumerate(ARCHIVE_SERIES)}
+# Registration does not authorize a larger download or alter legacy spec identity.
+ADDITIONAL_ARCHIVE_SERIES: Tuple[str, ...] = (AGG_TRADES.name,)
 
 #: 데이터셋에서 **뺄 수 있는** 시리즈 = 리플레이 드라이버가 런 시작 전제로 요구하지 않는 것.
-#: 현재 그 하나는 ``bookTicker`` 다: 서빙 경로가 모델 북(`replay/book_model.py`)으로 덮이고
+#: ``aggTrades`` requires explicit selection; legacy ``bookTicker`` can be skipped:
+#: 서빙 경로가 모델 북(`replay/book_model.py`)으로 덮이고
 #: 로더가 애초에 싣지 않으므로(열 규약 미실측 — `replay/loader.UNLOADED_SERIES`), 이 시리즈가
 #: 없어도 런의 체결 등급은 그대로 ``MODELED`` 다. 반대로 5년 창에서는 일 파티션이 ~150MB ×
 #: 970일 ≈ 150GB/심볼이라 받는 것 자체가 물리적으로 불가하다(2026-08-16 대표님 판정: 캠페인
 #: 데이터셋은 창 전체를 같은 MODELED 기준으로 채점한다).
-OPTIONAL_ARCHIVE_SERIES: Tuple[str, ...] = (BOOK_TICKER.name,)
+OPTIONAL_ARCHIVE_SERIES: Tuple[str, ...] = (BOOK_TICKER.name, AGG_TRADES.name)
 #: 그 여집합 = 소비자(`replay/driver.REQUIRED_SERIES`)가 없으면 런을 거부하는 시리즈.
 #: 어휘 SSOT 는 드라이버가 소유하고 여기서는 그것을 **역참조하지 않는다**(dataset → driver
 #: import 는 의존 방향 역전). 두 곳이 갈라지면 tests/auto_trade/replay/test_driver.py 의
@@ -287,6 +292,8 @@ class DatasetSpec:
     ``excluded_series`` 는 **의도적 미요청**이다(받으려다 실패한 MISSING 과 다르다):
     :data:`OPTIONAL_ARCHIVE_SERIES` 만 넣을 수 있고, 넣는 순간 계획·id·digest 가 전부 달라진다
     — bookTicker 없는 데이터셋은 *다른* 데이터셋이지 같은 것의 부분집합이 아니다.
+    ``additional_series=("aggTrades",)`` explicitly selects large tape inputs. Omitting it
+    preserves historical default plans and spec digests, despite registry additions.
     """
 
     symbol: str
@@ -294,6 +301,7 @@ class DatasetSpec:
     end_date: date
     intervals: Tuple[str, ...] = DEFAULT_KLINE_INTERVALS
     excluded_series: Tuple[str, ...] = ()
+    additional_series: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         symbol = str(self.symbol).strip().upper()
@@ -323,6 +331,13 @@ class DatasetSpec:
             self, "excluded_series", _normalize_excluded_series(self.excluded_series)
         )
 
+        additional = tuple(sorted(set(self.additional_series)))
+        if any(name not in ADDITIONAL_ARCHIVE_SERIES for name in additional):
+            raise ValueError(f"additional_series must be selected from {ADDITIONAL_ARCHIVE_SERIES}")
+        if set(additional).intersection(self.excluded_series):
+            raise ValueError("a series cannot be both additional and excluded")
+        object.__setattr__(self, "additional_series", additional)
+
     @classmethod
     def for_recent_days(
         cls,
@@ -332,6 +347,7 @@ class DatasetSpec:
         end_date: Optional[date] = None,
         intervals: Sequence[str] = DEFAULT_KLINE_INTERVALS,
         excluded_series: Sequence[str] = (),
+        additional_series: Sequence[str] = (),
     ) -> "DatasetSpec":
         """마지막 ``days``일(양 끝 포함) 데이터셋. ``end_date`` 미지정 = 발행 랙 반영 기본값."""
         if days < 1:
@@ -345,13 +361,17 @@ class DatasetSpec:
             end_date=resolved_end,
             intervals=tuple(intervals),
             excluded_series=tuple(excluded_series),
+            additional_series=tuple(additional_series),
         )
 
     @property
     def included_series(self) -> Tuple[ArchiveSeries, ...]:
         """이 데이터셋이 **실제로 요청하는** 시리즈 — 계획·digest·manifest 가 전부 이것을 읽는다."""
         return tuple(
-            series for series in ARCHIVE_SERIES if series.name not in self.excluded_series
+            series for series in ARCHIVE_SERIES
+            if series.name not in self.excluded_series
+            and (series.name not in ADDITIONAL_ARCHIVE_SERIES
+                 or series.name in self.additional_series)
         )
 
     @property
@@ -506,6 +526,96 @@ class ExchangeInfoSnapshot:
         )
 
 
+@dataclass(frozen=True)
+class CapturedDepthFile:
+    """Local capture attachment, never a Binance archive series or a modeled book.
+
+    The file is a ``captured_depth.v1`` JSON document. Each snapshot binds the
+    original receipt, optional exchange event time, source and canonical payload
+    hash; the attachment additionally binds its exact bytes to the manifest.
+    """
+
+    relative_path: str
+    sha256: str
+    size_bytes: int
+    symbol: str
+    source: str
+
+    def __post_init__(self) -> None:
+        path = Path(self.relative_path)
+        if (not self.relative_path or path.is_absolute() or path.drive
+                or ".." in path.parts or "\\" in self.relative_path):
+            raise ValueError("captured depth requires a dataset-relative path")
+        if not _SHA256_RE.fullmatch(self.sha256):
+            raise ValueError("captured depth requires a lowercase sha256")
+        if type(self.size_bytes) is not int or self.size_bytes <= 0:
+            raise ValueError("captured depth requires a positive byte size")
+        if self.symbol not in CORE_SYMBOLS:
+            raise ValueError("captured depth symbol is outside the approved universe")
+        if self.source not in ("binance_usdm_public_rest", "passive_measurement_decision_book"):
+            raise ValueError("captured depth requires an identified capture source, never a model")
+
+    def as_payload(self) -> Dict[str, Any]:
+        return {"relative_path": self.relative_path, "sha256": self.sha256,
+                "size_bytes": self.size_bytes, "symbol": self.symbol, "source": self.source}
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "CapturedDepthFile":
+        return cls(**{key: payload[key] for key in (
+            "relative_path", "sha256", "size_bytes", "symbol", "source",
+        )})
+
+
+@dataclass(frozen=True)
+class CapturedFundingFile:
+    """Retained REST funding evidence, distinct from monthly archive partitions.
+
+    Receipt/body hash describe the original GET. Replay availability is a named
+    historical assumption, never a claim that this response was received earlier.
+    The body and its parsed facts remain in the original funding_history_capture.v1 file.
+    """
+
+    relative_path: str
+    sha256: str
+    size_bytes: int
+    symbol: str
+    source: str
+    received_at: datetime
+    body_sha256: str
+    replay_availability: str = "eventtime_assumed"
+
+    def __post_init__(self) -> None:
+        path = Path(self.relative_path)
+        if (not self.relative_path or path.is_absolute() or path.drive
+                or ".." in path.parts or "\\" in self.relative_path):
+            raise ValueError("captured funding requires a dataset-relative path")
+        if not _SHA256_RE.fullmatch(self.sha256) or not _SHA256_RE.fullmatch(self.body_sha256):
+            raise ValueError("captured funding requires lowercase file/body sha256")
+        if type(self.size_bytes) is not int or self.size_bytes <= 0:
+            raise ValueError("captured funding requires a positive byte size")
+        if self.symbol not in CORE_SYMBOLS or self.source != "binance_usdm_funding_history":
+            raise ValueError("captured funding requires the approved symbol and original REST source")
+        if not isinstance(self.received_at, datetime) or self.received_at.utcoffset() is None:
+            raise ValueError("captured funding received_at must be timezone-aware")
+        object.__setattr__(self, "received_at", self.received_at.astimezone(timezone.utc))
+        if self.replay_availability != "eventtime_assumed":
+            raise ValueError("captured funding replay availability must explicitly be eventtime_assumed")
+
+    def as_payload(self) -> Dict[str, Any]:
+        return {"relative_path": self.relative_path, "sha256": self.sha256,
+                "size_bytes": self.size_bytes, "symbol": self.symbol, "source": self.source,
+                "received_at": self.received_at.isoformat(), "body_sha256": self.body_sha256,
+                "replay_availability": self.replay_availability}
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> "CapturedFundingFile":
+        values = {key: payload[key] for key in (
+            "relative_path", "sha256", "size_bytes", "symbol", "source", "body_sha256",
+            "replay_availability",
+        )}
+        return cls(**values, received_at=datetime.fromisoformat(payload["received_at"]))
+
+
 def parse_exchange_info_document(text: str, *, where: str) -> Dict[str, Any]:
     """스냅샷 텍스트 → 와이어 문서. 소비자 계약(``symbols`` 배열)을 못 만족하면 크게 실패한다.
 
@@ -592,6 +702,8 @@ class DatasetManifest:
     source_base_url: str = BINANCE_PUBLIC_ARCHIVE_BASE_URL
     exchange_info: Optional[ExchangeInfoSnapshot] = None
     excluded_series: Tuple[str, ...] = ()
+    captured_depth: Optional[CapturedDepthFile] = None
+    captured_funding: Optional[CapturedFundingFile] = None
 
     def __post_init__(self) -> None:
         if not self.dataset_id.strip():
@@ -600,6 +712,16 @@ class DatasetManifest:
             raise ValueError(f"unsupported manifest version: {self.manifest_version}")
         object.__setattr__(self, "intervals", tuple(self.intervals))
         object.__setattr__(self, "files", tuple(self.files))
+        if self.captured_depth is not None:
+            if not isinstance(self.captured_depth, CapturedDepthFile):
+                raise TypeError("captured_depth must be a CapturedDepthFile")
+            if self.captured_depth.symbol != self.symbol:
+                raise ValueError("captured depth symbol does not match manifest")
+        if self.captured_funding is not None:
+            if not isinstance(self.captured_funding, CapturedFundingFile):
+                raise TypeError("captured_funding must be a CapturedFundingFile")
+            if self.captured_funding.symbol != self.symbol:
+                raise ValueError("captured funding symbol does not match manifest")
         object.__setattr__(
             self, "excluded_series", _normalize_excluded_series(self.excluded_series)
         )
@@ -641,6 +763,10 @@ class DatasetManifest:
         if self.excluded_series:
             # 같은 규율: 제외가 없으면 키가 없다 = 구 manifest 의 기록 digest 가 그대로 통과한다.
             document["excluded_series"] = list(self.excluded_series)
+        if self.captured_depth is not None:
+            document["captured_depth"] = self.captured_depth.as_payload()
+        if self.captured_funding is not None:
+            document["captured_funding"] = self.captured_funding.as_payload()
         return document
 
     @property
@@ -684,6 +810,8 @@ class DatasetManifest:
             source_base_url=self.source_base_url,
             exchange_info=snapshot,
             excluded_series=self.excluded_series,
+            captured_depth=self.captured_depth,
+            captured_funding=self.captured_funding,
         )
 
     @property
@@ -710,6 +838,10 @@ class DatasetManifest:
             document["exchange_info"] = self.exchange_info.as_payload()
         if self.excluded_series:
             document["excluded_series"] = list(self.excluded_series)
+        if self.captured_depth is not None:
+            document["captured_depth"] = self.captured_depth.as_payload()
+        if self.captured_funding is not None:
+            document["captured_funding"] = self.captured_funding.as_payload()
         return document
 
     @classmethod
@@ -742,6 +874,10 @@ class DatasetManifest:
             excluded_series=tuple(
                 str(value) for value in document.get("excluded_series", ())
             ),
+            captured_depth=(None if document.get("captured_depth") is None
+                            else CapturedDepthFile.from_payload(document["captured_depth"])),
+            captured_funding=(None if document.get("captured_funding") is None
+                              else CapturedFundingFile.from_payload(document["captured_funding"])),
         )
         recorded = str(document.get("digest", ""))
         if recorded and recorded != manifest.digest:
@@ -763,6 +899,10 @@ class DatasetManifest:
 
 
 _SERIES_FIELDS: Mapping[str, Tuple[str, ...]] = {
+    AGG_TRADES.name: (
+        "aggregate_id", "price", "quantity", "first_trade_id", "last_trade_id",
+        "event_time", "buyer_is_maker",
+    ),
     KLINES.name: (
         "open", "high", "low", "close", "volume", "quote_volume", "trade_count",
         "taker_buy_base_volume", "taker_buy_quote_volume",
@@ -819,6 +959,10 @@ def manifest_field_coverage(
         start_date=manifest.start_date,
         end_date=manifest.end_date,
         intervals=manifest.intervals,
+        additional_series=tuple(
+            name for name in ADDITIONAL_ARCHIVE_SERIES
+            if any(entry.series == name for entry in manifest.files)
+        ),
     ).plan()
     actual = {entry.relative_path: entry for entry in manifest.files}
     groups: Dict[Tuple[str, str], list[DatasetFilePlan]] = {}
@@ -1235,6 +1379,10 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     )
     parser.add_argument("--root", default=DEFAULT_DATASET_ROOT, help="데이터셋 저장 루트")
     parser.add_argument(
+        "--include-series", default="",
+        help=f"Explicit additional archive inputs (comma-separated: {','.join(ADDITIONAL_ARCHIVE_SERIES)}); default downloads are unchanged",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="다운로드 없이 URL·저장 경로 계획만 출력 (네트워크 0)",
@@ -1309,6 +1457,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         excluded_series=tuple(
             value.strip() for value in args.skip_series.split(",") if value.strip()
         ),
+        additional_series=tuple(
+            value.strip() for value in args.include_series.split(",") if value.strip()
+        ),
     )
     if args.dry_run:
         _log_plan(spec, spec.plan(), root)
@@ -1337,6 +1488,10 @@ if __name__ == "__main__":  # pragma: no cover - CLI 진입점
 
 
 __all__ = [
+    "ADDITIONAL_ARCHIVE_SERIES",
+    "AGG_TRADES",
+    "CapturedDepthFile",
+    "CapturedFundingFile",
     "ARCHIVE_DAILY_KLINE_INTERVALS",
     "ARCHIVE_SERIES",
     "ArchiveFetchError",

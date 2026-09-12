@@ -317,3 +317,33 @@ ACTIVE -> INVALIDATED | EXPIRED | SUPERSEDED
 - **종가확인 vs 하드스탑**: 코인 레버·청산 환경 = **하드 SL 유지 + 진입/돌파 판정만 종가**가 안전 쪽(권고).
 - 펀딩 반영 RR = 심볼·레짐별 cost_model 필수, 단일 상수 금지.
 - 접근성격만으로 자동 숏/롱 확정 불가(패닉=클라이맥스 반전과 충돌).
+
+## 2026-09-11 — 동일 geometry의 의미 변경 반례
+
+[연구 보강판](../../pipeline/results/session_20260911_algorithm_research.md) §4.5와 실제
+`scenario_store.write_candidate`를 대조했다. 가격 지문만 같으면 typed thesis의 조건 변경도 pristine
+보존에 묻힐 수 있어 별도 의미 지문을 기존 트랜잭션 안에서 양쪽 후보로부터 계산한다. 관측·문구·생성 시각은
+배제해 매 스캔 대기창 초기화를 방지하고, 진행 상태/READY intent는 보존한다. 의미 변경을 주문 승인에
+원자적으로 전달하는 계약까지 완성된 것은 아니다. [구현·검수 증거](../../pipeline/results/session_20260911_algorithm_improvements.md).
+
+
+## 2026-09-11 DOCX 시나리오·익스포저 설계의 흡수 판정
+
+소스: `pipeline/results/session_20260911_desk_scenario_exposure_bundle/source_extract.md` P035~P385.
+문서는 성능 미검증 개념 제안이며 기존 구현 부재의 증거가 아니다.
+
+| 원문 제안 | 기존 근거 | 판정·소유 |
+|---|---|---|
+| Trend/Reversal·동시가설·반증 | market_view/TrendFacts, StrategyOpinion→materializer→ThesisPlan 존재 | 확장 채택 DX02/DX03. HTF 단순 방향 금지·중복 투표는 기각 |
+| Campaign/Layer가 직접 주문 | EntryIntent→RiskApproval/Reservation→ApprovedOrder→prepare/claim 단일 경로 | 목적은 채택, 직접 발주 권한은 기각. 관계·계획을 기존 경로로 전달 DX04 |
+| 20/30/50 scout/confirm/conviction | LEG1/LEG2/ADD·AllocationPlan·SEED/PROOF stage 존재 | 역할을 별도 메타데이터로 추가. 세 단계/배분 수치를 고정 복사하지 않음 |
+| target−current로 주문 | S07 binding·pending reservation·partial maker·R4 sizing 존재 | 증가/축소 대기·취소 경합 분리, 심볼→캠페인/부모 목표 배분, None/0·명목/선호도 분리 DX05 |
+| 양방향 hedge | 일반 04 arbiter/06 LEG1 반대 포지션 거부, ADD same-side 단일부모 가정 | DX06 명시 관계·부모 검증·gross/margin·한쪽 fill 보호로 일반화; 기존 guard 단순 삭제 기각 |
+| 평균단가 CampaignRR·ECV | economic_geometry·position attribution·cash path 존재 | 단방향 공통stop 닫힌식만 사용, 다방향 cash/비용 분리 DX05/DX08 |
+| score 임계·ECV threshold로 추가 진입 | 무보정 score hard gate 금지, S10 계수0·S14 승격 계약 | 구조적 evidence·무효화·risk budget을 쓰고 score는 연구/배분 의견으로 보존 |
+| 보정·OOS·MC·shadow-live | 기존 replay/trials/holdout/effective_n/paired block | 검증 순서 확장 DX08, 미래 label 및 현재 개정값의 과거 유입 금지 |
+
+설계 대안: (1) 별도 Campaign executor는 책임이 간단해 보이나 risk/kill/원자 체결이 분기되어 기각.
+(2) UI에서만 가설/캠페인을 합성하면 빠르지만 엔진과 원장 근거가 불일치하여 기각.
+(3) 기존 position ID를 campaign ID로 교체하면 조회가 단순하지만 과거 귀속/보호 identity를 깨므로 기각.
+채택안은 기존 관계 ID를 보존하는 추가 ledger+동일 risk/execute 경로다. 상세 구현은 같은 디렉터리 plan의 DX03/DX04.

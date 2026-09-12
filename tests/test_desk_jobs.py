@@ -366,3 +366,82 @@ def test_control_jobs_registry_contains_five_offset_desk_lanes():
     assert "crypto-briefing-observations" not in jobs
     assert "crypto-shadow-keepalive" in {row["id"] for row in document["staged_jobs"]}
     assert jobs["crypto-desk-keepalive"]["schedule"] == "*/5 * * * *"
+
+
+def test_macro_legacy_daily_due_migrates_once_without_rewriting_receipt(isolated_receipts, monkeypatch):
+    calls = []
+    monkeypatch.setattr(desk, "_macro_release_cycle", lambda **kwargs: calls.append(True) or {"processed": 1, "errors": []})
+    connection = desk_jobs._connect_receipts()
+    legacy = {"started_kst": desk_jobs._kst_iso(NOW), "details": {"next_due_at_utc": desk_jobs._iso(NOW + timedelta(days=1))}}
+    connection.execute("INSERT INTO desk_job_once VALUES (?, ?, ?, ?, ?, ?)",
+                       ("macro-releases", desk_jobs._iso(NOW), "OK", desk_jobs._iso(NOW), desk_jobs._iso(NOW), json.dumps(legacy)))
+    connection.close()
+    before = desk_jobs._RECEIPT_DB.read_bytes()
+    slot, skip = desk_jobs._macro_slot_or_skip(NOW + timedelta(minutes=59))
+    assert slot is None and skip["next_due_at_utc"] == desk_jobs._iso(NOW + timedelta(hours=1))
+    assert desk_jobs._RECEIPT_DB.read_bytes() == before
+    slot1, _ = desk_jobs._macro_slot_or_skip(NOW + timedelta(hours=2))
+    slot2, _ = desk_jobs._macro_slot_or_skip(NOW + timedelta(hours=2, seconds=20))
+    assert slot1 == slot2 == desk_jobs._iso(NOW + timedelta(hours=1))
+    monkeypatch.setattr(desk_jobs, "_utc_now", lambda: NOW + timedelta(hours=2))
+    assert desk_jobs.run_lane("macro-releases", producer="thread")["processed"] == 1
+    assert desk_jobs.run_lane("macro-releases", producer="job")["idempotent_skip"] is True
+    assert calls == [True]
+
+
+def test_macro_due_migration_preserves_faster_release_cadence(monkeypatch):
+    due = NOW + timedelta(seconds=30)
+    monkeypatch.setattr(desk_jobs, "_latest_finished_summary", lambda lane: {
+        "started_kst": desk_jobs._kst_iso(NOW), "details": {"next_due_at_utc": desk_jobs._iso(due)}})
+    assert desk_jobs._macro_slot_or_skip(NOW + timedelta(seconds=10))[1]["next_due_at_utc"] == desk_jobs._iso(due)
+    assert desk_jobs._macro_slot_or_skip(due)[0] == desk_jobs._iso(due)
+
+
+def test_content_receipts_do_not_postpone_full_llm_after_restart(isolated_receipts):
+    assert desk_jobs.llm_full_cycle_due(now=NOW)
+    con=desk_jobs._connect_receipts()
+    for minutes, full in [(29, True), (5, False)]:
+        stamp=desk_jobs._iso(NOW-timedelta(minutes=minutes))
+        con.execute("INSERT INTO desk_job_once VALUES (?,?,'OK',?,?,?)",
+                    ('llm-scheduler',stamp,stamp,stamp,json.dumps({'details':{'full_cycle':full,'producers':{}}})))
+    con.close()
+    assert desk_jobs.llm_full_cycle_due(now=NOW) is False
+    assert desk_jobs.llm_full_cycle_due(now=NOW+timedelta(minutes=1)) is True
+    assert desk_jobs._LANES['llm-scheduler']['interval_seconds']==300
+
+
+def test_legacy_full_llm_receipt_keeps_original_cadence(isolated_receipts):
+    con=desk_jobs._connect_receipts()
+    stamp=desk_jobs._iso(NOW-timedelta(minutes=4))
+    con.execute("INSERT INTO desk_job_once VALUES (?,?,'ERROR',?,?,?)",
+                ('llm-scheduler',stamp,stamp,stamp,json.dumps({'details':{'producers':{'desk_brief':{'ok':False}}}})))
+    con.close()
+    assert desk_jobs.llm_full_cycle_due(now=NOW) is False
+
+
+def test_content_cycle_uses_same_serial_producer_without_full_work(isolated_receipts,monkeypatch):
+    calls=[]
+    monkeypatch.setattr(desk_jobs,'llm_full_cycle_due',lambda:False)
+    monkeypatch.setattr(desk,'_IS_WINDOWS',False)
+    monkeypatch.setattr(desk,'_llm_status',lambda **kw:{'connection':{'ready':True}})
+    def run(command,**kwargs):
+        calls.append((command,kwargs))
+        return SimpleNamespace(returncode=0,stdout='done',stderr='')
+    monkeypatch.setattr(desk.subprocess,'run',run)
+    result=desk._llm_cycle()
+    assert len(calls)==1
+    assert Path(calls[0][0][1]).name=='ollama_desk_brief.py'
+    assert calls[0][0][-1]=='--content-only'
+    assert calls[0][1]['timeout']==600
+    assert result['details']['full_cycle'] is False
+
+
+def test_content_only_cli_never_collects_full_market_context(monkeypatch):
+    from scripts.llm import ollama_desk_brief as producer
+    closed=[]
+    monkeypatch.setattr(sys,'argv',['ollama_desk_brief.py','--content-only','--model','fixture'])
+    monkeypatch.setattr(producer,'_ensure_store',lambda path:SimpleNamespace(close=lambda:closed.append(True)))
+    monkeypatch.setattr(producer,'drain_pending',lambda *args,**kwargs:{'processed':2,'errors':[]})
+    monkeypatch.setattr(producer,'_gather_facts',lambda *args:pytest.fail('content pass must not gather market context'))
+    assert producer.main()==0
+    assert closed==[True]

@@ -1404,6 +1404,21 @@ class StreamBackedPublicSource(BinancePublicRestSource):
             logger.warning("local book census failed symbol=%s", symbol, exc_info=True)
             return None
 
+    def observed_depth(self, symbol: str) -> Optional[OrderBookSnapshot]:
+        """Latest original receipt from synchronized depth or an already-returned REST book.
+
+        Reads only; REST retention never seeds or upgrades the D6 local-book census.
+        Equal receipts prefer the full synchronized book. Consumer cutoff and economic
+        vintage checks still apply, including when either retained receipt is stale.
+        """
+        rest = super().observed_depth(symbol)
+        local = self.local_book_census(symbol)
+        if local is None or local.received_at is None:
+            return rest
+        if rest is None or local.received_at >= rest.received_at:
+            return local
+        return rest
+
     def local_book_status(self, symbol: str) -> BookSyncEvidence:
         try:
             return self._cache.local_book_status(symbol)

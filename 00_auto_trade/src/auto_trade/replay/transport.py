@@ -104,13 +104,20 @@ lead 판정 2026-08-01). 대신 두 갈래로 갈린다:
 :class:`HistoricalDatasetGap` 로 크게 실패한다(데이터셋 빌드 결함 = 런 거부). 배열형(klines)만
 와이어와 동일하게 빈 배열을 돌려주고, 그 결과의 fail-closed 판정도 프로덕션 파서가 소유한다
 (binance_rest.py:712-717).
+
+S12 input additions: ``aggTrades`` providers expose verified daily coverage as
+``coverage_intervals_ms``; bare prints do not prove absence up to now. The native
+parser receives the SSOT source header ``eventtime_assumed``. Declared
+``captured_depth_symbols`` use ``SeriesKey("capturedDepth", symbol)`` exclusively,
+preserving original receipts and source evidence. Captured book levels remain
+CAPTURED_BOOK_LEVELS input to MODEL execution, never exact execution or raw HTTP proof.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-from array import array
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping as AbcMapping, Sequence as AbcSequence
 from dataclasses import dataclass, field
@@ -133,6 +140,9 @@ from auto_trade.observe.sources.binance_rest import (
     # 경로 SSOT = 이 응답을 실제로 파싱하는 프로덕션 모듈. 여기서 문자열을 재선언하면
     # 라이브가 경로를 바꿀 때 리플레이만 조용히 어긋난다(원칙 3 · §3-O 소비자 배선).
     BOOK_TICKER_PATH,
+    AGG_TRADES_PATH,
+    AGG_TRADES_MAX_LIMIT,
+    AGG_TRADES_SOURCE_HEADER,
     DEPTH_PATH,
     FUNDING_RATE_INFO_PATH,
     FUNDING_RATE_HISTORY_PATH,
@@ -144,6 +154,7 @@ from auto_trade.observe.sources.binance_rest import (
     TOP_ACCOUNT_LSR_PATH,
     TOP_LSR_PATH,
     _FUNDING_INFO_SOURCE_HEADER,
+    depth_to_book,
 )
 from auto_trade.replay.book_model import ModeledBook
 from auto_trade.replay.clock import VirtualClock
@@ -153,6 +164,10 @@ KLINES_SERIES = "klines"
 MARK_PRICE_KLINES_SERIES = "markPriceKlines"
 FUNDING_RATE_SERIES = "fundingRate"
 BOOK_TICKER_SERIES = "bookTicker"
+AGG_TRADES_SERIES = "aggTrades"
+CAPTURED_DEPTH_SERIES = "capturedDepth"
+CAPTURED_DEPTH_SOURCE_HEADER = "x-auto-trade-depth-source"
+CAPTURED_FUNDING_REPLAY_SOURCE = "binance_usdm_funding_history_eventtime_assumed"
 # metrics = OI·LSR·taker 비율 5분 프린트(아카이브 디렉터리 이름 그대로 = 어휘 통일).
 METRICS_SERIES = "metrics"
 # 아카이브가 살아 있는 호가 시리즈(2023-01~, 2026-07-30 도 200 실측). 어휘만 열어두어
@@ -167,6 +182,8 @@ SERIES_NAMES = frozenset(
         METRICS_SERIES,
         BOOK_TICKER_SERIES,
         BOOK_DEPTH_SERIES,
+        AGG_TRADES_SERIES,
+        CAPTURED_DEPTH_SERIES,
     }
 )
 # interval 좌표를 갖는(= 봉) series. 나머지는 interval 이 비어 있어야 한다.
@@ -282,6 +299,7 @@ SERVED_REST_PATHS = frozenset(
         FUNDING_RATE_INFO_PATH,
         FUNDING_RATE_HISTORY_PATH,
         BOOK_TICKER_PATH,
+        AGG_TRADES_PATH,
         *_METRICS_SERVED_PATHS,
     }
 )
@@ -306,6 +324,88 @@ class HistoricalDatasetGap(Exception):
     ``Exception`` 직접 상속: ``KeyError``/``LookupError`` 를 삼키는 상위 핸들러에
     우연히 흡수되어 "정상적인 빈 화면"이 되는 경로를 만들지 않는다.
     """
+
+
+def captured_depth_content_digest(
+    *, symbol: str, source: str, event_time: Optional[datetime],
+    received_at: datetime, payload: Mapping[str, object],
+    source_frame_id: Optional[str] = None,
+) -> str:
+    """Canonical capture identity; receipt/source are evidence, not query-time labels."""
+    def stamp(value: datetime) -> str:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("capture clocks must be timezone-aware")
+        return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+    document = {"symbol": symbol, "source": source,
+                "event_time": None if event_time is None else stamp(event_time),
+                "received_at": stamp(received_at), "payload": dict(payload)}
+    if source_frame_id is not None:
+        document["source_frame_id"] = source_frame_id
+    return hashlib.sha256(json.dumps(
+        document, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class CapturedDepthSnapshot:
+    symbol: str
+    source: str
+    event_time: Optional[datetime]
+    received_at: datetime
+    payload_json: str
+    content_sha256: str
+    source_frame_id: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not self.symbol or self.symbol != self.symbol.strip().upper():
+            raise ValueError("capture requires a normalized symbol")
+        if self.source not in ("binance_usdm_public_rest", "passive_measurement_decision_book"):
+            raise ValueError("capture must identify its original source, never a model")
+        payload = json.loads(self.payload_json)
+        if not isinstance(payload, dict):
+            raise ValueError("captured depth payload must be an object")
+        if payload.get("symbol", self.symbol) != self.symbol:
+            raise ValueError("captured depth payload symbol mismatch")
+        expected = captured_depth_content_digest(
+            symbol=self.symbol, source=self.source, event_time=self.event_time,
+            received_at=self.received_at, payload=payload,
+            source_frame_id=self.source_frame_id,
+        )
+        if expected != self.content_sha256:
+            raise ValueError("captured depth canonical content checksum mismatch")
+        if self.event_time is not None and self.event_time > self.received_at:
+            raise ValueError("captured depth event follows original receipt")
+        event_ms = payload.get("T", payload.get("E"))
+        if event_ms is not None:
+            if type(event_ms) is not int or self.event_time is None:
+                raise ValueError("captured depth wire event must retain its event clock")
+            if datetime.fromtimestamp(event_ms / 1000, timezone.utc) != self.event_time:
+                raise ValueError("captured depth wire event disagrees with event_time")
+        if type(payload.get("lastUpdateId")) is not int or payload["lastUpdateId"] < 0:
+            raise ValueError("captured depth requires its original lastUpdateId")
+        if self.source_frame_id is not None:
+            prefix = f"depth:{self.symbol}:{payload['lastUpdateId']}:"
+            if not self.source_frame_id.startswith(prefix):
+                raise ValueError("captured depth source_frame_id disagrees with symbol/update ID")
+            if datetime.fromisoformat(self.source_frame_id[len(prefix):]) != self.received_at:
+                raise ValueError("captured depth source_frame_id disagrees with original receipt")
+        book = depth_to_book(payload, received_at=self.received_at)
+        for side, levels in (("bids", book.bids), ("asks", book.asks)):
+            if not levels or len(levels) != len(payload[side]):
+                raise ValueError("captured depth cannot silently drop invalid levels")
+
+    @classmethod
+    def from_document(cls, document: Mapping[str, object]) -> "CapturedDepthSnapshot":
+        return cls(
+            symbol=document["symbol"], source=document["source"],
+            event_time=(None if document["event_time"] is None
+                        else datetime.fromisoformat(document["event_time"])),
+            received_at=datetime.fromisoformat(document["received_at"]),
+            payload_json=json.dumps(document["payload"], sort_keys=True,
+                                    separators=(",", ":"), allow_nan=False),
+            content_sha256=document["content_sha256"],
+            source_frame_id=document.get("source_frame_id"),
+        )
 
 
 @dataclass(frozen=True)
@@ -369,6 +469,7 @@ class HistoricalTransport:
         book_model: Optional[ModeledBook] = None,
         book_anchor_interval: str = _DEFAULT_BOOK_ANCHOR_INTERVAL,
         exchange_info: Optional[str] = None,
+        captured_depth_symbols: Sequence[str] = (),
     ) -> None:
         if not isinstance(clock, VirtualClock):
             raise TypeError("historical transport requires a VirtualClock")
@@ -387,11 +488,18 @@ class HistoricalTransport:
         if base.scheme != "https" or not base.netloc:
             raise ValueError("allowed_base_url must be an https URL with a host")
         self._clock = clock
+        self._clock_origin_time, self._clock_origin_monotonic = clock.now_with_monotonic()
         self._dataset = _as_provider(dataset)
         self._mark_price_interval = mark_price_interval.strip()
         self._book_model = book_model
         self._book_anchor_interval = book_anchor_interval.strip()
         self._exchange_info = exchange_info
+        if isinstance(captured_depth_symbols, str):
+            raise TypeError("captured_depth_symbols must be a sequence of symbol names")
+        self._captured_depth_symbols = frozenset(captured_depth_symbols)
+        if any(not isinstance(s, str) or not s or s != s.strip().upper()
+               for s in self._captured_depth_symbols):
+            raise ValueError("captured_depth_symbols must contain normalized symbols")
         self._allowed_scheme = base.scheme
         self._allowed_netloc = base.netloc
         self._warned_absences: Set[str] = set()
@@ -436,6 +544,8 @@ class HistoricalTransport:
             paths = paths | MODELED_REST_PATHS
         if self._exchange_info is not None:
             paths = paths | SNAPSHOT_REST_PATHS
+        if self._captured_depth_symbols:
+            paths = paths | {DEPTH_PATH}
         return paths
 
     # -- transport port ------------------------------------------------------
@@ -445,6 +555,21 @@ class HistoricalTransport:
         received_time, received_monotonic = self._clock.now_with_monotonic()
         now_ms = int(received_time.timestamp() * 1000)
         model = self._book_model
+        if path in (DEPTH_PATH, BOOK_TICKER_PATH):
+            symbol = _required(parameters, "symbol")
+            if symbol in self._captured_depth_symbols:
+                return self._captured_depth_response(
+                    path, parameters, now=received_time, monotonic=received_monotonic,
+                )
+        if path == AGG_TRADES_PATH:
+            payload, covered_through = self._aggregate_trades_payload(parameters, now_ms=now_ms)
+            return TransportResponse(
+                status_code=200, body=json.dumps(payload, separators=_JSON_SEPARATORS),
+                headers=_JSON_HEADERS + (
+                    (AGG_TRADES_SOURCE_HEADER, "eventtime_assumed"),
+                    ("x-auto-trade-agg-trades-coverage-through-ms", str(covered_through)),
+                ), received_time=received_time, received_monotonic=received_monotonic,
+            )
         if path == KLINES_PATH:
             payload: object = self._klines_payload(parameters, now_ms=now_ms)
         elif path == BOOK_TICKER_PATH:
@@ -520,6 +645,110 @@ class HistoricalTransport:
             received_time=received_time,
             received_monotonic=received_monotonic,
         )
+
+    def _aggregate_trades_payload(
+        self, parameters: Mapping[str, str], *, now_ms: int,
+    ) -> Tuple[List[dict], int]:
+        symbol = _required(parameters, "symbol")
+        limit = _int_param(parameters, "limit", AGG_TRADES_MAX_LIMIT)
+        if not 1 <= limit <= AGG_TRADES_MAX_LIMIT:
+            raise ValueError("aggTrades limit must be in [1, 1000]")
+        from_id = _optional_int_param(parameters, "fromId")
+        start_ms = _optional_int_param(parameters, "startTime")
+        if (from_id is None) == (start_ms is None):
+            raise ValueError("aggTrades requires exactly one of fromId / startTime")
+        end_ms = _optional_int_param(parameters, "endTime")
+        upper = now_ms if end_ms is None else min(now_ms, end_ms)
+        rows = self._rows(SeriesKey(AGG_TRADES_SERIES, symbol))
+        # Only checksum-verified full partitions prove an empty interval. A bare
+        # sequence or the last captured row cannot certify absence up to now.
+        coverage = getattr(rows, "coverage_intervals_ms", ())
+        if not coverage:
+            raise HistoricalDatasetGap("aggTrades interval coverage is unknown")
+        def boundary(name: str, value: int, *, right: bool = False) -> int:
+            indexed = getattr(rows, "bisect_coordinate", None)
+            if callable(indexed):
+                return indexed(name, value, right=right)
+            return (bisect_right if right else bisect_left)(rows, value, key=lambda row: row[name])
+        if from_id is not None:
+            if from_id < 0:
+                raise ValueError("fromId must be non-negative")
+            left = boundary("a", from_id)
+            if left < len(rows) and rows[left]["a"] == from_id:
+                # The preceding ID is the cursor's known lower boundary, even
+                # when the requested next print has not happened yet.
+                lower = rows[left - 1]["T"] if left else rows[left]["T"]
+            elif left == len(rows) and left and rows[left - 1]["a"] + 1 == from_id:
+                lower = rows[left - 1]["T"]
+            else:
+                raise HistoricalDatasetGap("aggTrades requested ID has no contiguous evidence")
+        else:
+            if start_ms < 0 or start_ms > upper:
+                raise HistoricalDatasetGap("aggTrades query is outside the known clock")
+            lower = start_ms
+            left = boundary("T", start_ms)
+        if lower > upper or not any(start <= lower <= upper < end for start, end in coverage):
+            raise HistoricalDatasetGap("aggTrades query crosses unknown partition coverage")
+        right = boundary("T", upper, right=True)
+        page = [dict(row) for row in rows[left:min(right, left + limit)]]
+        for index in range(1, len(page)):
+            if page[index]["a"] != page[index - 1]["a"] + 1:
+                raise HistoricalDatasetGap("aggTrades page has an ID gap")
+        # Full-page equality is deliberately not tail-complete. The collector
+        # must fetch last_id+1, including more prints at this very millisecond.
+        # This header is inclusive: a full page cannot certify the final millisecond
+        # until another last_id+1 request rules out more prints with the same T.
+        proved = page[-1]["T"] - 1 if len(page) == limit else upper
+        return page, proved
+
+    def _captured_depth_response(
+        self, path: str, parameters: Mapping[str, str], *, now: datetime, monotonic: float,
+    ) -> TransportResponse:
+        symbol = _required(parameters, "symbol")
+        try:
+            rows = self._rows(SeriesKey(CAPTURED_DEPTH_SERIES, symbol))
+            index = bisect_right(rows, now, key=lambda row: row.received_at) - 1
+            if index < 0:
+                raise HistoricalDatasetGap("no captured depth received by this clock")
+            record = rows[index]
+            if not isinstance(record, CapturedDepthSnapshot) or record.symbol != symbol:
+                raise ValueError("captured depth provider identity/type mismatch")
+            if record.event_time is not None and record.event_time > now:
+                raise HistoricalDatasetGap("captured depth event is in the future")
+            receipt_monotonic = self._clock_origin_monotonic + (
+                record.received_at - self._clock_origin_time
+            ).total_seconds()
+            if receipt_monotonic < -1e-6:
+                raise HistoricalDatasetGap("capture receipt precedes the virtual monotonic origin")
+            payload = json.loads(record.payload_json)
+            if path == BOOK_TICKER_PATH:
+                if record.event_time is None:
+                    raise HistoricalDatasetGap("captured depth has no exchange event clock for bookTicker")
+                bid, ask = payload["bids"][0], payload["asks"][0]
+                payload = {"symbol": symbol, "bidPrice": bid[0], "bidQty": bid[1],
+                           "askPrice": ask[0], "askQty": ask[1],
+                           "time": int(record.event_time.timestamp() * 1000)}
+            else:
+                limit = _int_param(parameters, "limit", 100)
+                if limit <= 0:
+                    raise ValueError("depth limit must be positive")
+                payload["bids"] = payload["bids"][:limit]
+                payload["asks"] = payload["asks"][:limit]
+            return TransportResponse(
+                status_code=200, body=json.dumps(payload, separators=_JSON_SEPARATORS),
+                headers=_JSON_HEADERS + (
+                    (CAPTURED_DEPTH_SOURCE_HEADER, record.source),
+                    ("x-auto-trade-depth-basis", "CAPTURED_BOOK_LEVELS"),
+                    ("x-auto-trade-depth-content-sha256", record.content_sha256),
+                    ("x-auto-trade-depth-content-hash-scope", "canonical_capture_document"),
+                    ("x-auto-trade-depth-source-frame-id", record.source_frame_id or ""),
+                    ("x-auto-trade-depth-event-time", "" if record.event_time is None
+                     else record.event_time.isoformat()),
+                ), received_time=record.received_at,
+                received_monotonic=max(0.0, receipt_monotonic),
+            )
+        except HistoricalDatasetGap as exc:
+            return self._absent_response(str(exc), received_time=now, received_monotonic=monotonic)
 
     def _absent_response(
         self,
@@ -616,7 +845,7 @@ class HistoricalTransport:
         중인 봉을 절대 보지 못한다. 봉이 하나도 없으면 그것은 klines 데이터셋의 구멍이므로
         조용히 0 을 만들지 않고 :class:`HistoricalDatasetGap` 로 올린다.
         """
-        available, bars, closed = self._closed_bars(
+        close_index, bars, closed = self._closed_bars(
             SeriesKey(KLINES_SERIES, symbol, self._book_anchor_interval), now_ms=now_ms
         )
         if not closed:
@@ -627,7 +856,7 @@ class HistoricalTransport:
         # 와이어 순서를 신뢰하지 않는다(로더가 정렬하지만 provider 계약은 순서를 약속하지 않음).
         # 캐시가 확정시각 오름차순이므로 최대는 마지막 구간이고, ``max`` 와 같은 '첫 최대'를
         # 고르기 위해 그 구간의 시작을 집는다 — 전 구간 재주사 없이 같은 행.
-        return bars[bisect_left(available, available[closed - 1], 0, closed)]
+        return bars[bisect_left(close_index, close_index[closed - 1], 0, closed)]
 
     def _modeled_book_ticker_payload(
         self, model: ModeledBook, parameters: Mapping[str, str], *, now_ms: int
@@ -716,14 +945,19 @@ class HistoricalTransport:
             mark_key = SeriesKey(
                 MARK_PRICE_KLINES_SERIES, symbol, self._mark_price_interval
             )
-            mark_rows = self._rows(mark_key)
-            if not mark_rows:
-                raise HistoricalDatasetGap(f"no mark-price rows for funding history {symbol}")
-            first_mark_ms = _wire_int(mark_rows[0][_KLINE_OPEN_TIME_INDEX])
+            # Captured REST rows already carry their original charge mark, including
+            # history before the candle window. Only archive rows need a mark seed.
+            first_mark_ms = None
+            if any("markPrice" not in series.raws[position] for position in series.order[:high]):
+                mark_rows = self._rows(mark_key)
+                if not mark_rows:
+                    raise HistoricalDatasetGap(f"no mark-price rows for funding history {symbol}")
+                first_mark_ms = _wire_int(mark_rows[0][_KLINE_OPEN_TIME_INDEX])
             supported = tuple(
                 position
                 for position in series.order[:high]
-                if series.times[position] >= first_mark_ms
+                if "markPrice" in series.raws[position]
+                or (first_mark_ms is not None and series.times[position] >= first_mark_ms)
             )
             if high and not supported:
                 raise HistoricalDatasetGap(
@@ -988,8 +1222,8 @@ class HistoricalTransport:
 
     def _closed_bars(
         self, key: SeriesKey, *, now_ms: int
-    ) -> Tuple[Tuple[int, ...], Tuple[object, ...], int]:
-        """(확정시각 좌표, 봉 시퀀스, 가상 now 까지 **확정된** 개수) — 형성 중인 봉은 경계 밖.
+    ) -> Tuple[Sequence[int], Sequence[object], int]:
+        """(closeTime 좌표, 봉 시퀀스, 가상 now 까지 **확정된** 개수) — 형성 중인 봉은 경계 밖.
 
         사전 파싱 캐시(§__init__ 주석): 종전에는 매 조회가 전 행 closeTime 을 재파싱했다 —
         결과는 동일하고(같은 필터·같은 순서) 반복 파싱만 제거한다. 아카이브 봉은 이미
@@ -1009,9 +1243,9 @@ class HistoricalTransport:
                 # 정수 좌표를 이미 가진 provider(지연 파티션) — 행을 하나도 만들지 않는다.
                 # 그 provider 는 파티션 순서를 색인 시점에 시간순으로 고정하고 전역 비감소를
                 # 검증하므로, 좌표와 행의 자리 대응이 보장된다(loader `_PartitionedSeries`).
-                # 좌표는 파이썬 int 튜플이 아니라 정수 배열로 든다 — 5년 창의 봉 좌표는
-                # 635만 개라 튜플이면 254MB(포인터+int 객체), 배열이면 51MB 다.
-                cached = (array("q", (stamp + 1 for stamp in close_times())), rows)
+                # 기존 정수 배열을 빌린다. +1ms 배열을 전량 복사할 필요 없이
+                # closeTime < now 경계를 쓰면 같은 확정봉만 선택된다.
+                cached = (close_times(), rows)
             else:
                 # 순서를 약속하지 않는 provider(테스트의 리스트 등)는 종전대로 정렬해 둔다 —
                 # 좌표와 행이 같은 순서여야 하므로 정렬된 행 튜플을 함께 들고 있는다.
@@ -1025,16 +1259,16 @@ class HistoricalTransport:
                             f"{key.series} row must be a wire array of >= "
                             f"{_KLINE_MIN_WIRE_FIELDS} fields"
                         )
-                    # 확정 시각 = closeTime + 1ms (closeTime 은 봉의 마지막 밀리초 자체다).
-                    parsed.append((_wire_int(row[_KLINE_CLOSE_TIME_INDEX]) + 1, row))
+                    parsed.append((_wire_int(row[_KLINE_CLOSE_TIME_INDEX]), row))
                 parsed.sort(key=lambda item: item[0])
                 cached = (
                     tuple(item[0] for item in parsed),
                     tuple(item[1] for item in parsed),
                 )
             self._bars_cache[key] = cached
-        available_index, rows = cached
-        return available_index, rows, bisect_right(available_index, now_ms)
+        close_index, rows = cached
+        # 정수 ms 좌표에서 closeTime + 1 <= now 와 정확히 같은 엄격 경계다.
+        return close_index, rows, bisect_left(close_index, now_ms)
 
     def _latest_row(
         self, key: SeriesKey, *, timestamp_key: str, now_ms: int
@@ -1198,6 +1432,13 @@ def _wire_int(raw: object) -> int:
 
 
 __all__ = [
+    "AGG_TRADES_SERIES",
+    "AGG_TRADES_SOURCE_HEADER",
+    "CAPTURED_DEPTH_SERIES",
+    "CAPTURED_DEPTH_SOURCE_HEADER",
+    "CapturedDepthSnapshot",
+    "CAPTURED_FUNDING_REPLAY_SOURCE",
+    "captured_depth_content_digest",
     "BOOK_DEPTH_SERIES",
     "BOOK_TICKER_SERIES",
     "FUNDING_RATE_SERIES",

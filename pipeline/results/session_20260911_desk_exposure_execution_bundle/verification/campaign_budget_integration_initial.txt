@@ -1,0 +1,115 @@
+........................................................................ [ 74%]
+..................FFFFF.F                                                [100%]
+================================== FAILURES ===================================
+___________ test_prepare_rollback_retry_and_root_budget_are_atomic ____________
+tests\auto_trade\infra\test_trade_campaign_ledger.py:38: in test_prepare_rollback_retry_and_root_budget_are_atomic
+    store.prepare(order, decision.reservation, campaign_spec=spec)
+00_auto_trade\src\auto_trade\infra\effect_store.py:4744: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+___ test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit ___
+tests\auto_trade\infra\test_trade_campaign_ledger.py:59: in test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit
+    store.prepare(order, decision.reservation, campaign_spec=_spec(order, decision.reservation))
+00_auto_trade\src\auto_trade\infra\effect_store.py:4744: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+___ test_scan_entry_add_partial_close_reconciles_one_parent_and_actual_cash ___
+tests\auto_trade\infra\test_trade_campaign_ledger.py:88: in test_scan_entry_add_partial_close_reconciles_one_parent_and_actual_cash
+    assembled, intent, entry_id, _ = _open_bracketed_position(tmp_path)
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_exit_execution.py:66: in _open_bracketed_position
+    assert report.filled == 1
+E   assert 0 == 1
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).filled
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_____ test_funding_cash_loss_high_water_survives_profit_retry_and_restart _____
+tests\auto_trade\infra\test_trade_campaign_ledger.py:128: in test_funding_cash_loss_high_water_survives_profit_retry_and_restart
+    assembled, _, _, _ = _open_bracketed_position(tmp_path)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_exit_execution.py:66: in _open_bracketed_position
+    assert report.filled == 1
+E   assert 0 == 1
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).filled
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+______ test_capacity_reads_physical_parent_entry_stop_and_exit_only_cost ______
+tests\auto_trade\infra\test_trade_campaign_ledger.py:167: in test_capacity_reads_physical_parent_entry_stop_and_exit_only_cost
+    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_exit_execution.py:66: in _open_bracketed_position
+    assert report.filled == 1
+E   assert 0 == 1
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).filled
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_ test_selected_origin_layer_keeps_parent_average_cost_and_recovers_selection _
+tests\auto_trade\infra\test_trade_campaign_ledger.py:202: in test_selected_origin_layer_keeps_parent_average_cost_and_recovers_selection
+    assembled, _, _, _ = _open_bracketed_position(tmp_path)
+                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_exit_execution.py:66: in _open_bracketed_position
+    assert report.filled == 1
+E   assert 0 == 1
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=1, claim_denied=0, zero_fill=0, defe...0, consumed=1, intent_errors=(), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).filled
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_prepare_rollback_retry_and_root_budget_are_atomic
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_real_partial_fill_retry_moves_quantity_once_and_seals_after_commit
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_scan_entry_add_partial_close_reconciles_one_parent_and_actual_cash
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_funding_cash_loss_high_water_survives_profit_retry_and_restart
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_capacity_reads_physical_parent_entry_stop_and_exit_only_cost
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_selected_origin_layer_keeps_parent_average_cost_and_recovers_selection
+6 failed, 91 passed in 12.56s

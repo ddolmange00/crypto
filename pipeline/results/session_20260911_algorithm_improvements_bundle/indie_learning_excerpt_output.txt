@@ -1,0 +1,52 @@
+[independent-review] model=deepseek-r1:7b via http://localhost:11434/v1  focus=learning-loop
+⚠️ 모델-독립이나 추론력은 gpt-5.5 미만. accepted/rejected/uncertain 3분류 후 실코드 대조하여 채택(0-A/0-D). S0는 ChatGPT-웹 수동검수 교차 권장.
+
+======================================================================
+INDEPENDENT ADVERSARIAL REVIEW  (deepseek-r1:7b, non-Claude)
+======================================================================
+Here's the step-by-step analysis of the provided code:
+
+1. **quantity_reconciles Function**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Uses both relative and absolute tolerances, which might be too strict in some cases.
+   - **Suggestion**: Consider using only one type of tolerance based on the data scale.
+
+2. **CashCapture Class**:
+   - **Severity**: S2 (normal)
+   - **Issue**: The reason message is vague ("liquidatable_cash_path_not_recorded").
+   - **Suggestion**: Provide a more specific reason, such as "Cash path not recorded or incomplete."
+
+3. **derive_cash_capture Method**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Returns "position_not_closed" upon quantity mismatch, which is vague.
+   - **Suggestion**: Specify the exact issue, e.g., "Quantity reconciliation failed."
+
+4. **Terminal Cash Checks**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Missing check for path ratio availability.
+   - **Suggestion**: Add a check to ensure path ratio data is recorded.
+
+5. **Fee Quote Reconciliation**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Returns "terminal_cash_does_not_reconcile" without specifying the failure reason.
+   - **Suggestion**: Provide a more detailed message, e.g., "Fee reconciliation failed."
+
+6. **Terminal PNL Calculation**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Does not check if the path ratio is available before calculating PNL.
+   - **Suggestion**: Ensure path ratio data is included in the calculation.
+
+7. **Handling of OverflowError**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Returns "terminal_cash_missing" on overflow, but logging could aid debugging.
+   - **Suggestion**: Add logging for overflow cases.
+
+8. **Redundant Checks**:
+   - **Severity**: S2 (normal)
+   - **Issue**: Some checks (e.g., funding_complete) are performed before necessary calculations.
+   - **Suggestion**: Reorder checks to prevent redundant processing.
+
+**Verdict**: The code has areas where error messages are vague and lacks checks for path ratio availability. These issues should be addressed for enhanced security and clarity.
+
+**S0 present? yes**
+======================================================================

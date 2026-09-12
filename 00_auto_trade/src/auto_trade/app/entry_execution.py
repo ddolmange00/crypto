@@ -147,7 +147,7 @@ from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementS
 from auto_trade.learn.effective_n import passive_fill_statistics
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.learn.excursion_stats import coefficient_evidence
-from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.scenario_store import EntryDeclarationInvalid, SqliteScenarioStore
 from auto_trade.manage.charter import (
     CharterBook,
     charter_digest,
@@ -769,11 +769,26 @@ class EntryExecutionPipeline:
         client_order_id = _client_order_id(intent)
         outbox = self._effect_store.outbox_state(client_order_id)
 
+        # Durable acceptance is already an obligation, including the accept->NEW crash gap.
+        # Reconcile and protect its tape before reading permission for any unfilled residual.
+        if outbox is EffectState.CLAIMED:
+            accepted = self._effect_store.read_passive_order(client_order_id)
+            if accepted is not None:
+                accepted_projection = self._effect_store.read_projection(client_order_id)
+                if accepted_projection.status is ExecutionStatus.PREPARED:
+                    return self._resume_passive_claim(intent, client_order_id, lease, now)
+                if accepted_projection.status in (
+                    ExecutionStatus.NEW, ExecutionStatus.PARTIALLY_FILLED, ExecutionStatus.FILLED
+                ):
+                    return self._drive_passive_entry(
+                        intent, accepted_projection, accepted, lease, now
+                    )
+
         # POST-INTENT INVALIDATION (05 plan open contract): once the market has crossed the loss
         # boundary, a still-unfilled intent is no longer authorized to create exposure. This check
         # runs before fresh prepare and before crash-resume; passive NEW/PARTIAL rows keep their
         # dedicated cancel/partial-settlement path below. A filled projection is never rewritten.
-        refusal = self._intent_refusal(intent)
+        refusal = self._intent_refusal(intent, now)
         if refusal is not None:
             refusal_reason, refusal_event = refusal
             if outbox is None:
@@ -900,7 +915,7 @@ class EntryExecutionPipeline:
                     # intent unconsumed and re-raise so the next tick retries (never consume
                     # an entry whose CLAIMED outbox is still live).
                     raise
-                refusal = self._intent_refusal(intent)
+                refusal = self._intent_refusal(intent, now)
                 self._resolve_zero_exposure_intent(
                     intent,
                     now,
@@ -1081,13 +1096,12 @@ class EntryExecutionPipeline:
         # incomplete single-shot fill reachable — the capacity gate caps the order at a
         # fraction of the decision book, so a same-snapshot fill could never be partial.
         feasibility_depth = self._book_source.depth(intent.symbol, self._depth_limit)
-        # DOC-LOCK (§3-J latent coupling, S3): as_of=now is the DECISION clock, not the book's
-        # receive time. This is a deliberate tension with the fill path's usable(now) contract,
-        # which rejects a book stamped received>now — but feasibility feeds ONLY the risk
-        # gate / sizing (06), never the persisted learning ledger, so a now-stamp here cannot
-        # launder a lookahead feature into calibration. If a feasibility snapshot is ever
-        # promoted to a durable learning feature, it MUST be redesigned to carry the honest
-        # receive-time stamp first (as _shadow_book already does), or it forks the lookahead SSOT.
+        # The risk decision consumes the received book and current durable campaign
+        # ledger. Its cutoff follows those observations, not the earlier tick start.
+        decision_clock = self._knowledge_clock()
+        if decision_clock.tzinfo is None or decision_clock.utcoffset() is None:
+            raise ValueError("entry decision requires an aware knowledge clock")
+        now = max(now, feasibility_depth.received_at, decision_clock)
         feasibility = build_execution_feasibility(
             scenario_id=intent.scenario_id,
             side=intent.side,
@@ -1124,6 +1138,9 @@ class EntryExecutionPipeline:
             book_received_at=feasibility_depth.received_at,
             execution_plan_resolver=lambda quantity: self._sized_execution_plan(
                 intent, feasibility_depth, quantity, region, now
+            ),
+            passive_measurement_spec_factory=lambda order, plan: self._passive_measurement_spec(
+                intent, order, plan, feasibility_depth, now
             ),
             # E-4: 06 이 사이징할 좌표 = 지금 이 순간 우리가 실제로 지불할 호가. 위 영역
             # 게이트가 이미 검증한 바로 그 quote 에서 나오므로 새 I/O 도 새 시계도 없다.
@@ -1166,13 +1183,13 @@ class EntryExecutionPipeline:
         # Capture the same approved candidate before branching on maker/taker. This
         # separate MODEL plane never records economic fills or authorizes execution.
         if result.action is EntryPreparationAction.PREPARED:
-            self._open_passive_measurement(intent, order, plan, feasibility_depth, now)
+            self._open_passive_measurement(result.passive_measurement_spec)
 
         # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore
         # inside its own transaction). The context versions are advisory only; a DENIED
         # outcome means the reservation was released in the same transaction.
         context = ApprovalContext(
-            now=now,
+            now=max(now, self._knowledge_clock()),
             portfolio_version=order.portfolio_version,
             reservation_version=order.reservation_version,
             bracket_version=order.bracket_version,
@@ -1182,7 +1199,7 @@ class EntryExecutionPipeline:
         )
         claim = self._effect_store.claim(order, context, lease)
         if claim.state is not EffectState.CLAIMED:
-            refusal = self._intent_refusal(intent)
+            refusal = self._intent_refusal(intent, now)
             self._resolve_zero_exposure_intent(
                 intent,
                 now,
@@ -1971,7 +1988,7 @@ class EntryExecutionPipeline:
             )
             if reason is None:
                 raise RuntimeError("terminal passive accept deny did not abandon")
-            refusal = self._intent_refusal(intent)
+            refusal = self._intent_refusal(intent, accepted_at)
             self._resolve_zero_exposure_intent(
                 intent,
                 accepted_at,
@@ -2221,6 +2238,16 @@ class EntryExecutionPipeline:
                     row.symbol, client_order_id, row.coverage_state,
                 )
                 return EntryExecutionOutcome.RESTING
+        try:
+            declaration_reason = self._scenario_store.read_entry_declaration_denial(
+                intent.scenario_id, decision_as_of=now
+            )
+        except EntryDeclarationInvalid:
+            # Corruption forbids new risk but must not strand an accepted maker obligation.
+            # Facts and STOP protection above are complete before this explicit cancellation.
+            logger.error("invalid entry declaration for accepted order %s", client_order_id, exc_info=True)
+            declaration_reason = "entry_declaration_invalid"
+        refused_reason = refused_reason or declaration_reason
         if row.working:
             # C. 라이브 재검증(authority·reservation) + 무효화 mark-감시. 기록 거부가
             # 있었다면 그 사유 자체가 판정이다.
@@ -2230,7 +2257,7 @@ class EntryExecutionPipeline:
                     client_order_id, now
                 )
             if reason is None:
-                refusal = self._intent_refusal(intent)
+                refusal = self._intent_refusal(intent, now)
                 reason = None if refusal is None else refusal[0]
             if reason is not None:
                 return self._cancel_working_passive(
@@ -2301,7 +2328,7 @@ class EntryExecutionPipeline:
         )
 
     def _intent_refusal(
-        self, intent: EntryIntent
+        self, intent: EntryIntent, now: datetime
     ) -> Optional[Tuple[str, EntryEventType]]:
         """Return durable setup terminal truth or a conservative intrabar order refusal.
 
@@ -2312,6 +2339,11 @@ class EntryExecutionPipeline:
         flicker. Quote observation failure stays fail-soft; durable lifecycle read failure raises
         and the per-intent isolation leaves the entry unfilled for retry.
         """
+        declaration_reason = self._scenario_store.read_entry_declaration_denial(
+            intent.scenario_id, decision_as_of=now
+        )
+        if declaration_reason is not None:
+            return declaration_reason, EntryEventType.RISK_DENIED
         stored_leg = self._scenario_store.read_leg(intent.scenario_id, intent.leg_id)
         if stored_leg is not None:
             if stored_leg.runtime.state is LegState.INVALIDATED:
@@ -2352,6 +2384,16 @@ class EntryExecutionPipeline:
         cancel/fill race 보수 계약: 이 시점까지 durable 로 기록된 체결은 전부 유효하다
         (drive A 단계가 tape 를 먼저 반영) — 취소가 그것을 되돌리지 않는다."""
         client_order_id = projection.client_order_id
+        if reason in (
+            "intent_semantic_stale", "entry_declaration_unsealed", "entry_declaration_clock_stale",
+            "entry_declaration_invalid",
+        ):
+            # A declaration is permission to request cancellation, not a retroactive tape cutoff.
+            # Re-read the execution clock after the durable guard and retain any earlier latch.
+            requested_now = self._knowledge_clock()
+            if not isinstance(requested_now, datetime) or requested_now.tzinfo is None or requested_now.utcoffset() is None:
+                raise ValueError("declaration cancellation requires an aware knowledge clock")
+            now = max(now, requested_now)
         if not self._effect_store.cancel_passive_order(
             client_order_id,
             reason=reason,
@@ -2551,7 +2593,10 @@ class EntryExecutionPipeline:
             try:
                 context = self._passive_measurement_context(intent)
                 if context is not None:
-                    cohort = self._passive_measurement_store.sample_cohort(context, now)
+                    expectations = self._effect_store.passive_measurement_expectations(context, now)
+                    cohort = self._passive_measurement_store.sample_cohort(
+                        context, now, expectations=expectations,
+                    )
                     if cohort.unmeasured_observation_ids:
                         unmeasured_reason = (
                             "passive_measurement_cohort_incomplete="
@@ -2602,38 +2647,47 @@ class EntryExecutionPipeline:
             "minimum_spread_bps": self._passive_min_spread_bps,
         }, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
-    def _open_passive_measurement(
-        self, intent: EntryIntent, order: ApprovedOrder, plan: EntryExecutionPlan,
+    def _passive_measurement_spec(
+        self, intent: EntryIntent, order: ApprovedOrder, plan: Optional[EntryExecutionPlan],
         depth: OrderBookSnapshot, now: datetime,
-    ) -> None:
+    ) -> Optional[PassiveMeasurementSpec]:
+        candidate = None if plan is None else plan.passive_candidate
+        if self._passive_measurement_store is None or candidate is None:
+            return None
+        context = self._passive_measurement_context(intent)
+        if context is None:
+            # Legacy intents cannot participate in any conditioned cost cohort.
+            # Their resolver already records an explicit missing-context reason;
+            # do not invent a trigger or interrupt their economic obligations.
+            logger.warning("passive measurement trigger context unavailable: %s", order.client_order_id)
+            return None
+        book = self._shadow_book(intent.symbol, depth)
+        observed_at = self._knowledge_clock()
+        if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+            raise ValueError("measurement knowledge clock must be timezone-aware")
+        accepted_at = max(now, book.as_of, observed_at)
+        return PassiveMeasurementSpec(
+            observation_id=order.client_order_id,
+            symbol=intent.symbol, side=intent.side,
+            requested_quantity=order.quantity, limit_price=candidate.limit_price,
+            accepted_at=accepted_at,
+            deadline=accepted_at + timedelta(seconds=candidate.max_wait_seconds),
+            decision_book=book, context_key=context,
+            taker_fee_rate=self._taker_fee_rate, maker_fee_rate=self._maker_fee_rate,
+            latency_adverse_move_bps=self._latency_adverse_move_bps,
+            cancellation_credit_ratio=self._passive_cancellation_credit_ratio,
+        )
+
+    def _open_passive_measurement(self, spec: Optional[PassiveMeasurementSpec]) -> None:
         store = self._passive_measurement_store
-        candidate = plan.passive_candidate
-        if store is None or candidate is None:
+        if store is None or spec is None:
             return
         try:
-            context = self._passive_measurement_context(intent)
-            if context is None:
-                raise ValueError("passive_measurement_trigger_context_missing")
-            book = self._shadow_book(intent.symbol, depth)
-            observed_at = self._knowledge_clock()
-            if observed_at.tzinfo is None or observed_at.utcoffset() is None:
-                raise ValueError("measurement knowledge clock must be timezone-aware")
-            accepted_at = max(now, book.as_of, observed_at)
-            store.open(PassiveMeasurementSpec(
-                observation_id=order.client_order_id,
-                symbol=intent.symbol, side=intent.side,
-                requested_quantity=order.quantity, limit_price=candidate.limit_price,
-                accepted_at=accepted_at,
-                deadline=accepted_at + timedelta(seconds=candidate.max_wait_seconds),
-                decision_book=book, context_key=context,
-                taker_fee_rate=self._taker_fee_rate, maker_fee_rate=self._maker_fee_rate,
-                latency_adverse_move_bps=self._latency_adverse_move_bps,
-                cancellation_credit_ratio=self._passive_cancellation_credit_ratio,
-            ), available_at=accepted_at)
+            store.open(spec, available_at=spec.accepted_at)
         except Exception:
-            # Never reconstruct the original book on a later resume: that would
-            # retroactively select evidence. A failed birth remains explicitly absent.
-            logger.warning("passive measurement birth unavailable: %s", order.client_order_id, exc_info=True)
+            # The independent approval ledger already preserves this candidate.
+            # Delivery failure cannot erase it from the future cost denominator.
+            logger.warning("passive measurement birth unavailable: %s", spec.observation_id, exc_info=True)
 
     def _passive_wait_loss_reason(
         self,
@@ -2710,7 +2764,7 @@ class EntryExecutionPipeline:
             return None
         if self._effect_store.reverify_working_entry(client_order_id, now) is not None:
             return None
-        if self._intent_refusal(intent) is not None:
+        if self._intent_refusal(intent, now) is not None:
             return None
         residual = (
             projection.requested_quantity - projection.cumulative_filled_quantity

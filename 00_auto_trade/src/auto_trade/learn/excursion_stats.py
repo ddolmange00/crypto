@@ -82,6 +82,19 @@ _SCHEMA_ADDITIONS: Tuple[Tuple[str, str, str], ...] = (
     ("management_coefficients", "normalized_n_eff", "REAL"),
 )
 
+#: The two EXCURSION BASES, never pooled (U2-4). They measure the same quantities from different
+#: evidence and are NOT interchangeable:
+#:  * ``decision_samples_entry_r`` — folded from the decision journal's own ``favorable_r`` /
+#:    ``max_favorable_r``: what the bot ACTUALLY SAW at the instants it made a decision. Blind
+#:    between ticks, so a drop that opened and closed inside one manage interval never existed.
+#:  * ``mark_path_entry_r`` — folded from the observation plane's mark series over the holding
+#:    interval: denser evidence of where price WENT, including the excursions no decision sampled.
+#: Both are SAMPLED paths, so neither may ever be presented as the exact market extreme — the
+#: ``coverage`` / ``max_gap_seconds`` / ``sample_count`` fields exist to say how thin the sampling
+#: was, and a consumer that mixes the two bases in one quantile is mixing two measurement systems.
+DECISION_SAMPLED_BASIS = "decision_samples_entry_r"
+MARK_PATH_BASIS = "mark_path_entry_r"
+
 #: Credibility-constant FLOOR the consumer applies to the measured give-back ``k`` until 대표님
 #: promotes the coefficient (2026-09-06 REFUTE S1). Measured on give-back itself, Bühlmann-Straub k
 #: collapses (fixture 0.082) and ``n/(n+k)`` hands a 2–3 position cell ~97% weight — the accidental
@@ -172,6 +185,9 @@ class ExcursionMeasures:
     peak_giveback_r: Optional[float]
     time_to_peak_seconds: Optional[float]
     sample_count: int
+    basis: str = DECISION_SAMPLED_BASIS
+    coverage: str = "unavailable"
+    max_gap_seconds: Optional[float] = None
 
 
 def derive_excursion(
@@ -179,6 +195,7 @@ def derive_excursion(
     *,
     opened_at: Optional[datetime],
     peak_favorable_r: Optional[float],
+    closed_at: Optional[datetime] = None,
 ) -> ExcursionMeasures:
     """Fold ``(observed_at, favorable_r, max_favorable_r)`` decision samples into the extrema.
 
@@ -209,6 +226,21 @@ def derive_excursion(
             sample_count=0,
         )
 
+    # Density of the SAVED decision samples, including the unobserved edges of the holding
+    # interval. This is not market-data coverage: deduplication and quote/mark basis differences
+    # prevent these samples from proving a continuously executable cash path.
+    max_gap_seconds: Optional[float] = None
+    if opened_at is not None and closed_at is not None:
+        _aware(opened_at, "opened_at")
+        _aware(closed_at, "closed_at")
+        timestamps = sorted({observed_at for observed_at, _, _ in usable})
+        if opened_at <= timestamps[0] and timestamps[-1] <= closed_at:
+            boundaries = [opened_at, *timestamps, closed_at]
+            max_gap_seconds = max(
+                (right - left).total_seconds()
+                for left, right in zip(boundaries, boundaries[1:])
+            )
+
     worst_favorable = min(favorable for _, favorable, _ in usable)
     # MAE is a MAGNITUDE of adverse travel: a position that never traded below its entry has an
     # adverse excursion of 0, not a negative one.
@@ -234,6 +266,124 @@ def derive_excursion(
         peak_giveback_r=peak_giveback_r,
         time_to_peak_seconds=time_to_peak_seconds,
         sample_count=len(usable),
+        coverage="sampled_only",
+        max_gap_seconds=max_gap_seconds,
+    )
+
+
+def derive_mark_path_excursion(
+    marks: Sequence[Tuple[datetime, float]],
+    *,
+    side: str,
+    per_unit_risk_price: Optional[float],
+    entry_basis: Sequence[Tuple[datetime, float]],
+    opened_at: Optional[datetime],
+    closed_at: Optional[datetime],
+) -> ExcursionMeasures:
+    """Fold the OBSERVED MARK PATH over a holding interval into the same extrema (U2-4).
+
+    The decision-sampled builder above can only see instants at which a decision was journalled, so
+    a position that dropped 1.2R and recovered between two manage ticks shows an MAE of whatever the
+    ticks happened to catch. The marks the bot recorded while the position was open are a denser
+    record of the same interval, and this reads them in the SAME EntryR unit
+    (``app/manage_execution._favorable_r``): ``sign * (mark - average entry) / per-unit risk``,
+    where the per-unit risk is the ORIGINAL entry's immutable ``initial_risk_cash / quantity`` and
+    is never re-based by an ADD.
+
+    ``entry_basis`` is the average-entry SCHEDULE — ``(effective_from, average_entry_price)`` pairs,
+    one per quantity-increasing fill, sorted ascending. Each mark is priced against the latest basis
+    at or before it, which is exactly how ``favorable_r`` behaves across an ADD (the denominator is
+    pinned, the reference price moves). A mark earlier than the first basis entry is skipped rather
+    than priced against a basis that did not exist yet.
+
+    STILL A SAMPLED PATH, NOT THE MARKET EXTREME: ``coverage`` is ``mark_sampled`` (never
+    "complete"), ``max_gap_seconds`` reports the widest unobserved stretch INCLUDING the two
+    unobserved edges of the holding interval, and ``sample_count`` reports the density. A missing
+    or non-positive risk denominator, an empty basis or an empty mark path yields the honest
+    all-``None`` measure, never a zero-filled one.
+    """
+    risk = _finite(per_unit_risk_price)
+    if risk is None or risk <= 0.0:
+        return ExcursionMeasures(
+            mfe_r=None, mae_r=None, peak_giveback_r=None, time_to_peak_seconds=None,
+            sample_count=0, basis=MARK_PATH_BASIS,
+        )
+    if side not in ("long", "short"):
+        raise ValueError("side must be 'long' or 'short'")
+    sign = 1.0 if side == "long" else -1.0
+    basis: List[Tuple[datetime, float]] = []
+    for effective_from, price in entry_basis:
+        _aware(effective_from, "entry_basis effective_from")
+        reference = _finite(price)
+        if reference is None or reference <= 0.0:
+            continue
+        basis.append((effective_from, reference))
+    basis.sort(key=lambda item: item[0])
+    if not basis:
+        return ExcursionMeasures(
+            mfe_r=None, mae_r=None, peak_giveback_r=None, time_to_peak_seconds=None,
+            sample_count=0, basis=MARK_PATH_BASIS,
+        )
+
+    samples: List[Tuple[datetime, float]] = []
+    for observed_at, mark_price in sorted(marks, key=lambda item: item[0]):
+        _aware(observed_at, "observed_at")
+        price = _finite(mark_price)
+        if price is None or price <= 0.0:
+            continue
+        reference = None
+        for effective_from, candidate in basis:
+            if effective_from <= observed_at:
+                reference = candidate
+            else:
+                break
+        if reference is None:
+            continue  # a mark older than the position's own first fill prices nothing
+        samples.append((observed_at, sign * (price - reference) / risk))
+    if not samples:
+        return ExcursionMeasures(
+            mfe_r=None, mae_r=None, peak_giveback_r=None, time_to_peak_seconds=None,
+            sample_count=0, basis=MARK_PATH_BASIS,
+        )
+
+    running_peak = -math.inf
+    mfe_r = -math.inf
+    peak_giveback_r = 0.0
+    time_to_peak_seconds: Optional[float] = None
+    peak_at: Optional[datetime] = None
+    for observed_at, favorable in samples:
+        running_peak = max(running_peak, favorable)
+        if favorable > mfe_r:
+            mfe_r = favorable
+            peak_at = observed_at
+        peak_giveback_r = max(peak_giveback_r, running_peak - favorable)
+    # MAE is a MAGNITUDE of adverse travel (same contract as ``derive_excursion``).
+    mae_r = max(0.0, -min(favorable for _, favorable in samples))
+    if opened_at is not None and peak_at is not None:
+        _aware(opened_at, "opened_at")
+        elapsed = (peak_at - opened_at).total_seconds()
+        if elapsed >= 0.0:
+            time_to_peak_seconds = elapsed
+
+    max_gap_seconds: Optional[float] = None
+    if opened_at is not None and closed_at is not None:
+        _aware(closed_at, "closed_at")
+        timestamps = sorted({observed_at for observed_at, _ in samples})
+        if opened_at <= timestamps[0] and timestamps[-1] <= closed_at:
+            boundaries = [opened_at, *timestamps, closed_at]
+            max_gap_seconds = max(
+                (right - left).total_seconds()
+                for left, right in zip(boundaries, boundaries[1:])
+            )
+    return ExcursionMeasures(
+        mfe_r=mfe_r,
+        mae_r=mae_r,
+        peak_giveback_r=peak_giveback_r,
+        time_to_peak_seconds=time_to_peak_seconds,
+        sample_count=len(samples),
+        basis=MARK_PATH_BASIS,
+        coverage="mark_sampled",
+        max_gap_seconds=max_gap_seconds,
     )
 
 
@@ -1149,8 +1299,10 @@ def _coefficient_from_row(row: sqlite3.Row) -> ManagementCoefficient:
 
 
 __all__ = [
+    "DECISION_SAMPLED_BASIS",
     "EXCURSION_CODE_DIGEST",
     "GIVEBACK_K_FLOOR_UNTIL_PROMOTION",
+    "MARK_PATH_BASIS",
     "MIN_CELL_SAMPLE",
     "ExcursionMeasures",
     "ManagementCoefficient",
@@ -1159,6 +1311,7 @@ __all__ = [
     "SqlitePositionExcursionStore",
     "coefficient_evidence",
     "derive_excursion",
+    "derive_mark_path_excursion",
     "giveback_mult_raw",
     "quantile",
 ]

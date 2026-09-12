@@ -5,8 +5,9 @@ from __future__ import annotations
 import math
 import hashlib
 import json
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Context, Decimal, InvalidOperation, localcontext
 from enum import Enum
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional, Tuple
@@ -17,7 +18,7 @@ from auto_trade.observe.health import (
     DataHealthState,
 )
 from auto_trade.observe.quality import Observed, ReceptionStatus
-from auto_trade.observe.source_fields import validate_source_identity
+from auto_trade.observe.source_fields import STREAM_SOURCE_NAME, validate_source_identity
 
 TREND_FACT_VERSION = "trend_fixed_suffix_v2"
 BAR_FLOW_FACT_VERSION = "bar_flow_prior_baseline_v1"
@@ -33,6 +34,246 @@ def _aware(value: datetime, name: str) -> None:
 def _finite_non_negative(value: float, name: str) -> None:
     if not math.isfinite(value) or value < 0:
         raise ValueError(f"{name} must be finite and non-negative")
+
+
+@dataclass(frozen=True)
+class SourceMetricIdentity:
+    """A metric definition, independent of observation, revision and delivery."""
+
+    provider: str
+    metric: str
+    asset: str
+    chain: Optional[str]
+    venue: Optional[str]
+    population: str
+    population_version: str
+    period: str
+    query_definition_digest: str
+    unit: str
+    method_version: str
+
+    def __post_init__(self) -> None:
+        for name, value in asdict(self).items():
+            if name in {"chain", "venue"} and value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a nonempty metric identity")
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(json.dumps(
+            asdict(self), sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class SourceAvailability:
+    """Causal metadata for one delivery; freshness is evaluated at decision time.
+
+    Vendor revision order must be proven by the adapter. Delivery order is never
+    substituted for it. ``available_at`` is sealed by the durable store after
+    the raw capture commits, not backdated to the measurement timestamp.
+    """
+
+    identity: SourceMetricIdentity
+    observation_key: str
+    evidence_kind: str
+    measurement_start: Optional[datetime]
+    measurement_end: Optional[datetime]
+    model_issued_at: Optional[datetime]
+    forecast_target_start: Optional[datetime]
+    forecast_target_end: Optional[datetime]
+    computed_at: Optional[datetime]
+    published_at: Optional[datetime]
+    received_at: datetime
+    available_at: datetime
+    revision_id: str
+    supersedes_revision_id: Optional[str]
+    revision_order: Optional[int]
+    receipt_id: str
+    raw_digest: str
+    status: str
+    coverage_basis: str
+    coverage_domain_digest: str
+    coverage_numerator: Optional[int]
+    coverage_denominator: Optional[int]
+    exhaustive: bool
+    proxy_definition_digest: Optional[str]
+    computation_admissibility: str
+    admissibility_reason: str
+    # Explicit knowledge expiry; a successful poll must not renew old market data.
+    expires_at: Optional[datetime] = None
+    historical_visibility: str = "received_only"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.identity, SourceMetricIdentity):
+            raise ValueError("identity must be SourceMetricIdentity")
+        for name in ("observation_key", "revision_id", "receipt_id", "raw_digest",
+                     "coverage_basis", "coverage_domain_digest", "admissibility_reason"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be nonempty")
+        if self.evidence_kind not in {"observation", "proxy", "model"}:
+            raise ValueError("unknown evidence_kind")
+        if self.status not in {"current", "stale", "missing", "unsupported", "auth_required",
+                               "rate_limited", "invalid", "error"}:
+            raise ValueError("unknown source status")
+        if self.computation_admissibility not in {"usable", "partial", "unusable", "unknown"}:
+            raise ValueError("unknown computation admissibility")
+        if self.historical_visibility not in {"received_only", "recorded_publication", "pit_archive"}:
+            raise ValueError("unknown historical visibility")
+        for name in ("measurement_start", "measurement_end", "model_issued_at",
+                     "forecast_target_start", "forecast_target_end", "computed_at",
+                     "published_at", "received_at", "available_at", "expires_at"):
+            value = getattr(self, name)
+            if value is not None:
+                _aware(value, name)
+        if self.available_at < self.received_at:
+            raise ValueError("availability precedes receipt")
+        for start, end in ((self.measurement_start, self.measurement_end),
+                           (self.forecast_target_start, self.forecast_target_end)):
+            if start is not None and end is not None and start > end:
+                raise ValueError("measurement/forecast window is reversed")
+        if self.evidence_kind != "model" and (
+            self.forecast_target_start is not None or self.forecast_target_end is not None
+        ):
+            raise ValueError("only models may carry a forecast target")
+        if self.evidence_kind == "proxy" and not self.proxy_definition_digest:
+            raise ValueError("proxy requires its calculation definition")
+        if self.supersedes_revision_id == self.revision_id:
+            raise ValueError("revision cannot supersede itself")
+        if self.revision_order is not None and (
+            type(self.revision_order) is not int or self.revision_order < 0
+        ):
+            raise ValueError("revision_order must be a proven nonnegative integer")
+        if type(self.exhaustive) is not bool:
+            raise ValueError("exhaustive must be boolean")
+        for name in ("coverage_numerator", "coverage_denominator"):
+            value = getattr(self, name)
+            if value is not None and (type(value) is not int or value < 0):
+                raise ValueError(f"{name} must be a nonnegative count or unknown")
+        if (self.coverage_numerator is not None and self.coverage_denominator is not None
+                and self.coverage_numerator > self.coverage_denominator):
+            raise ValueError("coverage numerator exceeds denominator")
+
+    def status_at(self, decision_at: datetime) -> str:
+        _aware(decision_at, "decision_at")
+        if self.available_at > decision_at:
+            return "missing"
+        if self.status == "current" and self.expires_at is not None and decision_at >= self.expires_at:
+            return "stale"
+        return self.status
+
+
+def eligible_for_decision(observation: SourceAvailability, decision_at: datetime) -> bool:
+    """Strict knowledge/input cutoff; future model targets are not observations.
+
+    Partial coverage remains displayable but cannot silently enter a computation
+    that needs a complete window. A caller may explicitly compute a separately
+    defined partial metric and give that metric its own identity/admissibility.
+    """
+    _aware(decision_at, "decision_at")
+    if observation.status_at(decision_at) != "current":
+        return False
+    if observation.computation_admissibility != "usable":
+        return False
+    for value in (observation.measurement_start, observation.measurement_end,
+                  observation.computed_at, observation.published_at,
+                  observation.model_issued_at, observation.received_at):
+        if value is not None and value > decision_at:
+            return False
+    if observation.evidence_kind == "model" and observation.model_issued_at is None:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class MarketEvidenceItem:
+    ref_id: str
+    group: str
+    timeframe: str
+    role: str
+    strength: Optional[float]
+    raw_digest: str
+    available_at: datetime
+    expires_at: datetime
+    reason: str
+    structural_direction: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        for name in ("ref_id", "group", "timeframe", "role", "raw_digest", "reason"):
+            if not getattr(self, name).strip():
+                raise ValueError(f"{name} must be nonempty")
+        _aware(self.available_at, "available_at")
+        _aware(self.expires_at, "expires_at")
+        if self.structural_direction not in {None, "up", "down"}:
+            raise ValueError("unknown evidence structural direction")
+        if self.strength is not None and (
+            not math.isfinite(self.strength) or not -1 <= self.strength <= 1
+        ):
+            raise ValueError("evidence strength must be finite in [-1,1] or unknown")
+
+
+@dataclass(frozen=True)
+class MarketEvidenceState:
+    symbol: str
+    as_of: datetime
+    horizon: str
+    trend_strength: Optional[float]
+    reversal_pressure: Optional[float]
+    regime: str
+    evidence_refs: Tuple[str, ...]
+    counter_evidence_refs: Tuple[str, ...]
+    unavailable_refs: Tuple[str, ...]
+    previous_state_digest: Optional[str]
+    policy_version: str
+    transition_reason: str
+    items: Tuple[MarketEvidenceItem, ...] = ()
+    overlays: Tuple[str, ...] = ()
+    source_provenance: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _aware(self.as_of, "as_of")
+        for name in ("trend_strength", "reversal_pressure"):
+            value = getattr(self, name)
+            if value is not None and (not math.isfinite(value) or not -1 <= value <= 1):
+                raise ValueError(f"{name} must be finite in [-1,1] or unknown")
+        if any(item.available_at > self.as_of for item in self.items):
+            raise ValueError("market evidence cannot contain future knowledge")
+        for name in ("evidence_refs", "counter_evidence_refs", "unavailable_refs", "overlays", "source_provenance"):
+            values = tuple(getattr(self, name))
+            if len(set(values)) != len(values):
+                raise ValueError(f"{name} must not repeat evidence")
+            object.__setattr__(self, name, values)
+        object.__setattr__(self, "items", tuple(self.items))
+
+    def payload(self) -> dict:
+        result = asdict(self)
+        result["as_of"] = self.as_of.astimezone(timezone.utc).isoformat()
+        result["items"] = [dict(asdict(item), available_at=item.available_at.astimezone(timezone.utc).isoformat(),
+                                 expires_at=item.expires_at.astimezone(timezone.utc).isoformat()) for item in self.items]
+        return result
+
+    @property
+    def digest(self) -> str:
+        # Polling time and ancestry describe an event, not a new piece of evidence.
+        result = self.payload()
+        for key in ("as_of", "previous_state_digest", "transition_reason"):
+            result.pop(key)
+        for item in result["items"]:
+            item.pop("available_at")  # delivery clock is preserved in payload, not a new fact
+        return hashlib.sha256(json.dumps(result, sort_keys=True, separators=(",", ":"),
+                                         allow_nan=False).encode()).hexdigest()
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "MarketEvidenceState":
+        values = dict(payload)
+        values["as_of"] = datetime.fromisoformat(values["as_of"])
+        values["items"] = tuple(MarketEvidenceItem(
+            **dict(item, available_at=datetime.fromisoformat(item["available_at"]),
+                   expires_at=datetime.fromisoformat(item["expires_at"]))
+        ) for item in values.get("items", ()))
+        return cls(**values)
 
 
 class Timeframe(str, Enum):
@@ -153,6 +394,508 @@ def gating_overlays(
     return (frozenset(active) & frozenset(blocked)) - OBSERVE_ONLY_OVERLAYS
 
 
+FORCE_ORDER_PROXY_CAP_USDT = 50_000_000.0
+FORCE_ORDER_SNAPSHOT_LIMIT = 128
+FORCE_ORDER_RAW_LIMIT = 16_384  # Unicode characters, not UTF-8 bytes; bounded even for non-ASCII bodies
+_FORCE_ORDER_V4_FIELDS = (
+    "snapshots", "uncapped_long_proxy_usdt", "uncapped_short_proxy_usdt",
+    "snapshot_diagnostic", "dropped_snapshot_count", "deduplication_semantics", "cap_semantics",
+)
+
+
+def _strict_evidence_json(value: str, *, decimal_numbers: bool = False):
+    def unique_object(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError(f"duplicate condition witness key: {key}")
+            result[key] = item
+        return result
+
+    def invalid_constant(constant):
+        raise ValueError(f"non-finite condition witness: {constant}")
+
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            invalid_constant(value)
+        return number
+
+    return json.loads(value, object_pairs_hook=unique_object, parse_constant=invalid_constant,
+                      parse_float=Decimal if decimal_numbers else finite_float)
+
+
+def _snapshot_canonical_json(value) -> str:
+    """Canonical key/whitespace representation without rounding wire JSON numbers to floats."""
+    if isinstance(value, dict):
+        return "{" + ",".join(json.dumps(key) + ":" + _snapshot_canonical_json(value[key])
+                              for key in sorted(value)) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_snapshot_canonical_json(item) for item in value) + "]"
+    if type(value) is int or isinstance(value, Decimal):
+        number = Decimal(value)
+        if not number.is_finite():
+            raise ValueError("non-finite snapshot number")
+        sign, digits, exponent = number.as_tuple()
+        coefficient = "".join(map(str, digits))
+        if not any(digits):
+            return "0"
+        trimmed = coefficient.rstrip("0")
+        exponent += len(coefficient) - len(trimmed)
+        return ("-" if sign else "") + trimmed + "e" + str(exponent)
+    return json.dumps(value, allow_nan=False, separators=(",", ":"))
+
+
+def _exact_proxy_add(left: Decimal, right: Decimal) -> Decimal:
+    # Allocate precision from the actual coefficients/exponents, never ambient context.
+    with localcontext(Context()) as context:
+        context.prec = max(left.adjusted(), right.adjusted()) - min(
+            left.as_tuple().exponent, right.as_tuple().exponent
+        ) + 2
+        return left + right
+
+
+def _project_force_order_proxy(long: Decimal, short: Decimal,
+                               cap: float = FORCE_ORDER_PROXY_CAP_USDT) -> tuple[float, float]:
+    total = _exact_proxy_add(long, short)
+    with localcontext(Context()) as context:
+        context.prec = 80
+        if total <= Decimal(str(cap)):
+            projected = [float(long), float(short)]
+        else:
+            # Calculate the smaller side directly, preserving tiny nonzero ratios.
+            smaller = float(Decimal(str(cap)) * min(long, short) / total)
+            projected = [cap - smaller, smaller] if long >= short else [smaller, cap - smaller]
+    # A float tie must not reverse the exact raw dominance at the classifier boundary.
+    if long != short and projected[0] == projected[1]:
+        smaller_index = 1 if long > short else 0
+        projected[smaller_index] = math.nextafter(projected[smaller_index], 0.0)
+    return projected[0], projected[1]
+
+
+@dataclass(frozen=True)
+class ForceOrderSnapshot:
+    """One retained content identity, not an exchange order or fill identity.
+
+    l * ap is a snapshot proxy: ap is the ORDER average, not the last fill price.
+    Rejected recognized bodies remain raw evidence with a derived diagnostic.
+    """
+
+    raw_json: str
+    first_received_at: datetime
+    last_received_at: datetime
+    duplicate_count: int = 0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.raw_json, str) or not 0 < len(self.raw_json) <= FORCE_ORDER_RAW_LIMIT:
+            raise ValueError("snapshot raw body exceeds retention contract")
+        for name in ("first_received_at", "last_received_at"):
+            value = getattr(self, name)
+            if not isinstance(value, datetime):
+                raise ValueError(f"snapshot {name} must be a datetime")
+            _aware(value, name)
+        if self.last_received_at < self.first_received_at:
+            raise ValueError("snapshot last receipt cannot precede first receipt")
+        if type(self.duplicate_count) is not int or self.duplicate_count < 0:
+            raise ValueError("snapshot duplicate count must be a non-negative integer")
+        if self.duplicate_count == 0 and self.first_received_at != self.last_received_at:
+            raise ValueError("unique snapshot must have one receipt")
+
+    @property
+    def payload_digest(self) -> str:
+        try:
+            canonical = _snapshot_canonical_json(_strict_evidence_json(self.raw_json, decimal_numbers=True))
+        except (ValueError, TypeError, RecursionError):
+            canonical = "invalid_raw:" + self.raw_json
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    def proxy_fields(self) -> tuple[str, str, int, Decimal]:
+        """Validate measured operands; q/p/E are never substitutes for l/ap/T."""
+        try:
+            payload = _strict_evidence_json(self.raw_json, decimal_numbers=True)
+        except (ValueError, RecursionError) as exc:
+            raise ValueError("invalid_snapshot_json") from exc
+        if not isinstance(payload, dict) or not isinstance(payload.get("o"), dict):
+            raise ValueError("invalid_snapshot_order")
+        if "st" in payload and (type(payload["st"]) is not int or payload["st"] != 1):
+            raise ValueError("unsupported_snapshot_market_type")
+        if payload.get("e") != "forceOrder":
+            raise ValueError("invalid_snapshot_event_type")
+        if type(payload.get("E")) is not int or not 0 < payload["E"] < 253402300800000:
+            raise ValueError("invalid_snapshot_event_clock")
+        order = payload["o"]
+        symbol, side, trade_ms = order.get("s"), order.get("S"), order.get("T")
+        if not isinstance(symbol, str) or not symbol or symbol != symbol.strip().upper():
+            raise ValueError("invalid_snapshot_symbol")
+        if side not in ("SELL", "BUY"):
+            raise ValueError("invalid_snapshot_side")
+        if type(trade_ms) is not int or not 0 < trade_ms < 253402300800000:
+            raise ValueError("invalid_snapshot_trade_clock")
+        operands = []
+        for field in ("l", "ap"):
+            value = order.get(field)
+            if isinstance(value, bool) or not isinstance(value, (str, int, float, Decimal)) or len(str(value)) > 128:
+                raise ValueError(f"invalid_snapshot_{field}")
+            try:
+                decimal = Decimal(str(value))
+                bounded = float(decimal)
+            except (ValueError, InvalidOperation, OverflowError) as exc:
+                raise ValueError(f"invalid_snapshot_{field}") from exc
+            if not decimal.is_finite() or not math.isfinite(bounded) or bounded <= 0:
+                raise ValueError(f"invalid_snapshot_{field}")
+            operands.append(decimal)
+        with localcontext(Context()) as context:
+            context.prec = sum(len(value.as_tuple().digits) for value in operands)
+            proxy = operands[0] * operands[1]
+        return symbol, side, trade_ms, proxy
+
+    @property
+    def diagnostic(self) -> Optional[str]:
+        try:
+            self.proxy_fields()
+        except ValueError as exc:
+            return str(exc)
+        return None
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "ForceOrderSnapshot":
+        values = dict(payload)
+        for name in ("first_received_at", "last_received_at"):
+            values[name] = datetime.fromisoformat(values[name])
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class ForceOrderRead:
+    """Point-in-time view of one symbol's liquidation flow (the classifier's only input).
+
+    ``closed_*`` fields describe the LAST CLOSED minute strictly before ``as_of``'s minute — and
+    they are populated ONLY when that minute was actually OBSERVED (3채널 REFUTE S1 봉합): observed
+    = the link was up for the minute's WHOLE span (``covered_since <= minute start``) or events for
+    it were actually folded. A warmup/reconnect/partial-gap minute returns
+    ``closed_minute_start=None`` so the classifier abstains — blind is NEVER measured-quiet.
+    ``connected`` reports the current link only if its epoch began by ``as_of``;
+    past connection epochs are not reconstructed. Data recency alone cannot prove
+    a quiet event-driven feed is disconnected.
+    """
+
+    symbol: str
+    as_of: datetime
+    connected: bool
+    closed_minute_start: Optional[datetime]
+    closed_long_liq_notional: float
+    closed_short_liq_notional: float
+    reception_status: ReceptionStatus = ReceptionStatus.MISSING
+    coverage_start: Optional[datetime] = None
+    coverage_end: Optional[datetime] = None
+    last_received_at: Optional[datetime] = None
+    calculation_version: str = "force_order_closed_minute_v3"
+    source: str = STREAM_SOURCE_NAME
+    available_at: Optional[datetime] = None
+    source_kind: str = "representative_snapshot"
+    exhaustive: bool = False
+    notional_semantics: str = "capped_observed_sum"
+    connection_started_at: Optional[datetime] = None
+    bucket_received_at: Optional[datetime] = None
+    discarded_through_minute: Optional[int] = None  # UTC epoch minute, inclusive
+    recovered_as_of: Optional[datetime] = None
+    recovered_evidence_id: Optional[str] = None
+    snapshots: Tuple[ForceOrderSnapshot, ...] = ()
+    uncapped_long_proxy_usdt: Optional[str] = None
+    uncapped_short_proxy_usdt: Optional[str] = None
+    snapshot_diagnostic: Optional[str] = None
+    dropped_snapshot_count: int = 0
+    deduplication_semantics: Optional[str] = None
+    cap_semantics: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.symbol, str) or not self.symbol or self.symbol != self.symbol.strip().upper():
+            raise ValueError("force-order symbol must be normalized and non-empty")
+        if type(self.connected) is not bool:
+            raise ValueError("force-order connected must be boolean")
+        for name in ("closed_long_liq_notional", "closed_short_liq_notional"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0.0
+            ):
+                raise ValueError(f"{name} must be finite and non-negative")
+        for name in ("as_of", "closed_minute_start", "coverage_start", "coverage_end",
+                     "last_received_at", "connection_started_at", "bucket_received_at",
+                     "recovered_as_of"):
+            value = getattr(self, name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise ValueError(f"{name} must be timezone-aware when present")
+            if name != "as_of" and value is not None and value > self.as_of:
+                raise ValueError(f"{name} cannot follow as_of")
+        if self.available_at is None:
+            object.__setattr__(self, "available_at", self.as_of)
+        elif self.available_at.tzinfo is None or self.available_at.utcoffset() is None:
+            raise ValueError("available_at must be timezone-aware")
+        if self.available_at > self.as_of:
+            raise ValueError("force-order availability cannot follow as_of")
+        if (
+            self.coverage_start is not None
+            and self.coverage_end is not None
+            and self.coverage_end < self.coverage_start
+        ):
+            raise ValueError("force-order coverage_end cannot precede coverage_start")
+        if not isinstance(self.reception_status, ReceptionStatus):
+            object.__setattr__(
+                self, "reception_status", ReceptionStatus(self.reception_status)
+            )
+        if not self.calculation_version.strip():
+            raise ValueError("calculation_version must be non-empty")
+        if self.source != STREAM_SOURCE_NAME:
+            raise ValueError("force-order source must retain Binance USD-M WS provenance")
+        is_v4 = self.calculation_version == "force_order_closed_minute_v4"
+        expected_semantics = "proportional_capped_l_times_ap_proxy" if is_v4 else "capped_observed_sum"
+        if (self.source_kind != "representative_snapshot" or self.exhaustive is not False
+                or self.notional_semantics != expected_semantics):
+            raise ValueError("force-order observations cannot claim exhaustive liquidation flow")
+        if self.discarded_through_minute is not None and (
+            type(self.discarded_through_minute) is not int
+            or not 0 <= self.discarded_through_minute < int(self.as_of.timestamp() // 60)
+        ):
+            raise ValueError("discarded boundary must be a closed UTC epoch minute")
+        if (self.recovered_as_of is None) != (self.recovered_evidence_id is None):
+            raise ValueError("recovery cutoff and evidence identity must be paired")
+        if self.recovered_evidence_id is not None and (
+            len(self.recovered_evidence_id) != 64
+            or any(c not in "0123456789abcdef" for c in self.recovered_evidence_id)
+        ):
+            raise ValueError("recovery identity must be a SHA-256 digest")
+        if is_v4:
+            self._validate_snapshots()
+        elif any(getattr(self, name) not in (None, (), 0) for name in _FORCE_ORDER_V4_FIELDS):
+            raise ValueError("legacy force-order witness cannot claim v4 evidence")
+
+    def _validate_snapshots(self) -> None:
+        if (self.deduplication_semantics != "canonical_full_payload_once_per_epoch"
+                or self.cap_semantics != "single_proportional_50000000_usdt"):
+            raise ValueError("unsupported snapshot arithmetic semantics")
+        if type(self.snapshots) is not tuple or len(self.snapshots) > FORCE_ORDER_SNAPSHOT_LIMIT:
+            raise ValueError("snapshot retention must be an immutable bounded tuple")
+        if type(self.dropped_snapshot_count) is not int or self.dropped_snapshot_count < 0:
+            raise ValueError("invalid dropped snapshot count")
+        if self.snapshot_diagnostic is not None and (
+            not isinstance(self.snapshot_diagnostic, str) or not self.snapshot_diagnostic
+        ):
+            raise ValueError("invalid snapshot diagnostic")
+        if self.snapshots:
+            if not all(isinstance(item, ForceOrderSnapshot) for item in self.snapshots):
+                raise ValueError("snapshot evidence must be typed")
+            latest_receipt = max(item.last_received_at for item in self.snapshots)
+            if (self.bucket_received_at is None or self.bucket_received_at < latest_receipt
+                    or (not self.dropped_snapshot_count and self.bucket_received_at != latest_receipt)
+                    or self.last_received_at is None or self.last_received_at < self.bucket_received_at):
+                raise ValueError("snapshot receipts disagree with bucket receipt")
+            if self.reception_status is ReceptionStatus.NO_EVENT:
+                raise ValueError("retained snapshots cannot claim no event")
+        if self.closed_minute_start is not None and (
+            self.closed_minute_start.timestamp() != (int(self.as_of.timestamp() // 60) - 1) * 60
+        ):
+            raise ValueError("snapshot read must describe the last closed minute")
+        seen = set()
+        long, short = Decimal(0), Decimal(0)
+        invalid = False
+        for snapshot in self.snapshots:
+            if not isinstance(snapshot, ForceOrderSnapshot):
+                raise ValueError("snapshot evidence must be typed")
+            if snapshot.last_received_at > self.as_of:
+                raise ValueError("snapshot receipt cannot follow as_of")
+            if self.connection_started_at is not None and snapshot.first_received_at < self.connection_started_at:
+                raise ValueError("snapshot receipt cannot precede its connection epoch")
+            # Also check clocks/symbol on rejected bodies; a diagnostic is evidence,
+            # not permission to carry future or another symbol's raw input.
+            try:
+                raw = _strict_evidence_json(snapshot.raw_json, decimal_numbers=True)
+            except (ValueError, RecursionError):
+                raw = None
+            if isinstance(raw, dict) and isinstance(raw.get("o"), dict):
+                raw_symbol = raw["o"].get("s")
+                if not isinstance(raw_symbol, str) or raw_symbol.strip().upper() != self.symbol:
+                    raise ValueError("snapshot symbol disagrees with read")
+                for source_ms in (raw.get("E"), raw["o"].get("T")):
+                    if type(source_ms) is int and source_ms > self.as_of.timestamp() * 1000:
+                        raise ValueError("snapshot source clock cannot follow as_of")
+            digest = snapshot.payload_digest
+            if digest in seen:
+                raise ValueError("duplicate snapshot identity in witness")
+            seen.add(digest)
+            try:
+                symbol, side, trade_ms, proxy = snapshot.proxy_fields()
+            except ValueError:
+                invalid = True
+                continue
+            if symbol != self.symbol:
+                raise ValueError("snapshot symbol disagrees with read")
+            if trade_ms > self.as_of.timestamp() * 1000:
+                raise ValueError("snapshot trade clock cannot follow as_of")
+            if self.closed_minute_start is not None and trade_ms // 60000 != int(self.closed_minute_start.timestamp() // 60):
+                raise ValueError("snapshot minute disagrees with read")
+            if side == "SELL":
+                long = _exact_proxy_add(long, proxy)
+            else:
+                short = _exact_proxy_add(short, proxy)
+        tainted = invalid or self.dropped_snapshot_count > 0 or self.snapshot_diagnostic is not None
+        if tainted:
+            if (self.snapshot_diagnostic is None or self.closed_minute_start is not None
+                    or self.reception_status is not ReceptionStatus.MISSING
+                    or self.closed_long_liq_notional or self.closed_short_liq_notional
+                    or self.uncapped_long_proxy_usdt is not None or self.uncapped_short_proxy_usdt is not None):
+                raise ValueError("rejected snapshots must remain unavailable, not measured")
+            return
+        if self.closed_minute_start is None:
+            if (self.snapshots or self.uncapped_long_proxy_usdt is not None
+                    or self.uncapped_short_proxy_usdt is not None
+                    or self.closed_long_liq_notional or self.closed_short_liq_notional):
+                raise ValueError("unavailable read cannot claim snapshot measurements")
+            return
+        for name, expected in (("uncapped_long_proxy_usdt", long), ("uncapped_short_proxy_usdt", short)):
+            value = getattr(self, name)
+            try:
+                if not isinstance(value, str) or Decimal(value) != expected:
+                    raise ValueError("snapshot raw sum disagrees with witness")
+            except InvalidOperation as exc:
+                raise ValueError("invalid snapshot raw sum") from exc
+        if (self.closed_long_liq_notional, self.closed_short_liq_notional) != _project_force_order_proxy(long, short):
+            raise ValueError("snapshot projection disagrees with witness")
+
+    def payload(self) -> dict:
+        values = asdict(self)
+        if self.calculation_version != "force_order_closed_minute_v4":
+            for name in _FORCE_ORDER_V4_FIELDS:
+                del values[name]
+        return json.loads(_witness_json(values))
+
+    @property
+    def evidence_id(self) -> str:
+        return hashlib.sha256(_witness_json(self.payload()).encode("utf-8")).hexdigest()
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "ForceOrderRead":
+        values = dict(payload)
+        for name in ("as_of", "closed_minute_start", "coverage_start", "coverage_end",
+                     "last_received_at", "available_at", "connection_started_at",
+                     "bucket_received_at", "recovered_as_of"):
+            if values.get(name) is not None:
+                values[name] = datetime.fromisoformat(values[name])
+        if "snapshots" in values:
+            values["snapshots"] = tuple(ForceOrderSnapshot.from_payload(item) for item in values["snapshots"])
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class LiquidationCascadeFact:
+    """One symbol's cascade judgment at one frame (pure output — conditions carries it).
+
+    ``active`` is a JUDGMENT (all three spec conditions measured true). ``usable=False`` means
+    the judgment could not be made — ``reason`` says why — and the overlay stays inactive with
+    that reason in coverage (blind ≠ measured-quiet).
+    """
+
+    usable: bool
+    active: bool
+    reason: str
+    #: "long_liquidation" (forced sells, down-wick) / "short_liquidation" mirror — set iff active.
+    cascade_side: Optional[str] = None
+    #: Sum of BOTH sides' closed-minute values, post-cap; observation versions define the units.
+    bucket_liq_usdt: float = 0.0
+    reception_status: ReceptionStatus = ReceptionStatus.MISSING
+    coverage_start: Optional[datetime] = None
+    coverage_end: Optional[datetime] = None
+    last_received_at: Optional[datetime] = None
+    calculation_version: str = "liquidation_cascade_v3"
+    source: str = "unwired"
+    available_at: Optional[datetime] = None
+    observation: Optional[ForceOrderRead] = None
+
+    def __post_init__(self) -> None:
+        if type(self.usable) is not bool or type(self.active) is not bool:
+            raise ValueError("cascade usable and active must be boolean")
+        if not isinstance(self.reason, str) or not self.reason:
+            raise ValueError("reason must be a non-empty string")
+        if self.active and not self.usable:
+            raise ValueError("an unusable fact cannot be active")
+        if self.active and self.cascade_side not in ("long_liquidation", "short_liquidation"):
+            raise ValueError("an active fact must carry its cascade side")
+        if (
+            isinstance(self.bucket_liq_usdt, bool)
+            or not isinstance(self.bucket_liq_usdt, (int, float))
+            or not math.isfinite(self.bucket_liq_usdt)
+            or self.bucket_liq_usdt < 0.0
+        ):
+            raise ValueError("bucket_liq_usdt must be finite and non-negative")
+        for name in ("coverage_start", "coverage_end", "last_received_at"):
+            value = getattr(self, name)
+            if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+                raise ValueError(f"{name} must be timezone-aware when present")
+        if self.available_at is not None and (
+            self.available_at.tzinfo is None or self.available_at.utcoffset() is None
+        ):
+            raise ValueError("available_at must be timezone-aware when present")
+        if not self.source.strip() or not self.calculation_version.strip():
+            raise ValueError("source and calculation_version must be non-empty")
+        if (self.coverage_start is not None and self.coverage_end is not None
+                and self.coverage_end < self.coverage_start):
+            raise ValueError("cascade coverage_end cannot precede coverage_start")
+        if self.observation is not None:
+            if not isinstance(self.observation, ForceOrderRead):
+                raise ValueError("cascade observation must be a ForceOrderRead")
+            for name in ("reception_status", "coverage_start", "coverage_end",
+                         "last_received_at", "source", "available_at"):
+                if getattr(self, name) != getattr(self.observation, name):
+                    raise ValueError(f"cascade witness disagrees with observation: {name}")
+
+    def validate_as_of(self, captured_at: datetime) -> None:
+        _aware(captured_at, "captured_at")
+        for name in ("available_at", "coverage_start", "coverage_end", "last_received_at"):
+            value = getattr(self, name)
+            if value is not None and value > captured_at:
+                raise ValueError(f"condition witness {name} cannot follow captured_at")
+        if self.observation is not None and self.observation.as_of > captured_at:
+            raise ValueError("condition observation cannot follow captured_at")
+
+    def payload(self) -> dict:
+        values = asdict(self)
+        if self.observation is not None:
+            values["observation"] = self.observation.payload()
+        return json.loads(_witness_json(values))
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "LiquidationCascadeFact":
+        values = dict(payload)
+        for name in ("coverage_start", "coverage_end", "last_received_at", "available_at"):
+            if values.get(name) is not None:
+                values[name] = datetime.fromisoformat(values[name])
+        values["reception_status"] = ReceptionStatus(values["reception_status"])
+        if values.get("observation") is not None:
+            values["observation"] = ForceOrderRead.from_payload(values["observation"])
+        return cls(**values)
+
+
+def _witness_json(payload: Mapping) -> str:
+    def encode(value):
+        if isinstance(value, datetime):
+            return value.isoformat()
+        raise TypeError(f"unsupported condition witness value: {type(value).__name__}")
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False,
+                      default=encode)
+
+
+def condition_witnesses_from_json(value: str) -> Mapping[str, LiquidationCascadeFact]:
+    """Decode the versioned external condition evidence recorded by scan."""
+    payload = _strict_evidence_json(value)
+    if (not isinstance(payload, dict) or type(payload.get("version")) is not int
+            or payload["version"] != 1 or set(payload) != {"version", "liquidation_cascade"}):
+        raise ValueError("unsupported condition witness schema")
+    return {"liquidation_cascade": LiquidationCascadeFact.from_payload(
+        payload["liquidation_cascade"])}
+
+
 @dataclass(frozen=True)
 class MarketConditionSet:
     primary_regime: MarketRegime
@@ -160,6 +903,7 @@ class MarketConditionSet:
     evidence: Tuple[str, ...]
     entered_at: datetime
     revision: int
+    liquidation_cascade: Optional[LiquidationCascadeFact] = None
 
     def __post_init__(self) -> None:
         _aware(self.entered_at, "entered_at")
@@ -167,6 +911,16 @@ class MarketConditionSet:
             raise ValueError("condition revision must be non-negative")
         if any(not item.strip() for item in self.evidence):
             raise ValueError("condition evidence must be non-empty strings")
+        if self.liquidation_cascade is not None and not isinstance(
+            self.liquidation_cascade, LiquidationCascadeFact
+        ):
+            raise ValueError("liquidation_cascade must be a typed fact")
+
+    def witnesses_json(self) -> Optional[str]:
+        if self.liquidation_cascade is None:
+            return None
+        return _witness_json({"version": 1,
+                              "liquidation_cascade": self.liquidation_cascade.payload()})
 
 
 @dataclass(frozen=True)
@@ -718,6 +1472,9 @@ class PublicAggregateTrade:
     source: str = "binance_usdm_public_rest"
     market: str = "usdm_futures"
     available_at: Optional[datetime] = None
+    #: Binance nq: quantity excluding RPI trades. Missing is NOT an observed zero.
+    normal_quantity: Optional[float] = None
+    reception_basis: str = "request_response"
 
     def __post_init__(self) -> None:
         symbol = self.symbol.strip().upper()
@@ -734,6 +1491,13 @@ class PublicAggregateTrade:
             raise ValueError("aggregate trade price must be finite and positive")
         if not math.isfinite(self.quantity) or self.quantity <= 0:
             raise ValueError("aggregate trade quantity must be finite and positive")
+        if self.normal_quantity is not None and (
+            isinstance(self.normal_quantity, bool)
+            or not isinstance(self.normal_quantity, (int, float))
+            or not math.isfinite(self.normal_quantity)
+            or not 0 <= self.normal_quantity <= self.quantity
+        ):
+            raise ValueError("normal_quantity must be finite and in [0, quantity]")
         _aware(self.event_time, "event_time")
         if not isinstance(self.buyer_is_maker, bool):
             raise ValueError("buyer_is_maker must be a boolean")
@@ -742,6 +1506,17 @@ class PublicAggregateTrade:
         )
         if self.available_at is not None:
             _aware(self.available_at, "available_at")
+        if self.reception_basis not in ("request_response", "archive_event_time_assumed"):
+            raise ValueError("unsupported aggregate reception_basis")
+
+    @property
+    def queue_quantity(self) -> float:
+        """Visible-book model volume; legacy q is an assumption when nq is absent."""
+        return self.quantity if self.normal_quantity is None else self.normal_quantity
+
+    @property
+    def queue_quantity_basis(self) -> str:
+        return "legacy_total_quantity_assumed" if self.normal_quantity is None else "non_rpi_quantity"
 
 
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
@@ -941,6 +1716,8 @@ class SymbolSnapshot:
     funding_settlements: Tuple[FundingSettlementFact, ...] = ()
     funding_schedule: Optional[FundingScheduleFact] = None
     orderbook_imbalance: Optional[OrderBookImbalanceFact] = None
+    source_availability: Tuple[SourceAvailability, ...] = ()
+    market_evidence: Optional[MarketEvidenceState] = None
 
     def __post_init__(self) -> None:
         frame_id = self.frame_id.strip()
@@ -951,10 +1728,23 @@ class SymbolSnapshot:
             raise ValueError("symbol must be non-empty")
         _aware(self.captured_at, "captured_at")
         _aware(self.coherent_watermark, "coherent_watermark")
+        if any(item.available_at > self.captured_at for item in self.source_availability):
+            raise ValueError("source availability cannot follow snapshot capture")
+        if self.market_evidence is not None and (
+            self.market_evidence.symbol != symbol or self.market_evidence.as_of > self.captured_at
+        ):
+            raise ValueError("market evidence must match snapshot symbol and cutoff")
+        object.__setattr__(self, "source_availability", tuple(self.source_availability))
         if self.captured_at < self.coherent_watermark:
             raise ValueError("captured_at cannot precede coherent_watermark")
         if self.market_conditions.entered_at > self.captured_at:
             raise ValueError("market condition entered_at cannot follow captured_at")
+        cascade = self.market_conditions.liquidation_cascade
+        if cascade is not None:
+            cascade.validate_as_of(self.captured_at)
+            if cascade.observation is not None:
+                if cascade.observation.symbol != symbol:
+                    raise ValueError("condition witness symbol must match snapshot")
 
         copied_fields = dict(self.fields)
         if any(not name.strip() for name in copied_fields):

@@ -622,6 +622,75 @@ def test_the_trial_row_keys_on_the_behaviour_axis_not_the_label(
     assert any(behaviour[:12] in trial.hypothesis for trial in ledger.trials)
 
 
+@pytest.mark.parametrize("bankrupt", [False, True])
+def test_daily_producer_through_experiment_json_preserves_paired_inputs(tmp_path, bankrupt):
+    import json
+    from datetime import datetime, timedelta, timezone
+    from auto_trade.replay.report import FundingSettlement, reconstruct_daily_equity
+
+    start = datetime(2026, 6, 1, 15, tzinfo=timezone.utc)
+    end = start + timedelta(days=30)
+    curves = []
+    arms = []
+    raw = []
+    for label in ("A", "B"):
+        settlements = []
+        if label == "B":
+            for i in range(30):
+                at = start + timedelta(days=i, hours=12)
+                amount = -20_000.0 if bankrupt and i == 29 else (i % 4 + 1) * 1e-7
+                settlements.append(FundingSettlement("p", at, at, at, amount))
+        curve = reconstruct_daily_equity(
+            fills=[], settlements=settlements, marks={}, seed_equity=10_000.0,
+            window_start=start - timedelta(milliseconds=1), window_end=end,
+        )
+        curves.append(curve)
+        values = {date.fromisoformat(p.day): float("-inf") if p.terminal == "bankrupt"
+                  else p.log_return for p in curve.days}
+        raw.append(values)
+        payload = {"report": {
+            "run_id": label, "runtime_source_digest": label, "config_digest": "same",
+            "dataset": {"digest": "same", "window_start": start.isoformat(),
+                        "window_end": end.isoformat()},
+            "review": {"evaluation_mode": "research_replay"},
+            "time_axis": {"planned_total": 30}, "funnel": {"scan_errors": 0},
+        }, "daily_equity": curve.as_document()}
+        arm = experiment_module._arm_result(
+            label, tmp_path, json.loads(json.dumps(payload, allow_nan=False)))
+        assert arm.log_returns == values  # exact floats, not approximate financial values
+        arms.append(arm)
+
+    options = {"days": sorted(raw[0]), "seed": 17, "resamples": 499}
+    paired = experiment_module.paired_block_bootstrap
+    expected = paired(*raw, **options)
+    actual = paired(arms[0].log_returns, arms[1].log_returns, **options)
+    assert actual == expected
+    result = experiment_module.ExperimentResult(*arms, actual, experiment_module.RESULT_NOTE)
+    document = json.loads(result.to_json())
+    restored = [{date.fromisoformat(day): float(value)
+                 for day, value in document[key]["log_returns"].items()}
+                for key in ("arm_a", "arm_b")]
+    assert restored == raw
+    assert paired(*restored, **options) == expected
+    assert document["paired_block"] == expected.as_document()
+    if bankrupt:
+        assert document["arm_b"]["log_returns"][curves[1].days[-1].day] == "-inf"
+    else:
+        rounded = {day: round(value, 10) for day, value in raw[1].items()}
+        assert paired(raw[0], rounded, **options).mean_diff != expected.mean_diff
+    # Tiny synthetic differences test precision, not economic significance.
+
+
+def test_arm_document_preserves_direct_finite_values_and_terminal():
+    import json
+    values = _series([1e-11, -4e-11, 0.12345678901234568, float("-inf")])
+    arm = _arm("B", source="b", returns=values)
+    saved = json.loads(json.dumps(arm.as_document(), allow_nan=False))
+    assert {date.fromisoformat(day): float(value)
+            for day, value in saved["log_returns"].items()} == values
+    assert list(saved["log_returns"].values())[-1] == "-inf"
+
+
 def test_an_arm_report_without_a_bundle_block_is_read_as_no_axis_not_refused(
     tmp_path,
 ) -> None:

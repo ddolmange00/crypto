@@ -1,0 +1,34 @@
+...F..                                                                   [100%]
+================================== FAILURES ===================================
+______ test_actual_partial_stop_fill_uses_remaining_protection_quantity _______
+tests\auto_trade\learn\test_join_closure.py:218: in test_actual_partial_stop_fill_uses_remaining_protection_quantity
+    campaign.assembled.effect_store.record_execution(ExecutionEvent(
+00_auto_trade\src\auto_trade\infra\effect_store.py:6463: in record_execution
+    return self.record_execution_batch(
+00_auto_trade\src\auto_trade\infra\effect_store.py:6560: in record_execution_batch
+    updated = tuple(
+00_auto_trade\src\auto_trade\infra\effect_store.py:6561: in <genexpr>
+    self._record_lifecycle_event_in_transaction(
+00_auto_trade\src\auto_trade\infra\effect_store.py:9245: in _record_lifecycle_event_in_transaction
+    self._record_shadow_fill(
+00_auto_trade\src\auto_trade\infra\effect_store.py:10152: in _record_shadow_fill
+    raise ValueError(
+E   ValueError: close-position protective fill must equal the full current position
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/learn/test_join_closure.py::test_actual_partial_stop_fill_uses_remaining_protection_quantity
+1 failed, 5 passed, 36 deselected in 6.86s

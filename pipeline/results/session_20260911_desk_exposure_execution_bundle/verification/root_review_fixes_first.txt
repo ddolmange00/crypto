@@ -1,0 +1,28 @@
+....F................................................................... [ 30%]
+........................................................................ [ 61%]
+........................................................................ [ 92%]
+..................                                                       [100%]
+================================== FAILURES ===================================
+_ test_unsealed_archive_cannot_prove_a_new_root_and_recovery_is_not_backdated _
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:151: in test_unsealed_archive_cannot_prove_a_new_root_and_recovery_is_not_backdated
+    assert query(effects, revised, clock[0])[0].campaign_id == original.campaign_id
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_campaign_root_lifecycle.py:46: in query
+    identity = resolve_campaign_identity(connection, scenario_id=candidate.scenario_id,
+00_auto_trade\src\auto_trade\infra\trade_campaign_ledger.py:287: in resolve_campaign_identity
+    raise CampaignIdentityUnavailable("campaign candidate receipt is unavailable")
+E   auto_trade.infra.trade_campaign_ledger.CampaignIdentityUnavailable: campaign candidate receipt is unavailable
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.infra.scenario_store:scenario_store.py:1166 campaign source COMMIT may have succeeded; receipt/archive seal remains pending
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\infra\scenario_store.py", line 1164, in _seal_campaign_archives_soft
+    self._seal_campaign_archives()
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\infra\test_campaign_root_lifecycle.py", line 149, in <lambda>
+    monkeypatch.setattr(scenarios, "_seal_campaign_archives", lambda: (_ for _ in ()).throw(RuntimeError("crash")))
+                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\infra\test_campaign_root_lifecycle.py", line 149, in <genexpr>
+    monkeypatch.setattr(scenarios, "_seal_campaign_archives", lambda: (_ for _ in ()).throw(RuntimeError("crash")))
+RuntimeError: crash
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_campaign_root_lifecycle.py::test_unsealed_archive_cannot_prove_a_new_root_and_recovery_is_not_backdated
+1 failed, 233 passed in 21.87s

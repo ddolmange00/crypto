@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import timedelta, timezone
 from dataclasses import replace
 import sqlite3
 
@@ -1438,6 +1438,179 @@ def test_prepare_crash_rolls_back_all_three_records(tmp_path) -> None:
         store.prepare(order, decision.reservation, fail_after_statement=2)
 
     assert store.counts() == {"reservations": 0, "approvals": 0, "outbox": 0}
+
+
+def _enrollment_qa_spec(order):
+    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
+    from auto_trade.strategy.models import Side
+
+    return PassiveMeasurementSpec(
+        order.client_order_id, order.symbol, Side.LONG, order.quantity, 100.0,
+        NOW, NOW + timedelta(seconds=10),
+        ShadowBook((ShadowLevel(100, 1000),), (ShadowLevel(101, 1000),), "qa-original", NOW),
+        "qa-context", 0.0004, 0.0002, 1.0,
+    )
+
+
+@pytest.mark.parametrize("failure_statement", [1, 2, 5])
+def test_enrollment_qa_approval_rollback_removes_enrollment(tmp_path, failure_statement):
+    order, decision = _order()
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3", knowledge_clock=lambda: NOW)
+    original = _enrollment_qa_spec(order)
+    with pytest.raises(RuntimeError, match="injected crash"):
+        store.prepare(order, decision.reservation, passive_measurement_spec=original,
+                      fail_after_statement=failure_statement)
+    assert store.counts() == {"reservations": 0, "approvals": 0, "outbox": 0}
+    assert store.read_binding_telemetry() == ()
+    with sqlite3.connect(tmp_path / "runtime.sqlite3") as connection:
+        assert connection.execute("SELECT count(*) FROM passive_measurement_enrollments_v1").fetchone()[0] == 0
+    assert store.passive_measurement_expectations(original.context_key, original.deadline) == ()
+
+
+def test_enrollment_qa_exact_retry_is_idempotent_and_altered_spec_conflicts(tmp_path):
+    order, decision = _order()
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path, knowledge_clock=lambda: NOW)
+    original = _enrollment_qa_spec(order)
+    store.prepare(order, decision.reservation, passive_measurement_spec=original)
+    with sqlite3.connect(path) as connection:
+        before = tuple(connection.iterdump())
+    reopened = SqliteEffectStore(path, knowledge_clock=lambda: original.deadline)
+    reopened.prepare(order, decision.reservation, passive_measurement_spec=original)
+    offset = timezone(timedelta(hours=9))
+    equivalent = replace(
+        original, accepted_at=original.accepted_at.astimezone(offset),
+        deadline=original.deadline.astimezone(offset),
+        decision_book=replace(original.decision_book, as_of=original.decision_book.as_of.astimezone(offset)),
+    )
+    reopened.prepare(order, decision.reservation, passive_measurement_spec=equivalent)
+    with sqlite3.connect(path) as connection:
+        assert tuple(connection.iterdump()) == before
+    for changed in (replace(original, maker_fee_rate=0.0003),
+                    replace(original, deadline=original.deadline + timedelta(seconds=1)),
+                    replace(original, decision_book=replace(original.decision_book, source_frame_id="new-book"))):
+        with pytest.raises(ApprovalConflict, match="immutable"):
+            reopened.prepare(order, decision.reservation, passive_measurement_spec=changed)
+        with sqlite3.connect(path) as connection:
+            assert tuple(connection.iterdump()) == before
+    assert reopened.passive_measurement_expectations(original.context_key, original.deadline)[0].spec == original
+
+
+@pytest.mark.parametrize("seal_missing", [False, True])
+def test_enrollment_qa_late_physical_visibility_never_backdates(tmp_path, monkeypatch, seal_missing):
+    order, decision = _order()
+    original = _enrollment_qa_spec(order)
+    late = original.deadline + timedelta(seconds=5)
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path, knowledge_clock=lambda: NOW if seal_missing else late)
+    if seal_missing:
+        monkeypatch.setattr(store, "_seal_effect_transition_visibility", lambda connection: None)
+    store.prepare(order, decision.reservation, passive_measurement_spec=original)
+    reader = SqliteEffectStore(path, read_only=True, initialize=False, knowledge_clock=lambda: late)
+    assert reader.passive_measurement_expectations(original.context_key, original.deadline - timedelta(microseconds=1)) == ()
+    if seal_missing:
+        with pytest.raises(ValueError, match="visibility"):
+            reader.passive_measurement_expectations(original.context_key, original.deadline)
+        with pytest.raises(ValueError, match="visibility"):
+            reader.passive_measurement_expectations(original.context_key, late)
+        recovered = SqliteEffectStore(path, knowledge_clock=lambda: late)
+        assert recovered.passive_measurement_expectations(original.context_key, late)[0].spec == original
+        assert recovered.passive_measurement_expectations(original.context_key, late - timedelta(microseconds=1)) == ()
+    else:
+        assert reader.passive_measurement_expectations(original.context_key, original.deadline) == ()
+        assert reader.passive_measurement_expectations(original.context_key, late)[0].spec == original
+
+
+@pytest.mark.parametrize("corruption", ["null", "text", "nonfinite", "nonmonotonic"])
+def test_enrollment_qa_invalid_visibility_is_unavailable_not_empty(tmp_path, corruption):
+    order, decision = _order()
+    original = _enrollment_qa_spec(order)
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path, knowledge_clock=lambda: NOW)
+    store.prepare(order, decision.reservation, passive_measurement_spec=original)
+    with sqlite3.connect(path) as connection:
+        if corruption == "nonmonotonic":
+            connection.execute("UPDATE passive_measurement_enrollments_v1 SET written_at=?, visible_at=?",
+                               ((NOW + timedelta(seconds=5)).timestamp(), (NOW + timedelta(seconds=4)).timestamp()))
+        else:
+            value = {"null": None, "text": "unverified", "nonfinite": float("inf")}[corruption]
+            connection.execute("UPDATE passive_measurement_enrollments_v1 SET visible_at=?", (value,))
+    reader = SqliteEffectStore(path, read_only=True, initialize=False, knowledge_clock=lambda: original.deadline)
+    with pytest.raises(ValueError, match="visibility"):
+        reader.passive_measurement_expectations(original.context_key, original.deadline)
+
+
+@pytest.mark.parametrize("corruption", ["duplicate_key", "nonfinite", "untyped_payload"])
+def test_enrollment_qa_enrollment_reads_strict_shared_codec(tmp_path, corruption):
+    import json
+    order, decision = _order()
+    original = _enrollment_qa_spec(order)
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path, knowledge_clock=lambda: NOW)
+    store.prepare(order, decision.reservation, passive_measurement_spec=original)
+    with sqlite3.connect(path) as connection:
+        encoded = connection.execute("SELECT spec_json FROM passive_measurement_enrollments_v1").fetchone()[0]
+        document = json.loads(encoded)
+        assert document["type"] == "PassiveMeasurementSpec"
+        if corruption == "duplicate_key":
+            encoded = '{"type":"PassiveMeasurementSpec",' + encoded[1:]
+        elif corruption == "nonfinite":
+            document["payload"]["requested_quantity"] = float("inf")
+            encoded = json.dumps(document)
+        else:
+            encoded = json.dumps(original.to_dict())
+        connection.execute("UPDATE passive_measurement_enrollments_v1 SET spec_json=?", (encoded,))
+    reader = SqliteEffectStore(path, read_only=True, initialize=False, knowledge_clock=lambda: original.deadline)
+    with pytest.raises(ValueError):
+        reader.passive_measurement_expectations(original.context_key, original.deadline)
+
+
+def test_enrollment_qa_legacy_missing_root_remains_explicit_without_backfill(tmp_path):
+    import hashlib
+    from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
+
+    order, decision = _order()
+    original = _enrollment_qa_spec(order)
+    token = hashlib.sha256(original.context_key.encode()).hexdigest()
+    order = replace(order, execution_cost_basis=f"passive_cost_context={token}")
+    store = SqliteEffectStore(tmp_path / "runtime.sqlite3", knowledge_clock=lambda: NOW)
+    store.prepare(order, decision.reservation)
+    expected = store.passive_measurement_expectations(original.context_key, original.deadline)
+    assert len(expected) == 1 and expected[0].observation_id == order.client_order_id
+    assert expected[0].spec is None
+    measurements = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    cohort = measurements.sample_cohort(original.context_key, original.deadline, expectations=expected)
+    assert cohort.samples == () and cohort.unmeasured_observation_ids == (order.client_order_id,)
+    assert store.passive_measurement_expectations(original.context_key + "-other", original.deadline) == ()
+    with pytest.raises(ApprovalConflict, match="cannot reconstruct"):
+        store.prepare(order, decision.reservation, passive_measurement_spec=original)
+    assert store.passive_measurement_expectations(original.context_key, original.deadline) == expected
+
+
+@pytest.mark.parametrize("binding", ["wrong_context", "duplicate_token", "matching"])
+def test_enrollment_qa_context_token_binds_exactly_one_original_cohort(tmp_path, binding):
+    import hashlib
+    order, decision = _order()
+    original = _enrollment_qa_spec(order)
+    token = "passive_cost_context=" + hashlib.sha256(original.context_key.encode()).hexdigest()
+    order = replace(order, execution_cost_basis=token + ("," + token if binding == "duplicate_token" else ""))
+    enrolled = replace(original, context_key="wrong-cohort") if binding == "wrong_context" else original
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path, knowledge_clock=lambda: NOW)
+    with sqlite3.connect(path) as connection:
+        before = tuple(connection.iterdump())
+    if binding == "matching":
+        store.prepare(order, decision.reservation, passive_measurement_spec=enrolled)
+        assert store.passive_measurement_expectations(original.context_key, original.deadline)[0].spec == original
+        assert store.counts() == {"reservations": 1, "approvals": 1, "outbox": 1}
+    else:
+        with pytest.raises(ApprovalConflict):
+            store.prepare(order, decision.reservation, passive_measurement_spec=enrolled)
+        with sqlite3.connect(path) as connection:
+            assert tuple(connection.iterdump()) == before
+        assert store.counts() == {"reservations": 0, "approvals": 0, "outbox": 0}
+        assert store.passive_measurement_expectations(original.context_key, original.deadline) == ()
 
 
 def test_approve_telemetry_and_effect_roll_back_in_one_transaction(tmp_path) -> None:

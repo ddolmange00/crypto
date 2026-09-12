@@ -788,3 +788,96 @@ def test_reader_health_uses_last_success_and_excludes_future_receipts(
     assert current["age_seconds"] > 20 * 86400
     assert current["stale"] is True
     assert historical == []
+
+
+def test_calendar_month_cpi_gap_and_honest_previous():
+    from datetime import datetime, timezone
+    points = {"2026-07": 333.918, "2026-06": 334.0, "2025-07": 323.048, "2025-06": 322.561}
+    payload = {"Results": {"series": [{"seriesID": "CUUR0000SA0", "data": [
+        {"year": k[:4], "period": "M" + k[5:], "value": str(v)} for k, v in points.items()
+    ]}]}}
+    row = fetch_macro_releases.build_bls_release_rows(payload, now=datetime(2026, 9, 10, tzinfo=timezone.utc))[0]
+    assert row["actual"] == 3.3648
+    assert row["previous"] == round((334 / 322.561 - 1) * 100, 4)
+    assert row["previous_initial"] is None
+    assert "최초 발표치 아님" in row["previous_basis"]
+    payload["Results"]["series"][0]["data"] = [r for r in payload["Results"]["series"][0]["data"] if not (r["year"] == "2025" and r["period"] == "M07")]
+    row = fetch_macro_releases.build_bls_release_rows(payload, now=datetime(2026, 9, 10, tzinfo=timezone.utc))[0]
+    assert row["actual"] is None
+    assert row["actual_reason"]
+
+
+def test_calendar_month_mom_does_not_bridge_gap():
+    payload = {"Results": {"series": [{"seriesID": "CUSR0000SA0L1E", "data": [
+        {"year": "2026", "period": "M07", "value": "103"},
+        {"year": "2026", "period": "M05", "value": "100"},
+    ]}]}}
+    row = fetch_macro_releases.build_bls_release_rows(payload, now=datetime(2026, 9, 10, tzinfo=UTC))[0]
+    assert row["actual"] is None
+
+
+def test_macro_trend_without_consensus():
+    from scripts.ops.desk_data import _macro_surface_rows
+    row = _macro_surface_rows([_macro_row(previous=2.9, previous_basis="같은 vintage", survey_consensus=None)])[0]
+    assert row["analysis"]["trend"] == pytest.approx(-0.2)
+    assert "하락" in row["analysis"]["what_changed"]
+    assert "예상치가 없어" in row["analysis"]["what_changed"]
+    assert row["analysis"]["confirmation_status"] == "UNAVAILABLE_NO_REACTION_BARS"
+    assert "긴축 부담" in row["analysis"]["economic_context"]
+    assert "수준 자체의 하락을 뜻하지" in row["analysis"]["economic_context"]
+
+
+@pytest.mark.parametrize("kind,actual,previous,expected", [
+    ("CPI", 3.1, 2.9, "금리 인하 기대를 제약"),
+    ("NFP", 100, 200, "경기 약화"),
+    ("NFP", -100, -200, "순감소"),
+    ("UNEMPLOYMENT", 4.3, 4.1, "노동시장 약화"),
+    ("CPI", 0, 0, "전월과 같아"),
+    ("CPI", None, 3.0, "보류"),
+])
+def test_macro_economic_context_preserves_ambiguity(kind, actual, previous, expected):
+    from scripts.ops.desk_data import _macro_surface_rows
+    row = _macro_surface_rows([_macro_row(kind=kind, actual=actual, previous=previous, survey_consensus=None)])[0]
+    assert expected in row["analysis"]["economic_context"]
+    assert row["analysis"]["confirmation_status"] == "UNAVAILABLE_NO_REACTION_BARS"
+
+
+def test_hourly_bls_budget_and_history_daily_refresh(tmp_path, monkeypatch):
+    calls = []
+    def collect(**kwargs):
+        calls.append(kwargs["skip_sources"])
+        return [], {} if "BLS" in kwargs["skip_sources"] else {"BLS": {"status": "OK", "row_count": 1, "error_code": None}}
+    history_calls = []
+    def history(path, **kwargs):
+        history_calls.append(path)
+        return {"series": [{"points": 12}]}
+    monkeypatch.setattr(fetch_macro_releases, "collect_macro_releases", collect)
+    monkeypatch.setattr(fetch_macro_releases, "collect_monthly_history", history)
+    now = datetime(2026, 9, 10, tzinfo=UTC)
+    from datetime import timedelta
+    for offset in (0, 30, 3600, 86400):
+        fetch_macro_releases.run_collection_cycle(tmp_path, now=now + timedelta(seconds=offset), fetch_json=lambda *_: None, history_fetch_bytes=lambda *_: b"")
+        if offset == 30:
+            health = BriefingObservationStore(tmp_path / "macro_releases.sqlite3").source_health()
+            assert next(r for r in health if r["source"] == "BLS")["last_attempt_at"] == now.isoformat()
+    assert ["BLS" in c for c in calls] == [False, True, False, False]
+    assert len(history_calls) == 2
+    assert all(p.parent == tmp_path for p in history_calls)
+
+
+def test_history_newer_release_vintage_preserves_reference_and_analysis():
+    from scripts.ops.desk_data import macro_history_with_releases, _macro_surface_rows
+    point = {"period": "2026-07", "actual": 9, "previous": 8}
+    history = {"series": [{"kind": "CPI", "unit": "% YoY", "received_at_utc": "2026-09-09T00:00:00Z", "points": [point]}]}
+    release = _macro_row(actual=3.3648, previous=3.5314, received_at_utc="2026-09-10T00:00:00Z", previous_initial=None, previous_revised=None)
+    merged = macro_history_with_releases(history, _macro_surface_rows([release]))["series"][0]
+    assert merged["points"][0]["actual"] == 3.3648
+    assert merged["points"][0]["historical_vintage"]["actual"] == 9
+    assert merged["latest_analysis_period"] == "2026-07"
+    assert merged["latest_analysis"]["trend"] == -0.1666
+    assert merged["points"][0]["actual_captured_at_utc"] == "2026-09-10T00:00:00Z"
+    assert point["actual"] == 9
+    release["actual_captured_at_utc"] = "2026-09-08T00:00:00Z"
+    retained = macro_history_with_releases(history, [release])["series"][0]
+    assert retained["points"][0]["actual"] == 9
+    assert retained["latest_analysis"]["trend"] == 1

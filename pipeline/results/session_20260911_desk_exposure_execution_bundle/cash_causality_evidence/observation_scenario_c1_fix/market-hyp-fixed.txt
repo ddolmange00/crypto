@@ -1,0 +1,4 @@
+SOURCE_CLOCK_REGRESSION market clocks= [(1, 1789128000.0, 1789128020.0, None)] descendant_visible= False
+.SOURCE_CLOCK_REGRESSION hypothesis clocks= [(1, 1789128000000000, 1789128020000000, None)] descendant_visible= False
+.
+2 passed, 13 deselected in 1.36s

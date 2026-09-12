@@ -912,6 +912,84 @@ def net_breakeven_price(side: Side, entry_price: float, config: PayoffConfig) ->
     return entry_price * (1.0 - one_way) / (1.0 + one_way)
 
 
+def campaign_breakeven_price(
+    side: Side,
+    *,
+    remaining_quantity: float,
+    average_entry_price: float,
+    settled_net_cash: float,
+    config: PayoffConfig,
+    projected_funding_cash: float = 0.0,
+) -> Optional[float]:
+    """Where the CAMPAIGN nets zero — the price that makes cash already settled whole again.
+
+    THE SECOND BREAK-EVEN, NOT A REPLACEMENT FOR THE FIRST (U2-3). :func:`net_breakeven_price`
+    answers "where does the REMAINING quantity, priced off its average entry, stop losing the round
+    trip?" — it is per-unit geometry and the only line the protective stop lane moves to. This
+    answers a different question: "where does everything this campaign has already banked and paid
+    add up to zero?" A position that took +10 quote out on a partial and has paid 1 quote of funding
+    is whole at 91, not at 101 — the old line, which sees neither the realized slice nor the
+    funding, is off by the entire settled balance. Both are correct answers to their own question,
+    so BOTH stay and each is named for the quantity it prices.
+
+    THE EQUATION (LONG; SHORT mirrors): ``C + q·(X − E) − q·X·f = 0``, i.e. settled cash plus the
+    liquidation P&L of the remaining inventory minus what leaving that inventory costs. Solving,
+    ``X = (q·E − C) / (q·(1 − f))``; SHORT gives ``X = (q·E + C) / (q·(1 + f))``. ``f`` is the
+    ONE-WAY cost — ``PayoffConfig.round_trip_cost() / 2``, the same primitive
+    :func:`net_breakeven_price` prices its line with, no new fee constant. Only ONE leg is charged
+    here because the entry leg was already paid and is therefore already inside ``C``.
+
+    ``settled_net_cash`` (``C``) IS THE CAMPAIGN'S CUMULATIVE NET CASH — realized P&L, minus every
+    fee actually paid (entry, add and exit), plus signed funding already settled. That is exactly
+    ``learn/attribution.TradeCampaignAttribution.net_cash``; feeding it a gross or fee-free number
+    silently prices a campaign that does not exist. Coherence check on a virgin position: when the
+    only settled cash is the entry leg's cost (``C = −q·E·f``) this returns ``E(1+f)/(1−f)`` — the
+    existing net-BE line, exactly.
+
+    ``projected_funding_cash`` is a SCENARIO input and is deliberately a separate parameter: funding
+    the position has not paid yet is a forecast, not a settled fact, and mixing it into ``C`` would
+    launder a projection into the cash ledger. It defaults to 0.0 = settled facts only.
+
+    ``None`` — never a fabricated price — when there is nothing left to price (``remaining_quantity
+    <= 0``), when an input is not a finite number, when the cost model is degenerate (``f >= 1`` on
+    a LONG, so the equation has no positive solution), or when the solved price is not a positive
+    finite price. THIS FUNCTION MOVES NO STOP: it is deliberately not wired into
+    :func:`breakeven_stop_outcome` or the ``manage/stops`` no-retreat lane, because a settled-cash
+    line sits BELOW the per-unit line for a campaign that has banked profit, and feeding it to a
+    stop producer would retreat a protective stop toward entry.
+    """
+    for value in (
+        remaining_quantity,
+        average_entry_price,
+        settled_net_cash,
+        projected_funding_cash,
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        if not math.isfinite(float(value)):
+            return None
+    quantity = float(remaining_quantity)
+    entry = float(average_entry_price)
+    if quantity <= 0.0 or entry <= 0.0:
+        return None
+    cash = float(settled_net_cash) + float(projected_funding_cash)
+    one_way = config.round_trip_cost() / 2.0
+    if side is Side.LONG:
+        denominator = quantity * (1.0 - one_way)
+        numerator = quantity * entry - cash
+    elif side is Side.SHORT:
+        denominator = quantity * (1.0 + one_way)
+        numerator = quantity * entry + cash
+    else:
+        return None
+    if denominator <= 0.0:
+        return None
+    price = numerator / denominator
+    if not math.isfinite(price) or price <= 0.0:
+        return None
+    return price
+
+
 def stop_at_or_beyond(side: Side, stop: float, line: float) -> bool:
     """Is ``stop`` already AT (within float-representation tolerance) or beyond ``line``?
 
@@ -1025,6 +1103,7 @@ __all__ = [
     "StopCandidateOutcome",
     "breakeven_stop",
     "breakeven_stop_outcome",
+    "campaign_breakeven_price",
     "net_breakeven_price",
     "noise_floor_distance",
     "noise_floored_stop",

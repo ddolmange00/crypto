@@ -1,0 +1,2 @@
+warning: in the working copy of '00_auto_trade/src/auto_trade/replay/transport.py', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'tests/auto_trade/infra/test_observation_snapshots.py', LF will be replaced by CRLF the next time Git touches it

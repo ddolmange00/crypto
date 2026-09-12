@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -63,6 +64,7 @@ from auto_trade.app.reservation_reader import EffectStoreReservationReader
 from auto_trade.app.runtime import RuntimeController
 from auto_trade.app.scan import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
+from auto_trade.app.source_catalog import BinanceSourceCatalog
 from auto_trade.app.ticks import RuntimeTicks
 from auto_trade.app.venue_bracket import (
     ConfigVenueBracketPort,
@@ -70,13 +72,14 @@ from auto_trade.app.venue_bracket import (
     fetch_venue_quantity_filters,
 )
 from auto_trade.app.worker_group import SHUTDOWN_DEADLINE_SECONDS, AppWorkerGroup
-from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
+from auto_trade.app.types import DEFAULT_MANAGE_INTERVAL_SECONDS, DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MAX_WAIT_SECONDS,
     DEFAULT_PASSIVE_MIN_SPREAD_BPS,
 )
 from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
 from auto_trade.infra.config import (
+    APP_MANAGE_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
     ENTRY_RECLAIM_REGION_SPAN_MULT_KEY,
@@ -87,6 +90,7 @@ from auto_trade.infra.config import (
 )
 from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.infra.exposure_targets import ExposureTargetsStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.gex_observations import SqliteGexObservationStore
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
@@ -104,6 +108,7 @@ from auto_trade.infra.observation_snapshots import (
 )
 from auto_trade.infra.ownership import SqliteOwnershipStore
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.source_availability import SourceAvailabilityStore
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
 from auto_trade.learn.calibration import SqliteCalibrationStore
@@ -144,7 +149,9 @@ from auto_trade.observe.macro_collector import (
 )
 from auto_trade.observe.macro_relation import MacroRelationReader
 from auto_trade.observe.market_view import MarketViewHolder
-from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
+from auto_trade.observe.models import (
+    CandleBar, Timeframe, timeframe_seconds, condition_witnesses_from_json,
+)
 from auto_trade.risk.joint_allocation import (
     AllocationBindingHolder,
     CovarianceEstimate,
@@ -205,6 +212,7 @@ _OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
 # flow-observation sink. Distinct from ``observations.sqlite3`` (the flow z-score TIME-SERIES) because
 # the summary rows are fat (a JSON level book) and read latest-per-symbol, not windowed.
 _OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
+_SOURCE_AVAILABILITY_DB_FILENAME = "source_availability.sqlite3"
 # Dedicated file for the P2-D0 scan denominator (one typed disposition per frame x strategy x side).
 # It is the highest-volume writer in the tree (~216 cell-observations per 30s tick for the 6-symbol /
 # 18-weapon arsenal, run-compressed), so it gets its own WAL plane: sharing ``learning.sqlite3`` would
@@ -269,6 +277,8 @@ class AssembledRuntime:
     # Held only so ``close()`` can reach it: the scan lane consumes it through a closure.
     gex_observation_store: Optional[SqliteGexObservationStore] = None
     passive_measurement_store: Optional[SqlitePassiveMeasurementStore] = None
+    source_availability_store: Optional[SourceAvailabilityStore] = None
+    source_catalog: Optional[BinanceSourceCatalog] = None
 
     def close(self) -> None:
         """Close every pooled SQLite handle this runtime opened (infra/sqlite_conn).
@@ -298,6 +308,7 @@ class AssembledRuntime:
             self.capture_manifest,
             self.gex_observation_store,
             self.passive_measurement_store,
+            self.source_availability_store,
             # The LIVE kill authority owns no handle to close (it connects per call, by design —
             # ``infra/kill.py``), so it has no ``close``; the replay-only pooled variant does. Hence
             # the duck-typed skip rather than a type test.
@@ -308,7 +319,10 @@ class AssembledRuntime:
             try:
                 store.close()
             except Exception:  # noqa: BLE001 — teardown must never mask the run's outcome
-                logger.warning("store close failed during runtime teardown", exc_info=True)
+                if store is self.source_availability_store:
+                    logger.warning("source availability store close failed during runtime teardown")
+                else:
+                    logger.warning("store close failed during runtime teardown", exc_info=True)
 
 
 def _mark_freshness_policy(
@@ -649,9 +663,9 @@ class _ObservationCovarianceSource:
 
     Cached for one scan cadence: the gate runs ~9x per scan tick and the panel it reads only changes
     when the scan lane appends, so re-estimating per gate tick would re-run the same SQL and the
-    same arithmetic for an identical answer. The cache is keyed on the ledger's newest coordinate,
-    NOT on wall time — a stalled writer therefore yields a stale-but-honest estimate whose window
-    end says so, rather than a silently re-stamped one.
+    same arithmetic for an identical answer. The cache binds the exact visible price panel and
+    stress-window membership. A same-coordinate revision or an aged-out stress member invalidates
+    it; a stalled writer cannot silently re-stamp the estimate's window end.
     """
 
     #: Lookback for the normal window. Bounded by the observation plane's own retention (3 days,
@@ -687,14 +701,17 @@ class _ObservationCovarianceSource:
         )
         if not rows:
             return absent_windows("no_observations")
-        key = (rows[-1][0], len(rows))
+        stress_floor = now - self.STRESS_WINDOW
+        stress_rows = [row for row in rows if row[0] > stress_floor]
+        # Same watermark/count can carry a corrected mark. Bind the cache to
+        # the exact visible panel and stress membership, including aging out.
+        key = (tuple(rows), len(stress_rows))
         if self._cached is not None and self._cached_key == key:
             return self._cached
-        stress_floor = now - self.STRESS_WINDOW
         windows = CovarianceWindows(
             normal=self._estimate(rows, source="normal"),
             stress=self._estimate(
-                [row for row in rows if row[0] > stress_floor], source="stress"
+                stress_rows, source="stress"
             ),
         )
         self._cached = windows
@@ -908,6 +925,25 @@ def build_runtime(
     mark_freshness_policy = _mark_freshness_policy(scan_interval_seconds)
     registry = CoherentSnapshotRegistry(mark_freshness_policy)
 
+    # Capture native source receipts before the first request, on the same clock
+    # as the snapshot consumers and the post-commit visibility seal. A missing
+    # evidence store degrades the catalog's diagnostics without preventing boot.
+    try:
+        source_availability_store = SourceAvailabilityStore(
+            base / _SOURCE_AVAILABILITY_DB_FILENAME, clock=exchange_clock.now,
+        )
+    except Exception:  # noqa: BLE001 — evidence persistence cannot block runtime assembly
+        source_availability_store = None
+        logger.warning("source availability store unavailable; catalog persistence disabled")
+    source_catalog = BinanceSourceCatalog(
+        source_availability_store,
+        symbols=config.symbols,
+        clock=exchange_clock.now,
+        snapshot_max_age_seconds=mark_max_age_for_scan_cadence(scan_interval_seconds),
+        provenance="native_rest" if transport is None else "injected_transport",
+    )
+    source.set_response_sink(source_catalog.capture_response)
+
     # Minimal Telegram alerts (V3-self-contained; inert when credentials are unset). Attached as
     # OBSERVATION-ONLY: the effect store's post-commit fill seam (entry/exit), the kill-tick
     # transition, and the supervisor's critical-failure hook — never on the judgment/order path.
@@ -964,7 +1000,7 @@ def build_runtime(
     # Post-commit fill observation (fail-soft): every recorded entry/add/reduce/protect-close
     # fill routes to the notifier. No-op when the notifier is inert.
     effect_store.set_fill_observer(notifier.on_fill)
-    scenario_store = SqliteScenarioStore(main_db)
+    scenario_store = SqliteScenarioStore(main_db, knowledge_clock=exchange_clock.now)
     ownership_store = SqliteOwnershipStore(main_db)
     # ONE authority file either way: the pooled replay variant binds ``main_db``, which is the very
     # path ``build_fee_injected_stores`` handed the effect store above (whose ``authority_store()``
@@ -1021,7 +1057,9 @@ def build_runtime(
     # (mark, regime + overlays, VPVR levels, health) so a downstream consumer can render an
     # observation story for EVERY symbol, not only ones that materialized a scenario. Its own file =
     # no contention with any trading write lock; recording is fail-soft in the scan lane.
-    observation_snapshot_store = SqliteObservationSnapshotStore(observation_snapshots_db)
+    observation_snapshot_store = SqliteObservationSnapshotStore(
+        observation_snapshots_db, knowledge_clock=exchange_clock.now,
+    )
     observation_snapshot_config = ObservationSnapshotConfig()
 
     # P2-D0 scan denominator: EVERY strategy x side cell of every scanned frame, with the decision
@@ -1114,6 +1152,7 @@ def build_runtime(
     exit_review_store = SqliteExitReviewStore(
         learning_db,
         capture_manifest=capture_manifest,
+        cash_capture_ledger=event_ledger,
         counterfactual_store=counterfactual_outcome_store,
         knowledge_clock=exchange_clock.now,
         excursion_store=excursion_store,
@@ -1226,7 +1265,36 @@ def build_runtime(
     # observation thread: its death degrades the cascade fact to a reasoned abstain (fade weapons
     # go blind WITH a coverage reason), never a runtime failure. Started here so every scan tick
     # after boot reads a warming/live bucket plane.
-    force_order_collector = ForceOrderCollector(tuple(config.symbols))
+    prior_liquidation_reads = {}
+    recovery_cutoff = exchange_clock.now()
+    for symbol in config.symbols:
+        try:
+            # Search the retained window lazily: a newer reader failure must not
+            # erase the last valid read's evidence/cutoff. No old buckets revive.
+            with closing(observation_snapshot_store.iter_recent(
+                symbol, as_of=recovery_cutoff,
+                since=recovery_cutoff - timedelta(seconds=observation_snapshot_config.retention_window_sec),
+            )) as history:
+                for previous in history:
+                    if previous.condition_witnesses_json is None:
+                        continue
+                    try:
+                        fact = condition_witnesses_from_json(previous.condition_witnesses_json)["liquidation_cascade"]
+                        fact.validate_as_of(previous.captured_at)
+                        if fact.observation is None:
+                            continue
+                        if fact.observation.symbol != symbol or fact.observation.as_of > recovery_cutoff:
+                            raise ValueError("invalid persisted liquidation recovery coordinate")
+                    except (ValueError, TypeError, KeyError, AttributeError):
+                        logger.warning("invalid force-order recovery witness for %s frame=%s", symbol, previous.frame_id)
+                        continue
+                    prior_liquidation_reads[symbol] = fact.observation
+                    break
+        except Exception:
+            logger.warning("force-order recovery unavailable for %s; cold start", symbol, exc_info=True)
+    force_order_collector = ForceOrderCollector(
+        tuple(config.symbols), prior_observations=prior_liquidation_reads,
+    )
     # 관측 밀도 슬라이스 (2026-09-05): the SECOND public websocket — one combined socket carrying
     # markPrice@1s / kline_1m / kline_15m / bookTicker / depth@100ms for the core symbols. Public,
     # credential-free, read-only (정책 §2), and structurally fail-soft: it owns no decision, and
@@ -1274,6 +1342,7 @@ def build_runtime(
     market_view_holder = MarketViewHolder()
     scan_pipeline = ScanPipeline(
         source=source,
+        source_catalog=source_catalog,
         clock=exchange_clock.now_with_monotonic,
         assembly=weapons,
         config=config,
@@ -1432,6 +1501,7 @@ def build_runtime(
     # The exit lane shares the entry lane's effect-outbox owner (they are reducer-serialized,
     # so they never hold the fencing lease at the same instant); it closes open positions off
     # the SAME durable effect store + scan-published snapshot registry.
+    closed_candle_source = _RestProtectiveBackfill(source)
     exit_pipeline = ExitExecutionPipeline(
         effect_store=effect_store,
         snapshot_source=registry,
@@ -1439,7 +1509,7 @@ def build_runtime(
         # Gap back-fill (2026-07-27): the SAME public REST source the capture lane reads, narrowed
         # to a closed-bar range port. Required — a lane without it cannot prove an observation gap
         # complete and would re-open the gap-through fill path.
-        backfill_source=_RestProtectiveBackfill(source),
+        backfill_source=closed_candle_source,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
         # B4 S2-1: the protective (dominant settlement) lane pays the SAME config-resolved taker
         # economics as the aggressive lanes — one fee/λ source for every fill the ledger records.
@@ -1451,9 +1521,36 @@ def build_runtime(
     # The 08 manage lane (slice 42h) shares the same effect-outbox owner + durable stores as
     # entry/exit (reducer-serialized, so the fencing lease never overlaps). It closes the
     # judgment loop off the SAME scan-published snapshot registry and public-depth book source.
+    def allocate_managed_increase(*, intent, position, edge, feasibility, portfolio, now, **_context):
+        # Invoked only after composition has constructed the common 04 gate below.
+        # The manage lane consumes the exact request's durable binding.
+        solved = opportunity_gate.allocate_management_intent(
+            intent, position, edge, feasibility, portfolio, now=now)
+        return solved.binding
+
+    def allocate_managed_campaigns(requests, portfolio, *, now, target_requests=()):
+        return opportunity_gate.allocate_management_intents(requests, portfolio, now=now,
+                                                            target_requests=target_requests)
+
+    def recover_managed_sources():
+        # Only seal already committed source facts; the manager then obtains a
+        # fresh current book and allocation at its actual knowledge clock.
+        return exposure_targets_store.recover_latest()
+
+    from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal
+
     manage_pipeline = ManageExecutionPipeline(
         allocation_binding_reader=allocation_binding_holder.latest,
+        add_admission=allocate_managed_increase,
+        campaign_allocator=allocate_managed_campaigns,
+        campaign_journal=CampaignManagementJournal(effect_store.capture_source_path, clock=exchange_clock.now),
+        campaign_source_recovery=recover_managed_sources,
+        knowledge_clock=exchange_clock.now,
         effect_store=effect_store,
+        cash_sample_interval_seconds=float(
+            config.numeric_tuning.get(APP_MANAGE_INTERVAL_KEY, DEFAULT_MANAGE_INTERVAL_SECONDS)
+        ),
+        cash_observation_clock=exchange_clock.now,
         runtime_config_digest=config.digest,
         semantic_replay_code_digest=manage_semantic_code_digest(),
         capture_manifest=capture_manifest,
@@ -1551,6 +1648,7 @@ def build_runtime(
     # Only arbiter-SELECTED intents reach the READY outbox; deferred legs re-evaluate next
     # tick. 06 remains the final risk gate at the entry tick — this only reduces, never
     # approves.
+    exposure_targets_store = ExposureTargetsStore(main_db, clock=exchange_clock.now)
     opportunity_gate = ArbiterOpportunityGate(
         book_source=source,
         portfolio_port=portfolio_store,
@@ -1596,6 +1694,8 @@ def build_runtime(
             )
         ),
         allocation_binding_publisher=allocation_binding_holder.publish,
+        exposure_targets_store=exposure_targets_store,
+        exposure_policy_version="joint-allocation-exposure-v1",
         # Sigma_hat from this runtime's OWN observation ledger (live or replay run store).
         covariance_source=_ObservationCovarianceSource(
             observation_snapshot_store,
@@ -1623,6 +1723,7 @@ def build_runtime(
         scenario_store=scenario_store,
         trigger_evaluators=weapons.trigger_evaluator_registry,
         invalidation_evaluators=weapons.invalidation_evaluator_registry,
+        closed_candle_source=closed_candle_source,
         snapshot_registry=registry,
         mark_freshness_policy=mark_freshness_policy,
         entry_pipeline=entry_pipeline,
@@ -1784,6 +1885,8 @@ def build_runtime(
         telegram_desk=telegram_desk if telegram_desk.configured else None,
         gex_observation_store=gex_observation_store,
         passive_measurement_store=passive_measurement_store,
+        source_availability_store=source_availability_store,
+        source_catalog=source_catalog,
     )
 
 

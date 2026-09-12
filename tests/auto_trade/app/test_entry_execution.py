@@ -36,6 +36,7 @@ from auto_trade.infra.passive_measurement_store import (
 from auto_trade.infra.scenario_store import (
     INTENT_READY,
     SqliteScenarioStore,
+    deserialize_candidate,
     serialize_intent,
 )
 from auto_trade.observe.models import BookLevel, OrderBookSnapshot
@@ -150,6 +151,9 @@ class _FlakyConsumeStore:
     def read_leg(self, scenario_id, leg_id):
         return self.inner.read_leg(scenario_id, leg_id)
 
+    def read_entry_declaration_denial(self, scenario_id, *, decision_as_of):
+        return self.inner.read_entry_declaration_denial(scenario_id, decision_as_of=decision_as_of)
+
     def read_allocation_stamp(self, intent_id):
         return self.inner.read_allocation_stamp(intent_id)
 
@@ -171,8 +175,8 @@ class _FlakyConsumeStore:
 class _FlakyFillStore(SqliteEffectStore):
     """Crash on the first entry FILLED record (claim has already committed)."""
 
-    def __init__(self, path) -> None:
-        super().__init__(path)
+    def __init__(self, path, **kwargs) -> None:
+        super().__init__(path, **kwargs)
         self._entry_fill_calls = 0
 
     def record_execution(self, event, lease, **kwargs):
@@ -185,8 +189,8 @@ class _FlakyFillStore(SqliteEffectStore):
 class _FlakyClaimStore(SqliteEffectStore):
     """Crash on the first claim (prepare has already committed) -> DEFERRED state."""
 
-    def __init__(self, path) -> None:
-        super().__init__(path)
+    def __init__(self, path, **kwargs) -> None:
+        super().__init__(path, **kwargs)
         self._claim_calls = 0
 
     def claim(self, order, context, lease):
@@ -199,8 +203,8 @@ class _FlakyClaimStore(SqliteEffectStore):
 class _FlakyProtectionStore(SqliteEffectStore):
     """Crash on the first protective placement (entry fill has already committed)."""
 
-    def __init__(self, path) -> None:
-        super().__init__(path)
+    def __init__(self, path, **kwargs) -> None:
+        super().__init__(path, **kwargs)
         self._prepare_management_calls = 0
 
     def prepare_management(self, order):
@@ -220,8 +224,8 @@ class _KillRaceStore(SqliteEffectStore):
     compares the monotonic epoch, not only the boolean flag.
     """
 
-    def __init__(self, path, *, clear_after_trip: bool = False) -> None:
-        super().__init__(path)
+    def __init__(self, path, *, clear_after_trip: bool = False, **kwargs) -> None:
+        super().__init__(path, **kwargs)
         self._raced = False
         self._clear_after_trip = clear_after_trip
 
@@ -241,8 +245,8 @@ class _KillRaceStore(SqliteEffectStore):
 class _InvalidateBeforeFillStore(SqliteEffectStore):
     """Land watcher INVALIDATED after claim but immediately before the fill transaction."""
 
-    def __init__(self, path) -> None:
-        super().__init__(path)
+    def __init__(self, path, **kwargs) -> None:
+        super().__init__(path, **kwargs)
         self._raced = False
 
     def record_execution(self, event, lease, **kwargs):
@@ -259,7 +263,9 @@ class _InvalidateBeforeFillStore(SqliteEffectStore):
                 ).fetchone()
             assert facts is not None
             scenario_id, leg_id = facts["scenario_id"], facts["leg_id"]
-            scenario_store = SqliteScenarioStore(self._path)
+            scenario_store = SqliteScenarioStore(
+                self._path, knowledge_clock=lambda: event.observed_at
+            )
             current = scenario_store.read_leg(scenario_id, leg_id)
             assert current is not None
             terminal = reduce_leg(
@@ -546,13 +552,18 @@ def _build(
     # ``None`` 을 넘기면 소스 미주입 = 미측정 = taker(=AGGRESSIVE_REQUIRED 기본 로스터와 동일).
     passive_statistics=_MEASURED_PASSIVE_STATISTICS,
     passive_measurement_store=None,
+    knowledge_clock=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
     portfolio = portfolio if portfolio is not None else _portfolio()
 
-    effect_store = effect_store_cls(path, **(effect_store_kwargs or {}))
-    real_scenario_store = SqliteScenarioStore(path)
+    # All source receipts live on this fixture's virtual clock. Wall-clock
+    # scenario INSERTs cannot be visible to an evaluation in historical NOW.
+    fixture_clock = knowledge_clock if knowledge_clock is not None else (lambda: NOW)
+    effect_options = {"knowledge_clock": fixture_clock, **(effect_store_kwargs or {})}
+    effect_store = effect_store_cls(path, **effect_options)
+    real_scenario_store = SqliteScenarioStore(path, knowledge_clock=fixture_clock)
     ownership_store = SqliteOwnershipStore(path)
     if seed_intent and not seed_via_scenario:
         _seed_ready_intent(path, intent, allocation)
@@ -603,7 +614,7 @@ def _build(
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
         passive_measurement_store=passive_measurement_store,
-        knowledge_clock=lambda: NOW,
+        knowledge_clock=fixture_clock,
         passive_statistics_source=(
             None
             if passive_statistics is None
@@ -1359,8 +1370,8 @@ def test_two_same_symbol_leg1_in_one_tick_fills_one_and_denies_the_second(
     second = _second_leg1_intent()
     portfolio = _portfolio()
 
-    effect_store = SqliteEffectStore(path)
-    scenario_store = SqliteScenarioStore(path)
+    effect_store = SqliteEffectStore(path, knowledge_clock=lambda: NOW)
+    scenario_store = SqliteScenarioStore(path, knowledge_clock=lambda: NOW)
     ownership_store = SqliteOwnershipStore(path)
     _seed_scenario_handoff(scenario_store, _scenario(), first)
     _seed_scenario_handoff(
@@ -1399,6 +1410,7 @@ def test_two_same_symbol_leg1_in_one_tick_fills_one_and_denies_the_second(
         lease_owner_id="executor-entry",
         taker_fee_rate=_TAKER_FEE_RATE,
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
+        knowledge_clock=lambda: NOW,
     )
 
     report = pipeline.run_once(NOW)
@@ -1877,6 +1889,126 @@ def test_restart_with_claimed_entry_and_durable_invalidation_denies_without_fill
         reborn.intent.scenario_id, reborn.intent.leg_id
     )
     assert stored.runtime.state is LegState.INVALIDATED
+
+
+def _entry_declaration_candidate(harness):
+    with sqlite3.connect(harness.path) as connection:
+        encoded = connection.execute(
+            "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
+            (harness.intent.scenario_id,),
+        ).fetchone()[0]
+    return deserialize_candidate(encoded)
+
+
+def _propose_entry_declaration_change(harness, *, informational=False):
+    """Use the actual scan persistence boundary, never inject an authority row."""
+    original = _entry_declaration_candidate(harness)
+    revised = replace(
+        original,
+        scenario_id=original.scenario_id + "-declaration-change",
+        frame_id="new-declaration-frame",
+        created_at=NOW,
+        blueprint_version=(
+            original.blueprint_version if informational else original.blueprint_version + 1
+        ),
+    )
+    writer = SqliteScenarioStore(harness.path, knowledge_clock=lambda: NOW)
+    try:
+        assert writer.write_candidate(revised) == "skipped_progress"
+    finally:
+        writer.close()
+    return original
+
+
+@pytest.mark.parametrize("seam", ["before_tick", "prepare", "claim", "record_execution"])
+def test_entry_declaration_withdrawal_fences_each_new_exposure_boundary(tmp_path, seam):
+    harness = _build(tmp_path, seed_via_scenario=True)
+    with sqlite3.connect(harness.path) as connection:
+        original_candidate = connection.execute(
+            "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
+            (harness.intent.scenario_id,),
+        ).fetchone()[0]
+        original_intent = connection.execute(
+            "SELECT intent_json FROM intents WHERE intent_id = ?", (harness.intent.intent_id,)
+        ).fetchone()[0]
+    reached = []
+    if seam == "before_tick":
+        _propose_entry_declaration_change(harness)
+        reached.append(seam)
+    else:
+        operation = getattr(harness.effect_store, seam)
+
+        def withdraw_then_call(*args, **kwargs):
+            if not reached:
+                _propose_entry_declaration_change(harness)
+                reached.append(seam)
+            return operation(*args, **kwargs)
+
+        setattr(harness.effect_store, seam, withdraw_then_call)
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert reached == [seam]
+    assert report.filled == report.partially_filled == 0
+    assert report.intent_errors == ()
+    assert report.consumed == 1
+    assert not harness.effect_store.has_open_shadow_position(harness.client_order_id)
+    with sqlite3.connect(harness.path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM execution_events").fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
+            (harness.intent.scenario_id,),
+        ).fetchone()[0] == original_candidate
+        assert connection.execute(
+            "SELECT intent_json FROM intents WHERE intent_id = ?", (harness.intent.intent_id,)
+        ).fetchone()[0] == original_intent
+        assert connection.execute(
+            "SELECT COUNT(*) FROM risk_reservations WHERE state != ?",
+            (ReservationState.RELEASED.value,),
+        ).fetchone()[0] == 0
+        if seam in {"claim", "record_execution"}:
+            assert connection.execute(
+                "SELECT state, reason FROM effect_outbox WHERE client_order_id = ?",
+                (harness.client_order_id,),
+            ).fetchone() == (EffectState.DENIED.value, "intent_semantic_stale")
+        else:
+            assert connection.execute("SELECT COUNT(*) FROM effect_outbox").fetchone()[0] == 0
+    replay = harness.pipeline.run_once(NOW + timedelta(seconds=1))
+    assert replay.ready == replay.filled == 0 and replay.intent_errors == ()
+
+
+def test_entry_declaration_withdrawal_survives_claimed_restart(tmp_path):
+    crashed = _build(tmp_path, effect_store_cls=_FlakyFillStore, seed_via_scenario=True)
+    first = crashed.pipeline.run_once(NOW)
+    assert len(first.intent_errors) == 1
+    assert crashed.effect_store.outbox_state(crashed.client_order_id) is EffectState.CLAIMED
+    original = _propose_entry_declaration_change(crashed)
+    encoded = serialize_intent(crashed.intent)
+
+    reborn = _build(tmp_path, seed_intent=False)
+    report = reborn.pipeline.run_once(NOW + timedelta(seconds=1))
+
+    assert report.filled == report.partially_filled == 0 and report.intent_errors == ()
+    assert report.consumed == 1
+    assert _entry_declaration_candidate(reborn) == original
+    assert serialize_intent(reborn.intent) == encoded
+    assert reborn.effect_store.outbox_state(reborn.client_order_id) is EffectState.DENIED
+    with sqlite3.connect(reborn.path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM execution_events").fetchone()[0] == 0
+        assert connection.execute("SELECT state FROM risk_reservations").fetchall() == [
+            (ReservationState.RELEASED.value,)
+        ]
+
+
+def test_informational_declaration_refresh_keeps_original_entry_permission(tmp_path):
+    harness = _build(tmp_path, seed_via_scenario=True)
+    original = _propose_entry_declaration_change(harness, informational=True)
+    report = harness.pipeline.run_once(NOW)
+    assert report.filled == 1 and report.intent_errors == ()
+    assert _entry_declaration_candidate(harness) == original
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.protected_quantity == pytest.approx(projection.cumulative_filled_quantity)
+    assert projection.protected_quantity > 0
 
 
 def test_band_recheck_is_mid_semantics_not_far_touch(tmp_path):
@@ -3522,7 +3654,8 @@ def test_measurement_context_separates_trigger_side_horizon_and_fee_but_not_stra
 
 def test_measurement_birth_failure_does_not_interrupt_fill_or_protection(tmp_path, caplog):
     class UnavailableStore:
-        def sample_cohort(self, context, as_of):
+        def sample_cohort(self, context, as_of, *, expectations=()):
+            assert expectations == ()
             return PassiveMeasurementCohort((), ())
 
         def open(self, spec, *, available_at):
@@ -3535,6 +3668,118 @@ def test_measurement_birth_failure_does_not_interrupt_fill_or_protection(tmp_pat
     projection = harness.effect_store.read_projection(harness.client_order_id)
     assert projection.protected_quantity == projection.cumulative_filled_quantity
     assert "passive measurement birth unavailable" in caplog.text
+
+
+@pytest.mark.parametrize("failed_birth", [False, True])
+def test_enrollment_qa_seven_successes_cannot_hide_failed_birth(tmp_path, monkeypatch, failed_birth):
+    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
+    from auto_trade.observe.models import PublicAggregateTrade
+
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store,
+                     effect_store_kwargs={"knowledge_clock": lambda: NOW})
+    context = harness.pipeline._passive_measurement_context(harness.intent)
+    start, deadline = NOW - timedelta(seconds=130), NOW - timedelta(seconds=10)
+    original = ShadowBook((ShadowLevel(99.9, 1),), (ShadowLevel(100.1, 1000),), "qa-origin", start)
+    for index in range(7):
+        candidate = PassiveMeasurementSpec(
+            f"qa-root-{index}", "BTCUSDT", Side.LONG, 5, 99.9, start, deadline, original,
+            context, _TAKER_FEE_RATE, 0.0002, _LATENCY_ADVERSE_MOVE_BPS,
+        )
+        store.open(candidate, available_at=start)
+        tape = PublicAggregateTrade("BTCUSDT", 1, 1, 1, 99.9, 5, start + timedelta(seconds=1), True)
+        assert store.advance(candidate.observation_id, 0, (tape,), deadline,
+                             replace(original, as_of=deadline), available_at=deadline)
+    if failed_birth:
+        def fail_open(*args, **kwargs):
+            raise OSError("qa measurement disk failure")
+        monkeypatch.setattr(store, "open", fail_open)
+    report = harness.pipeline.run_once(NOW)
+    assert report.intent_errors == () and report.resting == 1
+    assert (store.read(harness.client_order_id) is None) is failed_birth
+    cutoff = NOW + timedelta(seconds=120)
+    assert harness.effect_store.passive_measurement_expectations(context, cutoff - timedelta(microseconds=1)) == ()
+    # Reopen BOTH databases: an in-memory list cannot preserve the denominator.
+    restarted = SqliteEffectStore(harness.path, knowledge_clock=lambda: cutoff)
+    measurements = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: cutoff)
+    expectations = restarted.passive_measurement_expectations(context, cutoff)
+    assert len(expectations) == 1 and expectations[0].observation_id == harness.client_order_id
+    cohort = measurements.sample_cohort(context, cutoff, expectations=expectations)
+    assert len(cohort.samples) == 7
+    assert cohort.unmeasured_observation_ids == (harness.client_order_id,)
+    harness.pipeline._effect_store = restarted
+    harness.pipeline._passive_measurement_store = measurements
+    costs = harness.pipeline._entry_cost_inputs(harness.intent, 0.0, cutoff)
+    assert costs.statistics is None
+    assert costs.unmeasured_reason == "passive_measurement_cohort_incomplete=1"
+
+
+def test_enrollment_qa_prepare_birth_crash_retains_original_without_refreezing(tmp_path, monkeypatch):
+    class BirthBoundaryCrash(BaseException):
+        pass
+
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store,
+                     effect_store_kwargs={"knowledge_clock": lambda: NOW})
+    def crash(spec):
+        assert spec is not None
+        raise BirthBoundaryCrash()
+    with monkeypatch.context() as patch:
+        patch.setattr(harness.pipeline, "_open_passive_measurement", crash)
+        with pytest.raises(BirthBoundaryCrash):
+            harness.pipeline.run_once(NOW)
+    assert store.read(harness.client_order_id) is None
+    assert harness.effect_store.read_projection(harness.client_order_id).status is ExecutionStatus.PREPARED
+    context = harness.pipeline._passive_measurement_context(harness.intent)
+    cutoff = NOW + timedelta(seconds=120)
+    before = harness.effect_store.passive_measurement_expectations(context, cutoff)
+    assert len(before) == 1
+    assert before[0].spec.accepted_at == NOW and before[0].spec.deadline == cutoff
+    assert before[0].spec.decision_book.as_of == _deep_book().received_at
+    resumed = _build(tmp_path, intent=harness.intent, seed_intent=False,
+                     depth_books=[_deep_book(NOW + timedelta(seconds=5))],
+                     passive_measurement_store=store, effect_store_kwargs={"knowledge_clock": lambda: NOW})
+    def forbidden_refreeze(*args, **kwargs):
+        pytest.fail("prepared restart must not reconstruct the original measurement")
+    monkeypatch.setattr(resumed.pipeline, "_passive_measurement_spec", forbidden_refreeze)
+    monkeypatch.setattr(store, "open", forbidden_refreeze)
+    report = resumed.pipeline.run_once(NOW + timedelta(seconds=5))
+    # The existing READY-before-claim recovery defers until expiry; it must not
+    # claim an order by rebuilding its immutable approval at a later clock.
+    assert report.intent_errors == () and report.deferred == 1 and report.filled == 0
+    projection = resumed.effect_store.read_projection(harness.client_order_id)
+    assert projection.protected_quantity == projection.cumulative_filled_quantity == 0
+    assert resumed.effect_store.passive_measurement_expectations(context, cutoff) == before
+    costs = resumed.pipeline._entry_cost_inputs(harness.intent, 0.0, cutoff)
+    assert costs.statistics is None and costs.unmeasured_reason == "passive_measurement_cohort_incomplete=1"
+
+
+def test_enrollment_qa_hard_aggressive_has_no_expected_candidate(tmp_path):
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    harness = _build(tmp_path, intent=_measurable_intent(EntryExecutionPreference.AGGRESSIVE_REQUIRED),
+                     passive_measurement_store=store, effect_store_kwargs={"knowledge_clock": lambda: NOW})
+    assert harness.pipeline.run_once(NOW).filled == 1
+    context = harness.pipeline._passive_measurement_context(harness.intent)
+    assert harness.effect_store.passive_measurement_expectations(context, NOW + timedelta(days=1)) == ()
+    assert store.pending() == ()
+
+
+def test_enrollment_qa_legacy_context_preserves_taker_fill_and_protection(tmp_path):
+    store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
+    intent = replace(_intent(), execution_preference=EntryExecutionPreference.ADAPTIVE)
+    intent = replace(intent, payload_digest=expected_entry_intent_payload_digest(intent))
+    harness = _build(tmp_path, intent=intent, passive_measurement_store=store,
+                     effect_store_kwargs={"knowledge_clock": lambda: NOW})
+    assert harness.pipeline._passive_measurement_context(harness.intent) is None
+    report = harness.pipeline.run_once(NOW)
+    assert report.intent_errors == () and report.filled == 1
+    projection = harness.effect_store.read_projection(harness.client_order_id)
+    assert projection.protected_quantity == projection.cumulative_filled_quantity > 0
+    assert store.pending() == ()
+    costs = harness.pipeline._entry_cost_inputs(harness.intent, 0.0, NOW)
+    assert costs.statistics is None
+    assert costs.unmeasured_reason == "passive_measurement_trigger_context_missing"
 
 
 def test_common_completed_measurements_feed_real_resolver_and_incremental_fallback_budget(tmp_path):
@@ -3581,7 +3826,260 @@ def test_common_completed_measurements_feed_real_resolver_and_incremental_fallba
     with sqlite3.connect(harness.path) as connection:
         basis = connection.execute("SELECT execution_cost_basis FROM execution_order_facts WHERE client_order_id=?",
                                    (harness.client_order_id,)).fetchone()[0]
-    assert "MODEL:paper_queue_model_v1" in basis and "passive_cost_samples=7" in basis
+    assert "MODEL:paper_queue_model_v2" in basis and "passive_cost_samples=7" in basis
+
+
+def test_chronological_collector_measurements_select_maker_and_protect_partial_fill(tmp_path):
+    """Synthetic MODEL contract, not historical exposure or shared-capital performance.
+
+    Eight independent execution fixtures share ONE chronological measurement store.
+    Birth, tape reduction, cost aggregation, final risk and protection are production
+    paths. Only market inputs, portfolio snapshots and calibration are fixture data.
+    """
+    from auto_trade.app.passive_tape import PassiveTapeCollector
+    from auto_trade.learn.effective_n import passive_fill_statistics
+    from auto_trade.observe.models import PublicAggregateTrade
+
+    clock = [NOW]
+    measurement_path = tmp_path / "common-cost.sqlite3"
+    measurements = SqlitePassiveMeasurementStore(measurement_path, knowledge_clock=lambda: clock[0])
+    harnesses = []
+    roots = []
+    context = None
+
+    class TapeSource:
+        # Both the working order and MODEL observer independently read this tape.
+        # A global FIFO would silently give one consumer the other one's page.
+        def __init__(self):
+            self.trades = []
+            self.calls = []
+
+        def agg_trades(self, symbol, *, from_id=None, start_time=None, limit=1000):
+            self.calls.append((symbol, from_id, start_time))
+            assert (from_id is None) != (start_time is None)
+            return tuple(trade for trade in self.trades
+                         if trade.symbol == symbol and trade.event_time <= clock[0]
+                         and trade.available_at <= clock[0]
+                         and (from_id is None or trade.aggregate_id >= from_id)
+                         and (start_time is None or trade.event_time >= start_time))[:limit]
+
+    def at(harness, instant):
+        clock[0] = instant
+        harness.pipeline._book_source.quote = replace(_quote(), event_time=instant)
+        harness.pipeline._book_source.depth_books = [_deep_book(instant)]
+        harness.pipeline._portfolio_port.snapshot = _portfolio(as_of=instant)
+
+    def account_evidence(harness):
+        with sqlite3.connect(harness.path) as connection:
+            return (
+                tuple(connection.execute("SELECT * FROM shadow_account_state")),
+                tuple(connection.execute("SELECT * FROM execution_events ORDER BY rowid")),
+                tuple(connection.execute("SELECT * FROM risk_reservations ORDER BY rowid")),
+                harness.effect_store.read_projection(harness.client_order_id),
+            )
+
+    def append_trade(source, root, index, seconds, quantity):
+        instant = root.state.spec.accepted_at + timedelta(seconds=seconds)
+        source.trades.append(PublicAggregateTrade(
+            symbol=root.state.spec.symbol, aggregate_id=index,
+            first_trade_id=index, last_trade_id=index,
+            price=root.state.spec.limit_price, quantity=quantity, normal_quantity=quantity,
+            event_time=instant, available_at=instant, buyer_is_maker=True,
+        ))
+
+    try:
+        for index in range(8):
+            instant = NOW + timedelta(seconds=130 * index)
+            clock[0] = instant
+            scenario = _scenario()
+            leg = replace(scenario.legs[0], execution_preference=EntryExecutionPreference.ADAPTIVE)
+            scenario = replace(
+                scenario, scenario_id=f"chronological-{index}",
+                input_digest=f"chronological-input-{index}", frame_id=f"frame-{index}",
+                created_at=instant - timedelta(seconds=60),
+                expires_at=instant + timedelta(hours=1), legs=(leg,),
+            )
+            evidence = replace(_evidence(), observed_at=instant, frame_id=f"trigger-{index}", facts={
+                **_evidence().facts, "trigger_event": leg.trigger.event,
+                "trigger_confirmation": leg.trigger.confirmation,
+                "trigger_timeframe": leg.trigger.timeframe,
+            })
+            intent = build_entry_intent(scenario, leg, evidence,
+                                       decision_id=f"decision-{index}", cell_key=_cell_key())
+            directory = tmp_path / f"window-{index}"
+            directory.mkdir()
+            harness = _build(
+                directory, intent=intent, seed_intent=False,
+                passive_statistics=None, passive_measurement_store=measurements,
+                portfolio=_portfolio(as_of=instant),
+                edge=_edge(scenario_id=scenario.scenario_id), depth_books=[_deep_book(instant)],
+                knowledge_clock=lambda: clock[0],
+            )
+            harnesses.append(harness)
+            at(harness, instant)
+            _seed_scenario_handoff(harness.scenario_store, scenario, intent)
+            current_context = harness.pipeline._passive_measurement_context(intent)
+            context = current_context if context is None else context
+            assert current_context == context
+            cohort = measurements.sample_cohort(context, instant)
+            assert len(cohort.samples) == index and cohort.unmeasured_observation_ids == ()
+            stats = passive_fill_statistics(cohort.samples)
+            assert (stats is None) == (index < 7)
+
+            report = harness.pipeline.run_once(instant)
+            assert report.intent_errors == () and report.risk_denied == 0
+            assert (report.filled, report.resting) == ((1, 0) if index < 7 else (0, 1))
+            root = measurements.read(harness.client_order_id)
+            projection = harness.effect_store.read_projection(harness.client_order_id)
+            assert root.status == "pending" and root.state.spec.provenance == "MODEL"
+            assert root.state.spec.observation_id == harness.client_order_id
+            assert root.state.spec.requested_quantity == projection.requested_quantity
+            assert root.state.spec.accepted_at == instant
+            assert root.state.spec.deadline == instant + timedelta(seconds=120)
+            assert root.state.spec.decision_book.as_of == instant
+            assert len(measurements.revisions(harness.client_order_id)) == 1
+            roots.append(root)
+            with sqlite3.connect(harness.path) as connection:
+                quantity, kind, basis = connection.execute(
+                    "SELECT order_quantity, order_kind, execution_cost_basis FROM execution_order_facts "
+                    "WHERE client_order_id=?", (harness.client_order_id,),
+                ).fetchone()
+            assert quantity == root.state.spec.requested_quantity
+            assert kind == ("market" if index < 7 else "limit")
+            assert f"passive_cost_samples={0 if index < 7 else 7}" in basis
+            assert "MODEL:paper_queue_model_v2" in basis
+
+            source = TapeSource()
+            collector = PassiveTapeCollector(
+                effect_store=harness.effect_store, source=source,
+                measurement_store=measurements, book_source=harness.pipeline._book_source,
+                knowledge_clock=lambda: clock[0],
+            )
+            if index == 7:
+                assert stats.sample_count == 7 and stats.fill_probability == pytest.approx(1)
+                plan = harness.pipeline._sized_execution_plan(
+                    intent, _deep_book(instant), quantity, None, instant,
+                )
+                assert plan.comparison.expected_maker_cost_bps < plan.comparison.taker_cost_bps
+                assert "adaptive_resolved" in basis
+                working = harness.effect_store.read_passive_order(harness.client_order_id)
+                assert working.working and working.requested_quantity == quantity
+                assert projection.status is ExecutionStatus.NEW
+                assert projection.cumulative_filled_quantity == 0
+                assert harness.scenario_store.read_ready_intents()
+                with sqlite3.connect(harness.path) as connection:
+                    reservation_id = connection.execute(
+                        "SELECT reservation_id FROM effect_approvals WHERE client_order_id=?",
+                        (harness.client_order_id,),
+                    ).fetchone()[0]
+                assert _reservation_state(harness.path, reservation_id) == "reserved"
+                break
+
+            assert harness.effect_store.read_passive_order(harness.client_order_id) is None
+            economic_before = account_evidence(harness)
+            queue = root.state.tape_state.effective_queue_remaining
+            append_trade(source, root, index * 10 + 1, 4, queue + quantity + 1)
+            at(harness, instant + timedelta(seconds=5))
+            collected = collector.collect_once(clock[0])
+            assert collected.errors == collected.measurement_errors == ()
+            assert collected.polled_orders == 0 and collected.measurement_completed == 0
+            filled = measurements.read(harness.client_order_id)
+            assert filled.status == "pending"
+            assert filled.state.tape_state.filled_quantity == quantity
+            assert len(measurements.sample_cohort(context, clock[0]).samples) == index
+            at(harness, instant + timedelta(seconds=120) - timedelta(microseconds=1))
+            assert len(measurements.sample_cohort(context, clock[0]).samples) == index
+            # Persist completion later than the economic horizon, then query the
+            # old cutoff again: a future sealed revision must not leak backwards.
+            at(harness, instant + timedelta(seconds=121))
+            collected = collector.collect_once(clock[0])
+            assert collected.measurement_completed == 1 and collected.measurement_errors == ()
+            completed = measurements.read(harness.client_order_id)
+            assert completed.status == "completed" and completed.reason == "horizon_complete"
+            assert completed.state.spec == root.state.spec
+            assert source.calls == [(intent.symbol, None, instant), (intent.symbol, index * 10 + 2, None)]
+            cohort = measurements.sample_cohort(context, clock[0])
+            assert len(cohort.samples) == index + 1 and cohort.unmeasured_observation_ids == ()
+            historical = measurements.sample_cohort(context, instant + timedelta(seconds=120))
+            assert len(historical.samples) == index
+            assert historical.unmeasured_observation_ids == (harness.client_order_id,)
+            assert measurements.samples(context, instant + timedelta(seconds=120)) == ()
+            assert account_evidence(harness) == economic_before
+            if index == 6:
+                measurements.close()
+                measurements = SqlitePassiveMeasurementStore(measurement_path, knowledge_clock=lambda: clock[0])
+                assert measurements.sample_cohort(context, clock[0]) == cohort
+
+        assert len({row.state.spec.observation_id for row in roots}) == 8
+        assert all(a.state.spec.deadline < b.state.spec.accepted_at for a, b in zip(roots, roots[1:]))
+        assert len(measurements.sample_cohort(context, clock[0]).samples) == 7
+        # Collector drives both order and MODEL cursors; entry owns economic fills/protection.
+        partial = quantity / 2
+        assert 0 < partial < quantity
+        append_trade(source, root, 71, 4, working.state.effective_queue_remaining + partial)
+        append_trade(source, root, 72, 14, quantity - partial + 1)
+        for seconds, expected in ((5, partial), (15, quantity)):
+            at(harness, instant + timedelta(seconds=seconds))
+            collected = collector.collect_once(clock[0])
+            assert collected.errors == collected.measurement_errors == ()
+            assert collected.polled_orders == 1 and collected.polled_measurements == 1
+            report = harness.pipeline.run_once(clock[0])
+            assert report.intent_errors == ()
+            projection = harness.effect_store.read_projection(harness.client_order_id)
+            assert projection.cumulative_filled_quantity == pytest.approx(expected)
+            assert projection.protected_quantity == pytest.approx(expected)
+            assert measurements.read(harness.client_order_id).status == "pending"
+            assert len(measurements.sample_cohort(context, clock[0]).samples) == 7
+            with sqlite3.connect(harness.path) as connection:
+                fees = connection.execute("SELECT fees_paid FROM shadow_account_state WHERE singleton_id=1").fetchone()[0]
+                fills = connection.execute(
+                    "SELECT liquidity_role,quantity FROM shadow_account_fills WHERE client_order_id=?",
+                    (harness.client_order_id,),
+                ).fetchall()
+            assert fees == pytest.approx(expected * working.limit_price * 0.0002)
+            assert len(fills) == (1 if seconds == 5 else 2)
+            assert all(role == "maker" for role, _ in fills)
+            assert sum(filled_quantity for _, filled_quantity in fills) == pytest.approx(expected)
+            stops = [key for key in dict(projection.active_protection_quantities)
+                     if key.startswith(f"protect:{harness.client_order_id}")]
+            assert len(stops) == 1
+            stop_id = stops[0]
+            stop_projection = harness.effect_store.read_projection(stop_id)
+            assert stop_projection.status is ExecutionStatus.NEW
+            assert stop_projection.requested_quantity == pytest.approx(expected)
+            assert stop_projection.last_observed_at == clock[0]
+            with sqlite3.connect(harness.path) as connection:
+                stop_kind, stop_quantity, stop_price = connection.execute(
+                    "SELECT order_kind,order_quantity,stop_price FROM execution_order_facts WHERE client_order_id=?",
+                    (stop_id,),
+                ).fetchone()
+            assert stop_kind == "stop_market" and stop_quantity == pytest.approx(expected)
+            assert stop_price == harness.effect_store.read_approved_stop_price(harness.client_order_id)
+            if seconds == 5:
+                assert projection.status is ExecutionStatus.PARTIALLY_FILLED
+                assert _reservation_state(harness.path, reservation_id) == "partially_consumed"
+                assert any(":g" in key for key in dict(projection.active_protection_quantities))
+                interim_stop_id = stop_id
+            else:
+                assert projection.status is ExecutionStatus.FILLED
+                assert _reservation_state(harness.path, reservation_id) == "consumed"
+                assert not harness.scenario_store.read_ready_intents()
+                assert not harness.effect_store.read_passive_order(harness.client_order_id).working
+                assert not any(":g" in key for key in dict(projection.active_protection_quantities))
+                assert stop_id == f"protect:{harness.client_order_id}"
+                retired = harness.effect_store.read_projection(interim_stop_id)
+                assert retired.status is ExecutionStatus.CANCELED
+                assert retired.last_observed_at == clock[0]
+        assert source.calls == [(intent.symbol, None, instant)] * 2 + [(intent.symbol, 72, None)] * 2
+        before_repeat = account_evidence(harness)
+        collector.collect_once(clock[0])
+        assert harness.pipeline.run_once(clock[0]).intent_errors == ()
+        assert account_evidence(harness) == before_repeat
+    finally:
+        measurements.close()
+        for harness in harnesses:
+            harness.effect_store.close()
+            harness.scenario_store.close()
 
 
 def test_sized_cost_comparison_uses_order_quantity_not_feasibility_capacity(tmp_path):
@@ -3643,9 +4141,11 @@ def test_run_once_prices_and_captures_the_final_risk_quantity(
     )
     measurement_path = tmp_path / "measurements.sqlite3"
     measurements = SqlitePassiveMeasurementStore(measurement_path, knowledge_clock=lambda: NOW)
-    monkeypatch.setattr(
-        measurements, "sample_cohort", lambda context, as_of: PassiveMeasurementCohort(samples, ()),
-    )
+    def oracle_cohort(context, as_of, *, expectations=()):
+        assert expectations == ()  # This is the first approval in a fresh effect ledger.
+        return PassiveMeasurementCohort(samples, ())
+
+    monkeypatch.setattr(measurements, "sample_cohort", oracle_cohort)
     harness = _build(
         tmp_path, intent=intent, edge=_edge(side=side), depth_books=[depth],
         limits=replace(

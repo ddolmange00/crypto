@@ -549,6 +549,31 @@ def test_lookahead_guard_rejects_candle_closing_after_captured_at():
         classify_market_conditions(candles_1h=late, funding=None, captured_at=captured)
 
 
+def test_hurst_cache_preserves_whole_classification_and_future_guard(monkeypatch):
+    from auto_trade.observe import indicators
+
+    cache = indicators._cached_hurst_exponent
+    cache.cache_clear()
+    candles = _candles_from_closes(_TREND[:500])
+    try:
+        first = classify_market_conditions(candles_1h=candles, funding=None, captured_at=CAPTURED_AT)
+        again = classify_market_conditions(
+            candles_1h=_candles_from_closes(_TREND[:500]), funding=None, captured_at=CAPTURED_AT
+        )
+        assert first == again and cache.cache_info().hits == 1
+        with pytest.raises(ValueError, match="lookahead guard"):
+            classify_market_conditions(
+                candles_1h=candles, funding=None,
+                captured_at=candles[-1].close_time - timedelta(seconds=1)
+            )
+        monkeypatch.setattr(indicators, "_cached_hurst_exponent", cache.__wrapped__)
+        assert first == classify_market_conditions(
+            candles_1h=candles, funding=None, captured_at=CAPTURED_AT
+        )
+    finally:
+        cache.cache_clear()
+
+
 def test_revision_counts_only_flips_inside_the_48_bar_window():
     # A single VOL_SHOCK ON->OFF flip lands at ATR candle_index 192->193. It is counted in
     # ``revision`` only while the ON bar 192 sits inside the trailing _REPLAY_WINDOW (48)

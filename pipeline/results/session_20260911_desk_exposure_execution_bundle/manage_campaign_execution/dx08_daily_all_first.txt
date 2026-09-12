@@ -1,0 +1,16 @@
+...........F............................................................ [ 96%]
+...                                                                      [100%]
+================================== FAILURES ===================================
+___ test_observation_censuses_count_only_revisions_known_before_window_end ____
+tests\test_daily_self_review.py:388: in test_observation_censuses_count_only_revisions_known_before_window_end
+    record("sealed-at-end")
+tests\test_daily_self_review.py:363: in record
+    assert store.record(
+00_auto_trade\src\auto_trade\infra\observation_snapshots.py:601: in record
+    attest_visibility_clock(connection, "observation_snapshots", written_at)
+00_auto_trade\src\auto_trade\infra\visibility_clock.py:24: in attest_visibility_clock
+    raise ValueError("visibility clock regressed behind its durable observation")
+E   ValueError: visibility clock regressed behind its durable observation
+=========================== short test summary info ===========================
+FAILED tests/test_daily_self_review.py::test_observation_censuses_count_only_revisions_known_before_window_end
+1 failed, 74 passed in 14.37s

@@ -1,0 +1,176 @@
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+762:     def _process_intent(
+763:         self,
+764:         intent: EntryIntent,
+765:         portfolio: PortfolioRiskSnapshot,
+766:         lease: OwnerLease,
+767:         now: datetime,
+768:     ) -> EntryExecutionOutcome:
+769:         client_order_id = _client_order_id(intent)
+770:         outbox = self._effect_store.outbox_state(client_order_id)
+771: 
+772:         # Durable acceptance is already an obligation, including the accept->NEW crash gap.
+773:         # Reconcile and protect its tape before reading permission for any unfilled residual.
+774:         if outbox is EffectState.CLAIMED:
+775:             accepted = self._effect_store.read_passive_order(client_order_id)
+776:             if accepted is not None:
+777:                 accepted_projection = self._effect_store.read_projection(client_order_id)
+778:                 if accepted_projection.status is ExecutionStatus.PREPARED:
+779:                     return self._resume_passive_claim(intent, client_order_id, lease, now)
+780:                 if accepted_projection.status in (
+781:                     ExecutionStatus.NEW, ExecutionStatus.PARTIALLY_FILLED, ExecutionStatus.FILLED
+782:                 ):
+783:                     return self._drive_passive_entry(
+784:                         intent, accepted_projection, accepted, lease, now
+785:                     )
+786: 
+787:         # POST-INTENT INVALIDATION (05 plan open contract): once the market has crossed the loss
+788:         # boundary, a still-unfilled intent is no longer authorized to create exposure. This check
+789:         # runs before fresh prepare and before crash-resume; passive NEW/PARTIAL rows keep their
+790:         # dedicated cancel/partial-settlement path below. A filled projection is never rewritten.
+791:         refusal = self._intent_refusal(intent, now)
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+2081:         refused_reason: Optional[str] = None
+2082:         delta = row.state.filled_quantity - projection.cumulative_filled_quantity
+2083:         if delta > _FILL_COMPLETE_TOLERANCE:
+2084:             try:
+2085:                 projection = self._record_passive_delta(intent, projection, row, lease, now)
+2086:             except KillReTripConflict:
+2087:                 # Covers both an actively tripped kill and trip->clear: the monotonic
+2088:                 # claim-time epoch proves entry authority advanced in either case.
+2089:                 refused_reason = "entry_authority_advanced"
+2090:             except ReleasedReservationConflict:
+2091:                 refused_reason = "reservation_released"
+2092:         # A committed partial fill is already position truth. Protect it before ANY branch can
+2093:         # freeze or cancel the unknowable residual; waiting for the next tick creates a real
+2094:         # unprotected interval when invalidation and a tape delta arrive together.
+2095:         if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+2096:             self._arm_interim_passive_protection(intent, projection, lease, now)
+2097:             projection = self._effect_store.read_projection(client_order_id)
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+2239:         try:
+2240:             declaration_reason = self._scenario_store.read_entry_declaration_denial(
+2241:                 intent.scenario_id, decision_as_of=now
+2242:             )
+2243:         except EntryDeclarationInvalid:
+2244:             # Corruption forbids new risk but must not strand an accepted maker obligation.
+2245:             # Facts and STOP protection above are complete before this explicit cancellation.
+2246:             logger.error("invalid entry declaration for accepted order %s", client_order_id, exc_info=True)
+2247:             declaration_reason = "entry_declaration_invalid"
+2248:         refused_reason = refused_reason or declaration_reason
+2249:         if row.working:
+2250:             # C. 라이브 재검증(authority·reservation) + 무효화 mark-감시. 기록 거부가
+2251:             # 있었다면 그 사유 자체가 판정이다.
+2252:             reason = refused_reason or row.cancel_reason
+2253:             if reason is None:
+2254:                 reason = self._effect_store.reverify_working_entry(
+2255:                     client_order_id, now
+2256:                 )
+2257:             if reason is None:
+2258:                 refusal = self._intent_refusal(intent, now)
+2259:                 reason = None if refusal is None else refusal[0]
+2260:             if reason is not None:
+2261:                 return self._cancel_working_passive(
+2262:                     intent, projection, row, lease, now, reason=reason
+2263:                 )
+2264:             # D. 계속 resting — partial 이면 interim 보호(STOP generation)만 최신화.
+2265:             if projection.status is ExecutionStatus.PARTIALLY_FILLED:
+2266:                 self._arm_interim_passive_protection(intent, projection, lease, now)
+2267:             return EntryExecutionOutcome.RESTING
+2268:         return self._settle_terminal_passive(
+2269:             intent, projection, row, lease, now, refused_reason=refused_reason
+2270:         )
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+2008:     def _resume_passive_claim(
+2009:         self,
+2010:         intent: EntryIntent,
+2011:         client_order_id: str,
+2012:         lease: OwnerLease,
+2013:         now: datetime,
+2014:     ) -> EntryExecutionOutcome:
+2015:         """PREPARED 로 남은 LIMIT claim 의 crash-resume — accept 유무가 durable 분기다."""
+2016:         row = self._effect_store.read_passive_order(client_order_id)
+2017:         if row is None:
+2018:             # claim 은 durable 인데 acceptance(큐 상태)가 기록되기 전 크래시 — 그때의
+2019:             # 호가는 사라졌고 지금 book 으로 대체하면 "언제부터 쉬었나"가 조작된다(큐
+2020:             # 위치 위조). fail-closed 방면이 정직하다(자본 격리 해제·기회는 재도출).
+2021:             reason = self._effect_store.resume_entry_or_abandon(
+2022:                 client_order_id, now, lease, forced_reason="passive_accept_lost"
+2023:             )
+2024:             if reason is None:
+2025:                 raise RuntimeError("passive accept-lost deny did not abandon")
+2026:             self._resolve_zero_exposure_intent(intent, now)
+2027:             return EntryExecutionOutcome.CLAIM_DENIED
+2028:         self._record_passive_new(client_order_id, row.accepted_at, lease)
+2029:         projection = self._effect_store.read_projection(client_order_id)
+2030:         return self._drive_passive_entry(intent, projection, row, lease, now)
+
+FILE 00_auto_trade/src/auto_trade/app/entry_execution.py
+2456:     def _settle_terminal_passive(
+2457:         self,
+2458:         intent: EntryIntent,
+2459:         projection: ExecutionProjection,
+2460:         row: PassiveOrderRow,
+2461:         lease: OwnerLease,
+2462:         now: datetime,
+2463:         *,
+2464:         refused_reason: Optional[str],
+2465:     ) -> EntryExecutionOutcome:
+2466:         """collector/취소가 terminal 로 닫은 passive row 의 정산 — 소비자 종결점."""
+2467:         client_order_id = projection.client_order_id
+2468:         reason = row.terminal_reason or "unknown"
+2469:         if projection.status is ExecutionStatus.FILLED:
+2470:             # 최종 체결 — full 보호(STOP+TP, X6 기계 그대로) 후 interim 세대 STOP 은퇴.
+2471:             self._place_protection(intent, projection, lease, now)
+2472:             refreshed = self._effect_store.read_projection(client_order_id)
+2473:             self._retire_stale_passive_protections(
+2474:                 refreshed, lease, now, keep=f"protect:{client_order_id}"
+2475:             )
+2476:             self._scenario_store.mark_consumed(intent.intent_id)
+2477:             return EntryExecutionOutcome.FILLED
+2478:         if reason == "filled" and refused_reason is None:
+2479:             # tape 는 filled 인데 delta 기록이 이번 tick 에 못 붙었다(일시 store 오류 등) —
+2480:             # 소비하지 않고 재시도(수렴 재료는 전부 durable).
+2481:             raise RuntimeError(
+2482:                 "terminal filled passive row without a recorded final fill"
+2483:             )
+2484:         if projection.cumulative_filled_quantity == 0.0:
+2485:             if reason == "expired" and refused_reason is None:
+2486:                 outcome = self._attempt_taker_fallback(
+2487:                     intent, projection, row, lease, now
+2488:                 )
+2489:                 if outcome is not None:
+2490:                     return outcome
+2491:             self._abandon_zero_fill_passive(
+2492:                 intent,
+2493:                 projection,
+2494:                 row,
+2495:                 lease,
+2496:                 now,
+2497:                 reason=refused_reason or f"passive_{reason}",
+2498:             )
+2499:             return (
+2500:                 EntryExecutionOutcome.ZERO_FILL
+2501:                 if reason == "expired" and refused_reason is None
+2502:                 else EntryExecutionOutcome.CLAIM_DENIED
+2503:             )
+2504:         # partial terminal — 잔여 fallback(만료·1회 한정) 또는 잔여 정산.
+2505:         if (
+2506:             reason == "expired"
+2507:             and refused_reason is None
+2508:             and abs(projection.cumulative_filled_quantity - row.state.filled_quantity)
+2509:             <= _FILL_COMPLETE_TOLERANCE
+2510:         ):
+2511:             outcome = self._attempt_taker_fallback(intent, projection, row, lease, now)
+2512:             if outcome is not None:
+2513:                 return outcome
+2514:         self._arm_interim_passive_protection(intent, projection, lease, now)
+2515:         self._effect_store.settle_passive_residual(
+2516:             client_order_id,
+2517:             reason=refused_reason,
+2518:         )
+2519:         self._scenario_store.mark_consumed(intent.intent_id)
+2520:         return EntryExecutionOutcome.PARTIALLY_FILLED

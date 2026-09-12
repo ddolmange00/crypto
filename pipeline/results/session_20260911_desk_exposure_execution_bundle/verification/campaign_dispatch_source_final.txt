@@ -1,0 +1,13 @@
+........................................................F............... [ 31%]
+........................................................................ [ 62%]
+........................................................................ [ 93%]
+................                                                         [100%]
+================================== FAILURES ===================================
+__ test_desired_source_journal_capture_seal_decode_retains_original_election __
+tests\auto_trade\infra\test_trade_campaign_ledger.py:676: in test_desired_source_journal_capture_seal_decode_retains_original_election
+    decision, = propose_campaign_actions(snapshot.view, target)
+    ^^^^^^^^^
+E   ValueError: not enough values to unpack (expected 1, got 0)
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_trade_campaign_ledger.py::test_desired_source_journal_capture_seal_decode_retains_original_election
+1 failed, 231 passed in 73.16s (0:01:13)

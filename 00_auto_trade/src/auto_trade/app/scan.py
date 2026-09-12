@@ -49,6 +49,7 @@ from auto_trade.app.gamma_pin import (
     currency_for_symbol,
 )
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
+from auto_trade.app.source_catalog import BinanceSourceCatalog
 from auto_trade.app.types import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     ScanReport,
@@ -129,6 +130,8 @@ from auto_trade.observe.market_view import (
     MarketViewInput,
     build_market_view,
     build_market_view_input,
+    build_market_evidence_state,
+    expire_market_evidence_state,
 )
 from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
@@ -145,6 +148,7 @@ from auto_trade.scenario.materializer import (
     MaterializationAction,
     MaterializationResult,
     materialize_scenario,
+    build_hypothesis_set,
 )
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
@@ -608,6 +612,7 @@ class ScanPipeline:
         flow_observation_config: Optional[FlowObservationConfig] = None,
         observation_snapshot_store: Optional[SqliteObservationSnapshotStore] = None,
         observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
+        source_catalog: Optional[BinanceSourceCatalog] = None,
         scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
         capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
         target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
@@ -632,6 +637,7 @@ class ScanPipeline:
         if not isinstance(target_policy, StructuralTargetPolicy):
             raise TypeError("target_policy must be a StructuralTargetPolicy")
         self._source = source
+        self._source_catalog = source_catalog
         self._assembly = assembly
         self._config = config
         self._target_policy = target_policy
@@ -874,6 +880,8 @@ class ScanPipeline:
         except Exception:  # noqa: BLE001 — a coordinate read must never abort a scan tick
             logger.warning("scan tick clock unreadable — tick coordinate unrecorded", exc_info=True)
             tick_as_of = None
+        if tick_as_of is not None:
+            await asyncio.get_running_loop().run_in_executor(None, self._advance_evidence_expiry, tick_as_of)
         # The view the 04 gate is selecting on WHILE this tick captures (normally the previous
         # tick's, since this tick's can only exist once every frame does). Read once so every symbol
         # of the tick records the same revision.
@@ -1168,6 +1176,37 @@ class ScanPipeline:
                     Counter(),
                 )
 
+    def _advance_evidence_expiry(self, decision_at: datetime) -> None:
+        """Persist time-caused state changes even if every subsequent GET fails."""
+        if self._observation_snapshot_store is None:
+            return
+        for symbol in self._tick_symbol_order():
+            try:
+                previous = self._observation_snapshot_store.latest_market_evidence(symbol, as_of=decision_at)
+                if previous is None:
+                    continue
+                state = expire_market_evidence_state(previous, decision_at=decision_at)
+                if state.digest != previous.digest:
+                    self._observation_snapshot_store.record_market_evidence(state)
+                if self._scenario_store is None:
+                    continue
+                hypotheses = self._scenario_store.read_hypotheses(symbol, as_of=decision_at)
+                fresh_refs = set(state.evidence_refs + state.counter_evidence_refs)
+                revised = []
+                for item in hypotheses:
+                    if item.state in {"expired", "invalid", "completed"}:
+                        revised.append(item)
+                    elif decision_at >= item.expires_at:
+                        revised.append(replace(item, state="expired", weight=None, transition_reason="scenario_expired"))
+                    elif state.trend_strength is None or not fresh_refs.intersection(item.evidence_refs):
+                        revised.append(replace(item, state="watching", weight=None, source_state_digest=state.digest,
+                                               transition_reason="support_unavailable"))
+                    else:
+                        revised.append(item)
+                self._scenario_store.record_hypotheses(symbol, tuple(revised), as_of=decision_at, previous=hypotheses)
+            except Exception:
+                logger.warning("evidence expiry advancement failed for %s", symbol, exc_info=True)
+
     def _scan_symbol_sync(
         self,
         symbol: str,
@@ -1193,6 +1232,27 @@ class ScanPipeline:
             trend_ema_periods=self._trend_ema_periods,
             mark_max_age_seconds=self._mark_max_age_seconds,
         )
+        if self._source_catalog is not None:
+            snapshot = replace(snapshot, source_availability=self._source_catalog.availability_for(
+                symbol, decision_at=snapshot.captured_at,
+            ))
+        previous_evidence = None
+        if self._observation_snapshot_store is not None:
+            try:
+                previous_evidence = self._observation_snapshot_store.latest_market_evidence(
+                    symbol, as_of=snapshot.captured_at,
+                )
+            except Exception:
+                logger.warning("market evidence history unavailable for %s", symbol, exc_info=True)
+        evidence = build_market_evidence_state(
+            snapshot, previous_evidence, decision_at=snapshot.captured_at,
+        )
+        snapshot = replace(snapshot, market_evidence=evidence)
+        if self._observation_snapshot_store is not None:
+            try:
+                self._observation_snapshot_store.record_market_evidence(evidence)
+            except Exception:
+                logger.warning("market evidence capture failed for %s", symbol, exc_info=True)
         # Publish the coherent capture before downstream weapon evaluation: the snapshot is
         # the successful product of symbol capture, and a later weapon-loop failure is
         # per-weapon isolated (it never invalidates the mark this snapshot carries).
@@ -1369,6 +1429,21 @@ class ScanPipeline:
             # sides). Either way the frame carries one disposition for EVERY cell.
             for side in unopined:
                 cell_outcomes.append(_WeaponOutcome(spec=spec, side=side, error=failure))
+
+        if snapshot.market_evidence is not None and self._scenario_store is not None:
+            try:
+                previous_hypotheses = self._scenario_store.read_hypotheses(symbol, as_of=evaluated_at)
+                hypotheses = build_hypothesis_set(
+                    snapshot.market_evidence,
+                    tuple(item.opinion for item in cell_outcomes
+                          if item.opinion is not None and item.spec.state.may_materialize),
+                    previous=previous_hypotheses, decision_at=evaluated_at,
+                )
+                self._scenario_store.record_hypotheses(
+                    symbol, hypotheses, as_of=evaluated_at, previous=previous_hypotheses,
+                )
+            except Exception:
+                logger.warning("scenario hypothesis capture failed for %s", symbol, exc_info=True)
 
         dispositions = (
             ()
@@ -1865,7 +1940,7 @@ class ScanPipeline:
     ) -> None:
         """Append this snapshot's observation summary to the durable plane (fail-soft, off crit path).
 
-        Records one row keyed at the coherent watermark (idempotent on ``(symbol, observed_at)``),
+        Records each frame at the coherent watermark (idempotent on symbol/watermark/frame),
         mirroring ONLY values the bot already computed: the mark (nullable — a non-VALID mark still
         gets a row so the plane is never blank for a degraded symbol), the ``MarketConditionSet``
         regime / overlays / evidence VERBATIM (the evidence strings already carry ADX / Hurst / ATR%
@@ -1904,6 +1979,7 @@ class ScanPipeline:
                 overlays=overlays,
                 condition_evidence=json.dumps(list(conditions.evidence)),
                 condition_revision=conditions.revision,
+                condition_witnesses_json=conditions.witnesses_json(),
                 level_book_quality=(
                     level_book.quality.value if level_book is not None else "unusable"
                 ),

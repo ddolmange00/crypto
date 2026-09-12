@@ -32,12 +32,14 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
+from auto_trade.infra.trade_campaign_ledger import campaign_identity as _campaign_identity
+from auto_trade.infra.exposure_targets import ExposureReleaseRequest
 from auto_trade.entry.execution_policy import entry_region_verdict
 from auto_trade.observe.market_view import (
     SHARED_MARKET_VIEW_HOLDER,
@@ -59,9 +61,16 @@ from auto_trade.risk.joint_allocation import (
     absent_windows,
     binding_for,
     binding_of,
+    ExposureAllocationInput,
+    build_exposure_targets,
 )
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import ReservationState
+from auto_trade.risk.models import OpenPositionContext, ExposureTargetSet, ParentExposureDemand, ExposureReleaseDisposition
+from auto_trade.manage.models import ManageDecision
+from auto_trade.manage.intent import ManageIntent
+from auto_trade.scenario.edge import EdgeEstimate
+from auto_trade.scenario.feasibility import ExecutionFeasibility
 from auto_trade.scenario.arbiter import OpportunityArbiter
 from auto_trade.risk.economic_geometry import (
     DEFAULT_ENTRY_GEOMETRY_POLICY,
@@ -136,6 +145,11 @@ _ACTIVE_RESERVATIONS = frozenset(
 #: the rule (see ``_resolve_market_view``). Bootstrap derives the live value from the CONFIGURED
 #: ``app.scan_interval_seconds``; this constant only serves callers that inject nothing.
 DEFAULT_MARKET_VIEW_MAX_AGE = timedelta(seconds=3 * DEFAULT_SCAN_INTERVAL_SECONDS)
+#: How far the management decision clock may lead the exposure store's knowledge clock before the
+#: allocation is refused as a clock fault. The tick clock adds a +1µs tie-breaker per tick when the
+#: injected clock stands still (``ticks._monotonic_now``); anything beyond a millisecond is not
+#: bookkeeping but a genuine skew and stays fail-closed.
+MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE = timedelta(milliseconds=1)
 
 
 def _intent_risk_unit_fraction(intent: "EntryIntent") -> float:
@@ -200,6 +214,68 @@ class AdmissionReport:
     allocations: Mapping[Tuple[str, str], AllocationBinding] = MappingProxyType({})
 
 
+@dataclass(frozen=True)
+class ManagementExposureAllocation:
+    """One managed request's solved cap and post-publication decision clock."""
+
+    binding: AllocationBinding
+    decision_at: datetime
+
+
+@dataclass(frozen=True)
+class ManagementAllocationRequest:
+    """Original risk/evidence contracts for one physical parent's normal ADD."""
+    intent: ManageIntent
+    position: OpenPositionContext
+    edge: EdgeEstimate
+    feasibility: ExecutionFeasibility
+    requested_quantity_cap: Optional[float] = None
+
+    def __post_init__(self):
+        for name, cls in (("intent", ManageIntent), ("position", OpenPositionContext),
+                          ("edge", EdgeEstimate), ("feasibility", ExecutionFeasibility)):
+            if not isinstance(getattr(self, name), cls):
+                raise ValueError(f"management request {name} must be {cls.__name__}")
+        if self.requested_quantity_cap is not None and (
+                type(self.requested_quantity_cap) not in (int, float)
+                or not math.isfinite(self.requested_quantity_cap) or self.requested_quantity_cap <= 0):
+            raise ValueError("management request quantity cap must be positive and finite")
+
+
+@dataclass(frozen=True)
+class ManagementTargetRequest:
+    """Original elected/capped absolute goal, not a fabricated ADD candidate."""
+    position: OpenPositionContext
+    demand: ParentExposureDemand
+    decision: ManageDecision
+
+    def __post_init__(self):
+        from auto_trade.infra.exposure_targets import ExposureDemandSource
+        if type(self.position) is not OpenPositionContext:
+            raise ValueError("target request requires OpenPositionContext")
+        ExposureDemandSource(self.demand, self.decision)
+        if (self.demand.parent_position_id, self.demand.symbol, self.demand.side) != (
+                self.position.position_id, self.position.symbol, self.position.side):
+            raise ValueError("target request physical parent differs")
+
+
+@dataclass(frozen=True)
+class ManagementExposureBatch:
+    """Each request owns its cap; all share one published target revision."""
+    bindings: Mapping[str, AllocationBinding]
+    targets: Optional[ExposureTargetSet]
+    decision_at: datetime
+    deferred: Mapping[str, str]
+    demand_sources: Mapping = field(default_factory=lambda: MappingProxyType({}))
+    source_states: Mapping = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self):
+        object.__setattr__(self, "bindings", MappingProxyType(dict(self.bindings)))
+        object.__setattr__(self, "deferred", MappingProxyType(dict(self.deferred)))
+        object.__setattr__(self, "demand_sources", MappingProxyType(dict(self.demand_sources)))
+        object.__setattr__(self, "source_states", MappingProxyType(dict(self.source_states)))
+
+
 class AdmitAllGate:
     """No-arbitration gate — admits every pending intent.
 
@@ -240,6 +316,9 @@ class ArbiterOpportunityGate:
         allocation_policy: Optional[JointAllocationPolicy] = None,
         covariance_source=None,
         allocation_binding_publisher=None,
+        exposure_targets_store=None,
+        campaign_identity=_campaign_identity,
+        exposure_policy_version=None,
         demoted_strategy_ids: Optional[frozenset] = None,
         # S03: reclaim 진입 허용영역 스팬(등록 다이얼 ``entry.reclaim_region_span_mult``). 이
         # 게이트의 심볼 점유 판정은 진입 tick 의 pre-claim 게이트와 **같은 영역**을 재야 한다 —
@@ -262,6 +341,11 @@ class ArbiterOpportunityGate:
         self._feasibility_ttl = feasibility_ttl
         self._ready_intent_reader = ready_intent_reader
         self._geometry_policy = geometry_policy
+        if exposure_targets_store is not None and (not callable(campaign_identity) or not exposure_policy_version):
+            raise ValueError("exposure publication requires campaign identity and policy version")
+        self._exposure_targets_store = exposure_targets_store
+        self._campaign_identity = campaign_identity
+        self._exposure_policy_version = exposure_policy_version
         # hazard-scaled limits(codex S2): entry tick 은 이벤트·뉴스·변동성 hazard 로 축소된
         # limits 로 사이징한다 — 게이트가 정적 limits 로 청구하면 hazard 구간에서 실제의
         # 최대 2배 heat 를 청구해 정상 후보를 굶긴다. None = 정적 limits(단위 스코프).
@@ -364,7 +448,7 @@ class ArbiterOpportunityGate:
     def admit(
         self, pending: Sequence[PendingEntryIntent], *, now: datetime
     ) -> AdmissionReport:
-        if not pending:
+        if not pending and self._exposure_targets_store is None:
             return AdmissionReport(admitted=frozenset(), deferred={})
         try:
             portfolio = self._portfolio_port.current(now)
@@ -627,6 +711,11 @@ class ArbiterOpportunityGate:
                     ),
                 )
         if not candidates:
+            if self._exposure_targets_store is not None:
+                try:
+                    self._publish_exposure_targets(allocation, priced, portfolio, outstanding, evidence_now, set())
+                except Exception as exc:
+                    logger.warning("opportunity gate: incumbent targets unavailable (%s: %s)", type(exc).__name__, exc)
             return AdmissionReport(admitted=frozenset(), deferred=deferred)
 
         try:
@@ -657,6 +746,13 @@ class ArbiterOpportunityGate:
         for item in pending:
             if item.scenario_id not in selected and item.key not in deferred:
                 deferred[item.key] = DEFER_ARBITER
+        if self._exposure_targets_store is not None:
+            try:
+                self._publish_exposure_targets(allocation, priced, portfolio, outstanding, evidence_now, selected)
+            except Exception as exc:  # publication is required in the production assembly
+                logger.warning("opportunity gate: exposure target publication failed (%s: %s)", type(exc).__name__, exc)
+                return AdmissionReport(admitted=frozenset(), deferred={
+                    item.key: "exposure:publication_failed" for item in pending})
         if deferred:
             logger.info(
                 "opportunity gate: %d/%d scenario(s) admitted (%s) — %d intent(s) held "
@@ -670,6 +766,422 @@ class ArbiterOpportunityGate:
                 {key: stamp for key, stamp in stamps.items() if key in admitted}
             ),
         )
+
+    def allocate_management_intent(self, intent, position, edge, feasibility, portfolio, *, now):
+        """Compatibility surface: the single request uses exactly the plural solve."""
+        from auto_trade.execute.approval import ApprovalConflict
+        result = self.allocate_management_intents(
+            (ManagementAllocationRequest(intent, position, edge, feasibility),), portfolio, now=now)
+        binding = result.bindings[intent.manage_intent_id]
+        if binding.allocated_r <= 0:
+            raise ApprovalConflict("management request received no joint allocation")
+        return ManagementExposureAllocation(binding, result.decision_at)
+
+    def allocate_management_intents(
+        self, requests: Sequence[ManagementAllocationRequest], portfolio: "PortfolioRiskSnapshot", *, now: datetime,
+        target_requests: Sequence[ManagementTargetRequest] = (),
+        release_requests: Sequence[ExposureReleaseRequest] = (),
+    ) -> ManagementExposureBatch:
+        """One joint solve and durable target revision for all normal ADD proposals.
+
+        Bindings are keyed by manage_intent_id, including zero caps for withheld
+        requests. The caller must run 06 again with each exact supplied binding.
+        Empty fresh requests carry sealed absolute goals. Only a parent with no
+        desired source defaults to Q+I. Expired source goals produce T=None.
+        """
+        from auto_trade.execute.approval import ApprovalConflict
+        try:
+            return self._allocate_management_intents(tuple(requests), portfolio, now=now,
+                target_requests=tuple(target_requests), release_requests=tuple(release_requests))
+        except (ValueError, TypeError, KeyError, IndexError, StopIteration) as exc:
+            raise ApprovalConflict("management exposure allocation: " + str(exc)) from exc
+
+    @staticmethod
+    def _validate_management_request(request, portfolio, now):
+        from auto_trade.execute.approval import ApprovalConflict
+        from auto_trade.infra.effect_store import position_identity
+        from auto_trade.risk.management import expected_manage_intent_payload_digest
+        from auto_trade.strategy.models import Side
+
+        intent, position, edge, feasibility = request.intent, request.position, request.edge, request.feasibility
+        physical = position_identity(intent.scenario_id, intent.leg_id, intent.symbol, intent.side.value)
+        if (intent.position_id, intent.position_version, intent.symbol, intent.side) != (
+                position.position_id, position.position_version, position.symbol, position.side) or physical != intent.position_id:
+            raise ApprovalConflict("management allocation parent/side/version mismatch")
+        if intent.payload_digest != expected_manage_intent_payload_digest(intent):
+            raise ApprovalConflict("management allocation intent payload digest mismatch")
+        if any(at > now for at in (portfolio.as_of, intent.created_at, edge.calibrated_at, feasibility.as_of)):
+            raise ApprovalConflict("management allocation evidence is from the future")
+        if now >= min(intent.expires_at, edge.expires_at, feasibility.expires_at):
+            raise ApprovalConflict("management allocation evidence expired")
+        if (edge.scenario_id, edge.side, edge.cell_key, feasibility.scenario_id) != (
+                intent.scenario_id, intent.side, intent.cell_key, intent.scenario_id):
+            raise ApprovalConflict("management allocation edge/feasibility identity mismatch")
+        current = [p for p in portfolio.positions if p.position_id == intent.position_id]
+        if len(current) != 1 or (current[0].position_version, current[0].symbol, current[0].side,
+                current[0].quantity, current[0].entry_price, current[0].stop_price, float(current[0].leverage)) != (
+                position.position_version, position.symbol, position.side, position.open_quantity,
+                position.entry_price, position.current_stop, float(position.leverage)):
+            raise ApprovalConflict("management target context differs from portfolio geometry")
+        low, high = intent.add_band
+        worst = high if intent.side is Side.LONG else low
+        if position.current_stop is None:
+            raise ApprovalConflict("management allocation parent is unprotected")
+        if (intent.side is Side.LONG and position.current_stop >= low) or (
+                intent.side is Side.SHORT and position.current_stop <= high):
+            raise ApprovalConflict("management allocation add band crosses stop")
+        distance = abs(worst - position.current_stop)
+        if not math.isfinite(distance) or distance <= 0 or not math.isfinite(worst) or worst <= 0:
+            raise ApprovalConflict("management allocation risk geometry is unavailable")
+        return worst, distance
+
+    def _allocate_management_intents(self, requests, portfolio, *, now, target_requests=(), release_requests=()):
+        from auto_trade.execute.approval import ApprovalConflict
+        from auto_trade.infra.exposure_targets import ExposureDemandSource
+
+        if self._exposure_targets_store is None:
+            raise ApprovalConflict("management exposure producer is not configured")
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ApprovalConflict("management allocation clock must be timezone-aware")
+        actual = self._exposure_targets_store.clock()
+        if now - actual > MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE:
+            # A decision clock materially ahead of the store's knowledge clock is a real clock
+            # fault (e.g. a backwards host-clock step) — fail closed for this tick.
+            raise ApprovalConflict("management allocation decision clock is ahead of actual clock")
+        # Floor at the decision coordinate: the tick clock carries a +1µs monotonic tie-breaker
+        # (``ticks._monotonic_now``) when the injected clock has not advanced, so the store clock
+        # sampled here can trail it by microseconds. Every durable write below is stamped at the
+        # later of the two — never before the decision it records (same floor idiom as the
+        # receipt/visibility seals in ``infra/scenario_store`` and ``infra/effect_store``).
+        now = max(now, actual)
+        by_key, parents, geometry = {}, set(), {}
+        for request in requests:
+            if not isinstance(request, ManagementAllocationRequest):
+                raise ValueError("requests must contain ManagementAllocationRequest")
+            key = request.intent.manage_intent_id
+            if key in by_key or request.position.position_id in parents:
+                raise ApprovalConflict("duplicate management request/parent key")
+            geometry[key] = self._validate_management_request(request, portfolio, now)
+            by_key[key] = request
+            parents.add(request.position.position_id)
+        demand_sources, demand_keys = [], set()
+        for request in target_requests:
+            if type(request) is not ManagementTargetRequest:
+                raise ValueError("target_requests must contain ManagementTargetRequest")
+            d, position = request.demand, request.position
+            if position.position_id in parents or d.request_id in demand_keys:
+                raise ApprovalConflict("duplicate/conflicting management target request or parent")
+            parents.add(position.position_id)
+            demand_keys.add(d.request_id)
+            physical = [p for p in portfolio.positions if p.position_id == position.position_id]
+            if len(physical) != 1 or (physical[0].symbol, physical[0].side, physical[0].position_version,
+                    physical[0].quantity, physical[0].entry_price, physical[0].stop_price, float(physical[0].leverage)) != (
+                    position.symbol, position.side, position.position_version, position.open_quantity,
+                    position.entry_price, position.current_stop, float(position.leverage)):
+                raise ApprovalConflict("management target context differs from portfolio geometry")
+            if d.available_at > now or portfolio.as_of > now:
+                raise ApprovalConflict("management target evidence is from the future")
+            demand_sources.append(ExposureDemandSource(d, request.decision))
+        release_parents = set()
+        for request in release_requests:
+            if type(request) is not ExposureReleaseRequest:
+                raise ValueError("release_requests must contain ExposureReleaseRequest")
+            release = request.release
+            normal = by_key.get(release.increase_intent_id)
+            if (normal is None or request.increase_intent != normal.intent or
+                    release.parent_position_id != normal.position.position_id):
+                raise ApprovalConflict("release requires its exact original normal management request")
+            if release.parent_position_id in release_parents:
+                raise ApprovalConflict("duplicate release source owner")
+            release_parents.add(release.parent_position_id)
+        outstanding = tuple(self._ready_intent_reader())
+        incumbents = self._incumbent_opportunities(portfolio, outstanding)
+        if incumbents is None:
+            raise ApprovalConflict(DEFER_ALLOCATION_BOOK)
+        heat = project_heat(portfolio, self._limits)
+        priced, management_requests, risk_units = {}, {}, {}
+        for key, request in sorted(by_key.items()):
+            intent, position = request.intent, request.position
+            worst, distance = geometry[key]
+            cluster = dict(portfolio.correlation_clusters).get(intent.symbol, f"unregistered:{intent.symbol}")
+            candidate = build_risk_budgeted_candidate(scenario_id=intent.scenario_id, symbol=intent.symbol,
+                side=intent.side, thesis_key=f"position:{intent.symbol}:{intent.side.value}",
+                correlation_cluster=cluster, liquidity_pool=intent.symbol, capacity_claim_fraction=1.0,
+                edge=request.edge, feasibility=request.feasibility, equity=portfolio.equity, limits=self._limits,
+                risk_per_unit_quote=distance)
+            candidate = replace(candidate, selection_key=key)
+            if intent.max_add_quantity is not None:
+                candidate = replace(candidate, provisional_risk_cash=min(
+                    candidate.provisional_risk_cash, intent.max_add_quantity * distance))
+            if request.requested_quantity_cap is not None:
+                candidate = replace(candidate, provisional_risk_cash=min(
+                    candidate.provisional_risk_cash, request.requested_quantity_cap * distance))
+            priced[key] = (candidate, intent.side.value, intent.symbol, intent.cell_key.strategy_id, ())
+            management_requests[key] = (intent, position)
+            risk_units[key] = distance / worst
+        basis, prices = self._capture_exposure_basis(priced, portfolio, outstanding, now,
+                                                     management_requests=management_requests, demand_sources=demand_sources,
+                                                     release_sources=release_requests)
+        as_of = basis.as_of
+        for request in by_key.values():
+            self._validate_management_request(request, portfolio, as_of)
+        market_view, _ = self._resolve_market_view(as_of)
+        if market_view is not None and market_view.tick_as_of > as_of:
+            raise ApprovalConflict("management allocation market view is from the future")
+        windows = self._resolve_covariance(as_of)
+        if any(w.window_end is not None and w.window_end > as_of for w in (windows.normal, windows.stress)):
+            raise ApprovalConflict("management allocation covariance is from the future")
+        allocation = self._allocate(priced, incumbents=incumbents, windows=windows,
+            portfolio=portfolio, heat_budget=heat, market_view=market_view,
+            risk_unit_fractions=risk_units)
+        if isinstance(allocation, str):
+            raise ApprovalConflict(allocation)
+        candidates = tuple(value[0] for key, value in priced.items() if allocation.weight_for(key) > 0)
+        decision = self._arbiter.decide(candidates, now=as_of, heat_budget=heat)
+        selected = set(decision.selected_keys)
+        targets = self._publish_exposure_targets(allocation, priced, portfolio, outstanding, as_of, selected,
+            management_requests=management_requests, prepared_basis=basis, valuation_prices=prices)
+        decision_at = self._exposure_targets_store.clock()
+        if decision_at < as_of or (targets is not None and self._exposure_targets_store.latest(decision_at=decision_at) != targets):
+            raise ApprovalConflict("management target is not visible at the actual decision clock")
+        if any(decision_at >= min(r.intent.expires_at, r.edge.expires_at, r.feasibility.expires_at) for r in by_key.values()):
+            raise ApprovalConflict("management allocation evidence expired before decision")
+        import json
+        effective_sources = {parent: basis.demand_source_for(parent) for parent in json.loads(basis.desired_sources_json)}
+        if any(s.demand.status_at(as_of) == "active" and s.demand.status_at(decision_at) != "active"
+               for s in effective_sources.values()):
+            raise ApprovalConflict("desired source expired before allocation became visible")
+        weights = {key: allocation.weight_for(key) if key in selected else 0.0 for key in by_key}
+        restricted = replace(allocation, weights=MappingProxyType(weights), allocated_r=math.fsum(weights.values()))
+        deferred = {key: (allocation.refusals.get(key, DEFER_ALLOCATION_ZERO_WEIGHT) if allocation.weight_for(key) <= 0
+                          else f"{DEFER_ARBITER}:{decision.reason}") for key, weight in weights.items() if weight <= 0}
+        if self._allocation_binding_publisher is not None:
+            self._allocation_binding_publisher(binding_of(allocation))
+        from auto_trade.infra.exposure_targets import read_only_exposure_connection, read_exposure_source_states
+        with read_only_exposure_connection(self._exposure_targets_store.path) as connection:
+            source_states = read_exposure_source_states(connection, decision_at=decision_at)
+        return ManagementExposureBatch({key: binding_for(restricted, key) for key in by_key}, targets, decision_at, deferred,
+                                        effective_sources, source_states)
+
+    def _capture_exposure_basis(self, priced, portfolio, outstanding, as_of, *, management_requests=None, demand_sources=(), release_sources=()):
+        """Capture one consistent physical book/root basis at post-GET knowledge time."""
+        import json
+        from auto_trade.infra.effect_store import position_identity
+
+        # A prior publisher may have committed its immutable target/source and
+        # crashed before publication. Recover that receipt before taking a new
+        # basis; never reuse its old book or invent a new source lifetime.
+        self._exposure_targets_store.recover_latest()
+        # All preceding market I/O is knowledge acquired at an actual local
+        # clock. Exchange event_time is not a local receipt for that knowledge.
+        as_of = max(as_of, self._exposure_targets_store.clock())
+        campaign_requests = [(item.intent.scenario_id, item.intent.symbol, item.intent.side)
+                             for value in priced.values() for item in value[4]]
+        campaign_requests.extend((intent.scenario_id, intent.symbol, intent.side)
+                                 for intent, _position in (management_requests or {}).values())
+        # Management supplies the complete physical portfolio. Its positions and
+        # active reservations enumerate every owner symbol, so collect valuation
+        # receipts first and then capture exactly one book/root snapshot. Capture
+        # verifies that this supplied portfolio still equals the durable book.
+        basis = (None if management_requests is not None else
+                 self._exposure_targets_store.capture_book(portfolio, as_of=as_of, campaign_requests=campaign_requests,
+                                                          demand_sources=demand_sources, release_sources=release_sources))
+        owners = {} if basis is None else {o["parent_position_id"] or o["planned_leg_id"]: o for o in json.loads(basis.owners_json)}
+        symbols = {value[2] for value in priced.values()} | {o["symbol"] for o in owners.values()}
+        if basis is None:
+            symbols |= {p.symbol for p in portfolio.positions}
+            symbols |= {r.symbol for r in portfolio.reservations if r.state in _ACTIVE_RESERVATIONS}
+        prices = {p.symbol: p.mark_price for p in portfolio.positions}
+        for symbol in sorted(symbols):
+            quote = self._book_source.book_ticker(symbol)
+            # Same shared valuation for both sides and every parent of a symbol.
+            # BookTickerQuote has event_time but no local received_at. Sample
+            # AFTER GET even when a test/provider also supplies a receipt field.
+            as_of = max(as_of, self._exposure_targets_store.clock(), getattr(quote, "received_at", as_of))
+            price = (float(quote.bid_price) + float(quote.ask_price)) / 2.0
+            if not math.isfinite(price) or price <= 0:
+                raise ValueError("exposure valuation is unavailable")
+            prices[symbol] = price
+        if basis is None:
+            as_of = max(as_of, self._exposure_targets_store.clock())
+            basis = self._exposure_targets_store.capture_book(portfolio, as_of=as_of, campaign_requests=campaign_requests,
+                                                             demand_sources=demand_sources, release_sources=release_sources)
+        elif as_of != basis.as_of:
+            refreshed = self._exposure_targets_store.capture_book(portfolio, as_of=as_of, campaign_requests=campaign_requests,
+                                                                 demand_sources=demand_sources, release_sources=release_sources)
+            if (refreshed.book_json, refreshed.owners_json, refreshed.campaign_identities_json) != (
+                    basis.book_json, basis.owners_json, basis.campaign_identities_json):
+                raise ValueError("exposure book changed while valuing targets")
+            basis = refreshed
+        owners = {o["parent_position_id"] or o["planned_leg_id"]: o for o in json.loads(basis.owners_json)}
+        # A READY intent has no executed/reserved quantity yet. Never turn its
+        # provisional heat claim into fabricated pending base quantity.
+        for intent in outstanding:
+            identity = position_identity(intent.scenario_id, intent.leg_id, intent.symbol, intent.side.value)
+            if identity not in owners:
+                raise ValueError("outstanding READY intent lacks measured pending quantity")
+        return basis, prices
+
+    def _publish_exposure_targets(self, allocation, priced, portfolio, outstanding, as_of, selected,
+                                  *, management_requests=None, prepared_basis=None, valuation_prices=None):
+        """Project existing solved R onto exact owners; no new score or sizing solve."""
+        import hashlib
+        import json
+        from auto_trade.risk.engine import _source_digest
+        from auto_trade.infra.effect_store import position_identity
+        from auto_trade.strategy.models import Side
+
+        if prepared_basis is None:
+            if valuation_prices is not None:
+                raise ValueError("valuation prices require their captured exposure basis")
+            basis, prices = self._capture_exposure_basis(priced, portfolio, outstanding, as_of,
+                                                        management_requests=management_requests)
+        else:
+            if valuation_prices is None or prepared_basis.as_of != as_of:
+                raise ValueError("prepared exposure basis/valuation clock mismatch")
+            basis, prices = prepared_basis, valuation_prices
+        as_of = basis.as_of
+        owners = {o["parent_position_id"] or o["planned_leg_id"]: o for o in json.loads(basis.owners_json)}
+        rows, weights, intent_bindings, source_inputs = [], {}, {}, {}
+        selected_releases = []
+        covered = set()
+        risk_unit_cash = portfolio.equity * self._exposure_unit_r_fraction
+        for scenario_id, (candidate, _side, symbol, _strategy, items) in sorted(priced.items()):
+            if management_requests is not None and scenario_id in management_requests:
+                intent, position = management_requests[scenario_id]
+                key, identity = intent.manage_intent_id, intent.position_id
+                state = basis.source_state_for(identity)
+                release_request = basis.release_request_for(identity)
+                release, disposition = None, None
+                if state is not None:
+                    # Withheld/zero columns confer no increase authority. Keep
+                    # this owner's original demand in the incumbent rows below.
+                    if scenario_id not in selected or allocation.weight_for(scenario_id) <= 0:
+                        continue
+                    if state.disposition is ExposureReleaseDisposition.CONSUMED:
+                        release, disposition = state.release, state.disposition
+                    elif release_request is not None:
+                        release, disposition = release_request.release, ExposureReleaseDisposition.CONDITIONAL
+                        selected_releases.append(release.request_id)
+                    else:
+                        raise ValueError("management increase requires explicit desired-source supersession")
+                owner = owners.get(identity)
+                if owner is None or (owner["parent_position_id"], owner["position_version"], owner["symbol"], owner["side"],
+                        owner["filled_quantity"]) != (identity, position.position_version, intent.symbol, intent.side.value, position.open_quantity):
+                    raise ValueError("management target has no exact current physical parent")
+                canonical = basis.campaign_identity_for(intent.scenario_id, symbol=intent.symbol, side=intent.side)
+                if canonical is not None and canonical.campaign_id != owner["campaign_id"]:
+                    raise ValueError("management parent differs from canonical campaign")
+                current = next(p for p in portfolio.positions if p.position_id == identity)
+                if (current.entry_price, current.stop_price, float(current.leverage)) != (
+                        position.entry_price, position.current_stop, float(position.leverage)):
+                    raise ValueError("management target context differs from portfolio geometry")
+                if release_request is None and any(o["action"] == "reduce" and position_identity(o["scenario_id"], o["leg_id"],
+                        o["symbol"], o["position_side"]) == identity for o in json.loads(basis.book_json)["orders"]):
+                    raise ValueError("management increase waits for pending reduction/cancel confirmation")
+                if as_of >= min(intent.expires_at, candidate.feasibility.expires_at, candidate.edge.expires_at):
+                    raise ValueError("management target evidence expired during publication")
+                worst = intent.add_band[1] if intent.side is Side.LONG else intent.add_band[0]
+                distance = abs(worst - position.current_stop)
+                weights[key] = allocation.weight_for(scenario_id) if scenario_id in selected else 0.0
+                rows.append(ExposureAllocationInput(allocation_key=key, **{**owner, "side": intent.side},
+                    as_of=as_of, portfolio_version=portfolio.version, reservation_version=basis.reservation_version,
+                    valuation_price=prices[symbol], risk_per_quantity_cash=distance,
+                    requested_increase_quantity=candidate.provisional_risk_cash / distance,
+                    desired_exposure=None if state is None else state.retained_source.demand,
+                    desired_release=release, release_disposition=disposition))
+                intent_bindings[key] = list(rows[-1].parent_key)
+                geometry = {"action": "add", "position_id": identity, "position_version": position.position_version,
+                    "scenario_id": intent.scenario_id, "planned_add_leg_id": intent.planned_add_leg_id,
+                    "add_band": intent.add_band, "current_stop": position.current_stop,
+                    "open_quantity": position.open_quantity, "entry_price": position.entry_price, "leverage": position.leverage,
+                    "intent_created_at": intent.created_at.isoformat(), "intent_expires_at": intent.expires_at.isoformat(),
+                    "edge_calibrated_at": candidate.edge.calibrated_at.isoformat(), "edge_expires_at": candidate.edge.expires_at.isoformat(),
+                    "feasibility_as_of": candidate.feasibility.as_of.isoformat(),
+                    "feasibility_expires_at": candidate.feasibility.expires_at.isoformat(),
+                    "feasibility_r_denominator_quote": candidate.feasibility.r_denominator_quote,
+                    "edge_digest": _source_digest(candidate.edge), "feasibility_digest": _source_digest(candidate.feasibility)}
+                geometry_digest = hashlib.sha256(json.dumps(geometry, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+                source_inputs.setdefault(symbol, []).append((key, intent.payload_digest, geometry_digest,
+                    distance, candidate.provisional_risk_cash, 1.0, weights[key], geometry))
+                covered.add(identity)
+                continue
+            claims = [float(item.intent.allocation_frac) for item in items]
+            total = math.fsum(claims)
+            if total <= 0:
+                raise ValueError("candidate legs have no declared allocation share")
+            for item, share in zip(items, claims):
+                intent = item.intent
+                identity = position_identity(scenario_id, item.leg_id, symbol, intent.side.value)
+                if basis.demand_source_for(identity) is not None:
+                    if scenario_id not in selected or allocation.weight_for(scenario_id) * share <= 0:
+                        continue
+                    raise ValueError("entry increase cannot replace a retained reduction demand")
+                canonical = basis.campaign_identity_for(intent.scenario_id, symbol=intent.symbol, side=intent.side)
+                if canonical is not None and canonical.source_thesis_id != intent.thesis_id:
+                    raise ValueError("candidate declaration changed since intent production")
+                campaign = (self._campaign_identity(intent.thesis_id, scenario_id) if canonical is None
+                            else canonical.campaign_id)
+                owner = owners.get(identity, dict(campaign_id=campaign, symbol=symbol, side=intent.side.value,
+                    parent_position_id=None, planned_leg_id=identity, position_version=None,
+                    filled_quantity=0.0, pending_increase_quantity=0.0))
+                if owner["campaign_id"] != campaign:
+                    raise ValueError("candidate belongs to another campaign")
+                # Existing candidate geometry producer, the same denominator used
+                # for its conservative execution-cost conversion; no mark-risk substitution.
+                distance = sizing_risk_per_unit(side=intent.side, entry_reference=intent.entry_band.reference,
+                    band_low=intent.entry_band.low, band_high=intent.entry_band.high,
+                    armed_stop=intent.invalidation.boundary)
+                if not math.isfinite(distance) or distance <= 0:
+                    distance = None
+                key = intent.intent_id
+                if key in weights:
+                    raise ValueError("duplicate allocation leg identity")
+                # Post-arbiter withholding only; retain original allocation identity.
+                weights[key] = (allocation.weight_for(scenario_id) * share / total if scenario_id in selected else 0.0)
+                request = None if distance is None else candidate.provisional_risk_cash * share / total / distance
+                rows.append(ExposureAllocationInput(allocation_key=key, **{**owner, "side": Side(owner["side"])},
+                    as_of=as_of, portfolio_version=portfolio.version, reservation_version=basis.reservation_version,
+                    valuation_price=prices[symbol], risk_per_quantity_cash=distance, requested_increase_quantity=request))
+                intent_bindings[intent.intent_id] = list(rows[-1].parent_key)
+                source_inputs.setdefault(symbol, []).append((intent.intent_id, intent.payload_digest, intent.scenario_digest,
+                    distance, candidate.provisional_risk_cash, share, weights[key]))
+                covered.add(identity)
+        for identity, owner in owners.items():
+            if identity in covered:
+                continue
+            source = basis.demand_source_for(identity)
+            state = basis.source_state_for(identity)
+            disposition = None if state is None or state.release is None else state.disposition
+            if disposition is ExposureReleaseDisposition.CONDITIONAL:
+                disposition = ExposureReleaseDisposition.UNKNOWN  # no new selected column in this publication
+            rows.append(ExposureAllocationInput(allocation_key=None, **{**owner, "side": Side(owner["side"])},
+                as_of=as_of, portfolio_version=portfolio.version, reservation_version=basis.reservation_version,
+                valuation_price=prices[owner["symbol"]], risk_per_quantity_cash=None, requested_increase_quantity=0.0,
+                desired_exposure=None if source is None else source.demand,
+                desired_release=None if state is None else state.release, release_disposition=disposition))
+        if not rows:
+            return
+        # A projection/restriction of the original solve, never a new allocation.
+        projected = replace(allocation, weights=MappingProxyType(weights), allocated_r=math.fsum(weights.values()))
+        sources = {symbol: hashlib.sha256(json.dumps({"book": json.loads(basis.book_json),
+            "desired_sources": {parent: record for parent, record in json.loads(basis.desired_sources_json).items()
+                                if record["source"]["demand"]["symbol"] == symbol},
+            "campaign_identities": [r for r in json.loads(basis.campaign_identities_json) if r["symbol"] == symbol],
+            "release_sources": json.loads(basis.release_sources_json),
+            "release_states": json.loads(basis.release_states_json),
+            "price": prices[symbol], "candidates": source_inputs.get(symbol, [])}, sort_keys=True,
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest() for symbol in {r.symbol for r in rows}}
+        targets = build_exposure_targets(projected, rows, as_of=as_of, portfolio_version=portfolio.version,
+            reservation_version=basis.reservation_version, decision_revision=basis.decision_revision,
+            equity_cash=portfolio.equity, risk_unit_cash=risk_unit_cash, source_state_digests=sources,
+            policy_version=self._exposure_policy_version)
+        self._exposure_targets_store.publish(targets, basis=basis, allocation_version=allocation.allocation_version,
+            distribution_digest=allocation.distribution_digest, intent_bindings=intent_bindings,
+            allocation_evidence={"risk_unit_cash": risk_unit_cash, "source_inputs": source_inputs,
+                "original_weights_r": dict(allocation.weights), "projected_weights_r": weights,
+                "portfolio_as_of": portfolio.as_of}, selected_releases=selected_releases)
+        return targets
 
     def _resolve_market_view(
         self, now: datetime
@@ -949,6 +1461,7 @@ class ArbiterOpportunityGate:
         portfolio: "PortfolioRiskSnapshot",
         heat_budget,
         market_view: Optional[MarketView],
+        risk_unit_fractions: Optional[Mapping[str, float]] = None,
     ):
         """Solve this tick's joint allocation over candidates + incumbents (R4 §2-c).
 
@@ -1013,7 +1526,9 @@ class ArbiterOpportunityGate:
                         explore=not candidate.edge.graduated,
                         # S07 검수 R2 (Codex S1): 이 후보의 R 분모(가격분수). 공분산을 R 좌표로
                         # 옮기는 자이며, 06 이 수량을 나누는 자와 **같은 함수**에서 나온다.
-                        risk_unit_fraction=_intent_risk_unit_fraction(_items[0].intent),
+                        risk_unit_fraction=(risk_unit_fractions[scenario_id] if risk_unit_fractions is not None
+                                            and scenario_id in risk_unit_fractions
+                                            else _intent_risk_unit_fraction(_items[0].intent)),
                     )
                 )
             # THE R DENOMINATOR PER SYMBOL (S07 검수 R2, Codex S1): the covariance arrives in PRICE
@@ -1287,6 +1802,9 @@ class ArbiterOpportunityGate:
 
 __all__ = [
     "AdmissionReport",
+    "ManagementExposureAllocation",
+    "ManagementAllocationRequest",
+    "ManagementExposureBatch",
     "AdmitAllGate",
     "ArbiterOpportunityGate",
     "DEFAULT_MARKET_VIEW_MAX_AGE",

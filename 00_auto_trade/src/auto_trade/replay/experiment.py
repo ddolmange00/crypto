@@ -147,7 +147,7 @@ class ArmResult:
             # 파산 terminal 은 −∞ 라 JSON 수치가 될 수 없으므로 문자열로 표기한다.
             "log_returns": {
                 day.isoformat(): (
-                    "-inf" if value == float("-inf") else round(value, 10)
+                    "-inf" if value == float("-inf") else value
                 )
                 for day, value in sorted(self.log_returns.items())
             },

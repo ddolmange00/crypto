@@ -10,6 +10,7 @@ gave back MFE). All three are pure functions of already-read values.
 
 from __future__ import annotations
 
+import inspect
 import math
 from datetime import datetime, timedelta, timezone
 
@@ -27,6 +28,7 @@ from auto_trade.levels.models import (
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.payoff import (
     STOP_ABSTAIN_BELOW_PROOF,
+    campaign_breakeven_price,
     STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
     STOP_ABSTAIN_FLOOR_UNUSABLE,
     STOP_ABSTAIN_NO_ANCHOR,
@@ -950,3 +952,181 @@ def test_short_trail_filter_also_only_loosens():
     assert filtered is not None
     # SHORT 는 min(anchors)+buffer. 3m(hi 96)이 빠지면서 앵커가 1h(hi 108)로 올라간다 = 더 느슨.
     assert filtered > 96.0
+
+
+# ── U2-3: 캠페인 현금 본절선 (수수료·펀딩·부분청산을 본 두 번째 BE) ─────────────
+
+
+#: A cost model small enough that the arithmetic below is the CASH equation itself rather than the
+#: cash equation plus a fee term. ``round_trip_fee_fraction`` must be positive (a zero cost is not a
+#: configurable state), so this is the smallest honest stand-in for "ignore the cost for a moment".
+COSTLESS = PayoffConfig(atr_period=2, swing_pivot_k=1, round_trip_fee_fraction=1e-12)
+
+
+def test_campaign_breakeven_prices_the_settled_cash_the_per_unit_line_cannot_see():
+    """1 unit left at an average entry of 100, +10 banked on a partial, 1 paid in funding.
+
+    The campaign is whole at 91: it is already 9 quote ahead, so the remaining unit may give back 9
+    before the whole trade nets zero. ``net_breakeven_price`` cannot say that — it prices ONE unit
+    against its own entry and sees neither the realized slice nor the funding — so it answers ~100,
+    roughly a full 9 quote above where the campaign actually breaks even.
+    """
+    campaign = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=1.0,
+        average_entry_price=100.0,
+        settled_net_cash=10.0 - 1.0,
+        config=COSTLESS,
+    )
+
+    assert campaign == pytest.approx(91.0)
+    assert net_breakeven_price(Side.LONG, 100.0, COSTLESS) == pytest.approx(100.0)
+    # The whole gap IS the settled balance, not a rounding artefact.
+    assert net_breakeven_price(Side.LONG, 100.0, COSTLESS) - campaign == pytest.approx(9.0)
+
+
+def test_campaign_breakeven_charges_the_exit_leg_by_quantity():
+    """The cost term scales with what is left to liquidate, not with a per-unit constant."""
+    one_way = CFG.round_trip_cost() / 2.0
+    for quantity in (0.5, 1.0, 7.0):
+        line = campaign_breakeven_price(
+            Side.LONG,
+            remaining_quantity=quantity,
+            average_entry_price=100.0,
+            settled_net_cash=9.0,
+            config=CFG,
+        )
+        assert line == pytest.approx(
+            (quantity * 100.0 - 9.0) / (quantity * (1.0 - one_way))
+        )
+        # Leaving really does cost money, so the campaign line sits above the costless solution.
+        assert line > (quantity * 100.0 - 9.0) / quantity
+
+
+def test_campaign_breakeven_is_long_short_symmetric():
+    """Mirror the side and the line mirrors about the average entry."""
+    long_line = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=2.0,
+        average_entry_price=100.0,
+        settled_net_cash=9.0,
+        config=COSTLESS,
+    )
+    short_line = campaign_breakeven_price(
+        Side.SHORT,
+        remaining_quantity=2.0,
+        average_entry_price=100.0,
+        settled_net_cash=9.0,
+        config=COSTLESS,
+    )
+
+    assert long_line == pytest.approx(100.0 - 4.5)   # 9 quote spread over 2 units
+    assert short_line == pytest.approx(100.0 + 4.5)
+    assert (long_line + short_line) / 2.0 == pytest.approx(100.0)
+
+
+def test_campaign_breakeven_reads_funding_received_and_funding_paid_with_one_sign():
+    """Funding is signed settled cash: received lowers a long's line, paid raises it."""
+    received = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=1.0,
+        average_entry_price=100.0,
+        settled_net_cash=2.0,
+        config=COSTLESS,
+    )
+    paid = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=1.0,
+        average_entry_price=100.0,
+        settled_net_cash=-2.0,
+        config=COSTLESS,
+    )
+
+    assert received == pytest.approx(98.0)
+    assert paid == pytest.approx(102.0)
+
+
+def test_campaign_breakeven_matches_the_per_unit_line_when_only_the_entry_leg_is_settled():
+    """Coherence: with nothing realized and nothing funded, the two lines are the SAME price.
+
+    A virgin position's only settled cash is what the entry leg cost, so feeding exactly that makes
+    the campaign equation collapse onto ``E(1+f)/(1-f)`` — the existing net-BE line. The two
+    functions answer different questions but they are not two different theories of cost.
+    """
+    one_way = CFG.round_trip_cost() / 2.0
+    entry_cost = 3.0 * 100.0 * one_way
+
+    campaign = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=3.0,
+        average_entry_price=100.0,
+        settled_net_cash=-entry_cost,
+        config=CFG,
+    )
+
+    assert campaign == pytest.approx(net_breakeven_price(Side.LONG, 100.0, CFG))
+
+
+def test_projected_funding_is_a_scenario_input_and_defaults_to_settled_facts_only():
+    """A forecast may shift the scenario line; it may never be laundered into settled cash."""
+    settled = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=1.0,
+        average_entry_price=100.0,
+        settled_net_cash=9.0,
+        config=COSTLESS,
+    )
+    scenario = campaign_breakeven_price(
+        Side.LONG,
+        remaining_quantity=1.0,
+        average_entry_price=100.0,
+        settled_net_cash=9.0,
+        projected_funding_cash=-1.0,
+        config=COSTLESS,
+    )
+
+    assert settled == pytest.approx(91.0)          # default 0.0 = settled facts only
+    assert scenario == pytest.approx(92.0)         # an expected 1 quote of funding to pay
+    assert scenario != settled
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"remaining_quantity": 0.0},                      # nothing left to price
+        {"remaining_quantity": -1.0},
+        {"average_entry_price": 0.0},
+        {"remaining_quantity": float("nan")},
+        {"settled_net_cash": float("inf")},
+        {"settled_net_cash": True},                       # bool is not a cash amount
+        {"projected_funding_cash": float("nan")},
+    ],
+)
+def test_campaign_breakeven_refuses_instead_of_fabricating_a_price(kwargs):
+    base = dict(
+        remaining_quantity=1.0,
+        average_entry_price=100.0,
+        settled_net_cash=9.0,
+        config=COSTLESS,
+    )
+    assert campaign_breakeven_price(Side.LONG, **{**base, **kwargs}) is None
+
+
+def test_campaign_breakeven_is_not_wired_into_any_stop_producer():
+    """A settled-cash line below the per-unit line would RETREAT a protective stop.
+
+    ``manage/stops.enforce_no_retreat`` clamps a proposal against the stop already standing, so a
+    lower line could not pull an existing stop back — but it could suppress the BE upgrade
+    entirely, and the honest guard is simply not to feed it to a stop producer at all. This test
+    locks that: the campaign line is an exposed measurement, not a stop input.
+    """
+    import auto_trade.manage.payoff as payoff_module
+    import auto_trade.manage.stops as stops_module
+
+    for source in (
+        inspect.getsource(payoff_module.breakeven_stop_outcome),
+        inspect.getsource(payoff_module.runner_trail_stop_outcome),
+        inspect.getsource(payoff_module.noise_floored_stop_outcome),
+        inspect.getsource(stops_module),
+    ):
+        assert "campaign_breakeven_price" not in source

@@ -1,0 +1,105 @@
+---
+type: session_result
+status: in_progress
+updated: 2026-09-13
+tags: [crypto, v3, takeover, upgrade, dx, desk, data, strategy]
+---
+
+# 2026-09-13 04:00 — 코덱스 인수 + 매매 시스템 업그레이드 (lead = Claude Fable 5.1)
+
+대표님 지시(2026-09-13 04:1x, 원문 요지): "코덱스 작업 종료하고 여기서 이어간다(한도 소진). 기존 계획에서 방향을 틀어
+진행 중인 것을 파악해 쭉 진행. 수집 데이터 무결 수집 + 매매 필요 데이터 추가 수집(청산 히트맵 등 조사분 활용) ·
+UIUX 스킬(impeccable)로 새 데이터 화면을 깔끔·세련되게 · GPT 리서치 + 코덱스 astra xhigh 검수 + opus/sonnet 일꾼,
+내가 지휘자(토큰 효율) · 전략/시나리오/선후관계 파이프라인 조사·개선 · TF별 데이터 활용 + **변화율**(단일 수치 → 매매 참고 가능) ·
+차트 작도(빗각) · 봉 개수 확대 · 차트 매매기록 롱/숏 방향 표시 · 매매 아쉬운점 전부 분석 · 섀도우 매매 분석 체계 ·
+자가발전 시스템 + 그 과정·할 일이 한눈에 보이는 페이지 · 커밋·재가동 자유 승인."
+
+## 0. 인수 실측 (04:1x KST)
+
+| 항목 | 실측 |
+|---|---|
+| 코덱스 | 03:43 KST 이후 소스 수정 0 (한도 소진). 결과 문서 `session_20260911_desk_exposure_execution.md` = "DX00~DX09 진행 중" |
+| 작업 트리 | 미커밋 155파일 변경(+28,389/−2,287) + 신규 76파일(소스 10·테스트 55·문서/번들). 마지막 커밋 `d9e52681` |
+| 봇 | PID 27508, 09-11 09:41 KST 기동(1d18h). **부팅 직후부터 `_record_cash_observations` 가 매 manage 틱 실패** — `'CaptureReceiptIntent' object is not callable` 146,636회 + `terminal capture error cannot precede its expectation` 73,318회. cash 관측 경로가 42시간 눈먼 상태(진입·청산·보호 경로는 정상 로그) |
+| S12 A/B 러너 | PID 41884/17256/44228/33404 생존, arm-a replay DB 계속 갱신 중 |
+| 데스크 | :9103 PID 18804(04:18 KST 재기동), 5페이지 렌더 확인 |
+| 코덱스 채널 | `codex exec -m gpt-6-astra` ping OK · `codex --search exec -m gpt-5.6-luna` 리서치 OK(R1·R2 산출) |
+| GPT web(Chrome) | Claude in Chrome 미연결 → GPT 리서치는 codex CLI(웹검색)로 대체 |
+| 회귀(코덱스 트리, 샤드 병렬) | C(learn/manage/risk) 1 failed/3373 passed · B(infra/execute) 15 failed/1781 passed · 소비자 1 failed/986 passed · A(app)·D(observe/replay/scenario/…) 진행 중 |
+
+## 1. Goal Contract
+
+- **목표 결과**: (a) 코덱스 트리가 전 회귀 green 으로 커밋되고 봇이 그 코드로 재기동돼 cash 관측 오류가 로그에서 0이 된다.
+  (b) 관측 계층이 TF별 level·velocity·acceleration(변화율) 벡터와 추정 청산 히트맵(공개 데이터 기반, ESTIMATE 라벨)을
+  생산·영속하고 Desk 관찰 페이지가 이를 표시한다. (c) 봉 수집 창이 엔진(구조·지표)과 Desk 차트 모두에서 확대된다.
+  (d) Desk 차트에 롱/숏 방향이 구분되는 매매 마커와 빗각(회귀 기울기)·자동 추세선 작도가 표시된다.
+  (e) 09-11 감사 + R2 로드맵 1~5(현금경로 포획률·트리거 시점 전제 재검증·FVG 출생/현재 사실 분리·펀딩 포함 BE·전체 경로 MFE/MAE)가
+  구현·검증된다. (f) 섀도우 매매 분석 체계(가족/레짐/시나리오/레이어별 기대값·PF·MAE/MFE·포획률·비용 분해)와
+  자가발전 페이지(드리프트·실패원인·실험 후보·승격 상태·할 일 보드)가 실데이터로 동작한다. (g) 5페이지가 impeccable 기준으로 재정돈된다.
+- **검증**: `.venv-win/Scripts/python.exe -m pytest tests/auto_trade -o addopts= -q`(샤드 병렬 동일) · `pytest tests --ignore=tests/auto_trade` ·
+  `node tests/desk_chart_harness.mjs` · `node tests/desk_navigation_harness.cjs` · `./ctl bot status` + 재기동 후 `logs/v3_runtime.log` 에서
+  `cash path observation failed` 0건 · 브라우저 실화면 스크린샷(1440/375) · codex astra xhigh REFUTE(슬라이스별).
+- **제약**: 실거래·주문/서명·계정 코드 0(불변) · kill/심볼제한/risk-gate/duplicate-guard 우회 금지 · `.env`/키 수정 금지 ·
+  S12 고정 arm·운영 원장 보존 · `git reset/checkout` 일괄 정리 금지 · 유료 API(CoinGlass 등) 가정 금지(추정값은 ESTIMATE 라벨).
+- **경계**: 허용 = `00_auto_trade/src/auto_trade/**`, `tests/**`, `scripts/ops/**`, `dashboard/**`, `01_flow_V3/**`, `PHASE.md`,
+  `pipeline/results/session_20260913_*`. 금지 = `data/**`(운영 DB 직접 편집), `.env*`, 타 프로젝트 디렉터리·프로세스.
+- **반복 전략**: 슬라이스 1개씩(회귀 green → 커밋 → 필요 시 재기동). 실패는 로그·테스트 출력이라는 새 증거를 보고만 조정. 같은 blocker 3연속 = 보고.
+- **완료 조건**: §1 목표 (a)~(g) 각각의 검증 출력이 본 문서에 인용됨.
+- **일시정지 조건**: 유료 구독/키 발급 필요 · 실거래 관련 코드 요구 · 타 프로젝트 침범 · 같은 blocker 3연속.
+- **증거 기록**: 본 파일 + `pipeline/results/session_20260913_upgrade_bundle/`.
+
+## 2. 착수 게이트
+
+- 목적(owner 발화): 위 지시 인용. 진짜 목표 = **더 정밀하게 매매해 고수익**(수집 무결·데이터 확장·변화율·차트 작도·UI 는 그 수단).
+- 상위 문제(§3-K): "변화율 하나만" 예시 → **관측값이 level 스칼라로만 소비되는 클래스** 전수(OI·funding·LSR·taker·CVD·depth·price·ATR·basis).
+  "청산 히트맵" 예시 → **공개 데이터로 계산 가능한데 유료로 간주돼 미구현인 원천 클래스**(추정 청산·spot CVD/basis·교차거래소 OI/funding·옵션).
+  "마커 롱/숏" 예시 → **차트 위 매매 사실이 방향·레이어·결과 없이 표시되는 클래스**.
+- 시스템 계층: 01 observe(수집·지표) → 02 levels → 03/04 strategy·scenario → 06 risk → 08 manage → 09 learn → Desk(scripts/ops·dashboard).
+- 공통 계약: PIT(available_at ≤ decision) · SourceMetricIdentity/SourceAvailability(DX01) · MarketEvidenceState(DX02) · 단일 주문 경로.
+- 동원: lead(지휘·통합·최종 검수) · 리서치 = codex luna --search(R1·R2 완료) · 구현 = opus 일꾼(배타 파일) · 대량 편집 = sonnet ·
+  검수 = codex gpt-6-astra xhigh REFUTE + safety-auditor/quant-reviewer(맥락독립) · UI = impeccable 스킬.
+- 검증 명령: §1 검증 항목.
+- 경계: §1 경계.
+- A+ 기준: ① 재기동 후 24h 로그 Traceback 0 ② 관찰 페이지에 TF×지표 변화율 히트맵 + 추정 청산 밴드가 실데이터로 렌더 ③ 차트 마커가 롱/숏·레이어·결과(R)로 구분 ④ R2 1~5 항목별 테스트 반례 존재 ⑤ 자가발전 페이지가 "다음 할 일" 을 실데이터 드리프트에서 생성.
+- 관습해 명명: "코덱스 미완 트리를 버리고 HEAD 로 되돌린 뒤 새로 시작" → 기각(28K 라인 DX 구현 유실). 채택 = 샤드 회귀로 결함 클러스터화 → 일꾼 병렬 수리 → 체크포인트 커밋.
+  두 번째 관습해: "청산 히트맵은 CoinGlass 키 없이는 불가" → 기각. 채택 = OI·가격·taker·펀딩으로 확률적 귀속 + 레버리지 tier prior 로 추정 분포 생성, `!forceOrder` 로 보정(R1 §1).
+
+## 3. 리서치 산출(GPT gpt-5.6-luna + 웹검색, 2026-09-13)
+
+- [R1 데이터 확장·변화율·무결성](session_20260913_upgrade_bundle/research/R1_data_features_gpt_luna.md) — 상위 10: spot aggTrade CVD/basis · receipt/PIT 게이트 · depth 시퀀스 복구 · Bybit/OKX OI·funding · 확률적 청산 히트맵 v1 · TF별 level/velocity/acceleration 층 · Binance 옵션 IV/GEX · coverage 대시보드 · DefiLlama 스테이블 · ETF/F&G.
+- [R2 파이프라인·전략·관리](session_20260913_upgrade_bundle/research/R2_pipeline_strategy_gpt_luna.md) — 로드맵 12: ① 캠페인 현금경로 위험·포획률 ② 트리거 시점 전제 재검증 ③ FVG 출생/현재 사실 분리 ④ 펀딩 포함 BE ⑤ 전체 경로 MFE/MAE ⑥ 시나리오 log-odds + 상관 증거 dedup ⑦ 목표 노출 컨트롤러·deadband ⑧ 레이어 예산·add/re-add 불변식 ⑨ OBI/CVD/absorption 트리거 ⑩ 가족별 관리 정책 ⑪ WFO+PBO/DSR+보정 ⑫ queue-aware maker·세션/주말 드리프트.
+- 내부 감사(09-11) §4.1~4.12 와 정합 — R2 1~5 는 감사 발견의 구현 순서와 동일.
+
+## 3-b. 모델-독립 계획 검수 (codex gpt-6-astra xhigh, 05:3x KST) — [원문](session_20260913_upgrade_bundle/research/A1_plan_review_astra_xhigh.md)
+
+accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영한 교정:
+- **S0-1** 캠페인 집계 단위: `learn/calibration.py:1544` 가 포지션 행별 평균 — 캠페인 현금·위험 분모를 먼저 합산한 뒤 기대값·PF·분산(100분할 불변). **S0-2** 포획률은 R2 의 gross 식이 아니라 **기존 `learn/attribution.py:340` 현금경로 계약 유지**(Π(t)=누적 순현금+잔량 실행가능 청산가치, 종결점 포함, peak≤0/결측=null, 손실 음수 허용, R 분모 명명). **S0-3** 자가발전 자동 변경 금지 목록: 체결·비용 모형, PIT/coverage 정의, 라벨·지평·R 분모, holdout/trial, kill/risk/중복방지/endpoint — `learn/acceptance.py:601` 봉인 계약 안에서만 사전 위임 누적 범위로 파라미터 승격.
+- **S1-4/5/6 히트맵**: Δ(OI×가격) 대신 **계약 수량 ΔOI** 와 가격 재평가 분리, ΔOI 를 롱/숏으로 임의 분할하지 않고 **가정별(레버리지 tier·방향 prior) 조건부 분포 + 민감도**로 표시(단일 "예상 청산 USDT" 금지). forceOrder(심볼별 1초 마지막 주문)로 레버리지 분포·전체 청산량 보정 불가 → 평가 대상 = "이 스트림에서 관측될 사건", 예측 봉인 후 미래 구간 평가, 가격 통과 소진과 관측 소진 이중 차감 금지. `leverageBracket` 은 서명 USER_DATA(`infra/market_data.py:97` 공개 allowlist 충돌) → 계정 API 추가 금지, 출처·효력시점·버전 붙인 공개 표 또는 "가상 유지증거금 가정" 명시.
+- **S1-7 변화율**: 불규칙 45/90s 표본은 **실제 시간 간격으로 미분**(가속도도 시간으로 재나눔), 원천 버킷·revision 단위 dedup(정상 새 관측 vs 오래된 응답 반복 구분), 5m→1m 보간 금지, 공백·최소 독립 표본·σ=0 명시, CVD=같은 창 ΔCVD/거래량, funding 추정 rate vs 실제 정산 분리, basis 부호 단일화(`(perp−index)/index`). 기존 `app/flow_reader.py:217` 과거 기준창·lag 허용오차 계약 보존.
+- **S1-8 시나리오 갱신**: 횡단 dedup 만으론 부족 — 원천 사건·파생 계보·겹치는 창 추적으로 **새 정보만 갱신**, 감쇠는 경과시간 기준, TTL·구조 무효화 > hysteresis, 상관·보정기는 과거 학습창 고정, `materializer.py:74` 겹치는 해석이라 다중클래스 강제 정규화 부적절, `exp(logit)+ε` 는 확률 하한 아님.
+- **S1-9 봉 확대 위험**: `market_view.py:149` 가 전체 봉을 해시 → 앞쪽 봉만 늘어도 evidence ID 변경 → `materializer.py:138` 이 digest 차이를 새 episode 조건으로 사용 → **계산 구간 revision 과 새 종결봉 사건 ID 분리 후에만 엔진 봉 수 변경**.
+- **S1-10 노출**: 목표 노출 전에 READY 청구·취소 불일치(`opportunity_gate.py:512` vs `:885`) 통일, target 은 filled·pending 차감 증분 상한으로 환산해 기존 `allocation_cap` 과 **한 번 min-combine**, gross 별도, `joint_allocation.py:2131` deadband 전 취소 생성 교정.
+- **S1-11 BE**: `누적 순현금 + 잔량 청산손익 − 실제 출구비용 = 0` 을 수량·호가 깊이로 풀기(예상 funding 별도 시나리오, 보호 stop 후퇴 금지). **S1-12 MAE/MFE**: `exit_review.py:1516` 이 decision journal 소비 → 가격 경로→복기→통계 소비자 연결 + mark/contract/실행가능 현금 극값 분리·max-gap 보존.
+- **S2-13 차트**: 표시용 GET 이 엔진과 다른 revision·cutoff 를 보일 수 있음 → 시점 라벨 분리, 추세선은 `SwingTouch.confirmed_at` 보존(확인 전 구간 사후 작도 금지), 확대 조회 요청 예산·429 검증.
+- 추가: 42h cash 관측 결측은 재기동과 별개로 **영향 캠페인 목록·지표별 적격성·복원 불가 null** 기록(소급 금지) · 전제 재검증 전체 경로(`watcher.py:234`, birth/persistent/trigger 전제·validated_through·semantic revision → intent→예약→submit→pending) · 실험 분모·계보(미체결·거절·미종결 포함, 시장 충격 블록, 전체 시도 횟수, S12 arm, holdout 소진). 삭제 = R2 gross 포획률·bracket 계정 API·FVG birth/live 재구현(`L1 evaluators.py:30` 기구현 → 지속 전제 검증에 집중).
+- **채택 순서(A1)**: receipt·사건 식별·현금/표본 단위 → 관리·노출 통합 → 파생 특징·추정 모형 → 성과 평가 → 최종 UI. 최소 검증 세트 10개 = 원문 말미.
+
+## 4. 진행 로그
+
+### 4.1 42h cash 관측 결측 — 증거 (05:4x KST, 읽기 전용 probe `runtime.sqlite3?mode=ro`)
+
+| 항목 | 실측 |
+|---|---|
+| `position_cash_observations_v1` 행수 | **0** (테이블 생성 이후 단 한 행도 없음 = cash path 관측은 09-11 09:41 부팅 코드에서 시작부터 무효) |
+| `capture_receipts` 행수 | 145,066 (실패 receipt 누적 — `cash_path_source_write_failed`) |
+| 영향 지표 | 현금경로 포획률·실행가능 청산가치 MFE/MAE·cash-path coverage 는 **09-11 09:41 ~ 재기동 시각 사이 열린 모든 포지션에 대해 null**(복원 불가, 소급 금지 — A1 추가 항목) |
+| 무영향 | 진입·청산·보호 스톱·펀딩 정산 원장(`shadow_account_fills` 등)은 정상 기록(로그 상 manage decision·fill 정상) |
+| 처리 | 재기동 후 첫 manage 틱에서 행 생성 여부 확인(§4 후속). 영향 포지션 목록은 재기동 직후 같은 probe 로 확정해 본 절에 추가 |
+| 근본원인(06:5x 확정) | 현 트리 `app/manage_execution.py:2060` 이 `expectation.receipt_intent()` 로 **@property 를 호출**(`learn/capture_completeness.py:143`) → TypeError → bare except 가 WARNING 으로 삼킴. 코덱스 미커밋 diff 의 `+` 라인(HEAD 에는 비호출형만) — 수리 일꾼(U0)에 전달, cash 관측 행 실기록 테스트 추가 지시 |
+
+### 4.2 U0 수리 클러스터 진행 (06:5x KST)
+
+- **replay 샤드 41F/17E 의 정체**: 54건 = **Windows MAX_PATH 260**(`LongPathsEnabled=0`, 내 `--basetemp` 121자 + fixture 깊이 145자) — 코드 결함 아님; 1건 = `learn/trials.py` `clock=lambda` 기본값이 spawn ProcessPool 에서 pickle 불가(S18 시계 주입 × S06 병렬 레인 충돌) → 모듈 함수 `_utc_now` 로 교정; 3건 = U0 인프라 클러스터(위 2060 + `infra/exposure_targets.py:182` + `infra/trade_campaign_ledger.py:2102`). 검증: `test_dataset.py` 짧은 basetemp `37 passed`, `test_date_selection.py` `42 passed`, s06 pickling `1 passed`, learn trial 3파일 `88 passed`, replay 전체(짧은 basetemp) `6 failed, 500 passed`(그중 3 = 동시 편집으로 `run_id` 흔들린 flake, 격리 재실행 `3 passed`; 3 = 인프라 클러스터). **규약: replay 포함 회귀는 `--basetemp=C:\pt\<x>` 처럼 ≤114자.**
+- **U1 Desk 차트 완료(일꾼 보고, lead 대조 전)**: `_fill_markers` → `{ts, price, entry, action, side, quantity, net_r, close_reason, label}`(limit 60) · `_CHART_TFS` 표시창 `{1m:360, 3m:360, 5m:480, 15m:480, 1h:600, 4h:480}` + `_LIVE_LEVEL_LIMITS` 분리(기존 값 유지) · 요청 TF 만 대용량(poll weight 15 유지) · `drawings`(회귀 빗각 = 엔진 `normalized_slope`×ATR 재사용, 스윙 피벗 추세선 = `confirmed_swing_highs/lows` + `LevelConfig.swing_pivot_k`, `confirmed_at` 전 파선/후 실선) · `chart_cutoff` 캡션 · 마커 = 롱 ▲(상승색)/숏 ▼(하락색)/추가 0.7배/청산 ● 색=net_r 부호 · 기본 가시 150봉(`setVisibleLogicalRange`) · wire 캔들 `t/o/h/l/c/v` 로 절단(139~176KB → 44~56KB). 검증 인용: `node tests/desk_chart_harness.mjs` → `59 ok, 0 실패`; desk pytest 8파일 `317 passed in 82.55s`; 확장 스윕 `606 passed in 112.60s`. navigation harness 는 playwright 미설치로 미실행. 데스크 재기동(06:5x, PID 55604, `/api/observe` 200). lead 실화면 대조(07:1x): 15m 480봉·롱/숏 마커·`회귀 빗각 14봉 · -0.03 ATR/봉`·지지/저항 추세선(확정 전 파선)·cutoff 캡션 렌더, 콘솔 오류 0.
+- **U2 측정 계약 완료(일꾼 보고, 07:2x)**: U2-1 표본 단위 = 캠페인 episode — `calibration_observations` 에 추가형 열 `risk_cash`·`episode_id`(write-once), `_episodes()/_fold_episode()` 가 (episode_id|position_id, correlation_cluster) 로 **현금/현금 재합산** 후 통계·n_eff·digest fold(싱글턴 = 기존 행 byte-identical), `_CODE_DIGEST` v1→v2(라이브 calibration 커밋 증거 0행이라 rebind 경로). **단 `trade_campaigns_v1` 이 라이브 runtime.sqlite3 에 아직 없어(구 코드 가동) 재기동 전까지는 잠재 수정.** U2-2 = **변경 없음**: 현 트리 `exit_review.py:1634/1670` 이 이미 `derive_cash_capture`(metric_version `cash_capture.v1|v2`, basis `position_lifecycle_net_cash_quote`, peak≤0→None, 음수 허용, `legacy_ratio` 보존)로 배선돼 있고 반례 테스트(`test_cash_capture.py:66` capture==1.0, `:332` −0.6) 존재 — 감사 §4.1 의 `:1312` 는 stale 워크트리 사본이었음. U2-3 `manage/payoff.py::campaign_breakeven_price`(`C + q(X−E) − qXf = 0`, f=왕복비용/2, `projected_funding_cash` 별도 kw, None 반환; **스톱 생산자에 미배선** — 테스트로 잠금; 반례 91 vs 101 재현). U2-4 `excursion_stats.derive_mark_path_excursion` + 라벨 `decision_samples_entry_r`/`mark_path_entry_r`, 평단 스케줄(수량 변경 시각 분할)·원 진입 위험 고정, coverage `mark_sampled`+max_gap+sample_count, `ExitReviewRecord` sparse 필드 8개. 검증 인용: `tests/auto_trade/learn tests/auto_trade/manage` → `2790 passed in 86.01s`; 소비자 5파일 `172 passed in 50.56s`; 전체 `1 failed, 7611 passed, 1 skipped in 1441.13s`(1F = 긴 basetemp MAX_PATH, 짧은 basetemp 재실행 `1 passed`). 인프라 후속(소유권 밖): `marks_after` 의 `(symbol, observed_at)` 인덱스+이벤트 상한 파라미터, `campaign_position_map(as_of)` 경량 생산자(매 calibration 틱 전체 projection 회피).
+- **U0 인프라 클러스터 완료(일꾼 W1 보고, 07:4x)** — 단일 설계 "가시성 fence 는 raw 시계 기록, 저장 written_at/visible_at 는 기록 대상 사건 좌표에서 floor, 동일 replay 는 시계 샘플 없는 no-op, 동일 identity 의 다른 payload 만 conflict"를 전 지점에 적용. 근본원인 10건: ① `scenario_store._record_leg_runtime_receipt`(raise→floor, floored 값 attest→raw, replay 무비교→read-then-compare no-op, seal raise→`MAX`) ② `test_charter_persistence` 가 wall clock 2번째 store 로 fence 를 미래로 ③ `test_notify_wiring` 무시계 runtime(→06 `intent_stale`) ④ boot_reconcile/cash_path 테스트가 ADD 미달 사이즈 parent ⑤ `effect_store:9775` 캠페인/노출 재검이 kill TOCTOU 가드보다 앞서 `KillReTripConflict` 분류 상실 ⑥ `effect_store:4913` digest 업그레이드가 `layer_close_selections_v1` 미반영 ⑦ `test_exposure_targets` blanket `_seal` 패치 ⑧ **`manage_execution.py:2060` property 호출(라이브 결함)** → 수정 + `logger.error` 승격 + `test_wired_capture_manifest_still_writes_the_cash_row_on_a_manage_tick`(되돌리면 재현 `1 failed`) ⑨ `exposure_targets:186` `type is` → `isinstance`(PlaybookDecision) ⑩ `trade_campaign_ledger:2102/2123` µs 동률 raise→floor. 검증 인용: `tests/auto_trade/infra tests/auto_trade/execute` → `1796 passed, 1 skipped in 390.58s`; `tests/auto_trade/app` → `1466 passed in 1042.87s`; replay `test_driver.py -k "not s06"` → `3 failed, 88 passed`. 잔여 = `app/opportunity_gate.py:843` µs 동률 raise(lead 가 07:5x 직접 수정: 1ms 허용오차 + `now=max(now, actual)` floor, `MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE`) — 그러나 3건은 그 뒤에도 **궤적 수치 assertion**(예: `markout -0.392 < -1.0`)으로 실패 → 시계 가드가 아닌 리플레이 거래 궤적 드리프트(코덱스 DX05/06 사이징·노출 변경 영향 추정, 미확정) — 별도 조사 항목으로 이관. 잠재 동류(미관측): `trade_campaign_ledger.py:2391/2416/2578`, `exposure_targets.publish` raise 잔존 · `scenario_leg_runtime_receipts_v1` 소비자 0(생산자 전용 §3-O).

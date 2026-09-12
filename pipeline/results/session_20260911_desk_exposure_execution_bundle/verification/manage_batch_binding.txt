@@ -1,0 +1,11 @@
+......................................F................................. [ 76%]
+......................                                                   [100%]
+================================== FAILURES ===================================
+______ test_batch_binding_is_consumed_without_replacing_the_shared_solve ______
+tests\auto_trade\app\test_manage_campaign_capacity.py:365: in test_batch_binding_is_consumed_without_replacing_the_shared_solve
+    assert result.allowed
+E   AssertionError: assert False
+E    +  where False = RiskDecision(allowed=False, reasons=('add_below_min_unit',), approval=None, reservation=None, geometry=EconomicGeometr...=None, blended_liquidation_price=None, blended_liquidation_headroom_quote=None, policy_version='economic-geometry-v1')).allowed
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_manage_campaign_capacity.py::test_batch_binding_is_consumed_without_replacing_the_shared_solve
+1 failed, 93 passed in 95.82s (0:01:35)

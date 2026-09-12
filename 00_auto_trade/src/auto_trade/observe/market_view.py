@@ -62,18 +62,167 @@ import hashlib
 import json
 import math
 import threading
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence, Tuple
 
 from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
 from auto_trade.observe.models import (
     MarketRegime,
+    MarketEvidenceItem,
+    MarketEvidenceState,
     SymbolSnapshot,
     Timeframe,
     TrendFacts,
+    candle_cadence_errors,
+    eligible_for_decision,
+    timeframe_seconds,
 )
+
+MARKET_EVIDENCE_POLICY_VERSION = "mtf_roles_tanh_atr_v2"
+
+
+def expire_market_evidence_state(state: MarketEvidenceState, *, decision_at: datetime) -> MarketEvidenceState:
+    """Advance only known freshness boundaries, including during source silence.
+
+    This is a decision event, not a newly captured market frame. Stored expiry
+    times survive restarts, and repeated clock ticks cannot add confirmations.
+    """
+    if decision_at.tzinfo is None or decision_at.utcoffset() is None or decision_at < state.as_of:
+        raise ValueError("expiry decision requires an aware non-regressing clock")
+    expired = tuple(item for item in state.items
+                    if item.strength is not None and decision_at >= item.expires_at)
+    if not expired:
+        return state
+    refs = {item.ref_id for item in expired}
+    items = tuple(replace(item, strength=None, structural_direction=None, reason="freshness_expired")
+                  if item.ref_id in refs else item for item in state.items)
+    unavailable = set(state.unavailable_refs)
+    unavailable.update(f"{item.ref_id.split(':', 2)[0]}:{item.timeframe}:stale" for item in expired)
+    trend = next((item.strength for item in items if item.role == "structure"), None)
+    setup = next((item.strength for item in items if item.role == "setup" and item.group == "price_structure"), None)
+    pressure = None if trend is None or setup is None else setup if trend * setup < 0 else 0.0
+    return replace(state, as_of=decision_at, trend_strength=trend, reversal_pressure=pressure,
+        evidence_refs=tuple(ref for ref in state.evidence_refs if ref not in refs),
+        counter_evidence_refs=tuple(ref for ref in state.counter_evidence_refs if ref not in refs),
+        unavailable_refs=tuple(sorted(unavailable)), items=items,
+        previous_state_digest=state.digest, transition_reason="freshness_expired")
+
+
+def build_market_evidence_state(
+    snapshot: SymbolSnapshot, previous: Optional[MarketEvidenceState], *, decision_at: datetime,
+) -> MarketEvidenceState:
+    """Describe structure and opposing pressure without a vote or probability.
+
+    H4 owns structural direction; H1 provides context, M15 the setup, M5 the
+    trigger. ATR-normalized slopes are mapped by tanh only for bounded display;
+    the raw measured value and its exact window remain content-addressed. No
+    continuous score grants execution authority. Overlays keep their own axis.
+    """
+    if decision_at.tzinfo is None or decision_at.utcoffset() is None:
+        raise ValueError("decision_at must be timezone-aware")
+    if snapshot.captured_at > decision_at:
+        raise ValueError("snapshot cannot be known before its capture")
+    if previous is not None and (previous.symbol != snapshot.symbol or previous.as_of > decision_at):
+        raise ValueError("previous market state is cross-symbol or future")
+    items: list[MarketEvidenceItem] = []
+    unavailable: list[str] = []
+    slopes: dict[Timeframe, float] = {}
+    for tf, role in ((Timeframe.H4, "structure"), (Timeframe.H1, "context"),
+                     (Timeframe.M15, "setup"), (Timeframe.M5, "trigger")):
+        bars = snapshot.candles.get(tf, ())
+        facts = snapshot.trend_facts.get(tf)
+        name = f"trend:{tf.value}"
+        if not bars or facts is None or facts.slope_atr_per_bar is None:
+            unavailable.append(name + ":missing")
+            continue
+        received = snapshot.klines_received_times.get(tf, snapshot.captured_at)
+        available = max(received, bars[-1].close_time)
+        expires = bars[-1].close_time + timedelta(seconds=timeframe_seconds(tf))
+        if available > decision_at:
+            unavailable.append(name + ":future")
+            continue
+        if candle_cadence_errors(bars, tf):
+            unavailable.append(name + ":gapped")
+            continue
+        # Evidence identity includes the actual closed window, not a polling frame ID.
+        raw = json.dumps({"bars": [asdict(bar) for bar in bars], "facts": asdict(facts)},
+                         sort_keys=True, separators=(",", ":"),
+                         default=lambda value: value.astimezone(timezone.utc).isoformat()
+                         if isinstance(value, datetime) else str(value), allow_nan=False)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        prior_item = next((item for item in previous.items
+                           if item.ref_id == name + ":" + digest), None) if previous is not None else None
+        if prior_item is not None:
+            available, expires = prior_item.available_at, prior_item.expires_at
+        strength = math.tanh(facts.slope_atr_per_bar)
+        reason = "closed_bar_atr_slope"
+        if decision_at >= expires:
+            unavailable.append(name + ":stale")
+            strength = None
+            reason = "freshness_expired"
+        else:
+            slopes[tf] = strength
+        items.append(MarketEvidenceItem(name + ":" + digest, "price_structure", tf.value,
+                                        role, strength, digest, available, expires, reason,
+                                        structure_direction(facts) if strength is not None else None))
+    # Order flow is a different group; do not count delta, CVD and its slope as
+    # three independent votes over the same trades.
+    flow = snapshot.bar_flow_facts.get(Timeframe.M15)
+    setup = next((item for item in items if item.timeframe == "15m"), None)
+    if flow is not None and setup is not None and setup.strength is not None and flow.delta_ratio is not None:
+        raw = json.dumps({"input": setup.raw_digest, "flow": asdict(flow)}, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        items.append(MarketEvidenceItem("flow:15m:" + digest, "perp_taker_flow", "15m", "setup",
+                                        flow.delta_ratio, digest, setup.available_at, setup.expires_at,
+                                        "taker_delta_over_base_volume"))
+    else:
+        unavailable.append("flow:15m:missing_or_unusable")
+    source_provenance = []
+    for source in snapshot.source_availability:
+        semantic_source = asdict(source)
+        for key in ("received_at", "available_at", "receipt_id"):
+            semantic_source.pop(key)
+        source_digest = hashlib.sha256(json.dumps(semantic_source, sort_keys=True,
+            separators=(",", ":"), default=lambda value: value.astimezone(timezone.utc).isoformat(),
+            allow_nan=False).encode()).hexdigest()
+        source_provenance.append(f"source:{source.identity.digest}:{source.observation_key}:{source.revision_id}:{source_digest}")
+        if not eligible_for_decision(source, decision_at):
+            unavailable.append(source.identity.digest + ":" + source.status_at(decision_at)
+                               + ":" + source.computation_admissibility)
+    trend = slopes.get(Timeframe.H4)
+    setup_slope = slopes.get(Timeframe.M15)
+    pressure = None
+    if trend is not None and setup_slope is not None:
+        pressure = setup_slope if trend * setup_slope < 0 else 0.0
+    support, counter = [], []
+    for item in items:
+        if item.strength is None:
+            continue
+        target = counter if trend is not None and item.strength * trend < 0 else support
+        target.append(item.ref_id)
+    regime = snapshot.market_conditions.primary_regime.value
+    if (previous is not None and previous.trend_strength is not None and trend is not None
+            and previous.trend_strength * trend < 0):
+        reason = "structure_reversed"
+    elif (previous is not None and any(ref.endswith(":stale") and ref not in previous.unavailable_refs
+                                      for ref in unavailable)):
+        reason = "freshness_expired"
+    else:
+        reason = "initial_observation" if previous is None else "source_revised"
+    result = MarketEvidenceState(
+        snapshot.symbol, decision_at, "4h_structure/1h_context/15m_setup/5m_trigger", trend, pressure,
+        regime, tuple(sorted(set(support))), tuple(sorted(set(counter))), tuple(sorted(set(unavailable))),
+        None if previous is None else previous.digest, MARKET_EVIDENCE_POLICY_VERSION, reason,
+        tuple(items), tuple(sorted(item.value for item in snapshot.market_conditions.overlays)),
+        tuple(sorted(set(source_provenance))),
+    )
+    if previous is not None and previous.digest == result.digest:
+        return replace(result, previous_state_digest=previous.previous_state_digest,
+                       transition_reason=previous.transition_reason)
+    return result
 
 #: The anchor every relative-strength reading is measured against. Not a dial: the whole
 #: design is "BTC 고정 + 나머지는 BTC 대비 상대강도" (대표님 2026-09-05), so an anchor that

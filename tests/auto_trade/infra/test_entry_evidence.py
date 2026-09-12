@@ -373,7 +373,9 @@ def test_late_source_commit_and_seal_lock_define_visibility(birth, monkeypatch):
     monkeypatch.setattr(store, "_connect", lambda: DelayedCommit(connect()))
     monkeypatch.setattr(store, "_knowledge_clock", knowledge_clock)
     assert _apply(birth)
-    assert samples == [recorded, visible]
+    # One in-transaction observation, then one seal per durable artifact this CAS produced:
+    # the entry evidence archive and the leg runtime receipt, both sealed after the source COMMIT.
+    assert samples == [recorded, visible, visible]
     assert read_entry_evidence(path, intent.intent_id, as_of=visible - timedelta(microseconds=1)) is None
     assert read_entry_evidence(path, intent.intent_id, as_of=visible)["recorded_at_us"] == _us(recorded)
 

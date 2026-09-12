@@ -97,6 +97,11 @@ _TRANSITIONS = {
     (LegState.WAITING, EntryEventType.APPROACHED): LegState.APPROACHING,
     (LegState.APPROACHING, EntryEventType.ARMED): LegState.ARMED,
     (LegState.ARMED, EntryEventType.INTENT_EMITTED): LegState.INTENT_EMITTED,
+    # An execution declaration can be withdrawn before an intent exists. This is a
+    # permission denial, not a fabricated structural INVALIDATED or clock EXPIRED fact.
+    (LegState.WAITING, EntryEventType.RISK_DENIED): LegState.RISK_DENIED,
+    (LegState.APPROACHING, EntryEventType.RISK_DENIED): LegState.RISK_DENIED,
+    (LegState.ARMED, EntryEventType.RISK_DENIED): LegState.RISK_DENIED,
     (LegState.INTENT_EMITTED, EntryEventType.RISK_DENIED): LegState.RISK_DENIED,
     (LegState.INTENT_EMITTED, EntryEventType.RISK_APPROVED): LegState.APPROVED,
     (LegState.APPROVED, EntryEventType.SUBMISSION_PENDING): LegState.SUBMISSION_PENDING,

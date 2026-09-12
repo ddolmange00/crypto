@@ -22,6 +22,7 @@ from typing import Callable
 
 from auto_trade.execute.passive_measurement import (
     PASSIVE_MEASUREMENT_MODEL_VERSION,
+    PassiveMeasurementExpectation,
     PassiveMeasurementSpec,
     PassiveMeasurementState,
     advance_passive_measurement,
@@ -73,6 +74,10 @@ def _encode(value):
             return {"type": type(value).__name__, "payload": _canonical_payload(value.to_dict())}
         return {"type": type(value).__name__, "fields": {
             field.name: _encode(getattr(value, field.name)) for field in fields(value)
+            if not (type(value) is PublicAggregateTrade and field.name == "normal_quantity"
+                    and value.normal_quantity is None)
+            and not (type(value) is PublicAggregateTrade and field.name == "reception_basis"
+                     and value.reception_basis == "request_response")
         }}
     if isinstance(value, tuple):
         return {"tuple": [_encode(item) for item in value]}
@@ -99,7 +104,11 @@ def _decode(value):
                 return cls(value["value"])
             if set(value) == {"type", "fields"} and isinstance(value["fields"], dict):
                 expected = {field.name for field in fields(cls)}
-                if set(value["fields"]) == expected:
+                observed = set(value["fields"])
+                if observed == expected or (
+                    cls is PublicAggregateTrade
+                    and expected - {"normal_quantity", "reception_basis"} <= observed <= expected
+                ):
                     return cls(**{key: _decode(item) for key, item in value["fields"].items()})
         raise ValueError("invalid measurement serialization schema")
     if value is None or type(value) in (str, bool, int):
@@ -141,6 +150,20 @@ def _loads(value: str):
         raise ValueError(f"non-finite measurement JSON: {value}")
 
     return _decode(json.loads(value, object_pairs_hook=_unique_object, parse_constant=bad_constant))
+
+
+def encode_measurement_spec(spec: PassiveMeasurementSpec) -> str:
+    """Shared canonical evidence contract for approval enrollment and delivery."""
+    if type(spec) is not PassiveMeasurementSpec:
+        raise ValueError("spec must be PassiveMeasurementSpec")
+    return _dumps(spec)
+
+
+def decode_measurement_spec(value: str) -> PassiveMeasurementSpec:
+    spec = _loads(value)
+    if type(spec) is not PassiveMeasurementSpec:
+        raise ValueError("stored measurement must be PassiveMeasurementSpec")
+    return spec
 
 
 @dataclass(frozen=True)
@@ -372,8 +395,8 @@ class SqlitePassiveMeasurementStore:
         available_at = _utc(available_at)
         if available_at < spec.accepted_at:
             raise ValueError("available_at cannot precede accepted_at")
-        spec_json = _dumps(spec)
-        spec = _loads(spec_json)
+        spec_json = encode_measurement_spec(spec)
+        spec = decode_measurement_spec(spec_json)
         with closing(self._connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -505,7 +528,10 @@ class SqlitePassiveMeasurementStore:
         cohort = self.sample_cohort(context_key, as_of)
         return () if cohort.unmeasured_observation_ids else cohort.samples
 
-    def sample_cohort(self, context_key: str, as_of: datetime) -> PassiveMeasurementCohort:
+    def sample_cohort(
+        self, context_key: str, as_of: datetime, *,
+        expectations: tuple[PassiveMeasurementExpectation, ...] = (),
+    ) -> PassiveMeasurementCohort:
         """Mature MODEL evidence and explicit missing members at a knowledge cutoff.
 
         A context key must encode the caller's conditioning/configuration contract.
@@ -524,6 +550,8 @@ class SqlitePassiveMeasurementStore:
                 "PRAGMA table_info(passive_measurement_revisions_v1)"
             )}
             if not {"coverage_at", "evaluation_at", "available_at", "written_at", "visible_at"} <= columns:
+                if expectations:
+                    raise ValueError("measurement revision visibility is unavailable")
                 return PassiveMeasurementCohort((), ())
             rows = connection.execute("""
                 WITH visible AS (
@@ -549,7 +577,27 @@ class SqlitePassiveMeasurementStore:
             """, (context_key, PASSIVE_MEASUREMENT_MODEL_VERSION,
                   cutoff, cutoff, cutoff, cutoff)).fetchall()
             result = []
-            unmeasured = []
+            unmeasured = set()
+            visible_specs = {
+                row["observation_id"]: _loads(row["state_json"]).spec for row in rows
+            }
+            for expected in expectations:
+                if type(expected) is not PassiveMeasurementExpectation:
+                    raise ValueError("invalid measurement expectation")
+                original = expected.spec
+                if original is not None:
+                    if original.context_key != context_key or original.observation_id != expected.observation_id:
+                        raise ValueError("measurement expectation identity mismatch")
+                    if original.deadline > as_of:
+                        continue
+                actual = visible_specs.get(expected.observation_id)
+                approved = (expected.symbol, expected.side, expected.requested_quantity)
+                if (
+                    actual is None or (original is not None and actual != original)
+                    or (any(value is not None for value in approved)
+                        and (actual.symbol, actual.side, actual.requested_quantity) != approved)
+                ):
+                    unmeasured.add(expected.observation_id)
             for row in rows:
                 state = _loads(row["state_json"])
                 spec = state.spec
@@ -570,7 +618,7 @@ class SqlitePassiveMeasurementStore:
                     boundaries.append(state.completion_book.as_of)
                 valid = valid and all(_micros(boundary) <= cutoff for boundary in boundaries)
                 if not valid:
-                    unmeasured.append(spec.observation_id)
+                    unmeasured.add(spec.observation_id)
                     continue
                 sample = self._stored(row).sample
                 if (
@@ -578,10 +626,10 @@ class SqlitePassiveMeasurementStore:
                     or (sample.filled_quantity < sample.requested_quantity
                         and sample.realized_wait_loss_bps is None)
                 ):
-                    unmeasured.append(spec.observation_id)
+                    unmeasured.add(spec.observation_id)
                     continue
                 result.append(sample)
-            return PassiveMeasurementCohort(tuple(result), tuple(unmeasured))
+            return PassiveMeasurementCohort(tuple(result), tuple(sorted(unmeasured)))
 
     def _append_revision(
         self, connection: sqlite3.Connection, *, observation_id: str, version: int,

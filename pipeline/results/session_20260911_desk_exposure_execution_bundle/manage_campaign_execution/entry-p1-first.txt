@@ -1,0 +1,26 @@
+E.                                                                       [100%]
+=================================== ERRORS ====================================
+_ ERROR at setup of test_cancel_request_keeps_actual_pending_increase_and_reserved_risk _
+tests\auto_trade\app\test_manage_campaign_execution.py:592: in resting_campaign
+    assert report.resting == 1 and report.filled == 0, report
+E   AssertionError: EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=0, claim_denied=0, zero_fill=0, defe... no attribute 'book_ticker'"),), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0)
+E   assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=0, claim_denied=0, zero_fill=0, defe... no attribute 'book_ticker'"),), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).resting
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+ERROR tests/auto_trade/app/test_manage_campaign_execution.py::test_cancel_request_keeps_actual_pending_increase_and_reserved_risk
+1 passed, 18 deselected, 1 error in 4.74s

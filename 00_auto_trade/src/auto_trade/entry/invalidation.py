@@ -2,16 +2,61 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Callable, Mapping, Optional
 
 from auto_trade.observe.indicators import warmed_wilder_atr
-from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe
+from auto_trade.entry.models import ValidationCursor
+from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe, timeframe_seconds
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 from auto_trade.strategy.models import Side
 
 
 InvalidationEvaluator = Callable[[ScenarioCandidate, LegSpec, SymbolSnapshot], bool]
+
+
+@dataclass(frozen=True)
+class ClosedBarValidation:
+    cursor: ValidationCursor
+    invalidated_at: Optional[datetime] = None
+    missing_range: Optional[tuple[datetime, datetime]] = None
+
+
+def closed_bar_grid_floor(at: datetime, timeframe: Timeframe) -> datetime:
+    """UTC venue grid, including Monday-open weekly candles."""
+    anchor = datetime(1970, 1, 5 if timeframe is Timeframe.W1 else 1, tzinfo=timezone.utc)
+    interval = timedelta(seconds=timeframe_seconds(timeframe))
+    return anchor + ((at - anchor) // interval) * interval
+
+
+@dataclass(frozen=True)
+class ClosedBarTerminalEvaluator:
+    """Explicit opt-in for a candle-only predicate's post-birth event fold.
+
+    Calling the wrapper directly preserves the original current-state contract.
+    The registry uses this declaration only in its entry terminal evaluation.
+    Predicates consuming live fields/derived facts must retain their own temporal
+    contract and must not opt into this candle-prefix interpretation.
+    """
+
+    evaluator: InvalidationEvaluator
+    # None preserves arbitrary prefix/context callbacks. Zero explicitly declares
+    # a candle-local predicate whose terminal OR can resume after a durable cut.
+    context_bars: Optional[int] = None
+    contract_version: int = 1
+
+    def __post_init__(self) -> None:
+        if self.context_bars is not None and self.context_bars != 0:
+            raise ValueError("resumable terminal predicates require context_bars=0")
+        if self.contract_version < 1:
+            raise ValueError("terminal contract version must be positive")
+
+    def __call__(self, scenario, leg, snapshot) -> bool:
+        return self.evaluator(scenario, leg, snapshot)
 
 
 class InvalidationEvaluatorRegistry:
@@ -33,6 +78,106 @@ class InvalidationEvaluatorRegistry:
     def keys(self) -> frozenset[str]:
         return frozenset(self._evaluators)
 
+    def validation_contract(self, scenario: ScenarioCandidate, leg: LegSpec) -> Optional[str]:
+        """Stable proof identity; this is not an intent semantic revision token."""
+        rule = scenario.invalidation.observation_rule
+        try:
+            evaluator = self._evaluators[rule]
+        except KeyError:
+            raise KeyError(f"unknown invalidation evaluator: {rule}") from None
+        if evaluator is not closed_boundary_invalidation_evaluator and not (
+            isinstance(evaluator, ClosedBarTerminalEvaluator) and evaluator.context_bars == 0
+        ):
+            return None
+        payload = {
+            "schema": 1,
+            "scenario_id": scenario.scenario_id,
+            "blueprint": (scenario.blueprint_id, scenario.blueprint_version),
+            "symbol": scenario.symbol,
+            "side": scenario.side.value,
+            "birth": scenario.created_at.isoformat(),
+            "invalidation": asdict(scenario.invalidation),
+            "targets": [asdict(target) for target in scenario.payoff.targets],
+            "leg": (leg.leg_id, leg.trigger.timeframe),
+            "conditions": sorted(set(scenario.thesis_plan.eligibility_conditions)),
+            "disqualifiers": sorted(set(scenario.thesis_plan.disqualifiers)),
+            "predicate_version": getattr(evaluator, "contract_version", 1),
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def validate_closed_history(
+        self, scenario: ScenarioCandidate, leg: LegSpec, snapshot: SymbolSnapshot,
+        *, bars: tuple[CandleBar, ...], cursor: Optional[ValidationCursor],
+        available_at: datetime,
+    ) -> "ClosedBarValidation":
+        """Evaluate a contiguous prefix and expose the first real missing range.
+
+        Bars are evidence at available_at, not reconstructed historical frames.
+        Only explicitly candle-local predicates use this incremental contract.
+        """
+        digest = self.validation_contract(scenario, leg)
+        if digest is None:
+            raise ValueError("invalidation predicate has no resumable candle contract")
+        tf = Timeframe(leg.trigger.timeframe)
+        interval = timedelta(seconds=timeframe_seconds(tf))
+        birth_open = closed_bar_grid_floor(scenario.created_at, tf)
+        target = closed_bar_grid_floor(snapshot.coherent_watermark, tf)
+        if available_at < snapshot.captured_at or available_at < snapshot.coherent_watermark:
+            raise ValueError("validation availability cannot precede current evidence")
+        if cursor is not None and cursor.available_at > available_at:
+            raise ValueError("validation availability cannot move backwards")
+        resume = min(birth_open, target)
+        if cursor is not None and (cursor.contract_digest, cursor.timeframe) == (digest, tf.value):
+            if cursor.evaluated_through != closed_bar_grid_floor(cursor.evaluated_through, tf):
+                raise ValueError("validation cursor is not on the candle grid")
+            resume = max(resume, cursor.evaluated_through)
+            if resume > target:
+                raise ValueError("snapshot precedes validation cursor")
+        by_open = {}
+        for bar in bars:
+            if bar.close_time > snapshot.coherent_watermark or bar.close_time > available_at:
+                raise ValueError("validation candle is beyond known watermark")
+            if bar.close_time <= scenario.created_at or bar.close_time <= resume:
+                continue
+            if bar.open_time != closed_bar_grid_floor(bar.open_time, tf) or bar.close_time - bar.open_time != interval:
+                raise ValueError("invalid validation candle cadence")
+            if bar.open_time in by_open and by_open[bar.open_time] != bar:
+                raise ValueError("conflicting validation candle evidence")
+            by_open[bar.open_time] = bar
+        safe_through = resume
+        missing = None
+        invalidated_at = None
+        # A proven terminal occurrence is useful even if earlier coverage is absent.
+        # It does not certify that it was the earliest historical occurrence.
+        evaluator = self._evaluators[scenario.invalidation.observation_rule]
+        for opening, bar in sorted(by_open.items()):
+            if opening > safe_through and missing is None:
+                missing = (safe_through, opening)
+            if evaluator is closed_boundary_invalidation_evaluator:
+                invalidated = _boundary_breached(scenario, bar.close)
+            else:
+                evidence = replace(
+                    snapshot, captured_at=available_at,
+                    candles={tf: (bar,)}, klines_received_times={tf: available_at},
+                    trend_facts={}, bar_flow_facts={}, range_vol_facts={},
+                )
+                invalidated = self.evaluate(scenario, leg, evidence)
+            if invalidated:
+                invalidated_at = bar.close_time
+                break
+            if missing is None:
+                safe_through = bar.close_time
+        if invalidated_at is None and missing is None and safe_through < target:
+            missing = (safe_through, target)
+        proof = ValidationCursor(digest, tf.value, safe_through, available_at)
+        if (cursor is not None and invalidated_at is None
+            and (cursor.contract_digest, cursor.timeframe, cursor.evaluated_through)
+            == (digest, tf.value, safe_through)):
+            # No newly certified bars: preserve the proof's original knowledge
+            # clock rather than turning every live-quote tick into a DB write.
+            proof = cursor
+        return ClosedBarValidation(proof, invalidated_at, missing)
+
     def evaluate(
         self,
         scenario: ScenarioCandidate,
@@ -48,6 +193,75 @@ class InvalidationEvaluatorRegistry:
         if not isinstance(result, bool):
             raise TypeError("invalidation evaluator must return bool")
         return result
+
+    def evaluate_since_creation(
+        self,
+        scenario: ScenarioCandidate,
+        leg: LegSpec,
+        snapshot: SymbolSnapshot,
+    ) -> bool:
+        """Fold closed-bar terminal predicates over this opportunity's lifetime.
+
+        Entry invalidation is an occurrence, whereas the manage lane deliberately
+        asks whether the latest close is still broken. Keep ``evaluate`` and the
+        shared current-close evaluator unchanged for that distinction. Prefixes
+        are evidence windows at the CURRENT decision time, not reconstructed past
+        snapshots; no clock is rewound and no new historical intent is produced.
+
+        Only bars closing strictly after birth belong to this opportunity. Scan
+        them in order so a missed break cannot disappear behind a later recovery.
+        The watcher persists the resulting terminal event through its existing
+        revision CAS, including for working/partially filled legs.
+
+        This certifies occurrences in the supplied closed history only. A gap or
+        a breach already evicted from that window requires a durable coverage /
+        validation cursor; this method does not manufacture that evidence.
+        """
+        rule = scenario.invalidation.observation_rule
+        if rule not in self._evaluators:
+            raise KeyError(f"unknown invalidation evaluator: {rule}")
+        evaluator = self._evaluators[rule]
+        if (
+            evaluator is not closed_boundary_invalidation_evaluator
+            and not isinstance(evaluator, ClosedBarTerminalEvaluator)
+        ):
+            # Registries also accept predicates on fields/events rather than
+            # candles. Do not impose a candle dependency or silently skip their
+            # evaluation just because no post-birth candle exists.
+            return self.evaluate(scenario, leg, snapshot)
+        closed = _closed_invalidation_series(leg, snapshot)
+        timeframe = Timeframe(leg.trigger.timeframe)
+        # All production rules except L2's POC composite use this primitive.
+        # Reuse its exact comparison without constructing O(n) snapshot copies.
+        if evaluator is closed_boundary_invalidation_evaluator:
+            return any(
+                _boundary_breached(scenario, bar.close)
+                for bar in closed
+                if bar.close_time > scenario.created_at
+            )
+        for index, bar in enumerate(closed):
+            if bar.close_time <= scenario.created_at:
+                continue
+            evidence_window = replace(
+                snapshot,
+                # Birth bounds the terminal event, not the context a multi-bar
+                # predicate may need to interpret it. Retain earlier context.
+                candles={**snapshot.candles, timeframe: closed[:index + 1]},
+                # Derived facts belong to the original full window. Do not carry
+                # them as if they had been derived from a truncated prefix.
+                trend_facts={
+                    tf: facts for tf, facts in snapshot.trend_facts.items() if tf != timeframe
+                },
+                bar_flow_facts={
+                    tf: facts for tf, facts in snapshot.bar_flow_facts.items() if tf != timeframe
+                },
+                range_vol_facts={
+                    tf: facts for tf, facts in snapshot.range_vol_facts.items() if tf != timeframe
+                },
+            )
+            if self.evaluate(scenario, leg, evidence_window):
+                return True
+        return False
 
 
 def _closed_invalidation_series(
@@ -77,7 +291,10 @@ def closed_boundary_invalidation_evaluator(
     leg: LegSpec,
     snapshot: SymbolSnapshot,
 ) -> bool:
-    close = _closed_invalidation_series(leg, snapshot)[-1].close
+    return _boundary_breached(scenario, _closed_invalidation_series(leg, snapshot)[-1].close)
+
+
+def _boundary_breached(scenario: ScenarioCandidate, close: float) -> bool:
     if scenario.side is Side.LONG:
         return close < scenario.invalidation.boundary
     return close > scenario.invalidation.boundary
@@ -185,6 +402,7 @@ def closed_boundary_invalidation_held(
 
 
 __all__ = [
+    "ClosedBarTerminalEvaluator",
     "InvalidationEvaluator",
     "InvalidationEvaluatorRegistry",
     "closed_boundary_invalidation_evaluator",

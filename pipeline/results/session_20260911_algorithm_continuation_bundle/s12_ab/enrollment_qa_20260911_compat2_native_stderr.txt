@@ -1,0 +1,53 @@
+Native stderr emitted outside contextlib.redirect_stderr; preserved from exec tool output.
+Process exit code was 0. Pytest reported 5 passed, 258 deselected in 3.80s.
+
+Windows fatal exception: code 0x8007000e
+
+Thread 0x0000a4b0 (most recent call first):
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\platform.py", line 327 in _wmi_query
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\platform.py", line 776 in _get_machine_win32
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\platform.py", line 923 in uname
+  File "C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\platform.py", line 987 in system
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\hypothesis\internal\compat.py", line 78 in <module>
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\assertion\rewrite.py", line 188 in exec_module
+  File "<frozen importlib._bootstrap>", line 935 in _load_unlocked
+  File "<frozen importlib._bootstrap>", line 1331 in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 1360 in _find_and_load
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\hypothesis\errors.py", line 15 in <module>
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\assertion\rewrite.py", line 188 in exec_module
+  File "<frozen importlib._bootstrap>", line 935 in _load_unlocked
+  File "<frozen importlib._bootstrap>", line 1331 in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 1360 in _find_and_load
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\hypothesis\_settings.py", line 32 in <module>
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\assertion\rewrite.py", line 188 in exec_module
+  File "<frozen importlib._bootstrap>", line 935 in _load_unlocked
+  File "<frozen importlib._bootstrap>", line 1331 in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 1360 in _find_and_load
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\hypothesis\__init__.py", line 20 in <module>
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\assertion\rewrite.py", line 188 in exec_module
+  File "<frozen importlib._bootstrap>", line 935 in _load_unlocked
+  File "<frozen importlib._bootstrap>", line 1331 in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 1360 in _find_and_load
+  File "<frozen importlib._bootstrap>", line 488 in _call_with_frames_removed
+  File "<frozen importlib._bootstrap>", line 1310 in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 1360 in _find_and_load
+  File "<frozen importlib._bootstrap>", line 488 in _call_with_frames_removed
+  File "<frozen importlib._bootstrap>", line 1310 in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 1360 in _find_and_load
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_hypothesis_pytestplugin.py", line 404 in pytest_terminal_summary
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_callers.py", line 121 in _multicall
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_manager.py", line 120 in _hookexec
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_hooks.py", line 512 in __call__
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\terminal.py", line 972 in pytest_sessionfinish
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_callers.py", line 152 in _multicall
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_manager.py", line 120 in _hookexec
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_hooks.py", line 512 in __call__
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\main.py", line 365 in wrap_session
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\main.py", line 377 in pytest_cmdline_main
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_callers.py", line 121 in _multicall
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_manager.py", line 120 in _hookexec
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\pluggy\_hooks.py", line 512 in __call__
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\config\__init__.py", line 229 in _main
+  File "C:\Users\ddolm\orca\crypto\.venv\Lib\site-packages\_pytest\config\__init__.py", line 201 in main
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\enrollment_qa_20260911_run.py", line 55 in main
+  File "C:\Users\ddolm\orca\crypto\pipeline\results\session_20260911_algorithm_continuation_bundle\s12_ab\enrollment_qa_20260911_run.py", line 72 in <module>

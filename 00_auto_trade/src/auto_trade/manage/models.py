@@ -5,12 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum, IntEnum
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.manage.lifecycle import LifecycleState
+from auto_trade.risk.models import (
+    ExposureCoordinates, ParentExposureTarget, PendingExposureOrder, ParentExposureDemand, VenueBracket,
+    _exposure_amount, _exposure_text, _exposure_version,
+)
+from auto_trade.strategy.models import Side
 
 
 class Situation(str, Enum):
@@ -274,6 +279,293 @@ class ManageDecision:
     policy_version: str = ""
     lifecycle_before: Optional[LifecycleState] = None
     lifecycle_after: Optional[LifecycleState] = None
+    # DX06 pure proposal. Runtime must consume exact physical cancellation IDs
+    # through the existing effect route, not the planned-rung retirement seam.
+    campaign_plan: Optional[CampaignActionPlan] = None
+
+
+class TradeCampaignState(str, Enum):
+    FLAT = "flat"
+    SCOUT = "scout"
+    BUILDING = "building"
+    FULL = "full"
+    HARVESTING = "harvesting"
+    REDUCING = "reducing"
+    HEDGED = "hedged"
+    INVALIDATED = "invalidated"
+    EMERGENCY_EXIT = "emergency_exit"
+
+
+@dataclass(frozen=True, kw_only=True)
+class CampaignAddOriginRef:
+    """An unresolved journal election's original cap and lifetime, never a new grant.
+
+    The journal reader proves this exact PK against the full original intent and
+    actual fill/rung state. The pure controller cannot establish that provenance.
+    """
+
+    campaign_id: str
+    revision: int
+    decision_id: str
+    quantity_cap: float
+    expires_at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("campaign_id", "decision_id"):
+            value = getattr(self, name)
+            if value != _exposure_text(value, name):
+                raise ValueError("ADD origin requires exact journal identity")
+        if type(self.revision) is not int or self.revision < 1:
+            raise ValueError("ADD origin revision must be a positive integer")
+        quantity = _exposure_amount(self.quantity_cap, "quantity_cap")
+        if quantity <= 0:
+            raise ValueError("ADD origin cap must be positive")
+        object.__setattr__(self, "quantity_cap", quantity)
+        if (not isinstance(self.expires_at, datetime) or self.expires_at.tzinfo is None
+                or self.expires_at.utcoffset() is None):
+            raise ValueError("ADD origin expiry must be timezone-aware")
+
+
+@dataclass(frozen=True, kw_only=True)
+class CampaignActionPlan:
+    """Exact effect proposal, never an approval or a cancellation acknowledgement."""
+
+    trade_campaign_id: str
+    campaign_revision: int
+    target_decision_revision: int
+    target_binding_digest: str
+    reason: str
+    requested_quantity: Optional[float] = None
+    planned_add_leg_id: Optional[str] = None
+    cancel_requests: Tuple[Tuple[str, str], ...] = ()
+    rebalance_bracket_digest: Optional[str] = None
+    rebalance_bracket_version: Optional[str] = None
+    add_origin: Optional[CampaignAddOriginRef] = None
+
+    def __post_init__(self) -> None:
+        for name in ("trade_campaign_id", "target_binding_digest", "reason"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        for name in ("campaign_revision", "target_decision_revision"):
+            _exposure_version(getattr(self, name), name)
+        object.__setattr__(self, "requested_quantity", _exposure_amount(
+            self.requested_quantity, "requested_quantity", optional=True))
+        if self.planned_add_leg_id is not None:
+            object.__setattr__(self, "planned_add_leg_id", _exposure_text(self.planned_add_leg_id, "planned_add_leg_id"))
+        raw_requests = tuple(self.cancel_requests)
+        if any(not isinstance(pair, (tuple, list)) for pair in raw_requests):
+            raise ValueError("cancel requests require structured order/request pairs")
+        requests = tuple(tuple(pair) for pair in raw_requests)
+        if any(len(pair) != 2 for pair in requests):
+            raise ValueError("cancel requests require exact order/request IDs")
+        for pair in requests:
+            for value in pair:
+                _exposure_text(value, "cancel identity")
+        if len({pair[0] for pair in requests}) != len(requests):
+            raise ValueError("duplicate cancellation order")
+        if requests and (self.requested_quantity is not None or self.planned_add_leg_id is not None):
+            raise ValueError("cancellation and quantity proposals are separate actions")
+        object.__setattr__(self, "cancel_requests", tuple(sorted(requests)))
+        if (self.rebalance_bracket_digest is None) != (self.rebalance_bracket_version is None):
+            raise ValueError("rebalance bracket digest and version must be paired")
+        for name in ("rebalance_bracket_digest", "rebalance_bracket_version"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        if self.add_origin is not None:
+            origin = self.add_origin
+            if type(origin) is not CampaignAddOriginRef:
+                raise ValueError("ADD origin must be a typed journal reference")
+            if origin.campaign_id != self.trade_campaign_id or origin.revision >= self.campaign_revision:
+                raise ValueError("ADD origin must precede this campaign decision")
+            if (self.planned_add_leg_id is None or self.requested_quantity is None
+                    or self.requested_quantity > origin.quantity_cap):
+                raise ValueError("ADD resume requires its original rung and bounded quantity")
+
+
+@dataclass(frozen=True, kw_only=True)
+class TradeCampaignParent:
+    """One physical parent, including all executable I/R cancel-pending residuals.
+
+    None quantity/pending means unknown; () pending is an observed empty book.
+    The producer must supply complete physical remaining quantities, not layer
+    quantities duplicated once per strategy or planning leg.
+    """
+
+    position_id: str
+    position_version: int
+    side: Side
+    layer_ids: Tuple[str, ...]
+    remaining_quantity: Optional[float]
+    pending_orders: Optional[Tuple[PendingExposureOrder, ...]]
+    facts: Tuple[SituationFact, ...] = ()
+    planned_add_leg_id: Optional[str] = None
+    add_band: Optional[Tuple[float, float]] = None
+    consumed_add_leg_ids: Tuple[str, ...] = ()
+    lifecycle: Optional[LifecycleState] = None
+    desired_demand: Optional[ParentExposureDemand] = None
+    desired_decision: Optional[ManageDecision] = None
+    add_origin: Optional[CampaignAddOriginRef] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "position_id", _exposure_text(self.position_id, "position_id"))
+        _exposure_version(self.position_version, "position_version")
+        if not isinstance(self.side, Side):
+            raise ValueError("campaign parent requires Side")
+        object.__setattr__(self, "remaining_quantity", _exposure_amount(
+            self.remaining_quantity, "remaining_quantity", optional=True))
+        for name in ("layer_ids", "consumed_add_leg_ids"):
+            values = tuple(_exposure_text(value, name) for value in getattr(self, name))
+            if len(set(values)) != len(values):
+                raise ValueError(f"duplicate {name}")
+            object.__setattr__(self, name, tuple(sorted(values)))
+        if self.pending_orders is not None:
+            orders = tuple(self.pending_orders)
+            if any(type(order) is not PendingExposureOrder for order in orders):
+                raise ValueError("campaign pending requires PendingExposureOrder")
+            if len({order.order_id for order in orders}) != len(orders):
+                raise ValueError("duplicate pending order")
+            object.__setattr__(self, "pending_orders", tuple(sorted(orders, key=lambda item: item.order_id)))
+        facts = tuple(self.facts)
+        if any(type(fact) is not SituationFact for fact in facts):
+            raise ValueError("campaign facts require SituationFact")
+        object.__setattr__(self, "facts", tuple(sorted(facts, key=lambda item: (item.situation.value, item.observed_at, item.evidence_refs))))
+        if self.planned_add_leg_id is not None:
+            object.__setattr__(self, "planned_add_leg_id", _exposure_text(self.planned_add_leg_id, "planned_add_leg_id"))
+        ProposedGeometry(add_band=self.add_band)
+        if self.lifecycle is not None and not isinstance(self.lifecycle, LifecycleState):
+            raise ValueError("parent lifecycle must be LifecycleState")
+        if self.add_origin is not None and type(self.add_origin) is not CampaignAddOriginRef:
+            raise ValueError("parent ADD origin must be a typed journal reference")
+        if (self.desired_demand is None) != (self.desired_decision is None):
+            raise ValueError("campaign desired demand and original decision must be paired")
+        if self.desired_demand is not None:
+            demand, decision = self.desired_demand, self.desired_decision
+            if type(demand) is not ParentExposureDemand or type(decision) is not ManageDecision:
+                raise ValueError("campaign desired source must be typed")
+            if (demand.parent_position_id, demand.side) != (self.position_id, self.side):
+                raise ValueError("campaign desired source belongs to another parent")
+            if demand.source_position_version > self.position_version:
+                raise ValueError("campaign desired source position version is from the future")
+            if (decision.position_id, decision.position_version, decision.decision_id, decision.policy_version) != (
+                    demand.parent_position_id, demand.source_position_version,
+                    demand.source_decision_id, demand.source_policy_version):
+                raise ValueError("campaign desired decision coordinates differ")
+            if decision.priority <= Priority.P1_HARD_INVALIDATION or decision.action not in (
+                    ManageAction.PARTIAL_EXIT, ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
+                raise ValueError("campaign desired source must be an ordinary elected reduction")
+            if decision.required_downstream_route is not DownstreamRoute.RISK_REDUCE:
+                raise ValueError("campaign desired reduction requires its existing risk route")
+
+
+@dataclass(frozen=True, kw_only=True)
+class TradeCampaignView(ExposureCoordinates):
+    """Immutable campaign/decision-revision input; runtime owns physical seals.
+
+    parent_targets is the complete DX05 campaign vector, including unfilled
+    planned-leg targets. Only actual physical parents produce management
+    actions; the existing entry producer owns FLAT -> first entry.
+    """
+
+    trade_campaign_id: str
+    state: TradeCampaignState
+    revision: int
+    evidence_digest: str
+    parents: Tuple[TradeCampaignParent, ...]
+    parent_targets: Tuple[ParentExposureTarget, ...]
+    parents_complete: bool
+    invalidation: Optional[bool] = None
+    initial_budget_cash: Optional[float] = None
+    remaining_budget_cash: Optional[float] = None
+    active_stop_risk_cash: Optional[float] = None
+    pending_risk_cash: Optional[float] = None
+    remaining_cost_tail_cash: Optional[float] = None
+    margin_available_cash: Optional[float] = None
+    net_cash: Optional[float] = None
+    last_evidence_digest: Optional[str] = None
+    last_target_digest: Optional[str] = None
+    rebalance_floor_notional_usdt: float = 0.0
+    rebalance_bracket: Optional[VenueBracket] = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in ("trade_campaign_id", "evidence_digest"):
+            object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        for name in ("last_evidence_digest", "last_target_digest"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, _exposure_text(getattr(self, name), name))
+        _exposure_version(self.revision, "revision")
+        if not isinstance(self.state, TradeCampaignState):
+            raise ValueError("state must be TradeCampaignState")
+        if type(self.parents_complete) is not bool or (
+                self.invalidation is not None and type(self.invalidation) is not bool):
+            raise ValueError("coverage/invalidation must be explicit booleans")
+        for name in ("initial_budget_cash", "remaining_budget_cash", "active_stop_risk_cash",
+                     "pending_risk_cash", "remaining_cost_tail_cash", "margin_available_cash"):
+            object.__setattr__(self, name, _exposure_amount(getattr(self, name), name, optional=True))
+        if self.net_cash is not None and (type(self.net_cash) not in (int, float) or not math.isfinite(self.net_cash)):
+            raise ValueError("net_cash must be finite or unknown")
+        object.__setattr__(self, "rebalance_floor_notional_usdt", _exposure_amount(
+            self.rebalance_floor_notional_usdt, "rebalance_floor_notional_usdt"))
+        if self.rebalance_bracket is not None and type(self.rebalance_bracket) is not VenueBracket:
+            raise ValueError("rebalance bracket must be a VenueBracket or unknown")
+        parents, targets = tuple(self.parents), tuple(self.parent_targets)
+        if any(type(parent) is not TradeCampaignParent for parent in parents):
+            raise ValueError("parents require TradeCampaignParent")
+        if any(type(target) is not ParentExposureTarget for target in targets):
+            raise ValueError("parent targets require ParentExposureTarget")
+        for values in (
+            [parent.position_id for parent in parents],
+            [layer for parent in parents for layer in parent.layer_ids],
+            [order.order_id for parent in parents for order in parent.pending_orders or ()],
+            [target.parent_key for target in targets],
+        ):
+            if len(set(values)) != len(values):
+                raise ValueError("campaign physical parent/layer/order/target ownership is duplicated")
+        if any(fact.observed_at > self.as_of for parent in parents for fact in parent.facts):
+            raise ValueError("campaign fact is from the future")
+        if any(parent.add_origin is not None and (
+                parent.add_origin.campaign_id != self.trade_campaign_id or parent.add_origin.revision >= self.revision)
+                for parent in parents):
+            raise ValueError("parent ADD origin must precede this campaign revision")
+        if any(parent.remaining_quantity is not None and not math.isfinite(
+                parent.remaining_quantity * self.valuation_price) for parent in parents):
+            raise ValueError("campaign parent notional overflow")
+        object.__setattr__(self, "parents", tuple(sorted(parents, key=lambda item: item.position_id)))
+        object.__setattr__(self, "parent_targets", tuple(sorted(targets, key=lambda item: item.parent_key)))
+
+    def _notional(self, side: Side, *, target: bool) -> Optional[float]:
+        if not target and not self.parents_complete:
+            return None
+        values = ([item.target_notional_usdt for item in self.parent_targets if item.side is side]
+                  if target else [None if item.remaining_quantity is None else item.remaining_quantity * self.valuation_price
+                                  for item in self.parents if item.side is side])
+        return None if any(value is None for value in values) else math.fsum(values)
+
+    @property
+    def current_long_notional_usdt(self) -> Optional[float]:
+        return self._notional(Side.LONG, target=False)
+
+    @property
+    def current_short_notional_usdt(self) -> Optional[float]:
+        return self._notional(Side.SHORT, target=False)
+
+    @property
+    def target_long_notional_usdt(self) -> Optional[float]:
+        return self._notional(Side.LONG, target=True)
+
+    @property
+    def target_short_notional_usdt(self) -> Optional[float]:
+        return self._notional(Side.SHORT, target=True)
+
+
+def campaign_rebalance_bracket_digest(bracket: VenueBracket) -> str:
+    """Bind the original typed filters and their unchanged source validity times."""
+    if type(bracket) is not VenueBracket:
+        raise ValueError("rebalance bracket digest requires VenueBracket")
+    payload = asdict(bracket)
+    for name in ("as_of", "expires_at"):
+        payload[name] = payload[name].isoformat()
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                     allow_nan=False).encode()).hexdigest()
 
 
 # Same-priority tie-break order (Goal 2 lattice: strongest risk reduction first).
@@ -330,6 +622,7 @@ _validate_route_totality(ACTION_ROUTE)
 
 
 __all__ = [
+    "CampaignActionPlan", "CampaignAddOriginRef", "TradeCampaignParent", "TradeCampaignState", "TradeCampaignView",
     "ACTION_RISK_ORDER",
     "ACTION_ROUTE",
     "DownstreamRoute",

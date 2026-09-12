@@ -16,6 +16,7 @@ already-armed protective bracket; nothing here can place a real order, widen a s
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -52,10 +53,19 @@ _TARGET_PRICE = 66500.0
 _EXIT_NOW = BASE + timedelta(minutes=6)
 
 
-def _open_bracketed_position(tmp_path):
+def _open_bracketed_position(tmp_path, *, entry_limits=None):
     """Open one real shadow LONG position with its STOP+TP bracket armed (whole chain)."""
     config = _config()
-    assembled, weapons, _transport = _build(tmp_path)
+    if entry_limits is not None:
+        # All admission/target/risk producers use the same FIRST-root policy.
+        fields = ("max_trade_risk_fraction", "max_portfolio_heat_fraction",
+                  "max_cluster_heat_fraction", "max_total_margin_fraction",
+                  "max_symbol_notional_fraction")
+        tuning = {f"risk.{name}": getattr(entry_limits, name) for name in fields}
+        tuning.update({f"risk.style_base_r_{style}": value
+                       for style, value in entry_limits.style_base_r.items()})
+        config = replace(config, numeric_tuning={**config.numeric_tuning, **tuning})
+    assembled, weapons, _transport = _build(tmp_path, config=config)
     _boot(assembled)
     _run_pinned_scan(assembled, weapons, config)
     snapshots = assembled.snapshot_registry.latest()

@@ -1,0 +1,30 @@
+
+
+The code in `report.py` incorrectly subtracts 1 millisecond from `start` and `end` when converting to milliseconds, causing boundary issues. The correct approach is to handle the boundaries without this adjustment.
+
+**Step-by-step explanation:**
+
+1. **Problem Identification:**
+   - The code subtracts 1 millisecond from `start` and `end` before converting to milliseconds.
+   - This causes the boundaries to shift, potentially excluding valid midnights.
+
+2. **Analysis:**
+   - The function `_kst_midnight_coordinates` expects `start_ms` and `end_ms` as integers representing milliseconds.
+   - Subtracting 1 shifts the start and end, which may cause the boundary checks to fail.
+
+3. **Solution:**
+   - Remove the subtraction of 1 millisecond from `start` and `end` in `report.py`.
+   - This ensures the boundaries are correctly aligned with the KST midnights.
+
+**Code Fix:**
+
+Remove the `- 1` from lines 1357 and 1358 in `report.py`.
+
+```fix
+report.py
+line_start: 1357
+line_end: 1358
+patch:
+    start_ms = (start - epoch) // millisecond
+    end_ms = (end - epoch) // millisecond
+```

@@ -1,0 +1,809 @@
+.F                                                                       [100%]
+================================== FAILURES ===================================
+________________ test_s06_index_preserves_nonempty_traded_run _________________
+tests\auto_trade\replay\test_s06_acceleration.py:232: in test_s06_index_preserves_nonempty_traded_run
+    assert new.run_id == old.run_id
+E   AssertionError: assert 'replay-f2dae59904f9d399' == 'replay-71f77b5b1b331d34'
+E     
+E     - replay-71f77b5b1b331d34
+E     + replay-f2dae59904f9d399
+------------------------------ Captured log call ------------------------------
+WARNING  auto_trade.replay.loader:loader.py:938 replay dataset BTCUSDT_2026-06-01_2026-06-10_c939a98622ca carries no exchangeInfo snapshot: venue quantity filters fall back to the measured table with UPWARD-BIASED minimums (app/venue_bracket.py), so replay order sizing is more conservative than the live book. Attach one with `python3 -m auto_trade.replay.dataset --attach-exchange-info BTCUSDT_2026-06-01_2026-06-10_c939a98622ca`.
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\replay\driver.py", line 335, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\replay\transport.py", line 637, in fetch
+    raise HistoricalDatasetGap(
+auto_trade.replay.transport.HistoricalDatasetGap: historical dataset does not serve /fapi/v1/exchangeInfo (served: ['/fapi/v1/aggTrades', '/fapi/v1/depth', '/fapi/v1/fundingInfo', '/fapi/v1/fundingRate', '/fapi/v1/klines', '/fapi/v1/openInterest', '/fapi/v1/premiumIndex', '/fapi/v1/ticker/bookTicker', '/futures/data/globalLongShortAccountRatio', '/futures/data/takerlongshortRatio', '/futures/data/topLongShortAccountRatio', '/futures/data/topLongShortPositionRatio'])
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.replay.loader:loader.py:938 replay dataset BTCUSDT_2026-06-01_2026-06-10_c939a98622ca carries no exchangeInfo snapshot: venue quantity filters fall back to the measured table with UPWARD-BIASED minimums (app/venue_bracket.py), so replay order sizing is more conservative than the live book. Attach one with `python3 -m auto_trade.replay.dataset --attach-exchange-info BTCUSDT_2026-06-01_2026-06-10_c939a98622ca`.
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\replay\driver.py", line 335, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\replay\transport.py", line 637, in fetch
+    raise HistoricalDatasetGap(
+auto_trade.replay.transport.HistoricalDatasetGap: historical dataset does not serve /fapi/v1/exchangeInfo (served: ['/fapi/v1/aggTrades', '/fapi/v1/depth', '/fapi/v1/fundingInfo', '/fapi/v1/fundingRate', '/fapi/v1/klines', '/fapi/v1/openInterest', '/fapi/v1/premiumIndex', '/fapi/v1/ticker/bookTicker', '/futures/data/globalLongShortAccountRatio', '/futures/data/takerlongshortRatio', '/futures/data/topLongShortAccountRatio', '/futures/data/topLongShortPositionRatio'])
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.app.manage_execution:manage_execution.py:1651 cash path observation failed position=scenario-14f5c0ee84664f98b257:leg1:BTCUSDT:long
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\manage_execution.py", line 1646, in _record_cash_observations
+    capture_expectation=None if expectation is None else expectation.receipt_intent(),
+                                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+TypeError: 'CaptureReceiptIntent' object is not callable
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/replay/test_s06_acceleration.py::test_s06_index_preserves_nonempty_traded_run
+1 failed, 1 passed, 30 deselected in 116.37s (0:01:56)

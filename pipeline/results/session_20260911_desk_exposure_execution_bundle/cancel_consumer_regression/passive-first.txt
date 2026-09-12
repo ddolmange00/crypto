@@ -1,0 +1,120 @@
+.................F.F...F..F.......FFF.F................................. [ 75%]
+......FF.FF...F.........                                                 [100%]
+================================== FAILURES ===================================
+____ test_tape_partial_records_delta_with_maker_fee_and_partially_consumes ____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:599: in test_tape_partial_records_delta_with_maker_fee_and_partially_consumes
+    assert row[1] == pytest.approx(row[0] * fraction)
+E   assert 84.96 == 85.0304 ± 8.5e-05
+E     
+E     comparison failed
+E     Obtained: 84.96
+E     Expected: 85.0304 ± 8.5e-05
+______ test_terminal_race_keeps_partial_residual_until_fallback_settles _______
+tests\auto_trade\app\test_passive_entry_lifecycle.py:669: in test_terminal_race_keeps_partial_residual_until_fallback_settles
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:68: in _accept
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: test_terminal_race_keeps_partial_residual_until_fallback_settles.<locals>._TerminalDuringPartialRecordStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+__________ test_terminal_filled_places_full_protection_and_consumes ___________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:821: in test_terminal_filled_places_full_protection_and_consumes
+    assert report.filled == 1 and report.consumed == 1
+E   AssertionError: assert (0 == 1)
+E    +  where 0 = EntryExecutionReport(ready=1, reaped=0, filled=0, partially_filled=0, risk_denied=0, claim_denied=0, zero_fill=0, defe...t exceed requested quantity'),), band_drifted=0, band_drift_expired=0, budget_held=0, budget_held_expired=0, resting=0).filled
+____ test_expired_partial_fallback_records_weighted_average_and_both_fees _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:920: in test_expired_partial_fallback_records_weighted_average_and_both_fees
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+E   assert 14.56 == 15.0 ± 1.5e-05
+E     
+E     comparison failed
+E     Obtained: 14.56
+E     Expected: 15.0 ± 1.5e-05
+___________ test_accept_crash_before_new_record_converges_on_resume ___________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1205: in test_accept_crash_before_new_record_converges_on_resume
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: test_accept_crash_before_new_record_converges_on_resume.<locals>._FlakyPassiveNewStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+___________ test_claim_crash_before_accept_is_released_fail_closed ____________
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1229: in test_claim_crash_before_accept_is_released_fail_closed
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: test_claim_crash_before_accept_is_released_fail_closed.<locals>._FlakyAcceptStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_ test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order _
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1283: in test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order.<locals>._InvalidateBeforePassiveAcceptStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+____ test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure _____
+tests\auto_trade\app\test_passive_entry_lifecycle.py:1384: in test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure
+    harness = _accept(
+tests\auto_trade\app\test_passive_entry_lifecycle.py:68: in _accept
+    harness = _build(
+tests\auto_trade\app\test_entry_execution.py:561: in _build
+    effect_store = effect_store_cls(path, **effect_options)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   TypeError: test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure.<locals>._InvalidateBeforeFallbackFillStore.__init__() got an unexpected keyword argument 'knowledge_clock'
+_ test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_converges _
+tests\auto_trade\app\test_passive_conflict_resolution.py:630: in test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_converges
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+E   assert 14.56 == 15.0 ± 1.5e-05
+E     
+E     comparison failed
+E     Obtained: 14.56
+E     Expected: 15.0 ± 1.5e-05
+__ test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome __
+tests\auto_trade\app\test_passive_conflict_resolution.py:677: in test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+E   assert 14.56 == 15.0 ± 1.5e-05
+E     
+E     comparison failed
+E     Obtained: 14.56
+E     Expected: 15.0 ± 1.5e-05
+____ test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept ____
+tests\auto_trade\app\test_passive_conflict_resolution.py:791: in test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept
+    assert passive.state.filled_quantity == pytest.approx(15.0)
+E   assert 14.56 == 15.0 ± 1.5e-05
+E     
+E     comparison failed
+E     Obtained: 14.56
+E     Expected: 15.0 ± 1.5e-05
+_____ test_pre_cancel_recovery_completes_existing_partial_and_protection ______
+tests\auto_trade\app\test_passive_conflict_resolution.py:853: in test_pre_cancel_recovery_completes_existing_partial_and_protection
+    assert passive.state.filled_quantity == pytest.approx(15.0)
+E   assert 14.56 == 15.0 ± 1.5e-05
+E     
+E     comparison failed
+E     Obtained: 14.56
+E     Expected: 15.0 ± 1.5e-05
+__ test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill __
+tests\auto_trade\app\test_passive_conflict_resolution.py:1007: in test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill
+    assert projection.cumulative_filled_quantity == pytest.approx(15.0)
+E   assert 14.56 == 15.0 ± 1.5e-05
+E     
+E     comparison failed
+E     Obtained: 14.56
+E     Expected: 15.0 ± 1.5e-05
+------------------------------ Captured log call ------------------------------
+ERROR    auto_trade.app.entry_execution:entry_execution.py:2235 passive maker frozen on tape conflict BTCUSDT v3e-682d118b6c60b234599efe77 (conflict:gap before historical full fill) — no advance, no cancel; operator resolution required
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_tape_partial_records_delta_with_maker_fee_and_partially_consumes
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_race_keeps_partial_residual_until_fallback_settles
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_filled_places_full_protection_and_consumes
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_expired_partial_fallback_records_weighted_average_and_both_fees
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_accept_crash_before_new_record_converges_on_resume
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_claim_crash_before_accept_is_released_fail_closed
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_cas_between_claim_and_passive_accept_creates_no_resting_order
+FAILED tests/auto_trade/app/test_passive_entry_lifecycle.py::test_terminal_cas_before_taker_fallback_cannot_add_residual_exposure
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_terminal_full_recovery_crash_before_settlement_remains_blocked_and_converges
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_recovered_expiry_runs_declared_taker_fallback_before_applied_outcome
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_pre_cancel_recovery_fill_is_accepted_and_finalize_crash_is_swept
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_pre_cancel_recovery_completes_existing_partial_and_protection
+FAILED tests/auto_trade/app/test_passive_conflict_resolution.py::test_expired_conflict_reservation_is_preserved_for_verified_recovery_fill
+13 failed, 83 passed in 33.17s

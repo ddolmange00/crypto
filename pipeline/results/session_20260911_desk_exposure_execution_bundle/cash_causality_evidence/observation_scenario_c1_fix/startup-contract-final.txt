@@ -1,0 +1,79 @@
+............FEEEEEE..................................................... [ 23%]
+........................................................................ [ 46%]
+........................................................................ [ 69%]
+........................................................................ [ 93%]
+.....................                                                    [100%]
+=================================== ERRORS ====================================
+_ ERROR at setup of test_correction_duplicate_and_reopen_preserve_exact_physical_cash[-3.0] _
+tests\auto_trade\infra\test_causal_clock_regression.py:261: in effect_funding_case
+    store, clock, at, order, lease, projection, parent, _ = _effect_entry(tmp_path)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+_ ERROR at setup of test_correction_duplicate_and_reopen_preserve_exact_physical_cash[3.0] _
+tests\auto_trade\infra\test_causal_clock_regression.py:261: in effect_funding_case
+    store, clock, at, order, lease, projection, parent, _ = _effect_entry(tmp_path)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+_ ERROR at setup of test_effect_seal_failure_preserves_committed_source_clock_without_visibility _
+tests\auto_trade\infra\test_causal_clock_regression.py:261: in effect_funding_case
+    store, clock, at, order, lease, projection, parent, _ = _effect_entry(tmp_path)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+_ ERROR at setup of test_correction_insert_failure_rolls_back_account_close_and_physical_fence _
+tests\auto_trade\infra\test_causal_clock_regression.py:261: in effect_funding_case
+    store, clock, at, order, lease, projection, parent, _ = _effect_entry(tmp_path)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+_ ERROR at setup of test_exact_effect_retries_do_not_reenter_source_clock_or_advance_fence _
+tests\auto_trade\infra\test_causal_clock_regression.py:261: in effect_funding_case
+    store, clock, at, order, lease, projection, parent, _ = _effect_entry(tmp_path)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+_ ERROR at setup of test_effect_correction_replay_calls_only_existing_seal_clock _
+tests\auto_trade\infra\test_causal_clock_regression.py:261: in effect_funding_case
+    store, clock, at, order, lease, projection, parent, _ = _effect_entry(tmp_path)
+                                                            ^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+================================== FAILURES ===================================
+_ test_effect_clock_rejects_descendant_at_prepare_and_reopen_keeps_past_empty _
+tests\auto_trade\infra\test_causal_clock_regression.py:227: in test_effect_clock_rejects_descendant_at_prepare_and_reopen_keeps_past_empty
+    store, clock, at, order, lease, projection, _, _ = _effect_entry(tmp_path, source_ahead=True)
+                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\infra\test_causal_clock_regression.py:196: in _effect_entry
+    store.prepare(order, decision.reservation, campaign_spec=TradeCampaignSpec(
+00_auto_trade\src\auto_trade\infra\effect_store.py:4740: in prepare
+    raise ReservationCapExceeded(campaign_reason)
+E   auto_trade.infra.effect_store.ReservationCapExceeded: campaign_cost_unavailable
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/infra/test_causal_clock_regression.py::test_effect_clock_rejects_descendant_at_prepare_and_reopen_keeps_past_empty
+ERROR tests/auto_trade/infra/test_causal_clock_regression.py::test_correction_duplicate_and_reopen_preserve_exact_physical_cash[-3.0]
+ERROR tests/auto_trade/infra/test_causal_clock_regression.py::test_correction_duplicate_and_reopen_preserve_exact_physical_cash[3.0]
+ERROR tests/auto_trade/infra/test_causal_clock_regression.py::test_effect_seal_failure_preserves_committed_source_clock_without_visibility
+ERROR tests/auto_trade/infra/test_causal_clock_regression.py::test_correction_insert_failure_rolls_back_account_close_and_physical_fence
+ERROR tests/auto_trade/infra/test_causal_clock_regression.py::test_exact_effect_retries_do_not_reenter_source_clock_or_advance_fence
+ERROR tests/auto_trade/infra/test_causal_clock_regression.py::test_effect_correction_replay_calls_only_existing_seal_clock
+1 failed, 302 passed, 6 errors in 14.95s

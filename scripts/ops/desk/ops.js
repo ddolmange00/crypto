@@ -74,7 +74,7 @@ function tradeText(value, missing = '미기록') {
 function tradeButton(p) {
   const side = {long:'롱',short:'숏',LONG:'롱',SHORT:'숏'}[p.side] || '방향 미기록';
   const shortId = String(p.position_id).replace(/^scenario-/, '').slice(0,12);
-  return `<button type="button" data-position-id="${esc(p.position_id)}" aria-controls="trade-evidence" aria-pressed="${p.position_id === selectedTradeId}">${esc(p.symbol || '심볼 미기록')} <span class="sub">${esc(side)}</span><span class="evidence-meta">진입 ${esc(fmtDeskTime(p.opened_at))}<br>#${esc(shortId)}</span></button>`;
+  return `<button type="button" data-position-id="${esc(p.position_id)}" aria-controls="trade-evidence" aria-pressed="${p.position_id === selectedTradeId}" title="진입 ${esc(fmtDeskTime(p.opened_at))} · ${esc(p.position_id)}">${esc(p.symbol || '심볼 미기록')} <span class="sub">${esc(side)}</span> <small class="trade-row-id">#${esc(shortId.slice(0,8))}</small></button>`;
 }
 function syncTradeSelection() {
   document.querySelectorAll('#pg-trading button[data-position-id]').forEach(button => {
@@ -92,7 +92,7 @@ function updateTradeJournal() {
     (tradePageError ? `<p class="evidence-missing" role="status">${esc(tradePageError)}${rows.length ? ' · 마지막 조회 기록을 유지합니다.' : ''}</p>` : '') +
     (rows.length
       ? `<div class="xscroll"><table class="journal-table"><tr><th>거래</th><th>청산 이유</th><th>실현 손익</th><th>종결 시각</th></tr>` + rows.map(p =>
-        `<tr class="${p.position_id === selectedTradeId ? 'trade-selected' : ''}"><td>${tradeButton(p)}</td><td>${tradeText(p.exit_reason_label || p.exit_reason, '청산 이유 미기록')}</td><td>${isNum(p.realized_net_pnl) ? fmtQuote(p.realized_net_pnl) : tradeText(null, '손익 미기록')}</td><td>${esc(fmtDeskTime(p.closed_at))}</td></tr>`).join('') + `</table></div>`
+        `<tr class="${p.position_id === selectedTradeId ? 'trade-selected' : ''}"><td>${tradeButton(p)}</td><td><span class="table-reason" title="${esc(p.exit_reason_label || p.exit_reason || '청산 이유 미기록')}">${tradeText(p.exit_reason_label || p.exit_reason, '청산 이유 미기록')}</span></td><td>${isNum(p.realized_net_pnl) ? fmtQuote(p.realized_net_pnl) : tradeText(null, '손익 미기록')}</td><td><time class="trade-row-time">${esc(fmtDeskTime(p.closed_at))}</time></td></tr>`).join('') + `</table></div>`
       : `<p class="evidence-empty">${tradePagePending ? '거래 목록을 읽고 있습니다…' : incomplete ? '조회가 끝나지 않아 이 페이지의 거래를 아직 확정하지 못했습니다.' : tradePageError ? '다시 읽기로 조회를 재시도합니다.' : '이 조회 시점에 종결 거래가 없습니다.'}</p>`) +
     (incomplete ? `<p class="evidence-missing" role="status">조회 미완료 · 마지막 페이지 여부 미확인${journal.reason ? ' · ' + esc(journal.reason) : ''}</p>` : '') +
     `<nav class="journal-pagination" aria-label="종결 거래 페이지"><button type="button" class="btn" data-journal-page="previous" ${tradePage === 0 || tradePagePending ? 'disabled' : ''} aria-label="이전 거래 페이지">← 이전</button>` +
@@ -362,6 +362,7 @@ async function loadTrade() {
       `<div class="cell"><span class="k">진입 상태</span><span class="v sm">${killLine}</span></div>`);
 
     const positions = j.positions_available===true?(j.open_positions || []):[];
+    if ($('performance-positions')) setTradeHTML('performance-positions',deskPanel('현재 운용',positionRowsWidget(positions,j.positions_available===true,j.positions_reason),'<a href="#trading:history">판단·체결 내역 →</a>'));
     const posRows = positions.map(p => {
       const dir = p.direction === 'LONG' || p.direction === 'long' ? '롱'
         : (p.direction === 'SHORT' || p.direction === 'short' ? '숏' : (p.direction || ''));
@@ -535,20 +536,20 @@ async function loadPerf() {
       `${g.markout_final_r != null ? ' · 청산 후 ' + fmtR(g.markout_final_r) : ''}` +
       ` <span style="color:var(--tertiary)">${esc(fmtDeskTime(g.closed_at, {timeOnly:true}))}</span></div>`).join('');
     setIfChanged('perf-left', `
-      <div class="card"><h3>최근 청산</h3><p class="evidence-meta">실 ${s.real_closed ?? MISSING_DISPLAY} · 먼지 ${s.dust_closed ?? MISSING_DISPLAY} · 열림 ${j.open_count ?? MISSING_DISPLAY} · 복기=봇 판정</p>
+      <details class="card" data-fold="performance-exit-reviews"><summary>종결 거래의 봇 복기 <span class="note">실 ${s.real_closed ?? MISSING_DISPLAY} · 먼지 ${s.dust_closed ?? MISSING_DISPLAY} · 열림 ${j.open_count ?? MISSING_DISPLAY}</span></summary>
         ${fills ? `<table><tr><th>심볼</th><th>방향</th><th>net-R</th><th>복기</th><th>사유</th><th>시각</th></tr>${fills}</table>`
-                : emptyState('청산 기록 없음', '표본이 쌓이면 여기에 복기와 함께 표시됩니다.', '')}</div>`);
+                : '<p class="missing">청산 기록 없음</p>'}</details>`);
     const costs = j.costs || {};
     const recent = brief.recent_days || [];
     const recentBasis = (brief.recent_days_denominator || {}).basis || 'KST 달력일(무거래일 포함)';
-    const recentCard = recent.length ? `<div class="card t2"><h3>최근 7 KST 달력일 <span class="note">${esc(recentBasis)}</span></h3><table>` +
+    const recentCard = recent.length ? `<details class="card t2" data-fold="performance-daily-table"><summary>최근 7일 수치 <span class="note">${esc(recentBasis)}</span></summary><table>` +
       `<tr><th>날짜</th><th>청산</th><th>합계 net-R</th></tr>` +
       recent.map(d => `<tr><td>${esc(d.date || MISSING_DISPLAY)} KST</td>` +
         `<td>${calendarMetricDisplay(d, 'count', value => num(value, 0) + '건')}</td>` +
-        `<td>${calendarMetricDisplay(d, 'net_r_sum', fmtR)}</td></tr>`).join('') + `</table></div>` : '';
+        `<td>${calendarMetricDisplay(d, 'net_r_sum', fmtR)}</td></tr>`).join('') + `</table></details>` : '';
     setIfChanged('perf-right',
-      (regrets ? `<div class="card"><h3>오늘 아쉬운 청산</h3>${regrets}</div>`
-               : `<div class="card t3"><h3>오늘 아쉬운 청산</h3><div class="line" style="color:var(--secondary)">오늘 아쉬움 판정 없음</div></div>`)
+      (regrets ? `<details class="card" data-fold="performance-regrets"><summary>오늘 아쉬운 청산</summary>${regrets}</details>`
+               : `<p class="note">오늘 아쉬움 판정 없음</p>`)
       + recentCard + ($('performance-costs') ? '' : costsCard(costs, 't2')));
     setTradeHTML('performance-costs', costsCard(costs, 't2'));
     // strip filled also by charts KPI — base here. 비용 축 4셀은 운영 탭 카드와 **같은 값**
@@ -578,15 +579,10 @@ async function loadRecentTradeAnalysis() {
     if (request !== recentAnalysisRequest) return;
     if (!j.available) throw new Error(j.reason || '최근 종결 거래를 읽지 못했습니다.');
     const rows = (j.closed_positions || []).filter(p => p.position_id).slice(0,3);
-    setTradeHTML('trade-recent-analysis', `<h3>최근 종결 거래 분석</h3>` +
-      (rows.length ? `<div class="recent-analysis-grid">${rows.map(p => `<article class="recent-analysis-card">` +
-        `<h4>${esc(p.symbol || '심볼 미기록')} · ${esc({long:'롱',short:'숏',LONG:'롱',SHORT:'숏'}[p.side] || '방향 미기록')}</h4>` +
-        `<p>${tradeText(p.exit_reason_label || p.exit_reason, '청산 이유 미기록')}</p>` +
-        `<p>실현 손익 ${isNum(p.realized_net_pnl) ? fmtQuote(p.realized_net_pnl) : tradeText(null, '손익 미기록')}</p>` +
-        `<p class="evidence-meta">${esc(fmtDeskTime(p.closed_at))}</p>` +
-        `<a class="btn mini" href="#trading:history" data-journal-open="${esc(p.position_id)}" aria-label="${esc(p.symbol || '거래')} ${esc(p.position_id)} 판단 근거 열기">진입·관리·청산 근거 보기 →</a></article>`).join('')}</div>`
+    setTradeHTML('trade-recent-analysis', `<div class="card"><h3>최근 종결 거래 분석 <a class="note" href="#trading:history">전체 거래내역 →</a></h3>` +
+      (rows.length ? `<div class="xscroll"><table class="recent-analysis-table"><thead><tr><th>거래</th><th>실현 손익</th><th>청산 이유</th><th>종결 시각</th></tr></thead><tbody>${rows.map(p => `<tr><td><a href="#trading:history" data-journal-open="${esc(p.position_id)}" aria-label="${esc(p.symbol || '거래')} ${esc(p.position_id)} 판단 근거 열기"><b>${esc(p.symbol || '심볼 미기록')}</b> <span class="sub">${esc({long:'롱',short:'숏',LONG:'롱',SHORT:'숏'}[p.side] || '방향 미기록')}</span> →</a></td><td>${isNum(p.realized_net_pnl) ? fmtQuote(p.realized_net_pnl) : tradeText(null, '손익 미기록')}</td><td>${tradeText(p.exit_reason_label || p.exit_reason, '청산 이유 미기록')}</td><td>${esc(fmtDeskTime(p.closed_at))}</td></tr>`).join('')}</tbody></table></div>`
         : `<p class="evidence-empty">${j.page_complete === false ? '최근 거래 조회 미완료' : '종결 거래가 쌓이면 실제 기록을 연결합니다.'}</p>`) +
-      (j.page_complete === false || j.scan_complete === false ? '<p class="evidence-missing">조회 미완료 · 확인된 기록만 표시합니다.</p>' : ''));
+      (j.page_complete === false || j.scan_complete === false ? '<p class="evidence-missing">조회 미완료 · 확인된 기록만 표시합니다.</p>' : '')+'</div>');
   } catch (error) {
     if (request === recentAnalysisRequest) setTradeHTML('trade-recent-analysis', `<h3>최근 종결 거래 분석</h3><p class="evidence-missing" role="status">${esc(error.message)}</p>`);
   }
@@ -603,6 +599,6 @@ document.getElementById('perf-period').addEventListener('click', (e) => {
 
 function loadOps() {
   const view = tradingView();
-  if (view === 'performance') return loadPerf();
+  if (view === 'performance') return Promise.all([loadTrade(), loadPerf()]);
   if (view === 'history') return Promise.all([loadTrade(), loadTradePage()]);
 }

@@ -22,6 +22,7 @@ from tests.auto_trade.learn.test_risk_decision_contract import (
     _allowed,
     _record as risk_record,
 )
+from tests.auto_trade.app.test_manage_campaign_execution import campaign
 
 
 def _trace(**overrides) -> ExecutionTraceV1:
@@ -56,6 +57,174 @@ def _trace(**overrides) -> ExecutionTraceV1:
         else OrderKind.MARKET,
     )
     return ExecutionTraceV1(**payload)
+
+
+def _campaign_sources(harness, *, normal=()):
+    at = harness.assembled.ticks._exchange_clock.now()
+    journal = harness.pipeline._campaign_journal
+    return dict(as_of=at, manage_records=normal,
+        execution_traces=harness.assembled.effect_store.read_execution_traces(as_of=at),
+        campaign_records=journal.records_with_inputs(as_of=at))
+
+
+def test_actual_campaign_reduce_joins_source_selection_fill_and_residual_protection(campaign):
+    from auto_trade.manage.journal import build_decision_record
+    from tests.auto_trade.app.test_manage_campaign_execution import _ordinary_reduction, _joint
+    pending = _ordinary_reduction(campaign)
+    normal = build_decision_record(decision=pending.plan.decision, frame=pending.frame,
+        directive=pending.plan.directive, add_intent=None, reason=pending.plan.reason,
+        favorable_r=None, max_favorable_r=None)
+    assert _joint(campaign, pending)["reduced"] == 1
+    sources = _campaign_sources(campaign, normal=(normal,))
+    manifests = build_join_closure_manifests(**sources)
+    root, = (r for r in manifests if r.root_kind == "campaign_manage")
+    assert root.closure_status is ClosureStatus.POSITION_OPEN
+    assert root.fill_event_ids and root.source_decision_id != normal.decision_id
+    assert all(e.status is EdgeStatus.PRESENT for e in root.edges if e.edge in {
+        "campaign_selection", "campaign_target", "normal_manage_source", "campaign_order_identity", "protection_children"})
+    source, = (r for r in manifests if r.root_kind == "manage")
+    assert source.closure_status is ClosureStatus.COMPLETE_NO_EFFECT
+    assert source.fill_event_ids == () and source.client_order_id is None
+    assert any(e.edge == "campaign_refinement" for e in source.edges)
+    assert not any(r.root_kind == "execution_orphan" and r.client_order_id == root.client_order_id for r in manifests)
+    assert build_join_closure_manifests(**sources) == manifests
+    bad = replace(normal, frame_id=normal.frame_id + ":different")
+    bad_root, = (r for r in build_join_closure_manifests(**{**sources, "manage_records": (bad,)}) if r.root_kind == "manage")
+    assert bad_root.closure_status is ClosureStatus.GAP
+
+
+@pytest.mark.parametrize("fault", ["missing", "unsealed", "future", "legacy", "parent", "quantity", "ref", "duplicate"])
+def test_actual_campaign_reduce_requires_exact_visible_selection(campaign, fault):
+    from tests.auto_trade.app.test_manage_campaign_execution import _ordinary_reduction, _joint
+    assert _joint(campaign, _ordinary_reduction(campaign))["reduced"] == 1
+    sources = _campaign_sources(campaign)
+    records = sources["campaign_records"]
+    snapshot, receipt = records[0]
+    traces = list(sources["execution_traces"])
+    index = next(i for i, t in enumerate(traces) if t.action is OrderAction.REDUCE)
+    trace = traces[index]
+    expected = ClosureStatus.CONFLICT
+    if fault == "missing":
+        records, expected = (), ClosureStatus.GAP
+    elif fault in {"unsealed", "future", "legacy"}:
+        kwargs = ({"visible_at": None} if fault == "unsealed" else
+            {"visible_at": sources["as_of"] + timedelta(seconds=1)} if fault == "future" else
+            {"selection_digest": None})
+        records = ((snapshot, replace(receipt, **kwargs)),)
+        expected = ClosureStatus.LEGACY_UNVERIFIED if fault == "legacy" else ClosureStatus.GAP
+    elif fault == "parent":
+        traces[index] = replace(trace, position_id="foreign-physical-parent", position_open=False)
+    elif fault == "quantity":
+        traces[index] = replace(trace, requested_quantity=trace.requested_quantity * 2)
+    elif fault == "ref":
+        traces[index] = replace(trace, campaign_dispatch_ref=replace(trace.campaign_dispatch_ref,
+            campaign_revision=trace.campaign_dispatch_ref.campaign_revision + 1))
+        expected = ClosureStatus.GAP
+    else:
+        traces.append(replace(trace, client_order_id=trace.client_order_id + ":duplicate"))
+    results = build_join_closure_manifests(**{**sources, "campaign_records": records, "execution_traces": traces})
+    root = next(r for r in results if r.root_kind == "campaign_manage" and r.client_order_id == trace.client_order_id)
+    assert root.closure_status is expected
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_actual_campaign_add_preserves_risk_root_and_original_intent_lineage(campaign, monkeypatch, resume):
+    from tests.auto_trade.app.test_manage_campaign_execution import (
+        _commit_unexecuted_add, _pending, _joint, _advance, _add_traces,
+    )
+    campaign.pipeline._risk_decision_store = campaign.assembled.ticks._manage_pipeline._risk_decision_store
+    assert campaign.pipeline._risk_decision_store is not None
+    if resume:
+        _commit_unexecuted_add(campaign, monkeypatch, _pending(campaign))
+        _advance(campaign)
+    assert _joint(campaign, _pending(campaign, with_add=not resume))["added"] == 1
+    sources = _campaign_sources(campaign)
+    sources["risk_records"] = campaign.pipeline._risk_decision_store.records()
+    results = build_join_closure_manifests(**sources)
+    trace, = _add_traces(campaign)
+    root, = (r for r in results if r.client_order_id == trace.client_order_id)
+    assert root.root_kind == "risk" and root.closure_status is ClosureStatus.POSITION_OPEN
+    assert root.source_decision_id == trace.source_decision_id
+    assert any(e.edge == "campaign_add_origin" and e.status is EdgeStatus.PRESENT for e in root.edges)
+    assert sum(t == trace.fill_event_ids for t in (r.fill_event_ids for r in results)) == 1
+    # Passing a later cut cannot invalidate accepted history when its intent expires.
+    later = build_join_closure_manifests(**{**sources, "as_of": sources["as_of"] + timedelta(days=1)})
+    assert next(r for r in later if r.client_order_id == trace.client_order_id).semantic_digest == root.semantic_digest
+    if resume:
+        missing_origin = tuple(pair for pair in sources["campaign_records"]
+            if pair[1].revision != trace.campaign_dispatch_ref.origin_revision)
+        bad = build_join_closure_manifests(**{**sources, "campaign_records": missing_origin})
+        assert next(r for r in bad if r.client_order_id == trace.client_order_id).closure_status is ClosureStatus.GAP
+
+
+def test_actual_unexecuted_campaign_selection_is_retained_as_pending(campaign, monkeypatch):
+    from tests.auto_trade.app.test_manage_campaign_execution import _commit_unexecuted_add, _pending
+    _commit_unexecuted_add(campaign, monkeypatch, _pending(campaign))
+    sources = _campaign_sources(campaign)
+    result, = (r for r in build_join_closure_manifests(**sources) if r.root_kind == "campaign_selection")
+    assert result.closure_status is ClosureStatus.PENDING_EXECUTION
+    assert not result.fill_event_ids and result.client_order_id is None
+
+
+@pytest.mark.parametrize("fault", ["half_stop_and_echo", "missing_stop", "duplicate_fill_owner"])
+def test_actual_campaign_protection_matches_independent_physical_residual(campaign, fault):
+    from tests.auto_trade.app.test_manage_campaign_execution import _ordinary_reduction, _joint
+    assert _joint(campaign, _ordinary_reduction(campaign))["reduced"] == 1
+    sources = _campaign_sources(campaign)
+    traces = sources["execution_traces"]
+    child, = (t for t in traces if t.action is OrderAction.PROTECT and t.order_kind is OrderKind.STOP_MARKET
+              and t.projection_status == "new")
+    if fault == "half_stop_and_echo":
+        traces = tuple(replace(t, requested_quantity=child.requested_quantity / 2)
+            if t.client_order_id == child.client_order_id else replace(t, active_protection_quantities=tuple(
+                (coid, quantity / 2 if coid == child.client_order_id else quantity)
+                for coid, quantity in t.active_protection_quantities)) for t in traces)
+    elif fault == "missing_stop":
+        traces = tuple(replace(t, active_protection_quantities=()) for t in traces
+                       if t.client_order_id != child.client_order_id)
+    else:
+        filled = next(t for t in traces if t.action is OrderAction.ENTRY and t.fill_event_ids)
+        traces += (replace(filled, client_order_id=filled.client_order_id + ":foreign-owner"),)
+    root, = (r for r in build_join_closure_manifests(**{**sources, "execution_traces": traces})
+             if r.root_kind == "campaign_manage")
+    assert root.closure_status is ClosureStatus.CONFLICT
+    coverage, = (e for e in root.edges if e.edge == "residual_protection_quantity")
+    assert coverage.status is EdgeStatus.CONFLICT
+    assert not any(e.edge == "protection_children" and e.status is EdgeStatus.PRESENT for e in root.edges)
+
+
+def test_actual_add_missing_risk_root_remains_pending_until_capture_proves_it(campaign):
+    from types import SimpleNamespace
+    from tests.auto_trade.app.test_manage_campaign_execution import _pending, _joint, _add_traces
+    assert _joint(campaign, _pending(campaign))["added"] == 1
+    trace, = _add_traces(campaign)
+    roots = read_join_closure_manifests(as_of=campaign.assembled.ticks._exchange_clock.now(),
+        risk_store=SimpleNamespace(records=lambda: ()), decision_journal=SimpleNamespace(records=lambda: ()),
+        effect_store=campaign.assembled.effect_store, campaign_journal=campaign.pipeline._campaign_journal)
+    result, = (r for r in roots if r.client_order_id == trace.client_order_id)
+    assert result.closure_status is ClosureStatus.PENDING_CROSS_WAL
+    assert any(e.edge == "decision_or_risk_root" and e.status is EdgeStatus.PENDING for e in result.edges)
+
+
+def test_partial_quantity_stop_uses_remaining_protection_quantity():
+    # Typed PIT input for a quantity stop. The current app emits close-position
+    # stops, whose actual writer correctly refuses a partial close.
+    entry = _trace(fill_event_ids=("entry-fill",), cumulative_filled_quantity=.75,
+        requested_quantity=.75, position_open=True, state_clock_quality="pit_complete",
+        active_protection_quantities=(("quantity-stop", .75),))
+    stop = _trace(client_order_id="quantity-stop", action=OrderAction.PROTECT,
+        order_kind=OrderKind.STOP_MARKET, source_decision_id=None,
+        source_intent_id="quantity-stop-intent", source_reservation_id=None, actual_reservation_id=None,
+        parent_client_order_id=entry.client_order_id, projection_status="partially_filled",
+        fill_event_ids=("partial-stop-fill",), cumulative_filled_quantity=.25,
+        requested_quantity=.75, position_open=True, state_clock_quality="pit_complete")
+    roots = build_join_closure_manifests(as_of=BASE, execution_traces=(entry, stop),
+        risk_records=(_allowed(quantity=.75, notional=75, risk_cash=7.5, initial_margin=15),))
+    root, = (r for r in roots if r.root_kind == "risk")
+    assert root.closure_status is ClosureStatus.POSITION_OPEN
+    edge, = (e for e in root.edges if e.edge == "residual_protection_quantity")
+    assert edge.status is EdgeStatus.PRESENT
+    assert "physical_remaining=0.5;active_stop_remaining=0.5" == edge.reason
 
 
 def test_refused_risk_root_closes_without_an_effect() -> None:
@@ -110,6 +279,9 @@ def test_open_funded_parent_requires_exact_active_protection_topology() -> None:
         source_intent_digest="intent-digest-1",
         fill_event_ids=("fill-1",),
         position_open=True,
+        requested_quantity=0.75,
+        cumulative_filled_quantity=0.75,
+        state_clock_quality="pit_complete",
         active_protection_quantities=(("protect-1", 0.75),),
     )
     child = _trace(
@@ -619,7 +791,14 @@ def test_completed_partial_reduce_joins_exact_multi_parent_protection_topology()
         fill_event_ids=("reduce-fill",),
         projection_status="filled",
         position_open=True,
+        requested_quantity=0.25,
+        cumulative_filled_quantity=0.25,
+        state_clock_quality="pit_complete",
     )
+    funded = tuple(_trace(client_order_id=coid, source_decision_id=None,
+        position_id=record.position_id, fill_event_ids=(coid + ":fill",),
+        requested_quantity=quantity, cumulative_filled_quantity=quantity,
+        state_clock_quality="pit_complete") for coid, quantity in (("entry-a", 0.8), ("entry-b", 0.2)))
     children = tuple(
         _trace(
             client_order_id=item.protective_client_order_id,
@@ -646,7 +825,7 @@ def test_completed_partial_reduce_joins_exact_multi_parent_protection_topology()
         for item in build_join_closure_manifests(
             as_of=BASE,
             manage_records=(record,),
-            execution_traces=(reduce_trace, *children),
+            execution_traces=(reduce_trace, *funded, *children),
         )
         if item.root_kind == "manage"
     )
@@ -661,7 +840,7 @@ def test_completed_partial_reduce_joins_exact_multi_parent_protection_topology()
         for item in build_join_closure_manifests(
             as_of=BASE,
             manage_records=(record,),
-            execution_traces=(reduce_trace, swapped_parent, children[1]),
+            execution_traces=(reduce_trace, *funded, swapped_parent, children[1]),
         )
         if item.root_kind == "manage"
     )

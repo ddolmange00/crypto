@@ -51,6 +51,32 @@ component: 11_replay
 
 ---
 
+## 2026-09-11 — 반복 입력 캐시의 실제 비용
+
+S12 tail 한 쌍은1,149.828초가 걸렸다. 후속 재생 비용을 줄이기 위해 Sol이 실제 ETH 확정봉36좌표를
+조사했다. ADX1,764요청은49내용 키, Hurst36요청은2입력으로 반복됐다. 처음의 짧은 동일 객체
+측정은 ADX 후보 계산량을 줄였지만 전체 probe가 마지막 import assertion에서 실패했다.
+원 자료와 한계를 [S06 조사](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s06_profile/results.md)에 보존했다.
+
+이후 ADX 후보는 정수/실수의 동일 dataclass 키가 다른 산술 결과를 반환하는 반례와, 계산에 쓰지 않는
+메타데이터의 해시 불가 반례를 교정했다. 관련1,285검사와 실제 생애 동일성은 통과했지만 새 봉 객체를
+포함한3교대 CPU 비교는 일관된 이득을 보이지 않았고 캐시 포화 추적 메모리는약34.8MB였다.
+따라서 해당 캐시는 원본·해시·검증을 보존한 뒤 기각했다. **산술 호출 감소가 전체 비용 감소를 보장하지
+않으며**, 캐시만 끈 대조에도 새 검사가 남으면 원 구현 대비 개선 폭을 과장할 수 있다.
+[비교 원 출력](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s06_profile/adx_cache/sol_validation.json).
+
+다음 한정 후보는 Hurst의 실제 계산 입력인 로그수익률 튜플과 유효 lag만 재사용하는128키 캐시다.
+입력의 가격형·봉 메타데이터 대신 기존 `math.log`가 산출한 값을 키로 삼고 원 R/S 산술은 유지한다.
+채택 판단은 같은 새 객체·고정36좌표에서 원 함수와의 CPU·전체 결과·메모리를 별도 대조한다.
+초기 색인·배치 병렬·전체 리플레이 가속률은 이 순수 계산 측정의 증거 범위 밖이다.
+
+실행 후 Hurst 후보를 채택했다. 원 구현/캐시 CPU초는0.390625/0.3125,
+0.53125/0.3125,0.765625/0.578125로3쌍 모두 감소했다. 매번 새 봉·숫자·datetime을 생성하며
+조건 전체와 raw ADX/Hurst 비트가 같았고, R/S 실제 계산36→2회였다. 128키 포화 추적 할당은
+2,062,352bytes(원 실행의128삽입 시점)이며 전체 RSS 보장은 아니다. 독립9체크와 관련1,267검사가
+통과했고, 생애 재생의 실제 체결·관리·복기·excursion도 동일했다. 원 R/S·Anis-Lloyd·ADX 산술은
+바꾸지 않았다. [원 출력](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s06_profile/hurst_cache/sol_validation.json).
+
 ## 2026-09-09 — S06 baseline (S05 후, lead, cProfile tottime 기준)
 
 **측정 조건**: `ETHUSDT_2026-08-02_2026-08-31_02afe139a22d`, step 5m, warmup 6048, `max_ticks=240`,
@@ -231,3 +257,25 @@ BTC+ETH+SOL 5년 데이터셋(교집합 창), 5m, warmup 6048, max_ticks 60, `%T
 **구현 A 고정**: worktree+PYTHONPATH → `runtime_source_content_digest` 가 패키지 루트 해시(`driver.py:241-245`)라 A/B 자동 분리 · 걸림돌 = pre-S03 트리엔 S04 하니스가 없어 **하이브리드 트리(pre-S03 결정코드 + 교정 S04 하니스)** 필요, S01/S02 차이 교란 주의 · 동률 키(`scenario_id` 내용 해시가 정책에 따라 변함) 별도 명시.
 **테스트**: 유지 = byte-identity·체결 oracle·부분→완전·`test_acceptance_trials_pit.py:102,170,202` · 승격 = `test_driver.py:2278,2320` 을 값 검증으로 · 재표현 = `test_report.py:1380-1430` census 4상태(pending) · 신규 = W_d 손계산·로더 전 접근 차단·캠페인 ID/별칭 회피 불가.
 **미확인**: 리플레이 창에서 240 post-exit 마크 축적 여부 · `funding_complete` 뒤집힘 시점 · 실런 0행 원인 분해(성숙 vs funding vs census skip).
+
+## 2026-09-11 S12 통계 원값과 실행 준비
+
+현행 `DailyEquityPoint.as_document`와 `ArmResult.as_document`의 log_return 반올림은 직접 원값
+왕복 정밀도를 잃었다. 실제 native runner는 upstream에서 이미 반올림된 값으로 판정하므로
+"기본 runner의 저장 판정 불일치"라는 일반화는 기각했다. 통계용 두 직렬화 지점만 원 float를
+보존하도록 보완했으며 금융 표시값과 파산 `-inf`는 유지했다. 실제 일별 계좌 생산자→JSON→arm→
+paired→문서→재계산101개 회귀가 통과했다. 미세 합성 수익률은 정밀도 fixture이며 경제 우위 증거가 아니다.
+[실행·원값·red/green](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/precision_fix_20260911_report.md).
+
+후속 S12 A/B 소스는 전체 회귀 중인 동일 snapshot에서 각329파일로 준비했다. A는 최종 passive
+선택만 taker로 치환하고 comparison/candidate·위험/측정·공유자본 경로를 보존하며, B는 원본이다.
+기존 순수12벡터/arm에서 단일 차이를 확인했다. 새 데이터 개방·historical trial은 아직0건이다.
+[준비된 소스·단일 패치·원 출력](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_arms/preparation.json).
+
+
+최종 통합 검증: **엔진7865 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 통계 원값 보존과 경제적 승격은 별개다. [최종 증거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md).
+
+
+### 2026-09-11 정확한 자정 시작의 첫 평가일 손익 소실
+
+independent quant가 instant/coordinate 혼동을 재현했다. 7일의 첫날−100이 baseline9900에 흡수돼 6개0수익률이 되며, 종료−1ms에서도 창 밖 자정을 포함했다. 공통report의 한 함수로 교정했다. 실제 funding의 격자밖11좌표도 전진축 cap에 포함해야 정확한 종료에 도달한다. 엔진7926 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일. 로컬DeepSeek의 좌표변환−1 제거 주장은 동일 결함을 복원하므로 기각했다. [근거](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md).

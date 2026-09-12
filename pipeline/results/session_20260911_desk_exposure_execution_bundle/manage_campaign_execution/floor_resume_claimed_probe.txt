@@ -1,0 +1,140 @@
+{
+  "fixture_db": "C:\\Users\\ddolm\\orca\\crypto\\.tmp\\dx-cash-audit\\floor-resume-claimed-6creerth\\runtime.sqlite3",
+  "origin_intent": {
+    "add_band": [
+      63000.0,
+      64500.0
+    ],
+    "cell_key": {
+      "regime": "trend",
+      "side": "long",
+      "strategy_id": "A_pullback_swing",
+      "style": "swing"
+    },
+    "created_at": "2026-07-18T12:06:00+00:00",
+    "decision_id": "manage-4f87971575bcc758435ff3ad",
+    "expires_at": "2026-07-18T12:11:00+00:00",
+    "idempotency_key": "mng-2d62fd4205cb8b995b9db9e1",
+    "ladder_entry_near_edge": null,
+    "leg_id": "leg-1",
+    "manage_intent_id": "mngi-ed30ed187dfb3969ddd42c0c",
+    "max_add_quantity": null,
+    "payload_digest": "2f59243ab3af5bc237fd1e04a70c0914ff66335258dc5a487283b60e2e1ea727",
+    "planned_add_leg_id": "add-leg-2",
+    "position_id": "scenario-a2300aaaef54656bba5d:leg-1:BTCUSDT:long",
+    "position_version": 1,
+    "scenario_id": "scenario-a2300aaaef54656bba5d",
+    "side": "long",
+    "symbol": "BTCUSDT",
+    "target_near_edge": null
+  },
+  "original_quantity_cap": 0.19993853007192205,
+  "stages": {
+    "claimed": {
+      "outbox": [
+        {
+          "state": "claimed",
+          "reason": "claimed"
+        }
+      ],
+      "reservation": [
+        {
+          "state": "reserved",
+          "expires_at": "2026-07-18T12:06:05+00:00",
+          "risk_cash": 172.50000000000003
+        }
+      ],
+      "add_fills": [],
+      "attempts": [
+        {
+          "client_order_id": "mng-add:mngi-ed30ed187dfb3969ddd42c0c",
+          "state": "claimed"
+        }
+      ]
+    },
+    "joint_restart_totals": {
+      "flattened": 0,
+      "reduced": 0,
+      "rearmed": 0,
+      "partial": 0,
+      "added": 0
+    },
+    "after_joint_restart": {
+      "outbox": [
+        {
+          "state": "claimed",
+          "reason": "claimed"
+        }
+      ],
+      "reservation": [
+        {
+          "state": "reserved",
+          "expires_at": "2026-07-18T12:06:05+00:00",
+          "risk_cash": 172.50000000000003
+        }
+      ],
+      "add_fills": [],
+      "attempts": [
+        {
+          "client_order_id": "mng-add:mngi-ed30ed187dfb3969ddd42c0c",
+          "state": "claimed"
+        }
+      ]
+    },
+    "direct_old_attempt_result": false,
+    "after_direct_old_attempt": {
+      "outbox": [
+        {
+          "state": "denied",
+          "reason": "exposure target revision changed"
+        }
+      ],
+      "reservation": [
+        {
+          "state": "released",
+          "expires_at": "2026-07-18T12:06:05+00:00",
+          "risk_cash": 172.50000000000003
+        }
+      ],
+      "add_fills": [],
+      "attempts": [
+        {
+          "client_order_id": "mng-add:mngi-ed30ed187dfb3969ddd42c0c",
+          "state": "denied"
+        }
+      ]
+    },
+    "direct_next_attempt_result": true,
+    "after_direct_next_attempt": {
+      "outbox": [
+        {
+          "state": "denied",
+          "reason": "exposure target revision changed"
+        }
+      ],
+      "reservation": [
+        {
+          "state": "released",
+          "expires_at": "2026-07-18T12:06:05+00:00",
+          "risk_cash": 172.50000000000003
+        }
+      ],
+      "add_fills": [
+        {
+          "quantity": 0.069,
+          "fee_quote": 0.0
+        }
+      ],
+      "attempts": [
+        {
+          "client_order_id": "mng-add:mngi-ed30ed187dfb3969ddd42c0c",
+          "state": "denied"
+        },
+        {
+          "client_order_id": "mng-add:mngi-ed30ed187dfb3969ddd42c0c:attempt-1",
+          "state": "claimed"
+        }
+      ]
+    }
+  }
+}

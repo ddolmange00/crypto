@@ -85,7 +85,9 @@ def test_session_bootstrap_emits_utf8_when_windows_inherited_cp949():
     assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
     rendered = result.stdout.decode("utf-8")
     assert "Session Bootstrap" in rendered
-    assert "Phase 2" in rendered
+    # The active-phase label follows PHASE.md (currently "V2 rebuild"), so assert the field
+    # itself rather than a phase name that changes as the board advances.
+    assert "Active Phase:" in rendered
 
 
 def test_session_bootstrap_json_emits_utf8_when_windows_inherited_cp949():

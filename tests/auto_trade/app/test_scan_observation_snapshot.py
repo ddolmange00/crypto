@@ -79,6 +79,72 @@ def test_scan_records_observation_summary(tmp_path) -> None:
     assert any(node["kind"] == "vpvr_poc" for node in levels["nodes"])
 
 
+def test_scan_publishes_same_market_evidence_to_registry_thesis_and_durable_history(tmp_path):
+    from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
+    from auto_trade.observe.quality import FreshnessPolicy
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3", knowledge_clock=lambda: BASE)
+    scenarios = SqliteScenarioStore(tmp_path / "scenario.sqlite3", knowledge_clock=lambda: BASE)
+    registry = CoherentSnapshotRegistry(FreshnessPolicy(90., 90.))
+    pipeline = ScanPipeline(source=fake_source(), assembly=fake_materializing_assembly(),
+        config=_config(), clock=clock, monotonic=lambda: 0., observation_snapshot_store=obs,
+        scenario_store=scenarios, snapshot_registry=registry)
+    try:
+        report = asyncio.run(pipeline.run_scan(_tick()))
+        assert report.total_materialized > 0
+        state = obs.latest_market_evidence("BTCUSDT", as_of=BASE)
+        assert state is not None
+        assert registry.latest()["BTCUSDT"].market_evidence.digest == state.digest
+        hypotheses = scenarios.read_hypotheses("BTCUSDT", as_of=BASE)
+        assert hypotheses
+        assert all(item.source_state_digest == state.digest for item in hypotheses)
+        with sqlite3.connect(tmp_path / "scenario.sqlite3") as db:
+            rows = db.execute("SELECT candidate_json FROM scenarios").fetchall()
+            assert rows
+            assert all("market_state:"+state.digest in json.loads(row[0])["thesis_plan"]["evidence_refs"] for row in rows)
+        asyncio.run(pipeline.run_scan(_tick()))
+        with sqlite3.connect(tmp_path / "obs.sqlite3") as db:
+            assert db.execute("SELECT count(*) FROM market_evidence_states").fetchone()[0] == 1
+        with sqlite3.connect(tmp_path / "scenario.sqlite3") as db:
+            assert db.execute("SELECT count(*) FROM hypothesis_sets").fetchone()[0] == 1
+    finally:
+        scenarios.close()
+        obs.close()
+
+
+def test_scan_keeps_same_watermark_condition_revisions_and_their_witnesses(tmp_path):
+    from auto_trade.observe.models import condition_witnesses_from_json
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+    from auto_trade.observe.quality import ReceptionStatus
+
+    store = SqliteObservationSnapshotStore(tmp_path / "observations.sqlite3", knowledge_clock=lambda: BASE)
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (BASE - timedelta(minutes=2)).timestamp()
+    pipeline = _pipeline(store)
+    pipeline._force_order_collector = collector
+    try:
+        asyncio.run(pipeline.run_scan(_tick()))
+        first = store.latest("BTCUSDT", as_of=BASE)
+        first_fact = condition_witnesses_from_json(first.condition_witnesses_json)["liquidation_cascade"]
+        assert first_fact.usable and first_fact.reception_status is ReceptionStatus.NO_EVENT
+        # A disconnected read at exactly the same capture/watermark is a new frame.
+        collector._covered_since_wall = None
+        asyncio.run(pipeline.run_scan(_tick()))
+        second = store.latest("BTCUSDT", as_of=BASE)
+        second_fact = condition_witnesses_from_json(second.condition_witnesses_json)["liquidation_cascade"]
+        assert not second_fact.usable
+        assert second_fact.observation.connected is False
+        assert first.observed_at == second.observed_at and first.frame_id != second.frame_id
+        assert second.visible_at == BASE
+        asyncio.run(pipeline.run_scan(_tick()))
+        with sqlite3.connect(tmp_path / "observations.sqlite3") as db:
+            assert db.execute("SELECT COUNT(*) FROM observation_snapshots").fetchone()[0] == 2
+            assert db.execute("SELECT frame_id FROM observation_snapshots ORDER BY seq").fetchall() == [
+                (first.frame_id,), (second.frame_id,)]
+    finally:
+        store.close()
+
+
 def test_scan_persists_valid_index_price_without_deriving_a_signal(tmp_path) -> None:
     class IndexPriceTransport(FakeScanTransport):
         def fetch(self, request):

@@ -614,17 +614,8 @@ class RuntimeStatusFormatter:
         if con is None:
             return "시장: observation_snapshots 없음"
         try:
-            # latest per symbol
-            rows = con.execute(
-                """
-                SELECT s.symbol, s.observed_at, s.mark_price, s.data_health, s.regime, s.overlays
-                FROM observation_snapshots s
-                INNER JOIN (
-                  SELECT symbol, MAX(seq) AS max_seq FROM observation_snapshots GROUP BY symbol
-                ) t ON s.symbol = t.symbol AND s.seq = t.max_seq
-                ORDER BY s.symbol
-                """
-            ).fetchall()
+            from auto_trade.infra.observation_snapshots import latest_observation_rows
+            rows = latest_observation_rows(con)
         except sqlite3.Error as exc:
             con.close()
             return f"시장 읽기 실패: {_esc(exc)}"
@@ -867,10 +858,9 @@ class RuntimeStatusFormatter:
         if con is None:
             return "\n📡 시장 관측: 스냅샷 DB 없음\n"
         try:
-            row = con.execute(
-                "SELECT MAX(observed_at) AS m FROM observation_snapshots"
-            ).fetchone()
-            m = row["m"] if row else None
+            from auto_trade.infra.observation_snapshots import latest_observation_rows
+            rows = latest_observation_rows(con)
+            m = max((row["observed_at"] for row in rows), default=None)
         except sqlite3.Error:
             con.close()
             return "\n📡 시장 관측: 읽기 실패\n"
@@ -897,14 +887,8 @@ class RuntimeStatusFormatter:
         if con is None:
             return {}
         try:
-            rows = con.execute(
-                """
-                SELECT s.symbol, s.mark_price FROM observation_snapshots s
-                INNER JOIN (
-                  SELECT symbol, MAX(seq) AS max_seq FROM observation_snapshots GROUP BY symbol
-                ) t ON s.symbol=t.symbol AND s.seq=t.max_seq
-                """
-            ).fetchall()
+            from auto_trade.infra.observation_snapshots import latest_observation_rows
+            rows = latest_observation_rows(con)
             return {str(r["symbol"]): float(r["mark_price"]) for r in rows if r["mark_price"] is not None}
         except sqlite3.Error:
             return {}

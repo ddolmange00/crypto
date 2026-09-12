@@ -39,6 +39,10 @@ from tests.auto_trade.app.test_manage_add_execution import (
     _add_intent,
     _add_pipeline,
     _run_add,
+    # The ADD helpers above are built against THIS parent: a small initial leg that leaves
+    # room in the first root budget, so the sized add clears the meaningful-unit floor
+    # (``add_below_min_unit``). A default-limit parent leaves only dust for the add.
+    _open_bracketed_position as _open_add_sized_position,
 )
 from tests.auto_trade.app.test_shadow_e2e_smoke import _build
 
@@ -167,7 +171,7 @@ def test_restart_with_fully_protected_position_reaches_ready(tmp_path) -> None:
 
 
 def test_boot_rearm_restores_orphaned_add_protection_to_ready(tmp_path) -> None:
-    assembled, _intent, coid, _ep = _open_bracketed_position(tmp_path)
+    assembled, _intent, coid, _ep = _open_add_sized_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, pipeline, _add_intent(before)) is True
@@ -204,7 +208,7 @@ def test_boot_rearm_restores_orphaned_add_protection_to_ready(tmp_path) -> None:
 def test_boot_rearm_is_crash_idempotent(tmp_path) -> None:
     # A re-boot BEFORE promotion (same position_version + stop) re-derives the SAME boot key ->
     # the stop_coid already exists -> no double-arm, still ready.
-    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled, _intent, _coid, _ep = _open_add_sized_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, pipeline, _add_intent(before)) is True
@@ -249,7 +253,7 @@ def test_boot_rearm_is_crash_idempotent(tmp_path) -> None:
 
 
 def test_boot_rearm_store_fault_stays_degraded_fail_closed(tmp_path, monkeypatch) -> None:
-    assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled, _intent, _coid, _ep = _open_add_sized_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, pipeline, _add_intent(before)) is True

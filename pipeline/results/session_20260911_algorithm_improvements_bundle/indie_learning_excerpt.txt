@@ -1,0 +1,90 @@
+Source: learn/attribution.py. ENTRY actions=entry,add; EXIT actions=reduce,protect. Current source excerpt; remaining path ratio intentionally unavailable.
+
+def quantity_reconciles(exit_quantity: float, entry_quantity: float) -> bool:
+    """True when total exit quantity reconciles to total entry quantity within the shared closure
+    tolerance. Symmetric: rejects both under-exit and over-exit (an over-exit is an inconsistent
+    lifecycle that must never bias statistics on either plane)."""
+    return math.isclose(
+        exit_quantity,
+        entry_quantity,
+        rel_tol=QUANTITY_RECONCILE_TOLERANCE,
+        abs_tol=QUANTITY_RECONCILE_TOLERANCE,
+    )
+
+class CashCapture:
+    """Versioned evidence for terminal net cash / peak liquidatable net cash.
+
+    The current fill reader proves terminal economics only. Neither decision EntryR extrema nor
+    post-exit marks carry the held quantity, executable depth and settled/accrued costs at each
+    in-trade instant. Consequently this producer cannot claim an available path ratio, even without
+    ADD. Terminal cash remains useful evidence; it must not stand in for an unobserved path maximum.
+    """
+
+    reason: str
+    terminal_net_pnl: Optional[float] = None
+    coverage: str = "unavailable"
+    metric_version: str = "cash_capture.v1"
+    basis: str = "position_lifecycle_net_cash_quote"
+    status: str = "unavailable"
+    ratio: Optional[float] = None
+
+def derive_cash_capture(fills: Sequence[ShadowFillRecord]) -> CashCapture:
+    """Audit the existing lifecycle cash contract without manufacturing an executable price path.
+
+    Terminal cash is sum(exit net_pnl), including allocated funding and signed fees/rebates once,
+    independent of R availability. Verify closure, unique source identity and the fill accounting
+    equation (effect_store's allocation contract). No mutation, historical recomputation or policy
+    input. An actual path producer would require a new metric version and its own coverage proof.
+    """
+    if not fills:
+        return CashCapture("position_not_closed")
+    if (len({f.position_id for f in fills}) != 1
+            or len({f.event_id for f in fills}) != len(fills)
+            or any(not f.event_id or not f.position_id for f in fills)):
+        return CashCapture("fill_identity_invalid")
+    if any(f.action not in _ENTRY_ACTIONS + _EXIT_ACTIONS
+           or not _finite(f.quantity) or f.quantity <= 0 for f in fills):
+        return CashCapture("fill_quantity_invalid")
+    entries = tuple(f for f in fills if f.action in _ENTRY_ACTIONS)
+    exits = tuple(f for f in fills if f.action in _EXIT_ACTIONS)
+    entry_quantity = sum(f.quantity for f in entries)
+    exit_quantity = sum(f.quantity for f in exits)
+    if not _finite(entry_quantity) or not _finite(exit_quantity):
+        return CashCapture("fill_quantity_invalid")
+    if not entries or not exits or not quantity_reconciles(exit_quantity, entry_quantity):
+        return CashCapture("position_not_closed")
+    if not all(f.funding_complete is True for f in exits):
+        return CashCapture("funding_incomplete")
+    if (any(not _finite(f.fee_quote) for f in fills)
+            or any(not _finite(value) for f in exits for value in (
+                f.realized_pnl, f.net_pnl, f.allocated_entry_fee_quote, f.allocated_funding_quote,
+            ))):
+        return CashCapture("terminal_cash_missing")
+    # Same-currency arithmetic only; tolerances admit floating-point allocation noise, not a
+    # mismatched risk denominator. Signed entry fees may be rebates and must not be clipped.
+    try:
+        if not math.isclose(
+            math.fsum(f.fee_quote for f in entries),
+            math.fsum(f.allocated_entry_fee_quote for f in exits), rel_tol=1e-9, abs_tol=1e-9,
+        ) or any(not math.isclose(
+            float(f.net_pnl),
+            math.fsum((f.realized_pnl, -f.fee_quote, -f.allocated_entry_fee_quote,
+                       f.allocated_funding_quote)), rel_tol=1e-9, abs_tol=1e-9,
+        ) for f in exits):
+            return CashCapture("terminal_cash_does_not_reconcile")
+        terminal = math.fsum(float(f.net_pnl) for f in exits)
+    except OverflowError:
+        return CashCapture("terminal_cash_missing")
+    if not _finite(terminal):
+        return CashCapture("terminal_cash_missing")
+    return CashCapture(
+        reason="liquidatable_cash_path_not_recorded", terminal_net_pnl=terminal,
+        coverage="terminal_only",
+    )
+
+def _finite(value: object) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+    )

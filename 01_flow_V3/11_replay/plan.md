@@ -189,5 +189,130 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 ## V2 rebuild S06 인수 (2026-09-09)
 
 - [x] 확정봉 히스토그램 캐시의 체결·관리·복기·excursion 전 행 동일성 보강, 실재생 2 passed.
-- [ ] ADX/Hurst·초기 색인·배치 병렬화 후보의 전후 측정. 기존 메모 가속과 분리된 잔여다.
+- [x] ADX/Hurst 후보 전후 측정 — 09-11 ADX 전체 봉 캐시는 기각·원복, Hurst 로그수익률 캐시는 결과 동일·3교대 CPU 감소를 확인해 채택했다. 관련1,267검증과 독립9체크 통과.
+- [~] 초기 색인·배치 병렬화 — 기존 loader 좌표 재사용으로 transport 중복 복사를 제거하고 batch `workers=1/2`를 구현했다. 동결 bounded 결과 동일성은 확인했으며, 전체 historical 병렬 재생·가속률 측정은 잔여다.
 - 근거: [S06 세션](../../pipeline/results/session_20260909_s06_replay_acceleration.md).
+
+### 09-13 초기 색인·batch bounded 검증 인수
+
+lead의 격리 동결 로컬 oracle은 **2 passed, 30 deselected in141.32s**다. 소스·테스트 **695파일**의 manifest가 실행 전후 일치했고 09-13 읽기 전용 재해시에서도 변경0이다. Native spawn fixture의 순차/2-worker 결과·예외 동일성, 기존/새 색인 scripted dataset의 실제 진입·청산 및 run_id/report/fills/manage/exit review/excursion 동일성을 확인했다. 진행 소스 변경으로 run_id가 달랐던 초기 실패 영수증은 보존했으며 oracle을 약화하지 않았다.
+
+기존 loader/cache를 재사용하는 범위이며 새 cache 계층을 추가하지 않았다. **실제 다중 전략 historical 병렬 재생의 전체 wall/CPU/RAM·전체 가속률은 미측정**이다. 국소 초기 색인 비용 감소나 fixture141.32초를 전체 재생 배속으로 해석하지 않는다. S12 원본 실행·동결 arm을 변경하거나 새 heavy replay를 시작한 증거 갱신이 아니다.
+[bounded 결과와 한계](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/s06_acceleration/results.md) · [2개 oracle 출력](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/s06_acceleration/oracle_20260911T161222Z/result.txt) · [695파일 동결 영수증](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/s06_acceleration/frozen_oracle_result.json).
+
+### 09-11 반복 지표 계산 후속
+
+확정봉36좌표의 순수 conditions 조사에서 warmed ADX 요청1,764회가49개 내용 키를 반복했다.
+같은 계산식의 임시 캐시는 실제 계산49회 및 raw ADX/Hurst·전체 conditions 결과 동일을 확인했다.
+probe는 마지막 과도한 import assertion에서 실패했으므로 전체 PASS나 확정 가속률로 기록하지 않는다.
+[원 측정·한계](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s06_profile/results.md).
+
+ADX 후보는 정수/실수 키 충돌·해시 불가능한 메타데이터 반례를 교정한 뒤 관련1,285검사를 통과했다.
+그러나 새 봉·숫자·datetime 객체를 만드는 원 구현 대비3회 교대 비교에서 CPU 절감 중앙값은
+**-0.03125초**, 포화 추적 메모리는약34.8MB였다. 일관된 가속 근거가 없어 **기각**하고 해당4개
+작업 파일을 검증 baseline으로 복원했다. 기존 S11·사용자 변경은 보존했다.
+[후보 원본·원복 해시](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s06_profile/adx_cache/lead_rejection.json).
+
+현재 계약은 `observe/indicators.hurst_from_closes`의 기존 가격→로그수익률 변환·유효값 선택·적응형
+lag를 매번 실행한 뒤, **실제 로그수익률 튜플+유효 lag**만128키 helper로 재사용하는 것이다.
+원 `hurst_exponent` 산술은 유지하고, 비유한 수익률·다른 lag형은 원래 동작을 유지한다.
+봉의 metadata를 캐시 키로 보존하지 않는다. 모든 frame·future 검사·과거48상태·주문·보호·복기를 유지한다.
+
+검증은 지표/conditions·manage 및 기존 소비자, cache 실제 hit와 비어 있지 않은 생애 원장의
+체결·관리·복기·excursion 동일성이다. 성능은 원 구현 AST를 복원한 대조와 같은 실제36좌표·새 객체로
+교대 측정하여 추가 검사·변환 비용까지 포함한다. 순수 helper 우회는 격리 검증에만 쓰며 운영 토글은 없다.
+
+Hurst 채택 증거: 관련1,267 passed(61.16초), 659파일 검사 중 변경0. 같은 소스의 cached/uncached
+실제 생애 원장·report·run_id가 같았고 미래 봉 검사도 유지됐다. 독립9체크 및3교대 원 구현 비교에서
+36좌표당 CPU 절감은0.078125/0.21875/0.1875초, R/S 계산36→2회였다. 128키 포화 추적 메모리는
+약2.06MB이며 전체 리플레이의 시간/RSS 감소율은 아직 측정하지 않았다.
+[후속 결과](../../pipeline/results/session_20260911_algorithm_continuation.md)·
+[실측 원 출력](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s06_profile/hurst_cache/sol_validation.json).
+
+### 09-11 S12 통계 입력 정밀도 보존 (검증 완료)
+
+DailyEquityPoint와 ArmResult의 통계용 log_return JSON 반올림을 제거하고 원 float의 왕복 정밀도를
+보존한다. 기존 `-inf` sentinel과 표시용 금액 형식은 유지한다. 실제 producer→arm→paired→JSON→
+재계산 회귀 및 report/experiment 테스트를 실행한다. 직접 ArmResult 반례는 정밀도 문제이며 기본
+runner의 저장 판정 불일치 일반화는 기각했다. tiny 양수 fixture를 경제 유의성 증거로 쓰지 않는다.
+
+
+실행 결과: 두 report/experiment 모듈101개와 실제 일별 원값 왕복을 검증했고, 최종 **엔진7865 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**를 확인했다. [원 출력](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md). 다음 A/B는329파일/arm·단일 변경·12순수벡터/arm만 준비했으며 경제 우위는 미측정이다.
+
+
+### 09-11 일별 평가자산의 자정 좌표 교정 — 검증 완료
+
+report.py `_kst_midnights` 한 함수에서 실제 순간과 universe의 자정−1ms 좌표를 정수 timedelta로 연결하고 원래 aware datetime 범위로 필터링한다. 같은 calendar SSOT를 유지하며 정확한 시작 자정의 첫날과 종료 직전µs/ms 경계를 바로잡는다. 기존 PIT/현금/펀딩/mark·부분일·원 float 계약은 그대로다.
+
+새61케이스 원본48fail/13pass→관련255pass, 독립QA9680경계와 quant 경제/파산/PIT, **엔진7926 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 공유 core5 소스로 전체7일 A/B를 시작했으며 수익 효과의 완료 선언은 하지 않는다. [소스·원 반례·회귀](../../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md).
+
+
+<a id="dx08-replay"></a>
+## 2026-09-11 DX08 새 구조 검증과 기존 실행 인수
+
+중앙 DX00/DX08 및 이월 S06/S10/S12/S18를 연결한다. **새 기능은 새 trial에만 넣고 기존 arm을 고치지 않는다.**
+**Files:** `00_auto_trade/src/auto_trade/replay/dataset.py`, `replay/loader.py`, `replay/transport.py`,
+`replay/driver.py`, `replay/report.py`, `replay/experiment.py`, `replay/batch.py`,
+`learn/trials.py`, `learn/paired_block.py`, `learn/effective_n.py`.
+재현 입력은 DX01 availability/raw/revision, DX03 시나리오, DX04 fill 관계, DX05/06 목표·관리 정책이다.
+
+### 기존 S12 고정 pair
+
+- 먼저 `pipeline/results/session_20260911_algorithm_continuation.md`의 종료 인계를 읽는다.
+  `s12_ab/historical_full_pair_20260911/`은 같은 continuation_bundle 아래에 있다.
+- `execution.json` 유무만으로 실행 실패/종료를 단정하지 않는다. `child_processes.json`·arm outputs·
+  실제 PID 생성시각/command line·parent 관계를 함께 확인한다. 이전 PTY 소실로 중복 기동하지 않는다.
+- 고정 core5, UTC09-02 15:00~09-09 15:00, KST7일, step1m, warmup58499, planned120972,
+  seed10000, 각 arm329 source 파일을 보존한다. source는 `historical_arms_20260911`의 동결본이다.
+  arm172800초는 timeout 예산이지 예상 완료시간이 아니다. 실행 중이면 독립 계약/UI 작업을 병행한다.
+- 완료 후 각 KST일 시작/종료 equity·funding boundary·현금/비용·모든 시도·maker/taker exposure·partial fill·
+  미종결/censored·실제 표본수/분모·trial/holdout을 대사한다. 실패하면 원문과 상태를 보존한다.
+  MODELED L2/queue·event-time-assumed·download snapshot 자료는 실제 L2 전체 체결 우위 증거가 아니다.
+
+### 새 기능 평가의 실행 순서
+
+- [ ] 1. DX01 feature/시간/단위 정확성→DX02 evidence 안정성→DX03 가설 상태→DX04~06 event-driven campaign
+  replay 순으로 fixture 검증한다. 새 provider history가 event-time만 있으면 당시 available 자료로 위장하지 않는다.
+- [~] 2. S06 초기 색인·batch 구현과 동결 bounded oracle 2pass/141.32초·695파일 동일은 위 인수 절로 확인했다. 실제 historical 다중 전략 결과 동일성 및 전체 wall/CPU/RAM·가속률 측정은 남아 있다.
+  같은 데이터/CPU/worker에서 초기 로드와 전체 replay 시간을 따로 측정한다. 이미 채택한 Hurst 국소 개선 재작성 금지.
+- [ ] 3. 비교 실험을 immutable trial에 등록한다: 기존 단일방향 요약 vs 두 축, 기존 진입 vs evidence Layer,
+  기존 배분 vs 목표노출 제어, 축소/반전 vs 비용을 포함한 hedge. HTF 완전금지안은 역사 연구 comparator일 뿐
+  production의 삭제된 membership gate를 되살리지 않는다.
+- [ ] 4. 기간·심볼·정책·latency·maker/taker·slippage·실제 funding·부분체결·cancel/replace·queue 가정을
+  동일하게 하고 Layer/position/campaign의 경제 분모를 09와 대사한다. 7일 arm의 결과를 새 feature 증거로 재사용하지 않는다.
+- [ ] 5. walk-forward + regime/scenario/family 조건별 평가, 비용/지연/체결 민감도,
+  공통 시간 block bootstrap/Monte Carlo를 실시한다. 상관 있는 동시 포지션을 독립 trade로 shuffle하지 않는다.
+  random seed·정책/데이터 hash·파산 terminal·검열·effective_n·모든 시도를 보존한다.
+- [ ] 6. S10 계수0/INCONCLUSIVE는 해당 OOS 증거로만 갱신한다. S14 보정·S15 성장 최적 정책·S18 M2~M4의
+  기존 acceptance를 평가한다. 미지원 원천/표본/미성숙 hypothesis 때문에 평가 불가하면 이유와 다음 입력을 남긴다.
+- [ ] 7. 완성된 구조를 paper 실제 관측/가상 체결에 연결한 뒤 historical와 실제 차이를 대사한다(DX09).
+  source/API 무료 접근 성공·synthetic fill 성공·실제 비용 우위는 서로 다른 증거 등급이다.
+
+필수 replay 벡터: 빠른 target 역전 중 미체결, partial add 후 reduce, hedge 한쪽 fill,
+재시작 중 fill 중복, 미래 source/revised onchain history, 실제0 vsno coverage, KST 자정/UTC·µs경계,
+fees/funding 이중 차감, 실제 손실 예산 소진·0-fill 재시도·예산 root 우회, 공개원천 rate limit, 사후라벨 유입.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/replay tests/auto_trade/learn/test_paired_block.py tests/auto_trade/learn/test_acceptance_trials_pit.py tests/auto_trade/learn/test_effective_n.py tests/auto_trade/learn/test_cash_capture.py
+```
+장기 실행 command는 기존 replay CLI/experiment의 현행 `--help`와 기존 arm manifest를 읽어 정확히 생성한다.
+실행 전에 `trial_id`, output path, frozen source, dataset hash, time window, requested/completed coverage,
+timeout·자원예산을 실행 결과 디렉터리에 보존한다. 알 수 없는 CLI 인자를 계획에서 만들어 고정하지 않는다.
+### DOCX §14 연구 후보의 전량 등록
+
+DX08의 trial 목록에 다음을 모두 넣고 탐색 결과·기각 근거·표본 부족을 같은 원장에 남긴다.
+이는 결과가 검증되지 않은 정책을 production에 바로 적용한다는 뜻이 아니다.
+
+| 후보 | 비교·산출 | 소비 |
+|---|---|---|
+| 확률 보정 | isotonic vs logistic, OOS reliability/Brier·분포별 오차 | 09 DX08 |
+| adaptive target | 기존 공동 배분을 기준으로 선형 의견·rule controller·contextual bandit 후보 비교; replay 범위에서 학습/행동/보상 시점을 분리 | 06 DX05/S15 |
+| layer 정책 | 고정3단계 comparator vs evidence-adaptive 개수/배분; loss 뒤 추가·tail loss·turnover 평가 | 08 DX06/S13 |
+| gross/net 제어 | 같은 순노출의 축소/반전/hedge 비용·MDD·margin/청산 비교 | 06/08 |
+| feature 가치 | spot/perp divergence·liquidation velocity·anchored VWAP·volume profile HVN/LVN의 기존 구현·중복 재확인 후 ablation | 01/02/04 기존 경로 |
+| 이벤트 정책 | 발표 전후 multiplier/cooldown의 지연/기회비용/비용 민감도; 예시 숫자 채택 금지 | 01/06/08 |
+| freshness | penalty와 stale source의 신규 위험 차단이 만드는 false reject·coverage·재현성 | 01/06 |
+| 설명/행동 목적 | SCOUT/CONFIRM/ADD/HEDGE/REDUCE/TP/EXIT 목적 코드→원장·귀속·UI 왕복 | DX04/DX06/DX07 |
+
+후보 구현은 해당 기존 순수 정책/평가 경로를 확장한다. unused 독립 engine·매매 방식 env 토글을 만들지 않는다.
+학습기 비교가 데이터/표본 때문에 불가능하면 검증 도구와 trial spec은 완성하고 효과 판정은 INCONCLUSIVE로 남긴다.

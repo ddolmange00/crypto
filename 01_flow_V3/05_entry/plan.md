@@ -56,6 +56,13 @@ GREEN:
 
 ### E3 trigger/validity 우선순위
 
+#### 2026-09-11 연구 보강 구현 계약 (S03/S08)
+
+- [x] 전달된 확정봉 구간에서 생성 이후 침범→회복을 마지막 봉만 보고 잊지 않도록 출생 시각과 결속했다. 생성 전 사건·미래 봉은 배제한다. L2 candle-only 선언도 실제 registry에 배선했다. 누락·퇴출 이력은 후속 `ValidationCursor`·`scenario_legs.validation_json`·기존 `klines_range` 보충과 leg CAS로 구현·검증했다(아래 수명 이력 복원 및 [후속 증거](../../pipeline/results/session_20260911_algorithm_continuation.md)). pending/partial 집행 권한은 아래 최초 철회 계약으로 연결했고 지속 FVG 재검증은 잔여다.
+- [x] FVG 출생 신선함 근거와 현재 mark 검사를 구분하고 동일 geometry 안의 typed 실행 조건 변경이 pristine 보존에 묻히지 않게 했다. 참고 설명·관측 갱신은 새 주문 기회로 만들지 않는다. 지속 FVG lifecycle 재검증은 별도 잔여다.
+- [x] 실제 실행 선언 변경의 최초 철회를 intent CAS·claim·체결 권한에 결속했다. 기존 취소·부분체결·재시작 보호를 재사용하며 accepted maker의 기발생 사실은 대사·보호한다. 전 전략 지속 전제/FVG 재평가까지 완료한 것은 아니다.
+- 검증: 관련 L1/L2/entry 표적167, 저장소100, 전체 엔진7435 passed/1 skipped. [실행·독립 검수](../../pipeline/results/session_20260911_algorithm_improvements.md).
+
 RED:
 - invalidation+trigger 동시 = INVALIDATED.
 - expiry+approach = EXPIRED.
@@ -292,3 +299,62 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
   자체의 0.02% 스톱(노이즈 이하) 문제는 **이 슬라이스가 고치지 않았다**(사이징·기하 소관).
 - **검증:** `tests/auto_trade/weapons/test_b_breakout_acceptance.py`(7건) +
   `tests/auto_trade/{weapons,entry,strategy,scenario}` 전량 green.
+
+## 2026-09-11 연구 후속 — 수명 이력 복원
+
+- [x] 기존 scenario_legs에 검증 계약 digest·timeframe·연속 검증 끝·가용시각을 저장한다.
+  NOOP 진도와 terminal/INTENT 결과를 기존 leg CAS에 원자적으로 결합한다.
+- [x] 출생 이후 누락·eviction·빈 창을 기존 klines_range 공급원으로 복구한다. 현재 프레임
+  callback의 의미는 보존하고, 수신 전 시각으로 사건을 소급하지 않는다.
+- [x] 누락 앞/중간/끝·분할 중 재시작·CAS 충돌·수신 지연·생성 경계와 기존 READY/partial 보존 검증.
+  당시 후속이던 pending/partial 권한 전달은 아래 최초 철회 계약으로 구현했다.
+- 검증: 독립 Entry 계약 검수 및 엔진7669 passed/1 skipped, 659파일 전후 동일.
+  [후속 통합 증거](../../pipeline/results/session_20260911_algorithm_continuation.md).
+
+- S11/S12 당시 통합 **엔진7740 passed/1 skipped·소비자347 passed, 663파일 동일**은 이전 증거로 보존한다.
+
+### 09-11 후속 — 발행·집행 권한 철회 완료
+
+- [x] 원 episode 최초 철회를 leg/cursor/outbox/evidence 변경 전 동일 transaction의 intent CAS에서
+  검사한다. watch는 철회된 pre-intent를 `RISK_DENIED`로 종결하며 구조적 `INVALIDATED`를 만들지
+  않는다. unsealed/clock-stale은 재평가 대상으로 두고 신규 권한을 허용하지 않는다.
+- [x] 기존 identity로 prepare/claim/accept/taker-fill에 연결했다. accepted maker는 복구·부분대사·
+  보호를 먼저 처리하고 취소 cutoff까지 coverage를 확인한 뒤 잔여를 정산한다. ADD는 유지한다.
+- **엔진7830 passed/1 skipped·소비자347 passed**, 663파일 각 실행 전후·실행 간 동일이며 R2 두 S1을
+  종결했다. [구현·검증](../../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution/results.md).
+  초기 새 토큰·카운터 제안은 최초 철회 계약으로 대체됐다. 지속 FVG와 전 술어 재평가는 잔여다.
+
+
+<a id="dx04-entry"></a>
+## 2026-09-11 DX04 진입·레이어 관계 전달
+
+중앙 `PLAN.md#desk-exposure-goal`·04 `plan.md#dx04`의 TradeCampaignSpec/InventoryLayerRef를 소비한다.
+새 실행 레인을 만들지 않고 `EntryIntent`와 기존 durable outbox에 campaign/layer/parent 관계를 전달한다.
+
+**Files:** `00_auto_trade/src/auto_trade/entry/models.py:84`, `entry/watcher.py`, `entry/lifecycle.py`,
+`entry/invalidation.py`, `app/entry_service.py`, `infra/scenario_store.py`의 intent serializer.
+**Consumes:** 기존 TriggerEvidence + DX03 가설/원 episode + DX04 레이어 관계·진입 도면.
+**Produces:** 같은 intent ID/digest 버전 규약으로 예약되는 EntryIntent. 해당 레이어의 새로운 근거,
+원래/현재 도면, 생성·유효·철회 시각을 승인→prepare→claim 소비자에 보존한다.
+
+05는 수량·명목·레버리지 승인 권한을 갖지 않는다. 실행 순서는 05 EntryIntent → 06 사이징/승인 →
+00 app의 주문 조립 → 07 prepare/claim이다. `test_models_idempotency.py:94`의 금지 필드 assertion을 유지한다.
+DX04의 관계 schema는 DX05 입력이지만 실제 승인/체결 통합은 DX05와 함께 검증한다. 이 의존성을
+05가 미래 승인 수량을 먼저 읽는 순환으로 구현하지 않는다.
+
+- [ ] 1. 0-fill 재시도·양수 partial fill·consumed rung·expired/withdrawn declaration의 기존 반례를 그대로 실행한다.
+- [ ] 2. serializer의 새 관계 필드를 digest에 포함하고 구 행에는 legacy provenance를 남긴다.
+  새 layer_id는 retry 횟수가 아니라 원 planned-leg의 의미 정체성에 결속한다.
+- [ ] 3. 재진입은 소비된 rung 복구가 아니라 현재 thesis 아래 새 근거/새 leg 선언으로 생성한다.
+  불리한 가격만으로 추가 진입하지 않으며 새로운 evidence digest를 기존 워처에서 검증한다.
+- [ ] 4. target 변경·취소 대기·부분체결 중 새 레이어 신청이 기존 예약까지 포함한 DX05 상한을 통과하는지 검증한다.
+
+신규 assertion을 기존 `tests/auto_trade/entry/test_watcher.py`와
+`tests/auto_trade/app/test_passive_entry_lifecycle.py`에 추가한다: 동일 원 episode의 철회는 새 layer 메타데이터를
+붙여도 회피할 수 없음; 체결 0 재시도와 체결 양수 레이어 완료를 분리; 재시작 왕복 후 identity 동일.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/entry tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/infra/test_scenario_store.py
+```
+Expected: 기존 의미 계약·새 관계 왕복·예약 일치 모두 통과. 코드/문서 숫자만 추가하고 실제 outbox/consumer가
+읽지 않는 상태를 DX04 완료라고 하지 않는다.

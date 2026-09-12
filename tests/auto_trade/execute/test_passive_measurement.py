@@ -61,6 +61,41 @@ def test_later_received_completion_book_does_not_invent_tape_coverage():
 
 
 @pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_versioned_normal_volume_does_not_rewrite_legacy_measurements(side):
+    tape = (_trade(1, side=side, quantity=3, normal_quantity=0),)
+    current = start_passive_measurement(_spec(side))
+    legacy = start_passive_measurement(_spec(side, model_version="paper_queue_model_v1"))
+    new = advance_passive_measurement(current, tape, tape[0].event_time)
+    old = advance_passive_measurement(legacy, tape, tape[0].event_time)
+    assert new.tape_state.filled_quantity == 0
+    assert old.tape_state.filled_quantity == 2
+    assert new.spec.model_version == "paper_queue_model_v2"
+    assert PassiveMeasurementState.from_dict(old.to_dict()) == old
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_normal_volume_conservation_rejects_unsupported_dust_after_restart(side, partitioned):
+    spec = _spec(side)
+    tape = (_trade(1, side=side, quantity=3., normal_quantity=.5),
+            _trade(2, side=side, quantity=4., normal_quantity=2.499999999))
+    state = start_passive_measurement(spec)
+    if partitioned:
+        state = advance_passive_measurement(state, tape[:1], tape[0].event_time)
+        state = PassiveMeasurementState.from_dict(state.to_dict())
+        result = advance_passive_measurement(state, tape[1:], DEADLINE)
+    else:
+        result = advance_passive_measurement(state, tape, DEADLINE)
+    assert result.tape_state.filled_quantity == 2.
+    assert result.unevaluable_reason == "passive_quantity_unmeasured"
+    assert passive_measurement_sample(result) is None
+    # An old q-only observation still has enough supporting total volume.
+    legacy = advance_passive_measurement(start_passive_measurement(
+        _spec(side, model_version="paper_queue_model_v1")), tape, DEADLINE)
+    assert passive_measurement_sample(legacy).filled_quantity == 2.
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
 @pytest.mark.parametrize("cuts", [(), (1,), (2,), (1, 2, 3)])
 def test_full_fill_is_not_measurement_completion_and_tape_partition_is_invariant(side, cuts):
     spec = _spec(side)

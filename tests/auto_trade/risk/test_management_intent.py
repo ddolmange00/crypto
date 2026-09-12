@@ -87,6 +87,7 @@ def _position(**overrides):
 def _position_risk(**overrides):
     base = dict(
         position_id="position-1",
+        position_version=7,
         symbol="BTCUSDT",
         side=Side.LONG,
         quantity=2.0,
@@ -1059,6 +1060,34 @@ def test_full_symbol_cap_denies_no_addable_even_though_add_alone_would_pass():
 
 def test_phantom_position_context_is_fail_closed():
     decision = _evaluate(portfolio=_portfolio(positions=()))
+    assert not decision.allowed
+    assert "position_context_mismatch" in decision.reasons
+
+
+def test_multiple_same_side_parents_match_the_exact_parent_and_keep_symbol_cap():
+    other = _position_risk(position_id="other-parent", quantity=3.0, position_version=99)
+    decision = _evaluate(portfolio=_portfolio(positions=(other, _position_risk())),
+                         limits=RiskLimits(max_symbol_notional_fraction=0.06))
+    assert decision.allowed
+    assert decision.approval.notional == pytest.approx(100.0)
+    assert "symbol_notional" in decision.approval.constraint_bindings
+
+
+@pytest.mark.parametrize("changes", [
+    {"position_id": "other-parent"}, {"position_version": None}, {"position_version": 8},
+    {"quantity": 2.0 + 1e-11}, {"leverage": 4.0 + 1e-11},
+    {"side": Side.SHORT, "stop_price": 120.0},
+])
+def test_parent_match_rejects_legacy_wrong_identity_version_or_nonexact_scalars(changes):
+    decision = _evaluate(portfolio=_portfolio(positions=(_position_risk(**changes),)))
+    assert not decision.allowed
+    assert "position_context_mismatch" in decision.reasons
+
+
+def test_other_parent_cannot_mask_a_stale_exact_parent():
+    decision = _evaluate(portfolio=_portfolio(positions=(
+        _position_risk(position_version=8), _position_risk(position_id="matching-scalars"),
+    )))
     assert not decision.allowed
     assert "position_context_mismatch" in decision.reasons
 

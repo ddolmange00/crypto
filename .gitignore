@@ -58,3 +58,33 @@ project_brain/.dash_serve/
 # session-local backups (worktree removal insurance — not project content)
 .claude/backups/
 scripts/analysis/cache/
+
+# === 세션 bundle 의 재생성 가능 대용량 산출물 (S12 replay run DB·역사 tape zip·런타임 캡처 — 커밋 금지, 2026-09-13) ===
+pipeline/results/**/runs/
+pipeline/results/**/historical_inputs_*/
+pipeline/results/**/*.sqlite3
+pipeline/results/**/*.sqlite3-wal
+pipeline/results/**/*.sqlite3-shm
+pipeline/results/**/*.zip
+pipeline/results/**/*.lock
+pipeline/results/**/capture_*/runtime/
+.tmp/
+# 세션 bundle 안의 소스 트리 스냅샷·지표 캐시(회귀용 arm 사본 — 재생성 가능, 2026-09-13)
+pipeline/results/**/oracle_*/
+pipeline/results/**/*_arms*/
+pipeline/results/**/arms/
+pipeline/results/**/*_cache/
+# 루트에 남은 pytest 임시 디렉터리(잠긴 잔재)
+.tmp_pytest_*/
+.pytest-temp-*/
+.pytest-tmp/
+# 세션 bundle 안의 소스 사본·junit·바이트코드 (선례: pipeline/results 에 .py/.xml 추적 0건)
+pipeline/results/**/*.py
+pipeline/results/**/*.xml
+pipeline/results/**/*.pyc
+# 세션 bundle 의 기계 산출물(검증 receipt json·patch·diff·log) — 텍스트 증거(md/txt/html)만 추적 (2026-09-13, +686K 라인 방지)
+pipeline/results/**/*.json
+pipeline/results/**/*.patch
+pipeline/results/**/*.diff
+pipeline/results/**/*.before
+pipeline/results/**/*.log

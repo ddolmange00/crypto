@@ -1,0 +1,202 @@
+.FFFFFFFF                                                                [100%]
+================================== FAILURES ===================================
+_ test_filled_campaign_add_duplicate_and_reopened_dispatcher_do_not_repeat_cash _
+tests\auto_trade\app\test_manage_campaign_execution.py:203: in test_filled_campaign_add_duplicate_and_reopened_dispatcher_do_not_repeat_cash
+    assert _economics(campaign) == economics
+E   AssertionError: assert {'shadow_acco...', ...}), ...} == {'shadow_acco...', ...}), ...}
+E     
+E     Omitting 4 identical items, use -vv to show
+E     Differing items:
+E     {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+___ test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add ___
+tests\auto_trade\app\test_manage_campaign_execution.py:220: in test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add
+    assert _economics(campaign) == economics
+E   AssertionError: assert {'shadow_acco..., ...},), ...} == {'shadow_acco..., ...},), ...}
+E     
+E     Omitting 4 identical items, use -vv to show
+E     Differing items:
+E     {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_____ test_batch_binding_cannot_fall_back_to_another_allocation[missing] ______
+tests\auto_trade\app\test_manage_campaign_execution.py:262: in test_batch_binding_cannot_fall_back_to_another_allocation
+    assert _economics(campaign) == before
+E   AssertionError: assert {'shadow_acco..., ...},), ...} == {'shadow_acco..., ...},), ...}
+E     
+E     Omitting 4 identical items, use -vv to show
+E     Differing items:
+E     {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_______ test_batch_binding_cannot_fall_back_to_another_allocation[zero] _______
+tests\auto_trade\app\test_manage_campaign_execution.py:262: in test_batch_binding_cannot_fall_back_to_another_allocation
+    assert _economics(campaign) == before
+E   AssertionError: assert {'shadow_acco..., ...},), ...} == {'shadow_acco..., ...},), ...}
+E     
+E     Omitting 4 identical items, use -vv to show
+E     Differing items:
+E     {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_____ test_batch_binding_cannot_fall_back_to_another_allocation[foreign] ______
+tests\auto_trade\app\test_manage_campaign_execution.py:262: in test_batch_binding_cannot_fall_back_to_another_allocation
+    assert _economics(campaign) == before
+E   AssertionError: assert {'shadow_acco..., ...},), ...} == {'shadow_acco..., ...},), ...}
+E     
+E     Omitting 4 identical items, use -vv to show
+E     Differing items:
+E     {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_ test_actual_competing_fill_version_drift_never_executes_stale_add[capture] __
+tests\auto_trade\app\test_manage_campaign_execution.py:285: in test_actual_competing_fill_version_drift_never_executes_stale_add
+    assert _rows(campaign, "SELECT * FROM execution_order_facts WHERE action='add'") == ()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_manage_campaign_execution.py:35: in _rows
+    return tuple(dict(row) for row in connection.execute(sql, parameters))
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   sqlite3.OperationalError: no such column: action
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+__ test_actual_competing_fill_version_drift_never_executes_stale_add[commit] __
+tests\auto_trade\app\test_manage_campaign_execution.py:285: in test_actual_competing_fill_version_drift_never_executes_stale_add
+    assert _rows(campaign, "SELECT * FROM execution_order_facts WHERE action='add'") == ()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests\auto_trade\app\test_manage_campaign_execution.py:35: in _rows
+    return tuple(dict(row) for row in connection.execute(sql, parameters))
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   sqlite3.OperationalError: no such column: action
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+_ test_unsealed_campaign_decision_cannot_dispatch_and_recovery_keeps_original_write _
+tests\auto_trade\app\test_manage_campaign_execution.py:308: in test_unsealed_campaign_decision_cannot_dispatch_and_recovery_keeps_original_write
+    assert _economics(campaign) == before
+E   AssertionError: assert {'shadow_acco..., ...},), ...} == {'shadow_acco..., ...},), ...}
+E     
+E     Omitting 4 identical items, use -vv to show
+E     Differing items:
+E     {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)} != {'shadow_account_state': ({'singleton_id': 1, 'seed_equity': 10000.0, 'cash_balance': 9997.5037113961, 'realized_pnl': 0.0, ...},)}
+E     Use -v to get more diff
+----------------------------- Captured log setup ------------------------------
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:310 venue quantity filters unavailable from exchangeInfo; using the measured fallback
+Traceback (most recent call last):
+  File "C:\Users\ddolm\orca\crypto\00_auto_trade\src\auto_trade\app\venue_bracket.py", line 302, in fetch_venue_quantity_filters
+    response = transport.fetch(request)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\app\test_bootstrap_runtime.py", line 101, in fetch
+    return super().fetch(request)
+           ^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\ddolm\orca\crypto\tests\auto_trade\scan_fixtures.py", line 200, in fetch
+    return _response(self._field_bodies[path])
+                     ~~~~~~~~~~~~~~~~~~^^^^^^
+KeyError: '/fapi/v1/exchangeInfo'
+WARNING  auto_trade.app.venue_bracket:venue_bracket.py:351 venue quantity filters FELL BACK for BTCUSDT — minimums biased x2.0 (effective: {'BTCUSDT': (0.002, 100.0)}). The live /fapi/v1/exchangeInfo read did not supply these rows, so small orders are refused more readily than the venue itself would.
+WARNING  auto_trade.observe.capture:capture.py:420 snapshot fields dropped symbol=BTCUSDT crowd_top_divergence=source:missing[insufficient_divergence_baseline]; crowd_top_divergence_z=source:missing[insufficient_divergence_baseline]; index_price=source:invalid[missing_key:indexPrice]
+=========================== short test summary info ===========================
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_filled_campaign_add_duplicate_and_reopened_dispatcher_do_not_repeat_cash
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_new_receipt_same_market_content_cannot_renew_unfilled_campaign_add
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_batch_binding_cannot_fall_back_to_another_allocation[missing]
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_batch_binding_cannot_fall_back_to_another_allocation[zero]
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_batch_binding_cannot_fall_back_to_another_allocation[foreign]
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_actual_competing_fill_version_drift_never_executes_stale_add[capture]
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_actual_competing_fill_version_drift_never_executes_stale_add[commit]
+FAILED tests/auto_trade/app/test_manage_campaign_execution.py::test_unsealed_campaign_decision_cannot_dispatch_and_recovery_keeps_original_write
+8 failed, 1 passed in 15.93s

@@ -1,0 +1,2677 @@
+Title: Binance Developer Docs
+
+URL Source: https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams
+
+Published Time: Thu, 10 Sep 2026 17:37:08 GMT
+
+Markdown Content:
+## Aggregate Trade Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#aggregate-trade-streams)
+
+The Aggregate Trade Streams push market trade information that is aggregated for fills with same price and taking side every 100 milliseconds. Only market trades will be aggregated, which means the insurance fund trades and ADL trades won't be aggregated.
+
+> **After CM migration**, the payload is appended with a new `st` field (`1` = UM, `2` = CM).
+
+WSS
+{symbol}@aggTrade
+
+wss://fstream.binance.com
+
+Update Speed 100ms
+
+### Aggregate Trade Streams › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#aggregate-trade-streams/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+### Aggregate Trade Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#aggregate-trade-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@aggTrade`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@aggTrade`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@aggTrade"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Aggregate Trade Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#aggregate-trade-streams/responses)
+
+Aggregate Trade Streams
+
+`e`
+
+​string
+
+Event type
+
+Example:aggTrade
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:123456789
+
+`s`
+
+​string
+
+Symbol
+
+Example:BNBUSDT
+
+`a`
+
+​integer·int64
+
+Aggregate trade ID
+
+Example:5933014
+
+`p`
+
+​string
+
+Price
+
+Example:0.001
+
+`q`
+
+​string
+
+Quantity with all the market trades
+
+Example:100
+
+`nq`
+
+​string
+
+Normal quantity without the trades involving RPI orders
+
+Example:100
+
+`f`
+
+​integer·int64
+
+First trade ID
+
+Example:100
+
+`l`
+
+​integer·int64
+
+Last trade ID
+
+Example:105
+
+`T`
+
+​integer·int64
+
+Trade time
+
+Example:123456785
+
+`m`
+
+​boolean
+
+Is the buyer the market maker?
+
+Example:true
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## All Market Liquidation Order Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-liquidation-order-streams)
+
+The All Liquidation Order Snapshot Streams push force liquidation order information for all symbols in the market. For each symbol，only the latest one liquidation order within 1000ms will be pushed as the snapshot. If no liquidation happens in the interval of 1000ms, no stream will be pushed.
+
+> **After CM migration**, this stream pushes the merged UM + CM universe (subscribable on both `fstream` and `dstream`); each payload is appended with a new `st` field (`1` = UM, `2` = CM) and a new `ps` field (pair symbol).
+
+WSS
+!forceOrder@arr
+
+wss://fstream.binance.com
+
+Update Speed 1000ms
+
+### All Market Liquidation Order Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-liquidation-order-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/!forceOrder@arr`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=!forceOrder@arr`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["!forceOrder@arr"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### All Market Liquidation Order Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-liquidation-order-streams/responses)
+
+All Market Liquidation Order Streams
+
+`e`
+
+​string
+
+Event Type
+
+Example:forceOrder
+
+`E`
+
+​integer·int64
+
+Event Time
+
+Example:1568014460893
+
+​object
+
+Order Type
+
+Order Type
+
+`s`
+
+​string
+
+Symbol
+
+Example:BTCUSDT
+
+`S`
+
+​string
+
+Side
+
+Example:SELL
+
+`o`
+
+​string
+
+Order Type
+
+Example:LIMIT
+
+`f`
+
+​string
+
+Time in Force
+
+Example:IOC
+
+`q`
+
+​string
+
+Original Quantity
+
+Example:0.014
+
+`p`
+
+​string
+
+Price
+
+Example:9910
+
+`ap`
+
+​string
+
+Average Price
+
+Example:9910
+
+`X`
+
+​string
+
+Order Status
+
+Example:FILLED
+
+`l`
+
+​string
+
+Order Last Filled Quantity
+
+Example:0.014
+
+`z`
+
+​string
+
+Order Filled Accumulated Quantity
+
+Example:0.014
+
+`T`
+
+​integer·int64
+
+Order Trade Time
+
+Example:1568014460893
+
+`ps`
+
+​string
+
+(After CM migration) Pair symbol
+
+Example:BTCUSDT
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## All Market Mini Tickers Stream[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-mini-tickers-stream)
+
+24hr rolling window mini-ticker statistics for all symbols. These are NOT the statistics of the UTC day, but a 24hr rolling window from requestTime to 24hrs before. Note that only tickers that have changed will be present in the array.
+
+> **After CM migration**, this stream pushes the merged UM + CM universe (subscribable on both `fstream` and `dstream`); each payload is appended with a new `st` field (`1` = UM, `2` = CM) and a new `ps` field (pair symbol).
+
+WSS
+!miniTicker@arr
+
+wss://fstream.binance.com
+
+Update Speed 1000ms
+
+### All Market Mini Tickers Stream ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-mini-tickers-stream/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/!miniTicker@arr`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=!miniTicker@arr`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["!miniTicker@arr"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### All Market Mini Tickers Stream ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-mini-tickers-stream/responses)
+
+All Market Mini Tickers Stream
+
+​object
+
+`e`
+
+​string
+
+Event type
+
+Example:24hrMiniTicker
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:123456789
+
+`s`
+
+​string
+
+Symbol
+
+Example:BNBUSDT
+
+`c`
+
+​string
+
+Close price
+
+Example:0.0025
+
+`o`
+
+​string
+
+Open price
+
+Example:0.0010
+
+`h`
+
+​string
+
+High price
+
+Example:0.0025
+
+`l`
+
+​string
+
+Low price
+
+Example:0.0010
+
+`v`
+
+​string
+
+Total traded base asset volume
+
+Example:10000
+
+`q`
+
+​string
+
+Total traded quote asset volume
+
+Example:18
+
+`ps`
+
+​string
+
+(After CM migration) Pair symbol
+
+Example:BTCUSDT
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## All Market Tickers Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-tickers-streams)
+
+24hr rolling window ticker statistics for all symbols. These are NOT the statistics of the UTC day, but a 24hr rolling window from requestTime to 24hrs before. Note that only tickers that have changed will be present in the array.
+
+> **After CM migration**, this stream pushes the merged UM + CM universe (subscribable on both `fstream` and `dstream`); each payload is appended with a new `st` field (`1` = UM, `2` = CM) and a new `ps` field (pair symbol).
+
+WSS
+!ticker@arr
+
+wss://fstream.binance.com
+
+Update Speed 1000ms
+
+### All Market Tickers Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-tickers-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/!ticker@arr`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=!ticker@arr`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["!ticker@arr"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### All Market Tickers Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#all-market-tickers-streams/responses)
+
+All Market Tickers Streams
+
+​object
+
+`e`
+
+​string
+
+Event type
+
+Example:24hrTicker
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:123456789
+
+`s`
+
+​string
+
+Symbol
+
+Example:BNBUSDT
+
+`p`
+
+​string
+
+Price change
+
+Example:0.0015
+
+`P`
+
+​string
+
+Price change percent
+
+Example:250.00
+
+`w`
+
+​string
+
+Weighted average price
+
+Example:0.0018
+
+`c`
+
+​string
+
+Last price
+
+Example:0.0025
+
+`Q`
+
+​string
+
+Last quantity
+
+Example:10
+
+`o`
+
+​string
+
+Open price
+
+Example:0.0010
+
+`h`
+
+​string
+
+High price
+
+Example:0.0025
+
+`l`
+
+​string
+
+Low price
+
+Example:0.0010
+
+`v`
+
+​string
+
+Total traded base asset volume
+
+Example:10000
+
+`q`
+
+​string
+
+Total traded quote asset volume
+
+Example:18
+
+`O`
+
+​integer·int64
+
+Statistics open time
+
+Example:0
+
+`C`
+
+​integer·int64
+
+Statistics close time
+
+Example:86400000
+
+`F`
+
+​integer·int64
+
+First trade ID
+
+Example:0
+
+`L`
+
+​integer·int64
+
+Last trade Id
+
+Example:18150
+
+`n`
+
+​integer·int64
+
+Total number of trades
+
+Example:18151
+
+`ps`
+
+​string
+
+(After CM migration) Pair symbol
+
+Example:BTCUSDT
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## Composite Index Symbol Information Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#composite-index-symbol-information-streams)
+
+Composite index information for index symbols pushed every second.
+
+WSS
+{symbol}@compositeIndex
+
+wss://fstream.binance.com
+
+Update Speed 1000ms
+
+### Composite Index Symbol Information Streams › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#composite-index-symbol-information-streams/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+### Composite Index Symbol Information Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#composite-index-symbol-information-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@compositeIndex`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@compositeIndex`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@compositeIndex"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Composite Index Symbol Information Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#composite-index-symbol-information-streams/responses)
+
+Composite Index Symbol Information Streams
+
+`e`
+
+​string
+
+Event type
+
+Example:compositeIndex
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:1602310596000
+
+`s`
+
+​string
+
+Symbol
+
+Example:DEFIUSDT
+
+`p`
+
+​string
+
+Price
+
+Example:554.41604065
+
+`C`
+
+​string
+
+Base asset category.
+
+Example:baseAsset
+
+​object[]
+
+Composition
+
+`b`
+
+​string
+
+Base asset
+
+Example:BAL
+
+`q`
+
+​string
+
+Quote asset
+
+Example:USDT
+
+`w`
+
+​string
+
+Weight in quantity
+
+Example:1.04884844
+
+`W`
+
+​string
+
+Weight in percentage
+
+Example:0.01457800
+
+`i`
+
+​string
+
+Index price
+
+Example:24.33521021
+
+* * *
+
+## Continuous Contract Kline/Candlestick Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#continuous-contract-kline-candlestick-streams)
+
+Continuous Contract Kline/Candlestick Streams
+
+> **After CM migration**, both `fstream` and `dstream` may subscribe to either UM or CM symbols on this stream.
+
+WSS
+{pair}_{contractType}@continuousKline_{interval}
+
+wss://fstream.binance.com
+
+Update Speed 250ms
+
+### Continuous Contract Kline/Candlestick Streams › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#continuous-contract-kline-candlestick-streams/path-parameters)
+
+`pair`
+
+​string·required
+
+Example:btcusdt
+
+`contractType`
+
+​string·enum·required
+
+Enum values:
+
+perpetual
+
+current_quarter
+
+next_quarter
+
+tradifi_perpetual
+
+Example:next_quarter
+
+`interval`
+
+​string·enum·required
+
+Enum values:
+
+1s
+
+1m
+
+3m
+
+5m
+
+15m
+
+30m
+
+1h
+
+2h
+
+Example:1m
+
+### Continuous Contract Kline/Candlestick Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#continuous-contract-kline-candlestick-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{pair}_{contractType}@continuousKline_{interval}`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={pair}_{contractType}@continuousKline_{interval}`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt_next_quarter@continuousKline_1m"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Continuous Contract Kline/Candlestick Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#continuous-contract-kline-candlestick-streams/responses)
+
+Continuous Contract Kline/Candlestick Streams
+
+`e`
+
+​string
+
+Event type
+
+Example:continuous_kline
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:1607443058651
+
+`ps`
+
+​string
+
+Pair
+
+Example:BTCUSDT
+
+`ct`
+
+​string
+
+Contract type
+
+Example:PERPETUAL
+
+​object
+
+Kline payload.
+
+Kline payload.
+
+`t`
+
+​integer·int64
+
+Kline start time
+
+Example:1607443020000
+
+`T`
+
+​integer·int64
+
+Kline close time
+
+Example:1607443079999
+
+`i`
+
+​string
+
+Interval
+
+Example:1m
+
+`f`
+
+​integer·int64
+
+First updateId
+
+Example:116467658886
+
+`L`
+
+​integer·int64
+
+Last updateId
+
+Example:116468012423
+
+`o`
+
+​string
+
+Open price
+
+Example:18787.00
+
+`c`
+
+​string
+
+Close price
+
+Example:18804.04
+
+`h`
+
+​string
+
+High price
+
+Example:18804.04
+
+`l`
+
+​string
+
+Low price
+
+Example:18786.54
+
+`v`
+
+​string
+
+volume
+
+Example:197.664
+
+`n`
+
+​integer·int64
+
+Number of trades
+
+Example:543
+
+`x`
+
+​boolean
+
+Is this kline closed?
+
+Example:false
+
+`q`
+
+​string
+
+Quote asset volume
+
+Example:3715253.19494
+
+`V`
+
+​string
+
+Taker buy volume
+
+Example:184.769
+
+`Q`
+
+​string
+
+Taker buy quote asset volume
+
+Example:3472925.84746
+
+`B`
+
+​string
+
+Ignore
+
+Example:0
+
+* * *
+
+## Contract Info Stream[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#contract-info-stream)
+
+ContractInfo stream pushes when contract info updates(listing/settlement/contract bracket update). bks field only shows up when bracket gets updated.
+
+> **After CM migration**, this stream pushes the merged UM + CM universe (subscribable on both `fstream` and `dstream`); each payload is appended with a new `st` field (`1` = UM, `2` = CM).
+
+WSS
+!contractInfo
+
+wss://fstream.binance.com
+
+Update Speed Real-time
+
+### Contract Info Stream ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#contract-info-stream/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/!contractInfo`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=!contractInfo`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["!contractInfo"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Contract Info Stream ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#contract-info-stream/responses)
+
+Contract Info Stream
+
+`e`
+
+​string
+
+Event type.
+
+Example:contractInfo
+
+`E`
+
+​integer·int64
+
+Event time.
+
+Example:1669356423908
+
+`s`
+
+​string
+
+Symbol.
+
+Example:IOTAUSDT
+
+`ct`
+
+​string
+
+Contract type.
+
+Example:PERPETUAL
+
+`dt`
+
+​integer·int64
+
+Delivery date time.
+
+Example:4133404800000
+
+`ot`
+
+​integer·int64
+
+Onboard date time.
+
+Example:1569398400000
+
+`cs`
+
+​string
+
+Contract status.
+
+Example:TRADING
+
+​object[]
+
+Notional bracket updates.
+
+`bs`
+
+​integer·int64
+
+Notional bracket
+
+Example:1
+
+`bnf`
+
+​integer·int64
+
+Floor notional of this bracket
+
+Example:0
+
+`bnc`
+
+​integer·int64
+
+Cap notional of this bracket
+
+Example:5000
+
+`mmr`
+
+​number·float
+
+Maintenance ratio for this bracket
+
+Example:0.01
+
+`cf`
+
+​integer·int64
+
+Auxiliary number for quick calculation
+
+Example:0
+
+`mi`
+
+​integer·int64
+
+Min leverage for this bracket
+
+Example:21
+
+`ma`
+
+​integer·int64
+
+Max leverage for this bracket
+
+Example:50
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## Individual Symbol Mini Ticker Stream[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-mini-ticker-stream)
+
+24hr rolling window mini-ticker statistics for a single symbol. These are NOT the statistics of the UTC day, but a 24hr rolling window from requestTime to 24hrs before.
+
+> **After CM migration**, the payload is appended with a new `st` field (`1` = UM, `2` = CM) and a new `ps` field (pair symbol).
+
+WSS
+{symbol}@miniTicker
+
+wss://fstream.binance.com
+
+Update Speed 2s
+
+### Individual Symbol Mini Ticker Stream › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-mini-ticker-stream/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+### Individual Symbol Mini Ticker Stream ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-mini-ticker-stream/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@miniTicker`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@miniTicker`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@miniTicker"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Individual Symbol Mini Ticker Stream ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-mini-ticker-stream/responses)
+
+Individual Symbol Mini Ticker Stream
+
+`e`
+
+​string
+
+Event type
+
+Example:24hrMiniTicker
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:123456789
+
+`s`
+
+​string
+
+Symbol
+
+Example:BNBUSDT
+
+`c`
+
+​string
+
+Close price
+
+Example:0.0025
+
+`o`
+
+​string
+
+Open price
+
+Example:0.0010
+
+`h`
+
+​string
+
+High price
+
+Example:0.0025
+
+`l`
+
+​string
+
+Low price
+
+Example:0.0010
+
+`v`
+
+​string
+
+Total traded base asset volume
+
+Example:10000
+
+`q`
+
+​string
+
+Total traded quote asset volume
+
+Example:18
+
+`ps`
+
+​string
+
+(After CM migration) Pair symbol
+
+Example:BTCUSDT
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## Individual Symbol Ticker Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-ticker-streams)
+
+24hr rolling window ticker statistics for a single symbol. These are NOT the statistics of the UTC day, but a 24hr rolling window from requestTime to 24hrs before.
+
+> **After CM migration**, the payload is appended with a new `st` field (`1` = UM, `2` = CM) and a new `ps` field (pair symbol).
+
+WSS
+{symbol}@ticker
+
+wss://fstream.binance.com
+
+Update Speed 2000ms
+
+### Individual Symbol Ticker Streams › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-ticker-streams/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+### Individual Symbol Ticker Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-ticker-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@ticker`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@ticker`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@ticker"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Individual Symbol Ticker Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#individual-symbol-ticker-streams/responses)
+
+Individual Symbol Ticker Streams
+
+`e`
+
+​string
+
+Event type
+
+Example:24hrTicker
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:123456789
+
+`s`
+
+​string
+
+Symbol
+
+Example:BNBUSDT
+
+`p`
+
+​string
+
+Price change
+
+Example:0.0015
+
+`P`
+
+​string
+
+Price change percent
+
+Example:250.00
+
+`w`
+
+​string
+
+Weighted average price
+
+Example:0.0018
+
+`c`
+
+​string
+
+Last price
+
+Example:0.0025
+
+`Q`
+
+​string
+
+Last quantity
+
+Example:10
+
+`o`
+
+​string
+
+Open price
+
+Example:0.0010
+
+`h`
+
+​string
+
+High price
+
+Example:0.0025
+
+`l`
+
+​string
+
+Low price
+
+Example:0.0010
+
+`v`
+
+​string
+
+Total traded base asset volume
+
+Example:10000
+
+`q`
+
+​string
+
+Total traded quote asset volume
+
+Example:18
+
+`O`
+
+​integer·int64
+
+Statistics open time
+
+Example:0
+
+`C`
+
+​integer·int64
+
+Statistics close time
+
+Example:86400000
+
+`F`
+
+​integer·int64
+
+First trade ID
+
+Example:0
+
+`L`
+
+​integer·int64
+
+Last trade Id
+
+Example:18150
+
+`n`
+
+​integer·int64
+
+Total number of trades
+
+Example:18151
+
+`ps`
+
+​string
+
+(After CM migration) Pair symbol
+
+Example:BTCUSDT
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## Kline/Candlestick Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#kline-candlestick-streams)
+
+The Kline/Candlestick Stream push updates to the current klines/candlestick every 250 milliseconds (if existing).
+
+> **After CM migration**, both `fstream` and `dstream` may subscribe to either UM or CM symbols on this stream.
+
+WSS
+{symbol}@kline_{interval}
+
+wss://fstream.binance.com
+
+Update Speed 250ms
+
+### Kline/Candlestick Streams › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#kline-candlestick-streams/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+`interval`
+
+​string·enum·required
+
+The interval parameter
+
+Enum values:
+
+1m
+
+3m
+
+5m
+
+15m
+
+30m
+
+1h
+
+2h
+
+4h
+
+Example:1m
+
+### Kline/Candlestick Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#kline-candlestick-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@kline_{interval}`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@kline_{interval}`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@kline_1m"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Kline/Candlestick Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#kline-candlestick-streams/responses)
+
+Kline/Candlestick Streams
+
+`e`
+
+​string
+
+Event type
+
+Example:kline
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:1638747660000
+
+`s`
+
+​string
+
+Symbol
+
+Example:BTCUSDT
+
+​object
+
+Kline payload.
+
+Kline payload.
+
+`t`
+
+​integer·int64
+
+Kline start time
+
+Example:1638747660000
+
+`T`
+
+​integer·int64
+
+Kline close time
+
+Example:1638747719999
+
+`s`
+
+​string
+
+Symbol
+
+Example:BTCUSDT
+
+`i`
+
+​string
+
+Interval
+
+Example:1m
+
+`f`
+
+​integer·int64
+
+First trade ID
+
+Example:100
+
+`L`
+
+​integer·int64
+
+Last trade ID
+
+Example:200
+
+`o`
+
+​string
+
+Open price
+
+Example:0.0010
+
+`c`
+
+​string
+
+Close price
+
+Example:0.0020
+
+`h`
+
+​string
+
+High price
+
+Example:0.0025
+
+`l`
+
+​string
+
+Low price
+
+Example:0.0015
+
+`v`
+
+​string
+
+Base asset volume
+
+Example:1000
+
+`n`
+
+​integer·int64
+
+Number of trades
+
+Example:100
+
+`x`
+
+​boolean
+
+Is this kline closed?
+
+Example:false
+
+`q`
+
+​string
+
+Quote asset volume
+
+Example:1.0000
+
+`V`
+
+​string
+
+Taker buy base asset volume
+
+Example:500
+
+`Q`
+
+​string
+
+Taker buy quote asset volume
+
+Example:0.500
+
+`B`
+
+​string
+
+Ignore
+
+Example:123456
+
+* * *
+
+## Liquidation Order Streams[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#liquidation-order-streams)
+
+The Liquidation Order Snapshot Streams push force liquidation order information for specific symbol. For each symbol，only the latest one liquidation order within 1000ms will be pushed as the snapshot. If no liquidation happens in the interval of 1000ms, no stream will be pushed.
+
+WSS
+{symbol}@forceOrder
+
+wss://fstream.binance.com
+
+Update Speed 1000ms
+
+### Liquidation Order Streams › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#liquidation-order-streams/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+### Liquidation Order Streams ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#liquidation-order-streams/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@forceOrder`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@forceOrder`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@forceOrder"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Liquidation Order Streams ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#liquidation-order-streams/responses)
+
+Liquidation Order Streams
+
+`e`
+
+​string
+
+Event Type
+
+Example:forceOrder
+
+`E`
+
+​integer·int64
+
+Event Time
+
+Example:1568014460893
+
+​object
+
+Order Type
+
+Order Type
+
+`s`
+
+​string
+
+Symbol
+
+Example:BTCUSDT
+
+`S`
+
+​string
+
+Side
+
+Example:SELL
+
+`o`
+
+​string
+
+Order Type
+
+Example:LIMIT
+
+`f`
+
+​string
+
+Time in Force
+
+Example:IOC
+
+`q`
+
+​string
+
+Original Quantity
+
+Example:0.014
+
+`p`
+
+​string
+
+Price
+
+Example:9910
+
+`ap`
+
+​string
+
+Average Price
+
+Example:9910
+
+`X`
+
+​string
+
+Order Status
+
+Example:FILLED
+
+`l`
+
+​string
+
+Order Last Filled Quantity
+
+Example:0.014
+
+`z`
+
+​string
+
+Order Filled Accumulated Quantity
+
+Example:0.014
+
+`T`
+
+​integer·int64
+
+Order Trade Time
+
+Example:1568014460893
+
+* * *
+
+## Mark Price Stream[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream)
+
+Mark price and funding rate for a single symbol pushed every 3 seconds or every second.
+
+> **After CM migration**, the payload is appended with a new `st` field (`1` = UM, `2` = CM); both `fstream` and `dstream` may subscribe to either UM or CM symbols on this stream.
+
+WSS
+{symbol}@markPrice@{updateSpeed}
+
+wss://fstream.binance.com
+
+### Mark Price Stream › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream/path-parameters)
+
+`symbol`
+
+​string·required
+
+The symbol parameter
+
+Example:btcusdt
+
+`updateSpeed`
+
+​string·enum
+
+WebSocket stream update speed
+
+Enum values:
+
+1s
+
+Example:1s
+
+### Mark Price Stream ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/{symbol}@markPrice@{updateSpeed}`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams={symbol}@markPrice@{updateSpeed}`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["btcusdt@markPrice@1s"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Mark Price Stream ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream/responses)
+
+Mark Price Stream
+
+`e`
+
+​string
+
+Event type
+
+Example:markPriceUpdate
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:1562305380000
+
+`s`
+
+​string
+
+Symbol
+
+Example:BTCUSDT
+
+`p`
+
+​string
+
+Mark price
+
+Example:11794.15000000
+
+`i`
+
+​string
+
+Index price
+
+Example:11784.62659091
+
+`P`
+
+​string
+
+Estimated Settle Price, only useful in the last hour before the settlement starts
+
+Example:11784.25641265
+
+`r`
+
+​string
+
+Funding rate
+
+Example:0.00038167
+
+`ap`
+
+​string
+
+Mark price moving average
+
+Example:11794.15000000
+
+`T`
+
+​integer·int64
+
+Next funding time
+
+Example:1562306400000
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## Mark Price Stream for All market[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream-for-all-market)
+
+Mark price and funding rate for all symbols pushed every 3 seconds or every second.
+
+**Note:**
+
+*   TradFi symbols will be pushed through a seperate message.
+
+> **After CM migration**, the payload is appended with a new `st` field (`1` = UM, `2` = CM); both `fstream` and `dstream` may subscribe to either UM or CM symbols on this stream.
+
+WSS
+!markPrice@arr@{updateSpeed}
+
+wss://fstream.binance.com
+
+Update Speed 3s or 1s
+
+### Mark Price Stream for All market › Stream parameters[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream-for-all-market/path-parameters)
+
+`updateSpeed`
+
+​string·enum
+
+WebSocket stream update speed
+
+Enum values:
+
+1s
+
+Example:1s
+
+### Mark Price Stream for All market ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream-for-all-market/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/!markPrice@arr@{updateSpeed}`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=!markPrice@arr@{updateSpeed}`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["!markPrice@arr@1s"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Mark Price Stream for All market ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#mark-price-stream-for-all-market/responses)
+
+Mark Price Stream for All market
+
+​object
+
+`e`
+
+​string
+
+Event type
+
+Example:markPriceUpdate
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:1562305380000
+
+`s`
+
+​string
+
+Symbol
+
+Example:BTCUSDT
+
+`p`
+
+​string
+
+Mark price
+
+Example:11185.87786614
+
+`i`
+
+​string
+
+Index price
+
+Example:11784.62659091
+
+`P`
+
+​string
+
+Estimated Settle Price, only useful in the last hour before the settlement starts
+
+Example:11784.25641265
+
+`r`
+
+​string
+
+Funding rate
+
+Example:0.00030000
+
+`ap`
+
+​string
+
+Mark price moving average
+
+Example:11185.87786614
+
+`T`
+
+​integer·int64
+
+Next funding time
+
+Example:1562306400000
+
+`st`
+
+​integer
+
+(After CM migration) Symbol type: 1 = UM, 2 = CM
+
+Example:1
+
+* * *
+
+## Multi-Assets Mode Asset Index[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#asset-index)
+
+Asset index price. Subscribe with `!assetIndex@arr` for all assets, or `<assetSymbol>@assetIndex` for a specific asset.
+
+> **CM-UM Integration (Effective 2026-06-30):** Renamed from _Multi-Assets Mode Asset Index_. The stream `!assetIndex@arr` now additionally pushes COIN-M settlement-asset price index entries (e.g., `BTCUSD`, `ETHUSD`, `BNBUSD`). The on-the-wire stream key is unchanged; existing subscriptions continue to work.
+
+WSS
+!assetIndex@arr
+
+wss://fstream.binance.com
+
+Update Speed 1s
+
+### Multi-Assets Mode Asset Index ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#asset-index/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/!assetIndex@arr`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=!assetIndex@arr`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["!assetIndex@arr"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Multi-Assets Mode Asset Index ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#asset-index/responses)
+
+Multi-Assets Mode Asset Index
+
+​object
+
+`e`
+
+​string
+
+Event type.
+
+Example:assetIndexUpdate
+
+`E`
+
+​integer·int64
+
+Event time.
+
+Example:1686749230000
+
+`s`
+
+​string
+
+Asset index symbol.
+
+Example:ADAUSD
+
+`i`
+
+​string
+
+Index price.
+
+Example:0.27462452
+
+`b`
+
+​string
+
+Bid buffer.
+
+Example:0.10000000
+
+`a`
+
+​string
+
+Ask buffer.
+
+Example:0.10000000
+
+`B`
+
+​string
+
+Bid rate.
+
+Example:0.24716207
+
+`A`
+
+​string
+
+Ask rate.
+
+Example:0.30208698
+
+`q`
+
+​string
+
+Auto exchange bid buffer.
+
+Example:0.05000000
+
+`g`
+
+​string
+
+Auto exchange ask buffer.
+
+Example:0.05000000
+
+`Q`
+
+​string
+
+Auto exchange bid rate.
+
+Example:0.26089330
+
+`G`
+
+​string
+
+Auto exchange ask rate.
+
+Example:0.28835575
+
+* * *
+
+## Trading Session Stream[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#trading-session-stream)
+
+Trading session information for the underlying assets of TradFi Perpetual contracts, covering the U.S. equity market, Korean equity market, Hong Kong equity market, China equity market, and the commodity market, is updated every second. Trading session information for different underlying markets is pushed in separate messages.
+
+**Event type:**
+
+*   `EquityUpdate`: Session types for the U.S. equity market include "PRE_MARKET", "REGULAR", "AFTER_MARKET", "OVERNIGHT", and "NO_TRADING".
+*   `CommodityUpdate`: Session types for the commodity market include "REGULAR" and "NO_TRADING".
+*   `KR_EquityUpdate`: Session types for the Korean equity market include "REGULAR" and "NO_TRADING".
+*   `HK_EquityUpdate`: Session types for the Hong Kong equity market include "REGULAR" and "NO_TRADING".
+*   `CN_EquityUpdate`: Session types for the China equity market include "REGULAR" and "NO_TRADING".
+
+WSS
+tradingSession
+
+wss://fstream.binance.com
+
+Update Speed 1s
+
+### Trading Session Stream ›Request[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#trading-session-stream/request-body)
+
+You can subscribe to this stream using one of the following options:
+
+*   **Raw stream:**`wss://fstream.binance.com/market/ws/tradingSession`
+*   **Combined stream via URL:**`wss://fstream.binance.com/market/stream?streams=tradingSession`
+*   **Combined stream via request:** Connect to `wss://fstream.binance.com/market/stream`, then send the **SUBSCRIBE** request shown below.
+
+`method`
+
+​string·enum·required
+
+WebSocket Streams method name.
+
+Enum values:
+
+SUBSCRIBE
+
+Example:SUBSCRIBE
+
+`params`
+
+​string[]·required
+
+List of streams to subscribe to.
+
+Example:["tradingSession"]
+
+`id`
+
+​string·required
+
+Unique WebSocket request ID.
+
+Example:e9d6b4349871b40611412680b3445fac
+
+### Trading Session Stream ›Responses[](https://developers.binance.com/docs/derivatives/usds-margined-futures/websocket-market-streams/All-Market-Liquidation-Order-Streams#trading-session-stream/responses)
+
+Trading Session Stream
+
+`e`
+
+​string
+
+Event type, can also be CommodityUpdate, KR_EquityUpdate, HK_EquityUpdate or CN_EquityUpdate
+
+Example:EquityUpdate
+
+`E`
+
+​integer·int64
+
+Event time
+
+Example:1765244143062
+
+`t`
+
+​integer·int64
+
+Session start time
+
+Example:1765242000000
+
+`T`
+
+​integer·int64
+
+Session end time
+
+Example:1765270800000
+
+`S`
+
+​string
+
+Session type
+
+Example:OVERNIGHT
+
+* * *

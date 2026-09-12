@@ -27,10 +27,11 @@ from auto_trade.risk.economic_geometry import (
     solve_economic_geometry,
 )
 from auto_trade.risk.edge_policy import edge_sizing
-from auto_trade.risk.joint_allocation import AllocationBinding
+from auto_trade.risk.joint_allocation import AllocationBinding, campaign_unpaid_cost_per_unit
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.liquidation import projected_liquidation_price
 from auto_trade.risk.models import (
+    CampaignRiskCapacity,
     PortfolioRiskSnapshot,
     ReservationState,
     RiskApproval,
@@ -89,8 +90,13 @@ def evaluate_entry_intent(
     sizing_reference: Optional[float] = None,
     geometry_policy: EntryGeometryPolicy = DEFAULT_ENTRY_GEOMETRY_POLICY,
     allocation_binding: Optional["AllocationBinding"] = None,
+    campaign_capacity: Optional[CampaignRiskCapacity] = None,
 ) -> RiskDecision:
     """Approve or deny one 05 entry intent (deterministic min-combine).
+
+    Explicit ``campaign_capacity`` must match intent.thesis_id and the portfolio
+    version, with evidence visible by now. Existing geometry supplies the unpaid
+    entry book move; the shared cash helper adds the future leg costs once.
 
     ``sizing_trace`` (P2-D0-b) is an optional write-only capture the caller hands in so the
     min-combine's candidate map / winner / outcome survive the return for the durable 06 verdict plane
@@ -157,6 +163,14 @@ def evaluate_entry_intent(
         and execution_plan.route is EntryExecutionRoute.PASSIVE_THEN_TAKER
         else None
     )
+    campaign_sizing_reference = sizing_reference
+    if campaign_capacity is not None and passive_limit_price is not None:
+        # A confirmed reclaim can rest outside the original band. The declared
+        # executable limit must be covered by the same approval geometry/cash
+        # bound as the taker fallback; do not size first and repair qty later.
+        reference = intent.entry_band.reference if sizing_reference is None else sizing_reference
+        campaign_sizing_reference = (max(reference, passive_limit_price)
+            if intent.side.value == "long" else min(reference, passive_limit_price))
     geometry = solve_economic_geometry(
         side=intent.side,
         entry_reference=intent.entry_band.reference,
@@ -172,7 +186,7 @@ def evaluate_entry_intent(
         # 손익분기는 수수료가 아니라 **왕복 집행 비용**(다리별 수수료 x 지연)으로 잰다 —
         # 04 목표 하한이 부르는 것과 같은 값 계약(``auto_trade.execution_costs``).
         cost_rates=limits.cost_rates,
-        sizing_reference=sizing_reference,
+        sizing_reference=campaign_sizing_reference,
         baseline=BaselinePolicy(
             min_reward_to_risk=limits.min_reward_to_risk,
             max_entry_cost_r=limits.max_entry_cost_r,
@@ -357,8 +371,23 @@ def evaluate_entry_intent(
                 False, ("passive_limit_outside_entry_region",), geometry=geometry
             )
 
+    campaign_root = intent.thesis_id
+    if campaign_capacity is not None and campaign_capacity.source_scenario_id is not None:
+        if (campaign_capacity.source_scenario_id, campaign_capacity.source_thesis_id) != (
+                intent.scenario_id, intent.thesis_id):
+            return _deny("campaign_declaration_mismatch")
+        campaign_root = campaign_capacity.thesis_root_id
     resolved = resolve_leg_sizing(
         geometry=risk_geo,
+        campaign_capacity=campaign_capacity,
+        campaign_thesis_root_id=campaign_root,
+        decision_at=now,
+        increment_unpaid_cost_quote=(None if campaign_capacity is None else campaign_unpaid_cost_per_unit(
+            side=intent.side, rates=limits.cost_rates, stop_price=risk_geo.stop_price,
+            entry_price=risk_geo.entry_price,
+            unpaid_entry_book_quote=max(0.0, (geometry.adverse_entry - risk_geo.entry_price)
+                if intent.side.value == "long" else (risk_geo.entry_price - geometry.adverse_entry)),
+        )),
         execution_cost_tail_r=execution_cost_tail_r,
         symbol=intent.symbol,
         allocation_frac=intent.allocation_frac,

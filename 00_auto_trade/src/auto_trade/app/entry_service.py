@@ -12,7 +12,9 @@ from typing import Callable, Optional, Protocol
 
 from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.models import EntryIntent
+from auto_trade.execution_costs import RoundTripCostRates
 from auto_trade.execute.approval import ApprovalConflict
+from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
 from auto_trade.execute.models import (
     ApprovedOrder,
     OrderAction,
@@ -22,6 +24,7 @@ from auto_trade.execute.models import (
 from auto_trade.infra.effect_store import (
     BindingTelemetryRecord,
     EffectOutcome,
+    EntrySetupTerminalConflict,
     ReservationCapExceeded,
 )
 from auto_trade.learn.risk_decisions import (
@@ -37,6 +40,7 @@ from auto_trade.risk.edge_policy import edge_sizing
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.models import (
+    CampaignRiskCapacity,
     PortfolioRiskSnapshot,
     RiskDecision,
     RiskLimits,
@@ -56,6 +60,10 @@ class EffectPreparationPort(Protocol):
         self,
         order: ApprovedOrder,
         reservation: RiskReservation,
+        *,
+        passive_measurement_spec: PassiveMeasurementSpec | None = None,
+        campaign_cost_rates: RoundTripCostRates | None = None,
+        campaign_unpaid_entry_book_quote: float | None = None,
     ) -> EffectOutcome: ...
 
     def append_binding_telemetry(self, record: BindingTelemetryRecord) -> None: ...
@@ -93,11 +101,23 @@ class EntryPreparationResult:
     order: Optional[ApprovedOrder]
     effect: Optional[EffectOutcome]
     execution_plan: Optional[EntryExecutionPlan] = None
+    passive_measurement_spec: PassiveMeasurementSpec | None = None
 
 
 def _client_order_id(intent: EntryIntent) -> str:
     identity = f"{intent.intent_id}|{intent.payload_digest}"
     return f"v3e-{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
+
+
+def _campaign_cost_arguments(decision: RiskDecision, limits: RiskLimits) -> dict:
+    """Persist the same unpaid entry coordinate priced by the pure risk gate."""
+    approval, geometry = decision.approval, decision.geometry
+    if not decision.allowed or approval is None or geometry is None:
+        raise ValueError("campaign cost binding requires an approved economic geometry")
+    direction = 1.0 if approval.side.value == "long" else -1.0
+    return dict(campaign_cost_rates=limits.cost_rates,
+                campaign_unpaid_entry_book_quote=max(
+                    0.0, direction * (geometry.adverse_entry - approval.approved_entry_price)))
 
 
 class EntryPreparationService:
@@ -255,6 +275,9 @@ class EntryPreparationService:
         # reservation TTL 로 승인된다(risk/engine 의 passive expiry 절 참조).
         execution_plan: Optional[EntryExecutionPlan] = None,
         execution_plan_resolver: Optional[Callable[[float], EntryExecutionPlan]] = None,
+        passive_measurement_spec_factory: Optional[
+            Callable[[ApprovedOrder, Optional[EntryExecutionPlan]], Optional[PassiveMeasurementSpec]]
+        ] = None,
         # E-4: 승인 시점 adverse top-of-book(LONG=best ask / SHORT=best bid). 이 서비스는
         # book 을 읽지 않으므로 순수 통로다 — ``None``(직접 구성·테스트·퇴화 호가)이면 06 이
         # E-1 밴드 far-edge 로 폴백해 종전과 byte-identical 이다.
@@ -271,6 +294,16 @@ class EntryPreparationService:
         # scope, a gate that published nothing) — no ceiling, and nothing to compare.
         allocation_binding: Optional[AllocationBinding] = None,
     ) -> EntryPreparationResult:
+        capacity_reader = getattr(self._effect_store, "read_campaign_risk_capacity", None)
+        # One read for BOTH route passes. None returned by the real port means
+        # explicitly unattributed legacy, never a demonstrably new campaign.
+        campaign_capacity = (None if capacity_reader is None else capacity_reader(
+            scenario_id=intent.scenario_id, symbol=intent.symbol, side=intent.side,
+            as_of=now, portfolio_version=portfolio.version, rates=limits.cost_rates,
+            exclude_client_order_id=_client_order_id(intent),
+        ))
+        if campaign_capacity is not None and type(campaign_capacity) is not CampaignRiskCapacity:
+            raise TypeError("campaign reader must return CampaignRiskCapacity or None")
         edge = self._calibration_store.lookup(
             intent.cell_key,
             now,
@@ -296,6 +329,7 @@ class EntryPreparationService:
             sizing_reference=sizing_reference,
             geometry_policy=geometry_policy,
             allocation_binding=allocation_binding,
+            campaign_capacity=campaign_capacity,
         )
         if decision.allowed and execution_plan_resolver is not None:
             if decision.approval is None:
@@ -304,18 +338,25 @@ class EntryPreparationService:
             execution_plan = execution_plan_resolver(quantity)
             if not isinstance(execution_plan, EntryExecutionPlan):
                 raise TypeError("execution_plan_resolver must return EntryExecutionPlan")
-            # Both passes use identical risk inputs. Route affects resting-price
-            # eligibility and reservation TTL, not min-combine quantity. Re-run
-            # the full gate before any effect commit and enforce that contract.
+            # Both passes retain the same capacity and evidence. A confirmed
+            # passive price can change the geometry; the full gate must still
+            # approve the quantity the route's cost comparison evaluated.
             sizing_trace = SizingTrace()
             decision = evaluate_entry_intent(
                 intent, edge, feasibility, portfolio, bracket, limits, now,
                 sizing_trace=sizing_trace, execution_plan=execution_plan,
                 sizing_reference=sizing_reference, geometry_policy=geometry_policy,
                 allocation_binding=allocation_binding,
+                campaign_capacity=campaign_capacity,
             )
             if decision.allowed and (decision.approval is None or decision.approval.quantity != quantity):
-                raise RuntimeError("execution route changed the quantity used for cost comparison")
+                if campaign_capacity is None:
+                    raise RuntimeError("execution route changed the quantity used for cost comparison")
+                # A confirmed passive price can need a smaller campaign size.
+                # Its comparison was for another quantity; neither mint that
+                # approval nor resize it after approval to fit the preview.
+                decision = RiskDecision(False, ("campaign_execution_quantity_changed",),
+                                        geometry=decision.geometry)
         try:
             # Same tail 06 sized against — a verdict record whose ``arming_state`` was computed
             # against a different cost than the decision would be a lying audit trail. S03: 06 은
@@ -428,8 +469,32 @@ class EntryPreparationService:
                 )
             ),
         )
+        measurement_spec = (
+            None if passive_measurement_spec_factory is None
+            else passive_measurement_spec_factory(order, execution_plan)
+        )
         try:
-            outcome = self._effect_store.prepare(order, reservation)
+            outcome = self._effect_store.prepare(
+                order, reservation,
+                **({} if measurement_spec is None else {"passive_measurement_spec": measurement_spec}),
+                **({} if campaign_capacity is None else _campaign_cost_arguments(decision, limits)),
+            )
+        except EntrySetupTerminalConflict as conflict:
+            if hasattr(self._effect_store, "record_post_risk_disposition"):
+                try:
+                    self._effect_store.record_post_risk_disposition(
+                        order, reason=conflict.reason, available_at=now
+                    )
+                except Exception:
+                    logger.warning("post-risk declaration disposition failed", exc_info=True)
+            self._record_binding(
+                intent=intent, decision="deny", reasons=(conflict.reason,),
+                arming_state=approval.arming_state, observed_at=now,
+            )
+            return EntryPreparationResult(
+                EntryPreparationAction.RISK_DENIED,
+                RiskDecision(False, (conflict.reason,)), None, None,
+            )
         except ReservationCapExceeded:  # noqa: B012 — see the finally below (records, never returns)
             if hasattr(self._effect_store, "record_post_risk_disposition"):
                 try:
@@ -498,7 +563,9 @@ class EntryPreparationService:
             if outcome.acquired
             else EntryPreparationAction.REPLAY
         )
-        return EntryPreparationResult(result_action, decision, order, outcome, execution_plan)
+        return EntryPreparationResult(
+            result_action, decision, order, outcome, execution_plan, measurement_spec,
+        )
 
 
 __all__ = [

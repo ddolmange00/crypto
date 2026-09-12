@@ -39,7 +39,6 @@ from auto_trade.risk.sizing import SizingTrace
 from auto_trade.strategy.models import Side
 
 from tests.auto_trade.app.test_entry_service import CalibrationStoreSpy, EffectStoreSpy
-from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_add_execution import (
     _ADD_LIMITS,
     _ADD_MARK,
@@ -48,6 +47,9 @@ from tests.auto_trade.app.test_manage_add_execution import (
     _add_intent,
     _lease,
     _publish_mark,
+    _open_bracketed_position,
+    _FixtureClockSource,
+    _FutureDepth,
 )
 from tests.auto_trade.risk.test_engine import (
     NOW,
@@ -245,7 +247,7 @@ def test_entry_pipeline_threads_the_decision_books_receive_clock(tmp_path) -> No
 
     rows = store.records(lane=RiskLane.ENTRY)
     assert len(rows) == 1
-    assert rows[0].evaluated_at == PIPE_NOW
+    assert rows[0].evaluated_at == late
     assert rows[0].available_at == late
 
 
@@ -378,7 +380,8 @@ def _add_pipeline(assembled, store, *, book_source=None, calibration=True):
         effect_store=assembled.effect_store,
         scenario_store=assembled.scenario_store,
         snapshot_source=assembled.snapshot_registry,
-        book_source=book_source or assembled.source,
+        book_source=_FixtureClockSource(
+            book_source or _FutureDepth(assembled.source, _ADD_NOW), assembled),
         bracket_source=assembled.bracket_port,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
@@ -389,6 +392,8 @@ def _add_pipeline(assembled, store, *, book_source=None, calibration=True):
         calibration_store=_FakeCalibration() if calibration else None,
         portfolio_port=assembled.portfolio_store if calibration else None,
         risk_decision_store=store,
+        add_admission=assembled.ticks._manage_pipeline._add_admission,
+        knowledge_clock=assembled.ticks._exchange_clock.now,
     )
 
 
@@ -497,7 +502,7 @@ def test_add_availability_follows_a_depth_received_after_the_judgment(tmp_path) 
     assert _run(assembled, pipeline, _add_intent(position)) is True
 
     row = store.records(lane=RiskLane.ADD)[0]
-    assert row.evaluated_at == _ADD_NOW
+    assert row.evaluated_at == late
     assert row.available_at == late
 
 

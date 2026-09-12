@@ -46,6 +46,338 @@ def force_order_clock(monkeypatch):
     return clock
 
 
+def _snapshot_body(*, side="SELL", quantity="26", price="100000", event_offset=1000, **changes):
+    import json
+    payload = {"e": "forceOrder", "E": MINUTE_MS + event_offset, "st": 1,
+               "o": {"s": "BTCUSDT", "S": side, "l": quantity, "ap": price,
+                     "q": "100", "z": "30", "p": "99999", "T": MINUTE_MS + 1000}}
+    payload["o"].update(changes)
+    return json.dumps(payload)
+
+
+def _snapshot_collector():
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (CLOSED_MINUTE - timedelta(minutes=1)).timestamp()
+    return collector
+
+
+def test_snapshot_duplicate_cannot_cross_floor_and_preserves_first_body(force_order_clock):
+    import json
+    collector = _snapshot_collector()
+    body = _snapshot_body()
+    collector._ingest(body)
+    collector._ingest(json.dumps(json.loads(body), indent=2, sort_keys=True))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional == 2_600_000
+    assert _classify(read, bar=_bar()).reason == "below_notional_floor"
+    assert len(read.snapshots) == 1
+    raw = read.snapshots[0]
+    assert raw.raw_json == body and raw.duplicate_count == 1
+    assert raw.first_received_at == raw.last_received_at == NOW
+    # E is content identity, not a hidden order/trade identity.
+    collector._ingest(_snapshot_body(event_offset=1001))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional == 5_200_000
+    assert len(read.snapshots) == 2
+    assert len({s.payload_digest for s in read.snapshots}) == 2
+
+
+def test_snapshot_cap_projects_uncapped_sums_once_for_every_permutation(force_order_clock):
+    from itertools import permutations
+    from decimal import Decimal
+    bodies = [_snapshot_body(quantity="600", event_offset=1001),
+              _snapshot_body(side="BUY", quantity="400", event_offset=1002),
+              _snapshot_body(quantity="200", event_offset=1003)]
+    results = []
+    for ordered in permutations(bodies):
+        collector = _snapshot_collector()
+        for body in ordered:
+            collector._ingest(body)
+        read = collector.read("BTCUSDT", NOW)
+        assert Decimal(read.uncapped_long_proxy_usdt) == 80_000_000
+        assert Decimal(read.uncapped_short_proxy_usdt) == 40_000_000
+        results.append((read.closed_long_liq_notional, read.closed_short_liq_notional))
+        assert sum(results[-1]) == BUCKET_NOTIONAL_CAP_USDT
+        assert results[-1][0] / results[-1][1] == pytest.approx(2)
+    assert len(set(results)) == 1
+
+
+@pytest.mark.parametrize("side", ["SELL", "BUY"])
+@pytest.mark.parametrize("field,value", [("l", None), ("ap", None), ("T", None),
+    ("l", 0), ("l", "0"), ("ap", 0), ("ap", "0"), ("l", True), ("ap", False),
+    ("l", "NaN"), ("ap", "Infinity"), ("l", "-60"), ("ap", "-100000"),
+    ("T", True), ("T", MINUTE_MS + 0.5)])
+def test_snapshot_invalid_components_are_diagnostic_not_quiet_or_fallback(
+    force_order_clock, side, field, value,
+):
+    import json
+    collector = _snapshot_collector()
+    payload = json.loads(_snapshot_body(side=side, quantity="60"))
+    if value is None:
+        del payload["o"][field]
+    else:
+        payload["o"][field] = value
+    body = json.dumps(payload)
+    collector._ingest(body)
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_minute_start is None
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert read.closed_long_liq_notional == read.closed_short_liq_notional == 0
+    assert read.snapshot_diagnostic
+    assert read.snapshots[0].raw_json == body
+    assert not _classify(read, bar=_bar()).usable
+
+
+def test_snapshot_negative_times_negative_is_not_positive_liquidation(force_order_clock):
+    collector = _snapshot_collector()
+    collector._ingest(_snapshot_body(quantity="-60", price="-100000"))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_minute_start is None
+    assert not _classify(read, bar=_bar()).active
+
+
+def test_snapshot_future_duplicate_hides_whole_bucket_without_backdating_raw(force_order_clock):
+    collector = _snapshot_collector()
+    body = _snapshot_body()
+    collector._ingest(body)
+    first = collector.read("BTCUSDT", NOW)
+    force_order_clock[0] = NOW + timedelta(microseconds=1)
+    collector._ingest(body)
+    old = collector.read("BTCUSDT", NOW)
+    assert old.reception_status is ReceptionStatus.MISSING
+    assert old.snapshots == () and old.uncapped_long_proxy_usdt is None
+    latest = collector.read("BTCUSDT", force_order_clock[0])
+    assert latest.closed_long_liq_notional == first.closed_long_liq_notional == 2_600_000
+    assert first.snapshots[0].duplicate_count == 0
+    assert latest.snapshots[0].duplicate_count == 1
+    assert latest.snapshots[0].first_received_at == NOW
+    assert latest.snapshots[0].last_received_at == force_order_clock[0]
+    # A backward wall-clock step cannot contradict the already recorded latest receipt.
+    force_order_clock[0] = NOW - timedelta(microseconds=1)
+    collector._ingest(body)
+    after_step = collector.read("BTCUSDT", latest.as_of)
+    assert after_step.snapshots[0].first_received_at == NOW
+    assert after_step.snapshots[0].last_received_at == latest.as_of
+    assert after_step.snapshots[0].duplicate_count == 2
+
+
+@pytest.mark.parametrize("field,value", [("st", 2), ("st", True), ("st", "1"), ("st", None),
+    ("e", None), ("e", "aggTrade"), ("E", None), ("E", True), ("E", "1785153841000")])
+def test_snapshot_requires_full_event_identity_and_usdm_type(force_order_clock, field, value):
+    import json
+    collector = _snapshot_collector()
+    payload = json.loads(_snapshot_body())
+    if value is None and field != "st":
+        del payload[field]
+    else:
+        payload[field] = value
+    body = json.dumps(payload)
+    collector._ingest(body)
+    read = collector.read("BTCUSDT", NOW)
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert read.snapshot_diagnostic and read.snapshots[0].raw_json == body
+    assert read.uncapped_long_proxy_usdt is None
+
+
+def test_snapshot_absent_optional_st_preserves_usdm_provenance(force_order_clock):
+    import json
+    collector = _snapshot_collector()
+    payload = json.loads(_snapshot_body())
+    del payload["st"]
+    body = json.dumps(payload)
+    collector._ingest(body)
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional == 2_600_000
+    assert read.snapshots[0].raw_json == body and read.snapshot_diagnostic is None
+    assert "st" not in json.loads(read.snapshots[0].raw_json)
+
+
+@pytest.mark.parametrize("body", [
+    _snapshot_body().replace('"l": "26"', '"l": "26", "l": "60"'),
+    _snapshot_body().replace('"l": "26"', '"l": NaN'),
+    _snapshot_body().replace('"l": "26"', '"l": Infinity'),
+])
+def test_snapshot_strict_json_rejection_preserves_raw_diagnostic(force_order_clock, body):
+    collector = _snapshot_collector()
+    collector._ingest(body)
+    read = collector.read("BTCUSDT", NOW)
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert read.snapshots[0].raw_json == body
+    assert read.snapshots[0].diagnostic == "invalid_snapshot_json"
+    assert ForceOrderRead.from_payload(read.payload()) == read
+
+
+def test_snapshot_partial_order_average_is_only_proxy_and_keeps_raw_fields(force_order_clock):
+    import json
+    collector = _snapshot_collector()
+    first = _snapshot_body(quantity="2", price="100", q="10", z="2", p="999")
+    second = _snapshot_body(quantity="3", price="160", q="10", z="5", p="999", event_offset=1002)
+    collector._ingest(first)
+    collector._ingest(second)
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional == 680  # proxy; z*ap=800 is not a replacement sum
+    assert read.uncapped_long_proxy_usdt == "680"
+    assert read.notional_semantics == "proportional_capped_l_times_ap_proxy"
+    assert [s.raw_json for s in read.snapshots] == [first, second]
+    assert json.loads(read.snapshots[1].raw_json)["o"]["z"] == "5"
+    assert not read.exhaustive
+
+
+@pytest.mark.parametrize("dominant_side", ["SELL", "BUY"])
+def test_snapshot_exact_decimal_dominance_survives_float_projection(force_order_clock, dominant_side):
+    from decimal import Decimal, Inexact, localcontext
+    collector = _snapshot_collector()
+    with localcontext() as context:
+        context.prec = 3
+        context.traps[Inexact] = True
+        collector._ingest(_snapshot_body(side=dominant_side, quantity="1.000000000000000000000001", price="50000000"))
+        collector._ingest(_snapshot_body(side="BUY" if dominant_side == "SELL" else "SELL",
+                                        quantity="1", price="50000000", event_offset=1002))
+        read = collector.read("BTCUSDT", NOW)
+    exact = (Decimal(read.uncapped_long_proxy_usdt), Decimal(read.uncapped_short_proxy_usdt))
+    projected = (read.closed_long_liq_notional, read.closed_short_liq_notional)
+    assert (exact[0] > exact[1]) is (dominant_side == "SELL")
+    assert (projected[0] > projected[1]) is (dominant_side == "SELL")
+    assert sum(projected) <= BUCKET_NOTIONAL_CAP_USDT
+    assert sum(projected) == pytest.approx(BUCKET_NOTIONAL_CAP_USDT, abs=1e-8)
+
+
+@pytest.mark.parametrize("dominant_side", ["SELL", "BUY"])
+def test_snapshot_resolving_float_tie_preserves_exact_five_million_floor(force_order_clock, dominant_side):
+    collector = _snapshot_collector()
+    collector._ingest(_snapshot_body(side=dominant_side, price="1", quantity="2500000.000000000000000001"))
+    collector._ingest(_snapshot_body(side="BUY" if dominant_side == "SELL" else "SELL", price="1",
+                                    quantity="2499999.999999999999999999", event_offset=1002))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional + read.closed_short_liq_notional == 5_000_000
+    assert (read.closed_long_liq_notional > read.closed_short_liq_notional) is (dominant_side == "SELL")
+    assert _classify(read, bar=_bar(close=98)).reason != "below_notional_floor"
+
+
+def test_snapshot_json_numeric_precision_and_overflow_do_not_silently_round_or_zero(force_order_clock):
+    from decimal import Decimal
+    collector = _snapshot_collector()
+    first = _snapshot_body(price="1").replace('"l": "26"', '"l": 1.000000000000000000000001')
+    second = first.replace('1.000000000000000000000001', '1.000000000000000000000002')
+    collector._ingest(first)
+    collector._ingest(second)
+    read = collector.read("BTCUSDT", NOW)
+    assert len(read.snapshots) == 2
+    assert Decimal(read.uncapped_long_proxy_usdt) == Decimal("2.000000000000000000000003")
+    collector = _snapshot_collector()
+    collector._ingest(_snapshot_body(quantity="1e308", price="1e308"))
+    collector._ingest(_snapshot_body(side="BUY", quantity="1e308", price="1e308", event_offset=1002))
+    read = collector.read("BTCUSDT", NOW)
+    assert Decimal(read.uncapped_long_proxy_usdt) == Decimal("1e616")
+    assert read.closed_long_liq_notional == read.closed_short_liq_notional == 25_000_000
+
+
+def test_snapshot_equivalent_json_numbers_dedup_but_numeric_strings_stay_distinct(force_order_clock):
+    from decimal import Inexact, localcontext
+    collector = _snapshot_collector()
+    first = _snapshot_body().replace('"l": "26"', '"l": 26.0')
+    with localcontext() as context:
+        context.prec = 1
+        context.traps[Inexact] = True
+        for number in ("26.0", "26.00", "26", "2.600e1"):
+            collector._ingest(first.replace('"l": 26.0', '"l": ' + number))
+        read = collector.read("BTCUSDT", NOW)
+    assert read.closed_long_liq_notional == 2_600_000
+    assert len(read.snapshots) == 1 and read.snapshots[0].duplicate_count == 3
+    assert read.snapshots[0].raw_json == first
+    for quantity in ("26.0", "26.00"):
+        collector._ingest(_snapshot_body(quantity=quantity))
+    read = collector.read("BTCUSDT", NOW)
+    assert len(read.snapshots) == 3 and read.closed_long_liq_notional == 7_800_000
+
+
+def test_snapshot_duplicate_path_cannot_discard_a_schema_diagnostic(force_order_clock):
+    collector = _snapshot_collector()
+    body = _snapshot_body()
+    collector._ingest(body)
+    collector._ingest(body.replace('"st": 1', '"st": 1.0'))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert read.snapshot_diagnostic == "unsupported_snapshot_market_type"
+
+
+def test_snapshot_retention_limit_is_bounded_diagnostic_and_recovers_next_minute(force_order_clock, monkeypatch):
+    from auto_trade.observe.sources import binance_ws
+    monkeypatch.setattr(binance_ws, "FORCE_ORDER_SNAPSHOT_LIMIT", 2)
+    collector = _snapshot_collector()
+    for offset in (1001, 1002, 1003):
+        collector._ingest(_snapshot_body(event_offset=offset))
+    read = collector.read("BTCUSDT", NOW)
+    assert len(read.snapshots) == 2 and read.dropped_snapshot_count == 1
+    assert read.snapshot_diagnostic == "snapshot_retention_limit"
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert read.uncapped_long_proxy_usdt is None and read.closed_long_liq_notional == 0
+    assert ForceOrderRead.from_payload(read.payload()) == read
+    later = NOW + timedelta(minutes=1)
+    assert collector.read("BTCUSDT", later).reception_status is ReceptionStatus.NO_EVENT
+
+
+def test_snapshot_oversized_raw_cannot_become_quiet_or_partial_measurement(force_order_clock):
+    import json
+    from auto_trade.observe.models import FORCE_ORDER_RAW_LIMIT
+    collector = _snapshot_collector()
+    payload = json.loads(_snapshot_body())
+    payload["unknown_extension"] = "x" * FORCE_ORDER_RAW_LIMIT
+    collector._ingest(json.dumps(payload))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.snapshots == () and read.dropped_snapshot_count == 1
+    assert read.snapshot_diagnostic == "snapshot_raw_retention_limit"
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert ForceOrderRead.from_payload(read.payload()) == read
+
+
+def test_snapshot_future_event_clock_cannot_hide_in_old_trade_minute(force_order_clock):
+    collector = _snapshot_collector()
+    future_ms = int(NOW.timestamp() * 1000) + 1
+    collector._ingest(_snapshot_body(event_offset=future_ms - MINUTE_MS))
+    read = collector.read("BTCUSDT", NOW)
+    assert read.reception_status is ReceptionStatus.MISSING and read.snapshots == ()
+    later = collector.read("BTCUSDT", NOW + timedelta(milliseconds=1))
+    assert later.closed_long_liq_notional == 2_600_000 and len(later.snapshots) == 1
+
+
+@pytest.mark.parametrize("changes", [{"s": "btcusdt"}, {"T": 253402300800000}])
+def test_snapshot_rejected_symbol_or_out_of_domain_clock_never_raises_read(force_order_clock, changes):
+    collector = _snapshot_collector()
+    body = _snapshot_body(**changes)
+    collector._ingest(body)
+    read = collector.read("BTCUSDT", NOW)
+    assert read.reception_status is ReceptionStatus.MISSING
+    assert read.closed_minute_start is None and read.uncapped_long_proxy_usdt is None
+    if "s" in changes:
+        assert read.snapshot_diagnostic == "invalid_snapshot_symbol"
+        assert read.snapshots[0].raw_json == body
+        assert ForceOrderRead.from_payload(read.payload()) == read
+    else:
+        assert read.snapshots == ()  # future raw is not exposed at the earlier cutoff
+
+
+def test_snapshot_identity_memory_is_evicted_with_its_bucket(force_order_clock):
+    import json
+    collector = _snapshot_collector()
+    first = _snapshot_body()
+    collector._ingest(first)
+    first_id = collector.read("BTCUSDT", NOW).snapshots[0].payload_digest
+    for offset in range(1, 32):
+        event_ms = MINUTE_MS + offset * 60000 + 1000
+        body = json.loads(_snapshot_body(T=event_ms))
+        body["E"] = event_ms
+        force_order_clock[0] = NOW + timedelta(minutes=offset)
+        collector._ingest(json.dumps(body))
+    retained = collector._buckets["BTCUSDT"]
+    assert len(retained) == 30
+    assert first_id not in {raw.payload_digest for bucket in retained for raw in bucket.snapshots}
+    collector._ingest(first)
+    assert len(retained) == 30
+    assert collector.read("BTCUSDT", NOW).reception_status is ReceptionStatus.MISSING
+
+
 # ── bucket fold ───────────────────────────────────────────────────────────────────────────────────
 
 
@@ -87,6 +419,46 @@ def test_fold_drops_out_of_order_and_bounds_history() -> None:
 
 
 # ── classifier (aibrain §1.6 literal) ─────────────────────────────────────────────────────────────
+
+
+def test_restart_restores_only_discard_boundary_and_evidence_identity():
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    previous = _read()
+    collector = ForceOrderCollector(("BTCUSDT",), prior_observations={"BTCUSDT": previous})
+    restarted = collector.read("BTCUSDT", NOW)
+    assert restarted.connected is False and restarted.closed_minute_start is None
+    assert restarted.closed_long_liq_notional == restarted.closed_short_liq_notional == 0
+    assert restarted.recovered_as_of == previous.as_of
+    assert restarted.recovered_evidence_id == previous.evidence_id
+    assert restarted.discarded_through_minute == MINUTE_MS // 60_000
+    # A new epoch cannot make the closed pre-restart minute fully covered.
+    collector._covered_since_wall = NOW.timestamp()
+    assert collector.read("BTCUSDT", NOW).reception_status is not ReceptionStatus.NO_EVENT
+    assert collector.read("BTCUSDT", NOW - timedelta(seconds=1)).recovered_as_of is None
+    later = NOW.replace(second=0, microsecond=0) + timedelta(minutes=2)
+    fresh = collector.read("BTCUSDT", later)
+    assert fresh.reception_status is ReceptionStatus.NO_EVENT
+    assert fresh.connection_started_at == NOW
+    assert fresh.coverage_start == later - timedelta(minutes=1)
+    assert fresh.recovered_evidence_id == previous.evidence_id
+    next_restart = ForceOrderCollector(("BTCUSDT",), prior_observations={"BTCUSDT": fresh})
+    assert next_restart.read("BTCUSDT", later).reception_status is not ReceptionStatus.NO_EVENT
+
+
+def test_connected_collector_cannot_claim_coverage_for_an_unconfigured_symbol():
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (CLOSED_MINUTE - timedelta(minutes=1)).timestamp()
+    assert collector.read("BTCUSDT", NOW).reception_status is ReceptionStatus.NO_EVENT
+    with pytest.raises(ValueError, match="configured"):
+        collector.read("ETHUSDT", NOW)
+
+
+def test_representative_snapshot_witness_rejects_exhaustive_claim():
+    from dataclasses import replace
+    with pytest.raises(ValueError, match="exhaustive"):
+        replace(_read(), exhaustive=True)
 
 
 def _read(*, connected=True, long_liq=6_000_000.0, short_liq=0.0, minute=CLOSED_MINUTE):
@@ -298,6 +670,7 @@ def test_collector_read_distinguishes_covered_and_uncovered_minutes(force_order_
 
     message = _json.dumps(
         {
+            "e": "forceOrder", "E": MINUTE_MS + 5_000,
             "o": {
                 "s": "BTCUSDT",
                 "S": "SELL",
@@ -328,6 +701,7 @@ def test_collector_read_distinguishes_covered_and_uncovered_minutes(force_order_
     # could contain an even larger liquidation on the opposite side.
     message = _json.dumps(
         {
+            "e": "forceOrder", "E": MINUTE_MS + 35_000,
             "o": {
                 "s": "BTCUSDT",
                 "S": "SELL",
@@ -359,6 +733,7 @@ def test_force_order_last_receipt_is_scoped_to_its_symbol(force_order_clock) -> 
     collector._ingest(
         _json.dumps(
             {
+                "e": "forceOrder", "E": MINUTE_MS + 5_000,
                 "o": {
                     "s": "BTCUSDT",
                     "S": "SELL",
@@ -429,7 +804,7 @@ def test_force_order_future_receipt_cannot_be_backdated_to_capture(force_order_c
     collector = ForceOrderCollector(("BTCUSDT", "ETHUSDT"))
     collector._covered_since_wall = CLOSED_MINUTE.timestamp() - 5
     force_order_clock[0] = NOW + timedelta(seconds=1)
-    collector._ingest(json.dumps({"o": {
+    collector._ingest(json.dumps({"e": "forceOrder", "E": MINUTE_MS + 5000, "o": {
         "s": "BTCUSDT", "S": "SELL", "l": "60", "ap": "100000", "T": MINUTE_MS + 5000,
     }}))
     before = collector.read("BTCUSDT", NOW)
@@ -450,7 +825,7 @@ def test_force_order_future_receipt_cannot_be_backdated_to_capture(force_order_c
 
 
 @pytest.mark.parametrize("quantity", [2, 60])
-def test_force_order_late_event_without_coverage_keeps_lower_bound(
+def test_force_order_late_event_without_coverage_keeps_snapshot_proxy(
     force_order_clock, quantity,
 ):
     import json
@@ -458,7 +833,7 @@ def test_force_order_late_event_without_coverage_keeps_lower_bound(
 
     collector = ForceOrderCollector(("BTCUSDT",))
     collector._covered_since_wall = (NOW - timedelta(seconds=3)).timestamp()
-    collector._ingest(json.dumps({"o": {
+    collector._ingest(json.dumps({"e": "forceOrder", "E": MINUTE_MS + 5000, "o": {
         "s": "BTCUSDT", "S": "SELL", "l": str(quantity), "ap": "100000", "T": MINUTE_MS + 5000,
     }}))
     read = collector.read("BTCUSDT", NOW)
@@ -481,7 +856,7 @@ def test_open_minute_receipt_does_not_hide_known_closed_minute(force_order_clock
     collector._covered_since_wall = CLOSED_MINUTE.timestamp() - 5
     for receipt, event_ms in ((NOW, MINUTE_MS + 5000), (NOW + timedelta(seconds=1), MINUTE_MS + 65000)):
         force_order_clock[0] = receipt
-        collector._ingest(json.dumps({"o": {
+        collector._ingest(json.dumps({"e": "forceOrder", "E": event_ms, "o": {
             "s": "BTCUSDT", "S": "SELL", "l": "60", "ap": "100000", "T": event_ms,
         }}))
     read = collector.read("BTCUSDT", NOW)
@@ -505,7 +880,7 @@ def test_unretained_force_order_events_cannot_become_measured_quiet(force_order_
         cutoff = NOW
     for minute in minutes:
         force_order_clock[0] = max(NOW, minute + timedelta(seconds=20))
-        collector._ingest(json.dumps({"o": {
+        collector._ingest(json.dumps({"e": "forceOrder", "E": int(minute.timestamp() * 1000) + 5000, "o": {
             "s": "BTCUSDT", "S": "SELL", "l": "60", "ap": "100000",
             "T": int(minute.timestamp() * 1000) + 5000,
         }}))
@@ -605,3 +980,125 @@ def test_collector_restarts_after_stop(monkeypatch) -> None:
         assert collector._thread is None
     assert threads[0] is not threads[1]
     assert observed == [False, False]
+
+
+@pytest.mark.parametrize("termination", ["stream_error", "normal_end", "task_cancel"])
+def test_actual_loop_closes_coverage_before_socket_cleanup_and_backoff(monkeypatch, termination):
+    import asyncio
+    import socket
+    import sys
+    from types import SimpleNamespace
+    from auto_trade.observe.sources import binance_ws
+
+    async def exercise():
+        clock = [CLOSED_MINUTE - timedelta(minutes=1)]
+        checks = []
+        connections = []
+        collector = None
+        loop_task = None
+
+        def record(stage, expected):
+            read = collector.read("BTCUSDT", clock[0])
+            fact = classify_liquidation_cascade(
+                read, candles_1m=(), atr_15m=None, captured_at=clock[0],
+            )
+            checks.append((stage, expected, read, fact))
+
+        class Connection:
+            async def __aenter__(self):
+                self.epoch = len(connections)
+                if self.epoch == 2:
+                    clock[0] = CLOSED_MINUTE + timedelta(minutes=1, seconds=10)
+                return self
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                assert collector._buckets == {}  # each actual connect clears raw and dedup state together
+                if self.epoch == 2:
+                    clock[0] = CLOSED_MINUTE + timedelta(minutes=2)
+                    record("reconnected_partial", ReceptionStatus.CONNECTED)
+                    clock[0] = CLOSED_MINUTE + timedelta(minutes=3)
+                    record("reconnected_full", ReceptionStatus.NO_EVENT)
+                    collector.request_stop()
+                    raise StopAsyncIteration
+                clock[0] = CLOSED_MINUTE + timedelta(microseconds=100000)
+                record("connected_full", ReceptionStatus.NO_EVENT)
+                clock[0] = CLOSED_MINUTE + timedelta(seconds=59.8)
+                collector._ingest(_snapshot_body())
+                collector._ingest(_snapshot_body())
+                retained = collector._buckets["BTCUSDT"][0].snapshots
+                assert len(retained) == 1 and retained[0].duplicate_count == 1
+                if termination == "normal_end":
+                    raise StopAsyncIteration
+                if termination == "task_cancel":
+                    asyncio.current_task().cancel()
+                    await asyncio.sleep(0)
+                    raise AssertionError("iterator cancellation was swallowed")
+                raise ConnectionError("fixture: ended before the minute closed")
+
+            async def __aexit__(self, exc_type, exc, tb):
+                clock[0] = max(clock[0], CLOSED_MINUTE + timedelta(minutes=1, seconds=0.2))
+                record("before_socket_cleanup", ReceptionStatus.DISCONNECTED)
+                await asyncio.sleep(0)
+                record("during_socket_cleanup", ReceptionStatus.DISCONNECTED)
+                return False
+
+            async def close(self):
+                raise AssertionError("terminated iterator must cancel the stop watcher")
+
+        def connect(*args, **kwargs):
+            connections.append((args, kwargs))
+            assert len(connections) <= 2
+            return Connection()
+
+        async def controlled_sleep(seconds):
+            if asyncio.current_task() is not loop_task:
+                await asyncio.Future()  # inert stop watcher, cancelled by actual inner finally
+                return
+            assert seconds == binance_ws._WATCH_INTERVAL_SECONDS
+            record("before_backoff", ReceptionStatus.DISCONNECTED)
+            await asyncio.sleep(0)
+
+        def prohibited(*args, **kwargs):
+            raise AssertionError("a fake-loop test must not connect a socket")
+
+        # Replace the factory before construction; never call collector.start().
+        monkeypatch.setitem(sys.modules, "websockets", SimpleNamespace(connect=connect))
+        monkeypatch.setattr(socket.socket, "connect", prohibited)
+        monkeypatch.setattr(binance_ws, "time", SimpleNamespace(time=lambda: clock[0].timestamp()))
+        class ReceiptClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock[0].astimezone(tz or timezone.utc)
+        monkeypatch.setattr(binance_ws, "datetime", ReceiptClock)
+        monkeypatch.setattr(binance_ws, "asyncio", SimpleNamespace(
+            ensure_future=asyncio.ensure_future, sleep=controlled_sleep,
+        ))
+        collector = binance_ws.ForceOrderCollector(("BTCUSDT",))
+        record("cold_start", ReceptionStatus.DISCONNECTED)
+        loop_task = asyncio.create_task(collector._loop())
+        if termination == "task_cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await loop_task
+        else:
+            await loop_task
+        record("after_loop", ReceptionStatus.DISCONNECTED)
+        assert collector._thread is None
+        assert len(connections) == (1 if termination == "task_cancel" else 2)
+        for stage, expected, read, fact in checks:
+            assert read.reception_status is expected, stage
+            if expected is ReceptionStatus.DISCONNECTED:
+                assert not read.connected and not fact.usable, stage
+                assert read.coverage_start is read.coverage_end is None, stage
+            elif expected is ReceptionStatus.NO_EVENT:
+                assert read.connected and fact.usable and not fact.active, stage
+            else:
+                assert read.connected and not fact.usable, stage
+                assert read.closed_minute_start is None, stage
+        stages = [stage for stage, *_ in checks]
+        assert ("before_backoff" in stages) is (termination == "stream_error")
+        assert ("reconnected_partial" in stages) is (termination != "task_cancel")
+
+    asyncio.run(exercise())

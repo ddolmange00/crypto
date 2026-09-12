@@ -1,7 +1,7 @@
 ---
 type: board
 status: active
-updated: 2026-09-10
+updated: 2026-09-13
 tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
@@ -27,14 +27,146 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 - [x] S03 공통 경제기하·진입 허용영역 — opus 구현 + 교정 5차(3렌즈: safety·quant·Codex R1~R6) · Codex R6 **sign** · 전체 회귀 6619 passed · safety PASS · [증거](../pipeline/results/session_20260908_s03_economic_geometry.md)
 - [x] S04 다중 심볼·공유 자본 리플레이 ✅ — `ReplayUniverse`·공통 시간축(교집합 ∪ 이벤트축[실 fundingTime·KST 자정] ∪ 동적 마감축[쿨오프·TTL])·`universe_digest`·REPORT_VERSION 7·BATCH_VERSION 9 · 검수 = opus S2 6건 + Codex astra R1 S1 4건 → 교정 2회차(정산-우선 레인 폐기 → `_LIVE_LANE_ORDER` 단일, 라이브 소스 추출 동등성 테스트) · 3심볼 정/역 byte-identical(lead 실측 `replay-2f02601f025f66c3`) · [증거](../pipeline/results/session_20260908_s04_multi_symbol_replay.md)
 - [x] S05 거래 생애·실험 검증 하니스 ✅ — 생애 하니스(진입→부분청산→완전청산→성숙 복기→excursions 손계산 일치, census `pending`) · `reconstruct_daily_equity`(KST 자정 W_d, 마크·체결·펀딩 3평면 PIT = `observed/settlement ≤ 자정 AND available/captured ≤ 자정`, 소급청산 역보정도 자정별 PIT) · `learn/paired_block.py`(circular block, α 0.0125 단측, `min_days=ceil(log2(1/α))`=7, 파산 terminal·`PASS_BY_SURVIVAL` 분리) · trial/holdout 계보(데이터 정체성 = 내용 digest, `open_final_holdout` 원자 결속, 배치·실험 러너 ledger 필수) · acceptance 미생산 13 → INCONCLUSIVE(임의 통과값 0) · A/B 러너(`replay/experiment.py`, A = pre-S03 결정 계층 62파일 + 현 하니스, 1회 INCONCLUSIVE n_days 1/7) · 검수 = Codex astra R1~R4 dissent(S0 3건 포함) → 교정 4회차 → R5 sign, opus quant apply · [증거](../pipeline/results/session_20260908_s05_lifecycle_experiment_harness.md)
-- [~] S06 리플레이 가속 — 기존 확정봉 히스토그램 캐시 인수. 09-09 작성자 외 검수 후 체결·관리 판단·복기·excursion 전 행 동일성 보강, 실재생 2 passed. 기존 CPU/RAM 측정은 원 세션 근거이며 ADX/Hurst·초기 색인·배치 병렬화는 잔여. [증거](../pipeline/results/session_20260909_s06_replay_acceleration.md)
+- [~] S06 리플레이 가속 — 기존 확정봉 히스토그램 캐시의 생애 동일성 보강. 09-11 ADX 전체 봉 캐시는 비용 근거 부족으로 기각·원복했고, Hurst 로그수익률 캐시는 순수36좌표3교대 CPU 감소·결과 동일을 확인해 채택했다. 관련1,267검증·독립9체크 통과, 전체 재생 가속률·초기 색인·배치 병렬화는 잔여. [기존 증거](../pipeline/results/session_20260909_s06_replay_acceleration.md)·[후속](../pipeline/results/session_20260911_algorithm_continuation.md)
+- [~] S11 패밀리④ 자료 계약 — 연결/typed witness·물리 PIT·복구·청산 대표 raw/중복/비례 cap에 이어 펀딩 source cutoff를 grid 선택 전에 적용하고 음수 freshness를 차단했다. **엔진8011 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 원 반례14fail/36pass→관련97pass, 독립 raw-row oracle로 S0 종결. 8시간 펀딩 표본의 의미·패밀리 전체는 잔여다. 대표님 요청으로 이번 세션 종료, 다음 작업은 인계에 유지한다. [최종 증거](../pipeline/results/session_20260911_algorithm_continuation_bundle/s11_funding_causality/results.md)
 - [~] S10 RS/lead-lag — 오프라인 구현 인수 후 결측 시간축·양측 오류예산·소표본·coverage·실험 식별자 7항목 보완, 통합 97 passed. 과거 수치는 교정 전 연구 기록이며 실행 계수 `conditional_tilt_r=0.0`, INCONCLUSIVE 유지. [증거](../pipeline/results/session_20260909_s10_rs_vs_leadlag.md)
-- [~] S12 총비용 집행 — 09-10 공통 MODEL 표본 생산·고정 지평 markout·raw revision/CAS/PIT 저장·동일 조건 cohort·승인수량 비용 선택 배선. 평가불가 후보 제외 편향·VWAP 비용 곱항·재기동 관측 시계 교정. 최종 통합 회귀 **7479 passed, 1 skipped**(671파일 실행 중 변경0), paper 복구·Desk 실제 화면 검증. 실제 tape/book maker 재생·A/B 잔여(RAM·디스크 실행 조건 미충족). [증거](../pipeline/results/session_20260909_s12_total_cost_execution.md)
+- [~] S12 총비용 집행 — 09-10 공통 MODEL 표본 생산·고정 지평 markout·raw revision/CAS/PIT 저장·동일 조건 cohort·승인수량 비용 선택 배선. 평가불가 후보 제외 편향·VWAP 비용 곱항·재기동 관측 시계 교정. 최종 통합 회귀 **7479 passed, 1 skipped**(671파일 실행 중 변경0), paper 복구·Desk 실제 화면 검증. 09-11 실제 tape/book 배선, 엔진7669/1skip·소비자177 검증. 제한 pair 이후3,037틱 MODEL tail에서 양쪽 진입·종결 각1건 및 비용 표본 각1개를 확인했다. 과거 maker 선택0·완전한 KST 평가일0 판정은 유지한다. 후속 합성 chronological test는 실제 collector의7개 taker 측정→maker 선택→부분/전체체결 보호를 검증했다(관련427 passed, 당시 전체7740/1skip에 포함). 소비자347 passed·663파일 동일이며 historical 노출·경제 비교는 잔여다. 후속 근거는 [09-11 통합 결과](../pipeline/results/session_20260911_algorithm_continuation.md). [증거](../pipeline/results/session_20260909_s12_total_cost_execution.md) 최신 등록 원자성·통계 원값 보완은 **엔진7865 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**로 검증했다. [최신 상세](../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md). 자정 순간/좌표 교정과 core5 입력 준비는 **엔진7926 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**로 검증했다. 고정 KST09-03~09 전체 A/B 실행 중, 경제 판정 미완료. [현재 상태](../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md).
 - [x] S07~S09 반영 및 후속 의존성 — **S07 ✅ 상관 인지 공동 배분**(R4 §2-c — 3심볼 사전 선별·고정 2R/2R/3R 예산 폐기 → `risk/joint_allocation` 공동 배분: Ledoit-Wolf(2004 원식) 수축+PSD 투영 Σ̂ · 평시/스트레스를 **후보 방향 벡터 `dᵀΣd`** 로 보수 채택 · Σ 를 **R 좌표**로 환산(μ 와 같은 단위) · 미측정 교차항은 독립(0)이 아니라 **최대 위험가산** · 부호·셋업 열 병합(μ 는 intensive) · `1/(1+4ρ)` 수렴 실측 · **배분량 `allocated_r` → 06 min-combine 상한**(승인 수량 불증가) · **후보별 durable 결속**(intent 아웃박스 행 — 전역 `latest()` 아님) · 측정 열 우선 → 잔여 자본에서 explore · 잔여 top-up 재배분 재검 · ADD 레인 결속+잔여 자본 상한 · 예약 cap 은 **구판 unscoped MIN 유지**(배분 스코프 개정은 하드 안전선 완화라 철회, S15 소관) · arbiter heat 차감은 **standalone 유지**(joint L2 증분은 예산 노름과 불일치·완화 방향이라 철회) · 리플레이 정책축 A/B(결과 INCONCLUSIVE, 표본 최소), [증거](../pipeline/results/session_20260908_s07_joint_allocation.md)) · **S08 ✅ 무기 패밀리 정리**(`StrategySpec.family` Enum ①②④ 재분류 19/19 · `variant`·`mechanism`·`evidence_status`(전부 OPERATIONAL) · invariant 9 부팅 fail-closed · 식별자 동결 확정 · RF4/RF6 `_stop_band`·BM2/BM3 flow 병합, Codex S2 다이얼 순서 회귀 교정, [증거](../pipeline/results/session_20260908_s08_weapon_families.md)) · **S09 ✅ 패밀리 ①② 정리**(`0d0de1e2` — C1/C2 미러 detector 5개 공용 헬퍼 병합 등가 196,560/196,560 · `promoted_parameters` AST SSOT + 조립 다이얼 bound fail-closed · invariant 1~9 discovery 전수 · family Enum · 실험 러너 번들 축 `behavior_digest` · L3 5% 완화 A/B INCONCLUSIVE(다이얼 불변) · Codex sign + opus S2 반영, [증거](../pipeline/results/session_20260908_s09_family_1_2.md)) · S10~S11 패밀리 ③~④ · S12 총비용 집행 · S13 패밀리별 관리 · S14 승격 증거 · S15 성장 최적 사이징(§15.2, R4) · S16 Desk v2(**S16-a ✅ 9축 SSOT·`/api/funnel`** · **S16-b ✅ 시간축·결측 규칙** · **S16-c 🟡 4레인 CLI/레지스트리/doctor/수동 픽업 완료, 정기 오케스트레이터 same-minute `exclusive-per-project` 충돌 미실증** · **S16-d ✅ 화면 재편·7모듈 분할** · **S16-e ✅ R4 5라우트·6위젯 자리**, [a 증거](../pipeline/results/session_20260908_s16a_funnel_ssot.md) · [b 증거](../pipeline/results/session_20260908_s16b_time_axis_missing_rule.md) · [c 증거](../pipeline/results/session_20260908_s16c_desk_lane_ownership.md) · [d 증거](../pipeline/results/session_20260908_s16d_screen_restructure.md) · [e 증거](../pipeline/results/session_20260908_s16e_r4_widget_slots.md); S16-c 정기 발화 실증 잔여) · S17 관제 위임·keepalive · S18 M2~M4 평가
 - [~] S16 Desk v2 — 설계 `DESIGN_DESK_V2.md` · a 깔때기 SSOT+/api/funnel `2111936b` · b 시간 축·결측 규칙 `62375e2c` · c 레인→control 잡(스레드 receipt 공유 존치) `47a9286f` · d 5화면·7모듈 분할 `a8687d18`+`60a07d3d`(실브라우저 5화면·375px 확인) · e R4 위젯 자리+S03 census `7d5a02aa` — **주요 구현 완료, c 정기 발화 실증 잔여**(후속: 라이트 테마·notifier 잡화·오케스트레이터 정기 픽업 실증·census 캐시 통합)
 
 - [x] 09-10 Desk 재요청: **브리핑·자동매매·관측·백테스트·자가발전**으로 재구성, 고정 박스 스크롤·10행 좌우 페이지·성과/최근종결 분리·거절 사후 결과·실제 백테스트 날짜 배선. **401회귀·watch65·실제16화면조합 검증·Desk 배포 완료**. §9 이전 화면 계약을 [§10](DESIGN_DESK_V2.md#10-09-10-재요청--과업별-다섯-화면과-고정-작업-영역)으로 대체. [검증·배포 증거](../pipeline/results/session_20260910_task_workbench.md).
 - [ ] S13·S15 후속: 실제 체결 손익 비대칭과 비용/위험 단위의 공동 진단. 최근30종결(09-10 03:11 KST cut)에서 평균 순익+15.60/평균 순손실−29.94USDT, 수수료/승인위험 중앙값0.221R. bootstrap 근단 순보상 허용·부분축소 후 잔여손실을 기존 경제기하→risk→manage→복기 공통 계약으로 검토한다. 정책 결함·새 임계의 수익 개선은 아직 입증하지 않았다. S12 선행 및 중앙 의존성 순서를 유지한다. [원장 대조](../pipeline/results/session_20260910_task_workbench.md#거래-손익-구조의-제한된-실측).
+
+<a id="upgrade-campaign-20260913"></a>
+## 09-13 업그레이드 캠페인 — 코덱스 인수 후 데이터·차트·파이프라인·자가발전 (lead = Claude, 대표님 04:1x 지시)
+
+**상태: 실행 중.** 인수 실측·목표 계약·검수 반영 = [세션 결과](../pipeline/results/session_20260913_0400_upgrade_takeover.md).
+DX00~DX09(아래 절)는 이 캠페인의 **하위 큐**로 흡수한다 — 별도 master plan 을 만들지 않고, 각 슬라이스가 해당 DX 체크박스를 닫는다.
+리서치 = GPT(luna+웹) R1/R2, 계획 검수 = codex astra xhigh(A1, accepted 13건) — 순서는 A1 채택안:
+**receipt·사건 식별·현금/표본 단위 → 관리·노출 통합 → 파생 특징·추정 모형 → 성과 평가 → 최종 UI.**
+
+| # | 슬라이스 | 완료 결과 | 소유 파일(배타) | 검증 |
+|---|---|---|---|---|
+| U0 | 코덱스 트리 green 커밋 + 봇 재기동 | 4샤드+소비자 회귀 0 실패, 커밋, 재기동 후 `cash path observation failed` 0, 42h 결측 캠페인 목록·적격성 null 기록 | infra/scenario_store·effect_store, app/*, replay/*, tests | 샤드 4 + `pytest tests --ignore=tests/auto_trade` + `./ctl bot status` + 로그 grep |
+| U1 | Desk 차트: 롱/숏·레이어·R 마커, 빗각(회귀선)+스윙 추세선(confirmed_at 보존), 봉 확대(요청 TF 만 대용량), cutoff 캡션 | `_fill_markers` 확장, `drawings` 빌더, `_CHART_TFS` 분리 | scripts/ops/desk_data.py, desk/shell.html, tests/desk_* | chart harness + desk pytest + 실브라우저 |
+| U2 | 측정 계약(A1 S0): 캠페인 단위 집계(분할 불변)·현금경로 포획률 기존 계약 유지·펀딩 포함 캠페인 BE·가격경로 MFE/MAE 소비자 연결·실험 분모/계보 | `calibration.py` 캠페인 합산, `attribution.py:340` 재사용, `payoff.py` BE, `exit_review.py:1516` 경로 입력 | learn/*, manage/payoff.py, tests/auto_trade/learn | 반례: 승리 캠페인 100분할 불변, ENTRY→ADD→부분청산→re-add→funding→종결 손계산 대사 |
+| U3 | 전제 재검증 전체 경로 + READY 청구 통일 + 목표 노출 증분 min-combine | birth/persistent/trigger 전제·validated_through·semantic revision → intent→예약→submit→pending 결속(`watcher.py:234`); `opportunity_gate.py:512/885` 통일; target=증분 상한 1회 min-combine; `joint_allocation.py:2131` deadband 전 취소 교정 | entry/*, scenario/*, app/opportunity_gate.py, risk/joint_allocation.py | trigger→pending→partial→재시작 반례 · filled+READY+예약+pending 경합 불변식 |
+| U4 | 관측 kinetics 층(level/velocity/acceleration, 실제 Δt 미분, 버킷/revision dedup, σ=0·공백 명시) + 청산 프린트 원장(가격/시간/side/notional PIT 테이블) + `openInterestHist` 봇 생산자 + 계산창 revision/종결봉 사건 ID 분리(그 후 엔진 봉 확대) | observe/kinetics.py(신규 organ), `flow_observations` 열/테이블, `source_catalog`, scan/bootstrap 배선, Desk 노출 | observe/*, infra/flow_observations.py, app/scan.py, app/bootstrap.py(배선 지점만), desk_data.py(U1 후) | 불규칙 45/90s ramp·상수·중복·공백 반례, PIT close/reopen, 회귀 |
+| U5 | 추정 청산 분포 v1(가정별 조건부: 계약 ΔOI 수량 + 방향 prior + 레버리지 tier + **가상 유지증거금 가정(공개 표·출처·효력시점)**; decay·통과 소진; 예측 봉인 후 "스트림 관측 사건" 기준 사후 평가) → Desk 히트맵 패널(기존 `drawSourceHeatmap` 계약) | `provider="auto_trade"`, `evidence_kind="proxy"` identity 로 `SourceAvailabilityStore` 등록(ESTIMATE 라벨, 결정 비적격) | observe/liquidation_estimate.py(신규), source_catalog, desk_data | OI 고정+가격 변화 반례, ΔOI 양측 보존, 이중 소진 금지, 봉인 후 미래 평가 |
+| U6 | 시나리오 log-odds(새 정보만·계보 dedup·경과시간 감쇠·TTL>hysteresis) + 가족별 관리 정책 분리 | scenario/*, manage/* | 반복 polling·과거 봉 추가가 확신·episode 안 늘림 |
+| U7 | 섀도우 매매 분석 체계 + 자가발전 페이지(드리프트·실패원인·실험 후보·승격 receipt·할 일 보드; 평가모형 자동 변경 금지 목록 고정) | learn/*, desk_data, shell.html(자가발전) | 승리 100분할·평가모형 변경·holdout 재사용 주입 → 봉인 거부 |
+| U8 | 5페이지 impeccable 재정돈(판단→근거→원천) | shell.html, desk_data | 1440/375 실브라우저·하니스 |
+
+A1 최소 검증 세트 10개는 U0~U8 의 완료 조건에 분배한다(원문 = 세션 번들 `research/A1_plan_review_astra_xhigh.md`).
+
+<a id="desk-exposure-goal"></a>
+## 09-11 다음 GOAL — 실데이터 Desk와 시나리오·익스포저·캠페인 통합
+
+**상태: 대표님 명시 GOAL로 09-11 구현 착수.** 공통 원천/근거 타입·scan·이력118회귀, S12 A RUNNING 인수. 공급자·엔진·Desk·이월 통합은 진행 중이며 [실행 증거](../pipeline/results/session_20260911_desk_exposure_execution.md)가 최신 상태를 소유한다. 이전 계획 요청은 제공 이미지와
+`CryptoTrader_Desk_데이터기반_시나리오_익스포저_자동매매_아키텍처.docx`를 읽고 다음 세션에서
+전부 실행할 계획을 저장하는 것이었으며, 이번 명시 GOAL로 아래 구현 순서를 실행한다.
+이 절은 S11~S18에 새 요구를 흡수하는 실행 인덱스이며, 아래 기존 S01~S18 상태를 덮어쓰지 않는다.
+세부 구현 권위는 각 소유 layer `plan.md`, UI 계약은 `DESIGN_DESK_V2.md` §23이다.
+
+**Goal:** 원천별 접근·시점·coverage가 확인된 데이터를 근거와 반증, 동시 시나리오, 목표/현재 노출,
+거래 캠페인과 레이어, 위험·비용·복기로 연결하고 이미지의 읽기 순서로 5페이지에 표시한다.
+기존 S06/S10/S11/S12/S13~S18 미완료 계약도 같은 GOAL의 이월 큐로 끝까지 처리한다.
+**Architecture:** 기존 `Observe → StrategyOpinion → Scenario → Entry → Risk → Execute → Manage → Learn`
+한 경로를 확장한다. Campaign은 관계·계획·귀속이고 주문 어댑터가 아니다. 저장된 근거를 엔진과 Desk가
+공유하며 브라우저의 계산값을 거래 입력으로 역주입하지 않는다.
+**Tech stack:** 기존 Python/dataclass/SQLite, Desk의 HTML·JS·Lightweight Charts, pytest와 기존 Node/브라우저 하니스.
+
+### 다음 세션에 그대로 입력할 GOAL
+
+```text
+GOAL: PHASE.md → 01_flow_V3/CHECKLIST.md → 01_flow_V3/PLAN.md#desk-exposure-goal → 각 DX 소유 plan을 읽고,
+09-11 DOCX·참조 이미지 기반 DX00~DX09와 이월 S06/S10/S11/S12/S13~S18의 미완료 항목을 의존성 순서로 수행한다.
+lead가 지휘·통합하고 가용 서브에이전트를 난이도·파일 소유권별로 배정한다.
+기존 S12 A/B의 상태·동일성부터 확인하되, 실행 중이면 중복 기동하거나 끝날 때까지 독립 작업을 멈추지 않는다.
+공급자 실제 접근·PIT·coverage, 5페이지 실화면, 목표 노출→예약→부분체결→관리→현금/복기까지 검증한다.
+유료 구독·새 자격증명은 기존 승인/보유 여부를 확인하고 미충족 의존성을 명시한다. 접근 불가를 0이나 가짜 데이터로 대체하지 않는다.
+기존 위임이 유효한 작업은 재승인 질문 없이 진행한다. 실거래·주문/서명·계정 조작 capability는 추가하지 않는다.
+문서만/테스트만/일부 기능만 끝내고 전체 완료라고 하지 말고, 결과·남은 의존성·미검증 성능을 분리 보고한다.
+```
+
+### Global Constraints
+
+- `paper-shadow @ mainnet public data (주문·서명 코드 0)`.
+- `Do not add account/order/signing or testnet/demo execution adapters or fallbacks.`
+- `Do not bypass risk gate, kill switch, duplicate guard, or deterministic clamps.`
+- `Do not edit .env values, API keys, credentials, or private tokens.` 이 계획 작성 세션에 적용한다.
+  다음 실행의 기존 위임 범위는 `DESIGN_V2_REBUILD.md` §15.5와 최신 대표님 지시를 대조한다.
+  상시 위임된 paper 재기동·수치 정책·무료 의존성을 새 승인 대기로 되돌리지 않는다.
+  유료 구매·수동 키 발급·외부 계정 생성은 승인된 것으로 추정하지 않는다.
+- `Keep stock-side files out of scope unless 대표님 explicitly names them.`
+- 기존 dirty worktree·운영 원장·과거 trial·S12 고정 arm을 보존한다. 전체 reset/checkout/일괄 커밋 금지.
+- 숫자 점수는 확률이 아니다. 확률 보정 전에는 `evidence_share`/`scenario_weight`로 표시하고,
+  미측정 ECV·RS 계수·confidence를 만들거나 연속 점수를 새 진입 hard gate로 사용하지 않는다.
+- 실제 청산 snapshot, 추정 청산 heatmap, 호가 유동성 heatmap은 별도 데이터다.
+  선물 상위 계정, Hyperliquid 표본 지갑, 온체인 고래, 거래소 입출금도 혼용하지 않는다.
+- 실패·미지원·권한 없음·stale·빈 관측·진짜 0을 구분한다. 임시 DB/고정 fixture로 검사하고 운영 probe는 `safe-probe` 적용.
+- 검증된 공통 경로를 기능 OFF 토글로 감싸지 않는다. 데이터 권한 부재는 기능 롤백 토글이 아닌 입력 상태다.
+
+### 실행 순서와 소유권
+
+| 작업 | 의존 | 완료 결과 | 소유 계획 | 기존 큐 흡수 |
+|---|---|---|---|---|
+| DX00 | 없음 | 이전 인계·실행 소스·S12 상태·공급 권한 inventory 고정 | [00 app](00_app/plan.md#dx00) | S12 인수 |
+| DX01 | DX00 | 파생·청산·온체인·고래 원천 계약, 저장, 가시 시점·coverage | [01 observe](01_observe/plan.md#dx01) | S11 |
+| DX02 | DX01의 공통 schema | 방향/반증/추세·전환/MTF/이벤트의 원인 이력 | [01 observe](01_observe/plan.md#dx02) | S06·S11 입력 |
+| DX03 | DX02 | 동시 시나리오·무효화·TTL·전략 의견 연결 | [04 scenario](04_scenario/plan.md#dx03) | 지속 FVG·S13 전제 |
+| DX04 | DX03; 관계 schema 선행, 실행 통합은 DX05 후 | TradeCampaign·레이어·체결/부분청산 귀속의 영속 관계 | [04 scenario](04_scenario/plan.md#dx04), [05 entry](05_entry/plan.md#dx04-entry), [07 execute](07_execute/plan.md#dx04-execute) | S12·S13 |
+| DX05 | DX04 관계 schema, 기존 S07 | 심볼→캠페인/부모 목표·증가/축소 대기·예약·gross/net·비용/위험 | [06 risk](06_risk/plan.md#dx05) | S15 |
+| DX06 | DX04·DX05 | add/reduce/re-add/전환/hedge 계획·관리·재시작 | [08 manage](08_manage/plan.md#dx06) | S13·S17 |
+| DX07 | DX01~DX06 계약별 점진 연결 | 이미지 기반 5화면·heatmap·근거·Exposure Ladder·Campaign Card | [Desk §23](DESIGN_DESK_V2.md#desk-image-20260911), [00 app](00_app/plan.md#dx07) | S16 |
+| DX08 | DX03~DX06 | 원천 정확성→캠페인 replay→비용/보정/OOS/MC 검증·복기 | [09 learn](09_learn/plan.md#dx08-learn), [11 replay](11_replay/plan.md#dx08-replay) | S10·S12·S14·S18 |
+| DX09 | DX00~DX08 및 아래 이월 | 통합·복구·운영 반영·최종 evidence/coverage 대사 | [00 app](00_app/plan.md#dx09), [10 infra](10_infra/plan.md#dx09-infra) | S16 정기 발화·S17·S18 |
+
+- [~] DX00 인수·baseline·권한/공급 범위 고정 — baseline806파일·원문해시·S12 running 인수, 공급권한 inventory 진행
+- [~] DX01 원천별 수집·영속성·열람 계약 — 공통 타입/시점 반례 구현, parser/store/공급 배선 진행
+- [~] DX02 Evidence·Counter-Evidence·Trend/Reversal·Change Timeline — 두 축·scan·영속 이력 및 관련118회귀, 소비자 통합 진행
+- [~] DX03 동시 시나리오·MTF 역할·공통 전략 경로 — scan/store 연결·원 TTL/새 closed setup episode·source silence/restart 회귀, 지속 전제 후속
+- [~] DX04 TradeCampaign/Inventory/Layer와 실제 체결 귀속 — 기존 prepare/fill transaction·actual ENTRY/ADD/선택 부분청산 대사, DX05 소비 연결 후속
+- [~] DX05 목표 노출·잔량·예약·공동 위험·ECV 단위 — 순수 보존식/취소 경합/예산223검증·정확 부모/version, 실제 목표·예산 승인 통합 후속
+- [~] DX06 캠페인 관리·리밸런싱·hedge·재시작 — 원본 ADD 재개·긴급 실제Q·작은 절대잔량 보완 후 앱/관리/공동배분2104검증, 맥락독립25검증+TTL경합1. 목표 해제/re-add 구현 중이며 hedge·Learn·전체 통합 후속
+- [~] DX07 다크 Desk 5페이지 실데이터·실화면 — 활성 inline 관찰/원천/캠페인·read-only API31검증, 다중 화면 시각검수 진행
+- [~] DX08 검증 도구·실제 평가·복기·증거 수준 — 캠페인 현금/분모 귀속73·기존 daily 연결76검증. 결정→체결 join·producer coverage·S18 실제 평가 후속
+- [ ] DX09 이월 항목 포함 통합·인계·필요한 운영 반영
+
+유료 원천이 막혀도 DX02~DX09의 무료 원천·fixture·계약·UI·엔진 작업은 진행한다.
+다만 heatmap/온체인 실제 연결은 `blocked_external`로 남기고 전체 DX 완료에 포함하지 않는다.
+백테스트 평가창/표본 부족은 `INCONCLUSIVE`로 보존한다. 수익성·실제 데이터 접근을 약속하는 일정표가 아니다.
+
+### 이미 열린 작업의 합류 위치
+
+| 기존 항목 | 다음 GOAL에서 처리할 잔여 | 합류 |
+|---|---|---|
+| S12 | 고정 7일 A/B의 실제 산출·현금·분모·maker 노출·trial 대사; 반복 실행으로 좋은 창 선택 금지 | DX00→DX08 |
+| S11 | 8h 펀딩 grid 표본 의미·coverage 및 패밀리④; 이번 청산 raw/PIT/funding S0를 다시 만들지 않음 | DX01·DX02 |
+| S06 | 초기 색인·배치 병렬화·전체 replay 가속률; 국소 Hurst 결과를 전체 가속으로 확대 금지 | DX08 선행 성능 작업 |
+| S10 | RS/lead-lag OOS/coverage·계수0·INCONCLUSIVE 계약; 성능 증거가 없으면 0 유지 | DX08 |
+| 지속 FVG·전 전략 전제 | 기존 L1/L2 등 지속 전제·무효화 재평가를 공통 시나리오에 흡수 | DX03·DX06 |
+| S13 | 패밀리별 관리·순손익 비대칭·현금 포획·layer/re-add 정책 | DX06·DX08 |
+| S14 | 셀별 승격·보정·family 분리·표본 계보·운영/연구 증거 구분 | DX08 |
+| S15 | 기존 R4 성장 최적 사이징·상관/증거금/꼬리 위험; 새 목표 노출을 별도 사이징으로 만들지 않음 | DX05·DX08 |
+| S16 | 새 화면 + 이미 열린 정기 발화 실증/조회 캐시 계약 | DX07·DX09 |
+| S17 | control/keepalive·복구·재무 정책의 기존 계약 | DX09 |
+| S18 | M2~M4 전체 평가·최종 검증; UI 성공/표적 테스트로 대체 금지 | DX08·DX09 |
+
+### 위임·검수·완료 판정
+
+lead는 공통 schema·위험 의미·통합·PHASE 변경을 소유한다. DX01의 공급자 mapper, DX07의 순수 렌더,
+DX08의 독립 oracle은 공통 계약 고정 뒤 배타 파일로 병렬화한다. 같은 `models.py`·`effect_store.py`·
+활성 `shell.html`에 작성자 둘을 넣지 않는다. 어려운 DX04~DX06은 높은 추론 수준,
+정형 inventory/링크/fixture는 낮은 난이도로 배정한다. Sol/Terra/Luna는 실제 도구에 노출됐을 때만 사용하며
+없는 모델명을 역할 이름으로 가장하지 않는다. 현 조사에서는 native Newton·Boole를 사용했다.
+검수는 작성자와 다른 데이터 인과성/포지션·현금 두 렌즈, review-priority는 기존 deep-review와
+indie-review 규약을 적용하고 가용하지 않은 채널은 수행했다고 쓰지 않는다.
+
+완료는 source→store→engine/Desk의 실제 배선, 관련 반례, 전체 회귀, 5페이지 렌더, source hash,
+비용·현금 대사로 증명한다. 미래 새 테스트의 개수나 수익 결과를 미리 정하지 않는다.
+계획 검증 증거와 문서 전량 coverage는 [인계](../pipeline/results/session_20260911_desk_scenario_exposure.md),
+[원문/이미지/조사 bundle](../pipeline/results/session_20260911_desk_scenario_exposure_bundle/README.md)에 보존한다.
 
 ## 🎯 최종 목표 · 큰 그림 (기준점 — 2026-07-16)
 
@@ -867,3 +999,76 @@ flock/startup/market adapter는 완료. I10a content binding·disk-full·backup/
 
 
 > 단, **세부 튜닝 수치(theta/k/weights)의 env 노출은 유지**(하드코딩 금지 진의=직관 magic number 금지이지 튜닝 노출 금지 아님).
+
+
+### 2026-09-10 최신 UI 지시 — 개편 전으로 복원
+
+- [x] 운영·기회 개편 이전(`ed18c25b`) 화면만 복원. 이후 엔진·API·거래근거·리플레이·해석 코드는 보존. UI312/차트47/격리브라우저24조합 통과, 현 서버 shell 응답 일치. 위 09-10 화면 개편 완료 항목은 과거 이력이며 현재 화면 기준은 DESIGN_DESK_V2 §12. 엔진 실행 큐와 Phase 순서는 변경하지 않는다. [증거](../pipeline/results/session_20260910_ui_only_restore.md).
+
+
+### 2026-09-10 브리핑 정보구조 재개 구현 계획
+
+목표: DESIGN_DESK_V2 §13 기능명세/AC를 현재 인라인 화면에 구현한다. 스택은 기존 HTML/CSS/JS, 서버API·엔진·데이터·의존성 무변경.
+
+- [x] A. 5페이지 위젯·조작·예외·API 목록을 §13에 전수 흡수.
+- [x] B. shell sidebar 접기/선호/모바일과 ATLAS 텍스트 제거, 가용폭·표·깔때기 숫자 설명 분리.
+- [x] C. loadBrief의 기존 카드/렌즈/데이터를 읽기순서 그리드로 재배치; AI 자세히·다가오는 일정·주의/원천 상태 제공. 포지션 가용성/응답시각 의미 유지.
+- [x] D. 실제 활성 shell을 대상으로 browser fixture 검증, 5페이지·5폭·접힘/재갱신/오류·출처/결측·긴 콘텐츠. 기존 차트 및 관련 backend 회귀. 작성자 외 read-only QA 검수 후 보완.
+- [x] E. 문서 inventory 근거·적용/제안 구분, checklist와 세션 결과 동기화.
+
+검증: 활성 UI/API407·차트47·Chrome55조합 통과. 실제 :9103 연결은 거부되어 실행 앱 최종 확인은 미확인. [세션 결과](../pipeline/results/session_20260910_briefing_layout.md).
+
+
+### 2026-09-10 후속 브리핑 통합·해석
+- [x] DESIGN_DESK_V2 §14 시장통합/위젯이동/각진스타일/흐름통합.
+- [x] 표시용 CPI 전체 역사·고래 관측 이력, 종류/단위/PIT 계약 보존. 스톡봇의 지표 선택→차트/상세 구조 참고.
+- [x] 뉴스/인물/고래 콘텐츠별 기존 Ollama 해석 배선 + 목록/상세. 실제 모델 생성은 미실행.
+- [x] tempDB/fakeLLM/browser fixture 검증·독립검수·결과/체크리스트 동기화. Python465·차트47·브라우저40조합. [증거](../pipeline/results/session_20260910_briefing_editorial.md).
+
+후속 성능 개선 후보: 고래 이력 GET에 자산/기간/커서와 coverage 계약을 추가하여 전체 원장을 보존하면서 전송량을 제한한다. 현재는 기간 선택을 클라이언트에서 처리하므로 장기 기록 증가에 따라 응답 크기도 증가한다. 자동매매 엔진 Phase 변경 없음.
+
+### 2026-09-10 새 관점 UI 검수
+- [x] DESIGN_DESK_V2 §15: 브리핑 중첩 경계/반복 요약·공통 숫자 잘림·호가 결측 수정 및 격리검증. UI/API130·활성차트47·브라우저40상태16검사 통과. [증거](../pipeline/results/session_20260910_ui_hierarchy_review.md).
+- [x] 지표 모바일 계좌 접기 → 포지션 금액/상태/필드 정렬 → 백테스트 실행 먼저 → 성과 빈 차트 축소. 표시기준 보완은 DESIGN_DESK_V2 §16. 검증은 아래 세션에 기록.
+- [ ] 관찰/자가발전 빈 상태·시장 길이 차이 검수. MTM 펀딩/마크 coverage 계산 정합성은 기존 생산자 계약을 읽고 별도 판단(이번에는 표시 한계 명시).
+
+### 2026-09-10 표시 디테일
+- [x] 기존 포지션 손익/ROE 노출 + qty/마크 시각 API 보존, 실패와0건 구분, 실현/평가/ROE 단위·분모 분리.
+- [x] 최종 확장 browser21검사/40상태·시각 QA5상태·Python134·활성차트47, 증거 동기화. [세션](../pipeline/results/session_20260910_ui_information_details.md).
+
+### 2026-09-10 관찰·운영 밀도
+- [x] DESIGN_DESK_V2 §17 구조구간 압축/240px 스크롤, 관찰차트 바로 아래 TradingView 기본 펼침, 운영 카드 전체2열/340px 스크롤·위치 보존 구현.
+- [x] 최종 회귀25검사/40상태·Python134/최종표적2·활성차트47 및 시각검수 증거 동기화. [세션](../pipeline/results/session_20260910_watch_trade_density.md).
+
+### 2026-09-10 관찰3열·브리핑 해석과 운영/분석 설계
+- [x] 관찰 구조/단기/RSI 3열 동일높이·차트 확대/TV전체폭, 달력 상시표시와 브라우저27검사/40상태 검증.
+- [x] 매크로 정확한 월 계산·시간당수집/일별역사·추세/경제적의미/예상/반응분리, 인물 근거/시간초과/재시도정체 수정. Python290, 실제 공개자료와 실패원문1건 TEMP모델생성 검증. 운영반영은 별도. [증거](../pipeline/results/session_20260910_briefing_algorithms_and_watch.md).
+- [ ] **09-11 승인·구현 중:** 자동매매 `운영 / 분석 / 전략`. 운영6슬롯+선택상세는 DESIGN_DESK_V2 §22의 최신 배치로 구현·검증한다.
+
+### 2026-09-10 페이지/탭 전환 성능
+- [x] 느린 API 격리 재현 → 브리핑 부분수신/기존자료 즉시표시·탭별필요요청·중복진행GET공유·관찰차트유지. TradingView는 최신 대표님 캡처의 왼쪽 차트 아래 빈 공간에 배치(직전 전체폭 지시 대체).
+- [x] 동일archive읽기재사용·불필요RSS·독립시장조회 직렬 대기 수정. 브리핑전환1846→41ms, 잠금동일자료3건3.58→0.018s(TEMP). Python248·브라우저27/40·차트47 및 늦은응답/관찰503보존회귀. [증거](../pipeline/results/session_20260910_navigation_performance.md). 운영재시작은 하지 않음.
+
+### 2026-09-10 지표 예측·LLM 해석 운영 반영(대표님 재시작 승인)
+- [x] CPI다음발표일 선택교정·공식과거6종5,306개월·설문/연은나우캐스트/통계예측·오차범위 구분. 실제결측 보간위장 금지. Python145·UI30/40·실제데스크톱/모바일 확인. [증거](../pipeline/results/session_20260910_macro_forecast_live_interpretation.md).
+- [x] 인물/고래 입력·근거·대기열 보완·현재 BTC/ETH 실제모델/화면 검증. 최신 주요자료 우선·콘텐츠5분/전체30분 동일직렬실행. 전체 대기열은 순차처리하며 개별 실패는 정상 해석에 노출하지 않는다. [증거](../pipeline/results/session_20260910_macro_forecast_live_interpretation.md).
+- [x] 승인된 Desk재시작 후 API/화면 실반영검증(봇수명·매매설정 불변), 최종Python333·UI30/40·실제1920/375. 자동매매 구성은 §18의 구체안으로 논의하며 착수승인은 별도 대기.
+
+### 2026-09-11 운영 포지션 선택 상세
+- [x] 승인된 운영/분석/전략 이동, 상단손익·왼쪽6슬롯/우측진입근거, 원장계획밴드 API 보존. 한국어 원장 해석·선택/실패복구/빈칸/동일심볼/모바일 검증. Python168·브라우저33/40·차트47·실제1920/375, JS/로컬HTTP오류0. §18의 승인대기는 최신 §22 승인으로 대체. [증거](../pipeline/results/session_20260911_trade_master_detail.md).
+
+### 2026-09-11 전략·시나리오·관리 논리 연구
+- [x] 읽기 전용 코드·문헌·원장 범위 감사 및 논문형 보고서 작성. 포획률 R단위·시나리오 지속 전제·관측 극값·비용 범위·데이터 소비 권한 검토. 기존16+215테스트 및 순수 반례 확인. [연구 결과](../pipeline/results/session_20260911_algorithm_research.md).
+- [~] 후속 구현: 09-11 대표님 지휘·서브에이전트 병렬 개선 지시. 1차7435/1skip·172(655파일), 진입·현금·재생7669/1skip·177(659파일), S11/S12 기능7740/1skip·347(663파일)을 당시 증거로 보존한다. 이번 원 episode 최초 철회→CAS/prepare/claim/accept/taker-fill 및 accepted maker 복구·부분대사·보호·cutoff 잔여는 **엔진7830/1skip·소비자347, 663파일 각 실행 전후·실행 간 동일**로 검증했고 R2 두 S1을 종결했다. 초기 새 토큰·카운터 제안은 기존 identity와 최초 철회 계약으로 대체했으며 ADD는 유지한다. S11 패밀리·S12 historical maker0/경제 미측정·지속 FVG·S06/S10·S13~S18은 잔여다. 운영 재시작 미실시. [실행 선언 검증](../pipeline/results/session_20260911_algorithm_continuation_bundle/semantic_execution/results.md) · [전체 후속·잔여](../pipeline/results/session_20260911_algorithm_continuation.md).
+
+
+### 2026-09-11 연구 보강 반영
+
+기존 `pipeline/results/session_20260911_algorithm_research.md` 보강: 계좌 대사·경제 단위, intent 이후 의미 계약, 기존 취소/재시작/OCO 및 maker MODEL 구현 대조, 데이터별 coverage·공식 문헌 정정, 발견별 증거 단계와 재현 bundle. 기존 방어 부재·maker 영구 무표본 주장은 기각. 운영/측정/연구 우선순위를 분리했으며 알고리즘 구현 상태는 변경하지 않음. root 기존 계약 테스트 276 passed.
+
+
+- [x] 09-11 S12 측정 등록·통계 원값 보완: 승인 transaction의 immutable enrollment→기존 cost cohort 대사, failed birth 분모 보존·context/미래/offset 결속. **엔진7865 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. 소비자 첫 socket 실패는 원 로그와 같은 소스 단독/전체 재검사를 보존했다. [검증](../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/enrollment_results.md).
+- [~] S12 historical 경제 비교: core5 동일 7개 KST일(UTC09-02 15:00~09-09 15:00), warmup58499/1m·planned120972(5초격자120961+격자밖funding11)로 고정. 봉1127520행·tape22852554행·funding/원문해시 검증. 수정 소스 A/B각329파일·12순수벡터/arm, 자원확인36좌표 pair 완료(2시험 기록·완전일0). 전체 pair를 같은 원장·정책으로 실행 중이며 maker 노출·7일 경제 결과는 미확정이다. [증거](../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md).
+
+
+- [x] 09-11 S12 일별 자산 시간 경계: report의 instant→midnight-1ms 좌표 변환 교정, 첫날 손익/파산·부분일·µs 경계와 PIT 유지. **엔진7926 passed/1 skipped·소비자347 passed, 663파일 각 실행 전후·실행 간 동일**. [구현·검수](../pipeline/results/session_20260911_algorithm_continuation_bundle/s12_ab/historical_results.md).

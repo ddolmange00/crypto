@@ -1,0 +1,49 @@
+{
+  "rows": 1000000,
+  "warm_queries": 2000,
+  "summary": {
+    "before": {
+      "median_wall_s": 0.09596320000127889,
+      "median_cpu_s": 0.09375
+    },
+    "after": {
+      "median_wall_s": 9.499999578110874e-06,
+      "median_cpu_s": 0.0
+    },
+    "warm_before": {
+      "median_wall_s": 0.0008420999947702512,
+      "median_cpu_s": 0.0
+    },
+    "warm_after": {
+      "median_wall_s": 0.0010318999993614852,
+      "median_cpu_s": 0.0
+    }
+  },
+  "transport_peak_bytes": {
+    "before": 8184364,
+    "after": 256
+  },
+  "loader_10000_rows": [
+    {
+      "rows": 10000,
+      "wall_s": 0.041548300003341865,
+      "materializations": 1,
+      "resident_partitions": 0
+    },
+    {
+      "rows": 10000,
+      "wall_s": 0.014084700000239536,
+      "materializations": 1,
+      "resident_partitions": 0
+    },
+    {
+      "rows": 10000,
+      "wall_s": 0.01479230000404641,
+      "materializations": 1,
+      "resident_partitions": 0
+    }
+  ],
+  "equal_cut_oracles": "PASS",
+  "full_replay_speedup": "UNMEASURED; RAM above 50% and frozen S12 preserved",
+  "baseline_source_sha256": "3adde2eaa4c94efdcaed965c555e211333ac47d634b5b9c37f624d4aa7ad1649"
+}

@@ -1,0 +1,56 @@
+SOURCE_CLOCK_REGRESSION market clocks= [(1, 1789128000.0, 1789128020.0, 1789128020.0), (2, 1789128000.0, 1789128005.0, 1789128005.0)] descendant_visible= True
+FSOURCE_CLOCK_REGRESSION hypothesis clocks= [(1, 1789128000000000, 1789128020000000, 1789128020000000), (2, 1789128000000000, 1789128005000000, 1789128005000000)] descendant_visible= True
+FFUNDING_REVERSAL funding_amount= -3.0 physical_net= -1.5150000000000001 campaign_net= -4.515000000000001 physical_funding= 0.0
+FFUNDING_REVERSAL funding_amount= 3.0 physical_net= -1.5150000000000001 campaign_net= 1.4849999999999997 physical_funding= 0.0
+FLATE_RECEIPT past_unchanged=True count=2 net= -3.7575000000000003
+.CUMULATIVE_FUTURE_FLOOR past_unchanged=True late_net= -5.7575
+.HWM_RETRY high_water= 3.7575000000000003 net= 0.24249999999999972
+.REOPEN_BEFORE_OTHER_READ cash_net= -0.7575000000000001 expected_net= -3.7575000000000003
+RO_SEAL_RECOVERY readonly_dump_unchanged=True recovery_after_writable_read=True
+.DURABLE_READONLY market regression_rejected=True dump_unchanged=True
+.DURABLE_READONLY hypothesis regression_rejected=True dump_unchanged=True
+.EFFECT_DESCENDANT fill_ids= ['audit-close'] open_qty= -15.0 fee_cash= 0.7575000000000001 cumulative_net_cash= None
+FLATE_CLOSED_FUNDING physical_net= -4.515000000000001 allocated_funding_cash= -3.0 past_unchanged=True
+.PHYSICAL_PARENT multiple_owner_rejected=True physical_rollback=True
+.CAMPAIGN_ALIAS new_name_same_root_rejected=True
+.SEAL_SQL_FAILURE source_cash_durable=True all_seals_rolled_back=True recovery_honest=True
+.
+================================== FAILURES ===================================
+_ test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[market] _
+.tmp\dx-cash-audit\test_cash_review.py:128: in test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant
+    assert not actual, 'descendant used source committed at +20 but became visible at +5'
+E   AssertionError: descendant used source committed at +20 but became visible at +5
+E   assert not MarketEvidenceState(symbol='BTCUSDT', as_of=datetime.datetime(2026, 9, 11, 12, 0, tzinfo=datetime.timezone.utc), horiz...e.timezone.utc), reason='taker_delta_over_base_volume', structural_direction=None)), overlays=(), source_provenance=())
+_ test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[hypothesis] _
+.tmp\dx-cash-audit\test_cash_review.py:128: in test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant
+    assert not actual, 'descendant used source committed at +20 but became visible at +5'
+E   AssertionError: descendant used source committed at +20 but became visible at +5
+E   assert not (ScenarioHypothesis(hypothesis_id='hypothesis-2ade563acf3aaffc391cfa49', episode_key='10a7edbcd4ebfa2eae2c30f48ad5c690...3d7b325cabeb896e3eb0b6b5cfbf', setup_source_digest='484dae2b1e0a22caaac059c36b02c56ba78472afcc3c2146a3f9a89b1e87df94'))
+_ test_backdated_full_close_reverses_same_funding_in_campaign_as_physical_account[-3.0] _
+.tmp\dx-cash-audit\test_cash_review.py:152: in test_backdated_full_close_reverses_same_funding_in_campaign_as_physical_account
+    assert campaign['cumulative_net_cash']==pytest.approx(expected)
+E   assert -4.515000000000001 == -1.5150000000000001 ± 1.5e-06
+E     
+E     comparison failed
+E     Obtained: -4.515000000000001
+E     Expected: -1.5150000000000001 ± 1.5e-06
+_ test_backdated_full_close_reverses_same_funding_in_campaign_as_physical_account[3.0] _
+.tmp\dx-cash-audit\test_cash_review.py:152: in test_backdated_full_close_reverses_same_funding_in_campaign_as_physical_account
+    assert campaign['cumulative_net_cash']==pytest.approx(expected)
+E   assert 1.4849999999999997 == -1.5150000000000001 ± 1.5e-06
+E     
+E     comparison failed
+E     Obtained: 1.4849999999999997
+E     Expected: -1.5150000000000001 ± 1.5e-06
+______ test_effect_descendant_close_cannot_precede_future_written_entry _______
+.tmp\dx-cash-audit\test_cash_review.py:304: in test_effect_descendant_close_cannot_precede_future_written_entry
+    assert after['layers'][0]['open_qty'] >= 0., 'future entry missing but descendant exit is historically visible'
+E   AssertionError: future entry missing but descendant exit is historically visible
+E   assert -15.0 >= 0.0
+=========================== short test summary info ===========================
+FAILED .tmp/dx-cash-audit/test_cash_review.py::test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[market]
+FAILED .tmp/dx-cash-audit/test_cash_review.py::test_source_clock_forward_then_regresses_inside_seal_cannot_reveal_descendant[hypothesis]
+FAILED .tmp/dx-cash-audit/test_cash_review.py::test_backdated_full_close_reverses_same_funding_in_campaign_as_physical_account[-3.0]
+FAILED .tmp/dx-cash-audit/test_cash_review.py::test_backdated_full_close_reverses_same_funding_in_campaign_as_physical_account[3.0]
+FAILED .tmp/dx-cash-audit/test_cash_review.py::test_effect_descendant_close_cannot_precede_future_written_entry
+5 failed, 10 passed in 2.22s

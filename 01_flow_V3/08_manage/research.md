@@ -228,3 +228,11 @@ $31B deleveraging(단일출처 주의) · CryptoQuant taker 가이드 · Binance
 - SL 자체를 없애거나 zone 판정으로 resting SL·liquidation·kill을 늦추기: 안전 불변식 위반으로 기각.
 - 목표/손절 근접 임계를 새 고정 퍼센트 또는 env 토글로 추가: 기존 구조 band/noise 계약을 두 갈래로
   만들므로 기각.
+
+## 2026-09-11 관리 경제단위·극값 측정 감사
+[통합 연구](../../pipeline/results/session_20260911_algorithm_research.md) §4.1·4.6~4.9. exit_review의 BlendedR/EntryR 포획률 불일치 재현, Desk ADD 미산출 방어는 이미 존재. 결정 표본 MAE, 펀딩 제외 손익분기, conviction 상대 감쇠를 구분했다. 관리 기존215테스트 및 순수 반례 확인. 정책과 소스는 미변경; S13/S14/S15 후속 설계 입력.
+
+
+### 2026-09-11 연구 보강 반영
+
+기존 `pipeline/results/session_20260911_algorithm_research.md` 보강: 계좌 대사·경제 단위, intent 이후 의미 계약, 기존 취소/재시작/OCO 및 maker MODEL 구현 대조, 데이터별 coverage·공식 문헌 정정, 발견별 증거 단계와 재현 bundle. 기존 방어 부재·maker 영구 무표본 주장은 기각. 운영/측정/연구 우선순위를 분리했으며 알고리즘 구현 상태는 변경하지 않음. root 기존 계약 테스트 276 passed.

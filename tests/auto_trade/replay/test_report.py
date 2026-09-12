@@ -217,6 +217,187 @@ def _snapshot(
     )
 
 
+def _history_snapshot(store, frame, *, captured, mark=100.0, regime="trend", observed=DAY):
+    assert store.record(
+        "BTCUSDT", observed, captured_at=captured, frame_id=frame, mark_price=mark,
+        regime=regime, data_health="valid", overlays="", condition_evidence="",
+        condition_revision=1, level_book_quality="valid", levels_json="{}",
+    )
+
+
+def test_observation_history_applies_knowledge_cut_before_revision_rank(tmp_path: Path) -> None:
+    path = tmp_path / "history.sqlite3"
+    now = [DAY]
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: now[0])
+    at = lambda seconds: DAY + timedelta(seconds=seconds)
+    _history_snapshot(store, "first", captured=DAY)
+    now[0] = at(30)
+    _history_snapshot(store, "late-write", captured=at(10), mark=200, regime="range")
+    # Later insertion with older captured time must not outrank late-write.
+    now[0] = at(35)
+    _history_snapshot(store, "old-capture", captured=at(5), mark=150, regime="old")
+    now[0] = at(40)
+    _history_snapshot(store, "same-capture", captured=at(10), mark=300, regime="new")
+    marks, regimes = report_module._read_observations(path)
+    assert len(marks["BTCUSDT"][0]) == 4  # No pre-collapse of future revisions.
+    for cut, expected, regime in [(0, 100, "trend"), (29, 100, "trend"),
+                                  (30, 200, "range"), (35, 200, "range"), (40, 300, "new")]:
+        assert report_module._value_at(marks["BTCUSDT"], at(cut).timestamp()) == expected
+        assert report_module._value_at(regimes["BTCUSDT"], at(cut).timestamp()) == regime
+
+
+@pytest.mark.parametrize("invalid_mark", [None, 0, -1, float("inf"), float("nan"), "bad"])
+def test_observation_history_null_or_invalid_revision_is_a_tombstone(
+    tmp_path: Path, invalid_mark,
+) -> None:
+    path = tmp_path / "history.sqlite3"
+    now = [DAY]
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: now[0])
+    _history_snapshot(store, "first", captured=DAY)
+    now[0] = DAY + timedelta(seconds=10)
+    _history_snapshot(store, "missing", captured=DAY, mark=None, regime="")
+    # SQLite can contain malformed historical numeric data; retain the row's absence.
+    with sqlite3.connect(path) as connection:
+        connection.execute("UPDATE observation_snapshots SET mark_price=? WHERE frame_id='missing'",
+                           (invalid_mark,))
+    marks, regimes = report_module._read_observations(path)
+    before = (now[0] - timedelta(microseconds=1)).timestamp()
+    assert report_module._value_at(marks["BTCUSDT"], before) == 100
+    assert report_module._value_at(marks["BTCUSDT"], now[0].timestamp()) is None
+    assert report_module._value_at(regimes["BTCUSDT"], now[0].timestamp()) is None
+    assert report_module._market_return(
+        "BTCUSDT", opened_at=DAY, closed_at=now[0], marks=marks,
+    ) is None
+
+
+def test_observation_history_unsealed_row_waits_for_restart_seal(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "history.sqlite3"
+    now = [DAY]
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: now[0])
+    _history_snapshot(store, "first", captured=DAY)
+    now[0] = DAY + timedelta(seconds=10)
+    monkeypatch.setattr(store, "_seal_after_commit", lambda connection: None)
+    _history_snapshot(store, "unsealed", captured=DAY, mark=200)
+    marks, _ = report_module._read_observations(path)
+    assert len(marks["BTCUSDT"][0]) == 1
+    now[0] += timedelta(seconds=20)
+    SqliteObservationSnapshotStore(path, knowledge_clock=lambda: now[0])
+    marks, _ = report_module._read_observations(path)
+    assert len(marks["BTCUSDT"][0]) == 2
+    assert report_module._value_at(marks["BTCUSDT"], (now[0] - timedelta(seconds=1)).timestamp()) == 100
+    assert report_module._value_at(marks["BTCUSDT"], now[0].timestamp()) == 200
+
+
+@pytest.mark.parametrize("nullable_clocks", [False, True])
+def test_observation_history_legacy_unknown_clocks_use_captured_time(
+    tmp_path: Path, nullable_clocks: bool,
+) -> None:
+    path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE observation_snapshots (seq INTEGER PRIMARY KEY, symbol TEXT, "
+                           "observed_at REAL, captured_at REAL, mark_price REAL, regime TEXT)")
+        connection.executemany("INSERT INTO observation_snapshots VALUES (?, 'BTCUSDT', ?, ?, ?, ?)",
+                               [(1, 1, 2, 100, "trend"), (2, 1, 4, None, None)])
+        if nullable_clocks:
+            connection.execute("ALTER TABLE observation_snapshots ADD COLUMN written_at REAL")
+            connection.execute("ALTER TABLE observation_snapshots ADD COLUMN visible_at REAL")
+    marks, regimes = report_module._read_observations(path)
+    assert report_module._value_at(marks["BTCUSDT"], 1) is None
+    assert report_module._value_at(marks["BTCUSDT"], 3) == 100
+    assert report_module._value_at(regimes["BTCUSDT"], 3) == "trend"
+    assert report_module._value_at(marks["BTCUSDT"], 4) is None
+    assert report_module._value_at(regimes["BTCUSDT"], 4) is None
+
+
+def test_observation_history_missing_mark_cannot_fill_midnight_equity(tmp_path: Path) -> None:
+    path = tmp_path / "history.sqlite3"
+    now = [DAY + timedelta(hours=2)]
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: now[0])
+    _history_snapshot(store, "priced", observed=now[0], captured=now[0], mark=110)
+    now[0] = DAY + timedelta(hours=14)
+    _history_snapshot(store, "missing", observed=DAY + timedelta(hours=2),
+                      captured=now[0], mark=None)
+    marks, _ = report_module._read_observations(path)
+    curve = report_module.reconstruct_daily_equity(
+        fills=[_fill(event_id="entry", position_id="p1", action="entry", side="long",
+                     quantity=1, price=100, observed_at=DAY + timedelta(hours=1), fee_quote=0)],
+        settlements=(), marks=marks, seed_equity=10_000,
+        window_start=DAY, window_end=DAY + timedelta(days=2),
+    )
+    assert curve.baseline_equity is None  # Never carry the old 110 mark into 10,010 equity.
+    assert curve.days and all(point.equity is None for point in curve.days)
+
+
+def test_observation_history_partial_clock_schema_is_unavailable(tmp_path: Path, caplog) -> None:
+    path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE observation_snapshots (seq INTEGER PRIMARY KEY, symbol TEXT, "
+                           "observed_at REAL, captured_at REAL, mark_price REAL, regime TEXT, written_at REAL)")
+        connection.execute("INSERT INTO observation_snapshots VALUES (1, 'BTCUSDT', 1, 1, 100, 'trend', 2)")
+    assert report_module._read_observations(path) == ({}, {})
+    assert "partial observation knowledge-clock schema" in caplog.text
+
+
+def _schema_migration_reader(path, migrate, trigger):
+    """Actual SQLite interleave after PRAGMA consumption, before the history SELECT."""
+    class RaceCursor(sqlite3.Cursor):
+        def execute(self, statement, parameters=()):
+            self.connection.interleave(statement)
+            return super().execute(statement, parameters)
+
+    class RaceConnection(sqlite3.Connection):
+        fired = False
+        transaction_at_close = None
+
+        def interleave(self, statement):
+            if not self.fired and statement.lstrip().startswith(trigger):
+                self.fired = True
+                migrate()
+
+        def cursor(self, factory=RaceCursor):
+            return super().cursor(factory)
+
+        def execute(self, statement, parameters=()):
+            self.interleave(statement)
+            return super().execute(statement, parameters)
+
+        def close(self):
+            self.transaction_at_close = self.in_transaction
+            return super().close()
+
+    reader = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, factory=RaceConnection)
+    reader.row_factory = sqlite3.Row
+    return reader
+
+
+def test_observation_history_schema_migration_cannot_leak_future_clock(tmp_path, monkeypatch):
+    from tests.auto_trade.infra.test_observation_snapshots import _legacy_database
+
+    path = tmp_path / "legacy-race.sqlite3"
+    _legacy_database(path)
+    with sqlite3.connect(path) as setup:
+        setup.execute("PRAGMA journal_mode=WAL")
+    setup.close()
+
+    def migrate():
+        store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: DAY + timedelta(seconds=20))
+        try:
+            _history_snapshot(store, "future-clock", captured=DAY, mark=900)
+        finally:
+            store.close()
+
+    reader = _schema_migration_reader(path, migrate, "SELECT symbol, observed_at")
+    monkeypatch.setattr(report_module, "_connect_readonly", lambda path: reader)
+    marks, _ = report_module._read_observations(path)
+    assert reader.fired  # Real migration and committed future-clock insert ran inside the seam.
+    assert report_module._value_at(marks["BTCUSDT"], (DAY + timedelta(seconds=5)).timestamp()) == 123.5
+    assert reader.transaction_at_close is False
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        reader.execute("SELECT 1")
+    with sqlite3.connect(path) as verified:
+        assert verified.execute("SELECT visible_at FROM observation_snapshots WHERE frame_id='future-clock'").fetchone()[0] == (DAY + timedelta(seconds=20)).timestamp()
+
+
 def _risk_record(
     verdict: RiskVerdict,
     *,
@@ -422,7 +603,9 @@ def _build_run_store(
     connection.close()
 
     if with_observations:
-        store = SqliteObservationSnapshotStore(run_dir / OBSERVATION_SNAPSHOTS_DB_FILENAME)
+        store = SqliteObservationSnapshotStore(
+            run_dir / OBSERVATION_SNAPSHOTS_DB_FILENAME, knowledge_clock=lambda: DAY,
+        )
         _snapshot(store, "BTCUSDT", _at(10), 100.0, "trend")
         _snapshot(store, "BTCUSDT", _at(11), 110.0, "trend")
         _snapshot(store, "BTCUSDT", _at(12), 110.0, "range")
@@ -1511,6 +1694,109 @@ def _marks(*points: tuple) -> dict:
         values.append(mark)
         stamps.append(captured.timestamp())
     return series
+
+
+@pytest.mark.parametrize("amount", [1e-7, -1e-7, 0.0])
+def test_daily_log_return_json_preserves_producer_precision(amount) -> None:
+    start = datetime(2026, 6, 1, 15, tzinfo=timezone.utc)
+    at = start + timedelta(hours=12)
+    curve = report_module.reconstruct_daily_equity(
+        fills=[], marks={}, seed_equity=10_000.0,
+        settlements=[report_module.FundingSettlement("p", at, at, at, amount)],
+        window_start=start - timedelta(milliseconds=1), window_end=start + timedelta(days=1),
+    )
+    point = curve.days[0]
+    document = json.loads(json.dumps(curve.as_document(), allow_nan=False))
+    assert document["days"][0]["log_return"].hex() == point.log_return.hex()
+    assert point.log_return == math.log((10_000.0 + amount) / 10_000.0)
+    # Financial display precision remains the existing contract.
+    assert document["days"][0]["funding"] == round(amount, 10)
+
+
+@pytest.mark.parametrize("zone", [timezone.utc, timezone(timedelta(hours=9))])
+@pytest.mark.parametrize("start_us", [-1000, -1, 0, 1, 1000])
+@pytest.mark.parametrize("end_us", [-1000, -1, 0, 1, 1000])
+def test_midnight_instants_obey_exact_microsecond_window(zone, start_us, end_us):
+    first = datetime(2026, 9, 2, 15, tzinfo=timezone.utc)
+    last = first + timedelta(days=7)
+    start = (first + timedelta(microseconds=start_us)).astimezone(zone)
+    end = (last + timedelta(microseconds=end_us)).astimezone(zone)
+    expected = tuple(first + timedelta(days=i) for i in range(8)
+                     if start <= first + timedelta(days=i) <= end)
+    actual = report_module._kst_midnights(start, end)
+    assert actual == expected
+    assert all(start <= instant <= end for instant in actual)
+    # A zero-duration window includes a midnight only at that exact instant.
+    assert report_module._kst_midnights(start, start) == ((first,) if start_us == 0 else ())
+
+
+@pytest.mark.parametrize("zone", [timezone.utc, timezone(timedelta(hours=9))])
+@pytest.mark.parametrize("pnl", [-100.0, 0.0, 100.0])
+def test_exact_seven_day_window_includes_first_day_pnl_and_idle_days(zone, pnl):
+    start = datetime(2026, 9, 2, 15, tzinfo=timezone.utc).astimezone(zone)
+    end = start + timedelta(days=7)
+    fills = [] if pnl == 0 else [
+        _fill(event_id=action, position_id="p", action=action, side="long",
+              quantity=1.0, price=100.0, observed_at=start + timedelta(hours=hour),
+              realized_pnl=value)
+        for action, hour, value in [("entry", 1, 0.0), ("reduce", 2, pnl)]
+    ]
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills, settlements=(), marks={}, seed_equity=10_000.0,
+        window_start=start, window_end=end,
+    )
+    assert curve.baseline_equity == 10_000.0
+    assert [point.day for point in curve.days] == [f"2026-09-{i:02d}" for i in range(3, 10)]
+    expected = math.log((10_000.0 + pnl) / 10_000.0)
+    assert curve.days[0].log_return == expected
+    assert sum(point.log_return for point in curve.days) == expected
+    assert all(point.log_return == 0.0 for point in curve.days[1:])
+    assert curve.as_document()["no_trade_days"] == (7 if pnl == 0 else 6)
+    assert json.loads(json.dumps(curve.as_document()))["days"][0]["log_return"] == expected
+
+
+@pytest.mark.parametrize("before_us", [1, 1000])
+@pytest.mark.parametrize("plane", ["fee", "funding"])
+def test_end_before_midnight_excludes_future_day_and_its_economics(before_us, plane):
+    midnight = datetime(2026, 9, 9, 15, tzinfo=timezone.utc)
+    start = midnight - timedelta(days=2, hours=1)
+    end = midnight - timedelta(microseconds=before_us)
+    fills = [] if plane == "funding" else [
+        _fill(event_id=action, position_id="p", action=action, side="long",
+              quantity=1.0, price=100.0, observed_at=midnight,
+              fee_quote=100.0 if action == "entry" else 0.0)
+        for action in ("entry", "reduce")
+    ]
+    settlements = [] if plane == "fee" else [
+        report_module.FundingSettlement("p", midnight, midnight, midnight, -25.0)
+    ]
+    curve = report_module.reconstruct_daily_equity(
+        fills=fills, settlements=settlements, marks={}, seed_equity=10_000.0,
+        window_start=start, window_end=end,
+    )
+    assert len(curve.days) == 1
+    assert curve.days[0].at == midnight - timedelta(days=1)
+    assert curve.days[0].equity == 10_000.0
+    assert all(point.at <= end for point in curve.days)
+    inclusive = report_module.reconstruct_daily_equity(
+        fills=fills, settlements=settlements, marks={}, seed_equity=10_000.0,
+        window_start=start, window_end=midnight,
+    )
+    assert len(inclusive.days) == 2
+    assert inclusive.days[-1].equity == (9900.0 if plane == "fee" else 9975.0)
+
+
+def test_partial_first_day_still_uses_first_inside_midnight_baseline():
+    midnight = datetime(2026, 9, 2, 15, tzinfo=timezone.utc)
+    at = midnight + timedelta(hours=1)
+    curve = report_module.reconstruct_daily_equity(
+        fills=(), settlements=[report_module.FundingSettlement("p", at, at, at, -100.0)],
+        marks={}, seed_equity=10_000.0, window_start=midnight + timedelta(microseconds=1),
+        window_end=midnight + timedelta(days=3),
+    )
+    assert curve.baseline_equity == 9900.0
+    assert [point.day for point in curve.days] == ["2026-09-04", "2026-09-05"]
+    assert all(point.log_return == 0.0 for point in curve.days)
 
 
 def test_daily_equity_matches_the_hand_computed_marked_identity() -> None:

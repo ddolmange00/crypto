@@ -441,7 +441,7 @@ def test_required_series_cannot_be_skipped() -> None:
     with pytest.raises(ValueError, match="unknown archive series"):
         _spec(excluded_series=("bookDepth",))
     assert REQUIRED_ARCHIVE_SERIES == ("klines", "markPriceKlines", "metrics", "fundingRate")
-    assert OPTIONAL_ARCHIVE_SERIES == ("bookTicker",)
+    assert OPTIONAL_ARCHIVE_SERIES == ("bookTicker", "aggTrades")
 
 
 def test_a_skipped_series_is_recorded_as_excluded_not_as_missing_holes(tmp_path: Path) -> None:
@@ -804,3 +804,89 @@ def test_dry_run_prints_the_plan_without_downloading(tmp_path: Path, caplog) -> 
 def test_cli_rejects_symbols_outside_the_approved_universe(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="approved universe"):
         main(["--symbol", "PEPEUSDT", "--days", "1", "--root", str(tmp_path), "--dry-run"])
+
+
+def test_aggregate_archive_is_explicit_and_legacy_download_plan_is_unchanged(tmp_path):
+    baseline = _spec()
+    selected = _spec(additional_series=("aggTrades",))
+    assert len(baseline.plan()) == 14
+    assert not any(row.series == "aggTrades" for row in baseline.plan())
+    assert selected.dataset_id != baseline.dataset_id
+    extra = [row for row in selected.plan() if row.series == "aggTrades"]
+    assert len(extra) == 2
+    assert extra[0].url.endswith("daily/aggTrades/BTCUSDT/BTCUSDT-aggTrades-2025-06-01.zip")
+    assert [row for row in selected.plan() if row.series != "aggTrades"] == list(baseline.plan())
+    fetcher = _RecordingFetcher(_bodies_for(baseline))
+    manifest = download_dataset(baseline, root=tmp_path, fetch=fetcher)
+    assert not any("aggTrades" in url for url in fetcher.calls)
+    assert not manifest.missing_files
+    with pytest.raises(ValueError, match="additional_series"):
+        _spec(additional_series=("bookDepth",))
+    with pytest.raises(ValueError, match="both additional and excluded"):
+        _spec(additional_series=("aggTrades",), excluded_series=("aggTrades",))
+
+
+def test_cli_explicit_agg_selection_is_a_pure_dry_run(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    assert main(["--symbol", "BTCUSDT", "--days", "2", "--end", "2025-06-02",
+                 "--intervals", "1m,1h", "--include-series", "aggTrades",
+                 "--root", str(tmp_path), "--dry-run"]) == 0
+    assert "plan count: series=aggTrades files=2" in caplog.text
+    assert "plan total: files=16" in caplog.text
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_captured_attachment_is_optional_digest_bound_and_preserved_on_rules_update():
+    from auto_trade.replay.dataset import CapturedDepthFile
+
+    spec = _spec()
+    legacy = DatasetManifest(spec.dataset_id, spec.symbol, spec.start_date, spec.end_date,
+                             spec.intervals, ())
+    assert "captured_depth" not in legacy.as_document(built_at=BUILT_AT)
+    assert DatasetManifest.from_document(legacy.as_document(built_at=BUILT_AT)).digest == legacy.digest
+    attachment = CapturedDepthFile("captures.json", "a" * 64, 100, "BTCUSDT",
+                                   "passive_measurement_decision_book")
+    attached = replace(legacy, captured_depth=attachment)
+    restored = DatasetManifest.from_document(attached.as_document(built_at=BUILT_AT))
+    assert restored.captured_depth == attachment
+    assert restored.digest != legacy.digest and restored.content_digest != legacy.content_digest
+    assert replace(restored, captured_depth=None).digest == legacy.digest
+    rules = ExchangeInfoSnapshot("exchangeInfo.json", "b" * 64, 100)
+    assert restored.with_exchange_info(rules).captured_depth == attachment
+    with pytest.raises(ValueError, match="symbol"):
+        replace(legacy, captured_depth=replace(attachment, symbol="ETHUSDT"))
+    with pytest.raises(ValueError, match="relative"):
+        replace(attachment, relative_path="../captures.json")
+    with pytest.raises(ValueError, match="source"):
+        replace(attachment, source="modeled_book")
+
+
+def test_captured_funding_manifest_preserves_legacy_digest_and_binds_receipt_body_and_assumption():
+    from auto_trade.replay.dataset import CapturedFundingFile
+
+    spec = _spec()
+    legacy = DatasetManifest(spec.dataset_id, spec.symbol, spec.start_date, spec.end_date,
+                             spec.intervals, ())
+    attachment = CapturedFundingFile("funding.json", "a" * 64, 100, spec.symbol,
+                                     "binance_usdm_funding_history", BUILT_AT, "b" * 64)
+    attached = replace(legacy, captured_funding=attachment)
+    document = attached.as_document(built_at=BUILT_AT)
+    assert "captured_funding" not in legacy.as_document(built_at=BUILT_AT)
+    restored = DatasetManifest.from_document(document)
+    assert restored.captured_funding == attachment
+    assert restored.digest != legacy.digest and restored.content_digest != legacy.content_digest
+    assert replace(restored, captured_funding=None).digest == legacy.digest
+    assert restored.with_exchange_info(ExchangeInfoSnapshot("rules.json", "c" * 64, 10)).captured_funding == attachment
+    for replacement in (
+        replace(attachment, body_sha256="d" * 64),
+        replace(attachment, received_at=BUILT_AT.replace(microsecond=1)),
+    ):
+        assert replace(attached, captured_funding=replacement).digest != attached.digest
+    with pytest.raises(ValueError, match="symbol"):
+        replace(attached, captured_funding=replace(attachment, symbol="ETHUSDT"))
+    with pytest.raises(ValueError, match="eventtime_assumed"):
+        replace(attachment, replay_availability="EXACT")
+    with pytest.raises(ValueError, match="aware"):
+        replace(attachment, received_at=BUILT_AT.replace(tzinfo=None))
+    with pytest.raises(ValueError, match="relative"):
+        replace(attachment, relative_path="../funding.json")

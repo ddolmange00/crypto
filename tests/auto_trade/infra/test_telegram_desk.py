@@ -133,6 +133,36 @@ def test_formatter_status_and_positions(tmp_path: Path) -> None:
     assert "BTCUSDT" in market
 
 
+def test_freshness_and_market_use_the_same_sealed_observation(tmp_path: Path, monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+
+    now = datetime(2026, 9, 11, 12, tzinfo=timezone.utc)
+    old = now - timedelta(hours=1)
+    clock = [old]
+    store = SqliteObservationSnapshotStore(tmp_path / "observation_snapshots.sqlite3", knowledge_clock=lambda: clock[0])
+    def record(at, frame, mark):
+        store.record("BTCUSDT", at, captured_at=at, frame_id=frame, mark_price=mark,
+            data_health="healthy", regime="trend", overlays="", condition_evidence="[]",
+            condition_revision=0, level_book_quality="valid", levels_json="{}")
+    try:
+        record(old, "sealed", 100.)
+        def failed_seal(connection):
+            raise RuntimeError("simulated post-COMMIT failure")
+        monkeypatch.setattr(store, "_seal_visibility", failed_seal)
+        clock[0] = now
+        record(now, "unsealed", 999.)
+        monkeypatch.setattr("auto_trade.infra.telegram_desk.time.time", lambda: now.timestamp())
+        formatter = RuntimeStatusFormatter(DeskPaths(tmp_path), symbols=("BTCUSDT",))
+        assert formatter._latest_marks() == {"BTCUSDT": 100.}
+        assert "999" not in formatter.market()
+        freshness = formatter._freshness_line()
+        assert "오래됨" in freshness and "3600초 전" in freshness
+        assert "신선" not in freshness
+    finally:
+        store.close()
+
+
 def test_handle_text_help_and_unknown(tmp_path: Path) -> None:
     fmt = RuntimeStatusFormatter(DeskPaths(tmp_path))
     desk = TelegramCommandDesk(

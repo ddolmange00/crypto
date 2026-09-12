@@ -67,15 +67,17 @@ import logging
 import math
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Mapping, NamedTuple, Optional, Protocol, Sequence, Tuple
 
-from auto_trade.app.entry_service import EdgeCalibrationPort, RiskDecisionSink
+from auto_trade.app.entry_service import EdgeCalibrationPort, RiskDecisionSink, _campaign_cost_arguments
 from auto_trade.app.types import PhaseStopwatch
 from auto_trade.app.execution_capture import ExecutionCapture
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
+from auto_trade.app.opportunity_gate import ManagementAllocationRequest, ManagementExposureBatch, ManagementTargetRequest
 from auto_trade.execute.approval import ApprovalConflict, ApprovalContext
 from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
 from auto_trade.execute.models import (
+    CampaignDispatchRef,
     ManagementApproval,
     OrderAction,
     OrderKind,
@@ -92,6 +94,7 @@ from auto_trade.execute.protection import (
     protection_child_id,
 )
 from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
+from auto_trade.app.types import DEFAULT_MANAGE_INTERVAL_SECONDS
 from auto_trade.infra.decision_journal import (
     DecisionContextConflict,
     DecisionJournalConflict,
@@ -108,6 +111,7 @@ from auto_trade.infra.effect_store import (
     PositionMarker,
     SqliteEffectStore,
     position_identity,
+    cash_path_digest,
 )
 from auto_trade.infra.kill import (
     DEFAULT_EXIT_FLATTEN_PREFIXES,
@@ -118,6 +122,7 @@ from auto_trade.infra.kill import (
 )
 from auto_trade.infra.ownership import OwnerLease
 from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal, CampaignParentPlan
 from auto_trade.learn.events import build_event
 from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
 from auto_trade.learn.capture_completeness import (
@@ -185,6 +190,8 @@ from auto_trade.manage.intent import (
     ReduceDirective,
     SupersedeScope,
     TightenDirective,
+    build_flatten_directive,
+    build_reduce_directive,
 )
 from auto_trade.manage.journal import (
     build_decision_context_snapshot,
@@ -192,8 +199,10 @@ from auto_trade.manage.journal import (
     decision_context_semantic_digest,
     decision_record_digest,
 )
-from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState
-from auto_trade.manage.models import ManageAction, ManageMode, Situation
+from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState, propose_campaign_actions
+from auto_trade.manage.models import (
+    ManageAction, ManageMode, Situation, Priority, campaign_rebalance_bracket_digest,
+)
 
 if TYPE_CHECKING:  # annotation-only names (ruff F821 sweep 2026-09-05) — never imported at runtime
     from auto_trade.manage.conviction import Conviction
@@ -227,13 +236,14 @@ from auto_trade.risk.management import (
     build_open_position_context,
     evaluate_management_intent,
 )
-from auto_trade.scenario.edge import CellKey
+from auto_trade.scenario.edge import CellKey, EdgeEstimate
+from auto_trade.scenario.feasibility import ExecutionFeasibility
 from auto_trade.risk.economic_geometry import solve_economic_geometry
 from auto_trade.scenario.feasibility_builder import build_execution_feasibility
 from auto_trade.scenario.geometry_primitives.structural_target import (
     add_rung_reward_fraction,
 )
-from auto_trade.scenario.models import LegRole, ThesisKind
+from auto_trade.scenario.models import LegRole, ScenarioCandidate, ThesisKind
 from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
 from auto_trade.observe.latest_context import LatestMarketContextHolder
 from auto_trade.observe.live_frame import (
@@ -249,7 +259,7 @@ from auto_trade.observe.market_view import (
     STRUCTURE_EMA_SLOW,
     held_structure_direction,
 )
-from auto_trade.observe.risk_score import RiskScoreConfig
+from auto_trade.observe.risk_score import RiskScoreConfig, synthesize_risk_score
 from auto_trade.observe.models import (
     FundingScheduleFact,
     MarketRegime,
@@ -269,7 +279,11 @@ from auto_trade.risk.liquidation import (
     isolated_stop_leverage_cap,
     projected_liquidation_price,
 )
-from auto_trade.risk.models import RiskDecision, RiskLimits
+from auto_trade.risk.models import (
+    CampaignRiskCapacity, OpenPositionContext, PortfolioRiskSnapshot, RiskDecision, RiskLimits, VenueBracket,
+    ParentExposureDemand, ExposureDemandValidity,
+)
+from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.sizing import (
     SizingTrace,
     active_symbol_exposure,
@@ -768,6 +782,19 @@ _HOLD = _Outcome(held=True)
 
 
 @dataclass(frozen=True)
+class _PendingCampaignPlan:
+    """Normal judgment retained while urgent/protective effects settle first."""
+
+    position: OpenProtectedPosition
+    plan: ManageTickPlan
+    frame: ManageFrame
+    base_mark: float
+    snapshot: Optional[SymbolSnapshot] = None
+    evidence_digest: Optional[str] = None
+    deferred_reduction: bool = False
+
+
+@dataclass(frozen=True)
 class ManageExecutionReport:
     """Structured result of one manage tick (all counts non-negative).
 
@@ -871,6 +898,45 @@ class _AddEvaluationCapture:
 
     sizing: SizingTrace = field(default_factory=SizingTrace)
     book_received_at: Optional[datetime] = None
+    decision_at: Optional[datetime] = None
+    campaign_capacity: Optional[CampaignRiskCapacity] = None
+
+
+@dataclass(frozen=True)
+class _AddRiskInputs:
+    """One observed ADD input set, shared by batch pricing and the final 06 pass."""
+
+    context: OpenPositionContext
+    edge: EdgeEstimate
+    feasibility: ExecutionFeasibility
+    portfolio: PortfolioRiskSnapshot
+    bracket: VenueBracket
+    campaign_capacity: Optional[CampaignRiskCapacity]
+    campaign_root: Optional[str]
+    candidate: Optional[ScenarioCandidate]
+    size_multiplier: float
+    now: datetime
+
+
+class AddAdmissionPort(Protocol):
+    """Existing joint gate publishes an intent/parent target and returns ITS binding.
+
+    None withholds the increase. The callback owns joint solving and durable
+    target publication; the app never derives a binding from a global latest.
+    """
+
+    def __call__(self, *, intent: ManageIntent, position: OpenPositionContext,
+                 candidate: ScenarioCandidate, edge: EdgeEstimate,
+                 feasibility: ExecutionFeasibility, portfolio: PortfolioRiskSnapshot,
+                 bracket: VenueBracket, limits: RiskLimits,
+                 campaign_capacity: Optional[CampaignRiskCapacity],
+                 now: datetime) -> Optional[AllocationBinding]: ...
+
+
+class CampaignAllocationPort(Protocol):
+    def __call__(self, requests: Sequence[ManagementAllocationRequest],
+                 portfolio: PortfolioRiskSnapshot, *, now: datetime,
+                 target_requests: Sequence[ManagementTargetRequest] = ()) -> ManagementExposureBatch: ...
 
 
 
@@ -1005,7 +1071,31 @@ class ManageExecutionPipeline:
         runtime_config_digest: Optional[str] = None,
         semantic_replay_code_digest: Optional[str] = None,
         capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
+        cash_sample_interval_seconds: float = DEFAULT_MANAGE_INTERVAL_SECONDS,
+        cash_observation_clock=None,
+        knowledge_clock: Optional[Callable[[], datetime]] = None,
+        add_admission: Optional[AddAdmissionPort] = None,
+        campaign_allocator: Optional[CampaignAllocationPort] = None,
+        campaign_journal: Optional[CampaignManagementJournal] = None,
+        campaign_source_recovery: Optional[Callable[[], object]] = None,
     ) -> None:
+        if (campaign_allocator is None) != (campaign_journal is None):
+            raise ValueError("campaign allocator and journal must be assembled together")
+        self._campaign_allocator = campaign_allocator
+        self._campaign_journal = campaign_journal
+        self._campaign_source_recovery = campaign_source_recovery
+        self._campaign_flat_cursor = None
+        self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
+        self._add_admission = add_admission
+        if (isinstance(cash_sample_interval_seconds, bool)
+                or not math.isfinite(cash_sample_interval_seconds) or cash_sample_interval_seconds <= 0):
+            raise ValueError("cash sample interval must be finite and positive")
+        self._cash_sample_interval_seconds = cash_sample_interval_seconds
+        self._cash_observation_clock = cash_observation_clock
+        self._cash_capture_coordinator = (
+            None if capture_manifest is None
+            else CaptureCoordinator(capture_manifest, worker="manage-cash-path")
+        )
         self._notifier = notifier
         self._playbook = playbook
         if not isinstance(manage_mode, ManageMode):
@@ -1513,7 +1603,9 @@ class ManageExecutionPipeline:
             frozenset(self._position_id(position) for position in positions)
         )
         if not positions:
-            return ManageExecutionReport(0, 0, 0, 0, 0, 0, 0)
+            errors = []
+            self._record_campaign_flat(now, errors)
+            return ManageExecutionReport(0, 0, 0, 0, 0, 0, 0, position_errors=tuple(errors))
         phases.mark("scenario_join")
         phases.note_units(len(positions))
 
@@ -1539,10 +1631,12 @@ class ManageExecutionPipeline:
             "flattened": 0, "reduced": 0, "rearmed": 0, "held": 0, "partial": 0, "added": 0
         }
         errors: list[Tuple[str, str]] = []
+        campaign_plans: list[_PendingCampaignPlan] = []
         for position in positions:
             try:
                 outcome = self._manage_position(
-                    position, snapshots, scenarios, lease, now, phases=phases
+                    position, snapshots, scenarios, lease, now, phases=phases,
+                    campaign_plans=campaign_plans,
                 )
             except Exception as exc:  # per-position isolation — never abort the tick
                 errors.append(
@@ -1552,11 +1646,438 @@ class ManageExecutionPipeline:
             for name in totals:
                 if getattr(outcome, name):
                     totals[name] += 1
+        phases.mark("campaign_increases")
+        campaign_totals = self._execute_campaign_plans(campaign_plans, lease, now, errors)
+        for name, count in campaign_totals.items():
+            totals[name] += count
+        self._record_cash_observations(positions, now)
+        self._record_campaign_flat(self._add_knowledge_time(now), errors)
         return ManageExecutionReport(
             open_positions=len(positions),
             position_errors=tuple(errors),
             **totals,
         )
+
+    def _record_campaign_flat(self, now, errors):
+        """Publish bounded physical lifecycle observations after all effects.
+
+        The journal proves closure separately from funding/root settlement. No
+        target or order is minted to describe an already closed position.
+        """
+        if self._campaign_journal is None:
+            return
+        try:
+            page = self._campaign_journal.flat_candidates(as_of=self._add_knowledge_time(now),
+                after_campaign_id=self._campaign_flat_cursor)
+            self._campaign_flat_cursor = page.next_after
+        except Exception as exc:
+            errors.append(("campaign_lifecycle", f"{type(exc).__name__}: {exc}"))
+            return
+        for campaign_id in page.trade_campaign_ids:
+            try:
+                self._campaign_journal.recover_flat(campaign_id)
+                observation = self._campaign_journal.capture_flat(campaign_id,
+                    as_of=self._add_knowledge_time(now))
+                if observation is not None:
+                    self._campaign_journal.commit_flat(observation)
+            except Exception as exc:
+                errors.append((campaign_id, f"{type(exc).__name__}: {exc}"))
+
+    def _execute_campaign_plans(self, plans, lease, now, errors) -> dict[str, int]:
+        """One jointly priced, persisted campaign judgment after urgent execution."""
+        totals = {name: 0 for name in ("flattened", "reduced", "rearmed", "partial", "added")}
+        if self._campaign_allocator is not None:
+            try:
+                return self._execute_joint_campaign_plans(plans, lease, now, errors)
+            except Exception as exc:
+                errors.append(("campaign_batch", f"{type(exc).__name__}: {exc}"))
+                return totals
+        # Direct reduce/protect test assemblies have no common 04 allocation store.
+        # Production always supplies the paired allocator and durable journal.
+        for pending in plans:
+            intent = pending.plan.add_intent
+            if intent is None:
+                continue
+            try:
+                if self._execute_add(intent, pending.base_mark, lease, now):
+                    totals["added"] += 1
+            except Exception as exc:
+                errors.append((pending.position.entry_client_order_id, f"{type(exc).__name__}: {exc}"))
+        return totals
+
+    def _execute_joint_campaign_plans(self, plans, lease, now, errors):
+        totals = {name: 0 for name in ("flattened", "reduced", "rearmed", "partial", "added")}
+        if not callable(self._campaign_source_recovery):
+            raise ApprovalConflict("campaign source recovery unavailable")
+        # Urgent position protection already ran. Publish committed source/target
+        # receipts before any ordinary source read, then obtain actual knowledge time.
+        self._campaign_source_recovery()
+        if self._portfolio_port is None:
+            raise ApprovalConflict("campaign portfolio source unavailable")
+        normal_at = self._add_knowledge_time(now)
+        origins = self._campaign_add_origins(plans, normal_at)
+        restored = []
+        for pending in plans:
+            origin = origins.get(self._position_id(pending.position))
+            if origin is None or pending.deferred_reduction or (
+                    pending.plan.add_intent is None and pending.plan.decision.action is not ManageAction.HOLD):
+                restored.append(pending)
+                continue
+            # Restore the full original payload, including its own deadline. The
+            # new frame/receipt is current evidence for re-evaluation, not a grant.
+            restored.append(replace(pending, plan=replace(pending.plan, add_intent=origin.intent)))
+            attempt_at = self._add_knowledge_time(normal_at)
+            coid = self._effect_store.resolve_add_attempt_client_order_id(
+                f"mng-add:{origin.intent.manage_intent_id}", attempt_at)
+            if self._effect_store.outbox_state(coid) is EffectState.CLAIMED:
+                # A still-valid original approval can resume before a fresh target
+                # publication supersedes it. This call cannot create a new attempt.
+                # Changed inventory/reservations require next tick's fresh batch.
+                totals["added"] += int(self._execute_add(origin.intent, pending.base_mark, lease, attempt_at,
+                    requested_quantity_cap=origin.ref.quantity_cap, existing_attempt_only=coid))
+                return totals
+        plans = tuple(restored)
+        normal_at = self._add_knowledge_time(normal_at)
+        requests = []
+        by_parent = {self._position_id(p.position): p for p in plans}
+        if len(by_parent) != len(plans):
+            raise ApprovalConflict("duplicate normal campaign parent")
+        for pending in plans:
+            intent = pending.plan.add_intent
+            if intent is None:
+                continue
+            fresh = self._fresh_position(intent.position_id)
+            if fresh is None or fresh.position_version != intent.position_version:
+                self._record_risk_decision(intent, normal_at, no_input_reason="campaign_parent_changed")
+                continue
+            inputs = self._evaluate_add_inputs(intent, fresh, self._add_knowledge_time(normal_at))
+            if not isinstance(inputs, _AddRiskInputs):
+                continue
+            preliminary = evaluate_management_intent(
+                intent, inputs.context, inputs.edge, inputs.feasibility, inputs.portfolio,
+                inputs.bracket, self._limits, inputs.now, size_multiplier=inputs.size_multiplier,
+                campaign_capacity=inputs.campaign_capacity, campaign_thesis_root_id=inputs.campaign_root,
+            )
+            if not preliminary.allowed:
+                self._record_risk_decision(intent, inputs.now, decision=preliminary)
+                continue
+            origin = origins.get(intent.position_id)
+            requests.append(ManagementAllocationRequest(intent, inputs.context, inputs.edge, inputs.feasibility,
+                requested_quantity_cap=None if origin is None or origin.intent != intent else origin.ref.quantity_cap))
+        # This reducer reads current physical truth. Give that read its actual
+        # knowledge time; its mark reader retains each source's own timestamp
+        # and applies the existing freshness bound.
+        allocation_at = self._add_knowledge_time(normal_at)
+        portfolio = self._portfolio_port.current(allocation_at)
+        rebalance_brackets = {symbol: self._campaign_rebalance_bracket(
+            symbol, allocation_at, portfolio.bracket_version) for symbol in sorted(
+                {pending.position.symbol for pending in plans})}
+        target_requests = self._campaign_target_requests(plans, portfolio, allocation_at)
+        batch = self._campaign_allocator(tuple(requests), portfolio, now=allocation_at,
+            **({"target_requests": target_requests} if target_requests else {}))
+        if type(batch) is not ManagementExposureBatch:
+            raise TypeError("campaign allocator must return ManagementExposureBatch")
+        if batch.targets is None:
+            return totals
+        dispatches = []
+        for target in batch.targets.campaigns:
+            try:
+                parent_ids = {p.parent_position_id for p in batch.targets.parents
+                              if p.campaign_id == target.campaign_id and p.side == target.side
+                              and p.parent_position_id is not None}
+                selected = tuple(by_parent[key] for key in sorted(parent_ids) if key in by_parent)
+                if any(p.evidence_digest is None for p in selected):
+                    raise ApprovalConflict("normal campaign source evidence unavailable")
+                normal_plans = tuple(CampaignParentPlan(
+                    position_id=self._position_id(p.position), position_version=p.position.position_version,
+                    scenario_id=p.position.scenario_id, available_at=normal_at, facts=p.plan.firing_facts,
+                    add_intent=p.plan.add_intent,
+                    lifecycle=None if p.plan.lifecycle_transition is None else p.plan.lifecycle_transition.after,
+                ) for p in selected)
+                evidence = hashlib.sha256(replay_payload_json(tuple(sorted(
+                    {p.evidence_digest for p in selected}))).encode()).hexdigest()
+                invalid = any(any(f.situation is Situation.STRUCTURAL_INVALIDATION
+                                  for f in p.plan.firing_facts) for p in selected)
+                invalidation = True if invalid else (
+                    False if selected and all(p.frame.position.invalidation_price is not None for p in selected)
+                    else None)
+                # Recover only publishes a prior committed receipt at this actual
+                # clock. Capture below still rechecks today's book and target.
+                self._campaign_journal.recover(target.campaign_id)
+                captured_at = self._add_knowledge_time(batch.decision_at)
+                captured = self._campaign_journal.capture(
+                    target=target, portfolio=portfolio, plans=normal_plans, rates=self._limits.cost_rates,
+                    as_of=captured_at, evidence_digest=evidence, invalidation=invalidation,
+                    margin_available_cash=portfolio.available_balance,
+                    rebalance_bracket=rebalance_brackets.get(target.symbol),
+                )
+                decisions = captured.recorded_decisions
+                if decisions is None:
+                    decisions = propose_campaign_actions(captured.view, target)
+                receipt = self._campaign_journal.commit(captured, decisions, state_after=(
+                    captured.recorded_state_after or captured.view.state))
+                if receipt.visible_at is None:
+                    raise ApprovalConflict("campaign decision publication unavailable")
+                dispatch_at = self._add_knowledge_time(receipt.visible_at)
+                for decision in decisions:
+                    pending = by_parent.get(decision.position_id)
+                    if pending is None:
+                        raise ApprovalConflict("campaign decision has no normal parent plan")
+                    dispatches.append((decision, pending, dispatch_at, captured.view.rebalance_bracket))
+            except Exception as exc:
+                errors.append((target.campaign_id, f"{type(exc).__name__}: {exc}"))
+        # Every root commits against the same physical book before any normal
+        # effect can mutate it. Cancels/reductions precede increases across roots.
+        dispatches.sort(key=lambda item: (item[0].action is ManageAction.ADD_PARTIAL,
+                                         item[0].priority.value, item[0].decision_id))
+        for decision, pending, dispatch_at, rebalance_bracket in dispatches:
+            try:
+                outcome = self._dispatch_campaign_decision(decision, pending, batch, lease,
+                    self._add_knowledge_time(dispatch_at), rebalance_bracket=rebalance_bracket)
+                for name in totals:
+                    totals[name] += int(getattr(outcome, name))
+            except Exception as exc:
+                errors.append((pending.position.entry_client_order_id, f"{type(exc).__name__}: {exc}"))
+        return totals
+
+    def _campaign_add_origins(self, plans, now):
+        """Restore unresolved elections by current physical owner and exact journal PK."""
+        parents = {self._position_id(p.position) for p in plans}
+        owners, _ = self._effect_store.read_management_exposure_basis(as_of=now)
+        roots = {owner["campaign_id"] for owner in owners if owner["parent_position_id"] in parents}
+        result = {}
+        for root in sorted(roots):
+            receipt = self._campaign_journal.recover(root)
+            if receipt is not None:
+                for decision in receipt.decisions:
+                    if decision.action is ManageAction.ADD_PARTIAL:
+                        origin = decision.campaign_plan.add_origin
+                        self._campaign_journal.recover_add_disposition(CampaignDispatchRef(root,
+                            receipt.revision, decision.decision_id,
+                            None if origin is None else origin.revision,
+                            None if origin is None else origin.decision_id))
+            at = self._add_knowledge_time(now)
+            origins = self._campaign_journal.pending_add_origins(root, as_of=at)
+            for origin in sorted(origins, key=lambda item: (item.ref.revision, item.ref.decision_id)):
+                if origin.intent.position_id in parents:
+                    # Preserve the first unresolved permission when older records
+                    # contain multiple selections; a fill consumes its actual rung.
+                    result.setdefault(origin.intent.position_id, origin)
+        return result
+
+    def _campaign_target_requests(self, plans, portfolio, now):
+        """Bind capped normal reductions to the actual physical source snapshot.
+
+        A repeated observation carries the original source. Its receipt time,
+        current quantity and new decision ID never renew the desired episode.
+        """
+        from auto_trade.infra.exposure_targets import exposure_decision_digest
+        selected = tuple(p for p in plans if p.deferred_reduction)
+        if not selected:
+            return ()
+        owners, previous = self._effect_store.read_management_exposure_basis(as_of=now)
+        owners = {row["parent_position_id"]: row for row in owners if row["parent_position_id"] is not None}
+        positions = {p.position_id: p for p in portfolio.positions}
+        requests = []
+        for pending in selected:
+            decision, directive = pending.plan.decision, pending.plan.directive
+            parent_id = self._position_id(pending.position)
+            owner, physical = owners.get(parent_id), positions.get(parent_id)
+            if owner is None or physical is None or (
+                    owner["position_version"], owner["filled_quantity"]) != (
+                    decision.position_version, pending.position.open_quantity):
+                raise ApprovalConflict("normal desired source physical parent changed")
+            if pending.evidence_digest is None:
+                raise ApprovalConflict("normal desired source evidence unavailable")
+            desired = directive.supersede.residual_quantity
+            prior = previous.get(parent_id)
+            source_evidence = hashlib.sha256(replay_payload_json((pending.evidence_digest,
+                decision.situation.value, decision.policy_version)).encode()).hexdigest()
+            if prior is not None:
+                old = prior.demand
+                # An old absolute reduction is never weakened by recomputing a
+                # fraction from its own fill. HOLD retains the same source too.
+                if old.source_evidence_digest == source_evidence or (
+                        old.desired_quantity is not None and desired >= old.desired_quantity):
+                    continue
+            kind = ("terminal-exit" if isinstance(directive, FlattenDirective) else
+                    "signal-ratchet" if decision.situation is Situation.SIGNAL_DECAY else
+                    "playbook" if is_playbook_decision(decision) else "runner-floor")
+            episode = hashlib.sha256(replay_payload_json((parent_id,
+                pending.position.entry_client_order_id, kind)).encode()).hexdigest()
+            origin = exposure_decision_digest(decision)
+            demand = ParentExposureDemand(
+                request_id="desired-" + hashlib.sha256(replay_payload_json((parent_id, origin,
+                    source_evidence, None if prior is None else prior.demand.request_id)).encode()).hexdigest(),
+                parent_position_id=parent_id, symbol=physical.symbol, side=physical.side,
+                source_position_version=decision.position_version, source_quantity=owner["filled_quantity"],
+                source_pending_increase_quantity=owner["pending_increase_quantity"], desired_quantity=desired,
+                source_decision_id=decision.decision_id, source_decision_digest=origin,
+                source_evidence_digest=source_evidence, source_policy_version=decision.policy_version,
+                available_at=now, validity_kind=ExposureDemandValidity.EPISODE, episode_id=episode,
+                supersedes_request_id=None if prior is None else prior.demand.request_id)
+            context = build_open_position_context(position_id=parent_id,
+                position_version=physical.position_version, symbol=physical.symbol, side=physical.side,
+                open_quantity=physical.quantity, entry_price=physical.entry_price,
+                current_stop=physical.stop_price, leverage=float(physical.leverage),
+                consumed_leg_ids=tuple(self._effect_store.filled_add_rung_ids(pending.position.scenario_id,
+                    pending.position.leg_id, physical.symbol, physical.side)),
+                unknown_order_count=self._effect_store.count_unknown_orders_for_position(
+                    pending.position.scenario_id, pending.position.leg_id, physical.symbol, physical.side))
+            requests.append(ManagementTargetRequest(context, demand, decision))
+        return tuple(requests)
+
+    def _campaign_rebalance_bracket(self, symbol, now, version):
+        try:
+            bracket = self._bracket_source.current(symbol, now)
+            if type(bracket) is VenueBracket and bracket.usable(now, version=version, symbol=symbol):
+                return bracket
+        except Exception:
+            logger.warning("campaign rebalance bracket unavailable symbol=%s", symbol, exc_info=True)
+        return None
+
+    def _dispatch_campaign_decision(self, decision, pending, batch, lease, now, *, rebalance_bracket=None):
+        action = decision.campaign_plan
+        if action is None:
+            raise ApprovalConflict("campaign decision requires its exact target action")
+        origin = action.add_origin
+        dispatch_ref = CampaignDispatchRef(action.trade_campaign_id, action.campaign_revision,
+            decision.decision_id, None if origin is None else origin.revision,
+            None if origin is None else origin.decision_id)
+        # A cancel request cannot release capacity. The existing passive consumer
+        # owns coverage, late fills, residual reconciliation and terminal effects.
+        for order_id, request_id in action.cancel_requests:
+            identity = self._effect_store.read_execution_order_identity(order_id, as_of=now)
+            if identity is None or identity[0] != decision.position_id:
+                raise ApprovalConflict("campaign cancellation physical owner changed")
+            if identity[1] is OrderAction.REDUCE:
+                if not self._effect_store.abandon_stale_management_exit(order_id, now, lease,
+                        reason=request_id, campaign_cancel_decision_id=decision.decision_id):
+                    raise ApprovalConflict("campaign reduce cancellation requires reconciliation")
+                continue
+            if identity[1] not in (OrderAction.ENTRY, OrderAction.ADD):
+                raise ApprovalConflict("campaign cancellation cannot target protective orders")
+            passive = self._effect_store.read_passive_order(order_id)
+            if passive is not None:
+                self._effect_store.cancel_passive_order(order_id, reason=request_id,
+                    expected_version=passive.version, requested_at=now)
+            else:
+                self._effect_store.resume_entry_or_abandon(
+                    order_id, now, lease, forced_reason=request_id)
+        fresh = self._fresh_position(decision.position_id)
+        if fresh is None or fresh.position_version != decision.position_version:
+            return _HOLD
+        if decision.action is ManageAction.ADD_PARTIAL:
+            intent = pending.plan.add_intent
+            if intent is None or intent.planned_add_leg_id != action.planned_add_leg_id:
+                raise ApprovalConflict("campaign ADD has no matching normal intent")
+            binding = batch.bindings.get(intent.manage_intent_id)
+            if binding is None or binding.allocated_r <= 0:
+                return _HOLD
+            return _Outcome(added=self._execute_add(intent, pending.base_mark, lease, now,
+                allocation_binding=binding, requested_quantity_cap=action.requested_quantity,
+                campaign_dispatch_ref=dispatch_ref))
+        if decision.action not in (ManageAction.PARTIAL_EXIT, ManageAction.FULL_EXIT, ManageAction.EXIT_ONLY):
+            return _HOLD
+        if decision.action is ManageAction.PARTIAL_EXIT:
+            original = rebalance_bracket
+            if (original is None or action.rebalance_bracket_digest != campaign_rebalance_bracket_digest(original)
+                    or action.rebalance_bracket_version != original.version
+                    or not original.usable(now, version=original.version, symbol=fresh.symbol)):
+                return _HOLD
+            current = self._campaign_rebalance_bracket(fresh.symbol, now, original.version)
+            # current() wraps the same configured filters with its own read time.
+            # Check both validity windows without renewing the original one.
+            if current is None or any(getattr(current, field) != getattr(original, field)
+                    for field in original.__dataclass_fields__ if field not in ("as_of", "expires_at")):
+                return _HOLD
+            quantity = action.requested_quantity
+            if quantity is None or quantity <= 0 or original.quantize_quantity(quantity) != quantity:
+                return _HOLD
+        # Successful earlier fills change/close the physical parent and were
+        # rejected above. A stop repair/tighten is not evidence that this exit
+        # executed; it must never suppress a newly elected hard invalidation.
+        builder = build_reduce_directive if decision.action is ManageAction.PARTIAL_EXIT else build_flatten_directive
+        directive = builder(decision, pending.frame, issued_at=now, ttl_sec=self._protection_expiry.total_seconds())
+        plan = replace(pending.plan, decision=decision, directive=directive, add_intent=None, cancel_resting=None,
+                       suppressed_action=None)
+        source = batch.demand_sources.get(decision.position_id)
+        partial_floor = None
+        if (source is not None and source.decision.action is ManageAction.PARTIAL_EXIT
+                and source.decision.situation is not Situation.SIGNAL_DECAY
+                and not is_playbook_decision(source.decision)):
+            partial_floor = source.demand.desired_quantity
+        return self._execute_plan(plan, fresh, pending.frame.mark_price, lease, now, snapshot=pending.snapshot,
+            expected_protection_topology=self._expected_residual_protection_topology(plan, fresh, as_of=now),
+            campaign_partial_floor=partial_floor, campaign_dispatch_ref=dispatch_ref)
+
+    def _record_cash_observations(self, positions, now: datetime) -> None:
+        """Observe after ALL positions execute; never issue an observation REST request.
+
+        Observed public depth supplies its original levels and receipt clock.
+        Missing depth is recorded as unavailable, not substituted with a mark/candle.
+        """
+        books = {}
+        reader = getattr(self._book_source, "observed_depth", None)
+        if not callable(reader):
+            reader = getattr(self._book_source, "local_book_census", None)
+        for position in positions:
+            position_id = self._position_id(position)
+            expectation = None
+            try:
+                if position.symbol not in books:
+                    try:
+                        depth = reader(position.symbol) if callable(reader) else None
+                        if depth is not None:
+                            depth = replace(depth, bids=depth.bids[:self._depth_limit],
+                                            asks=depth.asks[:self._depth_limit])
+                        books[position.symbol] = (
+                            None if depth is None else self._shadow_book(position.symbol, depth)
+                        )
+                    except Exception:
+                        logger.warning("cash path cached book unavailable symbol=%s",
+                                       position.symbol, exc_info=True)
+                        books[position.symbol] = None
+                book = books[position.symbol]
+                # Never backdate a cache read delivered during this tick to the tick-start clock.
+                attempted_at = (
+                    now if self._cash_observation_clock is None else self._cash_observation_clock()
+                )
+                observation_id = cash_path_digest([position_id, attempted_at.isoformat()])
+                coordinator = self._cash_capture_coordinator
+                if coordinator is not None:
+                    expectation = coordinator.begin(
+                        tick_id=f"cash:{attempted_at.isoformat()}", plane=CapturePlane.CASH_PATH,
+                        source_store=self._effect_store.capture_source_store,
+                        scope_key=observation_id, expected=1, expected_digest=observation_id,
+                        opened_at=attempted_at, settle_after=attempted_at,
+                    )
+                receipt = self._effect_store.record_cash_observation(
+                    position_id, attempted_at=attempted_at, book=book,
+                    sampling_interval_seconds=self._cash_sample_interval_seconds,
+                    taker_fee_rate=self._taker_fee_rate,
+                    latency_adverse_move_bps=self._latency_adverse_move_bps,
+                    capture_expectation=None if expectation is None else expectation.receipt_intent,
+                )
+                if receipt is not None and coordinator is not None:
+                    coordinator.reconcile(receipt)
+            except Exception:
+                # ERROR, not WARNING: every raise here means this position's cash-path row was
+                # NOT written, and the plane degrades silently — the live bot logged this same
+                # line 146,636 times from 09-11 with ``position_cash_observations_v1`` empty
+                # because a WARNING flood reads as noise. Still caught (manage/protection must
+                # not depend on an observation plane), but loud enough to be found.
+                logger.error("cash path observation NOT recorded position=%s (plane degraded)",
+                             position_id, exc_info=True)
+                if expectation is not None and self._cash_capture_coordinator is not None:
+                    try:
+                        self._cash_capture_coordinator.fail(
+                            expectation.attempt_id, error_stage="cash_path_source_write_failed",
+                            recorded_at=now,
+                        )
+                    except Exception:
+                        logger.warning("cash path gap receipt failed position=%s",
+                                       position_id, exc_info=True)
 
     # -- per position --------------------------------------------------------
 
@@ -1569,6 +2090,7 @@ class ManageExecutionPipeline:
         now: datetime,
         *,
         phases: PhaseStopwatch,
+        campaign_plans: Optional[list[_PendingCampaignPlan]] = None,
     ) -> _Outcome:
         phases.mark("kill_authority")
         snapshot = snapshots.get(position.symbol)
@@ -2074,8 +2596,13 @@ class ManageExecutionPipeline:
                     exc_info=True,
                 )
         phases.mark("execute_plan")
-        # Execute the elected protective directive first (unchanged reduce/tighten/rearm/hold lane).
-        outcome = self._execute_plan(
+        # Urgent exits and protection execute before the joint book capture.
+        # Ordinary elected reductions become immutable absolute desired sources;
+        # the same existing effect lane executes their reconciled Q/I/R delta.
+        deferred_reduction = (campaign_plans is not None and self._campaign_allocator is not None
+            and isinstance(plan.directive, (ReduceDirective, FlattenDirective))
+            and plan.decision.priority > Priority.P1_HARD_INVALIDATION)
+        outcome = _Outcome() if deferred_reduction else self._execute_plan(
             plan,
             position,
             mark,
@@ -2141,7 +2668,7 @@ class ManageExecutionPipeline:
             # (fill vs the scan mark) — a same-book quote mid would collapse it toward the half-spread
             # with no basis marker on the fill row (safety REFUTE S2-7). The ADD's GEOMETRY and
             # permission were already judged on the live frame inside ``run_manage_tick``.
-            if self._execute_add(plan.add_intent, base_mark, lease, now):
+            if campaign_plans is None and self._execute_add(plan.add_intent, base_mark, lease, now):
                 outcome = replace(outcome, added=True)
         # 42j-b COMPANION CANCEL_RESTING: retire the planned add rung durably when its thesis was
         # invalidated this tick (the position is NOT being fully flattened — a flatten reaps the
@@ -2157,7 +2684,35 @@ class ManageExecutionPipeline:
         phases.mark("signal_arrivals")
         if not outcome.flattened:
             self._record_signal_arrivals(frame, secondary_reads)
+        if campaign_plans is not None:
+            source_digest = None
+            if self._campaign_allocator is not None:
+                try:
+                    source_digest = self._campaign_evidence_digest(snapshot, flow_reads, macro_context)
+                except Exception:
+                    logger.exception("campaign source evidence unavailable position=%s", self._position_id(position))
+            campaign_plans.append(_PendingCampaignPlan(position, plan, frame, base_mark, snapshot,
+                                                       source_digest, deferred_reduction))
         return outcome
+
+    def _campaign_evidence_digest(self, snapshot, flow_reads, macro_context):
+        """Market inputs can renew evidence; polling clocks and own fills cannot.
+
+        Closed candle identities are actual market events. Field receipts, frame
+        IDs and position/target revisions are outside this digest. The complete
+        timed normal inputs remain in the existing decision journal.
+        """
+        fields = {name: (self._valid_field_value(snapshot, name),
+                         None if name not in snapshot.fields else snapshot.fields[name].meta.quality)
+                  for name in (MARK_FIELD, FUNDING_FIELD, _LSR_FIELD, CROWD_TOP_DIVERGENCE_Z_FIELD)}
+        flow = {name: getattr(flow_reads, name) for name in (
+            "oi_delta_z", "price_change_frac", "taker_ratio_z", "taker_ratio_run_signed", "funding_pct_rank")}
+        payload = dict(symbol=snapshot.symbol, fields=fields, candles=self._closed_candles(snapshot),
+            htf_candles=snapshot.candles.get(self._reversal_htf_timeframe, ()),
+            regime=snapshot.market_conditions.primary_regime, flow=flow,
+            macro_score=synthesize_risk_score(None if macro_context is None else macro_context.us_market,
+                                              self._risk_score_config))
+        return hashlib.sha256(replay_payload_json(payload).encode()).hexdigest()
 
     def _record_decision(
         self,
@@ -3330,6 +3885,8 @@ class ManageExecutionPipeline:
         expected_protection_topology: Optional[
             Tuple[ProtectionExpectationV1, ...]
         ] = None,
+        campaign_partial_floor: Optional[float] = None,
+        campaign_dispatch_ref: Optional[CampaignDispatchRef] = None,
     ) -> _Outcome:
         funding_schedule = None if snapshot is None else snapshot.funding_schedule
         directive = plan.directive
@@ -3345,6 +3902,7 @@ class ManageExecutionPipeline:
                 lease,
                 now,
                 funding_schedule=funding_schedule,
+                campaign_dispatch_ref=campaign_dispatch_ref,
             )
             if result == "denied":
                 return _HOLD
@@ -3402,9 +3960,12 @@ class ManageExecutionPipeline:
             # (a FlattenDirective, which does not pass through here), and PARTIAL_EXIT is only ever
             # the conviction-softened leg. One partial episode per position, then hold-or-flatten.
             approval = directive.approval
-            if plan.decision.situation is Situation.SIGNAL_DECAY or is_playbook_decision(
+            if getattr(plan.decision, "campaign_plan", None) is not None or plan.decision.situation is Situation.SIGNAL_DECAY or is_playbook_decision(
                 plan.decision
             ):
+                # Campaign proposals also reconcile an absolute Q/I/R target;
+                # reapplying the fraction-of-residual episode floor would block
+                # a later, genuinely smaller target. Their target/CAS is the bound.
                 # S4 (quant REFUTE A/B fix): the signal ratchet reduces to an ABSOLUTE health-implied
                 # target (``desired = runner + (1-runner)·health``, so open never drops below
                 # ``runner_fraction`` = the runner floor) and self-latches (classify_signal_exit
@@ -3424,7 +3985,7 @@ class ManageExecutionPipeline:
                 # the first leaves ``allowed == 0``). Termination is structural instead: finite ascending
                 # steps whose fractions sum below 1, plus a fire test re-derived from the live quantity.
                 # Unreachable on the live path — no playbook is injected there.
-                partial_floor = None
+                partial_floor = campaign_partial_floor if getattr(plan.decision, "campaign_plan", None) is not None else None
             else:
                 approval, partial_floor, exhausted = self._cap_partial_reduce(position, approval)
                 if exhausted:
@@ -3434,6 +3995,7 @@ class ManageExecutionPipeline:
                 tp1_partial=tp1_partial,
                 partial_floor=partial_floor,
                 funding_schedule=funding_schedule,
+                campaign_dispatch_ref=campaign_dispatch_ref,
             )
             if result == "denied":
                 return _HOLD
@@ -4689,6 +5251,7 @@ class ManageExecutionPipeline:
         tp1_partial: bool = False,
         partial_floor: Optional[float] = None,
         funding_schedule: FundingScheduleFact | None = None,
+        campaign_dispatch_ref: Optional[CampaignDispatchRef] = None,
     ) -> str:
         """Prepare + claim + fill a market REDUCE. Returns ``"full"`` / ``"partial"`` / ``"denied"``.
 
@@ -4735,7 +5298,8 @@ class ManageExecutionPipeline:
                     )
                 ),
             )
-            self._effect_store.prepare_management(order)
+            self._effect_store.prepare_management(order,
+                **({} if campaign_dispatch_ref is None else {"campaign_dispatch_ref": campaign_dispatch_ref}))
             claim = self._effect_store.claim(
                 order, self._management_context(order, now), lease
             )
@@ -6289,6 +6853,11 @@ class ManageExecutionPipeline:
         mark: float,
         lease: OwnerLease,
         now: datetime,
+        *,
+        allocation_binding: Optional[AllocationBinding] = None,
+        requested_quantity_cap: Optional[float] = None,
+        campaign_dispatch_ref: Optional[CampaignDispatchRef] = None,
+        existing_attempt_only: Optional[str] = None,
     ) -> bool:
         """Execute one assembled ADD intent as a risk increase. Returns True iff a NEW fill grew it.
 
@@ -6315,6 +6884,9 @@ class ManageExecutionPipeline:
             now,
         )
         outbox = self._effect_store.outbox_state(add_coid)
+        if existing_attempt_only is not None and (
+                add_coid != existing_attempt_only or outbox is not EffectState.CLAIMED):
+            return False
         freshly_claimed = False
         if outbox is None:
             # FRESH: re-read the durable position (so the ADD sees the post-directive stop/qty), run
@@ -6340,6 +6912,7 @@ class ManageExecutionPipeline:
                 now,
                 attempt_identity=(None if add_coid == logical_add_coid else add_coid),
                 capture=capture,
+                **({} if allocation_binding is None else {"allocation_binding": allocation_binding}),
             )
             if decision is None or not decision.allowed:
                 reasons = "no_inputs" if decision is None else ",".join(decision.reasons)
@@ -6347,8 +6920,25 @@ class ManageExecutionPipeline:
                     "manage add denied position=%s planned_add_leg=%s reasons=%s",
                     intent.position_id, intent.planned_add_leg_id, reasons,
                 )
+                if campaign_dispatch_ref is not None:
+                    self._campaign_journal.record_add_disposition(campaign_dispatch_ref,
+                        reason="current_add_inputs_unavailable" if decision is None else "risk_refused:" + reasons)
                 return False
+            now = capture.decision_at or now
             approval = decision.approval
+            if requested_quantity_cap is not None and (
+                not math.isfinite(requested_quantity_cap) or requested_quantity_cap <= 0
+                or approval.quantity > requested_quantity_cap + _QTY_TOLERANCE
+            ):
+                self._record_risk_decision(
+                    intent, now,
+                    decision=RiskDecision(False, ("campaign_target_quantity_changed",)),
+                    trace=capture.sizing, book_received_at=capture.book_received_at,
+                )
+                if campaign_dispatch_ref is not None:
+                    self._campaign_journal.record_add_disposition(campaign_dispatch_ref,
+                        reason="campaign_target_quantity_changed")
+                return False
             order = build_add_approved_order(
                 approval=approval,
                 decision_id=intent.decision_id,
@@ -6384,6 +6974,9 @@ class ManageExecutionPipeline:
                     order,
                     decision.reservation,
                     planned_add_leg_id=intent.planned_add_leg_id,
+                    **({} if campaign_dispatch_ref is None else {"campaign_dispatch_ref": campaign_dispatch_ref}),
+                    **({} if capture.campaign_capacity is None else
+                       _campaign_cost_arguments(decision, self._limits)),
                 )
             except ReservationCapExceeded:
                 if hasattr(self._effect_store, "record_post_risk_disposition"):
@@ -6416,6 +7009,7 @@ class ManageExecutionPipeline:
                 )
             # claim owns the durable kill/version gate (it re-reads the AuthorityVersionStore inside
             # its own transaction); the context kill flag is advisory (the durable read governs).
+            now = self._add_knowledge_time(now)
             context = ApprovalContext(
                 now=now,
                 portfolio_version=order.portfolio_version,
@@ -6628,7 +7222,27 @@ class ManageExecutionPipeline:
                 return position
         return None
 
-    def _evaluate_add(
+    def _add_knowledge_time(self, lower_bound: datetime) -> datetime:
+        instant = self._knowledge_clock()
+        if not isinstance(instant, datetime) or instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("ADD decision requires an aware knowledge clock")
+        return max(lower_bound, instant)
+
+    def _campaign_candidate_for_add(self, intent: ManageIntent, now: datetime) -> Optional[ScenarioCandidate]:
+        # Read actual scenario provenance independently of the capacity payload.
+        # Existing public join retains a held scenario past its planning expiry.
+        matches = [stored.candidate for stored in self._scenario_store.active_scenarios(
+            now, include_scenario_ids=frozenset((intent.scenario_id,)))
+            if stored.candidate.scenario_id == intent.scenario_id]
+        if len(matches) != 1:
+            return None
+        candidate = matches[0]
+        if (candidate.symbol != intent.symbol or candidate.side is not intent.side
+                or candidate.created_at > now):
+            return None
+        return candidate
+
+    def _evaluate_add_inputs(
         self,
         intent: ManageIntent,
         position: OpenProtectedPosition,
@@ -6636,20 +7250,8 @@ class ManageExecutionPipeline:
         *,
         attempt_identity: str | None = None,
         capture: Optional["_AddEvaluationCapture"] = None,
-    ) -> Optional[RiskDecision]:
-        """Assemble the 06 R4'' inputs and return the ADD RiskDecision (None when inputs are absent).
-
-        Inputs mirror the entry lane's 06 assembly but on the BLENDED position: the durable
-        OpenPositionContext (worst-fill/blended-buffer SSOT), a public-depth feasibility, the same
-        calibration edge and portfolio/bracket the entry lane reads (one SSOT, no dual source).
-
-        Evidence (P2-D0-b): every REFUSING path records its own durable row here, because only here is
-        the typed cause known — a ``no_inputs`` per distinct input gap (an unprotected position is not
-        a dead book), and the ``deny`` verdict with its sizing candidate map. The ALLOWED verdict is
-        deliberately NOT recorded here: the caller writes it after the effect is durable (codex S1), so
-        the evidence commit never sits between the judgment and the order. ``capture`` is the caller's
-        out-parameter carrying the sizing trace + the consumed book's receive clock out to that write.
-        """
+    ) -> _AddRiskInputs | RiskDecision | None:
+        """Read the existing physical/economic inputs once without allocating an order."""
         capture = capture or _AddEvaluationCapture()
         current_stop = self._stop_price(position)
         if current_stop is None:
@@ -6658,6 +7260,10 @@ class ManageExecutionPipeline:
                 intent, now, no_input_reason="position_unprotected"
             )
             return None
+        # The portfolio reducer is keyed to the existing coherent mark frame.
+        # Keep that snapshot's own as_of/version; a later book advances only the
+        # evaluation/capacity cutoff, not the mark's observation timestamp.
+        portfolio = self._portfolio_port.current(now)
         try:
             depth = self._book_source.depth(position.symbol, self._depth_limit)
         except Exception:
@@ -6677,6 +7283,8 @@ class ManageExecutionPipeline:
         # From here the verdict is informed by THIS book, so its receive clock bounds the row's
         # availability (a book received after ``now`` must not be stamped as known at ``now``).
         capture.book_received_at = depth.received_at
+        now = self._add_knowledge_time(max(now, depth.received_at))
+        capture.decision_at = now
         best_bid = depth.bids[0].price
         best_ask = depth.asks[0].price
         # Worst-fill within the add band (F2) drives the feasibility risk unit — the same loss-side
@@ -6692,7 +7300,37 @@ class ManageExecutionPipeline:
                 book_received_at=capture.book_received_at,
             )
             return None
-        portfolio = self._portfolio_port.current(now)
+        capacity_reader = getattr(self._effect_store, "read_campaign_risk_capacity", None)
+        campaign_capacity = (None if capacity_reader is None else capacity_reader(
+            scenario_id=intent.scenario_id, symbol=intent.symbol, side=intent.side,
+            as_of=now, portfolio_version=portfolio.version, rates=self._limits.cost_rates,
+            exclude_client_order_id=attempt_identity or f"mng-add:{intent.manage_intent_id}",
+        ))
+        if campaign_capacity is not None and type(campaign_capacity) is not CampaignRiskCapacity:
+            raise TypeError("campaign reader must return CampaignRiskCapacity or None")
+        capture.campaign_capacity = campaign_capacity
+        candidate = (None if campaign_capacity is None and self._add_admission is None
+                     else self._campaign_candidate_for_add(intent, now))
+        campaign_root = None if candidate is None else candidate.thesis_plan.thesis_id
+        if campaign_capacity is not None and (
+            campaign_capacity.source_scenario_id is not None
+            or campaign_capacity.source_thesis_id is not None
+        ):
+            # A canonical root may span refined scenario/thesis aliases. Prove
+            # THIS source and physical parent independently before accepting it.
+            # Both absent fields retain the legacy candidate-root comparison.
+            if (candidate is None
+                    or campaign_capacity.source_scenario_id != candidate.scenario_id
+                    or campaign_capacity.source_scenario_id != position.scenario_id
+                    or campaign_capacity.source_scenario_id != intent.scenario_id
+                    or campaign_capacity.source_thesis_id != candidate.thesis_plan.thesis_id):
+                decision = RiskDecision(False, ("campaign_source_mismatch",))
+                self._record_risk_decision(
+                    intent, now, decision=decision, trace=capture.sizing,
+                    book_received_at=capture.book_received_at,
+                )
+                return decision
+            campaign_root = campaign_capacity.thesis_root_id
         feasibility = build_execution_feasibility(
             scenario_id=intent.scenario_id,
             side=intent.side,
@@ -6761,6 +7399,44 @@ class ManageExecutionPipeline:
         # leg risk netted out of it — and only the evaluator owns both. Applying it here (by shrinking
         # limits, or by rewriting ``intent.max_add_quantity``) is exactly what produced the defect and
         # would additionally forge a digest-bearing risk bound outside 08's assembler.
+        size_multiplier = self._hazard_size_multiplier(now, symbol=intent.symbol)
+        return _AddRiskInputs(
+            context=context, edge=edge, feasibility=feasibility, portfolio=portfolio,
+            bracket=bracket, campaign_capacity=campaign_capacity, campaign_root=campaign_root,
+            candidate=candidate, size_multiplier=size_multiplier, now=now,
+        )
+
+    def _evaluate_add(
+        self,
+        intent: ManageIntent,
+        position: OpenProtectedPosition,
+        now: datetime,
+        *,
+        attempt_identity: str | None = None,
+        capture: Optional["_AddEvaluationCapture"] = None,
+        allocation_binding: Optional[AllocationBinding] = None,
+    ) -> Optional[RiskDecision]:
+        """Assemble the actual ADD inputs and constrain 06 with its solved allocation."""
+        capture = capture or _AddEvaluationCapture()
+        inputs = self._evaluate_add_inputs(
+            intent, position, now, attempt_identity=attempt_identity, capture=capture,
+        )
+        if inputs is None or isinstance(inputs, RiskDecision):
+            return inputs
+        context, edge, feasibility = inputs.context, inputs.edge, inputs.feasibility
+        portfolio, bracket, now = inputs.portfolio, inputs.bracket, inputs.now
+        campaign_capacity, campaign_root = inputs.campaign_capacity, inputs.campaign_root
+        candidate, size_multiplier = inputs.candidate, inputs.size_multiplier
+        if allocation_binding is not None and (
+            type(allocation_binding) is not AllocationBinding
+            or not allocation_binding.recorded or allocation_binding.allocated_r <= 0
+        ):
+            decision = RiskDecision(False, ("add_admission_withheld",))
+            self._record_risk_decision(
+                intent, now, decision=decision, trace=capture.sizing,
+                book_received_at=capture.book_received_at,
+            )
+            return decision
         decision = evaluate_management_intent(
             intent,
             context,
@@ -6770,9 +7446,11 @@ class ManageExecutionPipeline:
             bracket,
             self._limits,
             now,
-            size_multiplier=self._hazard_size_multiplier(now, symbol=intent.symbol),
+            size_multiplier=size_multiplier,
             attempt_identity=attempt_identity,
             sizing_trace=capture.sizing,
+            campaign_capacity=campaign_capacity,
+            campaign_thesis_root_id=campaign_root,
             # S07 (R4 §2-c) — ADD 레인 판정: **적용한다**. R4 항목 4 는 ADD 를 부모 포지션과 같은
             # 셋업 열에 놓으므로(ADD 를 새 독립 표본으로 세지 않는다), ADD 가 배분이 준 적 없는
             # 용량을 따로 주장할 수 있으면 그 계약이 깨진다. 결속의 실효는 세 가지다:
@@ -6781,15 +7459,45 @@ class ManageExecutionPipeline:
             #   ② 부분 체결 뒤 배분이 교체됐으면 잔여가 자동 승인되지 않는다;
             #   ③ 체결된 ADD 의 리스크는 다음 04 배분에서 incumbent 열로 들어가 같은 심볼의
             #      후속 후보를 상관만큼 줄인다.
-            # **아직 아닌 것(침묵하지 않고 기록)**: manage tick 에서 후보 벡터를 다시 조립해 ADD
-            # 크기 자체를 공동 해로 푸는 것은 S07 범위가 아니다 — ADD 사이징은 06 의 min-combine +
-            # blended 청산버퍼 + heat 가 계속 소유하고, 성장최적 공동 사이징은 S15(R4 §2·§3)다.
+            # DX05: the callback below puts this actual ADD through the common
+            # joint solver. Its exact returned binding constrains the final
+            # risk pass. The global reader remains only for isolated legacy
+            # callers without an admission callback or campaign context.
             allocation_binding=(
-                None
-                if self._allocation_binding_reader is None
+                allocation_binding
+                if allocation_binding is not None or self._add_admission is not None or campaign_capacity is not None
+                   or self._allocation_binding_reader is None
                 else self._allocation_binding_reader()
             ),
         )
+        if (decision.allowed and allocation_binding is None
+                and (campaign_capacity is not None or self._add_admission is not None)):
+            if self._add_admission is None or candidate is None:
+                decision = RiskDecision(False, ("add_admission_unavailable",), geometry=decision.geometry)
+            else:
+                binding = self._add_admission(
+                    intent=intent, position=context, candidate=candidate, edge=edge,
+                    feasibility=feasibility, portfolio=portfolio, bracket=bracket,
+                    limits=self._limits, campaign_capacity=campaign_capacity, now=now,
+                )
+                # A withheld verdict also consumed the callback's later knowledge.
+                now = self._add_knowledge_time(now)
+                capture.decision_at = now
+                if binding is not None and type(binding) is not AllocationBinding:
+                    raise TypeError("ADD admission must return AllocationBinding or None")
+                if (binding is None or not binding.recorded or not math.isfinite(binding.allocated_r)
+                        or binding.allocated_r <= 0):
+                    decision = RiskDecision(False, ("add_admission_withheld",), geometry=decision.geometry)
+                else:
+                    # Target publication may acquire a later physical seal. Recheck
+                    # the SAME evidence/capacity with this exact solved binding.
+                    capture.sizing = SizingTrace()
+                    decision = evaluate_management_intent(
+                        intent, context, edge, feasibility, portfolio, bracket, self._limits, now,
+                        size_multiplier=size_multiplier, attempt_identity=attempt_identity,
+                        sizing_trace=capture.sizing, allocation_binding=binding,
+                        campaign_capacity=campaign_capacity, campaign_thesis_root_id=campaign_root,
+                    )
         if not decision.allowed:
             # A refusal ends this intent's tick work, so recording it here delays nothing.
             self._record_risk_decision(
@@ -7208,6 +7916,7 @@ class ManageExecutionPipeline:
 
 
 __all__ = [
+    "AddAdmissionPort",
     "AuthorityKillExitSource",
     "DepthSource",
     "KillExitSource",
