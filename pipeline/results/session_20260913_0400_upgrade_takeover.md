@@ -95,7 +95,18 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 | 영향 지표 | 현금경로 포획률·실행가능 청산가치 MFE/MAE·cash-path coverage 는 **09-11 09:41 ~ 재기동 시각 사이 열린 모든 포지션에 대해 null**(복원 불가, 소급 금지 — A1 추가 항목) |
 | 무영향 | 진입·청산·보호 스톱·펀딩 정산 원장(`shadow_account_fills` 등)은 정상 기록(로그 상 manage decision·fill 정상) |
 | 처리 | 재기동 후 첫 manage 틱에서 행 생성 여부 확인(§4 후속). 영향 포지션 목록은 재기동 직후 같은 probe 로 확정해 본 절에 추가 |
+| 영향 포지션(08:5x 확정, 읽기 전용 `shadow_account_fills`, 09-11 00:42Z~09-12 23:56Z 체결 보유) | **24개** — BNB short c237…(09-10 07:00~09-11 12:42, 7체결), SOL short 9981…, BTC short 0992…, ETH long b99e…, XRP long 61f5…, XRP short 66e9…, BTC short 7e18…, BNB long b7ab…, SOL long 1115…, XRP long 9935…, BNB long 50c6…, BTC short d2ac…, SOL short b0f8…, XRP short 0361…, BTC short 7d98…(재기동 시점 보유), BNB long 8aba…, ETH short 4f4c…, SOL short 7950…, BNB long 7689…, ETH short f2e8…, XRP short e99c…(9체결), ETH long a10c…, ETH short 905f…(재기동 시점 보유), BNB short cd6b…. 이들의 cash-path 지표(현금경로 포획률·실행가능 청산가치 극값·cash coverage)는 **null 고정**(소급 금지) |
+| 재기동 후 검증(08:5x, 부팅 +2분) | 로그 Traceback 0 · `cash path observation failed` 0 · ERROR 0 · `position_cash_observations_v1` **32행**(부팅 전 0) — 라이브 결함 종결. 새 WARNING 1종: 매 manage 틱 `campaign_batch ApprovalConflict: exposure parent campaign …`(보호 경로 무영향, 아래 §4.3) |
 | 근본원인(06:5x 확정) | 현 트리 `app/manage_execution.py:2060` 이 `expectation.receipt_intent()` 로 **@property 를 호출**(`learn/capture_completeness.py:143`) → TypeError → bare except 가 WARNING 으로 삼킴. 코덱스 미커밋 diff 의 `+` 라인(HEAD 에는 비호출형만) — 수리 일꾼(U0)에 전달, cash 관측 행 실기록 테스트 추가 지시 |
+
+### 4.3 재기동 후 라이브 경고 1종 (08:5x KST) — U0-b 로 이관
+
+- `manage tick: 1 position(s) errored … ('campaign_batch', 'ApprovalConflict: exposure parent campaign is missing or ambiguous')` — `infra/exposure_targets.py:614`. 원인 가설(코드 대조 전): 구 코드에서 태어난 보유 포지션 2건은 캠페인 원장(`trade_campaigns_v1` 0행)에 부모가 없어 캠페인 배치가 매 틱 실패(보호 경로는 무영향, 캠페인 관리 액션 차단 + 5s 마다 경고). 처리 = U0-b 항목 D(레거시 포지션의 pre-campaign 경로 1회 disposition 또는 boot reconcile 시 `legacy_migration` 합성 루트 결속 — 설계 노트 대조 후 택1, identity/현금 불변).
+
+### 4.4 체크포인트 커밋·재기동 (08:4x~08:5x KST)
+
+- 커밋 `77c8f00c` (661파일, +103,668/−2,367; bundle 기계 산출물 json/patch/junit/sqlite/zip/소스 사본은 .gitignore). 최종 회귀(트리 정지 상태, `C:/pt/*` basetemp): app `1466 passed` · infra+execute `1796 passed, 1 skipped` · learn+manage+risk `3401 passed` · 나머지 `3 failed, 3087 passed`(replay 궤적 3건) · 소비자 `995 passed, 1 skipped`.
+- `./ctl bot restart` 08:5x KST → PID 15092, 하트비트 정상, kill_entries=0, 보유 2. 데스크 재기동 PID 32868(`/api/status` 200). 실사고 교훈: `--basetemp=C:\\pt\\D`(Git Bash 백슬래시) → 드라이브 상대경로 `C:ptD` → 레포 루트에 pt* 5개(3,641 tmp dir) 생성 → 삭제 후 커밋; 메모리 `feedback-pytest-basetemp-windows` 기록.
 
 ### 4.2 U0 수리 클러스터 진행 (06:5x KST)
 
