@@ -34,9 +34,9 @@ DEFAULT_WATCH_INTERVAL_SECONDS: float = 5.0
 
 # I-4b consumer-side loop cadence + timeout defaults (dial keys/bounds registered in
 # ``infra.config``; the CadencedLoops are assembled in ``app/worker_group.py``). The interval
-# is the loop period; the timeout is a conservative per-tick ceiling BELOW the interval so a
-# slow tick is coalesced (loops.py) rather than overlapping the next — the same relationship
-# the scan interval(30s)/timeout(20s) pair uses.
+# is the loop period; the timeout is the per-tick ceiling. Coalescing (loops.py) is what keeps
+# a slow tick from overlapping the next, so the ceiling may exceed the interval (see the note
+# on the reducer-lane ceilings below); the scan pair (45s/40s) keeps its ceiling below.
 #   * entry: drains the durable intent outbox; matched to the 5s watch cadence so a freshly
 #     emitted intent is picked up within one watch period.
 #   * exit: closes open positions whose STOP/TP bracket a closed candle triggers; a 5s cadence
@@ -47,13 +47,25 @@ DEFAULT_WATCH_INTERVAL_SECONDS: float = 5.0
 #     hammering the durable authority store.
 #   * calibration: folds completed shadow fills into cell statistics; 300s (5m) matches the
 #     positioning-ratio bucket cadence and is a learning-loop refresh, not a hot path.
-DEFAULT_WATCH_TIMEOUT_SECONDS: float = 4.0
+# Per-tick ceiling for the four reducer-pool lanes (watch/entry/exit/manage). 2026-09-13 live
+# measurement (session §4.30–4.35): the four lanes share ONE reducer thread, so one slow op queues
+# the others behind it, and under host disk contention (the bot's own scan reads + other
+# projects' processes + Desk background jobs) a 2-position manage tick ran 4–8 s wall at <1 s CPU
+# (waiting, not computing). A 4 s ceiling turned that wait into 5 consecutive TimeoutErrors,
+# worker death, restart-budget exhaustion and a ``worker_critical`` kill three times in one
+# evening — with the EXIT lane (the protective evaluation) dying alongside. A slow tick is
+# COALESCED by ``loops.CadencedLoop`` (the next deadline moves, ticks never overlap), so a
+# ceiling above the 5 s interval only lowers cadence under load instead of killing the lane;
+# 10 s still fails a genuinely hung tick well inside the kill lane's 10 s cadence. The
+# structural work (bot read volume, Desk read-model bounds — U10; lane isolation — U11) lowers
+# the baseline; this ceiling is the safety margin, not the fix.
+DEFAULT_WATCH_TIMEOUT_SECONDS: float = 10.0
 DEFAULT_ENTRY_INTERVAL_SECONDS: float = 5.0
-DEFAULT_ENTRY_TIMEOUT_SECONDS: float = 4.0
+DEFAULT_ENTRY_TIMEOUT_SECONDS: float = 10.0
 DEFAULT_EXIT_INTERVAL_SECONDS: float = 5.0
-DEFAULT_EXIT_TIMEOUT_SECONDS: float = 4.0
+DEFAULT_EXIT_TIMEOUT_SECONDS: float = 10.0
 DEFAULT_MANAGE_INTERVAL_SECONDS: float = 5.0
-DEFAULT_MANAGE_TIMEOUT_SECONDS: float = 4.0
+DEFAULT_MANAGE_TIMEOUT_SECONDS: float = 10.0
 DEFAULT_KILL_INTERVAL_SECONDS: float = 10.0
 DEFAULT_KILL_TIMEOUT_SECONDS: float = 8.0
 
