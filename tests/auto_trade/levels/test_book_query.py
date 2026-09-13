@@ -1,7 +1,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
-from auto_trade.levels.book import build_level_book
+from auto_trade.levels.book import LEVEL_BOOK_STRUCTURAL_WINDOW_BARS, build_level_book
 from auto_trade.levels.config import LevelConfig
 from auto_trade.levels.models import LevelBookQuality, LevelKind, LevelRole
 from auto_trade.levels.query import (
@@ -191,7 +191,11 @@ def test_level_book_geometry_ignores_indicator_only_history_prefix() -> None:
         base,
         candles={Timeframe.M3: candles},
     )
-    suffix_only = replace(extended, candles={Timeframe.M3: candles[-31:]})
+    # 구조 접미사는 이제 정책(``horizons.STRUCTURE`` M)에서 파생되므로 리터럴을 적지 않는다 —
+    # 정책이 움직이면 이 테스트가 함께 움직여야 성질(접두 이력은 기하를 바꾸지 않는다)이 유지된다.
+    suffix = LEVEL_BOOK_STRUCTURAL_WINDOW_BARS[Timeframe.M3]
+    assert suffix < len(candles)
+    suffix_only = replace(extended, candles={Timeframe.M3: candles[-suffix:]})
 
     wide = build_level_book(extended, LevelConfig(profile_bins=120))
     narrow = build_level_book(suffix_only, LevelConfig(profile_bins=120))

@@ -23,7 +23,7 @@ from auto_trade.infra.config import RuntimeConfig, RuntimeMode
 from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import FieldRequirement
-from auto_trade.observe.indicators import BAR_FLOW_LOOKBACK
+from auto_trade.observe.indicators import bar_flow_lookback
 from auto_trade.observe.models import (
     CandleBar,
     MarketConditionSet,
@@ -223,7 +223,10 @@ def test_levels_summary_records_which_horizons_abstained(tmp_path) -> None:
     asyncio.run(_pipeline(store).run_scan(_tick()))
 
     levels = json.loads(store.latest("BTCUSDT").levels_json)
-    assert levels["structure_abstained_timeframes"] == ["1m"]  # B1: 1m = 계기 창, 프로파일 최소 미만 = 미판정 지평(설계)  # 키는 항상 존재(정상 = 빈 목록)
+    # U9-b2: 1m 은 더 이상 기권하지 않는다. 구 fetch 맵의 1m 창은 8봉(``minimum_candles`` 10 미만)
+    # 이라 **이력이 없어서** 미판정이었을 뿐, 정책이 그렇게 정한 것이 아니었다 — 시간 지평 창이
+    # 들어오면서 1m 도 구조 창(100봉)을 채운다. 키가 항상 존재한다는 계약은 그대로다.
+    assert levels["structure_abstained_timeframes"] == []
 
     # abstain 이 있는 책은 그 지평을 그대로 싣는다(요약은 재판정하지 않는 거울).
     assert _summarize_levels(_book(abstained=("3m",)), 100.0)[
@@ -263,8 +266,8 @@ def _flow_snapshot(*, with_taker: bool):
     """One built snapshot whose H1 window optionally carries the DC-1 taker aggregates."""
     bars = tuple(
         CandleBar(
-            open_time=BASE - timedelta(hours=30 - index),
-            close_time=BASE - timedelta(hours=29 - index),
+            open_time=BASE - timedelta(hours=60 - index),
+            close_time=BASE - timedelta(hours=59 - index),
             open=100.0 + index,
             high=101.0 + index,
             low=99.0 + index,
@@ -272,7 +275,9 @@ def _flow_snapshot(*, with_taker: bool):
             volume=10.0,
             taker_buy_volume=(10.0 + (2.0, -2.0, 0.0)[index % 3]) / 2.0 if with_taker else None,
         )
-        for index in range(30)
+        # 60봉 = 정책 CVD 지평(H1 M = 50봉) + 여유. 30봉이던 구 픽스처는 지평이 ATR 기간(14)에
+        # 묶여 있을 때만 CVD 를 냈다 — 창을 지평에 맞추지, 지평을 창에 맞추지 않는다.
+        for index in range(60)
     )
     return build_symbol_snapshot(
         symbol="BTCUSDT",
@@ -317,8 +322,8 @@ def test_bar_flow_summary_quotes_the_snapshot_facts_verbatim() -> None:
     }
     # Pooling precondition: the z's sample size and the window it was measured over are recorded, and
     # neither is reconstructible later. Here the window has no taker holes, so baseline = window - 1.
-    # (the newest of the 30 fixture bars closes AT captured_at and is truncated by the watermark)
-    assert facts.delta_z_baseline_bars == len(snapshot.candles[Timeframe.H1]) - 1 == 28
+    # (the newest fixture bar closes AT captured_at and is truncated by the watermark)
+    assert facts.delta_z_baseline_bars == len(snapshot.candles[Timeframe.H1]) - 1 == 58
     # The window carries the aggregates, so the distribution-free reads are present ...
     assert facts.delta_ratio is not None and facts.cvd_slope is not None
     # ... and the summary survives JSON round-tripping unchanged (what the durable row stores).
@@ -333,14 +338,14 @@ def test_bar_flow_summary_keeps_abstained_members_as_explicit_nulls() -> None:
     assert summary[Timeframe.H1.value] == {
         "formula_version": "bar_flow_prior_baseline_v1",
         "cutoff_policy": "include_latest_closed",
-        "lookback": BAR_FLOW_LOOKBACK,
+        "lookback": bar_flow_lookback(Timeframe.H1),
         "delta_ratio": None,
         "delta_z": None,
-        # 0 baseline bars against a 29-bar window = "the source carried no taker aggregate", which is a
+        # 0 baseline bars against a full window = "the source carried no taker aggregate", which is a
         # different diagnosis from "the window was too short" — both recoverable only because the pair
         # is recorded.
         "delta_z_baseline_bars": 0,
-        "window_bars": 29,
+        "window_bars": 59,
         "cvd_slope": None,
         "divergence": None,
     }
@@ -380,7 +385,7 @@ def test_scan_records_the_bar_flow_summary_per_timeframe(tmp_path) -> None:
             "cvd_slope",
             "divergence",
         }
-        assert reads["lookback"] == BAR_FLOW_LOOKBACK
+        assert reads["lookback"] == bar_flow_lookback(Timeframe(timeframe))
         # Every persisted row carries the sample size + window of its own z (pooling validity).
         assert reads["window_bars"] >= 1
         assert reads["delta_z_baseline_bars"] <= reads["window_bars"] - 1

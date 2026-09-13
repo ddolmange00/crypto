@@ -41,6 +41,7 @@ from auto_trade.levels.query import (
     timeframe_rank_seconds,
 )
 from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.horizons import PIVOT_K
 from auto_trade.observe.models import (
     CandleBar,
     MarketConditionSet,
@@ -67,17 +68,22 @@ def _bar_shape(high: float):
     return (high - 40.0, high, 100.0)
 
 
+#: 스윙을 발행하는 TF(1h/4h) 중 **가장 큰 정책 k** — 같은 도형을 두 TF 로 구우므로 둘 다에서
+#: 확정되려면 넉넉한 쪽에 맞춘다(``horizons.PIVOT_K``, R3 §3: 1h/4h = 4).
+_PIVOT_K = max(PIVOT_K[Timeframe.H1], PIVOT_K[Timeframe.H4])
+
+
 def _touch_shape(touch_prices):
-    """지정 가격들을 **확정 고점 피벗**으로 만드는 가격 도형 (k=2 -> 피벗 사이 filler 3봉).
+    """지정 가격들을 **확정 고점 피벗**으로 만드는 가격 도형 (피벗 사이 filler >= 정책 k 봉).
 
     cadence 가 아니라 도형만 만든다: 같은 도형을 15m/1h/4h 로 구우면 세 창이 **같은 좌표**를
     발행하므로, 실측에서 본 "같은 가격의 중복 발행"을 결정론적으로 재현할 수 있다.
     """
     shape = [_bar_shape(_FILLER_HIGH)]
     for price in touch_prices:
-        shape.extend(_bar_shape(_FILLER_HIGH) for _ in range(3))
+        shape.extend(_bar_shape(_FILLER_HIGH) for _ in range(_PIVOT_K))
         shape.append(_bar_shape(price))
-    shape.extend(_bar_shape(_FILLER_HIGH) for _ in range(4))
+    shape.extend(_bar_shape(_FILLER_HIGH) for _ in range(_PIVOT_K))
     while len(shape) < _MIN_WINDOW_BARS:
         shape.append(_bar_shape(_FILLER_HIGH))
     return tuple(shape)

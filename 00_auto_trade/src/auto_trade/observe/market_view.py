@@ -67,7 +67,9 @@ from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence, Tuple
 
+from auto_trade.observe.horizons import ROLE_MEDIUM, TREND_ANGLE, bars_in
 from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
+from auto_trade.observe.regression import window_bars
 from auto_trade.observe.models import (
     MarketRegime,
     MarketEvidenceItem,
@@ -134,8 +136,22 @@ def build_market_evidence_state(
         bars = snapshot.candles.get(tf, ())
         facts = snapshot.trend_facts.get(tf)
         name = f"trend:{tf.value}"
-        if not bars or facts is None or facts.slope_atr_per_bar is None:
+        if not bars or facts is None:
             unavailable.append(name + ":missing")
+            continue
+        if facts.slope_atr_per_bar is None:
+            # 부족을 "missing" 으로 뭉개지 않는다: 정책 M 지평을 창이 못 채운 것과 사실 자체가
+            # 없는 것은 다른 사건이고, 전자는 **더 긴 이력**이라는 구체적 처방을 갖는다
+            # (§3-O⑤ — 빈칸을 숨기지 말고 왜 비었는지 말한다).
+            medium = facts.angle(ROLE_MEDIUM)
+            if medium is None:
+                cause = "missing"
+            elif medium.status != "ok":
+                cause = medium.status            # insufficient_history
+            else:
+                # 지평은 채웠는데 값이 없다 = 변동성 단위(ATR)가 없어 무차원화를 못 했다.
+                cause = "no_volatility_unit"
+            unavailable.append(name + ":" + cause)
             continue
         received = snapshot.klines_received_times.get(tf, snapshot.captured_at)
         available = max(received, bars[-1].close_time)
@@ -147,7 +163,15 @@ def build_market_evidence_state(
             unavailable.append(name + ":gapped")
             continue
         # Evidence identity includes the actual closed window, not a polling frame ID.
-        raw = json.dumps({"bars": [asdict(bar) for bar in bars], "facts": asdict(facts)},
+        #
+        # "실제 창" = 이 사실이 **쓴** 창이지 받아온 창 전체가 아니다(A1-9). 가장 긴 정책 지평(L)
+        # 바깥의 봉은 어떤 빗각에도 들어가지 않으므로, 그것을 해시에 넣으면 fetch 깊이를 한 번
+        # 늘렸다는 이유만으로 전 evidence 의 ref_id 가 갈리고 같은 시장 사실이 새 사건으로 읽힌다.
+        # 지평 안의 봉은 여전히 전부 들어간다 — 그 봉들은 값을 실제로 움직이기 때문이다.
+        # 창은 비어 있을 수 없다: ``bars`` 가 비면 위에서 이미 빠졌고, 반개구간 (end-H, end] 는
+        # 항상 마지막 종결봉을 포함한다(폴백을 두면 그것은 도달 불가능한 죽은 분기다).
+        used = window_bars(bars, TREND_ANGLE[tf][2].seconds)
+        raw = json.dumps({"bars": [asdict(bar) for bar in used], "facts": asdict(facts)},
                          sort_keys=True, separators=(",", ":"),
                          default=lambda value: value.astimezone(timezone.utc).isoformat()
                          if isinstance(value, datetime) else str(value), allow_nan=False)
@@ -157,7 +181,9 @@ def build_market_evidence_state(
         if prior_item is not None:
             available, expires = prior_item.available_at, prior_item.expires_at
         strength = math.tanh(facts.slope_atr_per_bar)
-        reason = "closed_bar_atr_slope"
+        # 사유에 **지평을 적는다**: 같은 필드 이름이 TF 마다 다른 시간을 뜻하므로, 어느 지평의
+        # 기울기를 tanh 했는지가 값 옆에 없으면 나중에 두 프레임을 비교할 수 없다.
+        reason = f"closed_bar_atr_slope:{ROLE_MEDIUM}:{TREND_ANGLE[tf][1].seconds}"
         if decision_at >= expires:
             unavailable.append(name + ":stale")
             strength = None
@@ -237,11 +263,15 @@ ANCHOR_SYMBOL = "BTCUSDT"
 STRUCTURE_EMA_FAST = 20
 STRUCTURE_EMA_SLOW = 50
 
-#: The two relative-strength horizons, in CLOSED H1 BARS. 1h = the newest closed bar, 4h =
-#: the newest four. Both are read off the H1 series rather than the H1+H4 series so the two
-#: horizons share ONE close_time coordinate — the alignment check below (``h1_close_time``
-#: equality) then covers both, which a second series with its own boundary could not.
-RS_HORIZON_BARS: Tuple[int, ...] = (1, 4)
+#: 상대강도의 두 지평 — 선언은 **시간**(1시간·4시간)이고 봉 수는 TF 로 나눠 파생한다. 둘 다 H4
+#: 시리즈가 아니라 H1 시리즈에서 읽는 이유는 두 지평이 ONE close_time 좌표를 공유해야 아래 정렬
+#: 검사(``h1_close_time`` 일치)가 둘을 함께 덮기 때문이다(각자 경계를 가진 두 시리즈로는 불가).
+#: 값은 종전과 같은 (1, 4) 봉이며, 바뀐 것은 그 1·4 가 "봉 개수"가 아니라 "1시간·4시간"이라고
+#: 코드가 말한다는 점이다 — H1 을 다른 TF 로 옮기면 봉 수가 따라 움직인다.
+RS_HORIZON_SECONDS: Tuple[int, ...] = (3600, 4 * 3600)
+RS_HORIZON_BARS: Tuple[int, ...] = tuple(
+    bars_in(seconds, Timeframe.H1) for seconds in RS_HORIZON_SECONDS
+)
 
 #: THIS MODULE'S OWN H4 DATA DEMAND, declared by its consumer so the producer can floor it.
 #:

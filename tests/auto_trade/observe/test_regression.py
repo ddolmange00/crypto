@@ -20,8 +20,10 @@ from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.observe.regression import (
     K_UI,
     MIN_REGRESSION_BARS,
+    REGRESSION_VERSION,
     hac_lag,
     trend_angle,
+    trend_angle_readings,
     trend_angles,
     window_bars,
 )
@@ -199,3 +201,60 @@ def test_trend_angles_follows_the_policy_roles():
         assert angle.beta_log_per_second == pytest.approx(LOG_PER_SECOND, rel=1e-9)
     with pytest.raises(KeyError):
         trend_angles(series, tf=Timeframe.M30, atr=1.0)
+
+
+# ── 창 선택 규칙 · 자격 판정 (A4 검수 환류) ─────────────────────────────────────────
+
+
+def test_window_bars_and_bars_in_agree_except_on_a_non_integer_horizon():
+    """두 규칙의 차이를 **한 곳에 고정**한다 — 정책 표가 비정수 배로 가면 여기가 먼저 말한다.
+
+    ``bars_in`` = ``seconds // tf_seconds``(정책 파생 산술), ``window_bars`` = 종결 시각 기준
+    반개구간 ``(end - horizon, end]``. 지평이 TF 의 정수 배이면 둘은 같고, 아니면 종결 시각이
+    구간 안이지만 봉 시작은 밖인 봉 하나만큼 ``window_bars`` 가 더 크다.
+    """
+    series = _series(_exponential(200, 60), 60)
+    for horizon in (7_200, 3_600, 600):                       # 정수 배 — 같다
+        assert len(window_bars(series, horizon)) == horizons.bars_in(horizon, Timeframe.M1)
+    # 비정수 배 — 정확히 1 어긋난다(오늘 정책 표에는 이런 지평이 없다).
+    assert horizons.bars_in(7_199, Timeframe.M1) == 119
+    assert len(window_bars(series, 7_199)) == 120
+
+
+def test_the_sample_floor_alone_would_have_let_a_thirty_bar_window_publish_every_horizon():
+    """자격 판정은 ``resolve`` 가 한다 — 30봉 하한만으로는 세 지평이 전부 값을 낸다.
+
+    A4 검수 실측: 1m 30봉 창에서 ``trend_angle`` 은 S(2h)·M(12h)·L(2d) 셋 다 값을 돌려준다
+    (창이 짧으면 지평 안의 봉이 전부 = 30봉이므로 하한은 통과한다). 그것이 바로 "짧은 창을
+    긴 지평이라 부르는" 결함이고, :func:`trend_angle_readings` 가 그 자리를 막는다.
+    """
+    series = _series(_exponential(30, 60), 60)
+    raw = trend_angles(series, tf=Timeframe.M1, atr=1.0)
+    assert all(angle is not None for angle in raw.values()), "순수 함수는 하한만 본다"
+
+    readings = trend_angle_readings(series, tf=Timeframe.M1, atr=1.0)
+    assert {reading.role: reading.status for reading in readings} == {
+        "S": "insufficient_history",
+        "M": "insufficient_history",
+        "L": "insufficient_history",
+    }
+    assert all(reading.angle is None for reading in readings)
+
+
+def test_the_regression_version_binds_the_implementation_constants():
+    """정책 표 digest 는 표만 덮는다 — 수식이 바뀌면 이 값이 움직여야 한다(A4 지적 2)."""
+    assert str(K_UI) in REGRESSION_VERSION
+    assert str(MIN_REGRESSION_BARS) in REGRESSION_VERSION
+    assert "hac" in REGRESSION_VERSION
+
+
+def test_a_gappy_window_reports_its_span_so_the_equal_spacing_assumption_is_visible():
+    """HAC lag 은 관측 순번 단위다 — gap 은 보정하지 않고 ``span_seconds`` 로 **드러낸다**."""
+    dense = _series(_exponential(120, 60), 60)
+    gappy = _series(_exponential(150, 60), 60, skip=tuple(range(60, 90)))
+    angle_dense = trend_angle(dense, horizon_seconds=7_200, tf=Timeframe.M1, atr=1.0)
+    angle_gappy = trend_angle(gappy, horizon_seconds=7_200, tf=Timeframe.M1, atr=1.0)
+    assert angle_dense is not None and angle_gappy is not None
+    # 등간격이면 span = (bars_used - 1) × TF초. gap 이 있으면 span 이 더 길다.
+    assert angle_dense.span_seconds == pytest.approx((angle_dense.bars_used - 1) * 60)
+    assert angle_gappy.span_seconds > (angle_gappy.bars_used - 1) * 60

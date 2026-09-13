@@ -80,8 +80,9 @@ from auto_trade.manage.evaluations import (
 )
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.manage.soft_facts import _finite
+from auto_trade.observe.horizons import CVD_DIVERGENCE
 from auto_trade.observe.indicators import build_bar_flow_facts
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.models import CandleBar, timeframe_of
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.pattern_primitives import directional_reversal_pattern
 
@@ -702,7 +703,13 @@ def bar_flow_evidence(candles: Sequence[CandleBar]) -> Tuple[str, ...]:
     whose source carried no taker aggregate, or one shorter than the organ's lookback), so a pre-DC-1
     caller's evidence set is unchanged.
     """
-    facts = build_bar_flow_facts(candles)
+    # 플로우 지평은 TF 별 정책(``horizons.CVD_DIVERGENCE``)에서 오므로 창의 TF 를 알아야 한다.
+    # 호출자가 TF 를 들고 있지 않으므로 **봉 자체에서** 읽는다(``timeframe_of``) — cadence 가
+    # 섞였거나 정책이 모르는 TF 면 주석 자체를 달지 않는다(추정 TF 로 지평을 지어내지 않는다).
+    timeframe = timeframe_of(candles)
+    if timeframe is None or timeframe not in CVD_DIVERGENCE:
+        return ()
+    facts = build_bar_flow_facts(candles, tf=timeframe)
     parts = [
         f"{name}={_fmt(value)}"
         for name, value in (

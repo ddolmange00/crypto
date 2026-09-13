@@ -120,10 +120,10 @@ def _context(closes, volumes, h1, *, regime=MarketRegime.RANGE, overlay=None, sp
         snapshot,
         market_conditions=conditions,
         trend_facts={
-            Timeframe.M15: build_trend_facts(m15),
-            Timeframe.H1: build_trend_facts(h1),
+            Timeframe.M15: build_trend_facts(m15, tf=Timeframe.M15),
+            Timeframe.H1: build_trend_facts(h1, tf=Timeframe.H1),
         },
-        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(m15)},
+        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(m15, tf=Timeframe.M15)},
         range_vol_facts={Timeframe.M15: build_range_vol_facts(m15)},
     )
     return DetectionContext(snapshot, _book(), spec or _spec(), NOW)

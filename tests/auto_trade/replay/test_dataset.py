@@ -21,6 +21,8 @@ from auto_trade.replay.dataset import (
     ARCHIVE_DAILY_KLINE_INTERVALS,
     ArchiveResponse,
     DatasetFile,
+    KLINE_REQUIREMENT_SET_VERSION,
+    refuse_stale_kline_requirement_set,
     DatasetIntegrityError,
     DatasetManifest,
     DatasetSpec,
@@ -890,3 +892,38 @@ def test_captured_funding_manifest_preserves_legacy_digest_and_binds_receipt_bod
         replace(attachment, received_at=BUILT_AT.replace(tzinfo=None))
     with pytest.raises(ValueError, match="relative"):
         replace(attachment, relative_path="../funding.json")
+
+
+# ── kline 요구 세트 = TF 집합 × 시간 지평 정책 (U9-b2) ─────────────────────────────
+
+
+def test_the_kline_requirement_set_binds_the_horizon_policy_version_and_digest() -> None:
+    """정체는 TF 목록만이 아니다 — 같은 파티션도 정책이 다르면 다른 창으로 잘린다."""
+    from auto_trade.observe.horizons import POLICY_VERSION, policy_digest
+
+    assert KLINE_REQUIREMENT_SET_VERSION.startswith(POLICY_VERSION + "+")
+    assert policy_digest()[:12] in KLINE_REQUIREMENT_SET_VERSION
+
+
+def test_a_bundle_planned_under_another_horizon_policy_is_refused_with_the_reason() -> None:
+    refuse_stale_kline_requirement_set(None)                      # 구 번들 = 거부 아님
+    refuse_stale_kline_requirement_set(KLINE_REQUIREMENT_SET_VERSION)
+    with pytest.raises(ValueError, match="kline requirement set"):
+        refuse_stale_kline_requirement_set("horizons.v0+deadbeefdead+tf6")
+
+
+def test_recording_the_requirement_set_changes_the_digest_but_its_absence_does_not() -> None:
+    """가산 optional 규율: 구 manifest(키 없음)의 digest 는 바이트 단위로 그대로다."""
+    files = (_file("a.zip", b"payload"),)
+    legacy = _manifest(files)
+    recorded = replace(legacy, kline_requirement_set=KLINE_REQUIREMENT_SET_VERSION)
+
+    assert "kline_requirement_set" not in legacy.as_document(built_at=BUILT_AT)
+    assert recorded.digest != legacy.digest
+    assert recorded.content_digest != legacy.content_digest
+    # 문서 왕복에서 값이 보존된다(기록 digest 재계산이 통과해야 한다).
+    document = recorded.as_document(built_at=BUILT_AT)
+    assert (
+        DatasetManifest.from_document(document).kline_requirement_set
+        == KLINE_REQUIREMENT_SET_VERSION
+    )

@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Mapping, Tuple
+from typing import Iterable, Mapping, Tuple
 
 from .models import Timeframe, timeframe_seconds
 
@@ -55,6 +55,12 @@ __all__ = [
     "CANDLE_RETENTION",
     "PER_BAR_CONVENTIONS",
     "PerBarConvention",
+    "ROLE_SHORT",
+    "ROLE_MEDIUM",
+    "ROLE_LONG",
+    "policy_window_bars",
+    "sample_window_bars",
+    "required_window_bars",
 ]
 
 #: 정책 버전 — 표의 숫자가 바뀌면 올린다(파생 산출물·replay 요구 세트가 이 값에 결합한다).
@@ -311,3 +317,57 @@ def policy_digest() -> str:
     }
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+# ── 창 크기 파생 — 봉 수를 요구하는 **모든** 소비자가 통과하는 단 하나의 접점 ────────────────
+#
+# 이 블록이 "창 산술은 한 곳에서" 다. 같은 max 를 두 곳이 계산하면(수집이 fetch 창을, 저장소가
+# 보유 판정을 각자 계산하면) 그것이 이원화이고, 둘이 어긋나는 날 "받아온 창"과 "요구한 창"이
+# 조용히 갈라진다. 그래서 정책이 계산하고 소비자는 **자기 floor 만 넘긴다**.
+
+
+def _long_horizon_bars(
+    table: Mapping[Timeframe, Tuple[HorizonSpec, HorizonSpec, HorizonSpec]], tf: Timeframe
+) -> int:
+    """표의 L(가장 긴) 지평이 이 TF 에서 요구하는 봉 수. 정책 행이 없는 TF 는 0(요구 없음)."""
+    specs = table.get(tf)
+    return 0 if specs is None else bars_for(specs[2], tf)
+
+
+def policy_window_bars(tf: Timeframe) -> int:
+    """이 TF 에서 **시간 지평(H 계급)** 이 요구하는 가장 긴 창(봉 수).
+
+    빗각 L · 구조 L · CVD 다이버전스 L 의 최댓값이다. L 만 보는 이유는 S/M 이 L 의 접미사라
+    가장 긴 하나가 셋을 전부 덮기 때문이다. 정책 행이 없는 TF 는 ``0`` — "이 TF 에 시간 지평
+    요구가 없다"이지 "창이 필요 없다"가 아니다(표본 요구는 :func:`sample_window_bars` 소관).
+    """
+    return max(
+        _long_horizon_bars(TREND_ANGLE, tf),
+        _long_horizon_bars(STRUCTURE, tf),
+        _long_horizon_bars(CVD_DIVERGENCE, tf),
+    )
+
+
+def sample_window_bars() -> int:
+    """**표본(S 계급)** 기준선이 요구하는 봉 수 — TF 와 무관하다(그것이 S 계급의 뜻이다).
+
+    가장 긴 표본 소비자는 백분위/z 기준선(:data:`Z_BASELINE_SAMPLES` 의 하한)이고, 그 표본
+    하나하나가 봉단위 관례 창(:data:`PER_BAR_CONVENTIONS` ``"atr"``)을 평활한 값이라 창은
+    ``기준선 표본 + 관례 기간`` 이다. ``+1`` 은 "현재 값은 자기 기준선에 들어가지 않는다"는
+    규칙(``indicators.build_range_vol_facts`` 의 prior 배제)이 요구하는 한 봉이다.
+    """
+    return Z_BASELINE_SAMPLES[0] + max(PER_BAR_CONVENTIONS["atr"].bar_periods) + 1
+
+
+def required_window_bars(tf: Timeframe, *, floor_bars: Iterable[int] = ()) -> int:
+    """이 TF 가 **실제로 요구하는** 종결봉 수 = 정책 요구 ∪ 호출자가 선언한 floor.
+
+    ``floor_bars`` 는 정책 밖 소비자(무기 요구·지표 warm-up·O5 고정 suffix 등)가 각자 선언한
+    봉 수다 — 정책이 그들을 알 필요는 없고(계층 역전 방지), 산술만 한 곳에서 한다. 반환값은
+    **margin 이 붙기 전**의 순수 요구량이다(아직 닫히지 않은 봉의 여유는 수집 계층 소유).
+    """
+    floors = tuple(int(value) for value in floor_bars)
+    for value in floors:
+        if value < 0:
+            raise ValueError("window floor bars must be non-negative")
+    return max((policy_window_bars(tf), sample_window_bars()) + floors)

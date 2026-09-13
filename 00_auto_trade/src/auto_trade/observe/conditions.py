@@ -134,6 +134,12 @@ from auto_trade.observe.event_window import (
     EventWindowFact,
     EventWindowSourceStatus,
 )
+from auto_trade.observe.horizons import (
+    HURST_RETURNS,
+    PER_BAR_CONVENTIONS,
+    Z_BASELINE_SAMPLES,
+    bars_in,
+)
 from auto_trade.observe.indicators import (
     hurst_from_closes,
     midrank_percentile,
@@ -291,9 +297,16 @@ def _resolve_dials(dials: Optional[Mapping[str, float]]) -> _Dials:
     return dial
 
 # ── Structural constants (legacy indicator structure — fixed, not tuning knobs) ──
-_ADX_PERIOD = 14        # regime_classifier.py:128 adx_period default
-_ATR_PERIOD = 14        # vol_state.py:32 _DEFAULT_ATR_PERIOD
-_VOL_LOOKBACK = 100     # vol_state.py:33 _DEFAULT_LOOKBACK — prior distribution window
+#
+# 계급(U9 정책, ``observe/horizons``): ADX/ATR 기간 = **P**(봉단위 관례, 값 유지) ·
+# 백분위 사전분포 = **S**(표본 수, TF 무관) · Hurst 창 = **S**(수익률 표본 수) ·
+# 리플레이 창 = **H**(시간). 아래는 그 분류대로 정책에서 읽거나, 읽지 못하는 사유를 명시한다.
+_ADX_PERIOD = PER_BAR_CONVENTIONS["adx"].bar_periods[0]   # 14 — regime_classifier.py:128 default
+_ATR_PERIOD = PER_BAR_CONVENTIONS["atr"].bar_periods[0]   # 14 — vol_state.py:32 _DEFAULT_ATR_PERIOD
+#: 백분위 사전분포 = **표본 수**(S 계급)이지 시간이 아니다 — R3 §4 "percentile/z 최소 100".
+#: 값은 구 리터럴 100(vol_state.py:33 ``_DEFAULT_LOOKBACK``)과 동일하고, 같은 정책 상수를
+#: ``indicators.RANGE_VOL_BASELINE`` 도 읽으므로 두 소비자가 갈라질 수 없다.
+_VOL_LOOKBACK = Z_BASELINE_SAMPLES[0]
 _VOL_MIN_SAMPLE = 20    # vol_state.py:35 _MIN_SAMPLE — prior sample floor (new-listing guard)
 _HURST_MIN_LAG = 10     # hurst.py:25 default min_lag
 _HURST_MAX_LAG_CAP = 50  # regime_classifier.py:145 min(50, n//2) adaptive cap
@@ -304,11 +317,21 @@ _HURST_MAX_LAG_CAP = 50  # regime_classifier.py:145 min(50, n//2) adaptive cap
 #: move the axis, the same discipline ``levels/book.LEVEL_BOOK_STRUCTURAL_WINDOW_BARS`` applies to
 #: geometry. 268 (the pre-2026-08-10 incidental length) gives sigma 0.063 and a 44% false-positive
 #: rate even after the bias correction — the window, not the threshold, is the primary lever.
+#
+#: ⚠️ **정책 하한(``horizons.HURST_RETURNS[0]`` = 512)보다 32 짧다 — 알고 남긴 격차다.**
+#: 480 으로 올리거나 내리는 것은 숫자 하나를 바꾸는 일이 아니다: 위 ``_HURST_NULL_SIGMA``
+#: (0.04615)는 **정확히 n=480, lags 10..50** 에서 6,000 draws 로 측정한 값이고 밴드
+#: ``_HURST_TREND``/``_HURST_RANGE`` 가 그 sigma 에서 유도되므로, 창을 512 로 옮기면 선언한
+#: 10% 오탐율이 측정되지 않은 값이 된다(조용히 틀린 임계 = 이 모듈이 창을 PIN 한 바로 그 이유).
+#: 그래서 U9-b2 는 창을 **옮기지 않고** 격차를 코드에 남긴다 — 이관 조건은 512 에서의 null sigma
+#: 재측정이며, 그것은 근거를 만드는 별도 슬라이스다(§3-A: 근거 없이 값 이동 금지).
 _HURST_RETURN_WINDOW = 480
-# Bounded window for the hysteresis transition timeline (entered_at / revision). 48 bars
-# = 2 days of 1h candles; the window bounds re-derivation cost regardless of how many
-# candles the caller supplies, and entered_at is attributed within this window.
-_REPLAY_WINDOW = 48
+_HURST_POLICY_FLOOR_RETURNS = HURST_RETURNS[0]
+#: 히스테리시스 전이 타임라인(entered_at / revision)의 유계 창 — **시간 선언**(2일)이고 봉 수는
+#: H1 로 나눠 파생한다(= 48, 구 리터럴과 동일). 창이 유계라 재유도 비용이 공급 봉 수와 무관하고,
+#: entered_at 은 이 창 안에서 귀속된다. TF 가 바뀌면 "2일"이 따라오지 48 이 따라오지 않는다.
+_REPLAY_WINDOW_SECONDS = 2 * 86_400
+_REPLAY_WINDOW = bars_in(_REPLAY_WINDOW_SECONDS, Timeframe.H1)
 
 _REGIME_BY_LABEL = {
     "trend": MarketRegime.TREND,

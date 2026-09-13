@@ -20,7 +20,22 @@ from collections.abc import Sequence
 from functools import lru_cache
 from typing import Optional, Tuple
 
-from auto_trade.observe.models import BarFlowFacts, CandleBar, RangeVolFacts, TrendFacts
+from auto_trade.observe.horizons import (
+    CVD_DIVERGENCE,
+    POLICY_VERSION as HORIZON_POLICY_VERSION,
+    ROLE_MEDIUM,
+    TREND_ANGLE,
+    Z_BASELINE_SAMPLES,
+    bars_for,
+)
+from auto_trade.observe.models import (
+    BarFlowFacts,
+    CandleBar,
+    RangeVolFacts,
+    Timeframe,
+    TrendFacts,
+)
+from auto_trade.observe.regression import REGRESSION_VERSION, trend_angle_readings
 from auto_trade.observe.robust_stats import robust_zscore
 
 
@@ -510,11 +525,13 @@ def _cached_hurst_exponent(returns: Tuple[float, ...], max_lag: int) -> Optional
 DEFAULT_EMA_STACK_PERIODS: Tuple[int, ...] = (9, 20, 21, 50)
 EMA_WARMUP_FACTOR = 3
 
-# The 빗각 horizon is NOT a free dial: the slope window is the ATR period, so numerator
-# (drift per bar) and denominator (bar volatility) are measured over the SAME window and
-# the ratio is a per-bar drift-to-noise reading rather than two unrelated horizons glued
-# together. 14 = the Wilder standard already fixed elsewhere (conditions.py ``_ADX_PERIOD``,
-# ManageEvidenceConfig.atr_period, PayoffConfig).
+# ATR 기간 — **변동성 단위**이지 추세 지평이 아니다(P 계급, ``horizons.PER_BAR_CONVENTIONS["atr"]``
+# 에 등록). 2026-09-13 이전에는 이 상수가 빗각의 lookback 도 겸했다: "분자와 분모를 같은 창에서
+# 재려면 slope 창 = ATR 창" 이라는 이유였는데, 그 결과 전 TF 의 빗각이 14봉이 되어 1m 에서는
+# 14분짜리 조각을 추세라 불렀다(대표님 지적). 두 창의 의미가 다르다는 것이 교정의 요지다 —
+# 분모(변동성 단위)는 봉단위 관례로 남고, 분자(추세)는 ``horizons.TREND_ANGLE`` 의 **시간**
+# 지평에서 온다. 14 는 Wilder 표준이며 다른 소비자(conditions ``_ADX_PERIOD``,
+# ManageEvidenceConfig.atr_period, PayoffConfig)와 같은 값이다.
 TREND_ATR_PERIOD = 14
 
 
@@ -636,25 +653,47 @@ def normalized_slope(
 def build_trend_facts(
     series: Sequence[CandleBar],
     *,
+    tf: Timeframe,
     ema_periods: Sequence[int] = DEFAULT_EMA_STACK_PERIODS,
     atr_period: int = TREND_ATR_PERIOD,
 ) -> TrendFacts:
     """The per-timeframe direction facts of one closed-bar window (values only).
 
-    Assembles :func:`ema_stack` over the closes and :func:`normalized_slope` over the same
-    closes with the window's own :func:`wilder_atr` as the volatility unit. Every component
-    abstains independently (``None``), so a short window yields a well-formed fact with
-    absent members rather than a raise — the caller decides what an absent member means.
+    Assembles :func:`ema_stack` over the closes and the policy's S/M/L 빗각
+    (:func:`observe.regression.trend_angle_readings`) over the SAME window, with that window's
+    own :func:`wilder_atr` as the volatility unit. Every component abstains independently
+    (``None``), so a short window yields a well-formed fact with absent members rather than a
+    raise — the caller decides what an absent member means.
+
+    ``tf`` 는 선택이 아니다. 지평이 **시간**으로 선언되므로 봉 수는 TF 로 나눠야 나오고, TF 를
+    모르면 "이 창이 무슨 지평인지"를 말할 수 없다. 정책에 행이 없는 TF 는 여기서 ``KeyError`` 로
+    닫힌다(:func:`observe.regression.trend_angles` 와 같은 규율 — 없는 지평을 보간하지 않는다).
+
+    ``slope_lookback``/``slope_atr_per_bar`` 는 **M 지평**을 싣는다(모델 docstring 참조):
+    lookback 은 그 지평이 이 TF 에서 *요구하는* 봉 수이고, 창이 모자라면 값만 기권한다.
     """
     closes = tuple(bar.close for bar in series)
+    medium = TREND_ANGLE[tf][1]
+    readings = trend_angle_readings(
+        series, tf=tf, atr=warmed_wilder_atr(series, atr_period)
+    )
+    medium_reading = next(
+        reading for reading in readings if reading.role == ROLE_MEDIUM
+    )
     return TrendFacts(
         ema_periods=tuple(ema_periods),
         ema_values=warmed_ema_stack(closes, ema_periods),
         prior_ema_values=warmed_ema_stack(closes[:-1], ema_periods),
-        slope_lookback=atr_period,
-        slope_atr_per_bar=normalized_slope(
-            closes, warmed_wilder_atr(series, atr_period), atr_period
+        # 요구 봉 수 — 보유량이 아니다. 창이 짧다고 이 숫자를 줄이면 그 순간 지평 선언이 거짓이 된다.
+        slope_lookback=bars_for(medium, tf),
+        slope_atr_per_bar=(
+            None if medium_reading.angle is None else medium_reading.angle.slope_atr_per_bar
         ),
+        angles=readings,
+        timeframe=tf.value,
+        # 정책 표 버전 **+ 회귀 구현 판**. 표만 묶으면 K_UI·HAC 규칙이 바뀌어도 정체성이
+        # 그대로라 숫자만 조용히 움직인다(A4 검수 지적 2 — 값이 움직이면 정체성도 움직여야 한다).
+        horizon_policy_version=f"{HORIZON_POLICY_VERSION}+{REGRESSION_VERSION}",
     )
 
 
@@ -669,13 +708,22 @@ def build_trend_facts(
 # the ratio itself).
 #
 # Two horizons, both inherited rather than invented (0-A: no fabricated magnitude):
-#   * the slope / divergence lookback = :data:`TREND_ATR_PERIOD` — the SAME window the DC-4 빗각 uses,
-#     so "price drift per bar" and "flow drift per bar" are measured over ONE horizon (a consumer
-#     comparing them is never gluing two unrelated windows together);
+#   * the slope / divergence lookback = 정책 ``horizons.CVD_DIVERGENCE`` 의 M 지평
+#     (:func:`bar_flow_lookback`). 2026-09-13 이전에는 :data:`TREND_ATR_PERIOD` 였다 — "가격 드리프트와
+#     플로우 드리프트를 한 창에서 재려면 같은 lookback" 이라는 이유였지만, 그 결과 두 창이 함께
+#     14봉에 묶여 1m 에서 14분짜리 수급 순위를 냈다. 지평은 이제 정책 표가 소유하고, 가격 축과
+#     플로우 축은 각자의 정책 지평(TREND_ANGLE / CVD_DIVERGENCE)에서 온다;
 #   * the delta z baseline = the WHOLE supplied closed window (deliberately wider): a z is a POINT
 #     read of the newest bar against its own distribution, so it wants every sample available, and
 #     the min-n floor below — not a window length — decides whether it is trustworthy at all.
-BAR_FLOW_LOOKBACK = TREND_ATR_PERIOD
+def bar_flow_lookback(tf: Timeframe) -> int:
+    """이 TF 의 CVD/다이버전스 창(봉) = 정책 :data:`horizons.CVD_DIVERGENCE` 의 **M 지평**.
+
+    R3 §3 은 "고정 14 금지, 20/50/100 봉 또는 빗각 S/M/L" 이라고 못박았다. 구 구현은
+    ``BAR_FLOW_LOOKBACK = TREND_ATR_PERIOD`` 였고, 그래서 1m 의 수급 순위가 14분짜리였다.
+    정책에 행이 없는 TF 는 ``KeyError`` 로 닫힌다(없는 지평을 지어내지 않는다).
+    """
+    return bars_for(CVD_DIVERGENCE[tf][1], tf)
 # Minimum baseline bars before a robust delta z is trustworthy. NOT a new dial: it is the floor the
 # tree's other robust-z consumers already fixed (``observe/sources/binance_rest.py``
 # ``_DIVERGENCE_MIN_SAMPLES = 20``, ``app/flow_reader.py`` ``*_min_samples``). Below it the z is
@@ -773,7 +821,7 @@ def _flow_window(
 
 
 def cvd_slope_per_bar(
-    series: Sequence[CandleBar], *, lookback: int = BAR_FLOW_LOOKBACK
+    series: Sequence[CandleBar], *, lookback: int
 ) -> Optional[float]:
     """빗각 of the flow: least-squares CVD slope per bar in mean-bar-volume units, or ``None``.
 
@@ -805,7 +853,7 @@ def _range_rank(values: Sequence[float]) -> Optional[float]:
 
 
 def cvd_price_divergence(
-    series: Sequence[CandleBar], *, lookback: int = BAR_FLOW_LOOKBACK
+    series: Sequence[CandleBar], *, lookback: int
 ) -> Optional[float]:
     """``price_rank - cvd_rank`` over the last ``lookback`` bars, in ``[-1, +1]``, or ``None``.
 
@@ -837,7 +885,8 @@ def cvd_price_divergence(
 def build_bar_flow_facts(
     series: Sequence[CandleBar],
     *,
-    lookback: int = BAR_FLOW_LOOKBACK,
+    tf: Timeframe,
+    lookback: Optional[int] = None,
     min_samples: int = BAR_FLOW_MIN_SAMPLES,
 ) -> BarFlowFacts:
     """The per-timeframe order-flow facts of one closed-bar window (values only).
@@ -845,8 +894,13 @@ def build_bar_flow_facts(
     Assembles the four reads above over the SAME window. Every member abstains independently
     (``None``), so a short window or a source that carried no taker aggregate yields a well-formed
     fact with absent members rather than a raise — the caller decides what an absent member means.
+
+    ``lookback`` 은 기본적으로 정책이 정한다(:func:`bar_flow_lookback`). 명시 인자는 테스트/연구
+    호출용이며, 그 값도 ``BarFlowFacts.lookback`` 에 그대로 기록되므로 어떤 창으로 잰 값인지는
+    사실 안에서 항상 읽을 수 있다.
     """
     bars = tuple(series)
+    lookback = bar_flow_lookback(tf) if lookback is None else lookback
     return BarFlowFacts(
         lookback=lookback,
         delta_ratio=bar_delta_ratio(bars[-1]) if bars else None,
@@ -908,16 +962,16 @@ _GK_CLOSE_OPEN_WEIGHT = 2.0 * math.log(2.0) - 1.0
 
 # The smoothing horizon is NOT a free dial: it is the SAME Wilder window every other volatility read in
 # the tree already uses (:data:`TREND_ATR_PERIOD`, which ``observe/conditions.py`` fixes independently
-# as ``_ATR_PERIOD = 14`` for the ATR% series), so a consumer comparing a range vol against the ATR or
-# the 빗각 is never gluing two unrelated horizons together.
+# as ``_ATR_PERIOD = 14`` for the ATR% series). 계급은 **P**(봉단위 관례)이고 소유자는
+# ``horizons.PER_BAR_CONVENTIONS["atr"]`` 이다 — 지평이 아니므로 TF 로 스케일하지 않는다(R3 §3).
 RANGE_VOL_PERIOD = TREND_ATR_PERIOD
-# The percentile's prior-distribution window and its sample floor are the ones the VOL_SHOCK ATR%
-# percentile already fixed: ``observe/conditions.py`` ``_VOL_LOOKBACK = 100`` / ``_VOL_MIN_SAMPLE = 20``
-# (both from the legacy ``vol_state.py`` :33/:35 — a rolling ~4-day prior on H1 and the new-listing
-# guard). Restated by VALUE rather than imported by name because ``conditions`` imports THIS module (a
-# name import would close an import cycle); ``test_range_vol`` locks the two pairs equal so they cannot
-# drift apart.
-RANGE_VOL_BASELINE = 100
+# 백분위의 사전분포 창은 **시간이 아니라 표본 수**다(S 계급): R3 §4 "percentile/z-score 최소 100,
+# 안정성에는 250 권고". 그래서 TF 로 나누지 않고 정책의 표본 선언
+# (:data:`horizons.Z_BASELINE_SAMPLES` 하한 = 100)을 그대로 읽는다 — 초로 환산하면 "1m 의 100봉"과
+# "4h 의 100봉"이 다른 표본 신뢰도를 가진 척하게 되고, 그것이 S 계급을 H 계급으로 오분류하는 사고다.
+# 값은 구 리터럴 100(legacy ``vol_state.py`` :33, ``conditions._VOL_LOOKBACK``)과 동일하며,
+# ``conditions`` 도 같은 정책 상수를 읽으므로 두 곳이 갈라질 수 없다(``test_range_vol`` 가 잠근다).
+RANGE_VOL_BASELINE = Z_BASELINE_SAMPLES[0]
 RANGE_VOL_MIN_SAMPLES = 20
 
 
@@ -1055,7 +1109,7 @@ def build_range_vol_facts(
 
 
 __all__ = [
-    "BAR_FLOW_LOOKBACK",
+    "bar_flow_lookback",
     "BAR_FLOW_MIN_SAMPLES",
     "DEFAULT_EMA_STACK_PERIODS",
     "EMA_WARMUP_FACTOR",

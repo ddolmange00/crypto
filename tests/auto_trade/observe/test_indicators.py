@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.observe.indicators import (
-    BAR_FLOW_LOOKBACK,
+    bar_flow_lookback,
     BAR_FLOW_MIN_SAMPLES,
     DEFAULT_EMA_STACK_PERIODS,
     TREND_ATR_PERIOD,
@@ -42,7 +42,8 @@ from auto_trade.observe.indicators import (
     wilder_atr,
     wilder_lookback,
 )
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.horizons import TREND_ANGLE, bars_for
+from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.observe import indicators as indicators_module
 from auto_trade.strategy import primitives
 from auto_trade.weapons.BM1_momentum_burst_scalp import detectors as bm1_detectors
@@ -454,20 +455,26 @@ def test_bar_delta_baseline_size_is_the_sample_the_z_standardized_against():
     assert bar_delta_baseline_size(tuple(_flow_bar(i, volume=10.0) for i in range(30))) == 0
 
 
+#: 아래 순수 함수 블록의 자체 창. 정책 지평(``bar_flow_lookback``)을 쓰지 않는 이유는 여기서
+#: 재는 것이 "이 함수가 창을 어떻게 다루나"이지 "정책이 몇 봉을 고르나"가 아니기 때문이다 —
+#: 정책 값을 넣으면 손으로 계산한 rank 기대값이 정책이 움직일 때마다 거짓이 된다.
+CVD_WINDOW = 14
+
+
 def test_cvd_slope_reads_in_mean_bar_volume_units_per_bar():
     # Constant +2 delta per bar on 10.0-volume bars: CVD climbs 2 per bar = 0.2 mean-bar-volumes.
-    buying = tuple(_delta_bar(index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK))
-    selling = tuple(_delta_bar(index, delta=-2.0) for index in range(BAR_FLOW_LOOKBACK))
-    balanced = tuple(_delta_bar(index, delta=0.0) for index in range(BAR_FLOW_LOOKBACK))
+    buying = tuple(_delta_bar(index, delta=2.0) for index in range(CVD_WINDOW))
+    selling = tuple(_delta_bar(index, delta=-2.0) for index in range(CVD_WINDOW))
+    balanced = tuple(_delta_bar(index, delta=0.0) for index in range(CVD_WINDOW))
 
-    assert cvd_slope_per_bar(buying) == pytest.approx(0.2)
-    assert cvd_slope_per_bar(selling) == pytest.approx(-0.2)
-    assert cvd_slope_per_bar(balanced) == pytest.approx(0.0)
+    assert cvd_slope_per_bar(buying, lookback=CVD_WINDOW) == pytest.approx(0.2)
+    assert cvd_slope_per_bar(selling, lookback=CVD_WINDOW) == pytest.approx(-0.2)
+    assert cvd_slope_per_bar(balanced, lookback=CVD_WINDOW) == pytest.approx(0.0)
     # Dimensionless: a 1000x larger tape with the same imbalance reads the same slope.
     scaled = tuple(
-        _delta_bar(index, delta=2000.0, volume=10000.0) for index in range(BAR_FLOW_LOOKBACK)
+        _delta_bar(index, delta=2000.0, volume=10000.0) for index in range(CVD_WINDOW)
     )
-    assert cvd_slope_per_bar(scaled) == pytest.approx(0.2)
+    assert cvd_slope_per_bar(scaled, lookback=CVD_WINDOW) == pytest.approx(0.2)
 
 
 def test_cvd_slope_reads_only_the_lookback_window_so_the_slice_level_cannot_leak():
@@ -475,21 +482,21 @@ def test_cvd_slope_reads_only_the_lookback_window_so_the_slice_level_cannot_leak
     # longer prefix history must not move it.
     prefix = tuple(_delta_bar(index, delta=-5.0) for index in range(16))
     window = tuple(
-        _delta_bar(16 + index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK)
+        _delta_bar(16 + index, delta=2.0) for index in range(CVD_WINDOW)
     )
 
-    assert cvd_slope_per_bar(prefix + window) == pytest.approx(cvd_slope_per_bar(window))
+    assert cvd_slope_per_bar(prefix + window, lookback=CVD_WINDOW) == pytest.approx(cvd_slope_per_bar(window, lookback=CVD_WINDOW))
 
 
 def test_cvd_slope_abstains_on_a_short_window_or_a_taker_hole():
-    window = [_delta_bar(index, delta=2.0) for index in range(BAR_FLOW_LOOKBACK)]
-    assert cvd_slope_per_bar(tuple(window[:-1])) is None  # fewer than lookback bars
-    holed = tuple(window[:-1]) + (_flow_bar(BAR_FLOW_LOOKBACK - 1, volume=10.0),)
-    assert cvd_slope_per_bar(holed) is None  # a hole makes the cumulative sum unrecoverable
+    window = [_delta_bar(index, delta=2.0) for index in range(CVD_WINDOW)]
+    assert cvd_slope_per_bar(tuple(window[:-1]), lookback=CVD_WINDOW) is None  # fewer than lookback bars
+    holed = tuple(window[:-1]) + (_flow_bar(CVD_WINDOW - 1, volume=10.0),)
+    assert cvd_slope_per_bar(holed, lookback=CVD_WINDOW) is None  # a hole makes the cumulative sum unrecoverable
     zero_volume = tuple(
-        _delta_bar(index, delta=0.0, volume=0.0) for index in range(BAR_FLOW_LOOKBACK)
+        _delta_bar(index, delta=0.0, volume=0.0) for index in range(CVD_WINDOW)
     )
-    assert cvd_slope_per_bar(zero_volume) is None  # no volume unit -> no dimensionless reading
+    assert cvd_slope_per_bar(zero_volume, lookback=CVD_WINDOW) is None  # no volume unit -> no dimensionless reading
 
 
 def test_cvd_price_divergence_is_the_rank_gap_between_price_and_the_cvd():
@@ -498,56 +505,61 @@ def test_cvd_price_divergence_is_the_rank_gap_between_price_and_the_cvd():
     bars = []
     for index in range(7):
         bars.append(_delta_bar(index, delta=2.0, close=100.0 + index))
-    for index in range(7, BAR_FLOW_LOOKBACK):
+    for index in range(7, CVD_WINDOW):
         bars.append(_delta_bar(index, delta=-1.0, close=100.0 + index))
     # CVD: 2,4,..,14 then 13,12,..,7 -> min 2, max 14, last 7 -> rank 5/12; price rank 1.0.
-    assert cvd_price_divergence(tuple(bars)) == pytest.approx(1.0 - 5.0 / 12.0)
+    assert cvd_price_divergence(tuple(bars), lookback=CVD_WINDOW) == pytest.approx(1.0 - 5.0 / 12.0)
 
     # Mirror (price at its window LOW while the CVD held up) yields the mirrored sign.
     mirrored = [
         _delta_bar(index, delta=-bar_taker_delta(bar), close=200.0 - bar.close)
         for index, bar in enumerate(bars)
     ]
-    assert cvd_price_divergence(tuple(mirrored)) == pytest.approx(-(1.0 - 5.0 / 12.0))
+    assert cvd_price_divergence(tuple(mirrored), lookback=CVD_WINDOW) == pytest.approx(-(1.0 - 5.0 / 12.0))
 
 
 def test_cvd_price_divergence_abstains_without_a_range_on_either_axis():
     flat_price = tuple(
         _delta_bar(index, delta=2.0 if index % 2 == 0 else -1.0, close=100.0)
-        for index in range(BAR_FLOW_LOOKBACK)
+        for index in range(CVD_WINDOW)
     )
     flat_cvd = tuple(
-        _delta_bar(index, delta=0.0, close=100.0 + index) for index in range(BAR_FLOW_LOOKBACK)
+        _delta_bar(index, delta=0.0, close=100.0 + index) for index in range(CVD_WINDOW)
     )
 
-    assert cvd_price_divergence(flat_price) is None
-    assert cvd_price_divergence(flat_cvd) is None
-    assert cvd_price_divergence(flat_price[:-1]) is None  # short window
+    assert cvd_price_divergence(flat_price, lookback=CVD_WINDOW) is None
+    assert cvd_price_divergence(flat_cvd, lookback=CVD_WINDOW) is None
+    assert cvd_price_divergence(flat_price[:-1], lookback=CVD_WINDOW) is None  # short window
 
 
 def test_build_bar_flow_facts_assembles_the_declared_reads_over_one_window():
+    window = bar_flow_lookback(Timeframe.H1)
     series = tuple(
         _delta_bar(index, delta=_cycled_delta(index), close=100.0 + index)
-        for index in range(24)
-    ) + (_delta_bar(24, delta=6.0, close=124.0),)
-    facts = build_bar_flow_facts(series)
+        for index in range(window)
+    ) + (_delta_bar(window, delta=6.0, close=100.0 + window),)
+    facts = build_bar_flow_facts(series, tf=Timeframe.H1)
 
-    # The flow horizon IS the 빗각 horizon — one window for the price-drift and flow-drift pair.
-    assert facts.lookback == BAR_FLOW_LOOKBACK == TREND_ATR_PERIOD
+    # 플로우 지평은 이제 **정책**(``horizons.CVD_DIVERGENCE`` M)에서 온다 — 구 구현처럼 ATR
+    # 기간(14)에 묶여 있지 않다. 그것이 1m 의 수급 순위를 14분짜리로 만들던 결박이었다.
+    assert facts.lookback == window == 50 != TREND_ATR_PERIOD
     assert facts.delta_ratio == bar_delta_ratio(series[-1])
     assert facts.delta_z == bar_delta_robust_z(series, min_samples=BAR_FLOW_MIN_SAMPLES)
-    assert facts.delta_z_baseline_bars == bar_delta_baseline_size(series) == 24
-    assert facts.cvd_slope == cvd_slope_per_bar(series, lookback=BAR_FLOW_LOOKBACK)
-    assert facts.divergence == cvd_price_divergence(series, lookback=BAR_FLOW_LOOKBACK)
+    assert facts.delta_z_baseline_bars == bar_delta_baseline_size(series) == window
+    assert facts.cvd_slope == cvd_slope_per_bar(series, lookback=window)
+    assert facts.divergence == cvd_price_divergence(series, lookback=window)
     assert facts.delta_z is not None and facts.cvd_slope is not None
 
 
 def test_build_bar_flow_facts_abstains_member_wise_on_a_pre_dc1_window():
     # A window whose source carried no taker aggregates (or an empty one) is a well-formed fact with
     # every member absent — never a fabricated 0.0 flow reading.
-    plain = tuple(_flow_bar(index, volume=10.0) for index in range(30))
-    for facts in (build_bar_flow_facts(plain), build_bar_flow_facts(())):
-        assert facts.lookback == BAR_FLOW_LOOKBACK
+    plain = tuple(_flow_bar(index, volume=10.0) for index in range(60))
+    for facts in (
+        build_bar_flow_facts(plain, tf=Timeframe.H1),
+        build_bar_flow_facts((), tf=Timeframe.H1),
+    ):
+        assert facts.lookback == bar_flow_lookback(Timeframe.H1)
         assert facts.delta_ratio is None
         assert facts.delta_z is None
         assert facts.delta_z_baseline_bars == 0  # WHY the z is absent: it had no sample at all
@@ -698,14 +710,20 @@ def test_normalized_slope_rejects_a_non_lookback(lookback):
 def test_build_trend_facts_carries_the_stack_and_the_slope_of_the_window():
     ramp = tuple(_bar(index, open_=c - 1.0, high=c + 2.0, low=c - 2.0, close=c)
                  for index, c in enumerate(100.0 + 0.5 * i for i in range(39)))
-    facts = build_trend_facts(ramp)
+    facts = build_trend_facts(ramp, tf=Timeframe.H1)
 
     closes = tuple(bar.close for bar in ramp)
     assert facts.ema_periods == DEFAULT_EMA_STACK_PERIODS
     assert facts.ema_values == warmed_ema_stack(closes, DEFAULT_EMA_STACK_PERIODS)
     assert facts.ema(9) == ema_series(closes, 9)[-1]
     assert facts.ema(50) is None  # 39 bars < 50
-    assert facts.slope_lookback == TREND_ATR_PERIOD
+    # ``slope_lookback`` 은 **정책 M 지평이 요구하는 봉 수**(H1 = 10일 = 240봉)이지 ATR 기간이
+    # 아니다. 39봉짜리 창이라고 이 숫자가 39 로 줄지 않는다 — 줄이면 "10일 추세"라는 선언이
+    # 거짓이 되고, 그것이 구 14봉 결함의 형태다.
+    assert facts.slope_lookback == bars_for(TREND_ANGLE[Timeframe.H1][1], Timeframe.H1) == 240
+    assert facts.slope_lookback != TREND_ATR_PERIOD
+    assert facts.angle("M").status == "insufficient_history"
+    assert facts.angle("M").window.bars_available == 39
     # The fixed Wilder suffix needs 140 bars; a shorter frame abstains instead of publishing a
     # fetch-depth-dependent normalization.
     assert wilder_atr(ramp, TREND_ATR_PERIOD) == pytest.approx(4.0)
@@ -724,8 +742,8 @@ def test_trend_facts_carry_stable_prior_prefix_and_trigger_sensitive_latest_ema(
         low=series[-1].low + 25.0,
         close=series[-1].close + 25.0,
     )
-    first = build_trend_facts(series, ema_periods=(20, 50))
-    second = build_trend_facts((*series[:-1], changed_last), ema_periods=(20, 50))
+    first = build_trend_facts(series, tf=Timeframe.H1, ema_periods=(20, 50))
+    second = build_trend_facts((*series[:-1], changed_last), tf=Timeframe.H1, ema_periods=(20, 50))
 
     assert first.prior_ema_values == second.prior_ema_values
     assert first.ema_values != second.ema_values
@@ -735,13 +753,13 @@ def test_trend_facts_carry_stable_prior_prefix_and_trigger_sensitive_latest_ema(
 
 
 def test_build_trend_facts_abstains_member_wise_on_a_bare_window():
-    facts = build_trend_facts(_ATR_BARS)  # 5 bars
+    facts = build_trend_facts(_ATR_BARS, tf=Timeframe.H1)  # 5 bars
 
     assert facts.ema_values == (None,) * len(DEFAULT_EMA_STACK_PERIODS)
     assert facts.slope_atr_per_bar is None
 
 
 def test_trend_facts_rejects_an_undeclared_ema_period():
-    facts = build_trend_facts(_ATR_BARS)
+    facts = build_trend_facts(_ATR_BARS, tf=Timeframe.H1)
     with pytest.raises(ValueError):
         facts.ema(200)

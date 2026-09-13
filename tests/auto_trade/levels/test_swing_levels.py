@@ -27,6 +27,7 @@ from auto_trade.levels.query import (
 )
 from auto_trade.levels.swing import build_swing_levels
 from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.horizons import PIVOT_K
 from auto_trade.observe.models import (
     CandleBar,
     MarketConditionSet,
@@ -67,8 +68,14 @@ def _tent(index, *, peak_high=None, trough_low=None, minutes=60, volume=100.0):
 _MIN_WINDOW_BARS = 17
 
 
+#: 이 파일의 픽스처는 전부 1h 시리즈이므로 확정 반폭도 그 TF 의 **정책** k 를 쓴다
+#: (``horizons.PIVOT_K[H1]`` = 4, R3 §3). 리터럴 2·3 을 적어 두면 정책이 움직일 때 픽스처만
+#: 구 규칙에 남아 "책은 피벗이 없다는데 테스트는 있다고 한다"가 된다.
+_PIVOT_K = PIVOT_K[Timeframe.H1]
+
+
 def _resistance_touch_series(touch_prices, *, filler_high=BASE - 400.0, minutes=60):
-    """지정한 가격들을 **확정 고점 피벗**으로 만드는 시계열 (k=2 -> 피벗 사이 filler 2봉 이상).
+    """지정한 가격들을 **확정 고점 피벗**으로 만드는 시계열 (피벗 사이 filler >= 정책 k 봉).
 
     filler 봉은 피벗보다 확실히 낮은 고점을 갖고, 마지막에 filler 를 k 봉 이상 붙여 마지막 피벗까지
     확정시킨다(무-룩어헤드: 오른쪽 k 봉이 닫혀야 피벗이다). 짧으면 ``_MIN_WINDOW_BARS`` 까지
@@ -76,10 +83,10 @@ def _resistance_touch_series(touch_prices, *, filler_high=BASE - 400.0, minutes=
     """
     candles = [_tent(0, peak_high=filler_high, minutes=minutes)]
     for price in touch_prices:
-        for _ in range(3):
+        for _ in range(_PIVOT_K):
             candles.append(_tent(len(candles), peak_high=filler_high, minutes=minutes))
         candles.append(_tent(len(candles), peak_high=price, minutes=minutes))
-    for _ in range(4):
+    for _ in range(_PIVOT_K):
         candles.append(_tent(len(candles), peak_high=filler_high, minutes=minutes))
     while len(candles) < _MIN_WINDOW_BARS:
         candles.append(_tent(len(candles), peak_high=filler_high, minutes=minutes))

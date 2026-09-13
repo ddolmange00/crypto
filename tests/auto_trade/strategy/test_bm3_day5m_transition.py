@@ -124,7 +124,7 @@ def _snapshot_5m(*, regime, m5, h1, overlay=None):
         fields={"mark": mark},
         candles=candles,
         trend_facts={
-            timeframe: build_trend_facts(series)
+            timeframe: build_trend_facts(series, tf=timeframe)
             for timeframe, series in candles.items()
         },
         data_health=DataHealth(DataHealthState.HEALTHY),

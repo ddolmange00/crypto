@@ -184,7 +184,7 @@ def _snapshot(*, funding, m15=None, h1=None, fields=None, regime=MarketRegime.RA
         fields=fields,
         candles=candles,
         trend_facts={
-            timeframe: build_trend_facts(series)
+            timeframe: build_trend_facts(series, tf=timeframe)
             for timeframe, series in candles.items()
         },
         data_health=DataHealth(DataHealthState.HEALTHY),

@@ -7,6 +7,9 @@ import json
 import math
 from dataclasses import asdict, dataclass
 
+from auto_trade.observe.horizons import PER_BAR_CONVENTIONS, PIVOT_K
+from auto_trade.observe.models import Timeframe
+
 
 @dataclass(frozen=True)
 class LevelConfig:
@@ -31,16 +34,19 @@ class LevelConfig:
     value_area_fraction: float = 0.70
     hvn_mean_factor: float = 1.0
     peak_separation_fraction: float = 0.05
-    #: Confirmed-pivot half-window of the SWING lineage (``levels/swing.py``). 2 is NOT a new dial:
-    #: every existing pivot reader defaults to the same half-window (``manage/payoff.py`` trail
-    #: anchor, ``manage/adds.py`` pyramid structure, ``manage/evidence.py`` conviction — all
-    #: ``swing_pivot_k: int = 2``), so the book and the 08 lane call the same bar a pivot. Forking it
-    #: would let the trail anchor on a pivot the book denies exists.
-    swing_pivot_k: int = 2
-    #: ATR period for the SWING ``prominence_atr`` evidence. 14 = the single ATR period already used
-    #: at every consumer of ``wilder_atr`` (payoff/evidence/barrier_facts/manage_execution/entry
-    #: invalidation), so prominence is measured with the ruler the rest of the system trades on.
-    swing_atr_period: int = 14
+    #: Confirmed-pivot half-window of the SWING lineage (``levels/swing.py``) — **기본값**이고,
+    #: 책은 TF 마다 ``horizons.PIVOT_K`` 로 덮어쓴다(``levels/book._swing_config``). 기본값이
+    #: ``PIVOT_K[M3]`` = 2 인 이유는 이 값을 그대로 쓰는 소비자들이 전부 관리 M3 봉을 읽기
+    #: 때문이다(``manage/payoff.py`` trail anchor, ``manage/adds.py`` pyramid structure) —
+    #: 그래서 책과 08 레인은 여전히 같은 봉을 피벗이라 부른다. 리터럴 2 를 적어 두면 정책이
+    #: 움직일 때 이 자리만 남는다(그것이 이 슬라이스가 없애는 결함이다).
+    swing_pivot_k: int = PIVOT_K[Timeframe.M3]
+    #: ATR period for the SWING ``prominence_atr`` evidence — **P 계급 관례**이므로 정책
+    #: 등록부(``horizons.PER_BAR_CONVENTIONS["atr"]``)에서 읽는다. 14 = the single ATR period
+    #: already used at every consumer of ``wilder_atr`` (payoff/evidence/barrier_facts/
+    #: manage_execution/entry invalidation), so prominence is measured with the ruler the rest of
+    #: the system trades on. 시간 지평이 아니라 봉 수 관례라 TF 로 스케일하지 않는다.
+    swing_atr_period: int = PER_BAR_CONVENTIONS["atr"].bar_periods[0]
     tick_size: float = 0.01
     minimum_candles: int = 10
     naked_poc_max_age_sessions: int = 10

@@ -5322,14 +5322,22 @@ function fillWatch(j, silent) {
     <td>${countDisplay(x.samples)}/${countDisplay(x.baseline_bars)}/${countDisplay(x.window_bars)}</td></tr>`).join('');
   const trendRows = (o.trend || []).map(x => {
     const emas = Object.entries(x.ema || {}).map(([p, v]) => `E${esc(p)} ${v == null ? MISSING_DISPLAY : num(v, 4)}`).join(' · ');
+    // 빗각 S/M/L — 지평(시간)·기울기·t·상태를 나란히. 기권한 지평은 숨기지 않고 사유를 적는다.
+    const angles = (x.angles || []).map(a => {
+      const ok = a.status === 'ok' && a.slope_atr_per_bar != null;
+      const value = ok
+        ? `${Number(a.slope_atr_per_bar).toFixed(4)} ATR/봉${a.t_stat == null ? '' : ` · t ${Number(a.t_stat).toFixed(2)}`}`
+        : `이력 부족 ${countDisplay(a.bars_used)}/${countDisplay(a.bars_required)}봉`;
+      return `<div>${esc(a.role)} · ${esc(a.horizon)} · ${value}</div>`;
+    }).join('');
     return `<tr><td>${esc(x.tf)}</td><td>${emas || MISSING_DISPLAY}</td>
-      <td>${x.slope_atr_per_bar == null ? MISSING_DISPLAY : Number(x.slope_atr_per_bar).toFixed(4)}</td>
+      <td>${angles || MISSING_DISPLAY}</td>
       <td>${countDisplay(x.slope_lookback)}/${countDisplay(x.window_bars)}</td></tr>`;
   }).join('');
   setIfChanged('side-facts', (volRows || trendRows) ? `<div class="card t3"><h3>저장 파생 팩트
       <span class="note">봇 coherent 확정봉 계산 · 스냅샷 ${o.age_min != null ? esc(o.age_min) + '분 전' : MISSING_DISPLAY}</span></h3>
     ${volRows ? `<div style="font-size:11px;color:var(--secondary);margin:4px 0">범위 변동성</div><table class="zb"><tr><th>TF</th><th>GK</th><th>RS</th><th>GK 백분위</th><th>표본/기준/창</th></tr>${volRows}</table>` : ''}
-    ${trendRows ? `<div style="font-size:11px;color:var(--secondary);margin:9px 0 4px">추세 팩트</div><table class="zb"><tr><th>TF</th><th>EMA</th><th>기울기(ATR/봉)</th><th>기울기창/전체창</th></tr>${trendRows}</table>` : ''}
+    ${trendRows ? `<div style="font-size:11px;color:var(--secondary);margin:9px 0 4px">추세 팩트</div><table class="zb"><tr><th>TF</th><th>EMA</th><th>빗각 S/M/L (지평 · 기울기 · t)</th><th>M 요구창/보유창</th></tr>${trendRows}</table>` : ''}
     <div style="font-size:10.5px;color:var(--tertiary);margin-top:6px">현재 전략 판정이 아니라 저장된 관측 사실입니다. null은 0이 아니라 해당 계산의 기권입니다.</div></div>` : '');
 
   const planDist = (j.plan && planReferencePrice != null && j.plan.entry_low != null)

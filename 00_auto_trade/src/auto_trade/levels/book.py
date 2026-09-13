@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, TypeVar
 
@@ -31,6 +32,7 @@ from auto_trade.levels.query import (
 from auto_trade.levels.round_grid import RoundLevelFact, build_round_levels
 from auto_trade.levels.swing import SwingLevelFacts, build_swing_levels
 from auto_trade.observe.health import DataHealthState
+from auto_trade.observe.horizons import PIVOT_K, STRUCTURE, bars_for
 from auto_trade.observe.models import SymbolSnapshot, Timeframe
 from auto_trade.observe.quality import FieldQuality
 
@@ -39,14 +41,23 @@ from auto_trade.observe.quality import FieldQuality
 # weapon-roster changes therefore moved VPVR/SWING/round-grid geometry even though no
 # level policy changed.  Pin the pre-warm-up structural horizons explicitly: fetch may
 # carry a wider recursive-indicator prefix, but structure keeps its own suffix.
+#
+# 그 PIN 은 유지하되 **숫자의 출처가 바뀌었다**(U9-b2). 구 표는 TF 별로 손으로 적은 봉 수라
+# 시간으로 환산하면 8분(M1)~25.8일(H4)로 불균일했다 — 같은 "구조 창"이라는 이름이 TF 마다 전혀
+# 다른 구조를 보고 있었다는 뜻이다. 이제는 정책 ``horizons.STRUCTURE`` 의 **M(중기) 지평**에서
+# 파생한다: R3 최종표 "HH/HL structure 50/100/200 봉"의 가운데 값이라 어느 TF 에서도 같은 수의
+# 확정 스윙 다리를 본다(계급 = 봉단위 구조 관례라 봉 수가 TF 공통인 것이 정상이다).
 LEVEL_BOOK_STRUCTURAL_WINDOW_BARS: Mapping[Timeframe, int] = MappingProxyType(
     {
-        Timeframe.M1: 8,
-        Timeframe.M3: 31,
-        Timeframe.M5: 45,
-        Timeframe.M15: 105,
-        Timeframe.H1: 269,
-        Timeframe.H4: 155,
+        timeframe: bars_for(STRUCTURE[timeframe][1], timeframe)
+        for timeframe in (
+            Timeframe.M1,
+            Timeframe.M3,
+            Timeframe.M5,
+            Timeframe.M15,
+            Timeframe.H1,
+            Timeframe.H4,
+        )
     }
 )
 
@@ -55,6 +66,21 @@ def _structural_window(timeframe: Timeframe, candles: Sequence) -> tuple:
     limit = LEVEL_BOOK_STRUCTURAL_WINDOW_BARS.get(timeframe)
     series = tuple(candles)
     return series if limit is None else series[-limit:]
+
+
+def _swing_config(timeframe: Timeframe, config: LevelConfig) -> LevelConfig:
+    """그 TF 의 확정-피벗 반폭(k)을 정책에서 입혀 돌려준다.
+
+    피벗 k 는 "좌우 k 봉 확인" 이라는 **국소 기하**이고, TF 가 길수록 한 피벗이 대표하는 구조가
+    커서 k 가 커진다(R3 §3: 1m/3m 2 · 5m/15m 3 · 1h/4h 4). 구 구현은 전 TF 가 2 였다.
+    책이 스윙을 발행하는 TF 는 H1 이상뿐이므로(``_publishes_swing``) 실제로 움직이는 값은
+    H1/H4 의 4 이고, 08 레인의 피벗 소비자(payoff/adds 는 관리 M3 봉)는 ``PIVOT_K[M3]`` = 2 로
+    **종전과 같다** — 책과 08 이 같은 봉을 피벗이라 부른다는 불변식은 그대로다.
+    """
+    pivot_k = PIVOT_K.get(timeframe)
+    if pivot_k is None or pivot_k == config.swing_pivot_k:
+        return config
+    return replace(config, swing_pivot_k=pivot_k)
 
 
 def _book_quality(state: DataHealthState) -> LevelBookQuality:
@@ -418,7 +444,7 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
                 candles,
                 timeframe=timeframe.value,
                 watermark=snapshot.coherent_watermark,
-                config=config,
+                config=_swing_config(timeframe, config),
             ):
                 swing_role = (
                     LevelRole.SUPPORT if facts.price < mark_price else LevelRole.RESISTANCE

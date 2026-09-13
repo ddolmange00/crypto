@@ -24,15 +24,18 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Mapping, Optional, Sequence, Tuple
 
-from .horizons import TREND_ANGLE, bars_in
+from .horizons import TREND_ANGLE, HorizonResolution, bars_in, resolve
 from .models import CandleBar, Timeframe, timeframe_seconds
 
 __all__ = [
     "K_UI",
     "MIN_REGRESSION_BARS",
+    "REGRESSION_VERSION",
     "TrendAngle",
+    "TrendAngleReading",
     "hac_lag",
     "trend_angle",
+    "trend_angle_readings",
     "trend_angles",
     "window_bars",
 ]
@@ -45,7 +48,17 @@ K_UI = 1.0
 
 #: 표본 하한 — R3 §4: ``N < 30`` 이면 t-stat 금지(기술 통계로만). 그 아래는 아예 값을
 #: 만들지 않는다(그려 놓고 "참고용"이라고 적는 것은 숨김이지 판정이 아니다).
+#:
+#: ⚠️ 이 하한은 **회귀가 성립하는가**만 본다. "정책 지평을 실제로 채웠는가"는 별개이고
+#: :func:`trend_angle_readings` 가 :func:`horizons.resolve` 로 따로 판정한다 — 30봉만 보고
+#: 값을 믿으면 1m 30봉짜리 창이 S·M·L 세 지평의 값을 전부 내놓는다(A4 검수 실측).
 MIN_REGRESSION_BARS = 30
+
+#: 이 모듈의 **구현 상수** 판(K_UI · HAC lag 규칙 · 표본 하한). 지평 정책 digest
+#: (``horizons.policy_digest``)는 *표*만 덮으므로, 표가 그대로여도 여기 수식이 바뀌면 값이 바뀐다
+#: — 그러면 정체성이 변하지 않은 채 숫자만 움직이는 구멍이 생긴다(A4 검수 지적 2). 그래서
+#: 정책 버전을 정체성에 묶는 소비자는 이 값도 함께 묶는다(``TrendFacts.horizon_policy_version``).
+REGRESSION_VERSION = "regression.v1(k_ui=1.0,hac=bartlett_4n2_9,min_bars=30,axis=close_time)"
 
 
 @dataclass(frozen=True)
@@ -91,6 +104,13 @@ def hac_lag(n: int) -> int:
     """Newey–West Bartlett 절단 lag = ``floor(4 × (n/100)^(2/9))`` (표준 rule of thumb).
 
     금융 시계열 잔차는 자기상관·이분산이 있어 일반 OLS 표준오차가 t 를 부풀린다(R3 §4).
+
+    **lag 은 관측 순번 단위다(등간격 가정).** 회귀의 x 축은 실제 종결 시각이라 gap 이 있어도
+    기울기는 왜곡되지 않지만, HAC 의 "lag 1 = 한 봉 전"은 그 봉이 1분 전인지 10분 전인지
+    구분하지 않는다. 이것을 보정하지 않고 **사실에 적어 둔다**: :class:`TrendAngle` 의
+    ``span_seconds`` 와 ``bars_used`` 를 비교하면 창이 실제로 등간격이었는지 드러난다
+    (``span ≈ (bars_used - 1) × tf_seconds`` 이면 gap 없음). 시간-커널 HAC 로 바꾸는 것은
+    수식 변경이라 근거와 :data:`REGRESSION_VERSION` bump 가 함께 와야 한다.
     """
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValueError("HAC lag needs a positive sample size")
@@ -103,6 +123,15 @@ def window_bars(bars: Sequence[CandleBar], horizon_seconds: int) -> Tuple[Candle
     창 선택의 SSOT — :func:`trend_angle` 이 쓰는 바로 그 선택이라, 소비자가 "몇 봉이 실제로
     있었나"를 물을 때 같은 답을 얻는다. 마지막 종결봉보다 나중에 닫히는 입력(진행봉이 섞여
     들어온 경우)은 **제외**된다: 미래 봉은 어떤 지평에도 들어가지 않는다(no-lookahead).
+
+    **선택 규칙 = 종결 시각 기준 반개구간** ``(end - horizon, end]``. :func:`horizons.bars_in` 의
+    ``seconds // tf_seconds`` 와 두 규칙이 갈리는 유일한 자리는 지평이 TF 의 정수 배가 **아닐**
+    때다(1m 에서 7,199초 → ``bars_in`` 119 vs 여기 120: 120번째 봉의 종결이 구간 안이지만 그
+    봉의 시작은 구간 밖이다). 정책 표는 전부 정수 배라 오늘 라이브 차이는 0 이고, 이 규칙이
+    맞는 쪽이다 — 회귀의 관측 단위는 **종결 시각 한 점**이지 봉의 구간 전체가 아니기 때문이다.
+    비정수 배 지평을 도입하려면 ``bars_required``(정책 파생)와 ``bars_used``(여기)가 1 어긋나
+    ``resolve`` 가 ok 를 내주므로, 그 자리에서 규칙을 다시 정한다(테스트가 차이를 고정한다:
+    ``test_regression.py::test_window_bars_and_bars_in_agree_except_on_a_non_integer_horizon``).
     """
     if isinstance(horizon_seconds, bool) or not isinstance(horizon_seconds, int) or horizon_seconds <= 0:
         raise ValueError("horizon_seconds must be a positive integer")
@@ -215,3 +244,59 @@ def trend_angles(
         spec.role: trend_angle(bars, horizon_seconds=spec.seconds, tf=tf, atr=atr)
         for spec in TREND_ANGLE[tf]
     }
+
+
+@dataclass(frozen=True)
+class TrendAngleReading:
+    """한 역할(S/M/L)의 빗각 **판독** — 값과 "그 값을 낼 자격이 있었나"를 한 덩어리로.
+
+    :class:`TrendAngle` 만으로는 부족하다: 적합은 :data:`MIN_REGRESSION_BARS` 만 넘으면 성공하지만
+    정책 지평이 요구한 봉 수는 그보다 훨씬 클 수 있고, 그 차이를 소비자가 따로 비교하게 두면
+    "3일 창"이라 이름 붙은 146봉 적합이 조용히 통과한다 — 대표님이 지적한 14봉 결함과 **같은
+    형태**다. 그래서 자격 판정(:class:`~auto_trade.observe.horizons.HorizonResolution`)을 값
+    옆에 붙이고, 자격이 없으면 :attr:`angle` 을 아예 싣지 않는다(짧은 창으로 대체하지 않는다).
+    """
+
+    role: str
+    window: HorizonResolution
+    angle: Optional[TrendAngle]
+
+    def __post_init__(self) -> None:
+        if self.role not in ("S", "M", "L"):
+            raise ValueError(f"trend angle reading role must be S/M/L: {self.role!r}")
+        if self.window.seconds <= 0 or self.window.bars < 0:
+            raise ValueError("trend angle reading carries a malformed horizon resolution")
+        if self.angle is not None and self.window.status != "ok":
+            raise ValueError("an insufficient horizon must not carry an angle")
+        if self.angle is not None and self.angle.window_seconds != self.window.seconds:
+            raise ValueError("trend angle reading window must match the angle it carries")
+
+    @property
+    def status(self) -> str:
+        """``"ok"`` | ``"insufficient_history"`` — 판정의 단일 출처는 정책의 resolve 다."""
+        return self.window.status
+
+
+def trend_angle_readings(
+    bars: Sequence[CandleBar], *, tf: Timeframe, atr: Optional[float]
+) -> Tuple[TrendAngleReading, ...]:
+    """정책 S/M/L 3지평의 판독 — 자격 미달 지평은 **값 없이 사유만** 싣는다.
+
+    자격 = 그 지평이 이 TF 에서 요구하는 봉 수(:func:`horizons.bars_for`)를 창이 실제로 채웠고,
+    그 요구량 자체가 통계 하한을 넘을 것(:func:`horizons.resolve` 의 두 조건). 채우지 못한
+    지평은 ``status="insufficient_history"`` 로 남는다 — 짧은 창에서 억지로 적합한 숫자를
+    "그 지평의 빗각"이라 부르지 않는다.
+
+    지평이 정책에 없는 TF 는 ``KeyError`` 로 닫힌다(:func:`trend_angles` 와 같은 규율).
+    """
+    readings = []
+    for spec in TREND_ANGLE[tf]:
+        window = window_bars(bars, spec.seconds)
+        resolution = resolve(spec, tf, len(window))
+        angle = (
+            trend_angle(bars, horizon_seconds=spec.seconds, tf=tf, atr=atr)
+            if resolution.status == "ok"
+            else None
+        )
+        readings.append(TrendAngleReading(spec.role, resolution, angle))
+    return tuple(readings)

@@ -15,8 +15,11 @@ from auto_trade.app.scan import (
     ScanPipeline,
     _NETWORK_RETRY_MAX_ATTEMPTS,
     _derive_fetch_limits,
+    _derive_policy_window_bars,
     _derive_trend_ema_periods,
+    _non_policy_floor_bars,
 )
+from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.app.types import DEFAULT_SCAN_TIMEOUT_SECONDS, ScanReport, TickContext
 from auto_trade.app.types import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
@@ -147,29 +150,25 @@ def test_end_to_end_materializing_strategy_reaches_materialized() -> None:
 
 
 def test_derive_fetch_limits_matches_active_warmup_contract() -> None:
-    # The kline window is now derived from the active arsenal's CandleRequirements (each
-    # timeframe's max effective bars, folded with lookback params/offsets), floored for H1
-    # at the O5 VOL_SHOCK history and topped with the truncation margin. On the current
-    # arsenal the result must reproduce the recursive-indicator warm-up contract — and
-    # only those timeframes.  The final +5 remains a forming/watermark truncation margin,
-    # not indicator history.
+    # 창은 두 축의 max 다(U9-b2): ①선언된 소비자 요구(무기 CandleRequirement · O5 H1 floor ·
+    # cascade · manage · anchor) ②**시간 지평 정책**(``horizons.required_window_bars``).
+    # ②는 한 REST 응답의 행 상한(500)까지만 실리고, ①은 상한을 넘어도 그대로 요청된다
+    # (넘는데 자르면 그 소비자가 매 틱 조용히 굶는다). 마지막 +5 는 여전히 forming/watermark
+    # 절단 여유이지 지표 이력이 아니다.
     limits = _derive_fetch_limits(assemble_weapons())
 
     assert {tf.value: limits[tf] for tf in limits} == {
-        "3m": 146,
-        "5m": 145,
-        # B1 (2026-07-27): cascade floors in _derive_fetch_limits itself — M1 judged bar 3 + margin.
-        "1m": 8,
-        "15m": 146,
-        # 2026-08-10: 269 -> 500. The H1 floor is no longer only the VOL_SHOCK seed depth — the
-        # Hurst regime axis reads a pinned 480-return suffix and its band is derived from the null
-        # sigma measured at exactly that length, so the floor must guarantee it with headroom.
-        # 500 is also the top of Binance's cheapest kline weight tier, so the longer window costs
-        # no extra rate limit. Every other H1 organ is suffix-pinned (warmed ADX/ATR), so this
-        # lifts the Hurst window and the VOL_SHOCK seed depth and nothing else.
+        # 정책 요구가 한 페이지를 넘는 TF 는 페이지 상한에서 멈춘다 — 1m 2880 · 3m 2400 ·
+        # 5m 2016 · 15m 2016 · 1h 1440 봉이 정책 요구이고, 그 차이는 소비자가
+        # ``insufficient_history`` 로 기록한다(창 공급 = U9-b1 캔들 이력 저장소).
+        "1m": 500,
+        "3m": 500,
+        "5m": 500,
+        "15m": 500,
+        # H1 은 구 판(O5 Hurst 480-return pin + 여유 = 495 + margin)에서도 이미 500 이었다.
         "1h": 500,
-        # EMA warm-up 계약(quant S2-7, 2026-08-01): A6가 유일한 H4 선언자 — ema_lookback(50)=150 + margin 5.
-        "4h": 155,
+        # 4h 정책 요구(빗각 L = 60일 = 360봉) + margin 이 페이지 상한 아래라 그대로 실린다.
+        "4h": 365,
     }
     # H1 is always present (the O5 classifier needs it even if no weapon requires H1).
     assert Timeframe.H1 in limits
@@ -179,8 +178,9 @@ def test_narrow_weapon_bundle_keeps_manage_m3_floor() -> None:
     limits = _derive_fetch_limits(assemble_weapons(["A_pullback_swing"]))
 
     # A_pullback declares no M3 candles.  M3 still exists because manage owns that
-    # cadence independently of the selected opinion producer.
-    assert limits[Timeframe.M3] == 145
+    # cadence independently of the selected opinion producer. 정책 창이 그 위에 얹히므로
+    # 등식이 아니라 **하한**으로 잠근다 — 잠기는 성질은 "관리 창이 로스터로 사라지지 않는다"다.
+    assert limits[Timeframe.M3] >= MANAGE_CANDLE_WINDOW_BARS + CLOSED_BAR_FETCH_MARGIN
 
 
 def test_h4_floor_survives_a_bundle_with_no_h4_weapon() -> None:
@@ -195,7 +195,7 @@ def test_h4_floor_survives_a_bundle_with_no_h4_weapon() -> None:
 
     assert (
         limits[Timeframe.H4]
-        == MARKET_VIEW_H4_MIN_HISTORY_BARS + CLOSED_BAR_FETCH_MARGIN
+        >= MARKET_VIEW_H4_MIN_HISTORY_BARS + CLOSED_BAR_FETCH_MARGIN
     )
     # 소비자가 선언한 수요는 최소한 구조 EMA 쌍의 느린 쪽(50)을 예열해야 한다 — 그 EMA 가
     # 없으면 ``structure_direction`` 이 기권하고 바이어스는 다시 NEUTRAL 로 떨어진다.
@@ -212,8 +212,12 @@ def test_period_change_expands_the_same_fetch_contract_used_by_the_gate() -> Non
     changed = replace(base, strategy_registry=changed_registry)
 
     # ATR21 needs 210 warmed bars plus one trigger-exclusion bar, then the public
-    # collector requests five more rows for forming/watermark truncation.
-    assert _derive_fetch_limits(changed)[Timeframe.M15] == 216
+    # collector requests five more rows for forming/watermark truncation. 선언 요구는
+    # 정책 상한과 **독립**이므로(요구가 페이지보다 크면 페이지가 아니라 요구가 이긴다) 이
+    # 계약은 파생 함수에서 그대로 읽는다.
+    assert _derive_policy_window_bars(changed)[Timeframe.M15] >= 211
+    assert _non_policy_floor_bars(changed)[Timeframe.M15] == 211
+    assert _derive_fetch_limits(changed)[Timeframe.M15] >= 216
 
 
 def test_parameter_bound_trend_ema_demand_lifts_producer_periods_and_fetch_depth() -> None:

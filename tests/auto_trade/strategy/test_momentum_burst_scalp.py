@@ -348,7 +348,7 @@ def _watch_snapshot(snapshot, *, at, candles, mark: float):
             )
         },
         candles={Timeframe.M15: candles},
-        trend_facts={Timeframe.M15: build_trend_facts(candles)},
+        trend_facts={Timeframe.M15: build_trend_facts(candles, tf=Timeframe.M15)},
     )
 
 

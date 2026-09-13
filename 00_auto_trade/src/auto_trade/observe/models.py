@@ -20,7 +20,10 @@ from auto_trade.observe.health import (
 from auto_trade.observe.quality import Observed, ReceptionStatus
 from auto_trade.observe.source_fields import STREAM_SOURCE_NAME, validate_source_identity
 
-TREND_FACT_VERSION = "trend_fixed_suffix_v2"
+#: 빗각이 **정책 시간 지평**으로 옮겨간 판(U9-b2). v2 는 전 TF 공통 14봉 인덱스축 OLS 였고
+#: v3 는 ``observe/horizons`` 의 TF 별 S/M/L 초 선언 + 실제 timestamp 축 회귀다 — 같은 필드명이
+#: 다른 창을 뜻하므로 버전을 올린다(구 판 값과 섞여 풀링되면 그 자체가 오염이다).
+TREND_FACT_VERSION = "trend_policy_horizon_v3"
 BAR_FLOW_FACT_VERSION = "bar_flow_prior_baseline_v1"
 RANGE_VOL_FACT_VERSION = "range_vol_prior_baseline_v1"
 KINETICS_FACT_VERSION = "kinetics_time_horizon_v1"
@@ -312,6 +315,8 @@ _TIMEFRAME_SECONDS = {
     Timeframe.D1: 86400,
     Timeframe.W1: 604800,
 }
+#: 역방향 조회 — **같은 표에서 파생**한다(두 번째 표를 적는 순간 그것이 이원화다).
+_SECONDS_TO_TIMEFRAME = {seconds: tf for tf, seconds in _TIMEFRAME_SECONDS.items()}
 
 
 def timeframe_seconds(timeframe: Timeframe) -> int:
@@ -327,6 +332,23 @@ def timeframe_seconds(timeframe: Timeframe) -> int:
     if seconds is None:
         raise ValueError(f"timeframe has no fixed cadence length: {timeframe.value}")
     return seconds
+
+
+def timeframe_of(candles: Iterable["CandleBar"]) -> Optional[Timeframe]:
+    """봉 자체가 말하는 TF(``close_time - open_time``), 또는 판정 불가면 ``None``.
+
+    시간 지평 정책(``observe/horizons``)은 봉 수를 TF 로 나눠 파생하므로, TF 를 인자로 받지 못한
+    소비자도 **창을 보고** 자기 지평을 알 수 있어야 한다. 같은 ``_TIMEFRAME_SECONDS`` 표를 쓰므로
+    :func:`timeframe_seconds` 와 왕복이 정확하고(이원화 없음), 고정 cadence 가 없는 TF(MO1 등)는
+    표에 없어 자연히 ``None`` 이다. 창이 비었거나 cadence 가 섞였으면 ``None`` — 섞인 창에 하나의
+    TF 를 붙이는 것은 지어내기다(0-A).
+    """
+    spans = {
+        int((candle.close_time - candle.open_time).total_seconds()) for candle in candles
+    }
+    if len(spans) != 1:
+        return None
+    return _SECONDS_TO_TIMEFRAME.get(spans.pop())
 
 
 class MarketRegime(str, Enum):
@@ -1161,6 +1183,16 @@ class TrendFacts:
 
     ``slope_atr_per_bar`` is dimensionless (least-squares price slope per bar divided by
     the window's own Wilder ATR), so it is comparable across symbols and timeframes.
+
+    빗각 계약 (U9-b2, 대표님 2026-09-13 "1분봉 14개로 빗각을 그릴 수 없다"):
+
+    * ``angles`` / ``angle_windows`` = ``observe/horizons.TREND_ANGLE`` 의 S/M/L 세 **시간**
+      지평 판독과 그 지평의 보유량 판정. 키는 정책 역할 라벨("S"/"M"/"L")이다.
+    * ``slope_lookback`` / ``slope_atr_per_bar`` 는 이제 **M(중기) 지평**의 값이다 — 이름은
+      기존 소비자 호환을 위해 유지하되 뜻이 바뀌었다. ``slope_lookback`` 은 그 지평이 이 TF 에서
+      **요구하는** 봉 수(파생값)이고, 창이 모자라면 줄지 않는다: 대신 ``slope_atr_per_bar`` 가
+      ``None`` 으로 기권하고 ``angle_windows["M"].status`` 가 ``insufficient_history`` 라고
+      말한다. 짧은 창을 짧은 지평으로 바꿔치기하는 것(구 14봉)이 이 슬라이스가 없앤 결함이다.
     """
 
     ema_periods: Tuple[int, ...]
@@ -1170,6 +1202,15 @@ class TrendFacts:
     prior_ema_values: Tuple[Optional[float], ...] = ()
     formula_version: str = TREND_FACT_VERSION
     cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST
+    #: 정책 S/M/L 빗각 판독(``observe/regression.TrendAngleReading``), 짧은→긴 순서.
+    #: ``Mapping`` 이 아니라 **튜플**인 이유 둘: ``MappingProxyType`` 은 ``dataclasses.asdict``
+    #: 에 넣을 수 없고(evidence digest 가 그 경로로 이 사실을 해시한다), 역할 라벨이 판독 안에
+    #: 이미 들어 있어 별도 키가 중복이기 때문이다. 역할로 찾을 때는 :meth:`angle` 을 쓴다.
+    angles: Tuple["object", ...] = ()
+    #: 이 사실이 선 TF 값(``"15m"`` 등). 지평은 TF 없이는 뜻이 없으므로 값과 함께 싣는다.
+    timeframe: Optional[str] = None
+    #: 산출에 쓴 지평 정책의 버전(``horizons.POLICY_VERSION``). 정책이 움직이면 값도 움직인다.
+    horizon_policy_version: str = ""
 
     def __post_init__(self) -> None:
         periods = tuple(self.ema_periods)
@@ -1204,11 +1245,31 @@ class TrendFacts:
         cutoff = self.cutoff_policy.strip()
         if not version or not cutoff:
             raise ValueError("trend facts formula_version and cutoff_policy must be non-empty")
+        angles = tuple(self.angles)
+        roles = tuple(getattr(reading, "role", None) for reading in angles)
+        # 역할은 정책 라벨이고 **순서가 계약**이다(짧은→긴). 순서가 흔들리면 "M 지평"을 읽는
+        # 소비자가 다른 창을 받아 들고도 모른다 — 구 14봉 결함과 같은 계열의 조용한 치환이다.
+        if roles != tuple(label for label in ("S", "M", "L") if label in roles):
+            raise ValueError("trend facts angle readings must be the S/M/L policy roles in order")
+        if len(set(roles)) != len(roles):
+            raise ValueError("trend facts angle readings must not repeat a role")
         object.__setattr__(self, "ema_periods", periods)
         object.__setattr__(self, "ema_values", values)
         object.__setattr__(self, "prior_ema_values", prior_values)
         object.__setattr__(self, "formula_version", version)
         object.__setattr__(self, "cutoff_policy", cutoff)
+        object.__setattr__(self, "angles", angles)
+
+    def angle(self, role: str):
+        """그 역할의 빗각 판독, 또는 이 사실이 그 지평을 싣지 않았으면 ``None``.
+
+        ``None`` 은 "이 사실에 그 지평이 없다"이고, 판독이 있는데 값이 없는 경우(창 부족)는
+        판독의 ``status``/``angle`` 이 말한다 — 둘을 한 값으로 뭉개지 않는다.
+        """
+        for reading in self.angles:
+            if getattr(reading, "role", None) == role:
+                return reading
+        return None
 
     def ema(
         self, period: int, *, cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST

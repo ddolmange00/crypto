@@ -4728,8 +4728,25 @@ def _range_vol_kr(raw: str | None) -> list[dict]:
     return rows
 
 
+#: 지평 라벨용 — 초를 사람이 읽는 기간으로. 표에 "12h"·"3일"이 보여야 "이 빗각이 무슨 시간을
+#: 본 것인가"가 한 눈에 들어온다(봉 수만 보이면 TF 마다 다른 시간을 같은 숫자로 읽게 된다).
+def _horizon_label(seconds: object) -> str:
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or seconds <= 0:
+        return "—"
+    hours = float(seconds) / 3600.0
+    if hours < 24:
+        return f"{hours:g}h"
+    days = hours / 24.0
+    return f"{days:g}일" if days < 30 else f"{days / 30.0:g}개월"
+
+
 def _trend_kr(raw: str | None) -> list[dict]:
-    """저장된 per-TF EMA/slope fact를 재계산 없이 UI 형상으로 옮긴다."""
+    """저장된 per-TF EMA/빗각 fact를 재계산 없이 UI 형상으로 옮긴다.
+
+    빗각은 이제 정책 S/M/L 3지평이다(U9-b2). 하나만 보여주면 "짧은 지평은 되는데 긴 지평은
+    이력이 모자라 기권"이라는 오늘의 실제 상태가 화면에서 사라진다 — 그래서 세 지평을
+    ``status`` 와 함께 싣는다(빈칸을 숨기지 않고 사유를 표시한다).
+    """
     try:
         data = json.loads(raw or "{}") or {}
     except Exception:
@@ -4740,11 +4757,28 @@ def _trend_kr(raw: str | None) -> list[dict]:
     for tf in TF_ORDER:
         cell = data.get(tf)
         if isinstance(cell, dict):
+            angles_raw = cell.get("angles")
+            angles = []
+            if isinstance(angles_raw, dict):
+                for role in ("S", "M", "L"):
+                    reading = angles_raw.get(role)
+                    if not isinstance(reading, dict):
+                        continue
+                    angles.append({
+                        "role": role,
+                        "status": reading.get("status"),
+                        "horizon": _horizon_label(reading.get("seconds")),
+                        "bars_required": reading.get("bars_required"),
+                        "bars_used": reading.get("bars_used"),
+                        "slope_atr_per_bar": reading.get("slope_atr_per_bar"),
+                        "t_stat": reading.get("t_stat"),
+                    })
             rows.append({
                 "tf": tf, "ema": cell.get("ema") or {},
                 "slope_lookback": cell.get("slope_lookback"),
                 "slope_atr_per_bar": cell.get("slope_atr_per_bar"),
                 "window_bars": cell.get("window_bars"),
+                "angles": angles,
             })
     return rows
 

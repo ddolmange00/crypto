@@ -95,6 +95,7 @@ from auto_trade.levels.models import LevelBook
 from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.strategy.requirements import effective_candle_bars
 from auto_trade.strategy.spec import DerivedOrgan
+from auto_trade.observe.horizons import required_window_bars
 from auto_trade.observe.indicators import (
     DEFAULT_EMA_STACK_PERIODS,
     TREND_ATR_PERIOD,
@@ -538,6 +539,28 @@ def _summarize_trend(snapshot: SymbolSnapshot) -> Optional[dict]:
             "slope_lookback": facts.slope_lookback,
             "slope_atr_per_bar": facts.slope_atr_per_bar,
             "window_bars": len(snapshot.candles.get(timeframe, ())),
+            # 정책 S/M/L 빗각. ``slope_*`` 는 M 하나의 거울이므로, 셋을 함께 기록해야 나중에
+            # "짧은 지평은 되는데 긴 지평이 안 됐다"를 원장에서 읽을 수 있다. status 는 왜
+            # 비었는지를 말한다 — null 만 남기면 부족과 무자료가 구분되지 않는다.
+            "horizon_policy_version": facts.horizon_policy_version,
+            "angles": {
+                reading.role: {
+                    "status": reading.status,
+                    "seconds": reading.window.seconds,
+                    "bars_required": reading.window.bars,
+                    "bars_available": reading.window.bars_available,
+                    "bars_used": None if reading.angle is None else reading.angle.bars_used,
+                    "slope_atr_per_bar": (
+                        None if reading.angle is None else reading.angle.slope_atr_per_bar
+                    ),
+                    "beta_log_per_hour": (
+                        None if reading.angle is None else reading.angle.beta_log_per_hour
+                    ),
+                    "t_stat": None if reading.angle is None else reading.angle.t_stat,
+                    "r2": None if reading.angle is None else reading.angle.r2,
+                }
+                for reading in facts.angles
+            },
         }
         for timeframe, facts in sorted(
             snapshot.trend_facts.items(), key=lambda item: item[0].value
@@ -605,18 +628,23 @@ def _default_clock() -> Tuple[datetime, float]:
     return datetime.now(timezone.utc), time.monotonic()
 
 
-def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
-    """Per-timeframe kline fetch limit derived from the assembled arsenal (layer-clean:
-    capture must not know the strategy layer, so the scheduler folds it here and injects
-    the result into ``build_symbol_frame``).
+#: 한 kline 응답이 실어 오는 행의 상한 — venue 사실이지 우리 다이얼이 아니다. 500 은 Binance 의
+#: 가장 싼 weight 구간의 꼭대기이고(limit<=500 = weight 2, 501..1000 = weight 5), 저장소가 이미
+#: 그 경계에 맞춰 설계돼 있다(``observe/capture.O5_H1_MIN_HISTORY_BARS`` = 495 + margin = 500).
+#:
+#: ⚠️ 이 상한이 **정책이 요구하는 창보다 짧다**(예: 1m 정책 요구 2880 vs 한 응답 500). 그것은
+#: REST 한 페이지로는 시간 지평을 채울 수 없다는 사실이지 지평을 줄일 이유가 아니다 — 창 공급은
+#: 캔들 이력 저장소(U9-b1)의 일이고, 그때까지 모자란 지평은 각 소비자가
+#: ``insufficient_history`` 로 **기록**한다(숨기지 않는다, §3-O⑤). 요구량 자체는
+#: :func:`_derive_policy_window_bars` 가 줄이지 않고 그대로 싣는다.
+KLINE_RESPONSE_MAX_BARS = 500
 
-    For each timeframe the limit is the maximum closed-bar requirement any ACTIVE weapon
-    declares — ``CandleRequirement.minimum_bars`` folded with any ``lookback_parameter`` +
-    ``lookback_offset`` (the same effective-bars rule the requirement gate applies,
-    strategy/requirements.py:71-77) — floored for H1 at the O5 VOL_SHOCK history
-    (``O5_H1_MIN_HISTORY_BARS``) and topped with the still-forming-bar margin
-    (``CLOSED_BAR_FETCH_MARGIN``). A future weapon that raises a timeframe's requirement
-    lifts the fetched window automatically.
+
+def _non_policy_floor_bars(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
+    """정책 밖 소비자가 선언한 TF 별 floor(봉) — 무기 요구 + 이 트리의 고정 suffix 들.
+
+    정책(``observe/horizons``)은 이들을 알지 못한다(계층 역전 방지). 대신 여기서 모아
+    :func:`horizons.required_window_bars` 에 넘기므로 max 산술은 여전히 **한 곳**이다.
 
     The unconditional floors are the windows a NON-weapon consumer owns, each declared by that
     consumer and applied here so the arsenal roster cannot silently starve it: H1 (the O5
@@ -667,10 +695,56 @@ def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
     per_timeframe[Timeframe.H4] = max(
         per_timeframe.get(Timeframe.H4, 0), MARKET_VIEW_H4_MIN_HISTORY_BARS
     )
+    return MappingProxyType(per_timeframe)
+
+
+def _derive_policy_window_bars(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
+    """이 배치가 **실제로 요구하는** TF 별 종결봉 수(margin 전, 공급 상한과 무관).
+
+    시간 지평 정책 + 표본 기준선 + 위 non-policy floor 를 :func:`horizons.required_window_bars`
+    한 곳에서 접는다. 캔들 이력 저장소(U9-b1)가 서빙해야 할 창이 바로 이 값이고,
+    :func:`_derive_fetch_limits` 는 여기에 margin 을 더한 뒤 한 REST 응답이 감당하는 만큼만
+    자른다 — 잘린 사실은 값이 아니라 각 소비자의 ``insufficient_history`` 로 드러난다.
+    """
+    floors = _non_policy_floor_bars(assembly)
     return MappingProxyType(
         {
-            timeframe: bars + CLOSED_BAR_FETCH_MARGIN
-            for timeframe, bars in per_timeframe.items()
+            timeframe: required_window_bars(timeframe, floor_bars=(bars,))
+            for timeframe, bars in floors.items()
+        }
+    )
+
+
+def _derive_fetch_limits(assembly: WeaponAssembly) -> Mapping[Timeframe, int]:
+    """Per-timeframe kline fetch limit derived from the assembled arsenal (layer-clean:
+    capture must not know the strategy layer, so the scheduler folds it here and injects
+    the result into ``build_symbol_frame``).
+
+    창 요구량은 :func:`_derive_policy_window_bars` 가 **한 함수**에서 접는다(시간 지평 정책 +
+    표본 기준선 + 무기/고정 소비자 floor). 여기서는 거기에 아직 닫히지 않은 봉의 여유
+    (``CLOSED_BAR_FETCH_MARGIN``)를 더한 뒤 한 REST 응답이 실어 오는 행
+    (:data:`KLINE_RESPONSE_MAX_BARS`)까지만 남긴다.
+
+    **상한은 정책 지평 몫에만 걸린다** — 무기·O5·cascade·manage·anchor 가 *선언한* floor 는
+    페이지 상한보다 커도 그대로 요청한다. 그렇지 않으면 "요구는 605봉인데 500봉만 받아와
+    매 틱 요구사항 게이트에서 조용히 탈락"하는 굶김이 생긴다(§3-O② silent fallback). 즉
+    선언된 소비자 요구는 이 슬라이스 이전과 **바이트 단위로 같은 창**을 받고, 시간 지평은
+    한 페이지가 허용하는 만큼 얹힌다.
+
+    자르는 것이 지평을 줄이는 것은 아니다 — 요구량은 정책이 그대로 들고 있고, 잘려 짧아진
+    창은 소비자가 ``insufficient_history`` 로 기록한다(``TrendFacts.angles``,
+    ``BarFlowFacts.lookback``, ``RangeVolFacts.samples``). 창을 실제로 채우는 일은 캔들 이력
+    저장소(U9-b1)의 몫이며, 그 저장소가 요청해야 할 값이 :func:`_derive_policy_window_bars` 다.
+    """
+    declared = _non_policy_floor_bars(assembly)
+    required = _derive_policy_window_bars(assembly)
+    return MappingProxyType(
+        {
+            timeframe: max(
+                min(bars + CLOSED_BAR_FETCH_MARGIN, KLINE_RESPONSE_MAX_BARS),
+                declared[timeframe] + CLOSED_BAR_FETCH_MARGIN,
+            )
+            for timeframe, bars in required.items()
         }
     )
 
@@ -873,7 +947,19 @@ class ScanPipeline:
         self._evaluator = StrategyEvaluator(assembly.detectors)
         # Derived once from the assembled arsenal (immutable per pipeline): the per-tick
         # kline window that auto-tracks the active weapons' bar requirements + O5 floor.
-        self._fetch_limits = _derive_fetch_limits(assembly)
+        # U9-b1 x U9-b2 seam: when the candle history store serves the windows, the engine asks for
+        # the FULL policy requirement (time horizons + sample baselines + declared floors, margin
+        # added) — the store's cold sync caps its own REST request (``SYNC_MAX_LIMIT``) and the
+        # backfill lane fills the rest, so a short store window is recorded as ``insufficient_history``
+        # by each consumer rather than silently narrowed here. Without a store (REST-only path) the
+        # request must fit one response, so the page-capped map applies.
+        if candle_history is not None:
+            self._fetch_limits = MappingProxyType({
+                timeframe: bars + CLOSED_BAR_FETCH_MARGIN
+                for timeframe, bars in _derive_policy_window_bars(assembly).items()
+            })
+        else:
+            self._fetch_limits = _derive_fetch_limits(assembly)
         self._trend_ema_periods = _derive_trend_ema_periods(assembly)
 
     def _refresh_event_window(self) -> Optional[EventWindowFact]:

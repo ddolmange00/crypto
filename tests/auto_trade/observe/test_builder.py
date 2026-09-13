@@ -8,7 +8,7 @@ import pytest
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import DataHealthState, FieldRequirement
 from auto_trade.observe.indicators import (
-    BAR_FLOW_LOOKBACK,
+    bar_flow_lookback,
     DEFAULT_EMA_STACK_PERIODS,
     build_bar_flow_facts,
     ema_stack,
@@ -286,18 +286,20 @@ def _flow_snapshot(bars: tuple[CandleBar, ...] = ()):
 
 
 def test_builder_mounts_per_timeframe_bar_flow_facts_over_the_truncated_window() -> None:
-    snapshot = _flow_snapshot()
+    # 60봉 = 정책 CVD 지평(50봉) + 여유. 39봉이던 구 fixture 는 지평이 ATR 기간(14)에 묶여 있을
+    # 때만 통했다 — 창을 지평에 맞춰 늘리지, 지평을 창에 맞춰 줄이지 않는다.
+    snapshot = _flow_snapshot(_flow_ramp_bars(60))
     facts = snapshot.bar_flow_facts[Timeframe.H1]
 
     # A fact per timeframe with candles — the same mount contract as the DC-4 trend block.
     assert set(snapshot.bar_flow_facts) == set(snapshot.candles)
     assert isinstance(facts, BarFlowFacts)
     # Derived from the SAME closed window the snapshot exposes (never the raw fetch).
-    assert facts == build_bar_flow_facts(snapshot.candles[Timeframe.H1])
-    assert facts.lookback == BAR_FLOW_LOOKBACK
+    assert facts == build_bar_flow_facts(snapshot.candles[Timeframe.H1], tf=Timeframe.H1)
+    assert facts.lookback == bar_flow_lookback(Timeframe.H1)
     assert facts.delta_ratio is not None and facts.delta_z is not None
     assert facts.cvd_slope is not None and facts.divergence is not None
-    # The z's sample size is the truncated window minus the newest bar (39 closed bars here).
+    # The z's sample size is the truncated window minus the newest bar.
     assert facts.delta_z_baseline_bars == len(snapshot.candles[Timeframe.H1]) - 1
 
 
@@ -316,14 +318,14 @@ def test_builder_bar_flow_facts_follow_the_watermark_truncation() -> None:
     kept = snapshot.candles[Timeframe.H1]
     assert len(kept) == 38
     # The truncated bar must not reach the flow reads (that would be a lookahead read).
-    assert snapshot.bar_flow_facts[Timeframe.H1] == build_bar_flow_facts(kept)
-    assert snapshot.bar_flow_facts[Timeframe.H1] != build_bar_flow_facts(bars)
+    assert snapshot.bar_flow_facts[Timeframe.H1] == build_bar_flow_facts(kept, tf=Timeframe.H1)
+    assert snapshot.bar_flow_facts[Timeframe.H1] != build_bar_flow_facts(bars, tf=Timeframe.H1)
 
 
 def test_builder_bar_flow_facts_abstain_on_a_window_without_taker_aggregates() -> None:
     facts = _ramp_snapshot().bar_flow_facts[Timeframe.H1]
 
-    assert facts.lookback == BAR_FLOW_LOOKBACK
+    assert facts.lookback == bar_flow_lookback(Timeframe.H1)
     assert (facts.delta_ratio, facts.delta_z, facts.cvd_slope, facts.divergence) == (
         None,
         None,

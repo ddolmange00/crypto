@@ -29,7 +29,7 @@ from auto_trade.observe.indicators import build_bar_flow_facts
 from auto_trade.manage.models import Priority, Situation
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.manage.priority import _POLICY
-from auto_trade.observe.models import CandleBar
+from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.strategy.models import Side
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
@@ -75,15 +75,22 @@ def _bar(idx: int, o: float, h: float, low: float, c: float, vol: float) -> Cand
     )
 
 
-def _bearish_reversal_htf(*, last_volume: float = 300.0, filler_volume: float = 100.0):
-    """25 HTF bars: 22 flat filler + a bull bar + a bearish-engulfing trigger on expanded volume.
+def _bearish_reversal_htf(
+    *, last_volume: float = 300.0, filler_volume: float = 100.0, filler_bars: int = 23
+):
+    """HTF bars: flat filler + a bull bar + a bearish-engulfing trigger on expanded volume.
 
     ``directional_reversal_pattern(.., Side.SHORT)`` fires on the engulfing (bearish reversal against a
-    LONG); the last bar's volume >> the prior mean satisfies the expansion gate.
+    LONG); the last bar's volume >> the prior mean satisfies the expansion gate. ``filler_bars`` 는
+    창 길이를 늘리는 손잡이다(정책 지평을 재는 테스트가 창을 키우기 위해 쓴다).
     """
-    bars = [_bar(i, 100.0, 100.5, 99.5, 100.0, filler_volume) for i in range(23)]
-    bars.append(_bar(23, 100.0, 104.5, 99.8, 104.0, filler_volume))  # bull body 100->104
-    bars.append(_bar(24, 105.0, 105.2, 98.5, 99.0, last_volume))  # bear engulfs: open>=104, close<=100
+    bars = [_bar(i, 100.0, 100.5, 99.5, 100.0, filler_volume) for i in range(filler_bars)]
+    bars.append(
+        _bar(filler_bars, 100.0, 104.5, 99.8, 104.0, filler_volume)
+    )  # bull body 100->104
+    bars.append(
+        _bar(filler_bars + 1, 105.0, 105.2, 98.5, 99.0, last_volume)
+    )  # bear engulfs: open>=104, close<=100
     return bars
 
 
@@ -453,7 +460,9 @@ def _with_flow(bars, *, buy_share: float):
 
 
 def test_reversal_carries_the_record_only_bar_flow_companion() -> None:
-    bars = _with_flow(_bearish_reversal_htf(), buy_share=0.3)
+    # 창을 정책 CVD 지평(H1 = 50봉) 위로 늘린다 — 25봉이던 구 픽스처는 지평이 ATR 기간(14)에
+    # 묶여 있을 때만 CVD 를 냈다. 창을 지평에 맞추지, 지평을 창에 맞추지 않는다.
+    bars = _with_flow(_bearish_reversal_htf(filler_bars=48), buy_share=0.3)
     facts = _reversal(
         _frame(),
         htf_candles=bars,
@@ -466,7 +475,7 @@ def test_reversal_carries_the_record_only_bar_flow_companion() -> None:
     companions = [ref for ref in fact.evidence_refs if ref.startswith("bar_flow:")]
     assert companions == list(bar_flow_evidence(bars))
     # The companion quotes the observe organ verbatim (one derivation, no manage-local dialect).
-    observed = build_bar_flow_facts(bars)
+    observed = build_bar_flow_facts(bars, tf=Timeframe.M3)
     assert observed.delta_ratio is not None
     assert f"ratio={observed.delta_ratio:.6g}" in companions[0]
     assert "cvd_slope=" in companions[0]

@@ -288,6 +288,8 @@ def build_symbol_snapshot(
         trend_facts={
             timeframe: build_trend_facts(
                 series,
+                # 지평이 시간 선언이므로 TF 없이는 봉 수가 나오지 않는다(horizons.bars_for).
+                tf=timeframe,
                 ema_periods=(
                     trend_ema_periods[timeframe]
                     if trend_ema_periods is not None and timeframe in trend_ema_periods
@@ -299,7 +301,7 @@ def build_symbol_snapshot(
         # Same window, same anti-lookahead guarantee as the trend block above: the per-bar taker
         # delta / CVD reads are derived from the truncated closed candles, never the raw fetch.
         bar_flow_facts={
-            timeframe: build_bar_flow_facts(series)
+            timeframe: build_bar_flow_facts(series, tf=timeframe)
             for timeframe, series in closed_candles.items()
         },
         # Same window, same anti-lookahead guarantee as the two blocks above: the OHLC range-volatility

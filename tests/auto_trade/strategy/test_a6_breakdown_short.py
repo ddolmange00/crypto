@@ -285,7 +285,7 @@ def _snapshot(
         fields=fields,
         candles=candles,
         trend_facts={
-            timeframe: build_trend_facts(series)
+            timeframe: build_trend_facts(series, tf=timeframe)
             for timeframe, series in candles.items()
         },
         data_health=DataHealth(DataHealthState.HEALTHY),
@@ -323,7 +323,7 @@ def _reflect_snapshot(snapshot, axis=200.0):
         candles=candles,
         fields=fields,
         trend_facts={
-            timeframe: build_trend_facts(series)
+            timeframe: build_trend_facts(series, tf=timeframe)
             for timeframe, series in candles.items()
         },
     )

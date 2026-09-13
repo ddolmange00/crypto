@@ -69,6 +69,11 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence, T
 from auto_trade.app.venue_bracket import EXCHANGE_INFO_PATH
 from auto_trade.infra.config import CORE_SYMBOLS
 from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
+from auto_trade.observe.horizons import (
+    POLICY_VERSION as HORIZON_POLICY_VERSION,
+    policy_digest as horizon_policy_digest,
+)
+from auto_trade.observe.regression import REGRESSION_VERSION
 from auto_trade.observe.models import Timeframe
 from auto_trade.observe.sources.base import PublicRestTransport
 from auto_trade.observe.sources.urllib_transport import (
@@ -246,6 +251,37 @@ DEFAULT_KLINE_INTERVALS: Tuple[str, ...] = (
     Timeframe.H1.value,
     Timeframe.H4.value,
 )
+
+#: **kline 요구 세트의 정체** = 어떤 TF 를(위 목록) 어느 **시간 지평 정책**으로 소비하느냐.
+#: TF 목록만으로는 부족하다: 같은 1m 파티션이라도 정책이 2시간 창을 요구하느냐 2일 창을
+#: 요구하느냐에 따라 엔진이 잘라 쓰는 창이 달라지고, 그 차이는 성적표를 바꾼다(U9-b2).
+#: 정책이 움직이면 이 값이 움직이고, 그것을 기록한 번들은 **사유와 함께 거부**된다
+#: (:func:`refuse_stale_kline_requirement_set`).
+#: ``REGRESSION_VERSION`` 도 함께 묶는다: 정책 *표*가 그대로여도 회귀 구현(K_UI·HAC 규칙·표본
+#: 하한)이 바뀌면 같은 창에서 다른 숫자가 나온다(A4 검수 지적 2).
+KLINE_REQUIREMENT_SET_VERSION: str = (
+    f"{HORIZON_POLICY_VERSION}+{horizon_policy_digest()[:12]}"
+    f"+tf{len(DEFAULT_KLINE_INTERVALS)}+{REGRESSION_VERSION}"
+)
+
+
+def refuse_stale_kline_requirement_set(recorded: Optional[str]) -> None:
+    """기록된 요구 세트가 **현행과 다르면** 사유를 적어 거부한다.
+
+    ``None`` = 이 필드가 생기기 전에 만들어진 번들이다. 그 바이트는 여전히 유효하다(아카이브
+    파티션은 지평 정책과 무관하다) — 그래서 거부하지 않는다. 거부는 "정책 A 로 계획된 번들을
+    정책 B 의 엔진으로 재생하려는" 명시적 불일치에만 발동한다: 그때는 같은 데이터가 다른 창을
+    낳으므로 두 성적표를 같은 이름 아래 둘 수 없다.
+    """
+    if recorded is None or recorded == KLINE_REQUIREMENT_SET_VERSION:
+        return
+    raise ValueError(
+        "dataset was planned under kline requirement set "
+        f"{recorded!r} but this engine's horizon policy is "
+        f"{KLINE_REQUIREMENT_SET_VERSION!r} — the same partitions would be sliced into "
+        "different analysis windows, so the two runs are not comparable "
+        "(rebuild the dataset manifest or pin the engine to the recorded policy)"
+    )
 
 _ALLOWED_ARCHIVE_PATH_RE = re.compile(
     r"^" + re.escape(ARCHIVE_OBJECT_PREFIX) + r"/(?:" + _DAILY + r"|" + _MONTHLY + r")/"
@@ -704,10 +740,19 @@ class DatasetManifest:
     excluded_series: Tuple[str, ...] = ()
     captured_depth: Optional[CapturedDepthFile] = None
     captured_funding: Optional[CapturedFundingFile] = None
+    #: 이 번들을 계획한 **kline 요구 세트**(:data:`KLINE_REQUIREMENT_SET_VERSION`). 가산 optional
+    #: 이라 구 manifest(``None``)의 기록 digest 는 바이트 단위로 그대로다 — 그 바이트가 여전히
+    #: 유효하기 때문이다(아카이브 파티션은 지평 정책과 무관하다). 기록된 값이 현행과 **다르면**
+    #: 그때만 거부한다(:func:`refuse_stale_kline_requirement_set`).
+    kline_requirement_set: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.dataset_id.strip():
             raise ValueError("dataset_id must be non-empty")
+        if self.kline_requirement_set is not None and not str(
+            self.kline_requirement_set
+        ).strip():
+            raise ValueError("kline_requirement_set must be non-empty when recorded")
         if self.manifest_version != MANIFEST_VERSION:
             raise ValueError(f"unsupported manifest version: {self.manifest_version}")
         object.__setattr__(self, "intervals", tuple(self.intervals))
@@ -763,6 +808,10 @@ class DatasetManifest:
         if self.excluded_series:
             # 같은 규율: 제외가 없으면 키가 없다 = 구 manifest 의 기록 digest 가 그대로 통과한다.
             document["excluded_series"] = list(self.excluded_series)
+        if self.kline_requirement_set is not None:
+            # 같은 가산 규율. 요구 세트가 바뀌면 같은 파티션이 다른 창으로 잘리므로 **다른 런**이고,
+            # digest 가 그것을 말해야 한다(구 manifest 는 키가 없어 digest 불변).
+            document["kline_requirement_set"] = self.kline_requirement_set
         if self.captured_depth is not None:
             document["captured_depth"] = self.captured_depth.as_payload()
         if self.captured_funding is not None:
@@ -812,6 +861,7 @@ class DatasetManifest:
             excluded_series=self.excluded_series,
             captured_depth=self.captured_depth,
             captured_funding=self.captured_funding,
+            kline_requirement_set=self.kline_requirement_set,
         )
 
     @property
@@ -842,6 +892,8 @@ class DatasetManifest:
             document["captured_depth"] = self.captured_depth.as_payload()
         if self.captured_funding is not None:
             document["captured_funding"] = self.captured_funding.as_payload()
+        if self.kline_requirement_set is not None:
+            document["kline_requirement_set"] = self.kline_requirement_set
         return document
 
     @classmethod
@@ -878,6 +930,11 @@ class DatasetManifest:
                             else CapturedDepthFile.from_payload(document["captured_depth"])),
             captured_funding=(None if document.get("captured_funding") is None
                               else CapturedFundingFile.from_payload(document["captured_funding"])),
+            kline_requirement_set=(
+                None
+                if document.get("kline_requirement_set") is None
+                else str(document["kline_requirement_set"])
+            ),
         )
         recorded = str(document.get("digest", ""))
         if recorded and recorded != manifest.digest:
@@ -1239,6 +1296,9 @@ def download_dataset(
         files=tuple(entries),
         exchange_info=snapshot,
         excluded_series=spec.excluded_series,
+        # 계획 시점의 지평 정책을 번들에 **적어 둔다** — 나중에 정책이 움직이면 이 값이
+        # 불일치를 말하고, 말하지 못하면 같은 파티션이 조용히 다른 창으로 채점된다.
+        kline_requirement_set=KLINE_REQUIREMENT_SET_VERSION,
     )
     manifest.write(
         dataset_root / MANIFEST_FILENAME,

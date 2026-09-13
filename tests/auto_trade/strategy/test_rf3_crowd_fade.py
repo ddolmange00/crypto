@@ -174,7 +174,7 @@ def _snapshot(
         candles={Timeframe.M15: series},
         # The organ the builder derives in production (observe/builder.py) over exactly
         # the closed window the snapshot exposes — same call, same window.
-        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(series)},
+        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(series, tf=Timeframe.M15)},
         data_health=DataHealth(DataHealthState.HEALTHY),
         market_conditions=MarketConditionSet(regime, frozenset(), ("fixture",), NOW, 1),
     )
@@ -271,7 +271,7 @@ def test_missing_bar_flow_organ_abstains_without_running_detector() -> None:
     snapshot = replace(
         snapshot,
         candles={Timeframe.M15: plain},
-        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(plain)},
+        bar_flow_facts={Timeframe.M15: build_bar_flow_facts(plain, tf=Timeframe.M15)},
     )
     opinions = _evaluate_with(probe, snapshot)
 
@@ -518,7 +518,7 @@ def test_the_stale_taker_bucket_no_longer_decides_the_fade() -> None:
 def test_detection_records_the_bar_aligned_flow_it_confirmed_on() -> None:
     snapshot = _snapshot(fields=_short_fields())
     detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
-    observed = build_bar_flow_facts(snapshot.candles[Timeframe.M15])
+    observed = build_bar_flow_facts(snapshot.candles[Timeframe.M15], tf=Timeframe.M15)
 
     assert detection.facts["bar_flow_delta_z"] == pytest.approx(observed.delta_z)
     assert detection.facts["bar_flow_delta_ratio"] == pytest.approx(observed.delta_ratio)

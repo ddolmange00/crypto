@@ -34,6 +34,7 @@ from auto_trade.levels.models import (
 from auto_trade.levels.query import level_precision
 from auto_trade.levels.swing import build_swing_levels
 from auto_trade.observe.health import DataHealth, DataHealthState
+from auto_trade.observe.horizons import PIVOT_K
 from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.models import (
     CandleBar,
@@ -155,7 +156,7 @@ def _snapshot(*, regime, m15, h1=None, mark=None):
         fields={"mark": observed},
         candles=candles,
         trend_facts={
-            timeframe: build_trend_facts(series)
+            timeframe: build_trend_facts(series, tf=timeframe)
             for timeframe, series in candles.items()
         },
         data_health=DataHealth(DataHealthState.HEALTHY),
@@ -582,14 +583,24 @@ def _h1_swing_window(touch_prices, *, filler_high, base_low_offset=40.0):
             volume=100.0,
         )
 
+    # filler 수 = 그 TF 의 **정책** 확정 반폭(``horizons.PIVOT_K[H1]``). 리터럴 3 을 두면 정책이
+    # 움직였을 때 책은 "피벗 없음", 이 픽스처는 "피벗 있음"이라 말하는 분기가 생긴다.
+    pivot_k = PIVOT_K[Timeframe.H1]
     bars.append(bar(0, filler_high))
     for price in touch_prices:
-        for _ in range(3):
+        for _ in range(pivot_k):
             bars.append(bar(len(bars), filler_high))
         bars.append(bar(len(bars), price))
-    while len(bars) < 17:
+    while len(bars) < 17 or len(bars) - 1 - _last_touch_index(bars, touch_prices) < pivot_k:
         bars.append(bar(len(bars), filler_high))
     return tuple(bars)
+
+
+def _last_touch_index(bars, touch_prices) -> int:
+    """마지막 터치 봉의 인덱스 — 확정에 필요한 오른쪽 filler 수를 세기 위한 것."""
+    return max(
+        index for index, candle in enumerate(bars) if candle.high in set(touch_prices)
+    )
 
 
 def test_producer_grown_swing_level_feeds_real_stop_geometry() -> None:

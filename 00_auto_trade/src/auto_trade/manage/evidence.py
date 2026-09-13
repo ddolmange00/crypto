@@ -59,6 +59,7 @@ from auto_trade.levels.query import (
 from auto_trade.manage.conviction import ConvictionGroup, GroupEvidence
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.capture import FUNDING_FIELD
+from auto_trade.observe.horizons import PER_BAR_CONVENTIONS, PIVOT_K
 from auto_trade.observe.indicators import (
     confirmed_swing_highs,
     confirmed_swing_lows,
@@ -83,7 +84,16 @@ _LSR_FIELD = "long_short_ratio"
 # Production manage runs on M3 irrespective of the selected weapon bundle.  Keep its
 # closed-candle suffix and fetch floor outside the weapon roster so single-weapon replay
 # cannot silently remove or resize the management evidence window.
-MANAGE_CANDLE_WINDOW_BARS = max(wilder_lookback(14), wilder_adx_lookback(14))
+#
+# 계급 = **P**(봉단위 관례의 warm-up)이지 시간 지평이 아니다: 이 창의 길이는 "몇 시간을 볼까"가
+# 아니라 "재귀 지표가 수렴하는 데 몇 봉이 필요한가"로 정해진다. 그래서 기간을 정책 등록부
+# (``horizons.PER_BAR_CONVENTIONS``)에서 읽어 warm-up 규칙에 넣는다 — 값은 종전과 같은 140 이고,
+# 사라진 것은 여기 적혀 있던 리터럴 14 뿐이다.
+_MANAGE_ATR_PERIOD = PER_BAR_CONVENTIONS["atr"].bar_periods[0]
+_MANAGE_ADX_PERIOD = PER_BAR_CONVENTIONS["adx"].bar_periods[0]
+MANAGE_CANDLE_WINDOW_BARS = max(
+    wilder_lookback(_MANAGE_ATR_PERIOD), wilder_adx_lookback(_MANAGE_ADX_PERIOD)
+)
 
 # Only VPVR high-volume nodes are "major" enough to anchor a structural read (parity with
 # payoff.py::_MAJOR_ANCHOR_KINDS — thinner kinds are noise). POC was carried here as a "harmless
@@ -107,14 +117,18 @@ class ManageEvidenceConfig:
     # position management are read on the same HTF so the two orthogonal axes share one horizon.
     momentum_timeframe: Timeframe = Timeframe.H1
     structure_timeframe: Timeframe = Timeframe.H1
-    # Wilder standard periods (the ATR/ADX organ SSOT: observe/indicators.py; PayoffConfig also 14).
-    adx_period: int = 14
-    atr_period: int = 14
+    # Wilder standard periods — P 계급 관례이므로 정책 등록부에서 읽는다(값 14, 종전과 동일;
+    # the ATR/ADX organ SSOT: observe/indicators.py; PayoffConfig also 14).
+    adx_period: int = PER_BAR_CONVENTIONS["adx"].bar_periods[0]
+    atr_period: int = PER_BAR_CONVENTIONS["atr"].bar_periods[0]
     # EMA slope pair — V2 conviction_from_candles(ema_fast=9, ema_slow=21) directional momentum.
     ema_fast: int = 9
     ema_slow: int = 21
-    # Confirmed-swing half-window — V2/PayoffConfig swing_pivot_k.
-    swing_pivot_k: int = 2
+    # Confirmed-swing half-window — 이제 **구조 TF 의 정책 k** 다(``horizons.PIVOT_K``). 이 설정의
+    # 구조 축은 H1(``structure_timeframe`` 기본값)이고 R3 §3 은 1h/4h 에 k=4 를 준다: 구 값 2 는
+    # 1m/3m 용 반폭이라 H1 에서는 지나치게 국소적인 봉을 피벗이라 불렀다. 관리 M3 봉을 읽는
+    # payoff/adds 는 ``PIVOT_K[M3]`` = 2 로 종전과 같다(피벗 어휘는 여전히 한 정책에서 온다).
+    swing_pivot_k: int = PIVOT_K[Timeframe.H1]
     # Directional-momentum tanh scale — V2 conviction_from_candles(mom_scale=0.5).
     momentum_scale: float = 0.5
     # Structure tanh scale — V2 conviction_from_candles(struct_scale=3.0): a ~3-ATR swing shift
