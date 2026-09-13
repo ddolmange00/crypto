@@ -297,6 +297,17 @@ def test_query_byte_unchanged_and_no_writable_store_constructor(source, monkeypa
     _birth(source)
     _manage(source)
     paths = [source[k] for k in ("runtime", "learning", "risk")]
+    # The fixture's writers are WAL stores whose pooled handles close on garbage collection, and
+    # the LAST handle to close checkpoints the WAL into the main file — which rewrote the bytes
+    # hashed below at a GC-dependent instant (flaky 4/4 red under a loaded host, 2026-09-13).
+    # Settle that before taking the baseline: collect the lingering pools, then checkpoint every
+    # file so nothing is left for a later close to write. The reader under test then has to keep
+    # the files byte-identical on its own merits.
+    import gc
+    gc.collect()
+    for path in paths:
+        with sqlite3.connect(path) as connection:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     before = {p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths}
     def no_write(*args, **kwargs):
         raise AssertionError("writable store instantiated")
