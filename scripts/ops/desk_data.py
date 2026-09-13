@@ -5396,6 +5396,8 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     extras["data_catalog"] = _observation_catalog(
         derived_by_tf, momentum_meta, live_market, panel, snapshot, live_structure
     )
+    from dashboard.crypto_reader import kinetics_read_model  # U4 관측 변화율(표시 전용)
+    extras["kinetics"] = kinetics_read_model(symbol, reader, tf)
     extras["decision"] = market_decision_read_model(symbol)
     extras["source_evidence"] = source_evidence_read_model(symbol,
         as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))

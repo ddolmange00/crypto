@@ -15,6 +15,7 @@ import sqlite3
 import pytest
 
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+from auto_trade.observe.models import LiquidationPrint
 
 T = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 
@@ -403,3 +404,151 @@ def test_funding_eight_hour_rollover_does_not_create_future_grid(tmp_path, hour,
     assert list(window.funding) == expected
     assert store.funding_settlements("BTCUSDT", since, boundary) == expected + [(boundary.timestamp(), 0.5)]
     store.close()
+
+
+# ── U4 청산 프린트 평면 ────────────────────────────────────────────────────────────────────────
+#
+# 인메모리 1분 버킷은 캐스케이드를 **판정**하기에 충분하고 **연구**하기엔 아무 것도 남기지 않는다
+# (가격 좌표가 프로세스와 함께 사라진다). 아래는 그 내구 평면의 계약이다.
+
+
+def _print(
+    *,
+    event_time_ms: int,
+    side: str = "SELL",
+    price: float = 64000.0,
+    quantity: float = 0.5,
+    received_at: datetime = T,
+    digest: str = "d0",
+    status: str | None = "FILLED",
+) -> LiquidationPrint:
+    return LiquidationPrint(
+        symbol="BTCUSDT",
+        event_time_ms=event_time_ms,
+        received_at=received_at,
+        side=side,
+        price=price,
+        quantity=quantity,
+        payload_digest=digest,
+        order_status=status,
+    )
+
+
+def test_liquidation_print_carries_notional_and_names_the_liquidated_side() -> None:
+    sell = _print(event_time_ms=int(T.timestamp() * 1000))
+    buy = _print(event_time_ms=int(T.timestamp() * 1000), side="BUY")
+    assert sell.notional_usdt == pytest.approx(64000.0 * 0.5)
+    # A SELL force-order closes a LONG position; the mirror for BUY.
+    assert sell.liquidated_side == "long"
+    assert buy.liquidated_side == "short"
+    assert sell.event_time == datetime.fromtimestamp(sell.event_time_ms / 1000, tz=timezone.utc)
+
+
+def test_liquidation_prints_dedup_on_the_five_source_coordinates(tmp_path) -> None:
+    store = _store(tmp_path)
+    stamp = int(T.timestamp() * 1000)
+    first = _print(event_time_ms=stamp)
+    # A redelivery of the same body across a reconnect: a different digest and receive clock, the
+    # same five source coordinates -> one durable row.
+    redelivery = _print(event_time_ms=stamp, digest="d1", received_at=T + timedelta(seconds=5))
+    assert store.record_liquidation_prints([first], available_at=T) == 1
+    assert store.record_liquidation_prints([redelivery], available_at=T + timedelta(seconds=5)) == 0
+    rows = store.liquidation_prints(
+        "BTCUSDT", since=T - timedelta(minutes=5), until=T + timedelta(minutes=5),
+        decision_at=T + timedelta(minutes=5),
+    )
+    assert len(rows) == 1 and rows[0].payload_digest == "d0"
+
+
+def test_a_distinct_print_in_the_same_minute_is_kept(tmp_path) -> None:
+    store = _store(tmp_path)
+    stamp = int(T.timestamp() * 1000)
+    assert store.record_liquidation_prints(
+        [
+            _print(event_time_ms=stamp, price=64000.0, digest="a"),
+            _print(event_time_ms=stamp, price=63990.0, digest="b"),
+            _print(event_time_ms=stamp, side="BUY", price=64000.0, digest="c"),
+        ],
+        available_at=T,
+    ) == 3
+    rows = store.liquidation_prints(
+        "BTCUSDT", since=T - timedelta(minutes=1), until=T + timedelta(minutes=1), decision_at=T,
+    )
+    assert len(rows) == 3
+    assert {row.price for row in rows} == {64000.0, 63990.0}
+
+
+def test_a_print_written_after_the_decision_instant_is_invisible(tmp_path) -> None:
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteFlowObservationStore(path)
+    stamp = int((T - timedelta(minutes=1)).timestamp() * 1000)
+    late = T + timedelta(seconds=30)
+    store.record_liquidation_prints(
+        [_print(event_time_ms=stamp, received_at=late)], available_at=late
+    )
+    store.close()
+    # Reopen: the row is committed, but a decision taken BEFORE the write could not know it.
+    reopened = SqliteFlowObservationStore(path)
+    window = dict(since=T - timedelta(minutes=5), until=T + timedelta(minutes=5))
+    assert reopened.liquidation_prints("BTCUSDT", decision_at=T, **window) == []
+    assert len(reopened.liquidation_prints("BTCUSDT", decision_at=late, **window)) == 1
+
+
+def test_a_print_from_the_future_of_its_own_write_is_refused(tmp_path) -> None:
+    store = _store(tmp_path)
+    with pytest.raises(ValueError):
+        store.record_liquidation_prints(
+            [_print(event_time_ms=int(T.timestamp() * 1000), received_at=T + timedelta(hours=1))],
+            available_at=T,
+        )
+
+
+def test_the_market_window_bounds_prints_independently_of_the_knowledge_cut(tmp_path) -> None:
+    store = _store(tmp_path)
+    old = int((T - timedelta(hours=2)).timestamp() * 1000)
+    recent = int((T - timedelta(minutes=1)).timestamp() * 1000)
+    store.record_liquidation_prints(
+        [_print(event_time_ms=old, digest="old"), _print(event_time_ms=recent, digest="new")],
+        available_at=T,
+    )
+    rows = store.liquidation_prints(
+        "BTCUSDT", since=T - timedelta(minutes=10), until=T, decision_at=T,
+    )
+    assert [row.payload_digest for row in rows] == ["new"]
+
+
+def test_prints_are_pruned_on_the_shared_retention_floor(tmp_path) -> None:
+    store = _store(tmp_path)
+    store.record_liquidation_prints(
+        [
+            _print(event_time_ms=int((T - timedelta(days=2)).timestamp() * 1000), digest="old"),
+            _print(event_time_ms=int(T.timestamp() * 1000), digest="new"),
+        ],
+        available_at=T,
+    )
+    store.prune(T - timedelta(days=1))
+    rows = store.liquidation_prints(
+        "BTCUSDT", since=T - timedelta(days=5), until=T + timedelta(days=1), decision_at=T,
+    )
+    assert [row.payload_digest for row in rows] == ["new"]
+
+
+def test_the_estimated_funding_series_is_not_collapsed_onto_the_settlement_grid(tmp_path) -> None:
+    store = _store(tmp_path)
+    # Four premiumIndex snapshots inside ONE 8h settlement window, each a distinct source instant.
+    for index in range(4):
+        moment = T + timedelta(minutes=30 * index)
+        store.record(
+            "BTCUSDT",
+            moment,
+            funding_rate=0.0001 * (index + 1),
+            funding_event_time=moment,
+            available_at=moment,
+        )
+    as_of = T + timedelta(hours=3)
+    estimated = store.funding_snapshot_samples("BTCUSDT", T - timedelta(hours=1), as_of)
+    settled = store.funding_settlements("BTCUSDT", T - timedelta(hours=1), as_of)
+    # The grid view keeps ONE representative for the window; the estimate keeps every observation,
+    # which is precisely the intra-window drift a velocity is meant to measure.
+    assert len(estimated) == 4
+    assert len(settled) == 1

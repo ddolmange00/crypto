@@ -136,22 +136,48 @@ def wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
     finite/positive (a zero-volatility window is not a usable buffer — the caller fails
     closed rather than trailing with a zero buffer). ``period`` below 2 raises.
     """
+    values = wilder_atr_series(series, period)
+    return values[-1] if values else None
+
+
+def wilder_atr_series(
+    series: Sequence[CandleBar], period: int
+) -> Tuple[Optional[float], ...]:
+    """:func:`wilder_atr` at EVERY bar, aligned 1:1 to ``series`` (the ATR definition's one home).
+
+    Entry ``i`` equals ``wilder_atr(series[: i + 1], period)`` exactly — same Wilder seed (the mean
+    of the first ``period`` true ranges), same smoothing recurrence, same order of operations — so
+    a consumer that needs the ATR's own history (U4 kinetics) never re-implements the recurrence
+    and cannot drift from the scalar the rest of the tree reads. ``None`` before the seed is
+    complete, and for any bar whose smoothed ATR is not finite/positive (a zero-volatility window
+    is not a usable buffer, the same fail-closed stance :func:`wilder_atr` has always taken).
+
+    Linear in the window length: the whole point is that ranking/differentiating an ATR history no
+    longer costs a quadratic re-derivation per bar.
+    """
     if isinstance(period, bool) or not isinstance(period, int) or period < 2:
         raise ValueError("ATR period must be an integer of at least two")
-    if len(series) < period + 1:
-        return None
+    bars = tuple(series)
+    if len(bars) < period + 1:
+        return tuple(None for _ in bars)
     true_ranges = [
         max(
             current.high - current.low,
             abs(current.high - previous.close),
             abs(current.low - previous.close),
         )
-        for previous, current in zip(series, series[1:])
+        for previous, current in zip(bars, bars[1:])
     ]
+    # Index alignment: ``true_ranges[j]`` belongs to bar ``j + 1`` (a TR needs the previous close),
+    # so the seed (mean of the first ``period`` TRs) is the ATR OF BAR ``period`` — exactly the
+    # first bar ``wilder_atr`` would accept.
+    values: list[Optional[float]] = [None] * len(bars)
     atr = sum(true_ranges[:period]) / period
-    for tr in true_ranges[period:]:
+    values[period] = atr if math.isfinite(atr) and atr > 0 else None
+    for offset, tr in enumerate(true_ranges[period:], start=period + 1):
         atr = ((period - 1) * atr + tr) / period
-    return atr if math.isfinite(atr) and atr > 0 else None
+        values[offset] = atr if math.isfinite(atr) and atr > 0 else None
+    return tuple(values)
 
 
 def warmed_wilder_atr(series: Sequence[CandleBar], period: int) -> Optional[float]:
@@ -1070,5 +1096,6 @@ __all__ = [
     "wilder_adx",
     "wilder_adx_lookback",
     "wilder_atr",
+    "wilder_atr_series",
     "wilder_lookback",
 ]

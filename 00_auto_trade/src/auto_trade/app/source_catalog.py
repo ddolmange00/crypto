@@ -23,9 +23,9 @@ from auto_trade.observe.source_fields import field_freshness_policy
 from auto_trade.observe.sources.base import TransportResponse
 from auto_trade.observe.sources.binance_rest import (
     AGG_TRADES_PATH, BOOK_TICKER_PATH, DEPTH_PATH, FUNDING_RATE_HISTORY_PATH,
-    FUNDING_RATE_INFO_PATH, GLOBAL_LSR_PATH, KLINES_PATH, OPEN_INTEREST_PATH,
-    PREMIUM_INDEX_PATH, TAKER_RATIO_PATH, TOP_ACCOUNT_LSR_PATH, TOP_LSR_PATH,
-    klines_to_candles,
+    FUNDING_RATE_INFO_PATH, GLOBAL_LSR_PATH, KLINES_PATH, OPEN_INTEREST_HIST_PATH,
+    OPEN_INTEREST_PATH, PREMIUM_INDEX_PATH, TAKER_RATIO_PATH, TOP_ACCOUNT_LSR_PATH,
+    TOP_LSR_PATH, klines_to_candles,
 )
 from auto_trade.observe.sources.provider_models import (
     MAX_PAYLOAD_BYTES, ParsedSourceMetric, ProviderPayloadError, _decode_payload,
@@ -49,6 +49,11 @@ _METRICS = {
     BOOK_TICKER_PATH: ("book_ticker_snapshot",),
     DEPTH_PATH: ("depth_snapshot",),
     AGG_TRADES_PATH: ("aggregate_trades_window",),
+    # U4: the venue's own OI history. Unlike the /futures/data RATIO endpoints below (whose
+    # metric is the latest point) the whole returned WINDOW is the metric here — the value of
+    # this endpoint over ``openInterest`` is precisely that it carries the past, and keeping
+    # only its newest bucket would make it a more expensive duplicate of the point snapshot.
+    OPEN_INTEREST_HIST_PATH: ("open_interest_history",),
     **{path: (definition[0],) for path, definition in _RATIOS.items()},
 }
 _PARAMS = {
@@ -58,6 +63,7 @@ _PARAMS = {
     KLINES_PATH: {"symbol", "interval", "limit", "startTime", "endTime"},
     BOOK_TICKER_PATH: {"symbol"}, DEPTH_PATH: {"symbol", "limit"},
     AGG_TRADES_PATH: {"symbol", "limit", "fromId", "startTime", "endTime"},
+    OPEN_INTEREST_HIST_PATH: {"symbol", "period", "limit", "startTime", "endTime"},
     **{path: {"symbol", "period", "limit", "startTime", "endTime"} for path in _RATIOS},
 }
 _PERIOD_SECONDS = {"5m": 300, "15m": 900, "30m": 1800, "1h": 3600,
@@ -378,6 +384,11 @@ class BinanceSourceCatalog:
                 reason, admissibility = "aggregate_trade_window_completeness_unproven", "partial"
             if end is not None and path != FUNDING_RATE_HISTORY_PATH:
                 age = _PERIOD_SECONDS.get(str(params.get("period")), self._snapshot_age)
+                if path == OPEN_INTEREST_HIST_PATH:
+                    # Same aggregation lag allowance as the ratio windows: the venue publishes a
+                    # bucket after it closes, so a freshness bound of exactly one period is
+                    # unsatisfiable by construction (the identical argument the ratio branch makes).
+                    age = max(age * 2 + 60, field_freshness_policy("open_interest").max_event_age_seconds)
                 if path in _RATIOS:
                     age = max(age * 2 + 60, field_freshness_policy(
                         "taker_buy_sell_ratio" if path == TAKER_RATIO_PATH else "long_short_ratio").max_event_age_seconds)
@@ -462,6 +473,11 @@ class BinanceSourceCatalog:
                     raise ProviderPayloadError("invalid_aggregate_trade_id_or_side")
                 rows.append({"aggregate_id": row["a"], "time": row["T"], "price": _positive(row["p"]),
                              "base_quantity": _number(row["q"], string=True), "buyer_is_maker": row["m"]})
+            elif path == OPEN_INTEREST_HIST_PATH:
+                rows.append({"timestamp": row["timestamp"],
+                             "sum_open_interest": _positive(row["sumOpenInterest"]),
+                             "sum_open_interest_value": _positive(row["sumOpenInterestValue"])})
+                domain["notional_conversion"] = "base_quantity_and_quote_value_both_reported"
             else:
                 rows.append({"timestamp": row["timestamp"], "value": _positive(row[_RATIOS[path][1]])})
         # Several aggregate trades can share an event millisecond; their proven ID orders them.
@@ -471,6 +487,13 @@ class BinanceSourceCatalog:
                 raise ProviderPayloadError("unsorted_aggregate_trades")
         else:
             _ordered(stamps)
+        if path == OPEN_INTEREST_HIST_PATH:
+            period = str(params.get("period"))
+            if period not in _PERIOD_SECONDS:
+                raise ProviderPayloadError("unsupported_ratio_period")
+            domain["period"] = period
+            domain["sample_clock_semantics"] = "vendor_timestamp_period_bucket_boundaries_unproven"
+            domain["basis"] = "returned_observations"
         if path in _RATIOS:
             period = str(params.get("period"))
             if period not in _PERIOD_SECONDS:

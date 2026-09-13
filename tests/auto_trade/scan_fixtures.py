@@ -27,6 +27,7 @@ from auto_trade.observe.sources.binance_rest import (
     FUNDING_RATE_HISTORY_PATH,
     FUNDING_RATE_INFO_PATH,
     GLOBAL_LSR_PATH,
+    OPEN_INTEREST_HIST_PATH,
     KLINES_PATH,
     OPEN_INTEREST_PATH,
     PREMIUM_INDEX_PATH,
@@ -167,6 +168,18 @@ class FakeScanTransport:
             OPEN_INTEREST_PATH: _open_interest_body(),
             GLOBAL_LSR_PATH: _ratio_body(1.6, "longShortRatio"),
             TAKER_RATIO_PATH: _ratio_body(1.05, "buySellRatio"),
+            # U4: capture 가 매 틱 한 번 부르는 OI 이력 창(openInterestHist). 한 행이라
+            # 변화율은 표본 부족으로 결측이 되고, 기존 필드 판정은 그대로다.
+            OPEN_INTEREST_HIST_PATH: json.dumps(
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "sumOpenInterest": "1234.5",
+                        "sumOpenInterestValue": "79000000.0",
+                        "timestamp": BUCKET_MS,
+                    }
+                ]
+            ),
             TOP_LSR_PATH: _ratio_body(1.48, "longShortRatio"),
             # D-3: capture 의 positioning_fields 가 매 틱 부르는 세 번째 ratio 경로
             # (top-trader ACCOUNT 비율). 한 행짜리 창이라 파생쌍은 baseline 부족으로

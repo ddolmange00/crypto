@@ -23,6 +23,7 @@ from auto_trade.observe.source_fields import STREAM_SOURCE_NAME, validate_source
 TREND_FACT_VERSION = "trend_fixed_suffix_v2"
 BAR_FLOW_FACT_VERSION = "bar_flow_prior_baseline_v1"
 RANGE_VOL_FACT_VERSION = "range_vol_prior_baseline_v1"
+KINETICS_FACT_VERSION = "kinetics_time_horizon_v1"
 DERIVED_FACT_CUTOFF_LATEST = "include_latest_closed"
 
 
@@ -511,6 +512,26 @@ class ForceOrderSnapshot:
 
     def proxy_fields(self) -> tuple[str, str, int, Decimal]:
         """Validate measured operands; q/p/E are never substitutes for l/ap/T."""
+        symbol, side, trade_ms, quantity, price, _status = self._validated_order()
+        with localcontext(Context()) as context:
+            context.prec = sum(len(value.as_tuple().digits) for value in (quantity, price))
+            proxy = quantity * price
+        return symbol, side, trade_ms, proxy
+
+    def print_fields(self) -> tuple[str, str, int, float, float, Optional[str]]:
+        """The individual PRINT behind the proxy: ``(symbol, side, T, price, quantity, X)``.
+
+        Same strict validation as :meth:`proxy_fields` (one parser, so a body that grades as an
+        unusable proxy can never be recorded as a usable print) — it only stops short of
+        multiplying the operands, because the durable print plane stores the two measured legs
+        instead of their product. ``X`` (order status) rides along as declared text or ``None``;
+        it is evidence, not a measured operand, so a missing/odd value never invalidates the print.
+        """
+        symbol, side, trade_ms, quantity, price, status = self._validated_order()
+        return symbol, side, trade_ms, float(price), float(quantity), status
+
+    def _validated_order(self) -> tuple[str, str, int, Decimal, Decimal, Optional[str]]:
+        """Strictly parse the retained body into ``(symbol, side, T, l, ap, X)``; raise otherwise."""
         try:
             payload = _strict_evidence_json(self.raw_json, decimal_numbers=True)
         except (ValueError, RecursionError) as exc:
@@ -544,10 +565,15 @@ class ForceOrderSnapshot:
             if not decimal.is_finite() or not math.isfinite(bounded) or bounded <= 0:
                 raise ValueError(f"invalid_snapshot_{field}")
             operands.append(decimal)
-        with localcontext(Context()) as context:
-            context.prec = sum(len(value.as_tuple().digits) for value in operands)
-            proxy = operands[0] * operands[1]
-        return symbol, side, trade_ms, proxy
+        status = order.get("X")
+        return (
+            symbol,
+            side,
+            trade_ms,
+            operands[0],
+            operands[1],
+            status if isinstance(status, str) and status.strip() else None,
+        )
 
     @property
     def diagnostic(self) -> Optional[str]:
@@ -563,6 +589,78 @@ class ForceOrderSnapshot:
         for name in ("first_received_at", "last_received_at"):
             values[name] = datetime.fromisoformat(values[name])
         return cls(**values)
+
+
+@dataclass(frozen=True)
+class LiquidationPrint:
+    """One forced-liquidation PRINT, the durable unit behind the 1-minute cascade buckets (U4).
+
+    The cascade classifier needs only "how much was force-closed in the last closed minute", so the
+    collector folds prints into per-minute notional buckets and keeps the raw bodies for 30 minutes
+    in memory. That is enough to JUDGE and nothing at all to STUDY: where the liquidations sat in
+    price, whether they clustered, how a cascade unwound — none of it survives the process. This is
+    the leaf the durable print plane stores so those questions become answerable.
+
+    ``side`` is the exchange's ORDER side, kept verbatim: ``SELL`` = a LONG position was force-closed,
+    ``BUY`` = a SHORT was (:attr:`liquidated_side` names it without the reader having to remember).
+    ``price``/``quantity`` are the order's average fill price (``ap``) and last filled quantity
+    (``l``) — the two measured legs whose product the in-memory bucket already sums, stored
+    separately here because a heat map needs the PRICE, which a notional destroys.
+
+    ``received_at`` is the receive clock of the frame that carried it (point-in-time: it is when the
+    process could first have known), and ``payload_digest`` is the collector's own content identity,
+    so a print recorded twice from two deliveries of one body is provably the same event.
+    """
+
+    symbol: str
+    event_time_ms: int
+    received_at: datetime
+    side: str
+    price: float
+    quantity: float
+    payload_digest: str
+    order_status: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        symbol = self.symbol.strip().upper()
+        if not symbol:
+            raise ValueError("liquidation print symbol must be non-empty")
+        if type(self.event_time_ms) is not int or not 0 < self.event_time_ms < 253402300800000:
+            raise ValueError("liquidation print event_time_ms must be a positive epoch ms")
+        _aware(self.received_at, "received_at")
+        if self.side not in ("SELL", "BUY"):
+            raise ValueError("liquidation print side must be SELL or BUY")
+        for name in ("price", "quantity"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"liquidation print {name} must be finite and positive")
+            object.__setattr__(self, name, float(value))
+        digest = self.payload_digest.strip()
+        if not digest:
+            raise ValueError("liquidation print payload_digest must be non-empty")
+        status = None if self.order_status is None else self.order_status.strip()
+        object.__setattr__(self, "symbol", symbol)
+        object.__setattr__(self, "payload_digest", digest)
+        object.__setattr__(self, "order_status", status or None)
+
+    @property
+    def notional_usdt(self) -> float:
+        """``price * quantity`` — the same proxy the in-memory bucket sums, per print."""
+        return self.price * self.quantity
+
+    @property
+    def liquidated_side(self) -> str:
+        """Which SIDE of the book was forced out: a SELL order liquidates a LONG."""
+        return "long" if self.side == "SELL" else "short"
+
+    @property
+    def event_time(self) -> datetime:
+        return datetime.fromtimestamp(self.event_time_ms / 1000, tz=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -1274,6 +1372,333 @@ class RangeVolFacts:
         object.__setattr__(self, "cutoff_policy", cutoff)
 
 
+# ──────────── 관측 kinetics — level / velocity / acceleration (U4) ────────────
+#
+# 대표님 의도: "지금은 수치값 하나만 나와서 매매에 참고가 안 된다 — 변화율이 중요하다."
+# Every organ above reports a LEVEL. A level alone cannot say whether open interest is being
+# built or unwound, whether funding is heating or cooling, whether the book is tilting toward a
+# side or away from it — that is the DERIVATIVE, and the tree had it only ad hoc inside the
+# manage lane (``app/flow_reader`` rolling z of a 1h OI delta) and never a SECOND derivative.
+#
+# Two invariants make this trustworthy rather than decorative:
+#   * differentiation is over ACTUAL elapsed time (or actual elapsed bars / traded volume),
+#     never an assumed cadence — the scan tick is nominally ~30-45s but drifts, and a fixed-
+#     cadence formula silently reports a velocity that never happened;
+#   * a repeated identical source bucket is NOT a new observation. The LSR/taker endpoints
+#     republish the same 5m bucket every tick, so deduplication is by SOURCE event time:
+#     a genuinely new observation carrying the same VALUE is an observation (0.0 change is a
+#     real reading), a re-delivery of the same bucket is not.
+#
+# Values only, like every organ above: how fast something is moving is a fact; whether that
+# speed supports a side is a judgment owned by 03/08.
+_KINETICS_BASES = frozenset({"bar", "event_time"})
+_KINETICS_UNITS = frozenset({"per_bar", "per_second", "per_traded_base_volume"})
+#: The series the kinetics organ measures. Bar-aligned series are differentiated on the closed-bar
+#: clock, tick series on their own source event time (never interpolated onto a bar grid).
+KINETICS_BAR_SERIES: Tuple[str, ...] = (
+    "price_log_return",
+    "atr_close",
+    "gk_vol",
+    "rs_vol",
+    "cvd",
+)
+KINETICS_TICK_SERIES: Tuple[str, ...] = (
+    "open_interest",
+    "funding_estimated",
+    "funding_settled",
+    "global_lsr",
+    "top_position_lsr",
+    "taker_ratio",
+    "orderbook_imbalance",
+    "basis",
+)
+KINETICS_SERIES: Tuple[str, ...] = KINETICS_BAR_SERIES + KINETICS_TICK_SERIES
+#: Readings a weapon may declare as an organ member (see :func:`kinetics_member_error`).
+KINETICS_SCALAR_READINGS: Tuple[str, ...] = ("level", "level_z")
+KINETICS_HORIZON_READINGS: Tuple[str, ...] = ("velocity", "velocity_z", "acceleration")
+
+
+def kinetics_member_error(member: str) -> Optional[str]:
+    """``None`` when ``member`` is a well-formed kinetics organ member, else the reason.
+
+    Grammar (one string so a manifest can declare it without a nested schema):
+
+    * ``"<series>.level"`` / ``"<series>.level_z"`` — the point reads;
+    * ``"<series>.velocity@<seconds>"`` (and ``velocity_z`` / ``acceleration``) — the horizon
+      reads, addressed by the horizon's TIME meaning in seconds, never a bar count. Bar counts
+      are derived per timeframe at use time, so the same declaration means the same DURATION on
+      every timeframe (the 2026-09-13 horizon-policy directive).
+    """
+    if not isinstance(member, str) or member.count(".") != 1:
+        return "member must be '<series>.<reading>[@seconds]'"
+    series, reading = member.split(".", 1)
+    if series not in KINETICS_SERIES:
+        return f"unknown kinetics series '{series}'"
+    if "@" in reading:
+        name, _, horizon = reading.partition("@")
+        if name not in KINETICS_HORIZON_READINGS:
+            return f"unknown kinetics horizon reading '{name}'"
+        if not horizon.isdigit() or int(horizon) <= 0:
+            return "kinetics horizon must be a positive integer number of seconds"
+        return None
+    if reading not in KINETICS_SCALAR_READINGS:
+        return f"unknown kinetics reading '{reading}'"
+    return None
+
+
+def _kinetics_finite(value: Optional[float], name: str) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be finite when present")
+    return float(value)
+
+
+def _kinetics_horizon_map(
+    values: Mapping[int, Optional[float]], horizons: Tuple[int, ...], name: str
+) -> Mapping[int, Optional[float]]:
+    copied = dict(values)
+    if tuple(sorted(copied)) != horizons:
+        raise ValueError(f"kinetics {name} must carry exactly the declared horizons")
+    return MappingProxyType(
+        {
+            horizon: _kinetics_finite(copied[horizon], f"kinetics {name}")
+            for horizon in horizons
+        }
+    )
+
+
+@dataclass(frozen=True)
+class KineticsReading:
+    """One series' level + its first and second derivative over each declared horizon.
+
+    ``basis`` says WHICH clock the derivative was taken on — ``"bar"`` for a klines-derived
+    series (the horizon resolves to a whole number of closed bars) and ``"event_time"`` for a
+    tick series (the horizon resolves to seconds of source event time). ``unit`` says what the
+    velocity is PER: a bar, a second, or (CVD only) a unit of traded base volume — the flow
+    normalization the research pins, so a busy window and a quiet one are comparable.
+
+    Absence is always explicit and never a fabricated zero:
+
+    * ``level`` is ``None`` for a window-relative cumulative series (cumulative log return, CVD):
+      its absolute value is slice-relative, so only the offset-invariant derivatives are exposed —
+      the same stance ``indicators._flow_window`` already takes for the CVD level.
+    * a ``velocity`` / ``acceleration`` entry is ``None`` when the history does not reach back far
+      enough, when the two anchors share an instant (no elapsed time -> no rate), or when the
+      series has a hole there. ``insufficient_history`` then names WHICH requirement was short.
+    * a ``*_z`` entry is ``None`` when the normalization baseline is below the min-sample floor or
+      has zero dispersion (MAD 0 -> z undefined), exactly like every other robust z in the tree.
+
+    ``independent_samples`` counts DISTINCT source observations (repeated deliveries of one bucket
+    collapse to one), ``max_gap_seconds`` the widest hole between two of them, ``span_seconds`` how
+    far back the deduplicated history actually reaches. ``bars_available`` / ``bars_required`` are
+    the bar-basis counterpart and are ``None`` for a tick series (it is not bar-counted).
+    ``z_baseline_samples`` is how many samples the normalization actually standardized against —
+    recorded, not assumed, because the baseline is capped (evenly across the window) for a series
+    sampled per scan tick, and pooling z values measured against differently-sized baselines
+    compares differently-scaled statistics. It is unrecoverable once the frame is gone.
+    """
+
+    series: str
+    basis: str
+    unit: str
+    level: Optional[float]
+    level_z: Optional[float]
+    velocity: Mapping[int, Optional[float]]
+    velocity_z: Mapping[int, Optional[float]]
+    acceleration: Mapping[int, Optional[float]]
+    independent_samples: int
+    max_gap_seconds: Optional[float]
+    span_seconds: Optional[float]
+    required_seconds: int
+    bars_available: Optional[int] = None
+    bars_required: Optional[int] = None
+    z_baseline_samples: int = 0
+    insufficient_history: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.series not in KINETICS_SERIES:
+            raise ValueError(f"unknown kinetics series '{self.series}'")
+        if self.basis not in _KINETICS_BASES:
+            raise ValueError("kinetics basis must be 'bar' or 'event_time'")
+        if self.unit not in _KINETICS_UNITS:
+            raise ValueError(f"unknown kinetics unit '{self.unit}'")
+        for name in ("independent_samples", "required_seconds", "z_baseline_samples"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"kinetics {name} must be a non-negative integer")
+        for name in ("bars_available", "bars_required"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"kinetics {name} must be a non-negative integer when present")
+        for name in ("max_gap_seconds", "span_seconds"):
+            value = _kinetics_finite(getattr(self, name), f"kinetics {name}")
+            if value is not None and value < 0:
+                raise ValueError(f"kinetics {name} must be non-negative when present")
+            object.__setattr__(self, name, value)
+        object.__setattr__(self, "level", _kinetics_finite(self.level, "kinetics level"))
+        object.__setattr__(self, "level_z", _kinetics_finite(self.level_z, "kinetics level_z"))
+        horizons = tuple(sorted(dict(self.velocity)))
+        if any(
+            isinstance(horizon, bool) or not isinstance(horizon, int) or horizon <= 0
+            for horizon in horizons
+        ):
+            raise ValueError("kinetics horizons must be positive integers of seconds")
+        for name in ("velocity", "velocity_z", "acceleration"):
+            object.__setattr__(
+                self, name, _kinetics_horizon_map(getattr(self, name), horizons, name)
+            )
+        reasons = tuple(self.insufficient_history)
+        if any(not isinstance(reason, str) or not reason.strip() for reason in reasons):
+            raise ValueError("kinetics insufficient_history entries must be non-empty strings")
+        object.__setattr__(self, "insufficient_history", reasons)
+
+    @property
+    def horizons(self) -> Tuple[int, ...]:
+        return tuple(sorted(self.velocity))
+
+    def payload(self) -> dict:
+        return {
+            "series": self.series,
+            "basis": self.basis,
+            "unit": self.unit,
+            "level": self.level,
+            "level_z": self.level_z,
+            "velocity": {str(key): value for key, value in sorted(self.velocity.items())},
+            "velocity_z": {str(key): value for key, value in sorted(self.velocity_z.items())},
+            "acceleration": {
+                str(key): value for key, value in sorted(self.acceleration.items())
+            },
+            "independent_samples": self.independent_samples,
+            "max_gap_seconds": self.max_gap_seconds,
+            "span_seconds": self.span_seconds,
+            "required_seconds": self.required_seconds,
+            "bars_available": self.bars_available,
+            "bars_required": self.bars_required,
+            "z_baseline_samples": self.z_baseline_samples,
+            "insufficient_history": list(self.insufficient_history),
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "KineticsReading":
+        values = dict(payload)
+        for name in ("velocity", "velocity_z", "acceleration"):
+            values[name] = {int(key): value for key, value in dict(values[name]).items()}
+        values["insufficient_history"] = tuple(values.get("insufficient_history", ()))
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class KineticsFacts:
+    """Per-timeframe kinetics of every measured series (U4).
+
+    One fact per timeframe, because a horizon means a DURATION and each timeframe reads that
+    duration through its own lens (1m = execution, 5m = trigger, 15m = setup, 1h = structure,
+    4h = regime). The tick series are shared across timeframes and differ only in which horizons
+    are asked of them — that IS the "TF별로 데이터를 어떻게 활용할지" the owner asked for.
+
+    ``horizon_seconds`` / ``z_window_seconds`` are recorded on the fact, not merely applied: a
+    later pooled measurement over two frames whose horizon policy differed would otherwise compare
+    two different statistics, and neither number is recoverable once the frame is gone (the same
+    argument ``BarFlowFacts`` records ``delta_z_baseline_bars`` for).
+    """
+
+    timeframe: "Timeframe"
+    horizon_seconds: Tuple[int, ...]
+    z_window_seconds: int
+    readings: Mapping[str, KineticsReading]
+    formula_version: str = KINETICS_FACT_VERSION
+    cutoff_policy: str = DERIVED_FACT_CUTOFF_LATEST
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.timeframe, Timeframe):
+            raise ValueError("kinetics facts timeframe must be a Timeframe")
+        horizons = tuple(self.horizon_seconds)
+        if not horizons or any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            for value in horizons
+        ):
+            raise ValueError("kinetics horizons must be positive integers of seconds")
+        if any(left >= right for left, right in zip(horizons, horizons[1:])):
+            raise ValueError("kinetics horizons must be strictly ascending")
+        if (
+            isinstance(self.z_window_seconds, bool)
+            or not isinstance(self.z_window_seconds, int)
+            or self.z_window_seconds <= 0
+        ):
+            raise ValueError("kinetics z_window_seconds must be a positive integer")
+        readings = dict(self.readings)
+        for name, reading in readings.items():
+            if not isinstance(reading, KineticsReading):
+                raise ValueError("kinetics readings values must be KineticsReading")
+            if reading.series != name:
+                raise ValueError("kinetics reading key must match its series name")
+            if reading.horizons != horizons:
+                raise ValueError("kinetics reading horizons must match the declared horizons")
+        version = self.formula_version.strip()
+        cutoff = self.cutoff_policy.strip()
+        if not version or not cutoff:
+            raise ValueError("kinetics facts formula_version and cutoff_policy must be non-empty")
+        object.__setattr__(self, "horizon_seconds", horizons)
+        object.__setattr__(self, "readings", MappingProxyType(readings))
+        object.__setattr__(self, "formula_version", version)
+        object.__setattr__(self, "cutoff_policy", cutoff)
+
+    def member(self, member: str) -> Optional[float]:
+        """One declared organ member's value, or ``None`` when that reading abstained.
+
+        Raises for a member this fact structurally cannot carry (unknown series/reading, or a
+        horizon this timeframe does not measure) — an undeclared member is a wiring error, and
+        returning ``None`` for it would be indistinguishable from "measured but absent"
+        (fail-closed, the same stance as :meth:`TrendFacts.ema`).
+        """
+        error = kinetics_member_error(member)
+        if error is not None:
+            raise ValueError(f"unsupported kinetics organ member '{member}': {error}")
+        series, reading_name = member.split(".", 1)
+        reading = self.readings.get(series)
+        if reading is None:
+            return None
+        if "@" not in reading_name:
+            return getattr(reading, reading_name)
+        name, _, horizon = reading_name.partition("@")
+        seconds = int(horizon)
+        if seconds not in self.horizon_seconds:
+            raise ValueError(
+                f"kinetics facts carry no {seconds}s horizon on {self.timeframe.value}"
+            )
+        return getattr(reading, name)[seconds]
+
+    def payload(self) -> dict:
+        return {
+            "timeframe": self.timeframe.value,
+            "horizon_seconds": list(self.horizon_seconds),
+            "z_window_seconds": self.z_window_seconds,
+            "formula_version": self.formula_version,
+            "cutoff_policy": self.cutoff_policy,
+            "readings": {
+                name: reading.payload() for name, reading in sorted(self.readings.items())
+            },
+        }
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "KineticsFacts":
+        values = dict(payload)
+        return cls(
+            timeframe=Timeframe(values["timeframe"]),
+            horizon_seconds=tuple(int(value) for value in values["horizon_seconds"]),
+            z_window_seconds=int(values["z_window_seconds"]),
+            readings={
+                name: KineticsReading.from_payload(reading)
+                for name, reading in dict(values["readings"]).items()
+            },
+            formula_version=values.get("formula_version", KINETICS_FACT_VERSION),
+            cutoff_policy=values.get("cutoff_policy", DERIVED_FACT_CUTOFF_LATEST),
+        )
+
+
 @dataclass(frozen=True)
 class BookLevel:
     price: float
@@ -1522,6 +1947,7 @@ class PublicAggregateTrade:
 _NO_TREND_FACTS: Mapping[Timeframe, "TrendFacts"] = MappingProxyType({})
 _NO_BAR_FLOW_FACTS: Mapping[Timeframe, "BarFlowFacts"] = MappingProxyType({})
 _NO_RANGE_VOL_FACTS: Mapping[Timeframe, "RangeVolFacts"] = MappingProxyType({})
+_NO_KINETICS_FACTS: Mapping[Timeframe, "KineticsFacts"] = MappingProxyType({})
 _NO_KLINES_RECEIVED: Mapping[Timeframe, datetime] = MappingProxyType({})
 
 
@@ -1701,6 +2127,16 @@ class SymbolSnapshot:
     # mapping means "this producer did not derive them", never "a calm tape".
     # Also OUTSIDE the frame_id fingerprint (same rationale as the trend block).
     range_vol_facts: Mapping[Timeframe, "RangeVolFacts"] = _NO_RANGE_VOL_FACTS
+    # ── Additive derived kinetics block (U4, optional, default absent) ─────────
+    # One :class:`KineticsFacts` per timeframe the horizon policy covers, derived by
+    # ``observe/builder.py`` from the SAME watermark-truncated closed window as the three blocks
+    # above PLUS the point-in-time tick history the caller supplied (flow-observation rows whose
+    # ``available_at`` precedes this frame's decision instant — never a fresh fetch). Additive with
+    # an empty default: an empty mapping means "this producer did not derive them", never
+    # "nothing is moving". Also OUTSIDE the frame_id fingerprint (same rationale as the trend
+    # block): it is a pure function of already-hashed candles plus PIT history, so hashing it
+    # would add zero discriminating power while breaking byte-identity with every prior frame_id.
+    kinetics_facts: Mapping[Timeframe, "KineticsFacts"] = _NO_KINETICS_FACTS
     # ── Per-timeframe kline transport receive clock (optional, default absent) ─
     # The instant each closed window was RECEIVED. It is the producer's half of the admission
     # bound the builder already truncates on (``candle_admission_bound``) — carried here so a
@@ -1811,6 +2247,17 @@ class SymbolSnapshot:
                     f"range_vol_facts carry timeframe '{timeframe.value}' with no candles"
                 )
 
+        copied_kinetics = dict(self.kinetics_facts)
+        for timeframe, kinetics_facts in copied_kinetics.items():
+            if not isinstance(kinetics_facts, KineticsFacts):
+                raise ValueError("kinetics_facts values must be KineticsFacts")
+            if kinetics_facts.timeframe is not timeframe:
+                raise ValueError("kinetics_facts key must match the fact's own timeframe")
+            if timeframe not in copied_candles:
+                raise ValueError(
+                    f"kinetics_facts carry timeframe '{timeframe.value}' with no candles"
+                )
+
         copied_funding = tuple(self.funding_settlements)
         if tuple(sorted(copied_funding, key=lambda item: item.settlement_at)) != copied_funding:
             raise ValueError("funding_settlements must be ordered by settlement_at")
@@ -1838,6 +2285,7 @@ class SymbolSnapshot:
         object.__setattr__(self, "trend_facts", MappingProxyType(copied_trend))
         object.__setattr__(self, "bar_flow_facts", MappingProxyType(copied_flow))
         object.__setattr__(self, "range_vol_facts", MappingProxyType(copied_range_vol))
+        object.__setattr__(self, "kinetics_facts", MappingProxyType(copied_kinetics))
         object.__setattr__(
             self, "klines_received_times", MappingProxyType(copied_received)
         )

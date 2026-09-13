@@ -37,7 +37,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Awaitable, Callable, Mapping, Optional, Tuple
+from typing import Awaitable, Callable, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.app.composition import WeaponAssembly
 from auto_trade.app.flow_reader import FlowObservationConfig
@@ -94,6 +94,7 @@ from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.strategy.requirements import effective_candle_bars
 from auto_trade.strategy.spec import DerivedOrgan
 from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
+from auto_trade.observe.kinetics import KINETICS_Z_WINDOW_SECONDS
 from auto_trade.observe.capture import (
     CLOSED_BAR_FETCH_MARGIN,
     FUNDING_FIELD,
@@ -164,11 +165,16 @@ from auto_trade.strategy.models import OpinionDisposition, Side, StrategyOpinion
 from auto_trade.strategy.spec import StrategySpec
 
 
-# Bounded per-tick symbol concurrency. Each symbol issues ~13 public GETs (one per
+# Bounded per-tick symbol concurrency. Each symbol issues ~14 public GETs (one per
 # fetch_limits timeframe [6: M1·M3·M5·M15·H1·H4 — H4 is an unconditional floor since 2026-09-05,
-# ``MARKET_VIEW_H4_MIN_HISTORY_BARS``] + 7 field-producer fetches). At the default 30s cadence
-# that is ~78 GETs/tick for the 6-symbol core universe (~156/min) — well under the Binance
-# USD-M per-IP weight budget. A cooldown (HTTP 429/418) retry re-runs the *entire*
+# ``MARKET_VIEW_H4_MIN_HISTORY_BARS``] + 8 field-producer fetches: premiumIndex, openInterest,
+# takerlongshortRatio, globalLongShortAccountRatio, topLongShortPositionRatio, fundingRate, depth
+# and — added 2026-09-13 for the U4 change-rate organ — openInterestHist, which is ONE extra GET
+# and replaces nothing; fundingInfo rides a 5-minute TTL cache so only a cold tick pays a 15th).
+# Measured, not estimated: one capture against the 6-timeframe fixture issues 15 GETs including
+# the cold fundingInfo. At the default 30s cadence that is ~84 GETs/tick for the 6-symbol core
+# universe (~168/min) — well under the Binance USD-M per-IP weight budget.
+# A cooldown (HTTP 429/418) retry re-runs the *entire*
 # per-symbol fetch batch (``_scan_symbol_sync`` is retried whole), so each retry re-issues
 # all ~12 of that symbol's GETs — the retry cost is bounded by
 # ``CooldownRetryPolicy.max_attempts``, not a couple of extra calls. Concurrency bounds the
@@ -200,6 +206,18 @@ logger = logging.getLogger(__name__)
 # ride into the snapshot unrenamed — drift-locked against that SSOT by test_scan_flow_observation.
 _OI_FIELD = "open_interest"
 _TAKER_FIELD = "taker_buy_sell_ratio"
+
+# How far back ONE tick's U4 kinetics history read may reach into the flow plane. The horizon
+# policy declares a 30-day normalization span for the 4h lens, but the flow plane stores one row
+# PER SCAN TICK, so 30 days is ~86k rows per symbol. MEASURED on a seeded store (2026-09-13,
+# 172,800 rows, this host): 30d = 1009 ms + 169 ms per symbol, 7d = 100 ms + 27 ms, 1d = 13 ms.
+# At six symbols a 30-day read would add ~7 s of work to every tick — an observation plane that
+# is supposed to stay OFF the critical path. The bound is therefore set at the measured knee.
+# It is NOT a silent shortening: the organ records the span it actually got and names
+# ``z_window`` in ``insufficient_history`` whenever it falls short of the declared policy, so a
+# consumer sees the shortfall instead of a confident z built on less history than it claims.
+# Lifting it needs a rolled-up series (a different storage shape), not a bigger query.
+_KINETICS_HISTORY_MAX_WINDOW_SECONDS = 604800.0  # 7 days
 
 # Per-symbol observation-summary level cap (observation_snapshots plane). The level book can hold
 # many VPVR nodes across timeframes; the dashboard only needs the nearest structure around the mark
@@ -467,6 +485,34 @@ def _summarize_trend(snapshot: SymbolSnapshot) -> Optional[dict]:
         }
         for timeframe, facts in sorted(
             snapshot.trend_facts.items(), key=lambda item: item[0].value
+        )
+    }
+
+
+def _summarize_kinetics(snapshot: SymbolSnapshot) -> Optional[dict]:
+    """The snapshot's per-timeframe U4 kinetics facts as a JSON dict (observation mirror).
+
+    One entry per timeframe the horizon policy covers, quoting :class:`KineticsFacts` VERBATIM via
+    its own ``payload()`` — the scan lane summarizes, it never re-derives the derivative math (the
+    organ already ran inside ``observe/builder`` over exactly the closed window the snapshot
+    exposes plus the point-in-time history the frame could know).
+
+    Why this plane: a change-rate only means something against its own history, and that history
+    has to exist on disk before anything can gate on it. This is the only plane that samples every
+    configured symbol every tick (~30s, 3-day retention), including symbols the bot looked at and
+    moved on from. Additive key — existing readers fetch by explicit column/key.
+
+    A member serialized as ``null`` means that reading ABSTAINED on this frame (the horizon policy
+    reaches further back than the fetched window, a source hole, or a baseline below the min-sample
+    floor — ``insufficient_history`` names which); the whole value is ``None`` (SQL NULL) only when
+    the snapshot derived no kinetics at all, so "abstained" and "not recorded" never collapse.
+    """
+    if not snapshot.kinetics_facts:
+        return None
+    return {
+        timeframe.value: facts.payload()
+        for timeframe, facts in sorted(
+            snapshot.kinetics_facts.items(), key=lambda item: item[0].value
         )
     }
 
@@ -1235,6 +1281,7 @@ class ScanPipeline:
             ),
             trend_ema_periods=self._trend_ema_periods,
             mark_max_age_seconds=self._mark_max_age_seconds,
+            kinetics_history_reader=self._kinetics_history,
         )
         if self._source_catalog is not None:
             snapshot = replace(snapshot, source_availability=self._source_catalog.availability_for(
@@ -1264,6 +1311,7 @@ class ScanPipeline:
             self._snapshot_registry.publish(snapshot)
         if self._flow_observation_store is not None:
             self._record_flow_observation(snapshot)
+            self._record_liquidation_prints(snapshot.symbol)
         # V-2 extract, taken the moment a coherent frame exists and BEFORE any downstream lane can
         # fail: the cross-symbol reading belongs to the CAPTURE, not to whether the weapons managed
         # to judge it. Fail-soft — a broken extract costs this symbol its place in the view, never
@@ -1944,6 +1992,97 @@ class ScanPipeline:
                 "flow-observation record failed for %s", snapshot.symbol, exc_info=True
             )
 
+    def _kinetics_history(
+        self, symbol: str, decision_at: datetime
+    ) -> Mapping[str, Sequence[Tuple[float, Optional[float]]]]:
+        """Point-in-time tick history for the U4 change-rate organ (fail-soft, read-only).
+
+        Two durable planes, both already written by this lane, both cut at ``decision_at``:
+
+        * ``flow_observations`` — OI, the ESTIMATED funding snapshot and the taker ratio, each
+          deduplicated by its OWN source event time (the 8h settlement grid the factor reader uses
+          would erase the intra-window drift a velocity is meant to measure, so the estimate reads
+          through :meth:`funding_snapshot_samples` instead);
+        * ``observation_snapshots`` — the OBI and basis series, which have no flow column but are
+          recorded per tick as ``obi_json`` / ``mark_price`` + ``index_price``. They were the two
+          series with a level and no history anywhere, and the data existed the whole time.
+
+        The window is the widest normalization span the horizon policy declares, CAPPED at
+        :data:`_KINETICS_HISTORY_MAX_WINDOW_SECONDS` — see that constant for the measurement behind
+        the cap and why a shortfall stays visible rather than silent. Any store error costs the
+        frame its change-rates (an abstaining reading with its reason), never its mark.
+        """
+        declared = max(KINETICS_Z_WINDOW_SECONDS.values(), default=0)
+        if declared <= 0:
+            return {}
+        window = min(float(declared), _KINETICS_HISTORY_MAX_WINDOW_SECONDS)
+        since = decision_at - timedelta(seconds=window)
+        series: dict = {}
+        store = self._flow_observation_store
+        if store is not None:
+            try:
+                flow = store.read_window_snapshot(
+                    symbol,
+                    oi_since=since,
+                    taker_since=since,
+                    funding_since=since,
+                    as_of=decision_at,
+                )
+                series["open_interest"] = flow.oi
+                series["taker_ratio"] = flow.taker
+                series["funding_estimated"] = tuple(
+                    store.funding_snapshot_samples(symbol, since, decision_at)
+                )
+            except Exception:  # noqa: BLE001 — an observation read never aborts a scan tick
+                logger.warning("kinetics flow history unavailable for %s", symbol, exc_info=True)
+        snapshots = self._observation_snapshot_store
+        if snapshots is not None:
+            try:
+                obi, basis = [], []
+                for observed_at, mark, index, imbalance in snapshots.kinetics_samples(
+                    symbol, since=since, as_of=decision_at
+                ):
+                    if imbalance is not None:
+                        obi.append((observed_at, imbalance))
+                    if mark is not None and index is not None and index > 0:
+                        # The SAME basis definition the source catalog registers as
+                        # ``basis_fraction`` — one formula, never a second drifting copy.
+                        basis.append((observed_at, (mark - index) / index))
+                series["orderbook_imbalance"] = tuple(obi)
+                series["basis"] = tuple(basis)
+            except Exception:  # noqa: BLE001
+                logger.warning("kinetics observation history unavailable for %s", symbol, exc_info=True)
+        return series
+
+    def _record_liquidation_prints(self, symbol: str) -> None:
+        """Drain this symbol's staged force-liquidation prints into the durable plane (fail-soft).
+
+        The collector folds prints into 1-minute notional buckets it keeps for 30 minutes, which is
+        enough to JUDGE a cascade and nothing at all to STUDY one — where the liquidations sat in
+        price died with the process. Writing them HERE (rather than inside the WS ingest) keeps
+        sqlite off the collector thread: a blocked write there would stall the cascade classifier's
+        live input, which IS on a protective path.
+
+        ``available_at`` is this lane's own clock — the instant the rows became durably knowable —
+        so a later point-in-time read can never see a print the decision instant could not have.
+        """
+        collector = self._force_order_collector
+        store = self._flow_observation_store
+        if collector is None or store is None:
+            return
+        drain = getattr(collector, "drain_prints", None)
+        if not callable(drain):
+            return
+        try:
+            prints = drain(symbol)
+            if not prints:
+                return
+            store.record_liquidation_prints(prints, available_at=self._clock()[0])
+        except Exception:  # never let an evidence write abort the scan tick
+            logger.warning(
+                "liquidation print record failed for %s", symbol, exc_info=True
+            )
+
     def _record_observation_snapshot(
         self,
         snapshot: SymbolSnapshot,
@@ -1980,6 +2119,7 @@ class ScanPipeline:
             bar_flow = _summarize_bar_flow(snapshot)
             range_vol = _summarize_range_vol(snapshot)
             trend = _summarize_trend(snapshot)
+            kinetics = _summarize_kinetics(snapshot)
             obi = _summarize_obi(snapshot)
             store.record(
                 snapshot.symbol,
@@ -2017,6 +2157,7 @@ class ScanPipeline:
                 bar_flow_json=None if bar_flow is None else json.dumps(bar_flow),
                 range_vol_json=None if range_vol is None else json.dumps(range_vol),
                 trend_json=None if trend is None else json.dumps(trend),
+                kinetics_json=None if kinetics is None else json.dumps(kinetics),
                 index_price=index_value,
                 obi_json=None if obi is None else json.dumps(obi),
                 # V-1/V-2: the tick this row belongs to, and the cross-symbol view that was in

@@ -9,7 +9,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Mapping, Tuple
 
-from auto_trade.observe.models import MarketRegime, Timeframe
+from auto_trade.observe.models import MarketRegime, Timeframe, kinetics_member_error
 from auto_trade.strategy.models import EvidenceGroup, Side
 
 
@@ -102,6 +102,11 @@ class DerivedOrgan(str, Enum):
     TREND = "trend"
     BAR_FLOW = "bar_flow"
     RANGE_VOL = "range_vol"
+    #: U4 change-rate organ. Its members are addressed by the horizon's TIME meaning
+    #: (``"open_interest.velocity@3600"``), never a bar count — see
+    #: ``observe.models.kinetics_member_error`` for the grammar and
+    #: ``observe.kinetics.KINETICS_HORIZON_SECONDS`` for which durations each timeframe measures.
+    KINETICS = "kinetics"
 
 
 class OrganCutoffPolicy(str, Enum):
@@ -216,6 +221,10 @@ class OrganRequirement:
                 "divergence",
             },
             DerivedOrgan.RANGE_VOL: {"gk_vol", "rs_vol", "gk_pct"},
+            # The kinetics member space is a GRAMMAR (series x reading x horizon seconds), not a
+            # fixed set, so validation is delegated to its one parser rather than duplicated here
+            # as a list that would drift the moment a series is added.
+            DerivedOrgan.KINETICS: set(),
         }[self.organ]
         unknown = {
             member
@@ -226,6 +235,10 @@ class OrganRequirement:
                 and member.startswith("ema:")
                 and member.split(":", 1)[1].isdigit()
                 and int(member.split(":", 1)[1]) >= 2
+            )
+            and not (
+                self.organ is DerivedOrgan.KINETICS
+                and kinetics_member_error(member) is None
             )
         }
         if unknown:

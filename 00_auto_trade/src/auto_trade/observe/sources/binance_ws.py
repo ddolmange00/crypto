@@ -46,7 +46,8 @@ from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
 from auto_trade.observe.quality import ReceptionStatus
 from auto_trade.observe.models import (
     FORCE_ORDER_PROXY_CAP_USDT, FORCE_ORDER_RAW_LIMIT, FORCE_ORDER_SNAPSHOT_LIMIT,
-    ForceOrderRead, ForceOrderSnapshot, _exact_proxy_add, _project_force_order_proxy,
+    ForceOrderRead, ForceOrderSnapshot, LiquidationPrint, _exact_proxy_add,
+    _project_force_order_proxy,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,11 @@ _WATCH_INTERVAL_SECONDS = 1.0
 _BUCKET_HISTORY_MINUTES = 30
 _RECONNECT_BACKOFF_START = 1.0
 _RECONNECT_BACKOFF_CAP = 60.0
+#: Undrained prints held for the durable plane. The scan lane drains once per symbol per tick
+#: (~30-45s), so this only has to absorb one cadence of a cascade; the bound exists so a stopped
+#: or unwired drainer cannot grow the collector without limit. Overflow drops the OLDEST prints
+#: and is counted, never silent — a dropped print is missing evidence, not an absent liquidation.
+_PENDING_PRINT_LIMIT = 4096
 
 
 
@@ -210,6 +216,10 @@ class ForceOrderCollector:
                 int(prior.as_of.timestamp() // 60) - 1,
                 prior.discarded_through_minute or 0,
             )
+        # U4 durable print plane: every validated print waits here until the scan lane drains it.
+        # The in-memory buckets stay exactly as they were — the classifier's input is untouched.
+        self._pending_prints: Dict[str, Deque[LiquidationPrint]] = {}
+        self._dropped_prints: Dict[str, int] = {}
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -362,6 +372,8 @@ class ForceOrderCollector:
                     snapshot=snapshot, rejected_reason=rejected_reason,
                     latest_source_ms=max(clocks, default=0),
                 )
+                if snapshot is not None and rejected_reason is None:
+                    self._queue_print(symbol, snapshot, received_at, buckets)
                 self._last_received_at[symbol] = max(self._last_received_at.get(symbol, received_at), received_at)
                 retained = {minute for minute, _, _ in buckets}
                 receipts = self._bucket_received_at.setdefault(symbol, {})
@@ -379,6 +391,83 @@ class ForceOrderCollector:
                     del receipts[expired]
         except Exception:  # noqa: BLE001 — one malformed frame never kills the stream
             logger.debug("force-order frame ignored (malformed)", exc_info=True)
+
+    def _queue_print(
+        self,
+        symbol: str,
+        snapshot: ForceOrderSnapshot,
+        received_at: datetime,
+        buckets: Deque[_ForceOrderBucket],
+    ) -> None:
+        """Stage ONE validated print for the durable plane (caller holds the lock, post-fold).
+
+        Two gates, both borrowed rather than invented:
+
+        * a body whose STRICT parse fails is not queued — the same validator that refuses to let it
+          contribute measured notional refuses to let it become a durable print, so the two planes
+          can never disagree about what was measurable (its diagnostic still taints the in-memory
+          bucket exactly as before: this path adds evidence, it never removes any);
+        * a REDELIVERY is not queued — the fold has already collapsed it onto the retained snapshot
+          (``duplicate_count`` incremented), so that decision is read back here instead of being
+          re-derived. A snapshot the fold dropped (retention limit) is likewise not staged: the
+          durable plane must not claim evidence the in-memory plane refused to keep.
+        """
+        retained = None
+        for bucket in buckets:
+            retained = next(
+                (item for item in bucket.snapshots
+                 if item.payload_digest == snapshot.payload_digest),
+                None,
+            )
+            if retained is not None:
+                break
+        if retained is None or retained.duplicate_count > 0:
+            return
+        try:
+            printed_symbol, side, event_ms, price, quantity, status = snapshot.print_fields()
+        except ValueError:
+            return
+        if printed_symbol != symbol:
+            return
+        try:
+            record = LiquidationPrint(
+                symbol=symbol,
+                event_time_ms=event_ms,
+                received_at=received_at,
+                side=side,
+                price=price,
+                quantity=quantity,
+                payload_digest=snapshot.payload_digest,
+                order_status=status,
+            )
+        except ValueError:
+            return
+        pending = self._pending_prints.setdefault(symbol, deque(maxlen=_PENDING_PRINT_LIMIT))
+        if len(pending) == _PENDING_PRINT_LIMIT:
+            self._dropped_prints[symbol] = self._dropped_prints.get(symbol, 0) + 1
+        pending.append(record)
+
+    def drain_prints(self, symbol: str) -> Tuple[LiquidationPrint, ...]:
+        """Take every staged print for ``symbol`` and clear the queue (at-most-once handoff).
+
+        The durable writer owns the rows once they leave here; a write failure therefore loses that
+        batch rather than blocking the collector thread behind a sqlite lock. That trade is
+        deliberate: this is an observation plane, and a stalled WS ingest would cost the cascade
+        classifier its live input, which IS on a protective path.
+        """
+        symbol = symbol.upper()
+        with self._lock:
+            pending = self._pending_prints.get(symbol)
+            if not pending:
+                return ()
+            drained = tuple(pending)
+            pending.clear()
+        return drained
+
+    def dropped_print_count(self, symbol: str) -> int:
+        """Prints evicted because the queue filled before the drainer ran (diagnostic, monotonic)."""
+        with self._lock:
+            return self._dropped_prints.get(symbol.upper(), 0)
 
     # ── read ─────────────────────────────────────────────────────────────────────────────────
     def read(self, symbol: str, as_of: datetime) -> ForceOrderRead:

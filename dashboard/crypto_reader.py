@@ -6368,3 +6368,117 @@ class CryptoReader:
             "repeat_patterns": patterns,
             "note": "표시/집계 전용 — 봇 값 인용+산술(재판정 0). 파라미터 자동조정은 학습 루프 소관.",
         }
+
+
+# ── U4 관측 kinetics 읽기 모델 (observation_snapshots.kinetics_json 직독 · 표시 전용) ──────────
+#
+# 봇이 계산한 값을 **그대로 인용**한다 — 여기서 미분·정규화를 다시 하지 않는다(거울 규율). 데스크는
+# 이 dict 를 숫자 그대로 렌더하고, 해석 문장은 화면/발표자 몫이다(그림 안에는 데이터와 데이터 이름만).
+
+
+def kinetics_read_model(symbol: str, reader: Any = None, tf: str = "15m") -> dict[str, Any]:
+    """심볼의 최신 kinetics 블록(시리즈 x 지평선) — 없으면 **사유**를 담아 돌려준다.
+
+    반환 형상::
+
+        {"schema": "desk_kinetics.v1", "available": bool, "reason": str|None,
+         "symbol": ..., "tf": ..., "observed_at": epoch|None, "frame_id": ...,
+         "timeframes": [...],                      # 봇이 실제로 측정한 TF 목록
+         "horizon_seconds": [...], "z_window_seconds": int|None,
+         "series": {name: {"level":…, "level_z":…, "unit":…, "basis":…,
+                           "velocity": {"3600": …}, "velocity_z": {...},
+                           "acceleration": {...}, "independent_samples": int,
+                           "max_gap_seconds": …, "span_seconds": …,
+                           "insufficient_history": [...]}}}
+
+    ``available=False`` 일 때도 ``reason`` 을 반드시 싣는다: 빈 패널을 정상처럼 보이게 하지 않는다
+    (조용한 폴백 금지). ``tf`` 가 기록에 없으면 봇이 측정한 TF 중 하나로 떨어지지 않고, 어떤 TF 들이
+    있는지 ``timeframes`` 로 알려준 뒤 사유를 남긴다 — 화면이 다른 TF 값을 이 TF 인 양 그리는 것이
+    이 리더가 막아야 할 단 하나의 사고다.
+    """
+    empty: dict[str, Any] = {
+        "schema": "desk_kinetics.v1", "available": False, "reason": None,
+        "symbol": str(symbol or "").upper(), "tf": tf, "observed_at": None, "frame_id": None,
+        "timeframes": [], "horizon_seconds": [], "z_window_seconds": None, "series": {},
+    }
+    db_path = _v3_obs_snapshots_db_path()
+    if not db_path.exists():
+        empty["reason"] = f"관찰 원장 없음({db_path.name}) — 관찰 데이터 축적 중(스캔 tick 대기)."
+        return empty
+    try:
+        conn = _connect_ro(db_path)
+    except sqlite3.Error as exc:
+        empty["reason"] = f"관찰 원장 열기 실패: {exc}"
+        return empty
+    try:
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(observation_snapshots)")}
+        if "kinetics_json" not in columns:
+            empty["reason"] = "관찰 원장이 kinetics 열을 아직 갖고 있지 않음 — 봇 재기동 후 기록됨."
+            return empty
+        row = conn.execute(
+            """
+            SELECT observed_at, frame_id, kinetics_json
+            FROM observation_snapshots
+            WHERE symbol=? AND kinetics_json IS NOT NULL
+            ORDER BY observed_at DESC, captured_at DESC, seq DESC LIMIT 1
+            """,
+            (empty["symbol"],),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        empty["reason"] = f"관찰 원장 조회 실패: {exc}"
+        return empty
+    finally:
+        conn.close()
+    if row is None:
+        empty["reason"] = "이 심볼의 kinetics 기록 없음 — 봇이 아직 변화율을 남기지 않았음."
+        return empty
+    try:
+        blocks = json.loads(row["kinetics_json"])
+    except (ValueError, TypeError) as exc:
+        empty["reason"] = f"kinetics 기록 해석 실패: {exc}"
+        return empty
+    if not isinstance(blocks, dict) or not blocks:
+        empty["reason"] = "kinetics 기록이 비어 있음."
+        return empty
+    empty["observed_at"] = float(row["observed_at"])
+    empty["frame_id"] = row["frame_id"]
+    empty["timeframes"] = sorted(blocks)
+    block = blocks.get(tf)
+    if not isinstance(block, dict):
+        empty["reason"] = (
+            f"봇이 {tf} 지평선을 측정하지 않음 — 측정 TF: {', '.join(sorted(blocks)) or '없음'}."
+        )
+        return empty
+    series: dict[str, Any] = {}
+    for name, reading in sorted((block.get("readings") or {}).items()):
+        if not isinstance(reading, dict):
+            continue
+        series[name] = {
+            "level": reading.get("level"),
+            "level_z": reading.get("level_z"),
+            "unit": reading.get("unit"),
+            "basis": reading.get("basis"),
+            "velocity": reading.get("velocity") or {},
+            "velocity_z": reading.get("velocity_z") or {},
+            "acceleration": reading.get("acceleration") or {},
+            "independent_samples": reading.get("independent_samples"),
+            "max_gap_seconds": reading.get("max_gap_seconds"),
+            "span_seconds": reading.get("span_seconds"),
+            "bars_available": reading.get("bars_available"),
+            "bars_required": reading.get("bars_required"),
+            "insufficient_history": list(reading.get("insufficient_history") or []),
+        }
+    return {
+        "schema": "desk_kinetics.v1",
+        "available": bool(series),
+        "reason": None if series else "이 TF 의 kinetics 시리즈가 비어 있음.",
+        "symbol": empty["symbol"],
+        "tf": tf,
+        "observed_at": empty["observed_at"],
+        "frame_id": empty["frame_id"],
+        "timeframes": empty["timeframes"],
+        "horizon_seconds": list(block.get("horizon_seconds") or []),
+        "z_window_seconds": block.get("z_window_seconds"),
+        "formula_version": block.get("formula_version"),
+        "series": series,
+    }

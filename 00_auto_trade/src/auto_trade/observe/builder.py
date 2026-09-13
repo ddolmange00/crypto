@@ -20,6 +20,7 @@ from auto_trade.observe.indicators import (
     build_range_vol_facts,
     build_trend_facts,
 )
+from auto_trade.observe.kinetics import build_kinetics_facts
 from auto_trade.observe.models import (
     CandleBar,
     FundingSettlementFact,
@@ -71,6 +72,9 @@ def build_symbol_snapshot(
     funding_schedule: Optional[FundingScheduleFact] = None,
     orderbook_imbalance: Optional[OrderBookImbalanceFact] = None,
     trend_ema_periods: Optional[Mapping[Timeframe, Sequence[int]]] = None,
+    kinetics_tick_series: Optional[
+        Mapping[str, Sequence[Tuple[float, Optional[float]]]]
+    ] = None,
 ) -> SymbolSnapshot:
     if captured_at.tzinfo is None or captured_at.utcoffset() is None:
         raise ValueError("captured_at must be timezone-aware")
@@ -305,6 +309,15 @@ def build_symbol_snapshot(
             timeframe: build_range_vol_facts(series)
             for timeframe, series in closed_candles.items()
         },
+        # U4: the change-rate organ. Bar-aligned series come from the SAME truncated closed window
+        # as the three blocks above (same anti-lookahead guarantee); tick series come from the
+        # caller-supplied point-in-time history (``(source event epoch, value)`` pairs already
+        # filtered to what this frame could know) and are differentiated on their OWN source clock
+        # — never interpolated onto the bar grid. Absent history yields an abstaining reading with
+        # its reason, never a fabricated rate.
+        kinetics_facts=build_kinetics_facts(
+            closed_candles, tick_series=kinetics_tick_series
+        ),
         # The transport clock the truncation above used, carried forward so a consumer can judge
         # candle freshness against the instant the window was observable instead of the capture
         # clock read after every later field GET. Restricted to the timeframes actually stored so

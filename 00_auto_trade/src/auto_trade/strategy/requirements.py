@@ -8,7 +8,7 @@ from typing import Tuple
 
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
 from auto_trade.observe.quality import FieldQuality, ReceptionStatus
-from auto_trade.observe.models import candle_cadence_errors
+from auto_trade.observe.models import KineticsFacts, candle_cadence_errors
 from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.pattern_primitives import supertrend_lookback
@@ -100,6 +100,7 @@ def _organ_fact(context: DetectionContext, requirement: OrganRequirement):
         DerivedOrgan.TREND: snapshot.trend_facts,
         DerivedOrgan.BAR_FLOW: snapshot.bar_flow_facts,
         DerivedOrgan.RANGE_VOL: snapshot.range_vol_facts,
+        DerivedOrgan.KINETICS: snapshot.kinetics_facts,
     }[requirement.organ]
     return mapping.get(requirement.timeframe)
 
@@ -111,6 +112,15 @@ def _organ_member(fact, member: str, *, cutoff_policy):
                 int(member.split(":", 1)[1]),
                 cutoff_policy=cutoff_policy.value,
             )
+        except ValueError:
+            return None
+    if isinstance(fact, KineticsFacts):
+        # Nested reading (series x horizon), so it is addressed through the fact's own resolver
+        # rather than an attribute. A horizon this timeframe does not measure RAISES there; that is
+        # a manifest/policy mismatch, and treating it as an abstaining member would hide a wiring
+        # error behind a disqualifier that reads like a quiet market.
+        try:
+            return fact.member(member)
         except ValueError:
             return None
     return getattr(fact, member)

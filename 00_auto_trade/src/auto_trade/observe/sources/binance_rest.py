@@ -93,6 +93,10 @@ TOP_LSR_PATH = "/futures/data/topLongShortPositionRatio"
 # the crowd account ratio (D-3) — see ``positioning_fields``.
 # Historical archive/replay identifier only. ``positioning_fields`` deliberately does
 # not request this separate live leg; replay transport still needs the stable path key.
+#: Historical open-interest series (period buckets). Already on the public allowlist
+#: (``infra/market_data.py``); this is the BOT-side producer for it — the desk had been
+#: fetching it directly, so the bot could not see its own OI history at all.
+OPEN_INTEREST_HIST_PATH = "/futures/data/openInterestHist"
 TOP_ACCOUNT_LSR_PATH = "/futures/data/topLongShortAccountRatio"
 TAKER_RATIO_PATH = "/futures/data/takerlongshortRatio"
 
@@ -960,6 +964,31 @@ class BinancePublicRestSource:
         S02 contract: the live request plan is locked to ``globalLongShortAccountRatio`` and
         ``topLongShortPositionRatio``; it does not request ``topLongShortAccountRatio``.
 
+        The graded fields only — :meth:`positioning_fields_with_windows` performs the identical
+        fetch and additionally returns the rolling windows those same responses carried. This
+        method is the historical signature every existing caller uses; both are ONE derivation, so
+        the two can never disagree about what was requested or how it was graded.
+        """
+        fields, _windows = self.positioning_fields_with_windows(symbol, period)
+        return fields
+
+    def positioning_fields_with_windows(
+        self, symbol: str, period: str = _DEFAULT_RATIO_PERIOD
+    ) -> Tuple[
+        Mapping[str, Observed[float]],
+        Mapping[str, Tuple[Tuple[datetime, float], ...]],
+    ]:
+        """Crowd LSR + crowd/top-position divergence from one GET per live endpoint.
+
+        Also returns the two 288-row WINDOWS the same responses already carried, keyed by the
+        kinetics series names (``global_lsr`` / ``top_position_lsr``). They cost ZERO extra
+        requests — the rolling windows are fetched for the divergence z and were being parsed and
+        thrown away, while the change-rate organ downstream had no positioning history at all. A
+        leg that failed contributes no window (absent, never an empty series claiming "flat").
+
+        S02 contract: the live request plan is locked to ``globalLongShortAccountRatio`` and
+        ``topLongShortPositionRatio``; it does not request ``topLongShortAccountRatio``.
+
         The capture seam needs both ``long_short_ratio`` (the newest crowd bucket) and the
         ``crowd_top_divergence`` pair (the rolling window) in the SAME tick. Asking for them
         through :meth:`long_short_ratio_field` and :meth:`positioning_divergence_fields` issued
@@ -983,6 +1012,7 @@ class BinancePublicRestSource:
         """
         _validate_symbol(symbol)
         _validate_period(period)
+        windows: dict = {}
         crowd_payload, crowd_response, crowd_failure = self._ratio_window(
             GLOBAL_LSR_PATH, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
         )
@@ -991,7 +1021,7 @@ class BinancePublicRestSource:
             # derived pairs included, since each needs the crowd leg.
             fields = {"long_short_ratio": crowd_failure}
             fields.update(self._divergence_failure_pair(crowd_failure))
-            return fields
+            return fields, windows
         crowd_latest = self._latest_row_observed(
             crowd_payload,
             crowd_response,
@@ -1001,6 +1031,7 @@ class BinancePublicRestSource:
         # Parsed once and shared by both pairs: ``_ratio_rows`` is pure, so this is the same
         # series either derivation would have built for itself.
         crowd_rows = self._ratio_rows(crowd_payload)
+        windows["global_lsr"] = tuple(sorted(crowd_rows))
         fields = {"long_short_ratio": crowd_latest}
         top_payload, top_response, top_failure = self._ratio_window(
             TOP_LSR_PATH, symbol, period, limit=_DIVERGENCE_HISTORY_LIMIT
@@ -1008,15 +1039,56 @@ class BinancePublicRestSource:
         if top_failure is not None:
             fields.update(self._divergence_failure_pair(top_failure))
         else:
+            top_rows = self._ratio_rows(top_payload)
+            windows["top_position_lsr"] = tuple(sorted(top_rows))
             fields.update(
                 self._divergence_pair(
                     crowd_rows,
                     crowd_response,
-                    self._ratio_rows(top_payload),
+                    top_rows,
                     top_response,
                 )
             )
-        return fields
+        return fields, windows
+
+    def open_interest_history(
+        self,
+        symbol: str,
+        period: str = _DEFAULT_RATIO_PERIOD,
+        *,
+        limit: int = _DIVERGENCE_HISTORY_LIMIT,
+    ) -> Tuple[Tuple[datetime, float], ...]:
+        """``(event_time, sumOpenInterest)`` buckets from ``/futures/data/openInterestHist``.
+
+        The bot's own OI HISTORY producer. Until now the tree observed open interest one point per
+        scan tick (:meth:`open_interest_field`) and could only reconstruct history from its own
+        stored ticks — so a restart, a degraded tick or a fresh deployment left the change-rate
+        organ blind exactly when it mattered. One GET returns ``limit`` completed period buckets
+        (288 x 5m = 24h, the same window the two LSR legs already use), making the history
+        venue-sourced rather than self-accumulated.
+
+        Rows with an unusable timestamp or a non-finite/non-positive value are SKIPPED rather than
+        zero-filled (an unknown bucket carries no information, and a fabricated 0 would claim the
+        market's whole open interest vanished). Ascending by event time; empty on a failed or
+        malformed response — the caller then falls back to its own tick samples.
+        """
+        _validate_symbol(symbol)
+        _validate_period(period)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 0 < limit <= 500:
+            raise ValueError("open interest history limit must be an integer in (0, 500]")
+        payload, _response, failure = self._ratio_window(
+            OPEN_INTEREST_HIST_PATH, symbol, period, limit=limit
+        )
+        if failure is not None:
+            return ()
+        rows: List[Tuple[datetime, float]] = []
+        for candidate in payload:
+            event_time, _ = _parse_epoch_ms(candidate.get("timestamp"))
+            value = _parse_finite(candidate.get("sumOpenInterest"))
+            if event_time is None or value is None or value <= 0.0:
+                continue
+            rows.append((event_time, value))
+        return tuple(sorted(rows))
 
     def _divergence_pair(
         self,

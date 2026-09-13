@@ -154,6 +154,16 @@ class ObservationSnapshotRow:
     # flag from ``selection_active``: the three-symbol membership rule it used to gate is gone.
     # NULL = the row predates the column, or no view had been published yet (first tick after boot).
     market_view_json: Optional[str] = None
+    # Additive (U4, 2026-09-13): the per-timeframe KINETICS facts (level / velocity /
+    # acceleration per measured series, with the horizon policy and normalization window that
+    # produced them) the snapshot carried, summarized by the scan lane on the same mirror
+    # contract as the three blocks above — the values are ``SymbolSnapshot``'s own
+    # ``kinetics_facts``, never re-derived here. This is the durable sample the change-rate
+    # distribution needs: nothing consumes it yet, and a percentile/z only means something
+    # against a history that exists on disk. Same two-level absence rule: ``None`` = the row
+    # predates the column / the producer derived nothing; a JSON ``null`` member = that reading
+    # ABSTAINED on this frame, with ``insufficient_history`` naming which requirement was short.
+    kinetics_json: Optional[str] = None
     condition_witnesses_json: Optional[str] = None
     written_at: Optional[datetime] = None
     visible_at: Optional[datetime] = None
@@ -346,6 +356,10 @@ class SqliteObservationSnapshotStore:
                     condition_witnesses_json TEXT,
                     written_at REAL,
                     visible_at REAL,
+                    -- Appended LAST, matching the additive ALTER order below, so a freshly created
+                    -- database and a migrated one carry identical column ORDER (every read here is
+                    -- by name, but a divergence would still bite any positional consumer).
+                    kinetics_json TEXT,
                     UNIQUE (symbol, observed_at, frame_id)
                 );
                 """
@@ -387,7 +401,7 @@ class SqliteObservationSnapshotStore:
             ("bar_flow_json", "TEXT"), ("range_vol_json", "TEXT"), ("trend_json", "TEXT"),
             ("index_price", "REAL"), ("obi_json", "TEXT"), ("tick_as_of", "REAL"),
             ("market_view_json", "TEXT"), ("condition_witnesses_json", "TEXT"),
-            ("written_at", "REAL"), ("visible_at", "REAL"),
+            ("written_at", "REAL"), ("visible_at", "REAL"), ("kinetics_json", "TEXT"),
         ):
             if column not in columns:
                 connection.execute(f"ALTER TABLE observation_snapshots ADD COLUMN {column} {kind}")
@@ -395,6 +409,17 @@ class SqliteObservationSnapshotStore:
             CREATE INDEX IF NOT EXISTS idx_observation_snapshots_unsealed
             ON observation_snapshots(visible_at)
             WHERE visible_at IS NULL AND written_at IS NOT NULL
+        """)
+        # Every per-symbol read here (latest revision, ``marks_after``, ``iter_recent``,
+        # ``kinetics_samples``) filters on symbol and orders/ranges on ``observed_at``, but the
+        # table carried only its ``seq`` primary key and the UNIQUE(symbol, observed_at, frame_id)
+        # index — whose leading column ordering serves the identity lookup, not a range scan over
+        # one symbol's watermarks. Live 2026-09-13 evidence: a manage tick logged
+        # ``position_marks=1.15s`` of a 2.14s total against ~28k rows. Additive and idempotent, so
+        # an existing database gains it on open without a rewrite.
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_observation_snapshots_symbol_observed
+            ON observation_snapshots(symbol, observed_at)
         """)
 
     @staticmethod
@@ -567,6 +592,7 @@ class SqliteObservationSnapshotStore:
         obi_json: Optional[str] = None,
         tick_as_of: Optional[datetime] = None,
         market_view_json: Optional[str] = None,
+        kinetics_json: Optional[str] = None,
         condition_witnesses_json: Optional[str] = None,
     ) -> bool:
         """Append one observation summary; return True if a new row was inserted.
@@ -606,8 +632,8 @@ class SqliteObservationSnapshotStore:
                     regime, overlays, condition_evidence, condition_revision,
                     level_book_quality, levels_json, bar_flow_json, range_vol_json,
                     trend_json, index_price, obi_json, tick_as_of, market_view_json,
-                    condition_witnesses_json, written_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    kinetics_json, condition_witnesses_json, written_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(symbol, observed_at, frame_id) DO NOTHING
                 """,
                 (
@@ -630,6 +656,7 @@ class SqliteObservationSnapshotStore:
                     None if obi_json is None else str(obi_json),
                     None if tick_as_of is None else _epoch(tick_as_of, "tick_as_of"),
                     None if market_view_json is None else str(market_view_json),
+                    None if kinetics_json is None else str(kinetics_json),
                     None if condition_witnesses_json is None else str(condition_witnesses_json),
                     written_at,
                 ),
@@ -686,14 +713,23 @@ class SqliteObservationSnapshotStore:
             connection.close()
 
     def marks_after(
-        self, symbol: str, after: datetime, *, until: Optional[datetime] = None
+        self, symbol: str, after: datetime, *, until: Optional[datetime] = None,
+        observed_until: Optional[datetime] = None,
     ) -> List[Tuple[datetime, float]]:
         """One latest visible revision per watermark in (after, until].
 
         Filter knowledge clocks BEFORE ranking. A newly abstained mark supersedes an
         older price, so NULL filtering happens AFTER ranking (no resurrection).
+
+        ``until`` is the KNOWLEDGE cut and is unchanged. ``observed_until`` is a separate,
+        optional MARKET-time ceiling: a caller reading a closed trade's excursion wants marks up to
+        the close, not every mark since, and without this bound it fetched the whole tail and threw
+        it away inside Python. Default ``None`` = the previous behaviour exactly.
         """
         clause, args = _observation_visibility(until)
+        if observed_until is not None:
+            clause += " AND observed_at<=?"
+            args += (_epoch(observed_until, "observed_until"),)
         with self._connect() as connection:
             rows = connection.execute(f"""
                 SELECT observed_at, mark_price FROM (
@@ -707,12 +743,20 @@ class SqliteObservationSnapshotStore:
 
     def marks_by_tick(
         self, symbols: Sequence[str], after: datetime, *, until: datetime,
+        observed_until: Optional[datetime] = None,
     ) -> List[Tuple[datetime, str, float]]:
-        """One visible snapshot per symbol/tick, with all clocks filtered before ranking."""
+        """One visible snapshot per symbol/tick, with all clocks filtered before ranking.
+
+        ``observed_until`` is the same optional MARKET-time ceiling :meth:`marks_after` takes and
+        has the same default (``None`` = unchanged behaviour); ``until`` remains the knowledge cut.
+        """
         normalized = sorted({symbol.strip().upper() for symbol in symbols})
         if not normalized:
             return []
         clause, args = _observation_visibility(until)
+        if observed_until is not None:
+            clause += " AND observed_at<=?"
+            args += (_epoch(observed_until, "observed_until"),)
         placeholders = ",".join("?" for _ in normalized)
         with self._connect() as connection:
             rows = connection.execute(f"""
@@ -727,6 +771,59 @@ class SqliteObservationSnapshotStore:
                 ORDER BY tick_as_of, symbol
             """, (*normalized, _epoch(after, "after"), _epoch(until, "until"), *args)).fetchall()
         return [(_aware(row["tick_as_of"]), str(row["symbol"]), float(row["mark_price"])) for row in rows]
+
+    def kinetics_samples(
+        self, symbol: str, *, since: datetime, as_of: datetime,
+    ) -> List[Tuple[float, Optional[float], Optional[float], Optional[float]]]:
+        """``(observed_at, mark, index, obi imbalance)`` per visible revision in ``[since, as_of]``.
+
+        The narrow read the U4 change-rate organ needs, and deliberately not
+        :meth:`iter_recent`: that streams whole rows including the fat ``levels_json`` summary, and
+        pulling a normalization window of them every tick for every symbol would put a real cost on
+        an observation plane that must stay off the critical path. Four columns, one per series the
+        flow plane has no column for (the basis legs and the depth census), with the SAME
+        knowledge-clock filter every other read here applies — a row committed after ``as_of`` is
+        invisible however old its watermark.
+
+        The OBI value is quoted from the recorded fact and only when that fact graded USABLE: an
+        unusable census is a recorded reason, not a zero imbalance. A malformed blob yields ``None``
+        for that row rather than aborting the read — one bad row must not blind a whole window.
+        """
+        clause, args = _observation_visibility(as_of)
+        with self._connect() as connection:
+            columns = {row["name"] for row in connection.execute(
+                "PRAGMA table_info(observation_snapshots)"
+            )}
+            obi_column = "obi_json" if "obi_json" in columns else "NULL AS obi_json"
+            index_column = "index_price" if "index_price" in columns else "NULL AS index_price"
+            rows = connection.execute(f"""
+                SELECT observed_at, mark_price, {index_column}, {obi_column} FROM (
+                    SELECT *, ROW_NUMBER() OVER (
+                        PARTITION BY observed_at ORDER BY captured_at DESC, seq DESC
+                    ) AS revision_rank FROM observation_snapshots
+                    WHERE symbol=? AND observed_at>=? AND observed_at<=? AND {clause}
+                ) WHERE revision_rank=1 ORDER BY observed_at
+            """, (
+                symbol.strip().upper(), _epoch(since, "since"), _epoch(as_of, "as_of"), *args,
+            )).fetchall()
+        samples = []
+        for row in rows:
+            imbalance = None
+            blob = row["obi_json"]
+            if blob:
+                try:
+                    fact = json.loads(blob)
+                    if isinstance(fact, dict) and fact.get("usable") is True:
+                        imbalance = _finite_or_none(fact.get("imbalance"))
+                except (ValueError, TypeError):
+                    imbalance = None
+            samples.append((
+                float(row["observed_at"]),
+                _finite_or_none(row["mark_price"]),
+                _finite_or_none(row["index_price"]),
+                imbalance,
+            ))
+        return samples
 
     # -- retention -----------------------------------------------------------
 
@@ -796,6 +893,7 @@ def _row_to_summary(row: sqlite3.Row) -> ObservationSnapshotRow:
         market_view_json=(
             row["market_view_json"] if "market_view_json" in row.keys() else None
         ),
+        kinetics_json=(row["kinetics_json"] if "kinetics_json" in row.keys() else None),
     )
 
 

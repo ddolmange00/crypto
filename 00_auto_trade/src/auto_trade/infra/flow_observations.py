@@ -37,10 +37,11 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.observe.health import FUTURE_SKEW_TOLERANCE_SECONDS
+from auto_trade.observe.models import LiquidationPrint
 
 # Same subordinate-plane discipline as the M9 sinks (learn/ledger.py, infra/decision_journal.py): the
 # flow-observation plane is never on the tick's critical path, so its connect timeout is short and it
@@ -54,6 +55,10 @@ _CONNECT_TIMEOUT_SECONDS = 1.0
 # schedule, so a 30d percentile ranks against the ~90 distinct settlement windows the research pins
 # ("0.05%/8h"), never ~86k dense repeats of the same slowly-varying rate.
 _FUNDING_SETTLEMENT_GRID_SECONDS = 28800
+
+#: Durable liquidation-print schema generation. Stored per row so a later shape change can be
+#: read back distinguishably instead of being inferred from column presence.
+_LIQUIDATION_PRINT_SCHEMA_VERSION = 1
 
 
 def _epoch(value: datetime, name: str) -> float:
@@ -129,6 +134,31 @@ class SqliteFlowObservationStore:
                     available_at REAL,
                     UNIQUE (symbol, observed_at)
                 );
+                """
+            )
+            # U4 청산 프린트 평면. 같은 파일의 두 번째 테이블로 두는 이유: 같은 writer(스캔 레인),
+            # 같은 구독-평면 규율(WAL·짧은 timeout·fail-soft)이고, 프린트를 읽는 쪽은 언제나 그
+            # 순간의 OI/taker/funding 과 함께 읽는다 — 두 파일로 나누면 한 WAL 스냅샷에서 볼 수
+            # 없어 "한 순간에 존재한 적 없는 문맥"이 만들어진다(read_window_snapshot 과 동일 논거).
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS liquidation_prints_v1 (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    symbol TEXT NOT NULL,
+                    event_time_ms INTEGER NOT NULL,
+                    received_at REAL NOT NULL,
+                    available_at REAL NOT NULL,
+                    side TEXT NOT NULL,
+                    price REAL NOT NULL,
+                    quantity REAL NOT NULL,
+                    notional_usdt REAL NOT NULL,
+                    order_status TEXT,
+                    payload_digest TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL,
+                    UNIQUE (symbol, event_time_ms, side, price, quantity)
+                );
+                CREATE INDEX IF NOT EXISTS idx_liquidation_prints_symbol_event
+                    ON liquidation_prints_v1(symbol, event_time_ms);
                 """
             )
             columns = {
@@ -538,6 +568,125 @@ class SqliteFlowObservationStore:
                 ),
             ).fetchall()
 
+    # -- 청산 프린트 (U4 durable plane) ---------------------------------------
+
+    def record_liquidation_prints(
+        self, prints: Sequence[LiquidationPrint], *, available_at: datetime
+    ) -> int:
+        """Append force-liquidation prints; return how many were NEW rows.
+
+        Idempotent on ``(symbol, event_time_ms, side, price, quantity)`` — the stream can redeliver
+        a body across a reconnect, and the collector's own in-memory dedup only covers the retained
+        30-minute window, so the durable identity is re-asserted here rather than trusted upstream.
+        Two genuinely distinct prints that agree on all five coordinates are indistinguishable at
+        the source too (the public stream carries no order id), so collapsing them is the honest
+        reading, not a loss.
+
+        ``available_at`` is the WRITER's clock — when this process could durably answer for the
+        print — kept separate from each print's own ``received_at`` (when the frame arrived) so a
+        point-in-time read can never see a row the decision instant could not have known.
+        """
+        rows = tuple(prints)
+        if not rows:
+            return 0
+        available_epoch = _epoch(available_at, "available_at")
+        payload = []
+        for item in rows:
+            if not isinstance(item, LiquidationPrint):
+                raise ValueError("liquidation prints must be LiquidationPrint")
+            received_epoch = _epoch(item.received_at, "received_at")
+            if received_epoch > available_epoch + FUTURE_SKEW_TOLERANCE_SECONDS:
+                raise ValueError("liquidation print received_at exceeds the availability boundary")
+            payload.append(
+                (
+                    item.symbol,
+                    item.event_time_ms,
+                    received_epoch,
+                    available_epoch,
+                    item.side,
+                    item.price,
+                    item.quantity,
+                    item.notional_usdt,
+                    item.order_status,
+                    item.payload_digest,
+                    _LIQUIDATION_PRINT_SCHEMA_VERSION,
+                )
+            )
+        connection = self._connect()
+        try:
+            cursor = connection.executemany(
+                """
+                INSERT OR IGNORE INTO liquidation_prints_v1 (
+                    symbol, event_time_ms, received_at, available_at, side, price, quantity,
+                    notional_usdt, order_status, payload_digest, schema_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                payload,
+            )
+            return cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+        finally:
+            connection.close()
+
+    def liquidation_prints(
+        self,
+        symbol: str,
+        *,
+        since: datetime,
+        until: datetime,
+        decision_at: datetime,
+    ) -> List[LiquidationPrint]:
+        """Prints whose SOURCE time lies in ``[since, until]`` and that were knowable by ``decision_at``.
+
+        Two clocks, both strict: the market window is the print's own ``event_time_ms``, while
+        ``decision_at`` bounds ``available_at`` (the durable write). A row committed after the
+        decision instant is invisible however old its event is — that is the no-lookahead contract
+        the whole observation plane runs on, and it is why the write clock is stored at all.
+        """
+        normalized = symbol.strip().upper()
+        if not normalized:
+            raise ValueError("symbol must be non-empty")
+        lower = int(_epoch(since, "since") * 1000)
+        upper = int(_epoch(until, "until") * 1000)
+        cutoff = _epoch(decision_at, "decision_at")
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT symbol, event_time_ms, received_at, side, price, quantity,
+                       order_status, payload_digest
+                FROM liquidation_prints_v1
+                WHERE symbol = ? AND event_time_ms >= ? AND event_time_ms <= ?
+                  AND available_at IS NOT NULL AND available_at <= ?
+                ORDER BY event_time_ms ASC, seq ASC
+                """,
+                (normalized, lower, upper, cutoff),
+            ).fetchall()
+        return [
+            LiquidationPrint(
+                symbol=row["symbol"],
+                event_time_ms=int(row["event_time_ms"]),
+                received_at=datetime.fromtimestamp(float(row["received_at"]), tz=timezone.utc),
+                side=row["side"],
+                price=float(row["price"]),
+                quantity=float(row["quantity"]),
+                payload_digest=row["payload_digest"],
+                order_status=row["order_status"],
+            )
+            for row in rows
+        ]
+
+    def funding_snapshot_samples(
+        self, symbol: str, since: datetime, as_of: datetime
+    ) -> List[Tuple[float, float]]:
+        """Distinct ``(premiumIndex event epoch, lastFundingRate)`` samples in ``[since, as_of]``.
+
+        The ESTIMATED funding series, deduplicated by its own continuous source clock — deliberately
+        NOT the 8h settlement grid :meth:`funding_settlements` collapses to. The two are different
+        facts (a forming estimate vs a realized charge) and the kinetics organ keeps them apart:
+        collapsing the estimate onto the settlement grid would erase exactly the intra-window drift
+        its velocity is meant to measure.
+        """
+        return self._bucket_series(symbol, since, as_of, "funding_event_time", "funding_rate")
+
     # -- retention -----------------------------------------------------------
 
     def prune(self, before: datetime) -> int:
@@ -552,7 +701,15 @@ class SqliteFlowObservationStore:
             cursor = connection.execute(
                 "DELETE FROM flow_observations WHERE observed_at < ?", (cutoff,)
             )
-            return cursor.rowcount
+            deleted = cursor.rowcount
+            # The print plane shares this retention floor: it is the same subordinate observation
+            # plane with the same rolling-window need, so one cutoff keeps the file bounded without
+            # a second dial nobody would remember to set. Its own clock is the SOURCE event time.
+            connection.execute(
+                "DELETE FROM liquidation_prints_v1 WHERE event_time_ms < ?",
+                (int(cutoff * 1000),),
+            )
+            return deleted
         finally:
             connection.close()
 

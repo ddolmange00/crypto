@@ -66,6 +66,7 @@ from auto_trade.observe.orderbook_imbalance import (
 )
 from auto_trade.observe.quality import FieldQuality, Observed
 from auto_trade.observe.source_fields import (
+    INDEX_PRICE_FIELD,
     MARK_FIELD,
     PRODUCER_MARK_FIELD,
     SOURCE_FIELD_POLICIES,
@@ -81,6 +82,17 @@ from auto_trade.observe.sources.base import CooldownRequired
 # The names themselves live beside the central per-field freshness registry.
 _PRODUCER_MARK_FIELD = PRODUCER_MARK_FIELD
 FUNDING_FIELD = "funding_rate"
+_TAKER_FIELD = "taker_buy_sell_ratio"
+_OI_FIELD = "open_interest"
+#: Snapshot field -> U4 kinetics tick series it is the NEWEST observation of. The durable
+#: history the reader supplies always stops one tick short (this frame's flow row is written
+#: AFTER capture returns), so without this the level a consumer reads from the kinetics block
+#: would disagree with the level it reads from ``snapshot.fields`` on the very same frame.
+_KINETICS_LIVE_FIELDS = {
+    _OI_FIELD: "open_interest",
+    _TAKER_FIELD: "taker_ratio",
+    FUNDING_FIELD: "funding_estimated",
+}
 
 # ── kline fetch limits (structural dials — not tuning knobs) ─────────────────────────
 # The per-timeframe kline fetch limits are NOT owned here: capture must not know the
@@ -229,6 +241,9 @@ def build_symbol_frame(
     force_order_reader: Optional[Callable[[str, datetime], "ForceOrderRead"]] = None,
     trend_ema_periods: Optional[Mapping[Timeframe, Sequence[int]]] = None,
     mark_max_age_seconds: Optional[float] = None,
+    kinetics_history_reader: Optional[
+        Callable[[str, datetime], Mapping[str, Sequence[Tuple[float, Optional[float]]]]]
+    ] = None,
 ) -> SymbolSnapshot:
     """Assemble one coherent :class:`SymbolSnapshot` for ``symbol`` from public GETs.
 
@@ -280,7 +295,33 @@ def build_symbol_frame(
     # requested that endpoint TWICE per symbol per tick for the same bucket — the limit=1 row is
     # by construction ``rows[-1]`` of the 288 window. ``positioning_fields`` derives both from one
     # fetch with byte-identical grading (see its docstring for the single pathological difference).
-    produced.update(source.positioning_fields(symbol))
+    # U4: take the 288-row LSR windows the SAME responses already carry (zero extra GETs) when the
+    # source exposes them. Duck-typed on purpose — an injected/legacy source that only implements
+    # ``positioning_fields`` keeps working byte-identically and simply contributes no window.
+    positioning_windows: dict = {}
+    positioning_with_windows = getattr(source, "positioning_fields_with_windows", None)
+    if callable(positioning_with_windows):
+        positioning_fields, positioning_windows = positioning_with_windows(symbol)
+        produced.update(positioning_fields)
+    else:
+        produced.update(source.positioning_fields(symbol))
+
+    # U4: the venue's OWN open-interest history (one extra public GET per symbol per tick — the
+    # budget the slice was allowed). It replaces self-accumulated tick samples as the OI kinetics
+    # input when it arrives, because a restart or a degraded tick leaves gaps the venue does not
+    # have. Optional and duck-typed: a source without the producer, or a failed fetch, simply keeps
+    # the durable tick samples (absent history, never a fabricated one). A cooldown still
+    # propagates — the whole symbol batch is the retry unit, not this one call.
+    open_interest_history: Tuple[Tuple[datetime, float], ...] = ()
+    history_reader = getattr(source, "open_interest_history", None)
+    if callable(history_reader):
+        try:
+            open_interest_history = tuple(history_reader(symbol))
+        except CooldownRequired:
+            raise
+        except Exception:  # noqa: BLE001 — optional observation plane, fail closed
+            logger.warning("open interest history fetch failed symbol=%s", symbol, exc_info=True)
+            open_interest_history = ()
 
     # Exact funding-charge facts are optional accounting evidence.  They never pull
     # the coherent market watermark backwards and a transport/parser failure degrades
@@ -493,6 +534,69 @@ def build_symbol_frame(
         h1_observed_at=h1_bound,
     )
 
+    # U4 kinetics input. The durable PIT history (OI / taker / funding-estimate / OBI / basis) is
+    # read here, AFTER the capture clock exists, so the reader can apply this frame's own decision
+    # cutoff — a row committed after ``captured_at`` must be invisible to it. Fail-soft: a history
+    # read that fails costs the frame its change-rates, never its mark. The in-tick positioning
+    # windows are merged on top (they came from this frame's own responses and cost nothing).
+    kinetics_tick_series: dict = {}
+    if kinetics_history_reader is not None:
+        try:
+            kinetics_tick_series.update(kinetics_history_reader(symbol, captured_at) or {})
+        except Exception:  # noqa: BLE001 — an observation reader never aborts capture
+            logger.warning("kinetics history read failed symbol=%s", symbol, exc_info=True)
+    for name, window in positioning_windows.items():
+        kinetics_tick_series[name] = tuple(
+            (event_time.timestamp(), value) for event_time, value in window
+        )
+    if open_interest_history:
+        kinetics_tick_series["open_interest"] = tuple(
+            (event_time.timestamp(), value)
+            for event_time, value in open_interest_history
+            if event_time <= captured_at
+        )
+    # This frame's OWN observations, appended as the newest point of each series. Each carries its
+    # SOURCE event time — the same coordinate the durable rows are deduplicated on — so a point the
+    # history already holds collapses rather than counting twice, and a genuinely new bucket extends
+    # the series. Only fields that survived the quality/temporal gate above are used.
+    for field_name, series_name in _KINETICS_LIVE_FIELDS.items():
+        observed = fields.get(field_name)
+        if observed is None or observed.value is None or observed.meta.event_time is None:
+            continue
+        if observed.meta.quality is not FieldQuality.VALID:
+            continue
+        kinetics_tick_series[series_name] = tuple(kinetics_tick_series.get(series_name, ())) + (
+            (observed.meta.event_time.timestamp(), float(observed.value)),
+        )
+    # The two series with no flow column of their own: both are recorded per tick on the
+    # observation-snapshot plane against the coherent WATERMARK, so the live point uses the same
+    # coordinate rather than a second clock the history would not line up with.
+    mark_observed = fields.get(MARK_FIELD)
+    index_observed = fields.get(INDEX_PRICE_FIELD)
+    if (
+        mark_observed is not None and index_observed is not None
+        and mark_observed.meta.quality is FieldQuality.VALID
+        and index_observed.meta.quality is FieldQuality.VALID
+        and isinstance(index_observed.value, (int, float))
+        and float(index_observed.value) > 0
+    ):
+        # The SAME definition the source catalog registers as ``basis_fraction`` — one formula.
+        kinetics_tick_series["basis"] = tuple(kinetics_tick_series.get("basis", ())) + (
+            (
+                watermark.timestamp(),
+                (float(mark_observed.value) - float(index_observed.value))
+                / float(index_observed.value),
+            ),
+        )
+    if (
+        orderbook_imbalance is not None
+        and orderbook_imbalance.usable
+        and orderbook_imbalance.imbalance is not None
+    ):
+        kinetics_tick_series["orderbook_imbalance"] = tuple(
+            kinetics_tick_series.get("orderbook_imbalance", ())
+        ) + ((watermark.timestamp(), float(orderbook_imbalance.imbalance)),)
+
     return build_symbol_snapshot(
         symbol=symbol,
         fields=fields,
@@ -506,6 +610,7 @@ def build_symbol_frame(
         funding_schedule=funding_schedule,
         orderbook_imbalance=orderbook_imbalance,
         trend_ema_periods=trend_ema_periods,
+        kinetics_tick_series=kinetics_tick_series,
     )
 
 

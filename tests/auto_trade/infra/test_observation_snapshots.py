@@ -54,6 +54,7 @@ def _record(
     captured_at=None,
     condition_witnesses_json=None,
     tick_as_of=None,
+    kinetics_json=None,
 ):
     return store.record(
         symbol,
@@ -73,6 +74,7 @@ def _record(
         levels_json=_levels_json(),
         bar_flow_json=bar_flow_json,
         obi_json=obi_json,
+        kinetics_json=kinetics_json,
     )
 
 
@@ -572,7 +574,7 @@ def test_migration_preserves_legacy_hash_columns_auxiliary_and_sequence(tmp_path
         with sqlite3.connect(path) as connection:
             after = connection.execute("SELECT " + ','.join(columns) + " FROM observation_snapshots").fetchall()
             assert hashlib.sha256(repr(after).encode()).hexdigest() == digest
-            assert connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='observation_snapshots' AND type IN ('index','trigger') AND sql IS NOT NULL AND name != 'idx_observation_snapshots_unsealed' ORDER BY name").fetchall() == auxiliary
+            assert connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='observation_snapshots' AND type IN ('index','trigger') AND sql IS NOT NULL AND name NOT IN ('idx_observation_snapshots_unsealed', 'idx_observation_snapshots_symbol_observed') ORDER BY name").fetchall() == auxiliary
             assert connection.execute("SELECT * FROM audit").fetchall() == audit
         legacy = store.latest("BTCUSDT", as_of=BASE)
         assert legacy.written_at is legacy.visible_at is legacy.condition_witnesses_json is None
@@ -988,3 +990,191 @@ def test_iter_recent_mapping_error_and_invalid_clock_release_handles(tmp_path):
         assert store._pool.nested_checkouts == before_nested
     finally:
         store.close()
+
+
+# ── U4: kinetics 열 · (symbol, observed_at) 인덱스 · 이벤트-시간 상한 · 좁은 리더 ────────────────
+
+
+def _kinetics_payload() -> dict:
+    return {
+        "15m": {
+            "timeframe": "15m",
+            "horizon_seconds": [900, 1800],
+            "z_window_seconds": 86400,
+            "formula_version": "kinetics_time_horizon_v1",
+            "readings": {
+                "open_interest": {
+                    "series": "open_interest", "basis": "event_time", "unit": "per_second",
+                    "level": 1234.5, "level_z": None,
+                    "velocity": {"900": 0.5, "1800": None},
+                    "velocity_z": {"900": None, "1800": None},
+                    "acceleration": {"900": 0.0, "1800": None},
+                    "independent_samples": 40, "max_gap_seconds": 90.0,
+                    "span_seconds": 3600.0, "required_seconds": 86400,
+                    "bars_available": None, "bars_required": None,
+                    "insufficient_history": ["z_window", "horizon:1800"],
+                }
+            },
+        }
+    }
+
+
+def test_kinetics_json_round_trips_and_is_absent_by_default(tmp_path) -> None:
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+    payload = json.dumps(_kinetics_payload(), sort_keys=True)
+    assert _record(store, kinetics_json=payload)
+    row = store.latest("BTCUSDT")
+    assert row.kinetics_json == payload
+    assert json.loads(row.kinetics_json) == _kinetics_payload()
+    # A producer that derived nothing records SQL NULL, never an empty-but-present block.
+    assert _record(store, observed_at=BASE + timedelta(seconds=30), frame_id="frame-2")
+    assert store.latest("BTCUSDT").kinetics_json is None
+
+
+def test_kinetics_column_is_added_to_a_legacy_database(tmp_path) -> None:
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteObservationSnapshotStore(path)
+    _record(store)
+    store.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("ALTER TABLE observation_snapshots RENAME COLUMN kinetics_json TO legacy_spare")
+        connection.execute("UPDATE observation_snapshots SET legacy_spare = NULL")
+    reopened = SqliteObservationSnapshotStore(path)
+    columns = {row[1] for row in sqlite3.connect(path).execute(
+        "PRAGMA table_info(observation_snapshots)"
+    )}
+    assert "kinetics_json" in columns
+    # The pre-column row stays valid and honestly reports "not recorded".
+    assert reopened.latest("BTCUSDT").kinetics_json is None
+    reopened.close()
+
+
+def test_the_symbol_observed_at_index_exists_after_install(tmp_path) -> None:
+    """The per-symbol range scan every read here performs must not be a full table scan.
+
+    Live 2026-09-13: a manage tick logged ``position_marks=1.15s`` of a 2.14s total against a
+    table whose only usable index was the identity UNIQUE.
+    """
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteObservationSnapshotStore(path)
+    _record(store)
+    store.close()
+    with sqlite3.connect(path) as connection:
+        indexes = {row[1] for row in connection.execute(
+            "PRAGMA index_list(observation_snapshots)"
+        )}
+        assert "idx_observation_snapshots_symbol_observed" in indexes
+        keys = tuple(row[2] for row in connection.execute(
+            'PRAGMA index_info("idx_observation_snapshots_symbol_observed")'
+        ))
+        assert keys == ("symbol", "observed_at")
+        plan = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT observed_at FROM observation_snapshots "
+            "WHERE symbol=? AND observed_at>?",
+            ("BTCUSDT", 0.0),
+        ).fetchall()
+        assert any("idx_observation_snapshots_symbol_observed" in str(row) for row in plan)
+
+
+def test_an_existing_database_gains_the_index_on_open(tmp_path) -> None:
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteObservationSnapshotStore(path)
+    _record(store)
+    store.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP INDEX idx_observation_snapshots_symbol_observed")
+    reopened = SqliteObservationSnapshotStore(path)
+    with sqlite3.connect(path) as connection:
+        indexes = {row[1] for row in connection.execute(
+            "PRAGMA index_list(observation_snapshots)"
+        )}
+    assert "idx_observation_snapshots_symbol_observed" in indexes
+    reopened.close()
+
+
+def test_marks_after_accepts_a_market_time_ceiling_without_changing_the_knowledge_cut(tmp_path) -> None:
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+    for index in range(4):
+        _record(
+            store,
+            observed_at=BASE + timedelta(minutes=index),
+            frame_id=f"frame-{index}",
+            mark_price=64000.0 + index,
+        )
+    everything = store.marks_after("BTCUSDT", BASE - timedelta(minutes=1))
+    assert [value for _stamp, value in everything] == [64000.0, 64001.0, 64002.0, 64003.0]
+    # Default None keeps the previous behaviour exactly.
+    assert store.marks_after("BTCUSDT", BASE - timedelta(minutes=1), observed_until=None) == everything
+    bounded = store.marks_after(
+        "BTCUSDT", BASE - timedelta(minutes=1), observed_until=BASE + timedelta(minutes=1),
+    )
+    assert [value for _stamp, value in bounded] == [64000.0, 64001.0]
+
+
+def test_marks_by_tick_accepts_the_same_market_time_ceiling(tmp_path) -> None:
+    # Fixed knowledge clock so the rows' write/seal instants sit inside the knowledge cut below —
+    # this test is about the MARKET-time bound, not about visibility sealing.
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3", knowledge_clock=lambda: BASE)
+    for index in range(3):
+        _record(
+            store,
+            observed_at=BASE + timedelta(minutes=index),
+            frame_id=f"frame-{index}",
+            mark_price=64000.0 + index,
+            tick_as_of=BASE + timedelta(minutes=index),
+        )
+    until = BASE + timedelta(hours=1)
+    full = store.marks_by_tick(["BTCUSDT"], BASE - timedelta(minutes=1), until=until)
+    assert len(full) == 3
+    bounded = store.marks_by_tick(
+        ["BTCUSDT"], BASE - timedelta(minutes=1), until=until,
+        observed_until=BASE + timedelta(minutes=1),
+    )
+    assert [value for _stamp, _symbol, value in bounded] == [64000.0, 64001.0]
+
+
+def test_kinetics_samples_expose_the_basis_legs_and_a_usable_obi_only(tmp_path) -> None:
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3", knowledge_clock=lambda: BASE)
+    _record(
+        store,
+        observed_at=BASE,
+        frame_id="frame-0",
+        mark_price=64000.0,
+        index_price=63900.0,
+        obi_json=json.dumps({"usable": True, "imbalance": 0.25}),
+    )
+    _record(
+        store,
+        observed_at=BASE + timedelta(seconds=30),
+        frame_id="frame-1",
+        mark_price=64010.0,
+        index_price=63920.0,
+        # An unusable census is a recorded REASON, not a zero imbalance.
+        obi_json=json.dumps({"usable": False, "reason": "depth_band_truncated", "imbalance": 0.9}),
+    )
+    _record(
+        store,
+        observed_at=BASE + timedelta(seconds=60),
+        frame_id="frame-2",
+        mark_price=64020.0,
+        index_price=63930.0,
+        obi_json="{not json",
+    )
+    samples = store.kinetics_samples(
+        "BTCUSDT", since=BASE - timedelta(minutes=5), as_of=BASE + timedelta(minutes=5),
+    )
+    assert [sample[3] for sample in samples] == [0.25, None, None]
+    assert [sample[1] for sample in samples] == [64000.0, 64010.0, 64020.0]
+    assert [sample[2] for sample in samples] == [63900.0, 63920.0, 63930.0]
+
+
+def test_kinetics_samples_respect_the_knowledge_cut(tmp_path) -> None:
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=lambda: BASE + timedelta(hours=1))
+    _record(store, observed_at=BASE, frame_id="frame-0")
+    store.close()
+    reopened = SqliteObservationSnapshotStore(path)
+    window = dict(since=BASE - timedelta(hours=2))
+    assert reopened.kinetics_samples("BTCUSDT", as_of=BASE + timedelta(minutes=1), **window) == []
+    assert reopened.kinetics_samples("BTCUSDT", as_of=BASE + timedelta(hours=2), **window)
+    reopened.close()

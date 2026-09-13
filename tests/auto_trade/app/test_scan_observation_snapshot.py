@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import sqlite3
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
+
+import pytest
 
 from auto_trade.app.scan import ScanPipeline, _summarize_bar_flow, _summarize_levels
 from auto_trade.app.types import TickContext
@@ -351,6 +354,7 @@ def test_bar_flow_summary_is_absent_when_no_facts_were_derived() -> None:
         trend_facts={},
         bar_flow_facts={},
         range_vol_facts={},
+        kinetics_facts={},
     )
     assert _summarize_bar_flow(snapshot) is None
 
@@ -411,3 +415,279 @@ def test_scan_records_the_range_vol_summary_per_timeframe(tmp_path) -> None:
         if reads["gk_pct"] is not None:
             assert 0.0 <= reads["gk_pct"] <= 100.0
             assert reads["baseline_bars"] >= 1
+
+
+# ── U4: kinetics 블록의 부착·영속·frame_id 불변, 청산 프린트 내구화 ─────────────────────────────
+
+
+def test_the_builder_attaches_kinetics_outside_the_frame_fingerprint() -> None:
+    """A derived block must not re-key the frame: it is a pure function of already-hashed inputs."""
+    from auto_trade.observe.capture import build_symbol_frame
+    from auto_trade.observe.kinetics import KINETICS_HORIZON_SECONDS
+    from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
+
+    plain = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
+                               fetch_limits=SCAN_FETCH_LIMITS)
+    history = {
+        # ``basis`` has no venue history endpoint, so it exercises the store-backed reader path.
+        "basis": tuple(
+            ((BASE - timedelta(seconds=45 * (40 - index))).timestamp(), 0.0001 * index)
+            for index in range(40)
+        )
+    }
+    with_history = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS,
+        kinetics_history_reader=lambda symbol, decision_at: history,
+    )
+    assert plain.frame_id == with_history.frame_id
+    assert plain.kinetics_facts and with_history.kinetics_facts
+    # Only timeframes the horizon policy covers AND the frame carries candles for.
+    for timeframe in with_history.kinetics_facts:
+        assert timeframe in KINETICS_HORIZON_SECONDS
+        assert timeframe in with_history.candles
+    # Supplying history CHANGES the readings without changing the frame identity.
+    covered = sorted(with_history.kinetics_facts, key=lambda item: item.value)[0]
+    assert with_history.kinetics_facts[covered].readings["basis"].level == pytest.approx(0.0039)
+    assert plain.kinetics_facts[covered].readings["basis"].level is None
+    # The OI series is fed by the venue's own openInterestHist window (fetched in capture, not
+    # supplied by the reader — a restart must not blind the OI rates) PLUS this frame's own
+    # observation as its newest point, so the kinetics level and ``snapshot.fields`` can never
+    # disagree on the same frame.
+    oi = plain.kinetics_facts[covered].readings["open_interest"]
+    assert oi.level == pytest.approx(plain.fields["open_interest"].value)
+    assert oi.independent_samples == 2  # the venue bucket + this frame
+
+
+def test_a_failing_history_reader_costs_the_frame_its_rates_not_its_mark(caplog) -> None:
+    from auto_trade.observe.capture import build_symbol_frame
+    from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
+
+    def _explode(symbol, decision_at):
+        raise RuntimeError("history store down")
+
+    snapshot = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS,
+        kinetics_history_reader=_explode,
+    )
+    assert snapshot.fields  # the mark survived
+    assert snapshot.kinetics_facts  # bar-aligned series still measured
+    covered = sorted(snapshot.kinetics_facts, key=lambda item: item.value)[0]
+    readings = snapshot.kinetics_facts[covered].readings
+    # The store-backed series abstains WITH a reason...
+    assert readings["basis"].independent_samples == 0
+    assert "no_samples" in readings["basis"].insufficient_history
+    # ...while the in-capture venue window and this frame's own observation are unaffected by the
+    # store fault (2 = the openInterestHist bucket + the live field point).
+    assert readings["open_interest"].independent_samples == 2
+    assert readings["open_interest"].level == pytest.approx(snapshot.fields["open_interest"].value)
+    assert "kinetics history read failed" in caplog.text
+
+
+def test_scan_persists_the_kinetics_summary_per_timeframe(tmp_path) -> None:
+    from auto_trade.observe.kinetics import KINETICS_HORIZON_SECONDS, KINETICS_Z_WINDOW_SECONDS
+    from auto_trade.observe.models import KINETICS_SERIES, KineticsFacts, Timeframe as TF
+
+    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+    asyncio.run(_pipeline(store).run_scan(_tick()))
+    row = store.latest("BTCUSDT")
+    blocks = json.loads(row.kinetics_json)
+    assert blocks, "the scan must persist the per-timeframe kinetics summary"
+    for label, block in blocks.items():
+        timeframe = TF(label)
+        assert block["horizon_seconds"] == list(KINETICS_HORIZON_SECONDS[timeframe])
+        assert block["z_window_seconds"] == KINETICS_Z_WINDOW_SECONDS[timeframe]
+        assert set(block["readings"]) == set(KINETICS_SERIES)
+        # The persisted payload is the fact itself, not a lossy projection of it.
+        assert KineticsFacts.from_payload(block).timeframe is timeframe
+
+
+def test_the_persisted_kinetics_block_names_what_history_it_lacked(tmp_path) -> None:
+    store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
+    asyncio.run(_pipeline(store).run_scan(_tick()))
+    blocks = json.loads(store.latest("BTCUSDT").kinetics_json)
+    reading = next(iter(blocks.values()))["readings"]["basis"]
+    # The fixture supplies no basis history, so the reading abstains WITH a reason rather than
+    # silently reading as a flat market (조용한 폴백 금지).
+    assert reading["level"] is None
+    assert reading["independent_samples"] == 0
+    assert "no_samples" in reading["insufficient_history"]
+
+
+def test_scan_records_liquidation_prints_to_the_durable_plane(tmp_path) -> None:
+    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+    from auto_trade.observe.sources import binance_ws
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    class ReceiptClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return BASE.astimezone(tz or timezone.utc)
+
+    flow = SqliteFlowObservationStore(tmp_path / "flow.sqlite3")
+    obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=clock, monotonic=lambda: 0.0, observation_snapshot_store=obs,
+        flow_observation_store=flow,
+    )
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (BASE - timedelta(minutes=2)).timestamp()
+    pipeline._force_order_collector = collector
+    stamp = int((BASE - timedelta(seconds=20)).timestamp() * 1000)
+    original = binance_ws.datetime
+    binance_ws.datetime = ReceiptClock
+    try:
+        collector._ingest(json.dumps({
+            "e": "forceOrder", "E": stamp,
+            "o": {"s": "BTCUSDT", "S": "SELL", "l": "2", "ap": "64000", "T": stamp, "X": "FILLED"},
+        }))
+        asyncio.run(pipeline.run_scan(_tick()))
+    finally:
+        binance_ws.datetime = original
+    prints = flow.liquidation_prints(
+        "BTCUSDT", since=BASE - timedelta(minutes=5), until=BASE + timedelta(minutes=5),
+        decision_at=BASE + timedelta(minutes=5),
+    )
+    assert len(prints) == 1
+    assert prints[0].price == 64000.0 and prints[0].quantity == 2.0
+    assert prints[0].liquidated_side == "long"
+    # The witness blob the classifier already owned is untouched by the new plane.
+    row = obs.latest("BTCUSDT")
+    assert row.condition_witnesses_json is not None
+    # Draining is at-most-once: a second scan must not duplicate the durable row.
+    asyncio.run(pipeline.run_scan(_tick()))
+    assert len(flow.liquidation_prints(
+        "BTCUSDT", since=BASE - timedelta(minutes=5), until=BASE + timedelta(minutes=5),
+        decision_at=BASE + timedelta(minutes=5),
+    )) == 1
+    flow.close()
+    obs.close()
+
+
+def test_a_broken_print_writer_never_aborts_the_scan(tmp_path, caplog) -> None:
+    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+
+    class _Exploding(SqliteFlowObservationStore):
+        def record_liquidation_prints(self, prints, *, available_at):  # noqa: D102
+            raise sqlite3.OperationalError("database is locked")
+
+    class _Collector:
+        def read(self, symbol, as_of):  # pragma: no cover - not exercised here
+            raise AssertionError("unused")
+
+        def drain_prints(self, symbol):
+            return ("not-a-print",)
+
+    flow = _Exploding(tmp_path / "flow.sqlite3")
+    obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=clock, monotonic=lambda: 0.0, observation_snapshot_store=obs,
+        flow_observation_store=flow,
+    )
+    pipeline._force_order_collector = _Collector()
+    report = asyncio.run(pipeline.run_scan(_tick()))
+    assert report.total_materialized > 0
+    assert obs.latest("BTCUSDT") is not None
+    assert "liquidation print record failed" in caplog.text
+    flow.close()
+    obs.close()
+
+
+def test_the_kinetics_level_agrees_with_the_frames_own_fields() -> None:
+    """The durable history always stops one tick short; the frame's own read must close the gap.
+
+    Without this the Desk would show a funding LEVEL from the previous tick beside the current
+    tick's funding field — two numbers for one frame, which is the exact latent-coupling defect a
+    derived organ must not introduce.
+    """
+    from auto_trade.observe.capture import build_symbol_frame
+    from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
+
+    snapshot = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
+                                  fetch_limits=SCAN_FETCH_LIMITS)
+    covered = sorted(snapshot.kinetics_facts, key=lambda item: item.value)[0]
+    readings = snapshot.kinetics_facts[covered].readings
+    assert readings["funding_estimated"].level == pytest.approx(
+        snapshot.fields["funding_rate"].value
+    )
+    assert readings["taker_ratio"].level == pytest.approx(
+        math.log(snapshot.fields["taker_buy_sell_ratio"].value)
+    )
+    assert readings["open_interest"].level == pytest.approx(
+        snapshot.fields["open_interest"].value
+    )
+
+
+def test_a_history_point_the_frame_repeats_is_not_counted_twice() -> None:
+    """A durable row and the live field can describe the SAME source bucket — that is one sample."""
+    from auto_trade.observe.capture import build_symbol_frame
+    from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
+
+    probe = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
+                               fetch_limits=SCAN_FETCH_LIMITS)
+    observed = probe.fields["funding_rate"]
+    same_bucket = {
+        "funding_estimated": ((observed.meta.event_time.timestamp(), float(observed.value)),)
+    }
+    repeated = build_symbol_frame(
+        fake_source(), "BTCUSDT", clock=clock, fetch_limits=SCAN_FETCH_LIMITS,
+        kinetics_history_reader=lambda symbol, decision_at: same_bucket,
+    )
+    covered = sorted(repeated.kinetics_facts, key=lambda item: item.value)[0]
+    assert repeated.kinetics_facts[covered].readings["funding_estimated"].independent_samples == 1
+
+
+def test_the_kinetics_history_read_is_point_in_time_and_budget_bounded(tmp_path) -> None:
+    """PIT: a row the decision instant could not know must be invisible, however old its event is.
+
+    Also locks the read BUDGET: the flow plane stores one row per scan tick, so the declared
+    30-day normalization span would be ~86k rows per symbol per tick (measured 1.0s+ on this host).
+    The reader asks for the capped window instead and the organ reports the shortfall — a smaller
+    number is fine, a hidden one is not.
+    """
+    from auto_trade.app.scan import _KINETICS_HISTORY_MAX_WINDOW_SECONDS
+    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+    from auto_trade.observe.kinetics import KINETICS_Z_WINDOW_SECONDS
+
+    flow_path = tmp_path / "flow.sqlite3"
+    flow = SqliteFlowObservationStore(flow_path)
+    early = BASE - timedelta(minutes=10)
+    flow.record("BTCUSDT", early, open_interest=1000.0, open_interest_event_time=early,
+                taker_ratio=1.1, taker_event_time=early, funding_rate=0.0001,
+                funding_event_time=early, available_at=early)
+    # Committed only AFTER the decision instant: a real row, unknowable at BASE.
+    late = BASE + timedelta(minutes=5)
+    flow.record("BTCUSDT", BASE - timedelta(minutes=1), open_interest=2000.0,
+                open_interest_event_time=BASE - timedelta(minutes=1), available_at=late)
+    flow.close()
+
+    reopened = SqliteFlowObservationStore(flow_path)
+    obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3", knowledge_clock=lambda: BASE)
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=clock, monotonic=lambda: 0.0, observation_snapshot_store=obs,
+        flow_observation_store=reopened,
+    )
+    try:
+        visible = pipeline._kinetics_history("BTCUSDT", BASE)
+        assert [value for _stamp, value in visible["open_interest"]] == [1000.0]
+        later = pipeline._kinetics_history("BTCUSDT", late)
+        assert [value for _stamp, value in later["open_interest"]] == [1000.0, 2000.0]
+        assert set(visible) >= {
+            "open_interest", "taker_ratio", "funding_estimated", "basis", "orderbook_imbalance",
+        }
+    finally:
+        reopened.close()
+        obs.close()
+
+    # The budget really is the binding constraint on the declared policy window.
+    assert _KINETICS_HISTORY_MAX_WINDOW_SECONDS < max(KINETICS_Z_WINDOW_SECONDS.values())
+
+
+def test_a_missing_store_leaves_the_history_empty_rather_than_raising() -> None:
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=clock, monotonic=lambda: 0.0,
+    )
+    assert pipeline._kinetics_history("BTCUSDT", BASE) == {}
