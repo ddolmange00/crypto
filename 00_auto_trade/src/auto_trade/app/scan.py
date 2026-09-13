@@ -50,7 +50,11 @@ from auto_trade.app.gamma_pin import (
 )
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.source_catalog import BinanceSourceCatalog
-from auto_trade.infra.source_availability import DEFAULT_SOURCE_RAW_RETENTION_DAYS
+from auto_trade.infra.source_availability import (
+    BACKGROUND_WRITE_BUDGET,
+    DEFAULT_SOURCE_RAW_RETENTION_DAYS,
+    WriteDeadline,
+)
 from auto_trade.app.types import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     ScanReport,
@@ -96,7 +100,7 @@ from auto_trade.learn.capture_completeness import (
 )
 from auto_trade.levels.book import build_level_book
 from auto_trade.levels.config import LevelConfig
-from auto_trade.levels.models import LevelBook
+from auto_trade.levels.models import LevelBook, near_level_summary
 from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.strategy.requirements import effective_candle_bars
 from auto_trade.strategy.spec import DerivedOrgan
@@ -306,6 +310,13 @@ def _assumption_count(assumptions: Mapping[str, object]) -> int:
 _OBS_MAX_SUPPORTS = 6
 _OBS_MAX_RESISTANCES = 6
 _OBS_MAX_NODES = 8
+# Near-level (U12 ``LevelBook.near_levels``) cap for the same row. Sized from the measured density
+# rather than a round number: the U12 retrospective rebuilt 102 books from the candle ledger and
+# found **책당 평균 4.6 개(중앙 5, 최대 10)** (``pipeline/results/session_20260913_upgrade_bundle/
+# research/U12_structure_audit.md`` §(d)). 8 therefore keeps the whole partition for the large
+# majority of books while still bounding the row; whatever the cap drops is COUNTED in
+# ``near_levels_truncated`` so a reader never mistakes a trimmed list for the whole book.
+_OBS_MAX_NEAR_LEVELS = 8
 
 # The denominator's cell width per weapon: the evaluator produces one explicit opinion per side for
 # every ACTIVE strategy (``strategy/evaluator.py`` iterates exactly these two), so a frame's scan
@@ -411,6 +422,34 @@ def _level_summary(level) -> dict:
     }
 
 
+def _nearest_near_levels(level_book: LevelBook, mark_price: Optional[float]) -> Tuple[tuple, int]:
+    """The ``_OBS_MAX_NEAR_LEVELS`` near levels closest to the mark, plus how many were dropped.
+
+    Selection is by distance to the mark (the S/R partitions get the same treatment for free because
+    the book already sorts them closest-first; ``near_levels`` is a single ASCENDING-PRICE ladder
+    holding both roles, so proximity has to be applied here). The kept levels are then emitted back
+    in the book's own ascending-price order — a mirror must not invent an ordering the producer does
+    not have.
+
+    A mark that is not a finite positive number cannot rank anything, so the head of the ladder is
+    kept instead. That branch is unreachable in practice rather than a silent fallback: a book whose
+    mark is unusable is built EMPTY (``levels/book.build_level_book`` returns ``_empty_book`` before
+    any lineage runs), so there is nothing to rank — the guard exists so the arithmetic can never
+    raise inside the observation lane.
+    """
+    levels = tuple(level_book.near_levels)
+    if len(levels) <= _OBS_MAX_NEAR_LEVELS:
+        return levels, 0
+    if mark_price is None or not math.isfinite(mark_price) or mark_price <= 0:
+        return levels[:_OBS_MAX_NEAR_LEVELS], len(levels) - _OBS_MAX_NEAR_LEVELS
+    ranked = sorted(levels, key=lambda level: (abs(level.mid - mark_price), level.id))
+    kept = frozenset(level.id for level in ranked[:_OBS_MAX_NEAR_LEVELS])
+    return (
+        tuple(level for level in levels if level.id in kept),
+        len(levels) - len(kept),
+    )
+
+
 def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dict:
     """Summarize the level book to the nearest structure around the mark (observation mirror only).
 
@@ -423,7 +462,15 @@ def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dic
     not judge at all (sub-fee window)" serialize identically, so a post-hoc replay could never tell
     which one the bot acted on. Additive key; existing readers fetch by explicit key
     (``dashboard/crypto_reader.py`` ``_obs_levels``) and are unaffected.
+
+    ``near_levels`` / ``near_levels_truncated`` (U14) mirror the U12 partition for the same reason.
+    U12 gave the pipeline a lineage that decides entries (``scenario/structure_location`` rejects on
+    ``structure_conflict:*`` using exactly these levels) but gave the OBSERVATION plane no copy of it,
+    so a post-hoc "왜 거기서 숏을 쳤나" could see the verdict and never the shelf it was measured
+    against. Both keys are always written together: their joint ABSENCE is what tells a reader the row
+    predates U14 ("미기록"), while ``near_levels: []`` is a real reading ("그 프레임엔 없었다").
     """
+    near_levels, near_dropped = _nearest_near_levels(level_book, mark_price)
     return {
         "mark_price": mark_price,
         "supports": [
@@ -434,6 +481,13 @@ def _summarize_levels(level_book: LevelBook, mark_price: Optional[float]) -> dic
         ],
         "nodes": [_level_summary(level) for level in level_book.nodes[:_OBS_MAX_NODES]],
         "structure_abstained_timeframes": list(level_book.structure_abstained_timeframes),
+        # Shape SSOT = ``levels/models.near_level_summary`` — the Desk's live plane serializes the
+        # SAME partition and must not grow a second dict shape (a single renamed key would make one
+        # of the two read as an empty list forever).
+        "near_levels": [near_level_summary(level) for level in near_levels],
+        # COUNT, not a flag: "the cap bit" and "the cap bit hard" are different facts, and a reader
+        # that wants a boolean gets one for free (`> 0`).
+        "near_levels_truncated": near_dropped,
     }
 
 
@@ -911,6 +965,12 @@ class ScanPipeline:
         # Last observed (retries, rows_lost) of the observation store's monotonic write-contention
         # counters, so the scan summary reports the DELTA rather than a running total.
         self._observation_write_contention: Tuple[int, int] = (0, 0)
+        # Same accounting for the source-EVIDENCE plane, which has three in-process writers (the
+        # catalog capture sink, this lane's liquidation-estimate registration and the store's own
+        # seal). A lost write there is a delivery receipt that exists nowhere, and it used to leave
+        # only a per-symbol WARNING — 실측 2026-09-13: 984 losses in one day (85 of them THIS lane's
+        # registrations, e.g. 18:08:32/33Z ETHUSDT + SOLUSDT) and nothing counted a single one.
+        self._source_write_contention: Tuple[int, int, int] = (0, 0, 0)
         # U5 assumption-conditional liquidation ESTIMATE plane (observation-only). When present,
         # each coherent frame ALSO produces one sealed price-binned surface built from declared,
         # unverified priors, and a small budgeted lane scores earlier sealed surfaces against the
@@ -1241,8 +1301,41 @@ class ScanPipeline:
         # Non-critical retention lane, LAST and in the executor: the tick's product already
         # exists, so a slow removal pass can only delay this coroutine's return, never a frame.
         # Budgeted (a row ceiling per pass) and rate-limited inside the store.
-        await asyncio.get_running_loop().run_in_executor(None, self._prune_source_raw_payloads)
+        await asyncio.get_running_loop().run_in_executor(None, self._source_store_maintenance)
         return report
+
+    def _source_store_maintenance(self) -> None:
+        """The source-evidence store's non-critical tail: finish lost seals, then age out bytes.
+
+        Re-seal FIRST. A revision whose visibility transaction was lost is committed but invisible
+        to every reader, and the retention pass selects on visibility — so an unsealed revision is
+        also invisible to retention, and sweeping it first is what keeps the two consistent.
+        """
+        self._reseal_source_revisions()
+        self._prune_source_raw_payloads()
+
+    def _reseal_source_revisions(self) -> None:
+        """Finish the seal of any revision whose visibility write was lost (fail-soft).
+
+        HF11b (d). Without this, a seal lost to contention is PERMANENT: the estimate lane derives
+        ``revision_id`` and ``receipt_id`` from the same ``estimate_digest``, so the next tick
+        writes a different row and nothing ever re-delivers the orphan. Sealing late cannot move
+        an availability instant earlier — the store stamps the clock at seal time and still
+        refuses any stamp preceding the revision's own bound or the newest published instant.
+        """
+        store = self._source_availability_store
+        if store is None:
+            return
+        try:
+            sealed, examined = store.reseal_unsealed()
+        except Exception:  # noqa: BLE001 — a maintenance pass never aborts a scan tick
+            logger.warning("source revision re-seal pass failed", exc_info=True)
+            return
+        if sealed:
+            logger.info(
+                "source re-seal: sealed=%d of %d revisions left invisible by a lost seal",
+                sealed, examined,
+            )
 
     def _prune_source_raw_payloads(self) -> None:
         """Remove raw REST payloads past their retention window (fail-soft, off the critical path).
@@ -1371,12 +1464,14 @@ class ScanPipeline:
             # a WARNING nobody greps for. Retries that SUCCEEDED are reported too — they are the
             # early warning that the budget is being spent.
             retries, lost = self._observation_write_contention_delta()
+            source_retries, source_lost_queue, source_lost_db = self._source_write_contention_delta()
             logger.info(
                 "scan[%s]: symbols=%d health=[%s] opinions(cand=%d abstain=%d) "
                 "materialized=%d deferred=%d rejected=%d stored=%d | "
                 "materialization=%s | abstain=%s | failed_symbols=%d deadline_skipped=%s "
                 "weapon_errors=%d | denominator(expected=%d written=%d failed=%d) | "
-                "observation_writes(retried=%d rows_lost=%d)",
+                "observation_writes(retried=%d rows_lost=%d) | "
+                "source_writes(retried=%d lost_queue=%d lost_db=%d)",
                 report.tick_id,
                 report.symbols_scanned,
                 per_symbol_health,
@@ -1396,6 +1491,9 @@ class ScanPipeline:
                 report.total_disposition_failed,
                 retries,
                 lost,
+                source_retries,
+                source_lost_queue,
+                source_lost_db,
             )
         except Exception:  # telemetry must never abort a scan tick
             logger.debug("scan summary logging failed", exc_info=True)
@@ -1409,6 +1507,27 @@ class ScanPipeline:
         previous_retries, previous_lost = self._observation_write_contention
         self._observation_write_contention = (retries, lost)
         return retries - previous_retries, lost - previous_lost
+
+    def _source_write_contention_delta(self) -> Tuple[int, int, int]:
+        """``(retries, lost_queue, lost_db)`` on the source-evidence store since the last summary.
+
+        The two loss counts are kept apart on purpose (HF11b (e)): ``lost_queue`` means OUR OWN
+        writers were still busy when the budget ran out — a self-inflicted queue, fixed by shorter
+        transactions or a larger budget — while ``lost_db`` means another PROCESS held the file,
+        which is a different investigation entirely. One combined number made the first look like
+        the second. ``retries`` counts only retries that then SUCCEEDED, so it reads as the
+        near-miss warning it is rather than double-counting a loss.
+
+        Called directly, with no ``getattr`` fallback: a store that cannot report its contention
+        must fail loudly here, not report a reassuring zero (``(0, 0, 0)`` only without a store).
+        """
+        store = self._source_availability_store
+        if store is None:
+            return 0, 0, 0
+        retries, lost_queue, lost_db = store.write_contention()
+        previous = self._source_write_contention
+        self._source_write_contention = (retries, lost_queue, lost_db)
+        return retries - previous[0], lost_queue - previous[1], lost_db - previous[2]
 
     async def _scan_symbol(
         self,
@@ -2581,8 +2700,13 @@ class ScanPipeline:
             computation_admissibility="unusable",
             admissibility_reason="assumption_conditional_estimate_observation_only",
         )
+        # BACKGROUND budget (HF11b (a)): this lane already runs outside the per-symbol deadline
+        # (``_record_liquidation_estimate`` is fail-soft and its cost is measured separately), so
+        # it can afford to out-wait a contended fsync rather than lose the registration. The lane
+        # budget belongs to the capture sink, which is inline on the reducer ticks; this is not.
         store.append(
-            availability, raw_payload=raw_payload, value=value, coverage_domain=domain
+            availability, raw_payload=raw_payload, value=value, coverage_domain=domain,
+            deadline=WriteDeadline(BACKGROUND_WRITE_BUDGET),
         )
 
     def _record_liquidation_estimate(self, snapshot: SymbolSnapshot) -> None:
@@ -2826,6 +2950,11 @@ class ScanPipeline:
                 levels_json=json.dumps(
                     _summarize_levels(level_book, mark_value)
                     if level_book is not None
+                    # No book = nothing was observed, so this branch publishes no partition at all
+                    # — including the U14 ``near_levels`` keys. ``error`` is what a reader must look
+                    # at FIRST: an absent partition here means "the book failed", not "그 프레임엔
+                    # 없었다" and not "이 행은 U14 이전이다" (``crypto_reader._obs_near_levels`` and
+                    # ``desk_data._near_levels_kr`` both order their checks that way).
                     else {
                         "mark_price": mark_value,
                         "supports": [],

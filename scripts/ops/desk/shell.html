@@ -3540,8 +3540,12 @@ function renderExposureLadder(p, campaign, model) {
 function renderPositionCampaign(p) {
   const model=tradePositionSnapshot?.trade_campaigns;
   const campaign=(model?.campaigns || []).find(c=>(c.layers || []).some(l=>l.parent_position_id===p.position_id));
+  /* 캠페인이 없을 때 **왜** 없는지는 봇/리더가 이미 문장으로 남긴다(``campaign_reason`` —
+     exposure_legacy_parents_v1 영수증 또는 그 표를 못 읽은 사유). 그 값이 있으면 그대로 적고,
+     없을 때만 데스크 자신의 상태 문장으로 떨어진다. 여기서 해석을 덧붙이지 않는다. */
   if(!campaign)return '<section class="dx-campaign"><h4>거래 캠페인</h4><p class="sub">'+
-    (model?.available===false?'캠페인 원장 조회 실패':'이 포지션의 캠페인 귀속이 기록되지 않았습니다.')+'</p></section>';
+    (p.campaign_reason ? esc(p.campaign_reason)
+      : model?.available===false?'캠페인 원장 조회 실패':'이 포지션의 캠페인 귀속이 기록되지 않았습니다.')+'</p></section>';
   const role={scout:'탐색',confirmation:'확인',conviction:'확대'};
   const layers=(campaign.layers || []).filter(l=>l.parent_position_id===p.position_id);
   return `<section class="dx-campaign"><h4>거래 캠페인 · ${esc(campaign.symbol)}</h4>`+
@@ -4207,6 +4211,54 @@ function watchChartLevels(st, lastPx, showMicro) {
   }
   return kept;
 }
+/* 근거리 다중-터치 수평선(U12 `LevelBook.near_levels`, U14 배선) — 위 구조/단기/매물대 층과
+   **다른 파티션**이라 다른 모양으로 그린다. 봇은 이 선들을 진입 판정에 쓰지만(구조 충돌 게이트)
+   TP 앵커로는 쓰지 않는다 — 화면이 둘을 같은 선으로 그리면 그 구분이 사라진다.
+
+   구분 규칙(색은 그대로, 기하만 다르다):
+     · 구조/단기 = 플롯 **전폭** 파선 · 근거리 = **창 길이만큼의 짧은 점선**(서버가 내려준
+       `window_seconds` = 생산자 표 `levels/book.NEAR_STRUCTURE_WINDOW_BARS` × TF 초).
+     · 지지 파랑 / 저항 빨강의 역할 색 규약은 유지한다(층이 바뀌었다고 색까지 바꾸면 화면이
+       두 개의 색 언어를 갖는다).
+   창을 못 받았으면(`window_seconds` 없음) 그 선의 **확정 시각**부터 오른쪽 끝까지 긋는다 —
+   둘 다 실제 좌표이지 만들어낸 길이가 아니다.
+
+   라벨은 값과 이름만 적는다(§7-6-b): 역할·가격·TF·터치 수·되돌림 수. 해석 문장은 넣지 않는다. */
+function watchNearLevels(st, barTimesSec, tfMs) {
+  const near = (((st && st.levels) || {}).near) || {};
+  const rows = Array.isArray(near.levels) ? near.levels : [];
+  const times = Array.isArray(barTimesSec) ? barTimesSec : [];
+  if (!rows.length || times.length < 2) return [];
+  const tfSec = Number(tfMs) / 1000;
+  const lastIdx = times.length - 1;
+  const out = [];
+  for (const r of rows) {
+    const price = Number(r && r.price);
+    if (!isFinite(price) || price <= 0) continue;
+    const role = r.role === 'resistance' ? 'resistance' : 'support';
+    const win = Number(r.window_seconds);
+    let spanBars = null;
+    if (isFinite(win) && win > 0 && isFinite(tfSec) && tfSec > 0) {
+      spanBars = Math.round(win / tfSec);
+    } else if (isNum(r.confirmed_at) && isFinite(tfSec) && tfSec > 0) {
+      spanBars = Math.round((times[lastIdx] - Number(r.confirmed_at)) / tfSec);
+    }
+    if (!isFinite(spanBars) || spanBars < 1) spanBars = 1;
+    const startIdx = Math.max(0, lastIdx - spanBars);
+    const parts = [LV_ROLE_KR[role], num(price, 1), r.timeframe || 'TF 미확인'];
+    if (isNum(r.touch_count)) parts.push('터치 ' + num(r.touch_count, 0));
+    if (isNum(r.rejection_count)) parts.push('되돌림 ' + num(r.rejection_count, 0));
+    out.push({
+      price, role, startIdx, endIdx: lastIdx,
+      low: isNum(r.low) ? Number(r.low) : price,
+      high: isNum(r.high) ? Number(r.high) : price,
+      startTime: times[startIdx], endTime: times[lastIdx],
+      label: parts.join(' · '),
+    });
+  }
+  out.sort((a, b) => b.price - a.price);
+  return out;
+}
 /* 가격 라벨 1줄의 높이(CSS px). LWC 축 라벨은 한 줄, 캔버스 폴백은 좌표+근거 두 줄이라
    렌더러가 각자 배수를 곱해 쓴다 — 값 자체는 CSS `--lvl-label-px` 와 같은 18px 한 벌이다. */
 const LVL_LABEL_PX = 18;
@@ -4382,7 +4434,7 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro, 
     });
     vol.priceScale().applyOptions({ scaleMargins: { top: 0.88, bottom: 0 } });
     lwcWatch = { host, chart, candle, vol, lines: new Map(), markers: null, band: null,
-                 draws: [], drawKey: null, tfMs: null };
+                 near: null, draws: [], drawKey: null, tfMs: null };
   }
 
   const levels = watchChartLevels(st, bars[bars.length - 1].close, showMicro);
@@ -4477,6 +4529,15 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro, 
   }
   lwcWatch.band.setBands(watchEntryBands(plan));
 
+  // 근거리 수평선(U12 파티션) — 전폭 가격선이 아니라 창 길이만큼의 짧은 점선.
+  if (!lwcWatch.near) {
+    lwcWatch.near = makeNearLevelPrimitive();
+    lwcWatch.candle.attachPrimitive(lwcWatch.near);
+  }
+  lwcWatch.near.setLevels(
+    watchNearLevels(st, bars.map(b => b.time), tfMs).filter(
+      lv => lv.price >= range.lo && lv.price <= range.hi));
+
   const t0 = candles[0].t, t1 = candles[candles.length - 1].t + tfMs;
   const nearestBar = (sec) => {
     let best = bars[0].time, dist = Infinity;
@@ -4554,6 +4615,71 @@ function makeEntryBandPrimitive() {
     updateAllViews() { /* 밴드는 가격 고정이라 뷰 캐시가 없다 — draw 시 좌표를 즉시 계산한다 */ },
     setBands(bands) {
       state.bands = bands || [];
+      if (state.requestUpdate) state.requestUpdate();
+    },
+  };
+}
+/* 근거리 수평선 primitive — **짧은** 선이라 전폭 가격선(createPriceLine) 으로는 못 그린다.
+   시리즈를 레벨마다 만드는 대신 primitive 하나가 전부 그린다(폴링마다 최대 ~10개 시리즈를
+   지었다 허무는 것보다 싸고, 캔버스 폴백과 같은 기하를 쓴다).
+   라벨 규칙은 구조 구간과 같다 — **선은 전부 남기고 글자만 내려놓는다**: 앞 라벨과 한 줄
+   높이(`LVL_LABEL_PX`)보다 가까우면 그 선의 글자를 생략한다(전문은 아래 근거리 표가 갖는다). */
+function makeNearLevelPrimitive() {
+  const state = { series: null, chart: null, levels: [], requestUpdate: null };
+  const renderer = {
+    draw(target) {
+      if (!state.series || !state.chart || !state.levels.length) return;
+      target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+        const scale = state.chart.timeScale();
+        let lastLabelY = -Infinity;
+        ctx.save();
+        ctx.font = '11px -apple-system, system-ui, sans-serif';
+        ctx.textBaseline = 'bottom';
+        for (const lv of state.levels) {
+          const y = state.series.priceToCoordinate(lv.price);
+          if (y == null) continue;
+          const rawStart = scale.timeToCoordinate(lv.startTime);
+          const rawEnd = scale.timeToCoordinate(lv.endTime);
+          if (rawStart == null || rawEnd == null) continue;
+          const x0 = Math.max(0, Math.min(rawStart, mediaSize.width));
+          const x1 = Math.max(0, Math.min(rawEnd, mediaSize.width));
+          if (x1 - x0 < 1) continue;
+          const yHigh = state.series.priceToCoordinate(lv.high);
+          const yLow = state.series.priceToCoordinate(lv.low);
+          if (yHigh != null && yLow != null && Math.abs(yLow - yHigh) >= 1) {
+            // 밴드(lo~hi) = 실제로 닿은 가격의 분산. 창 구간 안에서만 칠해 전폭 구조 음영과
+            // 섞이지 않게 한다.
+            ctx.fillStyle = lvColor(lv.role, 0.10);
+            ctx.fillRect(x0, Math.min(yHigh, yLow), x1 - x0, Math.abs(yLow - yHigh));
+          }
+          ctx.strokeStyle = lvColor(lv.role, 0.95);
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([1, 3]);   // 촘촘한 점선 = 구조(성긴 파선)와 한눈에 구분되는 기하
+          ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+          ctx.setLineDash([]);
+          if (Math.abs(y - lastLabelY) < LVL_LABEL_PX) continue;
+          lastLabelY = y;
+          // 캔버스 경로와 같은 규칙: 글자는 선분 왼쪽 바깥(오른쪽 맞춤), 자리가 없으면 선분 시작점.
+          const width = ctx.measureText(lv.label).width;
+          ctx.fillStyle = lvColor(lv.role, 0.95);
+          ctx.fillText(lv.label, x0 - width - 6 >= 2 ? x0 - width - 6
+            : Math.max(2, Math.min(x0, mediaSize.width - width - 2)), y - 3);
+        }
+        ctx.restore();
+      });
+    },
+  };
+  const view = { zOrder: () => 'top', renderer: () => renderer };
+  return {
+    attached(param) {
+      state.series = param.series; state.chart = param.chart;
+      state.requestUpdate = param.requestUpdate;
+    },
+    detached() { state.series = null; state.chart = null; state.requestUpdate = null; },
+    paneViews() { return [view]; },
+    updateAllViews() { /* 좌표는 draw 시점에 계산한다(밴드 primitive 와 같은 규율) */ },
+    setLevels(levels) {
+      state.levels = levels || [];
       if (state.requestUpdate) state.requestUpdate();
     },
   };
@@ -5039,6 +5165,7 @@ function buildWatchSkeleton() {
       <div class="card t3"><h3>단기·참조 구간 <span class="note">15m 이하 + 24h/라운드 · 구조 승격 아님</span></h3><div id="lv-micro"></div></div>
       <div class="card t2"><h3>모멘텀 RSI(14) <span class="note">진행봉 preview · 확정봉 병기</span></h3><div id="side-momentum"></div></div>
     </div>
+    <section class="card t2"><h3>근거리 수평선 · 구조 충돌 <span class="note">단기 다중-터치 수평선과 그것이 막은 진입</span></h3><div id="watch-near"></div></section>
     <details class="watch-fold"><summary>AI 근거 설명 <span class="fold-note">결정론적 관찰의 로컬 설명 · 매매와 무관</span></summary><div id="side-ai"></div></details>
     <details class="watch-fold"><summary>원천·시각·결측 감사 <span class="fold-note">현재값/진행봉/수신시각 분리</span></summary><div id="side-datahealth"></div></details>
     <details class="watch-fold"><summary>봇 마지막 저장본 <span class="fold-note">자동매매 정지 시 과거 감사 문맥 · 현재 레벨로 사용하지 않음</span></summary>
@@ -5498,6 +5625,57 @@ function renderKinetics(k, symbol) {
     + `<div class="line"><span class="why">수준·속도·가속과 그 z 는 관측값이며 방향 판정이 아닙니다. `
     + `z 옆 n 은 그 정규화가 실제로 대고 선 표본 수입니다.</span></div></div>`);
 }
+/* 근거리 수평선 표 + 그 선이 막은 진입(구조 충돌) 표 — 차트가 그린 것과 **같은 값**을 글자로.
+   차트는 좌표와 라벨만 보여줄 수 있으므로(§7-6-b: 그림 안에는 데이터와 데이터 이름만) "왜 이
+   자리에서 안 들어갔나"의 사유·무기·방향은 여기 표가 맡는다.
+   빈 표를 조용히 접지 않는다 — 서버가 준 사유 문자열을 그대로 적는다("없음"과 "미기록"과
+   "레벨북 실패"는 서로 다른 사실이다). */
+function fillWatchNear(j, lv) {
+  const near = (lv || {}).near || {};
+  const rows = Array.isArray(near.levels) ? near.levels : [];
+  const conflict = j.structure_conflict || {};
+  const cells = Array.isArray(conflict.cells) ? conflict.cells : [];
+  const roleCls = { support: 'f', resistance: 'r' };
+  const levelTable = rows.length
+    ? `<table class="zb"><tr><th>역할</th><th>가격</th><th>밴드</th><th>TF</th><th>터치</th><th>되돌림</th><th>거리</th><th>확정</th></tr>`
+      + rows.map(x => `<tr>`
+        + `<td style="white-space:nowrap"><span class="${roleCls[x.role] || ''}">${esc(x.role_kr || x.role || '')}</span></td>`
+        + `<td>${num(x.price, 4)}</td>`
+        + `<td>${isNum(x.low) && isNum(x.high) ? `${num(x.low, 4)}–${num(x.high, 4)}` : MISSING_DISPLAY}</td>`
+        + `<td><span class="chip dim">${esc(x.timeframe || 'TF 미확인')}</span></td>`
+        + `<td>${countDisplay(x.touch_count)}</td>`
+        + `<td>${countDisplay(x.rejection_count)}</td>`
+        + `<td>${x.distance_pct == null ? MISSING_DISPLAY : pct(x.distance_pct, 2)}</td>`
+        + `<td>${esc(isNum(x.confirmed_at) ? fmtDeskTime(Number(x.confirmed_at) * 1000) : MISSING_DISPLAY)}</td>`
+        + `</tr>`).join('')
+      + `</table>`
+    : `<div class="line"><span class="why">${esc(near.reason || '근거리 레벨 판독을 받지 못했습니다.')}</span></div>`;
+  const codeChips = (conflict.codes || []).map(c =>
+    `<span class="chip warn">${esc(c.label || c.reason)} ${num(c.count, 0)}</span>`).join(' ');
+  const conflictTable = cells.length
+    ? `<table class="zb"><tr><th>무기</th><th>방향</th><th>사유</th><th>마지막 기록</th></tr>`
+      + cells.map(c => `<tr>`
+        + `<td style="white-space:nowrap">${esc(c.strategy_id || '')}</td>`
+        + `<td>${esc(c.side === 'long' ? '롱' : (c.side === 'short' ? '숏' : (c.side || '')))}</td>`
+        + `<td style="color:var(--secondary)">${esc(c.label || c.reason || '')}</td>`
+        + `<td>${esc(isNum(c.last_event_time) ? fmtDeskTime(Number(c.last_event_time) * 1000) : MISSING_DISPLAY)}</td>`
+        + `</tr>`).join('')
+      + `</table>`
+    : `<div class="line"><span class="why">${esc(conflict.reason || '구조 충돌 집계를 받지 못했습니다.')}</span></div>`;
+  setIfChanged('watch-near',
+    `<div class="line" style="color:var(--tertiary);font-size:11px">차트의 짧은 점선과 같은 값입니다`
+    + (isNum(near.truncated) && Number(near.truncated) > 0
+        ? ` · 행 상한으로 ${num(near.truncated, 0)}개가 잘렸습니다` : '')
+    + `</div>`
+    + levelTable
+    + `<div class="line" style="margin-top:10px;color:var(--tertiary);font-size:11px">`
+    + `구조 충돌로 미성사 (KST 오늘 · 셀 = 무기×방향)${codeChips ? ' · ' + codeChips : ''}</div>`
+    + conflictTable
+    + (isNum(conflict.ledger_truncated) && Number(conflict.ledger_truncated) > 0
+        ? `<div class="line"><span class="why">전 심볼 원장 표가 상한에 걸려 ${num(conflict.ledger_truncated, 0)}행이 잘렸습니다 — 이 심볼 표도 완전하지 않을 수 있습니다.</span></div>`
+        : '')
+    + `<div class="line"><span class="why">사유 코드 SSOT = scenario/structure_location.py · 집계 = ${esc(conflict.source || 'scan_dispositions.sqlite3')}</span></div>`);
+}
 function fillWatch(j, silent) {
   renderMarketDecision(j.decision, j.symbol);
   renderSourceEvidence(j.source_evidence,j.symbol,j.liquidation_estimate);
@@ -5778,6 +5956,9 @@ function fillWatch(j, silent) {
     + lg('rgba(255,69,58,.85)', '▭ 저항 구간', '띠 = 위아래 범위 · 가운데 파선 = 중심 좌표')
     + lg('rgba(10,132,255,.9)', '▭ 지지 구간', '굵은 선 = 합류 2 이상 또는 확인 3회 이상')
     + (curTf === '15m' ? lg('rgba(235,235,245,.5)', '┄ 15분 단기 구간', '') : '')
+    + (((lv.near || {}).levels || []).length
+        ? lg('rgba(235,235,245,.9)', '· 근거리 수평선', '창 길이만큼의 짧은 점선 · 라벨 = 역할 · 가격 · TF · 터치 · 되돌림')
+        : '')
     + lg('rgba(235,235,245,.45)', '┄ 매물대(1시간 이상)', '')
     + (j.plan ? lg('#FF453A', '┄ 대기손절', '트리거 전 도면') + lg('#30D158', '┄ 대기익절', '트리거 전 도면') : '')
     + lg(CH_UP, '▲ 롱 진입', '작은 화살표 = 추가 진입')
@@ -5833,6 +6014,7 @@ function fillWatch(j, silent) {
     `<details style="margin-top:7px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">원시 구조 앵커 ${allRows.filter(x => x.structural).length}개</summary>${mkTable(allRows.filter(x => x.structural))}</details>`);
   setIfChanged('lv-micro', microBands.slice(0, 6).map(zoneBand).join('') + refBands
     + `<details style="margin-top:7px"><summary style="cursor:pointer;color:var(--tertiary);font-size:11px">원시 단기 앵커 ${allRows.filter(x => !x.structural).length}개</summary>${mkTable(allRows.filter(x => !x.structural))}</details>`);
+  fillWatchNear(j, lv);
 
   const mom = j.momentum || {};
   const momMeta = j.momentum_meta || {};
@@ -6012,6 +6194,40 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro, drawin
     ctx.beginPath(); ctx.moveTo(X(i), Y(c.h)); ctx.lineTo(X(i), Y(c.l)); ctx.stroke();
     ctx.fillRect(X(i) - bw / 2, Math.min(Y(c.o), Y(c.c)), bw, Math.max(2, Math.abs(Y(c.c) - Y(c.o))));
   });
+  /* 근거리 수평선 — lightweight-charts primitive 와 **같은 판정**(watchNearLevels)으로 그린다.
+     전폭 선이 아니라 창 구간만 긋고, 라벨은 선 왼쪽 끝 위에 붙인다(우측 거터의 가격 라벨
+     묶음과 자리를 다투지 않게). 겹치는 글자는 생략하되 선은 전부 남긴다. */
+  const nearRows = watchNearLevels(st || {}, candles.map(c => Math.floor(Number(c.t) / 1000)), tfMs)
+    .filter(lv => lv.price >= lo && lv.price <= hi);
+  if (nearRows.length) {
+    // 클립 대신 좌표를 직접 가둔다 — `X()` 는 이미 가격 영역 안으로만 사상하고 라벨 x 는 아래에서
+    // 잘라 쓴다. 여기서 clip 을 열면 빗각 구간의 클립 판정(하니스 ②-8b)과 뒤섞인다.
+    ctx.save();
+    ctx.font = LABEL_LINE + 'px -apple-system';
+    ctx.textBaseline = 'bottom';
+    let lastNearY = -Infinity;
+    for (const lv of nearRows) {
+      const y = Y(lv.price), x0 = X(lv.startIdx), x1 = X(lv.endIdx);
+      if (Math.abs(Y(lv.low) - Y(lv.high)) >= 2) {
+        ctx.fillStyle = lvColor(lv.role, 0.10);
+        ctx.fillRect(x0, Math.min(Y(lv.high), Y(lv.low)), Math.max(1, x1 - x0),
+          Math.abs(Y(lv.low) - Y(lv.high)));
+      }
+      ctx.strokeStyle = lvColor(lv.role, 0.95); ctx.lineWidth = 1.6; ctx.setLineDash([2, 6]);
+      ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+      // 이 좌표계는 CSS 의 2배이므로 한 줄 높이도 2배(LVL_LABEL_PX × 2)로 잰다.
+      if (Math.abs(y - lastNearY) < LVL_LABEL_PX * 2) continue;
+      lastNearY = y;
+      // 글자는 선분 **왼쪽 바깥**에 오른쪽 맞춤으로 둔다 — 선분 위에 얹으면 자기 밴드와 캔들에
+      // 겹쳐 읽히지 않는다. 왼쪽에 자리가 없으면 선분 시작점부터 왼쪽 맞춤으로 떨어진다.
+      const width = ctx.measureText(lv.label).width;
+      ctx.fillStyle = lvColor(lv.role, 0.95);
+      ctx.fillText(lv.label, x0 - width - 6 >= 2 ? x0 - width - 6
+        : Math.max(2, Math.min(x0, W - PADR - width - 4)), y - 4);
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
   const last = candles[candles.length - 1].c;
   ctx.strokeStyle = 'rgba(245,245,247,0.55)'; ctx.lineWidth = 1.2; ctx.setLineDash([3, 4]);
   ctx.beginPath(); ctx.moveTo(0, Y(last)); ctx.lineTo(W - PADR + 4, Y(last)); ctx.stroke(); ctx.setLineDash([]);

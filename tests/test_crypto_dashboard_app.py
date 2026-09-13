@@ -1889,6 +1889,111 @@ def test_v3_obs_snapshots_parse_evidence_and_levels(tmp_path, monkeypatch):
     assert s["age_min"] is not None and s["age_min"] >= 0
 
 
+# ── U14: 근거리 레벨 왕복(생산자 app/scan → levels_json → 리더 crypto_reader) ─────────
+# 두 쪽이 같은 키를 쓰는지는 문자열 비교가 아니라 **실제 생산자 출력**으로만 확인할 수 있다 —
+# 리더 테스트가 자기 손으로 만든 JSON 을 읽으면 생산자가 키를 바꿔도 영원히 초록이다.
+
+
+def _near_levels_json(mark=100.0):
+    """봇 생산자를 실제로 돌려 만든 levels_json (U12 근거리 파티션 포함)."""
+    from datetime import timedelta as _td
+
+    from auto_trade.app.scan import _summarize_levels
+    from auto_trade.levels.models import (
+        Level, LevelBook, LevelBookQuality, LevelEvidence, LevelKind, LevelProvenance, LevelRole,
+    )
+
+    watermark = datetime(2026, 7, 1, 5, 0, tzinfo=timezone.utc)
+    level = Level(
+        id="BTCUSDT:3m:swing:deadbeefdeadbeef",
+        symbol="BTCUSDT",
+        role=LevelRole.SUPPORT,
+        kind=LevelKind.SWING,
+        lo=99.47, mid=99.50, hi=99.52,
+        base_strength=0.42, uncertainty=0.025,
+        evidence=LevelEvidence(touch_count=5, rejection_count=3),
+        provenance=(LevelProvenance(
+            source="swing_pivot_cluster", timeframe="3m",
+            observed_at=watermark - _td(minutes=6),
+            confirmed_at=watermark - _td(minutes=3),
+            input_frame_id="frame-near",
+        ),),
+    )
+    book = LevelBook(
+        symbol="BTCUSDT", frame_id="frame-near", as_of=watermark, watermark=watermark,
+        config_fingerprint="fp", supports=(), resistances=(), nodes=(),
+        quality=LevelBookQuality.VALID, near_levels=(level,),
+    )
+    return json.dumps(_summarize_levels(book, mark))
+
+
+def test_v3_obs_snapshots_read_the_near_levels_the_bot_actually_wrote(tmp_path, monkeypatch):
+    """생산자가 실제로 적은 근거리 파티션을 리더가 그대로 읽는다(키 계약 왕복)."""
+    import time
+    from dashboard.crypto_reader import (
+        _read_v3_observation_snapshots, _v3_obs_snapshots_db_path,
+    )
+    db = tmp_path / "observation_snapshots.sqlite3"
+    _make_v3_obs_snapshots(db, [{
+        "symbol": "BTCUSDT", "observed_at": time.time(), "mark_price": 100.0,
+        "condition_evidence": _obs_evidence(), "levels_json": _near_levels_json(),
+    }])
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(db))
+    by, _ = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+    near = by["BTCUSDT"]["near_levels"]
+
+    assert near["recorded"] is True and near["reason"] is None and near["truncated"] == 0
+    row = near["levels"][0]
+    assert row["id"] == "BTCUSDT:3m:swing:deadbeefdeadbeef"
+    assert (row["low"], row["price"], row["high"]) == (99.47, 99.50, 99.52)
+    assert row["role"] == "support" and row["role_ko"] == "지지"
+    assert row["timeframe"] == "3m"
+    # 게이트가 세는 증거 — 되돌림 수가 여기서 사라지면 "버틴 자리"라는 판독을 재구성할 수 없다.
+    assert (row["touch_count"], row["rejection_count"]) == (5, 3)
+    assert row["confirmed_at"] == datetime(2026, 7, 1, 4, 57, tzinfo=timezone.utc).timestamp()
+
+
+def test_v3_obs_snapshots_tell_unrecorded_apart_from_empty_and_from_failure(tmp_path, monkeypatch):
+    """구 행('미기록')·빈 판독('없음')·레벨북 실패는 **서로 다른 사실**이라 섞이지 않는다."""
+    import time
+    from dashboard.crypto_reader import (
+        _read_v3_observation_snapshots, _v3_obs_snapshots_db_path,
+    )
+    now = time.time()
+    db = tmp_path / "observation_snapshots.sqlite3"
+    _make_v3_obs_snapshots(db, [
+        # ① U14 이전 적재분 — 근거리 키 자체가 없다.
+        {"symbol": "OLDUSDT", "observed_at": now, "mark_price": 100.0,
+         "condition_evidence": _obs_evidence(), "levels_json": _obs_levels()},
+        # ② 관측됨 · 실제 0 건.
+        {"symbol": "EMPTYUSDT", "observed_at": now, "mark_price": 100.0,
+         "condition_evidence": _obs_evidence(),
+         "levels_json": json.dumps({"mark_price": 100.0, "supports": [], "resistances": [],
+                                    "nodes": [], "structure_abstained_timeframes": [],
+                                    "near_levels": [], "near_levels_truncated": 0})},
+        # ③ 레벨북 자체가 실패한 프레임(생산자 fail-soft 분기).
+        {"symbol": "BROKENUSDT", "observed_at": now, "mark_price": 100.0,
+         "condition_evidence": _obs_evidence(),
+         "levels_json": json.dumps({"mark_price": 100.0, "supports": [], "resistances": [],
+                                    "nodes": [], "structure_abstained_timeframes": [],
+                                    "error": "level_build_failed:ValueError"})},
+    ])
+    monkeypatch.setenv("CRYPTO_V3_OBS_SNAPSHOTS_DB", str(db))
+    by, _ = _read_v3_observation_snapshots(_v3_obs_snapshots_db_path())
+
+    old = by["OLDUSDT"]["near_levels"]
+    assert old["recorded"] is False and old["levels"] == [] and "기록되지 않" in old["reason"]
+
+    empty = by["EMPTYUSDT"]["near_levels"]
+    assert empty["recorded"] is True and empty["levels"] == []
+    assert "실제 0건" in empty["reason"]
+
+    broken = by["BROKENUSDT"]["near_levels"]
+    assert broken["recorded"] is False and "level_build_failed:ValueError" in broken["reason"]
+    # 실패 행은 '구 행'으로 읽히면 안 된다 — 두 사유 문자열이 달라야 화면이 거짓말하지 않는다.
+    assert broken["reason"] != old["reason"]
+
+
 def test_v3_obs_snapshots_null_mark_degraded_still_present(tmp_path, monkeypatch):
     """degraded 심볼(mark None)도 행이 있어 관찰면이 비지 않는다(store 계약)."""
     import time
@@ -2592,6 +2697,62 @@ def test_daily_funnel_from_store_kst_day_cells(tmp_path):
     rej = {c["reason"]: c["count"] for c in f["reject_top"]}
     assert rej == {"unsupported_side": 1, "defer:required_field_event_stale:x": 1}
     assert "KST 오늘" in f["source"] and "셀" in f["scope_note"]
+
+
+def test_daily_funnel_surfaces_structure_conflict_by_symbol_and_weapon(tmp_path):
+    """U14: U12 구조 게이트 사유가 **심볼 × 무기 × 방향** 행으로 나온다(합계만으로는 못 묻는 질문).
+
+    같은 GROUP BY 결과의 다른 절단면이므로 기존 ``reject_top`` 합계도 그대로 유지돼야 한다 —
+    새 절단면이 기존 집계를 바꾸면 그건 확장이 아니라 이원화다.
+    """
+    db = tmp_path / "scan_dispositions.sqlite3"
+    day0 = datetime(2026, 7, 20, 15, 0, 0, tzinfo=timezone.utc).timestamp()
+    t1, t2 = day0 + 100.0, day0 + 200.0
+    _make_scan_dispositions(db, [
+        ("SOLUSDT", "RF3", "short", "defer", "structure_conflict:held_counter_structure", t1, t2),
+        ("SOLUSDT", "A", "long", "defer", "structure_conflict:no_room", t1, t2 + 50),
+        ("BTCUSDT", "S", "short", "defer", "structure_conflict:no_room", t1, t2),
+        ("BTCUSDT", "B", "long", "abstain", "missing_required_evidence", t1, t2),
+    ])
+    f = _daily_funnel_from_store(db, datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc))
+    block = f["structure_conflict"]
+    assert block["available"] is True and block["reason"] is None
+    assert block["cells_total"] == 3 and block["cells_truncated"] == 0
+    assert {(c["symbol"], c["strategy_id"], c["side"], c["reason"]) for c in block["cells"]} == {
+        ("SOLUSDT", "RF3", "short", "structure_conflict:held_counter_structure"),
+        ("SOLUSDT", "A", "long", "structure_conflict:no_room"),
+        ("BTCUSDT", "S", "short", "structure_conflict:no_room"),
+    }
+    # 최신 기록이 앞에 온다(화면이 "방금 무엇이 막혔나"를 먼저 보도록).
+    assert block["cells"][0]["strategy_id"] == "A"
+    assert {c["reason"]: c["count"] for c in block["codes"]} == {
+        "structure_conflict:no_room": 2,
+        "structure_conflict:held_counter_structure": 1,
+    }
+    # 한글 라벨은 ``defer:`` 가 붙은 기존 합계 카드에도 붙는다(원문 코드는 그대로 보존).
+    labels = {c["reason"]: c["label"] for c in f["reject_top"]}
+    assert labels["defer:structure_conflict:no_room"] == "가려는 방향 앞에 구조가 너무 가까움"
+    assert {c["reason"]: c["count"] for c in f["reject_top"]}[
+        "defer:structure_conflict:no_room"] == 2
+
+
+def test_daily_funnel_structure_conflict_zero_is_a_reading_not_a_gap(tmp_path):
+    """0 건은 '못 읽었다'가 아니라 '읽었고 0 이었다' — 사유 문자열이 그렇게 말한다(§3-O⑤)."""
+    db = tmp_path / "scan_dispositions.sqlite3"
+    day0 = datetime(2026, 7, 20, 15, 0, 0, tzinfo=timezone.utc).timestamp()
+    _make_scan_dispositions(db, [
+        ("BTCUSDT", "B", "long", "abstain", "missing_required_evidence", day0 + 10, day0 + 20),
+    ])
+    f = _daily_funnel_from_store(db, datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc))
+    block = f["structure_conflict"]
+    assert block["available"] is True and block["cells"] == [] and block["cells_total"] == 0
+    assert "없음" in block["reason"]
+
+    # 원장 자체가 없으면 그 사유를 그대로 물려받는다(빈 표를 '0 건'으로 위장하지 않는다).
+    absent = _daily_funnel_from_store(tmp_path / "absent.sqlite3",
+                                      datetime(2026, 7, 21, 5, 0, 0, tzinfo=timezone.utc))
+    assert absent["structure_conflict"]["available"] is False
+    assert "없음" in absent["structure_conflict"]["reason"]
 
 
 def test_daily_funnel_missing_store_fail_soft(tmp_path):

@@ -3040,6 +3040,65 @@ _OBS_VOL_SHOCK_RE = re.compile(r"vol_shock (on|off) transition=(\w+)")
 _OBS_FUNDING_RE = re.compile(r"abs_funding=([\d.]+)")
 
 
+_OBS_LEVEL_ROLE_KO = {"support": "지지", "resistance": "저항", "node": "매물대"}
+
+
+def _obs_near_levels(levels: dict[str, Any]) -> dict[str, Any]:
+    """levels_json 의 U14 ``near_levels`` 파티션 — **'없음'과 '미기록'을 절대 섞지 않는다**.
+
+    셋을 가른다(순서가 곧 계약이다):
+
+      1. ``error`` 가 있으면 그 프레임은 레벨북을 **만들지 못했다** — 빈 목록은 관측이 아니라
+         관측 실패다(생산자 ``app/scan.py`` 의 level_book=None 분기가 어떤 파티션도 싣지 않는다).
+      2. ``near_levels`` 키가 **없으면** 이 행은 U14 이전이라 근거리 계보가 애초에 기록되지
+         않았다 — 화면이 "근거리 구조 없음"이라고 말하면 그건 거짓말이다.
+      3. 키가 있고 목록이 비었으면 그것은 **진짜 판독**이다("그 프레임엔 다중-터치 수평선이 없었다").
+
+    값은 전부 봇이 적재한 것의 인용이다(재계산 0). ``rejection_count`` 의 ``None`` 은 "그 계보가
+    세지 않는 사실", ``0`` 은 "닿았지만 한 번도 되돌려지지 않았다" — 생산자가 구분해 실은 두 상태를
+    여기서 합치지 않는다.
+    """
+    out: dict[str, Any] = {
+        "recorded": False, "reason": None, "levels": [], "truncated": None,
+    }
+    error = levels.get("error")
+    if error:
+        out["reason"] = f"레벨북 생성 실패({error}) — 이 프레임은 근거리 구조를 판정하지 못했습니다."
+        return out
+    if "near_levels" not in levels:
+        out["reason"] = "이 관찰 행에는 근거리 레벨이 기록되지 않았습니다(U14 이전 적재분)."
+        return out
+    out["recorded"] = True
+    raw = levels.get("near_levels")
+    arr = raw if isinstance(raw, list) else []
+    # 절단 건수가 없으면 **미확인(None)**이다 — 0 은 "안 잘렸다"는 주장이라 섞으면 안 된다.
+    truncated = levels.get("near_levels_truncated")
+    out["truncated"] = (
+        truncated if isinstance(truncated, int) and not isinstance(truncated, bool) else None
+    )
+    for it in arr:
+        if not isinstance(it, dict):
+            continue
+        role = it.get("role")
+        out["levels"].append({
+            "id": it.get("id"),
+            "low": it.get("lo"),
+            "price": it.get("mid"),
+            "high": it.get("hi"),
+            "role": role,
+            "role_ko": _OBS_LEVEL_ROLE_KO.get(str(role), role),
+            "timeframe": it.get("timeframe"),
+            "touch_count": it.get("touch_count"),
+            "rejection_count": it.get("rejection_count"),
+            "newest_touch_at": it.get("newest_touch_at"),
+            "confirmed_at": it.get("confirmed_at"),
+            "strength": it.get("base_strength"),
+        })
+    if not out["levels"]:
+        out["reason"] = "이 프레임에 다중-터치 근거리 수평선이 없었습니다(관측됨 · 실제 0건)."
+    return out
+
+
 def _obs_levels(levels: dict[str, Any], key: str) -> list[dict[str, Any]]:
     """levels_json 의 한 파티션(supports/resistances/nodes)을 표시 dict 리스트로 — 좌표 인용만."""
     arr = levels.get(key) if isinstance(levels.get(key), list) else []
@@ -3104,6 +3163,7 @@ def _observation_story(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
     supports = _obs_levels(levels, "supports")
     resistances = _obs_levels(levels, "resistances")
     nodes = _obs_levels(levels, "nodes")
+    near_levels = _obs_near_levels(levels)
     poc = next((n.get("price") for n in nodes if n.get("kind") == "vpvr_poc"), None)
     quality = str(row["level_book_quality"] or "")
     try:
@@ -3130,6 +3190,7 @@ def _observation_story(row: sqlite3.Row, now: datetime) -> dict[str, Any]:
         "supports": supports,
         "resistances": resistances,
         "nodes": nodes,
+        "near_levels": near_levels,
         "poc": poc,
         "observed_at": obs_at_iso,
         "age_min": age_min,
@@ -5693,7 +5754,19 @@ _FUNNEL_REASON_LABEL = {
     "no_usable_detection": "유효 감지 없음(패턴 미형성)",
     "regime_not_allowed": "레짐이 해당 전략 불허",
     "unsupported_side": "해당 방향 미지원",
+    # U12 진입 위치 × 구조 정합 게이트(``scenario/structure_location``)의 네 사유. 코드 문자열
+    # SSOT 는 그 모듈이고(``STRUCTURE_CONFLICT_PREFIX``), 여기 있는 것은 한글 표기뿐이다.
+    # 물질화 단계의 DEFER 라 원장 키는 ``defer:`` 접두가 붙은 형태로도 나타난다(아래 참조).
+    "structure_conflict:degenerate_stop": "스톱이 손익분기 거리보다 짧음(좌표 미성립)",
+    "structure_conflict:held_counter_structure": "되돌린 수평선에 붙어 역방향 진입",
+    "structure_conflict:no_room": "가려는 방향 앞에 구조가 너무 가까움",
+    "structure_conflict:no_backing_structure": "진입을 받치는 구조가 레벨북에 없음",
 }
+#: 위 네 사유를 묶어 보는 접두사 — 원장에는 ``defer:`` 가 앞에 붙어 저장된다
+#: (``_daily_funnel_from_store`` 가 disposition 을 키에 실는다).
+_STRUCTURE_CONFLICT_PREFIX = "structure_conflict:"
+#: 구조 충돌 셀 표의 행 상한 — 화면 한 표가 감당할 수 있는 만큼만. 넘치면 잘린 수를 함께 낸다.
+_STRUCTURE_CONFLICT_MAX_CELLS = 60
 _VERDICT_KO = {"good": "잘함", "regret": "아쉬움", "unevaluable": "판정 보류"}
 
 
@@ -5872,23 +5945,35 @@ def _daily_funnel_from_store(db_path: Path, now: datetime) -> dict[str, Any]:
     자를 수 없었다(최근 scan 1회 스냅샷이 한계). 원장은 run(스팬) 압축 append-only 라 오늘 창과
     겹치는 run 에서 **셀(symbol×전략×side)별 최신 상태**를 집계한다 — 단위가 '지금 그 사유에 서
     있는 자리 수'라 scan 반복 횟수로 부풀지 않고, 재시작·다중 부팅에도 일 슬라이스가 유지된다.
+
+    U14 추가(``structure_conflict``): 위 ``reject_top`` 은 사유를 **전 심볼 합계**로만 세므로,
+    "왜 이 심볼에서 저 무기가 안 들어갔나"를 화면에서 물을 수가 없었다. 같은 GROUP BY 결과를
+    한 번 더 훑어 U12 구조 게이트 사유만 **심볼 × 무기 × 방향** 행으로 남긴다 — 새 질의도 새
+    원장도 추가하지 않는다(이미 읽은 행의 다른 절단면).
     """
     out: dict[str, Any] = {
         "available": False, "reason": None,
         "scope_note": "durable 원장 KST 오늘 슬라이스 — 단위는 scan 횟수가 아니라 셀(심볼×전략×방향) 수.",
         "universe": [], "abstain_top": [], "reject_top": [], "abstain_total": None,
         "cells_today": 0, "source": "scan_dispositions.sqlite3 (KST 오늘)",
+        "structure_conflict": {
+            "available": False, "reason": None, "codes": [], "cells": [],
+            "cells_total": 0, "cells_truncated": 0,
+        },
     }
     if not Path(db_path).exists():
         out["reason"] = f"분모 원장 없음: {Path(db_path).name}"
+        out["structure_conflict"]["reason"] = out["reason"]
         return out
     day_start = now.astimezone(_KST).replace(hour=0, minute=0, second=0, microsecond=0)
     try:
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
         try:
+            # bare ``last_event_time`` 은 SQLite 의 문서화된 규칙대로 ``MAX(seq)`` 를 만든 그 행에서
+            # 온다 — 즉 이 셀의 **최신** 상태가 언제 찍혔는지다(집계 부작용이 아니라 계약).
             rows = con.execute(
                 """
-                SELECT symbol, strategy_id, side, disposition, reason, MAX(seq)
+                SELECT symbol, strategy_id, side, disposition, reason, MAX(seq), last_event_time
                 FROM scan_dispositions
                 WHERE last_event_time >= ? AND first_event_time <= ?
                 GROUP BY symbol, strategy_id, side
@@ -5899,15 +5984,19 @@ def _daily_funnel_from_store(db_path: Path, now: datetime) -> dict[str, Any]:
             con.close()
     except (sqlite3.Error, OSError) as exc:
         out["reason"] = f"분모 원장 읽기 실패: {exc}"
+        out["structure_conflict"]["reason"] = out["reason"]
         return out
     if not rows:
         out["reason"] = "오늘(KST) 창과 겹치는 run 없음 — 봇이 오늘 스캔하지 않았습니다."
+        out["structure_conflict"]["reason"] = out["reason"]
         return out
 
     universe: set[str] = set()
     abstain: dict[str, int] = {}
     rejects: dict[str, int] = {}
-    for symbol, _strategy, _side, disposition, reason, _seq in rows:
+    conflict_cells: list[dict[str, Any]] = []
+    conflict_codes: dict[str, int] = {}
+    for symbol, strategy, side, disposition, reason, _seq, last_event_time in rows:
         universe.add(str(symbol).upper())
         code = str(reason or "")
         if disposition == "abstain":
@@ -5915,9 +6004,47 @@ def _daily_funnel_from_store(db_path: Path, now: datetime) -> dict[str, Any]:
         elif disposition in ("defer", "reject", "error"):
             key = code if disposition == "reject" else f"{disposition}:{code}"
             rejects[key] = rejects.get(key, 0) + 1
+        if code.startswith(_STRUCTURE_CONFLICT_PREFIX):
+            conflict_codes[code] = conflict_codes.get(code, 0) + 1
+            conflict_cells.append({
+                "symbol": str(symbol).upper(),
+                "strategy_id": str(strategy or "unattributed"),
+                "side": str(side or ""),
+                "disposition": str(disposition or ""),
+                "reason": code,
+                "label": _FUNNEL_REASON_LABEL.get(code, code),
+                "last_event_time": last_event_time,
+            })
 
     def _card(code: str, n: int) -> dict[str, Any]:
-        return {"reason": code, "label": _FUNNEL_REASON_LABEL.get(code, code), "count": n}
+        # 라벨은 원문 코드 우선, 없으면 disposition 접두(``defer:``/``error:``)를 벗겨 한 번 더
+        # 찾는다 — 원장 키는 보존하되 아는 코드에는 설명을 붙인다(기존 규율 그대로).
+        label = _FUNNEL_REASON_LABEL.get(code)
+        if label is None and ":" in code:
+            label = _FUNNEL_REASON_LABEL.get(code.split(":", 1)[1])
+        return {"reason": code, "label": label or code, "count": n}
+
+    conflict_cells.sort(
+        key=lambda cell: (
+            -(cell["last_event_time"] if isinstance(cell["last_event_time"], (int, float)) else 0.0),
+            cell["symbol"], cell["strategy_id"], cell["side"],
+        )
+    )
+    out["structure_conflict"] = {
+        "available": True,
+        # 0 건은 "못 읽었다"가 아니라 **읽었고 0 이었다** — 사유로 그렇게 말한다(숨김 금지).
+        "reason": (
+            None if conflict_cells
+            else "오늘(KST) 구조 충돌로 미성사된 셀 없음 — 게이트가 오늘은 아무 후보도 걸지 않았습니다."
+        ),
+        "codes": [
+            _card(c, n) for c, n in sorted(conflict_codes.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "cells": conflict_cells[:_STRUCTURE_CONFLICT_MAX_CELLS],
+        "cells_total": len(conflict_cells),
+        "cells_truncated": max(0, len(conflict_cells) - _STRUCTURE_CONFLICT_MAX_CELLS),
+        "source": "scan_dispositions.sqlite3 (KST 오늘) · 사유 SSOT = scenario/structure_location.py",
+    }
 
     out.update({
         "available": True,

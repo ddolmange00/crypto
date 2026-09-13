@@ -2112,6 +2112,11 @@ class DeskHandler(BaseHTTPRequestHandler):
                     "plan": plan or None,
                     "plan_reason": row.get("plan_reason"),
                     "plan_source": row.get("plan_source"),
+                    # 캠페인 귀속 사유(U3) — 리더가 ``exposure_legacy_parents_v1`` 을 읽어 이
+                    # 부모가 왜 캠페인 레인 밖인지(또는 그 표를 못 읽었는지)를 문장으로 적는데,
+                    # 이 화이트리스트가 떨어뜨려 화면까지 도달하지 못했다(astra A7d S2 · §3-O①
+                    # 생산자만 있고 소비자 없음). 소비자는 ``renderPositionCampaign`` 이다.
+                    "campaign_reason": row.get("campaign_reason"),
                     "queue_state": row.get("queue_state"),
                     "live_tp_note": row.get("live_tp_note"),
                     "add_plan_note": (add_plan or {}).get("note"),

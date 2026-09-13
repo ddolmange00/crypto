@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -33,6 +35,124 @@ from auto_trade.observe.models import (
 #: and bounded by nothing. Seven days keeps every recent capture re-derivable and turns an
 #: unbounded producer into a ceiling. Registered as ``observe.source_raw_retention_days``.
 DEFAULT_SOURCE_RAW_RETENTION_DAYS = 7.0
+
+#: Rows emptied per TRANSACTION (the pass budget is the caller's ``limit``). The write lock is
+#: held for one chunk at a time so a reducer lane's synchronous capture can never queue behind a
+#: whole 500-row pass; ~50 x ~13 KB is a few hundred KB of page writes, which is the scale a
+#: sub-second lane budget can out-wait.
+_RAW_RETENTION_CHUNK_ROWS = 50
+
+#: How long ONE write path may wait for the writer, and whether it may retry.
+#:
+#: This is a PARAMETER of the write, not a global, because the two callers have opposite deadlines
+#: and the same store. HF11's single 5 s + retry global was a regression on the first of them:
+#:
+#: * **lane** — ``BinanceSourceCatalog.capture_response`` runs SYNCHRONOUSLY inside
+#:   ``observe/sources/binance_rest._request`` (:1591-1595), and the reducer lanes hold the same
+#:   sink-bound transport (``bootstrap.py:1498/1631/1716/1821`` pass ``book_source=source``), so
+#:   every ``book_ticker``/``depth`` GET on entry/exit/manage/kill/opportunity-gate pays this
+#:   write inline. The manage cadence is 5.0 s (``app/types.DEFAULT_MANAGE_INTERVAL_SECONDS``)
+#:   and already warns at 2.0 s. One capture is 2 appends (BOOK_TICKER) to 6 (PREMIUM_INDEX =
+#:   5 metrics + the raw response), each append being TWO transactions, so a per-transaction
+#:   budget multiplies by up to 12. The budget is therefore a ceiling on the WHOLE capture
+#:   (``WriteDeadline``), it is sub-second, and it does NOT retry: on this path a late receipt is
+#:   worth less than a late stop-loss. A write that loses is COUNTED, never silently dropped.
+#: * **background** — the scan lane's liquidation-estimate registration (``app/scan.py:2584``,
+#:   already off the per-symbol deadline) and the retention pass (``app/scan.py:1244``, explicitly
+#:   the non-critical tail). Nothing waits on these, so they keep the sibling observation plane's
+#:   5 s + 1 retry (``infra/observation_snapshots._WRITE_BUSY_TIMEOUT_SECONDS``) and can afford to
+#:   out-wait a contended fsync rather than lose the evidence.
+@dataclass(frozen=True)
+class WriteBudget:
+    name: str
+    seconds: float
+    retries: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("write budget needs a name")
+        if not isinstance(self.seconds, (int, float)) or not math.isfinite(self.seconds) or self.seconds <= 0:
+            raise ValueError("write budget seconds must be a positive finite number")
+        if isinstance(self.retries, bool) or not isinstance(self.retries, int) or self.retries < 0:
+            raise ValueError("write budget retries must be a non-negative count")
+
+
+#: 0.4 s of WAITING for a whole capture: with the manage tick warning at 2.0 s on a 5.0 s
+#: cadence, the sink must be a rounding error on the lane, not a share of it.
+#:
+#: Honest worst case, since the deadline bounds the waiting and each transaction still keeps the
+#: 50 ms connect floor ``_writer`` insists on: 0.4 s (the first transaction draining the whole
+#: budget) + 0.05 s x transactions. PREMIUM_INDEX is the worst endpoint at 6 appends = 12
+#: transactions, i.e. ~1.0 s — inside the 2.0 s slow-warn. For comparison, on the same path the
+#: HF11 global (5 s + 1 retry, per transaction) was ~120 s and the pre-HF11 2 s was ~24 s.
+LANE_WRITE_BUDGET = WriteBudget("lane", 0.4, 0)
+#: The pre-HF11 sibling figure, kept for the paths that genuinely have the time.
+BACKGROUND_WRITE_BUDGET = WriteBudget("background", 5.0, 1)
+_WRITE_BUSY_BACKOFF_SECONDS = 0.05
+
+logger = logging.getLogger(__name__)
+
+
+class SourceWriteQueueTimeout(sqlite3.OperationalError):
+    """The IN-PROCESS writer queue, not SQLite, refused this write.
+
+    A subclass of ``OperationalError`` so every existing ``except`` behaves unchanged, and a
+    distinct type so the counters can say WHICH lock was the problem: a queue timeout means our
+    own writers were busy (fix = shorter transactions / more budget), a database lock means
+    another PROCESS held the file (fix = find that process). Reporting them as one number is how
+    a self-inflicted queue looks like an external problem.
+    """
+
+
+class WriteDeadline:
+    """One monotonic ceiling shared by every write transaction of ONE logical operation.
+
+    Sharing it is the point: a capture that fans out to six appends must not get six budgets.
+    """
+
+    __slots__ = ("_budget", "_monotonic", "_expires_at")
+
+    def __init__(self, budget: WriteBudget, *, monotonic: Callable[[], float] = time.monotonic) -> None:
+        if not isinstance(budget, WriteBudget):
+            raise ValueError("deadline needs a WriteBudget")
+        self._budget = budget
+        self._monotonic = monotonic
+        self._expires_at = monotonic() + budget.seconds
+
+    @property
+    def name(self) -> str:
+        return self._budget.name
+
+    @property
+    def retries(self) -> int:
+        return self._budget.retries
+
+    def remaining(self) -> float:
+        """Seconds left; never negative, so a spent deadline reads as an immediate refusal."""
+        return max(0.0, self._expires_at - self._monotonic())
+
+
+def _busy_kind(exc: BaseException) -> Optional[str]:
+    """``'queue'`` for our own in-process wait, ``'db'`` for SQLite's lock refusal, else None."""
+
+    if isinstance(exc, SourceWriteQueueTimeout):
+        return "queue"
+    if isinstance(exc, sqlite3.OperationalError) and (
+        "locked" in str(exc).lower() or "busy" in str(exc).lower()
+    ):
+        return "db"
+    return None
+
+
+def is_write_contention(exc: BaseException) -> bool:
+    """True only for a LOCK refusal — never for a schema/disk ``OperationalError``.
+
+    Callers that degrade gracefully on contention (the capture sink drops one metric and counts
+    it) must not swallow ``no such table`` or ``disk I/O error`` the same way: those are broken
+    stores, and reporting them as "write contention" would put a wrong reason in the diagnostics
+    the next reader trusts.
+    """
+    return _busy_kind(exc) is not None
 
 
 @dataclass(frozen=True)
@@ -170,6 +290,26 @@ class SourceAvailabilityStore:
         # threads never both trip the interval.
         self._raw_prune_lock = threading.Lock()
         self._last_raw_prune_monotonic: Optional[float] = None
+        # ONE in-process writer at a time. SQLite allows exactly one write transaction per
+        # database, and three independent paths in this process open one: the catalog's capture
+        # sink (``app/source_catalog.BinanceSourceCatalog._append``, serialized only among ITS OWN
+        # calls by the catalog's RLock), the scan lane's liquidation-estimate registration
+        # (``app/scan._register_liquidation_estimate_series``, which takes no such lock and runs in
+        # every per-symbol executor thread), and this store's own ``_seal`` — so an ``append`` needs
+        # TWO exclusive transactions and raced its own siblings for both. 실측 2026-09-13: 984 lost
+        # writes in 139 bands, the longest 100 s. Taking this lock first converts that race into a
+        # queue, which is the whole point: the transactions are microseconds of query work (see
+        # ``_WRITE_BUSY_TIMEOUT_SECONDS``), so a queue drains where a race just re-collides. The
+        # busy ceiling then only has to cover an out-of-process writer, of which there is none
+        # today (the Desk opens this store ``read_only=True``, ``scripts/ops/desk_data.py``).
+        self._writer_lock = threading.Lock()
+        # Write-contention accounting. ``lost`` counts writes that exhausted the busy budget AND
+        # its retry — each one is a delivery receipt that now exists nowhere, so it is COUNTED and
+        # reported (``app/scan._log_scan_summary``) rather than only warned about.
+        self._contention_lock = threading.Lock()
+        self._write_retries = 0
+        self._writes_lost_queue = 0
+        self._writes_lost_db = 0
         if read_only:
             return  # construction itself never creates a missing directory/database
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -256,17 +396,87 @@ class SourceAvailabilityStore:
             connection.execute("CREATE INDEX IF NOT EXISTS source_receipt_visibility_clock ON source_receipt_visibility(available_at)")
 
     @contextmanager
-    def _writer(self) -> Iterator[sqlite3.Connection]:
+    def _writer(self, deadline: Optional[WriteDeadline] = None) -> Iterator[sqlite3.Connection]:
+        """One write transaction, serialized in-process and bounded by the caller's deadline.
+
+        Both waits — the in-process queue and SQLite's own busy handler — are drawn from the SAME
+        remaining budget, so a capture cannot spend its ceiling twice per transaction, and a
+        six-append capture cannot spend it six times.
+
+        The ceiling is scoped by CONSTRUCTION rather than restored on the way out: this handle is
+        opened for this transaction and closed with it, and every read goes through
+        ``read_only_connection`` (2 s, fail-soft). No reader can inherit it.
+        """
         if self._read_only:
             raise ValueError("read-only source store cannot write")
-        connection = sqlite3.connect(self.path, timeout=2.0)
+        # Omitted = background, matching ``append``: the only callers without a lane behind them
+        # are construction-time migration and direct/maintenance use.
+        if deadline is None:
+            deadline = WriteDeadline(BACKGROUND_WRITE_BUDGET)
+        if not self._writer_lock.acquire(timeout=deadline.remaining()):
+            raise SourceWriteQueueTimeout(
+                f"source writer queue timeout after {deadline.name} budget"
+            )
         try:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA foreign_keys=ON")
-            with connection:
-                yield connection
+            # A deadline spent entirely on the queue leaves SQLite no budget: ask for a floor
+            # rather than 0, which python's sqlite3 reads as "do not wait at all" and would turn
+            # a 1 ms fsync overlap into a loss.
+            connection = sqlite3.connect(self.path, timeout=max(deadline.remaining(), 0.05))
+            try:
+                connection.row_factory = sqlite3.Row
+                connection.execute("PRAGMA foreign_keys=ON")
+                with connection:
+                    yield connection
+            finally:
+                connection.close()
         finally:
-            connection.close()
+            self._writer_lock.release()
+
+    def _write_with_retry(self, operation: Callable[[], Any], *, lane: str, deadline: WriteDeadline) -> Any:
+        """Run one write, retrying ONLY a lock refusal, and count what was lost and to WHICH lock.
+
+        Everything else (a receipt collision, a revision conflict, a clock regression) is a
+        statement about the DATA and is re-raised untouched on the first attempt — retrying those
+        would merely repeat the same verdict more slowly.
+        """
+        attempts = deadline.retries + 1
+        spent = 0
+        for attempt in range(attempts):
+            try:
+                result = operation()
+            except BaseException as exc:
+                kind = _busy_kind(exc)
+                if kind is None or attempt == attempts - 1 or deadline.remaining() <= 0.0:
+                    if kind is not None:
+                        with self._contention_lock:
+                            if kind == "queue":
+                                self._writes_lost_queue += 1
+                            else:
+                                self._writes_lost_db += 1
+                        logger.warning(
+                            "source evidence write LOST to %s contention (budget=%s lane=%s): %s "
+                            "— this receipt has no second copy",
+                            "the in-process writer queue" if kind == "queue" else "a database lock",
+                            deadline.name, lane, type(exc).__name__,
+                        )
+                    raise
+                spent += 1
+                time.sleep(min(_WRITE_BUSY_BACKOFF_SECONDS * (attempt + 1), deadline.remaining()))
+            else:
+                if spent:
+                    # Counted only NOW: a "retry" that went on to lose is already reported as a
+                    # loss, and counting it twice made the retry number read as a near-miss when
+                    # it was a miss.
+                    with self._contention_lock:
+                        self._write_retries += spent
+                return result
+        raise AssertionError("unreachable: the retry loop returns or raises")
+
+    def write_contention(self) -> Tuple[int, int, int]:
+        """``(retries_that_succeeded, lost_to_queue, lost_to_database)`` since construction."""
+
+        with self._contention_lock:
+            return self._write_retries, self._writes_lost_queue, self._writes_lost_db
 
     def close(self) -> None:
         """Connections are scoped per operation; no open handle is retained."""
@@ -277,7 +487,15 @@ class SourceAvailabilityStore:
     def append(
         self, availability: SourceAvailability, *, raw_payload: bytes,
         value: Any, coverage_domain: Any,
+        deadline: Optional[WriteDeadline] = None,
     ) -> SourceAvailability:
+        """Append one delivery and return its sealed availability.
+
+        ``deadline`` is the caller's whole-operation ceiling (see :class:`WriteBudget`). A caller
+        that fans one response out to several appends builds ONE deadline and passes it to each,
+        so the endpoint's metric count cannot multiply the lane's wait. Omitted = the background
+        budget, which is what every non-lane caller and every test wants.
+        """
         if not isinstance(availability, SourceAvailability):
             raise ValueError("availability must be SourceAvailability")
         if type(raw_payload) is not bytes:
@@ -292,7 +510,38 @@ class SourceAvailabilityStore:
         semantic_digest = hashlib.sha256(signature.encode()).hexdigest()
         receipt = _json({key: item for key, item in metadata.items() if key != "available_at"})
         key = (availability.identity.digest, availability.observation_key, availability.revision_id)
-        with self._writer() as connection:
+        if deadline is None:
+            deadline = WriteDeadline(BACKGROUND_WRITE_BUDGET)
+        # Retried ONLY on a lock refusal, and from a FRESH copy of the metadata: an attempt
+        # that died after inheriting an equivalent revision's expiry must not hand that
+        # inheritance to the next one as if it had been the caller's own fact.
+        self._write_with_retry(
+            lambda: self._append_revision(
+                availability, key=key, metadata=dict(metadata), signature=signature,
+                semantic_digest=semantic_digest, receipt=receipt, raw_payload=raw_payload,
+                value_json=value_json, domain_json=domain_json, deadline=deadline,
+            ),
+            lane="append",
+            deadline=deadline,
+        )
+        # The first transaction has committed and its connection is closed.
+        # A failed clock/seal deliberately leaves an invisible, retryable revision — which
+        # ``reseal_unsealed`` later finishes, so "retryable" is now a fact rather than a hope.
+        return self._seal(key, not_before=max(availability.received_at, availability.available_at),
+                          receipt_id=availability.receipt_id, deadline=deadline)
+
+    def _append_revision(
+        self, availability: SourceAvailability, *, key: tuple, metadata: dict, signature: str,
+        semantic_digest: str, receipt: str, raw_payload: bytes, value_json: str, domain_json: str,
+        deadline: WriteDeadline,
+    ) -> None:
+        """The revision/receipt transaction of :meth:`append`, as ONE retryable unit.
+
+        Separated from ``append`` only so the busy-budget retry has something to re-run: every
+        statement below is either ``INSERT OR IGNORE`` or guarded by a re-read inside the same
+        transaction, so re-running an attempt that rolled back reproduces it exactly.
+        """
+        with self._writer(deadline) as connection:
             connection.execute("BEGIN IMMEDIATE")
             prior_receipt = connection.execute(
                 "SELECT * FROM source_receipts WHERE receipt_id=?", (availability.receipt_id,),
@@ -353,13 +602,36 @@ class SourceAvailabilityStore:
                                    (availability.receipt_id, *key, receipt))
             connection.execute("INSERT OR IGNORE INTO source_receipt_visibility VALUES (?,?,NULL)",
                 (availability.receipt_id, _utc(max(availability.received_at, availability.available_at))))
-        # The first transaction has committed and its connection is closed.
-        # A failed clock/seal deliberately leaves an invisible, retryable revision.
-        return self._seal(key, not_before=max(availability.received_at, availability.available_at),
-                          receipt_id=availability.receipt_id)
 
-    def _seal(self, key: tuple[str, str, str], *, not_before: datetime, receipt_id: str) -> SourceAvailability:
-        with self._writer() as connection:
+    def _seal(self, key: tuple[str, str, str], *, not_before: datetime, receipt_id: str,
+              deadline: WriteDeadline) -> SourceAvailability:
+        """Second (visibility) transaction of an append, under the caller's remaining budget.
+
+        WHY IT IS A SECOND TRANSACTION and not part of the revision's own (HF11b (d)). The seal
+        stamps ``available_at`` with the clock read AFTER the revision is durably committed. Fold
+        it into the revision transaction and that stamp is taken BEFORE the commit it describes —
+        i.e. the store would publish an availability instant at which the row was not yet durable,
+        which is exactly the backdating ``_seal_transaction`` refuses three lines later. So the
+        split stays, and the residue it can leave (a committed, permanently invisible revision) is
+        swept by :meth:`reseal_unsealed` instead. A late seal is PIT-safe by construction: it
+        stamps the clock at seal time, which is LATER, and the existing guards still forbid it
+        from preceding the revision's own bound or any previously published instant.
+
+        Idempotent by construction — both writes are guarded by a re-read of the seal inside the
+        transaction — so a rolled-back attempt can simply be run again on a later clock reading.
+        """
+        return self._write_with_retry(
+            lambda: self._seal_transaction(key, not_before=not_before, receipt_id=receipt_id,
+                                           deadline=deadline),
+            lane="seal",
+            deadline=deadline,
+        )
+
+    def _seal_transaction(
+        self, key: tuple[str, str, str], *, not_before: datetime, receipt_id: str,
+        deadline: WriteDeadline,
+    ) -> SourceAvailability:
+        with self._writer(deadline) as connection:
             connection.execute("BEGIN IMMEDIATE")
             revision = connection.execute(
                 "SELECT metadata_json,semantic_digest FROM source_revisions WHERE series_digest=? AND observation_key=? AND revision_id=?", key,
@@ -536,7 +808,6 @@ class SourceAvailabilityStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("limit must be a positive row budget")
         cutoff = _utc(before)
-        removed = examined = freed = 0
         # Hot-fix 8 (2026-09-14 00:1x live): candidate DISCOVERY runs OUTSIDE the write
         # transaction. The first cut opened ``BEGIN IMMEDIATE`` and then ran the three-way join +
         # GROUP BY over the whole store (77k revisions, 40k payloads, 1.8 GB on disk) while holding
@@ -560,40 +831,72 @@ class SourceAvailabilityStore:
                 examined=0, removed=0, bytes_removed=0,
                 cutoff=datetime.fromisoformat(cutoff), budget_exhausted=False,
             )
-        with self._writer() as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            stamp = _utc(self._clock())
-            for row in candidates:
-                # Re-check under the write lock: a re-delivered payload may have refilled the row
-                # and retired the receipt, or a newer revision may have reused the digest since the
-                # read above (``append`` may run between discovery and this transaction).
-                current = connection.execute(
-                    """
-                    SELECT LENGTH(w.raw_payload) AS byte_length, MAX(v.available_at) AS last_visible_at
-                    FROM source_raw w
-                    JOIN source_revisions r ON r.raw_digest = w.raw_digest
-                    JOIN source_visibility v USING(series_digest, observation_key, revision_id)
-                    WHERE w.raw_digest = ?
-                      AND w.raw_digest NOT IN (SELECT raw_digest FROM source_raw_removals)
-                    GROUP BY w.raw_digest
-                    """,
-                    (row["raw_digest"],),
-                ).fetchone()
-                if current is None or current["byte_length"] is None or int(current["byte_length"]) <= 0:
-                    continue
-                if str(current["last_visible_at"]) >= cutoff:
-                    continue
-                connection.execute(
-                    "UPDATE source_raw SET raw_payload=? WHERE raw_digest=?",
-                    (b"", row["raw_digest"]),
+
+        def _remove(chunk: list) -> Tuple[int, int]:
+            # Counted PER ATTEMPT: a rolled-back attempt emptied nothing, so a retry that reuses
+            # the caller's running totals would report removals that never happened.
+            removed_rows = freed_bytes = 0
+            with self._writer(WriteDeadline(BACKGROUND_WRITE_BUDGET)) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                stamp = _utc(self._clock())
+                for row in chunk:
+                    # Re-check under the write lock: a re-delivered payload may have refilled the
+                    # row and retired the receipt, or a newer revision may have reused the digest
+                    # since the read above (``append`` may run between discovery and this
+                    # transaction).
+                    current = connection.execute(
+                        """
+                        SELECT LENGTH(w.raw_payload) AS byte_length, MAX(v.available_at) AS last_visible_at
+                        FROM source_raw w
+                        JOIN source_revisions r ON r.raw_digest = w.raw_digest
+                        JOIN source_visibility v USING(series_digest, observation_key, revision_id)
+                        WHERE w.raw_digest = ?
+                          AND w.raw_digest NOT IN (SELECT raw_digest FROM source_raw_removals)
+                        GROUP BY w.raw_digest
+                        """,
+                        (row["raw_digest"],),
+                    ).fetchone()
+                    if current is None or current["byte_length"] is None or int(current["byte_length"]) <= 0:
+                        continue
+                    if str(current["last_visible_at"]) >= cutoff:
+                        continue
+                    connection.execute(
+                        "UPDATE source_raw SET raw_payload=? WHERE raw_digest=?",
+                        (b"", row["raw_digest"]),
+                    )
+                    connection.execute(
+                        "INSERT INTO source_raw_removals VALUES (?,?,?,?,?)",
+                        (row["raw_digest"], stamp, reason, int(current["byte_length"]),
+                         str(current["last_visible_at"])),
+                    )
+                    removed_rows += 1
+                    freed_bytes += int(current["byte_length"])
+            return removed_rows, freed_bytes
+
+        # CHUNKED (HF11b (c)). The row budget bounds the PASS; this bounds the TRANSACTION. A
+        # 500-row transaction holds the in-process writer lock and the database write lock for its
+        # whole length, so every capture on a reducer lane queues behind it — the sub-second lane
+        # budget would then be spent losing rather than waiting. Each chunk is its own
+        # transaction, and the lock is released between chunks, so the worst a lane can wait is
+        # ONE chunk. Partial progress is durable and correctly reported: a chunk that fails after
+        # earlier chunks committed still returns what those chunks actually removed.
+        removed = freed = 0
+        try:
+            for start in range(0, len(candidates), _RAW_RETENTION_CHUNK_ROWS):
+                chunk = candidates[start:start + _RAW_RETENTION_CHUNK_ROWS]
+                chunk_removed, chunk_freed = self._write_with_retry(
+                    lambda chunk=chunk: _remove(chunk), lane="raw_retention",
+                    deadline=WriteDeadline(BACKGROUND_WRITE_BUDGET),
                 )
-                connection.execute(
-                    "INSERT INTO source_raw_removals VALUES (?,?,?,?,?)",
-                    (row["raw_digest"], stamp, reason, int(current["byte_length"]),
-                     str(current["last_visible_at"])),
-                )
-                removed += 1
-                freed += int(current["byte_length"])
+                removed += chunk_removed
+                freed += chunk_freed
+        except sqlite3.OperationalError:
+            # Already counted by ``_write_with_retry``. The committed chunks are real removals and
+            # saying otherwise would under-report exactly the number this method exists to report.
+            logger.warning(
+                "source raw retention stopped early after %d removed (%d bytes); "
+                "committed chunks stand", removed, freed,
+            )
         return RawRetentionResult(
             examined=examined, removed=removed, bytes_removed=freed,
             cutoff=datetime.fromisoformat(cutoff), budget_exhausted=examined >= limit,
@@ -621,6 +924,69 @@ class SourceAvailabilityStore:
             """,
             (cutoff, limit),
         ).fetchall()
+
+    def reseal_unsealed(
+        self, *, limit: int = 200, deadline: Optional[WriteDeadline] = None,
+    ) -> Tuple[int, int]:
+        """Finish the seal of revisions whose visibility transaction never committed.
+
+        HF11b (d). ``append`` commits the revision and its receipt in one transaction and stamps
+        visibility in a SECOND one (see :meth:`_seal` for why that split is required by the PIT
+        contract). A write lost between the two leaves a committed revision that NO reader can
+        ever see — ``source_receipt_visibility.available_at IS NULL`` — and nothing re-delivered
+        it: the estimate lane derives ``revision_id`` and ``receipt_id`` from the same
+        ``estimate_digest``, so the next tick's estimate is a DIFFERENT row and the orphan is
+        permanent. This sweep is what makes "retryable revision" true.
+
+        It cannot move an availability instant earlier: a late seal stamps the clock at SEAL time
+        and ``_seal_transaction`` still refuses any stamp preceding the revision's own
+        received/available bound or the newest instant already published.
+
+        Returns ``(sealed, remaining_unsealed_examined)``; ``(0, 0)`` when there is nothing to do.
+        """
+        if self._read_only:
+            raise ValueError("read-only source store cannot write")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive row budget")
+        # Discovery is a READ, outside any write transaction (hot-fix 8's rule). NULL sorts first
+        # in SQLite, so ``source_receipt_visibility_clock`` serves this without a table scan.
+        with self.read_only_connection() as reader:
+            pending = reader.execute(
+                """
+                SELECT c.receipt_id AS receipt_id, c.not_before AS not_before,
+                       r.series_digest AS series_digest, r.observation_key AS observation_key,
+                       r.revision_id AS revision_id
+                FROM source_receipt_visibility c
+                JOIN source_receipts r USING(receipt_id)
+                WHERE c.available_at IS NULL
+                ORDER BY c.not_before
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        if not pending:
+            return 0, 0
+        sealed = 0
+        for row in pending:
+            key = (row["series_digest"], row["observation_key"], row["revision_id"])
+            try:
+                self._seal(
+                    key,
+                    not_before=datetime.fromisoformat(row["not_before"]),
+                    receipt_id=row["receipt_id"],
+                    deadline=deadline or WriteDeadline(BACKGROUND_WRITE_BUDGET),
+                )
+            except sqlite3.OperationalError:
+                # Counted by ``_write_with_retry``; the row stays pending for the next sweep,
+                # which is the whole point of the sweep being idempotent.
+                break
+            except ValueError:
+                # A clock/ancestry refusal is a statement about the DATA, not contention. Leave it
+                # visible to the next sweep rather than pretending the sweep handled it.
+                logger.warning("unsealed revision could not be sealed by the sweep", exc_info=True)
+                continue
+            sealed += 1
+        return sealed, len(pending)
 
     def maybe_prune_raw(
         self, *, now_monotonic: float, min_interval_seconds: float,

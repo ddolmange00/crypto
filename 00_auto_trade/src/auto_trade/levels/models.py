@@ -299,6 +299,47 @@ class LevelBook:
         object.__setattr__(self, "near_levels", near_levels)
 
 
+def near_level_summary(level: Level) -> Mapping[str, object]:
+    """근거리 레벨 하나 → 평범한 JSON dict (U14 — **직렬화 SSOT**).
+
+    왜 이 파일에 있나: 같은 파티션을 두 생산자가 싣는다 — 봇의 관측 원장
+    (``app/scan._summarize_levels`` → ``observation_snapshots.levels_json``)과 데스크의 표시용
+    라이브 평면(``scripts/ops/desk_data._build_live_structure``). 각자 dict 를 쓰면 키 하나만
+    어긋나도 **같은 화면의 두 소스가 다른 모양**을 갖고, 리더는 그중 하나를 조용히 빈 목록으로
+    읽는다(§3-O①). 그래서 모양은 여기 하나뿐이고 소비자는 둘 다 이것을 부른다.
+
+    담는 것과 그 이유:
+
+    * ``id`` — ``scenario/structure_location`` 판정의 ``room_level_id`` / ``held_counter_level_id``
+      와 붙일 수 있는 유일한 키. 이것이 없으면 "왜 거기서 숏을 쳤나"가 사유 코드에서 멈춘다.
+    * ``lo``/``mid``/``hi`` — 밴드. 진입이 밴드 **안**이면 그 구조 위에 서 있는 것이고 위/아래면
+      아니다. 중심값 하나로는 그 질문에 답할 수 없다.
+    * ``touch_count``/``rejection_count`` — 게이트가 실제로 세는 증거(``min_rejections``).
+      ``rejection_count`` 의 ``None``("그 계보가 세지 않는 사실")과 ``0``("닿았지만 되돌리지
+      않았다")은 **다른 판독**이라 여기서 합치지 않는다.
+    * ``newest_touch_at``/``confirmed_at`` — 피벗 자신의 시계(``levels/book._level_from_swing``).
+      **epoch 초**로 싣는 이유는 관측 원장의 ``observed_at`` 컬럼이 같은 단위이기 때문이다
+      (사후 질의가 두 형식을 파싱하지 않게 한다).
+
+    ``timeframe`` 은 대표 근거(``provenance[0]``)다 — 교차-TF 병합 레벨은 느린 축이 앞에 오고,
+    이는 ``app/scan._level_summary`` 가 S/R 에 쓰는 규칙과 같다.
+    """
+    provenance = level.provenance[0] if level.provenance else None
+    return {
+        "id": level.id,
+        "lo": level.lo,
+        "mid": level.mid,
+        "hi": level.hi,
+        "role": level.role.value,
+        "timeframe": provenance.timeframe if provenance is not None else None,
+        "touch_count": level.evidence.touch_count,
+        "rejection_count": level.evidence.rejection_count,
+        "newest_touch_at": None if provenance is None else provenance.observed_at.timestamp(),
+        "confirmed_at": None if provenance is None else provenance.confirmed_at.timestamp(),
+        "base_strength": level.base_strength,
+    }
+
+
 __all__ = [
     "Level",
     "LevelBook",
@@ -307,4 +348,5 @@ __all__ = [
     "LevelKind",
     "LevelProvenance",
     "LevelRole",
+    "near_level_summary",
 ]

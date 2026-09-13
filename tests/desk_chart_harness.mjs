@@ -306,6 +306,22 @@ const STRUCTURE = {
       { price: 60240, role: 'node', structural: false, timeframe: '15m', timeframes: ['15m'],
         kind: '매물대 (고밀집)' },
     ],
+    /* U14 근거리 다중-터치 수평선 — 구조 S/R 과 **다른 파티션**이라 전폭 선이 아니라 창
+       길이만큼만 긋는다. `window_seconds` 는 서버가 생산자 표(levels/book.
+       NEAR_STRUCTURE_WINDOW_BARS)에서 곱해 내려보내는 값이고, 3m 근거리 창 = 50봉 × 180초
+       = 9,000초다(= 이 15분 차트에서 10봉). 파생식이 생산자 표와 붙어 있는지는 python 쪽
+       계약 테스트가 잠근다(tests/test_crypto_desk.py). */
+    near: {
+      recorded: true, reason: null, truncated: 0,
+      levels: [{
+        id: 'BTCUSDT:3m:swing:feedfacefeedface',
+        low: 60190, price: 60200, high: 60210,
+        role: 'support', role_kr: '지지', timeframe: '3m',
+        touch_count: 5, rejection_count: 3,
+        newest_touch_at: (T0 + 24 * TF) / 1000, confirmed_at: (T0 + 26 * TF) / 1000,
+        strength: 0.42, distance_pct: -0.18, window_seconds: 9000,
+      }],
+    },
   },
 };
 const PLAN = {
@@ -409,6 +425,13 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   });
   check('①-13 진입밴드 = 팬 전폭 사각형 1개', bandOps.filter(o => o[0] === 'fillRect').length === 1
     && bandOps.some(o => o[0] === 'style' && (DORMANT_MODULES ? amberFill(o[1]) : /255,214,10/.test(o[1]))), JSON.stringify(bandOps));
+  /* U14 근거리 수평선 — 전폭 가격선으로는 그릴 수 없어 primitive 로 간다. 스파이가 attached 에
+     넘기는 chart 는 null 이므로(스파이 계약) 여기서는 **부착과 층**만 잠근다: 좌표·라벨 기하는
+     아래 캔버스 경로(②-8c)가 같은 판정 함수(watchNearLevels)로 검증한다. */
+  const nearPrim = candleS?.primitives?.[1];
+  check('①-12b 근거리 수평선 primitive 부착(구조 밴드와 별개 층)',
+    !!nearPrim && nearPrim !== band && nearPrim.paneViews()[0].zOrder() === 'top',
+    JSON.stringify((candleS?.primitives || []).length));
   const mk = spy.log.seriesMarkers[0]?.markers || [];
   check('①-14 마커 5개 = 롱▲(아래) / 숏▼(위) / 청산●', mk.length === MARKERS.length
     && mk[0].shape === 'arrowUp' && mk[0].position === 'belowBar'
@@ -516,6 +539,19 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
     && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1][0] === 5).length === 5
     && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1].length === 0).length >= 5,
     JSON.stringify(ops.slice(clipAt).filter(o => o[0] === 'setLineDash').slice(0, 12)));
+  /* U14: 근거리 수평선이 **전폭 구조선과 다른 기하**로 나간다 — 창 길이만큼의 짧은 점선 +
+     터치/되돌림 수 라벨. 전폭 판정은 자기 교정식이다(같은 렌더의 구조선 길이와 비교하므로
+     캔버스 폭 상수를 테스트가 따로 갖지 않는다). 라벨은 값과 이름만 담는다(§7-6-b). */
+  const paints = canvas._ctx?.paints || [];
+  const zoneStroke = paints.find(p => p.kind === 'stroke' && p.dash[0] === 7 && p.dash[1] === 5);
+  const nearStroke = paints.find(p => p.kind === 'stroke' && p.lineWidth === 1.6
+    && p.dash[0] === 2 && p.dash[1] === 6);
+  const span = (p) => (p && p.path.length === 2 ? p.path[1][1] - p.path[0][1] : 0);
+  check('②-8c 근거리 = 창 길이만큼의 짧은 점선 + 터치/되돌림 라벨',
+    span(zoneStroke) > 0 && span(nearStroke) > 0 && span(nearStroke) < span(zoneStroke) * 0.5
+    && nearStroke.path[0][1] > 0
+    && ops.some(o => o[0] === 'fillText' && /지지 · .* · 3m · 터치 5 · 되돌림 3/.test(String(o[1]))),
+    JSON.stringify({ zone: span(zoneStroke), near: span(nearStroke) }));
   check('②-9 컨테이너 전환', box.style.display === 'none' && canvas.style.display === '', '');
 
   // 폴링(재렌더)에서 CDN 을 다시 때리지 않는다 — 실패는 실패로 유지.

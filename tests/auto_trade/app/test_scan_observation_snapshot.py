@@ -20,6 +20,16 @@ import pytest
 from auto_trade.app.scan import ScanPipeline, _summarize_bar_flow, _summarize_levels
 from auto_trade.app.types import TickContext
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.levels.models import (
+    Level,
+    LevelBook,
+    LevelBookQuality,
+    LevelEvidence,
+    LevelKind,
+    LevelProvenance,
+    LevelRole,
+    near_level_summary,
+)
 from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
 from auto_trade.observe.builder import build_symbol_snapshot
 from auto_trade.observe.health import FieldRequirement
@@ -41,6 +51,11 @@ from tests.auto_trade.scan_fixtures import (
     fake_materializing_assembly,
     fake_source,
 )
+
+
+#: 근거리 파티션 픽스처의 워터마크 — ``tests/auto_trade/manage/test_payoff`` 의 ``_book`` 과 같은
+#: 시각을 쓰면 두 픽스처가 한 파일에서 섞일 때 provenance 불변식이 함께 움직인다.
+NEAR_WM = datetime(2026, 7, 1, 5, 0, tzinfo=timezone.utc)
 
 
 def _config():
@@ -232,6 +247,110 @@ def test_levels_summary_records_which_horizons_abstained(tmp_path) -> None:
     assert _summarize_levels(_book(abstained=("3m",)), 100.0)[
         "structure_abstained_timeframes"
     ] == ["3m"]
+
+
+# ── U14: 근거리 파티션(U12 ``LevelBook.near_levels``)의 관측 거울 ──────────────────────
+# U12 는 진입을 **거절하는** 계보를 만들었지만(``scenario/structure_location``) 관측면에 그
+# 사본을 남기지 않았다 — 사후 복기가 사유 코드는 보고 그 사유가 가리키는 선은 못 보는 상태.
+
+
+def _near_level(
+    mid: float, *, role: LevelRole, timeframe: str = "3m",
+    touches: int = 3, rejections: int = 2, half_width: float = 0.05,
+) -> Level:
+    """한 근거리 레벨 — 되돌림 증거를 실은 SWING 계보 레벨(생산자 ``levels/book`` 과 같은 모양)."""
+    return Level(
+        id=f"near-{timeframe}-{mid}",
+        symbol="BTCUSDT",
+        role=role,
+        kind=LevelKind.SWING,
+        lo=mid - half_width,
+        mid=mid,
+        hi=mid + half_width,
+        base_strength=0.4,
+        uncertainty=half_width,
+        evidence=LevelEvidence(touch_count=touches, rejection_count=rejections),
+        provenance=(
+            LevelProvenance(
+                source="swing_pivot_cluster",
+                timeframe=timeframe,
+                observed_at=NEAR_WM - timedelta(minutes=6),
+                confirmed_at=NEAR_WM - timedelta(minutes=3),
+                input_frame_id="frame-near",
+            ),
+        ),
+    )
+
+
+def _near_book(*near_levels: Level) -> LevelBook:
+    return LevelBook(
+        symbol="BTCUSDT",
+        frame_id="frame-near",
+        as_of=NEAR_WM,
+        watermark=NEAR_WM,
+        config_fingerprint="fp",
+        supports=(),
+        resistances=(),
+        nodes=(),
+        quality=LevelBookQuality.VALID,
+        near_levels=tuple(near_levels),
+    )
+
+
+def test_levels_summary_mirrors_the_near_partition_with_its_rejection_evidence() -> None:
+    """근거리 레벨은 좌표만이 아니라 **밴드와 되돌림 증거**까지 실려야 사후 복기가 가능하다.
+
+    게이트(``scenario/structure_location``)가 보는 것이 정확히 그 둘이다: 진입이 밴드 안에 서
+    있었는가(``lo..hi``)와 그 선이 실제로 되돌린 적이 있는가(``rejection_count``). 가격 하나만
+    남기면 원장은 "거기 선이 있었다"까지만 말하고 "그래서 막혔다"는 재구성되지 않는다.
+    """
+    level = _near_level(99.5, role=LevelRole.SUPPORT, touches=5, rejections=3)
+    summary = _summarize_levels(_near_book(level), 100.0)
+
+    assert summary["near_levels_truncated"] == 0
+    assert summary["near_levels"] == [
+        {
+            "id": level.id,
+            "lo": level.lo,
+            "mid": 99.5,
+            "hi": level.hi,
+            "role": "support",
+            "timeframe": "3m",
+            "touch_count": 5,
+            "rejection_count": 3,
+            "newest_touch_at": level.provenance[0].observed_at.timestamp(),
+            "confirmed_at": level.provenance[0].confirmed_at.timestamp(),
+            "base_strength": level.base_strength,
+        }
+    ]
+    # 직렬화 SSOT 는 한 곳뿐이다 — 데스크의 라이브 평면이 같은 함수를 부른다(모양 이원화 금지).
+    assert dict(near_level_summary(level)) == summary["near_levels"][0]
+
+
+def test_the_near_partition_is_capped_by_proximity_and_says_how_much_it_dropped() -> None:
+    """상한은 **마크에 가까운 순**으로 자르고, 자른 개수를 행에 남긴다(조용한 절단 금지).
+
+    ``near_levels`` 는 두 role 이 섞인 하나의 오름차순 사다리라 S/R 파티션처럼 "앞에서 N 개"가
+    곧 "가장 가까운 N 개"가 아니다 — 마크 위아래로 고르게 잘려야 화면과 복기가 같은 지형을 본다.
+    """
+    mark = 100.0
+    # 상한(8)보다 2 개 많은 10 개: 마크에서 가장 먼 양 끝(95.0·105.0)이 떨어져야 한다.
+    prices = [95.0, 97.0, 98.0, 99.0, 99.5, 100.5, 101.0, 102.0, 103.0, 105.0]
+    levels = tuple(
+        _near_level(
+            price,
+            role=LevelRole.SUPPORT if price < mark else LevelRole.RESISTANCE,
+            half_width=0.01,
+        )
+        for price in prices
+    )
+    summary = _summarize_levels(_near_book(*levels), mark)
+
+    kept = [entry["mid"] for entry in summary["near_levels"]]
+    assert kept == [97.0, 98.0, 99.0, 99.5, 100.5, 101.0, 102.0, 103.0]
+    assert summary["near_levels_truncated"] == 2
+    # 남은 것은 책과 같은 **오름차순**으로 나간다(거울은 생산자에 없는 순서를 만들지 않는다).
+    assert kept == sorted(kept)
 
 
 def test_observation_summary_idempotent_across_replayed_ticks(tmp_path) -> None:

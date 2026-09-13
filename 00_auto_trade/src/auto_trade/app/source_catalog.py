@@ -13,11 +13,19 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import threading
 from typing import Callable, Iterable, Mapping
 from uuid import uuid4
 
-from auto_trade.infra.source_availability import SourceAvailabilityStore, SourceMetricRead, source_revision_id
+from auto_trade.infra.source_availability import (
+    LANE_WRITE_BUDGET,
+    SourceAvailabilityStore,
+    SourceMetricRead,
+    WriteDeadline,
+    is_write_contention,
+    source_revision_id,
+)
 from auto_trade.observe.models import SourceAvailability, SourceMetricIdentity, Timeframe, timeframe_seconds
 from auto_trade.observe.source_fields import field_freshness_policy
 from auto_trade.observe.sources.base import TransportResponse
@@ -121,6 +129,12 @@ class BinanceSourceCatalog:
         self._clock = clock
         self._snapshot_age = float(snapshot_max_age_seconds)
         self._provenance = provenance
+        # SHORT STATE LOCK — never held across SQLite (HF11b (b)). It used to wrap the whole of
+        # ``_capture``, i.e. every append AND, in ``readings_for``, ~22 read connections per
+        # symbol. That made one lane's capture wait on another lane's sqlite work through a lock
+        # with no timeout, and HF11's longer write budget multiplied exactly that wait. Now it
+        # guards only counter/identity mutation, which is microseconds, so the sole thing a lane
+        # capture can queue behind is the store's own writer lock — which HAS a lane budget.
         self._lock = threading.RLock()
         self._counts: Counter[str] = Counter()
         self._endpoint_counts: Counter[str] = Counter()
@@ -146,10 +160,10 @@ class BinanceSourceCatalog:
                 for symbol in self._symbols:
                     if identity.population.endswith(f":{symbol}") and identity.metric != "rest_response":
                         self._identities[symbol][identity.digest] = identity
-        except Exception:
-            self._counts["read_failures"] += 1
+        except Exception as exc:
+            self._counts["read_failures"] += 1  # __init__ only; no other thread exists yet
             self._last_reason = "catalog_restore_failed"
-            logger.warning("native source catalog restore failed")
+            logger.warning("native source catalog restore failed: %s", type(exc).__name__)
 
     def _identity(self, symbol: str, path: str, params: Mapping, metric: str) -> SourceMetricIdentity:
         period = str(params.get("interval", params.get("period", "snapshot")))
@@ -218,28 +232,80 @@ class BinanceSourceCatalog:
         metadata = replace(metadata, revision_id=source_revision_id(metadata, value=value, coverage_domain=domain))
         return ParsedSourceMetric(metadata, value, raw, domain)
 
-    def _append(self, parsed: ParsedSourceMetric, symbol: str) -> None:
-        sealed = self.store.append(**parsed.append_arguments())
-        self._last_seal = sealed.available_at
-        self._counts["metric_receipts_sealed"] += 1
-        if sealed.identity.metric != "rest_response":
-            self._identities[symbol][sealed.identity.digest] = sealed.identity
+    def _append(self, parsed: ParsedSourceMetric, symbol: str, deadline: WriteDeadline) -> None:
+        """One durable delivery. The sqlite call is made OUTSIDE the catalog's state lock."""
+        sealed = self.store.append(**parsed.append_arguments(), deadline=deadline)
+        with self._lock:
+            self._last_seal = sealed.available_at
+            self._counts["metric_receipts_sealed"] += 1
+            if sealed.identity.metric != "rest_response":
+                self._identities[symbol][sealed.identity.digest] = sealed.identity
 
     def capture_response(self, path: str, parameters: Mapping[str, object], response: TransportResponse) -> None:
-        """Capture exactly this fetched response; failure is diagnostic, never a retry."""
+        """Capture exactly this fetched response; failure is diagnostic, never a retry.
+
+        Runs SYNCHRONOUSLY inside ``binance_rest._request``, which the reducer lanes share via
+        ``book_source=source`` — so this method's worst case is added to an entry/exit/manage/kill
+        tick. ONE deadline is built here and handed to every write of the capture, which is what
+        stops a 6-metric endpoint from costing six budgets (HF11b (a)).
+        """
         with self._lock:
             self._counts["responses_seen"] += 1
-            try:
-                self._capture(path, parameters, response)
-            except Exception:
+        try:
+            self._capture(path, parameters, response, WriteDeadline(LANE_WRITE_BUDGET))
+        except Exception as exc:
+            with self._lock:
                 self._counts["capture_failures"] += 1
                 self._last_reason = "source_capture_failed"
-                logger.warning("native source response capture failed")
+            # The exception TYPE, never its message: a store/vendor error text can carry a path
+            # or a payload fragment (locked by
+            # ``test_store_failure_diagnostics_do_not_change_returned_fields_or_leak_errors``).
+            # The type alone separates a lock refusal (OperationalError) from a schema refusal
+            # (ValueError). WHICH lock lost, and how many metrics went with it, is counted —
+            # by the store (``write_contention``) and by ``metric_writes_lost`` below.
+            logger.warning("native source response capture failed: %s", type(exc).__name__)
 
-    def _capture(self, path: str, parameters: Mapping[str, object], response: TransportResponse) -> None:
+    def _bump(self, name: str, amount: int = 1) -> None:
+        """One guarded counter mutation — the lock is taken for this and nothing else."""
+        with self._lock:
+            self._counts[name] += amount
+
+    def _note(self, reason: str) -> None:
+        with self._lock:
+            self._last_reason = reason
+
+    def _append_bounded(self, parsed: ParsedSourceMetric, symbol: str, deadline: WriteDeadline,
+                        *, counter: str) -> bool:
+        """Append one delivery; a LOCK refusal costs this metric only, and is counted.
+
+        HF11b (e). The capture used to abort on the first failing append, so one lost write took
+        every later metric of the endpoint with it and the diagnostics counted ONE failure for
+        what was up to six — ``metrics 3..N`` were never even attempted, yet nothing said so.
+        Each metric now stands or falls on its own and every fall is a count.
+
+        A spent deadline is NOT short-circuited here: the store still tries, with a 50 ms floor,
+        because an uncontended write that costs 50 ms is worth more than a receipt thrown away
+        for being 401 ms late. What a spent deadline removes is the WAITING, not the attempt.
+        """
+        try:
+            self._append(parsed, symbol, deadline)
+        except sqlite3.OperationalError as exc:
+            if not is_write_contention(exc):
+                # A broken store (no such table, disk I/O error) is not contention and must not
+                # be filed as such — it aborts the capture and is reported as a capture failure.
+                raise
+            # Which lock lost is counted by the store itself (``write_contention`` → queue/db);
+            # here we count the EVIDENCE lost, per metric, so the two can be reconciled.
+            self._bump(counter)
+            self._note("source_write_contention")
+            return False
+        return True
+
+    def _capture(self, path: str, parameters: Mapping[str, object], response: TransportResponse,
+                 deadline: WriteDeadline) -> None:
         if path not in _METRICS or not isinstance(response, TransportResponse):
-            self._counts["unsupported_requests"] += 1
-            self._last_reason = "unsupported_request"
+            self._bump("unsupported_requests")
+            self._note("unsupported_request")
             return
         params = dict(parameters)
         if set(params) - _PARAMS[path] or any(type(v) not in (str, int) for v in params.values()):
@@ -248,36 +314,38 @@ class BinanceSourceCatalog:
         if any(symbol not in self._symbols for symbol in symbols):
             raise ValueError("source symbol is outside catalog")
         received = _aware(response.received_time)
-        self._first_receipt = self._first_receipt or received
-        self._last_receipt = received
-        self._endpoint_counts[path] += 1
+        with self._lock:
+            self._first_receipt = self._first_receipt or received
+            self._last_receipt = received
+            self._endpoint_counts[path] += 1
         if self.store is None:
-            self._counts["store_unavailable"] += 1
-            self._last_reason = "store_unavailable"
+            self._bump("store_unavailable")
+            self._note("store_unavailable")
             return
         if not isinstance(response.body, str):
             raise ValueError("adapter response body must be text")
         raw = response.body.encode("utf-8")
         if len(raw) > MAX_PAYLOAD_BYTES:
-            self._counts["oversized_responses"] += 1
-            self._last_reason = "response_size_limit"
+            self._bump("oversized_responses")
+            self._note("response_size_limit")
             return
         origin = self._provenance
         if any(name.lower().startswith("x-auto-trade-") for name, _ in response.headers):
             origin = "non_native_response"
         if origin != "native_rest":
-            self._counts["non_native_responses"] += 1
+            self._bump("non_native_responses")
         receipt = uuid4().hex
         base = {"basis": "response", "endpoint": path, "transport_origin": origin,
                 "raw_encoding": "adapter_visible_text_utf8", "http_status": response.status_code,
                 "quote_asset": symbols[0][-4:], "coverage_exhaustive": False}
         # First persist the exact text, including errors/empty/malformed JSON.
         for symbol in symbols:
-            self._append(self._delivery(symbol=symbol, path=path, params=params,
+            if self._append_bounded(self._delivery(symbol=symbol, path=path, params=params,
                 metric="rest_response", response=response, raw=raw, receipt=receipt,
                 value=None, domain={**base, "quote_asset": symbol[-4:], "request_parameters": params},
-                reason="raw_response_evidence_only", admissibility="unusable"), symbol)
-        self._counts["raw_responses_sealed"] += 1
+                reason="raw_response_evidence_only", admissibility="unusable"), symbol, deadline,
+                counter="raw_writes_lost"):
+                self._bump("raw_responses_sealed")
         status = ("current" if response.status_code == 200 else
                   "auth_required" if response.status_code in {401, 403} else
                   "rate_limited" if response.status_code in {418, 429} else "error")
@@ -296,17 +364,23 @@ class BinanceSourceCatalog:
                 try:
                     parsed = self._normalize(symbol, path, params, metric, response, raw, receipt, base, document, status)
                 except (ValueError, TypeError, KeyError, OverflowError):
-                    self._counts["parse_failures"] += 1
+                    self._bump("parse_failures")
                     parsed = self._delivery(symbol=symbol, path=path, params=params, metric=metric,
                         response=response, raw=raw, receipt=receipt, value=None, domain=base,
                         status="invalid", reason="invalid_endpoint_payload", admissibility="unusable")
-                self._append(parsed, symbol)
+                if not self._append_bounded(parsed, symbol, deadline, counter="metric_writes_lost"):
+                    continue
                 metric_statuses.append(parsed.availability.status)
-                self._counts[f"metrics_{parsed.availability.status}"] += 1
-        self._counts[f"responses_{status}"] += 1
-        self._last_reason = ("invalid_endpoint_payload" if set(metric_statuses) == {"invalid"} else
-                            "partial_endpoint_payload" if "invalid" in metric_statuses else
-                            "captured" if status == "current" else status)
+                self._bump(f"metrics_{parsed.availability.status}")
+        self._bump(f"responses_{status}")
+        if not metric_statuses:
+            # Every metric of this endpoint was lost: saying "captured" would be a lie the next
+            # reader has no way to detect.
+            self._note("source_write_contention")
+            return
+        self._note("invalid_endpoint_payload" if set(metric_statuses) == {"invalid"} else
+                   "partial_endpoint_payload" if "invalid" in metric_statuses else
+                   "captured" if status == "current" else status)
 
     def _normalize(self, symbol, path, params, metric, response, raw, receipt, base, document, status):
         domain = {**base, "quote_asset": symbol[-4:]}
@@ -513,20 +587,27 @@ class BinanceSourceCatalog:
         _aware(decision_at)
         if symbol not in self._identities:
             raise ValueError("source symbol is outside catalog")
+        if self.store is None:
+            return ()
+        # SNAPSHOT under the lock, READ outside it (HF11b (b)). This loop opens one read
+        # connection per identity — 21~23 per symbol on the live store — and holding the catalog
+        # lock across that made every reducer lane's synchronous capture wait for the whole scan
+        # lane's read. The snapshot is a list, so a concurrent capture adding a series cannot
+        # mutate it mid-iteration either.
         with self._lock:
-            if self.store is None:
-                return ()
-            readings = []
-            try:
-                for identity in sorted(self._identities[symbol].values(), key=lambda item: item.digest):
-                    readings.append(self.store.latest(identity, decision_at=decision_at))
-            except Exception:
-                self._counts["read_failures"] += 1
-                self._last_reason = "catalog_read_failed"
-                logger.warning("native source catalog read failed")
-                return ()
-            self._counts["ambiguous_readings"] += sum(read.status == "unknown" and read.availability is None for read in readings)
-            return tuple(readings)
+            identities = sorted(self._identities[symbol].values(), key=lambda item: item.digest)
+        readings = []
+        try:
+            for identity in identities:
+                readings.append(self.store.latest(identity, decision_at=decision_at))
+        except Exception as exc:
+            self._bump("read_failures")
+            self._note("catalog_read_failed")
+            logger.warning("native source catalog read failed: %s", type(exc).__name__)
+            return ()
+        self._bump("ambiguous_readings",
+                   sum(read.status == "unknown" and read.availability is None for read in readings))
+        return tuple(readings)
 
     def availability_for(self, symbol: str, *, decision_at: datetime) -> tuple[SourceAvailability, ...]:
         """Metadata for SymbolSnapshot.source_availability; never advances captured_at.

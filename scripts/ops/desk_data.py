@@ -49,8 +49,9 @@ _PUBLIC_REST = PublicMarketDataEndpoint.binance_usdm().rest_base_url
 # 구조/단기 레벨 구분 = 봇 SSOT의 거울(levels/query.py STRUCTURAL_MIN_TIMEFRAME=H1).
 # 저TF(3m/5m/15m) 프로파일의 최소 분해능은 수수료 왕복 바닥(0.303%) 안쪽이라 봇 관리층이
 # '구조'로 읽지 않는다 — 표시도 같은 잣대로 나눠야 화면이 봇의 사고를 거울한다.
-from auto_trade.levels.book import build_level_book
+from auto_trade.levels.book import NEAR_STRUCTURE_WINDOW_BARS, build_level_book
 from auto_trade.levels.config import LevelConfig
+from auto_trade.levels.models import near_level_summary
 from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
 from auto_trade.levels.swing import build_swing_levels
 from auto_trade.observe.conditions import classify_market_conditions
@@ -1128,7 +1129,98 @@ def _levels_kr(levels: dict, mark: float | None) -> dict:
         "resistances": rows(levels.get("resistances"), "resistance", 10),
         "nodes": rows(levels.get("nodes"), "node", 8),
         "abstained": levels.get("structure_abstained_timeframes") or [],
+        "near": _near_levels_kr(levels, mark),
     }
+
+
+#: 근거리 레벨 role 한글 — S/R 과 **같은 어휘**를 쓴다(다른 이름을 붙이면 화면이 두 개의 구조
+#: 언어를 갖게 된다). 구분은 이름이 아니라 파티션과 차트 스타일이 한다.
+_NEAR_ROLE_KR = {"support": "지지", "resistance": "저항"}
+
+
+def _count_or_unknown(value) -> int | None:
+    """정수 건수면 그대로, 아니면 **미확인(None)**. 없는 건수를 0 으로 위장하지 않는다.
+
+    0 은 "세어 보니 0 이다"라는 주장이고 None 은 "세어 준 사람이 없다"이다 — 절단 건수·상한
+    초과처럼 화면이 경고를 띄울지 말지를 가르는 값에서 둘을 섞으면 경고가 조용히 사라진다.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _near_window_seconds(timeframe) -> int | None:
+    """그 TF 의 근거리 창 길이(초) — **생산자 표에서 파생**(``levels/book`` SSOT).
+
+    차트가 근거리 레벨을 전폭 선이 아니라 **창 길이만큼의 짧은 선**으로 그리려면 그 창이 몇
+    초인지 알아야 한다. 화면에 상수를 적는 대신 생산자 표(``NEAR_STRUCTURE_WINDOW_BARS`` ×
+    TF 초)를 여기서 곱해 내려보낸다 — 봇이 창을 바꾸면 선 길이가 따라 움직인다.
+    구조 하한 위 TF(H1/H4)는 이 표에 행이 없다(근거리 계보를 쓰지 않는다) → ``None``.
+    """
+    seconds = _tf_seconds(timeframe)
+    if seconds is None:
+        return None
+    try:
+        bars = NEAR_STRUCTURE_WINDOW_BARS.get(Timeframe(str(timeframe)))
+    except Exception:
+        return None
+    return None if not bars else int(bars) * int(seconds)
+
+
+def _near_levels_kr(levels: dict, mark: float | None) -> dict:
+    """U12 근거리 다중-터치 수평선(U14 배선) → 표시행. **'없음'과 '미기록'을 섞지 않는다**.
+
+    판정 순서가 계약이다(생산자 ``app/scan.py._summarize_levels`` 와 짝):
+
+      1. ``error`` → 레벨북 자체가 실패한 프레임. 빈 목록은 관측이 아니라 관측 실패다.
+      2. ``near_levels`` 키 부재 → 그 행/평면은 근거리 계보를 **기록하지 않는다**(U14 이전 적재분).
+      3. 키가 있고 비었으면 → 진짜 판독("그 프레임엔 다중-터치 수평선이 없었다").
+
+    S/R 표(``rows``)와 달리 ``structural`` 플래그를 붙이지 않는다: 이 계보는 정의상 구조 하한
+    (H1) 아래이고, 붙이면 전부 ``false`` 인 열이 하나 늘 뿐이다. 대신 되돌림 횟수를 그대로 싣는다 —
+    그것이 이 선을 "버틴 자리"로 만드는 증거이고 봇 게이트가 실제로 세는 값이다.
+    """
+    out: dict = {"recorded": False, "reason": None, "truncated": None, "levels": []}
+    error = levels.get("error")
+    if error:
+        out["reason"] = f"레벨북 생성 실패({error}) — 근거리 구조를 판정하지 못한 프레임입니다."
+        return out
+    if "near_levels" not in levels:
+        out["reason"] = "이 관찰 행에는 근거리 레벨이 기록되지 않았습니다(U14 이전 적재분)."
+        return out
+    out["recorded"] = True
+    out["truncated"] = _count_or_unknown(levels.get("near_levels_truncated"))
+    for item in (levels.get("near_levels") or []):
+        if not isinstance(item, dict):
+            continue
+        price = item.get("mid")
+        distance = None
+        if isinstance(price, (int, float)) and isinstance(mark, (int, float)) and mark:
+            distance = round((price - mark) / mark * 100.0, 3)
+        role = item.get("role")
+        out["levels"].append({
+            "id": item.get("id"),
+            "low": item.get("lo"),
+            "price": price,
+            "high": item.get("hi"),
+            "role": role,
+            "role_kr": _NEAR_ROLE_KR.get(str(role), role),
+            "timeframe": item.get("timeframe"),
+            # 차트가 이 선을 **창 길이만큼**만 긋도록 생산자 창을 초로 환산해 내려보낸다.
+            "window_seconds": _near_window_seconds(item.get("timeframe")),
+            "touch_count": item.get("touch_count"),
+            "rejection_count": item.get("rejection_count"),
+            "newest_touch_at": item.get("newest_touch_at"),
+            "confirmed_at": item.get("confirmed_at"),
+            "strength": item.get("base_strength"),
+            "distance_pct": distance,
+        })
+    out["levels"].sort(
+        key=lambda row: abs(row["distance_pct"]) if row["distance_pct"] is not None else 999.0
+    )
+    if not out["levels"]:
+        out["reason"] = "이 프레임에 다중-터치 근거리 수평선이 없었습니다(관측됨 · 실제 0건)."
+    return out
 
 
 def _evidence_kr(raw: str | None) -> list[str]:
@@ -4794,6 +4886,13 @@ def _build_live_structure(
         "resistances": combined_resistances,
         "nodes": nodes,
         "structure_abstained_timeframes": list(book.structure_abstained_timeframes),
+        # U14: 봇 관측 원장과 **같은 직렬화**(``levels/models.near_level_summary``)로 근거리
+        # 파티션을 싣는다. 이 평면은 차트와 같은 확정봉 창에서 방금 만든 책이므로 표시 시각과
+        # 값의 시각이 어긋나지 않는다(저장 스냅샷은 감사 문맥으로만 쓰는 이 함수의 기존 규율).
+        # 상한은 여기서 걸지 않는다 — 행 크기를 아끼는 것은 durable 원장의 사정이고, 이 평면은
+        # 요청마다 새로 만들어져 저장되지 않는다. 그래서 truncated 는 항상 0 = "자른 것 없음".
+        "near_levels": [dict(near_level_summary(level)) for level in book.near_levels],
+        "near_levels_truncated": 0,
     }
     levels = _levels_kr(plain, float(mark))
     zones = {
@@ -5773,6 +5872,68 @@ def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dic
     }
 
 
+#: 구조 충돌 사유 한글 — 원장 라벨(``crypto_reader._FUNNEL_REASON_LABEL``)이 이미 붙여 오지만
+#: 셀 행이 라벨 없이 올 경우를 위한 같은 어휘의 사본. 코드 SSOT 는 여전히
+#: ``scenario/structure_location.py`` 다.
+_REASON_KR_STRUCTURE = {
+    "structure_conflict:degenerate_stop": "스톱이 손익분기 거리보다 짧음(좌표 미성립)",
+    "structure_conflict:held_counter_structure": "되돌린 수평선에 붙어 역방향 진입",
+    "structure_conflict:no_room": "가려는 방향 앞에 구조가 너무 가까움",
+    "structure_conflict:no_backing_structure": "진입을 받치는 구조가 레벨북에 없음",
+}
+
+
+def _structure_conflict_for_symbol(symbol: str, reader) -> dict:
+    """이 심볼에서 오늘(KST) **구조 충돌로 미성사된** 무기 × 방향 표 (U12 게이트의 화면 소비자).
+
+    출처는 이미 있는 disposition 표면 하나뿐이다 — ``crypto_reader._daily_funnel_from_store`` 가
+    ``scan_dispositions`` 에서 셀별 최신 상태를 뽑아 만든 ``missed.structure_conflict``. 여기서
+    원장을 다시 읽지 않고(이원화 금지) 그 결과를 심볼로 거른다. 캐시 키도 ``_context_today`` 가
+    쓰는 ``ins_review`` 그대로라 관찰 페이지가 원장 읽기를 한 번도 더 유발하지 않는다.
+
+    빈 표를 조용히 접지 않는다(§3-O⑤): 0 건이면 **왜 0 인지**(원장은 읽혔고 오늘 이 심볼에서는
+    이 게이트가 걸린 셀이 없다)를 사유 문자열로 말한다.
+    """
+    out: dict = {
+        "available": False, "reason": None, "symbol": symbol,
+        "codes": [], "cells": [], "cells_total": 0,
+        "source": "scan_dispositions.sqlite3 (KST 오늘) · 사유 SSOT = scenario/structure_location.py",
+    }
+    review = _cached("ins_review", 30.0, lambda: reader.daily_review())
+    if not isinstance(review, dict):
+        out["reason"] = _cached_reason("ins_review") or "일일 복기 집계를 읽지 못했습니다."
+        return out
+    block = ((review.get("missed") or {}).get("structure_conflict")) or {}
+    if not block.get("available"):
+        out["reason"] = block.get("reason") or "구조 충돌 집계 미가용."
+        return out
+    cells = [
+        cell for cell in (block.get("cells") or [])
+        if str(cell.get("symbol") or "").upper() == symbol.upper()
+    ]
+    counts: dict[str, int] = {}
+    for cell in cells:
+        code = str(cell.get("reason") or "")
+        counts[code] = counts[code] + 1 if code in counts else 1
+    out.update({
+        "available": True,
+        "cells": cells,
+        "cells_total": len(cells),
+        "codes": [
+            {"reason": code, "label": _REASON_KR_STRUCTURE.get(code, code), "count": n}
+            for code, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        # 전 심볼 표가 상한에 걸렸다면 이 심볼 표도 완전하지 않을 수 있다 — 그 사실을 나른다.
+        # 원장이 그 수를 안 실어 보냈으면 **미확인(None)**이지 0 이 아니다(0 은 "안 잘렸다"는 주장).
+        "ledger_truncated": _count_or_unknown(block.get("cells_truncated")),
+        "reason": (
+            None if cells
+            else f"오늘(KST) {symbol} 에서 구조 충돌로 미성사된 셀 없음 — 원장은 읽혔고 건수가 0 입니다."
+        ),
+    })
+    return out
+
+
 def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
     tf = tf if tf in _CHART_TFS else "15m"
@@ -5881,6 +6042,8 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     )
     from dashboard.crypto_reader import kinetics_read_model  # U4 관측 변화율(표시 전용)
     extras["kinetics"] = kinetics_read_model(symbol, reader, tf)
+    # U14: U12 구조 게이트의 화면 소비자 — "왜 이 자리에서 안 들어갔나"를 무기·방향별로.
+    extras["structure_conflict"] = _structure_conflict_for_symbol(symbol, reader)
     extras["decision"] = market_decision_read_model(symbol)
     extras["source_evidence"] = source_evidence_read_model(symbol,
         as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))

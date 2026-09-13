@@ -1106,6 +1106,29 @@ def test_trade_preserves_position_amounts_and_mark_provenance(contract_server, m
     assert projected["direction"] == "LONG"
 
 
+def test_trade_carries_the_campaign_attribution_reason_to_the_screen(contract_server, monkeypatch):
+    """리더가 적은 캠페인 귀속 사유가 ``/api/trade`` 변환을 살아서 통과한다(astra A7d S2).
+
+    ``dashboard/crypto_reader`` 는 ``exposure_legacy_parents_v1`` 을 읽어 "이 부모는 캠페인
+    레인 밖" 또는 "그 표를 못 읽었다"를 문장으로 남기는데, 화이트리스트 변환이 그 키를
+    떨어뜨리면 화면에는 영원히 데스크 자신의 '기록되지 않았습니다'만 남는다 — 생산자만 있고
+    소비자가 없는 §3-O① 그대로다. 뮤테이션: 변환에서 그 키를 지우면 이 테스트가 깨진다.
+    """
+    reason = "캠페인 원장 이전 부모(legacy_unattributed) — 캠페인 계획·ADD 대상 아님"
+    row = {"position_id": "campaign-fixture", "symbol": "BTCUSDT", "side": "LONG",
+           "campaign_reason": reason}
+    monkeypatch.setattr(_Reader, "v3_account", lambda self, limit: {
+        "available": True, "account": {}, "open_positions": [row]})
+    projected = json.loads(_get(contract_server, "/api/trade")[0])["open_positions"][0]
+    assert projected["campaign_reason"] == reason
+    # 사유가 없는 부모는 지어내지 않는다 — 키는 있고 값은 None(빈칸과 미기록을 섞지 않는다).
+    monkeypatch.setattr(_Reader, "v3_account", lambda self, limit: {
+        "available": True, "account": {},
+        "open_positions": [{"position_id": "plain", "symbol": "BTCUSDT"}]})
+    plain = json.loads(_get(contract_server, "/api/trade")[0])["open_positions"][0]
+    assert "campaign_reason" in plain and plain["campaign_reason"] is None
+
+
 @pytest.mark.parametrize("kind", ["planned_band", "reserve_only", "single"])
 def test_trade_preserves_design_bands_without_replacing_live_protection(contract_server, monkeypatch, kind):
     plan = {"enter1_low": 99, "enter1_high": 101,

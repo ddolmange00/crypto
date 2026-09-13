@@ -3880,6 +3880,90 @@ def test_live_structure_payload_publishes_the_separation_ruler():
         assert isinstance(payload["zones"][role], list)
     for row in [*payload["levels"]["supports"], *payload["levels"]["resistances"]]:
         assert row["timeframes"] and row["confluence"] >= 1   # 병합 근거가 표까지 도달
+    # U14: 차트·표가 읽는 근거리 키가 이 평면에서 **실제로 생산된다**. 이 픽스처의 테이프는
+    # 평평해 피벗이 없으므로 목록은 비지만, 그것은 "관측됨 · 0 건"이지 "미기록"이 아니다 —
+    # 두 상태가 같은 모양으로 나오면 화면이 구 행과 빈 판독을 영원히 구분하지 못한다.
+    assert payload["levels"]["near"]["recorded"] is True
+    assert payload["levels"]["near"]["levels"] == []
+    assert "실제 0건" in payload["levels"]["near"]["reason"]
+
+
+def test_near_levels_kr_tells_empty_apart_from_unrecorded_and_from_failure():
+    """U14 근거리 표 — '없음'·'미기록'·'레벨북 실패'는 서로 다른 사실이다(§3-O⑤ 숨김 금지)."""
+    from auto_trade.levels.book import NEAR_STRUCTURE_WINDOW_BARS
+    from auto_trade.observe.models import Timeframe
+
+    desk_data = _desk_data()
+    stored = {
+        "mark_price": 100.0, "supports": [], "resistances": [], "nodes": [],
+        "structure_abstained_timeframes": [],
+        "near_levels": [{
+            "id": "BTCUSDT:3m:swing:feedfacefeedface",
+            "lo": 99.47, "mid": 99.5, "hi": 99.52, "role": "support", "timeframe": "3m",
+            "touch_count": 5, "rejection_count": 3,
+            "newest_touch_at": 1_750_000_000.0, "confirmed_at": 1_750_000_180.0,
+            "base_strength": 0.42,
+        }],
+        "near_levels_truncated": 2,
+    }
+    near = desk_data._levels_kr(stored, 100.0)["near"]
+    assert near["recorded"] is True and near["reason"] is None and near["truncated"] == 2
+    row = near["levels"][0]
+    assert row["role_kr"] == "지지" and row["touch_count"] == 5 and row["rejection_count"] == 3
+    assert row["distance_pct"] == pytest.approx(-0.5)
+    # 차트가 그을 선 길이는 화면 상수가 아니라 **생산자 창 표**에서 온다(이원화 금지).
+    assert row["window_seconds"] == NEAR_STRUCTURE_WINDOW_BARS[Timeframe.M3] * 180
+
+    unrecorded = desk_data._levels_kr({k: v for k, v in stored.items()
+                                       if not k.startswith("near_levels")}, 100.0)["near"]
+    assert unrecorded["recorded"] is False and "기록되지 않" in unrecorded["reason"]
+
+    empty = desk_data._levels_kr({**stored, "near_levels": [], "near_levels_truncated": 0},
+                                 100.0)["near"]
+    assert empty["recorded"] is True and "실제 0건" in empty["reason"]
+
+    broken = desk_data._levels_kr({"error": "level_build_failed:ValueError"}, 100.0)["near"]
+    assert broken["recorded"] is False and "level_build_failed:ValueError" in broken["reason"]
+    assert broken["reason"] != unrecorded["reason"]
+
+
+def test_structure_conflict_card_slices_the_shared_disposition_surface_by_symbol():
+    """U12 게이트 사유의 화면 소비자 — 원장을 다시 읽지 않고 기존 집계를 심볼로 거른다."""
+    desk_data = _desk_data()
+
+    class _Reader:
+        def daily_review(self):
+            return {"missed": {"structure_conflict": {
+                "available": True, "reason": None, "cells_truncated": 0,
+                "cells": [
+                    {"symbol": "SOLUSDT", "strategy_id": "RF3", "side": "short",
+                     "reason": "structure_conflict:held_counter_structure",
+                     "label": "되돌린 수평선에 붙어 역방향 진입", "last_event_time": 1_750_000_500.0},
+                    {"symbol": "SOLUSDT", "strategy_id": "A", "side": "long",
+                     "reason": "structure_conflict:no_room",
+                     "label": "가려는 방향 앞에 구조가 너무 가까움", "last_event_time": 1_750_000_400.0},
+                    {"symbol": "BTCUSDT", "strategy_id": "S", "side": "short",
+                     "reason": "structure_conflict:no_room",
+                     "label": "가려는 방향 앞에 구조가 너무 가까움", "last_event_time": 1_750_000_300.0},
+                ],
+            }}}
+
+    desk_data._CACHE.pop("ins_review", None)
+    try:
+        out = desk_data._structure_conflict_for_symbol("SOLUSDT", _Reader())
+        assert out["available"] is True and out["cells_total"] == 2 and out["reason"] is None
+        assert {c["strategy_id"] for c in out["cells"]} == {"RF3", "A"}
+        assert {c["reason"]: c["count"] for c in out["codes"]} == {
+            "structure_conflict:held_counter_structure": 1,
+            "structure_conflict:no_room": 1,
+        }
+        desk_data._CACHE.pop("ins_review", None)
+        # 이 심볼에 0 건이면 "못 읽었다"가 아니라 "읽었고 0 이다"라고 말한다.
+        quiet = desk_data._structure_conflict_for_symbol("XRPUSDT", _Reader())
+        assert quiet["available"] is True and quiet["cells"] == []
+        assert "XRPUSDT" in quiet["reason"] and "0" in quiet["reason"]
+    finally:
+        desk_data._CACHE.pop("ins_review", None)
 
 
 # ══ 방향 판독: 진행봉이 영구 기권을 만들지 않는다 ═════════════════════════════════

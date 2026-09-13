@@ -14,8 +14,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.infra.source_availability import (
+    BACKGROUND_WRITE_BUDGET,
     DEFAULT_SOURCE_RAW_RETENTION_DAYS,
+    LANE_WRITE_BUDGET,
     SourceAvailabilityStore,
+    SourceWriteQueueTimeout,
+    WriteBudget,
+    WriteDeadline,
 )
 from auto_trade.observe.models import SourceAvailability, SourceMetricIdentity
 
@@ -337,3 +342,227 @@ def test_the_store_runs_in_wal_mode_so_readers_never_block_the_capture_writer(tm
     store, clock, written = build(tmp_path)
     with store.read_only_connection() as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+
+
+def test_concurrent_appends_queue_on_one_writer_instead_of_racing_begin_immediate(tmp_path, monkeypatch):
+    """HF11: the three in-process writers of this store must never contend for the write lock.
+
+    SQLite allows one write transaction per database, and this store had three paths opening one
+    (the catalog capture sink, the scan lane's liquidation-estimate registration and ``_seal``),
+    each on its own connection with a 2 s ceiling — so they raced each other and lost, live, for
+    36 s / 62 s / 9.5 s at a stretch on 2026-09-13. The invariant that removes that race is
+    ORDERING, not timing: no two write transactions may overlap, so the event log must alternate
+    enter/exit and each pair must belong to one thread.
+    """
+    import threading
+    import time
+    from contextlib import contextmanager
+
+    store, clock, _ = build(tmp_path, samples=1)
+    at = NOW + timedelta(days=2)
+    clock.now = at
+    events, guard, failures = [], threading.Lock(), []
+    real_writer = SourceAvailabilityStore._writer
+
+    @contextmanager
+    def recording_writer(self, deadline):
+        with real_writer(self, deadline) as connection:
+            name = threading.current_thread().name
+            with guard:
+                events.append(("enter", name))
+            try:
+                time.sleep(0.02)  # widen the window a real race would overlap in
+                yield connection
+            finally:
+                with guard:
+                    events.append(("exit", name))
+
+    monkeypatch.setattr(SourceAvailabilityStore, "_writer", recording_writer)
+
+    def write(index):
+        try:
+            raw = RAW + f"hf11-{index}".encode()
+            store.append(
+                fact(raw=raw, at=at, observation_key=f"window-hf11-{index}",
+                     revision_id=f"r-hf11-{index}", receipt_id=f"receipt-hf11-{index}"),
+                raw_payload=raw, value=index, coverage_domain=DOMAIN,
+            )
+        except BaseException as exc:  # noqa: BLE001 — the assertion below names it
+            failures.append(f"{type(exc).__name__}: {exc}")
+
+    threads = [threading.Thread(target=write, args=(index,), name=f"hf11-{index}") for index in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+
+    assert not failures, failures
+    assert len(events) == 16, events  # 4 appends x (revision transaction + seal transaction)
+    assert [kind for kind, _ in events] == ["enter", "exit"] * 8, events
+    assert all(opened[1] == closed[1] for opened, closed in zip(events[0::2], events[1::2])), events
+    assert store.write_contention() == (0, 0, 0)
+    assert counts(store)[1] == 5  # the fixture revision + four concurrent ones
+
+
+def test_a_write_that_still_loses_the_database_lock_is_counted_as_a_db_loss(tmp_path):
+    """HF11b: an exhausted busy budget leaves a COUNT, and says WHICH lock took the write.
+
+    The in-process lock cannot serialise a writer in another process, so the busy ceiling still
+    has to be able to lose — and when it does, the loss is charged to the DATABASE, not to our own
+    queue. Conflating the two is how a self-inflicted queue reads as somebody else's problem.
+    """
+    store, clock, _ = build(tmp_path, samples=1)
+    budget = WriteBudget("test-db", 0.15, 1)
+    blocker = sqlite3.connect(store.path, timeout=0.15)
+    blocker.execute("BEGIN IMMEDIATE")  # an out-of-store writer holds the WAL write lock
+    try:
+        at = NOW + timedelta(days=3)
+        clock.now = at
+        raw = RAW + b"hf11-blocked"
+        with pytest.raises(sqlite3.OperationalError, match="locked|busy"):
+            store.append(
+                fact(raw=raw, at=at, observation_key="window-hf11-blocked",
+                     revision_id="r-hf11-blocked", receipt_id="receipt-hf11-blocked"),
+                raw_payload=raw, value=1, coverage_domain=DOMAIN,
+                deadline=WriteDeadline(budget),
+            )
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    retries, lost_queue, lost_db = store.write_contention()
+    assert (lost_queue, lost_db) == (0, 1), "the DATABASE took this write, not our own queue"
+    assert retries == 0, "a retry that went on to lose is a loss, not a near-miss"
+
+
+def test_an_in_process_queue_timeout_is_counted_apart_from_a_database_lock(tmp_path):
+    """HF11b (e): losing to OUR OWN writer must not be reported as database contention.
+
+    The two have different fixes — a queue loss means our transactions are too long or the budget
+    too small, a database loss means another process holds the file — so they are counted apart
+    and the queue refusal carries its own exception type.
+    """
+    import threading
+
+    store, clock, _ = build(tmp_path, samples=1)
+    holder_in = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with store._writer(WriteDeadline(BACKGROUND_WRITE_BUDGET)):
+            holder_in.set()
+            release.wait(timeout=30)
+
+    holder = threading.Thread(target=hold, name="hf11b-holder")
+    holder.start()
+    try:
+        assert holder_in.wait(timeout=30)
+        at = NOW + timedelta(days=3)
+        clock.now = at
+        raw = RAW + b"hf11b-queued"
+        with pytest.raises(SourceWriteQueueTimeout):
+            store.append(
+                fact(raw=raw, at=at, observation_key="window-hf11b-q",
+                     revision_id="r-hf11b-q", receipt_id="receipt-hf11b-q"),
+                raw_payload=raw, value=1, coverage_domain=DOMAIN,
+                deadline=WriteDeadline(WriteBudget("test-queue", 0.1, 0)),
+            )
+    finally:
+        release.set()
+        holder.join(timeout=30)
+
+    retries, lost_queue, lost_db = store.write_contention()
+    assert (lost_queue, lost_db) == (1, 0), "our own writer took this write, not the database"
+    assert isinstance(SourceWriteQueueTimeout("x"), sqlite3.OperationalError), (
+        "callers that already catch OperationalError must keep catching this"
+    )
+
+
+def test_a_lane_budget_write_gives_up_inside_its_sub_second_ceiling(tmp_path):
+    """HF11b (a): the reducer lanes capture SYNCHRONOUSLY, so the sink must fail fast.
+
+    Real store, real second thread holding a real ``BEGIN IMMEDIATE``. The lane budget is a
+    ceiling on the WHOLE operation, so what is asserted is wall-clock: the write must give up well
+    inside the manage tick's 5.0 s cadence (``app/types.DEFAULT_MANAGE_INTERVAL_SECONDS``, which
+    already warns at 2.0 s) rather than out-wait it.
+    """
+    import threading
+    import time
+
+    store, clock, _ = build(tmp_path, samples=1)
+    holder_in = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with store._writer(WriteDeadline(BACKGROUND_WRITE_BUDGET)) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            holder_in.set()
+            release.wait(timeout=30)
+
+    holder = threading.Thread(target=hold, name="hf11b-lane-holder")
+    holder.start()
+    try:
+        assert holder_in.wait(timeout=30)
+        at = NOW + timedelta(days=3)
+        clock.now = at
+        raw = RAW + b"hf11b-lane"
+        started = time.perf_counter()
+        with pytest.raises(sqlite3.OperationalError):
+            store.append(
+                fact(raw=raw, at=at, observation_key="window-hf11b-lane",
+                     revision_id="r-hf11b-lane", receipt_id="receipt-hf11b-lane"),
+                raw_payload=raw, value=1, coverage_domain=DOMAIN,
+                deadline=WriteDeadline(LANE_WRITE_BUDGET),
+            )
+        elapsed = time.perf_counter() - started
+    finally:
+        release.set()
+        holder.join(timeout=30)
+
+    assert elapsed < 2.0, f"a lane capture waited {elapsed:.2f}s inside a 5.0s manage cadence"
+    assert LANE_WRITE_BUDGET.retries == 0, "the lane path must not multiply its ceiling by retrying"
+
+
+def test_a_revision_left_unsealed_by_a_lost_seal_is_swept_back_into_visibility(tmp_path, monkeypatch):
+    """HF11b (d): a lost seal leaves a committed, permanently INVISIBLE revision.
+
+    Nothing re-delivers it — the estimate lane derives ``revision_id`` and ``receipt_id`` from the
+    same ``estimate_digest``, so the next tick is a different row — which is why the residue needs
+    a sweep rather than the next append. The sweep must not backdate: the recovered instant is the
+    SEAL-time clock, which is later than the instant the lost attempt would have stamped.
+    """
+    store, clock, _ = build(tmp_path, samples=1)
+    at = NOW + timedelta(days=2)
+    clock.now = at
+    raw = RAW + b"hf11b-unsealed"
+    availability = fact(raw=raw, at=at, observation_key="window-hf11b-seal",
+                        revision_id="r-hf11b-seal", receipt_id="receipt-hf11b-seal")
+
+    def lose_the_seal(self, key, *, not_before, receipt_id, deadline):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(SourceAvailabilityStore, "_seal", lose_the_seal)
+    with pytest.raises(sqlite3.OperationalError):
+        store.append(availability, raw_payload=raw, value=7, coverage_domain=DOMAIN)
+    monkeypatch.undo()
+
+    # The revision is committed and its receipt exists, but NOTHING can see it.
+    with store.read_only_connection() as connection:
+        assert connection.execute(
+            "SELECT COUNT(*) FROM source_revisions WHERE revision_id=?", ("r-hf11b-seal",)
+        ).fetchone()[0] == 1
+        assert connection.execute(
+            "SELECT COUNT(*) FROM source_visibility WHERE revision_id=?", ("r-hf11b-seal",)
+        ).fetchone()[0] == 0
+    blind = store.latest(identity(), decision_at=at + timedelta(minutes=1))
+    assert blind.availability is None or blind.availability.revision_id != "r-hf11b-seal"
+
+    later = at + timedelta(minutes=5)
+    clock.now = later
+    sealed, examined = store.reseal_unsealed()
+    assert (sealed, examined) == (1, 1)
+    recovered = store.history(identity(), decision_at=later + timedelta(minutes=1))
+    stamps = {read.availability.revision_id: read.availability.available_at
+              for read in recovered if read.availability is not None}
+    assert stamps.get("r-hf11b-seal") == later, "a late seal stamps SEAL time, never earlier"
+    assert store.reseal_unsealed() == (0, 0), "the sweep is idempotent once nothing is pending"
