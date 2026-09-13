@@ -296,8 +296,7 @@ def test_c1_blueprint_revalidates_breakdown_and_uses_levelbook_target() -> None:
         _book(),
         snapshot,
         BlueprintRegistry((WEAPON.blueprint,)),
-        stop_policy=_NO_STOP_GATE)
-        BlueprintRegistry((WEAPON.blueprint,)), structure_policy=_GEOMETRY_ONLY_GATE
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert result.action is MaterializationAction.MATERIALIZED
@@ -331,8 +330,7 @@ def test_c1_blueprint_rejects_when_source_breakdown_no_longer_confirms() -> None
         _book(),
         snapshot,
         BlueprintRegistry((WEAPON.blueprint,)),
-        stop_policy=_NO_STOP_GATE)
-        BlueprintRegistry((WEAPON.blueprint,)), structure_policy=_GEOMETRY_ONLY_GATE
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert result.action is MaterializationAction.REJECT
@@ -350,8 +348,7 @@ def test_c1_long_blueprint_has_mirrored_stop_target_and_trigger_geometry() -> No
         _book(),
         snapshot,
         BlueprintRegistry((WEAPON.blueprint,)),
-        stop_policy=_NO_STOP_GATE)
-        BlueprintRegistry((WEAPON.blueprint,)), structure_policy=_GEOMETRY_ONLY_GATE
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert result.action is MaterializationAction.MATERIALIZED
@@ -383,8 +380,7 @@ def test_c1_long_apex_pattern_fails_closed_when_boundary_geometry_is_missing() -
         _book(),
         _snapshot(regime=MarketRegime.TREND, m15=series),
         BlueprintRegistry((WEAPON.blueprint,)),
-        stop_policy=_NO_STOP_GATE)
-        BlueprintRegistry((WEAPON.blueprint,)), structure_policy=_GEOMETRY_ONLY_GATE
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert result.action is MaterializationAction.REJECT

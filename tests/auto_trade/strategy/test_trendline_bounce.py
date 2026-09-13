@@ -191,8 +191,7 @@ def test_resistance_rejection_is_causal_short_mirror() -> None:
         _book(),
         _snapshot(regime=MarketRegime.TREND, m15=_warm(bars)),
         all_blueprints(),
-        stop_policy=_NO_STOP_GATE)
-        all_blueprints(), structure_policy=_GEOMETRY_ONLY_GATE
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate.invalidation.boundary > result.candidate.legs[0].band.high
@@ -209,8 +208,7 @@ def test_trendline_blueprint_projects_next_retest_without_chasing_trigger_close(
         _book(),
         snapshot,
         all_blueprints(),
-        stop_policy=_NO_STOP_GATE)
-        all_blueprints(), structure_policy=_GEOMETRY_ONLY_GATE
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert result.action is MaterializationAction.MATERIALIZED

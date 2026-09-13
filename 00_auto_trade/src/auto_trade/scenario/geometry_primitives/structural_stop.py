@@ -67,7 +67,7 @@ from typing import Mapping, Optional, Sequence, Tuple
 
 from auto_trade.levels.book import LEVEL_BOOK_STRUCTURAL_WINDOW_BARS
 from auto_trade.levels.models import LevelBook
-from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, structure_ahead
+from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, TargetStructure, structure_ahead
 from auto_trade.observe.horizons import PER_BAR_CONVENTIONS, PIVOT_K
 from auto_trade.observe.indicators import (
     confirmed_swing_highs,
@@ -310,12 +310,20 @@ def _book_edge(
     목표 밴드를 제외하는 것도 같은 이유다(자기 목표가 자기 구조로 읽히면 안 된다).
     """
     opposite = "short" if candidate.side is Side.LONG else "long"
+    # U12b changed ``structure_ahead`` to exclude a candidate's OWN targets by anchor id / mid
+    # containment (``targets=``) instead of raw band overlap (``exclude_bands=``); the backing
+    # query mirrors ``structure_location``'s own backing call (``require_held_at_zero=False``).
+    targets = tuple(
+        TargetStructure(anchor_id=target.anchor_id, reference=target.band.reference)
+        for target in candidate.payoff.targets
+    )
     backing = structure_ahead(
         level_book,
         side=opposite,
         price=reference,
-        exclude_bands=target_bands(candidate),
+        targets=targets,
         min_timeframe=STRUCTURAL_MIN_TIMEFRAME,
+        require_held_at_zero=False,
     )
     if backing is None:
         return None, None

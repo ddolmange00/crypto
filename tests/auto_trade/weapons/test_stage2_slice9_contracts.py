@@ -179,8 +179,7 @@ def test_bs_4500_contract_reaches_fourth_subsequent_m15_close(
     # 마크가 레벨 구간 안에 있는 S 계열은 같은 파티션이 나와 거동이 바뀌지 않는다.
     materialized = materialize_scenario(
         opinion, _book_at_mark(source), source, all_blueprints(),
-        stop_policy=_NO_STOP_GATE)
-        structure_policy=_GEOMETRY_ONLY_GATE,
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert materialized.action is MaterializationAction.MATERIALIZED
