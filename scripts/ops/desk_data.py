@@ -738,6 +738,108 @@ def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) ->
     return result
 
 
+_LIQUIDATION_ESTIMATES_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "liquidation_estimates.sqlite3"
+
+#: How many declared assumptions the label may enumerate before it collapses to a count. The
+#: panel names the FAMILIES (leverage prior, maintenance bracket, direction prior, bins, decay)
+#: and the fold carries the numbers — a label that listed every coefficient would stop being read.
+_LIQUIDATION_ASSUMPTION_LABEL_LIMIT = 8
+
+
+def _flatten_assumptions(value, prefix: str = "") -> list:
+    """``[(dotted path, value)]`` — the declared numbers, in the order a reader would check them."""
+    rows = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            rows.extend(_flatten_assumptions(item, f"{prefix}.{key}" if prefix else str(key)))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            rows.extend(_flatten_assumptions(item, f"{prefix}[{index}]"))
+    else:
+        rows.append({"path": prefix, "value": value})
+    return rows
+
+
+def liquidation_estimate_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
+    """The self-built liquidation surface's ASSUMPTIONS and its realized-print scorecard.
+
+    The surface's grid itself already reaches the desk through the source-evidence projection
+    (one series, ``provider='auto_trade'`` / ``metric='liquidation_estimate_v1'``), so this
+    read model deliberately does NOT re-derive or re-bin it — a second copy of the cells on the
+    display side would be a second version of the claim. What it adds is exactly what the series
+    cannot carry: the flattened assumption list the panel must show beside the picture, and the
+    post-hoc scores that say how the sealed surfaces have actually done against realized prints.
+
+    Every number here is conditional on unverified priors and the realized side is a SAMPLED
+    stream, both of which the payload states so the renderer cannot quietly drop the caveat.
+    """
+    cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None or symbol not in SYMBOLS:
+        raise ValueError("liquidation estimate projection requires an allowed symbol and aware cutoff")
+    result = {
+        "schema": "desk_liquidation_estimate.v1", "symbol": symbol, "as_of": cutoff.isoformat(),
+        "available": False, "reason": "liquidation_estimate_history_not_recorded",
+        "status": None, "estimate_reason": None, "decision_at": None, "mark": None,
+        "cell_count": 0, "total_expected_notional": None,
+        "assumptions": [], "assumption_count": 0, "assumption_families": [],
+        "evaluations": [], "evaluation_summary": [],
+        "not_a_ledger": "추정치입니다. 실제 청산 원장이 아니며 공급자 모델도 아닙니다.",
+        "denominator_note": "실현 비교 분모는 바이낸스 표본 스트림입니다(심볼당 1초 최대 1건).",
+    }
+    if not _LIQUIDATION_ESTIMATES_DB.exists():
+        return result
+    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    store = SqliteLiquidationEstimateStore(_LIQUIDATION_ESTIMATES_DB)
+    try:
+        latest = store.latest(symbol, as_of=cutoff)
+        if latest is None:
+            result["available"] = True
+            return result
+        assumptions = latest["assumptions"]
+        flattened = _flatten_assumptions(assumptions)
+        result.update({
+            "available": True, "reason": None,
+            "status": latest["status"], "estimate_reason": latest["reason"],
+            "decision_at": latest["decision_at"].isoformat(),
+            "mark": latest["mark"], "cell_count": latest["cell_count"],
+            "total_expected_notional": latest["total_expected_notional"],
+            "assumptions": flattened, "assumption_count": len(flattened),
+            "assumption_families": [
+                key for key in ("leverage_prior", "maintenance_bracket", "policy", "confidence")
+                if isinstance(assumptions, dict) and key in assumptions
+            ][:_LIQUIDATION_ASSUMPTION_LABEL_LIMIT],
+            "declaration": assumptions.get("declaration") if isinstance(assumptions, dict) else None,
+        })
+        scores = store.evaluations(symbol, as_of=cutoff, limit=120)
+        result["evaluations"] = [
+            {**row, "evaluated_at": row["evaluated_at"].isoformat()} for row in scores
+        ]
+        # One line per horizon: how many sealed surfaces have been scored and what the sample
+        # says so far. Averages over a handful of scores are reported WITH their n, because a
+        # capture ratio from three horizons is a number, not evidence.
+        by_horizon: dict = {}
+        for row in scores:
+            by_horizon.setdefault(row["horizon_seconds"], []).append(row)
+        summary = []
+        for horizon in sorted(by_horizon):
+            rows = by_horizon[horizon]
+            rated = [row["capture_ratio"] for row in rows if row["capture_ratio"] is not None]
+            summary.append({
+                "horizon_seconds": horizon,
+                "scored": len(rows),
+                "with_prints": len(rated),
+                "capture_ratio_mean": (sum(rated) / len(rated)) if rated else None,
+                "prints_observed_total": sum(row["prints_observed"] for row in rows),
+                "denominator_basis": rows[0]["denominator_basis"],
+            })
+        result["evaluation_summary"] = summary
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        result["reason"] = "liquidation_estimate_read:" + type(exc).__name__
+    finally:
+        store.close()
+    return result
+
+
 def trade_campaign_read_model(*, as_of: datetime | None = None) -> dict:
     """Read recorded layer ownership and physical cash at one explicit cutoff."""
     from dataclasses import asdict
@@ -5410,6 +5512,10 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     extras["kinetics"] = kinetics_read_model(symbol, reader, tf)
     extras["decision"] = market_decision_read_model(symbol)
     extras["source_evidence"] = source_evidence_read_model(symbol,
+        as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))
+    # U5: the surface's grid rides the source-evidence series above; this carries the assumption
+    # list and the sealed-surface scorecard the series cannot hold.
+    extras["liquidation_estimate"] = liquidation_estimate_read_model(symbol,
         as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))
     return extras
 

@@ -92,6 +92,7 @@ from auto_trade.infra.decision_journal import SqliteDecisionJournal
 from auto_trade.infra.effect_store import SqliteEffectStore
 from auto_trade.infra.exposure_targets import ExposureTargetsStore
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
 from auto_trade.infra.gex_observations import SqliteGexObservationStore
 from auto_trade.infra.macro_observations import SqliteMacroObservationStore
 from auto_trade.infra.kill import (
@@ -213,6 +214,10 @@ _OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
 # the summary rows are fat (a JSON level book) and read latest-per-symbol, not windowed.
 _OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
 _SOURCE_AVAILABILITY_DB_FILENAME = "source_availability.sqlite3"
+# U5 assumption-conditional liquidation-estimate surfaces + their sealed post-hoc evaluations.
+# Dedicated file for the same reason every other observation plane has one: its writer is the scan
+# lane and nothing on a decision path reads it, so it must never sit behind an execution write lock.
+_LIQUIDATION_ESTIMATES_DB_FILENAME = "liquidation_estimates.sqlite3"
 # Dedicated file for the P2-D0 scan denominator (one typed disposition per frame x strategy x side).
 # It is the highest-volume writer in the tree (~216 cell-observations per 30s tick for the 6-symbol /
 # 18-weapon arsenal, run-compressed), so it gets its own WAL plane: sharing ``learning.sqlite3`` would
@@ -278,6 +283,7 @@ class AssembledRuntime:
     gex_observation_store: Optional[SqliteGexObservationStore] = None
     passive_measurement_store: Optional[SqlitePassiveMeasurementStore] = None
     source_availability_store: Optional[SourceAvailabilityStore] = None
+    liquidation_estimate_store: Optional[SqliteLiquidationEstimateStore] = None
     source_catalog: Optional[BinanceSourceCatalog] = None
 
     def close(self) -> None:
@@ -309,6 +315,7 @@ class AssembledRuntime:
             self.gex_observation_store,
             self.passive_measurement_store,
             self.source_availability_store,
+            self.liquidation_estimate_store,
             # The LIVE kill authority owns no handle to close (it connects per call, by design —
             # ``infra/kill.py``), so it has no ``close``; the replay-only pooled variant does. Hence
             # the duck-typed skip rather than a type test.
@@ -1041,6 +1048,25 @@ def build_runtime(
         mark_current_max_age_sec=mark_freshness_policy.max_transport_age_seconds
     )
     flow_reader = FlowObservationReader(flow_observation_store, flow_observation_config)
+    # ADD-1 venue order-grid source: ONE public, credential-free GET of ``/fapi/v1/exchangeInfo`` at
+    # composition, resolved per symbol against the measured fallback snapshot (any fetch failure ->
+    # fallback, logged, never a boot abort). It is fetched HERE rather than lazily in the port because
+    # ``bracket_port.current`` runs on the risk path of every entry/manage tick and must not do I/O.
+    # Built at THIS point (rather than beside the entry pipeline) because the scan lane's U5
+    # liquidation-estimate plane reads the SAME port for its maintenance rate — one bracket object
+    # per runtime, so the estimate's liquidation geometry and the risk engine's can never drift.
+    bracket_port = ConfigVenueBracketPort(
+        config,
+        quantity_filters=fetch_venue_quantity_filters(rest_transport, config.symbols),
+    )
+    # U5 assumption-conditional liquidation estimate plane: its own dedicated WAL file, like every
+    # other subordinate observation sink. Surfaces are fat (a JSON cell list per symbol per tick) and
+    # are read latest-per-symbol by the desk, so they share a file with neither the flow time series
+    # nor the fat observation summaries.
+    liquidation_estimate_store = SqliteLiquidationEstimateStore(
+        base / _LIQUIDATION_ESTIMATES_DB_FILENAME,
+        knowledge_clock=exchange_clock.now,
+    )
     # N5 Route-B reads the SAME durable files the slow macro writer and scan flow writer append.
     # The reader owns no network path and every read is ceilinged at one pre-capture ``as_of``.
     # A separate store object is intentional: the macro writer runs on another worker/cadence and
@@ -1353,6 +1379,10 @@ def build_runtime(
         flow_observation_config=flow_observation_config,
         observation_snapshot_store=observation_snapshot_store,
         observation_snapshot_config=observation_snapshot_config,
+        liquidation_estimate_store=liquidation_estimate_store,
+        # The SAME bracket the risk engine evaluates against — one maintenance rate per runtime.
+        venue_bracket_reader=bracket_port.current,
+        source_availability_store=source_availability_store,
         scan_disposition_store=scan_disposition_store,
         capture_manifest=capture_manifest,
         target_policy=target_policy,
@@ -1411,15 +1441,6 @@ def build_runtime(
         correlation_clusters=_correlation_clusters(config),
         kill_tuning=kill_tuning,
     )
-    # ADD-1 venue order-grid source: ONE public, credential-free GET of ``/fapi/v1/exchangeInfo`` at
-    # composition, resolved per symbol against the measured fallback snapshot (any fetch failure ->
-    # fallback, logged, never a boot abort). It is fetched HERE rather than lazily in the port because
-    # ``bracket_port.current`` runs on the risk path of every entry/manage tick and must not do I/O.
-    bracket_port = ConfigVenueBracketPort(
-        config,
-        quantity_filters=fetch_venue_quantity_filters(rest_transport, config.symbols),
-    )
-
     # S07 (R4 §2-c): ONE allocation seam per runtime. The 04 gate publishes the batch identity into
     # it and the entry / manage lanes read it back — injected rather than a module global so a replay
     # run cannot read (or overwrite) the allocation another run in the same process published
@@ -1886,6 +1907,7 @@ def build_runtime(
         gex_observation_store=gex_observation_store,
         passive_measurement_store=passive_measurement_store,
         source_availability_store=source_availability_store,
+        liquidation_estimate_store=liquidation_estimate_store,
         source_catalog=source_catalog,
     )
 

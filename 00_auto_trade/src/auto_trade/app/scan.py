@@ -58,6 +58,7 @@ from auto_trade.app.types import (
 )
 from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
 from auto_trade.infra.observation_snapshots import (
     ObservationSnapshotConfig,
     SqliteObservationSnapshotStore,
@@ -93,8 +94,29 @@ from auto_trade.levels.models import LevelBook
 from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.strategy.requirements import effective_candle_bars
 from auto_trade.strategy.spec import DerivedOrgan
-from auto_trade.observe.indicators import DEFAULT_EMA_STACK_PERIODS, ema_lookback
+from auto_trade.observe.indicators import (
+    DEFAULT_EMA_STACK_PERIODS,
+    TREND_ATR_PERIOD,
+    ema_lookback,
+    warmed_wilder_atr,
+)
 from auto_trade.observe.kinetics import KINETICS_Z_WINDOW_SECONDS
+from auto_trade.observe.liquidation_estimate import (
+    DEFAULT_EVALUATION_HORIZONS_SECONDS,
+    DEFAULT_LIQUIDATION_ESTIMATE_POLICY,
+    LIQUIDATION_ESTIMATE_EVIDENCE_KIND,
+    LIQUIDATION_ESTIMATE_METRIC,
+    LIQUIDATION_ESTIMATE_POLICY_VERSION,
+    LIQUIDATION_ESTIMATE_PROVIDER,
+    LIQUIDATION_ESTIMATE_UNIT,
+    ESTIMATE_STATUS_ESTIMATED,
+    LiquidationEstimate,
+    MaintenanceBracketTable,
+    MaintenanceBracketTier,
+    estimate_liquidation_distribution,
+    evaluate_liquidation_estimate,
+    leverage_prior_for,
+)
 from auto_trade.observe.capture import (
     CLOSED_BAR_FETCH_MARGIN,
     FUNDING_FIELD,
@@ -136,7 +158,13 @@ from auto_trade.observe.market_view import (
 )
 from auto_trade.observe.cascade import CASCADE_ATR15_WINDOW_BARS
 from auto_trade.observe.sources.binance_ws import ForceOrderCollector
-from auto_trade.observe.models import SymbolSnapshot, Timeframe, timeframe_seconds
+from auto_trade.observe.models import (
+    SourceAvailability,
+    SourceMetricIdentity,
+    SymbolSnapshot,
+    Timeframe,
+    timeframe_seconds,
+)
 from auto_trade.observe.quality import FieldQuality
 from auto_trade.observe.source_fields import INDEX_PRICE_FIELD, mark_max_age_for_scan_cadence
 from auto_trade.observe.sources.base import (
@@ -219,6 +247,32 @@ _TAKER_FIELD = "taker_buy_sell_ratio"
 # consumer sees the shortfall instead of a confident z built on less history than it claims.
 # Lifting it needs a rolled-up series (a different storage shape), not a bigger query.
 _KINETICS_HISTORY_MAX_WINDOW_SECONDS = 604800.0  # 7 days
+
+# How many sealed liquidation-ESTIMATE surfaces one symbol's turn may score. The lane is pure
+# post-hoc bookkeeping (a sqlite read of prints + an in-memory comparison), so it is deliberately
+# capped rather than drained: a backlog after downtime must not turn one scan tick into a
+# catch-up batch that eats the tick budget. The cap is per symbol per tick, so six symbols at a
+# ~30s cadence still retire ~2.4k scores an hour — far above the ~3 surfaces/symbol/hour the three
+# horizons can create.
+_LIQUIDATION_EVALUATION_BUDGET = 2
+
+
+def _assumption_count(assumptions: Mapping[str, object]) -> int:
+    """How many declared assumptions produced a surface — the number the Desk label carries.
+
+    Counted as the leaves of the assumption payload rather than its top-level keys, because the
+    reader's question is "how many unverified numbers is this picture standing on", and a nested
+    coefficient is exactly as load-bearing as a top-level one.
+    """
+
+    def leaves(value: object) -> int:
+        if isinstance(value, Mapping):
+            return sum(leaves(item) for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return sum(leaves(item) for item in value)
+        return 1
+
+    return leaves(assumptions)
 
 # Per-symbol observation-summary level cap (observation_snapshots plane). The level book can hold
 # many VPVR nodes across timeframes; the dashboard only needs the nearest structure around the mark
@@ -663,6 +717,9 @@ class ScanPipeline:
         flow_observation_config: Optional[FlowObservationConfig] = None,
         observation_snapshot_store: Optional[SqliteObservationSnapshotStore] = None,
         observation_snapshot_config: Optional[ObservationSnapshotConfig] = None,
+        liquidation_estimate_store: Optional[SqliteLiquidationEstimateStore] = None,
+        venue_bracket_reader: Optional[Callable[[str, datetime], object]] = None,
+        source_availability_store: Optional[object] = None,
         source_catalog: Optional[BinanceSourceCatalog] = None,
         scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
         capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
@@ -744,6 +801,21 @@ class ScanPipeline:
         self._observation_snapshot_config = (
             observation_snapshot_config or ObservationSnapshotConfig()
         )
+        # U5 assumption-conditional liquidation ESTIMATE plane (observation-only). When present,
+        # each coherent frame ALSO produces one sealed price-binned surface built from declared,
+        # unverified priors, and a small budgeted lane scores earlier sealed surfaces against the
+        # realized force-order prints once their horizon closes. Every piece is fail-soft and
+        # strictly downstream of the mark publish: nothing here can abort a scan tick, and nothing
+        # here is readable by a decision path (the series is registered ``unusable``).
+        self._liquidation_estimate_store = liquidation_estimate_store
+        # The SAME per-symbol maintenance bracket the risk lane uses (``ConfigVenueBracketPort``),
+        # injected rather than re-tabulated here: a second MMR table would be a second source of
+        # truth for the one number that decides WHERE a liquidation price lands. ``None`` (or a
+        # symbol the port refuses) means the estimate is REFUSED with a reason, never defaulted.
+        self._venue_bracket_reader = venue_bracket_reader
+        self._source_availability_store = source_availability_store
+        # Rolling per-symbol cost of the estimate lane in milliseconds, for the tick-budget audit.
+        self._liquidation_estimate_cost_ms: dict = {}
         # When present, EVERY ``strategy x side`` cell of every scanned frame is appended to the
         # durable scan-denominator plane (P2-D0) — candidate/abstain/defer/reject/error with the
         # decision lane's OWN typed reasons. This is the censorship fix: the other durable planes
@@ -1326,6 +1398,9 @@ class ScanPipeline:
         if self._flow_observation_store is not None:
             self._record_flow_observation(snapshot)
             self._record_liquidation_prints(snapshot.symbol)
+            # Strictly AFTER the prints drain, so this tick's surface and the realized prints it
+            # will later be graded against were committed from the same coherent frame.
+            self._record_liquidation_estimate(snapshot)
         # V-2 extract, taken the moment a coherent frame exists and BEFORE any downstream lane can
         # fail: the cross-symbol reading belongs to the CAPTURE, not to whether the weapons managed
         # to judge it. Fail-soft — a broken extract costs this symbol its place in the view, never
@@ -2132,6 +2207,250 @@ class ScanPipeline:
                 dropped,
             )
         self._liquidation_prints_dropped[symbol] = dropped
+
+    # -- U5 assumption-conditional liquidation estimate (observation-only) ----
+
+    def _maintenance_bracket_table(
+        self, symbol: str, now: datetime
+    ) -> Optional[MaintenanceBracketTable]:
+        """One symbol's declared maintenance ladder, taken from the runtime's ONE bracket port.
+
+        The port serves a single FLAT tier (``app/venue_bracket`` documents why: the real
+        per-notional ladder is behind a signed endpoint), so the table built here has one tier and
+        the bracket iteration converges in a single pass. That is not a shortcut — it is the shape
+        of the only maintenance data this runtime actually has, declared as such in
+        ``basis`` so a reader never mistakes a flat rate for Binance's real ladder.
+        """
+        reader = self._venue_bracket_reader
+        if reader is None:
+            return None
+        bracket = reader(symbol, now)
+        rate = getattr(bracket, "maintenance_margin_rate", None)
+        cap = getattr(bracket, "max_notional", None)
+        if rate is None or cap is None:
+            return None
+        return MaintenanceBracketTable(
+            symbol=symbol,
+            version=str(getattr(bracket, "version", "unversioned")),
+            # Provenance of the numbers, verbatim from the port's own documented origin.
+            source=(
+                "app/venue_bracket.ConfigVenueBracketPort "
+                "(V2 demo-fapi measured MMR table; leverageBracket is a SIGNED endpoint "
+                "so no public per-tier ladder exists — R1 §1.4)"
+            ),
+            effective_date=str(getattr(bracket, "as_of", now)),
+            basis="unverified_flat_single_tier_not_the_venue_ladder",
+            tiers=(
+                MaintenanceBracketTier(
+                    max_notional=float(cap),
+                    maintenance_margin_rate=float(rate),
+                    maintenance_amount=float(getattr(bracket, "maintenance_amount", 0.0)),
+                ),
+            ),
+        )
+
+    def _liquidation_estimate_identity(
+        self, symbol: str, estimate: LiquidationEstimate
+    ) -> SourceMetricIdentity:
+        """The series identity. ``provider='auto_trade'`` is the anti-confusion guarantee.
+
+        A vendor heatmap lands under ``provider='coinglass'`` with
+        ``metric='liquidation_heatmap_model1'``; this one is a different provider AND a different
+        metric AND a different evidence kind, so no join, chart legend or catalog scan can fold
+        our own priors into somebody else's published model.
+        """
+        asset = symbol[:-4] if symbol.endswith("USDT") and len(symbol) > 4 else symbol
+        return SourceMetricIdentity(
+            provider=LIQUIDATION_ESTIMATE_PROVIDER,
+            metric=LIQUIDATION_ESTIMATE_METRIC,
+            asset=asset,
+            chain=None,
+            venue=estimate.venue,
+            population=f"assumption_conditional_hypothetical_positions:{symbol}",
+            population_version=leverage_prior_for(symbol).version,
+            period="scan_tick",
+            query_definition_digest=hashlib.sha256(
+                json.dumps(dict(estimate.assumptions), sort_keys=True, separators=(",", ":"),
+                           allow_nan=False).encode("utf-8")
+            ).hexdigest(),
+            unit=LIQUIDATION_ESTIMATE_UNIT,
+            method_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
+        )
+
+    def _register_liquidation_estimate_series(
+        self, estimate: LiquidationEstimate, *, available_at: datetime
+    ) -> None:
+        """Publish the surface as a first-class source series so the Desk can read it by identity.
+
+        ``computation_admissibility='unusable'`` is the lock that makes "observation-only" a
+        property of the DATA rather than a promise in a comment: ``eligible_for_decision`` refuses
+        an ``estimate`` kind outright, so no decision path can consume this however it is wired.
+        """
+        store = self._source_availability_store
+        if store is None:
+            return
+        identity = self._liquidation_estimate_identity(estimate.symbol, estimate)
+        value = estimate.heatmap_value() if estimate.cells else None
+        domain = {
+            "basis": "assumption_conditional_estimate_cells",
+            "cell_unit": LIQUIDATION_ESTIMATE_UNIT,
+            "status": estimate.status,
+            "reason": estimate.reason,
+            "assumption_count": _assumption_count(estimate.assumptions),
+            "not_a_liquidation_ledger": True,
+            "realized_comparison_denominator_is_sampled": True,
+        }
+        raw_payload = json.dumps(
+            estimate.payload(), sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        domain_digest = hashlib.sha256(
+            json.dumps(domain, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        ).hexdigest()
+        availability = SourceAvailability(
+            identity=identity,
+            observation_key=estimate.estimate_digest,
+            evidence_kind=LIQUIDATION_ESTIMATE_EVIDENCE_KIND,
+            measurement_start=None,
+            measurement_end=estimate.decision_at,
+            model_issued_at=estimate.decision_at,
+            forecast_target_start=None,
+            forecast_target_end=None,
+            computed_at=estimate.decision_at,
+            published_at=None,
+            received_at=estimate.decision_at,
+            available_at=available_at,
+            revision_id=estimate.estimate_digest,
+            supersedes_revision_id=None,
+            revision_order=None,
+            receipt_id=estimate.estimate_digest,
+            raw_digest=hashlib.sha256(raw_payload).hexdigest(),
+            status="current" if estimate.status == ESTIMATE_STATUS_ESTIMATED else "missing",
+            coverage_basis=str(domain["basis"]),
+            coverage_domain_digest=domain_digest,
+            coverage_numerator=len(estimate.cells),
+            coverage_denominator=None,
+            exhaustive=False,
+            proxy_definition_digest=None,
+            computation_admissibility="unusable",
+            admissibility_reason="assumption_conditional_estimate_observation_only",
+        )
+        store.append(
+            availability, raw_payload=raw_payload, value=value, coverage_domain=domain
+        )
+
+    def _record_liquidation_estimate(self, snapshot: SymbolSnapshot) -> None:
+        """Build + seal ONE surface for this frame, then spend a small budget on evaluations.
+
+        Fail-soft in full: an estimate is an observation, and no failure inside it may cost the
+        tick a frame. The per-symbol wall cost is recorded so the tick-budget claim in the slice
+        report is a measurement rather than an assertion.
+        """
+        store = self._liquidation_estimate_store
+        flow_store = self._flow_observation_store
+        if store is None or flow_store is None:
+            return
+        started = time.perf_counter()
+        symbol = snapshot.symbol
+        try:
+            decision_at = snapshot.captured_at
+            available_at = self._clock()[0]
+            table = self._maintenance_bracket_table(symbol, decision_at)
+            window = DEFAULT_LIQUIDATION_ESTIMATE_POLICY.attribution_window_seconds
+            samples = flow_store.oi_price_samples(
+                symbol, decision_at - timedelta(seconds=window), decision_at
+            )
+            mark_field = snapshot.fields.get(MARK_FIELD)
+            mark = None
+            if mark_field is not None and isinstance(mark_field.value, (int, float)):
+                mark = float(mark_field.value)
+            hourly = snapshot.candles.get(Timeframe.H1, ())
+            estimate = estimate_liquidation_distribution(
+                symbol=symbol,
+                decision_at=decision_at,
+                mark=mark,
+                oi_mark_samples=samples,
+                candles=snapshot.candles.get(Timeframe.M5, ()) or hourly,
+                atr_1h=warmed_wilder_atr(hourly, TREND_ATR_PERIOD),
+                bracket_table=table,
+                available_at=available_at,
+            )
+            store.record(estimate, available_at=available_at)
+            try:
+                self._register_liquidation_estimate_series(estimate, available_at=available_at)
+            except Exception:  # noqa: BLE001 — a catalog append never aborts a scan tick
+                logger.warning(
+                    "liquidation estimate series registration failed for %s", symbol, exc_info=True
+                )
+            self._evaluate_due_liquidation_estimates(available_at)
+        except Exception:  # noqa: BLE001 — an observation write never aborts a scan tick
+            logger.warning("liquidation estimate failed for %s", symbol, exc_info=True)
+        finally:
+            self._liquidation_estimate_cost_ms[symbol] = (time.perf_counter() - started) * 1000.0
+
+    def _evaluate_due_liquidation_estimates(self, now: datetime) -> int:
+        """Score at most :data:`_LIQUIDATION_EVALUATION_BUDGET` sealed surfaces whose horizon closed.
+
+        Two point-in-time gates, neither of them a caller convention:
+
+        * ``due_evaluations`` only returns a surface whose ``decision_at + horizon <= now`` and
+          whose own row was sealed visible by ``now``;
+        * the print read is ``liquidation_prints(..., decision_at=now)``, so a print row committed
+          after this instant is invisible however old its event is.
+
+        Together they mean a score can never be computed from a print the evaluation instant could
+        not have known, nor before the window it grades has finished.
+        """
+        store = self._liquidation_estimate_store
+        flow_store = self._flow_observation_store
+        if store is None or flow_store is None:
+            return 0
+        written = 0
+        due = store.due_evaluations(
+            now=now,
+            horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS,
+            limit=_LIQUIDATION_EVALUATION_BUDGET,
+        )
+        for item in due:
+            try:
+                cells = store.cells(item["estimate_id"])
+                if not cells:
+                    continue
+                decision_at = item["decision_at"]
+                horizon = int(item["horizon_seconds"])
+                horizon_end = decision_at + timedelta(seconds=horizon)
+                prints = flow_store.liquidation_prints(
+                    item["symbol"],
+                    # STRICTLY after the decision instant: a print stamped exactly at decision_at
+                    # describes the moment the surface was built, not what happened next.
+                    since=decision_at + timedelta(microseconds=1),
+                    until=horizon_end,
+                    decision_at=now,
+                )
+                rehydrated = LiquidationEstimate(
+                    symbol=item["symbol"],
+                    venue=cells[0].venue,
+                    decision_at=decision_at,
+                    mark=item["mark"],
+                    cells=cells,
+                    assumptions={"rehydrated_for_evaluation": True},
+                    policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
+                    status=ESTIMATE_STATUS_ESTIMATED,
+                    reason="rehydrated_for_evaluation",
+                )
+                evaluation = evaluate_liquidation_estimate(
+                    rehydrated, prints, horizon_seconds=horizon, evaluated_at=now,
+                )
+                # The rehydrated surface is only a carrier for the cells; the score must be filed
+                # against the SEALED row's own identity, never a digest recomputed from a partial
+                # reconstruction.
+                evaluation = replace(evaluation, estimate_digest=item["estimate_id"])
+                if store.record_evaluation(evaluation):
+                    written += 1
+            except Exception:  # noqa: BLE001 — one bad score never stops the lane or the tick
+                logger.warning(
+                    "liquidation estimate evaluation failed for %s", item.get("symbol"), exc_info=True
+                )
+        return written
 
     def _record_observation_snapshot(
         self,

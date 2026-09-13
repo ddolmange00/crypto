@@ -114,7 +114,13 @@ class SourceAvailability:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be nonempty")
-        if self.evidence_kind not in {"observation", "proxy", "model"}:
+        # ``estimate`` (U5) is THIS runtime's own assumption-conditional output — a surface built
+        # from declared, unverified priors (leverage mix, maintenance bracket, direction prior).
+        # It is deliberately a SEPARATE kind from ``model``, which names a VENDOR's published
+        # model output (CoinGlass heatmap): collapsing the two would let a reader — or a chart
+        # legend — read our own priors as somebody else's published model, which is the exact
+        # confusion the whole estimate plane exists to prevent.
+        if self.evidence_kind not in {"observation", "proxy", "model", "estimate"}:
             raise ValueError("unknown evidence_kind")
         if self.status not in {"current", "stale", "missing", "unsupported", "auth_required",
                                "rate_limited", "invalid", "error"}:
@@ -184,6 +190,11 @@ def eligible_for_decision(observation: SourceAvailability, decision_at: datetime
         if value is not None and value > decision_at:
             return False
     if observation.evidence_kind == "model" and observation.model_issued_at is None:
+        return False
+    if observation.evidence_kind == "estimate":
+        # Hard floor, not a policy dial: an assumption-conditional surface this runtime built
+        # from its OWN unverified priors never enters a decision. Promoting one is a deliberate
+        # slice (calibrate the priors, then delete this line), never a producer-side flag flip.
         return False
     return True
 

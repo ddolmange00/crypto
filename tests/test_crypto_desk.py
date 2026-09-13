@@ -4075,3 +4075,152 @@ def test_concurrent_scenario_panel_reads_the_u6_contract_not_the_membership_weig
                       "weight"} <= set(shown[0])
     # 엔진 내부 기억은 브라우저로 나가지 않는다(패널이 읽지 않는 수십 행짜리 원장).
     assert not any({"evidence_ledger", "evidence_gate"} & set(item) for item in shown)
+
+
+# ══ U5 자체 추정 청산 분포 — 화면이 "추정"임을 못 숨기게 잠근다 ═══════════════
+#   그림(격자)은 source-evidence 시리즈로 이미 오고, 이 패널이 더하는 것은 ①가정 목록
+#   ②봉인 후 실측 채점 ③"원장이 아님·분모는 표본" 문구다. 셋 다 없으면 화면이 추정을
+#   실제 청산처럼 읽히게 만든다 — 그래서 셋 다 계약으로 잠근다.
+
+_U5_NOW = datetime(2026, 9, 13, 12, 0, tzinfo=timezone.utc)
+
+
+def _u5_estimate(cells=1, *, status="estimated", reason="assumption_conditional_estimate"):
+    from auto_trade.observe.liquidation_estimate import (
+        SIDE_LONG_LIQ,
+        LiquidationCell,
+        LiquidationEstimate,
+    )
+
+    made = tuple(
+        LiquidationCell(
+            venue="binance_usdm", symbol="BTCUSDT", side=SIDE_LONG_LIQ,
+            price_bin_low=99_000.0 + index * 100, price_bin_high=99_100.0 + index * 100,
+            leverage_bucket="mid_10_25x", expected_notional=1_000_000.0 - index,
+            confidence=0.5, created_at=_U5_NOW, available_at=_U5_NOW,
+            asof_decision_time=_U5_NOW, source_receipt_ids=(),
+            decay_half_life_seconds=28800.0,
+        )
+        for index in range(cells)
+    )
+    return LiquidationEstimate(
+        symbol="BTCUSDT", venue="binance_usdm", decision_at=_U5_NOW, mark=100_000.0,
+        cells=made,
+        assumptions={
+            "declaration": "ASSUMPTION-CONDITIONAL ESTIMATE.",
+            "leverage_prior": {"version": "engineering_prior_v1_major",
+                               "basis": "engineering_prior_unverified"},
+            "maintenance_bracket": {"source": "port", "basis": "unverified_flat_single_tier"},
+            "policy": {"decay": {"half_life_seconds": 28800.0}},
+        },
+        policy_version="liquidation_estimate_v1", status=status, reason=reason,
+    )
+
+
+def _u5_desk_data(tmp_path, monkeypatch):
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    path = tmp_path / "liquidation_estimates.sqlite3"
+    monkeypatch.setattr(desk_data, "_LIQUIDATION_ESTIMATES_DB", path)
+    return desk_data, path
+
+
+def test_the_liquidation_estimate_panel_carries_its_assumptions_and_its_scorecard(
+    tmp_path, monkeypatch
+):
+    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.observe.liquidation_estimate import (
+        FORCE_ORDER_DENOMINATOR_BASIS,
+        LiquidationEstimateEvaluation,
+    )
+
+    desk_data, path = _u5_desk_data(tmp_path, monkeypatch)
+    sealed = _U5_NOW + timedelta(seconds=1)
+    store = SqliteLiquidationEstimateStore(path, knowledge_clock=lambda: sealed)
+    estimate = _u5_estimate(cells=3)
+    digest = store.record(estimate, available_at=sealed)
+    store.record_evaluation(
+        LiquidationEstimateEvaluation(
+            estimate_digest=digest, symbol="BTCUSDT", decision_at=_U5_NOW, horizon_seconds=3600,
+            evaluated_at=_U5_NOW + timedelta(hours=1), prints_observed=4, prints_notional=800_000.0,
+            captured_notional=200_000.0, capture_ratio=0.25, topk=5, topk_precision=0.2,
+            topk_recall=0.25, price_err_atr_median=0.8, brier=0.4, sampling_saturation=4 / 3600,
+        )
+    )
+    store.close()
+
+    payload = desk_data.liquidation_estimate_read_model(
+        "BTCUSDT", as_of=_U5_NOW + timedelta(hours=2)
+    )
+    assert payload["schema"] == "desk_liquidation_estimate.v1"
+    assert payload["available"] is True and payload["status"] == "estimated"
+    assert payload["cell_count"] == 3
+    # 가정이 화면까지 온다 — 개수만이 아니라 경로·값 전부.
+    paths = {row["path"] for row in payload["assumptions"]}
+    assert "leverage_prior.version" in paths
+    assert "maintenance_bracket.basis" in paths
+    assert "policy.decay.half_life_seconds" in paths
+    assert payload["assumption_count"] == len(payload["assumptions"]) >= 5
+    # 그리고 "실제 청산 원장이 아님 · 분모는 표본" 문구가 payload 에 박혀 있다.
+    assert "실제 청산 원장이 아니" in payload["not_a_ledger"]
+    assert "표본" in payload["denominator_note"]
+    summary = payload["evaluation_summary"]
+    assert len(summary) == 1
+    assert summary[0]["horizon_seconds"] == 3600
+    assert summary[0]["scored"] == 1
+    assert summary[0]["capture_ratio_mean"] == pytest.approx(0.25)
+    assert summary[0]["denominator_basis"] == FORCE_ORDER_DENOMINATOR_BASIS
+
+
+def test_a_refused_surface_shows_its_reason_instead_of_an_empty_panel(tmp_path, monkeypatch):
+    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+
+    desk_data, path = _u5_desk_data(tmp_path, monkeypatch)
+    sealed = _U5_NOW + timedelta(seconds=1)
+    store = SqliteLiquidationEstimateStore(path, knowledge_clock=lambda: sealed)
+    store.record(
+        _u5_estimate(cells=0, status="refused", reason="maintenance_bracket_table_missing"),
+        available_at=sealed,
+    )
+    store.close()
+    payload = desk_data.liquidation_estimate_read_model(
+        "BTCUSDT", as_of=sealed + timedelta(minutes=1)
+    )
+    assert payload["status"] == "refused"
+    assert payload["estimate_reason"] == "maintenance_bracket_table_missing"
+    assert payload["evaluation_summary"] == []
+
+
+def test_a_missing_estimate_store_is_named_not_rendered_as_zero(tmp_path, monkeypatch):
+    desk_data, _ = _u5_desk_data(tmp_path, monkeypatch)
+    payload = desk_data.liquidation_estimate_read_model("BTCUSDT", as_of=_U5_NOW)
+    assert payload["available"] is False
+    assert payload["reason"] == "liquidation_estimate_history_not_recorded"
+    assert payload["cell_count"] == 0 and payload["assumptions"] == []
+
+
+def test_the_watch_heatmap_section_separates_our_estimate_from_a_vendor_model():
+    ui = _ui_source()
+    for needle in (
+        "const heatmapMetrics=['liquidation_heatmap_model1','liquidation_estimate_v1']",
+        "liquidation_estimate_v1:'자체 추정 청산 분포'",
+        "estimate:'자체 추정(가정 조건부)'",
+        "model:'공급자 추정 모델'",
+        "function liquidationEstimateNote()",
+        "renderSourceEvidence(j.source_evidence,j.symbol,j.liquidation_estimate)",
+        "desk_liquidation_estimate.v1",
+        "봉인 후 실측 채점",
+        "포착률 분모는 표본 스트림이라 전체 청산량 대비 비율이 아닙니다",
+        "자체 추정 이력 미확인",
+        "기본값으로 대체하지 않습니다",
+    ):
+        assert needle in ui, needle
+    # 두 종류가 한 캔버스를 쓰되 라벨에서 출처가 먼저 나온다.
+    assert (
+        "const heatOrigin=row=>row.identity.metric==='liquidation_estimate_v1'"
+        "?'자체 추정':'공급자 모델'"
+    ) in ui
+    assert "const heatLabel=row=>`${heatOrigin(row)}" in ui

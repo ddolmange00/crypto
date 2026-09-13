@@ -4800,13 +4800,18 @@ function renderMarketDecision(payload, symbol) {
   for(const id of ['watch-decision-state','watch-evidence-scoreboard','watch-hypotheses','watch-decision-timeline'])if($(id))restoreFolds($(id));
 }
 
-let sourceRangeHours=24,lastSourceEvidence=null,selectedSourceHeatmap=null;
+let sourceRangeHours=24,lastSourceEvidence=null,selectedSourceHeatmap=null,lastLiquidationEstimate=null;
+// U5: which metrics the 추정 청산 분포 section may draw. A VENDOR model and this runtime's OWN
+// assumption-conditional estimate are both heatmaps and are NEVER the same claim, so they share the
+// canvas and stay separable by provider, kind and label — never merged into one series.
+const heatmapMetrics=['liquidation_heatmap_model1','liquidation_estimate_v1'];
 const sourceMetricNames={mark_price:'마크 가격',index_price:'지수 가격',funding_rate_snapshot:'펀딩률 스냅샷',
   basis_fraction:'마크·지수 베이시스',open_interest_quantity:'미결제약정 수량',funding_settlement_history:'거래소 펀딩 정산 이력',
   funding_schedule_snapshot:'다음 펀딩 예정',funding_interval_adjustment_snapshot:'펀딩 간격 조정',
   global_account_long_short_ratio:'전체 계정 롱·숏 비율',top_account_long_short_ratio:'상위 계정 롱·숏 비율',
   top_position_long_short_ratio:'상위 포지션 롱·숏 비율',taker_buy_sell_volume_ratio:'공격 체결 매수·매도 비율',
-  liquidation_heatmap_model1:'추정 청산 분포',exchange_netflow:'거래소 순유입',exchange_reserve:'거래소 보유량',
+  liquidation_heatmap_model1:'추정 청산 분포',liquidation_estimate_v1:'자체 추정 청산 분포',
+  exchange_netflow:'거래소 순유입',exchange_reserve:'거래소 보유량',
   whale_entity_count:'고래 엔티티 수',exchange_whale_ratio:'대규모 거래소 유입 비율',
   circulating_supply:'유통 공급량',total_supply:'총 공급량',new_supply:'신규 공급량'};
 const sourceStatusNames={current:'현재',stale:'만료',partial:'부분 관측',missing:'미수집',unknown:'확정 불가',
@@ -4814,12 +4819,12 @@ const sourceStatusNames={current:'현재',stale:'만료',partial:'부분 관측'
 function setSourceRange(hours) {
   if(![1,6,24].includes(hours))return;
   sourceRangeHours=hours;
-  if(lastSourceEvidence)renderSourceEvidence(lastSourceEvidence,lastSourceEvidence.symbol);
+  if(lastSourceEvidence)renderSourceEvidence(lastSourceEvidence,lastSourceEvidence.symbol,lastLiquidationEstimate);
 }
 function setSourceHeatmap(seriesId) {
-  if(!lastSourceEvidence?.series?.some(row=>row.series_id===seriesId&&row.identity.metric==='liquidation_heatmap_model1'))return;
+  if(!lastSourceEvidence?.series?.some(row=>row.series_id===seriesId&&heatmapMetrics.includes(row.identity.metric)))return;
   selectedSourceHeatmap=seriesId;
-  renderSourceEvidence(lastSourceEvidence,lastSourceEvidence.symbol);
+  renderSourceEvidence(lastSourceEvidence,lastSourceEvidence.symbol,lastLiquidationEstimate);
 }
 function sourceHistory(series,cutoff) {
   const seconds={'5m':300,'10m':600,'15m':900,'30m':1800,'1h':3600,'4h':14400,'1d':86400,'24h':86400,day:86400,hour:3600}[series.identity.period];
@@ -4832,17 +4837,18 @@ function sourceHistory(series,cutoff) {
   });
   return rows;
 }
-function renderSourceEvidence(payload,symbol) {
+function renderSourceEvidence(payload,symbol,estimate) {
   if(!$('watch-source-table'))return;
   const valid=payload&&payload.schema==='desk_source_evidence.v1'&&payload.symbol===symbol;
   const data=valid?payload:{series:[],available:false},series=data.series||[];
   lastSourceEvidence=valid?payload:null;
+  lastLiquidationEstimate=(estimate&&estimate.schema==='desk_liquidation_estimate.v1'&&estimate.symbol===symbol)?estimate:null;
   setIfChanged('watch-source-cutoff',data.as_of?'조회 '+esc(fmtDeskTime(data.as_of)):'저장 원천 미수신');
   const rows=series.map(row=>{
     const id=row.identity,m=row.metadata||{},value=row.recorded_value;
     const label=sourceMetricNames[id.metric]||'공급 지표',scalar=typeof value==='number'&&Number.isFinite(value);
     const valueText=scalar?num(value,Math.abs(value)<1?6:3):value===null?'미수집':'구조화 자료';
-    const kind={model:'추정 모델',proxy:'산식 파생',observation:'측정 관측'}[m.evidence_kind]||'근거 종류 미확인';
+    const kind={model:'공급자 추정 모델',proxy:'산식 파생',observation:'측정 관측',estimate:'자체 추정(가정 조건부)'}[m.evidence_kind]||'근거 종류 미확인';
     const coverage=isNum(m.coverage_denominator)&&Number(m.coverage_denominator)>0?`${num(m.coverage_numerator,0)} / ${num(m.coverage_denominator,0)}`:'분모 미확인';
     return `<tr data-series="${esc(row.series_id)}"><th scope="row">${esc(label)}<br><span class="sub">${esc(id.provider)} · ${esc(id.period)}</span></th>`+
       `<td>${valueText}<br><span class="sub">${esc(id.unit)}</span></td><td>${kind}<br><span class="sub">${esc(sourceStatusNames[row.status]||row.status)} · ${coverage}</span></td>`+
@@ -4860,17 +4866,42 @@ function renderSourceEvidence(payload,symbol) {
       historySvg(sourceHistory(row,cutoff),{label:sourceMetricNames[row.identity.metric],unit:row.identity.unit,compact:true})+
       `<p class="dx-state-note">${esc(sourceStatusNames[row.status]||row.status)}${row.history_truncated?' · 최근 360개 관측으로 제한':''}</p>`).join('')||empty}</section>`;
   };
-  const heat=series.filter(row=>row.identity.metric==='liquidation_heatmap_model1');
+  const heat=series.filter(row=>heatmapMetrics.includes(row.identity.metric));
   const heatRow=heat.find(row=>row.series_id===selectedSourceHeatmap)||heat[0];
   selectedSourceHeatmap=heatRow?.series_id||null;
-  const heatLabel=row=>`${row.identity.provider} · ${row.identity.venue||row.identity.population} · ${row.identity.period} · ${row.identity.method_version||row.identity.population_version}`;
+  // The label must say WHOSE model this is before it says anything else: our own estimate and a
+  // vendor's model are drawn on the same canvas, and only the label separates them on screen.
+  const heatOrigin=row=>row.identity.metric==='liquidation_estimate_v1'?'자체 추정':'공급자 모델';
+  const heatLabel=row=>`${heatOrigin(row)} · ${row.identity.provider} · ${row.identity.venue||row.identity.population} · ${row.identity.period} · ${row.identity.method_version||row.identity.population_version}`;
   const heatChoice=heat.length>1?`<label class="dx-state-note">모델 정의 <select aria-label="청산 분포 모델 정의" onchange="setSourceHeatmap(this.value)">${heat.map(row=>`<option value="${esc(row.series_id)}" ${row===heatRow?'selected':''}>${esc(heatLabel(row))}</option>`).join('')}</select></label>`:'';
-  setIfChanged('watch-source-charts',`<section><h4>추정 청산 분포</h4>${heatChoice}${heatRow?'<canvas id="watch-source-heatmap" class="dx-heatmap" role="img" aria-label="공급자 추정 청산 분포. 빈 칸은 미관측이며 실제 청산 체결이 아닙니다."></canvas><p class="dx-state-note" id="watch-heatmap-detail"></p>':empty}<p class="dx-state-note">${heatRow?esc(heatLabel(heatRow))+' · '+esc(heatRow.identity.unit)+' · '+esc(sourceStatusNames[heatRow.status]||heatRow.status):'공급자 모델 이력 미확인'}<br>빈 칸=미관측 · 어두운 칸=명시적 0 · 밝기=모델 크기<br>원 좌표 간격 유지 · 칸 합산 없음</p></section>`+
+  setIfChanged('watch-source-charts',`<section><h4>추정 청산 분포</h4>${heatChoice}${heatRow?'<canvas id="watch-source-heatmap" class="dx-heatmap" role="img" aria-label="가정 조건부 추정 청산 분포. 빈 칸은 미관측이며 실제 청산 체결이 아닙니다."></canvas><p class="dx-state-note" id="watch-heatmap-detail"></p>':empty}<p class="dx-state-note">${heatRow?esc(heatLabel(heatRow))+' · '+esc(heatRow.identity.unit)+' · '+esc(sourceStatusNames[heatRow.status]||heatRow.status):'청산 분포 모델 이력 미확인'}<br>빈 칸=미관측 · 어두운 칸=명시적 0 · 밝기=모델 크기<br>원 좌표 간격 유지 · 칸 합산 없음</p>${liquidationEstimateNote()}</section>`+
     group('파생 포지션·비용',['open_interest_quantity','funding_rate_snapshot','basis_fraction'])+
     group('거래소·공급 변화',['exchange_netflow','exchange_reserve','circulating_supply','total_supply','new_supply'])+
     group('고래·계정 변화',['whale_entity_count','exchange_whale_ratio','top_account_long_short_ratio']));
   if(heatRow)drawSourceHeatmap(heatRow,cutoff);
   restoreFolds($('watch-source-table'));
+  restoreFolds($('watch-source-charts'));
+}
+function liquidationEstimateNote() {
+  // The estimate's own footer: what it is, how many unverified numbers it rests on, and how the
+  // sealed surfaces have actually scored. Absent data is NAMED, never rendered as a blank.
+  const e=lastLiquidationEstimate;
+  if(!e)return '<p class="dx-state-note">자체 추정 이력 미확인 — 추정 저장소에 봉인된 면이 없습니다.</p>';
+  if(e.status!=='estimated')
+    return `<p class="dx-state-note">자체 추정 미산출 · 사유 ${esc(e.estimate_reason||e.reason||'미기록')}<br>${esc(e.not_a_ledger)}<br>가정이 없으면 그림도 없습니다 — 기본값으로 대체하지 않습니다.</p>`;
+  const rows=(e.assumptions||[]).map(a=>`<tr><th scope="row">${esc(a.path)}</th><td>${esc(String(a.value))}</td></tr>`).join('');
+  const scores=(e.evaluation_summary||[]).map(s=>{
+    const hours=Math.round(Number(s.horizon_seconds)/3600);
+    const mean=isNum(s.capture_ratio_mean)?(100*Number(s.capture_ratio_mean)).toFixed(1)+'%':'표본 없음';
+    return `<li>${hours}시간 지평 · 채점 ${num(s.scored,0)}건 · 프린트 관측 ${num(s.prints_observed_total,0)}건 · 표본 내 포착률 ${esc(mean)}${s.with_prints?` (n=${num(s.with_prints,0)})`:''}</li>`;
+  }).join('');
+  return `<p class="dx-state-note"><b>자체 추정 · 가정 ${num(e.assumption_count,0)}개</b> · 기준 ${esc(fmtDeskTime(e.decision_at))} · 칸 ${num(e.cell_count,0)}개<br>`+
+    `${esc(e.not_a_ledger)}<br>${esc(e.denominator_note)}</p>`+
+    `<details data-fold="liquidation-estimate-assumptions"><summary>가정 ${num(e.assumption_count,0)}개 전부 보기</summary>`+
+    `<div class="dx-source-table"><table><thead><tr><th scope="col">가정</th><th scope="col">값</th></tr></thead><tbody>${rows}</tbody></table></div></details>`+
+    `<details data-fold="liquidation-estimate-scores"><summary>봉인 후 실측 채점</summary>`+
+    (scores?`<ul>${scores}</ul>`:'<p class="dx-state-note">아직 지평이 닫힌 봉인 면이 없습니다 — 채점 0건.</p>')+
+    `<p class="dx-state-note">포착률 분모는 표본 스트림이라 전체 청산량 대비 비율이 아닙니다.</p></details>`;
 }
 function drawSourceHeatmap(series,cutoff) {
   const canvas=$('watch-source-heatmap'),value=series.recorded_value;
@@ -4921,7 +4952,7 @@ function drawSourceHeatmap(series,cutoff) {
 
 function fillWatch(j, silent) {
   renderMarketDecision(j.decision, j.symbol);
-  renderSourceEvidence(j.source_evidence,j.symbol);
+  renderSourceEvidence(j.source_evidence,j.symbol,j.liquidation_estimate);
   const live = j.live || {};
   const livePrice = Number(live.last);
   const livePriceOk = Number.isFinite(livePrice) && livePrice > 0;
