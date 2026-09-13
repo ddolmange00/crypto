@@ -272,3 +272,8 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - **조치**: 워커에 "묶음 1개씩" 지시 + pytest 우선순위 Idle + U3 묶음 2개 일시 중단(재개) · 데스크 정지로 원인 확정 · **데스크 수정 `6910f12a`**(`source_evidence_read_model` 심볼별 60s 서버 캐시 + 격자 series 는 현재 행만 투영, 데스크 suites 288 passed) · 내 Browser 탭 종료(폴링 클라이언트 제거) · 데스크 재기동(수정 반영 후 I/O 재측정 §4.29).
 - **미해결(후속 슬라이스 U10 = 관측 저장소 보존 정책)**: `source_availability.sqlite3` 의 raw 응답 영구 보관(하루 ~1 GB) — raw payload 보존기간(예: 7일) + revision/receipt 는 유지, U5 격자 raw 는 `liquidation_estimates.sqlite3` 만 보관하고 series 에는 요약만; 데스크 read model 의 series 상한·history 축약; 스냅샷 저장소 busy timeout(1s) 하의 lock 처리(재시도 한 번); 봇 프로세스가 아닌 다른 프로젝트의 디스크 사용은 대표님 판단 영역.
 - **교훈(메모리 반영)**: 데스크 폴링 비용은 봇 안전과 직결 — 무거운 read model 은 서버 TTL 필수, 검증용 브라우저 탭은 확인 후 닫기, 워커 회귀는 직렬, 타 프로젝트 프로세스는 관측만.
+
+### 4.29 사고 후속 실측 (18:4x KST)
+- 데스크 정지 상태에서도 manage 타임아웃 지속(18:36~18:43 5건, `flow_reads` 1.3~1.6s·`position_marks` ~1s·`campaign_increases` <1s = I/O 대기) → 데스크가 유일 원인은 아님. 5초 I/O 샘플: **타 프로젝트 `coupangwings-ai` Next.js server.js 2.6 GB/5s(≈520 MB/s)** — scope red line(관측만, 대표님 보고) · 봇 자체 346 MB/5s(스캔 틱 저장소 읽기 — 별도 점검 대상) · 워커 replay pytest 201 MB/5s · stockbot 22 MB/5s. 디스크 큐는 1~0 으로 완화 국면.
+- 18:25 의 데스크 재출현(PID 23628 → 소멸)은 원인 미상(내 조작 아님) — 이후 데스크 프로세스 0·API down 확인 → 캐시 수정판으로 수동 재기동(§4.29 측정 아래).
+- 후속 슬라이스 **U10**(관측 저장소 보존·데스크 read model 상한·봇 읽기량 감사) 브리프 예정.
