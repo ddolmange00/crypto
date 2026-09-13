@@ -60,6 +60,14 @@ DX00~DX09(아래 절)는 이 캠페인의 **하위 큐**로 흡수한다 — 별
 
 A1 최소 검증 세트 10개는 U0~U8 의 완료 조건에 분배한다(원문 = 세션 번들 `research/A1_plan_review_astra_xhigh.md`).
 
+**진행 상태(09-13 12:0x KST, lead 실측 — 상세·증거 = [세션 결과](../pipeline/results/session_20260913_0400_upgrade_takeover.md) §4.x):**
+U0 ✅ `77c8f00c`(코덱스 트리 green·재기동) · U1 ✅(차트 마커/작도, `77c8f00c`) · U2 ✅(측정 계약, `77c8f00c`; A2 후속 F1 🟡 진행) · U7 ✅ `192153a9` + F2 ✅ `52b48ce7`(A2 5/6/7/12/13/14/15 — 캠페인 단위·PIT·읽기전용 승격큐·표본 게이트·펀딩 부호) ·
+U6 ✅ `c42d33c5`(A2 11/16/17/18 후속 F4 🟡 진행) · U9-a ✅ `143bafd1`(`observe/horizons.py` 시간지평 SSOT + `observe/regression.py` timestamp 회귀 + Desk S/M/L 빗각) ·
+U4 ✅ `27eb52f3`(kinetics 층·청산 프린트 원장·openInterestHist) · **U9-b 🟡 진행**(b1 캔들 이력 저장소 + 증분 동기화 + 엔진/데스크 동일 저장소 · b2 엔진 소비자 정책 이관·창 크기 정책 파생·replay 버전·grep 게이트·census 처분표) ·
+U0-b 🟡(replay 궤적 3건 green + 잠재 시계 raise SSOT — 메인 핫픽스 2/3 위로 리베이스 중) · U3 ⬜(U0-b 후) · U5 ⬜(U4 후) · U8 ⬜.
+라이브 핫픽스(전부 착륙·재기동 검증): 1 `56dcc53d` 레거시 부모 노출 발행 거부 해제 · 2 `76e67baf` 레거시 owner 인벤토리 전용/ADD 잔량/미래 seal 거부 · 3 `888e6a10` 레거시 플랜 사전 스킵(manage 4.5~8.9s→2.1s) · 4 `b47fd203` 가설 세트 CAS 스키마 드리프트(BNBUSDT 10:45~ 동결 해제).
+
+
 <a id="desk-exposure-goal"></a>
 ## 09-11 다음 GOAL — 실데이터 Desk와 시나리오·익스포저·캠페인 통합
 
