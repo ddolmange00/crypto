@@ -155,6 +155,12 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - 검수 S1-8 예견대로 재발: 후보 발행 시 레거시 owner 가 `ExposureAllocationInput(**owner)` 로 들어가 `campaign_id must be non-empty text` ×30 → watch 5연속 타임아웃 → kill epoch 71. 핫픽스 2 = 게이트 미커버 owner 루프에서 `campaign_id None` 제외(inventory 는 portfolio 포지션으로 이미 가격 반영) · `_owners` 레거시 ADD 잔량 보존 · `_assert_runtime_visible` 행 단위 `written_at/visible_at > cutoff` 엄격 거절("sealed in the future") · `_campaign_add_origins` None-safe. 테스트 +2, exposure `84 passed`, gate+watch `72 passed`. 재기동 PID 16872 + `kill-clear --metric worker_critical` → kill 정상(10:51 KST).
 - 미해결 가설: 발행 실패 경로가 왜 4s 예산을 넘기는가(정상 발행 소요도 미측정) — 재기동 후 `slow blocking operation watch` 로그로 실측 예정; 초과 시 `DEFAULT_WATCH_TIMEOUT_SECONDS`(4.0, 코드 기본값·dial 없음)/interval 쌍 조정 검토.
 
+### 4.13 3차 kill 래치(manage 워커, 10:5x KST) → 핫픽스 3 `888e6a10` (11:03 KST)
+
+- 핫픽스 2 후 manage 레인이 레거시 BTC short 의 캠페인 계획을 공동 배분·발행 끝까지 실행(`campaign_increases 4.46~8.94s`, CPU 3.4~4.5s)하고 원장에서 실패 → 4s manage 예산 5회 초과 → `worker_critical:manage` kill(epoch 72). 핫픽스 3 = `effect_store.parent_has_campaign_layers()` 값싼 probe + `_execute_joint_campaign_plans` 가 배분 전에 레거시 부모 계획 제외(포지션당 1회 WARNING, 이후 무음; 긴급/보호 경로 무영향). 테스트 probe +1, manage campaign/cash/allocation `140 passed in 318s`. 재기동 PID 61244 + 래치 해제(11:03 KST).
+- U9-a 착륙 `143bafd1`(observe+desk `1465 passed`, 하니스 61/61), 데스크 재기동.
+- 2차 회귀 D 완주: `3 failed, 3112 passed in 2851s` — 실패 3건 = 알려진 replay 궤적 테스트(U0-b 조사 중), S06 정체성 테스트는 편집 중에도 통과.
+
 ### 4.2 U0 수리 클러스터 진행 (06:5x KST)
 
 - **replay 샤드 41F/17E 의 정체**: 54건 = **Windows MAX_PATH 260**(`LongPathsEnabled=0`, 내 `--basetemp` 121자 + fixture 깊이 145자) — 코드 결함 아님; 1건 = `learn/trials.py` `clock=lambda` 기본값이 spawn ProcessPool 에서 pickle 불가(S18 시계 주입 × S06 병렬 레인 충돌) → 모듈 함수 `_utc_now` 로 교정; 3건 = U0 인프라 클러스터(위 2060 + `infra/exposure_targets.py:182` + `infra/trade_campaign_ledger.py:2102`). 검증: `test_dataset.py` 짧은 basetemp `37 passed`, `test_date_selection.py` `42 passed`, s06 pickling `1 passed`, learn trial 3파일 `88 passed`, replay 전체(짧은 basetemp) `6 failed, 500 passed`(그중 3 = 동시 편집으로 `run_id` 흔들린 flake, 격리 재실행 `3 passed`; 3 = 인프라 클러스터). **규약: replay 포함 회귀는 `--basetemp=C:\pt\<x>` 처럼 ≤114자.**
