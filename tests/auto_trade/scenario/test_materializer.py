@@ -237,6 +237,90 @@ def test_exact_pullback_blueprint_materializes_level_owned_geometry():
     assert "qty" not in candidate.__dataclass_fields__
 
 
+def test_birth_charter_policy_survives_durable_marker_round_trip(tmp_path):
+    import json
+    import sqlite3
+
+    from auto_trade.infra.effect_store import PositionMarker, SqliteEffectStore
+    from auto_trade.manage.charter import (
+        CharterBook,
+        charter_digest,
+        effective_be_earn_r,
+        load_charter,
+        resolve_management_charter,
+        serialize_charter,
+    )
+    from auto_trade.scenario.models import ManagementCharterSpec
+
+    candidate = materialize_scenario(_opinion(), _book(), _snapshot(), _registry()).candidate
+    assert candidate is not None and candidate.payoff.exit_policy is not None
+    # Explicit birth declaration: this fixture has no candles for materializer ATR.
+    spec = ManagementCharterSpec(
+        thesis_kind=candidate.payoff.exit_policy.thesis_kind,
+        exit_style=candidate.payoff.exit_policy.style,
+        kind_giveback_mult=1.0, add_units=1, add_size_ratios=(1.0,),
+        thesis_timeframe="1h", thesis_atr=2.0, atr_period=14,
+        birth_regime=MarketRegime.TREND.value, max_holding_seconds=3600,
+        breakeven_min_r=1.25, tp1_target=candidate.payoff.targets[0],
+        runner_policy="structure_trail",
+    )
+    book = CharterBook(
+        proof_r=0.5, giveback_cap_r=0.5, be_earn_r=1.5,
+        min_bars_before_breakeven=3, noise_floor_atr_mult=0.5,
+        noise_floor_fee_mult=1.0, round_trip_cost_fraction=0.0012,
+        manage_timeframe_seconds=180,
+    )
+    charter = resolve_management_charter(
+        spec, book, entry_price=100.0, stop_distance=2.0, invalidation_boundary=98.0,
+    )
+    assert charter is not None
+    document, digest = serialize_charter(charter), charter_digest(charter)
+    payload = json.loads(document)
+    assert payload["be_earn_r"] == spec.breakeven_min_r
+    assert payload["tp1_target"] is not None
+    assert payload["runner_policy"] == spec.runner_policy
+    path = tmp_path / "charter.sqlite3"
+    connection = sqlite3.connect(path)
+    try:
+        # Isolate the real marker writer; no execution events or runtime store.
+        with connection:
+            connection.execute(
+                "CREATE TABLE shadow_account_positions "
+                "(position_id TEXT PRIMARY KEY, charter_json TEXT, charter_digest TEXT)"
+            )
+            connection.execute(
+                "INSERT INTO shadow_account_positions (position_id) VALUES ('s2b')"
+            )
+            for kind, text in (("charter", document), ("charter_digest", digest)):
+                marker = PositionMarker("s2b", kind, NOW, text=text)
+                SqliteEffectStore._apply_position_marker(connection, marker)
+                SqliteEffectStore._apply_position_marker(connection, marker)
+                SqliteEffectStore._apply_position_marker(
+                    connection, replace(marker, text="must_not_replace_birth_value")
+                )
+    finally:
+        connection.close()
+    connection = sqlite3.connect(path)
+    try:
+        restored_document, restored_digest = connection.execute(
+            "SELECT charter_json, charter_digest FROM shadow_account_positions WHERE position_id='s2b'"
+        ).fetchone()
+    finally:
+        connection.close()
+    restored, reason = load_charter(
+        restored_document, noise_floor_atr_mult=book.noise_floor_atr_mult,
+    )
+    assert reason is None and restored is not None
+    assert restored.breakeven_min_r == spec.breakeven_min_r != book.be_earn_r
+    assert effective_be_earn_r(restored, book.be_earn_r) == spec.breakeven_min_r
+    assert restored.tp1_target == spec.tp1_target
+    assert restored.runner_policy == spec.runner_policy
+    assert serialize_charter(restored) == restored_document == document
+    assert charter_digest(restored) == restored_digest == digest
+    assert load_charter(None, noise_floor_atr_mult=book.noise_floor_atr_mult) == (None, None)
+    assert effective_be_earn_r(None, book.be_earn_r) == book.be_earn_r
+
+
 def test_runtime_target_policy_pushes_selection_to_the_next_structure():
     near = _level("near-runtime-fee", LevelRole.RESISTANCE, 103.30, 103.35, 103.40)
     far = _level("far-clearing-fee", LevelRole.RESISTANCE, 104.00, 104.05, 104.10)
