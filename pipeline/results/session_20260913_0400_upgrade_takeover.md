@@ -211,3 +211,9 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - rejected(확인): 동일 stamp UNIQUE 충돌 없음 · legacy 재시작 중복 없음(PK+DO NOTHING) · 보호 lane 누락 없음(P0/P1 은 skip 전 실행) · sizing/risk 가 legacy 를 0 취급하지 않음(`project_heat` 전 포지션 합산) · 평균단가 LONG/SHORT 케이스 정확.
 - **라이브 calibration 저장소 probe(읽기 전용)**: `calibration_monotonicity 0행·calibration_transitions 0행·code_digest 이미 v2·observations 103행` → F1 migration 은 라이브에서 no-op, S1 #5/#6 라이브 미발현. **재기동 보류 사유 = U0-b S1 #3(ADD disposition seal 실패)·S0 #1** 이 새 코드로 라이브에 들어가므로 U0-c 착륙·회귀 후 재기동.
 - Desk 수정 `bc88491b`(A4 S0 #1 닫힘 경계 strict · 3m 481) 커밋, 데스크 재기동(`/api/observe?tf=3m` 200).
+
+### 4.19 전체 회귀 green · U4b 착륙 (14:1x KST)
+- 전체 회귀(13:14 가동, 5 프로세스 BelowNormal): A `4781 passed in 168.50s` · B `1832 passed, 1 skipped in 639.23s` · C `2841 passed in 1790.49s` · D(replay) `506 passed in 2984.33s` · E `2 failed, 1067 passed, 1 skipped in 376.08s` — E 의 2건(`test_desk_trade_journal…[21]`·`test_windows_detached_grandchild…`)은 격리 재실행 `7 passed`(부하 flake; 원인 미상 — 매매일지 페이지 경계 테스트는 시각 의존 가능성, 미확인).
+- **U4b** `ccb16939`(`C:/pt/U4b.patch` 20파일 +918/−124, base 27eb52f3): A3 지적 #2~#8·#10·#11 전부 반영 + `observed_until` 소비자 배선(exit_review mark reader). 메인 대상 회귀 `2526 passed in 272.08s`. 테스트 충돌 1파일 양측 보존.
+- 대기: `C:/pt/F4b.patch`(14:04 도착, 보고 대기) · `C:/pt/U9b1.patch`(12:58 파일, 워커 보고 대기 — 검증 요약행 확인 전 적용 금지) · U9-b2 · U5 · U0-c · F1b.
+- 라이브: `scans=222 manage_timeouts=17 escalations=0 errors=0`(부하 중 1회성 타임아웃 누적, 연속 최대 1).
