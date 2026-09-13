@@ -345,26 +345,50 @@ def _average_entry_schedule(
 ) -> Tuple[Tuple[datetime, float], ...]:
     """The running average entry price and the instant each value took effect.
 
-    One entry per quantity-INCREASING fill (ENTRY/ADD), which is exactly where the reference price
-    of ``favorable_r`` moves; a REDUCE drops open quantity without touching the average entry, so
-    it contributes no basis change. Malformed fills (non-positive quantity/price) are skipped rather
-    than folded into an average they would corrupt.
+    One entry per quantity-INCREASING fill (ENTRY/ADD) — that is where the reference price of
+    ``favorable_r`` moves. A REDUCE does not move the basis, but it is NOT inert: it lowers the
+    REMAINING QUANTITY the next ADD is blended against. Folding entries alone left the reduced
+    quantity in the denominator, so a partial exit followed by an ADD reconstructed an average
+    entry that never existed (astra A2 #3, S0: ``ENTRY 2@100 -> REDUCE 1 -> ADD 1@130`` is 115,
+    not 110 — and at a mark of 115 the 110 basis fabricates +0.5R of favorable excursion on a flat
+    position, inflating MFE by exactly the basis error).
+
+    The accounting is the ledger's, not a second one: ``infra/trade_campaign_ledger``'s physical
+    average-cost walk over a parent's fills (the ``remaining_accounting_cost_cash`` semantics =
+    remaining quantity * this basis) folds an increase as ``(qty * basis + amount * price) /
+    (qty + amount)`` and subtracts quantity on a decrease while leaving ``basis`` untouched. Both
+    exit actions decrease exposure (REDUCE and the protective PROTECT close).
+
+    Remaining quantity FLOORS at zero. The ledger clamps the same quantity where it is consumed
+    (``max(0.0, open_qty)``); an over-exit is an inconsistent lifecycle, and without the floor here
+    the next ADD would divide by a negative denominator instead. Malformed fills (non-finite or
+    non-positive quantity, and for increases also price) are skipped rather than folded into an
+    average they would corrupt.
     """
     schedule: List[Tuple[datetime, float]] = []
     quantity = 0.0
-    notional = 0.0
+    basis = 0.0
     for fill in sorted(
-        (f for f in fills if f.action in (OrderAction.ENTRY, OrderAction.ADD)),
+        (
+            f
+            for f in fills
+            if f.action
+            in (OrderAction.ENTRY, OrderAction.ADD, OrderAction.REDUCE, OrderAction.PROTECT)
+        ),
         key=lambda f: (f.observed_at, f.event_id),
     ):
-        size, price = float(fill.quantity), float(fill.price)
+        size = float(fill.quantity)
         if not math.isfinite(size) or size <= 0.0:
             continue
+        if fill.action in (OrderAction.REDUCE, OrderAction.PROTECT):
+            quantity = max(0.0, quantity - size)
+            continue
+        price = float(fill.price)
         if not math.isfinite(price) or price <= 0.0:
             continue
+        basis = (quantity * basis + size * price) / (quantity + size)
         quantity += size
-        notional += size * price
-        schedule.append((fill.observed_at, notional / quantity))
+        schedule.append((fill.observed_at, basis))
     return tuple(schedule)
 
 

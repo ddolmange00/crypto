@@ -83,6 +83,10 @@ def _payload_json(candidate: GraduationCandidate) -> str:
         "proof_version": candidate.proof_version,
         "gate_failures": list(candidate.gate_failures),
         "evidence_digest": candidate.evidence_digest,
+        # U2-1 #2: WHICH unit the statistics sample and how many episodes were folded — proof
+        # content an approver must see (a ``position``/``mixed`` cell is not split-invariant).
+        "grain": candidate.grain,
+        "episode_count": candidate.episode_count,
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
@@ -295,6 +299,9 @@ def _candidate_from_row(row: sqlite3.Row) -> GraduationCandidate:
         proof_version=payload["proof_version"],
         gate_failures=tuple(payload["gate_failures"]),
         evidence_digest=payload["evidence_digest"],
+        # Proposals recorded before the grain label existed read back as the honest default.
+        grain=str(payload.get("grain", "unrecorded")),
+        episode_count=int(payload.get("episode_count", 0)),
     )
 
 

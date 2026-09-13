@@ -279,6 +279,34 @@ def test_proposals_round_trip_and_idempotent(tmp_path):
     assert stored[0].proposed_state == GraduationState.ARMED_TIERED.value
     assert stored[0].eligible is True
     assert stored[0].monotonicity_verified is True
+    # U2-1 #2 (F1 residual 1): the sample grain and the folded episode count are proof content the
+    # approval queue quotes — they must survive the store round trip, not read back as the default.
+    assert candidate.grain != "unrecorded" and candidate.episode_count >= 1
+    assert (stored[0].grain, stored[0].episode_count) == (candidate.grain, candidate.episode_count)
+
+
+def test_a_proposal_recorded_before_the_grain_label_reads_back_as_unrecorded(tmp_path):
+    """A payload written by the pre-grain code has no ``grain``/``episode_count`` keys — the reader
+    must return the honest defaults instead of failing the whole approval queue on a KeyError."""
+    import json
+    import sqlite3
+    cal_path = tmp_path / "calibration.sqlite3"
+    prop_path = tmp_path / "learning.sqlite3"
+    store = SqliteCalibrationStore(cal_path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1))
+    candidate = store.evaluate_graduation_candidates(as_of=NOW + timedelta(seconds=2))[0]
+    proposals = SqliteGraduationProposalStore(prop_path)
+    assert proposals.record(candidate, now=NOW + timedelta(seconds=2)) is True
+    with sqlite3.connect(prop_path) as raw:
+        row = raw.execute("SELECT proposal_key, payload_json FROM graduation_proposals").fetchone()
+        legacy = json.loads(row[1])
+        del legacy["grain"], legacy["episode_count"]
+        raw.execute("UPDATE graduation_proposals SET payload_json=? WHERE proposal_key=?",
+                    (json.dumps(legacy, sort_keys=True, separators=(",", ":")), row[0]))
+    stored = proposals.proposals(config_digest=store.config_digest, code_digest=store.code_digest)
+    assert len(stored) == 1
+    assert (stored[0].grain, stored[0].episode_count) == ("unrecorded", 0)
 
 
 def test_record_candidates_batch_returns_new_row_count(tmp_path):

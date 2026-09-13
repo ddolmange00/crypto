@@ -348,6 +348,13 @@ class GraduationCandidate:
     proof_version: str
     gate_failures: tuple[str, ...]
     evidence_digest: str
+    #: WHICH unit the statistics above sample — ``campaign`` / ``position`` / ``mixed`` / ``empty``
+    #: (U2-1 #2 S0). A ``position`` or ``mixed`` cell is not invariant to how a campaign was legged
+    #: and an approver must be able to see that. ``unrecorded`` is the honest value for a proposal
+    #: payload written before this label existed; the producer below always sets a real grain.
+    grain: str = "unrecorded"
+    #: Episodes the statistics were folded over (``observation_count`` counts ROWS).
+    episode_count: int = 0
 
     @property
     def cell_key(self) -> CellKey:
@@ -371,6 +378,40 @@ _CODE_DIGEST = "calibration-model-v2"
 _STALE_CONTRACT_ERROR = (
     "calibration contract rebound under an open store; refusing stale graduation write"
 )
+
+
+def _v1_data_digest(observations: Sequence[sqlite3.Row]) -> str:
+    """The ``calibration-model-v1`` sample digest — one payload entry per POSITION ROW.
+
+    Kept verbatim from the pre-episode fold (``77c8f00c^``) for ONE purpose: proving that a v1
+    proof's inputs are still exactly the rows this store holds before its conclusion is re-derived
+    under v2 math (#10). It is never used to judge anything — v1 evidence stays read-only.
+    """
+    payload = [
+        {
+            "closed_at": row["observed_at"],
+            "cluster": row["correlation_cluster"],
+            "cost_r": float(row["cost_r"]),
+            "net_r": float(row["net_r"]),
+            "opened_at": row["opened_at"],
+            "position_id": row["position_id"],
+            "source_event_ids": json.loads(row["source_event_ids"]),
+        }
+        for row in observations
+    ]
+    encoded = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+#: Superseded code digests this store knows how to VERIFY and carry forward, mapped to the sample
+#: digest each one computed. A digest that is not here has no reproducer, so its evidence cannot be
+#: proven to describe today's rows and the store still refuses to open (#10 — the brick is the
+#: correct protection; the migration is a named, verified exception to it, not an amnesty).
+_LEGACY_CODE_DIGEST_REPRODUCERS = {
+    "calibration-model-v1": _v1_data_digest,
+}
 
 
 def _config_digest(config: CalibrationConfig) -> str:
@@ -408,6 +449,44 @@ def _upper_order_statistic(values: Sequence[float], quantile: float) -> float:
     return ordered[max(0, index)]
 
 
+#: The two sample units a cell can be measured on, and the honest label for a cell that holds
+#: both. GRAIN IS NOT A DIAL — it is a FACT about the rows: a position whose campaign relation was
+#: recorded is measured as part of that campaign, one with no recorded relation is measured as
+#: itself. Publishing the label is what keeps the un-attributed case honest instead of silent: a
+#: ``position``-grain mean is NOT split-invariant, and a consumer must be able to see that without
+#: re-deriving anything (U2-1 #2 S0 — "do not fix by relaxing").
+GRAIN_CAMPAIGN = "campaign"
+GRAIN_POSITION = "position"
+GRAIN_MIXED = "mixed"
+GRAIN_EMPTY = "empty"
+
+
+@dataclass(frozen=True)
+class _CampaignRelation:
+    """The recorded campaign relation at one knowledge cut."""
+
+    episode_by_position: Mapping[str, str]
+    parents_by_campaign: Mapping[str, frozenset[str]]
+    conflicted_positions: frozenset[str]
+    #: Parents the relation itself reports as having taken NO fill. A bound-but-never-filled leg
+    #: has no exposure to close, so it is not an unresolved leg and must not hold its campaign out
+    #: of the sample forever. A layer shape that does not report fills at all is NOT listed here —
+    #: absent evidence stays fail-closed.
+    unfilled_parents: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class _FoldDecision:
+    """Whether a position can be folded now — and when it cannot, whether waiting would help."""
+
+    state: str  # "foldable" | "open" | "ineligible"
+    reason: str
+    #: The birth ``(CellKey, correlation_cluster)`` this position resolved to, present exactly when
+    #: ``state == "foldable"``. Carried rather than recomputed so the admission rule and the write
+    #: loop can never disagree about which cell owns the row.
+    attribution: tuple[CellKey, str] | None = None
+
+
 @dataclass(frozen=True)
 class _CellEpisode:
     """One CAMPAIGN EPISODE — the unit every cell statistic is a sample OF (U2-1 S0).
@@ -435,6 +514,11 @@ class _CellEpisode:
     observed_at: str
     available_at: str
     correlation_cluster: str
+    #: ``campaign`` when the member rows carry a recorded campaign relation at this cut,
+    #: ``position`` when they do not (including a campaign whose members could not be re-summed
+    #: for want of their risk denominators — the aggregation did not happen, so the label may not
+    #: claim it did).
+    grain: str = GRAIN_POSITION
 
 
 @dataclass(frozen=True)
@@ -450,6 +534,11 @@ class _CalibrationStats:
     cost_r_tail: float
     shrunk_net_r: float
     shrunk_lcb: float
+    #: WHICH unit these numbers are a sample of — ``campaign`` / ``position`` / ``mixed``. A
+    #: ``position`` or ``mixed`` cell is not split-invariant, and saying so is the contract.
+    grain: str = GRAIN_POSITION
+    #: Episodes folded (NOT observation rows) — the n the grain refers to.
+    episode_count: int = 0
 
 
 class ShadowFillReader(Protocol):
@@ -508,6 +597,7 @@ class SqliteCalibrationStore:
         self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._reported_birth_rejections: set[str] = set()
         self._reported_episode_degradations: set[str] = set()
+        self._reported_incomplete_campaigns: set[str] = set()
         self._capture_coordinator = (
             None
             if capture_manifest is None
@@ -557,6 +647,38 @@ class SqliteCalibrationStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_calibration_outcome_revision_cut
                     ON calibration_outcome_revisions_v2 (position_id, available_at, written_at);
+                -- AVAILABILITY-STAMPED SUPPLEMENTS (U2-1 #1 S0, 2026-09-13 — additive).
+                -- ``risk_cash``/``episode_id`` can become knowable AFTER the observation row was
+                -- written (the campaign relation is recorded by another plane and read at a later
+                -- fold cut). Writing them back onto the row kept the row's original
+                -- ``available_at``, so knowledge that arrived at T2 silently rewrote what a T1
+                -- query answered — two independent samples averaging 0R became one 0.8R campaign
+                -- episode AT T1. A supplement carries its OWN availability and is applied only to
+                -- cuts at or after it, so every past answer stays the answer that was true then.
+                CREATE TABLE IF NOT EXISTS calibration_observation_supplements_v1 (
+                    supplement_id TEXT PRIMARY KEY,
+                    position_id TEXT NOT NULL,
+                    episode_id TEXT,
+                    risk_cash REAL,
+                    available_at TEXT NOT NULL,
+                    written_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_calibration_observation_supplement_cut
+                    ON calibration_observation_supplements_v1 (position_id, available_at);
+                -- Receipt of a verified legacy-code-digest migration (#10 S1). One row per
+                -- accepted migration; the absence of a row is itself evidence that a store's
+                -- evidence was never re-derived.
+                CREATE TABLE IF NOT EXISTS calibration_code_migrations_v1 (
+                    migration_id TEXT PRIMARY KEY,
+                    from_code_digest TEXT NOT NULL,
+                    to_code_digest TEXT NOT NULL,
+                    migrated_at TEXT NOT NULL,
+                    proofs_verified INTEGER NOT NULL,
+                    proofs_derived INTEGER NOT NULL,
+                    transitions_verified INTEGER NOT NULL,
+                    transitions_derived INTEGER NOT NULL,
+                    receipt_json TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS calibration_monotonicity (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     strategy_id TEXT NOT NULL,
@@ -654,6 +776,30 @@ class SqliteCalibrationStore:
                 "CREATE INDEX IF NOT EXISTS idx_calibration_observation_episode "
                 "ON calibration_observations (episode_id)"
             )
+            # EVIDENCE NAMESPACE (#10 S1, additive). ``calibration_transitions`` always carried the
+            # code digest it was computed under; the proof table did not, so a v1 proof and its v2
+            # re-derivation were indistinguishable rows. Existing rows are stamped with the digest
+            # the store CURRENTLY declares — they were written under it by definition — and every
+            # read below is namespaced, so a migration can keep superseded evidence without it ever
+            # being read as current.
+            monotonicity_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(calibration_monotonicity)"
+                )
+            }
+            if "code_digest" not in monotonicity_columns:
+                connection.execute(
+                    "ALTER TABLE calibration_monotonicity ADD COLUMN code_digest TEXT"
+                )
+            declared = connection.execute(
+                "SELECT value FROM calibration_metadata WHERE key = ?",
+                ("calibration_code_digest",),
+            ).fetchone()
+            connection.execute(
+                "UPDATE calibration_monotonicity SET code_digest = ? WHERE code_digest IS NULL",
+                (_CODE_DIGEST if declared is None else declared["value"],),
+            )
             self._bind_store_contract(connection)
 
     @staticmethod
@@ -720,6 +866,22 @@ class SqliteCalibrationStore:
             "calibration_config_digest": self._config_digest,
         }
         committed = self._committed_evidence_count(connection)
+        migrated_code_digest = False
+        if committed:
+            stored_code = connection.execute(
+                "SELECT value FROM calibration_metadata WHERE key = ?",
+                ("calibration_code_digest",),
+            ).fetchone()
+            if stored_code is not None and stored_code["value"] != _CODE_DIGEST:
+                # A store holding real proofs under superseded math must not simply rebind (its
+                # evidence would silently be read as current) and must not simply brick either (a
+                # live runtime then cannot boot at all). Verify that today's rows still reproduce
+                # every legacy proof's inputs, carry the conclusions forward into this version's
+                # namespace, leave the old evidence untouched, and only then let the rebind below
+                # proceed. A failure raises with the missing input named (#10).
+                migrated_code_digest = self._migrate_legacy_code_digest(
+                    connection, from_digest=str(stored_code["value"])
+                )
         for key, value in expected.items():
             existing = connection.execute(
                 "SELECT value FROM calibration_metadata WHERE key = ?", (key,)
@@ -735,16 +897,20 @@ class SqliteCalibrationStore:
                 )
             elif existing["value"] != value:
                 label = "config" if key.endswith("config_digest") else "code"
-                if committed:
+                if committed and not (label == "code" and migrated_code_digest):
                     raise ValueError(f"calibration {label} digest mismatch")
                 # Nothing was ever committed under the stored digest, so it attests to nothing and a
                 # re-theorised dial must not make the runtime unbootable (C3 raised the per-cell
                 # floor 20 -> 100 against a live store holding observations but zero proofs). The
                 # instant any proof or transition exists the digest is load-bearing again and the
-                # branch above refuses. Loud, not silent: the rebind is a warning in the log.
+                # branch above refuses unless a verified migration has just carried that evidence
+                # forward. Loud, not silent: the rebind is a warning in the log.
                 logger.warning(
-                    "calibration %s digest rebound (no graduation evidence committed): %s -> %s",
+                    "calibration %s digest rebound (%s): %s -> %s",
                     label,
+                    "migrated committed evidence"
+                    if label == "code" and migrated_code_digest
+                    else "no graduation evidence committed",
                     existing["value"],
                     value,
                 )
@@ -752,6 +918,234 @@ class SqliteCalibrationStore:
                     "UPDATE calibration_metadata SET value = ? WHERE key = ?",
                     (value, key),
                 )
+
+    def _migrate_legacy_code_digest(
+        self, connection: sqlite3.Connection, *, from_digest: str
+    ) -> bool:
+        """Carry committed evidence from a superseded code digest into this version's namespace.
+
+        Three properties, in this order, or nothing happens at all:
+
+        1. **VERIFIED.** Every legacy proof and transition names a cut and the sample digest it was
+           computed over. Each is recomputed from the rows this store holds NOW, with the legacy
+           version's own digest function. A single mismatch aborts with the input named — the
+           store keeps refusing to open rather than re-deriving a conclusion from inputs that are
+           not the ones the evidence was about.
+        2. **NON-DESTRUCTIVE.** Legacy rows are never updated or deleted. They stay queryable under
+           their own ``code_digest`` and are invisible to every current read.
+        3. **RE-DERIVED, NOT COPIED.** The v2 conclusion is recomputed by this version's math on
+           the same cut. A cell the owner armed stays armed only if the CURRENT gates still pass;
+           otherwise it lands DEMOTED. Demotion is the conservative direction and needs no
+           approval, while no automatic path may ARM a cell the owner never approved — a legacy
+           DEMOTED/absent state is therefore never promoted here.
+
+        Returns ``False`` when the stored digest has no registered reproducer, leaving the caller
+        to refuse exactly as before.
+        """
+        reproduce = _LEGACY_CODE_DIGEST_REPRODUCERS.get(from_digest)
+        if reproduce is None:
+            return False
+        proofs = connection.execute(
+            "SELECT * FROM calibration_monotonicity WHERE code_digest = ? "
+            "ORDER BY id",
+            (from_digest,),
+        ).fetchall()
+        transitions = connection.execute(
+            "SELECT * FROM calibration_transitions WHERE code_digest = ? ORDER BY id",
+            (from_digest,),
+        ).fetchall()
+        if not proofs and not transitions:
+            return False
+
+        def cell_of(row: sqlite3.Row) -> CellKey:
+            return CellKey(
+                row["strategy_id"], row["regime"], Side(row["side"]), row["style"]
+            )
+
+        def verify(row: sqlite3.Row, kind: str, cut_column: str) -> None:
+            cell_key = cell_of(row)
+            cut = datetime.fromisoformat(row[cut_column])
+            observations = self._observations(connection, cell_key, cut)
+            actual = reproduce(observations)
+            if actual != row["data_digest"]:
+                raise ValueError(
+                    f"calibration {from_digest} evidence cannot be re-derived under "
+                    f"{_CODE_DIGEST}: missing input for the {kind} of cell "
+                    f"{row['strategy_id']}/{row['regime']}/{row['side']}/{row['style']} "
+                    f"at {row[cut_column]} — the {len(observations)} observation row(s) this "
+                    f"store holds at that cut digest to {actual}, but the committed proof binds "
+                    f"{row['data_digest']}. Restore the observations that proof was computed over "
+                    "before upgrading."
+                )
+
+        for proof in proofs:
+            verify(proof, "monotonicity proof", "data_as_of")
+        for transition in transitions:
+            verify(transition, "graduation transition", "observed_at")
+
+        # Each legacy proof carries TWO clocks: ``data_as_of`` (the sample it judged) and
+        # ``observed_at`` (when it was recorded). The re-derivation must reuse BOTH — recomputing
+        # at ``observed_at`` would silently judge a LATER, possibly larger sample than the evidence
+        # being carried forward was ever about.
+        cuts: dict[tuple[str, str, str, str], set[tuple[str, str]]] = {}
+        for proof in proofs:
+            cuts.setdefault(self._key_values(cell_of(proof)), set()).add(
+                (proof["data_as_of"], proof["observed_at"])
+            )
+        derived_proofs = 0
+        for key_values, proof_cuts in cuts.items():
+            cell_key = CellKey(key_values[0], key_values[1], Side(key_values[2]), key_values[3])
+            for data_as_of, observed_at in sorted(proof_cuts):
+                cut = datetime.fromisoformat(data_as_of)
+                observations = self._observations(connection, cell_key, cut)
+                data_digest = self._data_digest(observations)
+                monotonic = self._walk_forward_monotonic(observations)
+                stats = self._statistics(observations)
+                eligible = (
+                    monotonic
+                    and stats is not None
+                    and stats.n_eff >= self._config.minimum_cell_n_eff
+                    and stats.shrunk_net_r >= self._config.band_c_min
+                    and stats.shrunk_lcb > 0
+                )
+                evidence_digest = self._proof_evidence_digest(
+                    cell_key=cell_key,
+                    data_digest=data_digest,
+                    monotonicity_verified=monotonic,
+                    eligible=eligible,
+                    proposed_state=(
+                        GraduationState.ARMED_TIERED.value
+                        if eligible
+                        else GraduationState.DEMOTED.value
+                    ),
+                )
+                cursor = connection.execute(
+                    """
+                    INSERT OR IGNORE INTO calibration_monotonicity (
+                        strategy_id, regime, side, style,
+                        verified, data_as_of, data_digest, observed_at, evidence_digest,
+                        code_digest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        *key_values,
+                        int(monotonic),
+                        data_as_of,
+                        data_digest,
+                        observed_at,
+                        evidence_digest,
+                        _CODE_DIGEST,
+                    ),
+                )
+                derived_proofs += cursor.rowcount
+        derived_transitions = 0
+        latest_legacy: dict[tuple[str, str, str, str], sqlite3.Row] = {}
+        for transition in transitions:
+            latest_legacy[self._key_values(cell_of(transition))] = transition
+        for key_values, transition in latest_legacy.items():
+            if transition["state"] not in (
+                GraduationState.ARMED_TIERED.value,
+                GraduationState.DEMOTED.value,
+            ):
+                continue
+            cell_key = CellKey(key_values[0], key_values[1], Side(key_values[2]), key_values[3])
+            cut = datetime.fromisoformat(transition["observed_at"])
+            proof = self._latest_monotonicity(connection, cell_key, cut)
+            observations = self._observations(connection, cell_key, cut)
+            data_digest = self._data_digest(observations)
+            stats = self._statistics(observations)
+            still_eligible = (
+                proof is not None
+                and bool(proof["verified"])
+                and proof["data_digest"] == data_digest
+                and stats is not None
+                and stats.n_eff >= self._config.minimum_cell_n_eff
+                and stats.shrunk_net_r >= self._config.band_c_min
+                and stats.shrunk_lcb > 0
+            )
+            state = (
+                GraduationState.ARMED_TIERED.value
+                if transition["state"] == GraduationState.ARMED_TIERED.value
+                and still_eligible
+                else GraduationState.DEMOTED.value
+            )
+            cursor = connection.execute(
+                """
+                INSERT OR IGNORE INTO calibration_transitions (
+                    strategy_id, regime, side, style,
+                    state, observed_at, evidence_digest,
+                    code_digest, data_digest, config_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    *key_values,
+                    state,
+                    transition["observed_at"],
+                    transition["evidence_digest"]
+                    if proof is None
+                    else proof["evidence_digest"],
+                    _CODE_DIGEST,
+                    data_digest,
+                    self._config_digest,
+                ),
+            )
+            derived_transitions += cursor.rowcount
+            if state != transition["state"]:
+                logger.warning(
+                    "calibration cell %s/%s/%s/%s was %s under %s and does not pass the %s "
+                    "gates on the same cut - carried forward as %s",
+                    *key_values,
+                    transition["state"],
+                    from_digest,
+                    _CODE_DIGEST,
+                    state,
+                )
+        migrated_at = self._knowledge_clock()
+        _aware(migrated_at, "knowledge_clock")
+        receipt = {
+            "config_digest": self._config_digest,
+            "from_code_digest": from_digest,
+            "migrated_at": _timestamp(migrated_at),
+            "proofs_derived": derived_proofs,
+            "proofs_verified": len(proofs),
+            "to_code_digest": _CODE_DIGEST,
+            "transitions_derived": derived_transitions,
+            "transitions_verified": len(transitions),
+        }
+        receipt_json = json.dumps(
+            receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+        )
+        connection.execute(
+            """
+            INSERT OR IGNORE INTO calibration_code_migrations_v1 (
+                migration_id, from_code_digest, to_code_digest, migrated_at,
+                proofs_verified, proofs_derived, transitions_verified, transitions_derived,
+                receipt_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                hashlib.sha256(receipt_json.encode()).hexdigest(),
+                from_digest,
+                _CODE_DIGEST,
+                _timestamp(migrated_at),
+                len(proofs),
+                derived_proofs,
+                len(transitions),
+                derived_transitions,
+                receipt_json,
+            ),
+        )
+        logger.warning(
+            "calibration evidence migrated %s -> %s: verified %d proof(s) and %d transition(s), "
+            "derived %d proof(s) and %d transition(s); legacy rows retained read-only",
+            from_digest,
+            _CODE_DIGEST,
+            len(proofs),
+            len(transitions),
+            derived_proofs,
+            derived_transitions,
+        )
+        return True
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self._path, timeout=30.0)
@@ -860,36 +1254,53 @@ class SqliteCalibrationStore:
         return "unknown_birth_attribution_failure"
 
     @staticmethod
-    def _campaign_episode_ids(
+    def _campaign_relation(
         reader: ShadowFillReader, *, as_of: datetime
-    ) -> dict[str, str]:
-        """``{position_id: trade_campaign_id}`` at ``as_of`` - the fold's aggregation grain.
+    ) -> "_CampaignRelation":
+        """The recorded campaign relation at ``as_of`` — the fold's aggregation grain AND its unit.
 
         OPTIONAL CAPABILITY, not a new dependency: the production reader IS the effect store
         (``app/bootstrap.py`` passes ``shadow_fill_reader=effect_store``), which owns the recorded
         campaign relation through ``read_trade_campaigns``; a reader without it (every unit
-        assembly, and a runtime whose campaign tables were never installed) yields an empty map and
-        the grain degrades to "one position = one episode", which is exactly the pre-slice fold.
-        The projection is read at the SAME ``as_of`` cut as the fills, so a campaign edge that was
-        not yet visible cannot retro-group an older observation.
+        assembly, and a runtime whose campaign tables were never installed) yields an empty
+        relation and every position is its own episode at an explicitly labelled ``position``
+        grain, which is exactly the pre-slice fold. The projection is read at the SAME ``as_of``
+        cut as the fills, so a campaign edge that was not yet visible cannot retro-group an older
+        observation.
 
-        A position claimed by two campaigns is corruption of a physical relation, so it is DROPPED
-        from the map (that position stays its own episode) rather than being assigned to whichever
-        campaign was read first.
+        ``parents`` carries the campaign's FULL declared membership, including parents that have
+        not closed (or have not filled at all). The sample unit is the whole campaign, so knowing
+        who is missing is what makes "all parents or none" decidable (U2-1 #2 S0) — folding only
+        the legs that happened to close first samples the campaign's early exits, not the campaign.
+
+        A position claimed by two campaigns is corruption of a physical relation. It is NOT
+        demoted to its own episode (that would silently publish a campaign leg as an independent
+        sample); it is dropped from the attribution and both claiming campaigns lose coverage, so
+        every affected row stays out until the relation is repaired.
         """
         read = getattr(reader, "read_trade_campaigns", None)
         if read is None:
-            return {}
+            return _CampaignRelation({}, {}, frozenset())
         mapping: dict[str, str] = {}
+        parents: dict[str, set[str]] = {}
         conflicts: set[str] = set()
+        # parent -> per-layer fill evidence: True (this layer reports fills), False (it reports
+        # none), None (the layer shape does not say, so nothing may be concluded).
+        fill_evidence: dict[str, list[bool | None]] = {}
         for campaign in read(as_of=as_of):
             campaign_id = campaign.get("trade_campaign_id")
             if not isinstance(campaign_id, str) or not campaign_id.strip():
                 continue
+            members = parents.setdefault(campaign_id, set())
             for layer in campaign.get("layers", ()) or ():
                 parent = layer.get("parent_position_id")
                 if not isinstance(parent, str) or not parent.strip():
                     continue
+                members.add(parent)
+                fill_ids = layer.get("fill_ids", None)
+                fill_evidence.setdefault(parent, []).append(
+                    None if fill_ids is None else bool(fill_ids)
+                )
                 existing = mapping.get(parent)
                 if existing is not None and existing != campaign_id:
                     conflicts.add(parent)
@@ -897,11 +1308,177 @@ class SqliteCalibrationStore:
         for parent in conflicts:
             logger.warning(
                 "calibration episode grain: position %s is claimed by more than one campaign - "
-                "folded as its own episode",
+                "excluded from the sample until the relation is repaired",
                 parent,
             )
             mapping.pop(parent, None)
-        return mapping
+        return _CampaignRelation(
+            episode_by_position=mapping,
+            parents_by_campaign={
+                campaign_id: frozenset(members)
+                for campaign_id, members in parents.items()
+            },
+            conflicted_positions=frozenset(conflicts),
+            # No layer reports a fill and every layer DID report (no unknowns) -> the parent never
+            # took exposure. Any unknown leaves the parent off this list (fail-closed).
+            unfilled_parents=frozenset(
+                parent
+                for parent, evidence in fill_evidence.items()
+                if evidence and all(item is False for item in evidence)
+            ),
+        )
+
+    def _fold_decision(
+        self, position_id: str, position_fills: Sequence[ShadowFillRecord]
+    ) -> "_FoldDecision":
+        """Can this position be folded into a cell right now, and if not, is it OPEN or UNUSABLE?
+
+        Single SSOT for the fold's admission rules, because the campaign gate and the capture
+        expectation both have to agree with the write loop about who is in this fold — a position
+        the gate excludes must not leave a dangling capture attempt behind.
+
+        ``open`` means "not finished yet, ask again later" (still exposed, or an exit whose venue
+        settlement has not landed). ``ineligible`` means "this outcome can never be a clean sample"
+        (a policy exclusion, a broken lifecycle, missing economics, unusable birth attribution).
+        The distinction is what lets a campaign wait for a running leg while refusing outright when
+        a leg can never be measured.
+        """
+        entries = tuple(
+            fill
+            for fill in position_fills
+            if fill.action in (OrderAction.ENTRY, OrderAction.ADD)
+        )
+        exits = tuple(
+            fill
+            for fill in position_fills
+            if fill.action in (OrderAction.REDUCE, OrderAction.PROTECT)
+        )
+        # B3-① (aibrain 측정위생, 2026-07-27): a position closed by a SYSTEM event is not evidence
+        # about the SETUP's edge — an operational trigger closes winners and losers alike, so
+        # folding it poisons the cell the graduation gate reads. SSOT set (안전 F2): kill flatten +
+        # the venue/observation-health flatten. NOT in the set: LIQUIDATION_IMMINENT (a real setup
+        # failure — excluding it would bias cells upward). Legacy rows (close_reason None) stay
+        # INCLUDED — byte-identical history; the filter bites only on lineage-carrying fills.
+        if any(fill.close_reason in _SYSTEM_CLOSE_REASONS for fill in exits):
+            # quant D-①: a POLICY exclusion (unlike the integrity skips below) must be countable —
+            # kill trips on loss thresholds, so the excluded set is loss-biased and the cell
+            # cohort's representativeness needs this audit trail.
+            return _FoldDecision("ineligible", "system_close")
+        if not entries:
+            return _FoldDecision("ineligible", "no_entry_fill")
+        entry_quantity = sum(fill.quantity for fill in entries)
+        if entry_quantity <= 0:
+            return _FoldDecision("ineligible", "non_positive_entry_quantity")
+        if not exits:
+            return _FoldDecision("open", "no_exit_fill")
+        exit_quantity = sum(fill.quantity for fill in exits)
+        # Shared closure tolerance (learn/attribution.py) — under-exit means the position is still
+        # open; over-exit means an inconsistent lifecycle. Either way it must never bias cell
+        # statistics, but only the first one can be cured by waiting.
+        if not quantity_reconciles(exit_quantity, entry_quantity):
+            if exit_quantity < entry_quantity:
+                return _FoldDecision("open", "exit_quantity_incomplete")
+            return _FoldDecision("ineligible", "over_exit")
+        if any(not fill.funding_complete for fill in exits):
+            return _FoldDecision("open", "funding_incomplete")
+        if any(
+            fill.net_r is None
+            or fill.net_pnl is None
+            or not math.isfinite(fill.initial_risk_cash)
+            or fill.initial_risk_cash <= 0
+            for fill in exits
+        ):
+            return _FoldDecision("ineligible", "missing_exit_economics")
+        birth_attribution = self._birth_attribution(list(position_fills))
+        if birth_attribution is None:
+            reason = self._birth_attribution_failure(list(position_fills))
+            if position_id not in self._reported_birth_rejections:
+                logger.warning(
+                    "calibration_birth_attribution_rejected position_id=%s reason=%s",
+                    position_id,
+                    reason,
+                )
+                self._reported_birth_rejections.add(position_id)
+            return _FoldDecision("ineligible", reason)
+        return _FoldDecision("foldable", "foldable", birth_attribution)
+
+    def _campaign_blocked_positions(
+        self,
+        relation: "_CampaignRelation",
+        decisions: Mapping[str, "_FoldDecision"],
+    ) -> frozenset[str]:
+        """Positions held out because their CAMPAIGN is not yet a complete, covered sample.
+
+        A campaign enters the sample only when every parent it declares is foldable in this very
+        fold — all of it or none of it. Two failure modes, deliberately reported differently:
+
+        * ``open`` — a parent is still running (or has not filled yet). Normal and transient: the
+          campaign folds whole at the cut its last parent closes, so this is a WAIT, not a drop.
+        * ``coverage`` — a parent closed but can never be measured (policy exclusion, broken
+          lifecycle, missing economics). The campaign's realized cash can never be attributed in
+          full, so folding the survivors would publish a partial campaign as a whole one.
+
+        SCOPE: this gate decides what gets RECORDED. A row folded before any campaign claimed it is
+        already a recorded point-in-time fact and is not retracted when a relation arrives later —
+        un-recording it would be the same defect as the ``COALESCE`` backfill, a later fact
+        rewriting an earlier answer. Such a row stays in the sample at an explicitly ``position``
+        grain until its campaign completes. The ordering is narrow in production because
+        ``infra/trade_campaign_ledger.bind_campaign_order`` writes the layer at order binding, i.e.
+        before the fill this fold reads.
+        """
+        blocked: set[str] = set(relation.conflicted_positions)
+        for campaign_id, parents in relation.parents_by_campaign.items():
+            present = {
+                parent for parent in parents if decisions.get(parent) is not None
+            }
+            if not present:
+                continue  # nothing of this campaign is in this fold at all
+            # A parent the relation reports no fills for never took exposure, so it is not an
+            # unresolved leg; anything else absent from this fold IS one.
+            missing = parents - present - relation.unfilled_parents
+            unusable = {
+                parent
+                for parent in present
+                if decisions[parent].state == "ineligible"
+                # A parent two campaigns both claim cannot be attributed to EITHER of them, so
+                # both lose coverage — otherwise the siblings would fold as a campaign that is
+                # silently missing a leg, which is the same partial-campaign defect.
+                or parent in relation.conflicted_positions
+            }
+            waiting = {
+                parent for parent in present if decisions[parent].state == "open"
+            }
+            if not missing and not unusable and not waiting:
+                continue
+            blocked |= present
+            if unusable:
+                marker = f"{campaign_id}:coverage"
+                if marker not in self._reported_incomplete_campaigns:
+                    self._reported_incomplete_campaigns.add(marker)
+                    logger.warning(
+                        "calibration campaign %s excluded from the sample: %d of %d parents "
+                        "cannot be measured (%s) - a partial campaign is not a campaign outcome",
+                        campaign_id,
+                        len(unusable),
+                        len(parents),
+                        ", ".join(
+                            sorted(
+                                "claimed_by_multiple_campaigns"
+                                if parent in relation.conflicted_positions
+                                else decisions[parent].reason
+                                for parent in unusable
+                            )
+                        ),
+                    )
+            else:
+                logger.debug(
+                    "calibration campaign %s not yet complete: %d parent(s) still open, "
+                    "%d not present at this cut",
+                    campaign_id,
+                    len(waiting),
+                    len(missing),
+                )
+        return frozenset(blocked)
 
     def refresh_from_shadow_fills(
         self, reader: ShadowFillReader, *, as_of: datetime
@@ -1036,6 +1613,65 @@ class SqliteCalibrationStore:
         )
         return revision_id, economics_digest, True
 
+    @staticmethod
+    def _append_observation_supplement(
+        connection: sqlite3.Connection,
+        *,
+        position_id: str,
+        existing: sqlite3.Row,
+        risk_cash: float,
+        episode_id: str | None,
+        available_at: datetime,
+    ) -> bool:
+        """Append the grain facts this row still lacks, stamped with when they became knowable.
+
+        Only BLANKS are supplemented: a value already on the row (or already supplied by an
+        earlier supplement carrying the same content) is never revised, so the store keeps its
+        write-once grain semantics while the PIT answer at every cut stays the answer that was true
+        at that cut.
+
+        ``supplement_id`` is the content hash, so re-folding the same knowledge is an exact no-op
+        (``INSERT OR IGNORE``) rather than a fresh stamp that would creep the availability forward
+        on every tick.
+        """
+        supplement_risk = (
+            None if _row_optional(existing, "risk_cash") is not None else risk_cash
+        )
+        supplement_episode = (
+            None if _row_optional(existing, "episode_id") is not None else episode_id
+        )
+        if supplement_risk is None and supplement_episode is None:
+            return False
+        supplement_id = hashlib.sha256(
+            json.dumps(
+                {
+                    "episode_id": supplement_episode,
+                    "position_id": position_id,
+                    "risk_cash": supplement_risk,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+        stamp = _timestamp(available_at)
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO calibration_observation_supplements_v1 (
+                supplement_id, position_id, episode_id, risk_cash, available_at, written_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                supplement_id,
+                position_id,
+                supplement_episode,
+                supplement_risk,
+                stamp,
+                stamp,
+            ),
+        )
+        return cursor.rowcount > 0
+
     @classmethod
     def _capture_eligible(cls, position_fills: Sequence[ShadowFillRecord]) -> bool:
         entries = tuple(
@@ -1077,17 +1713,32 @@ class SqliteCalibrationStore:
             and fill.available_at is not None
             and fill.available_at <= as_of
         )
-        episode_ids = self._campaign_episode_ids(reader, as_of=as_of)
+        relation = self._campaign_relation(reader, as_of=as_of)
+        episode_ids = relation.episode_by_position
         grouped: dict[str, list[ShadowFillRecord]] = {}
         for fill in fills:
             _aware(fill.observed_at, "fill observed_at")
             grouped.setdefault(fill.position_id, []).append(fill)
         for position_fills in grouped.values():
             position_fills.sort(key=lambda item: (item.observed_at, item.event_id))
+        # CAMPAIGN-LEVEL ADMISSION (U2-1 #2 S0) — decided BEFORE anything is written or expected.
+        # The sample unit is the whole campaign, so a campaign that is not yet complete-and-covered
+        # contributes none of its legs; the capture coordinator must agree, or a held-back position
+        # would leave a capture attempt open that this fold never reconciles.
+        decisions = {
+            position_id: self._fold_decision(position_id, position_fills)
+            for position_id, position_fills in grouped.items()
+        }
+        blocked = self._campaign_blocked_positions(relation, decisions)
+        excluded_system_closes = sum(
+            1
+            for decision in decisions.values()
+            if decision.reason == "system_close"
+        )
         capture_expectations: dict[str, CaptureExpectation] = {}
         if self._capture_coordinator is not None:
             for position_id, position_fills in grouped.items():
-                if not self._capture_eligible(position_fills):
+                if position_id in blocked or not self._capture_eligible(position_fills):
                     continue
                 source_ids_json = json.dumps(
                     [fill.event_id for fill in position_fills], separators=(",", ":")
@@ -1104,70 +1755,30 @@ class SqliteCalibrationStore:
                 )
 
         inserted = 0
-        excluded_system_closes = 0
         touched_keys: set[CellKey] = set()
         capture_receipts: list[CaptureReceipt] = []
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 for position_id, position_fills in grouped.items():
+                    decision = decisions[position_id]
+                    if (
+                        decision.state != "foldable"
+                        or decision.attribution is None
+                        or position_id in blocked
+                    ):
+                        continue
                     entries = tuple(
                         fill
                         for fill in position_fills
                         if fill.action in (OrderAction.ENTRY, OrderAction.ADD)
                     )
-                    entry_quantity = sum(fill.quantity for fill in entries)
                     exits = tuple(
                         fill
                         for fill in position_fills
                         if fill.action in (OrderAction.REDUCE, OrderAction.PROTECT)
                     )
-                    # B3-① (aibrain 측정위생, 2026-07-27): a position closed by a SYSTEM event is
-                    # not evidence about the SETUP's edge — an operational trigger closes winners
-                    # and losers alike, so folding it poisons the cell the graduation gate reads.
-                    # SSOT set (안전 F2): kill flatten + the venue/observation-health flatten. NOT
-                    # in the set: LIQUIDATION_IMMINENT (a real setup failure — excluding it would
-                    # bias cells upward). Legacy rows (close_reason None) stay INCLUDED —
-                    # byte-identical history; the filter bites only on lineage-carrying fills.
-                    if any(
-                        fill.close_reason in _SYSTEM_CLOSE_REASONS for fill in exits
-                    ):
-                        # quant D-①: a POLICY exclusion (unlike the integrity skips above) must be
-                        # countable — kill trips on loss thresholds, so the excluded set is loss-
-                        # biased and the cell cohort's representativeness needs this audit trail.
-                        excluded_system_closes += 1
-                        continue
-                    exit_quantity = sum(fill.quantity for fill in exits)
-                    if (
-                        entry_quantity <= 0
-                        # Shared closure tolerance (learn/attribution.py) — under-exit means the
-                        # position is still open; over-exit means an inconsistent lifecycle. Either
-                        # way it must never bias cell statistics.
-                        or not quantity_reconciles(exit_quantity, entry_quantity)
-                        or not exits
-                        or not entries
-                        or any(not fill.funding_complete for fill in exits)
-                        or any(
-                            fill.net_r is None
-                            or fill.net_pnl is None
-                            or not math.isfinite(fill.initial_risk_cash)
-                            or fill.initial_risk_cash <= 0
-                            for fill in exits
-                        )
-                    ):
-                        continue
-                    birth_attribution = self._birth_attribution(position_fills)
-                    if birth_attribution is None:
-                        if position_id not in self._reported_birth_rejections:
-                            reason = self._birth_attribution_failure(position_fills)
-                            logger.warning(
-                                "calibration_birth_attribution_rejected position_id=%s reason=%s",
-                                position_id,
-                                reason,
-                            )
-                            self._reported_birth_rejections.add(position_id)
-                        continue
-                    cell_key, correlation_cluster = birth_attribution
+                    cell_key, correlation_cluster = decision.attribution
                     touched_keys.add(cell_key)
                     total_risk_cash = sum(fill.initial_risk_cash for fill in exits)
                     if any(
@@ -1291,19 +1902,19 @@ class SqliteCalibrationStore:
                         else:
                             # The row is proven identical on every immutable fact above, so the
                             # risk denominator recomputed here IS the one its stored ``net_r`` was
-                            # divided by - filling it in is recovering a fact the pre-slice schema
-                            # simply had no column for, not revising one. COALESCE keeps it
-                            # write-once: a recorded grain is never overwritten by a later read of
-                            # the campaign relation.
-                            connection.execute(
-                                """
-                                UPDATE calibration_observations
-                                SET risk_cash = COALESCE(risk_cash, ?),
-                                    episode_id = COALESCE(episode_id, ?)
-                                WHERE position_id = ?
-                                  AND (risk_cash IS NULL OR episode_id IS NULL)
-                                """,
-                                (float(total_risk_cash), episode_id, position_id),
+                            # divided by - supplying it is recovering a fact the pre-slice schema
+                            # had no column for, not revising one. It is still KNOWLEDGE THAT
+                            # ARRIVED NOW, so it is appended as an availability-stamped supplement
+                            # instead of written back onto the row: an UPDATE kept the row's
+                            # original ``available_at`` and therefore changed what every EARLIER
+                            # cut answered (U2-1 #1 S0).
+                            self._append_observation_supplement(
+                                connection,
+                                position_id=position_id,
+                                existing=existing,
+                                risk_cash=float(total_risk_cash),
+                                episode_id=episode_id,
+                                available_at=as_of,
                             )
                     revision_id, revision_digest, revision_written = self._append_outcome_revision(
                         connection,
@@ -1469,8 +2080,9 @@ class SqliteCalibrationStore:
                     """
                     INSERT OR IGNORE INTO calibration_monotonicity (
                         strategy_id, regime, side, style,
-                        verified, data_as_of, data_digest, observed_at, evidence_digest
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        verified, data_as_of, data_digest, observed_at, evidence_digest,
+                        code_digest
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         *self._key_values(cell_key),
@@ -1479,6 +2091,7 @@ class SqliteCalibrationStore:
                         data_digest,
                         _timestamp(observed_at),
                         digest,
+                        _CODE_DIGEST,
                     ),
                 )
                 self._record_transition_if_eligible(
@@ -1540,9 +2153,9 @@ class SqliteCalibrationStore:
                 SELECT verified, data_as_of, evidence_digest
                 FROM calibration_monotonicity
                 WHERE strategy_id = ? AND regime = ? AND side = ? AND style = ?
-                  AND observed_at = ?
+                  AND observed_at = ? AND code_digest = ?
                 """,
-                (*self._key_values(cell_key), _timestamp(observed_at)),
+                (*self._key_values(cell_key), _timestamp(observed_at), _CODE_DIGEST),
             ).fetchone()
             observations = self._observations(connection, cell_key, data_as_of)
             data_digest = self._data_digest(observations)
@@ -1566,8 +2179,9 @@ class SqliteCalibrationStore:
                 """
                 INSERT OR IGNORE INTO calibration_monotonicity (
                     strategy_id, regime, side, style,
-                    verified, data_as_of, data_digest, observed_at, evidence_digest
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    verified, data_as_of, data_digest, observed_at, evidence_digest,
+                    code_digest
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     *self._key_values(cell_key),
@@ -1576,6 +2190,7 @@ class SqliteCalibrationStore:
                     data_digest,
                     _timestamp(observed_at),
                     digest,
+                    _CODE_DIGEST,
                 ),
             )
             self._record_transition_if_eligible(
@@ -1586,16 +2201,23 @@ class SqliteCalibrationStore:
     def _latest_monotonicity(
         self, connection: sqlite3.Connection, cell_key: CellKey, now: datetime
     ) -> sqlite3.Row | None:
+        """The newest proof COMPUTED BY THIS CODE VERSION at or before ``now``.
+
+        Evidence is namespaced by the code digest it was produced under (#10): a proof written by
+        superseded graduation math attests to a different estimator, so it is kept (read-only,
+        auditable) but never read as current. Rows predating the namespace column were stamped at
+        open with the digest the store declared at that moment.
+        """
         return connection.execute(
             """
-            SELECT verified, data_as_of, data_digest, observed_at, evidence_digest
+            SELECT verified, data_as_of, data_digest, observed_at, evidence_digest, code_digest
             FROM calibration_monotonicity
             WHERE strategy_id = ? AND regime = ? AND side = ? AND style = ?
-              AND observed_at <= ?
+              AND observed_at <= ? AND code_digest = ?
             ORDER BY observed_at DESC, id DESC
             LIMIT 1
             """,
-            (*self._key_values(cell_key), _timestamp(now)),
+            (*self._key_values(cell_key), _timestamp(now), _CODE_DIGEST),
         ).fetchone()
 
     def _latest_transition(
@@ -1607,15 +2229,17 @@ class SqliteCalibrationStore:
         inclusive: bool,
     ) -> sqlite3.Row | None:
         operator = "<=" if inclusive else "<"
+        # Same namespace rule as ``_latest_monotonicity``: a transition recorded under superseded
+        # graduation math is history, not the cell's current state (#10).
         return connection.execute(
             f"""
             SELECT * FROM calibration_transitions
             WHERE strategy_id = ? AND regime = ? AND side = ? AND style = ?
-              AND observed_at {operator} ?
+              AND observed_at {operator} ? AND code_digest = ?
             ORDER BY observed_at DESC, id DESC
             LIMIT 1
             """,
-            (*self._key_values(cell_key), _timestamp(now)),
+            (*self._key_values(cell_key), _timestamp(now), _CODE_DIGEST),
         ).fetchone()
 
     def _episodes(
@@ -1638,16 +2262,24 @@ class SqliteCalibrationStore:
         per episode rather than being averaged over silently.
         """
         grouped: dict[tuple[str, str], list[sqlite3.Row]] = {}
+        attributed: set[tuple[str, str]] = set()
         for row in observations:
             episode_id = _row_optional(row, "episode_id")
             key = (
                 str(episode_id) if episode_id else str(row["position_id"]),
                 str(row["correlation_cluster"]),
             )
+            if episode_id:
+                attributed.add(key)
             grouped.setdefault(key, []).append(row)
         episodes: list[_CellEpisode] = []
-        for (episode_id, cluster), rows in grouped.items():
-            episodes.extend(self._fold_episode(episode_id, cluster, rows))
+        for key, rows in grouped.items():
+            episode_id, cluster = key
+            episodes.extend(
+                self._fold_episode(
+                    episode_id, cluster, rows, attributed=key in attributed
+                )
+            )
         return tuple(
             sorted(
                 episodes,
@@ -1660,9 +2292,22 @@ class SqliteCalibrationStore:
         )
 
     def _fold_episode(
-        self, episode_id: str, cluster: str, rows: list[sqlite3.Row]
+        self,
+        episode_id: str,
+        cluster: str,
+        rows: list[sqlite3.Row],
+        *,
+        attributed: bool,
     ) -> tuple[_CellEpisode, ...]:
-        def singleton(row: sqlite3.Row) -> _CellEpisode:
+        """``attributed`` = these rows carry a recorded campaign relation at the reading cut.
+
+        It is the ONLY source of the ``campaign`` grain label: a single-parent campaign is a
+        campaign (one row, same number either way), while a degraded merge is NOT — if the members
+        could not be re-summed on cash, the aggregation did not happen and the label must say
+        ``position`` rather than advertise an invariance the value does not have.
+        """
+
+        def singleton(row: sqlite3.Row, grain: str) -> _CellEpisode:
             return _CellEpisode(
                 episode_id=str(row["position_id"]),
                 position_ids=(str(row["position_id"]),),
@@ -1672,10 +2317,15 @@ class SqliteCalibrationStore:
                 observed_at=row["observed_at"],
                 available_at=_row_availability(row),
                 correlation_cluster=str(row["correlation_cluster"]),
+                grain=grain,
             )
 
         if len(rows) == 1:
-            return (singleton(rows[0]),)
+            return (
+                singleton(
+                    rows[0], GRAIN_CAMPAIGN if attributed else GRAIN_POSITION
+                ),
+            )
         risks = [_row_optional(row, "risk_cash") for row in rows]
         if any(
             value is None
@@ -1693,7 +2343,7 @@ class SqliteCalibrationStore:
                     episode_id,
                     len(rows),
                 )
-            return tuple(singleton(row) for row in rows)
+            return tuple(singleton(row, GRAIN_POSITION) for row in rows)
         weights = [float(value) for value in risks]
         total_risk = math.fsum(weights)
         net_r = (
@@ -1718,8 +2368,24 @@ class SqliteCalibrationStore:
                 observed_at=max(row["observed_at"] for row in rows),
                 available_at=max(_row_availability(row) for row in rows),
                 correlation_cluster=cluster,
+                grain=GRAIN_CAMPAIGN if attributed else GRAIN_POSITION,
             ),
         )
+
+    @staticmethod
+    def _sample_grain(episodes: tuple[_CellEpisode, ...]) -> str:
+        """The cell's honest grain label — ``mixed`` when it samples both units at once.
+
+        A cell holding both campaign episodes and un-attributed position episodes is NOT
+        split-invariant (re-legging one of the un-attributed rows would still move the mean), so it
+        must not be published as ``campaign``.
+        """
+        grains = {episode.grain for episode in episodes}
+        if not grains:
+            return GRAIN_EMPTY
+        if len(grains) == 1:
+            return next(iter(grains))
+        return GRAIN_MIXED
 
     @staticmethod
     def _effective_observations(
@@ -1749,6 +2415,9 @@ class SqliteCalibrationStore:
                 "cluster": episode.correlation_cluster,
                 "cost_r": episode.cost_r,
                 "episode_id": episode.episode_id,
+                # The grain is part of WHAT this sample is, so a proof binds to it: the same rows
+                # read before and after a campaign relation became visible are different samples.
+                "grain": episode.grain,
                 "net_r": episode.net_r,
                 "opened_at": episode.opened_at,
                 "position_ids": list(episode.position_ids),
@@ -1832,6 +2501,8 @@ class SqliteCalibrationStore:
             cost_r_tail=cost_r_tail,
             shrunk_net_r=shrunk_net_r,
             shrunk_lcb=shrunk_lcb,
+            grain=self._sample_grain(episodes),
+            episode_count=len(episodes),
         )
 
     def _maintain_armed_proof(
@@ -1884,8 +2555,9 @@ class SqliteCalibrationStore:
             """
             INSERT OR IGNORE INTO calibration_monotonicity (
                 strategy_id, regime, side, style,
-                verified, data_as_of, data_digest, observed_at, evidence_digest
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                verified, data_as_of, data_digest, observed_at, evidence_digest,
+                code_digest
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 *self._key_values(cell_key),
@@ -1894,6 +2566,7 @@ class SqliteCalibrationStore:
                 data_digest,
                 _timestamp(as_of),
                 evidence_digest,
+                _CODE_DIGEST,
             ),
         )
 
@@ -2106,6 +2779,16 @@ class SqliteCalibrationStore:
             proof_version=_MONOTONICITY_PROOF_VERSION,
             gate_failures=tuple(gate_failures),
             evidence_digest=evidence_digest,
+            grain=(
+                self._sample_grain(self._episodes(observations))
+                if stats is None
+                else stats.grain
+            ),
+            episode_count=(
+                len(self._episodes(observations))
+                if stats is None
+                else stats.episode_count
+            ),
         )
 
     def _proposed_transition(
@@ -2214,18 +2897,57 @@ class SqliteCalibrationStore:
         ``observed_at``(이벤트 시각)만 필터하면 gap back-fill 이 소급 스탬프한 체결이
         "그때 이미 알았던 것"처럼 과거 cut 에 편입된다(codex S0 — 학습 lookahead).
         정렬도 가용 시각 우선: walk-forward 는 지식이 도착한 순서로 걷는 증명이다.
+
+        SUPPLEMENTS ARE PART OF THE CUT (U2-1 #1 S0). ``risk_cash``/``episode_id`` may have been
+        learned after the row was written, and each such supplement carries its own
+        ``available_at``; only the latest one visible at this cut is applied. The ROW's own value
+        always wins when it has one (a recorded grain is write-once — a supplement fills a blank,
+        it never revises a recorded fact), which is what makes a past query byte-identical before
+        and after a later backfill.
         """
         cut = _timestamp(now)
+        strategy_id, regime, side, style = self._key_values(cell_key)
         return tuple(
             connection.execute(
                 """
-                SELECT * FROM calibration_observations
-                WHERE strategy_id = ? AND regime = ? AND side = ? AND style = ?
-                  AND observed_at <= ?
-                  AND COALESCE(available_at, observed_at) <= ?
-                ORDER BY COALESCE(available_at, observed_at), observed_at, position_id
+                SELECT o.position_id, o.strategy_id, o.regime, o.side, o.style,
+                       o.net_r, o.cost_r, o.opened_at, o.observed_at,
+                       o.correlation_cluster, o.source_event_ids, o.available_at,
+                       COALESCE(o.risk_cash, (
+                           SELECT s.risk_cash
+                           FROM calibration_observation_supplements_v1 s
+                           WHERE s.position_id = o.position_id
+                             AND s.risk_cash IS NOT NULL
+                             AND s.available_at <= :cut AND s.written_at <= :cut
+                           ORDER BY s.available_at DESC, s.written_at DESC,
+                                    s.supplement_id DESC
+                           LIMIT 1
+                       )) AS risk_cash,
+                       COALESCE(o.episode_id, (
+                           SELECT s.episode_id
+                           FROM calibration_observation_supplements_v1 s
+                           WHERE s.position_id = o.position_id
+                             AND s.episode_id IS NOT NULL
+                             AND s.available_at <= :cut AND s.written_at <= :cut
+                           ORDER BY s.available_at DESC, s.written_at DESC,
+                                    s.supplement_id DESC
+                           LIMIT 1
+                       )) AS episode_id
+                FROM calibration_observations o
+                WHERE o.strategy_id = :strategy_id AND o.regime = :regime
+                  AND o.side = :side AND o.style = :style
+                  AND o.observed_at <= :cut
+                  AND COALESCE(o.available_at, o.observed_at) <= :cut
+                ORDER BY COALESCE(o.available_at, o.observed_at), o.observed_at,
+                         o.position_id
                 """,
-                (*self._key_values(cell_key), cut, cut),
+                {
+                    "cut": cut,
+                    "strategy_id": strategy_id,
+                    "regime": regime,
+                    "side": side,
+                    "style": style,
+                },
             ).fetchall()
         )
 
