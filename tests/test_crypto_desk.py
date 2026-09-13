@@ -3360,8 +3360,9 @@ def test_chart_drawings_horizon_reason_names_every_missing_horizon():
     drawings, reason = desk_data._chart_drawings(rows, "1m")
     assert [d["horizon"] for d in drawings if d["kind"] == "regression"] == ["S"]
     assert reason == "insufficient_history:1m:M:720/360; insufficient_history:1m:L:2880/360"
-    # 표시 창은 정책의 3m M 지평(24시간=480봉)을 덮도록 맞춰져 있다(요청 가중치는 그대로).
-    assert desk_data._CHART_TFS["3m"] == 480
+    # 표시 창은 정책의 3m M 지평(24시간=480봉)을 **확정봉으로** 덮도록 맞춰져 있다: 응답의 마지막
+    # 행은 통상 진행봉이므로 요청량 = 480 확정봉 + 1 (astra A4 #6; 481 은 여전히 가중치 2 구간).
+    assert desk_data._CHART_TFS["3m"] == 481
     # 차트가 다루는 모든 interval 에 정책 행이 있어야 한다 — 없으면 도면 평면이 통째로 예외다.
     from auto_trade.observe.horizons import PIVOT_K, TREND_ANGLE
     from auto_trade.observe.models import Timeframe
@@ -3710,6 +3711,25 @@ def test_direction_read_judges_the_last_closed_bar_when_the_live_bar_is_forming(
     assert conflict["decision"] == "ABSTAIN"
     assert any("충돌" in row for row in conflict["contradictions"])
     assert any("모순" in reason for reason in conflict["abstain_reasons"])
+
+
+def test_a_bar_whose_closing_millisecond_is_the_fetch_instant_is_still_forming(monkeypatch):
+    """astra A4 S0 (2026-09-13): Binance closeTime is the bar's LAST millisecond, CandleBar.close_time is
+    close_ms + 1 (exclusive). A fetch at exactly close_ms must not promote the bar to closed — that bar
+    would otherwise feed the regression/pivot drawings 1 ms before it exists as a closed bar."""
+    desk_data = _desk_data()
+    open_ms = 1_788_227_940_000
+    close_ms = open_ms + 60_000 - 1
+    raw = [[open_ms, "100", "101", "99", "100.5", "10", close_ms, "1005", 12, "6", "603"]]
+    monkeypatch.setattr(desk_data.time, "time", lambda: close_ms / 1000.0)
+    at_close_ms = desk_data._parse_public_klines(raw, "1m")[0]
+    assert at_close_ms["is_closed"] is False and at_close_ms["progress"] < 1.0
+    monkeypatch.setattr(desk_data.time, "time", lambda: (close_ms + 1) / 1000.0)
+    one_ms_later = desk_data._parse_public_klines(raw, "1m")[0]
+    assert one_ms_later["is_closed"] is True and one_ms_later["progress"] == 1.0
+    closed = desk_data._rows_to_candles([one_ms_later])
+    assert len(closed) == 1 and closed[0].close_time.timestamp() * 1000.0 <= (close_ms + 1)
+    assert desk_data._rows_to_candles([at_close_ms]) == ()
 
 
 def test_forming_bar_without_a_closed_reference_stays_preview_only():

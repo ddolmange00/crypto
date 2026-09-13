@@ -3469,7 +3469,9 @@ def _fill_markers(symbol: str, limit: int = 60) -> list[dict]:
 # 결과: 어느 TF 를 봐도 폴링당 총 가중치 15 로 **평평**하다(계산 = 아래 문맥표와 합).
 # 3m 은 360→480 (U9): 시간지평 정책의 3m M 지평(24h)이 정확히 480봉이라 그 아래로는 중기
 # 빗각을 **그릴 수 없다**. 480 은 여전히 101~499 구간이라 가중치는 2 로 그대로다(총 15 유지).
-_CHART_TFS = {"1m": 360, "3m": 480, "5m": 480, "15m": 480, "1h": 600, "4h": 480}
+# 3m 은 481: 응답의 마지막 행이 진행봉이면 확정봉은 요청량−1 이라 480 으로는 M(480봉)이
+# `insufficient_history:3m:M:480/479` 로 막힌다(astra A4 #6). 확정봉 수 + 진행봉 1 = 481(가중치 2 유지).
+_CHART_TFS = {"1m": 360, "3m": 481, "5m": 480, "15m": 480, "1h": 600, "4h": 480}
 _INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
                 "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
@@ -3619,7 +3621,10 @@ def _parse_public_klines(raw, tf: str) -> list[dict]:
         ):
             taker_buy_quote = None
         duration_ms = max(1, close_ms - open_ms + 1)
-        closed = close_ms <= fetched_at_ms
+        # Binance closeTime is the bar's LAST millisecond; the bar is closed only once that
+        # millisecond has passed (CandleBar.close_time = close_ms + 1, exclusive). A fetch inside
+        # the closing millisecond must still read the bar as forming (astra A4 S0, 2026-09-13).
+        closed = close_ms < fetched_at_ms
         progress = 1.0 if closed else min(1.0, max(0.0, (fetched_at_ms - open_ms) / duration_ms))
         rows.append({
             "t": open_ms, "close_ms": close_ms,
