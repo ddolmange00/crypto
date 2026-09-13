@@ -357,3 +357,9 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - 재기동 #7 +2.5분: 틱 실패 0 · manage decision 46 · 스캔 5회 전부 5심볼(skip 0) · `database is locked` 0(스냅샷 writer busy 5s+재시도 라이브) · kill 정상 · 포지션 1. 봇 자식 ABOVE_NORMAL 재적용.
 - 데스크: 구 인스턴스 PID kill → orca 제어면 재기동(새 코드): 실인터프리터 nice 16384/io 1(핫픽스 7), **`/api/status` 200 in 71 ms**(U10 무대기 계약 — 구 인스턴스는 저우선순위에서 3분 무응답이었음).
 - U3b: 워커 패치 23:58 갱신본을 lead 가 wt_head(0bea3831)에 선적용 → 소유 테스트 묶음 + astra A7b(5 반례 재검) 병행 가동(보고서 도착 전 선행; 워커가 갱신하면 재실행).
+
+### 4.45 A7b(astra xhigh, U3b 재검) — S0 2 · S1 3 · S2 1 → U3c 재작업 · 회귀 #4 가동 (00:2x KST)
+- 확인됨(REJECTED = 수정 확인): A7 스냅샷 반례(captured_at>t 미취소·≤t 취소) · malformed validation 미취소 · 최초 봉인 불변(신규·마이그레이션 DB) · 1,802B 왕복·digest 동일 · 관측성. 
+- 잔여(ACCEPTED, 실저장소+재조립 파이프라인 재현): **S0①** maker 경로 premise 취소가 `cancel_requested_at=t`(결정시각)로 기록 — 지식시계(t+10s) 재독은 declaration 분기만(`entry_execution.py:2573`, `_premise_receipt_clock`) **S0②** `apply_leg_validation(available_at=t+10s)` 를 `_intent_refusal(·,t)` 가 digest 만 보고 취소(`scenario_store.py:2470`, `entry_execution.py:2465`) **S1③** taker fallback·crash 복구 2경계에서 premise 분류·사유 유실(EXPIRED/passive_expired·INVALIDATED(`passive_canceled:` 접두 → 구 substring 분기)·사유 없음) **S1④** READY 부분체결 여전히 100 과청구(300/100, 요구 400/200 — 예약 risk_cash 는 이미 잔여) **S1⑤** 미래 `validated_through` 가 거절 아닌 진행(`premise.py:386` None 반환 → filled=1) **S2⑥** 재검증 시각이 검증 사실을 나타내지 못함(소스 없어도 갱신·성공 갱신은 메모리만). 테스트 false comfort 2건(`test_entry_execution.py:724` 분류 직접 주입, `test_opportunity_gate.py:489` positions=()).
+- 처분: U3 워커에 U3c 지시(6건 + false comfort 2건, 반례를 통합 수준 테스트로). U3 착륙은 그 뒤 A7c. wt_head 의 U3b 소유 테스트 묶음은 참고용으로 완주.
+- **회귀 #4 가동**(HEAD 8700c587 = 라이브 코드: 핫픽스 5~7b·U5b·U10·U5c) — `C:/pt/reg4.py` 순차 5샤드, CPU below-normal·I/O normal.
