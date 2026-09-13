@@ -1410,14 +1410,14 @@ body { font-family: var(--sans); }
     <section class="screen" id="pg-grow">
       <div class="toolbar">
         <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>자가발전</h1><p class="lede">섀도우 매매 원장을 에피소드 단위로 분해해 드리프트·결측·실험 상태를 봅니다.</p></div>
+        <div class="page-heading"><h1>자가발전</h1><p class="lede">섀도우 매매 원장을 에피소드(캠페인 관계가 있으면 캠페인) 단위로 분해해 이상 후보·결측·실험 상태를 봅니다.</p></div>
         <div class="meta">표본 = 캠페인 에피소드(체결 아님) · 규칙 기반 · 자동 변경 0 · 최종 판단 = 대표님</div>
       </div>
       <div class="content page-surface surface-grow">
         <div class="surface-flow" aria-label="자가발전 검토 순서"><span><b>01</b> 진단</span><span><b>02</b> 성과 분해</span><span><b>03</b> 실험·정책</span><span><b>04</b> 사람 승인</span></div>
         <div class="strip" id="grow-strip"></div>
 
-        <!-- ① 진단 — 드리프트 후보 + 다음 할 일 보드 -->
+        <!-- ① 진단 — 이상 후보 + 다음 할 일 보드 -->
         <div class="cols">
           <div class="col" id="si-drift"><div class="empty"><h3>불러오는 중…</h3></div></div>
           <div class="col" id="si-board"></div>
@@ -5897,17 +5897,22 @@ function siSevChip(severity) {
   return `<span class="chip ${cls}">${esc(severity)}</span>`;
 }
 
-/* ① 진단 — 드리프트 후보 + 다음 할 일 보드 + 요약 스트립 */
+/* ① 진단 — 이상 후보 + 다음 할 일 보드 + 요약 스트립 */
 function renderSiDiagnosis() {
   if (!lastSi) return;
   const all = ((lastSi.analytics.windows || {}).all || {}).overall || {};
   const drift = lastSi.drift || [], board = lastSi.board || [], coverage = lastSi.coverage || {};
   const drifting = drift.filter(d => d.verdict === 'drift');
   const blocking = board.filter(b => b.severity === '차단').length;
+  // 캠페인 등급으로 묶인 에피소드 수를 같이 낸다 — 표본 1건이 캠페인인지 포지션인지가
+  // 평균 R·승률의 의미를 바꾸므로 숨기지 않는다(A2 S0 #5).
+  const grains = (all.grain_counts || []).map(g => `${esc(g.grain)} ${g.count}`).join(' · ');
   $('grow-strip').innerHTML =
-    cell('종결 에피소드', countDisplay(all.episodes, '건'), true) +
-    cell('드리프트 후보', `<span class="${drifting.length ? 'r' : ''}">${drifting.length}건</span>`, true) +
+    cell('종결 에피소드', `${countDisplay(all.episodes, '건')}${grains ? `<span class="note"> ${grains}</span>` : ''}`, true) +
+    cell('이상 후보', `<span class="${drifting.length ? 'r' : ''}">${drifting.length}건</span>`, true) +
     cell('결측·실패', `<span class="${blocking ? 'r' : ''}">${countDisplay(coverage.gap_count, '건')}</span>`) +
+    // 청산 경제값 결측은 0(본전)이 아니라 **표본에서 빠진 건수**다(A2 S1 #13).
+    cell('청산 경제값 결측', `<span class="${all.missing_economics_episodes ? 'r' : ''}">${countDisplay(all.missing_economics_episodes, '건')}</span>`) +
     cell('미종결', countDisplay((lastSi.analytics.open_episodes || {}).count, '건')) +
     `<div class="cell"><span class="k">기준 시각</span><span class="v sm">${esc(fmtDeskTime(lastSi.cutoff))}</span></div>`;
 
@@ -5918,15 +5923,17 @@ function renderSiDiagnosis() {
       `<td style="text-align:right">${num(d.baseline, 4)}</td>` +
       `<td style="text-align:right">${num(d.recent, 4)}</td>` +
       `<td style="text-align:right">${num(d.z, 2)}</td>` +
-      `<td>${d.verdict === 'drift' ? `<span class="${verdictCls}">${esc(d.direction || '')}</span>`
+      `<td style="text-align:right">${countDisplay(d.valid_observations, '건')}</td>` +
+      // 'drift' = 이상 후보이지 확정이 아니다 — 방향 칩 앞에 판정 라벨을 같이 박는다.
+      `<td>${d.verdict === 'drift' ? `<span class="${verdictCls}">${esc(d.verdict_kr || '이상 후보')} · ${esc(d.direction || '')}</span>`
         : `<span class="chip dim">${esc(d.verdict_kr || d.verdict)}</span>`}</td></tr>`;
   }).join('');
   $('si-drift').innerHTML = `
-    <div class="card t2"><h3>드리프트 후보 <span class="note">baseline 대비 ${num(th.sigma, 1)}σ · ${num(th.consecutive_windows, 0)}창 연속 · 창당 최소 ${num(th.min_episodes, 0)}건</span></h3>
+    <div class="card t2"><h3>이상 후보 <span class="note">baseline 대비 ${num(th.sigma, 1)}σ · ${num(th.consecutive_windows, 0)}창 연속 · 창당 최소 유효 관측 ${num(th.min_episodes, 0)}건</span></h3>
       <div style="overflow-x:auto">${driftRows
-        ? `<table class="zb"><tr><th>지표</th><th style="text-align:right">baseline</th><th style="text-align:right">최근</th><th style="text-align:right">z</th><th>판정</th></tr>${driftRows}</table>`
+        ? `<table class="zb"><tr><th>지표</th><th style="text-align:right">baseline</th><th style="text-align:right">최근</th><th style="text-align:right">z</th><th style="text-align:right">유효 관측</th><th>판정</th></tr>${driftRows}</table>`
         : '<div class="line" style="color:var(--secondary)">지표 없음</div>'}</div>
-      <div class="line" style="color:var(--tertiary);font-size:11px">임계 = ${esc(th.status || '미기재')} 초기값입니다. 후보이지 판정이 아니며 어떤 다이얼도 여기서 바뀌지 않습니다.</div>
+      <div class="line" style="color:var(--tertiary);font-size:11px">임계 = ${esc(th.status || '미기재')} 초기값이고 2σ 규칙은 <b>이상 후보 탐지</b>입니다 — 드리프트 확정이 아니며(heavy-tail 오탐률 미검증) 어떤 다이얼도 여기서 바뀌지 않습니다.</div>
       ${drift.filter(d => d.reason).map(d => `<div class="line" style="color:var(--secondary);font-size:12px">${esc(d.metric_kr || d.metric)} — ${esc(d.reason)}</div>`).join('')}</div>`;
 
   $('si-board').innerHTML = `
@@ -5938,7 +5945,7 @@ function renderSiDiagnosis() {
           <div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(b.evidence)}</div>
           <div style="color:var(--tertiary);font-size:11px">제안 슬라이스 ${esc(b.suggested_slice)}</div>
         </div>`).join('')
-        : emptyState('할 일 없음', '드리프트·결측·실험·계획 어느 축에서도 항목이 나오지 않았습니다.', '')}</div>`;
+        : emptyState('할 일 없음', '이상 후보·결측·실험·계획 어느 축에서도 항목이 나오지 않았습니다.', '')}</div>`;
 }
 
 /* ② 성과 분해 — 축 × 창 × basis */

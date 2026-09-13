@@ -1831,6 +1831,69 @@ def _read_position_reviews(
     return reviews, True, None
 
 
+def read_graduation_proposals(
+    learning_db_path: Path,
+) -> tuple[list[Any], bool, str | None]:
+    """졸업 제안 큐를 **조회 전용**으로 읽는다 — 저장소 생성자를 부르지 않는다.
+
+    A2 검수 S1 #12 봉합: 이 경로를 ``SqliteGraduationProposalStore``/``SqliteCalibrationStore``
+    생성자로 읽으면 **GET 한 번이 스키마 설치와 calibration v2 metadata 재결속을 일으킨다**
+    (``SqliteCalibrationStore.__init__`` 은 ``CREATE TABLE`` 을 실행하고, 증거 0행인 v1 저장소의
+    digest 를 UPDATE 로 rebind 한다 — 실코드 확인). 조회가 저장 계약을 바꾸면 그것은 더 이상
+    조회가 아니다.
+
+    그래서 ``mode=ro`` 로 행만 읽고, **현행 계약 digest 는 코드에서 순수 계산**한다 —
+    ``_config_digest(CalibrationConfig())`` / ``_CODE_DIGEST`` 는 쓰기 저장소가 ``__init__`` 에서
+    쓰는 것과 같은 SSOT 이고 DB 를 만지지 않는다(이름이 바뀌면 ImportError 로 시끄럽게 깨진다 —
+    조용히 빈 큐로 위장하지 않는다). 행 → 후보 변환도 기존 ``_candidate_from_row`` 를 그대로 쓴다.
+
+    반환 = ``(candidates, ok, reason)``. 파일 부재·테이블 없음·손상은 사유 문자열이며 raise 하지
+    않는다(다른 read-only 리더들과 같은 fail-soft 계약).
+    """
+    if not Path(learning_db_path).exists():
+        return [], False, "learning.sqlite3 미생성(봇 미가동)"
+    try:
+        from auto_trade.learn.calibration import (
+            _CODE_DIGEST,
+            CalibrationConfig,
+            _config_digest,
+        )
+        from auto_trade.learn.graduation_proposals import _candidate_from_row, _row_contract
+    except ImportError as exc:
+        return [], False, f"졸업 계약 SSOT import 실패: {exc}"
+    contract = (_config_digest(CalibrationConfig()), _CODE_DIGEST)
+    uri = f"{Path(learning_db_path).resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=_V3_CONNECT_TIMEOUT)
+    except sqlite3.Error as exc:
+        return [], False, str(exc)
+    try:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT payload_json, as_of FROM graduation_proposals "
+            "ORDER BY recorded_at DESC, rowid DESC"
+        ).fetchall()
+    except sqlite3.Error as exc:
+        return [], False, str(exc)
+    finally:
+        conn.close()
+    candidates: list[Any] = []
+    superseded = 0
+    for row in rows:
+        try:
+            if _row_contract(row) != contract:
+                superseded += 1
+                continue
+            candidates.append(_candidate_from_row(row))
+        except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+            superseded += 1
+    # 폐기된 계약으로 걸러낸 건수를 숨기지 않는다 — "제안 0건"과 "전부 구계약"은 다른 화면이다.
+    reason = (
+        f"현행 계약과 다른 제안 {superseded}건 제외 (조회 {len(rows)}행 중)" if superseded else None
+    )
+    return candidates, True, reason
+
+
 def _exit_realized_by_position(
     conn: sqlite3.Connection, position_ids: set[str],
 ) -> dict[str, dict[str, Any]]:

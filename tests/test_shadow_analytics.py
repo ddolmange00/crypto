@@ -568,3 +568,780 @@ def test_missing_ledgers_surface_as_blocking_board_items(tmp_path):
     assert all("없음" in item["evidence"] for item in blocking)
     assert payload["registry"]["available"] is False
     assert payload["drift_thresholds"]["status"] == "unverified initial"
+
+
+# ── 청산 경제값 결측 (A2 검수 S1 #13) ────────────────────────────────────────────────
+
+
+def test_an_exit_with_unknown_economics_is_not_counted_as_a_measured_break_even():
+    """검수 반례: ``protect`` 1건의 ``net_pnl=None`` 이 현금 0 · 측정 1 · 본전 1 로 집계됐다."""
+    episode = sa.build_episode(
+        _payload(),
+        position_id="p-unknown",
+        fills=[_fill("protect", None, risk=50.0, close_reason="protective_stop")],
+        family="f1",
+    )
+    assert episode["net_cash"] is None, "모르는 청산은 0 이 아니다"
+    assert episode["missing_economics"] == 1
+    assert episode["missing_economics_reason"]
+
+    metrics = sa.episode_metrics([episode])
+    assert metrics["episodes"] == 1
+    assert metrics["net_cash_measured"] == 0, "측정된 표본이 아니다"
+    assert metrics["flat"] == 0 and metrics["wins"] == 0 and metrics["losses"] == 0
+    assert metrics["net_cash_total"] is None and metrics["win_rate"] is None
+    assert metrics["missing_economics_episodes"] == 1
+    assert metrics["missing_economics_fills"] == 1
+    assert metrics["missing_economics_reason"]
+
+
+def test_a_closed_episode_with_no_visible_exit_fill_is_unknown_not_break_even():
+    """#13 의 형제: 청산 체결이 하나도 안 보이면 실현 현금은 0 이 아니라 **미상**이다."""
+    episode = sa.build_episode(
+        _payload(),
+        position_id="entry-only",
+        fills=[_fill("entry", None, qty=1.0, price=100.0, risk=10.0)],
+        family="f1",
+    )
+    assert episode["net_cash"] is None
+    assert "청산 체결이 보이지 않음" in episode["missing_economics_reason"]
+    metrics = sa.episode_metrics([episode])
+    assert metrics["net_cash_measured"] == 0 and metrics["flat"] == 0
+    assert metrics["missing_economics_episodes"] == 1
+
+def test_an_entry_fill_without_net_pnl_is_unrealised_not_missing():
+    """진입 체결의 NULL 은 정상값(아직 실현 없음) — 결측으로 세면 열린 표본이 전부 사라진다."""
+    episode = sa.build_episode(
+        _payload(),
+        position_id="p-open-leg",
+        fills=[
+            _fill("entry", None, qty=1.0, price=100.0),
+            _fill("protect", 12.0, risk=10.0, close_reason="protective_stop"),
+        ],
+        family="f1",
+    )
+    assert episode["missing_economics"] == 0
+    assert episode["net_cash"] == pytest.approx(12.0)
+
+
+# ── 펀딩 부호 (A2 검수 S1 #15) ───────────────────────────────────────────────────────
+
+
+def _funding_series(values, *, offset=0):
+    return [
+        _episode(
+            f"fund{offset + index}",
+            net_cash=1.0,
+            closed=BASE + timedelta(hours=offset + index),
+            fills=[
+                _fill("protect", 1.0, risk=100.0, funding=value, close_reason="protective_stop")
+            ],
+        )
+        for index, value in enumerate(values)
+    ]
+
+
+def test_received_funding_is_an_improvement_not_a_rising_cost():
+    """검수 반례: 지급 −10…−14 → 수취 +40…+44 가 비용비중 .12 → .42 '악화' 로 나왔다.
+
+    원장 항등식은 ``net_pnl = realized_pnl − fee − allocated_entry_fee + funding`` 이므로 펀딩
+    **양수 = 수취**다. ``abs()`` 를 씌우면 받은 돈이 늘어난 것을 비용 상승으로 보고하게 된다.
+    """
+    baseline = _funding_series([-10.0 - (index % 5) for index in range(60)])
+    recent = _funding_series([40.0 + (index % 5) for index in range(40)], offset=100)
+    verdicts = {v["metric"]: v for v in sa.detect_drift(baseline + recent)}
+    funding = verdicts["funding_cost_share"]
+
+    assert funding["baseline"] > 0, "지급 구간은 순비용(양수)이다"
+    assert funding["recent"] < 0, "수취 구간은 순이익(음수)이다"
+    assert funding["verdict"] == "drift"
+    assert funding["direction"] == "개선", "받은 펀딩이 늘어난 것은 악화가 아니다"
+    assert funding["polarity"] == -1
+
+
+def test_a_fee_rebate_is_an_improvement_not_a_cost():
+    """수수료도 같은 계열 — 원장이 '리베이트는 음수이며 잘라내지 말 것'이라 명시한다."""
+    paid = _fee_series([2.0 + (index % 5) * 0.1 for index in range(60)])
+    rebated = _fee_series([-3.0 - (index % 5) * 0.1 for index in range(40)], offset=100)
+    fee = {v["metric"]: v for v in sa.detect_drift(paid + rebated)}["fee_share"]
+    assert fee["baseline"] > 0 and fee["recent"] < 0
+    assert fee["verdict"] == "drift" and fee["direction"] == "개선"
+
+
+def test_a_cost_share_without_approved_risk_is_undefined_rather_than_zero():
+    rows = [
+        sa.build_episode(
+            _payload(),
+            position_id="no-risk",
+            fills=[_fill("protect", 1.0, risk=None, funding=-5.0, close_reason="x")],
+            family="f1",
+        )
+    ]
+    assert sa._metric_funding_share(rows) is None
+    assert sa._metric_fee_share(rows) is None
+
+
+# ── 지표별 유효 표본 (A2 검수 S1 #14) ────────────────────────────────────────────────
+
+
+def test_the_minimum_sample_gate_counts_valid_observations_not_rows():
+    """검수 반례: 20 행 중 ``net_r`` 하나만 유효해도 ``recent_episodes=20`` 으로 z 를 냈다(−4056).
+
+    행 수 대신 **그 지표의 유효 관측 수**로 세면 같은 입력이 ``insufficient_sample`` 이 된다.
+    """
+    episodes = []
+    for index in range(120):
+        # ``net_cash`` 는 전부 유효하고 ``net_r`` 만 20 건에 1 건 꼴로 유효하다.
+        payload = _payload(realized_net_r=(-40.0 if index % 20 == 0 else None))
+        payload["closed_at"] = (BASE + timedelta(hours=index)).isoformat()
+        episodes.append(
+            sa.build_episode(
+                payload,
+                position_id=f"v{index}",
+                fills=[_fill("protect", 1.0 + (index % 5), risk=50.0, close_reason="x")],
+                family="f1",
+            )
+        )
+    verdicts = {v["metric"]: v for v in sa.detect_drift(episodes)}
+
+    net_r = verdicts["avg_net_r"]
+    assert net_r["verdict"] == "insufficient_sample"
+    assert net_r["valid_observations"] == 6 and net_r["rows"] == 120
+    assert net_r["z"] is None, "유효 관측 6건으로 z 를 내면 안 된다"
+    assert "유효 관측" in net_r["reason"]
+
+    # 같은 원장에서 표본이 충분한 지표는 계속 판정한다 — 지표 하나의 결측이 표 전체를 지우지 않는다.
+    assert verdicts["expectancy_cash"]["verdict"] in {"drift", "stable"}
+    assert verdicts["expectancy_cash"]["valid_observations"] == 120
+
+
+def test_an_unknown_exit_reason_is_not_counted_as_a_non_invalidation():
+    """사유를 모르는 청산을 '무효화 아님'으로 세면 결측이 분모에만 들어가 비율이 낮아진다."""
+    known = [
+        _episode(f"k{index}", net_cash=1.0, closed=BASE + timedelta(hours=index))
+        for index in range(10)
+    ]
+    unknown = [
+        _episode(
+            f"u{index}",
+            net_cash=1.0,
+            closed=BASE + timedelta(hours=100 + index),
+            fills=[_fill("protect", 1.0, risk=50.0, close_reason=None)],
+        )
+        for index in range(200)
+    ]
+    verdict = {v["metric"]: v for v in sa.detect_drift(known + unknown)}["invalidation_rate"]
+    assert verdict["valid_observations"] == 10
+    assert verdict["verdict"] == "insufficient_sample"
+
+
+def test_the_bootstrap_reports_how_many_draws_backed_its_sigma():
+    sigma, draws = sa._bootstrap_sigma(
+        _series([1.0 + (index % 7) for index in range(40)]),
+        sa._metric_expectancy,
+        size=20,
+        resamples=50,
+        seed=1,
+    )
+    assert sigma is not None and draws == 50
+
+
+# ── 원장 조회 fixture (load_episodes DB 계약) ────────────────────────────────────────
+
+_FILL_INSERT = """
+INSERT INTO shadow_account_fills (
+    event_id, client_order_id, position_id, action, side, quantity, price,
+    realized_pnl, fee_quote, initial_risk_cash, allocated_entry_fee_quote,
+    net_pnl, net_r, observed_at, available_at, allocated_funding_quote,
+    close_reason, slippage_bps, economics_digest, funding_complete,
+    base_allocated_funding_quote, base_net_pnl, base_net_r,
+    base_economics_digest, base_funding_complete, visible_at
+) VALUES (
+    :event_id, :client_order_id, :position_id, :action, :side, :quantity, :price,
+    :realized_pnl, :fee_quote, :initial_risk_cash, :allocated_entry_fee_quote,
+    :net_pnl, :net_r, :observed_at, :available_at, :allocated_funding_quote,
+    :close_reason, :slippage_bps, :digest, :funding_complete,
+    :allocated_funding_quote, :net_pnl, :net_r, :digest, :funding_complete, :visible_at
+)
+"""
+
+
+def _fill_values(
+    event_id,
+    position_id,
+    action,
+    *,
+    quantity=1.0,
+    price=100.0,
+    realized_pnl=0.0,
+    fee=0.0,
+    risk=0.0,
+    allocated_entry_fee=0.0,
+    net_pnl=None,
+    funding=0.0,
+    close_reason=None,
+    observed_at=BASE,
+    available_at=None,
+    visible_at=None,
+):
+    available = available_at or observed_at
+    return {
+        "event_id": event_id,
+        "client_order_id": f"co-{event_id}",
+        "position_id": position_id,
+        "action": action,
+        "side": "long",
+        "quantity": quantity,
+        "price": price,
+        "realized_pnl": realized_pnl,
+        "fee_quote": fee,
+        "initial_risk_cash": risk,
+        "allocated_entry_fee_quote": allocated_entry_fee,
+        "net_pnl": net_pnl,
+        "net_r": None if net_pnl is None or not risk else net_pnl / risk,
+        "observed_at": observed_at.isoformat(),
+        "available_at": available.isoformat(),
+        "allocated_funding_quote": funding,
+        "close_reason": close_reason,
+        "slippage_bps": None,
+        "digest": f"digest-{event_id}",
+        "funding_complete": 1,
+        "visible_at": (visible_at or available).timestamp(),
+    }
+
+
+def _runtime_db(tmp_path, fills, *, campaign_tables=True):
+    """실 effect store 스키마 위의 체결 원장 — 컬럼 계약을 테스트가 지어내지 않는다."""
+    import sqlite3 as _sqlite3
+
+    from auto_trade.infra.effect_store import SqliteEffectStore
+
+    path = tmp_path / "runtime.sqlite3"
+    store = SqliteEffectStore(path)
+    store.close()
+    with _sqlite3.connect(path) as connection:
+        for values in fills:
+            connection.execute(_FILL_INSERT, values)
+        if not campaign_tables:
+            connection.execute("DROP TABLE IF EXISTS trade_campaigns_v1")
+    return path
+
+
+def _record_campaign(
+    runtime_db, campaign_id, parents, fills_by_parent, *, at=BASE, cash=None, symbol="BTCUSDT"
+):
+    """캠페인 관계 1건 기록 — 실 스키마(``install_campaign_schema``)에 그대로 넣는다."""
+    import sqlite3 as _sqlite3
+
+    stamp = at.timestamp()
+    with _sqlite3.connect(runtime_db) as connection:
+        connection.execute(
+            "INSERT INTO trade_campaigns_v1 (trade_campaign_id, thesis_root_id, scenario_id, "
+            "symbol, opened_at, initial_risk_budget_cash, budget_policy_version, "
+            "source_state_digest, written_at, visible_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (campaign_id, f"root-{campaign_id}", f"scn-{campaign_id}", symbol, stamp,
+             1000.0, "v1", None, stamp, stamp),
+        )
+        for parent in parents:
+            layer_id = f"{campaign_id}:{parent}"
+            connection.execute(
+                "INSERT INTO inventory_layers_v1 (layer_id, trade_campaign_id, planned_leg_id, "
+                "parent_position_id, entry_role, evidence_digest, written_at, visible_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (layer_id, campaign_id, f"leg-{parent}", parent, "entry",
+                 f"ev-{parent}", stamp, stamp),
+            )
+            for values in fills_by_parent[parent]:
+                connection.execute(
+                    "INSERT INTO layer_fill_attributions_v1 (event_id, layer_id, "
+                    "parent_position_id, signed_quantity, share, source_economics_digest, "
+                    "written_at, visible_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (values["event_id"], layer_id, parent,
+                     values["quantity"] if values["action"] in ("entry", "add")
+                     else -values["quantity"],
+                     1.0, values["digest"], stamp, stamp),
+                )
+        if cash is not None:
+            connection.execute(
+                "INSERT INTO campaign_cash_events_v1 (event_key, trade_campaign_id, "
+                "parent_position_id, realized_pnl_cash, paid_fee_cash, signed_funding_cash, "
+                "cumulative_net_cash, loss_high_water_cash, source_digest, available_at, "
+                "written_at, visible_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"cash-{campaign_id}", campaign_id, parents[0], cash, 0.0, 0.0, cash,
+                 0.0, f"cd-{campaign_id}", stamp, stamp, stamp),
+            )
+
+
+def _learning_db(tmp_path, rows):
+    """``exit_reviews`` 실 스키마(``SqliteExitReviewStore._initialize``)와 같은 컬럼 순서."""
+    import json
+    import sqlite3 as _sqlite3
+
+    path = tmp_path / "learning.sqlite3"
+    with _sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS exit_reviews ("
+            "position_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, closed_at TEXT NOT NULL, "
+            "reviewed_at TEXT NOT NULL, verdict TEXT NOT NULL, regret_kind TEXT NOT NULL, "
+            "realized_net_r REAL, markout_final_r REAL, payload_json TEXT NOT NULL, "
+            "visible_at TEXT)"
+        )
+        for position_id, payload, visible_at in rows:
+            connection.execute(
+                "INSERT INTO exit_reviews VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    position_id,
+                    payload.get("symbol", "BTCUSDT"),
+                    payload["closed_at"],
+                    payload["closed_at"],
+                    payload.get("verdict", "good"),
+                    payload.get("regret_kind", "captured"),
+                    payload.get("realized_net_r"),
+                    None,
+                    json.dumps(payload),
+                    None if visible_at is None else visible_at.isoformat(),
+                ),
+            )
+    return path
+
+
+def _campaign_split_fixture(tmp_path, *, campaign_tables=True, with_campaign=True, cash=None):
+    """검수 반례 그대로: 이긴 캠페인 1건(+100/100)을 부모 100 개로 쪼개고 진 포지션 2건(−10/10)."""
+    fills: list[dict] = []
+    fills_by_parent: dict[str, list[dict]] = {}
+    reviews: list[tuple] = []
+    winners = [f"w-{index:02d}" for index in range(100)]
+    for index, parent in enumerate(winners):
+        entry = _fill_values(
+            f"e-{parent}", parent, "entry", risk=1.0,
+            observed_at=BASE + timedelta(minutes=index),
+        )
+        exit_fill = _fill_values(
+            f"x-{parent}", parent, "protect", price=101.0, realized_pnl=1.0, risk=1.0,
+            net_pnl=1.0, close_reason="protective_stop",
+            observed_at=BASE + timedelta(minutes=index, seconds=30),
+        )
+        fills_by_parent[parent] = [entry, exit_fill]
+        fills.extend((entry, exit_fill))
+        reviews.append(
+            (
+                parent,
+                _payload(
+                    closed_at=(BASE + timedelta(minutes=index, seconds=30)).isoformat(),
+                    realized_net_r=1.0,
+                ),
+                BASE + timedelta(hours=3),
+            )
+        )
+    for index, parent in enumerate(("l-1", "l-2")):
+        entry = _fill_values(
+            f"e-{parent}", parent, "entry", risk=10.0,
+            observed_at=BASE + timedelta(hours=1, minutes=index),
+        )
+        exit_fill = _fill_values(
+            f"x-{parent}", parent, "protect", price=90.0, realized_pnl=-10.0, risk=10.0,
+            net_pnl=-10.0, close_reason="protective_stop",
+            observed_at=BASE + timedelta(hours=1, minutes=index, seconds=30),
+        )
+        fills.extend((entry, exit_fill))
+        reviews.append(
+            (
+                parent,
+                _payload(
+                    closed_at=(BASE + timedelta(hours=1, minutes=index, seconds=30)).isoformat(),
+                    realized_net_r=-1.0,
+                ),
+                BASE + timedelta(hours=3),
+            )
+        )
+    runtime_db = _runtime_db(tmp_path, fills, campaign_tables=campaign_tables)
+    if with_campaign and campaign_tables:
+        _record_campaign(runtime_db, "C1", winners, fills_by_parent, cash=cash)
+    return {
+        "learning_db": _learning_db(tmp_path, reviews),
+        "runtime_db": runtime_db,
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+        "cutoff": BASE + timedelta(hours=6),
+    }
+
+
+# ── 캠페인 등급 (A2 검수 S0 #5) ──────────────────────────────────────────────────────
+
+
+def test_a_winning_campaign_split_into_100_parents_stays_one_episode(tmp_path):
+    """검수 반례: C 만 부모 100 개로 쪼개면 평균R −0.333 → +0.961, 승률 33.3 → 98.0% 였다."""
+    loaded = sa.load_episodes(**_campaign_split_fixture(tmp_path, cash=100.0))
+    # 리스크 판정 원장만 없는 fixture — 그 부재는 사유로 남고 나머지 원장은 정상이다.
+    assert set(loaded["errors"]) == {"risk_decisions"}, loaded["errors"]
+    metrics = sa.episode_metrics(loaded["episodes"])
+
+    assert metrics["episodes"] == 3, "표본은 캠페인 1 + 포지션 2 다 — 부모 102 개가 아니다"
+    assert metrics["net_cash_total"] == pytest.approx(80.0)
+    assert metrics["avg_net_r"] == pytest.approx(-1.0 / 3.0)
+    assert metrics["win_rate"] == pytest.approx(1.0 / 3.0)
+
+    campaign = next(e for e in loaded["episodes"] if e["grain"] == sa.CAMPAIGN_GRAIN)
+    assert campaign["campaign_id"] == "C1"
+    assert len(campaign["position_ids"]) == 100
+    assert campaign["net_cash"] == pytest.approx(100.0)
+    assert campaign["risk_cash"] == pytest.approx(100.0)
+    assert campaign["net_r"] == pytest.approx(1.0)
+    # 캠페인 등급의 현금·위험은 학습층 reducer 가 준 값이다(여기서 만든 R 식이 아니다).
+    assert campaign["economics_source"] == "campaign_attribution"
+    assert campaign["fill_count"] == 200
+    assert dict(sorted((row["grain"], row["count"]) for row in metrics["grain_counts"])) == {
+        sa.CAMPAIGN_GRAIN: 1,
+        sa.POSITION_GRAIN: 2,
+    }
+
+
+def test_the_same_ledger_without_a_campaign_relation_is_honestly_position_grain(tmp_path):
+    """관계를 증언하는 원장이 없으면 부모 1개 = 표본 1개다 — 관계를 지어내지 않는다."""
+    loaded = sa.load_episodes(**_campaign_split_fixture(tmp_path, with_campaign=False))
+    metrics = sa.episode_metrics(loaded["episodes"])
+    assert metrics["episodes"] == 102
+    assert metrics["avg_net_r"] == pytest.approx(98.0 / 102.0)
+    assert metrics["win_rate"] == pytest.approx(100.0 / 102.0)
+    assert {e["grain"] for e in loaded["episodes"]} == {sa.POSITION_GRAIN}
+    # 현금 합계는 등급과 무관하게 같다 — 바뀌는 것은 **표본 수**뿐이다.
+    assert metrics["net_cash_total"] == pytest.approx(80.0)
+
+
+def test_a_ledger_without_campaign_tables_at_all_still_loads(tmp_path):
+    loaded = sa.load_episodes(
+        **_campaign_split_fixture(tmp_path, campaign_tables=False, with_campaign=False)
+    )
+    assert len(loaded["episodes"]) == 102
+    assert {e["grain"] for e in loaded["episodes"]} == {sa.POSITION_GRAIN}
+
+
+def test_a_campaign_without_settled_cash_keeps_campaign_grain_and_says_why(tmp_path):
+    """학습층 계약이 불가해도 **등급은 캠페인**이다 — 포지션으로 되돌리면 S0 이 되살아난다."""
+    loaded = sa.load_episodes(**_campaign_split_fixture(tmp_path, cash=None))
+    campaign = next(e for e in loaded["episodes"] if e["grain"] == sa.CAMPAIGN_GRAIN)
+    assert campaign["economics_source"] == "fill_rollup"
+    assert campaign["economics_reason"], "대체 경로는 사유를 달고 나와야 한다"
+    assert campaign["net_cash"] == pytest.approx(100.0)
+    assert campaign["net_r"] == pytest.approx(1.0)
+    assert sa.episode_metrics(loaded["episodes"])["episodes"] == 3
+
+
+def test_a_partially_reviewed_campaign_is_right_truncated_not_a_closed_result(tmp_path):
+    """부모 하나라도 복기 전이면 그 캠페인은 아직 결과가 아니다(우측 절단)."""
+    import sqlite3 as _sqlite3
+
+    args = _campaign_split_fixture(tmp_path, cash=100.0)
+    with _sqlite3.connect(args["learning_db"]) as connection:
+        connection.execute("DELETE FROM exit_reviews WHERE position_id = 'w-00'")
+    loaded = sa.load_episodes(**args)
+    assert [e["grain"] for e in loaded["episodes"]] == [sa.POSITION_GRAIN] * 2
+    assert [row["position_id"] for row in loaded["open_episodes"]] == ["C1"]
+    assert loaded["open_episodes"][0]["fill_count"] == 200
+
+
+def test_a_campaign_spanning_many_parents_refuses_to_invent_a_capture_ratio(tmp_path):
+    """포획률·MAE/MFE 는 포지션 지표다 — 캠페인 등급에서 대표값을 고르지 않고 사유를 낸다."""
+    loaded = sa.load_episodes(**_campaign_split_fixture(tmp_path, cash=100.0))
+    campaign = next(e for e in loaded["episodes"] if e["grain"] == sa.CAMPAIGN_GRAIN)
+    assert campaign["capture"]["ratio"] is None
+    assert "캠페인 부모 100개" in campaign["capture"]["reason"]
+    for basis in (sa.DECISION_SAMPLED_BASIS, sa.MARK_PATH_BASIS):
+        assert campaign["excursion"][basis]["mae_r"] is None
+        assert campaign["excursion"][basis]["mfe_r"] is None
+
+
+# ── PIT 가시성 (A2 검수 S0 #6) ───────────────────────────────────────────────────────
+
+
+def _visibility_fixture(tmp_path):
+    at = BASE
+    fills = [
+        _fill_values("e-p1", "p1", "entry", risk=10.0, observed_at=at),
+        _fill_values(
+            "x-p1-now", "p1", "protect", realized_pnl=10.0, risk=10.0, net_pnl=10.0,
+            close_reason="protective_stop",
+            observed_at=at + timedelta(seconds=1),
+            visible_at=at + timedelta(seconds=1),
+        ),
+        # available_at = T−1s 지만 봉인은 T+1s — T 시점의 지식이 아니다.
+        _fill_values(
+            "x-p1-future", "p1", "protect", realized_pnl=40.0, risk=10.0, net_pnl=40.0,
+            close_reason="protective_stop",
+            observed_at=at + timedelta(seconds=2),
+            available_at=at + timedelta(minutes=60) - timedelta(seconds=1),
+            visible_at=at + timedelta(minutes=60) + timedelta(seconds=1),
+        ),
+    ]
+    unsealed = _fill_values(
+        "x-p2", "p2", "protect", realized_pnl=99.0, risk=10.0, net_pnl=99.0,
+        close_reason="protective_stop", observed_at=at,
+    )
+    unsealed["visible_at"] = None  # 미봉인 — 어떤 cutoff 에서도 지식이 아니다
+    fills.append(_fill_values("e-p2", "p2", "entry", risk=10.0, observed_at=at))
+    fills.append(unsealed)
+    reviews = [
+        ("p1", _payload(closed_at=(at + timedelta(seconds=2)).isoformat()), at + timedelta(seconds=3)),
+        ("p2", _payload(closed_at=(at + timedelta(seconds=2)).isoformat()), at + timedelta(seconds=3)),
+    ]
+    return {
+        "learning_db": _learning_db(tmp_path, reviews),
+        "runtime_db": _runtime_db(tmp_path, fills),
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+    }
+
+
+def test_a_fill_sealed_after_the_cutoff_is_invisible_until_it_is_sealed(tmp_path):
+    """검수 반례: ``available_at=T−1s``·``visible_at=T+1s`` 인 +10 체결이 7d·30d·all 에 들어갔다."""
+    args = _visibility_fixture(tmp_path)
+    at = BASE + timedelta(minutes=60)
+
+    before = {e["position_id"]: e for e in sa.load_episodes(**args, cutoff=at)["episodes"]}
+    assert before["p1"]["net_cash"] == pytest.approx(10.0), "미봉인 미래 체결은 아직 보이지 않는다"
+    assert before["p1"]["fill_count"] == 2
+
+    after = {
+        e["position_id"]: e
+        for e in sa.load_episodes(**args, cutoff=at + timedelta(seconds=2))["episodes"]
+    }
+    assert after["p1"]["net_cash"] == pytest.approx(50.0), "봉인 뒤에는 같은 체결이 보인다"
+    assert after["p1"]["fill_count"] == 3
+
+
+def test_an_unsealed_fill_never_enters_any_window(tmp_path):
+    args = _visibility_fixture(tmp_path)
+    loaded = sa.load_episodes(**args, cutoff=BASE + timedelta(days=400))
+    p2 = next(e for e in loaded["episodes"] if e["position_id"] == "p2")
+    assert p2["fill_count"] == 1, "``visible_at IS NULL`` 행은 봉인된 적이 없다"
+    # 같은 병의 다른 얼굴(#13 클래스): 청산이 안 보이는 종결 에피소드도 본전이 아니라 미상이다.
+    assert p2["net_cash"] is None and p2["missing_economics"] == 0
+    assert p2["missing_economics_reason"]
+    assert sa.episode_metrics([p2])["missing_economics_episodes"] == 1
+
+
+def test_a_review_sealed_after_the_cutoff_is_not_an_episode_yet(tmp_path):
+    reviews = [
+        ("late", _payload(closed_at=BASE.isoformat()), BASE + timedelta(hours=2)),
+        ("null", _payload(closed_at=BASE.isoformat()), None),
+    ]
+    args = {
+        "learning_db": _learning_db(tmp_path, reviews),
+        "runtime_db": _runtime_db(tmp_path, []),
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+    }
+    assert sa.load_episodes(**args, cutoff=BASE + timedelta(hours=1))["episodes"] == []
+    late = sa.load_episodes(**args, cutoff=BASE + timedelta(hours=3))["episodes"]
+    assert [e["position_id"] for e in late] == ["late"], "미봉인 복기는 끝까지 표본이 아니다"
+
+
+def test_cash_observations_after_the_cutoff_do_not_count_towards_its_coverage(tmp_path):
+    import sqlite3 as _sqlite3
+
+    at = BASE
+    fills = [_fill_values("e-open", "open-1", "entry", risk=10.0, observed_at=at)]
+    runtime_db = _runtime_db(tmp_path, fills)
+    future = (at + timedelta(hours=5)).timestamp()
+    with _sqlite3.connect(runtime_db) as connection:
+        connection.execute(
+            "INSERT INTO position_cash_observations_v1 (observation_id, position_id, "
+            "attempted_at, available_at, written_at, visible_at, payload_json, payload_digest) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("obs-future", "open-1", future, future, future, future, "{}", "d"),
+        )
+    args = {
+        "learning_db": _learning_db(tmp_path, []),
+        "runtime_db": runtime_db,
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+    }
+    now = sa.load_episodes(**args, cutoff=at + timedelta(hours=1))
+    assert now["cash_path_positions_24h"] == 0
+    assert now["open_episodes"][0]["has_cash_path"] is False
+
+    later = sa.load_episodes(**args, cutoff=at + timedelta(hours=6))
+    assert later["cash_path_positions_24h"] == 1
+    assert later["open_episodes"][0]["has_cash_path"] is True
+
+
+# ── 철회된 capture (A2 검수 S0 #7) ───────────────────────────────────────────────────
+
+
+def _capture_payload(**over):
+    payload = {
+        "capture_metric_version": "cash_capture.v2",
+        "capture_status": "available",
+        "capture_basis": "position_lifecycle_net_cash_quote",
+        "capture_coverage": "sample_grid_complete",
+        "capture_reason": "reconciled_sample_grid",
+        "capture_terminal_net_pnl": 6.0,
+        "capture_ratio": 0.6,
+        "capture_peak_net_pnl": 10.0,
+        "capture_path_basis": "observed_book_taker_samples",
+        "capture_knowledge_basis": "reconciled_as_of",
+        "capture_sample_count": 4,
+        "capture_expected_sample_count": 4,
+        "capture_max_gap_seconds": 30.0,
+        "capture_source_digest": "a" * 64,
+        "capture_quote_asset": "USDT",
+    }
+    payload.update(over)
+    return payload
+
+
+def _withdrawn_capture():
+    return _capture_payload(
+        capture_status="unavailable",
+        capture_coverage="sampled_incomplete",
+        capture_reason="cash_path_gap",
+        capture_ratio=None,
+        capture_terminal_net_pnl=None,
+        capture_peak_net_pnl=None,
+    )
+
+
+def _record_supplement(learning_db, position_id, payload, *, at):
+    """실 supplement 계약 그대로 — digest 도 원장 함수로 만든다(형식을 지어내지 않는다)."""
+    import json
+    import sqlite3 as _sqlite3
+
+    from auto_trade.infra.effect_store import cash_path_digest
+    from auto_trade.learn.attribution import validate_cash_capture_v2
+
+    validate_cash_capture_v2(payload)
+    code_digest = "test-supplement-code"
+    revision_id = cash_path_digest([position_id, payload, code_digest])
+    with _sqlite3.connect(learning_db) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS cash_capture_supplements_v2 ("
+            "revision_id TEXT PRIMARY KEY, position_id TEXT NOT NULL, prior_revision_id TEXT, "
+            "recorded_at REAL NOT NULL, visible_at REAL, code_digest TEXT NOT NULL, "
+            "payload_json TEXT NOT NULL)"
+        )
+        connection.execute(
+            "INSERT INTO cash_capture_supplements_v2 VALUES (?,?,?,?,?,?,?)",
+            (revision_id, position_id, None, at.timestamp(), at.timestamp(), code_digest,
+             json.dumps(payload, sort_keys=True, allow_nan=False)),
+        )
+
+
+def test_a_withdrawn_capture_stops_being_a_measured_sample(tmp_path):
+    """검수 반례: 원본 ``.6`` 이 supplement 로 철회돼도 U7 이 ``.6``·``n_with_capture=1`` 을 유지했다."""
+    review = _payload(closed_at=(BASE + timedelta(minutes=1)).isoformat(), **_capture_payload())
+    args = {
+        "learning_db": _learning_db(tmp_path, [("p1", review, BASE + timedelta(minutes=2))]),
+        "runtime_db": _runtime_db(
+            tmp_path,
+            [
+                _fill_values("e-p1", "p1", "entry", risk=10.0),
+                _fill_values("x-p1", "p1", "protect", realized_pnl=6.0, risk=10.0, net_pnl=6.0,
+                             close_reason="protective_stop",
+                             observed_at=BASE + timedelta(minutes=1)),
+            ],
+        ),
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+    }
+    before = sa.load_episodes(**args, cutoff=BASE + timedelta(hours=1))
+    assert sa.episode_metrics(before["episodes"])["n_with_capture"] == 1
+    assert before["episodes"][0]["capture"]["ratio"] == pytest.approx(0.6)
+
+    _record_supplement(
+        args["learning_db"], "p1", _withdrawn_capture(), at=BASE + timedelta(minutes=30)
+    )
+    after = sa.load_episodes(**args, cutoff=BASE + timedelta(hours=1))
+    metrics = sa.episode_metrics(after["episodes"])
+    assert metrics["n_with_capture"] == 0, "철회된 포획률은 측정 표본이 아니다"
+    assert metrics["capture_ratio_median"] is None
+    assert after["episodes"][0]["capture"]["ratio"] is None
+    assert after["episodes"][0]["capture"]["reason"] == "cash_path_gap"
+
+    # 보충 전 cutoff 로 조회하면 여전히 .6 이다 — 과거 조회가 미래 철회를 읽지 않는다(PIT).
+    earlier = sa.load_episodes(**args, cutoff=BASE + timedelta(minutes=10))
+    assert earlier["episodes"][0]["capture"]["ratio"] == pytest.approx(0.6)
+
+
+def test_a_missing_learning_ledger_is_a_reason_not_an_empty_table(tmp_path):
+    loaded = sa.load_episodes(
+        learning_db=tmp_path / "nope.sqlite3",
+        runtime_db=tmp_path / "nope2.sqlite3",
+        risk_db=tmp_path / "nope3.sqlite3",
+        cutoff=BASE,
+    )
+    assert loaded["episodes"] == []
+    assert loaded["errors"]["exit_reviews"]
+    assert loaded["errors"]["shadow_account_fills"]
+
+
+def test_an_economic_revision_applies_only_once_it_is_visible(tmp_path):
+    """경제값 개정도 가시시각을 지킨다 — cutoff 이후에 봉인된 개정은 그 시점의 지식이 아니다."""
+    import sqlite3 as _sqlite3
+
+    at = BASE
+    fills = [
+        _fill_values("e-r1", "r1", "entry", risk=10.0, observed_at=at),
+        _fill_values(
+            "x-r1", "r1", "protect", realized_pnl=6.0, risk=10.0, net_pnl=6.0,
+            close_reason="protective_stop", observed_at=at + timedelta(seconds=1),
+        ),
+    ]
+    runtime_db = _runtime_db(tmp_path, fills)
+    later = at + timedelta(hours=2)
+    with _sqlite3.connect(runtime_db) as connection:
+        connection.execute(
+            "INSERT INTO shadow_fill_economics_revisions_v1 (revision_id, event_id, position_id, "
+            "prior_economics_digest, economics_digest, allocated_funding_quote, net_pnl, net_r, "
+            "funding_complete, source_settlement_digest, available_at, written_at, visible_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("rev-1", "x-r1", "r1", "digest-x-r1", "digest-x-r1-v2", -1.0, 5.0, 0.5, 1,
+             "settle-1", later.isoformat(), later.isoformat(), later.timestamp()),
+        )
+    args = {
+        "learning_db": _learning_db(
+            tmp_path,
+            [("r1", _payload(closed_at=(at + timedelta(seconds=1)).isoformat()), at + timedelta(seconds=2))],
+        ),
+        "runtime_db": runtime_db,
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+    }
+    before = sa.load_episodes(**args, cutoff=at + timedelta(hours=1))["episodes"][0]
+    assert before["net_cash"] == pytest.approx(6.0)
+    assert before["funding_cash"] == pytest.approx(0.0)
+
+    after = sa.load_episodes(**args, cutoff=at + timedelta(hours=3))["episodes"][0]
+    assert after["net_cash"] == pytest.approx(5.0), "봉인된 개정이 그 시점의 경제값이다"
+    assert after["funding_cash"] == pytest.approx(-1.0)
+
+
+def test_an_unknown_exit_reason_does_not_dilute_the_invalidation_rate():
+    """``win_rate`` 와 같은 규칙 — 모르는 청산 사유는 '무효화 아님'이 아니라 미측정이다."""
+    episodes = _series([1.0] * 3, reason="manage:structural_invalidation") + [
+        _episode(
+            "unknown",
+            net_cash=1.0,
+            closed=BASE + timedelta(hours=9),
+            fills=[_fill("protect", 1.0, risk=50.0, close_reason=None)],
+        )
+    ]
+    metrics = sa.episode_metrics(episodes)
+    assert metrics["invalidation_measured"] == 3
+    assert metrics["invalidation_rate"] == pytest.approx(1.0)
+
+
+def test_open_campaign_rows_say_how_many_parents_they_stand_for(tmp_path):
+    import sqlite3 as _sqlite3
+
+    args = _campaign_split_fixture(tmp_path, cash=100.0)
+    with _sqlite3.connect(args["learning_db"]) as connection:
+        connection.execute("DELETE FROM exit_reviews WHERE position_id = 'w-00'")
+    loaded = sa.load_episodes(**args)
+    view = sa.analytics_view(
+        loaded["episodes"], cutoff=args["cutoff"], open_episodes=loaded["open_episodes"]
+    )
+    row = view["open_episodes"]["rows"][0]
+    assert row["grain"] == sa.CAMPAIGN_GRAIN and row["position_count"] == 100
+
+
+def test_every_episode_declares_where_its_cash_came_from():
+    """소비자가 ``economics_source`` 를 읽어도 등급에 따라 KeyError 가 나지 않는다(§3-J)."""
+    episode = _episode("p1", net_cash=10.0)
+    assert episode["economics_source"] == "fill_rollup"
+    assert episode["economics_reason"] is None
+    assert episode["grain"] == sa.POSITION_GRAIN
+    assert episode["campaign_id"] is None and episode["position_ids"] == ["p1"]

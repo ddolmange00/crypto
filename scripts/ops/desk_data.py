@@ -7584,20 +7584,23 @@ def _grad_live_transitions() -> dict[tuple, str]:
 
 
 def graduation_queue() -> dict:
-    """승인 큐 payload — 셀별 최신 제안(현행 계약 digest 로 필터) + 라이브 상태 주석."""
+    """승인 큐 payload — 셀별 최신 제안(현행 계약 digest 로 필터) + 라이브 상태 주석.
+
+    **조회 전용이다.** 과거에는 이 GET 이 ``SqliteCalibrationStore``/
+    ``SqliteGraduationProposalStore`` 생성자를 불러 **스키마 설치 + calibration v2 metadata
+    재결속**을 일으켰다(A2 검수 S1 #12 — 증거 0행인 v1 저장소를 페이지 조회만으로 rebind).
+    이제 ``crypto_reader.read_graduation_proposals`` 가 ``mode=ro`` 로만 읽고 현행 계약 digest 는
+    코드에서 순수 계산한다 — 이 경로에 쓰기 capability 가 없다.
+    """
     def produce():
-        from auto_trade.learn.calibration import SqliteCalibrationStore
-        from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+        from dashboard.crypto_reader import read_graduation_proposals
 
         if not _GRAD_LEARNING_DB.exists():
             return {"available": False, "reason": "learning.sqlite3 미생성(봇 미가동)", "proposals": []}
-        calibration_store = SqliteCalibrationStore(_GRAD_CALIBRATION_DB)
-        proposals_store = SqliteGraduationProposalStore(_GRAD_LEARNING_DB)
-        candidates = proposals_store.proposals(
-            config_digest=calibration_store.config_digest,
-            code_digest=calibration_store.code_digest,
-            limit=200,
-        )
+        candidates, ok, contract_reason = read_graduation_proposals(_GRAD_LEARNING_DB)
+        if not ok:
+            return {"available": False, "reason": contract_reason, "proposals": []}
+        candidates = candidates[:200]
         live = _grad_live_transitions() if _GRAD_CALIBRATION_DB.exists() else {}
         seen: set[tuple] = set()
         rows: list[dict] = []
@@ -7646,7 +7649,7 @@ def graduation_queue() -> dict:
                     },
                 }
             )
-        return {"available": True, "proposals": rows}
+        return {"available": True, "proposals": rows, "contract_note": contract_reason}
 
     return _cached_or_failure("graduation_queue", produce, ttl=10.0)
 
@@ -9017,14 +9020,16 @@ SELF_IMPROVEMENT_AXIS_KR = {
     "policy_version": "정책 버전",
 }
 
-#: 드리프트 지표 코드 → 한글.
+#: 이상 후보 지표 코드 → 한글. 펀딩·수수료는 **순비용**(부호 보존: 받은 펀딩은 음수)이라
+#: 라벨에도 "순"을 박는다 — 절댓값 비중이던 시절의 라벨을 그대로 두면 부호가 있다는 사실이
+#: 화면에서 사라진다(A2 검수 S1 #15).
 SELF_IMPROVEMENT_METRIC_KR = {
     "expectancy_cash": "기대값(현금)",
     "avg_net_r": "평균 순-R",
     "win_rate": "승률",
-    "funding_cost_share": "펀딩/승인위험",
+    "funding_cost_share": "순 펀딩비용/승인위험",
     "invalidation_rate": "무효화 청산 비율",
-    "fee_share": "수수료/승인위험",
+    "fee_share": "순 수수료/승인위험",
 }
 
 #: MAE/MFE basis 코드 → 한글. 두 basis 는 부호 규약도 표본 밀도도 달라 섞지 않는다.
@@ -9033,9 +9038,11 @@ SELF_IMPROVEMENT_BASIS_KR = {
     "mark_path_entry_r": "마크 경로 (EntryR)",
 }
 
-#: 드리프트 판정 코드 → 한글.
+#: 판정 코드 → 한글. ``drift`` 는 **이상 후보**이지 "드리프트 확정"이 아니다 — 2σ 규칙은
+#: 코드상 후보 탐지이고 heavy-tail 오탐률은 미검증이다(A2 검수 판정). 화면 라벨이 확정처럼
+#: 읽히면 미검증 임계가 판정으로 둔갑한다.
 SELF_IMPROVEMENT_VERDICT_KR = {
-    "drift": "드리프트",
+    "drift": "이상 후보",
     "stable": "안정",
     "insufficient_sample": "표본 부족",
     "sigma_undefined": "σ 추정 불가",

@@ -3,14 +3,27 @@
 **표본 단위 = EPISODE(캠페인/포지션), 체결(fill)이 아니다.** 승리 캠페인을 100 조각으로
 쪼개도 통계가 변하지 않아야 한다(A1 검수 S0 #1 — 체결 행을 표본으로 세면 같은 결과를
 분할 수만큼 재가중하게 된다). 따라서 현금·수수료·펀딩·슬리피지는 **에피소드로 먼저 합산**한
-뒤에야 평균·PF·분산에 들어간다. 에피소드 키 = ``position_id``(캠페인 원장이 비어 있는 현재
-런타임에서는 포지션 1개 = 에피소드 1개; ``inventory_layers_v1`` 이 차면 ``entry_role`` 이
-레이어 축을 채운다).
+뒤에야 평균·PF·분산에 들어간다.
+
+에피소드 키는 **캠페인 관계가 있으면 ``trade_campaign_id``, 없으면 ``position_id``** 다(A2 검수
+S0 #5 — 부모 분할도 체결 분할과 똑같이 통계를 뒤집는다: 이긴 캠페인 하나를 부모 100 개로
+쪼개면 평균 R −0.333 → +0.961, 승률 33 → 98%). 캠페인 등급의 현금·위험은 기존 학습층
+``learn/attribution.aggregate_trade_campaign_economics`` 를 **그대로 호출**해 얻고(새 R 식을
+만들지 않는다), 그 계약이 불가하면 물리 체결 합산으로 내려가되 **등급은 캠페인을 유지**한다.
+각 에피소드는 자기 등급을 ``grain`` 으로 들고 다닌다(``campaign`` | ``position``).
+
+**PIT**: 모든 원천은 ``visible_at`` 이 봉인됐고 cutoff 이하인 행만 본다(A2 S0 #6 — 미봉인
+NULL·cutoff 이후 봉인 행이 7d/30d/all 에 새면 과거 조회가 미래를 읽는다). 체결은 읽기전용
+``SqliteEffectStore(initialize=False, read_only=True).read_shadow_fills`` 가 이 규칙과 경제값
+revision 선택의 SSOT 다 — 여기서 다시 구현하지 않는다.
 
 포획률(capture ratio)은 **기존 현금경로 계약을 그대로 인용**한다 — 재계산하지 않는다.
-``learn/attribution.py`` 의 ``derive_cash_capture``/``derive_cash_path_capture`` 가 쓴
-``capture_*`` 페이로드를 읽고 ``metric_version == "cash_capture.v2"`` 만 집계한다(v1·무버전은
-`legacy` 로 분리). 값이 없으면 0 이 아니라 **null + 사유**다.
+``learn/exit_review.read_reviews_with_cash_capture`` 가 원본 복기 + **가시적인 capture
+supplement 를 병합한 현재 유효값**을 주는 유일한 조회 API 이고, U7 은 그것만 읽는다(A2 S0 #7 —
+원본 행만 읽으면 철회된 capture 가 계속 측정 표본으로 남는다: ``.6`` → supplement 가
+``cash_path_gap``·ratio NULL 로 철회해도 ``.6`` 과 ``n_with_capture=1`` 이 유지됐다).
+``metric_version == "cash_capture.v2"`` 만 집계한다(v1·무버전은 `legacy` 로 분리). 값이 없으면
+0 이 아니라 **null + 사유**다.
 
 MAE/MFE 는 **basis 를 달고 다니며 절대 섞지 않는다**(A1 #12):
 
@@ -50,6 +63,11 @@ SCHEMA_VERSION = "desk.self-improvement.v1"
 
 #: 표본 1건 = 에피소드 1건. 체결 행이 아니다(분할 불변).
 EPISODE_GRAIN = "campaign_episode"
+
+#: 한 에피소드가 실제로 어느 등급으로 묶였는가 — 선언된 ``EPISODE_GRAIN`` 과 달리 행마다 다르다.
+#: 캠페인 원장이 관계를 증언하면 ``CAMPAIGN_GRAIN``, 증언이 없으면 물리 부모 1개 = 1 에피소드.
+CAMPAIGN_GRAIN = "campaign"
+POSITION_GRAIN = "position"
 
 #: 포획률은 이 metric_version 만 집계한다 — v1·무버전은 정의가 달라 같은 칸에 못 넣는다.
 CAPTURE_METRIC_VERSION = "cash_capture.v2"
@@ -122,6 +140,9 @@ AUTO_CHANGE_ALLOWED_WITH_BUDGET = (
 
 # ── 순수 헬퍼 ────────────────────────────────────────────────────────────────────────
 
+#: "인자를 주지 않았다" 와 "None 을 주었다"(= 미측정으로 확정)를 구분하는 sentinel.
+_UNSET = object()
+
 
 def _finite(value: Any) -> float | None:
     """유한 실수만 통과 — ``bool``·NaN·inf·문자열은 None(미측정)."""
@@ -152,9 +173,13 @@ def _ratio(numerator: float, denominator: float) -> float | None:
 
 
 def _parse_time(value: Any) -> datetime | None:
-    """ISO 문자열·epoch 초 → tz-aware UTC. 읽지 못하면 None(추정 금지)."""
+    """ISO 문자열·epoch 초·``datetime`` → tz-aware UTC. 읽지 못하면 None(추정 금지)."""
     if value is None or isinstance(value, bool):
         return None
+    # 원장 reader 는 이미 tz-aware ``datetime`` 을 준다 — 문자열만 받으면 그 값이 조용히
+    # None 이 되어 "시각 미상"으로 위장한다(지금 무해 ≠ 정합).
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
         if not math.isfinite(float(value)):
             return None
@@ -206,13 +231,24 @@ def _fill_rollup(fills: Sequence[Mapping[str, Any]]) -> dict:
     ``risk_cash`` = **청산 체결의 ``initial_risk_cash`` 합** — ``learn/attribution.py`` 의
     ``realized_net_r = Σ(exit net_pnl) / Σ(exit initial_risk_cash)`` 와 같은 분모다(분모를
     여기서 새로 정의하면 화면의 R 과 원장의 R 이 갈라진다).
+
+    **청산 경제값 결측 ≠ 본전**(A2 검수 S1 #13). ENTRY/ADD 의 ``net_pnl`` NULL 은 아직 실현된
+    것이 없다는 정상값이라 0 으로 더해도 되지만, **청산 체결의 NULL 은 "얼마였는지 모른다"**
+    이며 0 으로 채우면 미지의 청산이 *측정된 본전 1건*으로 둔갑해 승률·기대값·PF 를 전부
+    오염시킨다. 그래서 청산 결측이 하나라도 있으면 ``net_cash`` 는 0 이 아니라 **None(미측정)**
+    이고, 그 건수는 ``missing_economics`` 로 따로 나온다(숨기지 않는다 — §3-O⑤).
+
+    같은 병의 다른 얼굴: **청산 체결이 하나도 안 보이는 에피소드**(진입만 보이거나 청산 행이
+    아직 봉인되지 않은 경우)도 실현 현금이 0 이 아니라 *미상*이다. 이 함수는 복기가 있는
+    (=종결된) 에피소드에서만 불리므로, 청산이 안 보이면 그것은 "본전"이 아니라 "못 봤다"다.
     """
+    exit_rows = [row for row in fills if row.get("action") in EXIT_ACTIONS]
+    missing_economics = sum(1 for row in exit_rows if _finite(row.get("net_pnl")) is None)
+    measured = bool(fills) and bool(exit_rows) and not missing_economics
     net_cash = math.fsum(_finite(row.get("net_pnl")) or 0.0 for row in fills)
     fee_cash = math.fsum(_finite(row.get("fee_quote")) or 0.0 for row in fills)
     funding_cash = math.fsum(_finite(row.get("allocated_funding_quote")) or 0.0 for row in fills)
-    exit_risk = _numbers(
-        row.get("initial_risk_cash") for row in fills if row.get("action") in EXIT_ACTIONS
-    )
+    exit_risk = _numbers(row.get("initial_risk_cash") for row in exit_rows)
     weighted = 0.0
     weight = 0.0
     for row in fills:
@@ -237,12 +273,22 @@ def _fill_rollup(fills: Sequence[Mapping[str, Any]]) -> dict:
             terminal_at, terminal = observed, str(reason)
     return {
         "fill_count": len(fills),
-        "net_cash": round(net_cash, 8) if fills else None,
+        "net_cash": round(net_cash, 8) if measured else None,
         "fee_cash": round(fee_cash, 8) if fills else None,
         "funding_cash": round(funding_cash, 8) if fills else None,
         "risk_cash": round(math.fsum(exit_risk), 8) if exit_risk else None,
         "slippage_bps": round(weighted / weight, 6) if weight > 0.0 else None,
         "exit_reason": terminal,
+        "missing_economics": missing_economics,
+        "missing_economics_reason": (
+            None
+            if measured
+            else (
+                f"청산 체결 {missing_economics}건의 net_pnl 미기재 — 현금·승률 표본에서 제외"
+                if missing_economics
+                else "이 에피소드의 청산 체결이 보이지 않음 — 실현 현금 미상(0 아님)"
+            )
+        ),
     }
 
 
@@ -303,6 +349,39 @@ def _capture_block(payload: Mapping[str, Any]) -> dict:
     }
 
 
+def _capture_not_defined(parents: int) -> dict:
+    """캠페인이 부모 여러 개를 묶었을 때의 포획률 칸 — 0 도 값도 아닌 **미정의 + 사유**.
+
+    포획률은 ``position_lifecycle_net_cash_quote`` basis 의 *포지션* 지표다. 부모 N 개를 한
+    캠페인으로 묶는 순간 그 중 하나를 대표로 쓰거나 평균 내는 것은 정의에 없는 값을 만드는
+    것이다(A1 #12 의 basis 혼합 금지와 같은 축) — 그래서 값 대신 사유를 낸다.
+    """
+    return {
+        "ratio": None,
+        "metric_version": None,
+        "status": None,
+        "reason": f"캠페인 부모 {parents}개 — 포지션 단위 포획률의 캠페인 등급 합산 정의 없음",
+        "coverage": None,
+        "legacy_ratio": None,
+    }
+
+
+def _excursion_not_defined() -> dict:
+    """캠페인 등급의 MAE/MFE 칸 — 두 basis 모두 표본 없음(값을 지어내지 않는다)."""
+    empty = {
+        "mae_r": None,
+        "mfe_r": None,
+        "sample_count": None,
+        "coverage": None,
+        "max_gap_seconds": None,
+    }
+    return {
+        DECISION_SAMPLED_BASIS: dict(empty),
+        MARK_PATH_BASIS: dict(empty),
+        "basis_undeclared": False,
+    }
+
+
 def build_episode(
     payload: Mapping[str, Any],
     *,
@@ -313,14 +392,39 @@ def build_episode(
     layer_role: str | None = None,
     scenario_kind: str | None = None,
     knowledge_at: Any = None,
+    grain: str = POSITION_GRAIN,
+    campaign_id: str | None = None,
+    position_ids: Sequence[str] = (),
+    economics: Mapping[str, Any] | None = None,
+    net_r: Any = _UNSET,
+    capture: Mapping[str, Any] | None = None,
+    excursion: Mapping[str, Any] | None = None,
 ) -> dict:
-    """청산 복기 payload 한 건 + 그 포지션의 체결들 → 에피소드 1건(순수)."""
+    """청산 복기 payload 한 건 + 그 에피소드의 체결들 → 에피소드 1건(순수).
+
+    ``grain`` 이 ``CAMPAIGN_GRAIN`` 이면 ``fills`` 는 캠페인 소속 **전 부모의 체결**이고,
+    ``economics``/``net_r`` 로 학습층 캠페인 귀속값을 주입할 수 있다(주입이 없으면 물리 체결
+    합산이 그대로 쓰인다 — 어느 쪽이든 등급은 캠페인이라 부모 분할이 표본 수를 늘리지 못한다).
+    """
     opened_at = _parse_time(payload.get("opened_at"))
     closed_at = _parse_time(payload.get("closed_at"))
-    rollup = _fill_rollup(fills)
+    # 모든 에피소드가 자기 경제값 출처를 들고 다닌다 — 캠페인 행에만 붙이면 소비자가
+    # ``episode["economics_source"]`` 를 쓰는 순간 포지션 행에서 KeyError 가 난다(§3-J).
+    rollup = {
+        **_fill_rollup(fills),
+        "economics_source": "fill_rollup",
+        "economics_reason": None,
+        "campaign_coverage": None,
+        "campaign_state": None,
+    }
+    if economics:
+        rollup.update(economics)
     holding = _finite(payload.get("holding_seconds"))
     return {
         "position_id": position_id,
+        "grain": grain,
+        "campaign_id": campaign_id,
+        "position_ids": list(position_ids) or [position_id],
         "symbol": _label(payload.get("symbol")),
         "side": _label(payload.get("cell_side") or payload.get("side")),
         "strategy_id": _label(payload.get("cell_strategy_id")),
@@ -342,13 +446,15 @@ def build_episode(
         ),
         "kst_day": kst_calendar_day(closed_at).isoformat() if closed_at else None,
         "hold_minutes": round(holding / 60.0, 4) if holding is not None else None,
-        "net_r": _finite(payload.get("realized_net_r")),
+        "net_r": (
+            _finite(payload.get("realized_net_r")) if net_r is _UNSET else _finite(net_r)
+        ),
         "cost_r": _finite(payload.get("cost_r")),
         "verdict": payload.get("verdict"),
         "regret_kind": payload.get("regret_kind"),
         "exit_channel": payload.get("exit_channel"),
-        "capture": _capture_block(payload),
-        "excursion": _excursion_block(payload),
+        "capture": dict(capture) if capture is not None else _capture_block(payload),
+        "excursion": dict(excursion) if excursion is not None else _excursion_block(payload),
         **rollup,
     }
 
@@ -411,13 +517,38 @@ def episode_metrics(episodes: Sequence[Mapping[str, Any]]) -> dict:
     for episode in episodes:
         code = _label(episode.get("exit_reason"))
         exit_counts[code] = exit_counts.get(code, 0) + 1
+    known_exit = [episode for episode in episodes if episode.get("exit_reason")]
     invalidations = sum(
-        1 for episode in episodes if episode.get("exit_reason") in INVALIDATION_CLOSE_REASONS
+        1 for episode in known_exit if episode.get("exit_reason") in INVALIDATION_CLOSE_REASONS
     )
+    grain_counts: dict[str, int] = {}
+    for episode in episodes:
+        code = _label(episode.get("grain"))
+        grain_counts[code] = grain_counts.get(code, 0) + 1
+    # 실현 현금을 못 읽은 에피소드는 위 ``net_cash`` 표본에서 이미 빠져 있다(``_fill_rollup``
+    # 이 None 을 낸다). 빠졌다는 사실 자체를 화면에 내보내지 않으면 "표본이 원래 그만큼"으로
+    # 보이므로 에피소드 수(=미상)와 체결 건수(=net_pnl 결측)를 같이 낸다.
+    missing_fills = sum(int(episode.get("missing_economics") or 0) for episode in episodes)
+    missing_episodes = sum(1 for episode in episodes if episode.get("net_cash") is None)
     loss_total = math.fsum(losses)
     return {
         "episodes": len(episodes),
         "episode_grain": EPISODE_GRAIN,
+        "grain_counts": [
+            {"grain": code, "count": count}
+            for code, count in sorted(grain_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        ],
+        "missing_economics_episodes": missing_episodes,
+        "missing_economics_fills": missing_fills,
+        "missing_economics_reason": (
+            None
+            if not missing_episodes
+            else (
+                f"실현 현금 미상 에피소드 {missing_episodes}건"
+                f"(그 중 청산 net_pnl 미기재 체결 {missing_fills}건) — "
+                "현금·승률·PF 표본에서 제외했습니다"
+            )
+        ),
         "net_cash_total": round(math.fsum(net_cash), 8) if net_cash else None,
         "net_cash_measured": len(net_cash),
         "expectancy_cash": _mean(net_cash),
@@ -443,7 +574,9 @@ def episode_metrics(episodes: Sequence[Mapping[str, Any]]) -> dict:
             if captures
             else f"{CAPTURE_METRIC_VERSION} 포획률 표본 0 (버전 일치 {capture_versioned}건)"
         ),
-        "invalidation_rate": _ratio(invalidations, len(episodes)),
+        # 분모 = 청산 사유를 아는 에피소드(모르는 행을 '무효화 아님'으로 세지 않는다).
+        "invalidation_rate": _ratio(invalidations, len(known_exit)),
+        "invalidation_measured": len(known_exit),
         "exit_reasons": [
             {"code": code, "count": count}
             for code, count in sorted(exit_counts.items(), key=lambda kv: (-kv[1], kv[0]))
@@ -529,10 +662,16 @@ def analytics_view(
                     "side": episode.get("side"),
                     "opened_at": episode.get("opened_at"),
                     "fill_count": episode.get("fill_count"),
+                    # 캠페인 등급 행은 부모 여러 개를 대표한다 — 포지션 1건으로 읽히면 안 된다.
+                    "grain": episode.get("grain", POSITION_GRAIN),
+                    "position_count": len(episode.get("position_ids") or [1]),
                 }
                 for episode in open_episodes
             ],
-            "note": "우측 절단(미종결) — 종결 통계에 섞지 않습니다.",
+            "note": (
+                "우측 절단(미종결) — 종결 통계에 섞지 않습니다. 캠페인 등급 행은 부모 하나라도 "
+                "복기 전이면 아직 결과가 아닙니다."
+            ),
         },
     }
 
@@ -553,38 +692,95 @@ def _metric_win_rate(rows: Sequence[Mapping[str, Any]]) -> float | None:
     return _ratio(sum(1 for value in cash if value > 0.0), len(cash))
 
 
-def _cost_share(rows: Sequence[Mapping[str, Any]], field: str) -> float | None:
-    """비용 / 승인위험 — 기존 프로젝트 단위(``cost_r``)와 같은 축이다."""
-    cost = math.fsum(abs(_finite(row.get(field)) or 0.0) for row in rows)
-    risk = math.fsum(abs(_finite(row.get("risk_cash")) or 0.0) for row in rows)
-    return _ratio(cost, risk)
+def _cost_share(rows: Sequence[Mapping[str, Any]], field: str, *, sign: int) -> float | None:
+    """비용 / 승인위험 — 기존 프로젝트 단위(``cost_r``)와 같은 축이다.
+
+    **절댓값을 쓰지 않는다**(A2 검수 S1 #15). 원장 부호 규약의 1차 출처는
+    ``learn/attribution.py`` 의 청산 현금 항등식이다::
+
+        net_pnl = realized_pnl − fee_quote − allocated_entry_fee_quote + allocated_funding_quote
+
+    즉 **펀딩은 +로 들어간다** — 양수 = 수취(이익), 음수 = 지급(비용). 수수료는 −로 들어가
+    양수 = 비용, 음수 = 리베이트(같은 파일이 "Signed entry fees may be rebates and must not be
+    clipped" 라고 명시한다). ``abs()`` 를 씌우면 **받은 펀딩이 늘어난 것을 "비용 상승·악화"로**
+    보고하게 된다(검수 반례: 지급 −10 → 수취 +40 이 비용비중 .12 → .42 로 "악화"). 그래서 이
+    함수는 부호를 보존하고, 호출자가 ``sign`` 으로 "비용 방향"을 선언한다: 수수료는 ``+1``
+    (양수가 비용), 펀딩은 ``-1``(양수가 수취이므로 뒤집어야 비용이 된다). 결과는 두 지표 모두
+    **양수 = 순비용, 음수 = 순이익**이라 극성 ``-1``(클수록 나쁨)이 일관되게 성립한다.
+
+    분모는 승인위험 합이다. 음수·0 이면 비중이 정의되지 않으므로 ``abs()`` 로 부호를 지워
+    양수인 척하지 않고 **None(미정의)** 을 낸다.
+    """
+    cost = math.fsum(sign * (_finite(row.get(field)) or 0.0) for row in rows)
+    risk = math.fsum(_finite(row.get("risk_cash")) or 0.0 for row in rows)
+    return _ratio(cost, risk) if risk > 0.0 else None
 
 
 def _metric_funding_share(rows: Sequence[Mapping[str, Any]]) -> float | None:
-    return _cost_share(rows, "funding_cash")
+    """순 펀딩 **비용** 비중 — 지급이 양수, 수취가 음수(원장 부호를 뒤집어 비용축에 맞춘다)."""
+    return _cost_share(rows, "funding_cash", sign=-1)
 
 
 def _metric_fee_share(rows: Sequence[Mapping[str, Any]]) -> float | None:
-    return _cost_share(rows, "fee_cash")
+    """순 수수료 비중 — 지급이 양수, 리베이트가 음수(원장 부호 그대로가 이미 비용축)."""
+    return _cost_share(rows, "fee_cash", sign=+1)
 
 
 def _metric_invalidation(rows: Sequence[Mapping[str, Any]]) -> float | None:
-    if not rows:
+    """무효화 청산 비율 — 분모는 **청산 사유를 아는** 에피소드다.
+
+    사유를 모르는 행을 "무효화 아님"으로 세면 결측이 분모에만 들어가 비율을 체계적으로 낮춘다
+    (``win_rate`` 가 측정된 현금만 세는 것과 같은 규칙).
+    """
+    known = [row for row in rows if row.get("exit_reason")]
+    if not known:
         return None
-    hits = sum(1 for row in rows if row.get("exit_reason") in INVALIDATION_CLOSE_REASONS)
-    return _ratio(hits, len(rows))
+    hits = sum(1 for row in known if row.get("exit_reason") in INVALIDATION_CLOSE_REASONS)
+    return _ratio(hits, len(known))
 
 
-#: 지표 → (계산기, 극성). 극성 ``+1`` = 클수록 좋음, ``-1`` = 클수록 나쁨(비용·무효화).
+def _has(field: str) -> Callable[[Mapping[str, Any]], bool]:
+    return lambda row: _finite(row.get(field)) is not None
+
+
+def _has_cost(field: str) -> Callable[[Mapping[str, Any]], bool]:
+    """비중 지표의 유효 관측 = 분자·분모가 **둘 다** 있는 행."""
+    return lambda row: (
+        _finite(row.get(field)) is not None and _finite(row.get("risk_cash")) is not None
+    )
+
+
+def _has_exit_reason(row: Mapping[str, Any]) -> bool:
+    """무효화 비율의 유효 관측 = **어떻게 끝났는지 아는** 행.
+
+    사유를 모르는 행을 "무효화 아님"으로 세면 결측이 분모에만 들어가 비율을 체계적으로 낮춘다.
+    """
+    return bool(row.get("exit_reason"))
+
+
+#: 지표 → (계산기, 극성, 유효 관측 판정). 극성 ``+1`` = 클수록 좋음, ``-1`` = 클수록 나쁨.
 #: 극성을 선언하지 않으면 수수료가 오른 것을 "개선"이라 부르게 된다 — 방향 라벨은 부호만으로
 #: 결정되지 않는다.
-DRIFT_METRICS: dict[str, tuple[Callable[[Sequence[Mapping[str, Any]]], float | None], int]] = {
-    "expectancy_cash": (_metric_expectancy, +1),
-    "avg_net_r": (_metric_avg_net_r, +1),
-    "win_rate": (_metric_win_rate, +1),
-    "funding_cost_share": (_metric_funding_share, -1),
-    "invalidation_rate": (_metric_invalidation, -1),
-    "fee_share": (_metric_fee_share, -1),
+#:
+#: **유효 관측 판정이 세 번째 칸에 있는 이유**(A2 검수 S1 #14): 표본 하한(≥20)은 *행 수*가
+#: 아니라 *그 지표가 실제로 측정된 관측 수*에 걸려야 한다. 20 행 중 ``net_r`` 이 하나만 유효해도
+#: 행 수로 세면 "최근 20건"으로 통과하고, baseline σ 는 20 건 평균의 산포인데 최근값은 1 건
+#: 평균이라 스케일이 달라 z 가 폭주한다(검수 실측 ``z = −4056.6309``). 그래서 창 분할도 σ
+#: 재표본도 **유효 관측만** 골라 같은 크기로 맞춘다.
+DRIFT_METRICS: dict[
+    str,
+    tuple[
+        Callable[[Sequence[Mapping[str, Any]]], float | None],
+        int,
+        Callable[[Mapping[str, Any]], bool],
+    ],
+] = {
+    "expectancy_cash": (_metric_expectancy, +1, _has("net_cash")),
+    "avg_net_r": (_metric_avg_net_r, +1, _has("net_r")),
+    "win_rate": (_metric_win_rate, +1, _has("net_cash")),
+    "funding_cost_share": (_metric_funding_share, -1, _has_cost("funding_cash")),
+    "invalidation_rate": (_metric_invalidation, -1, _has_exit_reason),
+    "fee_share": (_metric_fee_share, -1, _has_cost("fee_cash")),
 }
 
 
@@ -595,14 +791,18 @@ def _bootstrap_sigma(
     size: int,
     resamples: int,
     seed: int,
-) -> float | None:
-    """통계량의 재표본 표준편차. 블록 길이 규칙은 SSOT(``default_block_length``)를 부른다.
+) -> tuple[float | None, int]:
+    """통계량의 재표본 표준편차 + **유효 draw 수**. 블록 길이 = SSOT(``default_block_length``).
 
     에피소드는 시간축에서 자기상관이 있다(같은 레짐이 이어진다). 독립 재표본은 σ 를 과소
     추정하므로 순환 블록으로 뽑는다. 시드 고정 = 같은 원장이면 같은 판정(재현 가능).
+
+    ``rows`` 는 호출자가 **해당 지표의 유효 관측만** 걸러서 넘긴다 — 그래야 draw 한 건이 최근
+    창과 같은 크기(``size``)의 유효 관측으로 계산되어 z 의 스케일이 맞는다(A2 #14). 유효 draw
+    수를 함께 돌려주어 호출자가 "σ 는 나왔지만 근거가 몇 개였나"를 숨기지 않고 낸다.
     """
     if len(rows) < 2 or size <= 0:
-        return None
+        return None, 0
     block = default_block_length(len(rows))
     rng = random.Random(seed)
     draws: list[float] = []
@@ -618,9 +818,9 @@ def _bootstrap_sigma(
         if value is not None:
             draws.append(value)
     if len(draws) < 2:
-        return None
+        return None, len(draws)
     sigma = statistics.pstdev(draws)
-    return round(sigma, 8) if math.isfinite(sigma) else None
+    return (round(sigma, 8) if math.isfinite(sigma) else None), len(draws)
 
 
 def _chronological(rows: Sequence[Mapping[str, Any]]) -> list[dict]:
@@ -642,17 +842,23 @@ def detect_drift(
     resamples: int = DRIFT_RESAMPLES,
     seed: int = DRIFT_SEED,
 ) -> list[dict]:
-    """최근 창이 baseline 분포에서 ``sigma_threshold`` σ 밖으로 ``consecutive`` 창 연속 벗어나면 후보.
+    """최근 창이 baseline 분포에서 ``sigma_threshold`` σ 밖으로 ``consecutive`` 창 연속 벗어나면 **이상 후보**.
 
     반환 = ``{metric, group, baseline, recent, z, verdict, evidence_ids}`` 목록.
     ``verdict`` ∈ ``drift`` | ``stable`` | ``insufficient_sample`` | ``sigma_undefined``.
-    **후보이지 판정이 아니다** — 어떤 다이얼도 여기서 바뀌지 않는다.
+    ``drift`` 는 **이상 후보**라는 뜻이지 드리프트 확정이 아니다 — 2σ 규칙의 heavy-tail 오탐률은
+    미검증이고(A2 검수 판정), 임계는 전부 ``# unverified initial`` 이며 어떤 다이얼도 여기서
+    바뀌지 않는다.
+
+    창 분할은 **지표별 유효 관측** 위에서 한다(A2 #14). 행 수로 세면 20 행 중 1 건만 유효한
+    창이 "20건짜리 창"으로 통과해 σ 스케일이 어긋난다.
     """
     ordered = _chronological(episodes)
     verdicts: list[dict] = []
     need = window_episodes * consecutive
-    for name, (metric, polarity) in DRIFT_METRICS.items():
-        if len(ordered) < need + window_episodes:
+    for name, (metric, polarity, is_valid) in DRIFT_METRICS.items():
+        valid = [row for row in ordered if is_valid(row)]
+        if len(valid) < need + window_episodes:
             verdicts.append(
                 {
                     "metric": name,
@@ -662,22 +868,24 @@ def detect_drift(
                     "z": None,
                     "sigma": None,
                     "verdict": "insufficient_sample",
+                    "valid_observations": len(valid),
+                    "rows": len(ordered),
                     "reason": (
-                        f"에피소드 {len(ordered)}건 — baseline {window_episodes}건 + "
-                        f"최근 창 {consecutive}×{window_episodes}건 필요"
+                        f"이 지표의 유효 관측 {len(valid)}건(에피소드 {len(ordered)}건) — "
+                        f"baseline {window_episodes}건 + 최근 창 {consecutive}×{window_episodes}건 필요"
                     ),
                     "evidence_ids": [],
                 }
             )
             continue
-        baseline_rows = ordered[: len(ordered) - need]
+        baseline_rows = valid[: len(valid) - need]
         baseline = metric(baseline_rows)
-        sigma = _bootstrap_sigma(
+        sigma, draws = _bootstrap_sigma(
             baseline_rows, metric, size=window_episodes, resamples=resamples, seed=seed
         )
         recent_windows = [
-            ordered[len(ordered) - need + index * window_episodes:
-                    len(ordered) - need + (index + 1) * window_episodes]
+            valid[len(valid) - need + index * window_episodes:
+                  len(valid) - need + (index + 1) * window_episodes]
             for index in range(consecutive)
         ]
         scores = [metric(rows) for rows in recent_windows]
@@ -691,7 +899,13 @@ def detect_drift(
                     "z": None,
                     "sigma": sigma,
                     "verdict": "sigma_undefined",
-                    "reason": "baseline σ 를 추정할 수 없음(표본 분산 0 또는 지표 미측정)",
+                    "valid_observations": len(valid),
+                    "rows": len(ordered),
+                    "bootstrap_draws": draws,
+                    "reason": (
+                        "baseline σ 를 추정할 수 없음(표본 분산 0, 유효 재표본 "
+                        f"{draws}건, 또는 지표 미측정)"
+                    ),
                     "evidence_ids": [],
                 }
             )
@@ -713,11 +927,16 @@ def detect_drift(
                 "baseline": round(baseline, 8),
                 "baseline_episodes": len(baseline_rows),
                 "recent": round(scores[-1], 8),
+                # 행 수가 아니라 이 지표의 **유효 관측 수**다(창 하나당 정확히 이만큼).
                 "recent_episodes": window_episodes,
+                "valid_observations": len(valid),
+                "rows": len(ordered),
+                "bootstrap_draws": draws,
                 "z": round(zs[-1], 4),
                 "z_series": [round(z, 4) for z in zs],
                 "sigma": sigma,
                 "sigma_threshold": sigma_threshold,
+                # ``drift`` = 이상 후보이지 확정이 아니다(2σ 오탐률 미검증).
                 "verdict": "drift" if breached else "stable",
                 # 극성을 곱한 뒤에야 방향을 말할 수 있다(비용 상승 = 악화).
                 "direction": "개선" if zs[-1] * polarity > 0 else "악화",
@@ -792,7 +1011,11 @@ def registry_view(
 # ── 다음 할 일 보드 ──────────────────────────────────────────────────────────────────
 
 _SEVERITY_SCORE = {"차단": 3.0, "주의": 2.0, "정보": 1.0}
-_CATEGORY_ORDER = {"드리프트": 0, "결측": 1, "실험": 2, "계획": 3}
+
+#: 보드 카테고리. ``이상 후보`` 는 옛 "드리프트"다 — 2σ 규칙은 코드상 **후보 탐지**이고
+#: heavy-tail 오탐률은 미검증이라(A2 검수 판정) "드리프트 확정"이라 부르지 않는다.
+DRIFT_CATEGORY = "이상 후보"
+_CATEGORY_ORDER = {DRIFT_CATEGORY: 0, "결측": 1, "실험": 2, "계획": 3}
 
 
 def _recency_weight(age_days: float | None) -> float:
@@ -871,13 +1094,13 @@ def build_board(
         # 개선 쪽 이탈도 사실이지만 할 일은 아니다 — 등급만 낮추고 숨기지는 않는다.
         items.append(
             _board_item(
-                category="드리프트",
+                category=DRIFT_CATEGORY,
                 severity="정보" if verdict.get("direction") == "개선" else "주의",
-                title=f"{verdict['metric']} {verdict.get('direction') or ''} 드리프트".strip(),
+                title=f"{verdict['metric']} {verdict.get('direction') or ''} 이상 후보".strip(),
                 evidence=(
                     f"baseline {verdict.get('baseline')} → 최근 {verdict.get('recent')} "
                     f"(z {verdict.get('z')}, σ {verdict.get('sigma')}, "
-                    f"에피소드 {verdict.get('recent_episodes')}건)"
+                    f"유효 관측 {verdict.get('recent_episodes')}건) · 후보이지 확정 아님"
                 ),
                 suggested_slice="U7 후속 — 해당 축 분해 후 원인 슬라이스 지정",
                 owner="lead",
@@ -993,6 +1216,129 @@ def _family_by_strategy() -> dict[str, str]:
     return out
 
 
+def _fill_row(record: Any) -> dict:
+    """``ShadowFillRecord`` → ``_fill_rollup`` 입력 dict(원장 컬럼명 그대로).
+
+    이름을 바꾸지 않는 이유: 롤업이 읽는 키가 곧 원장 계약이라, 여기서 별칭을 만들면 스키마가
+    바뀌었을 때 조용히 0/None 으로 떨어진다(§3-O② 조용한 폴백 금지).
+    """
+    return {
+        "position_id": record.position_id,
+        "action": record.action.value,
+        "net_pnl": record.net_pnl,
+        "fee_quote": record.fee_quote,
+        "allocated_funding_quote": record.allocated_funding_quote,
+        "slippage_bps": record.slippage_bps,
+        "quantity": record.quantity,
+        "price": record.price,
+        "close_reason": record.close_reason,
+        "observed_at": record.observed_at,
+        "initial_risk_cash": record.initial_risk_cash,
+    }
+
+
+def _read_store(path: Path, missing: str, run: Callable[[Any], Any], default: Any):
+    """읽기 전용 effect store 하나를 열어 ``run``. 부재·오류는 사유 문자열로 돌려준다.
+
+    ``initialize=False, read_only=True`` — 스키마 설치도 visibility 봉인도 하지 않는다(조회가
+    원장을 바꾸면 그것은 더 이상 조회가 아니다). PIT 필터와 경제값 revision 선택은 그 store 의
+    ``read_shadow_fills`` 가 SSOT 이고 여기서 다시 만들지 않는다.
+    """
+    from auto_trade.infra.effect_store import SqliteEffectStore
+
+    if not Path(path).exists():
+        return default, f"{missing}: {Path(path).name} 없음"
+    try:
+        reader = SqliteEffectStore(Path(path), initialize=False, read_only=True)
+    except (sqlite3.Error, ValueError) as exc:
+        return default, f"{missing} 열기 실패: {exc}"
+    try:
+        return run(reader), None
+    except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+        return default, f"{missing} 읽기 실패: {type(exc).__name__}: {exc}"
+    finally:
+        reader.close()
+
+
+def _campaign_membership(campaigns: Sequence[Mapping[str, Any]]) -> tuple[dict, dict]:
+    """캠페인 projection → ``parent_position_id → trade_campaign_id`` + 소유권 충돌.
+
+    한 부모가 두 캠페인에 걸리면 어느 쪽으로 묶어도 그 캠페인의 현금이 틀어진다. 임의로 하나를
+    고르지 않고 **충돌로 보고**한 뒤 그 부모는 포지션 등급으로 남긴다(추정 금지).
+    """
+    owners: dict[str, set] = {}
+    for campaign in campaigns:
+        campaign_id = str(campaign.get("trade_campaign_id") or "")
+        for layer in campaign.get("layers") or ():
+            parent = layer.get("parent_position_id")
+            if campaign_id and parent:
+                owners.setdefault(str(parent), set()).add(campaign_id)
+    membership = {parent: next(iter(ids)) for parent, ids in owners.items() if len(ids) == 1}
+    conflicts = {parent: sorted(ids) for parent, ids in owners.items() if len(ids) > 1}
+    return membership, conflicts
+
+
+def _campaign_layer_role(campaign: Mapping[str, Any]) -> str:
+    """캠페인 한 건의 레이어 역할 라벨 — 여러 역할이 섞이면 합쳐 보여준다(하나만 고르지 않는다)."""
+    roles = sorted(
+        {
+            str(layer.get("entry_role"))
+            for layer in campaign.get("layers") or ()
+            if layer.get("entry_role")
+        }
+    )
+    return "+".join(roles) if roles else "single"
+
+
+def _campaign_economics(
+    campaign: Mapping[str, Any],
+    fills_by_position: Mapping[str, Sequence[Any]],
+    *,
+    cutoff: datetime,
+) -> tuple[Any, str | None]:
+    """기존 학습층 reducer 를 **그대로** 불러 캠페인 현금·위험을 얻는다(새 R 식 금지).
+
+    ``scripts/analysis/daily_self_review.py`` 가 쓰는 것과 같은 호출 형태다: 부모마다
+    ``attribute_position`` 을 경제값 전용(``records=()``)으로 한 번 돌리고, 그 결과와 같은
+    cutoff 의 projection·체결을 ``aggregate_trade_campaign_economics`` 에 넘긴다. 계약 위반
+    (coverage 불일치·미래 영수증 등)은 ValueError 로 나오며, 그때는 값을 지어내지 않고
+    **사유만** 돌려준다.
+    """
+    from auto_trade.learn.attribution import (
+        aggregate_trade_campaign_economics,
+        attribute_position,
+    )
+
+    parents = sorted(
+        {
+            str(layer["parent_position_id"])
+            for layer in campaign.get("layers") or ()
+            if layer.get("parent_position_id")
+        }
+    )
+    try:
+        attributions = tuple(
+            attribute_position(
+                position_id=parent, records=(), fills=tuple(fills_by_position.get(parent, ()))
+            )
+            for parent in parents
+        )
+        return (
+            aggregate_trade_campaign_economics(
+                attributions,
+                campaign["layers"],
+                campaign=campaign,
+                fills=tuple(
+                    fill for parent in parents for fill in fills_by_position.get(parent, ())
+                ),
+                as_of=cutoff,
+            ),
+            None,
+        )
+    except (ValueError, TypeError, KeyError, ArithmeticError, OverflowError) as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def load_episodes(
     *,
     learning_db: Path,
@@ -1000,78 +1346,111 @@ def load_episodes(
     risk_db: Path,
     cutoff: datetime,
 ) -> dict:
-    """원장 → 에피소드 목록(+미종결·결측 사실). PIT: ``visible_at <= cutoff`` 만 본다."""
+    """원장 → 에피소드 목록(+미종결·결측 사실).
+
+    **PIT (A2 검수 S0 #6).** 모든 원천은 가시 시각이 봉인됐고 cutoff 이하인 행만 본다 — 미봉인
+    (``visible_at IS NULL``) 행과 cutoff 이후에 봉인된 행은 그 시점의 지식이 아니다. 체결은
+    읽기 전용 effect store 가 그 규칙 + 경제값 revision 선택까지 소유하고, 복기는
+    ``read_reviews_with_cash_capture`` 가 소유한다(둘 다 기존 API — 여기서 재구현하지 않는다).
+
+    **등급 (A2 검수 S0 #5).** 캠페인 원장이 부모 관계를 증언하면 캠페인 1건 = 에피소드 1건이다.
+    증언이 없으면 포지션 1건 = 에피소드 1건이고, 그 사실은 각 행의 ``grain`` 으로 나온다.
+    """
     errors: dict[str, str] = {}
 
-    def read_reviews(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-        return connection.execute(
-            "SELECT position_id, payload_json, visible_at FROM exit_reviews "
-            "WHERE visible_at IS NULL OR visible_at <= ?",
-            (cutoff.isoformat(),),
-        ).fetchall()
+    def read_review_visibility(connection: sqlite3.Connection) -> dict:
+        # ``read_reviews_with_cash_capture`` 가 돌려주지 않는 유일한 원장 사실이 행 자체의 가시
+        # 시각이라, 같은 PIT 조건으로 한 번 더 읽어 ``knowledge_at`` 을 채운다(없는 값을
+        # closed_at 으로 조용히 대체하지 않는다).
+        return {
+            str(row["position_id"]): row["visible_at"]
+            for row in connection.execute(
+                "SELECT position_id, visible_at FROM exit_reviews "
+                "WHERE visible_at IS NOT NULL AND visible_at <= ?",
+                (cutoff.isoformat(),),
+            )
+        }
 
-    reviews, error = _read(learning_db, "청산 복기 원장", read_reviews, [])
+    visible_at_by_position, error = _read(
+        learning_db, "청산 복기 가시시각", read_review_visibility, {}
+    )
     if error:
-        errors["exit_reviews"] = error
+        errors["exit_reviews_visibility"] = error
 
-    position_ids = [str(row["position_id"]) for row in reviews]
+    reviews: list[dict] = []
+    if Path(learning_db).exists():
+        from auto_trade.learn.exit_review import read_reviews_with_cash_capture
 
-    def read_fills(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-        return connection.execute(
-            "SELECT position_id, action, net_pnl, fee_quote, allocated_funding_quote, "
-            "slippage_bps, quantity, price, close_reason, observed_at, initial_risk_cash "
-            "FROM shadow_account_fills WHERE available_at IS NULL OR available_at <= ?",
-            (cutoff.isoformat(),),
-        ).fetchall()
+        try:
+            reviews = [
+                dict(payload)
+                for payload in read_reviews_with_cash_capture(learning_db, as_of=cutoff)
+            ]
+        except Exception as exc:  # noqa: BLE001 — 원장 1건의 계약 위반이 표 전체를 지우지 않는다
+            errors["exit_reviews"] = f"청산 복기 원장 읽기 실패: {type(exc).__name__}: {exc}"
+    else:
+        errors["exit_reviews"] = f"청산 복기 원장: {Path(learning_db).name} 없음"
 
-    fills, error = _read(runtime_db, "섀도우 체결 원장", read_fills, [])
+    review_by_position = {str(payload["position_id"]): payload for payload in reviews}
+
+    def read_runtime(reader: Any) -> tuple:
+        return reader.read_shadow_fills(as_of=cutoff), reader.read_trade_campaigns(as_of=cutoff)
+
+    (fills, campaigns), error = _read_store(
+        runtime_db, "섀도우 체결·캠페인 원장", read_runtime, ((), ())
+    )
     if error:
         errors["shadow_account_fills"] = error
 
-    by_position: dict[str, list[dict]] = {}
-    for row in fills:
-        by_position.setdefault(str(row["position_id"]), []).append(dict(row))
+    by_position: dict[str, list] = {}
+    for record in fills:
+        by_position.setdefault(str(record.position_id), []).append(record)
 
-    def read_layers(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-        return connection.execute(
-            "SELECT parent_position_id, entry_role FROM inventory_layers_v1 "
-            "WHERE visible_at IS NULL OR visible_at <= ?",
-            (cutoff.timestamp(),),
-        ).fetchall()
+    membership, conflicts = _campaign_membership(campaigns)
+    if conflicts:
+        errors["trade_campaign_membership"] = (
+            "물리 부모가 두 캠페인에 걸쳐 있음 — 포지션 등급으로 남김: "
+            + ", ".join(f"{parent}({'/'.join(ids)})" for parent, ids in sorted(conflicts.items()))
+        )
 
-    layers, error = _read(runtime_db, "캠페인 레이어 원장", read_layers, [])
-    if error:
-        errors["inventory_layers_v1"] = error
-    layer_role = {
-        str(row["parent_position_id"]): str(row["entry_role"])
-        for row in layers
-        if row["parent_position_id"]
-    }
+    def read_cash(connection: sqlite3.Connection) -> set:
+        # 상한이 없으면 cutoff **이후**의 관측이 cutoff 시점 coverage 에 들어간다(A2 S0 #6).
+        return {
+            str(row["position_id"])
+            for row in connection.execute(
+                "SELECT DISTINCT position_id FROM position_cash_observations_v1 "
+                "WHERE written_at >= ? AND written_at <= ? AND available_at <= ? "
+                "AND visible_at IS NOT NULL AND visible_at <= ?",
+                (
+                    (cutoff - timedelta(hours=24)).timestamp(),
+                    cutoff.timestamp(),
+                    cutoff.timestamp(),
+                    cutoff.timestamp(),
+                ),
+            )
+        }
 
-    def read_cash(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-        return connection.execute(
-            "SELECT DISTINCT position_id FROM position_cash_observations_v1 "
-            "WHERE written_at >= ?",
-            ((cutoff - timedelta(hours=24)).timestamp(),),
-        ).fetchall()
-
-    cash_rows, error = _read(runtime_db, "현금경로 관측", read_cash, [])
+    cash_positions, error = _read(runtime_db, "현금경로 관측", read_cash, set())
     if error:
         errors["position_cash_observations_v1"] = error
-    cash_positions = {str(row["position_id"]) for row in cash_rows}
 
-    def read_policy(connection: sqlite3.Connection) -> list[sqlite3.Row]:
-        return connection.execute(
-            "SELECT position_id, policy_version, evaluated_at FROM risk_decisions "
-            "WHERE lane = 'entry' AND verdict = 'allowed' AND policy_version IS NOT NULL "
-            "AND position_id IS NOT NULL AND available_at <= ? ORDER BY evaluated_at ASC",
-            (cutoff.timestamp(),),
-        ).fetchall()
+    def read_policy(connection: sqlite3.Connection) -> dict:
+        # ``risk_decisions`` 에는 ``visible_at`` 컬럼이 없다(실측 2026-09-13: PRAGMA/스키마 확인)
+        # — 이 원장의 가시성 계약은 ``available_at`` 하나이므로 그것만 건다.
+        return {
+            str(row["position_id"]): str(row["policy_version"])
+            for row in connection.execute(
+                "SELECT position_id, policy_version, evaluated_at FROM risk_decisions "
+                "WHERE lane = 'entry' AND verdict = 'allowed' AND policy_version IS NOT NULL "
+                "AND position_id IS NOT NULL AND evaluated_at <= ? AND available_at <= ? "
+                "ORDER BY evaluated_at ASC",
+                (cutoff.timestamp(), cutoff.timestamp()),
+            )
+        }
 
-    policy_rows, error = _read(risk_db, "리스크 판정 원장", read_policy, [])
+    policy_version, error = _read(risk_db, "리스크 판정 원장", read_policy, {})
     if error:
         errors["risk_decisions"] = error
-    policy_version = {str(row["position_id"]): str(row["policy_version"]) for row in policy_rows}
 
     try:
         families = _family_by_strategy()
@@ -1079,54 +1458,166 @@ def load_episodes(
         families = {}
         errors["weapon_registry"] = f"{type(exc).__name__}: {exc}"
 
-    episodes: list[dict] = []
-    for row in reviews:
-        position_id = str(row["position_id"])
-        try:
-            payload = json.loads(row["payload_json"])
-        except (TypeError, ValueError):
-            errors.setdefault("payload_json", f"{position_id} 복기 payload 판독 실패")
-            continue
-        if not isinstance(payload, dict):
-            continue
+    def labels(payload: Mapping[str, Any]) -> dict:
         strategy_id = payload.get("cell_strategy_id")
+        return {
+            "family": families.get(str(strategy_id)) if strategy_id else None,
+            "policy_version": policy_version.get(str(payload["position_id"])),
+        }
+
+    episodes: list[dict] = []
+    open_episodes: list[dict] = []
+    claimed: set[str] = set()
+
+    for campaign in campaigns:
+        campaign_id = str(campaign.get("trade_campaign_id") or "")
+        parents = sorted(
+            {
+                str(layer.get("parent_position_id") or "")
+                for layer in campaign.get("layers") or ()
+                if layer.get("parent_position_id")
+                and membership.get(str(layer["parent_position_id"])) == campaign_id
+            }
+        )
+        if not parents:
+            continue
+        claimed.update(parents)
+        member_fills = [record for parent in parents for record in by_position.get(parent, [])]
+        funded = [parent for parent in parents if by_position.get(parent)]
+        member_reviews = [
+            review_by_position[parent] for parent in parents if parent in review_by_position
+        ]
+        if not funded or any(parent not in review_by_position for parent in funded):
+            # 일부 부모만 복기된 캠페인은 **아직 끝나지 않았다** — 종결 통계에 넣으면 우측 절단
+            # 표본을 완결 결과로 세게 된다.
+            open_episodes.append(
+                {
+                    "position_id": campaign_id,
+                    "grain": CAMPAIGN_GRAIN,
+                    "campaign_id": campaign_id,
+                    "position_ids": parents,
+                    "symbol": _label(campaign.get("symbol")),
+                    "side": UNLABELLED,
+                    "opened_at": min(
+                        (record.observed_at.isoformat() for record in member_fills),
+                        default=None,
+                    ),
+                    "fill_count": len(member_fills),
+                    "has_cash_path": any(parent in cash_positions for parent in parents),
+                }
+            )
+            continue
+        representative = max(
+            member_reviews,
+            key=lambda payload: (
+                _parse_time(payload.get("closed_at")) or datetime.min.replace(tzinfo=timezone.utc),
+                str(payload["position_id"]),
+            ),
+        )
+        attribution, reason = _campaign_economics(campaign, by_position, cutoff=cutoff)
+        rows = [_fill_row(record) for record in member_fills]
+        if (
+            attribution is not None
+            and attribution.net_cash is not None
+            and attribution.allocated_initial_risk_cash is not None
+        ):
+            economics = {
+                "net_cash": round(float(attribution.net_cash), 8),
+                "fee_cash": (
+                    None
+                    if attribution.paid_fee_cash is None
+                    else round(float(attribution.paid_fee_cash), 8)
+                ),
+                "funding_cash": (
+                    None
+                    if attribution.signed_funding_cash is None
+                    else round(float(attribution.signed_funding_cash), 8)
+                ),
+                "risk_cash": round(float(attribution.allocated_initial_risk_cash), 8),
+                "economics_source": "campaign_attribution",
+                "economics_reason": None,
+                "campaign_coverage": attribution.coverage,
+                "campaign_state": attribution.state,
+            }
+            net_r = attribution.closed_slice_net_r
+        else:
+            # 물리 체결 합산으로 내려가되 **등급은 캠페인**이다 — 여기서 포지션 등급으로 되돌리면
+            # 바로 그 S0(부모 분할이 표본 수를 늘림)이 되살아난다.
+            rollup = _fill_rollup(rows)
+            economics = {
+                "economics_source": "fill_rollup",
+                "economics_reason": reason or "캠페인 귀속 현금·위험 미확정 — 물리 체결 합산",
+                "campaign_coverage": None if attribution is None else attribution.coverage,
+                "campaign_state": None if attribution is None else attribution.state,
+            }
+            # 원장과 같은 식: Σ(청산 net_pnl) / Σ(청산 initial_risk_cash). 진입 체결의 net_pnl 은
+            # 언제나 NULL 이라(실측 effect_store: 종결 분기에서만 기록) 롤업의 ``net_cash`` 가 곧
+            # 청산 합이고 ``risk_cash`` 가 곧 그 분모다 — 새 식이 아니다.
+            net_r = (
+                None
+                if rollup["net_cash"] is None
+                else _ratio(rollup["net_cash"], rollup["risk_cash"])
+            )
+        single = len(member_reviews) == 1
+        episodes.append(
+            build_episode(
+                representative,
+                position_id=campaign_id,
+                fills=rows,
+                layer_role=_campaign_layer_role(campaign),
+                scenario_kind=None,
+                knowledge_at=max(
+                    (visible_at_by_position.get(parent) or "" for parent in parents), default=""
+                )
+                or None,
+                grain=CAMPAIGN_GRAIN,
+                campaign_id=campaign_id,
+                position_ids=parents,
+                economics=economics,
+                net_r=net_r,
+                capture=None if single else _capture_not_defined(len(member_reviews)),
+                excursion=None if single else _excursion_not_defined(),
+                **labels(representative),
+            )
+        )
+
+    for position_id, payload in sorted(review_by_position.items()):
+        if position_id in claimed:
+            continue
         episodes.append(
             build_episode(
                 payload,
                 position_id=position_id,
-                fills=by_position.get(position_id, ()),
-                family=families.get(str(strategy_id)) if strategy_id else None,
-                policy_version=policy_version.get(position_id),
-                # 레이어 행이 없는 포지션 = 단일 레그(캠페인 원장이 차기 전 현재 상태).
-                layer_role=layer_role.get(position_id) or "single",
+                fills=[_fill_row(record) for record in by_position.get(position_id, [])],
+                # 캠페인 원장이 이 부모를 증언하지 않았다 = 단일 레그.
+                layer_role="single",
                 scenario_kind=None,
-                knowledge_at=row["visible_at"],
+                knowledge_at=visible_at_by_position.get(position_id),
+                grain=POSITION_GRAIN,
+                campaign_id=None,
+                **labels(payload),
             )
         )
 
-    reviewed = set(position_ids)
-    open_positions = sorted(set(by_position) - reviewed)
-    open_episodes = [
-        {
-            "position_id": position_id,
-            "symbol": UNLABELLED,
-            "side": UNLABELLED,
-            "opened_at": min(
-                (
-                    moment.isoformat()
-                    for moment in (
-                        _parse_time(fill.get("observed_at"))
-                        for fill in by_position[position_id]
-                    )
-                    if moment is not None
+    for position_id in sorted(set(by_position) - claimed - set(review_by_position)):
+        open_episodes.append(
+            {
+                "position_id": position_id,
+                "grain": POSITION_GRAIN,
+                "campaign_id": None,
+                "position_ids": [position_id],
+                "symbol": UNLABELLED,
+                "side": UNLABELLED,
+                "opened_at": min(
+                    (record.observed_at.isoformat() for record in by_position[position_id]),
+                    default=None,
                 ),
-                default=None,
-            ),
-            "fill_count": len(by_position[position_id]),
-            "has_cash_path": position_id in cash_positions,
-        }
-        for position_id in open_positions
-    ]
+                "fill_count": len(by_position[position_id]),
+                "has_cash_path": position_id in cash_positions,
+            }
+        )
+
+    open_episodes.sort(key=lambda row: str(row["position_id"]))
     return {
         "episodes": episodes,
         "open_episodes": open_episodes,

@@ -3877,3 +3877,113 @@ def test_every_strategy_family_has_a_korean_desk_label() -> None:
     # 실제 무기고가 선언한 패밀리도 전부 라벨을 얻는다(폴백 0).
     for manifest in discover_weapon_manifests():
         assert manifest.spec.family in desk_data._FAMILY_KR, manifest.strategy_id
+
+
+# ── 조회는 저장 계약을 바꾸지 않는다 (A2 검수 S1 #12) ──
+
+
+def _v1_calibration_db(path):
+    """v1 계약 · 증거 0행인 저장소 — 쓰기 저장소 생성자가 v2 로 rebind 하던 바로 그 상태."""
+    import sqlite3
+
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            "CREATE TABLE calibration_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.executemany(
+            "INSERT INTO calibration_metadata (key, value) VALUES (?, ?)",
+            (
+                ("calibration_code_digest", "calibration-model-v1"),
+                ("calibration_config_digest", "0" * 64),
+            ),
+        )
+        connection.execute(
+            "CREATE TABLE calibration_transitions (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "strategy_id TEXT, regime TEXT, side TEXT, style TEXT, state TEXT, observed_at TEXT)"
+        )
+    return path
+
+
+def test_self_improvement_get_leaves_the_v1_stores_byte_identical(tmp_path, monkeypatch):
+    """A2 검수 S1 #12: ``/api/self_improvement`` GET → ``graduation_queue`` 가 **쓰기 가능한**
+    저장소 생성자를 불러, 학습 DB 가 있고 calibration 이 v1·증명 0행이면 페이지 조회만으로
+    스키마 설치 + v2 metadata 재결속이 일어났다. 조회는 파일을 그대로 남겨야 한다."""
+    import hashlib
+    import sqlite3
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    calibration_db = _v1_calibration_db(tmp_path / "calibration.sqlite3")
+    learning_db = tmp_path / "learning.sqlite3"
+    with sqlite3.connect(learning_db) as connection:
+        connection.execute(
+            "CREATE TABLE graduation_proposals (proposal_key TEXT PRIMARY KEY, "
+            "strategy_id TEXT NOT NULL, regime TEXT NOT NULL, side TEXT NOT NULL, "
+            "style TEXT NOT NULL, current_state TEXT NOT NULL, proposed_state TEXT NOT NULL, "
+            "eligible INTEGER NOT NULL, as_of TEXT NOT NULL, recorded_at TEXT NOT NULL, "
+            "payload_json TEXT NOT NULL)"
+        )
+    monkeypatch.setattr(desk_data, "_GRAD_CALIBRATION_DB", calibration_db)
+    monkeypatch.setattr(desk_data, "_GRAD_LEARNING_DB", learning_db)
+    desk_data._CACHE.pop("graduation_queue", None)
+
+    def digest(path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    before = {path: digest(path) for path in (calibration_db, learning_db)}
+    payload = desk_data.graduation_queue()
+    assert payload["available"] is True, payload
+    after = {path: digest(path) for path in (calibration_db, learning_db)}
+    assert after == before, "조회가 저장 파일을 바꿨습니다 — GET 에 쓰기 capability 가 남아 있습니다"
+    # WAL/저널 부산물도 남기지 않는다(mode=ro 는 저널 파일 자체를 만들지 않는다).
+    assert not list(tmp_path.glob("*.sqlite3-wal")) and not list(tmp_path.glob("*.sqlite3-shm"))
+
+
+def test_the_graduation_read_path_holds_no_writable_store_constructor():
+    """생산자만 고치고 소비자를 놔두지 않는다(§3-O①) — 쓰기 생성자가 다시 들어오면 실패한다."""
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    source = inspect.getsource(desk_data.graduation_queue)
+    # 호출(괄호)만 잠근다 — 설명 주석은 그 클래스 이름을 계속 언급해야 한다.
+    assert "SqliteCalibrationStore(" not in source
+    assert "SqliteGraduationProposalStore(" not in source
+    assert "read_graduation_proposals" in source
+
+
+def test_the_readonly_graduation_reader_quotes_the_proposal_under_the_live_contract(
+    tmp_path, monkeypatch
+):
+    """조회 전용 경로도 **현행 계약 digest 로 필터**한다 — 쓰기 저장소와 같은 판정."""
+    from auto_trade.learn import calibration as calibration_mod
+    from dashboard.crypto_reader import read_graduation_proposals
+    from tests.auto_trade.learn.test_graduation_proofs import _config
+
+    desk_data, store, _ = _graduation_fixture(tmp_path, monkeypatch)
+    learning_db = desk_data._GRAD_LEARNING_DB
+
+    # 기본 config 로는 테스트 config 로 만든 제안이 구계약이라 걸러지고, 걸러낸 건수를 말한다.
+    rows, ok, reason = read_graduation_proposals(learning_db)
+    assert ok and rows == [] and "1건 제외" in reason
+
+    # 봇과 같은 dial 로 맞추면 같은 제안이 그대로 인용된다(재판정 0).
+    # 설정 객체를 **먼저** 만든 뒤 패치한다 — ``_config`` 자체가 이 심볼을 부르므로 순서가 바뀌면
+    # 무한 재귀가 된다.
+    bot_config = _config()
+    monkeypatch.setattr(calibration_mod, "CalibrationConfig", lambda: bot_config)
+    rows, ok, reason = read_graduation_proposals(learning_db)
+    assert ok and reason is None
+    assert [row.proposed_state for row in rows] == ["armed_tiered"]
+    assert rows[0].eligible is True
+    assert rows[0].config_digest == store.config_digest
+
+
+def test_a_missing_learning_db_is_a_reason_not_a_silent_empty_queue(tmp_path):
+    from dashboard.crypto_reader import read_graduation_proposals
+
+    rows, ok, reason = read_graduation_proposals(tmp_path / "absent.sqlite3")
+    assert rows == [] and ok is False and reason
