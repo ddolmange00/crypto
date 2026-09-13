@@ -658,3 +658,26 @@ def test_yield_to_foreground_rejects_unknown_kinds():
     wp = _load_win_process()
     with pytest.raises(ValueError, match="unknown yield kind"):
         wp.yield_to_foreground("bot")
+
+
+def test_yield_to_foreground_never_raises_when_the_io_priority_call_fails(monkeypatch):
+    """astra A6b #7: serve() calls this before binding its port; a psutil failure must not abort."""
+    import pytest
+    wp = _load_win_process()
+    if not wp._IS_WINDOWS:
+        pytest.skip("Windows priority classes")
+
+    class _Broken:
+        BELOW_NORMAL_PRIORITY_CLASS = 16384
+        IOPRIO_LOW = 1
+
+        class Process:
+            def nice(self, value):
+                return None
+
+            def ionice(self, value):
+                raise OSError("access denied (simulated)")
+
+    monkeypatch.setitem(sys.modules, "psutil", _Broken())
+    line = wp.yield_to_foreground("desk")
+    assert line.startswith("desk: priority not applied (OSError: access denied")

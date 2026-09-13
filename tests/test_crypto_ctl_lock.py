@@ -110,6 +110,7 @@ def test_windows_bot_spawn_closes_unrelated_handles_but_keeps_log_as_stdout(
     monkeypatch.setattr(crypto_ctl.subprocess, "STARTF_USESHOWWINDOW", 1, raising=False)
     monkeypatch.setattr(crypto_ctl.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
     monkeypatch.setattr(crypto_ctl.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(crypto_ctl.subprocess, "NORMAL_PRIORITY_CLASS", 0x20, raising=False)
     monkeypatch.setattr(crypto_ctl.subprocess, "Popen", fake_popen)
 
     before = len(crypto_ctl._SPAWN_LOG_HANDLES)
@@ -124,6 +125,9 @@ def test_windows_bot_spawn_closes_unrelated_handles_but_keeps_log_as_stdout(
         assert seen["kwargs"]["close_fds"] is True
         assert seen["kwargs"]["stdout"].name == str(tmp_path / "bot.log")
         assert seen["kwargs"]["stderr"] is crypto_ctl.subprocess.STDOUT
+        # astra A6b #1: a bot started via the (BELOW_NORMAL) Desk must not inherit that class.
+        assert seen["kwargs"]["creationflags"] & 0x20
+        assert seen["kwargs"]["creationflags"] == 0x08000200 | 0x20
     finally:
         for handle in crypto_ctl._SPAWN_LOG_HANDLES[before:]:
             handle.close()

@@ -786,6 +786,13 @@ def _spawn(cmd: List[str], log_path: Path, env: Dict[str, str], dry_run: bool) -
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(
             subprocess, "CREATE_NO_WINDOW", 0x08000000
         )
+        # The BOT's priority class is pinned explicitly (astra A6b #1, 2026-09-13): Windows lets a
+        # child inherit its parent's class, and since hot-fix 7 the Desk runs BELOW_NORMAL — a bot
+        # started through the Desk's control button or its observe-mode auto-restore helper
+        # (desk -> ctl -> bot) would otherwise start demoted below the display layer it must win
+        # against. NORMAL here is the floor; ops may raise a live bot above it under host
+        # saturation (session §4.39), never lower it.
+        flags |= getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0x00000020)
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         startupinfo.wShowWindow = 0

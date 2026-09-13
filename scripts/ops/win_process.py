@@ -62,6 +62,15 @@ def yield_to_foreground(kind: str) -> str:
         raise ValueError(f"unknown yield kind: {kind!r}")
     if not _IS_WINDOWS:
         return f"{kind}: priority unchanged (non-Windows)"
+    # Everything below is best effort (astra A6b #7): a failing ionice()/SetPriorityClass must
+    # not abort the caller — the desk calls this before it binds its HTTP port.
+    try:
+        return _yield_to_foreground_windows(kind)
+    except Exception as exc:  # noqa: BLE001 — surfaced in the returned line, never raised
+        return f"{kind}: priority not applied ({type(exc).__name__}: {exc})"
+
+
+def _yield_to_foreground_windows(kind: str) -> str:
     import ctypes
 
     kernel32 = ctypes.windll.kernel32
