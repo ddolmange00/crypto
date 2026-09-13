@@ -316,3 +316,8 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 ### 4.36 재기동 #5 사후 실측 — 10s 상한에서 레인 생존 (20:24~20:38 KST)
 - 14분 창(11:24:33Z~11:38:25Z): manage decision **313건** · 틱 실패 **1**(직전 30분엔 20+, 워커 사망 1회) · 느린 틱 48건(최대 **9.40s** — 구 4s 상한이면 실패였을 틱) · 스캔 18회 · 킬 래치 정상 · 포지션 2 유지. 배경 부하 불변(stockbot 워커·kwater ffmpeg·봇 자체 읽기) — 즉 상한이 아니라 baseline 이 문제라는 §4.30 남은 위험 ①③ 그대로: U10(읽기량)·U11(레인 분리/다이얼) 이 baseline 을 내려야 한다.
 - 진행 중 검증: 핫픽스 6 대상 테스트(`btr1ub00r`, app 묶음 광범위 선택 — 저우선순위라 느림) · A6 소수정 3건(⑬ 은퇴 키 테스트 고정 기대값 · U9-b2 kline weight/상한 주석 정정(500=weight 5 구간 바닥, 거래소 상한 1500) · ⑨ shell.html 빈 포지션 분기의 우측 상세·journal 세대 정리) 테스트(`bhaac8jbc`).
+
+### 4.37 ETHUSDT short 보호 청산 · recovery 킬 축 일시 발동 · 핫픽스 6 대상 테스트 (20:4x KST)
+- **ETHUSDT short 종결**: 11:02:11Z `manage:profit_barrier_rejection` 로 1.095 축소(시장가) → 잔여 1.312 가 11:42:00Z 봉 마감 보호 평가에서 **`protective_stop` 체결 2478.70**(스톱 2478.46, `available_at` 11:42:37.9Z, 실현 +3.58 / 순 +0.33 USDT). 열린 포지션 1(BTC 레거시 short). 
+- **`recovery:protective_only` 킬(epoch 75, 11:41:34Z → 11:42:14Z 해제)**: 스톱을 지난 마크가 봉 마감 전까지 3 kill 틱 이상 지속 = 설계된 protection-debt 디바운스 트립(2026-07-21 근본 수정의 의도 거동); 봉 마감 체결 후 health 복귀로 자동 해제. 구조적 관찰 항목: 봉 마감 평가 모델에서 스톱 통과 → 체결까지 최대 1봉(3m) 지연은 설계값이며, 10s 상한과 무관.
+- **핫픽스 6 대상 테스트**(loop/supervisor/worker_group/quiescence/sqlite_conn/telegram_desk, replay 제외): `2 failed, 73 passed in 262.72s` — 실패 2건은 상한 값과 무관한 부하성 후보(`test_executor_quiescence…late_root_exception` 로그 캡처 0건 · `test_sqlite_conn…four_threads_hammer` `database is locked`) → 격리 재실행으로 분류(§4.38). 광범위 선택(replay 포함) 1차 실행은 소스 해시·부하 때문에 PID kill.

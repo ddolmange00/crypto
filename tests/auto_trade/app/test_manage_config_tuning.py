@@ -454,20 +454,35 @@ def test_the_time_dials_derive_exactly_the_legacy_bar_counts() -> None:
     assert PayoffConfig().min_bars_before_breakeven == 3
 
 
-def test_a_retired_bar_dial_key_is_refused_with_its_conversion(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "retired, replacement",
+    [
+        ("manage.min_bars_before_breakeven", "manage.min_seconds_before_breakeven"),
+        ("manage.add_confirm_window_bars", "manage.add_confirm_window_seconds"),
+    ],
+)
+def test_a_retired_bar_dial_key_is_refused_with_its_conversion(retired, replacement) -> None:
     """구 **봉 수** 키는 조용히 무시되지도, 오타로 뭉뚱그려지지도 않고 환산식과 함께 거절된다.
 
     단위가 바뀐 이전에서 값을 그대로 옮기면 3봉이 3초가 된다 — 그래서 "등록 안 된 키"가 아니라
     **은퇴 키**로 따로 잡아 새 키 이름과 ``N*180`` 환산을 돌려준다.
+
+    기대값은 고정 상수다(astra A6 #13): 생산 레지스트리를 순회하면 항목을 지웠을 때 그 키의
+    테스트도 같이 사라지고, ``"180"``/``"seconds"`` 부분 검사는 두 안내 대상이 뒤바뀌어도
+    통과한다. 두 구 키 각각이 **정확한** 새 키를 안내해야 하고, 레지스트리는 정확히 이 둘이다.
     """
     from auto_trade.infra.config import RETIRED_NUMERIC_TUNING_KEYS
 
-    for retired in RETIRED_NUMERIC_TUNING_KEYS:
-        with pytest.raises(ValueError, match="retired numeric tuning key") as excinfo:
-            RuntimeConfig(
-                mode=RuntimeMode.SHADOW,
-                symbols=("BTCUSDT",),
-                numeric_tuning={retired: 3.0},
-            )
-        assert "180" in str(excinfo.value)
-        assert "seconds" in str(excinfo.value)
+    with pytest.raises(ValueError, match="retired numeric tuning key") as excinfo:
+        RuntimeConfig(
+            mode=RuntimeMode.SHADOW,
+            symbols=("BTCUSDT",),
+            numeric_tuning={retired: 3.0},
+        )
+    message = str(excinfo.value)
+    assert retired in message
+    assert replacement in message
+    assert "N*180" in message and "540" in message
+    assert set(RETIRED_NUMERIC_TUNING_KEYS) == {
+        "manage.min_bars_before_breakeven", "manage.add_confirm_window_bars",
+    }

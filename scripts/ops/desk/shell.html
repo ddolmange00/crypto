@@ -3480,6 +3480,10 @@ function renderTradePositions(j) {
       + emptyState('보유 포지션 없음',
           '진입은 05 트리거 → 06 승인 → 07 체결 경로에서만 생깁니다. 오늘 게이트 판정과 거절 사유는 분석 탭에 있습니다.',
           '<button class="btn mini" style="margin-top:10px" onclick="setTradeView(\'perf\')">게이트·거절 판정 보기</button>'));
+    /* 마지막 포지션이 닫힌 직후: 오른쪽 상세·진행 중 journal 요청도 같이 정리한다(astra A6 #9 —
+       조기 반환이 아래의 정리를 건너뛰어 닫힌 포지션의 상세와 요청 세대가 남았다). */
+    ++positionDetailSequence;positionJournal={id:null,data:null,error:null,pending:false};
+    setIfChanged('trade-right','<h3>진입 근거</h3><p class="sub">현재 보유 포지션이 없습니다. 포지션이 생기면 이곳에서 진입 이유와 시나리오를 확인합니다.</p>');
     return;
   }
   while(slots.length<Math.min(6,rows.length+1))slots.push(`<article class="position-slot vacant"><strong>${slots.length+1}번 자리</strong><p>미보유</p><span class="sub">진입 시 포지션이 표시됩니다.</span></article>`);

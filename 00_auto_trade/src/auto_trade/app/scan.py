@@ -628,9 +628,12 @@ def _default_clock() -> Tuple[datetime, float]:
     return datetime.now(timezone.utc), time.monotonic()
 
 
-#: 한 kline 응답이 실어 오는 행의 상한 — venue 사실이지 우리 다이얼이 아니다. 500 은 Binance 의
-#: 가장 싼 weight 구간의 꼭대기이고(limit<=500 = weight 2, 501..1000 = weight 5), 저장소가 이미
-#: 그 경계에 맞춰 설계돼 있다(``observe/capture.O5_H1_MIN_HISTORY_BARS`` = 495 + margin = 500).
+#: 한 kline 응답이 실어 오는 행의 상한 — 무저장소 REST 경로(폴백)의 한 페이지 크기이지 거래소
+#: 상한이 아니다. Binance USD-M ``/fapi/v1/klines`` 의 실제 하드 상한은 **1500** 이고 weight 는
+#: limit<100 → 1, 100..499 → 2, 500..1000 → 5, 1001..1500 → 10 이다(공식 문서; astra A6 #6 정정 —
+#: 500 은 weight 2 구간의 꼭대기가 아니라 weight 5 구간의 바닥). 캔들 이력 저장소(U9-b1)의
+#: ``candle_history.SYNC_MAX_LIMIT=1500`` 은 그 거래소 상한을 쓰고, 여기 500 은 폴백 경로가
+#: 한 응답으로 채우는 창(``observe/capture.O5_H1_MIN_HISTORY_BARS`` = 495 + margin) 이다.
 #:
 #: ⚠️ 이 상한이 **정책이 요구하는 창보다 짧다**(예: 1m 정책 요구 2880 vs 한 응답 500). 그것은
 #: REST 한 페이지로는 시간 지평을 채울 수 없다는 사실이지 지평을 줄일 이유가 아니다 — 창 공급은
