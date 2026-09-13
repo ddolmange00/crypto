@@ -8,11 +8,15 @@ quietly grades itself.
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+from auto_trade.infra.liquidation_estimates import (
+    _EVALUATION_MAX_ATTEMPTS,
+    SqliteLiquidationEstimateStore,
+)
 from auto_trade.observe.liquidation_estimate import (
     ESTIMATE_STATUS_ESTIMATED,
     ESTIMATE_STATUS_REFUSED,
@@ -198,6 +202,139 @@ def test_recent_returns_newest_first_and_respects_its_limit(store):
     rows = store.recent("BTCUSDT", as_of=NOW + timedelta(hours=1), limit=2)
     assert [row["decision_at"] for row in rows] == [NOW + timedelta(minutes=3),
                                                     NOW + timedelta(minutes=2)]
+
+
+# -- A6 #5: a score cannot exist before the surface it grades is knowable ----
+
+
+def test_a_score_cannot_be_written_before_its_estimate_becomes_knowable(store):
+    """A6 #5 counter-example: decided 12:00, sealed visible 14:00, scored at 13:00.
+
+    The horizon check alone let that through, and then ``latest(as_of=13:00)`` correctly said
+    "no surface" while ``evaluations(as_of=13:00)`` handed back a score for it. A score is a
+    statement ABOUT a row; it cannot be knowable before the row is.
+    """
+    store.clock["now"] = NOW + timedelta(hours=2)  # sealed visible at 14:00
+    digest = store.record(surface(), available_at=NOW)
+    row = store.latest("BTCUSDT", as_of=NOW + timedelta(hours=3))
+    assert row["visible_at"] == NOW + timedelta(hours=2)
+    assert store.latest("BTCUSDT", as_of=NOW + timedelta(hours=1)) is None
+
+    with pytest.raises(ValueError, match="became knowable"):
+        store.record_evaluation(evaluation(digest, at=NOW + timedelta(hours=1)))
+    # At or after the seal it is accepted - the gate is the visibility, not a blanket refusal.
+    assert store.record_evaluation(evaluation(digest, at=NOW + timedelta(hours=2))) is True
+
+
+def test_a_score_written_around_the_api_is_still_invisible_before_its_estimate(store):
+    """Defense in depth: the READ checks both visibilities, not only the write path.
+
+    A row written by an older build (or by hand) must not be able to surface a score at an
+    instant where its own estimate reads as absent.
+    """
+    store.clock["now"] = NOW + timedelta(hours=2)
+    digest = store.record(surface(), available_at=NOW)
+    scored_at = NOW + timedelta(hours=1)
+    raw = sqlite3.connect(store._path)  # noqa: SLF001 - simulating a pre-fix row
+    try:
+        raw.execute(
+            "INSERT INTO liquidation_estimate_evaluations_v1 (estimate_id, horizon_seconds, symbol,"
+            " evaluated_at_us, prints_observed, prints_notional, captured_notional, capture_ratio,"
+            " topk, topk_precision, topk_recall, price_err_atr_median, brier, sampling_saturation,"
+            " denominator_basis, metrics_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (digest, 3600, "BTCUSDT", int(scored_at.timestamp() * 1_000_000), 2, 1.0, 1.0, 1.0,
+             5, None, None, None, None, None, FORCE_ORDER_DENOMINATOR_BASIS, "{}"),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+    assert store.latest("BTCUSDT", as_of=scored_at) is None
+    assert store.evaluations("BTCUSDT", as_of=scored_at) == []
+    # Once the surface is knowable, so is its score.
+    assert len(store.evaluations("BTCUSDT", as_of=NOW + timedelta(hours=3))) == 1
+
+
+# -- A6 #3: a score that keeps failing is retired, not retried forever -------
+
+
+def test_a_repeatedly_failing_score_is_retired_from_the_due_queue(store):
+    """A6 #3: the failing pair is the OLDEST, and the queue is ordered oldest-first.
+
+    Without a durable terminus it occupies the page on every tick for the life of the row, so a
+    single deterministic failure starves every surface behind it - which is exactly what the
+    boundary bug did (two passes, 0 written, 3 waiting).
+    """
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
+    later = NOW + timedelta(days=2)
+
+    def due_ids():
+        return [item["estimate_id"] for item in store.due_evaluations(
+            now=later, horizons_seconds=(3600,), limit=8)]
+
+    assert due_ids() == [digest]
+    for attempt in range(1, _EVALUATION_MAX_ATTEMPTS):
+        assert store.record_evaluation_failure(
+            digest, 3600, reason="ValueError: print outside horizon", at=later
+        ) == attempt
+        assert due_ids() == [digest]  # below the cap it is still owed a retry
+    assert store.record_evaluation_failure(
+        digest, 3600, reason="ValueError: print outside horizon", at=later
+    ) == _EVALUATION_MAX_ATTEMPTS
+    assert due_ids() == []
+
+    ledger = store.evaluation_failure(digest, 3600)
+    assert ledger["retired"] is True
+    assert ledger["attempts"] == _EVALUATION_MAX_ATTEMPTS
+    assert "print outside horizon" in ledger["last_reason"]
+    # Retiring one horizon never retires the others.
+    assert [item["estimate_id"] for item in store.due_evaluations(
+        now=later, horizons_seconds=(3600, 14400), limit=8)] == [digest]
+
+
+def test_a_score_that_finally_succeeds_clears_its_failure_ledger_row(store):
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
+    store.record_evaluation_failure(digest, 3600, reason="transient", at=NOW + timedelta(days=1))
+    assert store.evaluation_failure(digest, 3600)["attempts"] == 1
+    assert store.record_evaluation(evaluation(digest)) is True
+    assert store.evaluation_failure(digest, 3600) is None
+
+
+# -- A6 #8: the ATR the surface was built with travels with the due row ------
+
+
+def test_a_due_row_carries_the_atr_the_surface_was_built_with(store):
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    with_atr = LiquidationEstimate(
+        symbol="BTCUSDT", venue="binance_usdm", decision_at=NOW, mark=100_000.0,
+        cells=(cell(),), assumptions={"coverage": {"atr_1h": 412.5}},
+        policy_version="liquidation_estimate_v1", status=ESTIMATE_STATUS_ESTIMATED,
+        reason="assumption_conditional_estimate",
+    )
+    digest = store.record(with_atr, available_at=NOW + timedelta(seconds=1))
+    due = store.due_evaluations(now=NOW + timedelta(days=2), horizons_seconds=(3600,), limit=8)
+    assert [item["estimate_id"] for item in due] == [digest]
+    assert due[0]["atr_1h"] == 412.5
+    # A surface whose ATR was unavailable says so rather than inventing one.
+    without_at = NOW + timedelta(minutes=1)
+    without = LiquidationEstimate(
+        symbol="BTCUSDT", venue="binance_usdm", decision_at=without_at, mark=100_000.0,
+        cells=(cell(decision_at=without_at),), assumptions={"coverage": {"atr_1h": None}},
+        policy_version="liquidation_estimate_v1", status=ESTIMATE_STATUS_ESTIMATED,
+        reason="assumption_conditional_estimate",
+    )
+    second = store.record(without, available_at=without_at)
+    due = store.due_evaluations(now=NOW + timedelta(days=2), horizons_seconds=(3600,), limit=8)
+    assert {item["estimate_id"]: item["atr_1h"] for item in due}[second] is None
+
+
+def test_pruning_removes_the_failure_ledger_with_its_surface(store):
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
+    store.record_evaluation_failure(digest, 3600, reason="boom", at=NOW + timedelta(days=1))
+    assert store.prune(NOW + timedelta(days=1)) == 1
+    assert store.evaluation_failure(digest, 3600) is None
 
 
 def test_pruning_removes_a_surface_and_its_scores_together(store):

@@ -392,8 +392,10 @@ class LiquidationEstimatePolicy:
     # H_t+d = H_t * exp(-d / tau), tau = half_life / ln2 — R1 §1.6. 8h is the midpoint of R1's
     # 4h-12h band for the 1m/5m cluster horizon this scan-cadence surface lives at. unverified.
     decay_half_life_seconds: float = 28800.0
-    # Ignore an OI step whose |ΔN| is below this fraction of the level: at a ~30s cadence most
-    # steps are quote noise, and binning noise produces a smooth fake surface. unverified initial.
+    # Ignore an OI step whose |ΔOI| is below this fraction of the standing open interest: at a
+    # ~30s cadence most steps are quote noise, and binning noise produces a smooth fake surface.
+    # The gate sits on the QUANTITY axis (contracts), never on ``Δ(OI x mark)`` — otherwise a pure
+    # price move both opens and closes the gate (A6 #1). unverified initial.
     min_step_fraction: float = 0.0002
     # How far back the ΔOI attribution window reaches. Longer than the decay half-life is wasted
     # work (the weight is already < 0.2); shorter throws away visible history. unverified.
@@ -449,11 +451,29 @@ class LiquidationEstimatePolicy:
             "attribution": {
                 "window_seconds": self.attribution_window_seconds,
                 "min_step_fraction": self.min_step_fraction,
+                "min_step_basis": "abs_delta_open_interest_over_previous_open_interest",
+                "quantity_axis": "delta_open_interest_contracts",
+                "new_notional_form": "max(delta_open_interest,0) * mark_at_step",
+                "revaluation_handling": "reported_never_a_new_cell",
                 "entry_price_proxy": "mark_at_step",
                 "reduction_handling": "counted_as_reduction_never_a_new_cell",
                 "accrued_funding": "ignored",
                 "fees": "ignored",
                 "margin_mode": "isolated_equivalent_hypothetical_position",
+            },
+            "consumption": {
+                "open_interest_reduction": (
+                    "proportional_to_the_share_of_open_interest_that_closed"
+                ),
+                "realized_force_order_prints": (
+                    "spent_on_the_bin_that_contains_the_print_split_by_remaining"
+                ),
+                # R1 §1.6's crossed_fraction term needs the bar range a cell saw AFTER it was
+                # created. This surface is REBUILT from the window every tick, so a cell has no
+                # post-creation range to measure against; applying the window's whole range would
+                # consume clusters with price moves that happened before they existed. Declared
+                # off rather than approximated.
+                "price_traversal": "not_applied_surface_is_rebuilt_each_tick",
             },
             "pruning": {"min_cell_fraction_of_peak": self.min_cell_fraction_of_peak},
         }
@@ -746,7 +766,13 @@ class LiquidationEstimate:
 
     @property
     def total_expected_notional(self) -> float:
+        """Everything the surface ever attributed, consumed or not (the denominator)."""
         return math.fsum(cell.expected_notional for cell in self.cells)
+
+    @property
+    def total_remaining_notional(self) -> float:
+        """What is still standing after decay and consumption — what the picture shows."""
+        return math.fsum(cell.remaining_notional for cell in self.cells)
 
     @property
     def estimate_digest(self) -> str:
@@ -791,6 +817,12 @@ class LiquidationEstimate:
         short-side cells sharing the price axis (they never overlap — long liquidations sit below
         mark and short liquidations above). An unoccupied coordinate stays ``None`` = UNOBSERVED,
         which the renderer draws as a blank, never as a dark zero.
+
+        The amount is the cell's REMAINING notional, not everything it ever held: a cluster that
+        realized prints already emptied is gone from the book, and drawing it at full size would
+        show the reader a wall that is not there (A6 #2 — the consumption rule existed with no
+        production consumer). A cell consumed to zero keeps its coordinate at ``0.0``, which says
+        "measured and empty" — distinct from ``None`` = never occupied.
         """
         prices = sorted({cell.price_bin_mid for cell in self.cells})
         column = [None] * len(prices)
@@ -798,7 +830,8 @@ class LiquidationEstimate:
         for cell in self.cells:
             position = index[cell.price_bin_mid]
             current = column[position]
-            column[position] = cell.expected_notional if current is None else current + cell.expected_notional
+            remaining = cell.remaining_notional
+            column[position] = remaining if current is None else current + remaining
         return {
             "x_axis": [self.decision_at.timestamp()],
             "y_axis": prices,
@@ -815,6 +848,44 @@ def _refusal(
         assumptions=assumptions, policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
         status=ESTIMATE_STATUS_REFUSED, reason=reason,
     )
+
+
+#: Which assumption families DEFINE the series — the policy a reader would have to change their
+#: mind about — as opposed to describing one OBSERVATION of it. Everything outside this list
+#: (``coverage``: sample counts, bin width, ATR; ``confidence``: present only once cells exist)
+#: varies tick to tick on identical policy, and hashing it into a series identity mints a brand
+#: new time series every scan (A6 #7).
+_SERIES_DEFINITION_KEYS: Tuple[str, ...] = (
+    "declaration",
+    "leverage_prior",
+    "maintenance_bracket",
+    "policy",
+    "realized_comparison_denominator",
+)
+#: Bracket fields that are observation metadata rather than table identity. ``effective_date``
+#: carries the port's ``as_of``, which ``app/venue_bracket.ConfigVenueBracketPort.current`` stamps
+#: with ``now`` on every call — the table's CONTENT (version, rate, cap, amount) is what makes two
+#: surfaces the same claim, and that content stays in the digest.
+_BRACKET_OBSERVATION_KEYS: Tuple[str, ...] = ("effective_date",)
+
+
+def estimate_definition_payload(assumptions: Mapping[str, object]) -> dict:
+    """The POLICY half of an assumption payload — what makes two surfaces the same SERIES.
+
+    The estimator's own ``method_version`` covers a change of SHAPE; this covers a change of the
+    declared numbers (prior version and weights, maintenance rate/cap, every policy coefficient).
+    A reader who wants the per-observation metadata reads ``assumptions['coverage']``, which is
+    stored verbatim on the row either way — this only decides what the series identity is keyed on.
+    """
+    definition = {
+        key: assumptions[key] for key in _SERIES_DEFINITION_KEYS if key in assumptions
+    }
+    bracket = definition.get("maintenance_bracket")
+    if isinstance(bracket, Mapping):
+        definition["maintenance_bracket"] = {
+            key: value for key, value in bracket.items() if key not in _BRACKET_OBSERVATION_KEYS
+        }
+    return definition
 
 
 def _assumption_payload(
@@ -851,13 +922,24 @@ def estimate_liquidation_distribution(
     venue: str = "binance_usdm",
     source_receipt_ids: Sequence[str] = (),
     available_at: Optional[datetime] = None,
+    liquidation_prints: Sequence[LiquidationPrint] = (),
 ) -> LiquidationEstimate:
     """Build one symbol's assumption-conditional liquidation surface (R1 §1.2-1.6).
 
     ``oi_mark_samples`` is the point-in-time ``(epoch, open_interest, mark)`` history the flow
     plane already stores per scan tick. OI and mark are taken from the SAME ROW on purpose: the
-    step's notional is ``Δ(OI x mark)`` and pairing two independently clocked series would build
-    a delta out of a context that never existed at one instant.
+    step's entry price is the mark that stood beside that open interest, and pairing two
+    independently clocked series would build a step out of a context that never existed.
+
+    Two axes, deliberately never fused (R1 §1.2). ``ΔOI`` is the QUANTITY axis — the only thing
+    that can open or close a position — and the step's new notional is ``max(ΔOI, 0) x mark``.
+    The mark's own move revalues the inventory that was ALREADY open; it is summed into
+    ``coverage.revaluation_notional`` and can never mint a cell. A falling ``ΔOI`` consumes
+    standing inventory in proportion to the share of open interest that closed.
+
+    ``liquidation_prints`` are REALIZED force-order prints the caller has already bounded by its
+    knowledge clock. Those inside the attribution window are spent against the bin that contains
+    them (R1 §1.6), so a cluster the market has already emptied stops being drawn at full size.
 
     Every path that cannot produce a defensible surface returns a REFUSED estimate carrying the
     reason — a missing bracket table, a missing mark, too little OI history, or a window in
@@ -896,14 +978,29 @@ def estimate_liquidation_distribution(
         samples.append((moment, float(open_interest), float(step_mark)))
     samples.sort(key=lambda item: item[0])
 
+    # Realized prints, filtered on the SAME point-in-time window as the OI history. The caller
+    # owns the knowledge clock (``available_at <= now``); this bound is the market clock.
+    prints_in_window = []
+    for item in liquidation_prints:
+        if not isinstance(item, LiquidationPrint):
+            raise ValueError("liquidation_prints must be LiquidationPrint")
+        if item.symbol != normalized:
+            raise ValueError("liquidation print symbol does not match the estimate")
+        if window_start <= item.event_time <= cutoff:
+            prints_in_window.append(item)
+
     base_coverage = {
         "oi_samples_known_at_cutoff": known_rows,
         "oi_samples_in_window": len(samples),
         "direction_bars_used": 0,
         "steps_total": 0,
         "steps_attributed": 0,
+        "steps_reduced": 0,
         "steps_direction_informed": 0,
         "reduction_notional": 0.0,
+        "revaluation_notional": 0.0,
+        "liquidation_prints_in_window": len(prints_in_window),
+        "consumed_notional": 0.0,
     }
     if bracket_table is None:
         # R1 §1.4: the real per-trader bracket is behind a signed endpoint. Without a declared
@@ -967,25 +1064,43 @@ def estimate_liquidation_distribution(
     # key -> [expected, informed_notional, decayed_notional, raw_notional]
     accumulator: dict = {}
     reduction_notional = 0.0
+    revaluation_notional = 0.0
     steps_attributed = 0
+    steps_reduced = 0
     steps_direction_informed = 0
 
     for (previous_at, previous_oi, previous_mark), (moment, open_interest, step_mark) in zip(
         samples, samples[1:]
     ):
         base_coverage["steps_total"] += 1
-        previous_notional = previous_oi * previous_mark
-        step_notional = open_interest * step_mark
-        delta = step_notional - previous_notional
-        if previous_notional <= 0:
+        if previous_oi <= 0:
             continue
-        if abs(delta) < effective_policy.min_step_fraction * previous_notional:
+        # The two axes R1 §1.2 keeps apart. QUANTITY (contracts) is the only thing that can open
+        # or close a position; the mark only says what the already-open inventory is worth.
+        # ``Δ(OI x mark)`` fuses them, and the fusion was wrong in both directions (A6 #1): a flat
+        # OI at a mark of 100 -> 110 minted 10,000 of "new" notional, and OI FALLING 1000 -> 990
+        # on that same move still minted 8,900. The revaluation term is reported, never attributed.
+        delta_quantity = open_interest - previous_oi
+        revaluation_notional += previous_oi * (step_mark - previous_mark)
+        if abs(delta_quantity) < effective_policy.min_step_fraction * previous_oi:
             continue
-        if delta <= 0:
-            # R1 §1.2: a fall in OI is position REDUCTION. It consumes existing inventory and is
-            # never a new cluster, so it is counted on its own axis and reported, not discarded.
-            reduction_notional += -delta
+        if delta_quantity <= 0:
+            # R1 §1.2: "treat as position reduction; consume existing long/short inventory".
+            # Closures are drawn from the WHOLE open book, so the share of open interest that
+            # closed is the share this window's attributed inventory loses. Recording the
+            # reduction and moving on (the pre-A6 behaviour) left OI 1000->1100->1000 and
+            # 1000->1100->1100 with byte-identical surfaces.
+            closed = -delta_quantity
+            reduction_notional += closed * step_mark
+            steps_reduced += 1
+            survival = max(0.0, 1.0 - closed / previous_oi)
+            for row in accumulator.values():
+                for slot in range(len(row)):
+                    row[slot] *= survival
             continue
+        # NEW notional = the quantity that actually appeared, valued at the mark that stood
+        # beside it (the entry price of the hypothetical positions this step stands for).
+        delta = delta_quantity * step_mark
         probability = direction_for(moment)
         informed = probability is not None
         if informed:
@@ -1029,8 +1144,10 @@ def estimate_liquidation_distribution(
                 row[3] += notional
 
     base_coverage["steps_attributed"] = steps_attributed
+    base_coverage["steps_reduced"] = steps_reduced
     base_coverage["steps_direction_informed"] = steps_direction_informed
     base_coverage["reduction_notional"] = reduction_notional
+    base_coverage["revaluation_notional"] = revaluation_notional
     base_coverage["bin_width"] = bin_width
     base_coverage["atr_1h"] = None if atr_1h is None else float(atr_1h)
 
@@ -1071,6 +1188,29 @@ def estimate_liquidation_distribution(
         )
     if not cells:
         return _refusal(normalized, venue, cutoff, "every_cell_below_pruning_floor", assumptions, mark=mark_price)
+    if prints_in_window:
+        # R1 §1.6's realized-print term, on the production path. Ageing is a no-op here
+        # (``from_at == to_at``) because every attributed step was already decayed to the decision
+        # instant above — this call is the CONSUMPTION half only, and each print is spent on the
+        # bin that contains it rather than on the surface at large.
+        cells = list(
+            apply_decay_and_consumption(
+                tuple(cells),
+                from_at=cutoff,
+                to_at=cutoff,
+                observed_prints=tuple(
+                    (
+                        SIDE_LONG_LIQ if item.liquidated_side == "long" else SIDE_SHORT_LIQ,
+                        item.price,
+                        item.notional_usdt,
+                    )
+                    for item in prints_in_window
+                ),
+            )
+        )
+    assumptions["coverage"]["consumed_notional"] = math.fsum(
+        cell.consumed_notional for cell in cells
+    )
     assumptions["confidence"] = {
         "form": "informed_notional_share * decayed_over_raw_notional",
         "basis": "engineering_composite_unverified",
@@ -1095,7 +1235,7 @@ def apply_decay_and_consumption(
     to_at: datetime,
     price_low: Optional[float] = None,
     price_high: Optional[float] = None,
-    observed_notional_by_side: Optional[Mapping[str, float]] = None,
+    observed_prints: Sequence[Tuple[str, float, float]] = (),
 ) -> Tuple[LiquidationCell, ...]:
     """Age each cell, then consume it by price traversal plus observed force-order notional.
 
@@ -1106,9 +1246,14 @@ def apply_decay_and_consumption(
 
     The ``min`` is load-bearing: price merely TOUCHING a bin does not remove the whole cluster
     ("단순히 가격이 닿았다고 100% 소진시키면 과대소진됩니다"), and the observed notional is a
-    sample that must not be able to drive a cell negative either. Observed notional is split
-    across the traversed cells of its side in proportion to what each still holds, so one print
-    cannot be spent twice.
+    sample that must not be able to drive a cell negative either.
+
+    ``observed_prints`` are ``(side, price, notional)`` triples. The PRICE is part of the input
+    because R1's rule is "실제 forceOrder가 **cluster에서** 관측되면": a print empties the bin it
+    landed in, not the side at large. Each print is split across the cells of its side whose bin
+    contains it, in proportion to what each still holds, so one print can never be spent twice —
+    and the term is independent of ``price_low``/``price_high``, because a realized print IS the
+    evidence of a traversal and does not need a bar range to be believed.
     """
     start = _aware(from_at, "from_at")
     end = _aware(to_at, "to_at")
@@ -1123,11 +1268,16 @@ def apply_decay_and_consumption(
             raise ValueError("price range is reversed")
     else:
         low = high = None
-    observed = {
-        str(side): float(value)
-        for side, value in (observed_notional_by_side or {}).items()
-        if math.isfinite(float(value)) and float(value) > 0
-    }
+    prints = []
+    for entry in observed_prints:
+        side, price, notional = entry
+        if side not in (SIDE_LONG_LIQ, SIDE_SHORT_LIQ):
+            raise ValueError("observed print side must be long_liq or short_liq")
+        _positive(price, "observed print price")
+        amount = float(notional)
+        if not math.isfinite(amount) or amount <= 0:
+            continue
+        prints.append((side, float(price), amount))
     age = (end - start).total_seconds()
 
     aged = []
@@ -1137,32 +1287,34 @@ def apply_decay_and_consumption(
         consumed = min(cell.consumed_notional * factor, expected)
         aged.append((cell, expected, consumed))
 
-    # Proportional split of the observed notional over the traversed cells of each side.
-    traversed_remaining: dict = {}
-    for cell, expected, consumed in aged:
-        if low is None or not (cell.price_bin_low <= high and cell.price_bin_high >= low):
+    # Proportional split of each print over the cells of its side whose bin contains its price.
+    observed_share = [0.0] * len(aged)
+    for side, price, amount in prints:
+        targets = [
+            index
+            for index, (cell, _expected, _consumed) in enumerate(aged)
+            if cell.side == side and cell.price_bin_low <= price <= cell.price_bin_high
+        ]
+        pool = math.fsum(max(0.0, aged[index][1] - aged[index][2]) for index in targets)
+        if pool <= 0:
             continue
-        traversed_remaining[cell.side] = traversed_remaining.get(cell.side, 0.0) + max(
-            0.0, expected - consumed
-        )
+        for index in targets:
+            remaining = max(0.0, aged[index][1] - aged[index][2])
+            observed_share[index] += amount * (remaining / pool)
 
     result = []
-    for cell, expected, consumed in aged:
+    for index, (cell, expected, consumed) in enumerate(aged):
         if expected <= 0:
             continue
         crossed_fraction = 0.0
-        observed_share = 0.0
         if low is not None:
             overlap = min(cell.price_bin_high, high) - max(cell.price_bin_low, low)
             width = cell.price_bin_high - cell.price_bin_low
             if overlap > 0 and width > 0:
                 crossed_fraction = min(1.0, overlap / width)
-                pool = traversed_remaining.get(cell.side, 0.0)
-                if pool > 0:
-                    observed_share = observed.get(cell.side, 0.0) * (
-                        max(0.0, expected - consumed) / pool
-                    )
-        total_consumed = min(expected, consumed + expected * crossed_fraction + observed_share)
+        total_consumed = min(
+            expected, consumed + expected * crossed_fraction + observed_share[index]
+        )
         status = CELL_STATUS_CONSUMED if total_consumed >= expected - 1e-9 else CELL_STATUS_OPEN
         result.append(
             replace(
@@ -1379,6 +1531,7 @@ __all__ = [
     "apply_decay_and_consumption",
     "decay_factor",
     "direction_prior_bars",
+    "estimate_definition_payload",
     "estimate_liquidation_distribution",
     "evaluate_liquidation_estimate",
     "leverage_prior_for",

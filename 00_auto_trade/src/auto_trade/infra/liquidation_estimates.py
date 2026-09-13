@@ -51,6 +51,14 @@ LIQUIDATION_ESTIMATE_SCHEMA_VERSION = 1
 #: Visibility-clock scope name (regression-checked under the caller's write fence).
 _VISIBILITY_SCOPE = "liquidation_estimates"
 
+#: How many times one ``(estimate, horizon)`` may fail to score before it is retired from the due
+#: queue. A deterministic failure (a boundary bug, a corrupt cell payload) repeats forever
+#: otherwise, and because :meth:`due_evaluations` orders oldest-first it holds the page hostage
+#: while newer surfaces are never looked at (A6 #3: two passes, 0 written, 3 waiting).
+#: unverified initial — large enough to ride out a transient store error, small enough that a
+#: permanent one stops costing work within a few ticks.
+_EVALUATION_MAX_ATTEMPTS = 3
+
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -168,6 +176,14 @@ class SqliteLiquidationEstimateStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_liquidation_evaluations_symbol
                     ON liquidation_estimate_evaluations_v1(symbol, evaluated_at_us DESC);
+                CREATE TABLE IF NOT EXISTS liquidation_estimate_evaluation_failures_v1 (
+                    estimate_id TEXT NOT NULL,
+                    horizon_seconds INTEGER NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    last_reason TEXT NOT NULL,
+                    last_attempt_at_us INTEGER NOT NULL,
+                    PRIMARY KEY (estimate_id, horizon_seconds)
+                );
                 """
             )
 
@@ -279,6 +295,12 @@ class SqliteLiquidationEstimateStore:
         Re-scoring is refused rather than overwritten. A second pass would run over a LONGER
         print history than the first (later rows keep arriving with earlier event times), so an
         overwrite would quietly replace a point-in-time score with a hindsight one.
+
+        TWO clocks are checked, not one (A6 #5). The horizon must have closed — and the estimate
+        must already have been KNOWABLE at the instant the score claims. Checking only the horizon
+        let a surface decided at 12:00 but sealed visible at 14:00 be scored at 13:00: ``latest``
+        correctly reported nothing at 13:00 while ``evaluations`` handed back a score for a row
+        the reader could not yet see. A score cannot exist before its own subject does.
         """
         if not isinstance(evaluation, LiquidationEstimateEvaluation):
             raise ValueError("evaluation must be a LiquidationEstimateEvaluation")
@@ -296,6 +318,10 @@ class SqliteLiquidationEstimateStore:
             )
             if evaluation.evaluated_at < horizon_end:
                 raise ValueError("evaluation precedes the horizon it claims to score")
+            if row["visible_at_us"] is None:
+                raise ValueError("cannot score an estimate whose visibility is still unsealed")
+            if _micros(evaluation.evaluated_at, "evaluated_at") < int(row["visible_at_us"]):
+                raise ValueError("evaluation precedes the instant its estimate became knowable")
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO liquidation_estimate_evaluations_v1 (
@@ -325,6 +351,14 @@ class SqliteLiquidationEstimateStore:
                 ),
             )
             written = bool(cursor.rowcount and cursor.rowcount > 0)
+            if written:
+                # A pair that finally scored owes nothing more; clearing its failure row keeps
+                # the ledger a record of what is STILL broken rather than of what once was.
+                connection.execute(
+                    "DELETE FROM liquidation_estimate_evaluation_failures_v1 "
+                    "WHERE estimate_id=? AND horizon_seconds=?",
+                    (evaluation.estimate_digest, int(evaluation.horizon_seconds)),
+                )
             connection.commit()
             return written
         except BaseException:
@@ -333,7 +367,74 @@ class SqliteLiquidationEstimateStore:
         finally:
             connection.close()
 
+    def record_evaluation_failure(
+        self, estimate_id: str, horizon_seconds: int, *, reason: str, at: datetime
+    ) -> int:
+        """Record one failed scoring attempt; return the new attempt count.
+
+        The durable terminus behind :data:`_EVALUATION_MAX_ATTEMPTS`. Without it a failure is a
+        log line, and a log line cannot stop the same row from being handed back on the next tick
+        forever — which is exactly how a boundary bug turned into a permanently stalled queue
+        (A6 #3). The reason is stored verbatim so a retired pair says WHY it was retired.
+        """
+        if isinstance(horizon_seconds, bool) or not isinstance(horizon_seconds, int):
+            raise ValueError("horizon_seconds must be an integer")
+        text = str(reason).strip() or "unspecified"
+        moment = _micros(at, "at")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                INSERT INTO liquidation_estimate_evaluation_failures_v1 (
+                    estimate_id, horizon_seconds, attempts, last_reason, last_attempt_at_us
+                ) VALUES (?,?,1,?,?)
+                ON CONFLICT(estimate_id, horizon_seconds) DO UPDATE SET
+                    attempts = attempts + 1,
+                    last_reason = excluded.last_reason,
+                    last_attempt_at_us = excluded.last_attempt_at_us
+                """,
+                (str(estimate_id), int(horizon_seconds), text, moment),
+            )
+            row = connection.execute(
+                "SELECT attempts FROM liquidation_estimate_evaluation_failures_v1 "
+                "WHERE estimate_id=? AND horizon_seconds=?",
+                (str(estimate_id), int(horizon_seconds)),
+            ).fetchone()
+            attempts = int(row["attempts"])
+            connection.commit()
+            if attempts >= _EVALUATION_MAX_ATTEMPTS:
+                logger.warning(
+                    "liquidation estimate score retired after %d attempts estimate=%s horizon=%ds "
+                    "reason=%s",
+                    attempts, estimate_id, int(horizon_seconds), text,
+                )
+            return attempts
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+
     # -- read ----------------------------------------------------------------
+
+    def evaluation_failure(self, estimate_id: str, horizon_seconds: int) -> Optional[dict]:
+        """The failure ledger row for one ``(estimate, horizon)``, or None when it never failed."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT attempts, last_reason, last_attempt_at_us "
+                "FROM liquidation_estimate_evaluation_failures_v1 "
+                "WHERE estimate_id=? AND horizon_seconds=?",
+                (str(estimate_id), int(horizon_seconds)),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "attempts": int(row["attempts"]),
+            "last_reason": row["last_reason"],
+            "last_attempt_at": _instant(int(row["last_attempt_at_us"])),
+            "retired": int(row["attempts"]) >= _EVALUATION_MAX_ATTEMPTS,
+        }
 
     def latest(self, symbol: str, *, as_of: datetime) -> Optional[dict]:
         """The newest SEALED surface for ``symbol`` knowable at ``as_of`` (or None)."""
@@ -401,6 +502,11 @@ class SqliteLiquidationEstimateStore:
         Point-in-time, twice over: the surface must be visible at ``now`` AND its horizon must
         already have ended by ``now``. Both bounds are SQL, not a caller convention, so an
         evaluation cannot be scheduled early by a caller that forgot one of them.
+
+        A pair that has already failed :data:`_EVALUATION_MAX_ATTEMPTS` times is RETIRED from the
+        queue (A6 #3) — it stays in the failure ledger with its reason, but it stops consuming the
+        page that newer surfaces need. ``atr_1h`` rides along out of the sealed assumption payload
+        so the caller can hand the evaluator the ATR the surface was actually built with (A6 #8).
         """
         moment = _micros(now, "now")
         horizons = sorted({int(value) for value in horizons_seconds})
@@ -413,19 +519,23 @@ class SqliteLiquidationEstimateStore:
             for horizon in horizons:
                 rows = connection.execute(
                     """
-                    SELECT e.estimate_id, e.symbol, e.decision_at_us, e.mark
+                    SELECT e.estimate_id, e.symbol, e.decision_at_us, e.mark,
+                           json_extract(e.assumptions_json, '$.coverage.atr_1h') AS atr_1h
                     FROM liquidation_estimates_v1 e
                     LEFT JOIN liquidation_estimate_evaluations_v1 v
                       ON v.estimate_id = e.estimate_id AND v.horizon_seconds = ?
+                    LEFT JOIN liquidation_estimate_evaluation_failures_v1 f
+                      ON f.estimate_id = e.estimate_id AND f.horizon_seconds = ?
                     WHERE e.status = ?
                       AND e.visible_at_us IS NOT NULL AND e.visible_at_us <= ?
                       AND e.decision_at_us + ? <= ?
                       AND v.estimate_id IS NULL
+                      AND (f.attempts IS NULL OR f.attempts < ?)
                     ORDER BY e.decision_at_us ASC LIMIT ?
                     """,
                     (
-                        horizon, ESTIMATE_STATUS_ESTIMATED, moment,
-                        horizon * 1_000_000, moment, limit,
+                        horizon, horizon, ESTIMATE_STATUS_ESTIMATED, moment,
+                        horizon * 1_000_000, moment, _EVALUATION_MAX_ATTEMPTS, limit,
                     ),
                 ).fetchall()
                 for row in rows:
@@ -436,13 +546,19 @@ class SqliteLiquidationEstimateStore:
                             "decision_at": _instant(int(row["decision_at_us"])),
                             "horizon_seconds": horizon,
                             "mark": None if row["mark"] is None else float(row["mark"]),
+                            "atr_1h": _optional_float(row["atr_1h"]),
                         }
                     )
         due.sort(key=lambda item: (item["decision_at"], item["horizon_seconds"]))
         return due[:limit]
 
     def evaluations(self, symbol: str, *, as_of: datetime, limit: int = 50) -> List[dict]:
-        """Recorded scores for ``symbol``, newest first, knowable at ``as_of``."""
+        """Recorded scores for ``symbol``, newest first, knowable at ``as_of``.
+
+        BOTH visibilities are checked (A6 #5): the score's own ``evaluated_at`` and the estimate
+        it grades. A score whose subject is not yet knowable at ``as_of`` is not knowable either —
+        otherwise ``latest(as_of=T)`` says "no surface" while this says "here is its score".
+        """
         normalized = symbol.strip().upper()
         ceiling = _micros(as_of, "as_of")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
@@ -450,11 +566,13 @@ class SqliteLiquidationEstimateStore:
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT * FROM liquidation_estimate_evaluations_v1
-                WHERE symbol=? AND evaluated_at_us<=?
-                ORDER BY evaluated_at_us DESC LIMIT ?
+                SELECT v.* FROM liquidation_estimate_evaluations_v1 v
+                JOIN liquidation_estimates_v1 e ON e.estimate_id = v.estimate_id
+                WHERE v.symbol=? AND v.evaluated_at_us<=?
+                  AND e.visible_at_us IS NOT NULL AND e.visible_at_us<=?
+                ORDER BY v.evaluated_at_us DESC LIMIT ?
                 """,
-                (normalized, ceiling, limit),
+                (normalized, ceiling, ceiling, limit),
             ).fetchall()
         return [
             {
@@ -486,7 +604,8 @@ class SqliteLiquidationEstimateStore:
         """Delete surfaces (and their scores) whose decision instant precedes ``before``.
 
         Evaluations go FIRST so the foreign key never sees an orphan mid-transaction, and the
-        two deletes share one transaction so a crash cannot leave a score without its surface.
+        deletes share one transaction so a crash cannot leave a score — or a failure ledger row —
+        without its surface.
         """
         cutoff = _micros(before, "before")
         connection = self._connect()
@@ -495,6 +614,14 @@ class SqliteLiquidationEstimateStore:
             connection.execute(
                 """
                 DELETE FROM liquidation_estimate_evaluations_v1 WHERE estimate_id IN (
+                    SELECT estimate_id FROM liquidation_estimates_v1 WHERE decision_at_us < ?
+                )
+                """,
+                (cutoff,),
+            )
+            connection.execute(
+                """
+                DELETE FROM liquidation_estimate_evaluation_failures_v1 WHERE estimate_id IN (
                     SELECT estimate_id FROM liquidation_estimates_v1 WHERE decision_at_us < ?
                 )
                 """,

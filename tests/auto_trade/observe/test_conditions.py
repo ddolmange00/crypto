@@ -14,6 +14,7 @@ from auto_trade.infra.config import NUMERIC_TUNING_BOUNDS, NUMERIC_TUNING_KEYS
 from auto_trade.observe import conditions
 from auto_trade.observe.conditions import (
     CONDITION_DIAL_DEFAULTS,
+    HURST_MIN_CLOSED_BARS,
     _HURST_BAND_Z,
     _HURST_NULL_SIGMA,
     _HURST_RANGE,
@@ -284,6 +285,45 @@ def test_regime_single_axis_when_hurst_needs_more_bars_than_adx():
     assert result.primary_regime is not MarketRegime.UNKNOWN
     line = next(e for e in result.evidence if e.startswith("regime="))
     assert "hurst=none" in line.lower(), f"Hurst 가 고정창 미만에서 기권하지 않았다: {line}"
+
+
+def test_the_observation_layer_really_computes_512_returns_at_the_pinned_floor(monkeypatch):
+    """A6 #12: the replay driver's ``cache_info().hits > 0`` does not prove THIS branch ran.
+
+    ``hurst_from_closes`` is an lru_cache shared with ``manage/evidence.py``, so a hit recorded by
+    that consumer satisfies the assertion with the observation layer never having reached its own
+    Hurst branch at all - and the replay fixture tops out at 240 H1 bars while this axis needs
+    513. Reachability is asserted here directly, on the input the estimator is actually handed.
+    """
+    closes = [100.0 + 4.0 * math.sin(index / 2.0) for index in range(HURST_MIN_CLOSED_BARS)]
+    assert HURST_MIN_CLOSED_BARS == _HURST_RETURN_WINDOW + 1  # 512 returns need 513 closes
+
+    seen = []
+    original = conditions.hurst_from_closes
+
+    def spy(series, **kwargs):
+        series = tuple(series)
+        seen.append(series)
+        return original(series, **kwargs)
+
+    monkeypatch.setattr(conditions, "hurst_from_closes", spy)
+
+    result = classify_market_conditions(
+        candles_1h=_candles_from_closes(closes), funding=None, captured_at=CAPTURED_AT
+    )
+    assert len(seen) == 1, "the observation layer never reached its Hurst branch"
+    # The reachability claim, stated as the number the estimator actually differences.
+    assert len(seen[0]) == HURST_MIN_CLOSED_BARS
+    assert len(seen[0]) - 1 == _HURST_RETURN_WINDOW == 512
+    line = next(item for item in result.evidence if item.startswith("regime="))
+    assert "hurst=none" not in line.lower()
+
+    # One bar short and the estimator is not called at all - the axis abstains, it does not guess.
+    seen.clear()
+    classify_market_conditions(
+        candles_1h=_candles_from_closes(closes[:-1]), funding=None, captured_at=CAPTURED_AT
+    )
+    assert seen == []
 
 
 def test_hurst_axis_abstains_below_the_pinned_window_it_was_calibrated_on():

@@ -707,12 +707,25 @@ class SqliteFlowObservationStore:
         Each returned row is one distinct SOURCE MESSAGE, not one economic fill: two bodies that
         agree on symbol/time/side/price/quantity and differ elsewhere are both preserved (A3 #4).
         Collapsing them is a judgment a caller makes explicitly, on evidence this plane keeps.
+
+        BOUNDARY CONTRACT. The event clock this plane stores is MILLISECONDS, while callers reason
+        in microseconds, so the two bounds round in OPPOSITE directions: ``since`` rounds UP to the
+        first whole millisecond at or after it, ``until`` rounds DOWN to the last one at or before
+        it. Both comparisons are then inclusive on that grid, and the returned set is exactly
+        ``since <= event_time <= until`` with no millisecond smuggled in from outside.
+
+        Rounding ``since`` DOWN was a real defect (A6 #3): the liquidation-estimate evaluator asks
+        for ``decision_at + 1µs`` precisely to exclude a print stamped AT the decision instant, and
+        truncation put that print straight back in — the evaluator then refused the whole batch,
+        which was retried forever because the refused rows are the oldest and the queue is ordered
+        oldest-first. The ``round(..., 3)`` is a microsecond-resolution snap so a float ``timestamp``
+        one ULP under a whole millisecond cannot push the ceiling a millisecond too far.
         """
         normalized = symbol.strip().upper()
         if not normalized:
             raise ValueError("symbol must be non-empty")
-        lower = int(_epoch(since, "since") * 1000)
-        upper = int(_epoch(until, "until") * 1000)
+        lower = math.ceil(round(_epoch(since, "since") * 1000, 3))
+        upper = math.floor(round(_epoch(until, "until") * 1000, 3))
         cutoff = _epoch(decision_at, "decision_at")
         with self._connect() as connection:
             rows = connection.execute(

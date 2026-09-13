@@ -17,6 +17,7 @@ import pytest
 from auto_trade.observe.liquidation_estimate import (
     ALT_LEVERAGE_PRIOR,
     CELL_STATUS_CONSUMED,
+    DEFAULT_LIQUIDATION_ESTIMATE_POLICY,
     ESTIMATE_STATUS_ESTIMATED,
     ESTIMATE_STATUS_REFUSED,
     FORCE_ORDER_DENOMINATOR_BASIS,
@@ -31,6 +32,7 @@ from auto_trade.observe.liquidation_estimate import (
     MaintenanceBracketTier,
     apply_decay_and_consumption,
     decay_factor,
+    estimate_definition_payload,
     estimate_liquidation_distribution,
     evaluate_liquidation_estimate,
     leverage_prior_for,
@@ -112,6 +114,181 @@ def test_rising_open_interest_under_buy_pressure_puts_long_liquidations_below_ma
     long_notional = math.fsum(cell.expected_notional for cell in longs)
     short_notional = math.fsum(cell.expected_notional for cell in shorts)
     assert long_notional > short_notional
+
+
+def _fixed_mark_bars(count: int, price: float):
+    """Balanced, flat bars — the direction prior stays at 0.5 so only the QUANTITY axis moves."""
+    out = []
+    for index in range(count):
+        open_time = NOW - timedelta(minutes=(count - index) * 5)
+        out.append(
+            CandleBar(
+                open_time=open_time, close_time=open_time + timedelta(minutes=5),
+                open=price, high=price * 1.001, low=price * 0.999, close=price,
+                volume=1_000_000.0 / price, quote_volume=1_000_000.0,
+                taker_buy_volume=500_000.0 / price, taker_buy_quote_volume=500_000.0,
+            )
+        )
+    return out
+
+
+def _trajectory(steps, *, prints=()):
+    """``steps`` is ``[(open_interest, mark), ...]`` ending AT the decision instant."""
+    samples = [
+        ((NOW - timedelta(minutes=(len(steps) - 1 - index) * 5)).timestamp(), oi, mark)
+        for index, (oi, mark) in enumerate(steps)
+    ]
+    return estimate_liquidation_distribution(
+        symbol="BTCUSDT", decision_at=NOW, mark=steps[-1][1], oi_mark_samples=samples,
+        candles=_fixed_mark_bars(len(steps), steps[0][1]), atr_1h=None,
+        bracket_table=flat_table(), liquidation_prints=prints,
+    )
+
+
+# -- (a2) A6 #1: the quantity axis and the revaluation axis are never fused ---
+
+
+def test_a_price_only_move_creates_no_new_notional_and_is_reported_as_revaluation():
+    """A6 #1 counter-example 1: OI 1000 -> 1000 while the mark runs 100 -> 110.
+
+    ``Δ(OI x mark)`` called that 10,000 of brand new leveraged inventory. Not one contract was
+    opened; the book was simply repriced, and R1 §1.2 attributes only ``ΔOI``.
+    """
+    result = _trajectory([(1000.0, 100.0), (1000.0, 110.0)])
+    assert result.status == ESTIMATE_STATUS_REFUSED
+    assert result.reason == "no_attributable_open_interest_growth"
+    assert result.cells == ()
+    coverage = result.assumptions["coverage"]
+    assert coverage["steps_attributed"] == 0
+    assert coverage["revaluation_notional"] == pytest.approx(10_000.0)
+
+
+def test_falling_open_interest_under_a_rising_mark_still_creates_nothing():
+    """A6 #1 counter-example 2: OI 1000 -> 990 on the same 100 -> 110 move minted 8,900.
+
+    Positions CLOSED here. A formula that can mint a liquidation cluster out of a reduction is
+    not measuring the thing it is named after.
+    """
+    result = _trajectory([(1000.0, 100.0), (990.0, 110.0)])
+    assert result.status == ESTIMATE_STATUS_REFUSED
+    assert result.reason == "open_interest_only_fell_in_window"
+    assert result.cells == ()
+    coverage = result.assumptions["coverage"]
+    assert coverage["steps_attributed"] == 0
+    # 10 contracts closed at the step's mark — the honest reduction, not a 8,900 "cluster".
+    assert coverage["reduction_notional"] == pytest.approx(1_100.0)
+    assert coverage["revaluation_notional"] == pytest.approx(10_000.0)
+
+
+def test_new_notional_is_the_new_QUANTITY_at_its_own_mark_not_the_notional_delta():
+    """The value, not just the sign. OI 1000 -> 1100 while the mark runs 100 -> 110.
+
+    100 contracts opened, and the mark that stood beside them was 110, so 11,000 of hypothetical
+    inventory appeared. ``Δ(OI x mark)`` answers 21,000 — it bills the new positions AND the
+    repricing of the 1000 that were already there. Both numbers are positive, so only the
+    magnitude can tell the two formulas apart.
+    """
+    result = _trajectory([(1000.0, 100.0), (1100.0, 110.0)])
+    assert result.status == ESTIMATE_STATUS_ESTIMATED
+    assert result.total_expected_notional == pytest.approx(11_000.0)
+    assert result.total_expected_notional != pytest.approx(21_000.0)
+    # The other 10,000 is the repricing of the standing book, on its own axis.
+    assert result.assumptions["coverage"]["revaluation_notional"] == pytest.approx(10_000.0)
+
+
+def test_a_sub_threshold_quantity_step_under_a_large_price_move_stays_noise():
+    """The noise gate belongs on the quantity axis too, not only the attribution.
+
+    0.1 of 1000 contracts is 0.01% — an order of magnitude under the 0.02% floor, i.e. noise.
+    Measured on ``Δ(OI x mark)`` the same step is a 21% jump, sails through the gate and mints a
+    cluster out of what is, in contracts, nothing.
+    """
+    result = _trajectory([(1000.0, 100.0), (1000.1, 110.0)])
+    assert result.status == ESTIMATE_STATUS_REFUSED
+    assert result.reason == "no_attributable_open_interest_growth"
+    assert result.assumptions["coverage"]["steps_attributed"] == 0
+    assert result.assumptions["coverage"]["revaluation_notional"] == pytest.approx(10_000.0)
+
+
+def test_the_quantity_axis_still_attributes_a_real_open_interest_increase():
+    """The other half of the guard: separating the axes must not make the surface blind."""
+    result = _trajectory([(1000.0, 100.0), (1100.0, 100.0)])
+    assert result.status == ESTIMATE_STATUS_ESTIMATED
+    # 100 new contracts at a mark of 100, undecayed (the step lands on the decision instant).
+    assert result.total_expected_notional == pytest.approx(10_000.0)
+    assert result.assumptions["coverage"]["revaluation_notional"] == 0.0
+
+
+# -- (a3) A6 #2: a reduction consumes standing inventory ----------------------
+
+
+def test_two_open_interest_trajectories_leave_different_inventory():
+    """A6 #2: 1000->1100->1000 and 1000->1100->1100 both left 9985.569855219026.
+
+    The reduction was recorded and then dropped, so the surface could not tell a book that gave
+    its new inventory straight back from one that kept it. R1 §1.2's "consume existing inventory"
+    is the missing half.
+    """
+    gave_back = _trajectory([(1000.0, 100.0), (1100.0, 100.0), (1000.0, 100.0)])
+    kept = _trajectory([(1000.0, 100.0), (1100.0, 100.0), (1100.0, 100.0)])
+    assert gave_back.status == kept.status == ESTIMATE_STATUS_ESTIMATED
+    assert gave_back.total_remaining_notional < kept.total_remaining_notional
+    # 100 of 1100 contracts closed -> the attributed inventory loses exactly that share.
+    assert gave_back.total_remaining_notional == pytest.approx(
+        kept.total_remaining_notional * (1.0 - 100.0 / 1100.0)
+    )
+    assert gave_back.assumptions["coverage"]["steps_reduced"] == 1
+    assert kept.assumptions["coverage"]["steps_reduced"] == 0
+
+
+def test_a_realized_print_empties_the_cluster_it_landed_in():
+    """A6 #2, second half: ``apply_decay_and_consumption`` now has a production caller.
+
+    A print inside a cell's bin spends against THAT cell; one far from every bin spends nothing,
+    so a quiet tape and an emptied wall never look the same on the screen.
+    """
+    baseline = _trajectory([(1000.0, 100.0), (1100.0, 100.0)])
+    assert baseline.cells
+    target = max(baseline.cells, key=lambda item: item.expected_notional)
+    hit = _trajectory(
+        [(1000.0, 100.0), (1100.0, 100.0)],
+        prints=(
+            LiquidationPrint(
+                symbol="BTCUSDT", event_time_ms=int((NOW - timedelta(minutes=1)).timestamp() * 1000),
+                received_at=NOW, side="SELL" if target.side == SIDE_LONG_LIQ else "BUY",
+                price=target.price_bin_mid, quantity=1.0, payload_digest="realized-1",
+            ),
+        ),
+    )
+    consumed = {item.price_bin_mid: item.consumed_notional for item in hit.cells}
+    assert consumed[target.price_bin_mid] > 0.0
+    assert hit.total_remaining_notional < baseline.total_remaining_notional
+    assert hit.assumptions["coverage"]["liquidation_prints_in_window"] == 1
+    assert hit.assumptions["coverage"]["consumed_notional"] > 0.0
+    # The heatmap draws what is LEFT, so consumption is visible to the reader, not just stored.
+    assert math.fsum(
+        value for value in hit.heatmap_value()["amounts"][0] if value is not None
+    ) == pytest.approx(hit.total_remaining_notional)
+
+
+def test_a_print_before_the_attribution_window_is_not_spent_on_this_surface():
+    """Point-in-time on the print clock too: an old print already spent itself on an old tick."""
+    window = DEFAULT_LIQUIDATION_ESTIMATE_POLICY.attribution_window_seconds
+    baseline = _trajectory([(1000.0, 100.0), (1100.0, 100.0)])
+    target = max(baseline.cells, key=lambda item: item.expected_notional)
+    stale = _trajectory(
+        [(1000.0, 100.0), (1100.0, 100.0)],
+        prints=(
+            LiquidationPrint(
+                symbol="BTCUSDT",
+                event_time_ms=int((NOW - timedelta(seconds=window + 60)).timestamp() * 1000),
+                received_at=NOW, side="SELL" if target.side == SIDE_LONG_LIQ else "BUY",
+                price=target.price_bin_mid, quantity=1.0, payload_digest="stale-1",
+            ),
+        ),
+    )
+    assert stale.assumptions["coverage"]["liquidation_prints_in_window"] == 0
+    assert stale.total_remaining_notional == pytest.approx(baseline.total_remaining_notional)
 
 
 def test_falling_open_interest_produces_a_reduction_not_a_cluster():
@@ -225,7 +402,7 @@ def test_a_bar_crossing_half_the_bin_consumes_half_of_it_plus_the_observed_notio
     # Price covers 99_000-99_050 = exactly half of the 100-wide bin.
     aged = apply_decay_and_consumption(
         (base,), from_at=NOW, to_at=NOW, price_low=99_000.0, price_high=99_050.0,
-        observed_notional_by_side={SIDE_LONG_LIQ: 100_000.0},
+        observed_prints=((SIDE_LONG_LIQ, 99_020.0, 100_000.0),),
     )
     assert len(aged) == 1
     assert aged[0].consumed_notional == pytest.approx(600_000.0)
@@ -242,7 +419,7 @@ def test_consumption_can_never_exceed_what_the_cell_ever_held():
     base = cell(expected=500_000.0)
     aged = apply_decay_and_consumption(
         (base,), from_at=NOW, to_at=NOW, price_low=98_000.0, price_high=100_000.0,
-        observed_notional_by_side={SIDE_LONG_LIQ: 9_000_000.0},
+        observed_prints=((SIDE_LONG_LIQ, 99_050.0, 9_000_000.0),),
     )
     assert aged[0].consumed_notional <= aged[0].expected_notional
     assert aged[0].consumed_notional == pytest.approx(500_000.0)
@@ -259,16 +436,37 @@ def test_consumption_can_never_exceed_what_the_cell_ever_held():
         )
 
 
-def test_observed_notional_is_split_across_traversed_cells_and_never_spent_twice():
-    left, right = cell(low=99_000.0, high=99_100.0), cell(low=99_100.0, high=99_200.0)
+def test_observed_notional_is_split_across_the_cells_of_its_bin_and_never_spent_twice():
+    """One print, two leverage buckets sharing a bin: the notional is split, not duplicated.
+
+    The split is by what each cell still HOLDS, so a 400k print against 1M and 3M cells lands
+    100k / 300k. Spending it on both in full would consume 800k of a 400k liquidation.
+    """
+    small = cell(expected=1_000_000.0)
+    large = cell(expected=3_000_000.0)
     aged = apply_decay_and_consumption(
-        (left, right), from_at=NOW, to_at=NOW, price_low=99_000.0, price_high=99_200.0,
-        observed_notional_by_side={SIDE_LONG_LIQ: 400_000.0},
+        (small, large), from_at=NOW, to_at=NOW,
+        observed_prints=((SIDE_LONG_LIQ, 99_050.0, 400_000.0),),
     )
-    assert math.fsum(item.consumed_notional for item in aged) <= math.fsum(
-        item.expected_notional for item in aged
+    assert [item.consumed_notional for item in aged] == [
+        pytest.approx(100_000.0), pytest.approx(300_000.0)
+    ]
+    assert math.fsum(item.consumed_notional for item in aged) == pytest.approx(400_000.0)
+
+
+def test_a_print_outside_every_bin_and_a_print_on_the_other_side_consume_nothing():
+    """R1 §1.6 spends a print on the CLUSTER it landed in, never on the side at large."""
+    base = cell(expected=1_000_000.0)
+    far = apply_decay_and_consumption(
+        (base,), from_at=NOW, to_at=NOW,
+        observed_prints=((SIDE_LONG_LIQ, 50_000.0, 900_000.0),),
     )
-    assert all(item.consumed_notional == pytest.approx(1_000_000.0) for item in aged)
+    assert far[0].consumed_notional == 0.0
+    wrong_side = apply_decay_and_consumption(
+        (base,), from_at=NOW, to_at=NOW,
+        observed_prints=((SIDE_SHORT_LIQ, 99_050.0, 900_000.0),),
+    )
+    assert wrong_side[0].consumed_notional == 0.0
 
 
 def test_a_cell_the_price_never_reached_only_decays():
@@ -376,6 +574,38 @@ def test_the_digest_changes_when_an_assumption_changes_even_if_the_inputs_do_not
     shifted = estimate(bracket_table=flat_table(rate=0.009))
     assert baseline.status == shifted.status == ESTIMATE_STATUS_ESTIMATED
     assert baseline.estimate_digest != shifted.estimate_digest
+
+
+def test_the_series_definition_holds_the_policy_and_drops_the_observation_metadata():
+    """A6 #7: what makes two surfaces the same SERIES is the policy, not this tick's sample count.
+
+    Hashing the whole assumption payload minted a new identity every scan, because the payload
+    also carries the sample counts, the ATR, the bin width and the bracket port's ``as_of``.
+    A prior change or a maintenance-rate change must still split the series — that is the half
+    this must not break.
+    """
+    baseline = estimate()
+    definition = estimate_definition_payload(baseline.assumptions)
+    assert "coverage" not in definition
+    assert "effective_date" not in definition["maintenance_bracket"]
+    assert definition["leverage_prior"]["version"] == MAJOR_LEVERAGE_PRIOR.version
+    assert definition["maintenance_bracket"]["tiers"][0]["maintenance_margin_rate"] == 0.004
+
+    # Same policy, different observation (fewer OI rows, a different ATR, a later bracket stamp).
+    samples, candles = rising_oi_with_buy_pressure()
+    fewer = estimate(oi_mark_samples=samples[5:], candles=candles, atr_1h=900.0)
+    assert fewer.assumptions["coverage"] != baseline.assumptions["coverage"]
+    assert estimate_definition_payload(fewer.assumptions) == definition
+    later_stamp = MaintenanceBracketTable(
+        symbol="BTCUSDT", version="test-bracket-v1", source="unit-test",
+        effective_date="2026-09-14",
+        tiers=(MaintenanceBracketTier(max_notional=1_000_000.0,
+                                      maintenance_margin_rate=0.004, maintenance_amount=0.0),),
+    )
+    assert estimate_definition_payload(estimate(bracket_table=later_stamp).assumptions) == definition
+
+    # A real policy change still splits it.
+    assert estimate_definition_payload(estimate(bracket_table=flat_table(rate=0.009)).assumptions) != definition
 
 
 def test_the_heatmap_value_matches_the_shape_the_desk_renderer_requires():

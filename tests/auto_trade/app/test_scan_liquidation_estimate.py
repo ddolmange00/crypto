@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.app import scan as scan_module
 from auto_trade.app.scan import ScanPipeline, _assumption_count
 from auto_trade.app.types import TickContext
 from auto_trade.infra.config import RuntimeConfig, RuntimeMode
@@ -20,12 +21,15 @@ from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
 from auto_trade.infra.source_availability import SourceAvailabilityStore
 from auto_trade.observe.liquidation_estimate import (
+    DEFAULT_EVALUATION_HORIZONS_SECONDS,
     ESTIMATE_STATUS_ESTIMATED,
     ESTIMATE_STATUS_REFUSED,
     LIQUIDATION_ESTIMATE_EVIDENCE_KIND,
     LIQUIDATION_ESTIMATE_METRIC,
     LIQUIDATION_ESTIMATE_PROVIDER,
     LIQUIDATION_ESTIMATE_UNIT,
+    LiquidationEstimate,
+    evaluate_liquidation_estimate,
 )
 from auto_trade.observe.models import LiquidationPrint, SourceMetricIdentity, eligible_for_decision
 from auto_trade.risk.models import VenueBracket
@@ -306,18 +310,77 @@ def test_a_print_committed_after_the_evaluation_instant_is_invisible_to_the_scor
         flow.close()
 
 
-def test_the_evaluation_lane_is_capped_per_turn(tmp_path) -> None:
-    """A backlog after downtime must not turn one tick into a catch-up batch."""
+def test_one_turn_retires_every_horizon_one_surface_owes(tmp_path) -> None:
+    """A6 #4: a per-call COUNT budget below the horizons-per-surface count is a permanent debt.
+
+    Each sealed surface eventually owes THREE scores (1h/4h/24h) while the old budget retired
+    two, so the queue grew by one per surface forever. The budget is wall time now, so one turn
+    clears what one surface owes and leaves nothing waiting.
+    """
     scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
     try:
         seed_open_interest(flow)
         asyncio.run(scan.run_scan(tick()))
         later = BASE + timedelta(days=2)
-        # Three horizons are due at once; the budget retires at most two per turn.
-        assert scan._evaluate_due_liquidation_estimates(later) == 2  # noqa: SLF001
-        assert scan._evaluate_due_liquidation_estimates(later) == 1  # noqa: SLF001
+        assert scan._evaluate_due_liquidation_estimates(later) == 3  # noqa: SLF001
         assert scan._evaluate_due_liquidation_estimates(later) == 0  # noqa: SLF001
         assert len(estimates.evaluations("BTCUSDT", as_of=later)) == 3
+        assert estimates.due_evaluations(
+            now=later, horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS, limit=64
+        ) == []
+    finally:
+        estimates.close()
+        flow.close()
+
+
+def test_the_turn_still_stops_at_its_hard_ceiling(tmp_path, monkeypatch) -> None:
+    """Draining is bounded, not unbounded: the tick is still the thing that must not be eaten."""
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        monkeypatch.setattr(scan_module, "_LIQUIDATION_EVALUATION_MAX_PER_TURN", 1)
+        later = BASE + timedelta(days=2)
+        assert scan._evaluate_due_liquidation_estimates(later) == 1  # noqa: SLF001
+        assert scan._evaluate_due_liquidation_estimates(later) == 1  # noqa: SLF001
+    finally:
+        estimates.close()
+        flow.close()
+
+
+def test_forty_scans_leave_no_evaluation_backlog(tmp_path, monkeypatch) -> None:
+    """A6 #4 reproduced on the real methods: the astra run grew 1 -> 7 -> 16 waiting.
+
+    One surface per hour for forty hours, each turn calling the production evaluation lane at the
+    same instant the surface was sealed. Nothing here fails; the queue simply has to keep up.
+
+    The WALL budget is lifted for the duration, and deliberately so: the defect being pinned is
+    STRUCTURAL — a per-turn count below the three scores a surface owes is a debt no amount of
+    time can pay off — and leaving a 200 ms ceiling in would make the assertion a measurement of
+    how loaded this host happens to be (it failed exactly that way under a contended run). The
+    ceiling itself is pinned next door in ``test_the_turn_still_stops_at_its_hard_ceiling``, and
+    the count mutation (MAX_PER_TURN=2) turns this test red with the budget lifted, which is the
+    proof that lifting it did not defuse the test.
+    """
+    monkeypatch.setattr(scan_module, "_LIQUIDATION_EVALUATION_TIME_BUDGET_MS", 3_600_000.0)
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        backlog = []
+        for index in range(40):
+            moment = BASE + timedelta(hours=index)
+            surface = LiquidationEstimate(
+                symbol="BTCUSDT", venue="binance_usdm", decision_at=moment, mark=64_000.0,
+                cells=(synthetic_cell(moment),),
+                assumptions={"coverage": {"atr_1h": 400.0}},
+                policy_version="liquidation_estimate_v1", status=ESTIMATE_STATUS_ESTIMATED,
+                reason="assumption_conditional_estimate",
+            )
+            estimates.record(surface, available_at=moment)
+            scan._evaluate_due_liquidation_estimates(moment)  # noqa: SLF001
+            backlog.append(len(estimates.due_evaluations(
+                now=moment, horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS, limit=64)))
+        assert backlog[23] == 0 and backlog[29] == 0 and backlog[38] == 0, backlog
+        assert max(backlog) == 0, backlog
     finally:
         estimates.close()
         flow.close()
@@ -336,3 +399,182 @@ def test_the_bracket_table_carries_the_ports_own_provenance(tmp_path, symbol) ->
     finally:
         estimates.close()
         flow.close()
+
+
+def synthetic_cell(decision_at):
+    """One cell whose bin sits below the mark — enough for the evaluation lane to score."""
+    from auto_trade.observe.liquidation_estimate import LiquidationCell, SIDE_LONG_LIQ
+
+    return LiquidationCell(
+        venue="binance_usdm", symbol="BTCUSDT", side=SIDE_LONG_LIQ,
+        price_bin_low=63_000.0, price_bin_high=63_100.0, leverage_bucket="mid_10_25x",
+        expected_notional=1_000_000.0, confidence=0.4,
+        created_at=decision_at, available_at=decision_at, asof_decision_time=decision_at,
+        source_receipt_ids=(), decay_half_life_seconds=28800.0,
+    )
+
+
+def test_a_print_at_the_decision_instant_no_longer_jams_the_evaluation_queue(tmp_path) -> None:
+    """A6 #3: the caller passes ``decision_at + 1us``; the store used to truncate it back.
+
+    ``int(epoch*1000)`` floored the exclusive bound onto the decision instant's own millisecond
+    and the comparison was ``>=``, so the print that describes the moment the surface was BUILT
+    came back inside the window. The evaluator refuses it (correctly), the whole score fails, and
+    because the failing rows are the oldest they held LIMIT hostage: astra measured two passes
+    with 0 stored and 3 waiting.
+    """
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        row = estimates.latest("BTCUSDT", as_of=BASE + timedelta(minutes=1))
+        cells = estimates.cells(row["estimate_id"])
+        assert cells
+        decision_ms = int(BASE.timestamp() * 1000)
+        assert row["decision_at"] == BASE
+        inside = BASE + timedelta(minutes=10)
+        flow.record_liquidation_prints(
+            [
+                # AT the decision instant - must never reach the evaluator.
+                LiquidationPrint(
+                    symbol="BTCUSDT", event_time_ms=decision_ms, received_at=BASE,
+                    side="SELL", price=cells[0].price_bin_mid, quantity=0.5,
+                    payload_digest="at-decision",
+                ),
+                # One millisecond later - the first print that IS about what happened next.
+                LiquidationPrint(
+                    symbol="BTCUSDT", event_time_ms=decision_ms + 1, received_at=BASE,
+                    side="SELL", price=cells[0].price_bin_mid, quantity=0.5,
+                    payload_digest="one-ms-after",
+                ),
+                LiquidationPrint(
+                    symbol="BTCUSDT", event_time_ms=int(inside.timestamp() * 1000),
+                    received_at=inside, side="SELL", price=cells[0].price_bin_mid, quantity=0.5,
+                    payload_digest="inside",
+                ),
+            ],
+            available_at=inside,
+        )
+        later = BASE + timedelta(hours=1, minutes=1)
+        first = scan._evaluate_due_liquidation_estimates(later)  # noqa: SLF001
+        second = scan._evaluate_due_liquidation_estimates(later)  # noqa: SLF001
+        assert first >= 1
+        scores = estimates.evaluations("BTCUSDT", as_of=later)
+        assert len(scores) >= 1
+        assert estimates.due_evaluations(
+            now=later, horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS, limit=64
+        ) == []
+        assert second == 0
+        # The boundary is exact, not merely "wide enough": the at-decision print is excluded and
+        # the one a millisecond later is not.
+        hourly = next(item for item in scores if item["horizon_seconds"] == 3600)
+        assert hourly["prints_observed"] == 2
+        # And the failure ledger stayed empty, because nothing failed.
+        assert estimates.evaluation_failure(row["estimate_id"], 3600) is None
+    finally:
+        estimates.close()
+        flow.close()
+
+
+def test_a_score_that_keeps_failing_is_retired_instead_of_reoccupying_the_queue(tmp_path) -> None:
+    """The structural guard behind the boundary fix: a deterministic failure must terminate."""
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        row = estimates.latest("BTCUSDT", as_of=BASE + timedelta(minutes=1))
+
+        def explode(*args, **kwargs):
+            raise ValueError("evaluation print lies outside the estimate horizon")
+
+        flow.liquidation_prints = explode  # type: ignore[assignment]
+        later = BASE + timedelta(hours=1, minutes=1)
+        for _ in range(4):
+            assert scan._evaluate_due_liquidation_estimates(later) == 0  # noqa: SLF001
+        ledger = estimates.evaluation_failure(row["estimate_id"], 3600)
+        assert ledger is not None and ledger["retired"] is True
+        assert "outside the estimate horizon" in ledger["last_reason"]
+        assert estimates.due_evaluations(
+            now=later, horizons_seconds=(3600,), limit=8
+        ) == []
+    finally:
+        estimates.close()
+        flow.close()
+
+
+def test_the_wired_evaluation_carries_the_atr_the_surface_was_built_with(tmp_path) -> None:
+    """A6 #8: ``price_err_atr_median`` was structurally always None on the wired path.
+
+    The reconstruction dropped the stored ATR and never passed ``atr_1h``, so the metric existed,
+    was stored and was read - and never once carried a number. Compared here against the same
+    evaluator called directly with the same ATR.
+    """
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        row = estimates.latest("BTCUSDT", as_of=BASE + timedelta(minutes=1))
+        atr = row["assumptions"]["coverage"]["atr_1h"]
+        assert atr is not None and atr > 0
+        cells = estimates.cells(row["estimate_id"])
+        record_prints(flow, [cells[0].price_bin_mid + 3.0, cells[0].price_bin_mid - 3.0])
+        later = BASE + timedelta(hours=1, minutes=1)
+        assert scan._evaluate_due_liquidation_estimates(later) >= 1  # noqa: SLF001
+        wired = next(
+            item for item in estimates.evaluations("BTCUSDT", as_of=later)
+            if item["horizon_seconds"] == 3600
+        )
+        assert wired["price_err_atr_median"] is not None
+
+        rehydrated = LiquidationEstimate(
+            symbol="BTCUSDT", venue=cells[0].venue, decision_at=BASE, mark=row["mark"],
+            cells=cells, assumptions={"rehydrated_for_evaluation": True},
+            policy_version=row["policy_version"], status=ESTIMATE_STATUS_ESTIMATED,
+            reason="rehydrated_for_evaluation",
+        )
+        direct = evaluate_liquidation_estimate(
+            rehydrated,
+            flow.liquidation_prints(
+                "BTCUSDT", since=BASE + timedelta(milliseconds=1),
+                until=BASE + timedelta(hours=1), decision_at=later,
+            ),
+            horizon_seconds=3600, evaluated_at=later, atr_1h=atr,
+        )
+        assert wired["price_err_atr_median"] == pytest.approx(direct.price_err_atr_median)
+    finally:
+        estimates.close()
+        flow.close()
+
+
+def test_the_series_identity_survives_a_change_in_the_observation(tmp_path) -> None:
+    """A6 #7: the sample count and the bracket stamp used to mint a new series every tick.
+
+    The Desk enumerates every identity it finds, so per-tick churn is work that only ever grows.
+    A policy change must still split the series - that half is asserted in the estimator's own
+    unit tests; here the wiring is asserted end to end.
+    """
+    scan, flow, estimates, availability = pipeline(tmp_path)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        # A later OI row (a different sample count) and a fresh bracket ``as_of`` on the next tick.
+        flow.record(
+            "BTCUSDT", BASE - timedelta(minutes=1), open_interest=12_900.0,
+            open_interest_event_time=BASE - timedelta(minutes=1), mark_price=64_000.0,
+            available_at=BASE - timedelta(minutes=1),
+        )
+        asyncio.run(scan.run_scan(tick()))
+        with availability.read_only_connection() as connection:
+            rows = connection.execute(
+                "SELECT identity_json FROM source_series WHERE json_extract(identity_json,'$.metric')=?",
+                (LIQUIDATION_ESTIMATE_METRIC,),
+            ).fetchall()
+        assert len(rows) == 1, [row[0] for row in rows]
+        # Both ticks really did produce different observations of that one series.
+        surfaces = estimates.recent("BTCUSDT", as_of=BASE + timedelta(minutes=1), limit=10)
+        counts = {row["assumptions"]["coverage"]["oi_samples_in_window"] for row in surfaces}
+        assert len(counts) == 2, counts
+    finally:
+        estimates.close()
+        flow.close()
+        availability.close()

@@ -115,6 +115,7 @@ from auto_trade.observe.liquidation_estimate import (
     LiquidationEstimate,
     MaintenanceBracketTable,
     MaintenanceBracketTier,
+    estimate_definition_payload,
     estimate_liquidation_distribution,
     evaluate_liquidation_estimate,
     leverage_prior_for,
@@ -250,13 +251,21 @@ _TAKER_FIELD = "taker_buy_sell_ratio"
 # Lifting it needs a rolled-up series (a different storage shape), not a bigger query.
 _KINETICS_HISTORY_MAX_WINDOW_SECONDS = 604800.0  # 7 days
 
-# How many sealed liquidation-ESTIMATE surfaces one symbol's turn may score. The lane is pure
-# post-hoc bookkeeping (a sqlite read of prints + an in-memory comparison), so it is deliberately
-# capped rather than drained: a backlog after downtime must not turn one scan tick into a
-# catch-up batch that eats the tick budget. The cap is per symbol per tick, so six symbols at a
-# ~30s cadence still retire ~2.4k scores an hour — far above the ~3 surfaces/symbol/hour the three
-# horizons can create.
-_LIQUIDATION_EVALUATION_BUDGET = 2
+# What one symbol's turn may spend retiring sealed liquidation-ESTIMATE scores. The lane is pure
+# post-hoc bookkeeping (a sqlite read of prints + an in-memory comparison), so it is capped rather
+# than drained: a backlog after downtime must not turn one scan tick into a catch-up batch.
+#
+# The cap is WALL TIME, not a count. A per-call COUNT budget is a permanent debt whenever it is
+# smaller than the number of scores one surface creates (A6 #4): every surface eventually owes
+# three scores (1h/4h/24h) while the old budget of 2 could retire two, so a synthetic 40-scan run
+# grew the backlog monotonically (1 at scan 24 -> 7 at scan 30 -> 16 at scan 39). A time budget
+# bounds the thing that actually must not be eaten — the tick — and scales with how cheap a score
+# turns out to be. unverified initial: 200 ms is 0.5% of the 40s scan tick.
+_LIQUIDATION_EVALUATION_TIME_BUDGET_MS = 200.0
+# Hard stop so a pathologically cheap score cannot spin the lane for a whole tick anyway, and a
+# page size for the underlying query. unverified initial.
+_LIQUIDATION_EVALUATION_MAX_PER_TURN = 64
+_LIQUIDATION_EVALUATION_PAGE = 8
 
 
 def _assumption_count(assumptions: Mapping[str, object]) -> int:
@@ -2356,6 +2365,13 @@ class ScanPipeline:
         ``metric='liquidation_heatmap_model1'``; this one is a different provider AND a different
         metric AND a different evidence kind, so no join, chart legend or catalog scan can fold
         our own priors into somebody else's published model.
+
+        The definition digest hashes the POLICY half of the assumptions only
+        (:func:`estimate_definition_payload`). Hashing the whole payload minted a brand new series
+        every tick (A6 #7) because it carried this observation's sample counts, ATR, bin width and
+        the bracket port's ``as_of`` — the Desk enumerates every identity, so the churn showed up
+        as work that only ever grew. The per-observation metadata is still stored verbatim on the
+        surface and on the series revision; it just no longer decides what SERIES this is.
         """
         asset = symbol[:-4] if symbol.endswith("USDT") and len(symbol) > 4 else symbol
         return SourceMetricIdentity(
@@ -2368,7 +2384,8 @@ class ScanPipeline:
             population_version=leverage_prior_for(symbol).version,
             period="scan_tick",
             query_definition_digest=hashlib.sha256(
-                json.dumps(dict(estimate.assumptions), sort_keys=True, separators=(",", ":"),
+                json.dumps(estimate_definition_payload(estimate.assumptions),
+                           sort_keys=True, separators=(",", ":"),
                            allow_nan=False).encode("utf-8")
             ).hexdigest(),
             unit=LIQUIDATION_ESTIMATE_UNIT,
@@ -2462,6 +2479,16 @@ class ScanPipeline:
             if mark_field is not None and isinstance(mark_field.value, (int, float)):
                 mark = float(mark_field.value)
             hourly = snapshot.candles.get(Timeframe.H1, ())
+            # Realized prints over the SAME attribution window, bounded by the knowledge clock so
+            # a row committed after this instant is invisible. They are what lets the estimator
+            # spend R1 §1.6's consumption rule on the production path (A6 #2) instead of drawing
+            # clusters the market has already emptied at full size.
+            realized = flow_store.liquidation_prints(
+                symbol,
+                since=decision_at - timedelta(seconds=window),
+                until=decision_at,
+                decision_at=available_at,
+            )
             estimate = estimate_liquidation_distribution(
                 symbol=symbol,
                 decision_at=decision_at,
@@ -2471,6 +2498,7 @@ class ScanPipeline:
                 atr_1h=warmed_wilder_atr(hourly, TREND_ATR_PERIOD),
                 bracket_table=table,
                 available_at=available_at,
+                liquidation_prints=realized,
             )
             store.record(estimate, available_at=available_at)
             try:
@@ -2486,7 +2514,7 @@ class ScanPipeline:
             self._liquidation_estimate_cost_ms[symbol] = (time.perf_counter() - started) * 1000.0
 
     def _evaluate_due_liquidation_estimates(self, now: datetime) -> int:
-        """Score at most :data:`_LIQUIDATION_EVALUATION_BUDGET` sealed surfaces whose horizon closed.
+        """Retire sealed surfaces whose horizon closed, inside one wall-clock budget.
 
         Two point-in-time gates, neither of them a caller convention:
 
@@ -2497,58 +2525,112 @@ class ScanPipeline:
 
         Together they mean a score can never be computed from a print the evaluation instant could
         not have known, nor before the window it grades has finished.
+
+        Draining is paged and time-boxed rather than capped at a fixed count (A6 #4), and a score
+        that keeps failing is TERMINATED durably after ``_EVALUATION_MAX_ATTEMPTS`` (A6 #3): a
+        deterministic failure used to be retried forever, and because ``due_evaluations`` orders
+        oldest-first it held the whole page hostage while newer surfaces were never even looked at.
         """
         store = self._liquidation_estimate_store
         flow_store = self._flow_observation_store
         if store is None or flow_store is None:
             return 0
+        started = time.perf_counter()
         written = 0
-        due = store.due_evaluations(
-            now=now,
-            horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS,
-            limit=_LIQUIDATION_EVALUATION_BUDGET,
-        )
-        for item in due:
-            try:
-                cells = store.cells(item["estimate_id"])
-                if not cells:
-                    continue
-                decision_at = item["decision_at"]
-                horizon = int(item["horizon_seconds"])
-                horizon_end = decision_at + timedelta(seconds=horizon)
-                prints = flow_store.liquidation_prints(
-                    item["symbol"],
-                    # STRICTLY after the decision instant: a print stamped exactly at decision_at
-                    # describes the moment the surface was built, not what happened next.
-                    since=decision_at + timedelta(microseconds=1),
-                    until=horizon_end,
-                    decision_at=now,
-                )
-                rehydrated = LiquidationEstimate(
-                    symbol=item["symbol"],
-                    venue=cells[0].venue,
-                    decision_at=decision_at,
-                    mark=item["mark"],
-                    cells=cells,
-                    assumptions={"rehydrated_for_evaluation": True},
-                    policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
-                    status=ESTIMATE_STATUS_ESTIMATED,
-                    reason="rehydrated_for_evaluation",
-                )
-                evaluation = evaluate_liquidation_estimate(
-                    rehydrated, prints, horizon_seconds=horizon, evaluated_at=now,
-                )
-                # The rehydrated surface is only a carrier for the cells; the score must be filed
-                # against the SEALED row's own identity, never a digest recomputed from a partial
-                # reconstruction.
-                evaluation = replace(evaluation, estimate_digest=item["estimate_id"])
-                if store.record_evaluation(evaluation):
+        seen: set = set()
+        while len(seen) < _LIQUIDATION_EVALUATION_MAX_PER_TURN:
+            due = store.due_evaluations(
+                now=now,
+                horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS,
+                limit=_LIQUIDATION_EVALUATION_PAGE,
+            )
+            fresh = [
+                item for item in due
+                if (item["estimate_id"], item["horizon_seconds"]) not in seen
+            ]
+            if not fresh:
+                # Either the queue is empty or every remaining row is one this turn already
+                # attempted (it is below the retry cap, so it is still due) — either way there is
+                # no progress left to make now.
+                break
+            for item in fresh:
+                seen.add((item["estimate_id"], item["horizon_seconds"]))
+                if self._score_one_liquidation_estimate(store, flow_store, item, now):
                     written += 1
-            except Exception:  # noqa: BLE001 — one bad score never stops the lane or the tick
-                logger.warning(
-                    "liquidation estimate evaluation failed for %s", item.get("symbol"), exc_info=True
-                )
+                if (
+                    (time.perf_counter() - started) * 1000.0
+                    >= _LIQUIDATION_EVALUATION_TIME_BUDGET_MS
+                    or len(seen) >= _LIQUIDATION_EVALUATION_MAX_PER_TURN
+                ):
+                    return written
         return written
+
+    def _score_one_liquidation_estimate(self, store, flow_store, item: dict, now: datetime) -> bool:
+        """Score one ``(estimate, horizon)``; return True when a new score was written.
+
+        Fail-soft with a DURABLE terminus: a failure is recorded against the pair so the retry
+        cap can retire it, because a failure that leaves no trace is a failure that repeats for
+        the life of the row.
+        """
+        try:
+            cells = store.cells(item["estimate_id"])
+            if not cells:
+                store.record_evaluation_failure(
+                    item["estimate_id"], int(item["horizon_seconds"]),
+                    reason="sealed_surface_carries_no_cells", at=now,
+                )
+                return False
+            decision_at = item["decision_at"]
+            horizon = int(item["horizon_seconds"])
+            horizon_end = decision_at + timedelta(seconds=horizon)
+            prints = flow_store.liquidation_prints(
+                item["symbol"],
+                # STRICTLY after the decision instant: a print stamped exactly at decision_at
+                # describes the moment the surface was built, not what happened next. The store
+                # rounds ``since`` UP to the next whole millisecond, so this offset survives the
+                # millisecond grid the print plane stores its event clock on.
+                since=decision_at + timedelta(microseconds=1),
+                until=horizon_end,
+                decision_at=now,
+            )
+            rehydrated = LiquidationEstimate(
+                symbol=item["symbol"],
+                venue=cells[0].venue,
+                decision_at=decision_at,
+                mark=item["mark"],
+                cells=cells,
+                assumptions={"rehydrated_for_evaluation": True},
+                policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
+                status=ESTIMATE_STATUS_ESTIMATED,
+                reason="rehydrated_for_evaluation",
+            )
+            evaluation = evaluate_liquidation_estimate(
+                rehydrated, prints, horizon_seconds=horizon, evaluated_at=now,
+                # The ATR the surface was BUILT with, carried out of the sealed row. Dropping it
+                # (A6 #8) left ``price_err_atr_median`` permanently None — a metric that exists,
+                # is stored, is read, and never once carried a number.
+                atr_1h=item.get("atr_1h"),
+            )
+            # The rehydrated surface is only a carrier for the cells; the score must be filed
+            # against the SEALED row's own identity, never a digest recomputed from a partial
+            # reconstruction.
+            evaluation = replace(evaluation, estimate_digest=item["estimate_id"])
+            return bool(store.record_evaluation(evaluation))
+        except Exception as error:  # noqa: BLE001 — one bad score never stops the lane or the tick
+            logger.warning(
+                "liquidation estimate evaluation failed for %s", item.get("symbol"), exc_info=True
+            )
+            try:
+                store.record_evaluation_failure(
+                    item["estimate_id"], int(item["horizon_seconds"]),
+                    reason=f"{type(error).__name__}: {error}", at=now,
+                )
+            except Exception:  # noqa: BLE001 — the bookkeeping write never aborts a scan tick
+                logger.warning(
+                    "liquidation estimate failure bookkeeping failed for %s",
+                    item.get("symbol"), exc_info=True,
+                )
+            return False
 
     def _record_observation_snapshot(
         self,
