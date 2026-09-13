@@ -426,9 +426,19 @@ def _risk_record(
 def _build_run_store(
     run_dir: Path, *, with_observations: bool = True, with_risk_plane: bool = True
 ) -> Path:
-    """위 표 그대로의 격리 run store 를 만든다 (스키마는 프로덕션 store 가 만든다)."""
+    """위 표 그대로의 격리 run store 를 만든다 (스키마는 프로덕션 store 가 만든다).
+
+    **쓰기 store 는 반환 전에 전부 닫는다** — 프로덕션도 그렇다: ``driver.run_replay`` 가
+    ``runtime.close()``(``replay/driver.py:1061``) 로 런을 정지시킨 뒤에야 성적표를 만든다.
+    닫지 않으면 WAL 이 체크포인트되지 않은 채 남고, 그 열린 핸들은 **참조가 끊겨도 refcount 로
+    회수되지 않는다**(sqlite3 statement-cache 자기순환 — ``infra/sqlite_conn.py`` 모듈 docstring).
+    그러면 나중 임의 시점의 순환 GC 패스가 핸들을 닫으며 체크포인트를 돌려 본체 DB 바이트를
+    바꾼다(file change counter·page count). 그 창이 측정 구간과 겹치면 성적표가 아무것도 쓰지
+    않았는데도 :func:`test_report_reads_the_store_read_only` 가 깨진다(2026-09-14 실측 —
+    shard D 전체 실행에서만 재현, 파일 단독 실행은 통과).
+    """
     run_dir.mkdir(parents=True, exist_ok=True)
-    SqliteEffectStore(run_dir / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
+    effects = SqliteEffectStore(run_dir / RUNTIME_DB_FILENAME, shadow_seed_equity=SEED)
 
     connection = sqlite3.connect(run_dir / RUNTIME_DB_FILENAME)
     connection.row_factory = sqlite3.Row
@@ -601,6 +611,7 @@ def _build_run_store(
             (233.0, 3.0, 0.0),
         )
     connection.close()
+    effects.close()
 
     if with_observations:
         store = SqliteObservationSnapshotStore(
@@ -614,6 +625,7 @@ def _build_run_store(
         _snapshot(store, "ETHUSDT", _at(14), 2000.0, "range")
         _snapshot(store, "ETHUSDT", _at(16), 1900.0, "range")
         _snapshot(store, "ETHUSDT", _at(18), 1950.0, "trend")
+        store.close()
 
     if with_risk_plane:
         risk_store = SqliteRiskDecisionStore(run_dir / RISK_DECISIONS_DB_FILENAME)
@@ -1167,6 +1179,13 @@ def test_report_reads_the_store_read_only(run_dir: Path) -> None:
             for path in sorted(run_dir.iterdir())
             if path.is_file() and not path.name.endswith("-shm")
         }
+
+    # 측정의 전제: 런이 정지해 있어야 한다(쓰기 핸들 0 = WAL 체크포인트 완료). 살아 있는 쓰기
+    # 핸들이 하나라도 남아 있으면 그 핸들을 닫는 순환 GC 패스가 아래 두 줄 사이에서 본체 DB 를
+    # 고쳐 쓰고, 성적표가 결백해도 이 단언이 깨진다 — ``_build_run_store`` docstring 참조.
+    assert not [path.name for path in run_dir.iterdir() if path.name.endswith("-wal")], (
+        "run store is not quiesced: an open writer would mutate it independently of the report"
+    )
 
     before = _durable_bytes()
     _report(run_dir)
