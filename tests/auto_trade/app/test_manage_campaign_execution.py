@@ -29,7 +29,7 @@ from auto_trade.infra.effect_store import EffectState
 from auto_trade.manage.intent import build_reduce_directive, build_tighten_directive
 from auto_trade.manage.models import ManageAction, ProposedGeometry, Situation, SituationFact
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.priority import resolve_manage_action
+from auto_trade.manage.priority import Priority, resolve_manage_action
 from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
 from auto_trade.scenario.models import EntryExecutionPreference
 from tests.auto_trade.app.test_manage_add_execution import (
@@ -1599,6 +1599,241 @@ def test_a_legacy_parent_without_a_campaign_row_manages_without_per_tick_errors(
         again = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
         assert again.position_errors == (), again.position_errors
     assert store.legacy_parents() == recorded
+
+
+def test_a_legacy_parents_ordinary_reduction_is_executed_not_deferred(campaign, monkeypatch):
+    """A5 / U0-c 7: 캠페인 관계 없는 부모의 일반 축소는 **영구 스킵**이었다 — 실행으로 바꾼다.
+
+    Root cause: the deferral assumed every parent reaches the campaign lane, and
+    ``_execute_joint_campaign_plans`` drops every parent with no inventory layer BEFORE any
+    allocation work. For a pre-ledger parent (which never acquires one) the deferral therefore
+    meant "never executed", not "executed later" — the live BTCUSDT legacy short sat there.
+    """
+    from auto_trade.app.manage_execution import defers_ordinary_reduction
+
+    harness = campaign
+    pending = _ordinary_reduction(harness)
+    directive, priority = pending.plan.directive, pending.plan.decision.priority
+    assert directive is not None and priority > Priority.P1_HARD_INVALIDATION
+
+    # The routing predicate still defers a CAMPAIGNED parent's ordinary reduction ...
+    assert defers_ordinary_reduction(
+        campaign_lane=True, directive=directive, priority=priority
+    )
+    # ... and the pipeline gates that verdict on the parent actually having a campaign layer.
+    effects = harness.assembled.effect_store
+    parent_id = harness.pipeline._position_id(pending.position)
+    assert effects.parent_has_campaign_layers(parent_id) is True
+
+    path = effects.capture_source_path
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM inventory_layers_v1")
+        connection.execute("DELETE FROM trade_campaigns_v1")
+    assert effects.parent_has_campaign_layers(parent_id) is False
+
+    # The campaign lane would skip it entirely — that is what makes a deferral permanent.
+    errors = []
+    legacy_pending = replace(pending, legacy_uncampaigned=True)
+    totals = harness.pipeline._execute_joint_campaign_plans(
+        (legacy_pending,), _lease(harness.assembled),
+        harness.assembled.ticks._exchange_clock.now(), errors,
+    )
+    assert errors == [], errors
+    assert totals == {name: 0 for name in totals}
+
+    # Non-reducing and urgent directives are untouched by the whole question.
+    assert not defers_ordinary_reduction(
+        campaign_lane=True, directive=None, priority=priority
+    )
+    assert not defers_ordinary_reduction(
+        campaign_lane=True, directive=directive,
+        priority=Priority.P1_HARD_INVALIDATION,
+    )
+    assert not defers_ordinary_reduction(
+        campaign_lane=False, directive=directive, priority=priority
+    )
+
+
+def test_a_legacy_parent_reduction_actually_runs_through_the_real_manage_tick(campaign, monkeypatch):
+    """REFUTE(safety S2-9 / quant F-11): 예측 함수가 아니라 **실제 manage tick** 이 실행하는가.
+
+    Mutation proof: hard-code ``legacy_uncampaigned = False`` back in ``_manage_position`` and
+    this test fails — the elected reduction is deferred into a lane that then drops the parent,
+    so ``_execute_plan`` is never called for it.
+    """
+    from auto_trade.app import manage_execution as me
+
+    harness = campaign
+    before = _position(harness)
+    path = harness.assembled.effect_store.capture_source_path
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM inventory_layers_v1")
+        connection.execute("DELETE FROM trade_campaigns_v1")
+
+    real_tick = me.run_manage_tick
+
+    def elect_ordinary_reduction(frame, **kwargs):
+        plan = real_tick(frame, **kwargs)
+        fact = SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+                             ("fixture:forced-ordinary-reduction",))
+        decision = resolve_manage_action(plan.position_id, frame.frame_id,
+            before.position_version, (fact,),
+            proposed_geometry=ProposedGeometry(exit_fraction=0.4))
+        directive = build_reduce_directive(decision, frame,
+            issued_at=frame.observed_at, ttl_sec=30)
+        return replace(plan, decision=decision, directive=directive,
+                       firing_facts=(fact,), add_intent=None, cancel_resting=None)
+
+    monkeypatch.setattr(me, "run_manage_tick", elect_ordinary_reduction)
+    assert defers_ordinary_reduction_would_have_deferred(harness, before)
+
+    executed = []
+    original_execute = harness.pipeline._execute_plan
+
+    def recording_execute(plan, position, *args, **kwargs):
+        executed.append(plan.position_id)
+        return original_execute(plan, position, *args, **kwargs)
+
+    monkeypatch.setattr(harness.pipeline, "_execute_plan", recording_execute)
+
+    report = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+
+    assert report.position_errors == (), report.position_errors
+    assert executed == [harness.pipeline._position_id(before)]
+
+
+def test_an_unreadable_campaign_probe_still_executes_the_reduction(campaign, monkeypatch):
+    """REFUTE(safety S1-2): 프로브 실패의 폴백 방향이 위험-감소 쪽이어야 한다.
+
+    Store-lock contention is a measured live mode here. If an unreadable probe is read as
+    "campaigned" the tick DEFERS, the batch re-probes, finds a legacy parent and drops the plan —
+    the permanent skip re-entered through the error path, repeating every tick the fault lasts.
+    """
+    from auto_trade.app import manage_execution as me
+
+    harness = campaign
+    before = _position(harness)
+    path = harness.assembled.effect_store.capture_source_path
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM inventory_layers_v1")
+        connection.execute("DELETE FROM trade_campaigns_v1")
+
+    real_tick = me.run_manage_tick
+
+    def elect_ordinary_reduction(frame, **kwargs):
+        plan = real_tick(frame, **kwargs)
+        fact = SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+                             ("fixture:forced-ordinary-reduction",))
+        decision = resolve_manage_action(plan.position_id, frame.frame_id,
+            before.position_version, (fact,),
+            proposed_geometry=ProposedGeometry(exit_fraction=0.4))
+        return replace(plan, decision=decision,
+                       directive=build_reduce_directive(decision, frame,
+                                                        issued_at=frame.observed_at, ttl_sec=30),
+                       firing_facts=(fact,), add_intent=None, cancel_resting=None)
+
+    monkeypatch.setattr(me, "run_manage_tick", elect_ordinary_reduction)
+
+    def unreadable(position_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(harness.assembled.effect_store, "parent_has_campaign_layers", unreadable)
+
+    executed = []
+    original_execute = harness.pipeline._execute_plan
+    monkeypatch.setattr(
+        harness.pipeline, "_execute_plan",
+        lambda plan, position, *a, **k: (executed.append(plan.position_id),
+                                         original_execute(plan, position, *a, **k))[1],
+    )
+
+    report = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+
+    assert report.position_errors == (), report.position_errors
+    assert executed == [harness.pipeline._position_id(before)]
+
+
+def test_a_transient_probe_failure_never_writes_a_legacy_attribution(campaign, monkeypatch):
+    """A7d S2: 조회 실패는 축소를 **지금 실행할 이유**이지, 귀속을 적을 근거가 아니다.
+
+    U3d 는 ``OperationalError`` 한 번을 ``legacy_uncampaigned=True`` 로 바꿔 캠페인 배치에
+    넘겼고, 배치는 **진짜 campaigned 부모**에 대해 영구 legacy 영수증을 썼다. 그 영수증은
+    이후 조회가 정상이 돼도 남는다. 실행 판단(=지금 축소)은 그대로 두고, 그 durable 주장만
+    보류한다 — 다음 틱이 다시 조회한다.
+    """
+    from auto_trade.app import manage_execution as me
+    from auto_trade.infra import exposure_targets as exposure_module
+
+    harness = campaign
+    before = _position(harness)
+    # 이 부모는 **실제로 campaigned** 다(원장 행을 지우지 않는다 — 그것이 반례의 핵심이다).
+    assert harness.assembled.effect_store.parent_has_campaign_layers(
+        harness.pipeline._position_id(before)
+    ) is True
+
+    real_tick = me.run_manage_tick
+
+    def elect_ordinary_reduction(frame, **kwargs):
+        plan = real_tick(frame, **kwargs)
+        fact = SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+                             ("fixture:forced-ordinary-reduction",))
+        decision = resolve_manage_action(plan.position_id, frame.frame_id,
+            before.position_version, (fact,),
+            proposed_geometry=ProposedGeometry(exit_fraction=0.4))
+        return replace(plan, decision=decision,
+                       directive=build_reduce_directive(decision, frame,
+                                                        issued_at=frame.observed_at, ttl_sec=30),
+                       firing_facts=(fact,), add_intent=None, cancel_resting=None)
+
+    monkeypatch.setattr(me, "run_manage_tick", elect_ordinary_reduction)
+
+    probes = {"n": 0}
+    real_probe = harness.assembled.effect_store.parent_has_campaign_layers
+
+    def flaky(position_id):
+        probes["n"] += 1
+        if probes["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_probe(position_id)
+
+    monkeypatch.setattr(
+        harness.assembled.effect_store, "parent_has_campaign_layers", flaky
+    )
+    receipts = []
+    monkeypatch.setattr(
+        exposure_module, "record_legacy_parent",
+        lambda *a, **k: receipts.append(k.get("position_id")),
+    )
+
+    report = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+
+    # 이 구성은 **campaigned 부모에 일반 축소를 강제**하므로, 축소가 실행되면 같은 틱의 캠페인
+    # 계획이 부모 버전 변경으로 충돌한다 — 이 슬라이스와 무관한 기존 귀결이라 그대로 둔다.
+    # 이 테스트가 재는 것은 그 충돌이 아니라 **귀속을 적었는가**다.
+    assert all(
+        "legacy" not in message for _, message in report.position_errors
+    ), report.position_errors
+    # 실행 방향은 불변: 알 수 없는 상태에서 위험-감소 작업은 지금 실행한다.
+    assert probes["n"] >= 2, "the batch must RE-PROBE rather than inherit the failed verdict"
+    assert receipts == [], (
+        "a failed read is not an attribution — no permanent legacy receipt may be written"
+    )
+
+
+def defers_ordinary_reduction_would_have_deferred(harness, position):
+    """The routing question this test turns on: without the legacy carve-out, it defers."""
+    from auto_trade.app.manage_execution import defers_ordinary_reduction
+    from auto_trade.manage.intent import ReduceDirective
+
+    assert harness.pipeline._campaign_allocator is not None
+    assert harness.assembled.effect_store.parent_has_campaign_layers(
+        harness.pipeline._position_id(position)
+    ) is False
+    return defers_ordinary_reduction(
+        campaign_lane=True,
+        directive=ReduceDirective.__new__(ReduceDirective),
+        priority=Priority.P3_PROFIT_PROTECT,
+    )
 
 
 def test_a_failed_legacy_receipt_is_retried_on_the_next_tick(campaign, monkeypatch):

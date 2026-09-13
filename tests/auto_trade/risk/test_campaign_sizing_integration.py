@@ -287,3 +287,42 @@ def test_confirmed_passive_limit_cannot_exceed_campaign_sizing_entry_bound(side,
     assert result.allowed, result.reasons
     assert result.approval.approved_entry_price == (quote if worse_quote else limit_price)
     assert result.approval.quantity * abs(plan.limit_price - result.approval.stop_price) <= 100.0
+
+
+def test_the_allocation_ceiling_enters_the_min_combine_exactly_once():
+    """U3 / A1-10: the allocation ceiling is ONE candidate of ``min(candidates)``, not a clamp.
+
+    WHAT THIS DETECTS, precisely (quant REFUTE F-12, 2026-09-13 — the first docstring claimed
+    more): a SCALING re-application. Verified mutation: adding
+    ``allowed_notional = min(allowed_notional, candidates["allocation_cap"] * 0.5)`` after the
+    min-combine makes the approved risk half the ceiling and this test fails. A literally
+    REDUNDANT ``min`` of the same value is deliberately NOT detectable here, because
+    ``min(min(x, c), c) == min(x, c)`` changes no output at all — there is no observable to
+    assert on, so claiming to catch it would be false comfort. The hazard A1 actually named is
+    the scaling one ("계수를 재곱하는 이중 사이징").
+
+    The two equalities below are the operational definition of "applied once with no scaling":
+    when the ceiling binds the approved risk IS the ceiling, and when it is slack the approval
+    does not move at all (the non-increase invariant).
+    """
+    unbounded_trace = SizingTrace()
+    unbounded = direct(trace=unbounded_trace)
+    assert isinstance(unbounded, ResolvedSizing)
+    assert "allocation_cap" not in unbounded_trace.candidates
+
+    stop_distance = risk_geometry(
+        entry_price=100.0, stop_price=90.0, side=Side.LONG
+    ).stop_distance_quote
+    ceiling = unbounded.risk_cash / 2.0
+
+    trace = SizingTrace()
+    bound = direct(max_risk_cash=ceiling, trace=trace)
+    assert isinstance(bound, ResolvedSizing)
+    assert [name for name in trace.candidates if name == "allocation_cap"] == ["allocation_cap"]
+    assert trace.candidates["allocation_cap"] == pytest.approx(ceiling / stop_distance * 100.0)
+    assert bound.bindings == ("allocation_cap",)
+    assert bound.risk_cash == pytest.approx(ceiling, rel=1e-9)
+
+    slack = direct(max_risk_cash=unbounded.risk_cash * 10.0)
+    assert slack.risk_cash == pytest.approx(unbounded.risk_cash)
+    assert slack.quantity == pytest.approx(unbounded.quantity)

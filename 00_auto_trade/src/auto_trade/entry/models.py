@@ -52,6 +52,82 @@ class ValidationCursor:
             raise ValueError("validation availability cannot precede evaluated bars")
 
 
+#: Every premise refusal this project emits starts with this prefix, so one grep finds them
+#: all and a consumer can split the axis/detail off without knowing the axis list.
+PREMISE_REFUSAL_PREFIX = "premise_invalidated:"
+
+
+@dataclass(frozen=True)
+class PremiseSet:
+    """The three premises an entry rode, bound to ONE instant and ONE revision (U3).
+
+    Produced once by ``entry/watcher.watch_leg`` at intent emission and re-checked at every
+    later stage of the order lane (intent -> reservation -> submit -> pending) by
+    ``entry/premise.premise_refusal``. The axis semantics, the "unobserved is not breached"
+    contract and the reason codes all live in :mod:`auto_trade.entry.premise`; this is only
+    the immutable carrier.
+
+    ``validated_through`` is a KNOWLEDGE clock (the watcher's decision instant), never bar
+    time — the same discipline :class:`ValidationCursor` states for its own availability.
+
+    ``primary_regime`` / ``gating_overlays`` are carried ALONGSIDE ``persistent_digest``
+    rather than being re-derivable from it, because the persistent axis is asymmetric: an
+    overlay that switched OFF is not a breach, so the comparison needs the SET, not just its
+    fingerprint. The digest stays as the compact recorded revision of the pair.
+    """
+
+    birth_digest: str
+    persistent_digest: str
+    trigger_digest: str
+    validated_through: datetime
+    semantic_revision: str
+    primary_regime: str
+    gating_overlays: frozenset
+    #: The trigger's own ``confirmed_beyond_band`` claim. It is a RE-DERIVATION INPUT, not a
+    #: discriminator: ``entry/premise.trigger_breach`` feeds this stored value back into the
+    #: digest so the axis can be recomputed from the STORED leg spec alone (the trigger snapshot
+    #: is long gone by execution time), which means it contributes zero discrimination by
+    #: construction (quant REFUTE F-7a, 2026-09-13 — said plainly rather than left to look like a
+    #: compared field). Feeding the LIVE confirmation here instead would cancel every
+    #: closed-reclaim entry, so the asymmetry is deliberate.
+    confirmed_beyond_band_claim: bool = False
+    #: The closed-bar validation CONTRACT the trigger rode, carried BESIDE ``trigger_digest``
+    #: rather than inside it (astra A7 S2). Hashing it in made the whole axis un-evaluable when
+    #: the stored ``validation_json`` could not be read: the re-derivation then compared a
+    #: different document and reported a STORAGE fault as a declaration change. Kept separate, it
+    #: is compared only when it is actually observable. ``None`` = the trigger rode no closed-bar
+    #: proof (the pre-U3 default, and every leg whose evaluator declares no validation contract).
+    validation_contract: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.validation_contract is not None:
+            object.__setattr__(
+                self, "validation_contract", _text(self.validation_contract, "validation_contract")
+            )
+        for name in (
+            "birth_digest",
+            "persistent_digest",
+            "trigger_digest",
+            "semantic_revision",
+            "primary_regime",
+        ):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _aware(self.validated_through, "validated_through")
+        # ``.value`` FIRST, then the text check (quant REFUTE F-7b, 2026-09-13). ``MarketOverlay``
+        # is a ``str`` Enum, so a bare ``str(member)`` yields ``"MarketOverlay.VOL_SHOCK"`` — a
+        # label that can never equal the ``"vol_shock"`` the comparison re-derives, which would
+        # make every re-check report a breach. Production goes through
+        # ``entry/premise.gating_overlay_values`` (already ``.value``), so this normalizes the
+        # direct-construction path instead of leaving it as a trap.
+        overlays = frozenset(
+            _text(getattr(value, "value", value), "gating_overlay")
+            for value in self.gating_overlays
+        )
+        object.__setattr__(self, "gating_overlays", overlays)
+        if not isinstance(self.confirmed_beyond_band_claim, bool):
+            raise ValueError("confirmed_beyond_band_claim must be a bool")
+
+
 @dataclass(frozen=True)
 class TriggerEvidence:
     frame_id: str
@@ -112,8 +188,23 @@ class EntryIntent:
     execution_preference: EntryExecutionPreference = (
         EntryExecutionPreference.AGGRESSIVE_REQUIRED
     )
+    #: U3 premise binding — the three premises this intent rode, captured at the trigger
+    #: instant so every later stage of the order lane can re-check them against the live
+    #: observation (:mod:`auto_trade.entry.premise`). ``None`` = a durable intent row written
+    #: before U3: it carries no premise, so the order lane keeps its pre-U3 behaviour for it
+    #: exactly (an upgrade boundary must not retire live intents).
+    #:
+    #: DELIBERATELY OUTSIDE ``payload_digest`` (``entry/idempotency``): the digest is the
+    #: ORDER's immutable identity, and folding a market OBSERVATION into it would fork the
+    #: idempotency key on every regime flicker — the same failure mode the setup-dedup
+    #: fingerprint documents when it excludes frame-variable coordinates. The premise is
+    #: bound to the intent by being carried on it and persisted in the same outbox row
+    #: (one CAS with the leg event), not by changing the order's identity.
+    premise: Optional["PremiseSet"] = None
 
     def __post_init__(self) -> None:
+        if self.premise is not None and not isinstance(self.premise, PremiseSet):
+            raise ValueError("premise must be a PremiseSet")
         for name in (
             "intent_id",
             "payload_digest",
@@ -165,4 +256,11 @@ def target_near_edge(intent: EntryIntent) -> Optional[float]:
     return band.low if intent.side is Side.LONG else band.high
 
 
-__all__ = ["EntryIntent", "TriggerEvidence", "ValidationCursor", "target_near_edge"]
+__all__ = [
+    "PREMISE_REFUSAL_PREFIX",
+    "EntryIntent",
+    "PremiseSet",
+    "TriggerEvidence",
+    "ValidationCursor",
+    "target_near_edge",
+]

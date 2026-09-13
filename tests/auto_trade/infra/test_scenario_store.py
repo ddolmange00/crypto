@@ -532,10 +532,34 @@ def test_intent_payload_covers_every_dataclass_field() -> None:
     # Coverage lock: every field of EntryIntent (and the nested CellKey / TriggerEvidence)
     # must have a payload key, else a new defaulted field would silently round-trip to its
     # default (quiet data loss).
-    intent = _intent_for(_candidate())
+    #
+    # ``premise`` (U3) is the ONE deliberately CONDITIONAL key, and the lock is strengthened
+    # rather than relaxed for it: it must be present whenever the field is set, and absent
+    # exactly when the field is ``None``. ``serialize_intent`` output is compared byte-for-byte
+    # against stored rows in three places, so always emitting ``"premise": null`` would make
+    # every PRE-U3 stored intent fail its own re-derivation after the upgrade.
+    candidate = _candidate()
+    intent = _intent_for(candidate)
+    assert intent.premise is None
     assert set(_store_mod._intent_payload(intent)) == {
         f.name for f in fields(EntryIntent)
+    } - {"premise"}
+
+    from auto_trade.entry.premise import build_premise_set
+    from auto_trade.observe.models import MarketConditionSet, MarketRegime
+
+    leg = next(item for item in candidate.legs if item.leg_id == intent.leg_id)
+    premised = replace(intent, premise=build_premise_set(
+        candidate, leg,
+        MarketConditionSet(MarketRegime.TREND, frozenset(), ("fixture",), intent.created_at, 1),
+        confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+        validation_contract_digest=None,
+        validated_through=intent.created_at,
+    ))
+    assert set(_store_mod._intent_payload(premised)) == {
+        f.name for f in fields(EntryIntent)
     }
+    assert deserialize_intent(serialize_intent(premised)).premise == premised.premise
     assert set(_store_mod._cell_key_payload(intent.cell_key)) == {
         f.name for f in fields(CellKey)
     }
@@ -2911,5 +2935,187 @@ def test_hypothesis_reaper_keeps_the_newest_visible_row_when_the_newest_is_unsea
         # deleting it would leave every sealed read empty until the crash row is sealed.
         assert len(rows) == 2
         assert [visible is None for _, visible in rows] == [False, True]
+    finally:
+        store.close()
+
+
+def _seal_matrix(db_path):
+    """The reviewer's 3-row table, run against one database: (unsealed reason edit, reason edit
+    riding the first seal, post-seal reason edit) -> (blocked, blocked, blocked)."""
+    import sqlite3 as _sqlite3
+
+    results = {}
+    with _sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO scenario_leg_runtime_receipts_v1 "
+            "(scenario_id,leg_id,revision,runtime_json,runtime_digest,written_at_us,"
+            " visible_at_us,schema_version,disposition_reason) VALUES (?,?,?,?,?,?,?,?,?)",
+            ("s", "l", 1, "{}", "d", 10, None, 1, "premise_invalidated:birth:x"),
+        )
+        for name, sql, args in (
+            ("unsealed_reason_only",
+             "UPDATE scenario_leg_runtime_receipts_v1 SET disposition_reason=? WHERE revision=1",
+             ("rewritten",)),
+            ("reason_rides_the_first_seal",
+             "UPDATE scenario_leg_runtime_receipts_v1 SET disposition_reason=?, visible_at_us=? "
+             "WHERE revision=1", ("rewritten", 20)),
+        ):
+            try:
+                connection.execute(sql, args)
+            except _sqlite3.IntegrityError:
+                results[name] = "blocked"
+            else:
+                results[name] = "ALLOWED"
+                connection.rollback()
+        connection.execute(
+            "UPDATE scenario_leg_runtime_receipts_v1 SET visible_at_us=? WHERE revision=1", (20,)
+        )
+        try:
+            connection.execute(
+                "UPDATE scenario_leg_runtime_receipts_v1 SET disposition_reason=? WHERE revision=1",
+                ("rewritten",),
+            )
+        except _sqlite3.IntegrityError:
+            results["after_seal"] = "blocked"
+        else:
+            results["after_seal"] = "ALLOWED"
+    return results
+
+
+def test_the_durable_disposition_cannot_be_rewritten_by_the_first_seal(tmp_path) -> None:
+    """astra A7 S2: 봉인 불변식의 열 목록에 새 ``disposition_reason`` 이 빠져 있었다.
+
+    실패 형태: "reason 변경 + 최초 visible_at_us 봉인" 을 한 UPDATE 로 하면 **허용**됐다 —
+    영구 증거의 유일한 가변 필드가 봉인과 함께 바뀔 수 있었다는 뜻이다. 새 DB 와 **구 스키마에
+    migration 을 적용한 DB** 양쪽에서 같은 표가 나와야 한다(`CREATE TRIGGER IF NOT EXISTS` 는
+    기존 트리거를 갱신하지 못하므로 migration 이 드롭 후 재생성한다).
+    """
+    import sqlite3 as _sqlite3
+
+    fresh = tmp_path / "fresh.sqlite3"
+    SqliteScenarioStore(fresh)
+    assert _seal_matrix(fresh) == {
+        "unsealed_reason_only": "blocked",
+        "reason_rides_the_first_seal": "blocked",
+        "after_seal": "blocked",
+    }
+
+    # A database created by the PREVIOUS schema (no column, older trigger), then migrated.
+    legacy = tmp_path / "legacy.sqlite3"
+    with _sqlite3.connect(legacy) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE scenario_leg_runtime_receipts_v1 (
+                scenario_id TEXT NOT NULL, leg_id TEXT NOT NULL,
+                revision INTEGER NOT NULL CHECK(typeof(revision)='integer' AND revision>=0),
+                runtime_json TEXT NOT NULL, runtime_digest TEXT NOT NULL,
+                written_at_us INTEGER NOT NULL CHECK(typeof(written_at_us)='integer'),
+                visible_at_us INTEGER CHECK(visible_at_us IS NULL OR
+                    (typeof(visible_at_us)='integer' AND visible_at_us>=written_at_us)),
+                schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version=1),
+                PRIMARY KEY (scenario_id,leg_id,revision));
+            CREATE TRIGGER leg_runtime_receipt_seal_only
+            BEFORE UPDATE ON scenario_leg_runtime_receipts_v1
+            WHEN OLD.visible_at_us IS NOT NULL OR NEW.visible_at_us IS NULL
+                OR NEW.runtime_json IS NOT OLD.runtime_json
+            BEGIN SELECT RAISE(ABORT, 'leg runtime receipt permits only its first seal'); END;
+            """
+        )
+    SqliteScenarioStore(legacy)
+    assert _seal_matrix(legacy) == {
+        "unsealed_reason_only": "blocked",
+        "reason_rides_the_first_seal": "blocked",
+        "after_seal": "blocked",
+    }
+
+
+def test_a_premise_refresh_that_cannot_advance_takes_no_write_lock(tmp_path) -> None:
+    """A7c S2: 같은 시각·후퇴 시각의 재검증은 반환값만 False 가 아니라 **잠금도 잡지 않는다**.
+
+    U3c 는 매 호출마다 ``BEGIN IMMEDIATE``/``COMMIT`` 을 열었다 — no-op 이 main DB 의 writer
+    잠금을 소비했다. 저장된 시각을 먼저 읽고, 전진하지 못하는 호출은 트랜잭션 없이 반환한다.
+    (UPDATE 의 술어는 그대로 남아 있으므로 이 읽기는 최적화이지 보장이 아니다.)
+    """
+    from datetime import timedelta
+
+    store = SqliteScenarioStore(tmp_path / "premise-lock.sqlite3", knowledge_clock=lambda: NOW)
+    try:
+        with sqlite3.connect(store._path) as connection:
+            connection.execute(
+                "INSERT INTO intents (intent_id, intent_json, state, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                ("intent-lock", "{}", _store_mod.INTENT_READY, NOW.isoformat()),
+            )
+
+        statements: list[str] = []
+        original_connect = store._connect
+
+        def _tracing_connect():
+            connection = original_connect()
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        store._connect = _tracing_connect
+        results = [
+            store.record_premise_revalidation("intent-lock", NOW + timedelta(seconds=n))
+            for n in (10, 10, 5)
+        ]
+        store._connect = original_connect
+
+        assert results == [True, False, False]
+        begins = [item for item in statements if item.strip().upper().startswith("BEGIN IMMEDIATE")]
+        assert len(begins) == 1, f"only the advancing call may take the write lock: {statements}"
+        assert store.read_premise_revalidation("intent-lock") == NOW + timedelta(seconds=10)
+    finally:
+        store.close()
+
+
+def test_a_tick_of_premise_refreshes_takes_one_write_lock(tmp_path) -> None:
+    """A7d §7: N 개 READY intent 의 재검증이 N 개 트랜잭션이면 burst 에서 서로 경쟁한다.
+
+    평균 처리량이 아니라 **동시 도착**이 문제였다(entry·exit·kill 이 같은 reducer 와 10초
+    busy timeout 을 공유한다). 한 틱의 전진을 한 트랜잭션으로 커밋한다.
+    """
+    from datetime import timedelta
+
+    store = SqliteScenarioStore(tmp_path / "premise-batch.sqlite3", knowledge_clock=lambda: NOW)
+    try:
+        with sqlite3.connect(store._path) as connection:
+            for index in range(5):
+                connection.execute(
+                    "INSERT INTO intents (intent_id, intent_json, state, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (f"intent-{index}", "{}", _store_mod.INTENT_READY, NOW.isoformat()),
+                )
+
+        statements: list[str] = []
+        original_connect = store._connect
+
+        def _tracing_connect():
+            connection = original_connect()
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        store._connect = _tracing_connect
+        advanced = store.record_premise_revalidations(
+            {f"intent-{index}": NOW + timedelta(seconds=10) for index in range(5)}
+        )
+        store._connect = original_connect
+
+        assert advanced == 5
+        begins = [item for item in statements if item.strip().upper().startswith("BEGIN IMMEDIATE")]
+        assert len(begins) == 1, f"one tick must take one write lock: {begins}"
+        for index in range(5):
+            assert store.read_premise_revalidation(f"intent-{index}") == (
+                NOW + timedelta(seconds=10)
+            )
+        # 전진하지 못하는 배치는 잠금을 아예 잡지 않는다.
+        statements.clear()
+        store._connect = _tracing_connect
+        assert store.record_premise_revalidations(
+            {f"intent-{index}": NOW for index in range(5)}
+        ) == 0
+        store._connect = original_connect
+        assert store.record_premise_revalidations({}) == 0
     finally:
         store.close()

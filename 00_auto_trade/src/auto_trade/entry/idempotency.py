@@ -8,9 +8,9 @@ from dataclasses import fields, is_dataclass
 from datetime import datetime, timedelta
 from enum import Enum
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Optional
 
-from auto_trade.entry.models import EntryIntent, TriggerEvidence
+from auto_trade.entry.models import EntryIntent, PremiseSet, TriggerEvidence
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import LegSpec, ScenarioCandidate
 
@@ -91,6 +91,7 @@ def build_entry_intent(
     *,
     decision_id: str,
     cell_key: CellKey,
+    premise: Optional[PremiseSet] = None,
 ) -> EntryIntent:
     owned = next((item for item in scenario.legs if item.leg_id == leg.leg_id), None)
     if owned is None or owned != leg:
@@ -171,6 +172,10 @@ def build_entry_intent(
         # must be consumed by the order lane promptly or be reaped and re-derived from fresh input.
         expires_at=intent_expires_at,
         execution_preference=leg.execution_preference,
+        # U3: an OBSERVATION bound to the intent, deliberately absent from ``payload``/the digest
+        # above (see ``EntryIntent.premise``) — the order's identity must not fork on a regime
+        # flicker, and every existing digest round-trip stays byte-identical.
+        premise=premise,
     )
 
 

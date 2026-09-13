@@ -452,7 +452,266 @@ def test_outstanding_ready_heat_is_deducted_from_the_batch_budget(monkeypatch) -
     assert seen["heat"].portfolio_remaining_cash == pytest.approx(1e9 - 100.0)
 
 
+def _reservation(intent_id, *, risk_cash, symbol="BTCUSDT", cluster="btc"):
+    """astra 반례의 예약 행 — PARTIALLY_CONSUMED 이므로 ``risk_cash`` 는 **잔여**다."""
+    from auto_trade.risk.models import ReservationState, RiskReservation
+
+    return RiskReservation(
+        reservation_id=f"res-{intent_id}",
+        group_id=f"grp-{intent_id}",
+        intent_id=intent_id,
+        intent_payload_digest="digest",
+        portfolio_version=1,
+        version=1,
+        symbol=symbol,
+        side=Side.LONG,
+        correlation_cluster=cluster,
+        risk_cash=risk_cash,
+        notional=risk_cash * 10.0,
+        initial_margin=risk_cash,
+        state=ReservationState.PARTIALLY_CONSUMED,
+        created_at=NOW - timedelta(minutes=5),
+        expires_at=NOW + timedelta(minutes=5),
+    )
+
+
+def _filled_position(*, risk_cash, symbol="BTCUSDT", cluster="btc"):
+    """이미 체결된 부분 — ``risk_cash = quantity x |mark - stop|`` 로 정확히 맞춘다."""
+    from auto_trade.risk.models import PositionRisk
+
+    return PositionRisk(
+        position_id=f"pos-{symbol}",
+        symbol=symbol,
+        side=Side.LONG,
+        quantity=1.0,
+        entry_price=200.0,
+        mark_price=200.0,
+        stop_price=200.0 - risk_cash,
+        leverage=10,
+        correlation_cluster=cluster,
+        position_version=1,
+    )
+
+
+def _snapshot(*, positions=(), reservations=()):
+    from auto_trade.risk.models import PortfolioRiskSnapshot
+
+    return PortfolioRiskSnapshot(
+        version=1,
+        as_of=NOW,
+        equity=10_000.0,
+        available_balance=10_000.0,
+        daily_pnl=0.0,
+        drawdown_fraction=0.0,
+        positions=tuple(positions),
+        reservations=tuple(reservations),
+        kill_entries=False,
+        kill_epoch=0,
+        allowed_symbols=frozenset({"BTCUSDT", "ETHUSDT"}),
+        bracket_version="b1",
+        health_version="h1",
+        correlation_clusters={"BTCUSDT": "btc", "ETHUSDT": "eth"},
+    )
+
+
+def _partially_filled_ready_case():
+    """astra A7b S1 의 반례 그대로.
+
+    equity 10,000 · BTC 체결분 open risk 100 · **같은** READY 의 PARTIALLY_CONSUMED 예약
+    risk_cash 100(=잔여) · READY claim 200(=1.0 x 10,000 x 0.02) · 클러스터 cap 400.
+    기준 예산은 손으로 적지 않고 **실제 project_heat** 로 만든다: 포트폴리오
+    0.06 x 10,000 - 200 = 400, 클러스터 0.04 x 10,000 - 200 = 200 — 반례의 400/200 이 그것이다.
+    """
+    from auto_trade.risk.heat import project_heat
+    from auto_trade.risk.models import RiskLimits
+
+    ready = (
+        replace_ns(_outstanding_intent(), intent_id="intent-a", allocation_frac=1.0),
+    )
+    portfolio = _snapshot(
+        positions=(_filled_position(risk_cash=100.0),),
+        reservations=(_reservation("intent-a", risk_cash=100.0),),
+    )
+    base = project_heat(portfolio, RiskLimits())
+    assert base.portfolio_remaining_cash == pytest.approx(400.0)
+    assert base.cluster_remaining_cash["btc"] == pytest.approx(200.0)
+    return ready, portfolio, base
+
+
+def _add_candidate(scenario_id, risk_cash):
+    from dataclasses import replace as dc_replace
+
+    return dc_replace(
+        _arb_candidate(scenario_id, correlation_cluster="btc"),
+        provisional_risk_cash=risk_cash,
+    )
+
+
+def test_a_partially_filled_ready_intent_is_not_charged_twice(monkeypatch) -> None:
+    """A7b S1 (검수자 반례): 예약이 있는 READY 는 **이미 보이는** 위험이다.
+
+    U3b 는 ``claim 200 - 잔여예약 100`` = 100 을 더 물려 300/100 을 만들었다. 그 100 은
+    **체결분**이고, 체결분은 이미 포지션 open risk 로 heat 에서 빠져 있다 — 같은 위험의
+    두 번째 청구다. 예약이 존재하는 순간 그 intent 의 미래 위험은 전부 (체결분=포지션)
+    + (잔여=예약) 으로 포트폴리오 진실에 들어와 있으므로 추가 청구는 0 이어야 한다.
+    """
+    ready, portfolio, base = _partially_filled_ready_case()
+    gate = _gate(monkeypatch, arbiter=_SelectingArbiter(()), ready=ready)
+
+    charged, incumbents = gate._ready_claim(portfolio, ready, NOW, heat_budget=base)
+    assert charged.portfolio_remaining_cash == pytest.approx(400.0)
+    assert charged.cluster_remaining_cash["btc"] == pytest.approx(200.0)
+    # 같은 규칙이 상관 열에도 적용된다 — position:/reservation: 열이 이미 싣고 있다.
+    columns = {item.key: item.fixed_r for item in incumbents}
+    assert "intent:BTCUSDT:long" not in columns
+    unit_cash = 10_000.0 * max(0.005, 0.01)
+    assert columns["reservation:BTCUSDT:long"] == pytest.approx(100.0 / unit_cash)
+    assert columns["position:BTCUSDT:long"] == pytest.approx(100.0 / unit_cash)
+
+
+def test_an_unreserved_ready_intent_is_still_charged_in_full(monkeypatch) -> None:
+    """반대 방향 잠금: 예약이 **없는** READY 는 포트폴리오 진실에 안 보이므로 전액 청구된다.
+
+    이 테스트가 없으면 위 수정은 "READY heat 청구를 없앤다"로 퇴화할 수 있다.
+    """
+    ready = (
+        replace_ns(_outstanding_intent(), intent_id="intent-a", allocation_frac=1.0),
+    )
+    gate = _gate(monkeypatch, arbiter=_SelectingArbiter(()), ready=ready)
+    portfolio = _snapshot()
+    base = HeatBudget(
+        portfolio_remaining_cash=1e9, cluster_remaining_cash={"btc": 400.0},
+        unknown_reason=None,
+    )
+    charged, incumbents = gate._ready_claim(portfolio, ready, NOW, heat_budget=base)
+    assert charged.portfolio_remaining_cash == pytest.approx(1e9 - 200.0)
+    assert charged.cluster_remaining_cash["btc"] == pytest.approx(200.0)
+    assert {c.key: c.fixed_r for c in incumbents}["intent:BTCUSDT:long"] == pytest.approx(
+        1.0 * 0.02 / 0.01
+    )
+
+
+def test_the_recovered_budget_is_what_the_real_arbiter_decides_on(monkeypatch) -> None:
+    """반례의 소비자 쪽 — 스텁이 아니라 ``scenario/arbiter.OpportunityArbiter`` 그대로.
+
+    astra 가 적은 ADD claim 50 은 300/100 에서도 통과하므로 **판정을 가르지 못한다**(그
+    주장은 검수자 스스로 REJECTED 했다). 판정이 갈리는 수는 150 이다: 400/200 에서는
+    선택되고 300/100(U3b)·200/0(pre-U3 전액 청구)에서는 클러스터 잔여에 걸려 defer 된다.
+    두 수를 다 적어 둔다 — 50 은 반례의 원문, 150 은 이 수정의 뮤테이션 검출기다.
+    """
+    from auto_trade.scenario.arbiter import OpportunityArbiter
+
+    ready, portfolio, base = _partially_filled_ready_case()
+    gate = _gate(monkeypatch, arbiter=_SelectingArbiter(()), ready=ready)
+    charged, _ = gate._ready_claim(portfolio, ready, NOW, heat_budget=base)
+
+    for scenario_id, risk_cash in (("scn-add-50", 50.0), ("scn-add-150", 150.0)):
+        decision = OpportunityArbiter().decide(
+            (_add_candidate(scenario_id, risk_cash),),
+            now=ARBITER_NOW,
+            heat_budget=charged,
+        )
+        assert decision.action is ArbitrationAction.SELECT_ONE, scenario_id
+        assert decision.selected_scenario_ids == (scenario_id,)
+
+    # 대조군: U3b 가 만들던 300/100 에서는 150 이 defer 된다(이 테스트가 무엇을 재는지의 증거).
+    understated = HeatBudget(
+        portfolio_remaining_cash=300.0, cluster_remaining_cash={"btc": 100.0},
+        unknown_reason=None,
+    )
+    overcharged = OpportunityArbiter().decide(
+        (_add_candidate("scn-add-150", 150.0),), now=ARBITER_NOW, heat_budget=understated
+    )
+    assert overcharged.action is ArbitrationAction.DEFER
+    assert overcharged.reason == "portfolio_or_capacity_conflict"
+
+
+def test_the_management_lane_sees_the_same_recovered_budget(monkeypatch) -> None:
+    """같은 반례를 **관리 레인**에서 다시 잰다 — 한쪽 레인만 고치면 예산이 또 갈라진다."""
+    ready, portfolio, base = _partially_filled_ready_case()
+    gate = _gate(
+        monkeypatch, arbiter=_SelectingArbiter(()), ready=ready, heat_budget=base
+    )
+    seen = {}
+    original = gate._ready_claim
+
+    def _recording(portfolio_snapshot, outstanding, now, *, heat_budget):
+        result = original(portfolio_snapshot, outstanding, now, heat_budget=heat_budget)
+        seen["heat"] = result[0]
+        return result
+
+    def _stop(*args, **kwargs):
+        raise _ReadyClaimProbe()
+
+    monkeypatch.setattr(gate, "_ready_claim", _recording)
+    monkeypatch.setattr(gate, "_capture_exposure_basis", _stop)
+    gate._exposure_targets_store = SimpleNamespace(
+        clock=lambda: NOW, recover_latest=lambda: None, path="unused"
+    )
+    with pytest.raises(_ReadyClaimProbe):
+        gate.allocate_management_intents((), portfolio, now=NOW)
+    assert seen["heat"].portfolio_remaining_cash == pytest.approx(400.0)
+    assert seen["heat"].cluster_remaining_cash["btc"] == pytest.approx(200.0)
+
+
+class _ReadyClaimProbe(Exception):
+    """Raised from the first management step AFTER the READY claim, to prove it ran."""
+
+
+def test_both_allocation_lanes_charge_the_same_ready_claim(monkeypatch) -> None:
+    """U3 / A1-10: 진입 레인만 READY heat 를 차감하고 관리 레인은 안 하던 불일치의 봉합.
+
+    반례였던 사실: 잔여 heat 100 · 미예약 READY 청구 80 인 틱에서 진입 후보는 20 으로,
+    같은 틱의 관리 ADD 는 100 으로 읽었다(관리 레인은 ``project_heat`` 원값을 그대로 썼다).
+    이제 두 레인 모두 ``_ready_claim`` 하나를 통과하므로 한쪽만 건너뛰는 것이 불가능하다.
+    """
+    ready = (_outstanding_intent(symbol="ETHUSDT"),)
+    gate = _gate(monkeypatch, arbiter=_SelectingArbiter(()), ready=ready)
+    portfolio = SimpleNamespace(
+        equity=10_000.0, correlation_clusters={}, positions=(), reservations=(),
+        as_of=NOW, version=1,
+    )
+    base = HeatBudget(
+        portfolio_remaining_cash=1e9, cluster_remaining_cash={}, unknown_reason=None
+    )
+
+    charged, incumbents = gate._ready_claim(portfolio, ready, NOW, heat_budget=base)
+    # The conservative upper bound is unchanged: 0.5 x 10,000 x 0.02 = 100.
+    assert charged.portfolio_remaining_cash == pytest.approx(1e9 - 100.0)
+    # The same call also produces the correlation column, so the two inputs cannot diverge.
+    assert [item.key for item in incumbents] == ["intent:ETHUSDT:long"]
+
+    # WIRING: the management lane must reach that exact function. Fail this and the two lanes
+    # have drifted apart again (the pre-U3 state), whatever the numbers above say.
+    seen = {}
+    original = gate._ready_claim
+
+    def _recording(portfolio_snapshot, outstanding, now, *, heat_budget):
+        result = original(portfolio_snapshot, outstanding, now, heat_budget=heat_budget)
+        seen["heat"] = result[0]
+        return result
+
+    def _stop(*args, **kwargs):
+        raise _ReadyClaimProbe()
+
+    monkeypatch.setattr(gate, "_ready_claim", _recording)
+    monkeypatch.setattr(gate, "_capture_exposure_basis", _stop)
+    gate._exposure_targets_store = SimpleNamespace(
+        clock=lambda: NOW, recover_latest=lambda: None, path="unused"
+    )
+    with pytest.raises(_ReadyClaimProbe):
+        gate.allocate_management_intents((), portfolio, now=NOW)
+    assert seen["heat"].portfolio_remaining_cash == pytest.approx(1e9 - 100.0)
+
+
 # ── E-2 (2026-09-03 실가동 부검): 점유는 intent 가 아직 자기 영역 안에 있을 때만 ──
+
+
+def replace_ns(namespace, **changes):
+    """A SimpleNamespace stand-in updated in place-free fashion (fixtures are not frozen)."""
+    values = dict(vars(namespace))
+    values.update(changes)
+    return SimpleNamespace(**values)
 
 
 def _outstanding_intent(

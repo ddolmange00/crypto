@@ -403,6 +403,101 @@ def test_deadband_preserves_reason_and_emergency_bypasses_it():
     assert delta(parent(0), 1, emergency=True, rebalance_floor_notional_usdt=2).reduce_notional_usdt == 1
 
 
+def test_the_deadband_is_applied_before_a_cancellation_is_generated():
+    """U3 / A1-10: an ordinary drift inside the floor must not kill a live increase order.
+
+    Counter-example: target 40, filled 39, a working increase of 2, floor 5. Headroom is 1, so
+    the order over-shoots its headroom by 1 — but once it fills the parent holds 41, which is
+    inside the very band the floor declares not worth trading. Cancelling the whole 2 for that
+    1 is churn the deadband exists to prevent (and the bottom-of-function floor would have
+    refused to trade the 1 back, so the old ordering contradicted itself).
+    """
+    order = PendingExposureOrder("buy", "increase", 2)
+    inside = delta(parent(40), 39, (order,), rebalance_floor_notional_usdt=5)
+    assert inside.cancel_requests == ()
+    assert inside.increase_notional_usdt == inside.reduce_notional_usdt == 0
+    assert inside.reason == "below_rebalance_cost_or_lot_floor"
+
+    # OUTSIDE the band the old behaviour is unchanged: the over-shoot is real churn.
+    outside = delta(parent(40), 39, (PendingExposureOrder("buy", "increase", 20),),
+                    rebalance_floor_notional_usdt=5)
+    assert [row[0] for row in outside.cancel_requests] == ["buy"]
+    assert outside.reason == "cancel_confirmation_pending"
+
+    # No floor supplied (the live default, and every terminal close) = byte-identical to before.
+    assert delta(parent(40), 39, (order,)) == delta(parent(40), 39, (order,),
+                                                   rebalance_floor_notional_usdt=0)
+
+
+def test_the_deadband_never_shields_a_zero_target_or_large_opposing_orders():
+    """REFUTE 반례 2건: 순(net) 표류만 보면 deadband 가 잘못된 것을 가려준다.
+
+    ① 목표 0(=평탄화 지시)인데 대기 축소가 상쇄해 순 표류가 작을 수 있다 —
+       ``terminal_close`` 는 축소가 이미 걸려 있으면 False 라 floor 가 살아 있고, 순 판정만
+       쓰면 **목표 0 을 향해 걸려 있는 증가 주문**을 그대로 둔다.
+    ② 크기가 큰 증가·축소가 서로 상쇄해 순 표류가 작을 수 있다 — 체결 경로에서는 ±(그 크기)
+       만큼 목표를 벗어나며, 그것이 바로 취소 루프가 존재하는 이유인 churn 이다.
+    """
+    inc, red = PendingExposureOrder("buy", "increase", 2), PendingExposureOrder("sell", "reduce", 3)
+    zero_target = delta(parent(0.0), 3, (inc, red), rebalance_floor_notional_usdt=5)
+    assert [row[0] for row in zero_target.cancel_requests] == ["buy"]
+
+    big_inc = PendingExposureOrder("buy", "increase", 10)
+    big_red = PendingExposureOrder("sell", "reduce", 13)
+    netted = delta(parent(100.0), 100, (big_inc, big_red), rebalance_floor_notional_usdt=5)
+    assert sorted(row[0] for row in netted.cancel_requests) == ["buy", "sell"]
+    assert netted.reason == "cancel_confirmation_pending"
+
+
+def test_the_pre_existing_amount_floor_is_still_reachable():
+    """REFUTE F-3: 새 분기가 바닥의 금액 floor 를 죽은 코드로 만들지 않았는지."""
+    # desired == 0 excludes the new branch, so the ordinary reduce still meets the amount floor.
+    shrunk = delta(parent(0.0), 3, (), rebalance_floor_notional_usdt=5)
+    assert shrunk.reason == "below_rebalance_cost_or_lot_floor"
+    assert shrunk.increase_notional_usdt == shrunk.reduce_notional_usdt == 0
+
+
+def test_the_deadband_never_defers_an_emergency_or_a_real_reduction():
+    """위험 상한 위반은 deadband 대상이 아니다 — 보호 레인은 그대로 즉시 처리한다."""
+    inc = PendingExposureOrder("buy", "increase", 2)
+    urgent = delta(parent(0), 39, (inc,), emergency=True, rebalance_floor_notional_usdt=1e9)
+    assert [row[0] for row in urgent.cancel_requests] == ["buy"]
+    assert urgent.reduce_notional_usdt == 39
+
+    # An ordinary over-position far outside the band still reduces (and cancels the conflicting
+    # increase first), exactly as before.
+    over = delta(parent(40), 50, (inc,), rebalance_floor_notional_usdt=5)
+    assert [row[0] for row in over.cancel_requests] == ["buy"]
+    assert over.reason == "cancel_confirmation_pending"
+
+
+def test_a_published_target_is_an_incremental_cap_over_what_the_parent_already_holds():
+    """U3: target = 현재 보유(체결+대기) + 이번 해가 준 증분. 그래서 한 번만 물린다.
+
+    ``increase_headroom`` (the reducer's own conversion back to a buyable amount) must return
+    EXACTLY the solved increment and nothing else: if the target were absolute, or folded the
+    base in twice, this identity breaks and the ADD lane would be allowed to re-buy inventory
+    the parent already owns.
+    """
+    result = allocation({"a": .1})
+    row = leg()
+    targets = build(result, (row,))
+    published = targets.parents[0]
+
+    base = (row.filled_quantity + row.pending_increase_quantity) * row.valuation_price
+    increment = result.weights["a"] * 10.0 / row.risk_per_quantity_cash * row.valuation_price
+    # THE assertion that exercises production: ``build_exposure_targets`` publishes
+    # current-holdings + this solve's increment, not an absolute number and not base twice.
+    assert published.target_notional_usdt == pytest.approx(base + increment)
+    # The two below are ALGEBRA on that identity, kept as executable documentation of what the
+    # incremental cap means downstream — they cannot fail while the assertion above holds, so
+    # they are not coverage (quant REFUTE F-13, 2026-09-13).
+    assert increase_headroom(
+        published.target_notional_usdt, base, 0.0
+    ) == pytest.approx(increment)
+    assert increase_headroom(published.target_notional_usdt, base + increment, 0.0) == 0.0
+
+
 @pytest.mark.parametrize("changes", [{"position_version": 8}, {"parent_position_id": "other"}, {"side": Side.SHORT}])
 def test_reducer_requires_the_exact_parent(changes):
     with pytest.raises(ValueError, match="parent"):

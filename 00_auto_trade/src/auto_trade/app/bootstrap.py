@@ -1552,6 +1552,11 @@ def build_runtime(
         # 코히어런트 스냅샷 레지스트리를 PIT-bounded 로 읽는다(관리 ADD 레인은 자기 snapshot_source
         # 로 같은 축을 소비 — 한쪽만 배선하는 §3-N 전형을 반복하지 않는다).
         snapshot_source=registry,
+        # U3e: the structure premise axis measures the SAME level book the scan/materializer
+        # build from that registry frame — one recipe, one policy, no second source (§3-O①:
+        # a premise axis nobody wires is a producer with no consumer).
+        level_config=level_config,
+        structural_target_policy=target_policy,
         # S1 per-position charter: the entry fill resolves it from the 04 declaration + the geometry it
         # opens with, and commits it in the fill's own transaction. CENSUS ONLY in this slice — no
         # manage threshold reads it yet (behaviour diff 0 is the slice's completion condition).

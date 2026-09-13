@@ -757,6 +757,77 @@ def test_v3_account_plan_joined_from_scenario(tmp_path, monkeypatch):
     assert "no-retreat" in p["plan_brief"] and "도면 진입 밴드" in p["plan_brief"]
 
 
+def test_v3_account_surfaces_a_legacy_parents_campaign_disposition(tmp_path, monkeypatch):
+    """U3: 레거시(캠페인 원장 이전) 부모의 durable 영수증에 **소비자**가 생겼는지.
+
+    ``exposure_legacy_parents_v1`` 는 생산자만 있고 화면에서 읽히지 않았다(§3-O①: 생산자만
+    만들고 끝내지 않는다). 이 라벨이 없으면 데스크에서 그 포지션은 그냥 "캠페인 카드가 없는
+    포지션"으로 보이고, 그 처분이 조용한 빈칸이 된다.
+    """
+    import sqlite3 as _sqlite3
+
+    db = tmp_path / "runtime.sqlite3"
+    sid = "scenario-8f120afb085653438844"
+    pid = f"{sid}:leg1:DOGEUSDT:short"
+    _make_v3_runtime(
+        db,
+        state={"seed_equity": 10000.0, "cash_balance": 9900.0, "realized_pnl": 0.0,
+               "fees_paid": 1.0, "utc_day": "2026-07-20"},
+        positions=[{"position_id": pid, "symbol": "DOGEUSDT", "side": "short", "quantity": 100.0,
+                    "average_entry_price": 0.0721, "position_version": 1}],
+        order_facts=[
+            {"client_order_id": "e1", "scenario_id": sid, "leg_id": "leg1", "symbol": "DOGEUSDT",
+             "position_side": "short", "leverage": 5, "style": "scalp", "strategy_id": "A6"},
+        ],
+        outbox=[("e1", "entry")],
+        projections=[],
+        fills=[{"position_id": pid, "action": "entry", "side": "short", "quantity": 100.0,
+                "price": 0.0721, "observed_at": "2026-07-20T00:00:00+00:00"}],
+        scenarios=[{"scenario_id": sid, "candidate_json": _doge_candidate(),
+                    "expires_at": "2026-07-20T21:15:00+00:00", "status": "active"}],
+        scenario_legs=[{"scenario_id": sid, "leg_id": "leg1",
+                        "runtime_json": json.dumps({"state": "intent_emitted"})}],
+    )
+    monkeypatch.setenv("CRYPTO_V3_RUNTIME_DB", str(db))
+
+    # Table absent (pre-DX04 schema): that is a "cannot judge" fact, not a silent blank —
+    # and no attribution label is invented for it (추정 금지).
+    absent = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0][
+        "campaign_reason"
+    ]
+    assert absent is not None and "판정 불가" in absent and "legacy_unattributed" not in absent
+
+    with _sqlite3.connect(db) as connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS exposure_legacy_parents_v1 ("
+            "parent_position_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,"
+            "position_version INTEGER, provenance TEXT NOT NULL, observed_at REAL NOT NULL)"
+        )
+    # Readable but empty = genuinely no legacy attribution for this parent = clean blank.
+    assert CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0][
+        "campaign_reason"
+    ] is None
+    with _sqlite3.connect(db) as connection:
+        connection.execute(
+            "INSERT INTO exposure_legacy_parents_v1 VALUES (?,?,?,?,?,?)",
+            (pid, "DOGEUSDT", "short", 1, "legacy_unattributed", 0.0),
+        )
+
+    reason = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0][
+        "campaign_reason"
+    ]
+    assert reason and "legacy_unattributed" in reason and "pre-campaign" in reason
+
+    # A7 ⑦: an unreadable table must surface a REASON, never a silent blank — otherwise
+    # "no attribution" and "could not read the attribution" look identical on the desk.
+    with _sqlite3.connect(db) as connection:
+        connection.execute("DROP TABLE exposure_legacy_parents_v1")
+    faulted = CryptoReader(tmp_path / "x.json").v3_account()["open_positions"][0][
+        "campaign_reason"
+    ]
+    assert faulted is not None and "판정 불가" in faulted
+
+
 def test_v3_account_live_tp_never_placed_note(tmp_path, monkeypatch):
     """No TP protective leg ever existed → note says '주문 없음', distinct from 'canceled'."""
     db = tmp_path / "runtime.sqlite3"

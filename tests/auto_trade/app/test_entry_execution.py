@@ -163,12 +163,15 @@ class _FlakyConsumeStore:
             raise RuntimeError("simulated crash before consume commit")
         return self.inner.mark_consumed(intent_id)
 
-    def resolve_intent(self, intent_id, *, event_kind, occurred_at):
+    def resolve_intent(self, intent_id, *, event_kind, occurred_at, reason=None):
         self.consume_calls += 1
         if self.fail_first and self.consume_calls == 1:
             raise RuntimeError("simulated crash before consume commit")
+        # ``reason`` (U3) is forwarded, not dropped: this double stands in for the real store on
+        # the crash-resume path, and swallowing it here would hide a lane that forgot to plumb
+        # the durable disposition.
         return self.inner.resolve_intent(
-            intent_id, event_kind=event_kind, occurred_at=occurred_at
+            intent_id, event_kind=event_kind, occurred_at=occurred_at, reason=reason
         )
 
 
@@ -553,6 +556,12 @@ def _build(
     passive_statistics=_MEASURED_PASSIVE_STATISTICS,
     passive_measurement_store=None,
     knowledge_clock=None,
+    # U3: the coherent-frame registry the premise re-check reads. ``None`` (every
+    # pre-U3 caller) composes the lane WITHOUT a snapshot source, which the premise
+    # gate reads as UNOBSERVED — byte-identical to the legacy behaviour.
+    snapshot_source=None,
+    # U3e: the structure premise axis's level-book recipe. ``None`` = the axis is inert.
+    level_config=None,
 ):
     path = tmp_path / "entry-exec.sqlite3"
     intent = _intent() if intent is None else intent
@@ -615,6 +624,8 @@ def _build(
         latency_adverse_move_bps=_LATENCY_ADVERSE_MOVE_BPS,
         passive_measurement_store=passive_measurement_store,
         knowledge_clock=fixture_clock,
+        snapshot_source=snapshot_source,
+        level_config=level_config,
         passive_statistics_source=(
             None
             if passive_statistics is None
@@ -651,6 +662,170 @@ def _reservation_state(path, reservation_id: str) -> str:
 
 
 # ── tests ──
+
+
+def _premised_intent(**changes):
+    """The fixture intent carrying the premise bundle the watcher would have stamped."""
+    from auto_trade.entry.premise import build_premise_set
+    from auto_trade.observe.models import MarketConditionSet, MarketRegime
+
+    scenario = _scenario()
+    intent = _intent()
+    leg = next(item for item in scenario.legs if item.leg_id == intent.leg_id)
+    premise = build_premise_set(
+        scenario,
+        leg,
+        MarketConditionSet(MarketRegime.TREND, frozenset(), ("fixture",), NOW, 1),
+        confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+        validation_contract_digest=None,
+        validated_through=intent.created_at,
+    )
+    return replace(intent, premise=replace(premise, **changes) if changes else premise)
+
+
+def test_a_live_premise_lets_the_entry_fill_exactly_as_before(tmp_path) -> None:
+    """U3 회귀 기준선: 전제가 그대로면 진입 경로는 종전과 동일하다."""
+    harness = _build(tmp_path, seed_via_scenario=True, intent=_premised_intent())
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert (report.ready, report.filled, report.risk_denied) == (1, 1, 0)
+    assert report.intent_errors == ()
+
+
+def test_a_premise_reason_is_never_classified_as_structural_invalidation() -> None:
+    """A7 S1: pending 레인이 ``"invalidat" in reason`` 으로 분류하던 자리.
+
+    ``premise_invalidated:...`` 가 그 부분문자열에 걸려 **구조적 닫힌봉 INVALIDATED** 로
+    기록됐다 — fresh 레인은 같은 원인을 RISK_DENIED 로 적는데도. 접두사 기반 명시 매핑으로
+    바꾼 뒤에도 기존 두 사유의 매핑은 그대로여야 한다.
+    """
+    from auto_trade.app.manage_execution import ManageAction  # noqa: F401  (import sanity)
+    from auto_trade.app.entry_execution import refusal_event_kind
+
+    assert refusal_event_kind(
+        "premise_invalidated:persistent:regime:trend->range"
+    ) is EntryEventType.RISK_DENIED
+    assert refusal_event_kind("premise_invalidated:trigger:validation_contract_changed") is (
+        EntryEventType.RISK_DENIED
+    )
+    # The legacy causes keep their existing classification.
+    assert refusal_event_kind("intent_invalidated") is EntryEventType.INVALIDATED
+    assert refusal_event_kind("intent_expired") is EntryEventType.EXPIRED
+    assert refusal_event_kind("entry_boundary_breached_unconfirmed") is (
+        EntryEventType.RISK_DENIED
+    )
+    assert refusal_event_kind(None) is EntryEventType.RISK_DENIED
+
+
+def test_the_reason_classifier_is_a_table_not_a_substring_hunt() -> None:
+    """A7c: 분류는 **선언된 wrapper + 명시 표**로 하고, 부분문자열은 미등록 사유의 폴백뿐이다.
+
+    두 방향을 함께 잠근다. ①선언되지 않은 wrapper 는 premise 판정으로 해석되지 않는다(U3c 는
+    ``:premise_invalidated:`` 를 문자열로 찾았기 때문에 아무 접두사나 통과시켰다). ②"invalidat"
+    을 포함하지만 이 레인이 만들지 않은 사유는 **종전 분류를 그대로 유지**한다 — 표를 도입하면서
+    기존 거동을 조용히 바꾸지 않았다는 증거다.
+    """
+    from auto_trade.app.entry_execution import refusal_event_kind
+    from auto_trade.entry.premise import premise_refusal_within, unwrap_reason
+
+    # 선언된 wrapper 만 해석된다.
+    assert premise_refusal_within(
+        "passive_canceled:premise_invalidated:persistent:regime:trend->range"
+    ) == "premise_invalidated:persistent:regime:trend->range"
+    assert premise_refusal_within("canceled:premise_invalidated:birth:x") == (
+        "premise_invalidated:birth:x"
+    )
+    assert premise_refusal_within("someone_elses_wrapper:premise_invalidated:x") is None
+    assert unwrap_reason("passive_expired") == "expired"
+
+    # 이 레인의 사유는 표로 분류된다.
+    assert refusal_event_kind("intent_invalidated") is EntryEventType.INVALIDATED
+    assert refusal_event_kind("intent_expired") is EntryEventType.EXPIRED
+    assert refusal_event_kind("passive_expired") is EntryEventType.EXPIRED
+    assert refusal_event_kind("kill_entries") is EntryEventType.RISK_DENIED
+    assert refusal_event_kind("premise_invalidated:clock:validated_through_in_future") is (
+        EntryEventType.RISK_DENIED
+    )
+    assert refusal_event_kind(
+        "passive_canceled:premise_invalidated:persistent:regime:trend->range"
+    ) is EntryEventType.RISK_DENIED
+
+    # 표를 비우면 여기서 깨진다(astra A7d S2): 이 세 사유는 substring 폴백과 **결론이 다르다**.
+    # ``reservation_expired`` 는 "expir" 을 포함하지만 구조적 만료가 아니라 권한 거절이고,
+    # exposure recheck 의 예외 텍스트는 임의 문자열이라 폴백에 닿으면 무엇이든 될 수 있다.
+    assert refusal_event_kind("reservation_expired") is EntryEventType.RISK_DENIED
+    assert refusal_event_kind("reservation_expiry_missing") is EntryEventType.RISK_DENIED
+    assert refusal_event_kind("exposure recheck: order expired") is EntryEventType.RISK_DENIED
+    assert refusal_event_kind("campaign_cost_from_future") is EntryEventType.RISK_DENIED
+    assert refusal_event_kind("passive_wait_loss_exceeded_budget") is EntryEventType.RISK_DENIED
+
+    # 미등록 사유는 종전 규칙을 유지한다.
+    assert refusal_event_kind("some_other_invalidation_cause") is EntryEventType.INVALIDATED
+    assert refusal_event_kind("a_future_expiry_thing") is EntryEventType.EXPIRED
+
+
+def test_a_premise_proven_in_the_future_denies_the_entry_end_to_end(tmp_path) -> None:
+    """A7b S1: 미래 ``validated_through`` 위에서 전체 파이프라인이 체결되면 안 된다.
+
+    검수자 재현: ``validated_through = t + 1 day`` + 이미 관측 가능한 TREND->RANGE 반전으로
+    ``filled=1, risk_denied=0`` 이 나왔다. ``premise_refusal`` 의 ``None`` 은 소비자에게
+    중립이 아니라 진행 허가였기 때문이다. 여기서는 시장 축을 아예 관측하지 않는 하니스로
+    돌린다 — 시계 결함 하나만으로 거절되는지가 요점이다.
+    """
+    harness = _build(
+        tmp_path,
+        seed_via_scenario=True,
+        intent=_premised_intent(validated_through=NOW + timedelta(days=1)),
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert (report.ready, report.filled, report.risk_denied) == (1, 0, 1)
+    assert report.intent_errors == ()
+    assert harness.effect_store.outbox_state(harness.client_order_id) is None
+    leg = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    assert leg.runtime.state is LegState.RISK_DENIED
+    assert [
+        row[1] for row in harness.scenario_store.read_leg_disposition_reasons(
+            harness.intent.scenario_id, harness.intent.leg_id
+        )
+    ] == ["premise_invalidated:clock:validated_through_in_future"]
+
+
+def test_a_breached_premise_cancels_the_entry_with_a_durable_axis_reason(tmp_path) -> None:
+    """U3 배선 실증: 실제 파이프라인이 전제 불일치를 잡고, 사유가 durable 하게 남는가.
+
+    Counter-example: the stored candidate no longer declares the birth premise this intent was
+    built on. Before U3 the entry lane had no comparison at all — it re-read the leg terminal
+    and the invalidation boundary only — so this intent filled.
+    """
+    harness = _build(
+        tmp_path,
+        seed_via_scenario=True,
+        intent=_premised_intent(birth_digest="a-birth-declaration-that-no-longer-exists"),
+    )
+
+    report = harness.pipeline.run_once(NOW)
+
+    assert (report.ready, report.filled, report.risk_denied) == (1, 0, 1)
+    assert report.intent_errors == ()
+    # Zero exposure: no fill, no protective order, no live reservation left behind.
+    assert harness.effect_store.outbox_state(harness.client_order_id) is None
+    assert harness.scenario_store.read_ready_intents() == ()
+    leg = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    assert leg.runtime.state is LegState.RISK_DENIED
+    # The AXIS is durable, not just the fact of a denial.
+    reasons = harness.scenario_store.read_leg_disposition_reasons(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    assert [row[1] for row in reasons] == [
+        "premise_invalidated:birth:birth_declaration_changed"
+    ]
 
 
 def test_ready_intent_flows_to_filled_protected_and_consumed(tmp_path) -> None:

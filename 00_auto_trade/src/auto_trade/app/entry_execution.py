@@ -80,6 +80,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -107,6 +108,18 @@ from auto_trade.execution_costs import (
 )
 from auto_trade.entry.lifecycle import EntryEventType, LegState
 from auto_trade.entry.models import EntryIntent, target_near_edge
+from auto_trade.entry.premise import (
+    is_premise_refusal,
+    observable_conditions,
+    premise_refusal,
+    premise_refusal_within,
+    unwrap_reason,
+)
+from auto_trade.levels.book import build_level_book
+from auto_trade.levels.config import LevelConfig
+from auto_trade.scenario.geometry_primitives.structural_target import (
+    StructuralTargetPolicy,
+)
 from auto_trade.execute.approval import ApprovalContext
 from auto_trade.execute.lifecycle import (
     ExecutionEvent,
@@ -147,7 +160,11 @@ from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementS
 from auto_trade.learn.effective_n import passive_fill_statistics
 from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
 from auto_trade.learn.excursion_stats import coefficient_evidence
-from auto_trade.infra.scenario_store import EntryDeclarationInvalid, SqliteScenarioStore
+from auto_trade.infra.scenario_store import (
+    EntryDeclarationInvalid,
+    EntryPremiseContext,
+    SqliteScenarioStore,
+)
 from auto_trade.manage.charter import (
     CharterBook,
     charter_digest,
@@ -383,6 +400,119 @@ class EntryExecutionReport:
                 raise ValueError("entry execution tick counts must be non-negative")
 
 
+#: Cancellation reasons whose decision rests on a DURABLE guard read rather than on the tick's
+#: own market observation, so the tape cutoff must follow the execution knowledge clock instead of
+#: the tick start. Premise refusals join them through :func:`is_premise_refusal` (astra A7b S0).
+_DECLARATION_CANCEL_REASONS = frozenset(
+    {
+        "intent_semantic_stale",
+        "entry_declaration_unsealed",
+        "entry_declaration_clock_stale",
+        "entry_declaration_invalid",
+    }
+)
+
+
+#: EXPLICIT classification table (astra A7c): bare reason -> durable leg terminal. Every
+#: reason this lane produces for a zero-exposure terminal is listed, so classification does
+#: not depend on which letters a string happens to contain. ``passive_<venue terminal>`` and
+#: ``canceled:<reason>`` composites are decomposed by ``entry/premise.unwrap_reason`` before
+#: the lookup, which is why the venue terminals appear here in their BARE form.
+_REASON_EVENT_KINDS = {
+    "intent_invalidated": EntryEventType.INVALIDATED,
+    "intent_expired": EntryEventType.EXPIRED,
+    "expired": EntryEventType.EXPIRED,
+    "entry_boundary_breached_unconfirmed": EntryEventType.RISK_DENIED,
+    "intent_risk_denied": EntryEventType.RISK_DENIED,
+    "intent_semantic_stale": EntryEventType.RISK_DENIED,
+    "entry_declaration_unsealed": EntryEventType.RISK_DENIED,
+    "entry_declaration_clock_stale": EntryEventType.RISK_DENIED,
+    "entry_declaration_invalid": EntryEventType.RISK_DENIED,
+    "kill_entries": EntryEventType.RISK_DENIED,
+    "reservation_released": EntryEventType.RISK_DENIED,
+    "reservation_expired": EntryEventType.RISK_DENIED,
+    "reservation_expiry_missing": EntryEventType.RISK_DENIED,
+    # The fill-time gates (astra A7d §5 enumerated the reachable producers). All are RISK denials:
+    # 06's ceiling, the approved geometry, or the declared band refusing the fill in front of us.
+    "entry_fill_reallocation_required": EntryEventType.RISK_DENIED,
+    "entry_fill_allocation_unreadable": EntryEventType.RISK_DENIED,
+    "entry_fill_allocation_unfit": EntryEventType.RISK_DENIED,
+    "entry_fill_crosses_approved_stop": EntryEventType.RISK_DENIED,
+    "entry_risk_budget_unreadable_at_fill": EntryEventType.RISK_DENIED,
+    "entry_geometry_invalid_at_fill": EntryEventType.RISK_DENIED,
+    "entry_band_departed_at_fill": EntryEventType.RISK_DENIED,
+    "entry_authority_advanced": EntryEventType.RISK_DENIED,
+    "kill_epoch_changed": EntryEventType.RISK_DENIED,
+    "intent_rejected": EntryEventType.RISK_DENIED,
+    "intent_cancelled": EntryEventType.RISK_DENIED,
+    # Maker-lane terminals, in their BARE form (``passive_`` is stripped before the lookup).
+    "initial_cost_benchmark_unavailable": EntryEventType.RISK_DENIED,
+    "wait_loss_exceeded_budget": EntryEventType.RISK_DENIED,
+    "requested": EntryEventType.RISK_DENIED,
+    "unknown": EntryEventType.RISK_DENIED,
+}
+
+#: Reason FAMILIES whose tail is free text and therefore cannot be enumerated (astra A7d §5): the
+#: campaign ledger's refusals, the exposure re-check (which interpolates a sentence, and for
+#: ``exposure recheck: <exception>`` an arbitrary exception message), and the recovered-fill
+#: rejection. Every one of them is a PERMISSION denial, so the family is classified rather than
+#: each member. This is not cosmetic: an exception text containing the word "expired" would
+#: otherwise reach the substring fallback and be journalled as a structural EXPIRY.
+_REASON_EVENT_PREFIXES = (
+    ("campaign_", EntryEventType.RISK_DENIED),
+    ("exposure ", EntryEventType.RISK_DENIED),
+    ("exposure_", EntryEventType.RISK_DENIED),
+    ("recovered_fill_rejected:", EntryEventType.RISK_DENIED),
+)
+
+
+def refusal_event_kind(reason: Optional[str]) -> EntryEventType:
+    """The zero-exposure terminal a refusal reason maps to — ONE classifier for every lane.
+
+    Placed at module scope, keyed on the reason's own KIND, because the pending lane used to
+    decide this with ``"invalidat" in reason`` / ``"expir" in reason``. That substring test is
+    fine for the two legacy causes it was written for and wrong for anything that merely
+    contains those letters: ``premise_invalidated:persistent:regime:trend->range`` matched it,
+    so a premise cancellation was journalled as a STRUCTURAL closed-bar INVALIDATED while the
+    fresh lane recorded the identical cause as RISK_DENIED (astra A7 S1, reproduced end to end).
+
+    A premise refusal is a PERMISSION denial, not a structural fact — the same class as the
+    declaration withdrawal and the unconfirmed-boundary breach — so it maps to RISK_DENIED.
+    The WRAPPED form counts too (astra A7b S1): a crash between the cancel commit and the
+    scenario resolve replays the verdict as ``passive_canceled:premise_invalidated:...``.
+
+    ORDER, and why (astra A7c rejected the earlier "typed mapping" claim because the substring
+    branches were still doing the work):
+      1. the declared wrappers are stripped (``entry/premise.unwrap_reason``);
+      2. a premise verdict is recognised by PREFIX;
+      3. every other reason this lane produces is looked up in :data:`_REASON_EVENT_KINDS`;
+      4. free-text FAMILIES (campaign / exposure / recovered-fill) match by prefix;
+      5. only an UNLISTED reason falls through to the legacy substring rule.
+
+    Step 5 is kept on purpose rather than deleted. The table is this lane's reasons; a reason
+    minted elsewhere (or by a future branch) would otherwise silently become RISK_DENIED, and
+    an unrelated cause that legitimately contains "invalidat"/"expir" must keep the class it
+    has had all along. Steps 2-4 mean the fallback can no longer reach a premise verdict, any reason
+    this lane produces, or any campaign/exposure family text — which is the whole defect.
+    """
+    if reason is None:
+        return EntryEventType.RISK_DENIED
+    bare = unwrap_reason(reason) or reason
+    if is_premise_refusal(bare):
+        return EntryEventType.RISK_DENIED
+    known = _REASON_EVENT_KINDS.get(bare)
+    if known is not None:
+        return known
+    for prefix, kind in _REASON_EVENT_PREFIXES:
+        if bare.startswith(prefix):
+            return kind
+    if "invalidat" in bare:
+        return EntryEventType.INVALIDATED
+    if "expir" in bare:
+        return EntryEventType.EXPIRED
+    return EntryEventType.RISK_DENIED
+
+
 class EntryExecutionPipeline:
     """Concrete entry execution tick — assembles the order lane from injected parts."""
 
@@ -403,6 +533,11 @@ class EntryExecutionPipeline:
         # OPTIONAL and ``None`` by default: with no source the axis returns 1.0 (absent reading =
         # axis does not participate), byte-identical to the pre-S1b lane.
         snapshot_source=None,
+        # U3e: the level-book recipe the SCAN lane used, so the structure premise axis measures
+        # the same book the materializer would. ``None`` = the axis is UNOBSERVED and this lane
+        # behaves exactly as it did before (no structure refusal can be produced).
+        level_config: Optional[LevelConfig] = None,
+        structural_target_policy: Optional[StructuralTargetPolicy] = None,
         # S1 charter book: the 08 constants a position's charter normalizes, supplied by the
         # composition root (the one place that already owns ``ManageConfigs``). ``None`` = no charter
         # is resolved at all, which is the legacy state and byte-identical behaviour — the degenerate
@@ -521,6 +656,8 @@ class EntryExecutionPipeline:
         # 이벤트 배율이 항상 1.0 이라 기존 거동과 byte-identical.
         self._market_context_holder = market_context_holder
         self._snapshot_source = snapshot_source
+        self._level_config = level_config
+        self._structural_target_policy = structural_target_policy
         if charter_book is not None and not isinstance(charter_book, CharterBook):
             raise TypeError("charter_book must be a CharterBook or None")
         self._charter_book = charter_book
@@ -542,6 +679,22 @@ class EntryExecutionPipeline:
         # (기존 거동 방향), 반대로 durable 로 만들면 스토어 스키마와 재시도 의미론을 함께 사야
         # 한다. 매 tick READY 집합으로 prune 하므로 은퇴한 intent 의 키는 남지 않는다.
         self._hold_streaks: dict[str, int] = {}
+        # intent_id -> the last decision clock at which ALL THREE premises were re-verified
+        # (astra A7 ⑥). A CACHE OF THE DURABLE COLUMN, not an independent truth (astra A7c S0):
+        # it is seeded from ``scenario_store.read_premise_revalidation`` on the first touch of
+        # each intent in this process and thereafter never allowed to fall below it.
+        self._premise_revalidated: dict[str, datetime] = {}
+        # intent ids whose durable refresh this process has already reconciled with the cache.
+        # Bounds the read to once per intent per process on the hot path; the CANCEL path reads
+        # durably every time regardless, because that is where the floor becomes a tape cutoff.
+        self._premise_durable_seen: set[str] = set()
+        # This tick's pending durable refreshes, flushed in ONE transaction at the end of the
+        # tick (astra A7d §7). Cleared by the flush, so a crash mid-tick simply loses a refresh
+        # — which costs nothing: the cache/durable floor only ever moves forward.
+        self._premise_refresh_pending: dict[str, datetime] = {}
+        # intent_id -> the durable floor a retreat was already reported against, so a retreat
+        # that persists over many ticks is logged ONCE rather than every 5 seconds.
+        self._premise_retreat_logged: dict[str, datetime] = {}
         self._depth_limit = depth_limit
         self._lease_ttl = lease_ttl
         self._feasibility_ttl = feasibility_ttl
@@ -602,6 +755,11 @@ class EntryExecutionPipeline:
         protected_intent_ids = (
             self._effect_store.intent_ids_with_protection_debt()
             | self._effect_store.intent_ids_with_unsettled_passive()
+            # A denial whose reason never reached the leg is UNFINISHED WORK, not a stale
+            # intent (astra A7d S1): the reaper would otherwise re-label a premise cancellation
+            # as an EXPIRY whenever the crash outlived the intent's TTL. Held for exactly one
+            # tick — the drive path below records the durable disposition and retires it.
+            | self._effect_store.intent_ids_with_unfinished_denial()
         )
         phases.mark("intent_reap")
         reaped = self._scenario_store.reap_intents(
@@ -616,6 +774,13 @@ class EntryExecutionPipeline:
         for stale_id in tuple(self._hold_streaks):
             if stale_id not in live_intent_ids:
                 del self._hold_streaks[stale_id]
+        for stale_id in tuple(self._premise_revalidated):
+            if stale_id not in live_intent_ids:
+                del self._premise_revalidated[stale_id]
+        for stale_id in tuple(self._premise_retreat_logged):
+            if stale_id not in live_intent_ids:
+                del self._premise_retreat_logged[stale_id]
+        self._premise_durable_seen &= live_intent_ids
         if not intents and not recovery_finalizations:
             return EntryExecutionReport(
                 ready=0,
@@ -670,6 +835,8 @@ class EntryExecutionPipeline:
             except Exception as exc:  # per-intent isolation — never abort the tick
                 errors.append((intent.intent_id, f"{type(exc).__name__}: {exc}"))
 
+        # ONE writer lock for every premise refresh this tick decided (astra A7d §7).
+        self._flush_premise_refreshes()
         return EntryExecutionReport(
             ready=len(intents),
             reaped=reaped,
@@ -732,17 +899,23 @@ class EntryExecutionPipeline:
         occurred_at: datetime,
         *,
         event_kind: EntryEventType = EntryEventType.RISK_DENIED,
+        reason: Optional[str] = None,
     ) -> None:
         """Close READY intent + owning leg through the scenario-store atomic boundary.
 
         Every caller has already proven cumulative fill == 0. Filled/partial outcomes deliberately
         use ``mark_consumed`` instead because the durable position, not a zero-exposure terminal
         leg, owns their remaining lifecycle.
+
+        ``reason`` rides the leg's PERMANENT runtime receipt (U3): a cancellation whose cause
+        lives only in a rotating log is not a durable disposition, and the leg terminal alone
+        cannot say WHICH premise axis broke.
         """
         self._scenario_store.resolve_intent(
             intent.intent_id,
             event_kind=event_kind,
             occurred_at=occurred_at,
+            reason=reason,
         )
 
     @staticmethod
@@ -751,10 +924,29 @@ class EntryExecutionPipeline:
         event_kind: EntryEventType | None = None,
         reason: str | None = None,
     ) -> EntryExecutionOutcome:
-        """Keep operator counters aligned with the durable zero-exposure cause."""
+        """The operator counter, DERIVED from the durable classification (astra A7c S2).
+
+        The counters used to be decided independently of the leg terminal, so the same event
+        was reported two different ways: a fallback premise refusal wrote leg ``RISK_DENIED``
+        and reported ``risk_denied=0, claim_denied=1``, and ``clock:validated_through_in_future``
+        became ``CLAIM_DENIED`` whenever only the reason was passed. An operator reading the
+        tick report and an analyst reading the leg receipts must not see different worlds.
+
+        SCOPED TO PREMISE VERDICTS, DELIBERATELY. The two counters are not synonyms of the leg
+        terminal: ``claim_denied`` has always meant "a durable effect CLAIM was denied or
+        abandoned" (kill during the claim window, a declaration withdrawal, a wait-loss
+        refusal — all of which also write leg ``RISK_DENIED``) and nine existing tests lock
+        that meaning. Deriving EVERY counter from the leg terminal would silently redefine a
+        live operator surface far beyond the defect that was reported, so the derivation is
+        applied to the class that was actually inconsistent: a premise verdict is a RISK
+        denial on every path that can produce it, including the ones that reach here with the
+        reason alone. Every pre-existing mapping is byte-identical."""
+        if event_kind is None and reason is None:
+            return EntryExecutionOutcome.CLAIM_DENIED
         if (
             event_kind is EntryEventType.RISK_DENIED
             or reason in ("entry_boundary_breached_unconfirmed", "intent_risk_denied")
+            or premise_refusal_within(reason) is not None
         ):
             return EntryExecutionOutcome.RISK_DENIED
         return EntryExecutionOutcome.CLAIM_DENIED
@@ -791,11 +983,23 @@ class EntryExecutionPipeline:
         refusal = self._intent_refusal(intent, now)
         if refusal is not None:
             refusal_reason, refusal_event = refusal
+            # ALL PATHS, NOT JUST THE MAKER CANCEL (astra A7b S0). A premise verdict is recorded
+            # at the clock it was DECIDED on, never at the tick start — the same floor the maker
+            # cancel latches as its tape cutoff, applied here so the fresh and crash-resume lanes
+            # cannot disagree with it about when this entry was refused.
+            refusal_at = (
+                self._premise_receipt_clock(intent, now)
+                if is_premise_refusal(refusal_reason) else now
+            )
             if outbox is None:
+                # The fresh path has no durable effect row to stamp the cause on, so the reason
+                # would have been LOST here before U3 (the leg only recorded THAT it was denied).
+                # It now rides the leg's permanent runtime receipt.
                 self._scenario_store.resolve_intent(
                     intent.intent_id,
                     event_kind=refusal_event,
-                    occurred_at=now,
+                    occurred_at=refusal_at,
+                    reason=refusal_reason,
                 )
                 return self._refusal_outcome(event_kind=refusal_event)
             if outbox in (EffectState.READY, EffectState.CLAIMED):
@@ -814,7 +1018,8 @@ class EntryExecutionPipeline:
                         self._scenario_store.resolve_intent(
                             intent.intent_id,
                             event_kind=refusal_event,
-                            occurred_at=now,
+                            occurred_at=refusal_at,
+                            reason=refusal_reason,
                         )
                         return self._refusal_outcome(event_kind=refusal_event)
 
@@ -856,9 +1061,15 @@ class EntryExecutionPipeline:
                 # fail-closed, no double fill, no leaked cap.
                 return EntryExecutionOutcome.DEFERRED
             if outbox is not EffectState.CLAIMED:
-                # DENIED / terminal outbox with an unfilled projection: retire the intent.
-                self._resolve_zero_exposure_intent(intent, now)
-                return EntryExecutionOutcome.CLAIM_DENIED
+                # DENIED / terminal outbox with an unfilled projection: retire the intent WITH
+                # the durable cause. U3d routed only the terminal-non-fill branch through the
+                # recovery, so a PREPARED projection (the refusal happened before any order was
+                # accepted) still recovered as ``reasons=[]`` / ``claim_denied`` even though the
+                # outbox held the exact premise verdict (astra A7d S1).
+                return self._recover_durable_disposition(
+                    intent, client_order_id, outbox, now,
+                    default_outcome=EntryExecutionOutcome.CLAIM_DENIED,
+                )
             if not freshly_claimed:
                 # maker E: crash-resume 의 경로 분기 SSOT = durable order_kind. LIMIT 승인은
                 # X6 재시뮬 대상이 아니다(post-only limit 경제를 market 으로 채우면 06 이
@@ -881,7 +1092,15 @@ class EntryExecutionPipeline:
                     client_order_id, now, lease
                 )
                 if abandon_reason is not None:
-                    self._resolve_zero_exposure_intent(intent, now)
+                    # The durable gate already named the cause (kill_entries /
+                    # reservation_released / ...) and it was being discarded one line later.
+                    # Same event kind as before — only the leg receipt gains the WHY.
+                    self._resolve_zero_exposure_intent(
+                        intent,
+                        now,
+                        event_kind=refusal_event_kind(abandon_reason),
+                        reason=abandon_reason,
+                    )
                     return EntryExecutionOutcome.CLAIM_DENIED
             # The single-shot X6 fill always takes at least the visible touch (it raises
             # on an empty book), so it opens a real position — FILLED (full) or
@@ -922,6 +1141,7 @@ class EntryExecutionPipeline:
                     event_kind=(
                         refusal[1] if refusal is not None else EntryEventType.RISK_DENIED
                     ),
+                    reason=(refusal[0] if refusal is not None else forced_reason),
                 )
                 return self._refusal_outcome(
                     event_kind=(refusal[1] if refusal is not None else None),
@@ -953,12 +1173,82 @@ class EntryExecutionPipeline:
                 else EntryExecutionOutcome.PARTIALLY_FILLED
             )
 
-        # Terminal non-fill (only a pre-existing REJECTED zero-fill projection from an
-        # older tick replays here — the live fill path no longer produces one). Retire it.
-        self._resolve_zero_exposure_intent(
-            intent, now, event_kind=EntryEventType.EXPIRED
+        # Terminal non-fill: a pre-existing REJECTED zero-fill projection from an older tick, or
+        # a maker entry whose effect was already abandoned when the process died before the
+        # scenario resolve. Retire it — WITH the durable cause when one exists.
+        #
+        # THE CAUSE WAS BEING THROWN AWAY HERE (astra A7b S1 row 4, then A7c S1). The crash
+        # boundary between ``abandon_working_passive_entry`` (committed) and
+        # ``_resolve_zero_exposure_intent`` (not yet) replays into this branch, and a flat
+        # EXPIRED with no reason is a WORSE record than the one the uninterrupted path writes:
+        # the leg reports that the intent simply ran out of time, when a premise had actually
+        # cancelled it.
+        #
+        # TWO DURABLE SOURCES, AND THE LANE'S OWN COMES FIRST. The passive row carries the
+        # VENUE's terminal reason, which for the maker-cancel path IS the lane's verdict
+        # (``canceled:premise_invalidated:...``) but for the EXPIRY path is merely ``expired``.
+        # A premise-refused TAKER FALLBACK dies on that second shape: the order really did
+        # expire, and the reason the lane refused to fall back lives in ``effect_outbox.reason``
+        # instead — written by the very abandon that committed before the crash. U3c read only
+        # the passive row, so that combination recovered as ``EXPIRED`` / ``passive_expired``
+        # (astra A7c S1, reproduced). The outbox reason is therefore preferred when the effect
+        # is DENIED, and the venue terminal is the fallback.
+        return self._recover_durable_disposition(
+            intent, client_order_id, outbox, now,
+            default_outcome=EntryExecutionOutcome.ZERO_FILL,
+            default_event_kind=EntryEventType.EXPIRED,
         )
-        return EntryExecutionOutcome.ZERO_FILL
+
+    def _recover_durable_disposition(
+        self,
+        intent: EntryIntent,
+        client_order_id: str,
+        outbox: Optional[EffectState],
+        now: datetime,
+        *,
+        default_outcome: EntryExecutionOutcome,
+        default_event_kind: EntryEventType = EntryEventType.RISK_DENIED,
+    ) -> EntryExecutionOutcome:
+        """Retire a zero-exposure intent with the cause the DURABLE rows already hold.
+
+        ONE recovery for every crash boundary (astra A7d S1). A refusal is written durably in
+        two places and a crash can land between either of them and the scenario resolve:
+
+          * ``effect_outbox.reason`` — the LANE's own verdict, written by the same transaction
+            that denied the effect (``resume_entry_or_abandon`` on a PREPARED projection,
+            ``abandon_working_passive_entry`` on a working maker);
+          * the passive row's ``terminal_reason`` — the VENUE's fact (``expired``, or
+            ``canceled:<the lane's reason>`` when the lane asked for the cancel).
+
+        The lane's own verdict wins when the effect is DENIED, because the venue reason for the
+        fallback path is merely ``expired`` and would re-label a premise cancellation as an
+        expiry. With neither present the caller's default terminal stands, unchanged.
+        """
+        terminal_row = self._effect_store.read_passive_order(client_order_id)
+        terminal_reason = None if terminal_row is None else terminal_row.terminal_reason
+        denied_reason = (
+            self._effect_store.read_outbox_reason(client_order_id)
+            if outbox is EffectState.DENIED else None
+        )
+        if not denied_reason and not terminal_reason:
+            self._resolve_zero_exposure_intent(
+                intent, now, event_kind=default_event_kind
+            )
+            return default_outcome
+        disposition = self._terminal_disposition_reason(
+            denied_reason, terminal_reason or "unknown"
+        )
+        premised = is_premise_refusal(disposition)
+        self._resolve_zero_exposure_intent(
+            intent,
+            self._premise_receipt_clock(intent, now) if premised else now,
+            event_kind=refusal_event_kind(disposition),
+            reason=disposition,
+        )
+        # The counter mirrors the durable classification for the class that was wrong (astra
+        # A7c S2): a recovered PREMISE cancellation is a RISK_DENIED, never an unexplained zero
+        # fill or claim denial. Every other recovered terminal keeps the counter it had.
+        return self._refusal_outcome(reason=disposition) if premised else default_outcome
 
     def _prepare_and_claim(
         self,
@@ -1206,6 +1496,7 @@ class EntryExecutionPipeline:
                 event_kind=(
                     refusal[1] if refusal is not None else EntryEventType.RISK_DENIED
                 ),
+                reason=(refusal[0] if refusal is not None else claim.reason),
             )
             return (
                 self._refusal_outcome(
@@ -1995,6 +2286,7 @@ class EntryExecutionPipeline:
                 event_kind=(
                     refusal[1] if refusal is not None else EntryEventType.RISK_DENIED
                 ),
+                reason=(refusal[0] if refusal is not None else reason),
             )
             return self._refusal_outcome(reason=reason)
         self._record_passive_new(client_order_id, accepted_at, lease)
@@ -2327,6 +2619,306 @@ class EntryExecutionPipeline:
             passive_cancel_cutoff_at=row.cancel_requested_at,
         )
 
+    def _premise_refusal(self, intent: EntryIntent, now: datetime) -> Optional[str]:
+        """U3 — re-check the intent's three premises against the CURRENT observation.
+
+        THE STAGE BINDING, stated precisely (safety REFUTE S2-4, 2026-09-13 — the first draft
+        over-claimed here). ``_intent_refusal`` is the entry lane's single refusal seam and it is
+        called from six places; three of them are GATES that can stop the lane, three are
+        failure-branch calls that only LABEL an outcome already decided:
+
+          * intent + reservation + submit (GATE) — ``_process_intent`` head. It runs before the
+            CLAIMED crash-resume fill, and, on the fresh path, immediately before
+            ``_prepare_and_claim`` creates the reservation and claims the order **in the same
+            tick**. So the premise is verified at the head of the tick that reserves and submits;
+            it is NOT re-read again between prepare and claim (those are sub-second apart and
+            read the same two sources, so a second read buys no information and costs a store
+            round trip per intent);
+          * pending (GATE) — ``_drive_passive_entry`` on every tick a maker order is still
+            working, and ``_attempt_taker_fallback`` before the fallback;
+          * label-only — the three post-conflict calls (``EntrySetupTerminalConflict`` /
+            ``KillReTripConflict`` recovery, and the non-CLAIMED claim result) supply the
+            terminal event kind for a decision already taken elsewhere.
+
+        One call site here therefore covers every GATE, and no stage can be forgotten later by
+        adding a branch that skips a bespoke premise call.
+
+        SOURCES, and why each is the honest one:
+          * the stored candidate + leg spec (``read_entry_premise_context``) — the declaration
+            the intent rode, re-read from the durable row rather than from the intent itself;
+          * the coherent snapshot registry (``current(now)``) — the SAME PIT-bounded mark/regime
+            view the watcher and the portfolio reducer read, so the entry lane cannot judge the
+            live premise against a frame from the decision clock's future or a stale one.
+
+        UNOBSERVED IS NOT BREACHED: a missing snapshot source, a missing symbol frame or an
+        unreadable scenario row yields ``None`` (proceed). ``entry/premise`` documents why, and
+        every fail-closed guard in this lane (kill authority, 06, the invalidation boundary, the
+        duplicate guard) is untouched by that choice.
+        """
+        if intent.premise is None:
+            return None
+        try:
+            context = self._scenario_store.read_entry_premise_context(
+                intent.scenario_id, intent.leg_id
+            )
+        except Exception as exc:  # noqa: BLE001 — an unreadable declaration is UNOBSERVED
+            # SURFACED, not swallowed (astra A7 ⑦): a debug-only line meant the one fault that
+            # silently disables this guard was invisible at the default level.
+            logger.warning(
+                "entry premise declaration unreadable intent=%s — the birth/trigger axes are "
+                "treated as UNOBSERVED for this tick (%s: %s)",
+                intent.intent_id, type(exc).__name__, exc, exc_info=True,
+            )
+            context = EntryPremiseContext(None, None, None, True, None)
+        conditions, unobserved = None, context.validation_unobserved_reason
+        observed_snapshot = None
+        if self._snapshot_source is None:
+            # NOT a successful re-validation (astra A7b S2): a lane composed without a snapshot
+            # registry never LOOKED at the persistent axis, and U3b still stamped the refresh.
+            unobserved = unobserved or "no_snapshot_source"
+        else:
+            try:
+                snapshot = self._snapshot_source.current(now).get(intent.symbol)
+            except Exception as exc:  # noqa: BLE001 — same contract as the other axis
+                logger.warning(
+                    "entry premise observation unreadable intent=%s — the persistent axis is "
+                    "treated as UNOBSERVED for this tick (%s: %s)",
+                    intent.intent_id, type(exc).__name__, exc, exc_info=True,
+                )
+                snapshot, unobserved = None, "observation_read_failed"
+            else:
+                # PIT GATE (astra A7 S0). The registry bounds the BAR watermark and the frame age,
+                # not the frame's knowledge clock — a snapshot captured AFTER ``now`` can come back
+                # and its regime would then cancel an entry decided before that frame could have
+                # been seen. Bound both clocks here, where the decision instant is known.
+                conditions, why = observable_conditions(snapshot, decision_at=now)
+                if why is None:
+                    observed_snapshot = snapshot
+                if why is not None:
+                    unobserved = unobserved or why
+                    logger.info(
+                        "entry premise observation not usable at the decision clock intent=%s "
+                        "symbol=%s now=%s (%s) — persistent axis UNOBSERVED",
+                        intent.intent_id, intent.symbol, now.isoformat(), why,
+                    )
+        # PIT GATE ON THE PROOF'S OWN KNOWLEDGE CLOCK (astra A7b S0, reproduced). The digest says
+        # WHICH question the closed-bar proof answered; ``available_at`` says WHEN we could know
+        # it. A writer may legitimately CAS a new contract whose availability lies ahead of this
+        # decision instant (``apply_leg_validation`` only forbids availability RETREATING), and
+        # U3b compared the digest anyway — cancelling a live intent for a "declaration change"
+        # that had not yet happened as far as this lane could see. Unobserved, never breached.
+        contract_digest = context.validation_contract_digest
+        available_at = context.validation_available_at
+        if (
+            contract_digest is not None
+            and isinstance(available_at, datetime)
+            and available_at > now
+        ):
+            unobserved = unobserved or (
+                f"validation_available_after_decision:{available_at.isoformat()}"
+            )
+            contract_digest = None
+            logger.info(
+                "entry premise validation contract is not yet knowable intent=%s available_at=%s "
+                "now=%s — trigger axis UNOBSERVED",
+                intent.intent_id, available_at.isoformat(), now.isoformat(),
+            )
+        # U3e STRUCTURE AXIS. Built from the SAME PIT-bounded frame the persistent axis just
+        # accepted, so the book's ``watermark`` is that frame's ``coherent_watermark`` and no
+        # second observation source is introduced. A build failure is UNOBSERVED, never a breach.
+        level_book = None
+        if observed_snapshot is not None and self._level_config is not None:
+            try:
+                level_book = build_level_book(observed_snapshot, self._level_config)
+            except Exception as exc:  # noqa: BLE001 — an unbuildable book is UNOBSERVED
+                logger.warning(
+                    "entry premise level book unbuildable intent=%s symbol=%s (%s: %s) — the "
+                    "structure axis is UNOBSERVED for this tick",
+                    intent.intent_id, intent.symbol, type(exc).__name__, exc,
+                )
+                level_book = None
+        # CLOCK RETREAT, REPORTED ON ITS OWN (astra A7d ⑥). U3d only printed the four clocks as
+        # part of a refusal line, so a decision clock that had fallen BEHIND our own durable
+        # proof — the condition the floor silently protects against — left no trace at all
+        # unless some other axis happened to break. It is an OBSERVATION, never a refusal: the
+        # clock axis judges the birth proof only (see the refusal log below for why).
+        retreat_floor = self._premise_floor(intent.intent_id, reread_durable=False)
+        if retreat_floor is not None and retreat_floor > now and (
+            self._premise_retreat_logged.get(intent.intent_id) != retreat_floor
+        ):
+            self._premise_retreat_logged[intent.intent_id] = retreat_floor
+            logger.warning(
+                "entry premise decision clock is BEHIND its durable proof intent=%s symbol=%s "
+                "durable_refresh=%s decided_at=%s birth_proof=%s — the cancellation floor holds "
+                "at the durable instant; no entry is refused on this",
+                intent.intent_id, intent.symbol, retreat_floor.isoformat(), now.isoformat(),
+                intent.premise.validated_through.isoformat(),
+            )
+        reason = premise_refusal(
+            intent.premise,
+            candidate=context.candidate,
+            conditions=conditions,
+            leg=context.leg,
+            validation_contract_digest=contract_digest,
+            decision_at=now,
+            level_book=level_book,
+            target_policy=self._structural_target_policy,
+        )
+        if reason is None and unobserved is None and conditions is not None and (
+            context.candidate is not None and context.leg is not None
+        ) and (self._level_config is None or level_book is not None):
+            # REFRESH, and ONLY after every axis was actually read against a live source (astra
+            # A7 ⑥ + A7b S2). U3b refreshed whenever nothing came back UNOBSERVED, which was also
+            # true when there was no source to read at all — so "re-validated at t" could mean
+            # "we looked at nothing at t". The instant is both kept in memory (the floor for this
+            # tick's durable stamps) and written to the intent's own durable column, so a restart
+            # does not silently rewind the proof to its publication time.
+            floor = self._premise_floor(intent.intent_id, reread_durable=False)
+            # MONOTONIC (astra A7c S0): a decision clock BEHIND a proof we already hold is a
+            # clock retreat, and a retreat must not lower the floor a later cancellation is
+            # stamped against. The cache keeps the maximum; the durable row is only touched
+            # when the instant genuinely advances, so a same-instant or retreating tick takes
+            # NO write lock at all (astra A7c S2).
+            self._premise_revalidated[intent.intent_id] = (
+                now if floor is None else max(floor, now)
+            )
+            if floor is None or now > floor:
+                # QUEUED, not written here (astra A7d §7): the tick flushes every advance in one
+                # transaction so N READY intents cost one writer lock, not N.
+                self._premise_refresh_pending[intent.intent_id] = now
+        if reason is not None:
+            # FOUR CLOCKS, ALWAYS TOGETHER (astra A7c ⑥). A clock-fault refusal is only
+            # diagnosable if an operator can see WHICH clock disagreed with which:
+            #   * ``birth_proof``      — the intent row's immutable ``validated_through``;
+            #   * ``durable_refresh``  — the LATEST re-verification we persisted for it;
+            #   * ``decided_at``       — the tick this verdict was reached on;
+            #   * ``knowledge_at``     — the execution clock the receipt will be floored to.
+            #
+            # WHICH ONE THE CLOCK AXIS JUDGES, stated because the two are not equivalent: the
+            # refusal compares the BIRTH PROOF only. An intent row claiming verification at an
+            # instant that has not happened is self-contradictory and cancelling it costs one
+            # setup. A durable refresh ahead of the decision clock means the HOST clock
+            # retreated, which is true of every live intent at once — refusing on it would turn
+            # one clock step into a book-wide supply outage, the exact failure this project has
+            # already paid for twice (E-5). The retreat is handled where it does damage instead:
+            # ``_premise_floor`` keeps the cancellation cutoff at the durable maximum so no
+            # already-executed fill is censored, and this line makes the retreat visible.
+            durable_refresh = self._premise_floor(intent.intent_id, reread_durable=True)
+            knowledge_at = self._knowledge_clock()
+            logger.info(
+                "entry premise no longer holds intent=%s symbol=%s reason=%s birth_proof=%s "
+                "durable_refresh=%s decided_at=%s knowledge_at=%s",
+                intent.intent_id, intent.symbol, reason,
+                intent.premise.validated_through.isoformat(),
+                "none" if durable_refresh is None else durable_refresh.isoformat(),
+                now.isoformat(),
+                knowledge_at.isoformat() if isinstance(knowledge_at, datetime) else "unreadable",
+            )
+        return reason
+
+    def _flush_premise_refreshes(self) -> None:
+        """Commit this tick's premise refreshes in one transaction, and measure it.
+
+        Instrumented because the reviewer's objection was about CONTENTION, not correctness: a
+        latency line and an explicit failure line are what make "one lock per tick" checkable
+        in the live log instead of asserted here. A failure is never permission — the in-memory
+        floor still holds for this process and the next tick re-queues the advance.
+        """
+        pending, self._premise_refresh_pending = self._premise_refresh_pending, {}
+        if not pending:
+            return
+        started = time.perf_counter()
+        try:
+            advanced = self._scenario_store.record_premise_revalidations(pending)
+        except Exception as exc:  # noqa: BLE001 — evidence, never permission
+            logger.warning(
+                "entry premise refresh batch failed intents=%d elapsed_ms=%.1f (%s: %s) — the "
+                "in-memory floors still hold and the next tick retries",
+                len(pending), (time.perf_counter() - started) * 1000.0,
+                type(exc).__name__, exc,
+            )
+            return
+        logger.debug(
+            "entry premise refresh batch intents=%d advanced=%d elapsed_ms=%.1f",
+            len(pending), advanced, (time.perf_counter() - started) * 1000.0,
+        )
+
+    def _premise_floor(
+        self, intent_id: str, *, reread_durable: bool
+    ) -> Optional[datetime]:
+        """The last instant this intent's premises are KNOWN to have held.
+
+        THE S0 THIS CLOSES (astra A7c, reproduced with a real store and a real registry). U3c
+        consulted the durable column only when the process-local cache was EMPTY, so a
+        backwards host-clock step across a restart produced this:
+
+          * ``T+60s`` verified -> durable = ``T+60s``;
+          * clock steps back, process restarts (the cache is gone, and ``RuntimeTicks.
+            _monotonic_now`` only protects WITHIN one process);
+          * ``T+55s`` verified -> the SQL refuses the retreat, but the CACHE was overwritten
+            with 55;
+          * ``T+56s`` regime flip -> the cache is non-empty, so durable 60 is never read and
+            the cancel cutoff is latched at 56 — censoring a ``T+58s`` fill that had already
+            happened (0 filled against 0.4 with the durable floor).
+
+        The floor is therefore ``max(cache, durable)`` and the cache is written back with that
+        maximum, so it can never REGRESS below a durable fact once this process has seen it.
+
+        ``reread_durable`` is a cost dial, not a correctness one: the cancel path passes True
+        (a handful of reads, and that floor becomes a tape cutoff), the per-tick refresh path
+        passes False and reads durably once per intent per process.
+        """
+        cached = self._premise_revalidated.get(intent_id)
+        if not reread_durable and intent_id in self._premise_durable_seen:
+            return cached
+        try:
+            stored = self._scenario_store.read_premise_revalidation(intent_id)
+        except Exception as exc:  # noqa: BLE001 — an unreadable floor is simply no new floor
+            logger.warning(
+                "entry premise revalidation unreadable intent=%s (%s: %s) — the cached floor "
+                "is used alone this tick",
+                intent_id, type(exc).__name__, exc,
+            )
+            return cached
+        self._premise_durable_seen.add(intent_id)
+        if stored is None:
+            return cached
+        floor = stored if cached is None else max(cached, stored)
+        self._premise_revalidated[intent_id] = floor
+        return floor
+
+    def _premise_receipt_clock(self, intent: EntryIntent, now: datetime) -> datetime:
+        """The knowledge clock a premise disposition may be stamped with (astra A7 / A7b S0).
+
+        A cancellation may never be recorded EARLIER than the evidence it rests on, so the stamp
+        is floored at every instant that evidence is known to have existed. Same floor idiom the
+        scenario/effect receipts use for their own seals.
+
+        THE EXECUTION KNOWLEDGE CLOCK IS PART OF THAT FLOOR. U3b floored only on the intent's own
+        proof instants and left the tick clock to win, so the reviewer's maker construction
+        (tick ``t``, an observable RANGE frame at ``t``, an execution knowledge clock of
+        ``t+10s``) recorded ``cancel_requested_at = t`` — TEN SECONDS BEFORE the lane decided
+        anything. That is not merely a cosmetic timestamp: ``effect_store.cancel_passive_order``
+        latches it as the tape CUTOFF, so a fill that really happened inside that window would be
+        censored by a cancellation that had not been decided yet. A cancellation is permission to
+        stop, never a retroactive rewrite of the tape — the same sentence the declaration branch
+        of ``_cancel_working_passive`` already states for its own reasons.
+        """
+        # ALWAYS the max of cache and durable here (astra A7c S0): this floor becomes the
+        # cancellation's tape cutoff, so it may not be one instant later than the evidence.
+        floor = self._premise_floor(intent.intent_id, reread_durable=True)
+        if intent.premise is not None and intent.premise.validated_through <= now:
+            floor = max(floor, intent.premise.validated_through) if floor else (
+                intent.premise.validated_through
+            )
+        knowledge_now = self._knowledge_clock()
+        if not isinstance(knowledge_now, datetime) or knowledge_now.tzinfo is None or (
+            knowledge_now.utcoffset() is None
+        ):
+            raise ValueError("premise cancellation requires an aware knowledge clock")
+        floor = knowledge_now if floor is None else max(floor, knowledge_now)
+        return max(now, floor)
+
     def _intent_refusal(
         self, intent: EntryIntent, now: datetime
     ) -> Optional[Tuple[str, EntryEventType]]:
@@ -2350,6 +2942,16 @@ class EntryExecutionPipeline:
                 return "intent_invalidated", EntryEventType.INVALIDATED
             if stored_leg.runtime.state is LegState.EXPIRED:
                 return "intent_expired", EntryEventType.EXPIRED
+        # U3, AFTER the durable terminal read (safety REFUTE S2-7, 2026-09-13). A premise breach
+        # resolves as RISK_DENIED, and ``reduce_leg`` has no INVALIDATED/EXPIRED -> RISK_DENIED
+        # transition — so checking it FIRST made an already-invalidated leg with a live READY
+        # intent raise ``illegal leg transition`` inside ``resolve_intent`` every tick, leaving
+        # the intent unconsumed forever. Closed-bar structural truth also outranks this axis by
+        # the same rule the docstring above states for the quote-flicker case: a durable
+        # INVALIDATED fact must keep its own label in the causal journal.
+        premise_reason = self._premise_refusal(intent, now)
+        if premise_reason is not None:
+            return premise_reason, EntryEventType.RISK_DENIED
         try:
             quote = self._book_source.book_ticker(intent.symbol)
         except Exception:  # noqa: BLE001 — 관측 실패는 무효화 판정이 아니다
@@ -2384,10 +2986,13 @@ class EntryExecutionPipeline:
         cancel/fill race 보수 계약: 이 시점까지 durable 로 기록된 체결은 전부 유효하다
         (drive A 단계가 tape 를 먼저 반영) — 취소가 그것을 되돌리지 않는다."""
         client_order_id = projection.client_order_id
-        if reason in (
-            "intent_semantic_stale", "entry_declaration_unsealed", "entry_declaration_clock_stale",
-            "entry_declaration_invalid",
-        ):
+        if is_premise_refusal(reason):
+            # SAME RULE, SAME REASON (astra A7b S0). A premise breach is permission to stop, not a
+            # retroactive tape cutoff — U3b left premise reasons on the tick clock, which latched
+            # ``cancel_requested_at`` BEFORE the lane had the knowledge it cancelled on. The
+            # premise clock also carries this intent's proof floors, so it is used whole.
+            now = self._premise_receipt_clock(intent, now)
+        elif reason in _DECLARATION_CANCEL_REASONS:
             # A declaration is permission to request cancellation, not a retroactive tape cutoff.
             # Re-read the execution clock after the durable guard and retain any earlier latch.
             requested_now = self._knowledge_clock()
@@ -2446,14 +3051,18 @@ class EntryExecutionPipeline:
         self._effect_store.abandon_working_passive_entry(
             cancel_event, now, lease, reason=reason
         )
-        event_kind = (
-            EntryEventType.INVALIDATED
-            if "invalidat" in reason
-            else EntryEventType.EXPIRED
-            if "expir" in reason
-            else EntryEventType.RISK_DENIED
+        # EXPLICIT MAPPING, not a substring search (astra A7 S1, reproduced). The pending lane
+        # classified its terminal by ``"invalidat" in reason`` — and ``premise_invalidated:...``
+        # contains that substring, so a premise cancellation was journalled as a STRUCTURAL
+        # closed-bar INVALIDATED (the fresh lane records the same cause as RISK_DENIED), and the
+        # reason was not passed on at all, so ``read_leg_disposition_reasons`` came back empty.
+        # One classifier now owns the mapping for every lane, keyed on the refusal's own kind.
+        self._resolve_zero_exposure_intent(
+            intent,
+            self._premise_receipt_clock(intent, now),
+            event_kind=refusal_event_kind(reason),
+            reason=reason,
         )
-        self._resolve_zero_exposure_intent(intent, now, event_kind=event_kind)
 
     def _settle_terminal_passive(
         self,
@@ -2490,18 +3099,18 @@ class EntryExecutionPipeline:
                 )
                 if outcome is not None:
                     return outcome
+            disposition = self._terminal_disposition_reason(refused_reason, reason)
             self._abandon_zero_fill_passive(
-                intent,
-                projection,
-                row,
-                lease,
-                now,
-                reason=refused_reason or f"passive_{reason}",
+                intent, projection, row, lease, now, reason=disposition,
             )
+            # A genuine unfilled expiry stays ZERO_FILL; a PREMISE refusal reports the class
+            # its durable receipt was written with (astra A7c S2) — a fallback premise refusal
+            # used to write leg RISK_DENIED and report ``claim_denied``. Non-premise refusals
+            # keep the claim-lifecycle counter they have always had.
             return (
                 EntryExecutionOutcome.ZERO_FILL
                 if reason == "expired" and refused_reason is None
-                else EntryExecutionOutcome.CLAIM_DENIED
+                else self._refusal_outcome(reason=disposition)
             )
         # partial terminal — 잔여 fallback(만료·1회 한정) 또는 잔여 정산.
         if (
@@ -2520,6 +3129,22 @@ class EntryExecutionPipeline:
         )
         self._scenario_store.mark_consumed(intent.intent_id)
         return EntryExecutionOutcome.PARTIALLY_FILLED
+
+    @staticmethod
+    def _terminal_disposition_reason(
+        refused_reason: Optional[str], terminal_reason: str
+    ) -> str:
+        """The durable cause a zero-fill terminal is recorded under (astra A7b S1).
+
+        ``refused_reason`` is this tick's own refusal; otherwise the durable passive row's
+        terminal reason is composed into the lane's ``passive_<...>`` vocabulary. When either
+        WRAPS a premise verdict — which is exactly what a crash between the cancel commit and the
+        scenario resolve replays, as ``passive_canceled:premise_invalidated:...`` — the verdict
+        itself is recorded, so the crash path and the uninterrupted path leave BYTE-IDENTICAL
+        dispositions and learning cannot tell them apart.
+        """
+        composed = refused_reason or f"passive_{terminal_reason}"
+        return premise_refusal_within(composed) or composed
 
     def _sized_execution_plan(
         self, intent: EntryIntent, depth: OrderBookSnapshot, quantity: float, region, now: datetime,
@@ -2764,8 +3389,23 @@ class EntryExecutionPipeline:
             return None
         if self._effect_store.reverify_working_entry(client_order_id, now) is not None:
             return None
-        if self._intent_refusal(intent, now) is not None:
-            return None
+        fallback_refusal = self._intent_refusal(intent, now)
+        if fallback_refusal is not None:
+            logger.info(
+                "taker fallback declined intent=%s symbol=%s reason=%s",
+                intent.intent_id, intent.symbol, fallback_refusal[0],
+            )
+            # The DECISION (decline the fallback) was always right; the REASON used to be dropped
+            # on the floor. U3b only LOGGED it and still returned ``None``, so the caller settled
+            # the expired maker under the generic ``passive_expired`` / EXPIRED terminal and the
+            # leg's durable receipt never learned that a PREMISE cancelled this entry (astra A7b
+            # S1, reproduced with a real store). It now settles through the very same seam the
+            # fill-time gate refusal already uses: ``refused_reason`` both records the cause and
+            # disables fallback re-entry, so this cannot recurse.
+            return self._settle_terminal_passive(
+                intent, projection, row, lease, now,
+                refused_reason=fallback_refusal[0],
+            )
         residual = (
             projection.requested_quantity - projection.cumulative_filled_quantity
         )

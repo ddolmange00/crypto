@@ -2127,19 +2127,71 @@ def reconcile_exposure_target(
     # subtract roundoff steps; the economic lot/cost floor remains caller-owned.
     tolerance = (0.0 if emergency or desired is None else 4 * max(
         math.ulp(value) for value in (filled, desired, increase_pending, reduce_pending)))
+    # DEADBAND BEFORE CANCELLATION (A1 finding 10, 2026-09-13). The ordinary rebalance floor
+    # used to be applied only to the increase/reduce AMOUNT at the very bottom of this reducer,
+    # while the cancel loop below ran FIRST and unconditionally. So an ordinary target drift
+    # SMALLER than the floor - the drift this parent has already declared not worth trading -
+    # still killed a live, fully-authorised increase order for its whole remaining size, and
+    # returned ``cancel_confirmation_pending`` (no increase, no reduce) for that tick.
+    # Counter-example, floor 5: target 40, filled 39, a working increase of 2. Headroom is 1,
+    # so the order over-shoots by 1 and the loop cancelled all 2 - even though the post-fill
+    # position (41) is inside the very band the floor declares acceptable, and the
+    # bottom-of-function floor would have refused to trade that same 1 back.
+    #
+    # The floor is therefore evaluated on the parent's PROJECTED position (what it will hold
+    # once every pending order settles) BEFORE any cancellation is generated. Inside the band:
+    # no cancel, no increase, no reduce - the honest "below_rebalance_cost_or_lot_floor". The
+    # tolerance lower bound keeps a pure float-roundoff drift on its existing
+    # ``target_already_committed`` path rather than relabelling it.
+    #
+    # RISK LIMITS ARE NOT DEADBANDED, and the band only ever suppresses SMALL work (safety
+    # REFUTE S1-3, 2026-09-13 — the first cut gated on the NET projection alone and two
+    # counter-examples broke it):
+    #   * ``desired > 0`` — a target of ZERO is a flatten instruction, not a rebalance. With
+    #     ``desired=0, filled=3, reduce 3, increase 2, floor 5`` the net projection is 2, inside
+    #     the band — yet ``terminal_close`` is False (a reduce is already pending, see
+    #     ``manage/lifecycle``) so the floor is live, and the net test would have kept a working
+    #     risk-INCREASING order against a zero target. A zero target always reaches the loop.
+    #   * ``increase_pending <= floor and reduce_pending <= floor`` — two LARGE opposing orders
+    #     can net to a tiny drift (``filled 100, desired 100, increase 50, reduce 48``) while
+    #     being exactly the churn the loop exists to cancel, and between their fills the parent
+    #     would hold 150 against a target of 100. Only orders that are themselves inside the
+    #     band may be left alone.
+    # ``emergency`` excludes itself as it already does at the floor below; a ``terminal_close``
+    # supplies ``floor=0`` and a caller with no floor keeps byte-identical behaviour, because
+    # ``floor > 0`` gates the whole branch.
+    #
+    # DORMANT IN THE CURRENT LIVE COMPOSITION, stated rather than implied (quant REFUTE F-0,
+    # 2026-09-13): no production caller supplies a positive floor today —
+    # ``app/manage_execution`` calls ``CampaignManagementJournal.capture`` without
+    # ``rebalance_floor_notional_usdt``, so the parameter's ``0.0`` default rides
+    # ``TradeCampaignView`` into ``manage/lifecycle`` and this whole branch is unreachable live.
+    # The ordering defect it fixes is real in the function's contract and fires the moment a floor
+    # is wired; the floor VALUE itself is a lot/tick + turnover-cost policy decision with a
+    # measured basis, which is not this slice's to invent (0-A).
+    projected = filled + increase_pending - reduce_pending
+    drift = None if desired is None else projected - desired
+    inside_deadband = (
+        not emergency and drift is not None and desired > 0 and floor > 0
+        and tolerance < abs(drift) < floor
+        and increase_pending <= floor and reduce_pending <= floor
+    )
     cancels = []
-    for order in orders:
-        conflict = (desired is not None and (
-            (order.kind == "increase" and increase_pending - max(0.0, desired - filled) > tolerance)
-            or (order.kind == "reduce" and not emergency
-                and reduce_pending - max(0.0, filled - desired) > tolerance)))
-        if conflict:
-            request = _exposure_digest({"parent": target.parent_key, "revision": target.decision_revision,
-                                       "binding": target.binding_digest, "order_id": order.order_id, "action": "cancel"})
-            cancels.append((order.order_id, "exposure-cancel-" + request))
+    if not inside_deadband:
+        for order in orders:
+            conflict = (desired is not None and (
+                (order.kind == "increase" and increase_pending - max(0.0, desired - filled) > tolerance)
+                or (order.kind == "reduce" and not emergency
+                    and reduce_pending - max(0.0, filled - desired) > tolerance)))
+            if conflict:
+                request = _exposure_digest({"parent": target.parent_key, "revision": target.decision_revision,
+                                           "binding": target.binding_digest, "order_id": order.order_id, "action": "cancel"})
+                cancels.append((order.order_id, "exposure-cancel-" + request))
     increase = reduce = 0.0
     if desired is None:
         reason = "target_unavailable"
+    elif inside_deadband:
+        reason = "below_rebalance_cost_or_lot_floor"
     elif emergency:
         reduce = max(0.0, filled - reduce_pending)
         reason = "emergency_reduce" if reduce else "protection_already_pending"

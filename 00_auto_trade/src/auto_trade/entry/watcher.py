@@ -19,6 +19,7 @@ from auto_trade.entry.lifecycle import (
     can_publish_setup_terminal,
 )
 from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
+from auto_trade.entry.premise import build_premise_set
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
 from auto_trade.observe.health import DataHealthState
 from auto_trade.observe.models import SymbolSnapshot
@@ -231,11 +232,14 @@ def watch_leg(
     # funding-dislocation fade can never fire while DERIVATIVE_DISLOCATION is on) and make the
     # 04 declaration unreachable. Removing the duplicate keeps one owner per decision.
     #
-    # Residual, bounded and deliberate: an overlay that switches ON after materialization is no
-    # longer re-checked for a strategy that did not declare it. The exposure is capped by the
-    # scenario TTL (``scenario.expires_at``, enforced above), and closing it properly requires
-    # persisting the blueprint's declaration onto the stored scenario — a store/wiring change
-    # outside this lane.
+    # CLOSED BY U3 (2026-09-13) — the residual this comment used to record ("an overlay that
+    # switches ON after materialization is no longer re-checked for a strategy that did not
+    # declare it") is now covered by the PERSISTENT premise axis: the intent emitted below
+    # carries the gating-overlay SET and the primary regime observed at this instant, and the
+    # order lane refuses it at every later stage if a gating overlay appeared (or the regime
+    # flipped) since. That is NOT the blanket veto this lane correctly refuses — a strategy
+    # whose thesis IS an overlay was triggered inside it, so that overlay is part of its own
+    # premise and can never breach it. See ``entry/premise``.
 
     try:
         if validation_unavailable:
@@ -410,6 +414,20 @@ def watch_leg(
             regime=snapshot.market_conditions.primary_regime.value,
             side=scenario.side,
             style=scenario.style,
+        ),
+        # U3: bind the three premises to THIS decision instant. ``decision_at`` (not
+        # ``snapshot.captured_at``) is the knowledge clock every other fact on this intent is
+        # stamped with, so ``validated_through`` cannot claim an earlier proof than the
+        # evidence it rode.
+        premise=build_premise_set(
+            scenario,
+            leg,
+            snapshot.market_conditions,
+            confirmed_beyond_band=assessment.confirmed_beyond_band,
+            validation_contract_digest=(
+                None if validation is None else validation.cursor.contract_digest
+            ),
+            validated_through=decision_at,
         ),
     )
     return WatchResult(

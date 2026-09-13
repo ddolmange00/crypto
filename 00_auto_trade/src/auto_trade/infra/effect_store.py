@@ -6691,6 +6691,34 @@ class SqliteEffectStore:
             ).fetchall()
         return frozenset(row["intent_id"] for row in rows)
 
+    def intent_ids_with_unfinished_denial(self) -> "frozenset[str]":
+        """Intent ids whose effect was DENIED with a reason the scenario leg never received.
+
+        READ-ONLY reaper input (astra A7d S1). ``abandon_working_passive_entry`` /
+        ``resume_entry_or_abandon`` deny the outbox and record WHY in one transaction, and the
+        scenario resolve is a SECOND transaction — a crash in between leaves the durable cause
+        here and the leg still READY. If TTL passes before the next tick, the reaper takes that
+        intent and the leg is journalled EXPIRED with no reason, converting a premise
+        cancellation into an expiry. Preserving these ids for exactly one tick lets the ordinary
+        drive path record the durable disposition first; it retires in that same tick.
+
+        The reservation is the id carrier (same join as
+        :meth:`intent_ids_with_unsettled_passive`) and it is RELEASED by the denial, which is
+        precisely why the existing keep-sets miss these rows.
+        """
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT r.intent_id
+                FROM risk_reservations r
+                JOIN effect_approvals a ON a.reservation_id = r.reservation_id
+                JOIN effect_outbox o ON o.approval_id = a.approval_id
+                WHERE o.state = ? AND o.reason IS NOT NULL AND o.reason <> ''
+                """,
+                (EffectState.DENIED.value,),
+            ).fetchall()
+        return frozenset(row["intent_id"] for row in rows)
+
     def read_open_protective_positions(self) -> tuple[OpenProtectedPosition, ...]:
         """Open (FILLED/PARTIALLY) entries with their live CONTRACT_PRICE protective bracket.
 
@@ -8587,6 +8615,24 @@ class SqliteEffectStore:
                 (client_order_id,),
             ).fetchone()
         return None if row is None else EffectState(row["state"])
+
+    def read_outbox_reason(self, client_order_id: str) -> "str | None":
+        """The durable reason an effect outbox row carries (None if never prepared/denied).
+
+        READ-ONLY companion to :meth:`outbox_state`, added for the entry lane's crash recovery
+        (astra A7c S1). ``abandon_working_passive_entry`` already writes the refusal into
+        ``effect_outbox.reason`` in the same transaction that denies the effect, so after a
+        crash between that commit and the scenario resolve the CAUSE is durable — the passive
+        row's own terminal reason is the VENUE's (``expired``), not the lane's. Without this
+        accessor the recovery had to fall back on the venue reason and recorded a
+        premise-cancelled entry as a plain expiry.
+        """
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT reason FROM effect_outbox WHERE client_order_id = ?",
+                (client_order_id,),
+            ).fetchone()
+        return None if row is None else row["reason"]
 
     def resolve_add_attempt_client_order_id(
         self,

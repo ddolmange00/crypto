@@ -54,7 +54,12 @@ from auto_trade.entry.lifecycle import (
     LegState,
     reduce_leg,
 )
-from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
+from auto_trade.entry.models import (
+    EntryIntent,
+    PremiseSet,
+    TriggerEvidence,
+    ValidationCursor,
+)
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
 from auto_trade.infra.visibility_clock import (
     CLOCK_TIEBREAK_TOLERANCE_SECONDS,
@@ -86,6 +91,27 @@ from auto_trade.scenario.models import (
 from auto_trade.strategy.models import Side
 
 _LOG = logging.getLogger(__name__)
+
+
+#: The seal-only invariant for ``scenario_leg_runtime_receipts_v1``, as ONE definition applied
+#: to fresh and migrated databases alike (astra A7 S2). The receipt is permanent evidence: after
+#: it exists, the ONLY legal UPDATE is its first visibility seal, and every other column —
+#: including the U3 ``disposition_reason`` that carries the durable WHY — must be unchanged by
+#: that statement. It is (re)created from here in ``_migrate_setup_columns`` rather than with
+#: ``CREATE TRIGGER IF NOT EXISTS`` in the schema script, because that form silently keeps an
+#: OLDER trigger on an existing database and would leave live DBs with a weaker invariant than
+#: freshly created ones.
+_LEG_RUNTIME_RECEIPT_SEAL_ONLY_SQL = """
+CREATE TRIGGER leg_runtime_receipt_seal_only
+BEFORE UPDATE ON scenario_leg_runtime_receipts_v1
+WHEN OLD.visible_at_us IS NOT NULL OR NEW.visible_at_us IS NULL
+    OR NEW.scenario_id IS NOT OLD.scenario_id OR NEW.leg_id IS NOT OLD.leg_id
+    OR NEW.revision IS NOT OLD.revision OR NEW.runtime_json IS NOT OLD.runtime_json
+    OR NEW.runtime_digest IS NOT OLD.runtime_digest OR NEW.written_at_us IS NOT OLD.written_at_us
+    OR NEW.schema_version IS NOT OLD.schema_version
+    OR NEW.disposition_reason IS NOT OLD.disposition_reason
+BEGIN SELECT RAISE(ABORT, 'leg runtime receipt permits only its first seal'); END;
+"""
 
 
 STATUS_ACTIVE = "active"
@@ -731,6 +757,7 @@ def _trigger_evidence_from(payload: dict) -> TriggerEvidence:
 
 
 def _intent_payload(intent: EntryIntent) -> dict:
+    premise = _premise_payload(intent.premise)
     return {
         "intent_id": intent.intent_id,
         "payload_digest": intent.payload_digest,
@@ -758,7 +785,46 @@ def _intent_payload(intent: EntryIntent) -> dict:
         "created_at": intent.created_at.isoformat(),
         "expires_at": intent.expires_at.isoformat(),
         "execution_preference": intent.execution_preference.value,
+        # U3 premise binding, emitted ONLY when present (safety REFUTE S2-5, 2026-09-13).
+        # ``serialize_intent`` output is compared BYTE-FOR-BYTE against stored rows in three
+        # places (``_entry_evidence_pair``, the archived-payload equality and the outbox conflict
+        # check), so unconditionally adding ``"premise": null`` would make every PRE-U3 stored
+        # intent fail its own re-derivation after the upgrade — a permanent rollback for that
+        # intent id. Omitting the key keeps a premise-less intent byte-identical to what it was.
+        **({"premise": premise} if premise is not None else {}),
     }
+
+
+def _premise_payload(premise: Optional[PremiseSet]) -> Optional[dict]:
+    if premise is None:
+        return None
+    return {
+        "birth_digest": premise.birth_digest,
+        "persistent_digest": premise.persistent_digest,
+        "trigger_digest": premise.trigger_digest,
+        "validated_through": premise.validated_through.isoformat(),
+        "semantic_revision": premise.semantic_revision,
+        "primary_regime": premise.primary_regime,
+        "gating_overlays": sorted(premise.gating_overlays),
+        "confirmed_beyond_band_claim": premise.confirmed_beyond_band_claim,
+        "validation_contract": premise.validation_contract,
+    }
+
+
+def _premise_from(payload: Optional[dict]) -> Optional[PremiseSet]:
+    if payload is None:
+        return None
+    return PremiseSet(
+        birth_digest=payload["birth_digest"],
+        persistent_digest=payload["persistent_digest"],
+        trigger_digest=payload["trigger_digest"],
+        validated_through=datetime.fromisoformat(payload["validated_through"]),
+        semantic_revision=payload["semantic_revision"],
+        primary_regime=payload["primary_regime"],
+        gating_overlays=frozenset(payload["gating_overlays"]),
+        confirmed_beyond_band_claim=bool(payload.get("confirmed_beyond_band_claim", False)),
+        validation_contract=payload.get("validation_contract"),
+    )
 
 
 def serialize_intent(intent: EntryIntent) -> str:
@@ -802,6 +868,9 @@ def deserialize_intent(encoded: str) -> EntryIntent:
                 EntryExecutionPreference.AGGRESSIVE_REQUIRED.value,
             )
         ),
+        # 구 저장 intent 에는 키가 없다 → premise 없음 → 진입 레인은 그 행에 대해 U3 이전과
+        # 동일하게 동작한다(업그레이드 경계가 살아 있는 intent 를 은퇴시키지 않는다).
+        premise=_premise_from(payload.get("premise")),
     )
 
 
@@ -820,6 +889,33 @@ class StoredLeg:
 class StoredScenario:
     candidate: ScenarioCandidate
     legs: Tuple[StoredLeg, ...]
+
+
+@dataclass(frozen=True)
+class EntryPremiseContext:
+    """The CURRENT durable declaration an intent's premise is re-checked against (U3).
+
+    One primary-key read per lookup, the same shape as :meth:`read_charter_spec`. Every field
+    is ``Optional`` because "absent" is a legitimate answer the entry lane reads as UNOBSERVED
+    (never as a breach) — see ``entry/premise`` for why absence must not cancel an intent.
+    """
+
+    candidate: Optional[ScenarioCandidate]
+    leg: Optional[LegSpec]
+    validation_contract_digest: Optional[str]
+    #: Whether the validation contract was actually OBSERVABLE. ``False`` = the row exists but
+    #: could not be read (malformed JSON / decode failure), which is a fact about our storage and
+    #: NOT evidence that the strategy changed its question (astra A7 S2). ``True`` with a ``None``
+    #: digest = the leg genuinely carries no closed-bar proof.
+    validation_observed: bool = True
+    #: Why the contract could not be observed, for the log. ``None`` when it was.
+    validation_unobserved_reason: Optional[str] = None
+    #: The validation cursor's KNOWLEDGE clock — when that proof became available to us, never
+    #: bar time (``entry/models.ValidationCursor``: "Availability is a knowledge clock"). The
+    #: digest alone is not PIT: a writer may CAS a new contract whose ``available_at`` is in the
+    #: decision's future, and judging the trigger axis against it cancels an entry on knowledge
+    #: the lane could not have had (astra A7b S0). ``None`` = no cursor to bound.
+    validation_available_at: Optional[datetime] = None
 
 
 def _require_aware(value: datetime, name: str) -> None:
@@ -939,6 +1035,13 @@ def _entry_evidence_pair(candidate_json: str, intent_json: str) -> tuple[Scenari
     expected = build_entry_intent(
         candidate, leg, intent.trigger_evidence,
         decision_id=intent.decision_id, cell_key=intent.cell_key,
+        # CARRIED, like ``trigger_evidence`` / ``cell_key`` above: all three are point-in-time
+        # OBSERVATIONS the watcher made on the trigger frame, and that frame is long gone by the
+        # time this row is validated — none of them can be re-derived from the candidate. The
+        # identity this check owns is "the candidate and the intent describe the same leg of the
+        # same setup"; the premise's own integrity is owned by the re-check that consumes it
+        # (``entry/premise``), which compares it against the CURRENT declaration and observation.
+        premise=intent.premise,
     )
     if serialize_intent(expected) != intent_json:
         raise ValueError("entry evidence candidate/intent payload digest conflict")
@@ -1280,8 +1383,9 @@ class SqliteScenarioStore:
         self._pool.close()
 
     def _record_leg_runtime_receipt(
-        self, connection: sqlite3.Connection, runtime: LegRuntime, *, written_at: Optional[datetime] = None,
-    ) -> Optional[int]:
+        self, connection: sqlite3.Connection, runtime: LegRuntime, *,
+        written_at: Optional[datetime] = None, disposition_reason: Optional[str] = None,
+    ) -> Tuple[Optional[int], Optional[int]]:
         """Append only after the original runtime INSERT/CAS wins, in that same TX.
 
         Returns the physical clock this write actually observed, or ``None`` when the exact
@@ -1319,9 +1423,11 @@ class SqliteScenarioStore:
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
         attest_visibility_clock(connection, "scenario_leg_runtime", observed / 1e6)  # RAW
         connection.execute("""INSERT INTO scenario_leg_runtime_receipts_v1
-            (scenario_id,leg_id,revision,runtime_json,runtime_digest,written_at_us,visible_at_us,schema_version)
-            VALUES (?,?,?,?,?,?,NULL,1)""",
-            (runtime.scenario_id, runtime.leg_id, runtime.revision, encoded, digest, written))
+            (scenario_id,leg_id,revision,runtime_json,runtime_digest,written_at_us,visible_at_us,
+             schema_version,disposition_reason)
+            VALUES (?,?,?,?,?,?,NULL,1,?)""",
+            (runtime.scenario_id, runtime.leg_id, runtime.revision, encoded, digest, written,
+             None if disposition_reason is None else str(disposition_reason)[:256]))
         # (stored stamp, raw observation). The caller records its own evidence alongside this
         # receipt, so it needs the SAME floored stamp — returning the raw observation made
         # ``apply_leg_event`` refuse its own write for predating the event it had just floored past
@@ -1423,6 +1529,12 @@ class SqliteScenarioStore:
                     visible_at_us INTEGER CHECK(visible_at_us IS NULL OR
                         (typeof(visible_at_us)='integer' AND visible_at_us>=written_at_us)),
                     schema_version INTEGER NOT NULL DEFAULT 1 CHECK(schema_version=1),
+                    -- U3: WHY this revision happened, when the writer knows it (today: the
+                    -- premise axis that cancelled an intent — ``premise_invalidated:<axis>:<detail>``).
+                    -- NULL on every other transition and on every pre-U3 row. Additive and
+                    -- nullable on purpose: the receipt's IDENTITY stays ``runtime_json``, so a
+                    -- replay of the same revision is still the exact no-op it was.
+                    disposition_reason TEXT,
                     PRIMARY KEY (scenario_id,leg_id,revision)
                 );
                 CREATE INDEX IF NOT EXISTS idx_leg_runtime_receipts_pending
@@ -1435,14 +1547,6 @@ class SqliteScenarioStore:
                 CREATE TRIGGER IF NOT EXISTS leg_runtime_receipt_no_delete
                 BEFORE DELETE ON scenario_leg_runtime_receipts_v1
                 BEGIN SELECT RAISE(ABORT, 'leg runtime receipts are permanent'); END;
-                CREATE TRIGGER IF NOT EXISTS leg_runtime_receipt_seal_only
-                BEFORE UPDATE ON scenario_leg_runtime_receipts_v1
-                WHEN OLD.visible_at_us IS NOT NULL OR NEW.visible_at_us IS NULL
-                    OR NEW.scenario_id IS NOT OLD.scenario_id OR NEW.leg_id IS NOT OLD.leg_id
-                    OR NEW.revision IS NOT OLD.revision OR NEW.runtime_json IS NOT OLD.runtime_json
-                    OR NEW.runtime_digest IS NOT OLD.runtime_digest OR NEW.written_at_us IS NOT OLD.written_at_us
-                    OR NEW.schema_version IS NOT OLD.schema_version
-                BEGIN SELECT RAISE(ABORT, 'leg runtime receipt permits only its first seal'); END;
                 CREATE TABLE IF NOT EXISTS intents (
                     intent_id TEXT PRIMARY KEY,
                     intent_json TEXT NOT NULL,
@@ -1454,7 +1558,12 @@ class SqliteScenarioStore:
                     -- lane to bound 06's sizing. NULL = admitted with no allocation context.
                     allocation_version TEXT,
                     distribution_digest TEXT,
-                    allocated_r REAL
+                    allocated_r REAL,
+                    -- U3: the last instant every premise axis was RE-VERIFIED against live
+                    -- sources (never the publication time). Deliberately not inside
+                    -- ``intent_json``: that payload is digest-compared by the entry evidence
+                    -- pair and must stay byte-stable for the life of the intent.
+                    premise_validated_through TEXT
                 );
                 -- Independent retention: no foreign key/cascade to the reapable source tables.
                 CREATE TABLE IF NOT EXISTS entry_evidence (
@@ -1671,11 +1780,50 @@ class SqliteScenarioStore:
             ("allocation_version", "TEXT"),
             ("distribution_digest", "TEXT"),
             ("allocated_r", "REAL"),
+            # U3 (astra A7b S2): the last instant at which ALL THREE premise axes were actually
+            # re-verified against live sources. Additive and SEPARATE from ``intent_json`` on
+            # purpose — the intent payload is the signed declaration whose digest the entry
+            # evidence pair byte-compares, so a per-tick refresh may never be written into it.
+            # Legacy rows stay NULL = "never re-verified since it was published".
+            ("premise_validated_through", "TEXT"),
         ):
             if column not in intent_columns:
                 connection.execute(
                     f"ALTER TABLE intents ADD COLUMN {column} {sql_type}"
                 )
+        # U3: the durable reason a leg revision was written (see the receipt DDL). Additive;
+        # legacy rows stay NULL, which reads as "no recorded reason".
+        receipt_columns = {
+            row[1] for row in connection.execute(
+                "PRAGMA table_info(scenario_leg_runtime_receipts_v1)"
+            ).fetchall()
+        }
+        if receipt_columns and "disposition_reason" not in receipt_columns:
+            connection.execute(
+                "ALTER TABLE scenario_leg_runtime_receipts_v1 ADD COLUMN disposition_reason TEXT"
+            )
+        if receipt_columns:  # always true once the table exists (fresh and migrated alike)
+            # SEAL-ONLY INVARIANT, RE-ASSERTED (astra A7 S2, reproduced on a fresh AND a migrated
+            # DB): the trigger enumerates every receipt column it forbids changing, and the new
+            # ``disposition_reason`` was not in that list — so a single UPDATE could rewrite the
+            # durable WHY while performing the first ``visible_at_us`` seal. ``CREATE TRIGGER IF
+            # NOT EXISTS`` cannot amend a trigger that already exists, and leaving the fresh path
+            # to carry a stricter rule than every live DB is precisely the drift this project
+            # warns about — so the trigger is recreated from the single definition above.
+            #
+            # ONLY WHEN IT IS ACTUALLY STALE. Reopening this store is a READ: an existing test
+            # dumps the database before and after a reopen and requires them byte-identical
+            # (``test_validation_unknown_reads_preserve_runtime_ready_and_allow_explicit_repair``),
+            # and an unconditional DROP/CREATE rewrites ``sqlite_master`` on every single open.
+            # Comparing the stored trigger text first makes the upgrade a one-time migration and
+            # every later open a genuine no-op.
+            current = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' "
+                "AND name='leg_runtime_receipt_seal_only'"
+            ).fetchone()
+            if current is None or "disposition_reason" not in (current[0] or ""):
+                connection.execute("DROP TRIGGER IF EXISTS leg_runtime_receipt_seal_only")
+                connection.execute(_LEG_RUNTIME_RECEIPT_SEAL_ONLY_SQL)
         # ``created_at`` is a lexical SQL ordering key in setup selection and bounded oldest-first
         # cleanup. Normalize legacy aware offsets in place; otherwise equal/near instants encoded
         # as +09:00 and +00:00 can sort in the wrong chronological order. Naive/corrupt values are
@@ -2286,6 +2434,219 @@ class SqliteScenarioStore:
             return None
         return _charter_spec_from(json.loads(row["candidate_json"]).get("charter_spec"))
 
+    def read_entry_premise_context(
+        self, scenario_id: str, leg_id: str
+    ) -> EntryPremiseContext:
+        """The stored candidate + leg spec + validation contract an intent is re-checked against.
+
+        READ-ONLY and fail-soft by contract: an unreadable/absent row returns ``None`` fields,
+        which ``entry/premise`` reads as "unobserved" and therefore NOT a breach. Raising here
+        would let a corrupt row of one scenario cancel that scenario's live intent, which is a
+        strictly worse failure than leaving the pre-U3 guards (kill, 06, boundary) in charge.
+        """
+        scenario_id, leg_id = scenario_id.strip(), leg_id.strip()
+        if not scenario_id or not leg_id:
+            return EntryPremiseContext(None, None, None)
+        with self._connect() as connection:
+            scenario_row = connection.execute(
+                "SELECT candidate_json FROM scenarios WHERE scenario_id = ?",
+                (scenario_id,),
+            ).fetchone()
+            leg_row = connection.execute(
+                "SELECT validation_json FROM scenario_legs "
+                "WHERE scenario_id = ? AND leg_id = ?",
+                (scenario_id, leg_id),
+            ).fetchone()
+        candidate = None
+        if scenario_row is not None:
+            try:
+                candidate = deserialize_candidate(scenario_row["candidate_json"])
+            except (ValueError, TypeError, KeyError) as error:
+                _LOG.warning(
+                    "scenario_store: premise context unreadable for %s (%s)", scenario_id, error
+                )
+                candidate = None
+        leg = None
+        if candidate is not None:
+            leg = next((item for item in candidate.legs if item.leg_id == leg_id), None)
+        digest, observed, unobserved_reason, available_at = None, True, None, None
+        if leg_row is not None and leg_row["validation_json"]:
+            try:
+                cursor = deserialize_validation(leg_row["validation_json"])
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
+                cursor, observed = None, False
+                unobserved_reason = f"validation_unreadable:{type(error).__name__}"
+            else:
+                if cursor is None:
+                    # ``deserialize_validation`` returns ``None`` for a corrupt proof as well as
+                    # for an absent one; a row that EXISTS but decoded to nothing is the corrupt
+                    # case, so it is unobserved rather than "no contract".
+                    observed = False
+                    unobserved_reason = "validation_row_did_not_decode"
+                else:
+                    digest = cursor.contract_digest
+                    # The proof's own KNOWLEDGE clock travels with the digest. Without it the
+                    # consumer cannot tell a contract we already knew from one a writer CAS-ed in
+                    # with an availability the decision instant has not reached (astra A7b S0).
+                    available_at = cursor.available_at
+        if not observed:
+            _LOG.warning(
+                "scenario_store: validation contract unobservable for %s/%s (%s) — the trigger "
+                "premise axis treats it as UNOBSERVED, never as a declaration change",
+                scenario_id, leg_id, unobserved_reason,
+            )
+        return EntryPremiseContext(
+            candidate, leg, digest, observed, unobserved_reason, available_at
+        )
+
+    def record_premise_revalidation(
+        self, intent_id: str, validated_through: datetime
+    ) -> bool:
+        """Move a READY intent's durable premise proof instant FORWARD (U3, astra A7b S2).
+
+        U3b kept this only in process memory, so "the premises were re-verified at t+10s" died
+        with the process and the STORED ``validated_through`` still claimed the publication
+        instant forever — the reviewer's point that the field was a refresh in name only.
+
+        MONOTONIC AND READY-ONLY. The SQL itself refuses a retreat (``IS NULL OR < ?``), so a
+        late tick, a duplicate call, or a racing worker can never move the proof backwards, and a
+        consumed/quarantined intent is not re-stamped. Returns whether this call advanced it.
+
+        THE WRITE LOCK IS NOT TAKEN UNLESS IT CAN LAND (astra A7c S2). U3c opened
+        ``BEGIN IMMEDIATE``/``COMMIT`` on EVERY call — including the same-instant and
+        retreating calls whose SQL predicate then matched nothing — so a no-op cost a writer
+        lock on the main DB. The stored instant is now read first (a plain read, no lock) and
+        a call that cannot advance returns without opening a transaction. The predicate stays
+        in the UPDATE as well, so the read is an optimisation and never the guarantee.
+
+        WORST-CASE WRITE RATE, measured in cadence rather than implied: at most ONE
+        primary-key UPDATE per live READY intent per tick whose decision clock advanced. At
+        the 5s watch cadence that is <= 12 UPDATEs/minute per READY intent, i.e. <= 12N for N
+        outstanding READY intents. N is NOT bounded small by the allocator — the reviewer's
+        arbiter admitted 100 small same-symbol claims — so the honest ceiling is ~1.2k
+        row-updates/minute at N=100, on the main DB (not the observation-snapshot DB whose
+        locking incident is on record). Live N and whether it ever stalls are UNMEASURED.
+
+        This write does not join a caller transaction because there is none to join: the
+        premise re-check runs before prepare/claim and the store's other writers each open
+        their own connection. Inventing an ambient-transaction protocol for one column is a
+        larger change than the defect justifies; what was removable — the lock on a no-op —
+        is removed.
+        """
+        intent_id = intent_id.strip()
+        if not intent_id:
+            return False
+        _require_aware(validated_through, "validated_through")
+        stamp = validated_through.astimezone(timezone.utc).isoformat()
+        stored = self.read_premise_revalidation(intent_id)
+        if stored is not None and stored >= validated_through:
+            return False
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = connection.execute(
+                """
+                UPDATE intents
+                SET premise_validated_through = ?
+                WHERE intent_id = ? AND state = ?
+                  AND (premise_validated_through IS NULL OR premise_validated_through < ?)
+                """,
+                (stamp, intent_id, INTENT_READY, stamp),
+            ).rowcount
+            connection.execute("COMMIT")
+            return updated == 1
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def record_premise_revalidations(
+        self, instants: "Mapping[str, datetime]"
+    ) -> int:
+        """Advance MANY intents' premise proof instants in ONE transaction (astra A7d §7).
+
+        WHY A BATCH. The per-intent form takes one writer lock each, so a tick with N READY
+        intents produced N separate ``BEGIN IMMEDIATE``/``COMMIT`` pairs. Average throughput was
+        never the worry — the reviewer's point is the BURST: entry, exit and kill share one
+        reducer and a 10s busy timeout, and N small transactions arriving together contend far
+        worse than one. The entry tick now collects the advances it decided and commits them
+        together, so the lock is taken at most ONCE per tick regardless of N.
+
+        The monotonic READY-only predicate is unchanged and still per row, so a racing writer
+        that advanced one intent past this batch's instant simply leaves that row alone. An
+        empty mapping takes no lock at all. Returns the number of rows actually advanced.
+        """
+        advances = []
+        for intent_id, validated_through in instants.items():
+            intent_id = intent_id.strip()
+            if not intent_id:
+                continue
+            _require_aware(validated_through, "validated_through")
+            advances.append(
+                (validated_through.astimezone(timezone.utc).isoformat(), intent_id)
+            )
+        if not advances:
+            return 0
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = 0
+            for stamp, intent_id in advances:
+                updated += connection.execute(
+                    """
+                    UPDATE intents
+                    SET premise_validated_through = ?
+                    WHERE intent_id = ? AND state = ?
+                      AND (premise_validated_through IS NULL
+                           OR premise_validated_through < ?)
+                    """,
+                    (stamp, intent_id, INTENT_READY, stamp),
+                ).rowcount
+            connection.execute("COMMIT")
+            return updated
+        except Exception:
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
+
+    def read_premise_revalidation(self, intent_id: str) -> Optional[datetime]:
+        """The durable premise proof instant, or ``None`` when never re-verified."""
+        intent_id = intent_id.strip()
+        if not intent_id:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT premise_validated_through FROM intents WHERE intent_id = ?",
+                (intent_id,),
+            ).fetchone()
+        if row is None or not row["premise_validated_through"]:
+            return None
+        try:
+            return datetime.fromisoformat(row["premise_validated_through"])
+        except ValueError:
+            _LOG.warning(
+                "scenario_store: unparseable premise_validated_through for %s — treated as "
+                "never re-verified", intent_id,
+            )
+            return None
+
+    def read_leg_disposition_reasons(
+        self, scenario_id: str, leg_id: str
+    ) -> Tuple[Tuple[int, str], ...]:
+        """Recorded ``(revision, reason)`` pairs for one leg's permanent runtime receipts."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT revision, disposition_reason FROM scenario_leg_runtime_receipts_v1 "
+                "WHERE scenario_id = ? AND leg_id = ? AND disposition_reason IS NOT NULL "
+                "ORDER BY revision",
+                (scenario_id.strip(), leg_id.strip()),
+            ).fetchall()
+        return tuple((int(row["revision"]), str(row["disposition_reason"])) for row in rows)
+
     def read_leg(self, scenario_id: str, leg_id: str) -> Optional[StoredLeg]:
         with self._connect() as connection:
             row = connection.execute(
@@ -2686,6 +3047,7 @@ class SqliteScenarioStore:
         *,
         event_kind: EntryEventType,
         occurred_at: datetime,
+        reason: Optional[str] = None,
     ) -> bool:
         """Atomically consume a zero-exposure intent and terminalize its owning leg.
 
@@ -2771,7 +3133,12 @@ class SqliteScenarioStore:
                 ).rowcount
                 if updated_leg != 1:
                     raise RuntimeError("intent resolution lost owning-leg CAS")
-                self._record_leg_runtime_receipt(connection, resolved)
+                # U3: the WHY rides the permanent receipt (``disposition_reason``) — the leg
+                # terminal alone could never say WHICH premise axis cancelled the intent, and a
+                # WARNING in a rotating log is not durable evidence (§3-O②).
+                self._record_leg_runtime_receipt(
+                    connection, resolved, disposition_reason=reason
+                )
                 runtime_written = True
             updated_intent = connection.execute(
                 "UPDATE intents SET state = ? WHERE intent_id = ? AND state = ?",

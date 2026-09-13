@@ -781,6 +781,21 @@ class _Outcome:
 _HOLD = _Outcome(held=True)
 
 
+def defers_ordinary_reduction(*, campaign_lane: bool, directive, priority) -> bool:
+    """Whether an elected reduction is HANDED OFF to the campaign lane instead of executed now.
+
+    Pure and module-level so the routing itself is testable: the caller adds the one fact this
+    predicate must not assume — that the parent actually reaches the campaign lane (a legacy,
+    uncampaigned parent never does, so a deferral there is a permanent skip, astra A5).
+    Urgent/P1 protection and every non-reducing directive keep executing inline as before.
+    """
+    return (
+        campaign_lane
+        and isinstance(directive, (ReduceDirective, FlattenDirective))
+        and priority > Priority.P1_HARD_INVALIDATION
+    )
+
+
 @dataclass(frozen=True)
 class _PendingCampaignPlan:
     """Normal judgment retained while urgent/protective effects settle first."""
@@ -792,6 +807,18 @@ class _PendingCampaignPlan:
     snapshot: Optional[SymbolSnapshot] = None
     evidence_digest: Optional[str] = None
     deferred_reduction: bool = False
+    #: Tri-state campaign-attribution verdict for this parent: ``True`` = probed and it owns NO
+    #: campaign inventory layer (pre-ledger / legacy), ``False`` = probed and it does, ``None`` =
+    #: NOT probed on this tick (no reduction was elected, or the plan was assembled by a caller
+    #: that predates the probe). The batch below re-probes ONLY for ``None`` — a two-valued flag
+    #: short-circuited in one direction only, so a campaigned parent was re-probed and a probe
+    #: that flipped between the two reads in one tick could route a reduction into a lane that
+    #: then skipped it (quant REFUTE F-9, 2026-09-13). One probe, one verdict, both directions.
+    legacy_uncampaigned: Optional[bool] = None
+    #: The probe RAISED rather than answered (astra A7d S2). The reduction still executes on the
+    #: pre-campaign lane — the fail-direction below is unchanged — but "execute now" and
+    #: "this parent IS legacy" are different claims and only the second may be written down.
+    legacy_probe_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -1723,9 +1750,26 @@ class ManageExecutionPipeline:
         # then failed at the ledger, which starved the manage lane past its tick budget and killed
         # the worker (2026-09-13). Skip such plans before any allocation work: once loudly, then
         # silently. Urgent/protective management of the position already ran above this call.
+        # The probe already ran once per parent in ``_manage_one`` (it is what decided NOT to
+        # defer a legacy parent's ordinary reduction into this lane). Read that carried verdict
+        # instead of probing again: one fact, one decision — two probes of the same row in one
+        # tick could disagree and route a reduction into a lane that then skips it, which is
+        # the exact failure this slice removes. A plan assembled by an older caller that does
+        # not carry the flag still falls back to the probe.
+        # A plan whose probe FAILED carries no verdict to read (astra A7d S2): it is re-probed
+        # here rather than inheriting "legacy", so a transient store fault can neither skip a
+        # campaigned parent's allocation nor write a permanent legacy receipt about it. If the
+        # re-probe raises too, the exception propagates exactly as it did before this slice for
+        # a plan with no carried flag — this path never invents an attribution.
         legacy_ids = {
             self._position_id(p.position) for p in plans
-            if not self._effect_store.parent_has_campaign_layers(self._position_id(p.position))
+            if (
+                p.legacy_uncampaigned
+                if p.legacy_uncampaigned is not None and not p.legacy_probe_failed
+                else not self._effect_store.parent_has_campaign_layers(
+                    self._position_id(p.position)
+                )
+            )
         }
         if legacy_ids:
             by_position = {self._position_id(p.position): p.position for p in plans}
@@ -2643,9 +2687,71 @@ class ManageExecutionPipeline:
         # Urgent exits and protection execute before the joint book capture.
         # Ordinary elected reductions become immutable absolute desired sources;
         # the same existing effect lane executes their reconciled Q/I/R delta.
-        deferred_reduction = (campaign_plans is not None and self._campaign_allocator is not None
-            and isinstance(plan.directive, (ReduceDirective, FlattenDirective))
-            and plan.decision.priority > Priority.P1_HARD_INVALIDATION)
+        # LEGACY PARENTS ARE NOT DEFERRABLE (astra A5, 2026-09-13). Deferring an ordinary
+        # reduction hands it to the campaign lane — but that lane SKIPS every parent with no
+        # campaign inventory layer (``_execute_joint_campaign_plans`` filters them out before
+        # any allocation work), and a pre-ledger parent never acquires one. So for such a
+        # parent the deferral was not "execute later", it was a PERMANENT SKIP: the reduction
+        # this tick elected was simply never executed, on this tick or any other, and the only
+        # trace was a durable receipt saying the parent is outside the campaign lane. The live
+        # BTCUSDT legacy short has been in exactly that state.
+        #
+        # The root cause is the deferral's own premise ("every parent reaches the campaign
+        # lane"), so the fix is to stop asserting it here rather than to add a second, parallel
+        # execution path: a parent with no campaign relationship keeps the PRE-CAMPAIGN lane it
+        # already has (``_execute_plan`` below, the same lane that runs when the campaign
+        # allocator is not wired at all), which is a real execution, not a deferral.
+        # ``parent_has_campaign_layers`` is the same cheap indexed probe the campaign batch
+        # uses, and the verdict travels on the pending plan below so the two sites read ONE
+        # fact instead of two probes that can disagree.
+        # The probe is evaluated ONLY on a tick that would otherwise defer — i.e. one that has
+        # actually elected an ordinary reduce/flatten — so the steady-state manage tick adds no
+        # store read at all (the campaign batch keeps doing its own probe for every other plan,
+        # exactly as before). Manage-tick latency is a measured live failure mode here
+        # (4.5~8.9s -> 2.1s, 888e6a10), so this stays paid only where it changes an outcome.
+        would_defer = defers_ordinary_reduction(
+            campaign_lane=campaign_plans is not None and self._campaign_allocator is not None,
+            directive=plan.directive,
+            priority=plan.decision.priority,
+        )
+        legacy_uncampaigned = None
+        legacy_probe_failed = False
+        if would_defer:
+            try:
+                legacy_uncampaigned = not self._effect_store.parent_has_campaign_layers(
+                    self._position_id(position)
+                )
+            except Exception:  # noqa: BLE001 — see the fail-direction note below
+                # FAIL TOWARD EXECUTION (safety REFUTE S1-2, 2026-09-13). The first cut treated an
+                # unreadable probe as "campaigned", i.e. it DEFERRED — and the campaign batch then
+                # ran its own probe, found a genuinely legacy parent and dropped the plan, so the
+                # elected reduction executed nowhere and repeated every tick the fault lasted. That
+                # is the permanent skip this change exists to remove, re-entered through the error
+                # path (and store-lock contention is a MEASURED live mode here, 2026-07-25). The
+                # unknown verdict for a risk-REDUCING action must therefore be "execute it now on
+                # the pre-campaign lane": the worst case is a campaigned parent reducing through
+                # the lane it used before the campaign ledger existed, which is a real, bounded,
+                # risk-reducing execution rather than a silent no-op.
+                logger.warning(
+                    "campaign layer probe failed position=%s — the elected reduction executes on "
+                    "the pre-campaign lane rather than being deferred into a lane that may skip it",
+                    self._position_id(position), exc_info=True,
+                )
+                legacy_uncampaigned = True
+                # ...but a FAILED READ IS NOT AN ATTRIBUTION (astra A7d S2). U3d handed this
+                # verdict on to the campaign batch, which wrote a PERMANENT legacy receipt for a
+                # genuinely campaigned parent whose first lookup happened to hit an
+                # OperationalError — and the receipt outlived the fault. The execution decision
+                # (reduce now, on the pre-campaign lane) is kept exactly as it was; what is
+                # withheld is the durable CLAIM about this parent, which the next tick re-probes.
+                legacy_probe_failed = True
+            if legacy_uncampaigned:
+                logger.info(
+                    "legacy uncampaigned parent: ordinary %s executed on the pre-campaign lane "
+                    "(no campaign inventory layer to defer into) position=%s",
+                    type(plan.directive).__name__, self._position_id(position),
+                )
+        deferred_reduction = would_defer and legacy_uncampaigned is False
         outcome = _Outcome() if deferred_reduction else self._execute_plan(
             plan,
             position,
@@ -2736,7 +2842,8 @@ class ManageExecutionPipeline:
                 except Exception:
                     logger.exception("campaign source evidence unavailable position=%s", self._position_id(position))
             campaign_plans.append(_PendingCampaignPlan(position, plan, frame, base_mark, snapshot,
-                                                       source_digest, deferred_reduction))
+                                                       source_digest, deferred_reduction,
+                                                       legacy_uncampaigned, legacy_probe_failed))
         return outcome
 
     def _campaign_evidence_digest(self, snapshot, flow_reads, macro_context):

@@ -1477,6 +1477,33 @@ def _attach_position_plans(conn: sqlite3.Connection, opens: list[dict[str, Any]]
         except sqlite3.Error:
             pass
 
+    # ── 캠페인 귀속 disposition (U3) — 레거시(캠페인 원장 이전) 부모의 durable 영수증 ──
+    # ``exposure_legacy_parents_v1`` 는 manage 레인이 "이 부모는 캠페인 레인이 소유하지 않는다"를
+    # 한 번만 durable 하게 적는 표다(``infra/exposure_targets.record_legacy_parent``). 생산자만
+    # 있고 소비자가 없으면 그 사실은 화면에서 사라진다(§3-O①) — 여기가 그 소비자다.
+    # 표 부재(구 스키마)·읽기 실패는 조용히 넘어가되, 그때 라벨은 붙지 않는다(추정 금지).
+    campaign_reason_by: dict[str, str] = {}
+    # 읽기 실패는 사유 문자열로 드러낸다(§3-O② · astra A7 ⑦). 조용한 pass 는 "귀속 정보 없음"과
+    # "표를 못 읽었음"을 한 화면에서 구분 불가능하게 만든다 — 후자는 데스크가 알아야 할 결함이다.
+    campaign_reason_fault: str | None = None
+    try:
+        for r in conn.execute(
+            "SELECT parent_position_id, provenance FROM exposure_legacy_parents_v1"
+        ):
+            campaign_reason_by[str(r["parent_position_id"])] = (
+                "캠페인 원장 이전 부모(legacy_unattributed) — 캠페인 계획·ADD 대상 아님; "
+                "일반 축소·보호·청산은 pre-campaign 실행 레인이 그대로 수행"
+                if str(r["provenance"]) == "legacy_unattributed"
+                else f"캠페인 귀속 없음({r['provenance']})"
+            )
+    except sqlite3.Error as error:
+        message = str(error)
+        campaign_reason_fault = (
+            "캠페인 귀속 표 없음(구 스키마) — 판정 불가"
+            if "no such table" in message
+            else f"캠페인 귀속 조회 실패 — 판정 불가({type(error).__name__})"
+        )
+
     # ── protective TP leg 상태(live TP 사유 판정) — 이 포지션들의 scenario 로만 스코프 ──
     # NEW/PARTIAL = 활성(이미 take_profit_1 에 반영). 그 외(canceled/filled) = 과거엔 있었으나
     # 지금은 없음. row 자체 부재 = 애초에 TP 주문 없음.
@@ -1510,6 +1537,12 @@ def _attach_position_plans(conn: sqlite3.Connection, opens: list[dict[str, Any]]
                 p["live_tp_note"] = "TP 주문 취소됨 — 도면 TP만 유효(08 트레일 전환 결과일 수 있음)"
             else:
                 p["live_tp_note"] = "TP 주문 없음 — 도면 TP만 존재"
+
+        # 캠페인 귀속 사유(U3) — 이 부모가 캠페인 레인 밖이면 그 사실을 카드에 적는다.
+        # 조용한 빈칸 금지: 데스크에서 "왜 이 포지션만 캠페인 카드가 없나"가 미궁이 되면
+        # 레거시 부모의 처분(일반 축소는 pre-campaign 레인 실행, 캠페인 계획은 미수립)이
+        # 눈에 보이지 않는다.
+        p["campaign_reason"] = campaign_reason_by.get(pid, campaign_reason_fault)
 
         # 도면 조인
         p.setdefault("plan", None)

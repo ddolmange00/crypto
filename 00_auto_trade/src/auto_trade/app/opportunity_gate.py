@@ -520,8 +520,8 @@ class ArbiterOpportunityGate:
             # Heat is deducted for EVERY outstanding intent, drifted or not: a drifted intent
             # can still fill the moment its band is reached, so its budget claim stands even
             # when it has stopped blocking a rival's symbol.
-            heat_budget = self._deduct_outstanding_heat(
-                heat_budget, outstanding, portfolio, now
+            heat_budget, incumbents = self._ready_claim(
+                portfolio, outstanding, now, heat_budget=heat_budget
             )
         except Exception as exc:  # noqa: BLE001 — outbox truth unavailable: publish 0
             logger.warning(
@@ -548,7 +548,6 @@ class ArbiterOpportunityGate:
         market_view, market_view_reason = self._resolve_market_view(now)
         self._log_market_view(market_view, market_view_reason)
         windows = self._resolve_covariance(now)
-        incumbents = self._incumbent_opportunities(portfolio, outstanding)
         if incumbents is None:
             # FAIL-CLOSED (S07 검수 item 12): an unreadable book would be allocated as an EMPTY
             # one, which deletes every correlation discount the live positions should impose.
@@ -901,10 +900,12 @@ class ArbiterOpportunityGate:
                 raise ApprovalConflict("duplicate release source owner")
             release_parents.add(release.parent_position_id)
         outstanding = tuple(self._ready_intent_reader())
-        incumbents = self._incumbent_opportunities(portfolio, outstanding)
+        heat, incumbents = self._ready_claim(
+            portfolio, outstanding, now,
+            heat_budget=project_heat(portfolio, self._limits),
+        )
         if incumbents is None:
             raise ApprovalConflict(DEFER_ALLOCATION_BOOK)
-        heat = project_heat(portfolio, self._limits)
         priced, management_requests, risk_units = {}, {}, {}
         for key, request in sorted(by_key.items()):
             intent, position = request.intent, request.position
@@ -1332,7 +1333,11 @@ class ArbiterOpportunityGate:
         return windows
 
     def _incumbent_opportunities(
-        self, portfolio: "PortfolioRiskSnapshot", outstanding
+        self,
+        portfolio: "PortfolioRiskSnapshot",
+        outstanding,
+        *,
+        already_visible: frozenset = frozenset(),
     ) -> Optional[Tuple[AllocationOpportunity, ...]]:
         """The risk the book ALREADY carries, as fixed columns of the allocation vector.
 
@@ -1418,6 +1423,10 @@ class ArbiterOpportunityGate:
                 side_value = self._intent_side(intent)
                 if side_value is None:
                     continue
+                # Same rule as the heat deduction: an intent whose reservation exists is already
+                # carried by the ``position:`` and ``reservation:`` columns above (astra A7b S1).
+                if (getattr(intent, "intent_id", None) or "") in already_visible:
+                    continue
                 key = f"intent:{intent.symbol}:{side_value}"
                 incumbents.append(
                     AllocationOpportunity(
@@ -1428,7 +1437,8 @@ class ArbiterOpportunityGate:
                         max_r=0.0,
                         setup_id=key,
                         # Same upper-bound claim ``_deduct_outstanding_heat`` charges for heat
-                        # (allocation share x the most 06 could approve), expressed in R.
+                        # (allocation share x the most 06 could approve), expressed in R. Only
+                        # intents with NO active reservation reach this line at all.
                         fixed_r=max(
                             0.0,
                             float(intent.allocation_frac)
@@ -1659,12 +1669,104 @@ class ArbiterOpportunityGate:
             )
             return True
 
+    @staticmethod
+    def _intents_with_active_reservations(
+        portfolio: "PortfolioRiskSnapshot",
+    ) -> frozenset:
+        """Intent ids that are ALREADY VISIBLE to portfolio truth (astra A7 / A7b S1).
+
+        THE DOUBLE COUNT THIS REMOVES. ``read_ready_intents`` selects on ``state = READY``, and an
+        intent stays READY while its maker order is working or partially filled — by which time
+        ``prepare`` has already turned its claim into a durable reservation. From that moment the
+        intent is not an invisible claim at all: whatever FILLED is open risk on the position and
+        whatever REMAINS is the reservation, and ``project_heat`` plus the ``position:`` /
+        ``reservation:`` incumbent columns already carry both.
+
+        MEMBERSHIP, NOT SUBTRACTION — the correction U3b got wrong. Subtracting the reservation
+        from the claim still charged the FILLED part a second time, because a PARTIALLY_CONSUMED
+        reservation's ``risk_cash`` is only the REMAINDER. The reviewer's case: equity 10,000,
+        BTC open risk 100 (the filled part), the same intent reservation 100 (the remainder),
+        provisional claim 200, cluster cap 400. Correct = charge nothing; pre-U3 charged 200
+        (200/0); U3b charged ``200 - 100`` = 100 (300/100); required 400/200.
+
+        An intent cannot acquire a SECOND reservation — ``_client_order_id(intent)`` is the
+        idempotency key and the taker fallback deliberately reserves 0 — so "has a reservation"
+        means its whole future risk is already bounded by rows portfolio truth can see. That is
+        an exact statement, not merely a conservative one.
+
+        ``RiskReservation.intent_id`` is the existing identity linking the two populations; no new
+        key is invented. Present-tense only: a released/consumed reservation is not active, so its
+        intent (if somehow still READY) is charged in full again, which is the conservative side.
+        """
+        return frozenset(
+            key
+            for reservation in portfolio.reservations
+            if reservation.state in _ACTIVE_RESERVATIONS
+            for key in (getattr(reservation, "intent_id", None),)
+            if key
+        )
+
+    def _ready_claim(
+        self,
+        portfolio: "PortfolioRiskSnapshot",
+        outstanding,
+        now: datetime,
+        *,
+        heat_budget,
+    ):
+        """The ONE place an outstanding READY intent's UNRESERVED claim is charged (U3).
+
+        Returns ``(heat budget after the claim, incumbent columns)``. Both allocation lanes —
+        the entry batch (:meth:`admit`) and the management/ADD batch
+        (:meth:`_allocate_management_intents`) — go through exactly this function, because the
+        two used to disagree about what a READY intent claims:
+
+        ================  =========================  =========================
+        input             entry lane (pre-U3)        management lane (pre-U3)
+        ================  =========================  =========================
+        incumbent column  charged (correlation)      charged (correlation)
+        heat budget       charged (upper bound)      **NOT charged**
+        arbiter budget    the charged budget         **the uncharged budget**
+        ================  =========================  =========================
+
+        A READY intent is neither a position nor a reservation, so the portfolio truth cannot
+        see it at all. Charging it on one lane and not the other means a live 100 of remaining
+        heat with an unreserved READY claim of 80 was correctly read as 20 by an entry
+        candidate and as 100 by a management ADD in the SAME tick — the ADD could be allocated
+        (and its arbiter could admit it) against budget the in-flight entry is about to use
+        (A1 finding 10, 2026-09-13). Nothing about the CLAIM changed here: the deduction is
+        still the same conservative upper bound (``allocation_frac x equity x
+        max_trade_risk_fraction``, so 06 can only approve less); it is now simply impossible for
+        one lane to skip it.
+
+        THE TWO COLUMNS DO NOT READ ONE LIMIT SET, and that is pre-existing (quant REFUTE F-5,
+        2026-09-13): the heat deduction resolves per-symbol HAZARD-SCALED limits
+        (``_limits_resolver``, see ``_deduct_outstanding_heat``) while the incumbent R column
+        uses the static ``self._limits``, so inside a hazard window the same intent is charged
+        slightly differently on the two axes. Both directions only ever shrink what a candidate
+        may take, and unifying them would move live sizing — so it stays a RECORDED divergence
+        here rather than an unstated claim of identity.
+
+        HARD SAFETY LINES ARE UNTOUCHED. This only ever SHRINKS a budget, so no cap is relaxed:
+        the reservation cap re-application stays the pre-S07 unscoped MIN, the risk engine's
+        min-combine is unchanged, and the arbiter's heat stays standalone (S07 decisions).
+        """
+        visible = self._intents_with_active_reservations(portfolio)
+        return (
+            self._deduct_outstanding_heat(
+                heat_budget, outstanding, portfolio, now, already_visible=visible
+            ),
+            self._incumbent_opportunities(portfolio, outstanding, already_visible=visible),
+        )
+
     def _deduct_outstanding_heat(
         self,
         heat_budget,
         outstanding,
         portfolio: "PortfolioRiskSnapshot",
         now: datetime,
+        *,
+        already_visible: frozenset = frozenset(),
     ):
         """Charge outstanding READY intents against the batch's heat budget (grok S2).
 
@@ -1677,6 +1779,12 @@ class ArbiterOpportunityGate:
         portfolio_deduction = 0.0
         cluster_deduction: dict[str, float] = {}
         for intent in outstanding:
+            # ALREADY VISIBLE = NOT AN INVISIBLE CLAIM (astra A7b S1). Once this intent holds an
+            # active reservation its filled part is open risk on the position and its remainder
+            # is the reservation — ``project_heat`` subtracted both, so any charge here is a
+            # SECOND bill for the same risk. See ``_intents_with_active_reservations``.
+            if (getattr(intent, "intent_id", None) or "") in already_visible:
+                continue
             limits = (
                 self._limits
                 if self._limits_resolver is None
@@ -1687,6 +1795,8 @@ class ArbiterOpportunityGate:
                 * portfolio.equity
                 * limits.max_trade_risk_fraction
             )
+            if claim <= 0.0:
+                continue
             portfolio_deduction += claim
             cluster = clusters.get(intent.symbol)
             if cluster is not None:

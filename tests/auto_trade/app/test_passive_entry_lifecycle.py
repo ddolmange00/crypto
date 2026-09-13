@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -1661,3 +1662,711 @@ def test_fixed_quote_budget_direction_zero_equality_and_missing_semantics(
     assert harness.pipeline._passive_wait_loss_reason(intent, row, taker_price) == (
         "passive_wait_loss_exceeded_budget" if denied else None
     )
+
+
+# ── U3 / astra A7b — premise cancellations on the maker path ────────────────────────────
+#
+# Every test below is the reviewer's own construction run through the REAL store and the real
+# tick, never through an injected classification.
+
+
+def _premise_for(intent, *, regime=None, **changes):
+    """The premise bundle the watcher would have stamped on ``intent``."""
+    from auto_trade.entry.premise import build_premise_set
+    from auto_trade.observe.models import MarketConditionSet, MarketRegime
+
+    scenario = _scenario()
+    leg = next(item for item in scenario.legs if item.leg_id == intent.leg_id)
+    premise = build_premise_set(
+        scenario,
+        leg,
+        MarketConditionSet(
+            regime or MarketRegime.TREND, frozenset(), ("fixture",), NOW, 1
+        ),
+        confirmed_beyond_band=intent.trigger_evidence.confirmed_beyond_band,
+        validation_contract_digest=changes.pop("validation_contract", None),
+        validated_through=intent.created_at,
+    )
+    return replace(premise, **changes) if changes else premise
+
+
+def _premised_passive_intent(**changes):
+    base = _passive_intent()
+    return replace(base, premise=_premise_for(base, **changes))
+
+
+class _FrameRegistry:
+    """Stand-in for ``CoherentSnapshotRegistry`` — one frame with explicit clocks."""
+
+    def __init__(self):
+        self.frame = None
+
+    def publish(self, *, regime, captured_at, entered_at):
+        from auto_trade.observe.models import MarketConditionSet
+
+        self.frame = SimpleNamespace(
+            captured_at=captured_at,
+            market_conditions=MarketConditionSet(
+                regime, frozenset(), ("fixture",), entered_at, 1
+            ),
+        )
+
+    def current(self, watermark):
+        del watermark  # the registry bounds the BAR watermark; the lane bounds knowledge
+        return {} if self.frame is None else {"BTCUSDT": self.frame}
+
+
+def _premised_maker(tmp_path, *, clock, registry, intent=None, **build_kwargs):
+    """A working maker order whose intent carries a live premise."""
+    harness = _build(
+        tmp_path,
+        intent=intent if intent is not None else _premised_passive_intent(),
+        seed_via_scenario=True,
+        knowledge_clock=lambda: clock[0],
+        snapshot_source=registry,
+        **build_kwargs,
+    )
+    from auto_trade.observe.models import MarketRegime
+
+    registry.publish(regime=MarketRegime.TREND, captured_at=NOW, entered_at=NOW)
+    report = harness.pipeline.run_once(NOW)
+    assert report.resting == 1 and report.intent_errors == (), report
+    return harness
+
+
+def _cancel_stamp(harness):
+    with sqlite3.connect(harness.path) as connection:
+        row = connection.execute(
+            "SELECT cancel_requested_at, cancel_reason FROM passive_order_projections "
+            "WHERE client_order_id = ?",
+            (harness.client_order_id,),
+        ).fetchone()
+    return row
+
+
+def test_a_premise_cancel_is_stamped_at_the_knowledge_clock_not_the_tick(tmp_path):
+    """A7b S0 (검수자 구성 그대로): tick ``t`` · RANGE 프레임 ``captured_at=entered_at=t`` ·
+    실행 지식시계 ``t+10s`` → ``cancel_requested_at`` 은 **t+10s** 여야 한다.
+
+    U3b 는 ``t`` 로 찍었다. 그 값은 장식이 아니라 ``cancel_passive_order`` 가 래치하는 **테이프
+    cutoff** 다 — 취소를 결정하기도 전인 10초 구간의 체결이 cutoff 밖으로 밀려 검열된다.
+    선언(declaration) 사유만 지식시계를 다시 읽던 분기를 전제 사유로 확장한 것이 수정이다.
+    """
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+
+    tick = NOW + timedelta(seconds=60)
+    knowledge = tick + timedelta(seconds=10)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = knowledge
+
+    report = harness.pipeline.run_once(tick)
+
+    assert report.intent_errors == (), report
+    requested_at, cancel_reason = _cancel_stamp(harness)
+    assert cancel_reason == "premise_invalidated:persistent:regime:trend->range"
+    assert datetime.fromisoformat(requested_at) == knowledge, (
+        "a cancellation may never be latched before the knowledge it was decided on"
+    )
+
+    # 그 래치가 곧 테이프 cutoff 다: coverage 가 거기 닿아야 행이 닫힌다(2단계 취소 계약).
+    # 검수자 표 1행(정상 pending 취소)이 그 다음 틱에서 **실제 abandon** 을 통과해 기록된다 —
+    # 분류를 주입하지 않는다.
+    from auto_trade.entry.lifecycle import LegState
+
+    _cover_the_cancel(harness, coverage_as_of=knowledge)
+    report = harness.pipeline.run_once(knowledge)
+
+    assert report.intent_errors == (), report
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+
+
+def test_a_validation_contract_from_the_future_cannot_cancel_an_entry(tmp_path):
+    """A7b S0: ``apply_leg_validation`` 이 ``available_at=t+10s`` 로 새 계약을 CAS 해도
+    ``t`` 시점의 판정은 그것을 **모른다**.
+
+    U3b 는 cursor 의 digest 만 넘기고 가용시각을 버려서 ``trigger:validation_contract_changed``
+    로 살아 있는 intent 를 취소했다 — 아직 일어나지도 않은 "선언 변경"이다.
+    """
+    from auto_trade.entry.models import ValidationCursor
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(
+        tmp_path, clock=clock, registry=registry,
+        intent=_premised_passive_intent(validation_contract="contract-1"),
+    )
+    tick = NOW + timedelta(seconds=60)
+    available = tick + timedelta(seconds=10)
+    leg = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    assert harness.scenario_store.apply_leg_validation(
+        harness.intent.scenario_id,
+        harness.intent.leg_id,
+        ValidationCursor(
+            contract_digest="contract-2",
+            timeframe="15m",
+            evaluated_through=tick,
+            available_at=available,
+        ),
+        expected_revision=leg.revision,
+        expected_validation=leg.validation,
+    )
+
+    # 아직 볼 수 없는 증거 — 취소 없음.
+    assert harness.pipeline._intent_refusal(harness.intent, tick) is None
+    # 가용시각에 도달하면 같은 사실이 정상적으로 판정을 만든다.
+    refusal = harness.pipeline._intent_refusal(harness.intent, available)
+    assert refusal is not None
+    assert refusal[0] == "premise_invalidated:trigger:validation_contract_changed"
+
+
+def _cover_the_cancel(harness, *, coverage_as_of):
+    """테이프 coverage 를 래치된 취소 instant 까지 전진시킨다(collector 가 하는 일)."""
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row is not None and row.working and row.cancel_requested_at is not None
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.0, cursor=6, seconds=70.0, queue=3.0),
+        coverage_as_of=coverage_as_of,
+        expected_version=row.version,
+    )
+
+
+def _expire_the_maker(harness, *, version=0):
+    assert harness.effect_store.advance_passive_order(
+        harness.client_order_id,
+        state=_tape(0.0, cursor=5, seconds=30.0, queue=3.0),
+        coverage_as_of=NOW + timedelta(seconds=125),
+        expected_version=version,
+        terminal_reason="expired",
+    )
+
+
+def _leg_disposition(harness):
+    leg = harness.scenario_store.read_leg(
+        harness.intent.scenario_id, harness.intent.leg_id
+    )
+    reasons = [
+        row[1] for row in harness.scenario_store.read_leg_disposition_reasons(
+            harness.intent.scenario_id, harness.intent.leg_id
+        )
+    ]
+    return leg.runtime.state, reasons
+
+
+def test_a_declined_taker_fallback_records_the_premise_not_passive_expired(tmp_path):
+    """A7b S1 (검수자 표 2행): 만료 maker 의 taker fallback 이 전제로 거절될 때.
+
+    U3b 는 사유를 **로그에만** 남기고 ``None`` 을 돌려줬다 — 호출자는 일반 ``passive_expired``
+    / EXPIRED 로 정산했고, 다리의 durable 영수증은 전제가 이 진입을 취소했다는 사실을 끝내
+    배우지 못했다. 이제 fill-time 게이트 거절이 쓰던 바로 그 seam 으로 정산한다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+    _expire_the_maker(harness)
+
+    tick = NOW + timedelta(seconds=130)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = tick
+
+    report = harness.pipeline.run_once(tick)
+
+    assert report.intent_errors == (), report
+    assert report.filled == 0
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+
+
+def test_a_crash_between_the_cancel_commit_and_the_resolve_keeps_the_premise(tmp_path):
+    """A7b S1 (검수자 표 3행): 취소 commit 후 abandon 전 중단 → 복구.
+
+    복구 경로가 ``passive_canceled:`` 를 앞에 붙이면서 접두사 검사를 빗나갔고, 남아 있던
+    ``"invalidat" in reason`` 분기가 그것을 **구조적 INVALIDATED** 로 낚아챘다. 같은 원인이
+    중단 여부에 따라 다른 라벨로 기록되면 학습이 두 사건을 다른 사건으로 배운다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+
+    tick = NOW + timedelta(seconds=60)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = tick
+
+    # Phase one latches the cancel; the row closes on the tick after coverage reaches it.
+    assert harness.pipeline.run_once(tick).intent_errors == ()
+    _cover_the_cancel(harness, coverage_as_of=tick)
+
+    # CRASH: the cancel commits, the abandon/resolve never runs.
+    crashed = []
+
+    def _die(*args, **kwargs):
+        crashed.append(True)
+        raise RuntimeError("process died after the cancel commit")
+
+    original_abandon = harness.pipeline._abandon_zero_fill_passive
+    harness.pipeline._abandon_zero_fill_passive = _die
+    report = harness.pipeline.run_once(tick)
+    assert crashed and report.intent_errors != ()
+    harness.pipeline._abandon_zero_fill_passive = original_abandon
+    row = harness.effect_store.read_passive_order(harness.client_order_id)
+    assert row.terminal_reason == (
+        "canceled:premise_invalidated:persistent:regime:trend->range"
+    )
+
+    # RECOVERY: the next tick settles the terminal row.
+    report = harness.pipeline.run_once(tick + timedelta(seconds=1))
+
+    assert report.intent_errors == (), report
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED, "a premise denial is never a structural invalidation"
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+
+
+def test_a_crash_between_the_abandon_and_the_resolve_keeps_the_premise(tmp_path):
+    """A7b S1 (검수자 표 4행): effect abandon 후 scenario resolve 전 중단 → 복구.
+
+    U3b 는 이 자리에서 **사유 없는 EXPIRED** 를 적었다 — 전제가 취소한 진입을 "시간이 다 됐다"
+    로 기록하는 것은 중단되지 않은 경로가 적는 기록보다 나쁜 기록이다. passive 행의 terminal
+    사유는 abandon 이 건드리지 않으므로 그 durable 진실을 읽어 같은 처분을 남긴다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+
+    tick = NOW + timedelta(seconds=60)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = tick
+
+    # Phase one latches the cancel; the row closes on the tick after coverage reaches it.
+    assert harness.pipeline.run_once(tick).intent_errors == ()
+    _cover_the_cancel(harness, coverage_as_of=tick)
+
+    # CRASH: the effect abandon commits, the scenario resolve never runs.
+    crashed = []
+    original_resolve = harness.pipeline._resolve_zero_exposure_intent
+
+    def _die(*args, **kwargs):
+        crashed.append(True)
+        raise RuntimeError("process died after the effect abandon")
+
+    harness.pipeline._resolve_zero_exposure_intent = _die
+    report = harness.pipeline.run_once(tick)
+    assert crashed and report.intent_errors != ()
+    harness.pipeline._resolve_zero_exposure_intent = original_resolve
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert harness.scenario_store.read_ready_intents()
+
+    # RECOVERY: the next tick retires the still-READY intent.
+    report = harness.pipeline.run_once(tick + timedelta(seconds=1))
+
+    assert report.intent_errors == (), report
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+    assert not harness.scenario_store.read_ready_intents()
+
+
+def test_a_successful_revalidation_is_persisted_not_merely_remembered(tmp_path):
+    """A7b S2: 재검증 시각은 프로세스 메모리가 아니라 **durable 열**로 전진해야 한다.
+
+    함께 잠그는 반대편: **읽을 source 가 없으면 그것은 성공한 재검증이 아니다.** U3b 는
+    빈 registry·source 부재에서도 ``_premise_revalidated[intent_id] = now`` 를 적었다.
+    """
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+    intent_id = harness.intent.intent_id
+    published = harness.intent.premise.validated_through
+    # 첫 성공 틱부터 durable 하다 — U3b 는 여기서 프로세스 메모리에만 적었다.
+    assert harness.scenario_store.read_premise_revalidation(intent_id) == NOW
+
+    later = NOW + timedelta(seconds=60)
+    registry.publish(regime=MarketRegime.TREND, captured_at=later, entered_at=NOW)
+    clock[0] = later
+    assert harness.pipeline.run_once(later).resting == 1
+    assert harness.scenario_store.read_premise_revalidation(intent_id) == later
+    assert later > published
+
+    # 관측원이 아무것도 돌려주지 않는 틱은 재검증이 아니다 — 시각이 전진하지 않는다.
+    registry.frame = None
+    silent = later + timedelta(seconds=60)
+    clock[0] = silent
+    assert harness.pipeline.run_once(silent).resting == 1
+    assert harness.scenario_store.read_premise_revalidation(intent_id) == later
+
+
+# ── U3d / astra A7c ─────────────────────────────────────────────────────────────────────
+
+
+def _restart(tmp_path, *, harness, clock, registry):
+    """Re-assemble the lane over the SAME sqlite file — a new process, no in-memory state."""
+    return _build(
+        tmp_path,
+        intent=harness.intent,
+        seed_intent=False,
+        knowledge_clock=lambda: clock[0],
+        snapshot_source=registry,
+    )
+
+
+def test_a_restart_cannot_lower_the_cancel_cutoff_below_the_durable_proof(tmp_path):
+    """A7c S0 (검수자 반례 그대로): 시계 역행 + 재시작에서 취소 cutoff 가 후퇴하면 안 된다.
+
+    U3c 의 로컬 캐시는 durable 열의 **캐시**가 아니라 독립 진실처럼 동작했다 — 재시작으로 캐시가
+    비면 그 다음 성공 검증(T+55s)이 캐시를 55 로 덮어썼고, 캐시가 비어 있지 않다는 이유로 durable
+    60 을 다시 읽지 않아 cutoff 가 56 으로 내려갔다. 그 cutoff 밖으로 밀린 T+58s 체결은 검열된다.
+    같은 프로세스 안의 역행은 ``RuntimeTicks._monotonic_now`` 가 막지만 그 하한은 재시작에서 사라진다.
+    """
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+    intent_id = harness.intent.intent_id
+
+    # T+60s: 정상 검증 → durable = T+60s.
+    high = NOW + timedelta(seconds=60)
+    registry.publish(regime=MarketRegime.TREND, captured_at=high, entered_at=NOW)
+    clock[0] = high
+    assert harness.pipeline.run_once(high).resting == 1
+    assert harness.scenario_store.read_premise_revalidation(intent_id) == high
+
+    # 시계 역행 + 재시작(프로세스 캐시 소멸).
+    low = NOW + timedelta(seconds=55)
+    registry.publish(regime=MarketRegime.TREND, captured_at=low, entered_at=NOW)
+    clock[0] = low
+    restarted = _restart(tmp_path, harness=harness, clock=clock, registry=registry)
+    assert restarted.pipeline._premise_revalidated == {}
+
+    # T+55s 정상 검증: SQL 은 후퇴를 거부하고, 캐시도 60 아래로 내려가면 안 된다.
+    assert restarted.pipeline.run_once(low).resting == 1
+    assert restarted.scenario_store.read_premise_revalidation(intent_id) == high
+    assert restarted.pipeline._premise_revalidated[intent_id] == high
+
+    # T+56s RANGE 반전 → cutoff 는 durable 최대(=T+60s)여야 한다.
+    flip = NOW + timedelta(seconds=56)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=flip, entered_at=flip)
+    clock[0] = flip
+    assert restarted.pipeline.run_once(flip).intent_errors == ()
+    requested_at, cancel_reason = _cancel_stamp(restarted)
+    assert cancel_reason == "premise_invalidated:persistent:regime:trend->range"
+    assert datetime.fromisoformat(requested_at) == high, (
+        "a restart may not move a cancellation cutoff back over evidence we already hold"
+    )
+
+    # 그 cutoff 안에서 일어난 T+58s 체결은 살아남는다(검열되지 않는다).
+    late = NOW + timedelta(seconds=58)
+    row = restarted.effect_store.read_passive_order(restarted.client_order_id)
+    assert restarted.effect_store.advance_passive_order(
+        restarted.client_order_id,
+        state=_tape(0.4, cursor=7, seconds=58.0, queue=0.0),
+        coverage_as_of=high,
+        expected_version=row.version,
+    )
+    clock[0] = high
+    assert restarted.pipeline.run_once(high).intent_errors == ()
+    projection = restarted.effect_store.read_projection(restarted.client_order_id)
+    assert projection.cumulative_filled_quantity == pytest.approx(0.4), (
+        f"a fill at {late.isoformat()} predates the cutoff and must not be censored"
+    )
+
+
+def test_a_crashed_fallback_refusal_recovers_as_a_premise_denial(tmp_path):
+    """A7c S1: maker 만료 → premise 로 fallback 거절 → abandon commit → resolve 전 중단 → 복구.
+
+    이 조합에서 passive 행의 terminal 사유는 **``expired``**(거래소 사실)이고, 레인이 거절한
+    사유는 ``effect_outbox.reason`` 에만 있다. U3c 는 passive 행만 읽어 ``EXPIRED`` /
+    ``passive_expired`` 로 복구했다 — 전제가 취소한 진입을 단순 만료로 기록한 것이다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+    _expire_the_maker(harness)
+
+    tick = NOW + timedelta(seconds=130)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = tick
+
+    crashed = []
+    original_resolve = harness.pipeline._resolve_zero_exposure_intent
+
+    def _die(*args, **kwargs):
+        crashed.append(True)
+        raise RuntimeError("process died after the effect abandon")
+
+    harness.pipeline._resolve_zero_exposure_intent = _die
+    report = harness.pipeline.run_once(tick)
+    assert crashed and report.intent_errors != ()
+    harness.pipeline._resolve_zero_exposure_intent = original_resolve
+
+    # 거래소 사실은 만료이고, 레인의 거절 사유는 outbox 에만 durable 하다.
+    assert harness.effect_store.read_passive_order(
+        harness.client_order_id
+    ).terminal_reason == "expired"
+    assert harness.effect_store.outbox_state(
+        harness.client_order_id
+    ) is EffectState.DENIED
+    assert harness.effect_store.read_outbox_reason(harness.client_order_id) == (
+        "premise_invalidated:persistent:regime:trend->range"
+    )
+
+    report = harness.pipeline.run_once(tick + timedelta(seconds=1))
+
+    assert report.intent_errors == (), report
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+    # 운영 카운터도 durable 분류를 따라간다(A7c S2) — 설명 없는 zero_fill 이 아니다.
+    assert (report.risk_denied, report.zero_fill) == (1, 0)
+
+
+def test_the_operator_counters_follow_the_durable_classification(tmp_path):
+    """A7c S2: leg 이 RISK_DENIED 인데 report 가 claim_denied/zero_fill 로 세면 안 된다."""
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+    _expire_the_maker(harness)
+
+    tick = NOW + timedelta(seconds=130)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = tick
+
+    report = harness.pipeline.run_once(tick)
+
+    assert report.intent_errors == (), report
+    state, _ = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert (report.risk_denied, report.claim_denied, report.zero_fill) == (1, 0, 0)
+
+
+# ── U3e / astra A7d ─────────────────────────────────────────────────────────────────────
+
+
+def _premised_taker_intent():
+    """A premised intent on the ordinary (single-shot taker) route."""
+    from auto_trade.entry.idempotency import build_entry_intent
+
+    scenario = _scenario()
+    base = build_entry_intent(
+        scenario, scenario.legs[0], _evidence(),
+        decision_id="decision-1", cell_key=_cell_key(),
+    )
+    return replace(base, premise=_premise_for(base))
+
+
+def _crash_the_resolve(harness):
+    """Let the durable denial commit, then die before the scenario resolve. Returns a restorer.
+
+    Patched on the STORE, not on the pipeline helper: the refusal branch for a READY/CLAIMED
+    outbox calls ``scenario_store.resolve_intent`` directly, so a pipeline-level patch would
+    never fire and the "crash" would be silent.
+    """
+    store = harness.pipeline._scenario_store
+    crashed = []
+
+    def _die(*args, **kwargs):
+        crashed.append(True)
+        raise RuntimeError("process died before the scenario resolve")
+
+    store.resolve_intent = _die
+
+    def _restore():
+        del store.resolve_intent
+        return crashed
+
+    return _restore
+
+
+def _prepared_premise_denial(tmp_path, *, clock, registry):
+    """CLAIMED outbox + PREPARED projection, then a premise refusal that crashes before resolve."""
+    from auto_trade.observe.models import MarketRegime
+    from tests.auto_trade.app.test_entry_execution import _FlakyFillStore
+
+    harness = _build(
+        tmp_path,
+        intent=_premised_taker_intent(),
+        seed_via_scenario=True,
+        knowledge_clock=lambda: clock[0],
+        snapshot_source=registry,
+        effect_store_cls=_FlakyFillStore,
+    )
+    registry.publish(regime=MarketRegime.TREND, captured_at=NOW, entered_at=NOW)
+    report = harness.pipeline.run_once(NOW)
+    assert report.intent_errors != (), "the fill crash leaves a CLAIMED/PREPARED effect"
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.CLAIMED
+
+    # 짧은 간격: 예약이 아직 RESERVED 여야 거절의 **작동 원인**이 premise 다. 예약이 먼저
+    # 만료/해제되면 durable 사유는 ``reservation_released`` 가 되고(저장소의 실제 우선순위)
+    # 그것은 이 반례가 말하는 상황이 아니다.
+    tick = NOW + timedelta(seconds=5)
+    registry.publish(regime=MarketRegime.RANGE, captured_at=tick, entered_at=tick)
+    clock[0] = tick
+    restore = _crash_the_resolve(harness)
+    report = harness.pipeline.run_once(tick)
+    crashed = restore()
+    assert crashed and report.intent_errors != ()
+    assert harness.effect_store.outbox_state(harness.client_order_id) is EffectState.DENIED
+    assert harness.effect_store.read_outbox_reason(harness.client_order_id) == (
+        "premise_invalidated:persistent:regime:trend->range"
+    )
+    assert harness.scenario_store.read_ready_intents()
+    return harness, tick
+
+
+def test_a_prepared_effect_recovers_with_its_durable_premise_reason(tmp_path):
+    """A7d S1: CLAIMED/PREPARED 경로의 복구가 durable premise 사유를 버렸다.
+
+    U3d 는 terminal-non-fill 분기만 복구에 태웠다. PREPARED projection(주문이 수락되기 전에
+    거절된 경우)은 여전히 ``reasons=[]``·``claim_denied`` 로 복구됐다 — outbox 에 정확한 사유가
+    durable 하게 남아 있는데도. 두 분기가 같은 복구 함수를 통과해야 한다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness, tick = _prepared_premise_denial(tmp_path, clock=clock, registry=registry)
+
+    report = harness.pipeline.run_once(tick + timedelta(seconds=1))
+
+    assert report.intent_errors == (), report
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+    assert (report.risk_denied, report.claim_denied) == (1, 0)
+
+
+def test_the_ttl_reaper_cannot_turn_an_unfinished_denial_into_an_expiry(tmp_path):
+    """A7d S1: 같은 중단을 ``intent.expires_at + 1s`` 에 복구하면 reaper 가 먼저 가져갔다.
+
+    거절이 예약을 RELEASED 로 만들기 때문에 기존 보존집합 두 개가 이 intent 를 놓쳤고,
+    ``reaped=1, ready=0`` 으로 leg 은 EXPIRED·사유 없음이 됐다 — 전제 취소가 만료로 둔갑한다.
+    미완료 처분은 reap 대상이 아니라 **이번 틱에 마무리할 일**이다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness, _ = _prepared_premise_denial(tmp_path, clock=clock, registry=registry)
+
+    late = harness.intent.expires_at + timedelta(seconds=1)
+    clock[0] = late
+    report = harness.pipeline.run_once(late)
+
+    assert report.intent_errors == (), report
+    assert (report.reaped, report.ready) == (0, 1), (
+        "an unfinished disposition is work for this tick, not a stale intent"
+    )
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:persistent:regime:trend->range"]
+
+
+def test_a_clock_retreat_is_logged_even_when_nothing_else_refuses(tmp_path, caplog):
+    """A7d ⑥: 네 시계 줄은 **다른 refusal 이 있을 때만** 찍혔다.
+
+    결정 시계가 우리 자신의 durable 증명보다 뒤로 간 상태 — floor 가 조용히 막아 주는 바로 그
+    조건 — 는 그 자체로 관측 대상이다. 거절이 아니라 관측이므로 진입은 계속 살아 있어야 한다.
+    """
+    import logging
+
+    from auto_trade.observe.models import MarketRegime
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(tmp_path, clock=clock, registry=registry)
+
+    high = NOW + timedelta(seconds=60)
+    registry.publish(regime=MarketRegime.TREND, captured_at=high, entered_at=NOW)
+    clock[0] = high
+    assert harness.pipeline.run_once(high).resting == 1
+
+    back = NOW + timedelta(seconds=30)
+    registry.publish(regime=MarketRegime.TREND, captured_at=back, entered_at=NOW)
+    clock[0] = back
+    with caplog.at_level(logging.WARNING, logger="auto_trade.app.entry_execution"):
+        assert harness.pipeline.run_once(back).resting == 1
+        retreat = [r for r in caplog.records if "BEHIND its durable proof" in r.getMessage()]
+        assert len(retreat) == 1, caplog.text
+        assert high.isoformat() in retreat[0].getMessage()
+        # 같은 후퇴를 매 틱 반복해 찍지 않는다.
+        caplog.clear()
+        assert harness.pipeline.run_once(back).resting == 1
+        assert not [r for r in caplog.records if "BEHIND its durable proof" in r.getMessage()]
+
+
+def test_a_structure_that_formed_after_the_order_cancels_the_resting_entry(tmp_path):
+    """A8 S1 배선: 구조 축이 **진입 레인**에서 실제로 취소를 만드는가.
+
+    책 자체를 만드는 계약은 ``levels`` 테스트가 잠그므로 여기서는 builder 만 대역으로 두고,
+    판정(``assess_structure_location``)·취소 경로·지식시계 스탬프는 전부 실제 코드다.
+    """
+    from auto_trade.entry.lifecycle import LegState
+    from auto_trade.levels.models import LevelRole
+    from auto_trade.observe.models import MarketRegime
+    from tests.auto_trade.entry.test_premise import _book, _structural_level
+
+    clock = [NOW]
+    registry = _FrameRegistry()
+    harness = _premised_maker(
+        tmp_path, clock=clock, registry=registry,
+        level_config=object(),  # only identity matters: the builder below is the seam
+    )
+    # 진입가에 걸친 **반대** 구조가 나중에 생겼다. 이 하니스의 다리는 LONG 이므로 그 구조는
+    # 저항이다 — astra 가 적은 SHORT/지지 모양은 같은 관계의 거울상이고
+    # ``tests/auto_trade/entry/test_premise.py`` 가 그 방향으로 잠근다.
+    band = harness.intent.entry_band
+    support = _structural_level(
+        role=LevelRole.RESISTANCE, lo=band.reference - 1.0, hi=band.reference + 1.0
+    )
+
+    tick = NOW + timedelta(seconds=60)
+    knowledge = tick + timedelta(seconds=10)
+    registry.publish(regime=MarketRegime.TREND, captured_at=tick, entered_at=NOW)
+    clock[0] = knowledge
+
+    import auto_trade.app.entry_execution as lane
+
+    original_builder = lane.build_level_book
+    lane.build_level_book = lambda snapshot, config: _book(
+        resistances=(support,), watermark=tick
+    )
+    try:
+        report = harness.pipeline.run_once(tick)
+    finally:
+        lane.build_level_book = original_builder
+
+    assert report.intent_errors == (), report
+    requested_at, cancel_reason = _cancel_stamp(harness)
+    assert cancel_reason == "premise_invalidated:structure:held_counter_structure"
+    assert datetime.fromisoformat(requested_at) == knowledge
+    _cover_the_cancel(harness, coverage_as_of=knowledge)
+    assert harness.pipeline.run_once(knowledge).intent_errors == ()
+    state, reasons = _leg_disposition(harness)
+    assert state is LegState.RISK_DENIED
+    assert reasons == ["premise_invalidated:structure:held_counter_structure"]
