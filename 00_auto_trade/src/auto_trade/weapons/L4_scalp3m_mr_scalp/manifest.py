@@ -14,7 +14,11 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import Scalp3mMeanReversionBlueprint
-from .detectors import Scalp3mMeanReversionDetector
+from .detectors import (
+    SCALP3M_LOOKBACK_BARS_DEFAULT,
+    SCALP3M_LOOKBACK_BARS_SECONDS,
+    Scalp3mMeanReversionDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -44,10 +48,11 @@ SPEC = StrategySpec(
             indicator_period_parameters=("scalp3m_rsi_period", "scalp3m_atr_period"),
             trigger_excluded_indicator_parameters=("scalp3m_atr_period",),
             lookback_parameter="scalp3m_lookback_bars",
+            lookback_seconds=SCALP3M_LOOKBACK_BARS_SECONDS,
         ),
     ),
     parameters={
-        "scalp3m_lookback_bars": 26.0,
+        "scalp3m_lookback_bars": float(SCALP3M_LOOKBACK_BARS_DEFAULT),
         "scalp3m_bb_period": 20.0,
         "scalp3m_bb_std": 2.0,
         "scalp3m_rsi_period": 14.0,

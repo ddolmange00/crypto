@@ -15,6 +15,7 @@ replaces the price-fraction dials with ATR-normalised ones — a live cell recor
 legacy did, it does not justify keeping a threshold that filters nothing.
 """
 
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.indicators import wilder_lookback
 from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.observe.source_fields import SOURCE_NAME
@@ -35,7 +36,14 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import BreakdownShortSwingBlueprint
-from .detectors import BreakdownShortStructureDetector, BreakoutLongStructureDetector
+from .detectors import (
+    A6_BOUNCE_LOOKBACK_BARS_DEFAULT,
+    A6_DETECTION_TTL_BARS_DEFAULT,
+    A6_LOOKBACK_BARS_15M_DEFAULT,
+    A6_LOOKBACK_BARS_15M_SECONDS,
+    BreakdownShortStructureDetector,
+    BreakoutLongStructureDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -49,9 +57,17 @@ _EMA_PERIOD_15M = 20
 _EMA_PERIOD_1H = 20
 _EMA_FAST_4H = 20
 _EMA_SLOW_4H = 50
-_LOOKBACK_15M = 50
-_LOOKBACK_1H = max(50, ema_lookback(_EMA_PERIOD_1H))
-_LOOKBACK_4H = max(50, ema_lookback(_EMA_SLOW_4H))
+# U9-c: 1h/4h 창의 **floor** 도 시간 선언이다(값 불변 — 50봉 @H1 = 50h, 50봉 @H4 = 200h).
+# 두 창의 실효값은 EMA warm-up(P 계급)이 이기지만, 그렇다고 floor 를 봉 리터럴로 두면 TF 가
+# 바뀔 때 그 floor 가 뜻하는 시간이 조용히 달라진다 — 지는 쪽도 단위를 갖는다.
+_LOOKBACK_1H_FLOOR_SECONDS = 50 * 60 * 60
+_LOOKBACK_4H_FLOOR_SECONDS = 200 * 60 * 60
+_LOOKBACK_1H = max(
+    bars_in(_LOOKBACK_1H_FLOOR_SECONDS, Timeframe.H1), ema_lookback(_EMA_PERIOD_1H)
+)
+_LOOKBACK_4H = max(
+    bars_in(_LOOKBACK_4H_FLOOR_SECONDS, Timeframe.H4), ema_lookback(_EMA_SLOW_4H)
+)
 
 SPEC = StrategySpec(
     strategy_id="A6_breakdown_short_swing",
@@ -89,6 +105,7 @@ SPEC = StrategySpec(
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="a6_lookback_bars_15m",
+            lookback_seconds=A6_LOOKBACK_BARS_15M_SECONDS,
             indicator_period_parameters=("a6_atr_period", "a6_rsi_period"),
             trigger_excluded_indicator_parameters=("a6_atr_period",),
         ),
@@ -176,7 +193,7 @@ SPEC = StrategySpec(
         # Together the four admit 24.4%, and with the 4h downtrend requirement 11.5%.
         "a6_pullback_tolerance_atr": 1.0,
         "a6_ema_touch_atr": 0.25,
-        "a6_bounce_lookback_bars": 10.0,
+        "a6_bounce_lookback_bars": float(A6_BOUNCE_LOOKBACK_BARS_DEFAULT),
         "a6_min_bounce_atr": 1.0,
         # Magnitude of the legacy healthy-bounce volume decay (reversal_candle.py:213
         # vol_pct <= -10%), expressed as a positive dial because the detector compares
@@ -204,10 +221,10 @@ SPEC = StrategySpec(
         "a6_structure_stop_buffer_atr": 0.25,
         # 15m = the calibrated ATR/RSI/bounce analysis window (unchanged by the EMA
         # warm-up contract); 1h/4h = the warm-up windows their EMAs oblige.
-        "a6_lookback_bars_15m": float(_LOOKBACK_15M),
+        "a6_lookback_bars_15m": float(A6_LOOKBACK_BARS_15M_DEFAULT),
         "a6_lookback_bars_1h": float(_LOOKBACK_1H),
         "a6_lookback_bars_4h": float(_LOOKBACK_4H),
-        "a6_detection_ttl_bars": 5.0,  # 5 * 900s = 4500s swing patience (C1/C2 mirror)
+        "a6_detection_ttl_bars": float(A6_DETECTION_TTL_BARS_DEFAULT),  # 5 * 900s = 4500s swing patience (C1/C2 mirror)
         "a6_reliability": 0.60,  # C2 bear-family mirror (pattern_reliability 0.60)
         # 검출 strength 형상 — detectors.py 하드코드 0.55/0.20 승격(N9/N10, 2026-08-16).
         "a6_strength_base": 0.55,

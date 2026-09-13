@@ -169,8 +169,20 @@ _ADX_RANGE = 20.0    # regime_classifier.py:62 _ADX_RANGE — ADX < 20 range/cho
 #
 # So the band is a declared FALSE-POSITIVE RATE instead. ``_HURST_NULL_SIGMA`` is the measured
 # standard deviation of the corrected estimator under i.i.d. Gaussian input AT EXACTLY the pinned
-# configuration below (n=480 returns, lags 10..50): 0.04615 +/- 0.00042 (MC se), 6,000 draws,
-# median 0.49825. ``_HURST_BAND_Z`` then buys a two-sided rate: 1.645 -> 10% (실측 10.33%).
+# configuration below (n=512 returns, lags 10..50): 0.044806 +/- 0.000409 (MC se), 6,000 draws,
+# median 0.497532. ``_HURST_BAND_Z`` then buys a two-sided rate: 1.645 -> 10% (실측 10.20%).
+#
+# ── U9-c 재측정 (2026-09-13) ────────────────────────────────────────────────────────────
+# 창이 480 에서 정책 하한(``horizons.HURST_RETURNS[0]`` = 512)으로 올라갔고, sigma 는 그 새 창에서
+# **다시 측정**했다 — 창을 옮기고 옛 sigma 를 들고 가면 선언한 오탐율이 측정되지 않은 값이 된다
+# (그것이 U9-b2 가 이 행을 이월한 이유다). 절차·seed 는 스크립트가 소유한다:
+#   ``scripts/diagnostics/hurst_null_sigma.py --windows 480 512 1024 --draws 6000 --seed 20260913``
+# 같은 seed 로 n=480 을 다시 재면 0.046100 +/- 0.000421 이 나와 구 기록 0.04615 를 MC 오차 안에서
+# **재현**한다(= 이 스크립트가 옛 측정과 같은 절차라는 증거). 세 창의 결과와 그 해석 =
+#   ``pipeline/results/session_20260913_upgrade_bundle/maps/hurst_null_sigma_remeasure.md``
+# 권고선 1024 는 sigma 0.031445 (밴드 0.4483/0.5517) 로 더 좁지만, 그 창을 **공급할 수 없다**
+# (아래 ``HURST_MIN_CLOSED_BARS`` 의 공급 주석): H1 한 페이지가 500봉이라 1024 는 REST 페이지
+# 여러 장을 요구한다. 512 는 정책 하한이자 오늘 공급 경계에 가장 가까운 선택이다.
 #
 # ⚠️ The sigma is only valid at that configuration. That is precisely why the window is PINNED
 # rather than "whatever was fetched" — see ``_HURST_RETURN_WINDOW``.
@@ -206,10 +218,10 @@ _ADX_RANGE = 20.0    # regime_classifier.py:62 _ADX_RANGE — ADX < 20 range/cho
 # like, not a signal. Since the consensus below lets a decisive axis veto the other, wiring this
 # would destroy ADX labels at a rate set by an arbitrary window choice. The real defect was the
 # consensus rule counting a silent axis as a dissenting vote; that is what got fixed.
-_HURST_NULL_SIGMA = 0.04615
+_HURST_NULL_SIGMA = 0.044806
 _HURST_BAND_Z = 1.645
-_HURST_TREND = 0.5 + _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.5759
-_HURST_RANGE = 0.5 - _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.4241
+_HURST_TREND = 0.5 + _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.5737
+_HURST_RANGE = 0.5 - _HURST_BAND_Z * _HURST_NULL_SIGMA  # 0.4263
 
 # ── VOL_SHOCK overlay thresholds (ATR%/price percentile hysteresis) ──
 _VOL_SHOCK_ENTER_PCT = 85.0  # vol_state.py:31 _P_ELEVATED — PANIC boundary (enter)
@@ -311,22 +323,34 @@ _VOL_MIN_SAMPLE = 20    # vol_state.py:35 _MIN_SAMPLE — prior sample floor (ne
 _HURST_MIN_LAG = 10     # hurst.py:25 default min_lag
 _HURST_MAX_LAG_CAP = 50  # regime_classifier.py:145 min(50, n//2) adaptive cap
 #: PINNED Hurst input length in log returns — the axis abstains below it rather than being judged
-#: against a band calibrated for a different window (``_HURST_NULL_SIGMA``). 480 returns of H1 = 20
-#: days. The capture floor (``observe/capture.O5_H1_MIN_HISTORY_BARS``) is sized to keep this
-#: satisfied with headroom for gaps; a pinned suffix also means a later fetch-depth change cannot
-#: move the axis, the same discipline ``levels/book.LEVEL_BOOK_STRUCTURAL_WINDOW_BARS`` applies to
+#: against a band calibrated for a different window (``_HURST_NULL_SIGMA``). 계급 = **S**(표본 수)
+#: 이므로 값은 정책의 표본 하한(``horizons.HURST_RETURNS[0]``)에서 **읽는다**: 리터럴이 사라지고,
+#: 정책이 움직이면 이 창도 같이 움직인다(그때 sigma 재측정이 다시 필요하다 — 아래 참조).
+#: 512 returns of H1 = 21.3 days. A pinned suffix also means a later fetch-depth change cannot move
+#: the axis, the same discipline ``levels/book.LEVEL_BOOK_STRUCTURAL_WINDOW_BARS`` applies to
 #: geometry. 268 (the pre-2026-08-10 incidental length) gives sigma 0.063 and a 44% false-positive
 #: rate even after the bias correction — the window, not the threshold, is the primary lever.
-#
-#: ⚠️ **정책 하한(``horizons.HURST_RETURNS[0]`` = 512)보다 32 짧다 — 알고 남긴 격차다.**
-#: 480 으로 올리거나 내리는 것은 숫자 하나를 바꾸는 일이 아니다: 위 ``_HURST_NULL_SIGMA``
-#: (0.04615)는 **정확히 n=480, lags 10..50** 에서 6,000 draws 로 측정한 값이고 밴드
-#: ``_HURST_TREND``/``_HURST_RANGE`` 가 그 sigma 에서 유도되므로, 창을 512 로 옮기면 선언한
-#: 10% 오탐율이 측정되지 않은 값이 된다(조용히 틀린 임계 = 이 모듈이 창을 PIN 한 바로 그 이유).
-#: 그래서 U9-b2 는 창을 **옮기지 않고** 격차를 코드에 남긴다 — 이관 조건은 512 에서의 null sigma
-#: 재측정이며, 그것은 근거를 만드는 별도 슬라이스다(§3-A: 근거 없이 값 이동 금지).
-_HURST_RETURN_WINDOW = 480
-_HURST_POLICY_FLOOR_RETURNS = HURST_RETURNS[0]
+#:
+#: ⚠️ 이 값을 바꾸면 ``_HURST_NULL_SIGMA`` 는 **측정되지 않은 값**이 된다(밴드가 그 sigma 에서
+#: 유도되므로 임계가 조용히 틀린다). 창을 움직이는 변경은 반드시
+#: ``scripts/diagnostics/hurst_null_sigma.py`` 를 같은 seed 로 다시 돌려 sigma·밴드·오탐율을
+#: 함께 갱신한다(§3-A: 근거 없이 값 이동 금지).
+_HURST_RETURN_WINDOW = HURST_RETURNS[0]
+#: 이 축이 **판정을 내리려면** 프레임에 있어야 하는 H1 종결봉 수(수익률 n 개 = 종결봉 n+1 개).
+#: 소비자가 자기 요구를 선언하는 자리다 — 수집 층(``observe/capture.O5_H1_MIN_HISTORY_BARS``)이
+#: 이 숫자를 **복사**해 들고 있는 것이 이원화이고, 그 복사본이 낡으면 축이 조용히 기권한다.
+#:
+#: 🔴 **현재 미충족(U9-c 가 만든 공급 부채, 보고됨)**: 이 창은 513 종결봉을 요구하는데 라이브 H1
+#: 공급은 500봉이다(``app/scan._derive_fetch_limits`` 실측 = 495 floor + margin 5, 한 kline 응답
+#: 상한 ``KLINE_RESPONSE_MAX_BARS`` = 500). 즉 수집 floor 를 올리기 전까지 이 축은 **매 프레임
+#: 기권**한다. 기권은 잘못된 판정보다 낫고(밴드가 측정되지 않은 sigma 로 판정하는 쪽이 더 나쁘다),
+#: 레짐 라벨은 바뀌지 않는다 — ``_regime_from_axes`` 는 neutral 과 abstain 을 똑같이 "의견 없음"
+#: 으로 세고, 실측상 이 축이 결정적이었던 적은 24h·9,335행에서 0 회다. 바뀌는 것은 ①기록되던
+#: Hurst 값이 ``None`` 이 되는 것과 ②ADX 도 기권하는 프레임이 TRANSITION 대신 UNKNOWN 이 되는
+#: 코너 하나다. 해소 = ``observe/capture.O5_H1_MIN_HISTORY_BARS`` 를 이 값 이상으로 올리는 한 줄
+#: (U9-c 의 경계 밖 파일이라 lead 가 적용한다) + 그때 H1 fetch 가 518 로 올라 Binance kline
+#: weight tier 2 → 5 가 되는 비용 판정.
+HURST_MIN_CLOSED_BARS = _HURST_RETURN_WINDOW + 1
 #: 히스테리시스 전이 타임라인(entered_at / revision)의 유계 창 — **시간 선언**(2일)이고 봉 수는
 #: H1 로 나눠 파생한다(= 48, 구 리터럴과 동일). 창이 유계라 재유도 비용이 공급 봉 수와 무관하고,
 #: entered_at 은 이 창 안에서 귀속된다. TF 가 바뀌면 "2일"이 따라오지 48 이 따라오지 않는다.
@@ -900,6 +924,7 @@ def classify_market_conditions(
 
 __all__ = [
     "CONDITION_DIAL_DEFAULTS",
+    "HURST_MIN_CLOSED_BARS",
     "OVERLAY_PRODUCER_CONTRACTS",
     "OverlayProducerContract",
     "classify_market_conditions",

@@ -530,7 +530,7 @@ def _charter_book(
     OPERATOR-DIAL FLOW (audited 2026-07-27, FIX-1). ``configs`` is the ``from_tuning``-resolved bundle,
     so every registered dial that feeds a charter input arrives here ALREADY RESOLVED:
     ``manage.breakeven_earned_r`` -> ``configs.soft.be_earn_r`` and
-    ``manage.min_bars_before_breakeven`` -> ``configs.payoff.min_bars_before_breakeven``. The remaining
+    ``manage.min_seconds_before_breakeven`` (U9-c: seconds, bars derived) -> ``configs.payoff.min_bars_before_breakeven``. The remaining
     inputs have no dial by design (``min_proven_r`` / ``min_stop_atr_mult`` are unexposed derived-SSOT
     constants — ``infra.config`` states that principle explicitly) or are fee co-injections
     (``min_stop_fee_mult`` / ``round_trip_cost``). Because a charter is birth-immutable, a dial change

@@ -145,6 +145,12 @@ _ADD_RISK_R_PER_UNIT = 0.5
 # this multiple are confirmed only once the arrival distribution exists), which is why S7 records the
 # window's CONTENTS and no threshold is derived from it here.
 _SIGNAL_WINDOW_BARS = 20
+#: 관리 레인이 봉을 세는 cadence. 08 의 **시간 다이얼**(``PayoffConfig.min_seconds_before_breakeven``
+#: / ``AddConfig.add_confirm_window_seconds``)이 봉 수를 파생할 때 나누는 값이고, 이 계층이 선언한다
+#: — ``manage`` 는 ``app`` 을 import 할 수 없기 때문이다(계층 역전). 조립 루트의
+#: ``app/bootstrap._MANAGE_CANDLE_TIMEFRAME`` 와 같아야 하고, 다이얼 키 문자열과 같은 규약으로
+#: 계약 테스트가 둘을 잠근다(``tests/auto_trade/manage/test_dial_registry.py``).
+MANAGE_TIMEFRAME = Timeframe.M3
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -1023,6 +1029,7 @@ __all__ = [
     "effective_min_bars",
     "effective_proof_r",
     "KAPPA_SCALE_SIGNATURE",
+    "MANAGE_TIMEFRAME",
     "kappa_scale_for",
     "load_charter",
     "resolve_management_charter",

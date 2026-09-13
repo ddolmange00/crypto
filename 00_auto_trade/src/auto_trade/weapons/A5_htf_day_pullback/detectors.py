@@ -27,6 +27,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
@@ -53,6 +54,19 @@ from auto_trade.strategy.spec import OrganCutoffPolicy
 
 
 _STRATEGY = "A5_htf_day_pullback"
+
+# ── U9-c 시간 선언 (값 불변) ────────────────────────────────────────────────────────────
+# 이 무기의 분석 창과 검출 수명은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다
+# (``horizons.bars_in``, 정수 나눗셈). 봉 수로 선언하면 같은 숫자가 TF 마다 다른 시간을 뜻하는데
+# 같은 뜻인 척한다 — U9 가 없애는 문제 클래스다. 선언은 판독(accessor)이 사는 이 파일이 소유하고
+# manifest 는 그 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례 — 두 파일이 각자 숫자를
+# 적으면 그것이 이원화다).
+TRIGGER_TIMEFRAME = Timeframe.M15
+LOOKBACK_15M_SECONDS = 450 * 60      # 7.5h — 구 리터럴 30봉 @M15
+DETECTION_TTL_SECONDS = 60 * 60      # 1h   — 구 리터럴 4봉 @M15
+LOOKBACK_15M_BARS = bars_in(LOOKBACK_15M_SECONDS, TRIGGER_TIMEFRAME)      # 30
+DETECTION_TTL_BARS = bars_in(DETECTION_TTL_SECONDS, TRIGGER_TIMEFRAME)    # 4
+
 # Legacy day_15m_signal.py has no explicit regime gate; the lead maps its HTF
 # trend-alignment premise to {TREND, TRANSITION} (session_20260718 slice21).
 _ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
@@ -109,8 +123,12 @@ class HtfDayPullbackStructureDetector:
         stop_buffer_atr = parameter(
             context, "a5_atr_stop_buffer", 0.5, lower=0.0, upper=5.0
         )
-        ttl_bars = integer_parameter(context, "a5_detection_ttl_bars", 4, lower=1, upper=48)
-        lookback = integer_parameter(context, "a5_lookback_bars_15m", 30, lower=1, upper=500)
+        ttl_bars = integer_parameter(
+            context, "a5_detection_ttl_bars", DETECTION_TTL_BARS, lower=1, upper=48
+        )
+        lookback = integer_parameter(
+            context, "a5_lookback_bars_15m", LOOKBACK_15M_BARS, lower=1, upper=500
+        )
         # The lookback slice sizes the ATR/geometry window only. The EMA is warmed on the full
         # fetched prior region (below) because the organ computes it on exactly
         # ``ema_lookback(period)`` observations, so ``ema_period`` no longer constrains this dial.

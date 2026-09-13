@@ -35,6 +35,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Tuple
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
@@ -64,6 +65,19 @@ from auto_trade.strategy.primitives import (
     volume_expansion_flow,
 )
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 200분 — 구 리터럴 40봉 @M5
+BM3_LOOKBACK_BARS_5M_SECONDS = 200 * 60
+BM3_LOOKBACK_BARS_5M_DEFAULT = bars_in(BM3_LOOKBACK_BARS_5M_SECONDS, Timeframe.M5)
+#: 20분 — 구 리터럴 4봉 @M5
+BM3_DETECTION_TTL_BARS_SECONDS = 20 * 60
+BM3_DETECTION_TTL_BARS_DEFAULT = bars_in(BM3_DETECTION_TTL_BARS_SECONDS, Timeframe.M5)
 
 _STRATEGY = "BM3_day5m_transition_day"
 # 1h EMA defaults (legacy _HTF_EMA_FAST/_HTF_EMA_SLOW, _common.py:73-74). The H1 history floor is
@@ -121,7 +135,7 @@ def _config(context: DetectionContext) -> _Config:
     config = _Config(
         # legacy min_bars = st_period + vol_lookback + 20 (day_5m_signal.py:200)
         lookback_bars_5m=integer_parameter(
-            context, "bm3_lookback_bars_5m", 40, lower=12, upper=1000
+            context, "bm3_lookback_bars_5m", BM3_LOOKBACK_BARS_5M_DEFAULT, lower=12, upper=1000
         ),
         st_period=integer_parameter(context, "bm3_st_period", 10, lower=2, upper=100),
         st_mult=parameter(context, "bm3_st_mult", 3.0, lower=0.0, upper=20.0),
@@ -144,7 +158,7 @@ def _config(context: DetectionContext) -> _Config:
         chop_min_sep_atr=parameter(
             context, "bm3_chop_min_sep_atr", 0.5, lower=0.0, upper=100.0, lower_inclusive=True
         ),
-        ttl_bars=integer_parameter(context, "bm3_detection_ttl_bars", 4, lower=1, upper=48),
+        ttl_bars=integer_parameter(context, "bm3_detection_ttl_bars", BM3_DETECTION_TTL_BARS_DEFAULT, lower=1, upper=48),
         structure_reliability=parameter(
             context, "bm3_structure_reliability", 0.60, lower=0.0, upper=1.0
         ),

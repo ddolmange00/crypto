@@ -58,8 +58,12 @@ from auto_trade.strategy.models import AnchorKind, Side
 _TRIGGER_KEY = ("a5_pullback_breakout_limit", "new_closed_15m_reclaims_pullback_breakout_leg")
 _INVALIDATION_RULE = "a5_closed_bar_breaks_pullback_swing"
 _ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
-_RETEST_BARS = 4
-_MAX_HOLDING_BARS = 8
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# patience(재시도 창)와 보유 예산은 **시간**이 SSOT 다. 구 선언은 봉 수였고 소비 지점이
+# ``_TF_SECONDS * N`` 으로 다시 시간으로 바꿨다 — 같은 양을 두 번 적으면서 단위만 잃는 형태였다.
+# 값은 동일하다: 1h = 구 4봉 @M15 · 2h = 구 8봉 @M15.
+_RETEST_SECONDS = 60 * 60
+_MAX_HOLDING_SECONDS = 2 * 60 * 60
 _TF_SECONDS = 900  # M15 trigger cadence
 
 
@@ -158,7 +162,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             trigger=TriggerSpec(
                 _TRIGGER_KEY[0],
                 _TRIGGER_KEY[1],
-                _TF_SECONDS * _RETEST_BARS,
+                _RETEST_SECONDS,
                 Timeframe.M15.value,
                 leg.confirmed_at,
             ),
@@ -176,7 +180,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             config=LadderConfig(),
             add_trigger=ladder_add_trigger(
                 timeframe=Timeframe.M15.value,
-                max_wait_seconds=_TF_SECONDS * _RETEST_BARS,
+                max_wait_seconds=_RETEST_SECONDS,
                 not_before=leg.confirmed_at,
             ),
             add_anchor_id=stop.anchor_id,
@@ -211,7 +215,7 @@ class HtfDayPullbackBlueprint(ScenarioBlueprint):
             payoff=PayoffPlan(
                 (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
                 "structure_trail_while_htf_bias_holds",
-                _TF_SECONDS * _MAX_HOLDING_BARS,
+                _MAX_HOLDING_SECONDS,
             ),
             allocation=allocation,
             thesis_plan=ThesisPlan(

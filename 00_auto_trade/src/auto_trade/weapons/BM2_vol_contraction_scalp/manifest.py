@@ -21,6 +21,11 @@ from auto_trade.strategy.spec import (
 
 from .blueprint import VolatilityContractionScalpBlueprint
 from .detectors import (
+    BM2_DETECTION_TTL_BARS_DEFAULT,
+    BM2_LOOKBACK_BARS_15M_DEFAULT,
+    BM2_LOOKBACK_BARS_15M_SECONDS,
+    BM2_SQUEEZE_LOOKBACK_DEFAULT,
+    BM2_VOLUME_BASELINE_BARS_DEFAULT,
     EMA_FAST_1H_DEFAULT,
     EMA_SLOW_1H_DEFAULT,
     H1_HISTORY_DEFAULT,
@@ -61,6 +66,7 @@ SPEC = StrategySpec(
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="bm2_lookback_bars_15m",
+            lookback_seconds=BM2_LOOKBACK_BARS_15M_SECONDS,
             indicator_period_parameters=("bm2_rsi_period", "bm2_atr_period"),
             trigger_excluded_indicator_parameters=("bm2_atr_period",),
         ),
@@ -84,12 +90,12 @@ SPEC = StrategySpec(
         ),
     ),
     parameters={
-        "bm2_lookback_bars_15m": 45.0,
+        "bm2_lookback_bars_15m": float(BM2_LOOKBACK_BARS_15M_DEFAULT),
         "bm2_bb_period": 20.0,  # legacy _BB_PERIOD (:48)
         "bm2_bb_num_std": 2.0,  # legacy _BB_STD_MULT (:49)
-        "bm2_squeeze_lookback": 20.0,  # legacy _bb_squeeze lookback (:82)
+        "bm2_squeeze_lookback": float(BM2_SQUEEZE_LOOKBACK_DEFAULT),  # legacy _bb_squeeze lookback (:82)
         "bm2_squeeze_ratio": 0.55,  # legacy _SQUEEZE_RATIO (:51)
-        "bm2_volume_baseline_bars": 20.0,  # legacy _avg_volume period (:103)
+        "bm2_volume_baseline_bars": float(BM2_VOLUME_BASELINE_BARS_DEFAULT),  # legacy _avg_volume period (:103)
         "bm2_volume_mult": 1.5,  # legacy _VOL_MULT (:52)
         "bm2_rsi_period": 14.0,  # legacy calc_rsi(closes, 14) (:147)
         "bm2_rsi_long_max": 78.0,  # legacy _RSI_LONG_MAX (:53)
@@ -101,7 +107,7 @@ SPEC = StrategySpec(
         # legacy per-symbol dict (:41-46) collapses to the missing-symbol default
         # 1.5; per-symbol divergence is calibration, not expressible as str->float.
         "bm2_atr_sl_mult": 1.5,
-        "bm2_detection_ttl_bars": 3.0,
+        "bm2_detection_ttl_bars": float(BM2_DETECTION_TTL_BARS_DEFAULT),
         "bm2_structure_reliability": 0.60,
         "bm2_flow_reliability": 0.62,
         # 검출 strength 형상 — detectors.py 하드코드 0.55/0.20/0.10(구조)·0.55/0.45(플로우)

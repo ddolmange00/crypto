@@ -14,7 +14,12 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import TrendlineBounceDayBlueprint
-from .detectors import TrendlineBounceDetector
+from .detectors import (
+    TRENDLINE_LOOKBACK_DEFAULT,
+    TRENDLINE_LOOKBACK_SECONDS,
+    TRENDLINE_VOLUME_LOOKBACK_DEFAULT,
+    TrendlineBounceDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -44,11 +49,12 @@ SPEC = StrategySpec(
             indicator_period_parameters=("trendline_atr_period",),
             trigger_excluded_indicator_parameters=("trendline_atr_period",),
             lookback_parameter="trendline_lookback",
+            lookback_seconds=TRENDLINE_LOOKBACK_SECONDS,
             lookback_offset=1,
         ),
     ),
     parameters={
-        "trendline_lookback": 40.0,
+        "trendline_lookback": float(TRENDLINE_LOOKBACK_DEFAULT),
         "trendline_atr_period": 14.0,
         "trendline_swing_width": 3.0,
         "trendline_minimum_touches": 3.0,
@@ -56,7 +62,7 @@ SPEC = StrategySpec(
         "trendline_fit_tolerance_atr": 0.5,
         "trendline_touch_tolerance_atr": 0.1,
         "trendline_reclaim_margin_atr": 0.25,
-        "trendline_volume_lookback": 20.0,
+        "trendline_volume_lookback": float(TRENDLINE_VOLUME_LOOKBACK_DEFAULT),
         "trendline_volume_ratio": 1.2,
         "trendline_reliability": 0.60,
         # 검출 품질 형상 — detectors.py 하드코드 0.45/0.08/5/0.15/2.0 승격(N9/N10, 2026-08-16).

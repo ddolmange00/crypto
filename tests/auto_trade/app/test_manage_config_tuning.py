@@ -23,7 +23,7 @@ from auto_trade.infra.config import (
     RuntimeMode,
 )
 from auto_trade.manage.adds import (
-    ADD_CONFIRM_WINDOW_BARS_KEY,
+    ADD_CONFIRM_WINDOW_SECONDS_KEY,
     PYRAMID_MAX_ADDS_KEY,
     PYRAMID_PROOF_R_KEY,
     PYRAMID_RETRACE_MAX_R_KEY,
@@ -43,7 +43,7 @@ from auto_trade.manage.disqualifiers import DisqualifierConfig
 from auto_trade.manage.evidence import ManageEvidenceConfig
 from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
 from auto_trade.manage.payoff import (
-    MIN_BARS_BEFORE_BREAKEVEN_KEY,
+    MIN_SECONDS_BEFORE_BREAKEVEN_KEY,
     TP1_SCALEOUT_BASE_KEY,
     TRAIL_ATR_BUFFER_MULT_KEY,
     TRAIL_RUNNER_SLACK_KEY,
@@ -101,7 +101,9 @@ _DIAL_FIELDS = {
     TRAIL_ATR_BUFFER_MULT_KEY: ("payoff", "trail_atr_buffer_mult", 0.75),
     TRAIL_RUNNER_SLACK_KEY: ("payoff", "trail_runner_slack", 2.0),
     TRAIL_RUNNER_SLACK_STRONG_KEY: ("payoff", "trail_runner_slack_strong", 4.0),
-    MIN_BARS_BEFORE_BREAKEVEN_KEY: ("payoff", "min_bars_before_breakeven", 5),
+    # U9-c: 다이얼은 초, 소비 필드도 초다(봉 수는 파생 property 라 다이얼 축이 아니다).
+    # 900s = M3 5봉 = 구 probe 와 같은 지점.
+    MIN_SECONDS_BEFORE_BREAKEVEN_KEY: ("payoff", "min_seconds_before_breakeven", 900),
     # M1-1: 트레일 전용 proof 바. probe 는 기본값(0.2)과 다르고 bounds (0, 0.5] 안이며
     # ``trail_proof_r <= min_proven_r``(0.5) 불변식도 만족해야 한다.
     TRAIL_PROOF_R_KEY: ("payoff", "trail_proof_r", 0.35),
@@ -117,7 +119,8 @@ _DIAL_FIELDS = {
         2.0,
     ),
     # M2-1: 확인 윈도(닫힌 봉 수). probe 는 기본값(3)과 다르고 bounds (0,20] 안이며 정수여야 한다.
-    ADD_CONFIRM_WINDOW_BARS_KEY: ("add", "add_confirm_window_bars", 5),
+    # U9-c: 다이얼·소비 필드 모두 초다(봉 수는 파생 property). 900s = M3 5봉 = 구 probe 지점.
+    ADD_CONFIRM_WINDOW_SECONDS_KEY: ("add", "add_confirm_window_seconds", 900),
     PYRAMID_RETRACE_MIN_R_KEY: ("add", "rebound_retrace_min_r", 0.3),
     PYRAMID_RETRACE_MAX_R_KEY: ("add", "rebound_retrace_max_r", 0.4),
     PROFIT_BARRIER_MIN_FAVORABLE_R_KEY: ("profit_barrier", "min_favorable_r", 0.4),
@@ -423,3 +426,48 @@ def test_build_runtime_injects_the_tuned_manage_configs(tmp_path):
     assert pipeline._profit_barrier_config.min_favorable_r == pytest.approx(0.4)
     # 수수료 공동주입은 유지된다(다이얼과 독립).
     assert pipeline._payoff_config.round_trip_cost() > pipeline._payoff_config.round_trip_fee_fraction
+
+
+# ── U9-c: 시간 다이얼 ↔ 관리 cadence 계약 ────────────────────────────────────────────────
+def test_the_manage_cadence_the_time_dials_divide_by_matches_the_composition_root() -> None:
+    """``manage`` 가 선언한 관리 TF 와 조립 루트가 주입하는 TF 는 **같아야** 한다.
+
+    ``manage`` 는 ``app`` 을 import 할 수 없으므로(계층 역전) 봉 파생에 쓰는 cadence 를
+    ``manage/charter.MANAGE_TIMEFRAME`` 에 직접 선언한다. 다이얼 키 문자열과 같은 규약이다 —
+    선언은 소비자 쪽에 두고, 두 층이 갈라지지 않는다는 사실은 이 계약 테스트가 잠근다. 갈라지면
+    540 초가 3봉이 아닌 다른 봉 수로 파생돼 BE 유예·ADD 확인 창이 조용히 바뀐다.
+    """
+    from auto_trade.app.bootstrap import _MANAGE_CANDLE_TIMEFRAME
+    from auto_trade.manage.charter import MANAGE_TIMEFRAME
+
+    assert MANAGE_TIMEFRAME is _MANAGE_CANDLE_TIMEFRAME
+
+
+def test_the_time_dials_derive_exactly_the_legacy_bar_counts() -> None:
+    """단위만 바뀌고 값은 그대로다 — 540s / M3 = 3봉(구 두 다이얼의 기본값)."""
+    from auto_trade.manage.adds import AddConfig
+    from auto_trade.manage.payoff import PayoffConfig
+
+    assert AddConfig().add_confirm_window_seconds == 540
+    assert AddConfig().add_confirm_window_bars == 3
+    assert PayoffConfig().min_seconds_before_breakeven == 540
+    assert PayoffConfig().min_bars_before_breakeven == 3
+
+
+def test_a_retired_bar_dial_key_is_refused_with_its_conversion(tmp_path) -> None:
+    """구 **봉 수** 키는 조용히 무시되지도, 오타로 뭉뚱그려지지도 않고 환산식과 함께 거절된다.
+
+    단위가 바뀐 이전에서 값을 그대로 옮기면 3봉이 3초가 된다 — 그래서 "등록 안 된 키"가 아니라
+    **은퇴 키**로 따로 잡아 새 키 이름과 ``N*180`` 환산을 돌려준다.
+    """
+    from auto_trade.infra.config import RETIRED_NUMERIC_TUNING_KEYS
+
+    for retired in RETIRED_NUMERIC_TUNING_KEYS:
+        with pytest.raises(ValueError, match="retired numeric tuning key") as excinfo:
+            RuntimeConfig(
+                mode=RuntimeMode.SHADOW,
+                symbols=("BTCUSDT",),
+                numeric_tuning={retired: 3.0},
+            )
+        assert "180" in str(excinfo.value)
+        assert "seconds" in str(excinfo.value)

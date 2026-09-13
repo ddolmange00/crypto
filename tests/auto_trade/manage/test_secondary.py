@@ -12,6 +12,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.manage.charter import MANAGE_TIMEFRAME
+from auto_trade.observe.models import timeframe_seconds
+
 from auto_trade.manage.adds import AddConfig
 from auto_trade.manage.models import Situation
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
@@ -31,6 +34,9 @@ from auto_trade.manage.secondary import (
 from auto_trade.strategy.models import Side
 
 NOW = datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc)
+#: U9-c: 확인 창 다이얼은 **초**이고 봉 수는 관리 cadence 로 파생한다 — 구 테스트의
+#: "1봉 창"은 이제 그 cadence 의 1봉치 초다(값 동일).
+_ONE_MANAGE_BAR_SECONDS = timeframe_seconds(MANAGE_TIMEFRAME)
 CLUSTERS = {"BTCUSDT": "majors", "ETHUSDT": "majors", "XRPUSDT": "alts"}
 #: Sentinel so ``_read(target_near_edge=None)`` (an explicit "no objective") stays distinguishable
 #: from "use the side-aware default".
@@ -809,7 +815,8 @@ def test_a_close_below_the_band_voids_the_secondary_confirmation_window() -> Non
     # Same last bar, window shortened past the breakdown -> the confirmation stands again.
     assert (
         _permission(
-            candles=(lost, resumed), config=AddConfig(add_confirm_window_bars=1)
+            candles=(lost, resumed),
+            config=AddConfig(add_confirm_window_seconds=_ONE_MANAGE_BAR_SECONDS),
         )
         is not None
     )

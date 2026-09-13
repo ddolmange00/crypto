@@ -202,7 +202,8 @@ def test_payoff_config_defaults_are_valid():
         dict(conviction_buffer_min=1.4, conviction_buffer_max=0.6),  # min >= max
         dict(conviction_buffer_min=0.0),  # non-positive
         dict(conviction_buffer_max=float("inf")),
-        dict(min_bars_before_breakeven=0),
+        dict(min_seconds_before_breakeven=0),
+        dict(min_seconds_before_breakeven=179),  # U9-c: 관리 봉 1개보다 짧은 초
         dict(tp1_scaleout_min=0.6, tp1_scaleout_base=0.5),  # min > base
         dict(tp1_scaleout_base=0.8, tp1_scaleout_max=0.7),  # base > max
         dict(tp1_scaleout_min=0.0),  # min <= 0

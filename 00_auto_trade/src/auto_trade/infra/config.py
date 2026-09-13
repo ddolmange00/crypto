@@ -160,7 +160,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         "manage.trail_runner_slack_strong",
         "manage.trail_proof_r",
         "manage.breakeven_earned_r",
-        "manage.min_bars_before_breakeven",
+        "manage.min_seconds_before_breakeven",
         "manage.tp1_scaleout_base",
         # 불타기(피라미드) 발화 envelope (manage/adds.py + manage/barrier_facts.py):
         "manage.pyramid_proof_r",
@@ -185,7 +185,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         # 사실상 바늘구멍이었다(실측: 2차신호 지지 4,352회 → ADD intent 12 → 체결 1). 윈도 안 어느
         # 봉이든 dip 했고 마지막 봉이 방향 마감이면 확정하되, 윈도 안에 **역방향 이탈 마감**이 있으면
         # 무효다. 1 = 구 단일봉 창(밴드-안-종가 조항 제외).
-        "manage.add_confirm_window_bars",
+        "manage.add_confirm_window_seconds",
         # 구조 배리어 익절 (manage/barrier_facts.py):
         "manage.profit_barrier_min_favorable_r",
         "manage.signal_baseline_window_hours",
@@ -309,6 +309,21 @@ NUMERIC_TUNING_KEYS = frozenset(
         "allocation.conditional_tilt_r",
     }
 )
+#: 은퇴한 다이얼 키 → 운영자에게 돌려줄 **이전 안내**. 등록 밖 키는 어차피 부팅 실패지만
+#: (``not a registered numeric tuning key``), 단위가 바뀐 이전은 오타와 다르다 — 운영자가 값을
+#: 그대로 새 키에 옮기면 3봉이 3초가 된다. 그래서 사유 대신 **환산식**을 돌려준다(U9-c).
+RETIRED_NUMERIC_TUNING_KEYS = MappingProxyType(
+    {
+        "manage.min_bars_before_breakeven": (
+            "manage.min_seconds_before_breakeven — 단위가 봉에서 초로 바뀌었다(U9-c). "
+            "구 값 N 봉은 관리 cadence(M3, 180s) 기준 N*180 초다(구 기본 3봉 = 540)."
+        ),
+        "manage.add_confirm_window_bars": (
+            "manage.add_confirm_window_seconds — 단위가 봉에서 초로 바뀌었다(U9-c). "
+            "구 값 N 봉은 관리 cadence(M3, 180s) 기준 N*180 초다(구 기본 3봉 = 540)."
+        ),
+    }
+)
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
     {
         # 분기시 쿨오프 창(초). 상한 60 = 1분 = "1분을 통째로 못 들어가면 게이트가 아니라 정책 변경"
@@ -361,8 +376,9 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         "manage.trail_proof_r": (0.0, 0.5),
         # BREAKEVEN_EARNED 임계(R). 현재 1.0R.
         "manage.breakeven_earned_r": (0.0, 10.0),
-        # BE 이전 최소 생존 봉수 — 정수 필드라 소비부에서 int() 로 절단한다(현재 3).
-        "manage.min_bars_before_breakeven": (0.0, 100.0),
+        # BE 이전 최소 생존 **시간(초)** — 소비부에서 int() 로 절단한 뒤 관리 TF 로 봉을 파생한다
+        # (현재 540s = M3 3봉). 상한은 구 100봉과 같은 span(100 × 180s = 18,000s)이라 등가 이전이다.
+        "manage.min_seconds_before_breakeven": (0.0, 18_000.0),
         # TP1 기본 축소 비율(현재 0.5). dataclass 의 min(0.3)~max(0.7) 밖이면 부팅 실패.
         "manage.tp1_scaleout_base": (0.0, 0.99),
         # 불타기 발화 envelope. proof=증명 임계 R(현재 0.5) · max_adds=Turtle 유닛 상한(현재 3, 정수
@@ -382,10 +398,11 @@ NUMERIC_TUNING_BOUNDS = MappingProxyType(
         # secondary 유닛 상한(현재 3, 정수 절단). 상한 20 = pyramid_max_adds 와 같은 "이 값이면 캡이
         # 무의미" 선. 낮추는 방향(조이기)은 항상 허용된다.
         "manage.secondary_max_adds_per_position": (0.0, 20.0),
-        # 확인 윈도(닫힌 봉 수, 현재 3, 정수 절단). 하한은 lower-EXCLUSIVE 라 0 은 거부되고 dataclass
-        # 가 >= 1 을 재검증한다(윈도 0 = 확인 자체를 끄는 것이라 금지). 상한 20 = 60분치 M3 봉 —
-        # 그 이상은 "확인"이 아니라 오래된 기억이라 오타로 본다.
-        "manage.add_confirm_window_bars": (0.0, 20.0),
+        # 확인 윈도(**초**, 현재 540 = M3 3봉, 정수 절단). 하한은 lower-EXCLUSIVE 라 0 은 거부되고
+        # dataclass 가 "관리 봉 1개 이상"을 재검증한다(윈도 0 = 확인 자체를 끄는 것이라 금지).
+        # 상한 3,600s = 60분 — 구 상한 20봉 @M3 와 같은 span 이고, 그 이상은 "확인"이 아니라
+        # 오래된 기억이라 오타로 본다.
+        "manage.add_confirm_window_seconds": (0.0, 3_600.0),
         # secondary 근접 핀(밴드폭 배수, 현재 1.0). lower-EXCLUSIVE 라 0 은 거부되고 dataclass 도
         # > 0 을 재검증한다 — 0 은 "밴드 밖이면 무조건 거부"라 밴드 경계 float 흔들림에 걸려 계열이
         # 사실상 꺼진다. 상한 10 = 밴드 10개 폭이면 핀이 무의미해지는 선(= 추격 무제한 복귀).
@@ -564,6 +581,11 @@ class RuntimeConfig:
             if not key:
                 raise ValueError("numeric tuning key must be non-empty")
             if key not in NUMERIC_TUNING_KEYS:
+                migration = RETIRED_NUMERIC_TUNING_KEYS.get(key)
+                if migration is not None:
+                    raise ValueError(
+                        f"retired numeric tuning key: {raw_key} -> use {migration}"
+                    )
                 raise ValueError(f"not a registered numeric tuning key: {raw_key}")
             if isinstance(raw_value, bool) or not isinstance(raw_value, (int, float)):
                 raise TypeError(f"numeric tuning value must be numeric: {raw_key}")

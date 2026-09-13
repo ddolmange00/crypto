@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import ClassVar, Mapping, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import (
     CandleBar,
     MarketOverlay,
@@ -54,6 +55,22 @@ from auto_trade.strategy.primitives import (
     usable,
 )
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 11.25h — 구 리터럴 45봉 @M15
+PATTERN_FORMATION_LOOKBACK_SECONDS = 675 * 60
+PATTERN_FORMATION_LOOKBACK_DEFAULT = bars_in(PATTERN_FORMATION_LOOKBACK_SECONDS, Timeframe.M15)
+#: 3h — 구 리터럴 12봉 @M15
+PRIOR_UPTREND_LOOKBACK_SECONDS = 3 * 60 * 60
+PRIOR_UPTREND_LOOKBACK_DEFAULT = bars_in(PRIOR_UPTREND_LOOKBACK_SECONDS, Timeframe.M15)
+#: 11.25h — 구 리터럴 45봉 @M15
+PATTERN_APEX_MAX_HORIZON_BARS_SECONDS = 675 * 60
+PATTERN_APEX_MAX_HORIZON_BARS_DEFAULT = bars_in(PATTERN_APEX_MAX_HORIZON_BARS_SECONDS, Timeframe.M15)
 
 _STRATEGY = "C1_topping_reversal_swing"
 
@@ -123,7 +140,7 @@ _CONFIG_NAMES = (
 def _configuration(context: DetectionContext) -> _Configuration:
     config = _Configuration(
         formation_lookback=integer_parameter(
-            context, "pattern_formation_lookback", 45, lower=20, upper=200
+            context, "pattern_formation_lookback", PATTERN_FORMATION_LOOKBACK_DEFAULT, lower=20, upper=200
         ),
         pivot_width=integer_parameter(
             context, "pattern_pivot_width", 3, lower=1, upper=10
@@ -132,7 +149,7 @@ def _configuration(context: DetectionContext) -> _Configuration:
             context, "pattern_atr_period", 14, lower=2, upper=100
         ),
         prior_lookback=integer_parameter(
-            context, "prior_uptrend_lookback", 12, lower=4, upper=100
+            context, "prior_uptrend_lookback", PRIOR_UPTREND_LOOKBACK_DEFAULT, lower=4, upper=100
         ),
         prior_min_move_atr=parameter(
             context,
@@ -203,7 +220,7 @@ def _configuration(context: DetectionContext) -> _Configuration:
             upper=1.0,
         ),
         apex_max_horizon_bars=integer_parameter(
-            context, "pattern_apex_max_horizon_bars", 45, lower=1, upper=500
+            context, "pattern_apex_max_horizon_bars", PATTERN_APEX_MAX_HORIZON_BARS_DEFAULT, lower=1, upper=500
         ),
     )
     minimum = max(

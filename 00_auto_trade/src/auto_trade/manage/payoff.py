@@ -47,7 +47,11 @@ from auto_trade.levels.query import (
     nearest_resistance,
     nearest_support,
 )
-from auto_trade.manage.charter import effective_min_bars, effective_proof_r
+from auto_trade.manage.charter import (
+    MANAGE_TIMEFRAME,
+    effective_min_bars,
+    effective_proof_r,
+)
 from auto_trade.manage.conviction import Conviction
 from auto_trade.manage.ports import ManageFrame
 from auto_trade.observe.indicators import (
@@ -55,6 +59,7 @@ from auto_trade.observe.indicators import (
     confirmed_swing_lows,
     wilder_atr,
 )
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
 
@@ -74,7 +79,11 @@ _MAJOR_ANCHOR_KINDS = frozenset({LevelKind.VPVR_HVN})
 TRAIL_ATR_BUFFER_MULT_KEY = "manage.trail_atr_buffer_mult"
 TRAIL_RUNNER_SLACK_KEY = "manage.trail_runner_slack"
 TRAIL_RUNNER_SLACK_STRONG_KEY = "manage.trail_runner_slack_strong"
-MIN_BARS_BEFORE_BREAKEVEN_KEY = "manage.min_bars_before_breakeven"
+#: U9-c: 구 키 ``manage.min_bars_before_breakeven`` 는 **봉 수** 다이얼이었다. 같은 3 이 M3 에서는
+#: 9분이고 다른 관리 cadence 에서는 다른 시간인데 같은 뜻인 척했으므로, 등록 계약을 **초**로
+#: 옮기고 봉 수는 관리 TF 로 파생한다(값 불변: 540s / M3 = 3봉). 구 키는 ``infra.config`` 가
+#: 새 키를 안내하며 거절한다(조용한 무시 없음).
+MIN_SECONDS_BEFORE_BREAKEVEN_KEY = "manage.min_seconds_before_breakeven"
 TP1_SCALEOUT_BASE_KEY = "manage.tp1_scaleout_base"
 TRAIL_PROOF_R_KEY = "manage.trail_proof_r"
 
@@ -194,11 +203,12 @@ class PayoffConfig:
     # tier's realized-giveback distribution MUST be measured on paper, not assumed capped at 0.5R. Must be
     # >= trail_runner_slack (never tighter than the mid tier).
     trail_runner_slack_strong: float = 3.0
-    # Bars of grace before the break-even stop may arm, counted in MANAGE-tick bars. S2 role demotion
-    # (same contract as ``min_proven_r`` below): a chartered position converts these bars into its own
-    # thesis timeframe (``manage/charter.effective_min_bars``); this stays the BOOK FALLBACK and the
-    # value the conversion starts from.
-    min_bars_before_breakeven: int = 3
+    # Grace before the break-even stop may arm, declared as **time** and counted in MANAGE-tick bars
+    # (U9-c: 540s = 9분 = 구 3봉 @M3 — 값 불변, 단위만 정직해졌다). S2 role demotion (same contract as
+    # ``min_proven_r`` below): a chartered position converts those bars into its own thesis timeframe
+    # (``manage/charter.effective_min_bars``); this stays the BOOK FALLBACK and the value the
+    # conversion starts from. 봉 수는 :attr:`min_bars_before_breakeven` 가 관리 TF 로 파생한다.
+    min_seconds_before_breakeven: int = 9 * 60
     # -- protective noise floor (2026-07-22 실사고) -------------------------------
     # A stop closer to the mark than the market's own noise is not protection: it is a
     # coin-flip exit that pays full fees. Live proof (BTCUSDT 01:09): the entry stop was
@@ -282,10 +292,16 @@ class PayoffConfig:
         # never accept a value the organ rejects at runtime.
         if isinstance(self.atr_period, bool) or not isinstance(self.atr_period, int) or self.atr_period < 2:
             raise ValueError("atr_period must be an integer of at least two")
-        for name in ("swing_pivot_k", "min_bars_before_breakeven"):
+        for name in ("swing_pivot_k", "min_seconds_before_breakeven"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be an integer of at least one")
+        # 파생 봉 수가 0 이면 "유예 없음"이 조용히 생긴다 — 초 선언이 관리 cadence 보다 짧다는
+        # 뜻이므로 크게 거절한다(§3-O② 조용한 폴백 금지).
+        if bars_in(self.min_seconds_before_breakeven, MANAGE_TIMEFRAME) < 1:
+            raise ValueError(
+                "min_seconds_before_breakeven must cover at least one manage-tick bar"
+            )
         # bool is an int subclass -> reject it explicitly on every float field so True
         # cannot leak through the isfinite/positivity checks as 1.0.
         for name in (
@@ -323,6 +339,7 @@ class PayoffConfig:
         # the S1 it must not create (a risk INCREASE authorized while risk REDUCTION is still barred).
         if self.trail_proof_r > self.min_proven_r:
             raise ValueError("trail_proof_r must not exceed min_proven_r")
+
         for name in ("tp1_scaleout_base", "tp1_scaleout_min", "tp1_scaleout_max"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -349,6 +366,15 @@ class PayoffConfig:
                 raise ValueError(
                     "round_trip_cost_fraction must be >= round_trip_fee_fraction"
                 )
+
+    @property
+    def min_bars_before_breakeven(self) -> int:
+        """BE 유예를 관리 cadence 의 봉 수로 읽은 값 — 선언(초)에서 **파생**된다.
+
+        소비자(``bars_held`` 비교, charter book)는 봉으로 세므로 이 판독을 그대로 쓰고, 그 봉 수가
+        어느 시간을 뜻하는지는 선언 하나(:attr:`min_seconds_before_breakeven`)가 소유한다.
+        """
+        return bars_in(self.min_seconds_before_breakeven, MANAGE_TIMEFRAME)
 
     @classmethod
     def from_tuning(
@@ -396,8 +422,8 @@ class PayoffConfig:
             # The dial arrives as a float (one numeric registry); the field is an int the
             # dataclass validates as >= 1, so a fractional dial truncates deterministically here
             # rather than raising a type error deep in a bar comparison.
-            min_bars_before_breakeven=int(
-                d.get(MIN_BARS_BEFORE_BREAKEVEN_KEY, base.min_bars_before_breakeven)
+            min_seconds_before_breakeven=int(
+                d.get(MIN_SECONDS_BEFORE_BREAKEVEN_KEY, base.min_seconds_before_breakeven)
             ),
             tp1_scaleout_base=float(
                 d.get(TP1_SCALEOUT_BASE_KEY, base.tp1_scaleout_base)
@@ -1085,7 +1111,7 @@ def tp1_scaleout_fraction(degree: float, config: PayoffConfig) -> float:
 
 
 __all__ = [
-    "MIN_BARS_BEFORE_BREAKEVEN_KEY",
+    "MIN_SECONDS_BEFORE_BREAKEVEN_KEY",
     "PayoffConfig",
     "TP1_SCALEOUT_BASE_KEY",
     "TRAIL_ATR_BUFFER_MULT_KEY",

@@ -35,8 +35,10 @@
   쪽이든 리포트 ``fidelity`` 가 등급(``SNAPSHOT_AT_DOWNLOAD`` / ``MEASURED_FALLBACK_BIASED``)과
   그 한계를 인용한다.
 
-**시간**: 전진은 step 봉(기본 15m) 경계마다 ``clock.advance_to(closeTime+1ms)`` 뿐이고 실
-sleep 은 0 이다. 봉이 닫힌 그 순간으로 점프하므로 transport 는 그 봉까지만 노출한다(PIT).
+**시간**: 전진은 step 봉(기본 15m) 경계마다 ``clock.advance_to(closeTime+1ms)`` 이고, 그 좌표 안에서
+레인이 끝날 때마다 ``clock.advance(_LANE_ADVANCE_SECONDS)``(1µs)가 더해진다. 실 sleep 은 0 이다.
+봉이 닫힌 그 순간으로 점프하므로 transport 는 그 봉까지만 노출한다(PIT — 첫 레인이 좌표 그
+자체에서 돌고 이후 레인의 이동은 ≤8µs 라 어떤 데이터 노출 경계도 넘지 않는다).
 ``TickContext.started/deadline_monotonic`` 만은 **호스트 monotonic**으로 만든다: 이 좌표를 읽는
 유일한 소비자가 `app/scan.py` 의 데드라인 스킵(``self._monotonic()`` = host ``time.monotonic``)
 이라, 가상 좌표를 넣으면 첫 틱부터 전 심볼이 deadline_skipped 로 사라진다. 대신 예산을 하루로
@@ -159,6 +161,23 @@ _LIVE_LANE_ORDER: Tuple[str, ...] = (
 #: 틱 데드라인 예산(초). 리플레이엔 지킬 cadence 가 없으므로 넉넉히 두어 호스트 속도가
 #: 결과(스킵된 심볼)를 바꾸지 못하게 한다 — 벽시계 비의존 = 재현성 계약의 일부.
 _TICK_BUDGET_SECONDS = 86_400.0
+#: 한 좌표 안에서 **레인 사이**로 가상 시계를 밀어 주는 양(초, = 1µs).
+#:
+#: 왜 필요한가 (U0-b/U0-c 잔여 위험 1): 구판은 한 좌표의 전 레인을 **정지한 시계** 위에서 돌렸다.
+#: 그러면 ``app/ticks.RuntimeTicks._monotonic_now`` 가 "주입 시계가 전진하지 않았다"를 보고 자기
+#: 손으로 ``+1µs`` 타이브레이크를 **합성**한다 — 즉 결정 좌표가 어떤 시계에도 없는 값이 되고,
+#: 저장소(물리 시계 = 같은 가상 시계)는 그 좌표를 관측할 수 없다. 그 간극을 덮으려고 읽기/쓰기
+#: 경로가 ``infra/visibility_clock.CLOCK_TIEBREAK_TOLERANCE_SECONDS`` 를 들고 있다.
+#:
+#: 고침은 관용오차가 아니라 **시계를 실제로 전진시키는 것**이다: 레인마다 1µs 를 밀면 매 레인의
+#: ``self._clock()`` 이 직전 좌표보다 크므로 합성 분기(``candidate <= self._last_now``)가 replay
+#: 에서는 **도달 불가**가 된다. 라이브 시계는 실제로 흐르므로 같은 분기가 라이브에서는 여전히
+#: 방어선으로 남는다(이 상수는 replay 전용 좌표 규율이지 그 가드의 제거가 아니다).
+#:
+#: 왜 1µs 인가: ``datetime`` 의 해상도가 마이크로초라 그보다 작은 전진은 반올림되어 사라진다.
+#: 좌표는 초 단위로 떨어져 있고(봉·정산·TTL), 한 좌표의 레인 수는 8 이하라 총 이동은 ≤8µs —
+#: 어떤 만료·freshness 판정도 이 크기에 걸리지 않는다(가장 짧은 창이 5s 워치 틱이다).
+_LANE_ADVANCE_SECONDS = 1e-6
 #: 성적표 스키마 판 — 2 = ``manage_mode``(이 런의 08 관리 권한), 3 = 실제 런타임 소스
 #: 바이트의 digest, 4 = 매뉴얼-only 억제 크기(``funnel.manage_suppressed_by_action`` +
 #: ``manage_mode_note``) + 실현-전용 낙폭 개명(``max_realized_drawdown_*`` — 구
@@ -1127,6 +1146,7 @@ async def _drive(
                         started_monotonic=started,
                         deadline_monotonic=started + _TICK_BUDGET_SECONDS,
                     ))
+                    clock.advance(_LANE_ADVANCE_SECONDS)
                 await lanes[lane](
                     TickContext(
                         tick_id=f"replay:{index}:{lane}",
@@ -1134,6 +1154,10 @@ async def _drive(
                         deadline_monotonic=started + _TICK_BUDGET_SECONDS,
                     )
                 )
+                # 레인이 끝날 때마다 가상 시계를 민다(위 ``_LANE_ADVANCE_SECONDS``). 첫 레인은
+                # 좌표 그 자체에서 돌고(PIT 좌표 불변), 뒤 레인들은 자기 고유 순간을 갖는다 —
+                # 그래서 틱 시계가 합성 타이브레이크를 만들 일이 없다.
+                clock.advance(_LANE_ADVANCE_SECONDS)
             _refuse_dataset_gap(transport, tick_index=index)
             for coordinate in _deadline_coordinates(
                 runtime, now=now, cooloff_seconds=cooloff_seconds,

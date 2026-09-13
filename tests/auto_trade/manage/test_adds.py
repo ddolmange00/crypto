@@ -11,6 +11,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.manage.charter import MANAGE_TIMEFRAME
+from auto_trade.observe.models import timeframe_seconds
+
 from auto_trade.manage.adds import (
     AddConfig,
     PlannedAddLeg,
@@ -31,6 +34,10 @@ from auto_trade.manage.soft_facts import _giveback_exhausted
 from auto_trade.manage.ports import ManageFrame, PositionSnapshot
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
+
+#: U9-c: 확인 창 다이얼은 **초**이고 봉 수는 관리 cadence 로 파생한다 — 구 테스트의
+#: "1봉 창"은 이제 그 cadence 의 1봉치 초다(값 동일).
+_ONE_MANAGE_BAR_SECONDS = timeframe_seconds(MANAGE_TIMEFRAME)
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 _CONFIG = AddConfig()
@@ -239,7 +246,7 @@ def test_ladder_window_dial_bounds_how_far_back_a_dip_counts():
         _classify(
             frame=_frame(mark_price=94.0),
             candles=bars,
-            config=AddConfig(add_confirm_window_bars=1),
+            config=AddConfig(add_confirm_window_seconds=_ONE_MANAGE_BAR_SECONDS),
         )
     )
 
@@ -252,9 +259,11 @@ def test_ladder_confirmation_window_must_be_a_positive_int():
             _ladder_dip_hold_resume(
                 Side.LONG, (90.0, 95.0), (_LADDER_BAR_LONG,), window=bad
             )
-    for bad in (0, -1, True):
+    # U9-c: 선언은 초다. 0/음수/bool 은 물론, 관리 봉 1개(180s)보다 짧은 초도 거절된다
+    # (파생 봉 수가 0 = 확인 창이 조용히 꺼지는 것).
+    for bad in (0, -1, True, 179):
         with pytest.raises(ValueError):
-            AddConfig(add_confirm_window_bars=bad)
+            AddConfig(add_confirm_window_seconds=bad)
 
 
 def test_ladder_window_short_symmetry():

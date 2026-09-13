@@ -24,6 +24,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Tuple
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
@@ -55,6 +56,25 @@ from auto_trade.strategy.primitives import (
     volume_expansion_flow,
 )
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 11.25h — 구 리터럴 45봉 @M15
+BM2_LOOKBACK_BARS_15M_SECONDS = 675 * 60
+BM2_LOOKBACK_BARS_15M_DEFAULT = bars_in(BM2_LOOKBACK_BARS_15M_SECONDS, Timeframe.M15)
+#: 5h — 구 리터럴 20봉 @M15
+BM2_SQUEEZE_LOOKBACK_SECONDS = 5 * 60 * 60
+BM2_SQUEEZE_LOOKBACK_DEFAULT = bars_in(BM2_SQUEEZE_LOOKBACK_SECONDS, Timeframe.M15)
+#: 5h — 구 리터럴 20봉 @M15
+BM2_VOLUME_BASELINE_BARS_SECONDS = 5 * 60 * 60
+BM2_VOLUME_BASELINE_BARS_DEFAULT = bars_in(BM2_VOLUME_BASELINE_BARS_SECONDS, Timeframe.M15)
+#: 45분 — 구 리터럴 3봉 @M15
+BM2_DETECTION_TTL_BARS_SECONDS = 45 * 60
+BM2_DETECTION_TTL_BARS_DEFAULT = bars_in(BM2_DETECTION_TTL_BARS_SECONDS, Timeframe.M15)
 
 _STRATEGY = "BM2_vol_contraction_scalp"
 # 1h EMA defaults (legacy ema_series(closes_1h, 20/50), volatility_contraction.py:151-152).
@@ -124,15 +144,15 @@ class _Setup:
 def _config(context: DetectionContext) -> _Config:
     config = _Config(
         lookback_bars_15m=integer_parameter(
-            context, "bm2_lookback_bars_15m", 45, lower=41, upper=1000
+            context, "bm2_lookback_bars_15m", BM2_LOOKBACK_BARS_15M_DEFAULT, lower=41, upper=1000
         ),
         bb_period=integer_parameter(context, "bm2_bb_period", 20, lower=5, upper=100),
         bb_num_std=parameter(context, "bm2_bb_num_std", 2.0, lower=0.5, upper=5.0),
         squeeze_lookback=integer_parameter(
-            context, "bm2_squeeze_lookback", 20, lower=2, upper=200
+            context, "bm2_squeeze_lookback", BM2_SQUEEZE_LOOKBACK_DEFAULT, lower=2, upper=200
         ),
         squeeze_ratio=parameter(context, "bm2_squeeze_ratio", 0.55, lower=0.0, upper=1.0),
-        vol_period=integer_parameter(context, "bm2_volume_baseline_bars", 20, lower=2, upper=200),
+        vol_period=integer_parameter(context, "bm2_volume_baseline_bars", BM2_VOLUME_BASELINE_BARS_DEFAULT, lower=2, upper=200),
         vol_mult=parameter(context, "bm2_volume_mult", 1.5, lower=1.0, upper=20.0),
         rsi_period=integer_parameter(context, "bm2_rsi_period", 14, lower=2, upper=100),
         rsi_long_max=parameter(
@@ -156,7 +176,7 @@ def _config(context: DetectionContext) -> _Config:
         ),
         atr_period=integer_parameter(context, "bm2_atr_period", 14, lower=2, upper=100),
         sl_mult=parameter(context, "bm2_atr_sl_mult", 1.5, lower=0.0, upper=10.0),
-        ttl_bars=integer_parameter(context, "bm2_detection_ttl_bars", 3, lower=1, upper=48),
+        ttl_bars=integer_parameter(context, "bm2_detection_ttl_bars", BM2_DETECTION_TTL_BARS_DEFAULT, lower=1, upper=48),
         structure_reliability=parameter(
             context, "bm2_structure_reliability", 0.60, lower=0.0, upper=1.0
         ),

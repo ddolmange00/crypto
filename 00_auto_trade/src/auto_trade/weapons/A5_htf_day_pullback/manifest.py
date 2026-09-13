@@ -18,7 +18,13 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import HtfDayPullbackBlueprint
-from .detectors import HtfDayPullbackStructureDetector, HtfTrendAlignmentDetector
+from .detectors import (
+    DETECTION_TTL_BARS,
+    LOOKBACK_15M_BARS,
+    LOOKBACK_15M_SECONDS,
+    HtfDayPullbackStructureDetector,
+    HtfTrendAlignmentDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -63,6 +69,7 @@ SPEC = StrategySpec(
             lookback_parameter="a5_lookback_bars_15m",
             indicator_period_parameters=("a5_atr_period",),
             trigger_excluded_indicator_parameters=("a5_atr_period",),
+            lookback_seconds=LOOKBACK_15M_SECONDS,
         ),
         CandleRequirement(
             Timeframe.H1,
@@ -90,7 +97,8 @@ SPEC = StrategySpec(
         ),
     ),
     parameters={
-        "a5_lookback_bars_15m": 30.0,  # ATR/geometry window (legacy _MIN_BARS_15M :52)
+        # ATR/geometry window (legacy _MIN_BARS_15M :52) — detectors 의 시간 선언에서 파생(= 30봉).
+        "a5_lookback_bars_15m": float(LOOKBACK_15M_BARS),
         "a5_ema_fast_15m": float(_EMA_FAST_15M),  # legacy _EMA_FAST_15M (:49)
         "a5_atr_period": 14.0,  # legacy _ATR_PERIOD (:46)
         # WPN-1: replaces the legacy fixed 1.00% band (_DEFAULT_PULLBACK_TOL, :44). That
@@ -101,7 +109,7 @@ SPEC = StrategySpec(
         # "average touch" meaning, and admits 48.4%.
         "a5_pullback_tolerance_atr": 0.5,
         "a5_atr_stop_buffer": 0.5,  # legacy _ATR_SL_BUFFER (:47)
-        "a5_detection_ttl_bars": 4.0,
+        "a5_detection_ttl_bars": float(DETECTION_TTL_BARS),
         "a5_structure_reliability": 0.62,
         # 검출 strength 형상 — detectors.py 하드코드 0.55/0.20 승격(N9/N10, 2026-08-16).
         "a5_structure_strength_base": 0.55,

@@ -98,7 +98,10 @@ def _funding(value, quality=FieldQuality.VALID):
 #   noisy drift  adx=62.96  hurst=0.505 -> ADX trend, Hurst neutral -> TREND  (was TRANSITION)
 #   chop drift   adx=20.88  hurst=0.482 -> both neutral             -> TRANSITION
 #   n=10         both axes uncomputable                             -> UNKNOWN
-_TREND = [100.0 + i * 0.7 for i in range(520)]
+#: U9-c: Hurst 핀이 정책 하한 512 로 올라가 판정에는 513 종결봉이 필요하다. 이 픽스처는
+#: 그 핀을 **넘는** 테이프여야 축이 기권 대신 판정한다(구 520 은 새 핀에 8봉 모자랐다).
+#: 길이는 핀에서 파생한다 — 핀이 또 움직이면 픽스처가 따라간다.
+_TREND = [100.0 + i * 0.7 for i in range(_HURST_RETURN_WINDOW + 41)]
 _RANGE = [100.0 + 4.0 * math.sin(i / 2.0) for i in range(520)]
 _TRANSITION = [100.0 + 0.05 * i + 2.0 * math.sin(i / 3.0) for i in range(520)]
 _TINY = [100.0 + i for i in range(10)]
@@ -554,11 +557,11 @@ def test_hurst_cache_preserves_whole_classification_and_future_guard(monkeypatch
 
     cache = indicators._cached_hurst_exponent
     cache.cache_clear()
-    candles = _candles_from_closes(_TREND[:500])
+    candles = _candles_from_closes(_TREND[:_HURST_RETURN_WINDOW + 21])
     try:
         first = classify_market_conditions(candles_1h=candles, funding=None, captured_at=CAPTURED_AT)
         again = classify_market_conditions(
-            candles_1h=_candles_from_closes(_TREND[:500]), funding=None, captured_at=CAPTURED_AT
+            candles_1h=_candles_from_closes(_TREND[:_HURST_RETURN_WINDOW + 21]), funding=None, captured_at=CAPTURED_AT
         )
         assert first == again and cache.cache_info().hits == 1
         with pytest.raises(ValueError, match="lookahead guard"):
@@ -600,17 +603,19 @@ def test_revision_counts_only_flips_inside_the_48_bar_window():
 
 
 def test_replay_signature_ignores_the_hurst_axis_crossing_the_pinned_window(monkeypatch):
-    """P3 (2026-09-05): 48봉 리플레이 창은 **ADX 축**이다 — Hurst 핀(480)을 넘나드는 창 길이
+    """P3 (2026-09-05): 48봉 리플레이 창은 **ADX 축**이다 — Hurst 핀을 넘나드는 창 길이
     자체가 라벨을 뒤집어 가짜 ``revision`` 을 만들면 안 된다.
 
-    500봉이면 리플레이 프리픽스는 453..500 이라 481 경계를 **가로지른다**. 구 코드는 경계 아래
-    바에서는 Hurst 기권(→ADX 라벨), 위에서는 Hurst 결정 라벨을 써서 ADX 가 미동도 없는 테이프에
-    전환 1회를 기록했다. 여기서는 Hurst 를 ADX 와 정반대(range)로 고정해 그 함정을 최대로 벌린다.
+    창을 ``핀+21`` 로 두면 리플레이 프리픽스는 그 아래 48봉이라 ``핀+1`` 경계를 **가로지른다**.
+    구 코드는 경계 아래 바에서는 Hurst 기권(→ADX 라벨), 위에서는 Hurst 결정 라벨을 써서 ADX 가
+    미동도 없는 테이프에 전환 1회를 기록했다. 여기서는 Hurst 를 ADX 와 정반대(range)로 고정해 그
+    함정을 최대로 벌린다. (U9-c: 핀이 480→512 로 올라가 길이를 핀에서 파생한다 — 리터럴 500 을
+    두면 그 핀 이동에서 테스트가 조용히 '기권' 경로로 떨어진다.)
     """
     monkeypatch.setattr(
         conditions, "hurst_from_closes", lambda closes, **kwargs: 0.10
     )
-    candles = _candles_from_closes(_TREND[:500])
+    candles = _candles_from_closes(_TREND[:_HURST_RETURN_WINDOW + 21])
 
     result = classify_market_conditions(
         candles_1h=candles, funding=None, captured_at=CAPTURED_AT
@@ -627,8 +632,8 @@ def test_replay_signature_ignores_the_hurst_axis_crossing_the_pinned_window(monk
 def test_hurst_is_computed_once_per_classification_not_once_per_replay_bar(monkeypatch):
     """P3 비용축: Hurst R/S 는 프레임당 **1회**(라이브 라벨)여야 한다.
 
-    구 코드는 리플레이 48봉마다 전체 분류기를 다시 돌려, 핀(480)을 넘은 프리픽스마다 481개
-    종가에 대한 순수 파이썬 R/S(lag 10..50)를 추가로 계산했다 — 500봉 창에서 심볼당 21회.
+    구 코드는 리플레이 48봉마다 전체 분류기를 다시 돌려, 핀을 넘은 프리픽스마다 ``핀+1`` 개
+    종가에 대한 순수 파이썬 R/S(lag 10..50)를 추가로 계산했다 — ``핀+21`` 창에서 심볼당 21회.
     """
     calls = []
     original = conditions.hurst_from_closes
@@ -639,7 +644,7 @@ def test_hurst_is_computed_once_per_classification_not_once_per_replay_bar(monke
 
     monkeypatch.setattr(conditions, "hurst_from_closes", _counting)
     classify_market_conditions(
-        candles_1h=_candles_from_closes(_TREND[:500]),
+        candles_1h=_candles_from_closes(_TREND[:_HURST_RETURN_WINDOW + 21]),
         funding=None,
         captured_at=CAPTURED_AT,
     )

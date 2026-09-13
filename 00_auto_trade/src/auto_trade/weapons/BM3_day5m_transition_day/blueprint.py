@@ -53,8 +53,12 @@ _INVALIDATION_RULE = "bm3_closed_bar_breaks_supertrend_line"
 # {TREND, TRANSITION} is allowed and RANGE/UNKNOWN stay fail-closed
 # (session_20260718 slice21 lead call).
 _ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
-_RETEST_BARS = 4
-_MAX_HOLDING_BARS = 12  # legacy day_5m hold is 15m~1h; 12 * 5m = 60m
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# patience(재시도 창)와 보유 예산은 **시간**이 SSOT 다. 구 선언은 봉 수였고 소비 지점이
+# ``_TF_SECONDS * N`` 으로 다시 시간으로 바꿨다 — 같은 양을 두 번 적으면서 단위만 잃는 형태였다.
+# 값은 동일하다: 20분 = 구 4봉 @M5 · 1h = 구 12봉 @M5 (구 주석 'legacy hold 15m~1h' 를 선언으로 승격).
+_RETEST_SECONDS = 20 * 60
+_MAX_HOLDING_SECONDS = 60 * 60
 _TF_SECONDS = 300  # M5 trigger cadence
 
 
@@ -145,7 +149,7 @@ class Day5mTransitionBlueprint(ScenarioBlueprint):
                 trigger=TriggerSpec(
                     _TRIGGER_KEY[0],
                     _TRIGGER_KEY[1],
-                    _TF_SECONDS * _RETEST_BARS,
+                    _RETEST_SECONDS,
                     Timeframe.M5.value,
                     leg.confirmed_at,
                 ),
@@ -186,7 +190,7 @@ class Day5mTransitionBlueprint(ScenarioBlueprint):
             payoff=PayoffPlan(
                 (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
                 "structure_trail_while_supertrend_holds",
-                _TF_SECONDS * _MAX_HOLDING_BARS,
+                _MAX_HOLDING_SECONDS,
             ),
             allocation=AllocationPlan(
                 {LegRole.LEG1: 1.0},

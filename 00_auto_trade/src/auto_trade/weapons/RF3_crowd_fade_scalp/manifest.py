@@ -47,7 +47,12 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import CrowdFadeScalpBlueprint
-from .detectors import CrowdTopDivergenceFadeDetector
+from .detectors import (
+    CrowdTopDivergenceFadeDetector,
+    DETECTION_TTL_BARS,
+    RF3_LOOKBACK_15M_DEFAULT,
+    RF3_LOOKBACK_15M_SECONDS,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -106,6 +111,7 @@ SPEC = StrategySpec(
             indicator_period_parameters=("rf3_atr_period",),
             trigger_excluded_indicator_parameters=("rf3_atr_period",),
             lookback_parameter="rf3_lookback_15m",
+            lookback_seconds=RF3_LOOKBACK_15M_SECONDS,
         ),
     ),
     # Bar-aligned aggressor flow of the SAME 15m window the trigger bar closes in — the
@@ -130,7 +136,7 @@ SPEC = StrategySpec(
     ),
     parameters={
         # Legacy-inherited dials — trade/strategy/engines/crowd_fade_signal.py
-        "rf3_lookback_15m": 30.0,  # :44 _MIN_CANDLES
+        "rf3_lookback_15m": float(RF3_LOOKBACK_15M_DEFAULT),  # :44 _MIN_CANDLES
         "rf3_z_threshold": 2.0,  # :48-56 _z_threshold default (CRYPTO_CROWD_FADE_Z)
         # Aggressor-flip boundary on the BAR_FLOW delta z (2026-09-05). 0.0 = a pure SIGN
         # test, which is the honest port of what the legacy field gate asked ("taker ratio
@@ -144,11 +150,11 @@ SPEC = StrategySpec(
         "rf3_stop_atr_mult": 1.30,  # fade_sl_tp sl_mult default (setup_primitives.py:468)
         "rf3_wick_buffer_mult": 0.10,  # fade_sl_tp wick floor term (setup_primitives.py:482,491)
         "rf3_reliability": 0.55,  # RF1-inherited dial
-        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·DETECTION_TTL_BARS
         # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
         "rf3_strength_base": 0.50,
         "rf3_strength_span": 0.15,
-        "rf3_detection_ttl_bars": 2.0,
+        "rf3_detection_ttl_bars": float(DETECTION_TTL_BARS),
         "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
     },
 )

@@ -311,7 +311,7 @@ V2는 **작게 넣어도 안정적으로 손실이 누적되어 사망**했다. 
 >    레그당 증거금 발자국 `risk.per_leg_margin_fraction`(레버리지 솔버가 총 예산의 50~100%를 삼켜 1포지션
 >    봇이 되던 병) · 먼지 하한 `risk.min_size_fraction_of_intent` · 06 사이징 좌표 = 밴드 far-edge ∨ 승인
 >    시점 adverse top-of-book · `margin_capacity_exhausted` 정직 라벨. 관리 = `manage.trail_proof_r`(0.2R
->    trail 전용) · TARGET_ZONE_REACHED P3 부분청산(정책 v4) · ADD 확인봉 윈도 `manage.add_confirm_window_bars`
+>    trail 전용) · TARGET_ZONE_REACHED P3 부분청산(정책 v4) · ADD 확인봉 윈도 `manage.add_confirm_window_seconds`(U9-c: 구 `add_confirm_window_bars` 봉수 다이얼을 초로 전환, 540s 등가)
 >    · secondary `pullback_room_ok`+근접 핀 · INVALIDATION_ZONE_APPROACHED 리스크-증가 차단 · 사유 5분리.
 >    진입 = band_drift N회 후 은퇴 `entry.band_drift_max_holds` + 심볼 점유 해제 + 체결 시점 호가 원장.
 >    신호 = 확정봉 age 기준 admission bound(stale 셀 13% 중 ≥49.5% 해제 증명) · 워터마크 같은날 역행 흡수.

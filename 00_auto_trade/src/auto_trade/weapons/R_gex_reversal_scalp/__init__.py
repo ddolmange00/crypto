@@ -15,13 +15,19 @@ detector admits setups the trigger can never confirm before settlement.
 
 from __future__ import annotations
 
+from auto_trade.observe.horizons import bars_in
+from auto_trade.observe.models import Timeframe, timeframe_seconds
 
-#: The judgment/trigger cadence (M15), in seconds.
-TIMEFRAME_SECONDS = 900
-#: Closed bars the entry leg may wait for its confirmation (45 minutes — the RF fade family's
-#: retest window). This is ENTRY patience, not holding horizon: the position itself runs to the
-#: option clock, which is why the manifest declares ``style="day"``.
-RETEST_BARS = 3
+
+#: The judgment/trigger cadence (M15).
+TIMEFRAME = Timeframe.M15
+TIMEFRAME_SECONDS = timeframe_seconds(TIMEFRAME)
+#: Entry patience, declared as **time** (U9-c): 45 minutes — the RF fade family's retest window.
+#: This is ENTRY patience, not holding horizon: the position itself runs to the option clock,
+#: which is why the manifest declares ``style="day"``. The bar count below is DERIVED from it
+#: (``horizons.bars_in``) so the declaration cannot mean a different span on a different cadence.
+RETEST_SECONDS = 45 * 60
+RETEST_BARS = bars_in(RETEST_SECONDS, TIMEFRAME)
 
 #: MINIMUM time to expiry for a fresh detection, DERIVED: the full trigger window
 #: (``TIMEFRAME_SECONDS * RETEST_BARS`` = 2700s) plus the one closed bar the confirmation itself
@@ -40,5 +46,7 @@ __all__ = [
     "MIN_SECONDS_TO_EXPIRY",
     "POST_EXPIRY_HOLDING_SECONDS",
     "RETEST_BARS",
+    "RETEST_SECONDS",
+    "TIMEFRAME",
     "TIMEFRAME_SECONDS",
 ]

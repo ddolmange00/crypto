@@ -10,7 +10,7 @@ Freshness dials (cadence facts, not profit constants):
   trade/observe/scanner/binance_live_client.py:504; V3 producer default —
   observe/sources/binance_rest.py:63). A fresh fetch can legitimately carry a
   bucket up to ~300s old, so the event dial is two bucket cadences = 600s
-  (the RF1 two-cadence tolerance pattern, _TIMEFRAME_TTL_BARS=2). The receive
+  (the RF1 two-cadence tolerance pattern, DETECTION_TTL_BARS=2). The receive
   dial stays at the 180s scalp frame tolerance.
 - funding_rate dials mirror RF4 (premiumIndex response time; legacy 60s cache
   + 30s scan worst case, capped at the 180s scalp frame dial).
@@ -33,7 +33,14 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import LsrFlatFundingScalpBlueprint
-from .detectors import LsrFlatFundingFadeDetector
+from .detectors import (
+    DETECTION_TTL_BARS,
+    LsrFlatFundingFadeDetector,
+    RF6_LOOKBACK_15M_DEFAULT,
+    RF6_LOOKBACK_15M_SECONDS,
+    RF6_LOOKBACK_1H_DEFAULT,
+    RF6_LOOKBACK_1H_SECONDS,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -86,6 +93,7 @@ SPEC = StrategySpec(
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="rf6_lookback_15m",
+            lookback_seconds=RF6_LOOKBACK_15M_SECONDS,
             indicator_period_parameters=("rf6_rsi_period", "rf6_atr_period"),
             trigger_excluded_indicator_parameters=("rf6_atr_period",),
         ),
@@ -96,12 +104,13 @@ SPEC = StrategySpec(
             GapPolicy.REJECT,
             indicator_period_parameters=("rf6_adx_period",),
             lookback_parameter="rf6_lookback_1h",
+            lookback_seconds=RF6_LOOKBACK_1H_SECONDS,
         ),
     ),
     parameters={
         # Legacy-inherited dials — trade/strategy/engines/long_short_ratio_signal.py
-        "rf6_lookback_15m": 50.0,  # :41 _MIN_BARS_15M
-        "rf6_lookback_1h": 52.0,  # :42 _MIN_BARS_1H
+        "rf6_lookback_15m": float(RF6_LOOKBACK_15M_DEFAULT),  # :41 _MIN_BARS_15M
+        "rf6_lookback_1h": float(RF6_LOOKBACK_1H_DEFAULT),  # :42 _MIN_BARS_1H
         "rf6_lsr_long_extreme": 2.5,  # :36 _LSR_LONG_EXTREME
         "rf6_lsr_short_extreme": 0.4,  # :37 _LSR_SHORT_EXTREME
         # funding_sign flat boundary (regime_classifier.py:47-48) — pocket identity.
@@ -114,11 +123,11 @@ SPEC = StrategySpec(
         "rf6_atr_period": 14.0,  # :79
         "rf6_stop_atr_mult": 1.0,  # :89,:123 SL = 1.0 x ATR
         "rf6_reliability": 0.55,  # RF1-inherited dial
-        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·DETECTION_TTL_BARS
         # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
         "rf6_strength_base": 0.50,
         "rf6_strength_span": 0.15,
-        "rf6_detection_ttl_bars": 2.0,
+        "rf6_detection_ttl_bars": float(DETECTION_TTL_BARS),
         "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
     },
 )

@@ -63,7 +63,12 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import GexReversalScalpBlueprint
-from .detectors import GexExpiryPinFadeDetector
+from .detectors import (
+    DETECTION_TTL_BARS,
+    GEX_LOOKBACK_15M_DEFAULT,
+    GEX_LOOKBACK_15M_SECONDS,
+    GexExpiryPinFadeDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -103,10 +108,11 @@ SPEC = StrategySpec(
             indicator_period_parameters=("gex_atr_period",),
             trigger_excluded_indicator_parameters=("gex_atr_period",),
             lookback_parameter="gex_lookback_15m",
+            lookback_seconds=GEX_LOOKBACK_15M_SECONDS,
         ),
     ),
     parameters={
-        "gex_lookback_15m": 30.0,
+        "gex_lookback_15m": float(GEX_LOOKBACK_15M_DEFAULT),
         "gex_atr_period": 14.0,
         "gex_swing_lookback_bars": 5.0,
         "gex_expiry_max_hours": 24.0,
@@ -117,11 +123,11 @@ SPEC = StrategySpec(
         "gex_non_panic_range_atr_mult": 2.0,
         "gex_stop_atr_mult": 0.25,
         "gex_reliability": 0.55,
-        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·DETECTION_TTL_BARS
         # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
         "gex_strength_base": 0.50,
         "gex_strength_span": 0.15,
-        "gex_detection_ttl_bars": 2.0,
+        "gex_detection_ttl_bars": float(DETECTION_TTL_BARS),
         "max_frame_age_seconds": 180.0,
     },
 )

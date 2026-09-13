@@ -82,8 +82,12 @@ _LONG_INVALIDATION_RULE = "a6_closed_bar_loses_breakout_stop"
 # Mirrors the detector gate: a 1h downtrend premise, so {TREND, TRANSITION} is
 # allowed and RANGE/UNKNOWN stay fail-closed (slice-23 design pass).
 _ALLOWED_REGIMES = frozenset({MarketRegime.TREND, MarketRegime.TRANSITION})
-_RETEST_BARS = 5  # 5 * 900s = 4500s swing patience, mirroring C1/C2
-_MAX_HOLDING_BARS = 8
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# patience(재시도 창)와 보유 예산은 **시간**이 SSOT 다. 구 선언은 봉 수였고 소비 지점이
+# ``_TF_SECONDS * N`` 으로 다시 시간으로 바꿨다 — 같은 양을 두 번 적으면서 단위만 잃는 형태였다.
+# 값은 동일하다: 75분 = 구 5봉 @M15 (구 주석 '5 * 900s = 4500s' 를 선언으로 승격) · 2h = 구 8봉 @M15.
+_RETEST_SECONDS = 75 * 60
+_MAX_HOLDING_SECONDS = 2 * 60 * 60
 _TF_SECONDS = 900  # M15 trigger cadence
 
 
@@ -190,7 +194,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             trigger=TriggerSpec(
                 trigger_key[0],
                 trigger_key[1],
-                _TF_SECONDS * _RETEST_BARS,
+                _RETEST_SECONDS,
                 Timeframe.M15.value,
                 leg.confirmed_at,
             ),
@@ -212,7 +216,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
             config=LadderConfig(),
             add_trigger=ladder_add_trigger(
                 timeframe=Timeframe.M15.value,
-                max_wait_seconds=_TF_SECONDS * _RETEST_BARS,
+                max_wait_seconds=_RETEST_SECONDS,
                 not_before=leg.confirmed_at,
             ),
             add_anchor_id=stop.anchor_id,
@@ -266,7 +270,7 @@ class BreakdownShortSwingBlueprint(ScenarioBlueprint):
                     if is_short
                     else "structure_trail_while_uptrend_holds"
                 ),
-                _TF_SECONDS * _MAX_HOLDING_BARS,
+                _MAX_HOLDING_SECONDS,
             ),
             allocation=allocation,
             thesis_plan=ThesisPlan(

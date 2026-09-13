@@ -7,6 +7,7 @@ from typing import ClassVar
 
 from auto_trade.levels.models import LevelKind
 from auto_trade.levels.query import level_precision
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.primitives import (
@@ -33,15 +34,29 @@ _LEVEL_KIND = LevelKind.SWING
 #: 종전 구현은 ``before, broken, retest = series[-3:]`` 로 3봉이 고정이라 "돌파 **바로 다음 봉**이
 #: 곧 수용봉"인 한 가지 배열에서만 발화했다(2026-09-05 무기 감사 accepted). 실제 수용 리테스트는
 #: 돌파 후 2~8봉 뒤에 오는 것이 정상이므로, 고정 3봉은 이 무기의 셋업 대부분을 구조적으로 못 본다.
-#: 6 = 그 구간의 보수적 하단(M15 기준 90분)이다. **다이얼로 열지 않는다**: 스캔 폭을 튜닝 축으로
+#: 90분 = 그 구간의 보수적 하단이다. **다이얼로 열지 않는다**: 스캔 폭을 튜닝 축으로
 #: 만들면 과최적화 표면만 넓어지고(0-A), 이 값은 시장 사실이지 취향이 아니다.
-_RETEST_SCAN_BARS = 6
+#:
+#: U9-c: 선언은 **시간**이고 봉 수는 이 무기의 판정 TF(M15)로 파생한다 — 주석에만 있던 "M15 기준
+#: 90분"이 계약이 됐다(값 불변: 90분/15m = 6봉).
+_TIMEFRAME = Timeframe.M15
+_RETEST_SCAN_SECONDS = 90 * 60
+_RETEST_SCAN_BARS = bars_in(_RETEST_SCAN_SECONDS, _TIMEFRAME)
 
-#: 판정에 필요한 최소 확정봉 = 볼륨 baseline 20 + 판정 3 + 돌파봉이 뒤로 밀릴 수 있는 폭.
-_MINIMUM_BARS = 23 + _RETEST_SCAN_BARS
+#: 볼륨 baseline 창(돌파 직전 봉 앞의 5시간). ``median_volume(series[b-21:b-1])`` 로 쓰인다.
+#: (값 불변: 5h/15m = 20봉.)
+_VOLUME_BASELINE_SECONDS = 5 * 60 * 60
+_VOLUME_BASELINE_BARS = bars_in(_VOLUME_BASELINE_SECONDS, _TIMEFRAME)
 
-#: 볼륨 baseline 창(돌파 직전 봉 앞의 20봉). ``median_volume(series[b-21:b-1])`` 로 쓰인다.
-_VOLUME_BASELINE_BARS = 20
+#: 판정에 필요한 최소 확정봉 = 볼륨 baseline + 판정 3봉(45분) + 돌파봉이 뒤로 밀릴 수 있는 폭.
+#: 판정 3봉은 패턴 기하(before/broken/retest)라 봉 수 자체가 계약이지만, 그 봉이 대표하는 시간은
+#: 여기서도 시간으로 적어 둔다(값 불변: 20 + 3 + 6 = 29).
+_PATTERN_SHAPE_SECONDS = 45 * 60
+_MINIMUM_BARS = (
+    _VOLUME_BASELINE_BARS
+    + bars_in(_PATTERN_SHAPE_SECONDS, _TIMEFRAME)
+    + _RETEST_SCAN_BARS
+)
 
 
 def _accepted_break(

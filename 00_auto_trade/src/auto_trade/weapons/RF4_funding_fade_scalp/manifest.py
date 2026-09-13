@@ -34,7 +34,14 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import FundingFadeScalpBlueprint
-from .detectors import FundingContrarianFadeDetector
+from .detectors import (
+    DETECTION_TTL_BARS,
+    FundingContrarianFadeDetector,
+    RF4_LOOKBACK_15M_DEFAULT,
+    RF4_LOOKBACK_15M_SECONDS,
+    RF4_LOOKBACK_1H_DEFAULT,
+    RF4_LOOKBACK_1H_SECONDS,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -82,6 +89,7 @@ SPEC = StrategySpec(
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="rf4_lookback_15m",
+            lookback_seconds=RF4_LOOKBACK_15M_SECONDS,
             indicator_period_parameters=("rf4_rsi_period", "rf4_atr_period"),
             trigger_excluded_indicator_parameters=("rf4_atr_period",),
         ),
@@ -92,6 +100,7 @@ SPEC = StrategySpec(
             GapPolicy.REJECT,
             indicator_period_parameters=("rf4_adx_period",),
             lookback_parameter="rf4_lookback_1h",
+            lookback_seconds=RF4_LOOKBACK_1H_SECONDS,
         ),
     ),
     organ_requirements=(
@@ -105,8 +114,8 @@ SPEC = StrategySpec(
     ),
     parameters={
         # Legacy-inherited dials — trade/strategy/engines/funding_contrarian_signal.py
-        "rf4_lookback_15m": 50.0,  # :44 _MIN_BARS_15M
-        "rf4_lookback_1h": 52.0,  # :45 _MIN_BARS_1H
+        "rf4_lookback_15m": float(RF4_LOOKBACK_15M_DEFAULT),  # :44 _MIN_BARS_15M
+        "rf4_lookback_1h": float(RF4_LOOKBACK_1H_DEFAULT),  # :45 _MIN_BARS_1H
         "rf4_funding_overheated": 0.0005,  # :40 _FUNDING_OVERHEATED (static baseline)
         "rf4_adx_period": 14.0,  # :83
         "rf4_adx_max": 25.0,  # :41 _ADX_TREND_LIMIT
@@ -120,11 +129,11 @@ SPEC = StrategySpec(
         "rf4_atr_period": 14.0,  # :90
         "rf4_stop_atr_mult": 1.2,  # :104,:140 SL = 1.2 x ATR
         "rf4_reliability": 0.55,  # RF1-inherited dial
-        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·_TIMEFRAME_TTL_BARS
+        # strength 형상 + 검출 수명(봉) — detectors.py 하드코드 0.50/0.15·DETECTION_TTL_BARS
         # 승격(N9/N10, 2026-08-16). fingerprint 되는 config 딕트에는 넣지 않는다.
         "rf4_strength_base": 0.50,
         "rf4_strength_span": 0.15,
-        "rf4_detection_ttl_bars": 2.0,
+        "rf4_detection_ttl_bars": float(DETECTION_TTL_BARS),
         "max_frame_age_seconds": 180.0,  # RF1-inherited scalp frame dial
     },
 )

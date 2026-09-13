@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import ClassVar
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.primitives import (
@@ -27,6 +28,16 @@ from auto_trade.strategy.models import (
     SignalDetection,
 )
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 2h — 구 리터럴 8봉 @M15
+FVG_LOOKBACK_SECONDS = 2 * 60 * 60
+FVG_LOOKBACK_DEFAULT = bars_in(FVG_LOOKBACK_SECONDS, Timeframe.M15)
 
 _STRATEGY = "L1_fvg_reclaim_day"
 
@@ -123,7 +134,7 @@ class FVGReclaimDetector:
         lookback = integer_parameter(
             context,
             "fvg_lookback",
-            8,
+            FVG_LOOKBACK_DEFAULT,
             lower=3,
             upper=200,
         )

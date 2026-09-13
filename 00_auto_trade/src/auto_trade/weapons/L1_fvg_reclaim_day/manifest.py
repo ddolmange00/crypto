@@ -14,7 +14,11 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import FVGReclaimDayBlueprint
-from .detectors import FVGReclaimDetector
+from .detectors import (
+    FVGReclaimDetector,
+    FVG_LOOKBACK_DEFAULT,
+    FVG_LOOKBACK_SECONDS,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -40,11 +44,12 @@ SPEC = StrategySpec(
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="fvg_lookback",
+            lookback_seconds=FVG_LOOKBACK_SECONDS,
             lookback_offset=4,
         ),
     ),
     parameters={
-        "fvg_lookback": 8.0,
+        "fvg_lookback": float(FVG_LOOKBACK_DEFAULT),
         "fvg_reliability": 0.72,
         # 검출 품질 형상 — detectors.py 하드코드 0.45/0.30/0.25 승격(N9/N10, 2026-08-16).
         "fvg_quality_base": 0.45,

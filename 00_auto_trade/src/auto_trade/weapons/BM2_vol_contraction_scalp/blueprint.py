@@ -52,8 +52,12 @@ _INVALIDATION_RULE = "bm2_closed_bar_breaks_structural_stop"
 _ALLOWED_REGIMES = frozenset(
     {MarketRegime.RANGE, MarketRegime.TRANSITION, MarketRegime.TREND}
 )
-_RETEST_BARS = 3
-_MAX_HOLDING_BARS = 6
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# patience(재시도 창)와 보유 예산은 **시간**이 SSOT 다. 구 선언은 봉 수였고 소비 지점이
+# ``_TF_SECONDS * N`` 으로 다시 시간으로 바꿨다 — 같은 양을 두 번 적으면서 단위만 잃는 형태였다.
+# 값은 동일하다: 45분 = 구 3봉 @M15 · 90분 = 구 6봉 @M15.
+_RETEST_SECONDS = 45 * 60
+_MAX_HOLDING_SECONDS = 90 * 60
 _TF_SECONDS = 900  # M15 trigger cadence
 
 
@@ -150,7 +154,7 @@ class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
                 trigger=TriggerSpec(
                     _TRIGGER_KEY[0],
                     _TRIGGER_KEY[1],
-                    _TF_SECONDS * _RETEST_BARS,
+                    _RETEST_SECONDS,
                     Timeframe.M15.value,
                     leg.confirmed_at,
                 ),
@@ -191,7 +195,7 @@ class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
             payoff=PayoffPlan(
                 (TargetSpec("tp1", target_anchor_id, target_band, 1.0),),
                 "close_full_position_at_structure_target",
-                _TF_SECONDS * _MAX_HOLDING_BARS,
+                _MAX_HOLDING_SECONDS,
             ),
             allocation=AllocationPlan(
                 {LegRole.LEG1: 1.0},

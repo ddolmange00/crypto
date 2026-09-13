@@ -160,7 +160,7 @@ unplanned averaging은 영구 금지다.
 - **M2-1 확인은 봉 1개 AND 가 아니라 윈도 OR 다** (`adds._ladder_dip_hold_resume`, ladder·secondary 공용).
   구 규칙은 닫힌 봉 **하나**가 (밴드 dip + 밴드 **안** 종가 + 방향 마감)을 동시에 만족하길 요구했는데,
   rung 밴드 폭이 VPVR bin 1개 수준이라 세 사건의 동시 성립이 바늘구멍이었다(게다가 5초 manage 틱이
-  같은 3분봉을 ~36회 재실패). 새 판정 = **윈도(`manage.add_confirm_window_bars`, 기본 3봉) 안 어느
+  같은 3분봉을 ~36회 재실패). 새 판정 = **윈도(`manage.add_confirm_window_seconds` — U9-c 로 초 단위 선언, 기본 540s = M3 3봉) 안 어느
   봉이든 dip + 마지막 봉이 방향 마감**, 단 **윈도 안에 역방향 이탈 마감이 있으면 무효**(이탈≠눌림).
   구 in-band-close 조항이 하던 stale 방어는 ①윈도 자체의 최신성 경계와 ②소비자의 live-mark 고정이
   대신한다 — 단 그 고정은 두 계열이 **서로 다르다**(B6 F-2 정정): ladder 는 mark 가 밴드 **안**일 때만

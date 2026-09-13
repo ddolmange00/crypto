@@ -11,6 +11,7 @@ from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
 from auto_trade.observe.indicators import warmed_wilder_atr, wilder_lookback
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
@@ -25,6 +26,16 @@ from auto_trade.strategy.primitives import (
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
 from auto_trade.strategy.pattern_primitives import warmed_wilder_rsi
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 78분 — 구 리터럴 26봉 @M3
+SCALP3M_LOOKBACK_BARS_SECONDS = 78 * 60
+SCALP3M_LOOKBACK_BARS_DEFAULT = bars_in(SCALP3M_LOOKBACK_BARS_SECONDS, Timeframe.M3)
 
 _STRATEGY = "L4_scalp3m_mr_scalp"
 _BLOCKED_OVERLAYS = frozenset(
@@ -115,7 +126,7 @@ class Scalp3mMeanReversionDetector:
         rsi_period = integer_parameter(context, "scalp3m_rsi_period", 14, lower=5, upper=50)
         atr_period = integer_parameter(context, "scalp3m_atr_period", 14, lower=5, upper=50)
         minimum = max(bb_period + 1, rsi_period + 1, atr_period + 2)
-        lookback = integer_parameter(context, "scalp3m_lookback_bars", 26, lower=1, upper=500)
+        lookback = integer_parameter(context, "scalp3m_lookback_bars", SCALP3M_LOOKBACK_BARS_DEFAULT, lower=1, upper=500)
         if lookback < minimum:
             raise DetectorConfigurationError("scalp3m lookback is shorter than configured indicators")
         indicator_bars = max(wilder_lookback(rsi_period), wilder_lookback(atr_period) + 1)

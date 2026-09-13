@@ -17,6 +17,7 @@ from auto_trade.observe.indicators import (
     wilder_adx_lookback,
     wilder_lookback,
 )
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.primitives import (
@@ -32,6 +33,22 @@ from auto_trade.strategy.primitives import (
 )
 from auto_trade.strategy.models import AnchorBand, AnchorKind, EvidenceGroup, MicroAnchor, Side, SignalDetection
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 25h — 구 리터럴 100봉 @M15
+BM1_M15_HISTORY_SECONDS = 25 * 60 * 60
+BM1_M15_HISTORY_DEFAULT = bars_in(BM1_M15_HISTORY_SECONDS, Timeframe.M15)
+#: 5h — 구 리터럴 20봉 @M15
+BM1_VOLUME_BASELINE_BARS_SECONDS = 5 * 60 * 60
+BM1_VOLUME_BASELINE_BARS_DEFAULT = bars_in(BM1_VOLUME_BASELINE_BARS_SECONDS, Timeframe.M15)
+#: 45분 — 구 리터럴 3봉 @M15
+BM1_ORIGIN_BARS_SECONDS = 45 * 60
+BM1_ORIGIN_BARS_DEFAULT = bars_in(BM1_ORIGIN_BARS_SECONDS, Timeframe.M15)
 
 _STRATEGY = "BM1_momentum_burst_scalp"
 _BLOCKED_OVERLAYS = frozenset(MarketOverlay)
@@ -160,7 +177,7 @@ class _Configuration:
 
 def _configuration(context: DetectionContext) -> _Configuration:
     config = _Configuration(
-        m15_history=integer_parameter(context, "bm1_m15_history", 100, lower=35, upper=1000),
+        m15_history=integer_parameter(context, "bm1_m15_history", BM1_M15_HISTORY_DEFAULT, lower=35, upper=1000),
         h1_history=integer_parameter(context, "bm1_h1_history", H1_HISTORY_DEFAULT, lower=20, upper=500),
         h1_fast=integer_parameter(context, "bm1_h1_ema_fast", 20, lower=2, upper=100),
         h1_slow=integer_parameter(context, "bm1_h1_ema_slow", 50, lower=3, upper=200),
@@ -174,10 +191,10 @@ def _configuration(context: DetectionContext) -> _Configuration:
         stoch_high=parameter(context, "bm1_stoch_high", 80.0, lower=0.0, upper=100.0, lower_inclusive=True),
         adx_period=integer_parameter(context, "bm1_adx_period", 14, lower=2, upper=100),
         adx_minimum=parameter(context, "bm1_adx_minimum", 20.0, lower=0.0, upper=100.0, lower_inclusive=True),
-        volume_baseline_bars=integer_parameter(context, "bm1_volume_baseline_bars", 20, lower=5, upper=200),
+        volume_baseline_bars=integer_parameter(context, "bm1_volume_baseline_bars", BM1_VOLUME_BASELINE_BARS_DEFAULT, lower=5, upper=200),
         rvol_minimum=parameter(context, "bm1_rvol_minimum", 2.0, lower=1.0, upper=20.0, lower_inclusive=True),
         rvol_maximum=parameter(context, "bm1_rvol_maximum", 5.0, lower=1.0, upper=50.0, lower_inclusive=True),
-        origin_bars=integer_parameter(context, "bm1_origin_bars", 3, lower=2, upper=20),
+        origin_bars=integer_parameter(context, "bm1_origin_bars", BM1_ORIGIN_BARS_DEFAULT, lower=2, upper=20),
         atr_period=integer_parameter(context, "bm1_atr_period", 14, lower=2, upper=100),
         min_range_atr=parameter(context, "bm1_min_trigger_range_atr", 1.0, lower=0.0, upper=10.0),
         max_range_atr=parameter(context, "bm1_max_trigger_range_atr", 3.5, lower=0.0, upper=20.0),

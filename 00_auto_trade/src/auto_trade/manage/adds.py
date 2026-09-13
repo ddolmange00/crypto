@@ -95,6 +95,7 @@ from dataclasses import dataclass
 from typing import List, Mapping, Optional, Tuple
 
 from auto_trade.manage.charter import (
+    MANAGE_TIMEFRAME,
     effective_giveback_cap_r,
     effective_proof_r,
     effective_rebound_retrace_min_r,
@@ -108,6 +109,7 @@ from auto_trade.manage.evaluations import (
     build_producer_batch,
 )
 from auto_trade.manage.soft_facts import _finite
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.indicators import confirmed_swing_highs, confirmed_swing_lows
 from auto_trade.observe.models import CandleBar
 from auto_trade.strategy.models import Side
@@ -121,7 +123,11 @@ PYRAMID_RETRACE_MIN_R_KEY = "manage.pyramid_retrace_min_r"
 PYRAMID_RETRACE_MAX_R_KEY = "manage.pyramid_retrace_max_r"
 SECONDARY_MAX_ADDS_KEY = "manage.secondary_max_adds_per_position"
 SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY = "manage.secondary_max_chase_band_widths"
-ADD_CONFIRM_WINDOW_BARS_KEY = "manage.add_confirm_window_bars"
+#: U9-c: 구 키 ``manage.add_confirm_window_bars`` 는 **봉 수** 다이얼이었다. 같은 3 이 M3 에서는
+#: 9분이고 다른 관리 cadence 에서는 다른 시간인데 같은 뜻인 척했으므로, 등록 계약을 **초**로
+#: 옮기고 봉 수는 관리 TF 로 파생한다(값 불변: 540s / M3 = 3봉). 구 키는 ``infra.config`` 가
+#: 새 키를 안내하며 거절한다(조용한 무시 없음).
+ADD_CONFIRM_WINDOW_SECONDS_KEY = "manage.add_confirm_window_seconds"
 
 
 @dataclass(frozen=True)
@@ -200,8 +206,10 @@ class AddConfig:
     # order as the 2-closed-bar shapes this module already judges (``_structural_retest_hold``) and
     # short enough that the confirmation is still a the-moment read, not a stale memory. A
     # forward-reweight target (09 IC) like the rest of this dataclass, not an intuited constant;
-    # ``1`` restores the pre-M2-1 single-bar window exactly (minus the in-band-close clause).
-    add_confirm_window_bars: int = 3
+    # 한 봉 창(``MANAGE_TIMEFRAME`` 1봉 = 180초)이 pre-M2-1 단일봉 창을 정확히 복원한다(밴드-안-종가
+    # 조항 제외). U9-c: 선언은 **시간**이고 봉 수는 :attr:`add_confirm_window_bars` 가 관리 TF 로
+    # 파생한다 — 값 불변(540s = 9분 = 구 3봉 @M3), 단위만 정직해졌다.
+    add_confirm_window_seconds: int = 9 * 60
     # PYRAMID shallow-retrace band (peak - current, in R). V2 rebound band
     # ``CRYPTO_ADDON_REBOUND_RETRACE_MIN_R`` / ``..._MAX_R`` defaults 0.2 / 1.0
     # (``trade/manage/pyramiding_engine.py::_rebound_retrace_band``, reference only): below the min is
@@ -263,6 +271,16 @@ class AddConfig:
         """The BOOK-level reachable bound (no charter) — the declaration's own coherence check."""
         return self.effective_retrace_max_r_for(_DEFAULT_GIVEBACK_CAP)
 
+    @property
+    def add_confirm_window_bars(self) -> int:
+        """확인 창을 관리 cadence 의 봉 수로 읽은 값 — 선언(초)에서 **파생**된다.
+
+        소비자(``_ladder_dip_hold_resume``·``manage/secondary``)는 닫힌 봉을 세므로 이 판독을
+        그대로 쓰고, 그 봉 수가 어느 시간을 뜻하는지는 선언 하나
+        (:attr:`add_confirm_window_seconds`)가 소유한다.
+        """
+        return bars_in(self.add_confirm_window_seconds, MANAGE_TIMEFRAME)
+
     def __post_init__(self) -> None:
         if (
             isinstance(self.pyramid_proof_r, bool)
@@ -274,11 +292,17 @@ class AddConfig:
         for name in (
             "pyramid_max_adds",
             "secondary_max_adds_per_position",
-            "add_confirm_window_bars",
+            "add_confirm_window_seconds",
         ):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be an integer of at least one")
+        # 파생 봉 수가 0 이면 확인 창이 조용히 꺼진다(= 확인 없이 ADD) — 초 선언이 관리 cadence 보다
+        # 짧다는 뜻이므로 크게 거절한다(§3-O② 조용한 폴백 금지).
+        if bars_in(self.add_confirm_window_seconds, MANAGE_TIMEFRAME) < 1:
+            raise ValueError(
+                "add_confirm_window_seconds must cover at least one manage-tick bar"
+            )
         for name in ("rebound_retrace_min_r", "rebound_retrace_max_r"):
             value = getattr(self, name)
             if (
@@ -381,8 +405,8 @@ class AddConfig:
                     base.secondary_max_chase_band_widths,
                 )
             ),
-            add_confirm_window_bars=int(
-                d.get(ADD_CONFIRM_WINDOW_BARS_KEY, base.add_confirm_window_bars)
+            add_confirm_window_seconds=int(
+                d.get(ADD_CONFIRM_WINDOW_SECONDS_KEY, base.add_confirm_window_seconds)
             ),
             rebound_retrace_min_r=float(
                 d.get(PYRAMID_RETRACE_MIN_R_KEY, base.rebound_retrace_min_r)
@@ -1366,7 +1390,7 @@ def _latest_on_side(
 
 
 __all__ = [
-    "ADD_CONFIRM_WINDOW_BARS_KEY",
+    "ADD_CONFIRM_WINDOW_SECONDS_KEY",
     "PYRAMID_LEG_PREFIX",
     "PYRAMID_MAX_ADDS_KEY",
     "PYRAMID_PROOF_R_KEY",

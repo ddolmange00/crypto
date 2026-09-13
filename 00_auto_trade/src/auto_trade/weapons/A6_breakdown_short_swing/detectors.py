@@ -43,6 +43,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
@@ -73,6 +74,22 @@ from auto_trade.strategy.primitives import (
     usable,
 )
 
+
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 12.5h — 구 리터럴 50봉 @M15
+A6_LOOKBACK_BARS_15M_SECONDS = 750 * 60
+A6_LOOKBACK_BARS_15M_DEFAULT = bars_in(A6_LOOKBACK_BARS_15M_SECONDS, Timeframe.M15)
+#: 2.5h — 구 리터럴 10봉 @M15
+A6_BOUNCE_LOOKBACK_BARS_SECONDS = 150 * 60
+A6_BOUNCE_LOOKBACK_BARS_DEFAULT = bars_in(A6_BOUNCE_LOOKBACK_BARS_SECONDS, Timeframe.M15)
+#: 75분 — 구 리터럴 5봉 @M15
+A6_DETECTION_TTL_BARS_SECONDS = 75 * 60
+A6_DETECTION_TTL_BARS_DEFAULT = bars_in(A6_DETECTION_TTL_BARS_SECONDS, Timeframe.M15)
 
 _STRATEGY = "A6_breakdown_short_swing"
 # Legacy premise is a 1h downtrend (last close <= EMA20); the lead maps that to the
@@ -125,7 +142,7 @@ class _DirectionalA6StructureDetector:
         ema_slow_4h = integer_parameter(context, "a6_ema_slow_4h", 50, lower=3, upper=250)
         atr_period = integer_parameter(context, "a6_atr_period", 14, lower=2, upper=100)
         rsi_period = integer_parameter(context, "a6_rsi_period", 14, lower=2, upper=100)
-        lookback_15m = integer_parameter(context, "a6_lookback_bars_15m", 50, lower=1, upper=500)
+        lookback_15m = integer_parameter(context, "a6_lookback_bars_15m", A6_LOOKBACK_BARS_15M_DEFAULT, lower=1, upper=500)
         # 1h/4h windows exist only to warm their EMAs, so their defaults are the warm-up
         # windows themselves (never a literal multiple of the period).
         lookback_1h = integer_parameter(
@@ -134,14 +151,14 @@ class _DirectionalA6StructureDetector:
         lookback_4h = integer_parameter(
             context, "a6_lookback_bars_4h", ema_lookback(ema_slow_4h), lower=1, upper=500
         )
-        ttl_bars = integer_parameter(context, "a6_detection_ttl_bars", 5, lower=1, upper=48)
+        ttl_bars = integer_parameter(context, "a6_detection_ttl_bars", A6_DETECTION_TTL_BARS_DEFAULT, lower=1, upper=48)
         # WPN-1 dials (all ATR-normalised — see manifest.py for the probe evidence).
         pullback_tol_atr = parameter(
             context, "a6_pullback_tolerance_atr", 1.0, lower=0.0, upper=5.0
         )
         ema_touch_atr = parameter(context, "a6_ema_touch_atr", 0.25, lower=0.0, upper=5.0)
         bounce_lookback = integer_parameter(
-            context, "a6_bounce_lookback_bars", 10, lower=2, upper=100
+            context, "a6_bounce_lookback_bars", A6_BOUNCE_LOOKBACK_BARS_DEFAULT, lower=2, upper=100
         )
         min_bounce_atr = parameter(context, "a6_min_bounce_atr", 1.0, lower=0.0, upper=10.0)
         bounce_vol_decay_pct = parameter(

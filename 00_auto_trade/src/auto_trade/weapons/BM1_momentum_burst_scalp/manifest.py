@@ -3,7 +3,13 @@
 from auto_trade.observe.indicators import wilder_adx_lookback, wilder_lookback
 from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest
-from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import H1_HISTORY_DEFAULT
+from auto_trade.weapons.BM1_momentum_burst_scalp.detectors import (
+    BM1_M15_HISTORY_DEFAULT,
+    BM1_M15_HISTORY_SECONDS,
+    BM1_ORIGIN_BARS_DEFAULT,
+    BM1_VOLUME_BASELINE_BARS_DEFAULT,
+    H1_HISTORY_DEFAULT,
+)
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
@@ -47,6 +53,7 @@ SPEC = StrategySpec(
             900.0,
             GapPolicy.REJECT,
             lookback_parameter="bm1_m15_history",
+            lookback_seconds=BM1_M15_HISTORY_SECONDS,
             indicator_period_parameters=("bm1_adx_period", "bm1_atr_period"),
             trigger_excluded_indicator_parameters=("bm1_atr_period",),
         ),
@@ -68,7 +75,7 @@ SPEC = StrategySpec(
         ),
     ),
     parameters={
-        "bm1_m15_history": 100.0,
+        "bm1_m15_history": float(BM1_M15_HISTORY_DEFAULT),
         "bm1_h1_history": float(H1_HISTORY_DEFAULT),
         "bm1_h1_ema_fast": 20.0,
         "bm1_h1_ema_slow": 50.0,
@@ -82,10 +89,10 @@ SPEC = StrategySpec(
         "bm1_stoch_high": 80.0,
         "bm1_adx_period": 14.0,
         "bm1_adx_minimum": 20.0,
-        "bm1_volume_baseline_bars": 20.0,
+        "bm1_volume_baseline_bars": float(BM1_VOLUME_BASELINE_BARS_DEFAULT),
         "bm1_rvol_minimum": 2.0,
         "bm1_rvol_maximum": 5.0,
-        "bm1_origin_bars": 3.0,
+        "bm1_origin_bars": float(BM1_ORIGIN_BARS_DEFAULT),
         "bm1_atr_period": 14.0,
         "bm1_min_trigger_range_atr": 1.0,
         "bm1_max_trigger_range_atr": 3.5,

@@ -18,7 +18,13 @@ from auto_trade.strategy.spec import (
 )
 
 from .blueprint import BandFadeReversionBlueprint
-from .detectors import KeltnerRsiBandReentryDetector, VwapSigmaBandReversionDetector
+from .detectors import (
+    DETECTION_TTL_BARS,
+    KeltnerRsiBandReentryDetector,
+    RF1_LOOKBACK_BARS_DEFAULT,
+    RF1_LOOKBACK_BARS_SECONDS,
+    VwapSigmaBandReversionDetector,
+)
 from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 
@@ -69,6 +75,7 @@ SPEC = StrategySpec(
                 "rf1_vwap_atr_period",
             ),
             lookback_parameter="rf1_lookback_bars",
+            lookback_seconds=RF1_LOOKBACK_BARS_SECONDS,
         ),
     ),
     organ_requirements=(
@@ -82,7 +89,7 @@ SPEC = StrategySpec(
         ),
     ),
     parameters={
-        "rf1_lookback_bars": 30.0,
+        "rf1_lookback_bars": float(RF1_LOOKBACK_BARS_DEFAULT),
         "rf1_keltner_period": float(_KELTNER_PERIOD),
         "rf1_keltner_atr_period": 14.0,
         "rf1_keltner_multiplier": 2.0,
@@ -92,12 +99,12 @@ SPEC = StrategySpec(
         "rf1_keltner_stop_buffer_atr": 1.0,
         "rf1_keltner_reliability": 0.55,
         # RSI 중앙선 문턱 + strength 형상 + 검출 수명(봉) — detectors.py 하드코드 50.0·
-        # 0.50/0.15(켈트너·VWAP 공통 shape)·_TIMEFRAME_TTL_BARS 승격(N9/N10, 2026-08-16).
+        # 0.50/0.15(켈트너·VWAP 공통 shape)·DETECTION_TTL_BARS 승격(N9/N10, 2026-08-16).
         # fingerprint 되는 config 딕트에는 넣지 않는다(앵커 식별자 결정론).
         "rf1_rsi_midline": 50.0,
         "rf1_keltner_strength_base": 0.50,
         "rf1_keltner_strength_span": 0.15,
-        "rf1_detection_ttl_bars": 2.0,
+        "rf1_detection_ttl_bars": float(DETECTION_TTL_BARS),
         "rf1_vwap_deviations": 2.0,
         "rf1_vwap_adx_period": 14.0,
         "rf1_vwap_adx_max": 20.0,

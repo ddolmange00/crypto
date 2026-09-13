@@ -16,6 +16,7 @@ from datetime import timedelta
 from typing import ClassVar, Optional, Sequence
 
 from auto_trade.levels.models import LevelRole
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, Timeframe, gating_overlays
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
 from auto_trade.strategy.models import (
@@ -49,6 +50,16 @@ from auto_trade.strategy.primitives import (
 from auto_trade.strategy.spec import OrganCutoffPolicy
 
 
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 무기의 분석/수명 창은 **시간**이 SSOT 이고 봉 수는 그 TF 로 파생한다(``horizons.bars_in``,
+# 정수 나눗셈). 봉 수만 적힌 선언은 같은 숫자가 TF 마다 다른 시간을 뜻하는데 같은 뜻인 척한다 —
+# U9 가 없애는 문제 클래스다. 선언은 다이얼 판독(accessor)이 사는 이 파일이 소유하고 manifest 는
+# 파생값을 import 한다(``H1_HISTORY_DEFAULT`` 선례: 두 파일이 각자 숫자를 적으면 그것이 이원화).
+
+#: 7.5h — 구 리터럴 30봉 @M15
+RF1_LOOKBACK_BARS_SECONDS = 450 * 60
+RF1_LOOKBACK_BARS_DEFAULT = bars_in(RF1_LOOKBACK_BARS_SECONDS, Timeframe.M15)
+
 _STRATEGY = "RF1_band_fade_scalp"
 _ANCHOR_KINDS = frozenset(
     {
@@ -69,7 +80,12 @@ _BLOCKED_OVERLAYS = frozenset(
         MarketOverlay.EXCHANGE_DEGRADED,
     }
 )
-_TIMEFRAME_TTL_BARS = 2
+# 검출 수명도 같은 규율이다(위 U9-c 블록). 소비 지점이 트리거 봉의 실제 TF 초를 곱하므로 이 값이
+# 뜻한 것은 "N 개 트리거 봉"이었고, 봉 수만 적힌 선언은 그 N 이 어느 TF 에서 얼마의 시간인지
+# 말하지 않았다. SPEC 이 요구하는 TF 의 시간으로 선언하고 봉 수를 파생한다(30분/15m = 2봉).
+_TTL_TIMEFRAME = Timeframe.M15
+DETECTION_TTL_SECONDS = 30 * 60
+DETECTION_TTL_BARS = bars_in(DETECTION_TTL_SECONDS, _TTL_TIMEFRAME)
 
 
 def _config_fingerprint(config: dict[str, object]) -> str:
@@ -119,10 +135,10 @@ def _build_detection(
     config_fingerprint: str,
 ) -> Optional[SignalDetection]:
     tf_seconds = int((trigger.close_time - trigger.open_time).total_seconds())
-    # 검출 수명(봉 수) 다이얼 — 종전 모듈 상수 ``_TIMEFRAME_TTL_BARS`` 가 SPEC 밖이라 백테스트
+    # 검출 수명(봉 수) 다이얼 — 종전 모듈 상수 ``DETECTION_TTL_BARS`` 가 SPEC 밖이라 백테스트
     # 변주축이 만질 수 없었다(N9/N10). 그 상수는 레거시 기본값으로 남는다.
     ttl_bars = integer_parameter(
-        context, "rf1_detection_ttl_bars", _TIMEFRAME_TTL_BARS, lower=1, upper=20
+        context, "rf1_detection_ttl_bars", DETECTION_TTL_BARS, lower=1, upper=20
     )
     expires_at = trigger.close_time + timedelta(seconds=tf_seconds * ttl_bars)
     if expires_at <= context.evaluated_at:
@@ -212,7 +228,7 @@ class KeltnerRsiBandReentryDetector:
         rsi_period = integer_parameter(context, "rf1_rsi_period", 14, lower=5, upper=50)
         multiplier = parameter(context, "rf1_keltner_multiplier", 2.0, lower=0.5, upper=5.0)
         minimum = max(period, atr_period + 1, rsi_period + 1) + 1
-        lookback = integer_parameter(context, "rf1_lookback_bars", 30, lower=1, upper=500)
+        lookback = integer_parameter(context, "rf1_lookback_bars", RF1_LOOKBACK_BARS_DEFAULT, lower=1, upper=500)
         if lookback < minimum:
             raise DetectorConfigurationError("rf1 lookback is shorter than configured indicators")
 
@@ -382,7 +398,7 @@ class VwapSigmaBandReversionDetector:
         atr_period = integer_parameter(context, "rf1_vwap_atr_period", 14, lower=5, upper=50)
         vol_avg_period = integer_parameter(context, "rf1_vwap_vol_avg_period", 20, lower=2, upper=200)
         minimum = max(2 * adx_period + 1, atr_period + 1, vol_avg_period) + 1
-        lookback = integer_parameter(context, "rf1_lookback_bars", 30, lower=1, upper=500)
+        lookback = integer_parameter(context, "rf1_lookback_bars", RF1_LOOKBACK_BARS_DEFAULT, lower=1, upper=500)
         if lookback < minimum:
             raise DetectorConfigurationError("rf1 lookback is shorter than configured indicators")
         indicator_bars = max(

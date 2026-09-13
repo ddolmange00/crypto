@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
@@ -38,8 +39,16 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 _TRIGGER_KEY = ("rf1_band_reentry_limit", "mark_inside_band_fade_entry")
 _INVALIDATION_RULE = "closed_bar_breaks_band_fade_boundary"
-_RETEST_BARS = 3
-_MAX_HOLDING_BARS = 8
+# ── U9-c 시간 선언 (값 불변) ─────────────────────────────────────────────────────────────
+# 이 도면만 **두 TF**(M5·M15)를 받는다. 그래서 patience/보유 예산은 아래 소비 지점에서
+# ``tf_seconds * N`` 으로 그 의견의 TF 에 맞춰 늘어난다 — 즉 이 둘은 "고정 시간"이 아니라
+# "N 개 트리거 봉"이다. 그 N 을 **SPEC 이 요구하는 TF(M15)의 시간**으로 선언하고 봉 수는
+# ``horizons.bars_in`` 으로 파생한다(값 불변: 45분/15m = 3봉, 2h/15m = 8봉). M5 의견이 오면
+# 같은 3봉·8봉이 15분·40분으로 줄어드는 것이 종전 거동 그대로다.
+_RETEST_SECONDS_M15 = 45 * 60        # 45분 — 구 3봉 @M15
+_MAX_HOLDING_SECONDS_M15 = 2 * 60 * 60  # 2h — 구 8봉 @M15
+_RETEST_BARS = bars_in(_RETEST_SECONDS_M15, Timeframe.M15)
+_MAX_HOLDING_BARS = bars_in(_MAX_HOLDING_SECONDS_M15, Timeframe.M15)
 _SUPPORTED_TIMEFRAMES = {Timeframe.M5.value, Timeframe.M15.value}
 
 

@@ -9,6 +9,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Mapping, Tuple
 
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketRegime, Timeframe, kinetics_member_error
 from auto_trade.strategy.models import EvidenceGroup, Side
 
@@ -269,6 +270,17 @@ class CandleRequirement:
     lookback_offset: int = 0
     indicator_period_parameters: Tuple[str, ...] = ()
     trigger_excluded_indicator_parameters: Tuple[str, ...] = ()
+    #: 이 요구의 분석 창을 **시간**으로 선언한 값(초). U9-c: 무기 창은 봉 개수가 아니라 시간이
+    #: SSOT 다 — ``lookback_parameter`` 가 가리키는 다이얼 값은 manifest 에서
+    #: ``horizons.bars_in(lookback_seconds, timeframe)`` 로 **파생**되고, 이 필드는 그 파생의
+    #: 출처를 계약에 남긴다(주석이 아니라 필드여야 게이트가 읽는다).
+    #:
+    #: 여기서 등식을 강제하지 **않는** 이유: 백테스트 오버라이드
+    #: (``app/composition._apply_parameter_overrides``)가 ``replace(spec, parameters=…)`` 로
+    #: 이 생성자를 다시 통과하므로, 등식을 생성자에 박으면 다이얼을 흔드는 변주축이 통째로
+    #: 죽는다. 선언 시점의 등식은 무기 층 게이트
+    #: (``tests/auto_trade/observe/test_horizon_gate.py``)가 ACTIVE spec 전수로 잠근다.
+    lookback_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.timeframe, Timeframe):
@@ -289,6 +301,19 @@ class CandleRequirement:
                 "lookback_parameter",
                 _required(self.lookback_parameter, "lookback parameter"),
             )
+        if self.lookback_seconds is not None:
+            if self.lookback_parameter is None:
+                raise ValueError("lookback_seconds requires a lookback_parameter to derive")
+            if (
+                isinstance(self.lookback_seconds, bool)
+                or not isinstance(self.lookback_seconds, int)
+                or self.lookback_seconds <= 0
+            ):
+                raise ValueError("lookback_seconds must be a positive integer")
+            if bars_in(self.lookback_seconds, self.timeframe) < 1:
+                raise ValueError(
+                    "lookback_seconds must cover at least one bar of its timeframe"
+                )
         indicator_parameters = tuple(
             _required(name, "indicator period parameter")
             for name in self.indicator_period_parameters

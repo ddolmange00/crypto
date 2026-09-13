@@ -19,6 +19,10 @@ from auto_trade.weapons.C1_topping_reversal_swing.detectors import (
     FallingWedgeStructureDetector,
     HeadShouldersStructureDetector,
     InverseHeadShouldersStructureDetector,
+    PATTERN_APEX_MAX_HORIZON_BARS_DEFAULT,
+    PATTERN_FORMATION_LOOKBACK_DEFAULT,
+    PATTERN_FORMATION_LOOKBACK_SECONDS,
+    PRIOR_UPTREND_LOOKBACK_DEFAULT,
     RisingWedgeStructureDetector,
 )
 from auto_trade.weapons.C1_topping_reversal_swing.evaluators import (
@@ -62,14 +66,15 @@ SPEC = StrategySpec(
             indicator_period_parameters=("pattern_atr_period",),
             trigger_excluded_indicator_parameters=("pattern_atr_period",),
             lookback_parameter="pattern_formation_lookback",
+            lookback_seconds=PATTERN_FORMATION_LOOKBACK_SECONDS,
             lookback_offset=15,
         ),
     ),
     parameters={
-        "pattern_formation_lookback": 45.0,
+        "pattern_formation_lookback": float(PATTERN_FORMATION_LOOKBACK_DEFAULT),
         "pattern_pivot_width": 3.0,
         "pattern_atr_period": 14.0,
-        "prior_uptrend_lookback": 12.0,
+        "prior_uptrend_lookback": float(PRIOR_UPTREND_LOOKBACK_DEFAULT),
         "prior_trend_min_move_atr": 0.5,
         "prior_directional_step_fraction": 0.60,
         "pattern_neckline_tolerance_atr": 0.05,
@@ -89,7 +94,7 @@ SPEC = StrategySpec(
         "c1_shoulder_tolerance_atr": 1.2,
         "c1_shoulder_tolerance_fraction": 0.02,
         "c1_wedge_slope_threshold_atr": 0.03,
-        "pattern_apex_max_horizon_bars": 45.0,
+        "pattern_apex_max_horizon_bars": float(PATTERN_APEX_MAX_HORIZON_BARS_DEFAULT),
     },
 )
 

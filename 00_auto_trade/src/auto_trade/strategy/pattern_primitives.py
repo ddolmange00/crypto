@@ -19,6 +19,7 @@ from auto_trade.observe.indicators import (  # re-export (relocated to observe o
     wilder_atr,
     wilder_lookback,
 )
+from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import CandleBar, Timeframe
 from auto_trade.strategy.models import Side
 
@@ -661,9 +662,24 @@ def directional_reversal_pattern(series: Sequence[CandleBar], side: Side) -> boo
 
 
 # ── Approach-character classification organ (legacy support/resistance study) ──
-_APPROACH_BARS = 6  # approach_character.py:44 _APPROACH_BARS — 6-bar speed window
-_APPROACH_VOL_LOOKBACK = 20  # approach_character.py:45 _VOL_LOOKBACK
-_APPROACH_RSI_PERIOD = 14  # approach_character.py:46 _RSI_PERIOD
+#
+# U9-c 시간 선언 (값 불변). 이 organ 의 창은 **시간**으로 선언하고 봉 수를 그 TF 로 파생한다
+# (``horizons.bars_in``). 선언 TF = **H1**: 이 organ 의 판정 TF 는 설계 SSOT §3.4 가 H1 로 잠갔고
+# (``manage/service.py`` "🔴 TF lock — ``htf_candles`` (H1) ONLY"), 그 근거가 된 support/resistance
+# 연구도 1h/daily 에서 69% 판별을 측정했다(intraday ~31-35%).
+#
+# ⚠️ **선언된 결함(§3-J latent coupling, S2)**: 같은 organ 을 A6 가 M15 로도 부른다
+# (``weapons/A6_breakdown_short_swing/detectors.py`` ``classify_approach_character(available_15m,
+# …)``). 파생 봉 수는 두 호출부에서 같은 6/20 이므로 **거동은 종전과 바이트 동일**이지만, 그
+# 6봉이 H1 에서는 6시간이고 M15 에서는 90분이다 — 같은 숫자가 두 시간을 뜻한다. 이것을 값으로
+# 고치는 것(= M15 호출부를 6시간짜리 24봉으로 올리는 것)은 **전략 판정**이라 값 불변 슬라이스인
+# U9-c 의 범위가 아니다. 숨기지 않고 여기 적어 둔다(§3-O⑤: 숨김은 해결이 아니다).
+_APPROACH_TIMEFRAME = Timeframe.H1
+_APPROACH_SPEED_SECONDS = 6 * 60 * 60     # 6h — approach_character.py:44 구 6봉 속도 창
+_APPROACH_VOL_SECONDS = 20 * 60 * 60      # 20h — approach_character.py:45 구 20봉 볼륨 기준선
+_APPROACH_BARS = bars_in(_APPROACH_SPEED_SECONDS, _APPROACH_TIMEFRAME)
+_APPROACH_VOL_LOOKBACK = bars_in(_APPROACH_VOL_SECONDS, _APPROACH_TIMEFRAME)
+_APPROACH_RSI_PERIOD = 14  # approach_character.py:46 _RSI_PERIOD (P 계급 — 봉단위 관례)
 # Legacy algebraic minimum was 21; the current contract widens only the RSI prefix
 # to the shared fixed Wilder warm-up while keeping the 6/20-bar decision windows.
 _APPROACH_MIN_BARS = max(
@@ -796,10 +812,19 @@ def classify_approach_character(
 
 
 # ── Short dead-cat volume-decay organ (legacy eval_short_setup_quality) ────────
-_SHORT_BOUNCE_MIN_BARS = 10  # reversal_candle.py:198 len(candles) < 10 -> not healthy
-_SHORT_BOUNCE_LONG_WINDOW = 20  # reversal_candle.py:203 avg20 = sum(vols[-20:]) / min(20, n)
-_SHORT_BOUNCE_SHORT_WINDOW = 5  # reversal_candle.py:204 avg5 = sum(vols[-5:]) / 5
-_SHORT_BOUNCE_RECENT_WINDOW = 10  # reversal_candle.py:209 min(close[-10:])
+#
+# U9-c 시간 선언 (값 불변). 선언 TF = **M15**: 이 organ 의 유일한 호출부가 A6 의 15m 레인이다
+# (``weapons/A6_breakdown_short_swing/detectors.py`` ``short_bounce_vol_state(bars_15m[:-1], …)``)
+# — 호출부가 하나뿐이라 선언 TF 에 모호함이 없다. 값은 구 리터럴과 동일하다.
+_SHORT_BOUNCE_TIMEFRAME = Timeframe.M15
+_SHORT_BOUNCE_MIN_SECONDS = 150 * 60      # 2.5h — reversal_candle.py:198 구 10봉 하한
+_SHORT_BOUNCE_LONG_SECONDS = 5 * 60 * 60  # 5h — reversal_candle.py:203 구 20봉 평균
+_SHORT_BOUNCE_SHORT_SECONDS = 75 * 60     # 75분 — reversal_candle.py:204 구 5봉 평균
+_SHORT_BOUNCE_RECENT_SECONDS = 150 * 60   # 2.5h — reversal_candle.py:209 구 10봉 저가
+_SHORT_BOUNCE_MIN_BARS = bars_in(_SHORT_BOUNCE_MIN_SECONDS, _SHORT_BOUNCE_TIMEFRAME)
+_SHORT_BOUNCE_LONG_WINDOW = bars_in(_SHORT_BOUNCE_LONG_SECONDS, _SHORT_BOUNCE_TIMEFRAME)
+_SHORT_BOUNCE_SHORT_WINDOW = bars_in(_SHORT_BOUNCE_SHORT_SECONDS, _SHORT_BOUNCE_TIMEFRAME)
+_SHORT_BOUNCE_RECENT_WINDOW = bars_in(_SHORT_BOUNCE_RECENT_SECONDS, _SHORT_BOUNCE_TIMEFRAME)
 _SHORT_BOUNCE_DECAY_PCT = -10.0  # reversal_candle.py:213 healthy when vol_pct <= -10%
 _SHORT_BOUNCE_FACTOR = 1.02  # reversal_candle.py:210 bouncing = price > recent_low * 1.02
 
