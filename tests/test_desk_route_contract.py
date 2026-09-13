@@ -128,6 +128,11 @@ def contract_server(monkeypatch, tmp_path):
     }, "liquidation_estimate": {  # U5: fillWatch reads j.liquidation_estimate (assumption list + scorecard)
         "schema": "desk_liquidation_estimate.v1", "symbol": "BTCUSDT", "available": False,
         "reason": "liquidation_estimate_history_not_recorded",
+    }, "kinetics": {  # U4: fillWatch reads j.kinetics (level/velocity/acceleration + insufficiency)
+        "schema": "desk_kinetics.v1", "symbol": "BTCUSDT", "tf": "15m", "available": False,
+        "reason": "이 심볼의 kinetics 기록 없음 — 봇이 아직 변화율을 남기지 않았음.",
+        "observed_at": None, "frame_id": None, "timeframes": [], "horizon_seconds": [],
+        "z_window_seconds": None, "series": {},
     }})
     monkeypatch.setattr(desk_data, "order_book_payload", lambda _symbol: {"available": True})
     monkeypatch.setattr(desk_data, "market_view_for_symbol", lambda _symbol: {"available": True})
