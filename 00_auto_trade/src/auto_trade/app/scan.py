@@ -154,6 +154,10 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
 )
+from auto_trade.scenario.weights import (
+    snapshot_closed_bar_event_ids,
+    update_hypothesis_weights,
+)
 from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.models import OpinionDisposition, Side, StrategyOpinion
@@ -1438,6 +1442,17 @@ class ScanPipeline:
                     tuple(item.opinion for item in cell_outcomes
                           if item.opinion is not None and item.spec.state.may_materialize),
                     previous=previous_hypotheses, decision_at=evaluated_at,
+                )
+                # U6: membership/TTL/episode identity are decided above; BELIEF is updated here.
+                # The durable set is ADVANCED (bounded log-score, deduped evidence lineage,
+                # elapsed-time decay, dwell/margin hysteresis) instead of rebuilt from this tick,
+                # so re-polling the same closed bar every 45 s cannot re-confirm anything. These
+                # numbers are observation only — they are not an order gate and not probabilities.
+                hypotheses = update_hypothesis_weights(
+                    hypotheses,
+                    snapshot.market_evidence,
+                    now=evaluated_at,
+                    closed_bar_event_ids=snapshot_closed_bar_event_ids(snapshot),
                 )
                 self._scenario_store.record_hypotheses(
                     symbol, hypotheses, as_of=evaluated_at, previous=previous_hypotheses,

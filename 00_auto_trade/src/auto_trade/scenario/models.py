@@ -73,6 +73,81 @@ class InventoryLayerRef:
             _text(self.parent_position_id, "parent_position_id")
 
 
+#: Structural ceiling for a hypothesis log-score. The *policy* bound lives in
+#: ``scenario/weights.HypothesisWeightConfig.log_score_limit`` (default 3.0) and must stay strictly
+#: inside this contract ceiling — the model refuses anything beyond it so an unbounded accumulator
+#: can never be persisted, whatever a future config says.
+HYPOTHESIS_LOG_SCORE_LIMIT = 6.0
+
+#: Terminal hypothesis ``status`` values — an update MUST NOT change a hypothesis that carries one.
+TERMINAL_HYPOTHESIS_STATUS = frozenset({"invalidated", "expired"})
+
+#: Every ``status`` a hypothesis may carry (U6). ``status`` is the UPDATABILITY + churn axis and is
+#: subordinate to ``state``: a terminal ``state`` forces a terminal ``status`` regardless of score
+#: or dwell (TTL / structural invalidation beat hysteresis).
+HYPOTHESIS_STATUS = frozenset({"candidate", "active", "transition"}) | TERMINAL_HYPOTHESIS_STATUS
+
+
+@dataclass(frozen=True)
+class EvidenceContribution:
+    """One recorded piece of NEW information behind a hypothesis log-score (U6).
+
+    The ledger exists so a re-polled identical bucket cannot be counted twice. Identity is
+    ``(cluster_id, source_event_id, window_revision)``:
+
+    * ``cluster_id`` — the FROZEN correlation cluster (``scenario/weights.EVIDENCE_CLUSTERS``).
+      CVD, taker ratio, absorption and OBI re-express the same trades, so they share one cluster
+      and one cluster contributes at most once per window.
+    * ``source_event_id`` — the producing stream, WITHOUT its content digest (``trend:15m``), so
+      lineage survives a re-hash of the same window.
+    * ``window_revision`` — the terminal closed bar of the calculation window actually used. It is
+      NOT the raw full-window digest, so widening the fetched history cannot fabricate a
+      confirmation (``scenario/weights.evidence_window_revision``).
+
+    ``contribution`` is a signed log-score increment already clamped by the caller; it decays by
+    ELAPSED TIME against its own ``half_life_seconds``, never by poll count.
+    """
+
+    cluster_id: str
+    source_event_id: str
+    window_revision: str
+    contribution: float
+    half_life_seconds: float
+    at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("cluster_id", "source_event_id", "window_revision"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _finite(self.contribution, "contribution")
+        _aware(self.at, "at")
+        if (isinstance(self.half_life_seconds, bool) or not math.isfinite(self.half_life_seconds)
+                or self.half_life_seconds <= 0):
+            raise ValueError("half_life_seconds must be positive finite")
+
+    @property
+    def key(self) -> Tuple[str, str, str]:
+        return (self.cluster_id, self.source_event_id, self.window_revision)
+
+    @property
+    def cluster_window(self) -> Tuple[str, str]:
+        """The once-per-window gate key — a second source in the same cluster adds nothing."""
+        return (self.cluster_id, self.window_revision)
+
+    def decayed(self, *, at: datetime) -> float:
+        """Half-life decay on wall-clock elapsed seconds; composable, so N polls == 1 poll."""
+        elapsed = (at - self.at).total_seconds()
+        if elapsed <= 0:
+            return self.contribution
+        return self.contribution * 2.0 ** (-elapsed / self.half_life_seconds)
+
+    def payload(self) -> dict:
+        return dict(asdict(self), at=self.at.isoformat())
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "EvidenceContribution":
+        return cls(**dict(payload, at=datetime.fromisoformat(payload["at"])))
+
+
 @dataclass(frozen=True)
 class ScenarioHypothesis:
     hypothesis_id: str
@@ -94,6 +169,29 @@ class ScenarioHypothesis:
     transition_reason: str
     declaration_key: Optional[str] = None
     setup_source_digest: Optional[str] = None
+    # ---- U6 bounded log-score state (additive; legacy rows read back as the defaults) ----
+    #: Bounded log-SCORE, not the log-odds of a probability: hypotheses overlap, so the set is not
+    #: a multi-class simplex and these never normalise to 1. Derived from ``evidence_ledger``.
+    log_score: float = 0.0
+    #: Decision clock of the last weight update. A later poll of the SAME evidence advances this
+    #: without adding a ledger entry — that is how "no new information" stays visible.
+    last_update_at: Optional[datetime] = None
+    evidence_ledger: Tuple[EvidenceContribution, ...] = ()
+    #: Consecutive update cycles spent in the current ``status``, 1 on entry, saturating at the
+    #: config cap so a quiet hypothesis stops minting durable revisions.
+    dwell_cycles: int = 0
+    status: str = "candidate"
+    #: DISPLAY ONLY relative share of positive log-score across the live set. Softmax-free and
+    #: explicitly NOT a probability — see ``not_probability``.
+    evidence_share: Optional[float] = None
+    not_probability: bool = True
+    #: The set's top hypothesis at this revision (same value on every member). Never terminal.
+    top_hypothesis_id: Optional[str] = None
+    last_change_reason: Optional[str] = None
+    #: Frozen constants version the score was produced under (clusters + half-lives + caps).
+    weight_policy_version: Optional[str] = None
+    #: Stamped once when the hypothesis reaches a terminal ``status``; never re-opened.
+    closed_at: Optional[datetime] = None
 
     def __post_init__(self) -> None:
         for name in ("hypothesis_id", "episode_key", "symbol", "horizon", "source_state_digest",
@@ -116,16 +214,51 @@ class ScenarioHypothesis:
             raise ValueError("hypothesis expires before creation")
         for name in ("invalidation_refs", "evidence_refs", "opinion_ids"):
             object.__setattr__(self, name, tuple(sorted(set(getattr(self, name)))))
+        if self.status not in HYPOTHESIS_STATUS:
+            raise ValueError("unknown hypothesis status")
+        if (isinstance(self.log_score, bool) or not math.isfinite(self.log_score)
+                or abs(self.log_score) > HYPOTHESIS_LOG_SCORE_LIMIT):
+            raise ValueError("hypothesis log_score must be finite within the contract ceiling")
+        if isinstance(self.dwell_cycles, bool) or type(self.dwell_cycles) is not int or self.dwell_cycles < 0:
+            raise ValueError("dwell_cycles must be a non-negative int")
+        if self.evidence_share is not None and (
+                not math.isfinite(self.evidence_share) or not 0 <= self.evidence_share <= 1):
+            raise ValueError("evidence_share must be in [0,1] or unknown")
+        if self.not_probability is not True:
+            raise ValueError("hypothesis weights are never probabilities")
+        for name in ("top_hypothesis_id", "last_change_reason", "weight_policy_version"):
+            if getattr(self, name) is not None:
+                _text(getattr(self, name), name)
+        for name in ("last_update_at", "closed_at"):
+            value = getattr(self, name)
+            if value is not None:
+                _aware(value, name)
+                if value < self.created_at:
+                    raise ValueError(f"{name} precedes hypothesis creation")
+        object.__setattr__(self, "evidence_ledger", tuple(self.evidence_ledger))
+        keys = [entry.key for entry in self.evidence_ledger]
+        if len(set(keys)) != len(keys):
+            raise ValueError("evidence ledger repeats a source lineage")
+        if any(entry.at < self.created_at for entry in self.evidence_ledger):
+            raise ValueError("evidence ledger precedes hypothesis creation")
 
     def payload(self) -> dict:
         return dict(asdict(self), side=self.side.value, created_at=self.created_at.isoformat(),
-                    expires_at=self.expires_at.isoformat())
+                    expires_at=self.expires_at.isoformat(),
+                    evidence_ledger=[entry.payload() for entry in self.evidence_ledger],
+                    last_update_at=None if self.last_update_at is None else self.last_update_at.isoformat(),
+                    closed_at=None if self.closed_at is None else self.closed_at.isoformat())
 
     @classmethod
     def from_payload(cls, payload: Mapping) -> "ScenarioHypothesis":
+        clocks = {name: None if payload.get(name) is None else datetime.fromisoformat(payload[name])
+                  for name in ("last_update_at", "closed_at") if name in payload}
         return cls(**dict(payload, side=Side(payload["side"]),
                           created_at=datetime.fromisoformat(payload["created_at"]),
-                          expires_at=datetime.fromisoformat(payload["expires_at"])))
+                          expires_at=datetime.fromisoformat(payload["expires_at"]),
+                          evidence_ledger=tuple(EvidenceContribution.from_payload(entry)
+                                                for entry in payload.get("evidence_ledger", ())),
+                          **clocks))
 
     @property
     def digest(self) -> str:
@@ -133,6 +266,16 @@ class ScenarioHypothesis:
         # New frame/opinion delivery identifiers cannot add a state confirmation.
         payload.pop("opinion_ids")
         payload.pop("transition_reason")
+        # Same reason for the U6 fields. What is BELIEVED is the evidence ledger plus the churn
+        # state (status / dwell / top) — those stay in the digest, so durable hysteresis survives a
+        # restart. What is merely EVALUATED at a clock is ``log_score`` and its display share: both
+        # are pure functions of the ledger and ``now``, so between two ticks with no new evidence
+        # they move by decay alone. Counting that as a new state would mint a durable revision every
+        # scan tick (45 s x every symbol, forever) for a belief that did not change — the same
+        # reason ``MarketEvidenceState.digest`` drops ``as_of``. The decision clock and the
+        # human-readable churn reason are narration for the same reason.
+        for key in ("last_update_at", "last_change_reason", "log_score", "evidence_share"):
+            payload.pop(key)
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode()).hexdigest()
 

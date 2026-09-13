@@ -39,6 +39,7 @@ from auto_trade.scenario.models import (
     determine_exit_style,
 )
 from auto_trade.scenario.registry import BlueprintRegistry
+from auto_trade.scenario.weights import closed_setup_window_digest
 from auto_trade.strategy.models import OpinionDisposition, StrategyOpinion, Side
 from auto_trade.strategy.spec import StrategyState
 
@@ -100,7 +101,14 @@ def build_hypothesis_set(
     context = next((item.structural_direction for item in fresh_items if item.role == "context"), None)
     # A new closed setup window is a new source event. Receipt clocks, frame IDs,
     # display scores and changing micro-ticks cannot renew a declaration's TTL.
-    setup_digest = closed_setup_source_digest(state, decision_at=decision_at)
+    #
+    # U6: keyed on the TERMINAL CLOSED BAR of the setup window, not on the fetched window's content
+    # hash. ``observe/market_view`` hashes every bar it fetched into the evidence ``ref_id``, so
+    # widening the history later would change that hash with the market unchanged and forge a "new
+    # source event" that revives expired episodes. The candidate lane keeps
+    # ``closed_setup_source_digest`` (its ``closed_setup_at`` contract); the hypothesis lane uses the
+    # width-invariant revision.
+    setup_digest = closed_setup_window_digest(state, decision_at=decision_at)
     for opinion in sorted(opinions, key=lambda item: item.opinion_id):
         if opinion.symbol != state.symbol:
             raise ValueError("opinion symbol differs from evidence")

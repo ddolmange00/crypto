@@ -73,19 +73,24 @@ def test_unknown_strength_never_fabricates_uniform_probabilities():
 
 def test_terminal_episode_needs_new_closed_setup_source_not_receipt_or_opinion_id():
     first = build_hypothesis_set(market(), opinions(), previous=(), decision_at=NOW)
-    decision = NOW + timedelta(minutes=15)
+    decision = NOW + timedelta(minutes=10)
     fresh_opinions = tuple(replace(op, opinion_id=op.opinion_id + "-delivery", detections=tuple(
         replace(d, observed_at=decision, expires_at=decision+timedelta(minutes=5))
         for d in op.detections)) for op in opinions())
-    # Merely changing the receipt/detection timestamps cannot revive an episode.
+    # Merely changing the receipt/detection timestamps cannot revive an episode. U6: the receipt
+    # clock is ``available_at``; ``expires_at`` is ``last_close + one bar``, i.e. the window's
+    # TERMINAL BAR, so re-delivery moves the former and leaves the latter alone.
     repeated_state = replace(market(), as_of=decision, items=tuple(replace(item,
-        available_at=decision, expires_at=decision+timedelta(hours=4)) for item in market().items))
+        available_at=decision) for item in market().items))
     repeated = build_hypothesis_set(repeated_state, fresh_opinions, previous=first, decision_at=decision)
     assert {item.hypothesis_id for item in repeated} == {item.hypothesis_id for item in first}
     assert all(item.state == "expired" for item in repeated)
-    # Actual next closed setup bar is a new independent source event.
+    # Actual next closed setup bar is a new independent source event — its window boundary advances
+    # by exactly one bar, which is what a new closed bar means (a changed content hash alone is not:
+    # see test_widening_the_fetched_window_is_not_a_new_source_event in test_hypothesis_weights).
     next_state = replace(repeated_state, items=tuple(replace(item,
-        raw_digest="next-closed-setup", ref_id="trend:15m:next-closed-setup")
+        raw_digest="next-closed-setup", ref_id="trend:15m:next-closed-setup",
+        expires_at=item.expires_at+timedelta(minutes=15))
         if item.role == "setup" and item.group == "price_structure" else item for item in repeated_state.items))
     next_set = build_hypothesis_set(next_state, fresh_opinions, previous=repeated, decision_at=decision)
     assert len(next_set) == 3
