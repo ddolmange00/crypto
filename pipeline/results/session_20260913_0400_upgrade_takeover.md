@@ -254,3 +254,8 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - U9-b2 메인 replay 확인: 궤적 3건 + S06 2건 `5 passed, 88 deselected in 633.30s` → **커밋 `0bea3831`**(36파일 +1,555/−274 + lead 이음새). 이로써 대표님 09:3x 지시(14봉 빗각 퇴출·TF 별 지평·전수 교정·수백~수천 봉)의 엔진 측이 코드에 들어갔다 — 라이브 반영은 재기동 #2 후.
 - 회귀 #3 가동 15:53:11 KST(base 0bea3831, 5 샤드 BelowNormal). green → `./ctl bot restart` + 데스크 재기동 → 사후 검증(정책 창 서빙: `insufficient_history` 사유가 L 까지 0 인지, frame_id/evidence 재키잉 후 시나리오 재생성, LevelBook 1m 진입, 열린 BTCUSDT short 의 구조 앵커 변화, manage 틱 시간).
 - 데스크 실화면(재기동 #1 후): 관찰 15m 차트 헤더 "2022봉(기본 시야 150봉)", 회귀 도면 S/M/L 3개 렌더(API: 15m L 3주/2016봉, 1m L 2일/2880봉, 4h L 60일/360봉, `drawings_reason=None`, `chart_cutoff.source=candle_history`).
+
+### 4.26 회귀 #3 green · 재기동 #2 (16:27 KST, U9-b2 라이브)
+- 회귀 #3(base 0bea3831): A `4804 passed in 150.88s` · B `1881 passed, 1 skipped in 473.34s` · C `2943 passed in 1356.59s` · D `509 passed in 2018.36s` · E `1078 passed, 1 skipped in 258.38s` — **실패 0**.
+- 재기동 #2 16:27:18 KST(런처 PID 36852), 데스크 동시 재기동(200). 160초 사후 검증 결과는 §4.27.
+- 재기동 #1 구간(15:31~16:27) 관측: `scans=30+ manage_timeouts=0 errors=0`; `database is locked` 3건(회귀 #3 기동 순간 16초 창, 스냅샷 저장소 busy timeout 1s, fail-soft 재시도) · `slow candle history` 23건(0.5~0.7s, 회귀 디스크 경합 중) — 회귀 종료 후 재발 여부 §4.27 에서 확인.
