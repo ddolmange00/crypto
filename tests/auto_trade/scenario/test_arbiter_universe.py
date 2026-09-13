@@ -512,6 +512,8 @@ def _raise_estimator(now):
     raise RuntimeError("estimator exploded")
 
 
+
+
 @pytest.mark.parametrize(
     "source",
     [
@@ -580,14 +582,11 @@ def test_an_unreadable_book_defers_instead_of_allocating_against_an_empty_one(mo
     상관 없는 5다리 적재의 허가증이 되는 경로(2026-09-04 실패의 에러 경로 재입장)다.
     """
     gate = _gate(monkeypatch, arbiter=_SelectAll(), build=_builder(), view=None)
-    gate._portfolio_port = SimpleNamespace(
-        # ``positions``/``reservations`` 는 실제 ``PortfolioState`` 의 필수 필드다 — 빠지면 게이트가
-        # AttributeError 로 fail-closed 해서 이 테스트가 보려는 **책 판독 실패** 사유 대신
-        # ``opportunity_gate_error`` 가 나온다(위 ``_gate`` 의 스텁과 같은 모양으로 맞춘다).
-        current=lambda now: SimpleNamespace(
-            equity=EQUITY, correlation_clusters={}, positions=(), reservations=()
-        )
-    )
+    # 책 판독 실패 = ``_incumbent_opportunities`` 가 None 을 돌려주는 그 계약(2026-09-14 lead):
+    # 포트폴리오 스텁의 ``positions`` 를 터뜨리면 heat 투영·READY 차감이 먼저 읽어 다른 사유로
+    # 빠지므로, 이 테스트가 잠그는 것은 **판독기가 None 을 낸 뒤 호출자가 빈 책으로 배분하지
+    # 않고 배치를 미룬다**는 분기 자체다.
+    monkeypatch.setattr(gate, "_incumbent_opportunities", lambda *args, **kwargs: None)
     report = gate.admit([_pending("scn-btc")], now=NOW)
     assert report.admitted == frozenset()
     assert report.deferred == {("scn-btc", "leg-1"): DEFER_ALLOCATION_BOOK}

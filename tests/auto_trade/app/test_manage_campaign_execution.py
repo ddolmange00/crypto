@@ -37,7 +37,12 @@ from tests.auto_trade.app.test_manage_add_execution import (
     _open_bracketed_position, _publish_mark, _reduce_approval,
 )
 from tests.auto_trade.app.test_shadow_e2e_smoke import _build, _config, _boot, _run_pinned_scan, _walk_leg_to_intent
-from tests.auto_trade.scan_fixtures import SatisfiableAnchorBlueprint
+from tests.auto_trade.scan_fixtures import BASE_PRICE, SatisfiableAnchorBlueprint
+
+_STOP = BASE_PRICE * 0.997
+_ENTRY_HIGH = BASE_PRICE
+_TARGET = BASE_PRICE * 1.011
+_LOSS_SIDE_TIGHTEN = _STOP + 0.50 * (_ADD_MARK - _STOP)
 
 
 def _rows(harness, sql, parameters=()):
@@ -115,7 +120,7 @@ def _pending(harness, *, with_add=True, facts=None, evidence=None):
             position_version=position.position_version, symbol=position.symbol,
             side=position.position_side, entry_price=position.average_entry_price,
             open_quantity=position.open_quantity, scenario_id=position.scenario_id,
-            leg_id=position.leg_id, current_stop=stop, invalidation_price=62000.0),
+            leg_id=position.leg_id, current_stop=stop, invalidation_price=_STOP),
     )
     facts = facts if facts is not None else (SituationFact(
         Situation.PLANNED_LADDER_READY if with_add else Situation.NO_MATERIAL_CHANGE,
@@ -178,7 +183,9 @@ def _ordinary_reduction(harness, *, fraction=0.4, situation=Situation.PROFIT_BAR
     fact = SituationFact(situation, pending.frame.observed_at, ("fixture:elected-normal-reduction",))
     decision = resolve_manage_action(pending.plan.position_id, pending.frame.frame_id,
         pending.position.position_version, (fact,),
-        proposed_geometry=ProposedGeometry(exit_fraction=fraction, stop_price=63000.0))
+        proposed_geometry=ProposedGeometry(
+            exit_fraction=fraction, stop_price=_LOSS_SIDE_TIGHTEN
+        ))
     directive = build_reduce_directive(decision, pending.frame,
         issued_at=pending.frame.observed_at, ttl_sec=30)
     # Use the same existing pure cap as the normal producer, with the actual
@@ -210,7 +217,7 @@ def test_original_normal_reduction_drives_real_target_fill_and_restart(campaign)
     decision, = json.loads(_receipts(campaign)[-1]["decisions_json"])
     assert decision["situation"] == Situation.PROFIT_BARRIER_REJECTION.value
     assert decision["priority"] == pending.plan.decision.priority.value
-    assert decision["proposed_geometry"]["stop_price"] == 63000.0
+    assert decision["proposed_geometry"]["stop_price"] == _LOSS_SIDE_TIGHTEN
     trace, = tuple(t for t in effects.read_execution_traces(as_of=pending.frame.observed_at)
         if t.action is OrderAction.REDUCE)
     ref = trace.campaign_dispatch_ref
@@ -315,7 +322,9 @@ def test_runtime_defers_normal_reduction_until_joint_source_is_published(campaig
         facts = (SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
                                ("fixture:normal-election",)),)
         decision = resolve_manage_action(parent_id, frame.frame_id, frame.position.position_version, facts,
-            proposed_geometry=ProposedGeometry(exit_fraction=0.4, stop_price=63000.0),
+            proposed_geometry=ProposedGeometry(
+                exit_fraction=0.4, stop_price=_LOSS_SIDE_TIGHTEN
+            ),
             lifecycle_before=original.decision.lifecycle_before, lifecycle_after=original.decision.lifecycle_after)
         directive = build_reduce_directive(decision, frame, issued_at=kwargs["now"], ttl_sec=30)
         entry = ManageJournalEntry(parent_id, decision.decision_id, decision.situation.value,
@@ -814,7 +823,7 @@ def test_campaign_absolute_reduce_then_smaller_target_preserves_stop_continuity(
         assert current.protected_quantity == pytest.approx(current.open_quantity)
         stops = [leg for leg in current.protective_legs
                  if leg.order_kind is OrderKind.STOP_MARKET and not leg.projection.terminal]
-        assert stops and all(leg.stop_price >= 62000 for leg in stops)
+        assert stops and all(leg.stop_price >= _STOP for leg in stops)
         receipt = _receipts(campaign)[-1]
         decision, = json.loads(receipt["decisions_json"])
         assert decision["action"] == ManageAction.PARTIAL_EXIT.value
@@ -1238,7 +1247,8 @@ def test_cancel_request_keeps_actual_pending_increase_and_reserved_risk(resting_
     pending_order, = second["parents"][0]["pending_orders"]
     assert pending_order["order_id"] == coid
     assert pending_order["cancel_pending"] is True and pending_order["kind"] == "increase"
-    assert pending_order["remaining_notional_usdt"] == remaining * _ADD_MARK
+    # Pending entry notional remains anchored to the entry order's reference, not the ADD rung mark.
+    assert pending_order["remaining_notional_usdt"] == remaining * _ENTRY_HIGH
     assert effects.read_passive_order(coid) == requested
     assert _economics(campaign) == economics
     assert _position(campaign).open_quantity == position.open_quantity
@@ -1248,7 +1258,10 @@ def test_actual_tighten_directive_does_not_suppress_subsequent_campaign_p1_full_
     now = _advance(campaign)
     pending = _pending(campaign, with_add=False, facts=(SituationFact(
         Situation.TREND_ALIVE, now, ("fixture:normal-tighten",)),))
-    decision = replace(pending.plan.decision, proposed_geometry=ProposedGeometry(stop_price=63000.0))
+    decision = replace(
+        pending.plan.decision,
+        proposed_geometry=ProposedGeometry(stop_price=_LOSS_SIDE_TIGHTEN),
+    )
     directive = build_tighten_directive(decision, pending.frame, issued_at=now, ttl_sec=300).directive
     assert directive is not None
     plan = replace(pending.plan, decision=decision, directive=directive)
@@ -1262,7 +1275,8 @@ def test_actual_tighten_directive_does_not_suppress_subsequent_campaign_p1_full_
     assert tightened.position_version == pending.position.position_version
     assert tightened.protected_quantity == pytest.approx(tightened.open_quantity)
     assert min(leg.stop_price for leg in tightened.protective_legs
-        if leg.order_kind is OrderKind.STOP_MARKET and not leg.projection.terminal) == 63000.0
+        if leg.order_kind is OrderKind.STOP_MARKET and not leg.projection.terminal
+    ) == _LOSS_SIDE_TIGHTEN
     # A later P1 source is supplied to the real campaign election while the
     # normal plan still carries its successfully executed protection directive.
     facts = (SituationFact(Situation.THESIS_DISQUALIFIER_FIRED, now, ("fixture:hard-invalidation",)),)
@@ -1324,7 +1338,7 @@ def test_actual_campaign_lot_grid_preserves_order_quantity_and_repeat_economics(
         assert projection.cumulative_filled_quantity == quantity
         after = _assert_rebalance_residual(campaign, before=before.open_quantity, desired=desired)
         assert after.protected_quantity == pytest.approx(after.open_quantity)
-        assert all(leg.stop_price >= 62000 for leg in after.protective_legs
+        assert all(leg.stop_price >= _STOP for leg in after.protective_legs
                    if leg.order_kind is OrderKind.STOP_MARKET and not leg.projection.terminal)
     for reopen in (False, True):
         if reopen:
@@ -1734,8 +1748,14 @@ def test_an_unreadable_campaign_probe_still_executes_the_reduction(campaign, mon
 
     monkeypatch.setattr(me, "run_manage_tick", elect_ordinary_reduction)
 
+    probe_calls = 0
+
     def unreadable(position_id):
-        raise sqlite3.OperationalError("database is locked")
+        nonlocal probe_calls
+        probe_calls += 1
+        if probe_calls == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return False
 
     monkeypatch.setattr(harness.assembled.effect_store, "parent_has_campaign_layers", unreadable)
 

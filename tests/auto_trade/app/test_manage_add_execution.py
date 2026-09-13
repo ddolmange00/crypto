@@ -60,17 +60,40 @@ from auto_trade.scenario.edge import CellKey, EdgeEstimate
 from auto_trade.strategy.models import Side
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position as _open_entry_position
-from tests.auto_trade.scan_fixtures import BASE
+from tests.auto_trade.scan_fixtures import BASE, BASE_PRICE
 
 _ADD_NOW = BASE + timedelta(minutes=6)
-_ADD_MARK = 64000.0  # inside the add band, above the stop (a pullback rung near the entry)
-_ADD_BAND = (63000.0, 64500.0)  # clears the stop (62000) — a LONG pullback zone
+_STOP = BASE_PRICE * 0.997
+_ENTRY_HIGH = BASE_PRICE
+_TARGET = BASE_PRICE * 1.011
+_ENTRY_STOP_GAP = _ENTRY_HIGH - _STOP
+_ADD_CENTER = _ENTRY_HIGH - 0.50 * _ENTRY_STOP_GAP
+_ADD_HALF_WIDTH = 0.12 * _ENTRY_STOP_GAP
+_ADD_BAND = (_ADD_CENTER - _ADD_HALF_WIDTH, _ADD_CENTER + _ADD_HALF_WIDTH)
+_ADD_MARK = _ADD_CENTER  # inside the rung, above the stop and below the entry edge
+_BOOK_HALF_SPREAD = 0.005 * _ENTRY_STOP_GAP
+_BOOK_BID = _ADD_MARK - _BOOK_HALF_SPREAD
+_BOOK_ASK = _ADD_MARK + _BOOK_HALF_SPREAD
+_ADVERSE_ASK = _ENTRY_HIGH + 0.40 * (_TARGET - _ENTRY_HIGH)
+_ADVERSE_BID = _ADVERSE_ASK - _BOOK_HALF_SPREAD
+_STOP_CROSSED_ASK = _STOP - 0.50 * _ENTRY_STOP_GAP
+_STOP_CROSSED_BID = _STOP_CROSSED_ASK - _BOOK_HALF_SPREAD
+_LOSS_SIDE_TIGHTEN = _STOP + 0.50 * (_ADD_MARK - _STOP)
+_LOOSER_THAN_STOP = _STOP - 0.50 * (_ADD_MARK - _STOP)
+_BELOW_STOP_MARK = _STOP - 0.25 * _ENTRY_STOP_GAP
+_DEEP_BELOW_STOP = _STOP - 0.50 * _ENTRY_STOP_GAP
+_BENIGN_MARK = _ADD_MARK
+_ABOVE_ENTRY_MARK = _ENTRY_HIGH + 0.20 * (_TARGET - _ENTRY_HIGH)
+_PROFIT_LOCK_STOP = _ENTRY_HIGH + 0.25 * (_TARGET - _ENTRY_HIGH)
+_PROFIT_MARK = _ENTRY_HIGH + 0.40 * (_TARGET - _ENTRY_HIGH)
+_TARGET_CROSS_MARK = _TARGET + 0.10 * _ENTRY_STOP_GAP
+_GAIN_SIDE_STOP = _ENTRY_HIGH + 0.80 * (_TARGET - _ENTRY_HIGH)
 
 
 class _SynthGapBackfill:
     """Exit-lane gap back-fill stub for these staged fixtures (candles open at +6m, activation ~BASE):
     synthesizes exactly the contiguous pre-window M3 bars the lane asks for. Bars sit BETWEEN every
-    stop and the TP (lows > any tightened stop, highs < 66500), so the synthetic stretch never
+    stop and the TP (lows above tightened stops, highs below ``_TARGET``), so the synthetic stretch never
     triggers and the test's own staged candle stays the settling bar."""
 
     def closed_candles(self, symbol, timeframe, start_open, end_open):
@@ -82,10 +105,10 @@ class _SynthGapBackfill:
                 CandleBar(
                     open_time=cursor,
                     close_time=cursor + interval,
-                    open=66000.0,
-                    high=66100.0,
-                    low=65900.0,
-                    close=66050.0,
+                    open=_STOP + 0.72 * (_TARGET - _STOP),
+                    high=_STOP + 0.76 * (_TARGET - _STOP),
+                    low=_STOP + 0.68 * (_TARGET - _STOP),
+                    close=_STOP + 0.74 * (_TARGET - _STOP),
                     volume=1.0,
                 )
             )
@@ -142,10 +165,10 @@ def _publish_mark(assembled, mark, watermark, *, regime=MarketRegime.TREND):
     candle = CandleBar(
         open_time=BASE,
         close_time=BASE + timedelta(minutes=3),
-        open=63500.0,
-        high=64500.0,
-        low=63000.0,
-        close=63500.0,
+        open=_ADD_MARK,
+        high=_ENTRY_HIGH,
+        low=_ADD_BAND[0],
+        close=_ADD_MARK,
         volume=10.0,
     )
     assembled.snapshot_registry.publish(
@@ -170,7 +193,7 @@ def _add_intent(
     add_band=_ADD_BAND,
     target_near_edge=None,
     ladder_entry_near_edge=None,
-    current_stop=62000.0,
+    current_stop=_STOP,
     cell_key=_CELL,
 ):
     """Build the rung-stable ADD ManageIntent targeting the real durable position."""
@@ -392,7 +415,7 @@ def test_add_fills_blends_and_zeros_protection_debt(tmp_path) -> None:
     # No-retreat: the ADD stop sits at the existing protective stop, never looser.
     for leg in after.protective_legs:
         if leg.order_kind is OrderKind.STOP_MARKET:
-            assert leg.stop_price == pytest.approx(62000.0)
+            assert leg.stop_price == pytest.approx(_STOP)
     # S5-b (grok S2 배선 잠금): the durable SUM the ratchet base reads equals the filled add qty —
     # the store method, not a fixture-injected field, is what the frame assembler threads.
     summed = assembled.effect_store.filled_add_quantity(
@@ -414,7 +437,14 @@ class _FutureDepth:
         self._replace = _replace
 
     def depth(self, symbol, limit):
-        return self._replace(self._inner.depth(symbol, limit), received_at=self._received_at)
+        snapshot = self._inner.depth(symbol, limit)
+        # Keep the execution book inside the U13 rung while preserving a real bid/ask spread.
+        return self._replace(
+            snapshot,
+            bids=(BookLevel(_BOOK_BID, 1000.0),),
+            asks=(BookLevel(_BOOK_ASK, 1000.0),),
+            received_at=self._received_at,
+        )
 
 
 class _DecisionThenAdverseDepth:
@@ -429,14 +459,14 @@ class _DecisionThenAdverseDepth:
         if self.calls == 1:
             return OrderBookSnapshot(
                 last_update_id=998,
-                bids=(BookLevel(63990.0, 1000.0),),
-                asks=(BookLevel(64000.0, 1000.0),),
+                bids=(BookLevel(_BOOK_BID, 1000.0),),
+                asks=(BookLevel(_BOOK_ASK, 1000.0),),
                 received_at=_ADD_NOW,
             )
         return OrderBookSnapshot(
             last_update_id=999,
-            bids=(BookLevel(64990.0, 1000.0),),
-            asks=(BookLevel(65000.0, 1000.0),),
+            bids=(BookLevel(_ADVERSE_BID, 1000.0),),
+            asks=(BookLevel(_ADVERSE_ASK, 1000.0),),
             received_at=_ADD_NOW + timedelta(seconds=5),
         )
 
@@ -451,8 +481,8 @@ class _DecisionThenLateDepth:
         self.calls += 1
         return OrderBookSnapshot(
             last_update_id=1000 + self.calls,
-            bids=(BookLevel(63990.0, 1000.0),),
-            asks=(BookLevel(64000.0, 1000.0),),
+            bids=(BookLevel(_BOOK_BID, 1000.0),),
+            asks=(BookLevel(_BOOK_ASK, 1000.0),),
             received_at=(
                 _ADD_NOW
                 if self.calls == 1
@@ -467,8 +497,8 @@ class _StopCrossedDepth:
     def depth(self, symbol, limit):
         return OrderBookSnapshot(
             last_update_id=1003,
-            bids=(BookLevel(60990.0, 1000.0),),
-            asks=(BookLevel(61000.0, 1000.0),),
+            bids=(BookLevel(_STOP_CROSSED_BID, 1000.0),),
+            asks=(BookLevel(_STOP_CROSSED_ASK, 1000.0),),
             received_at=_ADD_NOW + timedelta(seconds=1),
         )
 
@@ -555,9 +585,11 @@ def test_add_execution_fill_below_target_fee_floor_is_atomically_abandoned(tmp_p
         add_admission=assembled.ticks._manage_pipeline._add_admission,
         knowledge_clock=lambda: _ADD_NOW,
     )
-    # S03: 06 은 ~64k 북에서 65,030 목표를 승인한다(진입 밴드 대비 보상 충분). 체결 읽기가 65k 로
-    # 이동하면 남는 보상은 30 인데 그 좌표의 왕복 수수료는 65 라 — 정확히 맞아도 손실이다.
-    intent = _add_intent(before, target_near_edge=65030.0)
+    # The near target stays only 1.2% of the target gap beyond the adverse fill, below round-trip fees.
+    intent = _add_intent(
+        before,
+        target_near_edge=_ADVERSE_ASK + 0.012 * (_TARGET - _ENTRY_HIGH),
+    )
 
     assert _run_add(assembled, pipeline, intent) is False
 
@@ -723,7 +755,10 @@ def test_add_fill_that_loses_ladder_fee_benefit_is_atomically_abandoned(tmp_path
         bracket_source=assembled.bracket_port,
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
-        limits=_ADD_LIMITS,
+        # U13 이후 픽스처 스탑이 0.3% 라 rung 개선폭(~0.11%)이 06 사전 게이트의 왕복비용
+        # 하한(0.12%)을 못 넘는다 — 이 테스트의 대상은 **체결 시점** 게이트이므로 사전 게이트는
+        # 비용 0 근처로 열어 두고, 불리한 북이 개선분을 지우는 체결 판정만 본다.
+        limits=replace(_ADD_LIMITS, round_trip_fee_fraction=1e-6, latency_leg_cost_fraction=0.0),
         payoff_config=PayoffConfig(),
         taker_fee_rate=0.0,
         latency_adverse_move_bps=0.0,
@@ -732,13 +767,12 @@ def test_add_fill_that_loses_ladder_fee_benefit_is_atomically_abandoned(tmp_path
         add_admission=assembled.ticks._manage_pipeline._add_admission,
         knowledge_clock=lambda: _ADD_NOW,
     )
-    # 06 prices a band wholly below the actual position average (pass). The execution book then
-    # jumps to 65k and erases that improvement before the fill commits.
+    # 06 prices a band wholly below the actual position average; the adverse book erases the benefit.
     ladder_reference = before.average_entry_price
     intent = _add_intent(
         before,
-        add_band=(ladder_reference - 1000.0, ladder_reference - 500.0),
-        target_near_edge=70000.0,
+        add_band=_ADD_BAND,
+        target_near_edge=_TARGET + 2.0 * (_TARGET - _ENTRY_HIGH),
         ladder_entry_near_edge=ladder_reference,
     )
 
@@ -773,8 +807,7 @@ def test_an_add_fill_past_the_old_drift_ceiling_now_blends(
 ) -> None:
     """S03 재표현 — ADD 레인의 고정 drift 상한도 기준값으로 강등됐다(§15.2, 진입 레인과 대칭).
 
-    좌표는 그대로다: 06 은 밴드 상단 64500 ↔ 스톱 62000 = 2500/유닛으로 사이징하고, 불리한 북은
-    65000 에 체결해 스톱에서 3000 = **1.20x**. 옛 1.15 천장은 이 rung 을 버렸지만, 목표를 선언하지
+    U13 좌표에서도 06의 밴드 상단 대비 실제 체결은 더 불리하다. 옛 1.15 천장은 이 rung 을 버렸지만, 목표를 선언하지
     않은 rung 에는 갚아야 할 보상 축이 없고 스톱도 관통하지 않았다 — 예산 대비 배수 하나로 위험
     감소도 아닌 정상 체결을 버리지 않는다. 배수는 원장 관측치로 남는다.
     """
@@ -854,10 +887,9 @@ def test_add_fill_inside_its_budget_still_fills_and_records_its_drift(tmp_path) 
             "SELECT fill_risk_drift FROM shadow_account_fills WHERE client_order_id = ?",
             (add_coid,),
         ).fetchone()[0]
-    # Band high 64500 vs stop 62000 = 2500 budgeted; the fill takes the fixture's 64001 ask (fee and
-    # latency are 0 in this pipeline) = 2001 from the stop, i.e. 0.8004x — INSIDE the band, so a rung
-    # that fills better than its own worst case measures BELOW 1 and the ceiling cannot touch it.
-    assert drift == pytest.approx(0.8004)
+    # The rung book ask remains inside the band, so realized stop distance stays below worst-case risk.
+    expected_drift = (_BOOK_ASK - _STOP) / (_ADD_BAND[1] - _STOP)
+    assert drift == pytest.approx(expected_drift)
     assert drift < _ADD_LIMITS.max_fill_risk_drift
 
 
@@ -871,7 +903,7 @@ def test_add_no_false_protection_debt_on_next_manage_tick(tmp_path) -> None:
 
     # A benign mark (above invalidation, below TP, above the liq guard) — the only thing that could
     # flatten a fully-protected blended position would be a false PROTECTION_DEBT. Run a real tick.
-    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", _BENIGN_MARK))
     report = pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
     assert report.position_errors == ()
     assert report.flattened == 0
@@ -911,7 +943,7 @@ def test_blended_single_stop_rearm_would_violate_the_credit_invariant(tmp_path) 
         action=OrderAction.PROTECT,
         quantity=None,
         close_position=True,
-        stop_price=62000.0,
+        stop_price=_STOP,
         take_profit_price=None,
         issued_at=_ADD_NOW,
         expires_at=_ADD_NOW + timedelta(minutes=5),
@@ -934,9 +966,9 @@ def test_blended_rearm_arms_one_stop_per_parent_no_crash(tmp_path) -> None:
     after = assembled.effect_store.read_open_protective_positions()[0]
 
     plan = _hold_plan(after)
-    # mark 64000 is above the target 63000 (a valid loss-side tighten for a LONG).
+    # The rung mark remains above this stop, making it a valid loss-side tighten for a LONG.
     armed = pipeline._arm_stop(
-        plan.decision.idempotency_key, after, 63000.0, after.open_quantity, _ADD_MARK,
+        plan.decision.idempotency_key, after, _LOSS_SIDE_TIGHTEN, after.open_quantity, _ADD_MARK,
         _lease(assembled), _ADD_NOW,
     )
     assert len(armed) == 2  # one stop per funded parent (entry + ADD)
@@ -944,7 +976,7 @@ def test_blended_rearm_arms_one_stop_per_parent_no_crash(tmp_path) -> None:
         after, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key,
         _lease(assembled), _ADD_NOW, armed,
     )
-    # The tighter blended bracket now credits the whole blend at 63000 (debt still 0, no crash).
+    # The tighter blended bracket credits the whole blend at the derived loss-side stop.
     reread = assembled.effect_store.read_open_protective_positions()[0]
     assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
     new_stops = [
@@ -954,7 +986,7 @@ def test_blended_rearm_arms_one_stop_per_parent_no_crash(tmp_path) -> None:
         and leg.projection.status is ExecutionStatus.NEW
     ]
     assert len(new_stops) == 2
-    assert all(leg.stop_price == pytest.approx(63000.0) for leg in new_stops)
+    assert all(leg.stop_price == pytest.approx(_LOSS_SIDE_TIGHTEN) for leg in new_stops)
 
 
 def test_partial_decision_records_and_executes_the_same_pit_parent_topology(tmp_path) -> None:
@@ -997,7 +1029,7 @@ def test_partial_decision_records_and_executes_the_same_pit_parent_topology(tmp_
     armed = pipeline._arm_stop(
         plan.decision.idempotency_key,
         position,
-        63000.0,
+        _LOSS_SIDE_TIGHTEN,
         residual,
         _ADD_MARK,
         _lease(assembled),
@@ -1094,14 +1126,14 @@ def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
         for leg in after.protective_legs
         if leg.order_kind is OrderKind.STOP_MARKET
     )
-    tightened = 64200.0
+    tightened = _PROFIT_LOCK_STOP
     assert tightened > add_fill  # a stop ABOVE the ADD's own dip fill (the pre-fix crash trigger)
 
     plan = _hold_plan(after)
-    # A profit-level mark (65000) above the tightened target — a valid loss-side profit-lock; the
+    # A profit-level mark above the tightened target keeps this a valid loss-side profit-lock; the
     # S2 defense-in-depth guard passes (target < mark) while the stale fill-based check is skipped.
     armed = pipeline._arm_stop(
-        plan.decision.idempotency_key, after, tightened, after.open_quantity, 65000.0,
+        plan.decision.idempotency_key, after, tightened, after.open_quantity, _PROFIT_MARK,
         _lease(assembled), _ADD_NOW,
     )
     assert len(armed) == 2  # both parents re-armed at the tighter level (no loss-side raise)
@@ -1121,7 +1153,7 @@ def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
 
     # The exit lane reconstructs BOTH tightened stops (each above its parent's fill) and closes the
     # whole blend when a candle crosses the tightened level — no reconstruction raise.
-    assembled.snapshot_registry.publish(_tightened_stop_candle("BTCUSDT", low=63500.0))
+    assembled.snapshot_registry.publish(_tightened_stop_candle("BTCUSDT", low=_ADD_MARK))
     exit_pipeline = ExitExecutionPipeline(
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
@@ -1138,15 +1170,15 @@ def test_tighten_above_the_add_fill_arms_and_closes(tmp_path) -> None:
 
 
 def _tightened_stop_candle(symbol, *, low):
-    """A closed M3 candle around the tightened (64200) level whose low crosses it."""
+    """A closed M3 candle around the derived profit lock whose low crosses it."""
     open_time = _ADD_NOW
     candle = CandleBar(
         open_time=open_time,
         close_time=open_time + timedelta(minutes=3),
-        open=64500.0,
-        high=64600.0,
+        open=_PROFIT_LOCK_STOP + 0.20 * (_TARGET - _ENTRY_HIGH),
+        high=_PROFIT_LOCK_STOP + 0.30 * (_TARGET - _ENTRY_HIGH),
         low=low,
-        close=63800.0,
+        close=_ENTRY_HIGH - 0.25 * _ENTRY_STOP_GAP,
         volume=10.0,
     )
     return SymbolSnapshot(
@@ -1218,7 +1250,7 @@ def test_orphaned_add_protection_debt_is_recovered_by_the_rearm_path(tmp_path, m
     assert assembled.effect_store.total_protection_debt_quantity() > 0.0  # orphan debt stuck
     monkeypatch.undo()
 
-    # Recovery tick: a benign mark (above invalidation 62000, below TP, above the liq guard) fires only
+    # Recovery tick: a benign mark above invalidation and below TP fires only
     # PROTECTION_DEBT -> REARM, which arms the orphan ADD stop.
     # 전제 명시(2026-08-05 gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
     # 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
@@ -1230,7 +1262,7 @@ def test_orphaned_add_protection_debt_is_recovered_by_the_rearm_path(tmp_path, m
         "3m",
         _ADD_NOW,
     )
-    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", _BENIGN_MARK))
     report = pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
     assert report.position_errors == ()
     assert report.rearmed == 1
@@ -1240,7 +1272,7 @@ def test_orphaned_add_protection_debt_is_recovered_by_the_rearm_path(tmp_path, m
 
     # The next tick is a clean no-op (every funded parent is covered at the target — no churn loop).
     assembled.snapshot_registry.publish(
-        _benign_snapshot("BTCUSDT", 63500.0, watermark=_ADD_NOW + timedelta(seconds=5))
+        _benign_snapshot("BTCUSDT", _BENIGN_MARK, watermark=_ADD_NOW + timedelta(seconds=5))
     )
     report2 = pipeline.run_once(_ADD_NOW + timedelta(seconds=5))
     assert report2.position_errors == ()
@@ -1282,7 +1314,7 @@ def _stored_with_leg_id(leg_id, state):
         leg_id=leg_id,
         role=LegRole.ADD,
         anchor_id="anchor",
-        band=PriceBand(low=63000.0, high=63500.0, reference=63200.0),
+        band=PriceBand(low=_ADD_BAND[0], high=_ADD_BAND[1], reference=_ADD_MARK),
         trigger=TriggerSpec(event="e", confirmation="c", max_wait_seconds=60),
         allocation_frac=0.5,
         on_fail="skip",
@@ -1291,7 +1323,7 @@ def _stored_with_leg_id(leg_id, state):
         leg_id="leg-1",
         role=LegRole.LEG1,
         anchor_id="entry-anchor",
-        band=PriceBand(low=64000.0, high=64500.0, reference=64200.0),
+        band=PriceBand(low=BASE_PRICE * 0.9995, high=_ENTRY_HIGH, reference=_ENTRY_HIGH),
         trigger=TriggerSpec(event="e", confirmation="c", max_wait_seconds=60),
         allocation_frac=0.5,
         on_fail="skip",
@@ -1321,10 +1353,10 @@ def test_recovery_rearm_exempt_from_loss_side_gate_and_exit_closes(tmp_path) -> 
 
     plan = _hold_plan(after)
     lease = _lease(assembled)
-    # mark 61500 has ALREADY crossed below the recorded stop 62000 (a self-firing level for a NEW
+    # The mark has already crossed below the recorded stop (a self-firing level for a NEW
     # tighten) — a recovery restores it regardless.
     armed = pipeline._arm_stop(
-        plan.decision.idempotency_key, after, 62000.0, after.open_quantity, 61500.0, lease,
+        plan.decision.idempotency_key, after, _STOP, after.open_quantity, _BELOW_STOP_MARK, lease,
         _ADD_NOW, enforce_loss_side=False,
     )
     assert len(armed) == 2  # recovery arms both funded parents despite mark <= stop
@@ -1334,8 +1366,8 @@ def test_recovery_rearm_exempt_from_loss_side_gate_and_exit_closes(tmp_path) -> 
     )
     assert assembled.effect_store.total_protection_debt_quantity() == pytest.approx(0.0)
 
-    # The restored stops (at 62000) trigger through the standard exit-lane sim on a crossing candle.
-    assembled.snapshot_registry.publish(_stop_candle("BTCUSDT", low=61000.0))
+    # The restored structural stops trigger through the standard exit-lane sim on a crossing candle.
+    assembled.snapshot_registry.publish(_stop_candle("BTCUSDT", low=_DEEP_BELOW_STOP))
     report = ExitExecutionPipeline(
         effect_store=assembled.effect_store,
         snapshot_source=assembled.snapshot_registry,
@@ -1359,9 +1391,9 @@ def test_new_tighten_gate_blocks_a_gain_side_stop(tmp_path) -> None:
     pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, pipeline, _add_intent(before)) is True
     after = assembled.effect_store.read_open_protective_positions()[0]
-    # stop 66000 is ABOVE the mark 64000 for a LONG (gain side -> would fire immediately).
+    # The stop is above the mark for a LONG (gain side -> would fire immediately).
     blocked = pipeline._arm_stop(
-        _hold_plan(after).decision.idempotency_key, after, 66000.0, after.open_quantity, 64000.0,
+        _hold_plan(after).decision.idempotency_key, after, _GAIN_SIDE_STOP, after.open_quantity, _ENTRY_HIGH,
         _lease(assembled), _ADD_NOW, enforce_loss_side=True,
     )
     assert blocked == frozenset()
@@ -1396,7 +1428,7 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
         _ADD_NOW,
     )
     _publish_mark(
-        assembled, 66700.0, _ADD_NOW + timedelta(seconds=1), regime=MarketRegime.RANGE
+        assembled, _TARGET_CROSS_MARK, _ADD_NOW + timedelta(seconds=1), regime=MarketRegime.RANGE
     )
     tp = add_pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
     assert tp.position_errors == () and tp.reduced == 1
@@ -1405,9 +1437,9 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
 
     # A rearm-elected situation (liquidation guard unavailable -> EXCHANGE_DEGRADED) run TWICE.
     degraded = _manage_pipeline(assembled, bracket_source=_RaisingBracket())
-    _publish_mark(assembled, 64500.0, _ADD_NOW + timedelta(seconds=2))
+    _publish_mark(assembled, _ABOVE_ENTRY_MARK, _ADD_NOW + timedelta(seconds=2))
     first = degraded.run_once(_ADD_NOW + timedelta(seconds=2))
-    _publish_mark(assembled, 64500.0, _ADD_NOW + timedelta(seconds=3))
+    _publish_mark(assembled, _ABOVE_ENTRY_MARK, _ADD_NOW + timedelta(seconds=3))
     second = degraded.run_once(_ADD_NOW + timedelta(seconds=3))
     # Both ticks are clean no-ops (F6 debt-covered + target STOP present) — no cancel+rearm churn.
     assert first.position_errors == () and second.position_errors == ()
@@ -1442,7 +1474,7 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
 
     pipeline._fill_reduce = _crash_before_fill
     # A shifted regime -> REGIME_TRANSITION -> PARTIAL_EXIT elected (S3: the TP1 touch alone is HOLD).
-    _publish_mark(assembled, 66700.0, _ADD_NOW, regime=MarketRegime.RANGE)
+    _publish_mark(assembled, _TARGET_CROSS_MARK, _ADD_NOW, regime=MarketRegime.RANGE)
     pipeline.run_once(_ADD_NOW)
     assert prepared, "the partial did not reach the reduce lane"
     reduce_coid = prepared[0]
@@ -1749,13 +1781,13 @@ def test_crash_resumed_claim_revalidates_parent_safety(
     elif parent_change == "stop_into_band":
         # A protective tighten deliberately does not bump position_version, so stop geometry itself
         # must be re-read rather than relying on version alone.
-        tightened = 63500.0
+        tightened = _ADD_MARK
         armed = pipeline._arm_stop(
             "crash-resume-stop-tighten",
             before,
             tightened,
             before.open_quantity,
-            65000.0,
+            _PROFIT_MARK,
             lease,
             _ADD_NOW,
         )
@@ -1784,7 +1816,7 @@ def test_crash_resumed_claim_revalidates_parent_safety(
         else:
             assert changed.position_version == before.position_version
         if parent_change == "stop_into_band":
-            assert pipeline._stop_price(changed) == pytest.approx(63500.0)
+            assert pipeline._stop_price(changed) == pytest.approx(_ADD_MARK)
         elif parent_change == "protection_debt":
             assert pipeline._stop_price(changed) is not None
             assert changed.protected_quantity < changed.open_quantity
@@ -1942,7 +1974,13 @@ def test_short_add_actual_fill_gates_are_directionally_symmetric(
         ),
         lease_store=assembled.ownership_store,
         lease_owner_id=_ENTRY_LEASE_OWNER_ID,
-        limits=replace(_ADD_LIMITS, max_fill_risk_drift=1.15),
+        # This independent 100-unit SHORT fixture carries a wider stop than the U13 blueprint;
+        # give it enough per-trade R to reach the final-fill gates this parametrization targets.
+        limits=replace(
+            _ADD_LIMITS,
+            max_fill_risk_drift=1.15,
+            style_base_r={**_ADD_LIMITS.style_base_r, "swing": 0.02},
+        ),
         payoff_config=PayoffConfig(),
         taker_fee_rate=0.0,
         latency_adverse_move_bps=0.0,
@@ -2002,10 +2040,10 @@ def test_post_add_position_closes_whole_blend_on_stop_and_settles_blended_net_r(
     assert _run_add(assembled, pipeline, _add_intent(before)) is True
     blended = assembled.effect_store.read_shadow_account().open_positions[0].quantity
 
-    # A candle whose low crosses the stop (62000) — the exit lane reconstructs the WHOLE bracket
+    # A candle whose low crosses the structural stop — the exit lane reconstructs the WHOLE bracket
     # (entry stop + ADD stop + entry TP, three OCO legs under TWO parents) and closes the blend.
     assembled.snapshot_registry.publish(
-        _stop_candle("BTCUSDT", low=61000.0)
+        _stop_candle("BTCUSDT", low=_DEEP_BELOW_STOP)
     )
     exit_pipeline = ExitExecutionPipeline(
         effect_store=assembled.effect_store,
@@ -2124,10 +2162,10 @@ def _benign_snapshot(symbol, mark, *, watermark=None):
     candle = CandleBar(
         open_time=BASE,
         close_time=BASE + timedelta(minutes=3),
-        open=63500.0,
-        high=64500.0,
-        low=63000.0,
-        close=63500.0,
+        open=_ADD_MARK,
+        high=_ENTRY_HIGH,
+        low=_ADD_BAND[0],
+        close=_ADD_MARK,
         volume=10.0,
     )
     return SymbolSnapshot(
@@ -2150,10 +2188,10 @@ def _stop_candle(symbol, *, low):
     candle = CandleBar(
         open_time=open_time,
         close_time=close_time,
-        open=63000.0,
-        high=63500.0,
+        open=_STOP + 0.50 * _ENTRY_STOP_GAP,
+        high=_STOP + 0.75 * _ENTRY_STOP_GAP,
         low=low,
-        close=61500.0,
+        close=_BELOW_STOP_MARK,
         volume=10.0,
     )
     return SymbolSnapshot(
@@ -2176,14 +2214,15 @@ def _stop_candle(symbol, *, low):
 def test_arm_residual_stop_grafts_breakeven_when_more_protective(tmp_path) -> None:
     # grok REFUTE batch-2 S2-3 (real-path integration): a ReduceDirective's residual_stop_price (a BE
     # graft) is planted at the actual re-armed residual STOP when it is MORE protective than the
-    # recorded bracket stop (62000). graft 63000 (below mark 64000 = loss side, above 62000 = tighter)
-    # -> the re-armed STOP sits at 63000. Proves the graft flows through _arm_residual_stop end to end.
+    # The graft is below the rung mark but above the structural stop, so it is strictly tighter.
     assembled, _i, _c, _ep = _open_bracketed_position(tmp_path)
     pos = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
     plan = _hold_plan(pos)
     lease = _lease(assembled)
-    armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=63000.0)
+    armed = pipeline._arm_residual_stop(
+        plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=_LOSS_SIDE_TIGHTEN
+    )
     assert armed
     pipeline._supersede(
         pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key, lease, _ADD_NOW, armed
@@ -2193,19 +2232,22 @@ def test_arm_residual_stop_grafts_breakeven_when_more_protective(tmp_path) -> No
         leg for leg in reread.protective_legs
         if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
     ]
-    assert new_stops and all(leg.stop_price == pytest.approx(63000.0) for leg in new_stops)
+    assert new_stops and all(
+        leg.stop_price == pytest.approx(_LOSS_SIDE_TIGHTEN) for leg in new_stops
+    )
 
 
 def test_arm_residual_stop_graft_never_loosens_the_recorded_stop(tmp_path) -> None:
-    # The graft can only RATCHET, never retreat: a graft (61000) LOOSER than the recorded stop (62000)
-    # is ignored — the residual is re-armed at the tighter recorded 62000 (no-retreat, both directions
+    # The graft can only ratchet: a level below the structural stop is ignored in favor of that stop
     # locked in test_service_cancel_resting.py::test_more_protective_stop_never_retreats).
     assembled, _i, _c, _ep = _open_bracketed_position(tmp_path)
     pos = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
     plan = _hold_plan(pos)
     lease = _lease(assembled)
-    armed = pipeline._arm_residual_stop(plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=61000.0)
+    armed = pipeline._arm_residual_stop(
+        plan, pos, _ADD_MARK, lease, _ADD_NOW, graft_stop=_LOOSER_THAN_STOP
+    )
     assert armed
     pipeline._supersede(
         pos, SupersedeScope.ALL_PROTECTIVE_LEGS, plan.decision.idempotency_key, lease, _ADD_NOW, armed
@@ -2215,12 +2257,12 @@ def test_arm_residual_stop_graft_never_loosens_the_recorded_stop(tmp_path) -> No
         leg for leg in reread.protective_legs
         if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
     ]
-    assert new_stops and all(leg.stop_price == pytest.approx(62000.0) for leg in new_stops)
+    assert new_stops and all(leg.stop_price == pytest.approx(_STOP) for leg in new_stops)
 
 
 def test_arm_residual_stop_without_graft_uses_the_recorded_stop(tmp_path) -> None:
     # graft None (no BREAKEVEN_EARNED co-fire) -> pre-carve-out behavior: residual re-armed at the
-    # recorded 62000 only. Byte-identical to the path before the 42j-a graft.
+    # recorded structural stop only. Byte-identical to the path before the 42j-a graft.
     assembled, _i, _c, _ep = _open_bracketed_position(tmp_path)
     pos = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
@@ -2236,7 +2278,7 @@ def test_arm_residual_stop_without_graft_uses_the_recorded_stop(tmp_path) -> Non
         leg for leg in reread.protective_legs
         if leg.order_kind is OrderKind.STOP_MARKET and leg.projection.status is ExecutionStatus.NEW
     ]
-    assert new_stops and all(leg.stop_price == pytest.approx(62000.0) for leg in new_stops)
+    assert new_stops and all(leg.stop_price == pytest.approx(_STOP) for leg in new_stops)
 
 
 # ═════════ ADD-1 S1 — the frame latch, generalized from PYRAMID-only to per-family ═════════
@@ -2372,7 +2414,7 @@ def test_the_production_tick_actually_passes_the_secondary_latch(tmp_path, monke
 
     monkeypatch.setattr(manage_execution_module, "run_manage_tick", _recording_tick)
 
-    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", _BENIGN_MARK))
     assert pipeline.run_once(_ADD_NOW + timedelta(seconds=1)).position_errors == ()
     assert captured, "the manage tick did not run"
     assert captured[-1]["secondary_add_latched"] is False  # an unlatched window
@@ -2442,7 +2484,7 @@ def test_the_tick_prunes_latches_of_positions_that_closed(tmp_path) -> None:
     pipeline._latch_add_frame(live_id, SECONDARY_LEG_PREFIX, "frame-1")
     pipeline._latch_add_frame("gone-position", SECONDARY_LEG_PREFIX, "frame-1")
 
-    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", 63500.0))
+    assembled.snapshot_registry.publish(_benign_snapshot("BTCUSDT", _BENIGN_MARK))
     assert pipeline.run_once(_ADD_NOW + timedelta(seconds=1)).position_errors == ()
 
     assert (live_id, SECONDARY_LEG_PREFIX) in pipeline._add_frame_latch      # still open -> kept
