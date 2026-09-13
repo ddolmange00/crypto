@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Mapping, Optional, Protocol, Sequence, Tuple
 
 if TYPE_CHECKING:
     from auto_trade.infra.macro_observations import MacroObservationRow
@@ -326,13 +326,43 @@ class MacroRelationReader:
         self._window = window
         self._minimum_samples = minimum_samples
         self._max_lag_steps = max_lag_steps
+        #: The last ``(since, as_of)`` macro frame this reader materialized, and the rows it
+        #: contained. ONE entry, keyed by the exact point-in-time cutoff pair.
+        self._frame_key: Optional[Tuple[datetime, datetime]] = None
+        self._frame_rows: Tuple = ()
+
+    def _macro_frame(self, since: datetime, as_of: datetime) -> Sequence:
+        """The macro universe at one cutoff, materialized at most once per cutoff.
+
+        WHY (2026-09-13 실측, py-spy 30 s / 459 samples on the live bot): the scan lane calls
+        :meth:`read` once PER SYMBOL and every one of those calls passed the SAME ``(since, as_of)``
+        to ``history_all`` — ``_refresh_macro_relations`` fixes ``as_of`` once for the whole tick by
+        design ("All symbols share the exact same as_of"). ``macro_observations`` carried no index,
+        so each call full-scanned the table and re-hydrated every row into a dataclass:
+        ``_refresh_macro_relations -> read -> history_all -> _row`` was **106 of 459 samples (~23%
+        of the whole process)**, five identical reads deep. One frame per cutoff removes four of
+        every five.
+
+        This is not a staleness trade: the key IS the cutoff pair, so a different cutoff re-reads,
+        and within one cutoff the memo returns the same rows the second read would have produced —
+        while also making the tick STRICTLY more coherent. Without it, a macro row committed
+        between symbol 1 and symbol 5 could enter the later symbols' measurement and not the
+        earlier ones, so two symbols of one tick could be measured against different universes at
+        the same declared ``as_of``. The frame is the "one decision ceiling" this class's own
+        contract already claims.
+        """
+        key = (since, as_of)
+        if self._frame_key != key:
+            self._frame_rows = tuple(self._macro_store.history_all(since, as_of))
+            self._frame_key = key
+        return self._frame_rows
 
     def read(self, symbol: str, as_of: datetime) -> MacroRelationFact:
         since = _aware(as_of, "as_of") - self._window
         return build_macro_relation_fact(
             symbol,
             as_of,
-            self._macro_store.history_all(since, as_of),
+            self._macro_frame(since, as_of),
             self._mark_store.mark_samples_known_between(symbol.strip().upper(), since, as_of),
             window_start=since,
             minimum_samples=self._minimum_samples,

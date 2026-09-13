@@ -22,6 +22,10 @@
   "risk.per_leg_margin_fraction": 0.5,
   "_risk.per_leg_margin_fraction": "리스크-증가 레그 1건(LEG1·래더 LEG2·ADD 유닛)이 쓸 수 있는 증거금 발자국 = 자본의 배수(2026-09-03 신설). 레버리지 솔버는 '맞는 최저 레버리지'를 고르므로 이 값이 총 상한(0.5)과 같으면 첫 진입이 남은 예산의 50~100%를 삼켜 두 번째부터 먼지·세 번째부터 거절된다(실측). 0.1 이면 같은 명목가를 10x 로 실어 증거금 1/5 만 쓰고 5레그가 공존한다. 범위 (0, max_total_margin_fraction]. 명목가·리스크·청산버퍼·총 증거금 상한 판정은 불변 — 레버리지 선택만 바뀐다.",
 
+  "_1b_관측_보존": "수집한 원본 응답을 얼마나 오래 들고 있을지",
+  "observe.source_raw_retention_days": 7.0,
+  "_observe.source_raw_retention_days": "공개 GET 응답 원문(source_raw.raw_payload)을 이 일수가 지나면 지운다. 범위 (0,90]. 지워지는 것은 원문 바이트뿐이고 revision(값·메타·coverage)·receipt·visibility 는 그대로 남아 PIT 조회는 불변이다 — 재파생(원문에서 다시 계산)만 불가해진다. 삭제된 원문은 source_raw_removals 에 영수증(언제·왜·몇 바이트)이 남고, 그 revision 을 읽으면 raw_retained=False 로 표시된다(‘원래 없음’과 구분). 실측 2026-09-13: 이 원문이 source_availability.sqlite3 의 ~46%(2일치 1.65 GB 중 ~762 MB), 증가 ~378 MB/일.",
+
   "_2_안전망": "사이즈를 키우면 이것들이 먼저 물려서 실제로는 안 커질 수 있다 — 함께 조정",
   "risk.max_trade_risk_fraction": 0.02,
   "_risk.max_trade_risk_fraction": "트레이드당 리스크 하드캡 2%. heat/cluster 캡보다 클 수 없다(부팅 검증). 범위 (0,0.5].",

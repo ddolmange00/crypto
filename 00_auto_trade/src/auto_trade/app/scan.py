@@ -50,6 +50,7 @@ from auto_trade.app.gamma_pin import (
 )
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.source_catalog import BinanceSourceCatalog
+from auto_trade.infra.source_availability import DEFAULT_SOURCE_RAW_RETENTION_DAYS
 from auto_trade.app.types import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     ScanReport,
@@ -57,7 +58,11 @@ from auto_trade.app.types import (
     TickContext,
 )
 from auto_trade.infra.candle_history import CandleHistoryPort
-from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
+from auto_trade.infra.config import (
+    APP_SCAN_INTERVAL_KEY,
+    SOURCE_RAW_RETENTION_DAYS_KEY,
+    RuntimeConfig,
+)
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
 from auto_trade.infra.observation_snapshots import (
@@ -232,6 +237,14 @@ _NETWORK_RETRY_CAP_SECONDS = 2.0
 _NETWORK_RETRY_MAX_ATTEMPTS = 2
 
 logger = logging.getLogger(__name__)
+
+#: How often at most the retention lane runs. Hourly: the removal is time-based, so running it
+#: more often than the resolution anyone cares about only repeats an empty query.
+_SOURCE_RAW_PRUNE_MIN_INTERVAL_SECONDS = 3600.0
+#: Rows emptied per pass. 500 x ~19 KB avg = ~9 MB of payload per pass, which at hourly cadence
+#: clears more than a day of capture per day — enough to converge on the window from a large
+#: backlog without any single pass becoming a long write.
+_SOURCE_RAW_PRUNE_ROW_BUDGET = 500
 
 # 42i-h flow-observation field keys in ``snapshot.fields``. ``mark`` / ``funding_rate`` are imported
 # canonical constants; the OI + taker keys are the producer names (binance_rest.CORE_FIELD_NAMES) that
@@ -895,6 +908,9 @@ class ScanPipeline:
         self._observation_snapshot_config = (
             observation_snapshot_config or ObservationSnapshotConfig()
         )
+        # Last observed (retries, rows_lost) of the observation store's monotonic write-contention
+        # counters, so the scan summary reports the DELTA rather than a running total.
+        self._observation_write_contention: Tuple[int, int] = (0, 0)
         # U5 assumption-conditional liquidation ESTIMATE plane (observation-only). When present,
         # each coherent frame ALSO produces one sealed price-binned surface built from declared,
         # unverified priors, and a small budgeted lane scores earlier sealed surfaces against the
@@ -908,6 +924,19 @@ class ScanPipeline:
         # symbol the port refuses) means the estimate is REFUSED with a reason, never defaulted.
         self._venue_bracket_reader = venue_bracket_reader
         self._source_availability_store = source_availability_store
+        # U10 item 1 — raw REST payload retention. The dial is registered in
+        # ``infra/config.NUMERIC_TUNING_KEYS`` and its DEFAULT is owned by the store
+        # (``DEFAULT_SOURCE_RAW_RETENTION_DAYS``), the same consumer-owns-the-default convention
+        # every other numeric dial follows. The cadence and the per-pass row budget are not dials:
+        # they only decide how the SAME removal is spread over time, and an operator has no
+        # question to answer about them.
+        self._source_raw_retention_days = float(
+            config.numeric_tuning.get(
+                SOURCE_RAW_RETENTION_DAYS_KEY, DEFAULT_SOURCE_RAW_RETENTION_DAYS
+            )
+        )
+        self._source_raw_prune_min_interval_sec = _SOURCE_RAW_PRUNE_MIN_INTERVAL_SECONDS
+        self._source_raw_prune_budget = _SOURCE_RAW_PRUNE_ROW_BUDGET
         # Rolling per-symbol cost of the estimate lane in milliseconds, for the tick-budget audit.
         self._liquidation_estimate_cost_ms: dict = {}
         # When present, EVERY ``strategy x side`` cell of every scanned frame is appended to the
@@ -1209,7 +1238,42 @@ class ScanPipeline:
             deadline_skipped=tuple(deadline_skipped),
         )
         self._log_scan_summary(report, materialization_codes)
+        # Non-critical retention lane, LAST and in the executor: the tick's product already
+        # exists, so a slow removal pass can only delay this coroutine's return, never a frame.
+        # Budgeted (a row ceiling per pass) and rate-limited inside the store.
+        await asyncio.get_running_loop().run_in_executor(None, self._prune_source_raw_payloads)
         return report
+
+    def _prune_source_raw_payloads(self) -> None:
+        """Remove raw REST payloads past their retention window (fail-soft, off the critical path).
+
+        The evidence that makes a reading point-in-time — the revision, its receipt, its coverage
+        and the visibility seal — is NEVER touched. Only ``source_raw.raw_payload`` is emptied, and
+        every removal writes a durable receipt naming what/when/why (see
+        ``SourceAvailabilityStore.prune_raw_payloads``). 실측 근거: the raw text was ~46% of a
+        1.65 GB store after two days and nothing bounded it.
+        """
+        store = self._source_availability_store
+        if store is None:
+            return
+        try:
+            result = store.maybe_prune_raw(
+                now_monotonic=self._monotonic(),
+                min_interval_seconds=self._source_raw_prune_min_interval_sec,
+                retention_days=self._source_raw_retention_days,
+                limit=self._source_raw_prune_budget,
+            )
+        except Exception:  # noqa: BLE001 — a retention pass never aborts a scan tick
+            logger.warning("source raw retention pass failed", exc_info=True)
+            return
+        if result is None or result.removed == 0:
+            return
+        logger.info(
+            "source raw retention: removed=%d bytes=%d cutoff=%s budget_exhausted=%s "
+            "(revisions/receipts/visibility untouched)",
+            result.removed, result.bytes_removed, result.cutoff.isoformat(),
+            result.budget_exhausted,
+        )
 
     def _tick_symbol_order(self) -> Tuple[str, ...]:
         """This tick's capture order: the market-view anchor first, then config order.
@@ -1301,11 +1365,18 @@ class ScanPipeline:
                 f"{outcome.symbol}={outcome.data_health or outcome.error or 'unknown'}"
                 for outcome in report.outcomes
             )
+            # Observation-plane write contention, as a DELTA since the previous summary: a lost
+            # row is a symbol frame that exists nowhere else (2026-09-13: 6 lost in 25 min under
+            # load), so it is named on the same line the funnel is named on rather than buried in
+            # a WARNING nobody greps for. Retries that SUCCEEDED are reported too — they are the
+            # early warning that the budget is being spent.
+            retries, lost = self._observation_write_contention_delta()
             logger.info(
                 "scan[%s]: symbols=%d health=[%s] opinions(cand=%d abstain=%d) "
                 "materialized=%d deferred=%d rejected=%d stored=%d | "
                 "materialization=%s | abstain=%s | failed_symbols=%d deadline_skipped=%s "
-                "weapon_errors=%d | denominator(expected=%d written=%d failed=%d)",
+                "weapon_errors=%d | denominator(expected=%d written=%d failed=%d) | "
+                "observation_writes(retried=%d rows_lost=%d)",
                 report.tick_id,
                 report.symbols_scanned,
                 per_symbol_health,
@@ -1323,9 +1394,21 @@ class ScanPipeline:
                 report.total_disposition_expected,
                 report.total_disposition_written,
                 report.total_disposition_failed,
+                retries,
+                lost,
             )
         except Exception:  # telemetry must never abort a scan tick
             logger.debug("scan summary logging failed", exc_info=True)
+
+    def _observation_write_contention_delta(self) -> Tuple[int, int]:
+        """``(retries, rows_lost)`` since the previous scan summary (0,0 without the store)."""
+        store = self._observation_snapshot_store
+        if store is None:
+            return 0, 0
+        retries, lost = store.write_contention()
+        previous_retries, previous_lost = self._observation_write_contention
+        self._observation_write_contention = (retries, lost)
+        return retries - previous_retries, lost - previous_lost
 
     async def _scan_symbol(
         self,
@@ -2392,6 +2475,41 @@ class ScanPipeline:
             method_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
         )
 
+    #: How many cells the summary enumerates before it collapses to counts. The top-k exists so a
+    #: reader can sanity-check WHERE the mass sits without the series becoming a second grid.
+    _LIQUIDATION_SUMMARY_TOP_CELLS = 5
+
+    @classmethod
+    def _liquidation_estimate_summary(cls, estimate: LiquidationEstimate) -> Optional[dict]:
+        """Cell count, total notional, top-k cells and the ``estimate_id`` — never the full grid.
+
+        ``None`` for a refusal (no cells), matching the previous ``heatmap_value() if cells``
+        contract: an absent surface stays absent rather than becoming an empty-but-present one.
+        """
+        if not estimate.cells:
+            return None
+        ranked = sorted(estimate.cells, key=lambda cell: cell.expected_notional, reverse=True)
+        return {
+            "estimate_id": estimate.estimate_digest,
+            "grid_storage": "liquidation_estimates.sqlite3:liquidation_estimates_v1",
+            "decision_at": estimate.decision_at.timestamp(),
+            "cell_count": len(estimate.cells),
+            "total_expected_notional": float(
+                sum(cell.expected_notional for cell in estimate.cells)
+            ),
+            "price_bin_low": float(min(cell.price_bin_low for cell in estimate.cells)),
+            "price_bin_high": float(max(cell.price_bin_high for cell in estimate.cells)),
+            "top_cells": [
+                {
+                    "side": cell.side,
+                    "price_bin_low": float(cell.price_bin_low),
+                    "price_bin_high": float(cell.price_bin_high),
+                    "expected_notional": float(cell.expected_notional),
+                }
+                for cell in ranked[: cls._LIQUIDATION_SUMMARY_TOP_CELLS]
+            ],
+        }
+
     def _register_liquidation_estimate_series(
         self, estimate: LiquidationEstimate, *, available_at: datetime
     ) -> None:
@@ -2405,18 +2523,32 @@ class ScanPipeline:
         if store is None:
             return
         identity = self._liquidation_estimate_identity(estimate.symbol, estimate)
-        value = estimate.heatmap_value() if estimate.cells else None
+        # U10 item 2 — SINGLE STORAGE OF THE GRID. This series used to carry the whole binned
+        # surface twice: once as ``value`` (``heatmap_value()``) and once again as the raw payload
+        # (``estimate.payload()`` = every cell). Both landed in an append-only evidence store at
+        # scan cadence, and the pair measured 26~30 MB/h — the second-largest producer in a file
+        # that reached 1.5 GB in two days (2026-09-13). ``liquidation_estimates.sqlite3`` already
+        # owns the cells (sealed, append-only, with the evaluation lane reading them back), so the
+        # series now carries a SUMMARY that names the surface instead of copying it: the Desk reads
+        # the grid by ``estimate_id`` from the store that owns it. Nothing decides on either copy
+        # (``computation_admissibility='unusable'``), so this removes duplication, not evidence.
+        value = self._liquidation_estimate_summary(estimate)
         domain = {
-            "basis": "assumption_conditional_estimate_cells",
+            "basis": "assumption_conditional_estimate_summary",
             "cell_unit": LIQUIDATION_ESTIMATE_UNIT,
             "status": estimate.status,
             "reason": estimate.reason,
             "assumption_count": _assumption_count(estimate.assumptions),
             "not_a_liquidation_ledger": True,
             "realized_comparison_denominator_is_sampled": True,
+            # The join key to the grid's SSOT. A reader that needs cells goes THERE.
+            "grid_storage": "liquidation_estimates.sqlite3:liquidation_estimates_v1",
+            "estimate_id": estimate.estimate_digest,
         }
+        # The raw payload is the summary itself, not the cells: a raw copy of the grid would be
+        # the very duplicate this change removes.
         raw_payload = json.dumps(
-            estimate.payload(), sort_keys=True, separators=(",", ":"), allow_nan=False
+            value, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
         domain_digest = hashlib.sha256(
             json.dumps(domain, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")

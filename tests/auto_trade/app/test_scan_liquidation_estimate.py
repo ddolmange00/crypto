@@ -16,10 +16,17 @@ import pytest
 from auto_trade.app import scan as scan_module
 from auto_trade.app.scan import ScanPipeline, _assumption_count
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.infra.config import (
+    SOURCE_RAW_RETENTION_DAYS_KEY,
+    RuntimeConfig,
+    RuntimeMode,
+)
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
-from auto_trade.infra.source_availability import SourceAvailabilityStore
+from auto_trade.infra.source_availability import (
+    DEFAULT_SOURCE_RAW_RETENTION_DAYS,
+    SourceAvailabilityStore,
+)
 from auto_trade.observe.liquidation_estimate import (
     DEFAULT_EVALUATION_HORIZONS_SECONDS,
     ESTIMATE_STATUS_ESTIMATED,
@@ -126,6 +133,71 @@ def test_a_missing_bracket_port_records_a_refusal_with_its_reason(tmp_path) -> N
         flow.close()
 
 
+def test_a_scan_tick_runs_the_raw_retention_lane(tmp_path) -> None:
+    """U10-1 WIRING: the removal lane is not just implemented, it is actually called per tick.
+
+    A producer nobody calls is the failure this project keeps paying for (§3-O), so the contract
+    under test is the CALL, with the dial and the row budget the pipeline resolved.
+    """
+    scan, flow, estimates, availability = pipeline(tmp_path)
+    calls = []
+    original = availability.maybe_prune_raw
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    availability.maybe_prune_raw = spy
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        assert len(calls) == 1, "exactly one budgeted retention pass per scan tick"
+        assert calls[0]["retention_days"] == pytest.approx(DEFAULT_SOURCE_RAW_RETENTION_DAYS)
+        assert calls[0]["limit"] >= 1 and calls[0]["min_interval_seconds"] > 0
+    finally:
+        availability.maybe_prune_raw = original
+        estimates.close()
+        flow.close()
+        availability.close()
+
+
+def test_the_retention_dial_reaches_the_lane_from_runtime_tuning(tmp_path) -> None:
+    """An operator's value in ``runtime_tuning.json`` must be the one the lane uses."""
+    flow = SqliteFlowObservationStore(tmp_path / "obs.sqlite3")
+    estimates = SqliteLiquidationEstimateStore(
+        tmp_path / "liq.sqlite3", knowledge_clock=lambda: BASE + timedelta(seconds=1)
+    )
+    availability = SourceAvailabilityStore(
+        tmp_path / "src.sqlite3", clock=lambda: BASE + timedelta(seconds=1)
+    )
+    scan = ScanPipeline(
+        source=fake_source(),
+        assembly=fake_materializing_assembly(),
+        config=RuntimeConfig(
+            mode=RuntimeMode.SHADOW, symbols=("BTCUSDT",),
+            numeric_tuning={SOURCE_RAW_RETENTION_DAYS_KEY: 3.0},
+        ),
+        clock=clock,
+        monotonic=lambda: 0.0,
+        flow_observation_store=flow,
+        liquidation_estimate_store=estimates,
+        venue_bracket_reader=bracket,
+        source_availability_store=availability,
+    )
+    calls = []
+    original = availability.maybe_prune_raw
+    availability.maybe_prune_raw = lambda **kwargs: calls.append(kwargs)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        assert calls and calls[0]["retention_days"] == pytest.approx(3.0)
+    finally:
+        availability.maybe_prune_raw = original
+        estimates.close()
+        flow.close()
+        availability.close()
+
+
 def test_the_surface_registers_a_series_a_vendor_model_can_never_be_confused_with(tmp_path) -> None:
     scan, flow, estimates, availability = pipeline(tmp_path)
     try:
@@ -146,10 +218,20 @@ def test_the_surface_registers_a_series_a_vendor_model_can_never_be_confused_wit
         # Observation-only is a property of the recorded fact, checkable without trusting a comment.
         assert reading.availability.computation_admissibility == "unusable"
         assert eligible_for_decision(reading.availability, BASE + timedelta(minutes=1)) is False
-        # The stored value is exactly the grid shape the desk heatmap renderer consumes.
+        # U10 item 2: the series carries a SUMMARY that NAMES the surface, never a second copy of
+        # its grid — the cells live in ``liquidation_estimates.sqlite3`` and the Desk reads them
+        # there by ``estimate_id``. A grid stored twice per tick was 26~30 MB/h in an append-only
+        # evidence store (2026-09-13), and two copies of a claim can disagree.
         value = reading.recorded_value
-        assert value["x_axis"] == [BASE.timestamp()]
-        assert len(value["amounts"][0]) == len(value["y_axis"])
+        stored = estimates.latest("BTCUSDT", as_of=BASE + timedelta(minutes=1))
+        assert value["estimate_id"] == stored["estimate_id"]
+        assert value["cell_count"] == stored["cell_count"]
+        assert value["total_expected_notional"] == pytest.approx(stored["total_expected_notional"])
+        assert value["grid_storage"].startswith("liquidation_estimates.sqlite3")
+        assert "amounts" not in value and "y_axis" not in value
+        # The join key is on the domain too, so a reader that only has the revision can still find
+        # the grid without re-deriving it.
+        assert reading.availability.coverage_basis == "assumption_conditional_estimate_summary"
     finally:
         estimates.close()
         flow.close()

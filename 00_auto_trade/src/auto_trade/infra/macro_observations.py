@@ -136,6 +136,18 @@ class SqliteMacroObservationStore:
                     "UPDATE macro_observations SET available_at = observed_at "
                     "WHERE available_at = 0"
                 )
+            # Every read here is "the window [since, as_of] that was knowable at as_of", and the
+            # table carried NO index at all, so each one scanned it whole and re-hydrated every
+            # matching row. 실측 2026-09-13 (live bot, py-spy 30 s / 459 samples):
+            # ``_refresh_macro_relations -> read -> history_all -> _row`` was 106 samples (~23% of
+            # the process) and pushed the scan tick past its budget under contention. The two
+            # clock columns are the whole WHERE clause, so this plans the range as a search; the
+            # projected columns still open the row, which is the part the caller actually needs.
+            # Additive and idempotent.
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_macro_observations_clock "
+                "ON macro_observations(observed_at, available_at)"
+            )
 
     # -- write ---------------------------------------------------------------
 

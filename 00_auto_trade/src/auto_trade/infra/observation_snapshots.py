@@ -62,9 +62,35 @@ from auto_trade.observe.models import MarketEvidenceState
 
 # Same subordinate-plane discipline as the flow sink: the observation plane is never on the tick's
 # critical path, so its connect timeout is short and it fails soft (~1s) under any residual
-# contention rather than stalling scan.
+# contention rather than stalling scan. READS keep this budget.
 _CONNECT_TIMEOUT_SECONDS = 1.0
+#: Busy budget the two WRITE paths (:meth:`SqliteObservationSnapshotStore.record` and
+#: :meth:`record_market_evidence`) raise themselves to for the duration of the write, restoring the
+#: connection's previous value on the way out.
+#:
+#: WHY it is not the read budget: a read that loses the race returns a stale panel; a write that
+#: loses it destroys the observation — the row is the only copy of that symbol's frame and nothing
+#: re-captures it. 실측 2026-09-13 19:26~19:38 (부하 25분): ``database is locked`` 6건 = symbol
+#: snapshot 6행 **유실**. The scan lane writes from five per-symbol threads at once and each write
+#: takes TWO exclusive transactions (the row's ``BEGIN IMMEDIATE`` and then ``_seal_visibility``'s),
+#: so a writer waits on its own siblings' fsyncs, which exceed 1 s whenever the disk is contended.
+#: 5 s is sized against the SCAN budget (40 s), not the manage tick: this store is only written from
+#: the scan lane, and 5 s is an eighth of that lane's own deadline, so a pathological wait still
+#: cannot make the lane overrun. It is a BUSY ceiling, not a cost — an uncontended write never waits.
+_WRITE_BUSY_TIMEOUT_SECONDS = 5.0
+#: One retry after the busy ceiling is exhausted, because the loser of a five-way race is usually
+#: a loser by microseconds and the winner's transaction is already gone by the time we are told.
+_WRITE_BUSY_RETRIES = 1
+_WRITE_BUSY_BACKOFF_SECONDS = 0.05
 logger = logging.getLogger(__name__)
+
+
+def _is_busy(exc: BaseException) -> bool:
+    """True for SQLite's two lock refusals, which are the only retryable write failures here."""
+
+    return isinstance(exc, sqlite3.OperationalError) and (
+        "locked" in str(exc).lower() or "busy" in str(exc).lower()
+    )
 
 
 @dataclass(frozen=True)
@@ -311,6 +337,12 @@ class SqliteObservationSnapshotStore:
         # trip the interval and double-prune.
         self._prune_lock = threading.Lock()
         self._last_prune_monotonic: Optional[float] = None
+        # Write-contention accounting. ``rows_lost`` counts writes that exhausted the busy budget
+        # AND its retry — each one is a symbol frame that no longer exists anywhere, so it is
+        # reported rather than merely logged (the scan summary reads the delta).
+        self._contention_lock = threading.Lock()
+        self._write_retries = 0
+        self._rows_lost = 0
         self._pool = SqliteConnectionPool(
             self._path, timeout=self._connect_timeout, name="observation_snapshots"
         )
@@ -329,6 +361,58 @@ class SqliteObservationSnapshotStore:
         """Close the pooled connections this store opened (teardown; safe to repeat)."""
 
         self._pool.close()
+
+    @contextmanager
+    def _write_budget(self, connection: sqlite3.Connection) -> Generator[None, None, None]:
+        """Raise this connection's busy ceiling to the WRITE budget for one operation.
+
+        Scoped rather than global because the handle is POOLED: the very next ``_connect()`` on
+        this thread hands the same connection to a reader, and a reader inheriting a 5 s ceiling
+        would turn a fail-soft stale panel into a five-second stall. The previous value is read
+        back and restored on every exit path, so a reader is indistinguishable from one taken on a
+        freshly opened handle (the same contract ``SqliteConnectionPool._restore_pragmas`` keeps
+        for ``foreign_keys``).
+        """
+
+        previous = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+        connection.execute(f"PRAGMA busy_timeout={int(_WRITE_BUSY_TIMEOUT_SECONDS * 1000)}")
+        try:
+            yield
+        finally:
+            connection.execute(f"PRAGMA busy_timeout={int(previous)}")
+
+    def _write_with_retry(self, operation: Callable[[], bool], *, lane: str) -> bool:
+        """Run one write, retrying ONLY a lock refusal, and count a row that was lost anyway.
+
+        Everything else (a schema error, an ancestry conflict, a clock regression) is a statement
+        about the data and is re-raised untouched on the first attempt — retrying those would
+        merely repeat the same verdict more slowly.
+        """
+
+        for attempt in range(_WRITE_BUSY_RETRIES + 1):
+            try:
+                return operation()
+            except BaseException as exc:
+                if not _is_busy(exc) or attempt == _WRITE_BUSY_RETRIES:
+                    if _is_busy(exc):
+                        with self._contention_lock:
+                            self._rows_lost += 1
+                        logger.warning(
+                            "observation write LOST to lock contention after %.1fs + %d retry "
+                            "(lane=%s): %s — this observation has no second copy",
+                            _WRITE_BUSY_TIMEOUT_SECONDS, _WRITE_BUSY_RETRIES, lane, exc,
+                        )
+                    raise
+                with self._contention_lock:
+                    self._write_retries += 1
+                time.sleep(_WRITE_BUSY_BACKOFF_SECONDS * (attempt + 1))
+        raise AssertionError("unreachable: the retry loop returns or raises")
+
+    def write_contention(self) -> Tuple[int, int]:
+        """``(retries, rows_lost)`` since construction — monotonic, for the scan summary line."""
+
+        with self._contention_lock:
+            return self._write_retries, self._rows_lost
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -558,8 +642,25 @@ class SqliteObservationSnapshotStore:
 
         Shares the existing post-COMMIT visibility fence. An unsealed committed
         transition participates in dedup/recovery but remains invisible to readers.
+
+        Runs under the WRITE busy budget with one retry (:data:`_WRITE_BUSY_TIMEOUT_SECONDS`);
+        a refusal that survives both is counted as a lost row before it is re-raised.
         """
+        return self._write_with_retry(
+            lambda: self._record_market_evidence_once(state), lane="market_evidence"
+        )
+
+    def _record_market_evidence_once(self, state: MarketEvidenceState) -> bool:
         connection = self._connect()
+        try:
+            with self._write_budget(connection):
+                return self._record_market_evidence_locked(connection, state)
+        finally:
+            connection.close()
+
+    def _record_market_evidence_locked(
+        self, connection: sqlite3.Connection, state: MarketEvidenceState
+    ) -> bool:
         try:
             connection.execute("BEGIN IMMEDIATE")
             prior = connection.execute("""SELECT state_digest, as_of FROM market_evidence_states
@@ -589,8 +690,6 @@ class SqliteObservationSnapshotStore:
         except BaseException:
             connection.rollback()
             raise
-        finally:
-            connection.close()
 
     def latest_market_evidence(self, symbol: str, *, as_of: datetime) -> Optional[MarketEvidenceState]:
         with self._connect() as connection:
@@ -630,6 +729,11 @@ class SqliteObservationSnapshotStore:
         non-VALID still gets a row (with the health diagnosis explaining why), so the observation plane
         is never blank for a degraded symbol, and a producer that derived no flow / range-vol facts
         records ``NULL`` rather than an empty-but-present summary.
+
+        Runs under the WRITE busy budget with one retry (:data:`_WRITE_BUSY_TIMEOUT_SECONDS`).
+        A refusal that survives both is counted as a lost row before it is re-raised: this row is
+        the only copy of that symbol's frame, and the scan lane that catches the error cannot
+        re-capture the instant it described.
         """
         normalized = symbol.strip().upper()
         if not normalized:
@@ -637,7 +741,52 @@ class SqliteObservationSnapshotStore:
         frame = frame_id.strip()
         if not frame:
             raise ValueError("frame_id must be non-empty")
+        arguments = dict(
+            captured_at=captured_at, data_health=data_health, regime=regime, overlays=overlays,
+            condition_evidence=condition_evidence, condition_revision=condition_revision,
+            level_book_quality=level_book_quality, levels_json=levels_json,
+            mark_price=mark_price, bar_flow_json=bar_flow_json, range_vol_json=range_vol_json,
+            trend_json=trend_json, index_price=index_price, obi_json=obi_json,
+            tick_as_of=tick_as_of, market_view_json=market_view_json, kinetics_json=kinetics_json,
+            condition_witnesses_json=condition_witnesses_json,
+        )
+        return self._write_with_retry(
+            lambda: self._record_once(normalized, observed_at, frame, arguments),
+            lane=f"snapshot:{normalized}",
+        )
+
+    def _record_once(
+        self, normalized: str, observed_at: datetime, frame: str, arguments: dict,
+    ) -> bool:
         connection = self._connect()
+        try:
+            with self._write_budget(connection):
+                return self._record_locked(connection, normalized, observed_at, frame, arguments)
+        finally:
+            connection.close()
+
+    def _record_locked(
+        self, connection: sqlite3.Connection, normalized: str, observed_at: datetime,
+        frame: str, arguments: dict,
+    ) -> bool:
+        captured_at = arguments["captured_at"]
+        data_health = arguments["data_health"]
+        regime = arguments["regime"]
+        overlays = arguments["overlays"]
+        condition_evidence = arguments["condition_evidence"]
+        condition_revision = arguments["condition_revision"]
+        level_book_quality = arguments["level_book_quality"]
+        levels_json = arguments["levels_json"]
+        mark_price = arguments["mark_price"]
+        bar_flow_json = arguments["bar_flow_json"]
+        range_vol_json = arguments["range_vol_json"]
+        trend_json = arguments["trend_json"]
+        index_price = arguments["index_price"]
+        obi_json = arguments["obi_json"]
+        tick_as_of = arguments["tick_as_of"]
+        market_view_json = arguments["market_view_json"]
+        kinetics_json = arguments["kinetics_json"]
+        condition_witnesses_json = arguments["condition_witnesses_json"]
         try:
             connection.execute("BEGIN IMMEDIATE")
             observed_epoch = _epoch(observed_at, "observed_at")
@@ -695,8 +844,6 @@ class SqliteObservationSnapshotStore:
         except BaseException:
             connection.rollback()
             raise
-        finally:
-            connection.close()
 
     # -- read ----------------------------------------------------------------
 

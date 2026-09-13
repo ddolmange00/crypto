@@ -66,7 +66,9 @@ def contract_server(monkeypatch, tmp_path):
         "today": {}, "risk": {}, "decisions": [], "scenario_queue": {"rows": []},
         "gate": {"recent": []}, "reason": None, "calibration_note": None,
     }
-    monkeypatch.setattr(desk, "_fetch_v3_admin", lambda: admin)
+    # ``wait`` is the liveness option ``/api/status`` passes (never queue behind a producer);
+    # the double must accept it or the route stops being exercised at all.
+    monkeypatch.setattr(desk, "_fetch_v3_admin", lambda *_args, **_kwargs: admin)
     monkeypatch.setitem(sys.modules, "desk_data", desk_data)
     monkeypatch.setattr(desk, "_reader", lambda: _Reader())
     monkeypatch.setattr(desk, "_cached", lambda _key, producer: producer())

@@ -695,6 +695,26 @@ def market_decision_read_model(symbol: str, *, as_of: datetime | None = None) ->
 #: 스냅샷 저장소 lock 34건). 폴링 주기보다 긴 TTL 로 "한 번 계산, 여러 번 서빙"한다 — 값은 45초
 #: 스캔이 만드는 것이라 60초 지연은 표시 신선도 계약(캡션의 as_of)에 그대로 드러난다.
 _SOURCE_EVIDENCE_TTL_S = 60.0
+#: Metrics whose raw arrays already have purpose-built chart/microstructure projections, plus the
+#: liquidation ESTIMATE surface, which now has its own read model reading the grid from its SSOT
+#: (``liquidation_estimate_read_model``). Enumerating the estimate series here was unbounded work:
+#: its identity used to change every tick, so the live store held 1,819 of them for one asset
+#: family in two days and this projection called ``latest()`` + ``history()`` on each.
+_SOURCE_UNPROJECTED_METRICS = frozenset({
+    "rest_response", "depth_snapshot", "aggregate_trades_window", "ohlcv_window",
+    "book_ticker_snapshot", "liquidation_estimate_v1",
+})
+#: Units whose recorded value is a NUMBER, i.e. the only series a sparkline can draw. Any other
+#: unit ("structured", "hours_and_rate_limits", ...) is a document, and an asset-denominated unit
+#: ("USDT", "BTC", ...) is recognised by being upper-case (``source_catalog._identity``).
+_SOURCE_SCALAR_UNITS = frozenset({"fraction", "ratio"})
+#: 화면(shell.html 의 source-evidence 표)이 실제로 그리는 만큼. 초과분은 조용히 사라지지 않고
+#: ``series_truncated`` + 사유로 표기된다.
+_SOURCE_SERIES_LIMIT = 40
+#: 스파크라인 1개가 쓰는 표본 수. 이전 360 은 12초 폴링에서 series 당 수백 KB 였다.
+_SOURCE_HISTORY_ROWS = 120
+#: 이 조립 하나가 차지할 수 있는 응답 상한. 넘으면 사유와 함께 잘린다(침묵 절단 금지).
+_SOURCE_PAYLOAD_LIMIT_BYTES = 2 * 1024 * 1024
 
 
 def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
@@ -718,7 +738,11 @@ def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) ->
         return {"schema": "desk_source_evidence.v1", "symbol": symbol,
                 "as_of": (as_of or datetime.now(timezone.utc)).isoformat(), "series": [],
                 "available": False, "reason": "source_read:" + str(value.reason),
-                "history_limit": 360, "interpretation": "recorded_values_not_direction_votes"}
+                "history_limit": _SOURCE_HISTORY_ROWS, "series_limit": _SOURCE_SERIES_LIMIT,
+                "series_truncated": False, "series_total": 0, "payload_bytes": 0,
+                "payload_limit_bytes": _SOURCE_PAYLOAD_LIMIT_BYTES, "payload_truncated": False,
+                "partial_reason": "source_read:" + str(value.reason),
+                "interpretation": "recorded_values_not_direction_votes"}
     return value
 
 
@@ -731,7 +755,12 @@ def _source_evidence_read_model_uncached(symbol: str, *, as_of: datetime | None 
         raise ValueError("source projection requires an allowed symbol and aware cutoff")
     result = {"schema": "desk_source_evidence.v1", "symbol": symbol, "as_of": cutoff.isoformat(),
               "series": [], "available": False, "reason": "source_history_not_recorded",
-              "history_limit": 360, "interpretation": "recorded_values_not_direction_votes"}
+              "history_limit": _SOURCE_HISTORY_ROWS,
+              "series_limit": _SOURCE_SERIES_LIMIT,
+              "series_truncated": False, "series_total": 0,
+              "payload_bytes": 0, "payload_limit_bytes": _SOURCE_PAYLOAD_LIMIT_BYTES,
+              "payload_truncated": False, "partial_reason": None,
+              "interpretation": "recorded_values_not_direction_votes"}
     if not _SOURCE_AVAILABILITY_DB.exists():
         return result
     store = SourceAvailabilityStore(_SOURCE_AVAILABILITY_DB, read_only=True)
@@ -741,48 +770,100 @@ def _source_evidence_read_model_uncached(symbol: str, *, as_of: datetime | None 
                 "JOIN source_visibility v USING(series_digest) WHERE v.available_at<=? "
                 "AND json_extract(s.identity_json, '$.asset')=? ORDER BY s.series_digest",
                 (cutoff.astimezone(timezone.utc).isoformat(timespec="microseconds"), symbol[:-4])).fetchall()
+        drawable = []
         for definition in definitions:
             identity = SourceMetricIdentity(**json.loads(definition[0]))
             # Raw book/trade/window arrays stay in the evidence store. Their values
             # already have purpose-built chart and microstructure projections.
-            if identity.metric in {"rest_response", "depth_snapshot", "aggregate_trades_window", "ohlcv_window", "book_ticker_snapshot"}:
+            if identity.metric in _SOURCE_UNPROJECTED_METRICS:
                 continue
-            # One extra observation proves truncation without loading the full
-            # retained history or cutting a group before its revisions resolve.
-            current = store.latest(identity, decision_at=cutoff)
-            # 격자값(히트맵 표면 — dict/list)은 현재 행만 그린다: 그 series 의 history 행 하나가
-            # 격자 전체(수십 KB)라 361행을 읽으면 폴링당 수십 MB 가 된다(2026-09-13 실측). 스칼라
-            # series 만 sparkline 이력을 싣는다. 격자 series 는 ``history_truncated=None`` 로 "이력을
-            # 투영하지 않음"을 말한다(빈 이력이 '없음'으로 읽히지 않게).
-            grid_valued = isinstance(current.recorded_value, (dict, list))
-            readings = () if grid_valued else store.history(identity, decision_at=cutoff, limit=361)
-            metadata = None
-            if current.availability is not None:
-                metadata = {key: value.isoformat() if isinstance(value, datetime) else value
-                            for key, value in asdict(current.availability).items()}
-            history = []
-            for reading in readings[-360:]:
-                fact = reading.availability
-                stamp = None if fact is None else ((fact.model_issued_at if fact.evidence_kind == "model" else None)
-                                                   or fact.measurement_end or fact.measurement_start)
-                value = reading.recorded_value
-                history.append({"captured_at": None if stamp is None else stamp.isoformat(),
-                    "actual": value if type(value) in (int, float) else None,
-                    "status": reading.status, "reason": reading.reason,
-                    "available_at": None if fact is None else fact.available_at.isoformat(),
-                    "revision_id": None if fact is None else fact.revision_id})
-            result["series"].append({"series_id": identity.digest, "identity": asdict(identity),
-                "status": current.status, "reason": current.reason, "metadata": metadata,
-                "recorded_value": current.recorded_value, "decision_value": current.value,
-                "history": history,
-                "history_truncated": None if grid_valued else len(readings) > 360})
+            drawable.append(identity)
+        result["series_total"] = len(drawable)
+        # 화면이 그리는 만큼만 싣는다. ``/api/observe`` 는 12초 폴링이고 이 조립은
+        # 그 응답의 최대 지분이었다(2026-09-13 실측 4.3 MB). 상한을 넘으면
+        # 조용히 자르지 않고 ``series_truncated``/``payload_truncated`` 와 사유를 함께 싣는다.
+        if len(drawable) > _SOURCE_SERIES_LIMIT:
+            drawable = drawable[:_SOURCE_SERIES_LIMIT]
+            result["series_truncated"] = True
+        payload_bytes = 0
+        for identity in drawable:
+            try:
+                projected = _project_source_series(store, identity, cutoff)
+            except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
+                # A6 #11: one unreadable series must not silently shrink the table. The row is
+                # kept with its own failure reason so the renderer can mark THAT line, and the
+                # payload-level ``partial_reason`` says the projection is incomplete.
+                result["partial_reason"] = "series_read:" + type(exc).__name__
+                result["series"].append({
+                    "series_id": identity.digest, "identity": asdict(identity),
+                    "status": "unknown", "reason": "series_read:" + type(exc).__name__,
+                    "metadata": None, "recorded_value": None, "decision_value": None,
+                    "history": [], "history_truncated": None, "available": False,
+                })
+                continue
+            encoded = len(json.dumps(projected, default=str).encode("utf-8"))
+            if payload_bytes + encoded > _SOURCE_PAYLOAD_LIMIT_BYTES and result["series"]:
+                drawn = len(result["series"])
+                result["payload_truncated"] = True
+                result["partial_reason"] = (
+                    "payload_limit:" + str(_SOURCE_PAYLOAD_LIMIT_BYTES) + "B ("
+                    + str(drawn) + "/" + str(result["series_total"]) + " series)"
+                )
+                break
+            payload_bytes += encoded
+            result["series"].append(projected)
+        result["payload_bytes"] = payload_bytes
         result["available"] = True
-        result["reason"] = None if result["series"] else "source_history_not_recorded"
+        if not result["series"]:
+            result["reason"] = "source_history_not_recorded"
+        elif result["payload_truncated"] or result["series_truncated"]:
+            result["reason"] = result["partial_reason"] or (
+                "series_limit:" + str(_SOURCE_SERIES_LIMIT) + " of " + str(result["series_total"])
+            )
+        else:
+            result["reason"] = result["partial_reason"]
     except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
         result["reason"] = "source_read:" + type(exc).__name__
     finally:
         store.close()
     return result
+
+
+def _project_source_series(store, identity, cutoff: datetime) -> dict:
+    """One series row of the read model — current reading plus a bounded scalar history."""
+    from dataclasses import asdict
+    # A6 #10: grid-ness is a property of the SERIES, not of whatever the latest reading happened
+    # to be. Deciding it from ``isinstance(current.recorded_value, (dict, list))`` meant a latest
+    # reading of ``None`` (a failed/unknown tick) fell through to ``history(limit=361)`` and read
+    # 360 past grids only to discard every one of them. The identity says it up front: a series
+    # whose unit is not a scalar unit never had a sparkline to draw.
+    scalar = identity.unit in _SOURCE_SCALAR_UNITS or identity.unit.isupper()
+    current = store.latest(identity, decision_at=cutoff)
+    # One extra observation proves truncation without loading the full
+    # retained history or cutting a group before its revisions resolve.
+    readings = store.history(
+        identity, decision_at=cutoff, limit=_SOURCE_HISTORY_ROWS + 1
+    ) if scalar else ()
+    metadata = None
+    if current.availability is not None:
+        metadata = {key: value.isoformat() if isinstance(value, datetime) else value
+                    for key, value in asdict(current.availability).items()}
+    history = []
+    for reading in readings[-_SOURCE_HISTORY_ROWS:]:
+        fact = reading.availability
+        stamp = None if fact is None else ((fact.model_issued_at if fact.evidence_kind == "model" else None)
+                                           or fact.measurement_end or fact.measurement_start)
+        value = reading.recorded_value
+        history.append({"captured_at": None if stamp is None else stamp.isoformat(),
+            "actual": value if type(value) in (int, float) else None,
+            "status": reading.status, "reason": reading.reason,
+            "available_at": None if fact is None else fact.available_at.isoformat(),
+            "revision_id": None if fact is None else fact.revision_id})
+    return {"series_id": identity.digest, "identity": asdict(identity),
+            "status": current.status, "reason": current.reason, "metadata": metadata,
+            "recorded_value": current.recorded_value, "decision_value": current.value,
+            "history": history, "available": True,
+            "history_truncated": None if not scalar else len(readings) > _SOURCE_HISTORY_ROWS}
 
 
 _LIQUIDATION_ESTIMATES_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "liquidation_estimates.sqlite3"
@@ -807,19 +888,66 @@ def _flatten_assumptions(value, prefix: str = "") -> list:
     return rows
 
 
-def liquidation_estimate_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
-    """The self-built liquidation surface's ASSUMPTIONS and its realized-print scorecard.
+_LIQUIDATION_ESTIMATE_TTL_S = 60.0
 
-    The surface's grid itself already reaches the desk through the source-evidence projection
-    (one series, ``provider='auto_trade'`` / ``metric='liquidation_estimate_v1'``), so this
-    read model deliberately does NOT re-derive or re-bin it — a second copy of the cells on the
-    display side would be a second version of the claim. What it adds is exactly what the series
-    cannot carry: the flattened assumption list the panel must show beside the picture, and the
-    post-hoc scores that say how the sealed surfaces have actually done against realized prints.
+
+def _estimate_heatmap(row: dict) -> dict | None:
+    """``{x_axis, y_axis, amounts}`` — the same grid shape the Desk heatmap already draws.
+
+    Built from the stored cells (``liquidation_estimates_v1.cells_json``), which is where the
+    surface lives. One column (the decision instant) x one row per price-bin midpoint; long and
+    short cells share the price axis and never overlap. An unoccupied coordinate stays ``None``
+    (UNOBSERVED = blank), never 0.
+    """
+    cells = row.get("cells") or []
+    if not cells:
+        return None
+    # ``price_bin_mid`` is a PROPERTY of LiquidationCell, not a stored field, so the midpoint is
+    # re-derived from the persisted bin edges with the SAME formula the dataclass uses.
+    def midpoint(cell: dict) -> float:
+        return 0.5 * (float(cell["price_bin_low"]) + float(cell["price_bin_high"]))
+
+    prices = sorted({midpoint(cell) for cell in cells})
+    index = {price: position for position, price in enumerate(prices)}
+    column: list = [None] * len(prices)
+    for cell in cells:
+        position = index[midpoint(cell)]
+        amount = float(cell["expected_notional"])
+        column[position] = amount if column[position] is None else column[position] + amount
+    decision_at = row["decision_at"]
+    return {"x_axis": [decision_at.timestamp()], "y_axis": prices, "amounts": [column]}
+
+
+def liquidation_estimate_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
+    """The self-built liquidation surface: its GRID, its ASSUMPTIONS and its realized scorecard.
+
+    ``liquidation_estimates.sqlite3`` is the grid's SSOT (U10 item 2). The source-availability
+    series carries only a SUMMARY of the surface (cell count, total notional, top-k cells and the
+    ``estimate_id``) — a sealed 여러-KB 격자 written twice per tick into an append-only evidence
+    store was the second-largest raw producer in that file — so the heatmap is read HERE, by
+    ``estimate_id``, from the store that owns it. One copy of the cells, one version of the claim.
 
     Every number here is conditional on unverified priors and the realized side is a SAMPLED
     stream, both of which the payload states so the renderer cannot quietly drop the caveat.
+
+    서버측 TTL 캐시(``_LIQUIDATION_ESTIMATE_TTL_S``) + **read-only** 스토어 핸들: 이 read model
+    은 이전에 요청마다 WRITABLE 스토어를 새로 만들어 라이브 봇 파일에 ``_initialize()`` 와
+    ``_seal_visibility()``(BEGIN IMMEDIATE + UPDATE)를 돌렸다(A6 #6). 화면은 원장을 읽을 뿐
+    봉인하지 않는다.
     """
+    if symbol not in SYMBOLS:
+        raise ValueError("liquidation estimate projection requires an allowed symbol and aware cutoff")
+    if as_of is not None:
+        return _liquidation_estimate_read_model_uncached(symbol, as_of=as_of)
+    return _cached_or_failure(
+        f"liquidation-estimate:v2:{symbol}",
+        lambda: _liquidation_estimate_read_model_uncached(symbol, as_of=None),
+        ttl=_LIQUIDATION_ESTIMATE_TTL_S,
+        failure_ttl=_FAILURE_TTL,
+    )
+
+
+def _liquidation_estimate_read_model_uncached(symbol: str, *, as_of: datetime | None = None) -> dict:
     cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
     if cutoff.tzinfo is None or cutoff.utcoffset() is None or symbol not in SYMBOLS:
         raise ValueError("liquidation estimate projection requires an allowed symbol and aware cutoff")
@@ -828,6 +956,7 @@ def liquidation_estimate_read_model(symbol: str, *, as_of: datetime | None = Non
         "available": False, "reason": "liquidation_estimate_history_not_recorded",
         "status": None, "estimate_reason": None, "decision_at": None, "mark": None,
         "cell_count": 0, "total_expected_notional": None,
+        "estimate_id": None, "heatmap": None,
         "assumptions": [], "assumption_count": 0, "assumption_families": [],
         "evaluations": [], "evaluation_summary": [],
         "not_a_ledger": "추정치입니다. 실제 청산 원장이 아니며 공급자 모델도 아닙니다.",
@@ -836,7 +965,9 @@ def liquidation_estimate_read_model(symbol: str, *, as_of: datetime | None = Non
     if not _LIQUIDATION_ESTIMATES_DB.exists():
         return result
     from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
-    store = SqliteLiquidationEstimateStore(_LIQUIDATION_ESTIMATES_DB)
+    # read_only: a display process must not run the writable constructor's DDL + visibility
+    # sealing against the live bot's file (A6 #6). Locked by test.
+    store = SqliteLiquidationEstimateStore(_LIQUIDATION_ESTIMATES_DB, read_only=True)
     try:
         latest = store.latest(symbol, as_of=cutoff)
         if latest is None:
@@ -850,6 +981,11 @@ def liquidation_estimate_read_model(symbol: str, *, as_of: datetime | None = Non
             "decision_at": latest["decision_at"].isoformat(),
             "mark": latest["mark"], "cell_count": latest["cell_count"],
             "total_expected_notional": latest["total_expected_notional"],
+            "estimate_id": latest["estimate_id"],
+            # U10 item 2: the grid, from its SSOT, keyed by the same ``estimate_id`` the
+            # source-availability summary series references. ``None`` when the surface is a
+            # refusal (no cells) — a blank, never a dark zero.
+            "heatmap": _estimate_heatmap(latest),
             "assumptions": flattened, "assumption_count": len(flattened),
             "assumption_families": [
                 key for key in ("leverage_prior", "maintenance_bracket", "policy", "confidence")
@@ -8158,36 +8294,90 @@ def _short_symbol(symbol: str) -> str:
     return str(symbol or "").replace("USDT", "")
 
 
+#: 서버측 TTL. 시장관은 스캔 틱(45s)마다 한 번 발행되므로 그보다 짧게 캐시할 이유가 없고,
+#: payload 는 자기 ``age_s``/``stale`` 을 싣고 나가므로 캐시된 값도 나이를 정직하게 말한다.
+_MARKET_VIEW_TTL_S = 20.0
+#: 심볼별 인덱스 탐색의 하한. 비용은 창 길이와 무관하지만(인덱스 끝에서 LIMIT 1),
+#: 하한이 있어야 "전체 스캔으로 되돌아가는" 경로가 생기지 않는다. 7일 = 봇이 주말 내내
+#: 멈춰 있어도 마지막 시장관을 찾는다(그 값은 어차피 ``stale`` 로 표시된다).
+_MARKET_VIEW_LOOKBACK_SECONDS = 7 * 86400.0
+
+
 def market_view_payload(*, now: float | None = None) -> dict:
     """가장 최근 스캔 틱의 시장관(`observation_snapshots.market_view_json`) — 화면용 인용.
 
     BTC 편향·상대강도 순위·롱/숏 유니버스·사유·나이. 시장관은 틱마다 전 심볼 행에 같은 JSON 이
     실리므로 최신 1행이 곧 최신 틱이다. ``stale`` 은 04 게이트와 같은 기준(스캔 주기 × 3)이라
     화면이 "낡음"이라 말할 때 게이트도 그 시장관을 더는 적용하지 않는다.
+
+    서버측 TTL 캐시(``_MARKET_VIEW_TTL_S``). 한 ``/api/observe`` 요청이 심볼마다
+    :func:`market_view_for_symbol` 을 부르므로 캐시가 없으면 같은 계산이 요청당 6번 돈다.
+    명시 ``now`` 는 결정적 계산을 원한다는 뜻이라(하네스·테스트) 캐시를 거치지 않는다 —
+    벽시계에 키가 없는 캐시가 주입된 시계를 덮어쓰면 그 계산은 더 이상 결정적이지 않다.
+    """
+    if now is not None:
+        return _market_view_payload_uncached(now=now)
+    return _cached_or_failure(
+        "market-view:v2",
+        _market_view_payload_uncached,
+        ttl=_MARKET_VIEW_TTL_S,
+        failure_ttl=_FAILURE_TTL,
+    )
+
+
+def _market_view_payload_uncached(*, now: float | None = None) -> dict:
+    """The uncached assembly. See :func:`market_view_payload` for the contract.
+
+    WHY the read is per-symbol and time-bounded (2026-09-13): the previous single global query
+    ordered by ``COALESCE(tick_as_of, captured_at) DESC`` and **no index can serve that**, so
+    SQLite planned ``SCAN observation_snapshots`` + ``USE TEMP B-TREE FOR ORDER BY`` — a full read
+    of the 547 MB / 27,697-row table (every row carrying its fat levels/flow/kinetics/market-view
+    JSON) plus a sort, on EVERY call, six times per ``/api/observe`` request. 실측 (라이브 원장,
+    read-only, lowprio): **110,813.9 ms** for one call. Seeking per symbol on
+    ``idx_observation_snapshots_symbol_tick_marks (symbol, tick_as_of)`` with a single
+    ``ORDER BY tick_as_of DESC`` term plans as a SEARCH with NO temp B-tree: **0.02 ms for all six
+    symbols**, and the cost is independent of the lookback window (the index walks backwards from
+    its end and stops at the first hit). Any row of a tick carries the SAME market-view JSON, so
+    taking the newest ``tick_as_of`` across symbols is the same fact the global order produced.
     """
     if not _SNAPSHOT_DB.exists():
         return {"available": False, "reason": "관측 스냅샷 원장(observation_snapshots.sqlite3) 없음"}
     conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
+    row = None
     try:
         from auto_trade.infra.observation_snapshots import observation_read_snapshot, _observation_visibility
         with observation_read_snapshot(conn) as cursor:
-            columns = {row[1] for row in cursor.execute("PRAGMA table_info(observation_snapshots)")}
+            columns = {row_info[1] for row_info in cursor.execute("PRAGMA table_info(observation_snapshots)")}
             if "market_view_json" not in columns:
                 return {"available": False, "reason": "원장에 market_view_json 컬럼 없음(배치 2 이전 스키마)"}
             clocks = {"written_at", "visible_at"} & columns
             if clocks and len(clocks) != 2:
                 raise sqlite3.DatabaseError("unsupported partial observation knowledge-clock schema")
             visible, params = _observation_visibility(None, has_clocks=bool(clocks))
-            coordinate = "COALESCE(tick_as_of, captured_at)" if "tick_as_of" in columns else "captured_at"
-            row = cursor.execute(
-                "SELECT market_view_json FROM observation_snapshots "
-                "WHERE market_view_json IS NOT NULL AND " + visible
-                + f" ORDER BY {coordinate} DESC, captured_at DESC, seq DESC LIMIT 1", params,
-            ).fetchone()
+            if "tick_as_of" not in columns:
+                # Pre-V1 ledger: no tick coordinate exists to seek on. Say so instead of falling
+                # back to the full scan this function exists to remove.
+                return {"available": False,
+                        "reason": "원장에 tick_as_of 컬럼 없음(V-1 이전 스키마 — 시장관 인용 불가)"}
+            floor = (now if now is not None else time.time()) - _MARKET_VIEW_LOOKBACK_SECONDS
+            best_coordinate = None
+            for symbol in SYMBOLS:
+                candidate = cursor.execute(
+                    "SELECT market_view_json, tick_as_of FROM observation_snapshots "
+                    "WHERE symbol=? AND tick_as_of>? AND market_view_json IS NOT NULL AND "
+                    + visible + " ORDER BY tick_as_of DESC LIMIT 1",
+                    (symbol, floor, *params),
+                ).fetchone()
+                if candidate is None or not candidate[0]:
+                    continue
+                if best_coordinate is None or candidate[1] > best_coordinate:
+                    best_coordinate, row = candidate[1], candidate
     finally:
         conn.close()
     if not row or not row[0]:
-        return {"available": False, "reason": "시장관이 기록된 관측 행 없음(봇 미가동 또는 배치 2 이전 원장)"}
+        return {"available": False, "reason":
+                f"최근 {int(_MARKET_VIEW_LOOKBACK_SECONDS / 86400)}일 안에 시장관이 기록된 "
+                "관측 행 없음(봇 미가동 또는 배치 2 이전 원장)"}
     try:
         view = json.loads(row[0]) or {}
     except ValueError as exc:

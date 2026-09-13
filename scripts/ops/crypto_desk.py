@@ -361,6 +361,14 @@ import sys as _sys
 
 if str(PROJECT_ROOT) not in _sys.path:
     _sys.path.insert(0, str(PROJECT_ROOT))
+# The desk's sibling modules (``desk_data``, ``desk_jobs``, ``win_process``) are imported lazily
+# inside request handlers. As a script, ``scripts/ops`` is ``sys.path[0]`` by construction; when the
+# module is IMPORTED (tests build the server in-process) that used to hold only as a side effect of
+# ``_win_helpers()`` having run on an earlier request — U10's non-waiting ``/api/status`` path
+# removed that accident and ``/api/trade`` raised ``ModuleNotFoundError: desk_data``. Pin it here.
+_OPS_DIR = str(Path(__file__).resolve().parent)
+if _OPS_DIR not in _sys.path:
+    _sys.path.insert(0, _OPS_DIR)
 
 _READER = None
 # Reader 초기화만 직렬화한다. 캐시 producer는 이 락 밖에서 실행해 느린 집계가 다른 API 읽기를 막지 않는다.
@@ -368,11 +376,24 @@ _READER_LOCK = threading.RLock()
 _CACHE: dict = {}
 _CACHE_TTL_SECONDS = 5.0
 _CACHE_LOCK = threading.RLock()
-_CACHE_KEY_LOCKS = tuple(threading.RLock() for _ in range(64))
+#: One single-flight lock PER KEY, not a fixed stripe set. 64 stripes meant ``hash(key) % 64``
+#: could put a liveness probe behind a heavy read model: astra measured ``/api/status`` answering
+#: ZERO times while a colliding producer was held, and with the Desk demoted to LOW I/O (hot-fix 7)
+#: a heavy producer holds its lock for minutes (lead observed ~3 min after boot). The key set here
+#: is the route/section vocabulary plus per-symbol suffixes — bounded and small — so a lock per key
+#: costs nothing and removes the collision CLASS rather than making it rarer.
+_CACHE_KEY_LOCKS: dict = {}
+#: How long a non-waiting caller will hold still for a producer that is already running before it
+#: gives up and answers from what it has. Small enough that a liveness probe cannot time out on it.
+_CACHE_NOWAIT_GRACE_SECONDS = 0.05
 
 
 def _cache_key_lock(key: str):
-    return _CACHE_KEY_LOCKS[hash(key) % len(_CACHE_KEY_LOCKS)]
+    with _CACHE_LOCK:
+        lock = _CACHE_KEY_LOCKS.get(key)
+        if lock is None:
+            lock = _CACHE_KEY_LOCKS[key] = threading.RLock()
+        return lock
 
 
 def _reader():
@@ -571,11 +592,18 @@ def _briefing_observation_collector_loop() -> None:
 _CACHE_REASONS: dict = {}
 
 
-def _cached(key: str, producer):
+def _cached(key: str, producer, *, wait: bool = True):
     """섹션별 TTL 캐시 + 단일 비행(stampede 방지) — 실패 = None(미확인, False 위장 금지).
 
     실패 사유는 ``_CACHE_REASONS[key]`` 에 보존한다(T2 검수 2026-08-04: 예외를 None 으로만
     삼키면 호출부·UI 가 '미생성'과 '읽기 실패'를 구분할 수 없다 — 사유 소멸 금지).
+
+    ``wait=False`` = **LIVENESS 계약**: 이 호출자는 producer 를 절대 기다리지 않는다. 이미 누가
+    같은 key 를 만들고 있으면 가진 값(나이와 함께 ``_CACHE_REASONS`` 에 사유 기록)을 그대로 주고,
+    가진 값이 없으면 ``None``("warming")을 준다. ``/api/status`` · ``/`` 처럼 orchestrator
+    keepalive 가 두드리는 경로가 무거운 read model 뒤에 줄 서는 것을 막는다 — 그게 astra 가 잰
+    "producer 를 잡고 있는 동안 ``/api/status`` 응답 0회"이고, 데스크가 LOW I/O 로 내려간 뒤엔
+    그 대기가 분 단위가 된다.
     """
     now = time.monotonic()
     with _CACHE_LOCK:
@@ -584,7 +612,22 @@ def _cached(key: str, producer):
         return hit[1]
     # 같은 key만 단일비행으로 묶는다. producer는 sqlite/공개 GET/전기간 funnel을 포함할 수 있으므로
     # reader 전역 락 밖에서 계산하고, 공유 상태 대입만 짧게 잠근다.
-    with _cache_key_lock(key):
+    lock = _cache_key_lock(key)
+    # -1 = block indefinitely (threading's own spelling for "no timeout").
+    if not lock.acquire(timeout=-1 if wait else _CACHE_NOWAIT_GRACE_SECONDS):
+        # A liveness/keepalive caller NEVER queues behind a producer. It answers from the last
+        # value it has (however old — the caller is told the age), and says "warming" when there
+        # has never been one. Blocking here is what made the orchestrator's probe hang.
+        with _CACHE_LOCK:
+            hit = _CACHE.get(key)
+            if hit is None:
+                _CACHE_REASONS[key] = f"{key} 생성 중(warming) — 이전 값 없음"
+            else:
+                _CACHE_REASONS[key] = (
+                    f"{key} 생성 중 — {time.monotonic() - hit[0]:.1f}s 전 값을 그대로 씀"
+                )
+        return None if hit is None else hit[1]
+    try:
         with _CACHE_LOCK:
             hit = _CACHE.get(key)
         if hit is not None and time.monotonic() - hit[0] < _CACHE_TTL_SECONDS:
@@ -602,6 +645,8 @@ def _cached(key: str, producer):
                 _CACHE_REASONS[key] = reason
             _CACHE[key] = (time.monotonic(), value)
         return value
+    finally:
+        lock.release()
 
 
 def _cache_reason(key: str) -> str | None:
@@ -758,10 +803,14 @@ def _unavailable(key: str) -> dict:
     return {"available": False, "reason": reason} if reason else {"available": False}
 
 
-def _fetch_v3_admin(timeout: float = 5.0) -> dict | None:
-    """kill·open_positions·liveness·프로세스 — reader 인프로세스 직독(구 HTTP 프록시 대체)."""
+def _fetch_v3_admin(timeout: float = 5.0, *, wait: bool = True) -> dict | None:
+    """kill·open_positions·liveness·프로세스 — reader 인프로세스 직독(구 HTTP 프록시 대체).
+
+    ``wait=False`` 는 liveness 계약(``_cached`` 참조): ``/api/status`` 와 ``/`` 는 producer 를
+    기다리지 않고 가진 값(또는 warming)을 즉시 답한다.
+    """
     del timeout
-    return _cached("v3_admin", lambda: _reader().v3_admin())
+    return _cached("v3_admin", lambda: _reader().v3_admin(), wait=wait)
 
 
 def _num(value) -> float | None:
@@ -1923,7 +1972,10 @@ class DeskHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/status":
             from scripts.ops import desk_data
-            admin = _fetch_v3_admin()
+            # LIVENESS: never queue behind a producer (see ``_cached``). ``data_ok=False`` plus
+            # ``data_reason`` is an honest "I could not read it right now", which is what the
+            # orchestrator's keepalive needs — an answer, not a wait.
+            admin = _fetch_v3_admin(wait=False)
             kill_active, positions, bot_alive = (
                 (None, None, None) if admin is None else _extract(admin)
             )
@@ -1931,6 +1983,9 @@ class DeskHandler(BaseHTTPRequestHandler):
             today = (((admin or {}).get("liveness") or {}).get("today") or {})
             self._json(200, {
                 "data_ok": admin is not None,
+                # 왜 못 읽었는지(생성 중 / 실패 / 이전 값 나이)를 같이 싣는다 — data_ok=False 가
+                # "봇이 죽었다"로 읽히면 안 된다.
+                "data_reason": None if admin is not None else _cache_reason("v3_admin"),
                 "bot_alive": bot_alive,
                 # 자동매매 토글 = 봇 수명주기의 SSOT. bot_alive 와 별개로 보고한다:
                 # ON 인데 bot_alive=False 는 "복원 대상"(다음 ensure 가 되살린다)이지 정상이 아니고,

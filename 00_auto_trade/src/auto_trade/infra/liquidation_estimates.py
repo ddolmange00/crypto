@@ -99,10 +99,32 @@ class SqliteLiquidationEstimateStore:
         *,
         connect_timeout: float = _CONNECT_TIMEOUT_SECONDS,
         knowledge_clock: Optional[Callable[[], datetime]] = None,
+        read_only: bool = False,
     ) -> None:
+        """``read_only=True`` opens a ``mode=ro`` handle and performs NO constructor side effect.
+
+        WHY it exists (2026-09-13 A6 #6): the Desk instantiated the writable store once per HTTP
+        request against the LIVE bot's file, and the constructor is not passive — ``_initialize()``
+        runs ``PRAGMA journal_mode=WAL`` + ``BEGIN IMMEDIATE`` + DDL, and ``_seal_visibility()``
+        takes a second ``BEGIN IMMEDIATE`` and UPDATEs every unsealed row. A display process was
+        therefore stamping the bot's visibility clock and competing for the bot's write lock (실측:
+        the Desk's py-spy sample showed ``liquidation_estimates._seal_visibility`` under
+        ``do_GET -> observe_extras -> liquidation_estimate_read_model.__init__``). Reads are
+        identical in this mode; every write path refuses, and a missing file raises instead of
+        being created (same contract as ``SourceAvailabilityStore(read_only=True)``).
+        """
         self._path = str(path)
         self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._prune_lock = threading.Lock()
+        self._read_only = bool(read_only)
+        if self._read_only:
+            if not Path(self._path).exists():
+                raise FileNotFoundError(f"read-only estimate store requires an existing file: {self._path}")
+            self._pool = SqliteConnectionPool(
+                Path(self._path).resolve().as_uri() + "?mode=ro", timeout=float(connect_timeout),
+                uri=True, name="liquidation_estimates_ro",
+            )
+            return
         self._pool = SqliteConnectionPool(
             self._path, timeout=float(connect_timeout), name="liquidation_estimates"
         )
@@ -116,6 +138,12 @@ class SqliteLiquidationEstimateStore:
 
     def _connect(self) -> sqlite3.Connection:
         return self._pool.connect()
+
+    def _writable(self) -> None:
+        """Refuse a mutation on a read-only handle BEFORE it reaches sqlite's own error."""
+
+        if self._read_only:
+            raise ValueError("read-only liquidation estimate store cannot write")
 
     def close(self) -> None:
         """Close the pooled connections this store opened (teardown; safe to repeat)."""
@@ -229,6 +257,7 @@ class SqliteLiquidationEstimateStore:
         surface — and is kept apart from ``decision_at`` (what the surface claims to describe)
         so a point-in-time reader can never see a row the decision instant could not have.
         """
+        self._writable()
         if not isinstance(estimate, LiquidationEstimate):
             raise ValueError("estimate must be a LiquidationEstimate")
         sealed_at = _utc(available_at, "available_at")
@@ -302,6 +331,7 @@ class SqliteLiquidationEstimateStore:
         correctly reported nothing at 13:00 while ``evaluations`` handed back a score for a row
         the reader could not yet see. A score cannot exist before its own subject does.
         """
+        self._writable()
         if not isinstance(evaluation, LiquidationEstimateEvaluation):
             raise ValueError("evaluation must be a LiquidationEstimateEvaluation")
         connection = self._connect()
@@ -377,6 +407,7 @@ class SqliteLiquidationEstimateStore:
         forever — which is exactly how a boundary bug turned into a permanently stalled queue
         (A6 #3). The reason is stored verbatim so a retired pair says WHY it was retired.
         """
+        self._writable()
         if isinstance(horizon_seconds, bool) or not isinstance(horizon_seconds, int):
             raise ValueError("horizon_seconds must be an integer")
         text = str(reason).strip() or "unspecified"
@@ -607,6 +638,7 @@ class SqliteLiquidationEstimateStore:
         deletes share one transaction so a crash cannot leave a score — or a failure ledger row —
         without its surface.
         """
+        self._writable()
         cutoff = _micros(before, "before")
         connection = self._connect()
         try:

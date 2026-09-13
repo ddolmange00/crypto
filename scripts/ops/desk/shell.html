@@ -5306,7 +5306,17 @@ function renderSourceEvidence(payload,symbol,estimate) {
     group('파생 포지션·비용',['open_interest_quantity','funding_rate_snapshot','basis_fraction'])+
     group('거래소·공급 변화',['exchange_netflow','exchange_reserve','circulating_supply','total_supply','new_supply'])+
     group('고래·계정 변화',['whale_entity_count','exchange_whale_ratio','top_account_long_short_ratio']));
-  if(heatRow)drawSourceHeatmap(heatRow,cutoff);
+  if(heatRow){
+    /* U10: the self-estimate series now carries a SUMMARY (cell count, totals, top cells); its grid
+       lives in the estimate store and arrives as liquidation_estimate.heatmap — the same
+       {x_axis,y_axis,amounts} shape the vendor model uses. A vendor row still draws its own value. */
+    const own=heatRow.identity.metric==='liquidation_estimate_v1';
+    const grid=own?(lastLiquidationEstimate?.heatmap||null):heatRow.recorded_value;
+    if(grid)drawSourceHeatmap({...heatRow,recorded_value:grid},cutoff);
+    else setIfChanged('watch-heatmap-detail',own
+      ?`자체 추정 격자 미수신 · ${esc(lastLiquidationEstimate?.reason||lastLiquidationEstimate?.estimate_reason||'추정 저장소에 봉인된 면 없음')}`
+      :'모델 배열·좌표 미확인');
+  }
   restoreFolds($('watch-source-table'));
   restoreFolds($('watch-source-charts'));
 }

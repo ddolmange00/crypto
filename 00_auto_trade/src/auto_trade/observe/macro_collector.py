@@ -35,7 +35,7 @@ import os
 import time
 from dataclasses import replace
 from types import MappingProxyType
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Sequence
 
@@ -69,11 +69,84 @@ from auto_trade.observe.us_session import (
     UsSessionState,
     grade_daily_freshness,
     grade_freshness,
+    is_trading_day,
     session_state,
 )
 
 
 logger = logging.getLogger(__name__)
+
+
+def grade_fred_freshness(
+    *, event_time: Optional[datetime], now: datetime,
+) -> MacroFreshness:
+    """:func:`grade_daily_freshness` plus the US trading calendar.
+
+    A FRED daily series (DGS10, VIXCLS) can only publish on a US trading day. When the whole span
+    from the observation to the read instant contains **no trading day at all** — a weekend, a US
+    market holiday, or a holiday weekend — the series is not stale, the market was shut: the
+    correct grade is ``SESSION_CLOSED`` (normal), not ``DEGRADED``/``DEAD`` (alert). That is the
+    same distinction the intraday grader already draws; the daily grader had no session concept, so
+    a long closure aged into an alert nobody could act on.
+
+    What this deliberately does NOT do is soften a real outage. ``event_time is None`` (the fetch
+    failed, the V2 FRED NXDOMAIN case) is DEAD here exactly as before, and any span that contains
+    even one trading day is graded by :func:`grade_daily_freshness` unchanged — a feed that is down
+    is down across trading days by definition, so it can never reach the closure branch.
+    """
+    if event_time is None:
+        return MacroFreshness.DEAD  # a failed fetch is a dead feed, never a closed session
+    grade = grade_daily_freshness(event_time=event_time, now=now)
+    if grade in (MacroFreshness.FRESH, MacroFreshness.SESSION_CLOSED):
+        return grade
+    if _trading_days_between(event_time, now) == 0:
+        return MacroFreshness.SESSION_CLOSED
+    return grade
+
+
+def _trading_days_between(event_time: datetime, now: datetime) -> int:
+    """US trading days in ``(event_time, now]``, counted in New York local dates.
+
+    Stops at the first one: the caller only asks whether the market opened at all, so walking an
+    unbounded span to count a dead feed's weeks would make a dead feed expensive to report. A span
+    longer than :data:`_FRED_CLOSURE_SCAN_DAYS` necessarily contains trading days (the longest US
+    market closure on record is a handful of days), so it is reported as "trading days passed" and
+    keeps its DEGRADED/DEAD grade rather than being scanned.
+    """
+    start = _new_york_date(event_time)
+    end = _new_york_date(now)
+    if (end - start).days > _FRED_CLOSURE_SCAN_DAYS:
+        return 1
+    day = start + timedelta(days=1)
+    while day <= end:
+        if is_trading_day(day):
+            return 1
+        day += timedelta(days=1)
+    return 0
+
+
+def _new_york_date(moment: datetime) -> date:
+    """The NYSE calendar date of an instant.
+
+    ``us_session`` keeps its own guarded ``ZoneInfo`` but as a module-private name, so the zone is
+    resolved here the same guarded way rather than reaching into it. Without tzdata the UTC date is
+    used, which can only shift the scan window by one day — and a one-day shift cannot turn a span
+    containing a trading day into one that does not, because the scan runs to ``end`` inclusive.
+    """
+    if _NEW_YORK is None:
+        return moment.astimezone(timezone.utc).date()
+    return moment.astimezone(_NEW_YORK).date()
+
+
+try:  # pragma: no cover - exercised only when tzdata is present (the normal case)
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    _NEW_YORK = _ZoneInfo("America/New_York")
+except Exception:  # pragma: no cover - tzdata absent
+    _NEW_YORK = None
+
+#: How far the closure scan walks before it stops asking (see :func:`_trading_days_between`).
+_FRED_CLOSURE_SCAN_DAYS = 21
 
 # Finnhub ETF proxies (design §2.4 — index symbols are subscription-blocked; ETFs stream).
 DEFAULT_ETF_SYMBOLS = ("SPY", "QQQ", "UUP", "TLT", "VIXY")
@@ -361,7 +434,7 @@ class MacroContextCollector:
         regraded: Dict[str, MacroField] = {}
         for name, field in fields.items():
             if field.kind == "fred":
-                freshness = grade_daily_freshness(
+                freshness = grade_fred_freshness(
                     event_time=field.event_time, now=resolved_at
                 )
             else:
@@ -687,7 +760,7 @@ class MacroContextCollector:
                 source="fred_series", received_at=now, available_at=now,
                 reception_status="missing", coverage="latest_release",
             )
-        freshness = grade_daily_freshness(event_time=observation.event_time, now=now)
+        freshness = grade_fred_freshness(event_time=observation.event_time, now=now)
         return MacroField(
             name=series_id,
             kind="fred",

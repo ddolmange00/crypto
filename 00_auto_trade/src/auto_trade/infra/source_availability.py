@@ -11,17 +11,28 @@ import hashlib
 import json
 import math
 import sqlite3
+import threading
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Tuple
 
 from auto_trade.observe.models import (
     SourceAvailability,
     SourceMetricIdentity,
     eligible_for_decision,
 )
+
+
+#: Default retention for the RAW response bytes. The PIT evidence contract (DX01) is carried by
+#: ``source_revisions`` (value + metadata + coverage), ``source_receipts`` and the digests; the raw
+#: text exists so a reading can be RE-DERIVED from the bytes the adapter saw. Those bytes are also
+#: the single largest thing this store writes: 실측 2026-09-13 (라이브 파일 1.65 GB, 2일치)
+#: ``source_raw`` = 40,304 rows x avg 18,903 B = ~762 MB, i.e. ~46% of the file, growing ~378 MB/day
+#: and bounded by nothing. Seven days keeps every recent capture re-derivable and turns an
+#: unbounded producer into a ceiling. Registered as ``observe.source_raw_retention_days``.
+DEFAULT_SOURCE_RAW_RETENTION_DAYS = 7.0
 
 
 @dataclass(frozen=True)
@@ -31,6 +42,31 @@ class SourceMetricRead:
     status: str
     reason: str
     recorded_value: Any = None  # historical display only; admission still uses value
+    #: False when this revision's raw payload was REMOVED by retention. It exists so "no bytes"
+    #: never reads as "there were never any bytes": an empty response is a fact about the vendor,
+    #: a removed payload is a fact about us. The revision, its receipt and its digests are intact
+    #: either way — only re-derivation from the original text is no longer possible.
+    raw_retained: bool = True
+
+
+@dataclass(frozen=True)
+class RawPayloadRead:
+    """A re-derivation consumer's answer: the bytes, or an explicit refusal reason."""
+
+    payload: Optional[bytes]
+    retained: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class RawRetentionResult:
+    """What one budgeted removal pass actually did (all zeros = nothing was due)."""
+
+    examined: int
+    removed: int
+    bytes_removed: int
+    cutoff: datetime
+    budget_exhausted: bool
 
 
 def _utc(value: datetime) -> str:
@@ -129,6 +165,11 @@ class SourceAvailabilityStore:
         self.path = Path(path)
         self._clock = clock
         self._read_only = read_only
+        # Rate-limit state for maybe_prune_raw (production removes at most once per interval;
+        # tests call prune_raw_payloads directly for determinism). Guarded so concurrent scan
+        # threads never both trip the interval.
+        self._raw_prune_lock = threading.Lock()
+        self._last_raw_prune_monotonic: Optional[float] = None
         if read_only:
             return  # construction itself never creates a missing directory/database
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -166,6 +207,17 @@ class SourceAvailabilityStore:
                 CREATE TABLE IF NOT EXISTS source_receipt_visibility (
                     receipt_id TEXT PRIMARY KEY, not_before TEXT NOT NULL, available_at TEXT,
                     FOREIGN KEY (receipt_id) REFERENCES source_receipts(receipt_id)
+                );
+                -- Removal RECEIPT, one row per raw payload retention removed: what, when, why and
+                -- how many bytes. The row in ``source_raw`` survives with an EMPTY payload (the
+                -- revisions' foreign key still points at it and the digest stays addressable), so
+                -- this table is the only thing that can tell a removed payload from a genuinely
+                -- empty response. It is never pruned: a removal receipt is smaller than the fact
+                -- it records and losing it would re-introduce exactly the ambiguity it removes.
+                CREATE TABLE IF NOT EXISTS source_raw_removals (
+                    raw_digest TEXT PRIMARY KEY, removed_at TEXT NOT NULL, reason TEXT NOT NULL,
+                    byte_length INTEGER NOT NULL, last_visible_at TEXT NOT NULL,
+                    FOREIGN KEY (raw_digest) REFERENCES source_raw(raw_digest)
                 );
             """)
             # Additive projections; old evidence and visibility are never rewritten.
@@ -256,6 +308,21 @@ class SourceAvailabilityStore:
                                (key[0], _json(asdict(availability.identity))))
             connection.execute("INSERT OR IGNORE INTO source_raw VALUES (?,?)",
                                (availability.raw_digest, raw_payload))
+            if raw_payload:
+                # A digest whose payload retention already removed is RE-DELIVERED here (the vendor
+                # returned byte-identical text again). ``INSERT OR IGNORE`` keeps the emptied row,
+                # so without this a fresh capture would be born reading ``raw_retained=False``.
+                # Refill it and retire its removal receipt: the bytes are retained again, and
+                # claiming otherwise would be exactly the confusion the receipt exists to prevent.
+                stored = connection.execute(
+                    "SELECT LENGTH(raw_payload) FROM source_raw WHERE raw_digest=?",
+                    (availability.raw_digest,),
+                ).fetchone()
+                if stored is not None and int(stored[0]) == 0:
+                    connection.execute("UPDATE source_raw SET raw_payload=? WHERE raw_digest=?",
+                                       (raw_payload, availability.raw_digest))
+                    connection.execute("DELETE FROM source_raw_removals WHERE raw_digest=?",
+                                       (availability.raw_digest,))
             if prior is None:
                 first_equivalent = connection.execute("SELECT metadata_json FROM source_revisions "
                     "WHERE series_digest=? AND observation_key=? AND semantic_digest=? ORDER BY rowid LIMIT 1",
@@ -369,7 +436,27 @@ class SourceAvailabilityStore:
         return min(candidates, key=lambda i: (rows[i]["available_at"], rows[i]["visibility_order"])), ""
 
     @staticmethod
-    def _reading(connection, selected, decision_at) -> SourceMetricRead:
+    def _removals_present(connection) -> bool:
+        """True when this database has the removal-receipt table.
+
+        A store never touched by a build carrying retention has no such table, and that is a
+        complete answer rather than a missing one: no removals have ever happened there, so every
+        raw payload is retained. Checked the same way ``_selections`` checks its projections.
+        """
+        return bool(connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_raw_removals'"
+        ).fetchone())
+
+    @classmethod
+    def _raw_retained(cls, connection, fact: SourceAvailability) -> bool:
+        if not cls._removals_present(connection):
+            return True
+        return connection.execute(
+            "SELECT 1 FROM source_raw_removals WHERE raw_digest=?", (fact.raw_digest,),
+        ).fetchone() is None
+
+    @classmethod
+    def _reading(cls, connection, selected, decision_at) -> SourceMetricRead:
         _stamp, _coordinate, row, reason = selected
         if row is None:
             return SourceMetricRead(None, None, "unknown", reason)
@@ -378,14 +465,137 @@ class SourceAvailabilityStore:
         # windows (or all values of a large ambiguous revision group).
         recorded = json.loads(connection.execute("SELECT value_json FROM source_revisions WHERE rowid=?",
                                                 (row["stored_order"],)).fetchone()[0])
+        retained = cls._raw_retained(connection, fact)
         status = fact.status_at(decision_at)
         if not eligible_for_decision(fact, decision_at):
             if status != "current":
-                return SourceMetricRead(fact, None, status, "expired" if status == "stale" else fact.admissibility_reason, recorded)
+                return SourceMetricRead(fact, None, status, "expired" if status == "stale" else fact.admissibility_reason, recorded, retained)
             if fact.computation_admissibility != "usable":
-                return SourceMetricRead(fact, None, "unknown", fact.admissibility_reason, recorded)
-            return SourceMetricRead(fact, None, "missing", "source_time_after_cutoff_or_unissued_model", recorded)
-        return SourceMetricRead(fact, recorded, status, fact.admissibility_reason, recorded)
+                return SourceMetricRead(fact, None, "unknown", fact.admissibility_reason, recorded, retained)
+            return SourceMetricRead(fact, None, "missing", "source_time_after_cutoff_or_unissued_model", recorded, retained)
+        return SourceMetricRead(fact, recorded, status, fact.admissibility_reason, recorded, retained)
+
+    # -- raw payload: re-derivation access + retention -------------------------------------
+
+    def read_raw_payload(self, raw_digest: str) -> RawPayloadRead:
+        """The exact response bytes behind a revision, or an explicit REFUSAL.
+
+        This is the only entry point a re-derivation consumer (replay, a re-verification pass)
+        may use, precisely so "the bytes are gone" cannot be mistaken for "the bytes were empty"
+        anywhere: an absent payload comes back as ``retained=False`` with the removal reason, and
+        an unknown digest comes back as ``raw_digest_unknown``. Neither is an empty ``bytes``.
+        """
+        if not isinstance(raw_digest, str) or not raw_digest.strip():
+            raise ValueError("raw_digest must be a non-empty string")
+        with self.read_only_connection() as connection:
+            row = connection.execute(
+                "SELECT raw_payload FROM source_raw WHERE raw_digest=?", (raw_digest,),
+            ).fetchone()
+            if row is None:
+                return RawPayloadRead(None, False, "raw_digest_unknown")
+            if self._removals_present(connection):
+                removal = connection.execute(
+                    "SELECT removed_at, reason FROM source_raw_removals WHERE raw_digest=?",
+                    (raw_digest,),
+                ).fetchone()
+                if removal is not None:
+                    return RawPayloadRead(None, False,
+                                          f"raw_payload_removed_by_retention:{removal['reason']}"
+                                          f"@{removal['removed_at']}")
+            return RawPayloadRead(bytes(row["raw_payload"]), True, "raw_payload_retained")
+
+    def prune_raw_payloads(
+        self, *, before: datetime, limit: int, reason: str = "source_raw_retention",
+    ) -> RawRetentionResult:
+        """Budgeted removal of raw payloads whose LAST visible revision predates ``before``.
+
+        Three properties make this safe to run beside a live capture lane:
+
+        * **Nothing that carries the PIT contract is touched.** ``source_revisions``,
+          ``source_receipts``, ``source_visibility`` and ``source_receipt_visibility`` are not
+          read for deletion and not written. Only ``source_raw.raw_payload`` is emptied, and the
+          ``source_raw`` ROW survives so the revisions' foreign key stays satisfied and the digest
+          stays addressable.
+        * **Every removal leaves a receipt** in ``source_raw_removals`` (what, when, why, how many
+          bytes, and the visibility instant that made it eligible), written in the SAME transaction
+          as the emptying, so a crash cannot produce a removed payload with no record of it.
+        * **The cutoff is the payload's LAST visible revision**, not its first: a digest reused by
+          a later revision (an unchanged response) stays until that later revision ages out.
+
+        ``limit`` is the per-call row budget — this runs on a non-critical lane beside a 4 s tick,
+        so it does a bounded amount of work and returns.
+        """
+        if self._read_only:
+            raise ValueError("read-only source store cannot write")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive row budget")
+        cutoff = _utc(before)
+        removed = examined = freed = 0
+        with self._writer() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            candidates = connection.execute(
+                """
+                SELECT r.raw_digest AS raw_digest, MAX(v.available_at) AS last_visible_at,
+                       LENGTH(w.raw_payload) AS byte_length
+                FROM source_revisions r
+                JOIN source_visibility v USING(series_digest, observation_key, revision_id)
+                JOIN source_raw w ON w.raw_digest = r.raw_digest
+                WHERE r.raw_digest NOT IN (SELECT raw_digest FROM source_raw_removals)
+                GROUP BY r.raw_digest
+                HAVING MAX(v.available_at) < ? AND LENGTH(w.raw_payload) > 0
+                LIMIT ?
+                """,
+                (cutoff, limit),
+            ).fetchall()
+            examined = len(candidates)
+            stamp = _utc(self._clock())
+            for row in candidates:
+                connection.execute(
+                    "UPDATE source_raw SET raw_payload=? WHERE raw_digest=?",
+                    (b"", row["raw_digest"]),
+                )
+                connection.execute(
+                    "INSERT INTO source_raw_removals VALUES (?,?,?,?,?)",
+                    (row["raw_digest"], stamp, reason, int(row["byte_length"]),
+                     str(row["last_visible_at"])),
+                )
+                removed += 1
+                freed += int(row["byte_length"])
+        return RawRetentionResult(
+            examined=examined, removed=removed, bytes_removed=freed,
+            cutoff=datetime.fromisoformat(cutoff), budget_exhausted=examined >= limit,
+        )
+
+    def maybe_prune_raw(
+        self, *, now_monotonic: float, min_interval_seconds: float,
+        retention_days: float = DEFAULT_SOURCE_RAW_RETENTION_DAYS, limit: int = 500,
+    ) -> Optional[RawRetentionResult]:
+        """Rate-limited :meth:`prune_raw_payloads` for the scan lane; ``None`` = not due yet.
+
+        Thread-safe: concurrent scan-executor threads take the lock, so only the first past the
+        interval removes and the rest short-circuit. Fail-soft is the caller's job (a retention
+        pass must never abort a scan tick).
+        """
+        if not isinstance(retention_days, (int, float)) or not math.isfinite(retention_days) or retention_days <= 0:
+            raise ValueError("retention_days must be a positive finite number of days")
+        with self._raw_prune_lock:
+            last = self._last_raw_prune_monotonic
+            if last is not None and (now_monotonic - last) < min_interval_seconds:
+                return None
+            self._last_raw_prune_monotonic = now_monotonic
+        return self.prune_raw_payloads(
+            before=self._clock() - timedelta(days=float(retention_days)), limit=limit,
+        )
+
+    def raw_retention_totals(self) -> Tuple[int, int]:
+        """``(removals, bytes_removed)`` recorded in this store's removal receipts."""
+        with self.read_only_connection() as connection:
+            if not self._removals_present(connection):
+                return 0, 0
+            row = connection.execute(
+                "SELECT COUNT(*), COALESCE(SUM(byte_length), 0) FROM source_raw_removals"
+            ).fetchone()
+        return int(row[0]), int(row[1])
 
     @staticmethod
     def _observation_time(fact: SourceAvailability) -> datetime:

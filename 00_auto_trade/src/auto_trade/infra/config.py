@@ -105,6 +105,11 @@ ENTRY_RECLAIM_REGION_SPAN_MULT_KEY = "entry.reclaim_region_span_mult"
 # (실측 2026-07-26T15:54 window: 5 ADD + 1 ENTRY -> ``entry_rate:6/10m``). The two axes now count and
 # trip separately; the default *values* live consumer-side in ``infra/kill.py`` (``KillPolicyTuning``,
 # with the ADD ceiling DERIVED — see ``derive_add_rate_count``), only keys + bounds register here.
+#: U10-1 (2026-09-13) 관측 원본 응답 보존기간(일). ``source_raw.raw_payload`` 만 대상이고
+#: revision/receipt/visibility 는 영구 보존된다 — PIT 증거 계약(DX01)은 그 셋이 지키고
+#: raw 바이트는 **재파생(re-derivation)** 용이다. 기본값은 소비부가 소유한다
+#: (``infra/source_availability.DEFAULT_SOURCE_RAW_RETENTION_DAYS`` = 7.0); 여기는 키+범위만 등록.
+SOURCE_RAW_RETENTION_DAYS_KEY = "observe.source_raw_retention_days"
 KILL_ENTRY_RATE_COUNT_KEY = "kill.entry_rate_count"
 KILL_ADD_RATE_COUNT_KEY = "kill.add_rate_count"
 NUMERIC_TUNING_KEYS = frozenset(
@@ -307,6 +312,7 @@ NUMERIC_TUNING_KEYS = frozenset(
         # (구 ``market_view.max_side_r`` / ``max_gross_r`` = 고정 2R/2R/3R 노출 예산은 S07 에서
         # 공동 배분으로 대체돼 **폐기**. 등록 안 된 키는 부팅 실패이므로 옛 파일은 여기서 잡힌다.)
         "allocation.conditional_tilt_r",
+        SOURCE_RAW_RETENTION_DAYS_KEY,
     }
 )
 #: 은퇴한 다이얼 키 → 운영자에게 돌려줄 **이전 안내**. 등록 밖 키는 어차피 부팅 실패지만
@@ -326,6 +332,11 @@ RETIRED_NUMERIC_TUNING_KEYS = MappingProxyType(
 )
 NUMERIC_TUNING_BOUNDS = MappingProxyType(
     {
+        # 원본 응답 보존기간(일). lower-EXCLUSIVE 라 0 은 거부된다 — 0 은 "쓰자마자 지운다"
+        # 여서 보존정책이 아니라 수집 중단이고, 그런 의도라면 다이얼이 아니라 캡처 자체를 끔는
+        # 결정이다. 상한 90 일 = 실측 증가속도(~378 MB/일)에서 ~34 GB 로, 그 위는 보존정책이
+        # 아니라 무제한과 같다. 기본 7 은 그 상한의 13분의 1 이다.
+        SOURCE_RAW_RETENTION_DAYS_KEY: (0.0, 90.0),
         # 분기시 쿨오프 창(초). 상한 60 = 1분 = "1분을 통째로 못 들어가면 게이트가 아니라 정책 변경"
         # 선이고, 현재 기본값 10 은 그 6분의 1 이다. lower-EXCLUSIVE 라 0 은 거부(위 주석 참조).
         "entry.quarter_cooloff_seconds": (0.0, 60.0),
