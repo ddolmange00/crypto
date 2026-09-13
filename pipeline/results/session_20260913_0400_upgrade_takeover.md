@@ -243,3 +243,9 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - 미이관(사유 있음): `_HURST_RETURN_WINDOW=480`(null sigma 가 n=480 측정 결박 → U9-c 재측정) · RV 백분위 기준선은 S 계급 유지(H1/H4 시간 역할 거부표 근거) · 무기 lookback 19종·blueprint retest/holding·detector TTL → U9-c · markout → U2.
 - **병합 판정(lead)**: U9-b1 착륙 후이므로 `app/scan.py` 에서 저장소 경로에는 `_derive_policy_window_bars`(무상한)를 먹이고 500 상한은 REST 폴백에만 남긴다. 라이브 정체성 변경 예상: frame_id 전 프레임 · evidence ref/digest · 시나리오 episode key · LevelBook level id(1m 신규 진입 — 창 8→100 으로 `minimum_candles` 통과; 열린 BTCUSDT short 의 앵커 후보 증가) · O5 revision 불변.
 - 순서: 회귀 #2 green → 봇·데스크 재기동(b1 백필 시작) → U9-b2 적용·병합 → 대상 테스트 + replay 3건 → 회귀 #3 → 재기동 #2.
+
+### 4.24 회귀 #2 green · 봇·데스크 재기동(15:31 KST) · 사후 검증 · U9-b2 병합 (15:3x~15:4x KST)
+- 회귀 #2(base 7a55af47): A `4804 passed` · B `1881 passed, 1 skipped` · C `2910 passed` · D `506 passed in 1829.45s` · E `2 failed, 1076 passed`(실패 2건은 **진짜 red** — 라우트 계약 stub 에 U5 키 부재 + `chart_cutoff` 키 집합 고정 → `4b63cca7` 로 교정, 두 파일 `81 passed`).
+- **재기동 15:31:07**(런처 PID 32520 / 봇 PID 54736), 데스크 동시 재기동(200). 150초 사후 검증: `scans=5 errors=0 tracebacks=0 conflicts=0 manage_timeouts=0` · 경고 = 부팅 MarkUnavailable 2, 첫 동기화 중 `slow candle history` 3~4(0.7s, 백필 쓰기 경합·이후 0) · legacy 부모 skip 1. cash 관측 5,626행·최신 06:35Z(경로 정상). `liquidation_prints_v1` 테이블 생성(0행 — forceOrder 이벤트 대기) · `liquidation_estimates_v1` 25행(5심볼×5스캔, 평가 0 — 지평 미도래) · `candle_history.sqlite3` 8.5MB→백필 진행.
+- **백필 실측(BTCUSDT, 6분 만에 전 TF 완료)**: 1m 3,032(목표 3,030) · 3m 2,551 · 5m 3,030 · 15m 3,030 · 1h 2,310 · 4h 2,340, gap 0, `backfill_complete=1` 전 TF. 백필 lane 15s/틱 3요청, 총 요청 수십 회.
+- **U9-b2 병합**: `app/scan.py` 충돌(import) 양측 보존 + 이음새 구현 — 저장소가 있으면 `self._fetch_limits = _derive_policy_window_bars + margin`(무상한; 콜드 sync 는 `SYNC_MAX_LIMIT=1500` 자체 상한, 부족은 소비자가 기록), 저장소 없으면 REST 상한 `_derive_fetch_limits`. 메인 대상 묶음(observe·levels·manage·strategy·scan·bootstrap·replay dataset·candle store·desk) `4638 passed in 163.17s`. replay 궤적 3건 + S06 실행 중.
