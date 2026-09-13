@@ -1026,8 +1026,11 @@ body { font-family: var(--sans); }
   #shell > .workspace { grid-column:1; grid-row:3; }
   .atlas-context, .atlas-clock .fresh { display:none; }
   .atlas-clock { margin-left:0; padding-left:8px; font-size:11px; }
-  .atlas-top-status { font:11px/1.4 var(--sans); gap:6px; overflow:visible; }
-  .atlas-top-status > span { overflow:visible; text-overflow:clip; flex:none; }
+  /* 워크스페이스(#shell)에서만: 워드마크를 숨기므로 상태부가 제 폭을 가진다. 허브(#hub)는 워드마크가
+     남아 있어 같은 규칙을 받으면 상태부가 시계 위로 겹친다(375px 실측 2026-09-13) — 허브는 위 36rem
+     말줄임 규칙을 그대로 쓴다. */
+  #shell .atlas-top-status { font:11px/1.4 var(--sans); gap:6px; overflow:visible; }
+  #shell .atlas-top-status > span { overflow:visible; text-overflow:clip; flex:none; }
   #shell .atlas-wordmark { display:none; }
   .atlas-top-status .atlas-mode { display:none; }
   .atlas-wordmark span { display:none; }
