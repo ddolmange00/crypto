@@ -259,3 +259,9 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - 회귀 #3(base 0bea3831): A `4804 passed in 150.88s` · B `1881 passed, 1 skipped in 473.34s` · C `2943 passed in 1356.59s` · D `509 passed in 2018.36s` · E `1078 passed, 1 skipped in 258.38s` — **실패 0**.
 - 재기동 #2 16:27:18 KST(런처 PID 36852), 데스크 동시 재기동(200). 160초 사후 검증 결과는 §4.27.
 - 재기동 #1 구간(15:31~16:27) 관측: `scans=30+ manage_timeouts=0 errors=0`; `database is locked` 3건(회귀 #3 기동 순간 16초 창, 스냅샷 저장소 busy timeout 1s, fail-soft 재시도) · `slow candle history` 23건(0.5~0.7s, 회귀 디스크 경합 중) — 회귀 종료 후 재발 여부 §4.27 에서 확인.
+
+### 4.27 재기동 #2 사후 검증 — U9 지시 라이브 (16:3x KST)
+- 160초 검증(봇 PID 59348): `scans=4 errors=0 tracebacks=0 locked=0 conflicts=0 manage_timeouts=0 history_short=0`. 스캔 cadence 45s 정상(07:28:11 → 07:30:55Z 5회).
+- **정책 창 라이브 서빙 실측**(`/api/observe` 엔진 스냅샷 `trend[].angles`): 1m S 120/M 720/**L 2880** · 3m 80/480/**2400** · 5m 96/576/**2016** · 15m 64/288/**2016** · 1h 72/240/**1440** · 4h 36/126/**360** — 전 TF S/M/L `status=ok`, `slope_lookback` = 정책 M(720/480/576/288/240/126). 예: 1m S 2h 기울기 −0.29 ATR/봉(t −7.8), M 12h +0.017. **"1분봉 14개 빗각" 은 라이브에서 소멸.**
+- 부팅 첫 틱에만 `slow candle history` 6건(최대 XRPUSDT 4h 8.1s, BTC 15m 2.3s — 콜드 캐시/첫 연결; 첫 스캔은 44s 내 완료) — 이후 틱 재발 0. **관찰 항목**: 정상 상태에서 재발하면 저장소 읽기 색인/쿼리 점검(잔여 위험). 백필 lane 은 이미 완료 상태라 부팅 후 요청 0.
+- 다음 슬라이스 디스패치: **U9-c**(무기 19종·blueprint·TTL·organ 창 시간 선언, 등록 다이얼 2종 초 단위, Hurst 512 재측정, replay VirtualClock lane 전진) · **U8**(impeccable 5페이지: P0 라벨 겹침·TV iframe, KILL 위계, 캔버스 fallback 라벨, 신규 표면 5종 통합, 모션·a11y). U3 브리프 작성 중.
