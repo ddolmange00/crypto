@@ -36,11 +36,66 @@ def hidden_run_kwargs() -> Dict[str, Any]:
     }
 
 
+# Windows priority-class bits (SetPriorityClass). ``PROCESS_MODE_BACKGROUND_BEGIN`` puts the CALLING
+# process into background mode: CPU, I/O and memory priority all lowered in one call — the right
+# shape for a one-shot batch job that reads gigabytes. It is only valid on the current process.
+_BELOW_NORMAL_PRIORITY_CLASS = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+_PROCESS_MODE_BACKGROUND_BEGIN = 0x00100000
+
+
+def yield_to_foreground(kind: str) -> str:
+    """Lower THIS process below the live bot; returns a one-line description of what was applied.
+
+    2026-09-13 (session §4.28/§4.33/§4.35): the Desk's background loops and its 30-minute LLM brief
+    job (a 1–2 GB read burst on start) shared the bot's disk at normal priority and starved the
+    bot's scan/manage/exit lanes into consecutive timeouts, worker deaths and kill trips. Display
+    and interpretation work must yield to the trading process — so the desk and every batch job it
+    spawns demote THEMSELVES at start, whoever launched them (ctl, the desktop app, or the orca
+    orchestrator relaunching a stopped desk).
+
+    ``kind="batch"``: full Windows background mode (CPU + I/O + memory) — one-shot jobs.
+    ``kind="desk"``: BELOW_NORMAL CPU and LOW I/O via psutil when importable (project venv);
+    without psutil (system interpreter) BELOW_NORMAL CPU only, and the line says so.
+    Never raises on failure — priority is a courtesy to the bot, not a precondition of running.
+    """
+    if kind not in ("batch", "desk"):
+        raise ValueError(f"unknown yield kind: {kind!r}")
+    if not _IS_WINDOWS:
+        return f"{kind}: priority unchanged (non-Windows)"
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.SetPriorityClass.restype = ctypes.c_int
+    handle = kernel32.GetCurrentProcess()
+    if kind == "batch":
+        if kernel32.SetPriorityClass(handle, _PROCESS_MODE_BACKGROUND_BEGIN):
+            return "batch: background mode (cpu/io/memory low)"
+        err = kernel32.GetLastError()
+        ok = kernel32.SetPriorityClass(handle, _BELOW_NORMAL_PRIORITY_CLASS)
+        return f"batch: background mode refused (err={err}); below-normal cpu {'applied' if ok else 'refused'}"
+    try:
+        import psutil
+    except ImportError:
+        ok = kernel32.SetPriorityClass(handle, _BELOW_NORMAL_PRIORITY_CLASS)
+        return f"desk: below-normal cpu {'applied' if ok else 'refused'}; io priority unchanged (psutil missing)"
+    me = psutil.Process()
+    me.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+    me.ionice(psutil.IOPRIO_LOW)
+    return "desk: below-normal cpu + low io (psutil)"
+
+
 def detached_popen_kwargs() -> Dict[str, Any]:
-    """Background child that outlives the parent UI process (no console)."""
+    """Background child that outlives the parent UI process (no console).
+
+    Children start BELOW_NORMAL: every caller of this helper launches display/interpretation work
+    (the desk from the desktop app, the desk's own jobs), never the bot (``crypto_ctl`` does not use
+    it) — see :func:`yield_to_foreground`.
+    """
     if not _IS_WINDOWS:
         return {"start_new_session": True}
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW | _BELOW_NORMAL_PRIORITY_CLASS
     startupinfo = subprocess.STARTUPINFO()
     startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startupinfo.wShowWindow = 0

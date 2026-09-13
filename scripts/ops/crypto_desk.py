@@ -2273,6 +2273,9 @@ def _desk_owns_port(port: int, *, timeout: float = 3.0) -> bool:
 
 
 def serve() -> None:
+    # The desk yields to the bot before it opens a single store (2026-09-13 lane-starvation
+    # incidents) — whoever launched it. The line lands in the boot log so ops can see what applied.
+    _append_boot_log("priority: " + _win_helpers().yield_to_foreground("desk"))
     server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
     from dashboard.desk_interpretation import initialize_archive
 

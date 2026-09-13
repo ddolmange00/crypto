@@ -445,6 +445,18 @@ def _record_attempt(
 
 
 def main() -> int:
+    # One-shot batch job that reads the multi-GB brief store: run in Windows background mode so the
+    # live bot's disk lanes win (2026-09-13: this job at normal priority read ~2 GB per 3 s and
+    # starved the scan lane). Priority is a courtesy — the brief still runs if it cannot be applied.
+    try:
+        _ops = str(Path(__file__).resolve().parents[1] / "ops")
+        if _ops not in sys.path:
+            sys.path.insert(0, _ops)
+        import win_process  # noqa: E402
+
+        print("priority: " + win_process.yield_to_foreground("batch"), file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 — surfaced, never silent
+        print(f"priority: not applied ({type(exc).__name__}: {exc})", file=sys.stderr)
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--data-dir", default="data/auto_trade_runtime",

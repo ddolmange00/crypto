@@ -204,7 +204,9 @@ def test_windows_detached_process_closes_unrelated_inherited_handles(monkeypatch
     kwargs = win_process.detached_popen_kwargs()
 
     assert kwargs["close_fds"] is True
-    assert kwargs["creationflags"] == 0x08000200
+    # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | BELOW_NORMAL_PRIORITY_CLASS (hot-fix 7,
+    # 2026-09-13: detached desk children yield to the bot).
+    assert kwargs["creationflags"] == 0x08004200
     assert kwargs["startupinfo"].dwFlags == 1
     assert kwargs["startupinfo"].wShowWindow == 0
 
@@ -569,3 +571,90 @@ def test_desk_readiness_uses_absolute_deadline_including_http_probe(monkeypatch)
     assert probe_timeouts
     assert max(probe_timeouts) <= 0.5
     assert clock["now"] <= 10.25
+
+
+# ── priority yielding (hot-fix 7, 2026-09-13) ──────────────────────────────────────────────────
+
+def _ops_dir() -> Path:
+    return Path(__file__).resolve().parents[1] / "scripts" / "ops"
+
+
+def _load_win_process():
+    spec = importlib.util.spec_from_file_location("win_process_under_test", _ops_dir() / "win_process.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_detached_children_start_below_normal_on_windows():
+    import pytest
+    wp = _load_win_process()
+    if not wp._IS_WINDOWS:
+        pytest.skip("Windows priority classes")
+    flags = wp.detached_popen_kwargs()["creationflags"]
+    assert flags & subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    assert flags & subprocess.CREATE_NEW_PROCESS_GROUP
+
+
+def _spawn_yielding_child(kind: str) -> subprocess.Popen:
+    code = (
+        "import sys, time; sys.path.insert(0, %r); import win_process; "
+        "print(win_process.yield_to_foreground(%r), flush=True); time.sleep(20)"
+        % (str(_ops_dir()), kind)
+    )
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+
+
+def _real_interpreter(psutil, child: subprocess.Popen):
+    """The venv ``python.exe`` is a launcher stub whose CHILD is the interpreter that ran the code
+    (measured 2026-09-13: the stub stays at normal priority, the grandchild carries the change)."""
+    proc = psutil.Process(child.pid)
+    kids = proc.children(recursive=True)
+    return kids[-1] if kids else proc
+
+
+def test_yield_to_foreground_batch_puts_the_caller_in_background_mode():
+    """The LLM brief job demotes ITSELF: whoever spawned it, the bot's disk lanes win."""
+    import pytest
+    psutil = pytest.importorskip("psutil")
+    wp = _load_win_process()
+    if not wp._IS_WINDOWS:
+        pytest.skip("Windows priority classes")
+    child = _spawn_yielding_child("batch")
+    try:
+        line = child.stdout.readline().strip()
+        assert line.startswith("batch: background mode"), line
+        # Background mode lowers the base CPU/I-O/memory priority but GetPriorityClass still
+        # reports the class the process started with, so the observable contract is the I/O
+        # priority: VERYLOW (measured 2026-09-13 on Windows 11 / psutil 7.2.2).
+        proc = _real_interpreter(psutil, child)
+        assert proc.ionice() == psutil.IOPRIO_VERYLOW
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def test_yield_to_foreground_desk_is_below_normal_with_low_io():
+    import pytest
+    psutil = pytest.importorskip("psutil")
+    wp = _load_win_process()
+    if not wp._IS_WINDOWS:
+        pytest.skip("Windows priority classes")
+    child = _spawn_yielding_child("desk")
+    try:
+        line = child.stdout.readline().strip()
+        assert line == "desk: below-normal cpu + low io (psutil)", line
+        proc = _real_interpreter(psutil, child)
+        assert proc.nice() == psutil.BELOW_NORMAL_PRIORITY_CLASS
+        assert proc.ionice() == psutil.IOPRIO_LOW
+    finally:
+        child.kill()
+        child.wait(timeout=10)
+
+
+def test_yield_to_foreground_rejects_unknown_kinds():
+    import pytest
+    wp = _load_win_process()
+    with pytest.raises(ValueError, match="unknown yield kind"):
+        wp.yield_to_foreground("bot")
