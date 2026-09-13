@@ -1345,3 +1345,292 @@ def test_every_episode_declares_where_its_cash_came_from():
     assert episode["economics_reason"] is None
     assert episode["grain"] == sa.POSITION_GRAIN
     assert episode["campaign_id"] is None and episode["position_ids"] == ["p1"]
+
+
+# ── 미체결 주문이 남은 캠페인 / 캠페인 전체 시간 (A3 검수 S1 #1 · S2 #9) ────────────────
+
+
+def _record_order(
+    runtime_db,
+    client_order_id,
+    *,
+    scenario_id,
+    leg_id,
+    symbol="BTCUSDT",
+    action="entry",
+    order_quantity=1.0,
+    filled_quantity=1.0,
+    effect_state="terminal",
+    projection_status="filled",
+    campaign_id=None,
+    at=BASE,
+):
+    """실 execution-plane 스키마 그대로 주문 1건 — ``_campaign_order_coverage`` 가 읽는 전부.
+
+    ``campaign_id`` 를 주면 ``campaign_order_bindings_v1`` 도 남긴다(진입/ADD 소유권은 바인딩,
+    청산 소유권은 ``position_identity`` 로 판정되기 때문).
+    """
+    import sqlite3 as _sqlite3
+
+    stamp = at.timestamp()
+    with _sqlite3.connect(runtime_db) as connection:
+        connection.execute(
+            "INSERT INTO execution_order_facts (client_order_id, scenario_id, leg_id, symbol, "
+            "position_side, leverage, order_kind, order_quantity, initial_risk_cash, prepared_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (client_order_id, scenario_id, leg_id, symbol, "long", 1, "market",
+             order_quantity, 1.0, at.isoformat()),
+        )
+        connection.execute(
+            "INSERT INTO effect_approvals (approval_id, client_order_id, payload_digest, "
+            "reservation_id, state, reason) VALUES (?,?,?,?,?,?)",
+            (f"ap-{client_order_id}", client_order_id, f"pd-{client_order_id}", None,
+             "approved", "ok"),
+        )
+        connection.execute(
+            "INSERT INTO effect_outbox (effect_id, approval_id, client_order_id, payload_digest, "
+            "state, action, reason) VALUES (?,?,?,?,?,?,?)",
+            (f"ef-{client_order_id}", f"ap-{client_order_id}", client_order_id,
+             f"pd-{client_order_id}", effect_state, action, "ok"),
+        )
+        connection.execute(
+            "INSERT INTO execution_projections (client_order_id, requested_quantity, status, "
+            "cumulative_filled_quantity, protected_quantity, last_source_sequence, "
+            "execution_event_digests, protection_event_digests, active_protection_quantities, "
+            "retired_protection_ids, close_position) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (client_order_id, order_quantity, projection_status, filled_quantity, 0.0, 1,
+             "[]", "[]", "{}", "[]", 0),
+        )
+        # ``(client_order_id, transition_ordinal)`` 이 UNIQUE 라 kind 마다 순번을 달리 준다.
+        for ordinal, (kind, state) in enumerate(
+            (
+                ("approval", "approved"),
+                ("effect", effect_state),
+                ("execution_projection", projection_status),
+            ),
+            start=1,
+        ):
+            connection.execute(
+                "INSERT INTO effect_transitions_v1 (transition_id, entity_kind, entity_id, "
+                "client_order_id, from_state, to_state, source_event_id, source_digest, "
+                "event_observed_at, available_at, written_at, visible_at, transition_ordinal, "
+                "schema_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f"tr-{client_order_id}-{kind}", kind, f"{kind}-{client_order_id}",
+                 client_order_id, None, state, f"src-{client_order_id}-{kind}",
+                 f"sd-{client_order_id}-{kind}", stamp, stamp, stamp, stamp, ordinal, 1),
+            )
+        if campaign_id is not None:
+            connection.execute(
+                "INSERT INTO campaign_order_bindings_v1 (client_order_id, trade_campaign_id, "
+                "layer_id, binding_digest, written_at, visible_at) VALUES (?,?,?,?,?,?)",
+                (client_order_id, campaign_id, f"{campaign_id}:{leg_id}",
+                 f"bd-{client_order_id}", stamp, stamp),
+            )
+
+
+def _two_parent_campaign(tmp_path, *, pending_second_leg, spans):
+    """캠페인 C1 = 부모 2개. ``spans`` = 부모별 (opened, closed).
+
+    ``pending_second_leg`` 이면 두 번째 부모는 **체결 0 + 미체결 진입 주문 1건**이다.
+    """
+    campaign_id = "C1"
+    scenario_id = f"scn-{campaign_id}"
+    parents = [f"{scenario_id}:leg-{index + 1}:BTCUSDT:long" for index in range(2)]
+    fills: list[dict] = []
+    fills_by_parent: dict[str, list[dict]] = {}
+    reviews: list[tuple] = []
+    cash = 0.0
+    for index, parent in enumerate(parents):
+        opened, closed = spans[index]
+        if pending_second_leg and index == 1:
+            fills_by_parent[parent] = []
+            continue
+        entry = _fill_values(
+            f"e{index}", parent, "entry", risk=10.0, observed_at=opened,
+        )
+        entry["client_order_id"] = f"co-e{index}"
+        exit_fill = _fill_values(
+            f"x{index}", parent, "protect", price=110.0, realized_pnl=10.0, risk=10.0,
+            net_pnl=10.0, close_reason="protective_stop", observed_at=closed,
+        )
+        exit_fill["client_order_id"] = f"co-x{index}"
+        fills_by_parent[parent] = [entry, exit_fill]
+        fills.extend((entry, exit_fill))
+        cash += 10.0
+        reviews.append(
+            (
+                parent,
+                _payload(
+                    opened_at=opened.isoformat(),
+                    closed_at=closed.isoformat(),
+                    holding_seconds=(closed - opened).total_seconds(),
+                    realized_net_r=1.0,
+                ),
+                closed + timedelta(minutes=1),
+            )
+        )
+    runtime_db = _runtime_db(tmp_path, fills)
+    _record_campaign(runtime_db, campaign_id, parents, fills_by_parent, cash=cash)
+    for index, parent in enumerate(parents):
+        if pending_second_leg and index == 1:
+            _record_order(
+                runtime_db, f"co-e{index}", scenario_id=scenario_id, leg_id=f"leg-{index + 1}",
+                action="entry", order_quantity=1.0, filled_quantity=0.0,
+                effect_state="ready", projection_status="new", campaign_id=campaign_id,
+            )
+            continue
+        _record_order(
+            runtime_db, f"co-e{index}", scenario_id=scenario_id, leg_id=f"leg-{index + 1}",
+            action="entry", campaign_id=campaign_id,
+        )
+        _record_order(
+            runtime_db, f"co-x{index}", scenario_id=scenario_id, leg_id=f"leg-{index + 1}",
+            action="protect",
+        )
+    return {
+        "learning_db": _learning_db(tmp_path, reviews),
+        "runtime_db": runtime_db,
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+        "cutoff": BASE + timedelta(hours=12),
+    }
+
+
+def test_the_reducer_reports_the_pending_order_for_this_fixture(tmp_path):
+    """fixture 가 진짜 검수 반례인지부터 원장으로 확인한다(추정으로 테스트를 세우지 않는다)."""
+    from auto_trade.infra.effect_store import SqliteEffectStore
+
+    args = _two_parent_campaign(
+        tmp_path,
+        pending_second_leg=True,
+        spans=[(BASE, BASE + timedelta(hours=4)), (BASE, BASE + timedelta(hours=4))],
+    )
+    reader = SqliteEffectStore(args["runtime_db"], initialize=False, read_only=True)
+    try:
+        campaign = reader.read_trade_campaigns(as_of=args["cutoff"])[0]
+        fills = reader.read_shadow_fills(as_of=args["cutoff"])
+    finally:
+        reader.close()
+    by_position: dict = {}
+    for record in fills:
+        by_position.setdefault(str(record.position_id), []).append(record)
+
+    assert campaign["order_coverage_complete"] is True
+    assert campaign["pending_order_ids"] == ("co-e1",)
+    attribution, reason = sa._campaign_economics(campaign, by_position, cutoff=args["cutoff"])
+    assert reason is None, reason
+    assert attribution.sample_count == 0
+    assert attribution.reasons == ("orders_pending",)
+
+
+def test_a_campaign_with_a_pending_entry_order_is_not_a_closed_result(tmp_path):
+    """검수 반례: 종결 p1 + 미체결 진입이 남은 p2 → 화면은 종결 1·미종결 0·승률 100% 였다."""
+    args = _two_parent_campaign(
+        tmp_path,
+        pending_second_leg=True,
+        spans=[(BASE, BASE + timedelta(hours=4)), (BASE, BASE + timedelta(hours=4))],
+    )
+    loaded = sa.load_episodes(**args)
+
+    assert loaded["episodes"] == [], "아직 체결될 수 있는 캠페인은 결과가 아니다"
+    assert [row["position_id"] for row in loaded["open_episodes"]] == ["C1"]
+    open_row = loaded["open_episodes"][0]
+    assert open_row["grain"] == sa.CAMPAIGN_GRAIN
+    assert "co-e1" in (open_row.get("open_reason") or ""), open_row
+    metrics = sa.episode_metrics(loaded["episodes"])
+    assert metrics["episodes"] == 0 and metrics["win_rate"] is None
+
+
+def test_a_campaign_with_no_pending_orders_is_still_a_closed_result(tmp_path):
+    """미체결이 없으면 종결이다 — pending 검사가 종결 표를 통째로 비우면 안 된다(§3-O⑤)."""
+    args = _two_parent_campaign(
+        tmp_path,
+        pending_second_leg=False,
+        spans=[(BASE, BASE + timedelta(hours=4)), (BASE, BASE + timedelta(hours=4))],
+    )
+    loaded = sa.load_episodes(**args)
+    assert loaded["open_episodes"] == []
+    assert [episode["position_id"] for episode in loaded["episodes"]] == ["C1"]
+    episode = loaded["episodes"][0]
+    assert episode["grain"] == sa.CAMPAIGN_GRAIN
+    assert episode["campaign_pending_orders"] == []
+    assert episode["campaign_sample_count"] == 1
+    assert sa.episode_metrics(loaded["episodes"])["win_rate"] == pytest.approx(1.0)
+
+
+def test_a_campaign_reports_its_full_span_not_the_last_parents(tmp_path):
+    """검수 반례: p1 00:00→04:00, p2 03:00→04:00 이 03:00 시작·60분으로 표시됐다."""
+    args = _two_parent_campaign(
+        tmp_path,
+        pending_second_leg=False,
+        spans=[
+            (BASE, BASE + timedelta(hours=4)),
+            (BASE + timedelta(hours=3), BASE + timedelta(hours=4)),
+        ],
+    )
+    episode = sa.load_episodes(**args)["episodes"][0]
+
+    assert episode["opened_at"] == BASE.isoformat(), "캠페인은 첫 부모가 열린 때 시작한다"
+    assert episode["closed_at"] == (BASE + timedelta(hours=4)).isoformat()
+    assert episode["hold_minutes"] == pytest.approx(240.0)
+    # 세션 버킷도 캠페인 시작 시각을 따른다 — representative 의 시작이 아니다.
+    assert episode["session_bucket"] == sa.session_bucket(BASE)
+
+
+def test_a_position_grain_episode_still_quotes_the_bots_own_holding_seconds():
+    """포지션 등급은 원장의 ``holding_seconds`` 인용 그대로다(캠페인 span 규칙 전이 금지)."""
+    episode = sa.build_episode(
+        _payload(holding_seconds=90.0),
+        position_id="p1",
+        fills=[_fill("protect", 1.0, risk=10.0, close_reason="x")],
+        family="f1",
+    )
+    assert episode["hold_minutes"] == pytest.approx(1.5)
+
+
+def test_a_campaign_whose_position_is_not_flat_is_not_a_closed_result(tmp_path):
+    """미체결 주문이 없어도 **물리적으로 평평하지 않으면** 결과가 아니다.
+
+    부분청산만 된 캠페인(진입 2 · 청산 1)은 잔량과 잔존 위험이 남아 있어 귀속 reducer 가
+    ``state='partial'`` 을 낸다. 복기 행이 있다는 것만으로 종결로 세면 아직 살아 있는 포지션의
+    중간 손익이 완결 결과로 집계된다.
+    """
+    campaign_id = "C2"
+    scenario_id = f"scn-{campaign_id}"
+    parent = f"{scenario_id}:leg-1:BTCUSDT:long"
+    closed_at = BASE + timedelta(hours=2)
+    entry = _fill_values(f"e-{campaign_id}", parent, "entry", quantity=2.0, risk=10.0)
+    entry["client_order_id"] = "co-pe"
+    partial_exit = _fill_values(
+        f"x-{campaign_id}", parent, "protect", quantity=1.0, price=110.0, realized_pnl=5.0,
+        risk=5.0, net_pnl=5.0, close_reason="protective_stop", observed_at=closed_at,
+    )
+    partial_exit["client_order_id"] = "co-px"
+    runtime_db = _runtime_db(tmp_path, [entry, partial_exit])
+    _record_campaign(
+        runtime_db, campaign_id, [parent], {parent: [entry, partial_exit]}, cash=5.0
+    )
+    _record_order(
+        runtime_db, "co-pe", scenario_id=scenario_id, leg_id="leg-1", action="entry",
+        order_quantity=2.0, filled_quantity=2.0, campaign_id=campaign_id,
+    )
+    _record_order(
+        runtime_db, "co-px", scenario_id=scenario_id, leg_id="leg-1", action="protect",
+        order_quantity=1.0, filled_quantity=1.0,
+    )
+    args = {
+        "learning_db": _learning_db(
+            tmp_path,
+            [(parent, _payload(closed_at=closed_at.isoformat()), closed_at + timedelta(minutes=1))],
+        ),
+        "runtime_db": runtime_db,
+        "risk_db": tmp_path / "risk_decisions.sqlite3",
+        "cutoff": BASE + timedelta(hours=12),
+    }
+    loaded = sa.load_episodes(**args)
+
+    assert loaded["episodes"] == []
+    open_row = loaded["open_episodes"][0]
+    assert open_row["position_id"] == campaign_id
+    assert open_row["pending_order_ids"] == [], "미체결 주문 때문이 아니라 잔량 때문이다"
+    assert "state=partial" in open_row["open_reason"], open_row["open_reason"]
+    assert open_row["campaign_sample_count"] == 0

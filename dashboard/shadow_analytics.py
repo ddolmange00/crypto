@@ -399,15 +399,31 @@ def build_episode(
     net_r: Any = _UNSET,
     capture: Mapping[str, Any] | None = None,
     excursion: Mapping[str, Any] | None = None,
+    span: tuple[Any, Any] | None = None,
 ) -> dict:
     """청산 복기 payload 한 건 + 그 에피소드의 체결들 → 에피소드 1건(순수).
 
     ``grain`` 이 ``CAMPAIGN_GRAIN`` 이면 ``fills`` 는 캠페인 소속 **전 부모의 체결**이고,
     ``economics``/``net_r`` 로 학습층 캠페인 귀속값을 주입할 수 있다(주입이 없으면 물리 체결
     합산이 그대로 쓰인다 — 어느 쪽이든 등급은 캠페인이라 부모 분할이 표본 수를 늘리지 못한다).
+
+    ``span`` = ``(opened_at, closed_at)`` — 캠페인 등급의 **전체 범위**(A3 검수 S2 #9). 여러 부모를
+    묶은 에피소드에서 대표 복기 한 건의 시각을 쓰면 캠페인이 마지막 부모만큼만 산 것으로 줄어든다
+    (반례: p1 00:00→04:00 · p2 03:00→04:00 → 03:00 시작·60분). 범위를 주면 보유시간도
+    ``closed − opened`` 로 같은 좌표에서 나오고, 세션 버킷·KST 일도 그 범위를 따른다. 주지 않으면
+    포지션 등급 그대로 원장의 ``opened_at``/``closed_at``/``holding_seconds`` 를 인용한다.
     """
-    opened_at = _parse_time(payload.get("opened_at"))
-    closed_at = _parse_time(payload.get("closed_at"))
+    if span is None:
+        opened_at = _parse_time(payload.get("opened_at"))
+        closed_at = _parse_time(payload.get("closed_at"))
+        holding = _finite(payload.get("holding_seconds"))
+    else:
+        opened_at, closed_at = _parse_time(span[0]), _parse_time(span[1])
+        holding = (
+            (closed_at - opened_at).total_seconds()
+            if opened_at is not None and closed_at is not None
+            else None
+        )
     # 모든 에피소드가 자기 경제값 출처를 들고 다닌다 — 캠페인 행에만 붙이면 소비자가
     # ``episode["economics_source"]`` 를 쓰는 순간 포지션 행에서 KeyError 가 난다(§3-J).
     rollup = {
@@ -416,10 +432,12 @@ def build_episode(
         "economics_reason": None,
         "campaign_coverage": None,
         "campaign_state": None,
+        # 캠페인 종결 근거 — 포지션 등급에서도 키가 존재해야 소비자가 안전하다(§3-J).
+        "campaign_pending_orders": [],
+        "campaign_sample_count": None,
     }
     if economics:
         rollup.update(economics)
-    holding = _finite(payload.get("holding_seconds"))
     return {
         "position_id": position_id,
         "grain": grain,
@@ -665,6 +683,9 @@ def analytics_view(
                     # 캠페인 등급 행은 부모 여러 개를 대표한다 — 포지션 1건으로 읽히면 안 된다.
                     "grain": episode.get("grain", POSITION_GRAIN),
                     "position_count": len(episode.get("position_ids") or [1]),
+                    # **왜** 아직 결과가 아닌지를 같이 낸다(§3-O⑤ — 빈칸으로 숨기지 않는다).
+                    "open_reason": episode.get("open_reason"),
+                    "pending_order_ids": list(episode.get("pending_order_ids") or []),
                 }
                 for episode in open_episodes
             ],
@@ -1487,9 +1508,34 @@ def load_episodes(
         member_reviews = [
             review_by_position[parent] for parent in parents if parent in review_by_position
         ]
-        if not funded or any(parent not in review_by_position for parent in funded):
+        attribution, reason = _campaign_economics(campaign, by_position, cutoff=cutoff)
+        # ``pending_order_ids`` 는 주문 coverage 가 **완전할 때만** 튜플이고(불완전하면 None),
+        # 비어 있지 않다는 것은 "아직 체결될 수 있는 주문이 원장에 남아 있다"는 증언이다.
+        pending_orders = campaign.get("pending_order_ids")
+        pending_orders = list(pending_orders) if pending_orders else []
+        unreviewed = [parent for parent in funded if parent not in review_by_position]
+        if not funded:
+            open_reason = "체결된 부모가 없음 — 캠페인이 아직 시작되지 않았습니다"
+        elif unreviewed:
             # 일부 부모만 복기된 캠페인은 **아직 끝나지 않았다** — 종결 통계에 넣으면 우측 절단
             # 표본을 완결 결과로 세게 된다.
+            open_reason = (
+                f"복기 전 부모 {len(unreviewed)}/{len(funded)}건 — 아직 끝나지 않았습니다"
+            )
+        elif pending_orders:
+            # A3 검수 S1 #1: 체결된 부모의 복기만 보면, 미체결 진입 주문이 남은 부모는 애초에
+            # ``funded`` 에 없어 종결 검사를 통과한다 — 귀속 reducer 는 같은 원장으로
+            # ``sample_count=0 · reasons=('orders_pending',)`` 를 내는데 화면만 "종결 1건·승률
+            # 100%" 가 된다. 아직 현금이 더 들어올 수 있는 캠페인은 결과가 아니다.
+            open_reason = (
+                "미체결 주문 " + ", ".join(pending_orders) + " 이 남아 있음 — "
+                "아직 체결될 수 있습니다"
+            )
+        elif attribution is not None and attribution.state != "closed":
+            open_reason = f"귀속 reducer 판정 state={attribution.state} — 물리 종결 미확정"
+        else:
+            open_reason = None
+        if open_reason is not None:
             open_episodes.append(
                 {
                     "position_id": campaign_id,
@@ -1504,6 +1550,11 @@ def load_episodes(
                     ),
                     "fill_count": len(member_fills),
                     "has_cash_path": any(parent in cash_positions for parent in parents),
+                    "open_reason": open_reason,
+                    "pending_order_ids": pending_orders,
+                    "campaign_sample_count": (
+                        None if attribution is None else attribution.sample_count
+                    ),
                 }
             )
             continue
@@ -1514,7 +1565,23 @@ def load_episodes(
                 str(payload["position_id"]),
             ),
         )
-        attribution, reason = _campaign_economics(campaign, by_position, cutoff=cutoff)
+        # 캠페인 범위 = 가장 이른 개시 → 가장 늦은 종결(A3 #9). 복기에 시각이 없으면 체결 관측
+        # 시각으로만 보완한다 — 없는 시각을 대표 부모의 것으로 대체하지 않는다.
+        opens = [
+            moment
+            for moment in (_parse_time(item.get("opened_at")) for item in member_reviews)
+            if moment is not None
+        ]
+        closes = [
+            moment
+            for moment in (_parse_time(item.get("closed_at")) for item in member_reviews)
+            if moment is not None
+        ]
+        fill_times = [record.observed_at for record in member_fills]
+        campaign_span = (
+            min(opens) if opens else (min(fill_times) if fill_times else None),
+            max(closes) if closes else (max(fill_times) if fill_times else None),
+        )
         rows = [_fill_row(record) for record in member_fills]
         if (
             attribution is not None
@@ -1538,6 +1605,8 @@ def load_episodes(
                 "economics_reason": None,
                 "campaign_coverage": attribution.coverage,
                 "campaign_state": attribution.state,
+                "campaign_pending_orders": pending_orders,
+                "campaign_sample_count": attribution.sample_count,
             }
             net_r = attribution.closed_slice_net_r
         else:
@@ -1549,6 +1618,10 @@ def load_episodes(
                 "economics_reason": reason or "캠페인 귀속 현금·위험 미확정 — 물리 체결 합산",
                 "campaign_coverage": None if attribution is None else attribution.coverage,
                 "campaign_state": None if attribution is None else attribution.state,
+                "campaign_pending_orders": pending_orders,
+                "campaign_sample_count": (
+                    None if attribution is None else attribution.sample_count
+                ),
             }
             # 원장과 같은 식: Σ(청산 net_pnl) / Σ(청산 initial_risk_cash). 진입 체결의 net_pnl 은
             # 언제나 NULL 이라(실측 effect_store: 종결 분기에서만 기록) 롤업의 ``net_cash`` 가 곧
@@ -1577,6 +1650,7 @@ def load_episodes(
                 net_r=net_r,
                 capture=None if single else _capture_not_defined(len(member_reviews)),
                 excursion=None if single else _excursion_not_defined(),
+                span=campaign_span,
                 **labels(representative),
             )
         )
@@ -1614,6 +1688,9 @@ def load_episodes(
                 ),
                 "fill_count": len(by_position[position_id]),
                 "has_cash_path": position_id in cash_positions,
+                "open_reason": "청산 복기 없음 — 아직 종결 판정이 나오지 않았습니다",
+                "pending_order_ids": [],
+                "campaign_sample_count": None,
             }
         )
 
