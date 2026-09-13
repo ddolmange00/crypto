@@ -202,3 +202,12 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - S1 #3 reaper 가 보존기간 내 과거 조회의 기준 행 삭제 → F4b(기간 시작 이전 최신 행 + 미봉인 시 최신 visible 행 보존). S1 #4 pre-F4 reader 가 F4 행(`evidence_gate`) 을 TypeError → F4b 판정(동시 배포 계약 명문화 vs 선언적 forward-compat). S1 #5 cap 도달 시 gate-only 증가가 durable 아님(기본 113<128 미발현) → F4b(gate 델타를 digest 에). `WEIGHT_POLICY_VERSION` v1 유지 문제 → F4b bump.
 - S2 #6 3m 표시창 480 = 진행봉 포함 시 479 확정봉 → M 부족 → lead 즉시 481 + U9-b1 계약("확정봉 + 진행봉 여유"). S2 #7 `window_bars` vs `bars_in` 비정수 지평 계약 → U9-b2 통지. S2 #8 캔버스 fallback 라벨 미표시 → U8. `policy_digest` 가 K_UI/HAC 미포함 → U9-b2 통지(회귀 구현 버전 결합). retention 표: 1m/3m 이 L+warm-up 150봉 부족 → U9-b1 통지(백필 목표 = retention + warm-up).
 - rejected(확인): OLS/HAC 공식·NumPy 대조 t=1.8023 일치 · resolve 하한 방향 · 피벗 k 지연 · 새 종결봉 영구 차단 없음 · 11필드 carry · 실제 5창 producer ±0.75 cap.
+
+### 4.18 astra A5 검수(U0-b·F1) 수신 · 처분 · 재기동 보류 (14:0x KST)
+- 산출 `research/A5_code_review_astra_xhigh.md`(16.8 KB). 판정 = U0-b fix-then-apply · F1 fix-then-apply(평균단가 수정은 apply-now).
+- **S0 #1(U0-b)** `trade_campaign_ledger.py:1162 _available_at` 가 source_cutoff/written/visible 최댓값 전체에 1ms tolerance → +500µs 미래 source 행 허용 + `_dispatch_selection` 이 호출자 cutoff 를 미래로 전진. → **U0-c**(source 는 strict, 물리 stamp 만 tolerance; cutoff 전진 상한 = decision_at).
+- **S0 #2(F1)** T2 supplement 관계가 walk-forward T1 prefix 검증에 유입(운영 floor 100 재현: raw 0.0→0.8, walk_forward False→True, ARMED 제안). → **F1b**(prefix 마다 as-of 관계).
+- S1 #3(U0-b) ADD disposition 이 보정 stamp 를 물리 fence(`attest_visibility_clock`)에 기록 → seal 이 raw 전달 시 "visibility clock regressed" ValueError(시계 역행 없이도). → U0-c(fence=raw, row=floored). S1 #4·#5·#6(F1: pending 주문 미반영 admission·migration 최신 선택 `ORDER BY id`·재판정을 v1 observed_at 로 저장) → F1b. S2 #7(legacy receipt 첫 실패 미재시도) → U0-c. S2 #8(내가 넣은 grain/episode_count 가 proposal key 를 바꿔 동일 proof 중복 행 + recorded_at 우선 reader 가 구 A 로 신 B 가림) → F1b(키 = proof identity, 두 필드는 저장만). S2 #9(replay oracle 이 production 의 1e-9 step snap 누락) → U0-c.
+- rejected(확인): 동일 stamp UNIQUE 충돌 없음 · legacy 재시작 중복 없음(PK+DO NOTHING) · 보호 lane 누락 없음(P0/P1 은 skip 전 실행) · sizing/risk 가 legacy 를 0 취급하지 않음(`project_heat` 전 포지션 합산) · 평균단가 LONG/SHORT 케이스 정확.
+- **라이브 calibration 저장소 probe(읽기 전용)**: `calibration_monotonicity 0행·calibration_transitions 0행·code_digest 이미 v2·observations 103행` → F1 migration 은 라이브에서 no-op, S1 #5/#6 라이브 미발현. **재기동 보류 사유 = U0-b S1 #3(ADD disposition seal 실패)·S0 #1** 이 새 코드로 라이브에 들어가므로 U0-c 착륙·회귀 후 재기동.
+- Desk 수정 `bc88491b`(A4 S0 #1 닫힘 경계 strict · 3m 481) 커밋, 데스크 재기동(`/api/observe?tf=3m` 200).
