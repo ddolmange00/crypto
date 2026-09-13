@@ -660,3 +660,112 @@ def test_the_series_identity_survives_a_change_in_the_observation(tmp_path) -> N
         estimates.close()
         flow.close()
         availability.close()
+
+
+class _Ticker:
+    """A virtual ``perf_counter`` so a budget test never has to actually sleep."""
+
+    def __init__(self) -> None:
+        self.value = 0.0
+
+    def __call__(self) -> float:
+        return self.value
+
+
+def test_the_budget_is_checked_before_an_evaluation_runs(tmp_path, monkeypatch) -> None:
+    """A6b #8: the wall budget was consulted only AFTER a score had already been computed.
+
+    astra burned five seconds inside the due query and the lane still went on to run a full
+    scoring pass before noticing it was over budget — so the ceiling was always "the budget plus
+    one evaluation", and under a slow store that one evaluation is the expensive one. A budget
+    bounds what the tick is ABOUT to do.
+    """
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        seed_open_interest(flow)
+        asyncio.run(scan.run_scan(tick()))
+        later = BASE + timedelta(days=2)
+
+        ticker = _Ticker()
+        monkeypatch.setattr(scan_module.time, "perf_counter", ticker)
+        real_due = estimates.due_evaluations
+
+        def slow_due(*args, **kwargs):
+            ticker.value += 5.0  # five seconds spent inside the query itself
+            return real_due(*args, **kwargs)
+
+        monkeypatch.setattr(estimates, "due_evaluations", slow_due)
+        attempted = []
+        real_score = scan._score_one_liquidation_estimate  # noqa: SLF001
+
+        def counting_score(store, flow_store, item, now):
+            attempted.append((item["estimate_id"], item["horizon_seconds"]))
+            return real_score(store, flow_store, item, now)
+
+        monkeypatch.setattr(scan, "_score_one_liquidation_estimate", counting_score)  # noqa: SLF001
+
+        assert scan._evaluate_due_liquidation_estimates(later) == 0  # noqa: SLF001
+        assert attempted == []
+        # The work is still owed — the budget deferred it, it did not drop it.
+        assert len(estimates.due_evaluations(
+            now=later, horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS, limit=64)) == 3
+    finally:
+        estimates.close()
+        flow.close()
+
+
+def test_a_burst_of_older_estimates_does_not_strand_any_of_them(tmp_path, monkeypatch) -> None:
+    """A6b #8 fairness, on the case an ordering can actually fix.
+
+    A burst of surfaces lands at once, each owing three scores. Every obligation that was due
+    must end up evaluated (or retired) within a bounded number of turns — none may be pushed
+    behind work that was not yet owed. Capacity is a separate question: a SUSTAINED inflow above
+    the per-turn ceiling grows the backlog by arithmetic, and no ordering changes that; the
+    ceiling itself is pinned by ``test_the_turn_still_stops_at_its_hard_ceiling``.
+    """
+    monkeypatch.setattr(scan_module, "_LIQUIDATION_EVALUATION_TIME_BUDGET_MS", 3_600_000.0)
+    scan, flow, estimates, _ = pipeline(tmp_path, sources=False)
+    try:
+        digests = []
+        for index in range(30):
+            moment = BASE - timedelta(days=3) + timedelta(minutes=index)
+            digests.append(
+                estimates.record(
+                    LiquidationEstimate(
+                        symbol="BTCUSDT", venue="binance_usdm", decision_at=moment, mark=64_000.0,
+                        cells=(synthetic_cell(moment),),
+                        assumptions={"coverage": {"atr_1h": 400.0}},
+                        policy_version=scan_module.LIQUIDATION_ESTIMATE_POLICY_VERSION,
+                        status=ESTIMATE_STATUS_ESTIMATED,
+                        reason="assumption_conditional_estimate",
+                    ),
+                    available_at=moment,
+                )
+            )
+        # After the store's own seal clock (BASE + 1s), or the surfaces are not yet knowable and
+        # their scores are not yet available — both correct, and both make the queue look empty.
+        now = BASE + timedelta(minutes=1)
+        owed = len(digests) * len(DEFAULT_EVALUATION_HORIZONS_SECONDS)
+        turns = 0
+        while estimates.due_evaluations(
+            now=now, horizons_seconds=DEFAULT_EVALUATION_HORIZONS_SECONDS, limit=256
+        ):
+            scan._evaluate_due_liquidation_estimates(now)  # noqa: SLF001
+            turns += 1
+            assert turns <= 5, "the burst is not draining"
+        scores = estimates.evaluations("BTCUSDT", as_of=now, limit=owed + 10)
+        assert len(scores) == owed
+        # EVERY estimate got all three horizons — not the oldest few at the expense of the rest.
+        by_estimate: dict = {}
+        for row in scores:
+            by_estimate.setdefault(row["estimate_id"], set()).add(row["horizon_seconds"])
+        assert set(by_estimate) == set(digests)
+        assert all(
+            horizons == set(DEFAULT_EVALUATION_HORIZONS_SECONDS)
+            for horizons in by_estimate.values()
+        )
+        # 90 obligations at a 64 ceiling is two turns, not thirty.
+        assert turns == 2, turns
+    finally:
+        estimates.close()
+        flow.close()

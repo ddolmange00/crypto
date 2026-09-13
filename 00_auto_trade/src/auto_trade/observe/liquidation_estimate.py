@@ -43,7 +43,10 @@ from auto_trade.observe.models import CandleBar, LiquidationPrint
 #: Bumped whenever the ESTIMATOR's shape changes (not when a coefficient is re-fit — that is
 #: the prior version). Stamped into the metric identity's ``method_version`` so a surface built
 #: by a different algorithm can never silently continue an older series.
-LIQUIDATION_ESTIMATE_POLICY_VERSION = "liquidation_estimate_v1"
+#: ``v2`` (A6b, 2026-09-13): consumption became CHRONOLOGICAL and the post-hoc score moved onto
+#: the REMAINING distribution. Both are shape changes, so a v1 surface and a v2 surface are
+#: different claims and must not continue one series — which is exactly what this constant is for.
+LIQUIDATION_ESTIMATE_POLICY_VERSION = "liquidation_estimate_v2"
 
 #: The metric name the durable series and the Desk both key on. ``auto_trade`` (not a vendor)
 #: is the provider, so a vendor model and this estimate can never collapse into one series.
@@ -466,8 +469,10 @@ class LiquidationEstimatePolicy:
                     "proportional_to_the_share_of_open_interest_that_closed"
                 ),
                 "realized_force_order_prints": (
-                    "spent_on_the_bin_that_contains_the_print_split_by_remaining"
+                    "spent_chronologically_on_the_bin_that_contains_the_print_"
+                    "split_over_what_stood_at_the_print_time"
                 ),
+                "ordering": "inflow_reduction_and_consumption_applied_in_source_time_order",
                 # R1 §1.6's crossed_fraction term needs the bar range a cell saw AFTER it was
                 # created. This surface is REBUILT from the window every tick, so a cell has no
                 # post-creation range to measure against; applying the window's whole range would
@@ -502,6 +507,28 @@ def decay_factor(age_seconds: float, half_life_seconds: float) -> float:
         return 1.0
     tau = half_life / math.log(2.0)
     return math.exp(-float(age_seconds) / tau)
+
+
+def _spend_over_standing(standing: Mapping[object, float], amount: float) -> dict:
+    """Split ONE realized print across what each cell of its bin still stands at (R1 §1.6).
+
+    The split is proportional to what each cell still holds and capped at that holding, so a
+    print can neither be spent twice nor drive a cell past empty. ``standing`` is keyed by
+    whatever the caller uses to identify a cell (an accumulator key while the surface is being
+    built, a list index once it is a tuple of cells) — the rule is the same either way, and it
+    lives here once so the two call sites cannot drift apart.
+    """
+    total = float(amount)
+    if not math.isfinite(total) or total <= 0:
+        return {}
+    pool = math.fsum(value for value in standing.values() if value > 0)
+    if pool <= 0:
+        return {}
+    return {
+        key: min(value, total * (value / pool))
+        for key, value in standing.items()
+        if value > 0
+    }
 
 
 def _sigmoid(value: float) -> float:
@@ -1000,6 +1027,7 @@ def estimate_liquidation_distribution(
         "reduction_notional": 0.0,
         "revaluation_notional": 0.0,
         "liquidation_prints_in_window": len(prints_in_window),
+        "liquidation_prints_spent": 0,
         "consumed_notional": 0.0,
     }
     if bracket_table is None:
@@ -1063,15 +1091,50 @@ def estimate_liquidation_distribution(
     weighted = prior.weighted_levels()
     # key -> [expected, informed_notional, decayed_notional, raw_notional]
     accumulator: dict = {}
+    # key -> notional a REALIZED print has already removed. Kept beside the accumulator rather
+    # than inside them so the confidence ratios (informed / decayed / raw) stay untouched by
+    # consumption: what was liquidated says nothing about how well the flow prior read it.
+    consumed: dict = {}
     reduction_notional = 0.0
     revaluation_notional = 0.0
     steps_attributed = 0
     steps_reduced = 0
     steps_direction_informed = 0
+    prints_spent = 0
 
-    for (previous_at, previous_oi, previous_mark), (moment, open_interest, step_mark) in zip(
-        samples, samples[1:]
-    ):
+    # ONE chronological timeline (A6b #2). Summing every inflow first and only then spending the
+    # prints threw the print's own clock away: astra's 11:54 print consumed inventory attributed
+    # at 12:00 — positions that did not exist when it fired — and the surface fell 10,000 ->
+    # 9,333.33 on a step that had not happened yet. Walking inflow, reduction and consumption in
+    # SOURCE-TIME order makes "a print may only consume what stood at the print's timestamp" a
+    # property of the traversal instead of a promise. Ties put the STEP first: inventory
+    # attributed at the same instant did stand when the print fired, so it is consumable.
+    timeline = [
+        (moment, 0, (previous_oi, previous_mark, moment, open_interest, step_mark))
+        for (previous_at, previous_oi, previous_mark), (moment, open_interest, step_mark)
+        in zip(samples, samples[1:])
+    ]
+    timeline.extend((item.event_time, 1, item) for item in prints_in_window)
+    timeline.sort(key=lambda entry: (entry[0], entry[1]))
+
+    for _event_at, kind, payload in timeline:
+        if kind == 1:
+            # R1 §1.6's realized-print term, applied where the clock information still exists.
+            item = payload
+            side = SIDE_LONG_LIQ if item.liquidated_side == "long" else SIDE_SHORT_LIQ
+            landed = bin_index(item.price)
+            standing = {
+                key: max(0.0, accumulator[key][0] - consumed.get(key, 0.0))
+                for key in accumulator
+                if key[0] == side and key[1] == landed
+            }
+            spent = _spend_over_standing(standing, item.notional_usdt)
+            for key, amount in spent.items():
+                consumed[key] = consumed.get(key, 0.0) + amount
+            if spent:
+                prints_spent += 1
+            continue
+        previous_oi, previous_mark, moment, open_interest, step_mark = payload
         base_coverage["steps_total"] += 1
         if previous_oi <= 0:
             continue
@@ -1097,6 +1160,10 @@ def estimate_liquidation_distribution(
             for row in accumulator.values():
                 for slot in range(len(row)):
                     row[slot] *= survival
+            # The consumed share scales with the claim it belongs to, so ``remaining`` shrinks by
+            # exactly ``survival`` and ``consumed <= expected`` survives every reduction.
+            for key in consumed:
+                consumed[key] *= survival
             continue
         # NEW notional = the quantity that actually appeared, valued at the mark that stood
         # beside it (the entry price of the hypothetical positions this step stands for).
@@ -1164,7 +1231,8 @@ def estimate_liquidation_distribution(
     peak = max(row[0] for row in accumulator.values())
     floor = peak * effective_policy.min_cell_fraction_of_peak
     cells = []
-    for (side, index, bucket_name), row in sorted(accumulator.items(), key=lambda item: item[0][1]):
+    for key, row in sorted(accumulator.items(), key=lambda item: item[0][1]):
+        side, index, bucket_name = key
         expected, informed_notional, decayed_notional, raw_notional = row
         if expected <= 0 or expected < floor:
             continue
@@ -1177,6 +1245,7 @@ def estimate_liquidation_distribution(
         informed_share = informed_notional / expected if expected > 0 else 0.0
         freshness = decayed_notional / raw_notional if raw_notional > 0 else 0.0
         confidence = max(0.0, min(1.0, informed_share * freshness))
+        spent = min(consumed.get(key, 0.0), expected)
         cells.append(
             LiquidationCell(
                 venue=venue, symbol=normalized, side=side,
@@ -1184,30 +1253,13 @@ def estimate_liquidation_distribution(
                 expected_notional=expected, confidence=confidence,
                 created_at=cutoff, available_at=sealed_at, asof_decision_time=cutoff,
                 source_receipt_ids=receipts, decay_half_life_seconds=half_life,
+                consumed_notional=spent,
+                status=CELL_STATUS_CONSUMED if spent >= expected - 1e-9 else CELL_STATUS_OPEN,
             )
         )
     if not cells:
         return _refusal(normalized, venue, cutoff, "every_cell_below_pruning_floor", assumptions, mark=mark_price)
-    if prints_in_window:
-        # R1 §1.6's realized-print term, on the production path. Ageing is a no-op here
-        # (``from_at == to_at``) because every attributed step was already decayed to the decision
-        # instant above — this call is the CONSUMPTION half only, and each print is spent on the
-        # bin that contains it rather than on the surface at large.
-        cells = list(
-            apply_decay_and_consumption(
-                tuple(cells),
-                from_at=cutoff,
-                to_at=cutoff,
-                observed_prints=tuple(
-                    (
-                        SIDE_LONG_LIQ if item.liquidated_side == "long" else SIDE_SHORT_LIQ,
-                        item.price,
-                        item.notional_usdt,
-                    )
-                    for item in prints_in_window
-                ),
-            )
-        )
+    assumptions["coverage"]["liquidation_prints_spent"] = prints_spent
     assumptions["coverage"]["consumed_notional"] = math.fsum(
         cell.consumed_notional for cell in cells
     )
@@ -1254,6 +1306,14 @@ def apply_decay_and_consumption(
     contains it, in proportion to what each still holds, so one print can never be spent twice —
     and the term is independent of ``price_low``/``price_high``, because a realized print IS the
     evidence of a traversal and does not need a bar range to be believed.
+
+    SCOPE. This is R1 §1.6 for a surface that PERSISTS and is updated incrementally: it ages a
+    cell across a window and reads a bar range it saw after it was created. The production
+    estimator rebuilds its surface from the attribution window every tick, so it cannot use
+    either of those terms honestly (a rebuilt cell has no post-creation bar range) and applies
+    the print term chronologically inside its own walk instead — through the same
+    :func:`_spend_over_standing` rule, so the split has exactly one implementation. There is
+    therefore no production caller of THIS function today; see the U5c report.
     """
     start = _aware(from_at, "from_at")
     end = _aware(to_at, "to_at")
@@ -1287,20 +1347,17 @@ def apply_decay_and_consumption(
         consumed = min(cell.consumed_notional * factor, expected)
         aged.append((cell, expected, consumed))
 
-    # Proportional split of each print over the cells of its side whose bin contains its price.
+    # Proportional split of each print over the cells of its side whose bin contains its price,
+    # through the one shared rule (:func:`_spend_over_standing`).
     observed_share = [0.0] * len(aged)
     for side, price, amount in prints:
-        targets = [
-            index
-            for index, (cell, _expected, _consumed) in enumerate(aged)
+        standing = {
+            index: max(0.0, expected - consumed)
+            for index, (cell, expected, consumed) in enumerate(aged)
             if cell.side == side and cell.price_bin_low <= price <= cell.price_bin_high
-        ]
-        pool = math.fsum(max(0.0, aged[index][1] - aged[index][2]) for index in targets)
-        if pool <= 0:
-            continue
-        for index in targets:
-            remaining = max(0.0, aged[index][1] - aged[index][2])
-            observed_share[index] += amount * (remaining / pool)
+        }
+        for index, share in _spend_over_standing(standing, amount).items():
+            observed_share[index] += share
 
     result = []
     for index, (cell, expected, consumed) in enumerate(aged):
@@ -1356,6 +1413,10 @@ class LiquidationEstimateEvaluation:
     price_err_atr_median: Optional[float]
     brier: Optional[float]
     sampling_saturation: Optional[float]
+    #: How many of the sealed surface's cells were still STANDING when it was scored. A capture
+    #: ratio of 0 reads very differently at 12 live cells than at 0, and without this the reader
+    #: cannot tell "the model was wrong" from "the surface had already been emptied".
+    cells_scored: Optional[int] = None
     denominator_basis: str = FORCE_ORDER_DENOMINATOR_BASIS
 
     def payload(self) -> dict:
@@ -1375,6 +1436,8 @@ class LiquidationEstimateEvaluation:
             "price_err_atr_median": self.price_err_atr_median,
             "brier": self.brier,
             "sampling_saturation": self.sampling_saturation,
+            "cells_scored": self.cells_scored,
+            "scored_distribution": "remaining_notional_after_decay_and_consumption",
             "denominator_basis": self.denominator_basis,
             "prints_lower_bound": self.prints_observed,
             "prints_upper_bound": None,
@@ -1417,6 +1480,10 @@ def evaluate_liquidation_estimate(
       — a print outside the window is not evidence about this estimate. The caller's store read
       separately enforces ``available_at <= evaluated_at`` (the knowledge clock), which is the
       half this pure function cannot see.
+
+    The scored distribution is the surface's REMAINING notional, cell for cell the same numbers
+    :meth:`LiquidationEstimate.heatmap_value` draws (A6b #3). A cell the sealed surface had
+    already consumed to zero is not on the screen and is not in the score.
     """
     if isinstance(horizon_seconds, bool) or not isinstance(horizon_seconds, int) or horizon_seconds <= 0:
         raise ValueError("horizon_seconds must be a positive integer")
@@ -1435,7 +1502,12 @@ def evaluate_liquidation_estimate(
             raise ValueError("evaluation print lies outside the estimate horizon")
         rows.append(item)
 
-    cells = estimate.cells
+    # The surface that was actually STANDING at the seal — the same numbers the heat map draws
+    # (A6b #3). Scoring the gross distribution graded predictions the surface had already
+    # withdrawn: astra's cell A (gross 100, consumed 100) drew as 0 yet scored capture=1,
+    # precision=1, recall=1, error=0 on a future print inside it. A cluster the market already
+    # emptied is not a prediction that a later print can confirm.
+    cells = tuple(cell for cell in estimate.cells if cell.remaining_notional > 0)
     prints_notional = math.fsum(item.notional_usdt for item in rows)
     by_side = {SIDE_LONG_LIQ: [], SIDE_SHORT_LIQ: []}
     for cell in cells:
@@ -1455,7 +1527,7 @@ def evaluate_liquidation_estimate(
             nearest = min(abs(item.price - cell.price_bin_mid) for cell in by_side[side])
             errors.append(nearest / float(atr_1h))
 
-    ranked = sorted(cells, key=lambda cell: cell.expected_notional, reverse=True)[:topk]
+    ranked = sorted(cells, key=lambda cell: cell.remaining_notional, reverse=True)[:topk]
     top_hits = sum(1 for cell in ranked if id(cell) in hit_cells)
     topk_precision = top_hits / len(ranked) if ranked else None
     topk_recall = None
@@ -1469,13 +1541,13 @@ def evaluate_liquidation_estimate(
 
     brier = None
     if cells:
-        peak = max(cell.expected_notional for cell in cells)
+        peak = max(cell.remaining_notional for cell in cells)
         if peak > 0:
             # Declared intensity mapping (unverified initial): a cell's predicted probability of
             # carrying at least one print is its share of the largest cell. It is a RANKING made
             # comparable, not a calibrated probability, and the Brier score reads accordingly.
             brier = math.fsum(
-                (cell.expected_notional / peak - (1.0 if id(cell) in hit_cells else 0.0)) ** 2
+                (cell.remaining_notional / peak - (1.0 if id(cell) in hit_cells else 0.0)) ** 2
                 for cell in cells
             ) / len(cells)
 
@@ -1494,6 +1566,7 @@ def evaluate_liquidation_estimate(
         topk_recall=topk_recall,
         price_err_atr_median=_median(errors),
         brier=brier,
+        cells_scored=len(cells),
         sampling_saturation=(
             len(rows) / (horizon_seconds * FORCE_ORDER_MAX_PRINTS_PER_SECOND)
             if horizon_seconds > 0 else None

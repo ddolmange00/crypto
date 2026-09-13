@@ -27,7 +27,9 @@ from auto_trade.observe.liquidation_estimate import (
     SIDE_SHORT_LIQ,
     LeverageBucket,
     LeveragePrior,
+    LIQUIDATION_ESTIMATE_POLICY_VERSION,
     LiquidationCell,
+    LiquidationEstimate,
     MaintenanceBracketTable,
     MaintenanceBracketTier,
     apply_decay_and_consumption,
@@ -242,16 +244,18 @@ def test_two_open_interest_trajectories_leave_different_inventory():
 
 
 def test_a_realized_print_empties_the_cluster_it_landed_in():
-    """A6 #2, second half: ``apply_decay_and_consumption`` now has a production caller.
+    """A6 #2, second half: the realized-print term runs on the production path.
 
     A print inside a cell's bin spends against THAT cell; one far from every bin spends nothing,
-    so a quiet tape and an emptied wall never look the same on the screen.
+    so a quiet tape and an emptied wall never look the same on the screen. The print here lands
+    AFTER the inflow it spends against — the other order is its own test below (A6b #2).
     """
-    baseline = _trajectory([(1000.0, 100.0), (1100.0, 100.0)])
+    trajectory = [(1000.0, 100.0), (1100.0, 100.0), (1100.0, 100.0)]
+    baseline = _trajectory(trajectory)
     assert baseline.cells
     target = max(baseline.cells, key=lambda item: item.expected_notional)
     hit = _trajectory(
-        [(1000.0, 100.0), (1100.0, 100.0)],
+        trajectory,
         prints=(
             LiquidationPrint(
                 symbol="BTCUSDT", event_time_ms=int((NOW - timedelta(minutes=1)).timestamp() * 1000),
@@ -274,10 +278,10 @@ def test_a_realized_print_empties_the_cluster_it_landed_in():
 def test_a_print_before_the_attribution_window_is_not_spent_on_this_surface():
     """Point-in-time on the print clock too: an old print already spent itself on an old tick."""
     window = DEFAULT_LIQUIDATION_ESTIMATE_POLICY.attribution_window_seconds
-    baseline = _trajectory([(1000.0, 100.0), (1100.0, 100.0)])
+    baseline = _trajectory([(1000.0, 100.0), (1100.0, 100.0), (1100.0, 100.0)])
     target = max(baseline.cells, key=lambda item: item.expected_notional)
     stale = _trajectory(
-        [(1000.0, 100.0), (1100.0, 100.0)],
+        [(1000.0, 100.0), (1100.0, 100.0), (1100.0, 100.0)],
         prints=(
             LiquidationPrint(
                 symbol="BTCUSDT",
@@ -303,6 +307,105 @@ def test_falling_open_interest_produces_a_reduction_not_a_cluster():
     assert result.reason == "open_interest_only_fell_in_window"
     assert result.cells == ()
     assert result.assumptions["coverage"]["reduction_notional"] > 0
+
+
+# -- (a4) A6b #2: consumption obeys the clock --------------------------------
+
+
+def _print_at(moment, price, *, side=SIDE_LONG_LIQ, notional=None, digest="p"):
+    """One realized print stamped at ``moment``; ``notional`` is price x quantity."""
+    quantity = 1.0 if notional is None else float(notional) / float(price)
+    return LiquidationPrint(
+        symbol="BTCUSDT", event_time_ms=int(moment.timestamp() * 1000), received_at=NOW,
+        side="SELL" if side == SIDE_LONG_LIQ else "BUY",
+        price=price, quantity=quantity, payload_digest=digest,
+    )
+
+
+def test_a_print_cannot_consume_inventory_that_did_not_exist_yet():
+    """A6b #2, astra's repro: price 100, OI 11:50=1000 -> 11:55=1000 -> 12:00=1100.
+
+    Every inflow used to be summed BEFORE any print was spent, so the print's own clock was
+    thrown away and an 11:54 print emptied a cluster attributed at 12:00 — it liquidated
+    positions that had not been opened yet, and the surface fell 10,000 -> 9,333.33 on it.
+    """
+    trajectory = [(1000.0, 100.0), (1000.0, 100.0), (1100.0, 100.0)]
+    baseline = _trajectory(trajectory)
+    assert baseline.total_expected_notional == pytest.approx(10_000.0)
+    target = max(baseline.cells, key=lambda item: item.expected_notional)
+
+    # 11:54 — one minute BEFORE the 11:55 sample and six before the 12:00 inflow.
+    early = _trajectory(
+        trajectory,
+        prints=(_print_at(NOW - timedelta(minutes=6), target.price_bin_mid,
+                          side=target.side, digest="early"),),
+    )
+    assert early.total_remaining_notional == pytest.approx(10_000.0)
+    assert early.assumptions["coverage"]["consumed_notional"] == 0.0
+    assert early.assumptions["coverage"]["liquidation_prints_in_window"] == 1
+    assert early.assumptions["coverage"]["liquidation_prints_spent"] == 0
+
+    # The same print at the instant the inventory appears DOES consume: inventory attributed at
+    # a timestamp did stand at that timestamp, so a tie is consumable.
+    same = _trajectory(
+        trajectory,
+        prints=(_print_at(NOW, target.price_bin_mid, side=target.side, digest="same"),),
+    )
+    assert same.total_remaining_notional < 10_000.0
+    assert same.assumptions["coverage"]["liquidation_prints_spent"] == 1
+
+
+def test_consumption_is_ordered_against_the_inflow_that_preceded_it():
+    """Two prints, identical except for their clock: only the later one finds inventory."""
+    trajectory = [(1000.0, 100.0), (1100.0, 100.0), (1100.0, 100.0)]
+    target = max(_trajectory(trajectory).cells, key=lambda item: item.expected_notional)
+    before = _trajectory(
+        trajectory,
+        prints=(_print_at(NOW - timedelta(minutes=8), target.price_bin_mid,
+                          side=target.side, digest="before"),),
+    )
+    after = _trajectory(
+        trajectory,
+        prints=(_print_at(NOW - timedelta(minutes=2), target.price_bin_mid,
+                          side=target.side, digest="after"),),
+    )
+    assert before.assumptions["coverage"]["liquidation_prints_spent"] == 0
+    assert after.assumptions["coverage"]["liquidation_prints_spent"] == 1
+    assert before.total_remaining_notional > after.total_remaining_notional
+
+
+def test_a_reduction_after_a_consumption_scales_the_consumed_share_with_the_claim():
+    """An OI reduction shrinks the whole attributed claim, consumed part included.
+
+    Two identical windows — same sample instants, same inflow, same print — differing only in
+    whether the last step gives 50 of the 1100 contracts back. Scaling only the gross side would
+    leave ``remaining`` short by the consumed slice and make a reduction look bigger than it was;
+    scaling both keeps ``remaining`` shrinking by exactly ``survival`` and the cell invariant
+    (``consumed <= expected``) true without relying on the constructor's cap to hide it.
+    """
+    kept = [(1000.0, 100.0), (1100.0, 100.0), (1100.0, 100.0)]
+    given_back = [(1000.0, 100.0), (1100.0, 100.0), (1050.0, 100.0)]
+    target = max(_trajectory(kept).cells, key=lambda item: item.expected_notional)
+    spend = (_print_at(NOW - timedelta(minutes=4), target.price_bin_mid,
+                       side=target.side, notional=200.0, digest="mid"),)
+    before = _trajectory(kept, prints=spend)
+    after = _trajectory(given_back, prints=spend)
+
+    survival = 1.0 - 50.0 / 1100.0
+    assert before.assumptions["coverage"]["steps_reduced"] == 0
+    assert after.assumptions["coverage"]["steps_reduced"] == 1
+    assert before.assumptions["coverage"]["liquidation_prints_spent"] == 1
+    assert after.assumptions["coverage"]["liquidation_prints_spent"] == 1
+    consumed_before = before.assumptions["coverage"]["consumed_notional"]
+    consumed_after = after.assumptions["coverage"]["consumed_notional"]
+    assert consumed_before > 0.0
+    assert consumed_after == pytest.approx(consumed_before * survival)
+    assert after.total_remaining_notional == pytest.approx(
+        before.total_remaining_notional * survival
+    )
+    for cell in after.cells:
+        assert cell.consumed_notional <= cell.expected_notional + 1e-9
+        assert cell.remaining_notional >= 0.0
 
 
 # -- (b) leverage prior: weights sum to 1, grid is validated ------------------
@@ -669,6 +772,114 @@ def liquidation_print(minutes: float, price: float, side: str = "SELL",
         received_at=NOW + timedelta(minutes=minutes), side=side, price=price,
         quantity=quantity, payload_digest=f"p-{minutes}-{price}-{side}",
     )
+
+
+def test_the_score_reads_the_same_distribution_the_heatmap_draws():
+    """A6b #3, astra's repro: A [90,92] gross/consumed 100/100, B [94,96] 50/0, print at 91.
+
+    The heat map drew ``[0, 50]`` while the score reported capture=1, precision=1, recall=1,
+    error=0 and Brier=.125 — a perfect grade for a wall the surface had already withdrawn. A
+    cluster consumed to zero is not on the screen and is not a prediction a later print confirms.
+    """
+    def sealed_cell(low, high, gross, spent):
+        return LiquidationCell(
+            venue="binance_usdm", symbol="BTCUSDT", side=SIDE_LONG_LIQ,
+            price_bin_low=low, price_bin_high=high, leverage_bucket="mid_10_25x",
+            expected_notional=gross, confidence=0.5, created_at=NOW, available_at=NOW,
+            asof_decision_time=NOW, source_receipt_ids=(), decay_half_life_seconds=28800.0,
+            consumed_notional=spent,
+            status=CELL_STATUS_CONSUMED if spent >= gross else "open",
+        )
+
+    sealed = LiquidationEstimate(
+        symbol="BTCUSDT", venue="binance_usdm", decision_at=NOW, mark=95.0,
+        cells=(sealed_cell(90.0, 92.0, 100.0, 100.0), sealed_cell(94.0, 96.0, 50.0, 0.0)),
+        assumptions={"coverage": {}}, policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
+        status=ESTIMATE_STATUS_ESTIMATED, reason="assumption_conditional_estimate",
+    )
+    assert sealed.heatmap_value()["amounts"][0] == [0.0, 50.0]
+
+    inside_a = LiquidationPrint(
+        symbol="BTCUSDT", event_time_ms=int((NOW + timedelta(minutes=10)).timestamp() * 1000),
+        received_at=NOW, side="SELL", price=91.0, quantity=1.0, payload_digest="future",
+    )
+    score = evaluate_liquidation_estimate(
+        sealed, (inside_a,), horizon_seconds=3600, evaluated_at=NOW + timedelta(hours=1),
+        atr_1h=2.0, topk=1,
+    )
+    assert score.capture_ratio == 0.0
+    assert score.captured_notional == 0.0
+    assert score.topk_precision == 0.0
+    assert score.topk_recall == 0.0
+    # The nearest STANDING cell is B (mid 95), four away, two ATRs.
+    assert score.price_err_atr_median == pytest.approx(2.0)
+    assert score.brier == pytest.approx(1.0)
+    assert score.cells_scored == 1
+    assert score.payload()["scored_distribution"].startswith("remaining_notional")
+
+
+def test_top_k_ranks_on_what_is_left_not_on_what_the_cell_once_held():
+    """Filtering the dead cells out is not enough — the RANKING has to move too.
+
+    X once held 100 and has 10 left; Y holds all 50 of its 50. On the screen Y is the bigger
+    wall, so top-1 is Y. Ranking on gross would keep pointing at X and score a print inside Y as
+    a miss, which is the same gross-vs-remaining mismatch as A6b #3 one level down.
+    """
+    def graded(low, high, gross, spent):
+        return LiquidationCell(
+            venue="binance_usdm", symbol="BTCUSDT", side=SIDE_LONG_LIQ,
+            price_bin_low=low, price_bin_high=high, leverage_bucket="mid_10_25x",
+            expected_notional=gross, confidence=0.5, created_at=NOW, available_at=NOW,
+            asof_decision_time=NOW, source_receipt_ids=(), decay_half_life_seconds=28800.0,
+            consumed_notional=spent,
+        )
+
+    sealed = LiquidationEstimate(
+        symbol="BTCUSDT", venue="binance_usdm", decision_at=NOW, mark=95.0,
+        cells=(graded(90.0, 92.0, 100.0, 90.0), graded(94.0, 96.0, 50.0, 0.0)),
+        assumptions={"coverage": {}}, policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
+        status=ESTIMATE_STATUS_ESTIMATED, reason="assumption_conditional_estimate",
+    )
+    assert sealed.heatmap_value()["amounts"][0] == [10.0, 50.0]
+    inside_y = LiquidationPrint(
+        symbol="BTCUSDT", event_time_ms=int((NOW + timedelta(minutes=10)).timestamp() * 1000),
+        received_at=NOW, side="SELL", price=95.0, quantity=1.0, payload_digest="in-y",
+    )
+    score = evaluate_liquidation_estimate(
+        sealed, (inside_y,), horizon_seconds=3600, evaluated_at=NOW + timedelta(hours=1),
+        topk=1,
+    )
+    assert score.cells_scored == 2
+    assert score.capture_ratio == 1.0
+    # Top-1 is the cell with the most LEFT, and the print landed in it.
+    assert score.topk_precision == 1.0
+    assert score.topk_recall == 1.0
+
+
+def test_a_print_inside_a_still_standing_cell_is_still_captured():
+    """The other half of the guard: scoring the remaining surface must not blind the score."""
+    live = LiquidationCell(
+        venue="binance_usdm", symbol="BTCUSDT", side=SIDE_LONG_LIQ,
+        price_bin_low=94.0, price_bin_high=96.0, leverage_bucket="mid_10_25x",
+        expected_notional=50.0, confidence=0.5, created_at=NOW, available_at=NOW,
+        asof_decision_time=NOW, source_receipt_ids=(), decay_half_life_seconds=28800.0,
+    )
+    sealed = LiquidationEstimate(
+        symbol="BTCUSDT", venue="binance_usdm", decision_at=NOW, mark=95.0, cells=(live,),
+        assumptions={"coverage": {}}, policy_version=LIQUIDATION_ESTIMATE_POLICY_VERSION,
+        status=ESTIMATE_STATUS_ESTIMATED, reason="assumption_conditional_estimate",
+    )
+    hit = LiquidationPrint(
+        symbol="BTCUSDT", event_time_ms=int((NOW + timedelta(minutes=10)).timestamp() * 1000),
+        received_at=NOW, side="SELL", price=95.0, quantity=1.0, payload_digest="hit",
+    )
+    score = evaluate_liquidation_estimate(
+        sealed, (hit,), horizon_seconds=3600, evaluated_at=NOW + timedelta(hours=1),
+        atr_1h=2.0, topk=1,
+    )
+    assert score.capture_ratio == 1.0
+    assert score.topk_precision == 1.0
+    assert score.cells_scored == 1
 
 
 def test_an_estimate_cannot_be_scored_before_its_horizon_closes():

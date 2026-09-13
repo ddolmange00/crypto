@@ -2686,15 +2686,19 @@ class ScanPipeline:
                 # no progress left to make now.
                 break
             for item in fresh:
-                seen.add((item["estimate_id"], item["horizon_seconds"]))
-                if self._score_one_liquidation_estimate(store, flow_store, item, now):
-                    written += 1
+                # BEFORE, not after (A6b #8). Checking the budget only once a score had already
+                # run meant the lane always spent one more evaluation than it was allowed to —
+                # astra burned 5 s inside the due query and the lane still went on to run a full
+                # scoring pass before noticing. The budget bounds what the tick is ABOUT to do.
                 if (
                     (time.perf_counter() - started) * 1000.0
                     >= _LIQUIDATION_EVALUATION_TIME_BUDGET_MS
                     or len(seen) >= _LIQUIDATION_EVALUATION_MAX_PER_TURN
                 ):
                     return written
+                seen.add((item["estimate_id"], item["horizon_seconds"]))
+                if self._score_one_liquidation_estimate(store, flow_store, item, now):
+                    written += 1
         return written
 
     def _score_one_liquidation_estimate(self, store, flow_store, item: dict, now: datetime) -> bool:

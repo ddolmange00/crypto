@@ -994,8 +994,18 @@ def _liquidation_estimate_read_model_uncached(symbol: str, *, as_of: datetime | 
             "declaration": assumptions.get("declaration") if isinstance(assumptions, dict) else None,
         })
         scores = store.evaluations(symbol, as_of=cutoff, limit=120)
+        # Every datetime the store hands back has to become a string here — the payload is
+        # JSON-serialized. ``available_at`` (the score's physical write clock, U5c) is NULL only
+        # for rows written before that column existed.
         result["evaluations"] = [
-            {**row, "evaluated_at": row["evaluated_at"].isoformat()} for row in scores
+            {
+                **row,
+                "evaluated_at": row["evaluated_at"].isoformat(),
+                "available_at": (
+                    None if row.get("available_at") is None else row["available_at"].isoformat()
+                ),
+            }
+            for row in scores
         ]
         # One line per horizon: how many sealed surfaces have been scored and what the sample
         # says so far. Averages over a handful of scores are reported WITH their n, because a

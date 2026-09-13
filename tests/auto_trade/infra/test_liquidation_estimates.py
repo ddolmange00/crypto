@@ -292,13 +292,27 @@ def test_a_repeatedly_failing_score_is_retired_from_the_due_queue(store):
         now=later, horizons_seconds=(3600, 14400), limit=8)] == [digest]
 
 
-def test_a_score_that_finally_succeeds_clears_its_failure_ledger_row(store):
+def test_a_score_that_finally_succeeds_leaves_its_failure_receipts_standing(store):
+    """A6b #4: a past attempt is a FACT, and a later success does not un-happen it.
+
+    U5b deleted the ledger row on success, which is the in-place mutation the append-only
+    receipts exist to stop. The pair leaves the queue because it now has a score, and the reader
+    is told ``scored`` so "retired and still broken" stays distinguishable from "retired, fixed".
+    """
     store.clock["now"] = NOW + timedelta(seconds=1)
     digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
     store.record_evaluation_failure(digest, 3600, reason="transient", at=NOW + timedelta(days=1))
-    assert store.evaluation_failure(digest, 3600)["attempts"] == 1
-    assert store.record_evaluation(evaluation(digest)) is True
-    assert store.evaluation_failure(digest, 3600) is None
+    ledger = store.evaluation_failure(digest, 3600)
+    assert ledger["attempts"] == 1 and ledger["scored"] is False
+
+    store.clock["now"] = NOW + timedelta(days=1)
+    assert store.record_evaluation(evaluation(digest, at=NOW + timedelta(days=1))) is True
+    after = store.evaluation_failure(digest, 3600)
+    assert after["attempts"] == 1          # the receipt survives
+    assert after["scored"] is True         # and the reader can see it was resolved
+    assert store.due_evaluations(
+        now=NOW + timedelta(days=2), horizons_seconds=(3600,), limit=8
+    ) == []
 
 
 # -- A6 #8: the ATR the surface was built with travels with the due row ------
@@ -335,6 +349,171 @@ def test_pruning_removes_the_failure_ledger_with_its_surface(store):
     store.record_evaluation_failure(digest, 3600, reason="boom", at=NOW + timedelta(days=1))
     assert store.prune(NOW + timedelta(days=1)) == 1
     assert store.evaluation_failure(digest, 3600) is None
+
+
+# -- A6b #4: the failure ledger and the scores both carry a physical clock ---
+
+
+def test_the_failure_ledger_answers_for_a_past_instant_instead_of_rewriting_it(store):
+    """A6b #4 repro: 1 pending at 13:00 -> three failures at 15:00 -> 13:00 now shows 0.
+
+    A counter that is overwritten in place has no past: adding a time filter to it could not
+    reconstruct the attempts, because the attempts were never rows. Append-only receipts with
+    their own ``available_at`` make "what did the queue hold at 13:00" answerable.
+    """
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
+    one = NOW + timedelta(hours=1)     # the "13:00" reader
+    three = NOW + timedelta(hours=3)   # the "15:00" writer
+
+    def pending(as_of):
+        return len(store.due_evaluations(
+            now=as_of, horizons_seconds=(3600,), limit=8))
+
+    assert pending(one) == 1
+    store.clock["now"] = three
+    for attempt in range(1, _EVALUATION_MAX_ATTEMPTS + 1):
+        assert store.record_evaluation_failure(
+            digest, 3600, reason="boom-%d" % attempt, at=three
+        ) == attempt
+    # Retired from NOW on ...
+    assert pending(three + timedelta(seconds=1)) == 0
+    # ... but 13:00 still held one pending, because at 13:00 none of those attempts existed.
+    assert pending(one) == 1
+    assert store.evaluation_failure(digest, 3600, as_of=one) is None
+    assert store.evaluation_failure(digest, 3600, as_of=three)["attempts"] == _EVALUATION_MAX_ATTEMPTS
+
+
+def test_a_backwards_failure_clock_is_refused_rather_than_written(store):
+    """The other half: a caller handing back an earlier clock is a fault, not a late arrival."""
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
+    store.clock["now"] = NOW + timedelta(hours=3)
+    store.record_evaluation_failure(digest, 3600, reason="first", at=NOW + timedelta(hours=3))
+    store.clock["now"] = NOW + timedelta(hours=1)
+    with pytest.raises(ValueError, match="regressed"):
+        store.record_evaluation_failure(digest, 3600, reason="rewind", at=NOW + timedelta(hours=1))
+    # Nothing was written, so the count is untouched.
+    assert store.evaluation_failure(digest, 3600)["attempts"] == 1
+
+
+def test_a_score_is_invisible_before_the_instant_it_was_physically_written(store):
+    """A6b #4: sealed 12:00, stored 15:00 claiming ``evaluated_at=13:00`` — invisible at 13:00.
+
+    ``evaluated_at`` is what a score SPEAKS FOR; ``available_at`` is when the process could first
+    answer for it. Without the second clock a score written two hours later was already visible
+    to a reader standing at the instant it claimed.
+    """
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    digest = store.record(surface(), available_at=NOW + timedelta(seconds=1))
+    claimed = NOW + timedelta(hours=1)
+    written_at = NOW + timedelta(hours=3)
+    store.clock["now"] = written_at
+    assert store.record_evaluation(evaluation(digest, at=claimed)) is True
+
+    assert store.evaluations("BTCUSDT", as_of=claimed) == []
+    assert store.evaluations("BTCUSDT", as_of=written_at - timedelta(seconds=1)) == []
+    visible = store.evaluations("BTCUSDT", as_of=written_at)
+    assert len(visible) == 1
+    assert visible[0]["evaluated_at"] == claimed
+    assert visible[0]["available_at"] == written_at
+
+
+def test_the_evaluation_availability_column_is_added_to_an_existing_store(tmp_path):
+    """Additive migration: a pre-migration row keeps NULL and reads as available when evaluated.
+
+    That fallback is the honest reading for a row whose write instant was never recorded, and it
+    applies ONLY to those rows — anything written after the migration carries a real clock.
+    """
+    path = tmp_path / "legacy.sqlite3"
+    clock = {"now": NOW + timedelta(seconds=1)}
+    first = SqliteLiquidationEstimateStore(path, knowledge_clock=lambda: clock["now"])
+    try:
+        digest = first.record(surface(), available_at=NOW + timedelta(seconds=1))
+    finally:
+        first.close()
+
+    # Simulate the pre-U5c shape: drop the column's value and re-create the old failure table.
+    raw = sqlite3.connect(str(path))
+    try:
+        raw.execute(
+            "INSERT INTO liquidation_estimate_evaluations_v1 (estimate_id, horizon_seconds,"
+            " symbol, evaluated_at_us, available_at_us, prints_observed, prints_notional,"
+            " captured_notional, capture_ratio, topk, topk_precision, topk_recall,"
+            " price_err_atr_median, brier, sampling_saturation, denominator_basis, metrics_json)"
+            " VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (digest, 3600, "BTCUSDT", int((NOW + timedelta(hours=1)).timestamp() * 1_000_000),
+             1, 1.0, 1.0, 1.0, 5, None, None, None, None, None,
+             FORCE_ORDER_DENOMINATOR_BASIS, "{}"),
+        )
+        raw.execute(
+            "CREATE TABLE IF NOT EXISTS liquidation_estimate_evaluation_failures_v1 ("
+            "estimate_id TEXT NOT NULL, horizon_seconds INTEGER NOT NULL,"
+            " attempts INTEGER NOT NULL, last_reason TEXT NOT NULL,"
+            " last_attempt_at_us INTEGER NOT NULL, PRIMARY KEY (estimate_id, horizon_seconds))"
+        )
+        raw.execute(
+            "INSERT INTO liquidation_estimate_evaluation_failures_v1 VALUES (?,?,?,?,?)",
+            (digest, 14400, 3, "legacy boom",
+             int((NOW + timedelta(hours=2)).timestamp() * 1_000_000)),
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    second = SqliteLiquidationEstimateStore(path, knowledge_clock=lambda: clock["now"])
+    try:
+        # The NULL row falls back to its evaluated_at — visible then, invisible before.
+        assert second.evaluations("BTCUSDT", as_of=NOW + timedelta(minutes=59)) == []
+        assert len(second.evaluations("BTCUSDT", as_of=NOW + timedelta(hours=1))) == 1
+        # The legacy counter became receipts, and a retired pair stays retired.
+        ledger = second.evaluation_failure(digest, 14400)
+        assert ledger["attempts"] == 3 and ledger["retired"] is True
+        assert ledger["last_reason"].startswith("legacy_migrated: ")
+        assert second.due_evaluations(
+            now=NOW + timedelta(days=2), horizons_seconds=(14400,), limit=8
+        ) == []
+        # The old table is gone, so the same fact cannot be read from two places.
+        with sqlite3.connect(str(second._path)) as raw:  # noqa: SLF001 — schema assertion
+            names = {
+                row[0] for row in raw.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+        assert "liquidation_estimate_evaluation_failures_v1" not in names
+        assert "liquidation_estimate_evaluation_failures_v2" in names
+    finally:
+        second.close()
+
+
+def test_the_queue_serves_the_oldest_OBLIGATION_not_the_oldest_surface(store):
+    """A6b #8: decision order pushed a fresh 1h score behind every old surface's 24h backlog.
+
+    An obligation becomes owed at ``decision_at + horizon``; serving them in that order is the
+    FIFO the queue is meant to be. It does not manufacture capacity — a sustained inflow above
+    the per-turn ceiling still grows the backlog — but no surface's horizons are pushed back
+    forever by work that was not yet owed.
+    """
+    store.clock["now"] = NOW + timedelta(seconds=1)
+    old_at = NOW
+    fresh_at = NOW + timedelta(hours=23)
+    old_digest = store.record(surface(old_at, cells=(cell(decision_at=old_at),), marker="old"),
+                              available_at=old_at + timedelta(seconds=1))
+    store.clock["now"] = fresh_at
+    fresh_digest = store.record(
+        surface(fresh_at, cells=(cell(decision_at=fresh_at),), marker="fresh"),
+        available_at=fresh_at,
+    )
+    # At T+24h05: the old surface owes 1h/4h/24h, the fresh one owes its 1h (due at T+24h).
+    now = NOW + timedelta(hours=24, minutes=5)
+    due = store.due_evaluations(now=now, horizons_seconds=(3600, 14400, 86400), limit=8)
+    order = [(item["estimate_id"], item["horizon_seconds"]) for item in due]
+    assert order == [
+        (old_digest, 3600), (old_digest, 14400),
+        (fresh_digest, 3600), (old_digest, 86400),
+    ], order
+    # The fresh 1h obligation (owed at T+24h) is served BEFORE the old 24h one (owed at T+24h).
+    assert due == sorted(due, key=lambda item: item["due_at"])
+    assert order.index((fresh_digest, 3600)) < order.index((old_digest, 86400))
 
 
 def test_pruning_removes_a_surface_and_its_scores_together(store):

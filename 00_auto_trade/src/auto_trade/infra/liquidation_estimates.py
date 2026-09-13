@@ -50,11 +50,16 @@ LIQUIDATION_ESTIMATE_SCHEMA_VERSION = 1
 
 #: Visibility-clock scope name (regression-checked under the caller's write fence).
 _VISIBILITY_SCOPE = "liquidation_estimates"
+#: Same durable fence for the two OTHER physical clocks this store stamps (A6b #4). A failure
+#: receipt and an evaluation's availability are knowledge events like any other: a caller that
+#: hands back a clock earlier than one already written is a fault, not a late arrival.
+_FAILURE_CLOCK_SCOPE = "liquidation_estimate_evaluation_failures"
+_EVALUATION_CLOCK_SCOPE = "liquidation_estimate_evaluations"
 
 #: How many times one ``(estimate, horizon)`` may fail to score before it is retired from the due
 #: queue. A deterministic failure (a boundary bug, a corrupt cell payload) repeats forever
-#: otherwise, and because :meth:`due_evaluations` orders oldest-first it holds the page hostage
-#: while newer surfaces are never looked at (A6 #3: two passes, 0 written, 3 waiting).
+#: otherwise, and because :meth:`due_evaluations` serves the oldest obligation first it holds the
+#: page hostage while newer surfaces are never looked at (A6 #3: two passes, 0 written, 3 waiting).
 #: unverified initial — large enough to ride out a transient store error, small enough that a
 #: permanent one stops costing work within a few ticks.
 _EVALUATION_MAX_ATTEMPTS = 3
@@ -204,16 +209,92 @@ class SqliteLiquidationEstimateStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_liquidation_evaluations_symbol
                     ON liquidation_estimate_evaluations_v1(symbol, evaluated_at_us DESC);
-                CREATE TABLE IF NOT EXISTS liquidation_estimate_evaluation_failures_v1 (
+                CREATE TABLE IF NOT EXISTS liquidation_estimate_evaluation_failures_v2 (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     estimate_id TEXT NOT NULL,
                     horizon_seconds INTEGER NOT NULL,
-                    attempts INTEGER NOT NULL,
-                    last_reason TEXT NOT NULL,
-                    last_attempt_at_us INTEGER NOT NULL,
-                    PRIMARY KEY (estimate_id, horizon_seconds)
+                    reason TEXT NOT NULL,
+                    recorded_at_us INTEGER NOT NULL,
+                    available_at_us INTEGER NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS idx_liquidation_failures_pair_available
+                    ON liquidation_estimate_evaluation_failures_v2(
+                        estimate_id, horizon_seconds, available_at_us);
                 """
             )
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Additive, idempotent migrations for a store that already has rows.
+
+        Two of them, both from A6b #4:
+
+        * ``liquidation_estimate_evaluations_v1.available_at_us`` — the PHYSICAL write clock of a
+          score. Without it a score stored at 15:00 carrying ``evaluated_at=13:00`` was visible to
+          a 13:00 reader. Rows written before this column existed keep ``NULL``, and the reader
+          treats ``NULL`` as "available at ``evaluated_at``" — the best that can be said about a
+          row whose write instant was never recorded. That fallback applies ONLY to pre-migration
+          rows: every row written from here on carries a real clock.
+        * the v1 failure table -> append-only v2 receipts. A v1 row is a COUNTER that was
+          overwritten in place, so it could not say when each attempt happened and a time filter
+          could not reconstruct it. Each v1 row is replayed as ``attempts`` receipts stamped at
+          the only instant it knew (``last_attempt_at_us``) and marked ``legacy_migrated``, which
+          preserves the one thing that must survive — a retired pair stays retired — while saying
+          plainly that the individual attempt times are not recoverable. The v1 table is then
+          dropped so there is no second source of the same fact.
+        """
+        connection = self._connect()
+        try:
+            columns = {
+                str(row[1])
+                for row in connection.execute(
+                    "PRAGMA table_info(liquidation_estimate_evaluations_v1)"
+                ).fetchall()
+            }
+            legacy = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND "
+                "name='liquidation_estimate_evaluation_failures_v1'"
+            ).fetchone()
+            if "available_at_us" in columns and legacy is None:
+                return
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                if "available_at_us" not in columns:
+                    connection.execute(
+                        "ALTER TABLE liquidation_estimate_evaluations_v1 "
+                        "ADD COLUMN available_at_us INTEGER"
+                    )
+                if legacy is not None:
+                    rows = connection.execute(
+                        "SELECT estimate_id, horizon_seconds, attempts, last_reason, "
+                        "last_attempt_at_us FROM liquidation_estimate_evaluation_failures_v1"
+                    ).fetchall()
+                    for row in rows:
+                        for _ in range(max(1, int(row["attempts"]))):
+                            connection.execute(
+                                """
+                                INSERT INTO liquidation_estimate_evaluation_failures_v2 (
+                                    estimate_id, horizon_seconds, reason,
+                                    recorded_at_us, available_at_us
+                                ) VALUES (?,?,?,?,?)
+                                """,
+                                (
+                                    row["estimate_id"],
+                                    int(row["horizon_seconds"]),
+                                    "legacy_migrated: " + str(row["last_reason"]),
+                                    int(row["last_attempt_at_us"]),
+                                    int(row["last_attempt_at_us"]),
+                                ),
+                            )
+                    connection.execute(
+                        "DROP TABLE liquidation_estimate_evaluation_failures_v1"
+                    )
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+        finally:
+            connection.close()
 
     # -- visibility ----------------------------------------------------------
 
@@ -352,20 +433,32 @@ class SqliteLiquidationEstimateStore:
                 raise ValueError("cannot score an estimate whose visibility is still unsealed")
             if _micros(evaluation.evaluated_at, "evaluated_at") < int(row["visible_at_us"]):
                 raise ValueError("evaluation precedes the instant its estimate became knowable")
+            # The PHYSICAL write clock (A6b #4). ``evaluated_at`` is the instant the score CLAIMS
+            # to speak for; this is when the process could first answer for it. Floored at
+            # ``evaluated_at`` so a row never predates the fact it records, and fenced so a
+            # backwards clock is a fault rather than a silently retro-dated score.
+            observed = _utc(self._knowledge_clock(), "knowledge_clock")
+            attest_visibility_clock(connection, _EVALUATION_CLOCK_SCOPE, observed.timestamp())
+            available_at_us = max(
+                _micros(observed, "knowledge_clock"),
+                _micros(evaluation.evaluated_at, "evaluated_at"),
+            )
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO liquidation_estimate_evaluations_v1 (
-                    estimate_id, horizon_seconds, symbol, evaluated_at_us, prints_observed,
+                    estimate_id, horizon_seconds, symbol, evaluated_at_us, available_at_us,
+                    prints_observed,
                     prints_notional, captured_notional, capture_ratio, topk, topk_precision,
                     topk_recall, price_err_atr_median, brier, sampling_saturation,
                     denominator_basis, metrics_json
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     evaluation.estimate_digest,
                     int(evaluation.horizon_seconds),
                     evaluation.symbol,
                     _micros(evaluation.evaluated_at, "evaluated_at"),
+                    available_at_us,
                     int(evaluation.prints_observed),
                     float(evaluation.prints_notional),
                     float(evaluation.captured_notional),
@@ -381,14 +474,12 @@ class SqliteLiquidationEstimateStore:
                 ),
             )
             written = bool(cursor.rowcount and cursor.rowcount > 0)
-            if written:
-                # A pair that finally scored owes nothing more; clearing its failure row keeps
-                # the ledger a record of what is STILL broken rather than of what once was.
-                connection.execute(
-                    "DELETE FROM liquidation_estimate_evaluation_failures_v1 "
-                    "WHERE estimate_id=? AND horizon_seconds=?",
-                    (evaluation.estimate_digest, int(evaluation.horizon_seconds)),
-                )
+            # The failure receipts are NOT rewritten here. U5b deleted them on success, which is
+            # exactly the in-place mutation A6b #4 rejected: a past attempt is a fact, and a
+            # later success does not un-happen it. A pair that has a score leaves the queue on
+            # its own (``v.estimate_id IS NULL`` stops matching), and
+            # :meth:`evaluation_failure` reports ``scored`` beside the attempt count so a reader
+            # can tell "retired and still broken" from "retired, then fixed and scored".
             connection.commit()
             return written
         except BaseException:
@@ -400,12 +491,22 @@ class SqliteLiquidationEstimateStore:
     def record_evaluation_failure(
         self, estimate_id: str, horizon_seconds: int, *, reason: str, at: datetime
     ) -> int:
-        """Record one failed scoring attempt; return the new attempt count.
+        """Append one failed-attempt RECEIPT; return how many failures are now on record.
 
         The durable terminus behind :data:`_EVALUATION_MAX_ATTEMPTS`. Without it a failure is a
         log line, and a log line cannot stop the same row from being handed back on the next tick
         forever — which is exactly how a boundary bug turned into a permanently stalled queue
         (A6 #3). The reason is stored verbatim so a retired pair says WHY it was retired.
+
+        APPEND-ONLY, WITH ITS OWN CLOCK (A6b #4). U5b kept a counter and overwrote it in place,
+        which made the ledger lie about the past in two directions: a 13:00 reader saw the
+        failures of 15:00 (the queue "had" 0 pending at an instant where it had 1), and a caller
+        could hand back an 11:00 timestamp and rewrite the record backwards. Each attempt is now
+        its own row carrying ``recorded_at`` (the instant the attempt claims) and ``available_at``
+        (the physical write clock, floored at ``recorded_at``), and the write clock is fenced
+        against regression by the same durable attestation the visibility seal uses. A time
+        filter can therefore reconstruct the queue as it stood at any past instant, which a
+        counter never could.
         """
         self._writable()
         if isinstance(horizon_seconds, bool) or not isinstance(horizon_seconds, int):
@@ -415,20 +516,19 @@ class SqliteLiquidationEstimateStore:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
+            observed = _utc(self._knowledge_clock(), "knowledge_clock")
+            attest_visibility_clock(connection, _FAILURE_CLOCK_SCOPE, observed.timestamp())
+            available_at_us = max(_micros(observed, "knowledge_clock"), moment)
             connection.execute(
                 """
-                INSERT INTO liquidation_estimate_evaluation_failures_v1 (
-                    estimate_id, horizon_seconds, attempts, last_reason, last_attempt_at_us
-                ) VALUES (?,?,1,?,?)
-                ON CONFLICT(estimate_id, horizon_seconds) DO UPDATE SET
-                    attempts = attempts + 1,
-                    last_reason = excluded.last_reason,
-                    last_attempt_at_us = excluded.last_attempt_at_us
+                INSERT INTO liquidation_estimate_evaluation_failures_v2 (
+                    estimate_id, horizon_seconds, reason, recorded_at_us, available_at_us
+                ) VALUES (?,?,?,?,?)
                 """,
-                (str(estimate_id), int(horizon_seconds), text, moment),
+                (str(estimate_id), int(horizon_seconds), text, moment, available_at_us),
             )
             row = connection.execute(
-                "SELECT attempts FROM liquidation_estimate_evaluation_failures_v1 "
+                "SELECT COUNT(*) AS attempts FROM liquidation_estimate_evaluation_failures_v2 "
                 "WHERE estimate_id=? AND horizon_seconds=?",
                 (str(estimate_id), int(horizon_seconds)),
             ).fetchone()
@@ -449,22 +549,49 @@ class SqliteLiquidationEstimateStore:
 
     # -- read ----------------------------------------------------------------
 
-    def evaluation_failure(self, estimate_id: str, horizon_seconds: int) -> Optional[dict]:
-        """The failure ledger row for one ``(estimate, horizon)``, or None when it never failed."""
+    def evaluation_failure(
+        self, estimate_id: str, horizon_seconds: int, *, as_of: Optional[datetime] = None
+    ) -> Optional[dict]:
+        """The failure ledger for one ``(estimate, horizon)``, or None when it never failed.
+
+        ``as_of`` is a KNOWLEDGE ceiling over the receipts' ``available_at``: it answers "what did
+        this ledger say at that instant", which is the question a counter could not answer at all
+        (A6b #4). Omitted, it reports everything on record. ``scored`` says whether the pair
+        eventually got a score, so a retired-then-fixed pair is distinguishable from a retired-
+        and-still-broken one without the ledger ever being rewritten.
+        """
+        ceiling = None if as_of is None else _micros(as_of, "as_of")
         with self._connect() as connection:
-            row = connection.execute(
-                "SELECT attempts, last_reason, last_attempt_at_us "
-                "FROM liquidation_estimate_evaluation_failures_v1 "
+            if ceiling is None:
+                rows = connection.execute(
+                    "SELECT reason, recorded_at_us, available_at_us "
+                    "FROM liquidation_estimate_evaluation_failures_v2 "
+                    "WHERE estimate_id=? AND horizon_seconds=? ORDER BY seq ASC",
+                    (str(estimate_id), int(horizon_seconds)),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    "SELECT reason, recorded_at_us, available_at_us "
+                    "FROM liquidation_estimate_evaluation_failures_v2 "
+                    "WHERE estimate_id=? AND horizon_seconds=? AND available_at_us<=? "
+                    "ORDER BY seq ASC",
+                    (str(estimate_id), int(horizon_seconds), ceiling),
+                ).fetchall()
+            scored = connection.execute(
+                "SELECT 1 FROM liquidation_estimate_evaluations_v1 "
                 "WHERE estimate_id=? AND horizon_seconds=?",
                 (str(estimate_id), int(horizon_seconds)),
             ).fetchone()
-        if row is None:
+        if not rows:
             return None
+        last = rows[-1]
         return {
-            "attempts": int(row["attempts"]),
-            "last_reason": row["last_reason"],
-            "last_attempt_at": _instant(int(row["last_attempt_at_us"])),
-            "retired": int(row["attempts"]) >= _EVALUATION_MAX_ATTEMPTS,
+            "attempts": len(rows),
+            "last_reason": last["reason"],
+            "last_attempt_at": _instant(int(last["recorded_at_us"])),
+            "last_available_at": _instant(int(last["available_at_us"])),
+            "retired": len(rows) >= _EVALUATION_MAX_ATTEMPTS,
+            "scored": scored is not None,
         }
 
     def latest(self, symbol: str, *, as_of: datetime) -> Optional[dict]:
@@ -538,6 +665,17 @@ class SqliteLiquidationEstimateStore:
         queue (A6 #3) — it stays in the failure ledger with its reason, but it stops consuming the
         page that newer surfaces need. ``atr_1h`` rides along out of the sealed assumption payload
         so the caller can hand the evaluator the ATR the surface was actually built with (A6 #8).
+
+        THE FAILURE COUNT IS POINT-IN-TIME (A6b #4): only receipts that were AVAILABLE by ``now``
+        are counted, so asking what the queue held at a past instant returns what it actually
+        held then rather than what later attempts made of it.
+
+        Rows come back in DUE order — ``decision_at + horizon`` ascending — not in decision order.
+        Decision order let every obligation of an old surface, including its 24h one, sort ahead
+        of a fresh surface's 1h obligation, so under a backlog the newest work was pushed behind
+        scores that were not owed yet (A6b #8). Serving obligations in the order they became owed
+        is the FIFO the queue is supposed to be. It does not manufacture capacity: a sustained
+        inflow above the per-turn ceiling still grows the backlog, by arithmetic.
         """
         moment = _micros(now, "now")
         horizons = sorted({int(value) for value in horizons_seconds})
@@ -555,7 +693,12 @@ class SqliteLiquidationEstimateStore:
                     FROM liquidation_estimates_v1 e
                     LEFT JOIN liquidation_estimate_evaluations_v1 v
                       ON v.estimate_id = e.estimate_id AND v.horizon_seconds = ?
-                    LEFT JOIN liquidation_estimate_evaluation_failures_v1 f
+                    LEFT JOIN (
+                        SELECT estimate_id, horizon_seconds, COUNT(*) AS attempts
+                        FROM liquidation_estimate_evaluation_failures_v2
+                        WHERE available_at_us <= ?
+                        GROUP BY estimate_id, horizon_seconds
+                    ) f
                       ON f.estimate_id = e.estimate_id AND f.horizon_seconds = ?
                     WHERE e.status = ?
                       AND e.visible_at_us IS NOT NULL AND e.visible_at_us <= ?
@@ -565,30 +708,39 @@ class SqliteLiquidationEstimateStore:
                     ORDER BY e.decision_at_us ASC LIMIT ?
                     """,
                     (
-                        horizon, horizon, ESTIMATE_STATUS_ESTIMATED, moment,
+                        horizon, moment, horizon, ESTIMATE_STATUS_ESTIMATED, moment,
                         horizon * 1_000_000, moment, _EVALUATION_MAX_ATTEMPTS, limit,
                     ),
                 ).fetchall()
                 for row in rows:
+                    decision_at = _instant(int(row["decision_at_us"]))
                     due.append(
                         {
                             "estimate_id": row["estimate_id"],
                             "symbol": row["symbol"],
-                            "decision_at": _instant(int(row["decision_at_us"])),
+                            "decision_at": decision_at,
+                            "due_at": decision_at + timedelta(seconds=horizon),
                             "horizon_seconds": horizon,
                             "mark": None if row["mark"] is None else float(row["mark"]),
                             "atr_1h": _optional_float(row["atr_1h"]),
                         }
                     )
-        due.sort(key=lambda item: (item["decision_at"], item["horizon_seconds"]))
+        due.sort(key=lambda item: (item["due_at"], item["horizon_seconds"], item["estimate_id"]))
         return due[:limit]
 
     def evaluations(self, symbol: str, *, as_of: datetime, limit: int = 50) -> List[dict]:
         """Recorded scores for ``symbol``, newest first, knowable at ``as_of``.
 
-        BOTH visibilities are checked (A6 #5): the score's own ``evaluated_at`` and the estimate
-        it grades. A score whose subject is not yet knowable at ``as_of`` is not knowable either —
-        otherwise ``latest(as_of=T)`` says "no surface" while this says "here is its score".
+        THREE clocks are checked. The estimate's own visibility (A6 #5) — a score whose subject is
+        not yet knowable at ``as_of`` is not knowable either, otherwise ``latest(as_of=T)`` says
+        "no surface" while this says "here is its score". The score's ``evaluated_at``, the
+        instant it speaks for. And its ``available_at``, the instant it was physically written
+        (A6b #4): a score stored at 15:00 that claims ``evaluated_at=13:00`` did not exist at
+        13:00, and a 13:00 reader must not see it.
+
+        ``available_at`` is NULL only for rows written before that column existed; for those, and
+        only for those, ``COALESCE`` falls back to ``evaluated_at`` — the best that can be said
+        about a row whose write instant was never recorded.
         """
         normalized = symbol.strip().upper()
         ceiling = _micros(as_of, "as_of")
@@ -600,16 +752,20 @@ class SqliteLiquidationEstimateStore:
                 SELECT v.* FROM liquidation_estimate_evaluations_v1 v
                 JOIN liquidation_estimates_v1 e ON e.estimate_id = v.estimate_id
                 WHERE v.symbol=? AND v.evaluated_at_us<=?
+                  AND COALESCE(v.available_at_us, v.evaluated_at_us)<=?
                   AND e.visible_at_us IS NOT NULL AND e.visible_at_us<=?
                 ORDER BY v.evaluated_at_us DESC LIMIT ?
                 """,
-                (normalized, ceiling, ceiling, limit),
+                (normalized, ceiling, ceiling, ceiling, limit),
             ).fetchall()
         return [
             {
                 "estimate_id": row["estimate_id"],
                 "horizon_seconds": int(row["horizon_seconds"]),
                 "evaluated_at": _instant(int(row["evaluated_at_us"])),
+                "available_at": (
+                    None if row["available_at_us"] is None else _instant(int(row["available_at_us"]))
+                ),
                 "prints_observed": int(row["prints_observed"]),
                 "prints_notional": float(row["prints_notional"]),
                 "captured_notional": float(row["captured_notional"]),
@@ -653,7 +809,7 @@ class SqliteLiquidationEstimateStore:
             )
             connection.execute(
                 """
-                DELETE FROM liquidation_estimate_evaluation_failures_v1 WHERE estimate_id IN (
+                DELETE FROM liquidation_estimate_evaluation_failures_v2 WHERE estimate_id IN (
                     SELECT estimate_id FROM liquidation_estimates_v1 WHERE decision_at_us < ?
                 )
                 """,
