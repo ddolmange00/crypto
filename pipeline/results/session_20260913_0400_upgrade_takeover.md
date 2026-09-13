@@ -231,3 +231,8 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - **데스크 재기동 보류**: U9-b1 데스크는 봇의 `candle_history.sqlite3` 를 읽는다 — 봇이 새 트리로 재기동해 백필하기 전에 데스크만 재기동하면 표시 창이 "저장소 부재" 사유로 비게 되므로 **봇·데스크 동시 재기동**(U0-c 착륙 후).
 - **U9-b2** `C:/pt/U9b2.patch`(185 KB, 36파일, 14:26) 도착 — 보고 대기. dry-run 충돌 = `app/scan.py` 1파일(U4b·U5·U9-b1 과 같은 구간).
 - 라이브: `scans=259 manage_timeouts=17 escalations=0 errors=0`.
+
+### 4.22 U0-c 착륙 · 전체 회귀 #2 가동 (14:5x KST)
+- **U0-c** `7a55af47`(base 730bb8d2, 7파일 +291/−58): A5 S0 #1(evidence 시계 strict·물리 stamp 만 tolerance, dispatch cutoff 는 주문 자신의 approved_at/prepared_at 로 floor — 미래 snapshot 거부, manage 부분 청산은 유지) · S1 #3(fence=raw, row=floored; 전 floor 지점 재감사) · 잔여 후보(`_record_leg_runtime_receipt` 가 stored stamp 반환 → `apply_leg_event` event=raw+1µs 재현·수정) · #7(legacy receipt 성공 후 등록) · #9(oracle 에 step snap). 메인 `896 passed in 467.32s` + replay 3건 `3 passed, 90 deselected in 337.13s`. 워커 잔여 위험: replay `VirtualClock` 이 lane 사이에 정지해 +1µs 타이브레이크가 생기는 구조적 원인은 후속(정정 시 tolerance 전부 제거 가능) · `legacy_parents()` 데스크 소비자 사양만(`crypto_reader._attach_position_plans` 에 `campaign_reason`) — 미배선.
+- **재기동 보류 해제 조건 충족** → 전체 회귀 #2 가동 14:59:51 KST(5 샤드 BelowNormal, base 7a55af47). green 이면 `./ctl bot restart` + 데스크 재기동(동시) → 재기동 후 검증 항목: cash 관측 지속 · `candle backfill` lane 로그·`candle_history.sqlite3` 행수 · `liquidation_prints_v1` 생성 · kinetics/추정 청산 series 기록 · hypothesis conflict 0 · manage 틱 시간 · kill 상태 · 데스크 15m L 빗각 렌더.
+- U9-b2: 패치는 14:26 도착, 보고 미수신(상태 문의 발송). 회귀 #2 종료 후 적용(scan.py 1파일 충돌) → 대상 테스트 → 다음 재기동 주기.
