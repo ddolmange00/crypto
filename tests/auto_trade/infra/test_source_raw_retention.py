@@ -280,3 +280,60 @@ def test_a_re_delivered_payload_is_refilled_and_its_removal_receipt_retired(tmp_
     assert (read.retained, read.payload) == (True, raw)
     assert store.raw_retention_totals() == (0, 0), "the retired receipt must not double-count"
     assert store.latest(identity(), decision_at=clock.now).raw_retained is True
+
+
+def test_candidate_discovery_never_blocks_a_concurrent_capture_append(tmp_path, monkeypatch):
+    """Hot-fix 8 (live 2026-09-14): the first cut discovered candidates INSIDE ``BEGIN IMMEDIATE``
+    over a 1.8 GB store and the capture threads lost 19 receipts to ``database is locked``. Here
+    discovery is slowed to 1.5 s (the append's own busy budget is 2 s, so a held write lock would
+    surface as a failure) and an append on another thread must still land while it runs."""
+    import threading
+    import time
+    
+    store, clock, written = build(tmp_path)
+    original = SourceAvailabilityStore._discover_raw_candidates
+
+    def slow_discovery(connection, cutoff, limit):
+        time.sleep(1.5)
+        return original(connection, cutoff, limit)
+
+    monkeypatch.setattr(SourceAvailabilityStore, "_discover_raw_candidates", staticmethod(slow_discovery))
+    clock.now = NOW + timedelta(days=10)
+    outcome = {}
+
+    def prune():
+        outcome["result"] = store.prune_raw_payloads(before=NOW + timedelta(days=3), limit=100)
+
+    worker = threading.Thread(target=prune)
+    worker.start()
+    time.sleep(0.3)  # discovery is now in flight
+    started = time.perf_counter()
+    at = NOW + timedelta(days=9)
+    raw = RAW + b"hf8-concurrent"
+    store.append(
+        fact(raw=raw, at=at, observation_key="window-hf8", revision_id="r-hf8", receipt_id="receipt-hf8"),
+        raw_payload=raw, value=99, coverage_domain=DOMAIN,
+    )
+    append_seconds = time.perf_counter() - started
+    worker.join(timeout=30)
+    assert "result" in outcome and outcome["result"].removed > 0
+    assert append_seconds < 1.0, f"append waited {append_seconds:.2f}s behind the discovery read"
+
+
+def test_a_store_younger_than_the_window_skips_discovery(tmp_path, monkeypatch):
+    
+    store, clock, written = build(tmp_path)
+    calls = []
+    monkeypatch.setattr(
+        SourceAvailabilityStore, "_discover_raw_candidates",
+        staticmethod(lambda connection, cutoff, limit: calls.append(cutoff) or []),
+    )
+    result = store.prune_raw_payloads(before=NOW - timedelta(days=30), limit=100)
+    assert result.removed == 0 and result.examined == 0
+    assert calls == [], "a store whose oldest visibility is newer than the cutoff must not run discovery"
+
+
+def test_the_store_runs_in_wal_mode_so_readers_never_block_the_capture_writer(tmp_path):
+    store, clock, written = build(tmp_path)
+    with store.read_only_connection() as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"

@@ -174,6 +174,12 @@ class SourceAvailabilityStore:
             return  # construction itself never creates a missing directory/database
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._writer() as connection:
+            # WAL like the other 16 stores (hot-fix 8, 2026-09-14): in the default rollback journal every
+            # reader — Desk read models, the bot's own history reads, the retention discovery — blocks
+            # the capture writer's COMMIT and the writer blocks every reader; the live file was the
+            # only store still in ``delete`` mode. A one-time conversion; read-only (mode=ro) handles
+            # keep working against a WAL file created by this writer.
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS source_series (
                     series_digest TEXT PRIMARY KEY, identity_json TEXT NOT NULL
@@ -531,40 +537,90 @@ class SourceAvailabilityStore:
             raise ValueError("limit must be a positive row budget")
         cutoff = _utc(before)
         removed = examined = freed = 0
+        # Hot-fix 8 (2026-09-14 00:1x live): candidate DISCOVERY runs OUTSIDE the write
+        # transaction. The first cut opened ``BEGIN IMMEDIATE`` and then ran the three-way join +
+        # GROUP BY over the whole store (77k revisions, 40k payloads, 1.8 GB on disk) while holding
+        # the write lock; the five per-symbol capture threads appending their receipts hit
+        # ``database is locked`` after their 2 s budget — 19 receipts lost in one pass. In WAL mode
+        # a plain read never blocks a writer, so discovery is a read, and the write transaction
+        # below is bounded by ``limit`` rows and re-checks each candidate before emptying it.
+        with self.read_only_connection() as reader:
+            oldest = reader.execute("SELECT MIN(available_at) FROM source_visibility").fetchone()[0]
+            if oldest is None or str(oldest) >= cutoff:
+                # Nothing can be eligible yet (the store is younger than the window): skip the
+                # discovery query entirely rather than pay for it every pass.
+                return RawRetentionResult(
+                    examined=0, removed=0, bytes_removed=0,
+                    cutoff=datetime.fromisoformat(cutoff), budget_exhausted=False,
+                )
+            candidates = self._discover_raw_candidates(reader, cutoff, limit)
+        examined = len(candidates)
+        if not candidates:
+            return RawRetentionResult(
+                examined=0, removed=0, bytes_removed=0,
+                cutoff=datetime.fromisoformat(cutoff), budget_exhausted=False,
+            )
         with self._writer() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            candidates = connection.execute(
-                """
-                SELECT r.raw_digest AS raw_digest, MAX(v.available_at) AS last_visible_at,
-                       LENGTH(w.raw_payload) AS byte_length
-                FROM source_revisions r
-                JOIN source_visibility v USING(series_digest, observation_key, revision_id)
-                JOIN source_raw w ON w.raw_digest = r.raw_digest
-                WHERE r.raw_digest NOT IN (SELECT raw_digest FROM source_raw_removals)
-                GROUP BY r.raw_digest
-                HAVING MAX(v.available_at) < ? AND LENGTH(w.raw_payload) > 0
-                LIMIT ?
-                """,
-                (cutoff, limit),
-            ).fetchall()
-            examined = len(candidates)
             stamp = _utc(self._clock())
             for row in candidates:
+                # Re-check under the write lock: a re-delivered payload may have refilled the row
+                # and retired the receipt, or a newer revision may have reused the digest since the
+                # read above (``append`` may run between discovery and this transaction).
+                current = connection.execute(
+                    """
+                    SELECT LENGTH(w.raw_payload) AS byte_length, MAX(v.available_at) AS last_visible_at
+                    FROM source_raw w
+                    JOIN source_revisions r ON r.raw_digest = w.raw_digest
+                    JOIN source_visibility v USING(series_digest, observation_key, revision_id)
+                    WHERE w.raw_digest = ?
+                      AND w.raw_digest NOT IN (SELECT raw_digest FROM source_raw_removals)
+                    GROUP BY w.raw_digest
+                    """,
+                    (row["raw_digest"],),
+                ).fetchone()
+                if current is None or current["byte_length"] is None or int(current["byte_length"]) <= 0:
+                    continue
+                if str(current["last_visible_at"]) >= cutoff:
+                    continue
                 connection.execute(
                     "UPDATE source_raw SET raw_payload=? WHERE raw_digest=?",
                     (b"", row["raw_digest"]),
                 )
                 connection.execute(
                     "INSERT INTO source_raw_removals VALUES (?,?,?,?,?)",
-                    (row["raw_digest"], stamp, reason, int(row["byte_length"]),
-                     str(row["last_visible_at"])),
+                    (row["raw_digest"], stamp, reason, int(current["byte_length"]),
+                     str(current["last_visible_at"])),
                 )
                 removed += 1
-                freed += int(row["byte_length"])
+                freed += int(current["byte_length"])
         return RawRetentionResult(
             examined=examined, removed=removed, bytes_removed=freed,
             cutoff=datetime.fromisoformat(cutoff), budget_exhausted=examined >= limit,
         )
+
+    @staticmethod
+    def _discover_raw_candidates(connection: sqlite3.Connection, cutoff: str, limit: int) -> list:
+        """Digests whose LAST visible revision predates ``cutoff`` and whose payload is still held.
+
+        A READ (autocommit SELECT on a read-only handle): in WAL mode it never blocks the capture
+        writers. Kept as its own method so a test can slow it down and prove that an ``append``
+        on another thread still lands while discovery is in flight.
+        """
+        return connection.execute(
+            """
+            SELECT r.raw_digest AS raw_digest, MAX(v.available_at) AS last_visible_at,
+                   LENGTH(w.raw_payload) AS byte_length
+            FROM source_revisions r
+            JOIN source_visibility v USING(series_digest, observation_key, revision_id)
+            JOIN source_raw w ON w.raw_digest = r.raw_digest
+            WHERE r.raw_digest NOT IN (SELECT raw_digest FROM source_raw_removals)
+            GROUP BY r.raw_digest
+            HAVING MAX(v.available_at) < ? AND LENGTH(w.raw_payload) > 0
+            LIMIT ?
+            """,
+            (cutoff, limit),
+        ).fetchall()
 
     def maybe_prune_raw(
         self, *, now_monotonic: float, min_interval_seconds: float,
