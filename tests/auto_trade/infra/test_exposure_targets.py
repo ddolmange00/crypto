@@ -1100,3 +1100,34 @@ def test_runtime_clock_microsecond_tiebreak_is_tolerated_but_real_skew_is_not(tm
     with read_only_exposure_connection(path) as c:
         with pytest.raises(ApprovalConflict, match="newer than exposure decision"):
             _assert_runtime_visible(c, NOW)
+
+
+def test_legacy_parent_working_add_residual_is_kept_on_the_parent(tmp_path):
+    """Review finding 9: a pre-ledger ADD working order's unfilled residual must not vanish."""
+    from auto_trade.infra.exposure_targets import _legacy_parent_of
+    owners = {"scn:leg:BTCUSDT:long": dict(campaign_id=None, symbol="BTCUSDT", side="long",
+                                           parent_position_id="scn:leg:BTCUSDT:long", planned_leg_id=None,
+                                           position_version=1, filled_quantity=1.0, pending_increase_quantity=0.0)}
+    order = dict(scenario_id="scn", leg_id="leg", symbol="BTCUSDT", position_side="long", action="add",
+                 requested_quantity=.5, cumulative_filled_quantity=.1, reservation_id="r1", client_order_id="o1")
+    assert _legacy_parent_of(owners, order) is owners["scn:leg:BTCUSDT:long"]
+    assert _legacy_parent_of({}, order) is None
+
+
+def test_future_sealed_effect_row_is_refused_even_within_clock_tolerance(tmp_path):
+    """Review finding 4: the 1 ms physical-clock tolerance must never admit a row sealed after the cutoff."""
+    from auto_trade.infra.exposure_targets import _assert_runtime_visible
+    path, effect, portfolio, store = runtime(tmp_path)
+    with sqlite3.connect(path) as c:
+        info = list(c.execute("PRAGMA table_info(effect_transitions_v1)"))  # (cid, name, type, notnull, dflt, pk)
+        row = dict(transition_id="t-future", entity_kind="order", entity_id="e", client_order_id="o", to_state="x",
+                   available_at=NOW.timestamp() - 1.0, written_at=NOW.timestamp() + 0.0005, visible_at=NOW.timestamp() + 0.0005)
+        for _cid, name, ctype, notnull, _dflt, _pk in info:  # satisfy every NOT NULL column generically
+            if name not in row and notnull:
+                row[name] = 0 if any(t in (ctype or "").upper() for t in ("INT", "REAL", "NUM")) else "x"
+        keys = list(row)
+        c.execute(f"INSERT INTO effect_transitions_v1({','.join(keys)}) VALUES ({','.join('?' for _ in keys)})",
+                  [row[k] for k in keys])
+    with read_only_exposure_connection(path) as c:
+        with pytest.raises(ApprovalConflict, match="sealed in the future"):
+            _assert_runtime_visible(c, NOW)

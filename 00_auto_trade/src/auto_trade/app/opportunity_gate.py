@@ -1150,6 +1150,11 @@ class ArbiterOpportunityGate:
         for identity, owner in owners.items():
             if identity in covered:
                 continue
+            if owner["campaign_id"] is None:
+                # Legacy (pre-ledger) parent: inventory only — its filled quantity already lives in the
+                # portfolio positions the risk engine prices; it gets no campaign target row
+                # (``ExposureAllocationInput`` requires a campaign id by contract).
+                continue
             source = basis.demand_source_for(identity)
             state = basis.source_state_for(identity)
             disposition = None if state is None or state.release is None else state.disposition

@@ -1844,7 +1844,8 @@ class ManageExecutionPipeline:
         """Restore unresolved elections by current physical owner and exact journal PK."""
         parents = {self._position_id(p.position) for p in plans}
         owners, _ = self._effect_store.read_management_exposure_basis(as_of=now)
-        roots = {owner["campaign_id"] for owner in owners if owner["parent_position_id"] in parents}
+        roots = {owner["campaign_id"] for owner in owners
+                 if owner["parent_position_id"] in parents and owner["campaign_id"] is not None}
         result = {}
         for root in sorted(roots):
             receipt = self._campaign_journal.recover(root)

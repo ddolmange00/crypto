@@ -557,6 +557,11 @@ def _assert_runtime_visible(connection, at):
         raise ApprovalConflict("runtime effect evidence is unsealed")
     if connection.execute("SELECT 1 FROM effect_transitions_v1 WHERE available_at>? LIMIT 1", (cutoff,)).fetchone():
         raise ApprovalConflict("runtime effect evidence is from the future")
+    # Row-level strictness: the physical-clock tolerance below never becomes a visibility window —
+    # any evidence WRITTEN or SEALED after the decision cutoff is still refused outright.
+    if connection.execute("SELECT 1 FROM effect_transitions_v1 WHERE written_at>? OR visible_at>? LIMIT 1",
+                          (cutoff, cutoff)).fetchone():
+        raise ApprovalConflict("runtime effect evidence is sealed in the future")
     exists = connection.execute("SELECT 1 FROM sqlite_master WHERE name='visibility_clocks_v1'").fetchone()
     clock = None if exists is None else connection.execute(
         "SELECT last_observed FROM visibility_clocks_v1 WHERE scope='effect_store'").fetchone()
@@ -649,9 +654,13 @@ def _owners(connection, book):
             continue  # R never subtracts inventory before the actual fill.
         rows = connection.execute("SELECT l.trade_campaign_id,l.parent_position_id FROM campaign_order_bindings_v1 b "
             "JOIN inventory_layers_v1 l ON l.layer_id=b.layer_id WHERE b.client_order_id=?", (order["client_order_id"],)).fetchall()
-        if not rows and _legacy_parent_of(owners, order) is not None:
-            # A working order of a legacy (pre-ledger) parent has no campaign binding by
-            # construction; its parent is already represented with its actual filled quantity.
+        legacy_owner = None if rows else _legacy_parent_of(owners, order)
+        if legacy_owner is not None:
+            # A working increase order of a legacy (pre-ledger) parent has no campaign binding by
+            # construction, but its unfilled residual is still exposure the parent will own on fill —
+            # keep it on the parent (never drop it), exactly as a bound order's residual is kept below.
+            legacy_owner["pending_increase_quantity"] += _quantity(
+                order["requested_quantity"] - order["cumulative_filled_quantity"])
             represented.add(order["reservation_id"])
             continue
         if len(rows) != 1:
