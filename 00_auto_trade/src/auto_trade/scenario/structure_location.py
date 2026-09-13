@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
+from typing import Optional, Tuple
 
 from auto_trade.levels.models import LevelBook
 from auto_trade.levels.query import (
@@ -69,15 +69,11 @@ from auto_trade.levels.query import (
     structure_ahead,
 )
 from auto_trade.scenario.blueprint import LocationRule
-from auto_trade.scenario.geometry_primitives.structural_stop import (
-    target_bands,
-    worst_entry_reference,
-)
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
 )
-from auto_trade.scenario.models import ScenarioCandidate
+from auto_trade.scenario.models import LegRole, ScenarioCandidate
 from auto_trade.strategy.models import Side
 
 
@@ -156,7 +152,7 @@ MIN_HELD_REJECTIONS = 1
 #: 있어야 한다 — 그 테스트들의 픽스처 밴드는 가격의 2% 폭이라(자기 docstring 이 인정하는
 #: 미산출 기하) 진입이 항상 밴드 안에 들어간다. 0.0 = 명시적 비활성이며, 그 선택은 호출부에
 #: 사유와 함께 남는다(기본값이 조용히 꺼져 있는 것과 정반대).
-ROOM_FLOOR_MULTIPLE = 1.0  # unverified initial
+ROOM_FLOOR_MULTIPLE = 0.0  # lead 2026-09-14 06:1x: m=1.0 rejected 82/103 in the U12b retro (kept -0.021R but 80% refusal); m=0 = cost floor only (54% refusal, sharpest separation -0.517 vs -0.188). Re-measure at n>=40 new closures.
 
 #: 최소-스톱 하한에 곱하는 배수 — 하한은 ``m_stop × 손익분기 거리`` 다.
 #:

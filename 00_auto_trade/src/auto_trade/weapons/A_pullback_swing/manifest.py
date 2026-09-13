@@ -44,7 +44,10 @@ SPEC = StrategySpec(
     ),
     # 관측 전용 강등 근거(2026-09-05 2렌즈 무기 감사): 풀백 정의 부재 · 강도식 역방향 ·
     # 밴드 두께를 스톱으로 씀 — 09-04 실거래 표본 6/6 손실. 탐지·원장은 계속 남긴다(C8).
-    state=StrategyState.PASSIVE_OBSERVE,
+    # 2026-09-14 06:1x (owner 09-13 23:3x setup: retested support + bounce -> long): ACTIVE with the
+    # U12b near-level path (rejection_count>=2, reclaim on the level's own TF, stop under the last low).
+    # Demotion reasons 1/3 (2026-09-05) repaired by U12b; reason 2 (strength formula) still open.
+    state=StrategyState.ACTIVE,
     # U12b: 근거리(다중-리테스트 수평선) 경로는 추세를 요구하지 않는다 — 대표님이 지목한
     # 셋업(*"지지구간 여러번 리테스트하고 반등 나올때 롱"*)의 관측 레짐이 transition 이었고
     # 그래서 이 무기가 `regime_not_allowed` 로 기권했다. TREND 경로의 후보 순회·술어·좌표는

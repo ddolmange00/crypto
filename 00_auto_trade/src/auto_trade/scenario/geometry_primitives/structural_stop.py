@@ -115,9 +115,13 @@ NOISE_FLOOR_ATR = 0.50                                               # unverifie
 #: 효과를 주장하지 않는다.
 REACH_ATR_BY_STYLE: Mapping[str, float] = MappingProxyType(
     {
-        "scalp": 1.5,                                                # unverified initial
-        "day": 2.0,                                                  # unverified initial
-        "swing": 2.5,                                                # unverified initial
+        # lead 2026-09-14 06:1x: the per-style 1.5/2.0/2.5 draft deferred 42/80 of the retro sample and
+        # the deferred cohort was the BETTER one (-0.264R vs kept -0.631R, t=-1.84, in-sample), so K is
+        # NOT a profit filter. It stays a guard against absurd stops only: flat 3.0 ATR (measured
+        # 17/80 deferred, mostly BM2/A6 whose "scalp" stops sit at ~3 ATR). Re-measure at n>=40.
+        "scalp": 3.0,                                                # unverified initial (guard)
+        "day": 3.0,                                                  # unverified initial (guard)
+        "swing": 3.0,                                                # unverified initial (guard)
     }
 )
 #: 스타일 라벨이 표에 없을 때. 표에 없는 스타일은 **존재하지 않아야** 하지만(manifest 가
