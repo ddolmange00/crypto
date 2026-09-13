@@ -751,6 +751,11 @@ def test_run_forever_ticks_every_core_loop_and_keeps_a_public_get_only_wire(
         # with no working passive order in this run every tick is a single sqlite read no-op —
         # no network egress is added to the public-GET-only wire this test locks.
         "passive_tape",
+        # "candle_backfill" = the U9-b1 budgeted candle-history backfill lane (non-critical). Its
+        # runner is built ONLY on the live path (``transport is None``), so in this injected-transport
+        # run the tick is a no-op — the loop is registered and ticks, and adds no wire request. That
+        # is also the structural proof the backfill never runs inside the scan/watch/manage budgets.
+        "candle_backfill",
     }
     for name, loop in health.items():
         assert loop.completed_ticks >= 1, f"{name} never completed a tick"

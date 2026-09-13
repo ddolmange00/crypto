@@ -3360,9 +3360,14 @@ def test_chart_drawings_horizon_reason_names_every_missing_horizon():
     drawings, reason = desk_data._chart_drawings(rows, "1m")
     assert [d["horizon"] for d in drawings if d["kind"] == "regression"] == ["S"]
     assert reason == "insufficient_history:1m:M:720/360; insufficient_history:1m:L:2880/360"
-    # 표시 창은 정책의 3m M 지평(24시간=480봉)을 **확정봉으로** 덮도록 맞춰져 있다: 응답의 마지막
-    # 행은 통상 진행봉이므로 요청량 = 480 확정봉 + 1 (astra A4 #6; 481 은 여전히 가중치 2 구간).
-    assert desk_data._CHART_TFS["3m"] == 481
+    # 표시 창은 정책의 3m **L** 지평(5일=2,400봉)까지 덮는다 — U9-b1 이후 창 길이를 정하는 것은
+    # REST 한 요청의 가중치가 아니라 지평 정책이다(봉은 봇 저장소에서 온다).
+    from auto_trade.observe.horizons import ROLE_LONG as _ROLE_LONG, TREND_ANGLE as _TREND_ANGLE
+    from auto_trade.observe.horizons import bars_for as _bars_for
+    from auto_trade.observe.models import Timeframe as _Timeframe
+
+    m3_long = next(spec for spec in _TREND_ANGLE[_Timeframe.M3] if spec.role == _ROLE_LONG)
+    assert desk_data._CHART_TFS["3m"] >= _bars_for(m3_long, _Timeframe.M3)
     # 차트가 다루는 모든 interval 에 정책 행이 있어야 한다 — 없으면 도면 평면이 통째로 예외다.
     from auto_trade.observe.horizons import PIVOT_K, TREND_ANGLE
     from auto_trade.observe.models import Timeframe
@@ -3424,8 +3429,12 @@ def test_chart_cutoff_publishes_the_display_fetch_clock():
     assert cutoff["fetched_at"] == pytest.approx(1_700_000_500.0)
     # 진행봉은 확정 시계를 끌어올리지 못한다(리페인트 = 거짓 시각).
     assert cutoff["last_closed_close_ms"] == rows[-2]["close_ms"]
-    assert desk_data._chart_cutoff([], "15m") == {
-        "tf": "15m", "fetched_at": None, "last_closed_close_ms": None}
+    empty = desk_data._chart_cutoff([], "15m")
+    assert empty["tf"] == "15m"
+    assert empty["fetched_at"] is None and empty["last_closed_close_ms"] is None
+    # U9-b1: 소스 정체도 함께 나간다(메타 없이 부르면 구 공개-REST 경로라고 정직하게 말한다).
+    assert empty["source"] == "public_rest"
+    assert empty["revision_digest"] is None and empty["reason"] is None
 
 
 def test_wire_candles_carry_only_the_fields_the_chart_reads():
@@ -3448,29 +3457,37 @@ def test_wire_candles_carry_only_the_fields_the_chart_reads():
         assert field in ui, f"렌더러가 읽는 캔들 필드 계약 이탈: {field}"
 
 
-def test_display_window_is_decoupled_from_the_context_window():
-    """표시 창을 늘려도 구조·방향 판독 창은 그대로다 — 그리고 폴링 요청 가중치는 평평하다."""
+def test_display_window_is_derived_from_the_horizon_policy(monkeypatch):
+    """표시 창은 이제 REST 한 요청 상한이 아니라 **정책 지평**이 정한다 (U9-b1).
+
+    구 계약은 "표시 창 <= 1,000(요청 상한)" 이었고, 그래서 15m L 지평(3주 = 2,016봉)은
+    구조적으로 도달 불가였다(화면 ``insufficient_history:15m:L:2016/479``). 표시 봉이 봇의
+    캔들 이력 저장소에서 오면서 그 상한이 사라진다 — 창은 그 TF 에서 실제로 그려야 하는
+    가장 긴 지평에서 파생된다. 판독(문맥) 창은 **건드리지 않는다**.
+    """
+    from auto_trade.observe.horizons import (
+        CVD_DIVERGENCE, ROLE_LONG, STRUCTURE, TREND_ANGLE, bars_for,
+    )
+    from auto_trade.observe.models import Timeframe
+
     desk_data = _desk_data()
     assert set(desk_data._CHART_TFS) == set(desk_data._LIVE_LEVEL_LIMITS)
     for tf, display in desk_data._CHART_TFS.items():
-        assert display >= desk_data._LIVE_LEVEL_LIMITS[tf]
-        assert display <= 1000                       # Binance klines 한 요청 상한
-
-    def weight(limit):                               # Binance USD-M klines 가중치 구간
-        return 1 if limit <= 100 else 2 if limit < 500 else 5
-
-    context_total = sum(weight(n) for n in desk_data._LIVE_LEVEL_LIMITS.values())
-    for display_tf in desk_data._CHART_TFS:
-        total = sum(
-            weight(desk_data._CHART_TFS[tf] if tf == display_tf
-                   else desk_data._LIVE_LEVEL_LIMITS[tf])
-            for tf in desk_data._LIVE_LEVEL_LIMITS
+        timeframe = Timeframe(tf)
+        longest = max(
+            bars_for(spec, timeframe)
+            for table in (TREND_ANGLE, STRUCTURE, CVD_DIVERGENCE)
+            for spec in table[timeframe]
+            if spec.role == ROLE_LONG
         )
-        assert total == context_total, f"{display_tf} 표시가 폴링 가중치를 올린다: {total}"
+        assert display == longest + desk_data._DISPLAY_WINDOW_MARGIN_BARS
+        assert display >= desk_data._LIVE_LEVEL_LIMITS[tf]
+    # 대표님이 보고 있던 바로 그 결핍: 15m L = 2,016봉이 이제 표시 창 안에 들어온다.
+    assert desk_data._CHART_TFS["15m"] >= bars_for(TREND_ANGLE[Timeframe.M15][2], Timeframe.M15)
 
 
-def test_live_kline_windows_only_widen_the_requested_timeframe(monkeypatch):
-    """큰 창은 **요청된 TF 하나만** — 나머지 다섯은 문맥 창을 유지한다(요청 예산)."""
+def test_live_kline_windows_serve_only_the_context_windows(monkeypatch):
+    """REST 폴링은 이제 **문맥 창만** 받는다 — 표시 창은 저장소 소관(폴링 가중치 하락)."""
     desk_data = _desk_data()
     asked: dict[str, int] = {}
 
@@ -3481,14 +3498,229 @@ def test_live_kline_windows_only_widen_the_requested_timeframe(monkeypatch):
     monkeypatch.setattr(desk_data, "_klines", fake_klines)
     monkeypatch.setattr(desk_data, "_cached", lambda _key, _ttl, producer: producer())
 
-    desk_data._live_kline_windows("BTCUSDT", "5m")
-    assert asked["5m"] == desk_data._CHART_TFS["5m"]
-    for tf in desk_data._LIVE_LEVEL_LIMITS:
-        if tf != "5m":
-            assert asked[tf] == desk_data._LIVE_LEVEL_LIMITS[tf]
-    asked.clear()
-    desk_data._live_kline_windows("BTCUSDT")         # 표시 TF 없음 = 전부 문맥 창
+    desk_data._live_kline_windows("BTCUSDT")
     assert asked == dict(desk_data._LIVE_LEVEL_LIMITS)
+
+    def weight(limit):                               # Binance USD-M klines 가중치 구간
+        return 1 if limit <= 100 else 2 if limit < 500 else 5
+
+    # 표시 TF 를 무엇으로 고르든 폴링 가중치가 같다(구 구현은 표시 TF 하나가 더 컸다).
+    assert sum(weight(n) for n in asked.values()) == sum(
+        weight(n) for n in desk_data._LIVE_LEVEL_LIMITS.values()
+    )
+
+
+def _seed_candle_history(tmp_path, symbol, tf, bars, *, last_open, received_at):
+    """봇이 저장한 것과 같은 스키마의 캔들 이력을 만든다(실제 저장소 코드를 그대로 쓴다)."""
+    from auto_trade.infra.candle_history import SqliteCandleHistoryStore
+    from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
+
+    timeframe = Timeframe(tf)
+    step = timedelta(seconds=timeframe_seconds(timeframe))
+
+    class _Venue:
+        def klines_with_received_time(self, _symbol, _timeframe, limit):
+            series = tuple(
+                CandleBar(
+                    open_time=last_open - (bars - 1 - index) * step,
+                    close_time=last_open - (bars - 2 - index) * step,
+                    open=100.0 + index, high=101.0 + index, low=99.0 + index,
+                    close=100.5 + index, volume=10.0 + index,
+                )
+                for index in range(bars)
+            )
+            return series[-limit:], received_at
+
+    path = tmp_path / "candle_history.sqlite3"
+    store = SqliteCandleHistoryStore(path, knowledge_clock=lambda: received_at)
+    try:
+        store.sync(symbol, timeframe, source=_Venue(), bars=bars)
+    finally:
+        store.close()
+    return path
+
+
+def test_display_window_reads_the_bot_store_and_appends_only_the_forming_bar(tmp_path, monkeypatch):
+    """차트 종결봉 = **봇이 본 그 봉**(A1-13). 진행봉 1개만 공개 REST 로 붙인다."""
+    desk_data = _desk_data()
+    received_at = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
+    last_open = received_at - timedelta(minutes=15)
+    path = _seed_candle_history(tmp_path, "BTCUSDT", "15m", 40, last_open=last_open,
+                                received_at=received_at)
+
+    monkeypatch.setattr(desk_data, "_CANDLE_HISTORY_DB", path)
+    monkeypatch.setattr(desk_data, "_cached", lambda _key, _ttl, producer: producer())
+    forming_open = int(received_at.timestamp() * 1000)
+
+    def fake_klines(symbol, tf, limit=None):
+        assert limit == 2, "진행봉은 limit=2 한 번으로만 받는다"
+        return [
+            {"t": forming_open - desk_data._INTERVAL_MS[tf],
+             "close_ms": forming_open - 1, "o": 1.0, "h": 1.0, "l": 1.0, "c": 1.0, "v": 1.0,
+             "is_closed": True, "progress": 1.0, "fetched_at": received_at.timestamp()},
+            {"t": forming_open, "close_ms": forming_open + desk_data._INTERVAL_MS[tf] - 1,
+             "o": 2.0, "h": 2.0, "l": 2.0, "c": 2.0, "v": 2.0,
+             "is_closed": False, "progress": 0.3, "fetched_at": received_at.timestamp()},
+        ]
+
+    monkeypatch.setattr(desk_data, "_klines", fake_klines)
+    rows, meta = desk_data._display_kline_window("BTCUSDT", "15m")
+
+    assert meta["source"] == "candle_history"
+    assert meta["forming_bar"] is True
+    assert meta["revision_digest"]
+    assert len(rows) == 41                      # 저장 종결 40 + 진행 1
+    assert rows[-1]["is_closed"] is False
+    assert all(row["is_closed"] for row in rows[:-1])
+    # 저장소 종결봉이 _parse_public_klines 행 계약을 그대로 만족한다(소비자 무변경).
+    assert rows[0]["close_ms"] - rows[0]["t"] + 1 == desk_data._INTERVAL_MS["15m"]
+    assert desk_data._rows_to_candles(rows)[0].open_time.timestamp() * 1000 == rows[0]["t"]
+    cutoff = desk_data._chart_cutoff(rows, "15m", meta)
+    assert cutoff["source"] == "candle_history"
+    assert cutoff["stored_bars"] == 40
+
+
+def test_stored_history_clears_the_long_horizon_insufficiency_on_screen(tmp_path, monkeypatch):
+    """대표님이 보고 있던 ``insufficient_history:15m:L:2016/479`` 가 **사라지는 경로**를 고정한다.
+
+    원인은 임계값이 아니라 **보유량**이었다 — REST 한 요청(<=1,000)으로는 3주치 2,016봉을
+    받을 수 없어 L 지평이 구조적으로 그려지지 않았다. 표시 봉이 봇 저장소에서 오면 그 결핍이
+    없어진다. (그리고 보유량이 모자라면 여전히 사유가 남는다 — 숨기는 것이 아니라 채우는 것이다.)
+    """
+    from auto_trade.infra.candle_history import BackfillBudget, SqliteCandleHistoryStore
+    from auto_trade.observe.models import CandleBar, Timeframe
+
+    desk_data = _desk_data()
+    received_at = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
+    step = timedelta(minutes=15)
+    total = desk_data._CHART_TFS["15m"] + 80
+    last_open = received_at - step
+
+    def bar(index):
+        price = 100.0 * math.exp(0.0002 * index) + 0.8 * math.sin(index / 7.0)
+        return CandleBar(
+            open_time=last_open - (total - 1 - index) * step,
+            close_time=last_open - (total - 2 - index) * step,
+            open=price, high=price * 1.002, low=price * 0.998, close=price * 1.001,
+            volume=10.0 + index % 13,
+        )
+
+    series = tuple(bar(index) for index in range(total))
+
+    class _Venue:
+        def klines_with_received_time(self, _symbol, _timeframe, limit):
+            return series[-limit:], received_at
+
+        def klines_range(self, _symbol, _timeframe, start, end_exclusive):
+            page = [b for b in series if b.open_time >= start and b.close_time <= end_exclusive]
+            return tuple(page[:1000])
+
+    path = tmp_path / "candle_history.sqlite3"
+    store = SqliteCandleHistoryStore(path, knowledge_clock=lambda: received_at)
+    try:
+        store.sync("BTCUSDT", Timeframe.M15, source=_Venue(), bars=1500, now=received_at)
+        budget = BackfillBudget(max_requests_per_call=6, min_request_interval_seconds=0.0)
+        store.backfill("BTCUSDT", Timeframe.M15, source=_Venue(), now=received_at,
+                       budget=budget, sleep=lambda _s: None)
+        held = store.stored_bars("BTCUSDT", Timeframe.M15)
+    finally:
+        store.close()
+    assert held >= 2016, f"픽스처가 L 지평을 못 채웠다: {held}"
+
+    monkeypatch.setattr(desk_data, "_CANDLE_HISTORY_DB", path)
+    monkeypatch.setattr(desk_data, "_cached", lambda _key, _ttl, producer: producer())
+    monkeypatch.setattr(desk_data, "_klines", lambda symbol, tf, limit=None: [])
+    rows, meta = desk_data._display_kline_window("BTCUSDT", "15m")
+    assert meta["source"] == "candle_history"
+    assert len(rows) >= 2016
+
+    drawings, reason = desk_data._chart_drawings(rows, "15m")
+    horizons = [d["horizon"] for d in drawings if d["kind"] == "regression"]
+    assert "L" in horizons, f"L 빗각이 여전히 안 그려진다 (reason={reason})"
+    assert "insufficient_history:15m:L" not in (reason or "")
+
+
+def test_horizon_resolution_counts_closed_bars_not_rows(monkeypatch):
+    """행 수가 아니라 **종결봉 수**가 지평을 판정한다 — 마지막 행은 진행봉이다(astra A4 #6).
+
+    구 표시 창은 3m 480행이었고, 마지막 행이 진행봉이면 종결봉은 479개여서 M 지평(480봉)이
+    ``insufficient_history:3m:M:480/479`` 로 읽혔다. 임계값 문제가 아니라 **회계** 문제다:
+    창을 정책 봉수 + 진행봉 여유로 요청해야 한다.
+    """
+    from auto_trade.observe.horizons import TREND_ANGLE, bars_for
+    from auto_trade.observe.models import Timeframe
+
+    desk_data = _desk_data()
+    tf, timeframe = "3m", Timeframe.M3
+    medium = next(spec for spec in TREND_ANGLE[timeframe] if spec.role == "M")
+    need = bars_for(medium, timeframe)
+
+    def rows_with_forming(closed_count):
+        rows = _drawing_rows(
+            desk_data,
+            [100.0 * math.exp(0.00015 * i) + 0.4 * math.sin(i / 6.0) for i in range(closed_count)],
+            tf=tf, wick=0.3,
+        )
+        forming = {**rows[-1],
+                   "t": rows[-1]["t"] + desk_data._INTERVAL_MS[tf],
+                   "close_ms": rows[-1]["close_ms"] + desk_data._INTERVAL_MS[tf],
+                   "is_closed": False, "progress": 0.5}
+        return rows + [forming]
+
+    # 정확히 need 행 = 종결 need-1 → M 은 **못 그린다**, 그리고 그 사실을 사유로 말한다.
+    short_rows = rows_with_forming(need - 1)
+    assert len(short_rows) == need
+    _, short_reason = desk_data._chart_drawings(short_rows, tf)
+    assert f"insufficient_history:{tf}:M:{need}/{need - 1}" in (short_reason or "")
+
+    # 정책 봉수 + 진행봉 여유 → 종결봉이 need 를 채워 M 이 그려진다.
+    enough_rows = rows_with_forming(need)
+    drawings, reason = desk_data._chart_drawings(enough_rows, tf)
+    assert "M" in [d["horizon"] for d in drawings if d["kind"] == "regression"], reason
+    assert f"insufficient_history:{tf}:M" not in (reason or "")
+    # 그리고 전 TF 에서 표시 창이 **가장 긴 지평 + 진행봉 1행** 이상을 갖는다 — 진행봉이
+    # 어떤 지평도 한 봉 차이로 떨어뜨리지 못한다는 불변식(여유를 0 으로 내리면 여기서 깨진다).
+    from auto_trade.observe.horizons import CVD_DIVERGENCE, ROLE_LONG, STRUCTURE
+
+    for chart_tf, display in desk_data._CHART_TFS.items():
+        chart_timeframe = Timeframe(chart_tf)
+        longest = max(
+            bars_for(spec, chart_timeframe)
+            for table in (TREND_ANGLE, STRUCTURE, CVD_DIVERGENCE)
+            for spec in table[chart_timeframe]
+            if spec.role == ROLE_LONG
+        )
+        assert display >= longest + 1, f"{chart_tf}: 진행봉 1행 여유가 없다"
+
+
+def test_display_window_says_why_when_the_store_is_missing(tmp_path, monkeypatch):
+    """저장소가 없으면 **사유**를 싣는다 — 빈 화면·조용한 대체 금지(§3-O⑤)."""
+    desk_data = _desk_data()
+    monkeypatch.setattr(desk_data, "_CANDLE_HISTORY_DB", tmp_path / "absent.sqlite3")
+    monkeypatch.setattr(desk_data, "_cached", lambda _key, _ttl, producer: _safe(producer))
+    monkeypatch.setattr(
+        desk_data, "_cached_reason", lambda _key: "OperationalError: unable to open database file"
+    )
+    monkeypatch.setattr(
+        desk_data, "_klines",
+        lambda symbol, tf, limit=None: [
+            {"t": 0, "close_ms": desk_data._INTERVAL_MS[tf] - 1, "o": 1.0, "h": 1.0, "l": 1.0,
+             "c": 1.0, "v": 1.0, "is_closed": True, "progress": 1.0, "fetched_at": 1.0}
+        ],
+    )
+    rows, meta = desk_data._display_kline_window("BTCUSDT", "15m")
+
+    assert meta["source"] == "public_rest_context"
+    assert meta["reason"].startswith("candle_history_unavailable")
+    assert rows, "사유를 싣되 화면의 다른 평면을 지우지 않는다"
+    assert desk_data._chart_cutoff(rows, "15m", meta)["reason"] == meta["reason"]
+
+
+def _safe(producer):
+    try:
+        return producer()
+    except Exception:
+        return None
 
 
 def test_watch_chart_marks_direction_role_and_result():
@@ -3510,7 +3742,9 @@ def test_watch_chart_marks_direction_role_and_result():
         "▲ 롱 진입", "▼ 숏 진입", "● 청산",       # 범례
         "／ 빗각 S·M·L", "저항 추세선", "지지 추세선", "파선 = 확정 전 사후 구간",
         "빗각 미표시 — ",                          # 못 그린 지평 사유를 화면이 말한다
-        'id="chart-cutoff"', "엔진 프레임과 revision 이 다를 수 있음",
+        # U9-b1: 표시 봉이 봇 저장소에서 오면 "엔진과 같은 봉"이라고 말하고, 못 읽었으면
+        # 그 사실과 사유를 말한다(둘 다 화면에 있어야 한다 — 숨김 금지).
+        'id="chart-cutoff"', "엔진과 같은 봉", "봇 저장소 미사용 — 공개 GET 문맥 창",
     ):
         assert needle in ui, f"차트 마커·빗각 배선 누락: {needle}"
     script = _ui_script()

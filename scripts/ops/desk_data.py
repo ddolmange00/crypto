@@ -38,6 +38,7 @@ if str(PROJECT_ROOT / "00_auto_trade" / "src") not in sys.path:
 
 _SNAPSHOT_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "observation_snapshots.sqlite3"
 _SOURCE_AVAILABILITY_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "source_availability.sqlite3"
+_CANDLE_HISTORY_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "candle_history.sqlite3"
 
 # 공개 마켓데이터 호스트는 하드코딩하지 않는다 — allowlist SSOT(infra/endpoints.py)에서 파생.
 from auto_trade.infra.endpoints import PublicMarketDataEndpoint
@@ -63,11 +64,19 @@ from auto_trade.observe.indicators import (
 )
 # 빗각의 **창**은 봉 개수가 아니라 시간 정책(U9)이 소유한다 — 피벗 k 도 TF 별 정책값이다.
 from auto_trade.observe.horizons import (
+    CVD_DIVERGENCE,
     PIVOT_K,
+    STRUCTURE,
     TREND_ANGLE,
     HorizonSpec,
+    ROLE_LONG,
+    bars_for,
     resolve as resolve_horizon,
 )
+# U9-b1: 표시 창의 봉은 봇이 저장한 **같은 sqlite** 에서 온다(엔진과 화면의 cutoff/revision 일치).
+# 창 SELECT 는 저장소 모듈이 소유하고 데스크는 ``mode=ro`` 로 파일만 연다 — 두 번째 SQL 방언을
+# 만들지 않는다.
+from auto_trade.infra.candle_history import read_candle_window
 from auto_trade.observe.regression import TrendAngle, trend_angles, window_bars
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.macro_collector import macro_source_capabilities
@@ -3560,27 +3569,45 @@ def _fill_markers(symbol: str, limit: int = 60) -> list[dict]:
 # 활성 무기고가 실제 요구하는 전 시간축(ScanPipeline._derive_fetch_limits와 동형 집합).
 # M1은 cascade 관측, M3은 L4, M5는 BM3가 소비한다. 데스크가 15m+만 보여주면
 # "봇이 무엇을 보고 있는가"라는 관찰탭 계약이 깨지므로 전부 같은 공개 kline으로 노출한다.
-# 1h는 현재 레짐 SSOT의 고정 Hurst 창(480 returns = 481 closed bars)을
-# 충족해야 한다. 화면 차트는 아래 observe_extras에서 마지막 120개만 잘라 보내므로
-# 계산 창을 늘려도 첫 화면의 payload/시각 밀도는 커지지 않는다.
-# 표시(차트) 창 = **요청된 TF 하나만** 이 큰 창으로 받는다. 2026-09-13 대표님 지적
-# "캔들이 너무 적다" 의 해결이지만, 전 TF 를 동시에 키우면 12초 폴링마다 Binance
-# 가중치가 15 → 26 으로 뛴다(limit 구간별 weight: ≤100=1 · 101~499=2 · 500~1000=5).
-# 그래서 4h 표시창은 480(=weight 2)에서 멈춘다 — 500 을 넘는 순간 가중치가 2→5 다.
-# 1h 만 600(weight 5)인데, 1h 는 문맥창이 이미 500(weight 5)이라 증가분이 0 이다.
-# 결과: 어느 TF 를 봐도 폴링당 총 가중치 15 로 **평평**하다(계산 = 아래 문맥표와 합).
-# 3m 은 360→480 (U9): 시간지평 정책의 3m M 지평(24h)이 정확히 480봉이라 그 아래로는 중기
-# 빗각을 **그릴 수 없다**. 480 은 여전히 101~499 구간이라 가중치는 2 로 그대로다(총 15 유지).
-# 3m 은 481: 응답의 마지막 행이 진행봉이면 확정봉은 요청량−1 이라 480 으로는 M(480봉)이
-# `insufficient_history:3m:M:480/479` 로 막힌다(astra A4 #6). 확정봉 수 + 진행봉 1 = 481(가중치 2 유지).
-_CHART_TFS = {"1m": 360, "3m": 481, "5m": 480, "15m": 480, "1h": 600, "4h": 480}
+# 1h는 현재 레짐 SSOT의 고정 Hurst 창(480 returns = 481 closed bars)을 충족해야 한다.
+#
+# 표시(차트) 창 = **정책 파생**(U9-b1). 구 구현은 TF 별 리터럴(360~600)이었고 그 상한은
+# REST 한 요청의 가중치 구간(≤100=1 · 101~499=2 · 500~1000=5)이 정했다 — 즉 "무엇을 봐야
+# 하는가"가 아니라 "한 번에 얼마나 받을 수 있는가"가 창을 정했고, 그래서 15m L 지평(3주 =
+# 2,016봉)은 **구조적으로 도달 불가**였다(화면에 insufficient_history:15m:L:2016/479).
+# 이제 표시 봉은 REST 가 아니라 봇의 캔들 이력 sqlite 에서 오므로 가중치 제약이 사라지고,
+# 창 길이는 그 TF 에서 실제로 그려야 하는 지평 중 **가장 긴 것**으로 파생한다.
+def _display_window_bars(tf: str) -> int:
+    """그 TF 표시 창의 **종결봉** 수 = max(빗각 L, 구조 L, CVD L) + 여유. 정책에서만 온다.
+
+    ``행 수 ≠ 종결봉 수`` (astra A4 #6). 차트 시리즈의 마지막 행은 **진행봉**이고 지평 판정
+    (``resolve_horizon(spec, tf, len(closed))``)은 종결봉만 센다 — 그래서 480행짜리 3m 창은
+    종결봉 479개가 되어 M 지평(480봉)에서 ``insufficient_history:3m:M:480/479`` 로 읽혔다.
+    여기서 더하는 여유는 그 한 행을 **되갚는** 몫이고, 엔진이 같은 이유로 갖고 있는
+    ``observe/capture.CLOSED_BAR_FETCH_MARGIN`` 과 같은 성격의 수다.
+    """
+    timeframe = Timeframe(tf)
+    longest = max(
+        bars_for(spec, timeframe)
+        for table in (TREND_ANGLE, STRUCTURE, CVD_DIVERGENCE)
+        for spec in table[timeframe]
+        if spec.role == ROLE_LONG
+    )
+    return longest + _DISPLAY_WINDOW_MARGIN_BARS
+
+
+#: 표시 창 여유(봉) — **진행봉 1행을 되갚는 몫 + 여유 4**. 판독 창이 아니라 **표시** 창의
+#: 여유라서 정책 지평에 섞지 않고 여기서 더한다. 엔진 쪽 등가물 = ``CLOSED_BAR_FETCH_MARGIN``(5).
+_DISPLAY_WINDOW_MARGIN_BARS = 5
+_CHART_TFS = {tf: _display_window_bars(tf) for tf in ("1m", "3m", "5m", "15m", "1h", "4h")}
 _INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
                 "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
 # LevelBook structural suffix contract (levels/book.py).  문맥(구조·방향·레짐) 창은
 # 표시 창과 **분리**된 자기 표다 — 차트가 더 긴 지평을 보여줘도 구조/방향 판독의 창은
 # 오늘과 같은 값으로 고정된다(표시 변경이 판독을 바꾸면 그 자체로 이원화다).
-# 표시 TF 는 위 ``_CHART_TFS`` 로 더 길게 받은 뒤 소비 직전 이 길이로 잘라 쓴다.
+# U9-b1 이후 표시 창은 REST 가 아니라 봇 저장소에서 오고(``_display_kline_window``), 이 표는
+# **판독 전용 REST 창**으로 남는다 — 두 창의 소스가 달라진 만큼 경계가 더 또렷해졌다.
 _LIVE_LEVEL_LIMITS = {"1m": 120, "3m": 120, "5m": 120, "15m": 120, "1h": 500, "4h": 180}
 #: 표시용 LevelConfig 재해석 주기(초). ``_runtime_tuning_value`` 는 호출마다 파일을 읽으므로
 #: 관찰 폴링(12초)마다 심볼×레벨 경로에서 재읽기를 하지 않도록 짧게 캐시한다 — 다이얼을
@@ -3641,28 +3668,24 @@ def _klines(symbol: str, tf: str, limit: int | None = None) -> list[dict]:
     return _parse_public_klines(raw, tf)
 
 
-def _live_kline_windows(
-    symbol: str, display_tf: str | None = None
-) -> tuple[dict[str, list[dict]], dict[str, str]]:
+def _live_kline_windows(symbol: str) -> tuple[dict[str, list[dict]], dict[str, str]]:
     """Fetch all public observation windows concurrently, isolated per timeframe.
 
     This is the Desk's public-read observation plane.  It creates no runtime,
     store, order client, key, or signed request.  A failed timeframe remains an
     explicit failure while the other windows continue to render.
 
-    ``display_tf`` 하나만 표시 창(``_CHART_TFS``)으로 받고 나머지는 문맥 창
-    (``_LIVE_LEVEL_LIMITS``)을 유지한다 — 12초 폴링의 요청 가중치를 평평하게 두기 위한
-    분리이며, 캐시 키에 창 길이를 실어 TF 를 바꿔도 작은 창이 재사용되지 않게 한다.
+    이 함수는 **문맥(판독) 창만** 담당한다(``_LIVE_LEVEL_LIMITS``). 표시(차트) 창은 U9-b1
+    이후 REST 가 아니라 봇의 캔들 이력 저장소에서 온다(:func:`_display_kline_window`) —
+    그래서 특정 TF 하나만 더 길게 받던 분기가 사라졌고, 폴링당 REST 가중치는 그만큼 줄며
+    판독 창은 오늘과 **동일**하게 유지된다(표시 변경이 판독을 바꾸면 그것이 이원화다).
     """
 
     rows_by_tf: dict[str, list[dict]] = {}
     failures: dict[str, str] = {}
 
-    def window(tf: str) -> int:
-        return _CHART_TFS[tf] if tf == display_tf else _LIVE_LEVEL_LIMITS[tf]
-
     def load(tf: str) -> tuple[str, list[dict] | None]:
-        limit = window(tf)
+        limit = _LIVE_LEVEL_LIMITS[tf]
         key = f"klines:{symbol}:{tf}:{limit}"
         rows = _cached(
             key,
@@ -3685,10 +3708,115 @@ def _live_kline_windows(
             else:
                 failures.setdefault(
                     tf,
-                    _cached_reason(f"klines:{symbol}:{tf}:{window(tf)}")
+                    _cached_reason(f"klines:{symbol}:{tf}:{_LIVE_LEVEL_LIMITS[tf]}")
                     or "empty public kline window",
                 )
     return rows_by_tf, failures
+
+
+def _connect_candle_history(db_path=None):
+    """봇의 캔들 이력을 ``mode=ro`` 로 연다 — 절대 쓰지 않는다(파일 잠금·WAL 미변경).
+
+    ``crypto_reader._connect_ro`` 와 같은 계약이다. 파일이 없으면 ``sqlite3.Error`` 가 올라와
+    호출자가 그것을 **사유**로 만든다(빈 화면으로 위장하지 않는다).
+    """
+    uri = f"{Path(db_path or _CANDLE_HISTORY_DB).resolve().as_uri()}?mode=ro"
+    return sqlite3.connect(uri, uri=True, timeout=2.0)
+
+
+def _store_display_rows(symbol: str, tf: str, *, db_path=None) -> tuple[list[dict], dict]:
+    """봇이 저장한 종결봉을 ``_parse_public_klines`` 와 **같은 행 dict** 로 돌려준다.
+
+    행 모양을 맞추는 것이 핵심이다 — ``_chart_drawings``·``_wire_candles``·``_rows_to_candles``
+    가 전부 그 dict 를 읽으므로, 소스를 바꾸면서 모양까지 바꾸면 소비자 전수를 다시 만져야 한다.
+    ``close_ms`` 는 Binance 와이어와 같은 **포함(inclusive)** 종료시각이다(저장소는 배타적
+    ``close_time`` 을 쓴다 — 1ms 차이를 여기서 되돌린다).
+    """
+    timeframe = Timeframe(tf)
+    connection = _connect_candle_history(db_path)
+    try:
+        window = read_candle_window(
+            connection, symbol=symbol, timeframe=timeframe,
+            bars=_CHART_TFS[tf], as_of=datetime.now(timezone.utc),
+        )
+    finally:
+        connection.close()
+    fetched_at = (
+        window.received_at.timestamp() if window.received_at is not None else None
+    )
+    rows = []
+    for bar in window.bars:
+        rows.append({
+            "t": int(bar.open_time.timestamp() * 1000.0),
+            "close_ms": int(bar.close_time.timestamp() * 1000.0) - 1,
+            "o": bar.open, "h": bar.high, "l": bar.low, "c": bar.close, "v": bar.volume,
+            "quote_volume": bar.quote_volume, "trade_count": bar.trade_count,
+            "taker_buy": bar.taker_buy_volume, "taker_buy_quote": bar.taker_buy_quote_volume,
+            "is_closed": True, "progress": 1.0,
+            "fetched_at": fetched_at,
+        })
+    meta = {
+        "source": "candle_history",
+        "requested_bars": window.requested_bars,
+        "stored_bars": len(rows),
+        "revision_digest": window.revision_digest,
+        "store_received_at": fetched_at,
+        "reason": window.reason,
+    }
+    return rows, meta
+
+
+def _display_kline_window(symbol: str, tf: str) -> tuple[list[dict], dict]:
+    """차트 표시 창 — 봇 저장소의 종결봉 + REST ``limit=2`` 로 붙인 **진행봉 1개**.
+
+    엔진과 화면이 같은 봉·같은 revision 을 보게 하는 지점이다(A1-13). 저장소가 없거나 비어
+    있으면 **사유를 실어** 그 사실을 말하고 그때만 문맥 창(오늘과 같은 REST 창)으로 화면을
+    유지한다 — 조용한 대체가 아니라 **라벨된 축소**이며, 도면은 여전히
+    ``insufficient_history`` 로 그리지 못한 지평을 말한다.
+    """
+    key = f"candle-history:{symbol}:{tf}:{_CHART_TFS[tf]}"
+    produced = _cached(key, _LIVE_KLINE_TTL_S, lambda: _store_display_rows(symbol, tf))
+    if not produced or not produced[0]:
+        reason = (
+            _cached_reason(key)
+            or (produced[1].get("reason") if produced else None)
+            or "candle history is empty"
+        )
+        fallback = _cached(
+            f"klines:{symbol}:{tf}:{_LIVE_LEVEL_LIMITS[tf]}",
+            _LIVE_KLINE_TTL_S,
+            lambda: _klines(symbol, tf, _LIVE_LEVEL_LIMITS[tf]),
+        ) or []
+        return list(fallback), {
+            "source": "public_rest_context",
+            "requested_bars": _CHART_TFS[tf],
+            "stored_bars": 0,
+            "revision_digest": None,
+            "store_received_at": None,
+            "forming_bar": None,
+            "reason": f"candle_history_unavailable: {reason}",
+        }
+    rows, meta = produced
+    rows = list(rows)
+    tip_key = f"klines-tip:{symbol}:{tf}"
+    tip = _cached(tip_key, _LIVE_KLINE_TTL_S, lambda: _klines(symbol, tf, 2)) or []
+    forming = [row for row in tip if not row.get("is_closed")]
+    newest_closed_open = rows[-1]["t"]
+    if forming and forming[0]["t"] == newest_closed_open + _INTERVAL_MS[tf]:
+        # 진행봉이 저장된 마지막 종결봉 **바로 다음**일 때만 붙인다. 봇이 뒤처져 있으면 그
+        # 사이가 비는데, 그 구멍을 진행봉으로 덮으면 없는 봉이 있는 것처럼 보인다.
+        rows.append(forming[0])
+        meta = {**meta, "forming_bar": True}
+    else:
+        meta = {**meta, "forming_bar": False}
+        notes = [meta.get("reason")] if meta.get("reason") else []
+        if forming:
+            behind = (forming[0]["t"] - newest_closed_open) // _INTERVAL_MS[tf]
+            notes.append(f"store_behind_live:{behind}bars")
+        elif _cached_reason(tip_key):
+            notes.append(f"forming_bar_unavailable: {_cached_reason(tip_key)}")
+        meta["reason"] = " · ".join(notes) if notes else None
+    return rows, meta
 
 
 def _parse_public_klines(raw, tf: str) -> list[dict]:
@@ -3973,11 +4101,13 @@ def _wire_candles(rows: list[dict]) -> list[dict]:
     return [{key: row[key] for key in _WIRE_CANDLE_FIELDS if key in row} for row in rows or ()]
 
 
-def _chart_cutoff(rows: list[dict], tf: str) -> dict:
-    """표시 캔들의 시각 기준 — 데스크 GET 은 엔진 프레임과 **별개 취득**이다.
+def _chart_cutoff(rows: list[dict], tf: str, meta: dict | None = None) -> dict:
+    """표시 캔들의 시각 기준 + **어느 소스가 그 봉을 냈는가**.
 
-    같은 봉이라도 데스크가 따로 부른 GET 이므로 엔진이 그 tick 에 본 revision 과
-    다를 수 있다. 화면이 그 사실을 말할 수 있게 취득시각과 마지막 확정봉 종료시각을 싣는다.
+    U9-b1 이후 종결봉은 봇이 저장한 캔들 이력에서 온다 — 즉 화면과 엔진이 같은 봉·같은
+    revision 을 본다(A1-13 해소). 그래서 취득시각·마지막 확정봉에 더해 ``source`` 와
+    ``revision_digest`` 를 싣는다: 화면이 "엔진과 같은 봉"인지 "저장소를 못 읽어 문맥 창으로
+    줄었는지"를 **해석 없이 사실로** 말할 수 있어야 한다(사유를 숨기지 않는다).
     """
     fetched_at = None
     last_closed_close_ms = None
@@ -3986,8 +4116,19 @@ def _chart_cutoff(rows: list[dict], tf: str) -> dict:
             fetched_at = float(row["fetched_at"])
         if row.get("is_closed") and _finite(row.get("close_ms")):
             last_closed_close_ms = int(row["close_ms"])
-    return {"tf": tf, "fetched_at": fetched_at,
-            "last_closed_close_ms": last_closed_close_ms}
+    cutoff = {"tf": tf, "fetched_at": fetched_at,
+              "last_closed_close_ms": last_closed_close_ms}
+    meta = meta or {}
+    cutoff.update({
+        "source": meta.get("source", "public_rest"),
+        "requested_bars": meta.get("requested_bars"),
+        "stored_bars": meta.get("stored_bars"),
+        "revision_digest": meta.get("revision_digest"),
+        "store_received_at": meta.get("store_received_at"),
+        "forming_bar": meta.get("forming_bar"),
+        "reason": meta.get("reason"),
+    })
+    return cutoff
 
 
 def _fetch_historical_daily_candles(
@@ -5407,11 +5548,13 @@ def _observation_catalog(rows_by_tf: dict, momentum_meta: dict, live_market: dic
 def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
     tf = tf if tf in _CHART_TFS else "15m"
-    rows_by_tf, kline_failures = _live_kline_windows(symbol, tf)
+    rows_by_tf, kline_failures = _live_kline_windows(symbol)
     for mtf in _CHART_TFS:
         rows_by_tf.setdefault(mtf, [])
     # 화면은 받은 표시 창 전체를 그린다(구 구현은 여기서 120개로 잘라 "캔들이 적다"의 원인이었다).
-    candles = rows_by_tf[tf]
+    # U9-b1: 표시 창 = 봇 저장소의 종결봉 + 진행봉 1개. 정책 지평(15m L = 2,016봉)을 REST 한
+    # 요청으로는 못 채우므로, 여기가 화면의 ``insufficient_history:15m:L`` 이 사라지는 지점이다.
+    candles, chart_meta = _display_kline_window(symbol, tf)
     # 파생 평면(구조·방향·레짐·검증표)은 **문맥 창**으로 잘라 오늘과 같은 판독을 유지한다 —
     # 표시 창을 늘린 것이 판독값을 움직이면 그것이 이원화다.
     derived_by_tf = {
@@ -5496,7 +5639,7 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     extras = {"candles": _wire_candles(candles), "chart_tf": tf, "momentum": momentum,
               "momentum_meta": momentum_meta,
               "drawings": drawings, "drawings_reason": drawings_reason,
-              "chart_cutoff": _chart_cutoff(candles, tf),
+              "chart_cutoff": _chart_cutoff(candles, tf, chart_meta),
               "markers": markers, "plan": plan, "flow": flow, "direction": direction,
               "live_structure": live_structure,
               "live_bar_flow": live_bar_flow,

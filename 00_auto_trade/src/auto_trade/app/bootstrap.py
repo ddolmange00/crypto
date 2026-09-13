@@ -78,6 +78,10 @@ from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MIN_SPREAD_BPS,
 )
 from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
+from auto_trade.infra.candle_history import (
+    CandleBackfillRunner,
+    SqliteCandleHistoryStore,
+)
 from auto_trade.infra.config import (
     APP_MANAGE_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
@@ -213,6 +217,11 @@ _OBSERVATIONS_DB_FILENAME = "observations.sqlite3"
 # flow-observation sink. Distinct from ``observations.sqlite3`` (the flow z-score TIME-SERIES) because
 # the summary rows are fat (a JSON level book) and read latest-per-symbol, not windowed.
 _OBSERVATION_SNAPSHOTS_DB_FILENAME = "observation_snapshots.sqlite3"
+# U9-b1 캔들 이력(수천 봉 x 심볼 x TF). 전용 파일인 이유는 두 가지다 — ①쓰기 주체가 스캔 lane 과
+# 백필 lane 둘이고 어느 쪽도 매매 write lock 근처에 있으면 안 된다 ②이 평면만 **데스크가 읽기 전용으로
+# 같이 연다**(엔진과 화면이 같은 봉·같은 revision 을 보게 하는 것이 슬라이스의 목적). 행은 얇고
+# (봉 하나) 많으므로 fat-row 요약 평면(observation_snapshots)과도 접근 패턴이 다르다.
+_CANDLE_HISTORY_DB_FILENAME = "candle_history.sqlite3"
 _SOURCE_AVAILABILITY_DB_FILENAME = "source_availability.sqlite3"
 # U5 assumption-conditional liquidation-estimate surfaces + their sealed post-hoc evaluations.
 # Dedicated file for the same reason every other observation plane has one: its writer is the scan
@@ -282,6 +291,7 @@ class AssembledRuntime:
     # Held only so ``close()`` can reach it: the scan lane consumes it through a closure.
     gex_observation_store: Optional[SqliteGexObservationStore] = None
     passive_measurement_store: Optional[SqlitePassiveMeasurementStore] = None
+    candle_history_store: Optional[SqliteCandleHistoryStore] = None
     source_availability_store: Optional[SourceAvailabilityStore] = None
     liquidation_estimate_store: Optional[SqliteLiquidationEstimateStore] = None
     source_catalog: Optional[BinanceSourceCatalog] = None
@@ -314,6 +324,7 @@ class AssembledRuntime:
             self.capture_manifest,
             self.gex_observation_store,
             self.passive_measurement_store,
+            self.candle_history_store,
             self.source_availability_store,
             self.liquidation_estimate_store,
             # The LIVE kill authority owns no handle to close (it connects per call, by design —
@@ -879,6 +890,7 @@ def build_runtime(
     learning_db = base / _LEARNING_DB_FILENAME
     observations_db = base / _OBSERVATIONS_DB_FILENAME
     observation_snapshots_db = base / _OBSERVATION_SNAPSHOTS_DB_FILENAME
+    candle_history_db = base / _CANDLE_HISTORY_DB_FILENAME
     scan_dispositions_db = base / _SCAN_DISPOSITIONS_DB_FILENAME
     risk_decisions_db = base / _RISK_DECISIONS_DB_FILENAME
     watch_dispositions_db = base / _WATCH_DISPOSITIONS_DB_FILENAME
@@ -1087,6 +1099,22 @@ def build_runtime(
         observation_snapshots_db, knowledge_clock=exchange_clock.now,
     )
     observation_snapshot_config = ObservationSnapshotConfig()
+
+    # U9-b1 캔들 이력 저장소. 엔진 capture 가 TF 창을 여기서 읽고(REST 는 증분만), 데스크 차트가
+    # 같은 파일을 읽기 전용으로 연다. 구성은 fail-soft 다 — 디스크/권한 결함이 봇의 가용성을
+    # 인질로 잡으면 안 되므로 그때는 None 이 되어 capture 가 U9 이전의 직접-REST 경로로 돈다
+    # (조용하지 않다: ERROR 로그 + 그 경로에선 L 지평이 계속 insufficient_history 로 보인다).
+    candle_history_store: Optional[SqliteCandleHistoryStore]
+    try:
+        candle_history_store = SqliteCandleHistoryStore(
+            candle_history_db, knowledge_clock=exchange_clock.now,
+        )
+    except Exception:  # noqa: BLE001 — an observation store must never block boot
+        candle_history_store = None
+        logger.error(
+            "candle history store unavailable — capture falls back to per-tick REST windows",
+            exc_info=True,
+        )
 
     # P2-D0 scan denominator: EVERY strategy x side cell of every scanned frame, with the decision
     # lane's own typed reasons. Written only by the scan lane (fail-soft) and read by NOTHING on a
@@ -1321,6 +1349,19 @@ def build_runtime(
     force_order_collector = ForceOrderCollector(
         tuple(config.symbols), prior_observations=prior_liquidation_reads,
     )
+    # U9-b1 백필 러너 — 스트림 collector 와 **같은 구조적 지문**(``transport is None``)으로 라이브
+    # 경로에만 붙인다. 리플레이/테스트 조립은 과거 데이터셋을 서빙하므로 "보관 목표까지 과거로
+    # 내려가는" 백필이 뜻을 갖지 않고(데이터셋 경계 밖), 그 하니스의 요청 순서를 바꾸지도 않는다.
+    # 증분 동기화(스캔 경로)는 두 조립 모두에서 돈다 — 창을 만드는 것은 그쪽이다.
+    candle_backfill_runner: Optional[CandleBackfillRunner] = None
+    if transport is None and candle_history_store is not None:
+        candle_backfill_runner = CandleBackfillRunner(
+            store=candle_history_store,
+            source=source,
+            symbols=tuple(config.symbols),
+            clock=exchange_clock.now,
+        )
+
     # 관측 밀도 슬라이스 (2026-09-05): the SECOND public websocket — one combined socket carrying
     # markPrice@1s / kline_1m / kline_15m / bookTicker / depth@100ms for the core symbols. Public,
     # credential-free, read-only (정책 §2), and structurally fail-soft: it owns no decision, and
@@ -1395,6 +1436,7 @@ def build_runtime(
         stop_loss_close_reader=effect_store.recent_protective_loss_close,
         gamma_pin_reader=gamma_pin_reader,
         macro_relation_reader=macro_relation_reader.read,
+        candle_history=candle_history_store,
     )
 
     calibration_store = SqliteCalibrationStore(
@@ -1779,6 +1821,9 @@ def build_runtime(
             measurement_store=passive_measurement_store, book_source=source,
             knowledge_clock=exchange_clock.now,
         ),
+        # U9-b1 캔들 이력 백필 lane(라이브 전용 · 비-critical · 예산제). 스캔/워치/매니지 틱과
+        # 별도 loop 라서 그 틱 예산을 구조적으로 침범할 수 없다.
+        candle_backfill_runner=candle_backfill_runner,
         # Live decision frame (2026-09-05, ``observe/live_frame``): the SAME stream-backed public
         # source the entry lane's band re-check and the manage lane's stop guard already read. The
         # watch tick re-anchors each symbol's coherent snapshot on its <=1s quote mid before the
@@ -1906,6 +1951,7 @@ def build_runtime(
         telegram_desk=telegram_desk if telegram_desk.configured else None,
         gex_observation_store=gex_observation_store,
         passive_measurement_store=passive_measurement_store,
+        candle_history_store=candle_history_store,
         source_availability_store=source_availability_store,
         liquidation_estimate_store=liquidation_estimate_store,
         source_catalog=source_catalog,

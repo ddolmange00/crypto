@@ -56,6 +56,7 @@ from auto_trade.app.types import (
     SymbolScanOutcome,
     TickContext,
 )
+from auto_trade.infra.candle_history import CandleHistoryPort
 from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig
 from auto_trade.infra.flow_observations import SqliteFlowObservationStore
 from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
@@ -737,6 +738,7 @@ class ScanPipeline:
             Callable[[str, datetime], MacroRelationFact]
         ] = None,
         market_view_holder: Optional[MarketViewHolder] = SHARED_MARKET_VIEW_HOLDER,
+        candle_history: Optional[CandleHistoryPort] = None,
     ) -> None:
         if not isinstance(assembly, WeaponAssembly):
             raise TypeError("assembly must be a validated WeaponAssembly")
@@ -784,6 +786,12 @@ class ScanPipeline:
         # reading can be assembled; the holder publishes it to the 04 admission gate. ``None``
         # disables the lane entirely (the gate then applies no selection and records why).
         self._market_view_holder = market_view_holder
+        # U9-b1 durable candle history. When present, capture reads its per-timeframe closed-bar
+        # window from THIS store (incremental REST sync only) instead of re-fetching the whole
+        # window every tick; ``None`` keeps the pre-U9 direct-REST path byte-identical (replay /
+        # direct harnesses). The store is the same file the Desk chart reads, so the engine and the
+        # screen quote one cutoff/revision (A1-13).
+        self._candle_history = candle_history
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
         # Last observed value of the collector's monotonic overflow counter, per symbol, so the
         # scan lane reports the DELTA (the news) rather than re-announcing the running total.
@@ -1368,6 +1376,7 @@ class ScanPipeline:
             trend_ema_periods=self._trend_ema_periods,
             mark_max_age_seconds=self._mark_max_age_seconds,
             kinetics_history_reader=self._kinetics_history,
+            candle_history=self._candle_history,
         )
         if self._source_catalog is not None:
             snapshot = replace(snapshot, source_availability=self._source_catalog.availability_for(

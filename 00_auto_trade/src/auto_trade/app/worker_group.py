@@ -106,6 +106,14 @@ _DEFAULT_RESTART_POLICY = RestartPolicy(
 # admission, then tracks the callable's real Future lifetime inside RuntimeTicks. Store teardown is
 # denied if this one deadline expires. 15s comfortably exceeds the non-calibration tick timeouts.
 _SHUTDOWN_DEADLINE_SECONDS = 15.0
+# U9-b1 캔들 이력 백필 lane 의 cadence. app/types.py 의 다른 DEFAULT_*_INTERVAL 과 달리 등록된
+# 수치 다이얼이 아니다 — 이 값은 전략/리스크 파라미터가 아니라 **요청 속도 상한**이라서
+# 운영 중에 흔들 이유가 없고, 예산(BackfillBudget.max_requests_per_call)과 짝으로만 뜻이 있다.
+# 산술: 4요청/15초 x weight 5 = 분당 80 weight (공개 한도 2,400 의 3.3%). 보관 목표 전량은
+# 정책 상한으로 5심볼 x 7TF = 100요청이고(``backfill_request_estimate``), 합성 실측에서는
+# 콜드 sync 가 최신 페이지 일부를 이미 덮어 80요청 / 20 lane tick ≈ 5분이었다.
+DEFAULT_CANDLE_BACKFILL_INTERVAL_SECONDS = 15.0
+DEFAULT_CANDLE_BACKFILL_TIMEOUT_SECONDS = 12.0
 # Public name for the composition root: the telegram desk derives its long-poll hold and HTTP
 # timeout from THIS budget (infra/telegram_desk.poll_timeouts_for_shutdown_budget), because the
 # desk is joined with whatever of this deadline remains and raises when it cannot unwind.
@@ -169,6 +177,9 @@ class AppWorkerGroup:
             # NON-critical, like calibration: the record-only graduation proof lane applies nothing,
             # so a proof refresh failure has zero trading effect and must never escalate.
             "graduation_proof": False,
+            # NON-critical: 캔들 이력 백필은 관측 평면의 **과거 채우기**다. 실패해도 증분 동기화
+            # (스캔 경로)는 계속 돌고 창이 짧아질 뿐이므로 kill trip 으로 올라가면 안 된다.
+            "candle_backfill": False,
             "clock": False,
             # NON-critical: a macro-feed outage is graded DEAD + logged, never escalated to a
             # kill trip. A dead macro loop degrades to a reasoned no-context fact; no active macro
@@ -279,6 +290,15 @@ class AppWorkerGroup:
                 ),
                 DEFAULT_GRADUATION_PROOF_TIMEOUT_SECONDS,
                 ticks.graduation_proof_tick,
+            ),
+            (
+                # NON-critical, like calibration/exit_review: 예산제 캔들 백필 lane. 러너 미배선이면
+                # tick 이 no-op 이라 replay/직접 조립은 거동 무변경이다. **스캔/워치/매니지 틱과
+                # 별도 loop** 라는 사실 자체가 "틱 예산 불침범"의 구조적 증명이다.
+                "candle_backfill",
+                DEFAULT_CANDLE_BACKFILL_INTERVAL_SECONDS,
+                DEFAULT_CANDLE_BACKFILL_TIMEOUT_SECONDS,
+                ticks.candle_backfill_tick,
             ),
         )
         loop_specs = list(specs)

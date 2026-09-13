@@ -35,7 +35,10 @@ Deferred to the I-3/I-4 mutation lane (surfaced here so the follow-up owner sees
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Callable, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Mapping, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:  # pragma: no cover - typing only (keeps observe free of an infra import at runtime)
+    from auto_trade.infra.candle_history import CandleHistoryPort
 
 from auto_trade.observe.builder import build_symbol_snapshot, coherent_watermark
 from auto_trade.observe.conditions import classify_market_conditions
@@ -47,6 +50,7 @@ from auto_trade.observe.cascade import (
 from auto_trade.observe.event_window import EventWindowFact
 import logging
 import math
+import time
 
 from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.sources.binance_ws import ForceOrderRead
@@ -121,6 +125,9 @@ _KINETICS_LIVE_FIELDS = {
 #     raising this moves the Hurst axis and the VOL_SHOCK seed depth and nothing else.
 CLOSED_BAR_FETCH_MARGIN = 5
 O5_H1_MIN_HISTORY_BARS = 495
+# U9-b1 성능 계측 임계 — 한 TF 의 (동기화 + 창 읽기)가 이보다 오래 걸리면 WARNING.
+# 스캔 틱 예산(40s)을 6TF x 심볼이 나눠 쓰므로, TF 당 0.5s 를 넘기 시작하면 그 자체가 사건이다.
+CANDLE_HISTORY_SLOW_SECONDS = 0.5
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +251,7 @@ def build_symbol_frame(
     kinetics_history_reader: Optional[
         Callable[[str, datetime], Mapping[str, Sequence[Tuple[float, Optional[float]]]]]
     ] = None,
+    candle_history: Optional["CandleHistoryPort"] = None,
 ) -> SymbolSnapshot:
     """Assemble one coherent :class:`SymbolSnapshot` for ``symbol`` from public GETs.
 
@@ -268,10 +276,43 @@ def build_symbol_frame(
     # window_absent), never invalidate the whole frame the exit lane's mark depends on. A REQUIRED
     # window's absence still fails the frame downstream at the builder requirements gate — same
     # terminal outcome, so nothing required got softer.
+    #
+    # U9-b1: when a durable candle history is wired the window comes from THAT store —
+    # ``sync`` pulls only the bars closed since the last stored one (plus the revision
+    # re-fetch), and ``window`` serves the last ``limit`` CLOSED bars from disk. The REST
+    # window of a single ``limit`` can never hold the horizon policy's L windows (15m 3주 =
+    # 2,016봉), and re-fetching them every tick would burn weight 5 per timeframe per symbol.
+    # The isolation contract is UNCHANGED: a failed sync = that timeframe's window is ABSENT
+    # this frame (never a stale stored window served as fresh — no silent fallback).
     fetched = {}
     for timeframe, limit in fetch_limits.items():
         try:
-            fetched[timeframe] = source.klines_with_received_time(symbol, timeframe, limit)
+            if candle_history is None:
+                fetched[timeframe] = source.klines_with_received_time(symbol, timeframe, limit)
+            else:
+                started = time.monotonic()
+                report = candle_history.sync(symbol, timeframe, source=source, bars=limit)
+                window = candle_history.window(
+                    symbol, timeframe, bars=limit, as_of=report.received_at
+                )
+                elapsed = time.monotonic() - started
+                if elapsed > CANDLE_HISTORY_SLOW_SECONDS:
+                    logger.warning(
+                        "slow candle history symbol=%s timeframe=%s elapsed=%.3fs "
+                        "limit=%d served=%d",
+                        symbol, timeframe.value, elapsed, report.requested_limit,
+                        len(window.bars),
+                    )
+                if window.reason is not None:
+                    # 부족은 조용히 넘기지 않는다 — 서빙 상한 = 보유량이고, 그 사실을 말한다.
+                    logger.info(
+                        "candle history short symbol=%s %s", symbol, window.reason
+                    )
+                if not window.bars or window.received_at is None:
+                    raise ValueError(
+                        f"candle history served no closed bars for {symbol} {timeframe.value}"
+                    )
+                fetched[timeframe] = (window.bars, window.received_at)
         except Exception:  # noqa: BLE001
             logger.warning(
                 "kline fetch failed symbol=%s timeframe=%s — window absent this frame",
@@ -615,6 +656,7 @@ def build_symbol_frame(
 
 
 __all__ = [
+    "CANDLE_HISTORY_SLOW_SECONDS",
     "CLOSED_BAR_FETCH_MARGIN",
     "MARK_FIELD",
     "O5_H1_MIN_HISTORY_BARS",

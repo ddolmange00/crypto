@@ -5203,12 +5203,17 @@ function fillWatch(j, silent) {
   const candles = j.candles || [];
   const drawings = j.drawings || [];
   $('chart-note').textContent = `${TF_KR[curTf]} · 공개봉 실시간 · ${candles.length}봉(기본 시야 ${Math.min(candles.length, WATCH_VISIBLE_BARS)}봉) · 마커 창안 ${inWin}/${markers.length}${structureClock}`;
-  // 데스크 kline GET 은 엔진 프레임과 별개 취득이다 — 그 사실을 해석 없이 사실로만 적는다.
+  // 표시 봉의 출처를 해석 없이 사실로만 적는다 — 봇 저장소면 엔진이 본 그 봉(revision 동일),
+  // 저장소를 못 읽었으면 축소된 공개 GET 창이라는 사실과 그 사유.
   const cutoff = j.chart_cutoff || {};
+  const fromStore = cutoff.source === 'candle_history';
   $('chart-cutoff').textContent =
     `표시 캔들 기준 ${isNum(cutoff.fetched_at) ? fmtDeskTime(cutoff.fetched_at, { timeOnly: true, seconds: true }) : MISSING_DISPLAY}`
     + ` · 마지막 확정봉 종료 ${isNum(cutoff.last_closed_close_ms) ? fmtDeskTime(cutoff.last_closed_close_ms, { timeOnly: true, seconds: true }) : MISSING_DISPLAY}`
-    + ' · 엔진 프레임과 revision 이 다를 수 있음';
+    + (fromStore
+        ? ` · 봇 저장 확정봉 ${cutoff.stored_bars ?? MISSING_DISPLAY}개 (revision ${cutoff.revision_digest || MISSING_DISPLAY}) · 엔진과 같은 봉`
+        : ' · 봇 저장소 미사용 — 공개 GET 문맥 창')
+    + (cutoff.reason ? ` · ${cutoff.reason}` : '');
   setIfChanged('chart-legend',
     `<span style="color:rgba(255,69,58,.85)">▭ 저항 구간</span> · <span style="color:rgba(10,132,255,.9)">▭ 지지 구간</span> ` +
     `<span style="color:var(--tertiary)" title="띠 = 구간의 위아래 범위 · 가운데 파선 = 중심 좌표 · 굵은 선 = 합류 2 이상이거나 확인 3회 이상">(띠 = 범위 · 굵은 선 = 근거 많음)</span>` +

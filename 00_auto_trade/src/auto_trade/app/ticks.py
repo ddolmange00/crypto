@@ -238,6 +238,10 @@ class RuntimeTicks:
         # direct harnesses (byte-identical); production bootstrap always injects the store.
         watch_disposition_store=None,
         closed_candle_source=None,
+        # U9-b1 캔들 이력 백필 러너(``infra/candle_history.CandleBackfillRunner``). None =
+        # lane 은 no-op (exit_review/graduation 과 동일한 미배선 계약) — replay·직접 조립
+        # 하니스가 byte-identical 하게 남는다. 프로덕션 bootstrap 만 주입한다.
+        candle_backfill_runner=None,
     ) -> None:
         self._scan_pipeline = scan_pipeline
         self._scenario_store = scenario_store
@@ -280,6 +284,7 @@ class RuntimeTicks:
         # on a decision path reads (lookahead / promotion firewall — the store never feeds a judgment).
         self._graduation_proposal_store = graduation_proposal_store
         self._passive_tape_collector = passive_tape_collector
+        self._candle_backfill_runner = candle_backfill_runner
         self._live_quote_source = live_quote_source
         # Live-frame census for the watch lane (observation only): how many symbol-ticks judged a
         # stream quote vs the scan mark since the last INFO line. One line per minute at most — the
@@ -986,6 +991,20 @@ class RuntimeTicks:
         now = self._wall_now()
         await self.run_background("exit_review", self._run_exit_review_sync, now)
 
+    async def candle_backfill_tick(self, tick: TickContext) -> None:
+        """캔들 이력을 보관 목표까지 **예산만큼** 과거로 채운다 (U9-b1 백필 lane).
+
+        미배선이면 no-op(exit_review/graduation 과 동일 계약). 블로킹 공개 GET 이 있으므로
+        clock/calibration 과 같이 executor 로 내린다 — **스캔/워치/매니지 틱 안에서는 절대
+        돌지 않는다**(그 틱 예산 40/4/4s 를 한 페이지도 잡아먹지 않는 것이 이 lane 의 존재
+        이유다). 러너가 내부에서 쌍별로 fail-soft 이므로 예외는 비-critical 실패 틱으로만
+        보이고 매매에 영향이 없다.
+        """
+        if self._candle_backfill_runner is None:
+            return
+        now = self._wall_now()
+        await self.run_background("candle_backfill", self._run_candle_backfill_sync, now)
+
     async def graduation_proof_tick(self, tick: TickContext) -> None:
         """Compute the record-only graduation proof for every cell and persist the proposals.
 
@@ -1202,6 +1221,17 @@ class RuntimeTicks:
         # candidates are persisted ONLY to the proposals plane (the dashboard approval-queue source).
         candidates = self._calibration_store.evaluate_graduation_candidates(as_of=now)
         self._graduation_proposal_store.record_candidates(candidates, now=now)
+
+    def _run_candle_backfill_sync(self, now: datetime) -> None:
+        """예산 한 몫만 쓰고 커서를 남긴다 — 러너가 요청 회계·프루닝·쌍별 격리를 소유한다."""
+        reports = self._candle_backfill_runner.run_once(now)
+        for report in reports:
+            if report.requests:
+                logger.info(
+                    "candle backfill symbol=%s tf=%s stored=%d requests=%d complete=%s floor=%s",
+                    report.symbol, report.timeframe.value, report.stored_bars,
+                    report.requests, report.complete, report.floor_open_ms,
+                )
 
     def _run_kill_sync(self, now: datetime) -> None:
         try:
