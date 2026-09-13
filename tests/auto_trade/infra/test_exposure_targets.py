@@ -1131,3 +1131,13 @@ def test_future_sealed_effect_row_is_refused_even_within_clock_tolerance(tmp_pat
     with read_only_exposure_connection(path) as c:
         with pytest.raises(ApprovalConflict, match="sealed in the future"):
             _assert_runtime_visible(c, NOW)
+
+
+def test_parent_has_campaign_layers_probe_distinguishes_legacy_parents(tmp_path):
+    """Manage-lane guard (2026-09-13 manage-worker death): a pre-ledger parent has no layer rows."""
+    path, effect, portfolio, store = runtime(tmp_path)
+    assert effect.parent_has_campaign_layers("parent-a") is True
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM inventory_layers_v1 WHERE parent_position_id='parent-b'")
+    assert effect.parent_has_campaign_layers("parent-b") is False
+    assert effect.parent_has_campaign_layers("never-seen") is False

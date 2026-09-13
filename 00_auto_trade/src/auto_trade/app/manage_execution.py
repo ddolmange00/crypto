@@ -1085,6 +1085,9 @@ class ManageExecutionPipeline:
         self._campaign_journal = campaign_journal
         self._campaign_source_recovery = campaign_source_recovery
         self._campaign_flat_cursor = None
+        # Legacy (pre-ledger) parents already reported as skipped by the campaign batch — one
+        # WARNING per position, never one per tick.
+        self._legacy_uncampaigned_logged: set[str] = set()
         self._knowledge_clock = knowledge_clock or (lambda: datetime.now(timezone.utc))
         self._add_admission = add_admission
         if (isinstance(cash_sample_interval_seconds, bool)
@@ -1715,6 +1718,25 @@ class ManageExecutionPipeline:
         if self._portfolio_port is None:
             raise ApprovalConflict("campaign portfolio source unavailable")
         normal_at = self._add_knowledge_time(now)
+        # A legacy (pre-ledger) parent has no campaign root: no campaign plan can be allocated,
+        # published or journaled for it — each attempt burned 4–9 s of CPU in the joint solve and
+        # then failed at the ledger, which starved the manage lane past its tick budget and killed
+        # the worker (2026-09-13). Skip such plans before any allocation work: once loudly, then
+        # silently. Urgent/protective management of the position already ran above this call.
+        legacy_ids = {
+            self._position_id(p.position) for p in plans
+            if not self._effect_store.parent_has_campaign_layers(self._position_id(p.position))
+        }
+        if legacy_ids:
+            for pid in sorted(legacy_ids - self._legacy_uncampaigned_logged):
+                self._legacy_uncampaigned_logged.add(pid)
+                logger.warning(
+                    "campaign batch: legacy uncampaigned parent skipped (no inventory layer rows; "
+                    "protection/exit paths unaffected) position=%s", pid,
+                )
+            plans = tuple(p for p in plans if self._position_id(p.position) not in legacy_ids)
+            if not plans:
+                return totals
         origins = self._campaign_add_origins(plans, normal_at)
         restored = []
         for pending in plans:

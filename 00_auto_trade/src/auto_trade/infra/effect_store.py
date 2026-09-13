@@ -11255,6 +11255,22 @@ class SqliteEffectStore:
             return (read_exposure_owners(connection, decision_at=as_of),
                     read_exposure_demand_sources(connection, decision_at=as_of))
 
+    def parent_has_campaign_layers(self, position_id: str) -> bool:
+        """True when the parent position owns at least one campaign inventory layer row.
+
+        A parent opened before the campaign ledger existed (pre-DX04 boot) has none: it is a
+        legacy, uncampaigned position — protectable and closable, but not a campaign plan target.
+        Cheap indexed probe (``inventory_layers_v1.parent_position_id``), no projection.
+        """
+        with self._connect() as connection:
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='inventory_layers_v1'"
+            ).fetchone() is None:
+                return False
+            return connection.execute(
+                "SELECT 1 FROM inventory_layers_v1 WHERE parent_position_id=? LIMIT 1", (position_id,)
+            ).fetchone() is not None
+
     def read_execution_order_identity(
         self, client_order_id: str, *, as_of: datetime,
     ) -> tuple[str, OrderAction] | None:
