@@ -689,8 +689,40 @@ def market_decision_read_model(symbol: str, *, as_of: datetime | None = None) ->
     return result
 
 
+#: 원천 증거 read model 의 서버측 TTL. 이 read model 은 심볼당 ~255 series × 361행을 읽는다(실측
+#: 2026-09-13: 콜드 3.0s, source_availability.sqlite3 1.4GB) — 12초 폴링·다중 뷰어가 매번 재계산하면
+#: 데스크가 디스크를 독점해 봇의 manage 틱이 4s 예산을 넘겼다(같은 날 실사고: manage 4연속 타임아웃,
+#: 스냅샷 저장소 lock 34건). 폴링 주기보다 긴 TTL 로 "한 번 계산, 여러 번 서빙"한다 — 값은 45초
+#: 스캔이 만드는 것이라 60초 지연은 표시 신선도 계약(캡션의 as_of)에 그대로 드러난다.
+_SOURCE_EVIDENCE_TTL_S = 60.0
+
+
 def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
-    """Saved metric values and definition-specific history; no vendor fetch/key access."""
+    """Saved metric values and definition-specific history; no vendor fetch/key access.
+
+    서버측 TTL 캐시(``_SOURCE_EVIDENCE_TTL_S``, 심볼별) — 캐시 히트 시 ``as_of`` 는 캐시된 계산의
+    cutoff 이며 payload 의 ``as_of`` 가 그 시각을 말한다. 실패는 ``_cached_or_failure`` 계약대로
+    짧게 캐시되어 사유 문자열로 나간다(침묵 폴백 아님).
+    """
+    if symbol not in SYMBOLS:
+        raise ValueError("source projection requires an allowed symbol and aware cutoff")
+    if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
+        raise ValueError("source projection requires an allowed symbol and aware cutoff")
+    value = _cached_or_failure(
+        f"source-evidence:v1:{symbol}",
+        lambda: _source_evidence_read_model_uncached(symbol, as_of=as_of),
+        ttl=_SOURCE_EVIDENCE_TTL_S,
+        failure_ttl=_FAILURE_TTL,
+    )
+    if isinstance(value, _CollectFailure):
+        return {"schema": "desk_source_evidence.v1", "symbol": symbol,
+                "as_of": (as_of or datetime.now(timezone.utc)).isoformat(), "series": [],
+                "available": False, "reason": "source_read:" + str(value.reason),
+                "history_limit": 360, "interpretation": "recorded_values_not_direction_votes"}
+    return value
+
+
+def _source_evidence_read_model_uncached(symbol: str, *, as_of: datetime | None = None) -> dict:
     from dataclasses import asdict
     from auto_trade.infra.source_availability import SourceAvailabilityStore
     from auto_trade.observe.models import SourceMetricIdentity
@@ -717,8 +749,13 @@ def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) ->
                 continue
             # One extra observation proves truncation without loading the full
             # retained history or cutting a group before its revisions resolve.
-            readings = store.history(identity, decision_at=cutoff, limit=361)
             current = store.latest(identity, decision_at=cutoff)
+            # 격자값(히트맵 표면 — dict/list)은 현재 행만 그린다: 그 series 의 history 행 하나가
+            # 격자 전체(수십 KB)라 361행을 읽으면 폴링당 수십 MB 가 된다(2026-09-13 실측). 스칼라
+            # series 만 sparkline 이력을 싣는다. 격자 series 는 ``history_truncated=None`` 로 "이력을
+            # 투영하지 않음"을 말한다(빈 이력이 '없음'으로 읽히지 않게).
+            grid_valued = isinstance(current.recorded_value, (dict, list))
+            readings = () if grid_valued else store.history(identity, decision_at=cutoff, limit=361)
             metadata = None
             if current.availability is not None:
                 metadata = {key: value.isoformat() if isinstance(value, datetime) else value
@@ -737,7 +774,8 @@ def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) ->
             result["series"].append({"series_id": identity.digest, "identity": asdict(identity),
                 "status": current.status, "reason": current.reason, "metadata": metadata,
                 "recorded_value": current.recorded_value, "decision_value": current.value,
-                "history": history, "history_truncated": len(readings) > 360})
+                "history": history,
+                "history_truncated": None if grid_valued else len(readings) > 360})
         result["available"] = True
         result["reason"] = None if result["series"] else "source_history_not_recorded"
     except (sqlite3.Error, ValueError, TypeError, KeyError) as exc:
