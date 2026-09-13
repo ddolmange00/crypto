@@ -9,7 +9,11 @@ from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.market_view import build_market_evidence_state
 from auto_trade.observe.models import MarketEvidenceItem, Timeframe, timeframe_seconds
 from auto_trade.scenario.materializer import build_hypothesis_set, closed_setup_source_digest
-from auto_trade.scenario.models import EvidenceContribution, ScenarioHypothesis
+from auto_trade.scenario.models import (
+    EvidenceContribution,
+    EvidenceWindowGate,
+    ScenarioHypothesis,
+)
 from auto_trade.scenario.weights import (
     DECAY_HALF_LIFE_SECONDS,
     DEFAULT_HYPOTHESIS_WEIGHT_CONFIG,
@@ -870,3 +874,201 @@ def test_a_producer_that_split_one_source_across_timeframes_is_reported_not_sile
     doubled = [entry for entry in updated[0].evidence_ledger if entry.cluster_id == "macro_funding"]
     assert len(doubled) == 2 and {entry.source_event_id for entry in doubled} == {"macro:funding"}
     assert evidence_lineage_violations(market()) == ()
+
+
+# ---------------------------------------------------------------------------------------------
+# no evidence is used before it exists — astra A4 item 2 (S0)
+# ---------------------------------------------------------------------------------------------
+
+
+def future_seeded(hypothesis, *, ahead=timedelta(hours=1)):
+    """A ledger entry stamped AFTER the decision clock that will read it."""
+    return replace(hypothesis, evidence_ledger=(EvidenceContribution(
+        cluster_id="ahead", source_event_id="ahead", window_revision="ahead@0",
+        contribution=1.0, half_life_seconds=FROZEN_HALF_LIFE, at=NOW + ahead),))
+
+
+def test_evidence_recorded_after_the_decision_clock_is_never_scored():
+    """astra A4 item 2 — ``decayed()`` returned the FULL contribution for a future entry.
+
+    ``elapsed <= 0`` meant "no decay yet", which is right at the instant of recording and a
+    lookahead everywhere before it: a T+1h entry scored 1.0 at T. Point-in-time says evidence is
+    worth nothing before it exists, and a durable store that can hold such a row must not be
+    silently consumed by an earlier clock.
+    """
+    entry = EvidenceContribution("ahead", "ahead", "ahead@0", 1.0, FROZEN_HALF_LIFE,
+                                 NOW + timedelta(hours=1))
+    assert entry.decayed(at=NOW + timedelta(hours=1)) == 1.0  # at its own instant: full
+    with pytest.raises(ValueError, match="before it was recorded"):
+        entry.decayed(at=NOW)
+
+
+def test_the_updater_and_the_reducer_refuse_a_set_carrying_future_state():
+    """Both consume paths fail closed — no silent skip, no partial score."""
+    ahead = future_seeded(built()[0])
+    for call in (lambda item: update_hypothesis_weights((item,), market(), now=NOW),
+                 lambda item: reduce_terminal_hypotheses((item,), now=NOW)):
+        with pytest.raises(ValueError, match="future"):
+            call(ahead)
+        with pytest.raises(ValueError, match="future"):
+            call(replace(built()[0], last_update_at=NOW + timedelta(hours=1)))
+        with pytest.raises(ValueError, match="future"):
+            call(replace(built()[0], evidence_gate=(EvidenceWindowGate(
+                "ahead", "ahead@0", FROZEN_HALF_LIFE, NOW + timedelta(hours=1)),)))
+
+
+def test_a_clock_that_runs_backwards_cannot_restate_undecayed_scores():
+    """A backwards tick is a fault to surface, not a reason for every score to jump back up."""
+    scored = update_hypothesis_weights(built(), market(), now=NOW + timedelta(seconds=45))
+    assert all(item.evidence_ledger for item in scored)
+    with pytest.raises(ValueError, match="future"):
+        update_hypothesis_weights(scored, replace(market(), as_of=NOW), now=NOW)
+
+
+def test_the_store_refuses_to_write_evidence_stamped_after_its_own_cutoff(tmp_path):
+    """Write-time is the first of the three gates: such a row never reaches the store."""
+    store = SqliteScenarioStore(tmp_path / "future.db", knowledge_clock=lambda: NOW)
+    try:
+        for bad in (future_seeded(built()[0]),
+                    replace(built()[0], last_update_at=NOW + timedelta(hours=1)),
+                    replace(built()[0], evidence_gate=(EvidenceWindowGate(
+                        "ahead", "ahead@0", FROZEN_HALF_LIFE, NOW + timedelta(hours=1)),))):
+            with pytest.raises(ValueError, match="after its cutoff"):
+                store.record_hypotheses("BTCUSDT", (bad,), as_of=NOW)
+        # The same set at a cutoff that DOES cover the evidence is accepted.
+        assert store.record_hypotheses("BTCUSDT", (future_seeded(built()[0]),),
+                                       as_of=NOW + timedelta(hours=1))
+    finally:
+        store.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# the gate is durable even when the ledger cap hides it — astra A4 item 5 (S1)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_a_gate_the_ledger_cannot_represent_still_mints_a_revision():
+    """astra A4 item 5 — a capped ledger made a real state change invisible to the digest.
+
+    At the cap the NEW entry is evicted (it dies soonest) while its gate window stays, so the gate
+    carries dedup state the ledger no longer shows. With the gate wholly outside the digest that
+    tick minted no revision, and a restart re-delivered the evicted window as fresh evidence: the
+    restored run scored -0.25 where the continuous one scored 0.012183.
+    """
+    tiny = HypothesisWeightConfig(max_ledger_entries=1)
+    slow = EvidenceContribution("slow", "slow", "15m@w", -0.25,
+                                DECAY_HALF_LIFE_SECONDS["15m"], NOW)
+    start = replace(built()[0], expires_at=NOW + timedelta(days=30), evidence_ledger=(slow,),
+                    evidence_gate=(EvidenceWindowGate("slow", "15m@w",
+                                                      DECAY_HALF_LIFE_SECONDS["15m"], NOW),))
+    fast = MarketEvidenceItem("fast:5m:d", "fast", "5m", "context", 1.0, "d",
+                              NOW, NOW + timedelta(hours=1), "synthetic")
+    at = NOW + timedelta(seconds=1)
+    grown = update_hypothesis_weights((start,), replace(market(), as_of=at, items=(fast,)),
+                                      now=at, config=tiny)[0]
+    # The cap hid it in the ledger but the gate remembers — exactly the state the digest missed.
+    assert [entry.cluster_id for entry in grown.evidence_ledger] == ["slow"]
+    assert {entry.cluster_id for entry in grown.evidence_gate} == {"slow", "fast"}
+    # Isolate the GATE's effect: same object, minus only the window the ledger cannot show. Any
+    # other digest difference (churn, policy version) is common to both sides and cancels.
+    hidden = replace(grown, evidence_gate=tuple(entry for entry in grown.evidence_gate
+                                                if entry.cluster_id != "fast"))
+    assert grown.digest != hidden.digest
+    # ...and the window the ledger DOES show still adds nothing, so this is a delta, not the gate.
+    assert replace(grown, evidence_gate=()).digest == hidden.digest
+    # An empty delta leaves the digest byte-identical to a row written before the gate existed, so
+    # deploying this does not push every stored row through the CAS re-digest fallback.
+    settled = update_hypothesis_weights(built(), market(), now=NOW)[0]
+    pre_gate = settled.payload()
+    pre_gate.pop("evidence_gate")
+    assert ScenarioHypothesis.from_payload(pre_gate).digest == replace(
+        settled, evidence_gate=()).digest == settled.digest
+
+
+def test_a_quiet_tick_still_mints_no_revision():
+    """The property the gate-delta must not cost: aging alone is not a new belief.
+
+    TTL and the churn machine are the other two axes and both move on their own, so they are held
+    still here — open TTL, and the top already settled — leaving decay and the gate as the only
+    things that could mint a revision.
+    """
+    state = tuple(replace(item, expires_at=NOW + timedelta(days=1)) for item in built())
+    clock = NOW
+    state = update_hypothesis_weights(state, market(), now=clock)
+    for _ in range(3):  # settle dwell/top so churn stops changing
+        clock += timedelta(seconds=45)
+        state = update_hypothesis_weights(state, replace(market(), as_of=clock), now=clock)
+    settled = state
+    assert all(item.evidence_gate and item.evidence_ledger for item in settled)
+    # Every gate window is represented in the ledger, so the gate adds nothing to the digest.
+    assert all(replace(item, evidence_gate=()).digest == item.digest for item in settled)
+    # Re-polling the same evidence only decays: same digest, no durable revision.
+    for _ in range(3):
+        clock += timedelta(seconds=45)
+        state = update_hypothesis_weights(state, replace(market(), as_of=clock), now=clock)
+        assert [item.digest for item in state] == [item.digest for item in settled]
+    assert abs(state[0].log_score) < abs(settled[0].log_score)  # it really did decay
+
+
+# ---------------------------------------------------------------------------------------------
+# stored-payload compatibility — astra A4 item 4 (S1)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_an_unknown_stored_key_is_tolerated_loudly_not_silently(caplog):
+    """Today's reader must survive TOMORROW's additive field — the only direction still fixable.
+
+    A pre-F4 decoder meeting an F4 row raises ``TypeError: unexpected keyword argument
+    'evidence_gate'``, and that decoder is already shipped and immutable: no edit here can rescue
+    it (the deploy-together contract below is what covers it). What this DOES fix is the next
+    occurrence — an additive field landing after this version must degrade today's reader to a
+    warning, never an exception and never a silent drop.
+    """
+    payload = dict(update_hypothesis_weights(built(), market(), now=NOW)[0].payload(),
+                   some_future_field=[1, 2, 3])
+    with caplog.at_level("WARNING"):
+        restored = ScenarioHypothesis.from_payload(payload)
+    assert restored.evidence_ledger and restored.evidence_gate
+    assert any("some_future_field" in record.getMessage() for record in caplog.records)
+
+
+def test_tolerance_stops_at_the_cas_re_digest(tmp_path):
+    """Reads may degrade; a write that could CLOBBER may not.
+
+    The CAS path re-digests the stored row to decide whether a writer's ``previous`` is stale. If
+    tolerance extended there, a newer writer's row would be re-digested WITHOUT the state it stored
+    and a match would license overwriting it — so a schema downgrade stays the loud deployment
+    fault (astra A3) even though general reads now warn instead (astra A4 item 4).
+    """
+    payload = dict(update_hypothesis_weights(built(), market(), now=NOW)[0].payload(),
+                   field_from_a_future_schema=1)
+    assert ScenarioHypothesis.from_payload(payload)  # tolerant by default
+    with pytest.raises(ValueError, match="newer schema"):
+        ScenarioHypothesis.from_payload(payload, strict=True)
+
+
+def test_the_optional_stored_keys_are_pinned():
+    """The deploy-together contract, written down: these keys may be absent from a stored row."""
+    full = update_hypothesis_weights(built(), market(), now=NOW)[0]
+    optional = {"declaration_key", "setup_source_digest", "log_score", "last_update_at",
+                "evidence_ledger", "evidence_gate", "dwell_cycles", "status", "evidence_share",
+                "not_probability", "top_hypothesis_id", "last_change_reason",
+                "weight_policy_version", "closed_at"}
+    payload = full.payload()
+    assert optional < set(payload)
+    stripped = {key: value for key, value in payload.items() if key not in optional}
+    assert ScenarioHypothesis.from_payload(stripped).hypothesis_id == full.hypothesis_id
+    # Every remaining key is REQUIRED — dropping any one of them is an error, not a default.
+    for key in set(stripped) - {"side", "created_at", "expires_at"}:
+        with pytest.raises(TypeError):
+            ScenarioHypothesis.from_payload({k: v for k, v in stripped.items() if k != key})
+
+
+def test_the_policy_version_moved_with_the_policy():
+    """astra A4 — cap 64->128, retention-deadline eviction and a new 1w half-life changed the
+    policy while the stored version said v1. A score's version must say which constants made it."""
+    assert CONFIG.policy_version != "hypothesis-weights-v1"
+    scored = update_hypothesis_weights(built(), market(), now=NOW)[0]
+    assert scored.weight_policy_version == CONFIG.policy_version
+    # The version rides in the durable digest, so a policy change is a new state, not a silent one.
+    assert replace(scored, weight_policy_version="hypothesis-weights-v1").digest != scored.digest

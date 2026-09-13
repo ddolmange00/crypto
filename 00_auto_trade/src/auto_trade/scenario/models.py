@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import hashlib
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
 from auto_trade.strategy.models import Side
+
+logger = logging.getLogger(__name__)
 
 
 def _text(value: str, name: str) -> str:
@@ -134,9 +137,18 @@ class EvidenceContribution:
         return (self.cluster_id, self.window_revision)
 
     def decayed(self, *, at: datetime) -> float:
-        """Half-life decay on wall-clock elapsed seconds; composable, so N polls == 1 poll."""
+        """Half-life decay on wall-clock elapsed seconds; composable, so N polls == 1 poll.
+
+        Refuses a clock BEFORE ``at``. The old ``elapsed <= 0`` branch returned the undecayed
+        contribution, which is right at the instant of recording and a lookahead at every instant
+        before it: a T+1h entry scored its full value at T, and a clock that ran backwards restated
+        every score at full strength (astra A4 item 2). Evidence is worth nothing before it exists,
+        and the deepest layer is where that is cheapest to guarantee.
+        """
         elapsed = (at - self.at).total_seconds()
-        if elapsed <= 0:
+        if elapsed < 0:
+            raise ValueError("evidence cannot be evaluated before it was recorded")
+        if elapsed == 0:
             return self.contribution
         return self.contribution * 2.0 ** (-elapsed / self.half_life_seconds)
 
@@ -300,6 +312,29 @@ class ScenarioHypothesis:
         if any(entry.at < self.created_at for entry in self.evidence_gate):
             raise ValueError("evidence gate precedes hypothesis creation")
 
+    def future_state(self, moment: datetime) -> Tuple[str, ...]:
+        """Durable clocks on this row that sit strictly AFTER ``moment``; empty when it is knowable.
+
+        ONE definition of "not yet knowable", shared by the write boundary
+        (``scenario_store.record_hypotheses``) and both consume paths
+        (``weights.update_hypothesis_weights`` / ``reduce_terminal_hypotheses``), so a row that
+        cannot be written can also never be scored if it reaches the store by another route
+        (astra A4 item 2 — the write boundary checked ``created_at`` alone, and a ledger entry
+        stamped an hour ahead was then scored at full strength by an earlier clock).
+        """
+        late = []
+        if self.created_at > moment:
+            late.append("created_at")
+        if self.last_update_at is not None and self.last_update_at > moment:
+            late.append("last_update_at")
+        if self.closed_at is not None and self.closed_at > moment:
+            late.append("closed_at")
+        if any(entry.at > moment for entry in self.evidence_ledger):
+            late.append("evidence_ledger")
+        if any(entry.at > moment for entry in self.evidence_gate):
+            late.append("evidence_gate")
+        return tuple(late)
+
     def payload(self) -> dict:
         return dict(asdict(self), side=self.side.value, created_at=self.created_at.isoformat(),
                     expires_at=self.expires_at.isoformat(),
@@ -309,16 +344,44 @@ class ScenarioHypothesis:
                     closed_at=None if self.closed_at is None else self.closed_at.isoformat())
 
     @classmethod
-    def from_payload(cls, payload: Mapping) -> "ScenarioHypothesis":
-        clocks = {name: None if payload.get(name) is None else datetime.fromisoformat(payload[name])
-                  for name in ("last_update_at", "closed_at") if name in payload}
-        return cls(**dict(payload, side=Side(payload["side"]),
-                          created_at=datetime.fromisoformat(payload["created_at"]),
-                          expires_at=datetime.fromisoformat(payload["expires_at"]),
+    def from_payload(cls, payload: Mapping, *, strict: bool = False) -> "ScenarioHypothesis":
+        """Decode a stored row, tolerating keys a LATER version added (``strict`` refuses them).
+
+        FORWARD compatibility only, and deliberately loud. The failing direction astra A4 item 4
+        found — a pre-F4 decoder meeting an ``evidence_gate`` row and raising ``TypeError`` — cannot
+        be fixed from here: that decoder is already shipped and immutable, and the contract covering
+        it is that bot and Desk deploy from one tree (the optional-key set is pinned by
+        ``test_the_optional_stored_keys_are_pinned``). What IS fixable is the next occurrence: an
+        additive field landing after this version must degrade THIS reader to a warning rather than
+        an exception. Unknown keys are never dropped silently — dropping state without saying so is
+        how a store starts lying — and a missing REQUIRED key still raises, because that is data
+        loss, not a version skew.
+
+        ``strict=True`` is for the ONE caller that must not tolerate them: the CAS re-digest in
+        ``scenario_store``. There, dropping an unknown field means re-digesting a newer writer's row
+        WITHOUT the state it stored, and a match would then license overwriting it — so a schema
+        downgrade has to stay the loud deployment fault astra A3 made it. Tolerance is safe for
+        reads (a reader that shows slightly less), never for a write that could clobber.
+        """
+        known = {field.name for field in fields(cls)}
+        unknown = sorted(set(payload) - known)
+        if unknown:
+            if strict:
+                raise ValueError(
+                    "hypothesis set row was written by a newer schema: " + ", ".join(unknown))
+            logger.warning(
+                "stored hypothesis carries keys this version does not know (%s) — decoding without "
+                "them; a newer writer is live against this reader", ", ".join(unknown))
+        accepted = {key: value for key, value in payload.items() if key in known}
+        clocks = {name: None if accepted.get(name) is None else datetime.fromisoformat(accepted[name])
+                  for name in ("last_update_at", "closed_at") if name in accepted}
+        return cls(**dict(accepted, side=Side(accepted["side"]),
+                          created_at=datetime.fromisoformat(accepted["created_at"]),
+                          expires_at=datetime.fromisoformat(accepted["expires_at"]),
                           evidence_ledger=tuple(EvidenceContribution.from_payload(entry)
-                                                for entry in payload.get("evidence_ledger", ())),
+                                                for entry in accepted.get("evidence_ledger", ())),
                           evidence_gate=tuple(EvidenceWindowGate.from_payload(entry)
-                                              for entry in payload.get("evidence_gate", ())),
+                                              for entry in accepted.get("evidence_gate", ())),
                           **clocks))
 
     @property
@@ -335,18 +398,30 @@ class ScenarioHypothesis:
         # scan tick (45 s x every symbol, forever) for a belief that did not change — the same
         # reason ``MarketEvidenceState.digest`` drops ``as_of``. The decision clock and the
         # human-readable churn reason are narration for the same reason.
-        # ``evidence_gate`` is excluded for a THIRD reason, and it is not "it does not matter":
-        # every gate ADDITION co-occurs with a ledger addition (``_prune_gate`` mints gate entries
-        # only from the same ``additions`` that enter the ledger), so any tick that gains a gate
-        # entry already changes this digest through the ledger and is persisted. What the gate can
-        # do ALONE is shrink — and shrinking is re-derived from ``now`` on every update, so a stale
-        # stored gate self-corrects on read and can never resurrect a contribution. Excluding it
-        # therefore costs no dedup guarantee, stops gate-aging from minting a durable revision on a
-        # quiet tick, and — because this field is additive — keeps every pre-existing stored digest
-        # valid instead of invalidating the whole table's CAS baseline on deploy.
-        for key in ("last_update_at", "last_change_reason", "log_score", "evidence_share",
-                    "evidence_gate"):
+        for key in ("last_update_at", "last_change_reason", "log_score", "evidence_share"):
             payload.pop(key)
+        # The gate enters as a DELTA: only the windows the ledger does not already show.
+        #
+        # The reasoning that first excluded it wholesale was "a gate addition always co-occurs with
+        # a ledger addition, so the ledger already mints the revision" — true until the ledger's
+        # length cap drops that very entry while its gate window stays (astra A4 item 5). Then the
+        # gate is the ONLY record that the window already spoke, no revision is minted, and a
+        # restart re-delivers it as fresh evidence: -0.25 restored against 0.012183 continuous.
+        # Hashing the difference mints a revision exactly when the gate carries state the ledger
+        # cannot, and stays empty — so a quiet tick still mints nothing — whenever it does not.
+        # Identity only (cluster + window): ``_prune_gate`` keeps a window's ORIGINAL ``at``, so
+        # re-delivery cannot churn this, and a pre-gate row hashes an empty delta exactly as before.
+        # An EMPTY delta drops the key entirely rather than hashing ``[]``, so the normal row —
+        # every gate window represented in the ledger — hashes byte-identically to one written
+        # before the gate existed. That keeps the CAS fast path (``set_digest == expected``) hitting
+        # on deploy instead of pushing every symbol through the re-digest fallback.
+        shown = {(entry.cluster_id, entry.window_revision) for entry in self.evidence_ledger}
+        delta = sorted([entry.cluster_id, entry.window_revision] for entry in self.evidence_gate
+                       if entry.cluster_window not in shown)
+        if delta:
+            payload["evidence_gate"] = delta
+        else:
+            payload.pop("evidence_gate")
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode()).hexdigest()
 

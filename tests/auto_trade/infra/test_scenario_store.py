@@ -2755,11 +2755,15 @@ def test_hypothesis_reaper_trims_history_past_retention(tmp_path) -> None:
         now = NOW + timedelta(days=50)
         clock[0] = now
         # Rows sit at days 0/10/20/30/40/50 and the cutoff is day 20. Retention is inclusive at its
-        # boundary (``as_of_us < cutoff``), so day 20 stays and only days 0 and 10 go.
-        assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 2
-        assert _set_count(path) == 4
+        # boundary (``as_of_us < cutoff``), so days 20+ stay; day 10 stays too as the BASELINE that
+        # answers a read inside the window (astra A4 item 3), leaving only day 0 to trim.
+        assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 1
+        assert _set_count(path) == 5
         assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 0
         assert store.read_hypotheses("BTCUSDT", as_of=now)[0].source_state_digest == "digest-005"
+        # A cutoff inside the window is still answered — by the retained baseline.
+        assert store.read_hypotheses(
+            "BTCUSDT", as_of=NOW + timedelta(days=15))[0].source_state_digest == "digest-001"
     finally:
         store.close()
 
@@ -2837,9 +2841,12 @@ def test_hypothesis_reaper_keeps_every_row_the_runtime_could_resolve(tmp_path) -
         for offset, digest in resolvable.items():
             assert store.read_hypotheses(
                 "BTCUSDT", as_of=NOW + timedelta(days=offset))[0].source_state_digest == digest
-        # Past retention only HISTORY is trimmed; the row a read at ~now resolves still stands.
-        assert store.reap_hypothesis_sets(now, retention_seconds=60.0) == 4
+        # Past retention only HISTORY is trimmed; the row a read at ~now resolves still stands, and
+        # so does the baseline immediately preceding the window.
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0) == 3
         assert store.read_hypotheses("BTCUSDT", as_of=now)[0].source_state_digest == "digest-004"
+        assert store.read_hypotheses(
+            "BTCUSDT", as_of=NOW + timedelta(days=3, hours=12))[0].source_state_digest == "digest-003"
     finally:
         store.close()
 
@@ -2848,5 +2855,61 @@ def test_hypothesis_reaper_is_a_no_op_on_an_untouched_store(tmp_path) -> None:
     store = SqliteScenarioStore(tmp_path / "empty.db")
     try:
         assert store.reap_hypothesis_sets(NOW) == 0
+    finally:
+        store.close()
+
+
+def test_hypothesis_reaper_keeps_the_baseline_that_precedes_the_retention_window(tmp_path) -> None:
+    """astra A4 item 3 — a cutoff INSIDE retention still reads a row written before it.
+
+    ``hypothesis_set_history`` resolves the newest row at or before its cutoff, so a query at
+    day 20 is answered by the last write BEFORE day 20 — day 0 here. Keeping ``MAX(seq)`` plus the
+    rows inside the window deleted exactly that answer: day 20 is inside a 30-day retention window
+    yet returned empty. The row immediately preceding the window is part of the window's history.
+    """
+    path = tmp_path / "baseline.db"
+    clock = [NOW]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        # Two writes 40 days apart, CAS-chained (a second _write_history would restart from ()).
+        day0 = (replace(_hypothesis(NOW), source_state_digest="digest-000"),)
+        assert store.record_hypotheses("BTCUSDT", day0, as_of=NOW, previous=())
+        clock[0] = NOW + timedelta(days=40)
+        day40 = (replace(_hypothesis(NOW), source_state_digest="digest-040"),)
+        assert store.record_hypotheses("BTCUSDT", day40, as_of=clock[0], previous=day0)
+        now = NOW + timedelta(days=40)
+        clock[0] = now
+        assert _set_count(path) == 2
+        assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 0
+        # day 20 is inside retention and is answered by the day-0 row.
+        inside = store.read_hypotheses("BTCUSDT", as_of=NOW + timedelta(days=20))
+        assert inside and inside[0].source_state_digest == "digest-000"
+        assert store.read_hypotheses("BTCUSDT", as_of=now)[0].source_state_digest == "digest-040"
+    finally:
+        store.close()
+
+
+def test_hypothesis_reaper_keeps_the_newest_visible_row_when_the_newest_is_unsealed(tmp_path) -> None:
+    """A crash between write and seal must not leave every sealed read empty."""
+    path = tmp_path / "unsealed.db"
+    clock = [NOW]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        _write_history(store, clock, count=2, first_at=NOW, step=timedelta(days=1))
+        # Forge the crash window on the OPEN store: reopening would re-seal it (``_seal_hypotheses``).
+        with sqlite3.connect(path) as connection:
+            connection.execute(
+                "UPDATE hypothesis_sets SET visible_at_us=NULL WHERE seq=(SELECT MAX(seq) "
+                "FROM hypothesis_sets WHERE symbol='BTCUSDT')")
+        now = NOW + timedelta(days=400)  # every row is far past retention
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0) == 0
+        with sqlite3.connect(path) as connection:
+            rows = connection.execute(
+                "SELECT seq, visible_at_us FROM hypothesis_sets WHERE symbol='BTCUSDT' "
+                "ORDER BY seq").fetchall()
+        # Both survive: MAX(seq) because it is newest, the other because it is the newest VISIBLE —
+        # deleting it would leave every sealed read empty until the crash row is sealed.
+        assert len(rows) == 2
+        assert [visible is None for _, visible in rows] == [False, True]
     finally:
         store.close()

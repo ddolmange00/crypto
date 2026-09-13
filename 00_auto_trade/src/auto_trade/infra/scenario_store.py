@@ -1217,7 +1217,11 @@ def _stored_set_revision_matches(prior: sqlite3.Row, expected: str) -> bool:
     if prior["set_digest"] == expected:
         return True
     try:
-        latest = tuple(ScenarioHypothesis.from_payload(item) for item in json.loads(prior["payload_json"]))
+        # strict: re-digesting a newer writer's row WITHOUT its unknown state could match and
+        # license overwriting it, so this caller keeps A3's loud downgrade fault while general
+        # reads degrade to a warning (astra A4 item 4).
+        latest = tuple(ScenarioHypothesis.from_payload(item, strict=True)
+                       for item in json.loads(prior["payload_json"]))
     except TypeError as exc:
         # A row written by a NEWER schema (unknown fields) cannot be re-digested here — a schema
         # downgrade is a deployment fault, not a CAS conflict; say so instead of a bare TypeError.
@@ -1591,6 +1595,14 @@ class SqliteScenarioStore:
         """CAS the whole normalized set, preserving episode clocks and terminal states."""
         if any(item.symbol != symbol or item.created_at > as_of for item in hypotheses):
             raise ValueError("hypothesis set symbol/cutoff mismatch")
+        # ``created_at`` alone left the row's OTHER clocks unchecked, so a ledger entry stamped
+        # after this cutoff could be stored and then scored at full strength by an earlier read
+        # (astra A4 item 2). Same predicate the consume paths use, so what cannot be written here
+        # also cannot be scored if it arrives by another route.
+        late = [f"{item.hypothesis_id}:{'/'.join(names)}"
+                for item in hypotheses for names in (item.future_state(as_of),) if names]
+        if late:
+            raise ValueError("hypothesis state is stamped after its cutoff: " + ", ".join(sorted(late)))
         if len({item.hypothesis_id for item in hypotheses}) != len(hypotheses):
             raise ValueError("duplicate hypothesis identity")
         digest = _hypothesis_set_digest(hypotheses)
@@ -2952,11 +2964,29 @@ class SqliteScenarioStore:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            # ``seq`` is the AUTOINCREMENT insert order, so "newest per symbol" is MAX(seq) — read
-            # inside the same write transaction as the delete, so a concurrent append cannot make
-            # the row we decided to keep stale.
-            keep = {row[0] for row in connection.execute(
-                "SELECT MAX(seq) FROM hypothesis_sets GROUP BY symbol").fetchall()}
+            # ``seq`` is the AUTOINCREMENT insert order, so "newest per symbol" is MAX(seq). All
+            # three keep-rules are read inside the same write transaction as the delete, so a
+            # concurrent append cannot make the row we decided to keep stale.
+            keep = set()
+            for query, parameters in (
+                # (a) The newest row per symbol, at any age: the runtime's live episode state and
+                #     the next write's CAS baseline.
+                ("SELECT MAX(seq) FROM hypothesis_sets GROUP BY symbol", ()),
+                # (b) The newest row per symbol BEFORE the window: a cutoff inside retention is
+                #     answered by the last write preceding it, so the row immediately before the
+                #     window is part of the window's history, not history to trim. Without this,
+                #     day0=A / day40=B reaped at day40 left a read at day20 — inside a 30-day
+                #     retention — returning nothing at all (astra A4 item 3).
+                ("SELECT MAX(seq) FROM hypothesis_sets WHERE as_of_us < ? GROUP BY symbol",
+                 (cutoff,)),
+                # (c) The newest SEALED row per symbol: between a crash and the next seal the
+                #     newest row is invisible to every read, so (a) alone would leave sealed reads
+                #     empty. Keeping this one costs a single row and removes that window.
+                ("SELECT MAX(seq) FROM hypothesis_sets WHERE visible_at_us IS NOT NULL "
+                 "GROUP BY symbol", ()),
+            ):
+                keep.update(row[0] for row in connection.execute(query, parameters).fetchall()
+                            if row[0] is not None)
             doomed = [row[0] for row in connection.execute(
                 "SELECT seq FROM hypothesis_sets WHERE as_of_us < ? ORDER BY seq",
                 (cutoff,)).fetchall() if row[0] not in keep]

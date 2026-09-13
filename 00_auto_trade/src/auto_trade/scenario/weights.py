@@ -76,7 +76,13 @@ HypothesisSet = Tuple[ScenarioHypothesis, ...]
 #: Version of the FROZEN constants below. Bump it whenever a cluster, half-life or cap changes so a
 #: stored score says which policy produced it. These are constants from a past window — nothing in
 #: this module is fitted online.
-WEIGHT_POLICY_VERSION = "hypothesis-weights-v1"
+#: v2 (astra A4): the v1 label survived a policy change it should not have — the ledger cap moved
+#: 64 -> 128, eviction became retention-deadline instead of oldest-first, and ``1w`` gained a
+#: half-life. A stored score must say which constants produced it, so the label moves with them.
+#: It rides in ``ScenarioHypothesis.digest`` (never popped), so the first update after a bump is a
+#: real durable revision rather than a silent re-labelling, and the replay ``run_id`` binds it
+#: through ``replay/driver.runtime_source_content_digest`` (this file's bytes).
+WEIGHT_POLICY_VERSION = "hypothesis-weights-v2"
 
 #: FROZEN correlation clusters: evidence groups that re-express the SAME underlying trades or the
 #: same price window. One cluster contributes at most once per window revision, so adding a new
@@ -335,8 +341,7 @@ def update_hypothesis_weights(
         raise ValueError("weight update requires a causal market state")
     if any(item.symbol != evidence_state.symbol for item in prev_set):
         raise ValueError("hypothesis set is cross-symbol with the evidence")
-    if any(item.created_at > now for item in prev_set):
-        raise ValueError("hypothesis set is in the future")
+    _refuse_future_state(prev_set, now=now)
     representatives = _cluster_representatives(evidence_state, now=now,
                                                closed_bar_event_ids=closed_bar_event_ids)
     scored = tuple(_update_one(item, representatives, now=now, config=config) for item in prev_set)
@@ -366,8 +371,7 @@ def reduce_terminal_hypotheses(
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("terminal reduction requires an aware decision clock")
-    if any(item.created_at > now for item in items):
-        raise ValueError("hypothesis set is in the future")
+    _refuse_future_state(items, now=now)
     reduced = tuple(
         item if item.status in TERMINAL_HYPOTHESIS_STATUS
         else (_close_terminal(item, now=now, config=config) or item)
@@ -402,6 +406,22 @@ def reduce_terminal_hypotheses(
 # --------------------------------------------------------------------------------------------
 # internals
 # --------------------------------------------------------------------------------------------
+
+
+def _refuse_future_state(items: HypothesisSet, *, now: datetime) -> None:
+    """Fail closed on any durable clock that sits after the decision clock.
+
+    Covers ``created_at`` (as before) AND the ledger/gate stamps and ``last_update_at``, which the
+    write boundary did not check either: a ledger entry stamped an hour ahead used to score at full
+    strength (astra A4 item 2), and a clock that ran backwards restated every score undecayed. Both
+    are faults to surface — skipping the offending entry would score a partial belief and call it
+    whole, which is the silent use this refuses. ``ScenarioHypothesis.future_state`` is the shared
+    definition, so the store's write boundary refuses exactly what this refuses.
+    """
+    late = [f"{item.hypothesis_id}:{'/'.join(names)}"
+            for item in items for names in (item.future_state(now),) if names]
+    if late:
+        raise ValueError("hypothesis set is in the future: " + ", ".join(sorted(late)))
 
 
 def _utc(value: datetime) -> str:
