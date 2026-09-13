@@ -51,4 +51,4 @@
 - 문서 의도 / 정적 등록 / 테스트 배선 / 실제 runtime composition 분류
 - 남은 항목과 소유 V3 slice ID
 
-Phase 상태는 갱신하지 않는다. review_priority 영역이면 lead에게 독립 REFUTE 검수가 필요하다고 명시한다.
+Phase 상태는 갱신하지 않는다. `AGENTS.md` §11 채널 대상 영역이면 lead에게 외부 검수가 필요하다고 명시한다.

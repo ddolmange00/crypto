@@ -49,10 +49,9 @@
 
 - **당신(Claude 서브에이전트)의 가치 = 넓이·속도·병렬성.** 당신은 lead(메인 Claude)와 **같은 모델 =
   맹점 공유**다. 따라서 당신의 읽기는 **최종 S0/S1 안전 sign-off 가 아니다.**
-- **적대적 S0/S1 검증 = 현행 검수 스택**(`.claude/rules/review_stack.md`): `/deep-review`(다관점 Claude
-  적대 하니스, 상시 1차) + `/indie-review`(로컬 ollama deepseek-r1 — programmatic 모델-독립 채널) —
-  review_priority 변경은 **둘 다**(가산). 최고위험 S0 만 대표님 ChatGPT-웹 수동 교차(lead 가 보고에
-  "GPT 웹 검수 권장: <최고위험 파일만>" 명시 선별). 당신의 발견은 "후보"이며 lead 가 실코드 대조 후
+- **적대적 S0/S1 검증 = 현행 검수 스택**(`.claude/rules/review_stack.md`): 영역별 외부 모델 검수 채널은
+  `AGENTS.md` §11 표(전략·시나리오·관리 = astra, S0 위험 구역 = astra + safety-auditor, 인프라 = opus
+  code-reviewer). 당신의 발견은 "후보"이며 lead 가 실코드 대조 후
   채택한다. **당신의 검수를 권위로 제시하지 마라**("후보 발견 + 근거" 로 보고). 서브는 모델-독립이
   아니므로(맹점 부분공유) 자가 엄밀검증을 더 무겁게 깐다.
 
@@ -61,7 +60,7 @@
 - 작업 시작 전 현재 환경에 이미 설치된 skill/plugin/MCP/connector/local script 가 있는지 확인하고,
   있으면 custom workflow 보다 먼저 쓴다. 대표적인 로컬 우선순위:
   - 코드/아키텍처 탐색: `researcher` + `rg` + repo authority docs.
-  - 구현: `coder`, 검증: `qa`/`safety-auditor` + `/deep-review`·`/indie-review`.
+  - 구현: `coder`, 검증: `qa`/`safety-auditor` + `AGENTS.md` §11 외부 검수 채널.
   - OpenAI/Codex 최신 정보: `openai-docs` + 공식 OpenAI 출처.
   - 브라우저/UI: `playwright` 또는 Browser plugin.
   - 문서/슬라이드/시트/PDF: Documents/Presentations/Spreadsheets/pdf skills.

@@ -52,8 +52,8 @@ prose.
   2026-07-11 제거 — 해당 도구들은 은퇴/미설치.)
 - **Claude sub-agents = breadth/parallelism.** They share Claude's blind spots,
   so adversarial S0/S1 verification goes to the **independent review stack**
-  (`/deep-review` + `/indie-review` — local non-Claude model). See
-  `.claude/rules/review_stack.md §1·§6`.
+  (external review channel per `AGENTS.md` §11). See
+  `.claude/rules/review_stack.md`.
 - The lead session owns integration and `PHASE.md`/`01_flow_V3/PLAN.md` status; never run two
   writing agents on the same file.
 - All agents inherit `CLAUDE.md` + `AGENTS.md` doctrine automatically and are

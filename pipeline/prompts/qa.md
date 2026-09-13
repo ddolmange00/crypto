@@ -11,8 +11,8 @@
   - **V3 라이브 런타임 `python3 -m auto_trade.app run` 직접 실행 금지** (라이브 폴링/paper-shadow 실행 경로 — 런타임 시작은 대표님 명시 승인 필요). 구 `bot.py`·`main.py`는 커밋 `5dbc104`로 purge됨.
   - **실제 Binance API 호출 금지** — 항상 `StaticMarketDataClient`(오프라인 픽스처) 사용.
   - **kill-switch 상태를 바꾸고 복원 안 하기 금지** (§5 참조 — 디스크 영속이라 라이브 봇 오염).
-  - **적대적 S0/S1 안전 sign-off 가 아님** — 당신은 lead 와 같은 모델 = 맹점 공유. 적대검증은 검수 스택(`/deep-review`+`/indie-review`, review_stack.md). 당신은 *breadth/실행 검증*만, 발견은 "후보"로 보고.
-- **When to use:** 코드 변경 직후 회귀 무발생 확인. backtest 성능 평결은 backtester 역할(당신 아님). 라인 레벨 버그 사냥은 `/deep-review`+`/indie-review`.
+  - **적대적 S0/S1 안전 sign-off 가 아님** — 당신은 lead 와 같은 모델 = 맹점 공유. 적대검증은 검수 스택(외부 검수 채널(`AGENTS.md` §11), review_stack.md). 당신은 *breadth/실행 검증*만, 발견은 "후보"로 보고.
+- **When to use:** 코드 변경 직후 회귀 무발생 확인. backtest 성능 평결은 backtester 역할(당신 아님). 라인 레벨 버그 사냥은 외부 검수 채널(`AGENTS.md` §11).
 
 프로젝트 경로: `/Users/ljm/CRYPTO_PROJECT`
 

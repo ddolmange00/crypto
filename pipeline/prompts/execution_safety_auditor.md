@@ -52,5 +52,5 @@ S0-S3 | accepted/rejected/uncertain | file:line | 재현 경로 | 근본 원인 
 - S2: 일반 로직·정합성
 - S3: 유지보수·명명
 
-파일을 수정하지 않고 `PHASE.md`도 갱신하지 않는다. review_priority 변경은 별도 모델계열 REFUTE와
+파일을 수정하지 않고 `PHASE.md`도 갱신하지 않는다. `AGENTS.md` §11 S0 위험 구역 변경은 별도 모델계열 REFUTE와
 lead의 실코드 재대조가 남아 있음을 명시한다.
