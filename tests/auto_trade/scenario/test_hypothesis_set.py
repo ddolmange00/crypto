@@ -148,6 +148,27 @@ def test_schema_drift_in_stored_digest_does_not_freeze_the_symbol(tmp_path):
     store.close()
 
 
+def test_a_row_from_a_newer_schema_fails_loudly_instead_of_a_bare_type_error(tmp_path):
+    """astra A3 (2026-09-13): unknown payload keys (a schema downgrade) must not surface as TypeError."""
+    import json
+    path = tmp_path / "scenario.db"
+    clock = [NOW + timedelta(seconds=1)]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    first = build_hypothesis_set(market(), opinions(), previous=(), decision_at=NOW)
+    assert store.record_hypotheses("BTCUSDT", first, as_of=NOW)
+    with sqlite3.connect(path) as raw:
+        row = raw.execute("SELECT payload_json FROM hypothesis_sets WHERE symbol='BTCUSDT'").fetchone()
+        payload = json.loads(row[0])
+        payload[0]["field_from_a_future_schema"] = 1
+        raw.execute("UPDATE hypothesis_sets SET set_digest='digest-under-a-newer-schema', payload_json=? "
+                    "WHERE symbol='BTCUSDT'", (json.dumps(payload),))
+    clock[0] = NOW + timedelta(minutes=5)
+    expired = build_hypothesis_set(market(), (), previous=first, decision_at=clock[0])
+    with pytest.raises(ValueError, match="newer schema"):
+        store.record_hypotheses("BTCUSDT", expired, as_of=clock[0], previous=first)
+    store.close()
+
+
 def test_materialized_thesis_carries_exact_evidence_digest_and_counter_refs():
     snap = _snapshot()
     evidence = build_market_evidence_state(snap, None, decision_at=OLD_NOW)

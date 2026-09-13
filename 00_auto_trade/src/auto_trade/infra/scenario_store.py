@@ -1188,7 +1188,7 @@ def _hypothesis_set_digest(hypotheses: Tuple[ScenarioHypothesis, ...]) -> str:
 
 
 def _stored_set_revision_matches(prior: sqlite3.Row, expected: str) -> bool:
-    """CAS question = "did the writer read the LATEST row" — not "does the stored string match".
+    """Content CAS: the writer's ``previous`` must equal the LATEST row's content — not its stored string.
 
     ``set_digest`` is stored as computed by the schema of the code that WROTE the row. A later
     schema change to ``ScenarioHypothesis.digest`` (U6 added believed fields: status / dwell /
@@ -1203,7 +1203,12 @@ def _stored_set_revision_matches(prior: sqlite3.Row, expected: str) -> bool:
     """
     if prior["set_digest"] == expected:
         return True
-    latest = tuple(ScenarioHypothesis.from_payload(item) for item in json.loads(prior["payload_json"]))
+    try:
+        latest = tuple(ScenarioHypothesis.from_payload(item) for item in json.loads(prior["payload_json"]))
+    except TypeError as exc:
+        # A row written by a NEWER schema (unknown fields) cannot be re-digested here — a schema
+        # downgrade is a deployment fault, not a CAS conflict; say so instead of a bare TypeError.
+        raise ValueError("hypothesis set row was written by a newer schema") from exc
     return _hypothesis_set_digest(latest) == expected
 
 
