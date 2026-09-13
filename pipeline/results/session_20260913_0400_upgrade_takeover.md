@@ -185,3 +185,12 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - F2 accepted(F2 워커에 `F2b.patch` 재배정 — 1차 resume 은 worktree 검증 실패, 재시도): 미체결 주문 남은 캠페인을 종결 표본으로 집계(#1, S1) · 캠페인 보유시간이 마지막 부모 기준(#9, S2). rejected: 캠페인 0행 grain 불변 · ADD 위험 이중계상 없음 · economics revision cutoff 선적용 · 지표 σ 독립 · graduation GET 쓰기 없음.
 - F4 리뷰 서브에이전트(opus refuter + test-auditor) 지적을 F4 에 반영 지시: 64 ledger cap 이 느린 TF 증거 영구 축출(S2-1) · `per_cluster_cap` 창별 적용(S2-2) · W1/MO1 half-life 누락(S2-3) · reaper 미배선 → `ticks.py` 삽입 권한 부여(S2-4) · carry-list 핀(M1~M3) · reducer 예외가 durable write 를 건너뛰는 자기 결함. F4 가 쫓던 replay 3건은 base 부터 red(U0-b 가 시계 원인으로 해결) 임을 통지.
 - 라이브: 재기동 후 `scans=91 conflicts=0 errors=0 manage_timeouts=7 escalations=0`(kill 정상). 실무 메모: Bash 에서 worktree 로 `cd` 하면 세션 cwd 가 그 worktree 로 바뀐다 — `git -C <path>` 만 쓸 것(12:2x 실사고, 즉시 복귀).
+
+### 4.16 U0-b·F1·F2b·F4 착륙 · 전체 회귀 가동 (12:4x~13:1x KST)
+- **U0-b** `79a747a5`(리베이스 `C:/pt/U0b2.patch`, 12파일 +559/−31): replay 3건 원인 = 노출 발행이 +1µs 시계 타이브레이크에 "clock precedes its evidence" 로 매 manage 틱 raise → campaign batch 가 삼켜 선언된 부분 청산 미실행. `visibility_clock.CLOCK_TIEBREAK_TOLERANCE_SECONDS` SSOT(1ms, byte-identical) + 레거시 부모 durable 영수증 `exposure_legacy_parents_v1`(핫픽스 3 스킵 지점에서 1회 기록). 수렴표: 핫픽스 2/3 메커니즘 유지, 워커의 zero-binding 경로 폐기(4.5~8.9s 재진입 방지). 메인 검증 `637 passed in 521.45s` + replay 3건 `3 passed, 90 deselected in 409.83s`.
+- **F2b** `bcffada0`: 미체결 주문·비플랫 상태 캠페인은 open_episodes(사유 포함), 캠페인 보유시간 = 부모 전체 span. `369 passed`, 데스크 재기동 후 자가발전 페이지 렌더(108 에피소드·이상 후보 1·결측 2·승격 후보 1).
+- **F1** `63404ec3`: calibration 보충 테이블(과거 cut byte-identical)·캠페인 단위 admission SSOT·mark-path 기준가 reduce 반영·v1→v2 증거 마이그레이션(각 proof 의 data_as_of 로 재판정). lead 추가 = `GraduationCandidate.grain/episode_count` 제안 payload 왕복(구 payload 는 `unrecorded/0`). `917 passed`(learn) + 데스크 승격 6 passed.
+- **F4** `93e15fe2`: 11필드 belief carry·`EvidenceWindowGate`·cap 128/보관기한 축출·terminal reducer·1w half-life·`per_window_cap` 개명·reaper `ticks.py` 배선·gate 를 digest 에서 제외. 테스트 충돌 2파일(U4/F2 와 같은 자리에 append) 양측 보존으로 해결, `_ScenarioStore` stub 확장. `664 passed` + node 59 ok.
+- **전체 회귀 가동 13:14:22 KST**(5 프로세스 BelowNormal, 로그 `C:/pt/reg{A..E}.log`; 모니터 2개: 샤드 요약행·봇 kill 신호). 회귀 green 이면 `./ctl bot restart`(U4·U0-b·F1·F4 라이브 반영) + 데스크 재기동.
+- 라이브 calibration 레인: 재기동 후 오류 0(5분 주기 fold 정상) — A2 #10 "v1 store brick" 은 라이브에서 미발현(F1 마이그레이션은 예방).
+- U5(추정 청산 분포) 워커 디스패치(base 93e15fe2). A4 astra 검수(U9-a 회귀/정책 + F4 가중치) 브리프 작성.
