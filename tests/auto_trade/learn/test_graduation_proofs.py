@@ -309,6 +309,44 @@ def test_a_proposal_recorded_before_the_grain_label_reads_back_as_unrecorded(tmp
     assert (stored[0].grain, stored[0].episode_count) == ("unrecorded", 0)
 
 
+def test_a_real_pre_grain_row_is_the_same_proposal_not_a_duplicate(tmp_path):
+    """astra A5 #8: the proposal key must be the PROOF identity, not the whole payload.
+
+    The pre-grain code hashed a payload without ``grain``/``episode_count``, so a store written by
+    it holds rows under the OLD key. Keying on the full payload made the same proof hash to a new
+    key, so the very next tick inserted a SECOND row for one cell — and because the queue reader
+    orders by ``recorded_at``, that re-recorded old proposal then hid a newer one. The two fields
+    are stored proof CONTENT, but they are not part of the proof's identity.
+    """
+    import hashlib
+    import json
+    import sqlite3
+    cal_path = tmp_path / "calibration.sqlite3"
+    prop_path = tmp_path / "learning.sqlite3"
+    store = SqliteCalibrationStore(cal_path, config=_config())
+    fills = _position("a", 0.6, NOW, NOW + timedelta(seconds=1))
+    store.refresh_from_shadow_fills(StaticShadowFillReader(fills, []), as_of=NOW + timedelta(seconds=1))
+    candidate = store.evaluate_graduation_candidates(as_of=NOW + timedelta(seconds=2))[0]
+    proposals = SqliteGraduationProposalStore(prop_path)
+    assert proposals.record(candidate, now=NOW + timedelta(seconds=2)) is True
+
+    # Rewrite the stored row as a genuine pre-grain one: old payload AND the old key it hashed to.
+    with sqlite3.connect(prop_path) as raw:
+        row = raw.execute("SELECT proposal_key, payload_json FROM graduation_proposals").fetchone()
+        legacy = json.loads(row[1])
+        del legacy["grain"], legacy["episode_count"]
+        encoded = json.dumps(legacy, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        raw.execute(
+            "UPDATE graduation_proposals SET proposal_key=?, payload_json=? WHERE proposal_key=?",
+            (hashlib.sha256(encoded.encode()).hexdigest(), encoded, row[0]),
+        )
+
+    # The SAME proof, re-proposed by the current code, is that row — not a new one.
+    assert proposals.record(candidate, now=NOW + timedelta(seconds=99)) is False
+    with sqlite3.connect(prop_path) as raw:
+        assert raw.execute("SELECT COUNT(*) FROM graduation_proposals").fetchone()[0] == 1
+
+
 def test_record_candidates_batch_returns_new_row_count(tmp_path):
     cal_path = tmp_path / "calibration.sqlite3"
     prop_path = tmp_path / "learning.sqlite3"

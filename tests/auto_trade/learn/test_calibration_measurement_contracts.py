@@ -497,19 +497,16 @@ def test_an_unattributed_position_is_unaffected_by_a_neighbouring_broken_campaig
     assert stats.grain == "position"
 
 
-def test_a_row_recorded_before_its_relation_existed_stays_position_grain_until_completion(
+def test_a_row_recorded_before_its_relation_existed_is_withdrawn_from_the_current_cut(
     tmp_path,
 ):
-    """The one ordering the fold-time gate cannot retract, pinned so it is explicit.
+    """A relation arriving after the fact changes the PRESENT sample without rewriting the past.
 
-    A position folded BEFORE any campaign claimed it is already a recorded point-in-time fact. If
-    the relation then arrives while a sibling is still open, that row stays in the sample at
-    POSITION grain — un-recording it would be defect #1 in reverse (a later fact rewriting an
-    earlier answer), and it is honestly labelled rather than silently presented as campaign grain.
-    The window is narrow in production: ``infra/trade_campaign_ledger.bind_campaign_order`` writes
-    the layer at order binding, i.e. before the fill this fold reads, so the relation is normally
-    visible no later than the leg it describes. When the sibling finally closes, the campaign
-    folds whole and the supplement merges the two (see the completion test above).
+    A position folded BEFORE any campaign claimed it is a recorded point-in-time fact: at the cut
+    it was written, it really was an independent sample, and that answer must survive verbatim
+    (rewriting it is A2 #1). But once the relation says it is one leg of a campaign whose sibling
+    is still open, it is no longer a valid sample GOING FORWARD — so it is withdrawn from cuts at
+    and after that knowledge, not deleted (astra A5 #4).
     """
     early = "camp-late-relation-000:leg1:BTCUSDT:LONG"
     sibling = "camp-late-relation-001:leg1:BTCUSDT:LONG"
@@ -524,6 +521,8 @@ def test_a_row_recorded_before_its_relation_existed_stays_position_grain_until_c
     store = _store(tmp_path, "late-relation")
     store.refresh_from_shadow_fills(Reader(closed_early), as_of=NOW)
     assert [row["position_id"] for row in _rows(store, NOW)] == [early]
+    at_t1 = store._statistics(_rows(store, NOW))
+    t1_digest = store._data_digest(_rows(store, NOW))
 
     t2 = NOW + timedelta(hours=1)
     store.refresh_from_shadow_fills(
@@ -534,12 +533,11 @@ def test_a_row_recorded_before_its_relation_existed_stays_position_grain_until_c
         as_of=t2,
     )
 
-    rows = _rows(store, t2)
-    (episode,) = store._episodes(rows)
-    assert episode.grain == "position"
-    assert episode.net_r == pytest.approx(1.0)
-    stats = store._statistics(rows)
-    assert stats is not None and stats.grain == "position"
+    # The T1 answer is untouched — it was true then and stays true.
+    assert store._statistics(_rows(store, NOW)) == at_t1
+    assert store._data_digest(_rows(store, NOW)) == t1_digest
+    # The current cut no longer samples a campaign it cannot measure in full.
+    assert _rows(store, t2) == ()
 
 
 def test_a_parent_the_relation_reports_no_fill_for_does_not_hold_the_campaign_open(tmp_path):
@@ -903,3 +901,468 @@ def test_an_unknown_legacy_digest_still_bricks(tmp_path):
 
     with pytest.raises(ValueError, match="calibration code digest mismatch"):
         calibration.SqliteCalibrationStore(path, config=_config())
+
+
+# ── A5 #2 (S0) · the walk-forward proof must read the relation AS OF each prefix cut ───────
+
+
+def _production_config():
+    """The LIVE floor — the reviewer reproduced the promotion here, not at a test floor."""
+    return calibration.CalibrationConfig(
+        prior_net_r=0.0,
+        shrinkage_k=1.0,
+        minimum_cell_n_eff=100.0,
+        band_a_min=0.20,
+        band_b_min=0.10,
+        band_c_min=0.0,
+        model_version="test-calibration-v1",
+    )
+
+
+def _hundred_pairs():
+    """100 independent campaigns, each a ``+90/90`` winner and a ``-10/10`` loser.
+
+    Ungrouped these are 200 samples averaging exactly 0R; grouped per campaign they are 100
+    episodes of ``80/100 = +0.8R``. The relation is the ONLY thing that moves 0.0 to 0.8.
+    """
+    fills: list[ShadowFillRecord] = []
+    campaigns: list[dict] = []
+    for index in range(100):
+        winner = f"pair{index:03d}-win:leg1:BTCUSDT:LONG"
+        loser = f"pair{index:03d}-loss:leg2:BTCUSDT:LONG"
+        opened = NOW - timedelta(hours=9) + timedelta(minutes=index)
+        fills.extend(
+            _closed(
+                winner,
+                opened_at=opened,
+                closed_at=opened + timedelta(seconds=30),
+                net_r=1.0,
+                risk_cash=90.0,
+            )
+            + _closed(
+                loser,
+                opened_at=opened,
+                closed_at=opened + timedelta(seconds=30),
+                net_r=-1.0,
+                risk_cash=10.0,
+            )
+        )
+        campaigns.append(_campaign(f"pair{index:03d}", winner, loser))
+    return tuple(fills), tuple(campaigns)
+
+
+def test_a_relation_learned_at_t2_cannot_make_the_past_walk_forward_proof_hold(tmp_path):
+    """The reviewer's production-floor counter-example (``minimum_cell_n_eff=100``).
+
+    ``walk_forward`` claims "at EVERY past qualifying cut the edge was sustained". Each of those
+    cuts is a PAST point-in-time question, so each prefix must see the relation known AT THAT CUT —
+    not one learned later. Before the fix the prefix rows carried the OUTER cut's supplements, so a
+    cell that was honestly 0R and unproven at T1 read as +0.8R "sustained since T1" and became
+    eligible to be ARMED on evidence that did not exist then.
+    """
+    fills, campaigns = _hundred_pairs()
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "walk-forward-pit.sqlite3", config=_production_config()
+    )
+    store.refresh_from_shadow_fills(Reader(fills), as_of=NOW)
+
+    with store._connect() as connection:
+        before = store._observations(connection, KEY, NOW)
+        before_stats = store._statistics(before)
+        before_walk = store._walk_forward_monotonic(connection, KEY, before)
+    assert len(before) == 200
+    assert before_stats is not None
+    assert before_stats.raw_net_r == pytest.approx(0.0)
+    assert before_walk is False
+
+    t2 = NOW + timedelta(hours=1)
+    store.refresh_from_shadow_fills(Reader(fills, campaigns), as_of=t2)
+
+    with store._connect() as connection:
+        at_t1 = store._observations(connection, KEY, NOW)
+        at_t1_walk = store._walk_forward_monotonic(connection, KEY, at_t1)
+        at_t2 = store._observations(connection, KEY, t2)
+        at_t2_stats = store._statistics(at_t2)
+        at_t2_walk = store._walk_forward_monotonic(connection, KEY, at_t2)
+
+    # The T1 query itself was already correct (A2 #1) and stays so.
+    assert store._statistics(at_t1) == before_stats
+    assert at_t1_walk is False
+    # At T2 the relation IS known, so the T2 sample is honestly 0.8R — but "the edge was SUSTAINED"
+    # cannot hold, because at every earlier cut that relation did not exist.
+    assert at_t2_stats is not None
+    assert at_t2_stats.raw_net_r == pytest.approx(0.8)
+    assert at_t2_walk is False
+
+    armed = [
+        candidate
+        for candidate in store.evaluate_graduation_candidates(as_of=t2)
+        if candidate.proposed_state == calibration.GraduationState.ARMED_TIERED.value
+    ]
+    assert armed == []
+
+
+def test_a_relation_present_from_the_start_still_proves_a_sustained_edge(tmp_path):
+    """The guard must not break the honest case: same cash, relation known at every cut."""
+    fills, campaigns = _hundred_pairs()
+    store = calibration.SqliteCalibrationStore(
+        tmp_path / "walk-forward-honest.sqlite3", config=_production_config()
+    )
+    store.refresh_from_shadow_fills(Reader(fills, campaigns), as_of=NOW)
+
+    with store._connect() as connection:
+        rows = store._observations(connection, KEY, NOW)
+        stats = store._statistics(rows)
+        assert stats is not None
+        assert stats.raw_net_r == pytest.approx(0.8)
+        assert store._walk_forward_monotonic(connection, KEY, rows) is True
+
+
+# ── A5 #4 (S1) · pending order coverage, and an admission history for recorded rows ────────
+
+
+def test_a_pending_sibling_order_keeps_the_campaign_out_even_when_every_fill_is_closed(tmp_path):
+    """``fill_ids`` alone cannot tell a CANCELLED empty leg from one whose order is still live.
+
+    The producer already answers it (``order_coverage_complete`` / ``pending_order_ids``,
+    ``infra/trade_campaign_ledger._campaign_order_coverage``). Reading only the fills recorded P as
+    a complete campaign sample while Q's entry order was still working.
+    """
+    closed_parent = "camp-pending-000:leg1:BTCUSDT:LONG"
+    pending_parent = "camp-pending-001:leg1:BTCUSDT:LONG"
+    campaign = {
+        "trade_campaign_id": "camp-pending",
+        "layers": [
+            {"parent_position_id": closed_parent, "fill_ids": ["e1", "x1"]},
+            {"parent_position_id": pending_parent, "fill_ids": []},
+        ],
+        "order_coverage_complete": False,
+        "pending_order_ids": ["entry-q"],
+    }
+    fills = _closed(
+        closed_parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=1.0,
+        risk_cash=100.0,
+    )
+
+    _store_, rows = _folded(tmp_path, "pending-order", fills, (campaign,))
+
+    assert rows == ()
+
+
+def test_a_covered_campaign_with_a_cancelled_empty_leg_still_folds(tmp_path):
+    """The other half of the same contract: covered + nothing pending = a complete sample."""
+    closed_parent = "camp-cancelled-000:leg1:BTCUSDT:LONG"
+    cancelled_parent = "camp-cancelled-001:leg1:BTCUSDT:LONG"
+    campaign = {
+        "trade_campaign_id": "camp-cancelled",
+        "layers": [
+            {"parent_position_id": closed_parent, "fill_ids": ["e1", "x1"]},
+            {"parent_position_id": cancelled_parent, "fill_ids": []},
+        ],
+        "order_coverage_complete": True,
+        "pending_order_ids": [],
+    }
+    fills = _closed(
+        closed_parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=0.6,
+        risk_cash=100.0,
+    )
+
+    store, rows = _folded(tmp_path, "cancelled-leg", fills, (campaign,))
+
+    assert [row["position_id"] for row in rows] == [closed_parent]
+    (episode,) = store._episodes(rows)
+    assert episode.grain == "campaign"
+
+
+def test_a_pending_order_blocks_even_when_the_producer_reports_coverage_complete(tmp_path):
+    """``order_coverage_complete=True`` with a live order still means "not finished yet"."""
+    parent = "camp-live-000:leg1:BTCUSDT:LONG"
+    campaign = {
+        "trade_campaign_id": "camp-live",
+        "layers": [{"parent_position_id": parent, "fill_ids": ["e1", "x1"]}],
+        "order_coverage_complete": True,
+        "pending_order_ids": ["resting-add"],
+    }
+    fills = _closed(
+        parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=0.6,
+        risk_cash=100.0,
+    )
+
+    _store_, rows = _folded(tmp_path, "live-order", fills, (campaign,))
+
+    assert rows == ()
+
+
+def test_a_projection_without_the_coverage_keys_keeps_the_previous_fill_rule(tmp_path):
+    """An older projection shape says nothing about orders, so the fills rule still decides."""
+    parent = "camp-oldshape-000:leg1:BTCUSDT:LONG"
+    fills = _closed(
+        parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=0.6,
+        risk_cash=100.0,
+    )
+
+    store, rows = _folded(
+        tmp_path, "old-shape", fills, (_campaign("camp-oldshape", parent),)
+    )
+
+    assert [row["position_id"] for row in rows] == [parent]
+    (episode,) = store._episodes(rows)
+    assert episode.grain == "campaign"
+
+
+def test_a_late_open_sibling_withdraws_an_already_recorded_row_from_current_statistics(tmp_path):
+    """A relation change after the fact must move CURRENT eligibility without rewriting the past.
+
+    P was recorded at T1 as a one-parent campaign. At T2 an open sibling Q joins that campaign, so
+    the campaign is no longer a complete sample — P must leave the CURRENT cell statistics. The T1
+    answer stays exactly what it was (that is A2 #1), so the two facts coexist as an admission
+    history rather than one overwriting the other.
+    """
+    parent = "camp-late-open-000:leg1:BTCUSDT:LONG"
+    sibling = "camp-late-open-001:leg1:BTCUSDT:LONG"
+    fills = _closed(
+        parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=1.0,
+        risk_cash=100.0,
+    )
+
+    store = _store(tmp_path, "late-open-sibling")
+    store.refresh_from_shadow_fills(
+        Reader(fills, (_campaign("camp-late-open", parent),)), as_of=NOW
+    )
+    at_t1 = _rows(store, NOW)
+    t1_stats = store._statistics(at_t1)
+    assert t1_stats is not None and t1_stats.episode_count == 1
+    t1_digest = store._data_digest(at_t1)
+
+    t2 = NOW + timedelta(hours=1)
+    store.refresh_from_shadow_fills(
+        Reader(
+            fills + _open(sibling, opened_at=NOW, risk_cash=100.0),
+            (_campaign("camp-late-open", parent, sibling),),
+        ),
+        as_of=t2,
+    )
+
+    # Past: untouched.
+    assert store._statistics(_rows(store, NOW)) == t1_stats
+    assert store._data_digest(_rows(store, NOW)) == t1_digest
+    # Present: the campaign is incomplete, so it contributes nothing.
+    assert _rows(store, t2) == ()
+    assert store._statistics(_rows(store, t2)) is None
+
+
+def test_a_withdrawn_row_returns_when_its_campaign_completes(tmp_path):
+    """Withdrawal is a WAIT, not a drop — the campaign folds whole once the sibling closes."""
+    parent = "camp-return-000:leg1:BTCUSDT:LONG"
+    sibling = "camp-return-001:leg1:BTCUSDT:LONG"
+    relation = (_campaign("camp-return", parent, sibling),)
+    first = _closed(
+        parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=1.0,
+        risk_cash=90.0,
+    )
+
+    store = _store(tmp_path, "withdraw-return")
+    store.refresh_from_shadow_fills(
+        Reader(first, (_campaign("camp-return", parent),)), as_of=NOW
+    )
+    assert len(_rows(store, NOW)) == 1
+
+    t2 = NOW + timedelta(hours=1)
+    store.refresh_from_shadow_fills(
+        Reader(first + _open(sibling, opened_at=NOW, risk_cash=10.0), relation), as_of=t2
+    )
+    assert _rows(store, t2) == ()
+
+    t3 = NOW + timedelta(hours=2)
+    store.refresh_from_shadow_fills(
+        Reader(
+            first
+            + _closed(
+                sibling,
+                opened_at=NOW,
+                closed_at=t3 - timedelta(minutes=5),
+                net_r=-1.0,
+                risk_cash=10.0,
+            ),
+            relation,
+        ),
+        as_of=t3,
+    )
+
+    rows = _rows(store, t3)
+    assert len(rows) == 2
+    (episode,) = store._episodes(rows)
+    assert episode.episode_id == "camp-return"
+    assert episode.grain == "campaign"
+    assert episode.net_r == pytest.approx(0.8)
+
+
+def test_a_conflicting_owner_arriving_later_also_withdraws_the_recorded_row(tmp_path):
+    """The same admission history covers ownership corruption, not only an open sibling."""
+    parent = "disputed-late:leg1:BTCUSDT:LONG"
+    fills = _closed(
+        parent,
+        opened_at=NOW - timedelta(hours=5),
+        closed_at=NOW - timedelta(hours=4),
+        net_r=1.0,
+        risk_cash=100.0,
+    )
+
+    store = _store(tmp_path, "late-conflict")
+    store.refresh_from_shadow_fills(
+        Reader(fills, (_campaign("camp-A", parent),)), as_of=NOW
+    )
+    assert len(_rows(store, NOW)) == 1
+
+    t2 = NOW + timedelta(hours=1)
+    store.refresh_from_shadow_fills(
+        Reader(fills, (_campaign("camp-A", parent), _campaign("camp-B", parent))),
+        as_of=t2,
+    )
+
+    assert len(_rows(store, NOW)) == 1  # the past is a fact
+    assert _rows(store, t2) == ()
+
+
+# ── A5 #5 · #6 (S1) · the migration's latest-state rule and its re-judgement clock ─────────
+
+
+def _v1_store_with_transition_history(tmp_path, name, history):
+    """A v1 store whose transitions were INSERTED in a different order than they were observed.
+
+    ``history`` = ``[(state, observed_at)]`` in INSERTION order. Nothing else differs from
+    ``_armed_v1_store``; the point is only that ``id`` order and ``observed_at`` order disagree.
+    """
+    path = _armed_v1_store(tmp_path, name, proofs=1)
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("DELETE FROM calibration_transitions")
+        for state, observed_at in history:
+            cut = observed_at.astimezone(timezone.utc).isoformat()
+            # The v1 digest of the sample visible AT that transition's own cut — the migration
+            # verifies exactly this, so the fixture has to be as point-in-time as the code is.
+            digest = _v1_data_digest(
+                connection.execute(
+                    "SELECT * FROM calibration_observations "
+                    "WHERE observed_at <= ? AND COALESCE(available_at, observed_at) <= ? "
+                    "ORDER BY COALESCE(available_at, observed_at), observed_at, position_id",
+                    (cut, cut),
+                ).fetchall()
+            )
+            connection.execute(
+                "INSERT INTO calibration_transitions (strategy_id, regime, side, style, state, "
+                "observed_at, evidence_digest, code_digest, data_digest, config_digest) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'v1-evidence', 'calibration-model-v1', ?, ?)",
+                (
+                    "A_pullback_swing",
+                    "trend",
+                    "long",
+                    "swing",
+                    state,
+                    cut,
+                    digest,
+                    calibration._config_digest(_config()),
+                ),
+            )
+        connection.commit()
+    return path
+
+
+def test_the_migration_carries_the_time_latest_state_not_the_last_inserted_row(tmp_path):
+    """Reviewer counter-example: ``ARMED@10:00 → DEMOTED@10:01 → late insert ARMED@10:00:30``.
+
+    The true latest state is the 10:01 DEMOTION. Reading the legacy transitions by ``id`` made the
+    late-inserted, earlier-observed ARMED win, resurrecting an armed cell with no new approval. The
+    migration's latest-state rule must be the normal reader's (``observed_at DESC, id DESC``).
+    """
+    armed_at = NOW + timedelta(hours=1)
+    path = _v1_store_with_transition_history(
+        tmp_path,
+        "v1-out-of-order",
+        [
+            ("armed_tiered", armed_at),
+            ("demoted", armed_at + timedelta(minutes=1)),
+            ("armed_tiered", armed_at + timedelta(seconds=30)),
+        ],
+    )
+
+    reopened = calibration.SqliteCalibrationStore(
+        path, config=_config(), knowledge_clock=lambda: NOW + timedelta(hours=5)
+    )
+
+    with reopened._connect() as connection:
+        connection.row_factory = sqlite3.Row
+        derived = connection.execute(
+            "SELECT state, migrated_from_observed_at FROM calibration_transitions "
+            "WHERE code_digest = ? ORDER BY id",
+            (calibration._CODE_DIGEST,),
+        ).fetchall()
+    # The cell's gates DO pass on this sample, so a wrongly chosen ARMED would survive the
+    # re-judgement — the only thing keeping it demoted is picking the time-latest legacy row.
+    assert [row["state"] for row in derived] == ["demoted"]
+    assert derived[0]["migrated_from_observed_at"] == (
+        armed_at + timedelta(minutes=1)
+    ).astimezone(timezone.utc).isoformat()
+
+
+def test_the_migration_records_its_re_judgement_at_migration_time_with_v1_lineage(tmp_path):
+    """A decision made at 12:00 must not be readable as if it had been made at 10:00.
+
+    The v1 ARMED stays exactly where it is (read-only, its own namespace). The v2 re-judgement is a
+    NEW event stamped when it was actually made, carrying lineage back to the v1 row it re-judges —
+    so a historical v2 read before the migration returns no v2 decision, which is the truth.
+    """
+    decided_at = NOW + timedelta(hours=1)
+    migrated_at = NOW + timedelta(hours=5)
+    path = _v1_store_with_transition_history(
+        tmp_path, "v1-rejudge-clock", [("armed_tiered", decided_at)]
+    )
+
+    reopened = calibration.SqliteCalibrationStore(
+        path, config=_config(), knowledge_clock=lambda: migrated_at
+    )
+
+    with reopened._connect() as connection:
+        connection.row_factory = sqlite3.Row
+        (derived,) = connection.execute(
+            "SELECT * FROM calibration_transitions WHERE code_digest = ?",
+            (calibration._CODE_DIGEST,),
+        ).fetchall()
+        (legacy,) = connection.execute(
+            "SELECT * FROM calibration_transitions WHERE code_digest = 'calibration-model-v1'"
+        ).fetchall()
+        before = reopened._latest_transition(
+            connection, KEY, decided_at + timedelta(minutes=1), inclusive=True
+        )
+        after = reopened._latest_transition(
+            connection, KEY, migrated_at + timedelta(minutes=1), inclusive=True
+        )
+    # The v1 row is untouched at its own time.
+    assert legacy["observed_at"] == decided_at.astimezone(timezone.utc).isoformat()
+    # The re-judgement is its own event, at the time it was made, with lineage to the v1 decision.
+    assert derived["observed_at"] == migrated_at.astimezone(timezone.utc).isoformat()
+    assert derived["migrated_from_code_digest"] == "calibration-model-v1"
+    assert derived["migrated_from_observed_at"] == decided_at.astimezone(
+        timezone.utc
+    ).isoformat()
+    # A v2 read BEFORE the migration sees no v2 decision; after it, it sees the re-judgement.
+    assert before is None
+    assert after is not None and after["state"] == derived["state"]

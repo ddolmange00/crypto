@@ -473,6 +473,11 @@ class _CampaignRelation:
     #: of the sample forever. A layer shape that does not report fills at all is NOT listed here —
     #: absent evidence stays fail-closed.
     unfilled_parents: frozenset[str] = frozenset()
+    #: Campaigns the producer says still have unaccounted or live ORDER obligations
+    #: (``order_coverage_complete`` False, or a non-empty ``pending_order_ids``). Fills alone
+    #: cannot see these, so without them a closed leg of a campaign whose sibling order was still
+    #: working was recorded as a finished campaign sample (astra A5 #4).
+    uncovered_campaigns: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -665,6 +670,16 @@ class SqliteCalibrationStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_calibration_observation_supplement_cut
                     ON calibration_observation_supplements_v1 (position_id, available_at);
+                CREATE TABLE IF NOT EXISTS calibration_admissions_v1 (
+                    admission_id TEXT PRIMARY KEY,
+                    position_id TEXT NOT NULL,
+                    admitted INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    available_at TEXT NOT NULL,
+                    written_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_calibration_admission_cut
+                    ON calibration_admissions_v1 (position_id, available_at);
                 -- Receipt of a verified legacy-code-digest migration (#10 S1). One row per
                 -- accepted migration; the absence of a row is itself evidence that a store's
                 -- evidence was never re-derived.
@@ -792,6 +807,20 @@ class SqliteCalibrationStore:
                 connection.execute(
                     "ALTER TABLE calibration_monotonicity ADD COLUMN code_digest TEXT"
                 )
+            # MIGRATION LINEAGE (astra A5 #6, additive). A re-judgement is stamped when it was
+            # made; these columns say WHICH superseded decision it re-judges, so the pair can be
+            # read together without either one pretending to be the other.
+            transition_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(calibration_transitions)"
+                )
+            }
+            for column in ("migrated_from_code_digest", "migrated_from_observed_at"):
+                if column not in transition_columns:
+                    connection.execute(
+                        f"ALTER TABLE calibration_transitions ADD COLUMN {column} TEXT"
+                    )
             declared = connection.execute(
                 "SELECT value FROM calibration_metadata WHERE key = ?",
                 ("calibration_code_digest",),
@@ -999,7 +1028,7 @@ class SqliteCalibrationStore:
                 cut = datetime.fromisoformat(data_as_of)
                 observations = self._observations(connection, cell_key, cut)
                 data_digest = self._data_digest(observations)
-                monotonic = self._walk_forward_monotonic(observations)
+                monotonic = self._walk_forward_monotonic(connection, cell_key, observations)
                 stats = self._statistics(observations)
                 eligible = (
                     monotonic
@@ -1038,9 +1067,19 @@ class SqliteCalibrationStore:
                     ),
                 )
                 derived_proofs += cursor.rowcount
+        migrated_at = self._knowledge_clock()
+        _aware(migrated_at, "knowledge_clock")
+        migrated_stamp = _timestamp(migrated_at)
         derived_transitions = 0
+        # LATEST = TIME-LATEST, NOT LAST-INSERTED (astra A5 #5, S1). ``transitions`` is read in
+        # ``id`` order for verification; taking its last row per cell made a late-inserted but
+        # EARLIER-observed row win, so ``ARMED@10:00 -> DEMOTED@10:01 -> late ARMED@10:00:30``
+        # resurrected the arm with no new approval. The migration's rule must be the normal
+        # reader's (``_latest_transition``): ``observed_at DESC, id DESC``.
         latest_legacy: dict[tuple[str, str, str, str], sqlite3.Row] = {}
-        for transition in transitions:
+        for transition in sorted(
+            transitions, key=lambda row: (row["observed_at"], row["id"])
+        ):
             latest_legacy[self._key_values(cell_of(transition))] = transition
         for key_values, transition in latest_legacy.items():
             if transition["state"] not in (
@@ -1069,24 +1108,33 @@ class SqliteCalibrationStore:
                 and still_eligible
                 else GraduationState.DEMOTED.value
             )
+            # THE RE-JUDGEMENT IS ITS OWN EVENT (astra A5 #6, S1). Copying v1's ``observed_at``
+            # made a decision reached at migration time readable as if it had been made hours
+            # earlier — a read at 10:01 returned a DEMOTED that was written at 12:00. The v1 row
+            # keeps its own time (read-only, its own namespace) and this row is stamped when the
+            # re-judgement actually happened, carrying lineage back to the decision it re-judges.
+            # A v2 read before the migration therefore sees no v2 decision, which is the truth.
             cursor = connection.execute(
                 """
                 INSERT OR IGNORE INTO calibration_transitions (
                     strategy_id, regime, side, style,
                     state, observed_at, evidence_digest,
-                    code_digest, data_digest, config_digest
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    code_digest, data_digest, config_digest,
+                    migrated_from_code_digest, migrated_from_observed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     *key_values,
                     state,
-                    transition["observed_at"],
+                    migrated_stamp,
                     transition["evidence_digest"]
                     if proof is None
                     else proof["evidence_digest"],
                     _CODE_DIGEST,
                     data_digest,
                     self._config_digest,
+                    from_digest,
+                    transition["observed_at"],
                 ),
             )
             derived_transitions += cursor.rowcount
@@ -1100,12 +1148,10 @@ class SqliteCalibrationStore:
                     _CODE_DIGEST,
                     state,
                 )
-        migrated_at = self._knowledge_clock()
-        _aware(migrated_at, "knowledge_clock")
         receipt = {
             "config_digest": self._config_digest,
             "from_code_digest": from_digest,
-            "migrated_at": _timestamp(migrated_at),
+            "migrated_at": migrated_stamp,
             "proofs_derived": derived_proofs,
             "proofs_verified": len(proofs),
             "to_code_digest": _CODE_DIGEST,
@@ -1287,10 +1333,25 @@ class SqliteCalibrationStore:
         # parent -> per-layer fill evidence: True (this layer reports fills), False (it reports
         # none), None (the layer shape does not say, so nothing may be concluded).
         fill_evidence: dict[str, list[bool | None]] = {}
+        uncovered: set[str] = set()
         for campaign in read(as_of=as_of):
             campaign_id = campaign.get("trade_campaign_id")
             if not isinstance(campaign_id, str) or not campaign_id.strip():
                 continue
+            # ORDER OBLIGATIONS, NOT JUST FILLS (astra A5 #4, S1). ``fill_ids`` cannot tell a
+            # CANCELLED empty leg from one whose order is still working, and the producer already
+            # answers that question (``infra/trade_campaign_ledger._campaign_order_coverage``):
+            # ``order_coverage_complete`` False means the obligations could not be accounted at
+            # all, and a non-empty ``pending_order_ids`` means orders are still live. Either way
+            # the campaign is not a finished sample. An OLDER projection shape that carries
+            # neither key says nothing about orders, so the fills rule decides alone as before —
+            # the production producer always emits both.
+            coverage_complete = campaign.get("order_coverage_complete", None)
+            pending_orders = campaign.get("pending_order_ids", None)
+            if coverage_complete is not None and (
+                not coverage_complete or bool(pending_orders)
+            ):
+                uncovered.add(campaign_id)
             members = parents.setdefault(campaign_id, set())
             for layer in campaign.get("layers", ()) or ():
                 parent = layer.get("parent_position_id")
@@ -1326,6 +1387,7 @@ class SqliteCalibrationStore:
                 for parent, evidence in fill_evidence.items()
                 if evidence and all(item is False for item in evidence)
             ),
+            uncovered_campaigns=frozenset(uncovered),
         )
 
     def _fold_decision(
@@ -1448,7 +1510,8 @@ class SqliteCalibrationStore:
             waiting = {
                 parent for parent in present if decisions[parent].state == "open"
             }
-            if not missing and not unusable and not waiting:
+            uncovered = campaign_id in relation.uncovered_campaigns
+            if not missing and not unusable and not waiting and not uncovered:
                 continue
             blocked |= present
             if unusable:
@@ -1473,10 +1536,11 @@ class SqliteCalibrationStore:
             else:
                 logger.debug(
                     "calibration campaign %s not yet complete: %d parent(s) still open, "
-                    "%d not present at this cut",
+                    "%d not present at this cut, order coverage outstanding=%s",
                     campaign_id,
                     len(waiting),
                     len(missing),
+                    uncovered,
                 )
         return frozenset(blocked)
 
@@ -1612,6 +1676,58 @@ class SqliteCalibrationStore:
             ),
         )
         return revision_id, economics_digest, True
+
+    @staticmethod
+    def _record_admission(
+        connection: sqlite3.Connection,
+        *,
+        position_id: str,
+        admitted: bool,
+        reason: str,
+        available_at: datetime,
+    ) -> bool:
+        """Append an availability-stamped admission change for an ALREADY-RECORDED row.
+
+        Only a CHANGE is appended: the current admission at this cut is read first, and a repeat of
+        the same verdict is a no-op, so a periodic fold neither grows the table nor creeps the
+        stamp forward. Cuts before the stamp keep seeing what they always saw — the past row is
+        never touched — while cuts at or after it get the corrected sample (astra A5 #4).
+        """
+        stamp = _timestamp(available_at)
+        current = connection.execute(
+            """
+            SELECT admitted FROM calibration_admissions_v1
+            WHERE position_id = ? AND available_at <= ? AND written_at <= ?
+            ORDER BY available_at DESC, written_at DESC, admission_id DESC
+            LIMIT 1
+            """,
+            (position_id, stamp, stamp),
+        ).fetchone()
+        # Absence means admitted, so a brand-new row needs no admission record at all.
+        currently_admitted = True if current is None else bool(current["admitted"])
+        if currently_admitted == bool(admitted):
+            return False
+        admission_id = hashlib.sha256(
+            json.dumps(
+                {
+                    "admitted": bool(admitted),
+                    "available_at": stamp,
+                    "position_id": position_id,
+                    "reason": reason,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        ).hexdigest()
+        cursor = connection.execute(
+            """
+            INSERT OR IGNORE INTO calibration_admissions_v1 (
+                admission_id, position_id, admitted, reason, available_at, written_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (admission_id, position_id, int(admitted), reason, stamp, stamp),
+        )
+        return cursor.rowcount > 0
 
     @staticmethod
     def _append_observation_supplement(
@@ -1762,12 +1878,38 @@ class SqliteCalibrationStore:
             try:
                 for position_id, position_fills in grouped.items():
                     decision = decisions[position_id]
-                    if (
-                        decision.state != "foldable"
-                        or decision.attribution is None
-                        or position_id in blocked
-                    ):
+                    admissible = (
+                        decision.state == "foldable"
+                        and decision.attribution is not None
+                        and position_id not in blocked
+                    )
+                    if not admissible:
+                        # ADMISSION HISTORY (astra A5 #4). Blocking only NEW records left a row
+                        # recorded before its campaign broke sitting in CURRENT statistics as a
+                        # one-parent campaign. An already-recorded row whose campaign is no longer
+                        # a complete sample is withdrawn FROM THIS CUT ON — the past cut keeps its
+                        # answer, which is what separates this from rewriting history. Only a
+                        # campaign-scoped exclusion withdraws: a position that is merely not
+                        # closed yet was never recorded in the first place.
+                        if position_id in blocked and connection.execute(
+                            "SELECT 1 FROM calibration_observations WHERE position_id = ?",
+                            (position_id,),
+                        ).fetchone():
+                            self._record_admission(
+                                connection,
+                                position_id=position_id,
+                                admitted=False,
+                                reason="campaign_incomplete",
+                                available_at=as_of,
+                            )
                         continue
+                    self._record_admission(
+                        connection,
+                        position_id=position_id,
+                        admitted=True,
+                        reason="campaign_complete",
+                        available_at=as_of,
+                    )
                     entries = tuple(
                         fill
                         for fill in position_fills
@@ -2049,7 +2191,7 @@ class SqliteCalibrationStore:
                 if not self._contract_is_bound(connection):
                     raise ValueError(_STALE_CONTRACT_ERROR)
                 observations = self._observations(connection, cell_key, observed_at)
-                monotonic = self._walk_forward_monotonic(observations)
+                monotonic = self._walk_forward_monotonic(connection, cell_key, observations)
                 if not monotonic:
                     raise ValueError(
                         "현재 표본의 walk-forward 단조성 검증 실패 — 승인 불가"
@@ -2531,7 +2673,7 @@ class SqliteCalibrationStore:
         prior = self._latest_monotonicity(connection, cell_key, as_of)
         if prior is not None and prior["data_digest"] == data_digest:
             return  # proof already covers this exact cut — nothing to maintain
-        monotonic = self._walk_forward_monotonic(observations)
+        monotonic = self._walk_forward_monotonic(connection, cell_key, observations)
         stats = self._statistics(observations)
         eligible = (
             monotonic
@@ -2680,7 +2822,7 @@ class SqliteCalibrationStore:
                     connection, cell_key, as_of, inclusive=True
                 )
                 candidate = self._evaluate_candidate(
-                    cell_key, observations, latest, as_of
+                    connection, cell_key, observations, latest, as_of
                 )
                 if candidate is not None:
                     candidates.append(candidate)
@@ -2705,6 +2847,7 @@ class SqliteCalibrationStore:
 
     def _evaluate_candidate(
         self,
+        connection: sqlite3.Connection,
         cell_key: CellKey,
         observations: tuple[sqlite3.Row, ...],
         latest: sqlite3.Row | None,
@@ -2712,7 +2855,7 @@ class SqliteCalibrationStore:
     ) -> Optional[GraduationCandidate]:
         stats = self._statistics(observations)
         data_digest = self._data_digest(observations)
-        monotonic = self._walk_forward_monotonic(observations)
+        monotonic = self._walk_forward_monotonic(connection, cell_key, observations)
         cut = _timestamp(as_of)
         # By construction ``as_of`` is >= every observation's availability (they were filtered
         # ``<= as_of``), so the cut is current; kept as an explicit gate for parity with the machine.
@@ -2823,7 +2966,10 @@ class SqliteCalibrationStore:
         return target
 
     def _walk_forward_monotonic(
-        self, observations: tuple[sqlite3.Row, ...]
+        self,
+        connection: sqlite3.Connection,
+        cell_key: CellKey,
+        observations: tuple[sqlite3.Row, ...],
     ) -> bool:
         """Point-in-time walk-forward monotonicity proof (parameter-free — reuses the config dials).
 
@@ -2847,8 +2993,16 @@ class SqliteCalibrationStore:
         cut_points = sorted({_row_availability(row) for row in observations})
         qualified = False
         for cut in cut_points:
-            prefix = tuple(
-                row for row in observations if _row_availability(row) <= cut
+            # EACH PREFIX IS ITS OWN PIT QUESTION (astra A5 #2, S0). Slicing the rows this method
+            # was HANDED reuses the OUTER cut's supplement resolution, so a campaign relation
+            # learned at T2 silently joined the T1 prefix and "sustained since T1" became provable
+            # from evidence that did not exist then (reproduced at the live floor: 100 pairs went
+            # raw 0.0/unproven to raw 0.8/proven purely by adding the relation afterwards).
+            # Re-reading through ``_observations`` is what makes each cut see only the relation
+            # that was visible AT it — and it is the SAME reader the live path uses, so the two
+            # can never diverge.
+            prefix = self._observations(
+                connection, cell_key, datetime.fromisoformat(cut)
             )
             stats = self._statistics(prefix)
             if stats is None or stats.n_eff < self._config.minimum_cell_n_eff:
@@ -2904,6 +3058,14 @@ class SqliteCalibrationStore:
         always wins when it has one (a recorded grain is write-once — a supplement fills a blank,
         it never revises a recorded fact), which is what makes a past query byte-identical before
         and after a later backfill.
+
+        SO IS ADMISSION (astra A5 #4). A relation can change AFTER a row was recorded — a sibling
+        opens, or a second campaign claims the parent — and the row then stops being a valid
+        sample even though it was one when it was written. Deleting it would rewrite the past;
+        leaving it would keep a now-incomplete campaign in current statistics. Instead each change
+        appends an availability-stamped admission, and the latest one visible at THIS cut decides:
+        cuts before it still see the row, cuts at or after it do not. Absence means admitted, so
+        every pre-existing row is unaffected.
         """
         cut = _timestamp(now)
         strategy_id, regime, side, style = self._key_values(cell_key)
@@ -2938,6 +3100,14 @@ class SqliteCalibrationStore:
                   AND o.side = :side AND o.style = :style
                   AND o.observed_at <= :cut
                   AND COALESCE(o.available_at, o.observed_at) <= :cut
+                  AND COALESCE((
+                      SELECT a.admitted
+                      FROM calibration_admissions_v1 a
+                      WHERE a.position_id = o.position_id
+                        AND a.available_at <= :cut AND a.written_at <= :cut
+                      ORDER BY a.available_at DESC, a.written_at DESC, a.admission_id DESC
+                      LIMIT 1
+                  ), 1) = 1
                 ORDER BY COALESCE(o.available_at, o.observed_at), o.observed_at,
                          o.position_id
                 """,

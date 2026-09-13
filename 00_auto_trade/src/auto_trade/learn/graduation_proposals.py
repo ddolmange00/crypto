@@ -53,12 +53,55 @@ def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
+#: Proof CONTENT that is deliberately NOT part of the proposal's identity (astra A5 #8).
+#: These describe the same proof more fully; they do not make it a different proof. Keying on them
+#: meant a store written before they existed held the identical proof under a different hash, so
+#: the next tick inserted a SECOND row for one cell — and the queue reader, which orders by
+#: ``recorded_at``, then let that re-recorded old proposal hide a newer one.
+_NON_IDENTITY_FIELDS = ("grain", "episode_count")
+
+
+def _identity_payload(candidate: GraduationCandidate) -> dict:
+    """The proof IDENTITY — cell, contract digests, gates, proposed state, evidence.
+
+    Two proposals with the same identity ARE the same proposal, whatever else is recorded beside
+    it. This is exactly the payload the pre-grain code hashed, which is what lets a store written
+    by that code be recognised instead of duplicated.
+    """
+    payload = json.loads(_payload_json(candidate))
+    for field in _NON_IDENTITY_FIELDS:
+        payload.pop(field, None)
+    return payload
+
+
+def _identity_json(candidate: GraduationCandidate) -> str:
+    return json.dumps(
+        _identity_payload(candidate),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+
+
+def _stored_identity_json(encoded: str) -> str:
+    """The identity portion of an ALREADY-STORED payload, old or new shape."""
+    payload = json.loads(encoded)
+    for field in _NON_IDENTITY_FIELDS:
+        payload.pop(field, None)
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
+
+
 def _payload_json(candidate: GraduationCandidate) -> str:
-    """Canonical JSON of the proposal — the idempotency / conflict key.
+    """Canonical JSON of everything the proposal STORES (identity + recorded proof content).
 
     ``as_of`` and ``recorded_at`` are provenance (WHEN the proof ran), NOT proof content, so they are
     excluded — the same deterministic proof (same cell + data/code/config + monotonicity + proposed
     state) re-run at a later cut is an idempotent no-op, not a false conflict.
+
+    The IDENTITY (and therefore the key and the conflict comparison) is the subset this returns
+    minus :data:`_NON_IDENTITY_FIELDS` — see :func:`_identity_json`.
     """
     payload = {
         "strategy_id": candidate.strategy_id,
@@ -159,7 +202,8 @@ class SqliteGraduationProposalStore:
         _aware(candidate.as_of, "as_of")
         _aware(now, "recorded_at")
         encoded = _payload_json(candidate)
-        key = hashlib.sha256(encoded.encode()).hexdigest()
+        identity = _identity_json(candidate)
+        key = hashlib.sha256(identity.encode()).hexdigest()
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -168,7 +212,9 @@ class SqliteGraduationProposalStore:
                 (key,),
             ).fetchone()
             if existing is not None:
-                if existing["payload_json"] != encoded:
+                # Compare IDENTITIES, not raw payloads: a stored row may predate the recorded
+                # proof-content fields, and gaining them is not a divergent proposal.
+                if _stored_identity_json(existing["payload_json"]) != identity:
                     raise GraduationProposalConflict(
                         f"proposal key {key} already recorded with a different payload"
                     )

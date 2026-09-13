@@ -148,6 +148,41 @@ def test_reduce_then_add_then_reduce_schedule_short():
     assert measures.mfe_r == pytest.approx(1.0)  # (230 - 220) / 10
 
 
+def test_the_last_reduce_before_an_add_is_also_subtracted_short():
+    """astra A5 test gap: the existing SHORT case ends on a reduce, so a MISSED LAST subtraction
+    would go unnoticed. Here an ADD follows the final reduce, so every decrease must have landed.
+
+    ``ENTRY 4@200 -> REDUCE 2 -> ADD 2@260 -> PROTECT 1 -> ADD 1@270``:
+      * entry:    basis 200, qty 4
+      * reduce 2: qty 2, basis 200
+      * add 2:    basis (2*200 + 2*260)/4 = 230, qty 4
+      * protect1: qty 3, basis 230
+      * add 1:    basis (3*230 + 1*270)/4 = 240, qty 4
+    Dropping only the LAST decrease would give (4*230 + 270)/5 = 238, not 240.
+    """
+    fills = (
+        _fill("e1", OrderAction.ENTRY, 4.0, 0, price=200.0, side=Side.SHORT, initial_risk_cash=40.0),
+        _fill("r1", OrderAction.REDUCE, 2.0, 5, price=190.0, side=Side.LONG),
+        _fill("a1", OrderAction.ADD, 2.0, 10, price=260.0, side=Side.SHORT, initial_risk_cash=20.0),
+        _fill("r2", OrderAction.PROTECT, 1.0, 15, price=250.0, side=Side.LONG),
+        _fill("a2", OrderAction.ADD, 1.0, 20, price=270.0, side=Side.SHORT, initial_risk_cash=10.0),
+    )
+
+    schedule = _average_entry_schedule(fills)
+
+    assert [price for _, price in schedule] == pytest.approx([200.0, 230.0, 240.0])
+    # SHORT, 1R in price = 40 risk / 4 quantity = 10: a mark of 230 against the 240 basis is +1R.
+    measures = derive_mark_path_excursion(
+        ((NOW + timedelta(minutes=25), 230.0),),
+        side="short",
+        per_unit_risk_price=_entry_per_unit_risk(fills),
+        entry_basis=schedule,
+        opened_at=NOW,
+        closed_at=NOW + timedelta(minutes=30),
+    )
+    assert measures.mfe_r == pytest.approx(1.0)
+
+
 def test_a_full_exit_before_a_re_entry_rebases_the_schedule_to_the_new_fill():
     """Reducing the whole position leaves nothing to blend: the next ADD IS the basis."""
     fills = (
