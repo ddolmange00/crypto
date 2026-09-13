@@ -149,6 +149,53 @@ class EvidenceContribution:
 
 
 @dataclass(frozen=True)
+class EvidenceWindowGate:
+    """A record that this (cluster, window) already spoke — the dedup MEMORY, NOT the score ledger.
+
+    The two have different jobs and therefore different horizons, and conflating them is a real
+    double-counting bug (astra review item 16): the ledger is capped by LENGTH so the score
+    arithmetic stays cheap, and evicting its oldest entry used to erase the only record that a
+    cluster had already contributed — so that cluster contributed AGAIN on the next poll, and the
+    score then depended on how often we polled.
+
+    This memory is bounded by TIME alone, never by count. The horizon that matters for dedup is
+    "how long can this window still be re-delivered", and ``observe/market_view`` answers it: an
+    evidence item is live only between ``available_at`` and ``expires_at == last_close + one bar``,
+    i.e. for at most ONE bar period past its close. The retained span
+    (``ledger_retention_half_lives`` x ``half_life_seconds``) is far longer than one bar for every
+    production timeframe, so an entry is only forgotten once its window can no longer arrive.
+    Size follows from that same arithmetic — windows remembered per cluster = retention / bar
+    period, which is 18 at every production timeframe except 1 h (36) — and that bound is checked,
+    not assumed: ``test_hypothesis_weights.test_the_gate_size_follows_from_the_half_lives`` fails
+    if a future half-life makes it explode.
+    """
+
+    cluster_id: str
+    window_revision: str
+    half_life_seconds: float
+    at: datetime
+
+    def __post_init__(self) -> None:
+        for name in ("cluster_id", "window_revision"):
+            object.__setattr__(self, name, _text(getattr(self, name), name))
+        _aware(self.at, "at")
+        if (isinstance(self.half_life_seconds, bool) or not math.isfinite(self.half_life_seconds)
+                or self.half_life_seconds <= 0):
+            raise ValueError("half_life_seconds must be positive finite")
+
+    @property
+    def cluster_window(self) -> Tuple[str, str]:
+        return (self.cluster_id, self.window_revision)
+
+    def payload(self) -> dict:
+        return dict(asdict(self), at=self.at.isoformat())
+
+    @classmethod
+    def from_payload(cls, payload: Mapping) -> "EvidenceWindowGate":
+        return cls(**dict(payload, at=datetime.fromisoformat(payload["at"])))
+
+
+@dataclass(frozen=True)
 class ScenarioHypothesis:
     hypothesis_id: str
     episode_key: str
@@ -177,6 +224,11 @@ class ScenarioHypothesis:
     #: without adding a ledger entry — that is how "no new information" stays visible.
     last_update_at: Optional[datetime] = None
     evidence_ledger: Tuple[EvidenceContribution, ...] = ()
+    #: Once-per-window dedup memory. NOT the ledger: it carries no score and is bounded by time
+    #: only, so capping the ledger's LENGTH can never resurrect a cluster that already spoke
+    #: (see :class:`EvidenceWindowGate`). A legacy row reads back empty and is backfilled from its
+    #: ledger on the next update, so migration loses no gate.
+    evidence_gate: Tuple[EvidenceWindowGate, ...] = ()
     #: Consecutive update cycles spent in the current ``status``, 1 on entry, saturating at the
     #: config cap so a quiet hypothesis stops minting durable revisions.
     dwell_cycles: int = 0
@@ -241,11 +293,18 @@ class ScenarioHypothesis:
             raise ValueError("evidence ledger repeats a source lineage")
         if any(entry.at < self.created_at for entry in self.evidence_ledger):
             raise ValueError("evidence ledger precedes hypothesis creation")
+        object.__setattr__(self, "evidence_gate", tuple(self.evidence_gate))
+        windows = [entry.cluster_window for entry in self.evidence_gate]
+        if len(set(windows)) != len(windows):
+            raise ValueError("evidence gate repeats a cluster window")
+        if any(entry.at < self.created_at for entry in self.evidence_gate):
+            raise ValueError("evidence gate precedes hypothesis creation")
 
     def payload(self) -> dict:
         return dict(asdict(self), side=self.side.value, created_at=self.created_at.isoformat(),
                     expires_at=self.expires_at.isoformat(),
                     evidence_ledger=[entry.payload() for entry in self.evidence_ledger],
+                    evidence_gate=[entry.payload() for entry in self.evidence_gate],
                     last_update_at=None if self.last_update_at is None else self.last_update_at.isoformat(),
                     closed_at=None if self.closed_at is None else self.closed_at.isoformat())
 
@@ -258,6 +317,8 @@ class ScenarioHypothesis:
                           expires_at=datetime.fromisoformat(payload["expires_at"]),
                           evidence_ledger=tuple(EvidenceContribution.from_payload(entry)
                                                 for entry in payload.get("evidence_ledger", ())),
+                          evidence_gate=tuple(EvidenceWindowGate.from_payload(entry)
+                                              for entry in payload.get("evidence_gate", ())),
                           **clocks))
 
     @property
@@ -274,7 +335,17 @@ class ScenarioHypothesis:
         # scan tick (45 s x every symbol, forever) for a belief that did not change — the same
         # reason ``MarketEvidenceState.digest`` drops ``as_of``. The decision clock and the
         # human-readable churn reason are narration for the same reason.
-        for key in ("last_update_at", "last_change_reason", "log_score", "evidence_share"):
+        # ``evidence_gate`` is excluded for a THIRD reason, and it is not "it does not matter":
+        # every gate ADDITION co-occurs with a ledger addition (``_prune_gate`` mints gate entries
+        # only from the same ``additions`` that enter the ledger), so any tick that gains a gate
+        # entry already changes this digest through the ledger and is persisted. What the gate can
+        # do ALONE is shrink — and shrinking is re-derived from ``now`` on every update, so a stale
+        # stored gate self-corrects on read and can never resurrect a contribution. Excluding it
+        # therefore costs no dedup guarantee, stops gate-aging from minting a durable revision on a
+        # quiet tick, and — because this field is additive — keeps every pre-existing stored digest
+        # valid instead of invalidating the whole table's CAS baseline on deploy.
+        for key in ("last_update_at", "last_change_reason", "log_score", "evidence_share",
+                    "evidence_gate"):
             payload.pop(key)
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
                                          allow_nan=False).encode()).hexdigest()

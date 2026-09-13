@@ -651,7 +651,12 @@ def market_decision_read_model(symbol: str, *, as_of: datetime | None = None) ->
                 "reason": row["reason"], "source_state_digest": row["state_digest"],
                 "previous_state_digest": row["previous_state_digest"]})
     if sets:
-        result["hypotheses"] = [dict(item,
+        # U6 계약 필드(evidence_share·status·dwell_cycles·not_probability·closed_at·weight)는 그대로
+        # 넘어간다 — 패널이 읽는 키다. 엔진 내부 기억(점수 원장·중복방지 게이트)만 뺀다: 화면이
+        # 쓰지 않는데 가설당 수십 행이라 브라우저로 보낼 이유가 없다.
+        internal = ("evidence_ledger", "evidence_gate")
+        result["hypotheses"] = [dict(
+            {key: value for key, value in item.items() if key not in internal},
             context_matches_current=item["source_state_digest"] == result["state_digest"],
             expired_at_query=cutoff >= datetime.fromisoformat(item["expires_at"]),
         ) for item in sets[0]["hypotheses"]]

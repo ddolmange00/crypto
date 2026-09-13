@@ -7,14 +7,19 @@ import pytest
 
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.market_view import build_market_evidence_state
-from auto_trade.observe.models import MarketEvidenceItem, timeframe_seconds
+from auto_trade.observe.models import MarketEvidenceItem, Timeframe, timeframe_seconds
 from auto_trade.scenario.materializer import build_hypothesis_set, closed_setup_source_digest
 from auto_trade.scenario.models import EvidenceContribution, ScenarioHypothesis
 from auto_trade.scenario.weights import (
+    DECAY_HALF_LIFE_SECONDS,
     DEFAULT_HYPOTHESIS_WEIGHT_CONFIG,
+    INDEPENDENT_EVIDENCE_LINEAGES,
     HypothesisWeightConfig,
     closed_setup_window_digest,
+    evidence_lineage_violations,
+    evidence_source_event_id,
     evidence_window_revision,
+    reduce_terminal_hypotheses,
     snapshot_closed_bar_event_ids,
     update_hypothesis_weights,
 )
@@ -128,14 +133,14 @@ def test_decay_depends_on_elapsed_time_not_on_how_often_we_polled():
 
 
 def test_a_score_never_leaves_the_shared_scale():
-    tiny = HypothesisWeightConfig(log_score_limit=0.05, per_cluster_cap=0.05, per_update_cap=0.05)
+    tiny = HypothesisWeightConfig(log_score_limit=0.05, per_window_cap=0.05, per_update_cap=0.05)
     updated = update_hypothesis_weights(built(), market(), now=NOW, config=tiny)
     assert all(abs(item.log_score) <= tiny.log_score_limit for item in updated)
     assert any(abs(item.log_score) == tiny.log_score_limit for item in updated)
 
 
 def test_one_update_cannot_add_more_than_the_per_update_cap():
-    capped = HypothesisWeightConfig(per_update_cap=0.2, per_cluster_cap=0.2)
+    capped = HypothesisWeightConfig(per_update_cap=0.2, per_window_cap=0.2)
     updated = update_hypothesis_weights(built(), market(), now=NOW, config=capped)
     for item in updated:
         added = sum(entry.contribution for entry in item.evidence_ledger)
@@ -458,3 +463,410 @@ def test_an_unknown_timeframe_still_decays_under_the_default_half_life():
                  if entry.cluster_id == "cross_asset_macro")
     assert entry.half_life_seconds == CONFIG.default_half_life_seconds
     assert entry.window_revision == "2h@expiry:" + odd.expires_at.isoformat()
+
+
+# ---------------------------------------------------------------------------------------------
+# the REAL scan path: build (membership) then update (belief) — astra review item 11
+# ---------------------------------------------------------------------------------------------
+
+
+def scan_cycle(previous, state, *, at, ids, views=None):
+    """Exactly what ``app/scan`` does per tick: re-derive membership, then advance belief."""
+    aged = replace(state, as_of=at)
+    return update_hypothesis_weights(
+        build_hypothesis_set(aged, opinions() if views is None else views,
+                             previous=previous, decision_at=at),
+        aged, now=at, closed_bar_event_ids=ids)
+
+
+def test_two_real_scan_cycles_equal_one_continuous_run():
+    """A rebuilt membership must not wipe the belief the updater built.
+
+    ``build_hypothesis_set`` mints a FRESH object for an EXISTING episode id every 45 s. While that
+    object also carried fresh U6 defaults, the durable ledger, dwell and churn state restarted on
+    every tick: the same evidence "confirmed" again instead of decaying, dwell never left 1 and the
+    top could never reach its confirming cycle.
+    """
+    ids = snapshot_closed_bar_event_ids(snapshot())
+    later = NOW + timedelta(seconds=45)
+    first = update_hypothesis_weights(built(), market(), now=NOW, closed_bar_event_ids=ids)
+    through_scan = scan_cycle(first, market(), at=later, ids=ids)
+    continuous = update_hypothesis_weights(first, replace(market(), as_of=later), now=later,
+                                           closed_bar_event_ids=ids)
+    assert through_scan == continuous
+
+    # The three symptoms the review reproduced, pinned individually.
+    # (1) Decay, not re-confirmation: the reviewer's 0.454554 was a restart, 0.444549 is one run.
+    assert [item.evidence_ledger for item in through_scan] == [item.evidence_ledger for item in first]
+    assert {abs(item.log_score) for item in through_scan} == {0.444549}
+    assert all(abs(item.log_score) < abs(prior.log_score)
+               for item, prior in zip(through_scan, first))
+    # (2) Dwell counts cycles instead of sticking at 1.
+    assert max(item.dwell_cycles for item in through_scan) == 2
+    # (3) The top reaches its confirming cycle.
+    top = next(item for item in through_scan if item.status == "active")
+    assert all(item.top_hypothesis_id == top.hypothesis_id for item in through_scan)
+
+
+def test_belief_survives_many_scan_cycles_and_the_top_keeps_holding():
+    ids = snapshot_closed_bar_event_ids(snapshot())
+    # TTL is the other axis and would close everything at NOW+5m; hold it open so only the
+    # build/update pair can move the state.
+    long_ttl = tuple(replace(item, detections=tuple(
+        replace(detection, expires_at=NOW + timedelta(days=1)) for detection in item.detections))
+        for item in opinions())
+    state = update_hypothesis_weights(
+        build_hypothesis_set(market(), long_ttl, previous=(), decision_at=NOW),
+        market(), now=NOW, closed_bar_event_ids=ids)
+    windows = len(state[0].evidence_ledger)
+    assert windows
+    clock = NOW
+    for _ in range(5):
+        clock += timedelta(seconds=45)
+        state = scan_cycle(state, market(), at=clock, ids=ids, views=long_ttl)
+    assert max(item.dwell_cycles for item in state) == CONFIG.dwell_cap
+    assert len([item for item in state if item.status == "active"]) == 1
+    # One entry per cluster window, ever — six scans of one closed bar are not six facts.
+    assert all(len(item.evidence_ledger) == windows for item in state)
+    assert all(entry.at == NOW for item in state for entry in item.evidence_ledger)
+
+
+def test_the_rebuild_carries_every_field_the_updater_owns():
+    """Field-by-field pin of the carry list (auditor M1/M2/M3).
+
+    The equality test above proves the WHOLE set survives a rebuild, but it would not say WHICH
+    field regressed. This one gives each carried field a distinctive value and names it, so a
+    carry-list omission points at itself instead of at "the sets differ".
+    """
+    scored = update_hypothesis_weights(built(), market(), now=NOW)
+    marked = tuple(replace(
+        item, status="transition", dwell_cycles=2, last_update_at=NOW + timedelta(seconds=5),
+        top_hypothesis_id=item.hypothesis_id, last_change_reason="marked",
+        weight_policy_version="carry-probe", log_score=0.5, evidence_share=0.25,
+    ) for item in scored)
+    at = NOW + timedelta(seconds=10)
+    rebuilt = build_hypothesis_set(replace(market(), as_of=at), opinions(),
+                                   previous=marked, decision_at=at)
+    priors = {item.hypothesis_id: item for item in marked}
+    assert rebuilt and len(rebuilt) == len(marked)
+    for item in rebuilt:
+        prior = priors[item.hypothesis_id]
+        for field in ("status", "dwell_cycles", "last_update_at", "evidence_ledger",
+                      "evidence_gate", "top_hypothesis_id", "last_change_reason",
+                      "weight_policy_version", "log_score", "evidence_share", "closed_at"):
+            assert getattr(item, field) == getattr(prior, field), field
+        assert item.evidence_gate and item.evidence_ledger  # not vacuously equal
+
+
+def test_a_scan_rebuild_never_re_opens_a_closed_episode():
+    """``status`` is subordinate to ``state``: a closed episode stays closed through the rebuild."""
+    ids = snapshot_closed_bar_event_ids(snapshot())
+    settled = update_hypothesis_weights(built(), market(), now=NOW, closed_bar_event_ids=ids)
+    expired_at = NOW + timedelta(minutes=6)
+    closed = update_hypothesis_weights(settled, replace(market(), as_of=expired_at), now=expired_at,
+                                       closed_bar_event_ids=ids)
+    assert {item.status for item in closed} == {"expired"}
+    rebuilt = scan_cycle(closed, market(), at=expired_at + timedelta(seconds=45), ids=ids)
+    assert {item.status for item in rebuilt} == {"expired"}
+    assert all(item.closed_at == expired_at for item in rebuilt)
+    assert all(item.state in {"expired", "invalid", "completed"} for item in rebuilt)
+
+
+# ---------------------------------------------------------------------------------------------
+# the dedup memory is not the score ledger — astra review item 16
+# ---------------------------------------------------------------------------------------------
+
+
+def crowd(count, *, at, expires):
+    """``count`` DISTINCT clusters over ONE 4 h window — each legitimately contributes once."""
+    return tuple(MarketEvidenceItem("c%03d:4h:d%03d" % (i, i), "c%03d" % i, "4h", "context",
+                                    0.5, "d%03d" % i, at, expires, "synthetic")
+                 for i in range(count))
+
+
+def test_evicting_a_score_entry_does_not_forget_that_its_cluster_already_spoke():
+    """The 64-entry cap is an arithmetic bound, never the dedup horizon.
+
+    While the ledger WAS the dedup memory, overflowing it erased the record that the evicted
+    cluster had already contributed — so it contributed again on the next poll and the score then
+    depended on how many times we polled.
+    """
+    open_ttl = tuple(replace(item, expires_at=NOW + timedelta(days=1)) for item in built())
+    overflow = CONFIG.max_ledger_entries + 1
+    state = replace(market(), items=crowd(overflow, at=NOW, expires=NOW + timedelta(hours=4)))
+    first = update_hypothesis_weights(open_ttl, state, now=NOW)
+    assert all(len(item.evidence_ledger) == CONFIG.max_ledger_entries for item in first)
+    # The ledger dropped the oldest; the gate remembers every window that spoke.
+    assert all(len(item.evidence_gate) == overflow for item in first)
+    assert all("c000" not in {entry.cluster_id for entry in item.evidence_ledger} for item in first)
+    assert all("c000" in {entry.cluster_id for entry in item.evidence_gate} for item in first)
+
+    later = NOW + timedelta(seconds=90)
+    aged = replace(state, as_of=later)
+    direct = update_hypothesis_weights(first, aged, now=later)
+    assert not any(entry.at == later for item in direct for entry in item.evidence_ledger)
+
+    # Poll-count independence across the eviction: an extra poll in between changes nothing.
+    stepped = update_hypothesis_weights(first, replace(state, as_of=NOW + timedelta(seconds=45)),
+                                        now=NOW + timedelta(seconds=45))
+    stepped = update_hypothesis_weights(stepped, aged, now=later)
+    assert [item.log_score for item in stepped] == [item.log_score for item in direct]
+
+
+def test_the_dedup_memory_is_bounded_by_time_and_forgets_only_a_dead_window():
+    """It must forget eventually (or it grows forever) but never while the window can return.
+
+    ``observe/market_view`` keeps an item live for at most ONE bar past its close
+    (``expires_at == last_close + one bar``); the retained span is many bars, so a forgotten window
+    is one the producer can no longer deliver.
+    """
+    open_ttl = tuple(replace(item, expires_at=NOW + timedelta(days=365)) for item in built())
+    expires = NOW + timedelta(hours=4)
+    state = replace(market(), items=crowd(1, at=NOW, expires=expires))
+    first = update_hypothesis_weights(open_ttl, state, now=NOW)
+    entry, = first[0].evidence_gate
+    horizon = CONFIG.ledger_retention_half_lives * entry.half_life_seconds
+    assert horizon > 4 * 3600  # many 4 h bars, not one
+
+    at_horizon = NOW + timedelta(seconds=horizon)
+    inside = update_hypothesis_weights(first, replace(state, as_of=at_horizon), now=at_horizon)
+    assert inside[0].evidence_gate == first[0].evidence_gate  # remembered, and NOT refreshed
+    beyond = NOW + timedelta(seconds=horizon + 1)
+    outside = update_hypothesis_weights(inside, replace(state, as_of=beyond), now=beyond)
+    assert outside[0].evidence_gate == () and outside[0].evidence_ledger == ()
+
+
+def live_window_count():
+    """``(cluster, window)`` pairs the REAL producer keeps alive inside the retention horizon.
+
+    One term per ``(cluster, timeframe)`` the producer emits, each worth retention / bar period
+    windows. This is the number both the ledger cap and the gate have to live with.
+    """
+    return sum(
+        CONFIG.ledger_retention_half_lives * DECAY_HALF_LIFE_SECONDS[item.timeframe]
+        / timeframe_seconds(Timeframe(item.timeframe))
+        for item in build_market_evidence_state(snapshot(), None, decision_at=NOW).items)
+
+
+def test_the_ledger_cap_sits_above_the_live_window_count():
+    """astra review item S2-1 — the cap must be a last resort, not a constant amputation.
+
+    108 ``(cluster, window)`` pairs are alive at once under the real producer. With the cap at 64 it
+    fired on every update and, evicting oldest-first, threw away the 4 h / 1 h readings — the ones
+    with the most decay left to give — while keeping nearly-spent 5 m ones.
+    """
+    assert live_window_count() == 108
+    assert CONFIG.max_ledger_entries > live_window_count()
+
+
+def test_the_cap_evicts_what_dies_soonest_not_what_arrived_first():
+    """When the cap DOES fire, the long-horizon evidence is what survives."""
+    tiny = HypothesisWeightConfig(max_ledger_entries=2)
+    slow = EvidenceContribution("slow", "slow", "4h@w", 0.2,
+                                DECAY_HALF_LIFE_SECONDS["4h"], NOW)
+    mid = EvidenceContribution("mid", "mid", "1h@w", 0.2,
+                               DECAY_HALF_LIFE_SECONDS["1h"], NOW + timedelta(seconds=1))
+    fast = EvidenceContribution("fast", "fast", "5m@w", 0.2,
+                                DECAY_HALF_LIFE_SECONDS["5m"], NOW + timedelta(seconds=2))
+    seeded_item = replace(built()[0], expires_at=NOW + timedelta(days=30),
+                          evidence_ledger=(slow, mid, fast))
+    kept = update_hypothesis_weights((seeded_item,), quiet(), now=NOW + timedelta(seconds=3),
+                                     config=tiny)[0].evidence_ledger
+    # The 5 m entry arrived LAST and dies FIRST — under the old oldest-first rule it was the
+    # survivor and the 4 h reading was evicted.
+    assert {entry.cluster_id for entry in kept} == {"slow", "mid"}
+    # Poll-independence survives the cap: the surviving set does not depend on WHEN we pruned.
+    later = update_hypothesis_weights((seeded_item,), quiet(), now=NOW + timedelta(hours=3),
+                                      config=tiny)[0].evidence_ledger
+    assert {entry.cluster_id for entry in later} == {entry.cluster_id for entry in kept}
+
+
+def test_every_fixed_cadence_timeframe_has_a_half_life():
+    """astra review item S2-3 — a missing entry silently decays at 45 minutes.
+
+    ``1w`` was missing exactly that way. ``1M`` is the one permitted absence: a calendar month has
+    no fixed second count, so ``timeframe_seconds`` raises and no half-life can be derived from the
+    code rather than invented.
+    """
+    cadenced, uncadenced = [], []
+    for timeframe in Timeframe:
+        try:
+            timeframe_seconds(timeframe)
+        except ValueError:
+            uncadenced.append(timeframe.value)
+        else:
+            cadenced.append(timeframe.value)
+    assert uncadenced == ["1M"]
+    assert set(cadenced) == set(DECAY_HALF_LIFE_SECONDS)
+    assert all(DECAY_HALF_LIFE_SECONDS[tf] != CONFIG.default_half_life_seconds
+               or tf == "15m" for tf in cadenced)
+
+
+def test_the_gate_size_follows_from_the_half_lives():
+    """The gate has NO length cap, so its bound is arithmetic — and arithmetic must be checked.
+
+    Windows remembered per cluster = retention / bar period. The lower bound is correctness (a
+    re-delivered bar must still find itself remembered, and the producer can re-deliver one for a
+    whole bar past its close); the upper bound is payload size, since this rides in every stored
+    hypothesis. A future half-life change that breaks either end fails here.
+    """
+    for timeframe, half_life in DECAY_HALF_LIFE_SECONDS.items():
+        bar = timeframe_seconds(Timeframe(timeframe))
+        windows = CONFIG.ledger_retention_half_lives * half_life / bar
+        assert 2 <= windows <= CONFIG.max_ledger_entries, (timeframe, windows)
+
+
+def test_a_row_written_before_the_gate_existed_is_still_gated_by_its_ledger():
+    """Migration: the pre-gate ledger IS the only record of what already spoke."""
+    scored = update_hypothesis_weights(built(), market(), now=NOW)
+    legacy = tuple(replace(item, evidence_gate=()) for item in scored)
+    assert all(item.evidence_ledger for item in legacy)
+    later = NOW + timedelta(seconds=45)
+    migrated = update_hypothesis_weights(legacy, replace(market(), as_of=later), now=later)
+    assert [item.evidence_ledger for item in migrated] == [item.evidence_ledger for item in legacy]
+    # Backfilled from the ledger, keeping each window's ORIGINAL clock (not refreshed to `later`).
+    assert all(item.evidence_gate for item in migrated)
+    assert all({entry.cluster_window for entry in item.evidence_gate}
+               == {entry.cluster_window for entry in item.evidence_ledger} for item in migrated)
+    assert all(entry.at == NOW for item in migrated for entry in item.evidence_gate)
+
+
+def test_the_gate_is_outside_the_digest_yet_never_lost():
+    """Why excluding ``evidence_gate`` from the digest costs no dedup guarantee.
+
+    The guarantee rests on one fact, asserted here rather than argued: a gate ADDITION always
+    co-occurs with a ledger addition, so the tick that gains a gate entry is already a new durable
+    revision through the ledger. What the gate can do alone is SHRINK, and shrinking is re-derived
+    from ``now`` on every update — a stale stored gate self-corrects on read. The payoff is that
+    this additive field leaves every pre-existing stored digest valid.
+    """
+    empty = built()[0]
+    scored = update_hypothesis_weights((empty,), market(), now=NOW)[0]
+    assert scored.evidence_gate and scored.evidence_ledger
+    # Gate-only difference => same digest (so gate aging alone mints no revision).
+    assert replace(scored, evidence_gate=()).digest == scored.digest
+    # ...and a ledger-only difference does NOT, so the co-occurring addition is always recorded.
+    assert replace(scored, evidence_ledger=()).digest != scored.digest
+    # The co-occurrence itself: every update that added a gate window also added its ledger entry.
+    added_gate = {entry.cluster_window for entry in scored.evidence_gate} - {
+        entry.cluster_window for entry in empty.evidence_gate}
+    added_ledger = {entry.cluster_window for entry in scored.evidence_ledger} - {
+        entry.cluster_window for entry in empty.evidence_ledger}
+    assert added_gate and added_gate == added_ledger
+
+
+def test_the_gate_round_trips_through_the_durable_payload():
+    scored = update_hypothesis_weights(built(), market(), now=NOW)
+    payload = scored[0].payload()
+    assert {"cluster_id", "window_revision", "half_life_seconds", "at"} <= set(
+        payload["evidence_gate"][0])
+    assert ScenarioHypothesis.from_payload(payload) == scored[0]
+    legacy = dict(payload)
+    legacy.pop("evidence_gate")
+    assert ScenarioHypothesis.from_payload(legacy).evidence_gate == ()
+
+
+# ---------------------------------------------------------------------------------------------
+# one terminal reducer for the healthy tick AND the outage sweep — astra review item 17
+# ---------------------------------------------------------------------------------------------
+
+
+def settled_set():
+    """A set whose churn machine has confirmed a top — so there IS state to go stale."""
+    state = update_hypothesis_weights(built(), market(), now=NOW)
+    return update_hypothesis_weights(state, market(), now=NOW + timedelta(seconds=45))
+
+
+def test_the_outage_reducer_closes_exactly_like_a_healthy_tick():
+    settled = settled_set()
+    assert any(item.status == "active" for item in settled)
+    expired_at = NOW + timedelta(minutes=6)
+    healthy = update_hypothesis_weights(settled, replace(market(), as_of=expired_at), now=expired_at)
+    outage = reduce_terminal_hypotheses(settled, now=expired_at)
+    assert outage == healthy
+    for item in outage:
+        assert item.status == "expired" and item.closed_at == expired_at
+        assert item.evidence_share is None and item.top_hypothesis_id is None
+        assert item.last_change_reason == "ttl_expired"
+
+
+def test_the_outage_reducer_drops_a_closed_member_from_the_display_share():
+    settled = settled_set()
+    victim = next(item for item in settled if item.status != "active" and item.log_score > 0)
+    survivors = {item.hypothesis_id for item in settled} - {victim.hypothesis_id}
+    struck = tuple(replace(item, state="invalid") if item.hypothesis_id == victim.hypothesis_id
+                   else item for item in settled)
+    reduced = reduce_terminal_hypotheses(struck, now=NOW + timedelta(seconds=90))
+    closed = next(item for item in reduced if item.hypothesis_id == victim.hypothesis_id)
+    assert closed.status == "invalidated" and closed.evidence_share is None
+    assert closed.closed_at == NOW + timedelta(seconds=90)
+    live = [item for item in reduced if item.hypothesis_id in survivors]
+    shares = [item.evidence_share for item in live if item.evidence_share is not None]
+    assert shares and sum(shares) == pytest.approx(1)
+    # The incumbent survived, so it keeps the top and nothing was promoted or demoted.
+    assert {(item.hypothesis_id, item.status) for item in live} == {
+        (item.hypothesis_id, item.status) for item in settled if item.hypothesis_id in survivors}
+    assert all(item.top_hypothesis_id == settled[0].top_hypothesis_id for item in live)
+
+
+def test_the_outage_reducer_clears_a_top_that_just_closed_and_promotes_nobody():
+    settled = settled_set()
+    incumbent = next(item for item in settled if item.status == "active")
+    struck = tuple(replace(item, state="invalid") if item.hypothesis_id == incumbent.hypothesis_id
+                   else item for item in settled)
+    reduced = reduce_terminal_hypotheses(struck, now=NOW + timedelta(seconds=90))
+    live = [item for item in reduced if item.status not in {"expired", "invalidated"}]
+    assert live and all(item.top_hypothesis_id is None for item in live)
+    assert all(item.status != "active" for item in live)
+    assert all(item.last_change_reason == "incumbent_closed" for item in live)
+
+
+def test_the_outage_reducer_leaves_a_live_set_and_a_closed_set_alone():
+    settled = settled_set()
+    assert reduce_terminal_hypotheses(settled, now=NOW + timedelta(seconds=45)) == settled
+    closed = reduce_terminal_hypotheses(settled, now=NOW + timedelta(minutes=6))
+    assert reduce_terminal_hypotheses(closed, now=NOW + timedelta(minutes=30)) == closed
+    with pytest.raises(ValueError, match="aware decision clock"):
+        reduce_terminal_hypotheses(settled, now=NOW.replace(tzinfo=None))
+
+
+# ---------------------------------------------------------------------------------------------
+# the producer's lineage contract — astra review item 18
+# ---------------------------------------------------------------------------------------------
+
+
+def test_the_producer_never_emits_one_source_under_two_timeframes():
+    """Determined from the real producer, not assumed (astra review item 18, ``uncertain``).
+
+    ``observe/market_view.build_market_evidence_state`` is the ONLY ``MarketEvidenceItem``
+    producer, and every item it emits is measured on its OWN timeframe's bars
+    (``snapshot.candles[tf]`` / ``snapshot.trend_facts[tf]``) with that timeframe written into the
+    lineage id. So one physical source cannot arrive under two timeframe labels, two timeframes are
+    genuinely two windows, and the ``(cluster, window_revision)`` key needs no source-lineage
+    component. This pins that answer against the producer instead of leaving it a comment.
+    """
+    state = build_market_evidence_state(snapshot(), None, decision_at=NOW)
+    assert evidence_lineage_violations(state) == ()
+    emitted = {evidence_source_event_id(item): item.timeframe for item in state.items}
+    assert emitted == {"trend:4h": "4h", "trend:1h": "1h", "trend:15m": "15m", "trend:5m": "5m",
+                       "flow:15m": "15m"}
+    assert set(emitted) == set(INDEPENDENT_EVIDENCE_LINEAGES)
+    # Each lineage carries its own timeframe — that is what makes the two windows independent.
+    assert all(lineage.endswith(":" + timeframe) for lineage, timeframe in emitted.items())
+    assert len({item.timeframe for item in state.items}) == 4
+
+
+def test_a_producer_that_split_one_source_across_timeframes_is_reported_not_silently_doubled():
+    """The hazard shape, demonstrated: it really would count twice, so the contract is load-bearing."""
+    state = market()
+    expires = NOW + timedelta(hours=1)
+    twins = tuple(MarketEvidenceItem("macro:funding:%s:d%s" % (tf, tf), "macro_funding", tf,
+                                     "context", 0.8, "d" + tf, NOW, expires, "synthetic")
+                  for tf in ("15m", "1h"))
+    forged = replace(state, items=state.items + twins)
+    assert "lineage_spans_timeframes:macro:funding:15m|1h" in evidence_lineage_violations(forged)
+    # And it is a genuine double count today — which is why the producer set is pinned above.
+    updated = update_hypothesis_weights(built(), forged, now=NOW)
+    doubled = [entry for entry in updated[0].evidence_ledger if entry.cluster_id == "macro_funding"]
+    assert len(doubled) == 2 and {entry.source_event_id for entry in doubled} == {"macro:funding"}
+    assert evidence_lineage_violations(market()) == ()

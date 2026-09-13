@@ -1157,6 +1157,17 @@ class RuntimeTicks:
             # regrow to the unbounded state this reaper exists to prevent — that must be visible at
             # prod log levels, unlike the settled-order sweep above (whose failure is self-healing).
             logger.warning("dead-scenario sweep failed", exc_info=True)
+        # U6 hypothesis-journal hygiene: ``record_hypotheses`` appends a row per symbol on every set
+        # change and nothing ever deleted one — the same unbounded shape as the dead-scenario
+        # accumulation above. The reaper keeps the newest row per symbol at ANY age (that row is the
+        # runtime's live episode state and the next write's CAS baseline) and trims only history
+        # past retention. Same isolation and the same WARNING rationale as the sweep above.
+        try:
+            reaped = self._scenario_store.reap_hypothesis_sets(now)
+            if reaped:
+                logger.info("hypothesis journal sweep: reaped %d superseded set rows", reaped)
+        except Exception:  # noqa: BLE001 — maintenance only, never a trading effect
+            logger.warning("hypothesis journal sweep failed", exc_info=True)
         # S7 SignalFlow hygiene (설계 §8.3-5): drop arrivals past their window expiry and any left by a
         # position that is no longer open. The state-based half already runs inside the full-close
         # transaction, so this is the clock half + the crash-window backstop — together they bound the

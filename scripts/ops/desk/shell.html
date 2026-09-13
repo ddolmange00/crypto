@@ -4773,13 +4773,26 @@ function renderMarketDecision(payload, symbol) {
     '<p class="dx-state-note">같은 체결 흐름에서 나온 지표는 독립 표본으로 중복 가산하지 않습니다.</p>');
   const kinds={continuation:'추세 지속',countertrend:'역추세 반등',reversal:'구조 반전',range:'범위 유지'};
   const states={watching:'관찰',active:'근거 유효',triggerable:'발화 가능',completed:'종결',invalid:'무효',expired:'만료'};
-  const hypotheses=(d.hypotheses || []).map(h=>`<article class="dx-hypothesis" data-hypothesis="${esc(h.hypothesis_id)}"><header>`+
+  // U6 계약: 화면의 주 수치는 evidence_share(살아있는 가설끼리의 근거 비중)이고, status/dwell 이
+  // 그 해석의 상태다. weight 는 그 tick 의 membership 지지율이라 갱신 주기·종결 여부를 말해주지
+  // 못한다(만료된 가설이 25% 로 계속 보이던 자리) — 2차 정보로만 남긴다.
+  const hypothesisStatus={candidate:'후보',active:'주도 해석',transition:'교체 검증',expired:'만료 종결',invalidated:'무효 종결'};
+  const TERMINAL_HYPOTHESIS=new Set(['expired','invalidated']);   // 엔진 계약과 같은 두 값
+  const list=d.hypotheses || [];
+  // "확률 아님" 표기는 장식이 아니라 payload 의 not_probability 를 그대로 읽은 것이다.
+  const notProbability=list.length===0 || list.every(h=>h.not_probability!==false);
+  const hypotheses=list.map(h=>`<article class="dx-hypothesis" data-hypothesis="${esc(h.hypothesis_id)}"><header>`+
     `<strong>${h.side==='long'?'롱':h.side==='short'?'숏':esc(h.side)} · ${esc(kinds[h.kind] || h.kind)}</strong>`+
-    `<span>${isNum(h.weight)?(100*Number(h.weight)).toFixed(1)+'% 근거':'비중 미산출'}</span></header>`+
-    `<p>${esc(states[h.state] || h.state)}${h.expired_at_query?' · 조회 시점 만료':''}${h.context_matches_current===false?' · 이전 근거 기준':''}</p>`+
-    `<p>${esc(h.strategy_id)} · ${esc(h.horizon)}<br>유효기간 ${esc(fmtDeskTime(h.expires_at))}</p>`+
+    `<span>${isNum(h.evidence_share)?(100*Number(h.evidence_share)).toFixed(1)+'% 근거 비중':'근거 비중 미산출'}</span></header>`+
+    `<p>${esc(states[h.state] || h.state)} · ${esc(hypothesisStatus[h.status] || h.status || '상태 미기록')}`+
+    // dwell 은 "이 상태를 몇 주기 유지 중인가"라 종결된 가설에는 뜻이 없다(종결 시 1 로 고정).
+    `${!TERMINAL_HYPOTHESIS.has(h.status)&&isNum(h.dwell_cycles)?' · '+Number(h.dwell_cycles)+'주기 유지':''}`+
+    `${h.closed_at?' · 종결 '+esc(fmtDeskTime(h.closed_at)):''}`+
+    `${h.expired_at_query?' · 조회 시점 만료':''}${h.context_matches_current===false?' · 이전 근거 기준':''}</p>`+
+    `<p>${esc(h.strategy_id)} · ${esc(h.horizon)}<br>유효기간 ${esc(fmtDeskTime(h.expires_at))}`+
+    `<br><span class="sub">당시 지지율 ${isNum(h.weight)?(100*Number(h.weight)).toFixed(1)+'%':'미산출'}</span></p>`+
     `<details data-fold="hypothesis-${esc(h.hypothesis_id)}"><summary>성립·무효 근거</summary><p>${(h.invalidation_refs || []).map(esc).join(' · ') || '무효화 근거 미기록'}</p><p>트리거·목표는 실제 연결 도면을 확인합니다.</p></details></article>`).join('');
-  setIfChanged('watch-hypotheses','<h3>동시 시나리오 <span class="note">근거 비중 · 확률 아님</span></h3>'+
+  setIfChanged('watch-hypotheses',`<h3>동시 시나리오 <span class="note">근거 비중${notProbability?' · 확률 아님':''}</span></h3>`+
     `<div class="dx-hypotheses">${hypotheses || '<p class="dx-state-note">현재 가설이 저장되지 않았습니다.</p>'}</div>`);
   const events=(d.timeline || []).slice(0,40).map(e=>`<li><time datetime="${esc(e.at)}">${esc(fmtDeskTime(e.at))}</time><div><b>${esc(reasonText(e.reason))}</b>`+
     `<details data-fold="event-${esc(e.event_id)}"><summary>${e.kind==='scenario'?'시나리오 변화':'시장 근거 변화'} · 원천 확인</summary><p class="dx-state-note">가시 시각 ${esc(fmtDeskTime(e.available_at))}<br>${esc(e.source_state_digest || '')}</p></details></div></li>`).join('');

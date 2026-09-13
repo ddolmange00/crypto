@@ -3987,3 +3987,71 @@ def test_a_missing_learning_db_is_a_reason_not_a_silent_empty_queue(tmp_path):
 
     rows, ok, reason = read_graduation_proposals(tmp_path / "absent.sqlite3")
     assert rows == [] and ok is False and reason
+
+
+
+
+def test_concurrent_scenario_panel_reads_the_u6_contract_not_the_membership_weight(
+        tmp_path, monkeypatch):
+    """동시 시나리오 패널의 주 수치 = evidence_share + status/dwell (astra 검수 17번).
+
+    구 배선은 `weight`(그 tick 의 membership 지지율)만 그렸다. weight 는 갱신 주기도 종결 여부도
+    말해주지 못해, TTL 로 만료된 가설이 계속 25% 로 보였다. weight 는 2차 정보로만 남긴다.
+    """
+    ui = _ui_source()
+    for needle in (
+        "isNum(h.evidence_share)",                 # 주 수치 = 근거 비중
+        "% 근거 비중",
+        "hypothesisStatus[h.status]",              # 상태축(후보/주도/교체/종결)
+        "expired:'만료 종결',invalidated:'무효 종결'",
+        "isNum(h.dwell_cycles)",                   # 얼마나 유지됐나
+        "h.closed_at?' · 종결 ",                   # 종결 시각(closed_at)
+        "h.not_probability!==false",               # "확률 아님" 표기는 payload 에서 온다
+        "당시 지지율 ",                             # weight = 2차 컬럼(라벨 명시)
+    ):
+        assert needle in ui, f"동시 시나리오 U6 배선 누락: {needle}"
+    # weight 가 더는 헤더의 주 수치가 아니다(구 문자열 자체가 사라졌다).
+    assert "isNum(h.weight)?(100*Number(h.weight)).toFixed(1)+'% 근거'" not in _ui_script()
+
+    # 소비자 배선 확인: 화면이 읽는 키를 생산자(ScenarioHypothesis.payload)가 실제로 낸다.
+    # desk_data.market_decision_read_model 은 저장된 payload 를 dict(item, ...) 로 그대로 넘긴다.
+    from dataclasses import replace
+    from datetime import timedelta
+
+    from auto_trade.scenario.materializer import build_hypothesis_set
+    from auto_trade.scenario.weights import update_hypothesis_weights
+    from tests.auto_trade.scenario.test_hypothesis_set import NOW, market, opinions
+
+    settled = update_hypothesis_weights(
+        build_hypothesis_set(market(), opinions(), previous=(), decision_at=NOW),
+        market(), now=NOW)
+    settled = update_hypothesis_weights(settled, market(), now=NOW + timedelta(seconds=45))
+    payload = next(item for item in settled if item.status == "active").payload()
+    assert {"evidence_share", "status", "dwell_cycles", "not_probability", "closed_at",
+            "weight"} <= set(payload)
+    assert payload["not_probability"] is True
+    assert isinstance(payload["evidence_share"], float) and isinstance(payload["dwell_cycles"], int)
+    closed = update_hypothesis_weights(settled, replace(market(), as_of=NOW + timedelta(minutes=6)),
+                                       now=NOW + timedelta(minutes=6))[0].payload()
+    assert closed["status"] == "expired" and closed["closed_at"] is not None
+
+    # 그리고 그 키들이 실제 read model 을 통과한다(생산자→소비자 왕복, 문자열 대조 아님).
+    import sys
+
+    sys.path.insert(0, "scripts/ops")
+    import desk_data
+
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+
+    scenario_path = tmp_path / "runtime.db"
+    monkeypatch.setattr(desk_data, "_SNAPSHOT_DB", tmp_path / "obs.db")
+    monkeypatch.setattr(desk_data, "_RUNTIME_DB", scenario_path)
+    visible = NOW + timedelta(minutes=1)
+    store = SqliteScenarioStore(scenario_path, knowledge_clock=lambda: visible)
+    store.record_hypotheses("BTCUSDT", settled, as_of=NOW + timedelta(seconds=45))
+    store.close()
+    shown = desk_data.market_decision_read_model("BTCUSDT", as_of=visible)["hypotheses"]
+    assert shown and {"evidence_share", "status", "dwell_cycles", "not_probability", "closed_at",
+                      "weight"} <= set(shown[0])
+    # 엔진 내부 기억은 브라우저로 나가지 않는다(패널이 읽지 않는 수십 행짜리 원장).
+    assert not any({"evidence_ledger", "evidence_gate"} & set(item) for item in shown)

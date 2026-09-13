@@ -149,6 +149,19 @@ _ADD_ROLE_VALUE = LegRole.ADD.value
 # order/reservation liveness (not just a READY intent + this grace) — do NOT rely on enlarging grace.
 _DEAD_SCENARIO_REAP_GRACE_SECONDS = 1800.0
 
+#: How long a SUPERSEDED ``hypothesis_sets`` row is kept (``reap_hypothesis_sets``). The newest row
+#: per symbol is never reaped at any age — it is the runtime's live episode state — so this bounds
+#: HISTORY only, and history has exactly one consumer: the Desk's decision timeline
+#: (``desk_data.market_decision_read_model``, 100 rows). 30 days keeps a month of "why did it think
+#: that" well past the window anyone reviews, while capping a table that otherwise grows forever at
+#: one row per set change per symbol.  # unverified initial
+_HYPOTHESIS_SET_RETENTION_SECONDS = 30.0 * 86400.0
+
+#: Per-call delete cap, mirroring ``reap_dead_scenarios``: a first sweep over an already-large table
+#: must not hold ``BEGIN IMMEDIATE`` long enough to starve a concurrent ``record_hypotheses``. A
+#: backlog drains over the following ticks.
+_HYPOTHESIS_SET_REAP_MAX_PER_TICK = 2000
+
 
 def _band_payload(band: PriceBand) -> dict:
     return {"low": band.low, "high": band.high, "reference": band.reference}
@@ -2896,6 +2909,71 @@ class SqliteScenarioStore:
             connection.close()
             if committed and runtime_written:
                 self._seal_leg_runtime_receipts_soft()
+
+    def reap_hypothesis_sets(
+        self,
+        now: datetime,
+        *,
+        retention_seconds: float = _HYPOTHESIS_SET_RETENTION_SECONDS,
+        max_delete: Optional[int] = _HYPOTHESIS_SET_REAP_MAX_PER_TICK,
+    ) -> int:
+        """Prune the ``hypothesis_sets`` journal past its retention window. Append-only otherwise.
+
+        ``record_hypotheses`` appends a row per symbol whenever the set's digest changes, and
+        nothing ever deleted one — an unbounded table, the same shape as the 26k-row ``scenarios``
+        accumulation the Layer-0 sweep exists for.
+
+        THE ROW THAT IS NEVER REAPED is the newest per symbol, whatever its age. That single row is
+        what an open episode is referenced BY: ``read_hypotheses`` returns it, ``build_hypothesis_set``
+        continues its episodes from it (clocks, terminal states, declaration lineage), the updater
+        continues its ledger, and ``record_hypotheses`` CASes against its ``set_digest``. Deleting
+        it would restart every live episode with an empty ledger and let a TERMINAL one be reborn —
+        so the runtime's live state is preserved by construction, with no protect-set to pass in and
+        keep in sync. Older rows are pure history (the Desk timeline) and are what retention trims.
+
+        NEWEST-BY-SEQ vs NEWEST-VISIBLE. ``read_hypotheses`` resolves the newest row whose
+        ``as_of``/``written_at``/``visible_at`` are all at or before its cutoff, which for a
+        historical cutoff is NOT ``MAX(seq)``. Keeping only ``MAX(seq)`` would therefore be unsound
+        on its own — but it is not on its own: the delete is additionally filtered to rows older
+        than ``retention_seconds``, so the two rules together keep ``MAX(seq)`` plus EVERY row
+        inside the retention window. The runtime always reads at ~now, and any row it could resolve
+        at ~now is seconds old, i.e. 30 days inside retention — so the row it reads is always
+        retained, whether or not it is ``MAX(seq)`` (an unsealed crash-window row is covered by the
+        same two rules: ``MAX(seq)`` if it is newest, retention otherwise). What a reap CAN shorten
+        is a Desk query with a cutoff older than the retention window, which is display history, not
+        a CAS baseline. ``test_hypothesis_reaper_keeps_every_row_the_runtime_could_resolve`` pins it.
+        """
+        _require_aware(now, "now")
+        if not math.isfinite(retention_seconds) or retention_seconds <= 0:
+            raise ValueError("hypothesis retention must be positive finite")
+        if max_delete is not None and (type(max_delete) is not int or max_delete < 1):
+            raise ValueError("hypothesis reap cap must be a positive int")
+        cutoff = _evidence_time_us(now - timedelta(seconds=retention_seconds), "retention cutoff")
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            # ``seq`` is the AUTOINCREMENT insert order, so "newest per symbol" is MAX(seq) — read
+            # inside the same write transaction as the delete, so a concurrent append cannot make
+            # the row we decided to keep stale.
+            keep = {row[0] for row in connection.execute(
+                "SELECT MAX(seq) FROM hypothesis_sets GROUP BY symbol").fetchall()}
+            doomed = [row[0] for row in connection.execute(
+                "SELECT seq FROM hypothesis_sets WHERE as_of_us < ? ORDER BY seq",
+                (cutoff,)).fetchall() if row[0] not in keep]
+            if max_delete is not None:
+                doomed = doomed[:max_delete]
+            for seq in doomed:
+                connection.execute("DELETE FROM hypothesis_sets WHERE seq = ?", (seq,))
+            connection.execute("COMMIT")
+            return len(doomed)
+        except Exception:
+            # Same guard as ``reap_expired``: only roll back a transaction that actually began, or
+            # a BEGIN IMMEDIATE that lost the write lock masks its own "database is locked" cause.
+            if connection.in_transaction:
+                connection.execute("ROLLBACK")
+            raise
+        finally:
+            connection.close()
 
     def reap_expired(
         self,

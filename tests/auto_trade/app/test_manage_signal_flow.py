@@ -262,6 +262,9 @@ def test_the_calibration_tick_reaps_the_arrival_plane() -> None:
         def reap_dead_scenarios(self, now, *, protected_scenario_ids, max_delete):
             return 0
 
+        def reap_hypothesis_sets(self, now):
+            return 0
+
     class _CalibrationStore:
         def refresh_from_shadow_fills(self, reader, *, as_of):
             return None

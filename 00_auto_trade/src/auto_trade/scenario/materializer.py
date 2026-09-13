@@ -30,6 +30,7 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
     StructuralTargetPolicy,
 )
 from auto_trade.scenario.models import (
+    TERMINAL_HYPOTHESIS_STATUS,
     ExitPolicy,
     LegRole,
     ManagementCharterSpec,
@@ -56,6 +57,29 @@ _CHARTER_ATR_PERIOD = 14
 #: 그대로 저장하고 로스터 계약 테스트가 같은 상수를 읽는다(세 곳이 각자 리터럴을 들면 하나만
 #: 고쳐도 조용히 어긋난다 — ``strategy/evaluator.DETECTOR_CONFIGURATION_ERROR_PREFIX`` 와 동일 규율).
 PASSIVE_OBSERVE_CODE = "passive_observe"
+
+
+#: U6 belief state — OWNED by ``scenario/weights.update_hypothesis_weights``, never by membership.
+#: ``build_hypothesis_set`` re-derives an episode's MEMBERSHIP fields from the current tick every
+#: scan; these fields are the durable memory that must survive that rebuild, so they are copied
+#: forward from the prior revision verbatim and only the updater ever changes them.
+_CARRIED_BELIEF_FIELDS = (
+    "log_score", "last_update_at", "evidence_ledger", "evidence_gate", "dwell_cycles", "status",
+    "evidence_share", "top_hypothesis_id", "last_change_reason", "weight_policy_version",
+    "closed_at",
+)
+
+
+def _carry_belief(current: ScenarioHypothesis, prior: ScenarioHypothesis) -> ScenarioHypothesis:
+    """Keep the prior revision's durable belief on a rebuilt episode (astra review item 11).
+
+    Without this the real scan path — ``build_hypothesis_set`` then ``update_hypothesis_weights``,
+    every 45 s — handed the updater a FRESH object for an existing id, so the evidence ledger, the
+    dwell counter, the status and the closed stamp reset on every tick: the same evidence
+    "confirmed" again instead of decaying (0.454554 where one continuous run gives 0.444549), dwell
+    never left 1, and the top could never reach its confirming cycle.
+    """
+    return replace(current, **{name: getattr(prior, name) for name in _CARRIED_BELIEF_FIELDS})
 
 
 def closed_setup_source_digest(state: MarketEvidenceState, *, decision_at: datetime) -> str | None:
@@ -142,7 +166,12 @@ def build_hypothesis_set(
                 if (item.declaration_key or item.episode_key) == declaration),
                 key=lambda item: (item.created_at, item.hypothesis_id))
             prior = family[-1] if family else None
-            if prior is not None and result[prior.episode_key].state in terminal:
+            # ``status`` is subordinate to ``state`` and both axes are checked: a prior that the
+            # updater already CLOSED is terminal even if a legacy/hand-built row still carries a
+            # live ``state``, and a closed episode is never rebuilt into a live one (the mismatch
+            # astra review item 17 found on the outage path, refused at its other end too).
+            if prior is not None and (result[prior.episode_key].state in terminal
+                                      or prior.status in TERMINAL_HYPOTHESIS_STATUS):
                 if setup_digest is None or prior.setup_source_digest is None or setup_digest == prior.setup_source_digest:
                     continue
                 # The former episode stays terminal in its durable revision;
@@ -165,7 +194,7 @@ def build_hypothesis_set(
             refs = tuple(sorted(set(state.evidence_refs + state.counter_evidence_refs)))
             hypothesis_id = prior.hypothesis_id if prior is not None else "hypothesis-" + hashlib.sha256(
                 (key + ":" + created.isoformat()).encode()).hexdigest()[:24]
-            result[key] = ScenarioHypothesis(
+            current = ScenarioHypothesis(
                 hypothesis_id, key, state.symbol, kind, opinion.side, opinion.style, None,
                 "active" if usable and refs else "watching", created, expires,
                 (opinion.invalidation_intent,), refs, state.digest, state.policy_version + "/hypothesis-v2",
@@ -173,6 +202,9 @@ def build_hypothesis_set(
                 "initial_hypothesis" if prior is None else "source_revised",
                 declaration, setup_digest if prior is None else prior.setup_source_digest,
             )
+            # A re-birth (``prior is None``) starts with an EMPTY ledger by contract; a continuing
+            # episode keeps the belief the updater built.
+            result[key] = current if prior is None else _carry_belief(current, prior)
     total = sum(sum(groups.values()) for key, groups in supports.items() if result[key].state == "active")
     for key, item in tuple(result.items()):
         if item.state == "active" and total > 0:

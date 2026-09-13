@@ -52,6 +52,7 @@ from auto_trade.scenario.models import (
     PayoffPlan,
     PriceBand,
     ScenarioCandidate,
+    ScenarioHypothesis,
     TargetSpec,
     ThesisPlan,
     TriggerSpec,
@@ -2709,5 +2710,143 @@ def test_declaration_add_intent_and_existing_protection_update_are_outside_rule(
         _force_leg(store, original, "leg-1", LegState.PROTECTIVE_RECONCILE_REQUIRED)
         assert store.read_ready_intents() == (_intent_for(original, "leg-2"),)
         assert store.read_leg(original.scenario_id, "leg-1").runtime.state is LegState.PROTECTIVE_RECONCILE_REQUIRED
+    finally:
+        store.close()
+
+
+# ── hypothesis_sets retention reaper (U6 self-reported risk: the journal had no reaper) ──
+
+
+def _hypothesis(at: datetime, *, state: str = "active", symbol: str = "BTCUSDT",
+                key: str = "episode-1") -> ScenarioHypothesis:
+    return ScenarioHypothesis(
+        "hypothesis-" + key, key, symbol, "continuation", Side.LONG, "day", None, state,
+        at, at + timedelta(hours=1), ("premise",), ("ref-1",), "digest-" + key,
+        "policy/hypothesis-v2", "A", ("opinion-1",), "initial_hypothesis",
+    )
+
+
+def _write_history(store: SqliteScenarioStore, clock: list, *, count: int,
+                   first_at: datetime, step: timedelta, symbol: str = "BTCUSDT") -> None:
+    """``count`` DISTINCT revisions — each digest must differ or the store no-ops the write."""
+    previous: tuple = ()
+    for index in range(count):
+        at = first_at + step * index
+        clock[0] = at
+        current = (replace(_hypothesis(first_at, symbol=symbol),
+                           source_state_digest="digest-%03d" % index),)
+        assert store.record_hypotheses(symbol, current, as_of=at, previous=previous)
+        previous = current
+
+
+def _set_count(path, symbol: str = "BTCUSDT") -> int:
+    with sqlite3.connect(path) as connection:
+        return connection.execute(
+            "SELECT COUNT(*) FROM hypothesis_sets WHERE symbol=?", (symbol,)).fetchone()[0]
+
+
+def test_hypothesis_reaper_trims_history_past_retention(tmp_path) -> None:
+    path = tmp_path / "hypotheses.db"
+    clock = [NOW]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        _write_history(store, clock, count=6, first_at=NOW, step=timedelta(days=10))
+        assert _set_count(path) == 6
+        now = NOW + timedelta(days=50)
+        clock[0] = now
+        # Rows sit at days 0/10/20/30/40/50 and the cutoff is day 20. Retention is inclusive at its
+        # boundary (``as_of_us < cutoff``), so day 20 stays and only days 0 and 10 go.
+        assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 2
+        assert _set_count(path) == 4
+        assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 0
+        assert store.read_hypotheses("BTCUSDT", as_of=now)[0].source_state_digest == "digest-005"
+    finally:
+        store.close()
+
+
+def test_hypothesis_reaper_never_takes_the_row_the_runtime_reads(tmp_path) -> None:
+    """The newest row per symbol IS the live episode state — reaping it would restart every
+    ledger, revive terminal episodes and break the next write's CAS baseline."""
+    path = tmp_path / "hypotheses.db"
+    clock = [NOW]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        _write_history(store, clock, count=3, first_at=NOW, step=timedelta(days=1))
+        # Later clocks: the store's visibility clock is monotonic per scope and never regresses.
+        _write_history(store, clock, count=2, first_at=NOW + timedelta(days=10),
+                       step=timedelta(days=1), symbol="ETHUSDT")
+        now = NOW + timedelta(days=400)
+        clock[0] = now
+        # Every row is far past retention, yet one per symbol survives.
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0) == 3
+        assert (_set_count(path), _set_count(path, "ETHUSDT")) == (1, 1)
+        survivor = store.read_hypotheses("BTCUSDT", as_of=now)
+        assert survivor and survivor[0].source_state_digest == "digest-002"
+        # The CAS baseline still matches, so the runtime's next write is accepted.
+        following = (replace(survivor[0], source_state_digest="digest-next"),)
+        assert store.record_hypotheses("BTCUSDT", following, as_of=now, previous=survivor)
+    finally:
+        store.close()
+
+
+def test_hypothesis_reaper_caps_one_pass_and_drains_the_backlog(tmp_path) -> None:
+    path = tmp_path / "hypotheses.db"
+    clock = [NOW]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        _write_history(store, clock, count=5, first_at=NOW, step=timedelta(days=1))
+        now = NOW + timedelta(days=400)
+        clock[0] = now
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0, max_delete=2) == 2
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0, max_delete=2) == 2
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0, max_delete=2) == 0
+        assert _set_count(path) == 1
+        for bad in ({"retention_seconds": 0.0}, {"max_delete": 0}):
+            with pytest.raises(ValueError):
+                store.reap_hypothesis_sets(now, **bad)
+        with pytest.raises(ValueError, match="aware"):
+            store.reap_hypothesis_sets(now.replace(tzinfo=None))
+    finally:
+        store.close()
+
+
+def test_hypothesis_reaper_keeps_every_row_the_runtime_could_resolve(tmp_path) -> None:
+    """M4-B: ``MAX(seq)`` is not the row a cutoff read resolves — retention is what covers the rest.
+
+    ``read_hypotheses`` returns the newest row at or before ITS cutoff, which for a historical
+    cutoff is an older row than ``MAX(seq)``. Keeping only ``MAX(seq)`` would be unsound alone; the
+    delete is also filtered to rows past retention, so every row inside the window survives too.
+    The runtime always reads at ~now, so the row it resolves is always retained.
+    """
+    path = tmp_path / "hypotheses.db"
+    clock = [NOW]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    try:
+        _write_history(store, clock, count=5, first_at=NOW, step=timedelta(days=1))
+        now = NOW + timedelta(days=4)
+        clock[0] = now
+        resolvable = {
+            offset: store.read_hypotheses("BTCUSDT", as_of=NOW + timedelta(days=offset))[0]
+            .source_state_digest
+            for offset in range(5)
+        }
+        assert resolvable == {0: "digest-000", 1: "digest-001", 2: "digest-002",
+                              3: "digest-003", 4: "digest-004"}
+        # Retention covers the whole span: nothing is reapable, MAX(seq) rule never consulted.
+        assert store.reap_hypothesis_sets(now, retention_seconds=30 * 86400.0) == 0
+        for offset, digest in resolvable.items():
+            assert store.read_hypotheses(
+                "BTCUSDT", as_of=NOW + timedelta(days=offset))[0].source_state_digest == digest
+        # Past retention only HISTORY is trimmed; the row a read at ~now resolves still stands.
+        assert store.reap_hypothesis_sets(now, retention_seconds=60.0) == 4
+        assert store.read_hypotheses("BTCUSDT", as_of=now)[0].source_state_digest == "digest-004"
+    finally:
+        store.close()
+
+
+def test_hypothesis_reaper_is_a_no_op_on_an_untouched_store(tmp_path) -> None:
+    store = SqliteScenarioStore(tmp_path / "empty.db")
+    try:
+        assert store.reap_hypothesis_sets(NOW) == 0
     finally:
         store.close()

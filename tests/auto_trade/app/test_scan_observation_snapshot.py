@@ -691,3 +691,170 @@ def test_a_missing_store_leaves_the_history_empty_rather_than_raising() -> None:
         clock=clock, monotonic=lambda: 0.0,
     )
     assert pipeline._kinetics_history("BTCUSDT", BASE) == {}
+
+
+def test_the_calibration_tick_reaps_the_hypothesis_journal() -> None:
+    """Consumer wiring (§3-O①): the reaper needs a live caller or the table grows unbounded.
+
+    ``record_hypotheses`` appends a row per symbol on every set change and nothing ever deleted
+    one — the same shape as the ``scenarios`` accumulation the Layer-0 sweep exists for. A store
+    method with no caller is not a reaper.
+    """
+    from types import SimpleNamespace
+
+    from auto_trade.app.ticks import RuntimeTicks
+
+    calls: list = []
+
+    class _EffectStore:
+        def terminalize_settled_orders(self):
+            return 0
+
+        def terminalize_orphaned_management_exits(self):
+            return 0
+
+        def open_position_scenario_ids(self):
+            return frozenset()
+
+        def reap_signal_arrivals(self, now):
+            return 0
+
+    class _ScenarioStore:
+        def reap_dead_scenarios(self, now, *, protected_scenario_ids, max_delete):
+            return 0
+
+        def reap_hypothesis_sets(self, now):
+            calls.append(now)
+            return 7
+
+    class _CalibrationStore:
+        def refresh_from_shadow_fills(self, reader, *, as_of):
+            return None
+
+    lane = SimpleNamespace(
+        _calibration_store=_CalibrationStore(),
+        _shadow_fill_reader=object(),
+        _effect_store=_EffectStore(),
+        _scenario_store=_ScenarioStore(),
+    )
+    RuntimeTicks._run_calibration_sync(lane, BASE)
+    assert calls == [BASE]
+
+
+def test_a_reducer_fault_defers_the_write_instead_of_persisting_a_half_closed_set(
+        tmp_path, monkeypatch) -> None:
+    """Why the reducer sits INSIDE the try, before ``record_hypotheses`` (my own latent fault).
+
+    Putting it there means a reducer exception now skips a write that previously always happened.
+    That is the correct trade, and this pins both halves of it. The write it skips is precisely the
+    half-done set — ``state=expired`` with ``status`` still live — that astra review item 17 was
+    about; persisting that is worse than persisting nothing, because the Desk would show a dead
+    episode as the live top and the next tick would treat it as already-transitioned. So on a
+    reducer fault the tick writes NOTHING, logs, and the next tick redoes the whole transition from
+    the same durable inputs. Nothing is lost; it is deferred by one tick.
+    """
+    from dataclasses import replace as _replace
+    from datetime import timedelta as _timedelta
+
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.scenario.materializer import build_hypothesis_set
+    from auto_trade.scenario.weights import update_hypothesis_weights
+    from tests.auto_trade.scenario.test_hypothesis_set import NOW, market, opinions
+
+    obs_path, scenario_path = tmp_path / "obs.db", tmp_path / "runtime.db"
+    clock_at = [NOW]
+    obs = SqliteObservationSnapshotStore(obs_path, knowledge_clock=lambda: clock_at[0])
+    scenarios = SqliteScenarioStore(scenario_path, knowledge_clock=lambda: clock_at[0])
+    state = market()
+    settled = update_hypothesis_weights(
+        build_hypothesis_set(state, opinions(), previous=(), decision_at=NOW), state, now=NOW)
+    obs.record_market_evidence(state)
+    scenarios.record_hypotheses("BTCUSDT", settled, as_of=NOW)
+
+    expired_at = NOW + _timedelta(minutes=6)
+    clock_at[0] = expired_at
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("reducer fault")
+
+    monkeypatch.setattr("auto_trade.app.scan.reduce_terminal_hypotheses", broken)
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=lambda: (clock_at[0], 1.0), monotonic=lambda: 1.0,
+        observation_snapshot_store=obs, scenario_store=scenarios)
+    pipeline._advance_evidence_expiry(expired_at)
+
+    # Nothing was written: the durable set is still the pre-TTL one, NOT a half-closed row.
+    deferred = scenarios.read_hypotheses("BTCUSDT", as_of=expired_at)
+    assert [item.state for item in deferred] == [item.state for item in settled]
+    assert all(item.status not in {"expired", "invalidated"} for item in deferred)
+    assert all(item.closed_at is None for item in deferred)
+
+    # The next tick, with the reducer working, lands the whole contract from the same inputs.
+    monkeypatch.undo()
+    pipeline._advance_evidence_expiry(expired_at)
+    recovered = scenarios.read_hypotheses("BTCUSDT", as_of=expired_at)
+    assert recovered and all(
+        item.state == "expired" and item.status == "expired" and item.closed_at == expired_at
+        for item in recovered)
+    obs.close()
+    scenarios.close()
+
+
+def test_outage_ttl_closes_a_hypothesis_with_the_full_u6_contract(tmp_path, monkeypatch) -> None:
+    """``_advance_evidence_expiry`` runs when every GET is failing, so it is the ONE path that can
+    expire a hypothesis with no evidence in hand. It used to move ``state`` alone — leaving
+    ``status='active'``, ``closed_at=None`` and a stale display share, so the Desk kept showing a
+    dead episode as the live top (astra review item 17). It must land the same terminal contract a
+    healthy tick lands.
+    """
+    from dataclasses import replace as _replace
+    from datetime import timedelta as _timedelta
+
+    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.scenario.materializer import build_hypothesis_set
+    from auto_trade.scenario.weights import update_hypothesis_weights
+    from tests.auto_trade.scenario.test_hypothesis_set import NOW, market, opinions
+
+    obs_path, scenario_path = tmp_path / "obs.db", tmp_path / "runtime.db"
+    clock_at = [NOW]
+    obs = SqliteObservationSnapshotStore(obs_path, knowledge_clock=lambda: clock_at[0])
+    scenarios = SqliteScenarioStore(scenario_path, knowledge_clock=lambda: clock_at[0])
+    state = market()
+    # Settle the churn machine over two cycles so there IS an `active` top and a share to go stale.
+    settled = update_hypothesis_weights(
+        build_hypothesis_set(state, opinions(), previous=(), decision_at=NOW), state, now=NOW)
+    settled = update_hypothesis_weights(settled, state, now=NOW + _timedelta(seconds=45))
+    assert any(item.status == "active" for item in settled)
+    assert any(item.evidence_share for item in settled)
+    obs.record_market_evidence(state)
+    scenarios.record_hypotheses("BTCUSDT", settled, as_of=NOW + _timedelta(seconds=45))
+    obs.close()
+    scenarios.close()
+
+    expired_at = NOW + _timedelta(minutes=6)  # every detection TTL is NOW + 5m
+    clock_at[0] = expired_at
+    obs = SqliteObservationSnapshotStore(obs_path, knowledge_clock=lambda: clock_at[0])
+    scenarios = SqliteScenarioStore(scenario_path, knowledge_clock=lambda: clock_at[0])
+
+    def offline(*args, **kwargs):
+        raise RuntimeError("fixture source offline")
+
+    monkeypatch.setattr("auto_trade.app.scan.build_symbol_frame", offline)
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=lambda: (clock_at[0], 1.0), monotonic=lambda: 1.0,
+        observation_snapshot_store=obs, scenario_store=scenarios)
+    report = asyncio.run(pipeline.run_scan(
+        TickContext(tick_id="outage", started_monotonic=1.0, deadline_monotonic=21.0)))
+    assert "fixture source offline" in report.outcomes[0].error
+
+    after = scenarios.read_hypotheses("BTCUSDT", as_of=expired_at)
+    assert after
+    for item in after:
+        assert item.state == "expired" and item.status == "expired"
+        assert item.closed_at == expired_at
+        assert item.evidence_share is None and item.top_hypothesis_id is None
+        assert item.last_change_reason == "ttl_expired"
+    obs.close()
+    scenarios.close()

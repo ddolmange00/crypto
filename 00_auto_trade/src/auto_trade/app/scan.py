@@ -156,6 +156,7 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
     StructuralTargetPolicy,
 )
 from auto_trade.scenario.weights import (
+    reduce_terminal_hypotheses,
     snapshot_closed_bar_event_ids,
     update_hypothesis_weights,
 )
@@ -1253,7 +1254,17 @@ class ScanPipeline:
                                                transition_reason="support_unavailable"))
                     else:
                         revised.append(item)
-                self._scenario_store.record_hypotheses(symbol, tuple(revised), as_of=decision_at, previous=hypotheses)
+                # U6: ``state`` is not the closure. This sweep is the only lane that advances TTL
+                # when every capture fails, so it must land the WHOLE terminal contract, not half
+                # of it — the same reducer the per-symbol lane reaches via
+                # ``update_hypothesis_weights`` -> ``_close_terminal``: terminal ``status``, a
+                # stamped ``closed_at``, and a display share recomputed over what is still alive.
+                # Before this, an expired hypothesis stayed ``status='active'`` with
+                # ``closed_at=None`` and kept its share, so the Desk showed a dead episode as the
+                # live top. It only CLOSES and restates the share — promotion needs new evidence,
+                # which this lane does not have (churn stays owned by the updater).
+                revised = reduce_terminal_hypotheses(tuple(revised), now=decision_at)
+                self._scenario_store.record_hypotheses(symbol, revised, as_of=decision_at, previous=hypotheses)
             except Exception:
                 logger.warning("evidence expiry advancement failed for %s", symbol, exc_info=True)
 
