@@ -574,7 +574,7 @@ def test_migration_preserves_legacy_hash_columns_auxiliary_and_sequence(tmp_path
         with sqlite3.connect(path) as connection:
             after = connection.execute("SELECT " + ','.join(columns) + " FROM observation_snapshots").fetchall()
             assert hashlib.sha256(repr(after).encode()).hexdigest() == digest
-            assert connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='observation_snapshots' AND type IN ('index','trigger') AND sql IS NOT NULL AND name NOT IN ('idx_observation_snapshots_unsealed', 'idx_observation_snapshots_symbol_observed') ORDER BY name").fetchall() == auxiliary
+            assert connection.execute("SELECT sql FROM sqlite_master WHERE tbl_name='observation_snapshots' AND type IN ('index','trigger') AND sql IS NOT NULL AND name NOT IN ('idx_observation_snapshots_unsealed', 'idx_observation_snapshots_symbol_observed', 'idx_observation_snapshots_symbol_tick_marks') ORDER BY name").fetchall() == auxiliary
             assert connection.execute("SELECT * FROM audit").fetchall() == audit
         legacy = store.latest("BTCUSDT", as_of=BASE)
         assert legacy.written_at is legacy.visible_at is legacy.condition_witnesses_json is None
@@ -1090,6 +1090,64 @@ def test_an_existing_database_gains_the_index_on_open(tmp_path) -> None:
         )}
     assert "idx_observation_snapshots_symbol_observed" in indexes
     reopened.close()
+
+
+def test_marks_by_tick_reads_the_panel_from_a_covering_index(tmp_path) -> None:
+    """The covariance panel read must never open a row.
+
+    Live 2026-09-13 19:06 KST (py-spy, 75 s): 2,037 of 2,223 manage-tick samples were inside this
+    one query — ``SELECT *`` through the ranking co-routine plus a non-covering index — at 3–4 s
+    CPU per 5 s tick against the 4 s lane budget; the manage worker was killed twice. The contract
+    is the PLAN the store's own statement resolves to, not a timing: reverting to ``SELECT *`` or
+    dropping the index turns this red here instead of in the live lane.
+    """
+    path = tmp_path / "obs.sqlite3"
+    clock = _Clock(BASE + timedelta(seconds=10))
+    store = SqliteObservationSnapshotStore(path, knowledge_clock=clock)
+    try:
+        _record(store, tick_as_of=BASE)
+        _record(store, symbol="ETHUSDT", tick_as_of=BASE, mark_price=3000.0)
+        # The pool hands this thread ONE handle; ``with`` releases it so the read below checks
+        # out the same (traced) handle instead of a nested, untraced one. The trace callback
+        # receives the statement with its bindings expanded, so it can be planned as issued.
+        statements: list[str] = []
+        with store._connect() as connection:
+            connection.set_trace_callback(statements.append)
+        try:
+            assert store.marks_by_tick(
+                ["BTCUSDT", "ETHUSDT"], BASE - timedelta(seconds=1), until=clock.value
+            ) == [(BASE, "BTCUSDT", 64000.0), (BASE, "ETHUSDT", 3000.0)]
+        finally:
+            with store._connect() as connection:
+                connection.set_trace_callback(None)
+        issued = [sql for sql in statements if "ROW_NUMBER() OVER" in sql]
+        assert len(issued) == 1, statements
+        with store._connect() as connection:
+            plan = " | ".join(
+                str(row[3]) for row in connection.execute("EXPLAIN QUERY PLAN " + issued[0])
+            )
+        assert "COVERING INDEX idx_observation_snapshots_symbol_tick_marks" in plan, plan
+    finally:
+        store.close()
+
+
+def test_an_existing_database_gains_the_tick_panel_covering_index_on_open(tmp_path) -> None:
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteObservationSnapshotStore(path)
+    _record(store)
+    store.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP INDEX idx_observation_snapshots_symbol_tick_marks")
+    reopened = SqliteObservationSnapshotStore(path)
+    with sqlite3.connect(path) as connection:
+        keys = tuple(row[2] for row in connection.execute(
+            'PRAGMA index_info("idx_observation_snapshots_symbol_tick_marks")'
+        ))
+    reopened.close()
+    assert keys == (
+        "symbol", "tick_as_of", "observed_at", "captured_at", "seq",
+        "written_at", "visible_at", "mark_price",
+    )
 
 
 def test_marks_after_accepts_a_market_time_ceiling_without_changing_the_knowledge_cut(tmp_path) -> None:

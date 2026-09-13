@@ -432,6 +432,22 @@ class SqliteObservationSnapshotStore:
             CREATE INDEX IF NOT EXISTS idx_observation_snapshots_symbol_observed
             ON observation_snapshots(symbol, observed_at)
         """)
+        # ``marks_by_tick`` is the joint-allocation covariance panel: every manage tick that
+        # carries a campaign parent (and every entry allocation) reads the WHOLE 3-day panel of
+        # every symbol through it. It ranges on (symbol, tick_as_of), ranks on observed_at /
+        # captured_at / seq and filters on the two knowledge clocks — every column it touches is
+        # in this index, so the read never opens a row. That matters because a row's summaries
+        # (levels/flow/kinetics/market-view JSON, ~8 KB) spill into overflow pages and the clock
+        # columns sit BEHIND them in the record, so any row-level read pays for the JSON it never
+        # uses. Live 2026-09-13 19:06 KST (py-spy, 75 s): 2,037 of 2,223 manage-tick samples were
+        # inside this query — 3–4 s CPU per 5 s tick against a 4 s lane budget; the manage worker
+        # was killed twice (``worker_critical:manage``). With this index the same read plans as a
+        # COVERING INDEX search (~50 ms on the live 27k-row panel). Additive and idempotent.
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_observation_snapshots_symbol_tick_marks
+            ON observation_snapshots(symbol, tick_as_of, observed_at, captured_at, seq,
+                                     written_at, visible_at, mark_price)
+        """)
 
     @staticmethod
     def _migrate_identity(connection: sqlite3.Connection) -> None:
@@ -744,7 +760,7 @@ class SqliteObservationSnapshotStore:
         with self._connect() as connection:
             rows = connection.execute(f"""
                 SELECT observed_at, mark_price FROM (
-                    SELECT *, ROW_NUMBER() OVER (
+                    SELECT seq, observed_at, captured_at, mark_price, ROW_NUMBER() OVER (
                         PARTITION BY observed_at ORDER BY captured_at DESC, seq DESC
                     ) AS revision_rank FROM observation_snapshots
                     WHERE symbol=? AND observed_at>? AND {clause}
@@ -772,7 +788,8 @@ class SqliteObservationSnapshotStore:
         with self._connect() as connection:
             rows = connection.execute(f"""
                 SELECT tick_as_of, symbol, mark_price FROM (
-                    SELECT *, ROW_NUMBER() OVER (
+                    SELECT seq, symbol, tick_as_of, observed_at, captured_at, mark_price,
+                           ROW_NUMBER() OVER (
                         PARTITION BY symbol, tick_as_of
                         ORDER BY observed_at DESC, captured_at DESC, seq DESC
                     ) AS revision_rank FROM observation_snapshots
@@ -808,8 +825,9 @@ class SqliteObservationSnapshotStore:
             obi_column = "obi_json" if "obi_json" in columns else "NULL AS obi_json"
             index_column = "index_price" if "index_price" in columns else "NULL AS index_price"
             rows = connection.execute(f"""
-                SELECT observed_at, mark_price, {index_column}, {obi_column} FROM (
-                    SELECT *, ROW_NUMBER() OVER (
+                SELECT observed_at, mark_price, index_price, obi_json FROM (
+                    SELECT seq, observed_at, captured_at, mark_price, {index_column}, {obi_column},
+                           ROW_NUMBER() OVER (
                         PARTITION BY observed_at ORDER BY captured_at DESC, seq DESC
                     ) AS revision_rank FROM observation_snapshots
                     WHERE symbol=? AND observed_at>=? AND observed_at<=? AND {clause}
