@@ -2835,6 +2835,80 @@ def test_position_and_risk_widgets_consume_every_new_trade_key():
     assert "<th>사이징 결과</th>" in ui
 
 
+def test_self_improvement_route_is_wired_and_serves_its_contract(desk_server):
+    """U7 자가발전 라우트 — 라이브 원장을 읽으므로 **키의 존재와 사유 동봉**만 잠근다."""
+    server_source = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
+    assert 'if self.path == "/api/self_improvement"' in server_source
+    with urllib.request.urlopen(desk_server + "/api/self_improvement", timeout=60) as resp:
+        payload = json.loads(resp.read())
+    assert set(payload) >= {
+        "schema_version", "available", "analytics", "drift", "registry", "coverage", "board",
+        "generated_at", "cutoff",
+    }
+    if not payload.get("available"):
+        assert payload.get("reason"), "실패는 사유를 달고 나와야 한다"
+        return
+    assert payload["schema_version"] == "desk.self-improvement.v1"
+    # 표본 단위는 에피소드다 — 체결이 아니다.
+    assert payload["analytics"]["episode_grain"] == "campaign_episode"
+    # 드리프트 임계는 '미검증 초기값'임을 payload 가 스스로 말한다(과대 단정 금지).
+    assert payload["drift_thresholds"]["status"] == "unverified initial"
+    for verdict in payload["drift"]:
+        assert verdict["verdict"] in {
+            "drift", "stable", "insufficient_sample", "sigma_undefined"
+        }
+        assert verdict.get("z") is not None or verdict.get("reason")
+    # 두 basis 는 각자의 칸에 있고, 표본 0 이면 사유가 붙는다.
+    overall = payload["analytics"]["windows"]["all"]["overall"]
+    for basis in payload["analytics"]["bases"]:
+        block = overall["excursion"][basis]
+        assert block["n_measured"] or block["reason"]
+    assert overall["capture_ratio_median"] is not None or overall["capture_reason"]
+    assert overall["profit_factor"] is not None or overall["profit_factor_reason"]
+    # 그룹 합계 = 전체 합계(대사 불변식) — 라이브 값이어도 이 관계는 항상 참이다.
+    for axis, rows in payload["analytics"]["windows"]["all"]["groups"].items():
+        assert sum(row["episodes"] for row in rows) == overall["episodes"], axis
+    # 자동 변경 금지 표는 고정이고, 승격은 기존 승인 경로 하나뿐이다.
+    registry = payload["registry"]
+    assert registry["approval_route"] == "/api/graduation_apply"
+    assert len(registry["auto_change_forbidden"]) >= 5
+    for item in payload["board"]:
+        assert item["owner"] in {"lead", "대표님 승인"}
+        assert item["evidence"]
+
+
+def test_self_improvement_page_consumes_every_key_it_is_served():
+    """생산자만 만들고 끝내지 않는다(§3-O①) — 화면이 실제로 그 키를 읽는지 정적으로 잠근다."""
+    ui = _ui_source()
+    assert 'id="si-drift"' in ui and 'id="si-board"' in ui
+    assert 'id="si-breakdown"' in ui and 'id="si-registry"' in ui and 'id="si-policy"' in ui
+    assert "async function loadSelfImprovement()" in ui
+    assert "deskFetch('/api/self_improvement')" in ui
+    for key in ("j.analytics", "j.drift", "j.board", "j.registry", "j.coverage",
+                "j.drift_thresholds", "j.generated_at", "j.cutoff"):
+        assert key in ui, f"자가발전 화면이 생산된 키를 읽지 않습니다: {key}"
+    # 축·창·basis 선택은 화면 상태이고, 그 상태를 바꾸는 핸들러가 실제로 있다.
+    for fn in ("function setSiAxis(", "function setSiWindow(", "function setSiBasis(",
+               "function renderSiDiagnosis(", "function renderSiBreakdown(",
+               "function renderSiRegistry("):
+        assert fn in ui, f"자가발전 렌더러 누락: {fn}"
+    # 상단 스트립 소유자는 U7 레인 하나다 — 두 fetch 소비자가 같은 칸에 쓰면 나중에 끝난
+    # 쪽이 앞의 사실을 덮어써 화면이 원장과 달라진다(구 loadGrow 가 이 칸을 함께 썼다).
+    grow_body = re.search(
+        r"async function loadGrow\(\)\s*\{(.*?)(?=\n(?:async )?function )", ui, re.S
+    )
+    assert grow_body, "loadGrow 본문을 찾지 못했습니다"
+    assert "grow-strip" not in grow_body.group(1), "loadGrow 가 상단 스트립을 다시 소유합니다"
+    for owner in ("function renderSiDiagnosis(", "function siFail("):
+        assert owner in ui
+    # 쓰는 자리는 U7 레인 두 곳(렌더·실패 시 비움)뿐이다.
+    assert ui.count("$('grow-strip').innerHTML") == 2
+    # 결측은 접지 않고 사유를 그대로 보여준다.
+    assert "capture_reason" in ui and "profit_factor_reason" in ui
+    # 정책 표는 화면에 박혀 있다.
+    assert "auto_change_forbidden" in ui and "auto_change_allowed_with_budget" in ui
+
+
 def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
     """비용=운영, 깔때기=기회, 전략 분포=학습·관제의 단일 소유를 잠근다."""
     ui = _ui_source()

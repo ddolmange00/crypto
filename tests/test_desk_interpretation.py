@@ -301,8 +301,12 @@ def test_all_page_routes_preserve_existing_field_types_and_add_contract(db, path
     assert "desk_evidence" not in raw
 
 
+# /api/self_improvement 은 의도적으로 **미포함**이다 — 200KB 급 분석 payload 를 해석 아카이브에
+# 매 요청 적재하면 ollama_desk_brief.sqlite3 만 불린다. 근거는 원장에 이미 있고 이 라우트는 그
+# 파생이다(아카이브가 필요해지면 여기 대신 panels 맵에 넣고 이 목록에서 빼야 한다).
 @pytest.mark.parametrize("path", ["/api/status", "/api/ctl", "/api/context", "/api/llm/status",
-    "/api/replay/status", "/api/replay/dials", "/api/observe/ai", "/api/risk_policy"])
+    "/api/replay/status", "/api/replay/dials", "/api/observe/ai", "/api/risk_policy",
+    "/api/self_improvement"])
 def test_excluded_routes_never_capture(db, path):
     raw = {"config": "untouched"}
     assert desk._capture_desk_response(path, raw) is raw

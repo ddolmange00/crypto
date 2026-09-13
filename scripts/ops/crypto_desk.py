@@ -1908,6 +1908,14 @@ class DeskHandler(BaseHTTPRequestHandler):
             payload = _cached("insights", lambda: desk_data.insights_payload(_reader()))
             self._json(200, payload or _unavailable("insights"))
             return
+        if self.path == "/api/self_improvement":
+            # U7 자가발전 — 섀도우 매매 분석(에피소드 단위)·드리프트·실험 registry·할 일 보드.
+            # 읽기 전용이다: 이 경로에 mutation 은 없고 승격은 기존 /api/graduation_apply 하나다.
+            # 패키지 경로로 임포트한다 — 맨 이름 ``import desk_data`` 는 sys.path 에 scripts/ops 를
+            # 먼저 넣은 다른 소비자가 있어야 풀려서, 단독 실행 시 라우트가 500 이 된다.
+            from scripts.ops import desk_data
+            self._json(200, _section("self_improvement", desk_data.self_improvement_payload))
+            return
         if self.path == "/api/perf_series":
             import desk_data
             payload = _cached("perf_series", lambda: desk_data.perf_series(_reader()))

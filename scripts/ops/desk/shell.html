@@ -1410,13 +1410,30 @@ body { font-family: var(--sans); }
     <section class="screen" id="pg-grow">
       <div class="toolbar">
         <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>자가발전</h1><p class="lede">원장에 남은 결과에서 문제·개선 다이얼·복기 근거를 분리해 검토합니다.</p></div>
-        <div class="meta">규칙 기반 · 원장 인용 · 봇 매매 무영향 · 최종 판단 = 대표님</div>
+        <div class="page-heading"><h1>자가발전</h1><p class="lede">섀도우 매매 원장을 에피소드 단위로 분해해 드리프트·결측·실험 상태를 봅니다.</p></div>
+        <div class="meta">표본 = 캠페인 에피소드(체결 아님) · 규칙 기반 · 자동 변경 0 · 최종 판단 = 대표님</div>
       </div>
       <div class="content page-surface surface-grow">
-        <div class="surface-flow" aria-label="자가발전 검토 순서"><span><b>01</b> 원장 진단</span><span><b>02</b> 문제 분류</span><span><b>03</b> 다이얼 제안</span><span><b>04</b> 사람 승인</span></div>
+        <div class="surface-flow" aria-label="자가발전 검토 순서"><span><b>01</b> 진단</span><span><b>02</b> 성과 분해</span><span><b>03</b> 실험·정책</span><span><b>04</b> 사람 승인</span></div>
         <div class="strip" id="grow-strip"></div>
+
+        <!-- ① 진단 — 드리프트 후보 + 다음 할 일 보드 -->
         <div class="cols">
+          <div class="col" id="si-drift"><div class="empty"><h3>불러오는 중…</h3></div></div>
+          <div class="col" id="si-board"></div>
+        </div>
+
+        <!-- ② 성과 분해 — 축·창·basis 선택 -->
+        <div id="si-breakdown" style="margin-top:10px"></div>
+
+        <!-- ③ 실험 registry + 자동 변경 금지 정책(고정 표) -->
+        <div class="cols" style="margin-top:10px">
+          <div class="col" id="si-registry"></div>
+          <div class="col" id="si-policy"></div>
+        </div>
+
+        <!-- 기존 규칙 진단·전략 성적·다이얼·LLM 복기 (보존) -->
+        <div class="cols" style="margin-top:10px">
           <div class="col" id="grow-left"><div class="empty"><h3>불러오는 중…</h3></div></div>
           <div class="col" id="grow-right"></div>
         </div>
@@ -5822,22 +5839,197 @@ async function nlSubmit() {
   } catch (e) { $('nl-note').textContent = '실패 — ' + e; }
 }
 
-/* ══ 자가발전 ══ */
+/* ══ 자가발전 — U7 섀도우 매매 분석 ══════════════════════════════════════════════
+   표본 1건 = 캠페인 에피소드(체결 행이 아니다 — 승리 캠페인을 100 조각으로 쪼개도 숫자가
+   변하지 않아야 한다). MAE/MFE 는 basis 를 달고 다니며 절대 한 칸에 섞지 않는다.
+   이 화면은 **제안만** 한다 — 승격은 아래 졸업 승인 경로 하나뿐이다. */
+let siAxis = 'family', siWindow = '30d', siBasis = 'decision_samples_entry_r', lastSi = null;
+
+function setSiAxis(value) { siAxis = value; renderSiBreakdown(); }
+function setSiWindow(value) { siWindow = value; renderSiBreakdown(); }
+function setSiBasis(value) { siBasis = value; renderSiBreakdown(); }
+
+function siFail(reason) {
+  // 실패는 실패로 보이게 — 앞선 성공의 잔상을 남기면 낡은 숫자가 현재 사실처럼 읽힌다(§3-O②).
+  lastSi = null;
+  ['si-board', 'si-breakdown', 'si-registry', 'si-policy'].forEach(id => { $(id).innerHTML = ''; });
+  $('grow-strip').innerHTML = '';
+  dataFail('si-drift', '자가발전 분석', 'loadSelfImprovement', reason);
+}
+
+async function loadSelfImprovement() {
+  try {
+    const r = await deskFetch('/api/self_improvement'); const j = await r.json();
+    if (!j.available) { siFail(j.reason); return; }
+    lastSi = {
+      analytics: j.analytics, drift: j.drift, board: j.board, registry: j.registry,
+      coverage: j.coverage, thresholds: j.drift_thresholds, schema: j.schema_version,
+      generatedAt: j.generated_at, cutoff: j.cutoff, errors: j.errors,
+    };
+    renderSiDiagnosis();
+    renderSiBreakdown();
+    renderSiRegistry();
+  } catch (e) { siFail(String(e)); }
+}
+
+function siSeg(id, options, current, handler) {
+  // 코드값은 속성 안에서 JS 리터럴이 되므로 식별자 문자만 통과시킨다 — esc() 는 따옴표를
+  // 엔티티로 바꿔 HTML 파서가 다시 따옴표로 되돌리므로 이 자리에서는 방어가 되지 않는다.
+  const safe = options.filter(([value]) => /^[A-Za-z0-9_]+$/.test(String(value)));
+  return `<div class="tabs" role="tablist" aria-label="${esc(id)}">` + safe.map(([value, label]) =>
+    `<button type="button" role="tab" aria-selected="${value === current}" class="${value === current ? 'on' : ''}"` +
+    ` onclick="${handler}('${value}')">${esc(label)}</button>`).join('') + '</div>';
+}
+
+function siSevChip(severity) {
+  const cls = severity === '차단' ? 'bad' : (severity === '주의' ? 'warn' : 'dim');
+  return `<span class="chip ${cls}">${esc(severity)}</span>`;
+}
+
+/* ① 진단 — 드리프트 후보 + 다음 할 일 보드 + 요약 스트립 */
+function renderSiDiagnosis() {
+  if (!lastSi) return;
+  const all = ((lastSi.analytics.windows || {}).all || {}).overall || {};
+  const drift = lastSi.drift || [], board = lastSi.board || [], coverage = lastSi.coverage || {};
+  const drifting = drift.filter(d => d.verdict === 'drift');
+  const blocking = board.filter(b => b.severity === '차단').length;
+  $('grow-strip').innerHTML =
+    cell('종결 에피소드', countDisplay(all.episodes, '건'), true) +
+    cell('드리프트 후보', `<span class="${drifting.length ? 'r' : ''}">${drifting.length}건</span>`, true) +
+    cell('결측·실패', `<span class="${blocking ? 'r' : ''}">${countDisplay(coverage.gap_count, '건')}</span>`) +
+    cell('미종결', countDisplay((lastSi.analytics.open_episodes || {}).count, '건')) +
+    `<div class="cell"><span class="k">기준 시각</span><span class="v sm">${esc(fmtDeskTime(lastSi.cutoff))}</span></div>`;
+
+  const th = lastSi.thresholds || {};
+  const driftRows = drift.map(d => {
+    const verdictCls = d.verdict === 'drift' ? (d.direction === '악화' ? 'chip bad' : 'chip warn') : 'chip dim';
+    return `<tr><td>${esc(d.metric_kr || d.metric)}</td>` +
+      `<td style="text-align:right">${num(d.baseline, 4)}</td>` +
+      `<td style="text-align:right">${num(d.recent, 4)}</td>` +
+      `<td style="text-align:right">${num(d.z, 2)}</td>` +
+      `<td>${d.verdict === 'drift' ? `<span class="${verdictCls}">${esc(d.direction || '')}</span>`
+        : `<span class="chip dim">${esc(d.verdict_kr || d.verdict)}</span>`}</td></tr>`;
+  }).join('');
+  $('si-drift').innerHTML = `
+    <div class="card t2"><h3>드리프트 후보 <span class="note">baseline 대비 ${num(th.sigma, 1)}σ · ${num(th.consecutive_windows, 0)}창 연속 · 창당 최소 ${num(th.min_episodes, 0)}건</span></h3>
+      <div style="overflow-x:auto">${driftRows
+        ? `<table class="zb"><tr><th>지표</th><th style="text-align:right">baseline</th><th style="text-align:right">최근</th><th style="text-align:right">z</th><th>판정</th></tr>${driftRows}</table>`
+        : '<div class="line" style="color:var(--secondary)">지표 없음</div>'}</div>
+      <div class="line" style="color:var(--tertiary);font-size:11px">임계 = ${esc(th.status || '미기재')} 초기값입니다. 후보이지 판정이 아니며 어떤 다이얼도 여기서 바뀌지 않습니다.</div>
+      ${drift.filter(d => d.reason).map(d => `<div class="line" style="color:var(--secondary);font-size:12px">${esc(d.metric_kr || d.metric)} — ${esc(d.reason)}</div>`).join('')}</div>`;
+
+  $('si-board').innerHTML = `
+    <div class="card t2"><h3>다음 할 일 <span class="note">${board.length}건 · 규칙 기반(산문 없음) · 우선순위 = 심각도 × 최신성</span></h3>
+      ${board.length ? board.map(b => `
+        <div class="line">${siSevChip(b.severity)} <b>${esc(b.title)}</b>
+          <span class="chip dim">${esc(b.category)}</span>
+          <span class="chip ${b.owner === '대표님 승인' ? 'warn' : 'dim'}">${esc(b.owner)}</span>
+          <div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(b.evidence)}</div>
+          <div style="color:var(--tertiary);font-size:11px">제안 슬라이스 ${esc(b.suggested_slice)}</div>
+        </div>`).join('')
+        : emptyState('할 일 없음', '드리프트·결측·실험·계획 어느 축에서도 항목이 나오지 않았습니다.', '')}</div>`;
+}
+
+/* ② 성과 분해 — 축 × 창 × basis */
+function renderSiBreakdown() {
+  const body = $('si-breakdown'); if (!body || !lastSi) return;
+  const analytics = lastSi.analytics || {};
+  const window = (analytics.windows || {})[siWindow] || {};
+  const overall = window.overall || {};
+  const rows = (window.groups || {})[siAxis] || [];
+  const axisKr = analytics.axis_kr || {}, basisKr = analytics.basis_kr || {};
+  const axes = (analytics.grouping_keys || []).map(k => [k, axisKr[k] || k]);
+  const bases = (analytics.bases || []).map(b => [b, basisKr[b] || b]);
+
+  const metricCells = (m) => {
+    const ex = (m.excursion || {})[siBasis] || {};
+    return `<td style="text-align:right">${countDisplay(m.episodes)}</td>` +
+      `<td style="text-align:right">${fmtQuote(m.expectancy_cash)}</td>` +
+      `<td style="text-align:right">${fmtR(m.avg_net_r)}</td>` +
+      `<td style="text-align:right">${num(m.profit_factor, 2)}</td>` +
+      `<td style="text-align:right">${m.win_rate == null ? MISSING_DISPLAY : (m.win_rate * 100).toFixed(1) + '%'}</td>` +
+      `<td style="text-align:right">${num((ex.mae_r || {}).p50, 2)}</td>` +
+      `<td style="text-align:right">${num((ex.mfe_r || {}).p50, 2)}</td>` +
+      `<td style="text-align:right">${num(ex.n_measured, 0)}</td>` +
+      `<td style="text-align:right">${num(m.capture_ratio_median, 3)}</td>` +
+      `<td style="text-align:right">${num(m.n_with_capture, 0)}</td>` +
+      `<td style="text-align:right">${fmtQuote(m.fee_cash)}</td>` +
+      `<td style="text-align:right">${fmtQuote(m.funding_cash)}</td>` +
+      `<td style="text-align:right">${num(m.slippage_bps_mean, 2)}</td>` +
+      `<td style="text-align:right">${num(m.avg_hold_minutes, 0)}</td>`;
+  };
+  const head = `<tr><th>${esc(axisKr[siAxis] || siAxis)}</th><th style="text-align:right">표본</th>` +
+    `<th style="text-align:right">기대값</th><th style="text-align:right">평균R</th><th style="text-align:right">손익비</th>` +
+    `<th style="text-align:right">승률</th><th style="text-align:right">MAE p50</th><th style="text-align:right">MFE p50</th>` +
+    `<th style="text-align:right">측정</th><th style="text-align:right">포획률</th><th style="text-align:right">포획n</th>` +
+    `<th style="text-align:right">수수료</th><th style="text-align:right">펀딩</th><th style="text-align:right">슬리피지bp</th>` +
+    `<th style="text-align:right">보유분</th></tr>`;
+  const bodyRows = rows.map(row =>
+    `<tr><td>${esc(row.value_kr || row.value)}</td>${metricCells(row)}</tr>`).join('');
+  const totalRow = `<tr style="border-top:2px solid var(--sep)"><td><b>전체</b></td>${metricCells(overall)}</tr>`;
+
+  const ex = (overall.excursion || {})[siBasis] || {};
+  const open = analytics.open_episodes || {};
+  body.innerHTML = `
+    <div class="card t2"><h3>성과 분해 <span class="note">표본 = 캠페인 에피소드 · 그룹 합계 = 전체 합계</span></h3>
+      ${siSeg('window', [['7d', '7일'], ['30d', '30일'], ['all', '전체']], siWindow, 'setSiWindow')}
+      ${siSeg('axis', axes, siAxis, 'setSiAxis')}
+      ${siSeg('basis', bases, siBasis, 'setSiBasis')}
+      <div style="overflow-x:auto"><table class="zb">${head}${bodyRows}${totalRow}</table></div>
+      <div class="line" style="color:var(--tertiary);font-size:11px">
+        MAE/MFE 기준 = ${esc(basisKr[siBasis] || siBasis)} · 측정 ${num(ex.n_measured, 0)}/${num(ex.n_total, 0)}건${ex.reason ? ' — ' + esc(ex.reason) : ''}</div>
+      ${overall.capture_reason ? `<div class="line" style="color:var(--secondary);font-size:12px">포획률 — ${esc(overall.capture_reason)}</div>` : ''}
+      ${overall.profit_factor_reason ? `<div class="line" style="color:var(--secondary);font-size:12px">손익비 — ${esc(overall.profit_factor_reason)}</div>` : ''}
+      <div class="line" style="color:var(--tertiary);font-size:11px">미종결 ${countDisplay(open.count, '건')}은 우측 절단이라 위 표에 넣지 않았습니다. ${esc(analytics.daily_basis || '')}</div>
+    </div>`;
+}
+
+/* ③ 실험 registry + 자동 변경 금지 정책(고정 표) */
+function renderSiRegistry() {
+  if (!lastSi) return;
+  const reg = lastSi.registry || {};
+  const trialRows = (reg.trials || []).map(t =>
+    `<tr><td style="font-family:var(--mono);font-size:11px">${esc(t.trial_id || '')}</td>` +
+    `<td>${esc(t.hypothesis || MISSING_DISPLAY)}</td>` +
+    `<td>${esc(t.status || MISSING_DISPLAY)}</td>` +
+    `<td>${t.holdout_used ? '사용' : '미사용'}</td>` +
+    `<td>${t.promoted_at ? esc(fmtDeskTime(t.promoted_at)) : MISSING_DISPLAY}</td>` +
+    `<td>${esc(t.rollback_ref || MISSING_DISPLAY)}</td></tr>`).join('');
+  $('si-registry').innerHTML = `
+    <div class="card t2"><h3>실험 registry <span class="note">trial ${countDisplay(reg.trial_count, '건')} · 홀드아웃 사용 ${countDisplay(reg.holdout_used_count, '건')}</span></h3>
+      ${trialRows ? `<div style="overflow-x:auto"><table class="zb"><tr><th>trial</th><th>가설</th><th>상태</th><th>홀드아웃</th><th>승격</th><th>롤백</th></tr>${trialRows}</table></div>`
+        : `<div class="line" style="color:var(--secondary)">${esc(reg.reason || 'trial 표본 없음')}</div>`}
+      <div class="line"><span class="chip ${reg.graduation_pending ? 'warn' : 'dim'}">졸업 승인 대기 ${num(reg.graduation_pending, 0)}건</span>
+        <span style="color:var(--tertiary);font-size:11px;margin-left:6px">${esc(reg.approval_note || '')}</span></div>
+      <div class="line" style="color:var(--tertiary);font-size:11px">승인 경로 ${esc(reg.approval_route || '')} — 이 화면은 새 승인 경로를 만들지 않습니다.</div></div>`;
+
+  const forbidden = (reg.auto_change_forbidden || []).map(r =>
+    `<tr><td>${esc(r.item)}</td><td>${esc(r.detail)}</td></tr>`).join('');
+  const allowed = (reg.auto_change_allowed_with_budget || []).map(r =>
+    `<tr><td>${esc(r.item)}</td><td>${esc(r.budget)}</td><td>${esc(r.state)}</td></tr>`).join('');
+  $('si-policy').innerHTML = `
+    <div class="card t2"><h3>자동 변경 금지 <span class="note">평가모형을 자가발전이 바꾸면 자기 성과를 스스로 올릴 수 있습니다</span></h3>
+      <div style="overflow-x:auto"><table class="zb"><tr><th>항목</th><th>대상</th></tr>${forbidden}</table></div></div>
+    <div class="card t3"><h3>예산 안에서 제안 가능</h3>
+      <div style="overflow-x:auto"><table class="zb"><tr><th>항목</th><th>예산</th><th>상태</th></tr>${allowed}</table></div>
+      <div class="line" style="color:var(--tertiary);font-size:11px">승격 전까지는 전부 제안입니다 — 봉인(acceptance)과 졸업 승인을 통과해야 반영됩니다.</div></div>`;
+}
+
 async function loadGrow() {
+  loadSelfImprovement();
   try {
     const r = await deskFetch('/api/insights'); const j = await r.json();
     if (!j.available) { dataFail('grow-left', '자가발전 진단', 'loadGrow'); return; }
     const ins = j.insights || [];
     const nWarn = ins.filter(x => x.severity === '주의').length;
     const nSug = ins.filter(x => x.severity === '제안').length;
-    $('grow-strip').innerHTML =
-      cell('주의', `<span class="${nWarn ? 'r' : ''}">${nWarn}건</span>`, true) +
-      cell('제안', `${nSug}건`, true) +
-      cell('정보', ins.filter(x => x.severity === '정보').length + '건') +
-      `<div class="cell"><span class="k">성격</span><span class="v sm">${esc(j.note || '')}</span></div>`;
+    // 상단 스트립은 U7 진단(renderSiDiagnosis)이 소유한다 — 같은 칸에 두 소비자가 쓰면
+    // 나중에 끝난 fetch 가 앞의 사실을 덮어써 화면이 원장과 달라진다.
+    const insCount = `주의 ${nWarn} · 제안 ${nSug} · 정보 ${ins.filter(x => x.severity === '정보').length}`;
     const sevChip = (s) => s === '주의' ? '<span class="chip bad">주의</span>'
       : (s === '제안' ? '<span class="chip warn">제안</span>' : '<span class="chip dim">정보</span>');
-    $('grow-left').innerHTML = ins.length ? ins.map(x => `
+    $('grow-left').innerHTML = `<div class="card t3"><h3>규칙 진단 <span class="note">${esc(insCount)} · ${esc(j.note || '')}</span></h3></div>`
+      + (ins.length ? ins.map(x => `
       <div class="card">
         <h3>${sevChip(x.severity)} <span style="color:var(--label);font-size:13px">${esc(x.title)}</span></h3>
         <div class="line"><span style="color:var(--tertiary)">근거</span> — ${esc(x.evidence)}</div>
@@ -5845,7 +6037,7 @@ async function loadGrow() {
         ${(x.dials || []).length ? `<div class="line" style="border-top:1px solid var(--sep)">
           <span style="color:var(--tertiary)">다이얼</span> — ${x.dials.map(d => `<span class="chip" style="font-family:var(--mono);font-size:11px">${esc(d)}</span>`).join(' ')}</div>` : ''}
       </div>`).join('')
-      : emptyState('진단 없음', '봇이 돌며 표본이 쌓이면 규칙 기반 제안이 여기에 나타납니다.', '');
+      : emptyState('진단 없음', '봇이 돌며 표본이 쌓이면 규칙 기반 제안이 여기에 나타납니다.', ''));
     const st = (j.strategies || []).map(s0 =>
       `<tr><td style="font-family:var(--mono);font-size:11px">${esc(s0.engine)}</td><td>${esc(s0.n)}건${s0.low_sample ? '<span style="color:var(--tertiary)">·부족</span>' : ''}</td>` +
       `<td>${esc(s0.win_pct)}%</td><td>${fmtR(s0.net_r)}</td></tr>`).join('');

@@ -144,6 +144,19 @@ def contract_server(monkeypatch, tmp_path):
     monkeypatch.setattr(desk_data, "llm_review_panel", lambda: {
         "available": True, "reviews": {}, "manage_shadow": {}, "read_errors": [],
     })
+    monkeypatch.setattr(desk_data, "self_improvement_payload", lambda: {
+        "available": True,
+        "schema_version": "desk.self-improvement.v1",
+        "analytics": {},
+        "drift": [],
+        "board": [],
+        "registry": {},
+        "coverage": {},
+        "drift_thresholds": {},
+        "generated_at": None,
+        "cutoff": None,
+        "errors": {},
+    })
     monkeypatch.setattr(desk_data, "replay_entries", lambda: [])
     monkeypatch.setattr(
         desk_data,
@@ -265,7 +278,7 @@ def _contracts() -> dict[str, dict[str, list[str]]]:
         'watch': [('fillWatch','j','/api/observe')],
         'trade': [('renderStatus','s','/api/status'), ('loadTrade','j','/api/trade'), ('loadPerf','j','/api/overview')],
         'btest': [('loadBtest','setup','/api/replay/setup'), ('loadBtest','j','/api/bundle_drafts'), ('btLoadEntries','j','/api/replay/entries')],
-        'grow': [('loadRoster','j','/api/roster'), ('loadGraduation','j','/api/graduation'), ('loadGrow','j','/api/insights'), ('loadLlmReviews','j','/api/llm/reviews')],
+        'grow': [('loadRoster','j','/api/roster'), ('loadGraduation','j','/api/graduation'), ('loadGrow','j','/api/insights'), ('loadLlmReviews','j','/api/llm/reviews'), ('loadSelfImprovement','j','/api/self_improvement')],
     }
     return {screen: {route: sorted(_read_keys(source, function, variable))
                      for function, variable, route in rows}

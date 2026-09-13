@@ -8913,3 +8913,127 @@ def llm_context_cached(reader, *, token_budget: int | None = None) -> dict:
         f"llm_context:{budget}", _CONTEXT_TTL, lambda: llm_context(reader, token_budget=budget)
     ) or {"schema_version": CONTEXT_SCHEMA_VERSION, "sections": {},
           "reason": _cached_reason(f"llm_context:{budget}") or "컨텍스트 조립 실패"}
+
+
+# ── U7 자가발전 — 섀도우 매매 분석 + 드리프트 + 실험 registry + 할 일 보드 ──────────────
+
+_SELF_IMPROVEMENT_TTL = 30.0
+#: trial 원장은 오프라인 replay CLI 가 ``--trial-ledger`` 로 받는 경로다(런타임 고정 파일명
+#: 없음). 이 자리에 있으면 읽고, 없으면 registry 가 사유를 그대로 보여준다.
+_TRIALS_DB = PROJECT_ROOT / "data" / "replay" / "trials.sqlite3"
+_PLAN_PATH = PROJECT_ROOT / "01_flow_V3" / "PLAN.md"
+
+#: 축 코드 → 한글. 사전에 없는 코드는 **원문 그대로** 내보낸다(라벨 미등록이 숨김 사유가
+#: 되지 않는다 — ``_reason_kr`` 과 같은 규칙).
+SELF_IMPROVEMENT_AXIS_KR = {
+    "family": "엣지 패밀리",
+    "strategy_id": "전략",
+    "symbol": "심볼",
+    "side": "방향",
+    "regime": "레짐",
+    "style": "스타일",
+    "scenario_kind": "시나리오 종류",
+    "layer_role": "레이어 역할",
+    "session_bucket": "세션 구간",
+    "policy_version": "정책 버전",
+}
+
+#: 드리프트 지표 코드 → 한글.
+SELF_IMPROVEMENT_METRIC_KR = {
+    "expectancy_cash": "기대값(현금)",
+    "avg_net_r": "평균 순-R",
+    "win_rate": "승률",
+    "funding_cost_share": "펀딩/승인위험",
+    "invalidation_rate": "무효화 청산 비율",
+    "fee_share": "수수료/승인위험",
+}
+
+#: MAE/MFE basis 코드 → 한글. 두 basis 는 부호 규약도 표본 밀도도 달라 섞지 않는다.
+SELF_IMPROVEMENT_BASIS_KR = {
+    "decision_samples_entry_r": "관리 결정 표본 (EntryR)",
+    "mark_path_entry_r": "마크 경로 (EntryR)",
+}
+
+#: 드리프트 판정 코드 → 한글.
+SELF_IMPROVEMENT_VERDICT_KR = {
+    "drift": "드리프트",
+    "stable": "안정",
+    "insufficient_sample": "표본 부족",
+    "sigma_undefined": "σ 추정 불가",
+}
+
+
+def _self_improvement_value_kr(axis: str, value):
+    """그룹 값의 한글 표기 — 기존 사전 재사용, 없으면 원문 그대로."""
+    if axis == "family":
+        return _FAMILY_KR.get(value, value)
+    if axis == "regime":
+        return REGIME_KR.get(value, value)
+    if axis == "style":
+        return _STYLE_KR.get(value, value)
+    if axis == "strategy_id":
+        return _WEAPON_KR.get(value, value)
+    if axis == "side":
+        return {"long": "롱", "short": "숏"}.get(value, value)
+    return value
+
+
+def _self_improvement_labels(payload: dict) -> dict:
+    """축·지표·basis 코드에 한글 라벨을 **덧붙인다**(원본 코드는 그대로 남긴다)."""
+    for verdict in payload.get("drift") or ():
+        verdict["metric_kr"] = SELF_IMPROVEMENT_METRIC_KR.get(
+            verdict.get("metric"), verdict.get("metric")
+        )
+        verdict["verdict_kr"] = SELF_IMPROVEMENT_VERDICT_KR.get(
+            verdict.get("verdict"), verdict.get("verdict")
+        )
+    analytics = payload.get("analytics") or {}
+    analytics["axis_kr"] = dict(SELF_IMPROVEMENT_AXIS_KR)
+    analytics["basis_kr"] = dict(SELF_IMPROVEMENT_BASIS_KR)
+    for window in (analytics.get("windows") or {}).values():
+        for key, rows in (window.get("groups") or {}).items():
+            for row in rows:
+                row["value_kr"] = _self_improvement_value_kr(key, row.get("value"))
+    return payload
+
+
+def self_improvement_payload() -> dict:
+    """``/api/self_improvement`` — 섀도우 분석·드리프트·실험 registry·할 일 보드.
+
+    읽기 전용이다. 이 경로에는 mutation 이 없고, 승격은 기존 ``/api/graduation_apply``
+    승인 경로 하나뿐이다(중복 생성 금지).
+    """
+    from dashboard import shadow_analytics
+    from dashboard.crypto_reader import (
+        _v3_learning_db_path,
+        _v3_risk_decisions_db_path,
+        _v3_runtime_db_path,
+    )
+
+    def produce() -> dict:
+        proposals = (graduation_queue() or {}).get("proposals") or []
+        payload = shadow_analytics.self_improvement_read_model(
+            learning_db=_v3_learning_db_path(),
+            runtime_db=_v3_runtime_db_path(),
+            risk_db=_v3_risk_decisions_db_path(),
+            trials_db=_TRIALS_DB,
+            plan_path=_PLAN_PATH,
+            graduation_proposals=proposals,
+        )
+        return _self_improvement_labels(payload)
+
+    payload = _cached("self_improvement", _SELF_IMPROVEMENT_TTL, produce)
+    if payload is None:
+        return {
+            "schema_version": shadow_analytics.SCHEMA_VERSION,
+            "available": False,
+            "reason": _cached_reason("self_improvement") or "자가발전 read model 생성 실패",
+            "analytics": {},
+            "drift": [],
+            "registry": {},
+            "coverage": {"gaps": [], "gap_count": None},
+            "board": [],
+            "generated_at": None,
+            "cutoff": None,
+        }
+    return payload
