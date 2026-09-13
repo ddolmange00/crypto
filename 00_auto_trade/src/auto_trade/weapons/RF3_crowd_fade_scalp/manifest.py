@@ -36,7 +36,10 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     FieldValueKind,
     GapPolicy,
     OrganRequirement,
@@ -81,6 +84,13 @@ _POSITIONING_FRESHNESS = dict(
 
 SPEC = StrategySpec(
     strategy_id="RF3_crowd_fade_scalp",
+    family_id=FamilyId.CROWDING_FADE,
+    variant_id="CROWD_SMART_DIVERGENCE",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="NONE",
+    trigger_type="DIVERGENCE_REVERSAL",
+    legacy_strategy_id="RF3_crowd_fade_scalp",
     label="Crowd<->smart-money divergence fade scalp (robust-z extreme + taker flip)",
     family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
     variant="crowd_top_divergence_fade",

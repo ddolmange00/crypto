@@ -23,7 +23,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     FieldValueKind,
     GapPolicy,
     StrategyFamily,
@@ -46,6 +49,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="RF6_lsr_flat_funding_scalp",
+    family_id=FamilyId.CROWDING_FADE,
+    variant_id="LSR_EXTREME",
+    evidence_role=EvidenceRole.CONTEXT,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="NONE",
+    trigger_type="NONE",
+    legacy_strategy_id="RF6_lsr_flat_funding_scalp",
     label="LSR crowd-extreme fade scalp (extracted funding-flat +EV pocket)",
     family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
     variant="lsr_flat_funding",

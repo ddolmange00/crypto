@@ -55,7 +55,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -74,6 +77,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="R_gex_reversal_scalp",
+    family_id=FamilyId.VALUE_REVERSION,
+    variant_id="OPTION_PIN",
+    evidence_role=EvidenceRole.TARGET,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="OPTION_PIN",
+    trigger_type="NONE",
+    legacy_strategy_id="R_gex_reversal_scalp",
     label="Expiry max-pain fade (sign-free options positioning)",
     family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
     variant="gex_expiry_pin_fade",

@@ -1,5 +1,7 @@
 # S2′ — 시나리오가 2차진입 정책을 선언하고, 진입 RR 이 그것을 반영한다 (astra 구현 브리프)
 
+> **APPROVED-BY-대표님 2026-09-14 (PRINCIPLES §2 ① 브리핑·승인 단계는 lead 가 이미 마쳤다). 브리핑을 다시 내거나 승인을 묻지 말고 즉시 구현하라. 비대화식 실행이라 질문하면 그대로 종료된다. 판단이 갈리는 지점은 보고서 [남은 위험] 에 적고 진행한다.**
+
 You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the files listed. Minimal diff. Do not commit.
 
 ## 대표님 규칙 (2026-09-14 확정)
@@ -31,4 +33,4 @@ You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the fil
 `pipeline/results/session_20260913_upgrade_bundle/research/S2_report.md`: `[무기별 second_entry 값 + 근거 1줄] [선언→관리 배선 설명(어느 seam)] [캠페인 RR 산식·digest 호환] [변경 파일:함수] [테스트 명령 + 요약 줄 원문] [남은 위험]`. 커밋 금지.
 
 ## 금지
-새 파일·새 모듈·`risk/` 의 다른 게이트·07 실행·킬스위치·스탑 기하·무기별 새 상수·전역/env 다이얼·테스트 양산·전체 스위트.
+새 파일(**보고서 `S2_report.md` 1개만 예외**)·새 모듈·`risk/` 의 다른 게이트·07 실행·킬스위치·스탑 기하·무기별 새 상수·전역/env 다이얼·테스트 양산·전체 스위트.

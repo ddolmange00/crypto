@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -24,6 +27,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="B_breakout_day",
+    family_id=FamilyId.BREAKOUT_ACCEPTANCE,
+    variant_id="GENERIC_ACCEPT_RETEST",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.DAY,
+    location_type="STRUCTURE",
+    trigger_type="ACCEPT_RETEST",
+    legacy_strategy_id="B_breakout_day",
     label="Accepted breakout retest",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="breakout_acceptance",

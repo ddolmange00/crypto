@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -25,6 +28,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="L3_trendline_bounce_day",
+    family_id=FamilyId.TREND_RESUME,
+    variant_id="TRENDLINE_RETEST",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.DAY,
+    location_type="TRENDLINE",
+    trigger_type="CLOSE_RECLAIM",
+    legacy_strategy_id="L3_trendline_bounce_day",
     label="Projected trendline bounce and retest",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="trendline_bounce",

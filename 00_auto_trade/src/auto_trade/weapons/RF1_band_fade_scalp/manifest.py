@@ -8,7 +8,10 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     OrganCutoffPolicy,
     OrganRequirement,
@@ -38,6 +41,13 @@ _M15_REQUIRED_BARS = max(_KELTNER_EMA_BARS, wilder_adx_lookback(14) + 1)
 
 SPEC = StrategySpec(
     strategy_id="RF1_band_fade_scalp",
+    family_id=FamilyId.VALUE_REVERSION,
+    variant_id="KELTNER_VWAP",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="BAND",
+    trigger_type="BAND_REENTRY",
+    legacy_strategy_id="RF1_band_fade_scalp",
     label="Range band-fade scalp (Keltner/RSI re-entry + VWAP sigma reversion)",
     family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
     variant="keltner_vwap_band_fade",

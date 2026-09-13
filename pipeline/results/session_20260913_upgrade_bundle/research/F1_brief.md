@@ -1,15 +1,17 @@
 # F1 — 전략 패밀리 1단계: 메타데이터만 추가, 동작 변경 0 (sol 구현 브리프)
 
+> **APPROVED-BY-대표님 2026-09-14 (PRINCIPLES §2 ① 브리핑·승인 단계는 lead 가 이미 마쳤다). 브리핑을 다시 내거나 승인을 묻지 말고 즉시 구현하라. 비대화식 실행이라 질문하면 그대로 종료된다. 판단이 갈리는 지점은 보고서 [남은 위험] 에 적고 진행한다.**
+
 You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the files listed. Minimal diff. Do not commit. **주문·판정 동작은 1비트도 바꾸지 않는다.**
 
 ## 대표님 결정 (2026-09-14)
 19 전략을 삭제하지 않고 `5 패밀리 × variant × evidence_role` 로 재정의한다. 1단계 = 메타데이터 도입만. 핵심: "각 패밀리와 진입별로 특화된 시나리오 → 시나리오에 맞는 포지션관리"가 매끄럽게 이어져야 하므로, 이 메타데이터는 이후 시나리오·관리 층이 읽는 **키**가 된다.
 
 ## 읽을 파일
-- `00_auto_trade/src/auto_trade/strategy/manifest.py` — `WeaponManifest`, `StrategySpec`, `StrategyState`(무기 manifest 가 `state=` 를 두는 그 dataclass 에 필드를 추가한다).
+- `00_auto_trade/src/auto_trade/strategy/spec.py` — `StrategySpec`(무기 manifest 가 `state=` 를 두는 그 dataclass — **여기에 필드를 추가**) · `strategy/manifest.py` — `WeaponManifest`(읽기).
 - `00_auto_trade/src/auto_trade/weapons/*/manifest.py` (19개) — 각 무기의 spec 선언 위치.
 - `tests/auto_trade/strategy/test_passive_observe_roster.py` — 로스터 전수 계약 테스트 패턴(여기에 1개 추가).
-- 성과·깔때기 집계 키: `00_auto_trade/src/auto_trade/learn/attribution.py`(전략별 성과 집계 키 위치만 grep `strategy_id`), `infra/scan_dispositions*.py`(grep `strategy_id` — 깔때기 원장). **읽기만** 하고 이번엔 키를 바꾸지 않는다 — 보고에 "family/variant 키를 실을 자리"를 file:line 으로 적는다.
+- 성과·깔때기 집계 키: `00_auto_trade/src/auto_trade/learn/attribution.py`(전략별 성과 집계 키 위치만 grep `strategy_id`), `00_auto_trade/src/auto_trade/learn/scan_disposition.py`(grep `strategy_id` — 깔때기 원장). **읽기만** 하고 이번엔 키를 바꾸지 않는다 — 보고에 "family/variant 키를 실을 자리"를 file:line 으로 적는다.
 
 ## 추가할 필드 (StrategySpec — 전부 필수, 기본값 없음 → 19개 모두 채워야 부팅)
 ```
@@ -54,4 +56,4 @@ legacy_strategy_id: str        # = 현재 strategy_id (불변 참조)
 `pipeline/results/session_20260913_upgrade_bundle/research/F1_report.md`: `[변경 파일:함수] [성과·깔때기 원장에 family/variant 키를 실을 자리 file:line] [테스트 명령 + 요약 줄 원문] [남은 위험]`.
 
 ## 금지
-동작 변경·전략 삭제·state 변경·새 파일·새 테이블·테스트 양산·전체 스위트.
+동작 변경·전략 삭제·state 변경·새 파일(**보고서 `F1_report.md` 1개만 예외**)·새 테이블·테스트 양산·전체 스위트.

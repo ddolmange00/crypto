@@ -25,7 +25,10 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     FieldValueKind,
     GapPolicy,
     OrganRequirement,
@@ -71,6 +74,13 @@ _LOOKBACK_4H = max(
 
 SPEC = StrategySpec(
     strategy_id="A6_breakdown_short_swing",
+    family_id=FamilyId.TREND_RESUME,
+    variant_id="EMA_REJECTION_RESUME",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SWING,
+    location_type="EMA20",
+    trigger_type="REJECTION_BREAK",
+    legacy_strategy_id="A6_breakdown_short_swing",
     label="Direction-symmetric EMA pullback rejection and continuation",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="breakdown_short_structure",

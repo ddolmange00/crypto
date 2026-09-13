@@ -1,5 +1,7 @@
 # I1 — 관리 레인 틱 비용 절감 (opus 구현 브리프, 구 U17 갱신판)
 
+> **APPROVED-BY-대표님 2026-09-14 (PRINCIPLES §2 ① 브리핑·승인 단계는 lead 가 이미 마쳤다). 브리핑을 다시 내거나 승인을 묻지 말고 즉시 구현하라. 비대화식 실행이라 질문하면 그대로 종료된다. 판단이 갈리는 지점은 보고서 [남은 위험] 에 적고 진행한다.**
+
 ## 0. 역할·규율
 - opus 일꾼(성능·저장소 계층). 커밋 금지. 산출 = worktree 변경 + `pipeline/results/session_20260913_upgrade_bundle/research/I1_report.md`(전/후 수치 필수).
 - 테스트는 변경 모듈 1회만, 명령 앞에 `C:/Users/ddolm/orca/crypto/.venv-win/Scripts/python.exe C:/pt/lowprio.py -- <python> -m pytest -o addopts= -q <파일들> --basetemp=C:/pt/wt_i1/.pt`. 라이브 store 는 `?mode=ro` 만. 봇 프로세스 불가침(py-spy 는 `--nonblocking` 읽기만, 40 s 1회).

@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -24,6 +27,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="L4_scalp3m_mr_scalp",
+    family_id=FamilyId.VALUE_REVERSION,
+    variant_id="BOLLINGER_3M",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="BAND",
+    trigger_type="BAND_REENTRY",
+    legacy_strategy_id="L4_scalp3m_mr_scalp",
     label="Native 3m closed-rejection mean reversion",
     family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
     variant="scalp3m_band_rejection",

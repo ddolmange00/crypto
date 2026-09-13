@@ -5,7 +5,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -19,6 +22,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="S_sweep_reversal_swing",
+    family_id=FamilyId.FAILED_AUCTION_RECLAIM,
+    variant_id="RANGE_EDGE_SWEEP",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SWING,
+    location_type="RANGE_EDGE",
+    trigger_type="SWEEP_RECLAIM",
+    legacy_strategy_id="S_sweep_reversal_swing",
     label="Range liquidity sweep reversal",
     family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
     variant="liquidity_sweep_reclaim",

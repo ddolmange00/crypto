@@ -8,7 +8,10 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     OrganCutoffPolicy,
     OrganRequirement,
@@ -43,6 +46,13 @@ _H1_EMA_BARS = ema_lookback(_EMA_SLOW_1H)
 
 SPEC = StrategySpec(
     strategy_id="A5_htf_day_pullback",
+    family_id=FamilyId.TREND_RESUME,
+    variant_id="EMA_PULLBACK_BREAK",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.DAY,
+    location_type="EMA20",
+    trigger_type="PREVIOUS_BAR_BREAK",
+    legacy_strategy_id="A5_htf_day_pullback",
     label="HTF-aligned 15m pullback continuation (day)",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="htf_day_pullback",

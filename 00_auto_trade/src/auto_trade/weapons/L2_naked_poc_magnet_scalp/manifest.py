@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -20,6 +23,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="L2_naked_poc_magnet_scalp",
+    family_id=FamilyId.VALUE_REVERSION,
+    variant_id="POC_MAGNET",
+    evidence_role=EvidenceRole.TARGET,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="POC",
+    trigger_type="NONE",
+    legacy_strategy_id="L2_naked_poc_magnet_scalp",
     label="Untouched UTC-session POC magnet",
     family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
     variant="naked_poc_magnet",

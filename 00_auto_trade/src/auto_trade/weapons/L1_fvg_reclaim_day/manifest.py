@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -24,6 +27,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="L1_fvg_reclaim_day",
+    family_id=FamilyId.FAILED_AUCTION_RECLAIM,
+    variant_id="FVG_RECLAIM",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.DAY,
+    location_type="FVG_EDGE",
+    trigger_type="SWEEP_RECLAIM",
+    legacy_strategy_id="L1_fvg_reclaim_day",
     label="Closed-candle FVG reclaim",
     family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
     variant="fvg_reclaim",

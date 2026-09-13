@@ -14,7 +14,10 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     OrganRequirement,
     StrategyFamily,
@@ -29,6 +32,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="BM1_momentum_burst_scalp",
+    family_id=FamilyId.BREAKOUT_ACCEPTANCE,
+    variant_id="MOMENTUM_IMPULSE",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="NONE",
+    trigger_type="IMPULSE",
+    legacy_strategy_id="BM1_momentum_burst_scalp",
     label="Controlled M15 momentum impulse",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="momentum_burst_flow",

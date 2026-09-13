@@ -44,6 +44,27 @@ class StrategyState(str, Enum):
         return self is StrategyState.ACTIVE
 
 
+class FamilyId(str, Enum):
+    TREND_RESUME = "trend_resume"
+    BREAKOUT_ACCEPTANCE = "breakout_acceptance"
+    FAILED_AUCTION_RECLAIM = "failed_auction_reclaim"
+    VALUE_REVERSION = "value_reversion"
+    CROWDING_FADE = "crowding_fade"
+
+
+class EvidenceRole(str, Enum):
+    EXECUTABLE = "executable"
+    CONTEXT = "context"
+    LOCATION = "location"
+    TARGET = "target"
+
+
+class ExecutionProfile(str, Enum):
+    SCALP = "scalp"
+    DAY = "day"
+    SWING = "swing"
+
+
 class GapPolicy(str, Enum):
     REJECT = "reject"
     ALLOW = "allow"
@@ -362,6 +383,13 @@ class StrategySpec:
     blueprint_id: str
     required_evidence: frozenset[EvidenceGroup]
     state: StrategyState
+    family_id: FamilyId
+    variant_id: str
+    evidence_role: EvidenceRole
+    execution_profile: ExecutionProfile
+    location_type: str
+    trigger_type: str
+    legacy_strategy_id: str
     parameters: Mapping[str, float] = field(default_factory=dict)
     supported_sides: frozenset[Side] = field(
         default_factory=lambda: frozenset({Side.LONG, Side.SHORT})
@@ -388,12 +416,23 @@ class StrategySpec:
     evidence_ref: str = ""
 
     def __post_init__(self) -> None:
+        for name, enum_type in (
+            ("family_id", FamilyId),
+            ("evidence_role", EvidenceRole),
+            ("execution_profile", ExecutionProfile),
+        ):
+            if not isinstance(getattr(self, name), enum_type):
+                raise ValueError(f"{name} must be a {enum_type.__name__}")
         for name in (
             "strategy_id",
             "label",
             "family",
             "style",
             "blueprint_id",
+            "variant_id",
+            "location_type",
+            "trigger_type",
+            "legacy_strategy_id",
             "variant",
             "mechanism",
         ):
@@ -515,7 +554,10 @@ class StrategySpec:
 __all__ = [
     "CandleRequirement",
     "DerivedOrgan",
+    "EvidenceRole",
     "EvidenceStatus",
+    "ExecutionProfile",
+    "FamilyId",
     "FieldValueKind",
     "GapPolicy",
     "MacroRequirement",

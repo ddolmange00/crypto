@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -33,6 +36,13 @@ from auto_trade.weapons.C1_topping_reversal_swing.evaluators import (
 
 SPEC = StrategySpec(
     strategy_id="C1_topping_reversal_swing",
+    family_id=FamilyId.BREAKOUT_ACCEPTANCE,
+    variant_id="REVERSAL_PATTERN_BREAK",
+    evidence_role=EvidenceRole.CONTEXT,
+    execution_profile=ExecutionProfile.SWING,
+    location_type="STRUCTURE",
+    trigger_type="NONE",
+    legacy_strategy_id="C1_topping_reversal_swing",
     label="Direction-symmetric reversal chart patterns",
     family=StrategyFamily.STRUCTURE_RECLAIM_FAILED_BREAK,
     variant="reversal_pattern_retest",

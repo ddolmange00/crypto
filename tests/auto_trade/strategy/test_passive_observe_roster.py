@@ -26,7 +26,7 @@ from auto_trade.strategy.detector import DetectionContext
 from auto_trade.strategy.evaluator import StrategyEvaluator
 from auto_trade.strategy.manifest import validate_arsenal, validate_weapon
 from auto_trade.strategy.models import Side
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.strategy.spec import EvidenceRole, ExecutionProfile, FamilyId, StrategyState
 from tests.auto_trade.scenario.test_materializer import (
     NOW,
     _book as _scenario_book,
@@ -97,6 +97,32 @@ def test_roster_split_is_exact_and_covers_every_weapon_folder() -> None:
     assert {spec.strategy_id for spec in registry.entering_specs} == ACTIVE_IDS
     assert {spec.strategy_id for spec in registry.passive_specs} == PASSIVE_IDS
     assert registry.disabled_specs == ()
+
+
+def test_family_metadata_is_complete_and_only_executable_specs_are_active() -> None:
+    registry = assembly().strategy_registry
+    specs = registry.active_specs
+
+    assert len(specs) == 19
+    assert {spec.strategy_id for spec in specs} == ACTIVE_IDS | PASSIVE_IDS
+    for spec in specs:
+        assert isinstance(spec.family_id, FamilyId)
+        assert isinstance(spec.evidence_role, EvidenceRole)
+        assert isinstance(spec.execution_profile, ExecutionProfile)
+        for field_name in (
+            "variant_id",
+            "location_type",
+            "trigger_type",
+            "legacy_strategy_id",
+        ):
+            value = getattr(spec, field_name)
+            assert isinstance(value, str) and value.strip()
+        assert spec.legacy_strategy_id == spec.strategy_id
+
+    assert all(
+        spec.evidence_role is EvidenceRole.EXECUTABLE
+        for spec in registry.entering_specs
+    )
 
 
 def test_active_specs_is_the_observed_roster_not_the_entering_roster() -> None:

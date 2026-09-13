@@ -11,7 +11,10 @@ from auto_trade.strategy.models import EvidenceGroup
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     OrganRequirement,
     StrategyFamily,
@@ -37,6 +40,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="BM2_vol_contraction_scalp",
+    family_id=FamilyId.BREAKOUT_ACCEPTANCE,
+    variant_id="SQUEEZE_RELEASE",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="BAND",
+    trigger_type="SQUEEZE_RELEASE",
+    legacy_strategy_id="BM2_vol_contraction_scalp",
     label="Bollinger squeeze breakout scalp",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="vol_contraction_flow",

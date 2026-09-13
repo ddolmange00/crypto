@@ -6,7 +6,10 @@ from auto_trade.strategy.manifest import WeaponManifest
 from auto_trade.strategy.models import EvidenceGroup, Side
 from auto_trade.strategy.spec import (
     CandleRequirement,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     StrategyFamily,
     StrategySpec,
@@ -33,6 +36,13 @@ from auto_trade.weapons.C2_bear_continuation_swing.evaluators import (
 
 SPEC = StrategySpec(
     strategy_id="C2_bear_continuation_swing",
+    family_id=FamilyId.TREND_RESUME,
+    variant_id="CONTINUATION_PATTERN",
+    evidence_role=EvidenceRole.CONTEXT,
+    execution_profile=ExecutionProfile.SWING,
+    location_type="STRUCTURE",
+    trigger_type="NONE",
+    legacy_strategy_id="C2_bear_continuation_swing",
     label="Direction-symmetric continuation chart patterns",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="continuation_pattern_retest",

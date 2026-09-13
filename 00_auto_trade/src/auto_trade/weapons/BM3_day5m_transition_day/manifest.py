@@ -7,7 +7,10 @@ from auto_trade.strategy.pattern_primitives import supertrend_lookback, wilder_l
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     OrganRequirement,
     StrategyFamily,
@@ -31,6 +34,13 @@ from .evaluators import INVALIDATION_EVALUATORS, TRIGGER_EVALUATORS
 
 SPEC = StrategySpec(
     strategy_id="BM3_day5m_transition_day",
+    family_id=FamilyId.BREAKOUT_ACCEPTANCE,
+    variant_id="REGIME_TRANSITION",
+    evidence_role=EvidenceRole.CONTEXT,
+    execution_profile=ExecutionProfile.DAY,
+    location_type="NONE",
+    trigger_type="NONE",
+    legacy_strategy_id="BM3_day5m_transition_day",
     label="5m Supertrend transition (day)",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="supertrend_flip_flow",

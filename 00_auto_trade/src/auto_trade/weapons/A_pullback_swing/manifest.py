@@ -12,7 +12,10 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     GapPolicy,
     OrganRequirement,
     StrategyFamily,
@@ -34,6 +37,13 @@ _TREND_SLOW_EMA_BARS = ema_lookback(_TREND_SLOW_EMA)
 
 SPEC = StrategySpec(
     strategy_id="A_pullback_swing",
+    family_id=FamilyId.TREND_RESUME,
+    variant_id="STRUCTURE_RECLAIM",
+    evidence_role=EvidenceRole.EXECUTABLE,
+    execution_profile=ExecutionProfile.SWING,
+    location_type="STRUCTURE",
+    trigger_type="CLOSE_RECLAIM",
+    legacy_strategy_id="A_pullback_swing",
     label="Trend pullback swing",
     family=StrategyFamily.TREND_CONTINUATION_EXPANSION,
     variant="pullback_structure",

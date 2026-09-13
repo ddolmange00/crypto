@@ -1,5 +1,7 @@
 # S3 — 매매 근거 자동기록: 관리 abstain 사유를 원장에 남겨 LLM 이 읽게 한다 (sol 구현 브리프)
 
+> **APPROVED-BY-대표님 2026-09-14 (PRINCIPLES §2 ① 브리핑·승인 단계는 lead 가 이미 마쳤다). 브리핑을 다시 내거나 승인을 묻지 말고 즉시 구현하라. 비대화식 실행이라 질문하면 그대로 종료된다. 판단이 갈리는 지점은 보고서 [남은 위험] 에 적고 진행한다.**
+
 You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the files listed. Minimal diff. Do not commit.
 
 ## 대표님 규칙
@@ -20,4 +22,4 @@ You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the fil
 `pipeline/results/session_20260913_upgrade_bundle/research/S3_report.md`: `[변경 파일:함수] [digest 호환 근거] [테스트 명령 + 요약 줄 원문] [남은 위험]`.
 
 ## 금지
-새 파일·새 테이블·스키마 마이그레이션·관리 판정 로직 변경·로그 형식 변경·테스트 양산·전체 스위트.
+새 파일(**보고서 `S3_report.md` 1개만 예외**)·새 테이블·스키마 마이그레이션·관리 판정 로직 변경·로그 형식 변경·테스트 양산·전체 스위트.

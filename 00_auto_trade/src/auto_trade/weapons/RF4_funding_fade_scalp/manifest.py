@@ -23,7 +23,10 @@ from auto_trade.strategy.primitives import ema_lookback
 from auto_trade.strategy.spec import (
     CandleRequirement,
     DerivedOrgan,
+    EvidenceRole,
     EvidenceStatus,
+    ExecutionProfile,
+    FamilyId,
     FieldValueKind,
     GapPolicy,
     OrganRequirement,
@@ -53,6 +56,13 @@ _H1_EMA_BARS = ema_lookback(_EMA_SLOW_PERIOD)
 
 SPEC = StrategySpec(
     strategy_id="RF4_funding_fade_scalp",
+    family_id=FamilyId.CROWDING_FADE,
+    variant_id="FUNDING_EXTREME",
+    evidence_role=EvidenceRole.CONTEXT,
+    execution_profile=ExecutionProfile.SCALP,
+    location_type="NONE",
+    trigger_type="NONE",
+    legacy_strategy_id="RF4_funding_fade_scalp",
     label="Extreme-funding contrarian fade scalp (weak 1h trend)",
     family=StrategyFamily.POSITIONING_FUNDING_IMBALANCE,
     variant="funding_contrarian",
