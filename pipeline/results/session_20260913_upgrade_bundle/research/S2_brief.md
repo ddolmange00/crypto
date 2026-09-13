@@ -34,3 +34,6 @@ You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the fil
 
 ## 금지
 새 파일(**보고서 `S2_report.md` 1개만 예외**)·새 모듈·`risk/` 의 다른 게이트·07 실행·킬스위치·스탑 기하·무기별 새 상수·전역/env 다이얼·테스트 양산·전체 스위트.
+
+## 추가 (lead, T2 실측 2026-09-14 09:2x) — 반드시 판정
+`risk/management.py:365-375` 사전 게이트 `add_rung_reward_under_fee_floor` 는 rung 개선폭 `|economic_reference − adverse_entry|` 가 `limits.round_trip_cost_fraction × adverse_entry`(≈0.12%) 이하이면 ADD 를 거부한다. U13 구조 스탑 이후 스탑 폭이 ~0.3% 인 시나리오에서 `LadderConfig` 기본 rung(depth 0.5 · half_width 0.12)의 개선폭은 ~0.11% → **계획된 물타기 rung 이 운영에서 구조적으로 도달 불가**일 수 있다(테스트 픽스처에서 실측). S2′ 는 이것을 실코드로 확정하고, 결함이면 **rung 기하(depth)를 비용 하한과 정합**시키거나(rung 은 스탑 위 `boundary_margin` 을 지키면서 개선폭 ≥ 비용 하한 × 안전계수가 되게 depth 를 스탑 폭에서 유도) 또는 `PULLBACK_ADD` 선언 무기에서 rung 이 성립 불가면 폴백(단일 레그)으로 정직하게 떨어지게 한다. 새 상수는 `# unverified initial` 1개까지. 보고서 [남은 위험] 에 판정과 근거 1줄.

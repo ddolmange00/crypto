@@ -340,6 +340,7 @@ class ManageDecisionRecord:
     suppressed_situations: Tuple[str, ...]
     favorable_r: Optional[float]
     max_favorable_r: Optional[float]
+    abstain_reasons: Tuple[str, ...] = ()
     suppressed_action: Optional[str] = None
     # Risk-reducing directive summary (execution parameters) — all None when no directive assembled.
     directive_action: Optional[str] = None
@@ -551,6 +552,10 @@ class ManageDecisionRecord:
             _require_text(value, "suppressed situation") for value in self.suppressed_situations
         )
         object.__setattr__(self, "suppressed_situations", suppressed)
+        abstain_reasons = tuple(
+            _require_text(value, "abstain reason") for value in self.abstain_reasons
+        )
+        object.__setattr__(self, "abstain_reasons", abstain_reasons)
         if self.suppressed_action is not None:
             try:
                 original_action = ManageAction(
@@ -923,6 +928,7 @@ def build_decision_record(
     conviction_n_groups: Optional[int] = None,
     barrier_bank_suppressed: Optional[str] = None,
     expected_protection_topology: Optional[Tuple[ProtectionExpectationV1, ...]] = None,
+    abstain_reasons: Tuple[str, ...] = (),
 ) -> ManageDecisionRecord:
     """Assemble the durable record for an elected manage decision (pure — no I/O, no recompute).
 
@@ -988,6 +994,7 @@ def build_decision_record(
         suppressed_situations=tuple(s.value for s in decision.suppressed_situations),
         favorable_r=favorable_r,
         max_favorable_r=max_favorable_r,
+        abstain_reasons=abstain_reasons,
         suppressed_action=(
             None if suppressed_action is None else suppressed_action.value
         ),
@@ -1542,6 +1549,8 @@ _SPARSE_KEYS: Tuple[str, ...] = (
     "suppressed_action",
     # P2-D0 exact multi-parent expectation — decision CONTENT, never provenance.
     "expected_protection_topology",
+    # Per-entry management abstentions — CONTENT, omitted when empty for legacy byte identity.
+    "abstain_reasons",
 )
 
 
@@ -1578,7 +1587,7 @@ def _record_payload(record: ManageDecisionRecord) -> Mapping[str, object]:
     }
     for key in _SPARSE_KEYS:
         value = getattr(record, key)
-        if value is None:
+        if value is None or (key == "abstain_reasons" and not value):
             continue
         if key == "expected_protection_topology":
             payload[key] = [
@@ -1700,6 +1709,7 @@ def deserialize_decision_record(encoded: str) -> ManageDecisionRecord:
         # S10 measurement cohort: absent -> None (a pre-slice row).
         conviction_delta=payload.get("conviction_delta"),
         conviction_n_groups=payload.get("conviction_n_groups"),
+        abstain_reasons=tuple(payload.get("abstain_reasons", ())),
         # S3 barrier-bank suppression audit: absent -> None (a pre-slice row / no suppression).
         barrier_bank_suppressed=payload.get("barrier_bank_suppressed"),
         expected_protection_topology=(

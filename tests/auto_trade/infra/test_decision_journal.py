@@ -50,6 +50,45 @@ def test_record_round_trips_through_the_durable_store(tmp_path):
     assert journal.records() == (record,)
 
 
+def test_abstain_reasons_round_trip_and_empty_value_preserves_digest(tmp_path):
+    import hashlib
+    import json
+
+    from auto_trade.manage.journal import decision_record_digest, serialize_decision_record
+
+    empty = _record()
+    empty_json = serialize_decision_record(empty)
+    empty_digest = decision_record_digest(empty)
+    assert "abstain_reasons" not in json.loads(empty_json)
+    legacy_payload = json.loads(empty_json)
+    legacy_payload.pop("available_at")
+    legacy_digest = hashlib.sha256(
+        json.dumps(
+            legacy_payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode()
+    ).hexdigest()
+    assert empty_digest == legacy_digest
+    assert serialize_decision_record(replace(empty, abstain_reasons=())) == empty_json
+    assert decision_record_digest(replace(empty, abstain_reasons=())) == empty_digest
+
+    path = tmp_path / "abstain.sqlite3"
+    journal = SqliteDecisionJournal(path)
+    record = _record(
+        abstain_reasons=(
+            "no_stop_candidate:floor_no_improvement",
+            "add_lane_deferred_42i:no_permission",
+        )
+    )
+    assert journal.record(record) is True
+    with sqlite3.connect(path) as connection:
+        record_json = connection.execute(
+            "SELECT record_json FROM manage_decisions WHERE decision_id = ?",
+            (record.decision_id,),
+        ).fetchone()[0]
+    assert json.loads(record_json)["abstain_reasons"] == list(record.abstain_reasons)
+    assert journal.read(record.decision_id) == record
+
+
 def test_same_decision_reinsert_is_idempotent_no_op(tmp_path):
     journal = SqliteDecisionJournal(tmp_path / "runtime.sqlite3")
     record = _record()

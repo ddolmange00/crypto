@@ -3037,6 +3037,12 @@ class ManageExecutionPipeline:
                 # durable trace of an approach-suppressed bank tick (sensor-off REFUTE fix).
                 barrier_bank_suppressed=plan.barrier_bank_suppressed,
                 expected_protection_topology=expected_protection_topology,
+                abstain_reasons=tuple(
+                    entry.reason
+                    for entry in plan.journal_entries
+                    if entry.reason.startswith("no_stop_candidate:")
+                    or entry.reason.startswith("add_lane_deferred_42i")
+                ),
             )
         except Exception:  # never let record assembly abort the tick
             self._fail_decision_capture(capture_expectation, "record_build")

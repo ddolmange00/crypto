@@ -595,6 +595,7 @@ def _manage(path: Path, position_id: str, cut: datetime, out: dict) -> list[dict
                 events.append({"event_id": record.decision_id, "kind": "manage",
                     "at": record.observed_at.isoformat(), "available_at": record.available_at.isoformat(),
                     "action": record.action, "situation": record.situation, "reason": record.reason,
+                    **({"abstain_reasons": list(record.abstain_reasons)} if record.abstain_reasons else {}),
                     "quantity": record.directive_quantity, "price": None,
                     "stop_price": record.directive_stop_price, "full_close": record.directive_full_close,
                     "decision_id": record.decision_id, "context_status": context_status, "context": context,
