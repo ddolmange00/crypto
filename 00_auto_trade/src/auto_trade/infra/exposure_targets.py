@@ -27,6 +27,19 @@ from auto_trade.risk.models import (ExposureTarget, CampaignExposureTarget, Pare
 from auto_trade.strategy.models import Side
 
 _TERMINAL = {"filled", "canceled", "rejected", "expired"}
+#: Seconds the effect writer's attested clock may lead an exposure decision clock before the
+#: read is refused as future evidence. The tick clock adds a +1µs monotonic tie-breaker per tick
+#: (``app/ticks._monotonic_now``); anything beyond a millisecond is a genuine skew, not bookkeeping.
+RUNTIME_CLOCK_TIEBREAK_TOLERANCE_SECONDS = 0.001
+
+
+def _legacy_parent_of(owners, order):
+    """The legacy (pre-ledger, ``campaign_id=None``) owner a working order belongs to, else None."""
+    from auto_trade.infra.effect_store import position_identity  # local: effect_store imports this module
+
+    parent = position_identity(order["scenario_id"], order["leg_id"], order["symbol"], order["position_side"])
+    owner = owners.get(parent)
+    return owner if owner is not None and owner["campaign_id"] is None else None
 
 
 def _json(value):
@@ -547,7 +560,11 @@ def _assert_runtime_visible(connection, at):
     exists = connection.execute("SELECT 1 FROM sqlite_master WHERE name='visibility_clocks_v1'").fetchone()
     clock = None if exists is None else connection.execute(
         "SELECT last_observed FROM visibility_clocks_v1 WHERE scope='effect_store'").fetchone()
-    if clock is not None and clock[0] > cutoff:
+    # The effect writer attests its RAW clock sample; the tick clock that produced ``at`` carries a
+    # +1µs monotonic tie-breaker (``app/ticks._monotonic_now``), so the two can disagree by
+    # microseconds in either direction. That is bookkeeping, not future evidence — only a skew
+    # beyond the tolerance is a clock fault (same floor idiom as ``app/opportunity_gate``).
+    if clock is not None and clock[0] > cutoff + RUNTIME_CLOCK_TIEBREAK_TOLERANCE_SECONDS:
         raise ApprovalConflict("runtime physical clock is newer than exposure decision")
     for table in ("campaign_scenario_aliases_v1", "campaign_root_successions_v1"):
         if connection.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone() is None:
@@ -605,14 +622,25 @@ def _campaign_identities(connection, requests, *, as_of):
 
 
 def _owners(connection, book):
-    """Actual parent quantities plus executable residuals, never reserved notional/price guesses."""
+    """Actual parent quantities plus executable residuals, never reserved notional/price guesses.
+
+    A parent with NO ``inventory_layers_v1`` row was opened before the campaign ledger existed
+    (a pre-DX04 boot). Its filled inventory is still real gross/net exposure, so it stays in the
+    book as an owner with ``campaign_id=None`` (the legacy marker); only
+    campaign *increases* are refused for it (``_merge_desired_sources``). Dropping it — or
+    refusing the whole publication because of it — would understate exposure for every other
+    campaign and starve the entry lane (2026-09-13 live incident: the watch worker died on this
+    conflict and tripped the kill authority).
+    """
     owners = {}
     positions = {p["position_id"]: p for p in book["positions"]}
     for position_id, position in positions.items():
         rows = connection.execute("SELECT DISTINCT trade_campaign_id FROM inventory_layers_v1 WHERE parent_position_id=?", (position_id,)).fetchall()
-        if len(rows) != 1:
-            raise ApprovalConflict("exposure parent campaign is missing or ambiguous")
-        owners[position_id] = dict(campaign_id=rows[0][0], symbol=position["symbol"], side=position["side"],
+        if len(rows) > 1:
+            raise ApprovalConflict("exposure parent campaign is ambiguous")
+        # Owner dicts are splatted into ``ExposureAllocationInput(**owner)`` downstream — the
+        # legacy marker is ``campaign_id=None``, not an extra key.
+        owners[position_id] = dict(campaign_id=rows[0][0] if rows else None, symbol=position["symbol"], side=position["side"],
             parent_position_id=position_id, planned_leg_id=None, position_version=position["position_version"],
             filled_quantity=position["quantity"], pending_increase_quantity=0.0)
     represented = set()
@@ -621,6 +649,11 @@ def _owners(connection, book):
             continue  # R never subtracts inventory before the actual fill.
         rows = connection.execute("SELECT l.trade_campaign_id,l.parent_position_id FROM campaign_order_bindings_v1 b "
             "JOIN inventory_layers_v1 l ON l.layer_id=b.layer_id WHERE b.client_order_id=?", (order["client_order_id"],)).fetchall()
+        if not rows and _legacy_parent_of(owners, order) is not None:
+            # A working order of a legacy (pre-ledger) parent has no campaign binding by
+            # construction; its parent is already represented with its actual filled quantity.
+            represented.add(order["reservation_id"])
+            continue
         if len(rows) != 1:
             raise ApprovalConflict("exposure pending order has no exact campaign/parent")
         campaign, parent_id = rows[0]
@@ -682,6 +715,8 @@ def _merge_desired_sources(connection, previous, sources, owners, *, as_of, revi
             prior = _decode_demand_source(old).demand
             if d.available_at < prior.available_at or d.source_evidence_digest == prior.source_evidence_digest:
                 raise ApprovalConflict("desired supersession requires new evidence, not a new clock/ID")
+        if owner["campaign_id"] is None:
+            raise ApprovalConflict("desired source parent is a legacy uncampaigned position")
         root = connection.execute("SELECT thesis_root_id,written_at,visible_at FROM trade_campaigns_v1 WHERE trade_campaign_id=?",
                                   (owner["campaign_id"],)).fetchone()
         if root is None or root["visible_at"] is None or max(root["written_at"], root["visible_at"]) > _epoch(as_of):

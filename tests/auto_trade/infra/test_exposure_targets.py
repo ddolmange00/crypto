@@ -1059,3 +1059,44 @@ def test_actual_full_close_book_preserves_dynamic_r_and_does_not_subtract_invent
         assert delta.reduce_notional_usdt == 0 and delta.increase_notional_usdt == 0
         assert delta.cancel_requests == ()
         assert c.total_changes == 0
+
+
+# ── 2026-09-13 live incident: pre-ledger ("legacy") parents must not refuse the whole book ─────────
+
+def test_legacy_uncampaigned_parent_stays_an_owner_without_campaign(tmp_path):
+    from auto_trade.infra.exposure_targets import _book, _owners
+    path, effect, portfolio, store = runtime(tmp_path)
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM inventory_layers_v1 WHERE parent_position_id='parent-b'")
+    with read_only_exposure_connection(path) as c:
+        owners = {o["parent_position_id"]: o for o in _owners(c, _book(c))}
+    assert owners["parent-a"]["campaign_id"] == "campaign-a"
+    assert owners["parent-b"]["campaign_id"] is None  # the legacy marker (owner dicts are splatted into ExposureAllocationInput)
+    assert owners["parent-b"]["filled_quantity"] == pytest.approx(.4)  # its inventory is still real exposure
+    basis = store.capture_book(portfolio, as_of=NOW)  # the publication capture no longer refuses the book
+    assert {o["parent_position_id"] for o in json.loads(basis.owners_json)} == {"parent-a", "parent-b"}
+
+
+def test_ambiguous_parent_campaign_still_refuses_the_book(tmp_path):
+    path, effect, portfolio, store = runtime(tmp_path)
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT INTO inventory_layers_v1(layer_id,trade_campaign_id,planned_leg_id,parent_position_id,entry_role,"
+                  "evidence_digest,written_at,visible_at) VALUES ('layer-x','campaign-x','leg-x','parent-a','scout','evidence',?,?)",
+                  (NOW.timestamp(), NOW.timestamp()))
+    with pytest.raises(ApprovalConflict, match="ambiguous"):
+        store.capture_book(portfolio, as_of=NOW)
+
+
+def test_runtime_clock_microsecond_tiebreak_is_tolerated_but_real_skew_is_not(tmp_path):
+    from auto_trade.infra.exposure_targets import _assert_runtime_visible
+    path, effect, portfolio, store = runtime(tmp_path)
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE IF NOT EXISTS visibility_clocks_v1 (scope TEXT PRIMARY KEY, last_observed REAL NOT NULL)")
+        c.execute("INSERT OR REPLACE INTO visibility_clocks_v1 VALUES ('effect_store', ?)", (NOW.timestamp() + 2e-6,))
+    with read_only_exposure_connection(path) as c:
+        _assert_runtime_visible(c, NOW)  # +2 µs = the tick clock's monotonic tie-breaker, not future evidence
+    with sqlite3.connect(path) as c:
+        c.execute("INSERT OR REPLACE INTO visibility_clocks_v1 VALUES ('effect_store', ?)", (NOW.timestamp() + 0.005,))
+    with read_only_exposure_connection(path) as c:
+        with pytest.raises(ApprovalConflict, match="newer than exposure decision"):
+            _assert_runtime_visible(c, NOW)
