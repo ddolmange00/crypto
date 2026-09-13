@@ -1599,3 +1599,41 @@ def test_a_legacy_parent_without_a_campaign_row_manages_without_per_tick_errors(
         again = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
         assert again.position_errors == (), again.position_errors
     assert store.legacy_parents() == recorded
+
+
+def test_a_failed_legacy_receipt_is_retried_on_the_next_tick(campaign, monkeypatch):
+    """A5 #7: registering the position before the write succeeds loses the receipt until restart.
+
+    The WARNING is deduped by ``_legacy_uncampaigned_logged``; the durable receipt must not be.
+    A first-write failure has to be retried — the table's PK + ON CONFLICT DO NOTHING already make
+    a repeat a no-op once it lands.
+    """
+    from auto_trade.infra import exposure_targets as exposure_module
+    harness = campaign
+    path = harness.assembled.effect_store.capture_source_path
+    with sqlite3.connect(path) as connection:
+        parents = [row[0] for row in connection.execute(
+            "SELECT DISTINCT parent_position_id FROM inventory_layers_v1")]
+        connection.execute("DELETE FROM inventory_layers_v1")
+        connection.execute("DELETE FROM trade_campaigns_v1")
+
+    actual = exposure_module.record_legacy_parent  # captured BEFORE patching
+    calls = {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return actual(*args, **kwargs)
+
+    monkeypatch.setattr(exposure_module, "record_legacy_parent", flaky)
+
+    first = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+    assert first.position_errors == (), first.position_errors
+    store = ExposureTargetsStore(path, clock=harness.assembled.ticks._exchange_clock.now)
+    assert store.legacy_parents() == ()  # the write failed
+
+    second = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+    assert second.position_errors == (), second.position_errors
+    assert [row["parent_position_id"] for row in store.legacy_parents()] == parents
+    assert calls["n"] >= 2, "the receipt was never retried"

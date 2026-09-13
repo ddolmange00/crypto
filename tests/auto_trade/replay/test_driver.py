@@ -2104,11 +2104,13 @@ def test_the_injected_manual_banks_a_declared_step_inside_a_real_run(tmp_path) -
     # 선언한 30% 를 venue step 그리드로 내림한 수량이다(`_venue_quantized` — DX06 "수량 단위").
     declared_quantity = entry.quantity * 0.3
     assert reduce_fill.quantity == pytest.approx(_venue_quantized(declared_quantity), rel=1e-9)
-    # 원 D 는 불변이다: 체결은 선언량을 넘지 않고, 모자란 양은 한 step 미만이다.
-    assert 0 < reduce_fill.quantity <= declared_quantity
-    assert declared_quantity - reduce_fill.quantity < declared_quantity - _venue_quantized(
-        declared_quantity
-    ) + 1e-12
+    # 원 D 는 불변이다: 모자란 양은 **한 step 미만**이다 — oracle 을 다시 참조하지 않고
+    # step 그 자체로 독립 검증한다(astra A5 #9). snap 경계에서는 체결이 선언량을 한 step 의
+    # `_STEP_SNAP_FRACTION` 이내로 **넘을 수 있으므로** 상한도 그 계약대로 쓴다.
+    step = _venue_step()
+    assert reduce_fill.quantity > 0
+    assert declared_quantity - reduce_fill.quantity < step
+    assert reduce_fill.quantity <= declared_quantity + step
     # 두 축이 모두 적힌 성적표(전략 필터 + 관리 매뉴얼).
     assert declared.bundle_effect == "strategy_filter+playbook"
     assert stepless.bundle_effect == "strategy_filter"
@@ -2643,23 +2645,39 @@ _LIFECYCLE_BUNDLE = StrategyBundle(
 )
 
 
+def _venue_step(symbol: str = "BTCUSDT") -> float:
+    """이 심볼의 venue step. 리플레이 데이터셋에 exchangeInfo 가 없어 `app/venue_bracket.py` 의
+    측정 폴백 표에서 오며(step 은 headroom 배수를 곱하지 않는다) BTCUSDT 는 0.001 이다."""
+    from auto_trade.app.venue_bracket import _MEASURED_QUANTITY_FILTERS
+
+    return _MEASURED_QUANTITY_FILTERS[symbol].step_size
+
+
 def _venue_quantized(quantity: float, symbol: str = "BTCUSDT") -> float:
-    """선언 수량을 이 심볼의 venue step 그리드로 **내림**한 값(수작업 oracle).
+    """선언 수량을 이 심볼의 venue step 그리드로 정렬한 값(수작업 oracle).
 
     DX06 "수량 단위"(`pipeline/results/session_20260911_desk_exposure_execution.md`
     §"09-13 수량 단위·공개 복구와 실행 권한 보완"): **일반 부분축소만** 기존
-    ``VenueBracket.quantize_quantity`` 로 하향 정렬되고(`manage/lifecycle.py` 의 "Only optional
-    partials use the existing quantity grid") **원 D 는 불변**이라, 실제 체결 수량은 선언량 이하의
-    그리드 점이고 모자란 양은 한 step 미만이다. P0/P1·보호·전량청산은 이 floor 를 통과하지 않는다.
-    리플레이 데이터셋에 exchangeInfo 가 없어 step 은 `app/venue_bracket.py` 의 측정 폴백 표에서
-    오며(step 은 headroom 배수를 곱하지 않는다) BTCUSDT 는 0.001 이다.
+    ``VenueBracket.quantize_quantity`` 로 정렬되고(`manage/lifecycle.py` 의 "Only optional partials
+    use the existing quantity grid") **원 D 는 불변**이다. P0/P1·보호·전량청산은 이 floor 를
+    통과하지 않는다.
+
+    **내림이 전부가 아니다**(astra A5 #9): production 은 다음 배수에 `_STEP_SNAP_FRACTION` 이내로
+    붙은 값을 float 잡음으로 보고 **위로 붙인다**(`risk/models.py` ``quantize_quantity``). 그 보정을
+    빼면 oracle 은 `.0029999999999999996 → .002`, production 은 `.003` 으로 갈린다. 그래서 이
+    oracle 은 독립적으로 다시 쓰되 **같은 계약**(내림 + 경계 snap)을 구현한다 — production 함수를
+    호출하면 검증이 아니라 동어반복이 된다.
     """
-    from decimal import Decimal
+    from decimal import ROUND_FLOOR, Decimal
 
-    from auto_trade.app.venue_bracket import _MEASURED_QUANTITY_FILTERS
+    from auto_trade.risk.models import _STEP_SNAP_FRACTION
 
-    step = Decimal(repr(_MEASURED_QUANTITY_FILTERS[symbol].step_size))
-    return float((Decimal(repr(quantity)) // step) * step)
+    step = Decimal(repr(_venue_step(symbol)))
+    units = Decimal(repr(float(quantity))) / step
+    floor_units = units.to_integral_value(rounding=ROUND_FLOOR)
+    if units - floor_units >= Decimal(1) - _STEP_SNAP_FRACTION:
+        floor_units += 1  # 다음 배수 바로 아래 = 부동소수점 잡음이지 실제 부족분이 아니다
+    return float(floor_units * step) if floor_units > 0 else 0.0
 
 
 def _run_lifecycle(tmp_path: Path, *, dataset: Path | None = None, runs: str = "runs", **overrides):
@@ -2765,7 +2783,9 @@ def test_the_scripted_window_walks_a_whole_trade_life_to_a_matured_review(
     assert ordinary_partials[0]["quantity"] == pytest.approx(
         _venue_quantized(declared_quantity)
     )
-    assert 0 < ordinary_partials[0]["quantity"] <= declared_quantity
+    # 부족량은 한 step 미만(oracle 독립 검증 — astra A5 #9).
+    assert ordinary_partials[0]["quantity"] > 0
+    assert declared_quantity - ordinary_partials[0]["quantity"] < _venue_step()
 
     # ③ 잔량·비용 항등식 (손계산 = 원장 합계).
     assert sum(item["quantity"] for item in closes) == pytest.approx(entry["quantity"])

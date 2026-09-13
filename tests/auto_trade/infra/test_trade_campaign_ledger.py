@@ -1722,3 +1722,81 @@ def test_add_origin_disposition_still_refuses_a_store_clock_skew_past_the_tiebre
     journal = CampaignManagementJournal(state.path, clock=Clock(skewed))
     with pytest.raises(ApprovalConflict, match="campaign_dispatch_decision_unavailable"):
         journal.record_add_disposition(state.ref, reason="final_risk_denied")
+
+
+# ── astra A5 findings 1 & 3: what the sub-tick tolerance may and may not cover ─────────────────
+
+
+def test_read_tolerance_never_admits_evidence_recorded_after_the_decision(tmp_path):
+    """A5 #1 (S0): the tie-break covers PHYSICAL stamps only — never a source/evidence time.
+
+    The +1µs bump lives in ``app/ticks._monotonic_now`` and reaches only the clock a row is
+    WRITTEN and SEALED at. A ``source_cutoff`` genuinely later than the decision means the row
+    summarises evidence that did not exist when the decision was taken — reading it is lookahead,
+    however small the gap. Reviewer's executed counter-example, verbatim.
+    """
+    from auto_trade.infra.trade_campaign_ledger import _available_at
+    decision_at = 1000.0
+    row = dict(source_cutoff=1000.0005, written_at=1000.0006, visible_at=1000.0007)
+
+    assert _available_at(row, decision_at, evidence=("source_cutoff",),
+                         physical=("written_at", "visible_at")) is False
+
+    # The same row with its evidence at/behind the decision is readable: only the PHYSICAL stamps
+    # carry the tie-break, and they may lead by up to the tolerance.
+    assert _available_at(dict(row, source_cutoff=decision_at), decision_at,
+                         evidence=("source_cutoff",), physical=("written_at", "visible_at")) is True
+    # ...but not beyond it.
+    assert _available_at(dict(row, source_cutoff=decision_at, written_at=decision_at + 0.005),
+                         decision_at, evidence=("source_cutoff",),
+                         physical=("written_at", "visible_at")) is False
+    # An unsealed row is never available, whatever the clocks say.
+    assert _available_at(dict(row, source_cutoff=decision_at, visible_at=None), decision_at,
+                         evidence=("source_cutoff",), physical=("written_at",)) is False
+
+
+def test_dispatch_validation_never_advances_its_cutoff_past_the_callers_decision(tmp_path):
+    """A5 #1 (S0): the amplification vector — a future row must not move the read cutoff.
+
+    Even a tolerated lead must not become the coordinate that the desired-source, bracket and
+    intent checks below are then evaluated at; otherwise one sub-tick row widens every downstream
+    freshness window behind it.
+    """
+    import inspect
+    from auto_trade.infra import trade_campaign_ledger as ledger
+    source = inspect.getsource(ledger.validate_campaign_dispatch_ref)
+    assert "max(as_of, snapshot.source_cutoff)" not in source, (
+        "the read cutoff must never be advanced to the row being authorised")
+
+
+def test_add_disposition_fence_records_the_raw_observation_not_the_floored_stamp(add_origin_source):
+    """A5 #3 (S1): the fence gets the RAW clock, the row gets the floored stamp.
+
+    Reviewer's sequence: ``raw=T``, binding floor ``T+1us`` -> write -> seal -> reopen. Attesting
+    the FLOORED value raised the durable high-water mark above the physical clock, so the very next
+    seal — reading that same unmoved clock — was refused as a regression that never happened.
+
+    The floor is forced here through the binding's PHYSICAL stamps (``written_at``/``visible_at``),
+    which are the only ones the tie-breaker can reach; its ``as_of`` evidence stays at/behind the
+    read clock, because evidence is compared strictly (finding 1).
+    """
+    state = add_origin_source
+    now = _dispatch_now(state)
+    ahead = now.timestamp() + 1e-6
+    with sqlite3.connect(state.path) as c:  # the published binding was SEALED a tie-break later
+        c.execute("UPDATE exposure_targets_v1 SET written_at=?, visible_at=?", (ahead, ahead))
+    journal = CampaignManagementJournal(state.path, clock=Clock(now, now))
+
+    result = journal.record_add_disposition(state.ref, reason="final_risk_denied")
+
+    assert result.visible_at is not None  # the seal ran: no phantom regression
+    assert result.written_at.timestamp() == pytest.approx(ahead)  # the ROW carries the floor
+    with sqlite3.connect(state.path) as c:
+        fence = c.execute("SELECT last_observed FROM visibility_clocks_v1 "
+                          "WHERE scope='campaign_add_disposition'").fetchone()
+    assert fence[0] == pytest.approx(now.timestamp())  # the FENCE carries the raw observation
+
+    # Reopening at the raw clock still seals/reads without a manufactured regression.
+    reopened = CampaignManagementJournal(state.path, clock=Clock(now))
+    assert reopened.recover_add_disposition(state.ref) == result
+

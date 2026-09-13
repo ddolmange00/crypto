@@ -1730,7 +1730,6 @@ class ManageExecutionPipeline:
         if legacy_ids:
             by_position = {self._position_id(p.position): p.position for p in plans}
             for pid in sorted(legacy_ids - self._legacy_uncampaigned_logged):
-                self._legacy_uncampaigned_logged.add(pid)
                 logger.warning(
                     "campaign batch: legacy uncampaigned parent skipped (no inventory layer rows; "
                     "protection/exit paths unaffected) position=%s", pid,
@@ -1751,6 +1750,11 @@ class ManageExecutionPipeline:
                 except Exception:  # noqa: BLE001 — observation only, never blocks management
                     logger.warning("legacy uncampaigned disposition not recorded position=%s",
                                    pid, exc_info=True)
+                    continue  # NOT registered: the next tick retries the receipt (astra A5 #7)
+                # Registered only once the receipt is durable. A landed receipt makes the repeat a
+                # no-op anyway (parent PK + ON CONFLICT DO NOTHING), so this suppresses the log line
+                # without ever suppressing the write.
+                self._legacy_uncampaigned_logged.add(pid)
             plans = tuple(p for p in plans if self._position_id(p.position) not in legacy_ids)
             if not plans:
                 return totals

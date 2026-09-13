@@ -1152,15 +1152,28 @@ def _management_time(at):
     return at.timestamp()
 
 
-def _available_at(row, cutoff, *fields):
-    """True when a sealed durable row is readable at ``cutoff`` (sub-tick ties allowed).
+def _available_at(row, cutoff, *, evidence=(), physical=()):
+    """True when a sealed durable row is readable at ``cutoff``.
 
-    Thin wrapper over :func:`stamp_after_cutoff` so every campaign-ledger availability check
-    reads from one idiom: sealed, and not leading the read cutoff by more than the tick clock's
-    monotonic tie-breaker.
+    The two clock families a durable row carries are NOT interchangeable, and the sub-tick
+    tolerance may only ever touch one of them (astra REFUTE S0, 2026-09-13):
+
+    * ``evidence`` — ``source_cutoff`` / the target's ``as_of``: the coordinate whose knowledge the
+      row summarises. Compared STRICTLY. A row whose evidence postdates the decision describes a
+      world that did not exist when the decision was taken, and reading it is lookahead however
+      small the gap. Under a live wall clock this is never a tie: ticks are seconds apart, so
+      ``app/ticks._monotonic_now`` never has to break one.
+    * ``physical`` — ``written_at`` / ``visible_at``: when the row was actually written and sealed.
+      These are the only stamps the +1us monotonic tie-breaker can reach, so they may lead the read
+      cutoff by up to the tolerance and no further.
+
+    A row is never available unsealed, whatever either clock says.
     """
-    return row["visible_at"] is not None and not stamp_after_cutoff(
-        max(row[name] for name in fields), cutoff)
+    if row["visible_at"] is None:
+        return False
+    if any(row[name] > cutoff for name in evidence):
+        return False
+    return not any(stamp_after_cutoff(row[name], cutoff) for name in physical)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1479,7 +1492,8 @@ def _management_source(connection, target, *, cutoff, rates):
     from auto_trade.infra.exposure_targets import _assert_runtime_visible, _book, _decode, _json, _digest as book_digest
     _assert_runtime_visible(connection, target.as_of)
     published = connection.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
-    if published is None or not _available_at(published, cutoff, "as_of", "written_at", "visible_at"):
+    if published is None or not _available_at(published, cutoff, evidence=("as_of",),
+                                              physical=("written_at", "visible_at")):
         raise ApprovalConflict("campaign target publication is unavailable")
     targets = _decode(published["payload_json"])
     if target not in targets.campaigns:
@@ -1883,7 +1897,8 @@ def _origin_head(connection, row, *, as_of):
     if row is None:
         return (), ()
     cutoff = _management_time(as_of)
-    if not _available_at(row, cutoff, "source_cutoff", "written_at", "visible_at"):
+    if not _available_at(row, cutoff, evidence=("source_cutoff",),
+                         physical=("written_at", "visible_at")):
         raise ApprovalConflict("campaign ADD head is unsealed or from the future")
     snapshot, receipt = _verified_management_record(row)
     refs = [_management_origin_ref(raw) for raw in json.loads(snapshot.input_json).get("pending_add_origin_refs", ())]
@@ -1987,7 +2002,8 @@ def read_add_disposition(connection, dispatch_ref: CampaignDispatchRef, *, as_of
     if row is None:
         return None
     cutoff = _management_time(as_of)
-    if not _available_at(row, cutoff, "source_cutoff", "written_at", "visible_at"):
+    if not _available_at(row, cutoff, evidence=("source_cutoff",),
+                         physical=("written_at", "visible_at")):
         raise ApprovalConflict("campaign ADD disposition is unsealed or from the future")
     result = _verified_add_disposition(connection, row)
     if result.dispatch_ref != dispatch_ref:
@@ -2562,9 +2578,13 @@ class CampaignManagementJournal:
                         or (published["decision_revision"], published["binding_digest"]) != (
                             snapshot.target.decision_revision, snapshot.target.binding_digest)):
                     raise ApprovalConflict("campaign ADD disposition selected binding is unavailable")
-                # Floor this refusal's stamp at the binding it refuses against (sub-tick tie-break
-                # only — a larger trail already raised above), so the row never predates its source.
-                written = max(written, binding_floor)
+                # Floor the ROW's stamp at the binding it refuses against (sub-tick tie-break only
+                # — a larger trail already raised above) so it never predates its source. ``written``
+                # stays the RAW observation for the fence below: attesting the floored value raised
+                # the durable high-water mark above the physical clock, and the very next seal —
+                # reading that same unmoved clock — was refused as a regression that never happened
+                # (astra REFUTE S1, 2026-09-13).
+                stamp = max(written, binding_floor)
                 if json.loads(published["intent_bindings_json"]).get(origin.intent.manage_intent_id) != ["position", origin.intent.position_id]:
                     raise ApprovalConflict("campaign ADD disposition has no exact selected intent binding")
                 physical = connection.execute("SELECT quantity,position_version FROM shadow_account_positions WHERE position_id=?",
@@ -2574,10 +2594,10 @@ class CampaignManagementJournal:
                 if connection.execute("SELECT 1 FROM execution_order_facts WHERE campaign_dispatch_ref_json=? LIMIT 1",
                                       (_management_json(dispatch_ref),)).fetchone():
                     raise ApprovalConflict("campaign ADD disposition is only for pre-effect refusal")
-                attest_visibility_clock(connection, "campaign_add_disposition", written)
+                attest_visibility_clock(connection, "campaign_add_disposition", written)  # RAW
                 connection.execute("INSERT INTO campaign_add_dispositions_v1 VALUES (?,?,?,?,?,?,?,?,?,?,NULL)",
                     (*key, _management_json(dispatch_ref), _management_json(origin.ref), reason,
-                     snapshot.target.decision_revision, snapshot.target.binding_digest, written, written))
+                     snapshot.target.decision_revision, snapshot.target.binding_digest, stamp, stamp))
             connection.execute("COMMIT")
         return self.recover_add_disposition(dispatch_ref)
 
@@ -2629,7 +2649,8 @@ def _dispatch_selection(connection, campaign_id, revision, decision_id, as_of):
     if row is None:
         raise ApprovalConflict("campaign_dispatch_decision_missing")
     cutoff = _management_time(as_of)
-    if not _available_at(row, cutoff, "source_cutoff", "written_at", "visible_at"):
+    if not _available_at(row, cutoff, evidence=("source_cutoff",),
+                         physical=("written_at", "visible_at")):
         raise ApprovalConflict("campaign_dispatch_decision_unavailable")
     snapshot, receipt = _verified_management_record(row)
     if receipt.selection_digest is None:
@@ -2721,19 +2742,23 @@ def validate_campaign_dispatch_ref(connection, ref: CampaignDispatchRef, *, as_o
         if stored is None:
             raise ApprovalConflict("campaign_dispatch_order_missing")
         facts = dict(stored)
+    # The caller hands a RAW store clock (``effect_store._resolve_campaign_dispatch_ref`` passes
+    # ``self._knowledge_clock()``), while every coordinate read below was stamped on the TICK clock,
+    # which leads it by microseconds whenever ``app/ticks._monotonic_now`` had to break a tie. Floor
+    # the cutoff at THIS dispatch's own approval/prepare coordinate before anything is read.
+    #
+    # The floor deliberately does NOT come from ``snapshot.source_cutoff`` any more (astra REFUTE S0,
+    # 2026-09-13): that let the row being authorised choose the coordinate it was authorised at, so
+    # one future row widened every freshness window behind it. This coordinate belongs to the ORDER
+    # instead — it is fixed before the journal is consulted and cannot be moved by what is found
+    # there — and ``_dispatch_selection`` below still compares ``source_cutoff`` STRICTLY against it,
+    # so a snapshot postdating even this order's own approval is refused outright.
+    own_decision_at = order.approved_at if order is not None else (
+        None if facts.get("prepared_at") is None else datetime.fromisoformat(facts["prepared_at"]))
+    if own_decision_at is not None:
+        as_of = max(as_of, own_decision_at)
     snapshot, decision, parent = _dispatch_selection(connection, ref.campaign_id,
         ref.campaign_revision, ref.decision_id, as_of)
-    # ONE seam for the tick clock's monotonic tie-break. The caller hands a RAW store clock
-    # (``effect_store._resolve_campaign_dispatch_ref`` passes ``self._knowledge_clock()``), but
-    # every coordinate validated below — this journal snapshot, the latest published exposure
-    # target, the desired source's ``available_at`` and the rebalance bracket's freshness — was
-    # stamped at the DECISION coordinate that produced this dispatch, and that coordinate leads
-    # the raw clock by microseconds whenever ``app/ticks.RuntimeTicks._monotonic_now`` had to
-    # break a tie. Floor the read cutoff at it here, once, instead of loosening every downstream
-    # freshness predicate. Bounded, not blanket: ``_dispatch_selection`` above already refused a
-    # lead larger than the tie-break tolerance, and flooring FORWARD can only make a source look
-    # expired sooner — it can never revive an expired demand or an unusable bracket.
-    as_of = max(as_of, snapshot.source_cutoff)
     actual_parent = position_identity(facts["scenario_id"], facts["leg_id"], facts["symbol"], facts["position_side"])
     action = OrderAction(facts["action"])
     expected_action = OrderAction.ADD if decision.action is ManageAction.ADD_PARTIAL else OrderAction.REDUCE
@@ -2764,7 +2789,8 @@ def validate_campaign_dispatch_ref(connection, ref: CampaignDispatchRef, *, as_o
         raise ApprovalConflict("campaign_dispatch_decision_superseded")
     published = connection.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
     cutoff = _management_time(as_of)
-    if published is None or not _available_at(published, cutoff, "as_of", "written_at", "visible_at"):
+    if published is None or not _available_at(published, cutoff, evidence=("as_of",),
+                                              physical=("written_at", "visible_at")):
         raise ApprovalConflict("campaign_dispatch_target_unavailable")
     if (published["decision_revision"], published["binding_digest"]) != (
             snapshot.target.decision_revision, snapshot.target.binding_digest):

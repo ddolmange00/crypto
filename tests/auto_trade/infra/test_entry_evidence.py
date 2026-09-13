@@ -436,3 +436,44 @@ def test_read_helper_never_creates_missing_db_or_migrates_legacy(tmp_path):
     before = legacy.read_bytes()
     assert read_entry_evidence(legacy, "absent", as_of=NOW) is None
     assert legacy.read_bytes() == before
+
+
+def test_a_runtime_event_a_tick_ahead_of_the_raw_clock_still_records_entry_evidence(birth):
+    """A5 residual: ``event = raw + 1us`` must not fail the new-intent path.
+
+    ``_record_leg_runtime_receipt`` floors the ROW at ``max(raw, event)`` but returned the RAW
+    observation, and ``apply_leg_event`` then refused its own write for preceding the very event it
+    had just floored past. The tie is the tick clock's monotonic bump
+    (``app/ticks._monotonic_now``), so the runtime event can legitimately sit a microsecond ahead
+    of the store clock that records it.
+
+    Contract checked on both sides: the entry-evidence record carries the FLOORED stamp (never
+    earlier than the leg event it accompanies), and the physical fence keeps the RAW observation so
+    the post-commit seal — reading that same unmoved clock — is not refused as a regression.
+    """
+    store, path, clock, candidate, intent, _, advanced = birth
+    raw = clock[0]
+    # The leg event is stamped one tie-break ahead of the clock that will record it.
+    advanced = replace(advanced, last_occurred_at=raw + timedelta(microseconds=1))
+
+    outcome = store.apply_leg_event(candidate.scenario_id, intent.leg_id, advanced,
+                                    expected_revision=0, intent=intent)
+
+    assert outcome is not None
+    record = _row(path, intent.intent_id)
+    assert record is not None, "the new intent's entry evidence was refused"
+    # The record never predates the leg event it accompanies...
+    assert record["recorded_at_us"] >= _us(advanced.last_occurred_at)
+    # ...and the receipt row carries the same floor.
+    with sqlite3.connect(path) as connection:
+        connection.row_factory = sqlite3.Row
+        receipt = connection.execute(
+            "SELECT written_at_us, visible_at_us FROM scenario_leg_runtime_receipts_v1 "
+            "WHERE scenario_id=? AND leg_id=? ORDER BY revision DESC LIMIT 1",
+            (candidate.scenario_id, intent.leg_id)).fetchone()
+        fences = {row["scope"]: row["last_observed"] for row in connection.execute(
+            "SELECT scope, last_observed FROM visibility_clocks_v1")}
+    assert receipt["written_at_us"] >= _us(advanced.last_occurred_at)
+    # Every fence keeps the RAW physical observation, never the floored stamp.
+    for scope in ("scenario_leg_runtime", "entry_evidence"):
+        assert fences[scope] == pytest.approx(raw.timestamp()), scope

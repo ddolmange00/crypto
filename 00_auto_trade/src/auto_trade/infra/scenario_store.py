@@ -56,7 +56,14 @@ from auto_trade.entry.lifecycle import (
 )
 from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
 from auto_trade.infra.sqlite_conn import SqliteConnectionPool
-from auto_trade.infra.visibility_clock import attest_visibility_clock
+from auto_trade.infra.visibility_clock import (
+    CLOCK_TIEBREAK_TOLERANCE_SECONDS,
+    attest_visibility_clock,
+)
+
+#: The sub-tick tie-break in the microsecond unit this store stamps in. Only the synthetic +1us
+#: bump of ``app/ticks._monotonic_now`` may be absorbed; a larger gap is a real clock fault.
+_CLOCK_TIEBREAK_TOLERANCE_US = CLOCK_TIEBREAK_TOLERANCE_SECONDS * 1e6
 from auto_trade.scenario.edge import CellKey
 from auto_trade.scenario.models import (
     EntryExecutionPreference,
@@ -1305,17 +1312,21 @@ class SqliteScenarioStore:
         if prior is not None:
             if prior["runtime_json"] != encoded:
                 raise ValueError("leg runtime receipt immutable identity conflict")
-            return None  # exact replay: no new clock observation, no rewrite
+            return None, None  # exact replay: no new clock observation, no rewrite
         actual = self._knowledge_clock() if written_at is None else written_at
         observed = _evidence_time_us(actual, "knowledge_clock")
         written = max(observed, _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at"))
         digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        attest_visibility_clock(connection, "scenario_leg_runtime", observed / 1e6)
+        attest_visibility_clock(connection, "scenario_leg_runtime", observed / 1e6)  # RAW
         connection.execute("""INSERT INTO scenario_leg_runtime_receipts_v1
             (scenario_id,leg_id,revision,runtime_json,runtime_digest,written_at_us,visible_at_us,schema_version)
             VALUES (?,?,?,?,?,?,NULL,1)""",
             (runtime.scenario_id, runtime.leg_id, runtime.revision, encoded, digest, written))
-        return observed
+        # (stored stamp, raw observation). The caller records its own evidence alongside this
+        # receipt, so it needs the SAME floored stamp — returning the raw observation made
+        # ``apply_leg_event`` refuse its own write for predating the event it had just floored past
+        # (astra REFUTE residual, 2026-09-13) — and the raw one for its physical fence.
+        return written, observed
 
     def _seal_leg_runtime_receipts(self) -> None:
         """Publish committed pending revisions at actual recovery time, never reconstruct them."""
@@ -2410,7 +2421,7 @@ class SqliteScenarioStore:
                 ),
             ).rowcount
             if updated == 1:
-                runtime_written = self._record_leg_runtime_receipt(connection, runtime)
+                runtime_written, runtime_observed = self._record_leg_runtime_receipt(connection, runtime)
             if updated == 1 and intent is not None:
                 intent_json = serialize_intent(intent)
                 source_row = connection.execute(
@@ -2461,13 +2472,23 @@ class SqliteScenarioStore:
                 elif archived is None:
                     # The leg CAS already observed the clock inside this TX; an exact receipt
                     # replay observed none, so genuinely new evidence takes its own reading.
-                    recorded_at_us = (
-                        runtime_written if runtime_written is not None
+                    event_us = _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at")
+                    observed_at_us = (
+                        runtime_observed if runtime_observed is not None
                         else _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
                     )
-                    if recorded_at_us < _evidence_time_us(runtime.last_occurred_at, "runtime.last_occurred_at"):
+                    # Judge the gap on the RAW observation — the receipt's stamp is already floored
+                    # at this same event, so measuring against it would always read zero. The event
+                    # is a tick coordinate and the clock a raw reading, so they tie by microseconds;
+                    # absorb THAT and nothing else. A clock genuinely behind the event is still a
+                    # fault and still rolls the whole CAS back.
+                    if event_us - observed_at_us > _CLOCK_TIEBREAK_TOLERANCE_US:
                         raise ValueError("entry evidence recorded clock precedes source leg event")
-                    attest_visibility_clock(connection, "entry_evidence", recorded_at_us / 1e6)
+                    recorded_at_us = max(observed_at_us, event_us)
+                    # Fence takes the RAW observation, the record takes the floored stamp — attesting
+                    # the floor would raise this scope's high-water mark above the physical clock and
+                    # the post-commit seal would then be refused as a regression that never happened.
+                    attest_visibility_clock(connection, "entry_evidence", observed_at_us / 1e6)
                     record = {
                         "intent_id": intent.intent_id, "decision_id": intent.decision_id,
                         "scenario_id": scenario_id, "intent_payload_digest": intent.payload_digest,
@@ -2534,10 +2555,15 @@ class SqliteScenarioStore:
                 return False
             record = _entry_evidence_record(row)
             if record["visible_at_us"] is None:
-                visible = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
-                if visible < record["recorded_at_us"]:
+                observed = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
+                if record["recorded_at_us"] - observed > _CLOCK_TIEBREAK_TOLERANCE_US:
                     raise ValueError("entry evidence seal clock precedes recorded/source time")
-                attest_visibility_clock(connection, "entry_evidence", visible / 1e6)
+                # Fence takes the RAW observation; the row becomes visible at the later of the two so
+                # it can never publish earlier than it was recorded. Attesting the floor instead
+                # would raise this scope's high-water mark above the physical clock and refuse the
+                # next seal as a regression that never happened (astra REFUTE S1, 2026-09-13).
+                attest_visibility_clock(connection, "entry_evidence", observed / 1e6)
+                visible = max(observed, record["recorded_at_us"])
                 connection.execute(
                     "UPDATE entry_evidence SET visible_at_us = ? "
                     "WHERE intent_id = ? AND visible_at_us IS NULL", (visible, intent_id),
