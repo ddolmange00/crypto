@@ -183,14 +183,14 @@ def test_conviction_softening_never_falls_below_same_priority_floor():
         ),
         (
             Situation.EVENT_WINDOW_APPROACHING,
-            ManageAction.PARTIAL_EXIT,
+            ManageAction.TIGHTEN_STOP,
             ManageAction.TIGHTEN_STOP,
             False,
         ),
         # REGIME_TRANSITION now trails (was HOLD) when conviction is alive — a still-supported runner
         # through a regime shift locks profit via the trail instead of freezing its SL. Ungated (base
         # is already a reduce; the trail self-abstains on a non-winner).
-        (Situation.REGIME_TRANSITION, ManageAction.PARTIAL_EXIT, ManageAction.TIGHTEN_STOP, False),
+        (Situation.REGIME_TRANSITION, ManageAction.TIGHTEN_STOP, ManageAction.TIGHTEN_STOP, False),
         (Situation.SECONDARY_SIGNAL_SUPPORTS, ManageAction.HOLD, ManageAction.ADD_PARTIAL, False),
     ),
 )
@@ -316,7 +316,7 @@ def test_s4_realized_soften_requires_both_gates():
         assert softened.action is ManageAction.TIGHTEN_STOP  # the trail, never a partial (zeno)
 
 
-def test_s4_cross_band_floor_unconditional_p3_partial_reverts_the_soften():
+def test_pre_target_p3_warning_does_not_demand_a_partial_floor():
     # 3채널 REFUTE (cross-band swallow): a suppressed UNCONDITIONAL P3 partial demand
     # (SIGNAL_DECAY / PROFIT_BARRIER_REJECTION — no conviction_action of their own) clamps a
     # softened P2 TIGHTEN back to its base, so a decayed signal / structure rejection still banks.
@@ -328,7 +328,7 @@ def test_s4_cross_band_floor_unconditional_p3_partial_reverts_the_soften():
             realized_reduce_soften_permitted=True,
         )
         assert decision.situation is Situation.ADVERSE_LIQUIDITY_SHIFT
-        assert decision.action is ManageAction.PARTIAL_EXIT, p3_peer  # soften abandoned
+        assert decision.action is ManageAction.TIGHTEN_STOP, p3_peer
 
 
 def test_s4_conditional_p3_peer_does_not_clamp_the_soften():
@@ -396,7 +396,7 @@ def test_s4_expired_trail_and_hold_is_untouched_by_the_cross_band_extension():
     )
     # NEW (S4 cross-band): a dead signal is an unconditional partial demand — the expired winner
     # no longer trails past BOTH its clock AND its dead signal; the conservative flatten stands.
-    assert with_decay.action is ManageAction.FULL_EXIT
+    assert with_decay.action is ManageAction.TIGHTEN_STOP
 
 
 def test_s4_validate_policy_still_passes_at_import():
@@ -428,12 +428,12 @@ def test_a_spent_capped_partial_no_longer_starves_the_protective_trail():
     스톱 후보를 영영 못 내고, SL 이 포지션 잔여 수명 내내 얼어붙는다. ``barrier_facts.py:242`` 가
     같은 클래스를 PROFIT_BARRIER_REJECTION 한 곳에서만 고쳤다.
     """
-    frozen = _resolve(Situation.REGIME_TRANSITION, Situation.TREND_ALIVE)
-    assert frozen.situation is Situation.REGIME_TRANSITION
+    frozen = _resolve(Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.TREND_ALIVE)
+    assert frozen.situation is Situation.ADVERSE_LIQUIDITY_SHIFT
     assert frozen.action is ManageAction.PARTIAL_EXIT  # 전제: 소진 전에는 P3 가 이긴다
 
     released = _resolve(
-        Situation.REGIME_TRANSITION, Situation.TREND_ALIVE, exhausted=True
+        Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.TREND_ALIVE, exhausted=True
     )
     assert released.situation is Situation.TREND_ALIVE
     assert released.action is ManageAction.TIGHTEN_STOP
@@ -449,9 +449,9 @@ def test_the_released_partial_is_still_reported_as_a_firing_fact():
     푸는 것은 election 뿐이고 telemetry 는 온전해야 한다.
     """
     released = _resolve(
-        Situation.REGIME_TRANSITION, Situation.TREND_ALIVE, exhausted=True
+        Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.TREND_ALIVE, exhausted=True
     )
-    assert Situation.REGIME_TRANSITION in released.suppressed_situations
+    assert Situation.ADVERSE_LIQUIDITY_SHIFT in released.suppressed_situations
 
 
 def test_a_spent_partial_that_conviction_would_soften_keeps_its_election():
@@ -474,7 +474,7 @@ def test_signal_decay_is_never_released_because_it_bypasses_the_cap():
         Situation.SIGNAL_DECAY, Situation.TREND_ALIVE, exhausted=True
     )
     assert decided.situation is Situation.SIGNAL_DECAY
-    assert decided.action is ManageAction.PARTIAL_EXIT
+    assert decided.action is ManageAction.TIGHTEN_STOP
 
 
 def test_every_fact_being_a_spent_partial_still_elects_the_base_lattice():
@@ -632,15 +632,9 @@ def test_target_zone_banks_the_declared_target_when_the_picture_stops_supporting
     assert decision.required_downstream_route is DownstreamRoute.RISK_REDUCE
 
 
-def test_target_zone_trails_the_runner_instead_of_banking_when_the_picture_holds():
-    """같은 좌표, 다른 판단: 그림이 살아 있으면 뱅크가 아니라 **러너 트레일**로 완화된다.
-
-    이것이 "어디 닿으면 딱"이 아니라는 것의 기계적 의미다 — 좌표는 판단을 열고, 판단이 액션을 고른다.
-    승 2건이 전부 missed_runner 였던 라이브 결함도 이 가지가 받는다(뱅크 대신 SL 래칫).
-    """
+def test_target_zone_banks_even_when_the_picture_holds():
     decision = _resolve_zone(Situation.TARGET_ZONE_REACHED, permits=True)
-
-    assert decision.action is ManageAction.TIGHTEN_STOP
+    assert decision.action is ManageAction.PARTIAL_EXIT
     assert decision.priority is Priority.P3_PROFIT_PROTECT
 
 
@@ -711,3 +705,22 @@ def test_the_legacy_price_touch_stays_a_p4_observation():
     assert _POLICY[Situation.TP1_REACHED].priority is Priority.P4_HOLD
     assert _POLICY[Situation.TP1_REACHED].action is ManageAction.HOLD
     assert _POLICY[Situation.TP1_REACHED].conviction_action is None
+
+
+@pytest.mark.parametrize("warning", [Situation.PROFIT_BARRIER_REJECTION, Situation.SIGNAL_DECAY,
+                                    Situation.REGIME_TRANSITION, Situation.EVENT_WINDOW_APPROACHING])
+def test_pre_target_warning_requires_same_tick_invalidation_to_realize(warning):
+    alone = _resolve(warning)
+    assert alone.action is ManageAction.TIGHTEN_STOP
+    for invalidation, expected in (
+        (Situation.THESIS_DISQUALIFIER_FIRED, ManageAction.FULL_EXIT),
+        (Situation.STRUCTURAL_INVALIDATION, ManageAction.FULL_EXIT),
+        (Situation.REVERSAL_EVIDENCE, ManageAction.EXIT_ONLY),
+    ):
+        decision = _resolve(warning, invalidation)
+        # The P3 partial becomes permissible, but its stronger P1/P2 peer owns the election.
+        assert decision.action is expected
+        assert warning in decision.suppressed_situations
+    at_target = _resolve(warning, Situation.TARGET_ZONE_REACHED)
+    assert at_target.situation is Situation.TARGET_ZONE_REACHED
+    assert at_target.action is ManageAction.PARTIAL_EXIT

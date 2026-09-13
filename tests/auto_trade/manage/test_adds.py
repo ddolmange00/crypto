@@ -7,11 +7,13 @@ a bare touch, or a loser add can never produce a fact. LONG/SHORT symmetric.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from auto_trade.manage.charter import MANAGE_TIMEFRAME
+from tests.auto_trade.manage.test_service_soft import _scenario_charter
 from auto_trade.observe.models import timeframe_seconds
 
 from auto_trade.manage.adds import (
@@ -54,6 +56,7 @@ def _position(*, side=Side.LONG, entry_price=100.0) -> PositionSnapshot:
         open_quantity=1.0,
         scenario_id="scenario-1",
         leg_id="leg-1",
+        charter=_scenario_charter(second_entry="BOTH"),
     )
 
 
@@ -92,6 +95,7 @@ def _classify(**overrides):
         planned_add_leg=_LADDER,
         has_unknown_orders=False,
         blocking_fact_present=False,
+        trend_alive=True,
         favorable_r=None,
         max_favorable_r=None,
         momentum_value=None,
@@ -416,7 +420,7 @@ def test_pyramid_has_no_r_distance_upper_cap_turtle_bounds_by_unit_count():
     assert not hasattr(_CONFIG, "pyramid_favorable_max_r")
     assert _CONFIG.pyramid_max_adds == 3  # LEG1 + 3 adds = the 4-unit Turtle maximum
     assert Situation.PYRAMID_PROOF_READY in _situations(
-        _pyramid(favorable_r=3.0, max_favorable_r=3.4)  # far past the old 2.0R cap, retrace 0.4
+        _pyramid(favorable_r=3.0, max_favorable_r=3.25)  # charter spacing/cap, past the old 2R ceiling
     )
 
 
@@ -428,6 +432,11 @@ def test_pyramid_abstains_on_retrace_too_deep():
 
 
 def test_retrace_band_declaration_equals_its_effective_reach_f4():
+    from auto_trade.manage.charter import effective_giveback_cap_r
+    charter_cap = effective_giveback_cap_r(
+        _frame().position.charter, _DEFAULT_GIVEBACK_CAP, favorable_r=1.0, max_favorable_r=1.5,
+    )
+
     # F4 (PYR-1): the declared upper bound used to be 1.0 while any retrace ABOVE the lifecycle
     # giveback cap (0.5) fires EXHAUSTION_GIVEBACK, which the caller feeds back as
     # ``pyramid_blocked_by_adverse_context`` -> the (0.5, 1.0] slice was 사문. The bound is now derived
@@ -442,7 +451,7 @@ def test_retrace_band_declaration_equals_its_effective_reach_f4():
         is False
     )
     assert Situation.PYRAMID_PROOF_READY in _situations(
-        _pyramid(favorable_r=1.0, max_favorable_r=1.5)
+        _pyramid(favorable_r=1.5 - charter_cap, max_favorable_r=1.5)
     )
     # A declaration ABOVE the cap cannot widen the reachable band (the old 사문 range stays closed).
     wide = AddConfig(rebound_retrace_max_r=1.0)
@@ -520,10 +529,13 @@ def test_pyramid_abstains_without_resume_bar():
 
 
 def test_pyramid_retrace_at_exact_min_boundary_fires_float_safe():
-    # S3: retrace exactly at min_r (1.2 - 1.0 = 0.19999… in IEEE float) must not be rejected by
-    # rounding — the epsilon tolerance keeps the boundary inclusive.
-    assert (1.2 - 1.0) < 0.2  # the float boundary the epsilon guards against
-    facts = _pyramid(favorable_r=1.0, max_favorable_r=1.2)
+    from auto_trade.manage.adds import _pyramid_retrace_ok
+
+    assert (1.2 - 1.0) < 0.2
+    assert _pyramid_retrace_ok(1.0, 1.2, _CONFIG)
+    # A charter's actual spacing is authoritative over the legacy 0.2R lower edge.
+    spacing = _frame().position.charter.add_ladder.spacing_r
+    facts = _pyramid(favorable_r=1.0, max_favorable_r=1.0 + spacing)
     assert Situation.PYRAMID_PROOF_READY in _situations(facts)
 
 
@@ -536,11 +548,11 @@ _BEARISH_BAR_LONG = _candle(open_=111.0, high=112.0, low=107.0, close=108.0)
 def test_kkeutmul_defence_is_structural_after_the_r_cap_retired():
     # PYR-1: with the R-distance cap gone, a DEEP winner (2.1R) fires on a valid shallow retrace...
     assert Situation.PYRAMID_PROOF_READY in _situations(
-        _pyramid(favorable_r=2.1, max_favorable_r=2.3)
+        _pyramid(favorable_r=2.1, max_favorable_r=2.35)
     )
     # ...but every STRUCTURAL 끝물 guard still bars it there (대표님 실패① unchanged): an adverse/
     # exhaustion context, no barrier room, or (continuation mode) no forward objective.
-    deep = dict(favorable_r=2.1, max_favorable_r=2.3)
+    deep = dict(favorable_r=2.1, max_favorable_r=2.35)
     assert Situation.PYRAMID_PROOF_READY not in _situations(
         _pyramid(**deep, pyramid_blocked_by_adverse_context=True)
     )
@@ -1054,10 +1066,14 @@ def test_s6_trigger_label_names_the_branch_that_actually_passed():
         open=103.2, high=105.5, low=103.0, close=104.8, volume=10.0,
     )
     facts = classify_add_situations(
-        _frame(mark_price=105.0, position=_position(side=Side.LONG, entry_price=98.0)),
+        _frame(mark_price=105.0, position=replace(
+            _position(side=Side.LONG, entry_price=98.0),
+            charter=_scenario_charter(second_entry="PYRAMID_ADD"),
+        )),
         planned_add_leg=PlannedAddLeg(leg_id="pyramid:scn-1:0", band=None),
         has_unknown_orders=False,
         blocking_fact_present=False,
+        trend_alive=True,
         favorable_r=0.8,
         max_favorable_r=0.85,  # retrace 0.05 < spacing 0.2 -> pullback branch does NOT pass
         momentum_value=0.5,
@@ -1199,3 +1215,24 @@ def test_cap_rejects_a_degenerate_trail_bar():
     """트레일 바도 proof_r 과 같은 계약(유한·양수) — 조용한 무시 금지."""
     with pytest.raises(ValueError):
         proof_preserving_add_quantity_cap(0.7, 1.0, proof_r=0.5, trail_proof_r=0.0)
+
+
+@pytest.mark.parametrize("second_entry", ["NONE", "PULLBACK_ADD", "PYRAMID_ADD", "BOTH"])
+def test_second_entry_declaration_gates_each_producer(second_entry):
+    frame = _frame(mark_price=94.0)
+    frame = replace(frame, position=replace(frame.position, charter=replace(
+        frame.position.charter, second_entry=second_entry,
+    )))
+    assert (Situation.PLANNED_LADDER_READY in _situations(_classify(frame=frame))) == (
+        second_entry in {"PULLBACK_ADD", "BOTH"}
+    )
+    pyramid = replace(frame, mark_price=111.0)
+    kwargs = dict(frame=pyramid, candles=(_RESUME_BAR_LONG,), favorable_r=1.0,
+                  max_favorable_r=1.0, momentum_value=0.5, continuation_break=True)
+    assert (Situation.PYRAMID_PROOF_READY in _situations(_classify(**kwargs))) == (
+        second_entry in {"PYRAMID_ADD", "BOTH"}
+    )
+    assert _classify(frame=frame, blocking_fact_present=True) == ()
+    assert _classify(**kwargs, blocking_fact_present=True) == ()
+    assert Situation.PYRAMID_PROOF_READY not in _situations(_classify(**kwargs, trend_alive=False))
+    assert _classify(frame=replace(frame, position=replace(frame.position, charter=None))) == ()

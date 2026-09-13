@@ -223,43 +223,10 @@ _POLICY = {
     # flattens (they win by priority); it only surfaces the macro tailwind in the journal and, when
     # it is the lone fact, keeps the conservative HOLD. Never P0-P2 (soft-only lock, tested).
     Situation.MACRO_FAVORABLE_HOLD: _PolicyEntry(Priority.P4_HOLD, ManageAction.HOLD),
-    # M1-2 (2026-09-03 라이브 실측 수술): P4 HOLD -> P3 PROFIT_PROTECT / PARTIAL_EXIT with a
-    # TIGHTEN_STOP conviction alternate — the TP ladder's first rung, restored WITHOUT reviving
-    # "어디 닿으면 딱".
-    #
-    # WHAT WAS MEASURED. 3,582 live manage decisions produced 13 actions (0.36%). Both winning
-    # exit_reviews closed as ``missed_runner`` and 7 of 8 losses as ``premature_stop``, i.e. the
-    # runner leg was never banked NOR ratcheted. ``TP1_REACHED`` fired ZERO times because every
-    # weapon declares an ``ExitPolicy`` and ``manage_execution`` then suppresses ``take_profit_1``
-    # (scenario/materializer moves that same ``payoff.targets[0].band`` onto
-    # ``ExitPolicy.structural_ceiling`` — the coordinate did not disappear, it MOVED here). So the
-    # only surviving consumer of a declared profit target was this P4 observation, and a P4 HOLD
-    # cannot produce an action by construction.
-    #
-    # WHY THIS IS NOT THE PRE-S3 PRICE TOUCH. The S3 demotion (설계 §3.3 #1) was right about the
-    # LEGACY fact: a raw ``take_profit_1`` touch carried no judgment input at all. This coordinate
-    # does — it exists only for a scenario that declared thesis_kind / style / runner_fraction, so
-    # the degree seam has something to judge. The touch OPENS the decision and the judgment picks
-    # the branch: picture gone -> bank the declared target (fraction = ``tp1_scaleout_fraction``,
-    # degree-modulated, keeping a runner); picture intact -> TIGHTEN_STOP, i.e. ratchet the runner's
-    # SL at the target instead of selling it. That is the same ``(base, conviction_action)`` idiom
-    # ``REGIME_TRANSITION`` / ``EVENT_WINDOW_APPROACHING`` already use.
-    #
-    # HONEST SCOPE (§3-N): what is MEASURED is that the declared target had no consumer that could
-    # act. Whether either branch improves realized economics is NOT measured and must not be claimed
-    # until the 09 cohort splits on ``MANAGE_POLICY_VERSION`` v3/v4. The trail branch in particular
-    # is not new behaviour for a position that also fires TREND_ALIVE — it only guarantees the
-    # ratchet gets the tick when that P4 fact does not fire.
-    #
-    # LATCHING. ``mark >= target_edge`` stays true for the rest of the position's life, so this fact
-    # is in ``_PARTIAL_BUDGET_CAPPED_SITUATIONS`` below: it banks once against the durable runner
-    # floor and then RELEASES the election so the P4 trail keeps ratcheting (the c527 frozen-SL
-    # class). Without that membership a latching P3 partial freezes the SL — the exact defect the
-    # 2026-08-11 slice fixed for REGIME/ADVERSE.
+    # S1prime: the entry target banks its declared fraction regardless of conviction.
+    # The durable partial budget releases the election to the residual structure trail.
     Situation.TARGET_ZONE_REACHED: _PolicyEntry(
-        Priority.P3_PROFIT_PROTECT,
-        ManageAction.PARTIAL_EXIT,
-        conviction_action=ManageAction.TIGHTEN_STOP,
+        Priority.P3_PROFIT_PROTECT, ManageAction.PARTIAL_EXIT,
     ),
     # M1-3 (2026-09-03) 판정: STAYS P4 HOLD — a proposed promotion to a P3 PARTIAL (reduce when the
     # picture dies, hold when it lives) was REJECTED on the live evidence, and the reasoning is
@@ -742,11 +709,27 @@ def _resolve_once(
     if len(set(situations)) != len(situations):
         raise ValueError("duplicate management situation")
 
+    # Before the entry target, soft P3 warnings alone cannot realize profit.
+    # Hard invalidation/reversal still owns its stronger P1/P2 election.
+    partial_permitted = bool(set(situations) & {
+        Situation.TARGET_ZONE_REACHED, Situation.THESIS_DISQUALIFIER_FIRED,
+        Situation.STRUCTURAL_INVALIDATION, Situation.REVERSAL_EVIDENCE,
+    })
+    policy = {
+        situation: (
+            _PolicyEntry(entry.priority, ManageAction.TIGHTEN_STOP)
+            if not partial_permitted
+            and entry.priority is Priority.P3_PROFIT_PROTECT
+            and entry.action is ManageAction.PARTIAL_EXIT
+            else entry
+        )
+        for situation, entry in _POLICY.items()
+    }
     ranked = sorted(
         facts,
         key=lambda fact: (
-            int(_POLICY[fact.situation].priority),
-            ACTION_RISK_ORDER[_POLICY[fact.situation].action],
+            int(policy[fact.situation].priority),
+            ACTION_RISK_ORDER[policy[fact.situation].action],
             # S6 go-live fix (quant REFUTE S1): a signal-driven exit OWNS its scale-out, so among
             # co-firing SAME-(priority, action) P3 PARTIAL_EXIT peers SIGNAL_DECAY must win the tiebreak.
             # Otherwise the LEVEL-triggered REGIME_TRANSITION (fires EVERY tick while current≠birth
@@ -756,6 +739,7 @@ def _resolve_once(
             # to prevent). SIGNAL_DECAY winning is safe — it bypasses the cap, self-latches (open<=desired),
             # then REGIME_TRANSITION resumes and its trail can run. Only affects P3 PARTIAL ties (a P2
             # forced-reduce still out-ranks SIGNAL_DECAY by priority; TP1_REACHED is P4 HOLD since S3).
+            0 if fact.situation is Situation.TARGET_ZONE_REACHED else 1,
             0 if fact.situation is Situation.SIGNAL_DECAY else 1,
             fact.situation.value,
         ),
@@ -809,7 +793,7 @@ def _resolve_once(
         )
         if kill_fact is not None:
             selected = kill_fact
-    entry = _POLICY[selected.situation]
+    entry = policy[selected.situation]
     priority = entry.priority
     action = entry.action
     others = [fact for fact in ranked if fact is not selected]
@@ -871,14 +855,14 @@ def _resolve_once(
         # HIGHER priority makes its soften MORE dangerous to that demand, not exempt.
         mitigation_floor = min(
             (
-                ACTION_RISK_ORDER[_POLICY[fact.situation].action]
+                ACTION_RISK_ORDER[policy[fact.situation].action]
                 for fact in others
-                if _POLICY[fact.situation].action is not ManageAction.CANCEL_RESTING
+                if policy[fact.situation].action is not ManageAction.CANCEL_RESTING
                 and (
-                    _POLICY[fact.situation].priority == priority
+                    policy[fact.situation].priority == priority
                     or (
-                        _POLICY[fact.situation].priority <= Priority.P3_PROFIT_PROTECT
-                        and _POLICY[fact.situation].conviction_action is None
+                        policy[fact.situation].priority <= Priority.P3_PROFIT_PROTECT
+                        and policy[fact.situation].conviction_action is None
                     )
                 )
             ),
@@ -886,6 +870,16 @@ def _resolve_once(
         )
         if mitigation_floor is None or ACTION_RISK_ORDER[alt] <= mitigation_floor:
             action = alt
+    # The service tried the elected runner's peak lock. An exit fraction in the existing
+    # geometry seam means it could not advance a valid stop: bank through the normal reduce
+    # route, with action/geometry included in BOTH identities and in resolver replay.
+    if (
+        selected.situation is Situation.EXHAUSTION_GIVEBACK
+        and action is ManageAction.TIGHTEN_STOP
+        and proposed_geometry is not None
+        and proposed_geometry.exit_fraction is not None
+    ):
+        action = ManageAction.PARTIAL_EXIT
     suppressed = tuple(sorted((fact.situation for fact in others), key=lambda item: item.value))
     decision_id = _decision_id(
         position_id, frame_id, position_version, situations, selected.situation, action

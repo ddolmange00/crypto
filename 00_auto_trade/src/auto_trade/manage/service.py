@@ -145,15 +145,20 @@ from auto_trade.manage.models import (
 )
 from auto_trade.manage.payoff import (
     STOP_ABSTAIN_BELOW_PROOF,
+    STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+    STOP_ABSTAIN_NO_IMPROVEMENT,
+    STOP_CANDIDATE_ACCEPTED,
     PayoffConfig,
     StopCandidateOutcome,
     breakeven_stop,
     breakeven_stop_outcome,
+    net_breakeven_price,
     noise_floored_stop,
     noise_floored_stop_outcome,
     rung_preserving_stop_outcome,
     runner_trail_stop_outcome,
     scaling_cap_active,
+    stop_at_or_beyond,
     tp1_scaleout_fraction,
 )
 from auto_trade.manage.ports import ManageFrame
@@ -195,7 +200,7 @@ from auto_trade.observe.risk_score import (
     synthesize_risk_score,
 )
 from auto_trade.scenario.edge import CellKey
-from auto_trade.scenario.models import ThesisKind
+from auto_trade.scenario.models import ExitPolicy, ThesisKind
 from auto_trade.strategy.models import Side
 from auto_trade.strategy.pattern_primitives import classify_approach_character
 
@@ -938,6 +943,18 @@ def run_manage_tick(
     )
 
     position = frame.position
+    charter = position.charter
+    if charter is not None and charter.tp1_target is not None:
+        # The birth payoff is authoritative even if the active scenario has since changed.
+        policy = position.exit_policy
+        policy = (
+            ExitPolicy(charter.thesis_kind, charter.exit_style, 1.0 - charter.tp1_target.exit_frac)
+            if policy is None else replace(policy, runner_fraction=1.0 - charter.tp1_target.exit_frac)
+        )
+        position = replace(position, exit_policy=replace(
+            policy, structural_ceiling=charter.tp1_target.band,
+        ))
+        frame = replace(frame, position=position)
     # Concatenate the hard subset with the 42i-d soft facts (disjoint situation namespaces, so no
     # duplicate-situation conflict). classify_hard emits its NO_MATERIAL_CHANGE fallback ONLY when
     # no hard fact fired; when a soft fact then fires, "no material change" is no longer true, so the
@@ -1396,6 +1413,7 @@ def run_manage_tick(
         barrier_room_ok=pyramid_reads.barrier_room_ok,
         forward_barrier=pyramid_reads.forward_barrier,
         pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
+        trend_alive=any(fact.situation is Situation.TREND_ALIVE for fact in soft_facts),
         retest_level_band=pyramid_reads.retest_level_band,
     )
     add_facts = add_evaluation.facts
@@ -1655,10 +1673,18 @@ def run_manage_tick(
                 breakeven_stop(frame, bars_held, config),
                 max_favorable_r,
             )
-            if Situation.BREAKEVEN_EARNED in firing_situations and bars_held is not None
+            if Situation.BREAKEVEN_EARNED in firing_situations
             else None
         )
-        if prelim.situation is Situation.SIGNAL_DECAY:
+        if (
+            prelim.situation is Situation.TARGET_ZONE_REACHED
+            and charter is not None and charter.tp1_target is not None
+        ):
+            proposed_geometry = ProposedGeometry(
+                exit_fraction=charter.tp1_target.exit_frac,
+                stop_price=be_residual_stop,
+            )
+        elif prelim.situation is Situation.SIGNAL_DECAY:
             # S4 signal-driven partial: the fraction is the health-implied ratchet
             # (signal_exit_fraction), NOT the conviction-based tp1_scaleout. Recomputed from the SAME
             # signal_health_value + frame the classifier fired on, so the fired fact and the elected
@@ -1748,6 +1774,27 @@ def run_manage_tick(
         )
         if tighten_outcome.stop is not None:
             proposed_geometry = ProposedGeometry(stop_price=tighten_outcome.stop)
+        elif (
+            prelim.situation is Situation.EXHAUSTION_GIVEBACK
+            and charter is not None
+            and _finite(max_favorable_r) is not None
+            and max_favorable_r >= tick_proof_r
+            and (
+                charter.tp1_target is None
+                or (
+                    charter.entry_price + max_favorable_r * charter.stop_distance >= charter.tp1_target.band.low
+                    if position.side is Side.LONG else
+                    charter.entry_price - max_favorable_r * charter.stop_distance <= charter.tp1_target.band.high
+                )
+            )
+            and tighten_outcome.reason in (
+                "peak_lock_crossed", STOP_ABSTAIN_NO_IMPROVEMENT,
+                STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+            )
+        ):
+            # Re-resolve through the existing geometry seam: bank the base half when the
+            # proven runner cannot lock its peak. Pending-exit and runner-budget caps still apply.
+            proposed_geometry = ProposedGeometry(exit_fraction=config.tp1_scaleout_base)
         else:
             tighten_abstain = tighten_outcome.reason
     elif prelim.action is ManageAction.ADD_PARTIAL:
@@ -2730,8 +2777,8 @@ def _tighten_stop_candidate(
 ) -> StopCandidateOutcome:
     """The protective stop a TIGHTEN_STOP decision proposes, or an ATTRIBUTED abstain (F8).
 
-    BREAKEVEN_EARNED -> :func:`~auto_trade.manage.payoff.breakeven_stop` (needs the survived-bar
-    count; ``None`` when it is unavailable so a bar-0 breakeven can never sneak in). Every other
+    BREAKEVEN_EARNED -> :func:`~auto_trade.manage.payoff.breakeven_stop` after its R gate.
+    Elapsed bars are not an election condition. Every other
     profit-protect tighten -> :func:`~auto_trade.manage.payoff.runner_trail_stop`, the structure-
     anchored volatility trail (EXHAUSTION_GIVEBACK and the now-authorized TREND_ALIVE P4 seam; the
     latter carries the S2 runner slack via ``_runner_slack_mult``). Both payoff producers already
@@ -2790,18 +2837,20 @@ def _tighten_stop_candidate(
         proof_r=proof_r,
         barrier_rejection_observed=barrier_rejection_observed,
     )
+    charter = frame.position.charter
+    if (
+        charter is not None and charter.tp1_target is not None
+        and frame.position.partial_budget_exhausted
+        and situation in {Situation.TREND_ALIVE, Situation.HEALTHY_PULLBACK}
+        and charter.runner_policy != "structure_trail"
+    ):
+        return StopCandidateOutcome(None, "runner_policy_no_structure_trail")
     trail = runner_trail_stop_outcome(
         frame, level_book, candles, conviction, config,
         runner_slack_mult=runner_slack_mult,
     )
     if situation is Situation.BREAKEVEN_EARNED:
-        be = (
-            # No survived-bar count: the BE move is not EARNED yet (a bar-0 BE is the thing the
-            # producer's own bar gate exists to prevent), so the same ``below_proof`` code applies.
-            StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
-            if bars_held is None
-            else breakeven_stop_outcome(frame, bars_held, config)
-        )
+        be = breakeven_stop_outcome(frame, bars_held, config)
         candidate = more_protective_stop(frame.position.side, be.stop, trail.stop)
         # Attribution on a DOUBLE abstain (grok S2, 2026-07-26): BOTH producers blocked, so recording
         # only the elected situation's producer would delete the trail's blocker from the census — the
@@ -2819,6 +2868,33 @@ def _tighten_stop_candidate(
     else:
         candidate = trail.stop
         candidate_reason = trail.reason
+    peak_lock = None
+    charter = frame.position.charter
+    if (
+        situation is Situation.EXHAUSTION_GIVEBACK
+        and charter is not None
+        and _finite(max_favorable_r) is not None
+        and max_favorable_r >= proof_r
+        and _finite(giveback_cap_r) is not None
+        and giveback_cap_r > 0
+        and math.isfinite(charter.stop_distance)
+        and charter.stop_distance > 0
+    ):
+        side = frame.position.side
+        lock = frame.position.entry_price + (
+            (1 if side is Side.LONG else -1)
+            * (max_favorable_r - giveback_cap_r) * charter.stop_distance
+        )
+        if math.isfinite(lock) and lock > 0 and stop_at_or_beyond(
+            side, lock, net_breakeven_price(side, frame.position.entry_price, config)
+        ):
+            # A crossed peak lock cannot be installed as a resting stop; bank via the
+            # elected PARTIAL_EXIT instead of putting a stop on the wrong side of the mark.
+            if math.isfinite(frame.mark_price) and frame.mark_price > 0:
+                if stop_at_or_beyond(side, lock, frame.mark_price):
+                    return StopCandidateOutcome(None, "peak_lock_crossed")
+                peak_lock = lock
+                candidate = more_protective_stop(side, candidate, peak_lock)
     if candidate is None:
         return StopCandidateOutcome(None, candidate_reason)
     # EXIT-SUBSTITUTE CARVE-OUT (2-lens review finding #2). SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED
@@ -2840,6 +2916,19 @@ def _tighten_stop_candidate(
     # whole class rather than re-derived per producer. Without it the trail crushed a -1.027%
     # entry stop to -0.032% (inside the round-trip fee) and killed swing positions in 5-8 minutes.
     floored = noise_floored_stop_outcome(frame, candles, config, candidate, proven)
+    if peak_lock is not None and floored.reason in (
+        STOP_CANDIDATE_ACCEPTED, STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT,
+    ):
+        # U15's entry-relative net-BE exemption extends to the elected giveback's peak
+        # lock (both cost and ATR), never to the unfloored structure candidate beyond it.
+        current_stop = frame.position.current_stop
+        if current_stop is None or not stop_at_or_beyond(
+            frame.position.side, current_stop, peak_lock
+        ):
+            floored = StopCandidateOutcome(
+                more_protective_stop(frame.position.side, floored.stop, peak_lock),
+                STOP_CANDIDATE_ACCEPTED,
+            )
     if floored.stop is None:
         return floored
     # RUNG 보존 (대표님 2026-07-22): 2차 진입이 아직 계획돼 있으면 스톱은 그 구간 바깥까지만

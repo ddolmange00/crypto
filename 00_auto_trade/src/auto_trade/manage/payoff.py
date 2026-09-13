@@ -49,7 +49,6 @@ from auto_trade.levels.query import (
 )
 from auto_trade.manage.charter import (
     MANAGE_TIMEFRAME,
-    effective_min_bars,
     effective_proof_r,
 )
 from auto_trade.manage.conviction import Conviction
@@ -208,7 +207,9 @@ class PayoffConfig:
     # ``min_proven_r`` below): a chartered position converts those bars into its own thesis timeframe
     # (``manage/charter.effective_min_bars``); this stays the BOOK FALLBACK and the value the
     # conversion starts from. 봉 수는 :attr:`min_bars_before_breakeven` 가 관리 TF 로 파생한다.
+    # Retained for legacy charter serialization/callers; no longer gates BE election.
     min_seconds_before_breakeven: int = 9 * 60
+    breakeven_min_r: float = 1.0  # unverified initial; fallback only without a charter
     # -- protective noise floor (2026-07-22 실사고) -------------------------------
     # A stop closer to the mark than the market's own noise is not protection: it is a
     # coin-flip exit that pays full fees. Live proof (BTCUSDT 01:09): the entry stop was
@@ -312,6 +313,7 @@ class PayoffConfig:
             "trail_runner_slack_strong",
             "min_stop_atr_mult",
             "min_proven_r",
+            "breakeven_min_r",
             "trail_proof_r",
             "min_stop_fee_mult",
             "round_trip_fee_fraction",
@@ -1196,41 +1198,27 @@ def stop_at_or_beyond(side: Side, stop: float, line: float) -> bool:
 
 
 def breakeven_stop(
-    frame: ManageFrame, bars_held: int, config: PayoffConfig
+    frame: ManageFrame, bars_held: Optional[int], config: PayoffConfig
 ) -> Optional[float]:
     """The net-breakeven stop only (see :func:`breakeven_stop_outcome`)."""
     return breakeven_stop_outcome(frame, bars_held, config).stop
 
 
 def breakeven_stop_outcome(
-    frame: ManageFrame, bars_held: int, config: PayoffConfig
+    frame: ManageFrame, bars_held: Optional[int], config: PayoffConfig
 ) -> StopCandidateOutcome:
-    """NET-breakeven stop (entry + round-trip fee) once the position survived enough bars and is
-    in profit past the net-BE line.
+    """Net-BE geometry after BREAKEVEN_EARNED passed the scenario's R gate.
 
-    2026-07-23 (#3 자를 때 — codex+grok): moves to entry ± the round-trip fee, NOT raw entry. Raw
-    entry is a LOSS after costs (you paid a taker fee in and pay one out), so a raw-entry "breakeven"
-    exit still bleeds the round trip. The line is :func:`net_breakeven_price` — the price at which
-    exiting nets ~0. (The comment that a fee-buffered BE was "a 09-IC decision" — service.py — is now
-    that decision.) FEE-1 (2026-07-26) closed the two gaps that line used to carry: it is now the
-    EXACT break-even solution rather than the ``1 ± 2f`` approximation, and it prices the full
-    round-trip COST (fees + the latency slippage the shadow fill charges on both legs) instead of
-    fees alone.
-
-    Abstains before the position's bar-delay (its charter's ``min_bars``, else the book's
-    ``min_bars_before_breakeven``) or while the mark is not yet beyond the
-    net-BE line (``below_proof`` — the BE move is not earned yet, and the stop would otherwise sit on
-    the wrong side of the mark), and when the stop is already at/beyond net-BE (``no_improvement``).
-    Negative ``bars_held`` is invalid.
+    Elapsed bars do not grant or withhold BE. The optional count remains in the public
+    signature for existing callers; negative counts are invalid. The mark must still
+    clear the net-BE line and the current stop must improve. Noise floors are unchanged.
     """
-    if bars_held < 0:
+    if bars_held is not None and bars_held < 0:
         raise ValueError("bars_held must be non-negative")
     position = frame.position
     # S2: the delay is counted in the position's OWN judgment horizon (charter.min_bars, re-expressed
     # in manage bars) instead of a global 3-manage-bar cadence, so "3 bars of grace" is 3 bars of the
     # timeframe the thesis is judged on for every weapon. No charter -> the book constant, unchanged.
-    if bars_held < effective_min_bars(position.charter, config.min_bars_before_breakeven):
-        return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
     if position.open_quantity <= 0:
         # nothing left to protect (parity with runner_trail_stop)
         return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)

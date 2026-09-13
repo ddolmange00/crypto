@@ -61,11 +61,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
 
 from auto_trade.observe.models import Timeframe, timeframe_seconds
-from auto_trade.scenario.models import ExitStyle, ManagementCharterSpec, ThesisKind
+from auto_trade.scenario.models import (
+    ExitStyle, ManagementCharterSpec, PriceBand, TargetSpec, ThesisKind,
+)
 
 # ── normalization anchors (NOT dials — see §7.1-b) ───────────────────────────────────────────────
 # These are deliberately NOT registered in ``infra.config.NUMERIC_TUNING_KEYS``. Registering them
@@ -299,6 +301,15 @@ class PositionManagementCharter:
     kind_giveback_mult: float
     kind_giveback_sample_count: int
 
+    second_entry: str = "NONE"
+    tp1_target: Optional[TargetSpec] = None
+    runner_policy: str = "structure_trail"
+
+    @property
+    def breakeven_min_r(self) -> float:
+        """Scenario-declared R threshold; retain the durable be_earn_r field name."""
+        return self.be_earn_r
+
     def __post_init__(self) -> None:
         if not isinstance(self.thesis_kind, ThesisKind):
             raise ValueError("thesis_kind must be a ThesisKind")
@@ -306,6 +317,12 @@ class PositionManagementCharter:
             raise ValueError("exit_style must be an ExitStyle")
         if not isinstance(self.add_ladder, AddLadderPlan):
             raise ValueError("add_ladder must be an AddLadderPlan")
+        if self.second_entry not in {"NONE", "PULLBACK_ADD", "PYRAMID_ADD", "BOTH"}:
+            raise ValueError("invalid second_entry declaration")
+        if self.tp1_target is not None and not isinstance(self.tp1_target, TargetSpec):
+            raise ValueError("tp1_target must be a TargetSpec or None")
+        if not isinstance(self.runner_policy, str) or not self.runner_policy.strip():
+            raise ValueError("runner_policy must be non-empty")
         for name in (
             "entry_price",
             "stop_distance",
@@ -353,7 +370,8 @@ class PositionManagementCharter:
 # :data:`_GIVEBACK_LADDER`). The KEY SET is unchanged and nothing branches on this number — it exists so
 # an offline reader can tell a version-1 document (ladder as written by S1, un-floored) from a floored
 # one instead of having to infer it from the values.
-CHARTER_VERSION = 2
+# 3: scenario-declared BE, second-entry permission and entry payoff, frozen at birth.
+CHARTER_VERSION = 3
 
 
 def resolve_management_charter(
@@ -502,9 +520,7 @@ def resolve_management_charter(
         (proof_r * peak_mult, max(giveback_cap_r * cap_mult, giveback_noise_floor_r))
         for peak_mult, cap_mult in _GIVEBACK_LADDER
     )
-    be_earn_r = _clamp(
-        book.be_earn_r * kappa_scale, proof_r * _BE_EARN_PROOF_RATIO, _BE_EARN_R_MAX
-    )
+    be_earn_r = spec.breakeven_min_r
 
     thesis_seconds = timeframe_seconds(Timeframe(spec.thesis_timeframe))
     # A "3 bar" protection delay currently counts MANAGE-tick bars (3m), so a swing weapon is
@@ -563,6 +579,9 @@ def resolve_management_charter(
         add_ladder=add_ladder,
         kind_giveback_mult=kind_giveback_mult,
         kind_giveback_sample_count=kind_sample_count,
+        second_entry=spec.second_entry,
+        tp1_target=spec.tp1_target,
+        runner_policy=spec.runner_policy,
     )
 
 
@@ -626,6 +645,11 @@ def charter_payload(charter: PositionManagementCharter) -> dict:
         "add_favorable_ceiling_r": charter.add_ladder.favorable_ceiling_r,
         "kind_giveback_mult": charter.kind_giveback_mult,
         "kind_giveback_sample_count": charter.kind_giveback_sample_count,
+        **({
+            "second_entry": charter.second_entry,
+            "tp1_target": None if charter.tp1_target is None else asdict(charter.tp1_target),
+            "runner_policy": charter.runner_policy,
+        } if charter.version >= 3 else {}),
     }
 
 
@@ -687,9 +711,9 @@ def validate_charter(
         rel_tol=_VALIDATION_REL_TOL,
     ):
         return "kappa_inconsistent_with_geometry"
-    if charter.be_earn_r < charter.proof_r * _BE_EARN_PROOF_RATIO:
+    if charter.version < 3 and charter.be_earn_r < charter.proof_r * _BE_EARN_PROOF_RATIO:
         return f"be_earn_r_below_proof_ratio:{charter.be_earn_r}"
-    if charter.be_earn_r > _BE_EARN_R_MAX:
+    if charter.version < 3 and charter.be_earn_r > _BE_EARN_R_MAX:
         return f"be_earn_r_above_ceiling:{charter.be_earn_r}"
     if not math.isclose(
         charter.barrier_bank_min_favorable_r,
@@ -777,6 +801,7 @@ def deserialize_charter(encoded: str) -> PositionManagementCharter:
     :func:`load_charter`, which adds the invariant gate (:func:`validate_charter`).
     """
     payload = json.loads(encoded)
+    target = payload["tp1_target"] if int(payload["version"]) >= 3 else None
     return PositionManagementCharter(
         version=int(payload["version"]),
         thesis_kind=ThesisKind(payload["thesis_kind"]),
@@ -812,6 +837,12 @@ def deserialize_charter(encoded: str) -> PositionManagementCharter:
         ),
         kind_giveback_mult=float(payload["kind_giveback_mult"]),
         kind_giveback_sample_count=int(payload["kind_giveback_sample_count"]),
+        second_entry=payload["second_entry"] if int(payload["version"]) >= 3 else "NONE",
+        tp1_target=None if target is None else TargetSpec(
+            target_id=target["target_id"], anchor_id=target["anchor_id"],
+            band=PriceBand(**target["band"]), exit_frac=target["exit_frac"],
+        ),
+        runner_policy=payload["runner_policy"] if int(payload["version"]) >= 3 else "structure_trail",
     )
 
 
@@ -861,16 +892,11 @@ def effective_proof_r(
 def effective_be_earn_r(
     charter: Optional[PositionManagementCharter], book_value: float
 ) -> float:
-    """The R excursion that EARNS the break-even stop for this position (F4).
+    """Use the birth declaration (v3), or the already-frozen legacy BE threshold.
 
-    Frozen at birth (unlike :func:`effective_proof_r`) and that asymmetry is deliberate: this threshold
-    has exactly ONE consumer (the BREAKEVEN_EARNED fact) and therefore one book source, so there is no
-    second value to keep in step and no way for a consumer's own dial to be ignored. Its dial
-    (``manage.breakeven_earned_r``) flows into the charter at RESOLUTION via
-    ``CharterBook.be_earn_r``, i.e. it applies to positions born after the change — the birth-immutable
-    contract (§4.5). ``min_bars`` and the giveback ladder are frozen for the same reason.
+    Only an absent charter reads the PayoffConfig fallback supplied by the caller.
     """
-    return book_value if charter is None else charter.be_earn_r
+    return book_value if charter is None else charter.breakeven_min_r
 
 
 def effective_min_bars(

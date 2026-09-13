@@ -204,10 +204,8 @@ def test_breakeven_earned_tightens_the_stop_to_breakeven() -> None:
 
 
 def test_breakeven_elect_falls_back_to_the_trail_when_the_be_producer_abstains() -> None:
-    # 2렌즈 S1 (2026-07-26): the BE↔trail merge used to require a co-firing EXHAUSTION_GIVEBACK, so a
-    # BE elect whose producer abstained (here: no survived-bar count) never even COMPUTED the trail —
-    # a proven winner's stop stayed frozen while BE kept winning the P3 election, and the census
-    # blamed ``below_proof``. The trail level (anchor 100 - buffer 15 = 85) must now be installed.
+    # R earned the BE candidate even without an elapsed-bar count. The existing ATR
+    # floor clamps that candidate at 95, above the weaker structure-only trail at 85.
     position = _position(current_stop=80.0)
     plan = _run(
         _frame(position, mark_price=110.0),
@@ -220,7 +218,7 @@ def test_breakeven_elect_falls_back_to_the_trail_when_the_be_producer_abstains()
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert Situation.EXHAUSTION_GIVEBACK not in plan.decision.suppressed_situations
     assert isinstance(plan.directive, TightenDirective)
-    assert plan.directive.approval.stop_price == pytest.approx(85.0)
+    assert plan.directive.approval.stop_price == pytest.approx(95.0)
 
 
 def test_breakeven_elect_keeps_the_more_protective_of_be_and_trail() -> None:
@@ -242,23 +240,13 @@ def test_breakeven_elect_keeps_the_more_protective_of_be_and_trail() -> None:
     assert plan.directive.approval.stop_price == pytest.approx(115.0)
 
 
-def test_breakeven_earned_without_a_bar_count_journals_a_skip() -> None:
-    # BREAKEVEN fires but no survived-bar count -> breakeven_stop cannot compute -> journaled skip
-    # (no crash on a None stop). F8: the skip is ATTRIBUTED — a missing bar count means the BE move
-    # is not EARNED yet (``below_proof``). grok S2: the trail ALSO abstained here (unusable book), and
-    # that second blocker must survive in the census — "not earned AND no anchor" is a different
-    # diagnosis from "not earned", and only the pair explains why NOTHING moved the stop.
+def test_breakeven_earned_without_a_bar_count_still_protects() -> None:
     position = _position(current_stop=98.0)
     plan = _run(_frame(position, mark_price=105.0), favorable_r=1.0, max_favorable_r=1.0)
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
-    assert plan.directive is None
-    assert plan.reason == (
-        f"{no_stop_candidate_reason(STOP_ABSTAIN_BELOW_PROOF)}+trail:{STOP_ABSTAIN_NO_ANCHOR}"
-    )
-    # The ELECTED producer's code stays first, so prefix-matching consumers keep bucketing it.
-    assert plan.reason.startswith(REASON_NO_STOP_CANDIDATE)
-    assert plan.reason.startswith(no_stop_candidate_reason(STOP_ABSTAIN_BELOW_PROOF))
+    assert isinstance(plan.directive, TightenDirective)
+    assert plan.reason == "accepted"
 
 
 def test_a_double_abstain_with_identical_codes_collapses_to_one() -> None:
@@ -489,7 +477,105 @@ def test_exhaustion_giveback_wins_the_band_over_a_concurrent_tp1_touch() -> None
 # ------------------------------------------------------- REGIME_TRANSITION -> _POLICY action
 
 
-def test_regime_transition_resolves_to_the_policy_partial_exit() -> None:
+def test_proven_btc_giveback_locks_the_peak_or_banks_half() -> None:
+    from dataclasses import replace
+
+    from auto_trade.manage.charter import (
+        CharterBook, ExitStyle, ManagementCharterSpec, ThesisKind,
+        effective_giveback_cap_r, resolve_management_charter,
+    )
+    from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP
+    from auto_trade.manage.payoff import noise_floored_stop_outcome, runner_trail_stop_outcome
+
+    entry, stop, favorable, peak, kappa, phi = 77364.2, 77250.2, 1.604, 3.081, 0.907, 0.316
+    # Reconstruction assumptions: 12bp total cost; current ATR expanded to 3R.
+    # The reported charter floor (birth ATR) cannot identify the failing tick's ATR.
+    config = PayoffConfig(round_trip_cost_fraction=0.0012)
+    risk_distance = entry * config.round_trip_cost() / phi
+    charter = resolve_management_charter(
+        ManagementCharterSpec(
+            ThesisKind.MEAN_REVERSION, ExitStyle.SWING, 1.0, 0, (), "1h",
+            risk_distance / kappa, config.atr_period, "trend", 3600,
+        ),
+        CharterBook(
+            config.min_proven_r, _DEFAULT_GIVEBACK_CAP, 1.0,
+            config.min_bars_before_breakeven, config.min_stop_atr_mult,
+            config.min_stop_fee_mult, config.round_trip_cost(), 180,
+        ),
+        entry_price=entry, stop_distance=risk_distance,
+        invalidation_boundary=entry + risk_distance,
+    )
+    assert charter is not None
+    assert charter.floor_r == pytest.approx(0.958, abs=0.001)
+    cap = effective_giveback_cap_r(
+        charter, _DEFAULT_GIVEBACK_CAP, favorable_r=favorable, max_favorable_r=peak,
+    )
+    conviction = Conviction(delta=-1.0, n_groups=2)
+    for side, direction in ((Side.SHORT, -1), (Side.LONG, 1)):
+        mark = entry + direction * favorable * risk_distance
+        position = replace(
+            _position(
+                side=side, entry_price=entry, open_quantity=0.02595,
+                initial_quantity=0.02595, current_stop=entry + direction * (entry - stop),
+                liquidation_guard_price=entry - direction * 2 * risk_distance,
+            ),
+            charter=charter,
+        )
+        frame = _frame(position, mark_price=mark)
+        candles = tuple(
+            replace(
+                _bar(0, mark - 1.5 * risk_distance, mark + 1.5 * risk_distance),
+                open_time=BASE + timedelta(minutes=i),
+                close_time=BASE + timedelta(minutes=i + 1),
+            )
+            for i in range(20)
+        )
+        anchor = mark - direction * 10
+        level = replace(
+            _hvn_support(anchor - 1, anchor, anchor + 1),
+            role=LevelRole.SUPPORT if side is Side.LONG else LevelRole.RESISTANCE,
+        )
+        book = replace(
+            _book(), supports=(level,) if side is Side.LONG else (),
+            resistances=(level,) if side is Side.SHORT else (),
+        )
+        raw = runner_trail_stop_outcome(frame, book, candles, conviction, config)
+        assert raw.stop is not None
+        assert noise_floored_stop_outcome(
+            frame, candles, config, raw.stop, peak,
+        ).reason == STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT
+        plan = _run(
+            frame, candles=candles, level_book=book, conviction=conviction, config=config,
+            favorable_r=favorable, max_favorable_r=peak,
+        )
+        assert plan.decision.situation is Situation.EXHAUSTION_GIVEBACK
+        assert plan.decision.action is ManageAction.PARTIAL_EXIT
+        assert isinstance(plan.directive, ReduceDirective)
+        assert plan.directive.approval.quantity == pytest.approx(0.02595 / 2)
+        assert plan.decision.proposed_geometry.exit_fraction == config.tp1_scaleout_base
+        assert _run(
+            frame, candles=candles, level_book=book, conviction=conviction, config=config,
+            favorable_r=favorable, max_favorable_r=peak,
+        ).decision.idempotency_key == plan.decision.idempotency_key
+
+        # Candidate seam: an as-yet uncrossed lock exempts both floor halves only to the lock.
+        lock = entry + direction * (peak - cap) * risk_distance
+        safe_frame = replace(frame, mark_price=lock + direction * 10)
+        outcome = _tighten_stop_candidate(
+            Situation.EXHAUSTION_GIVEBACK, safe_frame, level_book=book, candles=candles,
+            conviction=conviction, config=config, bars_held=None,
+            max_favorable_r=peak, giveback_cap_r=cap,
+        )
+        assert outcome.stop == pytest.approx(lock)
+        saturated = replace(safe_frame, position=replace(position, current_stop=lock))
+        assert _tighten_stop_candidate(
+            Situation.EXHAUSTION_GIVEBACK, saturated, level_book=book, candles=candles,
+            conviction=conviction, config=config, bars_held=None,
+            max_favorable_r=peak, giveback_cap_r=cap,
+        ).stop is None
+
+
+def test_regime_transition_before_target_does_not_realize_profit() -> None:
     # A neutral conviction (n_groups 0) keeps the conservative base action (PARTIAL_EXIT).
     plan = _run(
         _frame(_position(), mark_price=100.0),
@@ -497,8 +583,8 @@ def test_regime_transition_resolves_to_the_policy_partial_exit() -> None:
         birth_regime=MarketRegime.TREND,
     )
     assert plan.decision.situation is Situation.REGIME_TRANSITION
-    assert plan.decision.action is ManageAction.PARTIAL_EXIT
-    assert isinstance(plan.directive, ReduceDirective)
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert plan.directive is None
 
 
 def test_regime_transition_softens_to_trail_when_conviction_permits() -> None:
@@ -651,3 +737,82 @@ def test_breakeven_and_exhaustion_cofire_elects_the_more_protective_trail() -> N
     # Anchor 108 (HVN lo) - buffer (ATR 4 * 0.5 * conviction-scale 1.0 = 2) = 106, the exhaustion
     # trail — NOT the looser breakeven-to-entry (100).
     assert plan.directive.approval.stop_price == pytest.approx(106.0)
+
+
+def _scenario_charter(*, target=None, breakeven_min_r=1.0, second_entry="NONE"):
+    from auto_trade.manage.charter import CharterBook, resolve_management_charter
+    from auto_trade.scenario.models import ManagementCharterSpec, ThesisKind, ExitStyle
+
+    spec = ManagementCharterSpec(
+        ThesisKind.CONTINUATION, ExitStyle.SWING, 1.0, 1, (1.0,),
+        "3m", 2.5, 14, "trend", 3600, second_entry=second_entry,
+        breakeven_min_r=breakeven_min_r, tp1_target=target,
+        runner_policy="structure_trail",
+    )
+    return resolve_management_charter(
+        spec, CharterBook(0.5, 0.5, 9.0, 3, 0.5, 1.0 / 0.33, 0.001, 180),
+        entry_price=100.0, stop_distance=5.0, invalidation_boundary=95.0,
+    )
+
+
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+def test_scenario_target_banks_birth_fraction_and_releases_runner(side) -> None:
+    from dataclasses import replace
+    from auto_trade.manage.charter import load_charter, serialize_charter
+    from auto_trade.scenario.models import ExitPolicy, ExitStyle, PriceBand, TargetSpec, ThesisKind
+
+    direction = 1 if side is Side.LONG else -1
+    target_price = 100.0 + direction * 10.0
+    target = TargetSpec("tp1", "entry-target", PriceBand(target_price, target_price, target_price), 0.60)
+    charter = _scenario_charter(target=target)
+    charter, reason = load_charter(serialize_charter(charter), noise_floor_atr_mult=0.5)
+    assert reason is None and charter.tp1_target == target
+    position = replace(
+        _position(side=side, current_stop=100.0 - direction * 5.0, initial_quantity=1.0,
+                  liquidation_guard_price=100.0 - direction * 30.0),
+        charter=charter,
+        # A stale active-scenario ceiling/fraction must not override the birth target.
+        exit_policy=ExitPolicy(ThesisKind.CONTINUATION, ExitStyle.SWING, 0.1,
+                               PriceBand(150.0, 150.0, 150.0)),
+    )
+    frame = _frame(position, mark_price=target_price)
+    kwargs = dict(favorable_r=2.0, max_favorable_r=2.0, momentum_value=0.5,
+                  conviction=Conviction(delta=0.9, n_groups=2), bars_held=0)
+    plan = _run(frame, **kwargs)
+    assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
+    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    assert plan.decision.proposed_geometry.exit_fraction == 0.60
+    assert isinstance(plan.directive, ReduceDirective)
+    assert plan.directive.approval.quantity == pytest.approx(0.60)
+    assert plan.directive.supersede.residual_quantity == pytest.approx(0.40)
+    assert _run(frame, **kwargs).decision.idempotency_key == plan.decision.idempotency_key
+    residual = replace(position, open_quantity=0.4, partial_episode_consumed=True,
+                       partial_budget_exhausted=True, partial_residual_floor=0.4,
+                       current_stop=100.0 + direction * 0.2)
+    runner = _run(_frame(residual, mark_price=target_price), **kwargs)
+    assert runner.decision.action is ManageAction.TIGHTEN_STOP
+    assert Situation.TARGET_ZONE_REACHED in runner.decision.suppressed_situations
+
+
+@pytest.mark.parametrize("bars_held", [None, 0, 1000])
+def test_breakeven_uses_declared_r_regardless_of_elapsed_bars(bars_held) -> None:
+    from dataclasses import replace
+    from auto_trade.manage.soft_facts import classify_soft_situations, SoftFactConfig
+
+    charter = _scenario_charter(breakeven_min_r=1.5)
+    position = replace(_position(current_stop=95.0), charter=charter)
+    for favorable in (1.49, 1.5):
+        frame = _frame(position, mark_price=100.0 + 5.0 * favorable)
+        plan = _run(frame, favorable_r=favorable, max_favorable_r=favorable,
+                    bars_held=bars_held, config=PayoffConfig(breakeven_min_r=9.0))
+        assert (plan.decision.situation is Situation.BREAKEVEN_EARNED) == (favorable >= 1.5)
+        if favorable >= 1.5:
+            assert isinstance(plan.directive, TightenDirective)
+    # Only charter-less positions use the PayoffConfig fallback; not the old soft global dial.
+    frame = _frame(_position(current_stop=95.0), mark_price=106.0)
+    facts = classify_soft_situations(
+        frame, favorable_r=1.2, max_favorable_r=1.2, momentum_value=None,
+        structure_value=None, current_regime=None, birth_regime=None,
+        config=SoftFactConfig(be_earn_r=9.0), payoff_config=PayoffConfig(breakeven_min_r=1.2),
+    )
+    assert Situation.BREAKEVEN_EARNED in {fact.situation for fact in facts}

@@ -299,7 +299,7 @@ def _classify_soft_facts(
     structure = _finite(structure_value)
     resolved_proof_r = _PROOF_R if proof_r is None else proof_r
     resolved_giveback_cap = _GIVEBACK_CAP if giveback_cap_r is None else giveback_cap_r
-    resolved_be_earn_r = effective_be_earn_r(position.charter, config.be_earn_r)
+    resolved_be_earn_r = effective_be_earn_r(position.charter, payoff_config.breakeven_min_r)
     exhausted = _giveback_exhausted(
         favorable_r,
         max_favorable_r,

@@ -6,7 +6,7 @@ import logging
 import math
 import hashlib
 import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
@@ -689,11 +689,28 @@ class ManagementCharterSpec:
     birth_regime: str
     max_holding_seconds: int
 
+    second_entry: str = "NONE"
+    breakeven_min_r: float = 1.0  # unverified initial
+    tp1_target: Optional[TargetSpec] = None
+    runner_policy: str = "structure_trail"
+
     def __post_init__(self) -> None:
         if not isinstance(self.thesis_kind, ThesisKind):
             raise ValueError("thesis_kind must be a ThesisKind")
         if not isinstance(self.exit_style, ExitStyle):
             raise ValueError("exit_style must be an ExitStyle")
+        if self.second_entry not in {"NONE", "PULLBACK_ADD", "PYRAMID_ADD", "BOTH"}:
+            raise ValueError("invalid second_entry declaration")
+        if (
+            isinstance(self.breakeven_min_r, bool)
+            or not isinstance(self.breakeven_min_r, (int, float))
+            or not math.isfinite(self.breakeven_min_r)
+            or self.breakeven_min_r <= 0
+        ):
+            raise ValueError("breakeven_min_r must be finite and positive")
+        if self.tp1_target is not None and not isinstance(self.tp1_target, TargetSpec):
+            raise ValueError("tp1_target must be a TargetSpec or None")
+        object.__setattr__(self, "runner_policy", _text(self.runner_policy, "runner_policy"))
         for name in ("kind_giveback_mult", "thesis_atr"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -908,6 +925,13 @@ class ScenarioCandidate:
             self.charter_spec, ManagementCharterSpec
         ):
             raise ValueError("charter_spec must be a ManagementCharterSpec or None")
+        if self.charter_spec is not None:
+            # Keep the actual entry payoff in the declaration passed to the birth resolver.
+            object.__setattr__(self, "charter_spec", replace(
+                self.charter_spec,
+                tp1_target=self.payoff.targets[0] if self.payoff.targets else None,
+                runner_policy=self.payoff.runner_policy,
+            ))
 
 
 __all__ = [

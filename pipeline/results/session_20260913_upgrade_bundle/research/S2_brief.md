@@ -16,11 +16,11 @@ You are implementing in this worktree (cwd). Answer in Korean. Read ONLY the fil
 - 진입 RR 게이트 = `risk/economic_geometry.py` 1030-1045(`baseline_rr` vs `min_reward_to_risk` 1.2) ← `risk/engine.py` 171-200 ← `EntryIntent`(`entry/models.py:160`; `entry/idempotency.py:142` 생성, `infra/scenario_store.py:837` 복원, `payload_digest` 동일성 `engine.py:220`). EntryIntent 는 형제 ADD 레그를 모른다.
 
 ## 할 것
-### S2-a 선언 축
-- `scenario/models.py`: `SecondEntryPolicy(str, Enum) = NONE | PULLBACK_ADD | PYRAMID_ADD | BOTH` 신설, `ManagementCharterSpec` 에 `second_entry: SecondEntryPolicy` 추가(기본값 없음 — 모든 blueprint 가 명시). `ScenarioCandidate` 가 이미 charter spec 을 실으면 그 경로, 아니면 `PayoffPlan`/`AllocationPlan` 옆 기존 필드 하나로.
-- 무기별 값(대표님 표): A_pullback·A5·A6·L3 = BOTH · B = PYRAMID_ADD · S_sweep·L1 = NONE · RF3·BM2 = NONE · 나머지 PASSIVE 무기는 논지대로 1줄 근거와 함께 채운다(추측 금지 — 각 blueprint 의 invalidation·holding 으로).
-- 정합: `NONE` 인데 ADD 레그를 내면 `BlueprintDeclarationError`; `PULLBACK_ADD/BOTH` 는 래더 rung 이 서야 하고(기하 불성립 폴백은 허용, `AllocationPlan.reason` 으로 식별) · `PYRAMID_ADD` 는 rung 없이 불타기만(adds.py 의 PYRAMID_PROOF_READY 가 rung 없이도 도달 가능한지 확인해서, 불가능하면 pyramid 용 ADD 레그를 **진입 밴드 위/아래 = 증명 뒤 재개 밴드**로 선언하는 기존 helper 사용). S_sweep·L1 은 ADD 레그를 내지 않는다(현재 L1 은 래더 사용 중 → 제거).
-- 관리 측: `manage/adds.py` 의 두 생산자가 charter 의 `second_entry` 를 읽어 허용된 것만 발화(`NONE` = 둘 다 침묵, `PULLBACK_ADD` = LADDER 만, `PYRAMID_ADD` = PYRAMID 만). 무효화 증거(`SCALE_IN_INVALIDATED`, disqualifier, structural invalidation)가 있으면 ADD 생산 금지 + rung 취소 — 기존 경로 확인만 하고 빠진 배선이 있으면 그것만 잇는다.
+### S2-a 선언 축 — **seam 은 S1′ 가 이미 착륙시켰다(HEAD 확인)**
+- `scenario/models.py ManagementCharterSpec` 에 이미 있음: `second_entry: str = "NONE"`(허용값 `"NONE" | "PULLBACK_ADD" | "PYRAMID_ADD" | "BOTH"`, `__post_init__` 검증) · `breakeven_min_r: float = 1.0` · `tp1_target` · `runner_policy`. `manage/adds.py` 두 생산자(PLANNED_LADDER_READY / PYRAMID_PROOF_READY)는 이미 charter 의 `second_entry` 를 읽어 허용된 것만 발화하고, 무효화 증거 시 침묵한다(S1′ 테스트 `test_adds.py` 가 잠금). **여기를 다시 만들지 마라.**
+- 이번 일 = **blueprint 쪽 선언**: 각 무기 blueprint 가 `ManagementCharterSpec(..., second_entry=...)` 을 명시한다(기본값 "NONE" 에 기대지 말고 19 무기 전부 명시). 값(대표님 표): A_pullback·A5·A6·L3 = "BOTH" · B = "PYRAMID_ADD" · S_sweep·L1 = "NONE" · RF3·BM2 = "NONE" · 나머지 PASSIVE 무기는 논지대로 1줄 근거(추측 금지 — invalidation·holding 으로).
+- 정합(fail-closed): `assert_declared_emissions`(`scenario/blueprint.py:109`)에서 `second_entry == "NONE"` 인데 후보에 `LegRole.ADD` 레그가 있으면 `BlueprintDeclarationError`; `"PULLBACK_ADD"/"BOTH"` 는 래더 rung 이 서야 함(기하 불성립 폴백은 `AllocationPlan.reason` 으로 식별해 허용); `"PYRAMID_ADD"` 는 rung 없이 불타기만 — `adds.py` PYRAMID_PROOF_READY 가 rung(ADD 레그) 없이 도달 가능한지 확인하고, 불가능하면 B 에 pyramid 용 ADD 레그를 **증명 뒤 재개 밴드**(진입 밴드 위/아래)로 선언하는 기존 helper 로 만든다. S_sweep·L1 은 ADD 레그를 내지 않는다(L1 은 현재 래더 사용 중 → 제거).
+- 무기고 계약 테스트 1개: `tests/auto_trade/strategy/test_passive_observe_roster.py` 에 "19 무기 blueprint 의 charter `second_entry` 가 표와 일치하고 NONE 무기는 ADD 레그를 내지 않는다".
 
 ### S2-b 진입 RR 이 계획된 2차진입을 반영
 - `entry/models.py` `EntryIntent` 에 `planned_add: Optional[PlannedAddRef] = None`(`band: PriceBand`, `allocation_frac: float`, `policy: SecondEntryPolicy`) 추가; `idempotency.py:142` 빌더가 LEG1 후보의 형제 ADD 레그에서 채움; `scenario_store.py:837` 복원 동일; **digest 호환**: None 이면 digest 입력 제외(기존 durable 인텐트 불변).

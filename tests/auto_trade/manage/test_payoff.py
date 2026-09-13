@@ -221,6 +221,7 @@ def test_payoff_config_rejects_invalid(kwargs):
         "trail_atr_buffer_mult",
         "conviction_buffer_min",
         "conviction_buffer_max",
+        "breakeven_min_r",
         "tp1_scaleout_base",
         "tp1_scaleout_min",
         "tp1_scaleout_max",
@@ -487,9 +488,10 @@ def test_trail_long_short_mirror_symmetry():
 # ---------------------------------------------------------------- breakeven
 
 
-def test_breakeven_suppressed_before_min_bars():
+def test_breakeven_candidate_has_no_elapsed_time_gate():
     frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
-    assert breakeven_stop(frame, CFG.min_bars_before_breakeven - 1, CFG) is None
+    assert breakeven_stop(frame, 0, CFG) == breakeven_stop(frame, None, CFG)
+    assert breakeven_stop(frame, 0, CFG) == pytest.approx(net_breakeven_price(Side.LONG, 100.0, CFG))
 
 
 def test_breakeven_at_min_bars_returns_net_be_for_long_winner():
@@ -730,8 +732,8 @@ def test_trail_outcome_reports_no_anchor_and_no_improvement_distinctly():
 
 def test_breakeven_outcome_separates_unearned_from_non_improving():
     winner = _frame(mark_price=110.0, position=_position(entry_price=100.0))
-    too_young = breakeven_stop_outcome(winner, CFG.min_bars_before_breakeven - 1, CFG)
-    assert too_young.stop is None and too_young.reason == STOP_ABSTAIN_BELOW_PROOF
+    newborn = breakeven_stop_outcome(winner, 0, CFG)
+    assert newborn.stop is not None and newborn.reason == STOP_CANDIDATE_ACCEPTED
     # mark still short of the net-BE line -> not earned yet (NOT "no anchor").
     unearned = breakeven_stop_outcome(
         _frame(mark_price=100.04, position=_position(entry_price=100.0)),

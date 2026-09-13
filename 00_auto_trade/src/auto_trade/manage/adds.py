@@ -1026,6 +1026,7 @@ def _classify_add_facts(
     barrier_room_ok: bool = False,
     forward_barrier: bool = False,
     pyramid_blocked_by_adverse_context: bool = False,
+    trend_alive: bool = False,
     retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> Tuple[SituationFact, ...]:
     """Emit the concurrent P5 add situation facts for one position on one tick (pure, no I/O).
@@ -1075,7 +1076,9 @@ def _classify_add_facts(
         raise ValueError("config must be an AddConfig")
     # Goal §4.3 common gate: an unconsumed planned add leg, an intact thesis (no <=P2 blocking fact
     # this tick), and no unknown orders. A martingale (no planned leg) is blocked here outright.
-    if planned_add_leg is None or has_unknown_orders or blocking_fact_present:
+    charter = frame.position.charter
+    second_entry = "NONE" if charter is None else charter.second_entry
+    if second_entry == "NONE" or planned_add_leg is None or has_unknown_orders or blocking_fact_present:
         return ()
     # Dynamic composite gate (FAIL-CLOSED): a net-adverse the-moment read abstains outright (the add is
     # never even produced beside an unfavorable dynamic judgment), AND an unevaluable composite (None —
@@ -1111,7 +1114,7 @@ def _classify_add_facts(
     # A PERMISSION-ONLY plan (band None — PYRAMID-eligible, no fee-covered ladder rung) fires no LADDER:
     # a pullback rung needs a real band, and the ladder rung is adverse-selected (ladder.py:121-134).
     mark = frame.mark_price
-    if planned_add_leg.band is not None:
+    if second_entry in {"PULLBACK_ADD", "BOTH"} and planned_add_leg.band is not None:
         band_low, band_high = planned_add_leg.band
         in_band = band_low <= mark <= band_high
         if (
@@ -1190,6 +1193,8 @@ def _classify_add_facts(
     structure_and_room_ok = pullback_pass or continuation_pass or retest_pass
     if (
         fav is not None
+        and second_entry in {"PYRAMID_ADD", "BOTH"}
+        and trend_alive
         and fav >= pyramid_proof_r  # §3.2 proof gate (system proof SSOT, PYR-1)
         and momentum is not None
         and momentum > 0
@@ -1228,6 +1233,7 @@ def evaluate_add_situations(
     barrier_room_ok: bool = False,
     forward_barrier: bool = False,
     pyramid_blocked_by_adverse_context: bool = False,
+    trend_alive: bool = False,
     retest_level_band: Optional[Tuple[float, float]] = None,
 ) -> ProducerEvaluationBatchV1:
     """Canonical typed ADD evaluation; facts are a projection of its two trigger predicates."""
@@ -1246,6 +1252,7 @@ def evaluate_add_situations(
         barrier_room_ok=barrier_room_ok,
         forward_barrier=forward_barrier,
         pyramid_blocked_by_adverse_context=pyramid_blocked_by_adverse_context,
+        trend_alive=trend_alive,
         retest_level_band=retest_level_band,
     )
     by_situation = {fact.situation: fact for fact in facts}
@@ -1266,6 +1273,12 @@ def evaluate_add_situations(
         fact = by_situation.get(situation)
         if fact is not None:
             return (predicate_id, situation, PredicateState.FIRED, "trigger_confirmed", fact.evidence_refs)
+        charter = frame.position.charter
+        allowed = {"PULLBACK_ADD", "BOTH"} if situation is Situation.PLANNED_LADDER_READY else {"PYRAMID_ADD", "BOTH"}
+        if charter is None or charter.second_entry not in allowed:
+            return (predicate_id, situation, PredicateState.NOT_FIRED, "second_entry_not_permitted", ())
+        if blocking_fact_present or (situation is Situation.PYRAMID_PROOF_READY and not trend_alive):
+            return (predicate_id, situation, PredicateState.NOT_FIRED, "thesis_or_trend_gate_blocked", ())
         if planned_add_leg is None:
             return (predicate_id, situation, PredicateState.NOT_FIRED,
                     "no_add_candidate", ())
@@ -1306,6 +1319,7 @@ def evaluate_add_situations(
             "barrier_room_ok": barrier_room_ok,
             "forward_barrier": forward_barrier,
             "pyramid_blocked_by_adverse_context": pyramid_blocked_by_adverse_context,
+            "trend_alive": trend_alive,
             "retest_level_band": retest_level_band,
         },
         rows=rows,
