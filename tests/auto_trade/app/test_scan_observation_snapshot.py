@@ -554,7 +554,7 @@ def test_scan_records_liquidation_prints_to_the_durable_plane(tmp_path) -> None:
     # The witness blob the classifier already owned is untouched by the new plane.
     row = obs.latest("BTCUSDT")
     assert row.condition_witnesses_json is not None
-    # Draining is at-most-once: a second scan must not duplicate the durable row.
+    # The release is at-most-once: a second scan must not duplicate the durable row.
     asyncio.run(pipeline.run_scan(_tick()))
     assert len(flow.liquidation_prints(
         "BTCUSDT", since=BASE - timedelta(minutes=5), until=BASE + timedelta(minutes=5),
@@ -575,8 +575,11 @@ def test_a_broken_print_writer_never_aborts_the_scan(tmp_path, caplog) -> None:
         def read(self, symbol, as_of):  # pragma: no cover - not exercised here
             raise AssertionError("unused")
 
-        def drain_prints(self, symbol):
+        def pending_prints(self, symbol):
             return ("not-a-print",)
+
+        def release_prints(self, symbol, count):  # pragma: no cover - never reached
+            raise AssertionError("a failed write must not release the batch")
 
     flow = _Exploding(tmp_path / "flow.sqlite3")
     obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
@@ -858,3 +861,149 @@ def test_outage_ttl_closes_a_hypothesis_with_the_full_u6_contract(tmp_path, monk
         assert item.last_change_reason == "ttl_expired"
     obs.close()
     scenarios.close()
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+# A3 독립검수(astra xhigh) findings — 청산 프린트 인계·운영 소비자
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+
+
+class _FlakyFlowStore:
+    """A flow store whose print write fails the first N times, then succeeds."""
+
+    def __init__(self, inner, failures: int) -> None:
+        self._inner = inner
+        self._failures = failures
+        self.attempts = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def record_liquidation_prints(self, prints, *, available_at):
+        self.attempts += 1
+        if self.attempts <= self._failures:
+            raise sqlite3.OperationalError("database is locked")
+        return self._inner.record_liquidation_prints(prints, available_at=available_at)
+
+
+def _print_pipeline(tmp_path, *, failures: int):
+    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+
+    flow = _FlakyFlowStore(SqliteFlowObservationStore(tmp_path / "flow.sqlite3"), failures)
+    obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
+    pipeline = ScanPipeline(
+        source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
+        clock=clock, monotonic=lambda: 0.0, observation_snapshot_store=obs,
+        flow_observation_store=flow,
+    )
+    collector = ForceOrderCollector(("BTCUSDT",))
+    collector._covered_since_wall = (BASE - timedelta(minutes=2)).timestamp()
+    pipeline._force_order_collector = collector
+    return pipeline, collector, flow, obs
+
+
+def _ingest_force_order(collector, *, offset_seconds: int, quantity: str = "2") -> None:
+    from auto_trade.observe.sources import binance_ws
+
+    class ReceiptClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return BASE.astimezone(tz or timezone.utc)
+
+    stamp = int((BASE - timedelta(seconds=offset_seconds)).timestamp() * 1000)
+    original = binance_ws.datetime
+    binance_ws.datetime = ReceiptClock
+    try:
+        collector._ingest(json.dumps({
+            "e": "forceOrder", "E": stamp,
+            "o": {"s": "BTCUSDT", "S": "SELL", "l": quantity, "ap": "64000", "T": stamp,
+                  "X": "FILLED"},
+        }))
+    finally:
+        binance_ws.datetime = original
+
+
+def test_a_failed_print_write_holds_the_batch_for_the_next_tick(tmp_path, caplog) -> None:
+    """A3 #5 repro: the queue was emptied BEFORE the store confirmed.
+
+    An ``OperationalError`` therefore destroyed the batch, and because the collector's fold already
+    collapsed the redelivered body the evidence never came back (measured: pending=0, dropped=0).
+    The batch must stay staged until the store says it is durable.
+    """
+    pipeline, collector, flow, obs = _print_pipeline(tmp_path, failures=1)
+    try:
+        _ingest_force_order(collector, offset_seconds=20)
+        asyncio.run(pipeline.run_scan(_tick()))  # write raises -> batch retained
+        assert "liquidation print record failed" in caplog.text
+        assert len(collector.pending_prints("BTCUSDT")) == 1
+        window = dict(since=BASE - timedelta(minutes=5), until=BASE + timedelta(minutes=5))
+        assert flow.liquidation_prints("BTCUSDT", decision_at=BASE + timedelta(minutes=5),
+                                       **window) == []
+        asyncio.run(pipeline.run_scan(_tick()))  # the retry lands it
+        assert collector.pending_prints("BTCUSDT") == ()
+        assert len(flow.liquidation_prints(
+            "BTCUSDT", decision_at=BASE + timedelta(minutes=5), **window
+        )) == 1
+    finally:
+        flow.close()
+        obs.close()
+
+
+def test_a_successful_write_releases_exactly_what_it_stored(tmp_path) -> None:
+    """A print that arrives DURING the write must not be released by that write's confirmation."""
+    pipeline, collector, flow, obs = _print_pipeline(tmp_path, failures=0)
+    try:
+        _ingest_force_order(collector, offset_seconds=20, quantity="2")
+        staged = collector.pending_prints("BTCUSDT")
+        assert len(staged) == 1
+        _ingest_force_order(collector, offset_seconds=21, quantity="3")
+        # Confirming the first batch releases one entry; the newer arrival stays staged.
+        assert collector.release_prints("BTCUSDT", len(staged)) == 1
+        remaining = collector.pending_prints("BTCUSDT")
+        assert len(remaining) == 1 and remaining[0].quantity == 3.0
+    finally:
+        flow.close()
+        obs.close()
+
+
+def test_dropped_prints_reach_an_operational_log_line(tmp_path, caplog) -> None:
+    """A3 #5b: the overflow counter had no consumer outside tests — a silent evidence loss."""
+    from auto_trade.observe.sources import binance_ws
+
+    pipeline, collector, flow, obs = _print_pipeline(tmp_path, failures=0)
+    limit = binance_ws._PENDING_PRINT_LIMIT
+    binance_ws._PENDING_PRINT_LIMIT = 1
+    try:
+        for index in range(3):
+            _ingest_force_order(collector, offset_seconds=20 + index, quantity=str(index + 1))
+        assert collector.dropped_print_count("BTCUSDT") == 2
+        asyncio.run(pipeline.run_scan(_tick()))
+        assert "liquidation prints dropped" in caplog.text
+    finally:
+        binance_ws._PENDING_PRINT_LIMIT = limit
+        flow.close()
+        obs.close()
+
+
+# ── A3 #11: kinetics 는 프레임이 아니라 PIT 이력의 함수 — 저장 우선순위를 명시한다 ─────────────
+
+
+def test_a_replayed_frame_keeps_its_original_point_in_time_kinetics(tmp_path) -> None:
+    """Two writes of one ``(symbol, observed_at, frame_id)`` can carry DIFFERENT kinetics.
+
+    ``kinetics_json`` is a function of the PIT history, which is not an input to ``frame_id`` — so a
+    crash-replayed tick re-derives the same frame against MORE history. The stored row keeps the
+    FIRST write, i.e. the kinetics the frame was actually judged on at its own decision instant.
+    That precedence is the point-in-time one, and it is asserted here rather than left implicit.
+    """
+    store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3", knowledge_clock=lambda: BASE)
+    common = dict(
+        captured_at=BASE, frame_id="frame-1", data_health="healthy", regime="trend", overlays="",
+        condition_evidence="[]", condition_revision=1, level_book_quality="valid",
+        levels_json="{}", mark_price=64000.0,
+    )
+    assert store.record("BTCUSDT", BASE, kinetics_json='{"first":true}', **common) is True
+    assert store.record("BTCUSDT", BASE, kinetics_json='{"replayed":true}', **common) is False
+    assert store.latest("BTCUSDT", as_of=BASE).kinetics_json == '{"first":true}'
+    store.close()

@@ -447,25 +447,45 @@ class ForceOrderCollector:
             self._dropped_prints[symbol] = self._dropped_prints.get(symbol, 0) + 1
         pending.append(record)
 
-    def drain_prints(self, symbol: str) -> Tuple[LiquidationPrint, ...]:
-        """Take every staged print for ``symbol`` and clear the queue (at-most-once handoff).
+    def pending_prints(self, symbol: str) -> Tuple[LiquidationPrint, ...]:
+        """Every staged print for ``symbol``, WITHOUT removing it (peek half of the handoff).
 
-        The durable writer owns the rows once they leave here; a write failure therefore loses that
-        batch rather than blocking the collector thread behind a sqlite lock. That trade is
-        deliberate: this is an observation plane, and a stalled WS ingest would cost the cascade
-        classifier its live input, which IS on a protective path.
+        The handoff is deliberately two-step (A3 #5). Taking the batch out before the store
+        confirmed it meant a single ``OperationalError`` destroyed that evidence for good: the
+        collector's fold had already collapsed the body, so the venue's own redelivery was then
+        rejected as a duplicate and the prints came back neither in the queue nor in the store
+        (measured: pending=0, dropped=0). The writer now calls :meth:`release_prints` only after
+        the rows are durable, so a failed write simply retries on the next tick.
+
+        The store write still happens on the SCAN thread, never here: a stalled WS ingest would cost
+        the cascade classifier its live input, which IS on a protective path.
         """
-        symbol = symbol.upper()
         with self._lock:
-            pending = self._pending_prints.get(symbol)
-            if not pending:
-                return ()
-            drained = tuple(pending)
-            pending.clear()
-        return drained
+            return tuple(self._pending_prints.get(symbol.upper(), ()))
+
+    def release_prints(self, symbol: str, count: int) -> int:
+        """Drop the ``count`` OLDEST staged prints; return how many were actually released.
+
+        Called only after the durable write confirms. Releasing from the front (rather than
+        clearing) is what makes a print that arrived DURING the write survive its confirmation —
+        the queue is append-right, so the confirmed batch is exactly the left ``count``.
+        """
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError("released print count must be a non-negative integer")
+        released = 0
+        with self._lock:
+            pending = self._pending_prints.get(symbol.upper())
+            while pending and released < count:
+                pending.popleft()
+                released += 1
+        return released
 
     def dropped_print_count(self, symbol: str) -> int:
-        """Prints evicted because the queue filled before the drainer ran (diagnostic, monotonic)."""
+        """Prints evicted because the queue filled before the drainer ran (monotonic).
+
+        Consumed operationally by the scan lane, which logs every increase — an evidence loss that
+        only a test ever looked at is a silent one (A3 #5b).
+        """
         with self._lock:
             return self._dropped_prints.get(symbol.upper(), 0)
 

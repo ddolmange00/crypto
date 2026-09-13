@@ -1493,10 +1493,13 @@ class KineticsReading:
     collapse to one), ``max_gap_seconds`` the widest hole between two of them, ``span_seconds`` how
     far back the deduplicated history actually reaches. ``bars_available`` / ``bars_required`` are
     the bar-basis counterpart and are ``None`` for a tick series (it is not bar-counted).
-    ``z_baseline_samples`` is how many samples the normalization actually standardized against —
-    recorded, not assumed, because the baseline is capped (evenly across the window) for a series
-    sampled per scan tick, and pooling z values measured against differently-sized baselines
-    compares differently-scaled statistics. It is unrecoverable once the frame is gone.
+    ``z_baseline_samples`` is how many samples the LEVEL normalization actually standardized
+    against, and ``velocity_baseline_samples`` the same count PER HORIZON — they are different
+    numbers, because a long horizon has a measurable velocity at far fewer baseline anchors than a
+    short one (A3 #7: a level baseline of 60 can sit beside a horizon baseline of 30 or 0). Each
+    z is gated on its OWN count against the min-sample floor, so both are recorded rather than
+    assumed: pooling z values measured against differently-sized baselines compares
+    differently-scaled statistics, and neither count is recoverable once the frame is gone.
     """
 
     series: str
@@ -1514,6 +1517,7 @@ class KineticsReading:
     bars_available: Optional[int] = None
     bars_required: Optional[int] = None
     z_baseline_samples: int = 0
+    velocity_baseline_samples: Mapping[int, int] = MappingProxyType({})
     insufficient_history: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -1550,6 +1554,19 @@ class KineticsReading:
             object.__setattr__(
                 self, name, _kinetics_horizon_map(getattr(self, name), horizons, name)
             )
+        counts = dict(self.velocity_baseline_samples)
+        if counts and tuple(sorted(counts)) != horizons:
+            raise ValueError(
+                "kinetics velocity_baseline_samples must carry exactly the declared horizons"
+            )
+        for horizon in horizons:
+            count = counts.get(horizon, 0)
+            if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+                raise ValueError(
+                    "kinetics velocity_baseline_samples must be non-negative integers"
+                )
+            counts[horizon] = count
+        object.__setattr__(self, "velocity_baseline_samples", MappingProxyType(counts))
         reasons = tuple(self.insufficient_history)
         if any(not isinstance(reason, str) or not reason.strip() for reason in reasons):
             raise ValueError("kinetics insufficient_history entries must be non-empty strings")
@@ -1578,6 +1595,10 @@ class KineticsReading:
             "bars_available": self.bars_available,
             "bars_required": self.bars_required,
             "z_baseline_samples": self.z_baseline_samples,
+            "velocity_baseline_samples": {
+                str(key): value
+                for key, value in sorted(self.velocity_baseline_samples.items())
+            },
             "insufficient_history": list(self.insufficient_history),
         }
 
@@ -1586,6 +1607,10 @@ class KineticsReading:
         values = dict(payload)
         for name in ("velocity", "velocity_z", "acceleration"):
             values[name] = {int(key): value for key, value in dict(values[name]).items()}
+        values["velocity_baseline_samples"] = {
+            int(key): int(value)
+            for key, value in dict(values.get("velocity_baseline_samples", {})).items()
+        }
         values["insufficient_history"] = tuple(values.get("insufficient_history", ()))
         return cls(**values)
 

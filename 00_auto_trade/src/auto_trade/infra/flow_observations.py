@@ -155,12 +155,13 @@ class SqliteFlowObservationStore:
                     order_status TEXT,
                     payload_digest TEXT NOT NULL,
                     schema_version INTEGER NOT NULL,
-                    UNIQUE (symbol, event_time_ms, side, price, quantity)
+                    UNIQUE (symbol, event_time_ms, side, price, quantity, payload_digest)
                 );
                 CREATE INDEX IF NOT EXISTS idx_liquidation_prints_symbol_event
                     ON liquidation_prints_v1(symbol, event_time_ms);
                 """
             )
+            self._widen_liquidation_identity(connection)
             columns = {
                 row["name"]
                 for row in connection.execute(
@@ -182,6 +183,65 @@ class SqliteFlowObservationStore:
                 )
             # The UNIQUE(symbol, observed_at) index already serves every (symbol, observed_at)
             # range scan the reader issues, so no additional index is created.
+
+    @staticmethod
+    def _widen_liquidation_identity(connection: sqlite3.Connection) -> None:
+        """Rebuild a pre-A3 print table whose UNIQUE omitted ``payload_digest`` (no row lost).
+
+        The first shape keyed a print by ``(symbol, event_time_ms, side, price, quantity)``, which
+        merges two DIFFERENT source messages — a ``PARTIALLY_FILLED`` body and the ``FILLED`` body
+        that follows it agree on all five and differ only in the text the venue actually sent. The
+        five coordinates prove the messages differ; they cannot prove whether they are one economic
+        fill reported twice, so the write side preserves every distinct message and that judgment
+        moves to an explicit read-side decision.
+
+        Idempotent and additive-in-spirit: every existing row is distinct under the WIDER key, so
+        the copy cannot collide or drop anything. A table already carrying the wide key is left
+        untouched (this runs on every open).
+        """
+        indexes = connection.execute("PRAGMA index_list(liquidation_prints_v1)").fetchall()
+        for index in indexes:
+            if not index["unique"]:
+                continue
+            name = index["name"].replace('"', '""')
+            keys = tuple(
+                row["name"] for row in connection.execute(f'PRAGMA index_info("{name}")')
+            )
+            if keys == ("symbol", "event_time_ms", "side", "price", "quantity"):
+                break
+        else:
+            return
+        connection.executescript(
+            """
+            BEGIN IMMEDIATE;
+            ALTER TABLE liquidation_prints_v1 RENAME TO liquidation_prints_v1_narrow;
+            CREATE TABLE liquidation_prints_v1 (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT NOT NULL,
+                event_time_ms INTEGER NOT NULL,
+                received_at REAL NOT NULL,
+                available_at REAL NOT NULL,
+                side TEXT NOT NULL,
+                price REAL NOT NULL,
+                quantity REAL NOT NULL,
+                notional_usdt REAL NOT NULL,
+                order_status TEXT,
+                payload_digest TEXT NOT NULL,
+                schema_version INTEGER NOT NULL,
+                UNIQUE (symbol, event_time_ms, side, price, quantity, payload_digest)
+            );
+            INSERT INTO liquidation_prints_v1 (
+                seq, symbol, event_time_ms, received_at, available_at, side, price, quantity,
+                notional_usdt, order_status, payload_digest, schema_version
+            ) SELECT seq, symbol, event_time_ms, received_at, available_at, side, price, quantity,
+                notional_usdt, order_status, payload_digest, schema_version
+              FROM liquidation_prints_v1_narrow;
+            DROP TABLE liquidation_prints_v1_narrow;
+            CREATE INDEX IF NOT EXISTS idx_liquidation_prints_symbol_event
+                ON liquidation_prints_v1(symbol, event_time_ms);
+            COMMIT;
+            """
+        )
 
     # -- write ---------------------------------------------------------------
 
@@ -637,10 +697,16 @@ class SqliteFlowObservationStore:
     ) -> List[LiquidationPrint]:
         """Prints whose SOURCE time lies in ``[since, until]`` and that were knowable by ``decision_at``.
 
-        Two clocks, both strict: the market window is the print's own ``event_time_ms``, while
-        ``decision_at`` bounds ``available_at`` (the durable write). A row committed after the
-        decision instant is invisible however old its event is — that is the no-lookahead contract
-        the whole observation plane runs on, and it is why the write clock is stored at all.
+        Three clocks, all strict: the market window is the print's own ``event_time_ms``, while
+        ``decision_at`` bounds BOTH ``available_at`` (the durable commit) and ``received_at`` (the
+        frame's arrival). Bounding only the commit was a leak (A3 #10): the writer tolerates a
+        receipt slightly ahead of its own commit as normal clock skew, so a row stamped
+        ``available_at=T, received_at=T+1s`` was returned to a decision taken at ``T`` — a frame the
+        process had not yet received. A row is visible only once every clock on it has passed.
+
+        Each returned row is one distinct SOURCE MESSAGE, not one economic fill: two bodies that
+        agree on symbol/time/side/price/quantity and differ elsewhere are both preserved (A3 #4).
+        Collapsing them is a judgment a caller makes explicitly, on evidence this plane keeps.
         """
         normalized = symbol.strip().upper()
         if not normalized:
@@ -656,9 +722,10 @@ class SqliteFlowObservationStore:
                 FROM liquidation_prints_v1
                 WHERE symbol = ? AND event_time_ms >= ? AND event_time_ms <= ?
                   AND available_at IS NOT NULL AND available_at <= ?
+                  AND received_at IS NOT NULL AND received_at <= ?
                 ORDER BY event_time_ms ASC, seq ASC
                 """,
-                (normalized, lower, upper, cutoff),
+                (normalized, lower, upper, cutoff, cutoff),
             ).fetchall()
         return [
             LiquidationPrint(

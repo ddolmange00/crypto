@@ -728,6 +728,9 @@ class ScanPipeline:
         # disables the lane entirely (the gate then applies no selection and records why).
         self._market_view_holder = market_view_holder
         self._flow_observation_config = flow_observation_config or FlowObservationConfig()
+        # Last observed value of the collector's monotonic overflow counter, per symbol, so the
+        # scan lane reports the DELTA (the news) rather than re-announcing the running total.
+        self._liquidation_prints_dropped: dict[str, int] = {}
         scan_interval = float(
             config.numeric_tuning.get(APP_SCAN_INTERVAL_KEY, DEFAULT_SCAN_INTERVAL_SECONDS)
         )
@@ -2076,23 +2079,59 @@ class ScanPipeline:
 
         ``available_at`` is this lane's own clock — the instant the rows became durably knowable —
         so a later point-in-time read can never see a print the decision instant could not have.
+
+        The handoff is peek-then-release (A3 #5): the batch stays staged in the collector until the
+        store confirms it, so a locked database costs one tick of latency instead of the evidence.
+        The collector's overflow counter is read on the same pass — an evidence loss nothing looks
+        at is a silent one.
         """
         collector = self._force_order_collector
         store = self._flow_observation_store
         if collector is None or store is None:
             return
-        drain = getattr(collector, "drain_prints", None)
-        if not callable(drain):
+        peek = getattr(collector, "pending_prints", None)
+        release = getattr(collector, "release_prints", None)
+        if not callable(peek) or not callable(release):
             return
+        self._report_dropped_prints(collector, symbol)
         try:
-            prints = drain(symbol)
+            prints = peek(symbol)
             if not prints:
                 return
             store.record_liquidation_prints(prints, available_at=self._clock()[0])
+            release(symbol, len(prints))
         except Exception:  # never let an evidence write abort the scan tick
             logger.warning(
-                "liquidation print record failed for %s", symbol, exc_info=True
+                "liquidation print record failed for %s — batch retained for the next tick",
+                symbol,
+                exc_info=True,
             )
+
+    def _report_dropped_prints(self, collector, symbol: str) -> None:
+        """Log every INCREASE in the collector's overflow counter (operational consumer).
+
+        The counter is monotonic, so the delta is the news: prints evicted because the queue filled
+        before this lane drained it are missing evidence, and the only honest place to say so is a
+        line an operator can see. Fail-soft — a diagnostic must never abort a scan tick.
+        """
+        counter = getattr(collector, "dropped_print_count", None)
+        if not callable(counter):
+            return
+        try:
+            dropped = int(counter(symbol))
+        except Exception:  # noqa: BLE001 — a diagnostic read never aborts a scan tick
+            logger.warning("liquidation drop counter unreadable for %s", symbol, exc_info=True)
+            return
+        previous = self._liquidation_prints_dropped.get(symbol, 0)
+        if dropped > previous:
+            logger.warning(
+                "liquidation prints dropped symbol=%s new=%d total=%d — the staging queue "
+                "filled before the durable write; that evidence is gone",
+                symbol,
+                dropped - previous,
+                dropped,
+            )
+        self._liquidation_prints_dropped[symbol] = dropped
 
     def _record_observation_snapshot(
         self,

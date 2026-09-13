@@ -110,7 +110,7 @@ class _DecisionReader:
 
 
 class _EmptyMarkReader:
-    def marks_after(self, symbol, after, *, until=None):
+    def marks_after(self, symbol, after, *, until=None, observed_until=None):
         return ()
 
 

@@ -127,7 +127,7 @@ class _DecisionReader:
 
 
 class _RaisingMarkReader:
-    def marks_after(self, symbol, after, *, until=None):
+    def marks_after(self, symbol, after, *, until=None, observed_until=None):
         raise RuntimeError("mark source unavailable")
 
 

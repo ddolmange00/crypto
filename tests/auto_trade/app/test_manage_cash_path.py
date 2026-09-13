@@ -343,7 +343,7 @@ def test_manage_produces_cash_book_after_effects_then_review_consumes_it(tmp_pat
         def records_for_position(self, position_id, *, as_of):
             return ()
     class Marks:
-        def marks_after(self, symbol, after, *, until):
+        def marks_after(self, symbol, after, *, until, observed_until=None):
             return ()
     review_clock = clock[0] + timedelta(hours=2)
     fills = store.read_shadow_fills(as_of=review_clock)

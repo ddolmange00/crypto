@@ -388,7 +388,7 @@ class _Decisions:
 
 
 class _Marks:
-    def marks_after(self, symbol, after, *, until):
+    def marks_after(self, symbol, after, *, until, observed_until=None):
         return ((NOW + timedelta(minutes=11), 150.0),)
 
 

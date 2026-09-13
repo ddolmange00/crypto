@@ -1071,6 +1071,13 @@ class BinancePublicRestSource:
         zero-filled (an unknown bucket carries no information, and a fabricated 0 would claim the
         market's whole open interest vanished). Ascending by event time; empty on a failed or
         malformed response — the caller then falls back to its own tick samples.
+
+        A row echoing a DIFFERENT symbol voids the whole response (A3 #8). The source catalog
+        already grades that payload ``response_symbol_mismatch``, so returning another instrument's
+        open interest here would have let the raw consumer read a number the evidence plane refuses
+        — two gradings of one response. A response answering about something else is a fault, not a
+        partly usable reading; the absent echo stays acceptable (the catalog's own
+        ``row.get("symbol", symbol)`` default treats it the same way).
         """
         _validate_symbol(symbol)
         _validate_period(period)
@@ -1083,6 +1090,11 @@ class BinancePublicRestSource:
             return ()
         rows: List[Tuple[datetime, float]] = []
         for candidate in payload:
+            if candidate.get("symbol", symbol) != symbol:
+                logger.warning(
+                    "open interest history answered for another symbol requested=%s", symbol
+                )
+                return ()
             event_time, _ = _parse_epoch_ms(candidate.get("timestamp"))
             value = _parse_finite(candidate.get("sumOpenInterest"))
             if event_time is None or value is None or value <= 0.0:

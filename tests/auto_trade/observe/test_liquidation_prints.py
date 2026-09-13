@@ -65,12 +65,12 @@ def test_a_body_that_fails_the_strict_parse_is_never_staged(collector) -> None:
     # ``ap`` of zero is not a measurable price: the same validator that refuses to let it
     # contribute notional must refuse to let it become a durable print.
     collector._ingest(_event(price="0"))
-    assert collector.drain_prints("BTCUSDT") == ()
+    assert collector.pending_prints("BTCUSDT") == ()
 
 
 def test_a_valid_event_is_staged_with_its_measured_legs(collector) -> None:
     collector._ingest(_event(side="SELL", quantity="3", price="64000"))
-    prints = collector.drain_prints("BTCUSDT")
+    prints = collector.pending_prints("BTCUSDT")
     assert len(prints) == 1
     printed = prints[0]
     assert isinstance(printed, LiquidationPrint)
@@ -82,15 +82,21 @@ def test_a_valid_event_is_staged_with_its_measured_legs(collector) -> None:
     assert printed.order_status == "FILLED"
 
 
-def test_a_drain_is_at_most_once(collector) -> None:
+def test_a_peek_leaves_the_batch_until_it_is_released(collector) -> None:
+    """A3 #5: the batch is the writer's only copy, so it leaves the queue on CONFIRMATION."""
     collector._ingest(_event())
-    assert len(collector.drain_prints("BTCUSDT")) == 1
-    assert collector.drain_prints("BTCUSDT") == ()
+    assert len(collector.pending_prints("BTCUSDT")) == 1
+    # Peeking again still shows it — nothing has confirmed the durable write yet.
+    assert len(collector.pending_prints("BTCUSDT")) == 1
+    assert collector.release_prints("BTCUSDT", 1) == 1
+    assert collector.pending_prints("BTCUSDT") == ()
+    # Releasing more than is staged is not an error; it releases what exists.
+    assert collector.release_prints("BTCUSDT", 5) == 0
 
 
 def test_an_unconfigured_symbol_is_neither_folded_nor_staged(collector) -> None:
     collector._ingest(_event(symbol="ETHUSDT"))
-    assert collector.drain_prints("BTCUSDT") == ()
+    assert collector.pending_prints("BTCUSDT") == ()
 
 
 def test_staging_does_not_change_the_bucket_arithmetic_the_classifier_reads(collector) -> None:
@@ -100,7 +106,7 @@ def test_staging_does_not_change_the_bucket_arithmetic_the_classifier_reads(coll
     assert read.closed_long_liq_notional == 300
     assert read.closed_short_liq_notional == 200
     # Draining is a pure handoff: the classifier's input is identical afterwards.
-    collector.drain_prints("BTCUSDT")
+    collector.release_prints("BTCUSDT", len(collector.pending_prints("BTCUSDT")))
     again = collector.read("BTCUSDT", BASE)
     assert again.closed_long_liq_notional == 300
     assert again.closed_short_liq_notional == 200
@@ -110,7 +116,7 @@ def test_a_redelivered_body_stages_once_per_fold_and_dedups_durably(collector) -
     body = _event()
     collector._ingest(body)
     collector._ingest(body)
-    prints = collector.drain_prints("BTCUSDT")
+    prints = collector.pending_prints("BTCUSDT")
     # The fold collapses the duplicate body into one retained snapshot, so only one print is staged;
     # the store's UNIQUE(symbol, event_time_ms, side, price, quantity) is the durable backstop.
     assert len(prints) == 1
@@ -121,7 +127,7 @@ def test_the_pending_queue_is_bounded_and_counts_what_it_dropped(collector, monk
     monkeypatch.setattr(binance_ws, "_PENDING_PRINT_LIMIT", 2)
     for index in range(5):
         collector._ingest(_event(quantity=str(index + 1), offset_seconds=10 + index))
-    prints = collector.drain_prints("BTCUSDT")
+    prints = collector.pending_prints("BTCUSDT")
     assert len(prints) == 2
     # A dropped print is missing EVIDENCE and is counted; it is never a silent absence.
     assert collector.dropped_print_count("BTCUSDT") == 3

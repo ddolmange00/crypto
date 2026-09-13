@@ -233,7 +233,7 @@ def test_late_exact_funding_revises_cash_and_is_visible_only_after_reconciliatio
     class Decisions:
         def records_for_position(self, position_id, *, as_of): return ()
     class Marks:
-        def marks_after(self, symbol, after, *, until): return ()
+        def marks_after(self, symbol, after, *, until, observed_until=None): return ()
     args = dict(fill_reader=store, decision_reader=Decisions(), mark_reader=Marks(), cash_path_reader=store)
     clock[0] += timedelta(seconds=2)
     before = clock[0]

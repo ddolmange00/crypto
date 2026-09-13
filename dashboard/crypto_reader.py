@@ -6452,6 +6452,8 @@ def kinetics_read_model(symbol: str, reader: Any = None, tf: str = "15m") -> dic
                            "velocity": {"3600": …}, "velocity_z": {...},
                            "acceleration": {...}, "independent_samples": int,
                            "max_gap_seconds": …, "span_seconds": …,
+                           "z_baseline_samples": int,
+                           "velocity_baseline_samples": {"3600": int},
                            "insufficient_history": [...]}}}
 
     ``available=False`` 일 때도 ``reason`` 을 반드시 싣는다: 빈 패널을 정상처럼 보이게 하지 않는다
@@ -6527,6 +6529,11 @@ def kinetics_read_model(symbol: str, reader: Any = None, tf: str = "15m") -> dic
             "independent_samples": reading.get("independent_samples"),
             "max_gap_seconds": reading.get("max_gap_seconds"),
             "span_seconds": reading.get("span_seconds"),
+            # 정규화가 실제로 몇 표본에 대고 선 것인지 — level 과 지평선별로 따로. 화면이 z 를
+            # 보여주면서 이 수를 숨기면 "표본 30개짜리 z"와 "표본 300개짜리 z"가 같은 숫자로
+            # 보인다(A3 #7). 값과 함께 항상 싣는다.
+            "z_baseline_samples": reading.get("z_baseline_samples"),
+            "velocity_baseline_samples": reading.get("velocity_baseline_samples") or {},
             "bars_available": reading.get("bars_available"),
             "bars_required": reading.get("bars_required"),
             "insufficient_history": list(reading.get("insufficient_history") or []),

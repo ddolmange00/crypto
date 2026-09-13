@@ -101,8 +101,17 @@ KINETICS_MIN_SAMPLES = 20
 #: every timeframe would cost millions of operations per symbol per tick for a statistic that is
 #: already saturated. The number is the rolling-window row count the positioning producer already
 #: standardizes its own robust z against (``binance_rest._DIVERGENCE_HISTORY_LIMIT`` = 288), and it
-#: is an order of magnitude above the min-n floor above. ``KineticsReading.z_baseline_samples``
-#: records what was actually used, so a later pooled measurement is never guessing.
+#: is an order of magnitude above the min-n floor above. ``KineticsReading.z_baseline_samples`` and
+#: ``velocity_baseline_samples`` record what was actually used, so a later pooled measurement is
+#: never guessing.
+#:
+#: MEASURED (2026-09-13, this host, the live worst case of ~20k per-tick samples over the 7-day
+#: read cap, H1 horizons): the capped baseline costs 8.3-9.6 ms and reads ``level_z = 1.2173``; the
+#: full window costs 50.6-52.1 ms and reads ``1.3357``. So the cap is ~6x cheaper and lands within
+#: ~9% of the full-window statistic — where the previous FIXED stride, on a periodic input, was off
+#: by three orders of magnitude (A3 #7). Full-window stats are not affordable per symbol per tick
+#: across 13 series x 5 timeframes; this is the measurement behind keeping a cap at all. Identical
+#: under PYTHONHASHSEED 0/7/999 — the draw is replay-stable across processes, not just within one.
 KINETICS_Z_MAX_BASELINE = 288
 #: Ratio series measured in LOG space: a ratio's arithmetic change is asymmetric (1.0 -> 1.5 and
 #: 1.5 -> 1.0 are the same move in opposite directions but differ in magnitude), so the crowd/taker
@@ -119,31 +128,41 @@ _CVD_UNIT = "per_traded_base_volume"
 
 def _clean_points(
     points: Iterable[Tuple[float, Optional[float]]]
-) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
-    """Finite, ascending, one value per distinct source ``t`` (last delivery wins).
+) -> Tuple[Tuple[float, ...], Tuple[float, ...], Optional[float]]:
+    """Finite, ascending, one value per distinct source ``t`` — plus the NEWEST DECLARED ``t``.
 
     The dedup key is the SOURCE coordinate, never the value: a republished 5 m bucket collapses to
     one observation, while two distinct observations that happen to carry the same number stay two
     (0.0 change is a real reading — see the module docstring, rule 2).
+
+    The third return value is the newest timestamp the caller DECLARED, whether or not a value came
+    with it. Dropping an absent value is right (it carries no information), but dropping its SLOT
+    silently promotes an older observation to "newest" — after a CVD hole that returned a
+    25-hour-old velocity as the current reading with nothing marked short (A3 #3). The anchor is
+    therefore the declared newest instant, and :func:`series_kinetics` abstains when no value sits
+    on it.
     """
     collected: dict[float, float] = {}
+    newest: Optional[float] = None
     for point in points:
         if point is None:
             continue
         stamp, value = point
-        if value is None:
-            continue
-        if isinstance(stamp, bool) or isinstance(value, bool):
-            continue
-        if not isinstance(stamp, (int, float)) or not isinstance(value, (int, float)):
+        if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
             continue
         stamp = float(stamp)
+        if not math.isfinite(stamp):
+            continue
+        if newest is None or stamp > newest:
+            newest = stamp
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
         value = float(value)
-        if not math.isfinite(stamp) or not math.isfinite(value):
+        if not math.isfinite(value):
             continue
         collected[stamp] = value
     ordered = sorted(collected)
-    return tuple(ordered), tuple(collected[stamp] for stamp in ordered)
+    return tuple(ordered), tuple(collected[stamp] for stamp in ordered), newest
 
 
 def _at_or_before(stamps: Sequence[float], target: float) -> Optional[int]:
@@ -185,10 +204,17 @@ def _baseline_indices(
     producer, the DC-2 delta z and the 42i-h flow reader all use). ``stamps`` is sorted, so the
     window start is a bisect rather than a walk — the series can be 30 days of per-tick rows.
 
-    When the window holds more samples than ``cap``, the kept indices are EVENLY STRIDED across it
-    (oldest..newest) rather than the newest ``cap``: the statistic is "the distribution over this
-    span", and keeping only the newest tail would quietly answer a different question over a
-    shorter span (see :data:`KINETICS_Z_MAX_BASELINE`).
+    When the window holds more samples than ``cap``, it is split into ``cap`` equal strata and ONE
+    index is drawn from each — so the sample still spans the whole window (keeping only the newest
+    ``cap`` would quietly answer a different question over a shorter span) while its offset inside
+    each stratum varies deterministically.
+
+    The offset is the point (A3 #7). A FIXED stride is phase-locked: on a periodic series whose
+    period divides the stride it samples one phase only, the MAD collapses toward zero and the z
+    explodes (measured: 2.363 against the full baseline vs 3371.779 against a 4-aliased stride).
+    The offset here is a deterministic function of the stratum and of the anchor's own timestamp —
+    replay-stable (same frame in, same indices out; no RNG, no clock) yet not aligned to any
+    period of the data.
     """
     start = bisect_left(stamps, stamps[anchor] - window)
     if start >= anchor:
@@ -196,10 +222,28 @@ def _baseline_indices(
     count = anchor - start
     if count <= cap:
         return tuple(range(start, anchor))
-    stride = count / float(cap)
-    return tuple(
-        sorted({min(anchor - 1, start + int(step * stride)) for step in range(cap)})
-    )
+    # SplitMix-style integer mixer: cheap, deterministic, and decorrelated between neighbouring
+    # strata (a linear offset would re-introduce the very aliasing this exists to break). Built from
+    # plain integer arithmetic rather than ``hash()`` — CPython does not randomize int/tuple hashes
+    # today, but it does not CONTRACT that either, and a replay whose baseline shifted with the
+    # interpreter would be irreproducible for a reason nothing in the data explains.
+    seed = (
+        (int(stamps[anchor] * 1000.0) * 0x9E3779B97F4A7C15)
+        ^ (count * 0xC2B2AE3D27D4EB4F)
+        ^ (cap * 0x165667B19E3779F9)
+    ) & 0xFFFFFFFFFFFFFFF
+    chosen = set()
+    for step in range(cap):
+        lower = start + (step * count) // cap
+        upper = start + ((step + 1) * count) // cap
+        if upper <= lower:
+            continue
+        mixed = (seed ^ (step * 0x9E3779B97F4A7C15)) & 0xFFFFFFFFFFFFFFF
+        mixed ^= mixed >> 29
+        mixed = (mixed * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFF
+        mixed ^= mixed >> 32
+        chosen.add(lower + mixed % (upper - lower))
+    return tuple(sorted(chosen))
 
 
 def series_kinetics(
@@ -218,11 +262,13 @@ def series_kinetics(
 ) -> KineticsReading:
     """Level + first/second derivative of ONE series over each declared horizon (pure).
 
-    ``points`` are ``(t, value)`` pairs on the series' own clock — bar INDEX for ``basis="bar"``,
-    event-time SECONDS for ``basis="event_time"`` — in any order, with duplicates and holes
-    allowed (both are handled explicitly, see :func:`_clean_points`). ``horizons`` are durations in
-    SECONDS; the bar-basis lookback is ``horizon // bar_seconds`` bars, so one declaration means
-    the same elapsed time on every timeframe.
+    ``points`` are ``(t, value)`` pairs on the series' own clock — NOMINAL BARS
+    (``close_time / bar_seconds``) for ``basis="bar"``, event-time SECONDS for
+    ``basis="event_time"`` — in any order, with duplicates and holes allowed (both are handled
+    explicitly, see :func:`_clean_points`). ``horizons`` are durations in SECONDS; the bar-basis
+    lookback is ``horizon // bar_seconds`` bars, so one declaration means the same elapsed time on
+    every timeframe. A point may carry ``None``: its slot still fixes the newest instant, so an
+    absent newest value abstains instead of promoting an older reading.
 
     ``denominators`` (optional, aligned 1:1 to the DEDUPLICATED points via the same ``t`` order)
     replaces the clock in the velocity divisor — supplied only for CVD, which is normalized by
@@ -241,7 +287,7 @@ def series_kinetics(
         raise ValueError("kinetics horizons must be positive integers of seconds")
 
     raw = list(points)
-    stamps, values = _clean_points(raw)
+    stamps, values, newest_declared = _clean_points(raw)
     denominator_series: Optional[Tuple[float, ...]] = None
     if denominators is not None:
         lookup = {}
@@ -275,7 +321,11 @@ def series_kinetics(
     acceleration: dict[int, Optional[float]] = {}
     short: List[str] = []
 
-    if samples == 0:
+    # The anchor must sit on the newest DECLARED instant. A series whose newest value is absent is
+    # blind NOW — returning the newest value it still has would report an old rate as the current
+    # one (A3 #3). Both abstentions name themselves so "never observed" and "observed, unreadable"
+    # stay distinguishable.
+    if samples == 0 or (newest_declared is not None and stamps[-1] != newest_declared):
         empty = {horizon: None for horizon in declared}
         return KineticsReading(
             series=series,
@@ -286,30 +336,42 @@ def series_kinetics(
             velocity=dict(empty),
             velocity_z=dict(empty),
             acceleration=dict(empty),
-            independent_samples=0,
-            max_gap_seconds=None,
-            span_seconds=None,
+            independent_samples=samples,
+            max_gap_seconds=max_gap_seconds,
+            span_seconds=span_seconds,
             required_seconds=required_seconds,
             bars_available=bars_available,
             bars_required=bars_required,
             z_baseline_samples=0,
-            insufficient_history=("no_samples",),
+            velocity_baseline_samples={horizon: 0 for horizon in declared},
+            insufficient_history=("no_samples",) if samples == 0 else ("anchor_absent",),
         )
 
     anchor = samples - 1
-    baseline_indices = _baseline_indices(
-        stamps, anchor, z_window_units, cap=max(1, int(max_baseline))
-    )
     level = values[anchor] if expose_level else None
-    level_z = None
-    if expose_level:
-        level_z = robust_zscore(
-            level,
-            [values[index] for index in baseline_indices],
-            min_samples=min_samples,
-        )
-    if span_seconds is None or span_seconds < z_window_seconds:
+    # A3 #2: a z is a position inside a DECLARED distribution. When the history does not reach back
+    # across that window the distribution was never observed, so no z is published — recording
+    # ``z_window`` beside a number standardized against 1/1000th of the declared width told a
+    # consumer the reading was weak while still handing it the number. The level and the velocity
+    # are still real measurements; only the standardization is withheld.
+    z_window_covered = span_seconds is not None and span_seconds >= z_window_seconds
+    if not z_window_covered:
         short.append("z_window")
+    # Drawing the baseline at all is skipped when nothing will be standardized against it — the 4h
+    # lens is permanently uncovered under the 7-day read cap, so this is the common path, not a
+    # corner.
+    baseline_indices = (
+        _baseline_indices(stamps, anchor, z_window_units, cap=max(1, int(max_baseline)))
+        if z_window_covered
+        else ()
+    )
+    level_baseline = [values[index] for index in baseline_indices]
+    level_z = (
+        robust_zscore(level, level_baseline, min_samples=min_samples)
+        if expose_level and z_window_covered
+        else None
+    )
+    velocity_baseline_samples: dict[int, int] = {}
 
     for horizon in declared:
         lookback = _lookback(horizon)
@@ -320,38 +382,63 @@ def series_kinetics(
             velocity[horizon] = None
             velocity_z[horizon] = None
             acceleration[horizon] = None
+            velocity_baseline_samples[horizon] = 0
             short.append(f"horizon_below_one_bar:{horizon}")
             continue
 
-        def _velocity_at(index: int) -> Optional[float]:
+        def _partner(index: int) -> Optional[int]:
+            """The older anchor of this horizon, or ``None`` when it is not measurable there.
+
+            ``_at_or_before`` guarantees the partner is at least ``lookback`` back, never less —
+            so on a GAPPY bar window it can be far more. On the bar basis the cadence is known, so
+            an overshoot beyond half a bar means bars are missing inside the window and the reading
+            would be a much longer velocity wearing this horizon's label (A3 #6: a 180 s horizon
+            whose partner sat 49 bars back). That is refused rather than relabelled. The tick basis
+            has no nominal cadence, so there the at-or-before partner is the contract.
+            """
             older = _at_or_before(stamps, stamps[index] - lookback)
             if older is None or older == index:
                 return None
+            if basis == "bar" and abs((stamps[index] - stamps[older]) - lookback) > 0.5:
+                return None
+            return older
+
+        def _velocity_at(index: int) -> Optional[float]:
+            older = _partner(index)
+            if older is None:
+                return None
             return _rate(stamps, values, index, older, denominator_series)
 
+        anchor_partner = _at_or_before(stamps, stamps[anchor] - lookback)
         current = _velocity_at(anchor)
         velocity[horizon] = current
         if current is None:
-            short.append(f"horizon:{horizon}")
-        velocity_z[horizon] = robust_zscore(
-            current,
-            [
-                value
-                for value in (_velocity_at(index) for index in baseline_indices)
-                if value is not None
-            ],
-            min_samples=min_samples,
+            short.append(
+                f"cadence_gap:{horizon}"
+                if anchor_partner is not None and anchor_partner != anchor
+                else f"horizon:{horizon}"
+            )
+        horizon_baseline = [
+            value
+            for value in (_velocity_at(index) for index in baseline_indices)
+            if value is not None
+        ]
+        velocity_baseline_samples[horizon] = len(horizon_baseline)
+        velocity_z[horizon] = (
+            robust_zscore(current, horizon_baseline, min_samples=min_samples)
+            if z_window_covered
+            else None
         )
 
         # Acceleration = the change between two CONSECUTIVE horizon velocities, divided by the
         # distance between their midpoints — the central form, so a linear ramp reads exactly zero
         # whatever the sampling irregularity.
         acceleration[horizon] = None
-        middle = _at_or_before(stamps, stamps[anchor] - lookback)
+        middle = _partner(anchor)
         if current is not None and middle is not None and middle != anchor:
             previous = _velocity_at(middle)
             if previous is not None:
-                oldest = _at_or_before(stamps, stamps[middle] - lookback)
+                oldest = _partner(middle)
                 if oldest is not None and oldest != middle:
                     separation = (stamps[anchor] - stamps[oldest]) / 2.0
                     if denominator_series is not None:
@@ -377,7 +464,8 @@ def series_kinetics(
         required_seconds=required_seconds,
         bars_available=bars_available,
         bars_required=bars_required,
-        z_baseline_samples=len(baseline_indices),
+        z_baseline_samples=len(level_baseline),
+        velocity_baseline_samples=velocity_baseline_samples,
         insufficient_history=tuple(short),
     )
 
@@ -386,10 +474,21 @@ def series_kinetics(
 
 
 def _bar_points(
-    values: Sequence[Optional[float]]
+    series: Sequence[CandleBar], values: Sequence[Optional[float]], *, bar_seconds: int
 ) -> Tuple[Tuple[float, Optional[float]], ...]:
-    """``(bar index, value)`` pairs aligned 1:1 to the closed window (holes stay ``None``)."""
-    return tuple((float(index), value) for index, value in enumerate(values))
+    """``(bar clock, value)`` pairs aligned 1:1 to the closed window (holes stay ``None``).
+
+    The clock is the bar's own ``close_time`` expressed in NOMINAL BARS
+    (``close_time_epoch / bar_seconds``), not its ordinal. On a gapless window the two are identical
+    up to a constant offset — every difference is exactly 1 per bar — so the per-bar velocity unit
+    and every existing reading are preserved. On a window with MISSING bars they differ, and only
+    the time coordinate is honest: four M1 bars at ordinals 0, 1, 50, 51 span 3060 s, which the
+    ordinal clock reported as 180 s with a 60 s max gap (A3 #6).
+    """
+    return tuple(
+        (bar.close_time.timestamp() / bar_seconds, value)
+        for bar, value in zip(series, values)
+    )
 
 
 def _log_price_series(series: Sequence[CandleBar]) -> Tuple[Optional[float], ...]:
@@ -472,7 +571,7 @@ def _bar_readings(
     for name in KINETICS_BAR_SERIES:
         values = columns[name]
         readings[name] = series_kinetics(
-            _bar_points(values),
+            _bar_points(series, values, bar_seconds=bar_seconds),
             horizons,
             series=name,
             basis="bar",

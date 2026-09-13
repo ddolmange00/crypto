@@ -163,6 +163,17 @@ class ObservationSnapshotRow:
     # against a history that exists on disk. Same two-level absence rule: ``None`` = the row
     # predates the column / the producer derived nothing; a JSON ``null`` member = that reading
     # ABSTAINED on this frame, with ``insufficient_history`` naming which requirement was short.
+    #
+    # PRECEDENCE, stated because it is NOT the same as the other blocks (A3 #11): the three above
+    # are pure functions of the hashed candle window, so re-deriving this ``frame_id`` reproduces
+    # them exactly. Kinetics is not — it also reads the point-in-time tick history, which is not an
+    # input to the frame hash, so a crash-replayed tick re-derives the SAME frame against MORE
+    # history and would carry different numbers. The row keeps the FIRST write (the identity
+    # conflict is a no-op, see :meth:`SqliteObservationSnapshotStore.record`), i.e. the kinetics the
+    # frame was actually judged on at its own decision instant. That is the point-in-time answer and
+    # the deliberate choice; widening the identity would instead store both, which is a different
+    # (replay-diagnostic) question this plane is not asked. Locked by
+    # ``test_a_replayed_frame_keeps_its_original_point_in_time_kinetics``.
     kinetics_json: Optional[str] = None
     condition_witnesses_json: Optional[str] = None
     written_at: Optional[datetime] = None

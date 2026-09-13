@@ -917,8 +917,11 @@ class DecisionRecordReader(Protocol):
 
 
 class MarkSeriesReader(Protocol):
+    #: ``until`` is the KNOWLEDGE cut; ``observed_until`` the optional MARKET-time ceiling (both
+    #: bounds are needed here — the in-trade path ends at the close, the review clock does not).
     def marks_after(
-        self, symbol: str, after: datetime, *, until: Optional[datetime] = None
+        self, symbol: str, after: datetime, *, until: Optional[datetime] = None,
+        observed_until: Optional[datetime] = None,
     ) -> Sequence[Tuple[datetime, float]]: ...
 
 
@@ -1631,21 +1634,22 @@ class SqliteExitReviewStore:
             closed_at=closed_at,
         )
         # U2-4: the SAME holding interval, folded from the observation plane's marks instead of
-        # the decision journal. ``marks_after`` takes a KNOWLEDGE cut (``until``), not an event
-        # upper bound, so the window's event side is closed here: marks strictly after the open and
-        # at-or-before the close, known no later than the review clock the rest of this verdict uses.
-        # Nothing post-close can reach it, so the PIT contract is the decision series' contract.
+        # the decision journal. Two bounds, and they are different questions: ``until`` is the
+        # KNOWLEDGE cut (the review clock this whole verdict runs on) and ``observed_until`` is the
+        # MARKET-time ceiling (the close). Nothing post-close can reach it, so the PIT contract is
+        # the decision series' contract. The event bound is pushed into the query rather than
+        # filtered in Python: a position closed days ago would otherwise fetch every mark since —
+        # the tail this lane immediately discards — which is what a live manage tick measured as
+        # ``position_marks=1.15s`` of a 2.14s total.
         mark_path = ExcursionMeasures(
             mfe_r=None, mae_r=None, peak_giveback_r=None, time_to_peak_seconds=None,
             sample_count=0, basis=MARK_PATH_BASIS,
         )
         if attribution.opened_at is not None and _side.lower() in ("long", "short"):
             in_trade_marks = tuple(
-                (observed_at, price)
-                for observed_at, price in mark_reader.marks_after(
-                    symbol, attribution.opened_at, until=now
+                mark_reader.marks_after(
+                    symbol, attribution.opened_at, until=now, observed_until=closed_at
                 )
-                if observed_at <= closed_at
             )
             mark_path = derive_mark_path_excursion(
                 in_trade_marks,

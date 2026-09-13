@@ -162,3 +162,44 @@ def test_a_failed_top_leg_contributes_no_window_and_does_not_poison_the_crowd_le
     fields, windows = source.positioning_fields_with_windows("BTCUSDT")
     assert set(windows) == {"global_lsr"}
     assert fields["long_short_ratio"].value == 1.6
+
+
+# ── A3 #8 (S2): 원시 producer 가 카탈로그와 같은 fail-closed 심볼 검증을 따른다 ─────────────────
+
+
+def test_a_response_for_a_different_symbol_is_refused() -> None:
+    """Repro: a BTCUSDT request answered with ``symbol=ETHUSDT`` returned 12345 to the raw consumer.
+
+    The source catalog rejects that payload outright (``response_symbol_mismatch``), so the two
+    paths graded the SAME response differently — and the kinetics organ reads the raw one. A venue
+    or proxy answering with another instrument is a fault, never a reading.
+    """
+    body = json.dumps(
+        [{"symbol": "ETHUSDT", "sumOpenInterest": "12345",
+          "sumOpenInterestValue": "1", "timestamp": BUCKET_MS}]
+    )
+    source = BinancePublicRestSource(_Transport({OPEN_INTEREST_HIST_PATH: body}))
+    assert source.open_interest_history("BTCUSDT") == ()
+
+
+def test_one_foreign_row_refuses_the_whole_window() -> None:
+    """A mixed payload is not partly trustworthy: the response itself is not what was asked for."""
+    body = json.dumps(
+        [
+            {"symbol": "BTCUSDT", "sumOpenInterest": "1000",
+             "sumOpenInterestValue": "1", "timestamp": BUCKET_MS - 300_000},
+            {"symbol": "ETHUSDT", "sumOpenInterest": "2000",
+             "sumOpenInterestValue": "1", "timestamp": BUCKET_MS},
+        ]
+    )
+    source = BinancePublicRestSource(_Transport({OPEN_INTEREST_HIST_PATH: body}))
+    assert source.open_interest_history("BTCUSDT") == ()
+
+
+def test_a_row_without_a_symbol_field_is_still_accepted() -> None:
+    """The control: the venue may omit the echo; absence is not a mismatch (catalog parity)."""
+    body = json.dumps(
+        [{"sumOpenInterest": "1000", "sumOpenInterestValue": "1", "timestamp": BUCKET_MS}]
+    )
+    source = BinancePublicRestSource(_Transport({OPEN_INTEREST_HIST_PATH: body}))
+    assert [value for _stamp, value in source.open_interest_history("BTCUSDT")] == [1000.0]

@@ -142,7 +142,7 @@ class _DecisionReader:
 
 
 class _EmptyMarkReader:
-    def marks_after(self, symbol, after, *, until=None):
+    def marks_after(self, symbol, after, *, until=None, observed_until=None):
         return ()
 
 
@@ -352,8 +352,14 @@ class _MarkPathReader:
     def __init__(self, marks: tuple[tuple[datetime, float], ...]) -> None:
         self._marks = marks
 
-    def marks_after(self, symbol, after, *, until=None):
-        return tuple((at, price) for at, price in self._marks if at > after)
+    def marks_after(self, symbol, after, *, until=None, observed_until=None):
+        # The store applies the market-time ceiling in SQL, so the stand-in applies it too —
+        # a fake that ignored it could not catch a caller that forgot to pass it.
+        return tuple(
+            (at, price)
+            for at, price in self._marks
+            if at > after and (observed_until is None or at <= observed_until)
+        )
 
 
 def _run_with_marks(review_store, records, marks):

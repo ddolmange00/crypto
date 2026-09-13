@@ -444,20 +444,30 @@ def test_liquidation_print_carries_notional_and_names_the_liquidated_side() -> N
     assert sell.event_time == datetime.fromtimestamp(sell.event_time_ms / 1000, tz=timezone.utc)
 
 
-def test_liquidation_prints_dedup_on_the_five_source_coordinates(tmp_path) -> None:
+def test_liquidation_prints_dedup_on_the_source_message_identity(tmp_path) -> None:
+    """Identity = the five coordinates AND the body digest (A3 #4 corrected this contract).
+
+    The first shape keyed only the five coordinates, so a redelivery with a different BODY was
+    discarded as a duplicate — and so was a genuinely different message that happened to agree on
+    them. Content decides: the same body is one message however often it arrives, a different body
+    is a different message whose economic relationship to the first this plane does not judge.
+    """
     store = _store(tmp_path)
     stamp = int(T.timestamp() * 1000)
-    first = _print(event_time_ms=stamp)
-    # A redelivery of the same body across a reconnect: a different digest and receive clock, the
-    # same five source coordinates -> one durable row.
-    redelivery = _print(event_time_ms=stamp, digest="d1", received_at=T + timedelta(seconds=5))
-    assert store.record_liquidation_prints([first], available_at=T) == 1
-    assert store.record_liquidation_prints([redelivery], available_at=T + timedelta(seconds=5)) == 0
+    assert store.record_liquidation_prints([_print(event_time_ms=stamp)], available_at=T) == 1
+    same_body_again = _print(event_time_ms=stamp, received_at=T + timedelta(seconds=5))
+    assert store.record_liquidation_prints(
+        [same_body_again], available_at=T + timedelta(seconds=5)
+    ) == 0
+    other_body = _print(event_time_ms=stamp, digest="d1", received_at=T + timedelta(seconds=5))
+    assert store.record_liquidation_prints(
+        [other_body], available_at=T + timedelta(seconds=5)
+    ) == 1
     rows = store.liquidation_prints(
         "BTCUSDT", since=T - timedelta(minutes=5), until=T + timedelta(minutes=5),
         decision_at=T + timedelta(minutes=5),
     )
-    assert len(rows) == 1 and rows[0].payload_digest == "d0"
+    assert sorted(row.payload_digest for row in rows) == ["d0", "d1"]
 
 
 def test_a_distinct_print_in_the_same_minute_is_kept(tmp_path) -> None:
@@ -552,3 +562,104 @@ def test_the_estimated_funding_series_is_not_collapsed_onto_the_settlement_grid(
     # which is precisely the intra-window drift a velocity is meant to measure.
     assert len(estimated) == 4
     assert len(settled) == 1
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+# A3 독립검수(astra xhigh) findings — 청산 평면
+# ══════════════════════════════════════════════════════════════════════════════════════════════
+
+
+def test_distinct_source_messages_are_all_preserved(tmp_path) -> None:
+    """A3 #4 repro: same five coordinates, different body digest and order status.
+
+    ``UNIQUE(symbol, event_time_ms, side, price, quantity)`` stored 1 of 2 and threw the other body
+    away permanently. The five coordinates prove the two messages are DIFFERENT; they do not prove
+    whether they are one economic fill reported twice. Preservation and economic dedup are separate
+    judgments, and only the first is safe to make at write time.
+    """
+    store = _store(tmp_path)
+    stamp = int(T.timestamp() * 1000)
+    assert store.record_liquidation_prints(
+        [
+            _print(event_time_ms=stamp, digest="body-a", status="PARTIALLY_FILLED"),
+            _print(event_time_ms=stamp, digest="body-b", status="FILLED"),
+        ],
+        available_at=T,
+    ) == 2
+    rows = store.liquidation_prints(
+        "BTCUSDT", since=T - timedelta(minutes=1), until=T + timedelta(minutes=1), decision_at=T,
+    )
+    assert [row.payload_digest for row in rows] == ["body-a", "body-b"]
+    assert {row.order_status for row in rows} == {"PARTIALLY_FILLED", "FILLED"}
+
+
+def test_the_same_body_redelivered_is_still_one_row(tmp_path) -> None:
+    """The control: identical CONTENT (same digest) is one source message however often it lands."""
+    store = _store(tmp_path)
+    stamp = int(T.timestamp() * 1000)
+    assert store.record_liquidation_prints([_print(event_time_ms=stamp)], available_at=T) == 1
+    assert store.record_liquidation_prints(
+        [_print(event_time_ms=stamp, received_at=T + timedelta(seconds=5))],
+        available_at=T + timedelta(seconds=5),
+    ) == 0
+    assert len(store.liquidation_prints(
+        "BTCUSDT", since=T - timedelta(minutes=1), until=T + timedelta(minutes=1),
+        decision_at=T + timedelta(seconds=5),
+    )) == 1
+
+
+def test_a_legacy_narrow_uniqueness_is_widened_without_losing_rows(tmp_path) -> None:
+    """An existing store must gain the wider identity on open, keeping every row it already had."""
+    path = tmp_path / "obs.sqlite3"
+    store = SqliteFlowObservationStore(path)
+    stamp = int(T.timestamp() * 1000)
+    store.record_liquidation_prints([_print(event_time_ms=stamp, digest="legacy")], available_at=T)
+    store.close()
+    # Rebuild the pre-A3 narrow constraint underneath the store.
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            ALTER TABLE liquidation_prints_v1 RENAME TO liquidation_prints_old;
+            CREATE TABLE liquidation_prints_v1 (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT NOT NULL,
+                event_time_ms INTEGER NOT NULL, received_at REAL NOT NULL,
+                available_at REAL NOT NULL, side TEXT NOT NULL, price REAL NOT NULL,
+                quantity REAL NOT NULL, notional_usdt REAL NOT NULL, order_status TEXT,
+                payload_digest TEXT NOT NULL, schema_version INTEGER NOT NULL,
+                UNIQUE (symbol, event_time_ms, side, price, quantity)
+            );
+            INSERT INTO liquidation_prints_v1 SELECT * FROM liquidation_prints_old;
+            DROP TABLE liquidation_prints_old;
+            """
+        )
+    reopened = SqliteFlowObservationStore(path)
+    try:
+        assert reopened.record_liquidation_prints(
+            [_print(event_time_ms=stamp, digest="second-body", status="FILLED")], available_at=T,
+        ) == 1
+        rows = reopened.liquidation_prints(
+            "BTCUSDT", since=T - timedelta(minutes=1), until=T + timedelta(minutes=1),
+            decision_at=T,
+        )
+        assert sorted(row.payload_digest for row in rows) == ["legacy", "second-body"]
+    finally:
+        reopened.close()
+
+
+def test_a_receipt_from_after_the_cutoff_is_invisible(tmp_path) -> None:
+    """A3 #10 repro: ``available_at=T`` with ``received_at=T+1s`` was returned at cutoff ``T``.
+
+    The writer tolerates a receipt slightly ahead of the commit (clock skew), but the reader bounded
+    only the commit clock — so a decision at ``T`` could read a frame the process had not yet
+    received. Both clocks are bounded now.
+    """
+    store = _store(tmp_path)
+    stamp = int((T - timedelta(minutes=1)).timestamp() * 1000)
+    store.record_liquidation_prints(
+        [_print(event_time_ms=stamp, received_at=T + timedelta(seconds=1))], available_at=T,
+    )
+    window = dict(since=T - timedelta(minutes=5), until=T + timedelta(minutes=5))
+    assert store.liquidation_prints("BTCUSDT", decision_at=T, **window) == []
+    assert len(store.liquidation_prints(
+        "BTCUSDT", decision_at=T + timedelta(seconds=1), **window
+    )) == 1
