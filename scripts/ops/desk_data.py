@@ -59,9 +59,16 @@ from auto_trade.observe.indicators import (
     TREND_ATR_PERIOD,
     confirmed_swing_highs,
     confirmed_swing_lows,
-    normalized_slope,
     warmed_wilder_atr,
 )
+# 빗각의 **창**은 봉 개수가 아니라 시간 정책(U9)이 소유한다 — 피벗 k 도 TF 별 정책값이다.
+from auto_trade.observe.horizons import (
+    PIVOT_K,
+    TREND_ANGLE,
+    HorizonSpec,
+    resolve as resolve_horizon,
+)
+from auto_trade.observe.regression import TrendAngle, trend_angles, window_bars
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.macro_collector import macro_source_capabilities
 from auto_trade.observe.models import (
@@ -3455,7 +3462,9 @@ def _fill_markers(symbol: str, limit: int = 60) -> list[dict]:
 # 그래서 4h 표시창은 480(=weight 2)에서 멈춘다 — 500 을 넘는 순간 가중치가 2→5 다.
 # 1h 만 600(weight 5)인데, 1h 는 문맥창이 이미 500(weight 5)이라 증가분이 0 이다.
 # 결과: 어느 TF 를 봐도 폴링당 총 가중치 15 로 **평평**하다(계산 = 아래 문맥표와 합).
-_CHART_TFS = {"1m": 360, "3m": 360, "5m": 480, "15m": 480, "1h": 600, "4h": 480}
+# 3m 은 360→480 (U9): 시간지평 정책의 3m M 지평(24h)이 정확히 480봉이라 그 아래로는 중기
+# 빗각을 **그릴 수 없다**. 480 은 여전히 101~499 구간이라 가중치는 2 로 그대로다(총 15 유지).
+_CHART_TFS = {"1m": 360, "3m": 480, "5m": 480, "15m": 480, "1h": 600, "4h": 480}
 _INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
                 "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
@@ -3638,8 +3647,9 @@ def _rows_to_candles(rows: list[dict]) -> tuple[CandleBar, ...]:
 
 # ── 빗각(대각선) 도면 ───────────────────────────────────────────────────────
 # 2026-09-13 대표님 지적: 차트에 **수평선만** 있고 봇이 실제로 읽는 "빗각"(기울기)이 없다.
-# 두 종류만 그린다 — ①엔진의 회귀 기울기선(``normalized_slope`` 가 재는 바로 그 선)과
-# ②확정 스윙 피벗 두 점을 잇는 추세선(저항/지지). 셋 이상은 클러터다.
+# 이어진 지적: "빗각이 TF 별로 14봉 하드코딩 = 최종 아님. 1분봉 14개로 빗각을 그릴 수 없다."
+# 그래서 회귀 빗각은 **시간 지평 S/M/L 3개**(정책 = ``observe/horizons.py``)로 그리고,
+# 확정 스윙 피벗 추세선(저항/지지)이 각 최대 1개 붙는다. 지평별로 굵기·투명도가 다르다.
 #
 # 정직성 계약(astra 검수): 두 도면 모두 **과거 구간은 사후(hindsight)** 다. 회귀선은 마지막
 # 확정봉이 닫혀야 결정되고, 추세선은 나중 피벗이 확정되는 봉(``i2 + k``)에서야 알 수 있다.
@@ -3648,8 +3658,11 @@ def _rows_to_candles(rows: list[dict]) -> tuple[CandleBar, ...]:
 _DRAWING_EXTEND_BARS = 5        # 오른쪽 투영 길이(봉)
 _TRENDLINE_TOUCH_ATR = 0.15     # 접촉 판정 허용폭(ATR 배수)
 _TRENDLINE_MIN_PIVOT_SPAN = 3   # 두 피벗이 이보다 붙어 있으면 선이 아니라 잡음이다
-#: 가격축 기준 — 이 도면들은 전부 **선형** 가격에서 적합했다(로그 가격 기울기가 아니다).
+#: 가격축 기준 — 화면에 **그리는 기하**는 선형 가격 직선이다. 회귀 빗각은 log 가격에서
+#: 적합한 뒤 무게중심 접선으로 펴서 싣는다(적합 기준은 각 도면의 ``basis`` 가 말한다).
 _DRAWING_PRICE_AXIS = "linear"
+_HOUR_SECONDS = 3600
+_DAY_SECONDS = 86_400
 
 
 def _bar_open_ms(bar: CandleBar) -> int:
@@ -3715,51 +3728,115 @@ def _pivot_trendline(
     }
 
 
-def _chart_drawings(rows: list[dict], tf: str) -> list[dict]:
-    """확정봉 창의 빗각 도면 — 회귀 기울기선 1개 + 저항/지지 추세선 각 최대 1개.
+def _horizon_kr(seconds: int) -> str:
+    """지평 시간의 한국어 표기 — 데이터 표기일 뿐이다(라벨에 해석·주장은 넣지 않는다)."""
+    if seconds < _DAY_SECONDS:
+        return f"{seconds // _HOUR_SECONDS}시간"
+    days = seconds // _DAY_SECONDS
+    if days >= 14 and days % 7 == 0:
+        return f"{days // 7}주"
+    return f"{days}일"
+
+
+def _regression_drawing(
+    series: tuple[CandleBar, ...],
+    angle: TrendAngle,
+    spec: HorizonSpec,
+    *,
+    tf: str,
+    right_edge_ms: int,
+    confirmed_at_ms: int,
+) -> dict | None:
+    """한 시간 지평의 회귀 빗각 도면 — 적합은 ``observe/regression.py`` 가 이미 한 번 했다.
+
+    화면 기하는 적합 로그곡선의 **무게중심 접선**이다: 표시층이 최소자승을 다시 풀면 같은
+    화면에 두 자가 생긴다(이원화). 그래서 기울기·앵커를 그대로 받아 두 끝점만 펼친다.
+    한계도 적어 둔다 — 지평이 길고 가격 변동이 크면 직선과 실제 로그 적합 곡선은 창의 양 끝에서
+    벌어진다(직선은 '빗각'의 형태이고, 값의 진실은 라벨의 ``ATR/봉``·``t`` 수치가 말한다).
+    """
+    window = window_bars(series, spec.seconds)
+    if not window:
+        return None
+    price_slope_per_second = angle.anchor_price * angle.beta_log_per_second
+
+    def at(time_ms: int) -> float:
+        return angle.anchor_price + price_slope_per_second * (
+            time_ms / 1000.0 - angle.anchor_seconds)
+
+    from_ms = _bar_open_ms(window[0])
+    price_from, price_to = at(from_ms), at(right_edge_ms)
+    if not (math.isfinite(price_from) and math.isfinite(price_to)):
+        return None
+    if price_from <= 0.0 or price_to <= 0.0:
+        return None
+    label = f"{tf} 빗각 {spec.role} · {_horizon_kr(spec.seconds)} · {angle.bars_used}봉"
+    if angle.slope_atr_per_bar is not None:
+        label += f" · {angle.slope_atr_per_bar:+.2f} ATR/봉"
+    if angle.t_stat is not None:
+        label += f" · t {angle.t_stat:.1f}"
+    return {
+        "kind": "regression", "tf": tf, "horizon": spec.role,
+        "from": {"t": from_ms, "price": price_from},
+        "to": {"t": right_edge_ms, "price": price_to},
+        # 적합은 마지막 확정봉이 닫혀야 끝난다 — 창 전체가 사후 구간이다.
+        "confirmed_at": confirmed_at_ms,
+        "slope_atr_per_bar": angle.slope_atr_per_bar,
+        "lookback": angle.bars_used,          # 실제 적합 봉 수(요구량은 bars_required)
+        "bars_required": angle.bars_required,
+        "horizon_seconds": spec.seconds,
+        "t_stat": angle.t_stat,
+        "r2": angle.r2,
+        "degrees_ui": angle.degrees_ui,       # 표시 전용 각도(고정 K_UI, 판정 입력 아님)
+        "basis": angle.basis,
+        "price_axis": _DRAWING_PRICE_AXIS,
+        "label": label,
+    }
+
+
+def _chart_drawings(rows: list[dict], tf: str) -> tuple[list[dict], str | None]:
+    """확정봉 창의 빗각 도면 — S/M/L 회귀 빗각 + 저항/지지 추세선 각 최대 1개.
 
     ``rows`` = ``_parse_public_klines`` 행(진행봉 포함). 진행봉은 리페인트하므로
     ``_rows_to_candles`` 가 걷어낸 **확정봉만** 쓴다(no-lookahead).
+
+    반환 = ``(도면, 사유)``. 사유는 **그리지 못한 지평**을 말한다 —
+    ``insufficient_history:<tf>:<S|M|L>:<필요봉>/<보유봉>``. 표시 창이 모자라면 더 짧은 창으로
+    몰래 대체하지 않는다(그 대체가 바로 "1분봉 14개로 그린 빗각"이다).
     """
     interval_ms = _INTERVAL_MS.get(tf)
     if not interval_ms:
-        return []
+        return [], None
     series = _rows_to_candles(rows)
     if len(series) < 2:
-        return []
+        return [], None
+    timeframe = Timeframe(tf)
     atr = warmed_wilder_atr(series, TREND_ATR_PERIOD)
     out: list[dict] = []
+    notes: list[str] = []
     last = series[-1]
     right_edge_ms = _bar_open_ms(last) + _DRAWING_EXTEND_BARS * interval_ms
+    confirmed_at_ms = _bar_boundary_ms(last)
 
-    closes = tuple(bar.close for bar in series)
-    lookback = TREND_ATR_PERIOD
-    slope_atr_per_bar = normalized_slope(closes, atr, lookback)
-    if slope_atr_per_bar is not None and atr:
-        # ``normalized_slope`` = 봉당 기울기 ÷ ATR. 되곱해 가격축 기울기를 복원한다
-        # (여기서 최소자승을 다시 풀면 엔진과 다른 수식이 생긴다).
-        slope = slope_atr_per_bar * atr
-        window = closes[-lookback:]
-        mean_x = (lookback - 1) / 2.0
-        mean_y = sum(window) / lookback
-        price_from = mean_y + slope * (0.0 - mean_x)
-        price_to = mean_y + slope * ((lookback - 1) + _DRAWING_EXTEND_BARS - mean_x)
-        if (math.isfinite(price_from) and math.isfinite(price_to)
-                and price_from > 0.0 and price_to > 0.0):
-            out.append({
-                "kind": "regression", "tf": tf,
-                "from": {"t": _bar_open_ms(series[-lookback]), "price": price_from},
-                "to": {"t": right_edge_ms, "price": price_to},
-                # 적합은 마지막 확정봉이 닫혀야 끝난다 — 창 전체가 사후 구간이다.
-                "confirmed_at": _bar_boundary_ms(last),
-                "slope_atr_per_bar": slope_atr_per_bar,
-                "lookback": lookback,
-                "price_axis": _DRAWING_PRICE_AXIS,
-                "label": f"회귀 빗각 {lookback}봉 · {slope_atr_per_bar:+.2f} ATR/봉",
-            })
+    angles = trend_angles(series, tf=timeframe, atr=atr)
+    for spec in TREND_ANGLE[timeframe]:
+        angle = angles[spec.role]
+        resolution = resolve_horizon(spec, timeframe, len(series))
+        if resolution.status != "ok" or angle is None:
+            have = len(window_bars(series, spec.seconds))
+            notes.append(f"insufficient_history:{tf}:{spec.role}:{resolution.bars}/{have}")
+            continue
+        line = _regression_drawing(
+            series, angle, spec, tf=tf,
+            right_edge_ms=right_edge_ms, confirmed_at_ms=confirmed_at_ms,
+        )
+        if line is None:
+            notes.append(f"degenerate_fit:{tf}:{spec.role}")
+            continue
+        out.append(line)
 
     if atr and math.isfinite(atr) and atr > 0.0:
-        pivot_k = _live_level_config().swing_pivot_k
+        # 피벗 k 도 TF 정책값이다 — 1m 의 k=2 와 1d 의 k=5 는 같은 구조를 뜻하지 않는다.
+        pivot_k = PIVOT_K[timeframe]
         for role, role_kr, pivots in (
             ("resistance", "저항", confirmed_swing_highs(series, pivot_k)),
             ("support", "지지", confirmed_swing_lows(series, pivot_k)),
@@ -3770,7 +3847,7 @@ def _chart_drawings(rows: list[dict], tf: str) -> list[dict]:
             )
             if line:
                 out.append(line)
-    return out
+    return out, ("; ".join(notes) if notes else None)
 
 
 #: 화면이 실제로 읽는 캔들 필드(shell.html 의 두 렌더러 = paintWatchChart). 진행봉 메타·
@@ -5255,9 +5332,9 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
         }
     markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
     # 빗각 도면 — 한 평면의 실패가 가격/구조/마커를 지우지 않는다(사유는 숨기지 않고 싣는다).
+    # 사유는 예외뿐 아니라 **못 그린 지평**(표시 창보다 긴 S/M/L)도 말한다.
     try:
-        drawings = _chart_drawings(candles, tf)
-        drawings_reason = None
+        drawings, drawings_reason = _chart_drawings(candles, tf)
     except Exception as exc:
         drawings, drawings_reason = [], f"{type(exc).__name__}: {exc}"
 

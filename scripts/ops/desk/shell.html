@@ -3775,9 +3775,13 @@ const LV_ROLE_KR = { resistance: '저항', support: '지지', node: '매물대' 
 const LV_ROLE_RGB = { resistance: '255,69,58', support: '10,132,255', node: '235,235,245' };
 function lvColor(role, alpha) { return `rgba(${LV_ROLE_RGB[role] || LV_ROLE_RGB.node},${alpha})`; }
 /* 캔들 상승/하락·강조 색 = 캔들·마커·빗각이 공유하는 단일 상수(국내 관례: 상승 빨강).
-   렌더러마다 hex 를 다시 적으면 같은 뜻에 두 색이 생긴다. */
-const CH_UP = '#FF453A', CH_DOWN = '#0A84FF', CH_ACCENT = '#FFD60A';
+   렌더러마다 hex 를 다시 적으면 같은 뜻에 두 색이 생긴다. 빗각 강조색만 **채널 값**으로
+   두는데, 3지평이 같은 색조에 알파만 달리 쓰기 때문이다(#FFD60A = 255,214,10). */
+const CH_UP = '#FF453A', CH_DOWN = '#0A84FF', CH_ACCENT_RGB = '255,214,10';
 const CH_NEUTRAL = 'rgba(235,235,245,0.45)';
+/* 빗각 시간지평(S/M/L) 잉크 — **같은 색조**에 굵기·투명도만 다르다. 세 색을 쓰면 서로 다른
+   종류의 선으로 읽히지만 이것들은 같은 계산의 세 지평이다(짧을수록 얇고 진하다). */
+const WATCH_HORIZON_INK = { S: { width: 1, alpha: 0.9 }, M: { width: 2, alpha: 0.7 }, L: { width: 3, alpha: 0.5 } };
 /* 기본 시야 = 최근 150봉. 서버는 그보다 긴 창을 보내고 나머지는 좌측 팬으로 열린다 —
    전량을 한 화면에 욱여넣으면 봉이 1픽셀이 되어 "많이 보여주기"가 "아무것도 안 보이기"가 된다. */
 const WATCH_VISIBLE_BARS = 150;
@@ -3820,11 +3824,16 @@ function watchDrawingSegments(drawings) {
     const t0 = Number(a.t), t1 = Number(b.t);
     const slope = (Number(b.price) - Number(a.price)) / (t1 - t0);
     const at = (t) => Number(a.price) + slope * (t - t0);
-    const color = d.kind === 'regression' ? CH_ACCENT : lvColor(d.role, 0.7);
+    /* 회귀 빗각은 시간지평(S/M/L)이 굵기·투명도를 정하고, 추세선은 역할색을 쓴다. */
+    const ink = d.kind === 'regression' ? (WATCH_HORIZON_INK[d.horizon] || WATCH_HORIZON_INK.S) : null;
+    const color = ink ? `rgba(${CH_ACCENT_RGB},${ink.alpha})` : lvColor(d.role, 0.7);
+    const width = ink ? ink.width : 1;
     const cut = isNum(d.confirmed_at) ? Math.min(t1, Math.max(t0, Number(d.confirmed_at))) : t0;
-    if (cut > t0) out.push({ kind: d.kind, role: d.role || null, solid: false, color, title: '',
+    if (cut > t0) out.push({ kind: d.kind, role: d.role || null, horizon: d.horizon || null,
+                             solid: false, color, width, title: '',
                              points: [{ t: t0, price: at(t0) }, { t: cut, price: at(cut) }] });
-    if (cut < t1) out.push({ kind: d.kind, role: d.role || null, solid: true, color, title: d.label || '',
+    if (cut < t1) out.push({ kind: d.kind, role: d.role || null, horizon: d.horizon || null,
+                             solid: true, color, width, title: d.label || '',
                              points: [{ t: cut, price: at(cut) }, { t: t1, price: at(t1) }] });
   }
   return out.filter(seg => seg.points.every(pt => isFinite(pt.price)));
@@ -4098,7 +4107,7 @@ function renderWatchLwc(lib, host, candles, markers, st, plan, tfMs, showMicro, 
     lwcWatch.draws = [];
     for (const seg of segments) {
       const line = lwcWatch.chart.addSeries(lib.LineSeries, {
-        color: seg.color, lineWidth: 1, title: seg.title,
+        color: seg.color, lineWidth: seg.width, title: seg.title,
         lineStyle: seg.solid ? lib.LineStyle.Solid : lib.LineStyle.Dashed,
         lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
         // 세로 창은 캔들이 소유한다 — 투영선이 스케일을 끌고 가면 캔들이 납작해진다.
@@ -5164,8 +5173,8 @@ function fillWatch(j, silent) {
     `${j.plan ? ' · <span style="color:#FF453A">┄ 대기손절</span> · <span style="color:#30D158">┄ 대기익절</span> (트리거 전 도면)' : ''}` +
     `<br><span style="color:${CH_UP}">▲ 롱 진입</span> · <span style="color:${CH_DOWN}">▼ 숏 진입</span> ` +
     `<span style="color:var(--tertiary)">(작은 화살표 = 추가 진입)</span> · <span style="color:var(--tertiary)">● 청산 — 색 = 결과(빨강 +R · 파랑 −R · 회색 미확정)</span>` +
-    `${drawings.length ? ` · <span style="color:${CH_ACCENT}">／ 회귀 빗각</span> · <span style="color:rgba(255,69,58,.7)">／ 저항 추세선</span> · <span style="color:rgba(10,132,255,.7)">／ 지지 추세선</span> <span style="color:var(--tertiary)">(파선 = 확정 전 사후 구간)</span>` : ''}` +
-    `${j.drawings_reason ? ` · <span style="color:var(--warn)">빗각 계산 실패 — ${esc(j.drawings_reason)}</span>` : ''}`);
+    `${drawings.length ? ` · <span style="color:rgba(${CH_ACCENT_RGB},.9)" title="같은 색조의 세 지평 — 짧을수록 얇고 진하다. 라벨에 지평 시간·봉수·ATR/봉 기울기·t 가 적힌다">／ 빗각 S·M·L</span> · <span style="color:rgba(255,69,58,.7)">／ 저항 추세선</span> · <span style="color:rgba(10,132,255,.7)">／ 지지 추세선</span> <span style="color:var(--tertiary)">(파선 = 확정 전 사후 구간)</span>` : ''}` +
+    `${j.drawings_reason ? ` · <span style="color:var(--warn)">빗각 미표시 — ${esc(j.drawings_reason)}</span>` : ''}`);
   requestAnimationFrame(() => requestAnimationFrame(() =>
     paintWatchChart(j.candles || [], markers, liveStructure, j.plan, TF_MS[curTf], curTf === '15m', drawings)));
 
@@ -5393,7 +5402,9 @@ function drawCandles(canvas, candles, markers, st, plan, tfMs, showMicro, drawin
     ctx.beginPath(); ctx.rect(0, 0, W - PADR, priceH); ctx.clip();
     for (const seg of segments) {
       const [a, b] = seg.points;
-      ctx.strokeStyle = seg.color; ctx.lineWidth = 1.3;
+      /* 캔버스는 픽셀 힌팅이라 정수 굵기가 흐리게 나온다 — 기존 1.3 헤어라인을 기준선으로
+         두고 지평 굵기(1/2/3)를 그 위에 얹는다(lwc 경로와 같은 서수 판정). */
+      ctx.strokeStyle = seg.color; ctx.lineWidth = seg.width + 0.3;
       ctx.setLineDash(seg.solid ? [] : [5, 4]);
       ctx.beginPath();
       ctx.moveTo(X((a.t - t0) / tfMs), Y(a.price));

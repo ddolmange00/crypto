@@ -121,6 +121,40 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - P0 ① 관찰 차트 price-line 라벨 14개가 플롯 우측 60% 덮음 ② TV iframe 이 휠·키 `3`·Tab 가로챔(집 차트와 15m BTC 중복 ≈900px) · P1 ③ KILL 버튼 위계·토글 상태/동작 미분리 ④ 내부 문자열(`ValueError…`, 경로, `_README` blob) 노출 · P2 ⑤ font-size 24종·radius 6종·`:root` 2벌·죽은 CSS.
 - 접근성: `aria-live` 0, H2 0, `<main>` 0, `aria-current` 0, `title` 37. 자율 판정(대표님 부재): U8 = P0 2건 → P1 2건 → P2 스케일 통일 순, 판단→근거→원천 위계 유지, "빈칸 수를 세어 보여주기" 채택.
 
+### 4.7 U7 섀도우 분석·자가발전 페이지 착륙 (10:4x KST, 커밋 `192153a9`)
+
+- 워크트리 패치 `C:/pt/U7.patch`(8파일 +2,322/−13) 적용: `dashboard/shadow_analytics.py`(episode=position_id 단위 롤업 → 10축 그룹·7d/30d/all PIT 창·KST 일 롤업·미종결 분리·MAE/MFE 두 basis 분리·드리프트(순환 블록 부트스트랩 σ, 2σ×2창, ≥20 episode, metric 극성)·실험 registry(`data/replay/trials.sqlite3`)·자동 변경 금지 정책표·할 일 보드(severity×recency)), `/api/self_improvement`, 자가발전 영역 재구성(진단→성과 분해→registry/정책→기존 graduation/roster). 변경 금지 = 새 mutation 0.
+- 검증 인용(lead 재실행): desk 6파일 `386 passed in 120.89s` · `node tests/desk_chart_harness.mjs` 59/59 ok. 일꾼 실데이터 smoke: 107 episode, 10축 합계 대사 일치, 렌더 undefined/NaN 0.
+- 생산자 갭(정직 표기): `mark_path_*` 0/107(재기동 후 리뷰부터 생성), `cash_capture.v2` 23행 전부 `liquidatable_cash_path_not_recorded`(08:48 재기동 전 cash 미기록 — 이후 리뷰부터 측정), `excursion_basis` 51/107 미선언, `scenario_kind` 조회 불가(JSON 내부만), `policy_version` 8/107, trial ledger 런타임 경로 없음(오프라인 CLI만). 데스크 재기동 PID 60872(`/api/self_improvement` 200, 212KB).
+
+### 4.8 라이브 사고 — watch 워커 사망 → kill 래치 (09:30~09:36 KST) → 핫픽스 `56dcc53d` (10:1x KST)
+
+- 증상: 09:30:44Z 부터 `loop watch tick failed: TimeoutError`(4s 예산) 연속 5회 ×6 → 00:36:56Z `critical worker watch exhausted its restart budget; tripping kill authority` → `kill_entries=1 reason=worker_critical:watch` → 신규 진입 차단(보호 경로 정상). 데스크 헤더 KILL 표시로 발견.
+- 원인(로그+코드 대조): 구 코드 태생 보유 포지션 2건이 `inventory_layers_v1` 부모 행 없음 → `infra/exposure_targets._owners:614` 가 `exposure parent campaign is missing or ambiguous` 로 **발행 전체 거부**(49회) + `runtime physical clock is newer than exposure decision`(2회, µs 동률). 그 발행 실패 경로가 4s 예산을 넘겨 watch 틱 사망.
+- 핫픽스(lead 직접, 3곳): `_owners` 레거시 부모 = `campaign_id=None` owner 로 유지(수량은 노출에 계속 반영, >1 캠페인만 ambiguous; 바인딩 없는 working order 는 `_legacy_parent_of` 로 표현) · `_merge_desired_sources` 레거시 증가 명시 거절 · `_assert_runtime_visible` 1ms 허용(`RUNTIME_CLOCK_TIEBREAK_TOLERANCE_SECONDS`). owner dict 는 `ExposureAllocationInput(**owner)` 로 splat 되므로 추가 키 금지(첫 시도에서 41건 실패로 확인). 테스트 3건 추가. 검증: exposure 파일 `83 passed`; gate/watch/campaign/ledger/risk `413 passed in 498.63s`.
+- 조치: 재기동(PID 38832, 10:09 KST) → `kill-clear --metric worker_critical` → kill 정상. 재기동 후 3분: watch 실패 0·발행 실패 0·Traceback 0. 잔여 = manage 레인 캠페인 배치가 레거시 BTC short 에 대해 매 틱 `physical lifecycle requires a nonempty campaign identity`(보호 무영향) → U0-b 항목 D(레거시 부모 1회 disposition 후 배치 제외).
+
+### 4.9 U6 시나리오 log-odds 가중치 착륙 (10:2x KST, 커밋 다음 절 참조)
+
+- 패치 `C:/pt/U6.patch` 적용(base 707b5293, 현 tip 과 충돌 0): `scenario/weights.py`(순수 reduction `Σ c·2^(−Δt/half_life)` ±3.0, 클러스터×window_revision 1회 기여, 경과시간 감쇠, TTL/구조 > hysteresis, window_revision = 종결봉 `<tf>@<close_time>` — A1-9 해소), `ScenarioHypothesis` 추가 필드(`log_score`·`evidence_share`+`not_probability`·`status`·`dwell_cycles`·`evidence_ledger`…; digest 는 시계 평가값 제외 → 감쇠만으로 revision 생성 0), scan seam +15. 검증(lead 재실행): scenario+store+scan `476 passed in 39.55s`; 일꾼 app 스위트 `1466 passed`. 잠재 S2: DX03 `weight` 와 `evidence_share` 공존(Desk 는 evidence_share+not_probability 표시로 이관 예정), `hypothesis_sets` reaper 없음. 모델-독립 검수 미실시(다음 astra 라운드 대상).
+
+### 4.10 astra 코드 검수 A2 (11:0x KST) — [원문](session_20260913_upgrade_bundle/research/A2_code_review_astra_xhigh.md) · accepted 18(S0 7 · S1 8 · S2 3), 전부 반례 재현
+
+- **U2(learn)**: S0-1 `calibration.py:1300` COALESCE 관계 보충이 과거 조회 통계를 바꿈(available_at 유지) → revision 별 적용 필요 · S0-2 캠페인 표본 계약이 조건부(관계 없으면 position 별 회귀, 부분 종결 부모 포함) · S0-3 `exit_review.py:357` mark-path 평단이 REDUCE 후 ADD 에서 틀림(115→110) · S1-10 v1 committed proof 저장소의 v2 이행 경로 없음(brick 은 올바른 보호).
+- **U7(desk analytics)**: S0-5 position 단위 집계 = 캠페인 분할 불변 아님 · S0-6 체결 `visible_at` 미검사·현금관측 상한 없음(PIT 누수) · S0-7 capture supplement(철회) 무시 → `read_reviews_with_cash_capture` 재사용 · S1-12 GET 이 쓰기 가능 store 생성(스키마 설치·v2 rebind) · S1-13 청산 `net_pnl=None`→0 본전 처리 · S1-14 ≥20 검사가 지표 유효 표본 아님(z −4056) · S1-15 펀딩 절댓값(수취를 비용 악화로).
+- **핫픽스(exposure)**: S0-4 1ms 허용이 미래 봉인 행 통과(available_at 엄격·HWM 만 허용 → `_book()` 현재 테이블 읽음) → 행 단위 written/visible 엄격 검사 추가 · S1-8 `campaign_id=None` owner 가 `ExposureAllocationInput` 검증(`risk/models.py:1199`)·`manage_execution.py:1847` 정렬·`exposure_targets.py:718` 축소 목표에서 실패 → 레거시 owner 는 target 행에서 제외(inventory 만) · S1-9 `_legacy_parent_of` skip 이 pre-ledger ADD 잔량을 버림(140→100).
+- **U6(scenario)**: S1-11 `materializer.py:168` 이 매 scan 새 객체 → 원장/dwell 초기화(감쇠 0.4445 vs 0.4546) · S2-16 64개 퇴출이 dedup 기억 삭제 · S2-17 `scan.py:1204` 장애 TTL 경로가 state/weight 만 갱신·Desk 가 `weight` 표시 · S2-18 TF 간 동일 원천 dedup 미확정.
+- Desk 차트 = apply-now. 처리: 핫픽스 S0-4/S1-8/S1-9 는 lead 즉시 재핫픽스 + U0-b 통보, U2·U7·U6 은 fix-worker 3명(F1/F2/F4) 워크트리 배정, 검증 목록 10개는 각 워커 완료 조건에 편입.
+
+### 4.11 2차 전체 회귀 (커밋 `c42d33c5` = 핫픽스+U6, 11:0x~ KST, `C:/pt/*2`)
+
+- app `1 failed, 1465 passed in 1815.75s` — 실패 = `test_loops_architecture.py::test_cadenced_loop_never_overlaps_ticks_and_records_failures`(1ms 간격·4ms sleep 타이밍 테스트, 5샤드+일꾼 동시 부하에서 `assert 2 == 1`) → 격리 재실행 `1 passed in 1.91s` = 부하 flake(코드 결함 아님) · infra+execute `1799 passed, 1 skipped` · learn+manage+risk `3401 passed` · 소비자 `1032 passed, 1 skipped` · 나머지(D) 진행 중.
+
+### 4.12 2차 kill 래치(10:4x KST) → 핫픽스 2 `76e67baf` (10:5x KST)
+
+- 검수 S1-8 예견대로 재발: 후보 발행 시 레거시 owner 가 `ExposureAllocationInput(**owner)` 로 들어가 `campaign_id must be non-empty text` ×30 → watch 5연속 타임아웃 → kill epoch 71. 핫픽스 2 = 게이트 미커버 owner 루프에서 `campaign_id None` 제외(inventory 는 portfolio 포지션으로 이미 가격 반영) · `_owners` 레거시 ADD 잔량 보존 · `_assert_runtime_visible` 행 단위 `written_at/visible_at > cutoff` 엄격 거절("sealed in the future") · `_campaign_add_origins` None-safe. 테스트 +2, exposure `84 passed`, gate+watch `72 passed`. 재기동 PID 16872 + `kill-clear --metric worker_critical` → kill 정상(10:51 KST).
+- 미해결 가설: 발행 실패 경로가 왜 4s 예산을 넘기는가(정상 발행 소요도 미측정) — 재기동 후 `slow blocking operation watch` 로그로 실측 예정; 초과 시 `DEFAULT_WATCH_TIMEOUT_SECONDS`(4.0, 코드 기본값·dial 없음)/interval 쌍 조정 검토.
+
 ### 4.2 U0 수리 클러스터 진행 (06:5x KST)
 
 - **replay 샤드 41F/17E 의 정체**: 54건 = **Windows MAX_PATH 260**(`LongPathsEnabled=0`, 내 `--basetemp` 121자 + fixture 깊이 145자) — 코드 결함 아님; 1건 = `learn/trials.py` `clock=lambda` 기본값이 spawn ProcessPool 에서 pickle 불가(S18 시계 주입 × S06 병렬 레인 충돌) → 모듈 함수 `_utc_now` 로 교정; 3건 = U0 인프라 클러스터(위 2060 + `infra/exposure_targets.py:182` + `infra/trade_campaign_ledger.py:2102`). 검증: `test_dataset.py` 짧은 basetemp `37 passed`, `test_date_selection.py` `42 passed`, s06 pickling `1 passed`, learn trial 3파일 `88 passed`, replay 전체(짧은 basetemp) `6 failed, 500 passed`(그중 3 = 동시 편집으로 `run_id` 흔들린 flake, 격리 재실행 `3 passed`; 3 = 인프라 클러스터). **규약: replay 포함 회귀는 `--basetemp=C:\pt\<x>` 처럼 ≤114자.**

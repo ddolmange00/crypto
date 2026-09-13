@@ -3290,56 +3290,102 @@ def test_fill_markers_carry_side_role_and_realised_r(tmp_path, monkeypatch):
     assert inspect.signature(desk_data._fill_markers).parameters["limit"].default == 60
 
 
-def test_chart_drawings_regression_reuses_the_engine_slope_and_projects_right():
-    """회귀 빗각 = 엔진의 ``normalized_slope`` 그대로(ATR 단위) + 우측 5봉 투영."""
-    desk_data = _desk_data()
-    from auto_trade.observe.indicators import (
-        TREND_ATR_PERIOD, normalized_slope, warmed_wilder_atr,
-    )
+def test_chart_drawings_regression_draws_policy_horizons_not_a_fixed_bar_count():
+    """회귀 빗각 = **시간 지평 S/M/L**(정책) — 전 TF 14봉 하드코딩은 사라졌다.
 
-    closes = [100.0 + 0.5 * i for i in range(200)]
+    대표님 지적(2026-09-13): "1분봉 14개로 빗각을 그릴 수 없다." 15m 480봉 창이면 S(16시간=64봉)
+    ·M(3일=288봉)은 그려지고 L(3주=2016봉)은 **이력이 모자라다고 말한다** — 더 짧은 창으로
+    몰래 대체하지 않는다.
+    """
+    desk_data = _desk_data()
+    from auto_trade.observe.horizons import TREND_ANGLE, bars_for
+    from auto_trade.observe.indicators import TREND_ATR_PERIOD, warmed_wilder_atr
+    from auto_trade.observe.models import Timeframe
+    from auto_trade.observe.regression import trend_angle
+
+    closes = [100.0 * math.exp(0.0004 * i) for i in range(480)]
     rows = _drawing_rows(desk_data, closes)
     series = desk_data._rows_to_candles(rows)
-    expected = normalized_slope(
-        tuple(bar.close for bar in series),
-        warmed_wilder_atr(series, TREND_ATR_PERIOD), TREND_ATR_PERIOD,
-    )
-    assert expected is not None and expected > 0          # 상승 창 → 양(+) 기울기
-
-    drawings = desk_data._chart_drawings(rows, "15m")
-    line = next(d for d in drawings if d["kind"] == "regression")
-    assert line["slope_atr_per_bar"] == pytest.approx(expected)
-    assert line["lookback"] == TREND_ATR_PERIOD
-    assert line["price_axis"] == "linear"
-    interval = desk_data._INTERVAL_MS["15m"]
-    # 창 = 마지막 lookback 봉, 오른쪽으로 정확히 5봉 연장.
-    assert line["from"]["t"] == rows[-TREND_ATR_PERIOD]["t"]
-    assert line["to"]["t"] == rows[-1]["t"] + 5 * interval
-    # 기울기는 ATR 로 정규화돼 있다 — 가격축 기울기로 되돌리면 두 끝점이 일치한다.
     atr = warmed_wilder_atr(series, TREND_ATR_PERIOD)
-    span = (line["to"]["t"] - line["from"]["t"]) / interval
-    assert (line["to"]["price"] - line["from"]["price"]) / span == pytest.approx(expected * atr)
-    # 적합은 마지막 확정봉이 닫혀야 끝난다 = 창 전체가 사후 구간(파선).
-    assert line["confirmed_at"] == rows[-1]["close_ms"] + 1
-    assert all(math.isfinite(line[end]["price"]) for end in ("from", "to"))
+    interval = desk_data._INTERVAL_MS["15m"]
+
+    drawings, reason = desk_data._chart_drawings(rows, "15m")
+    regressions = [d for d in drawings if d["kind"] == "regression"]
+    assert [d["horizon"] for d in regressions] == ["S", "M"]
+    # 못 그린 지평은 사유로 말한다(필요봉/보유봉) — 숨기지 않는다.
+    assert reason == "insufficient_history:15m:L:2016/480"
+
+    specs = {spec.role: spec for spec in TREND_ANGLE[Timeframe.M15]}
+    for line in regressions:
+        spec = specs[line["horizon"]]
+        bars = bars_for(spec, Timeframe.M15)
+        expected = trend_angle(series, horizon_seconds=spec.seconds,
+                               tf=Timeframe.M15, atr=atr)
+        # 표시층은 회귀를 다시 풀지 않는다 — 엔진 산출을 그대로 싣는다(이원화 방지).
+        assert line["slope_atr_per_bar"] == pytest.approx(expected.slope_atr_per_bar)
+        assert line["t_stat"] == pytest.approx(expected.t_stat)
+        assert line["r2"] == pytest.approx(expected.r2)
+        assert line["degrees_ui"] == pytest.approx(expected.degrees_ui)
+        assert line["basis"] == "log_close" and line["price_axis"] == "linear"
+        assert (line["lookback"], line["bars_required"]) == (bars, bars)
+        assert line["horizon_seconds"] == spec.seconds
+        assert line["lookback"] != TREND_ATR_PERIOD          # 14봉은 어느 지평에도 없다
+        # 창 = 그 지평의 첫 봉, 오른쪽으로 정확히 5봉 연장.
+        assert line["from"]["t"] == rows[-bars]["t"]
+        assert line["to"]["t"] == rows[-1]["t"] + 5 * interval
+        # 그린 직선의 봉당 가격 기울기 = ATR 정규화 값을 되곱한 것(무게중심 접선).
+        span = (line["to"]["t"] - line["from"]["t"]) / interval
+        assert (line["to"]["price"] - line["from"]["price"]) / span == pytest.approx(
+            expected.slope_atr_per_bar * atr)
+        # 적합은 마지막 확정봉이 닫혀야 끝난다 = 창 전체가 사후 구간(파선).
+        assert line["confirmed_at"] == rows[-1]["close_ms"] + 1
+        assert all(math.isfinite(line[end]["price"]) for end in ("from", "to"))
+        assert line["slope_atr_per_bar"] > 0                 # 상승 창 → 양(+) 기울기
+
+    labels = {d["horizon"]: d["label"] for d in regressions}
+    assert labels["S"].startswith("15m 빗각 S · 16시간 · 64봉 · +")
+    assert labels["M"].startswith("15m 빗각 M · 3일 · 288봉 · +")
+    assert " ATR/봉 · t " in labels["S"]                      # 라벨 = 데이터만(해석 없음)
+
     # 하락 창은 부호가 뒤집힌다(부호를 잃지 않는다).
-    falling = desk_data._chart_drawings(
-        _drawing_rows(desk_data, [200.0 - 0.5 * i for i in range(200)]), "15m")
-    assert next(d for d in falling if d["kind"] == "regression")["slope_atr_per_bar"] < 0
+    falling, _ = desk_data._chart_drawings(
+        _drawing_rows(desk_data, [100.0 * math.exp(-0.0004 * i) for i in range(480)]), "15m")
+    assert all(d["slope_atr_per_bar"] < 0 for d in falling if d["kind"] == "regression")
+
+
+def test_chart_drawings_horizon_reason_names_every_missing_horizon():
+    """표시 창이 짧은 TF(1m 360봉)에서는 S 하나만 그려지고 M·L 은 사유로 남는다."""
+    desk_data = _desk_data()
+    rows = _drawing_rows(desk_data, [100.0 + 0.01 * i for i in range(360)], tf="1m", wick=0.2)
+    drawings, reason = desk_data._chart_drawings(rows, "1m")
+    assert [d["horizon"] for d in drawings if d["kind"] == "regression"] == ["S"]
+    assert reason == "insufficient_history:1m:M:720/360; insufficient_history:1m:L:2880/360"
+    # 표시 창은 정책의 3m M 지평(24시간=480봉)을 덮도록 맞춰져 있다(요청 가중치는 그대로).
+    assert desk_data._CHART_TFS["3m"] == 480
+    # 차트가 다루는 모든 interval 에 정책 행이 있어야 한다 — 없으면 도면 평면이 통째로 예외다.
+    from auto_trade.observe.horizons import PIVOT_K, TREND_ANGLE
+    from auto_trade.observe.models import Timeframe
+
+    charted = {Timeframe(tf) for tf in desk_data._INTERVAL_MS}
+    assert charted <= set(TREND_ANGLE) and charted <= set(PIVOT_K)
 
 
 def test_chart_drawings_trendlines_anchor_on_confirmed_pivots_and_skip_degenerate():
-    """추세선 = 최근 확정 피벗 2점. 확정 시각·접촉수·연장은 계산이고 추정이 아니다."""
+    """추세선 = 최근 확정 피벗 2점. 피벗 k 는 **TF 별 정책값**이고 확정 시각은 계산이다."""
     desk_data = _desk_data()
+    from auto_trade.observe.horizons import PIVOT_K
     from auto_trade.observe.indicators import confirmed_swing_highs
+    from auto_trade.observe.models import Timeframe
 
     closes = [100.0 + 0.5 * i + 8.0 * math.sin(i / 5.0) for i in range(200)]
     rows = _drawing_rows(desk_data, closes)
     series = desk_data._rows_to_candles(rows)
-    pivot_k = desk_data._live_level_config().swing_pivot_k
+    pivot_k = PIVOT_K[Timeframe.M15]
+    # 구 구현은 전 TF 가 ``LevelConfig.swing_pivot_k``(=2) 하나였다 — 15m 는 정책상 3이다.
+    assert pivot_k == 3 != desk_data._live_level_config().swing_pivot_k
     highs = confirmed_swing_highs(series, pivot_k)
 
-    drawings = desk_data._chart_drawings(rows, "15m")
+    drawings, _reason = desk_data._chart_drawings(rows, "15m")
     roles = [d["role"] for d in drawings if d["kind"] == "trendline"]
     assert roles == ["resistance", "support"]           # 역할당 1개, 그 이상은 클러터다
     line = next(d for d in drawings if d.get("role") == "resistance")
@@ -3355,14 +3401,15 @@ def test_chart_drawings_trendlines_anchor_on_confirmed_pivots_and_skip_degenerat
     assert line["price_axis"] == "linear"
 
     # 수평(기울기 0)은 레벨 평면이 이미 그린다 — 빗각으로 중복 발행하지 않는다.
-    flat = desk_data._chart_drawings(
+    flat, _ = desk_data._chart_drawings(
         _drawing_rows(desk_data, [100.0 + (2.0 if i % 10 == 5 else 0.0) for i in range(200)]),
         "15m")
     assert [d for d in flat if d["kind"] == "trendline"] == []
-    # 확정봉이 ATR 창에 못 미치면 아무 선도 지어내지 않는다.
-    assert desk_data._chart_drawings(_drawing_rows(desk_data, closes[:40]), "15m") == []
-    assert desk_data._chart_drawings([], "15m") == []
-    assert desk_data._chart_drawings(rows, "7m") == []
+    # 확정봉이 지평에 못 미치면 아무 선도 지어내지 않는다(대신 사유가 남는다).
+    short, short_reason = desk_data._chart_drawings(_drawing_rows(desk_data, closes[:40]), "15m")
+    assert short == [] and short_reason.startswith("insufficient_history:15m:S:64/40")
+    assert desk_data._chart_drawings([], "15m") == ([], None)
+    assert desk_data._chart_drawings(rows, "7m") == ([], None)
 
 
 def test_chart_cutoff_publishes_the_display_fetch_clock():
@@ -3448,16 +3495,20 @@ def test_watch_chart_marks_direction_role_and_result():
     ui = _ui_source()
     for needle in (
         "function watchMarkerStyle(m)",          # 두 렌더러가 같은 판정을 쓴다
-        "const CH_UP = '#FF453A', CH_DOWN = '#0A84FF', CH_ACCENT = '#FFD60A'",
+        "const CH_UP = '#FF453A', CH_DOWN = '#0A84FF', CH_ACCENT_RGB = '255,214,10'",
         "shape: style.long ? 'arrowUp' : 'arrowDown'",
         "shape: 'circle'",
         "size: style.add ? 0.7 : 1",
         "function watchDrawingSegments(drawings)",
         "seg.solid ? lib.LineStyle.Solid : lib.LineStyle.Dashed",
+        # 빗각 3지평 = 같은 색조 · 굵기 1/2/3 · 알파 0.9/0.7/0.5(두 렌더러 공통 판정).
+        "const WATCH_HORIZON_INK = { S: { width: 1, alpha: 0.9 }, M: { width: 2, alpha: 0.7 }, L: { width: 3, alpha: 0.5 } }",
+        "WATCH_HORIZON_INK[d.horizon]", "lineWidth: seg.width", "ctx.lineWidth = seg.width + 0.3",
         "setVisibleLogicalRange(",
         "WATCH_VISIBLE_BARS", "CANVAS_WATCH_BARS",
         "▲ 롱 진입", "▼ 숏 진입", "● 청산",       # 범례
-        "회귀 빗각", "저항 추세선", "지지 추세선", "파선 = 확정 전 사후 구간",
+        "／ 빗각 S·M·L", "저항 추세선", "지지 추세선", "파선 = 확정 전 사후 구간",
+        "빗각 미표시 — ",                          # 못 그린 지평 사유를 화면이 말한다
         'id="chart-cutoff"', "엔진 프레임과 revision 이 다를 수 있음",
     ):
         assert needle in ui, f"차트 마커·빗각 배선 누락: {needle}"

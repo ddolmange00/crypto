@@ -9,7 +9,7 @@
  * node 에서 못 띄우므로, 라이브러리 자리에는 호출을 기록하는 스파이를 둔다. 스파이가 받는
  * API 이름·인자 모양은 v5.2.1 표준 번들과 typings.d.ts 로 대조한 것이다(세션 증거).
  *
- * 기본: node tests/desk_chart_harness.mjs — 현재 활성 인라인 차트 47개 계약.
+ * 기본: node tests/desk_chart_harness.mjs — 현재 활성 인라인 차트 61개 계약.
  * 비활성 모듈 호환성(⑤~⑧ 포함):
  *   node tests/desk_chart_harness.mjs --dormant-modules --compat-shell <이전 모듈형 shell.html>
  * 이전 모듈형 셸은 명시적인 fixture 입력이며 현재 앱 검증 합계에 포함하지 않는다.
@@ -328,11 +328,24 @@ const MARKERS = [
   { ts: new Date(T0 + 24 * TF).toISOString(), price: 60180, entry: false, action: 'protect',
     side: 'short', quantity: 0.2, net_r: -1.04, close_reason: 'protect:stop', label: '보호주문 체결 (SL/TP)' },
 ];
-/* 빗각 도면 = 서버가 확정봉에서 적합한 회귀선/추세선. confirmed_at 앞은 사후 구간(파선). */
+/* 빗각 도면 = 서버가 확정봉에서 적합한 회귀선/추세선. confirmed_at 앞은 사후 구간(파선).
+   회귀 빗각은 **시간지평 3개**(S/M/L)다 — 같은 색조에 굵기 1/2/3, 알파 0.9/0.7/0.5. */
 const DRAWINGS = [
-  { kind: 'regression', tf: '15m', from: { t: T0 + 15 * TF, price: 60150 },
+  { kind: 'regression', tf: '15m', horizon: 'S', from: { t: T0 + 15 * TF, price: 60150 },
     to: { t: T0 + 34 * TF, price: 60340 }, confirmed_at: T0 + 29 * TF + TF,
-    slope_atr_per_bar: 0.42, lookback: 14, price_axis: 'linear', label: '회귀 빗각 14봉 · +0.42 ATR/봉' },
+    slope_atr_per_bar: 0.42, lookback: 64, bars_required: 64, horizon_seconds: 57600,
+    t_stat: 3.1, r2: 0.42, degrees_ui: 22.8, basis: 'log_close', price_axis: 'linear',
+    label: '15m 빗각 S · 16시간 · 64봉 · +0.42 ATR/봉 · t 3.1' },
+  { kind: 'regression', tf: '15m', horizon: 'M', from: { t: T0 + 8 * TF, price: 60050 },
+    to: { t: T0 + 34 * TF, price: 60400 }, confirmed_at: T0 + 29 * TF + TF,
+    slope_atr_per_bar: 0.18, lookback: 288, bars_required: 288, horizon_seconds: 259200,
+    t_stat: 5.4, r2: 0.31, degrees_ui: 10.2, basis: 'log_close', price_axis: 'linear',
+    label: '15m 빗각 M · 3일 · 288봉 · +0.18 ATR/봉 · t 5.4' },
+  { kind: 'regression', tf: '15m', horizon: 'L', from: { t: T0 + 2 * TF, price: 59900 },
+    to: { t: T0 + 34 * TF, price: 60500 }, confirmed_at: T0 + 29 * TF + TF,
+    slope_atr_per_bar: 0.07, lookback: 2016, bars_required: 2016, horizon_seconds: 1814400,
+    t_stat: 9.8, r2: 0.22, degrees_ui: 4.0, basis: 'log_close', price_axis: 'linear',
+    label: '15m 빗각 L · 3주 · 2016봉 · +0.07 ATR/봉 · t 9.8' },
   { kind: 'trendline', tf: '15m', role: 'resistance', from: { t: T0 + 4 * TF, price: 60800 },
     to: { t: T0 + 34 * TF, price: 60900 }, confirmed_at: T0 + 8 * TF, touches: 3,
     calc_window: 26, price_axis: 'linear', label: '저항 추세선 · 3회 접촉' },
@@ -410,24 +423,35 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
   check('①-14e 청산 텍스트 = 역할 + 실현 R', mk[3].text === '청산 +0.8R' && mk[4].text === '보호 -1.0R',
     `${mk[3]?.text}|${mk[4]?.text}`);
   check('①-15 마커 시간 = 캔들 시각에 스냅', mk.every(m => candleS.data.some(b => b.time === m.time)), JSON.stringify(mk));
-  // 빗각(대각선) — 도면 3개가 (사후 파선 + 확정 실선) 두 조각씩 = 선 시리즈 6개.
+  // 빗각(대각선) — 도면 5개(회귀 S/M/L + 추세선 2)가 (사후 파선 + 확정 실선) 두 조각씩 = 10개.
   const lineS = chart?.series.filter(s => s.kind === 'Line') || [];
-  check('①-15b 빗각 = 도면당 파선+실선 2조각', lineS.length === 6
-    && lineS.filter(l => l.options.lineStyle === spy.lib.LineStyle.Dashed).length === 3
-    && lineS.filter(l => l.options.lineStyle === spy.lib.LineStyle.Solid).length === 3,
+  check('①-15b 빗각 = 도면당 파선+실선 2조각', lineS.length === 10
+    && lineS.filter(l => l.options.lineStyle === spy.lib.LineStyle.Dashed).length === 5
+    && lineS.filter(l => l.options.lineStyle === spy.lib.LineStyle.Solid).length === 5,
     JSON.stringify(lineS.map(l => [l.options.lineStyle, l.options.title, l.data?.length])));
   check('①-15c 빗각 = 2점 선분 · 마지막 값/가격선/크로스헤어 표식 없음', lineS.every(l => l.data?.length === 2
     && l.options.lastValueVisible === false && l.options.priceLineVisible === false
     && l.options.crosshairMarkerVisible === false), '');
   check('①-15d 빗각은 세로 창을 끌지 않는다', lineS.every(l => l.options.autoscaleInfoProvider() === null), '');
-  check('①-15e 빗각 색 = 회귀 강조색 + 저항/지지 역할색', lineS.some(l => l.options.color === '#FFD60A')
+  check('①-15e 빗각 색 = 회귀 강조색(3지평 알파) + 저항/지지 역할색',
+    ['0.9', '0.7', '0.5'].every(a => lineS.some(l => String(l.options.color) === `rgba(255,214,10,${a})`))
     && lineS.some(l => /255,69,58/.test(String(l.options.color)))
     && lineS.some(l => /10,132,255/.test(String(l.options.color))),
     JSON.stringify(lineS.map(l => l.options.color)));
+  check('①-15e2 지평 굵기 = S 1 · M 2 · L 3 (추세선은 1)',
+    lineS.filter(l => String(l.options.color) === 'rgba(255,214,10,0.9)').every(l => l.options.lineWidth === 1)
+    && lineS.filter(l => String(l.options.color) === 'rgba(255,214,10,0.7)').every(l => l.options.lineWidth === 2)
+    && lineS.filter(l => String(l.options.color) === 'rgba(255,214,10,0.5)').every(l => l.options.lineWidth === 3)
+    && lineS.filter(l => /255,69,58|10,132,255/.test(String(l.options.color))).every(l => l.options.lineWidth === 1),
+    JSON.stringify(lineS.map(l => [l.options.color, l.options.lineWidth])));
   check('①-15f 라벨은 확정(실선) 조각만 — 사후 조각은 무명',
-    lineS.filter(l => l.options.title).length === 3
+    lineS.filter(l => l.options.title).length === 5
     && lineS.filter(l => l.options.title).every(l => l.options.lineStyle === spy.lib.LineStyle.Solid),
     JSON.stringify(lineS.map(l => [l.options.title, l.options.lineStyle])));
+  check('①-15f2 라벨이 지평·시간·봉수를 말한다(데이터만, 해석 없음)',
+    ['빗각 S · 16시간 · 64봉', '빗각 M · 3일 · 288봉', '빗각 L · 3주 · 2016봉']
+      .every(text => lineS.some(l => String(l.options.title).includes(text))),
+    JSON.stringify(lineS.map(l => l.options.title).filter(Boolean)));
   check('①-15g 확정 이후 실선이 우측 투영 끝까지 간다',
     lineS.some(l => l.options.lineStyle === spy.lib.LineStyle.Solid
       && l.data[1].time === Math.floor((T0 + 34 * TF) / 1000)), '');
@@ -488,10 +512,10 @@ const DAILY = Array.from({ length: 12 }, (_, i) => ({
     && ops.some(o => o[0] === 'fillText' && String(o[1]) === '숏 진입')
     && ops.some(o => o[0] === 'fillText' && String(o[1]) === '청산 +0.8R'), '');
   const clipAt = ops.findIndex(o => o[0] === 'clip');
-  check('②-8b 빗각 = 클립된 파선/실선 세그먼트 6개', clipAt > 0
-    && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1][0] === 5).length === 3
-    && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1].length === 0).length >= 3,
-    JSON.stringify(ops.slice(clipAt).filter(o => o[0] === 'setLineDash').slice(0, 10)));
+  check('②-8b 빗각 = 클립된 파선/실선 세그먼트 10개', clipAt > 0
+    && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1][0] === 5).length === 5
+    && ops.slice(clipAt).filter(o => o[0] === 'setLineDash' && Array.isArray(o[1]) && o[1].length === 0).length >= 5,
+    JSON.stringify(ops.slice(clipAt).filter(o => o[0] === 'setLineDash').slice(0, 12)));
   check('②-9 컨테이너 전환', box.style.display === 'none' && canvas.style.display === '', '');
 
   // 폴링(재렌더)에서 CDN 을 다시 때리지 않는다 — 실패는 실패로 유지.
