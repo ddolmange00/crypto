@@ -71,6 +71,8 @@ class Day5mTransitionBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.CONTINUATION
     runner_fraction = 0.6
+    # Supertrend-line invalidation and a single 3600s payoff plan: keep one entry.
+    second_entry = "NONE"
 
     def __init__(self) -> None:
         super().__init__(
@@ -171,6 +173,7 @@ class Day5mTransitionBlueprint(ScenarioBlueprint):
             "nearest structural level"
         )
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

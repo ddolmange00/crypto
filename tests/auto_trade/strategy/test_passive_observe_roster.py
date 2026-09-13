@@ -206,3 +206,71 @@ def test_a_disabled_weapon_produces_no_opinion_at_all() -> None:
         )
         == ()
     )
+
+
+def test_all_blueprints_declare_second_entry_and_none_cannot_emit_adds():
+    import ast
+    from importlib import import_module
+    from auto_trade.scenario.blueprint import BlueprintDeclarationError
+    from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
+    from auto_trade.scenario.models import (
+        AllocationPlan, ExitStyle, LegRole, ManagementCharterSpec, PriceBand, TriggerSpec,
+    )
+    from auto_trade.infra.scenario_store import deserialize_candidate, serialize_candidate
+    from tests.auto_trade.scenario.test_structural_stop_gate import _candidate
+
+    both = {"A_pullback_swing", "A5_htf_day_pullback", "A6_breakdown_short_swing",
+            "L3_trendline_bounce_day", "C1_topping_reversal_swing", "C2_bear_continuation_swing"}
+    expected = {name: ("BOTH" if name in both else "PYRAMID_ADD" if name == "B_breakout_day"
+                       else "NONE") for name in ACTIVE_IDS | PASSIVE_IDS}
+    paths = sorted(WEAPONS_ROOT.glob("*/blueprint.py"))
+    assert {path.parent.name for path in paths} == set(expected)
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef))
+        blueprint = getattr(import_module(f"auto_trade.weapons.{path.parent.name}.blueprint"), cls.name)()
+        policy = expected[path.parent.name]
+        assert vars(type(blueprint))["second_entry"] == policy
+        # Every candidate return must carry the declaration, including helper-built candidates.
+        materialize = next(node for node in cls.body if isinstance(node, ast.FunctionDef)
+                           and node.name == "materialize")
+        returns = [node.value for node in ast.walk(materialize) if isinstance(node, ast.Return)
+                   and isinstance(node.value, ast.Call)
+                   and ast.unparse(node.value.func) in {"ScenarioCandidate", "replace"}]
+        assert returns
+        for call in returns:
+            assert any(kw.arg == "second_entry" and ast.unparse(kw.value) == "self.second_entry"
+                       for kw in call.keywords)
+        seed = _candidate(side=Side.LONG, entry=(100, 100), boundary=90, target=(111, 112))
+        key = next(key for key in blueprint.declared_trigger_keys if key != LADDER_ADD_TRIGGER_KEY)
+        leg = replace(seed.legs[0], trigger=TriggerSpec(*key, 900, "15m"))
+        rung = replace(leg, leg_id="add1", role=LegRole.ADD, band=PriceBand(94, 96, 95),
+                       allocation_frac=0.25, trigger=TriggerSpec(*LADDER_ADD_TRIGGER_KEY, 900, "15m"))
+        legs = ((replace(leg, allocation_frac=0.75), rung) if policy == "BOTH" else (leg,))
+        spec = ManagementCharterSpec(
+            thesis_kind=blueprint.thesis_kind, exit_style=ExitStyle.SWING, kind_giveback_mult=1.0,
+            add_units=1, add_size_ratios=(1.0,), thesis_timeframe="15m", thesis_atr=1.0,
+            atr_period=14, birth_regime="trend", max_holding_seconds=7200,
+        )
+        candidate = replace(seed, second_entry=blueprint.second_entry, charter_spec=spec, legs=legs,
+                            invalidation=replace(seed.invalidation, observation_rule=next(iter(
+                                blueprint.declared_invalidation_rules))),
+                            allocation=AllocationPlan({item.role: item.allocation_frac for item in legs},
+                                                      0.0, "declared plan"))
+        blueprint.assert_declared_emissions(candidate)
+        restored = deserialize_candidate(serialize_candidate(candidate))
+        assert restored.charter_spec.second_entry == policy
+        assert restored.second_entry == policy
+        if policy == "NONE":
+            assert all(item.role is not LegRole.ADD for item in restored.legs)
+            bad_add = replace(rung, trigger=leg.trigger)
+            bad = replace(candidate, legs=(replace(leg, allocation_frac=0.75), bad_add),
+                          allocation=AllocationPlan({LegRole.LEG1: 0.75, LegRole.ADD: 0.25}, 0.0, "bad"))
+            with pytest.raises(BlueprintDeclarationError, match="NONE cannot emit ADD"):
+                blueprint.assert_declared_emissions(bad)
+        if policy == "BOTH":
+            missing = replace(candidate, legs=(leg,), allocation=seed.allocation)
+            with pytest.raises(BlueprintDeclarationError, match="requires a ladder rung"):
+                blueprint.assert_declared_emissions(missing)
+            blueprint.assert_declared_emissions(replace(missing, allocation=replace(
+                missing.allocation, reason="ladder_geometry_unavailable:single leg")))

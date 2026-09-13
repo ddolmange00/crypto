@@ -242,7 +242,16 @@ def test_codec_payload_covers_every_dataclass_field() -> None:
         (_store_mod._thesis_payload(candidate.thesis_plan), ThesisPlan),
     ]
     for payload, cls in cases:
-        assert set(payload) == {f.name for f in fields(cls)}, cls.__name__
+        expected = {f.name for f in fields(cls)}
+        # S2′ (2026-09-14): ``second_entry`` is CONDITIONAL like the intent's ``premise`` — the
+        # candidate payload is compared byte-for-byte against stored rows, so it is emitted only
+        # when the blueprint declared it (``None`` = pre-S2′ row, restored as the charter's value).
+        if cls is ScenarioCandidate and candidate.second_entry is None:
+            expected -= {"second_entry"}
+        assert set(payload) == expected, cls.__name__
+    declared = replace(candidate, second_entry="BOTH")
+    assert "second_entry" in _store_mod._candidate_payload(declared)
+    assert deserialize_candidate(serialize_candidate(declared)) == declared
 
     assert deserialize_candidate(serialize_candidate(candidate)) == candidate
     legacy = _candidate()
@@ -541,9 +550,12 @@ def test_intent_payload_covers_every_dataclass_field() -> None:
     candidate = _candidate()
     intent = _intent_for(candidate)
     assert intent.premise is None
+    # ``planned_add`` (S2′, 2026-09-14) follows the same conditional contract as ``premise``:
+    # present iff the LEG1 intent carries a sibling ADD reference, absent for a pre-S2′ row.
+    assert intent.planned_add is None
     assert set(_store_mod._intent_payload(intent)) == {
         f.name for f in fields(EntryIntent)
-    } - {"premise"}
+    } - {"premise", "planned_add"}
 
     from auto_trade.entry.premise import build_premise_set
     from auto_trade.observe.models import MarketConditionSet, MarketRegime
@@ -558,7 +570,7 @@ def test_intent_payload_covers_every_dataclass_field() -> None:
     ))
     assert set(_store_mod._intent_payload(premised)) == {
         f.name for f in fields(EntryIntent)
-    }
+    } - {"planned_add"}
     assert deserialize_intent(serialize_intent(premised)).premise == premised.premise
     assert set(_store_mod._cell_key_payload(intent.cell_key)) == {
         f.name for f in fields(CellKey)

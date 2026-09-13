@@ -109,6 +109,8 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MOMENTUM
     runner_fraction = 0.5
+    # Second-entry policy approved by the scenario owner (2026-09-14).
+    second_entry = "PYRAMID_ADD"
 
     def __init__(self) -> None:
         super().__init__(
@@ -190,7 +192,7 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
 
         acceptance = self._acceptance_zone(snapshot, entry, boundary, opinion.side)
         if acceptance is not None:
-            return build_single_leg_candidate(
+            return replace(build_single_leg_candidate(
                 blueprint=self,
                 opinion=opinion,
                 snapshot=snapshot,
@@ -215,9 +217,9 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
                 ),
                 eligibility=("data_healthy", "breakout_regime"),
                 max_holding_seconds=7200,
-            )
+            ), second_entry=self.second_entry)
 
-        return build_single_leg_candidate(
+        return replace(build_single_leg_candidate(
             blueprint=self,
             opinion=opinion,
             snapshot=snapshot,
@@ -234,7 +236,7 @@ class BreakoutDayBlueprint(ScenarioBlueprint):
             expected_path=path,
             eligibility=("data_healthy", "breakout_regime"),
             max_holding_seconds=7200,
-        )
+        ), second_entry=self.second_entry)
 
     @staticmethod
     def _acceptance_zone(snapshot, level, boundary: float, side: Side):

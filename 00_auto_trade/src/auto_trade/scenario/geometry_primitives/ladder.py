@@ -271,7 +271,7 @@ def ladder_legs_and_allocation(
         return (leg1,), AllocationPlan(
             {LegRole.LEG1: leg1.allocation_frac},
             fallback_reserve_frac,
-            single_leg_reason,
+            f"ladder_geometry_unavailable:{single_leg_reason}",
         )
     low, high, ref = band
     confidence = opinion_confidence(opinion)

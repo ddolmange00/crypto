@@ -189,6 +189,8 @@ def _materialize(snapshot, side=Side.LONG):
     candidate = blueprint.materialize(_opinion(side), _book(), snapshot)
     # 방출 키가 정적 선언 밖이면 04 경계가 거부한다 — 두 경로 모두 선언돼 있음을 잠근다.
     blueprint.assert_declared_emissions(candidate)
+    assert candidate.second_entry == "PYRAMID_ADD"
+    assert len(candidate.legs) == 1
     return candidate
 
 

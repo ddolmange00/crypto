@@ -594,3 +594,78 @@ def test_the_live_default_policy_is_enforced():
     assert "stop_policy: StructuralStopPolicy = DEFAULT_STRUCTURAL_STOP_POLICY" in (
         _materializer_source()
     )
+
+
+def test_planned_add_campaign_rr_and_durable_intent_compatibility():
+    from dataclasses import fields, replace
+    import json
+    from auto_trade.entry.idempotency import (
+        _digest, build_entry_intent, expected_entry_intent_payload_digest,
+    )
+    from auto_trade.entry.models import PlannedAddRef, TriggerEvidence
+    from auto_trade.infra.scenario_store import (
+        _entry_evidence_pair, deserialize_intent, serialize_candidate, serialize_intent,
+    )
+    from auto_trade.risk.economic_geometry import BaselineInputs, BaselineLane, BaselinePolicy, _baseline_comparison
+    from auto_trade.scenario.edge import CellKey
+    from auto_trade.scenario.models import ExitStyle, ManagementCharterSpec, ThesisKind
+
+    for side, stop, target, add_ref in ((Side.LONG, 90.0, 111.0, 95.0),
+                                        (Side.SHORT, 110.0, 89.0, 105.0)):
+        candidate = _candidate(side=side, entry=(100, 100), boundary=stop, target=(target, target))
+        leg = replace(candidate.legs[0], allocation_frac=0.75)
+        rung = replace(leg, leg_id="add1", role=LegRole.ADD, allocation_frac=0.25,
+                       band=PriceBand(add_ref, add_ref, add_ref))
+        spec = ManagementCharterSpec(
+            thesis_kind=ThesisKind.CONTINUATION, exit_style=ExitStyle.SWING,
+            kind_giveback_mult=1.0, add_units=1, add_size_ratios=(1.0,), thesis_timeframe="15m",
+            thesis_atr=1.0, atr_period=14, birth_regime="trend", max_holding_seconds=7200,
+            second_entry="BOTH",
+        )
+        candidate = replace(candidate, legs=(leg, rung), charter_spec=spec, second_entry="BOTH",
+                            allocation=AllocationPlan({LegRole.LEG1: 0.75, LegRole.ADD: 0.25}, 0, "planned"))
+        evidence = TriggerEvidence(candidate.frame_id, candidate.created_at, ("closed-bar",))
+        intent = build_entry_intent(candidate, leg, evidence, decision_id="decision",
+                                   cell_key=CellKey(candidate.strategy_id, "trend", side, candidate.style))
+        assert intent.planned_add == PlannedAddRef(rung.band, 0.25, "BOTH")
+        encoded = serialize_intent(intent)
+        restored = deserialize_intent(encoded)
+        assert restored == intent
+        assert serialize_intent(restored) == encoded
+        assert expected_entry_intent_payload_digest(restored) == restored.payload_digest
+        assert _entry_evidence_pair(serialize_candidate(candidate), encoded)[1] == intent
+        tampered = replace(intent, planned_add=replace(intent.planned_add, allocation_frac=0.20))
+        assert expected_entry_intent_payload_digest(tampered) != intent.payload_digest
+        inputs = BaselineInputs(lane=BaselineLane.ENTRY, planned_add_reference=add_ref,
+                                planned_add_frac=0.25 / (0.75 + 0.25))
+        kwargs = dict(baseline=BaselinePolicy(round_trip_fee_fraction=0), side=side,
+                      entry_reference=100.0, band_low=100.0, band_high=100.0, armed_stop=stop,
+                      target_near_edge=target, r_thesis_quote=10.0, execution_cost_tail_r=0.0)
+        campaign = _baseline_comparison(inputs=inputs, **kwargs)
+        assert campaign.leg1_reward_to_risk == pytest.approx(1.1)
+        assert campaign.campaign_rr == pytest.approx(1.4)
+        assert campaign.reward_to_risk == pytest.approx(1.4)
+        assert "reward_to_risk_below_floor" not in campaign.would_deny
+        assert campaign.as_payload()["campaign_rr"] == pytest.approx(1.4)
+        single = _baseline_comparison(inputs=BaselineInputs(lane=BaselineLane.ENTRY), **kwargs)
+        assert single.as_payload() == {
+            "lane": "entry", "anchor": 100.0, "stop_price": pytest.approx(stop), "policy_stop_fraction": 0.0,
+            "reward_to_risk": pytest.approx(1.1), "entry_cost_r": None,
+            "gates": ["target_reward_under_fee_floor", "reward_to_risk_below_floor"],
+            "would_deny": ["reward_to_risk_below_floor"],
+        }
+        # A pre-S2 durable candidate can carry ADD legs but no permission declaration.
+        legacy = replace(candidate, second_entry=None, charter_spec=replace(spec, second_entry="NONE"))
+        old_intent = build_entry_intent(legacy, leg, evidence, decision_id="decision", cell_key=intent.cell_key)
+        assert old_intent.planned_add is None
+        old_payload = {field.name: getattr(old_intent, field.name) for field in fields(old_intent)
+                       if field.name not in {"intent_id", "frame_id", "premise", "planned_add"}}
+        old_payload.pop("payload_digest")
+        assert old_intent.payload_digest == _digest(old_payload)
+        old_encoded = serialize_intent(old_intent)
+        assert "planned_add" not in json.loads(old_encoded)
+        assert serialize_intent(deserialize_intent(old_encoded)) == old_encoded
+        assert _entry_evidence_pair(serialize_candidate(legacy), old_encoded)[1] == old_intent
+    for bad in (None, 0, -1, 1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError):
+            BaselineInputs(lane=BaselineLane.ENTRY, planned_add_reference=95, planned_add_frac=bad)

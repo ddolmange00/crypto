@@ -92,6 +92,8 @@ class GexReversalScalpBlueprint(ScenarioBlueprint):
     # A pin is a destination, not a trend: little is left to run once price is back at it, so the
     # runner is the smallest in the fade family (RF3/L2 keep 0.35 toward open structure).
     runner_fraction = 0.3
+    # A swing break away from the pin or the external expiry ends the pin thesis.
+    second_entry = "NONE"
 
     def __init__(self) -> None:
         super().__init__(
@@ -202,6 +204,7 @@ class GexReversalScalpBlueprint(ScenarioBlueprint):
             ),
         )
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

@@ -1,5 +1,7 @@
 """Exact pattern-retest blueprint for C2 direction-symmetric continuations."""
 
+from dataclasses import replace
+
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.blueprint import AnchorContract, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY, LadderConfig
@@ -28,6 +30,8 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.CONTINUATION
     runner_fraction = 0.6
+    # The flag/triangle retest keeps its existing ladder while the continuation boundary holds.
+    second_entry = "BOTH"
 
     def __init__(self, *, invalidation_buffer_atr: float = 0.25) -> None:
         if not 0 < invalidation_buffer_atr <= 2:
@@ -54,7 +58,7 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
         target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
     ):
         is_short = opinion.side is Side.SHORT
-        return build_pattern_retest_candidate(
+        return replace(build_pattern_retest_candidate(
             blueprint=self,
             opinion=opinion,
             level_book=level_book,
@@ -91,7 +95,7 @@ class BearContinuationSwingBlueprint(ScenarioBlueprint):
             enable_ladder=True,
             ladder_config=LadderConfig(),
             target_policy=target_policy,
-        )
+        ), second_entry=self.second_entry)
 
 
 __all__ = ["BearContinuationSwingBlueprint"]

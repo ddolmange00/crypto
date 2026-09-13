@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+from dataclasses import replace
+
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
@@ -70,6 +72,8 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MEAN_REVERSION
     runner_fraction = 0.35
+    # Second-entry policy approved by the scenario owner (2026-09-14).
+    second_entry = "NONE"
 
     def __init__(self) -> None:
         super().__init__(
@@ -143,7 +147,7 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
             claim = "buy-side liquidity sweep rejects the range resistance edge"
             path = "failed breakout rotates through the range toward support"
 
-        return build_single_leg_candidate(
+        return replace(build_single_leg_candidate(
             blueprint=self,
             opinion=opinion,
             snapshot=snapshot,
@@ -160,7 +164,7 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
             expected_path=path,
             eligibility=("data_healthy", "range_or_transition_regime", "sweep_observed"),
             max_holding_seconds=14400,
-        )
+        ), second_entry=self.second_entry)
 
 
 __all__ = ["SweepReversalSwingBlueprint"]

@@ -266,6 +266,21 @@ class BaselineInputs:
     ladder_reference: Optional[float] = None
     passive_limit_price: Optional[float] = None
     approval_quote: Optional[float] = None
+    planned_add_reference: Optional[float] = None
+    # ADD weight within LEG1 + ADD, i.e. f2 / (f1 + f2), not a sizing instruction.
+    planned_add_frac: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.planned_add_reference is None and self.planned_add_frac is None:
+            return
+        if self.lane is not BaselineLane.ENTRY:
+            raise ValueError("planned ADD comparison requires the ENTRY lane")
+        for value in (self.planned_add_reference, self.planned_add_frac):
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or value <= 0):
+                raise ValueError("planned ADD reference and fraction must be finite and positive")
+        if self.planned_add_frac >= 1:
+            raise ValueError("planned ADD fraction must leave a positive LEG1 weight")
 
 
 _NO_BASELINE_INPUTS = BaselineInputs()
@@ -292,6 +307,8 @@ class BaselineComparison:
     entry_cost_r: Optional[float]
     gates: Tuple[str, ...]
     would_deny: Tuple[str, ...]
+    leg1_reward_to_risk: Optional[float] = None
+    campaign_rr: Optional[float] = None
 
     def as_payload(self) -> Mapping[str, object]:
         """09 원장(``learn/risk_decisions``)이 싣는 직렬화 가능한 요약."""
@@ -304,6 +321,9 @@ class BaselineComparison:
             "entry_cost_r": self.entry_cost_r,
             "gates": list(self.gates),
             "would_deny": list(self.would_deny),
+            **({"leg1_reward_to_risk": self.leg1_reward_to_risk,
+                "campaign_rr": self.campaign_rr}
+               if self.leg1_reward_to_risk is not None or self.campaign_rr is not None else {}),
         }
 
 
@@ -1028,6 +1048,8 @@ def _baseline_comparison(
         if reward_fraction < min_target_reward:
             would_deny.append("target_reward_under_fee_floor")
     baseline_rr: Optional[float] = None
+    leg1_rr: Optional[float] = None
+    campaign_rr: Optional[float] = None
     if target_near_edge is not None:
         gates.append("reward_to_risk_below_floor")
         reward_distance = (
@@ -1038,7 +1060,20 @@ def _baseline_comparison(
             would_deny.append("reward_to_risk_below_floor")
         else:
             baseline_rr = reward_distance / risk_distance
-            if baseline_rr < baseline.min_reward_to_risk:
+            if inputs.planned_add_reference is not None:
+                leg1_rr = baseline_rr
+                add_frac = inputs.planned_add_frac
+                blended = (1.0 - add_frac) * anchor + add_frac * inputs.planned_add_reference
+                campaign_risk = blended - baseline_stop if long_side else baseline_stop - blended
+                campaign_reward = target_near_edge - blended if long_side else blended - target_near_edge
+                # Wrong-side or degenerate geometry must not turn profitable through abs().
+                if (math.isfinite(campaign_risk) and campaign_risk > 0
+                        and math.isfinite(campaign_reward) and campaign_reward >= 0):
+                    campaign_rr = abs(target_near_edge - blended) / abs(blended - baseline_stop)
+                    if not math.isfinite(campaign_rr):
+                        campaign_rr = None
+                baseline_rr = campaign_rr
+            if baseline_rr is None or baseline_rr < baseline.min_reward_to_risk:
                 would_deny.append("reward_to_risk_below_floor")
 
     if inputs.lane is BaselineLane.ENTRY:
@@ -1084,6 +1119,8 @@ def _baseline_comparison(
         stop_price=baseline_stop,
         policy_stop_fraction=policy_stop_fraction,
         reward_to_risk=baseline_rr,
+        leg1_reward_to_risk=leg1_rr,
+        campaign_rr=campaign_rr,
         entry_cost_r=entry_cost_r,
         gates=tuple(gates),
         would_deny=tuple(would_deny),

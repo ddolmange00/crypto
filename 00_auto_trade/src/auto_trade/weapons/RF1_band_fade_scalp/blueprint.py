@@ -60,6 +60,8 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MEAN_REVERSION
     runner_fraction = 0.35
+    # Band-boundary invalidation ends the fade; holding is eight trigger bars.
+    second_entry = "NONE"
 
     def __init__(self) -> None:
         super().__init__(
@@ -177,6 +179,7 @@ class BandFadeReversionBlueprint(ScenarioBlueprint):
         )
         claim = "a closed-bar band-edge rejection fades back into the range toward its mean or nearest structure"
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

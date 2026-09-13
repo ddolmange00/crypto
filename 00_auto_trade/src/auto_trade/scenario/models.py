@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Optional, Tuple
+from typing import Literal, Mapping, Optional, Tuple
 
 from auto_trade.strategy.models import Side
 
@@ -641,6 +641,9 @@ class ExitPolicy:
             _aware(self.external_deadline_at, "external_deadline_at")
 
 
+SecondEntryPolicy = Literal["NONE", "PULLBACK_ADD", "PYRAMID_ADD", "BOTH"]
+
+
 @dataclass(frozen=True)
 class ManagementCharterSpec:
     """04's DECLARATION half of a position's management charter (S1, 설계 §4.3).
@@ -689,7 +692,7 @@ class ManagementCharterSpec:
     birth_regime: str
     max_holding_seconds: int
 
-    second_entry: str = "NONE"
+    second_entry: SecondEntryPolicy = "NONE"
     breakeven_min_r: float = 1.0  # unverified initial
     tp1_target: Optional[TargetSpec] = None
     runner_policy: str = "structure_trail"
@@ -868,14 +871,17 @@ class ScenarioCandidate:
     market_overlays: Tuple[str, ...] = ()
     # The 04-declared management charter spec (S1). Like ``market_overlays`` and ``exit_policy`` it is
     # stamped by the materializer AFTER the blueprint's emission/geometry assertions and after the
-    # authoritative ``input_digest`` has been bound, so no weapon can set it, no weapon is blamed for
-    # it, and entry idempotency keys stay byte-identical. ``None`` = no charter is resolvable for
+    # authoritative ``input_digest`` has been bound. Birth observations remain materializer-owned;
+    # the blueprint second-entry declaration is bound below when that spec arrives. ``None`` = no charter is resolvable for
     # positions born from this scenario (an un-migrated weapon, or an uncomputable birth ATR).
     charter_spec: Optional[ManagementCharterSpec] = None
     # Closed setup evidence, independent of geometry, receipt clocks and scores.
     # None cannot prove a fresh episode after a completed trading campaign.
     closed_setup_source_digest: Optional[str] = None
     closed_setup_at: Optional[datetime] = None
+    # Blueprint declaration precedes birth ATR resolution. Carry it through the materializer's
+    # dataclass replacements, then bind it to the charter below; None preserves legacy candidates.
+    second_entry: Optional[SecondEntryPolicy] = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -921,6 +927,10 @@ class ScenarioCandidate:
         if len(set(overlays)) != len(overlays):
             raise ValueError("duplicate market overlay")
         object.__setattr__(self, "market_overlays", overlays)
+        if self.second_entry is not None and self.second_entry not in {
+            "NONE", "PULLBACK_ADD", "PYRAMID_ADD", "BOTH"
+        }:
+            raise ValueError("invalid second_entry declaration")
         if self.charter_spec is not None and not isinstance(
             self.charter_spec, ManagementCharterSpec
         ):
@@ -929,6 +939,8 @@ class ScenarioCandidate:
             # Keep the actual entry payoff in the declaration passed to the birth resolver.
             object.__setattr__(self, "charter_spec", replace(
                 self.charter_spec,
+                second_entry=(self.charter_spec.second_entry
+                              if self.second_entry is None else self.second_entry),
                 tp1_target=self.payoff.targets[0] if self.payoff.targets else None,
                 runner_policy=self.payoff.runner_policy,
             ))
@@ -942,6 +954,7 @@ __all__ = [
     "ExitPolicy",
     "ExitStyle",
     "ManagementCharterSpec",
+    "SecondEntryPolicy",
     "determine_exit_style",
     "PayoffPlan",
     "PriceBand",

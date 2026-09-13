@@ -60,6 +60,8 @@ class FundingFadeScalpBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MEAN_REVERSION
     runner_fraction = 0.35
+    # Funding-fade boundary invalidation ends the single 7200s rotation.
+    second_entry = "NONE"
     # Overlay opt-in (scenario/materializer._unsupported_overlays). DERIVATIVE_DISLOCATION is
     # the regime this weapon is FOR: the overlay enters at |funding| >= 0.003
     # (observe/conditions.py:106), a strict subset of the detector's own |funding| >= 0.0005
@@ -173,6 +175,7 @@ class FundingFadeScalpBlueprint(ScenarioBlueprint):
             "structural level while the 1h trend stays weak"
         )
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

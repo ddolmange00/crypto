@@ -30,6 +30,8 @@ class MomentumBurstScalpBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MOMENTUM
     runner_fraction = 0.5
+    # Impulse-origin invalidation and a single 7200s payoff plan: keep one entry.
+    second_entry = "NONE"
 
     def __init__(self) -> None:
         super().__init__(
@@ -127,6 +129,7 @@ class MomentumBurstScalpBlueprint(ScenarioBlueprint):
             on_fail="cancel_scenario",
         )
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

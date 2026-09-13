@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar, FrozenSet, Tuple
 
+from auto_trade.scenario.models import LegRole
 from auto_trade.strategy.models import Side
 
 
@@ -146,6 +147,28 @@ class ScenarioBlueprint(ABC):
                 f"triggers={sorted(undeclared_triggers)!r}, "
                 f"invalidations={sorted(undeclared_invalidations)!r}"
             )
+
+        policy = candidate.second_entry
+        if candidate.charter_spec is not None:
+            policy = candidate.charter_spec.second_entry
+        if policy is None:
+            policy = "NONE"
+        declared_policy = getattr(self, "second_entry", None)
+        if declared_policy is not None and candidate.second_entry != declared_policy:
+            raise BlueprintDeclarationError("blueprint second_entry declaration mismatch")
+        adds = tuple(leg for leg in candidate.legs if leg.role is LegRole.ADD)
+        if policy == "NONE" and adds:
+            raise BlueprintDeclarationError("second_entry NONE cannot emit ADD legs")
+        if policy in {"PULLBACK_ADD", "BOTH"}:
+            from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY
+
+            if not adds and not candidate.allocation.reason.startswith("ladder_geometry_unavailable:"):
+                raise BlueprintDeclarationError("pullback second_entry requires a ladder rung")
+            if any((leg.trigger.event, leg.trigger.confirmation) != LADDER_ADD_TRIGGER_KEY
+                   for leg in adds):
+                raise BlueprintDeclarationError("pullback second_entry requires a ladder trigger")
+        if policy == "PYRAMID_ADD" and adds:
+            raise BlueprintDeclarationError("pyramid second_entry uses a permission-only plan")
 
     def resolve_external_deadline(self, opinion):
         """The instant an OUTSIDE event ends this thesis, or ``None`` (the default for every weapon).

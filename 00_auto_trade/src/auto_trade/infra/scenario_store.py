@@ -56,6 +56,7 @@ from auto_trade.entry.lifecycle import (
 )
 from auto_trade.entry.models import (
     EntryIntent,
+    PlannedAddRef,
     PremiseSet,
     TriggerEvidence,
     ValidationCursor,
@@ -410,6 +411,7 @@ def _charter_spec_payload(spec: Optional[ManagementCharterSpec]) -> Optional[dic
         "atr_period": spec.atr_period,
         "birth_regime": spec.birth_regime,
         "max_holding_seconds": spec.max_holding_seconds,
+        **({"second_entry": spec.second_entry} if spec.second_entry != "NONE" else {}),
     }
 
 
@@ -427,6 +429,7 @@ def _charter_spec_from(payload) -> Optional[ManagementCharterSpec]:
         atr_period=payload["atr_period"],
         birth_regime=payload["birth_regime"],
         max_holding_seconds=payload["max_holding_seconds"],
+        second_entry=payload.get("second_entry", "NONE"),
     )
 
 
@@ -453,6 +456,7 @@ def _candidate_payload(candidate: ScenarioCandidate) -> dict:
         "thesis_plan": _thesis_payload(candidate.thesis_plan),
         "market_overlays": list(candidate.market_overlays),
         "charter_spec": _charter_spec_payload(candidate.charter_spec),
+        **({"second_entry": candidate.second_entry} if candidate.second_entry is not None else {}),
         **({"closed_setup_source_digest": candidate.closed_setup_source_digest}
            if candidate.closed_setup_source_digest is not None else {}),
         **({"closed_setup_at": candidate.closed_setup_at.isoformat()}
@@ -589,6 +593,7 @@ def semantic_digest_from_payload(payload: dict) -> str:
         ],
         "leg_fractions": payload["allocation"]["leg_fractions"],
         "add_reserve_frac": payload["allocation"]["add_reserve_frac"],
+        **({"second_entry": payload["second_entry"]} if payload.get("second_entry") is not None else {}),
     }
     return hashlib.sha256(
         json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
@@ -629,6 +634,7 @@ def deserialize_candidate(encoded: str) -> ScenarioCandidate:
         # charter existed is legitimately absent and must stay readable. Absent -> no charter, which
         # is exactly the legacy state (no threshold depends on it).
         charter_spec=_charter_spec_from(payload.get("charter_spec")),
+        second_entry=payload.get("second_entry"),
         closed_setup_source_digest=payload.get("closed_setup_source_digest"),
         closed_setup_at=(None if payload.get("closed_setup_at") is None
                          else datetime.fromisoformat(payload["closed_setup_at"])),
@@ -792,6 +798,11 @@ def _intent_payload(intent: EntryIntent) -> dict:
         # intent fail its own re-derivation after the upgrade — a permanent rollback for that
         # intent id. Omitting the key keeps a premise-less intent byte-identical to what it was.
         **({"premise": premise} if premise is not None else {}),
+        **({"planned_add": {
+            "band": _band_payload(intent.planned_add.band),
+            "allocation_frac": intent.planned_add.allocation_frac,
+            "policy": intent.planned_add.policy,
+        }} if intent.planned_add is not None else {}),
     }
 
 
@@ -871,6 +882,11 @@ def deserialize_intent(encoded: str) -> EntryIntent:
         # 구 저장 intent 에는 키가 없다 → premise 없음 → 진입 레인은 그 행에 대해 U3 이전과
         # 동일하게 동작한다(업그레이드 경계가 살아 있는 intent 를 은퇴시키지 않는다).
         premise=_premise_from(payload.get("premise")),
+        planned_add=(None if payload.get("planned_add") is None else PlannedAddRef(
+            band=_band_from(payload["planned_add"]["band"]),
+            allocation_frac=payload["planned_add"]["allocation_frac"],
+            policy=payload["planned_add"]["policy"],
+        )),
     )
 
 

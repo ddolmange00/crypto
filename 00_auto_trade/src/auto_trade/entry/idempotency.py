@@ -10,9 +10,9 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any, Optional
 
-from auto_trade.entry.models import EntryIntent, PremiseSet, TriggerEvidence
+from auto_trade.entry.models import EntryIntent, PlannedAddRef, PremiseSet, TriggerEvidence
 from auto_trade.scenario.edge import CellKey
-from auto_trade.scenario.models import LegSpec, ScenarioCandidate
+from auto_trade.scenario.models import LegRole, LegSpec, ScenarioCandidate
 
 # How long a built EntryIntent stays consumable by the order lane before it is reaped and must be
 # re-derived from a fresh trigger. This bounds a CALCULATION's freshness (the trigger evidence and
@@ -80,6 +80,7 @@ def expected_entry_intent_payload_digest(intent: EntryIntent) -> str:
             "payoff": intent.payoff,
             "created_at": intent.created_at,
             "expires_at": intent.expires_at,
+            **({"planned_add": intent.planned_add} if intent.planned_add is not None else {}),
         }
     )
 
@@ -108,6 +109,15 @@ def build_entry_intent(
         "decision_id": decision_id,
     }
     intent_id = f"entry-{_digest(logical_key)[:24]}"
+    planned_add = None
+    if leg.role is LegRole.LEG1 and scenario.charter_spec is not None:
+        policy = scenario.charter_spec.second_entry
+        siblings = tuple(item for item in scenario.legs if item.role is LegRole.ADD)
+        if siblings and policy != "NONE":
+            if len(siblings) != 1:
+                raise ValueError("planned ADD conflicts with second_entry declaration")
+            sibling = siblings[0]
+            planned_add = PlannedAddRef(sibling.band, sibling.allocation_frac, policy)
     intent_expires_at = evidence.observed_at + _INTENT_FRESHNESS
     if scenario.expires_at is not None:
         # A price-sensitive calculation cannot remain executable after the finite setup that
@@ -138,6 +148,7 @@ def build_entry_intent(
         # MUST equal the value stamped on the intent below, or the digest this payload produces can
         # never be reproduced by ``expected_entry_intent_payload_digest`` (which reads the INTENT).
         "expires_at": intent_expires_at,
+        **({"planned_add": planned_add} if planned_add is not None else {}),
     }
     return EntryIntent(
         intent_id=intent_id,
@@ -176,6 +187,7 @@ def build_entry_intent(
         # above (see ``EntryIntent.premise``) — the order's identity must not fork on a regime
         # flicker, and every existing digest round-trip stays byte-identical.
         premise=premise,
+        planned_add=planned_add,
     )
 
 

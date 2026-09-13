@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
@@ -13,6 +14,7 @@ from auto_trade.scenario.models import (
     LegRole,
     PayoffPlan,
     PriceBand,
+    SecondEntryPolicy,
 )
 from auto_trade.scenario.edge import CellKey
 from auto_trade.strategy.models import Side
@@ -157,6 +159,26 @@ class TriggerEvidence:
 
 
 @dataclass(frozen=True)
+class PlannedAddRef:
+    """Declared sibling allocation and price, not permission to execute an ADD."""
+
+    band: PriceBand
+    allocation_frac: float
+    policy: SecondEntryPolicy
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.band, PriceBand):
+            raise ValueError("planned ADD band must be a PriceBand")
+        if (isinstance(self.allocation_frac, bool)
+                or not isinstance(self.allocation_frac, (int, float))
+                or not math.isfinite(self.allocation_frac)
+                or not 0 < self.allocation_frac <= 1):
+            raise ValueError("planned ADD allocation_frac must be in (0, 1]")
+        if self.policy not in {"PULLBACK_ADD", "PYRAMID_ADD", "BOTH"}:
+            raise ValueError("planned ADD requires a second_entry policy")
+
+
+@dataclass(frozen=True)
 class EntryIntent:
     intent_id: str
     payload_digest: str
@@ -201,8 +223,14 @@ class EntryIntent:
     #: bound to the intent by being carried on it and persisted in the same outbox row
     #: (one CAS with the leg event), not by changing the order's identity.
     premise: Optional["PremiseSet"] = None
+    planned_add: Optional[PlannedAddRef] = None
 
     def __post_init__(self) -> None:
+        if self.planned_add is not None:
+            if not isinstance(self.planned_add, PlannedAddRef) or self.leg_role is not LegRole.LEG1:
+                raise ValueError("planned_add requires a LEG1 intent and PlannedAddRef")
+            if self.allocation_frac + self.planned_add.allocation_frac > 1.0 + 1e-12:
+                raise ValueError("planned entry allocations exceed 1")
         if self.premise is not None and not isinstance(self.premise, PremiseSet):
             raise ValueError("premise must be a PremiseSet")
         for name in (
@@ -259,6 +287,7 @@ def target_near_edge(intent: EntryIntent) -> Optional[float]:
 __all__ = [
     "PREMISE_REFUSAL_PREFIX",
     "EntryIntent",
+    "PlannedAddRef",
     "PremiseSet",
     "TriggerEvidence",
     "ValidationCursor",

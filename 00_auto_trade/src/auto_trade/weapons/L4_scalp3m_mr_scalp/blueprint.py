@@ -34,6 +34,8 @@ class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.MEAN_REVERSION
     runner_fraction = 0.35
+    # A rejection-extreme break invalidates the 1800s mean-reversion plan.
+    second_entry = "NONE"
 
     def __init__(self) -> None:
         super().__init__(
@@ -149,6 +151,7 @@ class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
             ),
         )
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

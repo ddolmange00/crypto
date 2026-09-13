@@ -13,18 +13,13 @@ from auto_trade.scenario.blueprint import (
     LocationRule,
     ScenarioBlueprint,
 )
-from auto_trade.scenario.geometry_primitives.ladder import (
-    LADDER_ADD_TRIGGER_KEY,
-    LadderConfig,
-    ladder_add_trigger,
-    ladder_legs_and_allocation,
-)
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     nearest_target_clearing_cost,
 )
 from auto_trade.scenario.models import (
+    AllocationPlan,
     EntryExecutionPreference,
     InvalidationSpec,
     LegRole,
@@ -50,13 +45,14 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
     declared_trigger_keys = frozenset(
         {
             ("fvg_reclaim_entry_window", "anchor_fresh_and_mark_inside_fvg_band"),
-            LADDER_ADD_TRIGGER_KEY,
         }
     )
     declared_invalidation_rules = frozenset({"closed_bar_beyond_fvg_far_edge"})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)
     thesis_kind = ThesisKind.CONTINUATION
     runner_fraction = 0.6
+    # Second-entry policy approved by the scenario owner (2026-09-14).
+    second_entry = "NONE"
 
     def __init__(
         self,
@@ -64,7 +60,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         invalidation_buffer_fraction: float = 0.25,
         min_width_atr_multiple: float = 0.5,
         entry_trigger_wait_seconds: int = 900,
-        ladder_add_wait_seconds: int = 900,
+        ladder_add_wait_seconds: int = 900,  # accepted for existing manifest callers; no ADD plan
     ) -> None:
         if not 0 < invalidation_buffer_fraction <= 1:
             raise ValueError("FVG invalidation buffer fraction must be in (0, 1]")
@@ -91,7 +87,6 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         object.__setattr__(self, "invalidation_buffer_fraction", invalidation_buffer_fraction)
         object.__setattr__(self, "min_width_atr_multiple", min_width_atr_multiple)
         object.__setattr__(self, "entry_trigger_wait_seconds", entry_trigger_wait_seconds)
-        object.__setattr__(self, "ladder_add_wait_seconds", ladder_add_wait_seconds)
 
     def materialize(
         self,
@@ -211,24 +206,10 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             # (무조건 maker-first 아님).
             execution_preference=EntryExecutionPreference.ADAPTIVE,
         )
-        # Grade-differentiated conditional 2nd-entry rung = a deeper reclaim inside the FVG, on the
-        # pullback between the reclaim entry and the FVG far-edge invalidation boundary (fires only
-        # under the 08 dynamic composite); a degenerate gap falls back to the single leg.
-        legs, allocation = ladder_legs_and_allocation(
-            leg1=leg1,
-            side=opinion.side,
-            invalidation_boundary=boundary,
-            opinion=opinion,
-            config=LadderConfig(),
-            add_trigger=ladder_add_trigger(
-                timeframe="15m",
-                max_wait_seconds=self.ladder_add_wait_seconds,
-                not_before=None,
-            ),
-            add_anchor_id=anchor.anchor_id,
-            fallback_reserve_frac=0.10,
-            single_leg_reason="single strategy-owned FVG reclaim entry",
-            ladder_reason="FVG reclaim entry with a conditional 2nd-entry ladder rung",
+        legs = (leg1,)
+        allocation = AllocationPlan(
+            {LegRole.LEG1: leg1.allocation_frac}, 0.10,
+            "single strategy-owned FVG reclaim entry",
         )
         evidence_refs = tuple(item.detector_id for item in opinion.detections)
         thesis = ThesisPlan(
@@ -245,6 +226,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
             invalidation_ref=anchor.anchor_id,
         )
         return ScenarioCandidate(
+            second_entry=self.second_entry,
             scenario_id=f"scenario-{digest[:20]}",
             input_digest=digest,
             strategy_id=opinion.strategy_id,

@@ -201,6 +201,12 @@ def evaluate_entry_intent(
             # 옛 레인의 사이징 좌표는 이 호가를 반영했고 passive drift 예산이 그 좌표에서
             # 나왔다 — 재현에서 빼면 옛 구현이 통과시킨 drift 가 거부로 기록된다(교정 2차 6).
             approval_quote=sizing_reference,
+            planned_add_reference=(None if intent.planned_add is None
+                                   else intent.planned_add.band.reference),
+            # Normalize the two declared allocations, excluding uncommitted cash reserve.
+            planned_add_frac=(None if intent.planned_add is None else
+                              intent.planned_add.allocation_frac /
+                              (intent.allocation_frac + intent.planned_add.allocation_frac)),
         ),
     )
     # 평가자산 W 는 사이징 결과가 아니라 **판정 입력**이다 — 여기서 결속해야 아래 사전 거부

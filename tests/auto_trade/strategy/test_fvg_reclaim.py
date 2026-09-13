@@ -161,6 +161,8 @@ def test_fvg_blueprint_materializes_exact_micro_anchor_band() -> None:
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
     assert candidate is not None
+    assert candidate.second_entry == candidate.charter_spec.second_entry == "NONE"
+    assert len(candidate.legs) == 1
     assert candidate.legs[0].anchor_id == opinion.micro_anchors[0].anchor_id
     assert candidate.legs[0].band.low == 101.0
     assert candidate.legs[0].band.high == 103.0
@@ -190,6 +192,8 @@ def test_bearish_fvg_uses_nonoverlapping_support_target_and_mirrored_invalidatio
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
     assert candidate is not None
+    assert candidate.second_entry == candidate.charter_spec.second_entry == "NONE"
+    assert len(candidate.legs) == 1
     assert candidate.legs[0].band.low == 101.0
     assert candidate.legs[0].band.high == 103.0
     assert candidate.invalidation.boundary > 103.0

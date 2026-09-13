@@ -1236,3 +1236,17 @@ def test_second_entry_declaration_gates_each_producer(second_entry):
     assert _classify(**kwargs, blocking_fact_present=True) == ()
     assert Situation.PYRAMID_PROOF_READY not in _situations(_classify(**kwargs, trend_alive=False))
     assert _classify(frame=replace(frame, position=replace(frame.position, charter=None))) == ()
+
+
+def test_pyramid_only_policy_reaches_proof_without_a_ladder_rung():
+    frame = _frame(mark_price=111.0)
+    frame = replace(frame, position=replace(frame.position, charter=replace(
+        frame.position.charter, second_entry="PYRAMID_ADD",
+    )))
+    kwargs = dict(frame=frame, planned_add_leg=PlannedAddLeg("pyramid-permission", None),
+                  candles=(_RESUME_BAR_LONG,), favorable_r=1.0, max_favorable_r=1.0,
+                  momentum_value=0.5, continuation_break=True)
+    facts = _situations(_classify(**kwargs))
+    assert Situation.PYRAMID_PROOF_READY in facts
+    assert Situation.PLANNED_LADDER_READY not in facts
+    assert _classify(**kwargs, blocking_fact_present=True) == ()
