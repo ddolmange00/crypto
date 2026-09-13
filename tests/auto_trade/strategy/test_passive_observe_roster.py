@@ -107,7 +107,9 @@ def test_family_metadata_is_complete_and_only_executable_specs_are_active() -> N
     assert {spec.strategy_id for spec in specs} == ACTIVE_IDS | PASSIVE_IDS
     for spec in specs:
         assert isinstance(spec.family_id, FamilyId)
+        assert spec.family_id is not FamilyId.UNCLASSIFIED
         assert isinstance(spec.evidence_role, EvidenceRole)
+        assert spec.evidence_role is not EvidenceRole.UNCLASSIFIED
         assert isinstance(spec.execution_profile, ExecutionProfile)
         for field_name in (
             "variant_id",
@@ -117,6 +119,7 @@ def test_family_metadata_is_complete_and_only_executable_specs_are_active() -> N
         ):
             value = getattr(spec, field_name)
             assert isinstance(value, str) and value.strip()
+            assert value != "UNCLASSIFIED"
         assert spec.legacy_strategy_id == spec.strategy_id
 
     assert all(

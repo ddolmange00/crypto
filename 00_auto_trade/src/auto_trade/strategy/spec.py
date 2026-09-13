@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from types import MappingProxyType
-from typing import Mapping, Tuple
+from typing import Optional, Mapping, Tuple
 
 from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketRegime, Timeframe, kinetics_member_error
@@ -50,6 +50,8 @@ class FamilyId(str, Enum):
     FAILED_AUCTION_RECLAIM = "failed_auction_reclaim"
     VALUE_REVERSION = "value_reversion"
     CROWDING_FADE = "crowding_fade"
+    # 합성/테스트 무기용 기본값 — 실제 로스터 무기는 절대 이 값이면 안 된다(로스터 계약 테스트가 잠근다).
+    UNCLASSIFIED = "unclassified"
 
 
 class EvidenceRole(str, Enum):
@@ -57,6 +59,7 @@ class EvidenceRole(str, Enum):
     CONTEXT = "context"
     LOCATION = "location"
     TARGET = "target"
+    UNCLASSIFIED = "unclassified"
 
 
 class ExecutionProfile(str, Enum):
@@ -383,13 +386,16 @@ class StrategySpec:
     blueprint_id: str
     required_evidence: frozenset[EvidenceGroup]
     state: StrategyState
-    family_id: FamilyId
-    variant_id: str
-    evidence_role: EvidenceRole
-    execution_profile: ExecutionProfile
-    location_type: str
-    trigger_type: str
-    legacy_strategy_id: str
+    # F1 (2026-09-14) 패밀리 메타데이터. 기본값은 **합성/테스트 무기**만을 위한 것이다 — 배포
+    # 로스터 19 무기는 전부 명시해야 하고 ``test_passive_observe_roster`` 가 UNCLASSIFIED 를 거부한다.
+    # ``execution_profile`` 은 생략 시 ``style`` 에서 파생, ``legacy_strategy_id`` 는 ``strategy_id``.
+    family_id: FamilyId = FamilyId.UNCLASSIFIED
+    variant_id: str = "UNCLASSIFIED"
+    evidence_role: EvidenceRole = EvidenceRole.UNCLASSIFIED
+    execution_profile: Optional[ExecutionProfile] = None
+    location_type: str = "UNCLASSIFIED"
+    trigger_type: str = "UNCLASSIFIED"
+    legacy_strategy_id: str = ""
     parameters: Mapping[str, float] = field(default_factory=dict)
     supported_sides: frozenset[Side] = field(
         default_factory=lambda: frozenset({Side.LONG, Side.SHORT})
@@ -416,6 +422,10 @@ class StrategySpec:
     evidence_ref: str = ""
 
     def __post_init__(self) -> None:
+        if self.execution_profile is None:
+            object.__setattr__(self, "execution_profile", ExecutionProfile(self.style))
+        if not self.legacy_strategy_id:
+            object.__setattr__(self, "legacy_strategy_id", self.strategy_id)
         for name, enum_type in (
             ("family_id", FamilyId),
             ("evidence_role", EvidenceRole),
