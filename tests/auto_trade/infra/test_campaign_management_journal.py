@@ -733,3 +733,47 @@ def test_recover_clock_regression_keeps_unsealed_payload_and_hwm_unchanged(sourc
     assert recovered.revision == snapshot.view.revision and recovered.input_digest == snapshot.input_digest
     assert recovered.written_at == high and recovered.visible_at == recovered_at
     assert recovered_clock.calls == [recovered_at]
+
+
+# ---------------------------------------------------------------------------------------------
+# Sub-tick decision-vs-store clock ties on the campaign journal (DX06 floor design).
+#
+# ``app/ticks.RuntimeTicks._monotonic_now`` bumps the tick clock by 1us when the injected or host
+# clock has not advanced, so a snapshot's ``source_cutoff`` legitimately leads the store clock
+# sampled a moment later. The journal must FLOOR its row at that cutoff — fence the raw
+# observation, stamp the row at the later of the two — instead of refusing the write; a lead past
+# the tie-break tolerance is a real clock fault and must stay fail-closed.
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lead_us", [1, 2])
+def test_commit_floors_a_microsecond_source_clock_tie_and_still_fences_the_raw_observation(source, lead_us):
+    decision_at = NOW + timedelta(microseconds=lead_us)
+    clock = Clock(NOW, NOW)  # the physical store clock has NOT advanced with the tick
+    journal = CampaignManagementJournal(source.path, clock=clock)
+    snapshot = _capture(journal, source, plans=(_hard_plan(source),), as_of=decision_at)
+    assert snapshot.source_cutoff == decision_at
+
+    receipt = journal.commit(snapshot, propose_campaign_actions(snapshot.view, snapshot.target),
+                             state_after=TradeCampaignState.REDUCING)
+
+    # The row floors at the source receipt it records; it never predates its own evidence.
+    assert receipt.written_at == decision_at
+    assert receipt.visible_at >= receipt.written_at
+    # The fence keeps the RAW physical observations, not the floored event times.
+    assert clock.calls == [NOW, NOW]
+    with sqlite3.connect(source.path) as c:
+        fence = c.execute("SELECT last_observed FROM visibility_clocks_v1 WHERE scope='campaign_management'").fetchone()
+    assert fence[0] == NOW.timestamp()
+    # And the floored revision is readable at the coordinate that produced it.
+    reopened = CampaignManagementJournal(source.path, clock=Clock())
+    assert reopened.latest("campaign-a", as_of=decision_at) == receipt
+
+
+def test_commit_still_fails_closed_when_the_source_clock_skew_exceeds_the_tiebreak(source):
+    decision_at = NOW + timedelta(milliseconds=5)
+    journal = CampaignManagementJournal(source.path, clock=Clock(NOW))
+    snapshot = _capture(journal, source, plans=(_hard_plan(source),), as_of=decision_at)
+    with pytest.raises(ApprovalConflict, match="campaign journal write precedes its source receipt"):
+        journal.commit(snapshot, propose_campaign_actions(snapshot.view, snapshot.target),
+                       state_after=TradeCampaignState.REDUCING)

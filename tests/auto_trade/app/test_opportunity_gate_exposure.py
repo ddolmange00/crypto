@@ -338,3 +338,77 @@ def test_root_metadata_change_after_snapshot_fails_publication_cas(tmp_path, mon
     report = gate.admit((PendingEntryIntent(intent.scenario_id, intent.leg_id, intent),), now=NOW)
     assert not report.admitted and list(report.deferred.values()) == ["exposure:publication_failed"]
     assert store.latest(decision_at=NOW) is None
+
+
+def _management_clock_case(tmp_path, lead):
+    """Run one management solve whose decision clock leads the store clock by ``lead``."""
+    path, _, portfolio, store, gate, intent, context, edge, feasibility = management_fixture(tmp_path)
+    store.clock = lambda: NOW  # the store's physical clock has not advanced with the tick
+    return path, store, gate.allocate_management_intent, (intent, context, edge, feasibility, portfolio), NOW + lead
+
+
+def test_management_allocation_absorbs_a_microsecond_decision_clock_tie(tmp_path):
+    """+2us ahead of the store clock is the tick's tie-breaker: allowed, and every write floors.
+
+    ``app/ticks.RuntimeTicks._monotonic_now`` adds 1us per tie, so the decision coordinate handed
+    to the gate can lead the exposure store's own clock. Within
+    ``MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE`` that is bookkeeping, not a clock fault.
+    """
+    from auto_trade.app.opportunity_gate import MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE
+    lead = timedelta(microseconds=2)
+    assert lead < MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE
+    path, store, solve, args, now = _management_clock_case(tmp_path, lead)
+
+    result = solve(*args, now=now)
+
+    assert result.binding.allocated_r > 0
+    # Every durable write is stamped at or after the decision clock it records.
+    assert result.decision_at >= now
+    with read_only_exposure_connection(path) as c:
+        row = c.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
+    assert row["as_of"] >= now.timestamp()
+    assert row["written_at"] >= row["as_of"]
+    assert row["visible_at"] >= row["written_at"]
+
+
+def test_management_allocation_still_refuses_a_clock_skew_past_the_tiebreak(tmp_path):
+    """+5ms is a real backwards host-clock step, not a tie-breaker — fail closed."""
+    path, store, solve, args, now = _management_clock_case(tmp_path, timedelta(milliseconds=5))
+    with pytest.raises(ApprovalConflict, match="decision clock is ahead of actual clock"):
+        solve(*args, now=now)
+
+
+def test_a_pre_ledger_parent_neither_blocks_entry_admission_nor_gets_a_campaign_target(tmp_path):
+    """2026-09-13 live: entries must not depend on a campaign row existing for old positions.
+
+    The two positions open since 09-11/12 carry no ``inventory_layers_v1`` row. They stay owners
+    (their inventory is real exposure), but no campaign-scoped target can be minted for them
+    without inventing a thesis root and a risk budget. The entry lane must publish its own targets
+    anyway — the earlier refusal killed the watch worker and tripped the kill authority.
+    """
+    from auto_trade.infra.exposure_targets import ExposureTargetsStore
+    path, effect, portfolio, store = runtime(tmp_path, parents=True)
+    legacy = portfolio.positions[1].position_id
+    with sqlite3.connect(path) as c:
+        c.execute("DELETE FROM inventory_layers_v1 WHERE parent_position_id=?", (legacy,))
+    books = SimpleNamespace(book_ticker=lambda symbol: SimpleNamespace(bid_price=99.9, ask_price=100.1, received_at=NOW),
+                            depth=lambda symbol, limit: replace(_deep_book(), received_at=NOW))
+    calibration = SimpleNamespace(lookup=lambda cell, now, **kw: _edge(scenario_id=kw["scenario_id"],
+        expires_at=kw["expires_at"], liquidity_state=kw["liquidity_state"]))
+    gate = ArbiterOpportunityGate(book_source=books, portfolio_port=SimpleNamespace(current=lambda now: portfolio),
+        calibration_store=calibration, limits=RiskLimits(), depth_limit=100,
+        feasibility_ttl=timedelta(seconds=30), ready_intent_reader=lambda: (), market_view_reader=None,
+        exposure_targets_store=store, exposure_policy_version="legacy-fixture")
+
+    intent = _intent()
+    item = PendingEntryIntent(intent.scenario_id, intent.leg_id, intent)
+    report = gate.admit((item,), now=NOW)
+
+    assert report.admitted == {item.key}, report.deferred
+    targets = store.latest(decision_at=NOW)
+    parents = {t.parent_position_id for t in targets.parents}
+    assert legacy not in parents  # no campaign target is invented for it
+    # Its inventory is still priced: the parent stays an owner, it just carries no campaign id.
+    owners = {o["parent_position_id"]: o for o in json.loads(store.capture_book(portfolio, as_of=NOW).owners_json)}
+    assert owners[legacy]["campaign_id"] is None
+    assert owners[legacy]["filled_quantity"] == pytest.approx(portfolio.positions[1].quantity)

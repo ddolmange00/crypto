@@ -18,7 +18,12 @@ from typing import Optional
 
 from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.infra.kill import AuthorityVersionStore
-from auto_trade.infra.visibility_clock import attest_visibility_clock
+from auto_trade.infra.visibility_clock import (
+    CLOCK_TIEBREAK_TOLERANCE_SECONDS,
+    attest_visibility_clock,
+    clock_trails_evidence,
+    stamp_after_cutoff,
+)
 from auto_trade.infra.trade_campaign_ledger import CampaignIdentity, resolve_campaign_identity
 from auto_trade.manage.models import ManageDecision
 from auto_trade.risk.models import (ExposureTarget, CampaignExposureTarget, ParentExposureTarget, ExposureTargetSet,
@@ -30,7 +35,8 @@ _TERMINAL = {"filled", "canceled", "rejected", "expired"}
 #: Seconds the effect writer's attested clock may lead an exposure decision clock before the
 #: read is refused as future evidence. The tick clock adds a +1µs monotonic tie-breaker per tick
 #: (``app/ticks._monotonic_now``); anything beyond a millisecond is a genuine skew, not bookkeeping.
-RUNTIME_CLOCK_TIEBREAK_TOLERANCE_SECONDS = 0.001
+#: One definition for every lane — see ``infra/visibility_clock``.
+RUNTIME_CLOCK_TIEBREAK_TOLERANCE_SECONDS = CLOCK_TIEBREAK_TOLERANCE_SECONDS
 
 
 def _legacy_parent_of(owners, order):
@@ -237,8 +243,8 @@ def _decode_demand_source(record):
 def _current_desired_sources(connection, decision_at):
     row = connection.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
     records = {} if row is None else json.loads(row["payload_json"]).get("desired_sources", {})
-    if records and (row["visible_at"] is None or
-            max(row["as_of"], row["written_at"], row["visible_at"]) > _epoch(decision_at)):
+    if records and (row["visible_at"] is None or stamp_after_cutoff(
+            max(row["as_of"], row["written_at"], row["visible_at"]), _epoch(decision_at))):
         raise ApprovalConflict("desired source is unsealed or from the future; recover before allocation")
     for parent, record in records.items():
         source = _decode_demand_source(record)
@@ -337,7 +343,8 @@ def _release_flags(connection, records, decision_at):
                         "WHERE trade_campaign_id=? AND last_target_digest=? ORDER BY revision DESC LIMIT 1",
                         (record["campaign_id"], grant["binding_digest"])).fetchone()
                     if row is not None:
-                        if row["visible_at"] is None or max(row["source_cutoff"], row["written_at"], row["visible_at"]) > cutoff:
+                        if row["visible_at"] is None or stamp_after_cutoff(
+                                max(row["source_cutoff"], row["written_at"], row["visible_at"]), cutoff):
                             flag.update(disposition="unknown", reason="release_selection_unavailable")
                         else:
                             snapshot, receipt = _verified_management_record(row)
@@ -462,6 +469,11 @@ def install_exposure_schema(connection: sqlite3.Connection) -> None:
             client_order_id TEXT PRIMARY KEY, binding_digest TEXT NOT NULL,
             parent_kind TEXT NOT NULL, parent_id TEXT NOT NULL,
             intent_id TEXT NOT NULL, quantity REAL NOT NULL, payload_digest TEXT NOT NULL)""",
+        # One row per parent that predates the campaign ledger. Written once, never updated:
+        # it is a disposition receipt, not a migration (see ``record_legacy_parent``).
+        """CREATE TABLE IF NOT EXISTS exposure_legacy_parents_v1 (
+            parent_position_id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL,
+            position_version INTEGER, provenance TEXT NOT NULL, observed_at REAL NOT NULL)""",
     ):
         connection.execute(sql)
 
@@ -684,6 +696,41 @@ def _owners(connection, book):
         if len(terminal) != 1 or terminal[0][0] not in _TERMINAL:
             raise ApprovalConflict("exposure reservation has no executable quantity evidence")
     return tuple(owners[key] for key in sorted(owners))
+
+
+def record_legacy_parent(path, *, position_id, symbol, side, position_version, as_of) -> bool:
+    """Record ONE un-attributed legacy parent; True when this call created the row.
+
+    A disposition receipt, NOT a migration: no campaign root, budget, quantity or position identity
+    is created or rewritten, and an already recorded parent is left byte-identical
+    (``INSERT ... ON CONFLICT DO NOTHING``), so repeated ticks add no rows.
+
+    Written by the manage lane at the point it SKIPS the parent's campaign plans
+    (``manage_execution._execute_joint_campaign_plans``) — a legacy-only tick is dropped before any
+    exposure capture, so that is the only place the fact is reliably observed. The row exists so
+    "this parent is outside the campaign lane" is durable evidence the desk and the ledger can read,
+    rather than a WARNING in a log that rotates.
+    """
+    connection = sqlite3.connect(Path(path))
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        install_exposure_schema(connection)
+        cursor = connection.execute(
+            "INSERT INTO exposure_legacy_parents_v1 (parent_position_id,symbol,side,position_version,"
+            "provenance,observed_at) VALUES (?,?,?,?,?,?) ON CONFLICT(parent_position_id) DO NOTHING",
+            (position_id, symbol, side, position_version, "legacy_unattributed", _epoch(as_of)))
+        created = bool(cursor.rowcount)
+        connection.execute("COMMIT")
+        return created
+    finally:
+        connection.close()
+
+
+def read_legacy_parents(connection):
+    """Every recorded legacy disposition, ordered by parent identity (read-only)."""
+    return tuple(dict(row) for row in connection.execute(
+        "SELECT * FROM exposure_legacy_parents_v1 ORDER BY parent_position_id"))
 
 
 def _merge_desired_sources(connection, previous, sources, owners, *, as_of, revision):
@@ -982,8 +1029,15 @@ class ExposureTargetsStore:
                 # clock) value. HWM and source INSERT commit in this same tx.
                 written = _epoch(self.clock())
                 attest_visibility_clock(connection, "exposure_targets", written)
-                if written < _epoch(first.as_of):
+                if clock_trails_evidence(written, _epoch(first.as_of)):
                     raise ApprovalConflict("exposure publication clock precedes its evidence")
+                # The fence above recorded the RAW observation; the ROW floors at the decision it
+                # records. ``first.as_of`` was itself floored to this store's clock at capture
+                # (``opportunity_gate._capture_exposure_basis``) and then carries the tick's +1us
+                # monotonic tie-break, so a clock sampled here trails it by microseconds on a
+                # stepped/frozen clock. Flooring keeps the receipt from predating its own evidence
+                # without inventing a clock observation; a trail past the tie-break still raised above.
+                written = max(written, _epoch(first.as_of))
                 for raw in staged.values():
                     r = _decode_release_request(raw)
                     if r.release.request_id in selected_releases and (r.release.status_at(datetime.fromtimestamp(written, timezone.utc)) != "active"
@@ -1009,7 +1063,12 @@ class ExposureTargetsStore:
                 return
             visible = _epoch(self.clock())
             attest_visibility_clock(connection, "exposure_targets", visible)
-            connection.execute("UPDATE exposure_targets_v1 SET visible_at=? WHERE binding_digest=? AND visible_at IS NULL",
+            # Same floor as the source write: the fence records the physical observation, the row
+            # becomes visible at MAX(its own write, that observation) so a seal can never present
+            # the revision as visible BEFORE it was written (identical idiom to the leg-runtime
+            # receipt seal in ``infra/scenario_store._seal_leg_runtime_receipts``).
+            connection.execute("UPDATE exposure_targets_v1 SET visible_at=MAX(written_at,?) "
+                               "WHERE binding_digest=? AND visible_at IS NULL",
                                (visible, binding_digest))
             connection.execute("COMMIT")
 
@@ -1027,6 +1086,11 @@ class ExposureTargetsStore:
                 _decode_demand_source(record)
         self._seal(row["binding_digest"])
         return targets
+
+    def legacy_parents(self):
+        """Recorded ``legacy_unattributed`` dispositions (see :func:`record_legacy_parent`)."""
+        with read_only_exposure_connection(self.path) as connection:
+            return read_legacy_parents(connection)
 
     def latest(self, *, decision_at):
         with read_only_exposure_connection(self.path) as connection:
@@ -1049,8 +1113,8 @@ def exposure_release_denial(connection, *, binding_digest, intent_id, decision_a
         raise RuntimeError("release guard requires caller transaction")
     _assert_runtime_visible(connection, decision_at)
     row = connection.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
-    if row is None or row["binding_digest"] != binding_digest or row["visible_at"] is None or max(
-            row["as_of"], row["written_at"], row["visible_at"]) > _epoch(decision_at):
+    if row is None or row["binding_digest"] != binding_digest or row["visible_at"] is None or stamp_after_cutoff(
+            max(row["as_of"], row["written_at"], row["visible_at"]), _epoch(decision_at)):
         return "release target is not current/visible"
     key = json.loads(row["intent_bindings_json"]).get(intent_id)
     if key is None:
@@ -1102,7 +1166,8 @@ def validate_target_claim(connection, *, binding_digest, decision_revision, port
         raise ValueError("target claim identities must be nonempty strings")
     amount, cutoff = _quantity(quantity), _epoch(decision_at)
     row = connection.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
-    if row is None or row["visible_at"] is None or max(row["as_of"], row["written_at"], row["visible_at"]) > cutoff:
+    if row is None or row["visible_at"] is None or stamp_after_cutoff(
+            max(row["as_of"], row["written_at"], row["visible_at"]), cutoff):
         raise ApprovalConflict("exposure target unavailable at claim")
     if (row["binding_digest"], row["decision_revision"], row["portfolio_version"], row["reservation_version"]) != (
             binding_digest, decision_revision, portfolio_version, reservation_version):
@@ -1147,6 +1212,11 @@ def validate_target_claim(connection, *, binding_digest, decision_revision, port
     owners = _owners(connection, original)
     recorded_targets = {p.parent_key[1]: p for p in _decode(row["payload_json"]).parents}
     for owner in owners:
+        if owner["campaign_id"] is None:
+            # A legacy (pre-ledger) parent owns no campaign, so the published vector carries no
+            # target for it by construction. Its inventory still counts in the book above; only
+            # the campaign-scoped target is absent.
+            continue
         expected = recorded_targets.get(owner["parent_position_id"] or owner["planned_leg_id"])
         if expected is None or (expected.campaign_id, expected.symbol, expected.side.value) != (
                 owner["campaign_id"], owner["symbol"], owner["side"]):
@@ -1192,7 +1262,8 @@ def bind_order_target(connection, order, *, decision_at, replay=False):
             return None
         raise ApprovalConflict("no recorded exposure target for this assembly")
     cutoff = _epoch(decision_at)
-    if row["visible_at"] is None or max(row["as_of"], row["written_at"], row["visible_at"]) > cutoff:
+    if row["visible_at"] is None or stamp_after_cutoff(
+            max(row["as_of"], row["written_at"], row["visible_at"]), cutoff):
         raise ApprovalConflict("superseding exposure target is not yet eligible; no stale fallback")
     if (row["allocation_version"], row["distribution_digest"]) != (order.allocation_version, order.distribution_digest):
         raise ApprovalConflict("order allocation/distribution differs from recorded exposure binding")
@@ -1391,7 +1462,8 @@ def order_target_denial(connection, *, client_order_id, decision_at) -> str | No
         if action is not None and action[0] in ("reduce", "protect"):
             return None
         cutoff = _epoch(decision_at)
-        if row["visible_at"] is None or max(row["as_of"], row["written_at"], row["visible_at"]) > cutoff:
+        if row["visible_at"] is None or stamp_after_cutoff(
+                max(row["as_of"], row["written_at"], row["visible_at"]), cutoff):
             return "exposure target successor is not yet eligible"
         binding = connection.execute("SELECT * FROM exposure_order_bindings_v1 WHERE client_order_id=?", (client_order_id,)).fetchone()
         if binding is None:

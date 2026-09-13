@@ -2101,7 +2101,14 @@ def test_the_injected_manual_banks_a_declared_step_inside_a_real_run(tmp_path) -
     fills = store.read_shadow_fills(as_of=declared.window_end + timedelta(days=1))
     entry = next(item for item in fills if item.action is OrderAction.ENTRY)
     reduce_fill = next(item for item in fills if item.action is OrderAction.REDUCE)
-    assert reduce_fill.quantity == pytest.approx(entry.quantity * 0.3, rel=1e-9)
+    # 선언한 30% 를 venue step 그리드로 내림한 수량이다(`_venue_quantized` — DX06 "수량 단위").
+    declared_quantity = entry.quantity * 0.3
+    assert reduce_fill.quantity == pytest.approx(_venue_quantized(declared_quantity), rel=1e-9)
+    # 원 D 는 불변이다: 체결은 선언량을 넘지 않고, 모자란 양은 한 step 미만이다.
+    assert 0 < reduce_fill.quantity <= declared_quantity
+    assert declared_quantity - reduce_fill.quantity < declared_quantity - _venue_quantized(
+        declared_quantity
+    ) + 1e-12
     # 두 축이 모두 적힌 성적표(전략 필터 + 관리 매뉴얼).
     assert declared.bundle_effect == "strategy_filter+playbook"
     assert stepless.bundle_effect == "strategy_filter"
@@ -2636,6 +2643,25 @@ _LIFECYCLE_BUNDLE = StrategyBundle(
 )
 
 
+def _venue_quantized(quantity: float, symbol: str = "BTCUSDT") -> float:
+    """선언 수량을 이 심볼의 venue step 그리드로 **내림**한 값(수작업 oracle).
+
+    DX06 "수량 단위"(`pipeline/results/session_20260911_desk_exposure_execution.md`
+    §"09-13 수량 단위·공개 복구와 실행 권한 보완"): **일반 부분축소만** 기존
+    ``VenueBracket.quantize_quantity`` 로 하향 정렬되고(`manage/lifecycle.py` 의 "Only optional
+    partials use the existing quantity grid") **원 D 는 불변**이라, 실제 체결 수량은 선언량 이하의
+    그리드 점이고 모자란 양은 한 step 미만이다. P0/P1·보호·전량청산은 이 floor 를 통과하지 않는다.
+    리플레이 데이터셋에 exchangeInfo 가 없어 step 은 `app/venue_bracket.py` 의 측정 폴백 표에서
+    오며(step 은 headroom 배수를 곱하지 않는다) BTCUSDT 는 0.001 이다.
+    """
+    from decimal import Decimal
+
+    from auto_trade.app.venue_bracket import _MEASURED_QUANTITY_FILTERS
+
+    step = Decimal(repr(_MEASURED_QUANTITY_FILTERS[symbol].step_size))
+    return float((Decimal(repr(quantity)) // step) * step)
+
+
 def _run_lifecycle(tmp_path: Path, *, dataset: Path | None = None, runs: str = "runs", **overrides):
     """생애 창을 한 번 재생하고 (리포트, 런 디렉터리) 를 돌려준다."""
     parameters = {
@@ -2720,16 +2746,26 @@ def test_the_scripted_window_walks_a_whole_trade_life_to_a_matured_review(
     entry = entries[0]
 
     # ② 부분청산은 **선언한 분수**다 — 매뉴얼이 oracle 이다.
+    #
+    # DX06 이후 긴급하지 않은(>P1) 축소는 **캠페인 레인**이 집행한다: 선언 매뉴얼은 durable
+    # desired-source 로 보존되지만 실제 주문을 낸 *생산자*는 캠페인 컨트롤러이므로 close_reason
+    # 은 `playbook:` 이 아니라 `manage:<situation>` 을 단다. ``PlaybookDecision`` 은 타입이 곧
+    # provenance 이고 저널 재수화로 복원하지 않기로 명시돼 있어서(`manage/playbook.py` 의
+    # latent_coupling 노트 — policy_version 문자열 판별은 Zeno 에피소드 상한 우회를 연다),
+    # 그 라벨은 이 경로에서 되살아날 수 없다. 그래서 oracle 은 라벨이 아니라 **선언한 수량**이다.
     declared = _LIFECYCLE_BUNDLE.playbook.steps[0]
-    playbook_closes = [
+    declared_quantity = entry["quantity"] * declared.fraction
+    ordinary_partials = [
         item
         for item in closes
-        if str(item["close_reason"] or "").startswith("playbook:")
+        if str(item["close_reason"] or "").startswith(("playbook:", "manage:"))
     ]
-    assert len(playbook_closes) == 1
-    assert playbook_closes[0]["quantity"] == pytest.approx(
-        entry["quantity"] * declared.fraction
+    assert len(ordinary_partials) == 1
+    # 선언 분수를 venue step 그리드로 내림한 수량이다(`_venue_quantized` — DX06 "수량 단위").
+    assert ordinary_partials[0]["quantity"] == pytest.approx(
+        _venue_quantized(declared_quantity)
     )
+    assert 0 < ordinary_partials[0]["quantity"] <= declared_quantity
 
     # ③ 잔량·비용 항등식 (손계산 = 원장 합계).
     assert sum(item["quantity"] for item in closes) == pytest.approx(entry["quantity"])

@@ -1141,3 +1141,122 @@ def test_parent_has_campaign_layers_probe_distinguishes_legacy_parents(tmp_path)
         c.execute("DELETE FROM inventory_layers_v1 WHERE parent_position_id='parent-b'")
     assert effect.parent_has_campaign_layers("parent-b") is False
     assert effect.parent_has_campaign_layers("never-seen") is False
+
+
+# ---------------------------------------------------------------------------------------------
+# Sub-tick decision-vs-store clock ties (DX05/DX06 floor design).
+#
+# ``app/ticks.RuntimeTicks._monotonic_now`` bumps the tick clock by 1us whenever the injected or
+# host clock has not advanced, so a decision coordinate legitimately leads the store clock it was
+# captured against by microseconds. The publisher must FLOOR at that coordinate (fence the raw
+# observation, stamp the row at the later of the two) instead of refusing — while a lead larger
+# than the tie-break is still a real clock fault and must stay fail-closed.
+# ---------------------------------------------------------------------------------------------
+
+
+def publish_at(store, portfolio, as_of):
+    """The same publication as ``publish``, at an explicit decision coordinate."""
+    basis = store.capture_book(portfolio, as_of=as_of)
+    inputs = [ExposureAllocationInput(allocation_key=o["parent_position_id"], **(o | {"side": Side(o["side"])}),
+        as_of=as_of, portfolio_version=portfolio.version, reservation_version=basis.reservation_version,
+        valuation_price=100, risk_per_quantity_cash=10, requested_increase_quantity=.1)
+        for o in json.loads(basis.owners_json)]
+    targets = build_exposure_targets(allocation({i.allocation_key: .1 for i in inputs}), inputs, as_of=as_of,
+        portfolio_version=portfolio.version, reservation_version=basis.reservation_version,
+        decision_revision=basis.decision_revision, equity_cash=portfolio.equity, risk_unit_cash=10,
+        source_state_digests={"BTCUSDT": "actual-book"}, policy_version="policy")
+    return store.publish(targets, basis=basis, allocation_version="allocation-v1",
+        distribution_digest="distribution-v1",
+        intent_bindings={"intent-order-a": ["position", "parent-a"], "intent-order-b": ["position", "parent-b"]})
+
+
+@pytest.mark.parametrize("lead_us", [1, 2])
+def test_publication_floors_at_a_microsecond_decision_clock_tie_instead_of_refusing(tmp_path, lead_us):
+    """+1us / +2us decision lead: no raise, and every durable stamp is >= the decision clock."""
+    _, _, portfolio, store = runtime(tmp_path)
+    decision_at = NOW + timedelta(microseconds=lead_us)
+    store.clock = lambda: NOW  # the store's physical clock has NOT advanced with the tick
+
+    assert publish_at(store, portfolio, decision_at) is not None
+
+    with read_only_exposure_connection(store.path) as c:
+        row = c.execute("SELECT * FROM exposure_targets_v1 ORDER BY decision_revision DESC LIMIT 1").fetchone()
+    # The ROW floors at the decision it records; it never predates its own evidence...
+    assert row["written_at"] >= decision_at.timestamp()
+    assert row["visible_at"] >= row["written_at"]
+    # ...while the FENCE keeps the raw physical observation (not the floored event time).
+    with read_only_exposure_connection(store.path) as c:
+        fence = c.execute("SELECT last_observed FROM visibility_clocks_v1 WHERE scope='exposure_targets'").fetchone()
+    assert fence[0] == NOW.timestamp()
+    # The floored revision is readable at the decision coordinate that produced it.
+    assert store.latest(decision_at=decision_at) is not None
+
+
+def test_publication_still_fails_closed_when_the_clock_skew_exceeds_the_tiebreak(tmp_path):
+    """A decision clock 5ms ahead of the store is a real clock fault, not a tie-breaker."""
+    _, _, portfolio, store = runtime(tmp_path)
+    store.clock = lambda: NOW
+    with pytest.raises(ApprovalConflict, match="exposure publication clock precedes its evidence"):
+        publish_at(store, portfolio, NOW + timedelta(milliseconds=5))
+
+
+def test_a_legacy_parent_is_recorded_once_as_a_durable_disposition(tmp_path):
+    """The pre-ledger parent leaves ONE durable ``legacy_unattributed`` row (U0-b item D).
+
+    The hot-fixes keep a layer-less parent in the book (inventory-only) and skip its campaign plans
+    before the joint allocation. This records WHY it carries no campaign, once, so "outside the
+    campaign lane" is durable evidence the desk/ledger can read rather than a WARNING in a log that
+    rotates. A receipt, not a migration: no root, budget, quantity or position identity is created
+    or rewritten (04_scenario/plan.md DX04 — "미이관 legacy 행은 ``trade_campaign_id=None,
+    provenance=legacy_unattributed``", retroactive grouping only against a proven relationship).
+    The end-to-end wiring through a real manage tick is locked in
+    ``tests/auto_trade/app/test_manage_campaign_execution.py``.
+    """
+    from auto_trade.infra.exposure_targets import record_legacy_parent
+    path, _, portfolio, store = runtime(tmp_path)
+    legacy = portfolio.positions[1]
+
+    assert record_legacy_parent(path, position_id=legacy.position_id, symbol=legacy.symbol,
+                                side=legacy.side.value, position_version=legacy.position_version,
+                                as_of=NOW) is True
+
+    recorded = store.legacy_parents()
+    assert [row["parent_position_id"] for row in recorded] == [legacy.position_id]
+    assert recorded[0]["provenance"] == "legacy_unattributed"
+    assert recorded[0]["symbol"] == legacy.symbol
+    assert recorded[0]["position_version"] == legacy.position_version
+
+    # Idempotent: a later observation of the same parent adds no row and rewrites nothing.
+    assert record_legacy_parent(path, position_id=legacy.position_id, symbol=legacy.symbol,
+                                side=legacy.side.value, position_version=legacy.position_version,
+                                as_of=NOW + timedelta(minutes=5)) is False
+    assert store.legacy_parents() == recorded
+
+
+def test_a_legacy_parents_working_order_still_counts_as_pending_exposure(tmp_path):
+    """The residual is ACCUMULATED, not merely resolvable (astra REFUTE S1).
+
+    ``test_legacy_parent_working_add_residual_is_kept_on_the_parent`` above proves
+    ``_legacy_parent_of`` finds the owner; this one drives the real ``_owners`` and asserts the
+    quantity actually lands on that owner's I — the behaviour whose absence understated exposure.
+    """
+    from auto_trade.infra.effect_store import position_identity
+    from auto_trade.infra.exposure_targets import _owners
+    path, _, portfolio, store = runtime(tmp_path)
+    parent = position_identity("scenario-legacy", "leg1", "BTCUSDT", "long")
+    book = {
+        "portfolio_version": portfolio.version, "kill_epoch": 4, "kill_entries": (),
+        "positions": [dict(position_id=parent, symbol="BTCUSDT", side="long",
+                           quantity=.4, position_version=7)],
+        "reservations": [],
+        "orders": [dict(client_order_id="legacy-working", action="entry", symbol="BTCUSDT",
+                        position_side="long", scenario_id="scenario-legacy", leg_id="leg1",
+                        requested_quantity=.5, cumulative_filled_quantity=.1,
+                        reservation_id="res-legacy")],
+    }
+    with connect(path) as c:
+        owners = {o["parent_position_id"]: o for o in _owners(c, book)}
+
+    assert owners[parent]["campaign_id"] is None  # pre-ledger: no campaign row exists for it
+    assert owners[parent]["filled_quantity"] == pytest.approx(.4)
+    assert owners[parent]["pending_increase_quantity"] == pytest.approx(.4)  # .5 requested - .1 filled

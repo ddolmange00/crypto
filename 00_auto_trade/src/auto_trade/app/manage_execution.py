@@ -1728,12 +1728,29 @@ class ManageExecutionPipeline:
             if not self._effect_store.parent_has_campaign_layers(self._position_id(p.position))
         }
         if legacy_ids:
+            by_position = {self._position_id(p.position): p.position for p in plans}
             for pid in sorted(legacy_ids - self._legacy_uncampaigned_logged):
                 self._legacy_uncampaigned_logged.add(pid)
                 logger.warning(
                     "campaign batch: legacy uncampaigned parent skipped (no inventory layer rows; "
                     "protection/exit paths unaffected) position=%s", pid,
                 )
+                # The WARNING is one line in a log that rotates; the disposition is a fact the desk
+                # and the ledger must still be able to read tomorrow. Written HERE because this is
+                # where the skip is decided — a legacy-only tick never reaches an exposure capture.
+                # Fail-soft: an audit receipt must never break a manage tick.
+                try:
+                    from auto_trade.infra.exposure_targets import record_legacy_parent
+
+                    position = by_position[pid]
+                    record_legacy_parent(
+                        self._effect_store.capture_source_path, position_id=pid,
+                        symbol=position.symbol, side=position.position_side.value,
+                        position_version=position.position_version, as_of=normal_at,
+                    )
+                except Exception:  # noqa: BLE001 — observation only, never blocks management
+                    logger.warning("legacy uncampaigned disposition not recorded position=%s",
+                                   pid, exc_info=True)
             plans = tuple(p for p in plans if self._position_id(p.position) not in legacy_ids)
             if not plans:
                 return totals

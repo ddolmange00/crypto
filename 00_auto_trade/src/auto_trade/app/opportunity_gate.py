@@ -40,6 +40,10 @@ from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
 from auto_trade.infra.trade_campaign_ledger import campaign_identity as _campaign_identity
 from auto_trade.infra.exposure_targets import ExposureReleaseRequest
+from auto_trade.infra.visibility_clock import (
+    CLOCK_TIEBREAK_TOLERANCE_SECONDS,
+    clock_trails_evidence,
+)
 from auto_trade.entry.execution_policy import entry_region_verdict
 from auto_trade.observe.market_view import (
     SHARED_MARKET_VIEW_HOLDER,
@@ -149,7 +153,9 @@ DEFAULT_MARKET_VIEW_MAX_AGE = timedelta(seconds=3 * DEFAULT_SCAN_INTERVAL_SECOND
 #: allocation is refused as a clock fault. The tick clock adds a +1µs tie-breaker per tick when the
 #: injected clock stands still (``ticks._monotonic_now``); anything beyond a millisecond is not
 #: bookkeeping but a genuine skew and stays fail-closed.
-MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE = timedelta(milliseconds=1)
+MANAGEMENT_ALLOCATION_CLOCK_TIEBREAK_TOLERANCE = timedelta(
+    seconds=CLOCK_TIEBREAK_TOLERANCE_SECONDS
+)
 
 
 def _intent_risk_unit_fraction(intent: "EntryIntent") -> float:
@@ -942,7 +948,16 @@ class ArbiterOpportunityGate:
         targets = self._publish_exposure_targets(allocation, priced, portfolio, outstanding, as_of, selected,
             management_requests=management_requests, prepared_basis=basis, valuation_prices=prices)
         decision_at = self._exposure_targets_store.clock()
-        if decision_at < as_of or (targets is not None and self._exposure_targets_store.latest(decision_at=decision_at) != targets):
+        # Same sub-tick tie-break as the guard at the head of this solve: ``as_of`` carries the
+        # tick's +1us monotonic tie-breaker, so this later sample legitimately trails it by
+        # microseconds on a stepped clock. Floor the decision coordinate at the evidence it
+        # decides on (never earlier); only a trail past the tolerance is a real clock fault.
+        if decision_at < as_of:
+            if decision_at.tzinfo is None or clock_trails_evidence(
+                    decision_at.timestamp(), as_of.timestamp()):
+                raise ApprovalConflict("management target is not visible at the actual decision clock")
+            decision_at = as_of
+        if targets is not None and self._exposure_targets_store.latest(decision_at=decision_at) != targets:
             raise ApprovalConflict("management target is not visible at the actual decision clock")
         if any(decision_at >= min(r.intent.expires_at, r.edge.expires_at, r.feasibility.expires_at) for r in by_key.values()):
             raise ApprovalConflict("management allocation evidence expired before decision")

@@ -23,6 +23,7 @@ from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
 from auto_trade.execute.approval import ApprovalConflict
 from auto_trade.execute.models import OrderAction, OrderKind, build_reduce_order
 from auto_trade.execute.queue_model import PassiveTapeState
+from auto_trade.infra.exposure_targets import ExposureTargetsStore
 from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal
 from auto_trade.infra.effect_store import EffectState
 from auto_trade.manage.intent import build_reduce_directive, build_tighten_directive
@@ -1555,3 +1556,46 @@ def test_recovery_failure_cannot_precede_or_erase_actual_urgent_full_close(campa
     projection = effects.read_projection(trace.client_order_id)
     assert projection.status is ExecutionStatus.FILLED
     assert projection.cumulative_filled_quantity == before.open_quantity
+
+
+def test_a_legacy_parent_without_a_campaign_row_manages_without_per_tick_errors(campaign):
+    """포지션은 살아 있는데 캠페인 귀속만 없는 부모(캠페인 원장 이전 생성) — 틱마다 터지지 않는다.
+
+    실사고(2026-09-12 라이브): 09-11/12 에 열린 두 포지션은 캠페인 원장이 생기기 전에 태어나
+    ``trade_campaigns_v1``/``inventory_layers_v1`` 에 행이 없다. ``_owners`` 가 그 부모를
+    "missing or ambiguous" 로 즉시 거절해 **5초마다** `('campaign_batch', 'ApprovalConflict:
+    exposure parent campaign is missing or ambiguous')` 가 찍혔고(하루 ~17k 줄), 그 배치에 든
+    **다른 모든 포지션의 캠페인 레인까지** 함께 막혔다.
+
+    설계 판정(`01_flow_V3/04_scenario/plan.md` DX04): "미이관 legacy 행은
+    ``trade_campaign_id=None, provenance=legacy_unattributed`` 로 표시한다. 소급 grouping 은
+    원래 관계를 증명할 때만 별도 migration receipt 로 남긴다" + "기존 position identity 불변".
+    따라서 합성 루트를 만들어 붙이지 않는다(thesis_root_id·초기 리스크 예산을 지어내는 것이다) —
+    캠페인 레인이 소유하지 않는 부모로 두고, 그 사실을 **한 번만** durable 하게 적는다.
+    """
+    harness = campaign
+    path = harness.assembled.effect_store.capture_source_path
+    with sqlite3.connect(path) as connection:
+        parents = [row[0] for row in connection.execute(
+            "SELECT DISTINCT parent_position_id FROM inventory_layers_v1")]
+        assert parents, "fixture must start campaign-attributed"
+        connection.execute("DELETE FROM inventory_layers_v1")
+        connection.execute("DELETE FROM trade_campaigns_v1")
+        # 체결은 그대로 남는다: 사라진 것은 귀속뿐이다.
+        assert connection.execute("SELECT COUNT(*) FROM shadow_account_fills").fetchone()[0] > 0
+
+    report = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+
+    assert report.open_positions == 1
+    assert report.position_errors == (), report.position_errors
+
+    store = ExposureTargetsStore(path, clock=harness.assembled.ticks._exchange_clock.now)
+    recorded = store.legacy_parents()
+    assert [row["parent_position_id"] for row in recorded] == parents
+    assert recorded[0]["provenance"] == "legacy_unattributed"
+
+    # 멱등: 다음 틱들은 같은 부모를 다시 관측해도 행을 늘리지 않는다.
+    for _ in range(2):
+        again = harness.pipeline.run_once(harness.assembled.ticks._exchange_clock.now())
+        assert again.position_errors == (), again.position_errors
+    assert store.legacy_parents() == recorded

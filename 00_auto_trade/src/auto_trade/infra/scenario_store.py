@@ -1274,6 +1274,13 @@ class SqliteScenarioStore:
         if not connection.in_transaction:
             raise RuntimeError("leg runtime receipt requires its source write transaction")
         encoded = serialize_runtime(runtime)
+        # consumer: none yet — the intended consumer is the U1 terminal-rung resume gate in the
+        # campaign ADD-origin lane, which must refuse to resume a terminal rung (and preserve its
+        # origin) when this receipt is legacy/missing/unsealed (01_flow_V3/04_scenario/plan.md
+        # "2026-09-11 DX03": "U1 reader는 이 경우 terminal rung 재개를 거부하고 origin을 보존한다",
+        # ownership split "W가 source/tests, B가 U1 소비자를 소유한다"). Until that lane reads it
+        # through ``read_leg_runtime_receipt``, this table is producer-only by design — do not wire
+        # a substitute consumer, which would fix the reader's contract to the wrong call site.
         prior = connection.execute(
             "SELECT runtime_json FROM scenario_leg_runtime_receipts_v1 "
             "WHERE scenario_id=? AND leg_id=? AND revision=?",

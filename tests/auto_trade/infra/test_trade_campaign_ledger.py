@@ -1700,3 +1700,25 @@ def test_selected_origin_layer_keeps_parent_average_cost_and_recovers_selection(
     funded_risk = sum(item["funded_initial_risk_cash"] for item in after["layers"])
     allocated_risk = sum(item["allocated_initial_risk_cash"] for item in after["layers"])
     assert sum(item["remaining_initial_risk_cash"] for item in after["layers"]) == pytest.approx(funded_risk - allocated_risk)
+
+
+def test_add_origin_disposition_still_refuses_a_store_clock_skew_past_the_tiebreak(add_origin_source):
+    """A store clock 5ms behind its own decision coordinate is a clock fault — fail closed.
+
+    ``record_add_disposition`` samples the store clock as its own read cutoff while every row it
+    validates (the journal revision, the published exposure target) is stamped at the decision
+    coordinate the tick produced, so the two can differ. Within the tick clock's monotonic
+    tie-break that difference is bookkeeping and ``_dispatch_selection`` accepts it (covered where
+    the tie can actually be built: the journal commit/seal ties in
+    ``test_campaign_management_journal.py`` and the end-to-end replay, whose manage tick carries a
+    +2us decision lead). Past the tolerance it must still refuse — that is this test.
+
+    A larger trail cannot be built by rewinding this store's clock instead: the durable visibility
+    FENCE (``infra/visibility_clock.attest_visibility_clock``) rejects any observation below its
+    recorded high-water mark, which is the separate guard against an actually regressing clock.
+    """
+    state = add_origin_source
+    skewed = _dispatch_now(state) - timedelta(milliseconds=5)
+    journal = CampaignManagementJournal(state.path, clock=Clock(skewed))
+    with pytest.raises(ApprovalConflict, match="campaign_dispatch_decision_unavailable"):
+        journal.record_add_disposition(state.ref, reason="final_risk_denied")
