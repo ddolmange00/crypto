@@ -249,3 +249,8 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - **재기동 15:31:07**(런처 PID 32520 / 봇 PID 54736), 데스크 동시 재기동(200). 150초 사후 검증: `scans=5 errors=0 tracebacks=0 conflicts=0 manage_timeouts=0` · 경고 = 부팅 MarkUnavailable 2, 첫 동기화 중 `slow candle history` 3~4(0.7s, 백필 쓰기 경합·이후 0) · legacy 부모 skip 1. cash 관측 5,626행·최신 06:35Z(경로 정상). `liquidation_prints_v1` 테이블 생성(0행 — forceOrder 이벤트 대기) · `liquidation_estimates_v1` 25행(5심볼×5스캔, 평가 0 — 지평 미도래) · `candle_history.sqlite3` 8.5MB→백필 진행.
 - **백필 실측(BTCUSDT, 6분 만에 전 TF 완료)**: 1m 3,032(목표 3,030) · 3m 2,551 · 5m 3,030 · 15m 3,030 · 1h 2,310 · 4h 2,340, gap 0, `backfill_complete=1` 전 TF. 백필 lane 15s/틱 3요청, 총 요청 수십 회.
 - **U9-b2 병합**: `app/scan.py` 충돌(import) 양측 보존 + 이음새 구현 — 저장소가 있으면 `self._fetch_limits = _derive_policy_window_bars + margin`(무상한; 콜드 sync 는 `SYNC_MAX_LIMIT=1500` 자체 상한, 부족은 소비자가 기록), 저장소 없으면 REST 상한 `_derive_fetch_limits`. 메인 대상 묶음(observe·levels·manage·strategy·scan·bootstrap·replay dataset·candle store·desk) `4638 passed in 163.17s`. replay 궤적 3건 + S06 실행 중.
+
+### 4.25 U9-b2 착륙 · 전체 회귀 #3 가동 (15:5x KST)
+- U9-b2 메인 replay 확인: 궤적 3건 + S06 2건 `5 passed, 88 deselected in 633.30s` → **커밋 `0bea3831`**(36파일 +1,555/−274 + lead 이음새). 이로써 대표님 09:3x 지시(14봉 빗각 퇴출·TF 별 지평·전수 교정·수백~수천 봉)의 엔진 측이 코드에 들어갔다 — 라이브 반영은 재기동 #2 후.
+- 회귀 #3 가동 15:53:11 KST(base 0bea3831, 5 샤드 BelowNormal). green → `./ctl bot restart` + 데스크 재기동 → 사후 검증(정책 창 서빙: `insufficient_history` 사유가 L 까지 0 인지, frame_id/evidence 재키잉 후 시나리오 재생성, LevelBook 1m 진입, 열린 BTCUSDT short 의 구조 앵커 변화, manage 틱 시간).
+- 데스크 실화면(재기동 #1 후): 관찰 15m 차트 헤더 "2022봉(기본 시야 150봉)", 회귀 도면 S/M/L 3개 렌더(API: 15m L 3주/2016봉, 1m L 2일/2880봉, 4h L 60일/360봉, `drawings_reason=None`, `chart_cutoff.source=candle_history`).
