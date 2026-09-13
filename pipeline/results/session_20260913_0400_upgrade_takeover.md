@@ -194,3 +194,11 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - **전체 회귀 가동 13:14:22 KST**(5 프로세스 BelowNormal, 로그 `C:/pt/reg{A..E}.log`; 모니터 2개: 샤드 요약행·봇 kill 신호). 회귀 green 이면 `./ctl bot restart`(U4·U0-b·F1·F4 라이브 반영) + 데스크 재기동.
 - 라이브 calibration 레인: 재기동 후 오류 0(5분 주기 fold 정상) — A2 #10 "v1 store brick" 은 라이브에서 미발현(F1 마이그레이션은 예방).
 - U5(추정 청산 분포) 워커 디스패치(base 93e15fe2). A4 astra 검수(U9-a 회귀/정책 + F4 가중치) 브리프 작성.
+
+### 4.17 astra A4 검수(U9-a·F4) 수신 · 처분 (13:5x KST)
+- 산출 `research/A4_code_review_astra_xhigh.md`(14.4 KB), 판정 = U9-a fix-then-apply · F4 fix-then-apply. 순수 함수 56 테스트·차트 하니스 61/61 통과 실측.
+- **S0 #1 accepted → lead 즉시 수정**: Desk 파서 `closed = close_ms <= fetched_at_ms` 인데 `CandleBar.close_time = close_ms+1ms`(exclusive) → 취득 시각과 같은 ms 에 "닫힘" 판정된 봉(마지막 1ms 미종결)이 회귀·피벗 입력에 들어감. 수정 = strict `<` + ±1ms 경계 테스트. (표시 전용, 엔진 capture 는 별도 경계.)
+- **S0 #2 accepted(정상 생산자 도달성 미확인) → F4b**: `record_hypotheses` 가 `created_at` 만 검사 — 미래 `entry.at`/`last_update_at` 행이 저장·소비될 수 있음(hand-built 반례). 쓰기 검증 + reducer 거부 + 시계 역행 가드.
+- S1 #3 reaper 가 보존기간 내 과거 조회의 기준 행 삭제 → F4b(기간 시작 이전 최신 행 + 미봉인 시 최신 visible 행 보존). S1 #4 pre-F4 reader 가 F4 행(`evidence_gate`) 을 TypeError → F4b 판정(동시 배포 계약 명문화 vs 선언적 forward-compat). S1 #5 cap 도달 시 gate-only 증가가 durable 아님(기본 113<128 미발현) → F4b(gate 델타를 digest 에). `WEIGHT_POLICY_VERSION` v1 유지 문제 → F4b bump.
+- S2 #6 3m 표시창 480 = 진행봉 포함 시 479 확정봉 → M 부족 → lead 즉시 481 + U9-b1 계약("확정봉 + 진행봉 여유"). S2 #7 `window_bars` vs `bars_in` 비정수 지평 계약 → U9-b2 통지. S2 #8 캔버스 fallback 라벨 미표시 → U8. `policy_digest` 가 K_UI/HAC 미포함 → U9-b2 통지(회귀 구현 버전 결합). retention 표: 1m/3m 이 L+warm-up 150봉 부족 → U9-b1 통지(백필 목표 = retention + warm-up).
+- rejected(확인): OLS/HAC 공식·NumPy 대조 t=1.8023 일치 · resolve 하한 방향 · 피벗 k 지연 · 새 종결봉 영구 차단 없음 · 11필드 carry · 실제 5창 producer ±0.75 cap.
