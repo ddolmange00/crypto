@@ -661,7 +661,9 @@ def test_observe_extras_wires_public_live_inputs_not_old_reader_funding(monkeypa
     assert result["direction"]["bot_regime_context"] == "횡보"
     # 차트 평면도 같은 payload 로 도달한다 — 빗각·표시 시각 기준이 조용히 빠지지 않게 잠근다.
     assert isinstance(result["drawings"], list) and result["drawings_reason"] is None
-    assert set(result["chart_cutoff"]) == {"tf", "fetched_at", "last_closed_close_ms"}
+    # U9-b1: the cutoff also carries the candle-store provenance (source / stored_bars / revision digest /
+    # store_received_at / forming_bar / reason). The three display coordinates must never disappear.
+    assert {"tf", "fetched_at", "last_closed_close_ms"} <= set(result["chart_cutoff"])
     assert result["chart_cutoff"]["tf"] == result["chart_tf"]
     assert all(set(row) <= {"t", "o", "h", "l", "c", "v"} for row in result["candles"])
 

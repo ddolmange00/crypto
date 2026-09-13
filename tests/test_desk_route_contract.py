@@ -125,6 +125,9 @@ def contract_server(monkeypatch, tmp_path):
     }, "decision": {
         "schema": "desk_market_decision.v1", "symbol": "BTCUSDT", "status": "missing",
         "market_state": None, "hypotheses": [], "timeline": [],
+    }, "liquidation_estimate": {  # U5: fillWatch reads j.liquidation_estimate (assumption list + scorecard)
+        "schema": "desk_liquidation_estimate.v1", "symbol": "BTCUSDT", "available": False,
+        "reason": "liquidation_estimate_history_not_recorded",
     }})
     monkeypatch.setattr(desk_data, "order_book_payload", lambda _symbol: {"available": True})
     monkeypatch.setattr(desk_data, "market_view_for_symbol", lambda _symbol: {"available": True})
