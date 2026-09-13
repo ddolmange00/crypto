@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.models import CandleBar, MarketRegime
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.scenario.registry import BlueprintRegistry
@@ -19,6 +20,13 @@ from auto_trade.weapons.C2_bear_continuation_swing.detectors import (
 from auto_trade.weapons.C2_bear_continuation_swing.manifest import WEAPON
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
 from tests.auto_trade.strategy.warmup_support import prepend_flat_history
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 def _bars(closes, highs=None, lows=None, volumes=None):
@@ -233,7 +241,7 @@ def test_c2_blueprint_revalidates_breakdown_and_uses_retest_only_entry() -> None
         _book(),
         snapshot,
         BlueprintRegistry((WEAPON.blueprint,)),
-    )
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate is not None
@@ -265,7 +273,7 @@ def test_c2_blueprint_rejects_levelbook_structure_beyond_measured_cap() -> None:
         book,
         snapshot,
         BlueprintRegistry((WEAPON.blueprint,)),
-    )
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.REJECT
     assert result.code == "pattern_target_missing"
@@ -282,7 +290,7 @@ def test_c2_long_blueprint_has_mirrored_stop_target_and_trigger_geometry() -> No
         _book(),
         snapshot,
         BlueprintRegistry((WEAPON.blueprint,)),
-    )
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate is not None
@@ -313,7 +321,7 @@ def test_c2_long_opinion_rejects_a_short_only_pattern_subtype() -> None:
         _book(),
         _snapshot(regime=MarketRegime.TREND, m15=series),
         BlueprintRegistry((WEAPON.blueprint,)),
-    )
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.REJECT
     assert result.code == "pattern_subtype_unsupported"

@@ -286,7 +286,14 @@ class SatisfiableAnchorBlueprint(ScenarioBlueprint):
             leg_id="leg-1",
             role=LegRole.LEG1,
             anchor_id="poc-anchor",
-            band=PriceBand(low=63000.0, high=64000.0, reference=63500.0),
+            # U13: 좌표를 합성 테이프의 실제 스케일에 맞춘다. 구 판은 진입 [63000, 64000] ·
+            # 스톱 62000 = **3.1% 스톱**(합성 15m/1h ATR 의 15 배)이라 어떤 무기도 내지 않는
+            # 기하였고, 구조-스탑 관문이 붙자 그 비현실성이 ``stop_beyond_reach`` 로 드러났다.
+            # 이제 진입은 테이프 바로 위, 스톱은 0.3%(~1.5 ATR)이며 sine 테이프의 확정 피벗이
+            # 그 아래를 받친다 — e2e 가 **프로덕션 경로 전부**(U13 + U12 포함)를 지난다.
+            band=PriceBand(
+                low=BASE_PRICE * 0.9995, high=BASE_PRICE, reference=BASE_PRICE * 0.9995
+            ),
             trigger=TriggerSpec(
                 event="reclaim", confirmation="close", max_wait_seconds=3600
             ),
@@ -309,7 +316,7 @@ class SatisfiableAnchorBlueprint(ScenarioBlueprint):
             legs=(leg,),
             invalidation=InvalidationSpec(
                 anchor_id="poc-anchor",
-                boundary=62000.0,
+                boundary=BASE_PRICE * 0.997,
                 observation_rule="close_below",
                 noise_buffer=10.0,
             ),
@@ -318,7 +325,11 @@ class SatisfiableAnchorBlueprint(ScenarioBlueprint):
                     TargetSpec(
                         target_id="t1",
                         anchor_id="target-anchor",
-                        band=PriceBand(low=66000.0, high=67000.0, reference=66500.0),
+                        band=PriceBand(
+                            low=BASE_PRICE * 1.010,
+                            high=BASE_PRICE * 1.012,
+                            reference=BASE_PRICE * 1.011,
+                        ),
                         exit_frac=1.0,
                     ),
                 ),

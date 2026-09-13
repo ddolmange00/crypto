@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.trigger import new_closed_reclaim_evaluator
 from auto_trade.entry.watcher import WatchAction, watch_leg
@@ -39,6 +40,23 @@ from tests.auto_trade.weapon_fixtures import (
     all_blueprints,
     all_detectors,
     assembly,
+)
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
+
+
+# U12b: 이 파일의 주제는 **무기 기하**(스톱/목표/앵커)이지 진입 위치 게이트가 아니다.
+# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 인정하는
+# 미산출 기하) 상대 runway 하한과 최소-스톱 하한이 늘 물린다. 게이트 거동은
+# ``tests/auto_trade/scenario/test_structure_location_gate.py`` 가 실좌표로 검증한다 —
+# 여기서는 선언적으로 끄고 기하만 본다(조용한 우회가 아니라 선언된 비활성).
+_GEOMETRY_ONLY_GATE = StructureLocationPolicy(
+    room_floor_multiple=0.0, min_stop_floor_multiple=0.0
 )
 
 
@@ -160,7 +178,9 @@ def test_bs_4500_contract_reaches_fourth_subsequent_m15_close(
     # 고정 책에서는 resistances 에 남아 blueprint 가 영영 못 찾는다(2026-08-10 라이브 0건의 자리).
     # 마크가 레벨 구간 안에 있는 S 계열은 같은 파티션이 나와 거동이 바뀌지 않는다.
     materialized = materialize_scenario(
-        opinion, _book_at_mark(source), source, all_blueprints()
+        opinion, _book_at_mark(source), source, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
+        structure_policy=_GEOMETRY_ONLY_GATE,
     )
 
     assert materialized.action is MaterializationAction.MATERIALIZED
@@ -366,7 +386,8 @@ def test_l3_watcher_skips_before_target_includes_exact_close_and_expires_exactly
     bars = bars_factory()
     source = _snapshot(regime=MarketRegime.TREND, m15=bars)
     opinion = next(item for item in _evaluate_trendline(bars) if item.side is side)
-    materialized = materialize_scenario(opinion, _book(), source, all_blueprints())
+    materialized = materialize_scenario(opinion, _book(), source, all_blueprints(), stop_policy=_NO_STOP_GATE)
+    materialized = materialize_scenario(opinion, _book(), source, all_blueprints(), structure_policy=_GEOMETRY_ONLY_GATE)
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
     assert scenario is not None
@@ -468,7 +489,7 @@ def test_l1_mark_window_reaches_intent_through_production_assembly(
         source,
         all_blueprints(),
         structure_policy=StructureLocationPolicy(room_floor_multiple=0.0),
-    )
+        stop_policy=_NO_STOP_GATE)
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
     assert scenario is not None

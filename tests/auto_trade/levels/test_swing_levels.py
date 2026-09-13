@@ -209,6 +209,10 @@ def test_gross_mean_excursion_is_still_a_contract_error_not_a_silent_snap(monkey
     from auto_trade.levels import swing as swing_module
 
     candles = _resistance_touch_series((BASE, BASE + 20.0, BASE + 10.0))
+    # U12b: 피벗 사실은 확정봉 창 단위로 메모된다(``swing._swing_levels_cached``). 내부를
+    # 바꿔치기하는 fault injection 은 그 메모를 먼저 비워야 실제 몸통에 닿는다 — 안 비우면
+    # 이전 테스트가 남긴 **정상 결과**가 돌아와 이 검사가 조용히 무력해진다.
+    swing_module._swing_levels_cached.cache_clear()
     monkeypatch.setattr(swing_module, "_cluster_price", lambda cluster: BASE + 5_000.0)
 
     with pytest.raises(ValueError, match="low <= price <= high"):

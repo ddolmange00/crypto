@@ -29,6 +29,17 @@ and one derived census scalar:
   MEASURED only — the noise floor VALUE is not touched (07-22 스톱압착 참사의 정당한 수정 — 노브 왕복
   금지, §7.2), and it does NOT raise ``proof_r``: see the F3-1 판정 at :data:`_PROOF_R_MIN`.
 
+  ⚠️ U15 (2026-09-14) CHANGED WHAT ``floor_r > 1`` IMPLIES — the scalar and its VALUE are unchanged,
+  its reading is not. That census entry was right about the arithmetic (live: median 1.04R on the
+  cost half alone, 41/79 entries above 1.0R, and only 2 of 18 give-back losers could reach the line)
+  and the remedy it declined — turning the floor's knob back — stays declined. What U15 did instead
+  is a REFERENCE correction: the cost half exists to guarantee "the exit pays for itself", which is a
+  ``stop vs ENTRY`` property, so it may no longer hold a candidate that is ALREADY at/beyond
+  ``payoff.net_breakeven_price`` on the loss side (``payoff._self_financing_floored_stop``). Break-even
+  is therefore reachable at ``min_stop_atr_mult / kappa`` of R rather than at ``floor_r``; ABOVE that
+  line the full floor still binds, and below it nothing moved. So ``floor_r`` remains the honest census
+  of what the floor costs a position, but it is no longer the "stop advance cannot arm" signal.
+
 IMMUTABILITY (§4.5). A charter is resolved once and never revised: the durable marker mechanism
 writes it COALESCE first-write-wins, so a crash-retry keeps the first value. Adaptation to changing
 conditions is the (later) Outlook's job, not a charter rewrite — otherwise two components decide the

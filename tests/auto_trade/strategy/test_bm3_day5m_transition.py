@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
     CandleBar,
@@ -55,6 +56,13 @@ from tests.auto_trade.weapon_fixtures import (
     all_detectors,
     assembly,
 )
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 # 160 H1 bars: ema() computes on exactly ema_lookback(50) == 150 observations and raises below
@@ -347,7 +355,7 @@ def test_long_opinion_requires_flip_and_volume_and_materializes() -> None:
     }
 
     snapshot = _snapshot_5m(regime=MarketRegime.TRANSITION, m5=_long_m5(), h1=_RISING_H1)
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), stop_policy=_NO_STOP_GATE)
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
     assert candidate.invalidation.boundary == pytest.approx(98.76434264882431)
@@ -367,7 +375,7 @@ def test_weak_volume_flip_abstains() -> None:
 def test_short_blueprint_is_the_geometric_mirror() -> None:
     opinion = _candidate(_opinions(_short_m5(), _FALLING_H1), Side.SHORT)
     snapshot = _snapshot_5m(regime=MarketRegime.TRANSITION, m5=_short_m5(), h1=_FALLING_H1)
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), stop_policy=_NO_STOP_GATE)
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
     assert candidate.invalidation.boundary == pytest.approx(109.5556573511757)

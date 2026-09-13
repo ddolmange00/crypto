@@ -87,6 +87,12 @@ class LevelEvidence:
     #: 않았다"는 실제 판독이다 — 두 상태를 섞지 않는다.
     #: ``touch_count`` 가 있을 때 ``rejection_count <= touch_count`` 가 불변식이다.
     rejection_count: Optional[int] = None
+    #: 마지막 되돌림의 **방향** — ``"up"`` 이면 이 선은 바닥으로 버텼고 ``"down"`` 이면 천장으로
+    #: 버텼다. ``None`` = 그 계보가 세지 않거나 되돌림이 없었다. **마크 기준 role 과 독립**이다
+    #: (U12b, astra S1: 마크 한 틱으로 role 이 뒤집혀 버틴 바닥이 장애물에서 사라졌다).
+    held_direction: Optional[str] = None
+    #: 그 되돌림 **이후** 방향을 깨고 마감한 확정봉이 없는가. ``None`` = 미측정 계보.
+    held_intact: Optional[bool] = None
 
     def __post_init__(self) -> None:
         for name in ("volume_share", "liquidation_density"):
@@ -106,6 +112,11 @@ class LevelEvidence:
             and self.rejection_count > self.touch_count
         ):
             raise ValueError("rejection_count cannot exceed touch_count")
+        if self.held_direction not in (None, "up", "down"):
+            raise ValueError("held_direction must be 'up', 'down' or None")
+        if self.held_intact and self.held_direction is None:
+            # 방향 없는 "버텼다"는 주장할 수 없는 사실이다 — fail-closed.
+            raise ValueError("held_intact requires a held_direction")
         families = frozenset(_non_empty(value, "source family") for value in self.source_families)
         object.__setattr__(self, "source_families", families)
 

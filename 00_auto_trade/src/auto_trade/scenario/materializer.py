@@ -31,6 +31,12 @@ from auto_trade.scenario.structure_location import (
     StructureLocationPolicy,
     assess_structure_location,
 )
+from auto_trade.scenario.geometry_primitives.structural_stop import (
+    DEFAULT_STRUCTURAL_STOP_POLICY,
+    StructuralStopPolicy,
+    apply_structural_stop,
+    resolve_structural_stop,
+)
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
@@ -500,6 +506,7 @@ def materialize_scenario(
     *,
     target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
     structure_policy: StructureLocationPolicy = DEFAULT_STRUCTURE_LOCATION_POLICY,
+    stop_policy: StructuralStopPolicy = DEFAULT_STRUCTURAL_STOP_POLICY,
     strategy_state: StrategyState = StrategyState.ACTIVE,
 ) -> MaterializationResult:
     """의견 하나를 시나리오 후보로 실체화하거나, 왜 못 하는지 typed 코드로 답한다.
@@ -514,6 +521,8 @@ def materialize_scenario(
         raise TypeError("target_policy must be a StructuralTargetPolicy")
     if not isinstance(structure_policy, StructureLocationPolicy):
         raise TypeError("structure_policy must be a StructureLocationPolicy")
+    if not isinstance(stop_policy, StructuralStopPolicy):
+        raise TypeError("stop_policy must be a StructuralStopPolicy")
     if not isinstance(strategy_state, StrategyState):
         raise TypeError("strategy_state must be a StrategyState")
     if opinion.disposition is not OpinionDisposition.CANDIDATE:
@@ -601,6 +610,26 @@ def materialize_scenario(
         )
         blueprint.assert_declared_emissions(candidate)
         validate_scenario_geometry(candidate, target_policy=target_policy)
+        # ── 구조 스탑 + 추격 금지 (U13, 2026-09-14) ─────────────────────────────────────
+        # 무기는 스탑을 **제안**하고 이 관문이 **집행**한다: 받치는 구조 너머로 넓히고,
+        # 노이즈 바닥을 깔고, 그 구조가 손 닿는 거리(K_style × ATR)를 넘으면 거절한다.
+        # 자세한 유도는 ``geometry_primitives/structural_stop`` 모듈 docstring.
+        #
+        # **U12 앞에 있어야 하는 이유**(astra A8 §E): U12 의 ``degenerate_stop`` ·
+        # ``held_counter`` 근접거리 · ``backing_ratio`` 는 전부 **스탑 거리를 자로** 쓰는데
+        # 이 관문이 그 자를 바꾼다. 순서가 뒤집히면 U12 는 **버려진 좌표**를 판정하게 된다.
+        stop_verdict = resolve_structural_stop(
+            candidate, level_book, snapshot, policy=stop_policy
+        )
+        if stop_verdict.reason is not None:
+            raise BlueprintCannotMaterialize(stop_verdict.reason, defer=True)
+        if stop_verdict.widened:
+            candidate = apply_structural_stop(candidate, stop_verdict)
+            # 넓힌 좌표를 **다시** 순서·비용 검사에 태운다. 넓히기는 순서 불변식을 깰 수
+            # 없지만(스탑은 진입에서 멀어지기만 한다), 이 경계의 계약은 "여기를 떠나는 모든
+            # 후보는 **최종** 좌표로 기하 검증을 통과했다"이다 — 검증된 좌표와 실린 좌표가
+            # 다르면 그 검증은 아무것도 보증하지 않는다(§3-O①).
+            validate_scenario_geometry(candidate, target_policy=target_policy)
         # ── 진입 위치 × 구조 정합 (U12, 2026-09-13) ──────────────────────────────────────
         # 바로 위 순서·비용 검사와 **같은 자리**에 두는 이유가 그 함수의 주석 그대로다: 목표를
         # 만드는 경로가 무기마다 다르므로 무기 쪽에 얹으면 다음 무기가 또 우회한다. 이 검사는

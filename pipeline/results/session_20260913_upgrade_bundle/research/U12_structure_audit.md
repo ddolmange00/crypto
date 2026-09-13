@@ -375,3 +375,127 @@ watermark 를 강제).
   (strategy+weapons) · 뮤테이션 6 종 · SOL 사고 건 `held_counter_structure` 로 거절(실좌표).
 * **[남은 위험 요소]** (f)1~7 — 특히 A 의 레짐 게이트(대표님 셋업이 아직 롱으로 안 난다),
   회고의 통계적 비유의성, 모델-독립 감사 미수행, 레짐 편향 가능성.
+
+---
+
+# U12b — astra A8 보완 (2026-09-14)
+
+착륙본 `ff2dc023` 에 대한 모델-독립 검수(astra A8: S0 0 · S1 ×4 · S2 ×3, 착륙 승인 보류)를 받아
+재작업했다. 작업 트리 `.claude/worktrees/agent-U12b`(base `462bba8b`, 커밋 없음) · 패치
+`C:/pt/U12b.patch` · 회고 재현 스크립트 = 같은 폴더 `U12b_retro_repro.py`, 판정표 =
+`C:/pt/U12b_retro.json`.
+
+## U12b-(a) astra findings 처리
+
+| astra | 판정 | 무엇을 고쳤나 | 되돌리면 실패하는 테스트 |
+|---|---|---|---|
+| **S1 role flip** — 마크 한 틱으로 버틴 바닥이 장애물에서 사라진다 | **accepted** | 근거리 레벨이 **자기 극성**을 싣는다: `held_direction`(마지막 되돌림 방향) · `held_at` · `held_intact`(그 뒤 **연속 2봉** 종가 이탈 없음). 게이트는 마크 기반 role 이 아니라 이 극성으로 거리-0 장애물을 자격 심사한다. 자기 앵커 예외는 **id 일치**로만(무관한 구조를 더 이상 지우지 않는다) | `test_mark_tick_cannot_erase_a_held_floor` (SUPPORT/RESISTANCE 양쪽 분류에서 같은 판정) · `test_only_the_candidates_own_anchor_is_exempt_not_any_level_at_distance_zero` |
+| **S1 LEG2/ADD 미판정** | **accepted** | 게이트가 **진입측 레그 전부**(LEG1·LEG2·ADD)를 각자의 기준가로 판정한다. `StructureLocationVerdict.legs` + 실패 레그 `leg_id`. 단 `AT_STRUCTURE` 받침 규칙은 **LEG1 전용**(사다리 rung 은 정의상 구조에서 떨어져 있다) | `test_every_entry_side_leg_is_judged_with_its_own_reference` (astra 좌표 그대로: LEG1 [101,101.1] 통과 · LEG2 [100,100.01] `no_room`) |
+| **S2 최소-스톱이 최대 거리를 본다** | **accepted** | 최소-스톱 검사는 밴드에서 **스톱에 가장 가까운 끝**(LONG `band.low`/SHORT `band.high`)으로 잰다. runway 기준가는 종전대로 최악 체결 | `test_minimum_stop_is_measured_at_the_band_edge_nearest_the_stop` (LONG [100,101]·스톱 99.9999999 → `degenerate_stop`) |
+| **S2 목표 겹침 제외가 과하다** | **accepted** | 제외 조건 = **같은 앵커 id** 또는 **밴드가 목표의 중심을 품음**. 경계 한 점 접촉은 제외하지 않는다 | `test_an_obstacle_that_merely_touches_a_target_band_is_still_an_obstacle` (astra 좌표: 목표 [100.13,100.16] · 장애물 [100.05,100.13] → 여전히 장애물) · 쌍으로 `test_the_target_itself_is_still_excluded_by_identity` |
+| **D runway 하한** | **accepted** | `room_floor = max(손익분기 거리, m × 스톱 거리)`, `m = 1.0  # unverified initial`. 표는 아래 §(d) | `test_relative_runway_floor_is_the_larger_of_cost_and_m_times_stop` |
+| **S2 테스트 정직성** | **accepted** | 합성 3m 테이프로 **실 생산자 → 실 검출기 → 실 경계** 통합 테스트 신설. 근거리 생산을 끄면 LONG 이 사라진다 | `tests/auto_trade/strategy/test_a_pullback_near_setup.py` 4건(특히 `test_without_the_near_producer_the_same_tape_fires_nothing`) · RF3 기본 물질화 뮤테이션은 책에 버틴 바닥을 얹어 **명시적**으로 재작성 |
+| **F 비용** | **accepted** | 피벗 사실을 `(창, TF, 워터마크, config)` 로 메모(`swing._swing_levels_cached`, 256). 마크 기반 역할 분류와 **분리**돼 있어 안전하고, 관리 레인(`manage_execution._level_book`)은 같은 확정봉 창을 넘기므로 **배선 0 줄로** 적중한다 | `test_pivot_facts_are_memoised_per_closed_window` |
+| **A 대표님 롱** | **구현** | §(c) | `test_the_owner_long_fires_and_the_gate_passes_it` |
+| S1 DEFER 미철회 · S1/E fade-at-structure | **다른 슬라이스** | U3d(premise 재검증) · U13(structural stop + reach) 소관 — `backing_ratio` 측정은 U13 이 쓰도록 남겨 둔다 | — |
+
+**"뚫림 = 수용" 정정(U12b 자체 발견)**: 초판의 `held_intact` 는 "되돌림 이후 밴드를 깨고 마감한
+봉이 **하나라도** 있으면 깨진 것"이었다. 그 정의는 대표님 셋업 자체를 불가능하게 만든다 —
+"여러 번 리테스트 → **플러시** → 반등"의 플러시가 한 봉이라도 밴드 밖에 마감하면 선이 죽는다.
+그래서 **연속 2봉**(`_BREAK_ACCEPTANCE_BARS = 2  # unverified initial`)을 수용으로 본다. 레포 안
+선례가 같은 방향이다(`B_breakout_day` 는 돌파를 종가 하나가 아니라 수용된 리테스트로 판정).
+
+## U12b-(c) 대표님 셋업 — 실제로 발화한다
+
+`A_pullback_swing` 에 **근거리 경로**를 얹었다(TREND 경로는 한 줄도 안 바뀐다 — `in_trend` 분기):
+
+* **레짐**: `{TREND, TRANSITION, RANGE}`. 실사고 프레임의 관측 레짐이 transition 이었고 그래서
+  이 무기가 `regime_not_allowed` 로 기권했다.
+* **앵커 자격**: 근거리 수평선이 `held_direction` 이 방향을 받치고 `held_intact` 이며
+  `rejection_count >= 2`(`pullback_near_min_rejections` — 대표님 "여러 번"의 최소 해석).
+* **확인 봉 = 그 레벨 자신의 TF**. 이것이 astra 가 지적한 15m 음봉 문제의 뿌리다 — 3m 창이 만든
+  수평선을 15m 봉(O99.76/C99.50 음봉)으로 확인하면 영원히 발화하지 않는다.
+* **모멘텀 증거**(`required_evidence` 의 TREND_MOMENTUM 을 채운다): 반등 봉이 **직전 봉의
+  고점을 넘어 마감**하고 **몸통 ≥ 0.50 × 범위**(`R_gex_reversal_scalp` 의 반전 판정과 같은
+  자리·같은 값). 캔들 패턴 프리미티브를 쓰지 않은 이유 = 실 테이프의 반등 봉이 해머·인걸핑
+  어느 것도 아니면서 직전 봉 범위를 되찾았기 때문이다.
+* **스톱 = 직전 저점 − 0.25×ATR(그 TF)**(`pullback_near_stop_buffer_atr`, A6 의 같은 자리 값).
+  "직전 저점" = 레벨의 **마지막 터치 이후** 가격이 찍은 극단. 2026-09-05 무기 감사가 A 를 강등한
+  세 사유 중 **"밴드 두께를 스톱으로 씀"의 직접 수리**다.
+* **목표**: 근거리 파티션도 목표 후보에 넣었다 — 넣지 않으면 이 경로는 구조상 물질화될 수
+  없다(머리 위 첫 구조가 대개 같은 저TF 창의 수평선이라 매번 `pullback_geometry_incomplete`).
+
+**합성 재구성 결과**(`test_the_owner_long_fires_and_the_gate_passes_it`, 실 생산자·실 경계):
+바닥 밴드 **[99.50, 99.51]**(터치 4 · 되돌림 4 · 극성 up · intact) → 플러시 저점 **99.38** →
+반등 봉이 직전 봉 고점 돌파. 산출 후보 = **진입 [99.50, 99.51] · 스톱 99.38 − 0.25×ATR3m ·
+목표 100.00**, 그리고 U12b 게이트 **통과**(LEG1 `reason=None`).
+
+**⚠️ 로스터 상태는 그대로 두었다 — 이것은 대표님/lead 판정이다.** `A_pullback_swing` 은
+2026-09-05 무기 감사에서 **`PASSIVE_OBSERVE` 로 강등**됐다(사유 3: ①풀백 정의 부재 ②강도식
+역방향 ③밴드 두께를 스톱으로 씀 — 09-04 실거래 표본 6/6 손실). U12b 는 **①과 ③을 고쳤고**
+(①=다중 리테스트+반등 확인이 곧 풀백 정의, ③=직전 저점 기반 스톱), **②는 손대지 않았다**
+(강도식 변경은 별도 근거가 필요한 전략 변경). 손실 기록으로 강등된 무기를 제가 조용히
+ACTIVE 로 되돌리지 않습니다 — `manifest.SPEC.state` 한 줄이고, 위 테스트는
+`strategy_state=StrategyState.ACTIVE` 를 명시해 메커니즘이 완성됐음을 증명합니다.
+
+## U12b-(d) 회고 — astra D 가 요구한 표 (재현 스크립트 동봉)
+
+종료 포지션 **103 건**(2026-09-02~09-13, 12 무기 혼합). 포지션 R = `learn/attribution` SSOT.
+판정은 프로덕션 `assess_structure_location` 직접 호출.
+
+| 구성 | 걸림 | 걸린 쪽 | 통과 쪽 |
+|---|---|---|---|
+| **A. 근거리 ON (U12b 프로덕션, m=1.0)** | **82/103** | **−0.456R** (승 23) | **−0.021R** (승 9) |
+| B. 근거리 OFF (U12 이전 책) | 63/103 | −0.392R (승 19) | −0.327R (승 13) |
+
+사유별(A): `no_room` 66 · `held_counter_structure` 12 · `no_backing_structure` 4.
+무기별 걸림률: RF3 **17/18** · B_breakout 30/43 · L1 12/14 · A_pullback 4/4 · BM3 5/5 · S_sweep 0/1.
+
+### m 스윕 — **추가로** 거절되는 건수와 그 실현 R
+
+| m | 총 걸림 | 걸린 쪽 | 통과 쪽 | m=0.0 대비 **추가** 거절 |
+|---|---|---|---|---|
+| 0.0 (비용 하한만) | 56 | **−0.517R** (승 12) | −0.188R (승 20) | — |
+| 0.5 | 70 | −0.445R | −0.201R | 14 건 · **−0.158R** (승 7) |
+| **1.0 (shipped)** | **82** | −0.456R | **−0.021R** (승 9) | **26 건 · −0.323R** (승 11) |
+| 1.5 | 88 | −0.425R | −0.027R | 32 건 · −0.263R |
+
+### 통과 건의 runway/R 분포 (m=1.0)
+
+n=18 · min **1.01** · p25 1.38 · 중앙 **1.80** · p75 2.33 · max 14.12 · (장애물 미발견 통과 3 건)
+
+### 이 표의 정직한 읽기 — **상대 항의 가치는 이 표본에서 입증되지 않았다**
+
+전체 표본 평균은 −0.367R 이다. m=1.0 이 m=0.0 대비 **추가로** 거절하는 26 건의 평균은
+**−0.323R** 로 **표본 평균과 사실상 같다** — 즉 그 26 건은 "특별히 나쁜 트레이드"가 아니다.
+분리의 날은 오히려 m=0.0 에서 가장 예리하다(걸린 −0.517 vs 통과 −0.188). m=1.0 이 개선하는 것은
+**통과 집단의 평균**(−0.188 → −0.021)이고, 그 대가가 **거절률 54% → 80%** 다.
+
+지시대로 `m = 1.0` 을 싣되 **효과를 주장하지 않는다.** `ROOM_FLOOR_MULTIPLE` 은 한 줄 다이얼이고,
+위 표가 그 판정의 재료 전부다. 남는 제약은 astra §G 그대로다: in-sample · 임계를 같은 표본에서
+스윕 · 종료 포지션만(생존 편향) · 거절된 거래가 사라지면 이후 자본·기회·ADD·청산 경로가 달라짐.
+**SOL 사고 건은 `held_counter_structure`(room 0.0, held 1)로 거절된다.**
+
+## U12b-(e) 검증
+
+```
+tests/auto_trade/levels + scenario + strategy + weapons  →  1273 passed in 14.95s
+tests/auto_trade/strategy/test_a_pullback_near_setup.py  →  4 passed (신규, 실 생산자→실 경계)
+tests/auto_trade/scenario/test_structure_location_gate.py → 36 passed (신규 12 건 포함)
+```
+replay 미실행(오라클 무변경). 변경 파일을 태우지 않는 모듈은 돌리지 않았다.
+
+## U12b-(f) 남은 것 / 대표님·lead 판정
+
+1. **`A_pullback_swing` 로스터 상태** — 메커니즘은 완성·검증됐고 `state` 한 줄만 남았다.
+   강등 사유 ②(강도식 역방향)는 미수리. **제가 자판하지 않습니다.**
+2. **거절률 80%** — m=1.0 의 운영 결과다. 위 표가 판정 재료이고 되돌리기는 한 줄이다.
+3. **ADD rung 의 자체 R** — 최소-스톱 검사에서 ADD 를 제외했다(사다리 rung 은 설계상 스톱
+   바로 위). "rung 자신의 R 이 작으면 그 rung 수량이 커진다"는 **06 ADD 사이징 소관**이고
+   이 슬라이스의 경계(`risk/**` 금지) 밖이다.
+4. **`degenerate_stop` 의 새 거절 클래스** — 밴드가 넓고 스톱이 ATR 배수인 무기(RF 계열)는
+   밴드 끝 체결의 R 이 손익분기 안쪽일 수 있다. SOL 후보도 그 조건에 해당한다(min_stop 0.043
+   vs 0.119). 회고 m=1.0 구성에서는 구조 사유가 먼저 걸려 이 코드로 남은 건수가 0 이지만,
+   구조가 깨끗한 프레임에서는 이 사유로 거절된다 — **무기 기하(밴드 폭 vs 스톱)의 결함**이고
+   그 수리는 무기별 슬라이스다.
+5. **모델-독립 재검수(A8b)** — 전략 변경(레짐 확대·새 진입 경로)이므로 lead 가 astra 에 재발송.

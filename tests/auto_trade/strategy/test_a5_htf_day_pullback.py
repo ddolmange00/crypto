@@ -12,6 +12,7 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.models import MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.scenario.models import LegRole
@@ -37,6 +38,13 @@ from tests.auto_trade.weapon_fixtures import (
     all_detectors,
     assembly,
 )
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 # EMA warm-up contract (strategy/primitives.py:94): an EMA is computed on exactly
@@ -236,7 +244,7 @@ def test_stale_frame_fails_closed() -> None:
 def test_long_blueprint_targets_the_nearest_structure_above_entry() -> None:
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=_long_m15(), h1=_RISING_H1)
     opinion = _candidate(_opinions(_long_m15(), _RISING_H1), Side.LONG)
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
@@ -258,7 +266,7 @@ def test_long_blueprint_targets_the_nearest_structure_above_entry() -> None:
 def test_short_blueprint_is_the_geometric_mirror() -> None:
     snapshot = _snapshot(regime=MarketRegime.TREND, m15=_short_m15(), h1=_FALLING_H1)
     opinion = _candidate(_opinions(_short_m15(), _FALLING_H1), Side.SHORT)
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate

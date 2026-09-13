@@ -24,11 +24,13 @@ from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
 from auto_trade.weapons.B_breakout_day.blueprint import BreakoutDayBlueprint
 from auto_trade.weapons.S_sweep_reversal_swing.blueprint import SweepReversalSwingBlueprint
+from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import (
     PASSIVE_OBSERVE_CODE,
     MaterializationAction,
     materialize_scenario,
 )
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 from auto_trade.scenario.registry import BlueprintRegistry
 from auto_trade.strategy.models import (
@@ -40,6 +42,27 @@ from auto_trade.strategy.models import (
 )
 from auto_trade.strategy.spec import StrategyState
 from tests.auto_trade.weapon_fixtures import repartition_by_mark
+
+
+#: 이 파일의 픽스처 스냅샷은 **캔들을 싣지 않는다**(``candles={}``) — U13 구조-스탑 관문은
+#: 트리거 TF ATR 이라는 자가 없으면 ``structural_stop:no_atr`` 로 DEFER 한다. 이 파일이 검증
+#: 하는 것은 물질화 경계의 *다른* 계약들(오버레이·정체성·목표 정책·로스터 상태)이므로 그
+#: 관문을 **명시적으로** 끈 채 읽는다(U12 게이트를 끄는 ``_NO_STRUCTURE_GATE`` 와 같은
+#: 규율 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다).
+#: 관문 자체의 계약은 ``tests/auto_trade/scenario/test_structural_stop_gate.py`` 가 잠근다.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
+_materialize_scenario = materialize_scenario
+
+
+def materialize_scenario(*args, **kwargs):  # noqa: F811 - 위 주석의 명시적 비활성 래퍼
+    kwargs.setdefault("stop_policy", _NO_STOP_GATE)
+    return _materialize_scenario(*args, **kwargs)
+# U12b: 이 파일의 두 테스트는 **앵커/목표 선택**이 주제이지 진입 위치 게이트가 아니다.
+# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 인정하는
+# 미산출 기하) 상대 runway 하한(m x 스톱 거리)이 늘 물린다. 게이트 거동은
+# ``test_structure_location_gate.py`` 가 실좌표로 검증한다 — 여기서는 상대 항만 끄고
+# (비용 하한은 그대로) 선택 로직을 본다.
+_SELECTION_ONLY_GATE = StructureLocationPolicy(room_floor_multiple=0.0)
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -240,6 +263,7 @@ def test_runtime_target_policy_pushes_selection_to_the_next_structure():
         _snapshot(mark_value=103.0),
         _registry(),
         target_policy=policy,
+        structure_policy=_SELECTION_ONLY_GATE,
     )
 
     assert result.action is MaterializationAction.MATERIALIZED
@@ -523,7 +547,8 @@ def test_strategy_blueprint_mismatch_is_rejected_without_generic_fallback():
 
 def test_pullback_blueprint_consumes_exact_opinion_anchor_not_nearest_mark_level():
     result = materialize_scenario(
-        _opinion(anchor_hints=("support-deep",)), _book(), _snapshot(), _registry()
+        _opinion(anchor_hints=("support-deep",)), _book(), _snapshot(), _registry(),
+        structure_policy=_SELECTION_ONLY_GATE,
     )
     assert result.action is MaterializationAction.MATERIALIZED
     assert result.candidate.legs[0].anchor_id == "support-deep"

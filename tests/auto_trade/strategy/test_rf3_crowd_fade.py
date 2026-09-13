@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.indicators import build_bar_flow_facts
 from auto_trade.observe.models import (
@@ -53,6 +54,13 @@ from auto_trade.weapons.RF3_crowd_fade_scalp.manifest import SPEC, WEAPON
 from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 # U12: 이 테스트의 주제는 **이 무기의 스톱/목표 산술**이지 진입 위치 게이트가 아니다.
 # 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 스스로
@@ -568,12 +576,25 @@ def test_blocked_overlay_fails_closed(overlay) -> None:
 
 
 def test_default_materialization_applies_the_structure_location_gate() -> None:
-    """U12 배선 증명 — **기본 인자**로 부르면 같은 후보가 구조 충돌로 DEFER 된다.
+    """U12b 배선 증명 — **기본 인자**로 부르면 버틴 바닥 위의 숏이 DEFER 된다.
 
-    바로 아래 기하 테스트는 게이트를 명시적으로 끄고 스톱/목표만 본다. 이 테스트는 그 반대편,
-    즉 "프로덕션 호출부(``app/scan``)는 정책을 넘기지 않으므로 기본값이 곧 라이브 거동"임을
-    잠근다 — 기본값이 조용히 비활성이면 이 게이트는 존재하지 않는 것과 같다(§3-O 소비자 배선).
+    프로덕션 호출부(``app/scan``)는 정책을 넘기지 않으므로 기본값이 곧 라이브 거동이다.
+    기본값이 조용히 비활성이면 이 게이트는 존재하지 않는 것과 같다(§3-O 소비자 배선).
+
+    책은 이 무기가 실제로 만든 진입 밴드 **바로 아래**에 "위로 버틴" 근거리 수평선을 얹어
+    만든다 — 좌표를 손으로 적지 않고 무기 산출에서 파생시키므로 무기 기하가 바뀌어도 이
+    테스트는 같은 사실을 계속 검증한다.
     """
+    from dataclasses import replace as _replace
+
+    from auto_trade.levels.models import (
+        Level as _Level,
+        LevelEvidence as _LevelEvidence,
+        LevelKind as _LevelKind,
+        LevelProvenance as _LevelProvenance,
+        LevelRole as _LevelRole,
+    )
+
     snapshot = _snapshot(fields=_short_fields())
     detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
     opinion = combine_detections(
@@ -585,10 +606,51 @@ def test_default_materialization_applies_the_structure_location_gate() -> None:
         evaluated_at=NOW,
         situation_hint="crowd_top_divergence_fade",
     )
+    # 기본 인자 = 라이브 거동. U13 구조-스탑 관문이 U12 앞에 서 있으므로 **그쪽이 먼저** 이
+    # 후보를 거절한다(이 픽스처의 진입은 받치는 구조에서 K×ATR 밖이다).
     result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    baseline = materialize_scenario(
+        opinion, _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE
+    )
+    assert baseline.action is MaterializationAction.MATERIALIZED
+    entry_low = baseline.candidate.legs[0].band.low
+    book = _book()
+    held_floor = _Level(
+        id="BTCUSDT:3m:swing:held-floor",
+        symbol=book.symbol,
+        role=_LevelRole.SUPPORT,
+        kind=_LevelKind.SWING,
+        lo=entry_low - 0.01,
+        mid=entry_low - 0.005,
+        hi=entry_low,
+        base_strength=0.667,
+        uncertainty=0.005,
+        evidence=_LevelEvidence(
+            touch_count=2,
+            age_bars=4,
+            source_families=frozenset({"swing"}),
+            rejection_count=2,
+            held_direction="up",
+            held_intact=True,
+        ),
+        provenance=(
+            _LevelProvenance("swing_pivot_cluster", "3m", NOW, NOW, book.frame_id),
+        ),
+    )
+    result = materialize_scenario(
+        opinion, _replace(book, near_levels=(held_floor,)), snapshot, all_blueprints()
+    )
     assert result.action is MaterializationAction.DEFER
-    assert result.code.startswith("structure_conflict:")
+    assert result.code.startswith("structural_stop:")
     assert result.candidate is None
+    # U13 을 끄면 U12 가 같은 후보를 자기 사유로 거절한다 — 두 게이트가 **둘 다** 기본값으로
+    # 배선돼 있다는 것이 이 테스트의 주장이고, 순서가 바뀌어도 그 주장은 유지된다.
+    u12_only = materialize_scenario(
+        opinion, _book(), snapshot, all_blueprints(), stop_policy=_NO_STOP_GATE
+    )
+    assert u12_only.action is MaterializationAction.DEFER
+    assert u12_only.code.startswith("structure_conflict:")
+    assert u12_only.candidate is None
 
 
 def test_short_blueprint_uses_the_legacy_fade_stop_distance_with_wick_floor() -> None:
@@ -603,7 +665,7 @@ def test_short_blueprint_uses_the_legacy_fade_stop_distance_with_wick_floor() ->
         evaluated_at=NOW,
         situation_hint="crowd_top_divergence_fade",
     )
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE)
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE, stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate

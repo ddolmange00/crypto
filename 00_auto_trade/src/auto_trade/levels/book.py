@@ -221,6 +221,8 @@ def _level_from_swing(
             prominence_atr=facts.prominence_atr,
             source_families=frozenset({"swing"}),
             rejection_count=facts.rejection_count,
+            held_direction=facts.held_direction,
+            held_intact=facts.held_intact,
         ),
         provenance=(provenance,),
         metadata={"cluster_rule": "fee_separated_average_linkage"},
@@ -276,6 +278,25 @@ def _optional_min(values: Iterable[Optional[_Evidence]]) -> Optional[_Evidence]:
     return min(present) if present else None
 
 
+def _newest_held(members: Sequence[Level]) -> Tuple[Optional[str], Optional[bool]]:
+    """가장 최근에 되돌린 멤버의 ``(방향, 무결성)`` — 없으면 ``(None, None)``.
+
+    "최근"의 자는 ``provenance`` 의 ``observed_at``(그 레벨의 마지막 터치 봉 종가)이다. 같은
+    가격을 여러 창이 보면 **더 최근에 튕긴 창의 판독**이 그 가격의 현재 상태다 — 오래된 창이
+    "버텼다"고 말해도 최근 창이 "뚫렸다"면 뚫린 것이다(보수적인 쪽이기도 하다).
+    """
+    best: Tuple[Optional[str], Optional[bool]] = (None, None)
+    newest = None
+    for level in members:
+        if level.evidence.held_direction is None:
+            continue
+        stamp = max(item.observed_at for item in level.provenance)
+        if newest is None or stamp > newest:
+            newest = stamp
+            best = (level.evidence.held_direction, level.evidence.held_intact)
+    return best
+
+
 def _merged_level(members: Sequence[Level]) -> Level:
     """Fuse one cluster of same-kind levels into the single structure they describe.
 
@@ -326,6 +347,11 @@ def _merged_level(members: Sequence[Level]) -> Level:
             rejection_count=_optional_max(
                 level.evidence.rejection_count for level in members
             ),
+            # 되돌림 **이력**은 MAX 로 합칠 수 없다 — 방향과 무결성은 한 사건의 두 얼굴이라
+            # 따로 뽑으면 "위로 튕겼는데 뚫렸다"처럼 어느 멤버에도 없던 상태가 만들어진다.
+            # 그래서 **가장 최근에 되돌린 멤버의 판독을 통째로** 물려받는다(``_newest_held``).
+            held_direction=_newest_held(members)[0],
+            held_intact=_newest_held(members)[1],
         ),
         provenance=provenance,
         metadata={

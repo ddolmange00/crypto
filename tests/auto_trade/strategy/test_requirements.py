@@ -594,7 +594,12 @@ def test_pilot_specs_declare_exact_regime_and_closed_candle_requirements() -> No
     registry = assembly().strategy_registry
     expected = {
         "A_pullback_swing": (
-            frozenset({MarketRegime.TREND}),
+            # U12b: 근거리(다중-리테스트) 경로는 추세를 요구하지 않는다 — 대표님이 지목한
+            # 셋업의 관측 레짐이 transition 이었고 그래서 이 무기가 기권했다. TREND 경로의
+            # 후보 순회·술어·좌표는 불변(``detectors.py`` 의 ``in_trend`` 분기).
+            frozenset(
+                {MarketRegime.TREND, MarketRegime.TRANSITION, MarketRegime.RANGE}
+            ),
             # H1 = ema_lookback(trend_slow_ema=50): the EMA organ computes on exactly that
             # warmed window and raises below it, so the old 50-bar (= period-length, i.e. an
             # SMA) declaration no longer covers what the trend detector asks for.

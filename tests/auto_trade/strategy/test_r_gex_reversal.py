@@ -13,6 +13,7 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.gamma_fact import GammaPinFact, abstain
 from auto_trade.observe.health import DataHealth, DataHealthState
 from auto_trade.observe.models import (
@@ -51,6 +52,13 @@ from auto_trade.weapons.R_gex_reversal_scalp.manifest import SPEC, WEAPON
 from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, assembly, manifests
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 _DETECTOR_ID = "r_gex_expiry_pin_fade"
@@ -388,8 +396,8 @@ def test_the_short_scenario_targets_the_pin_band_and_stops_past_the_swing() -> N
     snapshot = _snapshot(m15=_short_series())
     detection = _detect()
     result = materialize_scenario(
-        _opinion(detection, Side.SHORT), _book(), snapshot, all_blueprints()
-    )
+        _opinion(detection, Side.SHORT), _book(), snapshot, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
@@ -412,8 +420,8 @@ def test_the_long_scenario_mirrors_it() -> None:
     snapshot = _snapshot(m15=_long_series())
     detection = _detect(series=_long_series())
     result = materialize_scenario(
-        _opinion(detection, Side.LONG), _book(), snapshot, all_blueprints()
-    )
+        _opinion(detection, Side.LONG), _book(), snapshot, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
@@ -432,8 +440,8 @@ def test_the_option_clock_is_ENFORCED_as_an_external_deadline() -> None:
     """
     snapshot = _snapshot(m15=_short_series())
     result = materialize_scenario(
-        _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints()
-    )
+        _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
     policy = result.candidate.payoff.exit_policy
 
     assert policy is not None
@@ -445,8 +453,8 @@ def test_the_option_clock_is_ENFORCED_as_an_external_deadline() -> None:
 def test_the_exit_policy_declares_a_mean_reversion_thesis_on_a_patient_style() -> None:
     snapshot = _snapshot(m15=_short_series())
     result = materialize_scenario(
-        _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints()
-    )
+        _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
     policy = result.candidate.payoff.exit_policy
     assert policy is not None
     assert policy.thesis_kind is ThesisKind.MEAN_REVERSION
@@ -462,8 +470,8 @@ def test_a_scenario_round_trips_its_external_deadline_through_the_store(tmp_path
 
     snapshot = _snapshot(m15=_short_series())
     candidate = materialize_scenario(
-        _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints()
-    ).candidate
+        _opinion(_detect(), Side.SHORT), _book(), snapshot, all_blueprints(),
+    stop_policy=_NO_STOP_GATE).candidate
     store = SqliteScenarioStore(tmp_path / "scenarios.sqlite3")
     from auto_trade.infra.scenario_store import WRITE_INSERTED
 
@@ -485,7 +493,7 @@ def test_a_pin_inside_the_cost_floor_defers_rather_than_rejecting() -> None:
         snapshot,
         all_blueprints(),
         target_policy=expensive,
-    )
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.DEFER
     assert result.code == "pin_inside_cost_floor"
@@ -538,8 +546,8 @@ def test_every_firing_displacement_clears_the_break_even_floor(side, displacemen
     assert detection is not None and detection.side is side
 
     result = materialize_scenario(
-        _opinion(detection, side), _book(), snapshot, all_blueprints()
-    )
+        _opinion(detection, side), _book(), snapshot, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
     assert result.action is MaterializationAction.MATERIALIZED
 
 
@@ -565,7 +573,7 @@ def test_the_cost_floor_still_fires_when_the_round_trip_is_expensive(side) -> No
         all_blueprints(),
         # 왕복 수수료 0.40% -> 손익분기 약 0.42% > (변위 - 핀 반폭) 수익률.
         target_policy=StructuralTargetPolicy(round_trip_fee_fraction=0.0040),
-    )
+        stop_policy=_NO_STOP_GATE)
     assert result.action is MaterializationAction.DEFER
     assert result.code == "pin_inside_cost_floor"
 

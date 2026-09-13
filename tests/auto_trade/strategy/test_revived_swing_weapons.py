@@ -740,7 +740,10 @@ def test_a_names_the_guard_that_stopped_it() -> None:
     ranging = DetectionContext(
         _snapshot(regime=MarketRegime.RANGE, m15=m15, h1=h1), vpvr_book, spec, NOW
     )
-    assert _guard(PullbackStructureDetector(), ranging) == "regime_not_usable:range"
+    # U12b: range 는 더 이상 이 검출기를 막지 않는다(근거리 경로가 그 레짐에서 성립한다).
+    # 그 프레임에서 멈추는 가드는 **책에 SWING 이 없다**는 공급 사유로 바뀐다 — 이 테스트의
+    # 요지("uninstrumented 가 아니라 멈춘 가드를 센다")는 그대로다.
+    assert _guard(PullbackStructureDetector(), ranging) == "no_swing_level"
 
 
 # ── 근접-실패 margin (PLAN #24): S 의 문턱 가드는 **다이얼까지의 거리**도 남긴다 ─────────────

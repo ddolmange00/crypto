@@ -383,8 +383,12 @@ def test_the_tighten_candidate_lane_separates_the_floor_from_the_producer() -> N
     assert floor_bound.reason == STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT
     producer_bound = _tighten_stop_candidate(
         Situation.EXHAUSTION_GIVEBACK,
-        # recorded stop 99.5 is already tighter than the trail level (108 - 9 = 99)
-        _frame(_position(current_stop=99.5), mark_price=110.0),
+        # recorded stop 99.5 is already tighter than the trail level (108 - 9 = 99).
+        # U15: entry 115 puts the net-BE line (~115.07) ABOVE the 108 anchor, so the
+        # structure-proven-breakeven floor is inert and the PRODUCER is honestly the binding stage.
+        # (With an anchor above break-even the candidate is lifted to the line and the FLOOR becomes
+        # the binding stage instead — locked by the case below.)
+        _frame(_position(entry_price=115.0, current_stop=99.5), mark_price=110.0),
         level_book=book,
         candles=_flat_rising_candles(),
         conviction=tight_conviction,
@@ -394,6 +398,22 @@ def test_the_tighten_candidate_lane_separates_the_floor_from_the_producer() -> N
     )
     assert producer_bound.stop is None
     assert producer_bound.reason == STOP_ABSTAIN_NO_IMPROVEMENT
+
+    # U15: the mirror case — the SAME book/stop with an anchor ABOVE the net-BE line. The producer
+    # now lifts its candidate to that line (structure certifies a risk-free stop), so the stage that
+    # blocks is the FLOOR, not the structure. Census attribution stays a 1:1 read of which stage bound.
+    breakeven_bound = _tighten_stop_candidate(
+        Situation.EXHAUSTION_GIVEBACK,
+        _frame(_position(entry_price=100.0, current_stop=99.5), mark_price=110.0),
+        level_book=book,
+        candles=_flat_rising_candles(),
+        conviction=tight_conviction,
+        config=_TRAIL_CFG,
+        bars_held=5,
+        max_favorable_r=1.2,
+    )
+    assert breakeven_bound.stop is None
+    assert breakeven_bound.reason == STOP_ABSTAIN_FLOOR_NO_IMPROVEMENT
     # Two states, two journal strings — the census can now name which stage blocked the advance.
     assert no_stop_candidate_reason(floor_bound.reason) != no_stop_candidate_reason(
         producer_bound.reason

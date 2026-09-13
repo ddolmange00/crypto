@@ -212,3 +212,110 @@ def test_s5_partial_then_add_keeps_the_cap_via_has_filled_add() -> None:
         scaling_cap_active(_Frm(plain, 99.0), _flat_candles(99.0), _CFG, rung_planned=False)
         is False
     )
+
+
+
+# ── U15: 시장이 떠나버린 계획은 스탑을 더 붙잡지 못한다 (2026-09-14 원장 추적) ──────────────
+#
+# phase 1(rung 계획만 있고 체결 전)에는 **해제 조건이 아예 없었다** — rung 이 체결되거나 만료될
+# 때까지 스탑이 태생 무효화에 고정된다. 라이브: ``no_stop_candidate:rung_preserved`` 가 give-back
+# 코호트 최대 차단 사유였고(BNBUSDT 숏 1건이 24,109틱 중 18,605틱 = 77%, 피크 +6.47R -> -0.31R),
+# rung-지배 패자 6건 중 **5건은 ADD 체결이 0건**이라 phase 1 말고는 원인이 불가능하다.
+#
+# 해제 기준이 "수익이 났나"가 **아닌** 이유: 이 파일 위쪽 guard 케이스처럼 **현재가가 rung 밴드
+# 안에 있으면** 2차는 곧 체결될 참이고, 그 상태에서 계획을 은퇴시키면 사려던 바로 그 딥에서 털리는
+# 2026-07-22 결함이 되살아난다. 계획을 죽이는 것은 수익이 아니라 **거리**다.
+
+from auto_trade.manage.service import _planned_rung_is_live  # noqa: E402
+from auto_trade.manage.charter import PositionManagementCharter  # noqa: E402
+from auto_trade.manage.ports import ManageFrame, PositionSnapshot  # noqa: E402
+from datetime import datetime as _dt, timezone as _tz  # noqa: E402
+
+_GIVEBACK_CAP = 0.5  # 이 틱의 giveback 허용치(charter LeBeau 사다리) — 신규 상수 아님
+
+
+def _leg(band):
+    class _Leg:
+        pass
+
+    leg = _Leg()
+    leg.leg_id = "ladder-rung-1"
+    leg.band = band
+    return leg
+
+
+def _charter_with(stop_distance):
+    class _Ch(PositionManagementCharter):
+        pass
+
+    obj = object.__new__(PositionManagementCharter)
+    object.__setattr__(obj, "stop_distance", stop_distance)
+    return obj
+
+
+def _live_frame(*, side, entry_price, charter, mark=100.0):
+    position = PositionSnapshot(
+        position_id="pos-u15",
+        position_version=1,
+        symbol="BNBUSDT",
+        side=side,
+        entry_price=entry_price,
+        open_quantity=1.0,
+        scenario_id="scn-u15",
+        leg_id="leg1",
+        charter=charter,
+    )
+    return ManageFrame(
+        frame_id="frame-u15",
+        observed_at=_dt(2026, 9, 14, tzinfo=_tz.utc),
+        mark_price=mark,
+        kill_exit_required=False,
+        protected_quantity=1.0,
+        position=position,
+    )
+
+
+def test_a_rung_the_price_is_still_near_stays_live() -> None:
+    """guard 케이스 보존: 되돌림이 giveback 허용치 안이면 계획은 살아 있다(캡 유지)."""
+    frame = _live_frame(side=Side.LONG, entry_price=100.0, charter=_charter_with(1.0))
+    # rung 근접 edge 101 -> rung_favorable_r = +1.0R. 피크 1.4R -> 되돌림 0.4R <= 0.5R 허용치.
+    assert _planned_rung_is_live(_leg((99.0, 101.0)), frame, 1.4, _GIVEBACK_CAP) is True
+
+
+def test_a_rung_the_market_has_left_behind_is_retired() -> None:
+    """실측 서명(BNBUSDT 숏 피크 +6.47R): rung 복귀에 6R 넘는 반납이 필요하면 계획은 죽었다."""
+    frame = _live_frame(side=Side.SHORT, entry_price=721.04, charter=_charter_with(10.0))
+    # rung 근접 edge 719 -> rung_favorable_r = +0.204R. 피크 6.47R -> 되돌림 6.27R > 0.5R.
+    assert _planned_rung_is_live(_leg((719.0, 723.0)), frame, 6.47, _GIVEBACK_CAP) is False
+
+
+def test_the_boundary_is_the_giveback_cap_itself_not_a_new_constant() -> None:
+    """경계는 그 틱의 giveback 허용치 — 정확히 같으면 살아 있고, 넘어야 죽는다."""
+    frame = _live_frame(side=Side.LONG, entry_price=100.0, charter=_charter_with(1.0))
+    leg = _leg((99.0, 101.0))  # rung_favorable_r = 1.0R
+    assert _planned_rung_is_live(leg, frame, 1.5, _GIVEBACK_CAP) is True   # 되돌림 0.5R == 허용치
+    assert _planned_rung_is_live(leg, frame, 1.51, _GIVEBACK_CAP) is False  # 0.51R > 허용치
+
+
+def test_every_missing_input_keeps_the_rung_live() -> None:
+    """FAIL-SAFE: charter 부재·밴드 부재·피크 부재·허용치 부재 = 계획 유지(U15 이전과 동일)."""
+    charted = _live_frame(side=Side.LONG, entry_price=100.0, charter=_charter_with(1.0))
+    uncharted = _live_frame(side=Side.LONG, entry_price=100.0, charter=None)
+    leg = _leg((99.0, 101.0))
+
+    assert _planned_rung_is_live(leg, uncharted, 6.47, _GIVEBACK_CAP) is True  # 레거시 행
+    assert _planned_rung_is_live(None, charted, 6.47, _GIVEBACK_CAP) is True
+    assert _planned_rung_is_live(_leg(None), charted, 6.47, _GIVEBACK_CAP) is True
+    assert _planned_rung_is_live(leg, charted, None, _GIVEBACK_CAP) is True
+    assert _planned_rung_is_live(leg, charted, 6.47, None) is True
+    assert _planned_rung_is_live(leg, charted, float("nan"), _GIVEBACK_CAP) is True
+    assert _planned_rung_is_live(leg, charted, 6.47, 0.0) is True
+    bad_r_unit = _live_frame(side=Side.LONG, entry_price=100.0, charter=_charter_with(0.0))
+    assert _planned_rung_is_live(leg, bad_r_unit, 6.47, _GIVEBACK_CAP) is True
+
+
+def test_the_near_edge_is_used_so_the_rung_stays_live_as_long_as_possible() -> None:
+    """보수적 선택: 되돌림이 먼저 닿는 밴드 edge(롱=천장/숏=바닥)로 재므로 계획이 오래 산다."""
+    frame = _live_frame(side=Side.LONG, entry_price=100.0, charter=_charter_with(1.0))
+    wide = _leg((90.0, 101.0))  # 먼 edge(90)로 쟀다면 되돌림 11R -> 즉시 은퇴했을 것
+    assert _planned_rung_is_live(wide, frame, 1.4, _GIVEBACK_CAP) is True

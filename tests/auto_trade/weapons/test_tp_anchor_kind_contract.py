@@ -16,12 +16,14 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     target_clears_cost,
 )
+from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.models import Side
 from tests.auto_trade.strategy.test_pilot_detectors import (
@@ -39,6 +41,23 @@ from tests.auto_trade.strategy.test_trendline_bounce import (
 from tests.auto_trade.weapon_fixtures import all_blueprints
 from tests.auto_trade.weapons.test_stage2_slice9_contracts import _breakout_source
 
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
+
+
+# U12b: 이 파일의 주제는 **무기 기하**(스톱/목표/앵커)이지 진입 위치 게이트가 아니다.
+# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 인정하는
+# 미산출 기하) 상대 runway 하한과 최소-스톱 하한이 늘 물린다. 게이트 거동은
+# ``tests/auto_trade/scenario/test_structure_location_gate.py`` 가 실좌표로 검증한다 —
+# 여기서는 선언적으로 끄고 기하만 본다(조용한 우회가 아니라 선언된 비활성).
+_GEOMETRY_ONLY_GATE = StructureLocationPolicy(
+    room_floor_multiple=0.0, min_stop_floor_multiple=0.0
+)
+
 
 def _with_hvn_resistance(book, hvn):
     ordered = tuple(sorted(book.resistances + (hvn,), key=lambda level: level.mid))
@@ -53,7 +72,8 @@ def _hvn(level_id, lo, mid, hi):
 
 
 def _materialized_tp_anchor(opinion, book, source):
-    materialized = materialize_scenario(opinion, book, source, all_blueprints())
+    materialized = materialize_scenario(opinion, book, source, all_blueprints(), stop_policy=_NO_STOP_GATE)
+    materialized = materialize_scenario(opinion, book, source, all_blueprints(), structure_policy=_GEOMETRY_ONLY_GATE)
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
     assert scenario is not None and scenario.payoff.targets

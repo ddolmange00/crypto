@@ -480,6 +480,60 @@ def _latest_swing_anchor(
     return None
 
 
+def _structure_proven_breakeven(
+    side: Side,
+    candidate: float,
+    anchor: float,
+    entry_price: float,
+    config: PayoffConfig,
+) -> float:
+    """Raise a trail candidate to the net-BE line when the ANCHOR itself already clears it (U15).
+
+    THE DEFECT (2026-09-14 원장 추적, 섀도우 09-06~13). The trail's noise buffer is denominated in
+    ATR while the thing it is supposed to lock is denominated in the position's own risk unit R
+    (= its birth stop distance). The two only coincide at the Turtle anchor ``kappa = S/ATR = 2``;
+    the LIVE book measures ``kappa`` median **1.33** (p25 0.95), so the buffer — up to
+    ``0.5 x 1.4 x 3.0 = 2.1 ATR`` at the strong-runner tier — is routinely WIDER than the entire
+    risk the position was sized for. ``anchor - buffer`` then lands BELOW the entry even when the
+    structure that justified it sits comfortably in profit, so the ratchet climbed all night and
+    never once crossed break-even: of the 18 measured give-back losers (MFE >= 0.5R, closed
+    negative) only 2 could reach the net-BE line by arithmetic, and 16 could not (U15 audit §2).
+
+    THE RULE (trader, not a dial): *if the market has built a confirmed structure beyond my
+    break-even, my stop is at break-even at worst.* The buffer's job is to keep the stop off the
+    ANCHOR by a noise margin; it has no business pushing a stop that structure already certifies as
+    risk-free back onto the loss side. So when ``anchor`` is at or beyond
+    :func:`net_breakeven_price`, the candidate is floored AT that line — never past it, never past
+    the anchor, and only in the protective direction.
+
+    IT CANNOT LOOSEN ANYTHING. For a LONG the result is ``max(candidate, net_BE) >= candidate``
+    (higher stop = tighter); SHORT mirrors. The caller's no-retreat compare, the noise floor, the
+    rung cap and the ``apply_stop_update`` CAS all still run downstream unchanged — this only
+    changes which level is PROPOSED, never which gate accepts it. It also cannot fire early: an
+    anchor beyond net-BE requires a confirmed swing pivot / VPVR major already in profit, and the
+    earned-progress gate (``noise_floored_stop_outcome``, peak >= ``trail_proof_r``) still applies.
+
+    ZERO NEW CONSTANTS: the line is the existing ``net_breakeven_price`` SSOT that
+    ``breakeven_stop_outcome`` and ``soft_facts._already_breakeven`` already share.
+    """
+    if not (math.isfinite(candidate) and math.isfinite(anchor)):
+        return candidate
+    net_be = net_breakeven_price(side, entry_price, config)
+    if not math.isfinite(net_be):
+        return candidate
+    if side is Side.LONG:
+        # The anchor must itself be at/beyond the line — a structure still below break-even
+        # certifies nothing, so the plain buffered candidate stands.
+        if anchor < net_be:
+            return candidate
+        return max(candidate, net_be)
+    if side is Side.SHORT:
+        if anchor > net_be:
+            return candidate
+        return min(candidate, net_be)
+    return candidate
+
+
 def runner_trail_stop(
     frame: ManageFrame,
     book: LevelBook,
@@ -585,7 +639,10 @@ def runner_trail_stop_outcome(
         if not anchors:
             # no ATR-only fallback (anti-idea)
             return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
-        candidate = max(anchors) - buffer
+        anchor = max(anchors)
+        candidate = _structure_proven_breakeven(
+            Side.LONG, anchor - buffer, anchor, position.entry_price, config
+        )
         if not (math.isfinite(candidate) and 0 < candidate < mark):
             return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         if current_stop is not None and candidate <= current_stop:
@@ -607,7 +664,10 @@ def runner_trail_stop_outcome(
         # S6 SHORT mirror: 구지지=신저항 역시 positional role이 이미 resistance로 공급(위 주석).
         if not anchors:
             return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
-        candidate = min(anchors) + buffer
+        anchor = min(anchors)
+        candidate = _structure_proven_breakeven(
+            Side.SHORT, anchor + buffer, anchor, position.entry_price, config
+        )
         if not (math.isfinite(candidate) and candidate > mark):
             return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
         if current_stop is not None and candidate >= current_stop:
@@ -637,12 +697,29 @@ def noise_floor_distance(
     itself be a denial of protection; the fee floor still holds the line. Returns ``None`` only when
     the mark itself is unusable (there is then no reference to measure any distance from).
     """
+    halves = _noise_floor_halves(mark, candles, config)
+    if halves is None:
+        return None
+    return max(halves)
+
+
+def _noise_floor_halves(
+    mark: float, candles: Sequence[CandleBar], config: PayoffConfig
+) -> Optional[tuple[float, float]]:
+    """``(cost_floor, atr_floor)`` — the two halves :func:`noise_floor_distance` maxes over.
+
+    Split out so the ONE consumer that must distinguish them (:func:`noise_floored_stop_outcome`,
+    which lifts the COST half above the net-BE line) can, while every other consumer keeps reading
+    the combined value through :func:`noise_floor_distance` — byte-identical (``charter.floor_r``,
+    ``levels/query``, :func:`scaling_cap_active`). ``atr_floor`` is ``0.0`` when ATR is uncomputable
+    (the documented additive-bonus degradation), ``None`` only when the mark itself is unusable.
+    """
     if not math.isfinite(mark) or mark <= 0:
         return None
     cost_floor = mark * config.round_trip_cost() * config.min_stop_fee_mult
     atr = wilder_atr(candles, config.atr_period)
     atr_floor = atr * config.min_stop_atr_mult if atr is not None else 0.0
-    return max(cost_floor, atr_floor)
+    return cost_floor, atr_floor
 
 
 def noise_floored_stop(
@@ -678,6 +755,15 @@ def noise_floored_stop_outcome(
     (always computable), which is the load-bearing half. Only an unusable MARK -- no reference to
     measure any distance from -- abstains.
 
+    U15 (2026-09-14) REFINES HOW FAR THE COST HALF MAY PUSH, not the invariant. A stop at or beyond
+    the net-BE line pays for its own exit by construction, so the COST half -- whose whole charter is
+    "a stop that cannot pay for its own exit is not a stop" -- may no longer push such a candidate
+    back onto the loss side. The relaxation reaches the break-even line and STOPS there, and the
+    VOLATILITY half is re-applied on top so the stop can never end up inside the market's own noise;
+    below that line the full floor binds exactly as before. See :func:`_self_financing_floored_stop`
+    for the measured defect this repairs (the cost half alone is a median 1.04R on the live book,
+    which made break-even unreachable for 16 of 18 measured give-back losers).
+
     Every abstain that originates HERE names this stage (``floor_*`` / ``below_proof`` /
     ``peak_unavailable``), so it can never be read as the producer's own ``no_anchor`` /
     ``no_improvement`` — see the stage-attribution note in the vocabulary block above.
@@ -690,9 +776,10 @@ def noise_floored_stop_outcome(
         return StopCandidateOutcome(None, STOP_ABSTAIN_NO_ANCHOR)
     position = frame.position
     mark = frame.mark_price
-    floor = noise_floor_distance(mark, candles, config)
-    if floor is None:
+    halves = _noise_floor_halves(mark, candles, config)
+    if halves is None:
         return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
+    cost_floor, atr_floor = halves
     current_stop = position.current_stop
 
     # THE EARNED-PROGRESS GATE (the condition-based grace, 대표님 2026-07-21). The clamp alone is
@@ -734,7 +821,9 @@ def noise_floored_stop_outcome(
         return StopCandidateOutcome(None, STOP_ABSTAIN_BELOW_PROOF)
 
     if position.side is Side.LONG:
-        floored = min(candidate, mark - floor)
+        floored = _self_financing_floored_stop(
+            Side.LONG, candidate, mark, cost_floor, atr_floor, position.entry_price, config
+        )
         if not (math.isfinite(floored) and floored > 0):
             return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
         if current_stop is not None and floored <= current_stop:
@@ -744,7 +833,9 @@ def noise_floored_stop_outcome(
         return StopCandidateOutcome(floored, STOP_CANDIDATE_ACCEPTED)
 
     if position.side is Side.SHORT:
-        floored = max(candidate, mark + floor)
+        floored = _self_financing_floored_stop(
+            Side.SHORT, candidate, mark, cost_floor, atr_floor, position.entry_price, config
+        )
         if not math.isfinite(floored):
             return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
         if current_stop is not None and floored >= current_stop:
@@ -752,6 +843,74 @@ def noise_floored_stop_outcome(
         return StopCandidateOutcome(floored, STOP_CANDIDATE_ACCEPTED)
 
     return StopCandidateOutcome(None, STOP_ABSTAIN_FLOOR_UNUSABLE)
+
+
+def _self_financing_floored_stop(
+    side: Side,
+    candidate: float,
+    mark: float,
+    cost_floor: float,
+    atr_floor: float,
+    entry_price: float,
+    config: PayoffConfig,
+) -> float:
+    """Clamp ``candidate`` out of the noise band — with the COST half lifted above net-BE (U15).
+
+    WHY THE COST HALF IS MEASURED FROM THE WRONG REFERENCE. Its charter is *"a stop that cannot pay
+    for its own exit is not a stop"* (``PayoffConfig``), and the 2026-07-22 incident that produced
+    it was a stop crushed to **-0.032% OF ENTRY**, inside the 0.08% round trip — so the exit booked
+    a loss with gross P&L positive. That is an ENTRY-relative property: whether the exit pays for
+    itself depends on ``stop vs entry``, which is exactly what :func:`net_breakeven_price` solves.
+    The floor instead measures ``mark - stop``, i.e. it charges the whole favourable excursion
+    against the test, and so keeps binding long after the stop has become self-financing.
+
+    THE COST OF THAT OVER-APPLICATION, MEASURED (U15 audit §2, shadow 09-06~13, n=79 entries): the
+    cost half alone is ``round_trip_cost x (1/0.33) = 0.3636%`` of the mark, which on this book is
+    a median **1.04 R** (p75 1.37R, max 2.34R) — 41 of 79 entries carry a cost floor WIDER THAN
+    THEIR WHOLE RISK UNIT. Break-even was therefore unreachable below ~+1.3R of MFE, and of the 18
+    give-back losers only 2 ever got there. ``floor_no_improvement`` was already the #1 live ratchet
+    blocker (48%, ``manage/charter`` header), diagnosed there as census-only.
+
+    THE RULE. A stop at or beyond the net-BE line pays for its own exit BY CONSTRUCTION — that is
+    the definition of the line — so the cost half may not keep a self-financing stop below it. A
+    stop that would still exit at a loss keeps the full floor, so the 07-22 incident stays
+    prevented on the branch it actually lives on.
+
+    THE RELAXATION REACHES THE BREAK-EVEN LINE AND STOPS THERE. It is deliberately NOT "drop the
+    cost half and clamp on ATR alone": the measured defect is that BREAK-EVEN IS UNREACHABLE, not
+    that a stop should be allowed to sit arbitrarily close to price. Dropping the half outright
+    would let a thin ATR read glue the stop to the mark — the second half of the 07-22 lesson,
+    locked by ``test_the_lower_trail_bar_never_glues_the_stop_to_the_mark``. So the cost half is
+    lifted only as far as :func:`net_breakeven_price` and never one tick past it; banking anything
+    ABOVE break-even remains the structure trail's job, judged under the full floor as before.
+
+    SAFETY PROPERTIES. (1) Never loosens: the result is ``max(full_clamp, net_BE)`` (LONG) bounded
+    by the ATR band, and ``full_clamp <= mark - atr_floor`` always, so the outcome is never farther
+    from the mark than the full clamp — and the no-retreat CAS still governs downstream. (2) Never
+    glued: the ATR band is applied on top, so the lock can never sit inside the market's own noise.
+    (3) Never unprotected: taken only when a REAL ATR floor exists (``atr_floor > 0``); with ATR
+    uncomputable the full floor stands (fail-safe). (4) Never a loss: taken only when the CANDIDATE
+    itself is at/beyond break-even, so a stop that would still exit at a loss keeps the full floor
+    — the 07-22 branch is untouched. (5) Never premature: the earned-progress gate upstream
+    (peak >= ``trail_proof_r``) is untouched.
+    """
+    full = (
+        min(candidate, mark - max(cost_floor, atr_floor))
+        if side is Side.LONG
+        else max(candidate, mark + max(cost_floor, atr_floor))
+    )
+    if not (atr_floor > 0 and math.isfinite(entry_price) and entry_price > 0):
+        return full
+    net_be = net_breakeven_price(side, entry_price, config)
+    if not math.isfinite(net_be):
+        return full
+    # Only a candidate that is ITSELF at/beyond break-even may lift the cost half.
+    if not stop_at_or_beyond(side, candidate, net_be):
+        return full
+    if side is Side.LONG:
+        # Reach up to break-even, then re-apply the volatility band (never inside noise).
+        return min(max(full, net_be), mark - atr_floor)
+    return max(min(full, net_be), mark + atr_floor)
 
 
 def scaling_cap_active(
@@ -781,6 +940,10 @@ def scaling_cap_active(
     leg 1's stale peak. After that the normal breakeven/profit management resumes.
 
     Unknown ``initial_quantity`` (an older snapshot) is treated as "no add" so behaviour is unchanged.
+
+    ``rung_planned`` MEANS "a rung is planned AND still live" (U15): the caller composes
+    ``service._plan_has_ladder_rung`` with ``service._planned_rung_is_live``, so a plan the market has
+    left behind stops capping the stop. This function's own contract is unchanged.
     """
     if rung_planned:
         return True

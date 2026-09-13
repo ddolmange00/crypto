@@ -45,7 +45,13 @@ SPEC = StrategySpec(
     # 관측 전용 강등 근거(2026-09-05 2렌즈 무기 감사): 풀백 정의 부재 · 강도식 역방향 ·
     # 밴드 두께를 스톱으로 씀 — 09-04 실거래 표본 6/6 손실. 탐지·원장은 계속 남긴다(C8).
     state=StrategyState.PASSIVE_OBSERVE,
-    allowed_regimes=frozenset({MarketRegime.TREND}),
+    # U12b: 근거리(다중-리테스트 수평선) 경로는 추세를 요구하지 않는다 — 대표님이 지목한
+    # 셋업(*"지지구간 여러번 리테스트하고 반등 나올때 롱"*)의 관측 레짐이 transition 이었고
+    # 그래서 이 무기가 `regime_not_allowed` 로 기권했다. TREND 경로의 후보 순회·술어·좌표는
+    # 한 줄도 바뀌지 않는다(detectors.py 의 ``in_trend`` 분기).
+    allowed_regimes=frozenset(
+        {MarketRegime.TREND, MarketRegime.TRANSITION, MarketRegime.RANGE}
+    ),
     candle_requirements=(
         CandleRequirement(Timeframe.M15, 3, 900.0, GapPolicy.REJECT),
         CandleRequirement(Timeframe.H1, _TREND_SLOW_EMA_BARS, 3600.0, GapPolicy.REJECT),
@@ -61,6 +67,18 @@ SPEC = StrategySpec(
     ),
     parameters={
         "minimum_structure_quality": 0.60,
+        # ── U12b 근거리 경로 다이얼 ──────────────────────────────────────────────────────
+        # "여러 번 리테스트"의 최소 해석 = 되돌림 2회. 선의 정의(서로 다른 봉 2회 터치)보다
+        # 한 단계 강한 요구다. # unverified initial
+        "pullback_near_min_rejections": 2.0,
+        # 직전 저점 아래 버퍼(그 TF ATR 배수). A6 의 ``structure_stop_buffer_atr`` 0.25 와 같은
+        # 자리·같은 값을 쓴다(레포 안 선례를 따르고 새 숫자를 만들지 않는다). # unverified initial
+        "pullback_near_stop_buffer_atr": 0.25,
+        # 반등 확인 증거의 신뢰도 — RF1/RF3 가 쓰는 같은 자리의 값. # unverified initial
+        "pullback_near_reliability": 0.55,
+        # 반등 봉의 최소 몸통 비율 — R_gex 의 반전 판정과 같은 자리·같은 값.
+        # unverified initial
+        "pullback_near_min_body_fraction": 0.50,
         "pullback_level_tolerance_fraction": 0.003,
         # 구조 품질 혼합 가중(합 1.0 의도) — detectors.py 의 하드코드 0.55/0.45 승격
         # (quant S3-2, 2026-08-16): 레거시 값 그대로 두되 변주축에 노출한다.

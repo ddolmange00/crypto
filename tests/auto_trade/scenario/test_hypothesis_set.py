@@ -7,6 +7,7 @@ import pytest
 
 from auto_trade.infra.scenario_store import SqliteScenarioStore
 from auto_trade.observe.market_view import build_market_evidence_state
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.scenario.materializer import build_hypothesis_set, materialize_scenario
 from auto_trade.strategy.models import Side
 from tests.auto_trade.observe.test_market_evidence import snapshot, NOW
@@ -172,8 +173,13 @@ def test_a_row_from_a_newer_schema_fails_loudly_instead_of_a_bare_type_error(tmp
 def test_materialized_thesis_carries_exact_evidence_digest_and_counter_refs():
     snap = _snapshot()
     evidence = build_market_evidence_state(snap, None, decision_at=OLD_NOW)
-    original = materialize_scenario(_opinion(), _book(), snap, _registry()).candidate
-    wired = materialize_scenario(_opinion(), _book(), replace(snap, market_evidence=evidence), _registry()).candidate
+    # 픽스처 스냅샷에 캔들이 없어 U13 구조-스탑 관문은 자(ATR)를 못 구한다 — 이 테스트가
+    # 보는 것은 증거 digest 배선이므로 그 관문을 명시적으로 끈다(관문 계약 =
+    # ``tests/auto_trade/scenario/test_structural_stop_gate.py``).
+    no_stop_gate = StructuralStopPolicy(enforced=False)
+    original = materialize_scenario(_opinion(), _book(), snap, _registry(), stop_policy=no_stop_gate).candidate
+    wired = materialize_scenario(_opinion(), _book(), replace(snap, market_evidence=evidence),
+                                 _registry(), stop_policy=no_stop_gate).candidate
     assert "market_state:"+evidence.digest in wired.thesis_plan.evidence_refs
     assert wired.scenario_id == original.scenario_id
     assert wired.input_digest == original.input_digest

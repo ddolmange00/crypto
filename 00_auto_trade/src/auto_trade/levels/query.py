@@ -270,73 +270,103 @@ class StructureObstacle:
     distance: float
 
 
+def _is_same_structure_as_a_target(level: Level, targets: Sequence["TargetStructure"]) -> bool:
+    """이 레벨이 **그 트레이드의 목표 자체**인가 (U12b — astra S2 accepted).
+
+    종전에는 목표 밴드와 **1 bin 이라도 겹치면** 장애물에서 지웠다. 그것은 너무 넓다: astra 반례
+    — LONG 기준가 100 · 목표 [100.13, 100.16] · 별개 장애물 [100.05, 100.13] — 에서 진짜 장애물이
+    **경계 한 점을 공유한다는 이유로** 사라졌고, 그 장애물의 시작(0.05)은 손익분기 하한(0.120072)
+    **안쪽**이었다. 즉 거절돼야 할 트레이드가 통과했다.
+
+    "같은 구조"의 판정은 둘 중 하나여야 한다:
+      (1) **같은 레벨 id** — 무기가 레벨북에서 고른 목표는 앵커 id 가 곧 그 레벨의 id 다
+          (``RF3._nearest_fade_level`` 등 11 무기가 그렇게 만든다).
+      (2) 레벨 밴드가 **목표의 중심을 품는다** — 좌표가 1 bin 어긋난 같은 구조를 통과시키기 위한
+          여유이고, 경계 접촉만으로는 성립하지 않는다(중심이 밖이면 다른 구조다).
+    """
+    for target in targets:
+        if target.anchor_id and level.id == target.anchor_id:
+            return True
+        if level.lo <= target.reference <= level.hi:
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class TargetStructure:
+    """장애물 판정에서 제외할 **이 트레이드 자신의 목표**의 정체(밴드가 아니라 정체다)."""
+
+    anchor_id: Optional[str]
+    reference: float
+
+
+def _held_as(level: Level, direction: str) -> bool:
+    """이 레벨이 ``direction`` 쪽으로 **버틴 상태인가** (U12b).
+
+    ``"up"`` = 바닥으로 버텼다(마지막 되돌림이 위로 났고 그 뒤 밴드 아래로 마감한 봉이 없다),
+    ``"down"`` = 천장으로 버텼다. 증거를 세지 않는 계보(VPVR)는 항상 ``False`` 다 —
+    **없는 증거로 판정하지 않는다**(0-A).
+    """
+    return (
+        level.evidence.held_direction == direction
+        and bool(level.evidence.held_intact)
+    )
+
+
 def _obstacles(
     book: LevelBook,
     *,
     side: str,
     price: float,
     include_near: bool,
-    exclude_bands: Sequence[Tuple[float, float]],
+    targets: Sequence[TargetStructure],
     min_timeframe: Optional[Timeframe],
+    anchor_ids: FrozenSet[str],
+    require_held_at_zero: bool,
 ):
     """``side`` 로 가는 길을 막는 레벨들을 (레벨, 거리)로 흘려보낸다 — 두 공개 질의의 공통 몸통.
 
-    LONG 의 장애물은 진입 **위**의 저항, SHORT 의 장애물은 진입 **아래**의 지지다("반대 구조").
-    경계는 role 이 맞는 레벨에 한해 **닫혀 있다**: 기준가가 그 밴드 안이거나 모서리에
-    앉아 있으면 거리 0 인 장애물이다("그 구조 위에 서 있다"). 열린 부등호였다면 가장 충돌이
-    심한 경우 — 지지 밴드 바로 위에서 파는 숏 — 이 **조용히 장애물 0 건**으로 읽혔다
-    (SOLUSDT 2026-09-13 13:30Z 실사례). role 이 다른 레벨은 거리 0 에서 제외되며, 그 이유와
-    두 반례는 아래 구현 주석에 있다.
+    LONG 의 장애물은 진입 **위**의 구조, SHORT 의 장애물은 진입 **아래**의 구조다.
 
-    ``min_timeframe`` 은 S/R 파티션 **에만** 걸린다(``level_meets_min_timeframe``). 근거리 파티션은
-    통과시키는 것이 의도다: 그 필터가 묻는 것은 "이 좌표가 구조라고 부를 만한가"이고, 저TF
-    VPVR 노드에 대한 대답은 아니오(§이 파일 상단 유도 — 수수료 바닥이 이미 지운 요철)지만
-    근거리 수평선에 대한 대답은 **예**다. 근거리 레벨은 TF 가 아니라 **셀 수 있는 증거**로
-    자격을 얻는다(서로 다른 봉 2 회 이상 터치 = ``levels/swing._MIN_TOUCHES_FOR_A_LINE``).
-    두 파티션에 같은 TF 필터를 걸면 이 슬라이스가 만든 사실이 그 자리에서 다시 지워진다.
+    **자격은 세 갈래다** (U12b — 두 렌즈 + astra 가 각각 한 갈래를 요구했다).
 
-    ``exclude_bands`` 는 **이 트레이드 자신의 목표 밴드들**이다. 목표는 장애물이 아니다 —
-    목표까지 가는 것이 논지이므로, 그것을 장애물로 세면 구조를 향해 도는 모든 페이드/마그넷
-    논지가 자기 목표 때문에 거절된다(L2 naked-POC 처럼 목표가 곧 구조인 무기 전부). 밴드
-    **각각**과 겹치는지 보는 이유는, 합집합으로 한 번에 재면 TP1 과 TP3 **사이**의 진짜
-    장애물까지 함께 지워지기 때문이다. 겹침 판정(포함이 아님)인 것은 같은 구조를 가리키는데
-    좌표가 1 bin 어긋나는 경우를 통과시키기 위해서다.
+    (A) **극성으로 버틴 레벨은 거리 0 도 장애물이다.** "버텼다"의 정의는 마크가 아니라 **과거
+        사실**이다: 마지막 되돌림이 그 방향으로 났고, 그 뒤로 밴드를 깨고 마감한 봉이 없다
+        (``_held_as``). SHORT 의 장애물은 **위로 버틴 바닥**, LONG 의 장애물은 **아래로 버틴
+        천장**이다. 종전 판(마크 기준 role)은 **같은 확정봉에서 마크만 한 틱 움직여도**
+        [99.50, 99.51] 이 SUPPORT↔RESISTANCE 로 뒤집혀 SOL 숏의 거절이 사라졌다(astra S1).
+
+    (B) **그 밖의 레벨은 *엄격히 앞*에 있을 때만 장애물이다.** 거리 0 까지 넓히면 자기 진입
+        앵커가 자기 장애물이 되고, 좁히면 마크 아래라 SUPPORT 로 분류됐지만 진입가 **위**에
+        있는 H1 밴드를 롱이 못 본다. 두 반례를 동시에 만족하는 경계가 "엄격히 앞"이다.
+
+    (C) **후보 자신의 앵커는 어떤 거리에서도 장애물이 아니다.** 종전에는 "거리 0 의 반대 역할
+        레벨"을 통째로 지웠는데, 그것은 **무관한 구조까지 지웠다**(astra S1). 이제 ``anchor_ids``
+        로 **그 레벨이 정말 이 후보의 앵커인지 id 로 확인**한다.
+
+    ``targets`` 는 이 트레이드 자신의 목표들이다 — 목표는 장애물이 아니다(``_is_same_structure_as_a_target``).
+    ``require_held_at_zero`` 는 (A)를 켜고 끈다. **장애물** 질의에서는 항상 켠다("내 앞을 막는
+    것인가"). **받침** 질의(``AT_STRUCTURE`` 의 backing)에서는 끈다 — 거기서 거리 0 은 "내가 그
+    구조 위에 서 있다"는 뜻이고, 그것이 바로 찾던 답이기 때문이다. 같은 규칙을 양쪽에 걸면
+    자기 앵커 위에 선 A/B/S 가 ``no_backing_structure`` 로 죽는다(실측 회귀).
+
+    ``min_timeframe`` 은 S/R 파티션에만 걸린다: 근거리 레벨은 TF 가 아니라 **셀 수 있는 증거**로
+    자격을 얻는다(서로 다른 봉 2 회 이상 터치).
     """
     normalized = side.strip().lower()
     if normalized not in ("long", "short"):
         raise ValueError("side must be 'long' or 'short'")
     if not math.isfinite(price) or price <= 0:
         raise ValueError("price must be finite and positive")
-    # 장애물 자격은 **두 갈래**다. 두 반례가 각각 한 갈래를 요구했고, 둘 다 2026-09-13
-    # 2렌즈 REFUTE 에서 나왔다.
-    #
-    # (A) **role 이 맞는 레벨은 거리 0 도 장애물이다.** 지지는 숏의 장애물이다 — 진입이 그
-    #     밴드 안이거나 모서리에 앉아 있으면 "그 바닥 위에 서서 판다"이고, 그것이 SOLUSDT
-    #     2026-09-13 13:30Z 사고 그 자체다(진입 99.50 · 3m 지지 밴드 [99.50, 99.51]).
-    #
-    # (B) **role 이 다른 레벨은 *엄격히 앞*에 있을 때만 장애물이다.** role 은 책이 **마크**
-    #     기준으로 가른 것이라 진입가 기준으로는 뒤집힐 수 있다: 마크 100.00 · H1 밴드
-    #     [99.88, 99.92] 는 지지(mid < mark)인데, 99.64 에서 사는 롱에게는 **머리 위 첫
-    #     구조**다(quant REFUTE F3). 거꾸로 그 술어를 거리 0 까지 넓히면 자기 진입 앵커가
-    #     자기 장애물이 된다 — 근거리 지지 [99.50, 99.51] 에 붙은 롱은 기준가가 99.51 이라
-    #     거리 0 의 장애물로 읽혀 **100% 자기 거절**된다(strategy REFUTE F1). 진입 앵커는
-    #     언제나 진입가의 **반대편 또는 그 자리**에 있으므로(LONG 은 아래, SHORT 은 위),
-    #     "엄격히 앞"이라는 조건 하나가 그 자기 거절을 구성상 불가능하게 만든다.
-    #
-    # 진입 밴드를 예외 목록에 넣는 방법은 답이 아니다: 같은 밴드에 붙은 SHORT — 즉 (A) —
-    # 까지 함께 살아난다.
-    #
-    # 두 갈래 규칙 덕분에 파티션을 **role 로 미리 고를 필요가 없다** — 세 파티션 전부를 한
-    # 집합으로 훑고 위 두 조건이 자격을 가른다. 그래서 (B)가 S/R 파티션에도 똑같이 적용된다:
-    # 마크 아래라서 SUPPORT 로 분류됐지만 진입가 **위**에 있는 H1 밴드는, 옛 구현에서 LONG 의
-    # 후보 목록(``resistances``)에 아예 들어오지 못해 조용히 없는 셈이 됐다.
     near_ids = frozenset(level.id for level in book.near_levels)
-    in_role = LevelRole.RESISTANCE if normalized == "long" else LevelRole.SUPPORT
+    held_direction = "down" if normalized == "long" else "up"
     directional = book.supports + book.resistances + (
         tuple(book.near_levels) if include_near else ()
     )
     for level in directional:
-        if any(level.lo <= band[1] and band[0] <= level.hi for band in exclude_bands):
+        if level.id in anchor_ids:
+            continue
+        if _is_same_structure_as_a_target(level, targets):
             continue
         if level.id not in near_ids and not level_meets_min_timeframe(level, min_timeframe):
             continue
@@ -348,7 +378,7 @@ def _obstacles(
             if level.lo > price:
                 continue
             distance = max(0.0, price - level.hi)
-        if distance <= 0.0 and level.role is not in_role:
+        if require_held_at_zero and distance <= 0.0 and not _held_as(level, held_direction):
             continue
         yield StructureObstacle(level, distance)
 
@@ -359,8 +389,10 @@ def structure_ahead(
     side: str,
     price: float,
     include_near: bool = True,
-    exclude_bands: Sequence[Tuple[float, float]] = (),
+    targets: Sequence[TargetStructure] = (),
     min_timeframe: Optional[Timeframe] = None,
+    anchor_ids: FrozenSet[str] = frozenset(),
+    require_held_at_zero: bool = True,
 ) -> Optional[StructureObstacle]:
     """``price`` 에서 ``side`` 방향으로 처음 만나는 반대 구조. 없으면 ``None``.
 
@@ -375,8 +407,10 @@ def structure_ahead(
             side=side,
             price=price,
             include_near=include_near,
-            exclude_bands=tuple(exclude_bands),
+            targets=tuple(targets),
             min_timeframe=min_timeframe,
+            anchor_ids=anchor_ids,
+            require_held_at_zero=require_held_at_zero,
         )
     )
     if not obstacles:
@@ -392,8 +426,9 @@ def held_counter_levels(
     max_distance: float,
     min_touches: int = 2,
     min_rejections: int = 1,
-    exclude_bands: Sequence[Tuple[float, float]] = (),
+    targets: Sequence[TargetStructure] = (),
     min_timeframe: Optional[Timeframe] = None,
+    anchor_ids: FrozenSet[str] = frozenset(),
 ) -> Tuple[StructureObstacle, ...]:
     """``max_distance`` 안에 있으면서 **실제로 되돌린 적이 있는** 반대 구조들 (가까운 순).
 
@@ -415,12 +450,18 @@ def held_counter_levels(
             side=side,
             price=price,
             include_near=True,
-            exclude_bands=tuple(exclude_bands),
+            targets=tuple(targets),
             min_timeframe=min_timeframe,
+            anchor_ids=anchor_ids,
+            require_held_at_zero=True,
         )
         if obstacle.distance <= max_distance
         and (obstacle.level.evidence.touch_count or 0) >= min_touches
         and (obstacle.level.evidence.rejection_count or 0) >= min_rejections
+        # 이 질의의 뜻은 "**최근에 실제로 되돌린** 반대 구조"다. ``_obstacles`` 가 거리 0 에서만
+        # 극성을 요구하므로, 여기서는 거리와 무관하게 한 번 더 요구한다 — 그래야 "옛날에
+        # 뚫린 선이 그냥 앞에 있는 것"과 "방금 버틴 자리"가 섞이지 않는다(astra D).
+        and _held_as(obstacle.level, "up" if side.strip().lower() == "short" else "down")
     ]
     return tuple(sorted(found, key=lambda item: (item.distance, item.level.id)))
 
@@ -439,6 +480,7 @@ def round_levels_between(book: LevelBook, a: float, b: float):
 __all__ = [
     "STRUCTURAL_MIN_TIMEFRAME",
     "StructureObstacle",
+    "TargetStructure",
     "held_counter_levels",
     "invalidation_candidates",
     "level_horizon_seconds",

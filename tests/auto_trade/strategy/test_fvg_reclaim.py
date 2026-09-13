@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
 from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
@@ -13,6 +14,13 @@ from auto_trade.levels.models import LevelRole
 from tests.auto_trade.scenario.test_materializer import _book
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _snapshot
 from tests.auto_trade.weapon_fixtures import activated_spec, all_blueprints, all_detectors
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 # ATR(14) needs period+1 closed bars, and the L1 blueprint now requires a real ATR to enforce its
@@ -147,8 +155,8 @@ def test_fvg_blueprint_materializes_exact_micro_anchor_band() -> None:
         opinion,
         _book(),
         snapshot,
-        all_blueprints(), structure_policy=_NO_STRUCTURE_GATE
-    )
+        all_blueprints(), structure_policy=_NO_STRUCTURE_GATE,
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate
@@ -176,8 +184,8 @@ def test_bearish_fvg_uses_nonoverlapping_support_target_and_mirrored_invalidatio
         opinion,
         _book(),
         _snapshot(regime=MarketRegime.TREND, m15=bars),
-        all_blueprints(), structure_policy=_NO_STRUCTURE_GATE
-    )
+        all_blueprints(), structure_policy=_NO_STRUCTURE_GATE,
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate

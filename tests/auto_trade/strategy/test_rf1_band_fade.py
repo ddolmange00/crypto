@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pytest
 
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.observe.models import CandleBar, MarketOverlay, MarketRegime, OBSERVE_ONLY_OVERLAYS, Timeframe
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
@@ -25,6 +26,13 @@ from auto_trade.weapons.RF1_band_fade_scalp.manifest import SPEC, WEAPON
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book, _snapshot
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly
 from tests.auto_trade.strategy.warmup_support import prepend_flat_history
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 _REFLECT_AXIS = 200.0
@@ -164,8 +172,8 @@ def _detect_and_materialize(detector, series, side: Side):
         situation_hint="range_band_fade",
     )
     return detection, materialize_scenario(
-        opinion, context.level_book, context.snapshot, all_blueprints()
-    )
+        opinion, context.level_book, context.snapshot, all_blueprints(),
+        stop_policy=_NO_STOP_GATE)
 
 
 # ── Keltner/RSI subtype ──────────────────────────────────────────────────────

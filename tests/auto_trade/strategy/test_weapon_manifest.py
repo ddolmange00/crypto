@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import auto_trade.strategy.manifest as manifest_module
+from auto_trade.scenario.geometry_primitives.structural_stop import StructuralStopPolicy
 from auto_trade.app.composition import assemble_weapons, discover_weapon_manifests
 from auto_trade.levels.models import LevelKind
 from auto_trade.observe.models import MarketRegime
@@ -67,6 +68,13 @@ from tests.auto_trade.scenario.test_materializer import (
     _registry as _scenario_registry,
     _snapshot as _scenario_snapshot,
 )
+
+#: 이 파일의 픽스처는 무기 **기하 산술**을 보는 것이라 구조 질의가 뜻을 갖지 않는다(밴드가
+#: 가격의 2% 폭이거나 캔들 창이 ATR warm-up 에 못 미친다). U13 구조-스탑 관문을 **명시적으로**
+#: 끈 채 읽는다 — 기본값이 조용히 꺼지는 것이 아니라 호출부가 사유와 함께 선택한다
+#: (U12 ``_NO_STRUCTURE_GATE`` 와 같은 규율). 관문 계약 =
+#: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
+_NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
 
 TRIGGER_KEY = ("event", "confirmation")
@@ -697,7 +705,7 @@ def test_materializer_rejects_blueprint_declaration_drift_with_reason() -> None:
         _scenario_book(),
         _scenario_snapshot(),
         BlueprintRegistry((_UndeclaredEmissionPullbackBlueprint(),)),
-    )
+        stop_policy=_NO_STOP_GATE)
 
     assert result.action is MaterializationAction.REJECT
     assert result.candidate is None

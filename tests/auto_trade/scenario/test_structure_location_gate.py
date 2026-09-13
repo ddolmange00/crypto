@@ -42,6 +42,8 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
+from dataclasses import replace
+
 from auto_trade.scenario.structure_location import (
     DEGENERATE_STOP_CODE,
     HELD_COUNTER_CODE,
@@ -67,7 +69,15 @@ def _level(
     rejections: int | None = 2,
     strength: float = 0.667,
     level_id: str | None = None,
+    held: str | None = "role",
+    intact: bool = True,
 ) -> Level:
+    """``held="role"`` = 이 레벨의 role 이 뜻하는 방향으로 버틴 상태(SUPPORT→``"up"``).
+
+    U12b 부터 **극성이 판정의 권위**이고 role 은 표시용이다. 픽스처 기본값을 role 에서 파생시키는
+    것은 편의이지 계약이 아니다 — 둘이 어긋나는 경우(마크 뒤집힘)는 전용 테스트가 명시적으로
+    만든다.
+    """
     provenance = LevelProvenance(
         source="swing_pivot_cluster",
         timeframe=timeframe,
@@ -90,6 +100,14 @@ def _level(
             age_bars=13,
             source_families=frozenset({"swing"}),
             rejection_count=rejections,
+            held_direction=(
+                ("up" if role is LevelRole.SUPPORT else "down") if held == "role" else held
+            ),
+            held_intact=(
+                intact
+                if (("up" if role is LevelRole.SUPPORT else "down") if held == "role" else held)
+                else None
+            ),
         ),
         provenance=(provenance,),
     )
@@ -175,11 +193,31 @@ def _candidate(
 
 
 def _sol_candidate() -> ScenarioCandidate:
-    """라이브 원장의 실좌표 (``scenario_candidate_receipts_v1``)."""
+    """라이브 원장의 실좌표 (``scenario_candidate_receipts_v1``).
+
+    진입 밴드 [99.50, 99.76] 은 15m 트리거 봉의 **몸통**이고 스톱은 99.80277 이다 — 즉 밴드
+    상단에서 체결되면 스톱까지 0.043 밖에 없다(손익분기 0.119 미만). **이 트레이드는 구조
+    충돌과 퇴화 좌표 두 가지에 동시에 걸린다**(U12b, astra S2). 구조 판정을 격리해 보려는
+    테스트는 아래 ``_sol_candidate_narrow_band`` 를 쓴다.
+    """
     return _candidate(
         side=Side.SHORT,
         entry_low=99.50,
         entry_high=99.76,
+        boundary=99.80276898805852,
+        target=(97.34, 97.36, 97.35),
+    )
+
+
+def _sol_candidate_narrow_band() -> ScenarioCandidate:
+    """같은 트레이드의 좌표에서 **밴드 폭만** 좁힌 쌍둥이 — 구조 판정 격리용.
+
+    실제 체결은 99.510048 이었으므로 [99.50, 99.52] 는 그 트레이드가 실제로 밟은 좌표다.
+    """
+    return _candidate(
+        side=Side.SHORT,
+        entry_low=99.50,
+        entry_high=99.52,
         boundary=99.80276898805852,
         target=(97.34, 97.36, 97.35),
     )
@@ -314,7 +352,7 @@ def test_sol_short_passes_once_the_near_level_is_removed_mutation():
     """
     book = _book(supports=(_sol_far_support(),))
     verdict = assess_structure_location(
-        _sol_candidate(), book, location_rule=LocationRule.OWN_STRUCTURE
+        _sol_candidate_narrow_band(), book, location_rule=LocationRule.OWN_STRUCTURE
     )
     assert verdict.reason is None
     # 그리고 이것이 그 트레이드의 민낯이다: 근거리 계보를 빼면 아래에 남는 구조가 **하나도**
@@ -350,6 +388,7 @@ def test_sol_long_at_the_same_floor_is_not_penalised():
                 touches=None,
                 rejections=None,
                 strength=1.0,
+                held=None,
             ),
         ),
         near=(_sol_held_floor(),),
@@ -358,7 +397,9 @@ def test_sol_long_at_the_same_floor_is_not_penalised():
         side=Side.LONG,
         entry_low=99.47,
         entry_high=99.52,
-        boundary=99.36,
+        # 스톱은 밴드 **하단**(99.47)에서 재므로 0.13 — 손익분기 0.119 위다. 99.36 으로 두면
+        # 이 테스트가 방향 대칭이 아니라 퇴화 좌표를 재게 된다(U12b).
+        boundary=99.34,
         target=(100.74, 100.76, 100.75),
     )
     verdict = assess_structure_location(
@@ -377,7 +418,7 @@ def test_target_band_is_never_counted_as_an_obstacle():
     )
     book = _book(supports=(target_level,))
     verdict = assess_structure_location(
-        _sol_candidate(), book, location_rule=LocationRule.OWN_STRUCTURE
+        _sol_candidate_narrow_band(), book, location_rule=LocationRule.OWN_STRUCTURE
     )
     assert verdict.reason is None
     assert verdict.room_ratio is None  # 목표를 빼고 나면 장애물이 하나도 없다
@@ -397,7 +438,7 @@ def test_sub_structural_vpvr_node_is_not_an_obstacle():
     )
     book = _book(supports=(_sol_far_support(), micro))
     verdict = assess_structure_location(
-        _sol_candidate(), book, location_rule=LocationRule.OWN_STRUCTURE
+        _sol_candidate_narrow_band(), book, location_rule=LocationRule.OWN_STRUCTURE
     )
     assert verdict.reason is None
     # 같은 좌표가 H1 계보였다면 장애물이다 — 차이는 TF 하나뿐이다.
@@ -413,7 +454,7 @@ def test_sub_structural_vpvr_node_is_not_an_obstacle():
         level_id="SOLUSDT:1h:vpvr_hvn:99.49",
     )
     blocked = assess_structure_location(
-        _sol_candidate(),
+        _sol_candidate_narrow_band(),
         _book(supports=(_sol_far_support(), structural)),
         location_rule=LocationRule.OWN_STRUCTURE,
     )
@@ -425,7 +466,7 @@ def test_at_structure_weapon_needs_a_backing_level():
     candidate = _candidate(
         side=Side.SHORT,
         entry_low=99.50,
-        entry_high=99.76,
+        entry_high=99.52,
         boundary=99.80276898805852,
         target=(97.34, 97.36, 97.35),
     )
@@ -453,7 +494,7 @@ def test_at_structure_weapon_passes_with_a_backing_level_inside_one_R():
     candidate = _candidate(
         side=Side.SHORT,
         entry_low=99.50,
-        entry_high=99.76,
+        entry_high=99.52,
         boundary=99.80276898805852,
         target=(97.34, 97.36, 97.35),
     )
@@ -686,3 +727,269 @@ def test_cross_timeframe_merge_preserves_rejection_evidence():
     assert merged.evidence.touch_count == 5
     assert merged.evidence.rejection_count == 2
     assert merged.evidence.rejection_count <= merged.evidence.touch_count
+
+
+# ── U12b — astra A8 재현 사례 (되돌리면 실패하는 회귀 테스트) ─────────────────────────────
+
+
+def test_mark_tick_cannot_erase_a_held_floor():
+    """astra S1: **같은 확정봉·같은 밴드**에서 마크만 한 틱 움직여도 판정이 뒤집혔다.
+
+    `[99.50, 99.51]` 은 마크 99.52 에서 SUPPORT, 99.50 에서 RESISTANCE 로 **분류**된다. 극성
+    (마지막 되돌림이 위로 났다)은 그 재분류와 무관한 과거 사실이므로 판정은 같아야 한다.
+    """
+    for role in (LevelRole.SUPPORT, LevelRole.RESISTANCE):
+        floor = _level(
+            price=99.505, lo=99.50, hi=99.51, role=role, held="up", intact=True
+        )
+        book = _book(supports=(_sol_far_support(),), near=(floor,))
+        verdict = assess_structure_location(
+            _sol_candidate(), book, location_rule=LocationRule.OWN_STRUCTURE
+        )
+        assert verdict.reason == HELD_COUNTER_CODE, role
+        assert verdict.held_counter_count == 1
+
+
+def test_a_floor_that_was_closed_through_is_no_longer_held():
+    """되돌린 뒤 밴드를 깨고 마감한 봉이 있으면 그 선은 "버틴 자리"가 아니다."""
+    broken = _level(
+        price=99.505, lo=99.50, hi=99.51, role=LevelRole.SUPPORT, held="up", intact=False
+    )
+    book = _book(supports=(_sol_far_support(),), near=(broken,))
+    verdict = assess_structure_location(
+        _sol_candidate(), book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert verdict.reason != HELD_COUNTER_CODE
+    assert verdict.held_counter_count == 0
+
+
+def test_the_producer_derives_polarity_and_intactness_from_closed_bars():
+    """생산자 계약: 극성·무결성은 종가에서 나온다(마크를 읽지 않는다)."""
+    tape = _double_bottom_tape()
+    facts = build_swing_levels(
+        tape, timeframe="3m", watermark=tape[-1].close_time, config=LevelConfig(swing_pivot_k=2)
+    )
+    floors = [fact for fact in facts if fact.price < 99.6]
+    assert floors
+    floor = floors[0]
+    assert floor.held_direction == "up"
+    assert floor.held_intact is True
+    assert floor.held_at is not None and floor.held_at <= floor.newest_confirmed_at
+
+
+def test_a_close_through_after_the_last_rejection_breaks_the_line():
+    rows = [(100.0, 100.2, 99.9, 100.1)] * 3
+    rows += [
+        (100.1, 100.15, 99.50, 99.62),
+        (100.0, 100.30, 99.95, 100.2),
+        (100.2, 100.40, 100.10, 100.3),
+        (100.3, 100.35, 99.51, 99.63),
+        (99.9, 100.50, 99.85, 100.4),
+        (100.4, 100.60, 100.30, 100.5),
+        (100.5, 100.60, 99.20, 99.30),   # 밴드 아래로 **마감** = 뚫렸다
+        (99.3, 99.60, 99.10, 99.40),
+        (99.4, 99.70, 99.30, 99.60),
+    ]
+    tape = _bars(rows, start=datetime(2026, 9, 13, 12, 0, tzinfo=timezone.utc), minutes=3)
+    facts = build_swing_levels(
+        tape, timeframe="3m", watermark=tape[-1].close_time, config=LevelConfig(swing_pivot_k=2)
+    )
+    floors = [fact for fact in facts if 99.49 <= fact.price <= 99.52]
+    assert floors
+    assert floors[0].held_direction == "up"
+    assert floors[0].held_intact is False
+
+
+def test_every_entry_side_leg_is_judged_with_its_own_reference():
+    """astra S1 재현: LEG1 은 통과해도 LEG2 좌표는 ``no_room`` 이다."""
+    obstacle = _level(
+        price=100.08,
+        lo=100.05,
+        hi=100.11,
+        role=LevelRole.RESISTANCE,
+        timeframe="1h",
+        touches=3,
+        rejections=2,
+    )
+    book = _book(resistances=(obstacle,))
+    candidate = _candidate(
+        side=Side.LONG,
+        entry_low=101.0,
+        entry_high=101.1,
+        boundary=99.5,
+        target=(104.9, 105.1, 105.0),
+    )
+    leg2 = replace(
+        candidate.legs[0],
+        leg_id="leg2",
+        role=LegRole.LEG2,
+        band=PriceBand(100.0, 100.01, 100.0),
+        allocation_frac=0.5,
+    )
+    candidate = replace(
+        candidate,
+        legs=(replace(candidate.legs[0], allocation_frac=0.5), leg2),
+        allocation=AllocationPlan({LegRole.LEG1: 0.5, LegRole.LEG2: 0.5}, 0.0, "two legs"),
+    )
+    verdict = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert verdict.reason == NO_ROOM_CODE
+    assert verdict.leg_id == "leg2"
+    assert [leg.reason for leg in verdict.legs] == [None, NO_ROOM_CODE]
+
+
+def test_minimum_stop_is_measured_at_the_band_edge_nearest_the_stop():
+    """astra S2 재현: LONG 밴드 [100, 101] · 스톱 99.9999999 는 퇴화 좌표다."""
+    book = _book(resistances=(
+        _level(price=105.0, lo=104.9, hi=105.1, role=LevelRole.RESISTANCE, timeframe="1h"),
+    ))
+    candidate = _candidate(
+        side=Side.LONG,
+        entry_low=100.0,
+        entry_high=101.0,
+        boundary=99.9999999,
+        target=(109.9, 110.1, 110.0),
+    )
+    verdict = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert verdict.reason == DEGENERATE_STOP_CODE
+    # 최악 체결(밴드 하단)의 스톱 거리는 1e-7 이고, 종전 판이 보던 값은 1.0000001 이었다.
+    assert verdict.min_stop_distance < 1e-6
+    assert verdict.stop_distance > 1.0
+
+
+def test_an_obstacle_that_merely_touches_a_target_band_is_still_an_obstacle():
+    """astra S2 재현: 목표 [100.13, 100.16] 와 경계 하나를 공유하는 [100.05, 100.13]."""
+    obstacle = _level(
+        price=100.09,
+        lo=100.05,
+        hi=100.13,
+        role=LevelRole.RESISTANCE,
+        timeframe="1h",
+        level_id="SOLUSDT:1h:swing:100.0900",
+    )
+    book = _book(resistances=(obstacle,))
+    candidate = _candidate(
+        side=Side.LONG,
+        entry_low=99.9,
+        entry_high=100.0,
+        boundary=99.5,
+        target=(100.13, 100.16, 100.145),
+    )
+    verdict = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE,
+        policy=StructureLocationPolicy(room_floor_multiple=0.0),
+    )
+    assert verdict.reason == NO_ROOM_CODE
+    assert verdict.room_level_id == "SOLUSDT:1h:swing:100.0900"
+
+
+def test_the_target_itself_is_still_excluded_by_identity():
+    """같은 구조(= 같은 앵커 id 또는 밴드가 목표 중심을 품음)는 여전히 장애물이 아니다."""
+    target_level = _level(
+        price=97.35, lo=97.34, hi=97.36, role=LevelRole.SUPPORT, timeframe="4h",
+        level_id="SOLUSDT:4h:swing:3602958567c90aac",
+    )
+    book = _book(supports=(target_level,))
+    candidate = replace(
+        _sol_candidate_narrow_band(),
+        payoff=replace(
+            _sol_candidate_narrow_band().payoff,
+            targets=(
+                TargetSpec(
+                    "tp1", "SOLUSDT:4h:swing:3602958567c90aac",
+                    PriceBand(97.34, 97.36, 97.35), 1.0,
+                ),
+            ),
+        ),
+    )
+    verdict = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert verdict.reason is None
+    assert verdict.room_ratio is None
+
+
+def test_only_the_candidates_own_anchor_is_exempt_not_any_level_at_distance_zero():
+    """astra S1: 자기 앵커 예외가 **무관한 구조까지** 지우면 안 된다."""
+    anchor = _level(
+        price=99.505, lo=99.50, hi=99.51, role=LevelRole.SUPPORT,
+        level_id="SOLUSDT:3m:swing:anchor", held="up",
+    )
+    unrelated = _level(
+        price=99.505, lo=99.50, hi=99.52, role=LevelRole.SUPPORT,
+        level_id="SOLUSDT:15m:swing:unrelated", timeframe="15m", held="up",
+    )
+    book = _book(near=(anchor, unrelated))
+    candidate = _candidate(
+        side=Side.SHORT, entry_low=99.50, entry_high=99.76,
+        boundary=99.80276898805852, target=(97.34, 97.36, 97.35),
+    )
+    candidate = replace(
+        candidate,
+        legs=(replace(candidate.legs[0], anchor_id="SOLUSDT:3m:swing:anchor"),),
+    )
+    verdict = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    # 앵커는 빠졌지만 무관한 구조는 남아 거절한다.
+    assert verdict.reason == HELD_COUNTER_CODE
+    assert verdict.held_counter_level_id == "SOLUSDT:15m:swing:unrelated"
+
+
+def test_relative_runway_floor_is_the_larger_of_cost_and_m_times_stop():
+    obstacle = _level(
+        price=99.00, lo=98.95, hi=99.05, role=LevelRole.SUPPORT, timeframe="1h",
+        held="up", level_id="SOLUSDT:1h:swing:99.0000",
+    )
+    book = _book(supports=(obstacle,))
+    candidate = _candidate(
+        side=Side.SHORT, entry_low=100.0, entry_high=100.2,
+        boundary=101.0, target=(95.0, 95.1, 95.05),
+    )
+    # 장애물까지 0.95, 스톱 1.0 -> m=1.0 이면 거절, m=0.0(비용 하한 0.12)이면 통과.
+    strict = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert strict.reason == NO_ROOM_CODE
+    assert strict.required_room == pytest.approx(1.0)
+    lenient = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE,
+        policy=StructureLocationPolicy(room_floor_multiple=0.0),
+    )
+    assert lenient.reason is None
+    assert lenient.required_room < 0.13
+
+
+def test_pivot_facts_are_memoised_per_closed_window():
+    """astra F: 같은 확정봉 창의 재호출은 산술을 반복하지 않는다(마크와 무관한 순수 사실)."""
+    from auto_trade.levels import swing as swing_module
+
+    swing_module._swing_levels_cached.cache_clear()
+    tape = _double_bottom_tape()
+    config = LevelConfig(swing_pivot_k=2)
+    first = build_swing_levels(
+        tape, timeframe="3m", watermark=tape[-1].close_time, config=config
+    )
+    hits_before = swing_module._swing_levels_cached.cache_info().hits
+    second = build_swing_levels(
+        tape, timeframe="3m", watermark=tape[-1].close_time, config=config
+    )
+    assert swing_module._swing_levels_cached.cache_info().hits == hits_before + 1
+    assert first == second
+
+
+def test_the_sol_entry_band_is_itself_degenerate_at_its_worst_edge():
+    """U12b: 그 트레이드는 구조 충돌 **말고도** 퇴화 좌표에 걸린다(astra S2).
+
+    밴드 [99.50, 99.76] 상단에서 팔면 스톱 99.80277 까지 0.043 — 손익분기 0.119 미만이다.
+    구조가 전혀 없는 책에서도 이 후보는 거절돼야 한다.
+    """
+    verdict = assess_structure_location(
+        _sol_candidate(), _book(), location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert verdict.reason == DEGENERATE_STOP_CODE
+    assert verdict.min_stop_distance == pytest.approx(0.0427689880585, rel=1e-6)
+    assert verdict.min_stop_distance < verdict.legs[0].required_room

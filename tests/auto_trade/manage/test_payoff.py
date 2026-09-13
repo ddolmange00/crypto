@@ -1131,3 +1131,114 @@ def test_campaign_breakeven_is_not_wired_into_any_stop_producer():
         inspect.getsource(stops_module),
     ):
         assert "campaign_breakeven_price" not in source
+
+
+# ── U15: 구조가 본절을 증명하면 스톱은 최악이어도 본절 (2026-09-14 원장 추적) ──────────────
+#
+# 실측 결함: 트레일의 노이즈 버퍼는 ATR 단위인데 잠가야 할 것은 R 단위(= 태생 스톱 거리)다. 라이브
+# kappa(=S/ATR) 중앙 1.33 이라 강러너 티어 버퍼(0.5×1.4×3.0 = 2.1 ATR)가 포지션이 감수한 리스크
+# 전체보다 넓다 → ``anchor - buffer`` 가 진입 아래로 떨어져, 구조는 수익권인데 스톱은 영원히 손실권을
+# 래칫했다. give-back 패자 18건 중 16건이 본절선에 산술적으로 도달 불가였다(U15 audit §2).
+
+
+def _giveback_geometry_config() -> PayoffConfig:
+    """라이브 give-back 국면 재현: 버퍼가 앵커-진입 간격보다 넓은 강러너 티어."""
+    return PayoffConfig(atr_period=2, swing_pivot_k=1)
+
+
+def _expected_buffer(candles, cfg: PayoffConfig, *, delta: float, slack: float) -> float:
+    """생산자와 같은 식으로 버퍼를 재계산 — 매직넘버 대신 계약을 검증한다."""
+    from auto_trade.observe.indicators import wilder_atr
+
+    atr = wilder_atr(candles, cfg.atr_period)
+    assert atr is not None
+    scale = cfg.conviction_buffer_min + (delta + 1.0) / 2.0 * (
+        cfg.conviction_buffer_max - cfg.conviction_buffer_min
+    )
+    return atr * cfg.trail_atr_buffer_mult * scale * slack
+
+
+def test_giveback_repro_structure_beyond_breakeven_no_longer_ratchets_into_a_loss() -> None:
+    """재현 → 수리: 확정 스윙(104)이 본절 위인데 2.1 ATR 버퍼가 후보를 진입 아래(99.8)로 밀던 국면.
+
+    ATR=2.0, 강러너 slack 3.0, conviction +1(스케일 1.4) → 버퍼 4.2. 구 거동은 104-4.2=99.8 =
+    진입 100 아래 = 손실 잠금. 이제는 앵커 자체가 본절선을 넘었으므로 후보가 본절선에서 바닥친다.
+    """
+    cfg = _giveback_geometry_config()
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    net_be = net_breakeven_price(Side.LONG, 100.0, cfg)
+
+    outcome = runner_trail_stop_outcome(
+        frame, _book(), _swing_candles(), _conv(1.0), cfg, runner_slack_mult=3.0
+    )
+
+    assert outcome.reason == STOP_CANDIDATE_ACCEPTED
+    # 구 거동이었다면 99.8 — 진입 아래.
+    assert outcome.stop == pytest.approx(net_be)
+    assert outcome.stop > 100.0, "본절선은 진입보다 수수료만큼 위"
+
+
+def test_the_breakeven_floor_only_applies_when_the_ANCHOR_itself_cleared_it() -> None:
+    """앵커가 아직 본절 아래면 아무것도 바뀌지 않는다 — 구조가 증명하지 않은 본절은 잠그지 않는다."""
+    cfg = _giveback_geometry_config()
+    # 진입 106 → 본절선 ~106.1, 확정 스윙 저점은 104 = 본절 아래.
+    frame = _frame(mark_price=110.0, position=_position(entry_price=106.0))
+    candles = _swing_candles()
+    assert 104.0 < net_breakeven_price(Side.LONG, 106.0, cfg), "앵커가 본절 아래인 국면"
+
+    outcome = runner_trail_stop_outcome(
+        frame, _book(), candles, _conv(0.0), cfg, runner_slack_mult=1.0
+    )
+
+    buffer = _expected_buffer(candles, cfg, delta=0.0, slack=1.0)
+    assert outcome.stop == pytest.approx(104.0 - buffer)  # anchor - buffer, 손 안 댐
+
+
+def test_the_breakeven_floor_never_loosens_a_tighter_candidate() -> None:
+    """후보가 이미 본절보다 타이트하면 그대로 — max/min 은 보호 방향으로만 움직인다."""
+    cfg = _giveback_geometry_config()
+    frame = _frame(mark_price=110.0, position=_position(entry_price=100.0))
+    candles = _swing_candles()
+
+    outcome = runner_trail_stop_outcome(
+        frame, _book(), candles, _conv(0.0), cfg, runner_slack_mult=1.0
+    )
+
+    buffer = _expected_buffer(candles, cfg, delta=0.0, slack=1.0)
+    # 이미 본절선 위인 후보 → 바닥이 no-op 이어야 한다(느슨하게 내려가지 않는다).
+    assert outcome.stop == pytest.approx(104.0 - buffer)
+    assert outcome.stop > net_breakeven_price(Side.LONG, 100.0, cfg)
+
+
+def test_the_breakeven_floor_mirrors_for_a_short() -> None:
+    """SHORT 대칭: 확정 스윙 고점(107)이 본절 아래면 후보는 본절선에서 천장친다."""
+    cfg = _giveback_geometry_config()
+    frame = _frame(
+        mark_price=100.0, position=_position(side=Side.SHORT, entry_price=110.0)
+    )
+    net_be = net_breakeven_price(Side.SHORT, 110.0, cfg)
+
+    outcome = runner_trail_stop_outcome(
+        frame, _book(), _short_swing_candles(), _conv(1.0), cfg, runner_slack_mult=3.0
+    )
+
+    assert outcome.reason == STOP_CANDIDATE_ACCEPTED
+    assert outcome.stop == pytest.approx(net_be)
+    assert outcome.stop < 110.0
+
+
+def test_the_breakeven_floor_still_respects_no_retreat() -> None:
+    """NO-RETREAT 불변: 본절 바닥이 기존 스톱보다 나쁘면 개선 아님으로 abstain 한다."""
+    cfg = _giveback_geometry_config()
+    net_be = net_breakeven_price(Side.LONG, 100.0, cfg)
+    frame = _frame(
+        mark_price=110.0,
+        position=_position(entry_price=100.0, current_stop=net_be + 1.0),
+    )
+
+    outcome = runner_trail_stop_outcome(
+        frame, _book(), _swing_candles(), _conv(1.0), cfg, runner_slack_mult=3.0
+    )
+
+    assert outcome.stop is None
+    assert outcome.reason == STOP_ABSTAIN_NO_IMPROVEMENT

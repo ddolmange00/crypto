@@ -126,6 +126,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from typing import List, Optional, Sequence, Tuple
 
 from auto_trade.levels.config import LevelConfig
@@ -143,6 +144,15 @@ from auto_trade.observe.models import CandleBar, validate_closed_candles
 #: 두 점이 되는 것은 두 점이 아니다(같은 순간의 같은 사건). 그래서 세는 것은 피벗 수가 아니라
 #: 그 피벗을 만든 **봉의 수**다.
 _MIN_TOUCHES_FOR_A_LINE = 2
+
+#: 수평선이 **뚫렸다**고 판정하기까지 필요한 연속 종가 이탈 봉 수 (U12b). 상세 근거는
+#: ``_held_facts`` 안의 주석. # unverified initial
+_BREAK_ACCEPTANCE_BARS = 2
+
+
+def _aware_time(value: datetime, name: str) -> None:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware")
 
 
 @dataclass(frozen=True)
@@ -174,15 +184,27 @@ class SwingLevelFacts:
     newest_confirmed_at: datetime
     #: 터치 봉 중 **레벨 밖으로 되돌아 마감한** 봉의 수 (U12, 2026-09-13). "여러 번 되돌려진
     #: 가격"이라는 이 계보의 정의에서 ``touch_count`` 는 *닿은 횟수*이고 이 값은 *튕겨 나간
-    #: 횟수*다 — 저점 피벗 봉이 클러스터 밴드 **위로** 마감했거나(지지가 버텼다) 고점 피벗
-    #: 봉이 밴드 **아래로** 마감한(저항이 버텼다) 경우만 센다. 봉 단위로 세는 이유는
-    #: ``touch_count`` 와 같다(F6: 한 봉이 두 점이 될 수 없다).
-    #:
-    #: 왜 별도 사실인가: "레벨을 통과해 마감한 터치"와 "레벨에서 되돌려진 터치"는 트레이더에게
-    #: 전혀 다른 사건인데 ``touch_count`` 하나로는 구분되지 않는다. 0 은 실제 판독이다
-    #: ("닿기는 했으나 한 번도 되돌려지지 않았다") — 미측정이 아니다.
+    #: 횟수*다. 봉 단위로 세는 이유는 ``touch_count`` 와 같다(F6: 한 봉이 두 점이 될 수 없다).
     #: ``0 <= rejection_count <= touch_count`` 가 불변식이다.
     rejection_count: int = 0
+    #: **극성 — 이 선이 바닥인가 천장인가** (U12b, 2026-09-14 · astra S1 accepted).
+    #:
+    #: ``"up"`` = 마지막 되돌림이 **위로** 났다(저점 피벗 봉이 밴드 위로 마감) = 바닥이 버텼다.
+    #: ``"down"`` = 천장이 버텼다. ``None`` = 되돌림이 한 번도 확인되지 않았다.
+    #:
+    #: 왜 필요한가: 종전 게이트는 레벨이 지지인지 저항인지를 **마크 기준 role**(``levels/book``
+    #: 이 ``price < mark`` 로 가른 값)으로 판정했다. 그래서 **같은 확정봉·같은 밴드에서 마크만
+    #: 한 틱 내려가면**(99.52 → 99.50) 밴드 [99.50, 99.51] 이 SUPPORT → RESISTANCE 로 재분류되고
+    #: SOL 숏이 ``held_counter_structure`` → 통과로 뒤집혔다(astra 재현). 바닥인지 천장인지는
+    #: **가격이 어느 쪽으로 튕겼는가**라는 과거 사실이지 지금 마크의 위치가 아니다.
+    held_direction: Optional[str] = None
+    #: 마지막 되돌림이 **확인된 봉의 종가 시각**. ``None`` = 되돌림 없음.
+    held_at: Optional[datetime] = None
+    #: 마지막 되돌림 **이후** 그 방향을 깨고 마감한 확정봉이 없는가.
+    #: 바닥(``"up"``)이면 "밴드 아래로 마감한 봉 없음", 천장이면 "밴드 위로 마감한 봉 없음".
+    #: ``False`` = 그 선은 이미 뚫렸다 — 여전히 좌표이긴 하지만 **"버틴 자리"는 아니다**.
+    #: 되돌림이 없으면(``held_direction is None``) 이 값은 ``False`` 다(주장할 사실이 없다).
+    held_intact: bool = False
 
     def __post_init__(self) -> None:
         if not self.low <= self.price <= self.high:
@@ -195,6 +217,16 @@ class SwingLevelFacts:
             raise ValueError("confirmation cannot precede the touch")
         if not 0 <= self.rejection_count <= self.touch_count:
             raise ValueError("rejection_count must be within [0, touch_count]")
+        if self.held_direction not in (None, "up", "down"):
+            raise ValueError("held_direction must be 'up', 'down' or None")
+        if (self.held_direction is None) != (self.held_at is None):
+            raise ValueError("held direction and clock must be present together")
+        if self.held_direction is None and self.held_intact:
+            raise ValueError("held_intact cannot be true without a rejection")
+        if self.held_at is not None:
+            _aware_time(self.held_at, "held_at")
+            if self.held_at > self.newest_confirmed_at:
+                raise ValueError("held_at cannot postdate the newest confirmation")
 
 
 def _touch(series: Sequence[CandleBar], bar_index: int, price: float, is_high: bool, k: int) -> SwingTouch:
@@ -216,6 +248,72 @@ def _local_prominence(series: Sequence[CandleBar], touch: SwingTouch, k: int) ->
     if touch.is_high:
         return touch.price - min(bar.low for bar in window)
     return max(bar.high for bar in window) - touch.price
+
+
+def _cluster_price(cluster: Sequence[SwingTouch]) -> float:
+    return sum(touch.price for touch in cluster) / len(cluster)
+
+
+def _held_facts(
+    series: Sequence[CandleBar],
+    cluster: Sequence[SwingTouch],
+    level_low: float,
+    level_high: float,
+) -> Tuple[int, Optional[str], Optional[datetime], bool]:
+    """``(rejection_count, held_direction, held_at, held_intact)`` — 이 선이 **버텼는가**.
+
+    세 가지를 한 번에 읽는다(같은 순회에서 나오므로 분리하면 그것이 이원화다):
+
+    1. **되돌림 수** — 레벨 밖으로 되돌아 **마감한** 터치 봉의 수(봉 단위, ``touch_count`` 와
+       같은 규칙). 저점 피벗은 종가가 밴드 **위**, 고점 피벗은 종가가 밴드 **아래**여야 한다.
+       밴드 **안**에서 마감한 터치는 어느 쪽도 아니므로 세지 않는다(없는 증거로 게이트를
+       만들지 않는다, 0-A).
+    2. **마지막 되돌림의 방향과 시각** — 가장 늦은 터치 봉의 되돌림. 이것이 "바닥이냐 천장이냐"의
+       **유일한 권위**다(U12b). 마크 기준 role 은 표시용이며 판정에 쓰지 않는다.
+    3. **그 뒤로 뚫렸는가** — 마지막 되돌림 봉 **이후**의 확정봉 중 그 방향을 깨고 **마감한**
+       봉이 하나라도 있으면 ``held_intact = False``. 바닥은 ``close < level_low``, 천장은
+       ``close > level_high`` 가 깬 것이다. 꼬리로만 관통한 것은 깬 것이 아니다 — 이 계보 전체가
+       **종가**로 판정한다(터치도 되돌림도 종가 기준).
+
+    종가만 읽고 인덱스가 창을 벗어나지 않으므로 확정봉 창 안에서 무-룩어헤드다.
+
+    **이 값이 얼마나 강한 증거인지 정직하게**: 단일 극성 클러스터에서 ``level_high`` 는 그 중 한
+    봉의 자기 저가라, 그 봉에 대한 ``close > level_high`` 는 사실상 ``close > 자기 저가``다.
+    따라서 ``rejection_count >= 1`` 은 거의 항상 참이고 실제로 거르는 것은 "극단에 마감한 봉"
+    하나뿐이다. **U12b 가 게이트에서 쓰는 것은 그 카운트가 아니라 3번(뚫렸는가)**이며, 그쪽은
+    창 전체의 종가를 보므로 구조상 자명하지 않다.
+    """
+    rejected: dict[int, bool] = {}
+    for touch in cluster:
+        close = series[touch.bar_index].close
+        if touch.is_high:
+            if close < level_low:
+                rejected[touch.bar_index] = False  # 천장이 버텼다 = 아래로 튕김
+        elif close > level_high:
+            rejected.setdefault(touch.bar_index, True)  # 바닥이 버텼다 = 위로 튕김
+    if not rejected:
+        return 0, None, None, False
+    last_index = max(rejected)
+    is_up = rejected[last_index]
+    direction = "up" if is_up else "down"
+    held_at = series[last_index].close_time
+    # **뚫림 = 수용(acceptance)이지 한 번의 이탈이 아니다.** 종가 한 개가 밴드 밖이면 그것은
+    # 스윕이고, 연속 ``_BREAK_ACCEPTANCE_BARS`` 개가 밖이면 그것이 뚫린 것이다.
+    #
+    # 왜 이 정의인가: 대표님이 지목한 셋업 자체가 "여러 번 리테스트 → **플러시** → 반등"이다.
+    # 한 봉의 이탈로 선을 죽이면 그 셋업이 구조상 성립할 수 없다. 레포 안 선례도 같은 방향이다 —
+    # ``B_breakout_day`` 는 돌파를 종가 하나가 아니라 **수용된 리테스트**로 판정한다.
+    # 2 는 "연속"의 최소값이다(``# unverified initial``): 1 은 스윕과 구분이 없고, 3 이상은
+    # 이미 두 봉 동안 밖에서 거래된 선을 여전히 "버텼다"고 부르게 된다.
+    run = 0
+    intact = True
+    for bar in series[last_index + 1 :]:
+        through = (bar.close < level_low) if is_up else (bar.close > level_high)
+        run = run + 1 if through else 0
+        if run >= _BREAK_ACCEPTANCE_BARS:
+            intact = False
+            break
+    return len(rejected), direction, held_at, intact
 
 
 def _cluster_price(cluster: Sequence[SwingTouch]) -> float:
@@ -301,6 +399,39 @@ def _cluster(touches: Sequence[SwingTouch], separation: float) -> List[List[Swin
     return clusters
 
 
+#: 확정봉 창의 피벗 사실 메모 크기 (U12b, astra F accepted).
+#:
+#: **캐시할 수 있는 이유가 곧 캐시해야 하는 이유다**: 이 함수의 산출은 *확정봉·정책*만의 함수이고
+#: **현재 마크를 전혀 읽지 않는다**. 마크 기반 역할 분류(지지/저항)는 ``levels/book`` 이 뒤에서
+#: 따로 하므로, 같은 확정봉 창을 다시 보는 호출은 **산술만** 반복하고 있었다. 실측(astra):
+#: near 창 20개 생산 중앙값 약 2.54ms · 5심볼 전체 책 13.22ms, 그리고 같은 생산자가 **관리 레인의
+#: 포지션마다** 다시 불린다(``app/manage_execution`` 의 ``_level_book(snapshot)``). 캐시를 여기
+#: 두면 그 레인은 **배선 한 줄 없이** 적중한다 — 04 도 08 도 같은 확정봉 창을 넘기기 때문이다.
+#:
+#: 크기 근거는 ``levels/profile._HISTOGRAM_CACHE_SIZE`` 와 같은 계산이다: 한 틱의 작업 집합은
+#: 심볼당 (구조 TF 6 + 근거리 TF 4) = 10 이므로 6심볼이면 60, 관리 레인의 포지션별 재호출까지
+#: 더해도 그 두 배 남짓이다. 256 은 **직전 틱의 창까지 살아 있어 적중하고** 그 이상은 붙들지
+#: 않는다(무한 캐시는 창이 미끄러질 때마다 죽은 창을 영구 보관한다).
+_SWING_CACHE_SIZE = 256
+
+
+@lru_cache(maxsize=_SWING_CACHE_SIZE)
+def _swing_levels_cached(
+    series: Tuple[CandleBar, ...],
+    timeframe: str,
+    watermark: datetime,
+    config: LevelConfig,
+) -> Tuple[SwingLevelFacts, ...]:
+    """``build_swing_levels`` 의 순수 몸통 — 인자 밖의 어떤 상태도 읽지 않는다.
+
+    계약 검사는 하나도 건너뛰지 않는다: 호출자가 ``validate_closed_candles`` 를 이 호출
+    **앞에서** 매번 돌린다(적중해도 미확정 봉은 여전히 거절된다). 메모가 줄이는 것은 산술뿐이고
+    결과는 정의상 byte-identical 이다. 리스트를 넘기면 조용히 통과하는 대신 ``TypeError`` 로
+    크게 실패한다(해시 불가) — 새 호출자는 그 자리에서 드러난다.
+    """
+    return _build_swing_levels(series, timeframe=timeframe, watermark=watermark, config=config)
+
+
 def build_swing_levels(
     candles: Sequence[CandleBar],
     *,
@@ -321,7 +452,18 @@ def build_swing_levels(
         raise ValueError("timeframe must be non-empty")
     if len(series) < config.minimum_candles:
         return ()
+    # 계약 검사는 **캐시 앞**에서 매번 돈다 — 적중해도 미확정 봉은 거절된다.
     validate_closed_candles(series, watermark=watermark)
+    return _swing_levels_cached(series, timeframe, watermark, config)
+
+
+def _build_swing_levels(
+    series: Tuple[CandleBar, ...],
+    *,
+    timeframe: str,
+    watermark: datetime,
+    config: LevelConfig,
+) -> Tuple[SwingLevelFacts, ...]:
 
     price_min = min(bar.low for bar in series)
     price_max = max(bar.high for bar in series)
@@ -364,6 +506,7 @@ def build_swing_levels(
         representative = clamped if abs(mean - clamped) <= 1e-9 * level_high else mean
         newest_touch = max(cluster, key=lambda item: (item.bar_index, item.price))
         prominence = max(_local_prominence(series, touch, k) for touch in cluster)
+        held = _held_facts(series, cluster, level_low, level_high)
         facts.append(
             SwingLevelFacts(
                 price=representative,
@@ -375,7 +518,10 @@ def build_swing_levels(
                 base_strength=len(touched_bars) / (len(touched_bars) + 1),
                 newest_touch_at=newest_touch.touched_at,
                 newest_confirmed_at=newest_touch.confirmed_at,
-                rejection_count=_rejection_bars(series, cluster, level_low, level_high),
+                rejection_count=held[0],
+                held_direction=held[1],
+                held_at=held[2],
+                held_intact=held[3],
             )
         )
     return tuple(facts)

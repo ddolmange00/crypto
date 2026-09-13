@@ -365,3 +365,158 @@ def test_the_trail_bar_may_never_be_stricter_than_the_shared_one() -> None:
     PayoffConfig(trail_proof_r=0.5)  # 동률은 허용(= 분리 이전 거동)
     with pytest.raises(ValueError):
         PayoffConfig(trail_proof_r=0.51)
+
+
+# ── U15: 비용 하한은 본절선 위에서 구속을 멈춘다 (2026-09-14 원장 추적) ──────────────────────
+#
+# 비용 하한의 헌장은 "제 나갈 값도 못 하는 스톱은 스톱이 아니다"이고, 그 근거가 된 07-22 실사고는
+# **진입 대비** −0.032% 로 짓눌린 스톱이었다 — 즉 ENTRY 기준 속성이다. 그런데 하한은 ``mark - stop``
+# 으로 재므로 유리한 이동폭 전체를 시험에 얹어, 스톱이 자기 나갈 값을 이미 버는 지점까지 계속 구속한다.
+# 실측(U15 audit §2, n=79): 비용 하한만으로 중앙 1.04R(p75 1.37R), 79건 중 41건이 자기 리스크 단위보다
+# 넓다 → give-back 패자 18건 중 16건이 본절 도달 산술적 불가. 본절선을 넘은 스톱은 정의상 제 나갈 값을
+# 벌므로 그 지점부터는 **변동성 하한만** 구속한다.
+
+_GIVEBACK_ENTRY = 66_500.0  # mark 66,600 대비 +100 = 비용 하한(242)보다 훨씬 작은 유리 이동
+
+
+def _giveback_frame(current_stop):
+    return _Frame(Side.LONG, current_stop, mark=MARK, entry=_GIVEBACK_ENTRY)
+
+
+def test_giveback_repro_the_cost_floor_made_breakeven_unreachable() -> None:
+    """국면 재현: 비용 하한(242)이 유리 이동(100)보다 넓어 최선의 스톱도 진입 아래였다."""
+    from auto_trade.manage.payoff import net_breakeven_price
+
+    cost_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
+    net_be = net_breakeven_price(Side.LONG, _GIVEBACK_ENTRY, CONFIG)
+    assert cost_floor > (MARK - _GIVEBACK_ENTRY), "하한이 유리 이동보다 넓다 = 잠금 불가 국면"
+    assert MARK - cost_floor < net_be, "비용 하한만 따르면 최선의 스톱조차 본절 아래"
+
+
+def test_a_self_financing_candidate_reaches_breakeven_and_stops_there() -> None:
+    """수리: 후보가 본절선을 넘으면 비용 하한이 그것을 손실권으로 되밀지 못한다 — 딱 본절까지."""
+    from auto_trade.manage.payoff import net_breakeven_price
+
+    net_be = net_breakeven_price(Side.LONG, _GIVEBACK_ENTRY, CONFIG)
+    candidate = net_be + 5.0  # 구조가 만들어 준, 본절을 넘긴 후보
+    cost_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
+    assert MARK - cost_floor < net_be, "구 거동이었다면 손실권으로 클램프되던 국면"
+
+    floored = noise_floored_stop(
+        _giveback_frame(66_300.0), _candles(), CONFIG, candidate, PROVEN
+    )
+
+    assert floored == pytest.approx(net_be), "완화는 본절선까지이고 그 너머로 가지 않는다"
+    assert MARK - floored >= _ATR * CONFIG.min_stop_atr_mult, "변동성 밴드는 여전히 구속"
+
+
+def test_a_losing_candidate_still_takes_the_full_floor() -> None:
+    """07-22 실사고 분기는 그대로: 본절 아래 후보는 전체 하한 밖으로 도로 밀린다."""
+    from auto_trade.manage.payoff import net_breakeven_price
+
+    net_be = net_breakeven_price(Side.LONG, _GIVEBACK_ENTRY, CONFIG)
+    crushed = MARK - 100.0  # 노이즈 안쪽이면서 본절 아래인 압착 스톱
+    assert crushed < net_be
+
+    floored = noise_floored_stop(
+        _giveback_frame(66_300.0), _candles(), CONFIG, crushed, PROVEN
+    )
+
+    cost_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
+    assert floored == pytest.approx(MARK - cost_floor), "수수료 안쪽 스톱은 여전히 불가"
+    assert floored < crushed, "마크에서 **멀어지는** 방향으로만 교정된다"
+
+
+def test_the_relaxation_needs_a_real_volatility_measure() -> None:
+    """FAIL-SAFE: ATR 을 못 재면(하한 0) 비용 하한을 놓지 않는다 — 노이즈 척도 없이 완화 금지."""
+    from auto_trade.manage.payoff import net_breakeven_price
+
+    net_be = net_breakeven_price(Side.LONG, _GIVEBACK_ENTRY, CONFIG)
+    candidate = net_be + 5.0
+    flat = _candles(true_range=0.0)  # ATR 판정 불가 → atr_floor 0.0
+
+    floored = noise_floored_stop(_giveback_frame(66_300.0), flat, CONFIG, candidate, PROVEN)
+
+    cost_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
+    assert floored == pytest.approx(MARK - cost_floor)
+
+
+def test_the_relaxation_can_never_glue_the_stop_to_the_mark() -> None:
+    """07-22 교훈의 나머지 절반: 본절선이 마크 코앞이어도 변동성 밴드가 스톱을 떼어놓는다."""
+    from auto_trade.manage.payoff import net_breakeven_price
+
+    near_entry = MARK - 2.0  # 본절선이 마크에서 2~3 포인트 — ATR 하한(5.0) 안쪽
+    net_be = net_breakeven_price(Side.LONG, near_entry, CONFIG)
+    atr_floor = _ATR * CONFIG.min_stop_atr_mult
+    assert MARK - net_be < atr_floor, "본절선이 노이즈 밴드 안에 있는 국면"
+
+    floored = noise_floored_stop(
+        _Frame(Side.LONG, None, mark=MARK, entry=near_entry),
+        _candles(),
+        CONFIG,
+        net_be + 1.0,
+        PROVEN,
+    )
+
+    assert floored is not None
+    assert MARK - floored >= atr_floor, "어떤 경우에도 마크에 붙지 않는다"
+
+
+def test_the_relaxation_never_loosens_and_never_retreats() -> None:
+    """불변식 2개: 완화된 클램프는 전체 클램프보다 **타이트**하고, no-retreat 은 그대로다."""
+    from auto_trade.manage.payoff import net_breakeven_price
+    from auto_trade.manage.stops import apply_stop_update
+
+    net_be = net_breakeven_price(Side.LONG, _GIVEBACK_ENTRY, CONFIG)
+    candidate = net_be + 5.0
+    cost_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
+
+    relaxed = noise_floored_stop(
+        _giveback_frame(66_300.0), _candles(), CONFIG, candidate, PROVEN
+    )
+    assert relaxed >= MARK - cost_floor, "완화는 보호 방향으로만(롱=더 높은 스톱)"
+
+    # 이미 더 타이트한 스톱이 있으면 abstain — 완화가 스톱을 되돌리지 못한다.
+    assert (
+        noise_floored_stop(
+            _giveback_frame(candidate + 10.0), _candles(), CONFIG, candidate, PROVEN
+        )
+        is None
+    )
+    # CAS 깔때기도 같은 답: 후퇴는 no_improvement 로 거절.
+    outcome = apply_stop_update(
+        Side.LONG,
+        current_stop=candidate + 10.0,
+        proposed_stop=candidate,
+        position_version=1,
+        expected_position_version=1,
+    )
+    assert outcome.accepted is False and outcome.reason == "no_improvement"
+
+
+def test_the_earned_progress_gate_is_untouched_by_the_relaxation() -> None:
+    """완화는 '어느 하한이 구속하나'만 바꾼다 — 아직 증명 못 한 포지션은 여전히 below_proof."""
+    from auto_trade.manage.payoff import (
+        STOP_ABSTAIN_BELOW_PROOF,
+        net_breakeven_price,
+        noise_floored_stop_outcome,
+    )
+
+    net_be = net_breakeven_price(Side.LONG, _GIVEBACK_ENTRY, CONFIG)
+    outcome = noise_floored_stop_outcome(
+        _giveback_frame(66_300.0), _candles(), CONFIG, net_be + 5.0, UNPROVEN
+    )
+    assert outcome.stop is None and outcome.reason == STOP_ABSTAIN_BELOW_PROOF
+
+
+def test_noise_floor_distance_value_is_unchanged_for_every_other_consumer() -> None:
+    """계약 보존: 하한 **값**은 손대지 않았다(charter.floor_r·levels·scaling_cap 이 읽는 그것)."""
+    cost_floor = MARK * CONFIG.round_trip_cost() * CONFIG.min_stop_fee_mult
+    atr_floor = _ATR * CONFIG.min_stop_atr_mult
+    assert noise_floor_distance(MARK, _candles(), CONFIG) == pytest.approx(
+        max(cost_floor, atr_floor)
+    )
+    big_atr = _candles(true_range=MARK * 0.02)
+    assert noise_floor_distance(MARK, big_atr, CONFIG) == pytest.approx(
+        MARK * 0.02 * CONFIG.min_stop_atr_mult
+    )

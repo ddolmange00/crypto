@@ -1742,6 +1742,9 @@ def run_manage_tick(
             current_regime=current_regime,
             continuation_intact=not pyramid_reads.continuation_caution,
             barrier_rejection_observed=barrier_read.rejection_observed,
+            # U15: the rung cap's liveness test reads this tick's own giveback tolerance rather than
+            # a new constant (``_planned_rung_is_live``).
+            giveback_cap_r=tick_giveback_cap_r,
         )
         if tighten_outcome.stop is not None:
             proposed_geometry = ProposedGeometry(stop_price=tighten_outcome.stop)
@@ -2307,6 +2310,68 @@ def _plan_has_ladder_rung(planned_add_leg: Optional[PlannedAddLeg]) -> bool:
     return planned_add_leg is not None and planned_add_leg.band is not None
 
 
+def _planned_rung_is_live(
+    planned_add_leg: Optional[PlannedAddLeg],
+    frame: ManageFrame,
+    max_favorable_r: Optional[float],
+    giveback_cap_r: Optional[float],
+) -> bool:
+    """Is the planned pullback rung still a plan the market can reach, or has it been left behind?
+
+    THE DEFECT (U15, 2026-09-14 원장 추적). ``payoff.scaling_cap_active`` phase 1 pins the stop at the
+    birth invalidation for as long as a rung is PLANNED, and it had **no release condition other than
+    the rung filling or expiring**. Measured cost: ``no_stop_candidate:rung_preserved`` was the single
+    largest tighten blocker in the live give-back cohort — 18,605 of 24,109 ticks (77%) on one BNBUSDT
+    short that peaked at **+6.47R** and closed **-0.31R** while ``breakeven_earned`` fired 11,492 times
+    into a stop frozen at birth. Five of the six rung-dominated give-back losers had **zero** ADD fills,
+    so phase 1 is the only thing that can have held them (with no fill, phase 2 returns False).
+
+    WHY THE RELEASE IS NOT A PROFIT BAR. The first cut released on "the position proved itself"
+    (peak >= ``min_proven_r``) and was refuted by this repo's own guard case
+    (``test_a_tighten_is_capped_below_the_rung_so_the_2nd_entry_survives``): there the MARK SITS INSIDE
+    the rung band (99, 101) at +1.2R, i.e. the 2nd entry is about to fill, and retiring the plan there
+    re-creates the exact defect 대표님 flagged on 2026-07-22 — stopping out on the very dip the plan was
+    waiting to buy. Profit alone does not make a rung dead; **distance from it** does.
+
+    THE RULE. A pullback rung is dead when price can no longer RETURN to it without surrendering more
+    of the peak than this position tolerates giving back. The tolerance is not a new number: it is the
+    tick's own ``giveback_cap_r`` (the charter's LeBeau profit-milestone ladder, the same value
+    ``EXHAUSTION_GIVEBACK`` fires on). So the condition is an internal-consistency one, not a threshold
+    choice — if returning to the rung would cost more than the giveback cap, then by the time price got
+    there EXHAUSTION_GIVEBACK would already be demanding a tighten, and the cap would be blocking the
+    action the lattice has already decided to take.
+
+    FAIL-SAFE: any missing input — no charter (so no R unit), no band, no peak, no cap — keeps the rung
+    LIVE (returns True), i.e. the pre-U15 behaviour. A legacy/un-chartered position never retires a plan.
+    """
+    if planned_add_leg is None or planned_add_leg.band is None:
+        return True
+    charter = frame.position.charter
+    if charter is None:
+        return True
+    band = planned_add_leg.band
+    if len(band) != 2:
+        return True
+    stop_distance = getattr(charter, "stop_distance", None)
+    entry_price = frame.position.entry_price
+    values = (band[0], band[1], stop_distance, entry_price, max_favorable_r, giveback_cap_r)
+    if any(
+        value is None or not isinstance(value, (int, float)) or not math.isfinite(value)
+        for value in values
+    ):
+        return True
+    if stop_distance <= 0 or giveback_cap_r <= 0:
+        return True
+    # The band edge a retrace reaches FIRST (a LONG dip-buy is entered from above -> the band top;
+    # a SHORT rally-sell from below -> the band bottom). Using the near edge is conservative: it is
+    # the smallest retrace that fills the rung, so the rung stays live as long as possible.
+    near_edge = max(band) if frame.position.side is Side.LONG else min(band)
+    rung_favorable_r = (
+        (near_edge - entry_price) if frame.position.side is Side.LONG else (entry_price - near_edge)
+    ) / stop_distance
+    return (max_favorable_r - rung_favorable_r) <= giveback_cap_r
+
+
 def _secondary_no_attempt_reason(
     blocked_by_adverse_context: bool,
     latched: bool,
@@ -2661,6 +2726,7 @@ def _tighten_stop_candidate(
     current_regime: Optional[MarketRegime] = None,
     continuation_intact: bool = False,
     barrier_rejection_observed: bool = False,
+    giveback_cap_r: Optional[float] = None,
 ) -> StopCandidateOutcome:
     """The protective stop a TIGHTEN_STOP decision proposes, or an ATTRIBUTED abstain (F8).
 
@@ -2783,7 +2849,19 @@ def _tighten_stop_candidate(
     # 않았으면 스톱은 무효화까지만 (대표님 "2차 체결하고나서 바로 0.001퍼만에 손절나가지 않도록").
     # rung_planned = a REAL fee-covered ladder rung, NOT a permission-only PYRAMID plan (which exists on
     # every MOM/CONT tick and would pin every stop at birth invalidation, defeating the #2 ratchet).
-    cap_active = scaling_cap_active(frame, candles, config, _plan_has_ladder_rung(planned_add_leg))
+    # U15: the cap holds only while the rung is planned AND still LIVE. ``rung_preserved`` was the
+    # largest tighten blocker in the live give-back cohort (one position held 77% of its ticks at
+    # birth invalidation through a +6.47R peak, closing -0.31R) because phase 1 had no release at
+    # all. ``_planned_rung_is_live`` supplies one, and it fails safe to "live" on any missing input,
+    # so a rung the market is still near — the 2026-07-22 case — keeps capping exactly as before.
+    # Phase 2 (a rung that actually filled) keeps its blended-average test inside ``scaling_cap_active``.
+    cap_active = scaling_cap_active(
+        frame,
+        candles,
+        config,
+        _plan_has_ladder_rung(planned_add_leg)
+        and _planned_rung_is_live(planned_add_leg, frame, max_favorable_r, giveback_cap_r),
+    )
     return rung_preserving_stop_outcome(
         frame.position.side,
         floored.stop,

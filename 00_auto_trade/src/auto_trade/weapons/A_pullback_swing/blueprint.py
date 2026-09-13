@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
+
 import hashlib
 import json
 
 from auto_trade.levels.models import LevelKind, LevelRole
-from auto_trade.observe.models import MarketRegime
+from auto_trade.observe.indicators import warmed_wilder_atr
+from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import (
     LADDER_ADD_TRIGGER_KEY,
@@ -52,6 +55,54 @@ _TRIGGER_PATIENCE_SECONDS = 3600 * 5
 _LEVEL_KIND = LevelKind.SWING
 
 
+
+#: "직전 저점 아래" 버퍼의 기본 배수·ATR 기간 — SPEC 파라미터가 없을 때의 값(둘 다 manifest 가
+#: 선언한다). A6 의 ``structure_stop_buffer_atr`` 와 같은 자리·같은 값이다. # unverified initial
+_NEAR_STOP_BUFFER_ATR = 0.25
+_NEAR_ATR_PERIOD = 14
+
+
+def _near_setup_boundary(opinion, snapshot, side: Side, fallback: float) -> float:
+    """근거리 셋업이면 스톱을 **직전 저점/고점 밖**으로 민다. 아니면 ``fallback`` 그대로.
+
+    대표님 발화: *"스탑은 직전 저점"*. 2026-09-05 무기 감사가 이 무기를 강등한 세 사유 중
+    하나가 **"밴드 두께를 스톱으로 씀"** 이었고, 이 함수가 그 결함의 직접 수리다 — 근거리
+    수평선의 밴드는 수수료 폭 이내(≈0.1%)라 그것을 스톱으로 쓰면 노이즈가 즉시 때린다.
+
+    ``min``/``max`` 이므로 **좁아지는 방향으로는 절대 움직이지 않는다**: 더 깊은 구조가 이미
+    그 극단보다 멀면 그 구조가 이긴다. 검출기가 좌표를 싣지 않았거나(TREND 경로) 유한하지
+    않으면 종전 값 그대로다(새 실패 모드 0).
+    """
+    extreme = None
+    for item in opinion.detections:
+        value = item.facts.get("near_setup_extreme")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        value = float(value)
+        if math.isfinite(value) and value > 0:
+            extreme = value
+            break
+    if extreme is None:
+        return fallback
+    timeframes = {
+        str(item.facts.get("timeframe"))
+        for item in opinion.detections
+        if item.facts.get("timeframe")
+    }
+    atr = None
+    for label in sorted(timeframes):
+        try:
+            atr = warmed_wilder_atr(snapshot.candles.get(Timeframe(label), ()), _NEAR_ATR_PERIOD)
+        except ValueError:
+            atr = None
+        if atr:
+            break
+    buffer = (atr or 0.0) * _NEAR_STOP_BUFFER_ATR
+    if side is Side.LONG:
+        return min(fallback, extreme - buffer) if fallback else extreme - buffer
+    return max(fallback, extreme + buffer)
+
+
 class PullbackSwingBlueprint(ScenarioBlueprint):
     #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). detectors.py 가 ``level_book.supports/resistances`` 의 SWING 레벨을 방향에 맞춰 순회하며
     #: 터치·리클레임을 판정하고(:73·:89), 도면의 스톱도 그 레벨 밴드 모서리에서 나온다(:107).
@@ -81,7 +132,14 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
         *,
         target_policy=DEFAULT_STRUCTURAL_TARGET_POLICY,
     ):
-        if snapshot.market_conditions.primary_regime is not MarketRegime.TREND:
+        # U12b: 근거리(다중-리테스트) 앵커면 transition/range 도 허용한다 — 그 셋업은 추세를
+        # 요구하지 않는다. 앵커가 근거리 계보인지는 **책에 물어본다**(선언이 아니라 사실).
+        near_ids = frozenset(level.id for level in level_book.near_levels)
+        on_near_anchor = bool(near_ids & frozenset(opinion.anchor_hints))
+        if (
+            snapshot.market_conditions.primary_regime is not MarketRegime.TREND
+            and not on_near_anchor
+        ):
             raise BlueprintCannotMaterialize("pullback_requires_trend", defer=True)
         mark_observed = snapshot.fields.get("mark")
         if mark_observed is None or not isinstance(mark_observed.value, (int, float)):
@@ -108,10 +166,14 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             ]
             invalidation_anchor = max(deeper, key=lambda level: level.mid) if deeper else entry
             # 비용 하한 위 최근접 목표(SSOT=structural_target) — 하한 안쪽은 수수료가 먹는다.
+            # U12b: 근거리 파티션도 목표 후보다. 넣지 않으면 **근거리 경로가 구조상 물질화될
+            # 수 없다** — 그 셋업의 머리 위 첫 구조는 대개 같은 저TF 창이 만든 수평선이고,
+            # H1+ 구조만 후보로 두면 매번 ``pullback_geometry_incomplete`` 로 죽는다
+            # (실측: SOLUSDT 2026-09-13 13:33Z 프레임의 머리 위 구조는 3m/5m 근거리 레벨이었다).
             target = nearest_target_clearing_cost(
                 [
                     lv
-                    for lv in level_book.resistances
+                    for lv in level_book.resistances + near_resistances
                     if lv.kind is _LEVEL_KIND and lv.lo > mark
                 ],
                 reference=mark, side=Side.LONG, policy=target_policy,
@@ -122,6 +184,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
                 if invalidation_anchor
                 else 0.0
             )
+            boundary = _near_setup_boundary(opinion, snapshot, Side.LONG, boundary)
             claim = "trend pullback holds structural support and resumes higher"
             expected_path = "support reclaim then continuation to overhead resistance"
         else:
@@ -136,7 +199,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             target = nearest_target_clearing_cost(
                 [
                     lv
-                    for lv in level_book.supports
+                    for lv in level_book.supports + near_supports
                     if lv.kind is _LEVEL_KIND and lv.hi < mark
                 ],
                 reference=mark, side=Side.SHORT, policy=target_policy,
@@ -147,6 +210,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
                 if invalidation_anchor
                 else 0.0
             )
+            boundary = _near_setup_boundary(opinion, snapshot, Side.SHORT, boundary)
             claim = "trend pullback rejects structural resistance and resumes lower"
             expected_path = "resistance rejection then continuation to underlying support"
 
