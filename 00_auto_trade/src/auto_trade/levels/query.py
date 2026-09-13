@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
-from typing import FrozenSet, Optional, Tuple
+from dataclasses import dataclass
+from typing import FrozenSet, Optional, Sequence, Tuple
 
-from auto_trade.levels.models import Level, LevelBook, LevelKind
+from auto_trade.levels.models import Level, LevelBook, LevelKind, LevelRole
 from auto_trade.observe.models import Timeframe, timeframe_seconds
 
 #: Slowest-wins floor for reads that mean "*structural* level", not "any level".
@@ -255,6 +256,175 @@ def invalidation_candidates(
     raise ValueError("side must be 'long' or 'short'")
 
 
+@dataclass(frozen=True)
+class StructureObstacle:
+    """방향 ``side`` 로 가는 길을 막고 선 구조 하나와 거기까지의 **가격 거리**.
+
+    거리는 레벨 밴드의 **가까운 쪽 끝**에서 잰다 — 밴드 안 아무 가격에서나 반응이 시작될 수
+    있으므로 ``mid`` 로 재면 이미 밴드에 들어와 있는 상태를 "아직 멀다"로 읽는다
+    (``structural_target.target_clears_cost`` 가 목표 거리를 재는 규칙과 같은 자).
+    기준가가 밴드 **안**이면 거리는 ``0.0`` 이다(음수가 아니다 — 이미 닿아 있다는 뜻).
+    """
+
+    level: Level
+    distance: float
+
+
+def _obstacles(
+    book: LevelBook,
+    *,
+    side: str,
+    price: float,
+    include_near: bool,
+    exclude_bands: Sequence[Tuple[float, float]],
+    min_timeframe: Optional[Timeframe],
+):
+    """``side`` 로 가는 길을 막는 레벨들을 (레벨, 거리)로 흘려보낸다 — 두 공개 질의의 공통 몸통.
+
+    LONG 의 장애물은 진입 **위**의 저항, SHORT 의 장애물은 진입 **아래**의 지지다("반대 구조").
+    경계는 role 이 맞는 레벨에 한해 **닫혀 있다**: 기준가가 그 밴드 안이거나 모서리에
+    앉아 있으면 거리 0 인 장애물이다("그 구조 위에 서 있다"). 열린 부등호였다면 가장 충돌이
+    심한 경우 — 지지 밴드 바로 위에서 파는 숏 — 이 **조용히 장애물 0 건**으로 읽혔다
+    (SOLUSDT 2026-09-13 13:30Z 실사례). role 이 다른 레벨은 거리 0 에서 제외되며, 그 이유와
+    두 반례는 아래 구현 주석에 있다.
+
+    ``min_timeframe`` 은 S/R 파티션 **에만** 걸린다(``level_meets_min_timeframe``). 근거리 파티션은
+    통과시키는 것이 의도다: 그 필터가 묻는 것은 "이 좌표가 구조라고 부를 만한가"이고, 저TF
+    VPVR 노드에 대한 대답은 아니오(§이 파일 상단 유도 — 수수료 바닥이 이미 지운 요철)지만
+    근거리 수평선에 대한 대답은 **예**다. 근거리 레벨은 TF 가 아니라 **셀 수 있는 증거**로
+    자격을 얻는다(서로 다른 봉 2 회 이상 터치 = ``levels/swing._MIN_TOUCHES_FOR_A_LINE``).
+    두 파티션에 같은 TF 필터를 걸면 이 슬라이스가 만든 사실이 그 자리에서 다시 지워진다.
+
+    ``exclude_bands`` 는 **이 트레이드 자신의 목표 밴드들**이다. 목표는 장애물이 아니다 —
+    목표까지 가는 것이 논지이므로, 그것을 장애물로 세면 구조를 향해 도는 모든 페이드/마그넷
+    논지가 자기 목표 때문에 거절된다(L2 naked-POC 처럼 목표가 곧 구조인 무기 전부). 밴드
+    **각각**과 겹치는지 보는 이유는, 합집합으로 한 번에 재면 TP1 과 TP3 **사이**의 진짜
+    장애물까지 함께 지워지기 때문이다. 겹침 판정(포함이 아님)인 것은 같은 구조를 가리키는데
+    좌표가 1 bin 어긋나는 경우를 통과시키기 위해서다.
+    """
+    normalized = side.strip().lower()
+    if normalized not in ("long", "short"):
+        raise ValueError("side must be 'long' or 'short'")
+    if not math.isfinite(price) or price <= 0:
+        raise ValueError("price must be finite and positive")
+    # 장애물 자격은 **두 갈래**다. 두 반례가 각각 한 갈래를 요구했고, 둘 다 2026-09-13
+    # 2렌즈 REFUTE 에서 나왔다.
+    #
+    # (A) **role 이 맞는 레벨은 거리 0 도 장애물이다.** 지지는 숏의 장애물이다 — 진입이 그
+    #     밴드 안이거나 모서리에 앉아 있으면 "그 바닥 위에 서서 판다"이고, 그것이 SOLUSDT
+    #     2026-09-13 13:30Z 사고 그 자체다(진입 99.50 · 3m 지지 밴드 [99.50, 99.51]).
+    #
+    # (B) **role 이 다른 레벨은 *엄격히 앞*에 있을 때만 장애물이다.** role 은 책이 **마크**
+    #     기준으로 가른 것이라 진입가 기준으로는 뒤집힐 수 있다: 마크 100.00 · H1 밴드
+    #     [99.88, 99.92] 는 지지(mid < mark)인데, 99.64 에서 사는 롱에게는 **머리 위 첫
+    #     구조**다(quant REFUTE F3). 거꾸로 그 술어를 거리 0 까지 넓히면 자기 진입 앵커가
+    #     자기 장애물이 된다 — 근거리 지지 [99.50, 99.51] 에 붙은 롱은 기준가가 99.51 이라
+    #     거리 0 의 장애물로 읽혀 **100% 자기 거절**된다(strategy REFUTE F1). 진입 앵커는
+    #     언제나 진입가의 **반대편 또는 그 자리**에 있으므로(LONG 은 아래, SHORT 은 위),
+    #     "엄격히 앞"이라는 조건 하나가 그 자기 거절을 구성상 불가능하게 만든다.
+    #
+    # 진입 밴드를 예외 목록에 넣는 방법은 답이 아니다: 같은 밴드에 붙은 SHORT — 즉 (A) —
+    # 까지 함께 살아난다.
+    #
+    # 두 갈래 규칙 덕분에 파티션을 **role 로 미리 고를 필요가 없다** — 세 파티션 전부를 한
+    # 집합으로 훑고 위 두 조건이 자격을 가른다. 그래서 (B)가 S/R 파티션에도 똑같이 적용된다:
+    # 마크 아래라서 SUPPORT 로 분류됐지만 진입가 **위**에 있는 H1 밴드는, 옛 구현에서 LONG 의
+    # 후보 목록(``resistances``)에 아예 들어오지 못해 조용히 없는 셈이 됐다.
+    near_ids = frozenset(level.id for level in book.near_levels)
+    in_role = LevelRole.RESISTANCE if normalized == "long" else LevelRole.SUPPORT
+    directional = book.supports + book.resistances + (
+        tuple(book.near_levels) if include_near else ()
+    )
+    for level in directional:
+        if any(level.lo <= band[1] and band[0] <= level.hi for band in exclude_bands):
+            continue
+        if level.id not in near_ids and not level_meets_min_timeframe(level, min_timeframe):
+            continue
+        if normalized == "long":
+            if level.hi < price:
+                continue
+            distance = max(0.0, level.lo - price)
+        else:
+            if level.lo > price:
+                continue
+            distance = max(0.0, price - level.hi)
+        if distance <= 0.0 and level.role is not in_role:
+            continue
+        yield StructureObstacle(level, distance)
+
+
+def structure_ahead(
+    book: LevelBook,
+    *,
+    side: str,
+    price: float,
+    include_near: bool = True,
+    exclude_bands: Sequence[Tuple[float, float]] = (),
+    min_timeframe: Optional[Timeframe] = None,
+) -> Optional[StructureObstacle]:
+    """``price`` 에서 ``side`` 방향으로 처음 만나는 반대 구조. 없으면 ``None``.
+
+    ``None`` 은 **"앞이 비어 있다"가 아니라 "이 책 안에서는 못 찾았다"**이다 — 소비자는
+    ``LevelBook.structure_abstained_timeframes`` 로 "판정 못 한 지평"을 함께 읽어야 한다
+    (``models.LevelBook`` 의 같은 필드 주석). 동률 거리는 ``level.id`` 로 깨서 같은 책이
+    항상 같은 장애물을 돌려준다(결정론).
+    """
+    obstacles = list(
+        _obstacles(
+            book,
+            side=side,
+            price=price,
+            include_near=include_near,
+            exclude_bands=tuple(exclude_bands),
+            min_timeframe=min_timeframe,
+        )
+    )
+    if not obstacles:
+        return None
+    return min(obstacles, key=lambda item: (item.distance, item.level.id))
+
+
+def held_counter_levels(
+    book: LevelBook,
+    *,
+    side: str,
+    price: float,
+    max_distance: float,
+    min_touches: int = 2,
+    min_rejections: int = 1,
+    exclude_bands: Sequence[Tuple[float, float]] = (),
+    min_timeframe: Optional[Timeframe] = None,
+) -> Tuple[StructureObstacle, ...]:
+    """``max_distance`` 안에 있으면서 **실제로 되돌린 적이 있는** 반대 구조들 (가까운 순).
+
+    ``structure_ahead`` 와 같은 장애물 집합을 쓰되 **증거**로 한 번 더 거른다: 서로 다른 봉
+    ``min_touches`` 회 이상 닿았고(선의 정의 — ``levels/swing._MIN_TOUCHES_FOR_A_LINE``),
+    그중 ``min_rejections`` 회 이상이 레벨 밖으로 되돌아 마감했을 것
+    (``LevelEvidence.rejection_count``). 증거를 세지 않는 계보(VPVR: ``touch_count`` 가
+    ``None``)는 통과하지 못한다 — 이 질의는 "여기서 되돌려진 적이 있다"는 **셀 수 있는**
+    사실만 근거로 삼는다(0-A: 없는 증거로 게이트를 만들지 않는다).
+    """
+    if not math.isfinite(max_distance) or max_distance < 0:
+        raise ValueError("max_distance must be finite and non-negative")
+    if min_touches < 1 or min_rejections < 0:
+        raise ValueError("touch/rejection floors must be non-negative counts")
+    found = [
+        obstacle
+        for obstacle in _obstacles(
+            book,
+            side=side,
+            price=price,
+            include_near=True,
+            exclude_bands=tuple(exclude_bands),
+            min_timeframe=min_timeframe,
+        )
+        if obstacle.distance <= max_distance
+        and (obstacle.level.evidence.touch_count or 0) >= min_touches
+        and (obstacle.level.evidence.rejection_count or 0) >= min_rejections
+    ]
+    return tuple(sorted(found, key=lambda item: (item.distance, item.level.id)))
+
+
 def round_levels_between(book: LevelBook, a: float, b: float):
     """가격창 안(경계 포함)의 라운드 좌표 — S3 query-time context 소비 표면.
 
@@ -268,6 +438,8 @@ def round_levels_between(book: LevelBook, a: float, b: float):
 
 __all__ = [
     "STRUCTURAL_MIN_TIMEFRAME",
+    "StructureObstacle",
+    "held_counter_levels",
     "invalidation_candidates",
     "level_horizon_seconds",
     "level_meets_min_timeframe",
@@ -276,5 +448,6 @@ __all__ = [
     "nearest_resistance",
     "nearest_support",
     "round_levels_between",
+    "structure_ahead",
     "timeframe_rank_seconds",
 ]

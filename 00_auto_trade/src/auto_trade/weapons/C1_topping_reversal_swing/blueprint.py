@@ -1,7 +1,7 @@
 """Exact pattern-retest blueprint for C1 topping reversals."""
 
 from auto_trade.observe.models import MarketRegime
-from auto_trade.scenario.blueprint import AnchorContract, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import LADDER_ADD_TRIGGER_KEY, LadderConfig
 from auto_trade.scenario.geometry_primitives.pattern_retest import build_pattern_retest_candidate
 from auto_trade.scenario.geometry_primitives.structural_target import DEFAULT_STRUCTURAL_TARGET_POLICY
@@ -10,6 +10,9 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class ToppingReversalSwingBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 진입은 **패턴 넥라인** 리테스트다(pattern_retest.py:222-227) — 넥라인은 패턴 기하이지
+    #: 레벨북 레벨이 아니다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {
             ("c1_topping_neckline_retest", "new_closed_15m_rejects_neckline_after_break"),

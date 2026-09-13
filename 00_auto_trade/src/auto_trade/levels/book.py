@@ -62,8 +62,51 @@ LEVEL_BOOK_STRUCTURAL_WINDOW_BARS: Mapping[Timeframe, int] = MappingProxyType(
 )
 
 
+def _publishes_swing(timeframe: Timeframe) -> bool:
+    """Is this window's horizon structural enough to carry a horizontal level? (see levels/swing.py)"""
+    return timeframe_rank_seconds(timeframe) >= timeframe_rank_seconds(
+        STRUCTURAL_MIN_TIMEFRAME
+    )
+
+
 def _structural_window(timeframe: Timeframe, candles: Sequence) -> tuple:
     limit = LEVEL_BOOK_STRUCTURAL_WINDOW_BARS.get(timeframe)
+    series = tuple(candles)
+    return series if limit is None else series[-limit:]
+
+
+# 단기 다중-터치 창 (U12, 2026-09-13). 위 구조 창이 정책 ``STRUCTURE`` 의 **M(중기)** 지평인
+# 것과 짝으로, 이 창은 같은 표의 **S(단기)** 지평이다 — 새 숫자를 도입하지 않고 이미 있는
+# 정책 행에서 파생한다(R3 최종표 "HH/HL structure 50/100/200 봉"의 첫 값 = 50 봉).
+# 시간으로는 M1 50분 · M3 2.5h · M5 4.2h · M15 12.5h 이고, "최근 몇 시간 안에서 여러 번
+# 되돌려진 가격"이라는 이 파티션의 뜻과 정확히 맞는다.
+# 표에 H1/H4 행이 **없는** 것은 의도다: 근거리 계보는 ``_publishes_swing`` 의 else 가지이므로
+# 그 두 TF 는 이 창을 영원히 쓰지 않는다. 도달 불가능한 행을 남기면 "H1 에도 근거리 레벨이
+# 있다"는 오독을 부른다(strategy REFUTE S3 accepted). 목록이 아니라 **술어**에서 파생하므로
+# 구조 하한(``STRUCTURAL_MIN_TIMEFRAME``)이 움직이면 두 표가 함께 따라온다.
+NEAR_STRUCTURE_WINDOW_BARS: Mapping[Timeframe, int] = MappingProxyType(
+    {
+        timeframe: bars_for(STRUCTURE[timeframe][0], timeframe)
+        for timeframe in (
+            Timeframe.M1,
+            Timeframe.M3,
+            Timeframe.M5,
+            Timeframe.M15,
+            Timeframe.H1,
+            Timeframe.H4,
+        )
+        if not _publishes_swing(timeframe)
+    }
+)
+
+
+def _near_window(timeframe: Timeframe, candles: Sequence) -> tuple:
+    """그 TF 의 단기 창 — 이미 구조 suffix 로 잘린 시리즈의 **뒤쪽 부분집합**.
+
+    구조 창의 부분집합이라는 것이 계약이다: 두 창이 같은 확정봉 접미사에서 나오므로 근거리
+    레벨이 구조 레벨보다 **더 오래된** 봉을 볼 수 없다(워터마크·무-룩어헤드 동일).
+    """
+    limit = NEAR_STRUCTURE_WINDOW_BARS.get(timeframe)
     series = tuple(candles)
     return series if limit is None else series[-limit:]
 
@@ -177,16 +220,10 @@ def _level_from_swing(
             age_bars=facts.age_bars,
             prominence_atr=facts.prominence_atr,
             source_families=frozenset({"swing"}),
+            rejection_count=facts.rejection_count,
         ),
         provenance=(provenance,),
         metadata={"cluster_rule": "fee_separated_average_linkage"},
-    )
-
-
-def _publishes_swing(timeframe: Timeframe) -> bool:
-    """Is this window's horizon structural enough to carry a horizontal level? (see levels/swing.py)"""
-    return timeframe_rank_seconds(timeframe) >= timeframe_rank_seconds(
-        STRUCTURAL_MIN_TIMEFRAME
     )
 
 
@@ -280,6 +317,14 @@ def _merged_level(members: Sequence[Level]) -> Level:
             ),
             liquidation_density=_optional_max(
                 level.evidence.liquidation_density for level in members
+            ),
+            # ``touch_count`` 와 **같은 규칙**(MAX)이라야 한다: 되돌림도 "한 가격에 대한 사실"
+            # 이고, 합치면 같은 사건을 두 번 센다. MAX 를 쓰면 불변식도 자동으로 지켜진다 —
+            # 멤버마다 ``rej_i <= touch_i`` 이므로 ``max(rej) = rej_k <= touch_k <= max(touch)``.
+            # 이 줄이 없으면 병합된 근거리 레벨의 되돌림 증거가 ``None`` 으로 사라져
+            # ``query.held_counter_levels`` 가 그 레벨을 영원히 못 본다(조용한 증거 소실).
+            rejection_count=_optional_max(
+                level.evidence.rejection_count for level in members
             ),
         ),
         provenance=provenance,
@@ -392,6 +437,7 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
     supports: List[Level] = []
     resistances: List[Level] = []
     nodes: List[Level] = []
+    near_levels: List[Level] = []
     errors = []
     abstained_timeframes: List[str] = []
     structural_candles = {
@@ -458,6 +504,37 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
                 (
                     supports if swing_role is LevelRole.SUPPORT else resistances
                 ).append(swing_level)
+        else:
+            # ── NEAR 계보 (U12, 2026-09-13): SWING 이 발행되지 **않는** 저TF 의 단기 수평선 ──
+            # 같은 생산자(``build_swing_levels``)에 **더 짧은 창**을 준다. 새 클러스터링 규칙도
+            # 새 임계도 없다 — 달라지는 것은 창 하나뿐이다.
+            #
+            # 왜 이 자리인가: abstain ``continue`` **뒤**라서 "그 지평을 판정하지 못한 TF"는
+            # 근거리 레벨도 발행하지 않는다(``structure_abstained_timeframes`` 불변식이 계보별로
+            # 갈리지 않게 — F11 과 같은 이유). ``build_swing_levels`` 자신도 더 짧은 창에 대해
+            # 같은 abstain 술어를 다시 적용하므로, 좁은 창이 수수료 폭보다 좁으면 그 창은 조용히
+            # 비어 나온다(가짜 근거리 구조 금지).
+            #
+            # ``_publishes_swing`` 의 else 가지인 것이 핵심이다: "구조 하한을 못 넘는 창"과
+            # "근거리 파티션이 담당하는 창"이 **같은 술어의 양면**이라 둘 사이에 구멍도 중복도
+            # 생기지 않는다(하한을 옮기면 두 파티션이 함께 따라 움직인다).
+            for facts in build_swing_levels(
+                _near_window(timeframe, candles),
+                timeframe=timeframe.value,
+                watermark=snapshot.coherent_watermark,
+                config=_swing_config(timeframe, config),
+            ):
+                near_role = (
+                    LevelRole.SUPPORT if facts.price < mark_price else LevelRole.RESISTANCE
+                )
+                near_levels.append(
+                    _level_from_swing(
+                        snapshot=snapshot,
+                        timeframe=timeframe.value,
+                        role=near_role,
+                        facts=facts,
+                    )
+                )
         for node in profile.hvn:
             role = LevelRole.SUPPORT if node.price < mark_price else LevelRole.RESISTANCE
             level = _level_from_node(
@@ -509,7 +586,24 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
             _merge_same_kind_across_timeframes(resistances, separation=merge_separation)
         )
         nodes = list(_merge_same_kind_across_timeframes(nodes, separation=merge_separation))
+        # 근거리 파티션도 같은 자로 합친다 — 3m 과 15m 이 같은 가격을 각자 발행하면 그것은
+        # 두 구조가 아니라 한 구조를 두 창에서 본 것이다(위 §교차-TF 동종 병합과 같은 이유).
+        # role 별로 나눠 합치는 이유: 병합 대표는 멤버의 role 을 물려받으므로 역할이 섞인
+        # 목록을 그대로 넣으면 지지와 저항이 한 레벨로 합쳐질 수 있다(마크를 사이에 둔 두
+        # 구조가 수수료 거리 안에 있는 경우) — 그것은 병합이 아니라 정보 파괴다.
+        near_levels = list(
+            _merge_same_kind_across_timeframes(
+                [level for level in near_levels if level.role is LevelRole.SUPPORT],
+                separation=merge_separation,
+            )
+        ) + list(
+            _merge_same_kind_across_timeframes(
+                [level for level in near_levels if level.role is LevelRole.RESISTANCE],
+                separation=merge_separation,
+            )
+        )
 
+    near_levels.sort(key=lambda level: (level.mid, level.id))
     supports.sort(key=lambda level: level.mid, reverse=True)
     resistances.sort(key=lambda level: level.mid)
     nodes.sort(key=lambda level: (level.mid, level.kind.value))
@@ -545,6 +639,7 @@ def build_level_book(snapshot: SymbolSnapshot, config: LevelConfig) -> LevelBook
         naked_pocs=naked_pocs,
         structure_abstained_timeframes=tuple(abstained_timeframes),
         round_levels=round_levels,
+        near_levels=tuple(near_levels),
     )
 
 
@@ -574,4 +669,8 @@ def _round_levels_from_domain(
     return build_round_levels(mark_price, domain[0], domain[1])
 
 
-__all__ = ["LEVEL_BOOK_STRUCTURAL_WINDOW_BARS", "build_level_book"]
+__all__ = [
+    "LEVEL_BOOK_STRUCTURAL_WINDOW_BARS",
+    "NEAR_STRUCTURE_WINDOW_BARS",
+    "build_level_book",
+]

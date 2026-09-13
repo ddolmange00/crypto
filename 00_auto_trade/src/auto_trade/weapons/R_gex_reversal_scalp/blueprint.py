@@ -44,6 +44,7 @@ from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
+    LocationRule,
     ScenarioBlueprint,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
@@ -82,6 +83,8 @@ _EXPIRY_FACT = "gex_pin_expiry"
 
 
 class GexReversalScalpBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 레벨북을 아예 읽지 않는다(``del level_book``) — 기하는 옵션 GEX 최대고통 핀이다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — a fade's signal dies as it reaches fair value (here: the pin).

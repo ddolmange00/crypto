@@ -24,7 +24,7 @@ import hashlib
 import json
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
@@ -62,6 +62,10 @@ _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
 
 
 class CrowdFadeScalpBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 진입 근거가 군중/스마트머니 포지셔닝 z-극단이라 **좌표가 아니다**(detectors.py:250-255).
+    #: 이 선언은 면제가 아니다: 2026-09-13 SOLUSDT 사고를 잡는 것은 runway 와 held-counter
+    #: 검사이고, 그 둘은 location_rule 과 무관하게 전 무기에 걸린다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)

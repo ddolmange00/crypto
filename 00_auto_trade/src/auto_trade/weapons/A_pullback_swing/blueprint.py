@@ -7,7 +7,7 @@ import json
 
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import (
     LADDER_ADD_TRIGGER_KEY,
     LadderConfig,
@@ -53,6 +53,9 @@ _LEVEL_KIND = LevelKind.SWING
 
 
 class PullbackSwingBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). detectors.py 가 ``level_book.supports/resistances`` 의 SWING 레벨을 방향에 맞춰 순회하며
+    #: 터치·리클레임을 판정하고(:73·:89), 도면의 스톱도 그 레벨 밴드 모서리에서 나온다(:107).
+    location_rule = LocationRule.AT_STRUCTURE
     declared_trigger_keys = frozenset(
         {("touch_anchor", "close_reclaims_anchor"), LADDER_ADD_TRIGGER_KEY}
     )
@@ -86,11 +89,21 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
         mark = float(mark_observed.value)
         source_boundary = max(item.observed_at for item in opinion.detections)
 
+        # U12: 무효화 앵커(= "직전 저점")도 근거리 파티션을 본다. 검출기가 근거리 수평선에서
+        # 진입을 잡았는데 도면이 그 아래 구조를 S/R 파티션에서만 찾으면, 더 깊은 다중-터치
+        # 바닥이 바로 아래 있어도 ``deeper`` 가 비어 스톱이 **진입 밴드 자신**으로 접힌다 —
+        # 얇은 근거리 밴드에서 그것은 사실상 스톱 없음이다(§3-J 잠재 결합, 착수 시점 제거).
+        near_supports = tuple(
+            level for level in level_book.near_levels if level.role is LevelRole.SUPPORT
+        )
+        near_resistances = tuple(
+            level for level in level_book.near_levels if level.role is LevelRole.RESISTANCE
+        )
         if opinion.side is Side.LONG:
             entry = require_opinion_anchor(opinion, level_book, LevelRole.SUPPORT)
             deeper = [
                 level
-                for level in level_book.supports
+                for level in level_book.supports + near_supports
                 if level.kind is _LEVEL_KIND and entry and level.hi < entry.lo
             ]
             invalidation_anchor = max(deeper, key=lambda level: level.mid) if deeper else entry
@@ -115,7 +128,7 @@ class PullbackSwingBlueprint(ScenarioBlueprint):
             entry = require_opinion_anchor(opinion, level_book, LevelRole.RESISTANCE)
             deeper = [
                 level
-                for level in level_book.resistances
+                for level in level_book.resistances + near_resistances
                 if level.kind is _LEVEL_KIND and entry and level.lo > entry.hi
             ]
             invalidation_anchor = min(deeper, key=lambda level: level.mid) if deeper else entry

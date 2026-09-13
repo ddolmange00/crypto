@@ -10,6 +10,7 @@ from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
+    LocationRule,
     ScenarioBlueprint,
 )
 from auto_trade.scenario.geometry_primitives.ladder import (
@@ -44,6 +45,8 @@ _ATR_PERIOD = 14
 
 
 class FVGReclaimDayBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 진입을 받치는 것은 FVG(공정가치 갭) 중앙값이다(detectors.py:101-102) — 갭은 책에 없다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {
             ("fvg_reclaim_entry_window", "anchor_fresh_and_mark_inside_fvg_band"),

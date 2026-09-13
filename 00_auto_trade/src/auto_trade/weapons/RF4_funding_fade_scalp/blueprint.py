@@ -15,7 +15,7 @@ import hashlib
 import json
 
 from auto_trade.observe.models import MarketOverlay, MarketRegime, Timeframe
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
@@ -53,6 +53,8 @@ _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
 
 
 class FundingFadeScalpBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 펀딩 극단 + 1h EMA 가 근거다(detectors.py:236-251) — 좌표 구조가 아니다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)

@@ -49,7 +49,7 @@ from dataclasses import replace
 from auto_trade.observe.indicators import warmed_wilder_atr
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.levels.models import LevelKind, LevelRole
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.single_leg import build_single_leg_candidate
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
 from auto_trade.scenario.geometry_primitives.structural_target import (
@@ -101,6 +101,9 @@ _LEVEL_KIND = LevelKind.SWING
 
 
 class BreakoutDayBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 돌파 대상이 레벨북 SWING 레벨이고(detectors.py:216-218), 진입 밴드와 스톱이 그 레벨
+    #: 밴드에서 직접 나온다(blueprint:162·:184). 돌파 후엔 그 레벨이 진입을 **받치는** 쪽이 된다.
+    location_rule = LocationRule.AT_STRUCTURE
     declared_trigger_keys = frozenset({_RETEST_TRIGGER_KEY, _ACCEPTANCE_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({"closed_bar_beyond_boundary"})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)

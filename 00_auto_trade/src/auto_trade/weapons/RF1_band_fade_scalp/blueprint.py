@@ -13,7 +13,7 @@ import json
 
 from auto_trade.observe.horizons import bars_in
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
@@ -53,6 +53,8 @@ _SUPPORTED_TIMEFRAMES = {Timeframe.M5.value, Timeframe.M15.value}
 
 
 class BandFadeReversionBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 켈트너/VWAP±2σ 밴드 모서리가 진입을 받친다(detectors.py:296-308·:457-464) — 지표 밴드다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)

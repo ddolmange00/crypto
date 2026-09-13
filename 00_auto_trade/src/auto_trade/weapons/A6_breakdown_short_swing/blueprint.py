@@ -34,6 +34,7 @@ from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
+    LocationRule,
     ScenarioBlueprint,
 )
 from auto_trade.scenario.geometry_primitives.ladder import (
@@ -92,6 +93,8 @@ _TF_SECONDS = 900  # M15 trigger cadence
 
 
 class BreakdownShortSwingBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). "저항"이 15m EMA20 이다(detectors.py:290-302) — 레벨북 레벨이 아니라 이동평균이다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {_SHORT_TRIGGER_KEY, _LONG_TRIGGER_KEY, LADDER_ADD_TRIGGER_KEY}
     )

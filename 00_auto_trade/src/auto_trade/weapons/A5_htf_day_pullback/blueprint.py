@@ -22,6 +22,7 @@ from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
+    LocationRule,
     ScenarioBlueprint,
 )
 from auto_trade.scenario.geometry_primitives.ladder import (
@@ -68,6 +69,8 @@ _TF_SECONDS = 900  # M15 trigger cadence
 
 
 class HtfDayPullbackBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 진입을 받치는 것은 15m EMA20 되돌림이다(detectors.py:166·:175) — 레벨북은 TP 후보에만 쓴다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset({_TRIGGER_KEY, LADDER_ADD_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)

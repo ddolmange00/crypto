@@ -7,7 +7,7 @@ import json
 from datetime import timedelta
 
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.ladder import (
     LADDER_ADD_TRIGGER_KEY,
     LadderConfig,
@@ -36,6 +36,9 @@ from auto_trade.weapons.L3_trendline_bounce_day.detectors import TrendlineGeomet
 
 
 class TrendlineBounceDayBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 진입을 받치는 것은 **적합된 추세선**(사선)이다(detectors.py:325-336). 이 무기는 터치 수를
+    #: 세는 유일한 무기이지만(``minimum_touches`` 3) 그 선은 수평선이 아니라 책에 실리지 않는다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {
             ("trendline_retest_hold", "closed_bar_rejects_projected_trendline_band"),

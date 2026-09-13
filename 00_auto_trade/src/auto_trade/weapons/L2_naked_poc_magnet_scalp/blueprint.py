@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import EntryExecutionPreference
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
@@ -14,6 +14,10 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class NakedPocMagnetScalpBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 기하가 ``level_book.naked_pocs`` 파티션(detectors.py:130)이라 S/R 파티션에서 찾을 수 없다.
+    #: 목표가 곧 그 POC 이므로 runway 검사는 자기 목표를 장애물로 세지 않는다(게이트가 목표
+    #: 밴드를 제외한다).
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {("npoc_reversal_entry_window", "mark_remains_inside_closed_reversal_body")}
     )

@@ -31,6 +31,7 @@ from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
 )
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
@@ -52,6 +53,14 @@ from auto_trade.weapons.RF3_crowd_fade_scalp.manifest import SPEC, WEAPON
 from tests.auto_trade.strategy.warmup_support import prepend_flat_history
 from tests.auto_trade.strategy.test_pilot_detectors import NOW, _book
 from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
+
+# U12: 이 테스트의 주제는 **이 무기의 스톱/목표 산술**이지 진입 위치 게이트가 아니다.
+# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 스스로
+# 인정하는 미산출 기하) 진입이 늘 지지 밴드 **안**에 들어가고, 게이트는 그것을 정확히
+# 구조 충돌로 읽는다. 게이트 자체의 거동은 ``test_structure_location_gate.py`` 가 실좌표로
+# 검증한다 — 여기서는 명시적으로 끄고 기하만 본다(조용한 우회가 아니라 선언된 비활성).
+_NO_STRUCTURE_GATE = StructureLocationPolicy(room_floor_multiple=0.0)
+
 
 _DETECTOR_ID = "rf3_crowd_top_divergence_fade"
 _Z_THRESHOLD = 2.0
@@ -558,7 +567,13 @@ def test_blocked_overlay_fails_closed(overlay) -> None:
 # ── Blueprint geometry (04 owns SL/TP) ───────────────────────────────────────
 
 
-def test_short_blueprint_uses_the_legacy_fade_stop_distance_with_wick_floor() -> None:
+def test_default_materialization_applies_the_structure_location_gate() -> None:
+    """U12 배선 증명 — **기본 인자**로 부르면 같은 후보가 구조 충돌로 DEFER 된다.
+
+    바로 아래 기하 테스트는 게이트를 명시적으로 끄고 스톱/목표만 본다. 이 테스트는 그 반대편,
+    즉 "프로덕션 호출부(``app/scan``)는 정책을 넘기지 않으므로 기본값이 곧 라이브 거동"임을
+    잠근다 — 기본값이 조용히 비활성이면 이 게이트는 존재하지 않는 것과 같다(§3-O 소비자 배선).
+    """
     snapshot = _snapshot(fields=_short_fields())
     detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
     opinion = combine_detections(
@@ -571,6 +586,24 @@ def test_short_blueprint_uses_the_legacy_fade_stop_distance_with_wick_floor() ->
         situation_hint="crowd_top_divergence_fade",
     )
     result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    assert result.action is MaterializationAction.DEFER
+    assert result.code.startswith("structure_conflict:")
+    assert result.candidate is None
+
+
+def test_short_blueprint_uses_the_legacy_fade_stop_distance_with_wick_floor() -> None:
+    snapshot = _snapshot(fields=_short_fields())
+    detection = CrowdTopDivergenceFadeDetector().evaluate(_context(snapshot))
+    opinion = combine_detections(
+        SPEC,
+        (detection,),
+        side=Side.SHORT,
+        symbol="BTCUSDT",
+        frame_id="frame-1",
+        evaluated_at=NOW,
+        situation_hint="crowd_top_divergence_fade",
+    )
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate

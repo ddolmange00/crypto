@@ -9,6 +9,7 @@ from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.trigger import new_closed_reclaim_evaluator
 from auto_trade.entry.watcher import WatchAction, watch_leg
 from auto_trade.observe.models import CandleBar, MarketRegime, Timeframe
+from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
 from auto_trade.strategy.detector import DetectionContext
@@ -456,7 +457,18 @@ def test_l1_mark_window_reaches_intent_through_production_assembly(
     bars = bars_factory()
     source = _snapshot(regime=MarketRegime.TREND, m15=bars)
     opinion = next(item for item in _evaluate_fvg(bars) if item.side is side)
-    materialized = materialize_scenario(opinion, _book(), source, all_blueprints())
+    # U12: 이 테스트의 주제는 **마크 창 -> 인텐트 경로**이지 진입 위치 게이트가 아니다.
+    # ``_book()`` 의 레벨 밴드는 가격의 2% 폭이라(그 픽스처 docstring 이 인정하는 미산출
+    # 기하) SHORT 진입이 지지 밴드 **안**에 들어가고 게이트가 정확히 그것을 잡는다.
+    # 게이트 거동은 ``tests/auto_trade/scenario/test_structure_location_gate.py`` 가 실좌표로
+    # 검증한다 — 여기서는 선언적으로 끄고 배선만 본다.
+    materialized = materialize_scenario(
+        opinion,
+        _book(),
+        source,
+        all_blueprints(),
+        structure_policy=StructureLocationPolicy(room_floor_multiple=0.0),
+    )
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
     assert scenario is not None

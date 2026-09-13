@@ -81,6 +81,12 @@ class LevelEvidence:
     prominence_atr: Optional[float] = None
     source_families: frozenset[str] = frozenset()
     liquidation_density: Optional[float] = None
+    #: 터치 중 **되돌려진**(레벨 밖으로 마감한) 봉의 수 — SWING 계보만 채운다
+    #: (``levels/swing.SwingLevelFacts.rejection_count``). ``None`` = 그 계보가 세지 않는
+    #: 사실(VPVR 는 봉 단위 터치라는 개념이 없다)이고 ``0`` 은 "닿았지만 한 번도 되돌려지지
+    #: 않았다"는 실제 판독이다 — 두 상태를 섞지 않는다.
+    #: ``touch_count`` 가 있을 때 ``rejection_count <= touch_count`` 가 불변식이다.
+    rejection_count: Optional[int] = None
 
     def __post_init__(self) -> None:
         for name in ("volume_share", "liquidation_density"):
@@ -90,10 +96,16 @@ class LevelEvidence:
         if self.prominence_atr is not None:
             if not math.isfinite(self.prominence_atr) or self.prominence_atr < 0:
                 raise ValueError("prominence_atr must be finite and non-negative")
-        for name in ("touch_count", "age_bars"):
+        for name in ("touch_count", "age_bars", "rejection_count"):
             value = getattr(self, name)
             if value is not None and value < 0:
                 raise ValueError(f"{name} must be non-negative")
+        if (
+            self.rejection_count is not None
+            and self.touch_count is not None
+            and self.rejection_count > self.touch_count
+        ):
+            raise ValueError("rejection_count cannot exceed touch_count")
         families = frozenset(_non_empty(value, "source family") for value in self.source_families)
         object.__setattr__(self, "source_families", families)
 
@@ -161,6 +173,28 @@ class LevelBook:
     #: number nobody traded. Design contract = ``01_flow_V3/02_levels/CODEX_DESIGN.md`` §50
     #: (``D02_07_QUERY_CONTEXT_ONLY``): query-time context only, no persistent major promotion.
     round_levels: Tuple[RoundLevelFact, ...] = ()
+    #: **단기 다중-터치 수평선** (U12, 2026-09-13) — 3m/5m/15m 처럼 SWING 계보의 구조 하한
+    #: (``query.STRUCTURAL_MIN_TIMEFRAME`` = H1)에 못 미치는 창이 최근 몇 시간 안에서 만든,
+    #: 두 봉 이상이 되돌린 가격. ``supports``/``resistances`` 와 **같은 ``Level`` 타입**이고
+    #: role 도 마크 기준으로 정상적으로 붙지만 **별도 파티션**이다.
+    #:
+    #: 왜 별도인가 (``round_levels``·``naked_pocs`` 와 같은 입장): S/R 파티션은 무기 도면과
+    #: 04 목표 선택이 **kind 를 안 거르고 그대로 순회**하는 표면이다(구조 TP 앵커·A/B/S 의
+    #: 진입 앵커). 저TF 수평선을 거기 실으면 11 개 무기의 TP 좌표와 3 개 무기의 진입 앵커가
+    #: 근거 없이 한꺼번에 옮겨간다 — 이 파티션의 목적은 "진입 위치가 근처 구조와 충돌하는가"를
+    #: 묻는 **판정용 사실**이고, 그 위에 **명시적으로 이 필드를 읽기로 선언한 소비자**만 닿는다.
+    #: 현재 소비자 전량(2026-09-13): ``levels/query._obstacles`` (그리고 그것을 쓰는
+    #: ``structure_ahead``/``held_counter_levels``) · ``scenario/structure_location`` ·
+    #: ``scenario/materializer`` 의 앵커 kind 존재 검사 · ``scenario/geometry_primitives/
+    #: opinion_anchor.require_opinion_anchor`` · 무기 두 곳(``A_pullback_swing``·
+    #: ``S_sweep_reversal_swing``)의 후보 순회와 무효화 앵커 풀. 뒤의 셋은 이 슬라이스가
+    #: **의도적으로** 넓힌 표면이다(대표님이 지적한 셋업을 표현하려면 진입 앵커가 이 계보에서
+    #: 나와야 한다). 나머지 17 무기의 TP/앵커 선택은 종전 그대로다.
+    #:
+    #: **구조 지평 주장이 아니다**: 이 레벨들은 ``level_horizon_seconds`` 로 재면 저TF 이고
+    #: ``level_meets_min_timeframe`` 필터를 통과하지 못한다. 그것이 의도다 — "여기 최근에
+    #: 여러 번 되돌려진 가격이 있다"는 사실과 "이것은 구조적 major 레벨이다"는 주장은 다르다.
+    near_levels: Tuple[Level, ...] = ()
 
     def __post_init__(self) -> None:
         symbol = _non_empty(self.symbol, "symbol").upper()
@@ -228,6 +262,30 @@ class LevelBook:
         if prices != sorted(prices):
             raise ValueError("round_levels must be ordered by ascending price")
         object.__setattr__(self, "round_levels", round_levels)
+        near_levels = tuple(self.near_levels)
+        for level in near_levels:
+            if not isinstance(level, Level):
+                raise ValueError("near_levels must contain Level values")
+            if level.symbol != symbol:
+                raise ValueError("level symbol differs from book symbol")
+            if level.role is LevelRole.NODE:
+                # 이 파티션의 뜻은 "방향이 있는 근거리 구조"다. NODE 는 방향이 없으므로
+                # 실리면 게이트가 어느 쪽 구조인지 물을 수 없다 — fail-closed.
+                raise ValueError("near_levels must carry a directional role")
+            if level.id in seen:
+                raise ValueError("duplicate level id across book partitions")
+            seen.add(level.id)
+            for provenance in level.provenance:
+                if (
+                    provenance.observed_at > self.watermark
+                    or provenance.confirmed_at > self.watermark
+                ):
+                    raise ValueError("level provenance exceeds book watermark")
+        # 가격 오름차순: 소비자가 사다리로 읽는다(``supports`` 가 내림, ``resistances`` 가
+        # 오름인 것과 달리 이 파티션은 두 role 이 섞이므로 단일 가격 순서가 유일하게 옳다).
+        if [level.mid for level in near_levels] != sorted(level.mid for level in near_levels):
+            raise ValueError("near_levels must be ordered by ascending price")
+        object.__setattr__(self, "near_levels", near_levels)
 
 
 __all__ = [

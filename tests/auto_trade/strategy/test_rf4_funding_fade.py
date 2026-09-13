@@ -20,6 +20,7 @@ from auto_trade.observe.indicators import build_trend_facts
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.sources.binance_rest import SOURCE_NAME
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
@@ -38,6 +39,14 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, all_detectors, asse
 # |funding| >= 0.0005 fires (:40,:65), 1h ADX(14) < 25 (:41,:83-84), EMA20/50 weak/strong
 # multipliers 1.005/0.995 (:99,:136), 15m RSI guards 25/75 (:42-43,:102,:139), SL = 1.2 x ATR
 # (:104,:140).
+# U12: 이 테스트의 주제는 **이 무기의 스톱/목표 산술**이지 진입 위치 게이트가 아니다.
+# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 스스로
+# 인정하는 미산출 기하) 진입이 늘 지지 밴드 **안**에 들어가고, 게이트는 그것을 정확히
+# 구조 충돌로 읽는다. 게이트 자체의 거동은 ``test_structure_location_gate.py`` 가 실좌표로
+# 검증한다 — 여기서는 명시적으로 끄고 기하만 본다(조용한 우회가 아니라 선언된 비활성).
+_NO_STRUCTURE_GATE = StructureLocationPolicy(room_floor_multiple=0.0)
+
+
 _OVERHEATED = 0.0005
 _DETECTOR_ID = "rf4_funding_contrarian_fade"
 _STOP_ATR_MULT = 1.2
@@ -482,7 +491,7 @@ def _materialize(detection, snapshot, book=None):
         evaluated_at=NOW,
         situation_hint="funding_contrarian_fade",
     )
-    return materialize_scenario(opinion, book or _book(), snapshot, all_blueprints())
+    return materialize_scenario(opinion, book or _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE)
 
 
 def test_short_blueprint_places_stop_and_structural_target_legacy_distances() -> None:

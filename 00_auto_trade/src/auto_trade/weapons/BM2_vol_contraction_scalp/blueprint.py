@@ -21,6 +21,7 @@ from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.scenario.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
+    LocationRule,
     ScenarioBlueprint,
 )
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
@@ -62,6 +63,8 @@ _TF_SECONDS = 900  # M15 trigger cadence
 
 
 class VolatilityContractionScalpBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 볼린저 스퀴즈 밴드 모서리가 진입을 받친다(detectors.py:258-261) — 지표 밴드는 책에 없다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset({_TRIGGER_KEY})
     declared_invalidation_rules = frozenset({_INVALIDATION_RULE})
     # S6: signal-driven exit — this weapon's thesis_kind + runner (style is derived at materialization)

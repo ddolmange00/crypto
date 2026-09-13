@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
+
 from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.observe.models import MarketRegime, Timeframe
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_opinion_anchor
 from auto_trade.scenario.geometry_primitives.single_leg import build_single_leg_candidate
 from auto_trade.scenario.geometry_primitives.structural_target import (
@@ -16,6 +18,33 @@ from auto_trade.strategy.models import Side
 
 
 _TRIGGER_PATIENCE_SECONDS = 4500
+
+#: 스윕 극단을 실어 오는 검출기 — 도면이 facts 를 읽는 유일한 키(문자열 이원화 금지).
+_SWEEP_DETECTOR_ID = "range_edge_sweep"
+_SWEEP_EXTREME_FACT = "sweep_extreme"
+
+
+def _sweep_extreme(opinion):
+    """이 의견을 만든 스윕 봉의 극단, 없으면 ``None``.
+
+    ``None`` 은 정상 경로다(그 검출기가 사실을 싣지 않은 조립·구버전 픽스처) — 그때는 스톱이
+    종전 그대로 레벨 밴드에서만 나온다. 값이 있으면 아래 ``min``/``max`` 가 **더 먼 쪽**을
+    고르므로 이 변경은 스톱을 좁히는 방향으로는 절대 움직이지 않는다.
+    """
+    for item in opinion.detections:
+        if item.detector_id != _SWEEP_DETECTOR_ID:
+            continue
+        value = item.facts.get(_SWEEP_EXTREME_FACT)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        value = float(value)
+        if math.isfinite(value) and value > 0:
+            # ``value == value`` 만으로는 ``+inf`` 가 통과한다(quant REFUTE F10). LONG 은
+            # ``min`` 이라 무해하지만 SHORT 은 ``max`` 라 무한대 boundary 가 만들어지고,
+            # ``InvalidationSpec`` 의 유한성 검사가 ``ValueError`` 로 터진다 — 그 예외는
+            # 04 경계의 ``BlueprintCannotMaterialize`` 핸들러가 잡지 않는다.
+            return value
+    return None
 
 
 #: ``anchor_contract`` 가 선언한 계보 — 목표 후보도 진입과 같은 kind 에서 고른다 (grok S1).
@@ -31,6 +60,9 @@ _ALLOWED_REGIMES = frozenset({MarketRegime.RANGE, MarketRegime.TRANSITION})
 
 
 class SweepReversalSwingBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). detectors.py 가 ``level_book.supports/resistances`` 의 SWING 레벨을 스윕·리클레임으로
+    #: 판정하고(:61-72) 스톱이 그 레벨 밴드 폭에서 나온다(blueprint:81·:96).
+    location_rule = LocationRule.AT_STRUCTURE
     declared_trigger_keys = frozenset(
         {("liquidity_sweep_reclaim", "close_reenters_range_after_sweep")}
     )
@@ -78,7 +110,16 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
                 reference=mark, side=Side.LONG, policy=target_policy,
                 style=opinion.style,
             )
-            boundary = entry.lo - max(2 * entry.uncertainty, 1e-12) if entry else 0.0
+            # U12: 스톱은 레벨 밴드 **와** 스윕 극단 **둘 다**의 바깥이다. 종전엔 밴드만 봤는데
+            # 이 무기의 무효화 선언은 처음부터 "closes beyond the sweep extreme"였다(detectors.py
+            # ``invalidation_hint``) — 선언과 구현이 갈려 있었고, 근거리(얇은 밴드) 레벨이 후보가
+            # 된 지금은 그 갈림이 스윕 안쪽에 스톱을 놓는 실제 결함이 된다. ``min`` 이라 기존
+            # H1/H4 후보의 스톱은 **같거나 더 멀어질 뿐** 좁아지지 않는다.
+            floor_anchor = entry.lo if entry else 0.0
+            extreme = _sweep_extreme(opinion)
+            if entry and extreme is not None:
+                floor_anchor = min(floor_anchor, extreme)
+            boundary = floor_anchor - max(2 * entry.uncertainty, 1e-12) if entry else 0.0
             claim = "sell-side liquidity sweep reclaims the range support edge"
             path = "failed breakdown rotates through the range toward resistance"
         else:
@@ -93,7 +134,12 @@ class SweepReversalSwingBlueprint(ScenarioBlueprint):
                 reference=mark, side=Side.SHORT, policy=target_policy,
                 style=opinion.style,
             )
-            boundary = entry.hi + max(2 * entry.uncertainty, 1e-12) if entry else 0.0
+            # U12: LONG 가지와 같은 규칙(대칭) — 위 주석 참조.
+            ceiling_anchor = entry.hi if entry else 0.0
+            extreme = _sweep_extreme(opinion)
+            if entry and extreme is not None:
+                ceiling_anchor = max(ceiling_anchor, extreme)
+            boundary = ceiling_anchor + max(2 * entry.uncertainty, 1e-12) if entry else 0.0
             claim = "buy-side liquidity sweep rejects the range resistance edge"
             path = "failed breakout rotates through the range toward support"
 

@@ -19,6 +19,7 @@ from auto_trade.observe.models import (
 from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.observe.sources.binance_rest import SOURCE_NAME
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
+from auto_trade.scenario.structure_location import StructureLocationPolicy
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
@@ -36,6 +37,14 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
 # Legacy-inherited dials under test (trade/strategy/engines/long_short_ratio_signal.py):
 # LSR >= 2.5 short / <= 0.4 long (:36-37,:56), 1h ADX(14) < 28 (:38,:73), 15m RSI guards
 # 28/72 (:39-40,:87,:121), SL = 1.0 x ATR (:89,:123). Funding-flat identity gate =
+# U12: 이 테스트의 주제는 **이 무기의 스톱/목표 산술**이지 진입 위치 게이트가 아니다.
+# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 스스로
+# 인정하는 미산출 기하) 진입이 늘 지지 밴드 **안**에 들어가고, 게이트는 그것을 정확히
+# 구조 충돌로 읽는다. 게이트 자체의 거동은 ``test_structure_location_gate.py`` 가 실좌표로
+# 검증한다 — 여기서는 명시적으로 끄고 기하만 본다(조용한 우회가 아니라 선언된 비활성).
+_NO_STRUCTURE_GATE = StructureLocationPolicy(room_floor_multiple=0.0)
+
+
 _DETECTOR_ID = "rf6_lsr_flat_funding_fade"
 # regime_classifier funding_sign boundary +/-0.00005 inclusive
 # (trade/observe/regime/regime_classifier.py:47-48,194-198).
@@ -382,7 +391,7 @@ def test_short_blueprint_uses_the_one_atr_legacy_stop_distance() -> None:
         evaluated_at=NOW,
         situation_hint="lsr_flat_funding_fade",
     )
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE)
 
     assert result.action is MaterializationAction.MATERIALIZED
     candidate = result.candidate

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from auto_trade.levels.models import LevelKind
+from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
@@ -69,8 +69,24 @@ class PullbackStructureDetector:
         reclaim_weight = parameter(
             context, "pullback_reclaim_strength_weight", 0.45, lower=0.0, upper=1.0
         )
+        # U12 (2026-09-13): 근거리 다중-터치 수평선도 되돌림 대상이다 — S_sweep 과 같은 이유이고
+        # 같은 형태다(``LevelKind.SWING`` · 같은 role · 같은 술어). 이 무기는 대표님이 설명한
+        # 셋업(*"지지구간 여러번 리테스트하고 반등 나올때 롱"*)의 술어를 이미 정확히 갖고 있다:
+        # ``touched`` 가 리테스트고 ``reclaimed`` 가 반등 확인이다. 종전에는 그 지지가 H1 이상
+        # 창에서 나온 것일 때만 보였다. 남은 제약은 이 검출기의 ``regimes={TREND}`` 인데 그것은
+        # 레짐 정책 변경이라 이 슬라이스가 건드리지 않는다(세션 보고서 §(a) 잔여 항목).
+        near_supports = tuple(
+            level
+            for level in context.level_book.near_levels
+            if level.role is LevelRole.SUPPORT
+        )
+        near_resistances = tuple(
+            level
+            for level in context.level_book.near_levels
+            if level.role is LevelRole.RESISTANCE
+        )
         candidates = []
-        for level in context.level_book.supports:
+        for level in context.level_book.supports + near_supports:
             if level.kind is not _LEVEL_KIND:
                 continue
             touched = (
@@ -86,7 +102,7 @@ class PullbackStructureDetector:
                     level_weight * level.base_strength + reclaim_weight * clamp01(reclaim)
                 )
                 candidates.append((quality, level, Side.LONG))
-        for level in context.level_book.resistances:
+        for level in context.level_book.resistances + near_resistances:
             if level.kind is not _LEVEL_KIND:
                 continue
             touched = (
@@ -109,7 +125,11 @@ class PullbackStructureDetector:
                 "no_swing_level"
                 if not any(
                     level.kind is _LEVEL_KIND
-                    for level in (*context.level_book.supports, *context.level_book.resistances)
+                    for level in (
+                        *context.level_book.supports,
+                        *context.level_book.resistances,
+                        *context.level_book.near_levels,
+                    )
                 )
                 else "no_pullback_reclaim",
             )

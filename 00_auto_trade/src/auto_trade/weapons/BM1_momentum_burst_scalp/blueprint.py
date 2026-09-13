@@ -6,7 +6,7 @@ import hashlib
 import json
 
 from auto_trade.observe.models import MarketRegime
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
 from auto_trade.scenario.models import ThesisKind
@@ -14,6 +14,8 @@ from auto_trade.strategy.models import AnchorKind, Side
 
 
 class MomentumBurstScalpBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 레벨북을 아예 읽지 않는다(``del level_book``) — 기하는 measured-move 원점 봉이다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {
             (

@@ -23,8 +23,14 @@ from auto_trade.observe.models import (
 from auto_trade.scenario.blueprint import (
     BlueprintCannotMaterialize,
     BlueprintDeclarationError,
+    LocationRule,
 )
 from auto_trade.scenario.geometry import validate_scenario_geometry
+from auto_trade.scenario.structure_location import (
+    DEFAULT_STRUCTURE_LOCATION_POLICY,
+    StructureLocationPolicy,
+    assess_structure_location,
+)
 from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
@@ -493,6 +499,7 @@ def materialize_scenario(
     registry: BlueprintRegistry,
     *,
     target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
+    structure_policy: StructureLocationPolicy = DEFAULT_STRUCTURE_LOCATION_POLICY,
     strategy_state: StrategyState = StrategyState.ACTIVE,
 ) -> MaterializationResult:
     """의견 하나를 시나리오 후보로 실체화하거나, 왜 못 하는지 typed 코드로 답한다.
@@ -505,6 +512,8 @@ def materialize_scenario(
     """
     if not isinstance(target_policy, StructuralTargetPolicy):
         raise TypeError("target_policy must be a StructuralTargetPolicy")
+    if not isinstance(structure_policy, StructureLocationPolicy):
+        raise TypeError("structure_policy must be a StructureLocationPolicy")
     if not isinstance(strategy_state, StrategyState):
         raise TypeError("strategy_state must be a StrategyState")
     if opinion.disposition is not OpinionDisposition.CANDIDATE:
@@ -567,9 +576,17 @@ def materialize_scenario(
     # 막는다(``weapons/{A_pullback_swing,B_breakout_day,S_sweep_reversal_swing}`` 의 ``_LEVEL_KIND``);
     # 해결된 앵커의 kind 를 이 층에서 강제하는 전면 개정(계약을 '사용된 기하'로 재정의)은 별도
     # 슬라이스로 이월한다 — 그것은 18 개 무기 전부의 계약 의미를 바꾸는 변경이다.
+    # ``near_levels`` 포함 (U12, quant REFUTE F2 accepted): 이 검사는 "책에 그 kind 가 하나라도
+    # 있는가"인데, 근거리 파티션을 빼면 **책의 유일한 SWING 이 근거리 레벨일 때** A/B/S 의
+    # ``AnchorContract(all_of={"swing"})`` 가 ``required_anchor_missing`` 으로 닫힌다 —
+    # 검출기는 그 레벨로 의견을 냈는데 경계가 그 계보의 존재 자체를 부정하는 상태다
+    # (생산자만 만들고 소비자를 안 고친 형태, §3-O①).
     available_kinds = {
         level.kind.value
-        for level in level_book.supports + level_book.resistances + level_book.nodes
+        for level in level_book.supports
+        + level_book.resistances
+        + level_book.nodes
+        + level_book.near_levels
     }
     available_kinds.update(anchor.kind.value for anchor in opinion.micro_anchors)
     if not blueprint.anchor_contract.is_satisfied_by(frozenset(available_kinds)):
@@ -584,6 +601,31 @@ def materialize_scenario(
         )
         blueprint.assert_declared_emissions(candidate)
         validate_scenario_geometry(candidate, target_policy=target_policy)
+        # ── 진입 위치 × 구조 정합 (U12, 2026-09-13) ──────────────────────────────────────
+        # 바로 위 순서·비용 검사와 **같은 자리**에 두는 이유가 그 함수의 주석 그대로다: 목표를
+        # 만드는 경로가 무기마다 다르므로 무기 쪽에 얹으면 다음 무기가 또 우회한다. 이 검사는
+        # 거기서 한 걸음 더 간다 — ``validate_scenario_geometry`` 는 후보 **안**의 좌표 순서만
+        # 보고 레벨북을 아예 받지 않는데, "이 진입이 근처 구조와 충돌하는가"는 책이 있어야만
+        # 답할 수 있는 질문이라 이 경계가 그 질문을 물을 수 있는 유일한 지점이다.
+        #
+        # DEFER 인 것도 같은 이유다: 구조 충돌은 무기가 잘못 만든 프로그래밍 오류가 아니라
+        # **시장 상태**이고 다음 틱이면 달라진다(``target_inside_cost_floor`` 와 동형).
+        # 사유 코드가 갈라져 있으므로 원장에서 어느 검사가 물렸는지 구분된다.
+        location_rule = getattr(blueprint, "location_rule", LocationRule.OWN_STRUCTURE)
+        if not isinstance(location_rule, LocationRule):
+            # 오선언을 조용히 넓히지 않는다 — ``_unsupported_overlays`` 의 malformed 처리와
+            # 같은 규율로 **보수적인 쪽**(레벨북 밖 구조로 간주)으로 닫는다. runway 와
+            # held-counter 검사는 그대로 걸린다.
+            location_rule = LocationRule.OWN_STRUCTURE
+        verdict = assess_structure_location(
+            candidate,
+            level_book,
+            location_rule=location_rule,
+            target_policy=target_policy,
+            policy=structure_policy,
+        )
+        if verdict.reason is not None:
+            raise BlueprintCannotMaterialize(verdict.reason, defer=True)
         # The weapon's own declaration of an OUTSIDE clock that ends its premise (default None).
         # Resolved INSIDE this guard so a refusal from an override is an ordinary DEFER/REJECT code
         # rather than an escaped exception, and BEFORE the identity digest so nothing downstream can

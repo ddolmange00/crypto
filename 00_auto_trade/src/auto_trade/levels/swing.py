@@ -172,6 +172,17 @@ class SwingLevelFacts:
     base_strength: float
     newest_touch_at: datetime
     newest_confirmed_at: datetime
+    #: 터치 봉 중 **레벨 밖으로 되돌아 마감한** 봉의 수 (U12, 2026-09-13). "여러 번 되돌려진
+    #: 가격"이라는 이 계보의 정의에서 ``touch_count`` 는 *닿은 횟수*이고 이 값은 *튕겨 나간
+    #: 횟수*다 — 저점 피벗 봉이 클러스터 밴드 **위로** 마감했거나(지지가 버텼다) 고점 피벗
+    #: 봉이 밴드 **아래로** 마감한(저항이 버텼다) 경우만 센다. 봉 단위로 세는 이유는
+    #: ``touch_count`` 와 같다(F6: 한 봉이 두 점이 될 수 없다).
+    #:
+    #: 왜 별도 사실인가: "레벨을 통과해 마감한 터치"와 "레벨에서 되돌려진 터치"는 트레이더에게
+    #: 전혀 다른 사건인데 ``touch_count`` 하나로는 구분되지 않는다. 0 은 실제 판독이다
+    #: ("닿기는 했으나 한 번도 되돌려지지 않았다") — 미측정이 아니다.
+    #: ``0 <= rejection_count <= touch_count`` 가 불변식이다.
+    rejection_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.low <= self.price <= self.high:
@@ -182,6 +193,8 @@ class SwingLevelFacts:
             raise ValueError("age_bars must be non-negative")
         if self.newest_confirmed_at < self.newest_touch_at:
             raise ValueError("confirmation cannot precede the touch")
+        if not 0 <= self.rejection_count <= self.touch_count:
+            raise ValueError("rejection_count must be within [0, touch_count]")
 
 
 def _touch(series: Sequence[CandleBar], bar_index: int, price: float, is_high: bool, k: int) -> SwingTouch:
@@ -207,6 +220,45 @@ def _local_prominence(series: Sequence[CandleBar], touch: SwingTouch, k: int) ->
 
 def _cluster_price(cluster: Sequence[SwingTouch]) -> float:
     return sum(touch.price for touch in cluster) / len(cluster)
+
+
+def _rejection_bars(
+    series: Sequence[CandleBar],
+    cluster: Sequence[SwingTouch],
+    level_low: float,
+    level_high: float,
+) -> int:
+    """레벨 밖으로 되돌아 **마감한** 터치 봉의 수 (봉 단위 — ``touch_count`` 와 같은 규칙).
+
+    판정은 그 터치가 어느 쪽 피벗이었는지로 갈린다: 저점 피벗은 봉 종가가 밴드 **위**
+    (``close > level_high``)여야 "지지가 버텼다"이고, 고점 피벗은 종가가 밴드 **아래**
+    (``close < level_low``)여야 "저항이 버텼다"이다. 밴드 **안**에서 마감한 터치는 어느 쪽도
+    아니므로 세지 않는다 — 되돌림이 아직 확인되지 않은 상태이고, 여기서 그것을 되돌림으로
+    세면 게이트가 없는 증거를 근거로 삼게 된다(0-A).
+
+    한 봉이 고·저 피벗을 동시에 만족하면(outside bar) 그 봉은 **한 번만** 센다: 같은 순간의
+    같은 사건이 두 번 되돌려질 수는 없다(F6 과 같은 이유). 종가만 읽으므로 확정봉 창 안에서
+    무-룩어헤드다.
+
+    **이 값이 얼마나 약한 증거인지 정직하게(quant REFUTE F4, 2026-09-13 accepted)**: 단일
+    극성 클러스터(저점 피벗만 모인 지지선)에서 ``level_high`` 는 **그 중 한 봉의 자기 저가**다.
+    그 봉에 대한 판정 ``close > level_high`` 는 사실상 ``close > 자기 저가``라 자기 저가에
+    정확히 마감한 봉이 아니면 항상 참이다. 즉 ``rejection_count >= 1`` 은 발행된 거의 모든
+    지지선에서 성립하고, 이 값이 실제로 거르는 것은 **극단에 마감한 봉**이라는 퇴화 경우
+    하나뿐이다(회고 실측도 같은 말을 한다: ``rej>=2`` 82 건 vs ``rej>=1`` 83 건).
+    그러므로 이 숫자는 "여러 번 되돌려졌다"의 **강한 증거가 아니다** — 클러스터 안에서 자기
+    피벗이 아닌 가격까지 되돌린 터치의 수를 세려면 별도의 술어가 필요하고, 그 설계는 측정
+    근거가 생긴 뒤의 일이다(없는 증거를 지금 지어내지 않는다, 0-A).
+    """
+    rejected = set()
+    for touch in cluster:
+        close = series[touch.bar_index].close
+        if touch.is_high:
+            if close < level_low:
+                rejected.add(touch.bar_index)
+        elif close > level_high:
+            rejected.add(touch.bar_index)
+    return len(rejected)
 
 
 def _merged_span(left: Sequence[SwingTouch], right: Sequence[SwingTouch]) -> float:
@@ -323,6 +375,7 @@ def build_swing_levels(
                 base_strength=len(touched_bars) / (len(touched_bars) + 1),
                 newest_touch_at=newest_touch.touched_at,
                 newest_confirmed_at=newest_touch.confirmed_at,
+                rejection_count=_rejection_bars(series, cluster, level_low, level_high),
             )
         )
     return tuple(facts)

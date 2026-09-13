@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-from auto_trade.levels.models import LevelKind
+from auto_trade.levels.models import LevelKind, LevelRole
 from auto_trade.levels.query import level_precision
 from auto_trade.observe.models import MarketRegime, Timeframe
 from auto_trade.strategy.detector import DetectionContext, DetectorConfigurationError
@@ -57,14 +57,25 @@ def _setup(context: DetectionContext):
         raise DetectorConfigurationError(
             "sweep minimum depth must be below maximum depth"
         )
+    # U12 (2026-09-13): 근거리 다중-터치 수평선도 스윕 대상이다. 대표님 지적의 셋업 —
+    # *"지지구간 여러번 리테스트하고 반등 나올때 롱"* — 은 이 무기의 모양 그대로인데,
+    # 그 지지가 3m/15m 최근 몇 시간짜리면 종전 책에는 **아예 없었다**(SWING 계보 하한 H1).
+    # 근거리 레벨은 같은 ``Level``·같은 ``LevelKind.SWING``·같은 role 이므로 아래 술어는
+    # 한 글자도 바뀌지 않는다 — 후보 목록만 넓어진다.
+    near_supports = tuple(
+        level for level in context.level_book.near_levels if level.role is LevelRole.SUPPORT
+    )
+    near_resistances = tuple(
+        level for level in context.level_book.near_levels if level.role is LevelRole.RESISTANCE
+    )
     candidates = []
-    for level in context.level_book.supports:
+    for level in context.level_book.supports + near_supports:
         if level.kind is not _LEVEL_KIND:
             continue
         depth = (level.lo - sweep.low) / level.mid
         if minimum <= depth <= maximum and reclaim.close > level.hi:
             candidates.append((depth, level, Side.LONG))
-    for level in context.level_book.resistances:
+    for level in context.level_book.resistances + near_resistances:
         if level.kind is not _LEVEL_KIND:
             continue
         depth = (sweep.high - level.hi) / level.mid
@@ -106,7 +117,7 @@ class RangeEdgeSweepDetector:
         setup = _setup(context)
         if setup is None:
             return None
-        _, _, _, level, side, depth = setup
+        _, sweep, _, level, side, depth = setup
         # 강도 혼합 가중 + 깊이 포화 스케일 다이얼 — 하드코드 0.60/0.40/0.02 승격(N9/N10).
         strength = clamp01(
             parameter(context, "sweep_level_strength_weight", 0.60, lower=0.0, upper=1.0)
@@ -124,7 +135,17 @@ class RangeEdgeSweepDetector:
             strength=strength,
             # C9: 절대 가격(unc)을 [0,1] 로 읽던 버그 수정 — 무차원 정밀도 SSOT 사용.
             reliability=level_precision(level, scale_fraction=minimum),
-            facts={"event": "range_edge_sweep_reclaim", "depth_fraction": depth, "level_id": level.id},
+            facts={
+                "event": "range_edge_sweep_reclaim",
+                "depth_fraction": depth,
+                "level_id": level.id,
+                # U12: 스윕이 찍은 극단. 이 무기의 무효화 **선언**은 처음부터 "reclaim fails and
+                # price closes beyond the sweep extreme"(아래 quality 검출기의
+                # ``invalidation_hint``)였는데 도면은 레벨 밴드로만 스톱을 잡아 왔다. 그 좌표를
+                # 도면이 쓸 수 있게 사실로 싣는다 — 선언과 구현의 이원화를 없애는 것이 목적이고,
+                # 근거리(얇은 밴드) 레벨이 후보가 된 지금은 그 이원화가 실제로 위험하다.
+                "sweep_extreme": sweep.low if side is Side.LONG else sweep.high,
+            },
             reason=f"range edge {level.id} was swept and reclaimed on closed bars",
             anchor_id=level.id,
             invalidation_hint="closed loss of the reclaimed sweep edge",

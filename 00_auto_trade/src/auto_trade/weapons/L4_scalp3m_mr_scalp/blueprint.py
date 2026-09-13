@@ -6,7 +6,7 @@ import hashlib
 import json
 
 from auto_trade.observe.models import MarketRegime
-from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, ScenarioBlueprint
+from auto_trade.scenario.blueprint import AnchorContract, BlueprintCannotMaterialize, LocationRule, ScenarioBlueprint
 from auto_trade.scenario.geometry_primitives.opinion_anchor import require_micro_anchor
 from auto_trade.scenario.models import EntryExecutionPreference
 from auto_trade.scenario.models import AllocationPlan, InvalidationSpec, LegRole, LegSpec, PayoffPlan, PriceBand, ScenarioCandidate, TargetSpec, ThesisPlan, TriggerSpec
@@ -17,6 +17,8 @@ from .evaluators import MARK_WINDOW_TRIGGER_KEY
 
 
 class Scalp3mMeanReversionBlueprint(ScenarioBlueprint):
+    #: U12 진입 위치 게이트 선언 (``scenario/structure_location``). 볼린저 엔벌로프 모서리가 진입을 받친다(detectors.py:76-90) — 레벨북을 읽지 않는다.
+    location_rule = LocationRule.OWN_STRUCTURE
     declared_trigger_keys = frozenset(
         {
             MARK_WINDOW_TRIGGER_KEY,
