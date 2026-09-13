@@ -1,4 +1,5 @@
 """Concurrent interpretations, original TTL, group dedup and durable recovery."""
+import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 
@@ -117,6 +118,33 @@ def test_hypothesis_set_reopens_at_physical_cutoff_without_extra_confirmation(tm
     clock[0] = NOW+timedelta(minutes=5)
     assert store.record_hypotheses("BTCUSDT", expired, as_of=clock[0], previous=prior)
     assert store.read_hypotheses("BTCUSDT", as_of=clock[0]) == expired
+    store.close()
+
+
+def test_schema_drift_in_stored_digest_does_not_freeze_the_symbol(tmp_path):
+    """실사고 2026-09-13 10:45~: rows written before U6 carried digests computed without the U6
+    fields; the CAS compared that stale string against a re-digest of the SAME set and refused
+    every later write for BNBUSDT (30 conflicts per boot). The CAS must ask "did the writer read
+    the latest row" — a stale stored string is not a stale writer."""
+    path = tmp_path / "scenario.db"
+    clock = [NOW + timedelta(seconds=1)]
+    store = SqliteScenarioStore(path, knowledge_clock=lambda: clock[0])
+    first = build_hypothesis_set(market(), opinions(), previous=(), decision_at=NOW)
+    assert store.record_hypotheses("BTCUSDT", first, as_of=NOW)
+    # The older writer: same payload, ``set_digest`` computed under the previous schema.
+    with sqlite3.connect(path) as raw:
+        raw.execute("UPDATE hypothesis_sets SET set_digest=? WHERE symbol='BTCUSDT'",
+                    ("digest-under-the-previous-schema",))
+    clock[0] = NOW + timedelta(minutes=5)
+    prior = store.read_hypotheses("BTCUSDT", as_of=clock[0])
+    assert prior == first
+    expired = build_hypothesis_set(market(), (), previous=prior, decision_at=clock[0])
+    assert store.record_hypotheses("BTCUSDT", expired, as_of=clock[0], previous=prior)
+    assert store.read_hypotheses("BTCUSDT", as_of=clock[0]) == expired
+    # A writer that did NOT read the latest row still conflicts — stale string or not.
+    clock[0] = NOW + timedelta(minutes=6)
+    with pytest.raises(ValueError, match="revision conflict"):
+        store.record_hypotheses("BTCUSDT", first, as_of=clock[0], previous=())
     store.close()
 
 

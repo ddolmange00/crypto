@@ -1187,6 +1187,26 @@ def _hypothesis_set_digest(hypotheses: Tuple[ScenarioHypothesis, ...]) -> str:
                                     separators=(",", ":")).encode()).hexdigest()
 
 
+def _stored_set_revision_matches(prior: sqlite3.Row, expected: str) -> bool:
+    """CAS question = "did the writer read the LATEST row" — not "does the stored string match".
+
+    ``set_digest`` is stored as computed by the schema of the code that WROTE the row. A later
+    schema change to ``ScenarioHypothesis.digest`` (U6 added believed fields: status / dwell /
+    evidence ledger / ...) makes every stored digest stale: the reader reconstructs the same row,
+    re-digests it under the new schema, and the string no longer matches — so the CAS refused every
+    write for every symbol holding a non-empty set, forever (실사고 2026-09-13 10:45~ BNBUSDT:
+    30 conflicts per boot, hypotheses frozen while the other four symbols only escaped because an
+    EMPTY set digests the same under any schema). The stored string is still compared first (fast
+    path); when it differs, the latest row is re-digested under the CURRENT schema — exactly what
+    the writer's ``previous`` went through — and only a writer whose ``previous`` matches neither
+    is stale. The first write after a schema bump re-stores the row under the new digest.
+    """
+    if prior["set_digest"] == expected:
+        return True
+    latest = tuple(ScenarioHypothesis.from_payload(item) for item in json.loads(prior["payload_json"]))
+    return _hypothesis_set_digest(latest) == expected
+
+
 def hypothesis_set_history(
     connection: sqlite3.Connection, *, symbol: str, as_of: datetime, limit: int = 100,
 ) -> list[dict]:
@@ -1553,13 +1573,13 @@ class SqliteScenarioStore:
         at = _evidence_time_us(as_of, "as_of")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            prior = connection.execute("""SELECT set_digest,as_of_us FROM hypothesis_sets
+            prior = connection.execute("""SELECT set_digest,as_of_us,payload_json FROM hypothesis_sets
                 WHERE symbol=? ORDER BY seq DESC LIMIT 1""", (symbol,)).fetchone()
             if prior is not None and at < prior["as_of_us"]:
                 raise ValueError("hypothesis write is out of order")
             inserted = prior is None or prior["set_digest"] != digest
             if inserted:
-                if prior is not None and prior["set_digest"] != expected:
+                if prior is not None and not _stored_set_revision_matches(prior, expected):
                     raise ValueError("hypothesis set revision conflict")
                 written_at_us = _evidence_time_us(self._knowledge_clock(), "knowledge_clock")
                 attest_visibility_clock(connection, "hypothesis_sets", written_at_us / 1e6)
