@@ -108,6 +108,19 @@ accepted 13건 전부 실코드 대조 후 채택(lead 판정). 계획에 반영
 - 커밋 `77c8f00c` (661파일, +103,668/−2,367; bundle 기계 산출물 json/patch/junit/sqlite/zip/소스 사본은 .gitignore). 최종 회귀(트리 정지 상태, `C:/pt/*` basetemp): app `1466 passed` · infra+execute `1796 passed, 1 skipped` · learn+manage+risk `3401 passed` · 나머지 `3 failed, 3087 passed`(replay 궤적 3건) · 소비자 `995 passed, 1 skipped`.
 - `./ctl bot restart` 08:5x KST → PID 15092, 하트비트 정상, kill_entries=0, 보유 2. 데스크 재기동 PID 32868(`/api/status` 200). 실사고 교훈: `--basetemp=C:\\pt\\D`(Git Bash 백슬래시) → 드라이브 상대경로 `C:ptD` → 레포 루트에 pt* 5개(3,641 tmp dir) 생성 → 삭제 후 커밋; 메모리 `feedback-pytest-basetemp-windows` 기록.
 
+### 4.5 대표님 09:3x 지시 — 빗각 14봉 하드코딩 → U9 클래스 교정 착수
+
+- 인정: 빗각 창 = `TREND_ATR_PERIOD=14` 결박(엔진 `indicators.py:492·629` + 차트 `desk_data.py:3736` 이중 결박). 클래스 = TF 무관 봉수 고정 시간지평(H).
+- [R3 리서치](session_20260913_upgrade_bundle/research/R3_horizons_gpt_luna.md)(GPT luna+웹): 14=ATR 관례이지 추세각 기간 아님 · 알고리즘 값 = log-close OLS β(시간축=실제 timestamp)+ATR 정규화+HAC t-stat/R² · N 30/50/100 · TF 별 S/M/L 지평표 · 지표 관례(RSI/ATR/ADX 14 등)는 per-bar 유지 · 피벗 k TF 별 2/2/3/3/4/4/5 · 보관 1m 2d…4h 1y…1d 3y · 증분 동기화 규칙.
+- [전수 인벤토리](session_20260913_upgrade_bundle/maps/horizon_census.md)(researcher): H 35행(무기 전개 ~95 상수, TF 파생 2곳뿐) · P 15행(~55 상수, warm-up 배수 중앙화) · S 11(10/11 이 20) · F 31(per-TF 표 4개) · K 8. 정체성 영향: frame_id(전체 봉 해시)·evidence digest(`slope_lookback` 포함)·episode key·LevelBook id·replay 요구세트·warm-up 계약 버전.
+- 설계 = [01_observe/plan.md#u9-horizons](../../01_flow_V3/01_observe/plan.md#u9-horizons). 착수 = U9-a(워크트리: `observe/horizons.py` 정책 SSOT + `observe/regression.py` 빗각(S/M/L, timestamp 회귀, HAC t) + 차트 drawings 3지평·TF 별 피벗 k). U9-b(엔진 소비자 이관·캔들 이력 저장소·fetch 파생·정체성 분리·replay 버전)는 U4 착륙 후.
+
+### 4.6 impeccable 크리틱 (dual-agent, 10:0x KST) — [스냅샷](../../.impeccable/critique/2026-09-13T00-15-38Z__scripts-ops-desk-shell-html.md) · [사본](session_20260913_upgrade_bundle/research/critique_desk_20260913.md)
+
+- 점수 **20/40**(Acceptable 하한). AI slop 아님(반사 1·2차 회피, side-stripe 1건 `:1209`). B 검출기의 low-contrast 는 흰 배경 가정 오탐(A 실측 대비 7.79~17.59:1 PASS) — 진짜 문제는 **크기**(관찰 9~10px 요소 26+·<12px 51 가시).
+- P0 ① 관찰 차트 price-line 라벨 14개가 플롯 우측 60% 덮음 ② TV iframe 이 휠·키 `3`·Tab 가로챔(집 차트와 15m BTC 중복 ≈900px) · P1 ③ KILL 버튼 위계·토글 상태/동작 미분리 ④ 내부 문자열(`ValueError…`, 경로, `_README` blob) 노출 · P2 ⑤ font-size 24종·radius 6종·`:root` 2벌·죽은 CSS.
+- 접근성: `aria-live` 0, H2 0, `<main>` 0, `aria-current` 0, `title` 37. 자율 판정(대표님 부재): U8 = P0 2건 → P1 2건 → P2 스케일 통일 순, 판단→근거→원천 위계 유지, "빈칸 수를 세어 보여주기" 채택.
+
 ### 4.2 U0 수리 클러스터 진행 (06:5x KST)
 
 - **replay 샤드 41F/17E 의 정체**: 54건 = **Windows MAX_PATH 260**(`LongPathsEnabled=0`, 내 `--basetemp` 121자 + fixture 깊이 145자) — 코드 결함 아님; 1건 = `learn/trials.py` `clock=lambda` 기본값이 spawn ProcessPool 에서 pickle 불가(S18 시계 주입 × S06 병렬 레인 충돌) → 모듈 함수 `_utc_now` 로 교정; 3건 = U0 인프라 클러스터(위 2060 + `infra/exposure_targets.py:182` + `infra/trade_campaign_ledger.py:2102`). 검증: `test_dataset.py` 짧은 basetemp `37 passed`, `test_date_selection.py` `42 passed`, s06 pickling `1 passed`, learn trial 3파일 `88 passed`, replay 전체(짧은 basetemp) `6 failed, 500 passed`(그중 3 = 동시 편집으로 `run_id` 흔들린 flake, 격리 재실행 `3 passed`; 3 = 인프라 클러스터). **규약: replay 포함 회귀는 `--basetemp=C:\pt\<x>` 처럼 ≤114자.**

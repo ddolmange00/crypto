@@ -846,3 +846,38 @@ assert b.reversal_pressure == a.reversal_pressure
 .venv/Scripts/python.exe -m pytest -q tests/auto_trade/observe/test_market_view.py tests/auto_trade/observe/test_conditions.py tests/auto_trade/observe/test_builder.py tests/auto_trade/observe/test_indicators.py tests/test_desk_direction_axes.py tests/test_desk_interpretation.py
 ```
 Expected: 입력의 인과성·부호·독립 표본 수 보존. 예시 -0.74/+0.58이나 0.60/0.48/0.40을 production 기본값으로 복사하지 않는다.
+
+<a id="u9-horizons"></a>
+## 2026-09-13 U9 — TF 시간지평 정책 SSOT · 캔들 이력 저장소 · 하드코딩 봉수 전수 교정 (대표님 09:3x 지시)
+
+**지시(원문 요지):** "빗각이 TF 별로 14봉 하드코딩 = 최종 아님. 1분봉 14개로 빗각을 그릴 수 없다. 빗각 의미를 조사해 TF 별 봉 수를 다르게
+책정하고, 그딴 식으로 하드코딩된 로직을 전수조사해 뜯어고쳐라. 봉 수집도 수백·수천 개."
+**문제 클래스(§3-K):** 예시 = 빗각(`observe/indicators.py:573 normalized_slope`, lookback = `TREND_ATR_PERIOD=14`, 모든 TF 동일).
+클래스 = **TF 와 무관하게 봉 개수로 고정된 시간지평 파라미터**(H 클래스). 전수 인벤토리 = 세션 번들 `maps/horizon_census.md`(researcher, 클래스 H/P/S/F/K).
+**근거:** [R3 리서치](../../pipeline/results/session_20260913_upgrade_bundle/research/R3_horizons_gpt_luna.md)(GPT luna+웹, 2026-09-13) — 14 는 ATR 관례이지
+추세각 기간이 아님 · ATR 정규화는 가격 스케일만 제거, 시간 스케일은 `β_log × bars_per_hour` 로 별도 정규화 · 알고리즘 값 = log-price OLS slope + ATR 정규화 slope +
+t-stat/R²(HAC) · N 하한 30, 운영 50, 100 권장 · 지표 관례(RSI/ATR/ADX 14, EMA, BB 20, Donchian 20/55, Supertrend 10/3)는 per-bar 유지(warm-up 10×/3–5×) ·
+피벗 k = 1m/3m 2, 5m/15m 3, 1h/4h 4, 1d 5 · VPVR = 1D 세션 + 3D/7D/30D · Hurst ≥512(1024 권장) · RV 기준선 1/7/30d · z/percentile ≥100(250 권장) ·
+보관 = 1m 1–3d, 3m 3–7d, 5m 1–2w, 15m 1mo, 1h 3mo, 4h 1y, 1d 3y+ · 동기화 = closed 봉만, open_time upsert, 최근 1–2봉 revision 재조회, gap 은 기록(합성 채움 금지).
+
+### 설계 (단일 SSOT)
+1. **`observe/horizons.py`** — 모든 H 클래스 창을 **초 단위**로 선언하는 정책 테이블.
+   `HorizonSpec(role, seconds, min_bars, preferred_bars)`; `Horizon(tf, spec) -> bars = seconds // tf_seconds` (반올림 없음, 정수 나눗셈, `min_bars` 미만이면 `insufficient_history`).
+   분석별 지평(TF × S/M/L): `TREND_ANGLE`(1m 2h/12h/2d · 3m 4h/24h/5d · 5m 8h/2d/7d · 15m 16h/3d/3w · 1h 3d/10d/2mo · 4h 6d/3w/60d · 1d 45d/135d/1.5y —
+   R3 표 범위의 중앙값, `# unverified initial`), `STRUCTURE`(50/100/200 bars → 초 환산해 선언), `CVD_DIVERGENCE`(20/50/100 bars 등가 지평), `RV_BASELINE`(1d/7d/30d),
+   `Z_BASELINE`(100/250 samples → 표본수 S 클래스는 봉이 아닌 samples 로 선언), `HURST`(512/1024 returns), `VPVR`(1D 세션, 3D/7D/30D 롤링), `PIVOT_K`(TF 별 2/2/3/3/4/4/5).
+   P 클래스(RSI/ATR/ADX/EMA/BB/ST 기간)는 정책에서 **per-bar 기간 + warm-up 배수**로 등록만 하고 값은 유지한다(전략 결정은 별건).
+2. **빗각 재정의** — `observe/regression.py`(순수): `trend_angle(closed_bars, horizon) -> TrendAngle(beta_log_per_bar, beta_log_per_hour, slope_atr_per_bar, t_stat_hac, r2, n, window_seconds, basis="log_close", degrees_ui=atan(k·slope_atr) with fixed k)`; x 축 = **실제 timestamp**(gap 시 봉수≠시간); N<30 → t-stat None; S/M/L 3지평 동시 산출. 기존 `normalized_slope` 는 수치 parity 용으로 보존하되 소비자(`build_trend_facts`·market_view slopes·desk drawings)는 새 함수로 이동.
+3. **캔들 이력 저장소** — `infra/candle_history.py`: sqlite `candle_history_v1(symbol, tf, open_time_ms PK, close_time_ms, o,h,l,c,v, quote_v, trades, taker_buy_v, taker_buy_qv, closed=1, received_at, available_at, revision, source_receipt_id)` + `candle_gaps_v1`.
+   증분 동기화: 부팅 시 보관 목표(R3 표)만큼 `klines_range` 페이지 백필(1000/페이지, 페이지 상한 정책에서 파생), 틱마다 마지막 close 이후 신규 closed 봉 + 최근 2봉 revision 재조회, gap = `Δopen_time ≠ tf` 기록.
+   PIT: `available_at ≤ decision` 만 조회. 엔진 `capture.build_symbol_frame` 은 이력 저장소에서 창을 읽고(REST 는 증분만), Desk 차트도 같은 저장소를 읽어 **엔진과 동일 cutoff/revision**(A1-13 해소).
+4. **파생 fetch/보관** — `app/scan.py::_derive_fetch_limits` 는 정책 `required_bars(tf) = max(H 지평 L bars, P warm-up, 무기 요구, LevelBook suffix) + margin` 으로 파생; `levels/book.py` structural suffix 도 정책에서 파생.
+5. **정체성 분리(A1-9)** — `frame_id` 는 "결정에 실제 사용된 창(지평별 마지막 N봉) revision" 과 "새 종결봉 사건 id" 를 분리 해시; `market_view.py:149` 전체 봉 해시 → 사용 창 revision 해시; `scenario/materializer.py:138` 은 종결봉 사건 id 로 새 episode 판정(U6 와 정합).
+6. **replay** — `replay/dataset.py` 요구 세트 버전 bump(정책 버전 결합), 과거 번들과 run_id 섞이지 않게.
+7. **Desk** — 차트 `drawings` = S/M/L 3개 회귀 빗각(라벨 `4h 빗각 · 3주/126봉 · +0.42 ATR/봉 · t 3.1`), 확정 피벗 추세선은 TF 별 k, 캔들 창 = 이력 저장소.
+
+### 완료 기준
+- 인벤토리 H 행 전부가 `horizons.py` 참조로 교체(잔여 봉수 리터럴 0 — grep 게이트 테스트) · P/S/F/K 행은 분류 근거와 함께 등록.
+- 이력 저장소: 백필·증분·revision·gap·PIT 테스트, 5심볼 × 7TF 보관 목표 도달 실측(행수·디스크·부팅 시간).
+- 빗각: 합성 데이터 t-stat/R² 검증, 1m 14봉 vs 240봉 대조 테스트, gap 있는 시계열에서 timestamp 회귀 정확성.
+- 엔진 회귀 green + replay 요구 세트 버전 테스트 + 실화면(차트 라벨 지평 표기).

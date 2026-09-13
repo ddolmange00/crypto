@@ -88,3 +88,5 @@ pipeline/results/**/*.patch
 pipeline/results/**/*.diff
 pipeline/results/**/*.before
 pipeline/results/**/*.log
+# impeccable live-server scratch (pid/port 상태) — critique 스냅샷(.impeccable/critique/)은 추적
+.impeccable/live/
