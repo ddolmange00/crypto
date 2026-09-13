@@ -73,6 +73,9 @@ _OBSERVE_AUTOSTART_TIMEOUT_SECONDS = 30.0
 _FOREIGN_PORT_GRACE_SECONDS = 20.0
 _DESK_READY_TIMEOUT_SECONDS = 50.0
 _NOTIFY_POLL_SECONDS = 10.0
+#: 요청이 떠 있는 동안 알림 폴러가 물러서는 간격과 그 최대 횟수 (합 = 최대 30초 지연).
+_NOTIFY_BUSY_BACKOFF_SECONDS = 5.0
+_NOTIFY_MAX_DEFERRALS = 6
 _IS_WINDOWS = sys.platform == "win32"
 _DESK_BOOT_LOG = PROJECT_ROOT / "logs" / "crypto_desk_boot.log"
 _DESK_OWNER_FILE = PROJECT_ROOT / "logs" / ".crypto_desk_owner"
@@ -394,6 +397,31 @@ def _cache_key_lock(key: str):
         if lock is None:
             lock = _CACHE_KEY_LOCKS[key] = threading.RLock()
         return lock
+
+
+#: How many data GETs are being served right now. The background admin poller reads this and
+#: stands aside rather than starting the same expensive producer the request is waiting on
+#: (py-spy of a cold ``/api/observe``: ``_notifier_loop`` -> ``_fetch_v3_admin`` was 25.6 % of the
+#: samples, running concurrently with the request in the notifier thread).
+_INFLIGHT_REQUESTS = 0
+_INFLIGHT_LOCK = threading.Lock()
+
+
+@contextmanager
+def _request_in_flight():
+    global _INFLIGHT_REQUESTS
+    with _INFLIGHT_LOCK:
+        _INFLIGHT_REQUESTS += 1
+    try:
+        yield
+    finally:
+        with _INFLIGHT_LOCK:
+            _INFLIGHT_REQUESTS -= 1
+
+
+def _requests_in_flight() -> int:
+    with _INFLIGHT_LOCK:
+        return _INFLIGHT_REQUESTS
 
 
 def _reader():
@@ -1569,8 +1597,18 @@ def _extract(admin: dict) -> tuple[bool | None, int | None, bool | None]:
 
 
 def _notifier_loop(state: _NotifierState) -> None:
+    # Boot: the app's very first requests and this poller want the same ``v3_admin`` producer.
+    # Wait for the boot warm-up to publish it instead of racing it (the wait is bounded, so a
+    # failed or absent warm-up can never silence the kill/position watch).
+    _WARMUP_DONE.wait(timeout=_WARMUP_WAIT_SECONDS)
     while True:
         time.sleep(_NOTIFY_POLL_SECONDS)
+        # A request in flight owns the disk right now. Give it the floor, but only for a bounded
+        # number of backoffs — continuous polling from the app must not starve this watch.
+        deferrals = 0
+        while _requests_in_flight() and deferrals < _NOTIFY_MAX_DEFERRALS:
+            time.sleep(_NOTIFY_BUSY_BACKOFF_SECONDS)
+            deferrals += 1
         admin = _fetch_v3_admin()
         if admin is None:
             continue
@@ -1735,6 +1773,13 @@ class DeskHandler(BaseHTTPRequestHandler):
             return {}
 
     def do_GET(self) -> None:  # noqa: N802 — http.server contract
+        # The count is what the background admin poller consults before it starts a producer.
+        # Only the read path is counted: a keep-alive connection idling between requests must
+        # not look busy, so this wraps the handler, not ``handle_one_request``.
+        with _request_in_flight():
+            self._serve_get()
+
+    def _serve_get(self) -> None:
         request_path = urllib.parse.urlsplit(self.path).path
         history_readers = {
             "/api/macro/history": ("macro_history", "macro_history"),
@@ -2332,11 +2377,103 @@ def _desk_owns_port(port: int, *, timeout: float = 3.0) -> bool:
         return False
 
 
+#: Warm-up 완료 신호. 알림 폴러가 첫 admin 조회 전에 여기서 기다린다.
+_WARMUP_DONE = threading.Event()
+#: 그 대기의 상한 — 예열이 실패하거나 오래 끌어도 kill/포지션 감시가 영구히 멈추면 안 된다.
+_WARMUP_WAIT_SECONDS = 180.0
+#: 화면이 당장 안 보는 나머지 심볼 사이의 양보 간격 (봇 디스크 레인 보호).
+_WARMUP_SYMBOL_GAP_SECONDS = 2.0
+
+
+def _warm(label: str, producer) -> str:
+    """예열 한 단계. 실패는 삼키되 **사유와 함께** 부팅 로그에 남는다(조용한 폴백 금지)."""
+    started = time.monotonic()
+    try:
+        producer()
+        detail = "ok"
+    except Exception as exc:  # noqa: BLE001 — 한 단계의 실패가 나머지 예열을 끝내지 않는다
+        detail = f"{type(exc).__name__}: {exc}"[:200]
+    return f"{label}={round(time.monotonic() - started, 2)}s({detail})"
+
+
+def _warm_observe(desk_data, symbol: str) -> None:
+    """``/api/observe`` 핸들러가 부르는 producer 그대로 — 같은 코드경로·같은 캐시키.
+
+    응답을 만들지 않는다(직렬화·증거 아카이브 기록 없음): 요청이 기다리게 되는 **계산**만 미리
+    돌려 캐시에 넣는다. 다른 조립을 따로 만들면 그 순간 이원화라 예열이 거짓말이 된다.
+    """
+    payload = desk_data.observe_payload(symbol)
+    resolved = payload["symbol"]
+    desk_data.observe_extras(resolved, _reader(), "15m")
+    _cached(f"order_book:{resolved}", lambda: desk_data.order_book_payload(resolved))
+    _cached(f"market_view_symbol:{resolved}", lambda: desk_data.market_view_for_symbol(resolved))
+    desk_data.depth_ladder_payload(resolved)
+
+
+def _boot_warmup() -> None:
+    """부팅 직후 1회 — observe/trade/status read model 을 유니버스 전체에 대해 미리 계산한다.
+
+    실사고(2026-09-14): 대표님이 앱을 열 때마다 데스크가 콜드로 떠서 ``/api/observe`` 가 36~57초,
+    ``/api/trade`` 가 8~10초 걸렸다. 빈 화면을 본 대표님이 앱을 닫으면 데스크가 같이 죽어(런처
+    teardown) **영영 예열되지 않는다.** 그 루프를 끊는 것이 이 스레드다 — 서버가 바인드된 직후
+    백그라운드에서 돌기 때문에 포트는 즉시 응답하고, 앱의 첫 요청은 이미 채워진 캐시를 만나거나
+    (같은 key 의 single-flight 로) 이미 도는 producer 에 합류한다.
+
+    순서는 앱의 부팅 순서 그대로다: ``/api/status``·``/api/trade`` 의 공통 뿌리(v3_admin) →
+    shell.html 이 boot() 에서 바로 쏘는 관찰 심볼(BTCUSDT) → 자동매매 페이지 → 나머지 심볼.
+    """
+    started = time.monotonic()
+    stages: list[str] = []
+    try:
+        import desk_data
+
+        stages.append(_warm("reader", _reader))
+        stages.append(_warm("v3_admin", _fetch_v3_admin))
+        first = desk_data.SYMBOLS[0] if desk_data.SYMBOLS else None
+        if first:
+            stages.append(_warm("observe:" + first, lambda: _warm_observe(desk_data, first)))
+        for key, producer in (
+            ("v3_account", lambda: _reader().v3_account(15)),
+            ("trade_extras", lambda: desk_data.trade_extras(_reader())),
+            ("trade_journal",
+             lambda: desk_data.trade_journal_labels(_reader().trade_journal(limit=50))),
+            ("market_view", desk_data.market_view_payload),
+            ("exposure", lambda: desk_data.exposure_budget_payload(_reader())),
+            ("order_books", desk_data.order_book_board),
+            ("stream_plane", lambda: desk_data.stream_plane_payload(_reader())),
+            ("excursion_census", desk_data.excursion_census_payload),
+        ):
+            stages.append(_warm(key, lambda k=key, fn=producer: _cached(k, fn)))
+        for symbol in desk_data.SYMBOLS[1:]:
+            # 남은 심볼은 화면이 당장 기다리는 것이 아니다. 사이에 숨을 한 번 돌려 봇의 디스크
+            # 레인(4초 예산)이 이 예열에 연속으로 밀리지 않게 한다.
+            time.sleep(_WARMUP_SYMBOL_GAP_SECONDS)
+            stages.append(_warm("observe:" + symbol, lambda sym=symbol: _warm_observe(desk_data, sym)))
+    except Exception as exc:  # noqa: BLE001 — 예열 실패가 데스크를 죽이지 않는다
+        stages.append(f"aborted({type(exc).__name__}: {exc})"[:200])
+    finally:
+        _WARMUP_DONE.set()
+    _append_boot_log(
+        f"boot warm-up complete in {round(time.monotonic() - started, 2)}s — " + " ".join(stages)
+    )
+
+
+def start_boot_warmup() -> threading.Thread:
+    """바인드 직후 호출 — 예열을 백그라운드로 띄운다(요청 처리를 막지 않는다)."""
+    _append_boot_log("boot warm-up started (observe/trade/status read models)")
+    thread = threading.Thread(target=_boot_warmup, daemon=True, name="desk-warmup")
+    thread.start()
+    return thread
+
+
 def serve() -> None:
     # The desk yields to the bot before it opens a single store (2026-09-13 lane-starvation
     # incidents) — whoever launched it. The line lands in the boot log so ops can see what applied.
     _append_boot_log("priority: " + _win_helpers().yield_to_foreground("desk"))
     server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
+    # The socket is bound and listening as soon as the server object exists, so the launcher's
+    # ``--ensure`` probe answers immediately while this fills the read-model caches behind it.
+    start_boot_warmup()
     from dashboard.desk_interpretation import initialize_archive
 
     try:

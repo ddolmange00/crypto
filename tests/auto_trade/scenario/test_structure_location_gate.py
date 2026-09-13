@@ -950,8 +950,14 @@ def test_relative_runway_floor_is_the_larger_of_cost_and_m_times_stop():
         boundary=101.0, target=(95.0, 95.1, 95.05),
     )
     # 장애물까지 0.95, 스톱 1.0 -> m=1.0 이면 거절, m=0.0(비용 하한 0.12)이면 통과.
+    # 두 쪽 모두 **명시 정책**으로 고정한다 — 이 테스트가 검증하는 것은
+    # ``필요 여유 = max(비용 하한, m × 스톱 거리)`` 라는 **식**이지 m 의
+    # 현재 기본값이 아니다. 기본값(ROOM_FLOOR_MULTIPLE)은 측정에 따라 움직이는
+    # 로스터 다이얼이므로, 그것을 상수처럼 단언하면 다이얼을 돌릴 때마다 이 테스트가
+    # 거짓 빨간불로 돌아온다.
     strict = assess_structure_location(
-        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE,
+        policy=StructureLocationPolicy(room_floor_multiple=1.0),
     )
     assert strict.reason == NO_ROOM_CODE
     assert strict.required_room == pytest.approx(1.0)
@@ -961,6 +967,12 @@ def test_relative_runway_floor_is_the_larger_of_cost_and_m_times_stop():
     )
     assert lenient.reason is None
     assert lenient.required_room < 0.13
+    # 라이브 기본값이 곧 lenient 쪽이라는 사실도 함께 잠근다(기본 인자 = 비용 하한만).
+    live = assess_structure_location(
+        candidate, book, location_rule=LocationRule.OWN_STRUCTURE
+    )
+    assert live.reason is None
+    assert live.required_room == pytest.approx(lenient.required_room)
 
 
 def test_pivot_facts_are_memoised_per_closed_window():

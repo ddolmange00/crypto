@@ -32,7 +32,10 @@ from auto_trade.observe.sources.binance_rest import (
     BinancePublicRestSource,
 )
 from auto_trade.scenario.blueprint import BlueprintCannotMaterialize
-from auto_trade.scenario.structure_location import StructureLocationPolicy
+from auto_trade.scenario.structure_location import (
+    HELD_COUNTER_CODE,
+    StructureLocationPolicy,
+)
 from auto_trade.scenario.materializer import MaterializationAction, materialize_scenario
 from auto_trade.strategy.confluence import combine_detections
 from auto_trade.strategy.detector import DetectionContext
@@ -62,11 +65,14 @@ from tests.auto_trade.weapon_fixtures import all_blueprints, assembly, manifests
 #: ``tests/auto_trade/scenario/test_structural_stop_gate.py``.
 _NO_STOP_GATE = StructuralStopPolicy(enforced=False)
 
-# U12: 이 테스트의 주제는 **이 무기의 스톱/목표 산술**이지 진입 위치 게이트가 아니다.
-# 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이 스스로
-# 인정하는 미산출 기하) 진입이 늘 지지 밴드 **안**에 들어가고, 게이트는 그것을 정확히
-# 구조 충돌로 읽는다. 게이트 자체의 거동은 ``test_structure_location_gate.py`` 가 실좌표로
-# 검증한다 — 여기서는 명시적으로 끄고 기하만 본다(조용한 우회가 아니라 선언된 비활성).
+# U12: 이 파일의 나머지 테스트 주제는 **이 무기의 스톱/목표 산술**이지 진입 위치 게이트가
+# 아니다. 픽스처 레벨 밴드는 가격의 2% 폭이라(``test_pilot_detectors._level`` docstring 이
+# 스스로 인정하는 미산출 기하) 진입이 지지 밴드 **안**에 들어가고, 상대 runway 항이
+# 켜져 있으면(m>0) 게이트가 그것을 ``no_room`` 으로 읽는다. 현재 기본값은 m=0.0 이라
+# 그 거절이 나오지 않지만, 이 상수는 그 다이얼에 **못 박도록 고정**하는 장치다 — 산술만
+# 보는 테스트가 다이얼을 돌렸다는 이유로 빨간불이 되면 안 된다. 게이트 자체의 거동은
+# ``test_structure_location_gate.py`` 가 실좌표로 검증한다 — 여기서는 명시적으로 끄고 기하만
+# 본다(조용한 우회가 아니라 선언된 비활성).
 _NO_STRUCTURE_GATE = StructureLocationPolicy(room_floor_multiple=0.0)
 
 
@@ -576,10 +582,22 @@ def test_blocked_overlay_fails_closed(overlay) -> None:
 
 
 def test_default_materialization_applies_the_structure_location_gate() -> None:
-    """U12b 배선 증명 — **기본 인자**로 부르면 버틴 바닥 위의 숏이 DEFER 된다.
+    """U12b 배선 증명 — **기본 ``structure_policy``** 로 부르면 버틴 바닥 위의 숏이 DEFER 된다.
 
-    프로덕션 호출부(``app/scan``)는 정책을 넘기지 않으므로 기본값이 곧 라이브 거동이다.
+    프로덕션 호출부(``app/scan``)는 이 정책을 넘기지 않으므로 기본값이 곧 라이브 거동이다.
     기본값이 조용히 비활성이면 이 게이트는 존재하지 않는 것과 같다(§3-O 소비자 배선).
+
+    **다이얼 독립이 이 테스트의 설계 요건이다.** 거는 사유를 ``held_counter_structure`` 하나로
+    고정한다 — 게이트 안에서 **가장 먼저** 판정되고 ``room_floor_multiple`` 을 아예 읽지 않는
+    검사라, 그 다이얼(U12 상대 runway 항)이 0.0 이든 1.5 든 같은 사실을 본다. 앞서 이 테스트는
+    ``no_room`` 에 기대고 있었고, 리드가 m 을 0.0 으로 내리자 픽스처 책에 걸릴 장애물이 사라져
+    거짓 빨간불이 됐다(그 자리의 진짜 결함은 게이트가 아니라 **측정에 따라 움직이는 값을
+    상수처럼 단언한 것**이다).
+
+    U13 구조-스탑 관문은 U12 **앞**에 서 있어서 ``REACH_ATR_BY_STYLE`` 값에 따라 이 후보를
+    먼저 가로챌 수 있다 — 그러면 이 테스트는 U12 가 배선돼 있지 않아도 초록이 된다. 그래서
+    그쪽을 **명시적으로** 끈다(끄는 것은 U13, 검증하는 것은 U12 의 기본 인자). U13 의 계약은
+    ``tests/auto_trade/scenario/test_structural_stop_gate.py`` 가 자기 좌표로 본다.
 
     책은 이 무기가 실제로 만든 진입 밴드 **바로 아래**에 "위로 버틴" 근거리 수평선을 얹어
     만든다 — 좌표를 손으로 적지 않고 무기 산출에서 파생시키므로 무기 기하가 바뀌어도 이
@@ -606,11 +624,14 @@ def test_default_materialization_applies_the_structure_location_gate() -> None:
         evaluated_at=NOW,
         situation_hint="crowd_top_divergence_fade",
     )
-    # 기본 인자 = 라이브 거동. U13 구조-스탑 관문이 U12 앞에 서 있으므로 **그쪽이 먼저** 이
-    # 후보를 거절한다(이 픽스처의 진입은 받치는 구조에서 K×ATR 밖이다).
-    result = materialize_scenario(opinion, _book(), snapshot, all_blueprints())
+    # 측정 probe — 단언이 아니라 **좌표 읽기**다(두 관문 다 끈 채로 무기 기하만 받아온다).
     baseline = materialize_scenario(
-        opinion, _book(), snapshot, all_blueprints(), structure_policy=_NO_STRUCTURE_GATE
+        opinion,
+        _book(),
+        snapshot,
+        all_blueprints(),
+        structure_policy=_NO_STRUCTURE_GATE,
+        stop_policy=_NO_STOP_GATE,
     )
     assert baseline.action is MaterializationAction.MATERIALIZED
     entry_low = baseline.candidate.legs[0].band.low
@@ -637,20 +658,24 @@ def test_default_materialization_applies_the_structure_location_gate() -> None:
             _LevelProvenance("swing_pivot_cluster", "3m", NOW, NOW, book.frame_id),
         ),
     )
-    result = materialize_scenario(
-        opinion, _replace(book, near_levels=(held_floor,)), snapshot, all_blueprints()
-    )
-    assert result.action is MaterializationAction.DEFER
-    assert result.code.startswith("structural_stop:")
-    assert result.candidate is None
-    # U13 을 끄면 U12 가 같은 후보를 자기 사유로 거절한다 — 두 게이트가 **둘 다** 기본값으로
-    # 배선돼 있다는 것이 이 테스트의 주장이고, 순서가 바뀌어도 그 주장은 유지된다.
-    u12_only = materialize_scenario(
+    # 대조군 — **같은 호출·같은 기본 정책**, 버틴 바닥만 없는 책. 통과해야 한다: 통과하지 않으면
+    # 아래 DEFER 가 이 테스트가 심은 구조 때문인지 픽스처의 다른 사정 때문인지 구분되지 않는다.
+    control = materialize_scenario(
         opinion, _book(), snapshot, all_blueprints(), stop_policy=_NO_STOP_GATE
     )
-    assert u12_only.action is MaterializationAction.DEFER
-    assert u12_only.code.startswith("structure_conflict:")
-    assert u12_only.candidate is None
+    assert control.action is MaterializationAction.MATERIALIZED
+    # 처치군 — ``structure_policy`` 를 **넘기지 않는다**(= 라이브 경로). 바닥 하나를 얹은 것이
+    # 유일한 차이이므로, 게이트 호출을 지우면 이 단언이 빨간불이 된다(뮤테이션 증명).
+    gated = materialize_scenario(
+        opinion,
+        _replace(book, near_levels=(held_floor,)),
+        snapshot,
+        all_blueprints(),
+        stop_policy=_NO_STOP_GATE,
+    )
+    assert gated.action is MaterializationAction.DEFER
+    assert gated.code == HELD_COUNTER_CODE
+    assert gated.candidate is None
 
 
 def test_short_blueprint_uses_the_legacy_fade_stop_distance_with_wick_floor() -> None:

@@ -35,6 +35,8 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -4029,6 +4031,41 @@ def _classify_processes(
     }
 
 
+#: OS 프로세스 열거 TTL. 프로세스 정체(봇 PID·lock 소유자·이 프로젝트 claude 세션)는 초 단위로
+#: 바뀌지 않는데, Windows 에서 이 열거는 psutil 이 프로세스마다 ``cmdline()``·``cwd()`` 를 따로
+#: 물어보는 비싼 작업이다 — 콜드 ``/api/observe`` py-spy 프로파일에서 ``_process_probe``/
+#: ``_find_claude_sessions`` 가 15 % 였다(v3_admin 5초 TTL × 알림 폴러 10초 = 분당 6회 스캔).
+#: 15초는 데스크 상태 화면의 자체 갱신 주기(15초)와 같으므로 화면이 보는 신선도는 그대로다.
+_PROCESS_ENUM_TTL_SECONDS = 15.0
+_PROCESS_ENUM_LOCK = threading.RLock()
+#: (monotonic 시각, (bots, lock_pid, claudes)) — 단일 항목.
+_PROCESS_ENUM_CACHE: tuple[float, tuple[list[dict[str, Any]], int | None, list[dict[str, Any]]]] | None = None
+
+
+def _enumerate_processes(
+    ctl: Any,
+) -> tuple[list[dict[str, Any]], int | None, list[dict[str, Any]]]:
+    """봇 프로세스 · lock 소유 PID · 이 프로젝트 claude 세션을 한 번 열거한다(TTL 캐시).
+
+    판정(``_classify_processes``)은 캐시하지 않는다 — 여기서 캐시하는 것은 **OS 열거 비용**뿐이고
+    분류·표시는 매번 그 결과로 다시 만든다. 실패는 캐시하지 않는다(다음 호출이 바로 재시도).
+    """
+    global _PROCESS_ENUM_CACHE
+
+    now = time.monotonic()
+    with _PROCESS_ENUM_LOCK:
+        hit = _PROCESS_ENUM_CACHE
+        if hit is not None and now - hit[0] < _PROCESS_ENUM_TTL_SECONDS:
+            return hit[1]
+        collected = (
+            [_ctl_match_view(ctl, m) for m in ctl.find_processes("bot")],
+            ctl.lock_pid(),
+            _find_claude_sessions(ctl),
+        )
+        _PROCESS_ENUM_CACHE = (time.monotonic(), collected)
+        return collected
+
+
 def _process_probe(runtime_db: Path) -> dict[str, Any]:
     """봇·claude 세션 전수 가시성 — 전량 read-only(신호 발송 0).
 
@@ -4073,9 +4110,7 @@ def _process_probe(runtime_db: Path) -> dict[str, Any]:
                 "lock_held": lock_held,
             }
     try:
-        bots = [_ctl_match_view(ctl, m) for m in ctl.find_processes("bot")]
-        lock = ctl.lock_pid()
-        claudes = _find_claude_sessions(ctl)
+        bots, lock, claudes = _enumerate_processes(ctl)
     except Exception as exc:  # noqa: BLE001 — ps/lsof 실패에도 패널은 살아야 한다
         return {
             "available": False,

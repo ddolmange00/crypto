@@ -385,8 +385,13 @@ def test_l3_watcher_skips_before_target_includes_exact_close_and_expires_exactly
     bars = bars_factory()
     source = _snapshot(regime=MarketRegime.TREND, m15=bars)
     opinion = next(item for item in _evaluate_trendline(bars) if item.side is side)
-    materialized = materialize_scenario(opinion, _book(), source, all_blueprints(), stop_policy=_NO_STOP_GATE)
-    materialized = materialize_scenario(opinion, _book(), source, all_blueprints(), structure_policy=_GEOMETRY_ONLY_GATE)
+    # 두 관문을 **한 호출에서** 모두 명시한다. 병합(54f74707) 때 두 줄로 갈라지면서 둘째 줄이
+    # 첫째를 덮어써 ``stop_policy`` 가 사라졌고, 그 결과 U13 관문이 기본값으로 돌아 이 픽스처가
+    # ``structural_stop:no_atr`` 로 DEFER 했다(이 테스트의 대상은 L3 watcher 이지 관문이 아니다).
+    materialized = materialize_scenario(
+        opinion, _book(), source, all_blueprints(),
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
+    )
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
     assert scenario is not None

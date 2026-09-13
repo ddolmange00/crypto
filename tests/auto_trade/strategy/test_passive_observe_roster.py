@@ -7,7 +7,8 @@ ACTIVE 와 동일하게 하되 04 materialize 만 막는 ``PASSIVE_OBSERVE``.
 
 이 파일이 잠그는 것은 셋이다.
 
-  ① 로스터 — ACTIVE 7 / PASSIVE_OBSERVE 12 / DISABLED 0, 합이 무기 폴더 전수(19).
+  ① 로스터 — ACTIVE 8 / PASSIVE_OBSERVE 11 / DISABLED 0, 합이 무기 폴더 전수(19).
+     (2026-09-14 대표님 판정: ``A_pullback_swing`` 은 U12b 근거리 경로로 ACTIVE 승격.)
   ② 권한 분리 — PASSIVE 는 detector 를 돌리고 side 별 의견을 **낸다**(셀이 남는다). 반대로
      DISABLED 는 아무 의견도 내지 않는다.
   ③ 부팅 완전성 — 무기 불변식(``validate_arsenal``)이 PASSIVE 도 ACTIVE 와 같이 검사한다.
@@ -47,12 +48,14 @@ ACTIVE_IDS = frozenset(
         "S_sweep_reversal_swing",
         "L1_fvg_reclaim_day",
         "RF3_crowd_fade_scalp",
+        # 2026-09-14 대표님 판정(09-13 23:3x 셋업: 리테스트된 지지 + 반등 -> 롱) — U12b 근거리
+        # 경로가 강등 근거 1/3 을 수리해 ACTIVE 로 복귀. 근거는 manifest 의 ``state`` 옆 주석.
+        "A_pullback_swing",
     }
 )
 #: 관측만 하는 무기 — 강등 근거 1줄은 각 manifest 의 ``state`` 선언 옆 주석에 있다.
 PASSIVE_IDS = frozenset(
     {
-        "A_pullback_swing",
         "BM1_momentum_burst_scalp",
         "BM3_day5m_transition_day",
         "C1_topping_reversal_swing",
@@ -68,6 +71,12 @@ PASSIVE_IDS = frozenset(
 )
 
 
+#: 이 파일이 "관측 전용 무기"를 예로 들 때 쓰는 한 개체. 로스터가 바뀌면(승격·강등) 여기
+#: 한 줄만 옮기면 된다 — 2026-09-14 에 ``A_pullback_swing`` 이 승격하면서 세 테스트가
+#: 동시에 깨진 것이 이 간접층이 없었기 때문이다.
+_PASSIVE_EXAMPLE = "BM1_momentum_burst_scalp"
+
+
 def _weapon_folders() -> frozenset[str]:
     return frozenset(
         path.name
@@ -79,8 +88,8 @@ def _weapon_folders() -> frozenset[str]:
 def test_roster_split_is_exact_and_covers_every_weapon_folder() -> None:
     registry = assembly().strategy_registry
 
-    assert len(ACTIVE_IDS) == 7
-    assert len(PASSIVE_IDS) == 12
+    assert len(ACTIVE_IDS) == 8
+    assert len(PASSIVE_IDS) == 11
     assert ACTIVE_IDS.isdisjoint(PASSIVE_IDS)
     # 폴더 전수 = 로스터 전수. 새 무기가 들어오면 여기서 분류를 강제로 결정하게 된다.
     assert _weapon_folders() == ACTIVE_IDS | PASSIVE_IDS
@@ -113,7 +122,7 @@ def test_state_permissions_are_exact() -> None:
 
 def test_only_a_disabled_weapon_may_carry_a_disabled_reason() -> None:
     """``disabled_reason`` 은 비활성 전용 칸이다 — 관측 중인 무기는 비활성이 아니다."""
-    spec = assembly().strategy_registry.require("A_pullback_swing")
+    spec = assembly().strategy_registry.require(_PASSIVE_EXAMPLE)
     assert spec.state is StrategyState.PASSIVE_OBSERVE
     assert spec.disabled_reason == ""
     with pytest.raises(ValueError, match="disabled_reason"):
@@ -142,7 +151,7 @@ def _context(spec):
 
 def test_a_passive_weapon_still_produces_both_side_opinions() -> None:
     """관측 전용 무기의 셀은 계속 채워진다 — 이것이 이 상태의 존재 이유 전부다."""
-    spec = assembly().strategy_registry.require("A_pullback_swing")
+    spec = assembly().strategy_registry.require(_PASSIVE_EXAMPLE)
     assert spec.state is StrategyState.PASSIVE_OBSERVE
 
     opinions = StrategyEvaluator(all_detectors()).evaluate(
@@ -151,13 +160,13 @@ def test_a_passive_weapon_still_produces_both_side_opinions() -> None:
 
     assert len(opinions) == 2
     assert {opinion.side for opinion in opinions} == {Side.LONG, Side.SHORT}
-    assert all(opinion.strategy_id == "A_pullback_swing" for opinion in opinions)
+    assert all(opinion.strategy_id == _PASSIVE_EXAMPLE for opinion in opinions)
 
 
 def test_a_disabled_weapon_produces_no_opinion_at_all() -> None:
     """대비군 — DISABLED 는 셀을 남기지 않는다(그래서 강등의 기본값이 될 수 없다)."""
     spec = replace(
-        assembly().strategy_registry.require("A_pullback_swing"),
+        assembly().strategy_registry.require(_PASSIVE_EXAMPLE),
         state=StrategyState.DISABLED_MAINTENANCE,
         disabled_reason="fixture maintenance",
     )

@@ -5883,26 +5883,56 @@ _REASON_KR_STRUCTURE = {
 }
 
 
+#: 이 표의 서버측 TTL — 형제 read model(``source_evidence_read_model``)과 같은 규율이다.
+#: 캐시 스코프는 **(심볼, KST 달력일)**: 표 자체가 "오늘(KST)"로 정의돼 있으므로 자정을 넘으면
+#: 키가 바뀌어 어제 표가 오늘 화면에 실릴 수 없다.
+_STRUCTURE_CONFLICT_TTL_S = 60.0
+_STRUCTURE_CONFLICT_SOURCE = (
+    "scan_dispositions.sqlite3 (KST 오늘) · 사유 SSOT = scenario/structure_location.py"
+)
+
+
 def _structure_conflict_for_symbol(symbol: str, reader) -> dict:
     """이 심볼에서 오늘(KST) **구조 충돌로 미성사된** 무기 × 방향 표 (U12 게이트의 화면 소비자).
 
     출처는 이미 있는 disposition 표면 하나뿐이다 — ``crypto_reader._daily_funnel_from_store`` 가
     ``scan_dispositions`` 에서 셀별 최신 상태를 뽑아 만든 ``missed.structure_conflict``. 여기서
-    원장을 다시 읽지 않고(이원화 금지) 그 결과를 심볼로 거른다. 캐시 키도 ``_context_today`` 가
-    쓰는 ``ins_review`` 그대로라 관찰 페이지가 원장 읽기를 한 번도 더 유발하지 않는다.
+    원장을 다시 읽지 않고(이원화 금지) 그 결과를 심볼로 거른다.
+
+    조립 결과는 **(심볼, KST 달력일)** 키로 형제 read model 과 같은 TTL 규율에 태운다. 이전에는
+    요청마다 ``ins_review``(30초 TTL) 를 다시 태워 전 기간 funnel 집계를 심볼 수 × 폴링 주기만큼
+    되돌렸다 — py-spy 콜드 관찰 프로파일에서 ``daily_review``/``_daily_funnel_from_store`` 가
+    12.7 % 였던 자리다. 실패는 ``_cached_or_failure`` 계약대로 사유 문자열로 나간다(침묵 폴백 아님).
 
     빈 표를 조용히 접지 않는다(§3-O⑤): 0 건이면 **왜 0 인지**(원장은 읽혔고 오늘 이 심볼에서는
     이 게이트가 걸린 셀이 없다)를 사유 문자열로 말한다.
     """
+    kst_day = kst_calendar_day(datetime.now(timezone.utc)).isoformat()
+    value = _cached_or_failure(
+        f"structure-conflict:v1:{symbol.upper()}:{kst_day}",
+        lambda: _structure_conflict_for_symbol_uncached(symbol, reader, kst_day),
+        ttl=_STRUCTURE_CONFLICT_TTL_S,
+        failure_ttl=_FAILURE_TTL,
+    )
+    if isinstance(value, _CollectFailure):
+        return {"available": False, "reason": str(value.reason), "symbol": symbol,
+                "codes": [], "cells": [], "cells_total": 0, "kst_day": kst_day,
+                "ledger_truncated": None, "source": _STRUCTURE_CONFLICT_SOURCE}
+    return value
+
+
+def _structure_conflict_for_symbol_uncached(symbol: str, reader, kst_day: str) -> dict:
+    """위 표의 실제 조립 — 실패는 ``_FeedUnavailable`` 로 올려 사유를 잃지 않는다."""
     out: dict = {
-        "available": False, "reason": None, "symbol": symbol,
+        "available": False, "reason": None, "symbol": symbol, "kst_day": kst_day,
         "codes": [], "cells": [], "cells_total": 0,
-        "source": "scan_dispositions.sqlite3 (KST 오늘) · 사유 SSOT = scenario/structure_location.py",
+        "source": _STRUCTURE_CONFLICT_SOURCE,
     }
     review = _cached("ins_review", 30.0, lambda: reader.daily_review())
     if not isinstance(review, dict):
-        out["reason"] = _cached_reason("ins_review") or "일일 복기 집계를 읽지 못했습니다."
-        return out
+        raise _FeedUnavailable(
+            _cached_reason("ins_review") or "일일 복기 집계를 읽지 못했습니다."
+        )
     block = ((review.get("missed") or {}).get("structure_conflict")) or {}
     if not block.get("available"):
         out["reason"] = block.get("reason") or "구조 충돌 집계 미가용."

@@ -72,8 +72,12 @@ def _hvn(level_id, lo, mid, hi):
 
 
 def _materialized_tp_anchor(opinion, book, source):
-    materialized = materialize_scenario(opinion, book, source, all_blueprints(), stop_policy=_NO_STOP_GATE)
-    materialized = materialize_scenario(opinion, book, source, all_blueprints(), structure_policy=_GEOMETRY_ONLY_GATE)
+    # 한 호출에 두 관문을 모두 명시한다(병합 때 갈라진 둘째 줄이 첫째를 덮어써 ``stop_policy``
+    # 가 유실됐고, U13 관문이 기본값으로 돌며 ``structural_stop:no_atr`` 로 DEFER 했다).
+    materialized = materialize_scenario(
+        opinion, book, source, all_blueprints(),
+        stop_policy=_NO_STOP_GATE, structure_policy=_GEOMETRY_ONLY_GATE,
+    )
     assert materialized.action is MaterializationAction.MATERIALIZED
     scenario = materialized.candidate
     assert scenario is not None and scenario.payoff.targets

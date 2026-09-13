@@ -1850,7 +1850,9 @@ def test_calendar_release_merge_never_overwrites_local_hazard_time():
     assert merged[0]["actual"] == 2.7
 
 
-def test_serve_starts_notifier_and_four_receipted_producer_lanes(monkeypatch):
+def test_serve_warms_before_the_notifier_and_four_receipted_producer_lanes(monkeypatch):
+    """예열 스레드는 **바인드 직후 첫 번째**로 뜬다 — 앱의 첫 요청 앞에 캐시를 채우는 것이 목적이라
+    데몬 레인들보다 뒤에 서면 그 목적이 사라진다(2026-09-14 콜드 스타트 실사고)."""
     from types import SimpleNamespace
 
     started = []
@@ -1878,6 +1880,7 @@ def test_serve_starts_notifier_and_four_receipted_producer_lanes(monkeypatch):
 
     assert server.served is True
     assert started == [
+        "desk-warmup",
         "desk-notifier",
         "direction-recorder",
         "llm-scheduler",

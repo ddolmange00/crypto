@@ -376,33 +376,60 @@ def test_the_reach_limit_is_inclusive_at_the_boundary_and_refuses_just_past_it()
     assert refused.reason == BEYOND_REACH_CODE
 
 
+#: 스타일별로 **다른** 도달 한계를 갖는 명시 정책. 라이브 표(``REACH_ATR_BY_STYLE``)는
+#: 2026-09-14 lead 판정으로 셋 다 3.0(평평)이 됐지만 — 그 값은 "수익 필터가 아니라 말도 안 되는
+#: 스탑만 막는 가드"라는 실측 결론이고 언제든 다시 벌어질 수 있다 — **기구(mechanism)** 는 그대로
+#: 스타일 스코프다. 그래서 아래 두 테스트는 라이브 상수가 아니라 이 주입 정책으로 기구를 잠근다:
+#: 상수를 다시 적으면 다이얼을 돌릴 때마다 테스트가 거짓으로 빨개진다(그 사고가 이 파일이다).
+_STYLE_SCOPED_POLICY = StructuralStopPolicy(
+    reach_atr_by_style={"scalp": 1.5, "day": 2.0, "swing": 2.5},
+    default_reach_atr=1.5,                    # = min(표) — 표에 없는 스타일은 가장 좁게(fail-closed)
+)
+
+
 def test_reach_limit_is_style_scoped():
-    """같은 기하라도 스캘프는 거절되고 스윙은 통과한다(표 = REACH_ATR_BY_STYLE)."""
+    """같은 기하라도 스캘프는 거절되고 스윙은 통과한다(표 = ``reach_atr_by_style``)."""
     tape = _tape(base=100.0, true_range=1.0, pivots={150: (97.9, 100.5)})
     geometry = dict(entry=(99.9, 100.0), boundary=99.8, target=(101.0, 101.2))
     scalp = resolve_structural_stop(
-        _candidate(side=Side.LONG, style="scalp", **geometry), _book(), _snapshot(tape)
+        _candidate(side=Side.LONG, style="scalp", **geometry), _book(), _snapshot(tape),
+        policy=_STYLE_SCOPED_POLICY,
     )
     swing = resolve_structural_stop(
-        _candidate(side=Side.LONG, style="swing", **geometry), _book(), _snapshot(tape)
+        _candidate(side=Side.LONG, style="swing", **geometry), _book(), _snapshot(tape),
+        policy=_STYLE_SCOPED_POLICY,
     )
+    # 같은 좌표(2.34 ATR)가 scalp 한계 1.5 는 넘고 swing 한계 2.5 안에는 든다.
+    assert scalp.reach_atr == pytest.approx(swing.reach_atr)
     assert scalp.reason == BEYOND_REACH_CODE
     assert swing.reason is None
     assert scalp.reach_limit_atr < swing.reach_limit_atr
 
 
 def test_an_unknown_style_gets_the_tightest_limit_not_the_loosest():
+    # (a) 라이브 정책의 불변식 — 표에 없는 스타일은 표의 **가장 좁은** 값을 받는다. 표가 평평한
+    #     동안에도 이 부등식은 참이지만 아무것도 구별하지 못하므로 (b) 로 기구를 확인한다.
+    live_table = DEFAULT_STRUCTURAL_STOP_POLICY.reach_atr_by_style.values()
+    assert DEFAULT_STRUCTURAL_STOP_POLICY.default_reach_atr == min(live_table)
+    assert DEFAULT_STRUCTURAL_STOP_POLICY.reach_for("unlabelled") == min(live_table)
+
+    # (b) 표가 평평하지 않을 때 그 선택이 실제로 무는가 — 라벨 없는 후보가 가장 **관대한**
+    #     한계(2.5)를 받으면 통과했을 좌표에서 거절돼야 한다.
     tape = _tape(base=100.0, true_range=1.0, pivots={150: (97.9, 100.5)})
+    geometry = dict(entry=(99.9, 100.0), boundary=99.8, target=(101.0, 101.2))
     verdict = resolve_structural_stop(
-        _candidate(
-            side=Side.LONG, style="unlabelled", entry=(99.9, 100.0), boundary=99.8,
-            target=(101.0, 101.2),
-        ),
-        _book(),
-        _snapshot(tape),
+        _candidate(side=Side.LONG, style="unlabelled", **geometry), _book(), _snapshot(tape),
+        policy=_STYLE_SCOPED_POLICY,
     )
-    assert verdict.reach_limit_atr == min(DEFAULT_STRUCTURAL_STOP_POLICY.reach_atr_by_style.values())
+    assert verdict.reach_limit_atr == pytest.approx(
+        min(_STYLE_SCOPED_POLICY.reach_atr_by_style.values())
+    )
     assert verdict.reason == BEYOND_REACH_CODE
+    loosest = resolve_structural_stop(
+        _candidate(side=Side.LONG, style="swing", **geometry), _book(), _snapshot(tape),
+        policy=_STYLE_SCOPED_POLICY,
+    )
+    assert loosest.reason is None
 
 
 # ── 5. 잴 수 없는 입력 ────────────────────────────────────────────────────────────────
@@ -512,8 +539,18 @@ def test_eth_rf3_mid_range_fade_is_refused_for_chasing():
     )
     verdict = resolve_structural_stop(candidate, _book(symbol="ETHUSDT"), _snapshot(tape, symbol="ETHUSDT"))
     assert verdict.reason == BEYOND_REACH_CODE
+    # 11.66 ATR 은 라이브 가드(scalp 3.0)를 세 배 넘는다 — 다이얼을 어디에 두든 거절이다.
     assert verdict.reach_atr > 11.0
-    assert verdict.reach_limit_atr == pytest.approx(1.5)
+    assert verdict.reach_limit_atr == pytest.approx(
+        DEFAULT_STRUCTURAL_STOP_POLICY.reach_for("scalp")
+    )
+    # 더 좁은 한계를 명시로 주면 같은 좌표가 같은 사유로 거절된다(판정이 정책을 따라간다).
+    tighter = resolve_structural_stop(
+        candidate, _book(symbol="ETHUSDT"), _snapshot(tape, symbol="ETHUSDT"),
+        policy=_STYLE_SCOPED_POLICY,
+    )
+    assert tighter.reason == BEYOND_REACH_CODE
+    assert tighter.reach_limit_atr == pytest.approx(1.5)
 
 
 # ── 8. 우회 0 — 관문이 서 있는 자리와 순서 ───────────────────────────────────────────────

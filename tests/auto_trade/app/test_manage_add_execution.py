@@ -235,7 +235,14 @@ _ADD_LIMITS = RiskLimits(
     max_total_margin_fraction=0.95,
     # A higher style base-R so the add's per-trade risk target exceeds the fixture position's already
     # -open risk (F4 nets it out) — otherwise the swing position alone fills the default 0.01 budget.
-    style_base_r={"scalp": 0.05, "day": 0.05, "swing": 0.05},
+    # 2026-09-14: U13 rescaled the pinned blueprint's stop from ~3.1% to 0.3% of price, so the SAME
+    # base-R now asks for ~10x the notional; the symbol-notional cap (0.5x equity here) then shrinks
+    # the leg to ~3% of its intended risk and 06 denies ``size_below_economic_floor`` — the fixture
+    # position never opens. The dial is scaled by the same factor as the stop so the relation this
+    # fixture locked is preserved (intended notional ~1.3x equity vs a 0.5x cap = ~0.37 of intent,
+    # comfortably over ``min_size_fraction_of_intent`` 0.25) instead of a number that only worked at
+    # the old coordinates.
+    style_base_r={"scalp": 0.004, "day": 0.004, "swing": 0.004},
     # S03(2026-09-08): RR 하한은 기준값으로 강등돼 판정에 참여하지 않는다. 값은 baseline 비교
     # 계산이 읽으므로 이 픽스처가 그때 잠갔던 의도(기하 mechanics 만 잠근다)는 그대로 유지된다.
     min_reward_to_risk=0.02,

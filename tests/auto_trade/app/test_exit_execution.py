@@ -44,13 +44,24 @@ from tests.auto_trade.app.test_shadow_e2e_smoke import (
     _run_pinned_scan,
     _walk_leg_to_intent,
 )
-from tests.auto_trade.scan_fixtures import BASE
+from tests.auto_trade.scan_fixtures import BASE, BASE_PRICE
 
-# The materialized fixture scenario is LONG with these coordinates (scan_fixtures
-# SatisfiableAnchorBlueprint): entry band ~63500, invalidation stop 62000, payoff target 66500.
-_STOP_PRICE = 62000.0
-_TARGET_PRICE = 66500.0
+# The materialized fixture scenario is LONG with these coordinates — **derived from the one
+# place that owns them** (``scan_fixtures.SatisfiableAnchorBlueprint``), not re-typed: entry band
+# [BASE*0.9995, BASE] = [63968, 64000], invalidation stop BASE*0.997 = 63808, payoff target
+# BASE*1.011 = 64704. U13 rescaled that blueprint to the synthetic tape's real scale (the old
+# [63000, 64000]/62000/66500 coordinates were a 3.1% stop that no weapon emits) and the gate
+# leaves this stop where the blueprint put it — ``_open_bracketed_position`` asserts exactly that
+# below, so a future coordinate change fails loudly here instead of drifting silently.
+_STOP_PRICE = BASE_PRICE * 0.997
+_TARGET_PRICE = BASE_PRICE * 1.011
 _EXIT_NOW = BASE + timedelta(minutes=6)
+
+#: 이 파일의 모든 캔들은 위 브래킷을 기준으로 정의한다 — "목표를 넘는 봉 / 스톱을 깨는 봉 /
+#: 브래킷 안에 머무는 봉" 세 모양이고, 좌표가 다시 바뀌면 이 세 줄만 따라오면 된다.
+_TP_CROSSING = dict(open_=64300.0, high=64900.0, low=64100.0, close=64850.0)
+_STOP_CROSSING = dict(open_=63900.0, high=63950.0, low=63700.0, close=63750.0)
+_INSIDE = dict(open_=63900.0, high=64100.0, low=63850.0, close=63950.0)
 
 
 def _open_bracketed_position(tmp_path, *, entry_limits=None):
@@ -82,6 +93,13 @@ def _open_bracketed_position(tmp_path, *, entry_limits=None):
     take_profit = assembled.effect_store.read_projection(f"take-profit:{client_order_id}")
     assert stop.status is ExecutionStatus.NEW
     assert take_profit.status is ExecutionStatus.NEW
+    # The coordinates every candle below is written against. Asserting them HERE means a blueprint
+    # rescale (or a structural-stop widening) shows up as one failure in the fixture rather than as
+    # a dozen unexplained fill-price mismatches spread across the file.
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    armed = {leg.order_kind: leg for leg in position.protective_legs}
+    assert armed[OrderKind.STOP_MARKET].stop_price == pytest.approx(_STOP_PRICE)
+    assert armed[OrderKind.TAKE_PROFIT_MARKET].take_profit_price == pytest.approx(_TARGET_PRICE)
     return assembled, intent, client_order_id, entry_projection
 
 
@@ -150,9 +168,9 @@ def test_take_profit_candle_closes_position_at_a_winning_net_r(tmp_path) -> None
     # THE bias-fix evidence: a take-profit exit is now recordable (net_r>0), not only stops.
     assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
 
-    # A candle whose high crosses the target (66500) but whose low never reaches the stop.
+    # A candle whose high crosses the target (64704) but whose low never reaches the stop.
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+        _candle_snapshot(intent.symbol, **_TP_CROSSING)
     )
 
     report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
@@ -185,9 +203,9 @@ def test_take_profit_candle_closes_position_at_a_winning_net_r(tmp_path) -> None
 def test_stop_candle_closes_position_at_a_losing_net_r(tmp_path) -> None:
     assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
 
-    # A candle whose low crosses the stop (62000) but whose high never reaches the target.
+    # A candle whose low crosses the stop (63808) but whose high never reaches the target.
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=63000.0, high=63500.0, low=61000.0, close=61500.0)
+        _candle_snapshot(intent.symbol, **_STOP_CROSSING)
     )
 
     report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
@@ -238,7 +256,7 @@ def test_rearmed_sibling_clock_close_batch_still_commits(tmp_path) -> None:
     # AFTER the re-arm (production shape: a re-arm is always in the tick's past, so the lease
     # window at tick time covers the clamped cancel instant).
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+        _candle_snapshot(intent.symbol, **_TP_CROSSING)
     )
 
     report = _exit_pipeline(assembled).run_once(rearm_at + timedelta(minutes=6))
@@ -256,7 +274,7 @@ def test_rearmed_sibling_clock_close_batch_still_commits(tmp_path) -> None:
 def test_reapplying_the_same_candle_is_idempotent_no_double_close(tmp_path) -> None:
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+        _candle_snapshot(intent.symbol, **_TP_CROSSING)
     )
     pipeline = _exit_pipeline(assembled)
 
@@ -282,7 +300,7 @@ def test_non_triggering_candle_leaves_the_position_open(tmp_path) -> None:
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     # A candle strictly inside the bracket (never reaches stop or target).
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=63800.0, high=64200.0, low=63400.0, close=63900.0)
+        _candle_snapshot(intent.symbol, **_INSIDE)
     )
 
     report = _exit_pipeline(assembled).run_once(_EXIT_NOW)
@@ -410,8 +428,11 @@ def _far_future_close_snapshot(
 _M3 = timedelta(minutes=3)
 
 
-def _m3_bars(start, count, *, open_=63000.0, high=63400.0, low=62600.0, close=63200.0):
-    """``count`` contiguous in-bracket M3 bars from ``start`` (never cross stop 62000 / TP 66500)."""
+def _m3_bars(start, count, **shape):
+    """``count`` contiguous in-bracket M3 bars from ``start`` (never cross the stop or the TP)."""
+    open_, high, low, close = (
+        {**_INSIDE, **shape}[name] for name in ("open_", "high", "low", "close")
+    )
     return tuple(
         CandleBar(
             open_time=start + index * _M3,
@@ -480,7 +501,7 @@ def test_exit_close_catches_up_funding_boundary_before_retiring_position(tmp_pat
     assert _funding_pnl(assembled.effect_store) == pytest.approx(0.0)
 
     snapshot = _far_future_close_snapshot(
-        intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0,
+        intent.symbol, **_TP_CROSSING,
         mark=64000.0, funding=0.0001,
     )
     assembled.snapshot_registry.publish(snapshot)
@@ -513,7 +534,7 @@ def test_exit_close_skips_funding_catch_up_when_mark_observed_after_close(tmp_pa
 
     far_open = BASE + timedelta(hours=8, minutes=1)
     snapshot = _far_future_close_snapshot(
-        intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0,
+        intent.symbol, **_TP_CROSSING,
         mark=64000.0, funding=0.0001,
         # Mark observed 3 minutes AFTER the candle closed -> a post-close (lookahead) mark.
         mark_event_time=far_open + timedelta(minutes=6),
@@ -537,7 +558,7 @@ def test_protective_close_pays_adverse_lambda_and_carries_taker_fee_end_to_end(t
     아니라 이벤트 자신의 taker fee 다 (λ 반영 체결가 기준이라 두 값이 미세하게 다르다)."""
     assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=64500.0, high=67000.0, low=64000.0, close=66800.0)
+        _candle_snapshot(intent.symbol, **_TP_CROSSING)
     )
 
     report = _exit_pipeline(assembled, latency_adverse_move_bps=10.0).run_once(_EXIT_NOW)
@@ -566,6 +587,8 @@ def test_protective_close_pays_adverse_lambda_and_carries_taker_fee_end_to_end(t
 
 _GAP_WINDOW_OPEN = BASE + timedelta(minutes=60)
 _GAP_NOW = _GAP_WINDOW_OPEN + timedelta(minutes=10)
+#: 재개된 창의 봉 — 스톱(63808) **아래에서 열린다**(결함의 체결 자리).
+_GAP_THROUGH_OPEN = dict(open_=63700.0, high=63750.0, low=63600.0, close=63650.0)
 
 
 def _publish_gap_through_window(assembled, symbol) -> None:
@@ -574,10 +597,7 @@ def _publish_gap_through_window(assembled, symbol) -> None:
         _late_candle_snapshot(
             symbol,
             open_time=_GAP_WINDOW_OPEN,
-            open_=61800.0,
-            high=61900.0,
-            low=61000.0,
-            close=61200.0,
+            **_GAP_THROUGH_OPEN,
         )
     )
 
@@ -593,10 +613,10 @@ def test_gap_hole_backfilled_close_fills_at_true_crossing_bar_not_gap_open(tmp_p
     crossing = CandleBar(
         open_time=gap_start + (missing - 1) * _M3,
         close_time=gap_start + missing * _M3,
-        open=62500.0,
-        high=62600.0,
-        low=61900.0,
-        close=62050.0,
+        open=63850.0,          # 스톱 위에서 열려
+        high=63880.0,
+        low=63780.0,           # 스톱을 뚫고 내려갔다 -> 거래소는 스톱 가격에 체결한다
+        close=63820.0,
         volume=5.0,
     )
     backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1) + (crossing,))
@@ -610,7 +630,7 @@ def test_gap_hole_backfilled_close_fills_at_true_crossing_bar_not_gap_open(tmp_p
     close_fill = next(
         item for item in fills if item.client_order_id == f"protect:{client_order_id}"
     )
-    # AT the stop, ON the true crossing bar — never the resumed bar's 61800 gap-through open.
+    # AT the stop, ON the true crossing bar — never the resumed bar's gap-through open (63700).
     assert close_fill.price == pytest.approx(_STOP_PRICE)
     assert close_fill.observed_at == crossing.close_time
 
@@ -625,10 +645,10 @@ def test_gap_backfilled_true_gap_open_still_fills_at_that_bars_open(tmp_path) ->
     gapped = CandleBar(
         open_time=gap_start + (missing - 1) * _M3,
         close_time=gap_start + missing * _M3,
-        open=61950.0,
-        high=62050.0,
-        low=61800.0,
-        close=61900.0,
+        open=63790.0,          # 이 봉 자체가 스톱(63808) 아래에서 열렸다 = 진짜 갭
+        high=63850.0,
+        low=63760.0,
+        close=63800.0,
         volume=5.0,
     )
     backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1) + (gapped,))
@@ -639,7 +659,7 @@ def test_gap_backfilled_true_gap_open_still_fills_at_that_bars_open(tmp_path) ->
     close_fill = next(
         item for item in fills if item.client_order_id == f"protect:{client_order_id}"
     )
-    assert close_fill.price == pytest.approx(61950.0)
+    assert close_fill.price == pytest.approx(gapped.open)
     assert close_fill.observed_at == gapped.close_time
 
 
@@ -674,7 +694,7 @@ def test_contiguous_window_never_calls_backfill(tmp_path) -> None:
     # The steady state (bot alive every bar): no hole, no fetch — behaviour is the pre-fix lane's.
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=63000.0, high=63500.0, low=61000.0, close=61500.0)
+        _candle_snapshot(intent.symbol, **_STOP_CROSSING)
     )
     backfill = _RecordingBackfill()
     report = _exit_pipeline(assembled, backfill=backfill).run_once(_EXIT_NOW)
@@ -688,7 +708,7 @@ def test_no_trigger_run_advances_watermark_and_next_tick_resumes_from_it(tmp_pat
 
     # Tick 1: an in-bracket bar — no trigger, and the judged-through instant becomes durable.
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=63800.0, high=64200.0, low=63400.0, close=63900.0)
+        _candle_snapshot(intent.symbol, **_INSIDE)
     )
     first = _RecordingBackfill()
     report = _exit_pipeline(assembled, backfill=first).run_once(_EXIT_NOW)
@@ -704,10 +724,7 @@ def test_no_trigger_run_advances_watermark_and_next_tick_resumes_from_it(tmp_pat
         _late_candle_snapshot(
             intent.symbol,
             open_time=BASE + 2 * _M3,
-            open_=63800.0,
-            high=64200.0,
-            low=63400.0,
-            close=63900.0,
+            **_INSIDE,
         )
     )
     second = _RecordingBackfill(bars=_m3_bars(BASE + _M3, 1))
@@ -725,7 +742,7 @@ def test_watermark_row_dies_with_the_position_on_close(tmp_path) -> None:
     position_id = assembled.effect_store.read_shadow_account().open_positions[0].position_id
 
     assembled.snapshot_registry.publish(
-        _candle_snapshot(intent.symbol, open_=63800.0, high=64200.0, low=63400.0, close=63900.0)
+        _candle_snapshot(intent.symbol, **_INSIDE)
     )
     pipeline = _exit_pipeline(assembled)
     assert pipeline.run_once(_EXIT_NOW).closed == 0
@@ -737,10 +754,7 @@ def test_watermark_row_dies_with_the_position_on_close(tmp_path) -> None:
         _late_candle_snapshot(
             intent.symbol,
             open_time=BASE + _M3,
-            open_=64500.0,
-            high=67000.0,
-            low=64000.0,
-            close=66800.0,
+            **_TP_CROSSING,
         )
     )
     assert pipeline.run_once(_EXIT_NOW + timedelta(minutes=3)).closed == 1
@@ -756,20 +770,17 @@ def test_take_profit_crossed_during_the_hole_clamps_to_trigger(tmp_path) -> None
         _late_candle_snapshot(
             intent.symbol,
             open_time=_GAP_WINDOW_OPEN,
-            open_=63800.0,
-            high=64200.0,
-            low=63400.0,
-            close=63900.0,
+            **_INSIDE,
         )
     )
     gap_start, missing = _staged_gap(assembled, _GAP_WINDOW_OPEN)
     tp_crossing = CandleBar(
         open_time=gap_start + (missing - 1) * _M3,
         close_time=gap_start + missing * _M3,
-        open=66000.0,
-        high=66800.0,
-        low=65800.0,
-        close=66600.0,
+        open=64650.0,          # 목표(64704) 아래에서 열려 그 위로 뚫는다
+        high=64900.0,
+        low=64600.0,
+        close=64850.0,
         volume=5.0,
     )
     backfill = _RecordingBackfill(bars=_m3_bars(gap_start, missing - 1) + (tp_crossing,))
@@ -823,10 +834,7 @@ def test_long_hole_is_consumed_in_bounded_chunks_across_ticks(tmp_path, monkeypa
         _late_candle_snapshot(
             intent.symbol,
             open_time=first_open,
-            open_=63800.0,
-            high=64200.0,
-            low=63400.0,
-            close=63900.0,
+            **_INSIDE,
         )
     )
     gap_start, missing = _staged_gap(assembled, first_open)

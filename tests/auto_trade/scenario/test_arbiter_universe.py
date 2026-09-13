@@ -581,7 +581,12 @@ def test_an_unreadable_book_defers_instead_of_allocating_against_an_empty_one(mo
     """
     gate = _gate(monkeypatch, arbiter=_SelectAll(), build=_builder(), view=None)
     gate._portfolio_port = SimpleNamespace(
-        current=lambda now: SimpleNamespace(equity=EQUITY, correlation_clusters={})
+        # ``positions``/``reservations`` 는 실제 ``PortfolioState`` 의 필수 필드다 — 빠지면 게이트가
+        # AttributeError 로 fail-closed 해서 이 테스트가 보려는 **책 판독 실패** 사유 대신
+        # ``opportunity_gate_error`` 가 나온다(위 ``_gate`` 의 스텁과 같은 모양으로 맞춘다).
+        current=lambda now: SimpleNamespace(
+            equity=EQUITY, correlation_clusters={}, positions=(), reservations=()
+        )
     )
     report = gate.admit([_pending("scn-btc")], now=NOW)
     assert report.admitted == frozenset()

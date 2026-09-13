@@ -379,7 +379,10 @@ def test_validate_parameter_overrides_shares_the_assembly_rules() -> None:
 # ── 로스터 가정축 (PLAN #25: 번들 force_state → 무기 SPEC state) ─────────────────
 #: 관측 전용(PASSIVE_OBSERVE) 무기 — 04 가 ``REJECT:passive_observe`` 로 막으므로 리플레이에서
 #: 시나리오 0 이고, 그래서 이 축이 없으면 성적표 자체가 만들어지지 않는다.
-_PASSIVE_WEAPON = "A_pullback_swing"
+# 2026-09-14: ``A_pullback_swing`` 은 대표님 판정으로 ACTIVE 승격했으므로 더 이상 이 축의
+# 개체가 될 수 없다. 로스터 SSOT 는 ``tests/auto_trade/strategy/test_passive_observe_roster``
+# 의 ``PASSIVE_IDS`` 이고, 이 이름은 거기서 고른 한 개체다(승격 시 여기 한 줄만 옮긴다).
+_PASSIVE_WEAPON = "BM1_momentum_burst_scalp"
 
 
 def test_forced_state_flips_may_materialize_for_that_spec_only() -> None:

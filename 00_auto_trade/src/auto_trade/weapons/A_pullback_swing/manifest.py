@@ -1,4 +1,9 @@
-"""Manifest for the observe-only A_pullback_swing weapon (PASSIVE_OBSERVE)."""
+"""Manifest for the A_pullback_swing weapon.
+
+2026-09-14 (owner): promoted back to ``StrategyState.ACTIVE`` on the U12b near-level path —
+the demotion reasons and what repaired them are spelled out beside the ``state`` declaration
+below, which is the single place this weapon's roster membership is decided.
+"""
 
 from auto_trade.observe.models import TREND_FACT_VERSION, MarketRegime, Timeframe
 from auto_trade.strategy.manifest import WeaponManifest

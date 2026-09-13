@@ -195,6 +195,10 @@ from auto_trade.scenario.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
 )
+from auto_trade.scenario.structure_location import (
+    DEFAULT_STRUCTURE_LOCATION_POLICY,
+    StructureLocationPolicy,
+)
 from auto_trade.scenario.weights import (
     reduce_terminal_hypotheses,
     snapshot_closed_bar_event_ids,
@@ -878,6 +882,11 @@ class ScanPipeline:
         scan_disposition_store: Optional[SqliteScanDispositionStore] = None,
         capture_manifest: Optional[SqliteCaptureCompletenessManifest] = None,
         target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
+        # U12b 배선 (app/** 최소 변경 · 사유 1줄): 진입 위치 게이트 정책도 ``target_policy`` 와
+        # **같은 자리·같은 방식**으로 주입 가능해야 한다 — 그래야 (a) 임계를 코드 상수가 아니라
+        # composition root 가 소유하고 (b) 핀 고정 e2e 픽스처가 자기 주제(청산·관리·기한)를
+        # 검증할 때 이 게이트를 **선언적으로** 끌 수 있다(조용한 우회가 아니라 명시 인자).
+        structure_policy: StructureLocationPolicy = DEFAULT_STRUCTURE_LOCATION_POLICY,
         event_window_publisher: Optional[EventWindowPublisher] = None,
         market_context_holder: Optional[LatestMarketContextHolder] = None,
         force_order_collector: Optional["ForceOrderCollector"] = None,
@@ -899,11 +908,14 @@ class ScanPipeline:
             raise ValueError("max_concurrency must be >= 1")
         if not isinstance(target_policy, StructuralTargetPolicy):
             raise TypeError("target_policy must be a StructuralTargetPolicy")
+        if not isinstance(structure_policy, StructureLocationPolicy):
+            raise TypeError("structure_policy must be a StructureLocationPolicy")
         self._source = source
         self._source_catalog = source_catalog
         self._assembly = assembly
         self._config = config
         self._target_policy = target_policy
+        self._structure_policy = structure_policy
         # When present, MATERIALIZED candidates are persisted (I-3b); each per-symbol scan
         # runs in its own executor thread and the store keeps one connection PER THREAD
         # (infra/sqlite_conn), so concurrent symbol writes still serialize on BEGIN IMMEDIATE
@@ -1827,6 +1839,7 @@ class ScanPipeline:
                         snapshot,
                         self._assembly.blueprint_registry,
                         target_policy=self._target_policy,
+                        structure_policy=self._structure_policy,
                         # R-1: a PASSIVE_OBSERVE weapon's opinion is recorded but never becomes a
                         # scenario (``REJECT:passive_observe``). This keyword is the only thing that
                         # keeps the demotion from being fail-open — do not drop it.
