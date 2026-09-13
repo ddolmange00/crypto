@@ -728,12 +728,22 @@ def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) ->
         raise ValueError("source projection requires an allowed symbol and aware cutoff")
     if as_of is not None and (as_of.tzinfo is None or as_of.utcoffset() is None):
         raise ValueError("source projection requires an allowed symbol and aware cutoff")
-    value = _cached_or_failure(
-        f"source-evidence:v1:{symbol}",
-        lambda: _source_evidence_read_model_uncached(symbol, as_of=as_of),
-        ttl=_SOURCE_EVIDENCE_TTL_S,
-        failure_ttl=_FAILURE_TTL,
-    )
+    if as_of is not None:
+        # An explicit cutoff is a point-in-time query (tests, as-of readers): it must never be
+        # answered from another cutoff's cached payload (astra A6 (8): the key carries no as_of).
+        # The live route passes ``as_of=None`` and keeps the 60 s per-symbol cache. Same shape as
+        # ``liquidation_estimate_read_model``.
+        try:
+            return _source_evidence_read_model_uncached(symbol, as_of=as_of)
+        except Exception as exc:  # noqa: BLE001 — surfaced as a reason, never a blank screen
+            value = _CollectFailure(f"{type(exc).__name__}: {exc}")
+    else:
+        value = _cached_or_failure(
+            f"source-evidence:v1:{symbol}",
+            lambda: _source_evidence_read_model_uncached(symbol, as_of=as_of),
+            ttl=_SOURCE_EVIDENCE_TTL_S,
+            failure_ttl=_FAILURE_TTL,
+        )
     if isinstance(value, _CollectFailure):
         return {"schema": "desk_source_evidence.v1", "symbol": symbol,
                 "as_of": (as_of or datetime.now(timezone.utc)).isoformat(), "series": [],
