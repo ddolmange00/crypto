@@ -141,6 +141,18 @@ def _unavailable(evidence_id: str | None, error: str, *, state: str = "unavailab
     }
 
 
+def capture_skipped(payload: dict, *, reason: str) -> dict:
+    """기록을 건너뛴 응답 — **이 payload 는 아카이브되지 않았다**를 실패와 같은 모양으로 말한다.
+
+    조용히 직전 head 의 ``evidence_id`` 를 붙이면 화면·LLM 이 "이 화면의 증거"라고 읽는데 그
+    digest 는 다른 payload 의 것이다. 그건 증거 표면에서 가장 하면 안 되는 거짓말이라, 여기서는
+    id 를 주지 않고 사유만 준다(``state="capture_throttled"``).
+    """
+    saved = _unavailable(None, reason, state="capture_throttled")
+    return {**payload, "desk_evidence": saved["desk_evidence"],
+            "desk_interpretation": saved["desk_interpretation"]}
+
+
 def save_evidence(db_path: Path, payload: dict, *, scope: str, panel: str,
                   source_ref: str, source_cutoff: str | None = None) -> str:
     """Commit exact JSON before any inference; identical scope+payload is reused."""

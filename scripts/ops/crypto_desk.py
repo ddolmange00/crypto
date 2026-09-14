@@ -110,6 +110,21 @@ def _interpretation_db_path() -> Path:
     return PROJECT_ROOT / "data" / "auto_trade_runtime" / STORE_NAME
 
 
+#: 패널별 **최소 기록 간격(초)**. 여기 없는 패널은 종전대로 200 GET 마다 기록한다.
+#:
+#: D2 2차(2026-09-14) 실측: ``ollama_desk_brief.sqlite3`` 는 8.29 GB 이고 그 중 **5.76 GB 가
+#: ``observe`` 패널 5,509행**(행당 평균 1.05 MB)이다. ``save_evidence`` 는 payload 가 바이트
+#: 단위로 같을 때만 행을 재사용하는데 관찰 payload 에는 호가·나이·``queried_at`` 이 들어 있어
+#: **매 요청 반드시 새 행**이다 — 즉 12초 폴링이 1 MB 를 8 GB 짜리 rollback-journal
+#: (``journal_mode=delete``) sqlite 에 계속 INSERT 하고 되읽었다. 그게 라이브 로그에서 total
+#: 31.0 s 중 이름 없이 남던 ~18 s 다(1차 계측은 ``self._json`` 을 부르기 전에 total 을 끊었다).
+#: 간격을 두면 증거 흐름은 유지되고(지금도 분당 1 스냅샷) 쓰기는 1/5 로 준다. 건너뛴 응답은
+#: 직전 스냅샷의 id 를 빌려 쓰지 않고 ``capture_throttled`` 로 그 사실을 말한다.
+_CAPTURE_MIN_INTERVAL_S = {"observe": 60.0}
+_CAPTURE_LAST: dict = {}
+_CAPTURE_LAST_LOCK = threading.Lock()
+
+
 def _capture_desk_response(path: str, payload: dict) -> dict:
     """Archive selected data GETs, after assembly, without changing existing fields."""
     from dashboard.desk_interpretation import capture_response
@@ -163,6 +178,20 @@ def _capture_desk_response(path: str, payload: dict) -> dict:
     source_ref = parsed.path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
     scope_params = {key: value for key, value in params.items() if key != "as_of"}
     scope = panel + (":" + ":".join(scope_params[key] for key in sorted(scope_params)) if scope_params else "")
+    interval = _CAPTURE_MIN_INTERVAL_S.get(panel)
+    if interval is not None:
+        now = time.monotonic()
+        with _CAPTURE_LAST_LOCK:
+            last = _CAPTURE_LAST.get(scope)
+            due = last is None or now - last >= interval
+            if due:
+                _CAPTURE_LAST[scope] = now
+        if not due:
+            from dashboard.desk_interpretation import capture_skipped
+
+            return capture_skipped(payload, reason=(
+                f"capture_interval:{scope} — 직전 스냅샷이 {round(now - last, 1)}초 전이라 "
+                f"이 응답은 아카이브하지 않았습니다(최소 간격 {round(interval)}초)."))
     return capture_response(_interpretation_db_path(), payload, scope=scope, panel=panel,
                             source_ref=source_ref, source_cutoff=params.get("as_of"))
 
@@ -400,6 +429,17 @@ _CACHE_NOWAIT_GRACE_SECONDS = 0.05
 #: 폴링 주기(12 s)와 클라이언트 타임아웃(20 s) 사이에서 어느 리더가 느려졌는지 사후에 짚기 위한
 #: 최소 계측이다 — 정상 응답에는 아무것도 남기지 않는다.
 _OBSERVE_SLOW_LOG_SECONDS = 2.0
+
+
+def _desk_data_module():
+    """``_json`` 처럼 라우트 밖에서도 불리는 자리에서 쓰는 desk_data 핸들.
+
+    모듈 최상단 import 는 순환이라 못 쓴다(desk_data 가 이 모듈의 경로 세팅에 의존). 여기서
+    sys.modules 캐시를 타므로 요청당 비용은 없다.
+    """
+    import desk_data
+
+    return desk_data
 
 
 def _cache_key_lock(key: str):
@@ -1757,19 +1797,29 @@ class DeskHandler(BaseHTTPRequestHandler):
         # "진짜 데스크"임을 확인한다(타 프로세스 점유 시 스푸핑 창 방지).
         self.send_header("X-Crypto-Desk-Server", "1")
 
-    def _json(self, code: int, payload: dict) -> None:
+    def _json(self, code: int, payload: dict, phases=None) -> None:
+        """응답 1건. ``phases`` 를 주면 **응답 만들기 이후 구간까지** 계측된다.
+
+        D2 2차(2026-09-14): 이 세 단계가 계측 밖이었다 — 아카이브 기록(``_capture_desk_response``
+        는 200 GET 마다 payload 전량을 sqlite 에 쓰고 되읽는다), 직렬화, 소켓 쓰기. 관찰 응답이
+        292 KB~1.17 MB 이고 데스크가 LOW I/O 라 이 구간이 요청 시간의 대부분일 수 있는데, 구
+        계측은 ``self._json`` 을 부르기 **전에** total 을 끊어서 그 사실을 볼 수 없었다.
+        """
+        phase = _desk_data_module().observe_phase
         if code == 200 and self.command == "GET":
-            payload = _capture_desk_response(self.path, payload)
+            payload = phase(phases, "archive_capture",
+                            lambda: _capture_desk_response(self.path, payload))
         # D2(2026-09-14): 구분자 공백을 뺀다 — 같은 JSON, 실측 10.4 % 작은 바디
         # (관찰 core 326,147 B → 292,071 B). 데스크 응답은 짧은 키·숫자가 대부분이라
         # 공백 두 칸이 응답의 10 분의 1이었다. 소비자(JSON 파서)는 영향받지 않는다.
-        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = phase(phases, "json_dumps", lambda: json.dumps(
+            payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self._security_headers()
         self.end_headers()
-        self.wfile.write(body)
+        phase(phases, "http_write", lambda: self.wfile.write(body))
 
     def _read_body(self) -> dict:
         raw_length = self.headers.get("Content-Length")
@@ -1953,10 +2003,19 @@ class DeskHandler(BaseHTTPRequestHandler):
             sections = (query.get("sections") or ["all"])[0].lower()
             resolved = symbol if symbol in desk_data.SYMBOLS else "BTCUSDT"
             if sections == "deep":
-                deep_payload = desk_data.observe_deep_sections(resolved)
+                deep_phases: list = []
+                deep_started = time.monotonic()
+                deep_payload = desk_data.observe_phase(
+                    deep_phases, "deep", lambda: desk_data.observe_deep_sections(resolved))
                 self._json(200, {"symbol": resolved, "sections": "deep",
                                  "cache_age_s": desk_data.cache_age_s(f"observe-deep:v1:{resolved}"),
-                                 **deep_payload})
+                                 **deep_payload}, deep_phases)
+                deep_elapsed = time.monotonic() - deep_started
+                if deep_elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
+                    _append_boot_log(
+                        f"slow observe {resolved} sections=deep total={round(deep_elapsed, 2)}s — "
+                        + desk_data.observe_phase_line(deep_phases, deep_elapsed)
+                    )
                 return
             warming = _observe_warming(resolved)
             if warming is not None:
@@ -1966,24 +2025,39 @@ class DeskHandler(BaseHTTPRequestHandler):
                 # 폴링이 예열 완료 직후 같은 경로로 다시 받는다.
                 self._json(200, warming)
                 return
-            phases: list[str] = []
+            # D2 2차(2026-09-14): 아래 목록은 이 핸들러가 하는 일 **전부**를 겹치지 않게 덮는다.
+            # 1차 계측은 observe_extras 안쪽 몇 개만 재고 reader·order_book·market_view·
+            # 아카이브·직렬화·소켓 쓰기를 비워둬서, 라이브 실측에서 total 31.0 s 중 18 s 가
+            # 이름 없이 남았다. 로그 끝의 ``residual`` 이 그 잔차를 산술로 드러낸다 — 0 에
+            # 수렴하지 않으면 아직 안 덮은 작업이 있다는 뜻이다.
+            phases: list = []
             started = time.monotonic()
+            reader = desk_data.observe_phase(phases, "reader", _reader)
             payload = desk_data.observe_phase(
                 phases, "observe_payload", lambda: desk_data.observe_payload(symbol))
-            payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf,
-                                                    sections != "core", phases))
+            # extras 는 한 덩어리로 재고(형제 phase 와 겹치지 않게), 안쪽 분해는 별도 목록에
+            # 담아 ``extras:`` 접두로 같은 줄에 싣는다 — 두 층을 더하면 이중 계상이 된다.
+            extras_phases: list = []
+            extras_started = time.monotonic()
+            extras = desk_data.observe_extras(payload["symbol"], reader, tf,
+                                              sections != "core", extras_phases)
+            extras_elapsed = time.monotonic() - extras_started
+            phases.append(("extras", extras_elapsed))
+            payload.update(extras)
             payload["sections"] = sections
-            payload["cache_age_s"] = desk_data.cache_age_s(
-                f"observe-deep:v1:{payload['symbol']}") if sections != "core" else None
+            payload["cache_age_s"] = desk_data.observe_phase(
+                phases, "cache_age",
+                lambda: desk_data.cache_age_s(f"observe-deep:v1:{payload['symbol']}")
+                if sections != "core" else None)
             # 2026-09-05 캠페인 3차 표면화 — 심볼의 ±10bp 호가 불균형(로컬 호가북) + 시장관 멤버십.
-            payload["order_book"] = _section(
+            payload["order_book"] = desk_data.observe_phase(phases, "order_book", lambda: _section(
                 f"order_book:{payload['symbol']}",
                 lambda: desk_data.order_book_payload(payload["symbol"]),
-            )
-            payload["market_view"] = _section(
+            ))
+            payload["market_view"] = desk_data.observe_phase(phases, "market_view", lambda: _section(
                 f"market_view_symbol:{payload['symbol']}",
                 lambda: desk_data.market_view_for_symbol(payload["symbol"]),
-            )
+            ))
             # 호가 사다리(데스크 직접 공개 GET, 5초 캐시는 desk_data 소유) — 실패도 사유로 도달.
             try:
                 payload["depth_ladder"] = desk_data.observe_phase(
@@ -1991,15 +2065,18 @@ class DeskHandler(BaseHTTPRequestHandler):
                     lambda: desk_data.depth_ladder_payload(payload["symbol"]))
             except Exception as exc:  # noqa: BLE001
                 payload["depth_ladder"] = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+            self._json(200, payload, phases)
             elapsed = time.monotonic() - started
             if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
                 # 어느 리더가 몇 초인지 로그 한 줄로 남긴다 — 예열의 ``_warm`` 과 같은 표기라
                 # 부팅 로그에서 예열 단계와 요청 단계를 나란히 읽을 수 있다.
                 _append_boot_log(
                     f"slow observe {payload['symbol']}/{tf} sections={sections} "
-                    f"total={round(elapsed, 2)}s — " + " ".join(phases)
+                    f"total={round(elapsed, 2)}s — "
+                    + desk_data.observe_phase_line(phases, elapsed)
+                    + " | extras: "
+                    + desk_data.observe_phase_line(extras_phases, extras_elapsed, prefix="extras:")
                 )
-            self._json(200, payload)
             return
         if self.path == "/api/replay/setup":
             # 백테스트 준비 화면 재료 — 데이터셋 목록 + 전략(무기) 목록·해설

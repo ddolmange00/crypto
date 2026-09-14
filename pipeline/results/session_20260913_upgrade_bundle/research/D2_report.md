@@ -76,6 +76,90 @@ kinetics=0.02s structure_conflict=9.89s depth_ladder=0.16s
 
 ---
 
+## 3-b. 미계측 구간의 정체 (D2 2차, lead 14:44Z 실측 후속)
+
+### 무엇이 안 재지고 있었나
+
+1차 계측은 `observe_extras` 안쪽 몇 개만 쟀고, **핸들러가 하는 나머지 일 전부**가 이름 없이 남아 있었다.
+
+| 안 재진 구간 | 왜 빠졌나 |
+|---|---|
+| `_reader()` | phase 밖 |
+| `order_book` · `market_view` (`_section` 5 s TTL) | phase 밖 |
+| `cache_age_s` | phase 밖 |
+| `observe_extras` 안의 `live_market`(공개 REST 3회)·`markers`·`v3_status`·`store_plans`·`snapshot`·`momentum`·`drawings`·`data_catalog`·`wire_candles`·`direction_read` | sub-phase 미부착 |
+| **`_capture_desk_response` + `json.dumps` + 소켓 쓰기** | `self._json(...)` 을 **부르기 전에** `elapsed` 를 끊었다 — 응답 만들기 이후 구간은 `total` 에 아예 안 들어갔다 |
+
+→ 수정: `observe_phase` 가 `(label, seconds)` 튜플을 쌓고(desk_data.py `observe_phase`), `observe_phase_line(phases, total)` 이 줄 끝에 **`residual = total − Σphase`** 를 강제로 붙인다. 핸들러는 `reader → observe_payload → extras → cache_age → order_book → market_view → depth_ladder → archive_capture → json_dumps → http_write` 로 경로를 겹치지 않게 전부 덮고, `extras` 안쪽은 이중 계상을 피해 `extras:` 접두의 **별도 층**으로 같은 줄에 싣는다. `sections=deep` 경로도 같은 계측을 받는다.
+
+### 계측이 닫혔다는 증거
+
+임시 포트 9113(이 worktree 코드, 봇 #19 콜드 재기동과 같은 디스크 위에서) 실측 — **네 줄 모두 `residual=0.0s`, `extras:residual=0.0s`**:
+
+```
+slow observe BTCUSDT/15m sections=core total=55.94s — reader=0.0s observe_payload=30.89s extras=24.64s
+  cache_age=0.0s order_book=0.02s market_view=0.0s depth_ladder=0.11s archive_capture=0.27s
+  json_dumps=0.02s http_write=0.0s residual=0.0s
+  | extras: klines=0.22s display_window=1.97s momentum=0.0s live_regime=0.02s live_market=0.53s
+    daily_window=1.95s live_structure=14.11s markers=0.0s drawings=0.92s v3_status=2.27s
+    store_plans=0.02s snapshot=0.11s direction_read=0.0s wire_candles=0.17s direction_panel=2.33s
+    data_catalog=0.0s kinetics=0.0s structure_conflict=0.03s extras:residual=0.0s
+
+slow observe BTCUSDT/15m sections=all  total=154.7s — reader=0.0s observe_payload=89.97s extras=64.5s
+  … archive_capture=0.09s json_dumps=0.02s http_write=0.0s residual=0.0s
+  | extras: display_window=53.52s v3_status=3.48s direction_panel=3.48s deep=2.89s … extras:residual=0.0s
+
+slow observe BTCUSDT sections=deep total=6.14s  — deep=5.98s  archive_capture=0.14s json_dumps=0.02s http_write=0.0s residual=0.0s
+slow observe BTCUSDT sections=deep total=29.38s — deep=29.33s archive_capture=0.03s json_dumps=0.02s http_write=0.0s residual=0.0s
+```
+
+### 정체 — 후보별 판정
+
+| 후보(lead) | 판정 | 근거 |
+|---|---|---|
+| 분석 판 묶음 대기/락이 core 를 붙잡는다 | **기각** | `deep` phase 는 `sections=all` 줄에만 나오고(`deep=2.89s`) **`sections=core` 줄에는 아예 없다**. core 는 deep 을 기다리지 않는다 |
+| `_json` 직렬화·전송 | **기각** | `json_dumps=0.01~0.02s`, `http_write=0.0s`. 1.13 MB 응답에서도 같다 |
+| D1 in-flight 카운터 직렬화 | **기각** | `reader=0.0s`, 핸들러 전 구간 residual 0 — 카운터 밖에 남는 시간이 없다 |
+| warming 판정 자체의 읽기 | **기각** | `_observe_warming` 은 set 조회 하나다(측정된 total 밖 구간이 0) |
+| 아카이브 기록 | **부분 인정 — 임시 포트에서는 0.03~0.27 s**, 다만 그 DB 는 scratch 신규 파일이다. 라이브 파일은 아래 §3-c 대로 8.29 GB 이고 그 절대값은 착륙한 데스크의 자기 로그(`archive_capture=`)로만 확정된다 |
+| **실제 지배항 = 캐시 미스 시 리더 본체 + 예열과의 single-flight 대기** | **확정** | `observe_payload=30.89s / 89.97s` (10 s TTL `live:{symbol}` 키 락에서 예열 producer 뒤에 대기 + 공개 REST 3회), `extras:live_structure=14.11s`, `extras:display_window=53.52s`(12 s TTL `_LIVE_KLINE_TTL_S` 미스), `direction_panel=2.3~3.5s`, `v3_status=1.4~3.5s` |
+
+### (3) `sections=core` 가 291 KB인데 왜 31 s 였나
+
+**deep 을 기다려서가 아니다.** 크기와 시간은 서로 무관하다 — 바이트는 `candles`(compact 162 KB)가, 초는 **TTL 미스 + 예열과의 키 락 경합**이 만든다. 같은 요청이 캐시가 살아 있을 때는 **0.109 s** 다(아래 warm 2회 연속). 즉 `sections=core` 의 31~56 s 는 "core 가 무거워서"가 아니라 "그 순간 `live:`(10 s)·kline(12 s)·`v3_status`(10 s) TTL 이 모두 만료됐고 부팅 예열이 같은 키를 잡고 있었다"는 뜻이다.
+
+### warm 2회 연속 (요청대로)
+
+| 경로 | 1회차 | 2회차 | 크기 |
+|---|---|---|---|
+| `sections=core` | 6.011 s | **0.109 s** | 291,613 B → **272,944 B** |
+| `sections=deep` | 29.372 s | **0.008 s** | 836,680 B → **591,326 B** |
+| (직전 라운드 core 3연속) | 56.354 s | **0.654 s / 0.389 s** | 291,700 B → 273,322 B / 273,253 B |
+
+2회차가 1회차보다 작은 이유는 §3-c 의 아카이브 간격 제한이다 — 기록을 건너뛴 응답에는 `desk_evidence` 에코(실측 19,256 B)와 `desk_interpretation` 이 실리지 않는다.
+
+---
+
+## 3-c. 증거 아카이브 — 8.29 GB, 관찰 패널이 5.76 GB
+
+라이브 `data/auto_trade_runtime/ollama_desk_brief.sqlite3` **8,287,145,984 B** 를 `?mode=ro` 로 조사한 결과:
+
+| 패널 | 행 수 | payload 합계 |
+|---|---|---|
+| **observe** | **5,509** | **5,757,627,941 B** (행당 평균 1.05 MB) |
+| trade_journal | 693 | 342,978,810 B |
+| trade | 1,285 | 265,116,212 B |
+| 나머지 | 3,720 | 약 41 MB |
+
+`journal_mode=delete`(WAL 아님), `page_count` 2,023,229, `freelist` 0. 사전 조회 SELECT 자체는 0.000 s 라 **읽기가 아니라 쓰기**가 비용이다.
+
+원인은 `save_evidence`(dashboard/desk_interpretation.py:144)의 재사용 조건이다 — `evidence_id` 가 **payload digest** 를 포함하므로 바이트가 1비트라도 다르면 새 행이다. 관찰 payload 에는 호가·`observed_at`·`received_age_s`·`age_min` 이 들어 있어 **매 요청 반드시 다르다.** 즉 12초 폴링이 심볼마다 약 1 MB 를 8 GB 짜리 rollback-journal sqlite 에 계속 INSERT 하고 곧바로 되읽었다. D2 1차에서 내가 넣은 `sections` scope 분리는 이 쓰기를 core·deep 두 벌로 **늘렸다**.
+
+**수정**: `crypto_desk._CAPTURE_MIN_INTERVAL_S = {"observe": 60.0}` — scope 별 최소 기록 간격. 간격 안의 응답은 기록하지 않고, 직전 스냅샷의 `evidence_id` 를 **빌려 쓰지 않는다**(그건 다른 payload 의 digest 를 이 화면의 증거라고 말하는 것이다). 대신 실패와 같은 모양의 `state="capture_throttled"` + 사유로 그 사실을 말한다(`dashboard/desk_interpretation.capture_skipped`). 증거 흐름은 분당 1 스냅샷으로 유지되고 쓰기는 1/5 로 준다. 화면 쪽 소비자는 briefing content 경로뿐이라(shell.html:3138·3204) 관찰 탭 렌더러에는 영향이 없다.
+
+
+---
+
 ## 4. 수정 (파일:함수)
 
 | 파일 | 함수/지점 | 내용 |
@@ -91,6 +175,11 @@ kinetics=0.02s structure_conflict=9.89s depth_ladder=0.16s
 | `scripts/ops/crypto_desk.py` | `_capture_desk_response` (:139·:155) | 증거 아카이브 좌표에 `sections` 추가 — core 응답과 deep 응답이 같은 scope 를 덮어쓰던 문제 차단(`deep` 은 TF 축 제외) |
 | `scripts/ops/crypto_desk.py` | `_json` (:1766) | `separators=(",", ":")` — 같은 JSON, 10.4 % 작은 바디 |
 | `scripts/ops/desk/shell.html` | `warmWatchAtBoot`(:5028), `loadWatch`(:5057·:5083), 신설 `mergeWatchDeep`/`loadWatchDeep` | 첫 페인트는 `&sections=core`, 분석 판은 렌더 후 `?sections=deep` 으로 이어 받아 `renderMarketDecision`/`renderSourceEvidence` 만 다시 그린다. 심볼이 같으면 직전 deep 묶음을 얹어 "미수신" 깜빡임 방지. 재조회 최소 간격 30 s |
+| `scripts/ops/desk_data.py` | `observe_phase` / `observe_phase_line` | phase 를 `(label, seconds)` 로 쌓고 줄 끝에 `residual = total − Σphase` 를 강제 — 미계측 구간이 조용히 사라지지 않는다 |
+| `scripts/ops/desk_data.py` | `observe_extras` 안 10개 지점 | `live_market`·`markers`·`v3_status`·`store_plans`·`snapshot`·`momentum`·`live_regime`·`drawings`·`direction_read`·`wire_candles`·`data_catalog` 에 sub-phase 부착 |
+| `scripts/ops/crypto_desk.py` | `_json`(`phases=` 인자) · `/api/observe` 핸들러 · deep 경로 | `archive_capture`·`json_dumps`·`http_write` 를 계측 안으로. `total` 을 `self._json` **뒤에** 끊는다 |
+| `scripts/ops/crypto_desk.py` | `_capture_desk_response` · `_CAPTURE_MIN_INTERVAL_S` | 관찰 패널 아카이브 최소 간격 60 s (§3-c) |
+| `dashboard/desk_interpretation.py` | `capture_skipped` | 기록 건너뜀을 `state="capture_throttled"` + 사유로 — id 를 빌려 쓰지 않는다 |
 | `00_auto_trade/src/auto_trade/research/learn/scan_disposition.py` (:924) | 스키마 마이그레이션 | 멱등 `CREATE INDEX IF NOT EXISTS idx_scan_dispositions_cell_cover ON scan_dispositions(symbol, strategy_id, side, seq, last_event_time, first_event_time, disposition, reason)`. 라이브 사본 벤치: `SCAN … USING INDEX` 0.297 s → `SCAN … USING COVERING INDEX` **0.031 s**, 결과 동일, 인덱스 빌드 0.58 s, 파일 +8 MB. 행·키·쓰기 계약 불변 |
 
 ---
@@ -140,4 +229,6 @@ lead 가 돌려야 할 명령(봇 정지 창):
 5. **`/api/observe/ai` 68.9 s.** 이번 변경으로 조립 낭비는 걷어냈지만 지배항은 로컬 Ollama 생성이다. 별도 과제.
 6. **단위 테스트 미실행.** §5 명령을 돌리기 전까지 계약 회귀는 미확인이다. 특히 `tests/test_desk_route_contract.py`(`observe_extras` 를 `lambda *_args` 로 몽키패치 — 새 인자를 전부 위치 인자로 넘겨 호환은 확인했으나 실행 검증은 안 했다)와 `tests/test_desk_interpretation.py`(아카이브 scope 에 `sections` 추가) 두 건.
 7. 후 warm/deep 수치는 최종 빌드 직전 리비전 값이다(§2 주). 최종 빌드의 warm 재측정은 봇 레인 보호로 생략했다.
-8. **라이브 데스크 `/api/status` 가 지금 17.0 s 다** (작업 종료 직후 실측: `200 16.986385s 383B`, :9103 PID 57492). lead 의 12:48 실측은 17 ms 였다 — 즉 항상 느린 것이 아니라 `v3_admin` 캐시가 비었을 때만 그렇다. 원인은 데스크 공용 캐시 TTL `_CACHE_TTL_SECONDS = 5.0`(crypto_desk.py:380)이 **9.5 s 걸리는 producer** 보다 짧아서, 배경 notifier 가 `_INFLIGHT_REQUESTS` 때문에 비켜선 순간마다 `/api/status` 자신이 producer 가 되는 것이다. 이번 승인 범위 밖이라 **손대지 않았다**(키별 TTL 분리가 최소 수정안). 봇 레인 사고 직후라 추가 벤치도 돌리지 않았다.
+8. **아카이브 절대 비용은 라이브에서만 확정된다.** 임시 포트 측정의 `archive_capture=0.03~0.27s` 는 scratch 신규 sqlite 기준이라 **하한**이다. 라이브 8.29 GB 파일에서의 실제 값은 착륙 후 데스크 자기 로그의 `archive_capture=` 로 읽어야 한다. 기존 5.76 GB 는 이번 변경으로 줄지 않는다(가지치기·`VACUUM` 은 별도 승인 사항, `journal_mode=WAL` 전환도 마찬가지).
+9. **아직 남은 콜드 지배항**(전부 이름이 붙었다): `observe_payload`(10 s TTL `live:` 미스 + 공개 REST 3회 + 예열과 키 락 경합), `extras:display_window`(12 s TTL kline 미스, 최악 53.5 s), `extras:live_structure`(14.1 s), `direction_panel`(3.2~3.5 s, 외부 13개 수집기·120 s TTL), `v3_status`(1.4~3.5 s), `deep` 묶음 재계산(29.3 s). 이 TTL 들을 올릴지는 신선도 계약 문제라 승인 사항으로 남긴다.
+10. **라이브 데스크 `/api/status` 가 지금 17.0 s 다** (작업 종료 직후 실측: `200 16.986385s 383B`, :9103 PID 57492). lead 의 12:48 실측은 17 ms 였다 — 즉 항상 느린 것이 아니라 `v3_admin` 캐시가 비었을 때만 그렇다. 원인은 데스크 공용 캐시 TTL `_CACHE_TTL_SECONDS = 5.0`(crypto_desk.py:380)이 **9.5 s 걸리는 producer** 보다 짧아서, 배경 notifier 가 `_INFLIGHT_REQUESTS` 때문에 비켜선 순간마다 `/api/status` 자신이 producer 가 되는 것이다. 이번 승인 범위 밖이라 **손대지 않았다**(키별 TTL 분리가 최소 수정안). 봇 레인 사고 직후라 추가 벤치도 돌리지 않았다.

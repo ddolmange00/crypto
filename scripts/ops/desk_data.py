@@ -5983,10 +5983,14 @@ def _structure_conflict_for_symbol_uncached(symbol: str, reader, kst_day: str) -
 
 
 def observe_phase(phases, label: str, producer):
-    """한 조립 단계의 벽시계 — ``crypto_desk._warm`` 과 같은 표기(``label=1.23s``).
+    """한 조립 단계의 벽시계 — ``(label, seconds)`` 를 ``phases`` 에 append 한다.
 
     ``_warm`` 과 달리 예외를 삼키지 않는다(요청 경로다 — 실패는 호출자의 사유 처리로 간다).
     ``phases`` 가 ``None`` 이면 계측 없이 producer 만 돈다.
+
+    문자열이 아니라 **수치**를 남기는 이유(D2 2026-09-14): 호출부가 ``total - Σphase`` 를 계산해
+    **미계측 구간**을 이름 있는 잔차로 찍을 수 있어야 한다. 문자열만 남기면 로그를 읽는 사람이
+    다시 더해야 하고, 그때 '어디가 안 재졌는지'가 조용히 사라진다 — 실제로 그렇게 사라졌다.
     """
     if phases is None:
         return producer()
@@ -5994,7 +5998,19 @@ def observe_phase(phases, label: str, producer):
     try:
         return producer()
     finally:
-        phases.append(f"{label}={round(time.monotonic() - started, 2)}s")
+        phases.append((label, time.monotonic() - started))
+
+
+def observe_phase_line(phases, total: float, *, prefix: str = "") -> str:
+    """phase 목록을 한 줄로 — 끝에 **residual**(총합에서 안 재진 몫)을 반드시 붙인다.
+
+    형식: ``a=1.2s b=0.3s <prefix>residual=0.4s``. residual 이 크면 그 자리에 아직 이름
+    없는 작업이 있다는 뜻이고, 0 에 수렴하면 계측이 경로를 다 덮었다는 뜻이다.
+    """
+    measured = sum(seconds for _, seconds in phases)
+    parts = [f"{label}={round(seconds, 2)}s" for label, seconds in phases]
+    parts.append(f"{prefix}residual={round(total - measured, 2)}s")
+    return " ".join(parts)
 
 
 def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phases=None) -> dict:
@@ -6019,9 +6035,12 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
         mtf: (rows[-_LIVE_LEVEL_LIMITS[mtf]:] if mtf in _LIVE_LEVEL_LIMITS else rows)
         for mtf, rows in rows_by_tf.items()
     }
-    momentum, momentum_meta, live_bar_flow = _direction_inputs_from_klines(derived_by_tf)
-    live_regime = _direction_live_regime(derived_by_tf.get("1h") or [])
-    live_market = _cached(f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol)) or {}
+    momentum, momentum_meta, live_bar_flow = observe_phase(
+        phases, "momentum", lambda: _direction_inputs_from_klines(derived_by_tf))
+    live_regime = observe_phase(phases, "live_regime",
+                                lambda: _direction_live_regime(derived_by_tf.get("1h") or []))
+    live_market = observe_phase(phases, "live_market", lambda: _cached(
+        f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol))) or {}
     try:
         historical_candles = observe_phase(phases, "daily_window",
                                            lambda: _historical_daily_window(symbol))
@@ -6044,18 +6063,22 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
             "observational_only": True, "quality": "unusable",
             "reason": f"{type(exc).__name__}: {exc}", "failures": kline_failures,
         }
-    markers = _cached(f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol)) or []
+    markers = observe_phase(phases, "markers", lambda: _cached(
+        f"markers:{symbol}", 30.0, lambda: _fill_markers(symbol))) or []
     # 빗각 도면 — 한 평면의 실패가 가격/구조/마커를 지우지 않는다(사유는 숨기지 않고 싣는다).
     # 사유는 예외뿐 아니라 **못 그린 지평**(표시 창보다 긴 S/M/L)도 말한다.
     try:
-        drawings, drawings_reason = _chart_drawings(candles, tf)
+        drawings, drawings_reason = observe_phase(phases, "drawings",
+                                                  lambda: _chart_drawings(candles, tf))
     except Exception as exc:
         drawings, drawings_reason = [], f"{type(exc).__name__}: {exc}"
 
-    status = _cached("v3_status_light", 10.0, lambda: reader.v3_status()) or {}
+    status = observe_phase(phases, "v3_status", lambda: _cached(
+        "v3_status_light", 10.0, lambda: reader.v3_status())) or {}
     # 도면 = 원장 직독(심볼별 최신 활성·만료 제외) — reader 40캡 잠식과 무관
     # (2026-08-01 실사고: 봇 재가동 직후 DOGE가 캡을 잠식해 BTC 활성 도면 25건이 '없음' 표시)
-    plan = (_cached("store_plans", 10.0, _active_plans_from_store) or {}).get(symbol)
+    plan = (observe_phase(phases, "store_plans",
+                          lambda: _cached("store_plans", 10.0, _active_plans_from_store)) or {}).get(symbol)
     flow = None
     for row in ((status.get("observations") or {}).get("symbols") or []):
         if row.get("symbol") == symbol:
@@ -6068,7 +6091,7 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
             break
     # 방향 판독 — 공개 확정봉 LevelBook·실시간 수급·레짐을 한 판으로 해석(표시 전용).
     # 봇 저장본은 아래 감사 문맥으로만 남고 현재 방향/차트 레벨에는 절대 섞이지 않는다.
-    snapshot = _latest_snapshot(symbol)
+    snapshot = observe_phase(phases, "snapshot", lambda: _latest_snapshot(symbol))
     lv = live_structure.get("levels") or {}
     bot_regime = None
     if snapshot:
@@ -6078,7 +6101,7 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
         if live_structure.get("available") and _finite(live_structure.get("age_s")) else None
     )
     live_quality = live_structure.get("level_book_quality")
-    direction = _direction_read(
+    direction = observe_phase(phases, "direction_read", lambda: _direction_read(
         momentum, live_bar_flow, lv, plan, live_regime.get("label"),
         live_market.get("funding_rate"),
         observation_age_min=observation_age_min,
@@ -6089,13 +6112,14 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
         },
         momentum_meta=momentum_meta,
         regime_meta=live_regime,
-    )
+    ))
     # direction_ai 가 extras.direction.regime 을 읽는데 _direction_read 산출엔 regime 키가
     # 없어 AI 번들 regime 이 영구 None 이었다(codex T2 S2) — 판독 입력값을 그대로 병기.
     direction["regime"] = live_regime.get("label")
     direction["bot_regime_context"] = bot_regime
 
-    extras = {"candles": _wire_candles(candles), "chart_tf": tf, "momentum": momentum,
+    extras = {"candles": observe_phase(phases, "wire_candles", lambda: _wire_candles(candles)),
+              "chart_tf": tf, "momentum": momentum,
               "momentum_meta": momentum_meta,
               "drawings": drawings, "drawings_reason": drawings_reason,
               "chart_cutoff": _chart_cutoff(candles, tf, chart_meta),
@@ -6107,9 +6131,9 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
     # 페이지 로딩을 막지 않도록 별도 엔드포인트(/api/observe/ai)로 분리 — UI 가 비동기로 채운다.
     panel = observe_phase(phases, "direction_panel", lambda: direction_panel(symbol))
     extras["direction_panel"] = panel
-    extras["data_catalog"] = _observation_catalog(
+    extras["data_catalog"] = observe_phase(phases, "data_catalog", lambda: _observation_catalog(
         derived_by_tf, momentum_meta, live_market, panel, snapshot, live_structure
-    )
+    ))
     from dashboard.crypto_reader import kinetics_read_model  # U4 관측 변화율(표시 전용)
     extras["kinetics"] = observe_phase(phases, "kinetics",
                                        lambda: kinetics_read_model(symbol, reader, tf))
