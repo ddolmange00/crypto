@@ -311,6 +311,19 @@ def read_interpretation(db_path: Path, evidence_id: str) -> dict:
                 "SELECT r.* FROM desk_interpretation_results r JOIN desk_evidence e USING(evidence_id) "
                 "WHERE e.scope=? AND r.status='ready' AND e.evidence_id!=? AND e.seq<=? "
                 "ORDER BY r.seq DESC LIMIT 1", (row["scope"], evidence_id, row["seq"])).fetchone()
+            if previous_row is None:
+                # D2(2026-09-14) split the observe scope (``observe:BTCUSDT:15m`` →
+                # ``observe:core:BTCUSDT:15m`` / ``observe:deep:BTCUSDT``), which orphaned every
+                # ready interpretation recorded under the old spelling. Same panel + same symbol
+                # token is the honest "previous" for the screen; the row keeps its own scope so
+                # the label can say where it came from.
+                token = re.search(r"[A-Z0-9]{2,}USDT", row["scope"] or "")
+                if token:
+                    previous_row = con.execute(
+                        "SELECT r.* FROM desk_interpretation_results r JOIN desk_evidence e USING(evidence_id) "
+                        "WHERE e.panel=? AND e.scope LIKE ? AND r.status='ready' AND e.evidence_id!=? "
+                        "ORDER BY r.seq DESC LIMIT 1",
+                        (row["panel"], "%" + token.group(0) + "%", evidence_id)).fetchone()
             head = con.execute("SELECT evidence_id FROM desk_evidence_heads WHERE scope=?", (row["scope"],)).fetchone()
             age = (datetime.fromisoformat(_now()) - datetime.fromisoformat(row["captured_at"])).total_seconds()
             superseded = head is not None and head[0] != evidence_id
