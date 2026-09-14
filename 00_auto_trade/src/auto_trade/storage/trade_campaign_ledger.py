@@ -131,6 +131,38 @@ def install_campaign_schema(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE campaign_management_decisions_v1 ADD COLUMN selection_digest TEXT")
 
 
+#: Append-only relations every physical-lifecycle read observes. Row count, sealed count
+#: and the max write/seal stamps move on any insert, seal or retention removal, which is
+#: the whole vocabulary of change these ledgers have.
+_FLAT_KEY_SEALED_RELATIONS = (
+    "trade_campaigns_v1", "inventory_layers_v1", "layer_fill_attributions_v1",
+    "campaign_order_bindings_v1", "campaign_lifecycle_observations_v1",
+    "campaign_scenario_aliases_v1", "campaign_root_successions_v1",
+)
+
+#: Current projections ``_flat_source`` joins. These rows are mutated in place, so the key
+#: aggregates the exact columns it reads (effect state, execution status/fill/sequence,
+#: passive working/version, inventory quantity) instead of only counting rows.
+_FLAT_KEY_CURRENT_SQL = (
+    "SELECT COUNT(*) FROM execution_order_facts",
+    "SELECT COUNT(*),COALESCE(GROUP_CONCAT(state||':'||tally,char(10)),'') FROM "
+    "(SELECT state,COUNT(*) AS tally FROM effect_outbox GROUP BY state ORDER BY state)",
+    "SELECT COUNT(*),COALESCE(GROUP_CONCAT(status||':'||tally||':'||filled||':'||sequence,char(10)),'') FROM "
+    "(SELECT status,COUNT(*) AS tally,SUM(cumulative_filled_quantity) AS filled,"
+    "SUM(last_source_sequence) AS sequence FROM execution_projections GROUP BY status ORDER BY status)",
+    "SELECT COUNT(*),COALESCE(SUM(version),0),COALESCE(SUM(working),0) FROM passive_order_projections",
+    "SELECT COUNT(*),COALESCE(SUM(position_version),0),"
+    "COALESCE(GROUP_CONCAT(position_id||'|'||quantity||'|'||side,char(10)),'') "
+    "FROM (SELECT * FROM shadow_account_positions ORDER BY position_id)",
+)
+
+#: Every relation the key must be able to read before it may claim a settled view.
+_FLAT_KEY_RELATIONS = frozenset(_FLAT_KEY_SEALED_RELATIONS) | {
+    "effect_transitions_v1", "shadow_account_fills", "shadow_account_positions",
+    "execution_order_facts", "effect_outbox", "execution_projections", "passive_order_projections",
+}
+
+
 def seal_campaign_visibility(connection: sqlite3.Connection, visible_at: datetime) -> None:
     for table in ("trade_campaigns_v1", "inventory_layers_v1", "campaign_order_bindings_v1",
                   "layer_fill_attributions_v1", "layer_close_selections_v1", "campaign_cash_events_v1",
@@ -2039,6 +2071,55 @@ class CampaignManagementJournal:
             yield connection
         finally:
             connection.close()
+
+    def flat_observation_key(self, *, as_of: datetime) -> str | None:
+        """Settled-input digest for the physical lifecycle pass, or ``None`` when unsettled.
+
+        ``flat_candidates`` keeps matching a physically closed root forever (it has no
+        "already observed at this digest" exclusion) and its keyset cursor restarts at
+        ``None`` whenever a page is not full, so the caller re-reads and re-commits sealed
+        history on every tick. This is the cheap revision witness that lets it skip that
+        work: it aggregates every durable relation the candidate scan and ``_flat_source``
+        read — append-only evidence by row count, sealed count and max stamps; the current
+        projections by the state columns they mutate in place. Two equal keys therefore
+        prove no new physical evidence exists, so the pass would rebuild byte-identical
+        sources, recapture the stored observation and write nothing.
+
+        ``None`` means the inputs are NOT settled at ``as_of``: some row is unsealed (it
+        still needs recovery) or is stamped after the cutoff (a later cutoff makes it
+        readable with no further write). Neither may be latched, so the caller must run
+        the pass. This is a durable-evidence key, never a TTL or a clock window: only a
+        ledger write moves it.
+        """
+        cutoff = _management_time(as_of)
+        parts: list[str] = []
+        settled = True
+        with self._connection(read_only=True) as connection:
+            connection.execute("BEGIN")
+            names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not _FLAT_KEY_RELATIONS <= names:
+                return None  # An assembly without the whole effect book cannot prove settlement.
+            for table in _FLAT_KEY_SEALED_RELATIONS:
+                total, sealed, written, visible = connection.execute(
+                    f"SELECT COUNT(*),COUNT(visible_at),COALESCE(MAX(written_at),0),"
+                    f"COALESCE(MAX(visible_at),0) FROM {table}").fetchone()
+                settled = settled and total == sealed and written <= cutoff and visible <= cutoff
+                parts.append(f"{table}={total},{sealed},{written!r},{visible!r}")
+            total, sealed, written, visible, available = connection.execute(
+                "SELECT COUNT(*),COUNT(visible_at),COALESCE(MAX(written_at),0),COALESCE(MAX(visible_at),0),"
+                "COALESCE(MAX(available_at),0) FROM effect_transitions_v1").fetchone()
+            settled = settled and total == sealed and max(written, visible, available) <= cutoff
+            parts.append(f"effect_transitions_v1={total},{sealed},{written!r},{visible!r},{available!r}")
+            total, sealed, visible, available = connection.execute(
+                "SELECT COUNT(*),COUNT(visible_at),COALESCE(MAX(visible_at),0),"
+                "COALESCE(MAX(available_at),'') FROM shadow_account_fills").fetchone()
+            settled = settled and total == sealed and visible <= cutoff
+            parts.append(f"shadow_account_fills={total},{sealed},{visible!r},{available!r}")
+            for sql in _FLAT_KEY_CURRENT_SQL:
+                # tuple(): this connection's row_factory yields sqlite3.Row, whose repr
+                # carries its object address and would reseed the digest on every read.
+                parts.append(repr(tuple(connection.execute(sql).fetchone())))
+        return _digest(*parts) if settled else None
 
     def flat_candidates(self, *, as_of: datetime, after_campaign_id: str | None = None,
                         limit: int = 64) -> CampaignFlatCandidatePage:

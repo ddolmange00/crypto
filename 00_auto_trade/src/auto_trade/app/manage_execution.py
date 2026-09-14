@@ -1112,6 +1112,7 @@ class ManageExecutionPipeline:
         self._campaign_journal = campaign_journal
         self._campaign_source_recovery = campaign_source_recovery
         self._campaign_flat_cursor = None
+        self._campaign_flat_key = None
         # Legacy (pre-ledger) parents already reported as skipped by the campaign batch — one
         # WARNING per position, never one per tick.
         self._legacy_uncampaigned_logged: set[str] = set()
@@ -1696,11 +1697,25 @@ class ManageExecutionPipeline:
         """
         if self._campaign_journal is None:
             return
+        # I4: a physically closed root stays a candidate forever (the scan has no
+        # "already observed at this digest" exclusion) and the keyset cursor restarts at
+        # None whenever a page is not full, so every tick re-read and re-committed sealed
+        # history: six closed roots cost 19 SQLite connections and 12 BEGIN IMMEDIATE
+        # write fences against the live store, 2.25s wall for 0.20s CPU on a flat tick.
+        # Latch the settled durable inputs instead and skip the pass while they are
+        # identical. Not a TTL and not a clock window: only a ledger write moves the key,
+        # an unsettled store (unsealed or future-stamped rows) refuses to arm it, and an
+        # error or a partially drained page clears it so the next tick retries.
+        reported = len(errors)
         try:
+            key = self._campaign_journal.flat_observation_key(as_of=self._add_knowledge_time(now))
+            if key is not None and key == self._campaign_flat_key:
+                return
             page = self._campaign_journal.flat_candidates(as_of=self._add_knowledge_time(now),
                 after_campaign_id=self._campaign_flat_cursor)
             self._campaign_flat_cursor = page.next_after
         except Exception as exc:
+            self._campaign_flat_key = None
             errors.append(("campaign_lifecycle", f"{type(exc).__name__}: {exc}"))
             return
         for campaign_id in page.trade_campaign_ids:
@@ -1712,6 +1727,17 @@ class ManageExecutionPipeline:
                     self._campaign_journal.commit_flat(observation)
             except Exception as exc:
                 errors.append((campaign_id, f"{type(exc).__name__}: {exc}"))
+        self._campaign_flat_key = None
+        if len(errors) != reported or page.next_after is not None:
+            return  # A reported fault or an undrained page must be walked again, not latched.
+        try:
+            # Re-read AFTER the writes so the observations this pass sealed are already
+            # inside the latched value; a fresh cutoff also refuses to latch a store that
+            # is still settling. A failure here only costs the skip, never the evidence.
+            self._campaign_flat_key = self._campaign_journal.flat_observation_key(
+                as_of=self._add_knowledge_time(now))
+        except Exception:  # noqa: BLE001 — the latch is an optimisation, never protection
+            logger.exception("campaign physical lifecycle settle key unavailable")
 
     def _execute_campaign_plans(self, plans, lease, now, errors) -> dict[str, int]:
         """One jointly priced, persisted campaign judgment after urgent execution."""

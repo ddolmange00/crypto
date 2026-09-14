@@ -307,6 +307,45 @@ def test_last_closed_parent_records_flat_during_empty_manage_tick(campaign):
     assert _rows(campaign, "SELECT * FROM exposure_targets_v1 ORDER BY decision_revision") == targets
 
 
+def test_settled_physical_lifecycle_pass_is_latched_until_durable_inputs_change(campaign, monkeypatch):
+    """A sealed root is not rescanned/recommitted every tick, and the clock cannot release it.
+
+    The candidate scan matches a physically closed root forever and its keyset cursor
+    restarts at None on a partial page, so the pass used to re-read and re-commit sealed
+    history on every 45s manage tick. The latch is keyed on durable evidence only.
+    """
+    now = campaign.assembled.ticks._exchange_clock.now()
+    journal = campaign.pipeline._campaign_journal
+    before_close = journal.flat_observation_key(as_of=now)
+    pending = _pending(campaign, with_add=False, facts=(SituationFact(
+        Situation.KILL_EXIT_REQUIRED, now, ("fixture:kill-exit",)),))
+    assert _joint(campaign, pending)["flattened"] == 1
+    after_close = journal.flat_observation_key(as_of=campaign.assembled.ticks._exchange_clock.now())
+    # The physical close is the durable input change the key must see.
+    assert after_close is not None and after_close != before_close
+
+    calls: dict[str, int] = {}
+    for name in ("flat_candidates", "recover_flat", "capture_flat", "commit_flat"):
+        def counted(*args, _name=name, _original=getattr(journal, name), **kwargs):
+            calls[_name] = calls.get(_name, 0) + 1
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(journal, name, counted)
+
+    report = campaign.pipeline.run_once(now)
+    assert report.open_positions == 0 and report.position_errors == ()
+    assert calls == {"flat_candidates": 1, "recover_flat": 1, "capture_flat": 1, "commit_flat": 1}
+    rows = _rows(campaign, "SELECT * FROM campaign_lifecycle_observations_v1")
+    assert len(rows) == 1 and rows[0]["visible_at"] is not None
+    assert campaign.pipeline._campaign_flat_key is not None
+
+    # Same durable inputs, same pipeline, a later clock: no scan, no capture, no write.
+    calls.clear()
+    report = campaign.pipeline.run_once(_advance(campaign))
+    assert report.open_positions == 0 and report.position_errors == ()
+    assert calls == {}
+    assert _rows(campaign, "SELECT * FROM campaign_lifecycle_observations_v1") == rows
+
+
 def test_runtime_defers_normal_reduction_until_joint_source_is_published(campaign, monkeypatch):
     import auto_trade.app.manage_execution as module
     initial = _position(campaign)
