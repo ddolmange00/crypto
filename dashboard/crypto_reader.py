@@ -2872,11 +2872,24 @@ def _read_macro_history(path: Path | None = None, *, now: datetime | None = None
     return result
 
 
-def _read_hyperliquid_history(path: Path | None = None, *, now: datetime | None = None) -> dict[str, Any]:
-    """All saved captures, with population/coverage changes visible; never infer flows."""
+def _read_hyperliquid_history(path: Path | None = None, *, now: datetime | None = None,
+                              asset: str | None = None, limit: int | None = None) -> dict[str, Any]:
+    """All saved captures, with population/coverage changes visible; never infer flows.
+
+    ``asset`` 는 **SQL 로** 좁힌다. 이 조인은 capture 924회 × 자산 155종 = 143,780행이고, 전량을
+    직렬화한 ``/api/hyperliquid/cohort`` 응답이 실측 41.37 MB · 7.8 s 였다(2026-09-14). 화면은
+    한 번에 한 자산만 그리므로 그 자산만 읽는다. ``limit`` 은 **가장 최근 N점**만 남긴다 —
+    ``same_cohort_as_previous`` 는 전체 순회 뒤에 자르므로 값이 바뀌지 않는다.
+    """
     target = path or _v3_hyperliquid_db_path()
     cutoff = (now or datetime.now(timezone.utc)).timestamp()
+    asset_filter = str(asset).strip() if asset not in (None, "") else None
+    try:
+        row_limit = None if limit is None else max(0, int(limit))
+    except (TypeError, ValueError):
+        row_limit = None
     result = {"schema":"hyperliquid_history.v1","available":False,"history":[],"reason":None,
+              "asset":asset_filter,"history_limit":row_limit,"history_total":None,"history_truncated":False,
               "observational_only":True,"note":"명목 변화는 가격·모집단·수집범위 변화도 포함하며 자금 유입/매수량이 아닙니다. 저장된 capture부터 표시합니다."}
     if not target.exists():
         result["reason"] = "공개 지갑 capture 이력 미생성"
@@ -2885,7 +2898,24 @@ def _read_hyperliquid_history(path: Path | None = None, *, now: datetime | None 
     try:
         connection = sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
         connection.row_factory = sqlite3.Row
-        rows = connection.execute("SELECT r.*,c.asset,c.payload_json FROM hl_capture_runs r LEFT JOIN hl_consensus c ON c.capture_id=r.capture_id WHERE r.captured_at+r.capture_span_seconds<=? ORDER BY r.captured_at,r.capture_id,c.asset", (cutoff,)).fetchall()
+        if row_limit == 0:
+            # 이력 0점을 요청했으면 조인 자체를 돌리지 않는다. 이 조인은 143,780행이고 실측
+            # 2.09 s 인데, 그 결과를 한 줄도 쓰지 않으면서 치르는 비용이다(첫 브리핑 페인트 경로).
+            capture_total = connection.execute(
+                "SELECT COUNT(*) FROM hl_capture_runs WHERE captured_at+capture_span_seconds<=?",
+                (cutoff,)).fetchone()[0]
+            result.update(available=False, history=[], capture_count=int(capture_total),
+                          history_total=None, history_truncated=bool(capture_total),
+                          reason="이력 0점 요청(history_limit=0) — 자산을 선택하면 그 자산만 불러옵니다.")
+            return result
+        query = ("SELECT r.*,c.asset,c.payload_json FROM hl_capture_runs r "
+                 "LEFT JOIN hl_consensus c ON c.capture_id=r.capture_id "
+                 "WHERE r.captured_at+r.capture_span_seconds<=?")
+        params: list[Any] = [cutoff]
+        if asset_filter is not None:
+            query += " AND c.asset=?"
+            params.append(asset_filter)
+        rows = connection.execute(query + " ORDER BY r.captured_at,r.capture_id,c.asset", params).fetchall()
         previous = {}
         capture_count = set()
         history = []
@@ -2906,8 +2936,18 @@ def _read_hyperliquid_history(path: Path | None = None, *, now: datetime | None 
                      **{key:payload.get(key) for key in ("long_notional","short_notional","net_notional","notional_long_ratio","wallet_count")}}
             previous[asset] = point
             history.append(point)
+        total = len(history)
+        if row_limit is not None and total > row_limit:
+            # 자르는 것은 **직렬화 대상**이지 계산이 아니다 — same_cohort_as_previous 는 위에서
+            # 전체를 순회하며 이미 정해졌다. 자른 사실은 숨기지 않고 표기한다.
+            history = history[total - row_limit:] if row_limit else []
+            result["history_truncated"] = True
         result.update(available=bool(history),history=history,capture_count=len(capture_count),
-                      reason=None if history else "조회 시각 이전 크립토 포지션 capture 없음")
+                      history_total=total,
+                      reason=None if history else (
+                          f"{asset_filter} 자산의 저장 capture 없음" if asset_filter and not total
+                          else "요청한 이력 점수 0" if row_limit == 0 and total
+                          else "조회 시각 이전 크립토 포지션 capture 없음"))
     except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
         result["reason"] = f"공개 지갑 이력 읽기 실패: {type(exc).__name__}"
     finally:
@@ -6233,9 +6273,13 @@ class CryptoReader:
         """Full monthly reference history, separate from real-time macro releases."""
         return _read_macro_history()
 
-    def hyperliquid_history(self) -> dict[str, Any]:
-        """Read-only historical public-wallet notionals and cohort coverage."""
-        return _read_hyperliquid_history()
+    def hyperliquid_history(self, asset: str | None = None,
+                            limit: int | None = None) -> dict[str, Any]:
+        """Read-only historical public-wallet notionals and cohort coverage.
+
+        ``asset``/``limit`` 없이 부르면 종전과 같은 전량이다(기존 소비자 계약 불변).
+        """
+        return _read_hyperliquid_history(asset=asset, limit=limit)
 
     def briefing_observations(self) -> dict[str, Any]:
         """Macro/public facts at one cutoff; display-only, PIT, and fail-soft."""

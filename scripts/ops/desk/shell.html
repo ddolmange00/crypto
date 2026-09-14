@@ -2700,7 +2700,9 @@ function loadBrief({reuse=false}={}) {
     });
   };
   const sources = [['brief','briefing','/api/briefing'],['markets','markets','/api/markets'],
-    ['llmState','llm','/api/llm/status'],['cohort','cohort','/api/hyperliquid/cohort'],
+    ['llmState','llm','/api/llm/status'],
+    // rows 만 받는다(이력은 선택 자산만 별도로) — 전량은 실측 85,281행 41.37 MB 였다.
+    ['cohort','cohort','/api/hyperliquid/cohort?history_limit=0'],
     ['tradeNow','trade','/api/trade'],['perfNow','perf','/api/perf_series']];
   for (const [key,name] of sources) {
     snapshot.pending.add(name);
@@ -3208,15 +3210,35 @@ async function loadBriefContentDetail(kind) {
   if (curPage==='brief' && state.selected===briefContentKey(row) && $('brief-'+kind)) repaintBriefCollection(kind);
 }
 
-let briefWhalePayload = {}, whaleAsset = '', whaleRange = 7;
+let briefWhalePayload = {}, whaleAsset = '', whaleRange = 7, whaleHistoryPending = null;
+/* 이력은 **선택한 자산만** 서버에서 받는다. 전량 조인(capture 924회 x 자산 155종 = 85,281행)을
+   그대로 받던 구 경로는 실측 41.37 MB · 7.8 s 였고, 화면은 그 중 한 자산의 한 구간만 그렸다. */
+const WHALE_HISTORY_LIMIT = 2000;
+function loadWhaleHistory(asset) {
+  if (!asset || whaleHistoryPending === asset) return;
+  whaleHistoryPending = asset;
+  fetch(`/api/hyperliquid/cohort?asset=${encodeURIComponent(asset)}&history_limit=${WHALE_HISTORY_LIMIT}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(j => {
+      whaleHistoryPending = null;
+      if (!j || j.history_asset !== asset) return;
+      briefWhalePayload = {...briefWhalePayload, history: j.history || [],
+                           history_asset: asset, history_meta: j.history_meta};
+      repaintBriefCollection('whales');
+    })
+    .catch(() => { whaleHistoryPending = null; });
+}
 function renderWhaleExplorer(payload) {
   briefWhalePayload=payload;
   const exposure=row=>isNum(row.long_notional)&&isNum(row.short_notional)?Number(row.long_notional)+Number(row.short_notional):Number.NEGATIVE_INFINITY;
   const rows=(payload.rows || []).filter(row=>!String(row.asset).toLowerCase().startsWith('xyz:')).slice().sort((a,b)=>exposure(b)-exposure(a));
   if(!rows.some(row=>row.asset===whaleAsset))whaleAsset=rows[0]?.asset || '';
+  // 이 자산의 이력이 아직 없으면 받아 온다(첫 응답은 rows 만 온다 — history_limit=0).
+  if(whaleAsset && payload.history_asset !== whaleAsset) loadWhaleHistory(whaleAsset);
   const row=rows.find(r=>r.asset===whaleAsset);
   briefCollections.whales.rows=rows;briefCollections.whales.selected=row?briefContentKey(row):null;
   const all=(payload.history || []).filter(p=>p.asset===whaleAsset).sort((a,b)=>String(a.captured_at).localeCompare(String(b.captured_at)));
+  const historyLoading = payload.history_asset !== whaleAsset;
   const last=all.at(-1),cutoff=last&&whaleRange?Date.parse(last.captured_at)-whaleRange*86400000:null;
   const history=all.filter(p=>!cutoff||Date.parse(p.captured_at)>=cutoff);
   const changed=history.some(p=>p.same_cohort_as_previous===false),partial=history.some(p=>isNum(p.coverage_ratio)&&Number(p.coverage_ratio)<1);
@@ -3226,7 +3248,7 @@ function renderWhaleExplorer(payload) {
     (!row ? `<p class="missing">${esc(payload.reason || '공개 지갑 관측 대기')}</p></div>` : `<div class="macro-values"><div><span>순명목 USD</span><b>${briefNumber(net)}</b></div><div><span>롱 / 숏 USD</span><b>${briefNumber(row.long_notional)} / ${briefNumber(row.short_notional)}</b></div><div><span>롱 명목 비중</span><b>${isNum(row.notional_long_ratio)?num(Number(row.notional_long_ratio)*100,0)+'%':'미수집'}</b></div><div><span>관측 지갑</span><b>${countDisplay(row.wallet_count)}개</b></div></div>` +
     `<div class="whale-split"><section><div class="chart-toolbar"><span>순명목 노출 · USD</span><div>${[[1,'1일'],[7,'7일'],[30,'30일'],[0,'전체']].map(([n,label])=>`<button class="btn mini ${whaleRange===n?'on':''}" aria-pressed="${whaleRange===n}" onclick="setWhaleRange(${n})">${label}</button>`).join('')}</div></div>` +
     historySvg(history,{label:whaleAsset+' 공개 지갑 순명목 변화',key:'net_notional',unit:' USD'}) +
-    (!history.length && payload.history_meta?.reason ? `<p class="missing">${esc(payload.history_meta.reason)}</p>` : '') +
+    (!history.length ? `<p class="missing">${esc(historyLoading ? whaleAsset+' 이력 조회 중' : (payload.history_meta?.reason || '이 구간의 저장 capture 없음'))}</p>` : '') +
     `${changed||partial?`<p class="market-warning">${changed?'모집단 변경 구간 포함 · ':''}${partial?'일부 지갑 수집 실패 · ':''}연속 흐름으로 단정하지 않습니다.</p>`:''}` +
     `<p class="note">${esc(payload.history_meta?.note || '노출 금액에는 가격 변동과 모집단 변화가 반영됩니다. 순명목 증가가 신규 매수 유입을 뜻하지 않습니다.')}</p>` +
     `<details data-fold="whale-history"><summary>관측 이력 · 최근 12회</summary><div class="market-table-scroll"><table><tr><th>시각</th><th>순명목 USD</th><th>수집률</th><th>동일 모집단</th></tr>${history.slice(-12).reverse().map(p=>`<tr><td>${esc(fmtDeskTime(p.captured_at))}</td><td>${briefNumber(p.net_notional)}</td><td>${isNum(p.coverage_ratio)?num(Number(p.coverage_ratio)*100,0)+'%':'미확인'}</td><td>${p.same_cohort_as_previous===true?'동일':p.same_cohort_as_previous===false?'변경':'비교 대기'}</td></tr>`).join('')}</table></div></details></section>` +
@@ -5043,6 +5065,8 @@ function mergeWatchDeep(j) {
   if (j.decision === undefined) j.decision = lastWatchDeep.decision;
   if (j.source_evidence === undefined) j.source_evidence = lastWatchDeep.source_evidence;
   if (j.liquidation_estimate === undefined) j.liquidation_estimate = lastWatchDeep.liquidation_estimate;
+  // 고래 코호트도 deep 묶음에 실려 온다 — core 폴링(12초)이 undefined 로 덮으면 판이 깜빡인다.
+  if (j.whales === undefined) j.whales = lastWatchDeep.whales;
   return j;
 }
 function loadWatchDeep(symbol, force) {
@@ -5055,11 +5079,13 @@ function loadWatchDeep(symbol, force) {
     if (curPage !== 'watch' || curSym !== symbol) return;
     if (lastWatch && lastWatch.symbol === symbol) mergeWatchDeep(lastWatch);
     renderMarketDecision(d.decision, symbol);
+    lastWatchWhales = d.whales || null;
     renderSourceEvidence(d.source_evidence, symbol, d.liquidation_estimate);
   }).catch(error => {
     // 조용히 삼키지 않는다 — 두 판은 자기 payload 의 available=false 경로로 사유를 그린다.
     if (curPage === 'watch' && curSym === symbol) {
       renderMarketDecision({schema:'desk_market_decision.v1',symbol,status:'missing'}, symbol);
+      lastWatchWhales = null;
       renderSourceEvidence({schema:'desk_source_evidence.v1',symbol,available:false,
         reason:'분석 판 조회 실패 — ' + (error && error.message || error),series:[]}, symbol, null);
     }
@@ -5235,12 +5261,13 @@ function renderWatchAi(j) {
     host.innerHTML = `<div class="card t1" style="height:100%"><h3>AI 근거 설명 <span class="note">${esc(j.model || '로컬 AI')} · 읽기 전용</span>
       <button class="btn mini grow" onclick="loadWatchAi(true)">다시 확인</button></h3>
       <div style="font-size:13px;line-height:1.65;padding:2px 0">${esc(j.text || '').replace(/\n/g, '<br>')}</div>
-      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${esc(j.caveat || '')}</div></div>`;
+      <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${esc(j.caveat || '')}${isNum(j.cache_age_s) ? ' · 캐시 ' + num(j.cache_age_s, 0) + '초 전' : ''}</div></div>`;
     return;
   }
+  // warming = 리프레셔가 아직 이 심볼 판을 만들지 않았다는 사실이지 생성 실패가 아니다.
   host.innerHTML = `<div class="card t3" style="height:100%"><h3>AI 근거 설명
     <button class="btn mini grow" onclick="loadWatchAi(true)">재시도</button></h3>
-    <div class="line" style="color:var(--secondary)">${esc((j && j.blank_reason) || '생성 실패')}</div></div>`;
+    <div class="line" style="color:var(--secondary)">${esc((j && (j.blank_reason || j.reason)) || '생성 실패')}</div></div>`;
 }
 function renderWatchAiLoading() {
   const host = $('side-ai');
@@ -5392,6 +5419,10 @@ function renderMarketDecision(payload, symbol) {
 }
 
 let sourceRangeHours=24,lastSourceEvidence=null,selectedSourceHeatmap=null,lastLiquidationEstimate=null;
+/* '고래·계정 변화' 판의 출처는 source_availability 가 아니라 Hyperliquid 공개 지갑 코호트다
+   (브리핑 '고래' 탭과 같은 원장). 서버는 그 자산 행·24시간 이력을 observe deep 묶음의
+   ``whales`` 로 보낸다 — 여기 담아 두고 core 폴링이 덮지 않게 한다(mergeWatchDeep). */
+let lastWatchWhales=null;
 // U5: which metrics the 추정 청산 분포 section may draw. A VENDOR model and this runtime's OWN
 // assumption-conditional estimate are both heatmaps and are NEVER the same claim, so they share the
 // canvas and stay separable by provider, kind and label — never merged into one series.
@@ -5413,7 +5444,10 @@ function setSourceRange(hours) {
   if(lastSourceEvidence)renderSourceEvidence(lastSourceEvidence,lastSourceEvidence.symbol,lastLiquidationEstimate);
 }
 function setSourceHeatmap(seriesId) {
-  if(!lastSourceEvidence?.series?.some(row=>row.series_id===seriesId&&heatmapMetrics.includes(row.identity.metric)))return;
+  // 자체 추정 행은 시리즈 투영 밖(liquidation_estimate payload)에서 세운 것이라 series 배열에
+  // 없다 — 그 id 도 선택 가능한 값으로 인정한다(없으면 선택이 조용히 무시된다).
+  const own=typeof seriesId==='string'&&seriesId.startsWith('liquidation_estimate:');
+  if(!own&&!lastSourceEvidence?.series?.some(row=>row.series_id===seriesId&&heatmapMetrics.includes(row.identity.metric)))return;
   selectedSourceHeatmap=seriesId;
   renderSourceEvidence(lastSourceEvidence,lastSourceEvidence.symbol,lastLiquidationEstimate);
 }
@@ -5451,13 +5485,38 @@ function renderSourceEvidence(payload,symbol,estimate) {
     `<p class="dx-state-note">${data.available?'이 자산의 저장 원천이 없습니다.':'원천 이력을 받지 못했습니다.'} 공급 권한·보존 시작 시각은 실제 수신 기록이 있어야 확인할 수 있습니다.</p>`);
   setIfChanged('watch-source-range',[1,6,24].map(h=>`<button class="btn mini ${sourceRangeHours===h?'onx':''}" aria-pressed="${sourceRangeHours===h}" onclick="setSourceRange(${h})">${h}시간</button>`).join(''));
   const cutoff=Date.parse(data.as_of),empty='<p class="dx-state-note">이 기간의 저장 표본이 없습니다. 미수집을 0으로 표시하지 않습니다.</p>';
-  const group=(title,metrics)=>{
+  /* 판마다 두 사실을 분리해 적는다: (a) 저장 표본이 있는 지표의 스파크라인, (b) 저장소에
+     **시리즈 자체가 0개**인 지표. (b)를 "이 기간의 저장 표본이 없습니다"로 적으면 수집은
+     되는데 이 창에 표본이 없다는 뜻이 되어 거짓이다 — 실측(2026-09-14, source_availability.
+     sqlite3 read-only): exchange_netflow·exchange_reserve·circulating_supply·total_supply·
+     new_supply·whale_entity_count·exchange_whale_ratio 는 시리즈 0 = 수집기가 없다. */
+  const group=(title,metrics,absentNote)=>{
     const entries=series.filter(row=>metrics.includes(row.identity.metric));
-    return `<section><h4>${title}</h4>${entries.map(row=>`<p class="dx-state-note">${esc(sourceMetricNames[row.identity.metric])} · ${esc(row.identity.provider)} · ${esc(row.identity.unit)}</p>`+
-      historySvg(sourceHistory(row,cutoff),{label:sourceMetricNames[row.identity.metric],unit:row.identity.unit,compact:true})+
-      `<p class="dx-state-note">${esc(sourceStatusNames[row.status]||row.status)}${row.history_truncated?' · 최근 360개 관측으로 제한':''}</p>`).join('')||empty}</section>`;
+    const drawn=new Set(entries.map(row=>row.identity.metric));
+    const absent=metrics.filter(m=>!drawn.has(m));
+    const charts=entries.map(row=>`<p class="dx-state-note">${esc(sourceMetricNames[row.identity.metric]||row.identity.metric)} · ${esc(row.identity.provider)} · ${esc(row.identity.unit)}</p>`+
+      historySvg(sourceHistory(row,cutoff),{label:sourceMetricNames[row.identity.metric]||row.identity.metric,unit:row.identity.unit,compact:true})+
+      `<p class="dx-state-note">${esc(sourceStatusNames[row.status]||row.status)}${row.history_truncated?' · 최근 360개 관측으로 제한':''}</p>`).join('');
+    const absentBlock=absent.length?`<p class="dx-state-note">${absent.map(m=>esc(sourceMetricNames[m]||m)).join(' · ')} — ${esc(absentNote||'원천 미수집(수집기 없음)')}</p>`:'';
+    return `<section><h4>${title}</h4>${charts}${absentBlock}${charts||absentBlock?'':empty}</section>`;
   };
   const heat=series.filter(row=>heatmapMetrics.includes(row.identity.metric));
+  /* U10 이후 자체 추정 격자는 시리즈 투영에서 빠진다(desk_data._SOURCE_UNPROJECTED_METRICS —
+     정체성이 매 틱 바뀌어 투영이 무한 작업이었다). 그런데 이 캔버스는 그 시리즈 행을 찾아서만
+     그려서 판이 **항상** 비었다(실측 2026-09-14: liquidation_estimate_v1 시리즈 2,269개는 전부
+     투영 제외, 공급자 모델 liquidation_heatmap_model1 은 시리즈 0). 격자는 서버가 이미
+     ``liquidation_estimate.heatmap{x_axis,y_axis,amounts}`` 로 주므로 그 payload 로 행을 세운다
+     — 새 데이터가 아니라 같은 값의 같은 표현이고, 라벨은 종전대로 '자체 추정'이 먼저 나온다. */
+  const ownEstimate=lastLiquidationEstimate;
+  if(ownEstimate&&ownEstimate.heatmap&&!heat.some(row=>row.identity.metric==='liquidation_estimate_v1'))
+    heat.push({series_id:'liquidation_estimate:'+(ownEstimate.estimate_id||ownEstimate.symbol),
+      status:ownEstimate.status==='estimated'?'current':(ownEstimate.status||'unknown'),
+      recorded_value:ownEstimate.heatmap,
+      metadata:{evidence_kind:'estimate',model_issued_at:ownEstimate.decision_at},
+      identity:{metric:'liquidation_estimate_v1',provider:ownEstimate.provider||'auto_trade',
+        unit:ownEstimate.unit||'quote_notional_usdt',asset:ownEstimate.symbol,venue:null,
+        population:ownEstimate.symbol,period:'scan_tick',
+        method_version:ownEstimate.policy_version||null,population_version:null}});
   const heatRow=heat.find(row=>row.series_id===selectedSourceHeatmap)||heat[0];
   selectedSourceHeatmap=heatRow?.series_id||null;
   // The label must say WHOSE model this is before it says anything else: our own estimate and a
@@ -5467,8 +5526,13 @@ function renderSourceEvidence(payload,symbol,estimate) {
   const heatChoice=heat.length>1?`<label class="dx-state-note">모델 정의 <select aria-label="청산 분포 모델 정의" onchange="setSourceHeatmap(this.value)">${heat.map(row=>`<option value="${esc(row.series_id)}" ${row===heatRow?'selected':''}>${esc(heatLabel(row))}</option>`).join('')}</select></label>`:'';
   setIfChanged('watch-source-charts',`<section><h4>추정 청산 분포</h4>${heatChoice}${heatRow?'<canvas id="watch-source-heatmap" class="dx-heatmap" role="img" aria-label="가정 조건부 추정 청산 분포. 빈 칸은 미관측이며 실제 청산 체결이 아닙니다."></canvas><div class="u8-scale-legend" id="watch-heatmap-scale"></div><p class="dx-state-note" id="watch-heatmap-detail"></p>':empty}<p class="dx-state-note">${heatRow?esc(heatLabel(heatRow))+' · '+esc(heatRow.identity.unit)+' · '+esc(sourceStatusNames[heatRow.status]||heatRow.status):'청산 분포 모델 이력 미확인'}<br>빈 칸=미관측 · 어두운 칸=명시적 0 · 밝기=모델 크기<br>원 좌표 간격 유지 · 칸 합산 없음</p>${liquidationEstimateNote()}</section>`+
     group('파생 포지션·비용',['open_interest_quantity','funding_rate_snapshot','basis_fraction'])+
-    group('거래소·공급 변화',['exchange_netflow','exchange_reserve','circulating_supply','total_supply','new_supply'])+
-    group('고래·계정 변화',['whale_entity_count','exchange_whale_ratio','top_account_long_short_ratio']));
+    group('거래소·공급 변화',['exchange_netflow','exchange_reserve','circulating_supply','total_supply','new_supply'],
+      '원천 미수집(수집기 없음) — R1 연구 항목입니다. 기간 표본 부족이 아니라 이 값을 받아오는 수집기가 아직 없습니다.')+
+    whaleCohortSection()+
+    // 저장소의 메트릭명은 top_position_long_short_ratio 다(실측: top_account_… 시리즈 0개,
+    // top_position_… 5개). 이름이 어긋나 있어서 이 계정 판이 비어 보였다.
+    group('계정 포지션 편향',['top_position_long_short_ratio','global_account_long_short_ratio'],
+      '원천 미수집(수집기 없음) — 기간 표본 부족이 아니라 이 값을 받아오는 수집기가 아직 없습니다.'));
   if(heatRow){
     /* U10: the self-estimate series now carries a SUMMARY (cell count, totals, top cells); its grid
        lives in the estimate store and arrives as liquidation_estimate.heatmap — the same
@@ -5482,6 +5546,39 @@ function renderSourceEvidence(payload,symbol,estimate) {
   }
   restoreFolds($('watch-source-table'));
   restoreFolds($('watch-source-charts'));
+}
+/* 고래·계정 변화 — Hyperliquid 공개 지갑 코호트(observe deep 의 ``whales`` 섹션).
+   값·이름·축만 적는다. "왜 늘었나"는 해석이라 이 판의 일이 아니다(§5 차트 규율). */
+function whaleCohortSection() {
+  const w=lastWatchWhales;
+  const head='<section><h4>고래·계정 변화 <span class="note">공개 지갑 코호트</span></h4>';
+  if(!w||w.schema!=='desk_whale_cohort.v1')
+    return head+'<p class="dx-state-note">공개 지갑 코호트 미수신 — 분석 판(deep)을 아직 받지 못했습니다.</p></section>';
+  const meta=`<p class="dx-state-note">${esc(w.source||'출처 미기재')} · 관측 ${esc(fmtDeskTime(w.captured_at))}`
+    +`${isNum(w.age_seconds)?' · '+num(Number(w.age_seconds)/60,0)+'분 전':''}`
+    +`${w.stale===true?' · 만료(30분 초과)':''}`
+    +` · 수집률 ${isNum(w.coverage_ratio)?num(Number(w.coverage_ratio)*100,0)+'%':'미확인'}`
+    +`${isNum(w.successful_wallets)&&isNum(w.attempted_wallets)?` (${num(w.successful_wallets,0)}/${num(w.attempted_wallets,0)} 지갑)`:''}</p>`;
+  if(!w.available||!w.row)
+    return head+meta+`<p class="dx-state-note">${esc(w.reason||'이 자산의 공개 지갑 포지션 없음')}</p></section>`;
+  const r=w.row;
+  const net=isNum(r.net_notional)?Number(r.net_notional):null;
+  const values=`<div class="macro-values">`
+    +`<div><span>엔티티 수</span><b>${countDisplay(r.entity_count)}</b></div>`
+    +`<div><span>롱 엔티티 비율</span><b>${isNum(r.entity_long_ratio)?num(Number(r.entity_long_ratio)*100,0)+'%':MISSING_DISPLAY}</b></div>`
+    +`<div><span>롱 명목 비중</span><b>${isNum(r.notional_long_ratio)?num(Number(r.notional_long_ratio)*100,0)+'%':MISSING_DISPLAY}</b></div>`
+    +`<div><span>순명목 USD</span><b>${net===null?MISSING_DISPLAY:briefNumber(net)}</b></div>`
+    +`<div><span>롱 / 숏 USD</span><b>${briefNumber(r.long_notional)} / ${briefNumber(r.short_notional)}</b></div>`
+    +`<div><span>상위 1 집중도</span><b>${isNum(r.top1_share)?num(Number(r.top1_share)*100,0)+'%':MISSING_DISPLAY}</b></div></div>`;
+  const points=w.history||[];
+  const changed=points.some(p=>p.same_cohort_as_previous===false);
+  const partial=points.some(p=>isNum(p.coverage_ratio)&&Number(p.coverage_ratio)<1);
+  const chart=points.length
+    ? `<p class="dx-state-note">순명목 노출 · USD · 최근 ${esc(String(w.history_window_hours||24))}시간 ${points.length}점</p>`
+      +historySvg(points,{label:(w.asset||'')+' 공개 지갑 순명목 변화',key:'net_notional',unit:' USD',compact:true})
+      +`${changed||partial?`<p class="dx-state-note">${changed?'모집단 변경 구간 포함 · ':''}${partial?'일부 지갑 수집 실패 · ':''}연속 흐름으로 단정하지 않습니다.</p>`:''}`
+    : `<p class="dx-state-note">${esc(w.history_reason||'이 창의 저장 capture 없음')}</p>`;
+  return head+values+chart+meta+`<p class="dx-state-note">${esc(w.note||'')}</p></section>`;
 }
 function liquidationEstimateNote() {
   // The estimate's own footer: what it is, how many unverified numbers it rests on, and how the
@@ -5714,6 +5811,9 @@ function fillWatchNear(j, lv) {
 }
 function fillWatch(j, silent) {
   renderMarketDecision(j.decision, j.symbol);
+  // renderSourceEvidence 의 인자는 계약(계약 테스트가 이 호출 문자열을 잠근다) — 고래 판은
+  // 모듈 변수로 넘긴다. mergeWatchDeep 이 core 응답에 deep 의 whales 를 이미 얹어 둔다.
+  lastWatchWhales = (j.whales && j.whales.symbol === j.symbol) ? j.whales : null;
   renderSourceEvidence(j.source_evidence,j.symbol,j.liquidation_estimate);
   renderKinetics(j.kinetics, j.symbol);
   const live = j.live || {};
@@ -5965,7 +6065,10 @@ function fillWatch(j, silent) {
     : ` · 구조 미확인${liveStructure.reason ? ' (' + liveStructure.reason + ')' : ''}`;
   const candles = j.candles || [];
   const drawings = j.drawings || [];
-  $('chart-note').textContent = `${TF_KR[curTf]} · 공개봉 실시간 · ${candles.length}봉(기본 시야 ${Math.min(candles.length, WATCH_VISIBLE_BARS)}봉) · 마커 창안 ${inWin}/${markers.length}${structureClock}`;
+  /* D3(2026-09-14): 응답은 데스크 리프레셔가 미리 만들어 둔 판이다. 그 판이 몇 초 전 것인지
+     숨기면 화면이 신선도를 거짓말한다 — 서버가 주는 나이를 그대로 적는다. */
+  const cacheClock = isNum(j.cache_age_s) ? ` · 캐시 ${num(j.cache_age_s, 0)}초 전` : ' · 캐시 나이 미확인';
+  $('chart-note').textContent = `${TF_KR[curTf]} · 공개봉 실시간 · ${candles.length}봉(기본 시야 ${Math.min(candles.length, WATCH_VISIBLE_BARS)}봉) · 마커 창안 ${inWin}/${markers.length}${structureClock}${cacheClock}`;
   // 표시 봉의 출처를 해석 없이 사실로만 적는다 — 봇 저장소면 엔진이 본 그 봉(revision 동일),
   // 저장소를 못 읽었으면 축소된 공개 GET 창이라는 사실과 그 사유.
   const cutoff = j.chart_cutoff || {};

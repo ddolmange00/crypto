@@ -980,12 +980,22 @@ def _liquidation_estimate_read_model_uncached(symbol: str, *, as_of: datetime | 
     cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
     if cutoff.tzinfo is None or cutoff.utcoffset() is None or symbol not in SYMBOLS:
         raise ValueError("liquidation estimate projection requires an allowed symbol and aware cutoff")
+    # 격자를 그리는 화면은 "누가 만든 무슨 단위인가"를 payload 에서 읽어야 한다 — 시리즈 투영이
+    # 이 메트릭을 제외하기 때문에(``_SOURCE_UNPROJECTED_METRICS``) identity 를 거기서 못 받는다.
+    # 문자열을 화면에 다시 적으면 이원화라, 봇이 쓰는 상수 그대로 싣는다.
+    from auto_trade.market_data.liquidation_estimate import (
+        LIQUIDATION_ESTIMATE_PROVIDER,
+        LIQUIDATION_ESTIMATE_UNIT,
+    )
+
     result = {
         "schema": "desk_liquidation_estimate.v1", "symbol": symbol, "as_of": cutoff.isoformat(),
         "available": False, "reason": "liquidation_estimate_history_not_recorded",
         "status": None, "estimate_reason": None, "decision_at": None, "mark": None,
         "cell_count": 0, "total_expected_notional": None,
         "estimate_id": None, "heatmap": None,
+        "provider": LIQUIDATION_ESTIMATE_PROVIDER, "unit": LIQUIDATION_ESTIMATE_UNIT,
+        "policy_version": None,
         "assumptions": [], "assumption_count": 0, "assumption_families": [],
         "evaluations": [], "evaluation_summary": [],
         "not_a_ledger": "추정치입니다. 실제 청산 원장이 아니며 공급자 모델도 아닙니다.",
@@ -1011,6 +1021,10 @@ def _liquidation_estimate_read_model_uncached(symbol: str, *, as_of: datetime | 
             "mark": latest["mark"], "cell_count": latest["cell_count"],
             "total_expected_notional": latest["total_expected_notional"],
             "estimate_id": latest["estimate_id"],
+            # 어느 추정기 판이 만든 면인지 — 화면 라벨(자체 추정 · provider · method_version)이
+            # 이 값을 그대로 인용한다. 버전이 다르면 다른 주장이다(v1 면과 v2 면은 같은 시리즈가
+            # 아니다 — LIQUIDATION_ESTIMATE_POLICY_VERSION 주석).
+            "policy_version": latest["policy_version"],
             # U10 item 2: the grid, from its SSOT, keyed by the same ``estimate_id`` the
             # source-availability summary series references. ``None`` when the surface is a
             # refusal (no cells) — a blank, never a dark zero.
@@ -3904,6 +3918,10 @@ def _display_window_bars(tf: str) -> int:
 #: 여유라서 정책 지평에 섞지 않고 여기서 더한다. 엔진 쪽 등가물 = ``CLOSED_BAR_FETCH_MARGIN``(5).
 _DISPLAY_WINDOW_MARGIN_BARS = 5
 _CHART_TFS = {tf: _display_window_bars(tf) for tf in ("1m", "3m", "5m", "15m", "1h", "4h")}
+#: 표시 TF 집합의 공개 projection. ``observe_extras`` 가 쓰는 정규화 집합과 **같은 한 곳**에서
+#: 나온다 — 데스크 리프레셔가 캐시 key 를 만들 때 같은 정규화를 해야 하는데, 그 목록을 저쪽에
+#: 다시 적으면 그 순간 이원화다(한쪽만 TF 를 늘리면 key 가 갈린다).
+CHART_TFS = tuple(_CHART_TFS)
 _INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000,
                 "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
 _LIVE_KLINE_TTL_S = 12.0  # 관찰탭 poll 주기와 맞춰 forming progress/RSI/taker preview를 갱신
@@ -6181,19 +6199,86 @@ def observe_deep_sections(symbol: str) -> dict:
                                 "available": False, "reason": reason, "series": []},
             "liquidation_estimate": {"schema": "desk_liquidation_estimate.v1", "symbol": symbol,
                                      "available": False, "reason": reason},
+            "whales": {"schema": "desk_whale_cohort.v1", "symbol": symbol,
+                       "asset": symbol[:-4] if symbol.endswith("USDT") else symbol,
+                       "available": False, "reason": reason, "row": None, "history": []},
         }
     return dict(value)
 
 
 def _observe_deep_sections_uncached(symbol: str) -> dict:
-    """묶음의 실제 조립 — 세 판이 **같은 cutoff** 를 쓴다(격자 시각 이원화 금지)."""
+    """묶음의 실제 조립 — 네 판이 **같은 cutoff** 를 쓴다(격자 시각 이원화 금지)."""
     decision = market_decision_read_model(symbol)
     cutoff = datetime.fromisoformat(decision["queried_at"])
     # U5: the surface's grid rides the source-evidence series above; this carries the assumption
     # list and the sealed-surface scorecard the series cannot hold.
     return {"decision": decision,
             "source_evidence": source_evidence_read_model(symbol, as_of=cutoff),
-            "liquidation_estimate": liquidation_estimate_read_model(symbol, as_of=cutoff)}
+            "liquidation_estimate": liquidation_estimate_read_model(symbol, as_of=cutoff),
+            "whales": whale_cohort_read_model(symbol, as_of=cutoff)}
+
+
+#: 관찰 화면 '고래·계정 변화' 판이 보는 창과 점수 상한. 공개 지갑 capture 는 실측 ~30분 주기라
+#: 24시간이면 관측점 ~48개다(상한 120 = 여유 2.5배).
+_WHALE_HISTORY_WINDOW_HOURS = 24
+_WHALE_HISTORY_POINTS = 120
+
+
+def whale_cohort_read_model(symbol: str, *, as_of: datetime | None = None) -> dict:
+    """이 심볼 자산의 공개 지갑(고래) 코호트 — 브리핑 '고래' 탭과 **같은 원장·같은 리더**.
+
+    실측(2026-09-14): 관찰 화면의 '고래·계정 변화' 판은 ``source_availability`` 의
+    ``whale_entity_count``/``exchange_whale_ratio`` 시리즈를 찾고 있었는데 그 두 메트릭은 저장소에
+    시리즈 **0개**다(수집기가 없다). 대표님이 브리핑에서 보시는 고래 수치는 Hyperliquid 공개 지갑
+    코호트(``hyperliquid_observations.sqlite3``)에서 오므로, 그 원장을 이 판이 직접 인용한다.
+    재계산 0 — reader 가 이미 만든 행을 자산 하나로 좁혀 옮길 뿐이다.
+    """
+    from dashboard.crypto_reader import _read_hyperliquid_cohort, _read_hyperliquid_history
+
+    cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
+    if cutoff.tzinfo is None or cutoff.utcoffset() is None or symbol not in SYMBOLS:
+        raise ValueError("whale cohort projection requires an allowed symbol and aware cutoff")
+    asset = symbol[:-4] if symbol.endswith("USDT") and len(symbol) > 4 else symbol
+    result = {
+        "schema": "desk_whale_cohort.v1", "symbol": symbol, "asset": asset,
+        "as_of": cutoff.isoformat(), "available": False, "reason": None,
+        "source": None, "captured_at": None, "age_seconds": None, "stale": None,
+        "coverage_ratio": None, "attempted_wallets": None, "successful_wallets": None,
+        "row": None, "history": [], "history_points": 0,
+        "history_window_hours": _WHALE_HISTORY_WINDOW_HOURS,
+        "observational_only": True,
+        "note": "공개 지갑 모집단의 관측 명목이며 자금 유입·매수량이 아닙니다"
+                "(가격·모집단·수집범위 변화가 함께 반영됩니다).",
+    }
+    cohort = _read_hyperliquid_cohort(cutoff)
+    result.update({key: cohort.get(key) for key in (
+        "source", "captured_at", "age_seconds", "stale", "coverage_ratio",
+        "attempted_wallets", "successful_wallets")})
+    row = next((item for item in (cohort.get("rows") or [])
+                if str(item.get("asset")) == asset), None)
+    if row is None:
+        result["reason"] = cohort.get("reason") or (
+            f"최신 capture 에 {asset} 자산의 공개 지갑 포지션이 없습니다"
+            f"(관측 자산 {len(cohort.get('rows') or [])}종).")
+        return result
+    result["row"] = row
+    history = _read_hyperliquid_history(now=cutoff, asset=asset, limit=_WHALE_HISTORY_POINTS)
+    floor = cutoff - timedelta(hours=_WHALE_HISTORY_WINDOW_HOURS)
+    points = []
+    for point in history.get("history") or []:
+        try:
+            observed = datetime.fromisoformat(str(point.get("captured_at")))
+        except (TypeError, ValueError):
+            continue
+        if observed >= floor:
+            points.append(point)
+    result["history"] = points
+    result["history_points"] = len(points)
+    result["history_reason"] = None if points else (
+        history.get("reason") or f"{_WHALE_HISTORY_WINDOW_HOURS}시간 창 안에 저장 capture 없음"
+        f"(전체 저장 {history.get('history_total')}점).")
+    result["available"] = True
+    return result
 
 
 _LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"
@@ -8347,7 +8432,7 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
                       "blank_reason": "생성 실패(캐시 미적중)"}
 
 
-__all__ = ["SYMBOLS", "build_reader", "direction_ai", "direction_panel", "llm_context",
+__all__ = ["CHART_TFS", "SYMBOLS", "build_reader", "direction_ai", "direction_panel", "llm_context",
            "llm_context_cached", "manage_decision_mix", "markets_payload",
            "observe_payload", "perf_series"]
 

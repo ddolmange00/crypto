@@ -125,8 +125,13 @@ _CAPTURE_LAST: dict = {}
 _CAPTURE_LAST_LOCK = threading.Lock()
 
 
-def _capture_desk_response(path: str, payload: dict) -> dict:
-    """Archive selected data GETs, after assembly, without changing existing fields."""
+def _capture_desk_response(path: str, payload: dict, *, skip_reason: str | None = None) -> dict:
+    """Archive selected data GETs, after assembly, without changing existing fields.
+
+    ``skip_reason`` = 기록하지 않기로 이미 정한 호출(D3 리프레셔가 화면이 받아가지 않은 판을
+    만들었을 때). scope 계산은 여기 한 곳뿐이므로 그 좌표를 그대로 써서 ``capture_skipped`` 로
+    돌려준다 — 호출부가 scope 문자열을 다시 조립하면 그 순간 좌표가 갈린다.
+    """
     from dashboard.desk_interpretation import capture_response
 
     parsed = urllib.parse.urlsplit(path)
@@ -178,6 +183,11 @@ def _capture_desk_response(path: str, payload: dict) -> dict:
     source_ref = parsed.path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
     scope_params = {key: value for key, value in params.items() if key != "as_of"}
     scope = panel + (":" + ":".join(scope_params[key] for key in sorted(scope_params)) if scope_params else "")
+    if skip_reason is not None:
+        from dashboard.desk_interpretation import capture_skipped
+
+        return capture_skipped(payload, reason=skip_reason,
+                               db_path=_interpretation_db_path(), scope=scope)
     interval = _CAPTURE_MIN_INTERVAL_S.get(panel)
     if interval is not None:
         now = time.monotonic()
@@ -426,6 +436,10 @@ _CACHE_KEY_LOCKS: dict = {}
 #: How long a non-waiting caller will hold still for a producer that is already running before it
 #: gives up and answers from what it has. Small enough that a liveness probe cannot time out on it.
 _CACHE_NOWAIT_GRACE_SECONDS = 0.05
+#: ``/api/hyperliquid/cohort`` 이 이력 없이 부를 때 싣는 최근 관측점 수와 그 상한. 기본값은
+#: 고래 탐색기의 첫 페인트가 쓸 만큼이면서 응답이 MB 대로 부풀지 않는 선이다(1점 ≈ 250 B).
+_COHORT_HISTORY_LIMIT_DEFAULT = 2000
+_COHORT_HISTORY_LIMIT_MAX = 20000
 #: 이 시간을 넘은 ``/api/observe`` 요청은 단계별 벽시계를 부팅 로그에 한 줄로 남긴다. 화면의
 #: 폴링 주기(12 s)와 클라이언트 타임아웃(20 s) 사이에서 어느 리더가 느려졌는지 사후에 짚기 위한
 #: 최소 계측이다 — 정상 응답에는 아무것도 남기지 않는다.
@@ -733,6 +747,17 @@ def _cache_reason(key: str) -> str | None:
     """key 의 마지막 producer 실패 사유(성공 시 None)."""
     with _CACHE_LOCK:
         return _CACHE_REASONS.get(key)
+
+
+def _cache_peek(key: str):
+    """캐시에 **이미 있는** 값만 준다 — producer 를 돌리지도, 락을 잡지도 않는다.
+
+    ``_cached(wait=False)`` 는 락이 비어 있으면 그 자리에서 producer 를 돌린다(= 콜드 첫 요청이
+    수 초). LIVENESS 경로는 그것조차 해서는 안 되므로 이 조회를 쓴다.
+    """
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+    return None if hit is None else hit[1]
 
 
 def _section(key: str, producer) -> dict:
@@ -1798,8 +1823,12 @@ class DeskHandler(BaseHTTPRequestHandler):
         # "진짜 데스크"임을 확인한다(타 프로세스 점유 시 스푸핑 창 방지).
         self.send_header("X-Crypto-Desk-Server", "1")
 
-    def _json(self, code: int, payload: dict, phases=None) -> None:
+    def _json(self, code: int, payload: dict, phases=None, *, captured: bool = False) -> None:
         """응답 1건. ``phases`` 를 주면 **응답 만들기 이후 구간까지** 계측된다.
+
+        ``captured=True`` = 이 payload 는 리프레셔가 조립할 때 이미 아카이브를 거쳤다
+        (``_prerender_capture``). 서빙할 때마다 같은 payload 를 다시 기록하면 증거가 늘지
+        않으면서 요청 경로에 1 MB sqlite 쓰기만 되돌아온다 — D3 가 없앤 바로 그 비용이다.
 
         D2 2차(2026-09-14): 이 세 단계가 계측 밖이었다 — 아카이브 기록(``_capture_desk_response``
         는 200 GET 마다 payload 전량을 sqlite 에 쓰고 되읽는다), 직렬화, 소켓 쓰기. 관찰 응답이
@@ -1807,7 +1836,7 @@ class DeskHandler(BaseHTTPRequestHandler):
         계측은 ``self._json`` 을 부르기 **전에** total 을 끊어서 그 사실을 볼 수 없었다.
         """
         phase = _desk_data_module().observe_phase
-        if code == 200 and self.command == "GET":
+        if code == 200 and self.command == "GET" and not captured:
             payload = phase(phases, "archive_capture",
                             lambda: _capture_desk_response(self.path, payload))
         # D2(2026-09-14): 구분자 공백을 뺀다 — 같은 JSON, 실측 10.4 % 작은 바디
@@ -1949,14 +1978,19 @@ class DeskHandler(BaseHTTPRequestHandler):
             # LLM 컨텍스트 단일 표면 — "지금 상태 + 최근 판정 + 그 근거"를 스키마 버전·토큰
             # 예산과 함께 한 번에 준다(§2-D L1). 읽기 전용이고 조립 SSOT 는 desk_data.llm_context
             # 하나뿐이다 — 인프로세스 소비자(로컬 LLM 스크립트)는 같은 함수를 직접 부른다.
-            import desk_data
+            # D3: 조립은 리프레셔가 한다. 여기서는 publish 된 판 조회만 — 기본 예산(None)은
+            # 고정 집합이고, 예산을 지정한 요청은 다음 바퀴 대상으로 등록된다.
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             raw_budget = (query.get("token_budget") or [None])[0]
-            payload = _cached(
-                f"api_context:{raw_budget}",
-                lambda: desk_data.llm_context(_reader(), token_budget=raw_budget),
-            )
-            self._json(200, payload or _unavailable(f"api_context:{raw_budget}"))
+            key = _context_key(raw_budget)
+            payload, age = _prerender_or_build(key, lambda: _build_context(raw_budget))
+            if payload is None:
+                _prerender_demand(key, "context", (raw_budget,))
+                self._json(200, _warming(key, {}))
+                return
+            if raw_budget is not None:
+                _prerender_demand(key, "context", (raw_budget,), wake=False)
+            self._json(200, {**payload, "cache_age_s": age})
             return
         if self.path == "/api/graduation":
             # 셀 졸업 승인 큐(read) — 봇 proof lane 의 제안을 quoted 로 표시(재유도 0).
@@ -1972,112 +2006,110 @@ class DeskHandler(BaseHTTPRequestHandler):
                 history, (payload.get("macro_releases") or {}).get("rows") or [])}
             self._json(200, payload)
             return
-        if self.path == "/api/hyperliquid/cohort":
+        if urllib.parse.urlsplit(self.path).path == "/api/hyperliquid/cohort":
+            # D3(2026-09-14): 이 응답이 실측 **41.37 MB · 7.8 s** 였다 — 이력 조인 전량
+            # (capture 924회 × 자산 155종 = 85,281행)을 직렬화했는데 화면은 한 번에 **한 자산의
+            # 최근 구간**만 그린다. 자르는 자리는 서버다: ``?asset=`` 은 SQL 로 좁히고,
+            # ``?history_limit=`` 은 최근 N점만 남긴다(0 = 이력 없이 rows 만).
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            raw_asset = (query.get("asset") or [""])[0].strip()[:32]
+            asset = raw_asset if raw_asset and raw_asset.replace(":", "").isalnum() else None
+            raw_limit = (query.get("history_limit") or [""])[0].strip()
+            history_limit = _COHORT_HISTORY_LIMIT_DEFAULT
+            if raw_limit.isascii() and raw_limit.isdecimal():
+                history_limit = min(int(raw_limit), _COHORT_HISTORY_LIMIT_MAX)
             payload = _cached("hyperliquid_cohort", _reader().hyperliquid_cohort)
             payload = payload or _unavailable("hyperliquid_cohort")
-            history = _cached("hyperliquid_history", lambda: _reader().hyperliquid_history()) or _unavailable("hyperliquid_history")
+            history_key = f"hyperliquid_history:{asset or '*'}:{history_limit}"
+            history = _cached(history_key, lambda: _reader().hyperliquid_history(
+                asset=asset, limit=history_limit)) or _unavailable(history_key)
             self._json(200, {**payload, **_lane_freshness("hyperliquid-cohort"),
                              "history": history.get("history") or [],
+                             "history_asset": asset,
                              "history_meta": {key: value for key, value in history.items() if key != "history"}})
             return
         if self.path.startswith("/api/observe/ai"):
-            # AI 방향성 판독 — LLM 생성이 수십 초라 페이지 로딩과 분리(UI 가 비동기로 채움)
+            # AI 방향성 판독 — 리프레셔가 미리 만들어 둔 판을 **읽기만** 한다. 생성(로컬 ollama,
+            # 최대 90 s)은 백그라운드에서만 일어난다(대표님 2026-09-14: "캐시 쌓아두고 그냥
+            # 화면에 띄우면 되지 않나").
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0].upper()
-            panel = desk_data.direction_panel(symbol)
-            # ``direction_ai`` 가 extras 에서 읽는 것은 ``direction`` 과 ``plan`` 둘뿐이다
-            # (desk_data.direction_ai) — 분석 판 3개(646 KB·실측 3.7 s)를 만들어 버리던 자리라
-            # deep 을 끈다. 같은 조립·같은 캐시키, 안 쓰는 섹션만 빠진다.
-            extras = desk_data.observe_extras(symbol, _reader(), "15m", False)
-            self._json(200, desk_data.direction_ai(symbol, panel, extras))
+            resolved = symbol if symbol in desk_data.SYMBOLS else "BTCUSDT"
+            key = _observe_ai_key(resolved)
+            payload, age = _prerender_or_build(key, lambda: _build_observe_ai(resolved))
+            if payload is None:
+                self._json(200, _warming(key, {"symbol": resolved}))
+                return
+            self._json(200, {**payload, "symbol": resolved, "cache_age_s": age})
             return
         if self.path.startswith("/api/observe"):
+            # D3(2026-09-14): 이 핸들러는 **계산하지 않는다.** 조립은 전부 리프레셔가 미리 하고
+            # 여기서는 publish 된 판을 조회해 나이(``cache_age_s``)와 함께 내보낸다. 아직 만들지
+            # 않은 판은 기다리지 않고 즉시 ``warming`` 200 이다 — 줄을 서면 응답이 클라이언트
+            # 타임아웃(shell.html deskFetch = 20,000 ms)을 넘겨 **빈 화면**이 된다.
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0]
-            tf = (query.get("tf") or ["15m"])[0]
+            tf = (query.get("tf") or [_REFRESH_DEFAULT_TF])[0]
             # D2(2026-09-14): ``sections`` = 첫 화면 지연 대 응답 크기의 유일한 다이얼.
             #   core — 차트·구조·방향(첫 페인트가 기다리는 것만)
             #   deep — 분석 판 3개(decision·source_evidence·liquidation_estimate, 실측 646 KB)
             #   all  — 기본값(구 계약 그대로: 외부 소비자·테스트가 깨지지 않는다)
             sections = (query.get("sections") or ["all"])[0].lower()
             resolved = symbol if symbol in desk_data.SYMBOLS else "BTCUSDT"
+            # TF 정규화 SSOT 는 desk_data 한 곳이다(여기 목록을 다시 적으면 캐시 key 가 갈린다).
+            tf = tf if tf in desk_data.CHART_TFS else _REFRESH_DEFAULT_TF
             if sections == "deep":
-                deep_phases: list = []
-                deep_started = time.monotonic()
-                deep_payload = desk_data.observe_phase(
-                    deep_phases, "deep", lambda: desk_data.observe_deep_sections(resolved))
-                self._json(200, {"symbol": resolved, "sections": "deep",
-                                 "cache_age_s": desk_data.cache_age_s(f"observe-deep:v1:{resolved}"),
-                                 **deep_payload}, deep_phases)
-                deep_elapsed = time.monotonic() - deep_started
-                if deep_elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
-                    _append_boot_log(
-                        f"slow observe {resolved} sections=deep total={round(deep_elapsed, 2)}s — "
-                        + desk_data.observe_phase_line(deep_phases, deep_elapsed)
-                    )
+                deep_key = _observe_deep_key(resolved)
+                deep, deep_age = _prerender_or_build(
+                    deep_key, lambda: _build_observe_deep(resolved))
+                if deep is None:
+                    # warming 은 이 화면의 증거가 아니다 — 아카이브하지 않는다(요청 경로 쓰기 0).
+                    self._json(200, _warming(deep_key,
+                                             {"symbol": resolved, "sections": "deep"}),
+                               captured=True)
+                    return
+                self._json(200, {**deep, "cache_age_s": deep_age}, captured=True)
                 return
-            warming = _observe_warming(resolved)
-            if warming is not None:
-                # 예열이 아직 이 심볼에 도달하지 않았다. 여기서 줄을 서면 응답이 클라이언트
-                # 타임아웃(shell.html deskFetch = 20,000 ms)을 넘겨 **빈 화면**이 된다 —
-                # 2026-09-14 대표님이 본 그 화면이다. 사유를 실어 즉시 돌려주고, 화면의 12초
-                # 폴링이 예열 완료 직후 같은 경로로 다시 받는다.
-                self._json(200, warming)
+            core_key = _observe_core_key(resolved, tf)
+            core, core_age = _prerender_or_build(
+                core_key, lambda: _build_observe_core(resolved, tf))
+            if core is None:
+                if tf != _REFRESH_DEFAULT_TF:
+                    # 고정 집합(첫 화면 TF) 밖이다. 다음 바퀴 대상으로 등록하고 깨운다 —
+                    # 등록하지 않으면 TF 를 바꾼 화면이 영영 warming 이다.
+                    _prerender_demand(core_key, "observe_core", (resolved, tf))
+                self._json(200, _warming(core_key, {"symbol": resolved, "sections": sections}),
+                           captured=True)
                 return
-            # D2 2차(2026-09-14): 아래 목록은 이 핸들러가 하는 일 **전부**를 겹치지 않게 덮는다.
-            # 1차 계측은 observe_extras 안쪽 몇 개만 재고 reader·order_book·market_view·
-            # 아카이브·직렬화·소켓 쓰기를 비워둬서, 라이브 실측에서 total 31.0 s 중 18 s 가
-            # 이름 없이 남았다. 로그 끝의 ``residual`` 이 그 잔차를 산술로 드러낸다 — 0 에
-            # 수렴하지 않으면 아직 안 덮은 작업이 있다는 뜻이다.
-            phases: list = []
-            started = time.monotonic()
-            reader = desk_data.observe_phase(phases, "reader", _reader)
-            payload = desk_data.observe_phase(
-                phases, "observe_payload", lambda: desk_data.observe_payload(symbol))
-            # extras 는 한 덩어리로 재고(형제 phase 와 겹치지 않게), 안쪽 분해는 별도 목록에
-            # 담아 ``extras:`` 접두로 같은 줄에 싣는다 — 두 층을 더하면 이중 계상이 된다.
-            extras_phases: list = []
-            extras_started = time.monotonic()
-            extras = desk_data.observe_extras(payload["symbol"], reader, tf,
-                                              sections != "core", extras_phases)
-            extras_elapsed = time.monotonic() - extras_started
-            phases.append(("extras", extras_elapsed))
-            payload.update(extras)
-            payload["sections"] = sections
-            payload["cache_age_s"] = desk_data.observe_phase(
-                phases, "cache_age",
-                lambda: desk_data.cache_age_s(f"observe-deep:v1:{payload['symbol']}")
-                if sections != "core" else None)
-            # 2026-09-05 캠페인 3차 표면화 — 심볼의 ±10bp 호가 불균형(로컬 호가북) + 시장관 멤버십.
-            payload["order_book"] = desk_data.observe_phase(phases, "order_book", lambda: _section(
-                f"order_book:{payload['symbol']}",
-                lambda: desk_data.order_book_payload(payload["symbol"]),
-            ))
-            payload["market_view"] = desk_data.observe_phase(phases, "market_view", lambda: _section(
-                f"market_view_symbol:{payload['symbol']}",
-                lambda: desk_data.market_view_for_symbol(payload["symbol"]),
-            ))
-            # 호가 사다리(데스크 직접 공개 GET, 5초 캐시는 desk_data 소유) — 실패도 사유로 도달.
+            if tf != _REFRESH_DEFAULT_TF:
+                _prerender_demand(core_key, "observe_core", (resolved, tf), wake=False)
+            if sections == "core":
+                self._json(200, {**core, "cache_age_s": core_age}, captured=True)
+                return
+            # ``all`` = 캐시된 두 판의 **조합만** 한다(재계산 0). 증거 좌표는 core·deep 각자의
+            # 것이라 여기서 떼어내고, 합친 판은 종전대로 ``_json`` 이 자기 scope 로 기록한다.
+            deep_key = _observe_deep_key(resolved)
+            deep_fail = None
             try:
-                payload["depth_ladder"] = desk_data.observe_phase(
-                    phases, "depth_ladder",
-                    lambda: desk_data.depth_ladder_payload(payload["symbol"]))
-            except Exception as exc:  # noqa: BLE001
-                payload["depth_ladder"] = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
-            self._json(200, payload, phases)
-            elapsed = time.monotonic() - started
-            if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
-                # 어느 리더가 몇 초인지 로그 한 줄로 남긴다 — 예열의 ``_warm`` 과 같은 표기라
-                # 부팅 로그에서 예열 단계와 요청 단계를 나란히 읽을 수 있다.
-                _append_boot_log(
-                    f"slow observe {payload['symbol']}/{tf} sections={sections} "
-                    f"total={round(elapsed, 2)}s — "
-                    + desk_data.observe_phase_line(phases, elapsed)
-                    + " | extras: "
-                    + desk_data.observe_phase_line(extras_phases, extras_elapsed, prefix="extras:")
-                )
+                deep, deep_age = _prerender_or_build(
+                    deep_key, lambda: _build_observe_deep(resolved))
+            except Exception as exc:  # noqa: BLE001 — 분석 판 실패가 가격·구조·방향을 지우지 않는다
+                deep, deep_age, deep_fail = None, None, f"{type(exc).__name__}: {exc}"
+            evidence_keys = ("desk_evidence", "desk_interpretation")
+            merged = {k: v for k, v in core.items() if k not in evidence_keys}
+            if deep is not None:
+                merged.update({k: v for k, v in deep.items()
+                               if k not in evidence_keys
+                               and k not in ("symbol", "sections", "cache_age_s",
+                                             "deep_cache_age_s")})
+            merged["sections"] = "all"
+            merged["deep_cache_age_s"] = None if deep is None else deep.get("deep_cache_age_s")
+            merged["deep_reason"] = None if deep is not None else (
+                deep_fail or f"분석 판 예열 대기(warming) — {deep_key}")
+            merged["cache_age_s"] = core_age if deep_age is None else max(core_age, deep_age)
+            self._json(200, merged)
             return
         if self.path == "/api/replay/setup":
             # 백테스트 준비 화면 재료 — 데이터셋 목록 + 전략(무기) 목록·해설
@@ -2148,44 +2180,14 @@ class DeskHandler(BaseHTTPRequestHandler):
             self._json(200, payload or _unavailable("perf_series"))
             return
         if self.path == "/api/status":
-            from scripts.ops import desk_data
-            # LIVENESS: never queue behind a producer (see ``_cached``). ``data_ok=False`` plus
-            # ``data_reason`` is an honest "I could not read it right now", which is what the
-            # orchestrator's keepalive needs — an answer, not a wait.
-            admin = _fetch_v3_admin(wait=False)
-            kill_active, positions, bot_alive = (
-                (None, None, None) if admin is None else _extract(admin)
-            )
-            kill = ((admin or {}).get("kill") or {})
-            today = (((admin or {}).get("liveness") or {}).get("today") or {})
-            self._json(200, {
-                "data_ok": admin is not None,
-                # 왜 못 읽었는지(생성 중 / 실패 / 이전 값 나이)를 같이 싣는다 — data_ok=False 가
-                # "봇이 죽었다"로 읽히면 안 된다.
-                "data_reason": None if admin is not None else _cache_reason("v3_admin"),
-                "bot_alive": bot_alive,
-                # 자동매매 토글 = 봇 수명주기의 SSOT. bot_alive 와 별개로 보고한다:
-                # ON 인데 bot_alive=False 는 "복원 대상"(다음 ensure 가 되살린다)이지 정상이 아니고,
-                # OFF 인데 bot_alive=True 는 "토글 밖에서 수동 기동된 봇"이다(앱 종료는 건드리지 않음). 둘을 한 값으로 접으면
-                # 그 두 상태가 화면에서 사라진다.
-                "autotrade_enabled": autotrade_enabled(),
-                "kill_active": kill_active,
-                "kill_reason": kill.get("kill_reason"),
-                "kill_tripped_at": kill.get("kill_tripped_at"),
-                "open_positions": positions,
-                # 화면 심볼 목록은 실행 유니버스 SSOT(infra/config.py CORE_SYMBOLS)의 projection.
-                "universe": list(desk_data.SYMBOLS),
-                # 모드 배너용 — 페이지마다 /api/trade 를 안 불러도 오늘 산출·KILL 맥락 표시
-                "today": {
-                    "kst_date": today.get("kst_date"),
-                    "gate_decisions": today.get("gate_decisions"),
-                    "fills": today.get("fills"),
-                    "manage_decisions": today.get("manage_decisions"),
-                },
-                "as_of": __import__("datetime").datetime.now(
-                    __import__("datetime").timezone.utc
-                ).isoformat(),
-            })
+            # D3: 리프레셔가 바퀴마다(심볼 단계마다) 다시 만들어 둔 판을 조회한다.
+            # 아직 없으면 **warming 을 내지 않는다** — 이 경로는 orchestrator keepalive 이자
+            # 화면의 유니버스·KILL 칩 공급원이라 항상 shape 을 갖춘 답이 필요하다. 그 폴백은
+            # LIVENESS 계약 그대로 producer 를 기다리지 않는 ``wait=False`` 조립이다.
+            payload, age = _prerender_get(_STATUS_KEY)
+            if payload is None:
+                payload, age = _build_status(peek=True), None
+            self._json(200, {**payload, "cache_age_s": age})
             return
         if urllib.parse.urlparse(self.path).path == "/api/trade/journal":
             from scripts.ops import desk_data
@@ -2509,123 +2511,404 @@ def _desk_owns_port(port: int, *, timeout: float = 3.0) -> bool:
         return False
 
 
-#: Warm-up 완료 신호. 알림 폴러가 첫 admin 조회 전에 여기서 기다린다.
+#: 리프레셔 첫 바퀴 완료 신호. 알림 폴러가 첫 admin 조회 전에 여기서 기다린다.
 _WARMUP_DONE = threading.Event()
 #: 그 대기의 상한 — 예열이 실패하거나 오래 끌어도 kill/포지션 감시가 영구히 멈추면 안 된다.
 _WARMUP_WAIT_SECONDS = 180.0
-#: 화면이 당장 안 보는 나머지 심볼 사이의 양보 간격 (봇 디스크 레인 보호).
+#: 심볼 사이의 양보 간격 (봇 디스크 레인 보호 — 한 번에 하나, 병렬 금지).
 _WARMUP_SYMBOL_GAP_SECONDS = 2.0
 
 
 def _warm(label: str, producer) -> str:
-    """예열 한 단계. 실패는 삼키되 **사유와 함께** 부팅 로그에 남는다(조용한 폴백 금지)."""
+    """리프레셔 한 단계. 실패는 삼키되 **사유와 함께** 부팅 로그에 남는다(조용한 폴백 금지)."""
     started = time.monotonic()
     try:
         producer()
         detail = "ok"
-    except Exception as exc:  # noqa: BLE001 — 한 단계의 실패가 나머지 예열을 끝내지 않는다
+    except Exception as exc:  # noqa: BLE001 — 한 단계의 실패가 나머지 바퀴를 끝내지 않는다
         detail = f"{type(exc).__name__}: {exc}"[:200]
     return f"{label}={round(time.monotonic() - started, 2)}s({detail})"
 
 
-#: 예열이 **착수한** 관찰 심볼(진행 중 포함). 여기 없는 심볼의 요청은 예열 뒤에 줄을 서는 대신
-#: "warming" 으로 즉시 돌아간다 — 줄서기가 20초 클라이언트 타임아웃을 넘겨 빈 화면을 만들었다.
-#: 착수 시점에 넣기 때문에 진행 중인 심볼의 요청은 같은 key 의 single-flight 에 합류한다(= 그
-#: 계산이 끝나는 즉시 실제 값을 받는다).
-_WARMUP_OBSERVE_STARTED: set[str] = set()
+# ────────────────────────────────────────────────────────────────────────────────
+# D3(2026-09-14) 단일 백그라운드 리프레셔 — 첫 화면 응답을 **미리 만들어 둔다**
+#
+# 대표님 지시: "LLM 해석은 30분마다 하는 건데 그거 캐시 쌓아두고 그냥 화면에 띄우면 되지
+# 않나. 화면은 데이터 불러오게만 하면 된다."
+#
+# 실측(2026-09-14): ``/api/observe`` 는 캐시가 있으면 0.1~0.2 s, 없으면(부팅·TTL 만료)
+# **요청 경로에서 직접 조립**해 14~90 s 가 걸렸고, shell 의 20 s 클라이언트 타임아웃을 넘겨
+# 빈 화면이 됐다. D2 의 부팅 예열은 "한 번"이라 TTL 이 만료된 뒤의 요청은 다시 콜드였다.
+#
+# 이제 조립은 이 스레드 **하나**만 한다: 심볼 순차(BTC→ETH→SOL→XRP→BNB) · 한 번에 하나 ·
+# 한 바퀴 뒤 30 s 휴식(병렬 금지 — 봇 디스크 레인 보호). 요청 핸들러는 여기 publish 된
+# payload 를 **읽기만** 한다(§`_serve_get` 의 관찰·문맥·상태 갈래).
+# ────────────────────────────────────────────────────────────────────────────────
+#: key → (publish 시각(monotonic), payload)
+_PRERENDER: dict = {}
+_PRERENDER_LOCK = threading.RLock()
+#: publish 된 key 중 **화면이 실제로 받아간** 것. 증거 아카이브를 이 표에 맞춰 기록한다 —
+#: 5심볼을 매 바퀴 아카이브하면 관찰 1행 ≈ 1 MB 라 쓰기가 5배가 된다(D2 실측).
+_PRERENDER_SERVED: dict = {}
+#: 고정 첫 화면 집합 밖의 요청(TF 전환·token_budget 지정 등). key → (요청 시각, kind, args).
+#: 이게 없으면 TF 를 바꾼 화면이 영원히 warming 이다.
+_REFRESH_EXTRA: dict = {}
+_REFRESH_EXTRA_TTL_S = 600.0
+#: 한 바퀴가 끝난 뒤의 휴식. 새 수요가 들어오면 그 자리에서 깨운다.
+_REFRESH_IDLE_SECONDS = 30.0
+#: 첫 화면이 쓰는 TF. 이 TF 만 고정 집합이고 나머지는 수요 등록으로 따라온다.
+_REFRESH_DEFAULT_TF = "15m"
+#: AI 판독 재생성 최소 간격. ``direction_ai`` 자체가 입력 digest 로 잠겨 있어 같은 증거면
+#: 모델을 다시 태우지 않지만, digest 계산(panel+extras)만도 심볼당 초 단위다.
+_REFRESH_AI_MIN_INTERVAL_S = 300.0
+_REFRESH_WAKE = threading.Event()
+_REFRESHER: threading.Thread | None = None
+_REFRESH_STATE: dict = {"cycles": 0, "last_cycle_seconds": None}
+_STATUS_KEY = "status"
 
 
-def _observe_warming(symbol: str) -> dict | None:
-    """예열이 아직 이 심볼에 도달하지 않았으면 즉시 돌려줄 "warming" 응답, 아니면 ``None``."""
-    if _WARMUP_DONE.is_set() or symbol in _WARMUP_OBSERVE_STARTED:
-        return None
-    return {"symbol": symbol, "available": False, "warming": True, "sections": "warming",
-            "reason": f"데스크 예열 중 — {symbol} 관찰 조립이 아직 순서를 기다립니다"
-                      f"(예열 착수: {', '.join(sorted(_WARMUP_OBSERVE_STARTED)) or '없음'})."}
+def _observe_core_key(symbol: str, tf: str) -> str:
+    return f"observe:core:{symbol}:{tf}"
 
 
-def _warm_observe(desk_data, symbol: str) -> None:
-    """``/api/observe`` 핸들러가 부르는 producer 그대로 — 같은 코드경로·같은 캐시키.
+def _observe_deep_key(symbol: str) -> str:
+    return f"observe:deep:{symbol}"
 
-    응답을 만들지 않는다(직렬화·증거 아카이브 기록 없음): 요청이 기다리게 되는 **계산**만 미리
-    돌려 캐시에 넣는다. 다른 조립을 따로 만들면 그 순간 이원화라 예열이 거짓말이 된다.
+
+def _observe_ai_key(symbol: str) -> str:
+    return f"observe:ai:{symbol}"
+
+
+def _context_key(raw_budget) -> str:
+    return f"context:{raw_budget}"
+
+
+def _prerender_publish(key: str, payload: dict) -> None:
+    with _PRERENDER_LOCK:
+        _PRERENDER[key] = (time.monotonic(), payload)
+
+
+def _prerender_get(key: str):
+    """``(payload, 나이 s)``. 없으면 ``(None, None)``. **producer 를 절대 돌리지 않는다.**"""
+    with _PRERENDER_LOCK:
+        hit = _PRERENDER.get(key)
+        if hit is None:
+            return None, None
+        _PRERENDER_SERVED[key] = True
+        return hit[1], round(time.monotonic() - hit[0], 1)
+
+
+def _prerender_demand(key: str, kind: str, args: tuple, *, wake: bool = True) -> None:
+    """고정 집합 밖의 key 를 바퀴 대상으로 등록한다.
+
+    ``wake=True`` 는 아직 판이 없어서 화면이 기다리는 경우(리프레셔를 그 자리에서 깨운다).
+    ``wake=False`` 는 이미 서빙 중인 key 의 **수요 갱신**이다 — 갱신하지 않으면 TTL 이 지나
+    대상에서 빠지고, 그 화면이 10분마다 한 번씩 warming 으로 깜빡인다.
     """
-    _WARMUP_OBSERVE_STARTED.add(symbol)
-    payload = desk_data.observe_payload(symbol)
-    resolved = payload["symbol"]
-    # 첫 화면이 기다리는 core 를 먼저 데운다. 분석 판(deep)은 그 다음이다 — 한 덩어리로 데우면
-    # 예열 도중 들어온 ``?sections=core`` 요청이 그 3.7 s 뒤에 줄을 선다.
-    desk_data.observe_extras(resolved, _reader(), "15m", False)
-    _cached(f"order_book:{resolved}", lambda: desk_data.order_book_payload(resolved))
-    _cached(f"market_view_symbol:{resolved}", lambda: desk_data.market_view_for_symbol(resolved))
-    desk_data.depth_ladder_payload(resolved)
-    desk_data.observe_deep_sections(resolved)
+    with _PRERENDER_LOCK:
+        _REFRESH_EXTRA[key] = (time.monotonic(), kind, args)
+    if wake:
+        _REFRESH_WAKE.set()
 
 
-def _boot_warmup() -> None:
-    """부팅 직후 1회 — observe/trade/status read model 을 유니버스 전체에 대해 미리 계산한다.
+def _prerender_capture(path: str, key: str, payload: dict) -> dict:
+    """증거 아카이브 기록을 **응답 경로 밖**에서 한다 — 단, 화면이 받아가는 판만.
 
-    실사고(2026-09-14): 대표님이 앱을 열 때마다 데스크가 콜드로 떠서 ``/api/observe`` 가 36~57초,
-    ``/api/trade`` 가 8~10초 걸렸다. 빈 화면을 본 대표님이 앱을 닫으면 데스크가 같이 죽어(런처
-    teardown) **영영 예열되지 않는다.** 그 루프를 끊는 것이 이 스레드다 — 서버가 바인드된 직후
-    백그라운드에서 돌기 때문에 포트는 즉시 응답하고, 앱의 첫 요청은 이미 채워진 캐시를 만나거나
-    (같은 key 의 single-flight 로) 이미 도는 producer 에 합류한다.
-
-    순서는 앱의 부팅 순서 그대로다: ``/api/status``·``/api/trade`` 의 공통 뿌리(v3_admin) →
-    shell.html 이 boot() 에서 바로 쏘는 관찰 심볼(BTCUSDT) → 자동매매 페이지 → 나머지 심볼.
+    D2 실측: ``ollama_desk_brief.sqlite3`` 의 관찰 행은 평균 1.05 MB 다. 리프레셔가 5심볼을
+    매 바퀴 기록하면 쓰기가 5배가 되므로, 직전 바퀴 이후 **실제로 서빙된 key** 만 기록한다.
+    기록하지 않은 판은 직전 head 의 id 를 빌리지 않고 사유를 말한다(``capture_skipped``) —
+    해석 **본문**은 그 스코프의 직전 ready 결과를 ``reused_from_evidence_id`` 라벨과 함께
+    그대로 싣는다(대표님 2026-09-14: "30분마다 나오는 해석은 캐시해서 그냥 띄워라").
     """
+    with _PRERENDER_LOCK:
+        served = bool(_PRERENDER_SERVED.pop(key, False))
+    if not served:
+        return _capture_desk_response(path, payload, skip_reason=(
+            f"prerender_not_requested:{key} — 리프레셔가 미리 만든 판이고 직전 바퀴 이후 "
+            "화면이 받아간 적이 없어 아카이브하지 않았습니다."))
+    return _capture_desk_response(path, payload)
+
+
+def _warming(key: str, extra: dict) -> dict:
+    """아직 publish 되지 않은 key 의 즉답. **200 + 사유**지 빈 화면이 아니다."""
+    cycles = _REFRESH_STATE.get("cycles") or 0
+    return {"available": False, "warming": True, "cache_age_s": None,
+            "reason": f"데스크 리프레셔가 이 판을 아직 만들지 않았습니다({key}) — "
+                      f"완료한 바퀴 {cycles}회, 다음 바퀴에 채워집니다.",
+            **extra}
+
+
+def _prerender_or_build(key: str, builder):
+    """publish 된 판을 준다. 리프레셔가 **없는** 프로세스에서만 직접 조립한다.
+
+    데스크 런타임에는 이 두 번째 갈래가 없다(리프레셔 스레드가 살아 있으면 언제나 캐시 조회).
+    ``serve()`` 없이 핸들러만 세우는 인프로세스 소비자(라우트 계약 하네스)를 위해 남긴 것이고,
+    리프레셔가 죽었을 때도 화면이 영구 warming 이 되는 대신 느려도 답을 받는다.
+    """
+    payload, age = _prerender_get(key)
+    if payload is not None:
+        return payload, age
+    if _REFRESHER is not None and _REFRESHER.is_alive():
+        return None, None
+    _prerender_publish(key, builder())
+    return _prerender_get(key)
+
+
+def _build_observe_core(symbol: str, tf: str) -> dict:
+    """``/api/observe?sections=core`` 조립 — 요청 경로가 아니라 **리프레셔**가 부른다.
+
+    D2 2차의 계측(phases)을 그대로 들고 온다: 어느 리더가 몇 초인지를 부팅 로그에 남겨야
+    다음 병목을 짚을 수 있다. 다만 이제 그 시간은 **요청이 기다리는 시간이 아니다.**
+    """
+    import desk_data
+
+    phases: list = []
     started = time.monotonic()
+    reader = desk_data.observe_phase(phases, "reader", _reader)
+    payload = desk_data.observe_phase(
+        phases, "observe_payload", lambda: desk_data.observe_payload(symbol))
+    extras_phases: list = []
+    extras_started = time.monotonic()
+    extras = desk_data.observe_extras(payload["symbol"], reader, tf, False, extras_phases)
+    extras_elapsed = time.monotonic() - extras_started
+    phases.append(("extras", extras_elapsed))
+    payload.update(extras)
+    payload["sections"] = "core"
+    # 분석 판(deep) 묶음의 나이는 deep 판이 소유한다. core 는 그 묶음을 만들지 않는다.
+    payload["deep_cache_age_s"] = None
+    payload["order_book"] = desk_data.observe_phase(phases, "order_book", lambda: _section(
+        f"order_book:{payload['symbol']}",
+        lambda: desk_data.order_book_payload(payload["symbol"]),
+    ))
+    payload["market_view"] = desk_data.observe_phase(phases, "market_view", lambda: _section(
+        f"market_view_symbol:{payload['symbol']}",
+        lambda: desk_data.market_view_for_symbol(payload["symbol"]),
+    ))
+    try:
+        payload["depth_ladder"] = desk_data.observe_phase(
+            phases, "depth_ladder",
+            lambda: desk_data.depth_ladder_payload(payload["symbol"]))
+    except Exception as exc:  # noqa: BLE001
+        payload["depth_ladder"] = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+    payload = _prerender_capture(
+        f"/api/observe?symbol={payload['symbol']}&tf={tf}&sections=core",
+        _observe_core_key(payload["symbol"], tf), payload)
+    elapsed = time.monotonic() - started
+    if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
+        _append_boot_log(
+            f"refresh observe {payload['symbol']}/{tf} sections=core "
+            f"total={round(elapsed, 2)}s — "
+            + desk_data.observe_phase_line(phases, elapsed)
+            + " | extras: "
+            + desk_data.observe_phase_line(extras_phases, extras_elapsed, prefix="extras:"))
+    return payload
+
+
+def _build_observe_deep(symbol: str) -> dict:
+    """``/api/observe?sections=deep`` 조립 — 분석 판 3개 묶음(한 cutoff 공유)."""
+    import desk_data
+
+    phases: list = []
+    started = time.monotonic()
+    deep = desk_data.observe_phase(
+        phases, "deep", lambda: desk_data.observe_deep_sections(symbol))
+    payload = {"symbol": symbol, "sections": "deep",
+               "deep_cache_age_s": desk_data.cache_age_s(f"observe-deep:v1:{symbol}"),
+               **deep}
+    payload = _prerender_capture(f"/api/observe?symbol={symbol}&sections=deep",
+                                 _observe_deep_key(symbol), payload)
+    elapsed = time.monotonic() - started
+    if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
+        _append_boot_log(f"refresh observe {symbol} sections=deep total={round(elapsed, 2)}s — "
+                         + desk_data.observe_phase_line(phases, elapsed))
+    return payload
+
+
+def _build_observe_ai(symbol: str) -> dict:
+    """``/api/observe/ai`` 조립 — 저장된 판독 우선.
+
+    ``direction_ai`` 는 입력 digest 로 durable store(``direction_ai`` 테이블)를 먼저 뒤지고,
+    같은 증거면 모델을 **다시 태우지 않는다**. 증거가 바뀐 경우에만 로컬 ollama 를 부르는데,
+    그 호출은 이제 요청 경로가 아니라 이 백그라운드 스레드에서 일어난다.
+    """
+    import desk_data
+
+    panel = desk_data.direction_panel(symbol)
+    # ``direction_ai`` 가 extras 에서 읽는 것은 ``direction`` 과 ``plan`` 둘뿐이라 deep 을 끈다.
+    extras = desk_data.observe_extras(symbol, _reader(), _REFRESH_DEFAULT_TF, False)
+    return desk_data.direction_ai(symbol, panel, extras)
+
+
+def _build_context(raw_budget) -> dict:
+    """``/api/context`` 조립 — 조립 SSOT 는 ``desk_data.llm_context`` 하나뿐이다."""
+    import desk_data
+
+    key = f"api_context:{raw_budget}"
+    payload = _cached(key, lambda: desk_data.llm_context(_reader(), token_budget=raw_budget))
+    return payload or _unavailable(key)
+
+
+def _build_status(*, peek: bool = False) -> dict:
+    """``/api/status`` 조립. 리프레셔는 기본값(자기가 producer), 요청 경로 폴백은 ``peek=True``.
+
+    ``peek`` = **producer 를 절대 돌리지 않는다**(줄서기도, 콜드 조립도 없다). 실측
+    (2026-09-14 프로브): ``wait=False`` 폴백도 락이 비어 있으면 그 자리에서 producer 를 돌려
+    기동 직후 첫 ``/api/status`` 가 2,594 ms 였다 — LIVENESS 경로가 낼 수 있는 시간이 아니다.
+    """
+    from scripts.ops import desk_data
+
+    if peek:
+        admin = _cache_peek("v3_admin")
+        unread_reason = (_cache_reason("v3_admin")
+                         or "v3_admin 생성 전(warming) — 리프레셔 첫 단계에서 채워집니다")
+    else:
+        admin = _fetch_v3_admin()
+        unread_reason = _cache_reason("v3_admin")
+    kill_active, positions, bot_alive = (
+        (None, None, None) if admin is None else _extract(admin)
+    )
+    kill = ((admin or {}).get("kill") or {})
+    today = (((admin or {}).get("liveness") or {}).get("today") or {})
+    return {
+        "data_ok": admin is not None,
+        # 왜 못 읽었는지(생성 중 / 실패 / 이전 값 나이)를 같이 싣는다 — data_ok=False 가
+        # "봇이 죽었다"로 읽히면 안 된다.
+        "data_reason": None if admin is not None else unread_reason,
+        "bot_alive": bot_alive,
+        # 자동매매 토글 = 봇 수명주기의 SSOT. bot_alive 와 별개로 보고한다:
+        # ON 인데 bot_alive=False 는 "복원 대상"(다음 ensure 가 되살린다)이지 정상이 아니고,
+        # OFF 인데 bot_alive=True 는 "토글 밖에서 수동 기동된 봇"이다(앱 종료는 건드리지 않음).
+        # 둘을 한 값으로 접으면 그 두 상태가 화면에서 사라진다.
+        "autotrade_enabled": autotrade_enabled(),
+        "kill_active": kill_active,
+        "kill_reason": kill.get("kill_reason"),
+        "kill_tripped_at": kill.get("kill_tripped_at"),
+        "open_positions": positions,
+        # 화면 심볼 목록은 실행 유니버스 SSOT(storage/config.py CORE_SYMBOLS)의 projection.
+        "universe": list(desk_data.SYMBOLS),
+        # 모드 배너용 — 페이지마다 /api/trade 를 안 불러도 오늘 산출·KILL 맥락 표시
+        "today": {
+            "kst_date": today.get("kst_date"),
+            "gate_decisions": today.get("gate_decisions"),
+            "fills": today.get("fills"),
+            "manage_decisions": today.get("manage_decisions"),
+        },
+        "as_of": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        ).isoformat(),
+    }
+
+
+def _refresh_observe_ai(symbol: str) -> None:
+    """AI 판독 한 심볼. 최근 판이 충분히 젊으면 건너뛴다(바퀴가 LLM 에 끌려가지 않게)."""
+    key = _observe_ai_key(symbol)
+    with _PRERENDER_LOCK:
+        hit = _PRERENDER.get(key)
+    if hit is not None and time.monotonic() - hit[0] < _REFRESH_AI_MIN_INTERVAL_S:
+        return
+    _prerender_publish(key, _build_observe_ai(symbol))
+
+
+def _refresh_extras() -> list[str]:
+    """고정 집합 밖의 수요(TF 전환 등) — 오래된 수요는 버린다."""
+    now = time.monotonic()
+    with _PRERENDER_LOCK:
+        for key, (asked_at, _kind, _args) in list(_REFRESH_EXTRA.items()):
+            if now - asked_at > _REFRESH_EXTRA_TTL_S:
+                _REFRESH_EXTRA.pop(key, None)
+                _PRERENDER.pop(key, None)
+        pending = list(_REFRESH_EXTRA.items())
     stages: list[str] = []
+    for key, (_asked_at, kind, args) in pending:
+        if kind == "observe_core":
+            symbol, tf = args
+            stages.append(_warm(
+                f"observe:{symbol}/{tf}",
+                lambda k=key, s=symbol, t=tf: _prerender_publish(k, _build_observe_core(s, t))))
+        elif kind == "context":
+            stages.append(_warm(
+                f"context:{args[0]}",
+                lambda k=key, b=args[0]: _prerender_publish(k, _build_context(b))))
+    return stages
+
+
+def _refresh_cycle(desk_data) -> list[str]:
+    """한 바퀴: 상태 → 심볼별(core → deep → ai) → 문맥 → 자동매매 페이지 read model."""
+    stages = [_warm("reader", _reader),
+              _warm("status", lambda: _prerender_publish(_STATUS_KEY, _build_status()))]
+    for index, symbol in enumerate(desk_data.SYMBOLS):
+        if index:
+            # 심볼 사이에 숨을 한 번 돌려 봇의 디스크 레인(4초 예산)이 연속으로 밀리지 않게 한다.
+            time.sleep(_WARMUP_SYMBOL_GAP_SECONDS)
+        stages.append(_warm(f"observe:{symbol}", lambda s=symbol: _prerender_publish(
+            _observe_core_key(s, _REFRESH_DEFAULT_TF),
+            _build_observe_core(s, _REFRESH_DEFAULT_TF))))
+        stages.append(_warm(f"deep:{symbol}", lambda s=symbol: _prerender_publish(
+            _observe_deep_key(s), _build_observe_deep(s))))
+        stages.append(_warm(f"ai:{symbol}", lambda s=symbol: _refresh_observe_ai(s)))
+        # 상태 칩(KILL·포지션)이 한 바퀴(수십 초) 동안 늙지 않게 심볼마다 다시 만든다.
+        stages.append(_warm("status", lambda: _prerender_publish(_STATUS_KEY, _build_status())))
+    stages.append(_warm("context", lambda: _prerender_publish(
+        _context_key(None), _build_context(None))))
+    # 자동매매 페이지(/api/trade)의 read model — D2 부팅 예열이 데우던 그대로. 이 경로는 응답을
+    # 미리 만들지 않고 섹션 캐시만 채운다(핸들러가 이미 캐시 조회다).
+    for key, producer in (
+        ("v3_account", lambda: _reader().v3_account(15)),
+        ("trade_extras", lambda: desk_data.trade_extras(_reader())),
+        ("trade_journal",
+         lambda: desk_data.trade_journal_labels(_reader().trade_journal(limit=50))),
+        ("market_view", desk_data.market_view_payload),
+        ("exposure", lambda: desk_data.exposure_budget_payload(_reader())),
+        ("order_books", desk_data.order_book_board),
+        ("stream_plane", lambda: desk_data.stream_plane_payload(_reader())),
+        ("excursion_census", desk_data.excursion_census_payload),
+    ):
+        stages.append(_warm(key, lambda k=key, fn=producer: _cached(k, fn)))
+    stages.extend(_refresh_extras())
+    return stages
+
+
+def _refresher_loop() -> None:
+    """데스크 전용 단일 리프레셔. 병렬 없음 · 한 번에 하나 · 한 바퀴 뒤 30 s 휴식."""
     try:
         import desk_data
-
-        stages.append(_warm("reader", _reader))
-        stages.append(_warm("v3_admin", _fetch_v3_admin))
-        first = desk_data.SYMBOLS[0] if desk_data.SYMBOLS else None
-        if first:
-            stages.append(_warm("observe:" + first, lambda: _warm_observe(desk_data, first)))
-        for key, producer in (
-            ("v3_account", lambda: _reader().v3_account(15)),
-            ("trade_extras", lambda: desk_data.trade_extras(_reader())),
-            ("trade_journal",
-             lambda: desk_data.trade_journal_labels(_reader().trade_journal(limit=50))),
-            ("market_view", desk_data.market_view_payload),
-            ("exposure", lambda: desk_data.exposure_budget_payload(_reader())),
-            ("order_books", desk_data.order_book_board),
-            ("stream_plane", lambda: desk_data.stream_plane_payload(_reader())),
-            ("excursion_census", desk_data.excursion_census_payload),
-        ):
-            stages.append(_warm(key, lambda k=key, fn=producer: _cached(k, fn)))
-        for symbol in desk_data.SYMBOLS[1:]:
-            # 남은 심볼은 화면이 당장 기다리는 것이 아니다. 사이에 숨을 한 번 돌려 봇의 디스크
-            # 레인(4초 예산)이 이 예열에 연속으로 밀리지 않게 한다.
-            time.sleep(_WARMUP_SYMBOL_GAP_SECONDS)
-            stages.append(_warm("observe:" + symbol, lambda sym=symbol: _warm_observe(desk_data, sym)))
-    except Exception as exc:  # noqa: BLE001 — 예열 실패가 데스크를 죽이지 않는다
-        stages.append(f"aborted({type(exc).__name__}: {exc})"[:200])
-    finally:
+    except Exception as exc:  # noqa: BLE001 — 임포트 실패가 데스크를 죽이지 않는다
+        _append_boot_log(f"desk refresher aborted: {type(exc).__name__}: {exc}"[:200])
         _WARMUP_DONE.set()
-    _append_boot_log(
-        f"boot warm-up complete in {round(time.monotonic() - started, 2)}s — " + " ".join(stages)
-    )
+        return
+    while True:
+        started = time.monotonic()
+        _REFRESH_WAKE.clear()
+        try:
+            stages = _refresh_cycle(desk_data)
+        except Exception as exc:  # noqa: BLE001 — 한 바퀴의 실패가 스레드를 끝내지 않는다
+            stages = [f"aborted({type(exc).__name__}: {exc})"[:200]]
+        elapsed = round(time.monotonic() - started, 2)
+        first = not _WARMUP_DONE.is_set()
+        with _PRERENDER_LOCK:
+            _REFRESH_STATE["cycles"] += 1
+            _REFRESH_STATE["last_cycle_seconds"] = elapsed
+        _WARMUP_DONE.set()
+        _append_boot_log(
+            ("desk refresher pass 1 (boot warm-up) complete in " if first
+             else "desk refresher pass complete in ")
+            + f"{elapsed}s — " + " ".join(stages))
+        _REFRESH_WAKE.wait(_REFRESH_IDLE_SECONDS)
 
 
-def start_boot_warmup() -> threading.Thread:
-    """바인드 직후 호출 — 예열을 백그라운드로 띄운다(요청 처리를 막지 않는다)."""
-    try:
-        import desk_data as _desk_data
+def start_refresher() -> threading.Thread:
+    """바인드 직후 호출 — 리프레셔를 백그라운드로 띄운다(요청 처리를 막지 않는다).
 
-        if _desk_data.SYMBOLS:
-            # 앱이 boot() 에서 곧바로 쏘는 관찰 심볼이다. 예열 스레드가 reader/v3_admin 를
-            # 지나 여기 닿기까지 몇 초가 걸리는데, 그 사이의 요청까지 "warming" 으로 돌리면
-            # 첫 화면이 근거 없이 비어 보인다 — 이 심볼만은 처음부터 실제 조립을 기다린다.
-            _WARMUP_OBSERVE_STARTED.add(_desk_data.SYMBOLS[0])
-    except Exception:  # noqa: BLE001 — 등록 실패가 예열 기동을 막지 않는다(게이트만 보수적으로)
-        pass
-    _append_boot_log("boot warm-up started (observe/trade/status read models)")
-    thread = threading.Thread(target=_boot_warmup, daemon=True, name="desk-warmup")
-    thread.start()
-    return thread
+    D2 의 ``start_boot_warmup`` 을 대체한다: 부팅 예열은 이 리프레셔의 **첫 바퀴**다(같은
+    조립·같은 캐시키라 중복 계산이 없다). 예열이 "한 번"이었을 때 TTL 만료 뒤의 요청이 다시
+    콜드로 떨어지던 구멍도 이 상시 바퀴가 덮는다.
+    """
+    global _REFRESHER
+
+    _append_boot_log("desk refresher started (observe core/deep/ai · context · status)")
+    _REFRESHER = threading.Thread(target=_refresher_loop, daemon=True, name="desk-refresher")
+    _REFRESHER.start()
+    return _REFRESHER
 
 
 def serve() -> None:
@@ -2634,8 +2917,8 @@ def serve() -> None:
     _append_boot_log("priority: " + _win_helpers().yield_to_foreground("desk"))
     server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
     # The socket is bound and listening as soon as the server object exists, so the launcher's
-    # ``--ensure`` probe answers immediately while this fills the read-model caches behind it.
-    start_boot_warmup()
+    # ``--ensure`` probe answers immediately while this fills the response caches behind it.
+    start_refresher()
     from dashboard.desk_interpretation import initialize_archive
 
     try:

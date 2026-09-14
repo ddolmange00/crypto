@@ -115,7 +115,8 @@ async function loadBrief() {
   try {
     const [rb, rm, rl, rh, rt] = await Promise.all([
       fetch('/api/briefing'), fetch('/api/markets'), fetch('/api/llm/status'),
-      fetch('/api/hyperliquid/cohort'),
+      // rows 만 받는다(이력은 선택 자산만 별도로) — 전량은 실측 85,281행 41.37 MB 였다.
+      fetch('/api/hyperliquid/cohort?history_limit=0'),
       fetch('/api/trade').catch(() => null)
     ]);
     brief = await rb.json(); markets = await rm.json(); llmState = await rl.json();
