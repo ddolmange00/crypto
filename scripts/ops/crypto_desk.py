@@ -191,7 +191,8 @@ def _capture_desk_response(path: str, payload: dict) -> dict:
 
             return capture_skipped(payload, reason=(
                 f"capture_interval:{scope} — 직전 스냅샷이 {round(now - last, 1)}초 전이라 "
-                f"이 응답은 아카이브하지 않았습니다(최소 간격 {round(interval)}초)."))
+                f"이 응답은 아카이브하지 않았습니다(최소 간격 {round(interval)}초)."),
+                db_path=_interpretation_db_path(), scope=scope)
     return capture_response(_interpretation_db_path(), payload, scope=scope, panel=panel,
                             source_ref=source_ref, source_cutoff=params.get("as_of"))
 

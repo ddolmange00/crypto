@@ -141,16 +141,34 @@ def _unavailable(evidence_id: str | None, error: str, *, state: str = "unavailab
     }
 
 
-def capture_skipped(payload: dict, *, reason: str) -> dict:
+def capture_skipped(payload: dict, *, reason: str, db_path: Path | None = None,
+                    scope: str | None = None) -> dict:
     """기록을 건너뛴 응답 — **이 payload 는 아카이브되지 않았다**를 실패와 같은 모양으로 말한다.
 
     조용히 직전 head 의 ``evidence_id`` 를 붙이면 화면·LLM 이 "이 화면의 증거"라고 읽는데 그
     digest 는 다른 payload 의 것이다. 그건 증거 표면에서 가장 하면 안 되는 거짓말이라, 여기서는
     id 를 주지 않고 사유만 준다(``state="capture_throttled"``).
+
+    해석 **본문**은 다르다(2026-09-14 대표님: "30분마다 나오는 해석은 캐시해서 그냥 띄워라"): 이
+    스코프의 직전 head 에 ready 결과가 있으면 그 결과를 ``result`` 로 싣되, 어느 증거의 해석인지
+    ``reused_from_evidence_id`` 로 밝힌다 — 이 화면의 증거 id 는 여전히 ``None`` 이다.
     """
     saved = _unavailable(None, reason, state="capture_throttled")
+    interpretation = saved["desk_interpretation"]
+    if db_path is not None and scope is not None:
+        try:
+            with _connect(db_path) as con:
+                head = con.execute("SELECT evidence_id FROM desk_evidence_heads WHERE scope=?",
+                                   (scope,)).fetchone()
+            previous = read_interpretation(db_path, head["evidence_id"]) if head else None
+        except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+            previous = None
+        reused = (previous or {}).get("desk_interpretation") or {}
+        if reused.get("result"):
+            interpretation = {**interpretation, "result": reused["result"],
+                              "reused_from_evidence_id": reused.get("evidence_id")}
     return {**payload, "desk_evidence": saved["desk_evidence"],
-            "desk_interpretation": saved["desk_interpretation"]}
+            "desk_interpretation": interpretation}
 
 
 def save_evidence(db_path: Path, payload: dict, *, scope: str, panel: str,
