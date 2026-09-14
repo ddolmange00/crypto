@@ -589,17 +589,20 @@ class BinanceSourceCatalog:
             raise ValueError("source symbol is outside catalog")
         if self.store is None:
             return ()
-        # SNAPSHOT under the lock, READ outside it (HF11b (b)). This loop opens one read
-        # connection per identity — 21~23 per symbol on the live store — and holding the catalog
-        # lock across that made every reducer lane's synchronous capture wait for the whole scan
+        # SNAPSHOT under the lock, READ outside it (HF11b (b)). Holding the catalog lock across
+        # the store read made every reducer lane's synchronous capture wait for the whole scan
         # lane's read. The snapshot is a list, so a concurrent capture adding a series cannot
         # mutate it mid-iteration either.
         with self._lock:
             identities = sorted(self._identities[symbol].values(), key=lambda item: item.digest)
+        # ONE read connection for the whole symbol (I1). This used to open one read connection per
+        # identity — 21~23 per symbol on the live store, ~110 open/close per scan tick against a
+        # 2.5 GB database: 52~95 ms per symbol, against 8~10 ms for the same readings through
+        # ``latest_many`` (실측 2026-09-14). One ``BEGIN`` also makes the symbol's readings one
+        # consistent snapshot instead of 21 independent ones.
         readings = []
         try:
-            for identity in identities:
-                readings.append(self.store.latest(identity, decision_at=decision_at))
+            readings = list(self.store.latest_many(identities, decision_at=decision_at))
         except Exception as exc:
             self._bump("read_failures")
             self._note("catalog_read_failed")

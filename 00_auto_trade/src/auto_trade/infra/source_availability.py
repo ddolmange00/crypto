@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional, Tuple
+from typing import Any, Callable, Iterator, Optional, Sequence, Tuple
 
 from auto_trade.observe.models import (
     SourceAvailability,
@@ -1105,6 +1105,28 @@ class SourceAvailabilityStore:
         _utc(decision_at)
         with self.read_only_connection() as connection:
             return self._latest(connection, identity, decision_at)
+
+    def latest_many(self, identities: Sequence[SourceMetricIdentity], *,
+                    decision_at: datetime) -> tuple[SourceMetricRead, ...]:
+        """:meth:`latest` for a whole series set on ONE read snapshot, in the given order.
+
+        The catalog reads every series of a symbol together (``app/source_catalog.readings_for``,
+        21~23 identities per symbol on the live store) and used to call :meth:`latest` per
+        identity — one ``sqlite3.connect`` + ``Path.resolve`` + ``BEGIN`` + ``close`` EACH, which
+        on the live 2.5 GB store cost 52~95 ms per symbol against 8~10 ms for the same readings on
+        one connection (실측 2026-09-14). Selection itself is untouched: each identity still runs
+        the same ``_latest`` with the same ``decision_at`` cutoff.
+
+        It is also STRICTER about time than the per-identity loop it replaces: one ``BEGIN`` means
+        every reading in the returned tuple is resolved against ONE durable snapshot, so a
+        concurrent append can no longer land between two readings of the same symbol.
+        """
+        _utc(decision_at)
+        identities = tuple(identities)
+        if not identities:
+            return ()
+        with self.read_only_connection() as connection:
+            return tuple(self._latest(connection, identity, decision_at) for identity in identities)
 
     def catalog(self, *, decision_at: datetime, asset: Optional[str] = None,
                 metric: Optional[str] = None) -> tuple[SourceMetricRead, ...]:

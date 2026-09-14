@@ -197,12 +197,26 @@ class ReturnObservation:
     value: float
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "symbol", self.symbol.strip().upper())
-        if not self.symbol:
+        # Pure performance (identical validation and identical stored values): the covariance
+        # producer builds ONE of these per (symbol, coordinate) of a 3-day panel — ~28k objects
+        # per estimate — so the two unconditional ``object.__setattr__`` calls and the
+        # ``_finite`` round trip were paid 28k times to store the value that was already there.
+        # Each branch below writes only when normalization actually changes the field.
+        symbol = self.symbol
+        normalized = symbol.strip().upper()
+        if normalized != symbol:
+            object.__setattr__(self, "symbol", normalized)
+        if not normalized:
             raise ValueError("return observation symbol must be non-empty")
-        if self.coordinate.tzinfo is None or self.coordinate.utcoffset() is None:
+        coordinate = self.coordinate
+        if coordinate.tzinfo is None or coordinate.utcoffset() is None:
             raise ValueError("return observation coordinate must be timezone-aware")
-        object.__setattr__(self, "value", _finite(self.value, "return observation value"))
+        value = self.value
+        # ``_finite`` accepts int/float (not bool) and returns ``float(value)``. An exact float
+        # that is already finite is its own ``float()``, so that case needs no rewrite; every
+        # other input still goes through ``_finite`` and raises exactly as before.
+        if type(value) is not float or not math.isfinite(value):
+            object.__setattr__(self, "value", _finite(value, "return observation value"))
 
 
 def synchronized_samples(

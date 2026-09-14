@@ -146,14 +146,27 @@ def manage_semantic_code_digest() -> str:
     return digest.hexdigest()
 
 
+@lru_cache(maxsize=None)
+def _replay_dataclass_shape(cls: type) -> Tuple[str, Tuple[str, ...]]:
+    """``(identity, field names)`` for one dataclass TYPE — a class fact, cached per class.
+
+    Pure performance: ``dataclasses.fields()`` rebuilds a tuple and the f-string rebuilds the
+    identity on EVERY encoded instance, and this encoder walks every nested dataclass of every
+    digested payload (``replay_payload_json`` runs many times per manage tick). Both values are
+    functions of the CLASS, never of the instance, so caching them cannot change a digest.
+    """
+    return (f"{cls.__module__}:{cls.__qualname__}",
+            tuple(field.name for field in fields(cls)))
+
+
 def _replay_encode(value: object) -> object:
     if is_dataclass(value) and not isinstance(value, type):
-        cls = type(value)
+        identity, names = _replay_dataclass_shape(type(value))
         return {
-            "$dataclass": f"{cls.__module__}:{cls.__qualname__}",
+            "$dataclass": identity,
             "fields": {
-                field.name: _replay_encode(getattr(value, field.name))
-                for field in fields(value)
+                name: _replay_encode(getattr(value, name))
+                for name in names
             },
         }
     if isinstance(value, datetime):

@@ -219,6 +219,11 @@ def _aware(epoch: float) -> datetime:
     return datetime.fromtimestamp(epoch, tz=timezone.utc)
 
 
+#: How many distinct ``marks_by_tick`` argument shapes keep a cached panel. The live runtime asks
+#: for ONE symbol set; the bound only stops a test/replay sweep from retaining many 3-day panels.
+_PANEL_CACHE_MAX_KEYS = 2
+
+
 def _observation_visibility(
     as_of: Optional[datetime], *, has_clocks: bool = True,
 ) -> tuple[str, tuple]:
@@ -343,6 +348,10 @@ class SqliteObservationSnapshotStore:
         self._contention_lock = threading.Lock()
         self._write_retries = 0
         self._rows_lost = 0
+        # Revision-keyed covariance-panel reuse (see ``marks_by_tick``). Bounded because one entry
+        # holds a whole 3-day panel; the live caller asks for exactly one symbol set.
+        self._panel_lock = threading.Lock()
+        self._panel_cache: dict = {}
         self._pool = SqliteConnectionPool(
             self._path, timeout=self._connect_timeout, name="observation_snapshots"
         )
@@ -915,6 +924,33 @@ class SqliteObservationSnapshotStore:
             """, (symbol.strip().upper(), _epoch(after, "after"), *args)).fetchall()
         return [(_aware(row["observed_at"]), float(row["mark_price"])) for row in rows]
 
+    def _panel_revision(self, connection: sqlite3.Connection) -> Tuple[tuple, Optional[float]]:
+        """``(revision, newest clock)`` of the whole snapshot table — the panel cache key.
+
+        REVISION, NOT A TTL. ``(row count, MAX(seq), MIN(seq), unsealed count)`` pins the exact row
+        set AND its seal state, because those are the only three ways this table changes:
+
+          * INSERT — ``seq`` is ``INTEGER PRIMARY KEY AUTOINCREMENT``, so ``MAX(seq)`` strictly
+            increases and can never be reused;
+          * DELETE (:meth:`prune`, oldest first) — the count falls and ``MIN(seq)`` rises;
+          * SEAL (:meth:`_seal_visibility`) — the only writer of ``visible_at``, and it only ever
+            turns NULL into a value, so with no INSERT the unsealed count strictly falls.
+
+        Equal revision therefore PROVES the same rows with the same clocks, not merely "recently
+        read". ``newest clock`` is the largest value any filtered column carries, which is what
+        lets a LATER knowledge cutoff reuse an EARLIER read: if nothing in the table is newer than
+        the cutoff already served, widening the cutoff cannot admit a row.
+        """
+        row = connection.execute("""
+            SELECT COUNT(*), MAX(seq), MIN(seq),
+                   SUM(CASE WHEN visible_at IS NULL AND written_at IS NOT NULL THEN 1 ELSE 0 END),
+                   MAX(tick_as_of), MAX(observed_at), MAX(captured_at),
+                   MAX(written_at), MAX(visible_at)
+            FROM observation_snapshots
+        """).fetchone()
+        clocks = [value for value in tuple(row)[4:] if value is not None]
+        return (tuple(row)[:4], max(clocks) if clocks else None)
+
     def marks_by_tick(
         self, symbols: Sequence[str], after: datetime, *, until: datetime,
         observed_until: Optional[datetime] = None,
@@ -923,6 +959,24 @@ class SqliteObservationSnapshotStore:
 
         ``observed_until`` is the same optional MARKET-time ceiling :meth:`marks_after` takes and
         has the same default (``None`` = unchanged behaviour); ``until`` remains the knowledge cut.
+
+        REVISION-KEYED REUSE (I1). This is the joint-allocation covariance panel: the gate reads
+        the WHOLE 3-day panel of every symbol through it, several times per scan tick and again on
+        every manage-lane allocation, and each read costs ~65-97 ms on the live 28k-row store
+        against ~2-4 ms for the revision probe (실측 2026-09-14). The cutoffs move by milliseconds
+        between those calls, so an argument-keyed cache would never hit; this one is keyed on the
+        STORE REVISION and reuses an earlier answer only when the earlier answer is provably the
+        same answer:
+
+          * same revision — the identical rows with identical clocks (:meth:`_panel_revision`);
+          * ``until`` did not move BACK and nothing in the table is newer than the ``until``
+            already served, so every clock predicate evaluates identically under the new cutoff;
+          * ``after`` did not move BACK and no served row sits at or below the new ``after``. The
+            rank partition is ``(symbol, tick_as_of)``, so raising ``after`` can only DROP whole
+            partitions — i.e. exactly the served rows at those coordinates — and the first served
+            row carries the smallest ``tick_as_of``.
+
+        Anything else re-reads. No entry is served across a write, a prune or a seal.
         """
         normalized = sorted({symbol.strip().upper() for symbol in symbols})
         if not normalized:
@@ -932,7 +986,19 @@ class SqliteObservationSnapshotStore:
             clause += " AND observed_at<=?"
             args += (_epoch(observed_until, "observed_until"),)
         placeholders = ",".join("?" for _ in normalized)
+        after_epoch = _epoch(after, "after")
+        until_epoch = _epoch(until, "until")
+        key = (tuple(normalized), None if observed_until is None else _epoch(observed_until, "observed_until"))
         with self._connect() as connection:
+            revision, newest = self._panel_revision(connection)
+            with self._panel_lock:
+                cached = self._panel_cache.get(key)
+            if cached is not None:
+                served_revision, served_after, served_until, served = cached
+                if (served_revision == revision and newest is not None and newest <= served_until
+                        and until_epoch >= served_until and after_epoch >= served_after
+                        and (not served or served[0][0].timestamp() > after_epoch)):
+                    return list(served)
             rows = connection.execute(f"""
                 SELECT tick_as_of, symbol, mark_price FROM (
                     SELECT seq, symbol, tick_as_of, observed_at, captured_at, mark_price,
@@ -944,8 +1010,13 @@ class SqliteObservationSnapshotStore:
                       AND {clause}
                 ) WHERE revision_rank=1 AND mark_price IS NOT NULL
                 ORDER BY tick_as_of, symbol
-            """, (*normalized, _epoch(after, "after"), _epoch(until, "until"), *args)).fetchall()
-        return [(_aware(row["tick_as_of"]), str(row["symbol"]), float(row["mark_price"])) for row in rows]
+            """, (*normalized, after_epoch, until_epoch, *args)).fetchall()
+        panel = tuple((_aware(row["tick_as_of"]), str(row["symbol"]), float(row["mark_price"])) for row in rows)
+        with self._panel_lock:
+            if len(self._panel_cache) >= _PANEL_CACHE_MAX_KEYS and key not in self._panel_cache:
+                self._panel_cache.pop(next(iter(self._panel_cache)))
+            self._panel_cache[key] = (revision, after_epoch, until_epoch, panel)
+        return list(panel)
 
     def kinetics_samples(
         self, symbol: str, *, since: datetime, as_of: datetime,

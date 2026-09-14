@@ -607,23 +607,59 @@ class ExposureBookSnapshot:
     release_sources_json: str = "{}"
     release_states_json: str = "{}"
 
-    def demand_source_for(self, parent_position_id):
-        record = json.loads(self.desired_sources_json).get(parent_position_id)
-        return None if record is None else _decode_demand_source(record)
+    def document(self, field: str):
+        """Decode one of this snapshot's immutable ``*_json`` payloads ONCE (pure performance).
 
-    def source_state_for(self, parent_position_id):
-        record = json.loads(self.desired_sources_json).get(parent_position_id)
+        Every field above is a string fixed at construction, so its decoded document is a function
+        of the snapshot alone — yet the per-parent loops in ``app/opportunity_gate`` and
+        :meth:`ExposureTargetsStore.publish` re-decoded the SAME payload once per parent per call
+        (13 of the 37 ``json.loads`` in one two-parent management allocation came from the three
+        accessors below). The decoded document is READ-ONLY for every caller: the decoders copy
+        before they mutate (``_decode_demand_source`` starts with ``dict(record[...])``), so one
+        shared document is the identical value each old call rebuilt. Never mutate what this
+        returns — the next caller sees the same object.
+        """
+        memo = self.__dict__.get("_documents")
+        if memo is None:  # frozen dataclass: the memo is not a field, so eq/hash/asdict are unchanged
+            memo = {}
+            object.__setattr__(self, "_documents", memo)
+        try:
+            return memo[field]
+        except KeyError:
+            decoded = json.loads(getattr(self, field))
+            memo[field] = decoded
+            return decoded
+
+    def demand_source_for(self, parent_position_id):
+        record = self.document("desired_sources_json").get(parent_position_id)
         if record is None:
             return None
-        return _source_state(record, json.loads(self.release_states_json).get(parent_position_id,
+        # ``_decode_demand_source`` re-serializes and re-parses the decision through the ledger
+        # decoder, so the per-parent repeat cost is a full encode+decode, not a dict lookup.
+        memo = self.__dict__.get("_demand_sources")
+        if memo is None:
+            memo = {}
+            object.__setattr__(self, "_demand_sources", memo)
+        try:
+            return memo[parent_position_id]
+        except KeyError:
+            source = _decode_demand_source(record)
+            memo[parent_position_id] = source
+            return source
+
+    def source_state_for(self, parent_position_id):
+        record = self.document("desired_sources_json").get(parent_position_id)
+        if record is None:
+            return None
+        return _source_state(record, self.document("release_states_json").get(parent_position_id,
             dict(disposition="retained", reason="original_source", bound_origin_ref=None)))
 
     def release_request_for(self, parent_position_id):
-        raw = json.loads(self.release_sources_json).get(parent_position_id)
+        raw = self.document("release_sources_json").get(parent_position_id)
         return None if raw is None else _decode_release_request(raw)
 
     def campaign_identity_for(self, scenario_id, *, symbol, side) -> Optional[CampaignIdentity]:
-        for row in json.loads(self.campaign_identities_json):
+        for row in self.document("campaign_identities_json"):
             if (row["scenario_id"], row["symbol"], row["side"]) == (scenario_id, symbol, side.value):
                 return None if row["identity"] is None else CampaignIdentity(**row["identity"])
         raise ApprovalConflict("campaign owner was not captured in allocation snapshot")
@@ -977,14 +1013,20 @@ class ExposureTargetsStore:
             raise ApprovalConflict("target publication coordinates differ from source snapshot")
         if not allocation_version or not distribution_digest:
             raise ValueError("allocation and distribution identities are required")
-        identities = json.loads(basis.campaign_identities_json)
+        # ``basis.document`` decodes each immutable payload ONCE for this snapshot; every helper
+        # below deep-copies before it writes (``_merge_desired_sources``/``_select_releases`` start
+        # with a ``_json`` round trip), so the shared documents stay read-only here.
+        identities = basis.document("campaign_identities_json")
         selected_releases = tuple(selected_releases)
-        staged = json.loads(basis.release_sources_json)
-        desired = _select_releases(json.loads(basis.desired_sources_json), staged, selected_releases, targets=targets,
+        staged = basis.document("release_sources_json")
+        captured = basis.document("desired_sources_json")
+        previous_sources = basis.document("previous_desired_sources_json")
+        basis_owners = basis.document("owners_json")
+        desired = _select_releases(captured, staged, selected_releases, targets=targets,
             allocation_version=allocation_version, distribution_digest=distribution_digest,
             intent_bindings=intent_bindings, evidence=allocation_evidence)
-        flags = json.loads(basis.release_states_json)
-        _validate_desired_projection(targets, desired, json.loads(basis.owners_json), basis.as_of,
+        flags = basis.document("release_states_json")
+        _validate_desired_projection(targets, desired, basis_owners, basis.as_of,
                                       flags=flags, selected_ids=selected_releases)
         payload = _json({**asdict(targets), "allocation_evidence": allocation_evidence,
                          "campaign_identities": identities, "desired_sources": desired})
@@ -1004,23 +1046,26 @@ class ExposureTargetsStore:
                     return targets
             else:
                 _assert_runtime_visible(connection, first.as_of)
-                if latest + 1 != basis.decision_revision or _json(_book(connection)) != basis.book_json:
+                # ONE book projection for both CAS checks: ``_owners`` is derived from the same
+                # book, and reading it twice cost a second full projection of the same snapshot
+                # (identical by construction inside this IMMEDIATE transaction).
+                book = _book(connection)
+                if latest + 1 != basis.decision_revision or _json(book) != basis.book_json:
                     raise ApprovalConflict("exposure publication CAS failed")
-                if _json(_owners(connection, _book(connection))) != basis.owners_json:
+                if _json(_owners(connection, book)) != basis.owners_json:
                     raise ApprovalConflict("parent campaign ownership changed before exposure publication")
                 if _json(_current_desired_sources(connection, first.as_of)) != basis.previous_desired_sources_json:
                     raise ApprovalConflict("desired source publication CAS failed")
-                captured = json.loads(basis.desired_sources_json)
                 additions = [_decode_demand_source(record) for parent, record in captured.items()
-                    if json.loads(basis.previous_desired_sources_json).get(parent) != record]
-                checked = _merge_desired_sources(connection, json.loads(basis.previous_desired_sources_json), additions,
-                    json.loads(basis.owners_json), as_of=first.as_of, revision=first.decision_revision)
+                    if previous_sources.get(parent) != record]
+                checked = _merge_desired_sources(connection, previous_sources, additions,
+                    basis_owners, as_of=first.as_of, revision=first.decision_revision)
                 if checked != captured:
                     raise ApprovalConflict("desired source payload omitted or changed retained lineage")
                 if _release_flags(connection, captured, first.as_of) != flags:
                     raise ApprovalConflict("release outcome changed before publication")
                 if _stage_releases(connection, captured, tuple(_decode_release_request(r) for r in staged.values()),
-                                   json.loads(basis.owners_json), as_of=first.as_of) != staged:
+                                   basis_owners, as_of=first.as_of) != staged:
                     raise ApprovalConflict("release source CAS failed")
                 requests = [(r["scenario_id"], r["symbol"], Side(r["side"])) for r in identities]
                 if _campaign_identities(connection, requests, as_of=first.as_of) != identities:

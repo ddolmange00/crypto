@@ -963,7 +963,10 @@ class ArbiterOpportunityGate:
         if any(decision_at >= min(r.intent.expires_at, r.edge.expires_at, r.feasibility.expires_at) for r in by_key.values()):
             raise ApprovalConflict("management allocation evidence expired before decision")
         import json
-        effective_sources = {parent: basis.demand_source_for(parent) for parent in json.loads(basis.desired_sources_json)}
+        # ``basis.document`` decodes each immutable payload once per snapshot (see
+        # ``ExposureBookSnapshot.document``); this comprehension used to re-decode the whole
+        # desired-source payload once for the keys and once more inside every ``demand_source_for``.
+        effective_sources = {parent: basis.demand_source_for(parent) for parent in basis.document("desired_sources_json")}
         if any(s.demand.status_at(as_of) == "active" and s.demand.status_at(decision_at) != "active"
                for s in effective_sources.values()):
             raise ApprovalConflict("desired source expired before allocation became visible")
@@ -1002,7 +1005,7 @@ class ArbiterOpportunityGate:
         basis = (None if management_requests is not None else
                  self._exposure_targets_store.capture_book(portfolio, as_of=as_of, campaign_requests=campaign_requests,
                                                           demand_sources=demand_sources, release_sources=release_sources))
-        owners = {} if basis is None else {o["parent_position_id"] or o["planned_leg_id"]: o for o in json.loads(basis.owners_json)}
+        owners = {} if basis is None else {o["parent_position_id"] or o["planned_leg_id"]: o for o in basis.document("owners_json")}
         symbols = {value[2] for value in priced.values()} | {o["symbol"] for o in owners.values()}
         if basis is None:
             symbols |= {p.symbol for p in portfolio.positions}
@@ -1029,7 +1032,7 @@ class ArbiterOpportunityGate:
                     basis.book_json, basis.owners_json, basis.campaign_identities_json):
                 raise ValueError("exposure book changed while valuing targets")
             basis = refreshed
-        owners = {o["parent_position_id"] or o["planned_leg_id"]: o for o in json.loads(basis.owners_json)}
+        owners = {o["parent_position_id"] or o["planned_leg_id"]: o for o in basis.document("owners_json")}
         # A READY intent has no executed/reserved quantity yet. Never turn its
         # provisional heat claim into fabricated pending base quantity.
         for intent in outstanding:
@@ -1057,7 +1060,7 @@ class ArbiterOpportunityGate:
                 raise ValueError("prepared exposure basis/valuation clock mismatch")
             basis, prices = prepared_basis, valuation_prices
         as_of = basis.as_of
-        owners = {o["parent_position_id"] or o["planned_leg_id"]: o for o in json.loads(basis.owners_json)}
+        owners = {o["parent_position_id"] or o["planned_leg_id"]: o for o in basis.document("owners_json")}
         rows, weights, intent_bindings, source_inputs = [], {}, {}, {}
         selected_releases = []
         covered = set()
@@ -1093,7 +1096,7 @@ class ArbiterOpportunityGate:
                         position.entry_price, position.current_stop, float(position.leverage)):
                     raise ValueError("management target context differs from portfolio geometry")
                 if release_request is None and any(o["action"] == "reduce" and position_identity(o["scenario_id"], o["leg_id"],
-                        o["symbol"], o["position_side"]) == identity for o in json.loads(basis.book_json)["orders"]):
+                        o["symbol"], o["position_side"]) == identity for o in basis.document("book_json")["orders"]):
                     raise ValueError("management increase waits for pending reduction/cancel confirmation")
                 if as_of >= min(intent.expires_at, candidate.feasibility.expires_at, candidate.edge.expires_at):
                     raise ValueError("management target evidence expired during publication")
@@ -1185,12 +1188,19 @@ class ArbiterOpportunityGate:
             return
         # A projection/restriction of the original solve, never a new allocation.
         projected = replace(allocation, weights=MappingProxyType(weights), allocated_r=math.fsum(weights.values()))
-        sources = {symbol: hashlib.sha256(json.dumps({"book": json.loads(basis.book_json),
-            "desired_sources": {parent: record for parent, record in json.loads(basis.desired_sources_json).items()
+        # One decode of each payload for the WHOLE digest map: this comprehension runs per symbol
+        # and re-decoded all five payloads (``book_json`` is the largest) once per symbol.
+        book_document = basis.document("book_json")
+        desired_document = basis.document("desired_sources_json")
+        identity_document = basis.document("campaign_identities_json")
+        release_source_document = basis.document("release_sources_json")
+        release_state_document = basis.document("release_states_json")
+        sources = {symbol: hashlib.sha256(json.dumps({"book": book_document,
+            "desired_sources": {parent: record for parent, record in desired_document.items()
                                 if record["source"]["demand"]["symbol"] == symbol},
-            "campaign_identities": [r for r in json.loads(basis.campaign_identities_json) if r["symbol"] == symbol],
-            "release_sources": json.loads(basis.release_sources_json),
-            "release_states": json.loads(basis.release_states_json),
+            "campaign_identities": [r for r in identity_document if r["symbol"] == symbol],
+            "release_sources": release_source_document,
+            "release_states": release_state_document,
             "price": prices[symbol], "candidates": source_inputs.get(symbol, [])}, sort_keys=True,
             separators=(",", ":"), allow_nan=False).encode()).hexdigest() for symbol in {r.symbol for r in rows}}
         targets = build_exposure_targets(projected, rows, as_of=as_of, portfolio_version=portfolio.version,
