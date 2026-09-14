@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import sqlite3
+import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
@@ -26,6 +28,8 @@ from auto_trade.storage.candle_history import (
 )
 from auto_trade.market_data.horizons import CANDLE_RETENTION, POLICY_TIMEFRAMES
 from auto_trade.market_data.models import CandleBar, Timeframe, timeframe_seconds
+from auto_trade.research.replay.dataset import DatasetFile, DatasetManifest, FileStatus
+from scripts.ops.seed_candle_history_from_datasets import seed_candle_history
 
 BASE = datetime(2026, 7, 18, 12, 0, 0, tzinfo=timezone.utc)
 SYMBOL = "BTCUSDT"
@@ -716,3 +720,128 @@ def test_cached_window_keeps_the_pit_cutoff_and_matches_the_uncached_read(store,
             assert cached == direct
     finally:
         connection.close()
+def test_dataset_seed_dry_run_apply_idempotency_and_cursor_safety(tmp_path):
+    as_of = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
+    timeframe = Timeframe.H1
+    dataset_dir = tmp_path / "datasets" / "BTCUSDT_fixture"
+    files = []
+
+    def write_day(day: str, opens: Tuple[datetime, ...]) -> None:
+        relative_path = f"daily/klines/{SYMBOL}/1h/{SYMBOL}-1h-{day}.zip"
+        archive = dataset_dir / relative_path
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        lines = []
+        step_ms = timeframe_seconds(timeframe) * 1000
+        for index, open_time in enumerate(opens):
+            open_ms = int(open_time.timestamp() * 1000)
+            close = 100.0 + index
+            lines.append(
+                ",".join(
+                    str(value)
+                    for value in (
+                        open_ms,
+                        close,
+                        close + 1.0,
+                        close - 1.0,
+                        close + 0.5,
+                        10.0,
+                        open_ms + step_ms - 1,
+                        1000.0,
+                        7,
+                        5.0,
+                        500.0,
+                        0,
+                    )
+                )
+            )
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr(f"{SYMBOL}-1h-{day}.csv", "\n".join(lines) + "\n")
+        payload = archive.read_bytes()
+        files.append(
+            DatasetFile(
+                series="klines",
+                interval="1h",
+                partition=day,
+                relative_path=relative_path,
+                status=FileStatus.PRESENT,
+                sha256=hashlib.sha256(payload).hexdigest(),
+                size_bytes=len(payload),
+            )
+        )
+
+    historical_one = datetime(2026, 7, 18, 0, 0, tzinfo=timezone.utc)
+    historical_two = datetime(2026, 7, 19, 0, 0, tzinfo=timezone.utc)
+    future_open = datetime(2026, 7, 19, 13, 0, tzinfo=timezone.utc)
+    write_day("2026-07-18", (historical_one,))
+    write_day("2026-07-19", (historical_two, future_open))
+    DatasetManifest(
+        dataset_id="BTCUSDT_fixture",
+        symbol=SYMBOL,
+        start_date=historical_one.date(),
+        end_date=future_open.date(),
+        intervals=("1h",),
+        files=tuple(files),
+    ).write(dataset_dir / "manifest.json", built_at=as_of)
+
+    store_path = tmp_path / "runtime.sqlite3"
+    history = SqliteCandleHistoryStore(store_path, knowledge_clock=lambda: as_of)
+    try:
+        venue = SyntheticVenue(as_of)
+        venue.seed(SYMBOL, timeframe, bars=2, last_open=as_of)
+        history.sync(SYMBOL, timeframe, source=venue, bars=2, now=as_of)
+        before_count = history.stored_bars(SYMBOL, timeframe)
+        before_cursor = history.sync_state(SYMBOL, timeframe).last_closed_open_ms
+
+        dry = seed_candle_history(
+            dataset_root=tmp_path / "datasets",
+            store_path=store_path,
+            symbols=(SYMBOL,),
+            since=historical_one,
+            as_of=as_of,
+            apply=False,
+        )
+        assert (dry.rows[0].stored, dry.rows[0].skipped, dry.rows[0].revised) == (2, 0, 0)
+        assert dry.rows[0].before_stored_bars == dry.rows[0].after_stored_bars == before_count
+        assert history.stored_bars(SYMBOL, timeframe) == before_count
+
+        applied = seed_candle_history(
+            dataset_root=tmp_path / "datasets",
+            store_path=store_path,
+            symbols=(SYMBOL,),
+            since=historical_one,
+            as_of=as_of,
+            apply=True,
+        )
+        assert (applied.rows[0].stored, applied.rows[0].skipped, applied.rows[0].revised) == (
+            2,
+            0,
+            0,
+        )
+        assert history.stored_bars(SYMBOL, timeframe) == before_count + 2
+        assert history.sync_state(SYMBOL, timeframe).last_closed_open_ms == before_cursor
+        opens = {
+            bar.open_time
+            for bar in history.window(
+                SYMBOL, timeframe, bars=100, as_of=as_of + timedelta(days=1)
+            ).bars
+        }
+        assert {historical_one, historical_two} <= opens
+        assert future_open not in opens
+
+        repeated = seed_candle_history(
+            dataset_root=tmp_path / "datasets",
+            store_path=store_path,
+            symbols=(SYMBOL,),
+            since=historical_one,
+            as_of=as_of,
+            apply=True,
+        )
+        assert (repeated.rows[0].stored, repeated.rows[0].skipped, repeated.rows[0].revised) == (
+            0,
+            2,
+            0,
+        )
+        assert history.stored_bars(SYMBOL, timeframe) == before_count + 2
+        assert history.sync_state(SYMBOL, timeframe).last_closed_open_ms == before_cursor
+    finally:
+        history.close()
