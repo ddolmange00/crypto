@@ -40,6 +40,7 @@ import math
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -80,6 +81,23 @@ REVISION_REFETCH_BARS = 2
 #: ``klines_range`` 한 호출 = 한 페이지 = 한 요청이 되게 한다(요청 수를 추정이 아니라 **계수**
 #: 하려는 것이 목적 — 5페이지 fail-closed 상한에도 절대 닿지 않는다).
 BACKFILL_PAGE_BARS = 1000
+
+#: 창 SELECT 의 열 목록. PIT 필터 SQL 경로(:func:`read_candle_window` — 데스크가 ``mode=ro``
+#: 로 쓴다)와 store 의 누적 캐시 경로가 **같은 열**을 읽어야 두 경로의 :class:`CandleWindow`
+#: 가 같은 값을 낸다. 한 곳에 적어 두 경로가 갈라지지 못하게 한다.
+_WINDOW_COLUMNS = (
+    "open_time_ms, close_time_ms, open, high, low, close, volume, "
+    "quote_volume, trade_count, taker_buy_volume, taker_buy_quote_volume, "
+    "available_at_us, revision"
+)
+
+#: in-process 창 캐시가 동시에 들고 있는 (symbol, tf) 항목 수 상한 — CORE_SYMBOLS(5) ×
+#: POLICY_TIMEFRAMES(6) = 30 위의 여유. 넘치면 LRU 로 가장 오래된 항목을 버린다.
+WINDOW_CACHE_MAX_ENTRIES = 64
+
+#: 캐시 항목이 요청 봉 수 위로 더 들고 있는 여유 줄 수. 갓 저장돼 아직 ``as_of`` 로는 안
+#: 보이는(PIT) 최신 줄이 몇 개 섞여도 요청 수만큼의 *보이는* 줄이 캐시 안에 남게 한다.
+WINDOW_CACHE_HEADROOM_BARS = 8
 
 _US = 1_000_000
 
@@ -322,6 +340,170 @@ def _row_to_bar(row: sqlite3.Row) -> CandleBar:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _StoredBar:
+    """저장된 한 줄 = 봉 값 + 그 줄의 PIT 좌표(가시 시각·revision).
+
+    창 의미(``available_at_us`` 필터·revision digest)가 봉 값과 **함께** 다녀야 캐시가
+    봉만 들고 있다가 PIT 를 잃어버리는 일이 없다. 캐시가 수만 줄을 상주시키므로
+    ``slots`` 로 줄당 dict 를 없앤다(실측 36.6 → 34.8 MB / 55,950 줄).
+    """
+
+    open_time_ms: int
+    available_at_us: int
+    revision: int
+    bar: CandleBar
+
+
+def _stored_bars(rows: Iterable[sqlite3.Row]) -> List[_StoredBar]:
+    return [
+        _StoredBar(
+            open_time_ms=int(row["open_time_ms"]),
+            available_at_us=int(row["available_at_us"]),
+            revision=int(row["revision"]),
+            bar=_row_to_bar(row),
+        )
+        for row in rows
+    ]
+
+
+def _validate_window_bars(bars: int) -> None:
+    if isinstance(bars, bool) or not isinstance(bars, int) or bars < 1:
+        raise ValueError("window bars must be a positive integer")
+
+
+def _history_table_present(connection: sqlite3.Connection) -> bool:
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='candle_history_v1'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _read_sync_received_us(
+    connection: sqlite3.Connection, symbol: str, timeframe: Timeframe
+) -> Optional[int]:
+    """그 (symbol, tf) 의 마지막 성공 동기화 수신 시각(us) — 없으면 ``None``."""
+    if (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='candle_sync_state_v1'"
+        ).fetchone()
+        is None
+    ):
+        return None
+    row = connection.execute(
+        "SELECT last_received_at_us FROM candle_sync_state_v1 WHERE symbol=? AND tf=?",
+        (symbol, timeframe.value),
+    ).fetchone()
+    if row is None or row["last_received_at_us"] is None:
+        return None
+    return int(row["last_received_at_us"])
+
+
+def _read_visible_tail(
+    connection: sqlite3.Connection,
+    symbol: str,
+    timeframe: Timeframe,
+    *,
+    bars: int,
+    cutoff_us: int,
+) -> List[_StoredBar]:
+    """``cutoff`` 에 보이던 마지막 ``bars`` 줄(open 오름차순) — PIT 필터를 SQL 이 건다."""
+    rows = connection.execute(
+        f"""
+        SELECT {_WINDOW_COLUMNS}
+        FROM candle_history_v1
+        WHERE symbol=? AND tf=? AND available_at_us<=?
+        ORDER BY open_time_ms DESC LIMIT ?
+        """,
+        (symbol, timeframe.value, cutoff_us, bars),
+    ).fetchall()
+    return _stored_bars(reversed(rows))
+
+
+def _read_series_tail(
+    connection: sqlite3.Connection,
+    symbol: str,
+    timeframe: Timeframe,
+    *,
+    limit: int,
+    after_open_ms: Optional[int] = None,
+) -> List[_StoredBar]:
+    """누적 캐시용 **원본** 줄(open 오름차순) — PIT 필터를 여기서 걸지 않는다.
+
+    가시성은 줄마다 ``available_at_us`` 로 들고 다니다가 *서빙 시점*에 메모리에서 건다.
+    그래야 같은 캐시가 서로 다른 ``as_of`` (과거 재생 포함)에도 정직하게 답한다.
+    ``after_open_ms`` 를 주면 그 봉 **뒤의 꼬리만** 읽는다 = 새로 닫힌 봉만 이어붙인다
+    (PK ``(symbol, tf, open_time_ms)`` 범위 seek — 읽는 행이 새 봉 수와 같다).
+    """
+    if after_open_ms is None:
+        rows = connection.execute(
+            f"""
+            SELECT {_WINDOW_COLUMNS}
+            FROM candle_history_v1
+            WHERE symbol=? AND tf=?
+            ORDER BY open_time_ms DESC LIMIT ?
+            """,
+            (symbol, timeframe.value, limit),
+        ).fetchall()
+        return _stored_bars(reversed(rows))
+    rows = connection.execute(
+        f"""
+        SELECT {_WINDOW_COLUMNS}
+        FROM candle_history_v1
+        WHERE symbol=? AND tf=? AND open_time_ms>?
+        ORDER BY open_time_ms ASC LIMIT ?
+        """,
+        (symbol, timeframe.value, after_open_ms, limit),
+    ).fetchall()
+    return _stored_bars(rows)
+
+
+def _compose_window(
+    *,
+    symbol: str,
+    timeframe: Timeframe,
+    served: Sequence[_StoredBar],
+    last_received_us: Optional[int],
+    cutoff_us: int,
+    bars: int,
+) -> CandleWindow:
+    """서빙할 줄들로 :class:`CandleWindow` 를 만든다 — **창 의미의 유일한 소유자**.
+
+    digest · ``received_at`` 규칙 · 부족 사유가 여기서만 정해지므로, PIT 필터 SQL 경로
+    (:func:`read_candle_window` — 데스크)와 store 의 누적 캐시 경로가 같은 줄 집합에 대해
+    **바이트 같은** 창을 낸다. 두 경로가 각자 조립하면 화면과 엔진의 창 정의가 조용히
+    갈라진다(A1-13 이 없애려는 바로 그 이원화).
+    """
+    digest = hashlib.sha256(
+        ";".join(f"{row.open_time_ms}:{row.revision}" for row in served).encode("utf-8")
+    ).hexdigest()[:16]
+    received_at: Optional[datetime] = None
+    if last_received_us is not None and last_received_us <= cutoff_us:
+        received_at = _from_us(last_received_us)
+    elif served:
+        received_at = _from_us(max(row.available_at_us for row in served))
+    reason = (
+        None
+        if len(served) >= bars
+        else f"insufficient_history:{timeframe.value}:{bars}/{len(served)}"
+    )
+    return CandleWindow(
+        symbol=symbol, timeframe=timeframe, bars=tuple(row.bar for row in served),
+        received_at=received_at, revision_digest=digest, requested_bars=bars, reason=reason,
+    )
+
+
+def _absent_window(symbol: str, timeframe: Timeframe, bars: int) -> CandleWindow:
+    """스키마가 아직 없는 파일 — 빈 창 + **사유**(빈 화면으로 위장하지 않는다)."""
+    return CandleWindow(
+        symbol=symbol, timeframe=timeframe, bars=(), received_at=None,
+        revision_digest=hashlib.sha256(b"").hexdigest()[:16], requested_bars=bars,
+        reason=f"candle_history_absent:{timeframe.value}",
+    )
+
+
 def read_candle_window(
     connection: sqlite3.Connection,
     *,
@@ -330,74 +512,34 @@ def read_candle_window(
     bars: int,
     as_of: datetime,
 ) -> CandleWindow:
-    """이미 열린 (읽기 전용이어도 되는) 연결에서 PIT 창을 읽는다 — **창 SQL 의 유일한 소유자**.
+    """이미 열린 (읽기 전용이어도 되는) 연결에서 PIT 창을 읽는다 — 필터 SQL 경로.
 
     :meth:`SqliteCandleHistoryStore.window` 와 데스크(``mode=ro`` 로 같은 파일을 여는 별
-    프로세스)가 **같은 함수**를 부른다. 두 곳이 각자 SELECT 를 적으면 그 순간 화면과 엔진이
-    다른 창 정의를 갖게 되고(A1-13 이 없애려는 바로 그 이원화) 커서/PIT 규칙이 조용히 갈라진다.
-    ``observation_snapshots.latest_observation_rows`` 와 같은 모듈-함수 패턴이다.
+    프로세스)가 **같은 조립기**(:func:`_compose_window`)를 쓴다. 두 곳이 각자 창을 조립하면
+    그 순간 화면과 엔진이 다른 창 정의를 갖게 되고(A1-13 이 없애려는 바로 그 이원화)
+    커서/PIT 규칙이 조용히 갈라진다. 이 함수는 매 호출 SQL 로 전량을 필터해 읽는 경로이고
+    (별 프로세스·별 연결이라 캐시가 없다), store 쪽은 같은 조립기 위에 in-process 누적
+    캐시를 얹는다(:meth:`SqliteCandleHistoryStore.window`).
 
     스키마가 아직 없으면(봇이 한 번도 안 돈 새 파일) 빈 창 + 사유를 돌려준다 — 예외로 화면을
     지우지 않되, 비어 있음을 **정상인 척하지도** 않는다.
     """
     normalized = _normalize_symbol(symbol)
-    if isinstance(bars, bool) or not isinstance(bars, int) or bars < 1:
-        raise ValueError("window bars must be a positive integer")
+    _validate_window_bars(bars)
     cutoff_us = _to_us(as_of, "as_of")
     connection.row_factory = sqlite3.Row
-    present = connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='candle_history_v1'"
-    ).fetchone()
-    if present is None:
-        return CandleWindow(
-            symbol=normalized, timeframe=timeframe, bars=(), received_at=None,
-            revision_digest=hashlib.sha256(b"").hexdigest()[:16], requested_bars=bars,
-            reason=f"candle_history_absent:{timeframe.value}",
-        )
-    rows = list(
-        reversed(
-            connection.execute(
-                """
-                SELECT open_time_ms, close_time_ms, open, high, low, close, volume,
-                       quote_volume, trade_count, taker_buy_volume, taker_buy_quote_volume,
-                       available_at_us, revision
-                FROM candle_history_v1
-                WHERE symbol=? AND tf=? AND available_at_us<=?
-                ORDER BY open_time_ms DESC LIMIT ?
-                """,
-                (normalized, timeframe.value, cutoff_us, bars),
-            ).fetchall()
-        )
+    if not _history_table_present(connection):
+        return _absent_window(normalized, timeframe, bars)
+    served = _read_visible_tail(
+        connection, normalized, timeframe, bars=bars, cutoff_us=cutoff_us
     )
-    last_received_us: Optional[int] = None
-    if connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='candle_sync_state_v1'"
-    ).fetchone() is not None:
-        state_row = connection.execute(
-            "SELECT last_received_at_us FROM candle_sync_state_v1 WHERE symbol=? AND tf=?",
-            (normalized, timeframe.value),
-        ).fetchone()
-        if state_row is not None and state_row["last_received_at_us"] is not None:
-            last_received_us = int(state_row["last_received_at_us"])
-    series = tuple(_row_to_bar(row) for row in rows)
-    digest = hashlib.sha256(
-        ";".join(
-            f"{int(row['open_time_ms'])}:{int(row['revision'])}" for row in rows
-        ).encode("utf-8")
-    ).hexdigest()[:16]
-    received_at: Optional[datetime] = None
-    if last_received_us is not None and last_received_us <= cutoff_us:
-        received_at = _from_us(last_received_us)
-    elif rows:
-        received_at = _from_us(max(int(row["available_at_us"]) for row in rows))
-    reason = (
-        None
-        if len(series) >= bars
-        else f"insufficient_history:{timeframe.value}:{bars}/{len(series)}"
-    )
-    return CandleWindow(
-        symbol=normalized, timeframe=timeframe, bars=series, received_at=received_at,
-        revision_digest=digest, requested_bars=bars, reason=reason,
+    return _compose_window(
+        symbol=normalized,
+        timeframe=timeframe,
+        served=served,
+        last_received_us=_read_sync_received_us(connection, normalized, timeframe),
+        cutoff_us=cutoff_us,
+        bars=bars,
     )
 
 
@@ -451,8 +593,49 @@ def prune_horizon_seconds(timeframe: Timeframe, *, role: str = ROLE_LONG) -> int
     raise KeyError(f"trend-angle horizon role not declared: {role}")
 
 
+@dataclass
+class _WindowCacheEntry:
+    """한 (symbol, tf) 의 **누적 봉** 캐시 — 과거 봉은 변하지 않는다는 전제 위에 선다.
+
+    ``rows`` 는 PIT 필터 **전**의 원본 줄이라 같은 항목이 서로 다른 ``as_of`` 에도 정직하게
+    답한다. ``complete`` 는 "이 (symbol, tf) 의 저장 줄을 **전부** 들고 있다"는 뜻이고,
+    그때만 "보이는 줄이 요청보다 적다"를 캐시만으로 확정할 수 있다(아니면 더 오래된 보이는
+    줄이 ``capacity`` 밖에 있을 수 있으므로 전량 재읽기로 내려간다).
+    """
+
+    rows: List[_StoredBar]
+    capacity: int
+    complete: bool
+    last_received_us: Optional[int] = None
+    pending_tail: bool = False
+
+    @property
+    def tail_open_ms(self) -> Optional[int]:
+        return self.rows[-1].open_time_ms if self.rows else None
+
+    def served(self, *, cutoff_us: int, bars: int) -> Optional[List[_StoredBar]]:
+        """``cutoff`` 에 보이던 마지막 ``bars`` 줄 — 캐시만으로 확정 못 하면 ``None``."""
+        visible = [row for row in self.rows if row.available_at_us <= cutoff_us]
+        if len(visible) >= bars:
+            return visible[-bars:]
+        return visible if self.complete else None
+
+
 class SqliteCandleHistoryStore:
-    """WAL sqlite 캔들 이력 — 증분 동기화 · 예산제 백필 · PIT 창 읽기 · 보관 프루닝."""
+    """WAL sqlite 캔들 이력 — 증분 동기화 · 예산제 백필 · PIT 창 읽기 · 보관 프루닝.
+
+    **창 읽기는 in-process 누적 캐시를 거친다**(I2, 2026-09-14). 스캔 틱마다 5심볼 × 6TF 의
+    수천 봉을 디스크에서 전량 다시 읽던 경로가 병목이었다(75~520 MB/s · 데스크 응답 30~88초 ·
+    매 틱 ``deadline_skipped``). 과거 종결봉은 변하지 않으므로 (symbol, tf) 마다 봉을 메모리에
+    누적해 두고, 틱마다는 **새로 닫힌 봉의 꼬리만** 읽어 이어붙인다. 캐시를 **폐기**하는
+    사건은 전제가 깨지는 셋뿐이다 — 정정(revision) · 과거 INSERT(백필) · 프루닝. TTL 은 두지
+    않는다(시간은 무효화 근거가 아니다 — 쓰기가 근거다).
+
+    캐시는 **이 인스턴스의 쓰기만** 본다. 같은 파일에 다른 *쓰는* 인스턴스가 붙으면 그 쓰기는
+    보이지 않는다. 운영 배선이 그 계약을 지킨다: 봇 프로세스는 store 를 하나만 만들어
+    (``app/bootstrap``) 스캔·백필 러너가 공유하고, 데스크는 별 프로세스에서 ``mode=ro`` 로
+    :func:`read_candle_window` (캐시 없는 필터 SQL 경로)를 쓴다.
+    """
 
     def __init__(
         self,
@@ -468,6 +651,12 @@ class SqliteCandleHistoryStore:
         self._connect_timeout = float(connect_timeout)
         self._prune_lock = threading.Lock()
         self._last_prune_monotonic: Optional[float] = None
+        # 창 캐시 — 키 = (정규화 symbol, tf value). LRU(OrderedDict) 로 상한을 지킨다.
+        # 락 순서는 언제나 cache → sqlite 이다: 쓰기 경로는 커밋하고 **연결을 반납한 뒤에만**
+        # 캐시를 만진다(:meth:`_apply_cache_events`). WAL 이라 읽기가 쓰기를 기다리지 않으므로
+        # 이 한 방향만 지키면 교착이 없다.
+        self._cache_lock = threading.Lock()
+        self._window_cache: "OrderedDict[Tuple[str, str], _WindowCacheEntry]" = OrderedDict()
         self._pool = SqliteConnectionPool(
             self._path, timeout=self._connect_timeout, name="candle_history"
         )
@@ -484,7 +673,58 @@ class SqliteCandleHistoryStore:
 
     def close(self) -> None:
         """이 저장소가 연 pooled 핸들을 닫는다(teardown; 반복 호출 안전)."""
+        with self._cache_lock:
+            self._window_cache.clear()
         self._pool.close()
+
+    # -- window cache --------------------------------------------------------
+
+    def _apply_cache_events(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        events: Sequence[Tuple[str, int]],
+        *,
+        received_us: Optional[int] = None,
+    ) -> None:
+        """커밋된 쓰기를 창 캐시에 반영한다 — **커밋 뒤 · 연결 반납 뒤에만** 부른다.
+
+        새로 닫힌 봉(캐시 꼬리보다 뒤의 INSERT)은 항목을 살려 둔 채 *꼬리 재읽기* 표시만
+        남기고, 정정(revision)과 과거 INSERT(백필)는 항목을 **폐기**한다 — "과거 봉은 변하지
+        않는다"가 깨지는 경우가 정확히 그 둘이다(프루닝은 :meth:`prune` 이 전량 폐기).
+        """
+        key = (symbol, timeframe.value)
+        with self._cache_lock:
+            entry = self._window_cache.get(key)
+            if entry is None:
+                return
+            if received_us is not None:
+                entry.last_received_us = (
+                    received_us
+                    if entry.last_received_us is None
+                    else max(entry.last_received_us, received_us)
+                )
+            for kind, open_ms in events:
+                tail = entry.tail_open_ms
+                if kind == "insert" and tail is not None and open_ms > tail:
+                    entry.pending_tail = True
+                    continue
+                self._window_cache.pop(key, None)
+                return
+
+    def _drop_cache(self) -> None:
+        """전량 폐기 — 프루닝처럼 어느 (symbol, tf) 의 과거가 바뀌었는지 모를 때만."""
+        with self._cache_lock:
+            self._window_cache.clear()
+
+    def _install_cache_entry(
+        self, key: Tuple[str, str], entry: _WindowCacheEntry
+    ) -> None:
+        """캐시 락을 **이미 쥔 채** 부른다 — LRU 상한을 지키며 항목을 넣는다."""
+        self._window_cache[key] = entry
+        self._window_cache.move_to_end(key)
+        while len(self._window_cache) > WINDOW_CACHE_MAX_ENTRIES:
+            self._window_cache.popitem(last=False)
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -635,12 +875,17 @@ class SqliteCandleHistoryStore:
         *,
         received_at: datetime,
         source_label: str,
+        cache_events: Optional[List[Tuple[str, int]]] = None,
     ) -> Tuple[int, int]:
         """종결봉을 ``open_time`` 키로 upsert — (신규, 정정) 수를 돌려준다.
 
         payload 가 그대로면 **아무 것도 쓰지 않는다**: ``received_at``/``available_at`` 을
         건드리면 매 틱 재조회가 그 봉의 PIT 좌표를 앞으로 밀어 과거 ``as_of`` 읽기가
         흔들린다. 값이 실제로 바뀐 봉만 ``revision+1`` 과 함께 새 좌표를 받는다.
+
+        ``cache_events`` 를 주면 실제로 쓴 줄만 ``("insert"|"revise", open_ms)`` 로 적는다 —
+        아무 것도 안 쓴 재조회는 아무 사건도 남기지 않아 창 캐시가 그대로 산다. 이 메서드는
+        트랜잭션 안이라 캐시를 **직접 만지지 않는다**(롤백이면 사건도 버려진다).
         """
         received_us = _to_us(received_at, "received_at")
         new_bars = 0
@@ -669,6 +914,8 @@ class SqliteCandleHistoryStore:
                      source_label),
                 )
                 new_bars += 1
+                if cache_events is not None:
+                    cache_events.append(("insert", open_ms))
                 continue
             stored = (
                 int(row["close_time_ms"]),
@@ -700,6 +947,8 @@ class SqliteCandleHistoryStore:
                  open_ms),
             )
             revised += 1
+            if cache_events is not None:
+                cache_events.append(("revise", open_ms))
         return new_bars, revised
 
     def _record_gap(
@@ -807,6 +1056,7 @@ class SqliteCandleHistoryStore:
         _aware(received_at, "received_at")
         closed, rejected = _closed_and_valid(series, timeframe, received_at)
 
+        cache_events: List[Tuple[str, int]] = []
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -839,6 +1089,7 @@ class SqliteCandleHistoryStore:
             new_bars, revised = self._store_bars(
                 connection, normalized, timeframe, closed,
                 received_at=received_at, source_label="rest_klines",
+                cache_events=cache_events,
             )
             received_us = _to_us(received_at, "received_at")
             last_open = state.last_closed_open_ms
@@ -853,18 +1104,19 @@ class SqliteCandleHistoryStore:
             if repair_floor is not None:
                 floor = repair_floor
                 complete = False
+            # 시계 역행 흡수: 수신 시각은 되돌아가지 않는다(실패가 아니라 보존).
+            stored_received_us = (
+                received_us
+                if state.last_received_at_us is None
+                else max(state.last_received_at_us, received_us)
+            )
             self._write_state(
                 connection, normalized, timeframe,
                 SyncState(
                     last_closed_open_ms=last_open,
                     backfill_floor_open_ms=floor,
                     backfill_complete=complete,
-                    # 시계 역행 흡수: 수신 시각은 되돌아가지 않는다(실패가 아니라 보존).
-                    last_received_at_us=(
-                        received_us
-                        if state.last_received_at_us is None
-                        else max(state.last_received_at_us, received_us)
-                    ),
+                    last_received_at_us=stored_received_us,
                 ),
             )
             connection.commit()
@@ -873,6 +1125,11 @@ class SqliteCandleHistoryStore:
             raise
         finally:
             connection.close()
+
+        # 커밋 뒤 · 연결 반납 뒤에만 캐시를 만진다(락 순서 cache → sqlite 유지).
+        self._apply_cache_events(
+            normalized, timeframe, cache_events, received_us=stored_received_us
+        )
 
         return SyncReport(
             symbol=normalized, timeframe=timeframe, new_bars=new_bars, revised_bars=revised,
@@ -978,9 +1235,11 @@ class SqliteCandleHistoryStore:
                             start_open_ms=left_open + tf_ms, end_open_ms=right_open,
                             tf_ms=tf_ms, kind="venue",
                         )
+                page_events: List[Tuple[str, int]] = []
                 stored, revised = self._store_bars(
                     connection, normalized, timeframe, page,
                     received_at=received_at, source_label="rest_range",
+                    cache_events=page_events,
                 )
                 connection.commit()
             except BaseException:
@@ -988,6 +1247,8 @@ class SqliteCandleHistoryStore:
                 raise
             finally:
                 connection.close()
+            # 백필은 캐시 꼬리보다 **과거**를 쓴다 — 항목은 폐기된다(전제가 깨지는 경우).
+            self._apply_cache_events(normalized, timeframe, page_events)
             stored_total += stored
             revised_total += revised
             floor = start_ms
@@ -1036,11 +1297,104 @@ class SqliteCandleHistoryStore:
 
         보유량이 요구보다 적으면 **보유량만** 내고 ``reason`` 에 부족을 적는다 — 더 짧은
         창으로 몰래 대체하지 않는다(그 대체가 "1분봉 14개로 그린 빗각"이다).
+
+        읽기는 in-process 누적 캐시를 거친다(I2): 과거 종결봉은 변하지 않으므로 두 번째
+        호출부터는 **새로 닫힌 봉의 꼬리만** 읽고(새 봉이 없으면 SQL 0회), PIT 필터
+        (``available_at_us <= as_of``)는 메모리에서 건다 — 계약·반환값은 필터 SQL 경로
+        (:func:`read_candle_window`)와 같은 조립기가 만들므로 바뀌지 않는다.
         """
-        with self._connect() as connection:
-            return read_candle_window(
-                connection, symbol=symbol, timeframe=timeframe, bars=bars, as_of=as_of
+        normalized = _normalize_symbol(symbol)
+        _validate_window_bars(bars)
+        cutoff_us = _to_us(as_of, "as_of")
+        key = (normalized, timeframe.value)
+        with self._cache_lock:
+            entry = self._window_cache.get(key)
+            if entry is not None and entry.capacity < bars:
+                # 더 긴 창을 요구받았다 — 이 항목의 과거로는 답할 수 없다.
+                self._window_cache.pop(key, None)
+                entry = None
+            if entry is not None and entry.pending_tail:
+                entry = self._merge_cache_tail(key, timeframe, entry)
+                if entry is None:
+                    # 이어붙이기가 이득이 아니다 — 낡은 항목을 버리고 전량으로 다시 세운다.
+                    self._window_cache.pop(key, None)
+            if entry is not None:
+                served = entry.served(cutoff_us=cutoff_us, bars=bars)
+                if served is not None:
+                    self._window_cache.move_to_end(key)
+                    return _compose_window(
+                        symbol=normalized, timeframe=timeframe, served=served,
+                        last_received_us=entry.last_received_us,
+                        cutoff_us=cutoff_us, bars=bars,
+                    )
+                # 아직 안 보이는(PIT) 최신 줄이 여유분보다 많다 — 전량 재읽기로 확정한다.
+                self._window_cache.pop(key, None)
+            return self._window_uncached(
+                key, normalized, timeframe, bars=bars, cutoff_us=cutoff_us
             )
+
+    def _merge_cache_tail(
+        self, key: Tuple[str, str], timeframe: Timeframe, entry: _WindowCacheEntry
+    ) -> Optional[_WindowCacheEntry]:
+        """새로 닫힌 봉만 읽어 캐시에 이어붙인다 — 캐시 락을 쥔 채 부른다.
+
+        읽는 행 수 = **새 봉 수**다(PK 범위 seek). 꼬리가 창만큼 길면 이어붙이기가 전량
+        읽기보다 이득이 없으므로 ``None`` 을 돌려 호출자가 전량 재읽기로 내려가게 한다.
+        """
+        after = entry.tail_open_ms
+        if after is None:
+            return None
+        with self._connect() as connection:
+            connection.row_factory = sqlite3.Row
+            tail = _read_series_tail(
+                connection, key[0], timeframe, limit=entry.capacity, after_open_ms=after
+            )
+        if len(tail) >= entry.capacity:
+            return None
+        entry.rows = entry.rows + tail
+        if len(entry.rows) > entry.capacity:
+            entry.rows = entry.rows[-entry.capacity :]
+            entry.complete = False
+        entry.pending_tail = False
+        return entry
+
+    def _window_uncached(
+        self,
+        key: Tuple[str, str],
+        symbol: str,
+        timeframe: Timeframe,
+        *,
+        bars: int,
+        cutoff_us: int,
+    ) -> CandleWindow:
+        """전량 재읽기 — 캐시 락을 쥔 채 부른다(첫 호출·정정·백필·프루닝 뒤에만)."""
+        capacity = bars + WINDOW_CACHE_HEADROOM_BARS
+        with self._connect() as connection:
+            connection.row_factory = sqlite3.Row
+            if not _history_table_present(connection):
+                return _absent_window(symbol, timeframe, bars)
+            rows = _read_series_tail(connection, symbol, timeframe, limit=capacity)
+            last_received_us = _read_sync_received_us(connection, symbol, timeframe)
+            entry = _WindowCacheEntry(
+                rows=rows,
+                capacity=capacity,
+                complete=len(rows) < capacity,
+                last_received_us=last_received_us,
+            )
+            served = entry.served(cutoff_us=cutoff_us, bars=bars)
+            if served is None:
+                # 여유분(WINDOW_CACHE_HEADROOM_BARS)보다 많은 최신 줄이 이 ``as_of`` 로는
+                # 아직 안 보인다 = 캐시로 확정 불가. 이번 호출은 필터 SQL 로 정확히 답하고
+                # 항목은 넣지 않는다(다음 호출이 다시 시도한다).
+                served = _read_visible_tail(
+                    connection, symbol, timeframe, bars=bars, cutoff_us=cutoff_us
+                )
+            else:
+                self._install_cache_entry(key, entry)
+        return _compose_window(
+            symbol=symbol, timeframe=timeframe, served=served,
+            last_received_us=last_received_us, cutoff_us=cutoff_us, bars=bars,
+        )
 
     def window_seconds(
         self,
@@ -1094,6 +1448,9 @@ class SqliteCandleHistoryStore:
             raise
         finally:
             connection.close()
+        if deleted:
+            # 어느 (symbol, tf) 의 과거가 잘렸는지 DELETE 는 말해 주지 않는다 — 전량 폐기.
+            self._drop_cache()
         return deleted
 
     def maybe_prune(

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 import pytest
 
+from auto_trade.storage import candle_history
 from auto_trade.storage.candle_history import (
     BackfillBudget,
     CandleBackfillRunner,
@@ -18,6 +20,7 @@ from auto_trade.storage.candle_history import (
     backfill_target_seconds,
     max_warmup_bars,
     prune_horizon_seconds,
+    read_candle_window,
     retention_bar_target,
     retention_seconds,
 )
@@ -549,3 +552,167 @@ def test_budget_rejects_nonsense_dials():
         BackfillBudget(page_bars=5000)
     with pytest.raises(ValueError):
         BackfillBudget(min_request_interval_seconds=math.nan)
+
+
+# ── 창 캐시(I2) ──────────────────────────────────────────────────────────────
+
+
+class _DiskProbe:
+    """store 가 이번 호출에 **실제로 디스크를 읽었는지** 센다 — 체크아웃 수 + 읽은 행 수."""
+
+    def __init__(self, monkeypatch, store) -> None:
+        self.connects = 0
+        self.rows = 0
+        real_connect = store._connect
+
+        def connect():
+            self.connects += 1
+            return real_connect()
+
+        monkeypatch.setattr(store, "_connect", connect)
+        for name in ("_read_series_tail", "_read_visible_tail"):
+            real = getattr(candle_history, name)
+
+            def counted(*args, _real=real, **kwargs):
+                out = _real(*args, **kwargs)
+                self.rows += len(out)
+                return out
+
+            monkeypatch.setattr(candle_history, name, counted)
+
+    def reset(self) -> None:
+        self.connects = 0
+        self.rows = 0
+
+
+def _append_bar(venue: SyntheticVenue, timeframe: Timeframe, symbol: str = SYMBOL) -> CandleBar:
+    """다음 봉 하나를 거래소 대역에 추가하고 그만큼 시계를 전진시킨다."""
+    series = venue.series[(symbol, timeframe)]
+    step = timedelta(seconds=timeframe_seconds(timeframe))
+    bar = _bar(timeframe, series[-1].open_time + step, close=series[-1].close + 1.0)
+    series.append(bar)
+    venue.now = bar.open_time
+    return bar
+
+
+def test_window_reread_reads_no_rows_when_no_bar_closed(store, monkeypatch):
+    """같은 틱·다음 틱의 재호출은 디스크를 다시 읽지 않는다(과거 봉은 변하지 않는다)."""
+    venue = SyntheticVenue(BASE)
+    venue.seed(SYMBOL, Timeframe.M15, bars=30, last_open=BASE)
+    store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30)
+
+    probe = _DiskProbe(monkeypatch, store)
+    first = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=BASE)
+    assert probe.rows >= 20  # 첫 호출은 전량을 읽는다
+
+    probe.reset()
+    again = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=BASE)
+    assert (probe.connects, probe.rows) == (0, 0)
+    assert again.bars == first.bars
+    assert again.revision_digest == first.revision_digest
+    assert again.received_at == first.received_at
+
+    # 봉이 닫히지 않은 다음 틱(as_of 만 전진)도 마찬가지다.
+    probe.reset()
+    later = store.window(
+        SYMBOL, Timeframe.M15, bars=20, as_of=BASE + timedelta(seconds=45)
+    )
+    assert (probe.connects, probe.rows) == (0, 0)
+    assert later.bars == first.bars
+
+
+def test_window_reads_only_the_newly_closed_bar_as_a_tail(store, monkeypatch):
+    """새 봉이 닫히면 그 **꼬리만** 읽어 이어붙인다 — 읽는 행 수 = 새 봉 수."""
+    venue = SyntheticVenue(BASE)
+    venue.seed(SYMBOL, Timeframe.M15, bars=30, last_open=BASE)
+    store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30)
+    warm = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=BASE)
+
+    probe = _DiskProbe(monkeypatch, store)
+    _append_bar(venue, Timeframe.M15)  # BASE 봉이 닫히고 다음 봉이 열린다
+    report = store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30, now=venue.now)
+    assert report.new_bars == 1
+
+    probe.reset()
+    grown = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=report.received_at)
+    assert probe.rows == 1  # 전량(20+)이 아니라 새로 닫힌 봉 1개만
+    assert grown.bars[-1].open_time == BASE
+    assert grown.bars[:-1] == warm.bars[1:]
+    assert grown.revision_digest != warm.revision_digest
+
+
+def test_window_cache_is_dropped_when_a_stored_bar_is_revised(store, monkeypatch):
+    """정정은 '과거 봉은 변하지 않는다'를 깨뜨린다 — 항목을 버리고 전량을 다시 읽는다."""
+    venue = SyntheticVenue(BASE)
+    venue.seed(SYMBOL, Timeframe.M15, bars=30, last_open=BASE)
+    store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30)
+    warm = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=BASE)
+    assert warm.bars[-1].close != 4242.0
+
+    venue.replace_bar(SYMBOL, Timeframe.M15, -2, close=4242.0, high=4242.0 * 1.001)
+    later = BASE + timedelta(seconds=45)
+    report = store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30, now=later)
+    assert report.revised_bars == 1
+
+    probe = _DiskProbe(monkeypatch, store)
+    corrected = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=report.received_at)
+    assert probe.rows >= 20  # 전량 재읽기
+    assert corrected.bars[-1].close == 4242.0
+    assert corrected.revision_digest != warm.revision_digest
+
+
+def test_window_cache_is_dropped_by_backfill_and_prune(store):
+    """과거로 쓰는 백필과 과거를 지우는 프루닝도 항목을 버린다(캐시가 과거를 숨기지 않는다)."""
+    timeframe = Timeframe.H4
+    venue = SyntheticVenue(BASE)
+    venue.seed(SYMBOL, timeframe, bars=200, last_open=BASE)
+    store.sync(SYMBOL, timeframe, source=venue, bars=10)
+    warm = store.window(SYMBOL, timeframe, bars=50, as_of=BASE)
+    assert len(warm.bars) == 9  # 콜드 싱크가 받은 만큼만
+
+    store.backfill(
+        SYMBOL, timeframe, source=venue, now=BASE,
+        budget=BackfillBudget(max_requests_per_call=1, min_request_interval_seconds=0.0),
+        sleep=lambda _seconds: None,
+    )
+    filled = store.window(SYMBOL, timeframe, bars=50, as_of=BASE)
+    assert len(filled.bars) == 50
+    assert filled.bars[-1].open_time == warm.bars[-1].open_time
+
+    # 프루닝은 어느 (symbol, tf) 의 과거가 잘렸는지 말해 주지 않는다 — 전량 폐기.
+    far_future = BASE + timedelta(days=4000)
+    assert store.prune(far_future) > 0
+    emptied = store.window(SYMBOL, timeframe, bars=50, as_of=far_future)
+    assert emptied.bars == ()
+    assert emptied.reason == "insufficient_history:4h:50/0"
+
+
+def test_cached_window_keeps_the_pit_cutoff_and_matches_the_uncached_read(store, monkeypatch):
+    """캐시는 PIT 를 메모리에서 건다 — 같은 항목이 as_of 마다 정직하게 다른 창을 낸다."""
+    venue = SyntheticVenue(BASE)
+    venue.seed(SYMBOL, Timeframe.M15, bars=30, last_open=BASE)
+    store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30)
+    _append_bar(venue, Timeframe.M15)
+    second = store.sync(SYMBOL, Timeframe.M15, source=venue, bars=30, now=venue.now)
+    assert second.new_bars == 1
+    latest = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=second.received_at)
+
+    probe = _DiskProbe(monkeypatch, store)
+    # 두 번째 동기화 **이전** as_of: 그때 몰랐던 봉은 캐시에서도 서빙되지 않는다.
+    earlier = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=BASE)
+    assert (probe.connects, probe.rows) == (0, 0)
+    assert earlier.bars[-1].open_time < latest.bars[-1].open_time
+    assert earlier.bars[-1].open_time == BASE - timedelta(minutes=15)
+    assert earlier.received_at == BASE
+
+    # 캐시 경로와 필터 SQL 경로(데스크가 쓰는 경로)가 같은 창을 낸다.
+    connection = sqlite3.connect(str(store._path))
+    try:
+        for as_of in (BASE, second.received_at):
+            cached = store.window(SYMBOL, Timeframe.M15, bars=20, as_of=as_of)
+            direct = read_candle_window(
+                connection, symbol=SYMBOL, timeframe=Timeframe.M15, bars=20, as_of=as_of
+            )
+            assert cached == direct
+    finally:
+        connection.close()
