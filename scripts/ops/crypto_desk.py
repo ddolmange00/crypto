@@ -146,13 +146,20 @@ def _capture_desk_response(path: str, payload: dict) -> dict:
         return payload
     query = urllib.parse.parse_qs(parsed.query)
     keys = {
-        "observe": ("symbol", "tf"), "trade_journal": ("position_id", "page", "page_size", "as_of"),
+        # D2(2026-09-14): ``sections`` 가 빠져 있으면 core 응답과 deep 응답이 **같은 scope** 로
+        # 아카이브돼 서로를 덮는다 — 두 조립은 다른 표면이므로 증거 좌표도 달라야 한다.
+        "observe": ("symbol", "tf", "sections"),
+        "trade_journal": ("position_id", "page", "page_size", "as_of"),
         "replay_compare": ("a", "b"),
     }.get(panel, ())
     params = {key: query[key][0] for key in keys if key in query}
     if panel == "observe":
         params["symbol"] = str(payload.get("symbol") or params.get("symbol") or "BTCUSDT").upper()
-        params["tf"] = params.get("tf") or "15m"
+        params["sections"] = str(params.get("sections") or payload.get("sections") or "all").lower()
+        if params["sections"] == "deep":
+            params.pop("tf", None)   # 분석 판은 TF 와 무관한 조립이다(좌표에 거짓 축을 넣지 않는다)
+        else:
+            params["tf"] = params.get("tf") or "15m"
     source_ref = parsed.path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
     scope_params = {key: value for key, value in params.items() if key != "as_of"}
     scope = panel + (":" + ":".join(scope_params[key] for key in sorted(scope_params)) if scope_params else "")
@@ -389,6 +396,10 @@ _CACHE_KEY_LOCKS: dict = {}
 #: How long a non-waiting caller will hold still for a producer that is already running before it
 #: gives up and answers from what it has. Small enough that a liveness probe cannot time out on it.
 _CACHE_NOWAIT_GRACE_SECONDS = 0.05
+#: 이 시간을 넘은 ``/api/observe`` 요청은 단계별 벽시계를 부팅 로그에 한 줄로 남긴다. 화면의
+#: 폴링 주기(12 s)와 클라이언트 타임아웃(20 s) 사이에서 어느 리더가 느려졌는지 사후에 짚기 위한
+#: 최소 계측이다 — 정상 응답에는 아무것도 남기지 않는다.
+_OBSERVE_SLOW_LOG_SECONDS = 2.0
 
 
 def _cache_key_lock(key: str):
@@ -1749,7 +1760,10 @@ class DeskHandler(BaseHTTPRequestHandler):
     def _json(self, code: int, payload: dict) -> None:
         if code == 200 and self.command == "GET":
             payload = _capture_desk_response(self.path, payload)
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # D2(2026-09-14): 구분자 공백을 뺀다 — 같은 JSON, 실측 10.4 % 작은 바디
+        # (관찰 core 326,147 B → 292,071 B). 데스크 응답은 짧은 키·숫자가 대부분이라
+        # 공백 두 칸이 응답의 10 분의 1이었다. 소비자(JSON 파서)는 영향받지 않는다.
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -1921,7 +1935,10 @@ class DeskHandler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0].upper()
             panel = desk_data.direction_panel(symbol)
-            extras = desk_data.observe_extras(symbol, _reader())
+            # ``direction_ai`` 가 extras 에서 읽는 것은 ``direction`` 과 ``plan`` 둘뿐이다
+            # (desk_data.direction_ai) — 분석 판 3개(646 KB·실측 3.7 s)를 만들어 버리던 자리라
+            # deep 을 끈다. 같은 조립·같은 캐시키, 안 쓰는 섹션만 빠진다.
+            extras = desk_data.observe_extras(symbol, _reader(), "15m", False)
             self._json(200, desk_data.direction_ai(symbol, panel, extras))
             return
         if self.path.startswith("/api/observe"):
@@ -1929,8 +1946,35 @@ class DeskHandler(BaseHTTPRequestHandler):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0]
             tf = (query.get("tf") or ["15m"])[0]
-            payload = desk_data.observe_payload(symbol)
-            payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf))
+            # D2(2026-09-14): ``sections`` = 첫 화면 지연 대 응답 크기의 유일한 다이얼.
+            #   core — 차트·구조·방향(첫 페인트가 기다리는 것만)
+            #   deep — 분석 판 3개(decision·source_evidence·liquidation_estimate, 실측 646 KB)
+            #   all  — 기본값(구 계약 그대로: 외부 소비자·테스트가 깨지지 않는다)
+            sections = (query.get("sections") or ["all"])[0].lower()
+            resolved = symbol if symbol in desk_data.SYMBOLS else "BTCUSDT"
+            if sections == "deep":
+                deep_payload = desk_data.observe_deep_sections(resolved)
+                self._json(200, {"symbol": resolved, "sections": "deep",
+                                 "cache_age_s": desk_data.cache_age_s(f"observe-deep:v1:{resolved}"),
+                                 **deep_payload})
+                return
+            warming = _observe_warming(resolved)
+            if warming is not None:
+                # 예열이 아직 이 심볼에 도달하지 않았다. 여기서 줄을 서면 응답이 클라이언트
+                # 타임아웃(shell.html deskFetch = 20,000 ms)을 넘겨 **빈 화면**이 된다 —
+                # 2026-09-14 대표님이 본 그 화면이다. 사유를 실어 즉시 돌려주고, 화면의 12초
+                # 폴링이 예열 완료 직후 같은 경로로 다시 받는다.
+                self._json(200, warming)
+                return
+            phases: list[str] = []
+            started = time.monotonic()
+            payload = desk_data.observe_phase(
+                phases, "observe_payload", lambda: desk_data.observe_payload(symbol))
+            payload.update(desk_data.observe_extras(payload["symbol"], _reader(), tf,
+                                                    sections != "core", phases))
+            payload["sections"] = sections
+            payload["cache_age_s"] = desk_data.cache_age_s(
+                f"observe-deep:v1:{payload['symbol']}") if sections != "core" else None
             # 2026-09-05 캠페인 3차 표면화 — 심볼의 ±10bp 호가 불균형(로컬 호가북) + 시장관 멤버십.
             payload["order_book"] = _section(
                 f"order_book:{payload['symbol']}",
@@ -1942,9 +1986,19 @@ class DeskHandler(BaseHTTPRequestHandler):
             )
             # 호가 사다리(데스크 직접 공개 GET, 5초 캐시는 desk_data 소유) — 실패도 사유로 도달.
             try:
-                payload["depth_ladder"] = desk_data.depth_ladder_payload(payload["symbol"])
+                payload["depth_ladder"] = desk_data.observe_phase(
+                    phases, "depth_ladder",
+                    lambda: desk_data.depth_ladder_payload(payload["symbol"]))
             except Exception as exc:  # noqa: BLE001
                 payload["depth_ladder"] = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
+            elapsed = time.monotonic() - started
+            if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
+                # 어느 리더가 몇 초인지 로그 한 줄로 남긴다 — 예열의 ``_warm`` 과 같은 표기라
+                # 부팅 로그에서 예열 단계와 요청 단계를 나란히 읽을 수 있다.
+                _append_boot_log(
+                    f"slow observe {payload['symbol']}/{tf} sections={sections} "
+                    f"total={round(elapsed, 2)}s — " + " ".join(phases)
+                )
             self._json(200, payload)
             return
         if self.path == "/api/replay/setup":
@@ -2396,18 +2450,38 @@ def _warm(label: str, producer) -> str:
     return f"{label}={round(time.monotonic() - started, 2)}s({detail})"
 
 
+#: 예열이 **착수한** 관찰 심볼(진행 중 포함). 여기 없는 심볼의 요청은 예열 뒤에 줄을 서는 대신
+#: "warming" 으로 즉시 돌아간다 — 줄서기가 20초 클라이언트 타임아웃을 넘겨 빈 화면을 만들었다.
+#: 착수 시점에 넣기 때문에 진행 중인 심볼의 요청은 같은 key 의 single-flight 에 합류한다(= 그
+#: 계산이 끝나는 즉시 실제 값을 받는다).
+_WARMUP_OBSERVE_STARTED: set[str] = set()
+
+
+def _observe_warming(symbol: str) -> dict | None:
+    """예열이 아직 이 심볼에 도달하지 않았으면 즉시 돌려줄 "warming" 응답, 아니면 ``None``."""
+    if _WARMUP_DONE.is_set() or symbol in _WARMUP_OBSERVE_STARTED:
+        return None
+    return {"symbol": symbol, "available": False, "warming": True, "sections": "warming",
+            "reason": f"데스크 예열 중 — {symbol} 관찰 조립이 아직 순서를 기다립니다"
+                      f"(예열 착수: {', '.join(sorted(_WARMUP_OBSERVE_STARTED)) or '없음'})."}
+
+
 def _warm_observe(desk_data, symbol: str) -> None:
     """``/api/observe`` 핸들러가 부르는 producer 그대로 — 같은 코드경로·같은 캐시키.
 
     응답을 만들지 않는다(직렬화·증거 아카이브 기록 없음): 요청이 기다리게 되는 **계산**만 미리
     돌려 캐시에 넣는다. 다른 조립을 따로 만들면 그 순간 이원화라 예열이 거짓말이 된다.
     """
+    _WARMUP_OBSERVE_STARTED.add(symbol)
     payload = desk_data.observe_payload(symbol)
     resolved = payload["symbol"]
-    desk_data.observe_extras(resolved, _reader(), "15m")
+    # 첫 화면이 기다리는 core 를 먼저 데운다. 분석 판(deep)은 그 다음이다 — 한 덩어리로 데우면
+    # 예열 도중 들어온 ``?sections=core`` 요청이 그 3.7 s 뒤에 줄을 선다.
+    desk_data.observe_extras(resolved, _reader(), "15m", False)
     _cached(f"order_book:{resolved}", lambda: desk_data.order_book_payload(resolved))
     _cached(f"market_view_symbol:{resolved}", lambda: desk_data.market_view_for_symbol(resolved))
     desk_data.depth_ladder_payload(resolved)
+    desk_data.observe_deep_sections(resolved)
 
 
 def _boot_warmup() -> None:
@@ -2460,6 +2534,16 @@ def _boot_warmup() -> None:
 
 def start_boot_warmup() -> threading.Thread:
     """바인드 직후 호출 — 예열을 백그라운드로 띄운다(요청 처리를 막지 않는다)."""
+    try:
+        import desk_data as _desk_data
+
+        if _desk_data.SYMBOLS:
+            # 앱이 boot() 에서 곧바로 쏘는 관찰 심볼이다. 예열 스레드가 reader/v3_admin 를
+            # 지나 여기 닿기까지 몇 초가 걸리는데, 그 사이의 요청까지 "warming" 으로 돌리면
+            # 첫 화면이 근거 없이 비어 보인다 — 이 심볼만은 처음부터 실제 조립을 기다린다.
+            _WARMUP_OBSERVE_STARTED.add(_desk_data.SYMBOLS[0])
+    except Exception:  # noqa: BLE001 — 등록 실패가 예열 기동을 막지 않는다(게이트만 보수적으로)
+        pass
     _append_boot_log("boot warm-up started (observe/trade/status read models)")
     thread = threading.Thread(target=_boot_warmup, daemon=True, name="desk-warmup")
     thread.start()

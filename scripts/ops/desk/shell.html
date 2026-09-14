@@ -5025,11 +5025,45 @@ function warmWatchAtBoot() {
   if (!watchWarmPromise) {
     watchWarmSymbol = curSym;
     watchWarmStartedAt = Date.now();
-    watchWarmPromise = fetch('/api/observe?symbol=' + encodeURIComponent(curSym) + '&tf=15m')
+    watchWarmPromise = fetch('/api/observe?symbol=' + encodeURIComponent(curSym) + '&tf=15m&sections=core')
       .then(r => r.ok ? r.json() : null)
       .catch(() => null);
   }
   return watchWarmPromise;
+}
+/* D2(2026-09-14): 관찰 응답을 첫 페인트(core)와 분석 판(deep)으로 나눈다. 실측으로 분석 판 3개가
+   응답 939 KB 중 646 KB·콜드 3.7 s 였고, 첫 화면은 그 셋을 기다릴 이유가 없다. 마지막으로 받은
+   deep 묶음은 심볼이 같으면 다음 core 렌더에 그대로 얹어 "미수신" 깜빡임을 막는다. */
+let lastWatchDeep = null, lastWatchDeepAt = 0;
+//: 분석 판을 다시 받는 최소 간격. 서버 TTL(_OBSERVE_DEEP_TTL_S = 45 s)보다 짧게 잡아 갱신은
+//: 놓치지 않으면서, 12초 관찰 폴링이 646 KB 를 매번 끌어오지 않게 한다.
+const WATCH_DEEP_MIN_INTERVAL_MS = 30000;
+function mergeWatchDeep(j) {
+  if (!j || !lastWatchDeep || lastWatchDeep.symbol !== j.symbol) return j;
+  if (j.decision === undefined) j.decision = lastWatchDeep.decision;
+  if (j.source_evidence === undefined) j.source_evidence = lastWatchDeep.source_evidence;
+  if (j.liquidation_estimate === undefined) j.liquidation_estimate = lastWatchDeep.liquidation_estimate;
+  return j;
+}
+function loadWatchDeep(symbol, force) {
+  const fresh = lastWatchDeep && lastWatchDeep.symbol === symbol
+    && Date.now() - lastWatchDeepAt < WATCH_DEEP_MIN_INTERVAL_MS;
+  if (fresh && !force) return;
+  deskFetch(`/api/observe?symbol=${symbol}&sections=deep`).then(r => r.json()).then(d => {
+    if (!d || d.symbol !== symbol) return;
+    lastWatchDeep = d; lastWatchDeepAt = Date.now();
+    if (curPage !== 'watch' || curSym !== symbol) return;
+    if (lastWatch && lastWatch.symbol === symbol) mergeWatchDeep(lastWatch);
+    renderMarketDecision(d.decision, symbol);
+    renderSourceEvidence(d.source_evidence, symbol, d.liquidation_estimate);
+  }).catch(error => {
+    // 조용히 삼키지 않는다 — 두 판은 자기 payload 의 available=false 경로로 사유를 그린다.
+    if (curPage === 'watch' && curSym === symbol) {
+      renderMarketDecision({schema:'desk_market_decision.v1',symbol,status:'missing'}, symbol);
+      renderSourceEvidence({schema:'desk_source_evidence.v1',symbol,available:false,
+        reason:'분석 판 조회 실패 — ' + (error && error.message || error),series:[]}, symbol, null);
+    }
+  });
 }
 function loadWatch(keepSkeleton) {
   if (!curSym) {
@@ -5054,15 +5088,16 @@ function loadWatch(keepSkeleton) {
     if (!warmed) watchWarmPromise = null;
     const symbol = curSym, tf = curTf;
     const stillCurrent = () => curPage === 'watch' && curSym === symbol && curTf === tf;
-    const fetchCurrent = () => deskFetch(`/api/observe?symbol=${symbol}&tf=${tf}`).then(readWatchResponse);
+    const fetchCurrent = () => deskFetch(`/api/observe?symbol=${symbol}&tf=${tf}&sections=core`).then(readWatchResponse);
     const request = warmed
       ? warmed.then(j => { watchWarmPromise = null; return j || fetchCurrent(); })
       : fetchCurrent();
     request.then(j => {
       if (!stillCurrent()) return;
       if (!j || j.available === false) throw new Error(j?.reason || '관찰 자료 미수신');
-      lastWatch = j; fillWatch(j, false); watchStaleSince=null; setWatchStale(null);
+      lastWatch = mergeWatchDeep(j); fillWatch(j, false); watchStaleSince=null; setWatchStale(null);
       if ($('tv-card') && $('tv-card').open) mountTv(j.tradingview);
+      loadWatchDeep(symbol);
     }).catch((err) => {
       // 렌더 예외를 네트워크 실패처럼 조용히 덮지 않는다 — 콘솔에 사유를 남기고 표기한다.
       if (!stillCurrent()) return;
@@ -5080,9 +5115,10 @@ function loadWatch(keepSkeleton) {
       if (curPage !== 'watch' || document.hidden || !curSym) return;
       const symbol = curSym, tf = curTf;
       const stillCurrent = () => curPage === 'watch' && curSym === symbol && curTf === tf;
-      deskFetch(`/api/observe?symbol=${symbol}&tf=${tf}`).then(readWatchResponse).then(j => {
+      deskFetch(`/api/observe?symbol=${symbol}&tf=${tf}&sections=core`).then(readWatchResponse).then(j => {
         if (!stillCurrent()) return;
-        lastWatch = j; watchStaleSince = null; fillWatch(j, true); setWatchStale(null);
+        lastWatch = mergeWatchDeep(j); watchStaleSince = null; fillWatch(j, true); setWatchStale(null);
+        loadWatchDeep(symbol);
       }).catch(error => {
         if (!stillCurrent()) return;
         // 폴링 실패를 침묵하면 마지막 성공 화면이 "현재"처럼 보인다(T2 검수) — STALE 배지.

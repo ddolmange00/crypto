@@ -516,6 +516,16 @@ def _cached_reason(key: str) -> str | None:
     return _CACHE_REASONS.get(key)
 
 
+def cache_age_s(key: str) -> float | None:
+    """이 캐시 key 가 들고 있는 값의 나이(초). 값이 없으면 ``None``.
+
+    응답에 실어 화면이 "지금 값"과 "TTL 안의 값"을 구분하게 한다 — 데스크는 판정 코드가 아니라
+    서버 TTL 을 쓰지만, 나이를 숨기면 그 순간 화면이 신선도를 거짓말한다.
+    """
+    hit = _CACHE.get(key)
+    return None if hit is None else round(time.monotonic() - hit[0], 1)
+
+
 def desk_lane_freshness(lane: str) -> dict:
     """Read shared job/thread receipt metadata without creating runtime state."""
     try:
@@ -777,10 +787,18 @@ def _source_evidence_read_model_uncached(symbol: str, *, as_of: datetime | None 
     store = SourceAvailabilityStore(_SOURCE_AVAILABILITY_DB, read_only=True)
     try:
         with store.read_only_connection() as conn:
-            definitions = conn.execute("SELECT DISTINCT s.identity_json FROM source_series s "
-                "JOIN source_visibility v USING(series_digest) WHERE v.available_at<=? "
-                "AND json_extract(s.identity_json, '$.asset')=? ORDER BY s.series_digest",
-                (cutoff.astimezone(timezone.utc).isoformat(timespec="microseconds"), symbol[:-4])).fetchall()
+            # D2(2026-09-14): DISTINCT-조인 형태는 플랜을 visibility 쪽에서 시작하게 만들었다
+            # (``SEARCH v USING INDEX source_visibility_clock (available_at<?)``) — 정의 497개를
+            # 얻자고 가시행 전량(실측 177,682행)을 훑고 source_series 로 되돌아가 json_extract 를
+            # 걸었다(라이브 저장소 콜드 2.11s). EXISTS 형태는 2,468행짜리 series 표를 훑고
+            # **기존** covering index ``source_visible_coordinate(series_digest, observation_key,
+            # available_at)`` 로 가시성을 찍는다 — 같은 행(동일성 검증 완료), 0.00s. 새 인덱스·
+            # 마이그레이션 없음(봇 쓰기 계약 불변).
+            definitions = conn.execute("SELECT s.identity_json FROM source_series s "
+                "WHERE json_extract(s.identity_json, '$.asset')=? AND EXISTS("
+                "SELECT 1 FROM source_visibility v WHERE v.series_digest=s.series_digest "
+                "AND v.available_at<=?) ORDER BY s.series_digest",
+                (symbol[:-4], cutoff.astimezone(timezone.utc).isoformat(timespec="microseconds"))).fetchall()
         drawable = []
         for definition in definitions:
             identity = SourceMetricIdentity(**json.loads(definition[0]))
@@ -5964,16 +5982,37 @@ def _structure_conflict_for_symbol_uncached(symbol: str, reader, kst_day: str) -
     return out
 
 
-def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
-    """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도."""
+def observe_phase(phases, label: str, producer):
+    """한 조립 단계의 벽시계 — ``crypto_desk._warm`` 과 같은 표기(``label=1.23s``).
+
+    ``_warm`` 과 달리 예외를 삼키지 않는다(요청 경로다 — 실패는 호출자의 사유 처리로 간다).
+    ``phases`` 가 ``None`` 이면 계측 없이 producer 만 돈다.
+    """
+    if phases is None:
+        return producer()
+    started = time.monotonic()
+    try:
+        return producer()
+    finally:
+        phases.append(f"{label}={round(time.monotonic() - started, 2)}s")
+
+
+def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phases=None) -> dict:
+    """관찰 페이지 추가분: TF별 캔들(공개 klines)+마커, RSI 모멘텀, 활성 도면, flow 신선도.
+
+    ``deep=False`` = 첫 화면 경로. 무거운 분석 판 3개(``decision`` · ``source_evidence`` ·
+    ``liquidation_estimate``)를 빼고 조립한다 — 실측(2026-09-14) 그 셋이 응답 939 KB 중 646 KB
+    이고 콜드 3.7 s 였다. 화면은 같은 엔드포인트의 ``?sections=deep`` 으로 이어서 받는다.
+    """
     tf = tf if tf in _CHART_TFS else "15m"
-    rows_by_tf, kline_failures = _live_kline_windows(symbol)
+    rows_by_tf, kline_failures = observe_phase(phases, "klines", lambda: _live_kline_windows(symbol))
     for mtf in _CHART_TFS:
         rows_by_tf.setdefault(mtf, [])
     # 화면은 받은 표시 창 전체를 그린다(구 구현은 여기서 120개로 잘라 "캔들이 적다"의 원인이었다).
     # U9-b1: 표시 창 = 봇 저장소의 종결봉 + 진행봉 1개. 정책 지평(15m L = 2,016봉)을 REST 한
     # 요청으로는 못 채우므로, 여기가 화면의 ``insufficient_history:15m:L`` 이 사라지는 지점이다.
-    candles, chart_meta = _display_kline_window(symbol, tf)
+    candles, chart_meta = observe_phase(phases, "display_window",
+                                        lambda: _display_kline_window(symbol, tf))
     # 파생 평면(구조·방향·레짐·검증표)은 **문맥 창**으로 잘라 오늘과 같은 판독을 유지한다 —
     # 표시 창을 늘린 것이 판독값을 움직이면 그것이 이원화다.
     derived_by_tf = {
@@ -5984,20 +6023,21 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
     live_regime = _direction_live_regime(derived_by_tf.get("1h") or [])
     live_market = _cached(f"live:{symbol}", 10.0, lambda: _live_market_snapshot(symbol)) or {}
     try:
-        historical_candles = _historical_daily_window(symbol)
+        historical_candles = observe_phase(phases, "daily_window",
+                                           lambda: _historical_daily_window(symbol))
         history_failure = None
     except Exception as exc:
         historical_candles = ()
         history_failure = f"{type(exc).__name__}: {exc}"
     try:
-        live_structure = _build_live_structure(
+        live_structure = observe_phase(phases, "live_structure", lambda: _build_live_structure(
             symbol,
             derived_by_tf,
             live_market,
             kline_failures,
             historical_candles=historical_candles,
             history_failure=history_failure,
-        )
+        ))
     except Exception as exc:  # one derived plane must not erase price/chart/direction inputs
         live_structure = {
             "schema": "desk_live_structure.v1", "available": False,
@@ -6065,23 +6105,71 @@ def observe_extras(symbol: str, reader, tf: str = "15m") -> dict:
               "kline_failures": kline_failures}
     # 방향 데이터 패널 (2026-08-02) — 축별 TTL 캐시라 가볍다. AI 판독은 LLM 생성이 수십 초라
     # 페이지 로딩을 막지 않도록 별도 엔드포인트(/api/observe/ai)로 분리 — UI 가 비동기로 채운다.
-    panel = direction_panel(symbol)
+    panel = observe_phase(phases, "direction_panel", lambda: direction_panel(symbol))
     extras["direction_panel"] = panel
     extras["data_catalog"] = _observation_catalog(
         derived_by_tf, momentum_meta, live_market, panel, snapshot, live_structure
     )
     from dashboard.crypto_reader import kinetics_read_model  # U4 관측 변화율(표시 전용)
-    extras["kinetics"] = kinetics_read_model(symbol, reader, tf)
+    extras["kinetics"] = observe_phase(phases, "kinetics",
+                                       lambda: kinetics_read_model(symbol, reader, tf))
     # U14: U12 구조 게이트의 화면 소비자 — "왜 이 자리에서 안 들어갔나"를 무기·방향별로.
-    extras["structure_conflict"] = _structure_conflict_for_symbol(symbol, reader)
-    extras["decision"] = market_decision_read_model(symbol)
-    extras["source_evidence"] = source_evidence_read_model(symbol,
-        as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))
+    extras["structure_conflict"] = observe_phase(phases, "structure_conflict",
+                                                 lambda: _structure_conflict_for_symbol(symbol, reader))
+    if deep:
+        extras.update(observe_phase(phases, "deep", lambda: observe_deep_sections(symbol)))
+    return extras
+
+
+#: 분석 판 묶음의 서버측 TTL. 이 셋은 **한 cutoff** 를 공유해야 한다(화면의 격자가 같은 시각을
+#: 말해야 한다) — 그래서 셋을 각자 캐시하지 않고 묶음 하나로 캐시한다.
+#:
+#: D2(2026-09-14) 이전 실결함: ``observe_extras`` 가 매 요청 새 cutoff 를 만들어
+#: ``source_evidence_read_model(symbol, as_of=...)`` 로 넘겼다. 그 두 read model 의 60초 TTL 은
+#: **``as_of=None`` 일 때만** 타는 계약이라(명시 cutoff = point-in-time 질의) 캐시가 한 번도
+#: 안 걸렸고, 부팅 예열이 채운 값도 다음 요청의 cutoff 와 달라 그대로 버려졌다. 예열이
+#: ``observe:BTCUSDT=35.88s(ok)`` 를 찍은 직후 첫 ``/api/observe`` 가 44.7 s 였던 이유다.
+_OBSERVE_DEEP_TTL_S = 45.0
+
+
+def observe_deep_sections(symbol: str) -> dict:
+    """``/api/observe?sections=deep`` 이 내보내는 분석 판 3개 — 심볼별 TTL 묶음 하나.
+
+    실패는 ``_cached_or_failure`` 계약대로 사유 문자열로 나간다(빈 화면 위장 금지).
+    """
+    if symbol not in SYMBOLS:
+        raise ValueError("unsupported observe symbol")
+    value = _cached_or_failure(
+        f"observe-deep:v1:{symbol}",
+        lambda: _observe_deep_sections_uncached(symbol),
+        ttl=_OBSERVE_DEEP_TTL_S,
+        failure_ttl=_FAILURE_TTL,
+    )
+    if isinstance(value, _CollectFailure):
+        reason = "observe_deep:" + str(value.reason)
+        return {
+            "decision": {"schema": "desk_market_decision.v1", "symbol": symbol, "status": "missing",
+                         "market_state": None, "state_digest": None, "hypotheses": [],
+                         "timeline": [], "failures": [reason], "probability": None,
+                         "queried_at": datetime.now(timezone.utc).isoformat(),
+                         "weight_semantics": "overlapping_evidence_share"},
+            "source_evidence": {"schema": "desk_source_evidence.v1", "symbol": symbol,
+                                "available": False, "reason": reason, "series": []},
+            "liquidation_estimate": {"schema": "desk_liquidation_estimate.v1", "symbol": symbol,
+                                     "available": False, "reason": reason},
+        }
+    return dict(value)
+
+
+def _observe_deep_sections_uncached(symbol: str) -> dict:
+    """묶음의 실제 조립 — 세 판이 **같은 cutoff** 를 쓴다(격자 시각 이원화 금지)."""
+    decision = market_decision_read_model(symbol)
+    cutoff = datetime.fromisoformat(decision["queried_at"])
     # U5: the surface's grid rides the source-evidence series above; this carries the assumption
     # list and the sealed-surface scorecard the series cannot hold.
-    extras["liquidation_estimate"] = liquidation_estimate_read_model(symbol,
-        as_of=datetime.fromisoformat(extras["decision"]["queried_at"]))
-    return extras
+    return {"decision": decision,
+            "source_evidence": source_evidence_read_model(symbol, as_of=cutoff),
+            "liquidation_estimate": liquidation_estimate_read_model(symbol, as_of=cutoff)}
 
 
 _LEARNING_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "learning.sqlite3"

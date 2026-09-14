@@ -924,6 +924,16 @@ class SqliteScanDispositionStore:
                     ON scan_dispositions (first_event_time, last_event_time);
                 CREATE INDEX IF NOT EXISTS idx_scan_dispositions_observed
                     ON scan_dispositions (symbol, side, regime, last_observed_at);
+                -- D2(2026-09-14): 데스크의 일일 funnel 은 셀별 최신 상태를
+                -- (``crypto_reader._daily_funnel_from_store``) ``GROUP BY symbol, strategy_id,
+                -- side`` 로 뽑는다. 위 ``_cell`` 인덱스는 GROUP BY 순서만 주고 값 4개를 테이블에서
+                -- 다시 읽어야 해서 90,493행 × 테이블 조회였다 — 실측(라이브 사본) 0.297 s, 봇과
+                -- 디스크를 다투는 LOW I/O 데스크에서는 ``/api/observe`` 의 structure_conflict
+                -- 단계가 9.89 s 였다. 읽는 열을 전부 실어 index-only 로 만든다: 같은 결과
+                -- (동일성 검증 완료), 0.031 s, 파일 +8 MB. 쓰기 계약·행·키는 그대로다.
+                CREATE INDEX IF NOT EXISTS idx_scan_dispositions_cell_cover
+                    ON scan_dispositions (symbol, strategy_id, side, seq,
+                                          last_event_time, first_event_time, disposition, reason);
                 """
             )
             columns = {
