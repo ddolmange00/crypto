@@ -9,7 +9,5 @@
   "risk.per_leg_margin_fraction": 0.1,
   "_risk.per_leg_margin_fraction": "레그 1건 증거금 발자국 = 자본의 10%. 자본 10,000·명목가 1.0x 이면 레버리지 10x·증거금 1,000 → 총 증거금 상한 50% 안에 5레그 공존. 청산버퍼는 1% 스톱에서 41x 까지 허용(risk/liquidation.py 산식)이라 10x 는 안전선 안.",
   "app.scan_timeout_seconds": 120.0,
-  "_app.scan_timeout_seconds": "2026-09-13 22:1x lead: 호스트 CPU 97%(게임·타 프로젝트·세션)에서 scan 틱이 40s 안에 1심볼만 끝내고 4심볼 deadline_skipped, scan 레인 4연속 타임아웃(5=워커 사망→킬). loops.CadencedLoop 는 느린 틱을 coalesce 하므로 상한 > 간격(45s)이 안전. 구조 해결(스캔 레인 macro history_all 매 틱 전량 읽기 = py-spy 106/459 표본) 은 U10/U11. 원복 = 이 키 삭제.",
-  "observe.source_raw_retention_days": 1.0,
-  "_observe.source_raw_retention_days": "2026-09-14 14:5x lead: source_availability.sqlite3 이 30시간 만에 2.97 GB(raw_payload 100k행, 기본 보존 7일·removals 0). 봇 쓰기·봉인이 이 파일을 매 틱 건드려 디스크 포화의 봇 몫이 됐다(py-spy _write_with_retry/_seal). 영수증·가시성 행(PIT 계약)은 그대로, 원본 응답 바이트만 1일 보존. 원복 = 이 키 삭제(7일)."
+  "_app.scan_timeout_seconds": "2026-09-13 22:1x lead: 호스트 CPU 97%(게임·타 프로젝트·세션)에서 scan 틱이 40s 안에 1심볼만 끝내고 4심볼 deadline_skipped, scan 레인 4연속 타임아웃(5=워커 사망→킬). loops.CadencedLoop 는 느린 틱을 coalesce 하므로 상한 > 간격(45s)이 안전. 구조 해결(스캔 레인 macro history_all 매 틱 전량 읽기 = py-spy 106/459 표본) 은 U10/U11. 원복 = 이 키 삭제."
 }
