@@ -34,8 +34,8 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Mapping
 
-from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.market_data.models import SymbolSnapshot
+from auto_trade.market_data.quality import FreshnessPolicy
 
 
 class CoherentSnapshotRegistry:

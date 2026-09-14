@@ -265,7 +265,7 @@ def _lifecycle_lease(timeout_seconds: float = 60.0):
     src = PROJECT_ROOT / "00_auto_trade" / "src"
     if str(src) not in sys.path:
         sys.path.insert(0, str(src))
-    from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld
+    from auto_trade.storage.process_lock import ProcessLease, SingletonAlreadyHeld
 
     deadline = time.monotonic() + max(0.0, float(timeout_seconds))
     while True:
@@ -478,14 +478,14 @@ def _hyperliquid_collector_loop(*, once: bool = False) -> dict | None:
 
             time.sleep(desk_jobs.seconds_until_next_slot("hyperliquid-cohort"))
     try:
-        from auto_trade.infra.hyperliquid_observations import (
+        from auto_trade.storage.hyperliquid_observations import (
             SqliteHyperliquidObservationStore,
         )
-        from auto_trade.observe.hyperliquid_collector import HyperliquidCohortCollector
-        from auto_trade.observe.sources.hyperliquid_transport import (
+        from auto_trade.market_data.hyperliquid_collector import HyperliquidCohortCollector
+        from auto_trade.market_data.sources.hyperliquid_transport import (
             HyperliquidPublicTransport,
         )
-        from auto_trade.observe.sources.hyperliquid_source import (
+        from auto_trade.market_data.sources.hyperliquid_source import (
             parse_verified_wallet_identities,
         )
 
@@ -530,7 +530,7 @@ def _hyperliquid_collector_loop(*, once: bool = False) -> dict | None:
 def _macro_refresh_seconds(now: datetime) -> float:
     """Tighten polling only around a known release; otherwise protect public sources."""
     try:
-        from auto_trade.observe.macro_calendar import all_events
+        from auto_trade.market_data.macro_calendar import all_events
 
         deltas = [
             (event.scheduled_at.astimezone(timezone.utc) - now).total_seconds()
@@ -1220,7 +1220,7 @@ def _briefing() -> dict:
 
 
 # ── Replay Lab 실행 오케스트레이션 (2026-08-02 대표님: "남은 거 싹 — 헤지펀드급 백테스트") ──
-# desk 는 실행 셔틀일 뿐 — 엔진 SSOT = auto_trade.replay.driver.run_replay(격리 store·
+# desk 는 실행 셔틀일 뿐 — 엔진 SSOT = auto_trade.research.replay.driver.run_replay(격리 store·
 # inert notifier·오배선 assert 전부 driver 소유). 동시 1런, 상태는 메모리+run_dir/report.json.
 
 _REPLAY_DATASETS_ROOT = PROJECT_ROOT / "data" / "replay" / "datasets"
@@ -1310,7 +1310,7 @@ def _replay_bundles() -> list[dict]:
     src = str(PROJECT_ROOT / "00_auto_trade" / "src")
     if src not in sys.path:
         sys.path.insert(0, src)
-    from auto_trade.replay.bundle import BundleDocumentError, load_bundle_file
+    from auto_trade.research.replay.bundle import BundleDocumentError, load_bundle_file
     for path in sorted(_REPLAY_BUNDLES_ROOT.glob("*.json")):
         try:
             bundle = load_bundle_file(path)
@@ -1332,18 +1332,18 @@ def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None, *, start
     if src not in sys.path:   # desk 는 reader 만 쓰면 V3 트리를 안 올린다 — replay 는 필요
         sys.path.insert(0, src)
     try:
-        driver = importlib.import_module("auto_trade.replay.driver")
+        driver = importlib.import_module("auto_trade.research.replay.driver")
         bundle = None
         if bundle_file:
-            from auto_trade.replay.bundle import load_bundle_file
+            from auto_trade.research.replay.bundle import load_bundle_file
             bundle = load_bundle_file(_REPLAY_BUNDLES_ROOT / Path(bundle_file).name)
         elif strategy_id:
             # 단일 전략 = 배치와 **같은 기준 매뉴얼**(BASELINE_SCORING_PLAYBOOK = hold_to_scenario_v1).
             # 예전의 즉석 ``playbook_id="none"`` 은 같은 내용(스텝 0)을 다른 이름으로 불러서 성적표·
             # 변천사 원장에 두 identity 를 만들었다 — 데스크 런과 배치 런이 같은 채점 기준을
             # 공유한다는 사실이 id·digest 로 보이지 않으면 비교가 성립하지 않는다(identity 이원화 제거).
-            from auto_trade.replay.batch import BASELINE_SCORING_PLAYBOOK
-            from auto_trade.replay.bundle import StrategyBundle
+            from auto_trade.research.replay.batch import BASELINE_SCORING_PLAYBOOK
+            from auto_trade.research.replay.bundle import StrategyBundle
             bundle = StrategyBundle(
                 bundle_id=f"desk-{strategy_id}@{BASELINE_SCORING_PLAYBOOK.playbook_id}",
                 strategy_id=strategy_id,
@@ -1357,7 +1357,7 @@ def _replay_worker(dataset_id: str, strategy_id=None, bundle_file=None, *, start
         payload = report.as_document()
         # 헤지펀드급 지표(R1-7) 병합 — 실패해도 기본 리포트는 살리고 사유를 정직 표기
         try:
-            report_mod = importlib.import_module("auto_trade.replay.report")
+            report_mod = importlib.import_module("auto_trade.research.replay.report")
             run_dir = Path(driver.DEFAULT_RUNS_ROOT) / report.run_id
             quant = report_mod.build_quant_report(
                 run_dir,
@@ -1384,7 +1384,7 @@ def _replay_start(dataset_id: str, strategy_id=None, bundle_file=None, *, start_
     src = str(PROJECT_ROOT / "00_auto_trade" / "src")
     if src not in sys.path:
         sys.path.insert(0, src)
-    from auto_trade.replay.driver import ReplayRefused, validate_replay_dates
+    from auto_trade.research.replay.driver import ReplayRefused, validate_replay_dates
     meta = datasets[dataset_id]
     try:
         start_date, end_date = validate_replay_dates(start_date, end_date,

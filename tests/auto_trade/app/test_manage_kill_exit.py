@@ -25,12 +25,12 @@ from datetime import datetime, timezone
 import pytest
 
 from auto_trade.app.manage_execution import AuthorityKillExitSource, KillExitObservation
-from auto_trade.infra.kill import AuthorityVersionSnapshot
-from auto_trade.manage.classifier import classify_hard_situations
-from auto_trade.manage.models import ManageAction, Priority, Situation
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.priority import resolve_manage_action
-from auto_trade.strategy.models import Side
+from auto_trade.storage.kill import AuthorityVersionSnapshot
+from auto_trade.position.classifier import classify_hard_situations
+from auto_trade.position.models import ManageAction, Priority, Situation
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.position.priority import resolve_manage_action
+from auto_trade.strategies.models import Side
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 
@@ -143,7 +143,7 @@ def test_approved_drawdown_only_when_kill_active() -> None:
 def test_kill_exit_required_true_resolves_to_full_exit_p1() -> None:
     # The source's True feeds ManageFrame.kill_exit_required; the EXISTING hard classifier + resolver
     # turn it into KILL_EXIT_REQUIRED (P1) -> FULL_EXIT (the flatten-directive consumption path is
-    # covered by tests/auto_trade/manage/test_service.py::test_kill_exit_resolves_to_a_flatten_directive).
+    # covered by tests/auto_trade/position/test_service.py::test_kill_exit_resolves_to_a_flatten_directive).
     source = AuthorityKillExitSource(
         _FakeAuthority(kill_entries=True, kill_reason="drawdown:limit"),
         exit_reason_prefixes=frozenset({"drawdown:"}),
@@ -227,7 +227,7 @@ def test_drawdown_is_observed_not_flattened_until_its_release_path_exists() -> N
     deleted: the would-flatten counterfactual is the only evidence stream that can justify a future
     (release-path-first) promotion, and it executes nothing.
     """
-    from auto_trade.infra.kill import KillFacts, KillPolicy
+    from auto_trade.storage.kill import KillFacts, KillPolicy
     from auto_trade.risk.models import RiskLimits
 
     source = AuthorityKillExitSource(
@@ -268,7 +268,7 @@ def test_every_flatten_prefix_has_a_reachable_release_path() -> None:
       * a policy channel — :meth:`KillPolicy.release_prefix` returns that prefix for SOME reachable
         facts (proved here by construction, not by inspection).
     """
-    from auto_trade.infra.kill import (
+    from auto_trade.storage.kill import (
         DEFAULT_EXIT_FLATTEN_PREFIXES,
         MANUAL_KILL_REASON_PREFIX,
         OPERATOR_CLEARABLE_METRIC_PREFIXES,
@@ -304,7 +304,7 @@ def test_every_flatten_prefix_has_a_reachable_release_path() -> None:
 
     # The manual channel really is a release path (not an assumption): clear_manual is exported and
     # the manual axis is the one it clears.
-    from auto_trade.infra import kill as kill_module
+    from auto_trade.storage import kill as kill_module
 
     assert "clear_manual" in kill_module.__all__
     assert MANUAL_KILL_REASON_PREFIX in DEFAULT_EXIT_FLATTEN_PREFIXES

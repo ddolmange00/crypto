@@ -44,13 +44,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
     EXECUTION_MAKER_FEE_KEY,
     EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
 )
-from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.storage.effect_store import SqliteEffectStore
 
 # Binance USDⓈ-M Regular User (VIP 0) published schedule: taker 0.05% / maker 0.02%
 # (Binance Fee Schedule FAQ, support article 360033544231 — verified 2026-07-26).

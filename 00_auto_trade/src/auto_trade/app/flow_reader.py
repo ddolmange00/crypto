@@ -1,6 +1,6 @@
 """Rolling flow-observation reader — history rows -> the 42i-h :class:`FlowReads` SSOT.
 
-Bridges the durable :class:`~auto_trade.infra.flow_observations.SqliteFlowObservationStore` history to
+Bridges the durable :class:`~auto_trade.storage.flow_observations.SqliteFlowObservationStore` history to
 the two P2 detectors' caller-supplied flow contract. For one ``(symbol, as_of)`` it derives the five
 RAW / signed reads the detector orients by ``side`` (research.md §3/§5):
 
@@ -40,10 +40,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import List, Optional, Protocol, Sequence, Tuple
 
-from auto_trade.infra.flow_observations import FlowObservationWindow
-from auto_trade.manage.flow_facts import FlowMetricEvidence, FlowReads
-from auto_trade.observe.robust_stats import MAD_TO_SIGMA, median_sorted, percentile_rank, robust_zscore
-from auto_trade.observe.source_fields import MARK_FIELD, field_freshness_policy
+from auto_trade.storage.flow_observations import FlowObservationWindow
+from auto_trade.position.flow_facts import FlowMetricEvidence, FlowReads
+from auto_trade.market_data.robust_stats import MAD_TO_SIGMA, median_sorted, percentile_rank, robust_zscore
+from auto_trade.market_data.source_fields import MARK_FIELD, field_freshness_policy
 
 
 _OI_POLICY = field_freshness_policy("open_interest")

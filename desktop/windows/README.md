@@ -90,6 +90,6 @@ Get-Content .\desktop\windows\dist\self-test.json
 
 | 구성 | Windows |
 |---|---|
-| process singleton | `msvcrt.locking` (`auto_trade.infra.process_lock`) |
+| process singleton | `msvcrt.locking` (`auto_trade.storage.process_lock`) |
 | process probe/kill | `psutil` + `taskkill` (`crypto_ctl.py`) |
 | desk shell | `pywebview` (이 폴더) |

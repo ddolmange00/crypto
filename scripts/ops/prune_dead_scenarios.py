@@ -35,8 +35,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "00_auto_trade" / "src"))
 
-from auto_trade.infra.effect_store import SqliteEffectStore  # noqa: E402
-from auto_trade.infra.scenario_store import SqliteScenarioStore  # noqa: E402
+from auto_trade.storage.effect_store import SqliteEffectStore  # noqa: E402
+from auto_trade.storage.scenario_store import SqliteScenarioStore  # noqa: E402
 
 DEFAULT_DB = ROOT / "data" / "auto_trade_runtime" / "runtime.sqlite3"
 

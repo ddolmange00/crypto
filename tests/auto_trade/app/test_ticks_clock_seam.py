@@ -201,7 +201,7 @@ class _QuoteSource:
 
 
 def _quote(mid, event_at):
-    from auto_trade.observe.sources.binance_streams import QUOTE_MID_BASIS, LiveQuoteMid
+    from auto_trade.market_data.sources.binance_streams import QUOTE_MID_BASIS, LiveQuoteMid
 
     return LiveQuoteMid(
         symbol="BTCUSDT",
@@ -214,7 +214,7 @@ def _quote(mid, event_at):
 
 
 def _watch_with(snapshot, source):
-    from auto_trade.observe.quality import FreshnessPolicy
+    from auto_trade.market_data.quality import FreshnessPolicy
 
     pair = _PairClock()
     registry = MagicMock()
@@ -240,7 +240,7 @@ def _watch_with(snapshot, source):
 def test_watch_tick_judges_the_fresher_stream_quote_as_the_mark() -> None:
     from datetime import timedelta
 
-    from auto_trade.observe.live_frame import is_live_frame
+    from auto_trade.market_data.live_frame import is_live_frame
 
     now = _PairClock().now()
     snapshot = _real_snapshot(now - timedelta(seconds=30))  # a 30s-old scan frame, mark 100.5
@@ -339,7 +339,7 @@ def test_watch_tick_live_overlay_is_fail_soft() -> None:
 
 
 def _report_with(*defers):
-    from auto_trade.app.watch import WatchTickReport
+    from auto_trade.app.loops.watch_loop import WatchTickReport
 
     return WatchTickReport(
         scenarios_watched=1, active_scenarios=1, legs_evaluated=1, events_applied=0,
@@ -349,7 +349,7 @@ def _report_with(*defers):
 
 
 def _held(code="market_view:not_selected", stage="gate"):
-    from auto_trade.learn.watch_disposition import LegDisposition
+    from auto_trade.research.learn.watch_disposition import LegDisposition
 
     return LegDisposition(
         scenario_id="scn-xrp", leg_id="leg1", symbol="XRPUSDT",
@@ -374,7 +374,7 @@ def test_watch_tick_persists_every_held_verdict_through_the_production_call_site
 ) -> None:
     """실사고(2026-09-06): the gate held the book's only armed leg every 5s tick for 3.5h and no
     surface recorded it. The watch tick must write each held verdict to the durable census."""
-    from auto_trade.learn.watch_disposition import SqliteWatchDispositionStore
+    from auto_trade.research.learn.watch_disposition import SqliteWatchDispositionStore
 
     store = SqliteWatchDispositionStore(tmp_path / "watch.sqlite3")
     ticks = _build_ticks(watch_disposition_store=store)

@@ -521,7 +521,7 @@ def test_a_real_trial_ledger_is_read_into_the_registry(tmp_path):
     """trial 원장이 실제로 있으면 registry 가 그 행을 읽는다(오프라인 CLI 가 쓰는 스키마)."""
     import sqlite3
 
-    from auto_trade.learn.trials import SqliteTrialLedger
+    from auto_trade.research.learn.trials import SqliteTrialLedger
 
     trials_db = tmp_path / "trials.sqlite3"
     SqliteTrialLedger(trials_db)  # 스키마 SSOT — 여기서 DDL 을 복제하지 않는다
@@ -814,7 +814,7 @@ def _runtime_db(tmp_path, fills, *, campaign_tables=True):
     """실 effect store 스키마 위의 체결 원장 — 컬럼 계약을 테스트가 지어내지 않는다."""
     import sqlite3 as _sqlite3
 
-    from auto_trade.infra.effect_store import SqliteEffectStore
+    from auto_trade.storage.effect_store import SqliteEffectStore
 
     path = tmp_path / "runtime.sqlite3"
     store = SqliteEffectStore(path)
@@ -1202,8 +1202,8 @@ def _record_supplement(learning_db, position_id, payload, *, at):
     import json
     import sqlite3 as _sqlite3
 
-    from auto_trade.infra.effect_store import cash_path_digest
-    from auto_trade.learn.attribution import validate_cash_capture_v2
+    from auto_trade.storage.effect_store import cash_path_digest
+    from auto_trade.research.learn.attribution import validate_cash_capture_v2
 
     validate_cash_capture_v2(payload)
     code_digest = "test-supplement-code"
@@ -1497,7 +1497,7 @@ def _two_parent_campaign(tmp_path, *, pending_second_leg, spans):
 
 def test_the_reducer_reports_the_pending_order_for_this_fixture(tmp_path):
     """fixture 가 진짜 검수 반례인지부터 원장으로 확인한다(추정으로 테스트를 세우지 않는다)."""
-    from auto_trade.infra.effect_store import SqliteEffectStore
+    from auto_trade.storage.effect_store import SqliteEffectStore
 
     args = _two_parent_campaign(
         tmp_path,

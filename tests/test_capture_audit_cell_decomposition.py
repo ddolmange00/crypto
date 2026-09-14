@@ -252,7 +252,7 @@ def test_legacy_report_does_not_infer_cash_giveback(tmp_path, capsys):
 def _cash_review(position_id, **changes):
     # Actual producer dataclass: this fixture changes when the shared contract changes.
     from dataclasses import asdict
-    from auto_trade.learn.attribution import CashCapture
+    from auto_trade.research.learn.attribution import CashCapture
 
     evidence = CashCapture(reason="liquidatable_cash_path_not_recorded",
                            terminal_net_pnl=7.5, coverage="terminal_only")

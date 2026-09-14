@@ -131,9 +131,9 @@ def _graduation_fixture(tmp_path, monkeypatch):
     import desk_data
     from datetime import datetime, timedelta, timezone
 
-    from auto_trade.learn import calibration
-    from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
-    from tests.auto_trade.learn.test_graduation_proofs import (
+    from auto_trade.research.learn import calibration
+    from auto_trade.research.learn.graduation_proposals import SqliteGraduationProposalStore
+    from tests.auto_trade.research.learn.test_graduation_proofs import (
         StaticShadowFillReader,
         _config,
         _position,
@@ -163,7 +163,7 @@ def test_desk_graduation_queue_quotes_the_proposal(tmp_path, monkeypatch):
     desk_data, store, _ = _graduation_fixture(tmp_path, monkeypatch)
     # 데스크 store 인스턴스는 기본 config 라 digest 가 다르면 필터링된다 — 테스트 config 로
     # 만든 제안이 보이는지는 digest 를 맞춘 직접 조회로 검증한다(계약 필터 자체가 잠금 대상).
-    from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+    from auto_trade.research.learn.graduation_proposals import SqliteGraduationProposalStore
 
     rows = SqliteGraduationProposalStore(
         desk_data._GRAD_LEARNING_DB
@@ -176,7 +176,7 @@ def test_desk_graduation_queue_quotes_the_proposal(tmp_path, monkeypatch):
 def test_desk_graduation_apply_arms_the_cell_end_to_end(tmp_path, monkeypatch):
     desk_data, store, calibration_db = _graduation_fixture(tmp_path, monkeypatch)
     from datetime import timedelta
-    from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+    from auto_trade.research.learn.graduation_proposals import SqliteGraduationProposalStore
 
     candidate = SqliteGraduationProposalStore(
         desk_data._GRAD_LEARNING_DB
@@ -191,8 +191,8 @@ def test_desk_graduation_apply_arms_the_cell_end_to_end(tmp_path, monkeypatch):
     # 데스크 apply 는 기본 config store 를 쓰지만 전이 커밋은 게이트 재검증을 통과해야 한다 —
     # 테스트 config(minimum_cell_n_eff=1)로 열어야 봇과 같은 판정이 된다: apply 함수가 여는
     # store 를 같은 config 로 강제한다.
-    import auto_trade.learn.calibration as calibration_mod
-    from tests.auto_trade.learn.test_graduation_proofs import _config
+    import auto_trade.research.learn.calibration as calibration_mod
+    from tests.auto_trade.research.learn.test_graduation_proofs import _config
 
     real_store_cls = calibration_mod.SqliteCalibrationStore
     monkeypatch.setattr(
@@ -282,7 +282,7 @@ def test_desk_bundle_generation_accepts_a_declared_parameter_override(
     assert saved["parameter_overrides"] == {"a5_htf_min_separation_atr": 1.5}
     # 저장된 문서가 조립 seam 을 실제로 통과하는지 — 여기까지 와야 "실행 가능한 번들"이다.
     from auto_trade.app.composition import assemble_weapons
-    from auto_trade.replay.bundle import load_bundle_file
+    from auto_trade.research.replay.bundle import load_bundle_file
 
     bundle = load_bundle_file(tmp_path / "bundles" / result["file"])
     spec = assemble_weapons(
@@ -329,7 +329,7 @@ def test_desk_bundle_generation_rebuilds_a_construction_bound_override(
 
     assert result.get("ok") is True, result
     from auto_trade.app.composition import assemble_weapons
-    from auto_trade.replay.bundle import load_bundle_file
+    from auto_trade.research.replay.bundle import load_bundle_file
 
     bundle = load_bundle_file(tmp_path / "bundles" / result["file"])
     weapons = assemble_weapons(
@@ -788,7 +788,7 @@ def test_parameter_variation_saves_a_runnable_bundle(tmp_path, monkeypatch):
     assert saved["parameter_overrides"] == {"a5_htf_min_separation_atr": 1.5}
 
     from auto_trade.app.composition import assemble_weapons
-    from auto_trade.replay.bundle import load_bundle_file
+    from auto_trade.research.replay.bundle import load_bundle_file
 
     bundle = load_bundle_file(bundles / result["file"])
     spec = assemble_weapons(
@@ -820,7 +820,7 @@ def test_parameter_variation_matches_the_assembly_override_contract(tmp_path, mo
     assert bound.get("ok") is True, bound
 
     from auto_trade.app.composition import assemble_weapons
-    from auto_trade.replay.bundle import load_bundle_file
+    from auto_trade.research.replay.bundle import load_bundle_file
 
     bundle = load_bundle_file(bundles / bound["file"])
     weapons = assemble_weapons(
@@ -1198,8 +1198,8 @@ def test_manage_decision_mix_reads_the_journal_through_the_blob_index(tmp_path):
     """L2 소비자: record_json 안의 situation/action 이 SQL 집계로 나온다(전 행 파싱 아님)."""
     from datetime import datetime, timezone
 
-    from auto_trade.infra.decision_journal import SqliteDecisionJournal
-    from tests.auto_trade.infra.test_decision_journal import _record
+    from auto_trade.storage.decision_journal import SqliteDecisionJournal
+    from tests.auto_trade.storage.test_decision_journal import _record
 
     desk_data = _desk_data()
     db = tmp_path / "learning.sqlite3"
@@ -1927,7 +1927,7 @@ def test_manual_llm_refresh_runs_through_the_shared_receipt(monkeypatch):
 def test_macro_scheduler_wakes_at_the_pre_release_window(monkeypatch):
     from datetime import datetime, timezone
     from types import SimpleNamespace
-    from auto_trade.observe import macro_calendar
+    from auto_trade.market_data import macro_calendar
 
     now = datetime(2026, 9, 4, 0, 0, tzinfo=timezone.utc)
     event = SimpleNamespace(
@@ -2795,10 +2795,10 @@ def test_desk_serves_the_new_axes_on_its_endpoints(desk_server):
 
 def test_desk_batch_axis_version_tracks_replay_ssot():
     """desk_data._CURRENT_BATCH_VERSION 은 replay 그래프를 데스크 런타임에 끌어오지 않으려는
-    상수 복제 — 드리프트는 이 테스트가 잠근다(SSOT = auto_trade.replay.batch.BATCH_VERSION)."""
+    상수 복제 — 드리프트는 이 테스트가 잠근다(SSOT = auto_trade.research.replay.batch.BATCH_VERSION)."""
     import sys
     sys.path.insert(0, str(Path("00_auto_trade/src").resolve()))
-    from auto_trade.replay.batch import BATCH_VERSION
+    from auto_trade.research.replay.batch import BATCH_VERSION
 
     import desk_data
     assert desk_data._CURRENT_BATCH_VERSION == BATCH_VERSION
@@ -3077,7 +3077,7 @@ def test_exposure_counts_unit_trades_and_declares_no_ceiling():
 
 def test_stream_plane_reads_the_census_log_and_rates_frames():
     desk_data = _desk_data()
-    line_a = ("2026-09-05T00:12:21.822Z INFO auto_trade.observe.sources.binance_streams: market stream census "
+    line_a = ("2026-09-05T00:12:21.822Z INFO auto_trade.market_data.sources.binance_streams: market stream census "
               "frames=490000 mark=0 book_ticker=5 bars=0 synced=BNBUSDT,BTCUSDT,ETHUSDT,SOLUSDT,XRPUSDT "
               "unsynced=- silent=kline_1m,markPrice@1s max_bar_confirm_lag=n/a")
     line_b = line_a.replace("00:12:21.822Z", "00:13:21.822Z").replace("frames=490000", "frames=521229")
@@ -3163,7 +3163,7 @@ def test_depth_ladder_marks_walls_and_cumulative_shares_without_interpreting():
         received_at = datetime(2026, 9, 5, 0, 20, tzinfo=timezone.utc)
 
         def __init__(self):
-            from auto_trade.observe.models import BookLevel
+            from auto_trade.market_data.models import BookLevel
             self.bids = tuple(BookLevel(p, q) for p, q in bids)
             self.asks = tuple(BookLevel(p, q) for p, q in asks)
 
@@ -3301,10 +3301,10 @@ def test_chart_drawings_regression_draws_policy_horizons_not_a_fixed_bar_count()
     몰래 대체하지 않는다.
     """
     desk_data = _desk_data()
-    from auto_trade.observe.horizons import TREND_ANGLE, bars_for
-    from auto_trade.observe.indicators import TREND_ATR_PERIOD, warmed_wilder_atr
-    from auto_trade.observe.models import Timeframe
-    from auto_trade.observe.regression import trend_angle
+    from auto_trade.market_data.horizons import TREND_ANGLE, bars_for
+    from auto_trade.market_data.indicators import TREND_ATR_PERIOD, warmed_wilder_atr
+    from auto_trade.market_data.models import Timeframe
+    from auto_trade.market_data.regression import trend_angle
 
     closes = [100.0 * math.exp(0.0004 * i) for i in range(480)]
     rows = _drawing_rows(desk_data, closes)
@@ -3365,15 +3365,15 @@ def test_chart_drawings_horizon_reason_names_every_missing_horizon():
     assert reason == "insufficient_history:1m:M:720/360; insufficient_history:1m:L:2880/360"
     # 표시 창은 정책의 3m **L** 지평(5일=2,400봉)까지 덮는다 — U9-b1 이후 창 길이를 정하는 것은
     # REST 한 요청의 가중치가 아니라 지평 정책이다(봉은 봇 저장소에서 온다).
-    from auto_trade.observe.horizons import ROLE_LONG as _ROLE_LONG, TREND_ANGLE as _TREND_ANGLE
-    from auto_trade.observe.horizons import bars_for as _bars_for
-    from auto_trade.observe.models import Timeframe as _Timeframe
+    from auto_trade.market_data.horizons import ROLE_LONG as _ROLE_LONG, TREND_ANGLE as _TREND_ANGLE
+    from auto_trade.market_data.horizons import bars_for as _bars_for
+    from auto_trade.market_data.models import Timeframe as _Timeframe
 
     m3_long = next(spec for spec in _TREND_ANGLE[_Timeframe.M3] if spec.role == _ROLE_LONG)
     assert desk_data._CHART_TFS["3m"] >= _bars_for(m3_long, _Timeframe.M3)
     # 차트가 다루는 모든 interval 에 정책 행이 있어야 한다 — 없으면 도면 평면이 통째로 예외다.
-    from auto_trade.observe.horizons import PIVOT_K, TREND_ANGLE
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.horizons import PIVOT_K, TREND_ANGLE
+    from auto_trade.market_data.models import Timeframe
 
     charted = {Timeframe(tf) for tf in desk_data._INTERVAL_MS}
     assert charted <= set(TREND_ANGLE) and charted <= set(PIVOT_K)
@@ -3382,9 +3382,9 @@ def test_chart_drawings_horizon_reason_names_every_missing_horizon():
 def test_chart_drawings_trendlines_anchor_on_confirmed_pivots_and_skip_degenerate():
     """추세선 = 최근 확정 피벗 2점. 피벗 k 는 **TF 별 정책값**이고 확정 시각은 계산이다."""
     desk_data = _desk_data()
-    from auto_trade.observe.horizons import PIVOT_K
-    from auto_trade.observe.indicators import confirmed_swing_highs
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.horizons import PIVOT_K
+    from auto_trade.market_data.indicators import confirmed_swing_highs
+    from auto_trade.market_data.models import Timeframe
 
     closes = [100.0 + 0.5 * i + 8.0 * math.sin(i / 5.0) for i in range(200)]
     rows = _drawing_rows(desk_data, closes)
@@ -3468,10 +3468,10 @@ def test_display_window_is_derived_from_the_horizon_policy(monkeypatch):
     캔들 이력 저장소에서 오면서 그 상한이 사라진다 — 창은 그 TF 에서 실제로 그려야 하는
     가장 긴 지평에서 파생된다. 판독(문맥) 창은 **건드리지 않는다**.
     """
-    from auto_trade.observe.horizons import (
+    from auto_trade.market_data.horizons import (
         CVD_DIVERGENCE, ROLE_LONG, STRUCTURE, TREND_ANGLE, bars_for,
     )
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.models import Timeframe
 
     desk_data = _desk_data()
     assert set(desk_data._CHART_TFS) == set(desk_data._LIVE_LEVEL_LIMITS)
@@ -3515,8 +3515,8 @@ def test_live_kline_windows_serve_only_the_context_windows(monkeypatch):
 
 def _seed_candle_history(tmp_path, symbol, tf, bars, *, last_open, received_at):
     """봇이 저장한 것과 같은 스키마의 캔들 이력을 만든다(실제 저장소 코드를 그대로 쓴다)."""
-    from auto_trade.infra.candle_history import SqliteCandleHistoryStore
-    from auto_trade.observe.models import CandleBar, Timeframe, timeframe_seconds
+    from auto_trade.storage.candle_history import SqliteCandleHistoryStore
+    from auto_trade.market_data.models import CandleBar, Timeframe, timeframe_seconds
 
     timeframe = Timeframe(tf)
     step = timedelta(seconds=timeframe_seconds(timeframe))
@@ -3590,8 +3590,8 @@ def test_stored_history_clears_the_long_horizon_insufficiency_on_screen(tmp_path
     받을 수 없어 L 지평이 구조적으로 그려지지 않았다. 표시 봉이 봇 저장소에서 오면 그 결핍이
     없어진다. (그리고 보유량이 모자라면 여전히 사유가 남는다 — 숨기는 것이 아니라 채우는 것이다.)
     """
-    from auto_trade.infra.candle_history import BackfillBudget, SqliteCandleHistoryStore
-    from auto_trade.observe.models import CandleBar, Timeframe
+    from auto_trade.storage.candle_history import BackfillBudget, SqliteCandleHistoryStore
+    from auto_trade.market_data.models import CandleBar, Timeframe
 
     desk_data = _desk_data()
     received_at = datetime(2026, 7, 18, 12, 0, tzinfo=timezone.utc)
@@ -3650,8 +3650,8 @@ def test_horizon_resolution_counts_closed_bars_not_rows(monkeypatch):
     ``insufficient_history:3m:M:480/479`` 로 읽혔다. 임계값 문제가 아니라 **회계** 문제다:
     창을 정책 봉수 + 진행봉 여유로 요청해야 한다.
     """
-    from auto_trade.observe.horizons import TREND_ANGLE, bars_for
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.horizons import TREND_ANGLE, bars_for
+    from auto_trade.market_data.models import Timeframe
 
     desk_data = _desk_data()
     tf, timeframe = "3m", Timeframe.M3
@@ -3683,7 +3683,7 @@ def test_horizon_resolution_counts_closed_bars_not_rows(monkeypatch):
     assert f"insufficient_history:{tf}:M" not in (reason or "")
     # 그리고 전 TF 에서 표시 창이 **가장 긴 지평 + 진행봉 1행** 이상을 갖는다 — 진행봉이
     # 어떤 지평도 한 봉 차이로 떨어뜨리지 못한다는 불변식(여유를 0 으로 내리면 여기서 깨진다).
-    from auto_trade.observe.horizons import CVD_DIVERGENCE, ROLE_LONG, STRUCTURE
+    from auto_trade.market_data.horizons import CVD_DIVERGENCE, ROLE_LONG, STRUCTURE
 
     for chart_tf, display in desk_data._CHART_TFS.items():
         chart_timeframe = Timeframe(chart_tf)
@@ -3835,7 +3835,7 @@ def test_live_level_config_follows_the_taker_fee_dial(monkeypatch):
     데스크만 더 촘촘한 자로 구조를 승격시켰다(같은 화면 두 자).
     """
     from auto_trade.app.fees import DEFAULT_TAKER_FEE_RATE
-    from auto_trade.infra.config import EXECUTION_TAKER_FEE_KEY
+    from auto_trade.storage.config import EXECUTION_TAKER_FEE_KEY
 
     assert EXECUTION_TAKER_FEE_KEY == "execution.taker_fee_rate"
     desk_data = _desk_data()
@@ -3893,8 +3893,8 @@ def test_live_structure_payload_publishes_the_separation_ruler():
 
 def test_near_levels_kr_tells_empty_apart_from_unrecorded_and_from_failure():
     """U14 근거리 표 — '없음'·'미기록'·'레벨북 실패'는 서로 다른 사실이다(§3-O⑤ 숨김 금지)."""
-    from auto_trade.levels.book import NEAR_STRUCTURE_WINDOW_BARS
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.structure.book import NEAR_STRUCTURE_WINDOW_BARS
+    from auto_trade.market_data.models import Timeframe
 
     desk_data = _desk_data()
     stored = {
@@ -4209,7 +4209,7 @@ def test_every_strategy_family_has_a_korean_desk_label() -> None:
     import desk_data
 
     from auto_trade.app.composition import discover_weapon_manifests
-    from auto_trade.strategy.spec import StrategyFamily
+    from auto_trade.strategies.spec import StrategyFamily
 
     declared = {item.value for item in StrategyFamily}
     assert set(desk_data._FAMILY_KR) == declared
@@ -4300,9 +4300,9 @@ def test_the_readonly_graduation_reader_quotes_the_proposal_under_the_live_contr
     tmp_path, monkeypatch
 ):
     """조회 전용 경로도 **현행 계약 digest 로 필터**한다 — 쓰기 저장소와 같은 판정."""
-    from auto_trade.learn import calibration as calibration_mod
+    from auto_trade.research.learn import calibration as calibration_mod
     from dashboard.crypto_reader import read_graduation_proposals
-    from tests.auto_trade.learn.test_graduation_proofs import _config
+    from tests.auto_trade.research.learn.test_graduation_proofs import _config
 
     desk_data, store, _ = _graduation_fixture(tmp_path, monkeypatch)
     learning_db = desk_data._GRAD_LEARNING_DB
@@ -4359,9 +4359,9 @@ def test_concurrent_scenario_panel_reads_the_u6_contract_not_the_membership_weig
     from dataclasses import replace
     from datetime import timedelta
 
-    from auto_trade.scenario.materializer import build_hypothesis_set
-    from auto_trade.scenario.weights import update_hypothesis_weights
-    from tests.auto_trade.scenario.test_hypothesis_set import NOW, market, opinions
+    from auto_trade.setup.materializer import build_hypothesis_set
+    from auto_trade.setup.weights import update_hypothesis_weights
+    from tests.auto_trade.setup.test_hypothesis_set import NOW, market, opinions
 
     settled = update_hypothesis_weights(
         build_hypothesis_set(market(), opinions(), previous=(), decision_at=NOW),
@@ -4382,7 +4382,7 @@ def test_concurrent_scenario_panel_reads_the_u6_contract_not_the_membership_weig
     sys.path.insert(0, "scripts/ops")
     import desk_data
 
-    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.storage.scenario_store import SqliteScenarioStore
 
     scenario_path = tmp_path / "runtime.db"
     monkeypatch.setattr(desk_data, "_SNAPSHOT_DB", tmp_path / "obs.db")
@@ -4407,7 +4407,7 @@ _U5_NOW = datetime(2026, 9, 13, 12, 0, tzinfo=timezone.utc)
 
 
 def _u5_estimate(cells=1, *, status="estimated", reason="assumption_conditional_estimate"):
-    from auto_trade.observe.liquidation_estimate import (
+    from auto_trade.market_data.liquidation_estimate import (
         SIDE_LONG_LIQ,
         LiquidationCell,
         LiquidationEstimate,
@@ -4452,8 +4452,8 @@ def _u5_desk_data(tmp_path, monkeypatch):
 def test_the_liquidation_estimate_panel_carries_its_assumptions_and_its_scorecard(
     tmp_path, monkeypatch
 ):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
-    from auto_trade.observe.liquidation_estimate import (
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.market_data.liquidation_estimate import (
         FORCE_ORDER_DENOMINATOR_BASIS,
         LiquidationEstimateEvaluation,
     )
@@ -4497,7 +4497,7 @@ def test_the_liquidation_estimate_panel_carries_its_assumptions_and_its_scorecar
 
 
 def test_a_refused_surface_shows_its_reason_instead_of_an_empty_panel(tmp_path, monkeypatch):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     desk_data, path = _u5_desk_data(tmp_path, monkeypatch)
     sealed = _U5_NOW + timedelta(seconds=1)

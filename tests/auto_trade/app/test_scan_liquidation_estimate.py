@@ -14,20 +14,20 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.app import scan as scan_module
-from auto_trade.app.scan import ScanPipeline, _assumption_count
+from auto_trade.app.loops.scan_loop import ScanPipeline, _assumption_count
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     SOURCE_RAW_RETENTION_DAYS_KEY,
     RuntimeConfig,
     RuntimeMode,
 )
-from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
-from auto_trade.infra.source_availability import (
+from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
+from auto_trade.storage.source_availability import (
     DEFAULT_SOURCE_RAW_RETENTION_DAYS,
     SourceAvailabilityStore,
 )
-from auto_trade.observe.liquidation_estimate import (
+from auto_trade.market_data.liquidation_estimate import (
     DEFAULT_EVALUATION_HORIZONS_SECONDS,
     ESTIMATE_STATUS_ESTIMATED,
     ESTIMATE_STATUS_REFUSED,
@@ -38,7 +38,7 @@ from auto_trade.observe.liquidation_estimate import (
     LiquidationEstimate,
     evaluate_liquidation_estimate,
 )
-from auto_trade.observe.models import LiquidationPrint, SourceMetricIdentity, eligible_for_decision
+from auto_trade.market_data.models import LiquidationPrint, SourceMetricIdentity, eligible_for_decision
 from auto_trade.risk.models import VenueBracket
 from tests.auto_trade.scan_fixtures import (
     BASE,
@@ -485,7 +485,7 @@ def test_the_bracket_table_carries_the_ports_own_provenance(tmp_path, symbol) ->
 
 def synthetic_cell(decision_at):
     """One cell whose bin sits below the mark — enough for the evaluation lane to score."""
-    from auto_trade.observe.liquidation_estimate import LiquidationCell, SIDE_LONG_LIQ
+    from auto_trade.market_data.liquidation_estimate import LiquidationCell, SIDE_LONG_LIQ
 
     return LiquidationCell(
         venue="binance_usdm", symbol="BTCUSDT", side=SIDE_LONG_LIQ,

@@ -13,7 +13,7 @@ import pytest
 from dashboard import rejected_journal as projection
 
 BASE = datetime(2026, 8, 9, 1, tzinfo=timezone.utc)
-PRODUCERS = Path(__file__).resolve().parents[1] / "00_auto_trade/src/auto_trade/learn"
+PRODUCERS = Path(__file__).resolve().parents[1] / "00_auto_trade/src/auto_trade/research/learn"
 
 
 def _time(seconds=0):

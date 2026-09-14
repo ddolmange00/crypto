@@ -33,21 +33,21 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional, Protocol, Tuple
 
-from auto_trade.execute.queue_model import PassiveOutcome, advance_passive_fill
-from auto_trade.execute.shadow import ShadowBook, ShadowLevel
-from auto_trade.infra.effect_store import (
+from auto_trade.execution.queue_model import PassiveOutcome, advance_passive_fill
+from auto_trade.execution.shadow import ShadowBook, ShadowLevel
+from auto_trade.storage.effect_store import (
     PassiveConflictResolutionAction,
     PassiveOrderRow,
     PassiveRecoveryProof,
     SqliteEffectStore,
     passive_recovery_proof_digest,
 )
-from auto_trade.infra.passive_measurement_store import (
+from auto_trade.storage.passive_measurement_store import (
     SqlitePassiveMeasurementStore, StoredPassiveMeasurement,
 )
-from auto_trade.observe.models import OrderBookSnapshot, PublicAggregateTrade
-from auto_trade.observe.sources.binance_rest import AGG_TRADES_MAX_LIMIT
-from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
+from auto_trade.market_data.models import OrderBookSnapshot, PublicAggregateTrade
+from auto_trade.market_data.sources.binance_rest import AGG_TRADES_MAX_LIMIT
+from auto_trade.market_data.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 

@@ -94,9 +94,9 @@ import math
 from dataclasses import replace
 from typing import Optional
 
-from auto_trade.observe.event_window import EventWindowFact
-from auto_trade.observe.macro_calendar import EventWindow
-from auto_trade.observe.news_severity import NewsSeverity
+from auto_trade.market_data.event_window import EventWindowFact
+from auto_trade.market_data.macro_calendar import EventWindow
+from auto_trade.market_data.news_severity import NewsSeverity
 from auto_trade.risk.models import RiskLimits
 
 logger = logging.getLogger(__name__)

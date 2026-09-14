@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from auto_trade.infra.briefing_observations import BriefingObservationStore
+from auto_trade.storage.briefing_observations import BriefingObservationStore
 from dashboard.crypto_reader import _read_macro_history, _read_hyperliquid_history
 from scripts.macro.fetch_macro_releases import build_monthly_history, collect_monthly_history
 

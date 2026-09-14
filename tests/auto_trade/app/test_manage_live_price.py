@@ -33,8 +33,8 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
-from auto_trade.observe.live_frame import LIVE_FRAME_MARKER, is_live_frame
-from auto_trade.observe.sources.binance_streams import (
+from auto_trade.market_data.live_frame import LIVE_FRAME_MARKER, is_live_frame
+from auto_trade.market_data.sources.binance_streams import (
     QUOTE_MID_BASIS,
     SNAPSHOT_MARK_BASIS,
     LiveQuoteMid,
@@ -377,7 +377,7 @@ def test_a_stale_base_frame_still_holds_even_with_a_fresh_live_quote(tmp_path, m
     """The frame-age gate runs on the BASE snapshot first: a fresh quote cannot rescue a dead REST feed."""
     from auto_trade.app.bootstrap import _mark_freshness_policy
     from auto_trade.app.manage_execution import ManageExecutionPipeline
-    from auto_trade.manage.payoff import PayoffConfig
+    from auto_trade.position.payoff import PayoffConfig
     from auto_trade.risk.models import RiskLimits
 
     policy = _mark_freshness_policy()
@@ -413,7 +413,7 @@ def test_a_stale_base_frame_still_holds_even_with_a_fresh_live_quote(tmp_path, m
 
 def test_add_permission_latch_is_per_scan_frame_across_live_frames(tmp_path) -> None:
     """One permission per OBSERVATION WINDOW: live re-judgments of one scan frame share the latch."""
-    from auto_trade.scenario.models import ThesisKind
+    from auto_trade.setup.models import ThesisKind
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -524,7 +524,7 @@ def test_no_effect_census_dedups_durably_after_the_memo_is_evicted(tmp_path) -> 
     memo eviction cannot re-append the same (window, reason) row (safety REFUTE S2-5)."""
     from types import SimpleNamespace
 
-    from auto_trade.manage.models import DownstreamRoute, ManageAction, Situation
+    from auto_trade.position.models import DownstreamRoute, ManageAction, Situation
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _recording_pipeline(assembled)
@@ -557,7 +557,7 @@ def test_stop_no_effect_census_is_throttled_per_scan_frame_on_live_frames(tmp_pa
     """The stop-stall census records once per scan window per reason, not once per 5s live tick."""
     from types import SimpleNamespace
 
-    from auto_trade.manage.models import DownstreamRoute, ManageAction, Situation
+    from auto_trade.position.models import DownstreamRoute, ManageAction, Situation
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _recording_pipeline(assembled)
@@ -692,7 +692,7 @@ def test_hold_window_key_separates_basis_and_never_collapses_an_effect() -> None
     from types import SimpleNamespace
 
     from auto_trade.app.manage_execution import ManageExecutionPipeline
-    from auto_trade.manage.models import ManageAction, Situation
+    from auto_trade.position.models import ManageAction, Situation
 
     decision = SimpleNamespace(position_version=3, situation=Situation.NO_MATERIAL_CHANGE, action=ManageAction.HOLD)
     hold = SimpleNamespace(directive=None, add_intent=None, cancel_resting=None, decision=decision, reason="hold")

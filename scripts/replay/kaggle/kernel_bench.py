@@ -30,9 +30,9 @@ with tarfile.open(DATA, mode="r:gz") as tf:
     tf.extractall(WORK / "datasets")
 sys.path.insert(0, str(WORK / "src"))
 
-from auto_trade.manage.playbook import ManagementPlaybook  # noqa: E402
-from auto_trade.replay.bundle import StrategyBundle  # noqa: E402
-from auto_trade.replay.driver import run_replay  # noqa: E402
+from auto_trade.position.playbook import ManagementPlaybook  # noqa: E402
+from auto_trade.research.replay.bundle import StrategyBundle  # noqa: E402
+from auto_trade.research.replay.driver import run_replay  # noqa: E402
 
 dataset_dir = next((WORK / "datasets").iterdir())
 bundle = StrategyBundle(

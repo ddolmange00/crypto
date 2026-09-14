@@ -70,7 +70,7 @@ _DEAD_SOURCE_NOTE = (
 
 # ── V3 결정 저널 직독 (learning.sqlite3 · read-only) ─────────────────────────
 # V3 runtime 은 elected manage 결정을 durable append-only 저널에 기록한다
-# (``auto_trade.infra.decision_journal.SqliteDecisionJournal`` → ``manage_decisions`` 테이블).
+# (``auto_trade.storage.decision_journal.SqliteDecisionJournal`` → ``manage_decisions`` 테이블).
 # 그 저널이 판정의 CONTENT SSOT 이므로, 대시보드는 봇 export(crypto_dashboard.v2)를 **경유하지 않고**
 # 이 DB 를 read-only 로 직접 열어 원문을 인용한다(§C 계약: "V3 판정 레코드를 그대로 노출, 읽기만").
 #
@@ -106,7 +106,7 @@ def _v3_learning_db_path() -> Path:
 def _v3_decision_view(rec: dict[str, Any]) -> dict[str, Any]:
     """One ``ManageDecisionRecord`` (parsed ``record_json``) → flat display dict (원문 인용).
 
-    필드는 저널 스키마(``auto_trade.manage.journal.ManageDecisionRecord``)를 그대로 옮긴다 —
+    필드는 저널 스키마(``auto_trade.position.journal.ManageDecisionRecord``)를 그대로 옮긴다 —
     재계산·재판정 없음(봇 사고의 거울). 알 수 없는/누락 필드는 ``.get`` 으로 None.
     """
     return {
@@ -182,7 +182,7 @@ def _read_v3_decisions(
 
 # ── V3 shadow account 직독 (runtime.sqlite3 · effect store · read-only) ──────
 # V3 runtime 은 paper-shadow 체결 진실을 effect store(runtime.sqlite3)에 durable 하게 적재한다
-# (``auto_trade.infra.effect_store``). 대시보드는 이 store 를 mode=ro 로 직접 열어 V3 매매현황
+# (``auto_trade.storage.effect_store``). 대시보드는 이 store 를 mode=ro 로 직접 열어 V3 매매현황
 # (열린 포지션·청산 내역·PnL 커브·계정 요약)을 인용한다 — V2 export(crypto_dashboard.v2)를 경유하지
 # 않는다(v3_decisions 와 동일 계약: V2↔V3 plane 분리, auto_trade import 없음, 원문 인용·재판정 0).
 # 스키마 SSOT = effect_store.py 를 **읽어서** 확정한 테이블/컬럼(추정 0):
@@ -194,8 +194,8 @@ def _read_v3_decisions(
 _V3_RUNTIME_DB_FILENAME = "runtime.sqlite3"
 # V2 봇 종료·V3 직독 전환일(대표님 지시 2026-07-20). PnL 커브의 V2|V3 경계 마커 기준일.
 _V2_V3_CUTOVER_DATE = "2026-07-20"
-# effect store enum 문자열 값 — auto_trade.execute.models(OrderAction/OrderKind/WorkingType) 및
-# auto_trade.execute.lifecycle(ExecutionStatus)에서 직접 확인해 리터럴 고정(stdlib 직독이라 import 불가).
+# effect store enum 문자열 값 — auto_trade.execution.models(OrderAction/OrderKind/WorkingType) 및
+# auto_trade.execution.lifecycle(ExecutionStatus)에서 직접 확인해 리터럴 고정(stdlib 직독이라 import 불가).
 _OA_ENTRY, _OA_ADD, _OA_REDUCE, _OA_PROTECT = "entry", "add", "reduce", "protect"
 _OK_STOP, _OK_TP = "stop_market", "take_profit_market"
 _WT_CONTRACT = "CONTRACT_PRICE"
@@ -288,7 +288,7 @@ def _load_v2_perf_daily(db_path: Path) -> list[dict[str, Any]]:
 
 
 # ── 먼지(dust) 체결 분류 임계 — 봇 자신의 상수를 그대로 빌려온다(0-A: 직관 임계 금지) ─────
-# SSOT = ``auto_trade.manage.intent.DUST_RESIDUAL_FRACTION`` (manage/intent.py:74) = 1e-4:
+# SSOT = ``auto_trade.position.intent.DUST_RESIDUAL_FRACTION`` (manage/intent.py:74) = 1e-4:
 #   "Residual smaller than this fraction of the open is step-size-class dust: 42h could not place
 #    a reduce that small."
 # 즉 봇 자신이 "열린 수량의 1e-4 미만 = 거래소가 낼 수도 없는 step-size 급 먼지"로 정의한다.
@@ -300,7 +300,7 @@ def _load_v2_perf_daily(db_path: Path) -> list[dict[str, Any]]:
 # (대시보드 = 봇 사고의 거울 — 실제 있었던 일을 안 보이게 하면 안 된다). 통계는 원본(raw)과
 # 먼지 제외(real) **둘 다** 산출해 나란히 노출한다 — 어느 쪽도 몰래 대체하지 않는다.
 _DUST_FILL_FRACTION = 1e-4
-_DUST_SOURCE = "auto_trade.manage.intent.DUST_RESIDUAL_FRACTION (manage/intent.py:74)"
+_DUST_SOURCE = "auto_trade.position.intent.DUST_RESIDUAL_FRACTION (manage/intent.py:74)"
 
 # ── 성장추세 패널 (2026-07-21 V3 재배선) ────────────────────────────────────────
 # 롤링 net-R 창 = 20 청산(먼지 제외). 표본이 창보다 적으면 곡선을 만들지 않고
@@ -1585,7 +1585,7 @@ def _attach_position_plans(conn: sqlite3.Connection, opens: list[dict[str, Any]]
 #
 # ⚠️ 봇 사고의 거울(feedback_dashboard_mirror_of_bot): 봇이 실제 기록·계산한 값만 인용하고, 대시보드
 # 가 임의 재판정하지 않는다. exit-regret 자동분류(CAPTURED/CORRECT_INVALIDATION/MISSED_RUNNER/
-# PREMATURE_STOP)는 이제 봇 런타임이 라이브 배선돼 있다(M9-c ``auto_trade.learn.exit_review.
+# PREMATURE_STOP)는 이제 봇 런타임이 라이브 배선돼 있다(M9-c ``auto_trade.research.learn.exit_review.
 # SqliteExitReviewStore.review_matured_positions`` → ``exit_reviews`` 테이블에 durable verdict 영속,
 # 2026-07-21 점화). 대시보드는 그 verdict 를 read-only 로 **그대로 인용**한다 — good/regret/unevaluable
 # 의 판정도, markout_final_r 도 봇이 계산한 값이다(재판정 0). 아직 markout 이 성숙하지 않은 청산은
@@ -1597,7 +1597,7 @@ _REGRET_PENDING = (
 
 # 봇 exit_reviews 테이블(``learn/exit_review.py`` — 스키마 실측) 직독 상수.
 _V3_EXIT_REVIEWS_TABLE = "exit_reviews"
-# markout 완전-지평(bar 수). 봇 SSOT = ``auto_trade.learn.attribution.DEFAULT_MARKOUT_HORIZON_BARS``
+# markout 완전-지평(bar 수). 봇 SSOT = ``auto_trade.research.learn.attribution.DEFAULT_MARKOUT_HORIZON_BARS``
 # = 6 (SqliteExitReviewStore 는 override 없이 이 기본값으로 구성됨 — bootstrap.py:285 실확인). verdict 의
 # ``markout_horizon_bars`` 가 이 값 미만이면 wait-deadline 이 먼저 발화한 저표본(잠정) verdict 다.
 # 봇 DEFAULT_MARKOUT_HORIZON_BARS 와 같은 값(240 ≈ 30s 마크 x 2시간). 2026-07-22 이전엔 6 이었고,
@@ -1888,12 +1888,12 @@ def read_graduation_proposals(
     if not Path(learning_db_path).exists():
         return [], False, "learning.sqlite3 미생성(봇 미가동)"
     try:
-        from auto_trade.learn.calibration import (
+        from auto_trade.research.learn.calibration import (
             _CODE_DIGEST,
             CalibrationConfig,
             _config_digest,
         )
-        from auto_trade.learn.graduation_proposals import _candidate_from_row, _row_contract
+        from auto_trade.research.learn.graduation_proposals import _candidate_from_row, _row_contract
     except ImportError as exc:
         return [], False, f"졸업 계약 SSOT import 실패: {exc}"
     contract = (_config_digest(CalibrationConfig()), _CODE_DIGEST)
@@ -2313,8 +2313,8 @@ def _read_v3_account(
     )
     # Pure read-only reader: its visibility cutoff and source digest authorize only
     # the capture fields. Historical verdicts and the sampled-R diagnostics stay intact.
-    from auto_trade.learn.attribution import CASH_CAPTURE_KEYS
-    from auto_trade.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture
+    from auto_trade.research.learn.attribution import CASH_CAPTURE_KEYS
+    from auto_trade.research.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture
     captures_by_pid: dict[str, dict] = {}
     capture_read_error = None
     if exit_pids and Path(_learning_db).exists():
@@ -3038,15 +3038,15 @@ def _v3_obs_snapshots_db_path() -> Path:
 
 # ── 관찰 스냅샷 직독 (observation_snapshots.sqlite3 · read-only · 봇 사고의 거울) ──────────
 # 봇은 매 스캔 tick 전 심볼(degraded 포함)의 관찰 요약을 이 durable store 에 적재한다
-# (``auto_trade.infra.observation_snapshots.SqliteObservationSnapshotStore``). 대시보드는 이 store 를
+# (``auto_trade.storage.observation_snapshots.SqliteObservationSnapshotStore``). 대시보드는 이 store 를
 # mode=ro 로 직독해 **시나리오 유무와 무관하게** 각 심볼의 시장 스토리(현재가·regime·변동성·매물대)를
 # 인용한다 — 재계산·재판정 0(모든 값이 봇이 이미 계산해 적재한 것). auto_trade import 없음.
 #
 # KO 라벨 = 봇 enum 값(스키마 실확인)의 한글 표기일 뿐 판정 변형이 아니다:
-#   regime = auto_trade.observe.models.MarketRegime {trend/range/transition/unknown}
+#   regime = auto_trade.market_data.models.MarketRegime {trend/range/transition/unknown}
 #   overlay = MarketOverlay {vol_shock/liquidity_drought/liquidation_cascade/derivative_dislocation/
 #             contagion/event_window/data_degraded/exchange_degraded}
-#   level_book_quality = auto_trade.levels.models.LevelBookQuality {valid/degraded/unusable}
+#   level_book_quality = auto_trade.structure.models.LevelBookQuality {valid/degraded/unusable}
 #   level kind = LevelKind {vpvr_hvn/vpvr_poc/vpvr_lvn/swing/session/round/avwap/projected_liquidation}
 _OBS_REGIME_KO = {
     "trend": "추세", "range": "횡보", "transition": "전환", "unknown": "미상",
@@ -3063,7 +3063,7 @@ _OBS_LEVEL_KIND_KO = {
     "swing": "스윙", "session": "세션", "round": "라운드", "avwap": "AVWAP",
     "projected_liquidation": "청산예상선",
 }
-# evidence 문자열 verbatim 포맷(auto_trade.observe.conditions.py:462-490 실확인) 파서 —
+# evidence 문자열 verbatim 포맷(auto_trade.market_data.conditions.py:462-490 실확인) 파서 —
 #   "regime=trend adx=27.30 hurst=0.610 bars=200"
 #   "vol_shock off transition=held atr_pct_percentile=42.5 in_band(exit50,enter85]"
 #   "derivative_dislocation abs_funding=0.00012<enter0.003"
@@ -3250,7 +3250,7 @@ def _read_v3_observation_snapshots(
         return out, f"관찰 원장 열기 실패: {exc}"
     now = datetime.now(timezone.utc)
     try:
-        from auto_trade.infra.observation_snapshots import latest_observation_rows
+        from auto_trade.storage.observation_snapshots import latest_observation_rows
         rows = latest_observation_rows(conn)
     except sqlite3.Error as exc:
         conn.close()
@@ -3285,7 +3285,7 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
 def _read_v3_kill(db_path: Path) -> tuple[bool, dict[str, Any], str | None]:
     """``authority_versions`` 직독 → kill authority 의 진실(read-only, fail-soft).
 
-    **컬럼 적응형(column-adaptive)이다.** ``auto_trade.infra.kill`` 은 구성 시점에
+    **컬럼 적응형(column-adaptive)이다.** ``auto_trade.storage.kill`` 은 구성 시점에
     ``ALTER TABLE authority_versions ADD COLUMN`` 으로 ``manual_reason`` / ``kill_tripped_at`` /
     ``manual_tripped_at`` 축을 뒤늦게 추가한다(kill.py:235-250 마이그레이션). 따라서 **라이브 DB 의
     스키마는 실행 중인 프로세스가 언제 기동했는지에 따라 달라진다** — 2026-07-21 실측 시점의 라이브
@@ -3352,7 +3352,7 @@ def _kill_effect_text(active: bool, kill_reason: str, manual_reason: str) -> str
     2026-07-27 이전에는 활성 킬이면 무조건 "신규 진입 전면 차단(리스크-감소 청산·SL 타이트닝은 계속
     허용)" 한 문장이었다. ``manual:`` 만 청산하던 시절엔 맞았지만 재무 축이 청산 권한을 갖는 순간
     거짓말이 된다 — 화면은 "포지션 유지 중"이라 읽히는데 manage tick 은 전량 청산 중일 수 있다.
-    ``auto_trade.infra.kill`` 의 처분 정책을 그대로 물어보므로 allowlist 가 바뀌면 이 문장도 따라온다
+    ``auto_trade.storage.kill`` 의 처분 정책을 그대로 물어보므로 allowlist 가 바뀌면 이 문장도 따라온다
     (봇 사고의 거울 — 대시보드가 독자 재판정하지 않는다).
 
     봇 모듈을 못 읽으면 **아는 것만** 말한다(진입 차단은 kill_entries 로 확정, 청산 여부는 미확인).
@@ -3360,7 +3360,7 @@ def _kill_effect_text(active: bool, kill_reason: str, manual_reason: str) -> str
     if not active:
         return "신규 진입 허용"
     try:
-        from auto_trade.infra.kill import reason_demands_flatten
+        from auto_trade.storage.kill import reason_demands_flatten
     except Exception:  # noqa: BLE001 — 봇 모듈 미가용: 모르는 것을 지어내지 않는다
         return "신규 진입 전면 차단(청산 여부는 미확인 — 봇 kill 정책 모듈 미가용)"
     flattens = reason_demands_flatten(manual_reason) or reason_demands_flatten(kill_reason)
@@ -4374,12 +4374,16 @@ def _implementation_status(runtime_db: Path, obs_db: Path, learning_db: Path) ->
     (건의사항 2026-07-21-07 로 대표님께 보고된 설계 공백).
     """
     src = Path(__file__).resolve().parents[1] / "00_auto_trade" / "src" / "auto_trade"
-    weapons_dir = src / "weapons"
+    # R1(2026-09-14): 무기는 ``strategies/<family>/<weapon>`` 두 겹으로 산다.
+    weapons_root = src / "strategies"
     try:
         weapons = sorted(
-            p.name for p in weapons_dir.iterdir()
-            if p.is_dir() and not p.name.startswith("__")
-        ) if weapons_dir.exists() else []
+            weapon.name
+            for family in weapons_root.iterdir()
+            if family.is_dir() and not family.name.startswith("__")
+            for weapon in family.iterdir()
+            if weapon.is_dir() and not weapon.name.startswith("__")
+        ) if weapons_root.exists() else []
     except OSError:
         weapons = []
 
@@ -4397,7 +4401,7 @@ def _implementation_status(runtime_db: Path, obs_db: Path, learning_db: Path) ->
         _axis("01 관측 — 마크·OI·테이커·펀딩", obs_db.exists(),
               f"{obs_db.name} · flow_observations"),
         _axis("03 전략 무기(수직 플러그인)", bool(weapons),
-              f"weapons/ 하위 {len(weapons)}종: {', '.join(weapons)}" if weapons
+              f"strategies/ 하위 {len(weapons)}종: {', '.join(weapons)}" if weapons
               else "weapons/ 미발견"),
         _axis("06 리스크·사이징 + kill authority", (src / "risk" / "engine.py").exists(),
               "risk/engine.py · infra/kill.py"),
@@ -5172,7 +5176,7 @@ def _read_ollama_manage_shadow() -> dict[str, Any]:
 
 
 # ── V3 미장(macro) 관측 직독 (macro_observations.sqlite3 · O6 Stage 1 · read-only) ──────
-# V3 runtime 의 O6 매크로 수집기(``auto_trade.observe.macro_collector``)는 미장 ETF 프록시
+# V3 runtime 의 O6 매크로 수집기(``auto_trade.market_data.macro_collector``)는 미장 ETF 프록시
 # (SPY/QQQ/UUP/TLT/VIXY)와 FRED 일별 시리즈(DGS10/VIXCLS)를 슬로우 케이던스로 DEDICATED 스토어
 # ``macro_observations.sqlite3`` 에 append-only 로 적재한다. 대시보드는 이 스토어를 mode=ro 로
 # 직접 열어 **봇이 관측한 값 그대로**를 인용한다 — v3_decisions/v3_account 와 동일 계약:
@@ -5313,7 +5317,7 @@ def _build_upcoming_macro_events(now: datetime, *, limit: int = 6) -> list[dict[
     ``runway_days`` 가 바닥나면(스케줄 소진) 빈 목록이 정상이므로, 호출부가 그 사유를 구분해 표기한다.
     """
     try:
-        from auto_trade.observe.macro_calendar import all_events
+        from auto_trade.market_data.macro_calendar import all_events
     except Exception:  # noqa: BLE001 — 대시보드는 봇 import 실패에 절대 죽지 않는다
         return []
     out: list[dict[str, Any]] = []
@@ -5345,7 +5349,7 @@ def _build_macro_calendar(now: datetime) -> dict[str, Any]:
     전체 KST 경계(텔레그램·대표님 시간대)와 정합시킨다. import/계산 실패는 빈 shape(fail-soft).
     """
     try:
-        from auto_trade.observe.macro_calendar import all_events, calendar_runway_days
+        from auto_trade.market_data.macro_calendar import all_events, calendar_runway_days
     except Exception:  # noqa: BLE001 — 대시보드는 봇 import 실패에 죽지 않는다
         return {"events": [], "runway_days": None, "months": [], "today_kst": None}
     events: list[dict[str, Any]] = []
@@ -5399,11 +5403,11 @@ def _level_regime_cell(
     if not isinstance(level, (int, float)):
         return None
     try:
-        from auto_trade.observe.level_regime import (
+        from auto_trade.market_data.level_regime import (
             DEFAULT_MIN_SAMPLES,
             classify_level_regime,
         )
-        from auto_trade.observe.macro_collector import _LEVEL_HISTORY_DAYS
+        from auto_trade.market_data.macro_collector import _LEVEL_HISTORY_DAYS
     except Exception:  # noqa: BLE001 — 봇 모듈 미가용 시 패널만 비운다
         return None
     try:
@@ -5422,7 +5426,7 @@ def _level_regime_cell(
     history = [(r["observed_at"], r["value"]) for r in rows]
     regime = classify_level_regime(symbol, float(level), history)
     if regime is None:
-        from auto_trade.observe.level_regime import daily_levels
+        from auto_trade.market_data.level_regime import daily_levels
 
         usable = len(daily_levels(history))
         return {
@@ -5798,7 +5802,7 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
 #
 # 실소스 backward-trace(2026-07-21 실측 — file:line 근거):
 #   · 그날 청산 성적/regret = learning.sqlite3 ``exit_reviews`` (closed_at ISO+tz → KST 일 슬라이스 가능).
-#     스키마 = auto_trade.learn.exit_review.SqliteExitReviewStore._initialize.
+#     스키마 = auto_trade.research.learn.exit_review.SqliteExitReviewStore._initialize.
 #   · 그날 진입 성사        = runtime.sqlite3 ``shadow_account_fills`` action='entry' (observed_at ISO+tz).
 #   · 놓친 진입 사유(abstain/reject) = ``logs/v3_runtime.log`` scan 라인이 **유일** 소스. 어떤 DB(observations/
 #     runtime/learning)에도 funnel 사유 집계 저장이 없다 — infra/flow_observations.py 는 가격/OI/taker/

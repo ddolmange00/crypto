@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.app.venue_bracket import ConfigVenueBracketPort, config_bracket_version
-from auto_trade.infra.config import VENUE_MAX_NOTIONAL_KEY, RuntimeConfig, RuntimeMode
+from auto_trade.storage.config import VENUE_MAX_NOTIONAL_KEY, RuntimeConfig, RuntimeMode
 from auto_trade.risk.models import VenueBracket
 
 NOW = datetime(2026, 7, 18, 0, 0, 0, tzinfo=timezone.utc)
@@ -129,7 +129,7 @@ class _FakeTransport:
         self.requests = []
 
     def fetch(self, request):
-        from auto_trade.observe.sources.base import TransportResponse
+        from auto_trade.market_data.sources.base import TransportResponse
 
         self.requests.append(request)
         if self.raises is not None:

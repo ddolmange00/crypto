@@ -5,8 +5,8 @@ import pytest
 
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.models import EntryIntent, TriggerEvidence
-from auto_trade.scenario.edge import CellKey
-from auto_trade.scenario.models import (
+from auto_trade.setup.edge import CellKey
+from auto_trade.setup.models import (
     AllocationPlan,
     InvalidationSpec,
     LegRole,
@@ -18,7 +18,7 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
@@ -216,7 +216,7 @@ def test_intent_rejects_leg_not_owned_by_scenario():
 def test_execution_preference_flows_from_leg_to_intent_and_binds_the_digest():
     from dataclasses import replace as _replace
 
-    from auto_trade.scenario.models import EntryExecutionPreference
+    from auto_trade.setup.models import EntryExecutionPreference
 
     scenario = _scenario()
     base = build_entry_intent(
@@ -242,8 +242,8 @@ def test_stored_intent_without_the_preference_key_reads_as_aggressive():
     """구 durable outbox 호환: 키 없는 저장 intent = 현행 taker 거동으로 복원."""
     import json as _json
 
-    from auto_trade.infra.scenario_store import deserialize_intent, serialize_intent
-    from auto_trade.scenario.models import EntryExecutionPreference
+    from auto_trade.storage.scenario_store import deserialize_intent, serialize_intent
+    from auto_trade.setup.models import EntryExecutionPreference
 
     scenario = _scenario()
     intent = build_entry_intent(

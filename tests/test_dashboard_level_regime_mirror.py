@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.observe.level_regime import (
+from auto_trade.market_data.level_regime import (
     DEFAULT_MIN_SAMPLES,
     classify_level_regime,
     daily_levels,
@@ -118,7 +118,7 @@ def test_the_window_matches_the_bots_window(tmp_path) -> None:
     기대 표본 수는 봇 함수(daily_levels)로 같은 타임스탬프에서 계산한다 — "30시간 = 1~2일"
     같은 달력 가정을 하면 UTC 01~05시 실행에서 3일이 되어 깨진다(2026-08-01 실측 flake).
     """
-    from auto_trade.observe.macro_collector import _LEVEL_HISTORY_DAYS
+    from auto_trade.market_data.macro_collector import _LEVEL_HISTORY_DAYS
 
     path = tmp_path / "macro_observations.sqlite3"
     fresh = [50.0] * 30

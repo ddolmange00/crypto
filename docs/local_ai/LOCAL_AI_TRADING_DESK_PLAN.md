@@ -443,7 +443,7 @@ EventWindow publisher는 **키 없이 무조건** 조립.
 
 | 주제 | 경로 |
 |---|---|
-| 심볼 캡처 | `00_auto_trade/src/auto_trade/observe/capture.py` |
+| 심볼 캡처 | `00_auto_trade/src/auto_trade/market_data/capture.py` |
 | 필드 상수 | `observe/source_fields.py` · `sources/binance_rest.py` |
 | 매크로 수집 | `observe/macro_collector.py` · `build_macro_collector` |
 | 부트스트랩 게이트 | `app/bootstrap.py` (macro_collector if credentials) |

@@ -3,7 +3,7 @@
 
 ``scripts/analysis/daily_self_review.py`` 가 원장에서 뽑은 하루치 리포트를 **기존 텔레그램
 채널**로 보낸다. 새 채널·새 봇·새 자격증명을 만들지 않는다 — 발신은 V3 런타임이 쓰는 전송
-SSOT(``auto_trade.infra.notify.send_telegram_message``: 429 백오프 · 4096 절단 · no-raise)를
+SSOT(``auto_trade.storage.notify.send_telegram_message``: 429 백오프 · 4096 절단 · no-raise)를
 그대로 호출하고, 중복 발신은 런타임과 **같은 durable 원장**(``notify_sent_once.sqlite3`` 의
 ``sent_once`` 테이블)으로 막는다.
 
@@ -59,11 +59,11 @@ for _path in (
 
 import daily_self_review as review  # noqa: E402 — sys.path 부트스트랩 이후여야 한다
 
-from auto_trade.infra.notify import (  # noqa: E402
+from auto_trade.storage.notify import (  # noqa: E402
     SentOnceLedger,
     send_telegram_message,
 )
-from auto_trade.infra.telegram_ssl import telegram_urlopen  # noqa: E402
+from auto_trade.storage.telegram_ssl import telegram_urlopen  # noqa: E402
 
 KST = review.KST
 DEFAULT_DATA_DIR = review.DEFAULT_DATA_DIR

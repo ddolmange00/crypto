@@ -58,12 +58,12 @@ SOURCE_ROOT = REPO_ROOT / "00_auto_trade" / "src"
 if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
-from auto_trade.learn.acceptance import (  # noqa: E402
+from auto_trade.research.learn.acceptance import (  # noqa: E402
     ACCEPTANCE_GATES,
     AcceptanceSpec,
     evaluate_partial_acceptance,
 )
-from auto_trade.learn.cross_symbol_predictive import (  # noqa: E402
+from auto_trade.research.learn.cross_symbol_predictive import (  # noqa: E402
     MOMENT_CORRELATION,
     BootstrapInterval,
     CrossSection,
@@ -80,15 +80,15 @@ from auto_trade.learn.cross_symbol_predictive import (  # noqa: E402
     section_rank_correlation,
     synchronized_step_returns,
 )
-from auto_trade.learn.paired_block import BLOCK_LENGTH_RULE, DEFAULT_ALPHA, default_block_length  # noqa: E402
-from auto_trade.learn.trials import (  # noqa: E402
+from auto_trade.research.learn.paired_block import BLOCK_LENGTH_RULE, DEFAULT_ALPHA, default_block_length  # noqa: E402
+from auto_trade.research.learn.trials import (  # noqa: E402
     TRIAL_MODE_RESEARCH,
     Campaign,
     SqliteTrialLedger,
     TrialRecord,
 )
-from auto_trade.observe.indicators import RANGE_VOL_PERIOD, build_range_vol_facts  # noqa: E402
-from auto_trade.observe.market_view import (  # noqa: E402
+from auto_trade.market_data.indicators import RANGE_VOL_PERIOD, build_range_vol_facts  # noqa: E402
+from auto_trade.market_data.market_view import (  # noqa: E402
     ANCHOR_SYMBOL,
     BIAS_NEUTRAL,
     RS_HORIZON_BARS,
@@ -97,11 +97,11 @@ from auto_trade.observe.market_view import (  # noqa: E402
 )
 # 수익 공식은 라이브 모듈의 것을 **그대로** 부른다(재발명 금지, 0-A). private 이름이지만
 # 이것이 ``build_market_view_input`` 이 쓰는 유일한 수익 정의이고, 여기서 다시 적으면 두 벌이 된다.
-from auto_trade.observe.market_view import _closed_return  # noqa: E402
-from auto_trade.observe.models import CandleBar, MarketRegime  # noqa: E402
-from auto_trade.replay.loader import load_dataset  # noqa: E402
-from auto_trade.replay.dataset import DatasetSpec, FileStatus  # noqa: E402
-from auto_trade.replay.transport import KLINES_SERIES, SeriesKey  # noqa: E402
+from auto_trade.market_data.market_view import _closed_return  # noqa: E402
+from auto_trade.market_data.models import CandleBar, MarketRegime  # noqa: E402
+from auto_trade.research.replay.loader import load_dataset  # noqa: E402
+from auto_trade.research.replay.dataset import DatasetSpec, FileStatus  # noqa: E402
+from auto_trade.research.replay.transport import KLINES_SERIES, SeriesKey  # noqa: E402
 from auto_trade.risk.joint_allocation import conditional_mu_adjustment  # noqa: E402
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -354,7 +354,7 @@ def _digest(payload: object) -> str:
 
 def _code_digest() -> str:
     """러너 + 호출하는 관측/위험/통계/로더를 포함한 소스 내용 정체."""
-    from auto_trade.replay.driver import runtime_source_content_digest
+    from auto_trade.research.replay.driver import runtime_source_content_digest
 
     return _digest({
         "runner": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

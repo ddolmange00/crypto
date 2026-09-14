@@ -12,11 +12,11 @@ from datetime import timedelta
 
 import pytest
 
-from auto_trade.app.scan import ScanPipeline, _OI_FIELD, _TAKER_FIELD
+from auto_trade.app.loops.scan_loop import ScanPipeline, _OI_FIELD, _TAKER_FIELD
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig, RuntimeMode
-from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-from auto_trade.observe.sources.binance_rest import CORE_FIELD_NAMES
+from auto_trade.storage.config import APP_SCAN_INTERVAL_KEY, RuntimeConfig, RuntimeMode
+from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+from auto_trade.market_data.sources.binance_rest import CORE_FIELD_NAMES
 from tests.auto_trade.scan_fixtures import (
     BASE,
     clock,

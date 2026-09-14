@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from typing import Optional
 
 from auto_trade.risk.models import RiskLimits
-from auto_trade.scenario.arbiter import OpportunityCandidate
-from auto_trade.scenario.edge import EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
-from auto_trade.strategy.models import Side
+from auto_trade.setup.arbiter import OpportunityCandidate
+from auto_trade.setup.edge import EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
+from auto_trade.strategies.models import Side
 
 
 @dataclass(frozen=True)

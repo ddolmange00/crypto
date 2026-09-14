@@ -11,25 +11,25 @@ from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Protocol, Sequence
 
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import OrderAction, OrderKind
-from auto_trade.infra.effect_store import current_open_protection_debt_quantity
-from auto_trade.infra.kill import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.models import OrderAction, OrderKind
+from auto_trade.storage.effect_store import current_open_protection_debt_quantity
+from auto_trade.storage.kill import (
     _KST,  # 리스크 일 경계 SSOT (KST 00:00, 대표님 2026-07-23)
     AuthorityVersionSnapshot,
     KillFacts,
     KillPolicyTuning,
     claims_in_window,
 )
-from auto_trade.infra.sqlite_conn import SqliteConnectionPool
-from auto_trade.observe.health import (
+from auto_trade.storage.sqlite_conn import SqliteConnectionPool
+from auto_trade.market_data.health import (
     FUTURE_SKEW_TOLERANCE_SECONDS,
     DataHealthState,
     describe_data_health,
 )
-from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.observe.quality import FieldQuality, Observed
-from auto_trade.observe.sources.exchange_clock import (
+from auto_trade.market_data.models import SymbolSnapshot
+from auto_trade.market_data.quality import FieldQuality, Observed
+from auto_trade.market_data.sources.exchange_clock import (
     _MAX_LOCAL_BEHIND_OFFSET_SECONDS as _EXCHANGE_MAX_LOCAL_BEHIND_OFFSET_SECONDS,
 )
 from auto_trade.risk.models import (
@@ -37,7 +37,7 @@ from auto_trade.risk.models import (
     PositionRisk,
     RiskReservation,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 logger = logging.getLogger(__name__)

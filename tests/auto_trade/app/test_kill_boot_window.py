@@ -6,7 +6,7 @@ LIVE DEFECT (2026-07-21, logs/v3_runtime.log around ``runtime phase -> running``
     INFO auto_trade.app.ticks:authority[reducer read failed]: kill_entries=True
          metric_reason='reducer:unavailable' manual_reason='' epoch=2
     ValueError: mark snapshot unavailable for BNBUSDT
-    INFO auto_trade.app.scan:scan[scan:1]: symbols=6 health=[... BNBUSDT=healthy ...]
+    INFO auto_trade.app.loops.scan_loop:scan[scan:1]: symbols=6 health=[... BNBUSDT=healthy ...]
 
 ``CoherentSnapshotRegistry`` is in-memory, so a restart begins with zero marks, and every
 ``CadencedLoop`` arms at ``next_deadline = time.monotonic()`` — the kill tick reaches the portfolio
@@ -33,11 +33,11 @@ from auto_trade.app.ticks import (
     _MAX_COLD_REGISTRY_SKIPS,
 )
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.infra.kill import REDUCER_UNAVAILABLE_REASON
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.kill import REDUCER_UNAVAILABLE_REASON
 from auto_trade.risk.portfolio_reducer import MarkUnavailable
 from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport
-from tests.auto_trade.execute.test_models_approval import NOW
+from tests.auto_trade.execution.test_models_approval import NOW
 from tests.auto_trade.risk.test_portfolio_reducer import _snapshot
 
 
@@ -222,7 +222,7 @@ def _healthy_reduction(watermark: datetime):
     """A minimal SUCCESSFUL reduction (one open position, benign financials) for the success path."""
     from types import SimpleNamespace
 
-    from auto_trade.infra.kill import KillFacts
+    from auto_trade.storage.kill import KillFacts
 
     snapshot = SimpleNamespace(
         positions=("BTCUSDT:long",),

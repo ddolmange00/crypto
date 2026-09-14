@@ -11,8 +11,8 @@ from types import MappingProxyType
 from typing import Any, Optional
 
 from auto_trade.entry.models import EntryIntent, PlannedAddRef, PremiseSet, TriggerEvidence
-from auto_trade.scenario.edge import CellKey
-from auto_trade.scenario.models import LegRole, LegSpec, ScenarioCandidate
+from auto_trade.setup.edge import CellKey
+from auto_trade.setup.models import LegRole, LegSpec, ScenarioCandidate
 
 # How long a built EntryIntent stays consumable by the order lane before it is reaped and must be
 # re-derived from a fresh trigger. This bounds a CALCULATION's freshness (the trigger evidence and

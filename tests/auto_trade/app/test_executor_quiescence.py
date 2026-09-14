@@ -13,7 +13,7 @@ from auto_trade.app.runtime import RuntimeCleanupError, RuntimeController
 from auto_trade.app.ticks import RuntimeQuiescenceTimeout, RuntimeTicks
 from auto_trade.app.types import RuntimePhase, ScanReport, TickContext
 from auto_trade.app.worker_group import AppWorkerGroup
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
 
 
 @dataclass

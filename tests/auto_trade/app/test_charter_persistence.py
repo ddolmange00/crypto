@@ -20,10 +20,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.manage.charter import (
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.position.charter import (
     CharterBook,
     charter_digest,
     charter_payload,
@@ -31,7 +31,7 @@ from auto_trade.manage.charter import (
     resolve_management_charter,
     serialize_charter,
 )
-from auto_trade.scenario.models import ExitStyle, ManagementCharterSpec, ThesisKind
+from auto_trade.setup.models import ExitStyle, ManagementCharterSpec, ThesisKind
 from tests.auto_trade.app.test_entry_execution import _build
 from tests.auto_trade.entry.test_models_idempotency import _scenario
 from tests.auto_trade.risk.test_engine import NOW
@@ -206,7 +206,7 @@ def test_the_charter_is_immutable_once_written(tmp_path) -> None:
     harness.pipeline.run_once(NOW)
     first_document, first_digest = _charter_row(harness.path)
 
-    from auto_trade.infra.effect_store import PositionMarker
+    from auto_trade.storage.effect_store import PositionMarker
 
     (position,) = harness.effect_store.read_shadow_account().open_positions
     forged = resolve_management_charter(
@@ -277,7 +277,7 @@ def test_a_second_open_of_a_migrated_database_is_idempotent(tmp_path) -> None:
 
 
 def _protected_position(document):
-    from auto_trade.infra.effect_store import OpenProtectedPosition
+    from auto_trade.storage.effect_store import OpenProtectedPosition
 
     return OpenProtectedPosition(
         entry_client_order_id="coid-1",

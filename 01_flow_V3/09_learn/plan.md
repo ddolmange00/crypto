@@ -3,7 +3,7 @@ type: implementation-plan
 status: active
 updated: 2026-07-26
 component: 09_learn
-code_target: 00_auto_trade/src/auto_trade/learn/
+code_target: 00_auto_trade/src/auto_trade/research/learn/
 ---
 
 # 09_learn 세부 구현계획
@@ -11,7 +11,7 @@ code_target: 00_auto_trade/src/auto_trade/learn/
 ## 1. 파일 구조
 
 ```text
-00_auto_trade/src/auto_trade/learn/
+00_auto_trade/src/auto_trade/research/learn/
   __init__.py
   events.py          canonical immutable event envelope/payload refs
   ledger.py          append/correction/dedup/read protocol
@@ -78,7 +78,7 @@ suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager
   불일치·불완전 manifest·typed trace 위조는 fail-closed이며 dormant LLM clamp는 operational 결정을 가장하지 않는
   `ADVISORY_SIDECAR`로만 재검증한다. `replay.decision_audit` read-only CLI까지 배선했다.
 - [ ] 테스트 파일=`tests/auto_trade/app/test_scan_disposition_journal.py`,
-  `tests/auto_trade/manage/test_decision_context_snapshot.py`, `tests/auto_trade/learn/test_semantic_replay.py`,
+  `tests/auto_trade/position/test_decision_context_snapshot.py`, `tests/auto_trade/research/learn/test_semantic_replay.py`,
   `test_capture_completeness.py`, `test_counterfactual_outcomes.py`.
 
 ### L1 event envelope/ledger
@@ -161,7 +161,7 @@ suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager
 ## 3. 기존 파일 수정·삭제
 
 > **역사 이관 기준(비활성):** 아래 `trade/` 파일명은 V3 설계 당시 migration source다. V2 코드는
-> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/learn/`
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/research/learn/`
 > 및 §P2-D0의 app/manage/infra journal 경계다.
 
 1. `trade/learn/trade_logger.py`, `trade_journal.py`: canonical event adapter로 이동.
@@ -204,14 +204,14 @@ suppressed evidence, M7 trace가 없어 현재 누적분은 결정론적 manager
 ## 5. 검증
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/learn
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/research/learn
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q \
-  tests/auto_trade/learn tests/auto_trade/execute tests/auto_trade/manage
+  tests/auto_trade/research/learn tests/auto_trade/execution tests/auto_trade/position
 python3 -m compileall -q 00_auto_trade/src/auto_trade
 rg -n 'submit_order|Broker|fapi\.binance\.com|api\.binance\.com' \
-  00_auto_trade/src/auto_trade/learn
+  00_auto_trade/src/auto_trade/research/learn
 python3 scripts/diagnostics/safety_invariant_check.py --paths \
-  00_auto_trade/src/auto_trade/learn
+  00_auto_trade/src/auto_trade/research/learn
 ```
 
 ## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
@@ -274,7 +274,7 @@ k·졸업 임계·band threshold = Stage 2 실측(캠페인 n_eff=200은 캠페�
   정확히 1회 귀속되고 net-R/비용은 전체 lifecycle로 계산되는 회귀 테스트.
 - [x] **RED 2 — birth integrity:** ENTRY fill 자체의 CellKey/cluster가 없거나 같은 position의 ENTRY facts가
   충돌하면 표본 0; 이후 fill의 CellKey 누락·regime 변화만으로는 완결 표본을 버리지 않는 테스트.
-- [x] `00_auto_trade/src/auto_trade/learn/calibration.py`의 셀/cluster 선택을 최초 ENTRY birth fact 전용
+- [x] `00_auto_trade/src/auto_trade/research/learn/calibration.py`의 셀/cluster 선택을 최초 ENTRY birth fact 전용
   helper로 교체. `execution_order_facts`나 fill ledger를 사후 UPDATE하지 않고 immutable source를 읽는다.
 - [x] 현재 `runtime.sqlite3`의 immutable fill ledger를 같은 fold로 재실행해 누락 표본을 idempotent 복구.
   `position_id` PK와 기존 conflict/digest 규율을 유지하고, 실행 전 DB 백업·후보 목록·전후 count/net-R 합계를
@@ -306,7 +306,7 @@ k·졸업 임계·band threshold = Stage 2 실측(캠페인 n_eff=200은 캠페�
 ## 2026-09-11 DX08 캠페인 귀속·보정·복기
 
 중앙 DX08/S14를 소유한다. DOCX §9/§12/§14의 '값이 커 보임'과 실제 이후 성과를 분리한다.
-**Files:** `00_auto_trade/src/auto_trade/learn/attribution.py:468/825`, `learn/calibration.py`,
+**Files:** `00_auto_trade/src/auto_trade/research/learn/attribution.py:468/825`, `learn/calibration.py`,
 `learn/effective_n.py`, `learn/paired_block.py`, `learn/trials.py`, `learn/exit_review.py`,
 `learn/excursion_stats.py`, `scripts/analysis/daily_self_review.py`, `dashboard/crypto_reader.py`.
 `learn.trials.Campaign`은 연구 정체성으로 보존하며 거래의 `trade_campaign_id`를 별도 필드로 연결한다.
@@ -363,7 +363,7 @@ source clock을 현재 receipt로 바꾸지 않는다. 원본 ADD 재개의 orig
   LLM 제안은 설명/초안이며 독립 주문·무검증 파라미터 변경 권한이 없다.
 
 ```python
-# 신규 tests/auto_trade/learn/test_trade_campaign_attribution.py의 닫힌식 반례.
+# 신규 tests/auto_trade/research/learn/test_trade_campaign_attribution.py의 닫힌식 반례.
 net_cash = 12.0 - 6.0
 initial_risk_cash = 10.0 + 30.0
 assert net_cash / initial_risk_cash == 0.15
@@ -371,7 +371,7 @@ assert net_cash / initial_risk_cash != (12.0 / 10.0 + -6.0 / 30.0)
 ```
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/learn tests/auto_trade/infra/test_cash_path_store.py tests/auto_trade/app/test_manage_cash_path.py tests/test_daily_self_review.py tests/test_desk_interpretation.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/research/learn tests/auto_trade/storage/test_cash_path_store.py tests/auto_trade/app/test_manage_cash_path.py tests/test_daily_self_review.py tests/test_desk_interpretation.py
 ```
 Expected: cash/qty/denominator identity 일치, label/available_at 미래 오염 반례 차단. 수익 개선이 나오지 않은
 검증 도구 완성을 성능 개선으로 표현하지 않는다.

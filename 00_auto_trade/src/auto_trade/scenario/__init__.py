@@ -1,57 +1,10 @@
-"""Strategy-owned scenario blueprints and immutable trade-plan geometry."""
+"""``auto_trade.scenario`` 는 ``auto_trade.setup`` 로 옮겼다 (R1).
 
-from auto_trade.scenario.arbiter import (
-    ArbitrationAction,
-    ArbitrationDecision,
-    OpportunityArbiter,
-    OpportunityCandidate,
-)
-from auto_trade.scenario.blueprint import ScenarioBlueprint
-from auto_trade.scenario.geometry import validate_scenario_geometry
-from auto_trade.scenario.models import (
-    AllocationPlan,
-    InvalidationSpec,
-    LegRole,
-    LegSpec,
-    PayoffPlan,
-    PriceBand,
-    ScenarioCandidate,
-    TargetSpec,
-    ThesisPlan,
-    TriggerSpec,
-)
-from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.scenario.edge import CellKey, EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
-from auto_trade.scenario.materializer import (
-    MaterializationAction,
-    MaterializationResult,
-    materialize_scenario,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "AllocationPlan",
-    "ArbitrationAction",
-    "ArbitrationDecision",
-    "BlueprintRegistry",
-    "InvalidationSpec",
-    "CellKey",
-    "EdgeEstimate",
-    "ExecutionFeasibility",
-    "FeasibilityQuality",
-    "LegRole",
-    "LegSpec",
-    "MaterializationAction",
-    "MaterializationResult",
-    "PayoffPlan",
-    "OpportunityArbiter",
-    "OpportunityCandidate",
-    "PriceBand",
-    "ScenarioBlueprint",
-    "ScenarioCandidate",
-    "TargetSpec",
-    "ThesisPlan",
-    "TriggerSpec",
-    "materialize_scenario",
-    "validate_scenario_geometry",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.setup")

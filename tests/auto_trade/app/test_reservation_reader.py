@@ -8,12 +8,12 @@ from datetime import datetime, timezone
 import pytest
 
 from auto_trade.app.reservation_reader import EffectStoreReservationReader
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.effect_store import (
     _RECONSTRUCTED_RESERVATION_LIFETIME,
     SqliteEffectStore,
 )
 from auto_trade.risk.models import ReservationState, RiskReservation
-from tests.auto_trade.execute.test_models_approval import NOW, _order
+from tests.auto_trade.execution.test_models_approval import NOW, _order
 
 
 def _store_with_reserved(tmp_path, *, portfolio_version: int = 7):

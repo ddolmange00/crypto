@@ -11,7 +11,7 @@
 |---|---|---|---|---|
 | 데스크(현행 UI) | 상태/PnL/관찰/백테스트·명시적 운영 제어 | [dashboard.md](dashboard.md) (구 UI 이력·현행 Desk 포인터) | `scripts/ops/crypto_desk.py` + `desk_ui.html` · 데이터=`dashboard/crypto_reader.py` 인프로세스 직독 · **:9103** | 데스크톱 앱 / `python3 scripts/ops/crypto_desk.py` |
 | 대시보드 (**삭제 2026-08-17**) | 구 시각화 웹서버(:9102) — 데스크로 일원화 완료 | [dashboard.md](dashboard.md) (역사) | *삭제됨* (`dashboard/app.py`·`templates/`) · 데이터 계층 `dashboard/crypto_reader.py` 만 존치 | 없음 (`ctl dash` 타깃 제거) |
-| 텔레그램 | 체결알림·상태조회·승인된 관리 명령 | [telegram.md](telegram.md) | `00_auto_trade/src/auto_trade/infra/telegram_desk.py` · 조립=`app/bootstrap.py` | V3 runtime에 포함(credential 없으면 inert) |
+| 텔레그램 | 체결알림·상태조회·승인된 관리 명령 | [telegram.md](telegram.md) | `00_auto_trade/src/auto_trade/storage/telegram_desk.py` · 조립=`app/bootstrap.py` | V3 runtime에 포함(credential 없으면 inert) |
 | aibrain | 공용 지침·도메인 지식·도구 원장 | [aibrain.md](aibrain.md) | `~/aibrain/` (`project_brain/`은 dormant archive) | 별도 runtime 없음 |
 
 ## 운영 경계 (불가침)

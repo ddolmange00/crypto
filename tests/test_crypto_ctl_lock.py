@@ -23,7 +23,7 @@ def test_actively_held_lock_is_reported_as_held(tmp_path: Path) -> None:
     path = tmp_path / "runtime.lock"
     # Use the production lease implementation so POSIX/Windows stay in lockstep.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "00_auto_trade" / "src"))
-    from auto_trade.infra.process_lock import ProcessLease
+    from auto_trade.storage.process_lock import ProcessLease
 
     lease = ProcessLease.acquire(path)
     try:

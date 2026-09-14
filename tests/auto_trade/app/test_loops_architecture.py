@@ -13,8 +13,8 @@ from auto_trade.app.types import (
     DEFAULT_PASSIVE_TAPE_INTERVAL_SECONDS, DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS,
 )
 from auto_trade.app.worker_group import AppWorkerGroup
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.market_data.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
 
 
 def test_cadenced_loop_never_overlaps_ticks_and_records_failures() -> None:
@@ -141,9 +141,9 @@ def test_passive_tape_default_long_ticks_coalesce_without_overlap_or_lateness_fa
     starts = []
     duration = 2 * DEFAULT_TIMEOUT_SECONDS + 0.4
     assert policy.interval_seconds < duration < policy.timeout_seconds
-    # Replace only loops.py's clock binding; asyncio's own real timeout clock is
+    # Replace only loops/cadence.py's clock binding; asyncio's own real timeout clock is
     # untouched. The bounded async body advances virtual work without sleeping.
-    monkeypatch.setattr("auto_trade.app.loops.time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    monkeypatch.setattr("auto_trade.app.loops.cadence.time", SimpleNamespace(monotonic=lambda: elapsed[0]))
 
     async def exercise():
         stop = asyncio.Event()
@@ -184,9 +184,9 @@ def _imports(path: Path) -> tuple[str, ...]:
 
 def test_app_core_does_not_import_legacy_runtime_or_execution_modules() -> None:
     root = Path("00_auto_trade/src/auto_trade/app")
-    forbidden = ("trade", "bot_app", "auto_trade.execute")
+    forbidden = ("trade", "bot_app", "auto_trade.execution")
     violations: list[str] = []
-    for filename in ("runtime.py", "loops.py", "supervisor.py", "types.py", "ports.py"):
+    for filename in ("runtime.py", "loops/cadence.py", "supervisor.py", "types.py", "ports.py"):
         path = root / filename
         for name in _imports(path):
             if any(name == item or name.startswith(item + ".") for item in forbidden):
@@ -199,8 +199,8 @@ def test_application_services_never_import_legacy_or_effect_adapters() -> None:
     forbidden = (
         "trade",
         "bot_app",
-        "auto_trade.execute.shadow",
-        "auto_trade.execute.binance_virtual",
+        "auto_trade.execution.shadow",
+        "auto_trade.execution.binance_virtual",
     )
     violations = [
         name

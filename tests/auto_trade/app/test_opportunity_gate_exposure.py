@@ -8,17 +8,17 @@ import pytest
 
 from auto_trade.app.opportunity_gate import ArbiterOpportunityGate, PendingEntryIntent
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.execute.models import OrderAction
-from auto_trade.infra.effect_store import position_identity
-from auto_trade.infra.exposure_targets import bind_order_target, read_only_exposure_connection
-from auto_trade.infra.trade_campaign_ledger import campaign_identity
+from auto_trade.execution.approval import ApprovalConflict
+from auto_trade.execution.models import OrderAction
+from auto_trade.storage.effect_store import position_identity
+from auto_trade.storage.exposure_targets import bind_order_target, read_only_exposure_connection
+from auto_trade.storage.trade_campaign_ledger import campaign_identity
 from auto_trade.risk.economic_geometry import sizing_risk_per_unit
 from auto_trade.risk.models import RiskLimits
-from tests.auto_trade.infra.test_exposure_targets import runtime, connect
+from tests.auto_trade.storage.test_exposure_targets import runtime, connect
 from tests.auto_trade.risk.test_engine import _intent, _edge
-from tests.auto_trade.scenario.test_feasibility_builder import _deep_book
-from tests.auto_trade.execute.test_models_approval import NOW
+from tests.auto_trade.setup.test_feasibility_builder import _deep_book
+from tests.auto_trade.execution.test_models_approval import NOW
 
 
 def gate_fixture(tmp_path):
@@ -136,7 +136,7 @@ def test_legacy_noop_requires_explicit_replay_and_does_not_disable_real_target_a
 
 
 def test_quote_without_receipt_uses_actual_post_get_clock_not_exchange_event_time(tmp_path):
-    from auto_trade.observe.sources.binance_rest import BookTickerQuote
+    from auto_trade.market_data.sources.binance_rest import BookTickerQuote
     path, _, _, store, gate = gate_fixture(tmp_path)
     actual = [NOW]
     captures = []
@@ -211,7 +211,7 @@ def management_fixture(tmp_path):
 
 def test_management_candidate_uses_actual_joint_solve_then_risk_mincombine_and_add_dispatcher(tmp_path, monkeypatch):
     from auto_trade.risk.management import evaluate_management_intent
-    from auto_trade.execute.models import build_add_approved_order
+    from auto_trade.execution.models import build_add_approved_order
     from tests.auto_trade.risk.test_management_intent import _bracket
     path, _, portfolio, store, gate, intent, context, edge, feasibility = management_fixture(tmp_path)
     calls = []
@@ -270,8 +270,8 @@ def test_management_zero_solved_weight_cannot_fall_back_to_global_residual(tmp_p
 
 def alias_fixture(tmp_path):
     """Real scenario codec with a seeded prior campaign/alias in the same runtime DB."""
-    from auto_trade.infra.scenario_store import SqliteScenarioStore, serialize_candidate
-    from auto_trade.infra.trade_campaign_ledger import _candidate_owner
+    from auto_trade.storage.scenario_store import SqliteScenarioStore, serialize_candidate
+    from auto_trade.storage.trade_campaign_ledger import _candidate_owner
     from tests.auto_trade.entry.test_models_idempotency import _scenario
 
     path, effect, portfolio, store, gate = gate_fixture(tmp_path)
@@ -292,7 +292,7 @@ def alias_fixture(tmp_path):
 
 
 def test_refreshed_declaration_uses_original_campaign_in_snapshot_target_and_prepare(tmp_path):
-    from auto_trade.infra.exposure_targets import ExposureTargetsStore
+    from auto_trade.storage.exposure_targets import ExposureTargetsStore
     path, _, portfolio, store, gate, intent = alias_fixture(tmp_path)
     requests = [(intent.scenario_id, intent.symbol, intent.side)]
     basis = store.capture_book(portfolio, as_of=NOW, campaign_requests=requests)
@@ -386,7 +386,7 @@ def test_a_pre_ledger_parent_neither_blocks_entry_admission_nor_gets_a_campaign_
     without inventing a thesis root and a risk budget. The entry lane must publish its own targets
     anyway — the earlier refusal killed the watch worker and tripped the kill authority.
     """
-    from auto_trade.infra.exposure_targets import ExposureTargetsStore
+    from auto_trade.storage.exposure_targets import ExposureTargetsStore
     path, effect, portfolio, store = runtime(tmp_path, parents=True)
     legacy = portfolio.positions[1].position_id
     with sqlite3.connect(path) as c:

@@ -16,9 +16,9 @@ from functools import lru_cache
 from types import MappingProxyType
 
 from auto_trade.app.composition import assemble_weapons, discover_weapon_manifests
-from auto_trade.levels.models import LevelBook, LevelRole
-from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.structure.models import LevelBook, LevelRole
+from auto_trade.setup.registry import BlueprintRegistry
+from auto_trade.strategies.spec import StrategyState
 
 
 @lru_cache(maxsize=1)

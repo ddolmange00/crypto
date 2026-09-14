@@ -92,10 +92,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── 1. run_id 와 총 틱 수를 실행 **전에** 확정 ──────────────────────────
     try:
-        from auto_trade.replay import driver
-        from auto_trade.manage.models import ManageMode
-        from auto_trade.replay.bundle import load_bundle_file
-        from auto_trade.replay.loader import load_dataset
+        from auto_trade.research.replay import driver
+        from auto_trade.position.models import ManageMode
+        from auto_trade.research.replay.bundle import load_bundle_file
+        from auto_trade.research.replay.loader import load_dataset
 
         bundle = None
         if a.bundle:
@@ -103,8 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         elif a.strategy:
             # 단일 전략도 배치와 **같은 기준 매뉴얼**을 쓴다 — 즉석 playbook 을 만들면
             # 같은 내용이 다른 id 로 기록돼 성적표 원장에 두 identity 가 생긴다.
-            from auto_trade.replay.batch import BASELINE_SCORING_PLAYBOOK
-            from auto_trade.replay.bundle import StrategyBundle
+            from auto_trade.research.replay.batch import BASELINE_SCORING_PLAYBOOK
+            from auto_trade.research.replay.bundle import StrategyBundle
             bundle = StrategyBundle(
                 bundle_id=f"launcher-{a.strategy}@{BASELINE_SCORING_PLAYBOOK.playbook_id}",
                 strategy_id=a.strategy,
@@ -165,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     # ── 3. 헤지펀드급 지표 병합(실패해도 기본 리포트는 살린다) ─────────────
     quant_error = None
     try:
-        from auto_trade.replay import report as report_mod
+        from auto_trade.research.replay import report as report_mod
         payload = report.as_document()
         quant = report_mod.build_quant_report(
             runs_root / report.run_id,

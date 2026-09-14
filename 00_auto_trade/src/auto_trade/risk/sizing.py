@@ -36,8 +36,8 @@ from auto_trade.risk.units import (
     quantity_from_risk,
     risk_from_quantity,
 )
-from auto_trade.scenario.edge import EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
+from auto_trade.setup.edge import EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
 
 # Reservation states that still consume live risk/margin budget (a released or consumed
 # reservation frees its capacity). Single source shared by both evaluators' deny phase.

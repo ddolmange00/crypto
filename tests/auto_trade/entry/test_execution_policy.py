@@ -30,9 +30,9 @@ from auto_trade.execution_costs import (
     RoundTripCostRates,
     compare_entry_execution_cost,
 )
-from auto_trade.scenario.models import EntryExecutionPreference, PriceBand
-from auto_trade.strategy.models import Side
-from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
+from auto_trade.setup.models import EntryExecutionPreference, PriceBand
+from auto_trade.strategies.models import Side
+from auto_trade.execution.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 FAR_EXPIRY = NOW + timedelta(minutes=15)

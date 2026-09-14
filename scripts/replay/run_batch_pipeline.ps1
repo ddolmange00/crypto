@@ -158,7 +158,7 @@ function Get-BatchArguments {
     )
 
     $arguments = @(
-        "-X", "utf8", "-m", "auto_trade.replay.batch",
+        "-X", "utf8", "-m", "auto_trade.research.replay.batch",
         "--dataset", $DatasetPath,
         "--step", $Step,
         "--runs-root", $ResolvedRunsRoot,

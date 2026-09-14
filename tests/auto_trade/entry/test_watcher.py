@@ -8,8 +8,8 @@ from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.lifecycle import LegRuntime, LegState, reduce_leg
 from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
 from auto_trade.entry.watcher import WatchAction, watch_leg
-from auto_trade.observe.health import DataHealth, DataHealthState
-from auto_trade.observe.models import (
+from auto_trade.market_data.health import DataHealth, DataHealthState
+from auto_trade.market_data.models import (
     CandleBar,
     MarketConditionSet,
     MarketOverlay,
@@ -17,9 +17,9 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
     Timeframe,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, FreshnessPolicy, Observed
-from auto_trade.weapons.A_pullback_swing.blueprint import PullbackSwingBlueprint
-from auto_trade.strategy.models import (
+from auto_trade.market_data.quality import FieldMeta, FieldQuality, FreshnessPolicy, Observed
+from auto_trade.strategies.trend_resume.A_pullback_swing.blueprint import PullbackSwingBlueprint
+from auto_trade.strategies.models import (
     EvidenceGroup,
     OpinionDisposition,
     Side,
@@ -32,7 +32,7 @@ NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)
 
 
 def _scenario():
-    from tests.auto_trade.scenario.test_materializer import _book, _opinion, _snapshot
+    from tests.auto_trade.setup.test_materializer import _book, _opinion, _snapshot
 
     return PullbackSwingBlueprint().materialize(_opinion(), _book(), _snapshot())
 
@@ -554,7 +554,7 @@ def test_terminal_registry_preserves_multi_bar_predicate_context():
 
 
 def test_missed_breach_terminal_survives_store_restart(tmp_path):
-    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.storage.scenario_store import SqliteScenarioStore
 
     scenario = _scenario()
     leg = scenario.legs[0]
@@ -591,10 +591,10 @@ def test_missed_breach_terminal_survives_store_restart(tmp_path):
 
 @pytest.mark.parametrize("event_kind", ("boundary_break", "poc_touch", "prebirth_touch"))
 def test_terminal_registry_keeps_l2_composite_event_semantics(event_kind):
-    from tests.auto_trade.weapons.test_l2_naked_poc_evaluators import (
+    from tests.auto_trade.strategies.weapons.test_l2_naked_poc_evaluators import (
         NOW as birth, _candle_snapshot, _m15, _scenario as l2_scenario,
     )
-    from auto_trade.weapons.L2_naked_poc_magnet_scalp.evaluators import (
+    from auto_trade.strategies.mean_reversion.L2_naked_poc_magnet_scalp.evaluators import (
         INVALIDATION_EVALUATORS as l2_invalidations,
     )
 
@@ -855,8 +855,8 @@ def test_a_pullback_trigger_ignores_reclaim_bars_closed_before_the_scenario_boun
     # the fix the leg used ``touch_reclaim_evaluator`` with no ``not_before`` and fired on that stale
     # bar.)
     from auto_trade.entry.trigger import new_closed_reclaim_evaluator
-    from auto_trade.weapons.A_pullback_swing.evaluators import TRIGGER_EVALUATORS
-    from tests.auto_trade.scenario.test_materializer import _opinion
+    from auto_trade.strategies.trend_resume.A_pullback_swing.evaluators import TRIGGER_EVALUATORS
+    from tests.auto_trade.setup.test_materializer import _opinion
 
     scenario = _scenario()
     leg = scenario.legs[0]
@@ -891,7 +891,7 @@ def test_each_evaluator_declares_where_its_confirmation_places_the_market() -> N
         mark_inside_band_evaluator,
         new_closed_reclaim_evaluator,
     )
-    from tests.auto_trade.scenario.test_materializer import _opinion
+    from tests.auto_trade.setup.test_materializer import _opinion
 
     scenario = _scenario()
     leg = scenario.legs[0]

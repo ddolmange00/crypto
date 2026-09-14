@@ -53,7 +53,7 @@ import math
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
-from auto_trade.manage.intent import ManageIntent, manage_intent_payload_digest
+from auto_trade.position.intent import ManageIntent, manage_intent_payload_digest
 from auto_trade.risk.economic_geometry import (
     BaselineInputs,
     BaselineLane,
@@ -78,12 +78,12 @@ from auto_trade.risk.models import (
 )
 from auto_trade.risk.sizing import SizingTrace, resolve_leg_sizing
 from auto_trade.risk.units import risk_geometry
-from auto_trade.scenario.edge import EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
-from auto_trade.scenario.geometry_primitives.structural_target import (
+from auto_trade.setup.edge import EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
+from auto_trade.setup.geometry_primitives.structural_target import (
     add_rung_reward_fraction,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 # 06's integrity self-check delegates to the manage-side canonical SSOT (F6) so the producer
 # (build_add_intent) and this verifier hash byte-identically — no hand-copied payload dict.

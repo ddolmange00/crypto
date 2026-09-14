@@ -149,7 +149,7 @@ from auto_trade.execution_costs import (
     net_reward_quote,
     round_trip_cost_quote,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 #: 강등된 ``RiskLimits.max_fill_risk_drift`` 1.8 이 진입 허용영역에서 하던 역할만 분리한 값.

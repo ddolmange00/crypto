@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from auto_trade.infra.hyperliquid_observations import (
+from auto_trade.storage.hyperliquid_observations import (
     HyperliquidCaptureReceipt,
     SqliteHyperliquidObservationStore,
 )
-from auto_trade.observe.sources.hyperliquid_source import (
+from auto_trade.market_data.sources.hyperliquid_source import (
     WalletCandidate,
     aggregate_consensus,
     parse_clearinghouse_state,

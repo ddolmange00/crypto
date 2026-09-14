@@ -19,15 +19,15 @@ import pytest
 
 from auto_trade.app.passive_tape import PassiveTapeCollector
 from auto_trade.app.types import DEFAULT_PASSIVE_TAPE_TIMEOUT_SECONDS
-from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
-from auto_trade.execute.queue_model import PassiveTapeState
-from auto_trade.execute.shadow import ShadowBook, ShadowLevel
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
-from auto_trade.observe.models import BookLevel, OrderBookSnapshot, PublicAggregateTrade
-from auto_trade.observe.sources.binance_rest import AGG_TRADES_MAX_LIMIT
-from auto_trade.observe.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
-from auto_trade.strategy.models import Side
+from auto_trade.execution.passive_measurement import PassiveMeasurementSpec
+from auto_trade.execution.queue_model import PassiveTapeState
+from auto_trade.execution.shadow import ShadowBook, ShadowLevel
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.passive_measurement_store import SqlitePassiveMeasurementStore
+from auto_trade.market_data.models import BookLevel, OrderBookSnapshot, PublicAggregateTrade
+from auto_trade.market_data.sources.binance_rest import AGG_TRADES_MAX_LIMIT
+from auto_trade.market_data.sources.urllib_transport import DEFAULT_TIMEOUT_SECONDS
+from auto_trade.strategies.models import Side
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 COID = "entry-mkr-1"

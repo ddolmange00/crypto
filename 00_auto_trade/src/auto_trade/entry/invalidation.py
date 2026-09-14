@@ -9,11 +9,11 @@ from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Callable, Mapping, Optional
 
-from auto_trade.observe.indicators import warmed_wilder_atr
+from auto_trade.market_data.indicators import warmed_wilder_atr
 from auto_trade.entry.models import ValidationCursor
-from auto_trade.observe.models import CandleBar, SymbolSnapshot, Timeframe, timeframe_seconds
-from auto_trade.scenario.models import LegSpec, ScenarioCandidate
-from auto_trade.strategy.models import Side
+from auto_trade.market_data.models import CandleBar, SymbolSnapshot, Timeframe, timeframe_seconds
+from auto_trade.setup.models import LegSpec, ScenarioCandidate
+from auto_trade.strategies.models import Side
 
 
 InvalidationEvaluator = Callable[[ScenarioCandidate, LegSpec, SymbolSnapshot], bool]
@@ -385,7 +385,7 @@ def closed_boundary_invalidation_held(
     a breaking structure (대표님 실패① 보존). ⚠️ This add-block now rests on the pyramid fav-gate + the
     ladder window's adverse-close veto rather than on STRUCTURAL_INVALIDATION firing — a future geometry
     change letting a ladder band reach the invalidation boundary must keep that veto (regression-locked
-    in ``tests/auto_trade/manage/test_adds.py``). The 1-bar hold also defers the fact's rung-retirement / thesis-death by one closed bar,
+    in ``tests/auto_trade/position/test_adds.py``). The 1-bar hold also defers the fact's rung-retirement / thesis-death by one closed bar,
     backstopped by the resting protective SL / LIQUIDATION_IMMINENT (intra-bar mark).
     """
     try:

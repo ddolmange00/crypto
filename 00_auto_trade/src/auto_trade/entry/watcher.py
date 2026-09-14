@@ -21,11 +21,11 @@ from auto_trade.entry.lifecycle import (
 from auto_trade.entry.models import EntryIntent, TriggerEvidence, ValidationCursor
 from auto_trade.entry.premise import build_premise_set
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
-from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.models import SymbolSnapshot
-from auto_trade.observe.quality import FieldQuality, FreshnessPolicy, assess_quality
-from auto_trade.scenario.edge import CellKey
-from auto_trade.scenario.models import LegSpec, ScenarioCandidate
+from auto_trade.market_data.health import DataHealthState
+from auto_trade.market_data.models import SymbolSnapshot
+from auto_trade.market_data.quality import FieldQuality, FreshnessPolicy, assess_quality
+from auto_trade.setup.edge import CellKey
+from auto_trade.setup.models import LegSpec, ScenarioCandidate
 
 
 # QUARTER-HOUR BOUNDARY COOLOFF (S2a) — the seconds right after :00/:15/:30/:45 are a crowded,

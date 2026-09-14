@@ -8,23 +8,23 @@ import pkgutil
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import Collection, Mapping, Optional, Tuple
 
-import auto_trade.weapons as weapons_package
+import auto_trade.strategies as strategies_package
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
-from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.strategy.detector import Detector
-from auto_trade.strategy.manifest import (
+from auto_trade.setup.registry import BlueprintRegistry
+from auto_trade.strategies.detector import Detector
+from auto_trade.strategies.manifest import (
     WeaponInvariantError,
     WeaponManifest,
     WeaponViolation,
     validate_arsenal,
 )
-from auto_trade.strategy.promoted_parameters import parameter_bound_violations
-from auto_trade.strategy.registry import StrategyRegistry
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.strategies.promoted_parameters import parameter_bound_violations
+from auto_trade.strategies.registry import StrategyRegistry
+from auto_trade.strategies.spec import StrategyState
 
 
 @dataclass(frozen=True)
@@ -85,9 +85,26 @@ class WeaponForcedStateError(WeaponAssemblyError):
     """
 
 
+def weapon_family_packages() -> Tuple[ModuleType, ...]:
+    """무기 패키지를 **직접** 담는 계열 패키지들 (R1: ``strategies/<family>/``).
+
+    인구조사의 유일한 이음매다 — 옛 배치에서 ``weapons_package.__path__`` 가 하던
+    역할(테스트가 가짜 루트를 끼워 넣는 지점 포함)을 계열 단위로 그대로 옮겼다.
+    """
+    return tuple(
+        importlib.import_module(f"{strategies_package.__name__}.{family}")
+        for family in strategies_package.WEAPON_FAMILY_PACKAGES
+    )
+
+
 def discover_weapon_manifests() -> Tuple[WeaponManifest, ...]:
+    family_packages = weapon_family_packages()
     package_paths = tuple(
-        dict.fromkeys(Path(package_path).resolve() for package_path in weapons_package.__path__)
+        dict.fromkeys(
+            Path(package_path).resolve()
+            for family_package in family_packages
+            for package_path in family_package.__path__
+        )
     )
     physical_directory_names = tuple(
         child.name
@@ -96,16 +113,17 @@ def discover_weapon_manifests() -> Tuple[WeaponManifest, ...]:
         if child.is_dir() and child.name != "__pycache__"
     )
     physical_directory_counts = Counter(physical_directory_names)
-    package_names = tuple(
+    owning_package = tuple(
         sorted(
-            item.name
-            for item in pkgutil.iter_modules(weapons_package.__path__)
+            (item.name, family_package.__name__)
+            for family_package in family_packages
+            for item in pkgutil.iter_modules(family_package.__path__)
             if item.ispkg and item.name.isidentifier()
         )
     )
     manifests = []
-    for package_name in package_names:
-        module_name = f"{weapons_package.__name__}.{package_name}.manifest"
+    for package_name, family_name in owning_package:
+        module_name = f"{family_name}.{package_name}.manifest"
         try:
             module = importlib.import_module(module_name)
         except ModuleNotFoundError as exc:

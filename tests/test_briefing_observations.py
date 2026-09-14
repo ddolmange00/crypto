@@ -6,7 +6,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from auto_trade.infra.briefing_observations import BriefingObservationStore
+from auto_trade.storage.briefing_observations import BriefingObservationStore
 from dashboard.crypto_reader import _read_briefing_observations
 from scripts.macro.fetch_macro_releases import (
     _previous_month,

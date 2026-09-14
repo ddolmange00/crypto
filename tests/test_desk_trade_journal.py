@@ -14,17 +14,17 @@ from dashboard import trade_journal as projection
 from dashboard.crypto_reader import CryptoReader
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.models import TriggerEvidence
-from auto_trade.infra.decision_journal import SqliteDecisionJournal
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore, serialize_candidate, serialize_intent
-from auto_trade.learn.risk_decisions import RiskDecisionRecord, RiskLane, RiskVerdict, SqliteRiskDecisionStore
-from auto_trade.manage.flow_facts import FlowReads, FlowFactorEvaluation, FactorEvaluationState, FLOW_FACTOR_IDS
-from auto_trade.manage.journal import (ManageDecisionRecord, DecisionContextSnapshotV1, DecisionFactSnapshot,
+from auto_trade.storage.decision_journal import SqliteDecisionJournal
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore, serialize_candidate, serialize_intent
+from auto_trade.research.learn.risk_decisions import RiskDecisionRecord, RiskLane, RiskVerdict, SqliteRiskDecisionStore
+from auto_trade.position.flow_facts import FlowReads, FlowFactorEvaluation, FactorEvaluationState, FLOW_FACTOR_IDS
+from auto_trade.position.journal import (ManageDecisionRecord, DecisionContextSnapshotV1, DecisionFactSnapshot,
                                        serialize_decision_context)
-from auto_trade.scenario.edge import CellKey
-from auto_trade.scenario.models import (ScenarioCandidate, LegSpec, LegRole, PriceBand, TriggerSpec,
+from auto_trade.setup.edge import CellKey
+from auto_trade.setup.models import (ScenarioCandidate, LegSpec, LegRole, PriceBand, TriggerSpec,
     InvalidationSpec, PayoffPlan, TargetSpec, AllocationPlan, ThesisPlan)
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 T0 = datetime(2026, 8, 1, 12, tzinfo=timezone.utc)
 

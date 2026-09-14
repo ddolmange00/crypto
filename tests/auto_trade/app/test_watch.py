@@ -16,14 +16,14 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.app.opportunity_gate import AdmissionReport, AdmitAllGate
-from auto_trade.app.watch import WatchTickReport, run_scenario_watch_tick
+from auto_trade.app.loops.watch_loop import WatchTickReport, run_scenario_watch_tick
 from auto_trade.entry.invalidation import (
     InvalidationEvaluatorRegistry,
     closed_boundary_invalidation_evaluator,
 )
 from auto_trade.entry.lifecycle import LegState
-from auto_trade.infra.scenario_store import SqliteScenarioStore, WRITE_SUPERSEDED
-from auto_trade.observe.quality import FreshnessPolicy
+from auto_trade.storage.scenario_store import SqliteScenarioStore, WRITE_SUPERSEDED
+from auto_trade.market_data.quality import FreshnessPolicy
 
 from tests.auto_trade.entry.test_watcher import (
     _invalidation_registry,
@@ -47,7 +47,7 @@ def _scenario():
 
 
 def _snapshot(**kwargs):
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.models import Timeframe
     snapshot = _original_snapshot(**kwargs)
     end = snapshot.captured_at.replace(minute=0, second=0, microsecond=0)
     candle = replace(snapshot.candles[Timeframe.H1][0], open_time=end - timedelta(hours=1), close_time=end)
@@ -148,7 +148,7 @@ def test_add_role_leg_is_never_armed_by_the_entry_watch(tmp_path) -> None:
     # 대표님 2026-07-21: an ADD-role rung is an 08-managed second entry, NEVER a 05 entry. The entry
     # watch must skip it so it can never emit an EntryIntent / open a phantom isolated position — it
     # stays LegState.WAITING for the manage tick (_planned_add_leg) to surface. A_pullback now ladders.
-    from auto_trade.scenario.models import LegRole
+    from auto_trade.setup.models import LegRole
 
     store = _store(tmp_path)
     scenario = _scenario()
@@ -233,7 +233,7 @@ def test_tick_persists_post_intent_closed_bar_invalidation_without_reemitting(tm
 def test_legacy_l4_trigger_key_survives_store_restart_and_production_registry(tmp_path):
     """Pre-rename durable scenarios resolve through the production weapon assembly alias."""
     from auto_trade.app.composition import assemble_weapons
-    from auto_trade.weapons.L4_scalp3m_mr_scalp.evaluators import (
+    from auto_trade.strategies.mean_reversion.L4_scalp3m_mr_scalp.evaluators import (
         LEGACY_MARK_WINDOW_TRIGGER_KEY,
     )
 
@@ -660,8 +660,8 @@ class _HistorySource:
 
 
 def _coverage_setup(*, side=None, count=3, breach=None):
-    from auto_trade.observe.models import CandleBar, Timeframe
-    from auto_trade.strategy.models import Side
+    from auto_trade.market_data.models import CandleBar, Timeframe
+    from auto_trade.strategies.models import Side
     scenario = _original_scenario()
     scenario = replace(scenario, side=side or Side.LONG, legs=tuple(
         replace(leg, trigger=replace(leg.trigger, max_wait_seconds=86400)) for leg in scenario.legs
@@ -689,8 +689,8 @@ def _set_state(store, scenario, state):
 @pytest.mark.parametrize("window", ("evicted", "interior", "empty"))
 @pytest.mark.parametrize("state", (LegState.WAITING, LegState.WORKING, LegState.PARTIALLY_FILLED))
 def test_history_recovery_finds_missed_breach_and_persists_terminal(tmp_path, side_name, window, state):
-    from auto_trade.observe.models import Timeframe
-    from auto_trade.strategy.models import Side
+    from auto_trade.market_data.models import Timeframe
+    from auto_trade.strategies.models import Side
     scenario, snapshot, bars = _coverage_setup(side=Side[side_name], breach=1)
     visible = {"evicted": (bars[2],), "interior": (bars[0], bars[2]), "empty": ()}[window]
     snapshot = replace(snapshot, candles={Timeframe.H1: visible})
@@ -713,7 +713,7 @@ def test_history_recovery_finds_missed_breach_and_persists_terminal(tmp_path, si
 
 
 def test_history_chunks_resume_from_durable_cut_after_restart(tmp_path, monkeypatch):
-    monkeypatch.setattr("auto_trade.app.watch._MAX_VALIDATION_BACKFILL_BARS", 2)
+    monkeypatch.setattr("auto_trade.app.loops.watch_loop._MAX_VALIDATION_BACKFILL_BARS", 2)
     scenario, snapshot, bars = _coverage_setup(count=5)
     source = _HistorySource(bars)
     store = _store(tmp_path)
@@ -847,7 +847,7 @@ def test_generic_callback_stays_current_without_candles_or_backfill(tmp_path, va
 
 
 def test_recovered_terminal_keeps_ready_payload_after_restart(tmp_path):
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.models import Timeframe
     scenario, late, bars = _coverage_setup(breach=1)
     initial = _original_snapshot(at=scenario.created_at + timedelta(seconds=20))
     initial = replace(initial, candles={Timeframe.H1: (replace(
@@ -874,7 +874,7 @@ def test_recovered_terminal_keeps_ready_payload_after_restart(tmp_path):
 @pytest.mark.parametrize("malformed", (False, True))
 def test_all_candidates_use_clock_after_last_recovery_even_when_it_is_invalid(tmp_path, recovery_first, malformed):
     from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.models import Timeframe
     base, snapshot, bars = _coverage_setup()
     ready = replace(base, scenario_id="a-ready" if not recovery_first else "z-ready")
     recovering = replace(base, scenario_id="z-recovering" if not recovery_first else "a-recovering", symbol="ETHUSDT")
@@ -932,7 +932,7 @@ def test_no_new_closed_bar_keeps_cursor_and_avoids_noop_write(tmp_path, monkeypa
 
 
 def test_final_clock_failure_preserves_known_terminal_and_unknown_rule_error(tmp_path):
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.models import Timeframe
     base, snapshot, bars = _coverage_setup(breach=1)
     terminal = replace(base, scenario_id="a-terminal")
     recovering = replace(base, scenario_id="b-recovery", symbol="ETHUSDT")
@@ -965,7 +965,7 @@ def test_final_clock_failure_preserves_known_terminal_and_unknown_rule_error(tmp
 
 def test_arbiter_deferred_cursor_write_error_is_isolated_from_admitted_leg(tmp_path, monkeypatch):
     from auto_trade.entry.trigger import TriggerAssessment, TriggerEvaluatorRegistry
-    from auto_trade.observe.models import Timeframe
+    from auto_trade.market_data.models import Timeframe
     base, snapshot, bars = _coverage_setup()
     a = replace(base, scenario_id="a-held")
     b = replace(base, scenario_id="b-admitted", symbol="ETHUSDT")

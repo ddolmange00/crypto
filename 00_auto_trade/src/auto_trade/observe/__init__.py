@@ -1,50 +1,10 @@
-"""Timestamped market facts and data-health contracts."""
+"""``auto_trade.observe`` 는 ``auto_trade.market_data`` 로 옮겼다 (R1).
 
-from auto_trade.observe.builder import build_symbol_snapshot
-from auto_trade.observe.health import DataHealth, DataHealthState, FieldRequirement, assess_fields
-from auto_trade.observe.models import (
-    BookLevel,
-    CandleBar,
-    MarketConditionSet,
-    MarketOverlay,
-    MarketRegime,
-    OrderBookSnapshot,
-    SymbolSnapshot,
-    Timeframe,
-)
-from auto_trade.observe.quality import FieldMeta, FieldQuality, FreshnessPolicy, Observed, assess_quality
-from auto_trade.observe.orderbook import (
-    BookSyncState,
-    DepthEvent,
-    DepthLevelUpdate,
-    DepthSnapshot,
-    LocalOrderBook,
-    SequenceGapError,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "BookLevel",
-    "BookSyncState",
-    "CandleBar",
-    "DataHealth",
-    "DataHealthState",
-    "DepthEvent",
-    "DepthLevelUpdate",
-    "DepthSnapshot",
-    "FieldMeta",
-    "FieldQuality",
-    "FieldRequirement",
-    "FreshnessPolicy",
-    "MarketConditionSet",
-    "MarketOverlay",
-    "MarketRegime",
-    "LocalOrderBook",
-    "Observed",
-    "OrderBookSnapshot",
-    "SymbolSnapshot",
-    "SequenceGapError",
-    "Timeframe",
-    "assess_fields",
-    "assess_quality",
-    "build_symbol_snapshot",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.market_data")

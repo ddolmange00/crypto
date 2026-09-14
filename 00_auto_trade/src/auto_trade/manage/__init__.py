@@ -1,86 +1,10 @@
-"""Deterministic position-management decision core."""
+"""``auto_trade.manage`` 는 ``auto_trade.position`` 로 옮겼다 (R1).
 
-from auto_trade.manage.adds import (
-    AddConfig,
-    PlannedAddLeg,
-    classify_add_situations,
-    pyramid_add_band,
-    pyramid_permission,
-)
-from auto_trade.manage.classifier import classify_hard_situations
-from auto_trade.manage.conviction import (
-    Conviction,
-    ConvictionGroup,
-    GroupEvidence,
-    synthesize_conviction,
-)
-from auto_trade.manage.lifecycle import (
-    LifecyclePendingFacts,
-    LifecycleState,
-    LifecycleTransition,
-    classify_lifecycle,
-    classify_lifecycle_transition,
-)
-from auto_trade.manage.models import (
-    ManageAction,
-    ManageDecision,
-    Priority,
-    Situation,
-    SituationFact,
-)
-from auto_trade.manage.llm import (
-    ClampedManagementProposal,
-    LLMManagementProposal,
-    ProposalSource,
-    clamp_management_proposal,
-)
-from auto_trade.manage.payoff import (
-    PayoffConfig,
-    breakeven_stop,
-    runner_trail_stop,
-    tp1_scaleout_fraction,
-)
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.priority import resolve_manage_action
-from auto_trade.manage.stops import (
-    StopUpdateOutcome,
-    apply_stop_update,
-    enforce_no_retreat,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "AddConfig",
-    "ClampedManagementProposal",
-    "Conviction",
-    "ConvictionGroup",
-    "GroupEvidence",
-    "LLMManagementProposal",
-    "LifecyclePendingFacts",
-    "LifecycleState",
-    "LifecycleTransition",
-    "ManageAction",
-    "ManageDecision",
-    "ManageFrame",
-    "PayoffConfig",
-    "PlannedAddLeg",
-    "PositionSnapshot",
-    "Priority",
-    "ProposalSource",
-    "Situation",
-    "SituationFact",
-    "StopUpdateOutcome",
-    "apply_stop_update",
-    "breakeven_stop",
-    "classify_add_situations",
-    "classify_hard_situations",
-    "pyramid_add_band",
-    "pyramid_permission",
-    "classify_lifecycle",
-    "classify_lifecycle_transition",
-    "clamp_management_proposal",
-    "enforce_no_retreat",
-    "resolve_manage_action",
-    "runner_trail_stop",
-    "synthesize_conviction",
-    "tp1_scaleout_fraction",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.position")

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from auto_trade.observe.event_window import EventWindowSourceStatus
-from auto_trade.observe.macro_calendar import EventKind, EventWindow
+from auto_trade.market_data.event_window import EventWindowSourceStatus
+from auto_trade.market_data.macro_calendar import EventKind, EventWindow
 from auto_trade.risk.hazard_sizing_policy import EVENT_RELEASE_SIZE_MULTIPLIER
 from auto_trade.risk.models import RiskLimits
 
@@ -134,13 +134,13 @@ def test_the_numeric_macro_lane_is_never_starved_by_event_publications(
     거부하면 SPY/뉴스/변동성 축과 manage macro-hold 가 조용히 영구 1.0 이 된다."""
     from datetime import timedelta
 
-    from auto_trade.observe.market_context import (
+    from auto_trade.market_data.market_context import (
         MacroField,
         MarketContext,
         UsMarketContext,
     )
-    from auto_trade.observe.macro_calendar import resolve_event_context
-    from auto_trade.observe.us_session import MacroFreshness, UsSessionState
+    from auto_trade.market_data.macro_calendar import resolve_event_context
+    from auto_trade.market_data.us_session import MacroFreshness, UsSessionState
 
     assembled = _build(tmp_path)
     scan = _scan(assembled)

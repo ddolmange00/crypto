@@ -17,13 +17,13 @@ from types import SimpleNamespace
 
 from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.app.ticks import RuntimeTicks
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.manage.charter import CharterBook, resolve_management_charter
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.secondary import FreshScenarioRead
-from auto_trade.manage.signal_flow import SignalFlowCensus
-from auto_trade.scenario.models import ExitStyle, ManagementCharterSpec, ThesisKind
-from auto_trade.strategy.models import Side
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.position.charter import CharterBook, resolve_management_charter
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.position.secondary import FreshScenarioRead
+from auto_trade.position.signal_flow import SignalFlowCensus
+from auto_trade.setup.models import ExitStyle, ManagementCharterSpec, ThesisKind
+from auto_trade.strategies.models import Side
 
 NOW = datetime(2026, 7, 27, 12, 0, tzinfo=timezone.utc)
 CLUSTERS = {"BTCUSDT": "crypto-majors", "ETHUSDT": "crypto-majors"}
@@ -414,7 +414,7 @@ def test_arrivals_are_stamped_with_their_own_mint_regime_not_the_ticks(tmp_path)
     # quant REFUTE S2-1 lock: the stamp must be the candidate's OWN mint regime — a recording-tick
     # stamp let the birth-tick backfill (watermark=-inf, whole window) retro-label every standing
     # arrival with one regime and over-fire the excess right after a flip.
-    from auto_trade.manage.signal_flow import signal_arrivals
+    from auto_trade.position.signal_flow import signal_arrivals
 
     frame = _frame(charter=_charter())
     arrivals = signal_arrivals(

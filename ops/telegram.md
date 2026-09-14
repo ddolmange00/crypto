@@ -6,8 +6,8 @@
 ## 코드 위치 (V3 SSOT)
 | 조각 | 파일 |
 |---|---|
-| 알림(out) | `00_auto_trade/src/auto_trade/infra/notify.py` |
-| 명령 desk(in) + **하단 버튼판** | `00_auto_trade/src/auto_trade/infra/telegram_desk.py` |
+| 알림(out) | `00_auto_trade/src/auto_trade/storage/notify.py` |
+| 명령 desk(in) + **하단 버튼판** | `00_auto_trade/src/auto_trade/storage/telegram_desk.py` |
 | 배선 | `app/bootstrap.py` · `app/worker_group.py` (start/stop) |
 
 ## 설정

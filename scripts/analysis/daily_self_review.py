@@ -66,21 +66,21 @@ _AUTO_TRADE_SRC = PROJECT_ROOT / "00_auto_trade" / "src"
 if str(_AUTO_TRADE_SRC) not in sys.path:
     sys.path.insert(0, str(_AUTO_TRADE_SRC))
 
-from auto_trade.observe.us_session import kst_calendar_day, kst_day_bounds  # noqa: E402
+from auto_trade.market_data.us_session import kst_calendar_day, kst_day_bounds  # noqa: E402
 from auto_trade.entry.lifecycle import LegState  # noqa: E402
-from auto_trade.infra.observation_snapshots import (  # noqa: E402
+from auto_trade.storage.observation_snapshots import (  # noqa: E402
     _observation_visibility, observation_read_snapshot,
 )
-from auto_trade.infra.effect_store import SqliteEffectStore  # noqa: E402
-from auto_trade.infra.decision_journal import SqliteDecisionJournal, DecisionJournalConflict  # noqa: E402
-from auto_trade.execute.approval import ApprovalConflict  # noqa: E402
-from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal  # noqa: E402
-from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore  # noqa: E402
-from auto_trade.learn.join_closure import build_join_closure_manifests  # noqa: E402
-from auto_trade.learn.attribution import (  # noqa: E402
+from auto_trade.storage.effect_store import SqliteEffectStore  # noqa: E402
+from auto_trade.storage.decision_journal import SqliteDecisionJournal, DecisionJournalConflict  # noqa: E402
+from auto_trade.execution.approval import ApprovalConflict  # noqa: E402
+from auto_trade.storage.trade_campaign_ledger import CampaignManagementJournal  # noqa: E402
+from auto_trade.research.learn.risk_decisions import SqliteRiskDecisionStore  # noqa: E402
+from auto_trade.research.learn.join_closure import build_join_closure_manifests  # noqa: E402
+from auto_trade.research.learn.attribution import (  # noqa: E402
     CASH_CAPTURE_KEYS, aggregate_trade_campaign_economics, attribute_position, validate_cash_capture_v2,
 )
-from auto_trade.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture  # noqa: E402
+from auto_trade.research.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 

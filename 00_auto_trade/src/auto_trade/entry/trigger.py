@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable, Mapping, Tuple
 
-from auto_trade.observe.models import SymbolSnapshot, Timeframe, candle_cadence_errors
-from auto_trade.observe.quality import FieldQuality
-from auto_trade.scenario.models import LegSpec
-from auto_trade.strategy.models import Side
+from auto_trade.market_data.models import SymbolSnapshot, Timeframe, candle_cadence_errors
+from auto_trade.market_data.quality import FieldQuality
+from auto_trade.setup.models import LegSpec
+from auto_trade.strategies.models import Side
 
 
 @dataclass(frozen=True)

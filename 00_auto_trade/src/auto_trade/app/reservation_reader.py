@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Sequence
 
-from auto_trade.infra.effect_store import SqliteEffectStore
+from auto_trade.storage.effect_store import SqliteEffectStore
 from auto_trade.risk.models import RiskReservation
 
 

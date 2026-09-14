@@ -17,10 +17,10 @@ import pytest
 
 from auto_trade.app.boot import AppBoot
 from auto_trade.app.venue_bracket import config_bracket_version
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.kill import AuthorityVersionStore
-from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.kill import AuthorityVersionStore
+from auto_trade.storage.ownership import SqliteOwnershipStore
 
 
 def _config() -> RuntimeConfig:

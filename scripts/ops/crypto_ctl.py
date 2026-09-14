@@ -279,7 +279,7 @@ def lock_is_held(path: Path = BOT_LOCK) -> bool:
     """
     if str(BOT_PYTHONPATH) not in sys.path:
         sys.path.insert(0, str(BOT_PYTHONPATH))
-    from auto_trade.infra.process_lock import try_probe_lock_held
+    from auto_trade.storage.process_lock import try_probe_lock_held
 
     return bool(try_probe_lock_held(path))
 
@@ -549,7 +549,7 @@ def _request_windows_bot_stop() -> bool:
         return False
     if str(BOT_PYTHONPATH) not in sys.path:
         sys.path.insert(0, str(BOT_PYTHONPATH))
-    from auto_trade.infra.windows_stop import signal_stop_event
+    from auto_trade.storage.windows_stop import signal_stop_event
 
     return bool(signal_stop_event(DATA_DIR))
 
@@ -609,7 +609,7 @@ def kill_flattens(state: Optional[dict]) -> Optional[bool]:
     try:
         if str(BOT_PYTHONPATH) not in sys.path:
             sys.path.insert(0, str(BOT_PYTHONPATH))
-        from auto_trade.infra.kill import reason_demands_flatten
+        from auto_trade.storage.kill import reason_demands_flatten
     except Exception:  # noqa: BLE001 — 봇 모듈 미가용: 추정하지 않고 미확인으로 보고한다
         return None
     return bool(

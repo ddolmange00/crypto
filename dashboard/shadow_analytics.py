@@ -51,13 +51,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from auto_trade.learn.excursion_stats import (
+from auto_trade.research.learn.excursion_stats import (
     DECISION_SAMPLED_BASIS,
     MARK_PATH_BASIS,
     quantile,
 )
-from auto_trade.learn.paired_block import default_block_length
-from auto_trade.observe.us_session import KST, kst_calendar_day
+from auto_trade.research.learn.paired_block import default_block_length
+from auto_trade.market_data.us_session import KST, kst_calendar_day
 
 SCHEMA_VERSION = "desk.self-improvement.v1"
 
@@ -1223,17 +1223,20 @@ def _family_by_strategy() -> dict[str, str]:
     import importlib
     import pkgutil
 
-    from auto_trade import weapons as weapons_pkg
+    from auto_trade import strategies as strategies_pkg
 
     out: dict[str, str] = {}
-    for module in pkgutil.iter_modules(weapons_pkg.__path__):
-        if module.name.startswith("_"):
-            continue
-        try:
-            spec = importlib.import_module(f"auto_trade.weapons.{module.name}.manifest").SPEC
-        except Exception:  # noqa: BLE001 — 한 무기의 import 실패가 표 전체를 지우지 않는다
-            continue
-        out[spec.strategy_id] = getattr(spec.family, "value", str(spec.family))
+    # R1(2026-09-14): 무기는 ``strategies/<family>/<weapon>`` 두 겹 — 계열 폴더를 먼저 편다.
+    for root in strategies_pkg.weapon_family_roots():
+        for module in pkgutil.iter_modules([str(root)]):
+            if module.name.startswith("_"):
+                continue
+            module_name = f"{strategies_pkg.__name__}.{root.name}.{module.name}.manifest"
+            try:
+                spec = importlib.import_module(module_name).SPEC
+            except Exception:  # noqa: BLE001 — 한 무기의 import 실패가 표 전체를 지우지 않는다
+                continue
+            out[spec.strategy_id] = getattr(spec.family, "value", str(spec.family))
     return out
 
 
@@ -1265,7 +1268,7 @@ def _read_store(path: Path, missing: str, run: Callable[[Any], Any], default: An
     원장을 바꾸면 그것은 더 이상 조회가 아니다). PIT 필터와 경제값 revision 선택은 그 store 의
     ``read_shadow_fills`` 가 SSOT 이고 여기서 다시 만들지 않는다.
     """
-    from auto_trade.infra.effect_store import SqliteEffectStore
+    from auto_trade.storage.effect_store import SqliteEffectStore
 
     if not Path(path).exists():
         return default, f"{missing}: {Path(path).name} 없음"
@@ -1325,7 +1328,7 @@ def _campaign_economics(
     (coverage 불일치·미래 영수증 등)은 ValueError 로 나오며, 그때는 값을 지어내지 않고
     **사유만** 돌려준다.
     """
-    from auto_trade.learn.attribution import (
+    from auto_trade.research.learn.attribution import (
         aggregate_trade_campaign_economics,
         attribute_position,
     )
@@ -1400,7 +1403,7 @@ def load_episodes(
 
     reviews: list[dict] = []
     if Path(learning_db).exists():
-        from auto_trade.learn.exit_review import read_reviews_with_cash_capture
+        from auto_trade.research.learn.exit_review import read_reviews_with_cash_capture
 
         try:
             reviews = [

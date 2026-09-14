@@ -11,7 +11,7 @@ import pytest
 
 from auto_trade.app.composition import assemble_weapons
 from auto_trade.app.runtime import RuntimeController
-from auto_trade.app.scan import (
+from auto_trade.app.loops.scan_loop import (
     ScanPipeline,
     _NETWORK_RETRY_MAX_ATTEMPTS,
     _derive_fetch_limits,
@@ -19,13 +19,13 @@ from auto_trade.app.scan import (
     _derive_trend_ema_periods,
     _non_policy_floor_bars,
 )
-from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
+from auto_trade.position.evidence import MANAGE_CANDLE_WINDOW_BARS
 from auto_trade.app.types import DEFAULT_SCAN_TIMEOUT_SECONDS, ScanReport, TickContext
 from auto_trade.app.types import (
     DEFAULT_SCAN_INTERVAL_SECONDS,
     DEFAULT_WATCH_INTERVAL_SECONDS,
 )
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     APP_SCAN_INTERVAL_KEY,
     APP_SCAN_TIMEOUT_KEY,
     APP_WATCH_INTERVAL_KEY,
@@ -33,22 +33,22 @@ from auto_trade.infra.config import (
     RuntimeConfig,
     RuntimeMode,
 )
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.observe.capture import CLOSED_BAR_FETCH_MARGIN
-from auto_trade.observe.indicators import ema_lookback
-from auto_trade.observe.market_view import (
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.market_data.capture import CLOSED_BAR_FETCH_MARGIN
+from auto_trade.market_data.indicators import ema_lookback
+from auto_trade.market_data.market_view import (
     MARKET_VIEW_H4_MIN_HISTORY_BARS,
     STRUCTURE_EMA_SLOW,
 )
-from auto_trade.observe.models import Timeframe
-from auto_trade.observe.sources.base import CooldownRetryPolicy
-from auto_trade.observe.sources.binance_rest import (
+from auto_trade.market_data.models import Timeframe
+from auto_trade.market_data.sources.base import CooldownRetryPolicy
+from auto_trade.market_data.sources.binance_rest import (
     BinancePublicRestSource,
     DEPTH_PATH,
     PREMIUM_INDEX_PATH,
 )
-from auto_trade.observe.sources.base import TransportNetworkError, TransportResponse
-from auto_trade.strategy.models import Side
+from auto_trade.market_data.sources.base import TransportNetworkError, TransportResponse
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_runtime import BootSpy, WorkerSpy, WEAPON_ASSEMBLY
 from tests.auto_trade.scan_fixtures import (
@@ -624,13 +624,13 @@ def test_scan_summary_logs_one_line_per_tick_with_defer_reason_counts(caplog) ->
     pipeline = _pipeline(fake_source(), fake_firing_assembly(side=Side.LONG), _config())
     tick = TickContext(tick_id="t-log", started_monotonic=1.0, deadline_monotonic=21.0)
 
-    with caplog.at_level("INFO", logger="auto_trade.app.scan"):
+    with caplog.at_level("INFO", logger="auto_trade.app.loops.scan_loop"):
         report = asyncio.run(pipeline.run_scan(tick))
 
     lines = [
         record.getMessage()
         for record in caplog.records
-        if record.name == "auto_trade.app.scan" and record.getMessage().startswith("scan[")
+        if record.name == "auto_trade.app.loops.scan_loop" and record.getMessage().startswith("scan[")
     ]
     assert len(lines) == 1
     line = lines[0]
@@ -653,13 +653,13 @@ def test_scan_summary_logging_does_not_change_any_scan_decision() -> None:
     with_logging = asyncio.run(
         _pipeline(fake_source(), fake_materializing_assembly(), config).run_scan(tick)
     )
-    logging.getLogger("auto_trade.app.scan").disabled = True
+    logging.getLogger("auto_trade.app.loops.scan_loop").disabled = True
     try:
         without_logging = asyncio.run(
             _pipeline(fake_source(), fake_materializing_assembly(), config).run_scan(tick)
         )
     finally:
-        logging.getLogger("auto_trade.app.scan").disabled = False
+        logging.getLogger("auto_trade.app.loops.scan_loop").disabled = False
 
     assert with_logging == without_logging
 
@@ -672,5 +672,5 @@ def test_scan_summary_survives_an_unformattable_report(caplog) -> None:
         def __getattr__(self, name):
             raise RuntimeError("boom")
 
-    with caplog.at_level("DEBUG", logger="auto_trade.app.scan"):
+    with caplog.at_level("DEBUG", logger="auto_trade.app.loops.scan_loop"):
         pipeline._log_scan_summary(_Exploding(), Counter())  # must not raise

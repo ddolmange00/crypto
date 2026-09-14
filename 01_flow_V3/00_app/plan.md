@@ -263,7 +263,7 @@ class TaskSupervisor:
   last manage/reconcile completion
 - secret/config 값 기록 금지
 - liveness 판정 함수는 wall-clock rollback에 의존하지 않고 process-start + monotonic age 사용
-- external checker 구현은 `auto_trade.infra.watchdog`가 소유하고 00은 heartbeat만 발행
+- external checker 구현은 `auto_trade.storage.watchdog`가 소유하고 00은 heartbeat만 발행
 
 ### Task 4.5 - Entrypoint
 
@@ -343,7 +343,7 @@ execute.positions -> manage.decide_one_action -> risk.evaluate_mutation -> execu
 - health heartbeat interval/stale threshold
 - graceful shutdown timeout
 
-모두 `auto_trade.infra.settings.RuntimeSettings`에서 parse/validate한다. 다음 env는 V3로 이식하지 않는다.
+모두 `auto_trade.storage.settings.RuntimeSettings`에서 parse/validate한다. 다음 env는 V3로 이식하지 않는다.
 
 - `*_ENABLED`
 - 구/신 entry mode 선택
@@ -502,7 +502,7 @@ WeaponManifest·composition·startup coordinator·AuthorityVersionStore 전부 �
 
 ```powershell
 .venv/Scripts/python.exe -B scripts/research/session_bootstrap.py --latest 3
-.venv/Scripts/python.exe -B scripts/research/task_packet.py --goal 'DX data scenario exposure campaign integration' --paths 00_auto_trade/src/auto_trade/observe/models.py 00_auto_trade/src/auto_trade/scenario/models.py 00_auto_trade/src/auto_trade/risk/models.py 00_auto_trade/src/auto_trade/manage/models.py 00_auto_trade/src/auto_trade/app/bootstrap.py scripts/ops/crypto_desk.py scripts/ops/desk/shell.html
+.venv/Scripts/python.exe -B scripts/research/task_packet.py --goal 'DX data scenario exposure campaign integration' --paths 00_auto_trade/src/auto_trade/market_data/models.py 00_auto_trade/src/auto_trade/setup/models.py 00_auto_trade/src/auto_trade/risk/models.py 00_auto_trade/src/auto_trade/position/models.py 00_auto_trade/src/auto_trade/app/bootstrap.py scripts/ops/crypto_desk.py scripts/ops/desk/shell.html
 ```
 Expected: 현재 phase/인수경로와 실제 영향·검수 역할 출력. 이 명령은 구현/운영 상태 검증을 대신하지 않는다.
 

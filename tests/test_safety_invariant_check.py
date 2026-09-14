@@ -12,8 +12,8 @@ from scripts.diagnostics.safety_invariant_check import (
 
 # V3 execution-sensitive path (2026-07-20): V2 trade/**/engine/** trees were purged
 # (commit 5dbc104); live code is 00_auto_trade/src/auto_trade/** only.
-_V3_EXECUTE = "00_auto_trade/src/auto_trade/execute/adapter.py"
-_V3_MANAGE_LLM = "00_auto_trade/src/auto_trade/manage/llm.py"
+_V3_EXECUTE = "00_auto_trade/src/auto_trade/execution/adapter.py"
+_V3_MANAGE_LLM = "00_auto_trade/src/auto_trade/position/llm.py"
 
 
 def test_scan_text_line_detects_forbidden_execution_endpoint_and_live_flag():
@@ -58,17 +58,17 @@ def test_scan_text_line_allows_typed_llm_response_attribute():
 
 def test_public_market_data_constant_is_the_only_mainnet_host_allowance():
     allowed = scan_text_line(
-        Path("00_auto_trade/src/auto_trade/infra/endpoints.py"),
+        Path("00_auto_trade/src/auto_trade/storage/endpoints.py"),
         8,
         'BINANCE_PUBLIC_USDM_REST_URL = "https://fapi.binance.com"',
     )
     renamed = scan_text_line(
-        Path("00_auto_trade/src/auto_trade/infra/endpoints.py"),
+        Path("00_auto_trade/src/auto_trade/storage/endpoints.py"),
         9,
         'EFFECT_URL = "https://fapi.binance.com"',
     )
     execution = scan_text_line(
-        Path("00_auto_trade/src/auto_trade/execute/adapter.py"),
+        Path("00_auto_trade/src/auto_trade/execution/adapter.py"),
         9,
         'BINANCE_PUBLIC_USDM_REST_URL = "https://fapi.binance.com"',
     )

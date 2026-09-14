@@ -19,10 +19,10 @@ from auto_trade.app import bootstrap as bootstrap_module
 from auto_trade.app.bootstrap import AssembledRuntime, build_runtime, config_bracket_version
 from auto_trade.app.fees import resolve_round_trip_cost_fraction, resolve_taker_fee
 from auto_trade.execution_costs import min_cost_recovery_reward_fraction
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 from auto_trade.app.types import DEFAULT_MANAGE_INTERVAL_SECONDS, RuntimePhase
 from auto_trade.risk.economic_geometry import DEFAULT_RECLAIM_REGION_SPAN_MULT
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_ENTRY_INTERVAL_KEY,
     APP_EXIT_INTERVAL_KEY,
@@ -37,13 +37,13 @@ from auto_trade.infra.config import (
     RuntimeConfig,
     RuntimeMode,
 )
-from auto_trade.infra.kill import (
+from auto_trade.storage.kill import (
     REDUCER_KILL_REASON_PREFIX,
     REDUCER_UNAVAILABLE_REASON,
 )
-from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld
-from auto_trade.observe.sources.binance_rest import BOOK_TICKER_PATH, DEPTH_PATH
-from auto_trade.replay.clock import VirtualClock
+from auto_trade.storage.process_lock import ProcessLease, SingletonAlreadyHeld
+from auto_trade.market_data.sources.binance_rest import BOOK_TICKER_PATH, DEPTH_PATH
+from auto_trade.research.replay.clock import VirtualClock
 from tests.auto_trade.scan_fixtures import (
     BASE,
     BASE_MS,
@@ -122,7 +122,7 @@ def _build(tmp_path, config=None, transport=None, **build_kwargs) -> AssembledRu
 def test_covariance_cache_observes_same_tick_revision_and_stress_expiry(tmp_path):
     from datetime import timedelta
     from auto_trade.app.bootstrap import _ObservationCovarianceSource
-    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+    from auto_trade.storage.observation_snapshots import SqliteObservationSnapshotStore
 
     known = [BASE]
     store = SqliteObservationSnapshotStore(tmp_path / "covariance.sqlite3", knowledge_clock=lambda: known[0])
@@ -193,8 +193,8 @@ def test_bootstrap_recovers_persisted_liquidation_cutoff_without_connection(
     tmp_path, monkeypatch, reader_failure_after_valid, delivered_snapshot,
 ):
     from auto_trade.app.types import TickContext
-    from auto_trade.observe.models import condition_witnesses_from_json
-    from auto_trade.observe.quality import ReceptionStatus
+    from auto_trade.market_data.models import condition_witnesses_from_json
+    from auto_trade.market_data.quality import ReceptionStatus
     from datetime import timedelta
     from time import monotonic
 
@@ -203,7 +203,7 @@ def test_bootstrap_recovers_persisted_liquidation_cutoff_without_connection(
         collector = first.workers._force_order_collector
         collector._covered_since_wall = (BASE - timedelta(minutes=2)).timestamp()
         if delivered_snapshot:
-            from auto_trade.observe.sources import binance_ws
+            from auto_trade.market_data.sources import binance_ws
 
             class ReceiptClock(datetime):
                 @classmethod

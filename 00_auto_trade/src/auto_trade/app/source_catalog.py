@@ -18,7 +18,7 @@ import threading
 from typing import Callable, Iterable, Mapping
 from uuid import uuid4
 
-from auto_trade.infra.source_availability import (
+from auto_trade.storage.source_availability import (
     LANE_WRITE_BUDGET,
     SourceAvailabilityStore,
     SourceMetricRead,
@@ -26,16 +26,16 @@ from auto_trade.infra.source_availability import (
     is_write_contention,
     source_revision_id,
 )
-from auto_trade.observe.models import SourceAvailability, SourceMetricIdentity, Timeframe, timeframe_seconds
-from auto_trade.observe.source_fields import field_freshness_policy
-from auto_trade.observe.sources.base import TransportResponse
-from auto_trade.observe.sources.binance_rest import (
+from auto_trade.market_data.models import SourceAvailability, SourceMetricIdentity, Timeframe, timeframe_seconds
+from auto_trade.market_data.source_fields import field_freshness_policy
+from auto_trade.market_data.sources.base import TransportResponse
+from auto_trade.market_data.sources.binance_rest import (
     AGG_TRADES_PATH, BOOK_TICKER_PATH, DEPTH_PATH, FUNDING_RATE_HISTORY_PATH,
     FUNDING_RATE_INFO_PATH, GLOBAL_LSR_PATH, KLINES_PATH, OPEN_INTEREST_HIST_PATH,
     OPEN_INTEREST_PATH, PREMIUM_INDEX_PATH, TAKER_RATIO_PATH, TOP_ACCOUNT_LSR_PATH,
     TOP_LSR_PATH, klines_to_candles,
 )
-from auto_trade.observe.sources.provider_models import (
+from auto_trade.market_data.sources.provider_models import (
     MAX_PAYLOAD_BYTES, ParsedSourceMetric, ProviderPayloadError, _decode_payload,
     _digest, _number,
 )

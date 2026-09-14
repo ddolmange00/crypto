@@ -1,35 +1,10 @@
-"""Structural price-level contracts and builders."""
+"""``auto_trade.levels`` 는 ``auto_trade.structure`` 로 옮겼다 (R1).
 
-from auto_trade.levels.config import LevelConfig
-from auto_trade.levels.book import build_level_book
-from auto_trade.levels.models import (
-    Level,
-    LevelBook,
-    LevelBookQuality,
-    LevelEvidence,
-    LevelKind,
-    LevelProvenance,
-    LevelRole,
-)
-from auto_trade.levels.naked_poc import (
-    NakedPocFact,
-    NakedPocState,
-    PocBand,
-    build_naked_poc_facts,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "Level",
-    "LevelBook",
-    "LevelBookQuality",
-    "LevelEvidence",
-    "LevelKind",
-    "LevelProvenance",
-    "LevelRole",
-    "LevelConfig",
-    "NakedPocFact",
-    "NakedPocState",
-    "PocBand",
-    "build_naked_poc_facts",
-    "build_level_book",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.structure")

@@ -4,10 +4,10 @@ import json
 from dataclasses import replace
 
 from scripts.ops import desk_data
-from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.scenario.materializer import build_hypothesis_set
-from tests.auto_trade.scenario.test_hypothesis_set import market, opinions, NOW
+from auto_trade.storage.observation_snapshots import SqliteObservationSnapshotStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.setup.materializer import build_hypothesis_set
+from tests.auto_trade.setup.test_hypothesis_set import market, opinions, NOW
 
 
 def test_read_model_shares_saved_state_and_hypotheses_cutoff_without_mutation(tmp_path, monkeypatch):
@@ -52,8 +52,8 @@ def test_missing_journals_are_not_created_by_read(tmp_path, monkeypatch):
 
 
 def test_source_projection_preserves_explicit_zero_unknown_revision_and_readonly_cutoff(tmp_path, monkeypatch):
-    from auto_trade.infra.source_availability import SourceAvailabilityStore
-    from tests.auto_trade.infra.test_source_availability import fact, append, NOW as SOURCE_NOW
+    from auto_trade.storage.source_availability import SourceAvailabilityStore
+    from tests.auto_trade.storage.test_source_availability import fact, append, NOW as SOURCE_NOW
     path = tmp_path / "source.db"
     monkeypatch.setattr(desk_data, "_SOURCE_AVAILABILITY_DB", path)
     missing = desk_data.source_evidence_read_model("BTCUSDT", as_of=SOURCE_NOW)
@@ -80,9 +80,9 @@ def test_source_projection_preserves_explicit_zero_unknown_revision_and_readonly
 
 
 def test_campaign_read_model_uses_physical_cutoff_and_never_initializes_missing_db(tmp_path, monkeypatch):
-    from auto_trade.infra.effect_store import SqliteEffectStore
-    from tests.auto_trade.infra.test_trade_campaign_ledger import _spec, _ACCOUNTING_COST
-    from tests.auto_trade.execute.test_models_approval import _order, NOW as ORDER_NOW
+    from auto_trade.storage.effect_store import SqliteEffectStore
+    from tests.auto_trade.storage.test_trade_campaign_ledger import _spec, _ACCOUNTING_COST
+    from tests.auto_trade.execution.test_models_approval import _order, NOW as ORDER_NOW
     path = tmp_path / "runtime.db"
     monkeypatch.setattr(desk_data, "_RUNTIME_DB", path)
     assert not desk_data.trade_campaign_read_model(as_of=ORDER_NOW)["available"]
@@ -101,8 +101,8 @@ def test_campaign_read_model_uses_physical_cutoff_and_never_initializes_missing_
 
 def test_campaign_and_exposure_ladder_share_readonly_snapshot(tmp_path, monkeypatch):
     import sqlite3
-    from tests.auto_trade.infra.test_exposure_targets import runtime, publish
-    from tests.auto_trade.execute.test_models_approval import NOW as ORDER_NOW
+    from tests.auto_trade.storage.test_exposure_targets import runtime, publish
+    from tests.auto_trade.execution.test_models_approval import NOW as ORDER_NOW
 
     path, effect, portfolio, targets_store = runtime(tmp_path)
     targets, _ = publish(targets_store, portfolio)

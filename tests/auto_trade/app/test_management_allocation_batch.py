@@ -8,13 +8,13 @@ from datetime import timedelta
 import pytest
 
 from auto_trade.app.opportunity_gate import ManagementAllocationRequest, ManagementExposureBatch
-from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.infra.effect_store import position_identity
-from auto_trade.infra.exposure_targets import ExposureTargetsStore, read_only_exposure_connection
+from auto_trade.execution.approval import ApprovalConflict
+from auto_trade.storage.effect_store import position_identity
+from auto_trade.storage.exposure_targets import ExposureTargetsStore, read_only_exposure_connection
 from auto_trade.risk.engine import _source_digest
 from auto_trade.risk.management import expected_manage_intent_payload_digest
 from tests.auto_trade.app.test_opportunity_gate_exposure import management_fixture, gate_fixture
-from tests.auto_trade.execute.test_models_approval import NOW
+from tests.auto_trade.execution.test_models_approval import NOW
 
 
 def pair_fixture(tmp_path, *, same_scenario=False, same_symbol=False):
@@ -52,17 +52,17 @@ def trace(monkeypatch, owner, name):
 
 def target_request(request, **changes):
     from auto_trade.app.opportunity_gate import ManagementTargetRequest
-    from tests.auto_trade.infra.test_exposure_targets import desired_source
+    from tests.auto_trade.storage.test_exposure_targets import desired_source
     source = desired_source(parent=request.position.position_id, symbol=request.position.symbol,
         version=request.position.position_version, quantity=request.position.open_quantity, episode=True, **changes)
     return ManagementTargetRequest(request.position, source.demand, source.decision)
 
 
 def release_request(request, predecessor, **changes):
-    from auto_trade.infra.exposure_targets import (ExposureReleaseRequest, exposure_decision_digest,
+    from auto_trade.storage.exposure_targets import (ExposureReleaseRequest, exposure_decision_digest,
                                                    exposure_release_evidence_digest)
     from auto_trade.risk.models import ParentExposureRelease, ExposureDemandValidity
-    from auto_trade.manage.models import ManageDecision, Situation, ManageAction, Priority, ProposedGeometry, DownstreamRoute
+    from auto_trade.position.models import ManageDecision, Situation, ManageAction, Priority, ProposedGeometry, DownstreamRoute
     intent = request.intent
     source = ManageDecision(decision_id=intent.decision_id, position_id=intent.position_id,
         frame_id="new-market-frame", position_version=intent.position_version,
@@ -81,7 +81,7 @@ def release_request(request, predecessor, **changes):
 
 @pytest.mark.parametrize("mode", ["selected", "withheld", "zero", "fulfilled", "expired"])
 def test_conditional_release_preserves_full_D_and_same_solve_peer_conservation(tmp_path, monkeypatch, mode):
-    from tests.auto_trade.infra.test_exposure_targets import seeded_management_pair
+    from tests.auto_trade.storage.test_exposure_targets import seeded_management_pair
     from auto_trade.risk.models import ExposureDemandValidity, ExposureReleaseDisposition
     path, effect, portfolio, store, gate, requests, _ = seeded_management_pair(tmp_path)
     normal = target_request(requests[0], desired=requests[0].position.open_quantity * (.4 if mode != "fulfilled" else 1))
@@ -417,11 +417,11 @@ def test_batch_cas_rejects_parent_change_after_solve_before_publication(tmp_path
 def test_empty_batch_with_real_pending_partial_cancel_conserves_actual_hold(tmp_path):
     from types import SimpleNamespace
     from auto_trade.app.opportunity_gate import ArbiterOpportunityGate
-    from auto_trade.execute.lifecycle import ExecutionStatus
-    from auto_trade.infra.kill import KillPolicyTuning
+    from auto_trade.execution.lifecycle import ExecutionStatus
+    from auto_trade.storage.kill import KillPolicyTuning
     from auto_trade.risk.models import RiskLimits
     from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
-    from tests.auto_trade.infra.test_exposure_targets import working_target, own_fill
+    from tests.auto_trade.storage.test_exposure_targets import working_target, own_fill
     from tests.auto_trade.risk.test_portfolio_reducer import MutableMarkReader
 
     path, effect, order, lease, _ = working_target(tmp_path)
@@ -455,10 +455,10 @@ def test_empty_batch_with_real_pending_partial_cancel_conserves_actual_hold(tmp_
 
 
 def test_two_requests_feed_exact_risk_bindings_and_sequential_parent_claims(tmp_path):
-    from auto_trade.execute.models import build_add_approved_order
-    from auto_trade.infra.exposure_targets import bind_order_target
+    from auto_trade.execution.models import build_add_approved_order
+    from auto_trade.storage.exposure_targets import bind_order_target
     from auto_trade.risk.management import evaluate_management_intent
-    from tests.auto_trade.infra.test_exposure_targets import connect
+    from tests.auto_trade.storage.test_exposure_targets import connect
     from tests.auto_trade.risk.test_management_intent import _bracket
 
     path, _, portfolio, _, gate, requests = pair_fixture(tmp_path)

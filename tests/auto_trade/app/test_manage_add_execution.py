@@ -33,15 +33,15 @@ from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.app.entry_service import _campaign_cost_arguments
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import OrderKind, build_reduce_order
-from auto_trade.manage.intent import SupersedeScope, build_add_intent
-from auto_trade.manage.models import ProposedGeometry, Situation, SituationFact
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.priority import resolve_manage_action
-from auto_trade.observe.health import DataHealth, DataHealthState
-from auto_trade.observe.models import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.models import OrderKind, build_reduce_order
+from auto_trade.position.intent import SupersedeScope, build_add_intent
+from auto_trade.position.models import ProposedGeometry, Situation, SituationFact
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.position.priority import resolve_manage_action
+from auto_trade.market_data.health import DataHealth, DataHealthState
+from auto_trade.market_data.models import (
     BookLevel,
     CandleBar,
     MarketConditionSet,
@@ -56,8 +56,8 @@ from auto_trade.risk.models import (
     RiskLimits,
     RiskReservation,
 )
-from auto_trade.scenario.edge import CellKey, EdgeEstimate
-from auto_trade.strategy.models import Side
+from auto_trade.setup.edge import CellKey, EdgeEstimate
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position as _open_entry_position
 from tests.auto_trade.scan_fixtures import BASE, BASE_PRICE
@@ -156,7 +156,7 @@ def _publish_mark(assembled, mark, watermark, *, regime=MarketRegime.TREND):
     A caller that needs a PARTIAL_EXIT driver passes a shifted regime (S3 2026-07-27: the bare TP1
     price touch is a P4 HOLD observation and no longer drives a partial by itself).
     """
-    from auto_trade.observe.quality import Observed
+    from auto_trade.market_data.quality import Observed
 
     clock = assembled.ticks._exchange_clock
     if clock.now() < watermark:
@@ -917,10 +917,10 @@ def test_blended_single_stop_rearm_would_violate_the_credit_invariant(tmp_path) 
     # rejects (protected > filled). This is exactly the raise the parent-aware re-arm below avoids.
     from dataclasses import replace
 
-    from auto_trade.execute.lifecycle import apply_protection_event
-    from auto_trade.execute.models import ManagementApproval, PositionRef, build_protective_order
-    from auto_trade.execute.models import OrderAction
-    from auto_trade.execute.protection import protection_ack_event
+    from auto_trade.execution.lifecycle import apply_protection_event
+    from auto_trade.execution.models import ManagementApproval, PositionRef, build_protective_order
+    from auto_trade.execution.models import OrderAction
+    from auto_trade.execution.protection import protection_ack_event
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
@@ -995,7 +995,7 @@ def test_partial_decision_records_and_executes_the_same_pit_parent_topology(tmp_
     pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, pipeline, _add_intent(before)) is True
 
-    from auto_trade.manage.intent import BracketSupersede, ReduceDirective
+    from auto_trade.position.intent import BracketSupersede, ReduceDirective
 
     position = assembled.effect_store.read_open_protective_positions()[0]
     plan = _hold_plan(position)
@@ -1056,8 +1056,8 @@ def test_add_intervention_runner_cap_is_folded_into_journal_topology(tmp_path) -
 
     from types import SimpleNamespace
 
-    from auto_trade.manage.intent import BracketSupersede, ReduceDirective
-    from auto_trade.manage.service import (
+    from auto_trade.position.intent import BracketSupersede, ReduceDirective
+    from auto_trade.position.service import (
         REASON_ACCEPTED,
         _cap_partial_directive_to_runner_floor,
     )
@@ -1197,9 +1197,9 @@ def _tightened_stop_candle(symbol, *, low):
 
 def _hold_plan(position):
     """A minimal HOLD ManageTickPlan (its idempotency_key seeds the re-arm coids)."""
-    from auto_trade.manage.models import Situation as _S
-    from auto_trade.manage.priority import resolve_manage_action
-    from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
+    from auto_trade.position.models import Situation as _S
+    from auto_trade.position.priority import resolve_manage_action
+    from auto_trade.position.service import ManageJournalEntry, ManageTickPlan
 
     decision = resolve_manage_action(
         "scn-1:leg-1:BTCUSDT:long",
@@ -1255,7 +1255,7 @@ def test_orphaned_add_protection_debt_is_recovered_by_the_rearm_path(tmp_path, m
     # 전제 명시(2026-08-05 gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
     # 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
     # "미소진 hole 없음"(가드 통과) 전제를 라이브와 동일하게 만든다.
-    from auto_trade.infra.effect_store import position_identity as _pid
+    from auto_trade.storage.effect_store import position_identity as _pid
 
     assembled.effect_store.advance_protective_eval_watermark(
         _pid(before.scenario_id, before.leg_id, before.symbol, before.position_side.value),
@@ -1308,7 +1308,7 @@ def _stored_with_leg_id(leg_id, state):
     """A minimal ladder scenario carrying LEG1 plus the requested ADD rung/runtime."""
     from types import SimpleNamespace
 
-    from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
+    from auto_trade.setup.models import LegRole, LegSpec, PriceBand, TriggerSpec
 
     add_spec = LegSpec(
         leg_id=leg_id,
@@ -1418,7 +1418,7 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
     # 전제 명시(2026-08-05 partial gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
     # 영영 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
     # "미소진 hole 없음"(가드 통과) 전제를 라이브와 동일하게 만든다.
-    from auto_trade.infra.effect_store import position_identity
+    from auto_trade.storage.effect_store import position_identity
 
     assembled.effect_store.advance_protective_eval_watermark(
         position_identity(
@@ -1460,7 +1460,7 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
     closed through the store, and the SAME frame is re-ticked so the same decision resumes the same
     coid.
     """
-    from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
+    from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
@@ -1522,7 +1522,7 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
 
 def _reduce_approval(position):
     """A minimal REDUCE ManagementApproval bound to ``position`` (test-local, store-level flatten)."""
-    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.execution.models import ManagementApproval, OrderAction, PositionRef
 
     return ManagementApproval(
         management_approval_id="flatten-out-of-band-approval",
@@ -1613,7 +1613,7 @@ def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> N
     # batch-3 MINOR: the durable consumption key registers ONLY a genuinely-filled ADD. A prepared but
     # ZERO-FILL ADD rung is NOT in filled_add_rung_ids (re-available, clean-cancel); once it holds ANY
     # fill it is permanently consumed (a partial-then-cancelled rung's units are already blended).
-    from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
+    from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
@@ -1624,9 +1624,9 @@ def test_zero_fill_add_rung_stays_reavailable_partial_is_consumed(tmp_path) -> N
     _publish_mark(assembled, _ADD_MARK, _ADD_NOW)
     decision = pipeline._evaluate_add(intent, before, _ADD_NOW)
     assert decision is not None and decision.allowed
-    from auto_trade.execute.models import build_add_approved_order
-    from auto_trade.execute.approval import ApprovalContext
-    from auto_trade.infra.effect_store import EffectState
+    from auto_trade.execution.models import build_add_approved_order
+    from auto_trade.execution.approval import ApprovalContext
+    from auto_trade.storage.effect_store import EffectState
 
     add_coid = f"mng-add:{intent.manage_intent_id}"
     order = build_add_approved_order(
@@ -1684,9 +1684,9 @@ def test_crash_resumed_claim_revalidates_parent_safety(
     expected_reason,
 ) -> None:
     """A pre-crash 06 approval cannot bypass current stop/debt state on resume."""
-    from auto_trade.execute.approval import ApprovalContext
-    from auto_trade.execute.models import build_add_approved_order
-    from auto_trade.infra.effect_store import EffectState
+    from auto_trade.execution.approval import ApprovalContext
+    from auto_trade.execution.models import build_add_approved_order
+    from auto_trade.storage.effect_store import EffectState
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     before = assembled.effect_store.read_open_protective_positions()[0]
@@ -1746,7 +1746,7 @@ def test_crash_resumed_claim_revalidates_parent_safety(
                  f"{before.position_side.value}",),
             )
     elif parent_change == "protection_missing":
-        from auto_trade.execute.lifecycle import ExecutionEvent
+        from auto_trade.execution.lifecycle import ExecutionEvent
 
         stop_leg = next(
             leg
@@ -1888,10 +1888,10 @@ def test_short_add_actual_fill_gates_are_directionally_symmetric(
     expected_reason,
 ) -> None:
     """STOP, target, and ladder final-fill gates are not LONG-only integration accidents."""
-    from auto_trade.execute.protection import protection_ack_event
+    from auto_trade.execution.protection import protection_ack_event
     from tests.auto_trade.app.test_shadow_e2e_smoke import _build
-    from tests.auto_trade.execute.test_models_approval import NOW as ENTRY_NOW
-    from tests.auto_trade.infra.test_shadow_account_ledger import (
+    from tests.auto_trade.execution.test_models_approval import NOW as ENTRY_NOW
+    from tests.auto_trade.storage.test_shadow_account_ledger import (
         _activate_protective,
         _claim_entry,
         _entry_order_for_side,
@@ -2076,15 +2076,15 @@ def test_tighten_and_add_coexist_on_one_plan() -> None:
     # gate 4: the augmentation gate assembles an ADD intent BESIDE an elected protective directive
     # when a P5 add fact fired (suppressed) and the elected action is TIGHTEN_STOP — and the plan
     # contract now permits the pair (Turtle: raise stop + add on one tick).
-    from auto_trade.manage.intent import TightenDirective
-    from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
-    from tests.auto_trade.manage.test_intent import _decision, _frame, _position
+    from auto_trade.position.intent import TightenDirective
+    from auto_trade.position.service import ManageJournalEntry, ManageTickPlan
+    from tests.auto_trade.position.test_intent import _decision, _frame, _position
 
     decision = _decision(Situation.EXHAUSTION_GIVEBACK)  # a P3 TIGHTEN elect
     frame = _frame(_position(current_stop=95.0))
     # A minimal well-formed TightenDirective (its exact geometry is irrelevant to the contract test).
-    from auto_trade.manage.intent import build_tighten_directive
-    from auto_trade.manage.models import ProposedGeometry as _Geo
+    from auto_trade.position.intent import build_tighten_directive
+    from auto_trade.position.models import ProposedGeometry as _Geo
 
     tighten = build_tighten_directive(
         _decision(Situation.EXHAUSTION_GIVEBACK, geometry=_Geo(stop_price=96.0)),
@@ -2095,7 +2095,7 @@ def test_tighten_and_add_coexist_on_one_plan() -> None:
     assert isinstance(tighten, TightenDirective)
     # A tighten directive + an add intent is now a valid plan (augmentation exception).
     # Build any rung-stable add intent for the same position identity.
-    from auto_trade.manage.priority import resolve_manage_action as _resolve
+    from auto_trade.position.priority import resolve_manage_action as _resolve
 
     add_decision = _resolve(
         "position-1",
@@ -2143,7 +2143,7 @@ def test_tighten_and_add_coexist_on_one_plan() -> None:
 
 
 def _meta(mark_time):
-    from auto_trade.observe.quality import FieldMeta, FieldQuality
+    from auto_trade.market_data.quality import FieldMeta, FieldQuality
 
     return FieldMeta(
         source="add-test",
@@ -2156,7 +2156,7 @@ def _meta(mark_time):
 
 
 def _benign_snapshot(symbol, mark, *, watermark=None):
-    from auto_trade.observe.quality import Observed
+    from auto_trade.market_data.quality import Observed
 
     watermark = watermark or _ADD_NOW + timedelta(seconds=1)
     candle = CandleBar(
@@ -2294,7 +2294,7 @@ def _permission_only_pyramid_scenario():
     """A MOMENTUM scenario with NO fee-covered ADD rung = a permission-only pyramid plan."""
     from types import SimpleNamespace
 
-    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+    from auto_trade.setup.models import ExitPolicy, ExitStyle, ThesisKind
 
     return SimpleNamespace(
         legs=(),
@@ -2332,8 +2332,8 @@ def test_the_latch_is_per_family_so_the_two_add_lanes_cannot_latch_each_other(tm
     A pyramid permission issued on this frame must NOT consume the secondary lane's window (they
     consume different rungs and are justified by different reads), and vice versa.
     """
-    from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
-    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    from auto_trade.position.adds import PYRAMID_LEG_PREFIX
+    from auto_trade.position.secondary import SECONDARY_LEG_PREFIX
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -2359,7 +2359,7 @@ def test_the_secondary_frame_latch_bounds_the_chain_inside_one_window(tmp_path) 
     window is latched the tick passes ``secondary_add_latched=True`` into the pure service and no
     permission is issued at all, whatever new id arrives.
     """
-    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    from auto_trade.position.secondary import SECONDARY_LEG_PREFIX
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -2378,7 +2378,7 @@ def test_the_secondary_frame_latch_bounds_the_chain_inside_one_window(tmp_path) 
 def test_a_frameless_caller_is_never_latched(tmp_path) -> None:
     # The latch is a per-OBSERVATION-WINDOW bound; with no frame identity there is nothing to compare,
     # so it must neither block nor record (the pre-latch callers stay byte-identical).
-    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    from auto_trade.position.secondary import SECONDARY_LEG_PREFIX
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -2398,7 +2398,7 @@ def test_the_production_tick_actually_passes_the_secondary_latch(tmp_path, monke
     This captures the kwargs the REAL tick is called with (the real function still runs), asserts the
     latch is threaded, and asserts it flips once the window is latched.
     """
-    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    from auto_trade.position.secondary import SECONDARY_LEG_PREFIX
     import auto_trade.app.manage_execution as manage_execution_module
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
@@ -2440,8 +2440,8 @@ def test_the_latch_backstop_evicts_only_closed_positions(tmp_path) -> None:
     inactive first, live never (until the unreachable all-live branch).
     """
     from auto_trade.app.manage_execution import _NO_EFFECT_MEMO_CAP
-    from auto_trade.manage.adds import PYRAMID_LEG_PREFIX
-    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    from auto_trade.position.adds import PYRAMID_LEG_PREFIX
+    from auto_trade.position.secondary import SECONDARY_LEG_PREFIX
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -2474,7 +2474,7 @@ def test_the_tick_prunes_latches_of_positions_that_closed(tmp_path) -> None:
     latch would only ever be cleaned while positions exist — i.e. never at the moment its entries
     become stale).
     """
-    from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX
+    from auto_trade.position.secondary import SECONDARY_LEG_PREFIX
 
     assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -2500,7 +2500,7 @@ def test_topology_matches_is_quantity_tolerant_but_id_exact() -> None:
     캡된 partial 재시도의 재무장을 영구 fail-closed 시키지 않게 한다.
     """
     from auto_trade.app.manage_execution import _topology_matches
-    from auto_trade.execute.protection import ProtectionExpectationV1
+    from auto_trade.execution.protection import ProtectionExpectationV1
 
     base = (ProtectionExpectationV1("p1", "c1", 1.0),)
     within = (ProtectionExpectationV1("p1", "c1", 1.0 + 1e-12),)

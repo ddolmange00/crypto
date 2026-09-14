@@ -28,10 +28,10 @@ import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.ports import ReconcileReport
-from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
-from auto_trade.execute.models import OrderKind
-from auto_trade.infra.effect_store import EffectState
-from auto_trade.strategy.models import Side
+from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
+from auto_trade.execution.models import OrderKind
+from auto_trade.storage.effect_store import EffectState
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_add_execution import (
@@ -186,7 +186,7 @@ def test_boot_rearm_restores_orphaned_add_protection_to_ready(tmp_path) -> None:
     assert pipeline._stop_price(orphaned) is not None  # ... but a valid entry STOP remains -> re-armable
 
     # 전제 명시(2026-08-05 gap guard): exit 레인 없는 하네스라 신선 워터마크를 직접 쓴다.
-    from auto_trade.infra.effect_store import position_identity as _pid
+    from auto_trade.storage.effect_store import position_identity as _pid
 
     assembled.effect_store.advance_protective_eval_watermark(
         _pid(before.scenario_id, before.leg_id, before.symbol, before.position_side.value),
@@ -217,7 +217,7 @@ def test_boot_rearm_is_crash_idempotent(tmp_path) -> None:
     # 전제 명시(2026-08-05 gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
     # 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
     # "미소진 hole 없음"(가드 통과) 전제를 라이브와 동일하게 만든다.
-    from auto_trade.infra.effect_store import position_identity as _pid
+    from auto_trade.storage.effect_store import position_identity as _pid
 
     assembled.effect_store.advance_protective_eval_watermark(
         _pid(before.scenario_id, before.leg_id, before.symbol, before.position_side.value),

@@ -11,13 +11,13 @@ from auto_trade.app import entry_service
 from auto_trade.app.entry_service import EntryPreparationAction
 from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.execute.models import OrderKind
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore
+from auto_trade.execution.approval import ApprovalConflict
+from auto_trade.execution.models import OrderKind
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore
 from auto_trade.risk.models import CampaignRiskCapacity, RiskLimits
-from auto_trade.scenario.models import PriceBand
-from auto_trade.strategy.models import Side
+from auto_trade.setup.models import PriceBand
+from auto_trade.strategies.models import Side
 from tests.auto_trade.app.test_entry_service import EffectStoreSpy, _service
 from tests.auto_trade.entry.test_models_idempotency import _scenario
 from tests.auto_trade.risk.test_engine import (

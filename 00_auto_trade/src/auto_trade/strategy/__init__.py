@@ -1,46 +1,11 @@
-"""Strategy evidence, specifications, and evaluation contracts."""
+"""``auto_trade.strategy`` 는 ``auto_trade.strategies`` 로 옮겼다 (R1).
 
-from auto_trade.strategy.confluence import combine_detections
-from auto_trade.strategy.detector import DetectionContext, Detector
-from auto_trade.strategy.evaluator import StrategyEvaluator
-from auto_trade.strategy.models import (
-    AnchorBand,
-    AnchorKind,
-    EvidenceGroup,
-    MicroAnchor,
-    OpinionDisposition,
-    Side,
-    SignalDetection,
-    StrategyOpinion,
-)
-from auto_trade.strategy.registry import StrategyRegistry
-from auto_trade.strategy.spec import (
-    CandleRequirement,
-    FieldValueKind,
-    GapPolicy,
-    StrategyFieldRequirement,
-    StrategySpec,
-    StrategyState,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "AnchorBand",
-    "AnchorKind",
-    "CandleRequirement",
-    "EvidenceGroup",
-    "FieldValueKind",
-    "GapPolicy",
-    "MicroAnchor",
-    "OpinionDisposition",
-    "Side",
-    "SignalDetection",
-    "StrategyEvaluator",
-    "StrategyOpinion",
-    "StrategyRegistry",
-    "StrategySpec",
-    "StrategyFieldRequirement",
-    "StrategyState",
-    "combine_detections",
-    "DetectionContext",
-    "Detector",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.strategies",
+    exclude=('breakout', 'crowding', 'failed_auction', 'mean_reversion', 'trend_resume',),)

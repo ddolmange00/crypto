@@ -62,7 +62,7 @@ from auto_trade.app.flow_reader import FlowObservationConfig, FlowObservationRea
 from auto_trade.app.gamma_pin import GammaPinReader
 from auto_trade.app.reservation_reader import EffectStoreReservationReader
 from auto_trade.app.runtime import RuntimeController
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.source_catalog import BinanceSourceCatalog
 from auto_trade.app.ticks import RuntimeTicks
@@ -78,11 +78,11 @@ from auto_trade.entry.execution_policy import (
     DEFAULT_PASSIVE_MIN_SPREAD_BPS,
 )
 from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
-from auto_trade.infra.candle_history import (
+from auto_trade.storage.candle_history import (
     CandleBackfillRunner,
     SqliteCandleHistoryStore,
 )
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     APP_MANAGE_INTERVAL_KEY,
     APP_SCAN_INTERVAL_KEY,
     ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
@@ -92,69 +92,69 @@ from auto_trade.infra.config import (
     EXECUTION_PASSIVE_MIN_SPREAD_BPS_KEY,
     RuntimeConfig,
 )
-from auto_trade.infra.decision_journal import SqliteDecisionJournal
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.exposure_targets import ExposureTargetsStore
-from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
-from auto_trade.infra.gex_observations import SqliteGexObservationStore
-from auto_trade.infra.macro_observations import SqliteMacroObservationStore
-from auto_trade.infra.kill import (
+from auto_trade.storage.decision_journal import SqliteDecisionJournal
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.exposure_targets import ExposureTargetsStore
+from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
+from auto_trade.storage.gex_observations import SqliteGexObservationStore
+from auto_trade.storage.macro_observations import SqliteMacroObservationStore
+from auto_trade.storage.kill import (
     AuthorityVersionStore,
     KillPolicyTuning,
     derive_add_rate_count,
     derive_entry_rate_count,
 )
-from auto_trade.infra.notify import TelegramNotifier, build_telegram_notifier_from_env
-from auto_trade.infra.telegram_desk import TelegramCommandDesk, build_telegram_desk_from_env
-from auto_trade.infra.observation_snapshots import (
+from auto_trade.storage.notify import TelegramNotifier, build_telegram_notifier_from_env
+from auto_trade.storage.telegram_desk import TelegramCommandDesk, build_telegram_desk_from_env
+from auto_trade.storage.observation_snapshots import (
     ObservationSnapshotConfig,
     SqliteObservationSnapshotStore,
 )
-from auto_trade.infra.ownership import SqliteOwnershipStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.infra.source_availability import SourceAvailabilityStore
-from auto_trade.infra.sqlite_conn import SqliteConnectionPool
-from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
-from auto_trade.learn.calibration import SqliteCalibrationStore
-from auto_trade.learn.excursion_stats import SqlitePositionExcursionStore
-from auto_trade.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
-from auto_trade.learn.counterfactual import SqliteCounterfactualOutcomeStore
-from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
-from auto_trade.learn.ledger import SqliteEventLedger
-from auto_trade.learn.risk_decisions import SqliteRiskDecisionStore
-from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
-from auto_trade.learn.watch_disposition import SqliteWatchDispositionStore
-from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
-from auto_trade.levels.config import LevelConfig
-from auto_trade.manage.signal_flow import SIGNAL_BASELINE_WINDOW_HOURS_KEY
-from auto_trade.manage.adds import AddConfig
-from auto_trade.manage.barrier_facts import ProfitBarrierConfig
-from auto_trade.manage.disqualifiers import DisqualifierConfig
-from auto_trade.manage.charter import CharterBook
-from auto_trade.manage.evidence import ManageEvidenceConfig
-from auto_trade.manage.evaluations import manage_semantic_code_digest
-from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
+from auto_trade.storage.ownership import SqliteOwnershipStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.storage.source_availability import SourceAvailabilityStore
+from auto_trade.storage.sqlite_conn import SqliteConnectionPool
+from auto_trade.storage.passive_measurement_store import SqlitePassiveMeasurementStore
+from auto_trade.research.learn.calibration import SqliteCalibrationStore
+from auto_trade.research.learn.excursion_stats import SqlitePositionExcursionStore
+from auto_trade.research.learn.exit_review import LedgerKillEpisodeReader, SqliteExitReviewStore
+from auto_trade.research.learn.counterfactual import SqliteCounterfactualOutcomeStore
+from auto_trade.research.learn.graduation_proposals import SqliteGraduationProposalStore
+from auto_trade.research.learn.ledger import SqliteEventLedger
+from auto_trade.research.learn.risk_decisions import SqliteRiskDecisionStore
+from auto_trade.research.learn.scan_disposition import SqliteScanDispositionStore
+from auto_trade.research.learn.watch_disposition import SqliteWatchDispositionStore
+from auto_trade.research.learn.capture_completeness import SqliteCaptureCompletenessManifest
+from auto_trade.structure.config import LevelConfig
+from auto_trade.position.signal_flow import SIGNAL_BASELINE_WINDOW_HOURS_KEY
+from auto_trade.position.adds import AddConfig
+from auto_trade.position.barrier_facts import ProfitBarrierConfig
+from auto_trade.position.disqualifiers import DisqualifierConfig
+from auto_trade.position.charter import CharterBook
+from auto_trade.position.evidence import ManageEvidenceConfig
+from auto_trade.position.evaluations import manage_semantic_code_digest
+from auto_trade.position.flow_facts import AdverseFlowConfig, ReversalConfig
 # The giveback cap is deliberately NOT a dial (exposing it would fork the constant), so the charter
 # book reads the module constant itself — the same cross-module private import ``manage/adds.py`` and
 # ``manage/soft_facts.py`` already use for it, i.e. one value with one home.
-from auto_trade.manage.lifecycle import _DEFAULT_GIVEBACK_CAP
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.manage.models import ManageMode
-from auto_trade.manage.playbook import ManagementPlaybook
-from auto_trade.manage.signal_exit import SignalExitConfig
-from auto_trade.manage.soft_facts import SoftFactConfig
-from auto_trade.observe.capture import MARK_FIELD, builder_requirements
-from auto_trade.observe.event_window import EventWindowPublisher
-from auto_trade.observe.latest_context import LatestMarketContextHolder
-from auto_trade.observe.macro_collector import (
+from auto_trade.position.lifecycle import _DEFAULT_GIVEBACK_CAP
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.position.models import ManageMode
+from auto_trade.position.playbook import ManagementPlaybook
+from auto_trade.position.signal_exit import SignalExitConfig
+from auto_trade.position.soft_facts import SoftFactConfig
+from auto_trade.market_data.capture import MARK_FIELD, builder_requirements
+from auto_trade.market_data.event_window import EventWindowPublisher
+from auto_trade.market_data.latest_context import LatestMarketContextHolder
+from auto_trade.market_data.macro_collector import (
     MACRO_OBSERVATIONS_DB_FILENAME,
     MacroContextCollector,
     build_macro_collector,
 )
-from auto_trade.observe.macro_relation import MacroRelationReader
-from auto_trade.observe.market_view import MarketViewHolder
-from auto_trade.observe.models import (
+from auto_trade.market_data.macro_relation import MacroRelationReader
+from auto_trade.market_data.market_view import MarketViewHolder
+from auto_trade.market_data.models import (
     CandleBar, Timeframe, timeframe_seconds, condition_witnesses_from_json,
 )
 from auto_trade.risk.joint_allocation import (
@@ -168,28 +168,28 @@ from auto_trade.risk.joint_allocation import (
     estimate_covariance,
     synchronized_samples,
 )
-from auto_trade.observe.quality import FreshnessPolicy
-from auto_trade.observe.source_fields import mark_max_age_for_scan_cadence
-from auto_trade.observe.risk_score import RiskScoreConfig
-from auto_trade.observe.sources.base import PublicRestTransport
-from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
-from auto_trade.observe.sources.binance_streams import (
+from auto_trade.market_data.quality import FreshnessPolicy
+from auto_trade.market_data.source_fields import mark_max_age_for_scan_cadence
+from auto_trade.market_data.risk_score import RiskScoreConfig
+from auto_trade.market_data.sources.base import PublicRestTransport
+from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource
+from auto_trade.market_data.sources.binance_streams import (
     MarketStreamCache,
     MarketStreamCollector,
     StreamBackedPublicSource,
 )
-from auto_trade.observe.sources.binance_ws import ForceOrderCollector
-from auto_trade.observe.sources.exchange_clock import ExchangeClock
-from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
+from auto_trade.market_data.sources.binance_ws import ForceOrderCollector
+from auto_trade.market_data.sources.exchange_clock import ExchangeClock
+from auto_trade.market_data.sources.urllib_transport import UrllibPublicRestTransport
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import SqlitePortfolioSnapshotStore
 from auto_trade.risk.economic_geometry import (
     DEFAULT_RECLAIM_REGION_SPAN_MULT,
     EntryGeometryPolicy,
 )
-from auto_trade.scenario.geometry_primitives.ladder import LadderPolicy
-from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.setup.geometry_primitives.ladder import LadderPolicy
+from auto_trade.setup.geometry_primitives.structural_target import StructuralTargetPolicy
+from auto_trade.strategies.spec import StrategyState
 
 # Conservative all-in-one correlation cluster (see module docstring): every configured symbol
 # shares this cluster, so the cluster-heat cap governs the WHOLE portfolio (the tightest, safe
@@ -1610,7 +1610,7 @@ def build_runtime(
         # fresh current book and allocation at its actual knowledge clock.
         return exposure_targets_store.recover_latest()
 
-    from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal
+    from auto_trade.storage.trade_campaign_ledger import CampaignManagementJournal
 
     manage_pipeline = ManageExecutionPipeline(
         allocation_binding_reader=allocation_binding_holder.latest,

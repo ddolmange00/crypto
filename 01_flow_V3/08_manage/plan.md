@@ -3,7 +3,7 @@ type: implementation-plan
 status: active
 updated: 2026-07-26
 component: 08_manage
-code_target: 00_auto_trade/src/auto_trade/manage/
+code_target: 00_auto_trade/src/auto_trade/position/
 ---
 
 # 08_manage 세부 구현계획
@@ -11,7 +11,7 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 ## 1. 파일 구조
 
 ```text
-00_auto_trade/src/auto_trade/manage/
+00_auto_trade/src/auto_trade/position/
   __init__.py
   models.py          21 situations, lifecycle, action, proposal, decision
   classifier.py      hard/soft concurrent fact extraction
@@ -102,7 +102,7 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 ## 3. 기존 파일 수정·삭제
 
 > **역사 이관 기준(비활성):** 아래 `trade/` 경로는 V3 설계 당시 migration source다. V2 코드는
-> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/manage/`
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/position/`
 > 및 app/risk/effect의 명시된 소비 경계다.
 
 1. `trade/manage/lifecycle_state.py`: pure classification을 V3 lifecycle로 이식 후 env fallback 제거.
@@ -272,20 +272,20 @@ code_target: 00_auto_trade/src/auto_trade/manage/
 - [ ] final plan은 기존 lane에만 재주입한다. ADD는 06→07, reduce/protect는 기존 protective lane이며
   proposal 전용 주문경로를 만들지 않는다. 외부 LLM 제품 결정은 2026-07-26 승인됐지만 provider
   credential·`.env`·runtime 활성은 별도 명시 승인 대상이다.
-- [ ] 테스트 파일=`tests/auto_trade/manage/test_llm_clamp.py`, `test_llm_proposal_outbox.py`,
+- [ ] 테스트 파일=`tests/auto_trade/position/test_llm_clamp.py`, `test_llm_proposal_outbox.py`,
   `tests/auto_trade/app/test_manage_llm_routing.py`; parser/fallback/restart/idempotency/06 deny/P0-P1 불변을 포함한다.
 - [-] legacy migration/delete — V2 `5dbc104` purge로 종료; Phase 5는 stale 문서 참조 정리만 소유
 
 ## 5. 검증
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/manage
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/position
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q \
-  tests/auto_trade/manage tests/auto_trade/risk tests/auto_trade/execute
+  tests/auto_trade/position tests/auto_trade/risk tests/auto_trade/execution
 python3 -m compileall -q 00_auto_trade/src/auto_trade
-rg -n 'submit_order|Broker|REVERSE|risk_submit' 00_auto_trade/src/auto_trade/manage
+rg -n 'submit_order|Broker|REVERSE|risk_submit' 00_auto_trade/src/auto_trade/position
 python3 scripts/diagnostics/safety_invariant_check.py --paths \
-  00_auto_trade/src/auto_trade/manage 00_auto_trade/src/auto_trade/execute
+  00_auto_trade/src/auto_trade/position 00_auto_trade/src/auto_trade/execution
 ```
 
 ## 3-part 설계 반영 (2026-07-17 — 기존구현 검토+payoff 보완, lead 실코드 재검증)
@@ -295,7 +295,7 @@ python3 scripts/diagnostics/safety_invariant_check.py --paths \
 ### MF1 — 기존구현 봉합 (findings 실증)
 - [ ] S2-3: `ClampedManagementProposal.__post_init__` 신설 — TIGHTEN_STOP+stop_price=None 거부(`llm.py:83-91`·`_fallback:106-118`이 action 무관 None 고정).
 - [ ] **S3-1(payoff 급소)**: LLM escalate(위험↓) 무조건 통과(`llm.py:161-168`) → P4 HOLD runner를 LLM 단일 환각 호출로 FULL_EXIT 가능. → escalation 게이트(evidence 코러보레이션 or 동일 priority 밴드 제한). "winner 크게"에 정면 역행하는 지점.
-- [x] SSOT 통일: 중복 소멸 — 둘 다 `from auto_trade.manage.models import ACTION_RISK_ORDER`(priority.py:10·llm.py:12), 로컬 사본 0건 (42c 해소, 실물감사 2026-08-01)
+- [x] SSOT 통일: 중복 소멸 — 둘 다 `from auto_trade.position.models import ACTION_RISK_ORDER`(priority.py:10·llm.py:12), 로컬 사본 0건 (42c 해소, 실물감사 2026-08-01)
 - [x] CANCEL_RESTING orphan: `SCALE_IN_INVALIDATED` 생산 → companion intent → planned-rung durable 은퇴를 42j-b에서 배선·회귀 잠금.
 - [x] Goal §3 "OR" 액션 붕괴 — `_PolicyEntry.conviction_action` seam이 X_OR_Y 5종 전부 표현(enum 신설 0) + `test_conflict_matrix.py` (실물감사 2026-08-01)
 - [x] SCENARIO_EXPIRED→무조건 FULL_EXIT — 해소: base FULL_EXIT+conviction_action=TIGHTEN_STOP+이익 게이트(`priority.py:73-77,354`). ※완화 대체가 PARTIAL_EXIT 아닌 TIGHTEN_STOP인 것은 라이브 nibble 사고 후 의도 변경(실물감사 2026-08-01)
@@ -404,7 +404,7 @@ hard invalidation 우선·zone+confirmed add 공존·legacy TP 회귀·전체 co
 > 현재 source에서 `ManageDecision→DownstreamRoute`가 증가/감소를 나누고, ADD는
 > `app/manage_execution.py:6413`의 기존 승인 경로를 통과한다. 대체 execution 경로는 없다.
 
-**Files:** `00_auto_trade/src/auto_trade/manage/models.py:89/113/258`, `manage/lifecycle.py:42`,
+**Files:** `00_auto_trade/src/auto_trade/position/models.py:89/113/258`, `manage/lifecycle.py:42`,
 `manage/outlook.py`, `manage/adds.py`, `manage/journal.py:492`, `app/manage_execution.py:3218`,
 `risk/management.py`, `scenario/arbiter.py:190`, `infra/effect_store.py`.
 저장/가시성·보호·cash를 바꾸는 부분은 DX04/DX05 오너와 lead가 순차 통합한다.
@@ -491,7 +491,7 @@ position별 관리 loop 밖에서 캠페인/decision revision당 한 번 호출�
   [통합 출력](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/verification/campaign_origin_lead_combined.txt) ·
   [검수](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_desired_refute.md).
 
-- [x] 1. `tests/auto_trade/manage/test_campaign_controller.py`의 상태×사건·동일 입력·Q/I/R·취소·unknown·P0/P1·P2/P3·좌표 반례155건과 기존 관리 전체 **1939 passed in 5.62s**. [실행/역할 검수](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_campaign_results.md).
+- [x] 1. `tests/auto_trade/position/test_campaign_controller.py`의 상태×사건·동일 입력·Q/I/R·취소·unknown·P0/P1·P2/P3·좌표 반례155건과 기존 관리 전체 **1939 passed in 5.62s**. [실행/역할 검수](../../pipeline/results/session_20260911_desk_exposure_execution_bundle/manage_campaign_results.md).
 - [~] 2. DX04 ledger에서 view를 만들고 DX05 캠페인/부모 target과 I/R·취소 상태를 소비한다.
   실행 생애는 실제 주문/체결 결과, 근거 무효화·TTL 전이는 저장된 시점 사건으로 각각 전이시킨다.
 - [~] 3. deadband·hysteresis의 이전 상태·채택 원인·policy version을 기존 decision journal에 보존한다.
@@ -523,7 +523,7 @@ assert propose_campaign_actions(updated_view_at_target, target) == ()
 ```
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/manage tests/auto_trade/risk/test_management_intent.py tests/auto_trade/risk/test_engine.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/infra/test_manage_pending_restart.py tests/auto_trade/app/test_boot_reconcile_i5.py tests/auto_trade/app/test_manage_cash_path.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/position tests/auto_trade/risk/test_management_intent.py tests/auto_trade/risk/test_engine.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/storage/test_manage_pending_restart.py tests/auto_trade/app/test_boot_reconcile_i5.py tests/auto_trade/app/test_manage_cash_path.py
 ```
 Expected: 동일 입력/재시작 결정 동일, 반대 포지션 예외는 검증된 hedge relation에만 한정,
 계좌 cash/qty·gross/margin·보호 수량 대사. 수익 개선은 DX08에서 별도 검증한다.

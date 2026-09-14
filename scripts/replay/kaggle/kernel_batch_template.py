@@ -31,9 +31,9 @@ sys.path.insert(0, str(WORK / "src"))
 
 from datetime import datetime, timezone  # noqa: E402
 
-from auto_trade.learn.acceptance import AcceptanceSpec  # noqa: E402
-from auto_trade.learn.trials import Campaign, SqliteTrialLedger  # noqa: E402
-from auto_trade.replay.batch import run_batch  # noqa: E402
+from auto_trade.research.learn.acceptance import AcceptanceSpec  # noqa: E402
+from auto_trade.research.learn.trials import Campaign, SqliteTrialLedger  # noqa: E402
+from auto_trade.research.replay.batch import run_batch  # noqa: E402
 
 dataset_dir = next((WORK / "datasets").iterdir())
 chunk = "{{CHUNK}}".split(",")

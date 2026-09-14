@@ -27,10 +27,10 @@ from auto_trade.risk.models import (
     ReservationState,
     VenueBracket,
 )
-from auto_trade.scenario.edge import EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
-from auto_trade.scenario.models import LegRole, PriceBand
-from auto_trade.strategy.models import Side
+from auto_trade.setup.edge import EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility, FeasibilityQuality
+from auto_trade.setup.models import LegRole, PriceBand
+from auto_trade.strategies.models import Side
 from tests.auto_trade.entry.test_models_idempotency import _cell_key, _evidence, _scenario
 
 

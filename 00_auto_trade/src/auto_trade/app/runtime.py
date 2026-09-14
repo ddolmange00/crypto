@@ -16,7 +16,7 @@ from auto_trade.app.types import (
     RuntimePhase,
     TickContext,
 )
-from auto_trade.infra.config import APP_SCAN_TIMEOUT_KEY, RuntimeConfig
+from auto_trade.storage.config import APP_SCAN_TIMEOUT_KEY, RuntimeConfig
 
 
 class RuntimeCleanupError(RuntimeError):

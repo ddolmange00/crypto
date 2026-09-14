@@ -5,21 +5,21 @@ import json
 
 import pytest
 
-from auto_trade.learn.exit_review import SqliteExitReviewStore, read_reviews_with_cash_capture
-from auto_trade.observe.models import FundingScheduleFact, OrderBookSnapshot, BookLevel
+from auto_trade.research.learn.exit_review import SqliteExitReviewStore, read_reviews_with_cash_capture
+from auto_trade.market_data.models import FundingScheduleFact, OrderBookSnapshot, BookLevel
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_execution import _manage_pipeline, _mark_snapshot, _WATERMARK
 
 
 def _observed_source(symbol, *, streamed, historical, received_at, quantity=100):
-    from auto_trade.observe.sources.binance_rest import BinancePublicRestSource, DEPTH_PATH
-    from auto_trade.observe.sources.binance_streams import MarketStreamCache, StreamBackedPublicSource
-    from auto_trade.replay.clock import VirtualClock
-    from auto_trade.replay.transport import (
+    from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource, DEPTH_PATH
+    from auto_trade.market_data.sources.binance_streams import MarketStreamCache, StreamBackedPublicSource
+    from auto_trade.research.replay.clock import VirtualClock
+    from auto_trade.research.replay.transport import (
         CAPTURED_DEPTH_SERIES, CapturedDepthSnapshot, HistoricalTransport, SeriesKey,
         captured_depth_content_digest,
     )
-    from tests.auto_trade.observe.test_binance_rest import RecordingTransport, _response
+    from tests.auto_trade.market_data.test_binance_rest import RecordingTransport, _response
 
     payload = {"lastUpdateId": 731, "bids": [["65000", str(quantity)]],
                "asks": [["65001", str(quantity)]]}
@@ -101,8 +101,8 @@ def test_wired_capture_manifest_still_writes_the_cash_row_on_a_manage_tick(
     """
     import sqlite3
 
-    from auto_trade.infra.capture_receipts import CapturePlane
-    from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
+    from auto_trade.storage.capture_receipts import CapturePlane
+    from auto_trade.research.learn.capture_completeness import SqliteCaptureCompletenessManifest
 
     assembled, intent, _, _ = _open_bracketed_position(tmp_path)
     capture_path = tmp_path / "cash-capture.sqlite3"
@@ -171,7 +171,7 @@ def test_hold_does_not_fetch_or_project_unavailable_books_onto_current_economics
 def test_retained_historical_book_must_cover_the_slot_and_full_liquidation_quantity(
     tmp_path, monkeypatch, fault, reason,
 ):
-    from auto_trade.learn.attribution import derive_cash_path_capture
+    from auto_trade.research.learn.attribution import derive_cash_path_capture
 
     assembled, intent, _, _ = _open_bracketed_position(tmp_path)
     pipeline = _manage_pipeline(assembled)

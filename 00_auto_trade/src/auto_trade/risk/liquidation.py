@@ -6,7 +6,7 @@ import math
 
 from auto_trade.risk.models import VenueBracket
 from auto_trade.risk.units import RiskGeometry
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 def projected_liquidation_price(

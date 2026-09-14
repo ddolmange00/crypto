@@ -17,10 +17,10 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from auto_trade.app.scan import ScanPipeline, _summarize_bar_flow, _summarize_levels
+from auto_trade.app.loops.scan_loop import ScanPipeline, _summarize_bar_flow, _summarize_levels
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.levels.models import (
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.structure.models import (
     Level,
     LevelBook,
     LevelBookQuality,
@@ -30,19 +30,19 @@ from auto_trade.levels.models import (
     LevelRole,
     near_level_summary,
 )
-from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
-from auto_trade.observe.builder import build_symbol_snapshot
-from auto_trade.observe.health import FieldRequirement
-from auto_trade.observe.indicators import bar_flow_lookback
-from auto_trade.observe.models import (
+from auto_trade.storage.observation_snapshots import SqliteObservationSnapshotStore
+from auto_trade.market_data.builder import build_symbol_snapshot
+from auto_trade.market_data.health import FieldRequirement
+from auto_trade.market_data.indicators import bar_flow_lookback
+from auto_trade.market_data.models import (
     CandleBar,
     MarketConditionSet,
     MarketRegime,
     Timeframe,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
-from auto_trade.observe.sources.binance_rest import BinancePublicRestSource, PREMIUM_INDEX_PATH
-from tests.auto_trade.manage.test_payoff import _book
+from auto_trade.market_data.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource, PREMIUM_INDEX_PATH
+from tests.auto_trade.position.test_payoff import _book
 from tests.auto_trade.scan_fixtures import (
     BASE,
     BASE_PRICE,
@@ -53,7 +53,7 @@ from tests.auto_trade.scan_fixtures import (
 )
 
 
-#: 근거리 파티션 픽스처의 워터마크 — ``tests/auto_trade/manage/test_payoff`` 의 ``_book`` 과 같은
+#: 근거리 파티션 픽스처의 워터마크 — ``tests/auto_trade/position/test_payoff`` 의 ``_book`` 과 같은
 #: 시각을 쓰면 두 픽스처가 한 파일에서 섞일 때 provenance 불변식이 함께 움직인다.
 NEAR_WM = datetime(2026, 7, 1, 5, 0, tzinfo=timezone.utc)
 
@@ -99,8 +99,8 @@ def test_scan_records_observation_summary(tmp_path) -> None:
 
 def test_scan_publishes_same_market_evidence_to_registry_thesis_and_durable_history(tmp_path):
     from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
-    from auto_trade.observe.quality import FreshnessPolicy
-    from auto_trade.infra.scenario_store import SqliteScenarioStore
+    from auto_trade.market_data.quality import FreshnessPolicy
+    from auto_trade.storage.scenario_store import SqliteScenarioStore
     obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3", knowledge_clock=lambda: BASE)
     scenarios = SqliteScenarioStore(tmp_path / "scenario.sqlite3", knowledge_clock=lambda: BASE)
     registry = CoherentSnapshotRegistry(FreshnessPolicy(90., 90.))
@@ -131,9 +131,9 @@ def test_scan_publishes_same_market_evidence_to_registry_thesis_and_durable_hist
 
 
 def test_scan_keeps_same_watermark_condition_revisions_and_their_witnesses(tmp_path):
-    from auto_trade.observe.models import condition_witnesses_from_json
-    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
-    from auto_trade.observe.quality import ReceptionStatus
+    from auto_trade.market_data.models import condition_witnesses_from_json
+    from auto_trade.market_data.sources.binance_ws import ForceOrderCollector
+    from auto_trade.market_data.quality import ReceptionStatus
 
     store = SqliteObservationSnapshotStore(tmp_path / "observations.sqlite3", knowledge_clock=lambda: BASE)
     collector = ForceOrderCollector(("BTCUSDT",))
@@ -214,7 +214,7 @@ def test_obi_census_survives_a_downstream_level_builder_failure(tmp_path, monkey
     def fail_levels(*_args, **_kwargs):
         raise RuntimeError("level fault")
 
-    monkeypatch.setattr("auto_trade.app.scan.build_level_book", fail_levels)
+    monkeypatch.setattr("auto_trade.app.loops.scan_loop.build_level_book", fail_levels)
     store = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
 
     report = asyncio.run(_pipeline(store).run_scan(_tick()))
@@ -546,8 +546,8 @@ def test_scan_records_the_range_vol_summary_per_timeframe(tmp_path) -> None:
 
 def test_the_builder_attaches_kinetics_outside_the_frame_fingerprint() -> None:
     """A derived block must not re-key the frame: it is a pure function of already-hashed inputs."""
-    from auto_trade.observe.capture import build_symbol_frame
-    from auto_trade.observe.kinetics import KINETICS_HORIZON_SECONDS
+    from auto_trade.market_data.capture import build_symbol_frame
+    from auto_trade.market_data.kinetics import KINETICS_HORIZON_SECONDS
     from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
 
     plain = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
@@ -583,7 +583,7 @@ def test_the_builder_attaches_kinetics_outside_the_frame_fingerprint() -> None:
 
 
 def test_a_failing_history_reader_costs_the_frame_its_rates_not_its_mark(caplog) -> None:
-    from auto_trade.observe.capture import build_symbol_frame
+    from auto_trade.market_data.capture import build_symbol_frame
     from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
 
     def _explode(symbol, decision_at):
@@ -608,8 +608,8 @@ def test_a_failing_history_reader_costs_the_frame_its_rates_not_its_mark(caplog)
 
 
 def test_scan_persists_the_kinetics_summary_per_timeframe(tmp_path) -> None:
-    from auto_trade.observe.kinetics import KINETICS_HORIZON_SECONDS, KINETICS_Z_WINDOW_SECONDS
-    from auto_trade.observe.models import KINETICS_SERIES, KineticsFacts, Timeframe as TF
+    from auto_trade.market_data.kinetics import KINETICS_HORIZON_SECONDS, KINETICS_Z_WINDOW_SECONDS
+    from auto_trade.market_data.models import KINETICS_SERIES, KineticsFacts, Timeframe as TF
 
     store = SqliteObservationSnapshotStore(tmp_path / "obs_snap.sqlite3")
     asyncio.run(_pipeline(store).run_scan(_tick()))
@@ -638,9 +638,9 @@ def test_the_persisted_kinetics_block_names_what_history_it_lacked(tmp_path) -> 
 
 
 def test_scan_records_liquidation_prints_to_the_durable_plane(tmp_path) -> None:
-    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-    from auto_trade.observe.sources import binance_ws
-    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+    from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+    from auto_trade.market_data.sources import binance_ws
+    from auto_trade.market_data.sources.binance_ws import ForceOrderCollector
 
     class ReceiptClock(datetime):
         @classmethod
@@ -689,7 +689,7 @@ def test_scan_records_liquidation_prints_to_the_durable_plane(tmp_path) -> None:
 
 
 def test_a_broken_print_writer_never_aborts_the_scan(tmp_path, caplog) -> None:
-    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
+    from auto_trade.storage.flow_observations import SqliteFlowObservationStore
 
     class _Exploding(SqliteFlowObservationStore):
         def record_liquidation_prints(self, prints, *, available_at):  # noqa: D102
@@ -728,7 +728,7 @@ def test_the_kinetics_level_agrees_with_the_frames_own_fields() -> None:
     tick's funding field — two numbers for one frame, which is the exact latent-coupling defect a
     derived organ must not introduce.
     """
-    from auto_trade.observe.capture import build_symbol_frame
+    from auto_trade.market_data.capture import build_symbol_frame
     from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
 
     snapshot = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
@@ -748,7 +748,7 @@ def test_the_kinetics_level_agrees_with_the_frames_own_fields() -> None:
 
 def test_a_history_point_the_frame_repeats_is_not_counted_twice() -> None:
     """A durable row and the live field can describe the SAME source bucket — that is one sample."""
-    from auto_trade.observe.capture import build_symbol_frame
+    from auto_trade.market_data.capture import build_symbol_frame
     from tests.auto_trade.scan_fixtures import SCAN_FETCH_LIMITS
 
     probe = build_symbol_frame(fake_source(), "BTCUSDT", clock=clock,
@@ -773,9 +773,9 @@ def test_the_kinetics_history_read_is_point_in_time_and_budget_bounded(tmp_path)
     The reader asks for the capped window instead and the organ reports the shortfall — a smaller
     number is fine, a hidden one is not.
     """
-    from auto_trade.app.scan import _KINETICS_HISTORY_MAX_WINDOW_SECONDS
-    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-    from auto_trade.observe.kinetics import KINETICS_Z_WINDOW_SECONDS
+    from auto_trade.app.loops.scan_loop import _KINETICS_HISTORY_MAX_WINDOW_SECONDS
+    from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+    from auto_trade.market_data.kinetics import KINETICS_Z_WINDOW_SECONDS
 
     flow_path = tmp_path / "flow.sqlite3"
     flow = SqliteFlowObservationStore(flow_path)
@@ -883,10 +883,10 @@ def test_a_reducer_fault_defers_the_write_instead_of_persisting_a_half_closed_se
     from dataclasses import replace as _replace
     from datetime import timedelta as _timedelta
 
-    from auto_trade.infra.scenario_store import SqliteScenarioStore
-    from auto_trade.scenario.materializer import build_hypothesis_set
-    from auto_trade.scenario.weights import update_hypothesis_weights
-    from tests.auto_trade.scenario.test_hypothesis_set import NOW, market, opinions
+    from auto_trade.storage.scenario_store import SqliteScenarioStore
+    from auto_trade.setup.materializer import build_hypothesis_set
+    from auto_trade.setup.weights import update_hypothesis_weights
+    from tests.auto_trade.setup.test_hypothesis_set import NOW, market, opinions
 
     obs_path, scenario_path = tmp_path / "obs.db", tmp_path / "runtime.db"
     clock_at = [NOW]
@@ -904,7 +904,7 @@ def test_a_reducer_fault_defers_the_write_instead_of_persisting_a_half_closed_se
     def broken(*args, **kwargs):
         raise RuntimeError("reducer fault")
 
-    monkeypatch.setattr("auto_trade.app.scan.reduce_terminal_hypotheses", broken)
+    monkeypatch.setattr("auto_trade.app.loops.scan_loop.reduce_terminal_hypotheses", broken)
     pipeline = ScanPipeline(
         source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
         clock=lambda: (clock_at[0], 1.0), monotonic=lambda: 1.0,
@@ -938,10 +938,10 @@ def test_outage_ttl_closes_a_hypothesis_with_the_full_u6_contract(tmp_path, monk
     from dataclasses import replace as _replace
     from datetime import timedelta as _timedelta
 
-    from auto_trade.infra.scenario_store import SqliteScenarioStore
-    from auto_trade.scenario.materializer import build_hypothesis_set
-    from auto_trade.scenario.weights import update_hypothesis_weights
-    from tests.auto_trade.scenario.test_hypothesis_set import NOW, market, opinions
+    from auto_trade.storage.scenario_store import SqliteScenarioStore
+    from auto_trade.setup.materializer import build_hypothesis_set
+    from auto_trade.setup.weights import update_hypothesis_weights
+    from tests.auto_trade.setup.test_hypothesis_set import NOW, market, opinions
 
     obs_path, scenario_path = tmp_path / "obs.db", tmp_path / "runtime.db"
     clock_at = [NOW]
@@ -967,7 +967,7 @@ def test_outage_ttl_closes_a_hypothesis_with_the_full_u6_contract(tmp_path, monk
     def offline(*args, **kwargs):
         raise RuntimeError("fixture source offline")
 
-    monkeypatch.setattr("auto_trade.app.scan.build_symbol_frame", offline)
+    monkeypatch.setattr("auto_trade.app.loops.scan_loop.build_symbol_frame", offline)
     pipeline = ScanPipeline(
         source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
         clock=lambda: (clock_at[0], 1.0), monotonic=lambda: 1.0,
@@ -1011,8 +1011,8 @@ class _FlakyFlowStore:
 
 
 def _print_pipeline(tmp_path, *, failures: int):
-    from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-    from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+    from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+    from auto_trade.market_data.sources.binance_ws import ForceOrderCollector
 
     flow = _FlakyFlowStore(SqliteFlowObservationStore(tmp_path / "flow.sqlite3"), failures)
     obs = SqliteObservationSnapshotStore(tmp_path / "obs.sqlite3")
@@ -1028,7 +1028,7 @@ def _print_pipeline(tmp_path, *, failures: int):
 
 
 def _ingest_force_order(collector, *, offset_seconds: int, quantity: str = "2") -> None:
-    from auto_trade.observe.sources import binance_ws
+    from auto_trade.market_data.sources import binance_ws
 
     class ReceiptClock(datetime):
         @classmethod
@@ -1093,7 +1093,7 @@ def test_a_successful_write_releases_exactly_what_it_stored(tmp_path) -> None:
 
 def test_dropped_prints_reach_an_operational_log_line(tmp_path, caplog) -> None:
     """A3 #5b: the overflow counter had no consumer outside tests — a silent evidence loss."""
-    from auto_trade.observe.sources import binance_ws
+    from auto_trade.market_data.sources import binance_ws
 
     pipeline, collector, flow, obs = _print_pipeline(tmp_path, failures=0)
     limit = binance_ws._PENDING_PRINT_LIMIT

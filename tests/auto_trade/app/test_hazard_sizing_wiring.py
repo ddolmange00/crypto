@@ -19,8 +19,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.observe.event_window import EventSchedulePublication
-from auto_trade.observe.macro_calendar import EventKind, MacroEvent
+from auto_trade.market_data.event_window import EventSchedulePublication
+from auto_trade.market_data.macro_calendar import EventKind, MacroEvent
 
 from tests.auto_trade.app.test_bootstrap_runtime import _build
 
@@ -102,7 +102,7 @@ def test_range_vol_percentile_actually_shrinks_entry_size(tmp_path):
     축 부재(None/스냅샷 없음/기권)는 무보정이어야 한다 — 부재를 '측정된 중립'으로 취급하면
     관측이 죽었을 때 조용히 풀사이즈로 돌아가는 게 아니라, 원래부터 풀사이즈가 정답이다.
     """
-    from auto_trade.observe.models import RangeVolFacts, Timeframe
+    from auto_trade.market_data.models import RangeVolFacts, Timeframe
 
     assembled = _build(tmp_path)
     entry = assembled.ticks._entry_pipeline
@@ -156,7 +156,7 @@ def test_range_vol_axis_policy_curve_and_abstention():
 
 def test_range_vol_axis_survives_a_missing_macro_holder(tmp_path):
     """축 독립성(2026-08-04 codex·grok 합치): 매크로 홀더 부재가 4번째 축을 침묵시키면 안 된다."""
-    from auto_trade.observe.models import RangeVolFacts, Timeframe
+    from auto_trade.market_data.models import RangeVolFacts, Timeframe
 
     assembled = _build(tmp_path)
     entry = assembled.ticks._entry_pipeline
@@ -237,7 +237,7 @@ def test_bootstrap_resolves_the_quarter_cooloff_dial_and_the_override_seam(tmp_p
     """조립 계약: ①다이얼이 RuntimeTicks 까지 실제로 흐른다 ②명시 override(0.0 — 다이얼이
     표현 못 하는 봉정렬 하네스 seam)가 다이얼보다 우선한다. (같은 뮤테이션 유실 사고에서
     bootstrap 주입이 지워졌었다 — 워킹트리에서 발견·복구.)"""
-    from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+    from auto_trade.storage.config import RuntimeConfig, RuntimeMode
 
     config = RuntimeConfig(
         mode=RuntimeMode.SHADOW,
@@ -255,7 +255,7 @@ def test_bootstrap_resolves_the_quarter_cooloff_dial_and_the_override_seam(tmp_p
 def test_tuning_key_constant_is_registered_mirror_lock():
     """키 문자열 3곳(상수·config 등록·example) 중 상수↔등록의 표류를 잠근다."""
     from auto_trade.entry.watcher import ENTRY_QUARTER_COOLOFF_SECONDS_KEY
-    from auto_trade.infra.config import NUMERIC_TUNING_KEYS
+    from auto_trade.storage.config import NUMERIC_TUNING_KEYS
 
     assert ENTRY_QUARTER_COOLOFF_SECONDS_KEY in NUMERIC_TUNING_KEYS
 
@@ -266,13 +266,13 @@ def test_worst_case_four_axis_composite_is_exactly_one_sixteenth():
     있고, 5번째 축을 얹으려는 세션은 이 테스트가 먼저 멈춰 세운다."""
     from datetime import datetime, timezone
 
-    from auto_trade.observe.event_window import (
+    from auto_trade.market_data.event_window import (
         EventWindow,
         EventWindowFact,
         EventWindowSourceStatus,
     )
-    from auto_trade.observe.macro_calendar import EventKind
-    from auto_trade.observe.news_severity import NewsSeverity
+    from auto_trade.market_data.macro_calendar import EventKind
+    from auto_trade.market_data.news_severity import NewsSeverity
     from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
 
     now = datetime.now(timezone.utc)
@@ -307,7 +307,7 @@ def test_bootstrap_resolves_the_band_drift_hold_dial(tmp_path):
     미지정이면 consumer 기본값(3)이 그대로 산다. 생산자(등록 키)만 만들고 소비자를 배선하지
     않으면 다이얼은 조용한 no-op 이 된다(§3-O)."""
     from auto_trade.app.entry_execution import DEFAULT_BAND_DRIFT_MAX_HOLDS
-    from auto_trade.infra.config import (
+    from auto_trade.storage.config import (
         ENTRY_BAND_DRIFT_MAX_HOLDS_KEY,
         NUMERIC_TUNING_BOUNDS,
         NUMERIC_TUNING_KEYS,

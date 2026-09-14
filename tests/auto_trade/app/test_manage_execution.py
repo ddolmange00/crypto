@@ -24,27 +24,27 @@ import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.manage_execution import ManageExecutionPipeline, _favorable_r
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import OrderKind
-from auto_trade.learn.events import build_event
-from auto_trade.learn.ledger import EventConflict
-from auto_trade.levels.models import LevelBookQuality
-from auto_trade.manage.conviction import Conviction
-from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
-from auto_trade.manage.intent import DUST_RESIDUAL_FRACTION
-from auto_trade.manage.payoff import PayoffConfig, runner_trail_stop
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.observe.health import DataHealth, DataHealthState
-from auto_trade.observe.models import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.models import OrderKind
+from auto_trade.research.learn.events import build_event
+from auto_trade.research.learn.ledger import EventConflict
+from auto_trade.structure.models import LevelBookQuality
+from auto_trade.position.conviction import Conviction
+from auto_trade.position.evidence import MANAGE_CANDLE_WINDOW_BARS
+from auto_trade.position.intent import DUST_RESIDUAL_FRACTION
+from auto_trade.position.payoff import PayoffConfig, runner_trail_stop
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.market_data.health import DataHealth, DataHealthState
+from auto_trade.market_data.models import (
     CandleBar,
     MarketConditionSet,
     MarketRegime,
     SymbolSnapshot,
     Timeframe,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.market_data.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.risk.models import RiskLimits
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_exit_execution import (
     _EXIT_NOW,
@@ -166,7 +166,7 @@ class _AdverseFlow:
     """
 
     def read(self, symbol, as_of):
-        from auto_trade.manage.flow_facts import FlowReads
+        from auto_trade.position.flow_facts import FlowReads
 
         return FlowReads(
             oi_delta_z=-3.0,
@@ -181,9 +181,9 @@ def _open_protective_count(assembled) -> int:
 
 
 def _macro_context_at(resolved_at):
-    from auto_trade.observe.macro_calendar import resolve_event_context
-    from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
-    from auto_trade.observe.us_session import MacroFreshness, UsSessionState
+    from auto_trade.market_data.macro_calendar import resolve_event_context
+    from auto_trade.market_data.market_context import MacroField, MarketContext, UsMarketContext
+    from auto_trade.market_data.us_session import MacroFreshness, UsSessionState
 
     field = MacroField(
         name="SPY", kind="etf", value=100.0, event_time=resolved_at,
@@ -203,7 +203,7 @@ def test_manage_reads_the_published_macro_context_pit_and_staleness_guarded(tmp_
     # future-dated or ancient publish is refused.
     from datetime import timedelta
 
-    from auto_trade.observe.latest_context import LatestMarketContextHolder
+    from auto_trade.market_data.latest_context import LatestMarketContextHolder
 
     assembled, *_ = _open_bracketed_position(tmp_path)
     holder = LatestMarketContextHolder()
@@ -241,7 +241,7 @@ def test_manage_reads_the_published_macro_context_pit_and_staleness_guarded(tmp_
 def _stored_with_add_leg(state):
     from types import SimpleNamespace
 
-    from auto_trade.scenario.models import LegRole, LegSpec, PriceBand, TriggerSpec
+    from auto_trade.setup.models import LegRole, LegSpec, PriceBand, TriggerSpec
 
     add_spec = LegSpec(
         leg_id="add-1",
@@ -347,7 +347,7 @@ def test_planned_add_leg_synthesizes_a_pyramid_permission_for_momentum_continuat
     # #1-body 불타기 부활: a MOMENTUM/CONTINUATION scenario with NO fee-covered ladder rung still yields
     # a PERMISSION-ONLY plan (band None, synthetic pyramid leg_id) so the winner can PYRAMID off its own
     # dynamic band. MEAN_REVERSION (adverse late-chase) and a policy-less scenario yield NO plan.
-    from auto_trade.scenario.models import ThesisKind
+    from auto_trade.setup.models import ThesisKind
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -371,8 +371,8 @@ def test_planned_add_leg_stops_at_the_turtle_unit_cap_but_never_caps_a_ladder(tm
     # the DURABLE consumed-rung set — so the 4th pyramid is refused. A LADDER rung is a scenario-planned
     # leg and is NOT subject to that cap (it stays available with the pyramid budget fully spent).
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.manage.adds import AddConfig, pyramid_permission
-    from auto_trade.scenario.models import ThesisKind
+    from auto_trade.position.adds import AddConfig, pyramid_permission
+    from auto_trade.setup.models import ThesisKind
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -401,7 +401,7 @@ def test_pyramid_permission_is_latched_to_one_issue_per_frame(tmp_path) -> None:
     # PYR-1 S2-2 (safety lens): a frozen frame (same coherent watermark for ~30s of ticks) must not
     # issue a CHAIN of units — the cushion bound caps a unit's SIZE, not how many small 06-approved
     # units one observation window can stack (each paying its own taker round trip).
-    from auto_trade.scenario.models import ThesisKind
+    from auto_trade.setup.models import ThesisKind
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -433,8 +433,8 @@ def test_cancel_resting_retires_a_pyramid_permission_visibly_and_stops_reissue(t
     # from one that never fired).
     import logging
 
-    from auto_trade.manage.intent import CancelRestingDirective
-    from auto_trade.scenario.models import ThesisKind
+    from auto_trade.position.intent import CancelRestingDirective
+    from auto_trade.setup.models import ThesisKind
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
@@ -631,7 +631,7 @@ def test_cap_partial_reduce_add_intervention_raises_allowed_but_holds_floor() ->
     from types import SimpleNamespace
 
     from auto_trade.app.manage_execution import ManageExecutionPipeline
-    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.execution.models import ManagementApproval, OrderAction, PositionRef
 
     pipeline = object.__new__(ManageExecutionPipeline)  # _cap_partial_reduce reads no instance state
 
@@ -723,9 +723,9 @@ def test_latching_partial_exit_never_zeno_loops_into_dust() -> None:
     # as ``_fill_reduce``'s first-write-wins marker persists it.
     from types import SimpleNamespace
 
-    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
-    from auto_trade.manage.intent import BracketSupersede, ReduceDirective, SupersedeScope
-    from auto_trade.manage.models import MANAGE_POLICY_VERSION, Situation
+    from auto_trade.execution.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.position.intent import BracketSupersede, ReduceDirective, SupersedeScope
+    from auto_trade.position.models import MANAGE_POLICY_VERSION, Situation
 
     exit_fraction = 0.4826
     open_quantity = 34.671
@@ -1145,7 +1145,7 @@ def test_wrong_side_take_profit_abstains_instead_of_crash_skipping(tmp_path, mon
     # F5: a scenario target on the WRONG side of entry (a corrupt/mismatched scenario) must not
     # raise in PositionSnapshot and crash-skip the whole position every tick — the frame abstains
     # (take_profit_1=None) and the position is still managed (a benign HOLD here).
-    from auto_trade.scenario.models import PriceBand
+    from auto_trade.setup.models import PriceBand
 
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
@@ -1185,7 +1185,7 @@ def test_frame_carries_scenario_exit_policy(tmp_path, monkeypatch) -> None:
     # snapshot so the single manage path can read it (thesis_kind/style parameterization for the
     # signal-exit slices S3/S4). Delivery only — unconsumed here, so behaviour is unchanged; this
     # locks the wiring. When the scenario declares NO policy the snapshot field stays None.
-    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+    from auto_trade.setup.models import ExitPolicy, ExitStyle, ThesisKind
 
     assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
@@ -1244,8 +1244,8 @@ def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeyp
     # capped-to-no-op SIGNAL_DECAY keeps winning the P3 election — perpetually suppress the runner
     # trails (frozen SL). This asserts the partial actually reduces AND that _cap_partial_reduce was
     # never consulted for it (the absolute-target ratchet self-bounds; open_quantity is the memory).
-    import auto_trade.manage.service as svc
-    from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+    import auto_trade.position.service as svc
+    from auto_trade.setup.models import ExitPolicy, ExitStyle, ThesisKind
 
     assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
@@ -1479,7 +1479,7 @@ def test_declared_funding_disqualifier_flattens_through_the_pipeline(
     # hard fact; the funding field is VALID and deeply normalized (0.0002 < 0.5*0.0005) so only the
     # disqualifier can flatten. min_dwell_bars=0 isolates the WIRING (the dwell/hysteresis gates are
     # unit-tested in test_disqualifiers.py; the fixture's ~2 bars would otherwise block the dwell).
-    from auto_trade.manage.disqualifiers import DisqualifierConfig
+    from auto_trade.position.disqualifiers import DisqualifierConfig
 
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 64500.0, funding=0.0002))
     pipeline = _manage_pipeline(
@@ -1506,7 +1506,7 @@ def test_stale_positioning_field_abstains_the_disqualifier(tmp_path, monkeypatch
     # is HELD, not flattened (결측=발화 없음, end-to-end through the real pipeline).
     from dataclasses import replace as _replace
 
-    from auto_trade.manage.disqualifiers import DisqualifierConfig
+    from auto_trade.position.disqualifiers import DisqualifierConfig
 
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     stored = assembled.scenario_store.active_scenarios(BASE)[0]
@@ -1546,9 +1546,9 @@ def test_stale_positioning_field_abstains_the_disqualifier(tmp_path, monkeypatch
 def test_stale_manage_decision_is_rejected_by_the_real_position_version(tmp_path) -> None:
     # 42i-a CAS is real now (was pinned at 0): a fill advances position_version, so a tighten
     # decision computed at the stale version is CAS-rejected while the current-version one is not.
-    from auto_trade.manage.intent import build_tighten_directive
-    from auto_trade.manage.models import ProposedGeometry, Situation
-    from tests.auto_trade.manage.test_intent import (
+    from auto_trade.position.intent import build_tighten_directive
+    from auto_trade.position.models import ProposedGeometry, Situation
+    from tests.auto_trade.position.test_intent import (
         NOW as _INTENT_NOW,
         _decision,
         _frame as _intent_frame,
@@ -1593,7 +1593,7 @@ def test_favorable_r_is_a_quantity_independent_r_multiple() -> None:
     # F2: R is price-based (Turtle R unit) — stop_distance = initial_risk_cash / initial_quantity,
     # favorable_r = sign·(price−entry)/stop_distance. No open-quantity term (partial-invariant).
     from auto_trade.app.manage_execution import _favorable_r
-    from auto_trade.strategy.models import Side
+    from auto_trade.strategies.models import Side
 
     # stop_distance = 100/10 = 10.  LONG +8 -> 0.8 ; SHORT favorable is a price drop -> 0.8 ;
     # LONG adverse -> -0.5.
@@ -2000,7 +2000,7 @@ def test_regime_partial_at_tp1_banks_the_marker_so_tp1_never_double_fires(
     # REGIME_TRANSITION (alphabetical), SUPPRESSING TP1_REACHED. The reduce still executes, so
     # tp1_consumed MUST bank (TP1 observed + a partial happened) — else the next tick re-fires TP1
     # into a SECOND partial (the멱등 계약 violation this fixes).
-    from auto_trade.manage.models import Situation
+    from auto_trade.position.models import Situation
     import auto_trade.app.manage_execution as me
 
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
@@ -2096,7 +2096,7 @@ def test_bootstrap_exposes_the_durable_attribution_plane(tmp_path) -> None:
 
 
 def test_manage_tick_durably_records_the_elected_decision_and_reference_event(tmp_path) -> None:
-    from auto_trade.manage.journal import decision_record_digest
+    from auto_trade.position.journal import decision_record_digest
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     # A mark below the 04 invalidation resolves STRUCTURAL_INVALIDATION -> FULL_EXIT (an elected exit).
@@ -2144,7 +2144,7 @@ def test_manage_tick_journals_the_restored_lifecycle_and_pending_provenance(tmp_
     # M10: the three literals the service used to pass are now DURABLE reads, and their provenance is
     # journaled. A first tick has no earlier observation -> ``no_prior``; the pending lane reports the
     # position's real (absent) exit effect and its real protection version.
-    from auto_trade.manage.lifecycle import TRANSITION_NO_PRIOR
+    from auto_trade.position.lifecycle import TRANSITION_NO_PRIOR
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))  # HOLD tick
@@ -2167,7 +2167,7 @@ def test_manage_tick_journals_the_restored_lifecycle_and_pending_provenance(tmp_
 def test_a_later_observation_restores_the_prior_lifecycle_state(tmp_path) -> None:
     # The closed loop: tick 1 journals ``lifecycle_after``; a LATER frame (a new watermark — the same
     # thing a restart sees) restores it as ``lifecycle_before``.
-    from auto_trade.manage.lifecycle import TRANSITION_UNCHANGED
+    from auto_trade.position.lifecycle import TRANSITION_UNCHANGED
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
@@ -2203,13 +2203,13 @@ def test_exit_pending_freshness_is_bounded_and_fails_open(tmp_path) -> None:
     # case is False so an orphaned effect can never seal this position's exits. (2026-08-05 부터
     # stale orphan 은 _lifecycle_pending 의 recovery sweep 이 봉인하므로 이 fail-open 은 fail-soft
     # 잔여 경로다 — test_stale_in_flight_exit_is_swept_not_failed_open 참조.)
-    from auto_trade.infra.effect_store import (
+    from auto_trade.storage.effect_store import (
         PENDING_EXIT_CLAIMED_UNFILLED,
         PENDING_EXIT_PARTIALLY_SETTLED,
         EffectState,
         PendingExitEffect,
     )
-    from auto_trade.execute.lifecycle import ExecutionStatus
+    from auto_trade.execution.lifecycle import ExecutionStatus
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _recording_pipeline(assembled)
@@ -2381,7 +2381,7 @@ class _ConflictingJournal:
     """A journal reporting the executed decision diverged from the journalled one (crash-replay)."""
 
     def record(self, record):
-        from auto_trade.infra.decision_journal import DecisionJournalConflict
+        from auto_trade.storage.decision_journal import DecisionJournalConflict
 
         raise DecisionJournalConflict("decision_id already recorded with a different payload")
 
@@ -2421,7 +2421,7 @@ class _ContextConflictingJournal:
         self.stored_context = None
 
     def record_bundle(self, record, context):
-        from auto_trade.infra.decision_journal import DecisionContextConflict
+        from auto_trade.storage.decision_journal import DecisionContextConflict
 
         self.parent = record
         self.stored_context = replace(context, runtime_config_digest="stored-config")
@@ -2432,7 +2432,7 @@ class _ContextConflictingJournal:
 
 
 def test_context_conflict_has_its_own_durable_divergence_event(tmp_path, caplog) -> None:
-    from auto_trade.manage.journal import decision_context_semantic_digest
+    from auto_trade.position.journal import decision_context_semantic_digest
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
@@ -2510,7 +2510,7 @@ class _ConflictingJournalWithStored:
     def record(self, record):
         from dataclasses import replace
 
-        from auto_trade.infra.decision_journal import DecisionJournalConflict
+        from auto_trade.storage.decision_journal import DecisionJournalConflict
 
         # A DIFFERENT payload is already journalled under this decision_id (divergence).
         self.stored = replace(record, reason=f"{record.reason}|stored-variant")
@@ -2525,7 +2525,7 @@ def test_decision_journal_conflict_digest_event_references_the_stored_record(tmp
     # divergent payload we failed to write. When the stored record is readable, the manage.decision
     # digest event IS appended and its ``record_digest`` matches the STORED record's digest (pre-fix it
     # carried the unstored divergent payload's digest — a dangling link).
-    from auto_trade.manage.journal import decision_record_digest
+    from auto_trade.position.journal import decision_record_digest
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
@@ -2625,7 +2625,7 @@ def test_manual_kill_trip_flattens_every_open_position(tmp_path) -> None:
     # 건의 2026-07-20 e2e: an operator manual trip (``manual:`` reason) demands exit on the account-wide
     # kill; the manage tick turns it into KILL_EXIT_REQUIRED (P1) -> FULL_EXIT and flattens the open
     # position through the UNCHANGED reduce consumption path.
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     trip_manual(assembled.authority_store, "operator drill")
@@ -2650,7 +2650,7 @@ def test_manual_kill_flattens_even_on_a_stale_frame(tmp_path) -> None:
     # P1 FULL_EXIT that dominates), but the exit is a risk-REDUCING safety path that the gate never blocks.
     from auto_trade.app.bootstrap import _mark_freshness_policy
     from auto_trade.app.manage_execution import AuthorityKillExitSource
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     policy = _mark_freshness_policy()
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
@@ -3142,7 +3142,7 @@ def test_promoted_flatten_retries_after_a_thin_book_partial(tmp_path) -> None:
 def test_manual_kill_lane_records_no_estimate_event(tmp_path) -> None:
     # The audited operator lane stays byte-identical: a ``manual:`` flatten is a command, not a policy
     # disposition needing cost evidence, so it appends NO kill_exit.* evidence (pre-slice behaviour).
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     trip_manual(assembled.authority_store, "operator drill")
@@ -3263,12 +3263,12 @@ class _ReadFailingConflictJournal:
     survive BOTH, so a durable-attribution fault never blocks a risk-reducing exit."""
 
     def record(self, record):
-        from auto_trade.infra.decision_journal import DecisionJournalConflict
+        from auto_trade.storage.decision_journal import DecisionJournalConflict
 
         raise DecisionJournalConflict("divergent payload under decision_id")
 
     def read(self, decision_id):
-        from auto_trade.infra.decision_journal import DecisionJournalCorruption
+        from auto_trade.storage.decision_journal import DecisionJournalCorruption
 
         raise DecisionJournalCorruption("row digest mismatch (out-of-band tamper)")
 
@@ -3279,7 +3279,7 @@ def test_journal_conflict_reread_failure_does_not_abort_manual_flatten(tmp_path)
     # flatten) -> the per-position isolation caught it -> the manual flatten was skipped and retried
     # forever while the row stayed corrupt. The re-read must be fail-soft: the flatten still fires.
     from auto_trade.app.manage_execution import AuthorityKillExitSource
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     trip_manual(assembled.authority_store, "operator drill")
@@ -3337,7 +3337,7 @@ def test_manual_flatten_on_future_frame_skips_mfe_and_funding_mutation(tmp_path)
     # stale frame.
     from auto_trade.app.bootstrap import _mark_freshness_policy
     from auto_trade.app.manage_execution import AuthorityKillExitSource
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     policy = _mark_freshness_policy()
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
@@ -3445,7 +3445,7 @@ def test_arm_stop_reuses_approval_window_on_a_late_resume(tmp_path, monkeypatch)
     # window to the parent's durable fill instant makes the late re-arm a byte-identical replay.
     import hashlib
 
-    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execution.approval import ApprovalConflict
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _manage_pipeline(assembled)
@@ -3629,7 +3629,7 @@ def test_slice10_journal_record_carries_corrected_available_at(tmp_path) -> None
     # SURFACE 1: the durable ManageDecisionRecord itself (the M9-c content SSOT that attribution reads
     # DIRECTLY, bypassing the 09 event) must carry the no-lookahead availability, not just the event.
     from auto_trade.app.bootstrap import _mark_freshness_policy
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     policy = _mark_freshness_policy()
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
@@ -3657,7 +3657,7 @@ def test_slice10_epoch_time_pairing_uses_max_active_axis_trip(tmp_path) -> None:
     # SURFACE 2: manual axis tripped at t1, then metric axis at t2 (bumping the GLOBAL epoch to E2). A
     # manual-origin flatten carries epoch E2, so its availability must be >= t2 (the epoch's real bump
     # time) — pre-fix it was max(watermark, manual_tripped_at=t1) < t2, exposing E2 in [t1, t2).
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     t1 = _WATERMARK + timedelta(seconds=1)
@@ -3688,7 +3688,7 @@ def test_slice11_epoch_time_pairing_survives_an_axis_clear(tmp_path) -> None:
     # metric CLEAR nulls kill_tripped_at but KEEPS kill_epoch=E2, so anchoring on active-axis stamps
     # alone fell back to the manual t1 while the payload still carried E2 — a [t1, t2) lookahead.
     # ``epoch_bumped_at`` (never cleared, like the epoch it dates) must hold the anchor at >= t2.
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     t1 = _WATERMARK + timedelta(seconds=1)
@@ -3732,7 +3732,7 @@ def test_slice11_conflict_events_adopt_the_stored_records_availability(tmp_path)
             self.stored = None
 
         def record(self, record):
-            from auto_trade.infra.decision_journal import DecisionJournalConflict
+            from auto_trade.storage.decision_journal import DecisionJournalConflict
 
             self.stored = replace(
                 record,
@@ -3767,7 +3767,7 @@ def test_slice10_suppressed_kill_still_corrects_availability(tmp_path) -> None:
     # SURFACE 3: LIQUIDATION_IMMINENT (P0 rank 0) wins election and KILL_EXIT_REQUIRED is demoted to
     # suppressed_situations. The kill knowledge is STILL in the record payload (suppressed set), so the
     # availability correction must apply even though the ELECTED situation is not the kill flatten.
-    from auto_trade.infra.kill import trip_manual
+    from auto_trade.storage.kill import trip_manual
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     trip_instant = _WATERMARK + timedelta(seconds=1)
@@ -3795,7 +3795,7 @@ def _no_effect_plan(*, reason, decision_id="dec-noeffect-1", action=None):
     """A ManageTickPlan-shaped stand-in for a protective tick that assembled NO directive."""
     from types import SimpleNamespace
 
-    from auto_trade.manage.models import DownstreamRoute, ManageAction, Situation
+    from auto_trade.position.models import DownstreamRoute, ManageAction, Situation
 
     return SimpleNamespace(
         directive=None,
@@ -3895,7 +3895,7 @@ def test_a_changed_no_effect_reason_is_recorded_again(tmp_path) -> None:
 
 
 def test_a_no_effect_rearm_tick_is_recorded_too(tmp_path) -> None:
-    from auto_trade.manage.models import ManageAction
+    from auto_trade.position.models import ManageAction
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _recording_pipeline(assembled)
@@ -4064,7 +4064,7 @@ def test_the_decision_path_availability_must_stay_replay_stable(tmp_path) -> Non
     ``now``, so ``max(watermark, now)`` collapses to the watermark there — it would NOT catch this
     regression. This test pins the two conflict behaviours the generalization would trip.
     """
-    from auto_trade.infra.decision_journal import DecisionJournalConflict
+    from auto_trade.storage.decision_journal import DecisionJournalConflict
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 61000.0))
@@ -4112,7 +4112,7 @@ def test_a_chartered_position_folds_its_conformance_trough_without_error(tmp_pat
     # tick survived AND the trough actually landed (producer + consumer, one assertion pair).
     import sqlite3 as _sqlite3
 
-    from auto_trade.manage.charter import serialize_charter
+    from auto_trade.position.charter import serialize_charter
     from tests.auto_trade.app.test_manage_signal_flow import _charter as _resolved_charter
 
     assembled, intent, _, _ = _open_bracketed_position(tmp_path)
@@ -4150,10 +4150,10 @@ def test_stale_in_flight_exit_is_swept_not_failed_open(tmp_path) -> None:
     import sqlite3 as _sq
     from datetime import timedelta as _td
 
-    from auto_trade.execute.approval import ApprovalContext
-    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
-    from auto_trade.execute.models import build_reduce_order
-    from auto_trade.infra.effect_store import EffectState
+    from auto_trade.execution.approval import ApprovalContext
+    from auto_trade.execution.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.execution.models import build_reduce_order
+    from auto_trade.storage.effect_store import EffectState
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _recording_pipeline(assembled)
@@ -4267,8 +4267,8 @@ def test_rearm_defers_while_exit_eval_gap_unconsumed(tmp_path) -> None:
     살아남아 gap 봉의 관통 판정자가 보존된다. hole 소진 후 같은 re-arm 은 그대로 진행."""
     from types import SimpleNamespace as _NS
 
-    from auto_trade.execute.models import ManagementApproval, OrderAction, PositionRef
-    from auto_trade.manage.intent import BracketSupersede, RearmDirective, SupersedeScope
+    from auto_trade.execution.models import ManagementApproval, OrderAction, PositionRef
+    from auto_trade.position.intent import BracketSupersede, RearmDirective, SupersedeScope
 
     assembled, _intent, _coid, _ep = _open_bracketed_position(tmp_path)
     pipeline = _manage_pipeline(assembled)
@@ -4398,7 +4398,7 @@ def _m3_window(*, high: float, low: float, close: float, bars: int = None):
     The LAST bar carries the favorable wick; every earlier bar is flat and unremarkable, so the
     assertion below can only be satisfied by the wick, never by the filler.
     """
-    from auto_trade.manage.evidence import MANAGE_CANDLE_WINDOW_BARS
+    from auto_trade.position.evidence import MANAGE_CANDLE_WINDOW_BARS
 
     count = bars or MANAGE_CANDLE_WINDOW_BARS
     series = []
@@ -4494,8 +4494,8 @@ def test_declared_htf_flip_disqualifier_reads_the_frames_own_trend_facts(
     """
     from dataclasses import replace as _replace
 
-    from auto_trade.manage.disqualifiers import DisqualifierConfig
-    from auto_trade.observe.models import TrendFacts
+    from auto_trade.position.disqualifiers import DisqualifierConfig
+    from auto_trade.market_data.models import TrendFacts
 
     def _h1_snapshot(symbol, *, fast, slow, slope, prior=None):
         h1 = CandleBar(

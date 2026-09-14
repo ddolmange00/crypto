@@ -17,7 +17,7 @@ from auto_trade.risk.units import (
     risk_geometry,
     risk_from_quantity,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 NOW = datetime(2026, 7, 16, 12, tzinfo=timezone.utc)

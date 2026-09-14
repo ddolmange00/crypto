@@ -25,7 +25,7 @@ _NOW = datetime(2026, 9, 12, 9, 0, tzinfo=timezone.utc)
 
 
 def _estimate(cells: int = 4, status: str = "estimated", reason: str = "ok"):
-    from auto_trade.observe.liquidation_estimate import (
+    from auto_trade.market_data.liquidation_estimate import (
         SIDE_LONG_LIQ, LiquidationCell, LiquidationEstimate,
     )
 
@@ -68,7 +68,7 @@ def _desk_data(tmp_path, monkeypatch):
 
 # --------------------------------------------------------------------- item 2: one grid, one home
 def test_the_desk_reads_the_grid_from_the_estimate_store_by_estimate_id(tmp_path, monkeypatch):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     desk_data = _desk_data(tmp_path, monkeypatch)
     sealed = _NOW + timedelta(seconds=1)
@@ -96,7 +96,7 @@ def test_the_desk_reads_the_grid_from_the_estimate_store_by_estimate_id(tmp_path
 
 
 def test_a_refused_surface_has_no_grid_rather_than_an_empty_one(tmp_path, monkeypatch):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     desk_data = _desk_data(tmp_path, monkeypatch)
     sealed = _NOW + timedelta(seconds=1)
@@ -114,7 +114,7 @@ def test_a_refused_surface_has_no_grid_rather_than_an_empty_one(tmp_path, monkey
 
 def test_the_series_carries_a_summary_and_the_estimate_id_not_the_grid(tmp_path):
     """Producer side of item 2: the source series names the surface instead of copying it."""
-    from auto_trade.app.scan import ScanPipeline
+    from auto_trade.app.loops.scan_loop import ScanPipeline
 
     estimate = _estimate(cells=4)
     summary = ScanPipeline._liquidation_estimate_summary(estimate)
@@ -140,7 +140,7 @@ def test_the_series_carries_a_summary_and_the_estimate_id_not_the_grid(tmp_path)
 
 # ------------------------------------------------------------ A6 #6: the Desk never opens a writer
 def test_the_desk_estimate_read_opens_a_read_only_handle(tmp_path, monkeypatch):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     desk_data = _desk_data(tmp_path, monkeypatch)
     path = tmp_path / "liquidation_estimates.sqlite3"
@@ -162,7 +162,7 @@ def test_the_desk_estimate_read_opens_a_read_only_handle(tmp_path, monkeypatch):
 
 
 def test_a_read_only_estimate_store_refuses_every_write(tmp_path):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     path = tmp_path / "liquidation_estimates.sqlite3"
     sealed = _NOW + timedelta(seconds=1)
@@ -188,7 +188,7 @@ def test_a_read_only_estimate_store_refuses_every_write(tmp_path):
 
 def test_a_read_only_store_does_not_seal_an_unsealed_row(tmp_path):
     """The writable constructor stamps ``visible_at``; the read-only one must not touch it."""
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     path = tmp_path / "liquidation_estimates.sqlite3"
     sealed = _NOW + timedelta(seconds=1)
@@ -212,7 +212,7 @@ def test_a_read_only_store_does_not_seal_an_unsealed_row(tmp_path):
 
 
 def test_a_read_only_store_refuses_a_missing_file(tmp_path):
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
 
     with pytest.raises(FileNotFoundError):
         SqliteLiquidationEstimateStore(tmp_path / "absent.sqlite3", read_only=True)
@@ -224,8 +224,8 @@ def _seed_source_store(path, *, series: int, history: int):
     import hashlib
     from dataclasses import replace as dc_replace
 
-    from auto_trade.infra.source_availability import SourceAvailabilityStore
-    from auto_trade.observe.models import SourceAvailability, SourceMetricIdentity
+    from auto_trade.storage.source_availability import SourceAvailabilityStore
+    from auto_trade.market_data.models import SourceAvailability, SourceMetricIdentity
 
     clock = {"now": _NOW, "tick": 0}
     store = SourceAvailabilityStore(path, clock=lambda: clock["now"])
@@ -299,8 +299,8 @@ def test_a_grid_series_is_decided_by_identity_not_by_the_latest_value(tmp_path, 
     desk_data = _desk_data(tmp_path, monkeypatch)
     last = _seed_source_store(tmp_path / "source.sqlite3", series=1, history=3)
 
-    from auto_trade.infra.source_availability import SourceAvailabilityStore
-    from auto_trade.observe.models import SourceMetricIdentity
+    from auto_trade.storage.source_availability import SourceAvailabilityStore
+    from auto_trade.market_data.models import SourceMetricIdentity
 
     store = SourceAvailabilityStore(tmp_path / "source.sqlite3", read_only=True)
     structured = SourceMetricIdentity(

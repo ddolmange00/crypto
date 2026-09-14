@@ -12,7 +12,7 @@ from typing import Literal, Mapping, Optional, Tuple
 
 from auto_trade.execution_costs import RoundTripCostRates
 from auto_trade.risk.economic_geometry import EconomicGeometry
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 def _text(value: str, name: str) -> str:

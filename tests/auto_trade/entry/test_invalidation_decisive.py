@@ -16,8 +16,8 @@ from auto_trade.entry.invalidation import (
     closed_boundary_invalidation_decisive,
     closed_boundary_invalidation_held,
 )
-from auto_trade.observe.models import CandleBar, Timeframe
-from auto_trade.strategy.models import Side
+from auto_trade.market_data.models import CandleBar, Timeframe
+from auto_trade.strategies.models import Side
 
 NOW = datetime(2026, 7, 24, 0, 0, tzinfo=timezone.utc)
 _TF = Timeframe.M15

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 def _positive(value: float, name: str) -> None:

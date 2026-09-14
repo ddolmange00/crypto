@@ -1,11 +1,11 @@
 """Composition-root reader that turns the durable GEX plane into sign-free pin FACTS.
 
-PLACEMENT. The record-only lock (``tests/auto_trade/observe/test_macro_collector.py``
+PLACEMENT. The record-only lock (``tests/auto_trade/market_data/test_macro_collector.py``
 ``test_the_gamma_lane_reaches_no_judgment_module``) forbids ``strategy``/``scenario``/``entry``/
 ``risk``/``execute``/``manage``/``weapons`` from importing the gamma lane at all. That lock is the
 point, not an obstacle: the composition root is exactly where a durable observation plane is
 allowed to be opened and graded, and what it hands downstream is the sign-free
-:class:`~auto_trade.observe.gamma_fact.GammaPinFact` — a type with no signed field. So the weapon
+:class:`~auto_trade.market_data.gamma_fact.GammaPinFact` — a type with no signed field. So the weapon
 depends on a fact, never on the plane, and the lock keeps holding.
 
 TWO INDEPENDENT STALENESS AXES, BOTH REQUIRED.
@@ -38,13 +38,13 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
-from auto_trade.infra.gex_observations import (
+from auto_trade.storage.gex_observations import (
     GexObservationRow,
     SqliteGexObservationStore,
     utc_from_epoch,
 )
-from auto_trade.observe.gamma_fact import GammaPinFact, abstain
-from auto_trade.observe.us_session import MacroFreshness
+from auto_trade.market_data.gamma_fact import GammaPinFact, abstain
+from auto_trade.market_data.us_session import MacroFreshness
 
 logger = logging.getLogger(__name__)
 

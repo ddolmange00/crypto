@@ -34,8 +34,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 _AUTO_TRADE_SRC = Path(__file__).resolve().parents[2] / "00_auto_trade" / "src"
 if str(_AUTO_TRADE_SRC) not in sys.path:
     sys.path.insert(0, str(_AUTO_TRADE_SRC))
-from auto_trade.learn.attribution import CASH_CAPTURE_KEYS, validate_cash_capture_v2
-from auto_trade.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture
+from auto_trade.research.learn.attribution import CASH_CAPTURE_KEYS, validate_cash_capture_v2
+from auto_trade.research.learn.exit_review import ExitReviewConflict, read_reviews_with_cash_capture
 
 _DEFAULT_DB = Path("data/auto_trade_runtime/learning.sqlite3")
 _DEFAULT_RUNTIME_DB = Path("data/auto_trade_runtime/runtime.sqlite3")

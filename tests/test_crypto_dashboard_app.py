@@ -390,7 +390,7 @@ def test_social_feed_reads_store_and_computes_change(tmp_path, monkeypatch):
 # mirrors the reader's stdlib-only decoupling) and assert honest fallbacks + verbatim projection.
 
 def _v3_record(decision_id, position_id, observed_at, situation, action, **kw):
-    """One ManageDecisionRecord-shaped payload (matches auto_trade.manage.journal schema)."""
+    """One ManageDecisionRecord-shaped payload (matches auto_trade.position.journal schema)."""
     return {
         "decision_id": decision_id, "position_id": position_id,
         "frame_id": "f-" + decision_id, "observed_at": observed_at, "position_version": 1,
@@ -497,7 +497,7 @@ def test_v3_decisions_limit_and_read_only_no_write(tmp_path, monkeypatch):
 # ─── V3 shadow-account direct read (runtime.sqlite3 effect store, read-only) ──
 # The V2 bot was retired at the 2026-07-20 cutover; the core trading panels now quote the V3
 # runtime's durable effect store directly. These tests build an effect-store-shaped DB (real
-# tables/columns from auto_trade.infra.effect_store — no auto_trade import, mirroring the reader)
+# tables/columns from auto_trade.storage.effect_store — no auto_trade import, mirroring the reader)
 # and assert honest fallbacks, protective-stop join, exit/daily/summary arithmetic, read-only.
 
 def _make_v3_runtime(
@@ -1526,7 +1526,7 @@ def test_kill_effect_text_mirrors_the_bot_flatten_policy():
     재무 축이 청산 권한을 갖는 순간 거짓말이 된다 — 이제 봇의 처분 정책(SSOT)에 물어서 갈린다
     (대시보드=봇 사고의 거울: 독자 재판정 0).
     """
-    from auto_trade.infra.kill import reason_demands_flatten
+    from auto_trade.storage.kill import reason_demands_flatten
     from dashboard.crypto_reader import _kill_effect_text
 
     assert _kill_effect_text(False, "", "") == "신규 진입 허용"
@@ -1548,12 +1548,12 @@ def test_ctl_kill_judgement_asks_the_bot_policy_not_a_local_string():
     """S2 (2026-07-27): `./ctl status` 도 모든 kill 을 "진입 차단"으로만 설명하던 잔여 표면.
 
     운영자가 제일 먼저 보는 화면이라 여기서 거짓말하면 청산 중인 계좌를 방치하게 된다. 판정은
-    ``auto_trade.infra.kill.reason_demands_flatten`` 하나뿐이고(문자열 복제 0), 봇 모듈을 못 읽으면
+    ``auto_trade.storage.kill.reason_demands_flatten`` 하나뿐이고(문자열 복제 0), 봇 모듈을 못 읽으면
     **미확인**으로 남긴다 — 추정하지 않는다.
     """
     import importlib.util
 
-    from auto_trade.infra.kill import reason_demands_flatten
+    from auto_trade.storage.kill import reason_demands_flatten
 
     spec = importlib.util.spec_from_file_location(
         "crypto_ctl_probe", Path("scripts/ops/crypto_ctl.py")
@@ -1616,8 +1616,8 @@ def test_logs_tail_masks_secrets_and_bounds_window(tmp_path, monkeypatch):
         "\n".join(
             [
                 # 구 포맷 줄(2026-09-03 이전 실행분) — append 로그라 같은 파일에 공존한다.
-                "INFO:auto_trade.app.scan:legacy scan line",
-                _line(_logging.INFO, "auto_trade.app.scan", "scan tick ok"),
+                "INFO:auto_trade.app.loops.scan_loop:legacy scan line",
+                _line(_logging.INFO, "auto_trade.app.loops.scan_loop", "scan tick ok"),
                 _line(_logging.WARNING, "auto_trade.app.ticks", "kill tick trouble"),
                 _line(_logging.INFO, "auth", "token=SUPERSECRETVALUE123456 sent"),
                 _line(
@@ -1852,7 +1852,7 @@ def test_plan_rr_arithmetic():
 # ─── V3 관찰 스냅샷 직독 (observation_snapshots.sqlite3, read-only) ────────────────
 # 봇은 매 스캔 tick 전 심볼(degraded 포함)의 관찰 요약을 durable store 에 적재한다. 대시보드는 이를
 # 직독해 시나리오 유무와 무관하게 모든 심볼의 시장 스토리(현재가·regime·변동성·매물대)를 인용한다.
-# 스키마는 auto_trade.infra.observation_snapshots.SqliteObservationSnapshotStore 를 실확인해 복제.
+# 스키마는 auto_trade.storage.observation_snapshots.SqliteObservationSnapshotStore 를 실확인해 복제.
 
 def _make_v3_obs_snapshots(path, rows):
     """Create an observation_snapshots.sqlite3-shaped DB (real columns) and insert rows."""
@@ -1969,8 +1969,8 @@ def _near_levels_json(mark=100.0):
     """봇 생산자를 실제로 돌려 만든 levels_json (U12 근거리 파티션 포함)."""
     from datetime import timedelta as _td
 
-    from auto_trade.app.scan import _summarize_levels
-    from auto_trade.levels.models import (
+    from auto_trade.app.loops.scan_loop import _summarize_levels
+    from auto_trade.structure.models import (
         Level, LevelBook, LevelBookQuality, LevelEvidence, LevelKind, LevelProvenance, LevelRole,
     )
 
@@ -2451,7 +2451,7 @@ def test_v3_account_exit_review_add_suppresses_capture(tmp_path, monkeypatch):
 def _make_exit_reviews(path, rows):
     """learning.sqlite3-shaped ``exit_reviews`` 테이블(실컬럼) 생성 + 행 삽입(auto_trade import 없음).
 
-    스키마 = ``auto_trade.learn.exit_review.SqliteExitReviewStore._initialize`` 실측: 컬럼
+    스키마 = ``auto_trade.research.learn.exit_review.SqliteExitReviewStore._initialize`` 실측: 컬럼
     verdict/regret_kind/realized_net_r/markout_final_r + payload_json(그 안에 markout_horizon_bars·
     markout_evaluable·reason). reviewed_at 은 전용 컬럼(payload 에 없음 — conflict 키 제외).
     """
@@ -2705,14 +2705,14 @@ def test_daily_review_entries_missing_db_fail_soft(tmp_path):
 
 _LOG_BOOT = "INFO:auto_trade.app.runtime:runtime phase -> reconciling"
 _SCAN_LINE_1 = (
-    "INFO:auto_trade.app.scan:scan[scan:1]: symbols=6 health=[BTCUSDT=healthy ETHUSDT=healthy "
+    "INFO:auto_trade.app.loops.scan_loop:scan[scan:1]: symbols=6 health=[BTCUSDT=healthy ETHUSDT=healthy "
     "SOLUSDT=healthy XRPUSDT=healthy BNBUSDT=healthy DOGEUSDT=healthy] opinions(cand=3 abstain=99) "
     "materialized=1 deferred=0 rejected=2 stored=1 | materialization=[('materialized:scenario_materialized', 1), "
     "('reject:a5_no_valid_target', 1), ('reject:a6_no_valid_target', 1)] | abstain=[('stale_first', 5)] | "
     "failed_symbols=0 deadline_skipped=[] weapon_errors=0"
 )
 _SCAN_LINE_2 = (
-    "INFO:auto_trade.app.scan:scan[scan:2]: symbols=6 health=[BTCUSDT=healthy ETHUSDT=healthy "
+    "INFO:auto_trade.app.loops.scan_loop:scan[scan:2]: symbols=6 health=[BTCUSDT=healthy ETHUSDT=healthy "
     "SOLUSDT=healthy XRPUSDT=healthy BNBUSDT=healthy DOGEUSDT=healthy] opinions(cand=3 abstain=213) "
     "materialized=1 deferred=0 rejected=1 stored=1 | materialization=[('materialized:scenario_materialized', 1), "
     "('reject:a5_no_valid_target', 2)] | abstain=[('missing_required_evidence', 213), "

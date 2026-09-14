@@ -159,7 +159,7 @@ GREEN:
 ```bash
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/entry
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q \
-  tests/auto_trade/scenario tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execute
+  tests/auto_trade/setup tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execution
 python3 -m compileall -q 00_auto_trade/src/auto_trade
 rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
   00_auto_trade/src/auto_trade/entry
@@ -232,7 +232,7 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
   파생 mark 의 `received_monotonic` 은 주입 페어 시계 타임라인(F7 규율, `LiveQuoteMid.received_monotonic`). 소스에 seam
   없음/스트림 빈 캐시/비수치 한도 = byte-identical(무오버레이 시 원본 매핑 객체 그대로). 60s 마다 INFO census
   `watch live frames: k/n symbol-ticks … quote-vs-mark median X bps`(basis 실측). 잠금 =
-  `tests/auto_trade/app/test_ticks_clock_seam.py`(live 5건) · `tests/auto_trade/observe/test_live_frame.py`. 증거 =
+  `tests/auto_trade/app/test_ticks_clock_seam.py`(live 5건) · `tests/auto_trade/market_data/test_live_frame.py`. 증거 =
   [세션 결과](../../pipeline/results/session_20260905_2000_live_decision_frame.md).
 - [ ] 후속: `entry/trigger.py` 의 band 트리거가 quote mid 대신 **테이커가 실제로 넘는 터치**(LONG=ask) 를 봐야 하는지는
   집행 재확인(`entry_execution._prepare_and_claim` crossing_price) 과의 이중 판정 정합을 표본으로 판정.
@@ -297,7 +297,7 @@ rg -n "os\.getenv|submit_order|broker|quantity|notional|leverage|risk_cash" \
 - **잔여/미검증:** `1.50`(reach)·`0.25`(band buffer)·`900s`(patience) 는 **표본 축적 전
   선언 prior** 다 — 실효 발화율·체결 슬리피지는 라이브 표본으로 재산출 대상. 리테스트 경로
   자체의 0.02% 스톱(노이즈 이하) 문제는 **이 슬라이스가 고치지 않았다**(사이징·기하 소관).
-- **검증:** `tests/auto_trade/weapons/test_b_breakout_acceptance.py`(7건) +
+- **검증:** `tests/auto_trade/strategies/weapons/test_b_breakout_acceptance.py`(7건) +
   `tests/auto_trade/{weapons,entry,strategy,scenario}` 전량 green.
 
 ## 2026-09-11 연구 후속 — 수명 이력 복원
@@ -354,7 +354,7 @@ DX04의 관계 schema는 DX05 입력이지만 실제 승인/체결 통합은 DX0
 붙여도 회피할 수 없음; 체결 0 재시도와 체결 양수 레이어 완료를 분리; 재시작 왕복 후 identity 동일.
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/entry tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/infra/test_scenario_store.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/entry tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/storage/test_scenario_store.py
 ```
 Expected: 기존 의미 계약·새 관계 왕복·예약 일치 모두 통과. 코드/문서 숫자만 추가하고 실제 outbox/consumer가
 읽지 않는 상태를 DX04 완료라고 하지 않는다.

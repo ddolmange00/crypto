@@ -25,12 +25,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.manage.intent import (
+from auto_trade.position.intent import (
     ManageIntent,
     build_flatten_directive,
     build_reduce_directive,
 )
-from auto_trade.manage.models import (
+from auto_trade.position.models import (
     DownstreamRoute,
     ManageAction,
     ManageDecision,
@@ -38,7 +38,7 @@ from auto_trade.manage.models import (
     ProposedGeometry,
     Situation,
 )
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
 from auto_trade.risk.management import (
     evaluate_management_intent,
     expected_manage_intent_payload_digest,
@@ -50,9 +50,9 @@ from auto_trade.risk.models import (
     RiskLimits,
     VenueBracket,
 )
-from auto_trade.scenario.edge import CellKey, EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility, FeasibilityQuality
-from auto_trade.strategy.models import Side
+from auto_trade.setup.edge import CellKey, EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility, FeasibilityQuality
+from auto_trade.strategies.models import Side
 
 
 NOW = datetime(2026, 7, 27, 4, 40, tzinfo=timezone.utc)

@@ -3,7 +3,7 @@ type: implementation-plan
 status: active
 updated: 2026-08-01
 component: 11_replay
-code_target: 00_auto_trade/src/auto_trade/replay/
+code_target: 00_auto_trade/src/auto_trade/research/replay/
 ---
 
 # 11_replay 실행 계획 (Claude 실행층 — 체크는 작업한 턴에)
@@ -17,7 +17,7 @@ code_target: 00_auto_trade/src/auto_trade/replay/
 - [x] SYSTEM_AUDIT 3분류 — 결함 17·미배선 15·설계선택 6·반증 5 · RL흡수 13·RL선행 16·독립 21. SSOT = `pipeline/results/session_20260801_system_audit_triage.md`
 
 ### R0 → lead 판정 확정 3건 (2026-08-01)
-- [x] 패키지 = `auto_trade/replay/` 단일 응집(코덱스 4패키지 분산안 기각 — R1 스미어링 재판 방지)
+- [x] 패키지 = `auto_trade/research/replay/` 단일 응집(코덱스 4패키지 분산안 기각 — R1 스미어링 재판 방지)
 - [x] 매뉴얼 실행기 소유 = **프로덕션 `manage/playbook.py`**, replay는 import(관리자 이원화 금지)
 - [x] `app/ticks.py:312` monotonic 주입 수정 = R1-2에서 수행 + 2렌즈 검수(review_priority)
 
@@ -251,7 +251,7 @@ report.py `_kst_midnights` 한 함수에서 실제 순간과 universe의 자정�
 ## 2026-09-11 DX08 새 구조 검증과 기존 실행 인수
 
 중앙 DX00/DX08 및 이월 S06/S10/S12/S18를 연결한다. **새 기능은 새 trial에만 넣고 기존 arm을 고치지 않는다.**
-**Files:** `00_auto_trade/src/auto_trade/replay/dataset.py`, `replay/loader.py`, `replay/transport.py`,
+**Files:** `00_auto_trade/src/auto_trade/research/replay/dataset.py`, `replay/loader.py`, `replay/transport.py`,
 `replay/driver.py`, `replay/report.py`, `replay/experiment.py`, `replay/batch.py`,
 `learn/trials.py`, `learn/paired_block.py`, `learn/effective_n.py`.
 재현 입력은 DX01 availability/raw/revision, DX03 시나리오, DX04 fill 관계, DX05/06 목표·관리 정책이다.
@@ -293,7 +293,7 @@ report.py `_kst_midnights` 한 함수에서 실제 순간과 universe의 자정�
 fees/funding 이중 차감, 실제 손실 예산 소진·0-fill 재시도·예산 root 우회, 공개원천 rate limit, 사후라벨 유입.
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/replay tests/auto_trade/learn/test_paired_block.py tests/auto_trade/learn/test_acceptance_trials_pit.py tests/auto_trade/learn/test_effective_n.py tests/auto_trade/learn/test_cash_capture.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/research/replay tests/auto_trade/research/learn/test_paired_block.py tests/auto_trade/research/learn/test_acceptance_trials_pit.py tests/auto_trade/research/learn/test_effective_n.py tests/auto_trade/research/learn/test_cash_capture.py
 ```
 장기 실행 command는 기존 replay CLI/experiment의 현행 `--help`와 기존 arm manifest를 읽어 정확히 생성한다.
 실행 전에 `trial_id`, output path, frozen source, dataset hash, time window, requested/completed coverage,

@@ -30,7 +30,7 @@ for _path in (
 
 import daily_self_review as review  # noqa: E402
 from tests.auto_trade.app.test_manage_campaign_execution import campaign
-from auto_trade.observe.us_session import (  # noqa: E402
+from auto_trade.market_data.us_session import (  # noqa: E402
     kst_calendar_day as shared_kst_calendar_day,
     kst_day_bounds as shared_kst_day_bounds,
 )
@@ -84,7 +84,7 @@ def test_campaign_lineage_missing_runtime_does_not_create_file(tmp_path):
 
 
 def test_campaign_report_preserves_source_integrity_failure_as_unavailable(campaign_report_source, monkeypatch):
-    from auto_trade.execute.approval import ApprovalConflict
+    from auto_trade.execution.approval import ApprovalConflict
     def corrupt_source(*args, **kwargs):
         raise ApprovalConflict("fixture immutable campaign source mismatch")
     monkeypatch.setattr(review.SqliteEffectStore, "read_trade_campaigns", corrupt_source)
@@ -104,7 +104,7 @@ def _connect(path: Path) -> sqlite3.Connection:
 
 
 def _reconciliation_runtime(tmp_path: Path, *, split_exit: bool = True) -> Path:
-    from auto_trade.infra.effect_store import SqliteEffectStore
+    from auto_trade.storage.effect_store import SqliteEffectStore
 
     path = tmp_path / "runtime.sqlite3"
     store = SqliteEffectStore(path, shadow_seed_equity=1000.0)
@@ -407,7 +407,7 @@ def _make_snapshots(data_dir: Path, rows=()) -> Path:
 
 
 def test_observation_censuses_count_only_revisions_known_before_window_end(tmp_path, monkeypatch):
-    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
+    from auto_trade.storage.observation_snapshots import SqliteObservationSnapshotStore
 
     start = datetime(2026, 9, 3, 15, tzinfo=timezone.utc)
     end = start + timedelta(days=1)
@@ -499,9 +499,9 @@ def test_observation_censuses_partial_knowledge_schema_is_explicitly_unavailable
 
 @pytest.mark.parametrize("caller_transaction", [False, True])
 def test_observation_censuses_schema_migration_is_one_snapshot(tmp_path, caller_transaction):
-    from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore
-    from tests.auto_trade.infra.test_observation_snapshots import _legacy_database
-    from tests.auto_trade.replay.test_report import _schema_migration_reader, _history_snapshot, DAY
+    from auto_trade.storage.observation_snapshots import SqliteObservationSnapshotStore
+    from tests.auto_trade.storage.test_observation_snapshots import _legacy_database
+    from tests.auto_trade.research.replay.test_report import _schema_migration_reader, _history_snapshot, DAY
 
     path = tmp_path / "legacy-race.sqlite3"
     _legacy_database(path)
@@ -854,8 +854,8 @@ def test_cash_capture_consumer_preserves_legacy_and_terminal_only_evidence(tmp_p
 
 
 def test_visible_cash_supplement_changes_capture_without_rewriting_legacy_outcome(tmp_path):
-    from auto_trade.infra.effect_store import cash_path_digest
-    from auto_trade.learn.exit_review import read_reviews_with_cash_capture
+    from auto_trade.storage.effect_store import cash_path_digest
+    from auto_trade.research.learn.exit_review import read_reviews_with_cash_capture
     from scripts.analysis import capture_audit
     at = _utc("2026-09-04T02:00:00+00:00")
     closed = "2026-09-04T01:00:00+00:00"
@@ -1585,11 +1585,11 @@ def test_structured_funnel_measurement_requires_an_explicit_display() -> None:
 @pytest.fixture
 def campaign_report_source(tmp_path):
     from types import SimpleNamespace
-    from auto_trade.execute.models import ManagementApproval, PositionRef, OrderAction, build_reduce_order
-    from auto_trade.infra.ownership import SqliteOwnershipStore
-    from tests.auto_trade.execute.test_models_approval import NOW, _context
-    from tests.auto_trade.infra.test_campaign_root_lifecycle import prepared
-    from tests.auto_trade.infra.test_shadow_account_ledger import _fill
+    from auto_trade.execution.models import ManagementApproval, PositionRef, OrderAction, build_reduce_order
+    from auto_trade.storage.ownership import SqliteOwnershipStore
+    from tests.auto_trade.execution.test_models_approval import NOW, _context
+    from tests.auto_trade.storage.test_campaign_root_lifecycle import prepared
+    from tests.auto_trade.storage.test_shadow_account_ledger import _fill
 
     clock, scenarios, effects, candidate, entry, decision = prepared(tmp_path)
     try:
@@ -1692,7 +1692,7 @@ def test_campaign_daily_report_uses_lifetime_cash_risk_and_same_actual_cutoff(ca
 
 
 def test_campaign_daily_late_funding_replaces_snapshot_without_resetting_risk_or_old_cutoff(campaign_report_source):
-    from auto_trade.observe.models import FundingSettlementFact
+    from auto_trade.market_data.models import FundingSettlementFact
     state = campaign_report_source
     settled = state.base+timedelta(hours=8)
     receipt = settled+timedelta(hours=1)
@@ -1721,7 +1721,7 @@ def test_campaign_daily_late_funding_replaces_snapshot_without_resetting_risk_or
 
 
 def test_campaign_daily_late_completion_changes_only_current_closed_slice_coverage(tmp_path):
-    from tests.auto_trade.infra.test_campaign_management_root_receipt import _closed_root, _complete_zero_cash_funding
+    from tests.auto_trade.storage.test_campaign_management_root_receipt import _closed_root, _complete_zero_cash_funding
     with _closed_root(tmp_path) as state:
         close_at = state.clock[0]
         day = close_at.astimezone(KST).date()
@@ -1818,14 +1818,14 @@ def test_campaign_daily_preserves_identity_and_does_not_double_count_delivery(ca
 
 def test_campaign_daily_real_two_campaigns_keep_each_physical_parent_cash(tmp_path, monkeypatch):
     from dataclasses import replace
-    from auto_trade.infra.scenario_store import SqliteScenarioStore
-    from auto_trade.infra.ownership import SqliteOwnershipStore
+    from auto_trade.storage.scenario_store import SqliteScenarioStore
+    from auto_trade.storage.ownership import SqliteOwnershipStore
     from tests.auto_trade.entry.test_models_idempotency import _scenario
-    from tests.auto_trade.execute import test_models_approval as approval_fixture
-    from tests.auto_trade.execute.test_models_approval import NOW, _context
-    from tests.auto_trade.infra.test_campaign_root_lifecycle import COST
-    from tests.auto_trade.infra.test_effect_store import _ready_authority
-    from tests.auto_trade.infra.test_shadow_account_ledger import _fill, _reduce
+    from tests.auto_trade.execution import test_models_approval as approval_fixture
+    from tests.auto_trade.execution.test_models_approval import NOW, _context
+    from tests.auto_trade.storage.test_campaign_root_lifecycle import COST
+    from tests.auto_trade.storage.test_effect_store import _ready_authority
+    from tests.auto_trade.storage.test_shadow_account_ledger import _fill, _reduce
 
     clock = [NOW]
     path = tmp_path/"runtime.sqlite3"

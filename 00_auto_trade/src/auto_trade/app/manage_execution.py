@@ -74,9 +74,9 @@ from auto_trade.app.types import PhaseStopwatch
 from auto_trade.app.execution_capture import ExecutionCapture
 from auto_trade.app.ports import PortfolioSnapshotPort, ReconcileReport
 from auto_trade.app.opportunity_gate import ManagementAllocationRequest, ManagementExposureBatch, ManagementTargetRequest
-from auto_trade.execute.approval import ApprovalConflict, ApprovalContext
-from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
-from auto_trade.execute.models import (
+from auto_trade.execution.approval import ApprovalConflict, ApprovalContext
+from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
+from auto_trade.execution.models import (
     CampaignDispatchRef,
     ManagementApproval,
     OrderAction,
@@ -86,21 +86,21 @@ from auto_trade.execute.models import (
     build_protective_order,
     build_reduce_order,
 )
-from auto_trade.execute.protection import (
+from auto_trade.execution.protection import (
     PROTECTION_QUANTITY_TOLERANCE,
     ProtectionExpectationV1,
     plan_protection_topology,
     protection_ack_event,
     protection_child_id,
 )
-from auto_trade.execute.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
+from auto_trade.execution.shadow import ShadowBook, ShadowLevel, simulate_aggressive_fill
 from auto_trade.app.types import DEFAULT_MANAGE_INTERVAL_SECONDS
-from auto_trade.infra.decision_journal import (
+from auto_trade.storage.decision_journal import (
     DecisionContextConflict,
     DecisionJournalConflict,
     SqliteDecisionJournal,
 )
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.effect_store import (
     PENDING_EXIT_CLAIMED_UNFILLED,
     ReservationCapExceeded,
     PENDING_EXIT_NONE,
@@ -113,32 +113,32 @@ from auto_trade.infra.effect_store import (
     position_identity,
     cash_path_digest,
 )
-from auto_trade.infra.kill import (
+from auto_trade.storage.kill import (
     DEFAULT_EXIT_FLATTEN_PREFIXES,
     DEFAULT_EXIT_OBSERVE_PREFIXES,
     FORBIDDEN_EXIT_KILL_PREFIXES,
     AuthorityVersionSnapshot,
     reason_demands_flatten,
 )
-from auto_trade.infra.ownership import OwnerLease
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal, CampaignParentPlan
-from auto_trade.learn.events import build_event
-from auto_trade.learn.ledger import EventConflict, SqliteEventLedger
-from auto_trade.learn.capture_completeness import (
+from auto_trade.storage.ownership import OwnerLease
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.storage.trade_campaign_ledger import CampaignManagementJournal, CampaignParentPlan
+from auto_trade.research.learn.events import build_event
+from auto_trade.research.learn.ledger import EventConflict, SqliteEventLedger
+from auto_trade.research.learn.capture_completeness import (
     CaptureCoordinator,
     CaptureExpectation,
     CapturePlane,
     SqliteCaptureCompletenessManifest,
 )
-from auto_trade.learn.risk_decisions import (
+from auto_trade.research.learn.risk_decisions import (
     RiskDecisionRecord,
     RiskLane,
     RiskVerdict,
 )
-from auto_trade.levels.book import build_level_book
-from auto_trade.levels.config import LevelConfig
-from auto_trade.levels.models import LevelBook
+from auto_trade.structure.book import build_level_book
+from auto_trade.structure.config import LevelConfig
+from auto_trade.structure.models import LevelBook
 from auto_trade.entry.invalidation import (
     closed_boundary_invalidation_decisive,
     closed_boundary_invalidation_evaluator,
@@ -150,40 +150,40 @@ from auto_trade.entry.lifecycle import (
     LegState,
     reduce_leg,
 )
-from auto_trade.manage.adds import (
+from auto_trade.position.adds import (
     PYRAMID_LEG_PREFIX,
     AddConfig,
     PlannedAddLeg,
     pyramid_permission,
 )
-from auto_trade.manage.kill_counterfactual import (
+from auto_trade.position.kill_counterfactual import (
     DISPOSITION_FLATTENED,
     DISPOSITION_OBSERVED,
     KillFlattenEstimate,
     estimate_kill_flatten,
 )
-from auto_trade.manage.conviction import (
+from auto_trade.position.conviction import (
     ConvictionGroup,
     GroupEvidence,
     synthesize_conviction,
     thesis_group_weights,
 )
-from auto_trade.manage.barrier_facts import ProfitBarrierConfig
-from auto_trade.manage.charter import (
+from auto_trade.position.barrier_facts import ProfitBarrierConfig
+from auto_trade.position.charter import (
     effective_add_unit_budget,
     PositionManagementCharter,
     load_charter,
     signal_window_seconds,
 )
-from auto_trade.manage.disqualifiers import DisqualifierConfig
-from auto_trade.manage.evidence import (
+from auto_trade.position.disqualifiers import DisqualifierConfig
+from auto_trade.position.evidence import (
     MANAGE_CANDLE_WINDOW_BARS,
     ManageEvidenceConfig,
     build_group_evidence,
 )
-from auto_trade.manage.flow_facts import AdverseFlowConfig, FlowReads, ReversalConfig
-from auto_trade.manage.evaluations import evaluation_input_digest, replay_payload_json
-from auto_trade.manage.intent import (
+from auto_trade.position.flow_facts import AdverseFlowConfig, FlowReads, ReversalConfig
+from auto_trade.position.evaluations import evaluation_input_digest, replay_payload_json
+from auto_trade.position.intent import (
     CancelRestingDirective,
     FlattenDirective,
     ManageIntent,
@@ -193,74 +193,74 @@ from auto_trade.manage.intent import (
     build_flatten_directive,
     build_reduce_directive,
 )
-from auto_trade.manage.journal import (
+from auto_trade.position.journal import (
     build_decision_context_snapshot,
     build_decision_record,
     decision_context_semantic_digest,
     decision_record_digest,
 )
-from auto_trade.manage.lifecycle import LifecyclePendingFacts, LifecycleState, propose_campaign_actions
-from auto_trade.manage.models import (
+from auto_trade.position.lifecycle import LifecyclePendingFacts, LifecycleState, propose_campaign_actions
+from auto_trade.position.models import (
     ManageAction, ManageMode, Situation, Priority, campaign_rebalance_bracket_digest,
 )
 
 if TYPE_CHECKING:  # annotation-only names (ruff F821 sweep 2026-09-05) — never imported at runtime
-    from auto_trade.manage.conviction import Conviction
-    from auto_trade.manage.journal import DecisionContextSnapshotV1, ManageDecisionRecord
-    from auto_trade.manage.models import ManageDecision
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
-from auto_trade.learn.scan_disposition import SqliteScanDispositionStore
-from auto_trade.manage.outlook import PositionOutlook
-from auto_trade.manage.signal_flow import (
+    from auto_trade.position.conviction import Conviction
+    from auto_trade.position.journal import DecisionContextSnapshotV1, ManageDecisionRecord
+    from auto_trade.position.models import ManageDecision
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.position.secondary import SECONDARY_LEG_PREFIX, FreshScenarioRead
+from auto_trade.research.learn.scan_disposition import SqliteScanDispositionStore
+from auto_trade.position.outlook import PositionOutlook
+from auto_trade.position.signal_flow import (
     SignalFlowCensus,
     SignalFlowExcess,
     flow_excess,
     signal_arrivals,
 )
-from auto_trade.manage.playbook import (
+from auto_trade.position.playbook import (
     ManagementPlaybook,
     is_playbook_decision,
     overlay_playbook,
 )
-from auto_trade.manage.service import (
+from auto_trade.position.service import (
     REASON_EXIT_ALREADY_IN_FLIGHT,
     ManageTickPlan,
     more_protective_stop,
     run_manage_tick,
 )
-from auto_trade.manage.signal_exit import SignalExitConfig
-from auto_trade.manage.soft_facts import SoftFactConfig
+from auto_trade.position.signal_exit import SignalExitConfig
+from auto_trade.position.soft_facts import SoftFactConfig
 from auto_trade.risk.management import (
     build_open_position_context,
     evaluate_management_intent,
 )
-from auto_trade.scenario.edge import CellKey, EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
+from auto_trade.setup.edge import CellKey, EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
 from auto_trade.risk.economic_geometry import solve_economic_geometry
-from auto_trade.scenario.feasibility_builder import build_execution_feasibility
-from auto_trade.scenario.geometry_primitives.structural_target import (
+from auto_trade.setup.feasibility_builder import build_execution_feasibility
+from auto_trade.setup.geometry_primitives.structural_target import (
     add_rung_reward_fraction,
 )
-from auto_trade.scenario.models import LegRole, ScenarioCandidate, ThesisKind
-from auto_trade.observe.capture import FUNDING_FIELD, MARK_FIELD
-from auto_trade.observe.latest_context import LatestMarketContextHolder
-from auto_trade.observe.live_frame import (
+from auto_trade.setup.models import LegRole, ScenarioCandidate, ThesisKind
+from auto_trade.market_data.capture import FUNDING_FIELD, MARK_FIELD
+from auto_trade.market_data.latest_context import LatestMarketContextHolder
+from auto_trade.market_data.live_frame import (
     base_frame_id,
     is_live_frame,
     mark_basis_for_frame,
     overlay_live_quote,
 )
-from auto_trade.observe.indicators import TREND_ATR_PERIOD, warmed_wilder_atr
-from auto_trade.observe.market_context import MarketContext
-from auto_trade.observe.market_view import (
+from auto_trade.market_data.indicators import TREND_ATR_PERIOD, warmed_wilder_atr
+from auto_trade.market_data.market_context import MarketContext
+from auto_trade.market_data.market_view import (
     STRUCTURE_EMA_FAST,
     STRUCTURE_EMA_SLOW,
     held_structure_direction,
 )
-from auto_trade.observe.risk_score import RiskScoreConfig, synthesize_risk_score
-from auto_trade.observe.models import (
+from auto_trade.market_data.risk_score import RiskScoreConfig, synthesize_risk_score
+from auto_trade.market_data.models import (
     FundingScheduleFact,
     MarketRegime,
     OrderBookSnapshot,
@@ -268,12 +268,12 @@ from auto_trade.observe.models import (
     Timeframe,
     timeframe_seconds,
 )
-from auto_trade.observe.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
-from auto_trade.observe.sources.binance_streams import (
+from auto_trade.market_data.sources.binance_rest import CROWD_TOP_DIVERGENCE_Z_FIELD
+from auto_trade.market_data.sources.binance_streams import (
     QUOTE_MID_BASIS,
     SNAPSHOT_MARK_BASIS,
 )
-from auto_trade.observe.quality import FieldQuality, FreshnessPolicy
+from auto_trade.market_data.quality import FieldQuality, FreshnessPolicy
 from auto_trade.risk.hazard_sizing_policy import hazard_size_multiplier
 from auto_trade.risk.liquidation import (
     isolated_stop_leverage_cap,
@@ -290,7 +290,7 @@ from auto_trade.risk.sizing import (
     available_margin_at_fill,
 )
 from auto_trade.risk.units import fill_risk_drift, risk_geometry
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 logger = logging.getLogger(__name__)
 
@@ -472,11 +472,11 @@ class _KillAuthorityReader(Protocol):
 
 
 # 승인된 exit-axis 처분 (정책 SSOT = ``infra/kill.py``, 2026-07-27 이동):
-#   * FLATTEN allowlist = :data:`~auto_trade.infra.kill.DEFAULT_EXIT_FLATTEN_PREFIXES`
+#   * FLATTEN allowlist = :data:`~auto_trade.storage.kill.DEFAULT_EXIT_FLATTEN_PREFIXES`
 #     = {``manual:``, ``daily_loss:``} — **해제 경로가 있는 축만** (KILL-2 규율).
-#   * OBSERVE  set      = :data:`~auto_trade.infra.kill.DEFAULT_EXIT_OBSERVE_PREFIXES`
+#   * OBSERVE  set      = :data:`~auto_trade.storage.kill.DEFAULT_EXIT_OBSERVE_PREFIXES`
 #     = {``drawdown:``} — 청산은 안 하되 would-flatten 반사실은 계속 기록(측정을 끄지 않는다).
-#   * 금지 veto        = :data:`~auto_trade.infra.kill.FORBIDDEN_EXIT_KILL_PREFIXES` (code-hard).
+#   * 금지 veto        = :data:`~auto_trade.storage.kill.FORBIDDEN_EXIT_KILL_PREFIXES` (code-hard).
 #
 # WHY THE SETS MOVED: "어느 사유가 청산하나"(여기)와 "그 사유가 어떻게 풀리나"(kill.py ``release_prefix``
 # / ``OPERATOR_CLEARABLE_METRIC_PREFIXES`` / ``clear_manual``)가 서로 참조 없는 두 모듈에 나뉘어 있어서,
@@ -639,7 +639,7 @@ class AuthorityKillExitSource:
     def _flatten_active(self, reason: str) -> bool:
         """True when ``reason`` would demand a real flatten (allowlist match, forbidden-vetoed off).
 
-        Delegates to the policy SSOT (:func:`~auto_trade.infra.kill.reason_demands_flatten`) so this
+        Delegates to the policy SSOT (:func:`~auto_trade.storage.kill.reason_demands_flatten`) so this
         lane and the operator-facing surfaces (notify / dashboard) can never disagree about what a
         given kill reason does — ONE arithmetic, no second copy.
         """
@@ -1376,7 +1376,7 @@ class ManageExecutionPipeline:
     def _live_snapshot(self, snapshot: SymbolSnapshot, now: datetime) -> SymbolSnapshot:
         """``snapshot`` re-anchored on the stream plane's fresher quote mid, or ``snapshot`` itself.
 
-        The re-anchoring is :func:`~auto_trade.observe.live_frame.overlay_live_quote` (pure): the
+        The re-anchoring is :func:`~auto_trade.market_data.live_frame.overlay_live_quote` (pure): the
         ``mark`` field becomes the labelled quote mid, ``captured_at`` / ``coherent_watermark`` advance
         to the quote's clocks, every closed-bar organ stays byte-identical. The reading comes from the
         SAME duck-typed ``live_quote_mid`` seam ``_live_price`` already validates (label, finiteness,
@@ -1783,7 +1783,7 @@ class ManageExecutionPipeline:
                 # where the skip is decided — a legacy-only tick never reaches an exposure capture.
                 # Fail-soft: an audit receipt must never break a manage tick.
                 try:
-                    from auto_trade.infra.exposure_targets import record_legacy_parent
+                    from auto_trade.storage.exposure_targets import record_legacy_parent
 
                     position = by_position[pid]
                     record_legacy_parent(
@@ -1959,7 +1959,7 @@ class ManageExecutionPipeline:
         A repeated observation carries the original source. Its receipt time,
         current quantity and new decision ID never renew the desired episode.
         """
-        from auto_trade.infra.exposure_targets import exposure_decision_digest
+        from auto_trade.storage.exposure_targets import exposure_decision_digest
         selected = tuple(p for p in plans if p.deferred_reduction)
         if not selected:
             return ()
@@ -4580,7 +4580,7 @@ class ManageExecutionPipeline:
         it valued the exit at a price nobody can trade at, so it read as if flattening were free. This
         records what the exit actually costs: the position walked out against the OPPOSITE side of the
         live public book, paying the taker fee and the latency adverse move
-        (:func:`auto_trade.manage.kill_counterfactual.estimate_kill_flatten`, which composes the SAME
+        (:func:`auto_trade.position.kill_counterfactual.estimate_kill_flatten`, which composes the SAME
         ``simulate_aggressive_fill`` the live reduce path uses — no second fill model). The mark-only
         number is kept alongside as ``mark_only_net_r`` so ``cost_r`` states exactly what the old seed
         hid — split into ``execution_cost_r`` (fee + book walk + latency) and ``drift_r`` (the price
@@ -5016,7 +5016,7 @@ class ManageExecutionPipeline:
         #
         # PYR-1 (2026-07-26) UNIT CAP — the single-add-per-scenario rule is replaced by the Turtle unit
         # cap (``AddConfig.pyramid_max_adds``, default 3 adds = LEG1 + 3 = 4 units), decided by the pure
-        # :func:`~auto_trade.manage.adds.pyramid_permission` off the SAME durable consumption set this
+        # :func:`~auto_trade.position.adds.pyramid_permission` off the SAME durable consumption set this
         # method already reads. No new state, and the LADDER rung above is untouched by the cap.
         #
         # S2-2 FRAME LATCH: the cushion bound caps how BIG one unit may be, not how MANY units a single

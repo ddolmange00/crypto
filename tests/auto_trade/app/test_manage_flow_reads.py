@@ -12,8 +12,8 @@ from datetime import datetime
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.manage_execution import ManageExecutionPipeline
-from auto_trade.manage.flow_facts import FlowReads
-from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.position.flow_facts import FlowReads
+from auto_trade.position.payoff import PayoffConfig
 from auto_trade.risk.models import RiskLimits
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position

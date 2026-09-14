@@ -18,14 +18,14 @@ import pytest
 
 from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, reduce_leg
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.queue_model import PassiveTapeState
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.queue_model import PassiveTapeState
 from auto_trade.execution_costs import PassiveFillStatistics
-from auto_trade.infra.effect_store import ApprovalConflict, EffectState, SqliteEffectStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.infra.scenario_store import deserialize_candidate
+from auto_trade.storage.effect_store import ApprovalConflict, EffectState, SqliteEffectStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.storage.scenario_store import deserialize_candidate
 from auto_trade.risk.models import ReservationState
-from auto_trade.scenario.models import EntryExecutionPreference
+from auto_trade.setup.models import EntryExecutionPreference
 from tests.auto_trade.app.test_entry_execution import (
     _build,
     _deep_book,
@@ -780,7 +780,7 @@ def test_second_partial_supersedes_the_generation_stop(tmp_path):
 def test_short_passive_partial_arms_a_stop_above_the_fill(tmp_path):
     """App-level mirror lock: SHORT shares the same passive lifecycle and protection lane."""
     from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-    from auto_trade.strategy.models import Side
+    from auto_trade.strategies.models import Side
     from tests.auto_trade.app.test_entry_execution import _edge, _short_intent
 
     base = _short_intent()
@@ -1060,7 +1060,7 @@ def test_pre_cancel_tape_fill_is_settled_even_after_kill_epoch_advanced(tmp_path
 
 
 def test_invalidation_while_resting_cancels_the_order(tmp_path):
-    from auto_trade.observe.sources.binance_rest import BookTickerQuote
+    from auto_trade.market_data.sources.binance_rest import BookTickerQuote
 
     harness = _accept(tmp_path)
     # 보수적 주문 거부: mark 가 boundary(95.0) 아래로 — 다음 tick 이 resting 주문을 취소한다.
@@ -1484,7 +1484,7 @@ def test_acceptance_budget_survives_market_drift_new_statistics_and_restart(
     tmp_path, monkeypatch, side_name, restart, maker_filled
 ):
     from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-    from auto_trade.strategy.models import Side
+    from auto_trade.strategies.models import Side
     from tests.auto_trade.app.test_entry_execution import (
         _deep_book, _drift_book, _edge, _short_fill_book, _short_intent,
     )
@@ -1648,7 +1648,7 @@ def test_review_exact_drift_case_uses_original_quote_budget_without_fresh_statis
 def test_fixed_quote_budget_direction_zero_equality_and_missing_semantics(
     tmp_path, side_name, budget, drift, denied
 ):
-    from auto_trade.strategy.models import Side
+    from auto_trade.strategies.models import Side
     from tests.auto_trade.app.test_entry_execution import _short_intent
 
     harness = _accept(tmp_path)
@@ -1673,7 +1673,7 @@ def test_fixed_quote_budget_direction_zero_equality_and_missing_semantics(
 def _premise_for(intent, *, regime=None, **changes):
     """The premise bundle the watcher would have stamped on ``intent``."""
     from auto_trade.entry.premise import build_premise_set
-    from auto_trade.observe.models import MarketConditionSet, MarketRegime
+    from auto_trade.market_data.models import MarketConditionSet, MarketRegime
 
     scenario = _scenario()
     leg = next(item for item in scenario.legs if item.leg_id == intent.leg_id)
@@ -1702,7 +1702,7 @@ class _FrameRegistry:
         self.frame = None
 
     def publish(self, *, regime, captured_at, entered_at):
-        from auto_trade.observe.models import MarketConditionSet
+        from auto_trade.market_data.models import MarketConditionSet
 
         self.frame = SimpleNamespace(
             captured_at=captured_at,
@@ -1726,7 +1726,7 @@ def _premised_maker(tmp_path, *, clock, registry, intent=None, **build_kwargs):
         snapshot_source=registry,
         **build_kwargs,
     )
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     registry.publish(regime=MarketRegime.TREND, captured_at=NOW, entered_at=NOW)
     report = harness.pipeline.run_once(NOW)
@@ -1752,7 +1752,7 @@ def test_a_premise_cancel_is_stamped_at_the_knowledge_clock_not_the_tick(tmp_pat
     cutoff** 다 — 취소를 결정하기도 전인 10초 구간의 체결이 cutoff 밖으로 밀려 검열된다.
     선언(declaration) 사유만 지식시계를 다시 읽던 분기를 전제 사유로 확장한 것이 수정이다.
     """
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -1869,7 +1869,7 @@ def test_a_declined_taker_fallback_records_the_premise_not_passive_expired(tmp_p
     배우지 못했다. 이제 fill-time 게이트 거절이 쓰던 바로 그 seam 으로 정산한다.
     """
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -1897,7 +1897,7 @@ def test_a_crash_between_the_cancel_commit_and_the_resolve_keeps_the_premise(tmp
     중단 여부에 따라 다른 라벨로 기록되면 학습이 두 사건을 다른 사건으로 배운다.
     """
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -1945,7 +1945,7 @@ def test_a_crash_between_the_abandon_and_the_resolve_keeps_the_premise(tmp_path)
     사유는 abandon 이 건드리지 않으므로 그 durable 진실을 읽어 같은 처분을 남긴다.
     """
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -1990,7 +1990,7 @@ def test_a_successful_revalidation_is_persisted_not_merely_remembered(tmp_path):
     함께 잠그는 반대편: **읽을 source 가 없으면 그것은 성공한 재검증이 아니다.** U3b 는
     빈 registry·source 부재에서도 ``_premise_revalidated[intent_id] = now`` 를 적었다.
     """
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -2037,7 +2037,7 @@ def test_a_restart_cannot_lower_the_cancel_cutoff_below_the_durable_proof(tmp_pa
     60 을 다시 읽지 않아 cutoff 가 56 으로 내려갔다. 그 cutoff 밖으로 밀린 T+58s 체결은 검열된다.
     같은 프로세스 안의 역행은 ``RuntimeTicks._monotonic_now`` 가 막지만 그 하한은 재시작에서 사라진다.
     """
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -2099,7 +2099,7 @@ def test_a_crashed_fallback_refusal_recovers_as_a_premise_denial(tmp_path):
     ``passive_expired`` 로 복구했다 — 전제가 취소한 진입을 단순 만료로 기록한 것이다.
     """
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -2146,7 +2146,7 @@ def test_a_crashed_fallback_refusal_recovers_as_a_premise_denial(tmp_path):
 def test_the_operator_counters_follow_the_durable_classification(tmp_path):
     """A7c S2: leg 이 RISK_DENIED 인데 report 가 claim_denied/zero_fill 로 세면 안 된다."""
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -2205,7 +2205,7 @@ def _crash_the_resolve(harness):
 
 def _prepared_premise_denial(tmp_path, *, clock, registry):
     """CLAIMED outbox + PREPARED projection, then a premise refusal that crashes before resolve."""
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
     from tests.auto_trade.app.test_entry_execution import _FlakyFillStore
 
     harness = _build(
@@ -2295,7 +2295,7 @@ def test_a_clock_retreat_is_logged_even_when_nothing_else_refuses(tmp_path, capl
     """
     import logging
 
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     clock = [NOW]
     registry = _FrameRegistry()
@@ -2327,8 +2327,8 @@ def test_a_structure_that_formed_after_the_order_cancels_the_resting_entry(tmp_p
     판정(``assess_structure_location``)·취소 경로·지식시계 스탬프는 전부 실제 코드다.
     """
     from auto_trade.entry.lifecycle import LegState
-    from auto_trade.levels.models import LevelRole
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.structure.models import LevelRole
+    from auto_trade.market_data.models import MarketRegime
     from tests.auto_trade.entry.test_premise import _book, _structural_level
 
     clock = [NOW]

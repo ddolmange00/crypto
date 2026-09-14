@@ -1,6 +1,6 @@
 """Replay Lab 번들 seam (R1-6): 주입된 선언 매뉴얼이 **실제 08 레인에서** 집행된다.
 
-여기서 잠그는 것은 순수 실행기(그건 ``tests/auto_trade/manage/test_playbook.py``)가 아니라
+여기서 잠그는 것은 순수 실행기(그건 ``tests/auto_trade/position/test_playbook.py``)가 아니라
 **배선**이다: 프로덕션 매니지 파이프라인에 매뉴얼을 주입하면 열린 섀도우 포지션이 선언대로
 축소되고, 주입하지 않으면 그 경로가 아예 존재하지 않는다(같은 틱, 같은 프레임, 같은 결과).
 
@@ -15,14 +15,14 @@ import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.manage_execution import ManageExecutionPipeline
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.manage.playbook import (
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.position.playbook import (
     PLAYBOOK_POLICY_VERSION,
     ManagementPlaybook,
     PlaybookAction,
     PlaybookStep,
 )
-from auto_trade.observe.models import MarketRegime
+from auto_trade.market_data.models import MarketRegime
 from auto_trade.risk.models import RiskLimits
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position

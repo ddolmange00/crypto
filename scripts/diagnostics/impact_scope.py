@@ -33,10 +33,13 @@ class ScopeRule:
 
 SCOPE_RULES: Sequence[ScopeRule] = (
     ScopeRule("signal", ("engine/decide/signal/",), suffixes=(".py",)),
-    ScopeRule("analysis", ("engine/observe/analysis/", "00_auto_trade/src/auto_trade/observe/"), suffixes=(".py",)),
+    ScopeRule("analysis", ("engine/observe/analysis/", "00_auto_trade/src/auto_trade/market_data/",
+                       "00_auto_trade/src/auto_trade/observe/"), suffixes=(".py",)),
     ScopeRule("risk", ("trade/risk/", "00_auto_trade/src/auto_trade/risk/"), suffixes=(".py",)),
     # W5-S6a(2026-07-12): execution 층 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
-    ScopeRule("execution", ("trade/execute/", "engine/execute/execution/", "00_auto_trade/src/auto_trade/execute/"), suffixes=(".py",)),
+    ScopeRule("execution", ("trade/execute/", "engine/execute/execution/",
+                        "00_auto_trade/src/auto_trade/execution/",
+                        "00_auto_trade/src/auto_trade/execute/"), suffixes=(".py",)),
     # W5-S9(2026-07-13): ai_native 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.
     ScopeRule("llm", ("trade/learn/ai_native/", "engine/learn/ai_native/"), suffixes=(".py",)),
     # W5-S7(2026-07-12): infra ws/backtest 물리 이주 — 신경로가 정본, 구경로는 재생성 방어로 유지.

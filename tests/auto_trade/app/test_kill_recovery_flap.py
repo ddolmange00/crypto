@@ -26,7 +26,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 from auto_trade.app.ticks import _RECOVERY_ESCALATION_DEBOUNCE_TICKS
-from auto_trade.infra.kill import KillFacts
+from auto_trade.storage.kill import KillFacts
 from tests.auto_trade.app.test_kill_boot_window import _armed, _tick
 
 

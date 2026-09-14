@@ -12,7 +12,7 @@ from __future__ import annotations
 import pytest
 
 from auto_trade.app.bootstrap import _risk_limits_from_tuning
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
 from auto_trade.risk.models import RiskLimits
 
 _FEE = 0.0008
@@ -145,7 +145,7 @@ def test_incoherent_combination_is_rejected_at_construction():
 
 def test_every_registered_risk_dial_has_bounds():
     # 등록만 하고 bounds 를 빠뜨리면 검증 없이 통과한다 — 그 드리프트를 막는다.
-    from auto_trade.infra.config import NUMERIC_TUNING_BOUNDS, NUMERIC_TUNING_KEYS
+    from auto_trade.storage.config import NUMERIC_TUNING_BOUNDS, NUMERIC_TUNING_KEYS
 
     risk_keys = {k for k in NUMERIC_TUNING_KEYS if k.startswith("risk.")}
     assert risk_keys, "risk 다이얼이 하나도 등록되지 않았다"
@@ -155,7 +155,7 @@ def test_every_registered_risk_dial_has_bounds():
 
 def test_current_live_defaults_sit_inside_registered_bounds():
     # 기본값이 등록 범위 밖이면 "기본값 그대로 주입"이 부팅을 깨뜨린다 — 그 모순을 잠근다.
-    from auto_trade.infra.config import NUMERIC_TUNING_BOUNDS
+    from auto_trade.storage.config import NUMERIC_TUNING_BOUNDS
 
     d = RiskLimits()
     pairs = {
@@ -184,7 +184,7 @@ def test_current_live_defaults_sit_inside_registered_bounds():
 
 def test_missing_tuning_file_yields_empty_mapping(tmp_path):
     # 파일이 없으면(기본 상태) 빈 매핑 → 전 소비자가 기본값 사용 = 현재 라이브와 동일.
-    from auto_trade.infra.config import load_numeric_tuning
+    from auto_trade.storage.config import load_numeric_tuning
 
     assert dict(load_numeric_tuning(tmp_path)) == {}
 
@@ -192,7 +192,7 @@ def test_missing_tuning_file_yields_empty_mapping(tmp_path):
 def test_tuning_file_overrides_and_ignores_comment_keys(tmp_path):
     import json
 
-    from auto_trade.infra.config import RUNTIME_TUNING_FILENAME, load_numeric_tuning
+    from auto_trade.storage.config import RUNTIME_TUNING_FILENAME, load_numeric_tuning
 
     (tmp_path / RUNTIME_TUNING_FILENAME).write_text(
         json.dumps(
@@ -214,7 +214,7 @@ def test_unregistered_key_in_file_fails_boot(tmp_path):
     # 오타 키가 조용히 무시되면 "고쳤는데 안 바뀐다"가 된다 — 부팅에서 터뜨린다.
     import json
 
-    from auto_trade.infra.config import RUNTIME_TUNING_FILENAME, load_numeric_tuning
+    from auto_trade.storage.config import RUNTIME_TUNING_FILENAME, load_numeric_tuning
 
     (tmp_path / RUNTIME_TUNING_FILENAME).write_text(
         json.dumps({"risk.target_notional_fractoin": 2.0}), encoding="utf-8"

@@ -7,12 +7,22 @@ from pathlib import Path
 
 import pytest
 
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.strategies.spec import StrategyState
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SOURCE_ROOT = PROJECT_ROOT / "00_auto_trade" / "src" / "auto_trade"
-WEAPONS_ROOT = SOURCE_ROOT / "weapons"
+# R1(2026-09-14): 무기는 ``strategies/<family>/<weapon>`` 두 겹이다.
+STRATEGIES_ROOT = SOURCE_ROOT / "strategies"
+WEAPON_FAMILY_ROOTS = tuple(
+    sorted(
+        path for path in STRATEGIES_ROOT.iterdir()
+        if path.is_dir() and not path.name.startswith("__")
+    )
+)
+WEAPON_PACKAGE_PREFIXES = tuple(
+    f"auto_trade.strategies.{root.name}" for root in WEAPON_FAMILY_ROOTS
+)
 ACTIVE_IDS = frozenset(
     {
         "A_pullback_swing",
@@ -52,8 +62,8 @@ def test_scan_passes_the_injected_ladder_policy_to_materializer(monkeypatch):
     from unittest.mock import Mock
 
     from auto_trade.app import scan
-    from auto_trade.scenario.geometry_primitives.ladder import DEFAULT_LADDER_POLICY, LadderPolicy
-    from tests.auto_trade.scenario.test_materializer import NOW, _book, _opinion, _snapshot
+    from auto_trade.setup.geometry_primitives.ladder import DEFAULT_LADDER_POLICY, LadderPolicy
+    from tests.auto_trade.setup.test_materializer import NOW, _book, _opinion, _snapshot
 
     assembly = _composition_module().assemble_weapons(
         strategy_ids=("A_pullback_swing",), force_state=StrategyState.ACTIVE,
@@ -78,9 +88,32 @@ def test_scan_passes_the_injected_ladder_policy_to_materializer(monkeypatch):
     assert received == [policy]  # Omitting the forwarding keyword delivers 0.0 and fails.
 
 
-def _weapon_import_violations(weapons_root: Path) -> tuple[str, ...]:
+def _extend_family_path(monkeypatch, composition, extra_root: Path) -> None:
+    """계열 패키지 하나의 검색 경로에 가짜 무기 루트를 끼워 넣는다.
+
+    R1 이전에는 ``composition.weapons_package.__path__`` 한 곳이 이음매였다. 무기가
+    계열 폴더로 갈라진 뒤에도 인구조사가 "패키지 스캔이 건너뛴 물리 디렉터리"를
+    fail-closed 로 잡는지 같은 방식으로 확인한다.
+    """
+    family_package = composition.weapon_family_packages()[0]
+    monkeypatch.setattr(
+        family_package,
+        "__path__",
+        (*family_package.__path__, str(extra_root)),
+    )
+
+
+def _weapon_import_violations(
+    weapons_root: Path,
+    weapon_prefix: str = "auto_trade.weapons",
+    sibling_prefixes: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    """``weapons_root`` 아래 무기가 **다른 무기** 패키지를 import 하는 지점 전량.
+
+    R1 이후 무기는 계열 폴더로 갈라져 있어, 한 계열 루트를 볼 때 나머지 계열
+    패키지(``sibling_prefixes``)도 "다른 무기" 판정 대상에 넣는다.
+    """
     violations = []
-    weapon_prefix = "auto_trade.weapons"
     for source in sorted(weapons_root.rglob("*.py")):
         relative_path = source.relative_to(weapons_root)
         relative_source = relative_path.as_posix()
@@ -140,10 +173,14 @@ def _weapon_import_violations(weapons_root: Path) -> tuple[str, ...]:
             else:
                 continue
             for resolved_target, rendered_target in targets:
-                prefix = f"{weapon_prefix}."
-                if not resolved_target.startswith(prefix):
+                imported_owner = None
+                for candidate in (weapon_prefix, *sibling_prefixes):
+                    prefix = f"{candidate}."
+                    if resolved_target.startswith(prefix):
+                        imported_owner = resolved_target[len(prefix) :].split(".", 1)[0]
+                        break
+                if imported_owner is None:
                     continue
-                imported_owner = resolved_target[len(prefix) :].split(".", 1)[0]
                 if imported_owner != owner and rendered_target not in recorded_targets:
                     violations.append(f"{relative_source}:{rendered_target}")
                     recorded_targets.add(rendered_target)
@@ -201,11 +238,7 @@ def test_discovery_rejects_physical_directories_skipped_by_package_scan(
     missing_manifest = extra_root / "missing_manifest"
     missing_manifest.mkdir()
     (missing_manifest / "__init__.py").write_text("", encoding="utf-8")
-    monkeypatch.setattr(
-        composition.weapons_package,
-        "__path__",
-        (str(WEAPONS_ROOT), str(extra_root)),
-    )
+    _extend_family_path(monkeypatch, composition, extra_root)
 
     with pytest.raises(composition.WeaponAssemblyError) as exc_info:
         composition.discover_weapon_manifests()
@@ -223,11 +256,7 @@ def test_discovery_rejects_duplicate_directory_name_across_package_roots(
     composition = _composition_module()
     extra_root = tmp_path / "weapons"
     (extra_root / "A_pullback_swing").mkdir(parents=True)
-    monkeypatch.setattr(
-        composition.weapons_package,
-        "__path__",
-        (str(WEAPONS_ROOT), str(extra_root)),
-    )
+    _extend_family_path(monkeypatch, composition, extra_root)
 
     with pytest.raises(composition.WeaponAssemblyError) as exc_info:
         composition.discover_weapon_manifests()
@@ -410,7 +439,7 @@ def test_validate_parameter_overrides_shares_the_assembly_rules() -> None:
 #: 관측 전용(PASSIVE_OBSERVE) 무기 — 04 가 ``REJECT:passive_observe`` 로 막으므로 리플레이에서
 #: 시나리오 0 이고, 그래서 이 축이 없으면 성적표 자체가 만들어지지 않는다.
 # 2026-09-14: ``A_pullback_swing`` 은 대표님 판정으로 ACTIVE 승격했으므로 더 이상 이 축의
-# 개체가 될 수 없다. 로스터 SSOT 는 ``tests/auto_trade/strategy/test_passive_observe_roster``
+# 개체가 될 수 없다. 로스터 SSOT 는 ``tests/auto_trade/strategies/test_passive_observe_roster``
 # 의 ``PASSIVE_IDS`` 이고, 이 이름은 거기서 고른 한 개체다(승격 시 여기 한 줄만 옮긴다).
 _PASSIVE_WEAPON = "BM1_momentum_burst_scalp"
 
@@ -485,26 +514,34 @@ def test_no_forced_state_leaves_the_live_assembly_untouched() -> None:
 
 
 def test_weapon_layout_is_colocated_and_obsolete_defaults_are_absent() -> None:
-    assert WEAPONS_ROOT.is_dir()
+    assert WEAPON_FAMILY_ROOTS and all(root.is_dir() for root in WEAPON_FAMILY_ROOTS)
     assert {
         path.name
-        for path in WEAPONS_ROOT.iterdir()
+        for root in WEAPON_FAMILY_ROOTS
+        for path in root.iterdir()
         if path.is_dir() and (path / "manifest.py").is_file()
     } == ACTIVE_IDS | DISABLED_IDS
+    weapon_dirs = {
+        path.name: path
+        for root in WEAPON_FAMILY_ROOTS
+        for path in root.iterdir()
+        if path.is_dir() and (path / "manifest.py").is_file()
+    }
     for strategy_id in ACTIVE_IDS | DISABLED_IDS:
+        directory = weapon_dirs[strategy_id]
         assert {
-            str(path.relative_to(WEAPONS_ROOT / strategy_id))
-            for path in (WEAPONS_ROOT / strategy_id).rglob("*.py")
+            str(path.relative_to(directory))
+            for path in directory.rglob("*.py")
         } == {"__init__.py", "manifest.py", "detectors.py", "blueprint.py", "evaluators.py"}
 
     obsolete_files = (
-        SOURCE_ROOT / "strategy" / "defaults.py",
-        SOURCE_ROOT / "scenario" / "defaults.py",
+        SOURCE_ROOT / "strategies" / "defaults.py",
+        SOURCE_ROOT / "setup" / "defaults.py",
     )
     assert not [path for path in obsolete_files if path.exists()]
     obsolete_packages = (
-        SOURCE_ROOT / "strategy" / "families",
-        SOURCE_ROOT / "scenario" / "blueprints",
+        SOURCE_ROOT / "strategies" / "families",
+        SOURCE_ROOT / "setup" / "blueprints",
     )
     assert not [
         source
@@ -527,8 +564,10 @@ def test_weapon_layout_is_colocated_and_obsolete_defaults_are_absent() -> None:
 
 
 def test_weapon_packages_do_not_import_other_weapon_packages() -> None:
-    assert WEAPONS_ROOT.is_dir()
-    assert _weapon_import_violations(WEAPONS_ROOT) == ()
+    assert WEAPON_FAMILY_ROOTS and all(root.is_dir() for root in WEAPON_FAMILY_ROOTS)
+    for root, prefix in zip(WEAPON_FAMILY_ROOTS, WEAPON_PACKAGE_PREFIXES):
+        siblings = tuple(item for item in WEAPON_PACKAGE_PREFIXES if item != prefix)
+        assert _weapon_import_violations(root, prefix, siblings) == ()
 
 
 def test_weapon_import_lint_detects_cross_weapon_fixture(tmp_path: Path) -> None:

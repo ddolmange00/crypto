@@ -26,17 +26,17 @@ import pytest
 
 from auto_trade.app.entry_service import EntryPreparationAction, EntryPreparationService
 from auto_trade.app.manage_execution import ManageExecutionPipeline
-from auto_trade.learn.risk_decisions import (
+from auto_trade.research.learn.risk_decisions import (
     RiskLane,
     RiskVerdict,
     SqliteRiskDecisionStore,
 )
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.observe.models import OrderBookSnapshot
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.market_data.models import OrderBookSnapshot
 from auto_trade.risk.management import evaluate_management_intent
 from auto_trade.risk.models import PositionRisk, RiskLimits
 from auto_trade.risk.sizing import SizingTrace
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_entry_service import CalibrationStoreSpy, EffectStoreSpy
 from tests.auto_trade.app.test_manage_add_execution import (

@@ -1,84 +1,10 @@
-"""Point-in-time evidence and validation contracts."""
+"""``auto_trade.learn`` 는 ``auto_trade.research.learn`` 로 옮겼다 (R1).
 
-from auto_trade.learn.events import EventEnvelope, build_event
-from auto_trade.learn.calibration import (
-    CalibrationConfig,
-    CalibrationStore,
-    GraduationState,
-    SqliteCalibrationStore,
-    resolve_edge_estimate,
-)
-from auto_trade.learn.effective_n import EffectiveObservation, effective_sample_size
-from auto_trade.learn.acceptance import (
-    AcceptanceDisposition,
-    AcceptanceMetrics,
-    AcceptanceResult,
-    AcceptanceSpec,
-    evaluate_acceptance,
-    evaluate_partial_acceptance,
-)
-from auto_trade.learn.paired_block import (
-    PairedBlockRefused,
-    PairedBlockResult,
-    paired_block_bootstrap,
-)
-from auto_trade.learn.point_in_time import FeatureValue, latest_available
-from auto_trade.learn.trials import (
-    Campaign,
-    HoldoutAccess,
-    InMemoryTrialLedger,
-    SqliteTrialLedger,
-    TrialRecord,
-)
-from auto_trade.learn.risk_decisions import (
-    RiskDecisionRecord,
-    RiskLane,
-    RiskVerdict,
-    SqliteRiskDecisionStore,
-)
-from auto_trade.learn.scan_disposition import (
-    ScanDisposition,
-    ScanDispositionAsOf,
-    ScanDispositionRecord,
-    ScanDispositionRun,
-    SqliteScanDispositionStore,
-    classify_reasons,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "AcceptanceDisposition",
-    "AcceptanceMetrics",
-    "AcceptanceResult",
-    "AcceptanceSpec",
-    "CalibrationConfig",
-    "CalibrationStore",
-    "Campaign",
-    "EffectiveObservation",
-    "EventEnvelope",
-    "FeatureValue",
-    "GraduationState",
-    "HoldoutAccess",
-    "InMemoryTrialLedger",
-    "PairedBlockRefused",
-    "PairedBlockResult",
-    "RiskDecisionRecord",
-    "RiskLane",
-    "RiskVerdict",
-    "ScanDisposition",
-    "ScanDispositionAsOf",
-    "ScanDispositionRecord",
-    "ScanDispositionRun",
-    "SqliteCalibrationStore",
-    "SqliteRiskDecisionStore",
-    "SqliteScanDispositionStore",
-    "SqliteTrialLedger",
-    "TrialRecord",
-    "build_event",
-    "latest_available",
-    "paired_block_bootstrap",
-    "classify_reasons",
-    "evaluate_acceptance",
-    "evaluate_partial_acceptance",
-    "effective_sample_size",
-    "resolve_edge_estimate",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.research.learn")

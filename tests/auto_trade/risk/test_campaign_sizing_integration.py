@@ -12,8 +12,8 @@ from auto_trade.risk.sizing import ResolvedSizing, SizingTrace, resolve_leg_sizi
 from auto_trade.risk.units import risk_geometry
 from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
-from auto_trade.scenario.models import PriceBand
-from auto_trade.strategy.models import Side
+from auto_trade.setup.models import PriceBand
+from auto_trade.strategies.models import Side
 from tests.auto_trade.risk import test_engine as entry
 from tests.auto_trade.risk import test_management_intent as manage
 

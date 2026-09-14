@@ -15,10 +15,10 @@ from datetime import timedelta
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID, build_runtime
 from auto_trade.app.entry_service import _client_order_id
 from auto_trade.app.types import TickContext
-from auto_trade.execute.models import OrderAction, OrderKind
-from auto_trade.execute.shadow import PublicTrade, simulate_protective_triggers
-from auto_trade.replay.clock import VirtualClock
-from auto_trade.strategy.models import Side
+from auto_trade.execution.models import OrderAction, OrderKind
+from auto_trade.execution.shadow import PublicTrade, simulate_protective_triggers
+from auto_trade.research.replay.clock import VirtualClock
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport
 from tests.auto_trade.app.test_shadow_e2e_smoke import (

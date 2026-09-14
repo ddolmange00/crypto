@@ -46,9 +46,9 @@ from auto_trade.risk.sizing import (
     resolve_leg_sizing,
 )
 from auto_trade.risk.units import risk_geometry
-from auto_trade.scenario.edge import EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
-from auto_trade.scenario.models import LegRole
+from auto_trade.setup.edge import EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
+from auto_trade.setup.models import LegRole
 
 
 #: Passive reservation 의 deadline 뒤 여유(초) — maker deadline(=claim 시 accepted_at +

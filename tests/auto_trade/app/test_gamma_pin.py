@@ -32,16 +32,16 @@ from auto_trade.app.gamma_pin import (
     blind_facts,
     currency_for_symbol,
 )
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.observe.gamma_fact import PIN_SOURCE_MAX_PAIN, GammaPinFact, abstain
-from auto_trade.observe.macro_collector import _GEX_DB_FILENAME as COLLECTOR_GEX_DB_FILENAME
-from auto_trade.observe.models import MarketRegime
-from auto_trade.observe.option_gamma import _FRESH_BUDGET_SECONDS
-from auto_trade.strategy.detector import DetectionContext
-from auto_trade.strategy.models import EvidenceGroup
-from tests.auto_trade.infra.test_gex_observations import NOW as RECORD_NOW, _record, _store
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.market_data.gamma_fact import PIN_SOURCE_MAX_PAIN, GammaPinFact, abstain
+from auto_trade.market_data.macro_collector import _GEX_DB_FILENAME as COLLECTOR_GEX_DB_FILENAME
+from auto_trade.market_data.models import MarketRegime
+from auto_trade.market_data.option_gamma import _FRESH_BUDGET_SECONDS
+from auto_trade.strategies.detector import DetectionContext
+from auto_trade.strategies.models import EvidenceGroup
+from tests.auto_trade.storage.test_gex_observations import NOW as RECORD_NOW, _record, _store
 from tests.auto_trade.scan_fixtures import (
     BASE,
     _fake_assembly,
@@ -50,7 +50,7 @@ from tests.auto_trade.scan_fixtures import (
     clock,
     fake_source,
 )
-from tests.auto_trade.strategy.test_pilot_detectors import (
+from tests.auto_trade.strategies.test_pilot_detectors import (
     NOW as PILOT_NOW,
     _bars as pilot_bars,
     _book as pilot_book,
@@ -330,7 +330,7 @@ def test_the_reader_is_called_once_per_tick_not_once_per_symbol() -> None:
 
 
 def _record_now():
-    """The instant ``tests.auto_trade.infra.test_gex_observations._record`` stamps rows at."""
+    """The instant ``tests.auto_trade.storage.test_gex_observations._record`` stamps rows at."""
     return RECORD_NOW
 
 

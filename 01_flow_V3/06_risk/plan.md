@@ -123,7 +123,7 @@ code_target: 00_auto_trade/src/auto_trade/risk/
 ```bash
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/risk
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q \
-  tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execute
+  tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execution
 python3 -m compileall -q 00_auto_trade/src/auto_trade
 python3 scripts/diagnostics/safety_invariant_check.py --paths \
   00_auto_trade/src/auto_trade/risk 00_auto_trade/src/auto_trade/entry
@@ -180,7 +180,7 @@ M7은 06에 새 판단권자나 별도 주문경로를 만들지 않는다. `man
   남긴다. 현재 ADD 최초 deny의 logger-only return을 없애 검열된 분모를 복원한다.
 - [ ] 테스트: LLM ADD의 06 우회 0, kill 재점화·stale version deny, malformed parity, risk-reduce identity
   검증, durable deny/no-input coverage. 타깃=`tests/auto_trade/risk/test_management.py`,
-  `tests/auto_trade/app/test_manage_add_execution.py`, `tests/auto_trade/manage/test_llm_clamp.py`.
+  `tests/auto_trade/app/test_manage_add_execution.py`, `tests/auto_trade/position/test_llm_clamp.py`.
 
 ### 부트스트랩 telemetry (채택-lite)
 
@@ -359,7 +359,7 @@ calibrated probability와 검증된 비용/분포가 있는 셀만 기존 R4 목
 - [ ] 5. price/tick/lot·동시 candidate·restart·reservation expiry 변화에 상한 초과가 없는지 통합 검증한다.
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/risk tests/auto_trade/infra/test_effect_store.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/app/test_risk_decision_trace.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/risk tests/auto_trade/storage/test_effect_store.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/app/test_risk_decision_trace.py
 ```
 Expected: 같은 목표의 반복 처리는 새 주문/예산을 만들지 않음, net0 hedge도 gross·margin 비용을 유지,
 합성 포지션 청산버퍼 반례(test_management_intent.py:924) 보존. 기존 numeric 위임 범위에서 정책을 구현하되

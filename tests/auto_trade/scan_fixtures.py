@@ -17,11 +17,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import parse_qsl, urlsplit
 
-from auto_trade.app.scan import _derive_fetch_limits
-from auto_trade.infra.market_data import PublicRestRequest
-from auto_trade.observe.models import Timeframe, timeframe_seconds
-from auto_trade.observe.sources.base import TransportResponse
-from auto_trade.observe.sources.binance_rest import (
+from auto_trade.app.loops.scan_loop import _derive_fetch_limits
+from auto_trade.storage.market_data import PublicRestRequest
+from auto_trade.market_data.models import Timeframe, timeframe_seconds
+from auto_trade.market_data.sources.base import TransportResponse
+from auto_trade.market_data.sources.binance_rest import (
     BinancePublicRestSource,
     DEPTH_PATH,
     FUNDING_RATE_HISTORY_PATH,
@@ -35,12 +35,12 @@ from auto_trade.observe.sources.binance_rest import (
     TOP_ACCOUNT_LSR_PATH,
     TOP_LSR_PATH,
 )
-from auto_trade.scenario.blueprint import (
+from auto_trade.setup.blueprint import (
     AnchorContract,
     BlueprintCannotMaterialize,
     ScenarioBlueprint,
 )
-from auto_trade.scenario.models import (
+from auto_trade.setup.models import (
     AllocationPlan,
     InvalidationSpec,
     LegRole,
@@ -52,11 +52,11 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
-from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.strategy.detector import DetectionContext
-from auto_trade.strategy.models import EvidenceGroup, SignalDetection, Side
-from auto_trade.strategy.registry import StrategyRegistry
-from auto_trade.strategy.spec import StrategySpec, StrategyState
+from auto_trade.setup.registry import BlueprintRegistry
+from auto_trade.strategies.detector import DetectionContext
+from auto_trade.strategies.models import EvidenceGroup, SignalDetection, Side
+from auto_trade.strategies.registry import StrategyRegistry
+from auto_trade.strategies.spec import StrategySpec, StrategyState
 
 from tests.auto_trade.weapon_fixtures import assembly
 

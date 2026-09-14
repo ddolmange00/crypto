@@ -27,9 +27,9 @@ from auto_trade.app.bootstrap import (
     _ReplayPooledAuthorityVersionStore,
     build_runtime,
 )
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.infra.kill import AuthorityVersionStore
-from auto_trade.replay.clock import VirtualClock
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.kill import AuthorityVersionStore
+from auto_trade.research.replay.clock import VirtualClock
 from tests.auto_trade.scan_fixtures import BASE, FakeScanTransport
 
 
@@ -172,7 +172,7 @@ def test_only_the_composition_root_and_the_replay_driver_know_the_seam() -> None
     root = Path("00_auto_trade/src/auto_trade")
     owners = {
         root / "app" / "bootstrap.py",   # seam 선언 + 라이브 거부 게이트 + 풀 store
-        root / "replay" / "driver.py",   # 유일한 주입 지점
+        root / "research" / "replay" / "driver.py",   # 유일한 주입 지점
     }
     found = {
         path

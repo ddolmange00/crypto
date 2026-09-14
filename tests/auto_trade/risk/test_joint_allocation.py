@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from auto_trade.observe.market_view import (
+from auto_trade.market_data.market_view import (
     BIAS_DOWN as OBSERVE_BIAS_DOWN,
     BIAS_NEUTRAL as OBSERVE_BIAS_NEUTRAL,
     BIAS_UP as OBSERVE_BIAS_UP,

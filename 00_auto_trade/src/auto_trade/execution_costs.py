@@ -46,7 +46,7 @@ import math
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 @dataclass(frozen=True)

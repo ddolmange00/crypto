@@ -20,9 +20,9 @@ import dataclasses
 from types import SimpleNamespace
 
 from auto_trade.app.manage_execution import ManageExecutionPipeline
-from auto_trade.infra.effect_store import OpenProtectedPosition
-from auto_trade.scenario.edge import CellKey
-from auto_trade.strategy.models import Side
+from auto_trade.storage.effect_store import OpenProtectedPosition
+from auto_trade.setup.edge import CellKey
+from auto_trade.strategies.models import Side
 
 _resolve = ManageExecutionPipeline._birth_cell_key
 

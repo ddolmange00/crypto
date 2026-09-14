@@ -60,8 +60,8 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Iterable, Mapping, Optional
 
-from auto_trade.infra.config import VENUE_MAX_NOTIONAL_KEY, RuntimeConfig
-from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
+from auto_trade.storage.config import VENUE_MAX_NOTIONAL_KEY, RuntimeConfig
+from auto_trade.storage.market_data import PublicMarketDataRequestBuilder
 from auto_trade.risk.models import VenueBracket
 
 logger = logging.getLogger(__name__)
@@ -289,7 +289,7 @@ def fetch_venue_quantity_filters(
     """ONE public GET of ``/fapi/v1/exchangeInfo`` -> the configured symbols' quantity filters.
 
     Credential-free and read-only: the request is built by the allowlisting
-    :class:`~auto_trade.infra.market_data.PublicMarketDataRequestBuilder` (no signing, no account
+    :class:`~auto_trade.storage.market_data.PublicMarketDataRequestBuilder` (no signing, no account
     surface), exactly like every other market-data read. Called ONCE from the composition root.
 
     Returns an EMPTY mapping on any failure (transport error, non-200, unparseable body) rather than

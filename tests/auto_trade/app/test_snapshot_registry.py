@@ -8,9 +8,9 @@ import pytest
 
 from auto_trade.app.bootstrap import _mark_freshness_policy
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
-from auto_trade.infra.kill import AuthorityVersionSnapshot, KillPolicyTuning
+from auto_trade.storage.kill import AuthorityVersionSnapshot, KillPolicyTuning
 import auto_trade.risk.portfolio_reducer as reducer_module
-from tests.auto_trade.execute.test_models_approval import NOW
+from tests.auto_trade.execution.test_models_approval import NOW
 from tests.auto_trade.risk.test_portfolio_reducer import (
     EmptyReservationReader,
     SpyAuthorityStore,

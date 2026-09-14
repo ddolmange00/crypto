@@ -18,7 +18,7 @@ import pytest
 
 import scripts.ops.crypto_desk as desk
 import scripts.ops.desk_data as desk_data
-from auto_trade.infra.config import CORE_SYMBOLS
+from auto_trade.storage.config import CORE_SYMBOLS
 
 
 SCREENS = ("brief", "watch", "trade", "btest", "grow")

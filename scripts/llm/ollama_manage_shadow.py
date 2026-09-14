@@ -41,7 +41,7 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_ROOT))
 sys.path.insert(0, str(_ROOT / "00_auto_trade" / "src"))
-from auto_trade.manage.models import ACTION_RISK_ORDER  # noqa: E402
+from auto_trade.position.models import ACTION_RISK_ORDER  # noqa: E402
 from scripts.llm.ollama_client import generate_json, ollama_model  # noqa: E402
 
 _STORE_NAME = "ollama_manage_shadow.sqlite3"
@@ -164,7 +164,7 @@ def _approx_clamp_source(bot_action: str, llm_action: str, situation: str | None
 
 def _action_enum(value: str):
     """문자열 액션 → ACTION_RISK_ORDER 의 enum 키(대소문자 안전)."""
-    from auto_trade.manage.models import ManageAction
+    from auto_trade.position.models import ManageAction
 
     try:
         return ManageAction(str(value).lower())

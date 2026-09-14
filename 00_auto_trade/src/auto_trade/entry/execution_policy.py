@@ -34,8 +34,8 @@ from auto_trade.execution_costs import (
     RoundTripCostRates,
     compare_entry_execution_cost,
 )
-from auto_trade.scenario.models import EntryExecutionPreference, PriceBand
-from auto_trade.strategy.models import Side
+from auto_trade.setup.models import EntryExecutionPreference, PriceBand
+from auto_trade.strategies.models import Side
 
 #: Passive resting 기본 예산(초) — engineering default (설계 SSOT §③ "passive max-wait").
 #: 근거: entry tick 5s·collector poll 10s(설계 §② 기본) 기준 24 tick/12 poll 의 큐 체류 —

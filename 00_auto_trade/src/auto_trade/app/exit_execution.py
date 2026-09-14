@@ -93,34 +93,34 @@ from typing import Mapping, Optional, Protocol, Tuple
 
 from auto_trade.app.execution_capture import ExecutionCapture
 
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.models import (
     ApprovedOrder,
     ManagementApproval,
     OrderAction,
     PositionRef,
     build_protective_order,
 )
-from auto_trade.execute.shadow import (
+from auto_trade.execution.shadow import (
     ProtectivePositionSnapshot,
     PublicCandle,
     simulate_protective_triggers,
 )
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.effect_store import (
     OpenProtectedPosition,
     ProtectiveLegFacts,
     SqliteEffectStore,
 )
-from auto_trade.infra.ownership import OwnerLease
-from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
-from auto_trade.observe.sources.base import CooldownRequired
-from auto_trade.observe.models import (
+from auto_trade.storage.ownership import OwnerLease
+from auto_trade.research.learn.capture_completeness import SqliteCaptureCompletenessManifest
+from auto_trade.market_data.sources.base import CooldownRequired
+from auto_trade.market_data.models import (
     CandleBar,
     SymbolSnapshot,
     Timeframe,
     timeframe_seconds,
 )
-from auto_trade.observe.quality import FieldQuality
+from auto_trade.market_data.quality import FieldQuality
 
 logger = logging.getLogger(__name__)
 

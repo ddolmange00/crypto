@@ -22,13 +22,13 @@ from auto_trade.entry.premise import (
     semantic_revision_of,
 )
 from auto_trade.entry.watcher import WatchAction, watch_leg
-from auto_trade.scenario.models import PriceBand
-from auto_trade.infra.scenario_store import (
+from auto_trade.setup.models import PriceBand
+from auto_trade.storage.scenario_store import (
     SqliteScenarioStore,
     deserialize_intent,
     serialize_intent,
 )
-from auto_trade.observe.models import (
+from auto_trade.market_data.models import (
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
@@ -522,7 +522,7 @@ def test_the_store_reads_back_the_declaration_the_premise_is_rechecked_against(
 
 def _structural_level(*, role, lo, hi, symbol="BTCUSDT"):
     """H1 SWING level with countable rejection evidence — the only kind this axis accepts."""
-    from auto_trade.levels.models import (
+    from auto_trade.structure.models import (
         Level,
         LevelEvidence,
         LevelKind,
@@ -554,7 +554,7 @@ def _structural_level(*, role, lo, hi, symbol="BTCUSDT"):
 
 
 def _book(*, supports=(), resistances=(), watermark=None, quality=None, symbol="BTCUSDT"):
-    from auto_trade.levels.models import LevelBook, LevelBookQuality
+    from auto_trade.structure.models import LevelBook, LevelBookQuality
 
     stamp = NOW if watermark is None else watermark
     return LevelBook(
@@ -572,7 +572,7 @@ def _book(*, supports=(), resistances=(), watermark=None, quality=None, symbol="
 
 def _short_candidate(reference=100.0, boundary=104.0):
     """A SHORT whose entry sits exactly where a support later forms (the SOL shape)."""
-    from auto_trade.strategy.models import Side
+    from auto_trade.strategies.models import Side
 
     scenario = _scenario()
     legs = (replace(scenario.legs[0], band=PriceBand(99.5, 100.5, reference)),) + tuple(
@@ -594,7 +594,7 @@ def test_a_support_that_formed_under_a_resting_short_refutes_its_entry() -> None
     ``held_counter_structure`` 로 DEFER 될 상황인데도. 같은 순수 함수로 **다시 재기만** 한다.
     """
     from auto_trade.entry.premise import structure_breach
-    from auto_trade.levels.models import LevelBookQuality, LevelRole
+    from auto_trade.structure.models import LevelBookQuality, LevelRole
 
     candidate = _short_candidate()
     support = _structural_level(role=LevelRole.SUPPORT, lo=99.0, hi=101.0)
@@ -633,7 +633,7 @@ def test_a_support_that_formed_under_a_resting_short_refutes_its_entry() -> None
 def test_only_the_two_observable_structure_codes_can_cancel() -> None:
     """astra 경고: "모든 DEFER 가 취소" 로 넓히면 데이터 부족이 공급 정전이 된다."""
     from auto_trade.entry.premise import CANCELLING_STRUCTURE_CODES
-    from auto_trade.scenario.structure_location import (
+    from auto_trade.setup.structure_location import (
         DEGENERATE_STOP_CODE,
         HELD_COUNTER_CODE,
         NO_BACKING_CODE,

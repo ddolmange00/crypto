@@ -7,25 +7,25 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import FrozenSet
 
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.observe.latest_context import LatestMarketContextHolder
-from auto_trade.observe.macro_alignment import (
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.market_data.latest_context import LatestMarketContextHolder
+from auto_trade.market_data.macro_alignment import (
     REASON_COLLECTOR_UNWIRED,
     REASON_CONTEXT_UNAVAILABLE,
     REASON_OBSERVED,
 )
-from auto_trade.observe.macro_relation import (
+from auto_trade.market_data.macro_relation import (
     REASON_READ_FAILED as RELATION_READ_FAILED,
     REASON_STORE_UNWIRED as RELATION_STORE_UNWIRED,
     abstain as relation_abstain,
 )
-from auto_trade.observe.macro_calendar import resolve_event_context
-from auto_trade.observe.market_context import MacroField, MarketContext, UsMarketContext
-from auto_trade.observe.us_session import MacroFreshness, UsSessionState
-from auto_trade.strategy.detector import DetectionContext
-from auto_trade.strategy.models import EvidenceGroup
+from auto_trade.market_data.macro_calendar import resolve_event_context
+from auto_trade.market_data.market_context import MacroField, MarketContext, UsMarketContext
+from auto_trade.market_data.us_session import MacroFreshness, UsSessionState
+from auto_trade.strategies.detector import DetectionContext
+from auto_trade.strategies.models import EvidenceGroup
 from tests.auto_trade.scan_fixtures import (
     BASE,
     _fake_assembly,

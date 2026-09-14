@@ -24,10 +24,10 @@ import pytest
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.entry_service import _client_order_id
 from auto_trade.app.exit_execution import ExitExecutionPipeline
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import OrderAction, OrderKind
-from auto_trade.observe.health import DataHealth, DataHealthState
-from auto_trade.observe.models import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.models import OrderAction, OrderKind
+from auto_trade.market_data.health import DataHealth, DataHealthState
+from auto_trade.market_data.models import (
     CandleBar,
     FundingSettlementFact,
     MarketConditionSet,
@@ -35,7 +35,7 @@ from auto_trade.observe.models import (
     SymbolSnapshot,
     Timeframe,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_shadow_e2e_smoke import (
     _boot,
@@ -375,7 +375,7 @@ def _far_future_close_snapshot(
     to the candle's close instant so the funding catch-up's no-lookahead gate (mark observed <= close)
     passes; a value AFTER the close_time exercises the SKIP branch (a post-close mark is a lookahead).
     """
-    from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+    from auto_trade.market_data.quality import FieldMeta, FieldQuality, Observed
 
     far_open = BASE + timedelta(hours=8, minutes=1)
     close_time = far_open + timedelta(minutes=3)

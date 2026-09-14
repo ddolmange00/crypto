@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from auto_trade.execute.approval import ApprovalContext
-from auto_trade.execute.models import OrderAction, OrderKind, build_approved_order
-from auto_trade.infra.effect_store import EffectState, SqliteEffectStore
-from auto_trade.infra.ownership import SqliteOwnershipStore
+from auto_trade.execution.approval import ApprovalContext
+from auto_trade.execution.models import OrderAction, OrderKind, build_approved_order
+from auto_trade.storage.effect_store import EffectState, SqliteEffectStore
+from auto_trade.storage.ownership import SqliteOwnershipStore
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import PortfolioRiskSnapshot, RiskLimits
 from tests.auto_trade.risk.test_engine import (

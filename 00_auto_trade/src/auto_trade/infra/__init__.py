@@ -1,41 +1,10 @@
-"""Flow V3 infrastructure contracts."""
+"""``auto_trade.infra`` 는 ``auto_trade.storage`` 로 옮겼다 (R1).
 
-from auto_trade.infra.config import CORE_SYMBOLS, RuntimeConfig, RuntimeMode
-from auto_trade.infra.endpoints import PublicMarketDataEndpoint
-from auto_trade.infra.health import HealthSnapshot
-from auto_trade.infra.effect_store import EffectOutcome, EffectState, SqliteEffectStore
-from auto_trade.infra.ownership import (
-    OwnerLease,
-    OwnershipConflict,
-    SqliteOwnershipStore,
-)
-from auto_trade.infra.market_data import PublicMarketDataRequestBuilder
-from auto_trade.infra.process_lock import ProcessLease, SingletonAlreadyHeld, try_probe_lock_held
-from auto_trade.infra.recovery import (
-    RecoveryAction,
-    RecoveryDecision,
-    RecoveryState,
-    decide_recovery,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "CORE_SYMBOLS",
-    "EffectOutcome",
-    "EffectState",
-    "HealthSnapshot",
-    "PublicMarketDataEndpoint",
-    "PublicMarketDataRequestBuilder",
-    "ProcessLease",
-    "SingletonAlreadyHeld",
-    "try_probe_lock_held",
-    "OwnerLease",
-    "OwnershipConflict",
-    "RecoveryAction",
-    "RecoveryDecision",
-    "RecoveryState",
-    "RuntimeConfig",
-    "RuntimeMode",
-    "SqliteEffectStore",
-    "SqliteOwnershipStore",
-    "decide_recovery",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.storage")

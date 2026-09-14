@@ -7,8 +7,8 @@ import pytest
 
 from auto_trade.app.entry_service import EntryPreparationAction, EntryPreparationService
 from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
-from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.infra.effect_store import (
+from auto_trade.execution.approval import ApprovalConflict
+from auto_trade.storage.effect_store import (
     BindingTelemetryRecord,
     EffectOutcome,
     EffectState,
@@ -16,8 +16,8 @@ from auto_trade.infra.effect_store import (
     SqliteEffectStore,
 )
 from auto_trade.risk.models import RiskLimits
-from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
-from auto_trade.learn.risk_decisions import RiskVerdict, SqliteRiskDecisionStore
+from auto_trade.research.learn.capture_completeness import SqliteCaptureCompletenessManifest
+from auto_trade.research.learn.risk_decisions import RiskVerdict, SqliteRiskDecisionStore
 from tests.auto_trade.risk.test_engine import (
     NOW,
     _bracket,

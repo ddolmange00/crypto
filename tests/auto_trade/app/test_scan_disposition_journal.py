@@ -18,22 +18,22 @@ import sqlite3
 from dataclasses import replace
 from datetime import timedelta
 
-from auto_trade.app.scan import SCAN_SIDES, ScanPipeline
+from auto_trade.app.loops.scan_loop import SCAN_SIDES, ScanPipeline
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.learn.scan_disposition import (
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.research.learn.scan_disposition import (
     CLASSIFIER_CODE_DIGEST,
     OPINION_NOT_PRODUCED_REASON,
     ScanDisposition,
     SqliteScanDispositionStore,
     arsenal_digest,
 )
-from auto_trade.learn.capture_completeness import (
+from auto_trade.research.learn.capture_completeness import (
     CaptureStatus,
     SqliteCaptureCompletenessManifest,
 )
-from auto_trade.strategy.models import Side
-from auto_trade.strategy.spec import StrategyState
+from auto_trade.strategies.models import Side
+from auto_trade.strategies.spec import StrategyState
 from tests.auto_trade.scan_fixtures import (
     BASE,
     clock,
@@ -121,7 +121,7 @@ def test_data_unusable_disqualifier_records_a_defer_cell(tmp_path) -> None:
     "The bot could not judge this frame" and "the bot judged and declined" are different facts for a
     tuning denominator; the split is derived from the weapon's own requirement codes.
     """
-    from auto_trade.strategy.spec import StrategyFieldRequirement
+    from auto_trade.strategies.spec import StrategyFieldRequirement
 
     assembly = fake_materializing_assembly()
     spec = assembly.strategy_registry.active_specs[0]
@@ -197,7 +197,7 @@ def test_a_materializer_fault_still_records_the_side_it_hit(tmp_path, monkeypatc
     The side was marked "covered" before its record was appended, so the isolation handler filled in
     only the sides it thought were outstanding — and LONG (the one that actually failed) was lost.
     """
-    import auto_trade.app.scan as scan_module
+    import auto_trade.app.loops.scan_loop as scan_module
 
     def _boom(*args, **kwargs):
         raise RuntimeError("synthetic materializer failure")
@@ -217,7 +217,7 @@ def test_a_frame_that_dies_after_capture_still_records_its_denominator(tmp_path,
     Once a coherent frame exists its cells were real, so the whole denominator is recorded with a
     frame-level fault — and the symbol's funnel outcome is the same error it was before.
     """
-    import auto_trade.app.scan as scan_module
+    import auto_trade.app.loops.scan_loop as scan_module
 
     def _boom(*args, **kwargs):
         raise RuntimeError("synthetic level book failure")
@@ -511,7 +511,7 @@ def test_a_regime_blocked_cell_names_the_observed_and_allowed_regimes(tmp_path) 
     ``regime_not_allowed`` / ``missing_required_evidence`` / ``no_usable_detection``, so the plane
     recorded that the arsenal abstained without recording anything about what it wanted.
     """
-    from auto_trade.observe.models import MarketRegime
+    from auto_trade.market_data.models import MarketRegime
 
     assembly = fake_materializing_assembly()
     spec = assembly.strategy_registry.active_specs[0]
@@ -560,7 +560,7 @@ def test_a_fired_cell_carries_no_abstention_detail(tmp_path) -> None:
 def test_an_abstaining_detector_names_its_guard_and_the_run_counts_it(tmp_path, monkeypatch) -> None:
     """End to end: a detector that stands down via ``primitives.abstain`` leaves its guard name on the
     opinion, the scan record carries it, and the store counts it per frame (n = frames, not 1)."""
-    from auto_trade.strategy.primitives import abstain
+    from auto_trade.strategies.primitives import abstain
     from tests.auto_trade.scan_fixtures import FakeFiringDetector
 
     monkeypatch.setattr(
@@ -598,7 +598,7 @@ def test_a_detector_that_stands_down_silently_is_counted_as_uninstrumented(tmp_p
 def test_a_threshold_guards_margin_reaches_the_run_row_as_a_bin(tmp_path, monkeypatch) -> None:
     """End to end for the margin channel (2026-09-07): a guard that states how far the frame was
     from its dial lands as a BIN counter on the run, alongside the unchanged reason counter."""
-    from auto_trade.strategy.primitives import abstain
+    from auto_trade.strategies.primitives import abstain
 
     from tests.auto_trade.scan_fixtures import FakeFiringDetector
 
@@ -627,7 +627,7 @@ def test_a_threshold_guards_margin_reaches_the_run_row_as_a_bin(tmp_path, monkey
 def test_a_pattern_guard_reaches_the_run_row_with_no_margin_at_all(tmp_path, monkeypatch) -> None:
     """A premise guard has no dial, so the reason is recorded and the margin map stays empty —
     미계측 for that guard, never a fabricated distance."""
-    from auto_trade.strategy.primitives import abstain
+    from auto_trade.strategies.primitives import abstain
 
     from tests.auto_trade.scan_fixtures import FakeFiringDetector
 

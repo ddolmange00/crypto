@@ -6,36 +6,36 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from auto_trade.app import ports as app_ports
-from auto_trade.execute.lifecycle import (
+from auto_trade.execution.lifecycle import (
     ExecutionEvent,
     ExecutionStatus,
     ProtectionEvent,
 )
-from auto_trade.execute.models import (
+from auto_trade.execution.models import (
     ManagementApproval,
     OrderAction,
     PositionRef,
     build_protective_order,
     build_reduce_order,
 )
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.kill import (
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.kill import (
     AuthorityVersionSnapshot,
     KillPolicy,
     KillPolicyTuning,
 )
-from auto_trade.infra.ownership import SqliteOwnershipStore
-from auto_trade.observe.health import DataHealth, DataHealthState
-from auto_trade.observe.models import (
+from auto_trade.storage.ownership import SqliteOwnershipStore
+from auto_trade.market_data.health import DataHealth, DataHealthState
+from auto_trade.market_data.models import (
     MarketConditionSet,
     MarketRegime,
     SymbolSnapshot,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.market_data.quality import FieldMeta, FieldQuality, Observed
 import auto_trade.risk.portfolio_reducer as reducer_module
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.models import RiskLimits
-from tests.auto_trade.execute.test_models_approval import NOW, _context, _order
+from tests.auto_trade.execution.test_models_approval import NOW, _context, _order
 from tests.auto_trade.risk.test_engine import _bracket, _edge, _feasibility, _intent
 
 #: 라이브 계좌의 두 번째 심볼(같은 상관 클러스터) — S04 다중 심볼 계좌 형상.
@@ -274,7 +274,7 @@ def test_reducer_folds_active_stop_without_phantom_protect_position_and_pins_kil
         ),
         lease,
     )
-    from auto_trade.execute.protection import protection_ack_event
+    from auto_trade.execution.protection import protection_ack_event
 
     store.record_protection(
         protection_ack_event(
@@ -447,7 +447,7 @@ def test_stop_through_demotes_stop_to_debt_without_losing_snapshot(tmp_path) -> 
         ),
         lease,
     )
-    from auto_trade.execute.protection import protection_ack_event
+    from auto_trade.execution.protection import protection_ack_event
 
     store.record_protection(
         protection_ack_event(
@@ -1127,7 +1127,7 @@ def test_clock_artifact_bound_is_locked_to_exchange_clock_offset() -> None:
     # SSOT lock (2026-07-21 hardening): the reducer's max clock-artifact skew is DERIVED from the
     # exchange clock's max plausible host-behind offset, not a copied literal. This pins the two
     # equal so a future edit that re-hardcodes a divergent literal in either module is rejected.
-    from auto_trade.observe.sources import exchange_clock
+    from auto_trade.market_data.sources import exchange_clock
 
     assert (
         reducer_module._MAX_CLOCK_ARTIFACT_SKEW_SECONDS

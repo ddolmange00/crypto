@@ -13,22 +13,22 @@ from auto_trade.app.fees import (
     resolve_round_trip_cost_fraction,
     resolve_taker_fee,
 )
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     EXECUTION_LATENCY_ADVERSE_MOVE_BPS_KEY,
     EXECUTION_MAKER_FEE_KEY,
     EXECUTION_TAKER_FEE_KEY,
     RuntimeConfig,
     RuntimeMode,
 )
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.levels.config import LevelConfig
-from auto_trade.manage.payoff import PayoffConfig
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.structure.config import LevelConfig
+from auto_trade.position.payoff import PayoffConfig
 from auto_trade.risk.models import RiskLimits
-from auto_trade.scenario.geometry_primitives.ladder import LadderConfig
-from auto_trade.scenario.geometry_primitives.structural_target import (
+from auto_trade.setup.geometry_primitives.ladder import LadderConfig
+from auto_trade.setup.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 def _config(tuning=None):

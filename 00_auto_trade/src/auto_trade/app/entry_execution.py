@@ -115,36 +115,36 @@ from auto_trade.entry.premise import (
     premise_refusal_within,
     unwrap_reason,
 )
-from auto_trade.levels.book import build_level_book
-from auto_trade.levels.config import LevelConfig
-from auto_trade.scenario.geometry_primitives.structural_target import (
+from auto_trade.structure.book import build_level_book
+from auto_trade.structure.config import LevelConfig
+from auto_trade.setup.geometry_primitives.structural_target import (
     StructuralTargetPolicy,
 )
-from auto_trade.execute.approval import ApprovalContext
-from auto_trade.execute.lifecycle import (
+from auto_trade.execution.approval import ApprovalContext
+from auto_trade.execution.lifecycle import (
     ExecutionEvent,
     ExecutionProjection,
     ExecutionStatus,
 )
-from auto_trade.execute.models import (
+from auto_trade.execution.models import (
     ApprovedOrder,
     ManagementApproval,
     OrderAction,
     PositionRef,
     build_protective_order,
 )
-from auto_trade.execute.protection import plan_protection, protection_ack_event
-from auto_trade.execute.queue_model import open_passive_state
-from auto_trade.execute.passive_measurement import (
+from auto_trade.execution.protection import plan_protection, protection_ack_event
+from auto_trade.execution.queue_model import open_passive_state
+from auto_trade.execution.passive_measurement import (
     PASSIVE_MEASUREMENT_MODEL_VERSION,
     PassiveMeasurementSpec,
 )
-from auto_trade.execute.shadow import (
+from auto_trade.execution.shadow import (
     ShadowBook,
     ShadowLevel,
     simulate_aggressive_fill,
 )
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.effect_store import (
     EntrySetupTerminalConflict,
     EffectState,
     KillReTripConflict,
@@ -155,28 +155,28 @@ from auto_trade.infra.effect_store import (
     SqliteEffectStore,
     position_identity,
 )
-from auto_trade.infra.ownership import OwnerLease
-from auto_trade.infra.passive_measurement_store import SqlitePassiveMeasurementStore
-from auto_trade.learn.effective_n import passive_fill_statistics
-from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
-from auto_trade.learn.excursion_stats import coefficient_evidence
-from auto_trade.infra.scenario_store import (
+from auto_trade.storage.ownership import OwnerLease
+from auto_trade.storage.passive_measurement_store import SqlitePassiveMeasurementStore
+from auto_trade.research.learn.effective_n import passive_fill_statistics
+from auto_trade.research.learn.capture_completeness import SqliteCaptureCompletenessManifest
+from auto_trade.research.learn.excursion_stats import coefficient_evidence
+from auto_trade.storage.scenario_store import (
     EntryDeclarationInvalid,
     EntryPremiseContext,
     SqliteScenarioStore,
 )
-from auto_trade.manage.charter import (
+from auto_trade.position.charter import (
     CharterBook,
     charter_digest,
     resolve_management_charter,
     serialize_charter,
 )
-from auto_trade.observe.event_window import (
+from auto_trade.market_data.event_window import (
     EVENT_WINDOW_MAX_AGE_SECONDS,
     EventWindowFact,
 )
-from auto_trade.observe.models import OrderBookSnapshot, Timeframe
-from auto_trade.observe.sources.binance_rest import BookTickerQuote
+from auto_trade.market_data.models import OrderBookSnapshot, Timeframe
+from auto_trade.market_data.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.hazard_sizing_policy import (
     apply_size_multiplier,
     event_size_multiplier,
@@ -198,9 +198,9 @@ from auto_trade.risk.economic_geometry import (
     sizing_risk_per_unit,
     solve_economic_geometry,
 )
-from auto_trade.scenario.feasibility_builder import build_execution_feasibility
-from auto_trade.scenario.models import EntryExecutionPreference, LegRole
-from auto_trade.strategy.models import Side
+from auto_trade.setup.feasibility_builder import build_execution_feasibility
+from auto_trade.setup.models import EntryExecutionPreference, LegRole
+from auto_trade.strategies.models import Side
 
 logger = logging.getLogger(__name__)
 

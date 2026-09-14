@@ -13,21 +13,21 @@ from typing import Callable, Optional, Protocol
 from auto_trade.entry.execution_policy import EntryExecutionPlan, EntryExecutionRoute
 from auto_trade.entry.models import EntryIntent
 from auto_trade.execution_costs import RoundTripCostRates
-from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
-from auto_trade.execute.models import (
+from auto_trade.execution.approval import ApprovalConflict
+from auto_trade.execution.passive_measurement import PassiveMeasurementSpec
+from auto_trade.execution.models import (
     ApprovedOrder,
     OrderAction,
     OrderKind,
     build_approved_order,
 )
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.effect_store import (
     BindingTelemetryRecord,
     EffectOutcome,
     EntrySetupTerminalConflict,
     ReservationCapExceeded,
 )
-from auto_trade.learn.risk_decisions import (
+from auto_trade.research.learn.risk_decisions import (
     RiskDecisionRecord,
     RiskLane,
     RiskVerdict,
@@ -48,9 +48,9 @@ from auto_trade.risk.models import (
     VenueBracket,
 )
 from auto_trade.risk.sizing import SizingTrace
-from auto_trade.scenario.edge import CellKey, EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
-from auto_trade.scenario.models import LegRole
+from auto_trade.setup.edge import CellKey, EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
+from auto_trade.setup.models import LegRole
 
 logger = logging.getLogger(__name__)
 

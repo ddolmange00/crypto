@@ -16,13 +16,13 @@ from __future__ import annotations
 import pytest
 
 from auto_trade.app.bootstrap import ManageConfigs, _manage_configs_from_tuning
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     NUMERIC_TUNING_BOUNDS,
     NUMERIC_TUNING_KEYS,
     RuntimeConfig,
     RuntimeMode,
 )
-from auto_trade.manage.adds import (
+from auto_trade.position.adds import (
     ADD_CONFIRM_WINDOW_SECONDS_KEY,
     PYRAMID_MAX_ADDS_KEY,
     PYRAMID_PROOF_R_KEY,
@@ -32,17 +32,17 @@ from auto_trade.manage.adds import (
     SECONDARY_MAX_CHASE_BAND_WIDTHS_KEY,
     AddConfig,
 )
-from auto_trade.manage.barrier_facts import (
+from auto_trade.position.barrier_facts import (
     PROFIT_BARRIER_MIN_FAVORABLE_R_KEY,
     PYRAMID_MIN_ROOM_ATR_KEY,
     ProfitBarrierConfig,
     classify_profit_barrier_situation,
 )
-from auto_trade.manage.conviction import Conviction
-from auto_trade.manage.disqualifiers import DisqualifierConfig
-from auto_trade.manage.evidence import ManageEvidenceConfig
-from auto_trade.manage.flow_facts import AdverseFlowConfig, ReversalConfig
-from auto_trade.manage.payoff import (
+from auto_trade.position.conviction import Conviction
+from auto_trade.position.disqualifiers import DisqualifierConfig
+from auto_trade.position.evidence import ManageEvidenceConfig
+from auto_trade.position.flow_facts import AdverseFlowConfig, ReversalConfig
+from auto_trade.position.payoff import (
     MIN_SECONDS_BEFORE_BREAKEVEN_KEY,
     TP1_SCALEOUT_BASE_KEY,
     TRAIL_ATR_BUFFER_MULT_KEY,
@@ -52,7 +52,7 @@ from auto_trade.manage.payoff import (
     PayoffConfig,
     tp1_scaleout_fraction,
 )
-from auto_trade.manage.signal_exit import (
+from auto_trade.position.signal_exit import (
     SIGNAL_EXIT_GIVEBACK_FLOOR_R_KEY,
     SIGNAL_EXIT_GIVEBACK_SPAN_TOP_R_KEY,
     SIGNAL_EXIT_HOLD_FULL_HEALTH_CONTINUATION_KEY,
@@ -64,11 +64,11 @@ from auto_trade.manage.signal_exit import (
     hold_full_health_for,
     signal_exit_fraction,
 )
-from auto_trade.manage.soft_facts import BREAKEVEN_EARNED_R_KEY, SoftFactConfig
-from auto_trade.scenario.models import ThesisKind
+from auto_trade.position.soft_facts import BREAKEVEN_EARNED_R_KEY, SoftFactConfig
+from auto_trade.setup.models import ThesisKind
 
-from tests.auto_trade.manage.test_barrier_facts import _bar, _short_frame
-from tests.auto_trade.manage.test_payoff import _book, _hvn_support
+from tests.auto_trade.position.test_barrier_facts import _bar, _short_frame
+from tests.auto_trade.position.test_payoff import _book, _hvn_support
 
 # The fee co-injection the composition root resolves (NOT dials) — passed through unchanged.
 _FEE = 0.0010
@@ -438,15 +438,15 @@ def test_the_manage_cadence_the_time_dials_divide_by_matches_the_composition_roo
     540 초가 3봉이 아닌 다른 봉 수로 파생돼 BE 유예·ADD 확인 창이 조용히 바뀐다.
     """
     from auto_trade.app.bootstrap import _MANAGE_CANDLE_TIMEFRAME
-    from auto_trade.manage.charter import MANAGE_TIMEFRAME
+    from auto_trade.position.charter import MANAGE_TIMEFRAME
 
     assert MANAGE_TIMEFRAME is _MANAGE_CANDLE_TIMEFRAME
 
 
 def test_the_time_dials_derive_exactly_the_legacy_bar_counts() -> None:
     """단위만 바뀌고 값은 그대로다 — 540s / M3 = 3봉(구 두 다이얼의 기본값)."""
-    from auto_trade.manage.adds import AddConfig
-    from auto_trade.manage.payoff import PayoffConfig
+    from auto_trade.position.adds import AddConfig
+    from auto_trade.position.payoff import PayoffConfig
 
     assert AddConfig().add_confirm_window_seconds == 540
     assert AddConfig().add_confirm_window_bars == 3
@@ -471,7 +471,7 @@ def test_a_retired_bar_dial_key_is_refused_with_its_conversion(retired, replacem
     테스트도 같이 사라지고, ``"180"``/``"seconds"`` 부분 검사는 두 안내 대상이 뒤바뀌어도
     통과한다. 두 구 키 각각이 **정확한** 새 키를 안내해야 하고, 레지스트리는 정확히 이 둘이다.
     """
-    from auto_trade.infra.config import RETIRED_NUMERIC_TUNING_KEYS
+    from auto_trade.storage.config import RETIRED_NUMERIC_TUNING_KEYS
 
     with pytest.raises(ValueError, match="retired numeric tuning key") as excinfo:
         RuntimeConfig(

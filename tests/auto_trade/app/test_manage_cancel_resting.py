@@ -20,11 +20,11 @@ import pytest
 
 from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.entry.lifecycle import LegRuntime, LegState
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.manage.adds import AddConfig
-from auto_trade.manage.intent import CancelRestingDirective
-from auto_trade.scenario.models import (
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.position.adds import AddConfig
+from auto_trade.position.intent import CancelRestingDirective
+from auto_trade.setup.models import (
     AllocationPlan,
     InvalidationSpec,
     LegRole,
@@ -36,7 +36,7 @@ from auto_trade.scenario.models import (
     ThesisPlan,
     TriggerSpec,
 )
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 from tests.auto_trade.scan_fixtures import BASE
 
@@ -144,7 +144,7 @@ def _directive() -> CancelRestingDirective:
 def _stores(tmp_path):
     scenario_store = SqliteScenarioStore(tmp_path / "scenarios.db")
     effect_store = SqliteEffectStore(tmp_path / "effects.db")
-    from auto_trade.infra.scenario_store import WRITE_INSERTED
+    from auto_trade.storage.scenario_store import WRITE_INSERTED
 
     assert scenario_store.write_candidate(_candidate()) == WRITE_INSERTED
     return scenario_store, effect_store

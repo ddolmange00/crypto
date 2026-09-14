@@ -39,33 +39,33 @@ from auto_trade.app.fees import (
     resolve_maker_fee,
     resolve_taker_fee,
 )
-from auto_trade.app.scan import ScanPipeline
-from auto_trade.scenario.structure_location import StructureLocationPolicy
+from auto_trade.app.loops.scan_loop import ScanPipeline
+from auto_trade.setup.structure_location import StructureLocationPolicy
 from auto_trade.app.types import TickContext
-from auto_trade.app.watch import run_scenario_watch_tick
+from auto_trade.app.loops.watch_loop import run_scenario_watch_tick
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.trigger import (
     TriggerEvaluatorRegistry,
     mark_inside_band_evaluator,
 )
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.models import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.models import (
     ManagementApproval,
     OrderAction,
     PositionRef,
     build_protective_order,
 )
-from auto_trade.execute.shadow import (
+from auto_trade.execution.shadow import (
     ProtectivePositionSnapshot,
     PublicTrade,
     simulate_protective_triggers,
 )
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.replay.clock import VirtualClock
-from auto_trade.scenario.blueprint import AnchorContract
-from auto_trade.scenario.registry import BlueprintRegistry
-from auto_trade.strategy.models import EvidenceGroup, Side
-from auto_trade.strategy.registry import StrategyRegistry
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.research.replay.clock import VirtualClock
+from auto_trade.setup.blueprint import AnchorContract
+from auto_trade.setup.registry import BlueprintRegistry
+from auto_trade.strategies.models import EvidenceGroup, Side
+from auto_trade.strategies.registry import StrategyRegistry
 
 from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport
 from tests.auto_trade.scan_fixtures import (
@@ -219,7 +219,7 @@ def _pinned_scan(assembled, weapons, config):
         # U12b: 이 픽스처의 주제는 **진입→체결→보호→청산/관리 배선**이지 진입 위치 게이트가
         # 아니다. 핀 고정 좌표(진입 밴드 [63000, 64000] · 스톱 62000 · 머리 위 구조 +96)는
         # 상대 runway 하한(m × 스톱 거리)에 구조적으로 걸린다 — 스톱이 3% 인데 구조가
-        # 0.15% 위에 있는 기하다. 게이트 거동은 ``tests/auto_trade/scenario/
+        # 0.15% 위에 있는 기하다. 게이트 거동은 ``tests/auto_trade/setup/
         # test_structure_location_gate.py`` 와 ``test_a_pullback_near_setup.py`` 가 실좌표로
         # 검증하므로, 여기서는 **상대 항만** 선언적으로 끄고(비용 하한·버틴 구조·최소스톱은
         # 그대로) 배선을 본다. 상수가 아닌 명시 인자라 다이얼(ROOM_FLOOR_MULTIPLE)이 어떻게

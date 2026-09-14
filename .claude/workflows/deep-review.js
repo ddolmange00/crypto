@@ -102,11 +102,11 @@ const LENSES = {
 없이 보유되는 창이 있나? SL 부호/방향이 long/short 에 맞나? 사이징(combined_mult·kelly·heat·leverage)이 오산되나?
 reduce-only 청산이 막혀 갇히나? daily-loss/연속손실/freq-kill 게이트가 재시작·stale-context 로 우회되나? 정확한 상태·시퀀스.`,
   concurrency: `CONCURRENCY / RESTART / PARTIAL-FILL skeptic (S1~S2). TOCTOU, 작업중-재시작, 부분체결, 중복발주,
-out-of-order ack, reconcile race, 공유 SQLite 스토어/상태(auto_trade/infra: effect_store runtime.sqlite3·learning.sqlite3·
+out-of-order ack, reconcile race, 공유 SQLite 스토어/상태(auto_trade/storage: effect_store runtime.sqlite3·learning.sqlite3·
 kill entry-authority row·scenario_store·process_lock) lost-update. 정확한 인터리빙을 제시. (예: TP1 부분익절 shadow reduce →
 effect store commit 전 crash → 재시작 reconcile 시 double-partial.)`,
   lookahead_learning: `LOOKAHEAD / LEARNING-OXIDATION 감사 (S0 lookahead + learning §6). 시그널/지표/score/transition 이
-미래 데이터(forming bar, 미래 캔들, same-bar 종가)를 참조하나? 학습 입력(auto_trade/learn: ledger·attribution·
+미래 데이터(forming bar, 미래 캔들, same-bar 종가)를 참조하나? 학습 입력(auto_trade/research/learn: ledger·attribution·
 calibration·point_in_time·acceptance·effective_n·trials + manage/conviction + infra/decision_journal)이 net-R SSOT 를
 위반하나 — gross 혼입, fee 누락, fill_artifact/entry_stale/external_close 미격리, 이중카운트(partial+final),
 grace-window/PIT lookahead? (V3 는 paper-shadow 단일 venue — binance_virtual 은퇴로 venue 혼합 자체는 제거됨.)
@@ -129,11 +129,11 @@ ADVANCED_INDICATORS_RESEARCH.md §0. 발견 시 S2 이상으로 flag 하고 기�
 }
 
 const LENS_SETS = {
-  // order-path = auto_trade/execute + auto_trade/risk + app/{entry,exit}_execution (order_execution·risk_engine·position_sizing·broker_adapter)
+  // order-path = auto_trade/execution + auto_trade/risk + app/{entry,exit}_execution (order_execution·risk_engine·position_sizing·broker_adapter)
   'order-path': ['mainnet_leak_bypass', 'risk_stoploss', 'concurrency', 'contract_lie', 'coverage_critic', 'boundary'],
-  // learning-loop = review_stack §5 최고위험 (auto_trade/learn/**·manage/conviction·infra/decision_journal·경험체인)
+  // learning-loop = review_stack §5 최고위험 (auto_trade/research/learn/**·position/conviction·storage/decision_journal·경험체인)
   'learning-loop': ['lookahead_learning', 'observe_inert', 'contract_lie', 'concurrency', 'coverage_critic', 'boundary'],
-  // signal-side = auto_trade/strategy·weapons·scenario·observe (lookahead·수식·과적합·금지 지표 재발명)
+  // signal-side = auto_trade/strategies(<family>/<weapon>)·setup·market_data (lookahead·수식·과적합·금지 지표 재발명)
   'signal-side': ['lookahead_learning', 'observe_inert', 'contract_lie', 'coverage_critic', 'boundary', 'banned_indicators'],
   general: ['contract_lie', 'concurrency', 'lookahead_learning', 'coverage_critic', 'boundary'],
 }

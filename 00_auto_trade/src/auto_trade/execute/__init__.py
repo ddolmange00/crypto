@@ -1,63 +1,10 @@
-"""Approval-bound execution contracts."""
+"""``auto_trade.execute`` 는 ``auto_trade.execution`` 로 옮겼다 (R1).
 
-from auto_trade.execute.models import (
-    ApprovedOrder,
-    OrderAction,
-    OrderKind,
-    WorkingType,
-    build_approved_order,
-)
-from auto_trade.execute.lifecycle import (
-    ExecutionEvent,
-    ExecutionProjection,
-    ExecutionStatus,
-    ProtectionEvent,
-    ProtectionEventKind,
-    apply_execution_event,
-    apply_protection_event,
-)
-from auto_trade.execute.shadow import (
-    ProtectivePositionSnapshot,
-    PublicCandle,
-    PublicTrade,
-    ShadowBook,
-    ShadowFill,
-    ShadowLevel,
-    simulate_aggressive_fill,
-    simulate_protective_triggers,
-)
-from auto_trade.execute.queue_model import (
-    PassiveAdvance,
-    PassiveOutcome,
-    PassiveTapeState,
-    advance_passive_fill,
-    open_passive_state,
-)
+이 모듈은 **같은 객체**를 돌려주는 별칭이다(복사본 아님): durable 원장·설정
+문자열에 박힌 옛 ``module:qualname`` 이 그대로 디코드돼야 한다.
+"""
 
-__all__ = [
-    "ApprovedOrder",
-    "ExecutionEvent",
-    "ExecutionProjection",
-    "ExecutionStatus",
-    "OrderAction",
-    "OrderKind",
-    "WorkingType",
-    "PassiveOutcome",
-    "ProtectionEvent",
-    "ProtectionEventKind",
-    "ProtectivePositionSnapshot",
-    "PublicCandle",
-    "PublicTrade",
-    "ShadowBook",
-    "ShadowFill",
-    "ShadowLevel",
-    "apply_execution_event",
-    "apply_protection_event",
-    "build_approved_order",
-    "simulate_aggressive_fill",
-    "PassiveAdvance",
-    "PassiveTapeState",
-    "advance_passive_fill",
-    "open_passive_state",
-    "simulate_protective_triggers",
-]
+# R1 (2026-09-14): 옛 경로 호환 shim — 한 릴리스 유지 후 제거한다.
+from auto_trade._legacy_paths import alias_package
+
+alias_package(__name__, "auto_trade.execution")

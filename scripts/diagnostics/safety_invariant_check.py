@@ -24,17 +24,25 @@ V3_TREE = "00_auto_trade/src/auto_trade"
 # Prefixes whose files are execution-sensitive (order/qty/price/risk math). A mainnet
 # *base* host in these paths is an error (only the public-data endpoints.py declaration is
 # allowlisted via _is_allowed_public_market_data_declaration).
+# R1 (2026-09-14) renamed execute/->execution/ and manage/->position/. Both spellings stay
+# listed: the old directories keep a re-export shim for one release, and a branch or patch
+# that still carries the old path must not slip past the execution-sensitive scan.
 V3_EXECUTION_PREFIXES = (
+    "00_auto_trade/src/auto_trade/execution/",
     "00_auto_trade/src/auto_trade/execute/",
     "00_auto_trade/src/auto_trade/risk/",
 )
 # Paths where generic round() on an order value is worth a warning (execution + risk + the
 # LLM management proposal that clamps stops/tps).
 V3_ORDER_VALUE_PREFIXES = V3_EXECUTION_PREFIXES + (
+    "00_auto_trade/src/auto_trade/position/",
     "00_auto_trade/src/auto_trade/manage/",
 )
 # LLM proposal surface — verify actions parse through an explicit enum/schema.
-V3_LLM_PREFIXES = ("00_auto_trade/src/auto_trade/manage/",)
+V3_LLM_PREFIXES = (
+    "00_auto_trade/src/auto_trade/position/",
+    "00_auto_trade/src/auto_trade/manage/",
+)
 
 DEFAULT_TARGETS = [
     # config/settings.py is a V2-era config still imported by the V3 app (app/types.py);
@@ -134,7 +142,10 @@ def _is_strict_execution_path(rel_path: str) -> bool:
 
 def _is_allowed_public_market_data_declaration(rel_path: str, line: str) -> bool:
     return (
-        rel_path == "00_auto_trade/src/auto_trade/infra/endpoints.py"
+        rel_path in (
+            "00_auto_trade/src/auto_trade/storage/endpoints.py",
+            "00_auto_trade/src/auto_trade/infra/endpoints.py",  # R1 이전 경로
+        )
         and PUBLIC_DATA_DECLARATION_RE.fullmatch(line) is not None
     )
 
@@ -297,19 +308,19 @@ def format_text(issues: Sequence[Dict[str, object]]) -> str:
 # 의미적 약화(예: 무조건 False 반환)는 정적으로 못 잡는다 — review_stack 검수 도메인.
 KILL_SWITCH_GATE_ANCHORS = (
     # Durable kill policy + producer (owns entry authority) — infra/kill.py.
-    ("00_auto_trade/src/auto_trade/infra/kill.py", "class KillPolicy"),
-    ("00_auto_trade/src/auto_trade/infra/kill.py", "def run_kill_producers"),
-    ("00_auto_trade/src/auto_trade/infra/kill.py", "def trip_manual"),
+    ("00_auto_trade/src/auto_trade/storage/kill.py", "class KillPolicy"),
+    ("00_auto_trade/src/auto_trade/storage/kill.py", "def run_kill_producers"),
+    ("00_auto_trade/src/auto_trade/storage/kill.py", "def trip_manual"),
     # Producers applied every kill tick.
     ("00_auto_trade/src/auto_trade/app/ticks.py", "run_kill_producers"),
     # Entry gate: risk engine + durable claim/fill CAS both read kill_entries.
     ("00_auto_trade/src/auto_trade/risk/engine.py", "kill_entries"),
-    ("00_auto_trade/src/auto_trade/infra/effect_store.py", "authority.kill_entries"),
+    ("00_auto_trade/src/auto_trade/storage/effect_store.py", "authority.kill_entries"),
     # Exit-demand kill axis (which reasons FULL-EXIT) — the policy SSOT and its consumer. The
     # allowlist moved into infra/kill.py on 2026-07-27 so that "어느 사유가 청산하나" sits beside
     # "그 사유가 어떻게 풀리나" (release_prefix / OPERATOR_CLEARABLE_METRIC_PREFIXES / clear_manual);
     # both anchors are checked so neither the SSOT nor its manage-lane wiring can vanish silently.
-    ("00_auto_trade/src/auto_trade/infra/kill.py", "DEFAULT_EXIT_FLATTEN_PREFIXES"),
+    ("00_auto_trade/src/auto_trade/storage/kill.py", "DEFAULT_EXIT_FLATTEN_PREFIXES"),
     ("00_auto_trade/src/auto_trade/app/manage_execution.py", "DEFAULT_EXIT_FLATTEN_PREFIXES"),
 )
 
@@ -335,7 +346,7 @@ def scan_kill_switch_wiring(root: Path = ROOT) -> List[Issue]:
 
 
 def run_self_test() -> int:
-    bad_path = Path("00_auto_trade/src/auto_trade/execute/adapter.py")
+    bad_path = Path("00_auto_trade/src/auto_trade/execution/adapter.py")
     bad = (
         'BASE = "https://fapi.binance.com"\n'
         'parser.add_argument("--live")\n'

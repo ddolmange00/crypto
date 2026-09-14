@@ -23,13 +23,13 @@ for ds in "${DATASETS[@]}"; do
   echo "=== $(date '+%F %T') dataset: $ds (step=$STEP) ==="
   pids=()
   for chunk in "${CHUNKS[@]}"; do
-    python3 -m auto_trade.replay.batch --dataset "$ds" --step "$STEP" --strategies "$chunk" 2>/dev/null &
+    python3 -m auto_trade.research.replay.batch --dataset "$ds" --step "$STEP" --strategies "$chunk" 2>/dev/null &
     pids+=($!)
   done
   fail=0
   for pid in "${pids[@]}"; do wait "$pid" || fail=1; done
   # 취합 패스 — 전 런 재사용이라 수 초, 최종 19행 JSON이 SSOT
-  python3 -m auto_trade.replay.batch --dataset "$ds" --step "$STEP" 2>/dev/null
+  python3 -m auto_trade.research.replay.batch --dataset "$ds" --step "$STEP" 2>/dev/null
   echo "=== $(date '+%F %T') dataset done: $ds (chunk_fail=$fail) ==="
 done
 echo "=== $(date '+%F %T') PIPELINE COMPLETE ==="

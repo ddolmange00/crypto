@@ -28,7 +28,7 @@ _SRC = Path(__file__).resolve().parents[2] / "00_auto_trade" / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from auto_trade.observe.macro_collector import (  # noqa: E402
+from auto_trade.market_data.macro_collector import (  # noqa: E402
     build_macro_collector,
     env_macro_credentials,
 )

@@ -30,8 +30,8 @@ for candidate in (PROJECT_ROOT, AUTO_TRADE_SRC):
     if str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 
-from auto_trade.infra.briefing_observations import BriefingObservationStore
-from auto_trade.observe.macro_calendar import all_events
+from auto_trade.storage.briefing_observations import BriefingObservationStore
+from auto_trade.market_data.macro_calendar import all_events
 
 
 _BLS_URL = "https://api.bls.gov/publicAPI/v2/timeseries/data/"

@@ -2,7 +2,7 @@
 
 **Role:** detector execution + structured strategy opinion. 주문·최종 좌표·수량은 금지.
 
-**Production package:** `../src/auto_trade/strategy/`
+**Production package:** `../src/auto_trade/strategies/`
 
 **Design (read there, not here):**
 - `../../01_flow_V3/03_strategy/Goal.md`

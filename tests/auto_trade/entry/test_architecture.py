@@ -8,7 +8,7 @@ def test_entry_layer_has_no_direct_risk_execution_broker_or_env_dependency():
     text = "\n".join(path.read_text(encoding="utf-8") for path in ROOT.glob("*.py"))
     forbidden = (
         "auto_trade.risk",
-        "auto_trade.execute",
+        "auto_trade.execution",
         "trade.risk",
         "trade.execute",
         "submit_order",

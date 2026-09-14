@@ -12,12 +12,12 @@ from types import SimpleNamespace
 import pytest
 
 from auto_trade.app import bootstrap
-from auto_trade.infra.config import APP_SCAN_INTERVAL_KEY
-from auto_trade.infra.notify import TelegramNotifier
-from auto_trade.observe.source_fields import mark_max_age_for_scan_cadence
-from auto_trade.observe.sources.binance_rest import BinancePublicRestSource, OPEN_INTEREST_PATH
-from auto_trade.observe.sources.binance_streams import StreamBackedPublicSource
-from auto_trade.replay.clock import VirtualClock
+from auto_trade.storage.config import APP_SCAN_INTERVAL_KEY
+from auto_trade.storage.notify import TelegramNotifier
+from auto_trade.market_data.source_fields import mark_max_age_for_scan_cadence
+from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource, OPEN_INTEREST_PATH
+from auto_trade.market_data.sources.binance_streams import StreamBackedPublicSource
+from auto_trade.research.replay.clock import VirtualClock
 from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport, _config
 from tests.auto_trade.scan_fixtures import BASE
 

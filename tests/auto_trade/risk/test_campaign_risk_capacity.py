@@ -12,7 +12,7 @@ from auto_trade.risk.joint_allocation import (
     campaign_unpaid_cost_per_unit,
 )
 from auto_trade.risk.models import CampaignRiskCapacity
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 NOW = datetime(2026, 9, 11, 12, tzinfo=timezone.utc)

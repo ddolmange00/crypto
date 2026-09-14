@@ -5,7 +5,7 @@
 - Goal: `../../01_flow_V3/02_levels/Goal.md`
 - Research: `../../01_flow_V3/02_levels/research.md`
 - Plan: `../../01_flow_V3/02_levels/plan.md`
-- Production package: `../src/auto_trade/levels/`
+- Production package: `../src/auto_trade/structure/`
 
 번호 폴더는 Python package가 아니다. 구현은 유효한 import 경로인
-`auto_trade.levels`에만 둔다.
+`auto_trade.structure`에만 둔다.

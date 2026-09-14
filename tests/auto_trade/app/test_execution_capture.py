@@ -1,9 +1,9 @@
 from datetime import datetime, timezone
 
 from auto_trade.app.execution_capture import ExecutionCapture
-from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
-from auto_trade.infra.capture_receipts import CapturePlane
-from auto_trade.learn.capture_completeness import SqliteCaptureCompletenessManifest
+from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
+from auto_trade.storage.capture_receipts import CapturePlane
+from auto_trade.research.learn.capture_completeness import SqliteCaptureCompletenessManifest
 
 
 NOW = datetime(2026, 8, 9, tzinfo=timezone.utc)

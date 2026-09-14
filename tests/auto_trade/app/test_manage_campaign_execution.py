@@ -19,19 +19,19 @@ import pytest
 from auto_trade.app.manage_execution import _PendingCampaignPlan
 from auto_trade.app.entry_service import _client_order_id
 from auto_trade.execution_costs import PassiveFillStatistics
-from auto_trade.execute.lifecycle import ExecutionEvent, ExecutionStatus
-from auto_trade.execute.approval import ApprovalConflict
-from auto_trade.execute.models import OrderAction, OrderKind, build_reduce_order
-from auto_trade.execute.queue_model import PassiveTapeState
-from auto_trade.infra.exposure_targets import ExposureTargetsStore
-from auto_trade.infra.trade_campaign_ledger import CampaignManagementJournal
-from auto_trade.infra.effect_store import EffectState
-from auto_trade.manage.intent import build_reduce_directive, build_tighten_directive
-from auto_trade.manage.models import ManageAction, ProposedGeometry, Situation, SituationFact
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.manage.priority import Priority, resolve_manage_action
-from auto_trade.manage.service import ManageJournalEntry, ManageTickPlan
-from auto_trade.scenario.models import EntryExecutionPreference
+from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
+from auto_trade.execution.approval import ApprovalConflict
+from auto_trade.execution.models import OrderAction, OrderKind, build_reduce_order
+from auto_trade.execution.queue_model import PassiveTapeState
+from auto_trade.storage.exposure_targets import ExposureTargetsStore
+from auto_trade.storage.trade_campaign_ledger import CampaignManagementJournal
+from auto_trade.storage.effect_store import EffectState
+from auto_trade.position.intent import build_reduce_directive, build_tighten_directive
+from auto_trade.position.models import ManageAction, ProposedGeometry, Situation, SituationFact
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.position.priority import Priority, resolve_manage_action
+from auto_trade.position.service import ManageJournalEntry, ManageTickPlan
+from auto_trade.setup.models import EntryExecutionPreference
 from tests.auto_trade.app.test_manage_add_execution import (
     _ADD_MARK, _ADD_NOW, _ADD_LIMITS, _add_intent, _add_pipeline, _lease,
     _open_bracketed_position, _publish_mark, _reduce_approval,
@@ -190,7 +190,7 @@ def _ordinary_reduction(harness, *, fraction=0.4, situation=Situation.PROFIT_BAR
         issued_at=pending.frame.observed_at, ttl_sec=30)
     # Use the same existing pure cap as the normal producer, with the actual
     # durable floor read by its real frame assembler.
-    from auto_trade.manage.service import _cap_partial_directive_to_runner_floor
+    from auto_trade.position.service import _cap_partial_directive_to_runner_floor
     frame = replace(pending.frame, position=replace(pending.frame.position,
         partial_residual_floor=pending.position.tp1_residual_floor))
     if situation is not Situation.SIGNAL_DECAY:
@@ -1297,7 +1297,7 @@ def test_actual_tighten_directive_does_not_suppress_subsequent_campaign_p1_full_
 
 @pytest.mark.parametrize("delta,quantity", [(.0005, 0.0), (.001, .001), (.0025, .002), (.005, .005)])
 def test_actual_campaign_lot_grid_preserves_order_quantity_and_repeat_economics(campaign, monkeypatch, delta, quantity):
-    from auto_trade.manage.models import campaign_rebalance_bracket_digest
+    from auto_trade.position.models import campaign_rebalance_bracket_digest
 
     effects = campaign.assembled.effect_store
     now = _advance(campaign)
@@ -1782,7 +1782,7 @@ def test_a_transient_probe_failure_never_writes_a_legacy_attribution(campaign, m
     보류한다 — 다음 틱이 다시 조회한다.
     """
     from auto_trade.app import manage_execution as me
-    from auto_trade.infra import exposure_targets as exposure_module
+    from auto_trade.storage import exposure_targets as exposure_module
 
     harness = campaign
     before = _position(harness)
@@ -1843,7 +1843,7 @@ def test_a_transient_probe_failure_never_writes_a_legacy_attribution(campaign, m
 def defers_ordinary_reduction_would_have_deferred(harness, position):
     """The routing question this test turns on: without the legacy carve-out, it defers."""
     from auto_trade.app.manage_execution import defers_ordinary_reduction
-    from auto_trade.manage.intent import ReduceDirective
+    from auto_trade.position.intent import ReduceDirective
 
     assert harness.pipeline._campaign_allocator is not None
     assert harness.assembled.effect_store.parent_has_campaign_layers(
@@ -1863,7 +1863,7 @@ def test_a_failed_legacy_receipt_is_retried_on_the_next_tick(campaign, monkeypat
     A first-write failure has to be retried — the table's PK + ON CONFLICT DO NOTHING already make
     a repeat a no-op once it lands.
     """
-    from auto_trade.infra import exposure_targets as exposure_module
+    from auto_trade.storage import exposure_targets as exposure_module
     harness = campaign
     path = harness.assembled.effect_store.capture_source_path
     with sqlite3.connect(path) as connection:

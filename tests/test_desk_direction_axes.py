@@ -169,7 +169,7 @@ def test_closed_klines_drops_the_forming_bar_and_parses_taker(monkeypatch) -> No
 
 
 def test_desk_gk_variance_matches_the_bot_literal() -> None:
-    # 봇 organ 테스트(tests/auto_trade/observe/test_range_vol.py)와 같은 봉·같은 리터럴 —
+    # 봇 organ 테스트(tests/auto_trade/market_data/test_range_vol.py)와 같은 봉·같은 리터럴 —
     # 두 구현(observe/indicators vs desk)이 같은 추정량임을 교차 잠금.
     bar = {"o": 102.0, "h": 103.0, "l": 99.5, "c": 101.5}
     assert desk_data._gk_variance(bar) == pytest.approx(5.882608561253226e-4, rel=1e-12)
@@ -710,7 +710,7 @@ def test_live_structure_reuses_closed_level_book_and_current_mark() -> None:
 
 def _daily_candles_with_repeated_overhead(*, days: int = 48, start=None):
     """Two confirmed daily pivot touches at 110 above a 105 mark."""
-    from auto_trade.observe.models import CandleBar
+    from auto_trade.market_data.models import CandleBar
 
     start = start or datetime(2026, 1, 1, tzinfo=timezone.utc)
     rows = []

@@ -26,7 +26,7 @@ for candidate in (PROJECT_ROOT, AUTO_TRADE_SRC):
     if str(candidate) not in sys.path:
         sys.path.insert(0, str(candidate))
 
-from auto_trade.infra.briefing_observations import BriefingObservationStore
+from auto_trade.storage.briefing_observations import BriefingObservationStore
 
 
 _MAX_RESPONSE_BYTES = 1_000_000

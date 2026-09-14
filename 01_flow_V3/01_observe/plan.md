@@ -46,7 +46,7 @@ research: research.md
 
 ### Task 1.2 - code target 정정
 
-- `code_target: 00_auto_trade/src/auto_trade/observe/`
+- `code_target: 00_auto_trade/src/auto_trade/market_data/`
 - `00_auto_trade/01_observe/README.md`를 research/plan 상태와 public API로 갱신
 
 ## 2. Slice O1 - leaf quality/domain types
@@ -55,10 +55,10 @@ research: research.md
 
 **Create**
 
-- `tests/auto_trade/observe/test_quality.py`
-- `tests/auto_trade/observe/test_models.py`
-- `tests/auto_trade/observe/test_health.py`
-- `tests/auto_trade/observe/test_architecture.py`
+- `tests/auto_trade/market_data/test_quality.py`
+- `tests/auto_trade/market_data/test_models.py`
+- `tests/auto_trade/market_data/test_health.py`
+- `tests/auto_trade/market_data/test_architecture.py`
 - `tests/auto_trade/conftest.py`
 
 테스트 목록:
@@ -79,12 +79,12 @@ research: research.md
 실행:
 
 ```bash
-PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/observe/test_quality.py
+PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/market_data/test_quality.py
 ```
 
 ### Task 2.2 - GREEN quality model
 
-**Create:** `00_auto_trade/src/auto_trade/observe/quality.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/quality.py`
 
 ```python
 class FieldQuality(str, Enum):
@@ -120,7 +120,7 @@ class Observed(Generic[T]):
 
 ### Task 2.3 - GREEN domain models
 
-**Create:** `00_auto_trade/src/auto_trade/observe/models.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/models.py`
 
 주요 타입:
 
@@ -144,8 +144,8 @@ class Observed(Generic[T]):
 
 **Create**
 
-- `00_auto_trade/src/auto_trade/observe/health.py`
-- `00_auto_trade/src/auto_trade/observe/requirements.py`
+- `00_auto_trade/src/auto_trade/market_data/health.py`
+- `00_auto_trade/src/auto_trade/market_data/requirements.py`
 
 ```python
 @dataclass(frozen=True)
@@ -164,7 +164,7 @@ def assess_health(snapshot, requirements, now, monotonic_now) -> DataHealth: ...
 
 **Modify:** `observe/builder.py` · `observe/health.py` · `observe/models.py`
 
-RED tests (`tests/auto_trade/observe/`):
+RED tests (`tests/auto_trade/market_data/`):
 - `test_future_field_rejected` — requirements=(), fields={mark: event_time=captured_at+1h} → 현재 HEALTHY(버그 재현) → 기대 UNUSABLE + 위반 field 기록.
 - `test_unrequired_present_field_is_assessed` — requirement 없는 present field가 평가되어 stale/미래면 health 반영.
 - `test_unknown_field_fails_closed` — 미선언 field present → UNUSABLE.
@@ -183,9 +183,9 @@ GREEN:
 
 **Create**
 
-- `tests/auto_trade/observe/test_binance_rest.py`
-- `tests/auto_trade/observe/test_binance_ws_messages.py`
-- `tests/auto_trade/observe/fixtures/binance/*.json`
+- `tests/auto_trade/market_data/test_binance_rest.py`
+- `tests/auto_trade/market_data/test_binance_ws_messages.py`
+- `tests/auto_trade/market_data/fixtures/binance/*.json`
 
 테스트:
 
@@ -201,9 +201,9 @@ GREEN:
 
 **Create**
 
-- `00_auto_trade/src/auto_trade/observe/sources/__init__.py`
-- `00_auto_trade/src/auto_trade/observe/sources/base.py`
-- `00_auto_trade/src/auto_trade/observe/sources/binance_rest.py`
+- `00_auto_trade/src/auto_trade/market_data/sources/__init__.py`
+- `00_auto_trade/src/auto_trade/market_data/sources/base.py`
+- `00_auto_trade/src/auto_trade/market_data/sources/binance_rest.py`
 
 초기 지원:
 
@@ -217,7 +217,7 @@ GREEN:
 
 ### Task 3.3 - WS message parser
 
-**Create:** `00_auto_trade/src/auto_trade/observe/sources/binance_ws.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/sources/binance_ws.py`
 
 stream:
 
@@ -233,7 +233,7 @@ parser는 network loop와 순수 payload parse를 분리해 recorded fixture/rep
 
 ### Task 4.1 - RED sequence tests
 
-**Create:** `tests/auto_trade/observe/test_orderbook_sync.py`
+**Create:** `tests/auto_trade/market_data/test_orderbook_sync.py`
 
 - diff를 snapshot 전 buffer
 - old event drop
@@ -248,7 +248,7 @@ parser는 network loop와 순수 payload parse를 분리해 recorded fixture/rep
 
 ### Task 4.2 - GREEN synchronizer
 
-**Create:** `00_auto_trade/src/auto_trade/observe/orderbook.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/orderbook.py`
 
 ```python
 class BookSyncState(Enum):
@@ -269,7 +269,7 @@ class LocalOrderBook:
 
 ### Task 5.1 - cache
 
-**Create:** `00_auto_trade/src/auto_trade/observe/cache.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/cache.py`
 
 - bounded key count
 - original FieldMeta 보존
@@ -279,7 +279,7 @@ class LocalOrderBook:
 
 ### Task 5.2 - builder
 
-**Create:** `00_auto_trade/src/auto_trade/observe/builder.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/builder.py`
 
 ```python
 class SnapshotBuilder:
@@ -299,8 +299,8 @@ class SnapshotBuilder:
 
 **Create**
 
-- `00_auto_trade/src/auto_trade/observe/replay.py`
-- `tests/auto_trade/observe/test_replay_determinism.py`
+- `00_auto_trade/src/auto_trade/market_data/replay.py`
+- `tests/auto_trade/market_data/test_replay_determinism.py`
 
 같은 event log + same clock에서 byte-equivalent domain snapshot을 만든다. lookahead 방지를 위해 event_time보다
 미래 event를 current watermark에 적용하지 않는다.
@@ -311,8 +311,8 @@ class SnapshotBuilder:
 
 **Create**
 
-- `00_auto_trade/src/auto_trade/observe/conditions.py`
-- `tests/auto_trade/observe/test_conditions.py`
+- `00_auto_trade/src/auto_trade/market_data/conditions.py`
+- `tests/auto_trade/market_data/test_conditions.py`
 
 초기 조건:
 
@@ -329,7 +329,7 @@ class SnapshotBuilder:
 - missing-data result
 - revision increment rule
 
-숫자는 `auto_trade.infra.settings`에 typed numeric dial로 둔다. conditions 자체는 항상 계산한다.
+숫자는 `auto_trade.storage.settings`에 typed numeric dial로 둔다. conditions 자체는 항상 계산한다.
 
 ### Task 6.2 - no-policy boundary
 
@@ -385,7 +385,7 @@ TRANSITION · 결정적 0개 → TRANSITION · 양축 계산 불능 → UNKNOWN.
 
 ### Task 7.1 - 느린 source contract
 
-**Create:** `00_auto_trade/src/auto_trade/observe/context.py`
+**Create:** `00_auto_trade/src/auto_trade/market_data/context.py`
 
 - US indices
 - macro calendar/event window
@@ -426,7 +426,7 @@ entry/manage 공용 `LatestMarketContext` 소비는 존재한다. 그러나 로�
 - [ ] `app/entry_execution.py`·`manage/service.py`·06 approval·09 journal이 동일 context revision을 소비하고
   `NONE/missing/stale/future/error/schedule_exhausted`, baseline/applied multiplier, fallback reason을 보존한다.
 - [ ] 테스트: keyless calendar publication, event 경계·일정 소진, stale/future/error 구분, out-of-order reject,
-  entry/management/risk/journal revision parity. 타깃=`tests/auto_trade/observe/test_macro_calendar.py`,
+  entry/management/risk/journal revision parity. 타깃=`tests/auto_trade/market_data/test_macro_calendar.py`,
   `test_conditions.py`, `test_latest_context.py`, `tests/auto_trade/app/test_entry_event_axis.py`,
   `test_hazard_sizing_wiring.py`.
 
@@ -448,7 +448,7 @@ Goal §1.1 output 계약(`ObservationFrame = MarketContext + SymbolSnapshot[]`)�
 
 ⚠️ S2 latent (실측 probe 대상): watermark=`min(required event_times)`에 신선도 등급이 크게 다른 fact 혼합 시(초 단위 obi + 시 단위 gex 동시 required) 오래된 fact가 watermark를 당겨 candle 과도 truncate 위험 — required 집합 설계 시 등급 분리, Stage 2 실측.
 
-검증: `PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/observe` + `rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe`(env 토글 신설 0).
+검증: `PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/market_data` + `rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/market_data`(env 토글 신설 0).
 
 ## 8. 02/03 consumer 계약
 
@@ -469,7 +469,7 @@ Goal §1.1 output 계약(`ObservationFrame = MarketContext + SymbolSnapshot[]`)�
 
 > **역사 이관 기준(비활성):** 아래 `trade/` 경로는 V3 설계 당시 migration source였다. V2 코드는
 > 2026-07-20 `5dbc104`로 purge됐으므로 현재 실행 큐나 수정 대상이 아니다. 현행 구현 대상은
-> `00_auto_trade/src/auto_trade/observe/`와 §O6 계약뿐이다.
+> `00_auto_trade/src/auto_trade/market_data/`와 §O6 계약뿐이다.
 
 | 현재 파일/경로 | 작업 | 삭제/종료 조건 |
 |---|---|---|
@@ -513,11 +513,11 @@ V3에 이식 금지:
 ## 11. 검증 명령
 
 ```bash
-PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/observe
-python3 -m compileall -q 00_auto_trade/src/auto_trade/observe
-rg -n 'trade\.(strategy|risk|execute)|bot_app|broker\.submit' 00_auto_trade/src/auto_trade/observe
-rg -n 'API_KEY|SECRET|signature|new_order|order endpoint' 00_auto_trade/src/auto_trade/observe
-rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/observe
+PYTHONPATH=00_auto_trade/src pytest -q tests/auto_trade/market_data
+python3 -m compileall -q 00_auto_trade/src/auto_trade/market_data
+rg -n 'trade\.(strategy|risk|execute)|bot_app|broker\.submit' 00_auto_trade/src/auto_trade/market_data
+rg -n 'API_KEY|SECRET|signature|new_order|order endpoint' 00_auto_trade/src/auto_trade/market_data
+rg -n '[A-Z0-9_]+_ENABLED' 00_auto_trade/src/auto_trade/market_data
 ```
 
 ## 12. 실행 체크리스트
@@ -583,7 +583,7 @@ scan persistence, replay provenance를 관련 테스트로 잠근다.
   기존 하나의 collector·locked read·cold-start·partial abstain·전략 임계는 유지한다.
 - [x] 기존 `_loop`를 fake async connection/clock으로 실행해 분 경계·종료·재연결을 재현한다.
   수정 전 반례와 수정 후 cascade/capture/연결 소비 경계 검증을 같은 증거 묶음에 보존한다.
-- scope = `observe/sources/binance_ws.py`, `tests/auto_trade/observe/test_cascade.py`.
+- scope = `observe/sources/binance_ws.py`, `tests/auto_trade/market_data/test_cascade.py`.
   실제 collector·운영 DB를 사용하지 않는다. fullengine7669/1skip 이후 변경으로 별도 식별한다.
 - 당시 후속으로 남긴 typed coverage witness·동일 watermark revision·재시작 폐기 경계 보존은
   아래 관측 개정 계약에서 구현·검증했다. 이 연결 종료 검증만으로 전체 패밀리 완료를 주장하지 않는다.
@@ -616,7 +616,7 @@ scan persistence, replay provenance를 관련 테스트로 잠근다.
   과거 bucket·coverage는 되살리지 않는다. 신규 연결은 신규 epoch이며 downtime은 NO_EVENT가 아니다.
 - 검증: TEMP SQLite에서 legacy migration 원본 보존, 동일 frame 중복/동시 append, 같은 watermark
   두 판정, 과거 cutoff, COMMIT/seal 장애·재시작, empty/full/partial/future/discarded read를 검증한다.
-  `tests/auto_trade/observe`, observation store, scan/bootstrap, markout/covariance 소비 경계를 실행한다.
+  `tests/auto_trade/market_data`, observation store, scan/bootstrap, markout/covariance 소비 경계를 실행한다.
   운영 collector/DB/봇은 사용하지 않는다. 증거는 기존 continuation bundle의 `s11_witness/`에 둔다.
 
 - 최종 검증: **엔진7740 passed/1 skipped + 소비자347 passed**, 663파일 각 실행 전후·실행 간 동일.
@@ -666,7 +666,7 @@ capture의1초 허용 오차는 보존하며 두 funding query의 실제 source 
 
 ### 읽을 코드와 변경 소유권
 
-- 기존 생산자: `00_auto_trade/src/auto_trade/observe/sources/binance_rest.py:940` positioning_fields,
+- 기존 생산자: `00_auto_trade/src/auto_trade/market_data/sources/binance_rest.py:940` positioning_fields,
   `binance_ws.py:173` ForceOrderCollector, `observe/capture.py:326`, `observe/hyperliquid_collector.py:41`.
 - 기존 저장/소비: `infra/flow_observations.py`, `infra/observation_snapshots.py`,
   `infra/hyperliquid_observations.py`, `app/scan.py:1831`, `app/flow_reader.py`,
@@ -779,8 +779,8 @@ class SourceAvailability:
   5m/15m identity, 구판→개정→구판 재수신, future-target model 허용/미래 실제 관측 거절,
   같은80%지만 누락 위치가 다른 입력, proxy cap 경계·sparse 미관측의 반례를 포함한다.
 
-추가 테스트 위치(신규): `tests/auto_trade/observe/test_market_data_providers.py`,
-`tests/auto_trade/infra/test_source_availability.py`. 아래는 구현할 시간 계약의 필수 assertion이다.
+추가 테스트 위치(신규): `tests/auto_trade/market_data/test_market_data_providers.py`,
+`tests/auto_trade/storage/test_source_availability.py`. 아래는 구현할 시간 계약의 필수 assertion이다.
 
 ```python
 # tmp_path + fixture만 사용; 공급자 과거값을 오늘 받았을 때 과거 decision에서 접근 불가.
@@ -794,7 +794,7 @@ assert eligible_for_decision(observation, available_at) is True
 
 기존 회귀 명령:
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/observe/test_binance_rest.py tests/auto_trade/observe/test_cascade.py tests/auto_trade/observe/test_capture.py tests/auto_trade/observe/test_urllib_transport.py tests/auto_trade/infra/test_market_data.py tests/auto_trade/infra/test_flow_observations.py tests/auto_trade/infra/test_observation_snapshots.py tests/auto_trade/app/test_flow_reader.py tests/auto_trade/infra/test_hyperliquid_observations.py tests/test_hyperliquid_dashboard.py tests/test_desk_historical_series.py tests/test_desk_direction_axes.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/market_data/test_binance_rest.py tests/auto_trade/market_data/test_cascade.py tests/auto_trade/market_data/test_capture.py tests/auto_trade/market_data/test_urllib_transport.py tests/auto_trade/storage/test_market_data.py tests/auto_trade/storage/test_flow_observations.py tests/auto_trade/storage/test_observation_snapshots.py tests/auto_trade/app/test_flow_reader.py tests/auto_trade/storage/test_hyperliquid_observations.py tests/test_hyperliquid_dashboard.py tests/test_desk_historical_series.py tests/test_desk_direction_axes.py
 ```
 Expected: 기존 보호 assertion 유지, 새 반례는 교정 전 실패/후 성공. 실행 수는 실제 출력만 기록한다.
 
@@ -803,8 +803,8 @@ Expected: 기존 보호 assertion 유지, 새 반례는 교정 전 실패/후 �
 
 **Files:** `observe/models.py`, `observe/market_view.py:540`, `observe/conditions.py`, `observe/indicators.py`,
 `observe/builder.py`, `app/scan.py`, `infra/observation_snapshots.py`; 표시는 `scripts/ops/desk_data.py`와
-`dashboard/desk_interpretation.py`. 테스트는 기존 `tests/auto_trade/observe/test_market_view.py`, `test_conditions.py`,
-`test_builder.py`, `tests/test_desk_interpretation.py`에 확장하고 신규 `tests/auto_trade/observe/test_market_evidence.py`를 추가한다.
+`dashboard/desk_interpretation.py`. 테스트는 기존 `tests/auto_trade/market_data/test_market_view.py`, `test_conditions.py`,
+`test_builder.py`, `tests/test_desk_interpretation.py`에 확장하고 신규 `tests/auto_trade/market_data/test_market_evidence.py`를 추가한다.
 
 - Consumes: DX01 SourceAvailability를 통과한 기존 TrendFacts/BarFlowFacts/OBI/MarketConditionSet, 구조 anchor,
   이벤트 원문/발표/수신시각, 이전에 저장한 MarketState.
@@ -843,7 +843,7 @@ assert b.reversal_pressure == a.reversal_pressure
 # 같은 snapshot이라도 freshness 경계가 지난 평가에서는 전이1건을 추가하며 재처리 때는0건이다.
 ```
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/observe/test_market_view.py tests/auto_trade/observe/test_conditions.py tests/auto_trade/observe/test_builder.py tests/auto_trade/observe/test_indicators.py tests/test_desk_direction_axes.py tests/test_desk_interpretation.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/market_data/test_market_view.py tests/auto_trade/market_data/test_conditions.py tests/auto_trade/market_data/test_builder.py tests/auto_trade/market_data/test_indicators.py tests/test_desk_direction_axes.py tests/test_desk_interpretation.py
 ```
 Expected: 입력의 인과성·부호·독립 표본 수 보존. 예시 -0.74/+0.58이나 0.60/0.48/0.40을 production 기본값으로 복사하지 않는다.
 

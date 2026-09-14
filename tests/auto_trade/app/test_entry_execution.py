@@ -22,25 +22,25 @@ from auto_trade.entry.idempotency import build_entry_intent
 from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.entry.lifecycle import EntryEvent, EntryEventType, LegState, reduce_leg
 from auto_trade.execution_costs import PassiveFillStatistics
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.infra.effect_store import (
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.storage.effect_store import (
     EffectState,
     SqliteEffectStore,
     position_identity,
 )
-from auto_trade.infra.ownership import SqliteOwnershipStore
-from auto_trade.infra.passive_measurement_store import (
+from auto_trade.storage.ownership import SqliteOwnershipStore
+from auto_trade.storage.passive_measurement_store import (
     PassiveMeasurementCohort,
     SqlitePassiveMeasurementStore,
 )
-from auto_trade.infra.scenario_store import (
+from auto_trade.storage.scenario_store import (
     INTENT_READY,
     SqliteScenarioStore,
     deserialize_candidate,
     serialize_intent,
 )
-from auto_trade.observe.models import BookLevel, OrderBookSnapshot
-from auto_trade.observe.sources.binance_rest import BookTickerQuote
+from auto_trade.market_data.models import BookLevel, OrderBookSnapshot
+from auto_trade.market_data.sources.binance_rest import BookTickerQuote
 from auto_trade.risk.joint_allocation import AllocationBinding
 from auto_trade.risk.models import (
     PositionRisk,
@@ -48,8 +48,8 @@ from auto_trade.risk.models import (
     RiskLimits,
     RiskReservation,
 )
-from auto_trade.scenario.models import EntryExecutionPreference, PriceBand
-from auto_trade.strategy.models import Side
+from auto_trade.setup.models import EntryExecutionPreference, PriceBand
+from auto_trade.strategies.models import Side
 from tests.auto_trade.entry.test_models_idempotency import (
     _cell_key,
     _evidence,
@@ -667,7 +667,7 @@ def _reservation_state(path, reservation_id: str) -> str:
 def _premised_intent(**changes):
     """The fixture intent carrying the premise bundle the watcher would have stamped."""
     from auto_trade.entry.premise import build_premise_set
-    from auto_trade.observe.models import MarketConditionSet, MarketRegime
+    from auto_trade.market_data.models import MarketConditionSet, MarketRegime
 
     scenario = _scenario()
     intent = _intent()
@@ -3847,9 +3847,9 @@ def test_measurement_birth_failure_does_not_interrupt_fill_or_protection(tmp_pat
 
 @pytest.mark.parametrize("failed_birth", [False, True])
 def test_enrollment_qa_seven_successes_cannot_hide_failed_birth(tmp_path, monkeypatch, failed_birth):
-    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
-    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
-    from auto_trade.observe.models import PublicAggregateTrade
+    from auto_trade.execution.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execution.shadow import ShadowBook, ShadowLevel
+    from auto_trade.market_data.models import PublicAggregateTrade
 
     store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
     harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store,
@@ -3958,9 +3958,9 @@ def test_enrollment_qa_legacy_context_preserves_taker_fill_and_protection(tmp_pa
 
 
 def test_common_completed_measurements_feed_real_resolver_and_incremental_fallback_budget(tmp_path):
-    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
-    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
-    from auto_trade.observe.models import PublicAggregateTrade
+    from auto_trade.execution.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execution.shadow import ShadowBook, ShadowLevel
+    from auto_trade.market_data.models import PublicAggregateTrade
 
     store = SqlitePassiveMeasurementStore(tmp_path / "cost.sqlite3", knowledge_clock=lambda: NOW)
     harness = _build(tmp_path, intent=_measurable_intent(), passive_measurement_store=store)
@@ -4012,8 +4012,8 @@ def test_chronological_collector_measurements_select_maker_and_protect_partial_f
     paths. Only market inputs, portfolio snapshots and calibration are fixture data.
     """
     from auto_trade.app.passive_tape import PassiveTapeCollector
-    from auto_trade.learn.effective_n import passive_fill_statistics
-    from auto_trade.observe.models import PublicAggregateTrade
+    from auto_trade.research.learn.effective_n import passive_fill_statistics
+    from auto_trade.market_data.models import PublicAggregateTrade
 
     clock = [NOW]
     measurement_path = tmp_path / "common-cost.sqlite3"
@@ -4370,9 +4370,9 @@ def test_run_once_prices_and_captures_the_final_risk_quantity(
 
 
 def test_real_incomplete_measurement_cohort_reaches_taker_order_reason(tmp_path):
-    from auto_trade.execute.passive_measurement import PassiveMeasurementSpec
-    from auto_trade.execute.shadow import ShadowBook, ShadowLevel
-    from auto_trade.observe.models import PublicAggregateTrade
+    from auto_trade.execution.passive_measurement import PassiveMeasurementSpec
+    from auto_trade.execution.shadow import ShadowBook, ShadowLevel
+    from auto_trade.market_data.models import PublicAggregateTrade
 
     store = SqlitePassiveMeasurementStore(tmp_path / "cohort.sqlite3", knowledge_clock=lambda: NOW)
     try:

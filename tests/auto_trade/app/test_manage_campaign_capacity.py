@@ -6,13 +6,13 @@ from types import SimpleNamespace as NS
 import pytest
 
 from auto_trade.app.manage_execution import ManageExecutionPipeline, _AddEvaluationCapture
-from auto_trade.infra.effect_store import EffectOutcome, EffectState
-from auto_trade.execute.models import OrderKind
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.observe.models import BookLevel, OrderBookSnapshot
+from auto_trade.storage.effect_store import EffectOutcome, EffectState
+from auto_trade.execution.models import OrderKind
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.market_data.models import BookLevel, OrderBookSnapshot
 from auto_trade.risk.joint_allocation import AllocationBinding, campaign_unpaid_cost_per_unit
 from auto_trade.risk.models import CampaignRiskCapacity, RiskLimits
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 from tests.auto_trade.risk.test_management_intent import (
     NOW, _intent, _portfolio, _position_risk, _edge, _bracket,
 )

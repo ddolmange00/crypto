@@ -17,8 +17,8 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import timedelta
 
-from auto_trade.scenario.blueprint import ScenarioBlueprint
-from auto_trade.scenario.models import ExitPolicy, ExitStyle, ThesisKind
+from auto_trade.setup.blueprint import ScenarioBlueprint
+from auto_trade.setup.models import ExitPolicy, ExitStyle, ThesisKind
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_execution import (
     _WATERMARK,

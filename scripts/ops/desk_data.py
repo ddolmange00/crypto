@@ -41,30 +41,30 @@ _SOURCE_AVAILABILITY_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "source
 _CANDLE_HISTORY_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "candle_history.sqlite3"
 
 # 공개 마켓데이터 호스트는 하드코딩하지 않는다 — allowlist SSOT(infra/endpoints.py)에서 파생.
-from auto_trade.infra.endpoints import PublicMarketDataEndpoint
-from auto_trade.infra.config import CORE_SYMBOLS
+from auto_trade.storage.endpoints import PublicMarketDataEndpoint
+from auto_trade.storage.config import CORE_SYMBOLS
 
 _PUBLIC_REST = PublicMarketDataEndpoint.binance_usdm().rest_base_url
 
 # 구조/단기 레벨 구분 = 봇 SSOT의 거울(levels/query.py STRUCTURAL_MIN_TIMEFRAME=H1).
 # 저TF(3m/5m/15m) 프로파일의 최소 분해능은 수수료 왕복 바닥(0.303%) 안쪽이라 봇 관리층이
 # '구조'로 읽지 않는다 — 표시도 같은 잣대로 나눠야 화면이 봇의 사고를 거울한다.
-from auto_trade.levels.book import NEAR_STRUCTURE_WINDOW_BARS, build_level_book
-from auto_trade.levels.config import LevelConfig
-from auto_trade.levels.models import near_level_summary
-from auto_trade.levels.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
-from auto_trade.levels.swing import build_swing_levels
-from auto_trade.observe.conditions import classify_market_conditions
+from auto_trade.structure.book import NEAR_STRUCTURE_WINDOW_BARS, build_level_book
+from auto_trade.structure.config import LevelConfig
+from auto_trade.structure.models import near_level_summary
+from auto_trade.structure.query import STRUCTURAL_MIN_TIMEFRAME, timeframe_rank_seconds
+from auto_trade.structure.swing import build_swing_levels
+from auto_trade.market_data.conditions import classify_market_conditions
 # 빗각(대각선) 도면은 엔진 수식을 **그대로** 쓴다 — 표시층이 기울기·피벗을 다시
 # 유도하면 같은 화면에 두 자가 생긴다(이원화). 여기서는 import 만 하고 편집하지 않는다.
-from auto_trade.observe.indicators import (
+from auto_trade.market_data.indicators import (
     TREND_ATR_PERIOD,
     confirmed_swing_highs,
     confirmed_swing_lows,
     warmed_wilder_atr,
 )
 # 빗각의 **창**은 봉 개수가 아니라 시간 정책(U9)이 소유한다 — 피벗 k 도 TF 별 정책값이다.
-from auto_trade.observe.horizons import (
+from auto_trade.market_data.horizons import (
     CVD_DIVERGENCE,
     PIVOT_K,
     STRUCTURE,
@@ -77,21 +77,21 @@ from auto_trade.observe.horizons import (
 # U9-b1: 표시 창의 봉은 봇이 저장한 **같은 sqlite** 에서 온다(엔진과 화면의 cutoff/revision 일치).
 # 창 SELECT 는 저장소 모듈이 소유하고 데스크는 ``mode=ro`` 로 파일만 연다 — 두 번째 SQL 방언을
 # 만들지 않는다.
-from auto_trade.infra.candle_history import read_candle_window
-from auto_trade.observe.regression import TrendAngle, trend_angles, window_bars
-from auto_trade.observe.health import DataHealth, DataHealthState
-from auto_trade.observe.macro_collector import macro_source_capabilities
-from auto_trade.observe.models import (
+from auto_trade.storage.candle_history import read_candle_window
+from auto_trade.market_data.regression import TrendAngle, trend_angles, window_bars
+from auto_trade.market_data.health import DataHealth, DataHealthState
+from auto_trade.market_data.macro_collector import macro_source_capabilities
+from auto_trade.market_data.models import (
     CandleBar,
     MarketConditionSet,
     MarketRegime,
     SymbolSnapshot,
     Timeframe,
 )
-from auto_trade.observe.quality import FieldMeta, FieldQuality, Observed
-from auto_trade.observe.us_session import KST, kst_calendar_day, kst_day_bounds, to_new_york
-from auto_trade.observe.sources.binance_rest import BinancePublicRestSource
-from auto_trade.observe.sources.urllib_transport import UrllibPublicRestTransport
+from auto_trade.market_data.quality import FieldMeta, FieldQuality, Observed
+from auto_trade.market_data.us_session import KST, kst_calendar_day, kst_day_bounds, to_new_york
+from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource
+from auto_trade.market_data.sources.urllib_transport import UrllibPublicRestTransport
 from scripts.llm.ollama_client import (
     OllamaClientError,
     generate_json as _ollama_generate_json,
@@ -603,7 +603,7 @@ def _latest_snapshot(symbol: str) -> dict | None:
     conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
     try:
-        from auto_trade.infra.observation_snapshots import latest_observation_rows
+        from auto_trade.storage.observation_snapshots import latest_observation_rows
         rows = latest_observation_rows(conn, symbol=symbol)
         row = rows[0] if rows else None
         return dict(row) if row else None
@@ -617,8 +617,8 @@ def market_decision_read_model(symbol: str, *, as_of: datetime | None = None) ->
     Pure journal projection: it neither constructs a writer nor refreshes vendor
     data. Current query time and the engine's saved judgment time stay distinct.
     """
-    from auto_trade.infra.observation_snapshots import market_evidence_history
-    from auto_trade.infra.scenario_store import hypothesis_set_history
+    from auto_trade.storage.observation_snapshots import market_evidence_history
+    from auto_trade.storage.scenario_store import hypothesis_set_history
     cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
         raise ValueError("decision read cutoff must be timezone-aware")
@@ -759,8 +759,8 @@ def source_evidence_read_model(symbol: str, *, as_of: datetime | None = None) ->
 
 def _source_evidence_read_model_uncached(symbol: str, *, as_of: datetime | None = None) -> dict:
     from dataclasses import asdict
-    from auto_trade.infra.source_availability import SourceAvailabilityStore
-    from auto_trade.observe.models import SourceMetricIdentity
+    from auto_trade.storage.source_availability import SourceAvailabilityStore
+    from auto_trade.market_data.models import SourceMetricIdentity
     cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
     if cutoff.tzinfo is None or cutoff.utcoffset() is None or symbol not in SYMBOLS:
         raise ValueError("source projection requires an allowed symbol and aware cutoff")
@@ -975,7 +975,7 @@ def _liquidation_estimate_read_model_uncached(symbol: str, *, as_of: datetime | 
     }
     if not _LIQUIDATION_ESTIMATES_DB.exists():
         return result
-    from auto_trade.infra.liquidation_estimates import SqliteLiquidationEstimateStore
+    from auto_trade.storage.liquidation_estimates import SqliteLiquidationEstimateStore
     # read_only: a display process must not run the writable constructor's DDL + visibility
     # sealing against the live bot's file (A6 #6). Locked by test.
     store = SqliteLiquidationEstimateStore(_LIQUIDATION_ESTIMATES_DB, read_only=True)
@@ -1047,9 +1047,9 @@ def _liquidation_estimate_read_model_uncached(symbol: str, *, as_of: datetime | 
 def trade_campaign_read_model(*, as_of: datetime | None = None) -> dict:
     """Read recorded layer ownership and physical cash at one explicit cutoff."""
     from dataclasses import asdict
-    from auto_trade.infra.trade_campaign_ledger import campaign_projection
-    from auto_trade.infra.effect_store import position_identity
-    from auto_trade.infra.exposure_targets import read_latest_targets, read_only_exposure_connection
+    from auto_trade.storage.trade_campaign_ledger import campaign_projection
+    from auto_trade.storage.effect_store import position_identity
+    from auto_trade.storage.exposure_targets import read_latest_targets, read_only_exposure_connection
     cutoff = as_of if as_of is not None else datetime.now(timezone.utc)
     if cutoff.tzinfo is None or cutoff.utcoffset() is None:
         raise ValueError("campaign read cutoff must be timezone-aware")
@@ -1632,7 +1632,7 @@ CALENDAR_GUIDE = {
 def _calendar():
     """월 네비게이션용 전체 일정(로컬 무키 SSOT = observe/macro_calendar). 이번 달 1일 이후
     전부를 내보내 UI가 ◀▶로 월을 넘긴다(구식: upcoming 5개만 → 다음 달이 빈 달력으로 보이던 것)."""
-    from auto_trade.observe.macro_calendar import all_events
+    from auto_trade.market_data.macro_calendar import all_events
 
     kr = {"fomc": "FOMC 성명", "cpi": "미국 CPI", "nfp": "미국 고용보고서(NFP)"}
     now = datetime.now(timezone.utc)
@@ -3916,7 +3916,7 @@ def _live_level_config() -> LevelConfig:
 
     def build() -> LevelConfig:
         from auto_trade.app.fees import DEFAULT_TAKER_FEE_RATE
-        from auto_trade.infra.config import EXECUTION_TAKER_FEE_KEY
+        from auto_trade.storage.config import EXECUTION_TAKER_FEE_KEY
 
         taker = _runtime_tuning_value(EXECUTION_TAKER_FEE_KEY, DEFAULT_TAKER_FEE_RATE)
         try:
@@ -6154,7 +6154,7 @@ def bot_news(reader) -> list[dict] | None:
 # NUMERIC_TUNING_KEYS(infra/config SSOT)에 실존하는 키만 낸다(0-A — 없는 키 발명 금지).
 # 이 페이지는 '제안'이지 봇 재판정이 아니다 — 봇 매매에 어떤 영향도 없다.
 
-from auto_trade.infra.config import NUMERIC_TUNING_KEYS
+from auto_trade.storage.config import NUMERIC_TUNING_KEYS
 
 _TUNING_FILE = PROJECT_ROOT / "config" / "runtime_tuning.json"
 
@@ -6450,7 +6450,7 @@ def llm_review_panel() -> dict:
 
 
 # ── 보유 전략 roster (대표님 2026-08-01: "자동매매 페이지 안에 보유 전략 정리") ──────
-# 소스 = 무기 매니페스트 SSOT(auto_trade.weapons.*.manifest.SPEC) + 실체결 성적 + 시나리오 큐.
+# 소스 = 무기 매니페스트 SSOT(auto_trade.strategies.<family>.*.manifest.SPEC) + 실체결 성적 + 시나리오 큐.
 # 이름은 전부 한글 사전(영어 label 미노출 — label 의미 번역, 2026-08-01 실사양 대조).
 
 _WEAPON_KR = {
@@ -6642,7 +6642,7 @@ def strategy_roster(reader) -> dict:
     import importlib
     import pkgutil
 
-    import auto_trade.weapons as weapons_pkg
+    import auto_trade.strategies as strategies_pkg
 
     briefs = _cached("weapon_briefs", 60.0, _weapon_briefs) or {}
     scorecards = _cached("replay_scorecards", 300.0, _replay_scorecards) or {}
@@ -6657,11 +6657,16 @@ def strategy_roster(reader) -> dict:
             queue_count[sid] = queue_count.get(sid, 0) + 1
 
     rows = []
-    for module in pkgutil.iter_modules(weapons_pkg.__path__):
-        if module.name.startswith("_"):
-            continue
+    # R1(2026-09-14): 무기는 ``strategies/<family>/<weapon>`` 두 겹이라 계열 폴더를 먼저 편다.
+    weapon_modules = [
+        f"{strategies_pkg.__name__}.{root.name}.{module.name}.manifest"
+        for root in strategies_pkg.weapon_family_roots()
+        for module in pkgutil.iter_modules([str(root)])
+        if not module.name.startswith("_")
+    ]
+    for module_name in sorted(weapon_modules):
         try:
-            spec = importlib.import_module(f"auto_trade.weapons.{module.name}.manifest").SPEC
+            spec = importlib.import_module(module_name).SPEC
         except Exception:
             continue
         p = perf.get(spec.strategy_id)
@@ -7167,7 +7172,7 @@ _CVD_BARS = 24
 def _normalized_delta(bars: list[dict]) -> float | None:
     """봉 묶음의 정규화 taker 델타 = Σ(2·takerBuy − volume) ÷ Σvolume ∈ [-1, 1].
 
-    봉 델타 식은 봇 SSOT 와 동일하다(00_auto_trade/src/auto_trade/observe/indicators.py:167-181
+    봉 델타 식은 봇 SSOT 와 동일하다(00_auto_trade/src/auto_trade/market_data/indicators.py:167-181
     ``bar_taker_delta`` — 거래소가 taker BUY 만 주므로 sells = volume − takerBuy). taker 집계가
     빠진 봉이 하나라도 있으면 ``None``: 0 으로 메우면 '완전 균형 봉'이라고 거짓말하는 것이다
     (같은 파일 :184-196 ``cumulative_volume_delta`` 의 태도).
@@ -7239,7 +7244,7 @@ _TOD_MIN_BUCKET_SAMPLES = 20
 def _gk_variance(bar: dict) -> float | None:
     """Garman-Klass 봉 분산 = 0.5·ln(H/L)² − (2ln2−1)·ln(C/O)² (1980 추정량).
 
-    수식 SSOT = ``auto_trade.observe.indicators.garman_klass_variance`` — 그쪽은 검증된
+    수식 SSOT = ``auto_trade.market_data.indicators.garman_klass_variance`` — 그쪽은 검증된
     ``CandleBar`` 전용이라(불변식이 H≥max(O,C) 등을 보장) raw REST dict 를 받는 이 데스크
     래퍼가 입력 검증(`_finite`·양수)을 대신 진다. 수식·상수(2ln2−1)는 동일해야 하며,
     수식을 고치면 양쪽을 함께 고친다(교차 참조 잠금, 2026-08-04 grok T1 #12).
@@ -7281,7 +7286,7 @@ def _midrank_percentile(values: list[float], target: float) -> float | None:
     않는다). 이 앞단 가드 뒤로는 한 정의만 존재한다(중복 수식 제거, 2026-08-04 grok T1 #12)."""
     if not values:
         return None
-    from auto_trade.observe.indicators import midrank_percentile
+    from auto_trade.market_data.indicators import midrank_percentile
 
     return midrank_percentile(values, target)
 
@@ -7620,7 +7625,7 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
 
     # ② 실물 검증 — 실패는 실물 예외 문장 그대로(자리 포함).
     try:
-        from auto_trade.replay.bundle import bundle_from_document
+        from auto_trade.research.replay.bundle import bundle_from_document
         bundle = bundle_from_document(doc)
     except Exception as exc:
         return {"error": f"번들 검증 거절: {exc}", "raw_head": raw[:300]}
@@ -7724,7 +7729,7 @@ def save_parameter_variation(strategy_id: str, overrides: dict, notes: str = "")
         # 관리 매뉴얼은 변주 축이 아니다 — 기준 채점(스텝 0)과 같은 조건에서 파라미터만 비교한다.
         "playbook": {"playbook_id": f"{sid.lower()}-var-{stamp}", "steps": []},
     }
-    from auto_trade.replay.bundle import bundle_from_document
+    from auto_trade.research.replay.bundle import bundle_from_document
     try:
         bundle = bundle_from_document(document)
     except Exception as exc:
@@ -8340,9 +8345,9 @@ def graduation_apply(payload: dict) -> dict:
     판정은 전부 store 의 :meth:`apply_graduation_approval` 이 **서버 재계산**한다(grok S1
     봉합 — 클라이언트 payload 의 verified/digest 는 신뢰 입력이 아니라 바인딩 검증 대상).
     단조성 실패·통계 미달·표본 이동·위조 digest 전부 명시 거부되고 durable 부작용 0."""
-    from auto_trade.learn.calibration import SqliteCalibrationStore
-    from auto_trade.scenario.edge import CellKey
-    from auto_trade.strategy.models import Side as _Side
+    from auto_trade.research.learn.calibration import SqliteCalibrationStore
+    from auto_trade.setup.edge import CellKey
+    from auto_trade.strategies.models import Side as _Side
 
     try:
         strategy_id = str(payload["strategy_id"]).strip()
@@ -8360,7 +8365,7 @@ def graduation_apply(payload: dict) -> dict:
     def _proposal_exists(digest: str) -> bool:
         # 승인 원장 바인딩(codex S1): record-only 제안 원장에 이 digest 의 제안이 실재해야
         # 한다 — 현행 계약(config/code digest)으로 필터된 제안만 유효(구 dial 제안 배제).
-        from auto_trade.learn.graduation_proposals import SqliteGraduationProposalStore
+        from auto_trade.research.learn.graduation_proposals import SqliteGraduationProposalStore
 
         if not _GRAD_LEARNING_DB.exists():
             return False
@@ -8418,7 +8423,7 @@ _CONTEXT_MAX_TOKEN_BUDGET = 64_000
 _CONTEXT_DECISION_LIMIT = 20
 _CONTEXT_ROSTER_LIMIT = 24
 _CONTEXT_REPLAY_LIMIT = 12
-# 현행 배치 채점 축 판 — SSOT = auto_trade/replay/batch.BATCH_VERSION (9 = 다중 데이터셋
+# 현행 배치 채점 축 판 — SSOT = auto_trade/research/replay/batch.BATCH_VERSION (9 = 다중 데이터셋
 # 유니버스 + 격자/라이브 거울 + ENTRY/ADD 분모 분리). 런타임 import 로 무거운 replay
 # 그래프를 데스크에 끌어오지 않기 위해
 # 상수 복제하되, 동기화는 테스트가 잠근다(test_crypto_desk — 드리프트 시 red).
@@ -8558,7 +8563,7 @@ def _market_view_payload_uncached(*, now: float | None = None) -> dict:
     conn = sqlite3.connect(f"file:{_SNAPSHOT_DB}?mode=ro", uri=True, timeout=2.0)
     row = None
     try:
-        from auto_trade.infra.observation_snapshots import observation_read_snapshot, _observation_visibility
+        from auto_trade.storage.observation_snapshots import observation_read_snapshot, _observation_visibility
         with observation_read_snapshot(conn) as cursor:
             columns = {row_info[1] for row_info in cursor.execute("PRAGMA table_info(observation_snapshots)")}
             if "market_view_json" not in columns:
@@ -9549,7 +9554,7 @@ def _context_roster(reader, moment: datetime) -> dict:
         })
     return {
         "as_of": moment.isoformat(),
-        "source": "auto_trade.weapons manifests + replay batches + v3_account (strategy_roster)",
+        "source": "auto_trade.strategies manifests + replay batches + v3_account (strategy_roster)",
         "available": bool(rows),
         "reason": None if rows else "무기 매니페스트를 읽지 못했습니다.",
         "active_count": len(active),

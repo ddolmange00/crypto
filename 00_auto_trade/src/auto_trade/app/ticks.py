@@ -55,32 +55,32 @@ from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional
 
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.entry_execution import EntryExecutionPipeline
 from auto_trade.app.exit_execution import ExitExecutionPipeline
 from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.app.types import SLOW_REDUCER_RUN_SECONDS, TickContext
-from auto_trade.app.watch import run_scenario_watch_tick
+from auto_trade.app.loops.watch_loop import run_scenario_watch_tick
 from auto_trade.entry.invalidation import InvalidationEvaluatorRegistry
 from auto_trade.entry.trigger import TriggerEvaluatorRegistry
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.infra.health import build_health_snapshot
-from auto_trade.infra.kill import (
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.storage.health import build_health_snapshot
+from auto_trade.storage.kill import (
     REDUCER_KILL_REASON_PREFIX,
     REDUCER_UNAVAILABLE_REASON,
     AuthorityVersionStore,
     KillPolicyTuning,
     run_kill_producers,
 )
-from auto_trade.infra.recovery import RecoveryAction, RecoveryState, decide_recovery
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.learn.calibration import SqliteCalibrationStore
-from auto_trade.observe.health import DataHealthState
-from auto_trade.learn.watch_disposition import STAGE_GATE
-from auto_trade.observe.live_frame import overlay_live_quote
-from auto_trade.observe.quality import FreshnessPolicy
-from auto_trade.observe.source_fields import MARK_FIELD
+from auto_trade.storage.recovery import RecoveryAction, RecoveryState, decide_recovery
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.research.learn.calibration import SqliteCalibrationStore
+from auto_trade.market_data.health import DataHealthState
+from auto_trade.research.learn.watch_disposition import STAGE_GATE
+from auto_trade.market_data.live_frame import overlay_live_quote
+from auto_trade.market_data.quality import FreshnessPolicy
+from auto_trade.market_data.source_fields import MARK_FIELD
 from auto_trade.risk.models import RiskLimits
 from auto_trade.risk.portfolio_reducer import (
     DEFAULT_MARK_HOLD_MAX_AGE_SECONDS,

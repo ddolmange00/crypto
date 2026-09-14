@@ -1,6 +1,6 @@
 """매뉴얼-only 채점 배선 (11_replay A4-b): 08 레인에서 재량이 **집행되지 않고 기록된다**.
 
-여기서 잠그는 것은 순수 판정(그건 ``tests/auto_trade/manage/test_manual_only_mode.py``)이 아니라
+여기서 잠그는 것은 순수 판정(그건 ``tests/auto_trade/position/test_manual_only_mode.py``)이 아니라
 **배선**이다: 같은 픽스처·같은 프레임을 두 모드로 돌려 (a) 격자 모드는 실제로 축소하고 (b)
 매뉴얼-only 모드는 축소하지 않으며 (c) 그 억제가 durable 결정 원장에 사유와 함께 남고 (d) 구조
 무효화 종결은 두 모드 모두 그대로 나가는 것을 관측한다. 마지막으로 (e) 이 모드가 라이브 조립에
@@ -15,16 +15,16 @@ import pytest
 
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID, build_runtime
 from auto_trade.app.manage_execution import ManageExecutionPipeline
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-from auto_trade.manage.models import ManageMode
-from auto_trade.manage.payoff import PayoffConfig
-from auto_trade.manage.playbook import (
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+from auto_trade.position.models import ManageMode
+from auto_trade.position.payoff import PayoffConfig
+from auto_trade.position.playbook import (
     PLAYBOOK_POLICY_VERSION,
     ManagementPlaybook,
     PlaybookAction,
     PlaybookStep,
 )
-from auto_trade.observe.models import MarketRegime
+from auto_trade.market_data.models import MarketRegime
 from auto_trade.risk.models import RiskLimits
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
@@ -193,12 +193,12 @@ def test_the_live_entrypoint_never_passes_the_scoring_mode() -> None:
     owners = {
         root / "app" / "bootstrap.py",           # seam 선언 + 라이브 거부 게이트
         root / "app" / "manage_execution.py",    # 08 레인 주입 지점
-        root / "manage" / "models.py",           # 어휘 SSOT
-        root / "manage" / "service.py",          # 순수 판정층
-        root / "manage" / "priority.py",         # 분류 SSOT
-        root / "manage" / "evaluations.py",      # 저장되는 resolver 입력(schema 2)
-        root / "manage" / "journal.py",          # 그 입력의 직렬화/재수화
-        root / "learn" / "semantic_replay.py",   # 저장된 입력으로 억제를 재현
+        root / "position" / "models.py",           # 어휘 SSOT
+        root / "position" / "service.py",          # 순수 판정층
+        root / "position" / "priority.py",         # 분류 SSOT
+        root / "position" / "evaluations.py",      # 저장되는 resolver 입력(schema 2)
+        root / "position" / "journal.py",          # 그 입력의 직렬화/재수화
+        root / "research" / "learn" / "semantic_replay.py",   # 저장된 입력으로 억제를 재현
     }
     # ``replay/**`` 은 하네스 자체다(프로덕션이 replay 를 import 하지 못하는 것은 기존 아키텍처
     # 테스트가 이미 0 으로 잠근다), 그 밖의 라이브 모듈이 이 축을 언급하면 배선 누수다.
@@ -240,7 +240,7 @@ def test_the_live_entrypoint_never_passes_the_scoring_mode() -> None:
             ):
                 splat_pipelines.append(str(path))
     assert injectors == {
-        root / "replay" / "driver.py",
+        root / "research" / "replay" / "driver.py",
         root / "app" / "bootstrap.py",
         root / "app" / "manage_execution.py",
     }, sorted(str(item) for item in injectors)

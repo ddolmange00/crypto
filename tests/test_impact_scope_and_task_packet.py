@@ -48,7 +48,7 @@ def test_parse_phase_status_reads_current_phase_table():
 def test_task_packet_includes_roles_checks_and_safety_boundaries():
     packet = build_task_packet(
         "Review execution safety",
-        ["00_auto_trade/src/auto_trade/execute/shadow.py"],
+        ["00_auto_trade/src/auto_trade/execution/shadow.py"],
         "Keep effects inside the durable shadow ledger.",
     )
 

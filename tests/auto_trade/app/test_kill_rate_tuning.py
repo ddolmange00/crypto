@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     KILL_ADD_RATE_COUNT_KEY,
     KILL_ENTRY_RATE_COUNT_KEY,
     NUMERIC_TUNING_BOUNDS,
@@ -32,13 +32,13 @@ from auto_trade.infra.config import (
     RuntimeConfig,
     RuntimeMode,
 )
-from auto_trade.infra.kill import (
+from auto_trade.storage.kill import (
     AuthorityVersionSnapshot,
     KillPolicyTuning,
     derive_add_rate_count,
     derive_entry_rate_count,
 )
-from auto_trade.manage.adds import AddConfig
+from auto_trade.position.adds import AddConfig
 
 from tests.auto_trade.app.test_bootstrap_runtime import _build, _config
 
@@ -86,7 +86,7 @@ def test_out_of_range_rate_dial_fails_boot(key, over_ceiling):
 
 def test_registered_bounds_admit_each_axis_derived_default():
     """§3-J: 유도 기본값이 등록 범위 밖이면 운영자가 그 값을 다이얼로 되돌릴 수 없다(잠재 결함)."""
-    from auto_trade.infra.kill import DEFAULT_ADD_RATE_COUNT, DEFAULT_ENTRY_RATE_COUNT
+    from auto_trade.storage.kill import DEFAULT_ADD_RATE_COUNT, DEFAULT_ENTRY_RATE_COUNT
 
     for key, default in (
         (KILL_ENTRY_RATE_COUNT_KEY, DEFAULT_ENTRY_RATE_COUNT),
@@ -164,7 +164,7 @@ def test_neither_freq_kill_axis_can_ever_demand_a_flatten(reason):
 def test_both_freq_prefixes_come_from_the_kill_ssot():
     """§3-K: veto 집합은 kill.py 사유 SSOT 를 참조해야 한다 — 지역 리터럴은 rename 시 조용히 죽는다
     (실제로 ``reducer_unavailable`` 리터럴이 그렇게 썩었다)."""
-    from auto_trade.infra.kill import (
+    from auto_trade.storage.kill import (
         ADD_RATE_KILL_REASON_PREFIX,
         ENTRY_RATE_KILL_REASON_PREFIX,
         FORBIDDEN_EXIT_KILL_PREFIXES,

@@ -9,11 +9,11 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from auto_trade.app.source_catalog import BinanceSourceCatalog
-from auto_trade.infra.source_availability import SourceAvailabilityStore
-from auto_trade.observe.capture import build_symbol_frame
-from auto_trade.observe.models import Timeframe, eligible_for_decision
-from auto_trade.observe.sources.base import CooldownRequired, TransportResponse
-from auto_trade.observe.sources.binance_rest import (
+from auto_trade.storage.source_availability import SourceAvailabilityStore
+from auto_trade.market_data.capture import build_symbol_frame
+from auto_trade.market_data.models import Timeframe, eligible_for_decision
+from auto_trade.market_data.sources.base import CooldownRequired, TransportResponse
+from auto_trade.market_data.sources.binance_rest import (
     BinancePublicRestSource, PREMIUM_INDEX_PATH, OPEN_INTEREST_PATH, GLOBAL_LSR_PATH,
     TOP_LSR_PATH, TOP_ACCOUNT_LSR_PATH, TAKER_RATIO_PATH, FUNDING_RATE_HISTORY_PATH,
     FUNDING_RATE_INFO_PATH, KLINES_PATH, DEPTH_PATH, AGG_TRADES_PATH, BOOK_TICKER_PATH,
@@ -396,10 +396,10 @@ def test_five_symbol_native_fixture_coverage_is_fifteen_original_gets(tmp_path):
 
 
 def test_real_scan_publishes_catalog_metadata_at_capture_cutoff_with_two_bar_fixture(tmp_path):
-    from auto_trade.app.scan import ScanPipeline
+    from auto_trade.app.loops.scan_loop import ScanPipeline
     from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
-    from auto_trade.infra.config import RuntimeConfig, RuntimeMode
-    from auto_trade.observe.quality import FreshnessPolicy
+    from auto_trade.storage.config import RuntimeConfig, RuntimeMode
+    from auto_trade.market_data.quality import FreshnessPolicy
     from tests.auto_trade.scan_fixtures import BASE, FakeScanTransport, fake_materializing_assembly
     clock = Clock(BASE)
     store = SourceAvailabilityStore(tmp_path / "scan-catalog.db", clock=clock)

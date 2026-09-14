@@ -14,8 +14,8 @@
 - Do not implement or activate real trading. Binance mainnet order endpoints are permanently blocked.
 - Runtime is internal `paper-shadow` driven by mainnet public market data; external order/signing adapters are forbidden.
 - Do not add live/mainnet execution code under any configuration or flag.
-- Do not bypass the risk gate or the kill switch (`infra/kill.py`, `kill_entries`). Kill blocks new entries only; risk-reducing exits and SL tightening stay allowed. Manual full exit = `python3 -m auto_trade.app kill-manual --reason "<note>"`, release = `kill-clear` — **both only with 대표님 approval**.
-- Trade only `infra/config.py` `CORE_SYMBOLS` (BTC·ETH·SOL·XRP·BNB; `config/settings.py` is V2 legacy and not read by V3).
+- Do not bypass the risk gate or the kill switch (`storage/kill.py`, `kill_entries`). Kill blocks new entries only; risk-reducing exits and SL tightening stay allowed. Manual full exit = `python3 -m auto_trade.app kill-manual --reason "<note>"`, release = `kill-clear` — **both only with 대표님 approval**.
+- Trade only `storage/config.py` `CORE_SYMBOLS` (BTC·ETH·SOL·XRP·BNB; `config/settings.py` is V2 legacy and not read by V3).
 - Do not add a strategy-specific broker/executor path. Strategies produce `StrategyOpinion` only; orders go through the single path in §4.
 - Protect trading evidence: never edit or delete rows of append-only ledgers, effect stores, journals, or position state to change history.
 - **S0 (block immediately)**: real-money leak · kill-switch/symbol-limit bypass · lookahead (future data leakage).
@@ -37,18 +37,18 @@
 ## 4. Architecture
 Live code = `00_auto_trade/src/auto_trade/**` · tests = `tests/auto_trade/**` · layer design = `01_flow_V3/<NN_*>/`.
 ```
-01 observe → 02 levels → 03 strategy(weapons/<id>) → 04 scenario → 05 entry → 06 risk → 07 execute(shadow) → 08 manage → 09 learn
+01 market_data → 02 structure → 03 strategies(<family>/<id>) → 04 setup → 05 entry → 06 risk → 07 execution(shadow) → 08 position → 09 research
 ```
 - All position mutations go through 07: risk-increasing (entry/ADD) = `(05|08)→06 approval→07`; risk-reducing (exit/SL tighten) = `08→07`.
 - Do not mix scanner, signal, risk, execution, and review logic in one file.
 - No env toggles that create a second code path; revert with `git revert`.
 - Parameters and thresholds are code: no intuition hard-coding; cite evidence or mark `# unverified initial`.
 - V2 (`trade/`, `bot_app/`, `bot.py`, `main.py`, `backtest.py`) was purged in `5dbc104`; old paths in docs/prompts are history.
-- 의존 방향(R1 SSOT = `ARCHITECTURE.md`): `market_data → structure → strategies → setup → entry → risk → execution → position → research`. 하위(앞) 단계가 상위(뒤) 단계를 import하면 역방향(금지) — 상위는 하위의 계약 객체만 참조하고 구현 내부(예: `market_data/sources/`)는 모른다. `storage`(`infra/`)는 전 단계 공용, `app/`은 조립·호출 순서만 갖고 어떤 단계도 `app/`을 import하지 않는다.
+- 의존 방향(R1 SSOT = `ARCHITECTURE.md`): `market_data → structure → strategies → setup → entry → risk → execution → position → research`. 하위(앞) 단계가 상위(뒤) 단계를 import하면 역방향(금지) — 상위는 하위의 계약 객체만 참조하고 구현 내부(예: `market_data/sources/`)는 모른다. `storage`(옛 `infra/`)는 전 단계 공용, `app/`은 조립·호출 순서만 갖고 어떤 단계도 `app/`을 import하지 않는다.
 - 파일 크기 경고선(초과 시 리팩터링 검토 대상, 선언·매핑 표는 예외): 함수 60줄 · 클래스 300줄 · 파일 500줄 · 엔진(핵심 판단 파일) 800줄 · 1000줄+.
 - 함수 동사: 조회 `fetch/read/load` · 산출 `calculate/estimate/compute` · 생성 `build/create/materialize` · 판정 `evaluate/assess/validate/is/can` · 반영 `apply/update/transition/record` · 실행 `execute/submit/cancel`. `resolve_`는 후보 중 선택일 때만. `process/handle/do/run_logic` 금지(구체 동사로 교체).
-- `utils.py`·`helpers.py`·`common.py`·`misc.py`·`base.py` 신설 금지 — 실제 내용을 가리키는 이름을 쓴다(예: `levels/config.py`·`observe/robust_stats.py`).
-- 숫자·임계값은 detector/engine 본문에 하드코딩하지 않는다 — 계층 `config.py` dataclass(예: `levels/config.py`) 또는 무기별 `manifest.py`(`strategy/promoted_parameters.py`가 접근자 계약 검증) 에 선언하고, 런타임 튜닝은 §12 `infra/config.py` `NUMERIC_TUNING_KEYS`를 따른다.
+- `utils.py`·`helpers.py`·`common.py`·`misc.py`·`base.py` 신설 금지 — 실제 내용을 가리키는 이름을 쓴다(예: `structure/config.py`·`market_data/robust_stats.py`).
+- 숫자·임계값은 detector/engine 본문에 하드코딩하지 않는다 — 계층 `config.py` dataclass(예: `structure/config.py`) 또는 무기별 `manifest.py`(`strategies/promoted_parameters.py`가 접근자 계약 검증) 에 선언하고, 런타임 튜닝은 §12 `storage/config.py` `NUMERIC_TUNING_KEYS`를 따른다.
 
 ## 5. 목적과 우선순위
 - 목적: 코인 선물 자동매매 **수익** (paper-shadow로 검증 중).
@@ -111,16 +111,16 @@ python3 scripts/diagnostics/prompt_drift_audit.py
 ## 11. 외부 검수 채널 (③) — 대표님 2026-09-14 배정
 | 변경 영역 | Claude가 lead일 때 | Codex가 lead일 때 |
 |---|---|---|
-| 전략·시나리오·포지션관리 (`weapons/` `strategy/` `scenario/` `entry/` `levels/` `manage/`) | `codex exec -m gpt-6-astra` (xhigh) 검수·토론 | Claude 또는 `grok` |
-| S0 위험 구역 (`risk/` `execute/` `app/*_execution.py` `learn/`) | astra + `safety-auditor`(opus) | Claude 또는 `grok` + 수동 `safety_invariant_check.py` |
+| 전략·시나리오·포지션관리 (`strategies/` `setup/` `entry/` `structure/` `position/`) | `codex exec -m gpt-6-astra` (xhigh) 검수·토론 | Claude 또는 `grok` |
+| S0 위험 구역 (`risk/` `execution/` `app/*_execution.py` `research/learn/`) | astra + `safety-auditor`(opus) | Claude 또는 `grok` + 수동 `safety_invariant_check.py` |
 | 인프라·핫픽스·데스크·관측 저장소 | opus `code-reviewer` (astra 사용 금지) | Claude `code-reviewer` |
 - 외부 모델 브리핑은 자기완결로 쓰고 stdin으로 넣은 뒤 닫는다. 검수 프로세스가 도는 동안 커밋하지 않고, 끝나면 `git status`로 의도치 않은 변경이 없는지 확인한다.
 - finding 판정·심각도·⑦ 체크리스트 = `.claude/rules/review_stack.md`.
 
 ## 12. 수치 다이얼 · env
-- 튜닝 = `config/runtime_tuning.json`(없으면 코드 기본값, 예시 `config/runtime_tuning.example.json`). 오타·범위 밖·미등록 키 = 부팅 실패. 키/범위 = `infra/config.py` `NUMERIC_TUNING_KEYS`·`NUMERIC_TUNING_BOUNDS`. 적용은 재기동(승인 필요).
+- 튜닝 = `config/runtime_tuning.json`(없으면 코드 기본값, 예시 `config/runtime_tuning.example.json`). 오타·범위 밖·미등록 키 = 부팅 실패. 키/범위 = `storage/config.py` `NUMERIC_TUNING_KEYS`·`NUMERIC_TUNING_BOUNDS`. 적용은 재기동(승인 필요).
 - 사이즈 레버: `risk.target_notional_fraction` · `risk.style_base_r_{scalp,day,swing}` · `risk.max_total_margin_fraction`. notional을 키우면 스톱이 좁아져 `max_entry_cost_r` 게이트에 걸릴 수 있다.
-- env는 운영 키만 읽는다: `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`(`infra/notify.py`·`infra/telegram_desk.py`) · `FINNHUB_API_KEY`·`FRED_API_KEY`(`observe/macro_collector.py`) · `CRYPTO_TELEGRAM_CA_FILE`·`SSL_CERT_FILE`(`infra/telegram_ssl.py`). 매매 로직 튜닝용 env는 없다.
+- env는 운영 키만 읽는다: `TELEGRAM_BOT_TOKEN`·`TELEGRAM_CHAT_ID`(`storage/notify.py`·`storage/telegram_desk.py`) · `FINNHUB_API_KEY`·`FRED_API_KEY`(`market_data/macro_collector.py`) · `CRYPTO_TELEGRAM_CA_FILE`·`SSL_CERT_FILE`(`storage/telegram_ssl.py`). 매매 로직 튜닝용 env는 없다.
 
 ## 13. 봇 운영 = `./ctl` 단일 진입점
 ```bash

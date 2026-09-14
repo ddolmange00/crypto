@@ -38,14 +38,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence, Tuple
 
 from auto_trade.app.types import DEFAULT_SCAN_INTERVAL_SECONDS
-from auto_trade.infra.trade_campaign_ledger import campaign_identity as _campaign_identity
-from auto_trade.infra.exposure_targets import ExposureReleaseRequest
-from auto_trade.infra.visibility_clock import (
+from auto_trade.storage.trade_campaign_ledger import campaign_identity as _campaign_identity
+from auto_trade.storage.exposure_targets import ExposureReleaseRequest
+from auto_trade.storage.visibility_clock import (
     CLOCK_TIEBREAK_TOLERANCE_SECONDS,
     clock_trails_evidence,
 )
 from auto_trade.entry.execution_policy import entry_region_verdict
-from auto_trade.observe.market_view import (
+from auto_trade.market_data.market_view import (
     SHARED_MARKET_VIEW_HOLDER,
     SIDE_LONG,
     SIDE_SHORT,
@@ -71,11 +71,11 @@ from auto_trade.risk.joint_allocation import (
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import ReservationState
 from auto_trade.risk.models import OpenPositionContext, ExposureTargetSet, ParentExposureDemand, ExposureReleaseDisposition
-from auto_trade.manage.models import ManageDecision
-from auto_trade.manage.intent import ManageIntent
-from auto_trade.scenario.edge import EdgeEstimate
-from auto_trade.scenario.feasibility import ExecutionFeasibility
-from auto_trade.scenario.arbiter import OpportunityArbiter
+from auto_trade.position.models import ManageDecision
+from auto_trade.position.intent import ManageIntent
+from auto_trade.setup.edge import EdgeEstimate
+from auto_trade.setup.feasibility import ExecutionFeasibility
+from auto_trade.setup.arbiter import OpportunityArbiter
 from auto_trade.risk.economic_geometry import (
     DEFAULT_ENTRY_GEOMETRY_POLICY,
     EntryGeometryPolicy,
@@ -83,7 +83,7 @@ from auto_trade.risk.economic_geometry import (
     sizing_coordinate,
     sizing_risk_per_unit,
 )
-from auto_trade.scenario.feasibility_builder import build_execution_feasibility
+from auto_trade.setup.feasibility_builder import build_execution_feasibility
 
 if TYPE_CHECKING:
     from auto_trade.entry.models import EntryIntent
@@ -256,7 +256,7 @@ class ManagementTargetRequest:
     decision: ManageDecision
 
     def __post_init__(self):
-        from auto_trade.infra.exposure_targets import ExposureDemandSource
+        from auto_trade.storage.exposure_targets import ExposureDemandSource
         if type(self.position) is not OpenPositionContext:
             raise ValueError("target request requires OpenPositionContext")
         ExposureDemandSource(self.demand, self.decision)
@@ -774,7 +774,7 @@ class ArbiterOpportunityGate:
 
     def allocate_management_intent(self, intent, position, edge, feasibility, portfolio, *, now):
         """Compatibility surface: the single request uses exactly the plural solve."""
-        from auto_trade.execute.approval import ApprovalConflict
+        from auto_trade.execution.approval import ApprovalConflict
         result = self.allocate_management_intents(
             (ManagementAllocationRequest(intent, position, edge, feasibility),), portfolio, now=now)
         binding = result.bindings[intent.manage_intent_id]
@@ -794,7 +794,7 @@ class ArbiterOpportunityGate:
         Empty fresh requests carry sealed absolute goals. Only a parent with no
         desired source defaults to Q+I. Expired source goals produce T=None.
         """
-        from auto_trade.execute.approval import ApprovalConflict
+        from auto_trade.execution.approval import ApprovalConflict
         try:
             return self._allocate_management_intents(tuple(requests), portfolio, now=now,
                 target_requests=tuple(target_requests), release_requests=tuple(release_requests))
@@ -803,10 +803,10 @@ class ArbiterOpportunityGate:
 
     @staticmethod
     def _validate_management_request(request, portfolio, now):
-        from auto_trade.execute.approval import ApprovalConflict
-        from auto_trade.infra.effect_store import position_identity
+        from auto_trade.execution.approval import ApprovalConflict
+        from auto_trade.storage.effect_store import position_identity
         from auto_trade.risk.management import expected_manage_intent_payload_digest
-        from auto_trade.strategy.models import Side
+        from auto_trade.strategies.models import Side
 
         intent, position, edge, feasibility = request.intent, request.position, request.edge, request.feasibility
         physical = position_identity(intent.scenario_id, intent.leg_id, intent.symbol, intent.side.value)
@@ -841,8 +841,8 @@ class ArbiterOpportunityGate:
         return worst, distance
 
     def _allocate_management_intents(self, requests, portfolio, *, now, target_requests=(), release_requests=()):
-        from auto_trade.execute.approval import ApprovalConflict
-        from auto_trade.infra.exposure_targets import ExposureDemandSource
+        from auto_trade.execution.approval import ApprovalConflict
+        from auto_trade.storage.exposure_targets import ExposureDemandSource
 
         if self._exposure_targets_store is None:
             raise ApprovalConflict("management exposure producer is not configured")
@@ -976,7 +976,7 @@ class ArbiterOpportunityGate:
                           else f"{DEFER_ARBITER}:{decision.reason}") for key, weight in weights.items() if weight <= 0}
         if self._allocation_binding_publisher is not None:
             self._allocation_binding_publisher(binding_of(allocation))
-        from auto_trade.infra.exposure_targets import read_only_exposure_connection, read_exposure_source_states
+        from auto_trade.storage.exposure_targets import read_only_exposure_connection, read_exposure_source_states
         with read_only_exposure_connection(self._exposure_targets_store.path) as connection:
             source_states = read_exposure_source_states(connection, decision_at=decision_at)
         return ManagementExposureBatch({key: binding_for(restricted, key) for key in by_key}, targets, decision_at, deferred,
@@ -985,7 +985,7 @@ class ArbiterOpportunityGate:
     def _capture_exposure_basis(self, priced, portfolio, outstanding, as_of, *, management_requests=None, demand_sources=(), release_sources=()):
         """Capture one consistent physical book/root basis at post-GET knowledge time."""
         import json
-        from auto_trade.infra.effect_store import position_identity
+        from auto_trade.storage.effect_store import position_identity
 
         # A prior publisher may have committed its immutable target/source and
         # crashed before publication. Recover that receipt before taking a new
@@ -1047,8 +1047,8 @@ class ArbiterOpportunityGate:
         import hashlib
         import json
         from auto_trade.risk.engine import _source_digest
-        from auto_trade.infra.effect_store import position_identity
-        from auto_trade.strategy.models import Side
+        from auto_trade.storage.effect_store import position_identity
+        from auto_trade.strategies.models import Side
 
         if prepared_basis is None:
             if valuation_prices is not None:

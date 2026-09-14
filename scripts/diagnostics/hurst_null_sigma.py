@@ -29,8 +29,8 @@ import statistics
 import sys
 from typing import Sequence
 
-from auto_trade.observe.conditions import _HURST_BAND_Z, _HURST_MAX_LAG_CAP, _HURST_MIN_LAG
-from auto_trade.observe.indicators import hurst_from_closes
+from auto_trade.market_data.conditions import _HURST_BAND_Z, _HURST_MAX_LAG_CAP, _HURST_MIN_LAG
+from auto_trade.market_data.indicators import hurst_from_closes
 
 
 def _draw_closes(rng: random.Random, returns: int) -> list[float]:

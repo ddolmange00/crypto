@@ -25,16 +25,16 @@ from auto_trade.app.opportunity_gate import (
     PendingEntryIntent,
 )
 from auto_trade.risk.heat import HeatBudget
-from auto_trade.scenario.models import PriceBand
-from auto_trade.strategy.models import Side
-from auto_trade.scenario.arbiter import (
+from auto_trade.setup.models import PriceBand
+from auto_trade.strategies.models import Side
+from auto_trade.setup.arbiter import (
     ArbitrationAction,
     ArbitrationDecision,
     OpportunityArbiter,
 )
 
-from tests.auto_trade.scenario.test_edge_arbiter import NOW as ARBITER_NOW
-from tests.auto_trade.scenario.test_edge_arbiter import _candidate as _arb_candidate
+from tests.auto_trade.setup.test_edge_arbiter import NOW as ARBITER_NOW
+from tests.auto_trade.setup.test_edge_arbiter import _candidate as _arb_candidate
 
 NOW = datetime(2026, 8, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -599,7 +599,7 @@ def test_the_recovered_budget_is_what_the_real_arbiter_decides_on(monkeypatch) -
     선택되고 300/100(U3b)·200/0(pre-U3 전액 청구)에서는 클러스터 잔여에 걸려 defer 된다.
     두 수를 다 적어 둔다 — 50 은 반례의 원문, 150 은 이 수정의 뮤테이션 검출기다.
     """
-    from auto_trade.scenario.arbiter import OpportunityArbiter
+    from auto_trade.setup.arbiter import OpportunityArbiter
 
     ready, portfolio, base = _partially_filled_ready_case()
     gate = _gate(monkeypatch, arbiter=_SelectingArbiter(()), ready=ready)

@@ -11,8 +11,8 @@ authority: detailed implementation plan
 
 > Goal: `Goal.md`
 > Research: `research.md`
-> 구현 위치: `00_auto_trade/src/auto_trade/levels/`
-> 현재 입력/출력: `auto_trade.observe.SymbolSnapshot` → 불변 `LevelBook`
+> 구현 위치: `00_auto_trade/src/auto_trade/structure/`
+> 현재 입력/출력: `auto_trade.market_data.SymbolSnapshot` → 불변 `LevelBook`
 > D02-01 approved target: pinned analysis/publication refs → deterministic content + append request + store commit receipt
 > D02-02 approved target: minimal typed input slices + verifier-owned static producer/consumer catalog + execution-scope closure
 > D02-03 approved target: typed provenance DAG + operation-frozen PIT boundary + PREPARED→VISIBLE→COMMITTED availability proof
@@ -41,7 +41,7 @@ authority: detailed implementation plan
 ## 2. 생산 파일
 
 ```text
-00_auto_trade/src/auto_trade/levels/
+00_auto_trade/src/auto_trade/structure/
   __init__.py
   models.py          # 공개 schema와 검증
   config.py          # 불변 LevelConfig, fingerprint
@@ -256,10 +256,10 @@ query_levels(content, query_spec) -> LevelQueryResult
 ## 5. 테스트 명령
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/levels
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/observe tests/auto_trade/levels
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/structure
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/market_data tests/auto_trade/structure
 python3 -m compileall -q 00_auto_trade/src/auto_trade
-rg -n "os\.getenv|except Exception.*pass" 00_auto_trade/src/auto_trade/levels
+rg -n "os\.getenv|except Exception.*pass" 00_auto_trade/src/auto_trade/structure
 ```
 
 추가 property matrix:

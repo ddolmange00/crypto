@@ -40,15 +40,15 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from auto_trade.app.bootstrap import build_runtime, open_authority_store
-from auto_trade.infra.process_lock import try_probe_lock_held
-from auto_trade.infra.config import (
+from auto_trade.storage.process_lock import try_probe_lock_held
+from auto_trade.storage.config import (
     RUNTIME_TUNING_FILENAME,
     RuntimeConfig,
     RuntimeMode,
     load_numeric_tuning,
 )
-from auto_trade.infra.resolver import install_resilient_resolver
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.resolver import install_resilient_resolver
+from auto_trade.storage.effect_store import (
     PassiveConflictResolutionAction,
     PassiveConflictResolutionRequest,
     SqliteEffectStore,
@@ -57,7 +57,7 @@ from auto_trade.infra.effect_store import (
 # 운영자 튜닝 파일이 사는 곳 = 레포 루트의 ``config/`` (대표님이 직접 여는 디렉터리).
 # __main__.py 는 ``00_auto_trade/src/auto_trade/app/`` 에 있으므로 5단계 위가 레포 루트다.
 _CONFIG_DIR = Path(__file__).resolve().parents[4] / "config"
-from auto_trade.infra.kill import (
+from auto_trade.storage.kill import (
     OPERATOR_CLEARABLE_METRIC_PREFIXES,
     clear_manual,
     clear_metric_reason,
@@ -367,7 +367,7 @@ async def _run(config: RuntimeConfig, data_dir: str) -> None:
         await runtime.controller.run_forever()
         return
 
-    from auto_trade.infra.windows_stop import WindowsStopEvent
+    from auto_trade.storage.windows_stop import WindowsStopEvent
 
     shutdown = asyncio.Event()
     stop_event = WindowsStopEvent(data_dir)
@@ -482,7 +482,7 @@ def _compact_decision_contexts(data_dir: str, batch: int, force: bool) -> None:
     틱이 락을 잡을 틈을 준다.
     """
 
-    from auto_trade.infra.decision_journal import SqliteDecisionJournal
+    from auto_trade.storage.decision_journal import SqliteDecisionJournal
 
     base = Path(data_dir)
     path = base / "learning.sqlite3"

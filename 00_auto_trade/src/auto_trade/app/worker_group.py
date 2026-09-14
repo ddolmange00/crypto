@@ -29,8 +29,8 @@ from typing import Mapping, Tuple, Optional
 from auto_trade.app.loops import CadencedLoop, LoopPolicy, DEFAULT_CONSECUTIVE_FAILURE_BUDGET
 from auto_trade.app.supervisor import RestartPolicy, TaskSupervisor, WorkerSpec
 from auto_trade.app.ticks import RuntimeTicks
-from auto_trade.observe.sources.binance_streams import MarketStreamCollector
-from auto_trade.observe.sources.binance_ws import ForceOrderCollector
+from auto_trade.market_data.sources.binance_streams import MarketStreamCollector
+from auto_trade.market_data.sources.binance_ws import ForceOrderCollector
 from auto_trade.app.types import (
     DEFAULT_CALIBRATION_INTERVAL_SECONDS,
     DEFAULT_CALIBRATION_TIMEOUT_SECONDS,
@@ -59,7 +59,7 @@ from auto_trade.app.types import (
     LoopHealth,
     TickContext,
 )
-from auto_trade.infra.config import (
+from auto_trade.storage.config import (
     APP_CALIBRATION_INTERVAL_KEY,
     APP_EXIT_REVIEW_INTERVAL_KEY,
     APP_GRADUATION_PROOF_INTERVAL_KEY,
@@ -75,8 +75,8 @@ from auto_trade.infra.config import (
     EXECUTION_PASSIVE_POLL_INTERVAL_KEY,
     RuntimeConfig,
 )
-from auto_trade.infra.kill import AuthorityVersionStore
-from auto_trade.observe.macro_collector import MacroContextCollector
+from auto_trade.storage.kill import AuthorityVersionStore
+from auto_trade.market_data.macro_collector import MacroContextCollector
 
 logger = logging.getLogger(__name__)
 

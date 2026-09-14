@@ -8,7 +8,7 @@ from auto_trade.risk.liquidation import (
 )
 from auto_trade.risk.models import VenueBracket
 from auto_trade.risk.units import risk_geometry
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 
 
 NOW = datetime(2026, 7, 16, tzinfo=timezone.utc)

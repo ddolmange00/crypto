@@ -11,7 +11,7 @@ authority: detailed implementation plan
 
 > Goal: `Goal.md`
 > Research: `research.md`
-> 구현 위치: `00_auto_trade/src/auto_trade/strategy/`
+> 구현 위치: `00_auto_trade/src/auto_trade/strategies/`
 > 입력: `SymbolSnapshot + LevelBook`
 > 출력: `StrategyOpinion[]` (`CANDIDATE|ABSTAIN`)
 
@@ -30,7 +30,7 @@ authority: detailed implementation plan
 ## 2. 생산 파일
 
 ```text
-00_auto_trade/src/auto_trade/strategy/
+00_auto_trade/src/auto_trade/strategies/
   __init__.py
   models.py              # Side, EvidenceGroup, Detection, Opinion
   spec.py                # StrategySpec, parameter schema
@@ -45,7 +45,7 @@ authority: detailed implementation plan
     ...                  # 순차 하베스트
 ```
 
-Blueprint의 구현은 `auto_trade.scenario.blueprints`가 소유한다. 03에는 ID와 입력 hint만 둔다.
+Blueprint의 구현은 `auto_trade.setup.blueprints`가 소유한다. 03에는 ID와 입력 hint만 둔다.
 
 ## 3. 구현 슬라이스
 
@@ -210,10 +210,10 @@ class Detector(Protocol):
 ## 6. 검증 명령
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/strategy
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/observe tests/auto_trade/levels tests/auto_trade/strategy
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/strategies
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/market_data tests/auto_trade/structure tests/auto_trade/strategies
 python3 -m compileall -q 00_auto_trade/src/auto_trade
-rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_auto_trade/src/auto_trade/strategy
+rg -n "broker|executor|submit|stop_loss|take_profit|entry_price|os.getenv" 00_auto_trade/src/auto_trade/strategies
 ```
 
 ## 7. 진행 체크리스트
@@ -316,14 +316,14 @@ weapons/ 물리 경로 = 00_app 조립 규약과 교차확정(Wave 4). 다분기
 1. **필드 요구:** detector의 `field_requirements=()`이다. `mark`, broker, orderbook, global env, legacy
    `analyze_snapshot()`을 detector가 읽지 않는다. ATR/ADX/volume/slope는 정규화된 M15 `CandleBar`에서만
    순수 계산한다. `CandleBar`는 timezone-aware time, finite positive OHLC, valid high/low, non-negative volume을
-   강제한다 (`00_auto_trade/src/auto_trade/observe/models.py:90-112`).
+   강제한다 (`00_auto_trade/src/auto_trade/market_data/models.py:90-112`).
 2. **캔들 요구:** `CandleRequirement(timeframe=M15, gap_policy=REJECT,
    max_close_age_seconds=pattern_max_close_age_seconds[다이얼])`. `minimum_bars`는 리터럴 하나가 아니라
    `max(legacy_min_bars, formation_lookback + trigger_offset, ATR_window + warmup,
    ADX_window + warmup[C2], pivot_left + pivot_right + required_pivots)`로 parameter-bound 계산한다. legacy 공통
    floor는 M15 40봉과 Wilder ATR(14)>0이다 (`trade/strategy/engines/chart_patterns/base.py:54-57,67-73`).
 3. **폐쇄봉:** 모든 bar는 `close_time <= coherent_watermark`, strict time order, 정확한 900초 duration/alignment,
-   무갭이어야 한다 (`00_auto_trade/src/auto_trade/observe/models.py:115-146`). legacy upstream forming-drop은 env로
+   무갭이어야 한다 (`00_auto_trade/src/auto_trade/market_data/models.py:115-146`). legacy upstream forming-drop은 env로
    해제 가능했으므로 (`trade/observe/scanner/market_data.py:237-248,253-254`) V3 detector가 upstream 관례를
    신뢰하지 않고 requirement에서 fail-closed한다.
 4. **trigger-excluded:** formation/ATR/ADX/volume baseline/line fit은 `bars[:-1]`, 마지막 폐쇄봉 하나만 break
@@ -420,8 +420,8 @@ BearFlag `breakout_patterns.py:134-139`, DescendingTriangle `triangle.py:115-120
 #### 6. declared trigger/invalidation·timeframe·patience (E-TC)
 
 weapon manifest는 아래 key를 정적으로 선언하고 동일 weapon evaluator map이 전부 제공해야 한다. emitted key
-subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/scenario/blueprint.py:51-116`,
-`00_auto_trade/src/auto_trade/strategy/manifest.py:199-233,250-305` 계약을 따른다.
+subset 및 boot fail-closed는 `00_auto_trade/src/auto_trade/setup/blueprint.py:51-116`,
+`00_auto_trade/src/auto_trade/strategies/manifest.py:199-233,250-305` 계약을 따른다.
 
 | strategy | declared trigger key | evaluator semantics | TriggerSpec |
 |---|---|---|---|

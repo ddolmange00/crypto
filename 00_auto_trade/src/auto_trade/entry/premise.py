@@ -67,20 +67,20 @@ from datetime import datetime
 from typing import Iterable, Optional, Tuple
 
 from auto_trade.entry.models import PremiseSet, PREMISE_REFUSAL_PREFIX
-from auto_trade.observe.models import (
+from auto_trade.market_data.models import (
     OBSERVE_ONLY_OVERLAYS,
     MarketConditionSet,
     MarketOverlay,
     MarketRegime,
 )
-from auto_trade.levels.models import LevelBook, LevelBookQuality
-from auto_trade.scenario.blueprint import LocationRule
-from auto_trade.scenario.geometry_primitives.structural_target import (
+from auto_trade.structure.models import LevelBook, LevelBookQuality
+from auto_trade.setup.blueprint import LocationRule
+from auto_trade.setup.geometry_primitives.structural_target import (
     DEFAULT_STRUCTURAL_TARGET_POLICY,
     StructuralTargetPolicy,
 )
-from auto_trade.scenario.models import LegSpec, ScenarioCandidate
-from auto_trade.scenario.structure_location import (
+from auto_trade.setup.models import LegSpec, ScenarioCandidate
+from auto_trade.setup.structure_location import (
     HELD_COUNTER_CODE,
     NO_ROOM_CODE,
     assess_structure_location,

@@ -21,12 +21,12 @@ from auto_trade.app.entry_execution import (
     _EVENT_CONTEXT_MAX_AGE_SECONDS,
     EntryExecutionPipeline,
 )
-from auto_trade.observe.event_window import (
+from auto_trade.market_data.event_window import (
     EVENT_WINDOW_MAX_AGE_SECONDS,
     EventSchedulePublication,
     grade_event_window,
 )
-from auto_trade.observe.macro_calendar import (
+from auto_trade.market_data.macro_calendar import (
     EventKind,
     EventWindow,
     MacroEvent,
@@ -182,7 +182,7 @@ def test_staleness_bound_is_passed_to_the_holder() -> None:
 # 대표님 요구: 뉴스가 "그냥 참고"가 아니라 실제 주문 크기에 영향을 줘야 한다. 아래가 그 잠금이다.
 
 from auto_trade.risk.hazard_sizing_policy import NEWS_SIZE_MULTIPLIERS  # noqa: E402
-from auto_trade.observe.news_severity import NewsAssessment, NewsSeverity  # noqa: E402
+from auto_trade.market_data.news_severity import NewsAssessment, NewsSeverity  # noqa: E402
 
 
 class _NewsCtx(_Ctx):
@@ -264,7 +264,7 @@ from auto_trade.risk.hazard_sizing_policy import (  # noqa: E402
     VOLATILITY_MAX_REDUCTION as _VOLATILITY_MAX_REDUCTION,
     volatility_regime_multiplier as _volatility_regime_multiplier,
 )
-from auto_trade.observe.level_regime import LevelRegime  # noqa: E402
+from auto_trade.market_data.level_regime import LevelRegime  # noqa: E402
 
 
 class _VolCtx(_NewsCtx):

@@ -15,9 +15,9 @@ import sqlite3
 import pytest
 
 from auto_trade.app.source_catalog import BinanceSourceCatalog
-from auto_trade.infra.source_availability import SourceAvailabilityStore
-from auto_trade.observe.sources.base import TransportResponse
-from auto_trade.observe.sources.binance_rest import GLOBAL_LSR_PATH, OPEN_INTEREST_HIST_PATH
+from auto_trade.storage.source_availability import SourceAvailabilityStore
+from auto_trade.market_data.sources.base import TransportResponse
+from auto_trade.market_data.sources.binance_rest import GLOBAL_LSR_PATH, OPEN_INTEREST_HIST_PATH
 
 NOW = datetime(2026, 9, 11, 12, tzinfo=timezone.utc)
 MS = int(NOW.timestamp() * 1000)

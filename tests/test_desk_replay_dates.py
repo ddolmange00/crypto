@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.ops import crypto_desk as desk
-from auto_trade.replay import driver, report as report_module
+from auto_trade.research.replay import driver, report as report_module
 
 
 @pytest.fixture

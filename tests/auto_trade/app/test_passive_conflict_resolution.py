@@ -17,10 +17,10 @@ from types import SimpleNamespace
 import pytest
 
 from auto_trade.app.passive_tape import PassiveTapeCollector
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.execute.queue_model import advance_passive_fill
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.execution.queue_model import advance_passive_fill
 from auto_trade.entry.lifecycle import LegState
-from auto_trade.infra.effect_store import (
+from auto_trade.storage.effect_store import (
     ApprovalConflict,
     EffectState,
     PassiveConflictResolutionAction,
@@ -29,8 +29,8 @@ from auto_trade.infra.effect_store import (
     SqliteEffectStore,
     passive_recovery_proof_digest,
 )
-from auto_trade.infra.ownership import SqliteOwnershipStore
-from auto_trade.observe.models import PublicAggregateTrade
+from auto_trade.storage.ownership import SqliteOwnershipStore
+from auto_trade.market_data.models import PublicAggregateTrade
 from auto_trade.risk.models import ReservationState
 from tests.auto_trade.app.test_entry_execution import _reservation_state
 from tests.auto_trade.app.test_passive_entry_lifecycle import (

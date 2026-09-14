@@ -3,7 +3,7 @@ type: implementation-plan
 status: active
 updated: 2026-07-26
 component: 10_infra
-code_target: 00_auto_trade/src/auto_trade/infra/
+code_target: 00_auto_trade/src/auto_trade/storage/
 ---
 
 # 10_infra 세부 구현계획
@@ -11,7 +11,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 ## 1. 파일 구조
 
 ```text
-00_auto_trade/src/auto_trade/infra/
+00_auto_trade/src/auto_trade/storage/
   __init__.py
   config.py          typed runtime/strategy/numeric/path config
   endpoints.py       data/effect capability and exact allowlists
@@ -200,7 +200,7 @@ code_target: 00_auto_trade/src/auto_trade/infra/
 ## 3. 기존 파일 수정·삭제
 
 > **역사 이관 기준(비활성):** 아래 `trade/`·구 config 경로는 V3 설계 당시 migration source다. V2 코드는
-> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/infra/`
+> `5dbc104`로 purge됐으며 현재 수정·삭제 대상이 아니다. 현행 대상은 `00_auto_trade/src/auto_trade/storage/`
 > 및 app/effect/learning의 명시된 경계다.
 
 1. `config/settings.py`: V3 typed config로 교체하고 grade sizing/feature rollback env 제거.
@@ -251,12 +251,12 @@ I10a에서 추적한다. `.env` 값 변경과 runtime 시작은 별도 명시승
 ## 5. 검증
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/infra
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/storage
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade
 python3 -m compileall -q 00_auto_trade/src/auto_trade
 python3 scripts/diagnostics/safety_invariant_check.py --paths 00_auto_trade/src/auto_trade
 rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
-  00_auto_trade/src/auto_trade/execute 00_auto_trade/src/auto_trade/infra
+  00_auto_trade/src/auto_trade/execution 00_auto_trade/src/auto_trade/storage
 ```
 
 ### I3b-a 부분 판정 (2026-07-18 lead — codex STOP 해소: adapter-독립 부분만 슬라이스 14, 수렴은 X9 이관)
@@ -268,7 +268,7 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 ## 2026-09-11 DX01/DX04/DX09 원천·관계·복구 인프라
 
 중앙 DX 실행과 01의 SourceAvailability, 04의 TradeCampaignSpec/InventoryLayerRef를 구현할 때 적용한다.
-**Files:** `00_auto_trade/src/auto_trade/infra/market_data.py`, `infra/observation_snapshots.py`,
+**Files:** `00_auto_trade/src/auto_trade/storage/market_data.py`, `infra/observation_snapshots.py`,
 `infra/flow_observations.py`, `infra/scenario_store.py`, `infra/effect_store.py`,
 `infra/hyperliquid_observations.py`, `app/bootstrap.py`, `scripts/ops/crypto_desk.py`, `scripts/ops/desk_jobs.py`.
 
@@ -287,9 +287,9 @@ rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
 - [ ] DX09에서 S16 정기 발화·S17 control/keepalive·재시작 후 source/position/reservation 복구를 검증한다.
   외부 control 저장소를 현재 plan 작성 권한만으로 편집하지 않는다. 실제 다음 GOAL의 상시 위임·workspace 권한을 따른다.
 
-기존 transport 거부 반례와 신규 analytics transport 테스트(계획 경로 `tests/auto_trade/infra/test_analytics_transport.py`)
+기존 transport 거부 반례와 신규 analytics transport 테스트(계획 경로 `tests/auto_trade/storage/test_analytics_transport.py`)
 에는 임의 host/order/account path·redirect·secret URL/log·API 키 부족·권한403·429·timeout·NaN 응답을 포함한다.
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/infra/test_market_data.py tests/auto_trade/observe/test_urllib_transport.py tests/auto_trade/infra/test_effect_store.py tests/auto_trade/infra/test_scenario_store.py tests/auto_trade/infra/test_manage_pending_restart.py tests/auto_trade/app/test_boot_reconcile_i5.py tests/auto_trade/app/test_loops_architecture.py tests/test_desk_jobs.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/storage/test_market_data.py tests/auto_trade/market_data/test_urllib_transport.py tests/auto_trade/storage/test_effect_store.py tests/auto_trade/storage/test_scenario_store.py tests/auto_trade/storage/test_manage_pending_restart.py tests/auto_trade/app/test_boot_reconcile_i5.py tests/auto_trade/app/test_loops_architecture.py tests/test_desk_jobs.py
 ```
 Expected: 기존 무인증 market 경계와 모든 귀속/재시작 assertion 보존. vendor transport mock 성공은 현재 계정 권한의 증거가 아니다.

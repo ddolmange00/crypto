@@ -3,14 +3,14 @@ import asyncio
 from datetime import timedelta
 import sqlite3
 
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.types import TickContext
-from auto_trade.infra.observation_snapshots import SqliteObservationSnapshotStore, market_evidence_history
-from auto_trade.infra.scenario_store import SqliteScenarioStore
-from auto_trade.scenario.materializer import build_hypothesis_set
+from auto_trade.storage.observation_snapshots import SqliteObservationSnapshotStore, market_evidence_history
+from auto_trade.storage.scenario_store import SqliteScenarioStore
+from auto_trade.setup.materializer import build_hypothesis_set
 from tests.auto_trade.app.test_scan import _config
 from tests.auto_trade.scan_fixtures import fake_source, fake_materializing_assembly
-from tests.auto_trade.scenario.test_hypothesis_set import market, opinions, NOW
+from tests.auto_trade.setup.test_hypothesis_set import market, opinions, NOW
 
 
 def test_failed_capture_after_restart_expires_saved_evidence_once(tmp_path, monkeypatch):
@@ -29,7 +29,7 @@ def test_failed_capture_after_restart_expires_saved_evidence_once(tmp_path, monk
     scenarios = SqliteScenarioStore(scenario_path, knowledge_clock=lambda: clock[0])
     def failed_capture(*args, **kwargs):
         raise RuntimeError("fixture source offline")
-    monkeypatch.setattr("auto_trade.app.scan.build_symbol_frame", failed_capture)
+    monkeypatch.setattr("auto_trade.app.loops.scan_loop.build_symbol_frame", failed_capture)
     pipeline = ScanPipeline(source=fake_source(), assembly=fake_materializing_assembly(), config=_config(),
         clock=lambda: (clock[0], 1.0), monotonic=lambda: 1.0,
         observation_snapshot_store=obs, scenario_store=scenarios)

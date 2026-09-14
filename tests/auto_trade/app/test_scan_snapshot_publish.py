@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 
 from auto_trade.app.bootstrap import _mark_freshness_policy
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.snapshot_registry import CoherentSnapshotRegistry
 from auto_trade.app.types import TickContext
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
 from tests.auto_trade.scan_fixtures import (
     clock,
     fake_materializing_assembly,

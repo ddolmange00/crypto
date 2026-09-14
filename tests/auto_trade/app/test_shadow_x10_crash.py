@@ -34,12 +34,12 @@ import pytest
 from auto_trade.app.bootstrap import _ENTRY_LEASE_OWNER_ID
 from auto_trade.app.entry_service import _client_order_id
 from auto_trade.entry.lifecycle import LegState
-from auto_trade.execute.lifecycle import ExecutionStatus
-from auto_trade.infra.effect_store import SqliteEffectStore
-from auto_trade.observe.health import DataHealthState
-from auto_trade.observe.sources.base import CooldownRetryPolicy
-from auto_trade.observe.sources.binance_rest import PREMIUM_INDEX_PATH
-from auto_trade.app.scan import ScanPipeline
+from auto_trade.execution.lifecycle import ExecutionStatus
+from auto_trade.storage.effect_store import SqliteEffectStore
+from auto_trade.market_data.health import DataHealthState
+from auto_trade.market_data.sources.base import CooldownRetryPolicy
+from auto_trade.market_data.sources.binance_rest import PREMIUM_INDEX_PATH
+from auto_trade.app.loops.scan_loop import ScanPipeline
 from auto_trade.app.types import TickContext
 
 from tests.auto_trade.app.test_bootstrap_runtime import FakeRuntimeTransport
@@ -408,7 +408,7 @@ def test_x10_transport_cooldown_recovers_on_retry(tmp_path) -> None:
             if urlsplit(request.url).path == PREMIUM_INDEX_PATH and not self._fired:
                 self._fired = True
                 self.requests.append(request)
-                from auto_trade.observe.sources.base import TransportResponse
+                from auto_trade.market_data.sources.base import TransportResponse
                 from tests.auto_trade.scan_fixtures import RECEIVED_MONOTONIC
 
                 return TransportResponse(429, "", (), BASE, RECEIVED_MONOTONIC)

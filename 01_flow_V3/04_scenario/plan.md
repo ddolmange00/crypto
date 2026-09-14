@@ -11,7 +11,7 @@ authority: detailed implementation plan
 
 > Goal: `Goal.md`
 > Research: `research.md`
-> 구현 위치: `00_auto_trade/src/auto_trade/scenario/`
+> 구현 위치: `00_auto_trade/src/auto_trade/setup/`
 > 입력: `StrategyOpinion + LevelBook + SymbolSnapshot`
 > 출력: `ScenarioCandidate|ScenarioRejection`, 이후 `ArbitrationDecision`
 
@@ -31,7 +31,7 @@ authority: detailed implementation plan
 ## 2. 생산 파일
 
 ```text
-00_auto_trade/src/auto_trade/scenario/
+00_auto_trade/src/auto_trade/setup/
   __init__.py
   models.py             # geometry, candidate, rejection, ThesisPlan
   blueprint.py          # protocol/base contract
@@ -142,10 +142,10 @@ env OFF로 legacy builder로 돌아가는 경로는 만들지 않는다. 삭제�
 ## 5. 테스트 명령
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/scenario
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/observe tests/auto_trade/levels tests/auto_trade/strategy tests/auto_trade/scenario
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/setup
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/market_data tests/auto_trade/structure tests/auto_trade/strategies tests/auto_trade/setup
 python3 -m compileall -q 00_auto_trade/src/auto_trade
-rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.getenv" 00_auto_trade/src/auto_trade/scenario
+rg -n "qty|notional|leverage|broker|submit|filled_legs|remaining_budget|os.getenv" 00_auto_trade/src/auto_trade/setup
 ```
 
 ## 6. 진행 체크리스트
@@ -262,7 +262,7 @@ CalibrationStore/CellKey = 09 E5c에서 구현·05→09→06 생산경로 배선
   그 시각까지 tape coverage가 확인된 뒤 잔여만 정산한다. 손상 metadata도 신규 권한을 허용하지 않는다.
 - 검증: TEMP SQLite·fake clock/book/tape로 이전 선언의 prepare/claim/accept/fill 경합, 부분체결과
   늦은 tape·취소 cutoff·재시작·ABA·새 episode 격리·관측만 변경·legacy 원본 보존을 검사한다.
-  기존 `tests/auto_trade/infra/test_scenario_store.py`, `app/test_entry_execution.py`,
+  기존 `tests/auto_trade/storage/test_scenario_store.py`, `app/test_entry_execution.py`,
   `app/test_passive_entry_lifecycle.py` 및 효과 저장소·위험·집행 회귀의 실제 출력으로 판정한다.
 
 최종 **엔진7830 passed/1 skipped·소비자347 passed**, 663파일 각 실행 전후·실행 간 동일이다.
@@ -291,11 +291,11 @@ terminal rung 경계이며, 전 전략 전제 검토 전체 완료와 구분한�
 > 지속 전략 전제와 실제 물리 상태 번역은 잔여다. [증거](../../pipeline/results/session_20260911_desk_exposure_execution.md).
 > DOCX §5~6/부록 A를 기존 시나리오 생애에 흡수하며 별도 전략/주문 엔진을 만들지 않는다.
 
-**Files:** `00_auto_trade/src/auto_trade/scenario/models.py`, `scenario/materializer.py:329`,
+**Files:** `00_auto_trade/src/auto_trade/setup/models.py`, `scenario/materializer.py:329`,
 `scenario/arbiter.py`, `strategy/models.py:207`, `app/scan.py:1314`, `infra/scenario_store.py`.
 기존 `StrategyOpinion → ScenarioCandidate → ThesisPlan` 및 `LegSpec/AllocationPlan`을 재사용한다.
-검증: `tests/auto_trade/scenario/test_materializer.py`, `test_models_geometry.py`,
-`test_arbiter_universe.py`, `tests/auto_trade/entry/test_watcher.py`, 신규 `tests/auto_trade/scenario/test_hypothesis_set.py`.
+검증: `tests/auto_trade/setup/test_materializer.py`, `test_models_geometry.py`,
+`test_arbiter_universe.py`, `tests/auto_trade/entry/test_watcher.py`, 신규 `tests/auto_trade/setup/test_hypothesis_set.py`.
 
 **Interface proposal:** 기존 `scenario/models.py`에 `ScenarioHypothesis`(id, kind, side, horizon,
 weight, state, created_at, expires_at, invalidation_refs, evidence_refs, source_state_digest,
@@ -333,7 +333,7 @@ app 조립이 기존 scenario store의 previous를 전달한다(최초는 빈 tu
 만료 직전/정확/직후, 늦은 반대 근거, 동일 source 반복, 생성 후 FVG 침범, 선행 declaration 철회.
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/scenario tests/auto_trade/entry tests/auto_trade/app/test_watch.py tests/auto_trade/weapons/test_l1_fvg_evaluators.py tests/auto_trade/weapons/test_l2_naked_poc_evaluators.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/setup tests/auto_trade/entry tests/auto_trade/app/test_watch.py tests/auto_trade/strategies/weapons/test_l1_fvg_evaluators.py tests/auto_trade/strategies/weapons/test_l2_naked_poc_evaluators.py
 ```
 
 <a id="dx04"></a>
@@ -413,8 +413,8 @@ assert sum(layer.fee_cash for layer in campaign_layers) == campaign.actual_fee_c
 assert len({fill.fill_id for fill in recorded_fills}) == len(recorded_fills)
 ```
 
-신규 테스트: `tests/auto_trade/infra/test_trade_campaign_ledger.py`.
+신규 테스트: `tests/auto_trade/storage/test_trade_campaign_ledger.py`.
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/infra/test_scenario_store.py tests/auto_trade/infra/test_effect_store.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/learn/test_attribution.py tests/auto_trade/learn/test_attribution_isolation.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/storage/test_scenario_store.py tests/auto_trade/storage/test_effect_store.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/research/learn/test_attribution.py tests/auto_trade/research/learn/test_attribution_isolation.py
 ```
 Expected: 기존 거래·연구 campaign의 의미 보존, 중복 체결/교차 부모 귀속 반례 차단. production migration 실행은 DX09에서 처리한다.

@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 
-from auto_trade.execute.lifecycle import ExecutionEvent
-from auto_trade.infra.capture_receipts import CapturePlane, CaptureReceiptIntent, read_capture_receipt
-from auto_trade.observe.models import FundingSettlementFact
-from auto_trade.learn.capture_completeness import (
+from auto_trade.execution.lifecycle import ExecutionEvent
+from auto_trade.storage.capture_receipts import CapturePlane, CaptureReceiptIntent, read_capture_receipt
+from auto_trade.market_data.models import FundingSettlementFact
+from auto_trade.research.learn.capture_completeness import (
     CaptureCoordinator,
     CaptureExpectation,
     SqliteCaptureCompletenessManifest,

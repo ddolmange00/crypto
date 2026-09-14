@@ -105,7 +105,7 @@ def test_runner_prefers_windows_venv_and_forces_utf8_for_every_batch_call() -> N
     text = RUNNER.read_text(encoding="utf-8")
 
     assert text.index('.venv-win\\Scripts\\python.exe') < text.index('.venv\\Scripts\\python.exe')
-    assert '"-X", "utf8", "-m", "auto_trade.replay.batch"' in text
+    assert '"-X", "utf8", "-m", "auto_trade.research.replay.batch"' in text
     assert '"--runs-root", $ResolvedRunsRoot' in text
     assert '"--batches-root", $BatchesRoot' in text
     assert 'chunk-output-{0:D2}' in text

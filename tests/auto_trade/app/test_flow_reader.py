@@ -22,18 +22,18 @@ from auto_trade.app.flow_reader import (
     signed_run,
     windowed_return,
 )
-from auto_trade.infra.flow_observations import SqliteFlowObservationStore
-from auto_trade.infra.flow_observations import FlowObservationWindow
-from auto_trade.manage.flow_facts import (
+from auto_trade.storage.flow_observations import SqliteFlowObservationStore
+from auto_trade.storage.flow_observations import FlowObservationWindow
+from auto_trade.position.flow_facts import (
     AdverseFlowConfig,
     ReversalConfig,
     classify_adverse_situation,
     classify_reversal_situation,
 )
-from auto_trade.manage.models import Situation
-from auto_trade.manage.ports import ManageFrame, PositionSnapshot
-from auto_trade.observe.robust_stats import percentile_rank
-from auto_trade.strategy.models import Side
+from auto_trade.position.models import Situation
+from auto_trade.position.ports import ManageFrame, PositionSnapshot
+from auto_trade.market_data.robust_stats import percentile_rank
+from auto_trade.strategies.models import Side
 
 NOW = datetime(2026, 7, 19, 12, 0, tzinfo=timezone.utc)
 
@@ -332,7 +332,7 @@ def test_reader_rejects_naive_as_of(tmp_path) -> None:
 
 def test_default_funding_factor_excludes_future_source_before_grouping_and_reopen(tmp_path):
     from dataclasses import replace
-    from auto_trade.manage.flow_facts import evaluate_flow_factors
+    from auto_trade.position.flow_facts import evaluate_flow_factors
     path = tmp_path / "funding-factor.sqlite3"
     store = SqliteFlowObservationStore(path)
     for i in range(19, 0, -1):

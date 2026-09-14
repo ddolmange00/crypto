@@ -8,7 +8,7 @@ import math
 from types import MappingProxyType
 from typing import Mapping, Optional, Tuple
 
-from auto_trade.scenario.models import (
+from auto_trade.setup.models import (
     EntryExecutionPreference,
     InvalidationSpec,
     LegRole,
@@ -16,8 +16,8 @@ from auto_trade.scenario.models import (
     PriceBand,
     SecondEntryPolicy,
 )
-from auto_trade.scenario.edge import CellKey
-from auto_trade.strategy.models import Side
+from auto_trade.setup.edge import CellKey
+from auto_trade.strategies.models import Side
 
 
 def _text(value: str, name: str) -> str:

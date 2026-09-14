@@ -76,7 +76,7 @@ DISCIPLINE
     ``mu`` — is UNMEASURED and therefore defaults to 0.0 (see :func:`conditional_mu_adjustment`).
 
 LAYERING: 06 owns this file. It imports nothing from 01/03/04/05 (``observe`` must not be pulled
-into the risk layer, and ``tests/auto_trade/observe/test_architecture.py`` guards the reverse
+into the risk layer, and ``tests/auto_trade/market_data/test_architecture.py`` guards the reverse
 direction). Sides are the plain strings ``"long"`` / ``"short"`` so 01's market-view payload and
 06's ``Side`` enum can both feed it without either importing the other.
 """
@@ -1560,7 +1560,7 @@ class ConditionalInputs:
     """The cross-symbol READINGS a policy may condition on, as primitives.
 
     01\'s ``observe.market_view.MarketView`` cannot be passed into 06 directly (the risk layer must
-    not import ``observe`` — ``tests/auto_trade/observe/test_architecture.py`` guards the axis), so
+    not import ``observe`` — ``tests/auto_trade/market_data/test_architecture.py`` guards the axis), so
     the gate hands over the three readings and nothing else. ``active=False`` means the observation
     lane could not produce them, and every policy here treats that as "no conditioning", never as a
     refusal.

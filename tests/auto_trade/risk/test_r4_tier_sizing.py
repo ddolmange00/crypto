@@ -7,7 +7,7 @@ from auto_trade.entry.idempotency import expected_entry_intent_payload_digest
 from auto_trade.risk.engine import evaluate_entry_intent
 from auto_trade.risk.heat import project_heat
 from auto_trade.risk.models import PositionRisk, RiskLimits
-from auto_trade.strategy.models import Side
+from auto_trade.strategies.models import Side
 from tests.auto_trade.risk.test_engine import (
     NOW,
     _bracket,

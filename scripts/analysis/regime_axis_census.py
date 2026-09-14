@@ -45,8 +45,8 @@ for entry in (PROJECT_ROOT / "00_auto_trade" / "src", PROJECT_ROOT):
     if str(entry) not in sys.path:
         sys.path.insert(0, str(entry))
 
-from auto_trade.observe import conditions as cond  # noqa: E402
-from auto_trade.observe.indicators import (  # noqa: E402
+from auto_trade.market_data import conditions as cond  # noqa: E402
+from auto_trade.market_data.indicators import (  # noqa: E402
     hurst_from_closes,
     warmed_wilder_adx,
     wilder_adx_lookback,

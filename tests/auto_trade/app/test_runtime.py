@@ -9,7 +9,7 @@ from auto_trade.app.composition import assemble_weapons
 from auto_trade.app.ports import ReconcileReport
 from auto_trade.app.runtime import RuntimeCleanupError, RuntimeController
 from auto_trade.app.types import RuntimePhase
-from auto_trade.infra.config import RuntimeConfig, RuntimeMode
+from auto_trade.storage.config import RuntimeConfig, RuntimeMode
 
 
 WEAPON_ASSEMBLY = assemble_weapons()

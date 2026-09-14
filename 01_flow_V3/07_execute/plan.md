@@ -3,7 +3,7 @@ type: implementation-plan
 status: active
 updated: 2026-07-16
 component: 07_execute
-code_target: 00_auto_trade/src/auto_trade/execute/
+code_target: 00_auto_trade/src/auto_trade/execution/
 ---
 
 # 07_execute 세부 구현계획
@@ -11,7 +11,7 @@ code_target: 00_auto_trade/src/auto_trade/execute/
 ## 1. 파일 구조
 
 ```text
-00_auto_trade/src/auto_trade/execute/
+00_auto_trade/src/auto_trade/execution/
   __init__.py
   models.py          ApprovedOrder, OrderEvent, FillDelta, execution states
   digest.py          canonical payload and event identities
@@ -149,14 +149,14 @@ open order/position reconcile, safety scan, 대표님 cutover 승인이 확인�
 ## 5. 검증 명령
 
 ```bash
-PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/execute
+PYTHONPATH=00_auto_trade/src python3 -m pytest -q tests/auto_trade/execution
 PYTHONPATH=00_auto_trade/src python3 -m pytest -q \
-  tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execute
+  tests/auto_trade/entry tests/auto_trade/risk tests/auto_trade/execution
 python3 -m compileall -q 00_auto_trade/src/auto_trade
 python3 scripts/diagnostics/safety_invariant_check.py --paths \
-  00_auto_trade/src/auto_trade/execute 00_auto_trade/src/auto_trade/risk
+  00_auto_trade/src/auto_trade/execution 00_auto_trade/src/auto_trade/risk
 rg -n 'fapi\.binance\.com|api\.binance\.com|MAINNET|LIVE|REAL|PROD' \
-  00_auto_trade/src/auto_trade/execute
+  00_auto_trade/src/auto_trade/execution
 ```
 
 ## 검수 결과 반영 (3채널 REFUTE — 그록·safety-auditor·quant-reviewer, 2026-07-16)
@@ -413,7 +413,7 @@ actual common axis에서 `--step 1m --warmup-ticks 58499 --max-ticks 120972`를 
 ## 2026-09-11 DX04 캠페인 체결·귀속의 원자성
 
 **전제:** 중앙 DX04·DX05/04·06 소유 계약. 체결은 기존 paper Execute 하나가 소유한다.
-**Files:** `00_auto_trade/src/auto_trade/execute/models.py:170/255`, `infra/effect_store.py`,
+**Files:** `00_auto_trade/src/auto_trade/execution/models.py:170/255`, `infra/effect_store.py`,
 `app/entry_execution.py`, `app/manage_execution.py`. DX04의 store/model 작성자는 lead 하나다.
 **Consumes:** campaign/layer 관계가 결속된 기존 ApprovedOrder + authoritative fill.
 **Produces:** 기존 position/cash/funding/fee 원장과 같은 transaction에서 생성되는 fill→layer 관계 및 증분 잔량.
@@ -448,7 +448,7 @@ P0/P1·보호 복구·이미 accepted maker의 실제 늦은 체결은 이 일�
 금액 rounding 오차는 통화/venue 정밀도에서 한 번 처리하고 잔차를 기록한다.
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q tests/auto_trade/execute tests/auto_trade/infra/test_effect_store.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/app/test_manage_cash_path.py
+.venv/Scripts/python.exe -m pytest -q tests/auto_trade/execution tests/auto_trade/storage/test_effect_store.py tests/auto_trade/app/test_entry_execution.py tests/auto_trade/app/test_manage_add_execution.py tests/auto_trade/app/test_passive_entry_lifecycle.py tests/auto_trade/app/test_manage_cash_path.py
 ```
 Expected: 기존 maker MODEL·실체결·현금 대사와 원 episode 철회 계약 보존. 테스트 수행 중 기존 S12 고정 arm이나
 운영 DB를 수정하지 않는다.

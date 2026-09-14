@@ -392,7 +392,7 @@ def _list_manage(path: Path | None, position_id: str, cut: datetime, out: dict,
     if path is None:
         return [], None
     try:
-        from auto_trade.infra.decision_journal import SqliteDecisionJournal, DecisionJournalCorruption
+        from auto_trade.storage.decision_journal import SqliteDecisionJournal, DecisionJournalCorruption
         with _connect(path, budget=budget) as connection:
             rows = connection.execute(
                 "SELECT * FROM manage_decisions WHERE position_id=? AND journal_clock_us(observed_at)<=? "
@@ -437,14 +437,14 @@ def _original(connection, entry: dict | None, cut: datetime, out: dict) -> dict:
     if _has(connection, "entry_evidence"):
         archive = connection.execute("SELECT * FROM entry_evidence WHERE intent_id=?", (iid,)).fetchone()
     try:
-        from auto_trade.infra.scenario_store import (
+        from auto_trade.storage.scenario_store import (
             deserialize_candidate, deserialize_intent, serialize_intent,
         )
         from auto_trade.entry.idempotency import build_entry_intent, expected_entry_intent_payload_digest
         if archive is not None:
             # Deliberately do not use the None-returning helper: an invalid existing
             # archive must not unlock a fallback to prunable current rows.
-            from auto_trade.infra.scenario_store import validate_entry_evidence
+            from auto_trade.storage.scenario_store import validate_entry_evidence
             payload = validate_entry_evidence(dict(archive), as_of=cut)
             if payload["recorded_at_us"] > _us(_instant(entry["available_at"])):
                 raise ValueError("entry_evidence_recorded_after_entry_receipt")
@@ -510,7 +510,7 @@ def _risk(path: Path, entry: dict | None, cut: datetime, out: dict) -> dict | No
         _problem(out, "risk_decisions", "risk_execution_identity_missing")
         return None
     try:
-        from auto_trade.learn.risk_decisions import _row_to_record
+        from auto_trade.research.learn.risk_decisions import _row_to_record
         with _connect(path) as connection:
             rows = connection.execute(
                 "SELECT * FROM risk_decisions WHERE intent_id=? AND decision_id=? "
@@ -546,8 +546,8 @@ def _risk(path: Path, entry: dict | None, cut: datetime, out: dict) -> dict | No
 def _manage(path: Path, position_id: str, cut: datetime, out: dict) -> list[dict]:
     events = []
     try:
-        from auto_trade.infra.decision_journal import SqliteDecisionJournal, DecisionJournalCorruption
-        from auto_trade.manage.journal import serialize_decision_record, serialize_decision_context
+        from auto_trade.storage.decision_journal import SqliteDecisionJournal, DecisionJournalCorruption
+        from auto_trade.position.journal import serialize_decision_record, serialize_decision_context
         with _connect(path) as connection:
             rows = connection.execute(
                 "SELECT decision_id,observed_at,available_at FROM manage_decisions WHERE position_id=? "
