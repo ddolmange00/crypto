@@ -219,7 +219,10 @@ def test_measured_absence_is_not_mislabeled_unavailable() -> None:
     ]
     add = by_producer["manage.add"].evaluations
     assert all(item.state is PredicateState.NOT_FIRED for item in add)
-    assert {item.reason for item in add} == {"no_add_candidate"}
+    # S1′ (2026-09-14): a position whose scenario declared no second-entry policy (fixture has no
+    # charter → "NONE") is refused BEFORE the candidate search — still a measured NOT_FIRED with
+    # its own reason, never "unavailable".
+    assert {item.reason for item in add} == {"second_entry_not_permitted"}
 
 
 def test_structure_abstention_is_preserved_as_unevaluable_barrier() -> None:
@@ -338,9 +341,11 @@ def test_semantic_replay_v3_reproduces_a_manual_only_suppression() -> None:
     )
 
     assert record.situation == Situation.REGIME_TRANSITION.value
-    assert record.action == ManageAction.HOLD.value       # 격자 partial 이 억제된 틱
-    assert record.reason == "manual_only_suppressed:partial_exit"
-    assert record.suppressed_action == ManageAction.PARTIAL_EXIT.value
+    # S1′ (2026-09-14): a pre-target REGIME_TRANSITION without invalidation/reversal evidence
+    # elects TIGHTEN_STOP, not the P3 partial — so the manual-only lattice suppresses a tighten.
+    assert record.action == ManageAction.HOLD.value       # 격자 tighten 이 억제된 틱
+    assert record.reason == "manual_only_suppressed:tighten_stop"
+    assert record.suppressed_action == ManageAction.TIGHTEN_STOP.value
 
     result = replay_manage_decision(record, context)
     assert result.status is SemanticReplayStatus.PARITY
