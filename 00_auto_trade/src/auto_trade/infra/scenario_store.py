@@ -412,6 +412,10 @@ def _charter_spec_payload(spec: Optional[ManagementCharterSpec]) -> Optional[dic
         "birth_regime": spec.birth_regime,
         "max_holding_seconds": spec.max_holding_seconds,
         **({"second_entry": spec.second_entry} if spec.second_entry != "NONE" else {}),
+        # Omit defaults so pre-S1' specs retain their byte-identical payload.
+        **({"tp1_target": _target_payload(spec.tp1_target)} if spec.tp1_target is not None else {}),
+        **({"breakeven_min_r": spec.breakeven_min_r} if spec.breakeven_min_r != 1.0 else {}),
+        **({"runner_policy": spec.runner_policy} if spec.runner_policy != "structure_trail" else {}),
     }
 
 
@@ -430,6 +434,9 @@ def _charter_spec_from(payload) -> Optional[ManagementCharterSpec]:
         birth_regime=payload["birth_regime"],
         max_holding_seconds=payload["max_holding_seconds"],
         second_entry=payload.get("second_entry", "NONE"),
+        tp1_target=(_target_from(payload["tp1_target"]) if payload.get("tp1_target") is not None else None),
+        breakeven_min_r=payload.get("breakeven_min_r", 1.0),
+        runner_policy=payload.get("runner_policy", "structure_trail"),
     )
 
 

@@ -367,6 +367,7 @@ _PARTIAL_BUDGET_CAPPED_SITUATIONS = frozenset(
         Situation.ADVERSE_LIQUIDITY_SHIFT,
         Situation.EVENT_WINDOW_APPROACHING,
         Situation.TARGET_ZONE_REACHED,
+        Situation.EXHAUSTION_GIVEBACK,
     }
 )
 

@@ -536,6 +536,12 @@ def test_every_capped_partial_situation_is_actually_a_capped_partial():
     from auto_trade.manage.priority import _PARTIAL_BUDGET_CAPPED_SITUATIONS
 
     for situation in _PARTIAL_BUDGET_CAPPED_SITUATIONS:
+        # S1x (2026-09-14, A9 #3): EXHAUSTION_GIVEBACK's base is TIGHTEN_STOP, but its
+        # peak-lock-crossed branch resolves to a PARTIAL_EXIT that keeps firing every tick on a
+        # proven runner — so it must be capped like the other persistent partials.
+        if situation is Situation.EXHAUSTION_GIVEBACK:
+            assert _POLICY[situation].action is ManageAction.TIGHTEN_STOP
+            continue
         assert _POLICY[situation].action is ManageAction.PARTIAL_EXIT, situation
     assert Situation.SIGNAL_DECAY not in _PARTIAL_BUDGET_CAPPED_SITUATIONS
     assert Situation.PROFIT_BARRIER_REJECTION not in _PARTIAL_BUDGET_CAPPED_SITUATIONS

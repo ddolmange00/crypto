@@ -322,7 +322,8 @@ class BaselineComparison:
             "gates": list(self.gates),
             "would_deny": list(self.would_deny),
             **({"leg1_reward_to_risk": self.leg1_reward_to_risk,
-                "campaign_rr": self.campaign_rr}
+                "campaign_rr": self.campaign_rr,
+                "retired_policy_campaign_rr": self.reward_to_risk}
                if self.leg1_reward_to_risk is not None or self.campaign_rr is not None else {}),
         }
 
@@ -865,6 +866,7 @@ def solve_economic_geometry(
         band_low=band_low,
         band_high=band_high,
         armed_stop=armed_stop,
+        campaign_entry=adverse_entry,
         target_near_edge=target_near_edge,
         r_thesis_quote=r_thesis_quote,
         execution_cost_tail_r=execution_cost_tail_r,
@@ -967,6 +969,7 @@ def _baseline_comparison(
     band_low: float,
     band_high: float,
     armed_stop: float,
+    campaign_entry: float,
     target_near_edge: Optional[float],
     r_thesis_quote: float,
     execution_cost_tail_r: float,
@@ -1066,15 +1069,28 @@ def _baseline_comparison(
                 blended = (1.0 - add_frac) * anchor + add_frac * inputs.planned_add_reference
                 campaign_risk = blended - baseline_stop if long_side else baseline_stop - blended
                 campaign_reward = target_near_edge - blended if long_side else blended - target_near_edge
+                retired_policy_campaign_rr = None
                 # Wrong-side or degenerate geometry must not turn profitable through abs().
                 if (math.isfinite(campaign_risk) and campaign_risk > 0
                         and math.isfinite(campaign_reward) and campaign_reward >= 0):
-                    campaign_rr = abs(target_near_edge - blended) / abs(blended - baseline_stop)
-                    if not math.isfinite(campaign_rr):
-                        campaign_rr = None
-                baseline_rr = campaign_rr
+                    retired_policy_campaign_rr = campaign_reward / campaign_risk
+                    if not math.isfinite(retired_policy_campaign_rr):
+                        retired_policy_campaign_rr = None
+                baseline_rr = retired_policy_campaign_rr
             if baseline_rr is None or baseline_rr < baseline.min_reward_to_risk:
                 would_deny.append("reward_to_risk_below_floor")
+
+    if inputs.planned_add_reference is not None and target_near_edge is not None:
+        # Actual planned fill/stop coordinates, independent of the retired policy's anchor/stop.
+        add_frac = inputs.planned_add_frac
+        blended = (1.0 - add_frac) * campaign_entry + add_frac * inputs.planned_add_reference
+        campaign_risk = blended - armed_stop if long_side else armed_stop - blended
+        campaign_reward = target_near_edge - blended if long_side else blended - target_near_edge
+        if (math.isfinite(campaign_risk) and campaign_risk > 0
+                and math.isfinite(campaign_reward) and campaign_reward >= 0):
+            campaign_rr = campaign_reward / campaign_risk
+            if not math.isfinite(campaign_rr):
+                campaign_rr = None
 
     if inputs.lane is BaselineLane.ENTRY:
         if inputs.passive_limit_price is not None:

@@ -179,6 +179,42 @@ def test_candidate_round_trip_is_byte_identical_and_equal() -> None:
     assert serialize_candidate(decoded) == encoded
 
 
+def test_s1x_read_charter_spec_preserves_entry_declarations(tmp_path) -> None:
+    from auto_trade.scenario.models import ManagementCharterSpec, ThesisKind, ExitStyle
+
+    target = TargetSpec("tp1", "entry-target", PriceBand(110.0, 110.0, 110.0), 0.60)
+    spec = ManagementCharterSpec(
+        ThesisKind.CONTINUATION, ExitStyle.SWING, 1.0, 1, (1.0,),
+        "3m", 2.5, 14, "trend", 3600, second_entry="BOTH",
+        tp1_target=target, breakeven_min_r=1.5, runner_policy="trail_structure",
+    )
+    base = _candidate()
+    candidate = replace(
+        base, charter_spec=spec, second_entry="BOTH",
+        payoff=replace(base.payoff, targets=(target,), runner_policy=spec.runner_policy),
+    )
+    store = _store(tmp_path)
+    assert store.write_candidate(candidate) == WRITE_INSERTED
+    restored = store.read_charter_spec(candidate.scenario_id)
+    assert restored.tp1_target == target
+    assert restored.tp1_target.exit_frac == 0.60
+    assert restored.breakeven_min_r == 1.5
+    assert restored.runner_policy == spec.runner_policy
+    assert restored.second_entry == "BOTH"
+    assert serialize_candidate(deserialize_candidate(serialize_candidate(candidate))) == serialize_candidate(candidate)
+
+    # The absent pre-S1' declarations retain both their defaults and payload bytes.
+    legacy_payload = {
+        key: value for key, value in json.loads(serialize_candidate(candidate))["charter_spec"].items()
+        if key not in {"tp1_target", "breakeven_min_r", "runner_policy", "second_entry"}
+    }
+    legacy = _store_mod._charter_spec_from(legacy_payload)
+    assert (legacy.tp1_target, legacy.breakeven_min_r, legacy.runner_policy, legacy.second_entry) == (
+        None, 1.0, "structure_trail", "NONE",
+    )
+    assert json.dumps(_store_mod._charter_spec_payload(legacy), sort_keys=True) == json.dumps(legacy_payload, sort_keys=True)
+
+
 def test_overlay_stamp_survives_the_durable_round_trip() -> None:
     """The overlay stamp must reach the DB, or conditioning net-R on it later is impossible.
 

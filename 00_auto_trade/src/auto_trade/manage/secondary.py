@@ -618,6 +618,8 @@ def secondary_permission(
     # mid-trip is the adverse late-chase the pyramid gate names. exit_policy=None (legacy) keeps the
     # pre-S5 behavior.
     charter = frame.position.charter
+    if charter is not None and charter.second_entry == "NONE":
+        return None
     thesis_kind = (
         charter.thesis_kind
         if charter is not None

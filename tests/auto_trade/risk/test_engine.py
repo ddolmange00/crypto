@@ -2134,6 +2134,33 @@ def test_the_baseline_passive_drift_uses_the_old_approval_quote_denominator():
     assert "passive_limit_risk_drift_exceeded" in without_quote.baseline.would_deny
 
 
+def test_s1x_campaign_rr_uses_actual_stop_and_labels_retired_policy_comparison():
+    from auto_trade.risk.economic_geometry import BaselinePolicy
+
+    for side, direction in ((Side.LONG, 1), (Side.SHORT, -1)):
+        kwargs = dict(
+            side=side, entry_reference=100.0, band_low=100.0, band_high=100.0,
+            invalidation_price=100.0 - direction, target_near_edge=100.0 + direction * 2.0,
+            execution_cost_tail_r=0.0, cost_r_denominator_quote=1.0, cost_rates=_COST_RATES,
+        )
+        geometry = solve_economic_geometry(
+            **kwargs, baseline=BaselinePolicy(target_notional_fraction=1.0),
+            baseline_inputs=BaselineInputs(
+                lane=BaselineLane.ENTRY, risk_fraction=0.02,
+                planned_add_reference=100.0 - direction * 0.5, planned_add_frac=0.25,
+            ),
+        )
+        assert geometry.armed_stop == 100.0 - direction
+        assert geometry.baseline.stop_price == 100.0 - direction * 2.0
+        assert geometry.baseline.campaign_rr == pytest.approx(2.4285714285714284)
+        payload = geometry.baseline.as_payload()
+        assert payload["campaign_rr"] == pytest.approx(2.4285714285714284)
+        assert payload["retired_policy_campaign_rr"] == pytest.approx(1.1333333333333333)
+        assert geometry.baseline.reward_to_risk == payload["retired_policy_campaign_rr"]
+        # The observation must not participate in the execution geometry or approval identity.
+        assert geometry.digest() == solve_economic_geometry(**kwargs).digest()
+
+
 # ── S03 교정 3차(Codex R3 A·B): 체결 시 가용 증거금 산술의 두 축 ──────────────────────────
 #
 # 두 축은 서로 다른 질문이다: **얼마가 아직 예약에 묶여 있나**(수명주기)와 **되더할 돈이 정말 이

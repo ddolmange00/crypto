@@ -755,6 +755,44 @@ def _scenario_charter(*, target=None, breakeven_min_r=1.0, second_entry="NONE"):
     )
 
 
+def test_s1x_spent_runner_keeps_valid_trail_when_peak_lock_is_crossed() -> None:
+    from dataclasses import replace
+    from auto_trade.manage.payoff import runner_trail_stop_outcome, noise_floored_stop_outcome
+    from auto_trade.scenario.models import PriceBand, TargetSpec
+
+    target = TargetSpec("tp1", "entry-target", PriceBand(110.0, 110.0, 110.0), 0.60)
+    position = replace(
+        _position(current_stop=100.2, open_quantity=0.4, initial_quantity=1.0),
+        charter=_scenario_charter(target=target), partial_episode_consumed=True,
+        partial_budget_exhausted=True, partial_residual_floor=0.4,
+    )
+    frame = _frame(position, mark_price=108.0)
+    candles = _flat_rising_candles(4.0)
+    book = _book(supports=(_hvn_support(106.0, 106.5, 107.0),))
+    raw = runner_trail_stop_outcome(frame, book, candles, _NEUTRAL, _TRAIL_CFG)
+    assert raw.stop == pytest.approx(104.0)
+    assert noise_floored_stop_outcome(frame, candles, _TRAIL_CFG, raw.stop, 4.0).stop == pytest.approx(104.0)
+    # The floor itself must protect the runner even before its spent flag is persisted.
+    for exhausted in (True, False):
+        plan = _run(
+            replace(frame, position=replace(position, partial_budget_exhausted=exhausted)),
+            candles=candles, level_book=book, config=_TRAIL_CFG,
+            favorable_r=(108.0 - 100.0) / 5.0, max_favorable_r=4.0, bars_held=5,
+        )
+        assert plan.decision.action is ManageAction.TIGHTEN_STOP
+        assert isinstance(plan.directive, TightenDirective)
+        assert plan.directive.approval.stop_price == pytest.approx(104.0)
+
+    facts = tuple(SituationFact(situation=item, evidence_refs=("a9",), observed_at=NOW)
+                  for item in (Situation.EXHAUSTION_GIVEBACK, Situation.TREND_ALIVE))
+    released = resolve_manage_action(
+        position.position_id, frame.frame_id, position.position_version, facts,
+        partial_budget_exhausted=True, proposed_geometry=ProposedGeometry(exit_fraction=0.5),
+    )
+    assert released.action is ManageAction.TIGHTEN_STOP
+    assert Situation.EXHAUSTION_GIVEBACK in released.suppressed_situations
+
+
 @pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
 def test_scenario_target_banks_birth_fraction_and_releases_runner(side) -> None:
     from dataclasses import replace

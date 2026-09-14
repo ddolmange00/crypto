@@ -2086,7 +2086,9 @@ def run_manage_tick(
                         situation=Situation.SECONDARY_SIGNAL_SUPPORTS.value,
                         action=ManageAction.HOLD.value,
                         route=DownstreamRoute.NONE.value,
-                        reason=_secondary_no_attempt_reason(
+                        reason="second_entry_not_permitted"
+                        if charter is not None and charter.second_entry == "NONE"
+                        else _secondary_no_attempt_reason(
                             pyramid_blocked_by_adverse_context,
                             secondary_add_latched,
                             consumed_secondary_ids,
@@ -2888,13 +2890,18 @@ def _tighten_stop_candidate(
         if math.isfinite(lock) and lock > 0 and stop_at_or_beyond(
             side, lock, net_breakeven_price(side, frame.position.entry_price, config)
         ):
-            # A crossed peak lock cannot be installed as a resting stop; bank via the
-            # elected PARTIAL_EXIT instead of putting a stop on the wrong side of the mark.
+            # A crossed peak lock can bank only while a partial has budget. Once spent,
+            # keep the structure candidate flowing through the unchanged noise floor.
             if math.isfinite(frame.mark_price) and frame.mark_price > 0:
                 if stop_at_or_beyond(side, lock, frame.mark_price):
-                    return StopCandidateOutcome(None, "peak_lock_crossed")
-                peak_lock = lock
-                candidate = more_protective_stop(side, candidate, peak_lock)
+                    floor = frame.position.partial_residual_floor
+                    if not frame.position.partial_budget_exhausted and (
+                        floor is None or frame.position.open_quantity - floor > 1e-12
+                    ):
+                        return StopCandidateOutcome(None, "peak_lock_crossed")
+                else:
+                    peak_lock = lock
+                    candidate = more_protective_stop(side, candidate, peak_lock)
     if candidate is None:
         return StopCandidateOutcome(None, candidate_reason)
     # EXIT-SUBSTITUTE CARVE-OUT (2-lens review finding #2). SCENARIO_EXPIRED / TIME_BUDGET_EXHAUSTED

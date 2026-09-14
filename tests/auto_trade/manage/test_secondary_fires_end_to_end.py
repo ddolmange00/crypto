@@ -239,6 +239,51 @@ def test_the_add_still_requires_a_live_conviction() -> None:
     assert _tick(conviction=_DEAD_CONVICTION).add_intent is None
 
 
+def test_s1x_secondary_none_declaration_blocks_the_whole_tick() -> None:
+    from dataclasses import replace
+    from auto_trade.manage.adds import AddConfig
+    from auto_trade.manage.charter import CharterBook, resolve_management_charter
+    from auto_trade.manage.secondary import secondary_permission
+    from auto_trade.scenario.models import ManagementCharterSpec, ThesisKind, ExitStyle
+
+    charter = resolve_management_charter(
+        ManagementCharterSpec(
+            ThesisKind.CONTINUATION, ExitStyle.SWING, 1.0, 1, (1.0,),
+            "3m", 3.0, 14, "trend", 3600, second_entry="NONE",
+        ),
+        CharterBook(0.5, 0.5, 1.0, 3, 0.5, 1.0 / 0.33, 0.001, 180),
+        entry_price=97.0, stop_distance=3.0, invalidation_boundary=94.0,
+    )
+    position = replace(_position(), entry_price=97.0, invalidation_price=94.0, charter=charter)
+    frame = ManageFrame(
+        frame_id="frame-1", observed_at=NOW, mark_price=98.4,
+        kill_exit_required=False, protected_quantity=1.0, position=position,
+    )
+    favorable_r = (frame.mark_price - position.entry_price) / charter.stop_distance
+    kwargs = dict(
+        candles=(_confirm_bar(),), level_book=_book(), conviction=_LIVE_CONVICTION,
+        config=_CONFIG, now=NOW, directive_ttl_sec=_TTL, has_unknown_orders=False,
+        favorable_r=favorable_r, max_favorable_r=favorable_r, bars_held=5,
+        planned_add_leg=None,
+        cell_key=CellKey(strategy_id="A5_pullback_long_day", regime="trend", side=Side.LONG, style="day"),
+        current_regime=MarketRegime.RANGE, momentum_value=0.2,
+        secondary_reads=(_fresh_read(),), correlation_clusters=CLUSTERS,
+    )
+    plan = run_manage_tick(frame, **kwargs)
+    assert plan.add_intent is None
+    assert any(
+        entry.situation == Situation.SECONDARY_SIGNAL_SUPPORTS.value
+        and entry.reason == "second_entry_not_permitted"
+        for entry in plan.journal_entries
+    )
+    assert secondary_permission(
+        frame, _fresh_read(), consumed_rung_ids=frozenset(), config=AddConfig(),
+        candles=(_confirm_bar(),),
+    ) is None
+    permitted = replace(frame, position=replace(position, charter=replace(charter, second_entry="PULLBACK_ADD")))
+    assert run_manage_tick(permitted, **kwargs).add_intent is not None
+
+
 # ───────────────────────────── the BLOCK cases, one at a time ─────────────────
 
 
