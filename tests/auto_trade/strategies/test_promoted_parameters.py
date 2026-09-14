@@ -69,7 +69,6 @@ PROMOTED_PARAMETERS: tuple[tuple[str, str, float], ...] = (
     ("L1_fvg_reclaim_day", "fvg_quality_gap_share_weight", 0.30),
     ("L1_fvg_reclaim_day", "fvg_quality_reclaim_depth_weight", 0.25),
     ("L1_fvg_reclaim_day", "fvg_entry_trigger_wait_seconds", 900.0),
-    ("L1_fvg_reclaim_day", "fvg_ladder_add_wait_seconds", 900.0),
     ("L2_naked_poc_magnet_scalp", "npoc_long_close_min_position", 0.6),
     ("L2_naked_poc_magnet_scalp", "npoc_short_close_max_position", 0.4),
     ("L2_naked_poc_magnet_scalp", "npoc_strength_base", 0.75),
@@ -350,7 +349,6 @@ def test_the_construction_census_sees_exactly_the_four_live_key_consumptions() -
     assert {k: v for k, v in consumed.items() if v} == {
         "L1_fvg_reclaim_day": [
             "fvg_entry_trigger_wait_seconds",
-            "fvg_ladder_add_wait_seconds",
         ],
         "L3_trendline_bounce_day": [
             "trendline_entry_trigger_wait_seconds",
@@ -380,7 +378,6 @@ def test_the_known_construction_bound_dials_are_exactly_the_wait_seconds_pair() 
     assert declared == {
         "L1_fvg_reclaim_day": [
             "fvg_entry_trigger_wait_seconds",
-            "fvg_ladder_add_wait_seconds",
         ],
         "L3_trendline_bounce_day": [
             "trendline_entry_trigger_wait_seconds",
@@ -398,18 +395,18 @@ def test_promoted_blueprint_wait_dials_reach_the_blueprint_instance() -> None:
     등가 비교 + 정수성 단언으로 그 간극을 닫는다.
     """
     manifests = {item.strategy_id: item for item in discover_weapon_manifests()}
-    for strategy_id, prefix in (
-        ("L1_fvg_reclaim_day", "fvg"),
-        ("L3_trendline_bounce_day", "trendline"),
+    # S2c (2026-09-14): L1 declares second_entry=NONE, so its ladder wait dial was retired —
+    # only L3 still carries the (entry, ladder) pair.
+    for strategy_id, prefix, attributes in (
+        ("L1_fvg_reclaim_day", "fvg", ("entry_trigger_wait_seconds",)),
+        ("L3_trendline_bounce_day", "trendline", ("entry_trigger_wait_seconds", "ladder_add_wait_seconds")),
     ):
         manifest = manifests[strategy_id]
         blueprint = manifest.blueprint
         parameters = manifest.spec.parameters
 
-        for attribute, key in (
-            ("entry_trigger_wait_seconds", f"{prefix}_entry_trigger_wait_seconds"),
-            ("ladder_add_wait_seconds", f"{prefix}_ladder_add_wait_seconds"),
-        ):
+        for attribute in attributes:
+            key = f"{prefix}_{attribute}"
             declared = float(parameters[key])
             assert declared.is_integer(), f"{strategy_id}:{key} is truncated at construction"
             assert getattr(blueprint, attribute) == declared
