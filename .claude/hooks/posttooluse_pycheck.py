@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -158,6 +159,81 @@ def _artifact_placement_warn(rel: str) -> str:
     return ""
 
 
+# R0 (RF0_brief §4): 파이프라인 의존 방향 SSOT — 현재 auto_trade/ 패키지명과 R1 이후 이름을
+# 하나의 튜플로 인식한다(ARCHITECTURE.md / AGENTS.md §4 와 동일 순서). storage(infra)/shared/app
+# 은 교차 관심사라 순서 밖 — 이 튜플에 없으므로 검사 대상에서 자동 제외된다.
+_PIPELINE_ORDER = (
+    ("observe", "market_data"),
+    ("levels", "structure"),
+    ("strategy", "strategies"),
+    ("weapons", "strategies"),
+    ("scenario", "setup"),
+    ("entry", "entry"),
+    ("risk", "risk"),
+    ("execute", "execution"),
+    ("manage", "position"),
+    ("learn", "research"),
+    ("replay", "research"),
+)
+
+
+def _build_stage_rank(order):
+    rank = {}
+    stage_index = {}
+    for old_pkg, new_pkg in order:
+        if new_pkg not in stage_index:
+            stage_index[new_pkg] = len(stage_index)
+        rank[old_pkg] = stage_index[new_pkg]
+        rank[new_pkg] = stage_index[new_pkg]
+    return rank
+
+
+_STAGE_RANK = _build_stage_rank(_PIPELINE_ORDER)
+# Leading "/" required so "00_auto_trade/" (the repo's outer package dir) never
+# matches: only a real "<...>/auto_trade/<pkg>/..." package root does.
+_AUTO_TRADE_MARK = "/auto_trade/"
+_IMPORT_RE = re.compile(r"^\s*(?:from|import)\s+auto_trade\.([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+
+
+def _auto_trade_pkg(rel: str):
+    """First path segment under the real .../auto_trade/ package root (R0/R1
+    name-agnostic), or None. Guards against "00_auto_trade/" false-matching."""
+    norm = "/" + rel.replace("\\", "/").lstrip("/")
+    idx = norm.rfind(_AUTO_TRADE_MARK)
+    if idx == -1:
+        return None
+    tail = norm[idx + len(_AUTO_TRADE_MARK):]
+    head = tail.split("/", 1)[0]
+    return head or None
+
+
+def _reverse_import_warn(rel: str, text: str) -> str:
+    """R0 tripwire (AGENTS.md §4 dependency direction). Report-only, never blocks —
+    mirrors the existing safety_invariant_check contract. Flags a
+    ``from/import auto_trade.<pkg>`` that runs backward against
+    market_data -> structure -> strategies -> setup -> entry -> risk -> execution
+    -> position -> research. storage(infra)/shared/app sit outside the order and
+    are never flagged (cross-cutting, importable by/of everyone).
+    """
+    importer_pkg = _auto_trade_pkg(rel)
+    importer_rank = _STAGE_RANK.get(importer_pkg) if importer_pkg else None
+    if importer_rank is None:
+        return ""
+    hits = []
+    for match in _IMPORT_RE.finditer(text):
+        imported_pkg = match.group(1)
+        imported_rank = _STAGE_RANK.get(imported_pkg)
+        if imported_rank is not None and imported_rank > importer_rank and imported_pkg not in hits:
+            hits.append(imported_pkg)
+    if not hits:
+        return ""
+    return (
+        f"🔀 역방향 import 의심: {rel} (`{importer_pkg}`) 가 파이프라인 뒤 단계 `{', '.join(hits)}` 를 import. "
+        "순서 = market_data->structure->strategies->setup->entry->risk->execution->position->research "
+        "(AGENTS.md §4). 계약 객체만 참조하는지 확인 (보고만, 차단 아님)."
+    )
+
+
 def _handle_edit(tool_input: dict, project_dir: str) -> None:
     file_path = tool_input.get("file_path") or tool_input.get("filePath") or ""
     if not file_path.endswith((".py", ".md") + _ARTIFACT_EXT) or not os.path.isfile(file_path):
@@ -188,6 +264,12 @@ def _handle_edit(tool_input: dict, project_dir: str) -> None:
         )
     if _is_protected_py(rel):
         messages.append(_scan_text(project_dir, [file_path]))
+    try:
+        with open(file_path, "r", encoding="utf-8", errors="ignore") as fh:
+            source_text = fh.read()
+    except OSError:
+        source_text = ""
+    messages.append(_reverse_import_warn(rel, source_text))
     _emit("\n\n".join(m for m in messages if m))
 
 

@@ -44,6 +44,11 @@ Live code = `00_auto_trade/src/auto_trade/**` · tests = `tests/auto_trade/**` �
 - No env toggles that create a second code path; revert with `git revert`.
 - Parameters and thresholds are code: no intuition hard-coding; cite evidence or mark `# unverified initial`.
 - V2 (`trade/`, `bot_app/`, `bot.py`, `main.py`, `backtest.py`) was purged in `5dbc104`; old paths in docs/prompts are history.
+- 의존 방향(R1 SSOT = `ARCHITECTURE.md`): `market_data → structure → strategies → setup → entry → risk → execution → position → research`. 하위(앞) 단계가 상위(뒤) 단계를 import하면 역방향(금지) — 상위는 하위의 계약 객체만 참조하고 구현 내부(예: `market_data/sources/`)는 모른다. `storage`(`infra/`)는 전 단계 공용, `app/`은 조립·호출 순서만 갖고 어떤 단계도 `app/`을 import하지 않는다.
+- 파일 크기 경고선(초과 시 리팩터링 검토 대상, 선언·매핑 표는 예외): 함수 60줄 · 클래스 300줄 · 파일 500줄 · 엔진(핵심 판단 파일) 800줄 · 1000줄+.
+- 함수 동사: 조회 `fetch/read/load` · 산출 `calculate/estimate/compute` · 생성 `build/create/materialize` · 판정 `evaluate/assess/validate/is/can` · 반영 `apply/update/transition/record` · 실행 `execute/submit/cancel`. `resolve_`는 후보 중 선택일 때만. `process/handle/do/run_logic` 금지(구체 동사로 교체).
+- `utils.py`·`helpers.py`·`common.py`·`misc.py`·`base.py` 신설 금지 — 실제 내용을 가리키는 이름을 쓴다(예: `levels/config.py`·`observe/robust_stats.py`).
+- 숫자·임계값은 detector/engine 본문에 하드코딩하지 않는다 — 계층 `config.py` dataclass(예: `levels/config.py`) 또는 무기별 `manifest.py`(`strategy/promoted_parameters.py`가 접근자 계약 검증) 에 선언하고, 런타임 튜닝은 §12 `infra/config.py` `NUMERIC_TUNING_KEYS`를 따른다.
 
 ## 5. 목적과 우선순위
 - 목적: 코인 선물 자동매매 **수익** (paper-shadow로 검증 중).

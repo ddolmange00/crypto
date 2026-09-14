@@ -25,6 +25,23 @@
 현재 V3의 실행 커서는 `PHASE.md`와 `01_flow_V3/PLAN.md`에서 확인합니다. 과거 Phase 문서,
 `REGISTRY.md`, `CLAUDE.md`, 옛 session result의 상태 문구로 현재 순서를 추정하지 않습니다.
 
+## 실행 · 주요 명령 (`./ctl`)
+
+기동·재기동·중지·`scan-once`·smoke는 대표님 승인 후 `./ctl`로만 합니다(수동 `nohup`·`kill -9`·
+`pkill -f` 금지). 읽기 전용 조사는 승인 없이 가능합니다. 전체 옵션 = `AGENTS.md` §13.
+
+```bash
+./ctl bot status     # 프로세스+하트비트+kill 래치+열린 포지션 (읽기 전용)
+./ctl bot restart     # 승인 필요
+./ctl bot start|stop  # 승인 필요
+```
+
+## paper-shadow 상태
+
+런타임은 mainnet 공개 시장데이터만 관찰하고 체결·포지션은 내부 paper-shadow 원장에서만
+시뮬레이션합니다(실거래 주문·서명 capability 없음). 지금 이 순간 상태는 이 문서가 아니라
+`./ctl bot status` 실측으로 확인합니다.
+
 ## 안전 경계
 
 - mainnet 공개 시장데이터 GET/WebSocket만 허용합니다.
