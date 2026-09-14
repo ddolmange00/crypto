@@ -69,23 +69,18 @@ SPEC = StrategySpec(
         # 도면 트리거 대기(1봉=900s) — 종전 blueprint 하드코드를 SPEC 소유로 승격(N9/N10,
         # 2026-08-16). 레거시 값 그대로이며 blueprint 생성자로 주입된다.
         "fvg_entry_trigger_wait_seconds": 900.0,
-        "fvg_ladder_add_wait_seconds": 900.0,
         "max_frame_age_seconds": 900.0,
     },
 )
 
 
 def _build_blueprint(spec: StrategySpec) -> FVGReclaimDayBlueprint:
-    values = (
-        spec.parameters["fvg_entry_trigger_wait_seconds"],
-        spec.parameters["fvg_ladder_add_wait_seconds"],
-    )
-    if any(not float(value).is_integer() for value in values):
+    # S2′ (2026-09-14): L1 declares second_entry=NONE — the ladder wait dial was retired with
+    # the ADD leg, so the only construction-bound dial left is the entry trigger wait.
+    value = spec.parameters["fvg_entry_trigger_wait_seconds"]
+    if not float(value).is_integer():
         raise ValueError("FVG trigger wait seconds must be whole seconds")
-    return FVGReclaimDayBlueprint(
-        entry_trigger_wait_seconds=int(values[0]),
-        ladder_add_wait_seconds=int(values[1]),
-    )
+    return FVGReclaimDayBlueprint(entry_trigger_wait_seconds=int(value))
 
 
 WEAPON = WeaponManifest(
@@ -95,7 +90,7 @@ WEAPON = WeaponManifest(
     blueprint=_build_blueprint(SPEC),
     blueprint_factory=_build_blueprint,
     construction_bound_parameters=frozenset(
-        {"fvg_entry_trigger_wait_seconds", "fvg_ladder_add_wait_seconds"}
+        {"fvg_entry_trigger_wait_seconds"}
     ),
     trigger_evaluators=TRIGGER_EVALUATORS,
     invalidation_evaluators=INVALIDATION_EVALUATORS,

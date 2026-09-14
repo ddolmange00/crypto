@@ -60,7 +60,6 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         invalidation_buffer_fraction: float = 0.25,
         min_width_atr_multiple: float = 0.5,
         entry_trigger_wait_seconds: int = 900,
-        ladder_add_wait_seconds: int = 900,  # accepted for existing manifest callers; no ADD plan
     ) -> None:
         if not 0 < invalidation_buffer_fraction <= 1:
             raise ValueError("FVG invalidation buffer fraction must be in (0, 1]")
@@ -68,7 +67,7 @@ class FVGReclaimDayBlueprint(ScenarioBlueprint):
         # 본문에 900 이 박혀 있어 SPEC 밖이었다(N9/N10). 값은 manifest SPEC.parameters 가
         # 소유하고 여기로 주입된다. WEAPON_FORMAT §3: 관측 기회 = wait / step 이므로 백테스트
         # step 을 줄이지 않은 채 이 값만 낮추면 진입 빈도가 급감한다.
-        for seconds in (entry_trigger_wait_seconds, ladder_add_wait_seconds):
+        for seconds in (entry_trigger_wait_seconds,):
             if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
                 raise ValueError("FVG trigger wait seconds must be a positive integer")
         # 0.5 = the gap must span at least half a typical 15m bar's true range to count as a

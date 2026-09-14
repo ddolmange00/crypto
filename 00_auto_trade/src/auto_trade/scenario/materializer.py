@@ -26,6 +26,11 @@ from auto_trade.scenario.blueprint import (
     LocationRule,
 )
 from auto_trade.scenario.geometry import validate_scenario_geometry
+from auto_trade.scenario.geometry_primitives.ladder import (
+    DEFAULT_LADDER_POLICY,
+    LadderPolicy,
+    apply_ladder_economics,
+)
 from auto_trade.scenario.structure_location import (
     DEFAULT_STRUCTURE_LOCATION_POLICY,
     StructureLocationPolicy,
@@ -507,6 +512,7 @@ def materialize_scenario(
     target_policy: StructuralTargetPolicy = DEFAULT_STRUCTURAL_TARGET_POLICY,
     structure_policy: StructureLocationPolicy = DEFAULT_STRUCTURE_LOCATION_POLICY,
     stop_policy: StructuralStopPolicy = DEFAULT_STRUCTURAL_STOP_POLICY,
+    ladder_policy: LadderPolicy = DEFAULT_LADDER_POLICY,
     strategy_state: StrategyState = StrategyState.ACTIVE,
 ) -> MaterializationResult:
     """의견 하나를 시나리오 후보로 실체화하거나, 왜 못 하는지 typed 코드로 답한다.
@@ -523,6 +529,8 @@ def materialize_scenario(
         raise TypeError("structure_policy must be a StructureLocationPolicy")
     if not isinstance(stop_policy, StructuralStopPolicy):
         raise TypeError("stop_policy must be a StructuralStopPolicy")
+    if not isinstance(ladder_policy, LadderPolicy):
+        raise TypeError("ladder_policy must be a LadderPolicy")
     if not isinstance(strategy_state, StrategyState):
         raise TypeError("strategy_state must be a StrategyState")
     if opinion.disposition is not OpinionDisposition.CANDIDATE:
@@ -629,6 +637,11 @@ def materialize_scenario(
             # 없지만(스탑은 진입에서 멀어지기만 한다), 이 경계의 계약은 "여기를 떠나는 모든
             # 후보는 **최종** 좌표로 기하 검증을 통과했다"이다 — 검증된 좌표와 실린 좌표가
             # 다르면 그 검증은 아무것도 보증하지 않는다(§3-O①).
+            validate_scenario_geometry(candidate, target_policy=target_policy)
+        economical = apply_ladder_economics(candidate, ladder_policy)
+        if economical is not candidate:
+            candidate = economical
+            blueprint.assert_declared_emissions(candidate)
             validate_scenario_geometry(candidate, target_policy=target_policy)
         # ── 진입 위치 × 구조 정합 (U12, 2026-09-13) ──────────────────────────────────────
         # 바로 위 순서·비용 검사와 **같은 자리**에 두는 이유가 그 함수의 주석 그대로다: 목표를

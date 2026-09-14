@@ -237,6 +237,101 @@ def test_exact_pullback_blueprint_materializes_level_owned_geometry():
     assert "qty" not in candidate.__dataclass_fields__
 
 
+@pytest.mark.parametrize("side", [Side.LONG, Side.SHORT])
+@pytest.mark.parametrize("gap,keeps_add", [(0.3, True), (0.25, False)])
+def test_runtime_ladder_policy_deepens_or_honestly_downgrades(side, gap, keeps_add):
+    from auto_trade.scenario.geometry_primitives.ladder import (
+        LadderConfig, LadderPolicy, add_rung_band,
+    )
+    from auto_trade.scenario.models import AllocationPlan, LegRole, PriceBand
+
+    class _NarrowPullback(PullbackSwingBlueprint):
+        def materialize(self, opinion, level_book, snapshot, *, target_policy=None):
+            candidate = super().materialize(
+                opinion, level_book, snapshot, target_policy=target_policy,
+            )
+            entry = PriceBand(100.0, 100.1, 100.05) if side is Side.LONG else PriceBand(99.9, 100.0, 99.95)
+            boundary = 100.0 - gap if side is Side.LONG else 100.0 + gap
+            rung = PriceBand(*add_rung_band(side, entry, boundary, LadderConfig()))
+            return replace(
+                candidate,
+                legs=tuple(replace(leg, band=rung if leg.role is LegRole.ADD else entry)
+                           for leg in candidate.legs),
+                invalidation=replace(candidate.invalidation, boundary=boundary, noise_buffer=gap),
+            )
+
+    book = replace(
+        _book(),
+        supports=(
+            _level("support-deep", LevelRole.SUPPORT, 99.65, 99.7, 99.75),
+            _level("support-entry", LevelRole.SUPPORT, 100.0, 100.05, 100.1),
+        ),
+    ) if side is Side.LONG else replace(
+        _book(),
+        supports=(_level("support-target", LevelRole.SUPPORT, 89.0, 90.0, 91.0),),
+        resistances=(
+            _level("resistance-entry", LevelRole.RESISTANCE, 99.9, 99.95, 100.0),
+            _level("resistance-high", LevelRole.RESISTANCE, 100.15, 100.2, 100.25),
+        ),
+    )
+    registry = BlueprintRegistry((_NarrowPullback(),))
+    args = (_opinion(side=side), book, _snapshot(mark_value=103.0 if side is Side.LONG else 99.5), registry)
+    baseline = materialize_scenario(*args, structure_policy=_SELECTION_ONLY_GATE).candidate
+    cost = 0.0012
+    policy = LadderPolicy(cost * 1.5)
+    result = materialize_scenario(
+        *args, structure_policy=_SELECTION_ONLY_GATE, ladder_policy=policy,
+    )
+    assert result.action is MaterializationAction.MATERIALIZED, result.code
+    candidate = result.candidate
+    assert baseline is not None and len(baseline.legs) == 2
+    leg1 = candidate.legs[0]
+    reference = min(leg1.band.low, leg1.band.reference) if side is Side.LONG else max(leg1.band.high, leg1.band.reference)
+    old_adverse = baseline.legs[1].band.high if side is Side.LONG else baseline.legs[1].band.low
+    assert abs(reference - old_adverse) < cost * old_adverse
+    assert candidate.input_digest != baseline.input_digest
+    assert candidate.scenario_id != baseline.scenario_id
+    assert leg1 == baseline.legs[0]
+    if keeps_add:
+        assert len(candidate.legs) == 2
+        rung = candidate.legs[1].band
+        adverse = rung.high if side is Side.LONG else rung.low
+        assert abs(reference - adverse) >= policy.min_rung_improvement_fraction * reference
+        # The unchanged 06 gate prices the full round trip at the adverse ADD price.
+        assert abs(reference - adverse) > cost * adverse
+        margin = LadderConfig().boundary_margin_frac * gap
+        if side is Side.LONG:
+            assert candidate.invalidation.boundary + margin < rung.low < rung.high < reference
+        else:
+            assert reference < rung.low < rung.high < candidate.invalidation.boundary - margin
+        assert rung.high - rung.low == pytest.approx(baseline.legs[1].band.high - baseline.legs[1].band.low)
+        assert candidate.allocation == baseline.allocation
+    else:
+        assert candidate.legs == (baseline.legs[0],)
+        assert candidate.allocation == AllocationPlan(
+            {LegRole.LEG1: leg1.allocation_frac}, 1.0 - leg1.allocation_frac,
+            "ladder_geometry_unavailable:ladder_economics_under_fee_floor",
+        )
+
+
+def test_zero_ladder_policy_is_byte_identical_and_none_is_untouched(monkeypatch):
+    from auto_trade.infra.scenario_store import serialize_candidate
+    from auto_trade.scenario import materializer
+    from auto_trade.scenario.geometry_primitives.ladder import LadderPolicy, apply_ladder_economics
+
+    args = (_opinion(), _book(), _snapshot(), _registry())
+    default = materialize_scenario(*args).candidate
+    zero = materialize_scenario(*args, ladder_policy=LadderPolicy(0.0)).candidate
+    assert default is not None and zero is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(materializer, "apply_ladder_economics", lambda candidate, policy: candidate)
+        legacy = materialize_scenario(*args).candidate
+    assert serialize_candidate(default) == serialize_candidate(zero) == serialize_candidate(legacy)
+    assert apply_ladder_economics(default, LadderPolicy(0.0)) is default
+    forbidden = replace(default, second_entry="NONE")
+    assert apply_ladder_economics(forbidden, LadderPolicy(0.5)) is forbidden
+
+
 def test_birth_charter_policy_survives_durable_marker_round_trip(tmp_path):
     import json
     import sqlite3

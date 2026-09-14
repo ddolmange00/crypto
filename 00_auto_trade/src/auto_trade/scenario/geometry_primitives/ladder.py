@@ -53,6 +53,7 @@ from auto_trade.scenario.models import (
     LegRole,
     LegSpec,
     PriceBand,
+    ScenarioCandidate,
     TriggerSpec,
 )
 from auto_trade.strategy.models import EvidenceGroup, Side
@@ -62,6 +63,22 @@ from auto_trade.strategy.models import EvidenceGroup, Side
 # the ADD leg. The rung is consumed by the 08 manage lane, not the 05 entry watcher, so the key is
 # declaration bookkeeping — never actually evaluated by an entry trigger registry.
 LADDER_ADD_TRIGGER_KEY = ("ladder_add_rung", "manage_lane_dip_hold_resume_in_band")
+
+
+@dataclass(frozen=True)
+class LadderPolicy:
+    """Minimum planned improvement, already resolved from the runtime round-trip cost."""
+
+    min_rung_improvement_fraction: float
+
+    def __post_init__(self) -> None:
+        value = self.min_rung_improvement_fraction
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or value < 0.0):
+            raise ValueError("min_rung_improvement_fraction must be finite and non-negative")
+
+
+DEFAULT_LADDER_POLICY = LadderPolicy(0.0)
 
 
 @dataclass(frozen=True)
@@ -297,6 +314,74 @@ def ladder_legs_and_allocation(
     return (graded_leg1, add_leg), allocation
 
 
+def apply_ladder_economics(
+    candidate: ScenarioCandidate, policy: LadderPolicy,
+) -> ScenarioCandidate:
+    """Deepen an under-cost rung without crossing structural clearance, else reserve it.
+
+    Like 06 ADD (risk/management.py), compare the conservative LEG1 reference with the
+    rung's adverse edge. Birth has no fill yet: LEG1's band reference stands in for
+    position.entry_price. The final materializer identity binds the changed legs.
+    """
+    if policy.min_rung_improvement_fraction == 0.0 or candidate.second_entry == "NONE":
+        return candidate
+    leg1 = next((leg for leg in candidate.legs if leg.role is LegRole.LEG1), None)
+    if leg1 is None or not any(leg.role is LegRole.ADD for leg in candidate.legs):
+        return candidate
+    is_long = candidate.side is Side.LONG
+    economic_reference = (
+        min(leg1.band.low, leg1.band.reference) if is_long
+        else max(leg1.band.high, leg1.band.reference)
+    )
+    required = policy.min_rung_improvement_fraction * economic_reference
+    boundary = candidate.invalidation.boundary
+    gap = economic_reference - boundary if is_long else boundary - economic_reference
+    margin = LadderConfig().boundary_margin_frac * gap
+    legs = []
+    for leg in candidate.legs:
+        if leg.role is not LegRole.ADD:
+            legs.append(leg)
+            continue
+        adverse_entry = leg.band.high if is_long else leg.band.low
+        rung_improvement = abs(economic_reference - adverse_entry)
+        favorable = adverse_entry < economic_reference if is_long else adverse_entry > economic_reference
+        if favorable and rung_improvement >= required:
+            legs.append(leg)
+            continue
+        half_width = (leg.band.high - leg.band.low) / 2.0
+        # One representable step deeper prevents subtraction rounding below the floor.
+        adverse_entry = math.nextafter(
+            economic_reference - required if is_long else economic_reference + required,
+            -math.inf if is_long else math.inf,
+        )
+        low, high = (
+            (adverse_entry - 2.0 * half_width, adverse_entry) if is_long
+            else (adverse_entry, adverse_entry + 2.0 * half_width)
+        )
+        fits = (
+            gap > 0 and math.isfinite(low) and math.isfinite(high) and 0 < low < high
+            and (boundary + margin < low < high < economic_reference if is_long
+                 else economic_reference < low < high < boundary - margin)
+        )
+        if not fits:
+            # Keep the admitted LEG1 size; the removed ADD budget becomes cash reserve.
+            # Preserve the existing single-leg fallback reason-prefix contract.
+            return dataclasses.replace(
+                candidate,
+                legs=(leg1,),
+                allocation=AllocationPlan(
+                    {LegRole.LEG1: leg1.allocation_frac},
+                    1.0 - leg1.allocation_frac,
+                    "ladder_geometry_unavailable:ladder_economics_under_fee_floor",
+                ),
+            )
+        center = adverse_entry - half_width if is_long else adverse_entry + half_width
+        legs.append(dataclasses.replace(leg, band=PriceBand(low, high, center)))
+    if tuple(legs) == candidate.legs:
+        return candidate
+    return dataclasses.replace(candidate, legs=tuple(legs))
+
+
 def ladder_add_trigger(
     *,
     timeframe: str,
@@ -319,9 +404,12 @@ def ladder_add_trigger(
 
 
 __all__ = [
+    "DEFAULT_LADDER_POLICY",
     "LADDER_ADD_TRIGGER_KEY",
     "LadderConfig",
+    "LadderPolicy",
     "add_rung_band",
+    "apply_ladder_economics",
     "ALLOCATION_CONFIDENCE_GROUPS",
     "ladder_add_trigger",
     "ladder_legs_and_allocation",

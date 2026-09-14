@@ -1997,7 +1997,6 @@ def test_a_construction_bound_override_rebuilds_the_replay_blueprint(
     )
     assert spec.parameters["fvg_entry_trigger_wait_seconds"] == 1800.0
     assert blueprint.entry_trigger_wait_seconds == 1800
-    assert blueprint.ladder_add_wait_seconds == 900
     assert report.bundle_parameter_overrides == {
         "fvg_entry_trigger_wait_seconds": 1800.0
     }

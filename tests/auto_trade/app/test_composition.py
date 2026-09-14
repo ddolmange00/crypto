@@ -47,6 +47,37 @@ def _composition_module():
         pytest.fail(f"weapon composition is unavailable: {exc}")
 
 
+def test_scan_passes_the_injected_ladder_policy_to_materializer(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from auto_trade.app import scan
+    from auto_trade.scenario.geometry_primitives.ladder import DEFAULT_LADDER_POLICY, LadderPolicy
+    from tests.auto_trade.scenario.test_materializer import NOW, _book, _opinion, _snapshot
+
+    assembly = _composition_module().assemble_weapons(
+        strategy_ids=("A_pullback_swing",), force_state=StrategyState.ACTIVE,
+    )
+    policy = LadderPolicy(0.0018)
+    args = dict(source=Mock(spec=()), assembly=assembly, config=SimpleNamespace(numeric_tuning={}))
+    pipeline = scan.ScanPipeline(**args, ladder_policy=policy)
+    with pytest.raises(TypeError, match="ladder_policy must be a LadderPolicy"):
+        scan.ScanPipeline(**args, ladder_policy=object())
+    monkeypatch.setattr(scan, "build_level_book", lambda *_: _book())
+    monkeypatch.setattr(pipeline._evaluator, "evaluate", lambda *_, **__: (_opinion(),))
+    received = []
+
+    def capture(*args, ladder_policy=DEFAULT_LADDER_POLICY, **kwargs):
+        received.append(ladder_policy)
+        return scan.MaterializationResult(scan.MaterializationAction.DEFER, "policy_captured")
+
+    monkeypatch.setattr(scan, "materialize_scenario", capture)
+    result = pipeline._judge_frame("BTCUSDT", _snapshot(), NOW)
+    assert result.outcome.weapon_errors == ()
+    assert result.outcome.deferred == 1
+    assert received == [policy]  # Omitting the forwarding keyword delivers 0.0 and fails.
+
+
 def _weapon_import_violations(weapons_root: Path) -> tuple[str, ...]:
     violations = []
     weapon_prefix = "auto_trade.weapons"
@@ -333,7 +364,6 @@ def test_a_construction_bound_dial_rebuilds_the_blueprint() -> None:
     )
     assert spec.parameters["fvg_entry_trigger_wait_seconds"] == 1800.0
     assert blueprint.entry_trigger_wait_seconds == 1800
-    assert blueprint.ladder_add_wait_seconds == 900
 
     with pytest.raises(
         composition.WeaponParameterOverrideError, match="whole seconds"

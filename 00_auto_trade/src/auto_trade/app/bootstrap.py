@@ -187,6 +187,7 @@ from auto_trade.risk.economic_geometry import (
     DEFAULT_RECLAIM_REGION_SPAN_MULT,
     EntryGeometryPolicy,
 )
+from auto_trade.scenario.geometry_primitives.ladder import LadderPolicy
 from auto_trade.scenario.geometry_primitives.structural_target import StructuralTargetPolicy
 from auto_trade.strategy.spec import StrategyState
 
@@ -1301,6 +1302,10 @@ def build_runtime(
     # once, from the registered ``manage.*`` dials — no manage config is left to a per-tick default or a
     # module constant. The three fee arguments stay the composition root's fee co-injection (NOT dials),
     # so the net-BE line / stop noise floor keep pricing the same round trip the shadow fill charges.
+    round_trip_cost_fraction = resolve_round_trip_cost_fraction(
+        config,
+        round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
+    )
     manage_configs = _manage_configs_from_tuning(
         config,
         round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
@@ -1308,10 +1313,7 @@ def build_runtime(
         # noise floor) price the FULL round trip — fees plus the latency slippage the shadow fill
         # deterministically charges on both legs. Resolved from the same fee SSOT + latency dial
         # (``app/fees``) so neither number is written down twice.
-        round_trip_cost_fraction=resolve_round_trip_cost_fraction(
-            config,
-            round_trip_fee_fraction=target_policy.round_trip_fee_fraction,
-        ),
+        round_trip_cost_fraction=round_trip_cost_fraction,
         min_stop_fee_mult=1.0 / target_policy.max_cost_to_reward,
     )
 
@@ -1427,6 +1429,9 @@ def build_runtime(
         scan_disposition_store=scan_disposition_store,
         capture_manifest=capture_manifest,
         target_policy=target_policy,
+        ladder_policy=LadderPolicy(
+            min_rung_improvement_fraction=round_trip_cost_fraction * 1.5,  # unverified initial
+        ),
         level_config=level_config,
         event_window_publisher=event_window_publisher,
         market_context_holder=macro_context_holder,
