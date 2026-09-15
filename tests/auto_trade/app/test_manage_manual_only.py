@@ -1,8 +1,8 @@
 """매뉴얼-only 채점 배선 (11_replay A4-b): 08 레인에서 재량이 **집행되지 않고 기록된다**.
 
 여기서 잠그는 것은 순수 판정(그건 ``tests/auto_trade/position/test_manual_only_mode.py``)이 아니라
-**배선**이다: 같은 픽스처·같은 프레임을 두 모드로 돌려 (a) 격자 모드는 실제로 축소하고 (b)
-매뉴얼-only 모드는 축소하지 않으며 (c) 그 억제가 durable 결정 원장에 사유와 함께 남고 (d) 구조
+**배선**이다: 같은 픽스처·같은 프레임을 두 모드로 돌려 (a) 격자 모드는 목표 전 스톱을 강화하고 (b)
+매뉴얼-only 모드는 그 동적 강화를 억제하며 (c) 그 억제가 durable 결정 원장에 사유와 함께 남고 (d) 구조
 무효화 종결은 두 모드 모두 그대로 나가는 것을 관측한다. 마지막으로 (e) 이 모드가 라이브 조립에
 붙는 경로가 구조적으로 막혀 있음을 확인한다.
 
@@ -56,44 +56,49 @@ def _pipeline(assembled, *, manage_mode=ManageMode.LATTICE, playbook=None):
     )
 
 
-def test_the_lattice_mode_still_banks_the_partial(tmp_path) -> None:
-    """대조군(라이브 기본값): 같은 틱에서 격자는 실제로 축소하고 잔량을 재무장한다."""
+def test_the_lattice_mode_tightens_before_the_declared_target(tmp_path) -> None:
+    """대조군: 목표 전 레짐 경고는 수량을 줄이지 않고 스톱만 강화한다."""
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
+        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.TREND)
     )
 
     report = _pipeline(assembled).run_once(_WATERMARK)
 
     assert report.position_errors == ()
-    assert report.reduced == 1 and report.rearmed == 1
+    assert report.reduced == 0 and report.rearmed == 1
     (record,) = assembled.decision_journal.records()
-    assert record.situation == "regime_transition"
-    assert record.action == "partial_exit"
-    assert record.directive_action == "reduce"
+    assert record.situation == "breakeven_earned"
+    assert record.action == "tighten_stop"
+    assert record.directive_action == "protect"
 
 
-def test_manual_only_records_the_partial_it_refused_to_execute(tmp_path) -> None:
-    """실험군: 같은 프레임에서 축소가 **일어나지 않고**, 원장이 무엇을 억제했는지 말한다."""
+def test_manual_only_records_the_tighten_it_refused_to_execute(tmp_path) -> None:
+    """실험군: 같은 프레임에서 스톱 강화가 일어나지 않고 억제 사유가 남는다."""
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
+    protection_before = assembled.effect_store.read_open_protective_positions()[0].protective_legs
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
+        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.TREND)
     )
 
     report = _pipeline(assembled, manage_mode=ManageMode.PLAYBOOK_ONLY).run_once(_WATERMARK)
 
     assert report.position_errors == ()
-    assert report.reduced == 0                      # 조기익절 집행 0
+    assert report.reduced == 0
+    assert report.rearmed == 0                      # 스톱 강화 집행 0
     assert assembled.effect_store.read_shadow_account().open_positions[0].quantity == (
         open_before                                  # 수량은 손대지 않았다
     )
+    assert assembled.effect_store.read_open_protective_positions()[0].protective_legs == (
+        protection_before
+    )
     # 조용히 사라지지 않는다: 같은 상황·같은 증거가 HOLD 로 강등된 채 durable 원장에 남는다.
     (record,) = assembled.decision_journal.records()
-    assert record.situation == "regime_transition"   # 격자가 무엇을 봤는가
+    assert record.situation == "breakeven_earned"    # 격자가 무엇을 봤는가
     assert record.action == "hold"                   # 무엇이 집행됐는가 (= 아무것도)
     assert record.route == "none"
-    assert record.reason == f"{_SUPPRESSED}:partial_exit"  # 무엇을 하려 했는가
+    assert record.reason == f"{_SUPPRESSED}:tighten_stop"  # 무엇을 하려 했는가
     assert record.directive_action is None
 
 

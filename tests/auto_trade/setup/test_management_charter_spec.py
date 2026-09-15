@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -252,11 +253,23 @@ def test_an_add_leg_does_not_break_the_entry_timeframe_agreement() -> None:
 
 def test_the_spec_round_trips_through_the_durable_candidate_document() -> None:
     spec = _build_management_charter(_candidate(), _snapshot(), _policy())
-    candidate = replace(_candidate(), charter_spec=spec)
+    source = _candidate()
+    candidate = replace(
+        source,
+        payoff=replace(source.payoff, runner_policy="fixture_runner"),
+        charter_spec=spec,
+    )
 
-    restored = deserialize_candidate(serialize_candidate(candidate))
+    document = serialize_candidate(candidate)
+    payload = json.loads(document)["charter_spec"]
+    restored = deserialize_candidate(document)
 
-    assert restored.charter_spec == spec
+    assert spec.tp1_target is None
+    assert candidate.charter_spec is not None
+    assert candidate.charter_spec.tp1_target == candidate.payoff.targets[0]
+    assert payload["tp1_target"]["target_id"] == candidate.payoff.targets[0].target_id
+    assert payload["runner_policy"] == candidate.payoff.runner_policy
+    assert restored.charter_spec == candidate.charter_spec
     assert restored == candidate
 
 

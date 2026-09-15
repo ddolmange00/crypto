@@ -14,7 +14,8 @@ from tests.auto_trade.execution.test_models_approval import NOW, _order, _contex
 from tests.auto_trade.storage.test_effect_store import _ready_authority
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_add_execution import (
-    _ADD_NOW, _add_intent, _add_pipeline, _publish_mark, _run_add, _reduce_approval, _lease,
+    _ADD_NOW, _add_intent, _add_pipeline, _attach_target_charter, _publish_mark, _run_add,
+    _reduce_approval, _lease,
 )
 from auto_trade.market_data.models import MarketRegime
 from auto_trade.execution_costs import RoundTripCostRates
@@ -1543,6 +1544,7 @@ def test_scan_entry_add_partial_close_reconciles_one_parent_and_actual_cash(tmp_
     # FIRST root and the later ADD share the actual configured admission policy.
     from tests.auto_trade.app.test_manage_add_execution import _open_bracketed_position as open_add_parent
     assembled, intent, entry_id, _ = open_add_parent(tmp_path)
+    _attach_target_charter(assembled, intent)
     store = assembled.effect_store
     initial, = store.read_trade_campaigns(as_of=BASE + timedelta(days=1))
     assert initial["scenario_id"] == intent.scenario_id

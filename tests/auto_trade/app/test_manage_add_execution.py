@@ -35,6 +35,11 @@ from auto_trade.app.manage_execution import ManageExecutionPipeline
 from auto_trade.app.entry_service import _campaign_cost_arguments
 from auto_trade.execution.lifecycle import ExecutionStatus
 from auto_trade.execution.models import OrderKind, build_reduce_order
+from auto_trade.position.charter import (
+    charter_digest,
+    resolve_management_charter,
+    serialize_charter,
+)
 from auto_trade.position.intent import SupersedeScope, build_add_intent
 from auto_trade.position.models import ProposedGeometry, Situation, SituationFact
 from auto_trade.position.payoff import PayoffConfig
@@ -57,6 +62,7 @@ from auto_trade.risk.models import (
     RiskReservation,
 )
 from auto_trade.setup.edge import CellKey, EdgeEstimate
+from auto_trade.setup.models import ExitStyle, ManagementCharterSpec, ThesisKind
 from auto_trade.strategies.models import Side
 
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position as _open_entry_position
@@ -276,6 +282,69 @@ def _open_bracketed_position(tmp_path):
     # A small initial leg leaves real room in the FIRST root budget for the ADD.
     return _open_entry_position(tmp_path, entry_limits=replace(
         _ADD_LIMITS, max_symbol_notional_fraction=0.5))
+
+
+def _attach_target_charter(assembled, intent) -> None:
+    """Give a legacy fixture an explicit partial target for target-zone manage tests."""
+    from auto_trade.storage.effect_store import PositionMarker, SqliteEffectStore, position_identity
+
+    position, = assembled.effect_store.read_open_protective_positions()
+    unit_risk = assembled.effect_store.read_approved_unit_risk(position.entry_client_order_id)
+    book = assembled.ticks._entry_pipeline._charter_book
+    assert unit_risk is not None and book is not None and intent.payoff.targets
+    spec = ManagementCharterSpec(
+        thesis_kind=ThesisKind.CONTINUATION,
+        exit_style=ExitStyle.SWING,
+        kind_giveback_mult=1.0,
+        add_units=1,
+        add_size_ratios=(1.0,),
+        thesis_timeframe="1h",
+        # kappa=1 keeps the fixture neutral; this test exercises target routing, not ATR scaling.
+        thesis_atr=unit_risk,
+        atr_period=14,
+        birth_regime=position.birth_regime or "trend",
+        max_holding_seconds=intent.payoff.max_holding_seconds,
+        second_entry="PULLBACK_ADD",
+        tp1_target=replace(intent.payoff.targets[0], exit_frac=0.4),
+        runner_policy=intent.payoff.runner_policy,
+    )
+    charter = resolve_management_charter(
+        spec,
+        book,
+        entry_price=position.average_entry_price,
+        stop_distance=unit_risk,
+        invalidation_boundary=intent.invalidation.boundary,
+    )
+    assert charter is not None
+    document = serialize_charter(charter)
+    digest = charter_digest(charter)
+    position_id = position_identity(
+        position.scenario_id,
+        position.leg_id,
+        position.symbol,
+        position.position_side.value,
+    )
+    with sqlite3.connect(assembled.effect_store._path) as connection:
+        SqliteEffectStore._apply_position_marker(
+            connection,
+            PositionMarker(position_id, "charter", intent.created_at, text=document),
+        )
+        SqliteEffectStore._apply_position_marker(
+            connection,
+            PositionMarker(
+                position_id,
+                "charter_digest",
+                intent.created_at,
+                text=digest,
+            ),
+        )
+    stored, = assembled.effect_store.read_open_protective_positions()
+    assert stored.charter_json == document
+    assert stored.charter_digest == digest
+    loaded = assembled.ticks._manage_pipeline._position_charter(stored)
+    assert loaded == charter
+    assert loaded.tp1_target is not None
+    assert loaded.tp1_target.exit_frac == pytest.approx(0.4)
 
 
 def _add_pipeline(assembled):
@@ -1407,13 +1476,15 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
     # every tick. The old "every funded parent holds a stop at target" F6 would churn forever here.
     from tests.auto_trade.app.test_manage_execution import _RaisingBracket, _manage_pipeline
 
-    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    _attach_target_charter(assembled, intent)
     before = assembled.effect_store.read_open_protective_positions()[0]
     add_pipeline = _add_pipeline(assembled)
     assert _run_add(assembled, add_pipeline, _add_intent(before)) is True
+    pre_partial = assembled.effect_store.read_open_protective_positions()[0]
 
-    # A partial reduce at the take-profit coordinate (driver = the shifted-regime REGIME_TRANSITION)
-    # — banks a partial + re-arms the residual STOP. A LATER watermark than the ADD tick so the
+    # The charter's declared take-profit coordinate banks a partial and re-arms the residual STOP.
+    # A LATER watermark than the ADD tick so the
     # registry accepts the replace.
     # 전제 명시(2026-08-05 partial gap guard): 이 하네스는 exit 레인을 돌리지 않아 평가 워터마크가
     # 영영 없다 — 라이브에선 exit 레인이 매 no-trigger 틱마다 쓰는 행이다. 신선한 행을 직접 써서
@@ -1433,6 +1504,7 @@ def test_partial_reduce_leaves_no_rearm_churn(tmp_path) -> None:
     tp = add_pipeline.run_once(_ADD_NOW + timedelta(seconds=1))
     assert tp.position_errors == () and tp.reduced == 1
     residual = assembled.effect_store.read_open_protective_positions()[0]
+    assert residual.open_quantity == pytest.approx(pre_partial.open_quantity * 0.6, abs=0.001)
     assert residual.protected_quantity == pytest.approx(residual.open_quantity)  # debt 0 after partial
 
     # A rearm-elected situation (liquidation guard unavailable -> EXCHANGE_DEGRADED) run TWICE.
@@ -1462,7 +1534,8 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
     """
     from auto_trade.execution.lifecycle import ExecutionEvent, ExecutionStatus
 
-    assembled, _intent0, _coid, _ep = _open_bracketed_position(tmp_path)
+    assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
+    _attach_target_charter(assembled, intent)
     before = assembled.effect_store.read_open_protective_positions()[0]
     pipeline = _add_pipeline(assembled)
 
@@ -1473,7 +1546,7 @@ def test_a_resumed_reduce_refuses_to_over_close_a_closed_position(tmp_path) -> N
         prepared.append(reduce_coid)
 
     pipeline._fill_reduce = _crash_before_fill
-    # A shifted regime -> REGIME_TRANSITION -> PARTIAL_EXIT elected (S3: the TP1 touch alone is HOLD).
+    # The declared target zone elects the partial that reaches the resume seam.
     _publish_mark(assembled, _TARGET_CROSS_MARK, _ADD_NOW, regime=MarketRegime.RANGE)
     pipeline.run_once(_ADD_NOW)
     assert prepared, "the partial did not reach the reduce lane"

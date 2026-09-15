@@ -177,10 +177,13 @@ def _advance(harness, *, mark=_ADD_MARK):
     return now
 
 
-def _ordinary_reduction(harness, *, fraction=0.4, situation=Situation.PROFIT_BARRIER_REJECTION,
-                        evidence=None):
+def _ordinary_reduction(harness, *, fraction=0.4, evidence=None):
     pending = _pending(harness, with_add=False, evidence=evidence)
-    fact = SituationFact(situation, pending.frame.observed_at, ("fixture:elected-normal-reduction",))
+    fact = SituationFact(
+        Situation.ADVERSE_LIQUIDITY_SHIFT,
+        pending.frame.observed_at,
+        ("fixture:elected-normal-reduction",),
+    )
     decision = resolve_manage_action(pending.plan.position_id, pending.frame.frame_id,
         pending.position.position_version, (fact,),
         proposed_geometry=ProposedGeometry(
@@ -193,8 +196,7 @@ def _ordinary_reduction(harness, *, fraction=0.4, situation=Situation.PROFIT_BAR
     from auto_trade.position.service import _cap_partial_directive_to_runner_floor
     frame = replace(pending.frame, position=replace(pending.frame.position,
         partial_residual_floor=pending.position.tp1_residual_floor))
-    if situation is not Situation.SIGNAL_DECAY:
-        directive, _reason = _cap_partial_directive_to_runner_floor(directive, frame)
+    directive, _reason = _cap_partial_directive_to_runner_floor(directive, frame)
     return replace(pending, frame=frame, plan=replace(pending.plan, decision=decision,
         directive=directive, firing_facts=(fact,)), deferred_reduction=directive is not None)
 
@@ -202,6 +204,7 @@ def _ordinary_reduction(harness, *, fraction=0.4, situation=Situation.PROFIT_BAR
 def test_original_normal_reduction_drives_real_target_fill_and_restart(campaign):
     before = _position(campaign)
     pending = _ordinary_reduction(campaign)
+    assert pending.plan.decision.priority is Priority.P2_FORCED_REDUCE
     effects = campaign.assembled.effect_store
     effects.advance_protective_eval_watermark(pending.plan.position_id, "3m", pending.frame.observed_at)
     totals = _joint(campaign, pending)
@@ -215,7 +218,7 @@ def test_original_normal_reduction_drives_real_target_fill_and_restart(campaign)
     assert source["demand"]["desired_quantity"] == pytest.approx(remaining)
     assert source["decision"]["decision_id"] == pending.plan.decision.decision_id
     decision, = json.loads(_receipts(campaign)[-1]["decisions_json"])
-    assert decision["situation"] == Situation.PROFIT_BARRIER_REJECTION.value
+    assert decision["situation"] == Situation.ADVERSE_LIQUIDITY_SHIFT.value
     assert decision["priority"] == pending.plan.decision.priority.value
     assert decision["proposed_geometry"]["stop_price"] == _LOSS_SIDE_TIGHTEN
     trace, = tuple(t for t in effects.read_execution_traces(as_of=pending.frame.observed_at)
@@ -237,26 +240,38 @@ def test_original_normal_reduction_drives_real_target_fill_and_restart(campaign)
     assert _economics(campaign) == economics
 
 
-def test_stronger_signal_goal_retains_lineage_without_pin_to_first_partial(campaign):
-    effects = campaign.assembled.effect_store
-    before = _position(campaign).open_quantity
-    previous_id = None
-    for expected in (0.6, 0.3):
-        now = _advance(campaign)
-        current = _position(campaign)
-        pending = _ordinary_reduction(campaign, fraction=1.0 - expected * before / current.open_quantity,
-            situation=Situation.SIGNAL_DECAY, evidence=f"fixture:signal-health:{expected}")
-        effects.advance_protective_eval_watermark(pending.plan.position_id, "3m", now)
-        assert _joint(campaign, pending)["reduced"] == 1
-        _assert_rebalance_residual(campaign, before=current.open_quantity, desired=before * expected)
-        assert _position(campaign).tp1_residual_floor is None
-        _owners, sources = effects.read_management_exposure_basis(as_of=now)
-        demand = sources[pending.plan.position_id].demand
-        assert demand.supersedes_request_id == previous_id
-        previous_id = demand.request_id
-        cash = _economics(campaign)
-        assert _joint(campaign, _pending(campaign, with_add=False))["reduced"] == 0
-        assert _economics(campaign) == cash
+def test_pre_target_signal_decay_builds_a_tighten_not_a_reduction(campaign):
+    pending = _pending(campaign, with_add=False)
+    fact = SituationFact(
+        Situation.SIGNAL_DECAY,
+        pending.frame.observed_at,
+        ("fixture:pre-target-signal-decay",),
+    )
+    decision = resolve_manage_action(
+        pending.plan.position_id,
+        pending.frame.frame_id,
+        pending.position.position_version,
+        (fact,),
+        proposed_geometry=ProposedGeometry(
+            exit_fraction=0.4,
+            stop_price=_LOSS_SIDE_TIGHTEN,
+        ),
+    )
+
+    assert decision.action is ManageAction.TIGHTEN_STOP
+    with pytest.raises(ValueError, match="PARTIAL_EXIT"):
+        build_reduce_directive(
+            decision,
+            pending.frame,
+            issued_at=pending.frame.observed_at,
+            ttl_sec=30,
+        )
+    assert build_tighten_directive(
+        decision,
+        pending.frame,
+        issued_at=pending.frame.observed_at,
+        ttl_sec=30,
+    ).directive is not None
 
 
 def test_source_target_commit_before_journal_crash_is_carried_on_hold(campaign, monkeypatch):
@@ -275,6 +290,18 @@ def test_source_target_commit_before_journal_crash_is_carried_on_hold(campaign, 
     assert _economics(campaign) == initial
     _owners, original = effects.read_management_exposure_basis(as_of=pending.frame.observed_at)
     assert pending.plan.position_id in original
+    newer = _ordinary_reduction(
+        campaign,
+        fraction=0.7,
+        evidence="fixture:stronger-successor-before-fill",
+    )
+    portfolio = campaign.assembled.portfolio_store.current(pending.frame.observed_at)
+    successor, = campaign.pipeline._campaign_target_requests(
+        (newer,), portfolio, pending.frame.observed_at
+    )
+    assert successor.demand.supersedes_request_id == (
+        original[pending.plan.position_id].demand.request_id
+    )
     campaign.pipeline = _pipeline(campaign.assembled)
     now = _advance(campaign)
     effects.advance_protective_eval_watermark(pending.plan.position_id, "3m", now)
@@ -358,7 +385,7 @@ def test_runtime_defers_normal_reduction_until_joint_source_is_published(campaig
         # Only the ordinary election is synthetic. The real frame, allocation,
         # journal, execution and stop reconciliation are the runtime assembly.
         original = normal_tick(frame, **kwargs)
-        facts = (SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+        facts = (SituationFact(Situation.ADVERSE_LIQUIDITY_SHIFT, frame.observed_at,
                                ("fixture:normal-election",)),)
         decision = resolve_manage_action(parent_id, frame.frame_id, frame.position.position_version, facts,
             proposed_geometry=ProposedGeometry(
@@ -937,7 +964,10 @@ def _pending_reduce(harness, monkeypatch, *, kind="campaign"):
         patch.setattr(harness.pipeline, "_fill_reduce", before_fill)
         if kind == "normal":
             pending = _pending(harness, with_add=False, facts=(SituationFact(
-                Situation.REGIME_TRANSITION, _ADD_NOW, ("fixture:ordinary-normal-exit",)),))
+                Situation.ADVERSE_LIQUIDITY_SHIFT,
+                _ADD_NOW,
+                ("fixture:ordinary-normal-exit",),
+            ),))
             decision = replace(pending.plan.decision, proposed_geometry=ProposedGeometry(exit_fraction=0.4))
             directive = build_reduce_directive(decision, pending.frame, issued_at=_ADD_NOW,
                                                ttl_sec=300.0)
@@ -1727,7 +1757,7 @@ def test_a_legacy_parent_reduction_actually_runs_through_the_real_manage_tick(ca
 
     def elect_ordinary_reduction(frame, **kwargs):
         plan = real_tick(frame, **kwargs)
-        fact = SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+        fact = SituationFact(Situation.ADVERSE_LIQUIDITY_SHIFT, frame.observed_at,
                              ("fixture:forced-ordinary-reduction",))
         decision = resolve_manage_action(plan.position_id, frame.frame_id,
             before.position_version, (fact,),
@@ -1775,7 +1805,7 @@ def test_an_unreadable_campaign_probe_still_executes_the_reduction(campaign, mon
 
     def elect_ordinary_reduction(frame, **kwargs):
         plan = real_tick(frame, **kwargs)
-        fact = SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+        fact = SituationFact(Situation.ADVERSE_LIQUIDITY_SHIFT, frame.observed_at,
                              ("fixture:forced-ordinary-reduction",))
         decision = resolve_manage_action(plan.position_id, frame.frame_id,
             before.position_version, (fact,),
@@ -1834,7 +1864,7 @@ def test_a_transient_probe_failure_never_writes_a_legacy_attribution(campaign, m
 
     def elect_ordinary_reduction(frame, **kwargs):
         plan = real_tick(frame, **kwargs)
-        fact = SituationFact(Situation.PROFIT_BARRIER_REJECTION, frame.observed_at,
+        fact = SituationFact(Situation.ADVERSE_LIQUIDITY_SHIFT, frame.observed_at,
                              ("fixture:forced-ordinary-reduction",))
         decision = resolve_manage_action(plan.position_id, frame.frame_id,
             before.position_version, (fact,),
