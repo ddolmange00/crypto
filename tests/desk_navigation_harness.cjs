@@ -11,7 +11,7 @@ const fixtures={
  '/api/trade':{available:true,positions_available:true,performance:{seed:10000,today_realized:0},open_positions:[],today:{fills:0,gate_decisions:4,manage_decisions:0},kill:{available:true,kill_entries:0},market_view:{available:true,bias_kr:'중립 · 방향 확인',symbols:[]},gate:{recent:[],top_reasons:[]},scenario_queue:{rows:[]}},
  '/api/overview':{available:true,account:{balance:10000,return_pct:0,today_realized:0},summary:{},costs:{},recent_exits:[],regret_items:[]},
  '/api/markets':{as_of:at,crypto:[{symbol:'BTC',last:60000,change_pct:0,volume_quote:100000000}],calendar:[{label:'금리 발표',d_days:.2,at_utc:at,time_axis:{kst_display:'09-10 01:00 KST',et_display:'09-09 12:00',et_zone:'EDT',dst_label:'서머타임'}}],us_indices:[],calendar_guide:{},news:[]},
- '/api/briefing':{available:true,kst_day:'2026-09-10',desk_view:{market:['달러 움직임 확인'],crypto:['범위 안에서 거래 중'],btc:['상단 저항 돌파 확인']},ai:{thesis:'범위 유지, 확인 후 방향 판단',stale:false,evidence_as_of:at,generated_at:at,model:'fixture',crypto_state:'예시 시장 상태'},sections:[],recent_days:[]},
+ '/api/briefing':{available:true,kst_day:'2026-09-10',desk_view:{market:['달러 움직임 확인'],crypto:['범위 안에서 거래 중'],btc:['상단 저항 돌파 확인']},sections:[],recent_days:[]},
  '/api/observe':{available:true,symbol:'BTCUSDT',name:'BTC',description:'가격과 구조',candles:[],markers:[],drawings:[],drawings_reason:null,chart_cutoff:{tf:'15m',fetched_at:null,last_closed_close_ms:null},observed:{},live:{},live_structure:{levels:{}},live_bar_flow:[],direction:{},direction_panel:{},momentum:{},momentum_meta:{},plan:{},data_catalog:{fixture:{value:1}}},
  '/api/roster':{available:true,rows:[],count:0},'/api/graduation':{available:true,proposals:[]},
  '/api/insights':{available:true,insights:[{severity:'주의',title:'비용 부담 검토',evidence:'수수료가 위험 단위에 비해 큼',action:'스톱 폭과 비용을 함께 검증',dials:['fee_rate']}],strategies:[],dial_overrides:{},dial_note:'예시'},
@@ -19,7 +19,7 @@ const fixtures={
  '/api/replay/setup':{available:true,run:{},datasets:[{id:'sample',symbol:'BTCUSDT',start:'2026-09-01',end:'2026-09-09',files:9,missing:0}],strategies:[{id:'S',name:'지지 회복',style:'swing',sides:'long'}],bundles:[]},
  '/api/replay/entries':{entries:[]},'/api/replay/dials':{available:true,dials:[]},'/api/bundle_drafts':{drafts:[]},
  '/api/perf_series':{available:false,reason:'시계열 미측정'},'/api/funnel':{available:false,reason:'샘플 미측정'},
- '/api/logs':{lines:[]},'/api/llm/status':{connection:{ready:true}},'/api/llm/reviews':{available:true,reviews:{},manage_shadow:{},read_errors:[]},
+ '/api/logs':{lines:[]},
 };
 // Sparse source cells and simultaneous hypotheses exercise the active inline UI.
 const expires='2026-09-10T00:00:00+00:00';
@@ -61,7 +61,7 @@ fixtures['/api/observe'].candles=Array.from({length:48},(_,i)=>({t:Date.parse(at
   }catch(e){if(!p.isClosed())errors.push(String(e));}finally{active.set(key,Math.max(0,(active.get(key)||1)-1));}
  });
  const settle=()=>p.waitForTimeout(200),go=async hash=>{await p.evaluate(h=>location.hash=h,hash);await settle();};
- await p.goto(origin+'/#brief:today');await p.waitForSelector('#brief-ai',{timeout:15000});await settle();
+ await p.goto(origin+'/#brief:today');await p.waitForSelector('#brief-markets',{timeout:15000});await settle();
  phase='macro-delayed';delays={'/api/hyperliquid/cohort':1500,'/api/perf_series':1500};
  // Age only the fixture's cache clock so normal navigation really has work in flight.
  await p.evaluate(()=>{if(typeof briefSnapshot!=='undefined'&&briefSnapshot)briefSnapshot.completedAt=0;void loadBrief({reuse:true});});await p.waitForTimeout(40);

@@ -119,113 +119,21 @@ def test_reader_valid(tmp_path):
 
 def test_analysis_offline_when_missing(tmp_path):
     a = CryptoReader(tmp_path / "nope.json").analysis()
-    assert a["ai"]["total"] == 0
     assert a["shadow"]["recent"] == []
     assert a["policy_lab"]["candidates"] == []
-    # Ollama 복기 store 부재 → 빈 shape (패널 "Ollama 분석 대기"), 절대 raise 안 함
-    assert a["reviews"] == {"reviews": [], "signal_aggregate": []}
+    assert "ai" not in a and "reviews" not in a
 
 
-def _make_ollama_store(path: Path, rows: list[tuple]) -> None:
-    """rows = (symbol, side, engine, net_r, signal_quality_score, exit_timing_score, note)."""
-    con = sqlite3.connect(str(path))
-    con.execute(
-        "CREATE TABLE ollama_reviews (position_id TEXT PRIMARY KEY, symbol TEXT, side TEXT, "
-        "engine TEXT, regime TEXT, net_r REAL, verdict TEXT, regret_kind TEXT, "
-        "signal_quality_score REAL, exit_timing_score REAL, note TEXT, model TEXT, "
-        "closed_at TEXT, reviewed_at TEXT)"
-    )
-    for i, (sym, side, eng, r, sq, et, note) in enumerate(rows):
-        con.execute(
-            "INSERT INTO ollama_reviews VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (f"p{i}", sym, side, eng, "trend", r, "ok", None, sq, et, note,
-             "qwen2.5:14b", None, f"2026-07-23T0{i}:00:00+00:00"),
-        )
-    con.commit()
-    con.close()
+def test_legacy_llm_store_envs_are_not_projected_into_dashboard(tmp_path, monkeypatch):
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "reviews.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(tmp_path / "shadow.sqlite3"))
+    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(tmp_path / "brief.sqlite3"))
 
+    state = CryptoReader(tmp_path / "nope.json").state()
 
-def test_ollama_reviews_reach_both_consumers(tmp_path, monkeypatch):
-    """SSOT 계약: reviews 는 state().analysis(자연 갱신 /api/crypto 소비) 와 analysis()
-    (/api/crypto/analysis) **둘 다** 실려야 한다 — 소비자 하나만 배선하는 함정 방지
-    ([[feedback_wiring_to_consumer_and_live_over_review]] §1·§2)."""
-    store = tmp_path / "ollama_reviews.sqlite3"
-    _make_ollama_store(store, [
-        ("BTCUSDT", "long", "A5_htf_day_pullback", 0.58, 80.0, 30.0, "추세 살아있는데 조기청산"),
-        ("ETHUSDT", "long", "A5_htf_day_pullback", 0.47, 70.0, 20.0, "추세 약화되는데 청산"),
-        ("SOLUSDT", "short", "A6_breakdown_short_swing", -0.95, 40.0, 25.0, "역추세 진입 약함"),
-    ])
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(store))
-    reader = CryptoReader(tmp_path / "nope.json")  # offline snapshot — reviews still inject
-
-    for label, rv in (("analysis()", reader.analysis()["reviews"]),
-                      ("state().analysis", reader.state()["analysis"]["reviews"])):
-        assert len(rv["reviews"]) == 3, f"{label} lost individual reviews"
-        # aggregate: A5 두 건 병합 → n=2, 합산 PnL, 평균 점수
-        a5 = next(a for a in rv["signal_aggregate"] if a["signal"] == "A5_htf_day_pullback")
-        assert a5["n"] == 2 and round(a5["total_pnl"], 2) == 1.05, f"{label} agg wrong"
-        assert a5["avg_signal_quality"] == 75.0 and a5["avg_exit_timing"] == 25.0, f"{label} avg wrong"
-        # 봇 값(net_r) 인용 · direction 대문자 정규화
-        one = next(x for x in rv["reviews"] if x["symbol"] == "SOLUSDT")
-        assert one["direction"] == "SHORT" and one["pnl"] == -0.95
-        assert one["review"]["lesson"] == "역추세 진입 약함"
-
-
-def _make_shadow_store(path: Path, rows: list[tuple]) -> None:
-    """rows = (decision_id, symbol, side, situation, bot_action, llm_action, confidence,
-    agrees, clamp_source, rationale)."""
-    con = sqlite3.connect(str(path))
-    con.execute(
-        "CREATE TABLE manage_shadow (decision_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT, "
-        "side TEXT, engine TEXT, regime TEXT, situation TEXT, bot_action TEXT, llm_action TEXT, "
-        "confidence REAL, agrees INTEGER, clamp_source TEXT, favorable_r REAL, rationale TEXT, "
-        "model TEXT, observed_at TEXT, reviewed_at TEXT)"
-    )
-    for i, (did, sym, side, sit, ba, la, conf, agr, clamp, note) in enumerate(rows):
-        con.execute(
-            "INSERT INTO manage_shadow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (did, f"pos:{sym}:{side}", sym, side, "A5", "trend", sit, ba, la, conf, agr, clamp,
-             0.4, note, "qwen2.5:14b", None, f"2026-07-23T0{i}:00:00+00:00"),
-        )
-    con.commit()
-    con.close()
-
-
-def test_manage_shadow_reaches_both_consumers(tmp_path, monkeypatch):
-    """SSOT 계약: ai(관리 섀도우) 는 state().analysis(자연 갱신) 와 analysis() 둘 다 실려야 한다
-    — reviews 와 동형의 소비자-이원화 방지. renderAi shape(total/by_action/dry_run/success/
-    fallback/by_tier/recent) 정합도 검증."""
-    store = tmp_path / "ollama_manage_shadow.sqlite3"
-    _make_shadow_store(store, [
-        # decision, symbol, side, situation, bot_action, llm_action, confidence, agrees, clamp, note
-        ("d1", "BTCUSDT", "long", "trend_alive", "hold", "hold", 0.8, 1, "LLM_CLAMPED", "추세 홀드"),
-        ("d2", "SOLUSDT", "short", "signal_decay", "partial_exit", "full_exit", 0.6, 0,
-         "LLM_CLAMPED", "신호 죽어 전량 청산"),
-        ("d3", "DOGEUSDT", "short", "no_material_change", "hold", "add_partial", 0.5, 0,
-         "DETERMINISTIC_FALLBACK", "불타기 제안"),  # 위험 완화 → clamp 차단
-    ])
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(store))
-    reader = CryptoReader(tmp_path / "nope.json")
-
-    for label, ai in (("analysis()", reader.analysis()["ai"]),
-                      ("state().analysis", reader.state()["analysis"]["ai"])):
-        assert ai["total"] == 3, f"{label} total wrong"
-        assert ai["dry_run"] == {"true": 3, "false": 0}, f"{label} 섀도우는 전부 관측"
-        assert ai["success"]["true"] == 1, f"{label} 봇동의 1건"
-        assert ai["fallback"]["true"] == 1, f"{label} clamp 차단 1건"
-        # by_action: 3개 서로 다른 액션 → 각 count=1
-        acts = {a["action"]: a for a in ai["by_action"]}
-        assert acts["add_partial"]["fallback_rate"] == 100.0, f"{label} add_partial 전부 차단"
-        assert acts["hold"]["success_rate"] == 100.0, f"{label} hold 봇동의"
-        # recent: 최신순, 봇 액션이 reason 에 인용, 섀도우 dry_run
-        assert ai["recent"][0]["dry_run"] is True
-        assert "봇:" in ai["recent"][0]["reason"]
-
-
-def test_manage_shadow_offline_empty_when_missing(tmp_path):
-    """store 부재 → 빈 shape(total=0 → 패널 '로그 없음'), 절대 raise 안 함."""
-    ai = CryptoReader(tmp_path / "nope.json").analysis()["ai"]
-    assert ai["total"] == 0 and ai["by_action"] == [] and ai["recent"] == []
+    assert "desk_brief" not in state
+    assert "ai" not in state["analysis"]
+    assert "reviews" not in state["analysis"]
 
 
 def test_macro_calendar_kst_shape():
@@ -259,95 +167,6 @@ def test_macro_calendar_reaches_market_brief(tmp_path):
     mb = _build_market_brief(tmp_path)  # 미장 스토어 부재 → 조기 return 경로
     assert "calendar" in mb and isinstance(mb["calendar"].get("events"), list)
     assert mb["calendar"]["events"], "조기 return 경로에서 calendar 가 비었다"
-
-
-def _make_desk_store(path: Path, thesis: str) -> None:
-    con = sqlite3.connect(str(path))
-    con.execute(
-        "CREATE TABLE desk_brief (id INTEGER PRIMARY KEY CHECK (id=1), market_thesis TEXT, "
-        "us_impact_on_crypto TEXT, event_watch TEXT, caveats TEXT, model TEXT, generated_at TEXT)"
-    )
-    con.execute("INSERT INTO desk_brief VALUES (1,?,?,?,?,?,?)",
-                (thesis, "크립토 함의", "FOMC 주시", "관측 해석 · 매매 미사용",
-                 "qwen2.5:14b", "2026-07-23T00:00:00+00:00"))
-    con.commit()
-    con.close()
-
-
-def test_desk_brief_reads_store_else_honest_blank(tmp_path, monkeypatch):
-    """AI 데스크 해석: store 있으면 채우고(관측 해석), 없으면 정직한 미생성 표기(raise 안 함)."""
-    from dashboard.crypto_reader import _build_desk_brief
-
-    # store 부재 → 미생성 폴백(blank_reason 있고 market_thesis None)
-    d0 = _build_desk_brief()
-    assert d0["market_thesis"] is None and d0["blank_reason"] and "매매 미사용" in d0["blank_reason"]
-
-    # store 존재 → 채워짐(blank_reason None)
-    store = tmp_path / "ollama_desk_brief.sqlite3"
-    _make_desk_store(store, "위험 선호 국면")
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
-    d1 = _build_desk_brief()
-    assert d1["market_thesis"] == "위험 선호 국면" and d1["blank_reason"] is None
-    assert d1["news_notes"] == [] and d1["model"] == "qwen2.5:14b"
-
-
-def test_desk_brief_top_level_in_state(tmp_path, monkeypatch):
-    """desk_brief 는 state() top-level 소비자(paintDeskBrief)까지 실려야 한다."""
-    store = tmp_path / "ollama_desk_brief.sqlite3"
-    _make_desk_store(store, "리스크오프")
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
-    st = CryptoReader(tmp_path / "nope.json").state()
-    assert st["desk_brief"]["market_thesis"] == "리스크오프"
-
-
-def test_desk_brief_v2_preserves_lineage_freshness_and_last_failure(tmp_path, monkeypatch):
-    from datetime import datetime, timezone
-
-    from dashboard.crypto_reader import _build_desk_brief
-    from scripts.llm.ollama_desk_brief import _ensure_store
-
-    store = tmp_path / "ollama_desk_brief.sqlite3"
-    now = datetime.now(timezone.utc).isoformat()
-    document = {
-        "schema": "crypto_desk_brief.v2",
-        "market_thesis": "크립토 반등, 전환 미확인",
-        "crypto_state": "BTC 우위",
-        "structure_read": "지지 98,000 · 저항 105,000",
-        "tactical_plan": "리테스트 대기",
-        "catalyst_watch": "CPI 주시",
-        "risk_watch": "저항 추격 포모 경계",
-        "us_impact_on_crypto": "미장 약세 부담",
-        "caveats": "관측 전용",
-        "evidence_ids": ["btc.live", "btc.structure"],
-    }
-    con = _ensure_store(store)
-    con.execute(
-        "INSERT INTO desk_brief "
-        "(id,market_thesis,us_impact_on_crypto,event_watch,caveats,model,generated_at,brief_json,input_digest,input_as_of,schema_version) "
-        "VALUES (1,?,?,?,?,?,?,?,?,?,?)",
-        (document["market_thesis"], document["us_impact_on_crypto"], document["catalyst_watch"],
-         document["caveats"], "qwen2.5:14b", now, json.dumps(document, ensure_ascii=False),
-         "a" * 64, now, document["schema"]),
-    )
-    con.execute(
-        "INSERT INTO desk_brief_attempts "
-        "(attempted_at,input_digest,input_as_of,model,status,error_code,error_detail) "
-        "VALUES (?,?,?,?, 'ERROR', ?, ?)",
-        (now, "b" * 64, now, "qwen2.5:14b", "ValueError", "unknown evidence_id"),
-    )
-    con.commit()
-    con.close()
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_DESK_DB", str(store))
-
-    brief = _build_desk_brief()
-
-    assert brief["schema"] == "crypto_desk_brief.v2"
-    assert brief["structure_read"] == "지지 98,000 · 저항 105,000"
-    assert brief["tactical_plan"] == "리테스트 대기"
-    assert brief["input_digest"] == "a" * 64
-    assert brief["evidence_ids"] == ["btc.live", "btc.structure"]
-    assert brief["stale"] is False
-    assert brief["last_error"]["code"] == "ValueError"
 
 
 def _make_social_store(path: Path, fng: int, fng_prev: int, trending: list[tuple]) -> None:
@@ -2126,7 +1945,7 @@ def test_v3_observe_panel_none_when_no_obs_and_no_runtime(tmp_path, monkeypatch)
     assert _v3_observe_panel() is None
 
 
-# ─── 시장 브리핑(market_brief/desk_brief) V3 macro 직독 재배선 ──────────────────
+# ─── 시장 브리핑(market_brief) V3 macro 직독 재배선 ────────────────────────────
 # 근본(§3-N①): 미장 Stage 1 이 라이브 축적 중인데 브리핑이 죽은 V2 export(crypto_dashboard.v2)를
 # 소스로 잡아 "V2 폐기 소스 없음"만 표기했다. 이 블록은 macro_observations.sqlite3 직독으로 실데이터를
 # 채우고, 부재/빈/손상 store 는 fail-soft(축적 중/기록 없음/읽기 실패)로 정직 표기함을 잠근다.
@@ -2243,17 +2062,12 @@ def test_market_brief_read_only_no_write(tmp_path, monkeypatch):
     assert not (tmp_path / "macro_observations.sqlite3-wal").exists()
 
 
-def test_desk_brief_honest_not_dead_v2(tmp_path, monkeypatch):
+def test_dashboard_omits_legacy_llm_brief_but_keeps_news_and_direction_contracts(
+    tmp_path, monkeypatch
+):
     monkeypatch.setenv("CRYPTO_V3_MACRO_DB", str(tmp_path / "macro_observations.sqlite3"))
     st = CryptoReader(tmp_path / "x.json").state()
-    dbf = st["desk_brief"]
-    assert dbf["market_thesis"] is None
-    # 생산자(ollama_desk_brief)가 배선된 뒤이므로 "미생성 — 생산자 실행 대기"(관측 해석 전용) 표기.
-    assert "생산자" in dbf["blank_reason"] and "매매 미사용" in dbf["blank_reason"]
-    assert "V2 export" not in dbf["blank_reason"]
-    # 뉴스·방향성도 죽은 V2 문구가 아니라 정직한 미관측/설계 사실.
-    # 뉴스는 2026-07-22 에 생산자가 배선되어 실제 스토어를 직독한다 — 스토어가 아직 없는 이 픽스처에서는
-    # "후속 배선 예정" 이 아니라 **축적 대기** 사유가 나와야 한다(죽은 소스 문구는 여전히 금지).
+    assert "desk_brief" not in st
     news_reason = st["news"]["blank_reason"]
     assert "스토어" in news_reason and "V2" not in news_reason
     assert st["news"]["items"] == []

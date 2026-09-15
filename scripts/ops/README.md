@@ -9,9 +9,9 @@ python3 scripts/ops/crypto_ctl.py bot <action>   # 직접 실행 — psutil 없�
 
 > **:9102 대시보드는 삭제됐습니다 (2026-08-17, U-i 은퇴 집행 완료).** 라이브 UI 는 데스크
 > (`scripts/ops/crypto_desk.py`, :9103)이고 데스크는 `dashboard/crypto_reader.py` 를
-> 인프로세스로 직독합니다. 마지막 미이관 표면이던 LLM 복기 2면(청산 채점 집계·관리 섀도우
-> 비교)은 데스크 `/api/llm/reviews` + 자가발전 페이지로 이관됐고, `dash`/`all` 타깃과
-> `--with-dash` 옵션은 함께 제거됐습니다. (`dashboard/crypto_reader.py` 는 존치 — 데이터 계층)
+> 인프로세스로 직독합니다. 수치 브리핑·방향 근거·매매 복기는 결정론적 원장 projection이며,
+> LLM은 사용자가 요청한 뉴스·공개발언 원문 해석에만 실행됩니다. `dash`/`all` 타깃과
+> `--with-dash` 옵션은 제거됐습니다. (`dashboard/crypto_reader.py` 는 존치 — 데이터 계층)
 
 | target | action | 동작 |
 |---|---|---|

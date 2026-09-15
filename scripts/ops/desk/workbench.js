@@ -47,9 +47,10 @@ function positionRowsWidget(positions, available, reason = '') {
   return `<div class="position-table-wrap" tabindex="0" aria-label="보유 포지션"><table class="position-table"><thead><tr><th>심볼 · 방향</th><th>진입가</th><th>현재가</th><th>스톱</th><th>미실현 손익</th><th>보유</th><th>최근 판단</th></tr></thead><tbody>${positions.map(p=>`<tr><td><a href="#trading:history" data-open-position="${esc(p.position_id)}"><b>${esc(p.symbol)}</b> <span class="sub">${esc(p.direction)}</span></a></td><td>${num(p.entry_price,4)}</td><td>${num(p.mark_price,4)}</td><td>${num(p.stop_loss,4)}</td><td>${fmtQuote(p.unrealized_pnl_usdt)}</td><td>${isNum(p.hold_min)?Math.round(p.hold_min)+'분':MISSING_DISPLAY}</td><td><details class="row-reason"><summary>${esc(p.last_manage_reason || p.plan_brief || '판단 미기록')}</summary><p>${esc(p.last_manage_reason || p.plan_brief || '판단 미기록')}</p><a href="#trading:history" data-open-position="${esc(p.position_id)}">당시 근거·체결 보기 →</a></details></td></tr>`).join('')}</tbody></table></div>`;
 }
 function briefingReading(brief) {
-  const ai=brief?.ai;
-  if (!ai?.thesis) return `<p class="missing">${esc(ai?.blank_reason || '시장 해석이 아직 생성되지 않았습니다.')}</p>`;
-  return `<div class="ai-interpretation"><p class="interpretation-conclusion"><span class="chip ${ai.stale?'warn':'dim'}">${ai.stale?'이전 해석':'LLM 해석'}</span> ${esc(ai.thesis)}</p><dl class="reading-lines">${[["시장",ai.crypto_state],["대응",ai.tactical_plan],["위험",ai.risk_watch]].filter(([,v])=>v).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl><details data-fold="briefing-reading-source"><summary>해석 원문·근거 시각</summary>${deskLines([ai.structure_read,ai.catalyst_watch].filter(Boolean))}<p class="note">근거 ${esc(fmtDeskTime(ai.evidence_as_of))} · 생성 ${esc(fmtDeskTime(ai.generated_at))} · ${esc(ai.model || '')}</p><p class="note">${esc(ai.input_digest || '')}</p><pre class="log">${esc(JSON.stringify(ai.evidence_ids || [],null,2))}</pre></details></div>`;
+  const view=brief?.desk_view || {};
+  const lines=[...(view.market || []),...(view.crypto || []),...(view.btc || [])];
+  if (!lines.length) return '<p class="missing">시장 수치에서 조립할 설명이 아직 없습니다.</p>';
+  return `<div class="ai-interpretation"><p class="interpretation-conclusion"><span class="chip dim">규칙 요약</span> 저장 수치와 판정 코드를 한국어로 매칭했습니다.</p>${deskLines(lines)}<p class="note">별도 모델 호출 없음 · 뉴스·공개발언만 명시 요청 시 해석</p></div>`;
 }
 async function loadBriefingDesk() {
   const request=++briefingRequest;

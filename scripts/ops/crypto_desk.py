@@ -3,15 +3,14 @@
 대표님 확정(2026-08-01): "대시보드 내용을 이 앱에다가 구현 — **대시보드는 이제 없어질거야.**"
 데이터는 `dashboard/crypto_reader.py`(순수 stdlib·sqlite ro)를 인프로세스로 직접 호출한다 —
 읽기 로직은 복제하지 않고(이원화 금지), 은퇴 대상이던 FastAPI/uvicorn 웹서버 껍데기(:9102,
-`dashboard/app.py`)는 **2026-08-17 삭제 완료**다(U-i). 마지막 미이관 표면이던 LLM 복기 2면은
-`/api/llm/reviews` 로 이관됐다.
+`dashboard/app.py`)는 **2026-08-17 삭제 완료**다(U-i).
 
 * GET  ``/``            — Desk v2 셸(브리핑/자동매매/관측/백테스트/자가발전).
 * GET  ``/desk/*.js``   — 고정 allowlist의 Desk v2 화면·차트 모듈.
 * GET  ``/api/status``  — 봇(프로세스 프로브)·kill·포지션 요약.
 * GET  ``/api/trade`` · ``/api/overview`` · ``/api/briefing`` · ``/api/funnel`` — 앱 자체 데이터면.
 * GET  ``/api/context`` — LLM 컨텍스트 단일 표면(스키마 버전·섹션별 as_of·토큰 예산·절단 선언).
-* GET  ``/api/llm/reviews`` — LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교 — 표시 전용).
+* POST ``/api/llm/interpret-content`` — 명시 요청한 뉴스·공개발언만 로컬 LLM으로 해석.
 * GET  ``/api/replay/entries`` · ``/api/replay/compare`` — 완료 성적 목록 / A vs B 비교(차이 열).
 * GET  ``/api/replay/dials`` — 전략별 오버라이드 가능 다이얼 + 현재값(변주 폼 재료).
 * POST ``/api/ctl``     — {target: bot, action: start|stop|restart} → ``./ctl`` 위임.
@@ -52,9 +51,8 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-# ``python scripts/ops/crypto_desk.py`` loads this file as ``__main__``.  Register
-# that instance before desk_jobs imports the package name, otherwise producer
-# threads would execute against a second module with separate LLM/cache state.
+# ``python scripts/ops/crypto_desk.py`` loads this file as ``__main__``. Register
+# that instance before desk_jobs imports the package name so receipt lanes share state.
 if __name__ == "__main__":
     sys.modules.setdefault("scripts.ops.crypto_desk", sys.modules[__name__])
 
@@ -87,12 +85,7 @@ _DESK_LIFECYCLE_LOCK = PROJECT_ROOT / "logs" / ".crypto_desk_lifecycle.lock"
 # 존재 자체가 ON 이다(내용은 사람이 읽을 기록용). logs/ 가 아니라 런타임 데이터 옆에 두는 이유는
 # 로그 로테이션·정리가 매매 의사를 지워서는 안 되기 때문이다.
 _AUTOTRADE_FLAG = PROJECT_ROOT / "data" / "auto_trade_runtime" / "autotrade_enabled"
-_LLM_REFRESH_SECONDS = int(os.environ.get("CRYPTO_LLM_REFRESH_SECONDS") or 1800)
-_LLM_PRODUCERS = (
-    ("desk_brief", PROJECT_ROOT / "scripts" / "llm" / "ollama_desk_brief.py"),
-    ("manage_shadow", PROJECT_ROOT / "scripts" / "llm" / "ollama_manage_shadow.py"),
-    ("trade_review", PROJECT_ROOT / "scripts" / "llm" / "ollama_trade_review.py"),
-)
+_CONTENT_LLM_SCRIPT = PROJECT_ROOT / "scripts" / "llm" / "ollama_desk_brief.py"
 _LLM_STATE_LOCK = threading.Lock()
 _LLM_STATE: dict = {
     "running": False,
@@ -108,103 +101,6 @@ def _interpretation_db_path() -> Path:
     from dashboard.desk_interpretation import STORE_NAME
 
     return PROJECT_ROOT / "data" / "auto_trade_runtime" / STORE_NAME
-
-
-#: 패널별 **최소 기록 간격(초)**. 여기 없는 패널은 종전대로 200 GET 마다 기록한다.
-#:
-#: D2 2차(2026-09-14) 실측: ``ollama_desk_brief.sqlite3`` 는 8.29 GB 이고 그 중 **5.76 GB 가
-#: ``observe`` 패널 5,509행**(행당 평균 1.05 MB)이다. ``save_evidence`` 는 payload 가 바이트
-#: 단위로 같을 때만 행을 재사용하는데 관찰 payload 에는 호가·나이·``queried_at`` 이 들어 있어
-#: **매 요청 반드시 새 행**이다 — 즉 12초 폴링이 1 MB 를 8 GB 짜리 rollback-journal
-#: (``journal_mode=delete``) sqlite 에 계속 INSERT 하고 되읽었다. 그게 라이브 로그에서 total
-#: 31.0 s 중 이름 없이 남던 ~18 s 다(1차 계측은 ``self._json`` 을 부르기 전에 total 을 끊었다).
-#: 간격을 두면 증거 흐름은 유지되고(지금도 분당 1 스냅샷) 쓰기는 1/5 로 준다. 건너뛴 응답은
-#: 직전 스냅샷의 id 를 빌려 쓰지 않고 ``capture_throttled`` 로 그 사실을 말한다.
-_CAPTURE_MIN_INTERVAL_S = {"observe": 60.0}
-_CAPTURE_LAST: dict = {}
-_CAPTURE_LAST_LOCK = threading.Lock()
-
-
-def _capture_desk_response(path: str, payload: dict, *, skip_reason: str | None = None) -> dict:
-    """Archive selected data GETs, after assembly, without changing existing fields.
-
-    ``skip_reason`` = 기록하지 않기로 이미 정한 호출(D3 리프레셔가 화면이 받아가지 않은 판을
-    만들었을 때). scope 계산은 여기 한 곳뿐이므로 그 좌표를 그대로 써서 ``capture_skipped`` 로
-    돌려준다 — 호출부가 scope 문자열을 다시 조립하면 그 순간 좌표가 갈린다.
-    """
-    from dashboard.desk_interpretation import capture_response
-
-    parsed = urllib.parse.urlsplit(path)
-    if parsed.path in {"/api/markets", "/api/hyperliquid/cohort"}:
-        from dashboard.desk_interpretation import capture_content
-        from scripts.ops.desk_data import briefing_content_snapshot
-
-        def content_rows(kind, rows, context=None):
-            if not isinstance(rows, list):
-                return rows
-            return [{**row, **capture_content(_interpretation_db_path(),
-                        briefing_content_snapshot(kind, row, context=context))}
-                    if isinstance(row, dict) else row for row in rows]
-
-        # Copy the producer payload: cached source rows never acquire generated
-        # prose or archive metadata and never become their own next model input.
-        if parsed.path == "/api/markets":
-            people = payload.get("public_figures")
-            return {**payload, "news": content_rows("news", payload.get("news")),
-                    "public_figures": ({**people, "rows": content_rows("people", people.get("rows"))}
-                                       if isinstance(people, dict) else people)}
-        return {**payload, "rows": content_rows("whales", payload.get("rows"), payload)}
-    panels = {
-        "/api/trade": "trade", "/api/trade/journal": "trade_journal",
-        "/api/briefing": "briefing", "/api/observe": "observe",
-        "/api/rejected": "rejected", "/api/insights": "insights", "/api/roster": "roster",
-        "/api/replay/entries": "replay_entries", "/api/replay/compare": "replay_compare",
-        "/api/replay/result": "replay_result",
-    }
-    panel = panels.get(parsed.path)
-    if panel is None:
-        return payload
-    query = urllib.parse.parse_qs(parsed.query)
-    keys = {
-        # D2(2026-09-14): ``sections`` 가 빠져 있으면 core 응답과 deep 응답이 **같은 scope** 로
-        # 아카이브돼 서로를 덮는다 — 두 조립은 다른 표면이므로 증거 좌표도 달라야 한다.
-        "observe": ("symbol", "tf", "sections"),
-        "trade_journal": ("position_id", "page", "page_size", "as_of"),
-        "replay_compare": ("a", "b"),
-    }.get(panel, ())
-    params = {key: query[key][0] for key in keys if key in query}
-    if panel == "observe":
-        params["symbol"] = str(payload.get("symbol") or params.get("symbol") or "BTCUSDT").upper()
-        params["sections"] = str(params.get("sections") or payload.get("sections") or "all").lower()
-        if params["sections"] == "deep":
-            params.pop("tf", None)   # 분석 판은 TF 와 무관한 조립이다(좌표에 거짓 축을 넣지 않는다)
-        else:
-            params["tf"] = params.get("tf") or "15m"
-    source_ref = parsed.path + ("?" + urllib.parse.urlencode(sorted(params.items())) if params else "")
-    scope_params = {key: value for key, value in params.items() if key != "as_of"}
-    scope = panel + (":" + ":".join(scope_params[key] for key in sorted(scope_params)) if scope_params else "")
-    if skip_reason is not None:
-        from dashboard.desk_interpretation import capture_skipped
-
-        return capture_skipped(payload, reason=skip_reason,
-                               db_path=_interpretation_db_path(), scope=scope)
-    interval = _CAPTURE_MIN_INTERVAL_S.get(panel)
-    if interval is not None:
-        now = time.monotonic()
-        with _CAPTURE_LAST_LOCK:
-            last = _CAPTURE_LAST.get(scope)
-            due = last is None or now - last >= interval
-            if due:
-                _CAPTURE_LAST[scope] = now
-        if not due:
-            from dashboard.desk_interpretation import capture_skipped
-
-            return capture_skipped(payload, reason=(
-                f"capture_interval:{scope} — 직전 스냅샷이 {round(now - last, 1)}초 전이라 "
-                f"이 응답은 아카이브하지 않았습니다(최소 간격 {round(interval)}초)."),
-                db_path=_interpretation_db_path(), scope=scope)
-    return capture_response(_interpretation_db_path(), payload, scope=scope, panel=panel,
-                            source_ref=source_ref, source_cutoff=params.get("as_of"))
 
 
 def autotrade_enabled() -> bool:
@@ -769,7 +665,7 @@ def _section(key: str, producer) -> dict:
 
 
 def _llm_status(*, probe: bool = False) -> dict:
-    """Secret-free local LLM state for the app shell and briefing cards."""
+    """명시 조회·콘텐츠 요청에서만 쓰는 secret-free 로컬 LLM 상태."""
     with _LLM_STATE_LOCK:
         state = json.loads(json.dumps(_LLM_STATE))
     if probe:
@@ -787,119 +683,234 @@ def _llm_status(*, probe: bool = False) -> dict:
     return state
 
 
-def _llm_cycle() -> dict:
-    """Run all advisory producers once; no output enters the order path."""
-    import datetime as _dt
-    from scripts.ops import desk_jobs
+def _content_request_key(row: dict) -> str:
+    """Stable browser/server join key for one displayed source row."""
+    identity = (
+        row.get("source_id") or row.get("post_id") or row.get("news_id") or row.get("seq")
+        or row.get("url") or row.get("link")
+    )
+    if identity is not None:
+        return str(identity)
+    return "|".join(str(row.get(key) or "") for key in ("title", "published_at_utc", "source"))
 
-    full_cycle = desk_jobs.llm_full_cycle_due()
 
-    with _LLM_STATE_LOCK:
-        _LLM_STATE["last_started_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
-    connection = _llm_status(probe=True).get("connection") or {}
-    with _LLM_STATE_LOCK:
-        _LLM_STATE["connection"] = connection
-    if not connection.get("ready"):
-        reason = str(connection.get("reason") or "ollama not ready")[:500]
-        return {
-            "processed": 0,
-            "errors": [f"ollama: {reason}"],
-            "details": {
-                "full_cycle": full_cycle,
-                "skipped": True,
-                "reason": reason,
-            },
-        }
+def _content_request_coordinates(raw_requests) -> tuple[list[tuple[str, str]], list[str]]:
+    """Validate browser coordinates; source prose itself is never accepted from the client."""
+    from dashboard.desk_interpretation import MAX_DRAIN
 
-    processed = 0
+    if not isinstance(raw_requests, list) or not raw_requests:
+        return [], ["해석할 원문 좌표가 필요합니다."]
+    coordinates: list[tuple[str, str]] = []
     errors: list[str] = []
-    producers = _LLM_PRODUCERS if full_cycle else (("desk_content", _LLM_PRODUCERS[0][1]),)
-    for name, script in producers:
-        started = time.monotonic()
-        try:
-            cmd = [_python_bin(windowed=False), str(script)]
-            if not full_cycle:
-                cmd.append("--content-only")
-            # The same desk producer also drains up to five saved page snapshots.
-            timeout = 1020.0 if name == "desk_brief" else 600.0 if name == "desk_content" else 720.0
-            if _IS_WINDOWS:
-                proc = _win_helpers().run_hidden(
-                    cmd,
-                    cwd=PROJECT_ROOT,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
-            else:
-                proc = subprocess.run(
-                    cmd,
-                    cwd=str(PROJECT_ROOT),
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
-            lines = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
-            result = {
-                "ok": proc.returncode == 0,
-                "code": int(proc.returncode),
-                "detail": lines[-1][:500] if lines else "completed without output",
-                "elapsed_seconds": round(time.monotonic() - started, 2),
-            }
-        except Exception as exc:
-            result = {
-                "ok": False,
-                "code": None,
-                "detail": f"{type(exc).__name__}: {exc}"[:500],
-                "elapsed_seconds": round(time.monotonic() - started, 2),
-            }
-        with _LLM_STATE_LOCK:
-            _LLM_STATE["producers"][name] = result
-        if result["ok"]:
-            processed += 1
+    seen: set[tuple[str, str]] = set()
+    for item in raw_requests:
+        if not isinstance(item, dict):
+            errors.append("해석 요청 항목은 객체여야 합니다.")
+            continue
+        kind = str(item.get("kind") or "").strip()
+        source_key = str(item.get("source_key") or "").strip()
+        if kind not in {"news", "people"} or not source_key or len(source_key) > 1024:
+            errors.append("해석 요청 좌표는 news|people kind와 1~1024자 source_key가 필요합니다.")
+            continue
+        coordinate = (kind, source_key)
+        if coordinate not in seen:
+            seen.add(coordinate)
+            coordinates.append(coordinate)
+    if len(coordinates) > MAX_DRAIN:
+        errors.append(f"한 요청은 최대 {MAX_DRAIN}개 원문만 해석할 수 있습니다.")
+        coordinates = coordinates[:MAX_DRAIN]
+    return coordinates, errors
+
+
+def _queue_content_interpretation(raw_requests) -> dict:
+    """Persist only explicitly named current source rows; never trust client-supplied prose."""
+    from dashboard.desk_interpretation import capture_content, initialize_archive
+    desk_data = _desk_data_module()
+
+    coordinates, errors = _content_request_coordinates(raw_requests)
+    if not coordinates:
+        return {
+            "available": False,
+            "items": [],
+            "queued": 0,
+            "errors": errors,
+            "reason": errors[0],
+        }
+    markets = desk_data.markets_payload(_reader())
+    source_rows = {
+        (kind, _content_request_key(row)): row
+        for kind, rows in (
+            ("news", markets.get("news") or []),
+            ("people", (markets.get("public_figures") or {}).get("rows") or []),
+        )
+        for row in rows
+        if isinstance(row, dict)
+    }
+    candidates = []
+    for coordinate in coordinates:
+        row = source_rows.get(coordinate)
+        if row is None:
+            errors.append(
+                f"요청한 {coordinate[0]} 원문이 현재 수집본에 없습니다: {coordinate[1]}"[:500]
+            )
         else:
-            errors.append(f"{name}: {result['detail']}")
-    with _LLM_STATE_LOCK:
-        _LLM_STATE["last_finished_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            candidates.append((coordinate[0], row))
+    if not candidates:
+        return {
+            "available": False,
+            "items": [],
+            "queued": 0,
+            "errors": errors,
+            "reason": errors[0] if errors else "요청한 원문을 현재 수집본에서 찾지 못했습니다.",
+        }
+    path = _interpretation_db_path()
+    initialize_archive(path)
+    items = []
+    for kind, row in candidates:
+        try:
+            snapshot = desk_data.briefing_content_snapshot(kind, row)
+            items.append({
+                **capture_content(path, snapshot),
+                "kind": kind,
+                "source_key": _content_request_key(row),
+            })
+        except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+            errors.append(
+                f"원문 저장 실패 — {kind}:{_content_request_key(row)}: "
+                f"{type(exc).__name__}: {exc}"[:500]
+            )
     return {
-        "processed": processed,
+        "available": bool(items),
+        "items": items,
+        "queued": len(items),
         "errors": errors,
-        "details": {"full_cycle": full_cycle, "producers": json.loads(json.dumps(_LLM_STATE["producers"]))},
+        "reason": None if items else errors[0] if errors else "원문 저장에 실패했습니다.",
     }
 
 
-def _run_llm_cycle_guarded() -> dict:
+def _content_interpretation_cycle() -> dict:
+    """Run the explicit source-content interpreter once; never score trades or management."""
+    import datetime as _dt
+
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["last_started_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+
+    started = time.monotonic()
+    cmd = [
+        _python_bin(windowed=False),
+        str(_CONTENT_LLM_SCRIPT),
+        "--content-only",
+        "--content-store",
+        str(_interpretation_db_path()),
+    ]
+    try:
+        if _IS_WINDOWS:
+            proc = _win_helpers().run_hidden(
+                cmd, cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=600.0,
+            )
+        else:
+            proc = subprocess.run(
+                cmd, cwd=str(PROJECT_ROOT), capture_output=True, text=True, timeout=600.0,
+            )
+        lines = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+        result = {
+            "ok": proc.returncode == 0,
+            "code": int(proc.returncode),
+            "detail": lines[-1][:500] if lines else "completed without output",
+            "elapsed_seconds": round(time.monotonic() - started, 2),
+        }
+    except Exception as exc:
+        result = {
+            "ok": False,
+            "code": None,
+            "detail": f"{type(exc).__name__}: {exc}"[:500],
+            "elapsed_seconds": round(time.monotonic() - started, 2),
+        }
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["producers"] = {"source_content": result}
+    errors = [] if result["ok"] else [f"source_content: {result['detail']}"]
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["last_finished_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
+    return {
+        "processed": 1 if result["ok"] else 0,
+        "errors": errors,
+        "details": {"explicit_request": True, "producers": {"source_content": dict(result)}},
+    }
+
+
+def _run_content_interpretation_guarded() -> dict:
     import datetime as _dt
 
     try:
-        return _run_receipted_lane("llm-scheduler")
+        return _content_interpretation_cycle()
     finally:
         with _LLM_STATE_LOCK:
             _LLM_STATE["running"] = False
             _LLM_STATE["last_finished_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat()
 
 
-def _trigger_llm_cycle() -> bool:
+def _claim_content_interpretation() -> bool:
     with _LLM_STATE_LOCK:
         if _LLM_STATE["running"]:
             return False
         _LLM_STATE["running"] = True
-    threading.Thread(
-        target=_run_llm_cycle_guarded,
-        daemon=True,
-        name="ollama-advisory-cycle",
-    ).start()
     return True
 
 
-def _llm_scheduler_loop(*, once: bool = False) -> dict | None:
-    if once:
-        return _llm_cycle()
-    time.sleep(3.0)
-    while True:
-        _trigger_llm_cycle()
-        from scripts.ops import desk_jobs
+def _release_content_interpretation() -> None:
+    with _LLM_STATE_LOCK:
+        _LLM_STATE["running"] = False
 
-        time.sleep(desk_jobs.seconds_until_next_slot("llm-scheduler"))
+
+def _launch_content_interpretation() -> None:
+    try:
+        threading.Thread(
+            target=_run_content_interpretation_guarded,
+            daemon=True,
+            name="ollama-content-request",
+        ).start()
+    except Exception:
+        _release_content_interpretation()
+        raise
+
+
+def _request_content_interpretation(raw_requests) -> dict:
+    """Reserve the one-shot worker atomically before any evidence is persisted."""
+    if not _claim_content_interpretation():
+        return {
+            "available": False,
+            "busy": True,
+            "items": [],
+            "queued": 0,
+            "errors": [],
+            "reason": "다른 원문 해석 요청을 처리 중입니다. 완료 후 다시 요청해 주십시오.",
+            "started": False,
+        }
+    try:
+        connection = _llm_status(probe=True).get("connection") or {}
+        with _LLM_STATE_LOCK:
+            _LLM_STATE["connection"] = connection
+        if not connection.get("ready"):
+            reason = str(connection.get("reason") or "Ollama 연결을 확인하지 못했습니다.")[:500]
+            _release_content_interpretation()
+            return {
+                "available": False,
+                "busy": False,
+                "items": [],
+                "queued": 0,
+                "errors": [f"ollama: {reason}"],
+                "reason": f"Ollama 연결 실패 — {reason}",
+                "started": False,
+            }
+        queued = _queue_content_interpretation(raw_requests)
+        if not queued["available"]:
+            _release_content_interpretation()
+            return {**queued, "busy": False, "started": False}
+        _launch_content_interpretation()
+        return {**queued, "busy": False, "started": True}
+    except Exception:
+        _release_content_interpretation()
+        raise
 
 
 def _unavailable(key: str) -> dict:
@@ -1216,41 +1227,6 @@ def _briefing() -> dict:
         else []
     )
 
-    # AI 데스크 해석 — 로컬 LLM(ollama_desk_brief) 관측 해석 store 인용(봇 매매 미사용, caveats
-    # 라벨 필수 — 대시보드 이식 인벤토리의 desk_brief 항목). 미생성이면 blank_reason 정직 표기.
-    ai = None
-    try:
-        from dashboard.crypto_reader import _build_desk_brief
-        raw_brief = _cached("desk_brief", _build_desk_brief)
-        # 캐시가 실패를 삼킨 경우(None) 사유를 blank_reason 으로 승격 — AI 카드가 사유 없이
-        # 통째로 소실되지 않게 한다 (grok T2 S2).
-        brief = raw_brief or {"blank_reason": _cache_reason("desk_brief") or "브리핑 스토어 읽기 실패(사유 미기록)"}
-        if brief.get("market_thesis") or brief.get("blank_reason"):
-            ai = {
-                "schema": brief.get("schema"),
-                "thesis": brief.get("market_thesis"),
-                "crypto_state": brief.get("crypto_state"),
-                "structure_read": brief.get("structure_read"),
-                "tactical_plan": brief.get("tactical_plan"),
-                "catalyst_watch": brief.get("catalyst_watch"),
-                "risk_watch": brief.get("risk_watch"),
-                "us_impact": brief.get("us_impact_on_crypto"),
-                "event_watch": brief.get("event_watch"),
-                "caveats": brief.get("caveats"),
-                "evidence_ids": brief.get("evidence_ids") or [],
-                "input_digest": brief.get("input_digest"),
-                "evidence_as_of": brief.get("evidence_as_of"),
-                "age_seconds": brief.get("age_seconds"),
-                "evidence_age_seconds": brief.get("evidence_age_seconds"),
-                "stale": brief.get("stale"),
-                "last_error": brief.get("last_error"),
-                "model": brief.get("model"),
-                "generated_at": brief.get("generated_at_utc"),
-                "blank_reason": brief.get("blank_reason"),
-            }
-    except Exception:
-        ai = None
-
     # 데스크 서사(시장·크립토·BTC 시나리오 — 헤지펀드 브리프의 메인 본문)
     desk_view = None
     try:
@@ -1285,8 +1261,6 @@ def _briefing() -> dict:
         "today_exit_count": today.get("count"),
         "costs": costs,
         "funnel": funnel,
-        "ai": ai,
-        "llm": _llm_status(probe=False),
         "producer_status": {
             "macro_releases": _lane_freshness("macro-releases"),
             "public_figures": _lane_freshness("public-figures"),
@@ -1823,22 +1797,9 @@ class DeskHandler(BaseHTTPRequestHandler):
         # "진짜 데스크"임을 확인한다(타 프로세스 점유 시 스푸핑 창 방지).
         self.send_header("X-Crypto-Desk-Server", "1")
 
-    def _json(self, code: int, payload: dict, phases=None, *, captured: bool = False) -> None:
-        """응답 1건. ``phases`` 를 주면 **응답 만들기 이후 구간까지** 계측된다.
-
-        ``captured=True`` = 이 payload 는 리프레셔가 조립할 때 이미 아카이브를 거쳤다
-        (``_prerender_capture``). 서빙할 때마다 같은 payload 를 다시 기록하면 증거가 늘지
-        않으면서 요청 경로에 1 MB sqlite 쓰기만 되돌아온다 — D3 가 없앤 바로 그 비용이다.
-
-        D2 2차(2026-09-14): 이 세 단계가 계측 밖이었다 — 아카이브 기록(``_capture_desk_response``
-        는 200 GET 마다 payload 전량을 sqlite 에 쓰고 되읽는다), 직렬화, 소켓 쓰기. 관찰 응답이
-        292 KB~1.17 MB 이고 데스크가 LOW I/O 라 이 구간이 요청 시간의 대부분일 수 있는데, 구
-        계측은 ``self._json`` 을 부르기 **전에** total 을 끊어서 그 사실을 볼 수 없었다.
-        """
+    def _json(self, code: int, payload: dict, phases=None) -> None:
+        """응답 1건. 일반 GET은 직렬화·전송만 하며 LLM 원장에 기록하지 않는다."""
         phase = _desk_data_module().observe_phase
-        if code == 200 and self.command == "GET" and not captured:
-            payload = phase(phases, "archive_capture",
-                            lambda: _capture_desk_response(self.path, payload))
         # D2(2026-09-14): 구분자 공백을 뺀다 — 같은 JSON, 실측 10.4 % 작은 바디
         # (관찰 core 326,147 B → 292,071 B). 데스크 응답은 짧은 키·숫자가 대부분이라
         # 공백 두 칸이 응답의 10 분의 1이었다. 소비자(JSON 파서)는 영향받지 않는다.
@@ -1964,16 +1925,6 @@ class DeskHandler(BaseHTTPRequestHandler):
         if self.path == "/api/briefing":
             self._json(200, _briefing())
             return
-        if self.path == "/api/llm/status":
-            self._json(200, _llm_status(probe=True))
-            return
-        if self.path == "/api/llm/reviews":
-            # LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교) — 구 :9102 전용 표면의 이관처.
-            # 생산자는 이 프로세스의 LLM 사이클이 이미 돌린다(_LLM_PRODUCERS).
-            import desk_data
-            payload = _cached("llm_reviews_panel", desk_data.llm_review_panel)
-            self._json(200, payload or _unavailable("llm_reviews_panel"))
-            return
         if self.path.startswith("/api/context"):
             # LLM 컨텍스트 단일 표면 — "지금 상태 + 최근 판정 + 그 근거"를 스키마 버전·토큰
             # 예산과 함께 한 번에 준다(§2-D L1). 읽기 전용이고 조립 SSOT 는 desk_data.llm_context
@@ -2028,16 +1979,14 @@ class DeskHandler(BaseHTTPRequestHandler):
                              "history_asset": asset,
                              "history_meta": {key: value for key, value in history.items() if key != "history"}})
             return
-        if self.path.startswith("/api/observe/ai"):
-            # AI 방향성 판독 — 리프레셔가 미리 만들어 둔 판을 **읽기만** 한다. 생성(로컬 ollama,
-            # 최대 90 s)은 백그라운드에서만 일어난다(대표님 2026-09-14: "캐시 쌓아두고 그냥
-            # 화면에 띄우면 되지 않나").
+        if self.path.startswith("/api/observe/summary"):
+            # 방향 엔진이 이미 산출한 판정과 근거를 한국어로 정렬해 읽기만 한다.
             import desk_data
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             symbol = (query.get("symbol") or ["BTCUSDT"])[0].upper()
             resolved = symbol if symbol in desk_data.SYMBOLS else "BTCUSDT"
-            key = _observe_ai_key(resolved)
-            payload, age = _prerender_or_build(key, lambda: _build_observe_ai(resolved))
+            key = _observe_summary_key(resolved)
+            payload, age = _prerender_or_build(key, lambda: _build_observe_summary(resolved))
             if payload is None:
                 self._json(200, _warming(key, {"symbol": resolved}))
                 return
@@ -2065,12 +2014,9 @@ class DeskHandler(BaseHTTPRequestHandler):
                 deep, deep_age = _prerender_or_build(
                     deep_key, lambda: _build_observe_deep(resolved))
                 if deep is None:
-                    # warming 은 이 화면의 증거가 아니다 — 아카이브하지 않는다(요청 경로 쓰기 0).
-                    self._json(200, _warming(deep_key,
-                                             {"symbol": resolved, "sections": "deep"}),
-                               captured=True)
+                    self._json(200, _warming(deep_key, {"symbol": resolved, "sections": "deep"}))
                     return
-                self._json(200, {**deep, "cache_age_s": deep_age}, captured=True)
+                self._json(200, {**deep, "cache_age_s": deep_age})
                 return
             core_key = _observe_core_key(resolved, tf)
             core, core_age = _prerender_or_build(
@@ -2080,16 +2026,14 @@ class DeskHandler(BaseHTTPRequestHandler):
                     # 고정 집합(첫 화면 TF) 밖이다. 다음 바퀴 대상으로 등록하고 깨운다 —
                     # 등록하지 않으면 TF 를 바꾼 화면이 영영 warming 이다.
                     _prerender_demand(core_key, "observe_core", (resolved, tf))
-                self._json(200, _warming(core_key, {"symbol": resolved, "sections": sections}),
-                           captured=True)
+                self._json(200, _warming(core_key, {"symbol": resolved, "sections": sections}))
                 return
             if tf != _REFRESH_DEFAULT_TF:
                 _prerender_demand(core_key, "observe_core", (resolved, tf), wake=False)
             if sections == "core":
-                self._json(200, {**core, "cache_age_s": core_age}, captured=True)
+                self._json(200, {**core, "cache_age_s": core_age})
                 return
-            # ``all`` = 캐시된 두 판의 **조합만** 한다(재계산 0). 증거 좌표는 core·deep 각자의
-            # 것이라 여기서 떼어내고, 합친 판은 종전대로 ``_json`` 이 자기 scope 로 기록한다.
+            # ``all`` = 캐시된 두 판의 **조합만** 한다(재계산·저장 0).
             deep_key = _observe_deep_key(resolved)
             deep_fail = None
             try:
@@ -2097,13 +2041,10 @@ class DeskHandler(BaseHTTPRequestHandler):
                     deep_key, lambda: _build_observe_deep(resolved))
             except Exception as exc:  # noqa: BLE001 — 분석 판 실패가 가격·구조·방향을 지우지 않는다
                 deep, deep_age, deep_fail = None, None, f"{type(exc).__name__}: {exc}"
-            evidence_keys = ("desk_evidence", "desk_interpretation")
-            merged = {k: v for k, v in core.items() if k not in evidence_keys}
+            merged = dict(core)
             if deep is not None:
                 merged.update({k: v for k, v in deep.items()
-                               if k not in evidence_keys
-                               and k not in ("symbol", "sections", "cache_age_s",
-                                             "deep_cache_age_s")})
+                               if k not in ("symbol", "sections", "cache_age_s", "deep_cache_age_s")})
             merged["sections"] = "all"
             merged["deep_cache_age_s"] = None if deep is None else deep.get("deep_cache_age_s")
             merged["deep_reason"] = None if deep is not None else (
@@ -2395,9 +2336,10 @@ class DeskHandler(BaseHTTPRequestHandler):
             if self.path == "/api/bundle_draft":
                 self._json(200, _save_bundle_draft(str(payload.get("text", ""))))
                 return
-            if self.path == "/api/llm/refresh":
-                started = _trigger_llm_cycle()
-                self._json(202 if started else 200, {"ok": True, "started": started})
+            if self.path == "/api/llm/interpret-content":
+                result = _request_content_interpretation(payload.get("items"))
+                code = 202 if result["started"] else 409
+                self._json(code, {**result, "ok": result["started"]})
                 return
             if self.path == "/api/bundle_generate":
                 # 초안 → 번들 생성(로컬 LLM·3겹 fail-closed 검증) — R④ 2026-08-04
@@ -2533,8 +2475,8 @@ def _warm(label: str, producer) -> str:
 # ────────────────────────────────────────────────────────────────────────────────
 # D3(2026-09-14) 단일 백그라운드 리프레셔 — 첫 화면 응답을 **미리 만들어 둔다**
 #
-# 대표님 지시: "LLM 해석은 30분마다 하는 건데 그거 캐시 쌓아두고 그냥 화면에 띄우면 되지
-# 않나. 화면은 데이터 불러오게만 하면 된다."
+# 화면은 저장된 수치와 판정을 읽고, 조립은 요청 핸들러 밖에서 끝낸다. LLM은 이 리프레셔와
+# 무관하며 뉴스·공개발언 해석을 명시 요청했을 때만 별도 프로세스로 실행한다.
 #
 # 실측(2026-09-14): ``/api/observe`` 는 캐시가 있으면 0.1~0.2 s, 없으면(부팅·TTL 만료)
 # **요청 경로에서 직접 조립**해 14~90 s 가 걸렸고, shell 의 20 s 클라이언트 타임아웃을 넘겨
@@ -2547,9 +2489,6 @@ def _warm(label: str, producer) -> str:
 #: key → (publish 시각(monotonic), payload)
 _PRERENDER: dict = {}
 _PRERENDER_LOCK = threading.RLock()
-#: publish 된 key 중 **화면이 실제로 받아간** 것. 증거 아카이브를 이 표에 맞춰 기록한다 —
-#: 5심볼을 매 바퀴 아카이브하면 관찰 1행 ≈ 1 MB 라 쓰기가 5배가 된다(D2 실측).
-_PRERENDER_SERVED: dict = {}
 #: 고정 첫 화면 집합 밖의 요청(TF 전환·token_budget 지정 등). key → (요청 시각, kind, args).
 #: 이게 없으면 TF 를 바꾼 화면이 영원히 warming 이다.
 _REFRESH_EXTRA: dict = {}
@@ -2558,9 +2497,8 @@ _REFRESH_EXTRA_TTL_S = 600.0
 _REFRESH_IDLE_SECONDS = 30.0
 #: 첫 화면이 쓰는 TF. 이 TF 만 고정 집합이고 나머지는 수요 등록으로 따라온다.
 _REFRESH_DEFAULT_TF = "15m"
-#: AI 판독 재생성 최소 간격. ``direction_ai`` 자체가 입력 digest 로 잠겨 있어 같은 증거면
-#: 모델을 다시 태우지 않지만, digest 계산(panel+extras)만도 심볼당 초 단위다.
-_REFRESH_AI_MIN_INTERVAL_S = 300.0
+#: 근거 요약 재생성 최소 간격. 입력 해시가 같아도 화면용 조립 비용을 반복하지 않는다.
+_REFRESH_SUMMARY_MIN_INTERVAL_S = 300.0
 _REFRESH_WAKE = threading.Event()
 _REFRESHER: threading.Thread | None = None
 _REFRESH_STATE: dict = {"cycles": 0, "last_cycle_seconds": None}
@@ -2575,8 +2513,8 @@ def _observe_deep_key(symbol: str) -> str:
     return f"observe:deep:{symbol}"
 
 
-def _observe_ai_key(symbol: str) -> str:
-    return f"observe:ai:{symbol}"
+def _observe_summary_key(symbol: str) -> str:
+    return f"observe:summary:{symbol}"
 
 
 def _context_key(raw_budget) -> str:
@@ -2594,7 +2532,6 @@ def _prerender_get(key: str):
         hit = _PRERENDER.get(key)
         if hit is None:
             return None, None
-        _PRERENDER_SERVED[key] = True
         return hit[1], round(time.monotonic() - hit[0], 1)
 
 
@@ -2611,27 +2548,11 @@ def _prerender_demand(key: str, kind: str, args: tuple, *, wake: bool = True) ->
         _REFRESH_WAKE.set()
 
 
-def _prerender_capture(path: str, key: str, payload: dict) -> dict:
-    """증거 아카이브 기록을 **응답 경로 밖**에서 한다 — 단, 화면이 받아가는 판만.
-
-    D2 실측: ``ollama_desk_brief.sqlite3`` 의 관찰 행은 평균 1.05 MB 다. 리프레셔가 5심볼을
-    매 바퀴 기록하면 쓰기가 5배가 되므로, 직전 바퀴 이후 **실제로 서빙된 key** 만 기록한다.
-    기록하지 않은 판은 직전 head 의 id 를 빌리지 않고 사유를 말한다(``capture_skipped``) —
-    해석 **본문**은 그 스코프의 직전 ready 결과를 ``reused_from_evidence_id`` 라벨과 함께
-    그대로 싣는다(대표님 2026-09-14: "30분마다 나오는 해석은 캐시해서 그냥 띄워라").
-    """
-    with _PRERENDER_LOCK:
-        served = bool(_PRERENDER_SERVED.pop(key, False))
-    if not served:
-        return _capture_desk_response(path, payload, skip_reason=(
-            f"prerender_not_requested:{key} — 리프레셔가 미리 만든 판이고 직전 바퀴 이후 "
-            "화면이 받아간 적이 없어 아카이브하지 않았습니다."))
-    return _capture_desk_response(path, payload)
-
-
 def _warming(key: str, extra: dict) -> dict:
     """아직 publish 되지 않은 key 의 즉답. **200 + 사유**지 빈 화면이 아니다."""
-    cycles = _REFRESH_STATE.get("cycles") or 0
+    cycles = _REFRESH_STATE.get("cycles")
+    if cycles is None:
+        cycles = 0
     return {"available": False, "warming": True, "cache_age_s": None,
             "reason": f"데스크 리프레셔가 이 판을 아직 만들지 않았습니다({key}) — "
                       f"완료한 바퀴 {cycles}회, 다음 바퀴에 채워집니다.",
@@ -2690,9 +2611,6 @@ def _build_observe_core(symbol: str, tf: str) -> dict:
             lambda: desk_data.depth_ladder_payload(payload["symbol"]))
     except Exception as exc:  # noqa: BLE001
         payload["depth_ladder"] = {"available": False, "reason": f"{type(exc).__name__}: {exc}"}
-    payload = _prerender_capture(
-        f"/api/observe?symbol={payload['symbol']}&tf={tf}&sections=core",
-        _observe_core_key(payload["symbol"], tf), payload)
     elapsed = time.monotonic() - started
     if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
         _append_boot_log(
@@ -2715,8 +2633,6 @@ def _build_observe_deep(symbol: str) -> dict:
     payload = {"symbol": symbol, "sections": "deep",
                "deep_cache_age_s": desk_data.cache_age_s(f"observe-deep:v1:{symbol}"),
                **deep}
-    payload = _prerender_capture(f"/api/observe?symbol={symbol}&sections=deep",
-                                 _observe_deep_key(symbol), payload)
     elapsed = time.monotonic() - started
     if elapsed >= _OBSERVE_SLOW_LOG_SECONDS:
         _append_boot_log(f"refresh observe {symbol} sections=deep total={round(elapsed, 2)}s — "
@@ -2724,19 +2640,19 @@ def _build_observe_deep(symbol: str) -> dict:
     return payload
 
 
-def _build_observe_ai(symbol: str) -> dict:
-    """``/api/observe/ai`` 조립 — 저장된 판독 우선.
-
-    ``direction_ai`` 는 입력 digest 로 durable store(``direction_ai`` 테이블)를 먼저 뒤지고,
-    같은 증거면 모델을 **다시 태우지 않는다**. 증거가 바뀐 경우에만 로컬 ollama 를 부르는데,
-    그 호출은 이제 요청 경로가 아니라 이 백그라운드 스레드에서 일어난다.
-    """
+def _build_observe_summary(symbol: str) -> dict:
+    """``/api/observe/summary`` — 미리 만든 core 판의 근거를 재계산 없이 설명한다."""
     import desk_data
 
-    panel = desk_data.direction_panel(symbol)
-    # ``direction_ai`` 가 extras 에서 읽는 것은 ``direction`` 과 ``plan`` 둘뿐이라 deep 을 끈다.
-    extras = desk_data.observe_extras(symbol, _reader(), _REFRESH_DEFAULT_TF, False)
-    return desk_data.direction_ai(symbol, panel, extras)
+    core, _age = _prerender_get(_observe_core_key(symbol, _REFRESH_DEFAULT_TF))
+    if core is None:
+        return {
+            "available": False,
+            "reason": "관찰 core 판이 아직 없어 근거 요약을 만들지 않았습니다.",
+        }
+    panel = core.get("direction_panel") if isinstance(core.get("direction_panel"), dict) else {}
+    direction = core.get("direction") if isinstance(core.get("direction"), dict) else {}
+    return desk_data.direction_summary(symbol, panel, {"direction": direction})
 
 
 def _build_context(raw_budget) -> dict:
@@ -2799,14 +2715,14 @@ def _build_status(*, peek: bool = False) -> dict:
     }
 
 
-def _refresh_observe_ai(symbol: str) -> None:
-    """AI 판독 한 심볼. 최근 판이 충분히 젊으면 건너뛴다(바퀴가 LLM 에 끌려가지 않게)."""
-    key = _observe_ai_key(symbol)
+def _refresh_observe_summary(symbol: str) -> None:
+    """결정론적 근거 요약 한 심볼. 최근 판이 충분히 젊으면 건너뛴다."""
+    key = _observe_summary_key(symbol)
     with _PRERENDER_LOCK:
         hit = _PRERENDER.get(key)
-    if hit is not None and time.monotonic() - hit[0] < _REFRESH_AI_MIN_INTERVAL_S:
+    if hit is not None and time.monotonic() - hit[0] < _REFRESH_SUMMARY_MIN_INTERVAL_S:
         return
-    _prerender_publish(key, _build_observe_ai(symbol))
+    _prerender_publish(key, _build_observe_summary(symbol))
 
 
 def _refresh_extras() -> list[str]:
@@ -2833,7 +2749,7 @@ def _refresh_extras() -> list[str]:
 
 
 def _refresh_cycle(desk_data) -> list[str]:
-    """한 바퀴: 상태 → 심볼별(core → deep → ai) → 문맥 → 자동매매 페이지 read model."""
+    """한 바퀴: 상태 → 심볼별(core → deep → summary) → 자동매매 read model."""
     stages = [_warm("reader", _reader),
               _warm("status", lambda: _prerender_publish(_STATUS_KEY, _build_status()))]
     for index, symbol in enumerate(desk_data.SYMBOLS):
@@ -2845,11 +2761,9 @@ def _refresh_cycle(desk_data) -> list[str]:
             _build_observe_core(s, _REFRESH_DEFAULT_TF))))
         stages.append(_warm(f"deep:{symbol}", lambda s=symbol: _prerender_publish(
             _observe_deep_key(s), _build_observe_deep(s))))
-        stages.append(_warm(f"ai:{symbol}", lambda s=symbol: _refresh_observe_ai(s)))
+        stages.append(_warm(f"summary:{symbol}", lambda s=symbol: _refresh_observe_summary(s)))
         # 상태 칩(KILL·포지션)이 한 바퀴(수십 초) 동안 늙지 않게 심볼마다 다시 만든다.
         stages.append(_warm("status", lambda: _prerender_publish(_STATUS_KEY, _build_status())))
-    stages.append(_warm("context", lambda: _prerender_publish(
-        _context_key(None), _build_context(None))))
     # 자동매매 페이지(/api/trade)의 read model — D2 부팅 예열이 데우던 그대로. 이 경로는 응답을
     # 미리 만들지 않고 섹션 캐시만 채운다(핸들러가 이미 캐시 조회다).
     for key, producer in (
@@ -2905,7 +2819,7 @@ def start_refresher() -> threading.Thread:
     """
     global _REFRESHER
 
-    _append_boot_log("desk refresher started (observe core/deep/ai · context · status)")
+    _append_boot_log("desk refresher started (observe core/deep/summary · context · status)")
     _REFRESHER = threading.Thread(target=_refresher_loop, daemon=True, name="desk-refresher")
     _REFRESHER.start()
     return _REFRESHER
@@ -2919,16 +2833,9 @@ def serve() -> None:
     # The socket is bound and listening as soon as the server object exists, so the launcher's
     # ``--ensure`` probe answers immediately while this fills the response caches behind it.
     start_refresher()
-    from dashboard.desk_interpretation import initialize_archive
-
-    try:
-        initialize_archive(_interpretation_db_path())
-    except (OSError, sqlite3.Error):
-        logging.getLogger(__name__).exception("Desk evidence archive unavailable; data responses remain available")
     state = _NotifierState()
     threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
     threading.Thread(target=_direction_recorder_loop, daemon=True, name="direction-recorder").start()
-    threading.Thread(target=_llm_scheduler_loop, daemon=True, name="llm-scheduler").start()
     threading.Thread(
         target=_hyperliquid_collector_loop,
         daemon=True,

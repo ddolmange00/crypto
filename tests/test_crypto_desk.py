@@ -12,6 +12,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -30,7 +31,7 @@ import scripts.ops.crypto_desk as desk
 def isolated_interpretation_store(monkeypatch, tmp_path):
     from dashboard.desk_interpretation import initialize_archive
 
-    path = tmp_path / "ollama_desk_brief.sqlite3"
+    path = tmp_path / "ollama_content_interpretation.sqlite3"
     initialize_archive(path)
     monkeypatch.setattr(desk, "_interpretation_db_path", lambda: path)
 
@@ -251,10 +252,11 @@ def _bundle_generator(tmp_path, monkeypatch, document):
 
     sys.path.insert(0, "scripts/ops")
     import desk_data
+    from scripts.llm import ollama_client
 
     monkeypatch.setattr(desk_data, "_BUNDLES_DIR", tmp_path / "bundles")
     monkeypatch.setattr(
-        desk_data, "_ollama_generate_json", lambda *args, **kwargs: dict(document)
+        ollama_client, "generate_json", lambda *args, **kwargs: dict(document)
     )
     desk_data._CACHE.pop("arsenal_specs", None)
     return desk_data
@@ -345,7 +347,6 @@ def test_desk_bundle_generation_rebuilds_a_construction_bound_override(
     assert "fvg_entry_trigger_wait_seconds" in specs["L1_fvg_reclaim_day"]["parameters"]
     assert specs["L1_fvg_reclaim_day"]["construction_bound"] == [
         "fvg_entry_trigger_wait_seconds",
-        "fvg_ladder_add_wait_seconds",
     ]
 
 
@@ -548,120 +549,104 @@ def test_the_strategy_card_renders_the_holdout_label():
     assert "sp.learning_state" in ui
 
 
-# ══ LLM 복기 패널 이관 (U-i — 구 :9102 전용 표면의 마지막 두 면) ═══════════════════
-#   잠그는 계약 3가지: ①두 store 를 리더 함수 재사용으로 읽는다(SQL 복제 0) ②표본 0을 조용한
-#   빈칸으로 두지 않고 사유를 싣는다 ③데스크 UI 가 실제로 그 키들을 읽는다(생산자만 만들고
-#   끝내지 않는다 — §3-O).
+# ══ LLM 역할 분리 — 상시 복기 제거, 명시 콘텐츠 해석만 허용 ════════════════════════
 
 
-def _seed_llm_review_stores(tmp_path, monkeypatch):
-    import sqlite3 as _sqlite3
-
-    reviews = tmp_path / "ollama_reviews.sqlite3"
-    con = _sqlite3.connect(str(reviews))
-    con.execute(
-        "CREATE TABLE ollama_reviews (position_id TEXT PRIMARY KEY, symbol TEXT, side TEXT, "
-        "engine TEXT, regime TEXT, net_r REAL, verdict TEXT, regret_kind TEXT, "
-        "signal_quality_score REAL, exit_timing_score REAL, note TEXT, model TEXT, "
-        "closed_at TEXT, reviewed_at TEXT)"
-    )
-    con.executemany(
-        "INSERT INTO ollama_reviews VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [
-            ("p0", "BTCUSDT", "long", "A5", "trend", 0.6, "ok", None, 80.0, 30.0,
-             "추세 살아있는데 조기청산", "m", None, "2026-08-16T01:00:00+00:00"),
-            ("p1", "ETHUSDT", "short", "A5", "trend", -0.4, "ok", None, 70.0, 20.0,
-             "역추세", "m", None, "2026-08-16T02:00:00+00:00"),
-        ],
-    )
-    con.commit()
-    con.close()
-
-    shadow = tmp_path / "ollama_manage_shadow.sqlite3"
-    con = _sqlite3.connect(str(shadow))
-    con.execute(
-        "CREATE TABLE manage_shadow (decision_id TEXT PRIMARY KEY, position_id TEXT, symbol TEXT, "
-        "side TEXT, engine TEXT, regime TEXT, situation TEXT, bot_action TEXT, llm_action TEXT, "
-        "confidence REAL, agrees INTEGER, clamp_source TEXT, favorable_r REAL, rationale TEXT, "
-        "model TEXT, observed_at TEXT, reviewed_at TEXT)"
-    )
-    con.executemany(
-        "INSERT INTO manage_shadow VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [
-            ("d1", "pos:1", "BTCUSDT", "long", "A5", "trend", "trend_alive", "hold", "hold",
-             0.8, 1, "LLM_CLAMPED", 0.4, "추세 홀드", "m", None, "2026-08-16T01:00:00+00:00"),
-            ("d2", "pos:2", "SOLUSDT", "short", "A6", "trend", "signal_decay", "partial_exit",
-             "add_partial", 0.5, 0, "DETERMINISTIC_FALLBACK", 0.1, "불타기 제안", "m", None,
-             "2026-08-16T02:00:00+00:00"),
-        ],
-    )
-    con.commit()
-    con.close()
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(reviews))
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(shadow))
-
-
-def test_llm_review_panel_projects_both_retired_surfaces(tmp_path, monkeypatch):
-    desk_data = _desk_data()
-    _seed_llm_review_stores(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        desk_data,
-        "desk_lane_freshness",
-        lambda lane: {
-            "last_produced_kst": "2026-09-08T15:00:00+09:00",
-            "age_min": 12.5,
-            "producer": "thread",
-        },
-    )
-    desk_data._CACHE.pop("llm_reviews", None)
-    desk_data._CACHE.pop("llm_manage_shadow", None)
-
-    panel = desk_data.llm_review_panel()
-
-    assert panel["available"] is True
-    assert panel["last_produced_kst"] == "2026-09-08T15:00:00+09:00"
-    assert panel["age_min"] == 12.5 and panel["producer"] == "thread"
-    reviews = panel["reviews"]
-    assert reviews["count"] == 2 and reviews["blank_reason"] is None
-    a5 = next(a for a in reviews["by_strategy"] if a["signal"] == "A5")
-    assert a5["n"] == 2 and a5["avg_signal_quality"] == 75.0
-    assert reviews["recent"][0]["symbol"] == "ETHUSDT"      # 최신 먼저
-    shadow = panel["manage_shadow"]
-    assert shadow["total"] == 2 and shadow["agree_pct"] == 50.0
-    assert shadow["clamp_blocked"] == 1                     # 안전 clamp 가 막은 제안
-    assert shadow["blank_reason"] is None
-
-
-def test_llm_review_panel_names_the_blank_instead_of_hiding_it(tmp_path, monkeypatch):
-    """표본 0은 '카드 없음'이 아니라 **왜 비었는지**로 나온다(§3-O⑤ 숨김 금지)."""
-    desk_data = _desk_data()
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_REVIEWS_DB", str(tmp_path / "absent_reviews.sqlite3"))
-    monkeypatch.setenv("CRYPTO_V3_OLLAMA_SHADOW_DB", str(tmp_path / "absent_shadow.sqlite3"))
-    desk_data._CACHE.pop("llm_reviews", None)
-    desk_data._CACHE.pop("llm_manage_shadow", None)
-
-    panel = desk_data.llm_review_panel()
-
-    assert panel["reviews"]["count"] == 0
-    assert panel["reviews"]["blank_reason"]
-    assert panel["manage_shadow"]["total"] == 0
-    assert panel["manage_shadow"]["blank_reason"]
-    assert panel["manage_shadow"]["agree_pct"] is None      # 0/0 을 0% 로 위장하지 않는다
-
-
-def test_the_desk_serves_and_renders_the_llm_review_panel(desk_server):
-    """엔드포인트 + 소비자 배선 — 구 :9102 만 갖고 있던 두 면이 데스크에 실제로 존재한다."""
-    from pathlib import Path
-
-    with urllib.request.urlopen(desk_server + "/api/llm/reviews", timeout=20) as resp:
-        body = json.loads(resp.read())
-    assert set(body) >= {"available", "reviews", "manage_shadow"}
-
+def test_legacy_llm_review_surface_is_not_served_or_rendered(desk_server):
+    for path in ("/api/llm/reviews", "/api/llm/status"):
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(desk_server + path, timeout=20)
+        assert caught.value.code == 404
     ui = _ui_source()
-    assert "/api/llm/reviews" in ui and "loadLlmReviews" in ui
-    for key in ("rv.by_strategy", "rv.blank_reason", "ms.agree_pct", "ms.clamp_blocked",
-                "ms.blank_reason"):
-        assert key in ui, f"UI 가 생산된 키를 읽지 않습니다: {key}"
+    assert "/api/llm/reviews" not in ui
+    assert "loadLlmReviews" not in ui
+    assert "LLM 복기" not in ui
+
+
+def test_explicit_content_interpretation_is_the_only_dashboard_llm_post(
+    desk_server, monkeypatch
+):
+    queued = {
+        "available": True,
+        "items": [{"source_key": "n1", "evidence_id": "ev_" + "a" * 64}],
+        "queued": 1,
+        "errors": [],
+        "reason": None,
+    }
+    seen = []
+    monkeypatch.setattr(
+        desk,
+        "_request_content_interpretation",
+        lambda items: seen.append(items) or {**queued, "busy": False, "started": True},
+    )
+
+    code, body = _post(
+        desk_server,
+        "/api/llm/interpret-content",
+        {"items": [{"kind": "news", "source_key": "n1"}]},
+        {"X-Crypto-Desk": "1"},
+    )
+
+    assert code == 202
+    assert body["started"] is True and body["items"] == queued["items"]
+    assert seen == [[{"kind": "news", "source_key": "n1"}]]
+    ui = _ui_source()
+    assert "/api/llm/interpret-content" in ui
+    assert "/api/llm/status" not in ui
+    assert "선택 원문 해석 요청" in ui
+
+
+def test_content_queue_persists_only_the_exact_server_verified_source(tmp_path, monkeypatch):
+    from dashboard import desk_interpretation as archive
+    desk_data = _desk_data()
+
+    store = tmp_path / archive.STORE_NAME
+    markets = {
+        "news": [
+            {"seq": 1, "title": "첫 뉴스", "source": "Fixture"},
+            {"seq": 2, "title": "선택 뉴스", "source": "Fixture"},
+        ],
+        "public_figures": {"rows": [
+            {"post_id": "p1", "title": "선택하지 않은 발언"},
+        ]},
+    }
+    monkeypatch.setattr(desk, "_interpretation_db_path", lambda: store)
+    monkeypatch.setattr(desk, "_reader", lambda: object())
+    monkeypatch.setattr(desk_data, "markets_payload", lambda _reader: markets)
+
+    result = desk._queue_content_interpretation([
+        {"kind": "news", "source_key": "2"},
+    ])
+
+    assert result["queued"] == 1 and result["items"][0]["source_key"] == "2"
+    saved = archive.read_interpretation(store, result["items"][0]["evidence_id"])
+    assert saved["raw_snapshot"]["title"] == "선택 뉴스"
+    with sqlite3.connect(store) as connection:
+        assert connection.execute("SELECT count(*) FROM desk_evidence").fetchone()[0] == 1
+
+
+def test_content_queue_surfaces_persistence_failure_as_the_reason(tmp_path, monkeypatch):
+    from dashboard import desk_interpretation as archive
+    desk_data = _desk_data()
+
+    monkeypatch.setattr(desk, "_interpretation_db_path", lambda: tmp_path / archive.STORE_NAME)
+    monkeypatch.setattr(desk, "_reader", lambda: object())
+    monkeypatch.setattr(desk_data, "markets_payload", lambda _reader: {
+        "news": [{"seq": 7, "title": "저장 실패 뉴스"}],
+    })
+    monkeypatch.setattr(
+        archive,
+        "capture_content",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("disk busy")),
+    )
+
+    result = desk._queue_content_interpretation([
+        {"kind": "news", "source_key": "7"},
+    ])
+
+    assert result["available"] is False and result["queued"] == 0
+    assert result["reason"].startswith("원문 저장 실패")
+    assert "OperationalError: disk busy" in result["reason"]
 
 
 # ══ 백테스트 페이지 1급화 (U2) — 성적표 비교 · 파라미터 변주 ═══════════════════════
@@ -942,7 +927,7 @@ def test_watch_uses_live_structure_and_atlas_information_order():
     ):
         assert needle in ui
     skeleton = ui[ui.index("function buildWatchSkeleton()"):
-                  ui.index("const watchAiState", ui.index("function buildWatchSkeleton()"))]
+                  ui.index("const watchSummaryState", ui.index("function buildWatchSkeleton()"))]
     assert skeleton.index('id="side-levelmap"') < skeleton.index('id="side-dirpanel"')
     assert skeleton.index('id="side-dirpanel"') < skeleton.index('class="watch-chart-grid"')
     assert skeleton.index('class="watch-chart-grid"') < skeleton.index('class="watch-zone-split"')
@@ -1217,18 +1202,11 @@ def test_manage_decision_mix_reads_the_journal_through_the_blob_index(tmp_path):
     assert mix["by_action"] == [{"code": "partial_exit", "label": "부분 청산", "count": 2}]
 
 
-# ══ LLM 산출 저장 통일 (§2-D L4) — 방향 AI 도 durable + 입력 digest ═════════════
+# ══ 방향 근거 요약 — 엔진 판정을 결정론적으로 한국어 매칭 ════════════════════════
 
 
-def test_direction_ai_output_survives_a_restart_via_the_durable_store(tmp_path, monkeypatch):
-    """메모리 캐시가 사라져도(재시작) 같은 증거면 로컬 LLM 을 다시 태우지 않는다."""
+def test_direction_summary_is_deterministic_and_does_not_create_a_model_store(tmp_path):
     desk_data = _desk_data()
-    monkeypatch.setattr(desk_data, "_DIRECTION_AI_DB", tmp_path / "ollama_direction_ai.sqlite3")
-    with desk_data._CACHE_LOCK:
-        desk_data._CACHE.clear()
-    monkeypatch.setattr(
-        desk_data, "_ollama_generate_json", lambda *a, **k: {"evidence_ids": ["g1"]}
-    )
     panel = {"axes": [], "failures": [], "tally": None}
     extras = {
         "direction": {
@@ -1238,21 +1216,49 @@ def test_direction_ai_output_survives_a_restart_via_the_durable_store(tmp_path, 
         "plan": {},
     }
 
-    first = desk_data.direction_ai("BTCUSDT", panel, extras)
-    assert first["available"] is True
-    assert first.get("from_store") is not True
+    first = desk_data.direction_summary("BTCUSDT", panel, extras)
+    second = desk_data.direction_summary("BTCUSDT", panel, extras)
 
-    def _boom(*_args, **_kwargs):
-        raise AssertionError("durable 산출이 있는데 LLM 을 다시 불렀다")
+    assert first == second
+    assert first["model"] is None
+    assert first["grounding"] == "deterministic_evidence_priority"
+    assert first["selected_evidence_ids"] == ["g1"]
+    assert "롱 우위" in first["text"] and "모멘텀: 1h 상승" in first["text"]
+    assert not (tmp_path / "ollama_direction_ai.sqlite3").exists()
 
-    with desk_data._CACHE_LOCK:
-        desk_data._CACHE.clear()          # 프로세스 재시작과 같은 상태(메모리 캐시 소멸)
-    monkeypatch.setattr(desk_data, "_ollama_generate_json", _boom)
 
-    second = desk_data.direction_ai("BTCUSDT", panel, extras)
-    assert second["from_store"] is True
-    assert second["text"] == first["text"]
-    assert second["input_digest"] == first["input_digest"]
+def test_watch_summary_reuses_the_published_observe_core(monkeypatch):
+    desk_data = _desk_data()
+    monkeypatch.setattr(desk, "_PRERENDER", {})
+    key = desk._observe_core_key("BTCUSDT", desk._REFRESH_DEFAULT_TF)
+    desk._prerender_publish(key, {
+        "direction_panel": {"axes": [], "failures": [], "tally": None},
+        "direction": {
+            "verdict": "판독 보류",
+            "decision": "ABSTAIN",
+            "groups": [{
+                "id": "stored-flow",
+                "label": "저장 체결 수급",
+                "text": "저장된 판정 근거",
+                "contribution": 0.0,
+            }],
+        },
+    })
+    monkeypatch.setattr(
+        desk_data,
+        "direction_panel",
+        lambda *_args: pytest.fail("summary must not recollect direction axes"),
+    )
+    monkeypatch.setattr(
+        desk_data,
+        "observe_extras",
+        lambda *_args, **_kwargs: pytest.fail("summary must not rebuild observe extras"),
+    )
+
+    result = desk._build_observe_summary("BTCUSDT")
+
+    assert result["selected_evidence_ids"] == ["stored-flow"]
+    assert "저장된 판정 근거" in result["text"]
 
 
 # ══ KST 일·전략 롤업 (§2-D L3) — 원장 재스캔 제거 + 증분 재계산 ═══════════════════
@@ -1768,16 +1774,21 @@ def test_ollama_desk_fact_packet_no_longer_requires_us_market(monkeypatch, tmp_p
     assert set(facts["fact_failures"]) == {"us_market", "local_macro_calendar"}
 
 
-def test_crypto_first_ai_fields_are_escaped_and_rendered_with_lineage():
+def test_content_interpretation_is_explicit_escaped_and_bound_to_saved_evidence():
     ui = _ui_source()
     for token in (
-        "ai.crypto_state", "ai.structure_read", "ai.tactical_plan",
-        "ai.catalyst_watch", "ai.risk_watch", "ai.evidence_ids",
-        "ai.evidence_as_of", "ai.generated_at", "ai.stale", "ai.last_error",
+        "/api/llm/interpret-content", "requestContentInterpretation",
+        "requestedBriefContent", "JSON.stringify({items:[request]})",
+        "pollRequestedBriefContent", "/api/interpretation?evidence_id=",
+        "result.evidence_id !== row.evidence_id",
+        "result.input_digest !== evidence.input_digest",
     ):
         assert token in ui
-    assert "${esc(value)}" in ui
-    assert "${esc(ai.last_error.detail || '')}" in ui
+    assert "${esc(result.summary)}" in ui
+    assert "${esc(finding.text)}" in ui
+    assert "${esc(state.error)}" in ui
+    assert "요청 전 — 이 원문을 선택해 해석을 요청할 수 있습니다." in ui
+    assert "/api/llm/status" not in ui
 
 
 def test_five_pages_preserve_their_existing_controls_and_observation_sources():
@@ -1850,7 +1861,7 @@ def test_calendar_release_merge_never_overwrites_local_hazard_time():
     assert merged[0]["actual"] == 2.7
 
 
-def test_serve_warms_before_the_notifier_and_four_receipted_producer_lanes(monkeypatch):
+def test_serve_warms_before_the_notifier_and_non_llm_producer_lanes(monkeypatch):
     """예열 스레드는 **바인드 직후 첫 번째**로 뜬다 — 앱의 첫 요청 앞에 캐시를 채우는 것이 목적이라
     데몬 레인들보다 뒤에 서면 그 목적이 사라진다(2026-09-14 콜드 스타트 실사고)."""
     from types import SimpleNamespace
@@ -1880,10 +1891,9 @@ def test_serve_warms_before_the_notifier_and_four_receipted_producer_lanes(monke
 
     assert server.served is True
     assert started == [
-        "desk-warmup",
+        "desk-refresher",
         "desk-notifier",
         "direction-recorder",
-        "llm-scheduler",
         "hyperliquid-cohort",
         "briefing-observations",
     ]
@@ -1904,7 +1914,7 @@ def test_briefing_thread_calls_both_receipted_sublanes(monkeypatch):
     assert calls == ["macro-releases", "public-figures"]
 
 
-def test_manual_llm_refresh_runs_through_the_shared_receipt(monkeypatch):
+def test_explicit_content_request_reserves_before_capture_and_runs_only_one_interpreter(monkeypatch):
     calls = []
 
     class ImmediateThread:
@@ -1914,13 +1924,68 @@ def test_manual_llm_refresh_runs_through_the_shared_receipt(monkeypatch):
         def start(self):
             self.target()
 
-    monkeypatch.setattr(desk, "_run_receipted_lane", lambda lane: calls.append(lane) or {})
+    monkeypatch.setattr(
+        desk,
+        "_content_interpretation_cycle",
+        lambda: calls.append("source_content") or {},
+    )
+    monkeypatch.setattr(desk, "_queue_content_interpretation", lambda requests: {
+        "available": True, "items": requests, "queued": len(requests),
+        "errors": [], "reason": None,
+    })
+    monkeypatch.setattr(desk, "_llm_status", lambda **_kwargs: {
+        "connection": {"ready": True, "provider": "ollama-local"},
+    })
     monkeypatch.setattr(desk.threading, "Thread", ImmediateThread)
     with desk._LLM_STATE_LOCK:
         desk._LLM_STATE["running"] = False
 
-    assert desk._trigger_llm_cycle() is True
-    assert calls == ["llm-scheduler"]
+    request = [{"kind": "news", "source_key": "n1"}]
+    result = desk._request_content_interpretation(request)
+
+    assert result["started"] is True and result["items"] == request
+    assert calls == ["source_content"]
+    assert desk._LLM_STATE["running"] is False
+
+
+def test_busy_content_request_is_rejected_before_it_can_persist(monkeypatch):
+    monkeypatch.setattr(
+        desk,
+        "_queue_content_interpretation",
+        lambda *_args: pytest.fail("busy request must not persist evidence"),
+    )
+    with desk._LLM_STATE_LOCK:
+        desk._LLM_STATE["running"] = True
+    try:
+        result = desk._request_content_interpretation([
+            {"kind": "news", "source_key": "n1"}
+        ])
+    finally:
+        with desk._LLM_STATE_LOCK:
+            desk._LLM_STATE["running"] = False
+
+    assert result["started"] is False and result["busy"] is True
+    assert result["queued"] == 0
+
+
+def test_offline_ollama_is_reported_before_content_can_be_persisted(monkeypatch):
+    monkeypatch.setattr(desk, "_llm_status", lambda **_kwargs: {
+        "connection": {"ready": False, "reason": "connection refused"},
+    })
+    monkeypatch.setattr(
+        desk,
+        "_queue_content_interpretation",
+        lambda *_args: pytest.fail("offline request must not persist pending evidence"),
+    )
+    with desk._LLM_STATE_LOCK:
+        desk._LLM_STATE["running"] = False
+
+    result = desk._request_content_interpretation([
+        {"kind": "news", "source_key": "n1"}
+    ])
+
+    assert result["started"] is False and result["queued"] == 0
+    assert result["reason"] == "Ollama 연결 실패 — connection refused"
     assert desk._LLM_STATE["running"] is False
 
 
@@ -1972,10 +2037,6 @@ def test_briefing_api_projects_macro_and_public_producer_freshness(monkeypatch):
             "producer": "job" if lane == "macro-releases" else "thread",
         },
     )
-    from dashboard import crypto_reader
-
-    monkeypatch.setattr(crypto_reader, "_build_desk_brief", lambda: {"blank_reason": "fixture"})
-
     payload = desk._briefing()
 
     assert payload["producer_status"]["macro_releases"] == {
@@ -2897,11 +2958,10 @@ def test_self_improvement_page_consumes_every_key_it_is_served():
         assert fn in ui, f"자가발전 렌더러 누락: {fn}"
     # 상단 스트립 소유자는 U7 레인 하나다 — 두 fetch 소비자가 같은 칸에 쓰면 나중에 끝난
     # 쪽이 앞의 사실을 덮어써 화면이 원장과 달라진다(구 loadGrow 가 이 칸을 함께 썼다).
-    grow_body = re.search(
-        r"async function loadGrow\(\)\s*\{(.*?)(?=\n(?:async )?function )", ui, re.S
-    )
-    assert grow_body, "loadGrow 본문을 찾지 못했습니다"
-    assert "grow-strip" not in grow_body.group(1), "loadGrow 가 상단 스트립을 다시 소유합니다"
+    grow_start = ui.index("async function loadGrow()")
+    grow_end = ui.index("\ninitSidebar();", grow_start)
+    grow_body = ui[grow_start:grow_end]
+    assert "grow-strip" not in grow_body, "loadGrow 가 상단 스트립을 다시 소유합니다"
     for owner in ("function renderSiDiagnosis(", "function siFail("):
         assert owner in ui
     # 쓰는 자리는 U7 레인 두 곳(렌더·실패 시 비움)뿐이다.
@@ -2951,13 +3011,14 @@ def test_costs_funnel_and_roster_widgets_are_wired_into_their_owner_surfaces():
 def test_briefing_is_crypto_first_and_survives_polling_rerender():
     ui = _ui_source()
     body = ui[ui.index('function renderBriefSnapshot('):ui.index('function renderMarketBand(')]
-    for token in ("item('ai',aiCard", "item('upcoming',upcomingCard", "item('account',",
+    for token in ("item('upcoming',upcomingCard", "item('account',",
                   "item('positions',seatCard", "item('markets',marketCard",
                   "item('news',newsCard", "item('whales',cohortCard", "item('calendar',calFold",
                   "item('health',healthCard", "restoreFolds($('pg-brief'))"):
         assert token in body
     today = body[body.rindex('renderBriefPanels(['):]
-    assert today.index("item('ai'") < today.index("item('markets'") < today.index("item('positions'") < today.index("item('account'")
+    assert "item('ai'" not in today
+    assert today.index("item('markets'") < today.index("item('positions'") < today.index("item('account'")
     assert "item('funnel'" not in today and "item('recent'" not in today
     panels = ui[ui.index('function renderBriefPanels('):ui.index('function costsMetrics(')]
     for token in ('root.insertBefore(', 'setIfChanged(id, item.html)', 'restoreFolds(panel)',
@@ -3133,9 +3194,15 @@ def test_portfolio_board_and_opportunity_order_book_are_wired_for_desktop_and_ph
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
     for key in ('"market_view": _section("market_view"', '"exposure": _section("exposure"',
                 '"order_books": _section("order_books"', '"stream_plane": _section("stream_plane"',
-                '"excursion_census": _section("excursion_census"',
-                'payload["order_book"] = _section(', 'payload["market_view"] = _section('):
+                '"excursion_census": _section("excursion_census"'):
         assert key in server, f"서버 섹션 배선 누락: {key}"
+    for key in (
+        'payload["order_book"] = desk_data.observe_phase(',
+        'lambda: desk_data.order_book_payload(payload["symbol"])',
+        'payload["market_view"] = desk_data.observe_phase(',
+        'lambda: desk_data.market_view_for_symbol(payload["symbol"])',
+    ):
+        assert key in server, f"서버 관측 단계 배선 누락: {key}"
     # 04 게이트 보류 코드는 한글 사전에 등록되어 있다(라벨 미등록 = 원문 노출은 허용, 침묵은 금지)
     desk_data = _desk_data()
     for code in ("allocation:zero_weight", "allocation:capital_exhausted",
@@ -3198,7 +3265,8 @@ def test_opportunity_tape_and_ladder_keep_ops_journal_in_its_owner_screen():
     trade = ui[ui.index("async function loadTrade()"):ui.index("async function loadPerf()")]
     assert "관리 판정 저널" in trade and "recentDaysCard(tradeBrief)" in trade
     server = Path("scripts/ops/crypto_desk.py").read_text(encoding="utf-8")
-    assert 'payload["depth_ladder"] = desk_data.depth_ladder_payload(' in server
+    assert 'payload["depth_ladder"] = desk_data.observe_phase(' in server
+    assert 'lambda: desk_data.depth_ladder_payload(payload["symbol"])' in server
 
 
 # ══ 구조 표시 수술 (2026-09-05 대표님 "지지 저항선이 너무 미친듯이 촘촘하다") ═══════

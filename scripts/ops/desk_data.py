@@ -92,12 +92,6 @@ from auto_trade.market_data.quality import FieldMeta, FieldQuality, Observed
 from auto_trade.market_data.us_session import KST, kst_calendar_day, kst_day_bounds, to_new_york
 from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource
 from auto_trade.market_data.sources.urllib_transport import UrllibPublicRestTransport
-from scripts.llm.ollama_client import (
-    OllamaClientError,
-    generate_json as _ollama_generate_json,
-    ollama_model,
-)
-
 _STRUCTURAL_FLOOR_S = timeframe_rank_seconds(STRUCTURAL_MIN_TIMEFRAME)
 
 
@@ -6131,8 +6125,7 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
         momentum_meta=momentum_meta,
         regime_meta=live_regime,
     ))
-    # direction_ai 가 extras.direction.regime 을 읽는데 _direction_read 산출엔 regime 키가
-    # 없어 AI 번들 regime 이 영구 None 이었다(codex T2 S2) — 판독 입력값을 그대로 병기.
+    # 화면 근거 요약도 같은 read model을 읽으므로 판정 입력 regime을 그대로 병기한다.
     direction["regime"] = live_regime.get("label")
     direction["bot_regime_context"] = bot_regime
 
@@ -6145,8 +6138,8 @@ def observe_extras(symbol: str, reader, tf: str = "15m", deep: bool = True, phas
               "live_structure": live_structure,
               "live_bar_flow": live_bar_flow,
               "kline_failures": kline_failures}
-    # 방향 데이터 패널 (2026-08-02) — 축별 TTL 캐시라 가볍다. AI 판독은 LLM 생성이 수십 초라
-    # 페이지 로딩을 막지 않도록 별도 엔드포인트(/api/observe/ai)로 분리 — UI 가 비동기로 채운다.
+    # 방향 데이터 패널 (2026-08-02) — 축별 TTL 캐시라 가볍다. 근거 요약은 별도 읽기
+    # 엔드포인트에서 비동기로 채워 첫 화면과 분리한다.
     panel = observe_phase(phases, "direction_panel", lambda: direction_panel(symbol))
     extras["direction_panel"] = panel
     extras["data_catalog"] = observe_phase(phases, "data_catalog", lambda: _observation_catalog(
@@ -6567,83 +6560,6 @@ def insights_payload(reader) -> dict:
         "dial_note": "다이얼 변경 = config/runtime_tuning.json 수정 후 ./ctl bot restart (키·범위 SSOT = infra/config.py NUMERIC_TUNING_KEYS · 등록 안 된 키는 부팅 실패).",
         "note": "규칙 기반 제안 — 근거 수치는 전부 원장 인용 · 봇 매매에 영향 없음. 최종 판단은 대표님.",
     }
-
-
-# ── LLM 복기 패널 (구 :9102 전용 표면의 데스크 이관 — U-i 은퇴 집행 2026-08-17) ────────
-# 구 대시보드 ``/api/crypto/analysis`` 만 갖고 있던 두 면을 데스크가 가져온다:
-#   ① 청산 복기 집계(``ollama_reviews.sqlite3``  · 생산자 scripts/llm/ollama_trade_review.py)
-#   ② 관리 섀도우 비교(``ollama_manage_shadow.sqlite3`` · 생산자 scripts/llm/ollama_manage_shadow.py)
-# 둘 다 데스크의 LLM 사이클(crypto_desk._LLM_PRODUCERS)이 이미 돌리는 생산자이고, 읽기 함수는
-# ``dashboard/crypto_reader`` 가 이미 소유한다 — 여기서 SQL 을 다시 쓰지 않는다(이원화 금지).
-# LLM 산출은 **표시 전용**이다: 봇 매매·재판정에 쓰이지 않는다(섀도우 관측자).
-
-def llm_review_panel() -> dict:
-    """LLM 복기 2면(청산 채점 집계 · 관리 섀도우 비교)을 한 payload 로.
-
-    빈 결과를 "없음"으로 조용히 접지 않는다(§3-O⑤): 표본 0이면 그 사실과 **왜 비었는지**
-    (생산자·저장소 이름)를 함께 싣고, 읽기 실패는 사유 문자열로 표면화한다.
-    """
-    out: dict = {
-        "available": True,
-        "note": "로컬 LLM 사후 관측 — 봇 매매·재판정에 미사용(표시 전용).",
-        **desk_lane_freshness("llm-scheduler"),
-    }
-    try:
-        from dashboard.crypto_reader import (
-            _read_ollama_manage_shadow,
-            _read_ollama_reviews,
-        )
-    except Exception as exc:
-        return {
-            **out,
-            "available": False,
-            "reason": f"복기 리더 로드 실패: {type(exc).__name__}: {exc}",
-        }
-
-    reviews = _cached("llm_reviews", 30.0, _read_ollama_reviews) or {}
-    shadow = _cached("llm_manage_shadow", 30.0, _read_ollama_manage_shadow) or {}
-
-    rows = reviews.get("reviews") or []
-    aggregate = sorted(
-        (a for a in (reviews.get("signal_aggregate") or []) if isinstance(a, dict)),
-        key=lambda a: -a["n"] if isinstance(a.get("n"), (int, float)) else float("inf"),
-    )
-    out["reviews"] = {
-        "count": len(rows),
-        "by_strategy": aggregate,
-        "recent": rows[-10:][::-1],
-        "producer": "scripts/llm/ollama_trade_review.py → ollama_reviews.sqlite3",
-        "blank_reason": None if rows else (
-            "채점된 청산이 아직 없습니다 — 청산 표본이 쌓이고 데스크 LLM 사이클이 한 번 돌면 채워집니다."
-        ),
-    }
-
-    total = shadow.get("total")
-    agree = (shadow.get("success") or {}).get("true")
-    fallback = (shadow.get("fallback") or {}).get("true")
-    out["manage_shadow"] = {
-        "total": total,
-        # 동의율 = 봇의 결정론적 액션과 LLM 제안이 같았던 비율. 낮다고 봇이 틀린 것이 아니다
-        # (봇 = 안전선 포함 판정, LLM = 무권한 관측) — 화면 문구가 그 사실을 들고 다닌다.
-        "agree_pct": (
-            round(agree / total * 100, 1)
-            if isinstance(total, (int, float)) and total > 0 and isinstance(agree, (int, float))
-            else None
-        ),
-        "clamp_blocked": fallback,
-        "by_action": shadow.get("by_action") or [],
-        "by_tier": shadow.get("by_tier") or [],
-        "recent": shadow.get("recent") or [],
-        "producer": "scripts/llm/ollama_manage_shadow.py → ollama_manage_shadow.sqlite3",
-        "blank_reason": None if isinstance(total, (int, float)) and total > 0 else (
-            "관리 섀도우 표본 없음 — 열린 포지션의 관리 판정이 쌓여야 LLM 이 사후 논평합니다."
-        ),
-    }
-    for key in ("llm_reviews", "llm_manage_shadow"):
-        reason = _cached_reason(key)
-        if reason:
-            out.setdefault("read_errors", {})[key] = reason
-    return out
 
 
 # ── 보유 전략 roster (대표님 2026-08-01: "자동매매 페이지 안에 보유 전략 정리") ──────
@@ -7756,6 +7672,8 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
     여부만 담지 오버라이드 가능한 파라미터 목록을 담지 않는다(담으면 예산이 SPEC 덤프로 찬다).
     따라서 ``_arsenal_specs`` 로컬 추출을 유지한다.
     """
+    from scripts.llm.ollama_client import OllamaClientError, generate_json
+
     text = (draft_text or "").strip()
     if not text:
         return {"error": "빈 초안"}
@@ -7786,7 +7704,7 @@ def generate_bundle_from_draft(draft_id: int, draft_text: str) -> dict:
         f"## 보유 무기\n{menu}\n\n## 전략 초안 (#{draft_id})\n{text}\n"
     )
     try:
-        doc = _ollama_generate_json(
+        doc = generate_json(
             prompt,
             timeout=180.0,
             temperature=0.1,
@@ -8206,114 +8124,16 @@ def replay_comparison(id_a: str, id_b: str) -> dict:
     }
 
 
-#: 방향 AI 산출 durable store — 나머지 LLM 산출 3종(desk_brief·manage_shadow·trade_review)과
-#: 같은 계약: 단일행(여기선 심볼당 1행) + 입력 digest. 종전엔 메모리 캐시뿐이라 데스크를 재시작하면
-#: 방금 만든 판독이 사라지고 같은 입력으로 로컬 LLM 을 다시 태웠다(§2-D L4).
-_DIRECTION_AI_DB = PROJECT_ROOT / "data" / "auto_trade_runtime" / "ollama_direction_ai.sqlite3"
-
-
-def _direction_ai_store(path: Path | None = None) -> sqlite3.Connection:
-    connection = sqlite3.connect(str(path or _DIRECTION_AI_DB), timeout=10.0)
-    connection.execute(
-        "CREATE TABLE IF NOT EXISTS direction_ai ("
-        "  symbol TEXT PRIMARY KEY,"
-        "  input_digest TEXT NOT NULL,"
-        "  payload_json TEXT NOT NULL,"
-        "  model TEXT,"
-        "  generated_at TEXT NOT NULL)"
-    )
-    return connection
-
-
-def direction_ai_stored(symbol: str, input_digest: str) -> dict | None:
-    """같은 입력 digest 의 durable 판독(재시작 생존). 없거나 digest 가 다르면 None."""
-    if not _DIRECTION_AI_DB.exists():
-        return None
-    try:
-        connection = sqlite3.connect(
-            f"file:{_DIRECTION_AI_DB}?mode=ro", uri=True, timeout=2.0
-        )
-        try:
-            row = connection.execute(
-                "SELECT payload_json, generated_at FROM direction_ai "
-                "WHERE symbol = ? AND input_digest = ?",
-                (symbol, input_digest),
-            ).fetchone()
-        finally:
-            connection.close()
-    except sqlite3.Error:
-        return None
-    if row is None:
-        return None
-    try:
-        payload = json.loads(row[0])
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    payload["stored_at"] = row[1]
-    payload["from_store"] = True
-    return payload
-
-
-def _direction_ai_persist(symbol: str, input_digest: str, payload: dict) -> None:
-    """산출 저장(실패해도 판독 자체는 살린다 — 저장 실패가 화면을 죽이지 않게)."""
-    try:
-        _DIRECTION_AI_DB.parent.mkdir(parents=True, exist_ok=True)
-        connection = _direction_ai_store()
-        try:
-            connection.execute(
-                "INSERT OR REPLACE INTO direction_ai VALUES (?,?,?,?,?)",
-                (
-                    symbol,
-                    input_digest,
-                    json.dumps(payload, ensure_ascii=False),
-                    payload.get("model"),
-                    _utc_now().isoformat(),
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
-    except (sqlite3.Error, OSError) as exc:
-        print(f"direction_ai persist failed: {type(exc).__name__}: {exc}", flush=True)
-
-
-def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
-    """방향 데이터 전 축 + 관찰 스냅샷을 로컬 LLM 에 넣어 한국어 방향성 판독을 받는다.
-
-    로컬 ollama 전용(유출 0) · 실패 = blank_reason 정직 표기 · 판독은 참고 서술이지
-    봇 판정이 아니다(캐비앳 고정 — desk_brief 와 같은 규율). 산출은 durable store 에 남는다
-    (입력 digest 로 잠금 — 재시작 후 같은 입력이면 LLM 을 다시 태우지 않는다).
-    """
-    direction = extras.get("direction") if isinstance(extras.get("direction"), dict) else {}
-    packet = {
-        "symbol": symbol,
-        "deterministic_direction": direction,
-        "display_axes": [
-            {k: a.get(k) for k in (
-                "axis_id", "label", "value", "read", "lean", "source", "endpoint",
-                "event_time", "received_at", "window_start", "window_end", "status",
-                "quality", "quality_reason", "role",
-            )}
-            for a in panel.get("axes") or []
-        ],
-        "axis_failures": panel.get("failures") or [],
-        "raw_axis_tally_unvalidated": panel.get("tally"),
-        "bot_plan_context_not_evidence": (extras.get("plan") or {}).get("side"),
-    }
-    packet_json = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    # wall-clock age 문구는 설명에는 필요하지만 evidence identity가 아니다. 같은 snapshot이
-    # 500.0→500.2분으로 늙었다는 이유만으로 Ollama를 재호출하지 않되, fresh→stale 전환은
-    # decision/groups가 바뀌므로 자연히 새 digest가 된다.
-    digest_direction = dict(direction)
-    digest_direction.pop("observation_age_min", None)
-    digest_direction.pop("as_of", None)
-    digest_direction["missing_or_stale"] = [
+def _direction_summary_digest(symbol: str, panel: dict, direction: dict) -> str:
+    """Hash evidence while excluding clocks that do not change its meaning."""
+    normalized = dict(direction)
+    normalized.pop("observation_age_min", None)
+    normalized.pop("as_of", None)
+    normalized["missing_or_stale"] = [
         re.sub(r"(?:봇 관측|과거 봇 스냅샷) [0-9.]+분 전", "과거 봇 스냅샷 <stale>분 전", str(item))
         for item in direction.get("missing_or_stale") or []
     ]
-    digest_direction["groups"] = [
+    normalized["groups"] = [
         {
             **group,
             "text": re.sub(
@@ -8325,11 +8145,7 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
                     re.sub(
                         r"관측 [0-9.]+초 전",
                         "관측 <age>초 전",
-                        re.sub(
-                            r"[0-9.]+분 전 과거 관측",
-                            "<stale>분 전 과거 관측",
-                            str(group.get("text") or ""),
-                        ),
+                        re.sub(r"[0-9.]+분 전 과거 관측", "<stale>분 전 과거 관측", str(group.get("text") or "")),
                     ),
                 ),
             ),
@@ -8337,102 +8153,103 @@ def direction_ai(symbol: str, panel: dict, extras: dict) -> dict:
         for group in direction.get("groups") or []
         if isinstance(group, dict)
     ]
-    digest_direction["windows"] = [
-        {k: v for k, v in window.items() if k not in ("age_s", "event_age_s", "observed_at")}
-        for window in direction.get("windows") or [] if isinstance(window, dict)
+    normalized["windows"] = [
+        {key: value for key, value in window.items() if key not in ("age_s", "event_age_s", "observed_at")}
+        for window in direction.get("windows") or []
+        if isinstance(window, dict)
     ]
     if isinstance(direction.get("regime_meta"), dict):
-        digest_direction["regime_meta"] = {
-            k: v for k, v in direction["regime_meta"].items()
-            if k not in ("basis_age_min", "feed_age_s", "text")
+        normalized["regime_meta"] = {
+            key: value
+            for key, value in direction["regime_meta"].items()
+            if key not in ("basis_age_min", "feed_age_s", "text")
         }
-    digest_packet = dict(packet)
-    digest_packet["deterministic_direction"] = digest_direction
-    # HTTP 수신 시각은 설명용 freshness provenance이지 evidence identity가 아니다.
-    # 같은 원천 값이 direction-panel TTL마다 재수집됐다는 이유만으로 Ollama를 다시
-    # 호출하지 않는다. event/window/quality/value 변화는 그대로 digest에 남긴다.
-    digest_packet["display_axes"] = [
-        {k: v for k, v in axis.items() if k != "received_at"}
-        for axis in packet["display_axes"]
+    axes = [
+        {
+            key: axis.get(key)
+            for key in (
+                "axis_id", "label", "value", "read", "lean", "source", "endpoint",
+                "event_time", "window_start", "window_end", "status", "quality",
+                "quality_reason", "role",
+            )
+        }
+        for axis in panel.get("axes") or []
     ]
-    digest_json = json.dumps(digest_packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    input_digest = hashlib.sha256(digest_json.encode("utf-8")).hexdigest()[:16]
+    packet = {
+        "symbol": symbol,
+        "deterministic_direction": normalized,
+        "display_axes": axes,
+        "axis_failures": panel.get("failures") or [],
+        "raw_axis_tally_unvalidated": panel.get("tally"),
+    }
+    encoded = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
 
-    def _produce():
-        stored = direction_ai_stored(symbol, input_digest)
-        if stored is not None:
-            return stored          # durable 재사용 — 같은 증거로 LLM 을 다시 태우지 않는다
-        prompt = (
-            "너는 결정 엔진이 아니라 암호화폐 관찰 근거의 중요도 선택기다. "
-            f"아래 JSON은 {symbol}의 읽기 전용 증거다.\n"
-            "JSON으로만 답하라: {\"evidence_ids\":[\"가장 중요한 group.id 최대 3개\"]}. "
-            "direction/verdict/confidence/probability/주문 문장은 만들지 마라. neutral 축은 방향 근거가 아니다. "
-            "role=modifier 또는 quality=strategy_context는 전략 역할 설명용으로만 선택할 수 있다. "
-            "bot_plan_context_not_evidence는 선택하지 마라.\n\n"
-            + packet_json
-        )
-        selection = _ollama_generate_json(
-            prompt,
-            timeout=90.0,
-            temperature=0.2,
-            num_predict=400,
-        )
-        by_id = {
-            str(g.get("id")): g
-            for g in direction.get("groups") or []
-            if g.get("id") and g.get("quality") != "context"
-        }
-        requested_ids = selection.get("evidence_ids") if isinstance(selection, dict) else []
-        selected_ids = []
-        for evidence_id in requested_ids if isinstance(requested_ids, list) else []:
-            evidence_id = str(evidence_id)
-            if evidence_id in by_id and evidence_id not in selected_ids:
-                selected_ids.append(evidence_id)
-            if len(selected_ids) == 3:
-                break
-        grounding = "llm_evidence_selection"
-        if not selected_ids:
-            selected_ids = [
-                str(g.get("id")) for g in direction.get("groups") or []
-                if g.get("id") and (g.get("contribution") or g.get("quality") in ("unusable", "conflict"))
-            ][:2]
-            grounding = "deterministic_fallback"
 
-        details = [f"{by_id[eid].get('label')}: {by_id[eid].get('text')}." for eid in selected_ids]
-        if direction.get("contradictions"):
-            details.append("모순: " + " · ".join(direction["contradictions"][:2]) + ".")
-        if direction.get("missing_or_stale"):
-            details.append("데이터 상태: " + " · ".join(direction["missing_or_stale"][:2]) + ".")
-        if direction.get("abstain_reasons"):
-            details.append("보류 사유: " + " · ".join(direction["abstain_reasons"][:2]) + ".")
-        if direction.get("invalidation"):
-            details.append("무효화: " + str(direction["invalidation"][0]) + ".")
-        calibration_note = ((direction.get("calibration") or {}).get("note")
-                            or "검증 신뢰도 미산출")
-        header = (
-            f"{direction.get('verdict') or '판독 보류'} "
-            f"({direction.get('decision') or 'ABSTAIN'}). {calibration_note}."
-        )
-        text = " ".join([header, *(details or ["설명 가능한 신선한 방향 근거가 없습니다."])])
-        result = {"available": True, "text": text, "model": ollama_model(),
-                  "input_digest": input_digest,
-                  "grounding": grounding,
-                  "selected_evidence_ids": selected_ids,
-                  "caveat": "결정론적 증거의 로컬 AI 설명 — 봇 판정·매매와 무관"}
-        _direction_ai_persist(symbol, input_digest, result)
-        return result
+def _rank_direction_groups(direction: dict) -> list[dict]:
+    """Rank already-computed groups without inventing a second direction verdict."""
+    quality_rank = {"conflict": 0, "unusable": 1, "current": 2, "provisional": 3,
+                    "strategy_context": 4, "context": 5}
+    candidates = [
+        (index, group)
+        for index, group in enumerate(direction.get("groups") or [])
+        if isinstance(group, dict)
+        and group.get("id")
+        and group.get("role") != "context"
+        and group.get("quality") != "context"
+    ]
 
-    result = _cached_or_failure(
-        f"dir_ai:{symbol}:{input_digest}", _produce, ttl=300.0, failure_ttl=0.0
+    def priority(item):
+        index, group = item
+        raw_contribution = group.get("contribution")
+        contribution = (
+            float(raw_contribution)
+            if isinstance(raw_contribution, (int, float))
+            else 0.0
+        )
+        return (
+            0 if contribution else 1,
+            -abs(contribution),
+            quality_rank.get(str(group.get("quality") or ""), 6),
+            0 if group.get("role") == "directional" else 1,
+            index,
+        )
+
+    return [group for _, group in sorted(candidates, key=priority)[:3]]
+
+
+def direction_summary(symbol: str, panel: dict, extras: dict) -> dict:
+    """Render the deterministic direction verdict and its strongest recorded evidence in Korean."""
+    direction = extras.get("direction") if isinstance(extras.get("direction"), dict) else {}
+    input_digest = _direction_summary_digest(symbol, panel, direction)
+    selected = _rank_direction_groups(direction)
+    details = [f"{group.get('label')}: {group.get('text')}." for group in selected]
+    for key, label in (
+        ("contradictions", "모순"),
+        ("missing_or_stale", "데이터 상태"),
+        ("abstain_reasons", "보류 사유"),
+    ):
+        if direction.get(key):
+            details.append(f"{label}: " + " · ".join(map(str, direction[key][:2])) + ".")
+    if direction.get("invalidation"):
+        details.append("무효화: " + str(direction["invalidation"][0]) + ".")
+    calibration_note = (direction.get("calibration") or {}).get("note") or "검증 신뢰도 미산출"
+    header = (
+        f"{direction.get('verdict') or '판독 보류'} "
+        f"({direction.get('decision') or 'ABSTAIN'}). {calibration_note}."
     )
-    if isinstance(result, _CollectFailure):
-        return {"available": False, "input_digest": input_digest,
-                "blank_reason": f"로컬 AI 미가동 또는 오류: {result.reason}"}
-    return result or {"available": False, "input_digest": input_digest,
-                      "blank_reason": "생성 실패(캐시 미적중)"}
+    return {
+        "available": True,
+        "text": " ".join([header, *(details or ["설명 가능한 신선한 방향 근거가 없습니다."])]),
+        "model": None,
+        "input_digest": input_digest,
+        "grounding": "deterministic_evidence_priority",
+        "selected_evidence_ids": [str(group["id"]) for group in selected],
+        "caveat": "결정론적 관찰 근거 요약 — 별도 AI 판정·봇 매매와 무관",
+    }
 
 
-__all__ = ["CHART_TFS", "SYMBOLS", "build_reader", "direction_ai", "direction_panel", "llm_context",
+__all__ = ["CHART_TFS", "SYMBOLS", "build_reader", "direction_summary", "direction_panel", "llm_context",
            "llm_context_cached", "manage_decision_mix", "markets_payload",
            "observe_payload", "perf_series"]
 

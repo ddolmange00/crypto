@@ -15,9 +15,6 @@ from scripts.ops import desk_jobs
 
 
 NOW = datetime(2026, 9, 8, 6, 12, 34, tzinfo=timezone.utc)
-CONTROL_ROOT = Path(__file__).resolve().parents[2] / "control"
-
-
 @pytest.fixture()
 def isolated_receipts(tmp_path, monkeypatch):
     monkeypatch.setattr(desk_jobs, "_RECEIPT_DB", tmp_path / "desk_jobs.sqlite3")
@@ -33,7 +30,6 @@ def isolated_receipts(tmp_path, monkeypatch):
         ("macro-releases", "_macro_release_cycle"),
         ("public-figures", "_public_figure_cycle"),
         ("hyperliquid-cohort", "_hyperliquid_collector_loop"),
-        ("llm-scheduler", "_llm_scheduler_loop"),
     ],
 )
 def test_each_once_lane_imports_and_calls_existing_desk_function(
@@ -132,9 +128,10 @@ def test_stale_running_is_reclaimed_after_timeout_plus_grace(
     isolated_receipts, monkeypatch
 ):
     calls = []
-    slot = desk_jobs._slot_start(NOW, 1800)
+    lane = "public-figures"
+    slot = desk_jobs._slot_start(NOW, desk_jobs._LANES[lane]["interval_seconds"])
     old_started = NOW - timedelta(
-        seconds=desk_jobs._LANES["llm-scheduler"]["timeout_seconds"]
+        seconds=desk_jobs._LANES[lane]["timeout_seconds"]
         + desk_jobs._STALE_GRACE_SECONDS
         + 1
     )
@@ -142,7 +139,7 @@ def test_stale_running_is_reclaimed_after_timeout_plus_grace(
     connection.execute(
         "INSERT INTO desk_job_once "
         "(lane,slot_start_utc,status,started_at_utc) VALUES (?,?, 'RUNNING', ?)",
-        ("llm-scheduler", slot, desk_jobs._iso(old_started)),
+        (lane, slot, desk_jobs._iso(old_started)),
     )
     connection.close()
 
@@ -150,14 +147,14 @@ def test_stale_running_is_reclaimed_after_timeout_plus_grace(
         calls.append(once)
         return {"processed": 3, "errors": [], "details": {}}
 
-    monkeypatch.setattr(desk, "_llm_scheduler_loop", fake_lane)
-    result = desk_jobs.run_lane("llm-scheduler", producer="job")
+    monkeypatch.setattr(desk, "_public_figure_cycle", fake_lane)
+    result = desk_jobs.run_lane(lane, producer="job")
 
     assert calls == [True]
     assert result["details"]["claim_status"] == "STALE_RUNNING"
     assert result["processed"] == 3
     assert desk_jobs._finish(
-        "llm-scheduler",
+        lane,
         slot,
         started_at_utc=desk_jobs._iso(old_started),
         status="ERROR",
@@ -167,21 +164,22 @@ def test_stale_running_is_reclaimed_after_timeout_plus_grace(
 
 
 def test_fresh_running_is_not_reclaimed(isolated_receipts, monkeypatch):
-    slot = desk_jobs._slot_start(NOW, 1800)
+    lane = "public-figures"
+    slot = desk_jobs._slot_start(NOW, desk_jobs._LANES[lane]["interval_seconds"])
     connection = desk_jobs._connect_receipts()
     connection.execute(
         "INSERT INTO desk_job_once "
         "(lane,slot_start_utc,status,started_at_utc) VALUES (?,?, 'RUNNING', ?)",
-        ("llm-scheduler", slot, desk_jobs._iso(NOW - timedelta(minutes=30))),
+        (lane, slot, desk_jobs._iso(NOW - timedelta(minutes=1))),
     )
     connection.close()
     monkeypatch.setattr(
         desk,
-        "_llm_scheduler_loop",
+        "_public_figure_cycle",
         lambda **_kwargs: pytest.fail("fresh RUNNING must not execute"),
     )
 
-    result = desk_jobs.run_lane("llm-scheduler", producer="thread")
+    result = desk_jobs.run_lane(lane, producer="thread")
 
     assert result["idempotent_skip"] is True
     assert result["details"]["previous_status"] == "RUNNING"
@@ -190,21 +188,24 @@ def test_fresh_running_is_not_reclaimed(isolated_receipts, monkeypatch):
 def test_fresh_running_in_an_older_slot_blocks_lane_overlap(
     isolated_receipts, monkeypatch
 ):
-    old_slot = desk_jobs._slot_start(NOW - timedelta(minutes=30), 1800)
+    lane = "public-figures"
+    old_slot = desk_jobs._slot_start(
+        NOW - timedelta(minutes=4), desk_jobs._LANES[lane]["interval_seconds"]
+    )
     connection = desk_jobs._connect_receipts()
     connection.execute(
         "INSERT INTO desk_job_once "
         "(lane,slot_start_utc,status,started_at_utc) VALUES (?,?, 'RUNNING', ?)",
-        ("llm-scheduler", old_slot, desk_jobs._iso(NOW - timedelta(minutes=30))),
+        (lane, old_slot, desk_jobs._iso(NOW - timedelta(minutes=4))),
     )
     connection.close()
     monkeypatch.setattr(
         desk,
-        "_llm_scheduler_loop",
+        "_public_figure_cycle",
         lambda **_kwargs: pytest.fail("a fresh older slot must block lane overlap"),
     )
 
-    result = desk_jobs.run_lane("llm-scheduler", producer="job")
+    result = desk_jobs.run_lane(lane, producer="job")
 
     assert result["idempotent_skip"] is True
     assert result["details"]["previous_status"] == "RUNNING"
@@ -213,28 +214,31 @@ def test_fresh_running_in_an_older_slot_blocks_lane_overlap(
 def test_stale_running_in_an_older_slot_is_closed_before_new_claim(
     isolated_receipts, monkeypatch
 ):
-    old_slot = desk_jobs._slot_start(NOW - timedelta(hours=1), 1800)
+    lane = "public-figures"
+    old_slot = desk_jobs._slot_start(
+        NOW - timedelta(hours=1), desk_jobs._LANES[lane]["interval_seconds"]
+    )
     old_started = NOW - timedelta(hours=1)
     connection = desk_jobs._connect_receipts()
     connection.execute(
         "INSERT INTO desk_job_once "
         "(lane,slot_start_utc,status,started_at_utc) VALUES (?,?, 'RUNNING', ?)",
-        ("llm-scheduler", old_slot, desk_jobs._iso(old_started)),
+        (lane, old_slot, desk_jobs._iso(old_started)),
     )
     connection.close()
     monkeypatch.setattr(
         desk,
-        "_llm_scheduler_loop",
+        "_public_figure_cycle",
         lambda **_kwargs: {"processed": 3, "errors": [], "details": {}},
     )
 
-    result = desk_jobs.run_lane("llm-scheduler", producer="job")
+    result = desk_jobs.run_lane(lane, producer="job")
 
     assert result["details"]["claim_status"] == "STALE_RUNNING"
     connection = desk_jobs._connect_receipts()
     stale = connection.execute(
         "SELECT status, summary_json FROM desk_job_once WHERE lane=? AND slot_start_utc=?",
-        ("llm-scheduler", old_slot),
+        (lane, old_slot),
     ).fetchone()
     connection.close()
     assert stale["status"] == "ERROR"
@@ -327,45 +331,36 @@ def test_dotenv_failure_is_reported_on_stdout(isolated_receipts, monkeypatch, ca
     assert summary["errors"] == ["dotenv: ValueError: bad env line"]
 
 
-def test_control_jobs_registry_contains_five_offset_desk_lanes():
-    document = json.loads((CONTROL_ROOT / "registry" / "jobs.json").read_text(encoding="utf-8"))
-    jobs = {row["id"]: row for row in document["jobs"]}
+def test_desk_jobs_registers_only_four_non_llm_lanes():
     expected = {
-        "crypto-direction-recorder": (
-            "direction-recorder", "2,7,12,17,22,27,32,37,42,47,52,57 * * * *", 240
-        ),
-        "crypto-macro-releases": (
-            "macro-releases", "3,13,23,33,43,53 * * * *", 300
-        ),
-        "crypto-public-figures": (
-            "public-figures", "4,9,14,19,24,29,34,39,44,49,54,59 * * * *", 300
-        ),
-        "crypto-hyperliquid-cohort": (
-            "hyperliquid-cohort", "6,21,36,51 * * * *", 300
-        ),
-        "crypto-llm-scheduler": ("llm-scheduler", "11,41 * * * *", 2400),
+        "direction-recorder": ("_direction_recorder_loop", 240),
+        "macro-releases": ("_macro_release_cycle", 300),
+        "public-figures": ("_public_figure_cycle", 300),
+        "hyperliquid-cohort": ("_hyperliquid_collector_loop", 300),
     }
 
-    for job_id, (lane, schedule, timeout_sec) in expected.items():
-        row = jobs[job_id]
-        assert row["project"] == "crypto"
-        assert row["command"] == [
-            ".venv-win/Scripts/python.exe",
-            "scripts/ops/desk_jobs.py",
-            lane,
-            "--once",
-        ]
-        assert row["schedule"] == schedule
-        assert row["timeout_sec"] == timeout_sec
-        assert row["concurrency"] == "exclusive-per-project"
-        assert row["approval"] is None
-        assert row["on_failure"] == "record-and-continue"
-        assert row["requires_health"] is True
-        assert row["held_by_service"] == "dashboard"
+    assert set(desk_jobs._LANES) == set(expected)
+    for lane, (function_name, timeout_seconds) in expected.items():
+        assert desk_jobs._LANES[lane]["function"] == function_name
+        assert desk_jobs._LANES[lane]["timeout_seconds"] == timeout_seconds
 
-    assert "crypto-briefing-observations" not in jobs
-    assert "crypto-shadow-keepalive" in {row["id"] for row in document["staged_jobs"]}
-    assert jobs["crypto-desk-keepalive"]["schedule"] == "*/5 * * * *"
+
+def test_retired_llm_lane_is_a_successful_noop_without_loading_runtime_env(
+    isolated_receipts, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        desk,
+        "_load_dotenv_into_process",
+        lambda: pytest.fail("retired lane must not load runtime env or call Ollama"),
+    )
+
+    assert desk_jobs.main(["llm-scheduler", "--once"]) == 0
+
+    summary = json.loads(capsys.readouterr().out.strip())
+    assert summary["processed"] == 0 and summary["errors"] == []
+    assert summary["idempotent_skip"] is True
+    assert summary["details"]["retired"] is True
+    assert not desk_jobs._RECEIPT_DB.exists()
 
 
 def test_macro_legacy_daily_due_migrates_once_without_rewriting_receipt(isolated_receipts, monkeypatch):
@@ -397,51 +392,34 @@ def test_macro_due_migration_preserves_faster_release_cadence(monkeypatch):
     assert desk_jobs._macro_slot_or_skip(due)[0] == desk_jobs._iso(due)
 
 
-def test_content_receipts_do_not_postpone_full_llm_after_restart(isolated_receipts):
-    assert desk_jobs.llm_full_cycle_due(now=NOW)
-    con=desk_jobs._connect_receipts()
-    for minutes, full in [(29, True), (5, False)]:
-        stamp=desk_jobs._iso(NOW-timedelta(minutes=minutes))
-        con.execute("INSERT INTO desk_job_once VALUES (?,?,'OK',?,?,?)",
-                    ('llm-scheduler',stamp,stamp,stamp,json.dumps({'details':{'full_cycle':full,'producers':{}}})))
-    con.close()
-    assert desk_jobs.llm_full_cycle_due(now=NOW) is False
-    assert desk_jobs.llm_full_cycle_due(now=NOW+timedelta(minutes=1)) is True
-    assert desk_jobs._LANES['llm-scheduler']['interval_seconds']==300
-
-
-def test_legacy_full_llm_receipt_keeps_original_cadence(isolated_receipts):
-    con=desk_jobs._connect_receipts()
-    stamp=desk_jobs._iso(NOW-timedelta(minutes=4))
-    con.execute("INSERT INTO desk_job_once VALUES (?,?,'ERROR',?,?,?)",
-                ('llm-scheduler',stamp,stamp,stamp,json.dumps({'details':{'producers':{'desk_brief':{'ok':False}}}})))
-    con.close()
-    assert desk_jobs.llm_full_cycle_due(now=NOW) is False
-
-
-def test_content_cycle_uses_same_serial_producer_without_full_work(isolated_receipts,monkeypatch):
+def test_content_cycle_uses_one_explicit_source_interpreter(tmp_path, monkeypatch):
     calls=[]
-    monkeypatch.setattr(desk_jobs,'llm_full_cycle_due',lambda:False)
     monkeypatch.setattr(desk,'_IS_WINDOWS',False)
     monkeypatch.setattr(desk,'_llm_status',lambda **kw:{'connection':{'ready':True}})
+    monkeypatch.setattr(desk,'_interpretation_db_path',lambda:tmp_path/'content.sqlite3')
     def run(command,**kwargs):
         calls.append((command,kwargs))
         return SimpleNamespace(returncode=0,stdout='done',stderr='')
     monkeypatch.setattr(desk.subprocess,'run',run)
-    result=desk._llm_cycle()
+    result=desk._content_interpretation_cycle()
     assert len(calls)==1
     assert Path(calls[0][0][1]).name=='ollama_desk_brief.py'
-    assert calls[0][0][-1]=='--content-only'
+    assert calls[0][0][2:5]==['--content-only','--content-store',str(tmp_path/'content.sqlite3')]
     assert calls[0][1]['timeout']==600
-    assert result['details']['full_cycle'] is False
+    assert result['details']['explicit_request'] is True
 
 
-def test_content_only_cli_never_collects_full_market_context(monkeypatch):
+def test_content_only_cli_never_collects_full_market_context(monkeypatch, tmp_path):
     from scripts.llm import ollama_desk_brief as producer
-    closed=[]
-    monkeypatch.setattr(sys,'argv',['ollama_desk_brief.py','--content-only','--model','fixture'])
-    monkeypatch.setattr(producer,'_ensure_store',lambda path:SimpleNamespace(close=lambda:closed.append(True)))
-    monkeypatch.setattr(producer,'drain_pending',lambda *args,**kwargs:{'processed':2,'errors':[]})
+    content_store=tmp_path/'content.sqlite3'
+    initialized=[]
+    drained=[]
+    monkeypatch.setattr(sys,'argv',['ollama_desk_brief.py','--content-only','--content-store',str(content_store),'--model','fixture'])
+    monkeypatch.setattr(producer,'initialize_archive',lambda path:initialized.append(path))
+    monkeypatch.setattr(producer,'_ensure_store',lambda path:pytest.fail('content pass must not open full brief store'))
+    monkeypatch.setattr(producer,'drain_pending',lambda *args,**kwargs:drained.append((args,kwargs)) or {'processed':2,'errors':[]})
     monkeypatch.setattr(producer,'_gather_facts',lambda *args:pytest.fail('content pass must not gather market context'))
     assert producer.main()==0
-    assert closed==[True]
+    assert initialized==[content_store]
+    assert drained[0][0][0]==content_store
+    assert drained[0][1]['content_only'] is True

@@ -230,67 +230,8 @@ async function loadGrow() {
              : '<div class="line" style="color:var(--secondary)">표본 3건 이상 전략 없음</div>'}</div>
       <div class="card t3"><h3>다이얼 오버라이드</h3>
         ${ovRows || '<div class="line" style="color:var(--secondary)">runtime_tuning.json 없음 — 코드 기본값</div>'}
-        <div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(j.dial_note || '')}</div></div>
-      <div id="llm-review-body"><div class="card t3"><h3>LLM 복기</h3>
-        <div class="line" style="color:var(--secondary)">불러오는 중…</div></div></div>`;
-    loadLlmReviews();
+        <div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(j.dial_note || '')}</div></div>`;
   } catch (e) { dataFail('grow-left', '자가발전 진단', 'loadGrow'); }
-}
-
-/* LLM 복기 — 구 :9102 전용이던 두 면(청산 채점 집계 · 관리 섀도우 비교)의 이관처.
-   로컬 LLM 사후 관측이며 봇 매매·재판정에 쓰이지 않는다(라벨을 카드가 항상 들고 다닌다). */
-async function loadLlmReviews() {
-  const body = $('llm-review-body'); if (!body) return;
-  try {
-    const r = await fetch('/api/llm/reviews'); const j = await r.json();
-    if (!j.available) {
-      body.innerHTML = `<div class="card t3"><h3>LLM 복기</h3>
-        <div class="line" style="color:var(--secondary)">${esc(j.reason || '조회 실패')}</div></div>`;
-      return;
-    }
-    const rv = j.reviews || {}, ms = j.manage_shadow || {};
-    const aggRows = (rv.by_strategy || []).map(a =>
-      `<tr><td style="font-family:var(--mono);font-size:11px">${esc(a.signal || '')}</td><td>${num(a.n, 0)}건</td>` +
-      `<td>${a.avg_signal_quality != null ? a.avg_signal_quality : MISSING_DISPLAY}</td>` +
-      `<td>${a.avg_exit_timing != null ? a.avg_exit_timing : MISSING_DISPLAY}</td>` +
-      `<td>${fmtR(a.total_pnl)}</td></tr>`).join('');
-    const recentRows = (rv.recent || []).map(x => {
-      const rev = x.review || {};
-      return `<div class="line"><b>${esc(x.symbol || '')}</b> ${esc(x.direction || '')} · ${fmtR(x.pnl)}
-        <span class="chip dim">신호 ${rev.signal_quality_score != null ? rev.signal_quality_score : MISSING_DISPLAY}</span>
-        <span class="chip dim">청산타이밍 ${rev.exit_timing_score != null ? rev.exit_timing_score : MISSING_DISPLAY}</span>
-        ${rev.lesson ? `<div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(rev.lesson)}</div>` : ''}</div>`;
-    }).join('');
-    const actRows = (ms.by_action || []).map(a =>
-      `<tr><td>${esc(a.action || '')}</td><td>${num(a.count, 0)}건</td>` +
-      `<td>${a.avg_confidence != null ? Number(a.avg_confidence).toFixed(2) : MISSING_DISPLAY}</td>` +
-      `<td>${a.success_rate != null ? a.success_rate + '%' : MISSING_DISPLAY}</td></tr>`).join('');
-    const msRecent = (ms.recent || []).slice(0, 6).map(x =>
-      `<div class="line"><span class="chip ${x.success ? 'good' : 'warn'}">${x.success ? '봇 동의' : '봇 불일치'}</span>
-        <b>${esc(x.symbol || '')}</b> → ${esc(x.action || '')}
-        <span style="color:var(--tertiary);font-size:11px">${esc(String(x.tier || ''))}</span>
-        <div style="color:var(--secondary);font-size:12px;margin-top:3px">${esc(x.reason || '')}</div></div>`).join('');
-    body.innerHTML = `
-      <div class="card t2"><h3>LLM 청산 복기 <span class="note">${countDisplay(rv.count, '건')} 채점 · 표시 전용(봇 매매 미사용)</span></h3>
-        ${aggRows ? `<table class="zb"><tr><th>전략</th><th>표본</th><th>신호</th><th>청산타이밍</th><th>합계 net-R</th></tr>${aggRows}</table>`
-                  : `<div class="line" style="color:var(--secondary)">${esc(rv.blank_reason || '')}</div>`}
-        ${recentRows ? `<div style="margin-top:8px">${recentRows}</div>` : ''}
-        <div class="line" style="color:var(--tertiary);font-size:11px">생산자 ${esc(rv.producer || '')}</div></div>
-      <div class="card t2"><h3>AI 관리 섀도우 <span class="note">${countDisplay(ms.total, '건')} · 봇 판정과 비교(제안 실행 0)</span></h3>
-        ${ms.total ? `
-          <div class="kv"><span class="k">봇과 일치</span><span class="v">${ms.agree_pct != null ? ms.agree_pct + '%' : MISSING_DISPLAY}</span></div>
-          <div class="kv"><span class="k">안전 clamp 가 막은 제안</span><span class="v">${num(ms.clamp_blocked, 0)}건</span></div>
-          ${actRows ? `<table class="zb" style="margin-top:6px"><tr><th>LLM 액션</th><th>건수</th><th>평균확신</th><th>봇 동의율</th></tr>${actRows}</table>` : ''}
-          ${msRecent}
-          <div class="line" style="color:var(--tertiary);font-size:11px">불일치가 봇 오류를 뜻하지 않습니다 — 봇은 안전선을 포함한 판정이고 LLM 은 권한 없는 관측자입니다.</div>`
-        : `<div class="line" style="color:var(--secondary)">${esc(ms.blank_reason || '')}</div>`}
-        <div class="line" style="color:var(--tertiary);font-size:11px">생산자 ${esc(ms.producer || '')}</div></div>
-      ${j.read_errors ? `<div class="card t3"><div class="line"><span class="chip bad">읽기 실패</span>
-        <span style="color:var(--secondary);font-size:12px">${esc(JSON.stringify(j.read_errors))}</span></div></div>` : ''}`;
-  } catch (e) {
-    body.innerHTML = `<div class="card t3"><h3>LLM 복기</h3>
-      <div class="line" style="color:var(--secondary)">조회 실패 — ${esc(String(e))}</div></div>`;
-  }
 }
 
 async function loadLearningTradeEvidence() {

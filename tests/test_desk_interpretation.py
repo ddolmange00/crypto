@@ -30,6 +30,33 @@ def capture(db, payload=None, *, scope="trade", panel="trade", cutoff=None):
                                     source_cutoff=cutoff)
 
 
+def capture_content_page(db, path, payload):
+    """Explicit-request test helper; ordinary Desk GETs no longer call this path."""
+    from scripts.ops.desk_data import briefing_content_snapshot
+
+    def attach(kind, rows, context=None):
+        return [
+            {**row, **archive.capture_content(
+                db, briefing_content_snapshot(kind, row, context=context)
+            )}
+            for row in rows or []
+        ]
+
+    if path == "/api/markets":
+        people = payload.get("public_figures")
+        return {
+            **payload,
+            "news": attach("news", payload.get("news")),
+            "public_figures": (
+                {**people, "rows": attach("people", people.get("rows"))}
+                if isinstance(people, dict) else people
+            ),
+        }
+    if path == "/api/hyperliquid/cohort":
+        return {**payload, "rows": attach("whales", payload.get("rows"), payload)}
+    return payload
+
+
 def identity(response):
     return response["desk_evidence"]["evidence_id"]
 
@@ -97,6 +124,19 @@ def test_latest_pending_per_scope_dedup_and_bounded_drain(db):
     assert drain(db)["processed"] == 0
     with sqlite3.connect(db) as con:
         assert con.execute("SELECT count(*) FROM desk_evidence").fetchone()[0] == 10
+
+
+def test_content_only_drain_never_processes_legacy_page_snapshots(db):
+    page = capture(db, {"count": 7}, scope="trade", panel="trade")
+    content = capture_content_page(
+        db, "/api/markets", {"news": [{"title": "Explicit source document"}]}
+    )["news"][0]
+
+    result = drain(db, content_llm, content_only=True)
+
+    assert result == {"processed": 1, "errors": []}
+    assert archive.read_interpretation(db, content["evidence_id"])["desk_interpretation"]["state"] == "ready"
+    assert archive.read_interpretation(db, identity(page))["desk_interpretation"]["state"] == "pending"
 
 
 def test_duplicate_current_head_is_readonly_and_refreshes_interpretation(db, monkeypatch):
@@ -285,31 +325,18 @@ def test_raw_input_retained_after_upstream_pruning_and_restart(db, tmp_path):
     assert saved["desk_interpretation"]["result"]["evidence_id"] == identity(response)
 
 
-@pytest.mark.parametrize("path,panel", [
-    ("/api/trade", "trade"), ("/api/briefing", "briefing"), ("/api/observe?symbol=BTCUSDT&tf=15m", "observe"),
-    ("/api/rejected", "rejected"), ("/api/insights", "insights"), ("/api/roster", "roster"),
-    ("/api/replay/entries", "replay_entries"), ("/api/replay/compare?a=A&b=B", "replay_compare"),
-    ("/api/replay/result", "replay_result"), ("/api/trade/journal?page=0&page_size=10&as_of=2026-01-01T00:00:00Z", "trade_journal"),
-])
-def test_all_page_routes_preserve_existing_field_types_and_add_contract(db, path, panel):
+def test_general_json_response_does_not_archive_or_change_payload(db, monkeypatch):
     raw = {"available": True, "evidence": [], "ai": {"source": "prior"}, "count": 2}
-    out = desk._capture_desk_response(path, raw)
-    assert out["desk_evidence"]["panel"] == panel
-    saved = archive.read_interpretation(db, identity(out))
-    assert saved["raw_snapshot"] == raw
-    assert saved["desk_interpretation"]["state"] == "pending"
-    assert "desk_evidence" not in raw
+    handler = desk.DeskHandler.__new__(desk.DeskHandler)
+    handler.wfile = io.BytesIO()
+    handler.send_response = lambda _code: None
+    handler.send_header = lambda *_args: None
+    handler.end_headers = lambda: None
+    monkeypatch.setattr(archive, "capture_response", lambda *_a, **_k: pytest.fail("GET archived"))
 
+    handler._json(200, raw)
 
-# /api/self_improvement 은 의도적으로 **미포함**이다 — 200KB 급 분석 payload 를 해석 아카이브에
-# 매 요청 적재하면 ollama_desk_brief.sqlite3 만 불린다. 근거는 원장에 이미 있고 이 라우트는 그
-# 파생이다(아카이브가 필요해지면 여기 대신 panels 맵에 넣고 이 목록에서 빼야 한다).
-@pytest.mark.parametrize("path", ["/api/status", "/api/ctl", "/api/context", "/api/llm/status",
-    "/api/replay/status", "/api/replay/dials", "/api/observe/ai", "/api/risk_policy",
-    "/api/self_improvement"])
-def test_excluded_routes_never_capture(db, path):
-    raw = {"config": "untouched"}
-    assert desk._capture_desk_response(path, raw) is raw
+    assert json.loads(handler.wfile.getvalue()) == raw
     with sqlite3.connect(db) as con:
         assert con.execute("SELECT count(*) FROM desk_evidence").fetchone()[0] == 0
 
@@ -341,10 +368,11 @@ def test_saved_get_is_read_only_and_does_not_reassemble_sources(db, monkeypatch)
 def test_replay_result_uses_existing_completed_report(db, monkeypatch):
     report = {"net_r": 1.2, "start_date": "2026-01-01", "end_date": "2026-01-02"}
     monkeypatch.setattr(desk, "_REPLAY_STATE", {"status": "done", "report": report, "dataset": "fixture"})
+    before = (db.read_bytes(), db.stat().st_mtime_ns)
     code, out = handler_get("/api/replay/result")
     assert code == 200 and out["report"] == report
-    assert out["desk_evidence"]["analysis"] == "retrospective"
-    assert archive.read_interpretation(db, identity(out))["raw_snapshot"]["report"] == report
+    assert "desk_evidence" not in out and "desk_interpretation" not in out
+    assert (db.read_bytes(), db.stat().st_mtime_ns) == before
 
 
 def test_market_brief_commits_input_before_existing_model_workflow(db, monkeypatch):
@@ -352,11 +380,12 @@ def test_market_brief_commits_input_before_existing_model_workflow(db, monkeypat
              "crypto_evidence": {"as_of": "2026-01-01", "crypto": {"core_assets": [{"symbol": "BTCUSDT"}]}}}
     monkeypatch.setattr(sys, "argv", ["ollama_desk_brief", "--data-dir", str(db.parent), "--model", "fake-local"])
     monkeypatch.setattr(producer, "_gather_facts", lambda *_: facts)
+    legacy_db = db.parent / "ollama_desk_brief.sqlite3"
     calls = []
 
     def model(model_name, saved):
         assert saved == facts and saved is not facts
-        with sqlite3.connect(db) as con:
+        with sqlite3.connect(legacy_db) as con:
             row = con.execute("SELECT evidence_id,payload_json FROM desk_evidence WHERE panel='market_brief'").fetchone()
             assert row and json.loads(row[1]) == facts
             assert con.execute("SELECT count(*) FROM desk_brief_history").fetchone()[0] == 0
@@ -366,11 +395,11 @@ def test_market_brief_commits_input_before_existing_model_workflow(db, monkeypat
 
     monkeypatch.setattr(producer, "_brief_with_retries", model)
     assert producer.main() == 0 and calls == ["fake-local"]
-    with sqlite3.connect(db) as con:
+    with sqlite3.connect(legacy_db) as con:
         row = con.execute("SELECT evidence_id FROM desk_evidence WHERE panel='market_brief'").fetchone()
         brief = json.loads(con.execute("SELECT brief_json FROM desk_brief").fetchone()[0])
         assert brief["desk_evidence"]["evidence_id"] == row[0]
-    saved = archive.read_interpretation(db, row[0])
+    saved = archive.read_interpretation(legacy_db, row[0])
     assert saved["desk_interpretation"]["result"]["summary"] == "저장된 관측 해석입니다."
 
 
@@ -488,7 +517,7 @@ def test_individual_content_routes_keep_raw_and_resolve_real_local_results(db, m
                                         "title": "Policy update", "excerpt": "No new decision announced.",
                                         "mapped_assets": ["BTC"], "url": "https://example.test/post"}]}}
     before = json.dumps(raw, sort_keys=True)
-    response = desk._capture_desk_response("/api/markets", raw)
+    response = capture_content_page(db, "/api/markets", raw)
     news = response["news"][0]
     people = response["public_figures"]["rows"][0]
     assert news["title"] == raw["news"][0]["title"]
@@ -497,7 +526,7 @@ def test_individual_content_routes_keep_raw_and_resolve_real_local_results(db, m
     assert people["body_basis"] == "excerpt"
     assert json.dumps(raw, sort_keys=True) == before
     assert drain(db, content_llm)["processed"] == 2
-    refreshed = desk._capture_desk_response("/api/markets", raw)["news"][0]
+    refreshed = capture_content_page(db, "/api/markets", raw)["news"][0]
     assert refreshed["evidence_id"] == news["evidence_id"]
     assert refreshed["interpretation"]["summary"] == "공개된 원문의 한국어 요약입니다."
     assert refreshed["detail_url"].endswith(news["evidence_id"])
@@ -513,7 +542,7 @@ def test_content_source_identity_survives_reordering_but_version_quotes_changed_
     first = {"post_id": "stable", "display_name": "Public office", "title": "First title"}
     second = {"post_id": "other", "display_name": "Public office", "title": "Other title"}
     def rows(values):
-        return desk._capture_desk_response("/api/markets", {"public_figures": {"rows": values}})["public_figures"]["rows"]
+        return capture_content_page(db, "/api/markets", {"public_figures": {"rows": values}})["public_figures"]["rows"]
     a, b = rows([first, second])
     reordered = rows([second, first])
     assert [r["evidence_id"] for r in reordered] == [b["evidence_id"], a["evidence_id"]]
@@ -527,20 +556,20 @@ def test_wallet_content_ignores_polling_age_but_preserves_capture_and_coverage(d
     source = {"captured_at": "2026-09-01T00:00:00Z", "cohort_digest": "members",
               "age_seconds": 10, "coverage_ratio": 0.8, "attempted_wallets": 10,
               "successful_wallets": 8, "rows": [{"asset": "BTC", "notional_long_ratio": 0.7}]}
-    a = desk._capture_desk_response("/api/hyperliquid/cohort", source)["rows"][0]
-    b = desk._capture_desk_response("/api/hyperliquid/cohort", {**source, "age_seconds": 80})["rows"][0]
+    a = capture_content_page(db, "/api/hyperliquid/cohort", source)["rows"][0]
+    b = capture_content_page(db, "/api/hyperliquid/cohort", {**source, "age_seconds": 80})["rows"][0]
     assert a["evidence_id"] == b["evidence_id"]
     raw = archive.read_interpretation(db, a["evidence_id"])["raw_snapshot"]
     assert raw["observation"]["coverage_ratio"] == 0.8
     assert raw["body_basis"] == "observed_snapshot"
-    changed = desk._capture_desk_response("/api/hyperliquid/cohort", {
+    changed = capture_content_page(db, "/api/hyperliquid/cohort", {
         **source, "captured_at": "2026-09-01T00:15:00Z"})["rows"][0]
     assert changed["source_id"] == a["source_id"] and changed["evidence_id"] != a["evidence_id"]
 
 
 @pytest.mark.parametrize("mutation", ["english", "unsupported_number", "omitted_kind", "missing_title_caveat"])
 def test_content_model_failures_remain_visible_without_fabricating_a_summary(db, mutation):
-    response = desk._capture_desk_response("/api/markets", {"news": [{"title": "Original news"}]})["news"][0]
+    response = capture_content_page(db, "/api/markets", {"news": [{"title": "Original news"}]})["news"][0]
     def invalid(prompt, **kwargs):
         result = content_llm(prompt, **kwargs)
         if mutation == "english":
@@ -575,7 +604,7 @@ def test_content_detail_error_and_historical_dates_remain_explicit(db, monkeypat
     from datetime import datetime, timedelta, timezone
     captured_at = datetime.now(timezone.utc)
     monkeypatch.setattr(archive, "_now", lambda: captured_at.isoformat())
-    first = desk._capture_desk_response("/api/markets", {
+    first = capture_content_page(db, "/api/markets", {
         "news": [{"title": "Original report", "published_at": "2025-01-01T00:00:00Z"}]})["news"][0]
     assert drain(db, content_llm)["processed"] == 1
     monkeypatch.setattr(archive, "_now", lambda: (captured_at + timedelta(hours=2)).isoformat())
@@ -585,7 +614,7 @@ def test_content_detail_error_and_historical_dates_remain_explicit(db, monkeypat
     assert detail["raw_snapshot"]["published_at"] == "2025-01-01T00:00:00Z"
     missing = db.parent / "not_initialized.sqlite3"
     monkeypatch.setattr(desk, "_interpretation_db_path", lambda: missing)
-    failed = desk._capture_desk_response("/api/markets", {"news": [{"title": "Still visible"}]})["news"][0]
+    failed = capture_content_page(missing, "/api/markets", {"news": [{"title": "Still visible"}]})["news"][0]
     assert failed["title"] == "Still visible" and failed["evidence_id"] is None
     assert failed["interpretation"]["state"] == "persistence_error"
     assert failed["interpretation"]["summary"] is None and not missing.exists()
@@ -612,8 +641,10 @@ def test_history_routes_project_reader_only_without_model_or_capture(db, monkeyp
 
 
 def test_existing_brief_producer_drains_individual_documents_without_new_worker(db, monkeypatch):
-    row = desk._capture_desk_response("/api/markets", {"news": [{"title": "Stored document"}]})["news"][0]
-    monkeypatch.setattr(sys, "argv", ["ollama_desk_brief", "--data-dir", str(db.parent), "--model", "fake-local"])
+    row = capture_content_page(db, "/api/markets", {"news": [{"title": "Stored document"}]})["news"][0]
+    monkeypatch.setattr(sys, "argv", [
+        "ollama_desk_brief", "--content-only", "--content-store", str(db), "--model", "fake-local"
+    ])
     monkeypatch.setattr(producer, "generate_json", content_llm)
     # Deliberately no market evidence: this isolates the existing drain and proves
     # document work does not require price collection or a second model worker.
@@ -659,7 +690,7 @@ def test_market_page_embeds_history_and_merges_only_matching_observed_surveys(db
     assert matched_core["survey_consensus"] == 0.3 and matched_core["consensus_rate_basis"] == "% MoM"
 
 
-def test_cohort_page_embeds_full_chart_history_but_model_gets_six_matching_points(db, monkeypatch):
+def test_cohort_page_embeds_full_chart_history_without_automatic_model_capture(db, monkeypatch):
     from types import SimpleNamespace
     points = [{"asset": asset, "captured_at": f"2026-09-{day:02}T00:00:00Z",
                "net_notional": day, "cohort_digest": "members", "coverage_ratio": 0.8,
@@ -670,23 +701,19 @@ def test_cohort_page_embeds_full_chart_history_but_model_gets_six_matching_point
     cohort = {"captured_at": "2026-09-09T00:00:00Z", "cohort_digest": "members",
               "rows": [{"asset": "BTC", "net_notional": 9}]}
     monkeypatch.setattr(desk, "_reader", lambda: SimpleNamespace(
-        hyperliquid_cohort=lambda: cohort, hyperliquid_history=lambda: history))
+        hyperliquid_cohort=lambda: cohort, hyperliquid_history=lambda **_kwargs: history))
     monkeypatch.setattr(desk, "_cached", lambda key, fn: fn())
     monkeypatch.setattr(desk, "_lane_freshness", lambda lane: {})
     code, payload = handler_get("/api/hyperliquid/cohort")
     assert code == 200 and payload["history"] == points and payload["history_meta"]["capture_count"] == 12
     assert "history" not in payload["history_meta"] and "history" not in cohort
-    evidence = archive.read_interpretation(db, payload["rows"][0]["evidence_id"])["raw_snapshot"]
-    retained = evidence["observation"]["recent_history"]
-    assert len(retained) == 6 and {p["asset"] for p in retained} == {"BTC"}
-    assert [p["net_notional"] for p in retained] == [4, 5, 6, 7, 8, 9]
-    assert retained[1]["same_cohort_as_previous"] is False
-    assert evidence["observation"]["history_note"] == history["note"]
-    assert evidence["observation"]["history_truncated"] is True
+    assert all("evidence_id" not in row for row in payload["rows"])
+    with sqlite3.connect(db) as con:
+        assert con.execute("SELECT count(*) FROM desk_evidence").fetchone()[0] == 0
 
 
 def test_failed_content_retries_on_existing_next_drain_but_ready_content_does_not(db):
-    item = desk._capture_desk_response("/api/markets", {"news": [{"title": "Retryable source"}]})["news"][0]
+    item = capture_content_page(db, "/api/markets", {"news": [{"title": "Retryable source"}]})["news"][0]
     def offline(*args, **kwargs):
         raise RuntimeError("fake local model unavailable")
     assert drain(db, offline)["errors"]
@@ -700,7 +727,7 @@ def test_failed_content_retries_on_existing_next_drain_but_ready_content_does_no
 
 
 def test_schema_refs_repair_and_local_diagnostics_share_call_budget(db):
-    item = desk._capture_desk_response("/api/markets", {"news": [{"title": "Source document"}]})["news"][0]
+    item = capture_content_page(db, "/api/markets", {"news": [{"title": "Source document"}]})["news"][0]
     calls = []
     def repaired(prompt, **kwargs):
         calls.append(kwargs)
@@ -726,7 +753,7 @@ def test_schema_refs_repair_and_local_diagnostics_share_call_budget(db):
 
 
 def test_repair_cannot_exceed_total_call_budget(db):
-    desk._capture_desk_response("/api/markets", {"news": [{"title": "Source document"}]})
+    capture_content_page(db, "/api/markets", {"news": [{"title": "Source document"}]})
     calls = []
     def invalid(prompt, **kwargs):
         calls.append(prompt)
@@ -738,11 +765,11 @@ def test_repair_cannot_exceed_total_call_budget(db):
 
 
 def test_failed_person_receives_slot_despite_new_snapshot_backlog(db):
-    person = desk._capture_desk_response("/api/markets", {"public_figures": {"rows": [
+    person = capture_content_page(db, "/api/markets", {"public_figures": {"rows": [
         {"post_id": "person-1", "title": "Public policy statement"}]}})["public_figures"]["rows"][0]
     archive.record_result(db, person["evidence_id"], model="fake", error=ValueError("previous failure"))
     for i in range(8):
-        desk._capture_desk_response("/api/markets", {"news": [{"seq": i, "title": "New statement"}]})
+        capture_content_page(db, "/api/markets", {"news": [{"seq": i, "title": "New statement"}]})
     assert drain(db, content_llm, limit=2)["processed"] == 2
     assert archive.read_interpretation(db, person["evidence_id"])["desk_interpretation"]["state"] == "ready"
 

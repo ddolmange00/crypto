@@ -236,10 +236,8 @@ def test_windows_detached_grandchild_does_not_hold_parent_capture_pipe():
     assert time.monotonic() - started < 1.0
 
 
-def test_llm_cycle_runs_only_the_three_advisory_producers(monkeypatch):
+def test_explicit_content_cycle_runs_only_the_source_interpreter(monkeypatch, tmp_path):
     from scripts.ops import crypto_desk
-    from scripts.ops import desk_jobs
-    monkeypatch.setattr(desk_jobs, "llm_full_cycle_due", lambda: True)
 
     calls: list[list[str]] = []
 
@@ -248,6 +246,7 @@ def test_llm_cycle_runs_only_the_three_advisory_producers(monkeypatch):
         return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
 
     monkeypatch.setattr(crypto_desk, "_IS_WINDOWS", False)
+    monkeypatch.setattr(crypto_desk, "_interpretation_db_path", lambda: tmp_path / "content.sqlite3")
     monkeypatch.setattr(
         crypto_desk,
         "_llm_status",
@@ -255,13 +254,11 @@ def test_llm_cycle_runs_only_the_three_advisory_producers(monkeypatch):
     )
     monkeypatch.setattr(crypto_desk.subprocess, "run", fake_run)
 
-    crypto_desk._llm_cycle()
+    crypto_desk._content_interpretation_cycle()
 
-    assert [Path(command[1]).name for command in calls] == [
-        "ollama_desk_brief.py",
-        "ollama_manage_shadow.py",
-        "ollama_trade_review.py",
-    ]
+    assert [Path(command[1]).name for command in calls] == ["ollama_desk_brief.py"]
+    assert calls[0][2:4] == ["--content-only", "--content-store"]
+    assert calls[0][4] == str(tmp_path / "content.sqlite3")
     assert all(command[0] == crypto_desk._python_bin(windowed=False) for command in calls)
 
 

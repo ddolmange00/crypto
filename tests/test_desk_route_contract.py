@@ -53,7 +53,7 @@ class _Reader:
 def contract_server(monkeypatch, tmp_path):
     from dashboard.desk_interpretation import initialize_archive
 
-    archive = tmp_path / "ollama_desk_brief.sqlite3"
+    archive = tmp_path / "ollama_content_interpretation.sqlite3"
     initialize_archive(archive)
     monkeypatch.setattr(desk, "_interpretation_db_path", lambda: archive)
     admin = {
@@ -87,8 +87,8 @@ def contract_server(monkeypatch, tmp_path):
         "unit_note": None,
     })
     monkeypatch.setattr(desk, "_briefing", lambda: {
-        "available": True, "desk_view": {}, "ai": None, "kst_day": "2026-09-08",
-        "recent_days": [], "recent_days_denominator": {}, "sections": [], "llm": {},
+        "available": True, "desk_view": {}, "kst_day": "2026-09-08",
+        "recent_days": [], "recent_days_denominator": {}, "sections": [],
         "costs": {}, "funnel": {}, "today_exit_count": 0,
     })
     monkeypatch.setattr(desk, "_replay_datasets", lambda: [])
@@ -150,9 +150,6 @@ def contract_server(monkeypatch, tmp_path):
         "dial_overrides": [],
         "dial_note": None,
         "note": None,
-    })
-    monkeypatch.setattr(desk_data, "llm_review_panel", lambda: {
-        "available": True, "reviews": {}, "manage_shadow": {}, "read_errors": [],
     })
     monkeypatch.setattr(desk_data, "self_improvement_payload", lambda: {
         "available": True,
@@ -219,7 +216,6 @@ _RENDER_BINDINGS = {
         ("learning.js", "loadRoster", "j", "/api/roster"),
         ("learning.js", "loadGraduation", "j", "/api/graduation"),
         ("learning.js", "loadGrow", "j", "/api/insights"),
-        ("learning.js", "loadLlmReviews", "j", "/api/llm/reviews"),
         ("learning.js", "loadLearningTradeEvidence", "j", "/api/trade"),
         ("learning.js", "loadLearningTradeEvidence", "brief", "/api/briefing"),
         ("learning.js", "renderR4Policy", "growth", "/api/growth_policy"),
@@ -288,7 +284,7 @@ def _contracts() -> dict[str, dict[str, list[str]]]:
         'watch': [('fillWatch','j','/api/observe')],
         'trade': [('renderStatus','s','/api/status'), ('loadTrade','j','/api/trade'), ('loadPerf','j','/api/overview')],
         'btest': [('loadBtest','setup','/api/replay/setup'), ('loadBtest','j','/api/bundle_drafts'), ('btLoadEntries','j','/api/replay/entries')],
-        'grow': [('loadRoster','j','/api/roster'), ('loadGraduation','j','/api/graduation'), ('loadGrow','j','/api/insights'), ('loadLlmReviews','j','/api/llm/reviews'), ('loadSelfImprovement','j','/api/self_improvement')],
+        'grow': [('loadRoster','j','/api/roster'), ('loadGraduation','j','/api/graduation'), ('loadGrow','j','/api/insights'), ('loadSelfImprovement','j','/api/self_improvement')],
     }
     return {screen: {route: sorted(_read_keys(source, function, variable))
                      for function, variable, route in rows}
@@ -1161,6 +1157,5 @@ def test_rejected_route_quotes_projection_and_resolves_explicit_paths(contract_s
     monkeypatch.setattr(rejected_journal, "rejected_journal", project)
     response = json.loads(_get(contract_server, "/api/rejected")[0])
     assert {key: response[key] for key in expected} == expected
-    assert response["desk_evidence"]["state"] == "saved"
-    assert response["desk_interpretation"]["state"] == "pending"
+    assert "desk_evidence" not in response and "desk_interpretation" not in response
     assert calls == [{"learning_path": learning, "risk_path": risk}]

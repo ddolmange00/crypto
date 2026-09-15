@@ -14,7 +14,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
@@ -28,14 +27,6 @@ def _clean_cache():
     yield
     desk_data._CACHE.clear()
     desk_data._CACHE.update(saved)
-
-
-@pytest.fixture(autouse=True)
-def _isolated_direction_ai_store(monkeypatch, tmp_path):
-    # direction_ai 산출이 durable 승격(L축 2026-08-17)된 뒤, 미격리 테스트가 라이브
-    # store(ollama_direction_ai.sqlite3)에 model='local-test' 가짜 행을 쓰고 재실행에서
-    # 캐시히트로 실패하는 실사고가 있었다 — 모듈 전 테스트를 임시 경로로 격리한다.
-    monkeypatch.setattr(desk_data, "_DIRECTION_AI_DB", tmp_path / "direction_ai.sqlite3")
 
 
 def _bar(index, price, *, high=None, low=None, taker=None, volume=10.0):
@@ -884,75 +875,47 @@ def test_live_structure_reaction_requires_closed_15m_confirmation() -> None:
     assert "확정봉" in fake_bounce["next_check"]
 
 
-def test_direction_ai_is_digest_keyed_and_forbidden_to_override_engine(monkeypatch) -> None:
-    prompts = []
-    monkeypatch.setattr(desk_data, "_ollama_generate_json",
-                        lambda prompt, **_kwargs: prompts.append(prompt) or {"evidence_ids": []})
-    monkeypatch.setattr(desk_data, "ollama_model", lambda: "local-test")
+def test_direction_summary_is_digest_keyed_and_cannot_override_engine() -> None:
     panel = {"axes": [{"label": "CVD", "value": "-1%", "read": "기록용", "lean": "neutral"}],
              "tally": {"long": 0, "short": 0, "neutral": 1}, "failures": []}
     base_direction = {"decision": "ABSTAIN", "verdict": "판독 보류",
                       "groups": [], "calibration": {"reliability": None}}
 
-    first = desk_data.direction_ai("BTCUSDT", panel, {"direction": base_direction})
-    second = desk_data.direction_ai("BTCUSDT", panel, {"direction": base_direction})
-    changed = desk_data.direction_ai(
+    first = desk_data.direction_summary("BTCUSDT", panel, {"direction": base_direction})
+    second = desk_data.direction_summary("BTCUSDT", panel, {"direction": base_direction})
+    changed = desk_data.direction_summary(
         "BTCUSDT", panel,
         {"direction": {**base_direction, "missing_or_stale": ["관측 낡음"]}},
     )
 
     assert first["input_digest"] == second["input_digest"]
     assert changed["input_digest"] != first["input_digest"]
-    assert len(prompts) == 2  # 같은 증거는 캐시, 달라진 증거는 새 설명
-    assert "관찰 근거의 중요도 선택기" in prompts[0]
-    assert "direction/verdict/confidence/probability/주문 문장은 만들지 마라" in prompts[0]
+    assert first["model"] is None
+    assert first["text"].startswith("판독 보류 (ABSTAIN).")
 
 
-def test_direction_ai_rejects_direction_override_and_does_not_cache_failures(monkeypatch) -> None:
-    calls = {"n": 0}
-
-    def adversarial(_prompt, **_kwargs):
-        calls["n"] += 1
-        return {"decision": "SHORT_BIAS", "confidence": 0.99,
-                "text": "숏 근거 우세", "evidence_ids": ["not-an-evidence-id"]}
-
-    monkeypatch.setattr(desk_data, "_ollama_generate_json", adversarial)
-    monkeypatch.setattr(desk_data, "ollama_model", lambda: "local-test")
+def test_direction_summary_ranks_recorded_evidence_without_model_output() -> None:
     direction = {
         "decision": "ABSTAIN", "verdict": "판독 보류",
-        "groups": [{"id": "flow", "label": "체결 수급", "quality": "unusable",
-                    "contribution": 0.0, "text": "관측 낡음"}],
+        "groups": [
+            {"id": "flow", "label": "체결 수급", "quality": "unusable",
+             "contribution": 0.0, "text": "관측 낡음"},
+            {"id": "trend", "label": "추세", "quality": "current",
+             "contribution": -2.0, "text": "하락 추세"},
+        ],
         "missing_or_stale": ["관측 낡음"], "invalidation": ["가격 반응 불일치"],
         "calibration": {"note": "검증 신뢰도 미산출"},
     }
-    result = desk_data.direction_ai("BTCUSDT", {"axes": []}, {"direction": direction})
+    result = desk_data.direction_summary("BTCUSDT", {"axes": []}, {"direction": direction})
 
     assert result["text"].startswith("판독 보류 (ABSTAIN). 검증 신뢰도 미산출.")
-    assert "숏 근거 우세" not in result["text"]
-    assert result["grounding"] == "deterministic_fallback"
-    assert calls["n"] == 1
-
-    def failing(_prompt, **_kwargs):
-        calls["n"] += 1
-        raise RuntimeError("offline")
-
-    desk_data._CACHE.clear()
-    monkeypatch.setattr(desk_data, "_ollama_generate_json", failing)
-    first = desk_data.direction_ai("ETHUSDT", {"axes": []}, {"direction": direction})
-    second = desk_data.direction_ai("ETHUSDT", {"axes": []}, {"direction": direction})
-    assert first["available"] is False and second["available"] is False
-    assert calls["n"] == 3  # failure_ttl=0: retry가 이전 실패 캐시에 막히지 않는다
+    assert result["selected_evidence_ids"] == ["trend", "flow"]
+    assert "추세: 하락 추세" in result["text"]
+    assert result["grounding"] == "deterministic_evidence_priority"
+    assert result["model"] is None
 
 
-def test_direction_ai_digest_ignores_wall_clock_age_but_not_evidence_state(monkeypatch) -> None:
-    calls = {"n": 0}
-
-    def select(_prompt, **_kwargs):
-        calls["n"] += 1
-        return {"evidence_ids": ["flow"]}
-
-    monkeypatch.setattr(desk_data, "_ollama_generate_json", select)
-    monkeypatch.setattr(desk_data, "ollama_model", lambda: "local-test")
+def test_direction_summary_digest_ignores_wall_clock_age_but_not_evidence_state() -> None:
     base = {
         "decision": "ABSTAIN", "verdict": "판독 보류",
         "groups": [{"id": "flow", "label": "체결 수급", "quality": "unusable",
@@ -960,12 +923,12 @@ def test_direction_ai_digest_ignores_wall_clock_age_but_not_evidence_state(monke
         "abstain_reasons": ["핵심 관측이 낡음"], "invalidation": [],
         "calibration": {"note": "검증 신뢰도 미산출"},
     }
-    first = desk_data.direction_ai(
+    first = desk_data.direction_summary(
         "BTCUSDT", {"axes": []},
         {"direction": {**base, "observation_age_min": 500.0,
                        "missing_or_stale": ["봇 관측 500.0분 전 — 허용 30분 초과"]}},
     )
-    second = desk_data.direction_ai(
+    second = desk_data.direction_summary(
         "BTCUSDT", {"axes": []},
         {"direction": {**base,
                        "groups": [{**base["groups"][0],
@@ -975,18 +938,9 @@ def test_direction_ai_digest_ignores_wall_clock_age_but_not_evidence_state(monke
     )
 
     assert first["input_digest"] == second["input_digest"]
-    assert calls["n"] == 1
 
 
-def test_direction_ai_v2_digest_ignores_live_age_only(monkeypatch) -> None:
-    calls = {"n": 0}
-
-    def select(_prompt, **_kwargs):
-        calls["n"] += 1
-        return {"evidence_ids": ["flow"]}
-
-    monkeypatch.setattr(desk_data, "_ollama_generate_json", select)
-    monkeypatch.setattr(desk_data, "ollama_model", lambda: "local-test")
+def test_direction_summary_v2_digest_ignores_live_age_only() -> None:
     base = {
         "schema": "direction_evidence.v2",
         "decision": "ABSTAIN", "verdict": "판독 보류",
@@ -1000,7 +954,7 @@ def test_direction_ai_v2_digest_ignores_live_age_only(monkeypatch) -> None:
                         "text": "확정 1h봉 ADX+Hurst · 봉 마감 10.0분 경과"},
         "calibration": {"note": "검증 신뢰도 미산출"},
     }
-    first = desk_data.direction_ai("BNBUSDT", {"axes": []}, {"direction": {**base, "as_of": 100.0}})
+    first = desk_data.direction_summary("BNBUSDT", {"axes": []}, {"direction": {**base, "as_of": 100.0}})
     changed_age = {
         **base,
         "as_of": 101.0,
@@ -1010,21 +964,12 @@ def test_direction_ai_v2_digest_ignores_live_age_only(monkeypatch) -> None:
         "regime_meta": {**base["regime_meta"], "basis_age_min": 10.1, "feed_age_s": 2.0,
                         "text": "확정 1h봉 ADX+Hurst · 봉 마감 10.1분 경과"},
     }
-    second = desk_data.direction_ai("BNBUSDT", {"axes": []}, {"direction": changed_age})
+    second = desk_data.direction_summary("BNBUSDT", {"axes": []}, {"direction": changed_age})
 
     assert first["input_digest"] == second["input_digest"]
-    assert calls["n"] == 1
 
 
-def test_direction_ai_digest_ignores_axis_receive_clock_only(monkeypatch) -> None:
-    calls = {"n": 0}
-
-    def select(_prompt, **_kwargs):
-        calls["n"] += 1
-        return {"evidence_ids": []}
-
-    monkeypatch.setattr(desk_data, "_ollama_generate_json", select)
-    monkeypatch.setattr(desk_data, "ollama_model", lambda: "local-test")
+def test_direction_summary_digest_ignores_axis_receive_clock_only() -> None:
     direction = {
         "decision": "ABSTAIN", "verdict": "판독 보류", "groups": [],
         "calibration": {"note": "검증 신뢰도 미산출"},
@@ -1037,22 +982,15 @@ def test_direction_ai_digest_ignores_axis_receive_clock_only(monkeypatch) -> Non
         "quality_reason": "원천 event timestamp 미제공", "role": "volatility",
     }
 
-    first = desk_data.direction_ai("XRPUSDT", {"axes": [axis]}, {"direction": direction})
-    second = desk_data.direction_ai(
+    first = desk_data.direction_summary("XRPUSDT", {"axes": [axis]}, {"direction": direction})
+    second = desk_data.direction_summary(
         "XRPUSDT", {"axes": [{**axis, "received_at": 101.0}]}, {"direction": direction}
     )
 
     assert first["input_digest"] == second["input_digest"]
-    assert calls["n"] == 1
 
 
-def test_direction_ai_cannot_select_context_only_group_as_direction_evidence(monkeypatch) -> None:
-    monkeypatch.setattr(
-        desk_data,
-        "_ollama_generate_json",
-        lambda *_args, **_kwargs: {"evidence_ids": ["momentum", "flow"]},
-    )
-    monkeypatch.setattr(desk_data, "ollama_model", lambda: "local-test")
+def test_direction_summary_excludes_context_only_group_from_direction_evidence() -> None:
     direction = {
         "decision": "ABSTAIN",
         "verdict": "판독 보류",
@@ -1065,22 +1003,24 @@ def test_direction_ai_cannot_select_context_only_group_as_direction_evidence(mon
         "calibration": {"note": "검증 신뢰도 미산출"},
     }
 
-    result = desk_data.direction_ai("BTCUSDT", {"axes": []}, {"direction": direction})
+    result = desk_data.direction_summary("BTCUSDT", {"axes": []}, {"direction": direction})
 
     assert result["selected_evidence_ids"] == ["flow"]
     assert "RSI 맥락" not in result["text"]
 
 
-def test_watch_ai_payload_cache_rehydrates_rebuilt_dom() -> None:
+def test_watch_summary_cache_rehydrates_rebuilt_dom() -> None:
     import scripts.ops.crypto_desk as crypto_desk
     html = crypto_desk._DESK_SHELL_PATH.read_text(encoding="utf-8")
-    assert "const watchAiState = new Map()" in html
-    assert "renderWatchAi(cached.payload)" in html
-    assert "WATCH_AI_RECHECK_MS = 10000" in html
+    assert "const watchSummaryState = new Map()" in html
+    assert "renderWatchSummary(cached.payload)" in html
+    assert "WATCH_SUMMARY_RECHECK_MS = 10000" in html
     assert "cached.lastChecked = Date.now()" in html
     assert ">다시 확인</button>" in html
     assert "if (aiFetchedFor === curSym) return" not in html
-    assert "esc(j.text || '').replace" in html  # LLM 문장을 HTML로 직접 주입하지 않는다
+    assert "esc(j.text || '').replace" in html
+    assert "/api/observe/summary" in html
+    assert "/api/observe/ai" not in html
     assert "진행봉 preview · 확정봉 병기" in html
     assert "진행봉은 preview이며 방향 점수에 확정 근거처럼 합산하지 않습니다." in html
     assert "isNum(m.elapsed_min) && isNum(m.target_min) && isNum(m.progress_pct)" in html

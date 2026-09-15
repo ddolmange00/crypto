@@ -93,33 +93,18 @@ function renderMacroCalendar(events, guide) {
   </div>`;
 }
 
-/* ══ 브리핑 ══ */
-async function refreshLlm(btn) {
-  if (btn) { btn.disabled = true; btn.textContent = '갱신 시작…'; }
-  try {
-    const r = await fetch('/api/llm/refresh', { method: 'POST', headers: H, body: '{}' });
-    const j = await r.json();
-    toast(j.started ? '로컬 AI 브리핑·복기 갱신을 시작했습니다.' : '로컬 AI 갱신이 이미 실행 중입니다.');
-    setTimeout(loadBrief, 2500);
-  } catch (e) {
-    toast('로컬 AI 갱신 요청 실패 — ' + e);
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '지금 갱신'; }
-  }
-}
-
 async function loadBrief() {
-  let brief = null, markets = null, llmState = null, cohort = null;
+  let brief = null, markets = null, cohort = null;
   // 시장관·호가판만 /api/trade에서 인용한다. 자산·포지션·성과는 운영 화면 단독 소유다.
   let tradeNow = null, tradeFail = null;
   try {
-    const [rb, rm, rl, rh, rt] = await Promise.all([
-      fetch('/api/briefing'), fetch('/api/markets'), fetch('/api/llm/status'),
+    const [rb, rm, rh, rt] = await Promise.all([
+      fetch('/api/briefing'), fetch('/api/markets'),
       // rows 만 받는다(이력은 선택 자산만 별도로) — 전량은 실측 85,281행 41.37 MB 였다.
       fetch('/api/hyperliquid/cohort?history_limit=0'),
       fetch('/api/trade').catch(() => null)
     ]);
-    brief = await rb.json(); markets = await rm.json(); llmState = await rl.json();
+    brief = await rb.json(); markets = await rm.json();
     cohort = await rh.json();
     try { tradeNow = rt ? await rt.json() : null; } catch (_) { tradeNow = null; }
   } catch (e) { dataFail('brief-left', '브리핑', 'loadBrief'); return; }
@@ -192,36 +177,8 @@ async function loadBrief() {
     ${sect('시장', dv.market) + sect('크립토', dv.crypto) + sect('BTC 도면', dv.btc)
       || '<div class="line" style="color:var(--secondary)">서사를 조립할 시세가 아직 없습니다.</div>'}</div>`;
 
-  const ai = brief.ai;
-  const lc = (llmState || brief.llm || {}).connection || {};
-  const llmLabel = lc.ready ? '로컬 AI 연결됨' : `로컬 AI 연결 안 됨 · ${lc.reason || '상태 확인 중'}`;
-  const aiModel = ai && ai.model ? ai.model : (lc.model || '모델 미확인');
-  const aiFreshness = ai && ai.stale === true ? '<span class="chip warn">STALE</span>'
-    : ai && ai.stale === false ? '<span class="chip good">CURRENT</span>' : `<span class="chip dim">시각 ${MISSING_DISPLAY}</span>`;
-  const aiSections = ai ? [
-    ['크립토 현재', ai.crypto_state],
-    ['구조 · 레벨', ai.structure_read],
-    ['전술 판정', ai.tactical_plan],
-    ['뉴스 · 촉매', ai.catalyst_watch || ai.event_watch],
-    ['위험 · FOMO', ai.risk_watch],
-    ['미장 연결', ai.us_impact],
-  ].filter(([, value]) => value).map(([label, value]) =>
-    `<div class="sect"><div class="sl">${esc(label)}</div><div class="line">${esc(value)}</div></div>`
-  ).join('') : '';
-  const aiEvidence = ai && (ai.evidence_ids || []).length
-    ? `<div class="note">근거 ${ai.evidence_ids.map(id => `<span class="chip dim">${esc(id)}</span>`).join(' ')}</div>` : '';
-  const aiLastError = ai && ai.last_error
-    ? `<div class="line" style="color:var(--warn)">최근 갱신 실패 ${esc(ai.last_error.code || '')} — ${esc(ai.last_error.detail || '')}</div>` : '';
-  const aiCard = ai ? `<div class="card t2"><h3>AI 데스크 해석 <span class="note">관측 전용 · 매매 미사용 · ${esc(llmLabel)}</span>` +
-    `<button class="btn mini grow" onclick="refreshLlm(this)">지금 갱신</button></h3>` +
-    (ai.thesis
-      ? `<div class="dx-verdict"><b>${esc(ai.thesis)}</b></div>` + aiSections + aiEvidence + aiLastError +
-        `<div class="note" style="margin-top:8px">${aiFreshness} · ${esc(aiModel)} · 근거 ${esc(fmtDeskTime(ai.evidence_as_of))} · 생성 ${esc(fmtDeskTime(ai.generated_at))}</div>` +
-        (ai.caveats ? `<div class="line" style="color:var(--tertiary);font-size:12px">주의: ${esc(ai.caveats)}</div>` : '')
-      : `<div class="line" style="color:var(--secondary)">${esc(ai.blank_reason || '미생성')}</div>`) + `</div>` : '';
-
   // ── 좌열 = crypto-first (대표님 2026-09-03 재배치) ──────────────────────────
-  // ①코어 테이프 ②BTC 도면 ③크립토 시장 ④오늘의 촉매 ⑤미국 시장 ⑥AI ⑦공개 지갑.
+  // ①코어 테이프 ②BTC 도면 ③크립토 시장 ④오늘의 촉매 ⑤미국 시장 ⑥공개 지갑.
   const btcCard = `<div class="card t1 lead"><h3>BTC 도면 <span class="note">공개 확정봉 구조 인용${mAsOf ? ' · ' + mAsOf : ''}</span></h3>` +
     ((dv.btc && dv.btc.length) ? dv.btc.map(t => `<div class="line">${esc(t)}</div>`).join('')
       : '<div class="line" style="color:var(--secondary)">BTC 도면 서사를 조립할 구조 데이터가 아직 없습니다.</div>') + `</div>`;
@@ -264,7 +221,7 @@ async function loadBrief() {
   const tapeCard = `<div class="card t2"><h3>코어 5 테이프 <span class="note">가격·24h · 호가 압력 ±10bp · 시장관 ${mvB.available ? esc(mvB.bias_kr) : MISSING_DISPLAY}</span>` +
     `<a class="chip grow" href="#observe:scenarios" style="margin-left:auto">시장관 →</a></h3>${tapeRows}` +
     `<div class="fnote">바 = 매수 vs 매도 명목(±10bp) · RS = BTC 대비 상대강도 순위(06 이 조건부 입력으로 소비)</div></div>`;
-  const todayLeft = tapeCard + btcCard + cryptoCard + catalystCard + usCard + aiCard + cohortCard;
+  const todayLeft = tapeCard + btcCard + cryptoCard + catalystCard + usCard + cohortCard;
 
   const news = ((m.news) || []).slice(0, 5).map(n0 =>
     `<div class="line">${n0.link ? safeLink(n0.link, n0.title) : esc(n0.title)} <span style="color:var(--tertiary);font-size:11px">· ${esc(n0.source || '')}${n0.published_time_axis ? ' · ' + esc(fmtDeskTime(n0.published_time_axis.kst_iso)) : ''}</span></div>`).join('');
@@ -553,7 +510,7 @@ function setWatchStale(since) {
 function buildWatchSkeleton() {
   tvKey = '';
   showTv = false;
-  // 2026-08-04 존 아키텍처(가독성 개편): ①판독 밴드(방향+AI 나란히) ②방향 데이터 = 풀폭 축 타일
+  // 2026-08-04 존 아키텍처(가독성 개편): ①판독 밴드 ②방향 데이터 = 풀폭 축 타일
   // 그리드(구 사이드 15행 적층 폐지) ③봇 시야 차트 풀폭 ④TV ⑤하단 2단(자리·레벨 | 수급·근거)
   $('watch-main').innerHTML = `
     <div class="watch-command">
@@ -591,7 +548,7 @@ function buildWatchSkeleton() {
       <div class="card t3"><h3>단기·참조 구간 <span class="note">15m 이하 + 24h/라운드 · 구조 승격 아님</span></h3><div id="lv-micro"></div></div>
     </div>
     <details class="watch-fold" id="tv-card"><summary>TradingView 사람 도구 <span class="fold-note">외부 검산 차트 · Desk 레벨 데이터 원천 아님</span></summary><div id="tv-box" data-state="empty" role="status"></div></details>
-    <details class="watch-fold"><summary>AI 근거 설명 <span class="fold-note">결정론적 관찰의 로컬 설명 · 매매와 무관</span></summary><div id="side-ai"></div></details>
+    <details class="watch-fold"><summary>근거 요약 <span class="fold-note">저장 판정의 결정론적 한국어 설명 · 매매와 무관</span></summary><div id="side-summary"></div></details>
     <details class="watch-fold"><summary>원천·시각·결측 감사 <span class="fold-note">현재값/진행봉/수신시각 분리</span></summary><div id="side-datahealth"></div></details>
     <details class="watch-fold"><summary>봇 마지막 저장본 <span class="fold-note">자동매매 정지 시 과거 감사 문맥 · 현재 레벨로 사용하지 않음</span></summary>
       <div id="side-plan"></div>
@@ -607,61 +564,61 @@ function buildWatchSkeleton() {
   });
   if (typeof configureWatchPanels === 'function') configureWatchPanels();
 }
-const watchAiState = new Map();      // symbol -> { payload, fetchedAt, lastChecked }; DOM 복원용
-const watchAiRequests = new Map();   // symbol -> Promise; 동일 심볼 중복 생성 방지
-const WATCH_AI_RECHECK_MS = 10000;   // backend evidence-digest cache를 주기적으로 확인
-function renderWatchAi(j) {
-  const host = $('side-ai');
+const watchSummaryState = new Map();
+const watchSummaryRequests = new Map();
+const WATCH_SUMMARY_RECHECK_MS = 10000;
+function renderWatchSummary(j) {
+  const host = $('side-summary');
   if (!host) return;
   if (j && j.available) {
-    host.innerHTML = `<div class="card t1" style="height:100%"><h3>AI 근거 설명 <span class="note">${esc(j.model || '로컬 AI')} · 읽기 전용</span>
-      <button class="btn mini grow" onclick="loadWatchAi(true)">다시 확인</button></h3>
+    host.innerHTML = `<div class="card t1" style="height:100%"><h3>근거 요약 <span class="note">결정론적 규칙 · 읽기 전용</span>
+      <button class="btn mini grow" onclick="loadWatchSummary(true)">다시 확인</button></h3>
       <div style="font-size:13px;line-height:1.65;padding:2px 0">${esc(j.text || '').replace(/\n/g, '<br>')}</div>
       <div style="font-size:11px;color:var(--tertiary);margin-top:6px">${esc(j.caveat || '')}</div></div>`;
     return;
   }
-  host.innerHTML = `<div class="card t3" style="height:100%"><h3>AI 근거 설명
-    <button class="btn mini grow" onclick="loadWatchAi(true)">재시도</button></h3>
-    <div class="line" style="color:var(--secondary)">${esc((j && j.blank_reason) || '생성 실패')}</div></div>`;
+  host.innerHTML = `<div class="card t3" style="height:100%"><h3>근거 요약
+    <button class="btn mini grow" onclick="loadWatchSummary(true)">재시도</button></h3>
+    <div class="line" style="color:var(--secondary)">${esc((j && (j.blank_reason || j.reason)) || '조회 실패')}</div></div>`;
 }
-function renderWatchAiLoading() {
-  const host = $('side-ai');
-  if (host) host.innerHTML = `<div class="card t1" style="height:100%"><h3>AI 근거 설명 <span class="note">로컬 AI · 읽기 전용</span></h3>
-    <div class="line" style="color:var(--secondary)">결정론적 증거를 읽고 설명을 쓰는 중… (최대 1~2분)</div></div>`;
+function renderWatchSummaryLoading() {
+  const host = $('side-summary');
+  if (host) host.innerHTML = `<div class="card t1" style="height:100%"><h3>근거 요약 <span class="note">결정론적 규칙 · 읽기 전용</span></h3>
+    <div class="line" style="color:var(--secondary)">저장된 판정 근거를 읽는 중…</div></div>`;
 }
-async function loadWatchAi(force = false) {
+async function loadWatchSummary(force = false) {
   const symbol = curSym;  // 늦은 응답이 다른 심볼 DOM을 덮지 않도록 요청 시점 캡처
-  if (!$('side-ai')) return;
+  if (!$('side-summary')) return;
   if (!symbol) {
-    renderWatchAi({available: false, blank_reason: `${MISSING_DISPLAY} · 서버 유니버스 미수신`});
+    renderWatchSummary({available: false, blank_reason: `${MISSING_DISPLAY} · 서버 유니버스 미수신`});
     return;
   }
-  const cached = watchAiState.get(symbol);
+  const cached = watchSummaryState.get(symbol);
   if (cached) {
-    renderWatchAi(cached.payload);  // skeleton이 새 DOM을 만들어도 실제 payload로 즉시 복원
-    if (!force && Date.now() - cached.lastChecked < WATCH_AI_RECHECK_MS) return;
+    renderWatchSummary(cached.payload);
+    if (!force && Date.now() - cached.lastChecked < WATCH_SUMMARY_RECHECK_MS) return;
     cached.lastChecked = Date.now();
   }
-  if (!cached) renderWatchAiLoading();
-  let request = watchAiRequests.get(symbol);
+  if (!cached) renderWatchSummaryLoading();
+  let request = watchSummaryRequests.get(symbol);
   if (!request) {
-    request = fetch('/api/observe/ai?symbol=' + encodeURIComponent(symbol)).then(async r => {
+    request = fetch('/api/observe/summary?symbol=' + encodeURIComponent(symbol)).then(async r => {
       const payload = await r.json();
       if (!r.ok) throw new Error(payload.blank_reason || `HTTP ${r.status}`);
       return payload;
     });
-    watchAiRequests.set(symbol, request);
+    watchSummaryRequests.set(symbol, request);
   }
   try {
     const payload = await request;
-    if (payload.available) watchAiState.set(symbol, {
+    if (payload.available) watchSummaryState.set(symbol, {
       payload, fetchedAt: Date.now(), lastChecked: Date.now()
     });
-    if (curSym === symbol) renderWatchAi(payload);
+    if (curSym === symbol) renderWatchSummary(payload);
   } catch (e) {
-    if (curSym === symbol) renderWatchAi({available: false, blank_reason: '요청 실패 — ' + e});
+    if (curSym === symbol) renderWatchSummary({available: false, blank_reason: '요청 실패 — ' + e});
   } finally {
-    if (watchAiRequests.get(symbol) === request) watchAiRequests.delete(symbol);
+    if (watchSummaryRequests.get(symbol) === request) watchSummaryRequests.delete(symbol);
   }
 }
 function toggleTv() {
@@ -840,7 +797,7 @@ function fillWatch(j, silent) {
       <span class="grow" style="font-size:11px;color:var(--tertiary)">현재 ${countDisplay(c.current)} · 진행 ${countDisplay(c.provisional)} · 시각제한 ${countDisplay(c.received_only)} · 문제 ${countDisplay(problemTotal)}</span></h3>
       ${groups.map(block).join('')}<div style="font-size:10.5px;color:var(--tertiary);margin-top:7px">${esc(catalog.note || '')}</div></div>`);
   }
-  loadWatchAi();
+  loadWatchSummary();
 
   const markers = j.markers || [];
   const inWin = (() => {

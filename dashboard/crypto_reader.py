@@ -5038,15 +5038,6 @@ def _offline_analysis() -> dict[str, Any]:
             "by_tier": [],
             "total_blocks": 0,
         },
-        "ai": {
-            "by_action": [],
-            "recent": [],
-            "dry_run": {},
-            "success": {},
-            "fallback": {},
-            "by_tier": [],
-            "total": 0,
-        },
         "queue": {"recent": [], "status_counts": [], "pending_count": 0},
         "shadow": {
             "recent": [],
@@ -5064,154 +5055,6 @@ def _offline_analysis() -> dict[str, Any]:
             "criteria": {},
             "next_actions": [],
         },
-        "reviews": {"reviews": [], "signal_aggregate": []},
-    }
-
-
-def _read_ollama_reviews() -> dict[str, Any]:
-    """Ollama 매매 복기 store(``ollama_reviews.sqlite3``) 직독 → ⑥ 패널 shape (ro·fail-soft).
-
-    생산자 = ``scripts/llm/ollama_trade_review.py`` (로컬 Ollama 모델 — 기본 gemma4:12b, `ollama_client.DEFAULT_MODEL` — 이 청산 사실을 사후 채점).
-    LLM 해석은 봇 매매에 **미사용**(표시 전용·재판정 0) — 대시보드=봇 거울 원칙. 파일/테이블 부재나
-    어떤 오류도 빈 shape 로 폴백(패널이 "Ollama 분석 대기" 표기). 봇 값(net_r)은 인용, 점수/소견은 LLM.
-    경로 = V3 store 와 동일 규칙(_v3_sibling_db_path — self._data_dir 은 V2 state 경로라 부적합).
-    """
-    path = _v3_sibling_db_path("ollama_reviews.sqlite3", "CRYPTO_V3_OLLAMA_REVIEWS_DB")
-    empty = {"reviews": [], "signal_aggregate": []}
-    if not path.exists():
-        return empty
-    try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
-        conn.row_factory = sqlite3.Row
-        rows = list(
-            conn.execute(
-                "SELECT symbol, side, engine, net_r, signal_quality_score, exit_timing_score, "
-                "note, reviewed_at FROM ollama_reviews ORDER BY reviewed_at"
-            )
-        )
-        conn.close()
-    except sqlite3.Error:
-        return empty
-    reviews: list[dict[str, Any]] = []
-    agg: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        eng = r["engine"] or "?"
-        pnl = float(r["net_r"]) if r["net_r"] is not None else None
-        sq, et = r["signal_quality_score"], r["exit_timing_score"]
-        reviews.append(
-            {
-                "symbol": r["symbol"],
-                "direction": str(r["side"] or "").upper(),
-                "signal": eng,
-                "holding_minutes": None,
-                "close_type": None,
-                "pnl": pnl,
-                "review": {
-                    "signal_quality_score": sq,
-                    "exit_timing_score": et,
-                    "lesson": r["note"],
-                },
-            }
-        )
-        a = agg.setdefault(eng, {"signal": eng, "n": 0, "total_pnl": 0.0, "_sq": [], "_et": []})
-        a["n"] += 1
-        if pnl is not None:
-            a["total_pnl"] += pnl
-        if sq is not None:
-            a["_sq"].append(sq)
-        if et is not None:
-            a["_et"].append(et)
-    signal_aggregate: list[dict[str, Any]] = []
-    for a in agg.values():
-        sq_l, et_l = a.pop("_sq"), a.pop("_et")
-        a["avg_signal_quality"] = round(sum(sq_l) / len(sq_l), 1) if sq_l else None
-        a["avg_exit_timing"] = round(sum(et_l) / len(et_l), 1) if et_l else None
-        a["total_pnl"] = round(a["total_pnl"], 2)
-        signal_aggregate.append(a)
-    return {"reviews": reviews, "signal_aggregate": signal_aggregate}
-
-
-def _read_ollama_manage_shadow() -> dict[str, Any]:
-    """AI-native 관리 섀도우 store(``ollama_manage_shadow.sqlite3``) 직독 → ② 패널 ``ai`` shape.
-
-    생산자 = ``scripts/llm/ollama_manage_shadow.py`` (Ollama 가 봇의 결정론적 관리 판정을 사후
-    논평 — 봇 관리 LLM 은 런타임 미배선(휴면)이라 이 섀도우가 유일한 AI 관리 관측원). 제안은
-    **봇 매매에 미반영**(표시 전용·재판정 0·섀도우) — 대시보드=봇 거울. renderAi 계약에 맞춰
-    total/by_action/dry_run/success/fallback/by_tier/recent 로 성형. 파일/테이블 부재·오류는 빈
-    shape(total=0 → 패널 "AI Native 액션 로그 없음"). agrees=봇 동의, clamp_source=안전 clamp 근사.
-    """
-    path = _v3_sibling_db_path("ollama_manage_shadow.sqlite3", "CRYPTO_V3_OLLAMA_SHADOW_DB")
-    empty = {"total": 0, "by_action": [], "recent": [], "dry_run": {"true": 0, "false": 0},
-             "success": {"true": 0}, "fallback": {"true": 0}, "by_tier": []}
-    if not path.exists():
-        return empty
-    try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
-        conn.row_factory = sqlite3.Row
-        rows = list(
-            conn.execute(
-                "SELECT symbol, side, engine, situation, bot_action, llm_action, confidence, "
-                "agrees, clamp_source, favorable_r, rationale, reviewed_at "
-                "FROM manage_shadow ORDER BY reviewed_at DESC"
-            )
-        )
-        conn.close()
-    except sqlite3.Error:
-        return empty
-    if not rows:
-        return empty
-
-    total = len(rows)
-    agree_total = sum(1 for r in rows if r["agrees"])
-    fallback_total = sum(1 for r in rows if r["clamp_source"] == "DETERMINISTIC_FALLBACK")
-    # by_action: LLM 제안 액션별 집계 (건수·평균확신·봇동의율·clamp차단율)
-    by_act: dict[str, dict[str, Any]] = {}
-    for r in rows:
-        a = by_act.setdefault(
-            r["llm_action"] or "?", {"action": r["llm_action"] or "?", "count": 0, "_c": [],
-                                     "_agree": 0, "_fb": 0}
-        )
-        a["count"] += 1
-        if r["confidence"] is not None:
-            a["_c"].append(float(r["confidence"]))
-        if r["agrees"]:
-            a["_agree"] += 1
-        if r["clamp_source"] == "DETERMINISTIC_FALLBACK":
-            a["_fb"] += 1
-    by_action: list[dict[str, Any]] = []
-    for a in sorted(by_act.values(), key=lambda x: -x["count"]):
-        c, agr, fb, n = a.pop("_c"), a.pop("_agree"), a.pop("_fb"), a["count"]
-        a["avg_confidence"] = round(sum(c) / len(c), 3) if c else None
-        a["success_rate"] = round(100.0 * agr / n, 1) if n else 0.0
-        a["fallback_rate"] = round(100.0 * fb / n, 1) if n else 0.0
-        by_action.append(a)
-    # by_tier: clamp 결과별(통과/차단/하드) — 봇 안전선이 AI 제안을 얼마나 눌렀나
-    tiers: dict[str, int] = {}
-    for r in rows:
-        tiers[r["clamp_source"] or "?"] = tiers.get(r["clamp_source"] or "?", 0) + 1
-    by_tier = [{"tier": k, "count": v} for k, v in sorted(tiers.items(), key=lambda x: -x[1])]
-    # recent: 최신 12건 (봇 액션 대비 AI 제안 + 근거)
-    recent = [
-        {
-            "ts": r["reviewed_at"],
-            "symbol": r["symbol"],
-            "tier": r["clamp_source"],
-            "action": r["llm_action"],
-            "dry_run": True,  # 섀도우 — 항상 관측(실행 0)
-            "success": bool(r["agrees"]),  # 봇 동의 여부
-            "confidence": r["confidence"],
-            "reason": f"{r['rationale'] or ''} (봇:{r['bot_action']})",
-        }
-        for r in rows[:12]
-    ]
-    return {
-        "total": total,
-        "by_action": by_action,
-        "recent": recent,
-        "dry_run": {"true": total, "false": 0},  # 섀도우: 전부 관측, 실집행 0
-        "success": {"true": agree_total},  # 봇과 일치 건수
-        "fallback": {"true": fallback_total},  # 안전 clamp 가 AI 제안 거부한 건수
-        "by_tier": by_tier,
     }
 
 
@@ -5638,131 +5481,6 @@ def _build_market_brief(data_dir: Path | None) -> dict[str, Any]:
     return base
 
 
-def _build_desk_brief() -> dict[str, Any]:
-    """Crypto-first AI desk brief; read-only, lineage-aware, and honest when absent.
-
-    생산자 = ``scripts/llm/ollama_desk_brief.py`` (Ollama 가 crypto-first evidence와 미장 맥락을 서사로 해석).
-    봇 밖 LLM 해석이라 **매매 미사용**(표시 전용·재판정 0 — 대시보드=봇 거울, caveats 에 자기 라벨).
-    store 부재/미생성이면 능동 "미관측 — 생산자 대기" 표기(죽은 V2 문구 아님).
-    """
-    brief = _read_ollama_desk_brief()
-    if brief is not None:
-        return brief
-    return {
-        "schema": "crypto_desk_brief.v2",
-        "market_thesis": None, "crypto_state": None, "structure_read": None,
-        "tactical_plan": None, "catalyst_watch": None, "risk_watch": None,
-        "us_impact_on_crypto": None, "event_watch": None,
-        "news_notes": [], "caveats": None, "model": None, "generated_at_utc": None,
-        "input_digest": None, "evidence_as_of": None, "evidence_ids": [],
-        "age_seconds": None, "evidence_age_seconds": None, "stale": None,
-        "last_error": None,
-        "blank_reason": (
-            "AI 데스크 해석 미생성 — 로컬 LLM 데스크 해석 생산자(ollama_desk_brief) 실행 대기. "
-            "크립토·미장 관측은 위에 실데이터로 표시됩니다. (관측 해석 전용 · 봇 매매 미사용)"
-        ),
-        "error": None,
-    }
-
-
-def _read_ollama_desk_brief() -> dict[str, Any] | None:
-    """Ollama 데스크 해석 store(``ollama_desk_brief.sqlite3``) 직독 → desk_brief shape (ro·fail-soft).
-
-    호환용 최신행(id=1). market_thesis 없으면 None(호출부가 미관측 폴백). append-only 이력은
-    producer 소유이며 봇 매매에는 사용하지 않는다.
-    """
-    path = _v3_sibling_db_path("ollama_desk_brief.sqlite3", "CRYPTO_V3_OLLAMA_DESK_DB")
-    if not path.exists():
-        return None
-    try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_V3_CONNECT_TIMEOUT)
-        conn.row_factory = sqlite3.Row
-        columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(desk_brief)")}
-        optional = [
-            name for name in ("brief_json", "input_digest", "input_as_of", "schema_version")
-            if name in columns
-        ]
-        row = conn.execute(
-            "SELECT market_thesis, us_impact_on_crypto, event_watch, caveats, model, generated_at"
-            + (", " + ", ".join(optional) if optional else "") + " "
-            "FROM desk_brief WHERE id = 1"
-        ).fetchone()
-        tables = {
-            str(item[0]) for item in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        attempt = None
-        if "desk_brief_attempts" in tables:
-            attempt = conn.execute(
-                "SELECT attempted_at, status, error_code, error_detail "
-                "FROM desk_brief_attempts ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-        conn.close()
-    except sqlite3.Error:
-        return None
-    if row is None or not (row["market_thesis"] or row["us_impact_on_crypto"]):
-        return None
-    rich: dict[str, Any] = {}
-    if "brief_json" in columns and row["brief_json"]:
-        try:
-            parsed = json.loads(row["brief_json"])
-            if isinstance(parsed, dict):
-                rich = parsed
-        except (TypeError, json.JSONDecodeError):
-            rich = {}
-
-    def _age(value: Any) -> float | None:
-        try:
-            stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-            if stamp.tzinfo is None:
-                return None
-            return round(max(0.0, (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()), 3)
-        except (TypeError, ValueError):
-            return None
-
-    generated_age = _age(row["generated_at"])
-    evidence_as_of = row["input_as_of"] if "input_as_of" in columns else None
-    evidence_age = _age(evidence_as_of)
-    stale = (
-        generated_age is None or generated_age > 3600.0
-        or (evidence_age is not None and evidence_age > 3600.0)
-    )
-    last_error = None
-    if attempt is not None and attempt["status"] == "ERROR":
-        last_error = {
-            "attempted_at": attempt["attempted_at"],
-            "code": attempt["error_code"],
-            "detail": attempt["error_detail"],
-        }
-    return {
-        "schema": rich.get("schema") or (
-            row["schema_version"] if "schema_version" in columns else "crypto_desk_brief.v1"
-        ),
-        "market_thesis": rich.get("market_thesis") or row["market_thesis"],
-        "crypto_state": rich.get("crypto_state"),
-        "structure_read": rich.get("structure_read"),
-        "tactical_plan": rich.get("tactical_plan"),
-        "catalyst_watch": rich.get("catalyst_watch") or row["event_watch"],
-        "risk_watch": rich.get("risk_watch"),
-        "us_impact_on_crypto": rich.get("us_impact_on_crypto") or row["us_impact_on_crypto"],
-        "event_watch": rich.get("catalyst_watch") or row["event_watch"],
-        "news_notes": [],
-        "caveats": rich.get("caveats") or row["caveats"],
-        "evidence_ids": list(rich.get("evidence_ids") or []),
-        "model": row["model"],
-        "generated_at_utc": row["generated_at"],
-        "input_digest": row["input_digest"] if "input_digest" in columns else None,
-        "evidence_as_of": evidence_as_of,
-        "age_seconds": generated_age,
-        "evidence_age_seconds": evidence_age,
-        "stale": stale,
-        "last_error": last_error,
-        "blank_reason": None,
-        "error": None,
-    }
-
-
 def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
     """Honest offline crypto snapshot — bot export 없음. HTF 베이스 디스크는 합성 가능."""
     dd = data_dir if data_dir is not None else Path("data")
@@ -5831,7 +5549,6 @@ def _offline_state(reason: str, data_dir: Path | None = None) -> dict[str, Any]:
             "blank_reason": _DEAD_SOURCE_NOTE, "error": None,
         },
         "market_brief": _build_market_brief(dd),
-        "desk_brief": _build_desk_brief(),
     }
 
 
@@ -6212,19 +5929,14 @@ class CryptoReader:
         self._data_dir = _data_dir_from_state_path(self._path)
 
     def state(self) -> dict[str, Any]:
-        """Full crypto snapshot with the Ollama 복기 store injected into ``analysis``.
-
-        SSOT 주입 지점: ``/api/crypto`` 번들(자연 갱신 tickRefresh 소비)과 ``/api/crypto/analysis``
-        (standalone) 둘 다 이 한 곳을 통과하므로 두 소비자가 동일한 reviews 를 본다(소비자 이원화 방지,
-        [[feedback_wiring_to_consumer_and_live_over_review]] §1). 표시 전용·재판정 0.
-        """
+        """Full deterministic crypto snapshot; legacy LLM projections are excluded."""
         out = self._state_snapshot()
         analysis_sub = out.get("analysis")
         merged = dict(analysis_sub if isinstance(analysis_sub, dict) else _offline_analysis())
-        merged["reviews"] = _read_ollama_reviews()
-        # ② AI Native 관리 섀도우(휴면 봇 LLM 대신 프로세스-밖 관측자) — reviews 와 동일 SSOT 주입.
-        merged["ai"] = _read_ollama_manage_shadow()
+        for key in ("ai", "reviews", "desk_brief"):
+            merged.pop(key, None)
         out["analysis"] = merged
+        out.pop("desk_brief", None)
         return out
 
     def _state_snapshot(self) -> dict[str, Any]:

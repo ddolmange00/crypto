@@ -1,25 +1,19 @@
 #!/usr/bin/env python3
-"""Ollama AI 데스크 해석 생산자 — crypto-first evidence를 로컬 LLM이 해석한다.
+"""명시 요청형 뉴스·공개발언 해석기와 수동 호환 브리프 CLI.
 
-Desk가 이미 수집하는 코어 6 가격·BTC 24h 위치·구조 지지/저항/매물대·레짐·체결수급·펀딩/OI·
-시나리오·뉴스/공식 게시물·매크로·검증된 공개 지갑과 미장 맥락을 함께 읽는다. 미장은 중요한 외생
-맥락이지만 주인공은 현재 crypto다. 로컬 Ollama 모델(기본 `ollama_client.DEFAULT_MODEL`, 2026-09-05 실측 교체 gemma4:12b)은 현재 상태, 구조, 전술, 촉매, 위험을
-근거 ID와 함께 한국어로 낸다.
+Desk 런타임은 ``--content-only`` 로만 이 파일을 호출한다. 사용자가 화면에서 요청한 최신
+뉴스·공개발언 원문만 전용 ``ollama_content_interpretation.sqlite3`` 에 보존하고, 한국어 요약·
+방향성 가설·확인 조건·반대 근거를 생성한다. 일반 GET, 수치 브리핑, 방향 지표, 매매 복기,
+포지션 관리는 이 생산자를 호출하지 않는다.
 
 ⚠️ 관측/해석 전용 — 봇은 이 서사로 매매하지 않는다(대시보드=봇 거울: 봇 밖 LLM 해석은 '매매
 미사용' 라벨로 격리). 미장 값은 봇 관측 그대로 인용, 서사만 LLM. 재판정 0.
 
-결과는 dedicated store(``ollama_desk_brief.sqlite3``)에 append-only 성공 이력·시도 receipt를 남기고,
-호환용 최신행을 대시보드가 mode=ro 직독한다(``_read_ollama_desk_brief`` → ``_build_desk_brief`` SSOT).
-
-컨텍스트 계약: 계정은 ``desk_data.llm_context``, crypto 브리핑 재료는
-``desk_data.briefing_evidence`` 단일 projection에서 온다. 이 스크립트는 원장/거래소를 별도 해석하거나
-값을 재판정하지 않는다.
+인자 없는 전체 브리프 모드는 과거 수동 CLI 호환용이며 Desk 스케줄러·상태·화면 소비자와 분리돼
+있다. 결과가 매매 판단이나 대시보드 기본 데이터로 되돌아가는 경로는 없다.
 
 사용:
-  python3 scripts/llm/ollama_desk_brief.py
-  python3 scripts/llm/ollama_desk_brief.py --model gemma4:12b
-주기 실행 = cron(예: 30분마다 — 시장 논지는 느리게 변한다).
+  python3 scripts/llm/ollama_desk_brief.py --content-only --content-store <path>
 """
 from __future__ import annotations
 
@@ -38,6 +32,7 @@ if str(_ROOT) not in sys.path:
 
 from scripts.llm.ollama_client import generate_json, ollama_model  # noqa: E402
 from dashboard.desk_interpretation import (  # noqa: E402
+    STORE_NAME as CONTENT_STORE_NAME,
     drain_pending, initialize_archive, read_interpretation, record_result, resolve_ref, save_evidence,
 )
 
@@ -464,16 +459,29 @@ def main() -> int:
     )
     ap.add_argument("--model", default=ollama_model())
     ap.add_argument("--content-only", action="store_true", help="저장 콘텐츠 해석만 처리; 전체 브리핑 생성 제외")
+    ap.add_argument(
+        "--content-store",
+        help=f"명시 요청 콘텐츠 원장 경로(기본: <data-dir>/{CONTENT_STORE_NAME})",
+    )
     args = ap.parse_args()
     dd = Path(args.data_dir)
 
+    if args.content_only:
+        store = Path(args.content_store) if args.content_store else dd / CONTENT_STORE_NAME
+        initialize_archive(store)
+        drained = drain_pending(
+            store,
+            model=args.model,
+            generate=generate_json,
+            content_only=True,
+        )
+        print(f"요청 콘텐츠 해석: {drained['processed']}건, 오류 {len(drained['errors'])}건")
+        return 1 if drained["errors"] else 0
+
     con = _ensure_store(_store_path(dd))
-    # The existing lane drains persisted page responses; it never calls their GET producers.
+    # 수동 전체 브리핑 CLI의 구 원장은 호환 보존한다. 데스크 자동 경로에서는 호출하지 않는다.
     drained = drain_pending(_store_path(dd), model=args.model, generate=generate_json)
     print(f"저장 화면 해석: {drained['processed']}건, 오류 {len(drained['errors'])}건")
-    if args.content_only:
-        con.close()
-        return 1 if drained["errors"] else 0
     attempted_at = _now_iso()
     try:
         facts = _gather_facts(dd)

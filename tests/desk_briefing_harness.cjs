@@ -11,7 +11,7 @@ const fixtures={
  '/api/trade':{available:true,positions_available:true,performance:{seed:10000,today_realized:0},open_positions:[],today:{fills:0,gate_decisions:4,manage_decisions:0},kill:{available:true,kill_entries:0},market_view:{available:true,bias_kr:'중립 · 방향 확인',symbols:[]},gate:{recent:[],top_reasons:[]},scenario_queue:{rows:[]}},
  '/api/overview':{available:true,account:{balance:10000,return_pct:0,today_realized:0},summary:{},costs:{},recent_exits:[],regret_items:[]},
  '/api/markets':{as_of:at,crypto:[{symbol:'BTC',last:60000,change_pct:0,volume_quote:100000000}],calendar:[{label:'금리 발표',d_days:.2,at_utc:at,time_axis:{kst_display:'09-10 01:00 KST',et_display:'09-09 12:00',et_zone:'EDT',dst_label:'서머타임'}}],us_indices:[],calendar_guide:{},news:[]},
- '/api/briefing':{available:true,kst_day:'2026-09-10',desk_view:{market:['달러 움직임 확인'],crypto:['범위 안에서 거래 중'],btc:['상단 저항 돌파 확인']},ai:{thesis:'범위 유지, 확인 후 방향 판단',stale:false,evidence_as_of:at,generated_at:at,model:'fixture',crypto_state:'예시 시장 상태'},sections:[],recent_days:[]},
+ '/api/briefing':{available:true,kst_day:'2026-09-10',desk_view:{market:['달러 움직임 확인'],crypto:['범위 안에서 거래 중'],btc:['상단 저항 돌파 확인']},sections:[],recent_days:[]},
  '/api/observe':{available:true,symbol:'BTCUSDT',name:'BTC',description:'가격과 구조',candles:[],markers:[],observed:{},live:{},live_structure:{levels:{}},live_bar_flow:[],direction:{},direction_panel:{},momentum:{},momentum_meta:{},plan:{},data_catalog:{fixture:{value:1}}},
  '/api/roster':{available:true,rows:[],count:0},'/api/graduation':{available:true,proposals:[]},
  '/api/insights':{available:true,insights:[{severity:'주의',title:'비용 부담 검토',evidence:'수수료가 위험 단위에 비해 큼',action:'스톱 폭과 비용을 함께 검증',dials:['fee_rate']}],strategies:[],dial_overrides:{},dial_note:'예시'},
@@ -19,11 +19,10 @@ const fixtures={
  '/api/replay/setup':{available:true,run:{},datasets:[{id:'sample',symbol:'BTCUSDT',start:'2026-09-01',end:'2026-09-09',files:9,missing:0}],strategies:[{id:'S',name:'지지 회복',style:'swing',sides:'long'}],bundles:[]},
  '/api/replay/entries':{entries:[]},'/api/replay/dials':{available:true,dials:[]},'/api/bundle_drafts':{drafts:[]},
  '/api/perf_series':{available:false,reason:'시계열 미측정'},'/api/funnel':{available:false,reason:'샘플 미측정'},
- '/api/logs':{lines:[]},'/api/llm/status':{connection:{ready:true}},'/api/llm/reviews':{available:true,reviews:{},manage_shadow:{},read_errors:[]},
+ '/api/logs':{lines:[]},
 };
 
 const now=Date.now(), iso=new Date(now).toISOString();
-fixtures['/api/briefing'].ai={thesis:'BTC는 범위 상단에서 저항을 확인 중입니다. 돌파 추격보다 지지 유지와 거래량 회복을 확인합니다.',crypto_state:'BTC 대비 상대강도는 ETH가 앞서지만, 코어 심볼의 24시간 수익률은 모두 음수입니다. 단기 반등과 추세 전환을 구분해야 합니다.',structure_read:'현재가 위 78,600 저항, 아래 76,900 지지. 확정봉 종가로 범위를 확인합니다.',tactical_plan:'기존 포지션의 손절과 다음 이벤트를 먼저 점검합니다.',catalyst_watch:'오늘 CPI 발표가 예정되어 있습니다. 발표 이전 추정과 발표 이후 실제 수치를 분리합니다.',risk_watch:'호가가 얇아지는 구간의 슬리피지와 레버리지 노출을 점검합니다.',us_impact:'달러와 나스닥의 동반 움직임을 확인합니다.',evidence_ids:['market:BTC:20260910','risk:epoch43'],evidence_as_of:iso,generated_at:iso,stale:false,model:'fixture',caveats:'공개 관측과 저장 원장 기준이며 미래 수익을 보장하지 않습니다.'};
 fixtures['/api/status'].universe=['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT'];
 fixtures['/api/status'].data_ok=true;
 fixtures['/api/markets'].crypto=['BTC','ETH','SOL','XRP','BNB'].map((s,i)=>({symbol:s,last:[77926.7,2451.6,101.04,1.3908,719.99][i],change_pct:[-.64,-1.21,-2.06,-1.27,-4.38][i],volume_quote:11823000000/(i+1)}));
@@ -108,17 +107,18 @@ Object.assign(fixtures['/api/overview'].account,{seed:10000,balance:12345678.9,t
  await p.screenshot({path:path.join(out,'today-first-1920.png'),fullPage:true});
  console.log('FIRST_SCREENSHOT '+path.join(out,'today-first-1920.png'));
  await check('today order, merged markets, transferred operational cards',async()=>{
-  assert.deepEqual(await p.locator('#brief-left > section').evaluateAll(es=>es.slice(0,4).map(e=>e.id)),['brief-ai','brief-markets','brief-positions','brief-account']);
+  assert.deepEqual(await p.locator('#brief-left > section').evaluateAll(es=>es.slice(0,4).map(e=>e.id)),['brief-markets','brief-positions','brief-account','brief-attention']);
   assert.equal(await p.locator('#brief-markets > .market-combined').count(),1);
   assert.equal(await p.locator('#brief-markets h3').filter({hasText:'크립토 시장'}).count(),1);
   assert.equal(await p.locator('#brief-markets h3').filter({hasText:'미국 시장'}).count(),1);
   assert.equal(await p.locator('#brief-funnel,#brief-decisions,#brief-recent,#brief-costs').count(),0);
  });
- await check('crypto state appears once in the default visible briefing',async()=>{
-  const matches=p.getByText(fixtures['/api/briefing'].ai.crypto_state,{exact:true});
+ await check('deterministic crypto reading appears once in the default visible briefing',async()=>{
+  const reading=fixtures['/api/briefing'].desk_view.crypto[0];
+  const matches=p.getByText(reading,{exact:true});
   const visible=[];for(const item of await matches.all())if(await item.isVisible())visible.push(await item.innerText());
-  assert.equal(visible.length,1,'expanded market reading must not repeat in the AI summary');
-  assert.ok(await p.locator('#brief-markets').getByText(fixtures['/api/briefing'].ai.crypto_state,{exact:true}).isVisible());
+  assert.equal(visible.length,1,'market reading must not be duplicated');
+  assert.ok(await p.locator('#brief-markets').getByText(reading,{exact:true}).isVisible());
  });
  await check('position money, ROE, prices, geometry and escaped provenance survive mixed missing values',async()=>{
   const saved=fixtures['/api/trade'].open_positions,base=saved[0];
@@ -476,7 +476,7 @@ Object.assign(fixtures['/api/overview'].account,{seed:10000,balance:12345678.9,t
   fail=[];await p.evaluate(()=>loadBrief());await settle();
  });
  await check('older briefing response does not overwrite newer',async()=>{
-  const stable=await p.evaluate(async()=>{const original=fetch;let release,held=false;try{window.fetch=(url,...a)=>{if(url==='/api/briefing'&&!held){held=true;return new Promise(r=>release=r);}return original(url,...a);};const old=loadBrief();await loadBrief();release(new Response(JSON.stringify({available:true,ai:{thesis:'STALE_RESPONSE'}}),{status:200}));await old;return !document.querySelector('#brief-ai').textContent.includes('STALE_RESPONSE');}finally{window.fetch=original;}});assert.ok(stable);
+  const stable=await p.evaluate(async()=>{const original=fetch;let release,held=false;try{window.fetch=(url,...a)=>{if(url==='/api/briefing'&&!held){held=true;return new Promise(r=>release=r);}return original(url,...a);};const old=loadBrief();await loadBrief();release(new Response(JSON.stringify({available:true,desk_view:{crypto:['STALE_RESPONSE']}}),{status:200}));await old;return !document.querySelector('#brief-markets').textContent.includes('STALE_RESPONSE');}finally{window.fetch=original;}});assert.ok(stable);
  });
  await check('late source interpretation cannot replace selected source',async()=>{
   const ok=await p.evaluate(async()=>{const state=briefCollections.news;state.page=0;state.selected=briefContentKey(state.rows[0]);briefContentDetails.clear();const original=fetch;let release;const id=state.rows[0].evidence_id;try{window.fetch=(url,...a)=>String(url).includes(id)?new Promise(r=>release=r):original(url,...a);const pending=loadBriefContentDetail('news');selectBriefContent('news',1);await loadBriefContentDetail('news');release(new Response(JSON.stringify({available:true,desk_evidence:{evidence_id:id,input_digest:'old'},desk_interpretation:{state:'ready',result:{evidence_id:id,input_digest:'old',summary:'STALE_DETAIL',findings:[]}}}),{status:200}));await pending;return !document.querySelector('#brief-news-detail').textContent.includes('STALE_DETAIL')&&state.selected===briefContentKey(state.rows[1]);}finally{window.fetch=original;}});assert.ok(ok);
@@ -484,7 +484,7 @@ Object.assign(fixtures['/api/overview'].account,{seed:10000,balance:12345678.9,t
  await check('evidence mismatch is not presented as valid interpretation',async()=>{
   const text=await p.evaluate(()=>renderBriefInterpretation({evidence_id:'ev_expected',desk_evidence:{input_digest:'expected'},desk_interpretation:{state:'ready',result:{evidence_id:'ev_other',input_digest:'other',summary:'WRONG_EVIDENCE'}}}));assert.match(text,/일치하지/);assert.ok(!text.includes('WRONG_EVIDENCE'));
  });
- await check('sidebar keyboard and preference',async()=>{await p.evaluate(()=>setSidebar(false,true));await p.reload();await p.waitForSelector('#brief-ai');assert.ok(await p.locator('#desk-sidebar').isHidden());await p.locator('#sidebar-toggle').press('Enter');assert.ok(await p.locator('#desk-sidebar').isVisible());});
+ await check('sidebar keyboard and preference',async()=>{await p.evaluate(()=>setSidebar(false,true));await p.reload();await p.waitForSelector('#brief-markets');assert.ok(await p.locator('#desk-sidebar').isHidden());await p.locator('#sidebar-toggle').press('Enter');assert.ok(await p.locator('#desk-sidebar').isVisible());});
  assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
  fs.writeFileSync(path.join(out,'browser.json'),JSON.stringify({checks,matrix,errors,unexpected},null,2));console.log(JSON.stringify({checks:checks.length,states:matrix.length,errors,out}));
  }catch(error){fs.writeFileSync(path.join(out,'failure.json'),JSON.stringify({error:String(error),checks,matrix,errors,unexpected},null,2));throw error;}finally{await browser.close();}

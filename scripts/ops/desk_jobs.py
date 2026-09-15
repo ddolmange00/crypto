@@ -51,15 +51,11 @@ _LANES = {
         "interval_seconds": 900,
         "timeout_seconds": 300,
     },
-    "llm-scheduler": {
-        "function": "_llm_scheduler_loop",
-        # One serial lane: content drains every five minutes, full advisory
-        # producers retain their existing cadence through durable receipts.
-        "interval_seconds": min(300, max(60, desk._LLM_REFRESH_SECONDS)),
-        # Three serial producers each own a 720s timeout (2160s total). Keep a
-        # four-minute process/SQLite margin inside the control-job budget.
-        "timeout_seconds": 2400,
-    },
+}
+_RETIRED_LANES = {
+    # 외부 제어면에 남은 구 등록이 배포 순서 차이로 한동안 호출돼도 Ollama를 깨우거나
+    # 실패 알람을 만들지 않는다. 실제 실행 lane 목록(_LANES)에는 포함하지 않는다.
+    "llm-scheduler": "retired: LLM runs only after POST /api/llm/interpret-content",
 }
 
 
@@ -119,24 +115,6 @@ def _connect_receipts() -> sqlite3.Connection:
         """
     )
     return connection
-
-
-def llm_full_cycle_due(*, now: datetime | None = None) -> bool:
-    """Content receipts must not postpone the existing full-producer cadence."""
-    connection = _connect_receipts()
-    try:
-        row = connection.execute(
-            "SELECT started_at_utc FROM desk_job_once WHERE lane='llm-scheduler' "
-            "AND status IN ('OK','ERROR') AND json_valid(summary_json) AND ("
-            "json_extract(summary_json,'$.details.full_cycle')=1 OR ("
-            "json_type(summary_json,'$.details.full_cycle') IS NULL AND "
-            "json_type(summary_json,'$.details.producers')='object')) "
-            "ORDER BY started_at_utc DESC LIMIT 1"
-        ).fetchone()
-    finally:
-        connection.close()
-    last = _parse_iso(row['started_at_utc']) if row is not None else None
-    return last is None or (now or _utc_now()) - last >= timedelta(seconds=max(60, desk._LLM_REFRESH_SECONDS))
 
 
 def _claim(
@@ -463,11 +441,24 @@ def run_lane(lane: str, *, producer: str = "job") -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run one Crypto Desk producer lane once")
-    parser.add_argument("lane", choices=tuple(_LANES))
+    parser.add_argument("lane", choices=tuple((*_LANES, *_RETIRED_LANES)))
     parser.add_argument("--once", action="store_true", help="required one-shot execution mode")
     args = parser.parse_args(argv)
     if not args.once:
         parser.error("--once is required")
+    if args.lane in _RETIRED_LANES:
+        finished_at = _utc_now()
+        print(json.dumps({
+            "lane": args.lane,
+            "producer": "job",
+            "started_kst": _kst_iso(finished_at),
+            "ended_kst": _kst_iso(finished_at),
+            "processed": 0,
+            "errors": [],
+            "idempotent_skip": True,
+            "details": {"retired": True, "reason": _RETIRED_LANES[args.lane]},
+        }, ensure_ascii=False, sort_keys=True), flush=True)
+        return 0
 
     try:
         desk._load_dotenv_into_process()

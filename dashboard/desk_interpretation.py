@@ -1,8 +1,7 @@
-"""Durable, advisory-only Desk snapshots in the existing briefing database.
+"""Durable, advisory-only interpretations for explicitly requested source content.
 
-Schema creation is an explicit startup operation. GET capture only appends to an
-existing schema; retrieval uses mode=ro. Neither path calls a source or a model.
-The existing desk_brief producer drains at most one current snapshot per scope.
+Schema creation and capture are explicit-request operations. Retrieval uses mode=ro.
+Ordinary Desk GETs never call this module, create its database, or enqueue model work.
 """
 from __future__ import annotations
 
@@ -19,7 +18,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
-STORE_NAME = "ollama_desk_brief.sqlite3"
+STORE_NAME = "ollama_content_interpretation.sqlite3"
 MAX_DRAIN = 5
 MODEL_TIMEOUT = 90.0
 MODEL_OUTPUT_TOKENS = 1800
@@ -557,8 +556,16 @@ def _save_model_input(db_path: Path, row: dict, model: str, model_input: dict) -
             "input_truncated": bool(model_input["omitted_refs"]), "omitted_refs": model_input["omitted_refs"]}
 
 
-def drain_pending(db_path: Path, *, model: str, generate: Callable, limit: int = 5) -> dict:
-    """Existing producer only. At most five calls, latest per scope; no source access."""
+def drain_pending(
+    db_path: Path,
+    *,
+    model: str,
+    generate: Callable,
+    limit: int = 5,
+    content_only: bool = False,
+) -> dict:
+    """Drain retained inputs only; ``content_only`` excludes legacy page snapshots."""
+    panel_clause = "e.panel='briefing_content'" if content_only else "e.panel!='market_brief'"
     with closing(_connect(db_path)) as con:
         candidates = con.execute(
             "WITH latest_whale AS (SELECT MAX(julianday(json_extract(e.payload_json,'$.observation.captured_at'))) AS observed "
@@ -573,7 +580,7 @@ def drain_pending(db_path: Path, *, model: str, generate: Callable, limit: int =
             "JOIN desk_evidence p USING(evidence_id) WHERE p.scope=h.scope),julianday(e.captured_at)) AS waited_since, "
             "(SELECT MAX(r.seq) FROM desk_interpretation_results r "
             "WHERE r.evidence_id=e.evidence_id) AS receipt FROM desk_evidence_heads h JOIN desk_evidence e USING(evidence_id) "
-            "WHERE e.panel!='market_brief' AND (NOT EXISTS "
+            f"WHERE {panel_clause} AND (NOT EXISTS "
             "(SELECT 1 FROM desk_interpretation_results r WHERE r.evidence_id=e.evidence_id) "
             "OR (e.panel='briefing_content' AND (SELECT r.status FROM desk_interpretation_results r "
             "WHERE r.evidence_id=e.evidence_id ORDER BY r.seq DESC LIMIT 1)='error')) "
