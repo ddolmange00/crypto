@@ -61,7 +61,9 @@ _SPEC = ManagementCharterSpec(
 )
 
 
-def _seed_scenario(path, *, spec=_SPEC) -> None:
+def _seed_scenario(
+    path, *, spec: ManagementCharterSpec | None = _SPEC
+) -> ManagementCharterSpec | None:
     """Persist the intent's scenario row so the fill lane can read its charter declaration.
 
     Every store the harness opens on this file runs on the fixture's virtual clock
@@ -69,9 +71,9 @@ def _seed_scenario(path, *, spec=_SPEC) -> None:
     historical NOW"), so this second writer must too — a wall-clock receipt here parks the
     durable visibility fence in the future and the pipeline's own writes are then refused.
     """
-    SqliteScenarioStore(path, knowledge_clock=lambda: NOW).write_candidate(
-        replace(_scenario(), charter_spec=spec)
-    )
+    candidate = replace(_scenario(), charter_spec=spec)
+    SqliteScenarioStore(path, knowledge_clock=lambda: NOW).write_candidate(candidate)
+    return candidate.charter_spec
 
 
 def _charter_row(path) -> tuple:
@@ -128,13 +130,13 @@ def test_the_entry_fill_persists_the_resolved_charter(tmp_path) -> None:
 
 def test_the_persisted_charter_matches_a_direct_resolution(tmp_path) -> None:
     harness = _build(tmp_path, charter_book=_BOOK)
-    _seed_scenario(harness.path)
+    stored_spec = _seed_scenario(harness.path)
     harness.pipeline.run_once(NOW)
 
     document, _ = _charter_row(harness.path)
     (position,) = harness.effect_store.read_shadow_account().open_positions
     expected = resolve_management_charter(
-        _SPEC,
+        stored_spec,
         _BOOK,
         entry_price=position.average_entry_price,
         stop_distance=harness.effect_store.read_approved_unit_risk(
@@ -314,20 +316,20 @@ def test_a_charter_document_written_by_a_future_build_degrades_to_uncharted(capl
 
 
 def test_a_parseable_but_incoherent_charter_is_refused_at_the_reader(caplog) -> None:
-    # THE FIX-2 DEFECT: this document DECODES and every field passes its own validator, but the
-    # be_earn_r/proof_r floor-lock the writer guarantees is broken — so before the gate it would have
-    # governed the P3 BE election with a threshold the writer could never have produced.
+    # This document decodes and every field passes its own validator, but a derived threshold no
+    # longer matches the proof bar. V3 deliberately permits a scenario-declared breakeven R, so the
+    # old be_earn_r/proof_r relation is not a coherence invariant anymore.
     charter = resolve_management_charter(
         _SPEC, _BOOK, entry_price=100.0, stop_distance=5.0, invalidation_boundary=95.0
     )
     payload = charter_payload(charter)
-    payload["be_earn_r"] = 0.01
+    payload["barrier_bank_min_favorable_r"] = 9.0
     position = _protected_position(json.dumps(payload, sort_keys=True))
 
     with caplog.at_level("WARNING"):
         assert _read_charter(position) is None
 
-    assert "be_earn_r_below_proof_ratio" in caplog.text
+    assert "barrier_bank_threshold_not_derived_from_proof" in caplog.text
 
 
 def test_a_refusal_is_announced_once_per_position_and_reason(caplog) -> None:

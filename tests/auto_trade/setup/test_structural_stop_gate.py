@@ -640,6 +640,7 @@ def test_planned_add_campaign_rr_and_durable_intent_compatibility():
                                 planned_add_frac=0.25 / (0.75 + 0.25))
         kwargs = dict(baseline=BaselinePolicy(round_trip_fee_fraction=0), side=side,
                       entry_reference=100.0, band_low=100.0, band_high=100.0, armed_stop=stop,
+                      campaign_entry=100.0,
                       target_near_edge=target, r_thesis_quote=10.0, execution_cost_tail_r=0.0)
         campaign = _baseline_comparison(inputs=inputs, **kwargs)
         assert campaign.leg1_reward_to_risk == pytest.approx(1.1)

@@ -540,7 +540,12 @@ def _structural_level(*, role, lo, hi, symbol="BTCUSDT"):
         hi=hi,
         base_strength=0.8,
         uncertainty=0.0,
-        evidence=LevelEvidence(touch_count=3, rejection_count=2),
+        evidence=LevelEvidence(
+            touch_count=3,
+            rejection_count=2,
+            held_direction="up" if role is LevelRole.SUPPORT else "down",
+            held_intact=True,
+        ),
         provenance=(
             LevelProvenance(
                 source="swing",

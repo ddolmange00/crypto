@@ -78,6 +78,7 @@ def _position(
     invalidation_price=None,
     scenario_expiry=None,
     time_budget_deadline=None,
+    charter=None,
 ) -> PositionSnapshot:
     return PositionSnapshot(
         position_id="pos-1",
@@ -94,7 +95,51 @@ def _position(
         invalidation_price=invalidation_price,
         scenario_expiry=scenario_expiry,
         time_budget_deadline=time_budget_deadline,
+        charter=charter,
     )
+
+
+def _management_charter(
+    *, second_entry="NONE", target_price=None, exit_frac=0.5, breakeven_min_r=1.0
+):
+    """Explicit S1-prime charter for tests exercising target or second-entry authority."""
+    from auto_trade.position.charter import CharterBook, resolve_management_charter
+    from auto_trade.setup.models import (
+        ExitStyle,
+        ManagementCharterSpec,
+        PriceBand,
+        TargetSpec,
+        ThesisKind,
+    )
+
+    target = None if target_price is None else TargetSpec(
+        "tp1", "fixture-target", PriceBand(target_price, target_price, target_price), exit_frac
+    )
+    spec = ManagementCharterSpec(
+        ThesisKind.CONTINUATION,
+        ExitStyle.SWING,
+        1.0,
+        2,
+        (1.0, 0.5),
+        "3m",
+        2.5,
+        14,
+        "trend",
+        14_400,
+        second_entry=second_entry,
+        breakeven_min_r=breakeven_min_r,
+        tp1_target=target,
+        runner_policy="structure_trail",
+    )
+    charter = resolve_management_charter(
+        spec,
+        CharterBook(0.5, 0.5, 1.0, 3, 0.5, 1.0 / 0.33, 0.001, 180),
+        entry_price=100.0,
+        stop_distance=5.0,
+        invalidation_boundary=95.0,
+    )
+    assert charter is not None
+    return charter
 
 
 def _frame(
@@ -201,16 +246,18 @@ def test_a_lone_tp1_touch_is_a_p4_hold_observation() -> None:
 
 def test_a_partial_exit_carries_the_scaleout_fraction_and_balances_the_residual() -> None:
     # The partial MACHINE (fraction -> reduce quantity + residual supersede) is unchanged by the S3
-    # demotion; only its DRIVER moved off the bare TP1 touch. REGIME_TRANSITION (P3 PARTIAL_EXIT base
-    # under a neutral conviction) drives it here.
-    position = _position(open_quantity=1.0)
+    # demotion; the declared target is now the authoritative quantity-partial driver.
+    position = _position(
+        open_quantity=1.0,
+        charter=_management_charter(target_price=105.0, exit_frac=_CONFIG.tp1_scaleout_base),
+    )
     plan = _run(
         _frame(position, mark_price=106.0),
         current_regime=MarketRegime.RANGE,
         birth_regime=MarketRegime.TREND,
     )
 
-    assert plan.decision.situation is Situation.REGIME_TRANSITION
+    assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     # A neutral conviction takes the config base scale-out fraction and folds it into the plan.
     assert plan.decision.proposed_geometry is not None
@@ -356,7 +403,8 @@ def test_planned_ladder_resolves_and_assembles_a_quantity_free_add_intent() -> N
     from auto_trade.position.adds import PlannedAddLeg
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -392,7 +440,8 @@ def test_adverse_dynamic_composite_blocks_the_ladder_in_the_service() -> None:
     from auto_trade.position.adds import PlannedAddLeg
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -419,7 +468,8 @@ def test_unevaluable_dynamic_composite_fail_closes_the_ladder_in_the_service() -
     from auto_trade.position.adds import PlannedAddLeg
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -457,7 +507,8 @@ def test_regime_alignment_boosts_only_thesis_aligned_trend() -> None:
 def test_planned_ladder_without_cell_key_defers_the_intent() -> None:
     from auto_trade.position.adds import PlannedAddLeg
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -469,7 +520,7 @@ def test_planned_ladder_without_cell_key_defers_the_intent() -> None:
         has_unknown_orders=False,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
         cell_key=None,  # no cell_key -> the intent cannot assemble yet
-        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the gate permits
+        current_regime=MarketRegime.TREND,
     )
     assert plan.decision.action is ManageAction.ADD_PARTIAL
     assert plan.add_intent is None
@@ -487,7 +538,8 @@ def test_disqualifier_tick_produces_no_add_fact_at_all() -> None:
     from auto_trade.position.adds import PlannedAddLeg
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -520,7 +572,8 @@ def test_augmentation_add_assembles_beside_a_tighten_directive() -> None:
     from auto_trade.position.adds import PlannedAddLeg
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -543,6 +596,8 @@ def test_augmentation_add_assembles_beside_a_tighten_directive() -> None:
     # The elected lattice decision is the protective TIGHTEN (unchanged by the augmentation).
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    # The P5 ladder remains visible as a suppressed lattice candidate while the benign P3 tighten
+    # wins; the separate augmentation lane may therefore assemble it.
     assert Situation.PLANNED_LADDER_READY in plan.decision.suppressed_situations
     # The augmentation ADD is assembled BESIDE the protective (TIGHTEN) decision — the plan carries
     # the add intent even though the elected action was NOT ADD_PARTIAL.
@@ -559,12 +614,14 @@ def test_augmentation_add_assembles_beside_a_tighten_directive() -> None:
 
 def test_partial_exit_elect_never_assembles_an_augmentation_add() -> None:
     # The augmentation gate is HOLD / TIGHTEN_STOP only: a PARTIAL_EXIT / reduce elect never carries an
-    # ADD (a risk increase beside a risk reduction is forbidden). REGIME_TRANSITION (P3, PARTIAL_EXIT)
-    # elects here and suppresses the co-firing P5 ladder, but NO add intent is assembled.
+    # ADD (a risk increase beside a risk reduction is forbidden). A P2 adverse-flow fact blocks the
+    # P5 ladder at fact production, so the ladder is not retained as a misleading suppressed fact.
     from auto_trade.position.adds import PlannedAddLeg
+    from auto_trade.position.flow_facts import FlowReads
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -574,13 +631,19 @@ def test_partial_exit_elect_never_assembles_an_augmentation_add() -> None:
         now=NOW,
         directive_ttl_sec=_TTL,
         has_unknown_orders=False,
-        current_regime=MarketRegime.RANGE,
-        birth_regime=MarketRegime.TREND,  # a birth->current shift fires REGIME_TRANSITION (PARTIAL_EXIT)
+        current_regime=MarketRegime.TREND,
+        momentum_value=1.0,
+        flow_reads=FlowReads(
+            oi_delta_z=-3.0,
+            price_change_frac=-0.01,
+            taker_ratio_run_signed=-4,
+            taker_ratio_z=-2.0,
+        ),
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(90.0, 95.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="range", side=Side.LONG, style="swing"),
     )
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
-    assert Situation.PLANNED_LADDER_READY in plan.decision.suppressed_situations
+    assert Situation.PLANNED_LADDER_READY not in plan.decision.suppressed_situations
     assert plan.add_intent is None  # no ADD beside a reduce
 
 
@@ -591,7 +654,8 @@ def test_unknown_orders_reduce_lifecycle_to_reconcile_and_block_the_add() -> Non
     from auto_trade.position.lifecycle import LifecycleState
     from auto_trade.setup.edge import CellKey
 
-    position = _position(current_stop=85.0, liquidation_guard_price=80.0)
+    position = _position(current_stop=85.0, liquidation_guard_price=80.0,
+                         charter=_management_charter(second_entry="BOTH"))
     plan = run_manage_tick(
         _frame(position, mark_price=94.0),
         candles=(_ladder_bar(),),
@@ -789,6 +853,7 @@ def test_a_tighten_is_capped_below_the_rung_so_the_2nd_entry_survives() -> None:
         current_stop=85.0,
         liquidation_guard_price=80.0,
         invalidation_price=96.0,
+        charter=_management_charter(second_entry="BOTH", breakeven_min_r=0.05),
     )
     plan = run_manage_tick(
         _frame(position, mark_price=100.5),
@@ -799,12 +864,13 @@ def test_a_tighten_is_capped_below_the_rung_so_the_2nd_entry_survives() -> None:
         now=NOW,
         directive_ttl_sec=_TTL,
         has_unknown_orders=False,
-        favorable_r=1.2,
-        max_favorable_r=1.4,
+        favorable_r=0.1,
+        max_favorable_r=0.3,
+        momentum_value=1.0,
         bars_held=5,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
-        current_regime=MarketRegime.RANGE,
+        current_regime=MarketRegime.TREND,
     )
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
@@ -822,17 +888,18 @@ def test_a_tighten_is_capped_below_the_rung_so_the_2nd_entry_survives() -> None:
 
 
 def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> None:
-    # 42j-c #1 non-invasion contrast: the SAME setup with bars_held OMITTED -> the BE stop cannot compute
-    # (bar-0 BE guard) -> the elected TIGHTEN carries no stop -> nothing invades the band -> the
+    # 42j-c #1 non-invasion contrast: the existing stop is already at net BE, so the elected TIGHTEN
+    # carries no new stop -> nothing invades the band -> the
     # augmentation ADD assembles normally. Isolates that the gate suppresses ONLY on an actual invading
     # stop, never on the mere presence of a TIGHTEN elect.
     from auto_trade.position.adds import PlannedAddLeg
     from auto_trade.setup.edge import CellKey
 
     position = _position(
-        current_stop=85.0,
+        current_stop=100.0,
         liquidation_guard_price=80.0,
         invalidation_price=96.0,
+        charter=_management_charter(second_entry="BOTH", breakeven_min_r=0.05),
     )
     plan = run_manage_tick(
         _frame(position, mark_price=100.5),
@@ -843,12 +910,13 @@ def test_augmentation_add_assembles_when_the_tighten_has_no_invading_stop() -> N
         now=NOW,
         directive_ttl_sec=_TTL,
         has_unknown_orders=False,
-        favorable_r=1.2,
-        max_favorable_r=1.4,
-        # bars_held omitted -> breakeven_stop abstains -> no tighten stop -> no invasion.
+        favorable_r=0.1,
+        max_favorable_r=0.3,
+        momentum_value=1.0,
+        # bars_held is irrelevant after S1-prime retired the elapsed-bar authorization.
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.LONG, style="swing"),
-        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the add gate permits
+        current_regime=MarketRegime.TREND,
     )
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
@@ -950,6 +1018,7 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() 
         current_stop=115.0,             # a SHORT stop above entry (loss side)
         liquidation_guard_price=130.0,  # loss side (above), not breached at mark 99.5
         invalidation_price=104.0,       # SHORT 무효화는 진입 위 (mark 99.5 미돌파)
+        charter=_management_charter(second_entry="BOTH", breakeven_min_r=0.05),
     )
     plan = run_manage_tick(
         _frame(position, mark_price=99.5),
@@ -960,12 +1029,13 @@ def test_augmentation_add_suppressed_when_tighten_stop_invades_the_band_short() 
         now=NOW,
         directive_ttl_sec=_TTL,
         has_unknown_orders=False,
-        favorable_r=1.2,
-        max_favorable_r=1.4,
+        favorable_r=0.1,
+        max_favorable_r=0.3,
+        momentum_value=1.0,
         bars_held=5,
         planned_add_leg=PlannedAddLeg(leg_id="ladder-rung-1", band=(99.0, 101.0)),
         cell_key=CellKey(strategy_id="strat-1", regime="trend", side=Side.SHORT, style="swing"),
-        current_regime=MarketRegime.RANGE,  # a present (neutral) dynamic read so the add gate permits
+        current_regime=MarketRegime.TREND,
     )
     assert plan.decision.situation is Situation.BREAKEVEN_EARNED
     assert plan.decision.action is ManageAction.TIGHTEN_STOP
@@ -1108,5 +1178,6 @@ def test_zeno_cap_gate_is_situation_wide_except_signal_decay() -> None:
             Situation.ADVERSE_LIQUIDITY_SHIFT,
             Situation.EVENT_WINDOW_APPROACHING,
             Situation.TARGET_ZONE_REACHED,
+            Situation.EXHAUSTION_GIVEBACK,
         }
     )

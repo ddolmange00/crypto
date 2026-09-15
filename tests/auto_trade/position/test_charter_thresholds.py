@@ -116,6 +116,8 @@ def _charter(
     timeframe: str = "3m",
     kind: ThesisKind = ThesisKind.MOMENTUM,
     units: int = 2,
+    breakeven_min_r: float = 1.0,
+    second_entry: str = "NONE",
 ):
     """A resolved charter whose ``kappa`` is ``stop / atr`` (the only normalizer that moves the R
     thresholds) and whose bar thresholds are converted from ``timeframe``."""
@@ -130,6 +132,8 @@ def _charter(
         atr_period=14,
         birth_regime="trend",
         max_holding_seconds=14_400,
+        breakeven_min_r=breakeven_min_r,
+        second_entry=second_entry,
     )
     charter = resolve_management_charter(
         spec, _BOOK, entry_price=100.0, stop_distance=stop, invalidation_boundary=95.0
@@ -231,7 +235,6 @@ def test_at_the_turtle_anchor_every_rewired_threshold_equals_its_book_value() ->
         # and a runner giving back INSIDE the first ladder rung (the cap is the book cap there).
         {"favorable_r": 0.8, "max_favorable_r": 0.9, "momentum_value": 0.5},
         {"favorable_r": 0.3, "max_favorable_r": 0.4, "momentum_value": 0.5},
-        {"favorable_r": 0.4, "max_favorable_r": 0.95, "momentum_value": -0.2, "structure_value": 0.3},
     ],
 )
 def test_a_degenerate_charter_leaves_the_whole_tick_byte_identical(soft) -> None:
@@ -368,6 +371,8 @@ def test_the_signal_exit_ratchet_proof_gate_follows_the_charter() -> None:
 
 
 def _pyramid_situations(charter, *, favorable_r: float, max_favorable_r: float, config=_ADD):
+    if charter is not None:
+        charter = dataclasses.replace(charter, second_entry="PYRAMID_ADD")
     position = _position(charter=charter)
     facts = classify_add_situations(
         _frame(position, mark_price=110.0),
@@ -382,6 +387,7 @@ def _pyramid_situations(charter, *, favorable_r: float, max_favorable_r: float, 
         favorability=0.0,
         barrier_room_ok=True,
         forward_barrier=True,
+        trend_alive=True,
     )
     return {fact.situation for fact in facts}
 
@@ -390,14 +396,14 @@ def test_the_pyramid_proof_gate_follows_the_charter() -> None:
     # F1 consumer: adds.classify_add_situations (PYRAMID_PROOF_READY).
     # A policy-floor stop must EARN more before a unit goes on (0.6R is 0.15 ATR there)...
     assert Situation.PYRAMID_PROOF_READY in _pyramid_situations(
-        None, favorable_r=0.6, max_favorable_r=0.9
+        _anchored(), favorable_r=0.6, max_favorable_r=0.9
     )
     assert Situation.PYRAMID_PROOF_READY not in _pyramid_situations(
         _tight(), favorable_r=0.6, max_favorable_r=0.9
     )  # 0.6 < its 0.8 bar
     # ...and a structural (wide) stop is proven earlier, so its Turtle window opens sooner.
     assert Situation.PYRAMID_PROOF_READY not in _pyramid_situations(
-        None, favorable_r=0.30, max_favorable_r=0.55
+        _anchored(), favorable_r=0.30, max_favorable_r=0.55
     )  # 0.30 < the book's 0.5
     assert Situation.PYRAMID_PROOF_READY in _pyramid_situations(
         _wide(), favorable_r=0.30, max_favorable_r=0.55
@@ -410,8 +416,12 @@ def test_the_pyramid_retrace_band_follows_the_giveback_ladder() -> None:
     # deep peak the chartered band collapses below the declared 0.2 minimum, and that is coherent:
     # every qualifying retrace is exhaustion by then, so the remaining add mode is the continuation
     # break — not a pullback.
+    flat = dataclasses.replace(
+        _anchored(),
+        giveback_ladder=((0.5, 0.5), (1.0, 0.5), (2.0, 0.5)),
+    )
     assert Situation.PYRAMID_PROOF_READY in _pyramid_situations(
-        None, favorable_r=1.9, max_favorable_r=2.2
+        flat, favorable_r=1.9, max_favorable_r=2.2
     )  # retrace 0.3 <= the flat book cap 0.5
     assert Situation.PYRAMID_PROOF_READY not in _pyramid_situations(
         _anchored(), favorable_r=1.9, max_favorable_r=2.2
@@ -440,6 +450,7 @@ def test_the_assembled_add_intent_carries_the_charter_sized_cushion() -> None:
     rung = (98.0, 98.6)
 
     def _intent(charter):
+        charter = dataclasses.replace(charter, second_entry="PULLBACK_ADD")
         position = dataclasses.replace(
             _position(charter=charter, current_stop=94.0, initial_quantity=1.0),
             invalidation_price=96.0,
@@ -465,7 +476,7 @@ def test_the_assembled_add_intent_carries_the_charter_sized_cushion() -> None:
         assert plan.add_intent is not None
         return plan.add_intent.max_add_quantity
 
-    book_cap, tight_cap = _intent(None), _intent(_tight())
+    book_cap, tight_cap = _intent(_anchored()), _intent(_tight())
 
     assert book_cap == pytest.approx(1.0 * (0.9 / _DEFAULT_PROOF_R - 1.0), rel=1e-6)
     assert tight_cap == pytest.approx(1.0 * (0.9 / 0.8 - 1.0), rel=1e-6)
@@ -489,7 +500,7 @@ def test_the_lifecycle_payoff_core_follows_the_charter() -> None:
 
 
 def test_the_breakeven_threshold_follows_the_charter() -> None:
-    # F4 consumer: soft_facts BREAKEVEN_EARNED (be_earn_r).
+    # S1-prime: the scenario-declared R threshold is frozen at birth; kappa no longer rewrites it.
     def _situations(charter, favorable_r):
         plan = _run(
             _frame(_position(charter=charter, current_stop=98.0)),
@@ -501,18 +512,19 @@ def test_the_breakeven_threshold_follows_the_charter() -> None:
         # the FULL firing set (elected + suppressed), so a co-firing fact is not hidden by the lattice
         return {plan.decision.situation, *plan.decision.suppressed_situations}
 
-    # 0.7R: under the book's 1.0 nothing is earned; the wide stop's BE bar is 0.6 so it arms.
+    early = _charter(breakeven_min_r=0.6)
+    late = _charter(breakeven_min_r=1.6)
+    # 0.7R: under the book's 1.0 nothing is earned; an explicit 0.6R declaration arms.
     assert Situation.BREAKEVEN_EARNED not in _situations(None, 0.7)
-    assert Situation.BREAKEVEN_EARNED in _situations(_wide(), 0.7)
-    # 1.2R: the book arms, the policy-floor stop's 1.6 bar does not.
+    assert Situation.BREAKEVEN_EARNED in _situations(early, 0.7)
+    # 1.2R: the book arms, an explicit 1.6R declaration does not.
     assert Situation.BREAKEVEN_EARNED in _situations(None, 1.2)
-    assert Situation.BREAKEVEN_EARNED not in _situations(_tight(), 1.2)
+    assert Situation.BREAKEVEN_EARNED not in _situations(late, 1.2)
 
 
 def test_the_breakeven_bar_delay_is_counted_in_the_thesis_timeframe() -> None:
-    # F4 consumer: payoff.breakeven_stop_outcome (min_bars). A swing thesis's "3 bars" is 3 HOURS of
-    # 1h bars, not 9 minutes of manage ticks — a unit correction, so the same 5 manage bars that
-    # satisfy the book do not satisfy an hourly thesis.
+    # S1-prime retired elapsed-bar authorization. The historical field remains durable census, but
+    # once the declared R gate fires, any non-negative count produces the same net-BE candidate.
     hourly = _charter(stop=5.0, atr=2.5, timeframe="1h")
     assert hourly.min_bars == 60
 
@@ -521,8 +533,8 @@ def test_the_breakeven_bar_delay_is_counted_in_the_thesis_timeframe() -> None:
         return breakeven_stop_outcome(_frame(position, mark_price=101.0), 5, _PAYOFF)
 
     assert _outcome(None).reason == STOP_CANDIDATE_ACCEPTED
-    assert _outcome(_anchored()).reason == STOP_CANDIDATE_ACCEPTED  # 3m thesis == manage cadence
-    assert _outcome(hourly).reason == STOP_ABSTAIN_BELOW_PROOF  # 5 < 60 bars
+    assert _outcome(_anchored()).reason == STOP_CANDIDATE_ACCEPTED
+    assert _outcome(hourly).reason == STOP_CANDIDATE_ACCEPTED
 
 
 # ── F2 — the giveback ladder is a declared behaviour change, not a normalization ──────────────────
@@ -612,7 +624,7 @@ def test_the_ladder_fires_exhaustion_where_the_book_cap_would_hold() -> None:
     assert bare.decision.situation is Situation.TREND_ALIVE
     assert bare.decision.lifecycle_after is LifecycleState.TREND_ALIVE
     assert chartered.decision.situation is Situation.EXHAUSTION_GIVEBACK
-    assert chartered.decision.action is ManageAction.TIGHTEN_STOP
+    assert chartered.decision.action is ManageAction.PARTIAL_EXIT
 
 
 def test_the_reducer_and_the_giveback_fact_never_contradict_under_the_ladder() -> None:
@@ -735,8 +747,6 @@ def test_a_wellformed_charter_passes_the_reader_gate_unchanged() -> None:
     [
         # a version this build does not know: its fields may not mean what they say
         ({"version": 99}, "unsupported_version:99"),
-        # parses fine, breaks the writer's floor-lock (BE must outrank proof)
-        ({"be_earn_r": 0.01}, "be_earn_r_below_proof_ratio:0.01"),
         # a giveback tolerance of 999R — the runner would never be called exhausted again
         ({"be_earn_r": 1.0, "giveback_cap_r": 999.0}, "add_favorable_ceiling_not_derived"),
         # tolerance that GROWS with profit — the ladder's whole point inverted

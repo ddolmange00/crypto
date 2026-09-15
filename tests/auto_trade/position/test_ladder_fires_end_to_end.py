@@ -28,6 +28,7 @@ from auto_trade.position.service import run_manage_tick
 from auto_trade.market_data.models import CandleBar, MarketRegime
 from auto_trade.setup.edge import CellKey
 from auto_trade.strategies.models import Side
+from tests.auto_trade.position.test_service import _management_charter
 
 NOW = datetime(2026, 7, 22, 12, 0, tzinfo=timezone.utc)
 _CONFIG = PayoffConfig()
@@ -82,11 +83,12 @@ def _position(
         invalidation_price=INVALIDATION,
         invalidation_judgment_price=invalidation_judgment_price,
         initial_quantity=initial_quantity,
+        charter=_management_charter(second_entry="PULLBACK_ADD"),
     )
 
 
 def _tick(
-    position, *, mark_price, favorable_r, max_favorable_r, momentum_value=None, **extra
+    position, *, mark_price, favorable_r, max_favorable_r, momentum_value=1.0, **extra
 ):
     """``extra`` = 이 픽스처를 다른 축(예: ``manage_mode``)으로 재사용하기 위한 통과 인자."""
     return run_manage_tick(
@@ -110,7 +112,7 @@ def _tick(
         bars_held=5,
         planned_add_leg=PlannedAddLeg(leg_id="add1", band=RUNG),
         cell_key=CellKey(strategy_id="C1", regime="trend", side=Side.LONG, style="swing"),
-        current_regime=MarketRegime.RANGE,
+        current_regime=MarketRegime.TREND,
         momentum_value=momentum_value,
         **extra,
     )
@@ -122,20 +124,20 @@ def test_a_dip_into_the_rung_actually_produces_a_2nd_entry() -> None:
     라이브에서 ``PLANNED_LADDER_READY`` 가 0건인 이유가 "발화 경로가 죽어서"가 아니라
     "가격이 아직 안 와서"임을 증명하는 잠금.
     """
-    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.8)
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.6)
 
     assert plan.add_intent is not None, "rung 도달·확정인데 2차가 조립되지 않았다"
     assert plan.add_intent.add_band == RUNG
 
 
 def test_the_cushion_bound_never_touches_an_underwater_ladder_rung() -> None:
-    """PYR-1 회귀 + quant S3 기전 정정: 이 픽스처(fav 0.1, peak 0.8)는 *미증명*이 아니라
-    **증명된 러너의 깊은 되돌림**이다 — None 은 "잃을 proof 가 없어서"가 아니라 peak축 일반식의
-    분모 ``proof+fav−peak = 0.5+0.1−0.8 ≤ 0`` 에서 나온다: peak 보다 ≥proof 아래에서 체결되는
+    """PYR-1 회귀 + quant S3 기전 정정: 이 픽스처(fav 0.1, peak 0.6)는 *미증명*이 아니라
+    **증명된 러너의 최대 허용 되돌림**이다 — None 은 "잃을 proof 가 없어서"가 아니라 peak축 일반식의
+    분모 ``proof+fav−peak = 0.5+0.1−0.6 = 0`` 에서 나온다: peak 보다 ≥proof 아래에서 체결되는
     유닛은 자기 자신이 proof 이상의 peak 헤드룸을 실으므로 희석이 proof 아래로 못 끌어내린다.
     LADDER rung 의 정상 상태가 바로 이 구간이라 2차 진입이 죽지 않는 것은 동일하다.
     """
-    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.8)
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.6)
 
     assert plan.add_intent is not None
     assert plan.add_intent.max_add_quantity is None, "수중 rung 에 쿠션 바운드가 잘못 걸렸다"
@@ -191,15 +193,15 @@ def test_a_pullback_elect_does_not_suppress_the_2nd_entry() -> None:
     이게 아니면 되돌림이 rung 에 닿는 순간 2차가 영원히 억눌린다.
     """
     plan = _tick(
-        _position(), mark_price=98.4, favorable_r=0.3, max_favorable_r=0.9,
-        momentum_value=-0.2,  # 모멘텀 약화 + 구조 유지 = 눌림목
+        _position(), mark_price=98.4, favorable_r=0.3, max_favorable_r=0.8,
+        momentum_value=0.2,  # 추세와 같은 방향의 약한 모멘텀 = ADD 동적 게이트 통과
     )
 
     assert plan.decision.action in (ManageAction.HOLD, ManageAction.TIGHTEN_STOP)
     assert plan.add_intent is not None, "P4 elect 가 P5 2차를 억눌렀다"
 
 
-def test_invalidation_judgment_zone_can_hold_and_still_assemble_confirmed_second_entry() -> None:
+def test_invalidation_judgment_zone_does_not_block_confirmed_second_entry() -> None:
     """M2-3 scope lock: the invalidation zone blocks the DISCRETIONARY adds, never the PLANNED rung.
 
     ``INVALIDATION_ZONE_APPROACHED`` joined ``service._PYRAMID_BLOCK_SITUATIONS`` (so pyramid and
@@ -216,8 +218,9 @@ def test_invalidation_judgment_zone_can_hold_and_still_assemble_confirmed_second
         max_favorable_r=0.1,
     )
 
-    assert plan.decision.situation is Situation.INVALIDATION_ZONE_APPROACHED
-    assert plan.decision.action is ManageAction.HOLD
+    assert plan.decision.situation is Situation.TREND_ALIVE
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert Situation.INVALIDATION_ZONE_APPROACHED in plan.decision.suppressed_situations
     assert plan.add_intent is not None
 
 
@@ -234,7 +237,7 @@ def test_a_price_that_never_reaches_the_rung_produces_no_2nd_entry() -> None:
         ),
         candles=(far,), level_book=_book(), conviction=_NEUTRAL, config=_CONFIG,
         now=NOW, directive_ttl_sec=_TTL, has_unknown_orders=False,
-        favorable_r=0.1, max_favorable_r=0.8, bars_held=5,
+        favorable_r=0.1, max_favorable_r=0.6, bars_held=5,
         planned_add_leg=PlannedAddLeg(leg_id="add1", band=RUNG),
         cell_key=CellKey(strategy_id="C1", regime="trend", side=Side.LONG, style="swing"),
         current_regime=MarketRegime.RANGE,
@@ -248,7 +251,7 @@ def test_the_stop_does_not_take_the_position_out_on_the_confirming_bar() -> None
 
     스톱은 rung 캡 때문에 무효화(96) 위로 못 올라간다 — 확정봉 저가 97.9 > 96.
     """
-    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.8)
+    plan = _tick(_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.6)
 
     stop = None
     if plan.directive is not None and getattr(plan.directive, "approval", None) is not None:

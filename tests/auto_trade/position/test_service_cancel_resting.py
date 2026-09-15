@@ -8,8 +8,8 @@ Drives ``run_manage_tick`` (the pure service) directly:
   * a full-flatten tick suppresses SCALE_IN_INVALIDATED but assembles NO companion (the scenario reap
     retires the rung — no double processing);
   * no planned rung / no trigger fact → no SCALE_IN, no companion (byte-identical old path);
-  * a PARTIAL∩BE tick rides the entry-price breakeven stop on the ReduceDirective's
-    ``residual_stop_price`` (driver = REGIME_TRANSITION since the S3 TP1 demotion).
+  * a declared-target PARTIAL∩BE tick rides the entry-price breakeven stop on the
+    ReduceDirective's ``residual_stop_price``.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from auto_trade.position.service import (
     run_manage_tick,
 )
 from auto_trade.strategies.models import Side
+from tests.auto_trade.position.test_service import _management_charter
 
 import pytest
 
@@ -60,6 +61,7 @@ def _frame(
     current_stop: float = 95.0,
     tp1: float | None = None,
     expiry: datetime | None = None,
+    charter=None,
 ) -> ManageFrame:
     position = PositionSnapshot(
         position_id="pos-1",
@@ -74,6 +76,7 @@ def _frame(
         liquidation_guard_price=90.0,  # set + not breached -> no P0 EXCHANGE_DEGRADED
         take_profit_1=tp1,
         scenario_expiry=expiry,
+        charter=charter,
     )
     return ManageFrame(
         frame_id="frame-1",
@@ -192,12 +195,15 @@ def test_companion_cancel_resting_never_accompanies_an_add_intent():
 
 
 def test_a_partial_grafts_the_breakeven_residual_stop():
-    # REGIME_TRANSITION (P3 PARTIAL_EXIT base under the neutral conviction) elects the partial —
-    # the S3 demotion moved this graft off the bare TP1 touch, the graft itself is unchanged.
+    # The declared target elects the partial; a pre-target regime warning may only tighten.
     # BREAKEVEN_EARNED (favorable_r >= be_earn_r, stop below entry) co-fires and is suppressed by risk
     # rank. The reduce directive carries the net-BE stop as its residual_stop_price so the app raises
     # the residual to breakeven this tick.
-    frame = _frame(mark=105.0, current_stop=95.0)
+    frame = _frame(
+        mark=105.0,
+        current_stop=95.0,
+        charter=_management_charter(target_price=105.0),
+    )
     plan = _run(
         frame,
         favorable_r=1.5,      # >= be_earn_r 1.0 -> BREAKEVEN_EARNED
@@ -206,7 +212,7 @@ def test_a_partial_grafts_the_breakeven_residual_stop():
         current_regime=MarketRegime.RANGE,
         birth_regime=MarketRegime.TREND,
     )
-    assert plan.decision.situation is Situation.REGIME_TRANSITION
+    assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
     assert Situation.BREAKEVEN_EARNED in plan.decision.suppressed_situations
     assert isinstance(plan.directive, ReduceDirective)
@@ -217,7 +223,11 @@ def test_a_partial_grafts_the_breakeven_residual_stop():
 def test_a_partial_without_breakeven_has_no_residual_graft():
     # A partial without a co-firing BREAKEVEN_EARNED (favorable_r not supplied) leaves
     # residual_stop_price None — the pre-carve-out behavior (the app re-arms the recorded stop only).
-    frame = _frame(mark=105.0, current_stop=95.0)
+    frame = _frame(
+        mark=105.0,
+        current_stop=95.0,
+        charter=_management_charter(target_price=105.0),
+    )
     plan = _run(
         frame,
         current_regime=MarketRegime.RANGE,

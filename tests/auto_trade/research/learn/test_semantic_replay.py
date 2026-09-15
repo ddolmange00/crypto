@@ -402,8 +402,8 @@ def test_semantic_replay_v3_rejects_tampered_resolver_inputs() -> None:
 def test_semantic_replay_code_identity_includes_replay_and_promotion_logic() -> None:
     identities = set(manage_semantic_source_identities())
 
-    assert "learn/semantic_replay.py" in identities
-    assert "learn/attribution.py" in identities
+    assert "research/learn/semantic_replay.py" in identities
+    assert "research/learn/attribution.py" in identities
 
 
 def test_semantic_replay_v3_reexecutes_typed_llm_clamp_without_model_call() -> None:

@@ -52,10 +52,35 @@ from tests.auto_trade.app.test_exit_execution import (
     _candle_snapshot,
     _open_bracketed_position,
 )
-from tests.auto_trade.app.test_manage_add_execution import _SynthGapBackfill
+from tests.auto_trade.app.test_manage_add_execution import (
+    _SynthGapBackfill,
+    _attach_target_charter,
+)
 from tests.auto_trade.scan_fixtures import BASE
 
 _WATERMARK = BASE + timedelta(minutes=6)  # == _EXIT_NOW; the fixture scenario expires at +30m
+
+
+def _open_targeted_position(tmp_path):
+    """Open the shared fixture and declare the target required for quantity realization."""
+    opened = _open_bracketed_position(tmp_path)
+    assembled, intent, *_ = opened
+    _attach_target_charter(assembled, intent, second_entry="NONE")
+    return opened
+
+
+def _safe_hold_mark(assembled) -> float:
+    """Return a mark above the durable stop and below entry for the shared LONG fixture."""
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    stops = [
+        leg.stop_price
+        for leg in position.protective_legs
+        if leg.stop_price is not None and leg.projection.status is ExecutionStatus.NEW
+    ]
+    assert stops
+    current_stop = max(stops)
+    assert current_stop < position.average_entry_price
+    return current_stop + (position.average_entry_price - current_stop) * 0.5
 
 
 def _mark_snapshot(
@@ -497,17 +522,17 @@ def test_invalidation_breach_flattens_the_position(tmp_path) -> None:
     assert _open_protective_count(assembled) == 0
 
 
-def _invalidation_tf_candle(close: float):
-    # A CLOSED H1 bar (the fixture leg's trigger TF is "1h") whose LOW pierces the 62000 invalidation
-    # intra-bar but whose CLOSE is the caller's value. close_time == the M3 bar's so it is <= watermark.
+def _invalidation_tf_candle(boundary: float, close: float):
+    # A CLOSED H1 bar (the fixture leg's trigger TF is "1h") whose LOW pierces the durable
+    # invalidation intra-bar but whose CLOSE is the caller's value. close_time == the M3 bar's.
     return {
         Timeframe.H1: (
             CandleBar(
                 open_time=BASE + timedelta(minutes=3) - timedelta(hours=1),
                 close_time=BASE + timedelta(minutes=3),
-                open=63000.0,
-                high=68000.0,
-                low=60000.0,  # wick pierces the 62000 invalidation
+                open=boundary + 100.0,
+                high=max(close, boundary) + 200.0,
+                low=boundary - 200.0,
                 close=close,
                 volume=10.0,
             ),
@@ -516,12 +541,18 @@ def _invalidation_tf_candle(close: float):
 
 
 def test_invalidation_wick_that_bar_closes_above_does_NOT_flatten(tmp_path) -> None:
-    # premature-stop 근본수정 E2E (2026-07-23): mark 61000 pierces the 62000 invalidation intra-bar,
-    # BUT the invalidation-TF (H1) bar CLOSED at 63000 (above) -> invalidation_closed_confirmed=False
-    # -> STRUCTURAL_INVALIDATION does NOT fire -> position is NOT flattened (the wick-recovery case).
+    # The invalidation-TF wick pierces the durable boundary, but both its close and the recovered live
+    # mark are above it. STRUCTURAL_INVALIDATION therefore does not fire.
     assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    boundary = next(leg.stop_price for leg in position.protective_legs if leg.stop_price is not None)
+    recovered_mark = _safe_hold_mark(assembled)
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 61000.0, extra_candles=_invalidation_tf_candle(63000.0))
+        _mark_snapshot(
+            intent.symbol,
+            recovered_mark,
+            extra_candles=_invalidation_tf_candle(boundary, recovered_mark),
+        )
     )
 
     report = _manage_pipeline(assembled).run_once(_WATERMARK)
@@ -532,10 +563,16 @@ def test_invalidation_wick_that_bar_closes_above_does_NOT_flatten(tmp_path) -> N
 
 
 def test_invalidation_confirmed_by_closed_bar_flattens(tmp_path) -> None:
-    # Counterpart: same wick, but the H1 bar CLOSED at 61500 (below 62000) -> confirmed=True -> FULL_EXIT.
+    # Counterpart: the H1 bar closes below the durable boundary even though the live mark recovered.
     assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    boundary = next(leg.stop_price for leg in position.protective_legs if leg.stop_price is not None)
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 61000.0, extra_candles=_invalidation_tf_candle(61500.0))
+        _mark_snapshot(
+            intent.symbol,
+            _safe_hold_mark(assembled),
+            extra_candles=_invalidation_tf_candle(boundary, boundary - 10.0),
+        )
     )
 
     report = _manage_pipeline(assembled).run_once(_WATERMARK)
@@ -673,7 +710,7 @@ def test_partial_reduces_and_rearms_the_residual(tmp_path) -> None:
     # A PARTIAL_EXIT reduces and re-arms a STOP for the residual runner. S3 (2026-07-27): the driver
     # is a real judgment fact (REGIME_TRANSITION — the fixture opens in 'trend', the tick reads RANGE),
     # not the bare TP1 price touch, which is now a P4 HOLD observation.
-    assembled, intent, client_order_id, entry_projection = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, entry_projection = _open_targeted_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
@@ -927,7 +964,7 @@ def test_residual_stop_after_partial_closes_the_residual(tmp_path) -> None:
     # F1 keystone (grok repro ① inverted): after a TP1 partial the re-armed STOP protects the
     # RESIDUAL; a candle crossing it closes exactly the residual (a stale entry-filled snapshot
     # would trip the close-position full-equality guard and become un-closeable).
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
     )
@@ -949,7 +986,7 @@ def test_partial_crash_before_supersede_stays_protected_and_converges(
 ) -> None:
     # F2 crash-window: a crash after reduce+rearm but before the old-leg supersede leaves the
     # residual protected (old + new legs) and re-running converges with no double reduce.
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
     )
@@ -1036,7 +1073,7 @@ def test_reduce_fill_observed_at_is_the_consumed_book_receive_time_not_tick_now(
     # Lookahead fix: a REDUCE fill consumes a book received LATER in the tick (future received_at).
     # The recorded ExecutionEvent.observed_at must equal that book.as_of (the honest fill clock),
     # never the tick-start ``now`` — the old code stamped ``now``, backdating future data.
-    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, _client_order_id, _ = _open_targeted_position(tmp_path)
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
     )
@@ -1104,7 +1141,7 @@ def test_partial_supersedes_the_old_take_profit_leg(tmp_path) -> None:
     # F8: when the 08 partial wins, the entry lane's full-close TP is canceled so the runner runs
     # on the STOP (a re-armed runner TP is deferred to 42i — asserted here to prevent baked-in
     # silence about the double mechanism).
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
     )
@@ -1148,7 +1185,7 @@ def test_wrong_side_take_profit_abstains_instead_of_crash_skipping(tmp_path, mon
     from auto_trade.setup.models import PriceBand
 
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _safe_hold_mark(assembled)))
     stored = assembled.scenario_store.active_scenarios(BASE)[0]
     # Force the LONG target BELOW entry (wrong side) — PositionSnapshot would otherwise reject it.
     wrong = replace(
@@ -1237,13 +1274,9 @@ def test_frame_carries_scenario_exit_policy(tmp_path, monkeypatch) -> None:
     )
 
 
-def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeypatch) -> None:
-    # S4 A/B fix (quant REFUTE): a SIGNAL_DECAY partial must NOT pass through _cap_partial_reduce.
-    # That cap pins a first-fire runner floor (the Zeno guard for fraction-of-residual partials) and
-    # would (a) freeze the signal ratchet's progressive scale-out at one episode and (b) — because a
-    # capped-to-no-op SIGNAL_DECAY keeps winning the P3 election — perpetually suppress the runner
-    # trails (frozen SL). This asserts the partial actually reduces AND that _cap_partial_reduce was
-    # never consulted for it (the absolute-target ratchet self-bounds; open_quantity is the memory).
+def test_pre_target_signal_decay_never_enters_the_partial_cap_lane(tmp_path, monkeypatch) -> None:
+    # S1-prime: signal decay before the declared target may tighten protection but cannot realize
+    # quantity. Consequently the partial cap lane is not consulted and inventory stays unchanged.
     import auto_trade.position.service as svc
     from auto_trade.setup.models import ExitPolicy, ExitStyle, ThesisKind
 
@@ -1265,7 +1298,7 @@ def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeyp
     # also needs price to have GIVEN BACK from its peak, so inject a (favorable_r, max_favorable_r) pair
     # with a give-back (fav 1.0R, peak 2.0R -> giveback 1.0R >= g1 0.75 -> full price_confirm) so the
     # peak-gated ratchet fires. (Isolating the _cap_partial_reduce bypass is this test's point.)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 67000.0))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 64500.0))
     monkeypatch.setattr(svc, "signal_health", lambda *a, **k: 0.3)
     pipeline = _manage_pipeline(assembled)
     monkeypatch.setattr(pipeline, "_favorable_r_pair", lambda position, mark: (1.0, 2.0))
@@ -1286,10 +1319,10 @@ def test_signal_decay_bypasses_the_one_episode_cap_and_reduces(tmp_path, monkeyp
     report = pipeline.run_once(_WATERMARK)
 
     assert report.position_errors == ()
-    assert report.reduced == 1  # the signal partial executed
-    assert cap_calls == []  # _cap_partial_reduce was BYPASSED for SIGNAL_DECAY (A/B fix)
+    assert report.reduced == 0
+    assert cap_calls == []
     open_after = assembled.effect_store.read_shadow_account().open_positions[0].quantity
-    assert open_after < open_before  # ratcheted down toward the runner
+    assert open_after == open_before
 
 
 # ============================ 42i-a/b R/MFE wiring ============================
@@ -1309,7 +1342,7 @@ def test_a_partial_at_the_tp1_coordinate_banks_the_marker_exactly_once(tmp_path)
     # observation; the partial is driven by REGIME_TRANSITION here and TP1_REACHED rides suppressed).
     # The durable marker then suppresses the target on the next tick (a fresh frame_id would otherwise
     # re-fire TP1_REACHED forever).
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     pipeline = _manage_pipeline(assembled)
 
     assembled.snapshot_registry.publish(
@@ -1358,7 +1391,7 @@ def test_partial_refire_never_over_closes_past_the_target(tmp_path) -> None:
     # true while the live regime differs from birth) must NOT accumulate past the original target. The
     # durable runner floor (open_at_first_fire - target), pinned on the first partial, caps every
     # retry to the remaining quantity, so the position never closes below the floor (winner-runner).
-    assembled, intent, _client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, _client_order_id, _ = _open_targeted_position(tmp_path)
     open_before = assembled.effect_store.read_open_protective_positions()[0].open_quantity
     # A per-tick fill of 0.2*open — below the scale-out target (fraction >= 0.3) so tick 1 is a genuine
     # partial, big enough that a few re-fires would over-close WITHOUT the cap.
@@ -1523,7 +1556,10 @@ def test_stale_positioning_field_abstains_the_disqualifier(tmp_path, monkeypatch
     # Same deeply-normalized funding value, but STALE grade -> the read returns None -> abstain.
     assembled.snapshot_registry.publish(
         _mark_snapshot(
-            intent.symbol, 64500.0, funding=0.0002, funding_quality=FieldQuality.STALE
+            intent.symbol,
+            _safe_hold_mark(assembled),
+            funding=0.0002,
+            funding_quality=FieldQuality.STALE,
         )
     )
     pipeline = _manage_pipeline(
@@ -1555,7 +1591,7 @@ def test_stale_manage_decision_is_rejected_by_the_real_position_version(tmp_path
         _position as _intent_position,
     )
 
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     v1 = assembled.effect_store.read_open_protective_positions()[0].position_version
     assert v1 == 1
 
@@ -1644,7 +1680,7 @@ def test_favorable_r_is_invariant_across_a_partial_reduce(tmp_path, monkeypatch)
     # grok repro). Two ticks at 67000: the first banks a partial, the second re-reads.
     import auto_trade.app.manage_execution as me
 
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     captured = []
     real = me.run_manage_tick
 
@@ -1680,7 +1716,7 @@ def test_tp1_marker_is_atomic_across_a_crash_after_the_reduce(tmp_path, monkeypa
     # F1 (직후-crash case): the tp1_consumed marker rides the reduce fill's transaction, so a crash
     # right AFTER the atomic reduce+marker commit (here inside the residual re-arm) still leaves
     # the marker set — a recovered re-run does NOT re-partial (no lost-marker window).
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
     )
@@ -1731,7 +1767,9 @@ def _rich_snapshot(symbol, mark, *, bullish, with_m3=False):
         closes = [61000.0 + i * 150.0 + (100.0 if i % 4 < 2 else -100.0) for i in range(n)]
         ratios = dict(taker=1.4, divz=-1.0, funding=-0.001, lsr=0.8)
     else:
-        closes = [68000.0 - i * 150.0 + (100.0 if i % 4 < 2 else -100.0) for i in range(n)]
+        # Keep the bearish evidence window above the shared fixture's durable invalidation. The old
+        # 150-point slope ended below it and converted this conviction test into a structural exit.
+        closes = [68000.0 - i * 75.0 + (100.0 if i % 4 < 2 else -100.0) for i in range(n)]
         ratios = dict(taker=0.6, divz=1.0, funding=0.001, lsr=1.2)
 
     def _bars(count, cadence, series):
@@ -1854,7 +1892,8 @@ def test_adverse_conviction_banks_more_on_a_partial(tmp_path, monkeypatch) -> No
     # than the neutral half. Same conviction-independent ADVERSE flow driver as ①.
     assembled, intent, _, _ = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
-    assembled.snapshot_registry.publish(_rich_snapshot(intent.symbol, 67000.0, bullish=False))
+    # Stay below the declared scenario target so the P2 flow reduction, not TP1, owns the quantity.
+    assembled.snapshot_registry.publish(_rich_snapshot(intent.symbol, 64500.0, bullish=False))
     captured = _spy_conviction(monkeypatch)
 
     report = _manage_pipeline(assembled, flow_reads_source=_AdverseFlow()).run_once(_WATERMARK)
@@ -1869,9 +1908,8 @@ def test_adverse_conviction_banks_more_on_a_partial(tmp_path, monkeypatch) -> No
 
 def test_absent_evidence_is_neutral_and_matches_the_hard_fact_path(tmp_path, monkeypatch) -> None:
     # ③ A bare frame (mark-only, one M3 candle) -> every group abstains -> neutral conviction
-    # (n_groups == 0, delta == 0) -> the scale-out is exactly the base half (hard-fact path
-    # unchanged: reduced + rearmed as before).
-    assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    # (n_groups == 0, delta == 0) -> the scale-out is exactly the declared target fraction.
+    assembled, intent, _, _ = _open_targeted_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
     assembled.snapshot_registry.publish(
         _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.RANGE)
@@ -1885,7 +1923,7 @@ def test_absent_evidence_is_neutral_and_matches_the_hard_fact_path(tmp_path, mon
     assert captured and captured[0].n_groups == 0
     assert captured[0].delta == pytest.approx(0.0)
     residual = assembled.effect_store.read_shadow_account().open_positions[0].quantity
-    assert (1.0 - residual / open_before) == pytest.approx(PayoffConfig().tp1_scaleout_base)
+    assert (1.0 - residual / open_before) == pytest.approx(0.4)
 
 
 def test_real_level_book_is_usable_and_trail_consumable(tmp_path) -> None:
@@ -1962,7 +2000,8 @@ def test_pipeline_threads_the_open_time_birth_regime_and_fires_on_a_shift(
     # snapshot.market_conditions.primary_regime.value) is joined onto OpenProtectedPosition and
     # threaded to run_manage_tick as birth_regime — no longer hardcoded None (REGIME_TRANSITION was
     # permanently SILENT at runtime). The fixture opens in 'trend'; a benign mark under a SHIFTED
-    # current regime (RANGE) now fires the live REGIME_TRANSITION -> PARTIAL_EXIT.
+    # current regime (RANGE) now fires the live REGIME_TRANSITION. S1-prime keeps that pre-target
+    # warning protective-only, so this wiring test must observe the fact without expecting a reduce.
     import auto_trade.app.manage_execution as me
 
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
@@ -1986,10 +2025,10 @@ def test_pipeline_threads_the_open_time_birth_regime_and_fires_on_a_shift(
     report = _manage_pipeline(assembled).run_once(_WATERMARK)
 
     # The stored 'trend' string round-trips through the enum and is threaded (not None); current is
-    # the shifted RANGE — so REGIME_TRANSITION resolves to a PARTIAL_EXIT that was formerly dead.
+    # the shifted RANGE — so REGIME_TRANSITION is live, but cannot realize quantity pre-target.
     assert captured["birth_regime"] is MarketRegime.TREND
     assert captured["current_regime"] is MarketRegime.RANGE
-    assert report.reduced == 1
+    assert report.reduced == 0
 
 
 def test_regime_partial_at_tp1_banks_the_marker_so_tp1_never_double_fires(
@@ -2003,7 +2042,7 @@ def test_regime_partial_at_tp1_banks_the_marker_so_tp1_never_double_fires(
     from auto_trade.position.models import Situation
     import auto_trade.app.manage_execution as me
 
-    assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
+    assembled, intent, client_order_id, _ = _open_targeted_position(tmp_path)
 
     plans = []
     real = me.run_manage_tick
@@ -2021,9 +2060,9 @@ def test_regime_partial_at_tp1_banks_the_marker_so_tp1_never_double_fires(
     )
     first = _manage_pipeline(assembled).run_once(_WATERMARK)
 
-    # REGIME_TRANSITION is elected; TP1_REACHED co-fired but is suppressed — yet the marker banks.
-    assert plans[-1].decision.situation is Situation.REGIME_TRANSITION
-    assert Situation.TP1_REACHED in plans[-1].decision.suppressed_situations
+    # The explicit charter target owns the reduction; the regime warning cannot steal attribution.
+    assert plans[-1].decision.situation is Situation.TARGET_ZONE_REACHED
+    assert Situation.REGIME_TRANSITION in plans[-1].decision.suppressed_situations
     assert first.reduced == 1
     pos_after = assembled.effect_store.read_open_protective_positions()[0]
     assert pos_after.tp1_consumed is True  # banked despite the REGIME_TRANSITION attribution label
@@ -2048,16 +2087,15 @@ def test_regime_partial_at_tp1_banks_the_marker_so_tp1_never_double_fires(
     assert Situation.TP1_REACHED not in tick2.suppressed_situations
 
 
-def test_regime_partial_below_tp1_does_not_bank_the_marker(tmp_path) -> None:
-    # Negative control (batch-3): a REGIME_TRANSITION partial BELOW the TP1 target (63500 < 66500)
-    # reduces, but TP1_REACHED was NOT among the firing situations that tick -> tp1_consumed must NOT
-    # bank (a later genuine TP1 must still fire). Guards against banking on any non-TP1 partial.
+def test_regime_warning_below_target_does_not_bank_the_marker(tmp_path) -> None:
+    # S1-prime negative control: a regime warning below the declared target does not reduce and does
+    # not bank the target marker. A later genuine target touch therefore remains actionable.
     assembled, intent, client_order_id, _ = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 63500.0, regime=MarketRegime.RANGE)
+        _mark_snapshot(intent.symbol, _safe_hold_mark(assembled), regime=MarketRegime.RANGE)
     )
     report = _manage_pipeline(assembled).run_once(_WATERMARK)
-    assert report.reduced == 1  # the regime-shift partial executed (TP1 not involved)
+    assert report.reduced == 0
     pos_after = assembled.effect_store.read_open_protective_positions()[0]
     assert pos_after.tp1_consumed is False  # TP1 not observed -> marker not banked
 
@@ -2170,7 +2208,8 @@ def test_a_later_observation_restores_the_prior_lifecycle_state(tmp_path) -> Non
     from auto_trade.position.lifecycle import TRANSITION_UNCHANGED
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    hold_mark = _safe_hold_mark(assembled)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, hold_mark))
     pipeline = _recording_pipeline(assembled)
     pipeline.run_once(_WATERMARK)
     first = assembled.decision_journal.records()[0]
@@ -2182,7 +2221,7 @@ def test_a_later_observation_restores_the_prior_lifecycle_state(tmp_path) -> Non
     later = _WATERMARK + timedelta(minutes=1)
     assembled.snapshot_registry.publish(
         replace(
-            _mark_snapshot(intent.symbol, 63500.0, captured_at=later),
+                _mark_snapshot(intent.symbol, hold_mark, captured_at=later),
             frame_id=f"manage-frame:{intent.symbol}:t2",
             captured_at=later,
             coherent_watermark=later,
@@ -2468,7 +2507,8 @@ def test_context_conflict_has_its_own_durable_divergence_event(tmp_path, caplog)
 
 def test_context_omitted_retries_emit_one_semantic_missing_event(tmp_path, caplog) -> None:
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    hold_mark = _safe_hold_mark(assembled)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, hold_mark))
     pipeline = _recording_pipeline(assembled)
     first = pipeline.run_once(_WATERMARK)
     assert first.position_errors == ()
@@ -2485,7 +2525,7 @@ def test_context_omitted_retries_emit_one_semantic_missing_event(tmp_path, caplo
         pipeline._hold_window_memo.clear()
         assembled.snapshot_registry.publish(
             _mark_snapshot(
-                intent.symbol, 63500.0, captured_at=_WATERMARK + timedelta(seconds=seconds)
+                intent.symbol, hold_mark, captured_at=_WATERMARK + timedelta(seconds=seconds)
             )
         )
         assert pipeline.run_once(_WATERMARK + timedelta(seconds=seconds)).position_errors == ()
@@ -3075,7 +3115,7 @@ def test_forbidden_kill_reasons_still_never_flatten_after_the_promotion(tmp_path
     # still holds the position (건의 2026-07-19-01 불변식) and produces no exit evidence.
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.authority_store.trip("entry_rate:burst", now=_WATERMARK)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _safe_hold_mark(assembled)))
 
     report = _kill_exit_pipeline(assembled).run_once(_WATERMARK)
 
@@ -3241,7 +3281,8 @@ def test_unavailable_depth_degrades_to_the_mark_only_seed(tmp_path) -> None:
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
     assembled.authority_store.trip("drawdown:limit")
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    hold_mark = _safe_hold_mark(assembled)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, hold_mark))
 
     report = _observe_pipeline(assembled, book_source=_BrokenDepth()).run_once(_WATERMARK)
 
@@ -3249,7 +3290,7 @@ def test_unavailable_depth_degrades_to_the_mark_only_seed(tmp_path) -> None:
     events = _would_flatten_events(assembled.event_ledger)
     assert len(events) == 1
     payload = events[0].payload
-    assert payload["mark"] == pytest.approx(63500.0)
+    assert payload["mark"] == pytest.approx(hold_mark)
     assert "executable_price" not in payload
     assert "net_r" not in payload
 
@@ -4110,28 +4151,15 @@ def test_a_chartered_position_folds_its_conformance_trough_without_error(tmp_pat
     # position, a cohort no app test covered (every fixture ran charter-less -> the block never
     # executed). This test stamps a real charter, runs the REAL ``run_once`` lane, and asserts the
     # tick survived AND the trough actually landed (producer + consumer, one assertion pair).
-    import sqlite3 as _sqlite3
-
-    from auto_trade.position.charter import serialize_charter
-    from tests.auto_trade.app.test_manage_signal_flow import _charter as _resolved_charter
-
     assembled, intent, _, _ = _open_bracketed_position(tmp_path)
+    _attach_target_charter(assembled, intent, second_entry="NONE")
     store_path = assembled.effect_store._path
-    connection = _sqlite3.connect(store_path)
-    try:
-        connection.execute(
-            "UPDATE shadow_account_positions SET charter_json = ?",
-            (serialize_charter(_resolved_charter()),),
-        )
-        connection.commit()
-    finally:
-        connection.close()
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63500.0))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _safe_hold_mark(assembled)))
 
     report = _manage_pipeline(assembled).run_once(_WATERMARK)
 
     assert report.position_errors == ()
-    connection = _sqlite3.connect(store_path)
+    connection = sqlite3.connect(store_path)
     try:
         row = connection.execute(
             "SELECT conformance_trough FROM shadow_account_positions"

@@ -284,7 +284,9 @@ def _open_bracketed_position(tmp_path):
         _ADD_LIMITS, max_symbol_notional_fraction=0.5))
 
 
-def _attach_target_charter(assembled, intent) -> None:
+def _attach_target_charter(
+    assembled, intent, *, second_entry: str = "PULLBACK_ADD"
+) -> None:
     """Give a legacy fixture an explicit partial target for target-zone manage tests."""
     from auto_trade.storage.effect_store import PositionMarker, SqliteEffectStore, position_identity
 
@@ -304,7 +306,7 @@ def _attach_target_charter(assembled, intent) -> None:
         atr_period=14,
         birth_regime=position.birth_regime or "trend",
         max_holding_seconds=intent.payoff.max_holding_seconds,
-        second_entry="PULLBACK_ADD",
+        second_entry=second_entry,
         tp1_target=replace(intent.payoff.targets[0], exit_frac=0.4),
         runner_policy=intent.payoff.runner_policy,
     )

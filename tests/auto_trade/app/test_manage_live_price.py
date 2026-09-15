@@ -76,6 +76,15 @@ def _install(monkeypatch, assembled, reader) -> None:
     monkeypatch.setattr(assembled.source, "live_quote_mid", reader, raising=False)
 
 
+def _hold_mark(assembled) -> float:
+    """A mark strictly between the durable stop and entry of the current fixture."""
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    stop = next(
+        leg.stop_price for leg in position.protective_legs if leg.stop_price is not None
+    )
+    return (stop + position.average_entry_price) / 2.0
+
+
 # ── the seam itself: duck-typed, labelled, fail-soft ─────────────────────────────────────────────
 
 
@@ -495,13 +504,14 @@ def test_identical_hold_judgments_of_one_scan_window_are_journaled_once(tmp_path
     from dataclasses import replace as _replace
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))  # a plain HOLD
+    scan_mark = _hold_mark(assembled)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, scan_mark))
     pipeline = _recording_pipeline(assembled)
-    reading = {"value": _live(intent.symbol, 63_100.0)}
+    reading = {"value": _live(intent.symbol, scan_mark + 20.0)}
     _install(monkeypatch, assembled, lambda symbol: reading["value"])
 
     pipeline.run_once(_LIVE_NOW)
-    reading["value"] = _live(intent.symbol, 63_150.0, event_at=_LIVE_EVENT_AT + timedelta(seconds=5))
+    reading["value"] = _live(intent.symbol, scan_mark + 30.0, event_at=_LIVE_EVENT_AT + timedelta(seconds=5))
     pipeline.run_once(_LIVE_NOW + timedelta(seconds=5))
     records = assembled.decision_journal.records()
     assert len(records) == 1
@@ -510,11 +520,11 @@ def test_identical_hold_judgments_of_one_scan_window_are_journaled_once(tmp_path
     # a NEW scan frame (a fresh capture with its own id) is a new observation window
     later_capture = _WATERMARK + timedelta(seconds=20)
     fresh = _replace(
-        _mark_snapshot(intent.symbol, 63_000.0, captured_at=later_capture),
+        _mark_snapshot(intent.symbol, scan_mark, captured_at=later_capture),
         frame_id=f"manage-frame-2:{intent.symbol}",
     )
     assembled.snapshot_registry.publish(fresh)
-    reading["value"] = _live(intent.symbol, 63_200.0, event_at=later_capture + timedelta(seconds=2))
+    reading["value"] = _live(intent.symbol, scan_mark + 40.0, event_at=later_capture + timedelta(seconds=2))
     pipeline.run_once(later_capture + timedelta(seconds=3))
     assert len(assembled.decision_journal.records()) == 2
 
@@ -627,7 +637,8 @@ def test_scan_frame_re_ticks_with_drifting_evidence_are_journaled_once_per_basis
     import auto_trade.app.manage_execution as me
 
     assembled, intent, _coid, _ep = _open_bracketed_position(tmp_path)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 63_000.0))  # a plain HOLD
+    scan_mark = _hold_mark(assembled)
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, scan_mark))
     pipeline = _recording_pipeline(assembled)
     _install(monkeypatch, assembled, lambda symbol: None)  # no quote this tick -> the scan frame
     captured = []
@@ -667,13 +678,13 @@ def test_scan_frame_re_ticks_with_drifting_evidence_are_journaled_once_per_basis
     assert "DIVERGENCE" not in caplog.text
 
     # The live judgment of the same window is the OTHER basis: journaled once ...
-    reading = {"value": _live(intent.symbol, 63_100.0)}
+    reading = {"value": _live(intent.symbol, scan_mark + 20.0)}
     _install(monkeypatch, assembled, lambda symbol: reading["value"])
     pipeline.run_once(_LIVE_NOW + timedelta(seconds=5))
     records = assembled.decision_journal.records()
     assert len(records) == 2 and is_live_frame(records[1].frame_id)
     # ... a later live re-tick collapses ...
-    reading["value"] = _live(intent.symbol, 63_120.0, event_at=_LIVE_EVENT_AT + timedelta(seconds=8))
+    reading["value"] = _live(intent.symbol, scan_mark + 30.0, event_at=_LIVE_EVENT_AT + timedelta(seconds=8))
     pipeline.run_once(_LIVE_NOW + timedelta(seconds=10))
     assert len(assembled.decision_journal.records()) == 2
     # ... and a scan-basis tick AFTER the live one (the quote missing for a tick) does not re-collide

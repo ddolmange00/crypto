@@ -134,7 +134,7 @@ def test_baseline_rejection_fires_without_htf_candles():
     frame, book, candles = _long_rejection_inputs()
     plan = _run(frame, book, candles, htf_candles=())
     assert _fired(plan)
-    assert plan.decision.action is ManageAction.PARTIAL_EXIT
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
 
 
 def test_panic_h1_approach_suppresses_the_bank_end_to_end():

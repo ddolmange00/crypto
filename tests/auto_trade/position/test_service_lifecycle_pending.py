@@ -42,6 +42,7 @@ from tests.auto_trade.position.test_service import (
     NOW,
     _frame,
     _level_book,
+    _management_charter,
     _position,
 )
 
@@ -81,16 +82,22 @@ def _run(
     )
 
 
-# The PARTIAL_EXIT driver for this module (S3 2026-07-27: the legacy TP1 price touch is a P4 HOLD
-# zone-fact, so a quantity-partial is now driven by a real judgment fact). REGIME_TRANSITION is the
-# P3 PARTIAL_EXIT base under the neutral conviction used here.
+# The declared target is the authoritative S1-prime quantity-partial driver. A shifted regime may
+# co-fire, but the target owns the election and its birth fraction.
 _PARTIAL_REGIMES = dict(
     current_regime=MarketRegime.RANGE, birth_regime=MarketRegime.TREND
 )
 
 
 def _run_partial(frame, **kwargs):
-    return _run(frame, **_PARTIAL_REGIMES, **kwargs)
+    targeted = replace(
+        frame,
+        position=replace(
+            frame.position,
+            charter=_management_charter(target_price=105.0, exit_frac=0.5),
+        ),
+    )
+    return _run(targeted, **_PARTIAL_REGIMES, **kwargs)
 
 
 def _short_frame(**kwargs):
@@ -169,7 +176,7 @@ def test_any_restored_pending_state_leaves_the_decision_identical(pending):
     restored = _run_partial(_frame(_position(), mark_price=106.0), pending=pending)
     # The elected partial (situation/action/geometry/directive/journal) is invariant …
     assert _decision_identity(restored) == _decision_identity(baseline)
-    assert restored.decision.situation is Situation.REGIME_TRANSITION
+    assert restored.decision.situation is Situation.TARGET_ZONE_REACHED
     assert restored.decision.action is ManageAction.PARTIAL_EXIT
     # … while the lifecycle LABEL follows the restored durable state.
     assert restored.lifecycle_transition is not None
@@ -229,7 +236,7 @@ def test_unknown_orders_still_dominate_a_restored_pending_exit():
 
 
 def _partial_frame():
-    # REGIME_TRANSITION (driven via ``_run_partial``) -> PARTIAL_EXIT elected (a quantity-partial reduce).
+    # TARGET_ZONE_REACHED (driven via ``_run_partial``) -> quantity-partial reduce.
     return _frame(_position(), mark_price=106.0)
 
 
@@ -249,7 +256,7 @@ def test_a_fresh_in_flight_exit_suppresses_a_second_partial():
     # The measured defect (two 50% intents flattening a position) is prevented here, one layer above
     # the store: the elected PARTIAL_EXIT assembles NO directive and journals a typed reason.
     plan = _run_partial(_partial_frame(), pending=_fresh_pending())
-    assert plan.decision.situation is Situation.REGIME_TRANSITION
+    assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
     assert plan.decision.action is ManageAction.PARTIAL_EXIT  # the decision is unchanged …
     assert plan.directive is None  # … but no second reduce is issued
     assert plan.reason == REASON_EXIT_ALREADY_IN_FLIGHT

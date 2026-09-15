@@ -48,6 +48,7 @@ def _spec(
     units: int = 3,
     kind_mult: float = 1.4,
     max_holding_seconds: int = 14400,
+    breakeven_min_r: float = 1.0,
 ) -> ManagementCharterSpec:
     return ManagementCharterSpec(
         thesis_kind=kind,
@@ -60,6 +61,7 @@ def _spec(
         atr_period=14,
         birth_regime="trend",
         max_holding_seconds=max_holding_seconds,
+        breakeven_min_r=breakeven_min_r,
     )
 
 
@@ -209,11 +211,12 @@ def test_proof_r_stays_inside_its_declared_band() -> None:
 
 
 def test_breakeven_always_outranks_proof() -> None:
-    # The code's existing floor-lock (BE must exceed the proof gate) survives the re-unitization.
+    # S1-prime makes BE a scenario declaration rather than a kappa-derived proof multiple.
     for stop in (5.0, 25.0, 100.0, 400.0, 5_000.0):
         charter = _resolve(stop=stop)
-        assert charter.be_earn_r >= charter.proof_r * 1.5
-        assert charter.be_earn_r <= 2.0
+        assert charter.be_earn_r == pytest.approx(1.0)
+    assert _resolve(breakeven_min_r=0.4).be_earn_r == pytest.approx(0.4)
+    assert _resolve(breakeven_min_r=2.4).be_earn_r == pytest.approx(2.4)
 
 
 def test_the_giveback_ladder_tightens_with_achieved_profit() -> None:

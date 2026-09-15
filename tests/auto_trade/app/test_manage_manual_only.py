@@ -59,8 +59,9 @@ def _pipeline(assembled, *, manage_mode=ManageMode.LATTICE, playbook=None):
 def test_the_lattice_mode_tightens_before_the_declared_target(tmp_path) -> None:
     """대조군: 목표 전 레짐 경고는 수량을 줄이지 않고 스톱만 강화한다."""
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
+    from tests.auto_trade.app.test_manage_playbook_overlay import _mark_at
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 1.5), regime=MarketRegime.TREND)
     )
 
     report = _pipeline(assembled).run_once(_WATERMARK)
@@ -76,10 +77,11 @@ def test_the_lattice_mode_tightens_before_the_declared_target(tmp_path) -> None:
 def test_manual_only_records_the_tighten_it_refused_to_execute(tmp_path) -> None:
     """실험군: 같은 프레임에서 스톱 강화가 일어나지 않고 억제 사유가 남는다."""
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
+    from tests.auto_trade.app.test_manage_playbook_overlay import _mark_at
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
     protection_before = assembled.effect_store.read_open_protective_positions()[0].protective_legs
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, 67000.0, regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 1.5), regime=MarketRegime.TREND)
     )
 
     report = _pipeline(assembled, manage_mode=ManageMode.PLAYBOOK_ONLY).run_once(_WATERMARK)
@@ -150,7 +152,7 @@ def test_the_declared_manual_still_fires_while_the_lattice_is_suppressed(tmp_pat
         steps=(PlaybookStep(trigger_r=1.0, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),),
     )
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, _mark_at(1.1), regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 1.1), regime=MarketRegime.TREND)
     )
 
     report = _pipeline(
@@ -258,7 +260,7 @@ def test_the_playbook_producer_is_unchanged_by_the_mode(tmp_path) -> None:
 
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, _mark_at(1.1), regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 1.1), regime=MarketRegime.TREND)
     )
     manual = ManagementPlaybook(
         playbook_id="manual-only-v1",

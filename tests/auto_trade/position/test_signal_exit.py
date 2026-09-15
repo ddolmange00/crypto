@@ -2,8 +2,8 @@
 
 Locks: the health-proportional ratchet (hold → shed → latch → runner), the winners-only gate, the
 ADD abstain, and — end to end through ``run_manage_tick`` — that a decayed winner's SIGNAL_DECAY is
-elected as a PARTIAL_EXIT with the SIGNAL fraction (not tp1_scaleout), out-ranking the TREND_ALIVE
-trail (F2), and that a scenario with NO exit_policy never calls the health calculator (contract 2).
+observed without realizing profit before its declared target, while a target touch owns the declared
+scale-out fraction, and that a scenario with NO exit_policy never calls the health calculator.
 """
 
 from __future__ import annotations
@@ -358,28 +358,20 @@ def _run(frame, **soft):
     )
 
 
-def test_signal_decay_elected_as_partial_with_signal_fraction() -> None:
-    # A MOMENTUM winner whose momentum has stalled (health = max(0, 0.05) = 0.05) scales out via the
-    # SIGNAL ratchet, NOT the conviction-based tp1_scaleout. The fraction must equal the style-shaped
-    # ratchet (SWING gamma here) recomputed from the same inputs — proving the signal path drives it.
+def test_signal_decay_tightens_without_reducing_before_target() -> None:
+    # S1-prime: a decayed signal before the declared target is evidence for protection, not permission
+    # to realize profit. The pure ratchet remains tested above; the service must not emit a reduce.
     frame = _frame(_snapshot(exit_policy=_policy(runner=0.3)))  # _policy default = MOMENTUM / SWING
     # peak 1.5 vs fav 0.7 → giveback 0.8 (≥ g1 0.75 → full price_confirm) so the peak-gated ratchet banks.
     plan = _run(frame, favorable_r=0.7, max_favorable_r=1.5, momentum_value=0.05, structure_value=0.5)
     assert plan.decision.situation is Situation.SIGNAL_DECAY
-    assert plan.decision.action is ManageAction.PARTIAL_EXIT
-    assert isinstance(plan.directive, ReduceDirective)
-    expected = signal_exit_fraction(
-        0.05, 1.0, 0.3, _CFG, gamma=style_gamma(ExitStyle.SWING, _CFG),
-        favorable_r=0.7, max_favorable_r=1.5, peak_gated=True,
-    )
-    assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert not isinstance(plan.directive, ReduceDirective)
 
 
-def test_s5b_service_lane_uses_the_enlarged_base_no_drift() -> None:
-    # quant S3-2 (레인 무드리프트 잠금): a POST-ADD snapshot through the FULL tick — the elected
-    # fraction must equal the pure ratchet recomputed on the SAME enlarged base (open/base), never
-    # the legacy open/initial. Same MOMENTUM-stall fixture as the election test above, with the
-    # position enlarged by a planned add (base 1.5, open 1.3).
+def test_s5b_service_lane_does_not_reduce_the_enlarged_base_pre_target() -> None:
+    # The enlarged-base arithmetic remains locked by the pure test above. At the service boundary,
+    # the same pre-target warning must not turn that arithmetic into an unauthorized reduction.
     from dataclasses import replace as dc_replace
 
     snap = _snapshot(
@@ -397,25 +389,8 @@ def test_s5b_service_lane_uses_the_enlarged_base_no_drift() -> None:
         structure_value=0.5,
     )
     assert plan.decision.situation is Situation.SIGNAL_DECAY
-    expected = signal_exit_fraction(
-        0.05,
-        1.3 / 1.5,
-        0.3,
-        _CFG,
-        gamma=style_gamma(ExitStyle.SWING, _CFG),
-        favorable_r=0.7,
-        max_favorable_r=1.5,
-        peak_gated=True,
-    )
-    assert expected is not None
-    assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(expected)
-    # drift probe: the LEGACY open/initial fraction would produce a DIFFERENT number — proving the
-    # service lane consumed the enlarged base, not the old denominator.
-    legacy = signal_exit_fraction(
-        0.05, 1.3, 0.3, _CFG, gamma=style_gamma(ExitStyle.SWING, _CFG),
-        favorable_r=0.7, max_favorable_r=1.5, peak_gated=True,
-    )
-    assert legacy is None or legacy != pytest.approx(expected)
+    assert plan.decision.action is ManageAction.TIGHTEN_STOP
+    assert not isinstance(plan.directive, ReduceDirective)
 
 
 def test_target_zone_banks_the_declared_target_and_keeps_a_runner() -> None:
@@ -436,7 +411,7 @@ def test_target_zone_banks_the_declared_target_and_keeps_a_runner() -> None:
     assert fraction is not None and 0.0 < fraction < 1.0
 
 
-def test_signal_decay_still_decides_the_action_inside_the_target_zone() -> None:
+def test_declared_target_owns_the_action_inside_the_target_zone() -> None:
     policy = _policy(
         ceiling=PriceBand(low=103.0, high=105.0, reference=104.0)
     )
@@ -449,9 +424,12 @@ def test_signal_decay_still_decides_the_action_inside_the_target_zone() -> None:
         structure_value=0.5,
     )
 
-    assert plan.decision.situation is Situation.SIGNAL_DECAY
+    assert plan.decision.situation is Situation.TARGET_ZONE_REACHED
     assert plan.decision.action is ManageAction.PARTIAL_EXIT
-    assert Situation.TARGET_ZONE_REACHED in plan.decision.suppressed_situations
+    assert Situation.SIGNAL_DECAY in plan.decision.suppressed_situations
+    assert plan.decision.proposed_geometry.exit_fraction == pytest.approx(
+        PayoffConfig().tp1_scaleout_base
+    )
 
 
 def test_hard_invalidation_still_wins_inside_the_judgment_zone() -> None:

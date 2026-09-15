@@ -28,19 +28,18 @@ from auto_trade.risk.models import RiskLimits
 from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_execution import _WATERMARK, _mark_snapshot
 
-# fixture 실측(2026-09-03 E-1 재측정): 진입 64007.4001 · 수량 0.05 · 초기 리스크 100.0 → 1R = 2000.0.
-# (E-1 이전 = 수량 0.066 · 리스크 99.0 · 1R 1500.0 — 06 이 밴드 reference 로 사이징하던 시절.)
-# 이 좌표계가 흔들리면 아래 테스트가 "발화 없음"으로 먼저 깨진다.
-_ENTRY_PRICE = 64007.4001
-_R_UNIT = 2000.0
 # 선언 좌표를 **여유 있게** 넘겨서 관측한다: 스텝은 "닿았는가"(>=)로 발화하므로 정확히 경계에
 # 세우면 부동소수 1 ULP 가 판정을 뒤집는다. 실제 리플레이도 봉 종가로 관측하니 경계에 정확히
 # 서는 일은 없다 — 테스트가 재는 것은 경계값이 아니라 발화·수량이다.
 _REACH_MARGIN = 0.1
 
 
-def _mark_at(favorable_r: float) -> float:
-    return _ENTRY_PRICE + favorable_r * _R_UNIT
+def _mark_at(assembled, favorable_r: float) -> float:
+    """Resolve R from the position's durable fill facts instead of a stale sizing fixture."""
+    position = assembled.effect_store.read_open_protective_positions()[0]
+    r_unit = position.initial_risk_cash / position.initial_quantity
+    direction = 1.0 if position.position_side.value == "long" else -1.0
+    return position.average_entry_price + direction * favorable_r * r_unit
 
 
 def _pipeline(assembled, *, playbook=None):
@@ -65,8 +64,10 @@ def _two_step_manual() -> ManagementPlaybook:
     return ManagementPlaybook(
         playbook_id="replay_two_step_v1",
         steps=(
-            PlaybookStep(trigger_r=1.0, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),
-            PlaybookStep(trigger_r=2.0, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),
+            # Keep both declarations below the charter's 1R breakeven action: a playbook overlays a
+            # quiet lattice tick; it does not displace a co-firing deterministic protection action.
+            PlaybookStep(trigger_r=0.25, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),
+            PlaybookStep(trigger_r=0.50, action=PlaybookAction.PARTIAL_EXIT, fraction=0.3),
         ),
     )
 
@@ -76,7 +77,7 @@ def test_an_injected_manual_banks_its_declared_step_on_a_real_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
     # 격자가 조용한 틱(레짐은 birth 그대로 TREND)에 1R 좌표만 도달시킨다.
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, _mark_at(1.0 + _REACH_MARGIN), regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 0.25 + _REACH_MARGIN), regime=MarketRegime.TREND)
     )
 
     report = _pipeline(assembled, playbook=_two_step_manual()).run_once(_WATERMARK)
@@ -99,7 +100,7 @@ def test_without_the_manual_the_same_tick_does_nothing(tmp_path) -> None:
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
     open_before = assembled.effect_store.read_shadow_account().open_positions[0].quantity
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, _mark_at(1.0 + _REACH_MARGIN), regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 0.25 + _REACH_MARGIN), regime=MarketRegime.TREND)
     )
 
     report = _pipeline(assembled).run_once(_WATERMARK)
@@ -123,7 +124,7 @@ def test_the_second_declared_step_is_not_eaten_by_the_partial_episode_floor(tmp_
     manual = _two_step_manual()
 
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, _mark_at(1.0 + _REACH_MARGIN), regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 0.25 + _REACH_MARGIN), regime=MarketRegime.TREND)
     )
     first = _pipeline(assembled, playbook=manual).run_once(_WATERMARK)
     assert first.reduced == 1
@@ -131,7 +132,7 @@ def test_the_second_declared_step_is_not_eaten_by_the_partial_episode_floor(tmp_
     assembled.snapshot_registry.publish(
         _mark_snapshot(
             intent.symbol,
-            _mark_at(1.4),
+            _mark_at(assembled, 0.4),
             regime=MarketRegime.TREND,
             captured_at=_WATERMARK + timedelta(seconds=30),
         )
@@ -139,11 +140,11 @@ def test_the_second_declared_step_is_not_eaten_by_the_partial_episode_floor(tmp_
     again = _pipeline(assembled, playbook=manual).run_once(_WATERMARK + timedelta(seconds=30))
     assert again.reduced == 0
 
-    # 2R 좌표에 닿으면 두 번째 선언이 집행된다 — 잔량은 원 수량의 40%.
+    # 0.5R 좌표에 닿으면 두 번째 선언이 집행된다 — 잔량은 원 수량의 40%.
     assembled.snapshot_registry.publish(
         _mark_snapshot(
             intent.symbol,
-            _mark_at(2.0 + _REACH_MARGIN),
+            _mark_at(assembled, 0.50 + _REACH_MARGIN),
             regime=MarketRegime.TREND,
             captured_at=_WATERMARK + timedelta(seconds=60),
         )
@@ -159,7 +160,7 @@ def test_the_manual_decision_is_stamped_with_its_own_producer(tmp_path) -> None:
     """저널·원장이 '격자가 아니라 매뉴얼이 만든 결정'을 구분할 수 있어야 한다."""
     assembled, intent, _coid, _proj = _open_bracketed_position(tmp_path)
     assembled.snapshot_registry.publish(
-        _mark_snapshot(intent.symbol, _mark_at(1.0 + _REACH_MARGIN), regime=MarketRegime.TREND)
+        _mark_snapshot(intent.symbol, _mark_at(assembled, 0.25 + _REACH_MARGIN), regime=MarketRegime.TREND)
     )
     captured = []
     pipeline = _pipeline(assembled, playbook=_two_step_manual())

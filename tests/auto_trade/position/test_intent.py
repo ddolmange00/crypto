@@ -296,7 +296,7 @@ def test_build_add_intent_id_changes_when_geometry_changes():
 
 def test_build_add_intent_rejects_non_add_route():
     reduce_decision = _decision(
-        Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.5)
+        Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.5)
     )
     frame = _frame(_position())
     with pytest.raises(ValueError):
@@ -321,7 +321,7 @@ def test_build_add_intent_validates_ttl(ttl_sec):
 
 
 def test_partial_exit_reduces_by_fraction_and_residual_balances():
-    decision = _decision(Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.5))
+    decision = _decision(Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position(open_quantity=2.0))
     directive = build_reduce_directive(
         decision, frame, issued_at=NOW, ttl_sec=60
@@ -342,7 +342,7 @@ def test_partial_exit_reduces_by_fraction_and_residual_balances():
 
 
 def test_partial_exit_short_symmetry():
-    decision = _decision(Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.25))
+    decision = _decision(Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.25))
     frame = _frame(_position(side=Side.SHORT, open_quantity=4.0))
     directive = build_reduce_directive(
         decision, frame, issued_at=NOW, ttl_sec=60
@@ -353,7 +353,7 @@ def test_partial_exit_short_symmetry():
 
 
 def test_partial_exit_missing_fraction_is_rejected():
-    decision = _decision(Situation.REGIME_TRANSITION, geometry=ProposedGeometry())
+    decision = _decision(Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry())
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_reduce_directive(decision, frame, issued_at=NOW, ttl_sec=60)
@@ -362,7 +362,7 @@ def test_partial_exit_missing_fraction_is_rejected():
 def test_partial_exit_dust_residual_is_rejected():
     # F7: a fraction leaving < DUST_RESIDUAL_FRACTION residual is a full close.
     decision = _decision(
-        Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.99999)
+        Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.99999)
     )
     frame = _frame(_position(open_quantity=2.0))
     with pytest.raises(ValueError, match="dust"):
@@ -386,7 +386,7 @@ def test_reduce_directive_rejects_full_exit_action():
 
 
 def test_reduce_directive_requires_both_approval_and_supersede():
-    decision = _decision(Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.5))
+    decision = _decision(Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position())
     built = build_reduce_directive(decision, frame, issued_at=NOW, ttl_sec=60)
     assert isinstance(built.approval, ManagementApproval)
@@ -445,7 +445,7 @@ def test_exit_only_is_also_an_immediate_flatten():
 
 
 def test_flatten_directive_rejects_non_flatten_action():
-    partial = _decision(Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.5))
+    partial = _decision(Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position())
     with pytest.raises(ValueError):
         build_flatten_directive(partial, frame, issued_at=NOW, ttl_sec=60)
@@ -676,7 +676,7 @@ def test_protect_or_exit_uses_geometry_stop_source():
 
 
 def test_protect_or_exit_rejects_non_matching_action():
-    partial = _decision(Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.5))
+    partial = _decision(Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.5))
     frame = _frame(_position(current_stop=95.0))
     with pytest.raises(ValueError):
         build_protect_or_exit_directive(partial, frame, issued_at=NOW, ttl_sec=60)
@@ -720,7 +720,7 @@ def test_build_cancel_resting_directive_from_a_scale_in_decision():
 
 
 def test_build_cancel_resting_rejects_a_non_cancel_action():
-    decision = _decision(Situation.REGIME_TRANSITION)  # PARTIAL_EXIT, not CANCEL_RESTING
+    decision = _decision(Situation.TARGET_ZONE_REACHED)  # PARTIAL_EXIT, not CANCEL_RESTING
     with pytest.raises(ValueError):
         build_cancel_resting_directive(
             decision, _frame(_position()), planned_add_leg_id="add-leg-2", reason="r"
@@ -740,7 +740,7 @@ def test_build_cancel_resting_rejects_an_empty_leg_id():
 
 def test_reduce_directive_carries_the_residual_stop_graft():
     decision = _decision(
-        Situation.REGIME_TRANSITION,
+        Situation.TARGET_ZONE_REACHED,
         geometry=ProposedGeometry(exit_fraction=0.5, stop_price=100.0),
     )
     directive = build_reduce_directive(
@@ -752,7 +752,7 @@ def test_reduce_directive_carries_the_residual_stop_graft():
 
 def test_reduce_directive_residual_stop_is_optional():
     decision = _decision(
-        Situation.REGIME_TRANSITION, geometry=ProposedGeometry(exit_fraction=0.5)
+        Situation.TARGET_ZONE_REACHED, geometry=ProposedGeometry(exit_fraction=0.5)
     )
     directive = build_reduce_directive(
         decision, _frame(_position(open_quantity=2.0)), issued_at=NOW, ttl_sec=60

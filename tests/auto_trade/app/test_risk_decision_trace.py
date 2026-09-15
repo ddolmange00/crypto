@@ -465,8 +465,8 @@ def test_pipeline_add_records_typed_no_inputs_causes(tmp_path, kwargs, expected_
 @pytest.mark.parametrize(
     "band, position_id, expected_reason",
     [
-        # A band whose worst fill sits exactly ON the live stop (62000) => zero risk unit.
-        ((61000.0, 62000.0), None, "add_band_risk_per_unit_invalid"),
+        # The band is resolved against the fixture's live stop below; equality => zero risk unit.
+        ("at_live_stop", None, "add_band_risk_per_unit_invalid"),
         (None, "position-does-not-exist", "position_gone"),
     ],
 )
@@ -476,6 +476,11 @@ def test_pipeline_add_records_the_remaining_no_input_causes(
     assembled, _entry, _coid, _ep = _open_bracketed_position(tmp_path)
     position = assembled.effect_store.read_open_protective_positions()[0]
     store = SqliteRiskDecisionStore(tmp_path / "verdicts.sqlite3")
+    if band == "at_live_stop":
+        stop = next(
+            leg.stop_price for leg in position.protective_legs if leg.stop_price is not None
+        )
+        band = (stop - 100.0, stop)
     intent = _add_intent(position) if band is None else _add_intent(position, add_band=band)
     if position_id is not None:
         intent = replace(intent, position_id=position_id)

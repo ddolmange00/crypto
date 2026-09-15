@@ -88,7 +88,7 @@ def _only(view, target, action, quantity):
 def _desired_parent(*, quantity=100.0, desired=40.0, pending=(), expired=False, facts=None):
     from auto_trade.position.models import ProposedGeometry
     from auto_trade.risk.models import ParentExposureDemand, ExposureDemandValidity
-    source = resolve_manage_action("parent-a", "original-market-frame", 1, (_fact(Situation.SIGNAL_DECAY),),
+    source = resolve_manage_action("parent-a", "original-market-frame", 1, (_fact(Situation.TARGET_ZONE_REACHED),),
         proposed_geometry=ProposedGeometry(exit_fraction=0.6, stop_price=4.0))
     demand = ParentExposureDemand(request_id="original-desired", parent_position_id="parent-a",
         symbol="BTCUSDT", side=Side.LONG, source_position_version=1, source_quantity=100.0,
@@ -99,7 +99,7 @@ def _desired_parent(*, quantity=100.0, desired=40.0, pending=(), expired=False, 
         validity_kind=ExposureDemandValidity.WINDOW if expired else ExposureDemandValidity.EPISODE,
         expires_at=NOW if expired else None, episode_id=None if expired else "signal-episode")
     return _parent(remaining_quantity=quantity, pending_orders=pending,
-        facts=(_fact(Situation.SIGNAL_DECAY),) if facts is None else facts,
+        facts=(_fact(Situation.TARGET_ZONE_REACHED),) if facts is None else facts,
         desired_demand=demand, desired_decision=source)
 
 
@@ -109,7 +109,7 @@ def test_original_partial_source_retains_election_and_residual_stop(pending_redu
     view, target = _case((parent,))
     decision = _only(view, target, ManageAction.PARTIAL_EXIT, expected)
     assert decision.priority is Priority.P3_PROFIT_PROTECT
-    assert decision.situation is Situation.SIGNAL_DECAY
+    assert decision.situation is Situation.TARGET_ZONE_REACHED
     assert decision.policy_version == parent.desired_decision.policy_version
     assert decision.position_version == parent.position_version
     assert decision.frame_id != parent.desired_decision.frame_id
@@ -719,7 +719,7 @@ def test_zero_inventory_kill_cancels_increase_even_when_pending_equals_target():
     assert propose_campaign_actions(replace(view, parents=(waiting, sibling)), target) == ()
 
 
-@pytest.mark.parametrize("situation", [Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.SIGNAL_DECAY])
+@pytest.mark.parametrize("situation", [Situation.ADVERSE_LIQUIDITY_SHIFT, Situation.TARGET_ZONE_REACHED])
 @pytest.mark.parametrize("increase_state", ["absent", "open", "cancel_pending"])
 def test_p2_p3_protection_preserves_pending_reduce_against_rising_target(situation, increase_state):
     reduce = _order("physical-protective-reduce", "reduce", 20)

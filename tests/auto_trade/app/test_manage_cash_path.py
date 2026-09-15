@@ -11,6 +11,9 @@ from tests.auto_trade.app.test_exit_execution import _open_bracketed_position
 from tests.auto_trade.app.test_manage_execution import _manage_pipeline, _mark_snapshot, _WATERMARK
 
 
+_HOLD_MARK = 64_200.0  # below the declared target and break-even threshold
+
+
 def _observed_source(symbol, *, streamed, historical, received_at, quantity=100):
     from auto_trade.market_data.sources.binance_rest import BinancePublicRestSource, DEPTH_PATH
     from auto_trade.market_data.sources.binance_streams import MarketStreamCache, StreamBackedPublicSource
@@ -69,7 +72,7 @@ def test_already_read_depth_flows_through_hold_to_cash_without_another_get(
     assert book.received_at == _WATERMARK
     if streamed:
         assert source.local_book_census(intent.symbol) is None
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 65000))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _HOLD_MARK))
     report = pipeline.run_once(_WATERMARK)
     assert not report.position_errors and report.held == 1
     assert len(transport.requests) == 1
@@ -113,7 +116,7 @@ def test_wired_capture_manifest_still_writes_the_cash_row_on_a_manage_tick(
     monkeypatch.setattr(pipeline, "_book_source", source)
     monkeypatch.setattr(assembled.effect_store, "_knowledge_clock", lambda: _WATERMARK)
     source.depth(intent.symbol, 100)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 65000))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _HOLD_MARK))
 
     with caplog.at_level("ERROR"):
         report = pipeline.run_once(_WATERMARK)
@@ -153,7 +156,7 @@ def test_hold_does_not_fetch_or_project_unavailable_books_onto_current_economics
     monkeypatch.setattr(assembled.effect_store, "_knowledge_clock", lambda: _WATERMARK)
     if fault != "missing":
         source.depth(intent.symbol, 100)
-    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, 65000))
+    assembled.snapshot_registry.publish(_mark_snapshot(intent.symbol, _HOLD_MARK))
     report = pipeline.run_once(_WATERMARK)
     assert not report.position_errors and report.held == 1
     assert len(transport.requests) == (0 if fault == "missing" else 1)
@@ -193,7 +196,7 @@ def test_retained_historical_book_must_cover_the_slot_and_full_liquidation_quant
         available_at=_WATERMARK,
     )
     assembled.snapshot_registry.publish(replace(
-        _mark_snapshot(intent.symbol, 65000), funding_schedule=schedule))
+        _mark_snapshot(intent.symbol, _HOLD_MARK), funding_schedule=schedule))
     report = pipeline.run_once(clock[0])
     assert not report.position_errors and report.held == 1
     assert len(transport.requests) == 1

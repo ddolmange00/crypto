@@ -40,6 +40,7 @@ from auto_trade.market_data.models import MarketRegime
 from tests.auto_trade.position.test_service import (
     _frame,
     _level_book,
+    _management_charter,
     _position,
     _run as _run_hard,
 )
@@ -155,10 +156,16 @@ def test_a_suppressed_decision_keeps_its_evidence_and_recomputes_its_identity() 
     assert suppressed.decision_id.startswith("manage-")
 
 
-# ── 억제되는 것 ───────────────────────────────────────────────────────────────────
-def test_a_lattice_partial_is_not_executed_but_is_recorded() -> None:
-    """조기익절(격자 partial)은 집행되지 않고, 사유가 있는 HOLD 로 남는다."""
-    frame = _frame(_position(open_quantity=1.0), mark_price=106.0)
+# ── 선언 좌표는 보존 ──────────────────────────────────────────────────────────────
+def test_a_declared_target_partial_executes_in_playbook_only_mode() -> None:
+    """사전 선언된 목표 partial은 재량 개입이 아니므로 두 모드 모두 집행한다."""
+    frame = _frame(
+        _position(
+            open_quantity=1.0,
+            charter=_management_charter(target_price=105.0),
+        ),
+        mark_price=106.0,
+    )
     regimes = dict(current_regime=MarketRegime.RANGE, birth_regime=MarketRegime.TREND)
 
     lattice = _run(frame, manage_mode=ManageMode.LATTICE, **regimes)
@@ -167,17 +174,16 @@ def test_a_lattice_partial_is_not_executed_but_is_recorded() -> None:
     assert lattice.decision.action is ManageAction.PARTIAL_EXIT
     assert lattice.directive is not None
 
-    assert manual.decision.situation is Situation.REGIME_TRANSITION  # 사실은 그대로 발화
-    assert manual.decision.action is ManageAction.HOLD
-    assert manual.suppressed_action is ManageAction.PARTIAL_EXIT
-    assert manual.decision.required_downstream_route is DownstreamRoute.NONE
-    assert manual.directive is None                                  # 집행 표면 0
-    assert manual.reason == f"{REASON_MANUAL_ONLY_SUPPRESSED}:partial_exit"
+    assert manual.decision.situation is Situation.TARGET_ZONE_REACHED
+    assert manual.decision.action is ManageAction.PARTIAL_EXIT
+    assert manual.suppressed_action is None
+    assert manual.decision.required_downstream_route is DownstreamRoute.RISK_REDUCE
+    assert manual.directive is not None
+    assert manual.reason == "accepted"
     (entry,) = manual.journal_entries
     assert entry.reason == manual.reason
-    assert entry.situation == Situation.REGIME_TRANSITION.value
-    # 억제된 액션의 기하는 아예 계산되지 않는다(집행 가능한 좌표가 존재하지 않는다).
-    assert manual.decision.proposed_geometry is None
+    assert entry.situation == Situation.TARGET_ZONE_REACHED.value
+    assert manual.decision.proposed_geometry == lattice.decision.proposed_geometry
 
 
 def test_a_lattice_trail_is_not_executed_but_is_recorded() -> None:
@@ -246,13 +252,13 @@ def test_the_augmentation_add_lane_is_closed_and_says_so() -> None:
     from tests.auto_trade.position.test_ladder_fires_end_to_end import _tick as _rung_tick
 
     lattice = _rung_tick(
-        _rung_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.8
+        _rung_position(), mark_price=98.4, favorable_r=0.1, max_favorable_r=0.6
     )
     manual = _rung_tick(
         _rung_position(),
         mark_price=98.4,
         favorable_r=0.1,
-        max_favorable_r=0.8,
+        max_favorable_r=0.6,
         manage_mode=ManageMode.PLAYBOOK_ONLY,
     )
 

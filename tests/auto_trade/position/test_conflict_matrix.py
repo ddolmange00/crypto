@@ -119,25 +119,51 @@ EXPECTED_POLICY: dict[Situation, tuple[Priority, ManageAction]] = {
 }
 
 
-def _expected_winner(a: Situation, b: Situation) -> Situation:
-    """The situation the lattice elects (Goal §2: priority → risk-reduction rank → signal-decay
-    precedence → value). The signal-decay tier mirrors the resolver's S6 go-live fix: SIGNAL_DECAY
-    wins any same-(priority, action) tie so a level-triggered REGIME_TRANSITION cannot starve it."""
+_PRE_TARGET_WARNINGS = frozenset({
+    Situation.SIGNAL_DECAY,
+    Situation.PROFIT_BARRIER_REJECTION,
+    Situation.EVENT_WINDOW_APPROACHING,
+    Situation.REGIME_TRANSITION,
+})
+_PARTIAL_PERMISSION_FACTS = frozenset({
+    Situation.TARGET_ZONE_REACHED,
+    Situation.THESIS_DISQUALIFIER_FIRED,
+    Situation.STRUCTURAL_INVALIDATION,
+    Situation.REVERSAL_EVIDENCE,
+})
+
+
+def _effective_policy(pair: tuple[Situation, Situation]):
+    """Independent S1-prime pre-target overlay applied before lattice ranking."""
+    partial_permitted = bool(set(pair) & _PARTIAL_PERMISSION_FACTS)
+    return {
+        situation: (
+            priority,
+            ManageAction.TIGHTEN_STOP
+            if not partial_permitted and situation in _PRE_TARGET_WARNINGS
+            else action,
+        )
+        for situation, (priority, action) in EXPECTED_POLICY.items()
+    }
+
+
+def _expected_winner(a: Situation, b: Situation) -> tuple[Situation, dict]:
+    """The situation the effective lattice elects after the pre-target warning overlay."""
+    effective = _effective_policy((a, b))
     return min(
         (a, b),
         key=lambda s: (
-            int(EXPECTED_POLICY[s][0]),
-            ACTION_RISK_ORDER[EXPECTED_POLICY[s][1]],
+            int(effective[s][0]),
+            ACTION_RISK_ORDER[effective[s][1]],
+            0 if s is Situation.TARGET_ZONE_REACHED else 1,
             0 if s is Situation.SIGNAL_DECAY else 1,
             s.value,
         ),
-    )
+    ), effective
 
 
 def test_signal_decay_wins_the_p3_partial_tiebreak_over_regime_transition() -> None:
-    """S6 go-live regression lock (quant REFUTE S1): SIGNAL_DECAY out-elects a co-firing
-    REGIME_TRANSITION (both P3/PARTIAL_EXIT) so the signal ratchet owns the exit instead of being
-    starved by the level-triggered regime fact (which would freeze the runner SL)."""
+    """The signal warning keeps precedence after both pre-target partials become tightens."""
     decision = resolve_manage_action(
         "pos-1",
         "frame-1",
@@ -145,7 +171,7 @@ def test_signal_decay_wins_the_p3_partial_tiebreak_over_regime_transition() -> N
         (_fact(Situation.SIGNAL_DECAY), _fact(Situation.REGIME_TRANSITION)),
     )
     assert decision.situation is Situation.SIGNAL_DECAY
-    assert decision.action is ManageAction.PARTIAL_EXIT
+    assert decision.action is ManageAction.TIGHTEN_STOP
     assert Situation.REGIME_TRANSITION in decision.suppressed_situations
 
 
@@ -228,14 +254,14 @@ def test_every_pair_resolves_to_the_expected_winner(pair):
     Deterministic and order-independent — the reversed-order resolve must be byte-identical.
     """
     a, b = pair
-    expected = _expected_winner(a, b)
+    expected, effective = _expected_winner(a, b)
     other = b if expected is a else a
     forward = resolve_manage_action("pos-1", "frame-1", 3, (_fact(a), _fact(b)))
     reverse = resolve_manage_action("pos-1", "frame-1", 3, (_fact(b), _fact(a)))
     assert forward == reverse  # order independence
     assert forward.situation is expected
-    assert forward.action is EXPECTED_POLICY[expected][1]
-    assert forward.priority is EXPECTED_POLICY[expected][0]
+    assert forward.action is effective[expected][1]
+    assert forward.priority is effective[expected][0]
     assert set(forward.suppressed_situations) == {other}
 
 
