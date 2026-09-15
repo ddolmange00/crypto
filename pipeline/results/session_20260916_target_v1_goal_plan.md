@@ -1,0 +1,48 @@
+---
+type: session_result
+status: pending-owner-ok
+updated: 2026-09-16
+tags: [crypto, strategy, plan, cryptoplan, target-v1]
+---
+# 세션 결과 — 목표 동결(STRATEGY.md)·계획 재작성·계획 화면 재생성 (2026-09-16)
+
+## 목표 (대표님 발화)
+"이거 보고 현재 목표랑 계획 싹 업그레이드 더 심화해보자 … 목표를 정하고 그거에 맞게 계획을 수립 … 계획을 먼저 세우면서 계속 목표가 바뀌어서 작업이 안끝나는거같다" / "astra토론은 생략하고 일단 저렇게 해서 기존 plan.html 큰그림 다이어그램 구조 좀 수정 … 매매 파이프라인 전용 다이어그램과 전략관련 다이어그램 따로 … 전략-시나리오-시장국면-셋업-기하-포지션관리 이걸 한묶음으로 패밀리들 별로 … 연관 코드 파일도 딱 딱 매칭시켜놔서 데드코드도 바로 한눈에".
+
+## 변경 파일
+| 파일 | 내용 |
+|---|---|
+| `STRATEGY.md` (신설, 171,927B) | 매매 도메인 정본. §0 결정 7건·개정 절차 · §1~§13 `TARGET_STATE.md` 본문 채택 · §13 TEST-02 반례 28 판정 · §14 패밀리 묶음 × 코드(공통 엔진 20행 + PB01~05) · §15 무기 19 처분·경로 · §16 코드 지도 367모듈·레인 호출 순서·데드코드 판정 · §17 출처 |
+| `PLAN.md` (재작성, 9,191B ≤ 16KB) | §0 완성 형태·판정식·G1~G8 · §1 슬라이스 · §2 28 ID(D01–07·I01–17·R01–04, 옛 30 ID 이관) · §3 OWN-A/B/C |
+| `aibrain/state/STATUS.md` · `CHANGELOG.md` · `01_flow_V3/CHECKLIST.md` | 커서·완료 1줄·지시 1줄 |
+| `docs/research/2026-09-16-target-v1/` (신설) | 대표님 원본 zip + 13파일 보존, README frontmatter, `dead_symbols.md`(미참조 공개 심볼 174) |
+| `docs/research/README.md` | 색인 추가 |
+| `scripts/viz/build_cryptoplan.py` (신설) | 계획 화면 단일 생성 통로 (입력: STRATEGY·PLAN·STATUS·CHANGELOG·research README·git log) |
+| `docs/cryptoplan.html` (재생성) | 9절: 지금 · 완성 목표 · 다이어그램 A 파이프라인(SVG 10단+storage/app, 리스크 증가/감소 경로) · 다이어그램 B 전략 묶음(PB01~05 단계 체인 + 소속 무기·코드) · 세부 계획 · 반례 28 판정 · 코드 지도(패키지별 접힘, 데드 표시, 검색) · 완성된 사항(git log) · 근거 |
+
+타 세션 미커밋 변경(plan.html→cryptoplan.html 링크 3건·cryptoplan.html 44줄)은 재작성 파일에 흡수됐다(되돌리지 않음).
+
+## 실행한 검증과 결과
+| 명령 | 결과 |
+|---|---|
+| `python docs/research/2026-09-16-target-v1/validate_bundle.py` | `PASS: documents, 28 tasks, acyclic dependencies, 30 mappings, 19 strategies, 194 goals, 159 open statements.` |
+| 인용 경로 실재 검사(`check_paths.py`, STRATEGY.md 백틱 `.py` 경로) | `354 cited; missing: 0` |
+| `wc -c PLAN.md` | 9,191 B (상한 16,384) |
+| `python scripts/viz/build_cryptoplan.py` | 9절 생성, `총 문자수 177,034 (목표 120,000)` — **초과 57,034자**, 절별: 코드 지도 50,212 · 전략 묶음 38,814 · 완성된 사항 32,159 |
+| `rg -c '<script[^>]+src=|<link[^>]+href=|@import|fonts\.g' docs/cryptoplan.html` | 0 (외부 요청 0) |
+| `html.parser` 구조 검사 | tags 6,336 · 파싱 오류 0 |
+| 브라우저(Chrome, iframe 375·390·768·1280) 접힘·펼침 | 4폭 모두 `scrollWidth == clientWidth`(넘침 0) · 콘솔 오류 0 — 1차에 `.kv` 격자·긴 URL 넘침 발견 → 생성기 CSS 2회 수정(`minmax(0,1fr)`·`overflow-wrap:anywhere`) 후 통과 |
+| 정본↔계획 정합(스크립트) | STRATEGY가 참조하는 PLAN ID 누락 0 · 반례 판정 28행 · PB 헤더 5 · §15 ACTIVE 8 |
+| pytest | **실행 안 함**(문서·스크립트 변경, 봇 가동 중 pytest 금지 규약) |
+
+## 실측 요점(D07)
+- 반례 28: COVERED 21 · PARTIAL 5(T09·T10·T22·T24·T25) · MISSING 2(**T08** rung 산술 보간 `setup/geometry_primitives/ladder.py:243-245`, **T12** 1R 자동 BE `position/soft_facts.py:123`).
+- RR 게이트 3다이얼은 S03에서 거부 권한 박탈(`risk/models.py:78-85,132-134`) · "필수 2+보조 1" 전역 규칙 코드에 없음(`strategies/confluence.py:173`) · 1:1 전략↔도면은 부팅 불변식(`strategies/registry.py:28-44`) · LLM clamp 라이브 배선 0.
+- 로스터 ACTIVE 8(B·BM2·RF3·L1·S·A·A5·A6)/PASSIVE 11. 스캘핑 8종 중 ACTIVE는 BM2·RF3.
+- 데드코드: 1순위 `strategies/migration_manifest.py`(참조 0·테스트 0), 2순위 `research/replay/decision_audit.py`; 테스트 전용 4; 별칭 패키지 10은 `position/evaluations.py:90-94` 때문에 삭제 금지. 미참조 공개 심볼 174(77파일, 후보).
+
+## 남은 위험·결정 대기
+- **OWN-B**: `docs/cryptoplan.html` 177,034자 > 규격 §7 상한 120,000자(커맨더센터 뷰어가 뒤를 자름). 내용을 지우지 않았다. 상세 유지 vs 축약판 분리는 대표님 판정.
+- **OWN-A**: BM2·RF3 강등은 재기동 필요 — 이번 세션은 로스터·코드·봇을 건드리지 않았다(`./ctl bot status` 09-16 02:2x: PID 19392 가동, kill_entries=0, 포지션 4).
+- 다이어그램 A의 "열린 ID 수"는 §14 "차이 → PLAN" 문구 기준의 결정론적 귀속이라 §14가 언급하지 않는 단(market_data·execution·research)은 0으로 표시된다.
+- 조사 미확인 영역은 `STRATEGY.md` §14-7·§16-14에 명시(detector 본문 19·blueprint materialize 17·risk sizing/engine 본문·position service 본문·테스트 ~30파일만 열람).

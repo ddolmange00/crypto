@@ -1,0 +1,558 @@
+[
+  {
+    "id": "D01",
+    "week": "W1",
+    "date": "09/16",
+    "title": "목표 헌장·용어·권한 정합",
+    "goal": "이번 지시와 원본 충돌을 해소한다.",
+    "deliverables": "7영역 지도, 전략/셋업/시나리오/캠페인 정의, 기본 capability와 위험 선호 결정표",
+    "acceptance": "등급·방향·기권·보호 권한의 충돌0; 수익목표와 개발완료 분리",
+    "dependencies": [],
+    "legacy": [
+      "OWN-1",
+      "DOC-3"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "D02",
+    "week": "W1",
+    "date": "09/17",
+    "title": "관측·구조·국면 계약 확정",
+    "goal": "보이는 사실과 모형 추정을 구분한다.",
+    "deliverables": "원천 요구표, 지평·예열 정책, LevelBook, 지평별 StateEstimate, optional feature 범위",
+    "acceptance": "필수 입력/단위/시각/품질/갭/산식/미측정 동작이 모두 정의",
+    "dependencies": [
+      "D01"
+    ],
+    "legacy": [
+      "EVID-2",
+      "PIPE-2"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "D03",
+    "week": "W1",
+    "date": "09/18",
+    "title": "플레이북5종과 19전략 처분 확정",
+    "goal": "각 매매의 진입부터 관리까지 하나로 설계한다.",
+    "deliverables": "PB01–05 완전 계약, 19→5+연구/폐기 매핑, 트리거 사건 카탈로그",
+    "acceptance": "모든 활성 템플릿에 논지·트리거·보호·추가·청산·반례 존재; 스캘핑 주력 제외",
+    "dependencies": [
+      "D01",
+      "D02"
+    ],
+    "legacy": [
+      "PIPE-5"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "D04",
+    "week": "W1",
+    "date": "09/19",
+    "title": "캠페인·동적 관리·개정 규칙",
+    "goal": "풀백 재개 추가와 구조 보호를 결합한다.",
+    "deliverables": "캠페인 상태기계, 시나리오 revision, BUILD/PYRAMID/REENTRY 구분",
+    "acceptance": "T07–T18의 기대 전이가 논리적으로 일관; 손실 숨김 개정 금지",
+    "dependencies": [
+      "D03"
+    ],
+    "legacy": [
+      "PIPE-5"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "D05",
+    "week": "W1",
+    "date": "09/19",
+    "title": "위험·비용·양방향 연구 계약",
+    "goal": "계좌 성장·실재고·마진을 같은 계산으로 연결한다.",
+    "deliverables": "사이징 목적·제약, 비용 회계 항등식, R00/R01 격리 실험, 모드별 능력표",
+    "acceptance": "net/gross·평단/구조보호·손실/미실현 분리; 필수 운용 프로필의 공란 처리 정의",
+    "dependencies": [
+      "D03"
+    ],
+    "legacy": [
+      "PIPE-4",
+      "PIPE-7",
+      "OWN-1"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "D06",
+    "week": "W1",
+    "date": "09/20",
+    "title": "알파 검증·반례·파라미터 동결",
+    "goal": "경제성 주장에 필요한 생산자와 증거를 정의한다.",
+    "deliverables": "28반례, 지표 산식/입력/가정, 데이터 분할, 실험예산, 필수 파라미터 등록",
+    "acceptance": "소비만 하는 승격지표0; 미측정=INCONCLUSIVE; 검증 불가 목표는 연구로 분리",
+    "dependencies": [
+      "D04",
+      "D05"
+    ],
+    "legacy": [
+      "PIPE-6",
+      "PIPE-8",
+      "EVID-4"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "D07",
+    "week": "W1",
+    "date": "09/20",
+    "title": "저장소 대조·미완료 큐 통합",
+    "goal": "완료 이력은 활성 큐에서 빼고 재사용/수정/신설/제외를 판정한다.",
+    "deliverables": "현재 commit·코드지도·테스트 목록·30개 old ID 매핑·50↔30 집계대사·W2 frozen backlog",
+    "acceptance": "확인한 옛 ID 미분류0; 원본 PLAN 추가항목 대조; 새 목표마다 owner·deps·수용시험 존재",
+    "dependencies": [
+      "D06"
+    ],
+    "legacy": [
+      "DOC-1",
+      "DOC-2",
+      "DOC-4",
+      "DOC-5",
+      "DOC-6",
+      "DOC-7",
+      "DOC-8",
+      "OWN-2",
+      "OWN-3"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I01",
+    "week": "W2",
+    "date": "09/21",
+    "title": "실시간 기록·retention 병목 수정",
+    "goal": "유실 구간을 막고 기록 실패를 정직하게 전파한다.",
+    "deliverables": "기록/retention 레인 분리·인덱스·대기열 계측·디스크 실패 처리",
+    "acceptance": "T03,T26 통과; 재생용 증거와 수신 기록 대사; 성능 기준은 사전 선언",
+    "dependencies": [
+      "D07"
+    ],
+    "legacy": [
+      "PERF-1",
+      "EVID-1"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I02",
+    "week": "W2",
+    "date": "09/21",
+    "title": "프레임·이력·상태 계약 연결",
+    "goal": "같은 사용가능 시점과 소비자 요구를 끝까지 전달한다.",
+    "deliverables": "원천/특징/국면 revision·coverage·warmup의 공통 연결",
+    "acceptance": "T01–T06 통과; 하위 소비자가 갭을 정상으로 세탁하지 않음",
+    "dependencies": [
+      "D07"
+    ],
+    "legacy": [
+      "EVID-2",
+      "PIPE-2"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I03",
+    "week": "W2",
+    "date": "09/22",
+    "title": "구조 앵커·시나리오 원본 영속화",
+    "goal": "원 규칙을 저장해 진입과 관리가 같은 논지를 읽게 한다.",
+    "deliverables": "구조book·scenario revision·template registry·원근거 조회",
+    "acceptance": "T07,T08 통과; 생존 판정 단일 경로; 미래 정정 소급0",
+    "dependencies": [
+      "I02"
+    ],
+    "legacy": [],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I04",
+    "week": "W2",
+    "date": "09/22",
+    "title": "트리거 상태기계·캠페인 코어",
+    "goal": "사건 이름과 실제 판정이 일치하도록 한다.",
+    "deliverables": "TOUCH/BREAK/RECLAIM/RETEST/SWEEP/RESUME 독립 의미와 소비키",
+    "acceptance": "T06,T10,T11,T18 통과; 같은 이름 다른 의미/다른 이름 같은 편법 제거",
+    "dependencies": [
+      "I03"
+    ],
+    "legacy": [],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I11",
+    "week": "W2",
+    "date": "09/22",
+    "title": "계좌·캠페인 비용 회계 대사",
+    "goal": "평가손실을 포함해 경제적 결과를 맞춘다.",
+    "deliverables": "선형계약 평가식, 현금/마진/예약 분리, 비용 분해·귀속",
+    "acceptance": "T14,T16,T22–T24 통과; 계좌/캠페인 합계 불일치0",
+    "dependencies": [
+      "I02"
+    ],
+    "legacy": [
+      "PIPE-4",
+      "PIPE-6"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I08",
+    "week": "W2",
+    "date": "09/23",
+    "title": "공동 사이징·예약·위험 재승인",
+    "goal": "고정 등급배수 대신 명시한 경제·위험 정책을 연결한다.",
+    "deliverables": "목표노출·구속제약·분포상태·pending exposure·합산 위험·부분체결 검사",
+    "acceptance": "필수프로필 완결; 검증/연구 크기 분리; 승인범위 초과0",
+    "dependencies": [
+      "I03",
+      "I04",
+      "I11"
+    ],
+    "legacy": [
+      "PIPE-7"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I09",
+    "week": "W2",
+    "date": "09/23–24",
+    "title": "집행·부분체결·보호 재무장",
+    "goal": "동일 승인과 실제 재고를 단일 효과 경로로 연결한다.",
+    "deliverables": "경로비용·late fill·cancel race·protection reconciliation",
+    "acceptance": "T19–T21,T24 통과; 보호 미정합 중 추가0; 모의 근거 등급 표시",
+    "dependencies": [
+      "I04",
+      "I08"
+    ],
+    "legacy": [
+      "PIPE-4",
+      "EVID-1"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I05",
+    "week": "W2",
+    "date": "09/23–24",
+    "title": "PB01 수직 경로 완결",
+    "goal": "추세 눌림의 구축·재개추가·구조보호·복기를 끝까지 연결한다.",
+    "deliverables": "PB01 E2E 실행물·결정저널·합성 반례·기준선 비교 준비",
+    "acceptance": "원천→종결 추적; T09,T12–T18 통과; 새 저점 미래 참조0",
+    "dependencies": [
+      "I01",
+      "I02",
+      "I03",
+      "I04",
+      "I08",
+      "I09",
+      "I11"
+    ],
+    "legacy": [
+      "PIPE-5"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I06",
+    "week": "W2",
+    "date": "09/24",
+    "title": "PB02·PB03 연결",
+    "goal": "돌파/회복의 사건과 관리 차이를 유지한다.",
+    "deliverables": "대안 1차 경로·스윕회복·각 관리정책·독립 시나리오 테스트",
+    "acceptance": "같은 입력에서 각 의미에 맞는 발화/취소; 원 논지 보존",
+    "dependencies": [
+      "I05"
+    ],
+    "legacy": [],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I07",
+    "week": "W2",
+    "date": "09/25",
+    "title": "PB04·PB05 연결",
+    "goal": "균형 회귀와 추세 전환을 구분해 완결한다.",
+    "deliverables": "범위 이탈·전환 정착·기존재고 종료/신규 개시의 분리",
+    "acceptance": "박스 무한 확장0; 약화=반전 오인0; 양방향가설과 체결권한 분리",
+    "dependencies": [
+      "I05"
+    ],
+    "legacy": [],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I10",
+    "week": "W2",
+    "date": "09/25",
+    "title": "양방향 재고 장부·능력 검증",
+    "goal": "다중 캠페인 순/총노출과 모드 의미를 검증한다.",
+    "deliverables": "논리적 캠페인·실제 positionSide 매핑·마진·해제 경로",
+    "acceptance": "T22,T23 통과; capability 불가면 명시적 연구/차단; 실계좌 모드 변경 없음",
+    "dependencies": [
+      "I07",
+      "I08",
+      "I09",
+      "I11"
+    ],
+    "legacy": [],
+    "priority": "조건부",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I12",
+    "week": "W2",
+    "date": "09/25–26",
+    "title": "리플레이·실험 실행 성능",
+    "goal": "같은 결정 경로를 적격 과거 자료로 재생한다.",
+    "deliverables": "shared-capital replay, data identity, 초기색인·배치 성능·실행모드 분리",
+    "acceptance": "동일 입력 동일 결과; 오래된 9/3–9/9 구간을 새 holdout으로 오인하지 않음",
+    "dependencies": [
+      "I05",
+      "I06",
+      "I07",
+      "I09",
+      "I11"
+    ],
+    "legacy": [
+      "PIPE-1",
+      "EVID-4"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I13",
+    "week": "W2",
+    "date": "09/25–26",
+    "title": "통계·승격 지표 생산자",
+    "goal": "필수 지표가 실제로 생성되게 한다.",
+    "deliverables": "유효표본·불확실성·실험계보·적용 가능한 다중검정/DSR/PBO 산출",
+    "acceptance": "알려진 시험데이터 대조, 적용가정·부족 사유 표시; 미생산을PASS로 처리0",
+    "dependencies": [
+      "I02",
+      "I11"
+    ],
+    "legacy": [
+      "PIPE-6",
+      "EVID-4"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I14",
+    "week": "W2",
+    "date": "09/26",
+    "title": "동결 정책 비교·남은 불확실성 판정",
+    "goal": "진입·관리·비용 변경의 효과를 분해한다.",
+    "deliverables": "기준선 A/B, 미사용 평가 적격성·비용/용량 스트레스·기각기록",
+    "acceptance": "PASS/FAIL/INCONCLUSIVE 구분; 경제적 완료를 기한으로 강제하지 않음",
+    "dependencies": [
+      "I12",
+      "I13"
+    ],
+    "legacy": [
+      "PIPE-4",
+      "PIPE-5",
+      "PIPE-6"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I15",
+    "week": "W2",
+    "date": "09/26",
+    "title": "관제 화면·LLM 근거 연결",
+    "goal": "플레이북 중심의 읽기 모델을 UI에 연결한다.",
+    "deliverables": "같은 as_of의 캠페인·레이어·근거·보호·순손익, 엄격 LLM 제안 경로",
+    "acceptance": "실데이터/미측정/예시 분리; T25 통과; 5화면 상태·빈값 검수",
+    "dependencies": [
+      "I03",
+      "I11"
+    ],
+    "legacy": [
+      "DESK-2",
+      "DESK-3",
+      "DESK-4",
+      "EVID-3"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I16",
+    "week": "W2",
+    "date": "09/27",
+    "title": "장애·관제·복구 통합 시험",
+    "goal": "무인 paper 운영의 실패 경로를 닫는다.",
+    "deliverables": "same-minute 충돌·keepalive·재기동·disk-full·backup restore 시험",
+    "acceptance": "T19–T27 재검증; 복구 전 신규위험0; 실제 승인된 ctl 실행만",
+    "dependencies": [
+      "I01",
+      "I09",
+      "I15"
+    ],
+    "legacy": [
+      "DESK-1",
+      "PIPE-9",
+      "EVID-1"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "I17",
+    "week": "W2",
+    "date": "09/27",
+    "title": "인수·이월·문서 재생성",
+    "goal": "코드완료와 검증상태를 구분한 RC를 만든다.",
+    "deliverables": "현재 commit·테스트 결과·증거링크·미완료만 남은 PLAN·생성된plan.html",
+    "acceptance": "검증 없이완료0; legacy ID 미분류0; 남은 외부차단/표본부족을명시",
+    "dependencies": [
+      "I05",
+      "I06",
+      "I07",
+      "I08",
+      "I09",
+      "I10",
+      "I11",
+      "I12",
+      "I13",
+      "I14",
+      "I15",
+      "I16"
+    ],
+    "legacy": [
+      "DESK-5"
+    ],
+    "priority": "핵심",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "R01",
+    "week": "연구",
+    "date": "09/25 이후",
+    "title": "양방향 무손절 원안과 제한안 비교",
+    "goal": "원안의 가능 조건과 실패 경로를 평가한다.",
+    "deliverables": "R00/R01/순노출/단방향/무포지션 비교·terminal 재고 평가",
+    "acceptance": "T28 통과; 손절없음과손실없음 구분; 수익성결론은 증거에따름",
+    "dependencies": [
+      "I10",
+      "I11",
+      "I12"
+    ],
+    "legacy": [],
+    "priority": "주력 인수와 분리",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "R02",
+    "week": "연구",
+    "date": "자료 적격 후",
+    "title": "포지셔닝·펀딩·이벤트 가설 연구",
+    "goal": "신뢰할 수 있는 실제 정산·포지셔닝 자료에서만 평가한다.",
+    "deliverables": "자료 계약·상관 중복·주력 대비 한계 가치 실험",
+    "acceptance": "외부차단자료 가정금지; 스캘핑 이름만바꿔재활성화 금지",
+    "dependencies": [
+      "D02",
+      "I13"
+    ],
+    "legacy": [
+      "PIPE-2"
+    ],
+    "priority": "주력 인수와 분리",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "R03",
+    "week": "연구",
+    "date": "증거 확보 후",
+    "title": "상대강도·lead-lag 재평가",
+    "goal": "기존 반증/불확실성 계보를 유지한다.",
+    "deliverables": "지평 일치·공통 베타·용량·OOS 비교",
+    "acceptance": "conditional tilt 기본0 유지, 이름변경으로음의근거삭제0",
+    "dependencies": [
+      "I13"
+    ],
+    "legacy": [
+      "PIPE-3"
+    ],
+    "priority": "보류 연구",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  },
+  {
+    "id": "R04",
+    "week": "연구",
+    "date": "표본·기간 충족 후",
+    "title": "성장·용량·안정성 장기 평가",
+    "goal": "M2–M4와 순차감시의 증거를 축적한다.",
+    "deliverables": "비중첩달력기간·stress·통계오류관리·정책수명 평가",
+    "acceptance": "2주경과로PASS금지; 표본부족과실패분리",
+    "dependencies": [
+      "I14",
+      "I16"
+    ],
+    "legacy": [
+      "PIPE-8",
+      "PIPE-9"
+    ],
+    "priority": "장기 판정",
+    "status": "미완료 · 재대조 필요",
+    "scope": "설계/구현 목표 · 현행 코드 미대조"
+  }
+]

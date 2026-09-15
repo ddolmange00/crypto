@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""docs/cryptoplan.html 단일 생성 통로 (손으로 고치지 않는다 — 재생성만).
+
+입력 (이 다섯 + git log 만 읽는다):
+    STRATEGY.md · PLAN.md · aibrain/state/STATUS.md · CHANGELOG.md · docs/research/README.md
+    + CHANGELOG 가 인용한 커밋 해시의 `git log -1 --format=%s --stat <hash>` (생성 시 1회)
+
+규격 = ~/aibrain/main/instructions/PROJECT_LAYOUT.md §7 · 시각 문법 = ~/aibrain/domains/create/web/design-grammar.md
+화면 명세 = lead 승인본(2026-09-16) 절 9개.
+
+실행:  python scripts/viz/build_cryptoplan.py
+"""
+from __future__ import annotations
+
+import html
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / "docs" / "cryptoplan.html"
+CHAR_BUDGET = 120_000
+
+# ---------------------------------------------------------------- 원본 읽기
+
+
+def read_source(rel: str):
+    path = ROOT / rel
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def missing_block(label: str, rel: str, todo: str) -> str:
+    return (
+        '<div class="empty"><b>%s 없음</b>'
+        '<div class="k2">만들 절대경로: <code>%s</code></div>'
+        '<div class="k2">먼저 할 일: %s</div></div>'
+        % (esc(label), esc(str((ROOT / rel).as_posix())), esc(todo))
+    )
+
+
+def parse_fail(what: str, where: str, todo: str) -> str:
+    return (
+        '<div class="empty"><b>%s 없음 (파싱 실패)</b>'
+        '<div class="k2">찾은 곳: <code>%s</code></div>'
+        '<div class="k2">먼저 할 일: %s</div></div>'
+        % (esc(what), esc(where), esc(todo))
+    )
+
+
+# ---------------------------------------------------------------- 마크다운
+
+
+def esc(text: str) -> str:
+    return html.escape(text or "", quote=False)
+
+
+_CODE = re.compile(r"`([^`]+)`")
+_MDLINK_HTTP = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
+_MDLINK_ANY = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_BOLD = re.compile(r"\*\*([^*]+)\*\*")
+_BARE_URL = re.compile(r"(?<!\S)(https?://[^\s<>\"]+)")
+
+
+def md_inline(text: str) -> str:
+    """셀·문단 1개분 인라인 마크다운 → HTML. 외부 요청 0 (a href 는 요청이 아니다)."""
+    out = esc(text)
+    stash: list[str] = []
+
+    def keep(m: "re.Match[str]") -> str:
+        stash.append(m.group(1))
+        return "\x00%d\x00" % (len(stash) - 1)
+
+    out = _CODE.sub(keep, out)
+    out = _MDLINK_HTTP.sub(r'<a href="\2" rel="noopener noreferrer">\1</a>', out)
+    out = _MDLINK_ANY.sub(r"\1", out)
+    out = _BOLD.sub(r"<b>\1</b>", out)
+    out = _BARE_URL.sub(r'<a href="\1" rel="noopener noreferrer">\1</a>', out)
+    for i, code in enumerate(stash):
+        out = out.replace("\x00%d\x00" % i, "<code>%s</code>" % code)
+    return out
+
+
+def split_row(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+_SEP = re.compile(r"^\s*\|[\s:\-|]+\|\s*$")
+
+
+def normalize(cells: list[str], width: int) -> list[str]:
+    cells = list(cells)
+    while len(cells) > width and cells and cells[-1] == "":
+        cells.pop()
+    if len(cells) > width:
+        cells = cells[: width - 1] + [" ".join(cells[width - 1 :])]
+    while len(cells) < width:
+        cells.append("")
+    return cells
+
+
+def parse_tables(chunk: str):
+    """(헤더, 행들) 목록. 헤더 행 + 구분 행 + 셀 `|` 이스케이프 없음 가정."""
+    tables = []
+    if not chunk:
+        return tables
+    lines = chunk.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.lstrip().startswith("|") and i + 1 < len(lines) and _SEP.match(lines[i + 1]):
+            header = split_row(line)
+            i += 2
+            rows = []
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                rows.append(normalize(split_row(lines[i]), len(header)))
+                i += 1
+            tables.append((header, rows))
+        else:
+            i += 1
+    return tables
+
+
+def table_html(header, rows, cls="t", cell=None, row_attr=None) -> str:
+    """`</td>`·`</tr>` 는 HTML5 선택적 종료 태그 — 생략해 문자수를 줄인다."""
+    buf = ['<div class="sc"><table class="%s"><thead><tr>' % cls]
+    buf.extend("<th>%s" % md_inline(h) for h in header)
+    buf.append("</tr></thead><tbody>")
+    for r_i, row in enumerate(rows):
+        attr = row_attr(r_i, row) if row_attr else ""
+        buf.append("<tr%s>" % attr)
+        for c_i, text in enumerate(row):
+            rendered = cell(r_i, c_i, text, header[c_i]) if cell else md_inline(text)
+            buf.append("<td>%s" % rendered)
+    buf.append("</tbody></table></div>")
+    return "".join(buf)
+
+
+def render_md(chunk: str, h_level: int = 4, table_cls: str = "t") -> str:
+    """산문·표·목록·인용·코드펜스를 그대로 렌더한다 (절 헤딩은 h{h_level})."""
+    if not chunk:
+        return ""
+    out: list[str] = []
+    lines = chunk.splitlines()
+    i = 0
+    para: list[str] = []
+    bullets: list[str] = []
+
+    def flush():
+        if para:
+            out.append("<p>%s</p>" % md_inline(" ".join(para)))
+            para.clear()
+        if bullets:
+            out.append("<ul>%s</ul>" % "".join("<li>%s" % md_inline(b) for b in bullets))
+            bullets.clear()
+
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            flush()
+            i += 1
+            block = []
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                block.append(lines[i])
+                i += 1
+            i += 1
+            out.append("<pre>%s</pre>" % esc("\n".join(block)))
+            continue
+        if line.lstrip().startswith("|") and i + 1 < len(lines) and _SEP.match(lines[i + 1]):
+            flush()
+            header = split_row(line)
+            i += 2
+            rows = []
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                rows.append(normalize(split_row(lines[i]), len(header)))
+                i += 1
+            out.append(table_html(header, rows, cls=table_cls))
+            continue
+        m = re.match(r"^(#{1,6})\s+(.*)$", stripped)
+        if m:
+            flush()
+            out.append("<h%d>%s</h%d>" % (h_level, md_inline(m.group(2)), h_level))
+            i += 1
+            continue
+        if stripped.startswith(">"):
+            flush()
+            quote = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                quote.append(lines[i].strip().lstrip(">").strip())
+                i += 1
+            out.append("<blockquote>%s</blockquote>" % md_inline(" ".join(quote)))
+            continue
+        m = re.match(r"^[-*]\s+(.*)$", stripped)
+        if m:
+            if para:
+                out.append("<p>%s</p>" % md_inline(" ".join(para)))
+                para.clear()
+            bullets.append(m.group(1))
+            i += 1
+            continue
+        m = re.match(r"^\d+\.\s+(.*)$", stripped)
+        if m:
+            if para:
+                out.append("<p>%s</p>" % md_inline(" ".join(para)))
+                para.clear()
+            bullets.append(m.group(1))
+            i += 1
+            continue
+        if not stripped or stripped == "---":
+            flush()
+            i += 1
+            continue
+        if bullets:
+            out.append("<ul>%s</ul>" % "".join("<li>%s" % md_inline(b) for b in bullets))
+            bullets.clear()
+        para.append(stripped)
+        i += 1
+    flush()
+    return "".join(out)
+
+
+def slice_section(text: str, start: str, end: str | None):
+    """start 정규식 매치 지점부터 end 매치 직전까지 (헤딩 포함)."""
+    if not text:
+        return None
+    m = re.search(start, text, re.M)
+    if not m:
+        return None
+    rest = text[m.start() :]
+    if end:
+        m2 = re.search(end, rest[1:], re.M)
+        if m2:
+            return rest[: m2.start() + 1]
+    return rest
+
+
+# ---------------------------------------------------------------- 신호·점
+
+
+def dot(kind: str) -> str:
+    return '<i class="d %s"></i>' % kind
+
+
+def status_dot(symbol: str) -> str:
+    if symbol.startswith("\u25cf"):  # ●
+        return dot("ok")
+    if symbol.startswith("\u2715") or symbol.startswith("\u25d0"):  # ✕ ◐
+        return dot("no")
+    return dot("mid")
+
+
+# ---------------------------------------------------------------- 자료 적재
+
+STRATEGY = read_source("STRATEGY.md")
+PLAN = read_source("PLAN.md")
+STATUS = read_source("aibrain/state/STATUS.md")
+CHANGELOG = read_source("CHANGELOG.md")
+RESEARCH = read_source("docs/research/README.md")
+
+STAGES = [
+    ("01", "market_data", "market_data"),
+    ("02", "structure", "structure"),
+    ("03", "strategies", "strategies"),
+    ("04", "setup", "setup"),
+    ("05", "entry", "entry"),
+    ("06", "risk", "risk"),
+    ("07", "execution", "execution"),
+    ("08", "position", "position"),
+    ("09", "research/learn", "research/learn"),
+    ("10", "research/replay", "research/replay"),
+]
+
+
+def strategy_chunk(start: str, end: str | None):
+    return slice_section(STRATEGY, start, end)
+
+
+# §16 패키지별 표 -------------------------------------------------
+
+def parse_code_map():
+    """{'16-2': {'title':..., 'pkg':..., 'canon':..., 'header':[], 'rows':[]}}"""
+    chunk = strategy_chunk(r"^## §16\. ", r"^## §17\. ")
+    packages = {}
+    if not chunk:
+        return packages, None
+    heads = list(re.finditer(r"^### §16-(\d+)\.\s*(.*)$", chunk, re.M))
+    for idx, m in enumerate(heads):
+        end = heads[idx + 1].start() if idx + 1 < len(heads) else len(chunk)
+        body = chunk[m.start() : end]
+        title = m.group(2).strip()
+        pkg = ""
+        pm = re.search(r"`([^`]+)`", title)
+        if pm:
+            pkg = pm.group(1)
+        canon = ""
+        cm = re.search(r"—\s*(정본 .*)$", title)
+        if cm:
+            canon = cm.group(1)
+        declared = 0
+        dm = re.search(r"\((\d+)", title)
+        if dm:
+            declared = int(dm.group(1))
+        tables = parse_tables(body)
+        packages["16-%s" % m.group(1)] = {
+            "num": int(m.group(1)),
+            "title": title,
+            "pkg": pkg,
+            "canon": canon,
+            "declared": declared,
+            "body": body,
+            "header": tables[0][0] if tables else [],
+            "rows": tables[0][1] if tables else [],
+        }
+    return packages, chunk
+
+
+CODE_MAP, SEC16 = parse_code_map()
+
+PKG_SECTION = {
+    "market_data": "16-2",
+    "structure": "16-3",
+    "strategies": "16-4",
+    "setup": "16-5",
+    "entry": "16-6",
+    "risk": "16-7",
+    "execution": "16-8",
+    "position": "16-9",
+}
+
+
+def stage_rows(stage: str):
+    if stage in PKG_SECTION:
+        pack = CODE_MAP.get(PKG_SECTION[stage])
+        return pack["rows"] if pack else []
+    pack = CODE_MAP.get("16-10")
+    if not pack:
+        return []
+    want = "replay/" if stage.endswith("replay") else "learn/"
+    other = "learn/" if want == "replay/" else "replay/"
+    picked = []
+    for row in pack["rows"]:
+        name = row[0]
+        if want in name and other not in name:
+            picked.append(row)
+    return picked
+
+
+def dead_count(rows, header) -> int:
+    try:
+        col = header.index("상태")
+    except ValueError:
+        return 0
+    n = 0
+    for row in rows:
+        cell = row[col]
+        if cell.startswith("\u2715") or cell.startswith("\u25d0"):
+            n += 1
+    return n
+
+
+# §2 계약 객체 ----------------------------------------------------
+
+def parse_contracts():
+    chunk = strategy_chunk(r"^##### 7영역 ↔ 현행 코드 10단", r"^### 용어를 고정한다")
+    result = {}
+    if not chunk:
+        return result, None
+    tables = parse_tables(chunk)
+    if not tables:
+        return result, chunk
+    header, rows = tables[0]
+    try:
+        p_i = header.index("코드 패키지")
+        c_i = next(i for i, h in enumerate(header) if h.startswith("계약 객체"))
+    except (ValueError, StopIteration):
+        return result, chunk
+    for row in rows:
+        pkgs = [p.strip(" `") for p in re.split(r"→|·", row[p_i]) if p.strip(" `")]
+        contracts = [c.strip() for c in row[c_i].split(" · ") if c.strip()]
+        if len(pkgs) == 1:
+            result[pkgs[0].rstrip("/")] = " · ".join(contracts)
+            continue
+        for i, pkg in enumerate(pkgs):
+            key = pkg.rstrip("/")
+            if len(pkgs) == len(contracts):
+                result[key] = contracts[i]
+            else:
+                result[key] = contracts[0] if i == 0 and contracts else "—"
+    return result, chunk
+
+
+CONTRACTS, SEC2_CHUNK = parse_contracts()
+
+
+def contract_of(stage: str) -> str:
+    for key, value in CONTRACTS.items():
+        base = key.split("<")[0].rstrip("/")
+        if base == stage or key.rstrip("/") == stage:
+            return value
+    return "—"
+
+
+def contract_names(stage: str) -> str:
+    raw = contract_of(stage)
+    names = [c for c in re.findall(r"`([^`]+)`", raw) if "/" not in c and ":" not in c]
+    return " · ".join(names) if names else "—"
+
+
+# §14 → PLAN ID ---------------------------------------------------
+
+_ID = re.compile(r"\b([IDR]\d{2})\b")
+_STAGE_TOKEN = re.compile(
+    r"\b(research/learn|research/replay|market_data|structure|strategies|setup|entry|risk|execution|position)/"
+)
+
+
+def parse_family_tables():
+    chunk = strategy_chunk(r"^## §14\. ", r"^## §15\. ")
+    sections = {}
+    if not chunk:
+        return sections, None
+    heads = list(re.finditer(r"^### §14-(\d+)\.\s*(.*)$", chunk, re.M))
+    for idx, m in enumerate(heads):
+        end = heads[idx + 1].start() if idx + 1 < len(heads) else len(chunk)
+        body = chunk[m.start() : end]
+        tables = parse_tables(body)
+        sections["14-%s" % m.group(1)] = {
+            "num": int(m.group(1)),
+            "title": m.group(2).strip(),
+            "body": body,
+            "header": tables[0][0] if tables else [],
+            "rows": tables[0][1] if tables else [],
+        }
+    return sections, chunk
+
+
+FAMILY, SEC14 = parse_family_tables()
+
+
+def plan_ids_by_stage():
+    mapping = {stage: set() for _, stage, _ in STAGES}
+    for key, data in FAMILY.items():
+        if not data["rows"]:
+            continue
+        for row in data["rows"]:
+            ids = set(_ID.findall(row[-1]))
+            if not ids:
+                continue
+            text = " ".join(row)
+            for token in set(_STAGE_TOKEN.findall(text)):
+                if token in mapping:
+                    mapping[token] |= ids
+    return mapping
+
+
+# PLAN ------------------------------------------------------------
+
+def plan_tables():
+    result = {}
+    if not PLAN:
+        return result
+    slice0 = slice_section(PLAN, r"^## 0\. ", r"^## 1\. ")
+    slice1 = slice_section(PLAN, r"^## 1\. ", r"^## 2\. ")
+    slice2 = slice_section(PLAN, r"^## 2\. ", r"^## 3\. ")
+    slice3 = slice_section(PLAN, r"^## 3\. ", r"^## 4\. ")
+    for name, chunk in (("0", slice0), ("1", slice1), ("2", slice2), ("3", slice3)):
+        tables = parse_tables(chunk or "")
+        result[name] = tables[0] if tables else None
+        result[name + "_chunk"] = chunk
+    return result
+
+
+PLAN_T = plan_tables()
+PLAN_OPEN_IDS: dict[str, str] = {}
+if PLAN_T.get("2"):
+    _h2, _r2 = PLAN_T["2"]
+    try:
+        _idc = _h2.index("ID")
+        _stc = _h2.index("상태")
+    except ValueError:
+        _idc, _stc = 0, len(_h2) - 1
+    for _row in _r2:
+        PLAN_OPEN_IDS[_row[_idc].strip("*` ")] = _row[_stc]
+
+
+# ---------------------------------------------------------------- 절 1
+
+
+def section_now():
+    items = 0
+    parts = ['<section id="s1"><div class="eyebrow">절 1</div><h2>지금 — 어디까지 왔나</h2>']
+    table = PLAN_T.get("1")
+    if not table:
+        parts.append(missing_block("PLAN.md §1 슬라이스 표", "PLAN.md", "슬라이스 표(상태 칸 포함)를 §1에 적는다."))
+    else:
+        header, rows = table
+        try:
+            col = header.index("상태")
+        except ValueError:
+            col = 2
+        total = len(rows)
+        done = sum(1 for r in rows if r[col].strip() == "완료")
+        pct = round(done * 100 / total) if total else 0
+        items += 1
+        parts.append(
+            '<div class="kpi"><div><div class="kpi-val">%d%%</div>'
+            '<div class="k2">PLAN §1 완료 %d 행 ÷ 전체 %d 행 (다른 식 없음)</div></div>'
+            '<div class="bar"><span style="width:%d%%"></span></div></div>' % (pct, done, total, pct)
+        )
+    if not STATUS:
+        parts.append(missing_block("aibrain/state/STATUS.md", "aibrain/state/STATUS.md", "현재·가동·다음·결정 대기 4줄을 적는다."))
+    else:
+        bullets = [l.strip()[2:] for l in STATUS.splitlines() if l.strip().startswith("- ")]
+        if not bullets:
+            parts.append(parse_fail("STATUS 커서 4줄", "aibrain/state/STATUS.md", "`- **현재**:` 형식 불릿을 적는다."))
+        else:
+            items += len(bullets)
+            parts.append('<div class="eyebrow mt24">STATUS 커서 (원문 인용)</div><ul class="cursor">')
+            parts.append("".join("<li>%s" % md_inline(b) for b in bullets))
+            parts.append("</ul>")
+            parts.append('<p class="k2">봇 실시간 상태는 이 화면이 아니라 <code>./ctl bot status</code> 실측이다 — 위는 STATUS.md 원문 인용.</p>')
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 2
+
+
+def section_goal():
+    items = 0
+    parts = ['<section id="s2"><div class="eyebrow">절 2</div><h2>완성 목표 — 무엇이 되면 끝인가</h2>']
+    one_line = strategy_chunk(r"^### §0-1\. ", r"^### §0-2\. ")
+    if not one_line:
+        parts.append(missing_block("STRATEGY.md §0-1 한 줄 목표", "STRATEGY.md", "§0-1 에 한 줄 목표를 blockquote 로 적는다."))
+    else:
+        quote = [l.strip().lstrip(">").strip() for l in one_line.splitlines() if l.strip().startswith(">")]
+        if quote:
+            items += 1
+            parts.append("<blockquote>%s</blockquote>" % md_inline(" ".join(quote)))
+        else:
+            parts.append(parse_fail("§0-1 원문", "STRATEGY.md §0-1", "목표 문장을 `> ` blockquote 로 적는다."))
+
+    decisions = strategy_chunk(r"^### §0-2\. ", r"^### §0-3\. ")
+    tables = parse_tables(decisions or "")
+    ladder = []
+    if tables:
+        header, rows = tables[0]
+        for row in rows:
+            if row[0].strip() == "D-1":
+                m = re.search(r"측정 사다리 1개\*\*:(.*?)단계당", row[2], re.S)
+                if m:
+                    for piece in m.group(1).split("→"):
+                        piece = piece.strip().strip("*").strip()
+                        if re.match(r"^\*{0,2}M[0-4]\b", piece.strip("*")):
+                            ladder.append(piece.rstrip(". "))
+    if ladder:
+        items += len(ladder)
+        parts.append('<div class="eyebrow mt24">측정 사다리 M0~M4 (§0-2 D-1 원문 발췌)</div><ul class="ladder">')
+        parts.append("".join("<li>%s" % md_inline(x) for x in ladder))
+        parts.append("</ul>")
+        parts.append('<p class="k2">일 +10%(2026-07-26) · 일 +20%/월 +50%(09-07) · 일일 +50%(09-05) = <b>역사</b> 표기 (§0-2 D-1).</p>')
+    else:
+        parts.append(parse_fail("측정 사다리 M0~M4", "STRATEGY.md §0-2 D-1 셀", "D-1 결정 칸에 `측정 사다리 1개**:` 로 시작하는 M0→M4 문장을 둔다."))
+
+    if tables:
+        items += len(tables[0][1])
+        parts.append('<div class="eyebrow mt24">결정 7건 (§0-2)</div>')
+        parts.append(table_html(tables[0][0], tables[0][1], cls="t dec"))
+    else:
+        parts.append(missing_block("STRATEGY.md §0-2 결정 표", "STRATEGY.md", "§0-2 에 결정 표(# / 쟁점 / 결정 / 영향 절)를 적는다."))
+
+    goal_table = PLAN_T.get("0")
+    if goal_table:
+        header, rows = goal_table
+        items += len(rows)
+
+        def cell(r_i, c_i, text, name):
+            if name.startswith("귀속"):
+                return re.sub(r"\b([IDR]\d{2})\b", r'<a href="#id-\1">\1</a>', md_inline(text))
+            return md_inline(text)
+
+        parts.append('<div class="eyebrow mt24">목표별 완성 기준 (PLAN §0)</div>')
+        parts.append(table_html(header, rows, cell=cell))
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 3 (다이어그램 A)
+
+
+def diagram_a_svg(stage_data):
+    node_w, node_h, gap = 204, 104, 20
+    x0, row1_y, row2_y = 30, 56, 238
+    nodes = []
+    for i, (num, stage, _key) in enumerate(STAGES):
+        col = i % 5
+        y = row1_y if i < 5 else row2_y
+        x = x0 + col * (node_w + gap)
+        nodes.append((x, y, num, stage, stage_data[stage]))
+
+    out = [
+        '<svg viewBox="0 0 1160 496" role="img" aria-label="매매 파이프라인 10단 다이어그램" class="dg">',
+        "<defs>",
+        '<marker id="ag" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">'
+        '<path d="M0 0 L8 4 L0 8 z" fill="#5a5a5a"/></marker>',
+        '<marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">'
+        '<path d="M0 0 L8 4 L0 8 z" fill="#ef4444"/></marker>',
+        '<marker id="ao" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">'
+        '<path d="M0 0 L8 4 L0 8 z" fill="#22c55e"/></marker>',
+        "</defs>",
+    ]
+
+    # 직선 흐름 (같은 행)
+    for i in range(9):
+        if i == 4:
+            continue  # 05 → 06 은 줄바꿈 경로
+        if i == 5:
+            continue  # 06 → 07 은 리스크 증가 경로
+        sx = nodes[i][0] + node_w
+        sy = nodes[i][1] + node_h / 2
+        out.append(
+            '<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/>'
+            % (sx + 2, sy, sx + gap - 5, sy)
+        )
+    # 05 entry → 06 risk (리스크 증가, 줄바꿈)
+    out.append(
+        '<path d="M%d %d H1146 V178 H14 V%d H%d" fill="none" stroke="#ef4444" stroke-width="1.5" marker-end="url(#ar)"/>'
+        % (nodes[4][0] + node_w + 2, row1_y + node_h / 2, row2_y + node_h / 2, x0 - 6)
+    )
+    # 06 risk → 07 execution (리스크 증가)
+    out.append(
+        '<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#ef4444" stroke-width="1.5" marker-end="url(#ar)"/>'
+        % (nodes[5][0] + node_w + 2, row2_y + node_h / 2, nodes[6][0] - 5, row2_y + node_h / 2)
+    )
+    # 08 position → 06 risk (ADD 재승인, 리스크 증가)
+    pos_cx = nodes[7][0] + node_w / 2
+    risk_cx = nodes[5][0] + node_w / 2
+    out.append(
+        '<path d="M%d %d V366 H%d V%d" fill="none" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#ar)"/>'
+        % (pos_cx, row2_y + node_h, risk_cx, row2_y + node_h + 6)
+    )
+    # 08 position → 07 execution (리스크 감소)
+    exec_cx = nodes[6][0] + node_w / 2
+    out.append(
+        '<path d="M%d %d V210 H%d V%d" fill="none" stroke="#22c55e" stroke-width="1.5" marker-end="url(#ao)"/>'
+        % (pos_cx + 30, row2_y, exec_cx + 30, row2_y - 6)
+    )
+
+    for x, y, num, stage, data in nodes:
+        out.append(
+            '<rect x="%d" y="%d" width="%d" height="%d" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/>'
+            % (x, y, node_w, node_h)
+        )
+        out.append(
+            '<circle cx="%d" cy="%d" r="4" fill="%s"/>'
+            % (x + node_w - 14, y + 16, "#ef4444" if data["dead"] else "#22c55e")
+        )
+        out.append(
+            '<text x="%d" y="%d" class="nt">%s %s/</text>' % (x + 12, y + 21, num, esc(stage))
+        )
+        out.append('<text x="%d" y="%d" class="nc">%s</text>' % (x + 12, y + 39, esc(data["contract"])))
+        out.append('<text x="%d" y="%d" class="nm">%s</text>' % (x + 12, y + 55, esc(data["module_label"])))
+        out.append(
+            '<text x="%d" y="%d" class="nm">열린 ID %d · 데드/테스트전용 %d</text>'
+            % (x + 12, y + 69, data["open_ids"], data["dead"])
+        )
+        if data["modules"]:
+            width = max(2, int(round((node_w - 24) * data["dead"] / data["modules"])))
+            out.append(
+                '<rect x="%d" y="%d" width="%d" height="4" rx="2" fill="#242424"/>' % (x + 12, y + 76, node_w - 24)
+            )
+            if data["dead"]:
+                out.append('<rect x="%d" y="%d" width="%d" height="4" rx="2" fill="#ef4444"/>' % (x + 12, y + 76, width))
+        ids = data["id_list"]
+        if ids:
+            out.append('<text x="%d" y="%d" class="ni">%s</text>' % (x + 12, y + 95, esc(" ".join(sorted(ids)))))
+
+    # storage · app 띠
+    for label, y, note in (
+        ("storage/  (전 단계 공용 · 효과 원장 · kill · 저널)", 396, "16-11"),
+        ("app/  (조립·레인 호출 순서만 · 어떤 단계도 app/ 을 import 하지 않는다)", 440, "16-12"),
+    ):
+        pack = CODE_MAP.get(note)
+        count = len(pack["rows"]) if pack else 0
+        declared = pack.get("declared", 0) if pack else 0
+        label_n = "모듈 %d행" % count + (" · §16 선언 %d" % declared if declared and declared != count else "")
+        out.append('<rect x="30" y="%d" width="1100" height="34" rx="7" fill="#161616" stroke="#2a2a2a"/>' % y)
+        out.append('<text x="42" y="%d" class="nb">%s</text>' % (y + 22, esc(label)))
+        out.append('<text x="1118" y="%d" class="nm" text-anchor="end">%s</text>' % (y + 22, esc(label_n)))
+    out.append("</svg>")
+    return "".join(out)
+
+
+def section_pipeline():
+    items = 0
+    parts = ['<section id="s3"><div class="eyebrow">절 3</div><h2>다이어그램 A — 매매 파이프라인</h2>']
+    if not CODE_MAP or not SEC16:
+        parts.append(missing_block("STRATEGY.md §16 코드 지도", "STRATEGY.md", "§16 에 패키지별 모듈 표(파일·줄·책임·핵심 심볼·importer·상태)를 적는다."))
+        parts.append("</section>")
+        return "".join(parts), items
+
+    by_stage = plan_ids_by_stage()
+    stage_data = {}
+    for _num, stage, _key in STAGES:
+        pack = CODE_MAP.get(PKG_SECTION.get(stage, "16-10"), {})
+        pack_rows = stage_rows(stage)
+        header = pack.get("header", [])
+        ids = {i for i in by_stage.get(stage, set()) if i in PLAN_OPEN_IDS}
+        declared = pack.get("declared", 0) if stage in PKG_SECTION else 0
+        label = "모듈 %d행" % len(pack_rows)
+        if declared and declared != len(pack_rows):
+            label += " · §16 선언 %d" % declared
+        contract = contract_names(stage)
+        if len(contract) > 34:
+            contract = contract[:33] + "…"
+        stage_data[stage] = {
+            "contract": contract,
+            "modules": len(pack_rows),
+            "module_label": label,
+            "dead": dead_count(pack_rows, header),
+            "open_ids": len(ids),
+            "id_list": ids,
+        }
+    items += len(STAGES)
+    parts.append('<div class="sc">%s</div>' % diagram_a_svg(stage_data))
+    parts.append(
+        '<div class="legend">'
+        '<span><i class="ln g"></i>데이터 흐름</span>'
+        '<span><i class="ln r"></i>리스크 증가 (entry|position → risk → execution)</span>'
+        '<span><i class="ln o"></i>리스크 감소 (position → execution)</span>'
+        '<span>%s데드/테스트전용 후보 있음</span><span>%s없음</span>'
+        "</div>" % (dot("no"), dot("ok"))
+    )
+    parts.append(
+        '<p class="k2">노드 수치 — 계약 객체 = <b>§2</b> 7영역↔10단 표 · 모듈 = <b>§16</b> 해당 패키지 표의 행 수'
+        "(§16 절 제목이 선언한 파일 수와 다르면 병기 — 무기 95파일처럼 표에 개별 행이 없는 경우) · "
+        "열린 ID = <b>§14</b> 각 행의 “차이 → PLAN” ID 를 그 행이 언급한 패키지에 귀속시킨 뒤 PLAN §2 에 살아 있는 것만 집계 · "
+        "데드/테스트전용 = §16 상태 ✕·◐ 행 수.</p>"
+    )
+
+    lane = CODE_MAP.get("16-0")
+    if lane:
+        items += len(lane["rows"])
+        parts.append('<div class="eyebrow mt24">레인별 호출 순서 (§16-0)</div>')
+        parts.append(render_md(re.sub(r"^### §16-0\..*$", "", lane["body"], count=1, flags=re.M), table_cls="t lane"))
+    else:
+        parts.append(parse_fail("§16-0 레인 표", "STRATEGY.md §16-0", "app 조립 → 10단 호출 순서 표를 §16-0 에 적는다."))
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 4 (다이어그램 B)
+
+PB_TO_SECTION = {"PB01": "14-1", "PB02": "14-2", "PB03": "14-3", "PB04": "14-4", "PB05": "14-5"}
+
+
+def playbook_prose(pb: str):
+    chunk = strategy_chunk(r"^### %s · " % pb, r"^(### PB0[0-9] · |#### 주력 범위)")
+    if not chunk:
+        return None, None
+    hypothesis = ""
+    for line in chunk.splitlines():
+        if line.strip().startswith("**가설:**"):
+            hypothesis = line.strip()[len("**가설:**") :].strip()
+            break
+    body = "\n".join(chunk.splitlines()[1:])
+    return hypothesis, body
+
+
+def weapon_rows():
+    chunk = strategy_chunk(r"^## §15\. ", r"^## §16\. ")
+    if not chunk:
+        return None, None, None
+    tables = parse_tables(chunk)
+    if not tables:
+        return None, None, chunk
+    return tables[0][0], tables[0][1], chunk
+
+
+def section_families():
+    items = 0
+    parts = ['<section id="s4"><div class="eyebrow">절 4</div><h2>다이어그램 B — 전략 묶음 (플레이북 × 무기 × 코드)</h2>']
+    if not FAMILY:
+        parts.append(missing_block("STRATEGY.md §14 패밀리 묶음", "STRATEGY.md", "§14-1~§14-5 에 플레이북별 단계 표(단계·목표·현행 코드·차이→PLAN)를 적는다."))
+        parts.append("</section>")
+        return "".join(parts), items
+
+    common = FAMILY.get("14-0")
+    if common:
+        parts.append(
+            '<details class="blk"><summary>공통 엔진 — 모든 플레이북이 공유하는 현행 정책 (§14-0, %d줄)</summary>%s</details>'
+            % (len(common["rows"]), render_md(re.sub(r"^### §14-0\..*$", "", common["body"], count=1, flags=re.M)))
+        )
+        items += len(common["rows"])
+
+    w_header, w_rows, w_chunk = weapon_rows()
+    used_weapons = set()
+
+    for pb, key in PB_TO_SECTION.items():
+        data = FAMILY.get(key)
+        if not data:
+            parts.append(parse_fail("%s 단계 표" % pb, "STRATEGY.md §%s" % key, "§%s 에 단계·목표·현행 코드·차이 표를 적는다." % key))
+            continue
+        title = data["title"].split("·", 1)[-1].strip() if "·" in data["title"] else data["title"]
+        hypothesis, prose = playbook_prose(pb)
+        parts.append('<div class="pb" id="%s">' % pb)
+        parts.append('<h3><span class="pbid">%s</span> %s</h3>' % (pb, esc(title)))
+        if hypothesis:
+            parts.append('<p class="hyp">%s</p>' % md_inline(hypothesis))
+        else:
+            parts.append(parse_fail("%s 가설" % pb, "STRATEGY.md §5 %s" % pb, "§5 %s 블록에 `**가설:**` 줄을 둔다." % pb))
+
+        header, rows = data["header"], data["rows"]
+        if rows:
+            items += len(rows)
+            labels = header[1:]
+            parts.append('<div class="chain">')
+            for i, row in enumerate(rows):
+                arrow = '<i class="ar">\u203a</i>' if i < len(rows) - 1 else ""
+                body = []
+                for c_i, label in enumerate(labels, start=1):
+                    value = md_inline(row[c_i])
+                    if c_i == len(labels):
+                        value = re.sub(
+                            r"\b([IDR]\d{2})\b",
+                            lambda m: '<a href="#id-%s">%s</a>' % (m.group(1), m.group(1))
+                            if m.group(1) in PLAN_OPEN_IDS
+                            else m.group(1),
+                            value,
+                        )
+                    body.append('<div class="k">%s</div><div class="v">%s</div>' % (md_inline(label), value))
+                parts.append(
+                    "<details><summary><span class=\"n\">%d</span>%s%s</summary><div class=\"kv\">%s</div></details>"
+                    % (i + 1, md_inline(row[0]), arrow, "".join(body))
+                )
+            parts.append("</div>")
+        else:
+            parts.append(parse_fail("%s 단계 체인" % pb, "STRATEGY.md §%s 표" % key, "단계 행을 채운다."))
+
+        if w_rows:
+            try:
+                own_i = w_header.index("새 귀속")
+            except ValueError:
+                own_i = 6
+            mine = [r for r in w_rows if pb in r[own_i]]
+            for r in mine:
+                used_weapons.add(r[0])
+            if mine:
+                items += len(mine)
+                sub_header = ["무기 · 경로", "상태", "style·TF", "도면(location/thesis/runner/2차)", "트리거 → 무효화", "처분", "근거·조건"]
+                sub_rows = []
+                for r in mine:
+                    path = "`strategies/%s/%s/`" % (r[1].strip(" `"), r[0].strip(" `"))
+                    sub_rows.append([r[0] + " — " + path, r[2], r[3], r[4], r[5], r[7], r[8]])
+
+                def cell(r_i, c_i, text, name):
+                    if c_i == 1:
+                        active = "ACTIVE" in text and "PASSIVE" not in text
+                        return (dot("ok") if active else dot("mid")) + md_inline(text)
+                    return md_inline(text)
+
+                parts.append('<div class="eyebrow">소속 무기 %d (§15 처분)</div>' % len(mine))
+                parts.append(table_html(sub_header, sub_rows, cls="t wp", cell=cell))
+            else:
+                parts.append('<p class="k2">§15 “새 귀속” 칸에 %s 로 귀속된 무기 없음.</p>' % pb)
+
+        if prose:
+            parts.append(
+                '<details class="blk"><summary>§5 %s 플레이북 계약 원문 (셋업·시나리오·진입·추가·관리·무효화·검증)</summary>%s</details>'
+                % (pb, render_md(prose, h_level=5))
+            )
+        parts.append("</div>")
+
+    if w_rows:
+        rest = [r for r in w_rows if r[0] not in used_weapons]
+        if rest:
+            items += len(rest)
+            sub_header = ["무기 · 경로", "상태", "style·TF", "새 귀속", "처분", "근거·조건"]
+            sub_rows = [
+                [r[0] + " — " + "`strategies/%s/%s/`" % (r[1].strip(" `"), r[0].strip(" `")), r[2], r[3], r[6], r[7], r[8]]
+                for r in rest
+            ]
+
+            def cell(r_i, c_i, text, name):
+                if c_i == 1:
+                    active = "ACTIVE" in text and "PASSIVE" not in text
+                    return (dot("ok") if active else dot("mid")) + md_inline(text)
+                return md_inline(text)
+
+            parts.append('<div class="pb"><h3><span class="pbid">—</span> PB 미귀속 무기 %d (연구·아카이브 · §15)</h3>' % len(rest))
+            parts.append(table_html(sub_header, sub_rows, cls="t wp", cell=cell))
+            parts.append("</div>")
+    elif w_chunk is None:
+        parts.append(missing_block("STRATEGY.md §15 무기 처분 표", "STRATEGY.md", "§15 에 무기 19 처분 표를 적는다."))
+
+    for key, label in (("14-6", "새 목표와 충돌하는 현행 정책 (§14-6)"), ("14-7", "미확인 영역 (§14-7)")):
+        data = FAMILY.get(key)
+        if data:
+            parts.append(
+                '<details class="blk"><summary>%s</summary>%s</details>'
+                % (label, render_md(re.sub(r"^### §14-\d+\..*$", "", data["body"], count=1, flags=re.M)))
+            )
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 5
+
+
+def section_plan():
+    items = 0
+    parts = ['<section id="s5"><div class="eyebrow">절 5</div><h2>세부 계획 — 무엇을 어떤 순서로</h2>']
+    if not PLAN:
+        parts.append(missing_block("PLAN.md", "PLAN.md", "열린 작업만 담은 계획 파일을 만든다 (규격 PROJECT_LAYOUT §2)."))
+        parts.append("</section>")
+        return "".join(parts), items
+
+    if PLAN_T.get("1"):
+        header, rows = PLAN_T["1"]
+        items += len(rows)
+
+        def cell(r_i, c_i, text, name):
+            if name == "상태":
+                done = text.strip() == "완료"
+                return (dot("ok") if done else dot("mid")) + md_inline(text)
+            return md_inline(text)
+
+        parts.append('<div class="eyebrow">슬라이스 (PLAN §1)</div>')
+        parts.append(table_html(header, rows, cell=cell))
+
+    if PLAN_T.get("2"):
+        header, rows = PLAN_T["2"]
+        items += len(rows)
+        try:
+            id_i = header.index("ID")
+        except ValueError:
+            id_i = 0
+
+        def cell(r_i, c_i, text, name):
+            out = md_inline(text)
+            if name in ("선행",):
+                out = re.sub(r"\b([IDR]\d{2})\b", r'<a href="#id-\1">\1</a>', out)
+            elif name.startswith("수용"):
+                out = re.sub(r"\bT(\d{2})\b", r'<a href="#T\1">T\1</a>', out)
+            elif name == "ID":
+                out = '<b>%s</b>' % out
+            return out
+
+        def row_attr(r_i, row):
+            return ' id="id-%s"' % esc(row[id_i].strip("*` "))
+
+        parts.append('<div class="eyebrow mt24">작업 ID 28 (PLAN §2) — 선행 ID·수용 시험 T 는 같은 페이지로 이동</div>')
+        parts.append(table_html(header, rows, cell=cell, row_attr=row_attr))
+        tail = PLAN_T.get("2_chunk") or ""
+        note = [l.strip() for l in tail.splitlines() if l.strip().startswith("작업 순서")]
+        if note:
+            parts.append("<p>%s</p>" % md_inline(note[0]))
+
+    if PLAN_T.get("3"):
+        header, rows = PLAN_T["3"]
+        items += len(rows)
+        parts.append('<div class="eyebrow mt24">대표님 결정 대기 (PLAN §3)</div>')
+        parts.append(table_html(header, rows, cls="t dec"))
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 6
+
+
+def section_counters():
+    items = 0
+    parts = ['<section id="s6"><div class="eyebrow">절 6</div><h2>반례 28 — 어떤 상황을 보장해야 하고 지금 어디까지 되나</h2>']
+    t1 = strategy_chunk(r"^### TEST-01 · ", r"^#### TEST-02 · ")
+    t2 = strategy_chunk(r"^#### TEST-02 · ", r"^#### 계약 실재 확인")
+    if not t1 or not t2:
+        parts.append(missing_block("STRATEGY.md §13 반례 표", "STRATEGY.md", "§13 TEST-01(T01~T28) 와 TEST-02(판정표)를 적는다."))
+        parts.append("</section>")
+        return "".join(parts), items
+
+    tables1 = parse_tables(t1)
+    tables2 = parse_tables(t2)
+    if not tables1 or not tables2:
+        parts.append(parse_fail("반례 표", "STRATEGY.md §13", "마크다운 표 형식(헤더+구분행)을 지킨다."))
+        parts.append("</section>")
+        return "".join(parts), items
+
+    verdicts = {}
+    h2, r2 = tables2[0]
+    for row in r2:
+        verdicts[row[0].strip("*` ")] = row
+    summary = [l.strip() for l in t2.splitlines() if l.strip().startswith("**COVERED")]
+    if summary:
+        parts.append("<p>%s</p>" % md_inline(summary[0]))
+
+    header = ["T", "판정", "주입할 상황", "기대 결과", "근거 테스트", "구현", "부족한 것 → PLAN"]
+    rows = []
+    h1, r1 = tables1[0]
+    for row in r1:
+        tid = row[0].strip("*` ")
+        v = verdicts.get(tid)
+        rows.append([tid, v[1] if v else "판정 없음", row[1], row[2], v[2] if v else "—", v[3] if v else "—", v[4] if v else "—"])
+    items += len(rows)
+
+    def cell(r_i, c_i, text, name):
+        if c_i == 0:
+            return "<b>%s</b>" % md_inline(text)
+        if c_i == 1:
+            plain = text.replace("*", "").strip()
+            if plain.startswith("COVERED"):
+                return dot("ok") + md_inline(text)
+            if plain.startswith("MISSING"):
+                return dot("no") + md_inline(text)
+            return dot("mid") + md_inline(text)
+        return md_inline(text)
+
+    def row_attr(r_i, row):
+        return ' id="%s"' % esc(row[0])
+
+    parts.append(table_html(header, rows, cls="t ct", cell=cell, row_attr=row_attr))
+
+    contract_chunk = strategy_chunk(r"^#### 계약 실재 확인", r"^#### 설계·구현·경제성 완료는 분리한다")
+    if contract_chunk:
+        parts.append('<details class="blk"><summary>계약 실재 확인 · 미확인 범위 (D07)</summary>%s</details>' % render_md(contract_chunk, h_level=5))
+    cover = strategy_chunk(r"^### COVER-01 · ", r"^### TEST-01 · ")
+    if cover:
+        parts.append('<details class="blk"><summary>시장상황 12종 × 신규/관리/실패 모드 (COVER-01)</summary>%s</details>' % render_md(cover, h_level=5))
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 7
+
+
+def section_codemap():
+    items = 0
+    parts = ['<section id="s7"><div class="eyebrow">절 7</div><h2>코드 지도 — 이 파일이 뭘 하고 어디 속하며 죽었나</h2>']
+    if not CODE_MAP:
+        parts.append(missing_block("STRATEGY.md §16 코드 지도", "STRATEGY.md", "§16 에 패키지별 모듈 표를 적는다."))
+        parts.append("</section>")
+        return "".join(parts), items
+
+    intro = slice_section(SEC16 or "", r"^## §16\. ", r"^### §16-0\.")
+    if intro:
+        parts.append(render_md(re.sub(r"^## §16\..*$", "", intro, count=1, flags=re.M)))
+
+    dead = CODE_MAP.get("16-13")
+    if dead:
+        items += len(dead["rows"])
+
+        def cell(r_i, c_i, text, name):
+            if name == "판정":
+                plain = text.replace("*", "")
+                if plain.startswith("\u2715"):
+                    return dot("no") + md_inline(text)
+                if plain.startswith("\u25d0") or plain.startswith("\u21e2"):
+                    return dot("mid") + md_inline(text)
+                return dot("ok") + md_inline(text)
+            return md_inline(text)
+
+        body = re.sub(r"^### §16-13\..*$", "", dead["body"], count=1, flags=re.M)
+        tail = "\n".join(l for l in body.splitlines() if not l.lstrip().startswith("|"))
+        parts.append('<div class="eyebrow mt24">데드코드 판정표 (§16-13)</div>')
+        parts.append(table_html(dead["header"], dead["rows"], cls="t dead", cell=cell))
+        parts.append(render_md(tail))
+
+    parts.append(
+        '<div class="tools"><input id="q" type="search" placeholder="파일명·심볼 필터 (예: ladder, effect_store, payoff)" '
+        'autocomplete="off" spellcheck="false"><span id="qn" class="k2"></span></div>'
+    )
+
+    order = ["16-1", "16-2", "16-3", "16-4", "16-5", "16-6", "16-7", "16-8", "16-9", "16-10", "16-11", "16-12"]
+    for key in order:
+        pack = CODE_MAP.get(key)
+        if not pack:
+            parts.append(parse_fail("§%s 패키지 표" % key, "STRATEGY.md §%s" % key, "해당 패키지의 모듈 표를 적는다."))
+            continue
+        rows, header = pack["rows"], pack["header"]
+        items += len(rows)
+        dead_n = dead_count(rows, header)
+
+        def cell(r_i, c_i, text, name):
+            if name == "상태":
+                return status_dot(text.replace("*", "")) + md_inline(text)
+            return md_inline(text)
+
+        declared = pack.get("declared", 0)
+        rows_label = "표 %d행" % len(rows) + (" · §16 선언 %d" % declared if declared and declared != len(rows) else "")
+        parts.append(
+            '<details class="pkg"><summary><b>%s</b> <span class="k2">%s · %s · 데드/테스트전용 후보 %d</span>%s</summary>%s</details>'
+            % (
+                esc(pack["pkg"] or pack["title"].split("—")[0].strip()),
+                esc(pack["canon"] or ""),
+                esc(rows_label),
+                dead_n,
+                dot("no") if dead_n else dot("ok"),
+                table_html(header, rows, cls="t cm", cell=cell),
+            )
+        )
+
+    unknown = CODE_MAP.get("16-14")
+    if unknown:
+        parts.append(
+            '<details class="blk"><summary>미확인 영역 (§16-14)</summary>%s</details>'
+            % render_md(re.sub(r"^### §16-14\..*$", "", unknown["body"], count=1, flags=re.M))
+        )
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 절 8
+
+_HASH = re.compile(r"`([0-9a-f]{7,10})`")
+GIT_FILE_CAP = 15
+
+
+def git_commit(hash_: str):
+    proc = subprocess.run(
+        ["git", "-C", str(ROOT), "log", "-1", "--format=%s", "--stat", hash_],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    lines = proc.stdout.rstrip("\n").split("\n")
+    subject = lines[0]
+    body = [l for l in lines[1:] if l.strip()]
+    summary = ""
+    if body and "changed" in body[-1]:
+        summary = body[-1].strip()
+        body = body[:-1]
+    files = []
+    for line in body:
+        parts = line.rsplit("|", 1)
+        if len(parts) == 2:
+            count = parts[1].strip().split()
+            files.append("%s  %s" % (parts[0].strip(), count[0] if count else ""))
+        else:
+            files.append(line.strip())
+    return {"subject": subject, "summary": summary, "files": files[:GIT_FILE_CAP], "more": max(0, len(files) - GIT_FILE_CAP)}
+
+
+def section_done():
+    items = 0
+    git_calls = 0
+    parts = ['<section id="s8"><div class="eyebrow">절 8</div><h2>완성된 사항 — 뭘 왜 그렇게 만들었나</h2>']
+    if not CHANGELOG:
+        parts.append(missing_block("CHANGELOG.md", "CHANGELOG.md", "닫힌 항목을 한 줄씩 적는다 (증가만)."))
+        parts.append("</section>")
+        return "".join(parts), items, git_calls
+
+    parts.append(
+        '<p class="k2">인용 커밋 = 줄 안의 <b>첫</b> 해시 1개. 펼치면 <code>git log -1 --format=%s --stat &lt;hash&gt;</code> '
+        "결과(제목 + 변경 파일 최대 %d개)를 보여준다 — 생성 시 1회 조회.</p>" % ("%s", GIT_FILE_CAP)
+    )
+    current = None
+    for line in CHANGELOG.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if current is not None:
+                parts.append("</div>")
+            parts.append('<div class="eyebrow mt24">%s</div><div class="log">' % md_inline(stripped[3:]))
+            current = True
+            continue
+        if not stripped.startswith("- "):
+            continue
+        if current is None:
+            parts.append('<div class="log">')
+            current = True
+        text = stripped[2:]
+        items += 1
+        m = _HASH.search(text)
+        if not m:
+            parts.append('<div class="lg"><div class="lh">%s</div><div class="k2">커밋 인용 없음</div></div>' % md_inline(text))
+            continue
+        git_calls += 1
+        info = git_commit(m.group(1))
+        if not info:
+            parts.append(
+                '<div class="lg"><div class="lh">%s</div><div class="k2">커밋 <code>%s</code> 조회 실패 — 이 저장소에 없음</div></div>'
+                % (md_inline(text), esc(m.group(1)))
+            )
+            continue
+        detail = ['<div class="gs">%s</div>' % md_inline(info["subject"])]
+        if info["summary"]:
+            detail.append('<div class="k2">%s</div>' % md_inline(info["summary"]))
+        if info["files"]:
+            detail.append("<pre>%s</pre>" % esc("\n".join(info["files"])))
+        if info["more"]:
+            detail.append(
+                '<div class="k2">… 외 %d개 파일 — 전량 = <code>git log -1 --stat %s</code></div>'
+                % (info["more"], esc(m.group(1)))
+            )
+        parts.append(
+            '<details class="lg"><summary><span class="lh">%s</span></summary>%s</details>'
+            % (md_inline(text), "".join(detail))
+        )
+    if current is not None:
+        parts.append("</div>")
+    parts.append("</section>")
+    return "".join(parts), items, git_calls
+
+
+# ---------------------------------------------------------------- 절 9
+
+
+def section_sources():
+    items = 0
+    parts = ['<section id="s9"><div class="eyebrow">절 9</div><h2>근거 · 출처 — 어디서 왔나</h2>']
+    if not RESEARCH:
+        parts.append(missing_block("docs/research/README.md", "docs/research/README.md", "조사·설계 원문 색인을 만든다."))
+    else:
+        body = re.sub(r"^---\n.*?\n---\n", "", RESEARCH, count=1, flags=re.S)
+        tables = parse_tables(body)
+        items += sum(len(t[1]) for t in tables)
+        parts.append('<details class="blk" open><summary>docs/research 색인 (원문 = <code>docs/research/README.md</code>)</summary>%s</details>' % render_md(body, h_level=4))
+
+    chunk = strategy_chunk(r"^## §17\. ", None)
+    if not chunk:
+        parts.append(parse_fail("STRATEGY.md §17 출처", "STRATEGY.md §17", "출처 10건(S1~S10)과 사용 방식을 §17 에 적는다."))
+    else:
+        items += len(re.findall(r"^#### S\d+ · ", chunk, re.M))
+        parts.append('<details class="blk"><summary>STRATEGY §17 출처·근거 범위 (O1 · 사용 방식 · S1~S10)</summary>%s</details>' % render_md(re.sub(r"^## §17\..*$", "", chunk, count=1, flags=re.M)))
+    parts.append(
+        '<p class="k2">이 화면은 <code>scripts/viz/build_cryptoplan.py</code> 가 <code>STRATEGY.md</code> · <code>PLAN.md</code> · '
+        "<code>aibrain/state/STATUS.md</code> · <code>CHANGELOG.md</code> · <code>docs/research/README.md</code> 다섯 파일과 "
+        "<code>git log</code> 만 읽어 생성한다. 손으로 고치지 않는다 — 내용을 바꾸려면 원본 파일을 고치고 다시 생성한다.</p>"
+    )
+    parts.append("</section>")
+    return "".join(parts), items
+
+
+# ---------------------------------------------------------------- 셸
+
+CSS = """
+:root{--bg:#111111;--s1:#161616;--s2:#1a1a1a;--s3:#242424;--bd:#2a2a2a;
+--t1:#e0e0e0;--t2:#a1a1a1;--t3:#8c8c8c;--ok:#22c55e;--no:#ef4444;--mid:#8c8c8c}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--t1);font:400 13px/1.5 -apple-system,"Segoe UI Variable",system-ui,"Malgun Gothic","Apple SD Gothic Neo",sans-serif}
+[hidden]{display:none!important}
+.wrap{max-width:1280px;margin:0 auto;padding:16px}
+h1{font-size:22px;font-weight:700;margin:0 0 8px;letter-spacing:0}
+h2{font-size:17px;font-weight:600;margin:0 0 16px;color:var(--t1)}
+h3{font-size:14px;font-weight:600;margin:0 0 8px}
+h4,h5{font-size:12px;font-weight:600;margin:16px 0 8px;color:var(--t2)}
+p{margin:0 0 8px;color:var(--t2)}
+a{color:var(--t1);text-decoration:none;border-bottom:1px solid var(--bd)}
+a:hover,a:focus-visible{color:var(--t1);border-bottom-color:var(--t3)}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:var(--t1);background:var(--s3);border-radius:4px;padding:0 4px}
+b{font-weight:600;color:var(--t1)}
+pre{margin:8px 0;padding:8px;background:var(--s1);border:1px solid var(--bd);border-radius:6px;overflow-x:auto;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.5;color:var(--t2);white-space:pre}
+blockquote{margin:0 0 16px;padding:8px 0 8px 12px;border-left:1px solid var(--bd);color:var(--t1);font-size:14px;line-height:1.6}
+ul{margin:0 0 8px;padding-left:18px;color:var(--t2)}
+li{margin:0 0 4px}
+.eyebrow{font-size:11px;font-weight:600;color:var(--t3);margin:0 0 8px}
+.mt24{margin-top:24px}
+.k2{color:var(--t3);font-size:11.5px}
+header.top{border-bottom:1px solid var(--bd);background:var(--s2);position:sticky;top:0;z-index:5}
+header.top .wrap{padding:8px 16px}
+nav{display:flex;gap:8px;overflow-x:auto;padding-top:8px;-webkit-overflow-scrolling:touch}
+nav a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
+nav button{flex:0 0 auto;font:inherit;font-size:11.5px;color:var(--t2);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;cursor:pointer}
+section{padding:24px 0;border-top:1px solid var(--bd)}
+section:first-of-type{border-top:0}
+.kpi{display:flex;flex-wrap:wrap;gap:16px;align-items:center;background:var(--s2);border:1px solid var(--bd);border-radius:7px;padding:16px}
+.kpi-val{font-size:26px;font-weight:700;line-height:1.1;color:var(--t1)}
+.bar{flex:1 1 220px;height:6px;border-radius:3px;background:var(--s3);overflow:hidden}
+.bar span{display:block;height:6px;background:var(--ok)}
+ul.cursor{list-style:none;padding:0}
+ul.cursor li{padding:8px 0;border-bottom:1px solid var(--bd);color:var(--t2);line-height:1.6}
+ul.ladder{list-style:none;padding:0}
+ul.ladder li{padding:4px 0;color:var(--t2)}
+.sc{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 8px}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th{text-align:left;font-weight:600;font-size:11px;color:var(--t3);padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--bd);color:var(--t2);vertical-align:top;line-height:1.45}
+td:first-child{color:var(--t1)}
+table.cm td:nth-child(2){text-align:right;white-space:nowrap}
+table.lane td,table.ct td{min-width:0}
+.d{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--mid)}
+.d.ok{background:var(--ok)}
+.d.no{background:var(--no)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:11.5px;color:var(--t3);margin:8px 0}
+.ln{display:inline-block;width:16px;height:2px;margin-right:6px;vertical-align:4px;background:#5a5a5a}
+.ln.r{background:var(--no)}
+.ln.o{background:var(--ok)}
+svg.dg{display:block;width:100%;min-width:900px;height:auto}
+svg.dg text{font-family:inherit}
+svg .nt{font-size:12px;font-weight:600;fill:#e0e0e0}
+svg .nc{font-size:10.5px;fill:#a1a1a1}
+svg .nm{font-size:10px;fill:#8c8c8c}
+svg .ni{font-size:10px;fill:#a1a1a1}
+svg .nb{font-size:11.5px;font-weight:500;fill:#a1a1a1}
+details{border:1px solid var(--bd);border-radius:6px;background:var(--s2);margin:0 0 8px}
+details>summary{padding:8px 10px;cursor:pointer;font-size:12px;font-weight:500;color:var(--t1);list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary::before{content:"+";display:inline-block;width:12px;color:var(--t3);font-weight:400}
+details[open]>summary::before{content:"\\2212"}
+details.blk>*:not(summary),details.pkg>*:not(summary){padding:0 10px 10px}
+details.pkg>.sc,details.blk>.sc{padding:0 10px 10px}
+.pb{margin:0 0 24px;padding:16px;background:var(--s2);border:1px solid var(--bd);border-radius:7px}
+.pbid{display:inline-block;background:var(--s3);border-radius:6px;padding:1px 6px;margin-right:8px;font-size:12px;color:var(--t2)}
+.hyp{color:var(--t1);margin-bottom:16px}
+.chain{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.chain>details{flex:0 1 auto;margin:0;background:var(--s3)}
+.chain>details[open]{flex:1 0 100%}
+.chain>details>summary{padding:6px 10px;font-size:11.5px}
+.chain>details>summary::before{content:""}
+.chain .n{display:inline-block;min-width:14px;color:var(--t3)}
+.chain .ar{font-style:normal;color:var(--t3);margin-left:8px}
+.kv{display:grid;grid-template-columns:112px minmax(0,1fr);gap:4px 8px;padding:8px 10px 10px;border-top:1px solid var(--bd);font-size:11.5px;min-width:0}
+.kv .k{color:var(--t3);min-width:0;overflow-wrap:anywhere}
+.kv .v{color:var(--t2);min-width:0;overflow-wrap:anywhere}
+.chain>details{min-width:0;max-width:100%}
+code,a{overflow-wrap:anywhere;word-break:break-word}
+p,li,summary,.hyp,.gs{min-width:0;overflow-wrap:anywhere}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0 8px}
+#q{flex:1 1 240px;min-width:0;font:inherit;font-size:12px;color:var(--t1);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:6px 8px}
+#q::placeholder{color:var(--t3)}
+.log{margin:0 0 8px}
+.lg{margin:0 0 4px}
+div.lg{padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--s2)}
+.lh{color:var(--t2)}
+.gs{color:var(--t1);padding:8px 10px 0;line-height:1.6}
+.empty{border:1px solid var(--bd);border-radius:6px;background:var(--s1);padding:16px;margin:0 0 16px}
+.empty b{color:var(--t1)}
+footer{border-top:1px solid var(--bd);padding:16px 0;color:var(--t3);font-size:11.5px}
+@media (max-width:620px){
+.kv{grid-template-columns:minmax(0,1fr)}
+.wrap{padding:12px}
+h1{font-size:20px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+"""
+
+JS = """
+(function(){
+var q=document.getElementById('q'),qn=document.getElementById('qn');
+if(q){
+var packs=[].slice.call(document.querySelectorAll('#s7 details.pkg'));
+var sets=packs.map(function(p){return {el:p,rows:[].slice.call(p.querySelectorAll('table.cm tbody tr'))};});
+var run=function(){
+  var v=q.value.trim().toLowerCase(),hit=0;
+  sets.forEach(function(s){
+    var n=0;
+    s.rows.forEach(function(tr){
+      var ok=!v||tr.textContent.toLowerCase().indexOf(v)>=0;
+      tr.hidden=!ok; if(ok)n++;
+    });
+    hit+=n;
+    s.el.hidden=!!v&&n===0;
+    if(v)s.el.open=n>0;
+  });
+  qn.textContent=v?(hit+'행 일치'):'';
+};
+q.addEventListener('input',run);
+}
+var x=document.getElementById('xall');
+if(x){x.addEventListener('click',function(){
+  var open=x.getAttribute('data-o')!=='1';
+  [].forEach.call(document.querySelectorAll('details'),function(d){d.open=open;});
+  x.setAttribute('data-o',open?'1':'0');
+  x.textContent=open?'전체 접기':'전체 펼치기';
+});}
+})();
+"""
+
+
+def build() -> tuple[str, list[tuple[str, int, int]], int]:
+    sections = []
+    s1, n1 = section_now()
+    s2, n2 = section_goal()
+    s3, n3 = section_pipeline()
+    s4, n4 = section_families()
+    s5, n5 = section_plan()
+    s6, n6 = section_counters()
+    s7, n7 = section_codemap()
+    s8, n8, git_calls = section_done()
+    s9, n9 = section_sources()
+    sections = [
+        ("1 지금", s1, n1),
+        ("2 완성 목표", s2, n2),
+        ("3 다이어그램 A 파이프라인", s3, n3),
+        ("4 다이어그램 B 전략 묶음", s4, n4),
+        ("5 세부 계획", s5, n5),
+        ("6 반례 28", s6, n6),
+        ("7 코드 지도", s7, n7),
+        ("8 완성된 사항", s8, n8),
+        ("9 근거·출처", s9, n9),
+    ]
+    nav = "".join(
+        '<a href="#s%d">%s</a>' % (i + 1, esc(name))
+        for i, (name, _html, _n) in enumerate(sections)
+    )
+    body = "".join(html_part for _name, html_part, _n in sections)
+    doc = (
+        "<!doctype html>\n<html lang=\"ko\"><head><meta charset=\"utf-8\">"
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>코인 자동매매 (CRYPTO_PROJECT) 계획</title>"
+        "<style>%s</style></head><body>"
+        '<header class="top"><div class="wrap"><h1>코인 자동매매 (CRYPTO_PROJECT) 계획</h1>'
+        '<div class="k2">목표 정본 STRATEGY.md · 계획 PLAN.md · 커서 STATUS.md · 완료 CHANGELOG.md · 근거 docs/research — '
+        "이 화면은 그 다섯 파일에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div>"
+        '<nav>%s<button id="xall" type="button" data-o="0">전체 펼치기</button></nav></div></header>'
+        '<main class="wrap">%s</main>'
+        '<footer class="wrap">재생성 = <code>python scripts/viz/build_cryptoplan.py</code> · '
+        "외부 요청 0 (스크립트·폰트·이미지 전부 인라인) · 손으로 고치지 않는다</footer>"
+        "<script>%s</script></body></html>"
+    ) % (CSS, nav, body, JS)
+    stats = [(name, n, len(html_part)) for name, html_part, n in sections]
+    return doc, stats, git_calls
+
+
+def main() -> int:
+    doc, stats, git_calls = build()
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(doc, encoding="utf-8", newline="\n")
+    total = len(doc)
+    print("생성: %s" % OUT.as_posix())
+    print("git log 조회: %d회 (CHANGELOG 인용 해시, 생성 시 1회)" % git_calls)
+    print("%-28s %8s %10s" % ("절", "항목", "문자수"))
+    for name, items, size in stats:
+        print("%-28s %8d %10s" % (name, items, "{:,}".format(size)))
+    chrome = total - sum(s for _n, _i, s in stats)
+    print("%-28s %8s %10s" % ("(셸·CSS·JS·nav)", "-", "{:,}".format(chrome)))
+    print("총 문자수 %s (목표 %s)" % ("{:,}".format(total), "{:,}".format(CHAR_BUDGET)))
+    if total > CHAR_BUDGET:
+        print("초과 %s자 — 절별 내역은 위 표. 내용을 지우지 않고 그대로 둔다 (PLAN §3 OWN-B 판단 대상)." % "{:,}".format(total - CHAR_BUDGET))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

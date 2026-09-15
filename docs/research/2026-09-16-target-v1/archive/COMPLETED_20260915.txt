@@ -1,0 +1,502 @@
+완료
+42건
+완료 42건 중
+20건
+이 정답지의 갈래에 연결됩니다 — 커밋이 바꾼 파일을 코드 지도에 통과시켜 기계적으로 이었습니다. 각 줄은 무엇을 왜 그렇게 만들었는지를 그때 커밋 원문으로 펼칩니다.
+날짜
+무엇을 · 어떻게 · 정답지 어느 갈래
+2026-09-15
+**계획 3파일 신설**: `PLAN.md`·`aibrain/state/STATUS.md`·`CHANGELOG.md` + 계획 화면 `docs/cryptoplan.html`. 설계 6세대 현행 판정 확정
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-14
+D3 데스크 요청 경로 무계산화 — 백그라운드 리프레셔가 심볼별 스냅샷 발행, 핸들러는 캐시만 읽음 (`7a33409b`)
+D3: desk request path never computes — one background refresher publishes observe(core/deep/ai)·context·status snapshots per symbol in sequence; handlers only read the cache (+cache_age_s) or answer warming:true immediat
+브리핑
+dashboard/crypto_reader.py
+pipeline/results/session_20260913_upgrade_bundle/research/D3_report.md
+scripts/ops/crypto_desk.py
+scripts/ops/desk/opportunity.js
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+2026-09-14
+D2 데스크 첫 화면 단일 cutoff 번들 45s TTL — source-definition 질의 2.11s → 0.00s (`028869ff`)
+D2: desk first screen — observe analysis panels share one cutoff bundle with a 45 s server TTL (cache_age_s exposed; the per-request cutoff had defeated the 60 s read-model TTLs), ?sections=core|deep split (core paints f
+학습·리플레이
+브리핑
+00_auto_trade/src/auto_trade/research/learn/scan_disposition.py
+pipeline/results/session_20260913_upgrade_bundle/research/D2_report.md
+scripts/ops/crypto_desk.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+2026-09-14
+I4 campaign-flat 패스를 settled-input digest 로 래치 — 틱당 연결 19→1, 중앙값 582ms → 25ms (`4a51a683`)
+I4: campaign-flat pass latched on a settled-input digest — sealed lifecycle history is no longer re-observed every tick (flat_observation_key over the append-only relations + current projections; None = unsettled → pass
+런타임·구동
+원장·저장
+00_auto_trade/src/auto_trade/app/manage_execution.py
+00_auto_trade/src/auto_trade/storage/trade_campaign_ledger.py
+pipeline/results/session_20260913_upgrade_bundle/research/I4_report.md
+tests/auto_trade/app/test_manage_campaign_execution.py
+2026-09-14
+I3 리플레이 데이터셋(2021~)에서 라이브 캔들 저장소 시드 (`2a2a0ee4`) · I2 캔들 창 캐시 (`5cba98ed`)
+I3: seed script for the live candle store from the replay datasets (scripts/ops/seed_candle_history_from_datasets.py — dry-run by default, --apply writes; per-TF since = retention + horizon from policy; manifest/SHA veri
+I2: candle window cache — closed bars are immutable, so the store keeps a per-(symbol, tf) accumulated tail in process and each tick SELECTs only bars newer than the last cached open (read_candle_window split into _read_
+런타임·구동
+원장·저장
+pipeline/results/session_20260913_upgrade_bundle/research/I3_report.md
+pipeline/results/session_20260913_upgrade_bundle/research/R2_brief.md
+scripts/ops/seed_candle_history_from_datasets.py
+tests/auto_trade/storage/test_candle_history.py
+00_auto_trade/src/auto_trade/storage/candle_history.py
+pipeline/results/session_20260913_upgrade_bundle/research/I2_report.md
+pipeline/results/session_20260913_upgrade_bundle/research/I3_brief.md
+tests/auto_trade/storage/test_candle_history.py
+2026-09-14
+I1 관리 레인 틱 비용 — 관측 패널 마크 재사용 92.9 → 5.6ms, source 읽기 31.3 → 5.9ms
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-14
+**RF1 도메인 이름 패키지 재배치** — `observe→market_data`·`levels→structure`·`scenario→setup`·`execute→execution`·`manage→position`·`learn|replay→research`·`infra→storage`·`strategy+weapons→strategies/<family>`. 수집 10,544 테스트 0 오류, shim 12쌍 identity PASS (`ddef4acd`)
+RF1: domain-named package layout — observe→market_data · levels→structure · scenario→setup · execute→execution · manage→position · learn/replay→research/{learn,replay} · infra→storage · strategy+weapons→strategies/<famil
+런타임·구동
+.claude/rules/review_stack.md
+.claude/workflows/deep-review.js
+00_auto_trade/01_observe/README.md
+00_auto_trade/02_levels/README.md
+00_auto_trade/03_strategy/README.md
+00_auto_trade/04_scenario/README.md
+00_auto_trade/07_execute/README.md
+00_auto_trade/08_manage/README.md
+00_auto_trade/09_learn/README.md
+00_auto_trade/10_infra/README.md
+00_auto_trade/src/auto_trade/_legacy_paths.py
+00_auto_trade/src/auto_trade/app/__main__.py
+2026-09-14
+RF0 사람이 읽는 코드 지도 — `ARCHITECTURE.md` + 층별 `README.md` + 역방향 import tripwire (`af139dad`)
+RF0: human-readable codebase rules and map — ARCHITECTURE.md (one-page flow with the real contract classes), per-layer README.md for the R1 layout (market_data / structure / strategies / setup / entry / risk / execution
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+.claude/hooks/posttooluse_pycheck.py
+00_auto_trade/src/auto_trade/app/README.md
+00_auto_trade/src/auto_trade/entry/README.md
+00_auto_trade/src/auto_trade/execution/README.md
+00_auto_trade/src/auto_trade/market_data/README.md
+00_auto_trade/src/auto_trade/position/README.md
+00_auto_trade/src/auto_trade/research/README.md
+00_auto_trade/src/auto_trade/risk/README.md
+00_auto_trade/src/auto_trade/setup/README.md
+00_auto_trade/src/auto_trade/storage/README.md
+00_auto_trade/src/auto_trade/strategies/README.md
+00_auto_trade/src/auto_trade/structure/README.md
+2026-09-14
+S1′/S1x 시나리오 정합 포지션 관리(목표 도달 시 선언된 TP 실현·선언 R 기준 BE) (`4f39dc6a`·`95eb6ca6`)
+S1′: scenario-fitted position management policy — target reached realizes the planned TP (TargetSpec.exit_frac, no conviction override to TIGHTEN), pre-target P3 partials only with invalidation/reversal evidence, break-e
+S1x: A9 review fixes — (1) read_charter_spec restores tp1_target / breakeven_min_r / runner_policy / second_entry from the stored candidate (pre-S1′ rows keep defaults) (2) SECONDARY ADD obeys second_entry=NONE (second_e
+리스크
+00_auto_trade/src/auto_trade/manage/adds.py
+00_auto_trade/src/auto_trade/manage/charter.py
+00_auto_trade/src/auto_trade/manage/payoff.py
+00_auto_trade/src/auto_trade/manage/priority.py
+00_auto_trade/src/auto_trade/manage/service.py
+00_auto_trade/src/auto_trade/manage/soft_facts.py
+00_auto_trade/src/auto_trade/scenario/models.py
+pipeline/results/session_20260913_upgrade_bundle/research/S1_report.md
+pipeline/results/session_20260913_upgrade_bundle/research/S1p_report.md
+pipeline/results/session_20260913_upgrade_bundle/research/S2_brief.md
+tests/auto_trade/manage/test_adds.py
+tests/auto_trade/manage/test_payoff.py
+00_auto_trade/src/auto_trade/infra/scenario_store.py
+00_auto_trade/src/auto_trade/manage/priority.py
+00_auto_trade/src/auto_trade/manage/secondary.py
+00_auto_trade/src/auto_trade/manage/service.py
+00_auto_trade/src/auto_trade/risk/economic_geometry.py
+pipeline/results/session_20260913_upgrade_bundle/research/S1x_brief.md
+pipeline/results/session_20260913_upgrade_bundle/research/S1x_report.md
+tests/auto_trade/infra/test_scenario_store.py
+tests/auto_trade/manage/test_priority_models.py
+tests/auto_trade/manage/test_secondary_fires_end_to_end.py
+tests/auto_trade/manage/test_service_soft.py
+tests/auto_trade/risk/test_engine.py
+2026-09-14
+S2′/S2b/S2c 전 blueprint 2차 진입 정책 선언 + LadderPolicy(왕복 비용 미상환 rung 강등) (`82697e2c`·`f449ab19`·`2cc174ba`)
+S2′: every blueprint declares its second-entry policy (BOTH: A/A5/A6/L3 · PYRAMID_ADD: B · NONE: S/L1/RF3/BM2 and the passive roster per thesis); NONE candidates may not emit an ADD leg (fail-closed at assert_declared_em
+S2b: charter round-trip test locks breakeven_min_r / tp1_target / runner_policy persistence (already stored — verified); rung fee-floor verdict recorded: default ladder rung sits under the round-trip cost floor on ~0.3%
+S2c: LadderPolicy — the planned 2nd-entry rung must repay the round-trip cost (same formula as the 06 add gate) or is re-placed deeper within boundary_margin, else honestly demoted to a single leg; injected from bootstra
+진입
+리스크
+런타임·구동
+00_auto_trade/src/auto_trade/entry/idempotency.py
+00_auto_trade/src/auto_trade/entry/models.py
+00_auto_trade/src/auto_trade/infra/scenario_store.py
+00_auto_trade/src/auto_trade/risk/economic_geometry.py
+00_auto_trade/src/auto_trade/risk/engine.py
+00_auto_trade/src/auto_trade/scenario/blueprint.py
+00_auto_trade/src/auto_trade/scenario/geometry_primitives/ladder.py
+00_auto_trade/src/auto_trade/scenario/models.py
+00_auto_trade/src/auto_trade/weapons/A5_htf_day_pullback/blueprint.py
+00_auto_trade/src/auto_trade/weapons/A6_breakdown_short_swing/blueprint.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/blueprint.py
+00_auto_trade/src/auto_trade/weapons/BM1_momentum_burst_scalp/blueprint.py
+pipeline/results/session_20260913_upgrade_bundle/research/S2b_brief.md
+pipeline/results/session_20260913_upgrade_bundle/research/S2b_report.md
+tests/auto_trade/scenario/test_materializer.py
+2026-09-14
+S3 manage 기권 사유(`no_stop_candidate:*`·`add_lane_deferred_*`)를 결정 저널에 영속 (`2432a57d`)
+S3: manage abstain reasons (no_stop_candidate:* / add_lane_deferred_42i*) persisted on ManageDecisionRecord.abstain_reasons in the durable decision journal (empty value serializes byte-identically — existing digests unch
+런타임·구동
+브리핑
+00_auto_trade/src/auto_trade/app/manage_execution.py
+00_auto_trade/src/auto_trade/manage/journal.py
+dashboard/trade_journal.py
+pipeline/results/session_20260913_upgrade_bundle/research/S2_brief.md
+pipeline/results/session_20260913_upgrade_bundle/research/S3_report.md
+tests/auto_trade/infra/test_decision_journal.py
+2026-09-14
+F1 전략 패밀리 메타데이터 19 manifest (`d92a2cab`·`7e523049`)
+F1: strategy family metadata (family_id / variant_id / evidence_role / execution_profile / location_type / trigger_type / legacy_strategy_id) on StrategySpec + 19 manifests; roster contract test — zero behaviour change
+F1 fix-up: UNCLASSIFIED defaults on StrategySpec family metadata for synthetic test specs (execution_profile derives from style, legacy_strategy_id from strategy_id); roster test rejects UNCLASSIFIED on the deployed 19 —
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+00_auto_trade/src/auto_trade/strategy/spec.py
+00_auto_trade/src/auto_trade/weapons/A5_htf_day_pullback/manifest.py
+00_auto_trade/src/auto_trade/weapons/A6_breakdown_short_swing/manifest.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/manifest.py
+00_auto_trade/src/auto_trade/weapons/BM1_momentum_burst_scalp/manifest.py
+00_auto_trade/src/auto_trade/weapons/BM2_vol_contraction_scalp/manifest.py
+00_auto_trade/src/auto_trade/weapons/BM3_day5m_transition_day/manifest.py
+00_auto_trade/src/auto_trade/weapons/B_breakout_day/manifest.py
+00_auto_trade/src/auto_trade/weapons/C1_topping_reversal_swing/manifest.py
+00_auto_trade/src/auto_trade/weapons/C2_bear_continuation_swing/manifest.py
+00_auto_trade/src/auto_trade/weapons/L1_fvg_reclaim_day/manifest.py
+00_auto_trade/src/auto_trade/weapons/L2_naked_poc_magnet_scalp/manifest.py
+00_auto_trade/src/auto_trade/strategy/spec.py
+tests/auto_trade/strategy/test_passive_observe_roster.py
+2026-09-14
+U3e 전제 재검증 durable floor · PREPARED/TTL 복구 사유 보존 · 구조 축이 대기 진입 취소 (`bdc6fa5c`)
+U3e (cumulative U3d+U3e): premise re-validation — durable floor max(cache,durable), fallback/PREPARED/TTL recovery keeps the premise reason, typed reason table, batched per-tick refresh, clock-retreat log, structure axis
+런타임·구동
+진입
+리스크
+브리핑
+00_auto_trade/src/auto_trade/app/bootstrap.py
+00_auto_trade/src/auto_trade/app/entry_execution.py
+00_auto_trade/src/auto_trade/app/manage_execution.py
+00_auto_trade/src/auto_trade/app/opportunity_gate.py
+00_auto_trade/src/auto_trade/entry/idempotency.py
+00_auto_trade/src/auto_trade/entry/models.py
+00_auto_trade/src/auto_trade/entry/premise.py
+00_auto_trade/src/auto_trade/entry/watcher.py
+00_auto_trade/src/auto_trade/infra/effect_store.py
+00_auto_trade/src/auto_trade/infra/scenario_store.py
+00_auto_trade/src/auto_trade/risk/joint_allocation.py
+dashboard/crypto_reader.py
+2026-09-14
+**U13 구조 스탑 단일 관문**(backing 구조 너머 +0.25 ATR · 0.5 ATR 바닥 · 도달 한계 K=3.0) + U12b 구조-위치 재작업 + **U15 포지션 관리 수리**(give-back 18건 원인 = 보호 하한·유령 ADD rung, BE 도달 2→9/18) (`de48b6b4`·`3697de2f`·`54f74707`)
+U13 + U12b + U15: structural stop gate, structure-location rework, position-management repair (owner: apply now, test once)
+U13/U12b/U15 landing fix-up: merge imports (LegRole/Tuple), reach guard K=3.0 flat, room floor m=0.0, A_pullback ACTIVE
+Landing fix: structural_stop._book_edge uses U12b's structure_ahead(targets=, require_held_at_zero=False); repair four merged test fixtures
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+00_auto_trade/src/auto_trade/levels/book.py
+00_auto_trade/src/auto_trade/levels/models.py
+00_auto_trade/src/auto_trade/levels/query.py
+00_auto_trade/src/auto_trade/levels/swing.py
+00_auto_trade/src/auto_trade/manage/charter.py
+00_auto_trade/src/auto_trade/manage/payoff.py
+00_auto_trade/src/auto_trade/manage/service.py
+00_auto_trade/src/auto_trade/scenario/geometry_primitives/structural_stop.py
+00_auto_trade/src/auto_trade/scenario/materializer.py
+00_auto_trade/src/auto_trade/scenario/structure_location.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/blueprint.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/detectors.py
+00_auto_trade/src/auto_trade/scenario/geometry_primitives/structural_stop.py
+00_auto_trade/src/auto_trade/scenario/structure_location.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/manifest.py
+2026-09-14
+HF11b 레인 안전 `source_availability` 쓰기 + U14 근거리 레벨·`structure_conflict` 데스크 배선 (`e4042eeb`)
+HF11b + U14: lane-safe source_availability writes (per-write budgets, catalog state lock, chunked retention, reseal sweep, split counters); near levels + structure_conflict reasons wired to the observation ledger and the
+런타임·구동
+브리핑
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/app/source_catalog.py
+00_auto_trade/src/auto_trade/infra/source_availability.py
+00_auto_trade/src/auto_trade/levels/models.py
+dashboard/crypto_reader.py
+scripts/ops/crypto_desk.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+tests/auto_trade/app/test_scan_observation_snapshot.py
+tests/auto_trade/infra/test_source_raw_retention.py
+tests/desk_chart_harness.mjs
+tests/test_crypto_dashboard_app.py
+2026-09-14
+T1 트레이더 진단 80건 부검 — 스탑 폭·추격·give-back·비용 (`research/T1_trader_diagnosis_20260914.md`)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-13
+U12 19무기 × 6항목 감사 + 근거리 다중-터치 레벨 + `structure_location` 단일 게이트 (대표님 SOL 추격숏 지시) (`ff2dc023`)
+U12: entry location x structure gate (near-term multi-touch levels, structure_location single gate, per-weapon location_rule, S/A near-level long setup)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+00_auto_trade/src/auto_trade/levels/book.py
+00_auto_trade/src/auto_trade/levels/models.py
+00_auto_trade/src/auto_trade/levels/query.py
+00_auto_trade/src/auto_trade/levels/swing.py
+00_auto_trade/src/auto_trade/scenario/blueprint.py
+00_auto_trade/src/auto_trade/scenario/geometry_primitives/opinion_anchor.py
+00_auto_trade/src/auto_trade/scenario/materializer.py
+00_auto_trade/src/auto_trade/scenario/structure_location.py
+00_auto_trade/src/auto_trade/weapons/A5_htf_day_pullback/blueprint.py
+00_auto_trade/src/auto_trade/weapons/A6_breakdown_short_swing/blueprint.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/blueprint.py
+00_auto_trade/src/auto_trade/weapons/A_pullback_swing/detectors.py
+2026-09-13
+U10 raw 응답 보존 영수증 + 데스크 read model 상한(콜드 110.8s 전체 스캔 제거, observe payload 4.0 → 0.34MB) (`cd00521a`)
+U10: raw-payload retention with receipts, estimate grid summary series, Desk read-model bounds, non-blocking status, read-only estimate adapter, snapshot write busy/retry with lost-row counter, macro relation frame cache
+런타임·구동
+브리핑
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/infra/config.py
+00_auto_trade/src/auto_trade/infra/liquidation_estimates.py
+00_auto_trade/src/auto_trade/infra/macro_observations.py
+00_auto_trade/src/auto_trade/infra/observation_snapshots.py
+00_auto_trade/src/auto_trade/infra/source_availability.py
+00_auto_trade/src/auto_trade/observe/macro_collector.py
+00_auto_trade/src/auto_trade/observe/macro_relation.py
+config/runtime_tuning.example.json
+scripts/ops/crypto_desk.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+2026-09-13
+U5/U5b/U5c 추정 청산 분포 v1(ESTIMATE identity · 봉인 후 사후평가) + 결함 8건 수리 (`120775de`·`856c75d0`)
+U5: assumption-conditional estimated liquidation distribution (ESTIMATE identity), sealed post-hoc evaluation against forceOrder prints, Desk heatmap panel
+U5c: chronological consumption, scoring on the remaining distribution, append-only PIT failure receipts, budget-before-evaluate with oldest-obligation ordering (astra A6b #2/#3/#4/#8)
+런타임·구동
+브리핑
+00_auto_trade/src/auto_trade/app/bootstrap.py
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/infra/liquidation_estimates.py
+00_auto_trade/src/auto_trade/observe/liquidation_estimate.py
+00_auto_trade/src/auto_trade/observe/models.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+tests/auto_trade/app/test_scan_liquidation_estimate.py
+tests/auto_trade/infra/test_liquidation_estimates.py
+tests/auto_trade/observe/test_liquidation_estimate.py
+tests/desk_liquidation_estimate_harness.cjs
+tests/test_crypto_desk.py
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/infra/liquidation_estimates.py
+00_auto_trade/src/auto_trade/observe/liquidation_estimate.py
+scripts/ops/desk_data.py
+tests/auto_trade/app/test_scan_liquidation_estimate.py
+tests/auto_trade/infra/test_liquidation_estimates.py
+tests/auto_trade/observe/test_liquidation_estimate.py
+2026-09-13
+**U9-a/b1/b2/c TF 시간지평 정책 SSOT + 캔들 이력 저장소** — 재기동 후 6분 내 전 TF 백필(1m 3,032·15m 3,030봉), 무기 lookback 초 단위 선언, Hurst 창 512 (`143bafd1`·`005f17f7`·`0bea3831`·`687871e6`)
+U9-a: timeframe horizon policy SSOT + timestamp-axis trend-angle regression + S/M/L 빗각 drawings
+U9-b1: candle history store (thousands of closed bars per TF), incremental sync, budgeted backfill lane, engine and Desk read the same store
+U9-b2: engine consumers migrated off the 14-bar trend angle onto the time-horizon policy (S/M/L, honest insufficiency), window sizes derived from the policy, identity and replay requirement binding
+브리핑
+런타임·구동
+00_auto_trade/src/auto_trade/observe/horizons.py
+00_auto_trade/src/auto_trade/observe/regression.py
+pipeline/results/session_20260913_0400_upgrade_takeover.md
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+tests/auto_trade/observe/test_horizons.py
+tests/auto_trade/observe/test_regression.py
+tests/desk_chart_harness.mjs
+tests/test_crypto_desk.py
+00_auto_trade/src/auto_trade/app/bootstrap.py
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/app/ticks.py
+00_auto_trade/src/auto_trade/app/worker_group.py
+00_auto_trade/src/auto_trade/infra/candle_history.py
+00_auto_trade/src/auto_trade/observe/capture.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+tests/auto_trade/app/test_bootstrap_runtime.py
+tests/auto_trade/infra/test_candle_history.py
+tests/auto_trade/observe/test_capture_candle_history.py
+tests/test_crypto_desk.py
+2026-09-13
+U8 impeccable 5페이지 재정돈 (`2cd2b671`) · U7+F2/F2b 섀도우 분석 read model + 자가발전 페이지 (`192153a9`·`52b48ce7`)
+U8 (impeccable): Desk five-page refinement — label clusters, TV interaction arming, KILL hierarchy, humane failures, canvas-fallback S/M/L labels, 5-step type scale, a11y, kinetics/estimate/S-M-L/provenance/board surface
+U7: shadow-trade analytics read model + 자가발전 page (episode grain, drift, registry, next-actions board)
+F2 (astra review 5,6,7,12,13,14,15): shadow analytics at campaign grain, PIT-only reads, withdrawn captures excluded, read-only graduation queue, unknown exits unmeasured, per-metric sample gates, signed funding
+브리핑
+학습·리플레이
+.impeccable/critique/2026-09-13T09-04-08Z__scripts-ops-desk-shell-html.md
+scripts/ops/desk/shell.html
+tests/test_desk_route_contract.py
+dashboard/shadow_analytics.py
+scripts/ops/crypto_desk.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+tests/test_crypto_desk.py
+tests/test_desk_interpretation.py
+tests/test_desk_route_contract.py
+tests/test_shadow_analytics.py
+2026-09-13
+U6+F4/F4b 시나리오 log-odds(계보 dedup·감쇠·TTL>hysteresis) + 미래 시각 증거 거부 (`c42d33c5`·`93e15fe2`)
+U6: bounded log-odds scenario weights with evidence lineage dedup, elapsed-time decay, TTL/structure precedence
+F4 (astra A2 11/16/17/18 + reviewer S2 items): durable belief carry across scan rebuilds, evidence-window gate dedup, terminal-state reducer, reaper wired
+런타임·구동
+브리핑
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/scenario/materializer.py
+00_auto_trade/src/auto_trade/scenario/models.py
+00_auto_trade/src/auto_trade/scenario/weights.py
+tests/auto_trade/scenario/test_hypothesis_set.py
+tests/auto_trade/scenario/test_hypothesis_weights.py
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/app/ticks.py
+00_auto_trade/src/auto_trade/infra/scenario_store.py
+00_auto_trade/src/auto_trade/scenario/materializer.py
+00_auto_trade/src/auto_trade/scenario/models.py
+00_auto_trade/src/auto_trade/scenario/weights.py
+scripts/ops/desk/shell.html
+scripts/ops/desk_data.py
+tests/auto_trade/app/test_manage_signal_flow.py
+tests/auto_trade/app/test_scan_observation_snapshot.py
+tests/auto_trade/infra/test_scenario_store.py
+tests/auto_trade/scenario/test_hypothesis_weights.py
+2026-09-13
+U4/U4b 관측 kinetics 층(level/velocity/acceleration) + 청산 프린트 원장 + `openInterestHist` 생산자 (`27eb52f3`)
+U4: observation kinetics layer (level/velocity/acceleration per series, time-declared horizons), durable liquidation prints, openInterestHist producer
+런타임·구동
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/app/source_catalog.py
+00_auto_trade/src/auto_trade/infra/flow_observations.py
+00_auto_trade/src/auto_trade/infra/observation_snapshots.py
+00_auto_trade/src/auto_trade/observe/builder.py
+00_auto_trade/src/auto_trade/observe/capture.py
+00_auto_trade/src/auto_trade/observe/indicators.py
+00_auto_trade/src/auto_trade/observe/kinetics.py
+00_auto_trade/src/auto_trade/observe/models.py
+00_auto_trade/src/auto_trade/observe/sources/binance_rest.py
+00_auto_trade/src/auto_trade/observe/sources/binance_ws.py
+00_auto_trade/src/auto_trade/strategy/requirements.py
+2026-09-13
+U0/U0-b/U0-c + U1/U2 코덱스 트리 green 커밋·봇 재기동, 데스크 차트 마커/작도, 측정 계약 (`77c8f00c`)
+Checkpoint Codex DX00~DX09 tree + green regression + desk chart slice (U0/U1/U2)
+런타임·구동
+.claude/agents/strategy-reviewer.md
+.claude/rules/review_stack.md
+.gitignore
+00_auto_trade/src/auto_trade/app/bootstrap.py
+00_auto_trade/src/auto_trade/app/entry_execution.py
+00_auto_trade/src/auto_trade/app/entry_service.py
+00_auto_trade/src/auto_trade/app/flow_reader.py
+00_auto_trade/src/auto_trade/app/manage_execution.py
+00_auto_trade/src/auto_trade/app/opportunity_gate.py
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/app/source_catalog.py
+00_auto_trade/src/auto_trade/app/ticks.py
+2026-09-13
+라이브 핫픽스 1~8 — 관측 틱 covering index(manage 3~4s → 50ms), reducer 레인 상한 10s, 데스크 자기 강등, `source_availability` WAL 전환
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-11
+알고리즘 연구·보강 4라운드(포획률 단위·현금 대사·영속 진입 이력·S11/S12 검증) — 엔진 7435 → 7926 passed / 1 skipped
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-10
+Desk 과업형 5화면(브리핑·자동매매·관측·백테스트·자가발전) 재구성 + 거래별 근거·거절 사후 결과 배포 (401회귀·watch65)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-09
+S12 공통 MODEL 측정 배선 + 통합 회귀 7479 passed / 1 skipped
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-08
+**S01~S05 착륙** — 집계 교정 / 데이터 capability·시간 계약 / 공통 경제기하 / 다중심볼 공유자본 리플레이 / 거래 생애·실험 하니스 (전체 회귀 6619 passed)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-08
+S07~S09 상관 인지 공동 배분(Ledoit-Wolf 수축) · 19무기 패밀리 정리 · 패밀리①② 정리 · S16-a~e Desk v2 5화면
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-08
+**`DESIGN_V2_REBUILD.md` 채택** — 대표님 판정 5건(측정정의·계획·위임표 항목별 발효·Codex 일꾼 유지·루프 착수)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-06
+05 공급 깔때기 census · manage 저널 DIVERGENCE 클래스 원천 제거 (`f3d2e6c8`·`2caca58d`)
+feat(05): 공급 깔때기 census — watch 레인 EVENT/NOOP 단계 기록 + 일일 리포트 셀별 깔때기
+fix(08): manage 저널 DIVERGENCE 클래스 원천 제거 + 라이브 프레임을 결정 시각에 읽기
+런타임·구동
+학습·리플레이
+00_auto_trade/src/auto_trade/app/ticks.py
+00_auto_trade/src/auto_trade/app/watch.py
+00_auto_trade/src/auto_trade/learn/watch_disposition.py
+scripts/analysis/daily_self_review.py
+tests/auto_trade/app/test_ticks_clock_seam.py
+tests/auto_trade/app/test_watch.py
+tests/auto_trade/learn/test_watch_disposition.py
+tests/test_daily_self_review.py
+00_auto_trade/src/auto_trade/app/manage_execution.py
+tests/auto_trade/app/test_manage_execution.py
+tests/auto_trade/app/test_manage_live_price.py
+2026-09-05
+캠페인 3·4차 — 시장관 층(BTC bias·RS 선별) · 라이브 결정 프레임(스트림 호가 mid 판정 99.7%) · HTF 구조 반전 disqualifier (회귀 6417 passed)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-09-03
+리플레이 기본 채점 권한을 LATTICE(라이브 거울)로 개정 (`7260e210`) · 봇-앱 수명 분리 (`29a4f031`) · CR-2 관제 배선
+feat(replay): 리플레이 기본 채점 권한 = LATTICE(라이브 거울) — 대표님 (b) "지금 돌고 있는 봇 그대로를 백테스트로 검증"
+feat(desk): 봇-앱 수명 완전 분리 — 앱 종료 teardown 은 봇을 절대 건드리지 않는다 (대표님 계약 2026-09-03)
+브리핑
+학습·리플레이
+00_auto_trade/src/auto_trade/replay/batch.py
+00_auto_trade/src/auto_trade/replay/driver.py
+01_flow_V3/11_replay/Goal.md
+01_flow_V3/11_replay/research.md
+docs/HANDOFF_CODEX.md
+scripts/ops/desk_data.py
+scripts/ops/desk_ui.html
+scripts/replay/run_one.py
+tests/auto_trade/replay/test_batch.py
+tests/auto_trade/replay/test_driver.py
+tests/test_crypto_desk.py
+scripts/ops/crypto_desk.py
+scripts/ops/desk_ui.html
+tests/test_crypto_desk.py
+tests/test_windows_desktop.py
+2026-09-02
+CR-4 배선 전 MAJOR 3건 봉합 (검수 기준 커밋 `b67759fe`, 6,037 passed)
+freeze: F축 in-flight 통합 + CR-4 배선 전 필수 3건 + Zeno 캡 순수 lane 일원화
+런타임·구동
+00_auto_trade/src/auto_trade/app/boot.py
+00_auto_trade/src/auto_trade/app/bootstrap.py
+00_auto_trade/src/auto_trade/app/composition.py
+00_auto_trade/src/auto_trade/app/flow_reader.py
+00_auto_trade/src/auto_trade/app/manage_execution.py
+00_auto_trade/src/auto_trade/app/runtime.py
+00_auto_trade/src/auto_trade/app/scan.py
+00_auto_trade/src/auto_trade/app/ticks.py
+00_auto_trade/src/auto_trade/app/types.py
+00_auto_trade/src/auto_trade/app/worker_group.py
+00_auto_trade/src/auto_trade/execute/protection.py
+00_auto_trade/src/auto_trade/infra/briefing_observations.py
+2026-08-18
+F축 F-1~F-8 완료 — macro Route-A · OBI census · side-parametric geometry · Atlas Desk UI 이식 (5935 passed / 1 skipped)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-08-18
+5년 Replay 캠페인 중단(대표님 방향 전환) — 완료 런·데이터셋·Replay Lab 은 보존
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-08-04
+drawdown 킬 축 은퇴(자기잠금 구조) · reverse 전면 철거
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-07-26
+수익 돌파 게이트 G0~G5 구조 편입 (대표님 승인)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-07-20
+**Phase 1(V3 이론적 완성) 게이트 7/7 통과** → 같은 날 05:04 V3 단독 운영 cutover, V2 봇 중단 (2268 passed)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+2026-07-20
+V2 코드·데이터·테스트 `5dbc104` 전면 purge (대표님 지시). `flow_V2/` 는 역사 문서로만 보존
+chore(v2-purge): V2 데이터·코드·테스트·스크립트 전면 삭제 (대표님 지시 "V2 지워버리자")
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업
+backtest.py
+bot.py
+bot_app/__init__.py
+bot_app/background_admin.py
+bot_app/commands_leaf.py
+bot_app/commands_state.py
+bot_app/loops.py
+bot_app/scan.py
+bot_app/scan_helpers.py
+bot_app/state.py
+bot_app/status.py
+bot_app/valuation.py
+2026-07-17
+Stage 0 전 11층 설계·조사 완성 + 구조 확정 5건(organ × weapon · mutation 단일경로 · edge 게이트 부트스트랩 · venue = paper 섀도우 @ mainnet · 진입 차단 권한 = 무효화 조건만)
+정답지 연결 없음 — 커밋 기록이 없거나 문서 작업

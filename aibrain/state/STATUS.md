@@ -1,9 +1,9 @@
 # STATUS — crypto 커서
 
-> 한 화면. 지금·다음만. 열린 작업 = [PLAN.md](../../PLAN.md) · 완료 = [CHANGELOG.md](../../CHANGELOG.md) · 화면 = [docs/plan.html](../../docs/plan.html).
-> 갱신 2026-09-15 11:35 KST (`date` 실측). **봇·데스크 상태는 이 문서가 아니라 `./ctl bot status` 실측으로 확인한다.**
+> 한 화면. 지금·다음만. 목표 정본 = [STRATEGY.md](../../STRATEGY.md) · 열린 작업 = [PLAN.md](../../PLAN.md) · 완료 = [CHANGELOG.md](../../CHANGELOG.md) · 화면 = [docs/cryptoplan.html](../../docs/cryptoplan.html).
+> 갱신 2026-09-16 (`date` 실측). **봇·데스크 상태는 이 문서가 아니라 `./ctl bot status` 실측으로 확인한다.**
 
-- **현재**: 09-14 세대(RF0/RF1 코드 지도·도메인 재배치, S1′~S3 시나리오 정합 관리, I1~I4 라이브 레인 성능, D1~D3 데스크 무계산화, T1 트레이더 진단, U12b/U13/U15 구조 스탑·관리 수리) 착륙 후 **문서 공백 상태**였고, 2026-09-15 이 계획 3파일로 그 공백을 메웠다. 측정 사다리는 **M0(측정 신뢰) 안**이고 M1 미도달이다.
-- **가동**: paper-shadow 봇 가동 중 — `logs/v3_runtime.log` 2026-09-15T02:12:16Z `scan[scan:254] symbols=5 health=[BTCUSDT=healthy …] opinions(cand=4 abstain=186) materialized=0`, 런타임 WAL mtime 11:12 KST. 섀도우 계좌 read-only 실측(09-15 02:13:23Z): seed 10,000 → equity **8,884.82 = −11.15%**, 수수료 729.49(실현 가격손실의 1.88배). 브랜치 `feature/v2-rebuild` 가 `main` 보다 **250 커밋 앞**. ⚠️ 라이브에서 `SourceWriteQueueTimeout … this receipt has no second copy` 재발(02:12 에 1초 7회) — PERF-1.
-- **다음**: ① 대표님 OK → OWN-1(목표 수치 SSOT 확정) ② PERF-1(I5) 우선순위 판정 ③ PIPE-4(S12 historical A/B 경제 판정) → PIPE-5(S13 관리)·PIPE-7(S15 사이징) ④ EVID-1~4 로 M0 닫기 → PIPE-6(S14 승격 증거) → PIPE-8(S18 M2~M4).
-- **결정 대기**: `PLAN.md` §7 — OWN-1(목표 수치 SSOT: 일 +20%/월 +50% 지시 vs M3 = 일 기하평균 하한 10% vs 구 문서 "일 +10%"·"일일 +50%") · OWN-2(폐기 6문서 약 420KB 의 `docs/research/` 이관 여부) · OWN-3(PERF-1 을 09-14 우선순위 ①보다 먼저 볼지).
+- **현재**: 목표 정본 `STRATEGY.md` 신설(대표님 09-16 지시 — 목표 동결 → 계획 파생). 결정 7건 확정(측정 사다리 1개 = M3 일 기하평균 하한 10% · 구조 보호선 우선, 고정 R BE는 비교군 · 스캘핑 8종 주력 제외는 계획만 · 플레이북 1:N 소유권). `PLAN.md`는 28 ID(D01–07·I01–17·R01–04)로 재작성, 옛 30 ID 전부 이관. W1 = D01–D06 채택 🟡, **D07 저장소 대조(반례 28 × 테스트, 무기 19 × 플레이북 5, 데드코드) 실측 = `STRATEGY.md` §14–§16**. 측정 사다리는 **M0 안**, M1 미도달.
+- **가동**: `./ctl bot status` 09-16 02:2x KST 실측 — paper-shadow 봇 PID 19392 가동, kill_entries=0, 열린 포지션 4, manage 틱 2.6s 경고(slow manage tick). 브랜치 `feature/v2-rebuild`.
+- **다음**: ① 대표님 OK → D01–D07 ✅ 전환 ② OWN-A(BM2·RF3 로스터 강등·재기동) 판정 ③ I01·I02(기록 레인·PIT 계약) → I03·I04·I11 → I08·I09 → **I05 PB01 수직 경로** ④ I06·I07 → I12–I14 → I15–I17.
+- **결정 대기**: `PLAN.md` §3 — OWN-A(스캘핑 2종 강등 시점) · OWN-B(계획 화면 120,000자 상한 vs 상세 화면) · OWN-C(폐기 6문서 이관).

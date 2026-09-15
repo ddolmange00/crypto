@@ -4,9 +4,13 @@
 > 2026-09-15 신설. 아래는 `PHASE.md`·`01_flow_V3/PLAN.md`(143KB)·`01_flow_V3/CHECKLIST.md`(100KB)의 닫힌 항목과 `pipeline/results/session_*` 증거를 의미 단위로 요약한 것이다. **원문은 전부 제자리에 있다**(삭제 0건 — 세대 판정은 `PLAN.md` §9).
 > "완료"는 코드·테스트·실제 composition 또는 저장된 session evidence 가 있을 때만 적었다.
 
+## 2026-09 — 목표 동결 (STRATEGY.md)
+
+- 2026-09-16 — **목표 정본 `STRATEGY.md` 신설** — `docs/research/2026-09-16-target-v1/TARGET_STATE.md` 본문(헌장·7영역·플레이북 PB01~05·캠페인 관리·양방향 연구·리스크·집행·검증·반례 T01~T28) 채택 + 결정 7건(측정 사다리 1개 M3=일 기하평균 하한 10% · 구조 보호선 우선 · 스캘핑 8종 주력 제외 계획 · 플레이북 1:N 소유권) + 저장소 실측(§14 패밀리 묶음 × 코드 · §15 무기 19 처분 · §16 코드 지도·데드코드). `PLAN.md` 28 ID 재작성(옛 30 ID 전부 이관), `docs/cryptoplan.html`을 파이프라인·전략 다이어그램 + 코드 매핑 화면으로 재생성(`scripts/viz/build_cryptoplan.py`)
+
 ## 2026-09 — 09-14 세대 (코드 지도 · 전략 정합 · 라이브 성능)
 
-- 2026-09-15 — **계획 3파일 신설**: `PLAN.md`·`aibrain/state/STATUS.md`·`CHANGELOG.md` + 계획 화면 `docs/plan.html`. 설계 6세대 현행 판정 확정
+- 2026-09-15 — **계획 3파일 신설**: `PLAN.md`·`aibrain/state/STATUS.md`·`CHANGELOG.md` + 계획 화면 `docs/cryptoplan.html`. 설계 6세대 현행 판정 확정
 - 2026-09-14 — D3 데스크 요청 경로 무계산화 — 백그라운드 리프레셔가 심볼별 스냅샷 발행, 핸들러는 캐시만 읽음 (`7a33409b`)
 - 2026-09-14 — D2 데스크 첫 화면 단일 cutoff 번들 45s TTL — source-definition 질의 2.11s → 0.00s (`028869ff`)
 - 2026-09-14 — I4 campaign-flat 패스를 settled-input digest 로 래치 — 틱당 연결 19→1, 중앙값 582ms → 25ms (`4a51a683`)

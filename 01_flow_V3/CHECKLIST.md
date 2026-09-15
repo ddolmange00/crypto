@@ -176,3 +176,5 @@ tags: [crypto, flow_v3, owner, command, verification]
 - [x] 2026-09-11 대표님 DOCX·이미지 검토 후 다음 세션 GOAL 전량 계획 저장: 원문385문단·33표, 데이터 접근 조건·기존 구현 대조, DX00~DX09와 기존 이월 연결. **계획 완료이며 구현 완료 아님.** [중앙 실행](PLAN.md#desk-exposure-goal) · [검토/검증 증거](../pipeline/results/session_20260911_desk_scenario_exposure.md).
 
 - [~] 2026-09-11 GOAL DX00~DX09·이월 의존순 실행·검증: 원천/가설·캠페인/목표·예산 승인 연결과 루트/펀딩 회귀를 확인했다. 원본 ADD 재개·긴급 실제Q·작은 절대잔량 보완 후 앱/관리/공동배분2104검증, 캠페인 귀속73·daily 연결76검증. 목표 해제/re-add·hedge·Learn join·전체 통합 및 운영/경제 평가·이월 전체는 진행 중입니다. [중앙 실행](PLAN.md#desk-exposure-goal) · [실행 증거](../pipeline/results/session_20260911_desk_exposure_execution.md).
+
+- [~] 2026-09-16 대표님 지시 "목표를 정하고 그거에 맞게 계획을 수립 … 전략-시나리오-시장국면-셋업-기하-포지션관리 한묶음 · 코드 파일 매칭·데드코드 한눈에": 🟡 루트 `STRATEGY.md` 정본 신설(TARGET_STATE 채택 + 결정 7건 + 코드 실측 §14~§16), `PLAN.md` 28 ID 재작성, `docs/cryptoplan.html`을 `scripts/viz/build_cryptoplan.py` 단일 통로로 재생성. 이후 대표님 지시별 한 줄은 루트 `PLAN.md` §2 ID가 소유한다. 근거: `pipeline/results/session_20260916_target_v1_goal_plan.md`.

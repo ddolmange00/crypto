@@ -1,0 +1,283 @@
+{
+  "checks": [
+    {
+      "name": "initial_overview",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "quicklinks_hidden_on_overview",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_overview",
+      "passed": true,
+      "detail": [
+        "mandate",
+        "architecture"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_overview",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_foundations",
+      "passed": true,
+      "detail": [
+        "observation",
+        "state"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_foundations",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_playbooks",
+      "passed": true,
+      "detail": [
+        "playbooks",
+        "management"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_playbooks",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_riskexec",
+      "passed": true,
+      "detail": [
+        "risk",
+        "execution"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_riskexec",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_validation",
+      "passed": true,
+      "detail": [
+        "inventory-lab",
+        "evidence",
+        "coverage"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_validation",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_ops",
+      "passed": true,
+      "detail": [
+        "operations",
+        "parameters"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_ops",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_workplan",
+      "passed": true,
+      "detail": [
+        "plan"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_workplan",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_migration",
+      "passed": true,
+      "detail": [
+        "migration"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_migration",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "navigation_sources",
+      "passed": true,
+      "detail": [
+        "sources"
+      ]
+    },
+    {
+      "name": "desktop_no_horizontal_body_overflow_sources",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "five_playbooks",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "pb03_opens",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "all_28_tasks",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "task_filter_W1",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "task_filter_W2",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "task_filter_연구",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "global_search",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "search_opens_I08",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "task_dependency_jump",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "review_checkbox",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "goals_194",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "goal_search",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "goal_filter",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "source_anchor_targets",
+      "passed": true,
+      "detail": [
+        "O1",
+        "S1",
+        "S10",
+        "S4",
+        "S9",
+        "S5",
+        "S2",
+        "S3",
+        "S8",
+        "S6",
+        "S7"
+      ]
+    },
+    {
+      "name": "source_link_navigates",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "download_TARGET_STATE.md",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "download_PLAN.md",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "dark_theme",
+      "passed": true,
+      "detail": null
+    },
+    {
+      "name": "mobile_no_body_overflow_overview",
+      "passed": true,
+      "detail": {
+        "w": 390,
+        "sw": 390
+      }
+    },
+    {
+      "name": "mobile_no_body_overflow_playbooks",
+      "passed": true,
+      "detail": {
+        "w": 390,
+        "sw": 390
+      }
+    },
+    {
+      "name": "mobile_no_body_overflow_workplan",
+      "passed": true,
+      "detail": {
+        "w": 390,
+        "sw": 390
+      }
+    },
+    {
+      "name": "mobile_no_body_overflow_migration",
+      "passed": true,
+      "detail": {
+        "w": 390,
+        "sw": 390
+      }
+    },
+    {
+      "name": "mobile_no_body_overflow_riskexec",
+      "passed": true,
+      "detail": {
+        "w": 390,
+        "sw": 390
+      }
+    },
+    {
+      "name": "no_javascript_errors",
+      "passed": true,
+      "detail": []
+    },
+    {
+      "name": "no_automatic_external_requests",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "errors": [],
+  "requests": []
+}

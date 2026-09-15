@@ -10,6 +10,17 @@ updated: 2026-09-15
 > 규격 = `~/aibrain/main/instructions/PROJECT_LAYOUT.md` §1·§4. 여기 있는 것은 **계획이 아니라 근거**다.
 > 열린 작업은 [`../../PLAN.md`](../../PLAN.md), 완료 요약은 [`../../CHANGELOG.md`](../../CHANGELOG.md), 세대 판정은 `PLAN.md` §9 에 있다.
 
+## 2026-09-16 · 목표 정본 원본 (`2026-09-16-target-v1/`)
+
+| 파일 | 내용 | 저장소 반영 |
+|---|---|---|
+| `TARGET_STATE.md` | 목표 계약·플레이북 5종·관리·리스크·반례 28·출처 10 (설계 제안 v1.0) | 루트 `STRATEGY.md` §1~§13 채택 |
+| `PLAN.md` · `plan_queue.json` | 28 작업(D01–07·I01–17·R01–04) 상세 | 루트 `PLAN.md` §2 |
+| `MIGRATION.md` · `legacy_mapping.json` | 옛 미완료 30 ID → 새 ID · 전략 19 처분 · 목표 194 노드 | `STRATEGY.md` §15 |
+| `archive/` | 완료 42건 · 입력 원본 `cryptoplan_20260915.html` | 역사 |
+| `validate_bundle.py` | 건수·ID·의존성·이관 완전성 검사 (`python validate_bundle.py` → PASS) | 검증 명령 |
+| `crypto_target_v1.zip` | 대표님 제공 원본 | 보존 |
+
 ## 이관하지 않은 이유 (2026-09-15 판정 · 참조 수 실측)
 
 폐기 판정된 설계 6문서(약 420KB)는 **이번에 옮기지 않고 제자리에 두었다.**
