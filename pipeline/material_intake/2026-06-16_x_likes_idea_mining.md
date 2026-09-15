@@ -62,7 +62,7 @@
 - Idea: Record liked-post idea mining as source material and route useful ideas without changing runtime behavior.
 - Files inspected first:
   - `project_brain/CHARTER.md`
-  - `project_brain/AUTHORITY.md`
+  - `docs/research/2026-08-08-frozen-surfaces/project_brain/AUTHORITY.md`
   - `project_brain/state/STATUS.md`
   - latest `project_brain/state/JOURNAL/*`
   - `pipeline/SESSION_EXECUTION_FLOW.md`

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only live overlay export for flow_V2/PIPELINE_FLOW_MAP.html.
+"""Read-only live overlay export for docs/architecture/trading_pipeline_diagram.html.
 
 Pulls scenario_queue / position_state / cooldown / pullback_queue /
 funnel_events (tail) / paper ledger positions into a single snapshot JSON.
@@ -10,7 +10,7 @@ Usage (repo root):
   python3 scripts/viz/export_pipeline_overlay.py --embed
   python3 scripts/viz/export_pipeline_overlay.py --funnel-tail 5000
 
-Rollback: delete flow_V2/live_overlay_snapshot.json and re-run without
+Rollback: delete docs/architecture/live_overlay_snapshot.json and re-run without
 --embed, or restore HTML from git. No order/risk path changes.
 """
 from __future__ import annotations
@@ -27,9 +27,12 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "data" / "state"
 LEDGER = ROOT / "data" / "ledger"
-OUT_JSON = ROOT / "flow_V2" / "live_overlay_snapshot.json"
-OUT_HTML = ROOT / "flow_V2" / "PIPELINE_FLOW_MAP.html"
-ARCH_HTML = ROOT / "docs" / "architecture" / "trading_pipeline_diagram.html"
+# 2026-09-15: 출력 대상을 flow_V2 에서 docs/architecture 로 옮겼다.
+# flow_V2/PIPELINE_FLOW_MAP.html 과 docs/architecture/trading_pipeline_diagram.html 은
+# 내용이 완전히 같았고(md5 c14d154c…), flow_V2 는 2026-07-20 V3 cutover 로 은퇴한 폴더다.
+OUT_JSON = ROOT / "docs" / "architecture" / "live_overlay_snapshot.json"
+OUT_HTML = ROOT / "docs" / "architecture" / "trading_pipeline_diagram.html"
+ARCH_HTML = OUT_HTML
 
 # Marker pair for optional embed injection (keep unique in HTML).
 EMBED_BEGIN = "/* __LIVE_SNAPSHOT_BEGIN__ */"
@@ -330,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  stage_hints={snap['stage_hints']}")
 
     if args.embed:
-        for hp in (OUT_HTML, ARCH_HTML):
+        for hp in dict.fromkeys((OUT_HTML, ARCH_HTML)):  # 같은 경로면 한 번만 쓴다
             ok = embed_into_html(snap, hp)
             rel = hp.relative_to(ROOT) if hp.is_relative_to(ROOT) else hp
             print(f"  embed {'ok' if ok else 'skip'} {rel}")

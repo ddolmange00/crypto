@@ -20,7 +20,7 @@
 - 세부 계획: `01_flow_V3/<NN_*>/plan.md`
 - 증거: `pipeline/results/session_*`
 - V2 `trade/`·`bot_app/`는 커밋 `5dbc104`(2026-07-20)로 purge됐다 — 더 존재하지 않으니 참조·복원 대상이 아니다.
-  역사 설계 문서 `flow_V2/`만 남아 있고 V3 구현 대상이 아니다.
+  역사 설계 문서 `docs/research/2026-08-08-flow-v2-archive/flow_V2/`만 남아 있고 V3 구현 대상이 아니다.
 
 ## 구현 규율
 

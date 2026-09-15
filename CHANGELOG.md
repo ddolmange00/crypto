@@ -1,0 +1,59 @@
+# CHANGELOG — crypto
+
+> 닫힌 항목 한 줄. 증가만 한다. 열린 작업은 [PLAN.md](PLAN.md), 커서는 [aibrain/state/STATUS.md](aibrain/state/STATUS.md).
+> 2026-09-15 신설. 아래는 `PHASE.md`·`01_flow_V3/PLAN.md`(143KB)·`01_flow_V3/CHECKLIST.md`(100KB)의 닫힌 항목과 `pipeline/results/session_*` 증거를 의미 단위로 요약한 것이다. **원문은 전부 제자리에 있다**(삭제 0건 — 세대 판정은 `PLAN.md` §9).
+> "완료"는 코드·테스트·실제 composition 또는 저장된 session evidence 가 있을 때만 적었다.
+
+## 2026-09 — 09-14 세대 (코드 지도 · 전략 정합 · 라이브 성능)
+
+- 2026-09-15 — **계획 3파일 신설**: `PLAN.md`·`aibrain/state/STATUS.md`·`CHANGELOG.md` + 계획 화면 `docs/plan.html`. 설계 6세대 현행 판정 확정
+- 2026-09-14 — D3 데스크 요청 경로 무계산화 — 백그라운드 리프레셔가 심볼별 스냅샷 발행, 핸들러는 캐시만 읽음 (`7a33409b`)
+- 2026-09-14 — D2 데스크 첫 화면 단일 cutoff 번들 45s TTL — source-definition 질의 2.11s → 0.00s (`028869ff`)
+- 2026-09-14 — I4 campaign-flat 패스를 settled-input digest 로 래치 — 틱당 연결 19→1, 중앙값 582ms → 25ms (`4a51a683`)
+- 2026-09-14 — I3 리플레이 데이터셋(2021~)에서 라이브 캔들 저장소 시드 (`2a2a0ee4`) · I2 캔들 창 캐시 (`5cba98ed`)
+- 2026-09-14 — I1 관리 레인 틱 비용 — 관측 패널 마크 재사용 92.9 → 5.6ms, source 읽기 31.3 → 5.9ms
+- 2026-09-14 — **RF1 도메인 이름 패키지 재배치** — `observe→market_data`·`levels→structure`·`scenario→setup`·`execute→execution`·`manage→position`·`learn|replay→research`·`infra→storage`·`strategy+weapons→strategies/<family>`. 수집 10,544 테스트 0 오류, shim 12쌍 identity PASS (`ddef4acd`)
+- 2026-09-14 — RF0 사람이 읽는 코드 지도 — `ARCHITECTURE.md` + 층별 `README.md` + 역방향 import tripwire (`af139dad`)
+- 2026-09-14 — S1′/S1x 시나리오 정합 포지션 관리(목표 도달 시 선언된 TP 실현·선언 R 기준 BE) (`4f39dc6a`·`95eb6ca6`)
+- 2026-09-14 — S2′/S2b/S2c 전 blueprint 2차 진입 정책 선언 + LadderPolicy(왕복 비용 미상환 rung 강등) (`82697e2c`·`f449ab19`·`2cc174ba`)
+- 2026-09-14 — S3 manage 기권 사유(`no_stop_candidate:*`·`add_lane_deferred_*`)를 결정 저널에 영속 (`2432a57d`)
+- 2026-09-14 — F1 전략 패밀리 메타데이터 19 manifest (`d92a2cab`·`7e523049`)
+- 2026-09-14 — U3e 전제 재검증 durable floor · PREPARED/TTL 복구 사유 보존 · 구조 축이 대기 진입 취소 (`bdc6fa5c`)
+- 2026-09-14 — **U13 구조 스탑 단일 관문**(backing 구조 너머 +0.25 ATR · 0.5 ATR 바닥 · 도달 한계 K=3.0) + U12b 구조-위치 재작업 + **U15 포지션 관리 수리**(give-back 18건 원인 = 보호 하한·유령 ADD rung, BE 도달 2→9/18) (`de48b6b4`·`3697de2f`·`54f74707`)
+- 2026-09-14 — HF11b 레인 안전 `source_availability` 쓰기 + U14 근거리 레벨·`structure_conflict` 데스크 배선 (`e4042eeb`)
+- 2026-09-14 — T1 트레이더 진단 80건 부검 — 스탑 폭·추격·give-back·비용 (`research/T1_trader_diagnosis_20260914.md`)
+
+## 2026-09 — 09-13 업그레이드 캠페인
+
+- 2026-09-13 — U12 19무기 × 6항목 감사 + 근거리 다중-터치 레벨 + `structure_location` 단일 게이트 (대표님 SOL 추격숏 지시) (`ff2dc023`)
+- 2026-09-13 — U10 raw 응답 보존 영수증 + 데스크 read model 상한(콜드 110.8s 전체 스캔 제거, observe payload 4.0 → 0.34MB) (`cd00521a`)
+- 2026-09-13 — U5/U5b/U5c 추정 청산 분포 v1(ESTIMATE identity · 봉인 후 사후평가) + 결함 8건 수리 (`120775de`·`856c75d0`)
+- 2026-09-13 — **U9-a/b1/b2/c TF 시간지평 정책 SSOT + 캔들 이력 저장소** — 재기동 후 6분 내 전 TF 백필(1m 3,032·15m 3,030봉), 무기 lookback 초 단위 선언, Hurst 창 512 (`143bafd1`·`005f17f7`·`0bea3831`·`687871e6`)
+- 2026-09-13 — U8 impeccable 5페이지 재정돈 (`2cd2b671`) · U7+F2/F2b 섀도우 분석 read model + 자가발전 페이지 (`192153a9`·`52b48ce7`)
+- 2026-09-13 — U6+F4/F4b 시나리오 log-odds(계보 dedup·감쇠·TTL>hysteresis) + 미래 시각 증거 거부 (`c42d33c5`·`93e15fe2`)
+- 2026-09-13 — U4/U4b 관측 kinetics 층(level/velocity/acceleration) + 청산 프린트 원장 + `openInterestHist` 생산자 (`27eb52f3`)
+- 2026-09-13 — U0/U0-b/U0-c + U1/U2 코덱스 트리 green 커밋·봇 재기동, 데스크 차트 마커/작도, 측정 계약 (`77c8f00c`)
+- 2026-09-13 — 라이브 핫픽스 1~8 — 관측 틱 covering index(manage 3~4s → 50ms), reducer 레인 상한 10s, 데스크 자기 강등, `source_availability` WAL 전환
+
+## 2026-09 — V2 rebuild 기반
+
+- 2026-09-11 — 알고리즘 연구·보강 4라운드(포획률 단위·현금 대사·영속 진입 이력·S11/S12 검증) — 엔진 7435 → 7926 passed / 1 skipped
+- 2026-09-10 — Desk 과업형 5화면(브리핑·자동매매·관측·백테스트·자가발전) 재구성 + 거래별 근거·거절 사후 결과 배포 (401회귀·watch65)
+- 2026-09-09 — S12 공통 MODEL 측정 배선 + 통합 회귀 7479 passed / 1 skipped
+- 2026-09-08 — **S01~S05 착륙** — 집계 교정 / 데이터 capability·시간 계약 / 공통 경제기하 / 다중심볼 공유자본 리플레이 / 거래 생애·실험 하니스 (전체 회귀 6619 passed)
+- 2026-09-08 — S07~S09 상관 인지 공동 배분(Ledoit-Wolf 수축) · 19무기 패밀리 정리 · 패밀리①② 정리 · S16-a~e Desk v2 5화면
+- 2026-09-08 — **`DESIGN_V2_REBUILD.md` 채택** — 대표님 판정 5건(측정정의·계획·위임표 항목별 발효·Codex 일꾼 유지·루프 착수)
+- 2026-09-06 — 05 공급 깔때기 census · manage 저널 DIVERGENCE 클래스 원천 제거 (`f3d2e6c8`·`2caca58d`)
+- 2026-09-05 — 캠페인 3·4차 — 시장관 층(BTC bias·RS 선별) · 라이브 결정 프레임(스트림 호가 mid 판정 99.7%) · HTF 구조 반전 disqualifier (회귀 6417 passed)
+- 2026-09-03 — 리플레이 기본 채점 권한을 LATTICE(라이브 거울)로 개정 (`7260e210`) · 봇-앱 수명 분리 (`29a4f031`) · CR-2 관제 배선
+- 2026-09-02 — CR-4 배선 전 MAJOR 3건 봉합 (검수 기준 커밋 `b67759fe`, 6,037 passed)
+
+## 2026-08 이전
+
+- 2026-08-18 — F축 F-1~F-8 완료 — macro Route-A · OBI census · side-parametric geometry · Atlas Desk UI 이식 (5935 passed / 1 skipped)
+- 2026-08-18 — 5년 Replay 캠페인 중단(대표님 방향 전환) — 완료 런·데이터셋·Replay Lab 은 보존
+- 2026-08-04 — drawdown 킬 축 은퇴(자기잠금 구조) · reverse 전면 철거
+- 2026-07-26 — 수익 돌파 게이트 G0~G5 구조 편입 (대표님 승인)
+- 2026-07-20 — **Phase 1(V3 이론적 완성) 게이트 7/7 통과** → 같은 날 05:04 V3 단독 운영 cutover, V2 봇 중단 (2268 passed)
+- 2026-07-20 — V2 코드·데이터·테스트 `5dbc104` 전면 purge (대표님 지시). `flow_V2/` 는 역사 문서로만 보존
+- 2026-07-17 — Stage 0 전 11층 설계·조사 완성 + 구조 확정 5건(organ × weapon · mutation 단일경로 · edge 게이트 부트스트랩 · venue = paper 섀도우 @ mainnet · 진입 차단 권한 = 무효화 조건만)

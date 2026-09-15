@@ -8,7 +8,7 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 
 > **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 층 인덱스, 생산 import는 유효한 Python 패키지명 사용)
 > **층별 목표:** `01_flow_V3/<NN_*>/Goal.md`
-> **V2:** 라이브 코드(`trade/`·`bot_app/`)는 `5dbc104`로 purge(2026-07-20 대표님 지시). `flow_V2/`만 역사 문서로 보존.
+> **V2:** 라이브 코드(`trade/`·`bot_app/`)는 `5dbc104`로 purge(2026-07-20 대표님 지시). `docs/research/2026-08-08-flow-v2-archive/flow_V2/`만 역사 문서로 보존.
 > **체크:** `[ ]` 미착수 · `[~]` 진행중 · `[x]` 완료(증거 있을 때만) · `[-]` 보류
 > **대표님 지시 수행판:** [`CHECKLIST.md`](CHECKLIST.md) — 한 줄 판정에서 이 문서·layer plan·증거로 이동
 > **2026-07-16 변경:** 구 `05_fire` → `**05_entry` 합침**, 이후 번호 한 칸씩 당김 (최종 **00~10**).

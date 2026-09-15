@@ -10,7 +10,7 @@ tags: [crypto, flow_v3, rebuild, campaign, ssot, pipeline]
 > **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 설계 인덱스).  
 > **전체 진행 큰틀·체크리스트:** **[`PLAN.md`](PLAN.md)** ← 진행 SSOT.  
 > **각 층 Goal:** `01_flow_V3/<NN_*>/Goal.md`.  
-> **V2:** 라이브 코드(`trade/`·`bot_app/`)는 `5dbc104`로 purge(2026-07-20). `flow_V2/`만 역사 문서로 보존.  
+> **V2:** 라이브 코드(`trade/`·`bot_app/`)는 `5dbc104`로 purge(2026-07-20). `docs/research/2026-08-08-flow-v2-archive/flow_V2/`만 역사 문서로 보존.  
 > **2026-07-16:** 구 `05_fire` → **`05_entry`에 합침** (번호 재정렬 00~10).
 
 ## 파이프라인

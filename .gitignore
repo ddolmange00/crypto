@@ -4,10 +4,7 @@
 *.bak.*
 
 # 노트북 이전용 시크릿 패키지 (CRYPTO .env + STOCKBOT_V3 env — 문서 자체가 "GitHub 미업로드" 명시)
-docs/PASSWORD.txt
-docs/project_secrets.tgz.enc
-docs/README_복원방법.txt
-docs/decrypt_here.sh
+env/
 
 # === 런타임 로그·락 (머신-로컬) ===
 logs/

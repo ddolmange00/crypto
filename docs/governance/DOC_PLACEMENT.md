@@ -32,7 +32,7 @@ tags: [crypto, governance, placement]
 조사→`<NN>/research.md` · 계층 계획→`<NN>/plan.md` · V3 중앙 진행→`01_flow_V3/PLAN.md` ·
 완료 증거→`pipeline/results/`. 대표님 액션 필요 건의만 루트 `건의사항.md`. 이 경로 밖 새 계획 파일 금지.
 
-**flow_V2 위상(강등):** `flow_V2/SYSTEM_FLOW_MAP.md`·`flow_V2/ENGINE_DESIGN_INDEX.md`는 **라이브 V2 운영 설계 참조**로 유지(cutover 전 삭제·이관 금지). V3 목표 설계 권위 아님.
+**flow_V2 위상(강등):** `docs/research/2026-08-08-flow-v2-archive/flow_V2/SYSTEM_FLOW_MAP.md`·`docs/research/2026-08-08-flow-v2-archive/flow_V2/ENGINE_DESIGN_INDEX.md`는 **라이브 V2 운영 설계 참조**로 유지(cutover 전 삭제·이관 금지). V3 목표 설계 권위 아님.
 
 ### V3 폴더 번호 지도 (목표형 — cutover에 완성, 대표님 2026-07-16)
 
@@ -44,10 +44,10 @@ tags: [crypto, governance, placement]
 | **01**_flow | 설계·로드맵·캠페인 | 현 `01_flow_V3` (cutover 후 `_V3` 제거) |
 | **02**_dashboard | 웹 대시보드 UI (로직은 00, 여긴 진입점) | 신규(현 `dashboard/`=V2) |
 | **03**_telegram | 텔레그램 러너·명령 진입점 (로직은 00) | 신규(현 `bot_app/`=V2) |
-| **04**_docs | 문서·거버넌스·화이트페이퍼 | 현 `docs/`+`whitepaper/` |
+| **04**_docs | 문서·거버넌스·화이트페이퍼 | 현 `docs/`+`docs/research/2026-08-08-frozen-surfaces/whitepaper/` |
 | **05**_config | 설정 | 현 `config/` |
 | **06**_data | 매매·관측·학습 데이터 | 현 `data/` |
-| **07**_ops | 운영·진단·분석 스크립트 | 현 `scripts/`+`ops/` |
+| **07**_ops | 운영·진단·분석 스크립트 | 현 `scripts/`+`docs/research/2026-08-08-frozen-surfaces/ops/` |
 | **08**_tests | 테스트 | 현 `tests/` |
 | **09**_pipeline | 작업보드·세션결과·검수·intake | 현 `pipeline/` |
 | **10**_archive | 은퇴물 | `flow_V2`·`trade`·`project_brain`·`pinescript`·`colab`·`reports`·`viz` |
@@ -63,9 +63,9 @@ tags: [crypto, governance, placement]
 |---|---|---|
 | 제품 전체 로드맵·현재 Phase·큰 다음 | **`PHASE.md`** | 제품 단계만, 슬라이스 금지 |
 | V3 목표·횡단 실행 큐·안전불변식 | **`01_flow_V3/PLAN.md`** | 현재 세부 캠페인 |
-| **trade 엔진 전체 설계·캠페인 인덱스** | **`flow_V2/ENGINE_DESIGN_INDEX.md`** | 엔진 본진 우선순위·폴더 지도 (2026-07-14) |
-| **trade 엔진 세부 작업 통합 큐** | **`flow_V2/ENGINE_DESIGN_INDEX.md`** | 잔여·defer 전표 Track A~F (실행 큐 SSOT) |
-| **trade 층별 근거 plan/research/result** | **`flow_V2/<NN_*>/`** | 슬라이스 증거·장문 (재구축 후) |
+| **trade 엔진 전체 설계·캠페인 인덱스** | **`docs/research/2026-08-08-flow-v2-archive/flow_V2/ENGINE_DESIGN_INDEX.md`** | 엔진 본진 우선순위·폴더 지도 (2026-07-14) |
+| **trade 엔진 세부 작업 통합 큐** | **`docs/research/2026-08-08-flow-v2-archive/flow_V2/ENGINE_DESIGN_INDEX.md`** | 잔여·defer 전표 Track A~F (실행 큐 SSOT) |
+| **trade 층별 근거 plan/research/result** | **`docs/research/2026-08-08-flow-v2-archive/flow_V2/<NN_*>/`** | 슬라이스 증거·장문 (재구축 후) |
 | 작업방식·거버넌스(문서배치·완료게이트·정리계획) | `docs/governance/` | 규칙 doc |
 | 엔진별 계획·설계·자료조사 (구 engine 시대) | `flow/<layer>/<pkg>/` | 이주 완료 분은 flow_V2·trade/DESIGN 우선 |
 | 세션 결과·증거 | `pipeline/results/session_<날짜>_<주제>.md` | 세션당 1개 |
@@ -73,7 +73,7 @@ tags: [crypto, governance, placement]
 | 영속 사실(교훈·선호·결정) | memory 파일(자동 recall) | 사실당 1개 원자 파일 |
 | 교차프로젝트 지식·스킬·도구 | `~/aibrain/`(guide·main·domains 3버킷) | 활용가이드 + 공용키트 + 도메인지식 + 흡수원장(guide/LEDGER) |
 | backlog 이력 | `pipeline/board/REGISTRY.md`(동결) | append-only 아카이브 |
-| 범용 행동도리·가드 | `AGENTS.md` + `project_brain/engine/POLICY.md`·`APPROVAL.md` | 도리 SSOT |
+| 범용 행동도리·가드 | `AGENTS.md` + `docs/research/2026-08-08-frozen-surfaces/project_brain/engine/POLICY.md`·`APPROVAL.md` | 도리 SSOT |
 | 정적 레퍼런스(아키텍처 historical) | `docs/`(architecture·strategy historical 스냅샷) | 읽기전용 참고 |
 | **재사용 지식(참고문헌·리서치·매매법 조사)** | `~/aibrain/domains/invest/crypto/{references,research}` | 프로젝트엔 포인터만, 지식 본체는 aibrain |
 | **렌더된 시각화 산출물(.html·.svg·.png 다이어그램/차트)** | `docs/architecture/` + 그 README 표 등록 의무 | **루트 금지.** 같은 주제=기존 파일 **갱신**(신설 X), 세대교체 시 구본 삭제 |
@@ -131,5 +131,5 @@ tags: [crypto, ...]                                            # 필수
 
 ## 은퇴된 시스템 (다시 만들지 말 것)
 
-- `project_brain/state·knowledge`(자율 OODA 뇌 인스턴스·306 ideas) = 2026-06-27 은퇴(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). backlog/journal/idea 시스템 **재신설 금지** — 위 SSOT로 대체됨. `project_brain/engine`(도리)만 유지.
+- `project_brain/state·knowledge`(자율 OODA 뇌 인스턴스·306 ideas) = 2026-06-27 은퇴(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). backlog/journal/idea 시스템 **재신설 금지** — 위 SSOT로 대체됨. `docs/research/2026-08-08-frozen-surfaces/project_brain/engine`(도리)만 유지.
 - brain-tooling 스크립트(aibrain_dashboard·daily_briefing·aibrain_validate_state·aibrain_manifest·activation_readiness·install_dashboard_hook) = 삭제(git 복구가능). 재생성 금지.

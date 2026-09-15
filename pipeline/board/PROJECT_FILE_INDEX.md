@@ -19,7 +19,7 @@
 
 > ⭐ 2026-07-19: 현 운영 계획 = `PHASE.md` + `01_flow_V3/`; 신규 doc 배치·가지치기 규칙 =
 > [DOC_PLACEMENT.md](../../docs/governance/DOC_PLACEMENT.md).
-> ⛔ `project_brain/state·knowledge`(자율 OODA 뇌·CHARTER·MISSION·306 ideas) = 2026-06-27 **은퇴**(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). `project_brain/engine`(도리)만 유지.
+> ⛔ `project_brain/state·knowledge`(자율 OODA 뇌·CHARTER·MISSION·306 ideas) = 2026-06-27 **은퇴**(`~/CRYPTO_project_brain_archive_20260627.tar.gz`). `docs/research/2026-08-08-frozen-surfaces/project_brain/engine`(도리)만 유지.
 
 | File | Role |
 |---|---|
@@ -29,7 +29,7 @@
 | `01_flow_V3/<NN_*>/{Goal,plan,research}.md` | 목표형·계층 실행계약·채택 근거. |
 | `docs/governance/DOC_PLACEMENT.md` | 신규 doc 배치 + 가지치기 규칙(증식 방지). |
 | `~/aibrain/` | 교차프로젝트 지식·스킬·도구 + 흡수원장. |
-| `project_brain/engine/POLICY.md` · `APPROVAL.md` · `project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
+| `docs/research/2026-08-08-frozen-surfaces/project_brain/engine/POLICY.md` · `APPROVAL.md` · `docs/research/2026-08-08-frozen-surfaces/project_brain/CHECKS.md` | 범용 가드레일·승인경계·검증(휴면 kit 中 유지 도리). |
 | `AGENTS.md` | Active agent operating instructions. |
 | `pipeline/board/PROJECT_FILE_INDEX.md` | File/folder role map and cleanup triage. |
 | `pipeline/results/SESSION_RESULT_TEMPLATE.md` | Required session-result structure. |
@@ -47,7 +47,7 @@
 | `00_auto_trade/src/auto_trade/**` | **V3 production package and app composition (라이브 SSOT).** CLI = `python3 -m auto_trade.app run --data-dir data/auto_trade_runtime` (commands: `run`/`scan-once`/`kill-manual`/`kill-clear`). |
 | `config/**` | Settings and config retained after V2 purge. Do not edit `.env` values from here. |
 | `~~main.py~~`, `~~bot.py~~`, `~~backtest.py~~` | **삭제됨** — V2 루트 엔트리포인트, 커밋 `5dbc104`(2026-07-20)로 purge. V3 엔트리 = `auto_trade.app`. |
-| `~~trade/**~~`, `~~bot_app/**~~` | **삭제됨** — V2 라이브 트리, `5dbc104`로 purge(대표님 "V2 지워버리자"). 역사 문서만 `flow_V2/`. |
+| `~~trade/**~~`, `~~bot_app/**~~` | **삭제됨** — V2 라이브 트리, `5dbc104`로 purge(대표님 "V2 지워버리자"). 역사 문서만 `docs/research/2026-08-08-flow-v2-archive/flow_V2/`. |
 | `scripts/**` | Operational and research scripts. Inspect script behavior before treating a script as production. |
 | `scripts/markdown_to_notion_blocks.py` | Converts reviewed blog Markdown drafts into Notion block JSON plans before publishing. |
 | `scripts/diagnostics/prompt_drift_audit.py` | Audits active agent, prompt, and orchestrator files for stale prompt patterns. |

@@ -28,7 +28,7 @@ windows-build = ["pyinstaller>=6.10,<7", "pillow>=10,<12"]
 [tool.setuptools.packages.find]
 where = ["00_auto_trade/src", "."]
 include = ["auto_trade*", "config*", "dashboard*", "utils*"]
-exclude = ["tests*", "pipeline*", "flow_V2*", "desktop*", "ops*", "viz*", "pinescript*", "whitepaper*", "project_brain*"]
+exclude = ["tests*", "pipeline*", "flow_V2*", "01_flow_V3*", "desktop*", "ops*", "viz*", "pinescript*", "whitepaper*", "project_brain*"]
 
 [tool.pytest.ini_options]
 pythonpath = [".", "00_auto_trade/src"]

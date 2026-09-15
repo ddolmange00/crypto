@@ -17,7 +17,7 @@
   - Package contains `SKILL.md`, `references/goal-command-playbook.md`, `references/default-goal-strategy.md`, `references/interview-checklist.md`, `agents/interface.yaml`, `manifest.json`, and `scripts/lint_goal_command.py`.
   - Risk scan found no hook installer, MCP registration, credential capture, destructive commands, or external daemon. README contains `npx skills add` install guidance, but that was not used.
 - Limits or uncertainty:
-  - Upstream is a generic goal drafting skill. CRYPTO_PROJECT already has `project_brain/`, `PHASE_STATUS.md`, and `/goal` execution history, so the source must be adapted rather than blindly replacing local behavior.
+  - Upstream is a generic goal drafting skill. CRYPTO_PROJECT already has `docs/research/2026-08-08-frozen-surfaces/project_brain/`, `PHASE_STATUS.md`, and `/goal` execution history, so the source must be adapted rather than blindly replacing local behavior.
   - Upstream says the skill creates goal instructions and does not start work by default. In this project, `/goal` can mean execution intent, so local guardrails preserve execution after Goal Contract preflight.
 
 ## Project Relevance
@@ -76,7 +76,7 @@
 
 ## Rejected / Not Useful
 
-- Rejected idea: Replace `project_brain/` or `PHASE_STATUS.md` with qiaomu's generic goal strategy.
+- Rejected idea: Replace `docs/research/2026-08-08-frozen-surfaces/project_brain/` or `PHASE_STATUS.md` with qiaomu's generic goal strategy.
 - Reason: Local repo already has stronger project-specific authority and safety rules.
 - Rejected idea: Install via `npx skills add`.
 - Reason: Codex skill-installer with a fixed commit is more controlled and matches existing local install practice.

@@ -69,7 +69,7 @@ PHASE.md
 - 구현 사실의 최종 권위는 현재 코드와 테스트다. 문서 의도·정적 등록·테스트 전용 배선·실제 runtime
   composition을 구분한다.
 - 완료 증거는 `pipeline/results/session_*`, 과거 원문은 Git 이력에 둔다.
-- `flow_V2/`는 역사 설계 문서다. 라이브 V2 코드(`trade/`·`bot_app/`·`bot.py`·`main.py`·`backtest.py`)는
+- `docs/research/2026-08-08-flow-v2-archive/flow_V2/`는 역사 설계 문서다. 라이브 V2 코드(`trade/`·`bot_app/`·`bot.py`·`main.py`·`backtest.py`)는
   2026-07-20 커밋 `5dbc104`로 전면 purge됐다(대표님 지시 "V2 지워버리자"). V3 목표·진행 권위가 아니다.
 
 ## 3. 전체 승격 순서
@@ -155,7 +155,7 @@ effect transition clock과 fee·funding·slippage·book economics도 append-only
 - cutover는 V3 paper-shadow 진입점으로의 전환이며 mainnet 주문 활성화가 아니다(07-20 05:04 완료).
 - **V2 코드 정리 선집행(2026-07-20):** cutover 후 대표님 지시("V2 지워버리자")로 `trade/`·`bot_app/`·`bot.py`·
   `main.py`·`backtest.py`·V2 데이터·테스트가 `5dbc104`로 전면 purge됐다. 보존 = `data/auto_trade_runtime`
-  (V3 store)·`v2_perf_history.json`(성과곡선 소스)·`flow_V2/`(역사 문서). 이중 실행 0은 봇 중단으로 확보.
+  (V3 store)·`v2_perf_history.json`(성과곡선 소스)·`docs/research/2026-08-08-flow-v2-archive/flow_V2/`(역사 문서). 이중 실행 0은 봇 중단으로 확보.
 - Phase 5 잔여 = purge 후 stale 참조·문서 정리(본 감사 포함).
 
 ## 7. 변경 규칙

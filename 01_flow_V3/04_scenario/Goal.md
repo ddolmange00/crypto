@@ -8,9 +8,9 @@ authority: final-form Goal (구현 전 SSOT · 파이프라인 중심)
 code_target: 00_auto_trade/src/auto_trade/scenario/
 reference_only:
   - trade/strategy/scenario/* (라이브 ZoneScenario·queue — 참고, 목표 아님)
-  - flow_V2/03_strategy_scenario/STRATEGY_ENTRY_GEOMETRY_DESIGN.md
-  - flow_V2/03_strategy_scenario/SCENARIO_ARCHETYPE_REDESIGN.md
-  - flow_V2/04_entry/ENTRY_ARCHITECTURE_REDESIGN.md
+  - docs/research/2026-08-08-flow-v2-archive/flow_V2/03_strategy_scenario/STRATEGY_ENTRY_GEOMETRY_DESIGN.md
+  - docs/research/2026-08-08-flow-v2-archive/flow_V2/03_strategy_scenario/SCENARIO_ARCHETYPE_REDESIGN.md
+  - docs/research/2026-08-08-flow-v2-archive/flow_V2/04_entry/ENTRY_ARCHITECTURE_REDESIGN.md
   - 00_auto_trade/04_scenario/* (스켈레톤 — 참고)
 ---
 

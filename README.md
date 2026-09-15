@@ -2,7 +2,7 @@
 
 코인 선물 자동매매 시스템의 V3 재구축 저장소입니다. **V3 개발 대상 runtime**은 mainnet 공개
 시장데이터를 읽되 주문·서명 capability가 없는 내부 paper-shadow 원장에서만 체결과 포지션을
-시뮬레이션합니다. 2026-07-20 V3 단독 운영 cutover 후 기존 V2 코드는 커밋 `5dbc104`로 전면 purge됐습니다(`flow_V2/`는 역사 문서로만 보존).
+시뮬레이션합니다. 2026-07-20 V3 단독 운영 cutover 후 기존 V2 코드는 커밋 `5dbc104`로 전면 purge됐습니다(`docs/research/2026-08-08-flow-v2-archive/flow_V2/`는 역사 문서로만 보존).
 
 ## 먼저 읽을 문서
 
@@ -20,7 +20,7 @@
 | `tests/auto_trade/` | V3 계약·통합 테스트 |
 | `01_flow_V3/` | V3 설계·실행 계획 SSOT |
 | `pipeline/results/` | 완료 증거와 검수 결과 |
-| `flow_V2/` | V2 역사 설계 문서(라이브 V2 코드 `trade/`·`bot_app/`는 `5dbc104`로 purge) |
+| `docs/research/2026-08-08-flow-v2-archive/flow_V2/` | V2 역사 설계 문서(라이브 V2 코드 `trade/`·`bot_app/`는 `5dbc104`로 purge) |
 
 현재 V3의 실행 커서는 `PHASE.md`와 `01_flow_V3/PLAN.md`에서 확인합니다. 과거 Phase 문서,
 `REGISTRY.md`, `CLAUDE.md`, 옛 session result의 상태 문구로 현재 순서를 추정하지 않습니다.

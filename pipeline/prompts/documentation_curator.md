@@ -27,7 +27,7 @@
 
 ## 삭제 경계
 
-- `flow_V2/`와 `pipeline/results/`는 역사 설계·증거 보존 때문에 무차별 삭제하지 않는다(V2 `trade/`·`bot_app/`는 커밋 `5dbc104`(2026-07-20)로 이미 purge됨).
+- `docs/research/2026-08-08-flow-v2-archive/flow_V2/`와 `pipeline/results/`는 역사 설계·증거 보존 때문에 무차별 삭제하지 않는다(V2 `trade/`·`bot_app/`는 커밋 `5dbc104`(2026-07-20)로 이미 purge됨).
 - runtime state, 거래 원장, kill state, credential, `.env`는 건드리지 않는다.
 - completed scratch, explicit tombstone, exact duplicate, generated metadata는 근거 확인 후 Git 이력에 맡길 수 있다.
 
