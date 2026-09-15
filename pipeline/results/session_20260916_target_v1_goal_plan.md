@@ -59,3 +59,8 @@ tags: [crypto, strategy, plan, cryptoplan, target-v1]
 - 제거: §0-5 D-11(국장 단타)·D-13 · §18-1/§18-2 국장·미장 주식 이벤트 표 · §19 주식 enum(8-K/DART/실적) · §21 멀티마켓(국장·미장 코드 매칭·KRX/미장 규격·§21-5) · §22 A14 · §23-3 국장 전체·§23-4 미장 주식 행 · `research_kr.md`(→ `~/aibrain/domains/invest/stocks/research/2026-09-16-kr-market-research.md`).
 - 유지: 미 거시(CPI/NFP/FOMC·MWCB) → 크립토 컨텍스트 표(§18-2) · BTC–지수 상관(§21-2) · KST 시간표(§21-1) · Binance 규격(§21-3) · LLM 계약(크립토 enum으로 교체) · 학술·크립토 실전 근거.
 - 검증: 인용 경로 실재 검사 · 5장 재생성 · 외부 요청 0.
+
+## 4차 — 외부 검수(GPT, 대표님 전달) 반영 · 세션 종료
+- 채택 4묶음: D-8 명시적 플래그 계약(`daily_loss_kill/heat_limit/cluster_limit.enabled=false`, 1.0은 마이그레이션 임시값)과 §8·§12·§20-5·§23 전파("고정 계좌 상한 없음 ≠ 수량 무제한") · §18 값 상태 태그 5종 + `UNMEASURED→ABSTAIN`(중립 세탁 금지, 조회표는 아직 미존재 명시) · §19 `EventClassificationV1`(10필드) + `ClassificationEnvelopeV1`(폴백도 스키마 통과) + projection 2종 · §20 제목 "우선순위 결정표", `UNKNOWN_UNSUPPORTED` 기본 행(정합→보호→REPLAN→WAIT 순), PLANNED/KILL/OPEN+DATA_GAP/UNKNOWN 행, BUILD 조건 명문화.
+- 기각: "초기 단계·초보" 프레임(사실 판단과 무관). 검수 원문은 대화 기록에만(정본에 실지 않음).
+- 코드 변경 0(대표님: 다음 주). 인용 경로 361 실재 · 5장 재생성.

@@ -36,11 +36,13 @@
 
 ### §0-5. v2 개정 (대표님 2026-09-16 2차 지시) — 검수 대기
 
+> **외부 검수 반영(GPT, 2026-09-16 밤, 대표님 전달)**: 채택 4묶음 = ① D-8을 명시적 비활성 플래그로 표현하고 §8·§12·§20-5·§23에 전파 ② §18 값마다 상태 태그 + `UNMEASURED → ABSTAIN`(중립 세탁 금지) ③ §19 스키마 정상화(폴백도 스키마 통과·본체/봉투 분리·projection 계약) ④ §20 기본 행·누락 행·분기 조건 명문화. 기각 = "초기 단계" 프레임. **잠금 = 설계·계약의 잠금**이며 임계값·수익성 확정이 아니다(§13).
+
 대표님 원문: "안전? 개나줘버려 우리는 미친 정교함으로 손실리스크는 자체적으로 안본다는 마인드 어차피 스캔전략과 진입전략 정교하게 세우는게 그게 리스크 관리야 … 일일손실 2퍼 개나 줘버려 우리는 진입으로 손실관리하고 하이리스크 하이리턴 전략으로간다 … 심지어 지금은 섀도우 매매다" / "llm개입은 포지션관리할때 뉴스가 떳다, 공시가 떳다 → 공시 해석 → 위험도 판단 이정도만 … 지표같은거도 llm이 필요가 없고 수치값만으로 이전대비, 예상대비 얼마로 발표되었다 → 시장데이터상 이정도 변동성 예상된다 호재다 악재다 판단해서 호재면 관련 주식 매수 관련 섹터 매수 변동성 높은 주식들 매수 홀딩" / "국장, 미장 동시에 어떻게 하면 좋을지 쫙 정답지를 구체적으로".
 
 | # | 결정 | 내용 | 바뀌는 곳 | 상태 |
 |---|---|---|---|---|
-| D-8 | **리스크 = 진입 정밀도 (A 제거 · B 유지)** | 대표님 확정(다른 세션 답변 2026-09-16): **A 손실 제한은 걷고 B 정합성 장치는 남긴다.** A(크립토 실측) = 일손실 정지 `risk.max_daily_loss_fraction` **5%**(`storage/kill.py:510`) · 총위험(heat) 상한 6%/클러스터 4%(`risk/models.py:43-44`) · (낙폭 킬은 08-04 이미 은퇴 · 연패 배수·상관 25%는 크립토에 없음). B = 손절(무효화) 존재 강제 · 데이터 낡음·손상 시 진입 금지 · 중복 진입 방지 · 유동성 하한 · 비상정지(수동 kill) — 이건 "안전"이 아니라 시스템이 제대로 돌게 하는 계약. 남는 절대선 = 실거래 차단·수동 kill·논지 무효화. 사이징은 §8 성장 최적으로만. 청산 버퍼·거래소 규격은 회계 계약이라 유지. **원칙(대표님 원문)**: "무지성으로 큰수익 노리게 리스크 신경쓰지말라는게 아니라 이런 정교함으로 이 리스크 규칙이 없어도 리스크 대비를 하라는거야 … 손절라인 정하는거를 매우 정교하게, 먼지같은 휩쏘에 털리지 않게, 하락추세면 분할로 모아간다거나 일정 범위 이상 떨어지면 손절 … 상승중이면 돌파매수하고 지지선에서 2차매수, 무효화조건뜨면 2차매수는 보류하거나 관망하거나 손절 … 모든 상황에 대해서 설계" → §20-5. | 크립토: `risk.max_daily_loss_fraction`=1.0(튜닝, 재기동) · `risk/models.py:43-44` heat 상수(코드, I08) · `storage/kill.py:148` `daily_loss:` flatten 접두 유지(트립 불발) | 검수 대기 |
+| D-8 | **리스크 = 진입 정밀도 (A 제거 · B 유지)** | 대표님 확정(다른 세션 답변 2026-09-16): **A 손실 제한은 걷고 B 정합성 장치는 남긴다.** A(크립토 실측) = 일손실 정지 `risk.max_daily_loss_fraction` **5%**(`storage/kill.py:510`) · 총위험(heat) 상한 6%/클러스터 4%(`risk/models.py:43-44`) · (낙폭 킬은 08-04 이미 은퇴 · 연패 배수·상관 25%는 크립토에 없음). B = 손절(무효화) 존재 강제 · 데이터 낡음·손상 시 진입 금지 · 중복 진입 방지 · 유동성 하한 · 비상정지(수동 kill) — 이건 "안전"이 아니라 시스템이 제대로 돌게 하는 계약. 남는 절대선 = 실거래 차단·수동 kill·논지 무효화. 사이징은 §8 성장 최적으로만. 청산 버퍼·거래소 규격은 회계 계약이라 유지. **원칙(대표님 원문)**: "무지성으로 큰수익 노리게 리스크 신경쓰지말라는게 아니라 이런 정교함으로 이 리스크 규칙이 없어도 리스크 대비를 하라는거야 … 손절라인 정하는거를 매우 정교하게, 먼지같은 휩쏘에 털리지 않게, 하락추세면 분할로 모아간다거나 일정 범위 이상 떨어지면 손절 … 상승중이면 돌파매수하고 지지선에서 2차매수, 무효화조건뜨면 2차매수는 보류하거나 관망하거나 손절 … 모든 상황에 대해서 설계" → §20-5. **정본 계약 표현(플래그)**: `daily_loss_kill.enabled=false` · `heat_limit.enabled=false` · `cluster_limit.enabled=false` / `manual_kill.enabled=true` · `thesis_invalidation.required=true` · `data_eligibility.required=true` · `liquidity_eligibility.required=true` · `duplicate_guard.required=true`. **"고정 계좌 상한 없음" ≠ "수량 무제한"** — 가용 자본·증거금·청산 가능성·유동성 용량·보호 정합·§8 성장 목적함수가 정하는 실행 가능 수량 제한은 유지한다. | 크립토: 마이그레이션 임시값 `risk.max_daily_loss_fraction`=1.0(튜닝, 재기동)은 정본 표현이 아니라 **플래그 구현(I08) 전까지의 우회** · `risk/models.py:43-44` heat 상수(코드, I08) · `storage/kill.py:148` `daily_loss:` flatten 접두 유지(트립 불발) | 검수 대기 |
 | D-9 | **범위 = 크립토만** | 대표님 09-16 3차 지시 "주식 매매 관련된 건 여기서 지우자 크립토만 신경써 … 미장 지수는 크립토 영향 가니까 뺄 수는 없는데 주식 매매는 여기서 다룰 주제가 아니야". 국장·미장 **주식 매매**(플레이북·이벤트·규격·코드)는 이 정본 밖(각 프로젝트 소관). 미 거시 지표·지수·달러·금리는 **크립토 컨텍스트**(§18·§21)로만 쓴다. | §18·§21·§23 | 반영 |
 | D-10 | **LLM 배치** | LLM은 **상주하지 않는다.** 호출 조건 = 새 텍스트 사건(크립토 뉴스·거래소/프로토콜 공지·거시 성명문)이 도착했을 때만, 역할 = 원문 → 사건 종류·방향·강도·위험도 **분류**(enum)·근거 인용. 숫자 지표(CPI·NFP·펀딩·OI·언락 물량·ETF 유입액)는 LLM 없이 §18 결정식으로 판단. LLM 출력은 §19 스키마를 통과해야 하고 실패·지연·미호출은 결정적 폴백(사건 = `UNCLASSIFIED`, 신규 위험 증가 금지·보호 유지). | §19 · `position/llm.py`(현행 clamp) · 신규 `market_data/event_text/` (I15) | 검수 대기 |
 | D-12 | **정답지 확정 = 튜닝 시작점** | 이 문서가 대표님 검수로 확정되면 이후 변경은 §0-3 개정 이력으로만. 전략 튜닝은 확정 뒤 PLAN I-작업 순서로 한다("매번 정답지가 바뀌어 튜닝 타이밍이 안 잡힌다" 해소). | — | 검수 대기 |
@@ -537,7 +539,7 @@ LAB-R01에는 논지 사망·재고 한계·계좌 보호가 있으므로 **무�
 
 W는 현금+마크 평가손익에서 모든 비용·정산을 반영한 계좌 자산이고, U_t는 현재 증거와 양립하는 예측 분포 집합이다. 실제 미래의 모든 분포를 포함한다고 주장하지 않는다. 파산은 실패한 terminal이며 W≤0을 작은 양수로 바꿔 유한 로그 손익으로 숨기지 않는다. 강건 로그 성장의 연구 근거는 분포 불확실성을 다룰 수 있다는 것이지, 입력 분포가 틀려도 미래 수익을 보장한다는 뜻은 아니다. [S2]
 
-위험 선호는 수학이 유일하게 정하지 못한다. 캠페인 손실 한계·계좌 낙폭 허용·총재고·증거금·스트레스 기준은 버전된 정책으로 등록한다. 낙폭 제한이 있는 Kelly 연구도 성장과 위험의 교환을 다루며 그 확률 보장은 해당 모형 가정 아래의 결과다. [S3]
+위험 선호는 수학이 유일하게 정하지 못한다. 캠페인 손실 한계·계좌 낙폭 허용·총재고·증거금·스트레스 기준은 버전된 정책으로 등록한다. **D-8 정합(2026-09-16)**: "캠페인 손실 한계" = 포지션 단위 논지 무효화(B, 유지) · "계좌 낙폭 허용"과 heat/cluster 상한 = **자동 차단 게이트로 쓰지 않는다**(측정·표시만, A 제거) · 총재고·증거금·스트레스 = 실행 가능성·회계 계약(유지). 낙폭 제약 Kelly·쿠션 비례 노출(§23-1 #20·#25)은 **연구 후보**이지 운용 계약이 아니다. 낙폭 제한이 있는 Kelly 연구도 성장과 위험의 교환을 다루며 그 확률 보장은 해당 모형 가정 아래의 결과다. [S3]
 
 ### RISK-02 · 상대 비교와 무매매
 각 상태에서 HOLD를 포함한 허용 행동 집합을 먼저 만든다. 추가 의도는 `ΔG = G(add+protection) − G(hold)`를 비교하고 모든 제약을 충족해야 한다. 종료·감축은 지금부터의 가치와 보호 필요로 판정하며, 이전 손실을 복구해야 한다는 이유는 가치 항이 아니다.
@@ -750,7 +752,7 @@ LLM은 원문 요약·설명·반증 후보·연구 초안·테스트 초안을 
 | 원 위험 R0 | 최초 승인 당시 정의를 불변 저장 | 회계 계약 |
 | 비용 | 해당 계약·가정·계정 티어/연구요율 판본, 미확인 요율은 연구 가정 | 외부 사실/실험 입력 |
 | 마진·청산 | 계약·계좌 모드·담보·유지증거금 구간별 함수 | 외부 규격+회계 |
-| 캠페인·계좌 위험 한계 | B_campaign, max gross, margin reserve, drawdown/stress criterion 값을 명시 승인 | 선택 정책, 시장에서 유일해를 구할 수 없음 |
+| 캠페인·계좌 위험 한계 | B_campaign = 포지션 논지 무효화 거리(B, 필수) · max gross·margin reserve = 실행 가능성 제약(필수) · drawdown/stress criterion = **측정 지표(자동 차단 아님, D-8)** | 선택 정책, 시장에서 유일해를 구할 수 없음 |
 | 경제성 하한 | 동일 정책·지평·비용 기준의 0 대비 판단, 표본/오류 방식 선언 | 추정·검정 계약 |
 | 확률·분포 | 없으면 null+사유. 규칙점수를 확률로 변환 금지 | 계약 |
 | 연구 반복·holdout | 후보 상한·시행계보·열람 이력·시간 분할을 사전 등록 | 검증 계약 |
@@ -1460,9 +1462,10 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 1. **입력은 세 수치**: 이전값(prior) · 예상값(consensus, **발표 전 저장본만**) · 실제값(actual) + 발표 시각(available_at). 발표 후 갱신된 컨센서스는 쓰지 않는다(§3 OBS-01).
 2. **서프라이즈 표준화**: `z = (actual − consensus) / σ_surprise`, σ는 같은 지표의 과거 (actual − consensus) 표준편차(창 = 최근 N회, N·최소 표본은 §12 PARAM). `Δprior = actual − prior`는 방향 보조. 지표마다 **부호 규약**을 선언한다(예: CPI 상회 = 위험자산 악재, NFP 상회 = 혼합 → 금리 경로 의존, 실적 EPS 상회 = 호재).
 3. **예상 변동성**: 발표 전 `σ_event = 지표별 과거 발표 후 h분 실현변동 분포(분위)` + 옵션 implied move(있으면, 미장·BTC DVOL). 출력 = `expected_move_pct(h)` 분위 3개(p25/p50/p75).
-4. **판정 = 조회표**(학습 아님): `(지표, |z| 구간, 부호) → (방향 라벨: 호재/악재/중립, 강도 1~3, 관련 대상군)`. 표의 값은 §18-2 연구 근거로 채우고 없는 칸은 `미측정 → 중립·관망`.
+4. **판정 = 조회표**(학습 아님): `(지표, |z| 구간, 부호, 국면) → (방향 라벨: 호재/악재/중립, 강도 0~3, 관련 대상군)`. 표는 **버전된 산출물**(`event_lookup_v<N>`, 소유자 = 이벤트 파이프라인 I-작업)이며 **아직 존재하지 않는다** — §18-1·§18-2는 골격과 후보값이다. 조회표에 없는 칸 = `UNMEASURED` → `direction=UNKNOWN, strength=UNKNOWN` → **ABSTAIN(신규 위험 증가 금지, 보호 유지)**. `NEUTRAL`은 측정 결과가 실제로 중립일 때만이며 `UNMEASURED`와 합치지 않는다(§13 COVER-01 "unknown을 0·neutral로 세탁 금지").
 5. **행동은 플레이북을 거친다**: 이벤트 판정은 **신규 셋업 후보를 만들거나(PB06) 기존 캠페인의 컨텍스트를 바꾸는 사건**이지 직접 주문이 아니다. 진입은 여전히 트리거 문법(§5)·리스크 승인(§8)·집행(§9)을 탄다.
 6. **블랙아웃은 정책**: 발표 ±N분 신규 진입 보류는 기본 정책(N = §12 PARAM), 발표 후 방향 확정(첫 5m/15m 봉 수용)이 PB06 트리거.
+7. **값의 상태 태그(필수)**: §18의 모든 수치는 `CONTRACT`(계산·정보시점 규약) / `EXTERNAL_SPEC`(거래소·달력 규격) / `POLICY_APPROVED`(대표님 승인 정책값) / `RESEARCH_CANDIDATE`(P2/P3 근거 후보, `runtime_allowed=false`) / `UNMEASURED` 중 하나를 달고, `RESEARCH_CANDIDATE`·`UNMEASURED`는 실험 ID 없이 런타임에 들어가지 못한다(§12 PARAM-01 `evidence_status`).
 
 ### §18-1. 이벤트 종류 × 시장 × 입력 × 행동 (골격 — 값은 §18-2에서)
 | 이벤트 | 시장 | 입력 수치 | 판정식 | 대상군 | 행동(플레이북) | LLM |
@@ -1477,22 +1480,22 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 공통(학술, `research_academic.md` #61-67): `z=(actual−consensus)/σ_surprise` · 악재 반응 > 호재 · 이벤트 창 −10~+20분 · 금리 서프라이즈 앵커 −25bp ↔ 주가 +1%(미국 주식) · CPI/FOMC의 크립토 **방향 효과는 상충**(변동성·거래량 급증만 합의) → PB06-MACRO는 방향 베팅이 아니라 **변동성 레짐 스위치 + 첫 확정봉 수용 가설**.
 
 **미 거시 → 크립토 컨텍스트(`research_us_llm.md` §2 거시 행만 · 계수는 미국 주식 기준, 크립토 계수는 자체 추정)**
-| 이벤트 | 입력 수치 | 판정식 초안 | 크립토 행동 | LLM |
-|---|---|---|---|---|
-| CPI(08:30 ET = 21:30/22:30 KST) | actual·consensus·prior·σ → z · 국면 플래그(고인플레/정상) | `z ≤ −1` ∧ 고인플레 → risk-on / `z ≥ +1` → risk-off(비대칭, 악재 > 호재) | 발표 ±5분 신규 0 · 방향은 첫 확정봉 수용(가설) · 이벤트 전 트레일 확대 또는 부분익절 | 불필요 |
-| NFP | z + 경기국면 | 호황: 실업↑ = 완만한 호재 / 침체: 악재 → **국면 스위치 필수** | 국면별 부호표 | 불필요 |
-| FOMC(14:00 ET = 03:00/04:00 KST) | 2년물 당일 Δy | `ΔSPY ≈ −2.5%×(Δy/100bp)`, 10bp 서프라이즈 → 5분 −46bp, 악재 2배 · 긴축 서프라이즈 = 크립토 리스크 축소 트리거(P1 초록) | 첫 5분 관망, 5~60분 변동성 구간 · BTC = 광의 시장 베타(QQQ 헤지 설계 금지) | 불필요 |
-| FOMC 전일 drift | 캘린더 | 최근 소멸 가능 | 기본 OFF | 불필요 |
-| 미 개장·마감(09:30/16:00 ET)·MWCB(S&P −7/−13/−20%) | 시각·지수 낙폭 | 세션 변동성 창 · MWCB = 위험자산 전역 SHOCK | SHOCK 레짐 처리(§20) | 불필요 |
+| 이벤트 | 입력 수치 | 판정식 초안 | 크립토 행동 | LLM | 상태 |
+|---|---|---|---|---|---|
+| CPI(08:30 ET = 21:30/22:30 KST) | actual·consensus·prior·σ → z · 국면 플래그(고인플레/정상) | `z ≤ −1` ∧ 고인플레 → risk-on / `z ≥ +1` → risk-off(비대칭, 악재 > 호재) | 발표 ±5분 신규 0 · 방향은 첫 확정봉 수용(가설) · 이벤트 전 트레일 확대 또는 부분익절 | 불필요 | RESEARCH_CANDIDATE |
+| NFP | z + 경기국면 | 호황: 실업↑ = 완만한 호재 / 침체: 악재 → **국면 스위치 필수** | 국면별 부호표 | 불필요 | RESEARCH_CANDIDATE |
+| FOMC(14:00 ET = 03:00/04:00 KST) | 2년물 당일 Δy | `ΔSPY ≈ −2.5%×(Δy/100bp)`, 10bp 서프라이즈 → 5분 −46bp, 악재 2배 · 긴축 서프라이즈 = 크립토 리스크 축소 트리거(P1 초록) | 첫 5분 관망, 5~60분 변동성 구간 · BTC = 광의 시장 베타(QQQ 헤지 설계 금지) | 불필요 | RESEARCH_CANDIDATE |
+| FOMC 전일 drift | 캘린더 | 최근 소멸 가능 | 기본 OFF | 불필요 | RESEARCH_CANDIDATE(OFF) |
+| 미 개장·마감(09:30/16:00 ET)·MWCB(S&P −7/−13/−20%) | 시각·지수 낙폭 | 세션 변동성 창 · MWCB = 위험자산 전역 SHOCK | SHOCK 레짐 처리(§20) | 불필요 | EXTERNAL_SPEC + CONTRACT(SHOCK 처리) |
 
 **크립토 무기한선물(`research_crypto_practice.md` §2-B·#12 · 임계값 미검증)**
-| 이벤트 | 입력 수치 | 판정식 초안 | 행동 | LLM |
-|---|---|---|---|---|
-| 펀딩 × OI 4사분면 | 펀딩(집계)·OI 수준·청산 클러스터 위치 | 펀딩↑·OI↑ = 공격적 롱 / 펀딩↓·OI↑ = 공격적 숏 / 펀딩↑·OI↓ = 차익실현 / 펀딩↓·OI↓ = 캐피출레이션 · 신고가 + 펀딩 상승 정지 = 다이버전스 | **펀딩 단독 거래 금지**(맥락 지표). 포지셔닝 축 입력 → PB04 페이드/PB03 회복 컨텍스트 | 불필요 |
-| 펀딩 극단 | 8h 펀딩 · 30일 z · cap/floor 도달 · 주기 전환(8h→1h) | 실무 밴드 +0.01~0.05% 롱 과열·−0.01~−0.03% 숏 과밀·|0.1%| 초과 = 스트레스(P3) · **고펀딩을 필터로 차단하면 성과 악화**(P3 백테스트, 역추세 단독 승률 53.8%) · cap 도달 = 주기 1h 전환 | 사이즈 축소 레짐(§23-1 BIS carry) + 반전 가설은 실험군 | 불필요 |
-| 청산 캐스케이드 | 분당 청산 USDT·OI Δ%·호가 깊이·스프레드 | 10/10 실측: 20:50→21:15 UTC 1분 $3.21B, 깊이 −98%, 스프레드 1,321배, OI −25%; 선행 = 테이커 흐름 분산 압축(§23-1) · **절대 금액 상수 금지**(출처별 $9.89B~$40B) | SHOCK 레짐: 추가 0, 보호 관통·마진 재평가, 회복은 PB03 후보 | 불필요 |
-| 정산·만기·세션 | 정산 00/08/16 UTC(5종 8h, 라이브 확인) · 미 개장 · CME 갭 · 주말 | 정산 직전 보유 = 펀딩 부과 · 이벤트 전 트레일 확대(2×ATR → 3~4×ATR, 4~8h 후 복귀, P3) | 홀딩 창·롤오버 정책 | 불필요 |
-| CPI/FOMC | §18-2 공통 | 변동성 급증만 합의, 방향 상충 | **레드폴더 15분 전 + BE 미도달 = 플랫**(P3 공통) 또는 트레일 확대 | 불필요 |
+| 이벤트 | 입력 수치 | 판정식 초안 | 행동 | LLM | 상태 |
+|---|---|---|---|---|---|
+| 펀딩 × OI 4사분면 | 펀딩(집계)·OI 수준·청산 클러스터 위치 | 펀딩↑·OI↑ = 공격적 롱 / 펀딩↓·OI↑ = 공격적 숏 / 펀딩↑·OI↓ = 차익실현 / 펀딩↓·OI↓ = 캐피출레이션 · 신고가 + 펀딩 상승 정지 = 다이버전스 | **펀딩 단독 거래 금지**(맥락 지표). 포지셔닝 축 입력 → PB04 페이드/PB03 회복 컨텍스트 | 불필요 | RESEARCH_CANDIDATE |
+| 펀딩 극단 | 8h 펀딩 · 30일 z · cap/floor 도달 · 주기 전환(8h→1h) | 실무 밴드 +0.01~0.05% 롱 과열·−0.01~−0.03% 숏 과밀·|0.1%| 초과 = 스트레스(P3) · **고펀딩을 필터로 차단하면 성과 악화**(P3 백테스트, 역추세 단독 승률 53.8%) · cap 도달 = 주기 1h 전환 | 사이즈 축소 레짐(§23-1 BIS carry) + 반전 가설은 실험군 | 불필요 | RESEARCH_CANDIDATE |
+| 청산 캐스케이드 | 분당 청산 USDT·OI Δ%·호가 깊이·스프레드 | 10/10 실측: 20:50→21:15 UTC 1분 $3.21B, 깊이 −98%, 스프레드 1,321배, OI −25%; 선행 = 테이커 흐름 분산 압축(§23-1) · **절대 금액 상수 금지**(출처별 $9.89B~$40B) | SHOCK 레짐: 추가 0, 보호 관통·마진 재평가, 회복은 PB03 후보 | 불필요 | RESEARCH_CANDIDATE |
+| 정산·만기·세션 | 정산 00/08/16 UTC(5종 8h, 라이브 확인) · 미 개장 · CME 갭 · 주말 | 정산 직전 보유 = 펀딩 부과 · 이벤트 전 트레일 확대(2×ATR → 3~4×ATR, 4~8h 후 복귀, P3) | 홀딩 창·롤오버 정책 | 불필요 | EXTERNAL_SPEC + POLICY(홀딩 창) |
+| CPI/FOMC | §18-2 공통 | 변동성 급증만 합의, 방향 상충 | **레드폴더 15분 전 + BE 미도달 = 플랫**(P3 공통) 또는 트레일 확대 | 불필요 | CONTRACT(z·블랙아웃) + RESEARCH_CANDIDATE(방향) |
 
 ### §18-3. PB06 · 이벤트 드리프트 (§5 플레이북 문법 · 세 시장 공통 계약, 값은 시장 어댑터)
 **가설:** 예정 발표(미 거시)나 비예정 사건(크립토 공지·뉴스·해킹·규제)이 컨센서스와 크게 어긋나면(|z| 큼) 가격은 발표 후 일정 지평 동안 같은 방향으로 이동(드리프트)하거나, 첫 반응이 과하면 되돌린다. 어느 쪽인지는 지표·시장·|z| 구간별 실증(§18-2)이 정하며 "호재면 오른다"를 법칙으로 두지 않는다.
@@ -1515,19 +1518,20 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 |---|---|
 | 호출 조건 | **텍스트 사건 도착 시에만**: 크립토 뉴스 헤드라인+본문, 거래소·프로토콜 공지(상장/상폐·유지보수·업그레이드·언락), 규제 발표문, 거시 성명문(FOMC 성명·의사록). 주기적 상주·"시장 해석" 호출·가격/지표 해석 호출 = 금지. |
 | 입력 | `{source_id, instrument_ids, published_at, received_at, available_at, text(원문), text_hash, market}` — 가격·포지션·계좌를 넣지 않는다(LLM은 포지션을 모른다). |
-| 출력 스키마(엄격, enum만) | `event_kind ∈ {LISTING, DELISTING, HACK_EXPLOIT, REGULATORY, ETF_FLOW, PROTOCOL_UPGRADE, TOKEN_UNLOCK, EXCHANGE_NOTICE, MACRO_STATEMENT, PARTNERSHIP, OTHER}` · `direction ∈ {POSITIVE, NEGATIVE, MIXED, UNCLEAR}` · `magnitude ∈ {1,2,3}` · `risk ∈ {LOW, MEDIUM, HIGH, CRITICAL}`(CRITICAL = 상폐·해킹·거래소 출금 중단·디페그 등 보유 재고의 즉시 위험) · `horizon ∈ {INTRADAY, DAYS, WEEKS}` · `affected ∈ [instrument_id…]`(입력 목록 안에서만) · `evidence: [원문 인용 ≤3]` · `confidence ∈ [0,1]` · `model, prompt_version, generated_at, expires_at`. 스키마 밖 필드·새 enum = 거부. |
-| 검증 | JSON Schema 강제(Ollama `format`) + enum 검사 + 인용이 원문에 실제로 존재하는지 문자열 대조 + `confidence < c_min`(§12) → 무효. 무효·타임아웃(§12 `llm.timeout_s`)·미호출 = **결정적 폴백**: `event_kind=OTHER, direction=UNCLEAR, risk=UNKNOWN` → 신규 위험 증가 금지, 기존 보호 유지, 사람 알림. |
+| 출력 스키마(엄격) | **본체 `EventClassificationV1`(10필드, 순서 고정 = 근거→추론→결론)**: `evidence_quotes[≤3]`(원문 인용, 문자열 대조) → `reasoning`(≤400자 자유 서술, 감사용·판정 미소비) → `event_kind ∈ {LISTING, DELISTING, HACK_EXPLOIT, REGULATORY, ETF_FLOW, PROTOCOL_UPGRADE, TOKEN_UNLOCK, EXCHANGE_NOTICE, MACRO_STATEMENT, PARTNERSHIP, OTHER}` · `direction ∈ {POSITIVE, NEGATIVE, MIXED, UNCLEAR}`(위험자산/해당 심볼 기준) · `magnitude ∈ {0,1,2,3}`(0 = 촉매 없음) · `risk ∈ {UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL}`(CRITICAL = 상폐·해킹·거래소 출금 중단·디페그 등 보유 재고의 즉시 위험) · `horizon ∈ {INTRADAY, DAYS, WEEKS, UNKNOWN}` · `affected ⊆ 입력 instrument_ids` · `confidence ∈ [0,1]` · `policy_tone ∈ {HAWKISH, NEUTRAL, DOVISH, NOT_STATED}`(MACRO_STATEMENT 외에는 NOT_STATED). **봉투 `ClassificationEnvelopeV1`**(메타, 별도): `classification`(본체 또는 null) · `validation_status ∈ {VALID, FALLBACK}` · `fallback_reason ∈ {TIMEOUT, SCHEMA_INVALID, ENUM_INVALID, QUOTE_MISMATCH, LOW_CONFIDENCE, STALE_INPUT, NOT_CALLED}` · `model` · `prompt_version` · `input_hash` · `generated_at` · `available_at` · `expires_at`. 스키마 밖 필드·새 enum = 거부. |
+| 검증 | JSON Schema 강제(Ollama `format`) + enum 검사 + `evidence_quotes`가 원문에 실제로 존재하는지 문자열 대조 + `confidence < c_min`(§12) → 무효. 무효·타임아웃(§12 `llm.timeout_s`)·미호출 = **결정적 폴백 1경로**: 봉투 `validation_status=FALLBACK` + `fallback_reason` 기록, `classification=null`(부분 값을 채우지 않는다) → 소비자는 `UNKNOWN`으로 읽고 신규 위험 증가 금지·기존 보호 유지·사람 알림. 폴백 봉투도 스키마를 통과한다(strict schema 위반 없음). |
 | 권한 | 제안만. 최종 행동은 §18-1 조회표 → 플레이북 → 리스크 승인. `risk=CRITICAL`은 **위험 축소 후보**(REDUCE/EXIT 검토)를 만들 뿐 자동 전량 청산이 아니다(대표님 kill과 구분). 보호선 후퇴·무효화 취소는 어떤 출력으로도 불가(현행 `position/llm.py:199` no-retreat 소비 유지). |
 | 기록 | durable outbox: 입력 해시·출력·모델·프롬프트 버전·지연·검증 결과·폴백 여부. 리플레이는 저장된 출력을 재사용(재호출 금지 = 룩어헤드 차단). |
 | 평가 | 분류 정확도(사람 라벨 표본) · 폴백률 · 지연 p95 · 잘못된 CRITICAL 비율. 임계는 §12. |
 | 현행 코드 | `position/llm.py`(clamp·fallback, 라이브 배선 0 — §13 T25) · `market_data/news_severity.py`(결정적 심각도) · `market_data/macro_calendar.py`·`event_window.py`(달력·창) → 재사용. |
 
 **§19-1. 쓰는 자리 3곳(크립토, `research_us_llm.md` §3 구조 차용)** — A. 거래소·프로토콜 공지 분류(상장/상폐·유지보수·업그레이드·언락·규제 조치) B. 뉴스 촉매 유효성(해킹·규제·ETF·기관 흐름 헤드라인, `catalyst_strength ∈ {none,weak,moderate,strong}`) C. 거시 성명문 톤(FOMC 성명·의사록 — 수치가 없는 문장만, `tone ∈ {hawkish,neutral,dovish,not_stated}`). 그 밖(수치 지표·펀딩/OI 해석·진입가·손절·사이즈·최종 집행·멀티스텝 루프·백테스트 성과 인용)은 **금지**.
-**§19-2. 계약 불변식(코드로 강제)** — ① strict JSON Schema + enum, JSON mode 단독 금지, `parallel_tool_calls:false` ② 스키마 평탄(≤10필드)·재귀 금지 ③ **필드 순서 = `evidence_quotes[] → reasoning → 결론 enum → confidence`**(결론 선행 = 사후합리화) ④ refusal·파싱 실패·confidence 미달·stale 입력 → **정적 폴백 1경로 + `unknown` 명시 기록** ⑤ 입력에 판단 시각 이후 데이터 금지, 오프라인 평가는 모델 컷오프 이후 구간만 ⑥ enum·confidence 분포 상시 로깅(분포 이동 = 모델 열화 신호) ⑦ 호출 = 파이프라인당 1회, 재시도 = 검증 오류 피드백 1회(97%^10 = 74%) ⑧ 타임아웃 A/C 8초·B 5초(§12) ⑨ 티커·코인명 익명화 + 수치 사실만(Glasserman·Lin) ⑩ 두 프로젝트가 같은 Ollama(`OLLAMA_MAX_LOADED_MODELS=1`)를 쓰므로 호출 큐·타임아웃은 공유 자원 계약.
+**§19-2. 계약 불변식(코드로 강제)** — ① strict JSON Schema + enum, JSON mode 단독 금지, `parallel_tool_calls:false` ② 본체 스키마 평탄(≤10필드)·재귀 금지, 메타는 봉투로 분리 ③ **필드 순서 = `evidence_quotes[] → reasoning → 결론 enum들 → confidence`**(결론 선행 = 사후합리화; `reasoning`은 "자유 서술 후 제약 객체" 합의점(§23 C8)이며 판정은 enum만 소비) ④ refusal·파싱 실패·confidence 미달·stale 입력 → **정적 폴백 1경로 + `unknown` 명시 기록** ⑤ 입력에 판단 시각 이후 데이터 금지, 오프라인 평가는 모델 컷오프 이후 구간만 ⑥ enum·confidence 분포 상시 로깅(분포 이동 = 모델 열화 신호) ⑦ 호출 = 파이프라인당 1회, 재시도 = 검증 오류 피드백 1회(97%^10 = 74%) ⑧ 타임아웃 A/C 8초·B 5초(§12) ⑨ 티커·코인명 익명화 + 수치 사실만(Glasserman·Lin) ⑩ 두 프로젝트가 같은 Ollama(`OLLAMA_MAX_LOADED_MODELS=1`)를 쓰므로 호출 큐·타임아웃은 공유 자원 계약.
+**§19-3. Projection 계약(본체 → 소비자; 1:1 파생 불가한 값은 본체 필드로 승격했다)** — `CatalystProjectionV1`(뉴스 촉매 소비자): 입력 = 봉투 · 규칙 = `validation_status≠VALID → none`, 아니면 `magnitude 0→none, 1→weak, 2→moderate, 3→strong` · 소비자 = PB06-NEWS 셋업·§18 조회표. `MacroToneProjectionV1`(거시 성명문 소비자): 입력 = 봉투 · 규칙 = `event_kind≠MACRO_STATEMENT 또는 FALLBACK → NOT_STATED`, 아니면 `policy_tone` 그대로(정책 톤과 시장 방향 `direction`은 서로 파생하지 않는 별개 필드) · 소비자 = §18-2 거시 표 국면 플래그 보조. projection은 새 정보를 만들지 않으며 본체와 같은 `input_hash`를 인용한다.
 
 ---
 
-## §20. 포지션 관리 상황 매트릭스 (모든 경우 × 행동, LLM 없음)
+## §20. 포지션 관리 우선순위 결정표 (모든 경우 × 행동, LLM 없음)
 
 ### §20-0. 축
 - **캠페인 상태** `PLANNED / WORKING(미체결) / OPEN(1레이어) / OPEN(다층) / REDUCING / INVALIDATED / CLOSED`
@@ -1537,15 +1541,21 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 - **사건** `TOUCH·CLOSE_BREAK·RECLAIM·REJECT·ACCEPT·RETEST_HOLD·SWEEP_RECLAIM·PULLBACK_RESUME·INVALIDATE·STALE/EXPIRE·TARGET_REACHED·OPPOSITE_STRUCTURE_CONFIRMED·EVENT(§18)·DATA_GAP·KILL`
 - **행동** `HOLD / ENTER / BUILD / PYRAMID / REDUCE / EXIT / ADJUST_PROTECTION / CANCEL_PENDING / REPLAN / WAIT`
 
-### §20-1. 판정 순서(불변)
-`회계·권한·보호 이상 → 강제 보호/논지 무효화 → 미체결 정리 → 감축·보호 조정 → 신규/추가` (§2). 같은 틱에 상충 행동 병렬 발행 금지(§6 MGMT-01).
+### §20-1. 판정 순서(불변)와 기본 행
+`회계·권한·보호 이상 → 강제 보호/논지 무효화 → 미체결 정리 → 감축·보호 조정 → 신규/추가` (§2). 같은 틱에 상충 행동 병렬 발행 금지(§6 MGMT-01). 이 표는 **우선순위 결정표**다 — "후보 비교"로 끝나는 칸은 MGMT-04의 결정적 비교 함수(비용 후 가치·보호 필요·대체 기회, 동일 입력 → 동일 출력)가 최종 행동을 낸다.
+
+**기본 행(어느 행에도 맞지 않는 조합 = `UNKNOWN_UNSUPPORTED`, §4·§13 용어 그대로)** — 우선순위 규칙을 위에서 아래로 적용한 뒤 일치 행이 없으면: ① 회계·재고·권한 불일치 → 정합 경로(신규 0, 보호 허용) ② 보호 `PENDING/DEGRADED` → `ADJUST_PROTECTION` ③ 새 구조 판본 또는 새 사건(revision 변화)이 있어 계획을 다시 만들 수 있음 → `REPLAN` ④ 그 외(새 증거 없음, 단지 지원하지 않는 조합) → `WAIT`. 모든 경우 `ENTER/BUILD/PYRAMID` 금지, `reason=UNKNOWN_UNSUPPORTED` 기록. 동시 사건은 이 순서로 하나만 채택하고 나머지는 다음 틱 재평가(순서 모호는 `ORDER_AMBIGUOUS` 기록, T10).
 
 ### §20-2. 매트릭스 (플레이북 공통 · 예외는 §20-3)
 | 상태 | 시장 단계 | 손익 | 사건 | 행동 | 근거·코드 |
 |---|---|---|---|---|---|
 | WORKING | any | — | INVALIDATE | CANCEL_PENDING → INVALIDATED | 무효화 우선(T11) `entry/watcher.py` |
 | WORKING | any | — | STALE/EXPIRE(주문 시계) | CANCEL_PENDING, 계획 유지(재무장은 새 트리거) | MGMT-06 |
+| PLANNED | any | — | 트리거 미도래 | WAIT(감시), 시나리오 TTL 만료 = 계획 폐기 | MGMT-06 |
+| PLANNED/WORKING | any | — | KILL(수동) | 신규 0, 미체결 CANCEL_PENDING | `storage/kill.py` |
 | WORKING | any | — | DATA_GAP(핵심 권위 상실) | CANCEL_PENDING, 신규 0 | COVER-01 |
+| OPEN | any | any | DATA_GAP(평가가·보호·계좌 권위 상실) | 신규·추가 0, 기존 보호 주문 유지(취소 금지), 정합 대기 · 권위 복구 후 재평가 | COVER-01 · T26 |
+| OPEN | UNKNOWN | any | 국면 미상(자료는 유효) | 지원 플레이북이면 관리 계속, 추가는 플레이북 지원 조건 충족 시만 | STATE-01 |
 | OPEN | any | any | 보호 상태 PENDING/DEGRADED | ADJUST_PROTECTION 우선, 추가 0 | T21 `risk/management.py:248` |
 | OPEN | any | any | INVALIDATE(원 논지 사망) | EXIT(축소 경로), 추가 취소 | `position/priority.py` |
 | OPEN | any | any | KILL(수동) | 신규 0, 보호·정리 허용 | `storage/kill.py` |
@@ -1555,7 +1565,7 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 | OPEN(1) | ADVANCE | ≥ proof_r | 새 HL/LH 확정 | ADJUST_PROTECTION(구조 보호선 `max(S_old, 저점−버퍼)`) | §6 구조 보호선 |
 | OPEN(1) | PULLBACK | any | 저점 미확정 | HOLD, 추가 대기, 원 보호 유지 | T13 |
 | OPEN(1) | RESUME | ≥ 0 | PULLBACK_RESUME(확정 LH 돌파) ∧ 논지 유지 | PYRAMID 후보 조립 → 합산 위험 재승인 → 체결분만 재고 | MGMT-02 5~8, T14 |
-| OPEN(1) | RESUME | < 0 | PULLBACK_RESUME | HOLD(손실 회복 목적 추가 금지) 또는 사전 등록 BUILD(구조 B·C 있을 때만) | MGMT-03 |
+| OPEN(1) | RESUME | < 0 | PULLBACK_RESUME | **BUILD** ⇔ (사전 등록 구조 B·C 존재 ∧ 해당 구역에서 별도 회복 확인 ∧ 캠페인 예산 잔여 ∧ 논지 경계 I 유지) 전부 참일 때만; 하나라도 거짓 = HOLD(손실 회복 목적 추가 금지) | MGMT-03 |
 | OPEN(다층) | any | any | 추가 미체결 + 보호 후보 | 보호 조정의 독립 타당성 검사 후만 | T15 |
 | OPEN | WEAKENING | > 0 | 전방 강한 반대 구조 REJECT | REDUCE(부분 실현) 후보 vs HOLD 비교 | MGMT-04 |
 | OPEN | any | ≥ TARGET_REACHED | TARGET_REACHED | HOLD/PARTIAL/TRAIL/EXIT 비교(자동 전량 아님) | T17 |
@@ -1585,7 +1595,7 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 | "상승중이면 돌파매수하고 지지선에서 2차매수" | PB02 1차(BREAK→ACCEPT) + 2차 = 리테스트 지지 유지(RETEST_HOLD) 사건 소비 · PB01 재개 불타기 | §5 PB02 추가 · MGMT-02 |
 | "무효화조건뜨면 2차매수는 보류하거나 관망하거나 손절" | 트리거·무효화 동시 = 무효화 우선(T11) · 약화만 = HOLD·추가 0 · 원 논지 사망 = EXIT | §20-2 INVALIDATE·continuation_weakened 행 |
 | "무조건 아무거나 오래 홀딩 반대" | 캠페인 경제 지평 체크포인트(MGMT-06) · TARGET_REACHED 후보 비교 · 반대 구조 확정 = EXIT | §20-2 TARGET_REACHED·REVERSAL 행 |
-| "시드 팍팍 들어가고 2차진입 팍팍" | 사이징 = §8 성장 최적(A 상한 제거), 2차·불타기는 합산 위험 재승인만 통과하면 크기 제한 없음(B: 마진·청산 규격은 유지) | D-8 · RISK-04 |
+| "시드 팍팍 들어가고 2차진입 팍팍" | 사이징 = §8 성장 최적. **일손실·heat·cluster의 고정 계좌 상한은 쓰지 않는다.** 단 가용 자본·증거금·청산 가능성·유동성 용량·보호 정합·성장 목적함수가 정하는 실행 가능 수량 제한과 합산 위험 재승인은 유지 | D-8 · RISK-03·04 |
 | "일에 시드의 10퍼씩만 먹어도 년에 몇천퍼" | M3 = 일 기하평균 하한 10% 판정식 그대로 | D-1 |
 
 ### §20-4. 현행 코드와의 차이(요약 — §14-0에서 상세)
@@ -1660,8 +1670,8 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 ### §23-1. 학술 (research_academic.md, #번호 = 그 파일 항목)
 | 절 | 항목 | 근거 | 판정 | 정답지 반영 |
 |---|---|---|---|---|
-| §8 사이징 | 드로다운 확률 제약 Kelly `max E[log(1+f·r)] s.t. P(DD≥D)≤ε` — 볼록, 같은 DD에서 fractional Kelly보다 우수 | Busseti·Ryu·Boyd arXiv:1603.06183 (P1, 초록) [#20] | **계약 후보** | D-8과 정합: 계좌 킬 대신 **사이징 목적함수에 DD 제약**. D·ε = 대표님 정책 |
-| §8 | 고점 쿠션 비례 노출 `w ∝ (D_max − D_t)` | [#25] P2 | 정책 후보 | 일손실 킬의 연속형 대체(대표님 판정) |
+| §8 사이징 | 드로다운 확률 제약 Kelly `max E[log(1+f·r)] s.t. P(DD≥D)≤ε` — 볼록, 같은 DD에서 fractional Kelly보다 우수 | Busseti·Ryu·Boyd arXiv:1603.06183 (P1, 초록) [#20] | **연구 후보(RESEARCH_CANDIDATE)** | 계좌 킬의 대체가 아니라 §8 사이징 목적함수 실험군. 운용 계약 승격은 §10 실험 후 |
+| §8 | 고점 쿠션 비례 노출 `w ∝ (D_max − D_t)` | [#25] P2 | 연구 후보 | 운용 계약 아님(D-8은 자동 계좌 축소도 두지 않는다). 실험군으로만 |
 | §8 | 변동성 타게팅 `notional = target_vol/σ̂ × equity` | [#26] P1 | 정책 | 레그 사이징 기본식 |
 | §8 | 추정오차 축소 `f = k(N,σ̂)·f_Kelly`, 풀 Kelly 금지·fractional ≤ 0.5 | [#22-24] | 정책 | RISK-02 "미측정 셀에 검증 크기 금지"와 정합 |
 | §5 PB01 | 눌림 진입 학술 실증 **없음**; "buy the dip" 196변형 Sharpe −0.20 vs 추세추종 | AQR 2025·EFM 2024 (P2, 스니펫) | **가설 강등** | PB01 = 추세 정렬 필터(HTF 구조 유지) 필수 + 실험군. 대표님 "지지선 매수" 철학과 충돌 아님(추세 안 눌림만) |
