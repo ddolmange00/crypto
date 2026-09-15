@@ -46,3 +46,10 @@ tags: [crypto, strategy, plan, cryptoplan, target-v1]
 - **OWN-A**: BM2·RF3 강등은 재기동 필요 — 이번 세션은 로스터·코드·봇을 건드리지 않았다(`./ctl bot status` 09-16 02:2x: PID 19392 가동, kill_entries=0, 포지션 4).
 - 다이어그램 A의 "열린 ID 수"는 §14 "차이 → PLAN" 문구 기준의 결정론적 귀속이라 §14가 언급하지 않는 단(market_data·execution·research)은 0으로 표시된다.
 - 조사 미확인 영역은 `STRATEGY.md` §14-7·§16-14에 명시(detector 본문 19·blueprint materialize 17·risk sizing/engine 본문·position service 본문·테스트 ~30파일만 열람).
+
+## 2차 지시 (같은 날 저녁) — 정답지 v2 초안 · 팝업 UI · 커맨더센터 수리
+- 대표님 원문: "팝업으로 … 시각화도 … 정답지를 확정시켜놓고 그거에 맞게 구현 계획 … 외부 논문·트위터·유튜브 검색 … 국장·미장 동시에 … llm배치·애매한 계약 규약 확립 … 안전? 개나줘버려 … 진입으로 손실관리" + 다른 세션 답변(A 제거·B 유지, 정교한 무효화·손절·분할·2차진입).
+- 산출: `STRATEGY.md` v2 초안(§0-5 D-8~D-12, §18~§23, §5 번역표, §6 MGMT-07; 152k자, 인용 경로 395건 실재 — 크립토·`stockbot-v3`·`marketdata`) · 조사 원문 4파일(`docs/research/2026-09-16-target-v2-research/`) · 계획 화면 5장 재생성(모달 팝업·스윔레인·타일·히트 스트립, 5장×4폭 넘침 0·콘솔 0) · 커맨더센터 `/plan?id=&page=` 서빙(control `c22a95b`, 테스트 8+27 OK, 재기동 후 5장 200).
+- 조사 채널 실측: YouTube 자막 29편 직독(yt-dlp) · 논문 WebSearch/WebFetch(SSRN·ScienceDirect 403) · X 미수집(쿠키 미설정) · WebSearch 세션 예산 200/200 소진 2회(exa로 대체).
+- **검수 요청(대표님)**: D-8(A/B 분리 확정) · D-11(국장 단타 vs 스윙: ⓐ/ⓑ/ⓒ, 추천 ⓐ) · D-13(실거래 차단 방식: 크립토식 코드 부재 vs 국장식 env 게이트) · §18 임계값 전부 미검증(백테스트 전 확정 금지) · §21-3 KRX 애프터마켓 규격은 P2(원문 미확보).
+- 실행 안 함: pytest(문서 변경) · 봇·데스크 기동 · `runtime_tuning` 변경(D-8 다이얼은 확정 후).

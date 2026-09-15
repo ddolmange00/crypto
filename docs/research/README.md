@@ -10,6 +10,15 @@ updated: 2026-09-15
 > 규격 = `~/aibrain/main/instructions/PROJECT_LAYOUT.md` §1·§4. 여기 있는 것은 **계획이 아니라 근거**다.
 > 열린 작업은 [`../../PLAN.md`](../../PLAN.md), 완료 요약은 [`../../CHANGELOG.md`](../../CHANGELOG.md), 세대 판정은 `PLAN.md` §9 에 있다.
 
+## 2026-09-16 · 정답지 v2 외부 조사 (`2026-09-16-target-v2-research/`)
+
+| 파일 | 내용 | 반영 |
+|---|---|---|
+| `research_academic.md` | 학술 77건(셋업·사이징·스톱·레짐·집행·검증·이벤트·LLM), 산식 34 | `STRATEGY.md` §23-1 |
+| `research_crypto_practice.md` | 실전 규칙 204행·사건 문법 12개념·Binance 규격 61행 | §5 번역표·§6 MGMT-07·§18-2·§21-3·§23-5 |
+| `research_kr.md` | 국장 77건·이벤트 규칙 16·규격 42 | §18-2·§21-3·§23-3 |
+| `research_us_llm.md` | 미장 74건·LLM 계약 | §18-2·§19-1/2·§21-3·§23-4 |
+
 ## 2026-09-16 · 목표 정본 원본 (`2026-09-16-target-v1/`)
 
 | 파일 | 내용 | 저장소 반영 |
