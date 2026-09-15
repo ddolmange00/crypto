@@ -262,6 +262,11 @@ def dot(kind: str) -> str:
     return '<i class="d %s"></i>' % kind
 
 
+def stage_id(stage: str) -> str:
+    """단계 키 → 패널 앵커 조각 (research/learn → research-learn)."""
+    return stage.replace("/", "-")
+
+
 def pkg_anchor(pkg: str) -> str:
     """§16 패키지 → 코드 지도 장의 앵커 id (장 사이 링크가 끊기지 않게 절대 앵커로 쓴다)."""
     name = (pkg or "root").strip(" `/")
@@ -400,7 +405,28 @@ def dead_count(rows, header) -> int:
     return n
 
 
-# §2 계약 객체 ----------------------------------------------------
+# §2 계약 객체 · 영역 입출력 --------------------------------------
+
+AREA_OF: dict = {}
+
+
+def parse_area_io():
+    """§2 7영역 표 → {영역: (입력, 출력)} (팝업 미니 다이어그램의 원천)."""
+    chunk = strategy_chunk(r"^### 새 큰 그림", r"^##### 7영역")
+    result = {}
+    tables = parse_tables(chunk or "")
+    if not tables:
+        return result
+    header, rows = tables[0]
+    try:
+        i_in = header.index("입력")
+        i_out = header.index("출력")
+    except ValueError:
+        return result
+    for row in rows:
+        result[row[0].split("(")[0].strip()] = (row[i_in], row[i_out])
+    return result
+
 
 def parse_contracts():
     chunk = strategy_chunk(r"^##### 7영역 ↔ 현행 코드 10단", r"^### 용어를 고정한다")
@@ -417,6 +443,9 @@ def parse_contracts():
     except (ValueError, StopIteration):
         return result, chunk
     for row in rows:
+        for token in [t.strip(" `") for t in re.split(r"→|·", row[p_i]) if t.strip(" `")]:
+            AREA_OF.setdefault(token.split("<")[0].rstrip("/"), row[0].split("(")[0].strip())
+    for row in rows:
         pkgs = [p.strip(" `") for p in re.split(r"→|·", row[p_i]) if p.strip(" `")]
         contracts = [c.strip() for c in row[c_i].split(" · ") if c.strip()]
         if len(pkgs) == 1:
@@ -432,6 +461,7 @@ def parse_contracts():
 
 
 CONTRACTS, SEC2_CHUNK = parse_contracts()
+AREA_IO = parse_area_io()
 
 
 def contract_of(stage: str) -> str:
@@ -452,7 +482,8 @@ def contract_names(stage: str) -> str:
 
 _ID = re.compile(r"\b([IDR]\d{2})\b")
 _STAGE_TOKEN = re.compile(
-    r"\b(research/learn|research/replay|market_data|structure|strategies|setup|entry|risk|execution|position)/"
+    r"\b(research/learn|research/replay|market_data|structure|strategies|setup|entry|risk|execution|position"
+    r"|storage|app)/"
 )
 
 
@@ -481,6 +512,8 @@ FAMILY, SEC14 = parse_family_tables()
 
 def plan_ids_by_stage():
     mapping = {stage: set() for _, stage, _ in STAGES}
+    mapping["storage"] = set()
+    mapping["app"] = set()
     for key, data in FAMILY.items():
         if not data["rows"]:
             continue
@@ -492,6 +525,100 @@ def plan_ids_by_stage():
             for token in set(_STAGE_TOKEN.findall(text)):
                 if token in mapping:
                     mapping[token] |= ids
+    return mapping
+
+
+# 단계별 완성 목표 패널 (절 3 다이어그램 A 노드 클릭) ---------------
+
+
+def doc_block(name: str, include_deeper: bool = True):
+    """정본 헤딩 하나 + 그 본문을 원문 그대로 잘라낸다. 못 찾으면 None."""
+    if not STRATEGY:
+        return None
+    m = re.search(r"^(#{2,4})\s+" + re.escape(name), STRATEGY, re.M)
+    if not m:
+        return None
+    level = len(m.group(1))
+    stop = level if include_deeper else 6
+    rest = STRATEGY[m.end(0) :]
+    nxt = re.search(r"^#{1,%d}\s+" % stop, rest, re.M)
+    body = rest[: nxt.start()] if nxt else rest
+    return STRATEGY[m.start(0) : m.end(0)] + body
+
+
+def completion_test(section_heading: str):
+    """`**완료 시험:**` 문단 (그 절 안에서만)."""
+    chunk = strategy_chunk(r"^%s" % re.escape(section_heading), r"^## §\d+\. ")
+    if not chunk:
+        return None
+    for line in chunk.splitlines():
+        if line.strip().startswith("**완료 시험:**"):
+            return line.strip()
+    return None
+
+
+def pbcore_row(label: str):
+    """§5 PB-CORE 표에서 한 항목 행만 (원문 셀 그대로)."""
+    block = doc_block("PB-CORE", include_deeper=False)
+    if not block:
+        return None
+    tables = parse_tables(block)
+    if not tables:
+        return None
+    header, rows = tables[0]
+    for row in rows:
+        if row[0].strip().strip("*") == label:
+            return table_html(header, [row])
+    return None
+
+
+# 노드 → 정본 절 (lead 승인 배치 2026-09-16). "완료 시험"은 패널 맨 위에 강조한다.
+STAGE_PANEL_SPEC = {
+    "market_data": ("§3 OBS-01~OBS-04·OBS-07", "## §3. 시장관측·구조의 목표 상태",
+                    [("b", "OBS-01"), ("b", "OBS-02"), ("b", "OBS-03"), ("b", "OBS-04"), ("b", "OBS-07")]),
+    "structure": ("§3 OBS-05·OBS-06", "## §3. 시장관측·구조의 목표 상태",
+                  [("b", "OBS-05"), ("b", "OBS-06")]),
+    "strategies": ("§5 PB-CORE · §4 STATE-03·STATE-04", "## §4. 시장상태·국면·경쟁 가설",
+                   [("s", "PB-CORE"), ("p", "트리거 사건 표·ε·필수/보조 논리 = 05 entry 패널(§5 공통 트리거 문법) — 같은 원문을 두 번 싣지 않는다."),
+                    ("b", "STATE-03"), ("b", "STATE-04")]),
+    "setup": ("§5 PB-CORE 시나리오 항목 · §2 부분 관측·재계획 · §12 PARAM-01", None,
+              [("r", "시나리오"), ("b", "부분 관측·재계획"), ("b", "PARAM-01")]),
+    "entry": ("§5 공통 트리거 문법", None, [("b", "공통 트리거 문법")]),
+    "risk": ("§8 RISK-01~RISK-06", "## §8. 포트폴리오·리스크·사이징",
+             [("b", "RISK-01"), ("b", "RISK-02"), ("b", "RISK-03"), ("b", "RISK-04"), ("b", "RISK-05"), ("b", "RISK-06")]),
+    "execution": ("§9 EXEC-01~EXEC-04 · ACCOUNT-01", "## §9. 집행·보호·회계·복구",
+                  [("b", "EXEC-01"), ("b", "EXEC-02"), ("b", "EXEC-03"), ("b", "EXEC-04"), ("b", "ACCOUNT-01")]),
+    "position": ("§6 MGMT-01~MGMT-06", None,
+                 [("b", "MGMT-01"), ("b", "MGMT-02"), ("b", "MGMT-03"), ("b", "MGMT-04"), ("b", "MGMT-05"), ("b", "MGMT-06")]),
+    "research/learn": ("§10 EVID-01·EVID-03~EVID-06", None,
+                       [("b", "EVID-01"), ("b", "EVID-03"), ("b", "EVID-04"), ("b", "EVID-05"), ("b", "EVID-06")]),
+    "research/replay": ("§10 EVID-02 · §7 LAB-R00·LAB-R01", None,
+                        [("b", "EVID-02"), ("b", "LAB-R00"), ("b", "LAB-R01"), ("b", "반드시 비교할 기준선")]),
+    "storage": ("§9 EXEC-05·ACCOUNT-01 · §3 OBS-07", None,
+                [("b", "EXEC-05"), ("b", "OBS-07"), ("b", "ACCOUNT-01")]),
+    "app": ("§11 OPS-01~OPS-04", None,
+            [("b", "OPS-01"), ("b", "OPS-02"), ("b", "OPS-03"), ("b", "OPS-04")]),
+}
+
+
+def t_ids_by_package():
+    """§13 TEST-02 판정표의 '구현' 열이 가리키는 패키지 → 반례 T 목록."""
+    chunk = strategy_chunk(r"^#### TEST-02 · ", r"^#### 계약 실재 확인")
+    mapping = {}
+    if not chunk:
+        return mapping
+    tables = parse_tables(chunk)
+    if not tables:
+        return mapping
+    header, rows = tables[0]
+    try:
+        impl = header.index("구현")
+    except ValueError:
+        return mapping
+    for row in rows:
+        tid = row[0].strip("*` ")
+        for token in set(_STAGE_TOKEN.findall(row[impl])):
+            mapping.setdefault(token, []).append(tid)
     return mapping
 
 
@@ -692,6 +819,9 @@ def diagram_a_svg(stage_data):
 
     for x, y, num, stage, data in nodes:
         out.append(
+            '<a class="nd" href="#stage-%s" aria-label="%s 단계별 완성 목표 열기">' % (esc(stage_id(stage)), esc(stage))
+        )
+        out.append(
             '<rect x="%d" y="%d" width="%d" height="%d" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/>'
             % (x, y, node_w, node_h)
         )
@@ -718,21 +848,292 @@ def diagram_a_svg(stage_data):
         ids = data["id_list"]
         if ids:
             out.append('<text x="%d" y="%d" class="ni">%s</text>' % (x + 12, y + 95, esc(" ".join(sorted(ids)))))
+        out.append("</a>")
 
     # storage · app 띠
-    for label, y, note in (
-        ("storage/  (전 단계 공용 · 효과 원장 · kill · 저널)", 396, "16-11"),
-        ("app/  (조립·레인 호출 순서만 · 어떤 단계도 app/ 을 import 하지 않는다)", 440, "16-12"),
+    for stage, label, y, note in (
+        ("storage", "storage/  (전 단계 공용 · 효과 원장 · kill · 저널)", 396, "16-11"),
+        ("app", "app/  (조립·레인 호출 순서만 · 어떤 단계도 app/ 을 import 하지 않는다)", 440, "16-12"),
     ):
-        pack = CODE_MAP.get(note)
-        count = len(pack["rows"]) if pack else 0
-        declared = pack.get("declared", 0) if pack else 0
-        label_n = "모듈 %d행" % count + (" · §16 선언 %d" % declared if declared and declared != count else "")
+        data = stage_data.get(stage, {})
+        out.append(
+            '<a class="nd" href="#stage-%s" aria-label="%s 단계별 완성 목표 열기">' % (esc(stage_id(stage)), esc(stage))
+        )
         out.append('<rect x="30" y="%d" width="1100" height="34" rx="7" fill="#161616" stroke="#2a2a2a"/>' % y)
         out.append('<text x="42" y="%d" class="nb">%s</text>' % (y + 22, esc(label)))
-        out.append('<text x="1118" y="%d" class="nm" text-anchor="end">%s</text>' % (y + 22, esc(label_n)))
+        out.append(
+            '<text x="1118" y="%d" class="nm" text-anchor="end">%s</text>'
+            % (y + 22, esc(data.get("module_label", "")))
+        )
+        out.append("</a>")
     out.append("</svg>")
     return "".join(out)
+
+
+PANEL_REPORT: list = []
+
+
+def tiles(items) -> str:
+    """지표 타일 줄 — 카드 반복이 아니라 스트립 1개 (design-grammar §1-2 A)."""
+    cells = "".join(
+        '<div class="tl"><b>%s</b><span>%s</span></div>' % (esc(str(value)), esc(label))
+        for value, label in items
+    )
+    return '<div class="tiles">%s</div>' % cells
+
+
+def verdict_map():
+    """{T01: COVERED|PARTIAL|MISSING}"""
+    chunk = strategy_chunk(r"^#### TEST-02 · ", r"^#### 계약 실재 확인")
+    out = {}
+    tables = parse_tables(chunk or "")
+    if not tables:
+        return out
+    for row in tables[0][1]:
+        out[row[0].strip("*` ")] = row[1].replace("*", "").strip().split()[0] if row[1].strip() else "—"
+    return out
+
+
+VERDICT_CLASS = {"COVERED": "v1", "PARTIAL": "v2", "MISSING": "v0"}
+
+
+def verdict_dot(v: str) -> str:
+    return '<i class="d %s"></i>' % {"COVERED": "n1", "PARTIAL": "half", "MISSING": "no"}.get(v, "mid")
+
+
+def mini_flow_svg(stage: str, contract: str) -> str:
+    """이 단계의 입력 → 처리 → 출력 (§2 7영역 표 원문)."""
+    area = AREA_OF.get(stage, "")
+    io = AREA_IO.get(area)
+    if not io:
+        return parse_fail(
+            "%s 의 입력·출력" % stage,
+            "STRATEGY.md §2 7영역 표 (영역 “%s”)" % (area or "미매핑"),
+            "§2 표의 영역 이름과 10단 표의 영역 칸을 맞춘다.",
+        )
+    def wrap(text, width):
+        words = [w.strip() for w in re.split(r"[·,]\s*", re.sub(r"`", "", text)) if w.strip()]
+        lines, cur = [], ""
+        for w in words:
+            if len(cur) + len(w) + 1 > width:
+                if cur:
+                    lines.append(cur)
+                cur = w
+            else:
+                cur = (cur + " · " + w) if cur else w
+        if cur:
+            lines.append(cur)
+        return lines[:3]
+
+    boxes = [
+        (20, "입력", wrap(io[0], 26)),
+        (330, "%s/" % stage, wrap(contract if contract != "—" else "이 패키지", 26)),
+        (640, "출력", wrap(io[1], 26)),
+    ]
+    mid = "mfa-" + stage_id(stage)
+    out = ['<svg viewBox="0 0 920 120" role="img" aria-label="%s 입력 처리 출력" class="mf">' % esc(stage)]
+    out.append(
+        '<defs><marker id="%s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">'
+        '<path d="M0 0 L8 4 L0 8 z" fill="#5a5a5a"/></marker></defs>' % esc(mid)
+    )
+    for i, (x, label, lines) in enumerate(boxes):
+        fill = "#242424" if i == 1 else "#161616"
+        out.append(
+            '<rect x="%d" y="16" width="260" height="88" rx="7" fill="%s" stroke="#2a2a2a"/>' % (x, fill)
+        )
+        out.append('<text x="%d" y="38" class="mfl">%s</text>' % (x + 14, esc(label)))
+        for j, line in enumerate(lines):
+            out.append('<text x="%d" y="%d" class="mft">%s</text>' % (x + 14, 58 + j * 15, esc(line)))
+        if i < 2:
+            out.append(
+                '<line x1="%d" y1="60" x2="%d" y2="60" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#%s)"/>'
+                % (x + 264, x + 304, mid)
+            )
+    out.append("</svg>")
+    return '<div class="sc">%s</div>' % "".join(out)
+
+
+NODE_LABELS = {
+    "market_data": "01 market_data/",
+    "structure": "02 structure/",
+    "strategies": "03 strategies/",
+    "setup": "04 setup/",
+    "entry": "05 entry/",
+    "risk": "06 risk/",
+    "execution": "07 execution/",
+    "position": "08 position/",
+    "research/learn": "09 research/learn/",
+    "research/replay": "10 research/replay/",
+    "storage": "storage/ (전 단계 공용)",
+    "app": "app/ (조립·레인)",
+}
+
+
+def stage_panel(stage: str, data: dict, t_map: dict, verdicts: dict):
+    """노드 클릭 모달 — 지표 타일 → 입력·처리·출력 → 완료 시험 체크 → 정본 원문(접힘)."""
+    spec = STAGE_PANEL_SPEC.get(stage)
+    label = NODE_LABELS.get(stage, stage)
+    ids = sorted(data.get("id_list", set()))
+    tids = t_map.get(stage, [])
+    contract = contract_of(stage)
+    names = contract_names(stage)
+
+    head = [
+        '<div class="dlghead"><b id="dt-%s">%s</b><span class="k2">완성 목표 — 정본 %s</span>'
+        % (esc(stage_id(stage)), esc(label), esc(spec[0] if spec else "?")),
+        '<button type="button" class="x" data-close aria-label="닫기">×</button></div>',
+    ]
+    body = [
+        tiles(
+            [
+                (data.get("modules", 0), "모듈 (§16 행)"),
+                (len(ids), "열린 PLAN ID"),
+                (len(tids), "반례 T"),
+                (data.get("dead", 0), "데드·테스트전용"),
+                (len(spec[2]) if spec else 0, "정본 절 블록"),
+            ]
+        ),
+        '<div class="k2 shm">계약 객체 %s</div>' % (md_inline(contract) if contract != "—" else "—"),
+        '<div class="shm">%s%s<a href="%s#%s" class="xl">코드 지도 → 모듈 전수</a></div>'
+        % (
+            "".join('<a href="%s#id-%s" class="chip">%s</a>' % (P_PLAN, i, i) for i in ids),
+            "".join(
+                '<a href="%s#%s" class="chip">%s%s</a>' % (P_STRAT, t, verdict_dot(verdicts.get(t, "")), t)
+                for t in tids
+            ),
+            P_CODE,
+            pkg_anchor(stage),
+        ),
+        '<h4>입력 → 처리 → 출력 (§2 7영역 표)</h4>',
+        mini_flow_svg(stage, names),
+    ]
+    filled = 0
+    missing = []
+    drop_done = False
+
+    def strip_done(raw: str) -> str:
+        if not drop_done:
+            return raw
+        return "\n".join(l for l in raw.splitlines() if not l.strip().startswith("**완료 시험:**"))
+
+    if not spec:
+        missing.append(stage)
+    else:
+        _canon, done_section, blocks = spec
+        if done_section:
+            done = completion_test(done_section)
+            if done:
+                raw = done.replace("**완료 시험:**", "").strip().rstrip(".")
+                checks = [c.strip() for c in raw.split(",") if c.strip()]
+                body.append(
+                    '<h4>완료 시험 %d항목 (%s 원문)</h4><ul class="chk">%s</ul>'
+                    % (len(checks), esc(done_section.split(".")[0].replace("## ", "")),
+                       "".join('<li>%s</li>' % md_inline(c) for c in checks))
+                )
+                if tids:
+                    body.append(
+                        '<div class="chkv">%s</div><p class="k2">완료 시험 항목과 반례 T는 정본이 1:1로 잇지 않는다 — '
+                        "항목은 §의 원문, 점은 §13 판정표(%s채움=COVERED · %s반=PARTIAL · %s빔=MISSING).</p>"
+                        % (
+                            "".join(
+                                '<span class="cv">%s%s <em>%s</em></span>'
+                                % (verdict_dot(verdicts.get(t, "")), t, esc(verdicts.get(t, "—")))
+                                for t in tids
+                            ),
+                            verdict_dot("COVERED"),
+                            verdict_dot("PARTIAL"),
+                            verdict_dot("MISSING"),
+                        )
+                    )
+                filled += 1
+                drop_done = True  # 아래 절 본문에서 같은 문단을 두 번 싣지 않는다
+            else:
+                missing.append("%s 의 **완료 시험:** 문단" % done_section)
+                body.append(
+                    parse_fail(
+                        "완료 시험 문단",
+                        "STRATEGY.md %s" % done_section,
+                        "그 절 끝에 `**완료 시험:**` 문단을 둔다.",
+                    )
+                )
+        body.append('<h4>정본 절 원문 (펼치면 그대로)</h4>')
+        for kind, name in blocks:
+            if kind == "p":
+                body.append('<p class="k2">%s</p>' % md_inline(name))
+                continue
+            summary, chunk = name, None
+            if kind == "r":
+                chunk = pbcore_row(name)
+                summary = "§5 PB-CORE 표 — “%s” 항목" % name
+                where = "STRATEGY.md §5 PB-CORE 표의 “%s” 행" % name
+            else:
+                raw = doc_block(name, include_deeper=(kind != "s"))
+                where = "STRATEGY.md 헤딩 “%s”" % name
+                if raw:
+                    lines = strip_done(raw).splitlines()
+                    summary = lines[0].lstrip("# ").strip()
+                    chunk = render_md("\n".join(lines[1:]), h_level=5)
+            if chunk:
+                body.append('<details class="blk"><summary>%s</summary>%s</details>' % (md_inline(summary), chunk))
+                filled += 1
+            else:
+                missing.append(where)
+                body.append(parse_fail(name, where, "정본에서 그 헤딩 이름을 확인하고 생성기 STAGE_PANEL_SPEC 을 맞춘다."))
+    return (
+        '<dialog class="stage" id="stage-%s" aria-labelledby="dt-%s">%s<div class="dlgbody">%s</div></dialog>'
+        % (esc(stage_id(stage)), esc(stage_id(stage)), "".join(head), "".join(body)),
+        filled,
+        missing,
+    )
+
+
+LANE_COLS = [s for _n, s, _k in STAGES] + ["storage", "app"]
+
+
+def swimlane_svg(header, rows):
+    """레인 × 단계 스윔레인 — 점 = 그 레인의 '호출 순서' 셀이 지목한 패키지, 숫자 = 등장 순서."""
+    try:
+        lane_i = header.index("레인")
+        call_i = next(i for i, h in enumerate(header) if h.startswith("호출 순서"))
+    except (ValueError, StopIteration):
+        return None
+    num_to_stage = {num: stage for num, stage, _k in STAGES}
+    x0, col_w, y0, row_h = 118, 84, 52, 30
+    width = x0 + col_w * len(LANE_COLS) + 12
+    height = y0 + row_h * len(rows) + 16
+    out = ['<svg viewBox="0 0 %d %d" role="img" aria-label="레인별 호출 순서 스윔레인" class="sw">' % (width, height)]
+    for c, stage in enumerate(LANE_COLS):
+        cx = x0 + col_w * c + col_w / 2
+        out.append('<text x="%d" y="26" class="swh" text-anchor="middle">%s</text>' % (cx, esc(stage)))
+        out.append('<line x1="%d" y1="34" x2="%d" y2="%d" stroke="#1f1f1f"/>' % (cx, cx, height - 12))
+    for r, row in enumerate(rows):
+        y = y0 + row_h * r + row_h / 2
+        out.append('<text x="12" y="%d" class="swl">%s</text>' % (y + 4, esc(row[lane_i].strip("*` "))))
+        seen = []
+        scanned = row[call_i] if call_i < len(row) else ""
+        if not re.search(r"\w+/", scanned):
+            scanned = " ".join(row[1:])
+        for m in re.finditer(
+            r"(research/learn|research/replay|market_data|structure|strategies|setup|entry|risk|execution|position|storage|app)/"
+            r"|(?<![\w.:])(0[1-9]|10)(?![\w.:])",
+            scanned,
+        ):
+            stage = m.group(1) or num_to_stage.get(m.group(2))
+            if stage and stage in LANE_COLS and stage not in seen:
+                seen.append(stage)
+        if not seen:
+            out.append('<text x="%d" y="%d" class="swn">지목 없음</text>' % (x0, y + 4))
+            continue
+        xs = sorted(x0 + col_w * LANE_COLS.index(s) + col_w / 2 for s in seen)
+        out.append(
+            '<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#3a3a3a" stroke-width="1.5"/>' % (xs[0], y, xs[-1], y)
+        )
+        for order, stage in enumerate(seen, start=1):
+            cx = x0 + col_w * LANE_COLS.index(stage) + col_w / 2
+            out.append('<circle cx="%d" cy="%d" r="5" fill="#a1a1a1"/>' % (cx, y))
+            out.append('<text x="%d" y="%d" class="swn" text-anchor="middle">%d</text>' % (cx, y - 9, order))
+    out.append("</svg>")
+    return '<div class="sc">%s</div>' % "".join(out)
 
 
 def section_pipeline():
@@ -745,12 +1146,14 @@ def section_pipeline():
 
     by_stage = plan_ids_by_stage()
     stage_data = {}
-    for _num, stage, _key in STAGES:
-        pack = CODE_MAP.get(PKG_SECTION.get(stage, "16-10"), {})
-        pack_rows = stage_rows(stage)
+    band_section = {"storage": "16-11", "app": "16-12"}
+    for stage in [s for _n, s, _k in STAGES] + ["storage", "app"]:
+        section_key = PKG_SECTION.get(stage) or band_section.get(stage) or "16-10"
+        pack = CODE_MAP.get(section_key, {})
+        pack_rows = pack.get("rows", []) if stage in band_section else stage_rows(stage)
         header = pack.get("header", [])
         ids = {i for i in by_stage.get(stage, set()) if i in PLAN_OPEN_IDS}
-        declared = pack.get("declared", 0) if stage in PKG_SECTION else 0
+        declared = pack.get("declared", 0) if (stage in PKG_SECTION or stage in band_section) else 0
         label = "모듈 %d행" % len(pack_rows)
         if declared and declared != len(pack_rows):
             label += " · §16 선언 %d" % declared
@@ -766,6 +1169,17 @@ def section_pipeline():
             "id_list": ids,
         }
     items += len(STAGES)
+    parts.append(
+        tiles(
+            [
+                (len(STAGES), "파이프라인 단"),
+                (sum(stage_data[s]["modules"] for s in LANE_COLS), "모듈 (§16 행)"),
+                (len({i for s in LANE_COLS for i in stage_data[s]["id_list"]}), "열린 PLAN ID"),
+                (sum(stage_data[s]["dead"] for s in LANE_COLS), "데드·테스트전용 후보"),
+                (len(CODE_MAP.get("16-0", {}).get("rows", [])), "레인"),
+            ]
+        )
+    )
     parts.append('<div class="sc">%s</div>' % diagram_a_svg(stage_data))
     parts.append(
         '<div class="legend">'
@@ -775,6 +1189,17 @@ def section_pipeline():
         '<span>%s데드/테스트전용 후보 있음</span><span>%s없음</span>'
         "</div>" % (dot("no"), dot("ok"))
     )
+    parts.append('<p class="k2">노드를 누르면 아래에 그 단계의 <b>완성 목표(정본 원문)</b>가 열린다 — 한 번에 하나, 페이지 이동 없음.</p>')
+
+    t_map = t_ids_by_package()
+    verdicts = verdict_map()
+    panel_report = []
+    for stage in [s for _n, s, _k in STAGES] + ["storage", "app"]:
+        panel, filled, missing = stage_panel(stage, stage_data[stage], t_map, verdicts)
+        parts.append(panel)
+        items += filled
+        panel_report.append((stage, filled, missing))
+    PANEL_REPORT.extend(panel_report)
     parts.append(
         '<p class="k2">노드 수치 — 계약 객체 = <b>§2</b> 7영역↔10단 표 · 모듈 = <b>§16</b> 해당 패키지 표의 행 수'
         "(§16 절 제목이 선언한 파일 수와 다르면 병기 — 무기 95파일처럼 표에 개별 행이 없는 경우) · "
@@ -794,7 +1219,20 @@ def section_pipeline():
     if lane:
         items += len(lane["rows"])
         parts.append('<div class="eyebrow mt24">레인별 호출 순서 (§16-0)</div>')
-        parts.append(render_md(re.sub(r"^### §16-0\..*$", "", lane["body"], count=1, flags=re.M), table_cls="t lane"))
+        swim = swimlane_svg(lane["header"], lane["rows"])
+        if swim:
+            parts.append(swim)
+            parts.append(
+                '<p class="k2">점 = 그 레인 행이 지목한 패키지(코드 경로 또는 단 번호), 숫자 = 행 안 등장 순서. '
+                "경로가 한 칸도 없는 행은 그 행 전체를 읽는다(§16-0 kill 행처럼 칸이 합쳐진 경우). "
+                "원문 표·조립 코드는 아래를 펼친다.</p>"
+            )
+        else:
+            parts.append(parse_fail("레인 스윔레인", "STRATEGY.md §16-0 표", "레인·호출 순서 열 이름을 확인한다."))
+        parts.append(
+            '<details class="blk"><summary>§16-0 원문 — app 조립 순서와 레인 표</summary>%s</details>'
+            % render_md(re.sub(r"^### §16-0\..*$", "", lane["body"], count=1, flags=re.M), table_cls="t lane")
+        )
     else:
         parts.append(parse_fail("§16-0 레인 표", "STRATEGY.md §16-0", "app 조립 → 10단 호출 순서 표를 §16-0 에 적는다."))
     parts.append("</section>")
@@ -836,6 +1274,25 @@ def section_families():
         parts.append(missing_block("STRATEGY.md §14 패밀리 묶음", "STRATEGY.md", "§14-1~§14-5 에 플레이북별 단계 표(단계·목표·현행 코드·차이→PLAN)를 적는다."))
         parts.append("</section>")
         return "".join(parts), items
+
+    w_h0, w_r0, _w_c0 = weapon_rows()
+    verdicts = verdict_map()
+    counts = {}
+    for v in verdicts.values():
+        counts[v] = counts.get(v, 0) + 1
+    active = sum(1 for r in (w_r0 or []) if "ACTIVE" in r[2] and "PASSIVE" not in r[2])
+    parts.append(
+        tiles(
+            [
+                (len([k for k in PB_TO_SECTION.values() if k in FAMILY]), "플레이북 PB"),
+                (len(w_r0 or []), "무기 (§15)"),
+                (active, "ACTIVE 로스터"),
+                (sum(len(d["rows"]) for k, d in FAMILY.items() if k != "14-0"), "단계 행 (§14)"),
+                ("%d / %d / %d" % (counts.get("COVERED", 0), counts.get("PARTIAL", 0), counts.get("MISSING", 0)),
+                 "반례 COVERED / PARTIAL / MISSING"),
+            ]
+        )
+    )
 
     common = FAMILY.get("14-0")
     if common:
@@ -973,6 +1430,40 @@ def section_plan():
         parts.append("</section>")
         return "".join(parts), items
 
+    verdicts = verdict_map()
+    weeks = {}
+    if PLAN_T.get("2"):
+        h2, r2 = PLAN_T["2"]
+        try:
+            w_i = h2.index("주차")
+        except ValueError:
+            w_i = 1
+        for row in r2:
+            key = row[w_i].strip("*` ") or "—"
+            weeks[key] = weeks.get(key, 0) + 1
+    slice_done = slice_total = 0
+    if PLAN_T.get("1"):
+        h1, r1 = PLAN_T["1"]
+        try:
+            s_i = h1.index("상태")
+        except ValueError:
+            s_i = 2
+        slice_total = len(r1)
+        slice_done = sum(1 for r in r1 if r[s_i].strip() == "완료")
+    parts.append(
+        tiles(
+            [
+                ("%d%%" % (round(slice_done * 100 / slice_total) if slice_total else 0), "진행률 (§1 완료÷전체)"),
+                (sum(weeks.values()), "작업 ID"),
+            ]
+            + [(v, "%s 건" % k) for k, v in sorted(weeks.items())]
+            + [
+                (len(PLAN_T.get("3", ([], []))[1]) if PLAN_T.get("3") else 0, "결정 대기"),
+                (sum(1 for v in verdicts.values() if v == "MISSING"), "반례 MISSING"),
+            ]
+        )
+    )
+
     if PLAN_T.get("1"):
         header, rows = PLAN_T["1"]
         items += len(rows)
@@ -1051,6 +1542,21 @@ def section_counters():
     if summary:
         parts.append("<p>%s</p>" % md_inline(summary[0]))
 
+    strip = []
+    for row in tables1[0][1]:
+        tid = row[0].strip("*` ")
+        v = verdicts.get(tid)
+        verdict = (v[1].replace("*", "").strip().split() or ["—"])[0] if v else "—"
+        strip.append(
+            '<a class="hc %s" href="#%s" title="%s %s"><i></i><span>%s</span></a>'
+            % (VERDICT_CLASS.get(verdict, "v2"), esc(tid), esc(tid), esc(verdict), esc(tid[1:]))
+        )
+    parts.append('<div class="heat">%s</div>' % "".join(strip))
+    parts.append(
+        '<div class="legend"><span><i class="hk v1"></i>COVERED</span><span><i class="hk v2"></i>PARTIAL</span>'
+        '<span><i class="hk v0"></i>MISSING</span><span class="k2">칸을 누르면 아래 표의 그 행으로 간다</span></div>'
+    )
+
     header = ["T", "판정", "주입할 상황", "기대 결과", "근거 테스트", "구현", "부족한 것 → PLAN"]
     rows = []
     h1, r1 = tables1[0]
@@ -1101,6 +1607,36 @@ def section_codemap():
         return "".join(parts), items
 
     intro = slice_section(SEC16 or "", r"^## §16\. ", r"^### §16-0\.")
+    state_counts = {}
+    for key, pack in CODE_MAP.items():
+        if not re.match(r"16-(1[0-2]|[1-9])$", key):
+            continue
+        try:
+            col = pack["header"].index("상태")
+        except ValueError:
+            continue
+        for row in pack["rows"]:
+            symbol = row[col].replace("*", "").strip()[:1]
+            if symbol:
+                state_counts[symbol] = state_counts.get(symbol, 0) + 1
+    declared_files = ""
+    if intro:
+        m = re.search(r"\*\*([\d,]+) 파일", intro)
+        if m:
+            declared_files = m.group(1)
+    parts.append(
+        tiles(
+            [
+                (declared_files or "?", "파일 전수 (§16 선언)"),
+                (sum(state_counts.values()), "표 행"),
+                (state_counts.get("●", 0), "● 활성"),
+                (state_counts.get("○", 0), "○ 재수출·외부 표면"),
+                (state_counts.get("◐", 0), "◐ 테스트·스크립트 전용"),
+                (state_counts.get("✕", 0), "✕ 참조 0 (데드 후보)"),
+                (state_counts.get("⇢", 0), "⇢ legacy shim"),
+            ]
+        )
+    )
     if intro:
         parts.append(render_md(re.sub(r"^## §16\..*$", "", intro, count=1, flags=re.M)))
 
@@ -1359,6 +1895,51 @@ table.lane td,table.ct td{min-width:0}
 .ln.r{background:var(--no)}
 .ln.o{background:var(--ok)}
 svg.dg{display:block;width:100%;min-width:900px;height:auto}
+svg a.nd{cursor:pointer}
+svg a.on>rect{fill:#242424;stroke:#8c8c8c}
+svg a.nd:focus{outline:none}
+svg a.nd:focus>rect,svg a.nd:hover>rect{stroke:#8c8c8c}
+dialog.stage{width:min(920px,92vw);max-width:min(920px,92vw);max-height:85vh;padding:0;border:1px solid var(--bd);border-radius:7px;background:var(--s2);color:var(--t1);overflow:hidden}
+dialog.stage::backdrop{background:rgba(0,0,0,.66)}
+.dlghead{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--bd);background:var(--s2)}
+.dlghead b{font-size:14px}
+.dlghead .k2{flex:1 1 auto;min-width:0}
+.dlghead .x{font:inherit;font-size:16px;line-height:1;color:var(--t2);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:2px 8px;cursor:pointer}
+.dlgbody{overflow-y:auto;max-height:calc(85vh - 54px);padding:16px}
+body.lock{overflow:hidden}
+.shm{margin:0 0 8px}
+.chip{display:inline-block;font-size:11px;color:var(--t2);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:2px 6px;margin:0 4px 4px 0}
+svg.mf{display:block;width:100%;min-width:640px;height:auto}
+svg .mfl{font-size:10px;fill:#8c8c8c}
+svg .mft{font-size:11px;fill:#a1a1a1}
+svg.sw{display:block;width:100%;min-width:900px;height:auto}
+svg .swh{font-size:9.5px;fill:#8c8c8c}
+svg .swl{font-size:11px;fill:#e0e0e0}
+svg .swn{font-size:9px;fill:#8c8c8c}
+ul.chk{list-style:none;padding:0;margin:0 0 8px}
+ul.chk li{position:relative;padding:4px 0 4px 18px;color:var(--t2)}
+ul.chk li::before{content:"";position:absolute;left:0;top:10px;width:8px;height:8px;border:1px solid var(--t3);border-radius:3px}
+.chkv{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.cv{font-size:11.5px;color:var(--t2)}
+.cv em{font-style:normal;color:var(--t3);font-size:11px}
+.tiles{display:flex;flex-wrap:wrap;border:1px solid var(--bd);border-radius:7px;background:var(--s2);margin:0 0 16px;overflow:hidden}
+.tl{flex:1 1 128px;min-width:0;padding:8px 12px;border-left:1px solid var(--bd)}
+.tl:first-child{border-left:0}
+.tl b{display:block;font-size:17px;font-weight:600;color:var(--t1);line-height:1.2}
+.tl span{display:block;font-size:10.5px;color:var(--t3);margin-top:2px}
+.heat{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 8px}
+.hc{flex:0 0 auto;width:34px;border:0;text-align:center;text-decoration:none}
+.hc i{display:block;height:26px;border-radius:3px;background:#4a4a4a}
+.hc span{display:block;font-size:9.5px;color:var(--t3);margin-top:2px}
+.hc.v1 i{background:#8c8c8c}
+.hc.v2 i{background:#4a4a4a}
+.hc.v0 i{background:var(--no)}
+.hk{display:inline-block;width:14px;height:8px;border-radius:3px;margin-right:6px;background:#4a4a4a;vertical-align:1px}
+.hk.v1{background:#8c8c8c}
+.hk.v0{background:var(--no)}
+.d.n1{background:var(--t2)}
+.d.half{background:linear-gradient(90deg,var(--t2) 0 50%,#3a3a3a 50% 100%)}
+dialog.stage h4{margin-top:24px}
 svg.dg text{font-family:inherit}
 svg .nt{font-size:12px;font-weight:600;fill:#e0e0e0}
 svg .nc{font-size:10.5px;fill:#a1a1a1}
@@ -1429,8 +2010,46 @@ var run=function(){
 };
 q.addEventListener('input',run);
 }
+var marks=[].slice.call(document.querySelectorAll('svg a.nd'));
+var mark=function(){
+  var h=location.hash;
+  marks.forEach(function(a){
+    a.setAttribute('class',a.getAttribute('href')===h?'nd on':'nd');
+  });
+};
+var dlgs=[].slice.call(document.querySelectorAll('dialog.stage'));
+var cur=null;
+var closeDlg=function(push){
+  if(!cur)return;
+  var d=cur;cur=null;
+  if(d.open&&d.close)d.close();
+  document.body.classList.remove('lock');
+  if(push&&location.hash.indexOf('#stage-')===0){
+    history.replaceState(null,'',location.pathname+location.search+'#s3');
+    mark();
+  }
+};
+dlgs.forEach(function(d){
+  d.addEventListener('cancel',function(){closeDlg(true);});
+  d.addEventListener('close',function(){closeDlg(true);});
+  d.addEventListener('click',function(e){
+    if(e.target===d)closeDlg(true);
+    if(e.target&&e.target.hasAttribute&&e.target.hasAttribute('data-close'))closeDlg(true);
+  });
+});
+var openDlg=function(id){
+  var d=document.getElementById(id);
+  if(!d||!d.showModal){return false;}
+  if(cur&&cur!==d){var p=cur;cur=null;if(p.open)p.close();}
+  if(!d.open){cur=d;d.showModal();document.body.classList.add('lock');}
+  else{cur=d;}
+  return true;
+};
 var openHash=function(){
-  var h=location.hash; if(!h||h.length<2)return;
+  mark();
+  var h=location.hash; if(!h||h.length<2){closeDlg(false);return;}
+  if(h.indexOf('#stage-')===0){if(openDlg(h.slice(1)))return;}
+  else{closeDlg(false);}
   var el;try{el=document.querySelector(h);}catch(e){return;}
   if(!el)return;
   var n=el;
@@ -1578,6 +2197,19 @@ def main() -> int:
     for key in sorted(built):
         html_part, items = built[key]
         print("%-34s %-26s %8d %10s" % ("  → " + SECTION_PAGE[key], SECTION_TITLES[key], items, "{:,}".format(len(html_part))))
+    print()
+    print("%-34s %-26s %8s %s" % ("절 3 노드 패널", "정본 절", "채운 블록", "없음 처리"))
+    miss_total = 0
+    for stage, filled, missing in PANEL_REPORT:
+        spec = STAGE_PANEL_SPEC.get(stage)
+        miss_total += len(missing)
+        print(
+            "%-34s %-26s %8d %s"
+            % ("  " + NODE_LABELS.get(stage, stage), spec[0] if spec else "(명세 없음)", filled,
+               "0" if not missing else "%d — %s" % (len(missing), " / ".join(missing)))
+        )
+    print("노드 12개 · '없음' 처리 %d건" % miss_total)
+
     total = sum(len(d) for d in docs.values())
     print()
     print("5장 합계 %s자 · 장별 상한 %s자" % ("{:,}".format(total), "{:,}".format(CHAR_BUDGET)))
