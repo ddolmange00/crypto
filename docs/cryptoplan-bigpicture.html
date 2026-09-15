@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>코인 자동매매 (CRYPTO_PROJECT) 계획 — 큰 그림</title><style>
+:root{--bg:#111111;--s1:#161616;--s2:#1a1a1a;--s3:#242424;--bd:#2a2a2a;
+--t1:#e0e0e0;--t2:#a1a1a1;--t3:#8c8c8c;--ok:#22c55e;--no:#ef4444;--mid:#8c8c8c}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--t1);font:400 13px/1.5 -apple-system,"Segoe UI Variable",system-ui,"Malgun Gothic","Apple SD Gothic Neo",sans-serif}
+[hidden]{display:none!important}
+.wrap{max-width:1280px;margin:0 auto;padding:16px}
+h1{font-size:22px;font-weight:700;margin:0 0 8px;letter-spacing:0}
+h2{font-size:17px;font-weight:600;margin:0 0 16px;color:var(--t1)}
+h3{font-size:14px;font-weight:600;margin:0 0 8px}
+h4,h5{font-size:12px;font-weight:600;margin:16px 0 8px;color:var(--t2)}
+p{margin:0 0 8px;color:var(--t2)}
+a{color:var(--t1);text-decoration:none;border-bottom:1px solid var(--bd)}
+a:hover,a:focus-visible{color:var(--t1);border-bottom-color:var(--t3)}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:var(--t1);background:var(--s3);border-radius:4px;padding:0 4px}
+b{font-weight:600;color:var(--t1)}
+pre{margin:8px 0;padding:8px;background:var(--s1);border:1px solid var(--bd);border-radius:6px;overflow-x:auto;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.5;color:var(--t2);white-space:pre}
+blockquote{margin:0 0 16px;padding:8px 0 8px 12px;border-left:1px solid var(--bd);color:var(--t1);font-size:14px;line-height:1.6}
+ul{margin:0 0 8px;padding-left:18px;color:var(--t2)}
+li{margin:0 0 4px}
+.eyebrow{font-size:11px;font-weight:600;color:var(--t3);margin:0 0 8px}
+.mt24{margin-top:24px}
+.k2{color:var(--t3);font-size:11.5px}
+header.top{border-bottom:1px solid var(--bd);background:var(--s2);position:sticky;top:0;z-index:5}
+header.top .wrap{padding:8px 16px}
+nav{display:flex;gap:8px;overflow-x:auto;padding-top:8px;-webkit-overflow-scrolling:touch}
+nav a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
+nav button{flex:0 0 auto;font:inherit;font-size:11.5px;color:var(--t2);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;cursor:pointer}
+nav a.here{color:var(--t1);background:var(--s3);border-color:var(--t3)}
+nav .sep{flex:0 0 auto;width:1px;background:var(--bd);margin:2px 4px}
+.xlist{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.xlist a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
+a.xl{font-size:11px;color:var(--t3);border-bottom-style:dotted;white-space:nowrap}
+ul.pgs{list-style:none;padding:0;margin:0}
+ul.pgs li{padding:12px 0;border-bottom:1px solid var(--bd)}
+ul.pgs a{font-size:14px;font-weight:600;border-bottom:0}
+ul.pgs .pd{color:var(--t2);margin-top:4px}
+ul.pgs .pm{color:var(--t3);font-size:11.5px;margin-top:4px}
+section{padding:24px 0;border-top:1px solid var(--bd)}
+section:first-of-type{border-top:0}
+.kpi{display:flex;flex-wrap:wrap;gap:16px;align-items:center;background:var(--s2);border:1px solid var(--bd);border-radius:7px;padding:16px}
+.kpi-val{font-size:26px;font-weight:700;line-height:1.1;color:var(--t1)}
+.bar{flex:1 1 220px;height:6px;border-radius:3px;background:var(--s3);overflow:hidden}
+.bar span{display:block;height:6px;background:var(--ok)}
+ul.cursor{list-style:none;padding:0}
+ul.cursor li{padding:8px 0;border-bottom:1px solid var(--bd);color:var(--t2);line-height:1.6}
+ul.ladder{list-style:none;padding:0}
+ul.ladder li{padding:4px 0;color:var(--t2)}
+.sc{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 8px}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th{text-align:left;font-weight:600;font-size:11px;color:var(--t3);padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--bd);color:var(--t2);vertical-align:top;line-height:1.45}
+td:first-child{color:var(--t1)}
+table.cm td:nth-child(2){text-align:right;white-space:nowrap}
+table.lane td,table.ct td{min-width:0}
+.d{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--mid)}
+.d.ok{background:var(--ok)}
+.d.no{background:var(--no)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:11.5px;color:var(--t3);margin:8px 0}
+.ln{display:inline-block;width:16px;height:2px;margin-right:6px;vertical-align:4px;background:#5a5a5a}
+.ln.r{background:var(--no)}
+.ln.o{background:var(--ok)}
+svg.dg{display:block;width:100%;min-width:900px;height:auto}
+svg.dg text{font-family:inherit}
+svg .nt{font-size:12px;font-weight:600;fill:#e0e0e0}
+svg .nc{font-size:10.5px;fill:#a1a1a1}
+svg .nm{font-size:10px;fill:#8c8c8c}
+svg .ni{font-size:10px;fill:#a1a1a1}
+svg .nb{font-size:11.5px;font-weight:500;fill:#a1a1a1}
+details{border:1px solid var(--bd);border-radius:6px;background:var(--s2);margin:0 0 8px}
+details>summary{padding:8px 10px;cursor:pointer;font-size:12px;font-weight:500;color:var(--t1);list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary::before{content:"+";display:inline-block;width:12px;color:var(--t3);font-weight:400}
+details[open]>summary::before{content:"\2212"}
+details.blk>*:not(summary),details.pkg>*:not(summary){padding:0 10px 10px}
+details.pkg>.sc,details.blk>.sc{padding:0 10px 10px}
+.pb{margin:0 0 24px;padding:16px;background:var(--s2);border:1px solid var(--bd);border-radius:7px}
+.pbid{display:inline-block;background:var(--s3);border-radius:6px;padding:1px 6px;margin-right:8px;font-size:12px;color:var(--t2)}
+.hyp{color:var(--t1);margin-bottom:16px}
+.chain{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.chain>details{flex:0 1 auto;margin:0;background:var(--s3)}
+.chain>details[open]{flex:1 0 100%}
+.chain>details>summary{padding:6px 10px;font-size:11.5px}
+.chain>details>summary::before{content:""}
+.chain .n{display:inline-block;min-width:14px;color:var(--t3)}
+.chain .ar{font-style:normal;color:var(--t3);margin-left:8px}
+.kv{display:grid;grid-template-columns:112px minmax(0,1fr);gap:4px 8px;padding:8px 10px 10px;border-top:1px solid var(--bd);font-size:11.5px;min-width:0}
+.kv .k{color:var(--t3);min-width:0;overflow-wrap:anywhere}
+.kv .v{color:var(--t2);min-width:0;overflow-wrap:anywhere}
+.chain>details{min-width:0;max-width:100%}
+code,a{overflow-wrap:anywhere;word-break:break-word}
+p,li,summary,.hyp,.gs{min-width:0;overflow-wrap:anywhere}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0 8px}
+#q{flex:1 1 240px;min-width:0;font:inherit;font-size:12px;color:var(--t1);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:6px 8px}
+#q::placeholder{color:var(--t3)}
+.log{margin:0 0 8px}
+.lg{margin:0 0 4px}
+div.lg{padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--s2)}
+.lh{color:var(--t2)}
+.gs{color:var(--t1);padding:8px 10px 0;line-height:1.6}
+.empty{border:1px solid var(--bd);border-radius:6px;background:var(--s1);padding:16px;margin:0 0 16px}
+.empty b{color:var(--t1)}
+footer{border-top:1px solid var(--bd);padding:16px 0;color:var(--t3);font-size:11.5px}
+@media (max-width:620px){
+.kv{grid-template-columns:minmax(0,1fr)}
+.wrap{padding:12px}
+h1{font-size:20px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+</style></head><body><header class="top"><div class="wrap"><h1>코인 자동매매 (CRYPTO_PROJECT) 계획 — 큰 그림</h1><div class="k2">목표 정본 STRATEGY.md · 계획 PLAN.md · 커서 STATUS.md · 완료 CHANGELOG.md · 근거 docs/research — 다섯 장 전부 그 다섯 파일에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div><nav><a href="cryptoplan.html">표지</a><a href="cryptoplan-bigpicture.html" class="here">큰 그림</a><a href="cryptoplan-strategy.html">전략</a><a href="cryptoplan-plan.html">계획</a><a href="cryptoplan-code.html">코드 지도</a><span class="sep"></span><a href="#s3">3 다이어그램 A 파이프라인</a><button id="xall" type="button" data-o="0">전체 펼치기</button></nav></div></header><main class="wrap"><section id="s3"><div class="eyebrow">절 3</div><h2>다이어그램 A — 매매 파이프라인</h2><div class="sc"><svg viewBox="0 0 1160 496" role="img" aria-label="매매 파이프라인 10단 다이어그램" class="dg"><defs><marker id="ag" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#5a5a5a"/></marker><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#ef4444"/></marker><marker id="ao" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#22c55e"/></marker></defs><line x1="236" y1="108" x2="249" y2="108" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><line x1="460" y1="108" x2="473" y2="108" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><line x1="684" y1="108" x2="697" y2="108" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><line x1="908" y1="108" x2="921" y2="108" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><line x1="460" y1="290" x2="473" y2="290" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><line x1="684" y1="290" x2="697" y2="290" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><line x1="908" y1="290" x2="921" y2="290" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ag)"/><path d="M1132 108 H1146 V178 H14 V290 H24" fill="none" stroke="#ef4444" stroke-width="1.5" marker-end="url(#ar)"/><line x1="236" y1="290" x2="249" y2="290" stroke="#ef4444" stroke-width="1.5" marker-end="url(#ar)"/><path d="M580 342 V366 H132 V348" fill="none" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#ar)"/><path d="M610 238 V210 H386 V232" fill="none" stroke="#22c55e" stroke-width="1.5" marker-end="url(#ao)"/><rect x="30" y="56" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="220" cy="72" r="4" fill="#ef4444"/><text x="42" y="77" class="nt">01 market_data/</text><text x="42" y="95" class="nc">SymbolSnapshot</text><text x="42" y="111" class="nm">모듈 49행</text><text x="42" y="125" class="nm">열린 ID 0 · 데드/테스트전용 3</text><rect x="42" y="132" width="180" height="4" rx="2" fill="#242424"/><rect x="42" y="132" width="11" height="4" rx="2" fill="#ef4444"/><rect x="254" y="56" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="444" cy="72" r="4" fill="#22c55e"/><text x="266" y="77" class="nt">02 structure/</text><text x="266" y="95" class="nc">LevelBook</text><text x="266" y="111" class="nm">모듈 9행</text><text x="266" y="125" class="nm">열린 ID 1 · 데드/테스트전용 0</text><rect x="266" y="132" width="180" height="4" rx="2" fill="#242424"/><text x="266" y="151" class="ni">I03</text><rect x="478" y="56" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="668" cy="72" r="4" fill="#ef4444"/><text x="490" y="77" class="nt">03 strategies/</text><text x="490" y="95" class="nc">StrategyOpinion</text><text x="490" y="111" class="nm">모듈 16행 · §16 선언 114</text><text x="490" y="125" class="nm">열린 ID 4 · 데드/테스트전용 1</text><rect x="490" y="132" width="180" height="4" rx="2" fill="#242424"/><rect x="490" y="132" width="11" height="4" rx="2" fill="#ef4444"/><text x="490" y="151" class="ni">I02 I03 I06 I14</text><rect x="702" y="56" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="892" cy="72" r="4" fill="#22c55e"/><text x="714" y="77" class="nt">04 setup/</text><text x="714" y="95" class="nc">ScenarioCandidate</text><text x="714" y="111" class="nm">모듈 19행</text><text x="714" y="125" class="nm">열린 ID 1 · 데드/테스트전용 0</text><rect x="714" y="132" width="180" height="4" rx="2" fill="#242424"/><text x="714" y="151" class="ni">I03</text><rect x="926" y="56" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="1116" cy="72" r="4" fill="#22c55e"/><text x="938" y="77" class="nt">05 entry/</text><text x="938" y="95" class="nc">EntryIntent</text><text x="938" y="111" class="nm">모듈 9행</text><text x="938" y="125" class="nm">열린 ID 1 · 데드/테스트전용 0</text><rect x="938" y="132" width="180" height="4" rx="2" fill="#242424"/><text x="938" y="151" class="ni">I04</text><rect x="30" y="238" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="220" cy="254" r="4" fill="#22c55e"/><text x="42" y="259" class="nt">06 risk/</text><text x="42" y="277" class="nc">RiskApproval · RiskDecision</text><text x="42" y="293" class="nm">모듈 13행</text><text x="42" y="307" class="nm">열린 ID 1 · 데드/테스트전용 0</text><rect x="42" y="314" width="180" height="4" rx="2" fill="#242424"/><text x="42" y="333" class="ni">I08</text><rect x="254" y="238" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="444" cy="254" r="4" fill="#22c55e"/><text x="266" y="259" class="nt">07 execution/</text><text x="266" y="277" class="nc">ExecutionEvent</text><text x="266" y="293" class="nm">모듈 8행</text><text x="266" y="307" class="nm">열린 ID 0 · 데드/테스트전용 0</text><rect x="266" y="314" width="180" height="4" rx="2" fill="#242424"/><rect x="478" y="238" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="668" cy="254" r="4" fill="#ef4444"/><text x="490" y="259" class="nt">08 position/</text><text x="490" y="277" class="nc">ManageDecision · TradeCampaignPar…</text><text x="490" y="293" class="nm">모듈 29행</text><text x="490" y="307" class="nm">열린 ID 1 · 데드/테스트전용 1</text><rect x="490" y="314" width="180" height="4" rx="2" fill="#242424"/><rect x="490" y="314" width="6" height="4" rx="2" fill="#ef4444"/><text x="490" y="333" class="ni">I05</text><rect x="702" y="238" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="892" cy="254" r="4" fill="#ef4444"/><text x="714" y="259" class="nt">09 research/learn/</text><text x="714" y="277" class="nc">PositionAttribution</text><text x="714" y="293" class="nm">모듈 21행</text><text x="714" y="307" class="nm">열린 ID 0 · 데드/테스트전용 1</text><rect x="714" y="314" width="180" height="4" rx="2" fill="#242424"/><rect x="714" y="314" width="9" height="4" rx="2" fill="#ef4444"/><rect x="926" y="238" width="204" height="104" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/><circle cx="1116" cy="254" r="4" fill="#ef4444"/><text x="938" y="259" class="nt">10 research/replay/</text><text x="938" y="277" class="nc">—</text><text x="938" y="293" class="nm">모듈 14행</text><text x="938" y="307" class="nm">열린 ID 0 · 데드/테스트전용 2</text><rect x="938" y="314" width="180" height="4" rx="2" fill="#242424"/><rect x="938" y="314" width="26" height="4" rx="2" fill="#ef4444"/><rect x="30" y="396" width="1100" height="34" rx="7" fill="#161616" stroke="#2a2a2a"/><text x="42" y="418" class="nb">storage/  (전 단계 공용 · 효과 원장 · kill · 저널)</text><text x="1118" y="418" class="nm" text-anchor="end">모듈 33행 · §16 선언 37</text><rect x="30" y="440" width="1100" height="34" rx="7" fill="#161616" stroke="#2a2a2a"/><text x="42" y="462" class="nb">app/  (조립·레인 호출 순서만 · 어떤 단계도 app/ 을 import 하지 않는다)</text><text x="1118" y="462" class="nm" text-anchor="end">모듈 29행 · §16 선언 31</text></svg></div><div class="legend"><span><i class="ln g"></i>데이터 흐름</span><span><i class="ln r"></i>리스크 증가 (entry|position → risk → execution)</span><span><i class="ln o"></i>리스크 감소 (position → execution)</span><span><i class="d no"></i>데드/테스트전용 후보 있음</span><span><i class="d ok"></i>없음</span></div><p class="k2">노드 수치 — 계약 객체 = <b>§2</b> 7영역↔10단 표 · 모듈 = <b>§16</b> 해당 패키지 표의 행 수(§16 절 제목이 선언한 파일 수와 다르면 병기 — 무기 95파일처럼 표에 개별 행이 없는 경우) · 열린 ID = <b>§14</b> 각 행의 “차이 → PLAN” ID 를 그 행이 언급한 패키지에 귀속시킨 뒤 PLAN §2 에 살아 있는 것만 집계 · 데드/테스트전용 = §16 상태 ✕·◐ 행 수.</p><div class="eyebrow mt24">각 단의 모듈 전수 → 코드 지도 장</div><div class="xlist"><a href="cryptoplan-code.html#pkg-market_data">01 market_data/</a><a href="cryptoplan-code.html#pkg-structure">02 structure/</a><a href="cryptoplan-code.html#pkg-strategies">03 strategies/</a><a href="cryptoplan-code.html#pkg-setup">04 setup/</a><a href="cryptoplan-code.html#pkg-entry">05 entry/</a><a href="cryptoplan-code.html#pkg-risk">06 risk/</a><a href="cryptoplan-code.html#pkg-execution">07 execution/</a><a href="cryptoplan-code.html#pkg-position">08 position/</a><a href="cryptoplan-code.html#pkg-research">09 research/learn/</a><a href="cryptoplan-code.html#pkg-research">10 research/replay/</a></div><div class="eyebrow mt24">레인별 호출 순서 (§16-0)</div><pre>app/__main__.py:42 build_runtime ← app/bootstrap.py (단일 composition root)
+  bootstrap.py:42 assemble_weapons ← app/composition.py (무기 fail-closed 등록, 패키지 walk)
+  bootstrap.py:65 ScanPipeline ← app/loops/scan_loop.py · :68 RuntimeTicks ← app/ticks.py · :74 AppWorkerGroup ← app/worker_group.py
+app/worker_group.py:196 _build_loops → CadencedLoop 13 (+macro 1)</pre><div class="sc"><table class="t lane"><thead><tr><th>레인<th>tick(<code>app/ticks.py</code>)<th>호출 순서 (file:line)<th>계약</tr></thead><tbody><tr><td>scan<td><code>scan_tick:593</code><td><code>loops/scan_loop.py:1205 run_scan</code> → <code>:1681 build_symbol_frame</code>(<code>market_data/capture.py:240</code>, 01) → <code>:1780 build_level_book</code>(<code>structure/book.py</code>, 02) → <code>:1826 evaluator.evaluate</code>(<code>strategies/evaluator.py</code>, 03) → <code>:1865/1877 MaterializationAction</code>(<code>setup/materializer.py</code>, 04) → <code>:2017 _write_dispositions</code>(<code>research/learn/scan_disposition.py</code>)<td>관측→구조→의견→후보<tr><td>watch<td><code>watch_tick:629</code><td><code>:658 snapshot_registry.latest</code> → <code>:662 lookahead guard</code> → <code>:718 overlay_live_quote</code>(<code>market_data/live_frame.py</code>) → <code>:1036 run_scenario_watch_tick</code>(<code>loops/watch_loop.py:187</code>) → <code>:373 watch_leg</code>(<code>entry/watcher.py</code>) → <code>:478 opportunity_gate.admit</code>(<code>app/opportunity_gate.py:294/454</code>) → <code>:1076 watch_disposition</code><td>트리거·무효화 우선순위<tr><td>entry<td><code>entry_tick:759</code> (reducer 락 <code>:760</code>)<td><code>entry_execution.py:718 run_once</code> → <code>:954 _process_intent</code> → <code>:1253 _prepare_and_claim</code> → <code>entry_service.py:319,345 evaluate_entry_intent</code>(<b><code>risk/engine.py:79</code></b>, 06) → <code>entry_service.py:477 effect_store.prepare</code> → <code>entry_execution.py:1490 effect_store.claim</code> → <code>:706 record_execution</code>(07) → <code>:3898 _place_protection</code> → <code>:4012 record_protection</code><td><b>리스크 증가 05→06→07</b><tr><td>manage<td><code>manage_tick:804</code> (같은 락 <code>:813</code>)<td><code>manage_execution.py:1554 run_once</code> → <code>:1583 read_open_protective_positions</code> → <code>:2198 _manage_position</code> → <code>position/service.py run_manage_tick</code> → <code>:1869,7623,7678 evaluate_management_intent</code>(<b><code>risk/management.py:105</code></b>, 06) → <code>:1526/1542 record_execution(_batch)</code>(07) → <code>storage/decision_journal.py</code><td><b>08→06→07 (ADD)</b> · <b>08→07 (축소·SL 조임)</b><tr><td>exit<td><code>exit_tick:772</code><td><code>exit_execution.py:271 run_once</code> → <code>:315 _close_if_triggered</code> → <code>:451 accrue_exact_position_funding</code> → <code>execution/shadow.py simulate_aggressive_fill</code> → <code>:259 record_execution_batch</code>(07) → <code>:405 advance_protective_eval_watermark</code><td><b>리스크 감소 08→07</b><tr><td>kill<td><code>kill_tick:824</code> → <code>:1236 _run_kill_sync</code> → <code>storage/kill.py AuthorityVersionStore</code><td>신규 위험 차단, 탈출 허용<td><tr><td>기타<td><code>passive_tape_tick</code>·<code>clock_tick</code>·<code>calibration_tick</code>·<code>exit_review_tick</code>·<code>graduation_proof_tick</code>·<code>candle_backfill_tick</code>·<code>_macro_tick:329</code><td><code>worker_group.py:241-315</code><td>계측·복기·백필</tbody></table></div><p><b>06 게이트 우회 불가</b>: <code>risk/engine.py:79 evaluate_entry_intent</code> 호출자 = <code>app/entry_service.py:319,345</code> + <code>app/opportunity_gate.py:1049</code>(digest 재현) 뿐 — src 전수 grep. <code>risk/management.py:105</code> 호출자 = <code>app/manage_execution.py:1869,7623,7678</code> · <code>app/opportunity_gate.py:808</code>.</p></section></main><footer class="wrap">재생성 = <code>python scripts/viz/build_cryptoplan.py</code> (5장 동시) · 외부 요청 0 (스크립트·폰트·이미지 전부 인라인) · 손으로 고치지 않는다</footer><script>
+(function(){
+var q=document.getElementById('q'),qn=document.getElementById('qn');
+if(q){
+var packs=[].slice.call(document.querySelectorAll('details.pkg'));
+var sets=packs.map(function(p){return {el:p,rows:[].slice.call(p.querySelectorAll('table.cm tbody tr'))};});
+var run=function(){
+  var v=q.value.trim().toLowerCase(),hit=0;
+  sets.forEach(function(s){
+    var n=0;
+    s.rows.forEach(function(tr){
+      var ok=!v||tr.textContent.toLowerCase().indexOf(v)>=0;
+      tr.hidden=!ok; if(ok)n++;
+    });
+    hit+=n;
+    s.el.hidden=!!v&&n===0;
+    if(v)s.el.open=n>0;
+  });
+  qn.textContent=v?(hit+'행 일치'):'';
+};
+q.addEventListener('input',run);
+}
+var openHash=function(){
+  var h=location.hash; if(!h||h.length<2)return;
+  var el;try{el=document.querySelector(h);}catch(e){return;}
+  if(!el)return;
+  var n=el;
+  while(n){if(n.tagName==='DETAILS')n.open=true;n=n.parentElement;}
+  el.scrollIntoView();
+};
+openHash();
+window.addEventListener('hashchange',openHash);
+var x=document.getElementById('xall');
+if(x){x.addEventListener('click',function(){
+  var open=x.getAttribute('data-o')!=='1';
+  [].forEach.call(document.querySelectorAll('details'),function(d){d.open=open;});
+  x.setAttribute('data-o',open?'1':'0');
+  x.textContent=open?'전체 접기':'전체 펼치기';
+});}
+})();
+</script></body></html>

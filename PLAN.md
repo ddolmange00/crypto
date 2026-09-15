@@ -1,7 +1,7 @@
 # PLAN — crypto (열린 작업만)
 
 > 규격 = `~/aibrain/main/instructions/PROJECT_LAYOUT.md` §2. **열린 것만 적는다.** 닫히면 줄을 지우고 [CHANGELOG.md](CHANGELOG.md)에 한 줄.
-> 목표 정본 = [STRATEGY.md](STRATEGY.md) · 커서 = [aibrain/state/STATUS.md](aibrain/state/STATUS.md) · 화면 = [docs/cryptoplan.html](docs/cryptoplan.html) · 안전선 = [AGENTS.md](AGENTS.md) · 코드 지도 = [ARCHITECTURE.md](ARCHITECTURE.md)·`STRATEGY.md` §16.
+> 목표 정본 = [STRATEGY.md](STRATEGY.md) · 커서 = [aibrain/state/STATUS.md](aibrain/state/STATUS.md) · 화면 = [docs/cryptoplan.html](docs/cryptoplan.html)(표지 + 큰 그림·전략·계획·코드 지도 4장, 생성 = `scripts/viz/build_cryptoplan.py`) · 안전선 = [AGENTS.md](AGENTS.md) · 코드 지도 = [ARCHITECTURE.md](ARCHITECTURE.md)·`STRATEGY.md` §16.
 > **2026-09-16 재작성.** 계획은 목표(STRATEGY.md)에서 파생한다. 계획이 목표를 바꾸지 않는다. 옛 ID 30건(PIPE/EVID/PERF/DESK/DOC/OWN)은 §2 "옛" 칸으로 전부 이관했고 매핑 원문 = `docs/research/2026-09-16-target-v1/MIGRATION.md`.
 
 ## 0. 큰 그림 — 무엇을 만들면 끝인가
@@ -77,8 +77,7 @@
 | ID | 항목 | 내용 |
 |---|---|---|
 | OWN-A | 스캘핑 2종 로스터 강등 시점 | BM2·RF3(ACTIVE)를 PASSIVE로 내리려면 재기동 필요. D07 대조 후 판정(`STRATEGY.md` D-3). |
-| OWN-B | 계획 화면 크기 | `docs/cryptoplan.html`이 규격 §7 상한(120,000자)을 넘는다(이전 1.24M자). 상세 화면을 유지할지, 커맨더센터용 축약판을 따로 생성할지. |
-| OWN-C | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에(`docs/research/README.md`). |
+| OWN-B | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에(`docs/research/README.md`). |
 
 ## 4. 안전 경계 (불변)
 

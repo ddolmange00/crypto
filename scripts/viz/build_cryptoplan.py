@@ -20,8 +20,24 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / "docs" / "cryptoplan.html"
+DOCS = ROOT / "docs"
 CHAR_BUDGET = 120_000
+
+# 5장 배치 (대표님 2026-09-16 지시 "한 페이지에 큰그림 한페이지에 계획").
+# 절 번호·내용·데이터 원천은 그대로, 배치만 나눈다. 파일명 `cryptoplan.html` = 규격 §7 유지.
+P_COVER = "cryptoplan.html"
+P_BIG = "cryptoplan-bigpicture.html"
+P_STRAT = "cryptoplan-strategy.html"
+P_PLAN = "cryptoplan-plan.html"
+P_CODE = "cryptoplan-code.html"
+PAGES = [
+    (P_COVER, "표지", "지금 어디까지 왔고 무엇이 되면 끝인가 + 네 장 안내", ["1", "2"]),
+    (P_BIG, "큰 그림", "매매 파이프라인 10단 다이어그램과 레인별 호출 순서", ["3"]),
+    (P_STRAT, "전략", "플레이북 PB01~05 × 무기 19 × 코드, 그리고 반례 28 판정", ["4", "6"]),
+    (P_PLAN, "계획", "슬라이스·작업 ID 28·결정 대기, 그리고 완성된 사항", ["5", "8"]),
+    (P_CODE, "코드 지도", "패키지별 모듈 전수·데드코드 판정, 그리고 근거·출처", ["7", "9"]),
+]
+SECTION_PAGE = {key: name for name, _label, _desc, keys in PAGES for key in keys}
 
 # ---------------------------------------------------------------- 원본 읽기
 
@@ -244,6 +260,27 @@ def slice_section(text: str, start: str, end: str | None):
 
 def dot(kind: str) -> str:
     return '<i class="d %s"></i>' % kind
+
+
+def pkg_anchor(pkg: str) -> str:
+    """§16 패키지 → 코드 지도 장의 앵커 id (장 사이 링크가 끊기지 않게 절대 앵커로 쓴다)."""
+    name = (pkg or "root").strip(" `/")
+    if not name:
+        name = "root"
+    if name.startswith("research"):
+        name = "research"
+    return "pkg-" + name.replace("/", "-")
+
+
+def link_plan_ids(markup: str) -> str:
+    """본문 안의 PLAN ID → 계획 장 절대 앵커."""
+    return re.sub(
+        r"\b([IDR]\d{2})\b",
+        lambda m: '<a href="%s#id-%s">%s</a>' % (P_PLAN, m.group(1), m.group(1))
+        if m.group(1) in PLAN_OPEN_IDS
+        else m.group(1),
+        markup,
+    )
 
 
 def status_dot(symbol: str) -> str:
@@ -581,7 +618,9 @@ def section_goal():
 
         def cell(r_i, c_i, text, name):
             if name.startswith("귀속"):
-                return re.sub(r"\b([IDR]\d{2})\b", r'<a href="#id-\1">\1</a>', md_inline(text))
+                return re.sub(
+                    r"\b([IDR]\d{2})\b", r'<a href="%s#id-\1">\1</a>' % P_PLAN, md_inline(text)
+                )
             return md_inline(text)
 
         parts.append('<div class="eyebrow mt24">목표별 완성 기준 (PLAN §0)</div>')
@@ -743,6 +782,14 @@ def section_pipeline():
         "데드/테스트전용 = §16 상태 ✕·◐ 행 수.</p>"
     )
 
+    parts.append(
+        '<div class="eyebrow mt24">각 단의 모듈 전수 → 코드 지도 장</div><div class="xlist">%s</div>'
+        % "".join(
+            '<a href="%s#%s">%s %s/</a>' % (P_CODE, pkg_anchor(stage), num, esc(stage))
+            for num, stage, _key in STAGES
+        )
+    )
+
     lane = CODE_MAP.get("16-0")
     if lane:
         items += len(lane["rows"])
@@ -826,13 +873,7 @@ def section_families():
                 for c_i, label in enumerate(labels, start=1):
                     value = md_inline(row[c_i])
                     if c_i == len(labels):
-                        value = re.sub(
-                            r"\b([IDR]\d{2})\b",
-                            lambda m: '<a href="#id-%s">%s</a>' % (m.group(1), m.group(1))
-                            if m.group(1) in PLAN_OPEN_IDS
-                            else m.group(1),
-                            value,
-                        )
+                        value = link_plan_ids(value)
                     body.append('<div class="k">%s</div><div class="v">%s</div>' % (md_inline(label), value))
                 parts.append(
                     "<details><summary><span class=\"n\">%d</span>%s%s</summary><div class=\"kv\">%s</div></details>"
@@ -859,6 +900,12 @@ def section_families():
                     sub_rows.append([r[0] + " — " + path, r[2], r[3], r[4], r[5], r[7], r[8]])
 
                 def cell(r_i, c_i, text, name):
+                    if c_i == 0:
+                        return '%s <a href="%s#%s" class="xl">코드 지도</a>' % (
+                            md_inline(text),
+                            P_CODE,
+                            pkg_anchor("strategies"),
+                        )
                     if c_i == 1:
                         active = "ACTIVE" in text and "PASSIVE" not in text
                         return (dot("ok") if active else dot("mid")) + md_inline(text)
@@ -887,6 +934,12 @@ def section_families():
             ]
 
             def cell(r_i, c_i, text, name):
+                if c_i == 0:
+                    return '%s <a href="%s#%s" class="xl">코드 지도</a>' % (
+                        md_inline(text),
+                        P_CODE,
+                        pkg_anchor("strategies"),
+                    )
                 if c_i == 1:
                     active = "ACTIVE" in text and "PASSIVE" not in text
                     return (dot("ok") if active else dot("mid")) + md_inline(text)
@@ -944,9 +997,9 @@ def section_plan():
         def cell(r_i, c_i, text, name):
             out = md_inline(text)
             if name in ("선행",):
-                out = re.sub(r"\b([IDR]\d{2})\b", r'<a href="#id-\1">\1</a>', out)
+                out = re.sub(r"\b([IDR]\d{2})\b", r'<a href="%s#id-\1">\1</a>' % P_PLAN, out)
             elif name.startswith("수용"):
-                out = re.sub(r"\bT(\d{2})\b", r'<a href="#T\1">T\1</a>', out)
+                out = re.sub(r"\bT(\d{2})\b", r'<a href="%s#T\1">T\1</a>' % P_STRAT, out)
             elif name == "ID":
                 out = '<b>%s</b>' % out
             return out
@@ -1017,6 +1070,8 @@ def section_counters():
             if plain.startswith("MISSING"):
                 return dot("no") + md_inline(text)
             return dot("mid") + md_inline(text)
+        if name.startswith("부족한 것"):
+            return link_plan_ids(md_inline(text))
         return md_inline(text)
 
     def row_attr(r_i, row):
@@ -1092,8 +1147,9 @@ def section_codemap():
         declared = pack.get("declared", 0)
         rows_label = "표 %d행" % len(rows) + (" · §16 선언 %d" % declared if declared and declared != len(rows) else "")
         parts.append(
-            '<details class="pkg"><summary><b>%s</b> <span class="k2">%s · %s · 데드/테스트전용 후보 %d</span>%s</summary>%s</details>'
+            '<details class="pkg" id="%s"><summary><b>%s</b> <span class="k2">%s · %s · 데드/테스트전용 후보 %d</span>%s</summary>%s</details>'
             % (
+                pkg_anchor(pack["pkg"] or ("root" if key == "16-1" else pack["title"])),
                 esc(pack["pkg"] or pack["title"].split("—")[0].strip()),
                 esc(pack["canon"] or ""),
                 esc(rows_label),
@@ -1268,6 +1324,16 @@ header.top .wrap{padding:8px 16px}
 nav{display:flex;gap:8px;overflow-x:auto;padding-top:8px;-webkit-overflow-scrolling:touch}
 nav a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
 nav button{flex:0 0 auto;font:inherit;font-size:11.5px;color:var(--t2);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;cursor:pointer}
+nav a.here{color:var(--t1);background:var(--s3);border-color:var(--t3)}
+nav .sep{flex:0 0 auto;width:1px;background:var(--bd);margin:2px 4px}
+.xlist{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.xlist a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
+a.xl{font-size:11px;color:var(--t3);border-bottom-style:dotted;white-space:nowrap}
+ul.pgs{list-style:none;padding:0;margin:0}
+ul.pgs li{padding:12px 0;border-bottom:1px solid var(--bd)}
+ul.pgs a{font-size:14px;font-weight:600;border-bottom:0}
+ul.pgs .pd{color:var(--t2);margin-top:4px}
+ul.pgs .pm{color:var(--t3);font-size:11.5px;margin-top:4px}
 section{padding:24px 0;border-top:1px solid var(--bd)}
 section:first-of-type{border-top:0}
 .kpi{display:flex;flex-wrap:wrap;gap:16px;align-items:center;background:var(--s2);border:1px solid var(--bd);border-radius:7px;padding:16px}
@@ -1345,7 +1411,7 @@ JS = """
 (function(){
 var q=document.getElementById('q'),qn=document.getElementById('qn');
 if(q){
-var packs=[].slice.call(document.querySelectorAll('#s7 details.pkg'));
+var packs=[].slice.call(document.querySelectorAll('details.pkg'));
 var sets=packs.map(function(p){return {el:p,rows:[].slice.call(p.querySelectorAll('table.cm tbody tr'))};});
 var run=function(){
   var v=q.value.trim().toLowerCase(),hit=0;
@@ -1363,6 +1429,16 @@ var run=function(){
 };
 q.addEventListener('input',run);
 }
+var openHash=function(){
+  var h=location.hash; if(!h||h.length<2)return;
+  var el;try{el=document.querySelector(h);}catch(e){return;}
+  if(!el)return;
+  var n=el;
+  while(n){if(n.tagName==='DETAILS')n.open=true;n=n.parentElement;}
+  el.scrollIntoView();
+};
+openHash();
+window.addEventListener('hashchange',openHash);
 var x=document.getElementById('xall');
 if(x){x.addEventListener('click',function(){
   var open=x.getAttribute('data-o')!=='1';
@@ -1374,66 +1450,141 @@ if(x){x.addEventListener('click',function(){
 """
 
 
-def build() -> tuple[str, list[tuple[str, int, int]], int]:
-    sections = []
-    s1, n1 = section_now()
-    s2, n2 = section_goal()
-    s3, n3 = section_pipeline()
-    s4, n4 = section_families()
-    s5, n5 = section_plan()
-    s6, n6 = section_counters()
-    s7, n7 = section_codemap()
-    s8, n8, git_calls = section_done()
-    s9, n9 = section_sources()
-    sections = [
-        ("1 지금", s1, n1),
-        ("2 완성 목표", s2, n2),
-        ("3 다이어그램 A 파이프라인", s3, n3),
-        ("4 다이어그램 B 전략 묶음", s4, n4),
-        ("5 세부 계획", s5, n5),
-        ("6 반례 28", s6, n6),
-        ("7 코드 지도", s7, n7),
-        ("8 완성된 사항", s8, n8),
-        ("9 근거·출처", s9, n9),
-    ]
-    nav = "".join(
-        '<a href="#s%d">%s</a>' % (i + 1, esc(name))
-        for i, (name, _html, _n) in enumerate(sections)
-    )
-    body = "".join(html_part for _name, html_part, _n in sections)
-    doc = (
+SECTION_TITLES = {
+    "1": "1 지금",
+    "2": "2 완성 목표",
+    "3": "3 다이어그램 A 파이프라인",
+    "4": "4 다이어그램 B 전략 묶음",
+    "5": "5 세부 계획",
+    "6": "6 반례 28",
+    "7": "7 코드 지도",
+    "8": "8 완성된 사항",
+    "9": "9 근거·출처",
+}
+
+
+def page_shell(filename: str, label: str, section_keys, body: str, built) -> str:
+    nav = []
+    for name, nav_label, _desc, _keys in PAGES:
+        here = ' class="here"' if name == filename else ""
+        nav.append('<a href="%s"%s>%s</a>' % (name, here, esc(nav_label)))
+    nav.append('<span class="sep"></span>')
+    for key in section_keys:
+        nav.append('<a href="#s%s">%s</a>' % (key, esc(SECTION_TITLES[key])))
+    title = "코인 자동매매 (CRYPTO_PROJECT) 계획"
+    if filename != P_COVER:
+        title = "%s — %s" % (title, label)
+    return (
         "<!doctype html>\n<html lang=\"ko\"><head><meta charset=\"utf-8\">"
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        "<title>코인 자동매매 (CRYPTO_PROJECT) 계획</title>"
+        "<title>%s</title>"
         "<style>%s</style></head><body>"
-        '<header class="top"><div class="wrap"><h1>코인 자동매매 (CRYPTO_PROJECT) 계획</h1>'
+        '<header class="top"><div class="wrap"><h1>%s</h1>'
         '<div class="k2">목표 정본 STRATEGY.md · 계획 PLAN.md · 커서 STATUS.md · 완료 CHANGELOG.md · 근거 docs/research — '
-        "이 화면은 그 다섯 파일에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div>"
+        "다섯 장 전부 그 다섯 파일에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div>"
         '<nav>%s<button id="xall" type="button" data-o="0">전체 펼치기</button></nav></div></header>'
         '<main class="wrap">%s</main>'
-        '<footer class="wrap">재생성 = <code>python scripts/viz/build_cryptoplan.py</code> · '
+        '<footer class="wrap">재생성 = <code>python scripts/viz/build_cryptoplan.py</code> (5장 동시) · '
         "외부 요청 0 (스크립트·폰트·이미지 전부 인라인) · 손으로 고치지 않는다</footer>"
         "<script>%s</script></body></html>"
-    ) % (CSS, nav, body, JS)
-    stats = [(name, n, len(html_part)) for name, html_part, n in sections]
-    return doc, stats, git_calls
+    ) % (esc(title), CSS, esc(title), "".join(nav), body, JS)
+
+
+def cover_index(page_stats) -> str:
+    """표지의 네 장 안내 — 같은 종류 4개이므로 카드가 아니라 목록."""
+    rows = []
+    for name, label, desc, keys in PAGES:
+        if name == P_COVER:
+            continue
+        items, size = page_stats.get(name, (0, 0))
+        sections = " · ".join(SECTION_TITLES[k] for k in keys)
+        rows.append(
+            '<li><a href="%s">%s</a><div class="pd">%s</div>'
+            '<div class="pm">절 %s · 항목 %d · %s자 · <code>docs/%s</code></div></li>'
+            % (name, esc(label), esc(desc), esc(sections), items, "{:,}".format(size), esc(name))
+        )
+    return (
+        '<section id="s0"><div class="eyebrow">페이지 안내</div>'
+        "<h2>네 장 — 무엇이 어디에 있나</h2>"
+        '<ul class="pgs">%s</ul>'
+        '<p class="k2">장이 바뀌어도 절 번호는 그대로다. 장 사이 링크(작업 ID → 계획 · 수용 시험 T → 반례 · 무기 → 코드 지도)는 '
+        "파일명을 포함한 절대 앵커라 어느 장에서 눌러도 끊기지 않는다.</p></section>"
+        % "".join(rows)
+    )
+
+
+def build():
+    built = {}
+    for key, fn in (
+        ("1", section_now),
+        ("2", section_goal),
+        ("3", section_pipeline),
+        ("4", section_families),
+        ("5", section_plan),
+        ("6", section_counters),
+        ("7", section_codemap),
+        ("9", section_sources),
+    ):
+        built[key] = fn()
+    s8, n8, git_calls = section_done()
+    built["8"] = (s8, n8)
+
+    page_stats = {}
+    bodies = {}
+    for name, label, _desc, keys in PAGES:
+        if name == P_COVER:
+            continue
+        body = "".join(built[k][0] for k in keys)
+        bodies[name] = body
+        doc = page_shell(name, label, keys, body, built)
+        page_stats[name] = (sum(built[k][1] for k in keys), len(doc))
+
+    cover_keys = ["1", "2"]
+    cover_body = "".join(built[k][0] for k in cover_keys) + cover_index(page_stats)
+    bodies[P_COVER] = cover_body
+
+    docs = {}
+    for name, label, _desc, keys in PAGES:
+        docs[name] = page_shell(name, label, keys, bodies[name], built)
+    return docs, built, git_calls
 
 
 def main() -> int:
-    doc, stats, git_calls = build()
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(doc, encoding="utf-8", newline="\n")
-    total = len(doc)
-    print("생성: %s" % OUT.as_posix())
+    docs, built, git_calls = build()
+    DOCS.mkdir(parents=True, exist_ok=True)
+    over = 0
     print("git log 조회: %d회 (CHANGELOG 인용 해시, 생성 시 1회)" % git_calls)
-    print("%-28s %8s %10s" % ("절", "항목", "문자수"))
-    for name, items, size in stats:
-        print("%-28s %8d %10s" % (name, items, "{:,}".format(size)))
-    chrome = total - sum(s for _n, _i, s in stats)
-    print("%-28s %8s %10s" % ("(셸·CSS·JS·nav)", "-", "{:,}".format(chrome)))
-    print("총 문자수 %s (목표 %s)" % ("{:,}".format(total), "{:,}".format(CHAR_BUDGET)))
-    if total > CHAR_BUDGET:
-        print("초과 %s자 — 절별 내역은 위 표. 내용을 지우지 않고 그대로 둔다 (PLAN §3 OWN-B 판단 대상)." % "{:,}".format(total - CHAR_BUDGET))
+    print("%-34s %-26s %8s %10s" % ("장 (docs/)", "절", "항목", "문자수"))
+    for name, label, _desc, keys in PAGES:
+        doc = docs[name]
+        (DOCS / name).write_text(doc, encoding="utf-8", newline="\n")
+        items = sum(built[k][1] for k in keys)
+        print(
+            "%-34s %-26s %8d %10s%s"
+            % (
+                name,
+                " · ".join(SECTION_TITLES[k] for k in keys) + ("" if name != P_COVER else " · 안내"),
+                items,
+                "{:,}".format(len(doc)),
+                "  ← 상한 %s자 초과 %s자" % ("{:,}".format(CHAR_BUDGET), "{:,}".format(len(doc) - CHAR_BUDGET))
+                if len(doc) > CHAR_BUDGET
+                else "",
+            )
+        )
+        if len(doc) > CHAR_BUDGET:
+            over += 1
+    print()
+    print("%-34s %-26s %8s %10s" % ("(절별 내역)", "", "항목", "문자수"))
+    for key in sorted(built):
+        html_part, items = built[key]
+        print("%-34s %-26s %8d %10s" % ("  → " + SECTION_PAGE[key], SECTION_TITLES[key], items, "{:,}".format(len(html_part))))
+    total = sum(len(d) for d in docs.values())
+    print()
+    print("5장 합계 %s자 · 장별 상한 %s자" % ("{:,}".format(total), "{:,}".format(CHAR_BUDGET)))
+    if over:
+        print("상한 초과 %d장 — 내용을 지우지 않고 그대로 둔다 (PLAN §3 OWN-B 판단 대상)." % over)
+    else:
+        print("모든 장이 상한 이내.")
     return 0
 
 

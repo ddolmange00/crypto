@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>코인 자동매매 (CRYPTO_PROJECT) 계획 — 계획</title><style>
+:root{--bg:#111111;--s1:#161616;--s2:#1a1a1a;--s3:#242424;--bd:#2a2a2a;
+--t1:#e0e0e0;--t2:#a1a1a1;--t3:#8c8c8c;--ok:#22c55e;--no:#ef4444;--mid:#8c8c8c}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--t1);font:400 13px/1.5 -apple-system,"Segoe UI Variable",system-ui,"Malgun Gothic","Apple SD Gothic Neo",sans-serif}
+[hidden]{display:none!important}
+.wrap{max-width:1280px;margin:0 auto;padding:16px}
+h1{font-size:22px;font-weight:700;margin:0 0 8px;letter-spacing:0}
+h2{font-size:17px;font-weight:600;margin:0 0 16px;color:var(--t1)}
+h3{font-size:14px;font-weight:600;margin:0 0 8px}
+h4,h5{font-size:12px;font-weight:600;margin:16px 0 8px;color:var(--t2)}
+p{margin:0 0 8px;color:var(--t2)}
+a{color:var(--t1);text-decoration:none;border-bottom:1px solid var(--bd)}
+a:hover,a:focus-visible{color:var(--t1);border-bottom-color:var(--t3)}
+code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;color:var(--t1);background:var(--s3);border-radius:4px;padding:0 4px}
+b{font-weight:600;color:var(--t1)}
+pre{margin:8px 0;padding:8px;background:var(--s1);border:1px solid var(--bd);border-radius:6px;overflow-x:auto;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.5;color:var(--t2);white-space:pre}
+blockquote{margin:0 0 16px;padding:8px 0 8px 12px;border-left:1px solid var(--bd);color:var(--t1);font-size:14px;line-height:1.6}
+ul{margin:0 0 8px;padding-left:18px;color:var(--t2)}
+li{margin:0 0 4px}
+.eyebrow{font-size:11px;font-weight:600;color:var(--t3);margin:0 0 8px}
+.mt24{margin-top:24px}
+.k2{color:var(--t3);font-size:11.5px}
+header.top{border-bottom:1px solid var(--bd);background:var(--s2);position:sticky;top:0;z-index:5}
+header.top .wrap{padding:8px 16px}
+nav{display:flex;gap:8px;overflow-x:auto;padding-top:8px;-webkit-overflow-scrolling:touch}
+nav a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
+nav button{flex:0 0 auto;font:inherit;font-size:11.5px;color:var(--t2);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;cursor:pointer}
+nav a.here{color:var(--t1);background:var(--s3);border-color:var(--t3)}
+nav .sep{flex:0 0 auto;width:1px;background:var(--bd);margin:2px 4px}
+.xlist{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
+.xlist a{flex:0 0 auto;font-size:11.5px;color:var(--t2);border:1px solid var(--bd);border-radius:6px;padding:4px 8px;background:var(--s1)}
+a.xl{font-size:11px;color:var(--t3);border-bottom-style:dotted;white-space:nowrap}
+ul.pgs{list-style:none;padding:0;margin:0}
+ul.pgs li{padding:12px 0;border-bottom:1px solid var(--bd)}
+ul.pgs a{font-size:14px;font-weight:600;border-bottom:0}
+ul.pgs .pd{color:var(--t2);margin-top:4px}
+ul.pgs .pm{color:var(--t3);font-size:11.5px;margin-top:4px}
+section{padding:24px 0;border-top:1px solid var(--bd)}
+section:first-of-type{border-top:0}
+.kpi{display:flex;flex-wrap:wrap;gap:16px;align-items:center;background:var(--s2);border:1px solid var(--bd);border-radius:7px;padding:16px}
+.kpi-val{font-size:26px;font-weight:700;line-height:1.1;color:var(--t1)}
+.bar{flex:1 1 220px;height:6px;border-radius:3px;background:var(--s3);overflow:hidden}
+.bar span{display:block;height:6px;background:var(--ok)}
+ul.cursor{list-style:none;padding:0}
+ul.cursor li{padding:8px 0;border-bottom:1px solid var(--bd);color:var(--t2);line-height:1.6}
+ul.ladder{list-style:none;padding:0}
+ul.ladder li{padding:4px 0;color:var(--t2)}
+.sc{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:0 0 8px}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th{text-align:left;font-weight:600;font-size:11px;color:var(--t3);padding:6px 8px;border-bottom:1px solid var(--bd);white-space:nowrap}
+td{padding:6px 8px;border-bottom:1px solid var(--bd);color:var(--t2);vertical-align:top;line-height:1.45}
+td:first-child{color:var(--t1)}
+table.cm td:nth-child(2){text-align:right;white-space:nowrap}
+table.lane td,table.ct td{min-width:0}
+.d{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--mid)}
+.d.ok{background:var(--ok)}
+.d.no{background:var(--no)}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:11.5px;color:var(--t3);margin:8px 0}
+.ln{display:inline-block;width:16px;height:2px;margin-right:6px;vertical-align:4px;background:#5a5a5a}
+.ln.r{background:var(--no)}
+.ln.o{background:var(--ok)}
+svg.dg{display:block;width:100%;min-width:900px;height:auto}
+svg.dg text{font-family:inherit}
+svg .nt{font-size:12px;font-weight:600;fill:#e0e0e0}
+svg .nc{font-size:10.5px;fill:#a1a1a1}
+svg .nm{font-size:10px;fill:#8c8c8c}
+svg .ni{font-size:10px;fill:#a1a1a1}
+svg .nb{font-size:11.5px;font-weight:500;fill:#a1a1a1}
+details{border:1px solid var(--bd);border-radius:6px;background:var(--s2);margin:0 0 8px}
+details>summary{padding:8px 10px;cursor:pointer;font-size:12px;font-weight:500;color:var(--t1);list-style:none}
+details>summary::-webkit-details-marker{display:none}
+details>summary::before{content:"+";display:inline-block;width:12px;color:var(--t3);font-weight:400}
+details[open]>summary::before{content:"\2212"}
+details.blk>*:not(summary),details.pkg>*:not(summary){padding:0 10px 10px}
+details.pkg>.sc,details.blk>.sc{padding:0 10px 10px}
+.pb{margin:0 0 24px;padding:16px;background:var(--s2);border:1px solid var(--bd);border-radius:7px}
+.pbid{display:inline-block;background:var(--s3);border-radius:6px;padding:1px 6px;margin-right:8px;font-size:12px;color:var(--t2)}
+.hyp{color:var(--t1);margin-bottom:16px}
+.chain{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.chain>details{flex:0 1 auto;margin:0;background:var(--s3)}
+.chain>details[open]{flex:1 0 100%}
+.chain>details>summary{padding:6px 10px;font-size:11.5px}
+.chain>details>summary::before{content:""}
+.chain .n{display:inline-block;min-width:14px;color:var(--t3)}
+.chain .ar{font-style:normal;color:var(--t3);margin-left:8px}
+.kv{display:grid;grid-template-columns:112px minmax(0,1fr);gap:4px 8px;padding:8px 10px 10px;border-top:1px solid var(--bd);font-size:11.5px;min-width:0}
+.kv .k{color:var(--t3);min-width:0;overflow-wrap:anywhere}
+.kv .v{color:var(--t2);min-width:0;overflow-wrap:anywhere}
+.chain>details{min-width:0;max-width:100%}
+code,a{overflow-wrap:anywhere;word-break:break-word}
+p,li,summary,.hyp,.gs{min-width:0;overflow-wrap:anywhere}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:16px 0 8px}
+#q{flex:1 1 240px;min-width:0;font:inherit;font-size:12px;color:var(--t1);background:var(--s3);border:1px solid var(--bd);border-radius:6px;padding:6px 8px}
+#q::placeholder{color:var(--t3)}
+.log{margin:0 0 8px}
+.lg{margin:0 0 4px}
+div.lg{padding:8px 10px;border:1px solid var(--bd);border-radius:6px;background:var(--s2)}
+.lh{color:var(--t2)}
+.gs{color:var(--t1);padding:8px 10px 0;line-height:1.6}
+.empty{border:1px solid var(--bd);border-radius:6px;background:var(--s1);padding:16px;margin:0 0 16px}
+.empty b{color:var(--t1)}
+footer{border-top:1px solid var(--bd);padding:16px 0;color:var(--t3);font-size:11.5px}
+@media (max-width:620px){
+.kv{grid-template-columns:minmax(0,1fr)}
+.wrap{padding:12px}
+h1{font-size:20px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+</style></head><body><header class="top"><div class="wrap"><h1>코인 자동매매 (CRYPTO_PROJECT) 계획 — 계획</h1><div class="k2">목표 정본 STRATEGY.md · 계획 PLAN.md · 커서 STATUS.md · 완료 CHANGELOG.md · 근거 docs/research — 다섯 장 전부 그 다섯 파일에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div><nav><a href="cryptoplan.html">표지</a><a href="cryptoplan-bigpicture.html">큰 그림</a><a href="cryptoplan-strategy.html">전략</a><a href="cryptoplan-plan.html" class="here">계획</a><a href="cryptoplan-code.html">코드 지도</a><span class="sep"></span><a href="#s5">5 세부 계획</a><a href="#s8">8 완성된 사항</a><button id="xall" type="button" data-o="0">전체 펼치기</button></nav></div></header><main class="wrap"><section id="s5"><div class="eyebrow">절 5</div><h2>세부 계획 — 무엇을 어떤 순서로</h2><div class="eyebrow">슬라이스 (PLAN §1)</div><div class="sc"><table class="t"><thead><tr><th>#<th>슬라이스<th>상태<th>내용<th>승인·전제</tr></thead><tbody><tr><td>V1<td>V3 이론적 완성 → cutover<td><i class="d ok"></i>완료<td>Phase 1 게이트 7/7 (07-20), V2 purge<td>07-20<tr><td>S01–S09·S16<td>V2 rebuild 기반·배분·패밀리·Desk<td><i class="d ok"></i>완료<td>집계 교정·데이터 계약·경제기하·공유자본 리플레이·Ledoit-Wolf·19무기 family·5화면<td>09-08<tr><td>U0–U15<td>09-13 업그레이드<td><i class="d ok"></i>완료<td>TF SSOT·캔들 저장소·kinetics·추정 청산·구조 게이트·구조 스탑·관리 수리<td>09-13<tr><td>RF·S′·I·D·T<td>09-14 세대<td><i class="d ok"></i>완료<td>코드 지도·도메인 재배치·시나리오 정합 관리·레인 성능·데스크 무계산화<td>09-14<tr><td><b>W1 D01–D07</b><td>목표 동결·저장소 대조<td><i class="d mid"></i>진행 중<td>STRATEGY.md 채택(D01–06) + 코드 대조·큐 동결(D07)<td>09-16<tr><td><b>W2 I01–I17</b><td>기반 정합 → PB01 수직 → PB02~05 → 증거 → 인수<td><i class="d mid"></i>열림<td>§2 순서. 날짜는 목표, 완료는 증거로만<td>D07 후<tr><td><b>R01–R04</b><td>연구(주력 인수와 분리)<td><i class="d mid"></i>열림<td>양방향·포지셔닝·RS·장기 평가<td>자료 적격 후</tbody></table></div><div class="eyebrow mt24">작업 ID 28 (PLAN §2) — 선행 ID·수용 시험 T 는 같은 페이지로 이동</div><div class="sc"><table class="t"><thead><tr><th>ID<th>주차<th>작업<th>선행<th>수용 시험<th>옛 ID<th>상태</tr></thead><tbody><tr id="id-D01"><td><b>D01</b><td>W1<td>목표 헌장·용어·권한 정합<td>—<td>충돌 0 · 수익목표≠개발완료<td>OWN-1 DOC-3<td>🟡 STRATEGY.md §0–§2<tr id="id-D02"><td><b>D02</b><td>W1<td>관측·구조·국면 계약<td><a href="cryptoplan-plan.html#id-D01">D01</a><td>입력/단위/시각/갭/미측정 정의<td>EVID-2 PIPE-2<td>🟡 §3–§4 채택 · 코드 대조=D07<tr id="id-D03"><td><b>D03</b><td>W1<td>플레이북 5종·19전략 처분<td><a href="cryptoplan-plan.html#id-D01">D01</a> <a href="cryptoplan-plan.html#id-D02">D02</a><td>템플릿마다 논지·트리거·보호·추가·청산·반례<td>PIPE-5<td>🟡 §5·§14·§15<tr id="id-D04"><td><b>D04</b><td>W1<td>캠페인·동적 관리·개정 규칙<td><a href="cryptoplan-plan.html#id-D03">D03</a><td><a href="cryptoplan-strategy.html#T07">T07</a>–<a href="cryptoplan-strategy.html#T18">T18</a> 전이 일관<td>PIPE-5<td>🟡 §6<tr id="id-D05"><td><b>D05</b><td>W1<td>리스크·비용·양방향 연구 계약<td><a href="cryptoplan-plan.html#id-D03">D03</a><td>net/gross·평단/구조보호·손실/미실현 분리<td>PIPE-4 PIPE-7 OWN-1<td>🟡 §7–§9<tr id="id-D06"><td><b>D06</b><td>W1<td>알파 검증·반례·파라미터 동결<td><a href="cryptoplan-plan.html#id-D04">D04</a> <a href="cryptoplan-plan.html#id-D05">D05</a><td>소비만 하는 승격지표 0 · 미측정=INCONCLUSIVE<td>PIPE-6 PIPE-8 EVID-4<td>🟡 §10·§12·§13<tr id="id-D07"><td><b>D07</b><td>W1<td>저장소 대조·미완료 큐 동결<td><a href="cryptoplan-plan.html#id-D06">D06</a><td>옛 ID 미분류 0 · 새 ID마다 owner·deps·시험<td>DOC-1 2 4 5 6 7 8 OWN-2 3<td>🟡 §14–§16 실측 완료(반례 COVERED 21·PARTIAL 5·MISSING 2, 데드 후보 12, 미참조 심볼 174)<tr id="id-I01"><td><b>I01</b><td>W2<td>실시간 기록·retention 병목<td><a href="cryptoplan-plan.html#id-D07">D07</a><td><a href="cryptoplan-strategy.html#T03">T03</a> <a href="cryptoplan-strategy.html#T26">T26</a><td>PERF-1 EVID-1<td>⬜<tr id="id-I02"><td><b>I02</b><td>W2<td>프레임·이력·상태 계약 연결<td><a href="cryptoplan-plan.html#id-D07">D07</a><td><a href="cryptoplan-strategy.html#T01">T01</a>–<a href="cryptoplan-strategy.html#T06">T06</a><td>EVID-2 PIPE-2<td>⬜<tr id="id-I03"><td><b>I03</b><td>W2<td>구조 앵커·시나리오 원본 영속화 + 1:N 소유권(D-4)<td><a href="cryptoplan-plan.html#id-I02">I02</a><td><a href="cryptoplan-strategy.html#T07">T07</a> <b><a href="cryptoplan-strategy.html#T08">T08</a>(MISSING: rung 산술 보간 <code>ladder.py:243</code>)</b><td>신규<td>⬜<tr id="id-I04"><td><b>I04</b><td>W2<td>트리거 상태기계·캠페인 코어(재개 확증 사건·순서 모호 기록)<td><a href="cryptoplan-plan.html#id-I03">I03</a><td><a href="cryptoplan-strategy.html#T06">T06</a> <a href="cryptoplan-strategy.html#T10">T10</a>(PARTIAL) <a href="cryptoplan-strategy.html#T11">T11</a> <a href="cryptoplan-strategy.html#T18">T18</a><td>신규<td>⬜<tr id="id-I11"><td><b>I11</b><td>W2<td>계좌·캠페인 비용 회계 대사<td><a href="cryptoplan-plan.html#id-I02">I02</a><td><a href="cryptoplan-strategy.html#T14">T14</a> <a href="cryptoplan-strategy.html#T16">T16</a> <a href="cryptoplan-strategy.html#T22">T22</a>–<a href="cryptoplan-strategy.html#T24">T24</a>(<a href="cryptoplan-strategy.html#T24">T24</a> PARTIAL)<td>PIPE-4 PIPE-6<td>⬜<tr id="id-I08"><td><b>I08</b><td>W2<td>공동 사이징·예약·위험 재승인<td><a href="cryptoplan-plan.html#id-I03">I03</a> <a href="cryptoplan-plan.html#id-I04">I04</a> <a href="cryptoplan-plan.html#id-I11">I11</a><td>필수 프로필 완결 · 승인 초과 0<td>PIPE-7<td>⬜<tr id="id-I09"><td><b>I09</b><td>W2<td>집행·부분체결·보호 재무장<td><a href="cryptoplan-plan.html#id-I04">I04</a> <a href="cryptoplan-plan.html#id-I08">I08</a><td><a href="cryptoplan-strategy.html#T19">T19</a>–<a href="cryptoplan-strategy.html#T21">T21</a> <a href="cryptoplan-strategy.html#T24">T24</a><td>PIPE-4 EVID-1<td>⬜<tr id="id-I05"><td><b>I05</b><td>W2<td><b>PB01 수직 경로 완결</b>(구조 보호선 우선, 고정 R BE 비교군 = D-2)<td><a href="cryptoplan-plan.html#id-I01">I01</a>–04 <a href="cryptoplan-plan.html#id-I08">I08</a> <a href="cryptoplan-plan.html#id-I09">I09</a> <a href="cryptoplan-plan.html#id-I11">I11</a><td><a href="cryptoplan-strategy.html#T09">T09</a>(PARTIAL) <b><a href="cryptoplan-strategy.html#T12">T12</a>(MISSING: 1R 자동 BE <code>soft_facts.py:123</code>)</b> <a href="cryptoplan-strategy.html#T13">T13</a>–<a href="cryptoplan-strategy.html#T18">T18</a><td>PIPE-5<td>⬜<tr id="id-I06"><td><b>I06</b><td>W2<td>PB02·PB03 연결<td><a href="cryptoplan-plan.html#id-I05">I05</a><td>같은 입력 → 의미별 발화/취소<td>신규<td>⬜<tr id="id-I07"><td><b>I07</b><td>W2<td>PB04·PB05 연결<td><a href="cryptoplan-plan.html#id-I05">I05</a><td>박스 무한확장 0 · 약화≠반전<td>신규<td>⬜<tr id="id-I10"><td><b>I10</b><td>W2<td>양방향 재고 장부·능력 검증<td><a href="cryptoplan-plan.html#id-I07">I07</a> <a href="cryptoplan-plan.html#id-I08">I08</a> <a href="cryptoplan-plan.html#id-I09">I09</a> <a href="cryptoplan-plan.html#id-I11">I11</a><td><a href="cryptoplan-strategy.html#T22">T22</a>(PARTIAL) <a href="cryptoplan-strategy.html#T23">T23</a> · 실계좌 모드 변경 0<td>신규<td>⬜ 조건부<tr id="id-I12"><td><b>I12</b><td>W2<td>리플레이·실험 실행 성능<td><a href="cryptoplan-plan.html#id-I05">I05</a>–07 <a href="cryptoplan-plan.html#id-I09">I09</a> <a href="cryptoplan-plan.html#id-I11">I11</a><td>동일 입력 동일 결과<td>PIPE-1 EVID-4<td>⬜<tr id="id-I13"><td><b>I13</b><td>W2<td>통계·승격 지표 생산자<td><a href="cryptoplan-plan.html#id-I02">I02</a> <a href="cryptoplan-plan.html#id-I11">I11</a><td>미생산=PASS 0<td>PIPE-6 EVID-4<td>⬜<tr id="id-I14"><td><b>I14</b><td>W2<td>동결 정책 비교·불확실성 판정<td><a href="cryptoplan-plan.html#id-I12">I12</a> <a href="cryptoplan-plan.html#id-I13">I13</a><td>PASS/FAIL/INCONCLUSIVE<td>PIPE-4 5 6<td>⬜<tr id="id-I15"><td><b>I15</b><td>W2<td>관제 화면·LLM 근거 연결<td><a href="cryptoplan-plan.html#id-I03">I03</a> <a href="cryptoplan-plan.html#id-I11">I11</a><td><a href="cryptoplan-strategy.html#T25">T25</a>(PARTIAL: 라이브 LLM 배선 0) · 실데이터/미측정/예시 분리<td>DESK-2 3 4 EVID-3<td>⬜<tr id="id-I16"><td><b>I16</b><td>W2<td>장애·관제·복구 통합 시험<td><a href="cryptoplan-plan.html#id-I01">I01</a> <a href="cryptoplan-plan.html#id-I09">I09</a> <a href="cryptoplan-plan.html#id-I15">I15</a><td><a href="cryptoplan-strategy.html#T19">T19</a>–<a href="cryptoplan-strategy.html#T27">T27</a> · 복구 전 신규 0<td>DESK-1 PIPE-9 EVID-1<td>⬜<tr id="id-I17"><td><b>I17</b><td>W2<td>인수·이월·문서 재생성·구판 제거(데드 1·2순위 <code>migration_manifest.py</code>·<code>decision_audit.py</code>)<td><a href="cryptoplan-plan.html#id-I05">I05</a>–<a href="cryptoplan-plan.html#id-I16">I16</a><td>검증 없이 완료 0 · 화면 규격 §7<td>DESK-5<td>⬜<tr id="id-R01"><td><b>R01</b><td>연구<td>양방향 무손절 원안 vs 제한안<td><a href="cryptoplan-plan.html#id-I10">I10</a> <a href="cryptoplan-plan.html#id-I11">I11</a> <a href="cryptoplan-plan.html#id-I12">I12</a><td><a href="cryptoplan-strategy.html#T28">T28</a><td>신규<td>⬜<tr id="id-R02"><td><b>R02</b><td>연구<td>포지셔닝·펀딩·이벤트 가설<td><a href="cryptoplan-plan.html#id-D02">D02</a> <a href="cryptoplan-plan.html#id-I13">I13</a><td>외부차단 자료 가정 0<td>PIPE-2<td>⬜<tr id="id-R03"><td><b>R03</b><td>연구<td>상대강도·lead-lag 재평가<td><a href="cryptoplan-plan.html#id-I13">I13</a><td>conditional tilt 기본 0 유지<td>PIPE-3<td>⬜<tr id="id-R04"><td><b>R04</b><td>연구<td>성장·용량·안정성 장기 평가<td><a href="cryptoplan-plan.html#id-I14">I14</a> <a href="cryptoplan-plan.html#id-I16">I16</a><td>2주 경과로 PASS 금지<td>PIPE-8 PIPE-9<td>⬜</tbody></table></div><p>작업 순서 = 표 순서(I11·I08·I09가 I05 앞). 각 작업 보고 = <code>ID / 이전 상태 / 재사용·변경 파일 / 동작 계약 / 실행한 시험과 결과 / 비교실험 ref / 남은 제한 / 구판 제거 / rollback / 새 상태</code>.</p><div class="eyebrow mt24">대표님 결정 대기 (PLAN §3)</div><div class="sc"><table class="t dec"><thead><tr><th>ID<th>항목<th>내용</tr></thead><tbody><tr><td>OWN-A<td>스캘핑 2종 로스터 강등 시점<td>BM2·RF3(ACTIVE)를 PASSIVE로 내리려면 재기동 필요. D07 대조 후 판정(<code>STRATEGY.md</code> D-3).<tr><td>OWN-B<td>계획 화면 크기<td><code>docs/cryptoplan.html</code>이 규격 §7 상한(120,000자)을 넘는다(이전 1.24M자). 상세 화면을 유지할지, 커맨더센터용 축약판을 따로 생성할지.<tr><td>OWN-C<td>폐기 6문서 이관<td>옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에(<code>docs/research/README.md</code>).</tbody></table></div></section><section id="s8"><div class="eyebrow">절 8</div><h2>완성된 사항 — 뭘 왜 그렇게 만들었나</h2><p class="k2">인용 커밋 = 줄 안의 <b>첫</b> 해시 1개. 펼치면 <code>git log -1 --format=%s --stat &lt;hash&gt;</code> 결과(제목 + 변경 파일 최대 15개)를 보여준다 — 생성 시 1회 조회.</p><div class="eyebrow mt24">2026-09 — 목표 동결 (STRATEGY.md)</div><div class="log"><div class="lg"><div class="lh">2026-09-16 — <b>목표 정본 <code>STRATEGY.md</code> 신설</b> — <code>docs/research/2026-09-16-target-v1/TARGET_STATE.md</code> 본문(헌장·7영역·플레이북 PB01~05·캠페인 관리·양방향 연구·리스크·집행·검증·반례 T01~T28) 채택 + 결정 7건(측정 사다리 1개 M3=일 기하평균 하한 10% · 구조 보호선 우선 · 스캘핑 8종 주력 제외 계획 · 플레이북 1:N 소유권) + 저장소 실측(§14 패밀리 묶음 × 코드 · §15 무기 19 처분 · §16 코드 지도·데드코드). <code>PLAN.md</code> 28 ID 재작성(옛 30 ID 전부 이관), <code>docs/cryptoplan.html</code>을 파이프라인·전략 다이어그램 + 코드 매핑 화면으로 재생성(<code>scripts/viz/build_cryptoplan.py</code>)</div><div class="k2">커밋 인용 없음</div></div></div><div class="eyebrow mt24">2026-09 — 09-14 세대 (코드 지도 · 전략 정합 · 라이브 성능)</div><div class="log"><div class="lg"><div class="lh">2026-09-15 — <b>계획 3파일 신설</b>: <code>PLAN.md</code>·<code>aibrain/state/STATUS.md</code>·<code>CHANGELOG.md</code> + 계획 화면 <code>docs/cryptoplan.html</code>. 설계 6세대 현행 판정 확정</div><div class="k2">커밋 인용 없음</div></div><details class="lg"><summary><span class="lh">2026-09-14 — D3 데스크 요청 경로 무계산화 — 백그라운드 리프레셔가 심볼별 스냅샷 발행, 핸들러는 캐시만 읽음 (<code>7a33409b</code>)</span></summary><div class="gs">D3: desk request path never computes — one background refresher publishes observe(core/deep/ai)·context·status snapshots per symbol in sequence; handlers only read the cache (+cache_age_s) or answer warming:true immediately; evidence archiving moved off the request path. Observe deep gains a <code>whales</code> section from the Hyperliquid cohort reader (the briefing whale tab's source) so the 고래·계정 panel renders entity count / long ratio / net notional 24 h; LSR panel uses the real metric name top_position_long_short_ratio; liquidation heatmap draws from the served heatmap grid instead of the unprojected series; 거래소·공급 panel states "원천 미수집(수집기 없음)" honestly; /api/hyperliquid/cohort takes asset/history_limit (41.4 MB → 0.13–0.61 MB)</div><div class="k2">6 files changed, 918 insertions(+), 244 deletions(-)</div><pre>dashboard/crypto_reader.py  58
+.../research/D3_report.md  158
+scripts/ops/crypto_desk.py  723
+scripts/ops/desk/opportunity.js  3
+scripts/ops/desk/shell.html  129
+scripts/ops/desk_data.py  91</pre></details><details class="lg"><summary><span class="lh">2026-09-14 — D2 데스크 첫 화면 단일 cutoff 번들 45s TTL — source-definition 질의 2.11s → 0.00s (<code>028869ff</code>)</span></summary><div class="gs">D2: desk first screen — observe analysis panels share one cutoff bundle with a 45 s server TTL (cache_age_s exposed; the per-request cutoff had defeated the 60 s read-model TTLs), ?sections=core|deep split (core paints first, deep re-renders two panels), source-definition query rewritten to EXISTS on the existing covering index (2.11 s → 0.00 s), idempotent scan_dispositions covering index, warming:true immediate reply for un-warmed symbols, /api/observe/ai drops unused panels, compact JSON</div><div class="k2">5 files changed, 394 insertions(+), 33 deletions(-)</div><pre>.../auto_trade/research/learn/scan_disposition.py  10
+.../research/D2_report.md  143
+scripts/ops/crypto_desk.py  100
+scripts/ops/desk/shell.html  46
+scripts/ops/desk_data.py  128</pre></details><details class="lg"><summary><span class="lh">2026-09-14 — I4 campaign-flat 패스를 settled-input digest 로 래치 — 틱당 연결 19→1, 중앙값 582ms → 25ms (<code>4a51a683</code>)</span></summary><div class="gs">I4: campaign-flat pass latched on a settled-input digest — sealed lifecycle history is no longer re-observed every tick (flat_observation_key over the append-only relations + current projections; None = unsettled → pass always runs); per tick connections 19 → 1, BEGIN IMMEDIATE writes 12 → 0, offline median 582 ms → 25 ms; observation semantics, ordering, PIT and dedup unchanged</div><div class="k2">4 files changed, 299 insertions(+)</div><pre>.../src/auto_trade/app/manage_execution.py  26
+.../auto_trade/storage/trade_campaign_ledger.py  81
+.../research/I4_report.md  153
+.../app/test_manage_campaign_execution.py  39</pre></details><details class="lg"><summary><span class="lh">2026-09-14 — I3 리플레이 데이터셋(2021~)에서 라이브 캔들 저장소 시드 (<code>2a2a0ee4</code>) · I2 캔들 창 캐시 (<code>5cba98ed</code>)</span></summary><div class="gs">I3: seed script for the live candle store from the replay datasets (scripts/ops/seed_candle_history_from_datasets.py — dry-run by default, --apply writes; per-TF since = retention + horizon from policy; manifest/SHA verified; idempotent upsert with revised/gap census; sync_state floor lowered, last_closed_open_ms never advanced) + storage test cases (30 passed on the RF1 layout); R2 split brief</div><div class="k2">4 files changed, 866 insertions(+), 19 deletions(-)</div><pre>.../research/I3_report.md  83
+.../research/R2_brief.md  39
+scripts/ops/seed_candle_history_from_datasets.py  634
+tests/auto_trade/storage/test_candle_history.py  129</pre></details><div class="lg"><div class="lh">2026-09-14 — I1 관리 레인 틱 비용 — 관측 패널 마크 재사용 92.9 → 5.6ms, source 읽기 31.3 → 5.9ms</div><div class="k2">커밋 인용 없음</div></div><details class="lg"><summary><span class="lh">2026-09-14 — <b>RF1 도메인 이름 패키지 재배치</b> — <code>observe→market_data</code>·<code>levels→structure</code>·<code>scenario→setup</code>·<code>execute→execution</code>·<code>manage→position</code>·<code>learn|replay→research</code>·<code>infra→storage</code>·<code>strategy+weapons→strategies/&lt;family&gt;</code>. 수집 10,544 테스트 0 오류, shim 12쌍 identity PASS (<code>ddef4acd</code>)</span></summary><div class="gs">RF1: domain-named package layout — observe→market_data · levels→structure · scenario→setup · execute→execution · manage→position · learn/replay→research/{learn,replay} · infra→storage · strategy+weapons→strategies/&lt;family&gt;/&lt;weapon&gt; (F1 family_id, 19 weapons) · app/{loops,scan,watch}.py→app/loops/{cadence,scan_loop,watch_loop}.py; tests mirrored; old packages kept as one-release re-export shims (same objects, auto_trade/_legacy_paths.py) so stored $dataclass/module strings and old imports keep resolving</div><div class="k2">820 files changed, 10458 insertions(+), 9419 deletions(-)</div><pre>.claude/rules/review_stack.md  4
+.claude/workflows/deep-review.js  10
+00_auto_trade/01_observe/README.md  2
+00_auto_trade/02_levels/README.md  4
+00_auto_trade/03_strategy/README.md  2
+00_auto_trade/04_scenario/README.md  2
+00_auto_trade/07_execute/README.md  2
+00_auto_trade/08_manage/README.md  2
+00_auto_trade/09_learn/README.md  2
+00_auto_trade/10_infra/README.md  2
+00_auto_trade/src/auto_trade/_legacy_paths.py  74
+00_auto_trade/src/auto_trade/app/__main__.py  14
+00_auto_trade/src/auto_trade/app/boot.py  10
+00_auto_trade/src/auto_trade/app/bootstrap.py  128
+00_auto_trade/src/auto_trade/app/composition.py  46</pre><div class="k2">… 외 805개 파일 — 전량 = <code>git log -1 --stat ddef4acd</code></div></details><details class="lg"><summary><span class="lh">2026-09-14 — RF0 사람이 읽는 코드 지도 — <code>ARCHITECTURE.md</code> + 층별 <code>README.md</code> + 역방향 import tripwire (<code>af139dad</code>)</span></summary><div class="gs">RF0: human-readable codebase rules and map — ARCHITECTURE.md (one-page flow with the real contract classes), per-layer README.md for the R1 layout (market_data / structure / strategies / setup / entry / risk / execution / position / research / storage / app), AGENTS.md §4 five rules (dependency direction, size warning lines, verb naming, no utils.py, numbers live in config.py), reverse-import tripwire in the post-edit hook (report only), README run/paper-shadow sections</div><div class="k2">16 files changed, 365 insertions(+)</div><pre>.claude/hooks/posttooluse_pycheck.py  82
+00_auto_trade/src/auto_trade/app/README.md  15
+00_auto_trade/src/auto_trade/entry/README.md  15
+00_auto_trade/src/auto_trade/execution/README.md  15
+00_auto_trade/src/auto_trade/market_data/README.md  16
+00_auto_trade/src/auto_trade/position/README.md  15
+00_auto_trade/src/auto_trade/research/README.md  15
+00_auto_trade/src/auto_trade/risk/README.md  15
+00_auto_trade/src/auto_trade/setup/README.md  15
+00_auto_trade/src/auto_trade/storage/README.md  15
+00_auto_trade/src/auto_trade/strategies/README.md  15
+00_auto_trade/src/auto_trade/structure/README.md  15
+AGENTS.md  5
+ARCHITECTURE.md  54
+README.md  17</pre><div class="k2">… 외 1개 파일 — 전량 = <code>git log -1 --stat af139dad</code></div></details><details class="lg"><summary><span class="lh">2026-09-14 — S1′/S1x 시나리오 정합 포지션 관리(목표 도달 시 선언된 TP 실현·선언 R 기준 BE) (<code>4f39dc6a</code>·<code>95eb6ca6</code>)</span></summary><div class="gs">S1′: scenario-fitted position management policy — target reached realizes the planned TP (TargetSpec.exit_frac, no conviction override to TIGHTEN), pre-target P3 partials only with invalidation/reversal evidence, break-even by declared R (breakeven_min_r, time grace retired), second_entry declaration (NONE/PULLBACK_ADD/PYRAMID_ADD/BOTH) gates the two ADD producers and invalidation silences them; S1 peak-lock + bank-half-when-lock-impossible retained for the proven-runner give-back</div><div class="k2">14 files changed, 659 insertions(+), 158 deletions(-)</div><pre>00_auto_trade/src/auto_trade/manage/adds.py  18
+00_auto_trade/src/auto_trade/manage/charter.py  60
+00_auto_trade/src/auto_trade/manage/payoff.py  34
+00_auto_trade/src/auto_trade/manage/priority.py  82
+00_auto_trade/src/auto_trade/manage/service.py  113
+00_auto_trade/src/auto_trade/manage/soft_facts.py  2
+00_auto_trade/src/auto_trade/scenario/models.py  26
+.../research/S1_report.md  56
+.../research/S1p_report.md  93
+.../research/S2_brief.md  10
+tests/auto_trade/manage/test_adds.py  55
+tests/auto_trade/manage/test_payoff.py  10
+tests/auto_trade/manage/test_priority_models.py  51
+tests/auto_trade/manage/test_service_soft.py  207</pre></details><details class="lg"><summary><span class="lh">2026-09-14 — S2′/S2b/S2c 전 blueprint 2차 진입 정책 선언 + LadderPolicy(왕복 비용 미상환 rung 강등) (<code>82697e2c</code>·<code>f449ab19</code>·<code>2cc174ba</code>)</span></summary><div class="gs">S2′: every blueprint declares its second-entry policy (BOTH: A/A5/A6/L3 · PYRAMID_ADD: B · NONE: S/L1/RF3/BM2 and the passive roster per thesis); NONE candidates may not emit an ADD leg (fail-closed at assert_declared_emissions), L1's ladder removed; EntryIntent.planned_add carries the LEG1 sibling rung (conditional payload key, digest-compatible) and the 06 economic geometry records campaign RR (blended entry) next to leg1 RR</div><div class="k2">34 files changed, 529 insertions(+), 48 deletions(-)</div><pre>00_auto_trade/src/auto_trade/entry/idempotency.py  16
+00_auto_trade/src/auto_trade/entry/models.py  29
+.../src/auto_trade/infra/scenario_store.py  16
+.../src/auto_trade/risk/economic_geometry.py  39
+00_auto_trade/src/auto_trade/risk/engine.py  6
+00_auto_trade/src/auto_trade/scenario/blueprint.py  23
+.../scenario/geometry_primitives/ladder.py  2
+00_auto_trade/src/auto_trade/scenario/models.py  21
+.../weapons/A5_htf_day_pullback/blueprint.py  3
+.../weapons/A6_breakdown_short_swing/blueprint.py  3
+.../weapons/A_pullback_swing/blueprint.py  3
+.../weapons/BM1_momentum_burst_scalp/blueprint.py  3
+.../weapons/BM2_vol_contraction_scalp/blueprint.py  3
+.../weapons/BM3_day5m_transition_day/blueprint.py  3
+.../auto_trade/weapons/B_breakout_day/blueprint.py  10</pre><div class="k2">… 외 19개 파일 — 전량 = <code>git log -1 --stat 82697e2c</code></div></details><details class="lg"><summary><span class="lh">2026-09-14 — S3 manage 기권 사유(<code>no_stop_candidate:*</code>·<code>add_lane_deferred_*</code>)를 결정 저널에 영속 (<code>2432a57d</code>)</span></summary><div class="gs">S3: manage abstain reasons (no_stop_candidate:* / add_lane_deferred_42i*) persisted on ManageDecisionRecord.abstain_reasons in the durable decision journal (empty value serializes byte-identically — existing digests unchanged) and surfaced in the LLM trade-journal view</div><div class="k2">6 files changed, 86 insertions(+), 1 deletion(-)</div><pre>.../src/auto_trade/app/manage_execution.py  6
+00_auto_trade/src/auto_trade/manage/journal.py  12
+dashboard/trade_journal.py  1
+.../research/S2_brief.md  3
+.../research/S3_report.md  26
+tests/auto_trade/infra/test_decision_journal.py  39</pre></details><details class="lg"><summary><span class="lh">2026-09-14 — F1 전략 패밀리 메타데이터 19 manifest (<code>d92a2cab</code>·<code>7e523049</code>)</span></summary><div class="gs">F1: strategy family metadata (family_id / variant_id / evidence_role / execution_profile / location_type / trigger_type / legacy_strategy_id) on StrategySpec + 19 manifests; roster contract test — zero behaviour change</div><div class="k2">27 files changed, 355 insertions(+), 6 deletions(-)</div><pre>00_auto_trade/src/auto_trade/strategy/spec.py  42
+.../weapons/A5_htf_day_pullback/manifest.py  10
+.../weapons/A6_breakdown_short_swing/manifest.py  10
+.../weapons/A_pullback_swing/manifest.py  10
+.../weapons/BM1_momentum_burst_scalp/manifest.py  10
+.../weapons/BM2_vol_contraction_scalp/manifest.py  10
+.../weapons/BM3_day5m_transition_day/manifest.py  10
+.../auto_trade/weapons/B_breakout_day/manifest.py  10
+.../weapons/C1_topping_reversal_swing/manifest.py  10
+.../weapons/C2_bear_continuation_swing/manifest.py  10
+.../weapons/L1_fvg_reclaim_day/manifest.py  10
+.../weapons/L2_naked_poc_magnet_scalp/manifest.py  10
+.../weapons/L3_trendline_bounce_day/manifest.py  10
+.../weapons/L4_scalp3m_mr_scalp/manifest.py  10
+.../weapons/RF1_band_fade_scalp/manifest.py  10</pre><div class="k2">… 외 12개 파일 — 전량 = <code>git log -1 --stat d92a2cab</code></div></details><details class="lg"><summary><span class="lh">2026-09-14 — U3e 전제 재검증 durable floor · PREPARED/TTL 복구 사유 보존 · 구조 축이 대기 진입 취소 (<code>bdc6fa5c</code>)</span></summary><div class="gs">U3e (cumulative U3d+U3e): premise re-validation — durable floor max(cache,durable), fallback/PREPARED/TTL recovery keeps the premise reason, typed reason table, batched per-tick refresh, clock-retreat log, structure axis (held_counter_structure / no_room on the live level book cancels risk-increasing resting entries)</div><div class="k2">21 files changed, 4575 insertions(+), 82 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/bootstrap.py  5
+.../src/auto_trade/app/entry_execution.py  704
+.../src/auto_trade/app/manage_execution.py  117
+.../src/auto_trade/app/opportunity_gate.py  124
+00_auto_trade/src/auto_trade/entry/idempotency.py  9
+00_auto_trade/src/auto_trade/entry/models.py  100
+00_auto_trade/src/auto_trade/entry/premise.py  578
+00_auto_trade/src/auto_trade/entry/watcher.py  28
+00_auto_trade/src/auto_trade/infra/effect_store.py  46
+.../src/auto_trade/infra/scenario_store.py  399
+.../src/auto_trade/risk/joint_allocation.py  70
+dashboard/crypto_reader.py  33
+tests/auto_trade/app/test_entry_execution.py  179
+.../app/test_manage_campaign_execution.py  237
+tests/auto_trade/app/test_opportunity_gate.py  259</pre><div class="k2">… 외 6개 파일 — 전량 = <code>git log -1 --stat bdc6fa5c</code></div></details><details class="lg"><summary><span class="lh">2026-09-14 — <b>U13 구조 스탑 단일 관문</b>(backing 구조 너머 +0.25 ATR · 0.5 ATR 바닥 · 도달 한계 K=3.0) + U12b 구조-위치 재작업 + <b>U15 포지션 관리 수리</b>(give-back 18건 원인 = 보호 하한·유령 ADD rung, BE 도달 2→9/18) (<code>de48b6b4</code>·<code>3697de2f</code>·<code>54f74707</code>)</span></summary><div class="gs">U13 + U12b + U15: structural stop gate, structure-location rework, position-management repair (owner: apply now, test once)</div><div class="k2">50 files changed, 4241 insertions(+), 249 deletions(-)</div><pre>00_auto_trade/src/auto_trade/levels/book.py  26
+00_auto_trade/src/auto_trade/levels/models.py  11
+00_auto_trade/src/auto_trade/levels/query.py  144
+00_auto_trade/src/auto_trade/levels/swing.py  162
+00_auto_trade/src/auto_trade/manage/charter.py  11
+00_auto_trade/src/auto_trade/manage/payoff.py  177
+00_auto_trade/src/auto_trade/manage/service.py  80
+.../geometry_primitives/structural_stop.py  468
+.../src/auto_trade/scenario/materializer.py  29
+.../src/auto_trade/scenario/structure_location.py  355
+.../weapons/A_pullback_swing/blueprint.py  72
+.../weapons/A_pullback_swing/detectors.py  204
+.../weapons/A_pullback_swing/manifest.py  20
+.../research/U12_structure_audit.md  124
+.../research/U13_structural_stop_audit.md  355</pre><div class="k2">… 외 35개 파일 — 전량 = <code>git log -1 --stat de48b6b4</code></div></details><details class="lg"><summary><span class="lh">2026-09-14 — HF11b 레인 안전 <code>source_availability</code> 쓰기 + U14 근거리 레벨·<code>structure_conflict</code> 데스크 배선 (<code>e4042eeb</code>)</span></summary><div class="gs">HF11b + U14: lane-safe source_availability writes (per-write budgets, catalog state lock, chunked retention, reseal sweep, split counters); near levels + structure_conflict reasons wired to the observation ledger and the Desk (+campaign_reason passthrough)</div><div class="k2">14 files changed, 1889 insertions(+), 108 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/scan.py  139
+00_auto_trade/src/auto_trade/app/source_catalog.py  179
+.../src/auto_trade/infra/source_availability.py  462
+00_auto_trade/src/auto_trade/levels/models.py  42
+dashboard/crypto_reader.py  133
+scripts/ops/crypto_desk.py  5
+scripts/ops/desk/shell.html  220
+scripts/ops/desk_data.py  165
+.../app/test_scan_observation_snapshot.py  119
+.../auto_trade/infra/test_source_raw_retention.py  229
+tests/desk_chart_harness.mjs  36
+tests/test_crypto_dashboard_app.py  161
+tests/test_crypto_desk.py  84
+tests/test_desk_route_contract.py  23</pre></details><div class="lg"><div class="lh">2026-09-14 — T1 트레이더 진단 80건 부검 — 스탑 폭·추격·give-back·비용 (<code>research/T1_trader_diagnosis_20260914.md</code>)</div><div class="k2">커밋 인용 없음</div></div></div><div class="eyebrow mt24">2026-09 — 09-13 업그레이드 캠페인</div><div class="log"><details class="lg"><summary><span class="lh">2026-09-13 — U12 19무기 × 6항목 감사 + 근거리 다중-터치 레벨 + <code>structure_location</code> 단일 게이트 (대표님 SOL 추격숏 지시) (<code>ff2dc023</code>)</span></summary><div class="gs">U12: entry location x structure gate (near-term multi-touch levels, structure_location single gate, per-weapon location_rule, S/A near-level long setup)</div><div class="k2">37 files changed, 2164 insertions(+), 46 deletions(-)</div><pre>00_auto_trade/src/auto_trade/levels/book.py  115
+00_auto_trade/src/auto_trade/levels/models.py  60
+00_auto_trade/src/auto_trade/levels/query.py  177
+00_auto_trade/src/auto_trade/levels/swing.py  53
+00_auto_trade/src/auto_trade/scenario/blueprint.py  33
+.../scenario/geometry_primitives/opinion_anchor.py  11
+.../src/auto_trade/scenario/materializer.py  44
+.../src/auto_trade/scenario/structure_location.py  358
+.../weapons/A5_htf_day_pullback/blueprint.py  3
+.../weapons/A6_breakdown_short_swing/blueprint.py  3
+.../weapons/A_pullback_swing/blueprint.py  19
+.../weapons/A_pullback_swing/detectors.py  28
+.../weapons/BM1_momentum_burst_scalp/blueprint.py  4
+.../weapons/BM2_vol_contraction_scalp/blueprint.py  3
+.../weapons/BM3_day5m_transition_day/blueprint.py  3</pre><div class="k2">… 외 22개 파일 — 전량 = <code>git log -1 --stat ff2dc023</code></div></details><details class="lg"><summary><span class="lh">2026-09-13 — U10 raw 응답 보존 영수증 + 데스크 read model 상한(콜드 110.8s 전체 스캔 제거, observe payload 4.0 → 0.34MB) (<code>cd00521a</code>)</span></summary><div class="gs">U10: raw-payload retention with receipts, estimate grid summary series, Desk read-model bounds, non-blocking status, read-only estimate adapter, snapshot write busy/retry with lost-row counter, macro relation frame cache + index, FRED session calendar</div><div class="k2">20 files changed, 2278 insertions(+), 86 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/scan.py  142
+00_auto_trade/src/auto_trade/infra/config.py  11
+.../src/auto_trade/infra/liquidation_estimates.py  32
+.../src/auto_trade/infra/macro_observations.py  12
+.../src/auto_trade/infra/observation_snapshots.py  157
+.../src/auto_trade/infra/source_availability.py  224
+.../src/auto_trade/observe/macro_collector.py  79
+.../src/auto_trade/observe/macro_relation.py  34
+config/runtime_tuning.example.json  4
+scripts/ops/crypto_desk.py  71
+scripts/ops/desk/shell.html  12
+scripts/ops/desk_data.py  288
+.../app/test_scan_liquidation_estimate.py  92
+.../infra/test_observation_snapshot_lock_retry.py  160
+.../auto_trade/infra/test_source_raw_retention.py  282</pre><div class="k2">… 외 5개 파일 — 전량 = <code>git log -1 --stat cd00521a</code></div></details><details class="lg"><summary><span class="lh">2026-09-13 — U5/U5b/U5c 추정 청산 분포 v1(ESTIMATE identity · 봉인 후 사후평가) + 결함 8건 수리 (<code>120775de</code>·<code>856c75d0</code>)</span></summary><div class="gs">U5: assumption-conditional estimated liquidation distribution (ESTIMATE identity), sealed post-hoc evaluation against forceOrder prints, Desk heatmap panel</div><div class="k2">12 files changed, 3734 insertions(+), 23 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/bootstrap.py  40
+00_auto_trade/src/auto_trade/app/scan.py  323
+.../src/auto_trade/infra/liquidation_estimates.py  519
+.../src/auto_trade/observe/liquidation_estimate.py  1388
+00_auto_trade/src/auto_trade/observe/models.py  13
+scripts/ops/desk/shell.html  53
+scripts/ops/desk_data.py  106
+.../app/test_scan_liquidation_estimate.py  338
+.../auto_trade/infra/test_liquidation_estimates.py  238
+.../observe/test_liquidation_estimate.py  509
+tests/desk_liquidation_estimate_harness.cjs  81
+tests/test_crypto_desk.py  149</pre></details><details class="lg"><summary><span class="lh">2026-09-13 — <b>U9-a/b1/b2/c TF 시간지평 정책 SSOT + 캔들 이력 저장소</b> — 재기동 후 6분 내 전 TF 백필(1m 3,032·15m 3,030봉), 무기 lookback 초 단위 선언, Hurst 창 512 (<code>143bafd1</code>·<code>005f17f7</code>·<code>0bea3831</code>·<code>687871e6</code>)</span></summary><div class="gs">U9-a: timeframe horizon policy SSOT + timestamp-axis trend-angle regression + S/M/L 빗각 drawings</div><div class="k2">9 files changed, 1205 insertions(+), 102 deletions(-)</div><pre>00_auto_trade/src/auto_trade/observe/horizons.py  313
+00_auto_trade/src/auto_trade/observe/regression.py  217
+.../session_20260913_0400_upgrade_takeover.md  34
+scripts/ops/desk/shell.html  29
+scripts/ops/desk_data.py  155
+tests/auto_trade/observe/test_horizons.py  175
+tests/auto_trade/observe/test_regression.py  201
+tests/desk_chart_harness.mjs  52
+tests/test_crypto_desk.py  131</pre></details><details class="lg"><summary><span class="lh">2026-09-13 — U8 impeccable 5페이지 재정돈 (<code>2cd2b671</code>) · U7+F2/F2b 섀도우 분석 read model + 자가발전 페이지 (<code>192153a9</code>·<code>52b48ce7</code>)</span></summary><div class="gs">U8 (impeccable): Desk five-page refinement — label clusters, TV interaction arming, KILL hierarchy, humane failures, canvas-fallback S/M/L labels, 5-step type scale, a11y, kinetics/estimate/S-M-L/provenance/board surfaces, settle motion</div><div class="k2">3 files changed, 883 insertions(+), 204 deletions(-)</div><pre>...09-13T09-04-08Z__scripts-ops-desk-shell-html.md  78
+scripts/ops/desk/shell.html  1004
+tests/test_desk_route_contract.py  5</pre></details><details class="lg"><summary><span class="lh">2026-09-13 — U6+F4/F4b 시나리오 log-odds(계보 dedup·감쇠·TTL&gt;hysteresis) + 미래 시각 증거 거부 (<code>c42d33c5</code>·<code>93e15fe2</code>)</span></summary><div class="gs">U6: bounded log-odds scenario weights with evidence lineage dedup, elapsed-time decay, TTL/structure precedence</div><div class="k2">6 files changed, 1133 insertions(+), 8 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/scan.py  15
+.../src/auto_trade/scenario/materializer.py  10
+00_auto_trade/src/auto_trade/scenario/models.py  147
+00_auto_trade/src/auto_trade/scenario/weights.py  494
+tests/auto_trade/scenario/test_hypothesis_set.py  15
+.../auto_trade/scenario/test_hypothesis_weights.py  460</pre></details><details class="lg"><summary><span class="lh">2026-09-13 — U4/U4b 관측 kinetics 층(level/velocity/acceleration) + 청산 프린트 원장 + <code>openInterestHist</code> 생산자 (<code>27eb52f3</code>)</span></summary><div class="gs">U4: observation kinetics layer (level/velocity/acceleration per series, time-declared horizons), durable liquidation prints, openInterestHist producer</div><div class="k2">23 files changed, 3428 insertions(+), 33 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/scan.py  151
+00_auto_trade/src/auto_trade/app/source_catalog.py  29
+.../src/auto_trade/infra/flow_observations.py  161
+.../src/auto_trade/infra/observation_snapshots.py  108
+00_auto_trade/src/auto_trade/observe/builder.py  13
+00_auto_trade/src/auto_trade/observe/capture.py  107
+00_auto_trade/src/auto_trade/observe/indicators.py  37
+00_auto_trade/src/auto_trade/observe/kinetics.py  588
+00_auto_trade/src/auto_trade/observe/models.py  456
+.../src/auto_trade/observe/sources/binance_rest.py  78
+.../src/auto_trade/observe/sources/binance_ws.py  91
+.../src/auto_trade/strategy/requirements.py  12
+00_auto_trade/src/auto_trade/strategy/spec.py  15
+dashboard/crypto_reader.py  114
+scripts/ops/desk_data.py  2</pre><div class="k2">… 외 8개 파일 — 전량 = <code>git log -1 --stat 27eb52f3</code></div></details><details class="lg"><summary><span class="lh">2026-09-13 — U0/U0-b/U0-c + U1/U2 코덱스 트리 green 커밋·봇 재기동, 데스크 차트 마커/작도, 측정 계약 (<code>77c8f00c</code>)</span></summary><div class="gs">Checkpoint Codex DX00~DX09 tree + green regression + desk chart slice (U0/U1/U2)</div><div class="k2">661 files changed, 103668 insertions(+), 2367 deletions(-)</div><pre>.claude/agents/strategy-reviewer.md  22
+.claude/rules/review_stack.md  6
+.gitignore  30
+00_auto_trade/src/auto_trade/app/bootstrap.py  129
+.../src/auto_trade/app/entry_execution.py  144
+00_auto_trade/src/auto_trade/app/entry_service.py  79
+00_auto_trade/src/auto_trade/app/flow_reader.py  15
+.../src/auto_trade/app/manage_execution.py  785
+.../src/auto_trade/app/opportunity_gate.py  524
+00_auto_trade/src/auto_trade/app/scan.py  78
+00_auto_trade/src/auto_trade/app/source_catalog.py  527
+00_auto_trade/src/auto_trade/app/ticks.py  8
+00_auto_trade/src/auto_trade/app/watch.py  202
+00_auto_trade/src/auto_trade/entry/invalidation.py  222
+00_auto_trade/src/auto_trade/entry/lifecycle.py  5</pre><div class="k2">… 외 646개 파일 — 전량 = <code>git log -1 --stat 77c8f00c</code></div></details><div class="lg"><div class="lh">2026-09-13 — 라이브 핫픽스 1~8 — 관측 틱 covering index(manage 3~4s → 50ms), reducer 레인 상한 10s, 데스크 자기 강등, <code>source_availability</code> WAL 전환</div><div class="k2">커밋 인용 없음</div></div></div><div class="eyebrow mt24">2026-09 — V2 rebuild 기반</div><div class="log"><div class="lg"><div class="lh">2026-09-11 — 알고리즘 연구·보강 4라운드(포획률 단위·현금 대사·영속 진입 이력·S11/S12 검증) — 엔진 7435 → 7926 passed / 1 skipped</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-09-10 — Desk 과업형 5화면(브리핑·자동매매·관측·백테스트·자가발전) 재구성 + 거래별 근거·거절 사후 결과 배포 (401회귀·watch65)</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-09-09 — S12 공통 MODEL 측정 배선 + 통합 회귀 7479 passed / 1 skipped</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-09-08 — <b>S01~S05 착륙</b> — 집계 교정 / 데이터 capability·시간 계약 / 공통 경제기하 / 다중심볼 공유자본 리플레이 / 거래 생애·실험 하니스 (전체 회귀 6619 passed)</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-09-08 — S07~S09 상관 인지 공동 배분(Ledoit-Wolf 수축) · 19무기 패밀리 정리 · 패밀리①② 정리 · S16-a~e Desk v2 5화면</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-09-08 — <b><code>DESIGN_V2_REBUILD.md</code> 채택</b> — 대표님 판정 5건(측정정의·계획·위임표 항목별 발효·Codex 일꾼 유지·루프 착수)</div><div class="k2">커밋 인용 없음</div></div><details class="lg"><summary><span class="lh">2026-09-06 — 05 공급 깔때기 census · manage 저널 DIVERGENCE 클래스 원천 제거 (<code>f3d2e6c8</code>·<code>2caca58d</code>)</span></summary><div class="gs">feat(05): 공급 깔때기 census — watch 레인 EVENT/NOOP 단계 기록 + 일일 리포트 셀별 깔때기</div><div class="k2">8 files changed, 158 insertions(+), 20 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/ticks.py  2
+00_auto_trade/src/auto_trade/app/watch.py  33
+.../src/auto_trade/learn/watch_disposition.py  19
+scripts/analysis/daily_self_review.py  25
+tests/auto_trade/app/test_ticks_clock_seam.py  2
+tests/auto_trade/app/test_watch.py  47
+tests/auto_trade/learn/test_watch_disposition.py  20
+tests/test_daily_self_review.py  30</pre></details><div class="lg"><div class="lh">2026-09-05 — 캠페인 3·4차 — 시장관 층(BTC bias·RS 선별) · 라이브 결정 프레임(스트림 호가 mid 판정 99.7%) · HTF 구조 반전 disqualifier (회귀 6417 passed)</div><div class="k2">커밋 인용 없음</div></div><details class="lg"><summary><span class="lh">2026-09-03 — 리플레이 기본 채점 권한을 LATTICE(라이브 거울)로 개정 (<code>7260e210</code>) · 봇-앱 수명 분리 (<code>29a4f031</code>) · CR-2 관제 배선</span></summary><div class="gs">feat(replay): 리플레이 기본 채점 권한 = LATTICE(라이브 거울) — 대표님 (b) "지금 돌고 있는 봇 그대로를 백테스트로 검증"</div><div class="k2">11 files changed, 257 insertions(+), 77 deletions(-)</div><pre>00_auto_trade/src/auto_trade/replay/batch.py  46
+00_auto_trade/src/auto_trade/replay/driver.py  88
+01_flow_V3/11_replay/Goal.md  9
+01_flow_V3/11_replay/research.md  2
+docs/HANDOFF_CODEX.md  11
+scripts/ops/desk_data.py  39
+scripts/ops/desk_ui.html  11
+scripts/replay/run_one.py  12
+tests/auto_trade/replay/test_batch.py  22
+tests/auto_trade/replay/test_driver.py  83
+tests/test_crypto_desk.py  11</pre></details><details class="lg"><summary><span class="lh">2026-09-02 — CR-4 배선 전 MAJOR 3건 봉합 (검수 기준 커밋 <code>b67759fe</code>, 6,037 passed)</span></summary><div class="gs">freeze: F축 in-flight 통합 + CR-4 배선 전 필수 3건 + Zeno 캡 순수 lane 일원화</div><div class="k2">195 files changed, 18342 insertions(+), 1300 deletions(-)</div><pre>00_auto_trade/src/auto_trade/app/boot.py  26
+00_auto_trade/src/auto_trade/app/bootstrap.py  74
+00_auto_trade/src/auto_trade/app/composition.py  43
+00_auto_trade/src/auto_trade/app/flow_reader.py  154
+.../src/auto_trade/app/manage_execution.py  187
+00_auto_trade/src/auto_trade/app/runtime.py  37
+00_auto_trade/src/auto_trade/app/scan.py  235
+00_auto_trade/src/auto_trade/app/ticks.py  278
+00_auto_trade/src/auto_trade/app/types.py  6
+00_auto_trade/src/auto_trade/app/worker_group.py  117
+00_auto_trade/src/auto_trade/execute/protection.py  109
+.../src/auto_trade/infra/briefing_observations.py  463
+.../src/auto_trade/infra/decision_journal.py  33
+.../src/auto_trade/infra/flow_observations.py  117
+.../src/auto_trade/infra/hyperliquid_endpoints.py  38</pre><div class="k2">… 외 180개 파일 — 전량 = <code>git log -1 --stat b67759fe</code></div></details></div><div class="eyebrow mt24">2026-08 이전</div><div class="log"><div class="lg"><div class="lh">2026-08-18 — F축 F-1~F-8 완료 — macro Route-A · OBI census · side-parametric geometry · Atlas Desk UI 이식 (5935 passed / 1 skipped)</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-08-18 — 5년 Replay 캠페인 중단(대표님 방향 전환) — 완료 런·데이터셋·Replay Lab 은 보존</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-08-04 — drawdown 킬 축 은퇴(자기잠금 구조) · reverse 전면 철거</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-07-26 — 수익 돌파 게이트 G0~G5 구조 편입 (대표님 승인)</div><div class="k2">커밋 인용 없음</div></div><div class="lg"><div class="lh">2026-07-20 — <b>Phase 1(V3 이론적 완성) 게이트 7/7 통과</b> → 같은 날 05:04 V3 단독 운영 cutover, V2 봇 중단 (2268 passed)</div><div class="k2">커밋 인용 없음</div></div><details class="lg"><summary><span class="lh">2026-07-20 — V2 코드·데이터·테스트 <code>5dbc104</code> 전면 purge (대표님 지시). <code>flow_V2/</code> 는 역사 문서로만 보존</span></summary><div class="gs">chore(v2-purge): V2 데이터·코드·테스트·스크립트 전면 삭제 (대표님 지시 "V2 지워버리자")</div><div class="k2">972 files changed, 15 insertions(+), 229588 deletions(-)</div><pre>backtest.py  315
+bot.py  1107
+bot_app/__init__.py  1
+bot_app/background_admin.py  183
+bot_app/commands_leaf.py  274
+bot_app/commands_state.py  461
+bot_app/loops.py  2090
+bot_app/scan.py  1527
+bot_app/scan_helpers.py  912
+bot_app/state.py  133
+bot_app/status.py  241
+bot_app/valuation.py  122
+dashboard/crypto_reader.py  7
+main.py  372
+pipeline/weekly_trade_review/2026-W29.md  76</pre><div class="k2">… 외 957개 파일 — 전량 = <code>git log -1 --stat 5dbc104</code></div></details><div class="lg"><div class="lh">2026-07-17 — Stage 0 전 11층 설계·조사 완성 + 구조 확정 5건(organ × weapon · mutation 단일경로 · edge 게이트 부트스트랩 · venue = paper 섀도우 @ mainnet · 진입 차단 권한 = 무효화 조건만)</div><div class="k2">커밋 인용 없음</div></div></div></section></main><footer class="wrap">재생성 = <code>python scripts/viz/build_cryptoplan.py</code> (5장 동시) · 외부 요청 0 (스크립트·폰트·이미지 전부 인라인) · 손으로 고치지 않는다</footer><script>
+(function(){
+var q=document.getElementById('q'),qn=document.getElementById('qn');
+if(q){
+var packs=[].slice.call(document.querySelectorAll('details.pkg'));
+var sets=packs.map(function(p){return {el:p,rows:[].slice.call(p.querySelectorAll('table.cm tbody tr'))};});
+var run=function(){
+  var v=q.value.trim().toLowerCase(),hit=0;
+  sets.forEach(function(s){
+    var n=0;
+    s.rows.forEach(function(tr){
+      var ok=!v||tr.textContent.toLowerCase().indexOf(v)>=0;
+      tr.hidden=!ok; if(ok)n++;
+    });
+    hit+=n;
+    s.el.hidden=!!v&&n===0;
+    if(v)s.el.open=n>0;
+  });
+  qn.textContent=v?(hit+'행 일치'):'';
+};
+q.addEventListener('input',run);
+}
+var openHash=function(){
+  var h=location.hash; if(!h||h.length<2)return;
+  var el;try{el=document.querySelector(h);}catch(e){return;}
+  if(!el)return;
+  var n=el;
+  while(n){if(n.tagName==='DETAILS')n.open=true;n=n.parentElement;}
+  el.scrollIntoView();
+};
+openHash();
+window.addEventListener('hashchange',openHash);
+var x=document.getElementById('xall');
+if(x){x.addEventListener('click',function(){
+  var open=x.getAttribute('data-o')!=='1';
+  [].forEach.call(document.querySelectorAll('details'),function(d){d.open=open;});
+  x.setAttribute('data-o',open?'1':'0');
+  x.textContent=open?'전체 접기':'전체 펼치기';
+});}
+})();
+</script></body></html>

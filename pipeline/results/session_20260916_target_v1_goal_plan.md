@@ -13,12 +13,12 @@ tags: [crypto, strategy, plan, cryptoplan, target-v1]
 | 파일 | 내용 |
 |---|---|
 | `STRATEGY.md` (신설, 171,927B) | 매매 도메인 정본. §0 결정 7건·개정 절차 · §1~§13 `TARGET_STATE.md` 본문 채택 · §13 TEST-02 반례 28 판정 · §14 패밀리 묶음 × 코드(공통 엔진 20행 + PB01~05) · §15 무기 19 처분·경로 · §16 코드 지도 367모듈·레인 호출 순서·데드코드 판정 · §17 출처 |
-| `PLAN.md` (재작성, 9,191B ≤ 16KB) | §0 완성 형태·판정식·G1~G8 · §1 슬라이스 · §2 28 ID(D01–07·I01–17·R01–04, 옛 30 ID 이관) · §3 OWN-A/B/C |
+| `PLAN.md` (재작성, 9,191B ≤ 16KB) | §0 완성 형태·판정식·G1~G8 · §1 슬라이스 · §2 28 ID(D01–07·I01–17·R01–04, 옛 30 ID 이관) · §3 OWN-A/B |
 | `aibrain/state/STATUS.md` · `CHANGELOG.md` · `01_flow_V3/CHECKLIST.md` | 커서·완료 1줄·지시 1줄 |
 | `docs/research/2026-09-16-target-v1/` (신설) | 대표님 원본 zip + 13파일 보존, README frontmatter, `dead_symbols.md`(미참조 공개 심볼 174) |
 | `docs/research/README.md` | 색인 추가 |
 | `scripts/viz/build_cryptoplan.py` (신설) | 계획 화면 단일 생성 통로 (입력: STRATEGY·PLAN·STATUS·CHANGELOG·research README·git log) |
-| `docs/cryptoplan.html` (재생성) | 9절: 지금 · 완성 목표 · 다이어그램 A 파이프라인(SVG 10단+storage/app, 리스크 증가/감소 경로) · 다이어그램 B 전략 묶음(PB01~05 단계 체인 + 소속 무기·코드) · 세부 계획 · 반례 28 판정 · 코드 지도(패키지별 접힘, 데드 표시, 검색) · 완성된 사항(git log) · 근거 |
+| `docs/cryptoplan.html` + `cryptoplan-{bigpicture,strategy,plan,code}.html` (재생성, 5장) | 9절: 지금 · 완성 목표 · 다이어그램 A 파이프라인(SVG 10단+storage/app, 리스크 증가/감소 경로) · 다이어그램 B 전략 묶음(PB01~05 단계 체인 + 소속 무기·코드) · 세부 계획 · 반례 28 판정 · 코드 지도(패키지별 접힘, 데드 표시, 검색) · 완성된 사항(git log) · 근거 |
 
 타 세션 미커밋 변경(plan.html→cryptoplan.html 링크 3건·cryptoplan.html 44줄)은 재작성 파일에 흡수됐다(되돌리지 않음).
 
@@ -42,7 +42,7 @@ tags: [crypto, strategy, plan, cryptoplan, target-v1]
 - 데드코드: 1순위 `strategies/migration_manifest.py`(참조 0·테스트 0), 2순위 `research/replay/decision_audit.py`; 테스트 전용 4; 별칭 패키지 10은 `position/evaluations.py:90-94` 때문에 삭제 금지. 미참조 공개 심볼 174(77파일, 후보).
 
 ## 남은 위험·결정 대기
-- **OWN-B**: `docs/cryptoplan.html` 177,034자 > 규격 §7 상한 120,000자(커맨더센터 뷰어가 뒤를 자름). 내용을 지우지 않았다. 상세 유지 vs 축약판 분리는 대표님 판정.
+- ~~OWN-B 화면 크기~~ → 대표님 2차 지시("페이지 구분해서 배치")로 **5장 분할**(표지 15,920 · 큰 그림 21,679 · 전략 64,629 · 계획 50,489 · 코드 지도 70,099자, 모두 ≤ 120,000). 내부 링크 205건 깨짐 0 · 5장×4폭 접힘/펼침 넘침 0 · 콘솔 오류 0. 커맨더센터 등록이 표지만 가리키면 나머지 4장은 표지 목록 링크로 연다.
 - **OWN-A**: BM2·RF3 강등은 재기동 필요 — 이번 세션은 로스터·코드·봇을 건드리지 않았다(`./ctl bot status` 09-16 02:2x: PID 19392 가동, kill_entries=0, 포지션 4).
 - 다이어그램 A의 "열린 ID 수"는 §14 "차이 → PLAN" 문구 기준의 결정론적 귀속이라 §14가 언급하지 않는 단(market_data·execution·research)은 0으로 표시된다.
 - 조사 미확인 영역은 `STRATEGY.md` §14-7·§16-14에 명시(detector 본문 19·blueprint materialize 17·risk sizing/engine 본문·position service 본문·테스트 ~30파일만 열람).
