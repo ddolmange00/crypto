@@ -1,0 +1,157 @@
+{
+ "overlap": {
+  "BTC": {
+   "kraken_15m": {
+    "rows": 361583,
+    "first_ts": 1381095000,
+    "last_ts": 1767224700,
+    "first_iso": "2013-10-06T21:30:00Z",
+    "last_iso": "2025-12-31T23:45:00Z",
+    "missing_bars": 67451,
+    "duplicate_ts": 0,
+    "malformed_rows": 0
+   },
+   "store_15m": {
+    "rows": 3679,
+    "first_ts": 1785127500,
+    "last_ts": 1789535700,
+    "first_iso": "2026-07-27T04:45:00Z",
+    "last_iso": "2026-09-16T05:15:00Z"
+   },
+   "overlap": {
+    "start_ts": 1785127500,
+    "end_ts": 1767224700,
+    "start_iso": "2026-07-27T04:45:00Z",
+    "end_iso": "2025-12-31T23:45:00Z",
+    "empty": true
+   }
+  },
+  "ETH": {
+   "kraken_15m": {
+    "rows": 339125,
+    "first_ts": 1438956000,
+    "last_ts": 1767224700,
+    "first_iso": "2015-08-07T14:00:00Z",
+    "last_iso": "2025-12-31T23:45:00Z",
+    "missing_bars": 25619,
+    "duplicate_ts": 0,
+    "malformed_rows": 0
+   },
+   "store_15m": {
+    "rows": 4707,
+    "first_ts": 1785127500,
+    "last_ts": 1789535700,
+    "first_iso": "2026-07-27T04:45:00Z",
+    "last_iso": "2026-09-16T05:15:00Z"
+   },
+   "overlap": {
+    "start_ts": 1785127500,
+    "end_ts": 1767224700,
+    "start_iso": "2026-07-27T04:45:00Z",
+    "end_iso": "2025-12-31T23:45:00Z",
+    "empty": true
+   }
+  },
+  "XRP": {
+   "kraken_15m": {
+    "rows": 300002,
+    "first_ts": 1495122300,
+    "last_ts": 1767224700,
+    "first_iso": "2017-05-18T15:45:00Z",
+    "last_iso": "2025-12-31T23:45:00Z",
+    "missing_bars": 2335,
+    "duplicate_ts": 0,
+    "malformed_rows": 0
+   },
+   "store_15m": {
+    "rows": 3679,
+    "first_ts": 1785127500,
+    "last_ts": 1789535700,
+    "first_iso": "2026-07-27T04:45:00Z",
+    "last_iso": "2026-09-16T05:15:00Z"
+   },
+   "overlap": {
+    "start_ts": 1785127500,
+    "end_ts": 1767224700,
+    "start_iso": "2026-07-27T04:45:00Z",
+    "end_iso": "2025-12-31T23:45:00Z",
+    "empty": true
+   }
+  },
+  "SOL": {
+   "kraken_15m": {
+    "rows": 158539,
+    "first_ts": 1623943800,
+    "last_ts": 1767224700,
+    "first_iso": "2021-06-17T15:30:00Z",
+    "last_iso": "2025-12-31T23:45:00Z",
+    "missing_bars": 663,
+    "duplicate_ts": 0,
+    "malformed_rows": 0
+   },
+   "store_15m": {
+    "rows": 3679,
+    "first_ts": 1785127500,
+    "last_ts": 1789535700,
+    "first_iso": "2026-07-27T04:45:00Z",
+    "last_iso": "2026-09-16T05:15:00Z"
+   },
+   "overlap": {
+    "start_ts": 1785127500,
+    "end_ts": 1767224700,
+    "start_iso": "2026-07-27T04:45:00Z",
+    "end_iso": "2025-12-31T23:45:00Z",
+    "empty": true
+   }
+  }
+ },
+ "divergence_15m": {},
+ "note": "kraken=spot vs store=perp/spot venue mix \u2014 reported only, never stitched",
+ "divergence_4h": {
+  "BTC": {
+   "store_4h_rows": 2550,
+   "overlap_bars_both": 1000,
+   "kraken_only": 0,
+   "store_only": 1550,
+   "close_rel_median_bps": 5.285443187336496,
+   "close_rel_p90_bps": 10.990505950786188,
+   "close_rel_max_bps": 66.17872829701412,
+   "note": "kraken USD spot 4h vs store USDT 4h over 2025-07-18~2025-12-31; quote+venue differ, reported only, never stitched",
+   "stitch_refused": true
+  },
+  "ETH": {
+   "store_4h_rows": 2550,
+   "overlap_bars_both": 1000,
+   "kraken_only": 0,
+   "store_only": 1550,
+   "close_rel_median_bps": 5.510907003443779,
+   "close_rel_p90_bps": 11.359396838302278,
+   "close_rel_max_bps": 133.1701394201186,
+   "note": "kraken USD spot 4h vs store USDT 4h over 2025-07-18~2025-12-31; quote+venue differ, reported only, never stitched",
+   "stitch_refused": true
+  },
+  "XRP": {
+   "store_4h_rows": 2550,
+   "overlap_bars_both": 1000,
+   "kraken_only": 0,
+   "store_only": 1550,
+   "close_rel_median_bps": 5.710839954596657,
+   "close_rel_p90_bps": 11.225210992391489,
+   "close_rel_max_bps": 105.87050096162665,
+   "note": "kraken USD spot 4h vs store USDT 4h over 2025-07-18~2025-12-31; quote+venue differ, reported only, never stitched",
+   "stitch_refused": true
+  },
+  "SOL": {
+   "store_4h_rows": 2550,
+   "overlap_bars_both": 1000,
+   "kraken_only": 0,
+   "store_only": 1550,
+   "close_rel_median_bps": 5.827505827506738,
+   "close_rel_p90_bps": 12.140637140637143,
+   "close_rel_max_bps": 155.33285612025884,
+   "note": "kraken USD spot 4h vs store USDT 4h over 2025-07-18~2025-12-31; quote+venue differ, reported only, never stitched",
+   "stitch_refused": true
+  }
+ },
+ "overlap_note_15m": "no 15m overlap: kraken ends 2025-12-31, store 15m starts 2026-07-27"
+}
