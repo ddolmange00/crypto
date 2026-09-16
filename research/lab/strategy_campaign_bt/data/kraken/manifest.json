@@ -31,10 +31,10 @@
       720,
       1440
     ],
-    "recorded_at_utc": "2026-09-16T05:36:57Z",
+    "recorded_at_utc": "2026-09-16T05:54:36Z",
     "access_mode": "read-only"
   },
-  "transform_version": "kraken-resample-v1",
+  "transform_version": "kraken-resample-v2",
   "canonical_pairs": {
     "BTC": "XBTUSD",
     "ETH": "ETHUSD",
@@ -56,7 +56,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381095240,
       "valid_to": 1767225540
     },
@@ -73,7 +73,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381095000,
       "valid_to": 1767225300
     },
@@ -90,7 +90,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381095000,
       "valid_to": 1767224700
     },
@@ -107,7 +107,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -124,7 +124,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381093200,
       "valid_to": 1767222000
     },
@@ -141,7 +141,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -158,7 +158,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381060800,
       "valid_to": 1767182400
     },
@@ -175,7 +175,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381017600,
       "valid_to": 1767139200
     },
@@ -192,7 +192,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576778760,
       "valid_to": 1767225480
     },
@@ -209,7 +209,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576778700,
       "valid_to": 1767225300
     },
@@ -226,7 +226,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576778400,
       "valid_to": 1767224700
     },
@@ -243,7 +243,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -260,7 +260,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576778400,
       "valid_to": 1767222000
     },
@@ -277,7 +277,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -294,7 +294,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576756800,
       "valid_to": 1767182400
     },
@@ -311,7 +311,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576713600,
       "valid_to": 1767139200
     },
@@ -328,7 +328,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438956180,
       "valid_to": 1767225540
     },
@@ -345,7 +345,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438956000,
       "valid_to": 1767225300
     },
@@ -362,7 +362,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438956000,
       "valid_to": 1767224700
     },
@@ -379,7 +379,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -396,7 +396,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438956000,
       "valid_to": 1767222000
     },
@@ -413,7 +413,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -430,7 +430,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438948800,
       "valid_to": 1767182400
     },
@@ -447,7 +447,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438905600,
       "valid_to": 1767139200
     },
@@ -464,7 +464,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576774140,
       "valid_to": 1767225300
     },
@@ -481,7 +481,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576773900,
       "valid_to": 1767225300
     },
@@ -498,7 +498,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576773900,
       "valid_to": 1767224700
     },
@@ -515,7 +515,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -532,7 +532,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576771200,
       "valid_to": 1767222000
     },
@@ -549,7 +549,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -566,7 +566,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576756800,
       "valid_to": 1767182400
     },
@@ -583,7 +583,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1576713600,
       "valid_to": 1767139200
     },
@@ -600,7 +600,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495122360,
       "valid_to": 1767225540
     },
@@ -617,7 +617,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495122300,
       "valid_to": 1767225300
     },
@@ -634,7 +634,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495122300,
       "valid_to": 1767224700
     },
@@ -651,7 +651,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -668,7 +668,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495119600,
       "valid_to": 1767222000
     },
@@ -685,7 +685,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -702,7 +702,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495108800,
       "valid_to": 1767182400
     },
@@ -719,7 +719,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495065600,
       "valid_to": 1767139200
     },
@@ -736,7 +736,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1588267080,
       "valid_to": 1767225360
     },
@@ -753,7 +753,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1588266900,
       "valid_to": 1767225300
     },
@@ -770,7 +770,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1588266900,
       "valid_to": 1767224700
     },
@@ -787,7 +787,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -804,7 +804,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1588266000,
       "valid_to": 1767222000
     },
@@ -821,7 +821,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -838,7 +838,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1588248000,
       "valid_to": 1767182400
     },
@@ -855,7 +855,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1588204800,
       "valid_to": 1767139200
     },
@@ -872,7 +872,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623943920,
       "valid_to": 1767225540
     },
@@ -889,7 +889,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623943800,
       "valid_to": 1767225300
     },
@@ -906,7 +906,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623943800,
       "valid_to": 1767224700
     },
@@ -923,7 +923,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -940,7 +940,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623942000,
       "valid_to": 1767222000
     },
@@ -957,7 +957,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -974,7 +974,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623931200,
       "valid_to": 1767182400
     },
@@ -991,7 +991,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623888000,
       "valid_to": 1767139200
     },
@@ -1008,7 +1008,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1665499980,
       "valid_to": 1767225240
     },
@@ -1025,7 +1025,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 5,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1665499800,
       "valid_to": 1767225000
     },
@@ -1042,7 +1042,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 15,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1665499500,
       "valid_to": 1767224700
     },
@@ -1059,7 +1059,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 30,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1759275000
     },
@@ -1076,7 +1076,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 60,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1665496800,
       "valid_to": 1767222000
     },
@@ -1093,7 +1093,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 240,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1704067200,
       "valid_to": 1767211200
     },
@@ -1110,7 +1110,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 720,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1665489600,
       "valid_to": 1767182400
     },
@@ -1127,7 +1127,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "native",
       "timeframe_minutes": 1440,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1665446400,
       "valid_to": 1767139200
     },
@@ -1136,7 +1136,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from XBTUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from XBTUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "XBTUSD",
       "rows": 2145169,
@@ -1144,7 +1144,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 3,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381095180,
       "valid_to": 1767225420
     },
@@ -1153,7 +1153,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from XBTUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from XBTUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "XBTUSD",
       "rows": 53630,
@@ -1161,7 +1161,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 120,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381089600,
       "valid_to": 1767218400
     },
@@ -1170,7 +1170,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from XBTUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from XBTUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "XBTUSD",
       "rows": 17877,
@@ -1178,7 +1178,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 360,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1381082400,
       "valid_to": 1767204000
     },
@@ -1187,7 +1187,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from ETHUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from ETHUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "ETHUSD",
       "rows": 1823719,
@@ -1195,7 +1195,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 3,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438956180,
       "valid_to": 1767225420
     },
@@ -1204,7 +1204,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from ETHUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from ETHUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "ETHUSD",
       "rows": 45593,
@@ -1212,7 +1212,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 120,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438956000,
       "valid_to": 1767218400
     },
@@ -1221,7 +1221,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from ETHUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from ETHUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "ETHUSD",
       "rows": 15198,
@@ -1229,7 +1229,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 360,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1438948800,
       "valid_to": 1767204000
     },
@@ -1238,7 +1238,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from XRPUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from XRPUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "XRPUSD",
       "rows": 1511685,
@@ -1246,7 +1246,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 3,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495122300,
       "valid_to": 1767225420
     },
@@ -1255,7 +1255,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from XRPUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from XRPUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "XRPUSD",
       "rows": 37793,
@@ -1263,7 +1263,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 120,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495116000,
       "valid_to": 1767218400
     },
@@ -1272,7 +1272,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from XRPUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from XRPUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "XRPUSD",
       "rows": 12598,
@@ -1280,7 +1280,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 360,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1495108800,
       "valid_to": 1767204000
     },
@@ -1289,7 +1289,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from SOLUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from SOLUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "SOLUSD",
       "rows": 796010,
@@ -1297,7 +1297,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 3,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623943800,
       "valid_to": 1767225420
     },
@@ -1306,7 +1306,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from SOLUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from SOLUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "SOLUSD",
       "rows": 19901,
@@ -1314,7 +1314,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 120,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623938400,
       "valid_to": 1767218400
     },
@@ -1323,7 +1323,7 @@
       "exchange": "kraken",
       "gaps": 0,
       "instrument": "spot",
-      "output_hash": "(materialize via kraken_resample kraken-resample-v1 from SOLUSD_1)",
+      "output_hash": "(materialize via kraken_resample kraken-resample-v2 from SOLUSD_1)",
       "output_hash_scope": "canonical_rows",
       "pair": "SOLUSD",
       "rows": 6634,
@@ -1331,7 +1331,7 @@
       "source_hash": "e6ab4a3d2fe3be99167607fa28f230a84a038ad3ea3348ef81dc4bffcabb758d",
       "timeframe_kind": "resampled",
       "timeframe_minutes": 360,
-      "transform_version": "kraken-resample-v1",
+      "transform_version": "kraken-resample-v2",
       "valid_from": 1623931200,
       "valid_to": 1767204000
     }

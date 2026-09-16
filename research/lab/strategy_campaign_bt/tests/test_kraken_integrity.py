@@ -135,6 +135,33 @@ def test_ohlcv_aggregation_rule():
     assert (b.open, b.high, b.low, b.close, b.volume, b.trades) == (10, 15, 8, 9, 15, 8)
 
 
+# R6a. input order must not affect open/close --------------------------------
+def test_resample_unsorted_input_same_output():
+    t0 = 1609459200
+    ordered = [kr.BaseBar(ts=t0 + 60 * i, open=100 + i, high=102 + i,
+                          low=99 + i, close=101 + i, volume=10, trades=1)
+               for i in range(5)]
+    shuffled = [ordered[3], ordered[0], ordered[4], ordered[1], ordered[2]]
+    out_ordered = kr.resample_bars(ordered, 5)
+    out_shuffled = kr.resample_bars(shuffled, 5)
+    assert out_shuffled == out_ordered
+    assert len(out_ordered) == 1
+    assert out_ordered[0].open == 100      # first by timestamp, not arrival
+    assert out_ordered[0].close == 105     # last by timestamp, not arrival
+
+
+# R6b. empty buckets are reported, never interpolated -------------------------
+def test_empty_buckets_reported_not_filled():
+    t0 = 1609459200
+    bars = [kr.BaseBar(ts=t0, open=1, high=1, low=1, close=1, volume=1, trades=1),
+            kr.BaseBar(ts=t0 + 2 * 300, open=2, high=2, low=2, close=2,
+                       volume=1, trades=1)]  # 5m grid, middle bucket missing
+    out = kr.resample_bars(bars, 5)
+    assert [b.open_ts for b in out] == [t0, t0 + 600]
+    assert kr.find_empty_buckets(bars, 5) == [t0 + 300]
+    assert kr.find_empty_buckets([], 5) == []
+
+
 # 6. UTC candle boundary ----------------------------------------------------
 def test_utc_boundary_flooring():
     # 00:01 and 00:14 belong to the 00:00 15m bucket; 00:15 opens the next.
