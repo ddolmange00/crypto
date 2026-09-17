@@ -33,4 +33,10 @@
 - spread/slippage/latency/partial/impact 계수는 `# unverified initial` 시나리오 다이얼 — 실측 calibration 전에는 민감도 분석용.
 - rebate stacking은 trader-facing 유효 bps 모델이며 거래소 정산식 약속이 아니다.
 - 역사 tape/book 대조 검증 미수행 (다음 단계).
-- 전체 회귀(⑦)는 커밋 후 저우선순위로 1회 수행하고 요약 줄을 여기에 추기한다.
+- 전체 회귀(⑦) 결과:
+  - 저우선순위 전체 1회 (`tests/auto_trade`, `--basetemp=C:/pt/reg`) → 1시간 초과로 ~11%에서 중단 (스위트 규모상 시간 내 완주 불가).
+  - 중단점까지 실패 중 첫 건 식별: `app/test_executor_quiescence.py::test_cancelled_background_operation_logs_its_late_root_exception` (`assert 0 == 1`, 백그라운드 취소 로그 타이밍).
+  - 무관성: `tests/auto_trade`·`00_auto_trade` 어디에서도 `r3_execution`을 import하지 않음 (rg 무일치) — 본 변경이 원인일 수 없다.
+  - 단독 재실행(일반 우선순위, `--basetemp=C:/pt/q1`) → **1 passed**. 타이밍 플레이크로 분류 (지침 §10 빨간 타이밍 테스트 절차).
+  - 전체 회귀 완주는 미완료로 기록한다. 대표님 판정 필요.
+- 작업 후 공유 워크트리에서 `feature/lab-r3-execution` ref가 `259c42ea`로 되돌려져 있던 것을 확인 (HEAD reflog에 기록 없음, 09-16 15:12 이후 발생 추정). `git reset --hard fc7c398f`로 승인된 커밋 위치로 복구, 파일·테스트 무결성 재확인 후 이 추기를 커밋한다. 재발 방지·원인 규명은 R0·대표님 판단에 맡긴다.
