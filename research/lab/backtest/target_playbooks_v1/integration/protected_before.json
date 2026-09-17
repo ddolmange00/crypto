@@ -1,0 +1,20 @@
+{
+  "research\\lab\\backtest\\target_playbooks_v1\\adapters.py": "c3ac446bff4d9b0a9bcac6d02f02f430db3bde4ebf4c4a8b89cb5500b8be5c97",
+  "research\\lab\\backtest\\target_playbooks_v1\\catalog.py": "5adacb2e908469d2190f7ccdf8c5900fe19b3e1d8549d2855e5e35058b737b43",
+  "research\\lab\\backtest\\target_playbooks_v1\\legacy_bridge.py": "59c0b97354d2f5d9d71971af72f79c3a8738a8ad722906c6661cbc6856f74eef",
+  "research\\lab\\backtest\\target_playbooks_v1\\management.py": "8f7dd5700cdbfcf99ac4a70ac16ac5448516c1980e9faf757ce115b94df4438c",
+  "research\\lab\\backtest\\target_playbooks_v1\\models.py": "fdac4b49bad3d91134634f12b1a49a84a0ed7e608c814dc73ec732f1c973777c",
+  "research\\lab\\backtest\\target_playbooks_v1\\price_events.py": "08b1919006fb7060bec7e0a1b49fe87e9482af05539ee9b02aa92a9fcc78746e",
+  "research\\lab\\backtest\\target_playbooks_v1\\risk.py": "23a7443adb44e1e734137fad39f37c96e262ed6116395e8d9c138aee8627d7ca",
+  "research\\lab\\backtest\\target_playbooks_v1\\run.py": "f60f3a16ceab6658dd97b072b3c80d98c7aa852c9ca120919d5fb44603cfae73",
+  "research\\lab\\backtest\\target_playbooks_v1\\scenarios.py": "ca730c08ee6362a74d10616ce551c95399cd454d8680e8ff51d23415a2bbb4cb",
+  "research\\lab\\backtest\\target_playbooks_v1\\simulator.py": "8a7c62b9f900e231fea6abd165369f659f2b3f40cfe6f7d9bf2ffe45c2d69ae2",
+  "research\\lab\\backtest\\target_playbooks_v1\\test_contracts.py": "f006ccdb3265782c2d38cb345e7c66615581c69ddc7b23e3c40c459a8288df4c",
+  "research\\lab\\backtest\\target_playbooks_v1\\verify.py": "4c640250e121f22f7869a9652e205782486a37894fccfebd6e7eb6525892aa0c",
+  "research\\lab\\backtest\\target_playbooks_v1\\__init__.py": "43b363b9c1c39a6e784142f8537a22bb517b13fc6f080861375e83bd69d64b16",
+  "AGENTS.md": "202d7808903d0daa849c50f0fd8a7772afc380cfde43175bbdb16d451d530daa",
+  "PLAN.md": "cd0ff1cdb5ec1b669b8d7fa0f097a3b29fc063cf91af7e5baa7e23d4c73004aa",
+  "STRATEGY.md": "aecadb88936422756b56cdf9342dd9e7aa9221035b6dd1592bafbc7ca648057c",
+  "research\\lab\\_coord\\approvals.json": "fbbcf50b9fe5886e62770954811ecdf5808516594fdf33f598b3d370e529a259",
+  "research\\lab\\_coord\\tasks.json": "6f1aad3a8690c34d3470851cddbbae090cccd161224794231d9174524741ba0f"
+}

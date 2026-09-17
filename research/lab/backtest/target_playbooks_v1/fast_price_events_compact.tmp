@@ -1,0 +1,32 @@
+    def _state_compact(self,b,d3,fast_hi,l,c,atr,fast,slow,lo,hi,eps,buf):
+        p=d3[-1]; sid=self.spec.id
+        if self.track is None:
+            starts={'PB01':fast>slow and c>slow,'PB02':hi-lo<=atr*self.cfg.compression_atr,
+                    'A':hi-lo<=atr*self.cfg.compression_atr,'PB03':l<lo and c<lo,
+                    'PB04':abs(fast-slow)<=atr*self.cfg.balance_atr,
+                    'PB05':fast<slow and p[3]<=hi and c>hi+eps,'B':p[3]>=lo and c<lo-eps,
+                    'E':slow-c>=atr*self.cfg.overheat_atr}
+            if not starts[sid]: return []
+            boundary=lo if sid in ('PB03','PB04','B') else hi
+            if sid=='E': boundary=fast_hi
+            self.track=dict(cursor=0,born=b.close_at,age=self.count,boundary=boundary,
+                            stop=min(lo,l)-buf,target=(lo+hi)/2 if sid=='PB04' else hi if sid in ('PB03','B') else None,
+                            pivot_low=l,resume=hi)
+        t=self.track
+        if self.count-t['age']>self.cfg.max_setup_bars or c<t['stop']:
+            e=self.make_event(b,'INVALIDATE'); self.track=None; return [e]
+        kind=self.spec.sequence[t['cursor']]; boundary=t['boundary']
+        conditions={'TREND':True,'COMPRESSION':True,'SWEEP':True,'BALANCE':True,'OUTSIDE_BREAK':True,'OVERHEAT':True,
+            'PULLBACK':c<p[3] and l>t['stop'],'LOW_CONFIRMED':d3[-2][2]<min(d3[-3][2],d3[-1][2],l),
+            'RESUME':c>t['resume']+eps,'BREAK':p[3]<=boundary and c>boundary+eps,'ACCEPT':c>boundary+eps,
+            'RETEST':l<=boundary+eps and c>boundary+eps,'FIRST_RETEST':l<=boundary+eps and c>boundary+eps,
+            'RECLAIM':c>boundary+eps,'LOCAL_CONFIRM':c>p[1]+eps,'EDGE_TOUCH':l<=boundary+buf and c>=t['stop'],
+            'OLD_BREAK':c>boundary+eps,'OPPOSITE_ACCEPT':c>boundary+eps,'BREAK_FAILED':c>boundary+eps,            'FAILED_RETEST':l<=boundary+eps and c>boundary+eps,'FIRST_BOUNCE':c<p[3] and c>boundary,
+            'BOUNCE_FAILED':c>p[1]+eps}
+        if kind=='FIRST_RETEST' and l<=boundary+eps and c<=boundary+eps:
+            e=self.make_event(b,'INVALIDATE'); self.track=None; return [e]
+        if not conditions[kind]: return []
+        if kind=='LOW_CONFIRMED': t['resume']=max(d3[-2][1],d3[-1][1])
+        e=self.make_event(b,kind); t['cursor']+=1
+        if t['cursor']==len(self.spec.sequence): self.track=None
+        return [e]
