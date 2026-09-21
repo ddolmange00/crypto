@@ -1407,6 +1407,588 @@ details.fold > summary { font-size: var(--t-sm); }
 :lang(ko) { word-break: keep-all; }
 .u8-fail code, .position-raw, pre.log, .u8-kin-value { word-break: normal; }
 
+
+/* ── 2026-09-22 관찰 정보밀도 정리 ──────────────────────────────────────────
+   데이터를 숨기지 않고 같은 종류를 같은 면에 배치한다.
+   모바일은 세로 적층 대신 가로 rack / 내부 스크롤을 쓴다. */
+.watch-audit-grid{
+  display:grid;
+  grid-template-columns:minmax(0,.78fr) minmax(0,1.22fr);
+  border-bottom:1px solid var(--sep);
+}
+.watch-audit-grid>.card{
+  margin:0;
+  border:0;
+  border-radius:0;
+  background:transparent;
+}
+.watch-audit-grid>.card+.card{border-left:1px solid var(--sep);}
+.watch-audit-card .dx-timeline{max-height:300px;}
+.watch-audit-card .dx-source-table{max-height:300px;}
+.watch-source-history{
+  border-radius:0!important;
+  border-left:0!important;
+  border-right:0!important;
+}
+.watch-live-stack .card,
+.watch-live-stack .watch-pulse{
+  border-radius:0!important;
+  border-left:0!important;
+  border-right:0!important;
+}
+.watch-live-stack .ladder{scrollbar-width:thin;}
+
+@media (max-width:56rem){
+  .dx-decision-grid{
+    display:flex!important;
+    gap:8px!important;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    scrollbar-width:none;
+    padding-bottom:2px;
+  }
+  .dx-decision-grid::-webkit-scrollbar{display:none;}
+  .dx-decision-grid>section{
+    flex:0 0 min(86vw,31rem);
+    scroll-snap-align:start;
+    min-height:10rem;
+  }
+
+  #bot-chart-lwc,#bot-chart{height:350px!important;}
+  .watch-chart-grid{display:block!important;}
+  .watch-chart-grid>*+*{border-left:0!important;}
+
+  .watch-live-stack{
+    display:grid!important;
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    align-items:start;
+    border-top:1px solid var(--sep);
+  }
+  #side-livepulse{grid-column:1;}
+  #side-deriv{grid-column:2;border-left:1px solid var(--sep);}
+  #side-orderbook{grid-column:1/-1;border-top:1px solid var(--sep);}
+  .watch-live-stack .watch-pulse,
+  .watch-live-stack .card{padding:.62rem .66rem!important;}
+  .watch-pulse-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
+  .watch-pulse-grid .pulse:nth-child(odd){border-right:1px solid var(--sep)!important;}
+  .watch-live-stack .ladder{
+    max-height:20rem;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+  }
+
+  #side-kinetics>.card{padding:.65rem!important;}
+  .u8-kin{
+    display:flex!important;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    gap:8px!important;
+    scrollbar-width:none;
+  }
+  .u8-kin::-webkit-scrollbar{display:none;}
+  .u8-kin-row{
+    flex:0 0 min(86vw,31rem);
+    scroll-snap-align:start;
+    display:block!important;
+    padding:.55rem .6rem!important;
+    border:1px solid var(--sep)!important;
+    background:var(--surface-3);
+  }
+  .u8-kin-grid{
+    grid-template-columns:repeat(3,minmax(7.4rem,1fr))!important;
+    margin-top:.45rem;
+    overflow-x:auto;
+  }
+
+  .watch-audit-grid{
+    display:flex!important;
+    gap:8px;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    scrollbar-width:none;
+    padding:.45rem 0;
+  }
+  .watch-audit-grid::-webkit-scrollbar{display:none;}
+  .watch-audit-grid>.card{
+    flex:0 0 min(88vw,32rem);
+    scroll-snap-align:start;
+    border:1px solid var(--sep)!important;
+    padding:.62rem!important;
+  }
+  .watch-audit-grid>.card+.card{border-left:1px solid var(--sep)!important;}
+  .watch-audit-card .dx-timeline,
+  .watch-audit-card .dx-source-table{max-height:18rem!important;}
+
+  .watch-source-history{padding:.65rem!important;}
+  .dx-source-grid{
+    display:flex!important;
+    gap:8px!important;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    scrollbar-width:none;
+  }
+  .dx-source-grid::-webkit-scrollbar{display:none;}
+  .dx-source-grid>section{
+    flex:0 0 min(84vw,30rem);
+    scroll-snap-align:start;
+    border-right:1px solid var(--sep);
+    padding-right:8px;
+  }
+  .dx-source-grid .brief-history-chart{max-height:150px!important;}
+
+  .watch-zone-split{
+    display:flex!important;
+    gap:8px;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    scrollbar-width:none;
+    padding:.45rem 0;
+  }
+  .watch-zone-split::-webkit-scrollbar{display:none;}
+  .watch-zone-split>.card{
+    flex:0 0 min(86vw,31rem);
+    scroll-snap-align:start;
+    border:1px solid var(--sep)!important;
+    border-radius:0!important;
+    padding:.62rem!important;
+  }
+  .watch-zone-split>*+*{
+    border-top:1px solid var(--sep)!important;
+    border-left:1px solid var(--sep)!important;
+  }
+
+  #watch-near{
+    max-height:22rem;
+    overflow:auto;
+    scrollbar-width:thin;
+  }
+}
+
+
+
+/* 2026-09-22 mobile chart chrome: keep every datum, stop metadata wrapping into half a screen */
+@media (max-width:56rem){
+  .watch-chart-column>.card>h3{
+    display:grid!important;
+    grid-template-columns:minmax(0,1fr)!important;
+    gap:5px!important;
+    align-items:start!important;
+    margin-bottom:5px!important;
+  }
+  .watch-chart-column>.card>h3>.note{
+    display:block!important;
+    width:100%;
+    overflow-x:auto;
+    white-space:nowrap;
+    scrollbar-width:none;
+    font-size:10px!important;
+    line-height:1.35!important;
+  }
+  .watch-chart-column>.card>h3>.note::-webkit-scrollbar{display:none;}
+  .watch-chart-column>.card>h3>.btnrow{
+    width:100%;
+    display:flex!important;
+    flex-wrap:nowrap!important;
+    gap:5px!important;
+    overflow-x:auto;
+    scrollbar-width:none;
+  }
+  .watch-chart-column>.card>h3>.btnrow::-webkit-scrollbar{display:none;}
+  .watch-chart-column>.card>h3>.btnrow .btn{
+    flex:0 0 auto;
+    min-height:34px!important;
+    padding:.38rem .65rem!important;
+    font-size:11px!important;
+  }
+  #chart-cutoff{
+    display:block!important;
+    width:100%;
+    max-height:1.55rem;
+    overflow-x:auto!important;
+    overflow-y:hidden!important;
+    white-space:nowrap!important;
+    scrollbar-width:none;
+    font-size:10px!important;
+    line-height:1.45!important;
+    margin-bottom:5px!important;
+  }
+  #chart-cutoff::-webkit-scrollbar{display:none;}
+  #chart-legend{
+    width:100%;
+    overflow:hidden;
+    margin-top:4px!important;
+  }
+  #chart-legend .u8-legend{
+    display:flex!important;
+    flex-wrap:nowrap!important;
+    gap:12px!important;
+    overflow-x:auto;
+    scrollbar-width:none;
+    padding:3px 0 1px;
+  }
+  #chart-legend .u8-legend::-webkit-scrollbar{display:none;}
+  #chart-legend .u8-lg{
+    flex:0 0 auto;
+    white-space:nowrap;
+    font-size:9.5px!important;
+  }
+  #chart-legend .u8-lg em{
+    display:inline!important;
+    white-space:nowrap;
+    font-size:9px!important;
+  }
+}
+
+
+
+/* 2026-09-22 desktop observe width usage — same data, fewer full-width vertical rows */
+@media (min-width:56.01rem){
+  #side-kinetics>.card{padding:.72rem .78rem!important;}
+  .u8-kin{
+    display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    column-gap:18px!important;
+    row-gap:0!important;
+  }
+  .u8-kin-row{
+    grid-template-columns:minmax(7rem,.9fr) minmax(0,1.55fr)!important;
+    gap:6px 10px!important;
+    padding:7px 0!important;
+  }
+  .u8-kin-grid{
+    grid-template-columns:repeat(3,minmax(5.2rem,1fr))!important;
+  }
+  .u8-kin-cell{padding:4px 5px!important;}
+  .u8-kin-cell .k{font-size:9px!important;}
+  .u8-kin-cell .v{font-size:10px!important;}
+
+  .watch-source-history .dx-source-grid{
+    display:grid!important;
+    grid-template-columns:repeat(auto-fit,minmax(13.5rem,1fr))!important;
+    gap:10px!important;
+  }
+  .watch-source-history .dx-source-grid>section{
+    min-width:0;
+    max-height:19rem;
+    overflow:auto;
+    scrollbar-width:thin;
+    padding-right:5px;
+  }
+  .watch-source-history .brief-history-chart{max-height:105px!important;}
+}
+
+
+
+/* stock-desk pattern port: horizontal decision rack + sticky dense data tables */
+@media (max-width:56rem){
+  .dx-decision-grid{flex-direction:row!important;align-items:stretch!important;}
+  .dx-decision-grid>section{
+    max-height:22rem;
+    overflow:auto;
+    scrollbar-width:thin;
+  }
+}
+.dx-source-table thead th,
+#watch-near thead th,
+#watch-near table tr:first-child th{
+  position:sticky;
+  top:0;
+  z-index:2;
+  background:var(--bg);
+}
+.watch-live-stack .ladder .lhead{
+  position:sticky;
+  top:0;
+  z-index:2;
+  background:var(--bg);
+}
+
+
+
+/* 2026-09-22 stock-desk patterns -> crypto auto operations */
+.trade-ops-summary{
+  display:grid;
+  grid-template-columns:minmax(0,1.35fr) minmax(260px,.65fr);
+  gap:16px;
+  margin-top:12px;
+  border-top:1px solid var(--sep);
+  border-bottom:1px solid var(--sep);
+}
+.ops-summary-section{min-width:0;padding:10px 0;}
+.ops-summary-section+.ops-summary-section{border-left:1px solid var(--sep);padding-left:16px;}
+.ops-summary-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:7px;}
+.ops-summary-head h3{font:650 13px/1.4 var(--sans);margin:0;}
+.ops-summary-head span{color:var(--tertiary);font:11px/1.4 var(--sans);text-align:right;}
+.tbl-wrap{overflow:auto;max-width:100%;scrollbar-width:thin;overscroll-behavior:contain;}
+.tbl-wrap thead th{position:sticky;top:0;z-index:2;background:var(--bg);}
+.ops-exit-table{max-height:250px;}
+.ops-exit-table table{min-width:620px;}
+.ops-exit-table th,.ops-exit-table td{padding:6px 7px!important;font-size:11px!important;white-space:nowrap;}
+.ops-costs{display:grid;}
+.ops-cost-row{
+  display:grid;
+  grid-template-columns:110px minmax(90px,1fr) 100px;
+  gap:8px;
+  align-items:center;
+  min-height:34px;
+  border-bottom:1px solid rgba(148,155,175,.08);
+  font-size:11px;
+}
+.ops-cost-row>span{color:var(--secondary);}
+.ops-cost-row>i{height:6px;background:var(--surface-2);position:relative;overflow:hidden;}
+.ops-cost-row>i>b{display:block;height:100%;min-width:2px;background:var(--secondary);}
+.ops-cost-row>i>b.r{background:var(--good);}
+.ops-cost-row>i>b.f{background:var(--rise);}
+.ops-cost-row>strong{text-align:right;font:600 11px/1.3 var(--mono);font-variant-numeric:tabular-nums;}
+.ops-cost-row>small{grid-column:2/-1;color:var(--tertiary);font-size:9px;margin-top:-5px;padding-bottom:3px;}
+
+#view-ops>.cols{
+  grid-template-columns:minmax(0,1.1fr) minmax(320px,.9fr)!important;
+  gap:12px!important;
+}
+#trade-left,#trade-right{
+  min-width:0;
+  border-top:1px solid var(--sep);
+  padding-top:8px;
+}
+#trade-left .position-slots{gap:0!important;border-top:1px solid var(--sep);}
+#trade-left .position-slot{
+  border:0!important;
+  border-bottom:1px solid var(--sep)!important;
+  padding:9px 8px!important;
+}
+#trade-left .position-slot.selected{background:var(--surface-2);}
+#trade-left .slot-facts{gap:4px 12px!important;}
+#trade-left .slot-facts dt{font-size:10px!important;}
+#trade-left .slot-facts dd{font-size:11px!important;}
+#trade-right .selected-position{padding:0!important;}
+#trade-right .position-detail-facts>div{padding:6px 0!important;}
+
+@media(max-width:56rem){
+  .trade-ops-summary{
+    display:flex;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    gap:10px;
+    scrollbar-width:none;
+    padding:8px 0;
+  }
+  .trade-ops-summary::-webkit-scrollbar{display:none;}
+  .ops-summary-section{
+    flex:0 0 min(88vw,32rem);
+    scroll-snap-align:start;
+    padding:7px 8px!important;
+    border:1px solid var(--sep)!important;
+  }
+  .ops-summary-section+.ops-summary-section{border-left:1px solid var(--sep)!important;}
+  .ops-exit-table{max-height:220px;}
+  .ops-cost-row{grid-template-columns:96px minmax(80px,1fr) 88px;min-height:32px;}
+  #view-ops>.cols{grid-template-columns:minmax(0,1fr)!important;gap:8px!important;}
+  #trade-left,#trade-right{padding-top:6px;}
+  #trade-right{border-top:1px solid var(--sep);}
+}
+
+
+
+/* 2026-09-22 auto decision map — stock strip grammar, no fake funnel ratio */
+.trade-flow-map{
+  margin:10px 0 12px;
+  border-top:1px solid var(--sep);
+  border-bottom:1px solid var(--sep);
+  padding:8px 0;
+}
+.trade-flow-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:5px;}
+.trade-flow-head h3{margin:0;font:650 12px/1.4 var(--sans);}
+.trade-flow-head span{color:var(--tertiary);font:10px/1.4 var(--sans);}
+.trade-flow-track{
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr));
+}
+.trade-flow-step{
+  position:relative;
+  min-width:0;
+  padding:7px 14px 7px 8px;
+  border-right:1px solid var(--sep);
+}
+.trade-flow-step:first-child{padding-left:0;}
+.trade-flow-step:last-child{border-right:0;}
+.trade-flow-step small{display:block;color:var(--tertiary);font:9px/1.25 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.trade-flow-step b{display:block;margin-top:3px;font:650 16px/1.2 var(--mono);font-variant-numeric:tabular-nums;}
+.trade-flow-step em{display:block;margin-top:2px;color:var(--tertiary);font:normal 8.5px/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.trade-flow-notes{display:flex;gap:12px 20px;flex-wrap:wrap;padding-top:6px;border-top:1px solid rgba(148,155,175,.08);color:var(--secondary);font:9.5px/1.4 var(--sans);}
+.trade-flow-notes b{color:var(--label);font-weight:600;}
+
+@media(max-width:56rem){
+  .trade-flow-head span{font-size:9px;}
+  .trade-flow-track{
+    display:flex;
+    overflow-x:auto;
+    scroll-snap-type:x proximity;
+    scrollbar-width:none;
+  }
+  .trade-flow-track::-webkit-scrollbar{display:none;}
+  .trade-flow-step{
+    flex:0 0 105px;
+    scroll-snap-align:start;
+    padding:7px 10px;
+  }
+  .trade-flow-step:first-child{padding-left:2px;}
+  .trade-flow-step b{font-size:14px;}
+  .trade-flow-notes{
+    flex-wrap:nowrap;
+    overflow-x:auto;
+    white-space:nowrap;
+    scrollbar-width:none;
+  }
+  .trade-flow-notes::-webkit-scrollbar{display:none;}
+}
+
+
+
+/* 2026-09-22 stock tape pattern — summary numbers stay compact without hiding */
+@media(max-width:56rem){
+  #brief-account .strip,
+  #watch-strip,
+  #trade-pnl-strip,
+  #trade-strip{
+    display:flex!important;
+    grid-template-columns:none!important;
+    grid-auto-flow:unset!important;
+    overflow-x:auto!important;
+    scroll-snap-type:x proximity;
+    scrollbar-width:none;
+    overscroll-behavior-x:contain;
+  }
+  #brief-account .strip::-webkit-scrollbar,
+  #watch-strip::-webkit-scrollbar,
+  #trade-pnl-strip::-webkit-scrollbar,
+  #trade-strip::-webkit-scrollbar{display:none;}
+  #brief-account .strip .cell,
+  #watch-strip .cell,
+  #trade-pnl-strip .cell,
+  #trade-strip .cell{
+    flex:0 0 132px!important;
+    min-width:132px!important;
+    min-height:58px!important;
+    scroll-snap-align:start;
+    padding:8px 9px!important;
+    border-right:1px solid var(--sep);
+    border-bottom:0!important;
+  }
+  #brief-account .strip .cell .k,
+  #watch-strip .cell .k,
+  #trade-pnl-strip .cell .k,
+  #trade-strip .cell .k{font-size:9px!important;}
+  #brief-account .strip .cell .v,
+  #watch-strip .cell .v,
+  #trade-pnl-strip .cell .v,
+  #trade-strip .cell .v{font-size:12px!important;line-height:1.35!important;}
+  #brief-account .strip .cell .v.hero,
+  #watch-strip .cell .v.hero,
+  #trade-pnl-strip .cell .v.hero{font-size:14px!important;}
+}
+
+
+
+/* 2026-09-22 stock-desk patterns -> crypto home
+   summary strips, local table scroll, horizontal mobile racks, no nested cards. */
+.btc-quick-rack{
+  display:grid;
+  grid-template-columns:repeat(8,minmax(0,1fr));
+  border-top:1px solid var(--sep);
+  border-bottom:1px solid var(--sep);
+  margin:6px 0 8px;
+}
+.btc-quick{
+  min-width:0;
+  padding:7px 8px;
+  border-right:1px solid var(--sep);
+}
+.btc-quick:last-child{border-right:0;}
+.btc-quick small{display:block;color:var(--tertiary);font:9px/1.35 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.btc-quick b{display:block;margin-top:2px;font:650 13px/1.35 var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.btc-quick b span{font-size:10px;}
+.btc-quick em{display:block;margin-top:2px;color:var(--secondary);font:normal 8.5px/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.btc-structure-line{display:flex;align-items:baseline;gap:8px 12px;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--sep);font-size:10px;}
+.btc-structure-line b{font-size:11px;}
+.btc-structure-line span{color:var(--secondary);flex:1 1 220px;min-width:0;}
+.btc-structure-line em{color:var(--tertiary);font-style:normal;white-space:nowrap;}
+
+.brief-health-table{max-height:180px;overflow:auto;scrollbar-width:thin;border-top:1px solid var(--sep);margin-top:5px;}
+.brief-health-table table{width:100%;min-width:560px;}
+.brief-health-table thead th{position:sticky;top:0;z-index:2;background:var(--bg);}
+.brief-health-table th,.brief-health-table td{padding:5px 6px!important;font-size:10.5px!important;white-space:nowrap;}
+
+#brief-calendar > #cal-wrap > .card{margin:0;padding:12px 14px;border:0;border-top:1px solid var(--desk-border);border-radius:0;background:transparent;}
+
+@media(max-width:56rem){
+  .brief-panel .market-combined{
+    display:flex!important;
+    overflow-x:auto;
+    scroll-snap-type:x mandatory;
+    scrollbar-width:none;
+    border:0!important;
+    gap:8px;
+    background:transparent;
+  }
+  .brief-panel .market-combined::-webkit-scrollbar{display:none;}
+  .market-combined>section{
+    flex:0 0 min(90vw,33rem);
+    scroll-snap-align:start;
+    padding:10px!important;
+    border:1px solid var(--desk-border)!important;
+  }
+  .market-combined>section+section{border-left:1px solid var(--desk-border)!important;border-top:1px solid var(--desk-border)!important;}
+
+  .btc-quick-rack{
+    display:flex;
+    overflow-x:auto;
+    scroll-snap-type:x proximity;
+    scrollbar-width:none;
+    border-left:0;border-right:0;
+  }
+  .btc-quick-rack::-webkit-scrollbar{display:none;}
+  .btc-quick{
+    flex:0 0 116px;
+    scroll-snap-align:start;
+    border-top:0!important;
+    border-right:1px solid var(--sep)!important;
+    padding:6px 7px;
+  }
+  .btc-quick small{font-size:8px;}
+  .btc-quick b{font-size:11.5px;}
+  .btc-quick em{font-size:8px;}
+
+  #brief-account .strip{
+    display:flex!important;
+    grid-template-columns:none!important;
+    overflow-x:auto!important;
+    scroll-snap-type:x proximity;
+    scrollbar-width:none;
+    border-left:0;border-right:0;
+  }
+  #brief-account .strip::-webkit-scrollbar{display:none;}
+  #brief-account .strip .cell{
+    flex:0 0 126px;
+    scroll-snap-align:start;
+    min-height:58px;
+    padding:7px 8px!important;
+    border-right:1px solid var(--sep);
+    border-bottom:0!important;
+  }
+  #brief-account .strip .k{font-size:8.5px!important;}
+  #brief-account .strip .v{font-size:11.5px!important;}
+
+  .brief-health-table{max-height:150px;}
+  #brief-calendar > #cal-wrap > .card{padding:10px!important;}
+}
+
+
+
+/* empty position detail does not reserve half the operations canvas */
+#view-ops>.cols:has(#trade-right:empty){grid-template-columns:minmax(0,1fr)!important;}
+#trade-right:empty{display:none!important;border:0!important;padding:0!important;}
+
 </style>
 </head>
 <body>
@@ -1434,9 +2016,9 @@ details.fold > summary { font-size: var(--t-sm); }
     <div class="hub-main">
       <div class="status" id="hub-status"><span style="color:var(--tertiary)">상태 확인 중…</span></div>
       <div class="mark">Crypto<b>T</b>rader</div>
-      <div class="tag" id="hub-tag">관측부터 복기까지 한 원장 위에서 읽는 크립토 데스크. 공개 시장 데이터와 paper-shadow 체결만 다룹니다.</div>
+      <div class="tag" id="hub-tag">시장 · 관찰 · 자동매매 · 백테스트 · 연구 도구</div>
       <nav id="hub-nav" aria-label="크립토 데스크 목적지">
-        <button type="button" data-go="brief"><i>01</i><span class="tx"><b>브리핑</b><small>코어 심볼 · 매크로 · 인물 · 고래 · 흐름을 한 장으로 읽습니다.</small></span><em>→</em></button>
+        <button type="button" data-go="brief"><i>01</i><span class="tx"><b>홈</b><small>시장 · 코어 심볼 · 미국 지수 · 지표 · 뉴스 · 포지션 요약</small></span><em>→</em></button>
         <button type="button" data-go="watch"><i>02</i><span class="tx"><b>관찰</b><small>심볼별 구조·레벨·수급·파생 근거와 봇 시야를 확인합니다.</small></span><em>→</em></button>
         <button type="button" data-go="trade"><i>03</i><span class="tx"><b>자동매매</b><small>paper-shadow 포지션·시나리오·게이트·전략·성과를 관제합니다.</small></span><em>→</em></button>
         <button type="button" data-go="btest"><i>04</i><span class="tx"><b>백테스트</b><small>Replay Lab에서 전략 성적표와 파라미터 변주를 비교합니다.</small></span><em>→</em></button>
@@ -1457,7 +2039,7 @@ details.fold > summary { font-size: var(--t-sm); }
   <aside class="rail" id="desk-sidebar" aria-label="주 메뉴">
     <div class="brand">workspace<b>Crypto Desk</b></div>
     <nav id="rail-nav">
-      <button data-go="brief" class="on">브리핑 <span class="kb">1</span></button>
+      <button data-go="brief" class="on">홈 <span class="kb">1</span></button>
       <button data-go="watch">관찰 <span class="kb">2</span></button>
       <button data-go="trade">자동매매 <span class="kb">3</span></button>
       <button data-go="btest">백테스트 <span class="kb">4</span></button>
@@ -1472,7 +2054,7 @@ details.fold > summary { font-size: var(--t-sm); }
     <section class="screen on" id="pg-brief">
       <div class="toolbar">
         <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>브리핑</h1><p class="lede">시장 방향 → 크립토·미국 시장 → 보유 포지션 → 가까운 발표와 뉴스를 확인합니다.</p></div>
+        <div class="page-heading"><h1>홈</h1><p class="lede">시장 · 크립토 · 미국 지수 · 경제지표 · 뉴스 · 포지션 · 리스크 요약</p></div>
         <div class="meta" id="brief-meta"></div>
       </div>
       <div class="content page-surface surface-brief">
@@ -1527,12 +2109,14 @@ details.fold > summary { font-size: var(--t-sm); }
         <div class="surface-flow" aria-label="자동매매 관제 순서"><span><b>01</b> 실행 상태</span><span><b>02</b> 큐·포지션</span><span><b>03</b> 게이트·리스크</span><span><b>04</b> 전략·성과</span></div>
         <div id="view-ops">
           <div class="strip" id="trade-pnl-strip" aria-label="자동매매 손익 요약"></div>
+          <section class="trade-flow-map" id="trade-flow-map" aria-label="오늘 자동매매 의사결정 흐름"></section>
           <div class="cols">
             <div class="col" id="trade-left"><div class="u8-skeleton" aria-busy="true" aria-live="polite"><span class="u8-skeleton-label">포지션·큐 원장을 읽는 중</span><i class="h"></i><i class="w85"></i><i class="w70"></i><i class="w55"></i><i class="w70"></i><i class="w85"></i></div></div>
             <div class="col" id="trade-right" aria-label="선택 포지션 상세"></div>
           </div>
           <div class="strip" id="trade-strip"></div>
           <div id="trade-market" aria-label="시장관·노출 예산·호가 압력"></div>
+          <div class="trade-ops-summary" id="trade-ops-summary" aria-label="최근 청산과 실제 비용"></div>
         </div>
         <div id="view-strat" style="display:none">
           <div class="strip" id="roster-strip"></div>
@@ -1634,7 +2218,7 @@ details.fold > summary { font-size: var(--t-sm); }
 <script>
 const H = { 'Content-Type': 'application/json', 'X-Crypto-Desk': '1' };
 const $ = (id) => document.getElementById(id);
-let toastT = null, lastStatus = null, curPage = 'hub', pagePoll = null;
+let toastT = null, lastStatus = null, curPage = 'brief', pagePoll = null;
 let showTv = true, scenarioFilter = 'live', tradeTab = 'pos', perfPeriod = 'all', lastPerfSeries = null;
 let riskWindow = 'today';   // 06 판정 census 창: today(KST) | all(전기간 원장 누계)
 let tradeView = 'ops';   // 자동매매 3뷰: ops(운영) | strat(보유 전략) | perf(성과 — 구 성과 페이지 통합)
@@ -2063,8 +2647,9 @@ function routeFromHash() {
     return;
   }
   if (LOADERS[dest]) { go(dest, true); return; }
-  if (location.hash !== '#hub') history.replaceState(null, '', '#hub');
-  go('hub', true);
+  const homeHash = routeHashFor('brief');
+  if (location.hash !== homeHash) history.replaceState(null, '', homeHash);
+  go('brief', true);
 }
 if (window.addEventListener) window.addEventListener('hashchange', routeFromHash);
 function bindNav(root) {
@@ -2277,7 +2862,7 @@ async function boot() {
   // 관찰 탭으로 바로 들어오면 같은 Promise를 재사용해 오래된 저장본을 먼저 그리지 않는다.
   warmWatchAtBoot();
   bar.style.transform = 'scaleX(1.0)';
-  const wait = Math.max(0, 3000 - (Date.now() - started));   // 대표님: "천천히 감상" — 모션 완주 + 여운
+  const wait = Math.max(0, 850 - (Date.now() - started));
   setTimeout(() => {
     $('boot').classList.add('done');
     $('app').classList.add('on');
@@ -2711,6 +3296,7 @@ function loadBrief({reuse=false}={}) {
     });
   };
   const sources = [['brief','briefing','/api/briefing'],['markets','markets','/api/markets'],
+    ['btcCore','btc','/api/observe?symbol=BTCUSDT&tf=15m&sections=core'],
     // rows 만 받는다(이력은 선택 자산만 별도로) — 전량은 실측 85,281행 41.37 MB 였다.
     ['cohort','cohort','/api/hyperliquid/cohort?history_limit=0'],
     ['tradeNow','trade','/api/trade'],['perfNow','perf','/api/perf_series']];
@@ -2744,7 +3330,7 @@ function loadBrief({reuse=false}={}) {
 }
 function renderBriefSnapshot(snapshot,lens) {
   const sourceFailures = snapshot.sourceFailures;
-  let {brief=null,markets=null,cohort=null,tradeNow=null,perfNow=null} = snapshot;
+  let {brief=null,markets=null,btcCore=null,cohort=null,tradeNow=null,perfNow=null} = snapshot;
   let tradeFail = sourceFailures.trade || null, perfFail = sourceFailures.perf || null;
   if (!cohort) cohort = {reason:sourceFailures.cohort || '공개 지갑 응답 미수신'};
   const briefFailure = !brief || brief.available === false;
@@ -2812,6 +3398,25 @@ function renderBriefSnapshot(snapshot,lens) {
   const capLine = ['finnhub','fred','yahoo','deribit'].map(k =>
     `<span class="chip ${caps[k] === 'missing_credential' ? 'dim' : 'good'}">${k.toUpperCase()} ${capLabel[caps[k]] || MISSING_DISPLAY}</span>`
   ).join(' ');
+  const bc = btcCore || {}, bl=bc.live || {}, bs=(bc.live_structure || {}).read || {};
+  const bAxes=(bc.direction_panel || {}).axes || [];
+  const axis=(pattern)=>bAxes.find(x=>pattern.test(String(x.label||''))) || {};
+  const bSupport=bs.nearest_support, bResistance=bs.nearest_resistance;
+  const bBasis=(isNum(bl.mark)&&isNum(bl.index)&&Number(bl.index)!==0)?(Number(bl.mark)/Number(bl.index)-1)*10000:null;
+  const bDvol=axis(/DVOL/i), bTop=axis(/상위 트레이더/i), bFear=axis(/공포탐욕/i), bLiq=axis(/청산 캐스케이드/i), bIv=axis(/IV 스프레드/i);
+  const coreAge=(bc.live_structure || {}).age_s;
+  const btcQuick = bc && bc.symbol ? `<div class="btc-quick-rack" aria-label="BTC 핵심 관측">
+    <div class="btc-quick"><small>현재가 · 24h</small><b>${num(bl.last,1)} <span class="${Number(bl.change_pct)>=0?'r':'f'}">${pct(bl.change_pct)}</span></b><em>${isNum((bl.sources||[])[0]?.event_age_s)?num((bl.sources||[])[0].event_age_s,0)+'초 전':''}</em></div>
+    <div class="btc-quick"><small>최근 지지</small><b>${bSupport?num(bSupport.mid,1):MISSING_DISPLAY}</b><em>${bSupport&&isNum(bSupport.distance_pct)?pct(bSupport.distance_pct):''}</em></div>
+    <div class="btc-quick"><small>최근 저항</small><b>${bResistance?num(bResistance.mid,1):MISSING_DISPLAY}</b><em>${bResistance&&isNum(bResistance.distance_pct)?pct(bResistance.distance_pct):''}</em></div>
+    <div class="btc-quick"><small>Funding</small><b>${isNum(bl.funding_rate)?pct(Number(bl.funding_rate)*100,4):MISSING_DISPLAY}</b><em>${isNum(bl.open_interest)?'OI '+num(bl.open_interest,0):''}</em></div>
+    <div class="btc-quick"><small>Basis</small><b>${isNum(bBasis)?num(bBasis,1)+'bp':MISSING_DISPLAY}</b><em>${bTop.value?'Top L/S '+esc(bTop.value):''}</em></div>
+    <div class="btc-quick"><small>옵션 변동성</small><b>${esc(bDvol.value||MISSING_DISPLAY)}</b><em>${bIv.value?'10% OTM '+esc(bIv.value):''}</em></div>
+    <div class="btc-quick"><small>공포·탐욕</small><b>${esc(bFear.value||MISSING_DISPLAY)}</b><em>${esc(bFear.read||'')}</em></div>
+    <div class="btc-quick"><small>청산 감시</small><b>${esc(bLiq.value||MISSING_DISPLAY)}</b><em class="${bLiq.quality==='stale'?'warn':''}">${bLiq.quality==='stale'?'STALE · ':''}${esc(bLiq.read||'')}</em></div>
+  </div>
+  <div class="btc-structure-line"><b>${esc(bs.label||'BTC 구조')}</b><span>${esc(bs.evidence||'')}</span><em>${isNum(coreAge)?num(coreAge,1)+'초 전':''}</em></div>` : `<div class="line missing">BTC 핵심 관측 ${esc(sourceFailures.btc || '미수신')}</div>`;
+
   const idx = us.map(r0 =>
     `<div class="c"><div class="k">${r0.name}</div><div class="v">${num(r0.price)}<span class="d">${pct(r0.change_pct)}</span></div>` +
     (r0.futures ? `<div style="font-size:11px;color:var(--tertiary);margin-top:2px">선물 ${num(r0.futures.price)} ${pct(r0.futures.change_pct)}</div>` : '') +
@@ -2920,6 +3525,7 @@ function renderBriefSnapshot(snapshot,lens) {
   const usProblems = us.filter(row=>!row.source_time?.utc_iso || row.stale===true || !isNum(row.price)).map(row=>row.name || '미국 시세');
   const marketWarning = sourceFailures.markets || secFail.us_indices || (usProblems.length ? usProblems.join(' · ')+' 원천 시각·값 확인 필요' : !us.length ? '미국 시세 미수신' : '');
   const marketCard = `<div class="card market-combined"><section aria-label="크립토 시장"><h3>크립토 시장 <span class="note">${mvB.available ? esc(mvB.bias_kr) : '방향 미확인'}</span></h3>` +
+    btcQuick +
     `<div class="market-table-scroll"><table class="market-table"><thead><tr><th>심볼</th><th>가격</th><th>24h</th><th>대금</th><th>호가 매수/매도</th><th>상대강도</th></tr></thead><tbody>${tapeRows}</tbody></table></div>` +
     `<div class="fnote">${g ? 'BTC 도미 '+num(g.btc_dominance,1)+'% · 전체 시총 24h '+pct(g.total_mcap_change_24h)+' · ' : ''}호가 ±10bp · 대금 USD</div>` +
     `<div class="market-reading">${sect('크립토',dv.crypto)}${sect('BTC 구조',dv.btc)}</div></section>` +
@@ -2928,8 +3534,7 @@ function renderBriefSnapshot(snapshot,lens) {
     `<div class="market-reading">${sect('시장 해석',dv.market)}</div>` +
     `<details data-fold="brief-us-audit"><summary>원천·시각·결측 감사</summary><div class="note">조회 시각 ${timeAxisText(m.us_market_time)}</div>${usSourceAudits}<div class="fnote">수집 상태 ${capLine}</div></details></section></div>`;
   // 발표 일정을 항상 읽을 수 있도록 달력은 접기 없이 표시한다.
-  const calFold = `<div class="card t3"><h3>경제지표 달력 <span class="note">월 그리드 · 지표 해설</span></h3>` +
-    `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div></div>`;
+  const calFold = `<div id="cal-wrap">${renderMacroCalendar(m.calendar || [], m.calendar_guide || {})}</div>`;
   const publicSection = m.public_figures || {};
   const publicRows = attachRequestedBriefContent(publicSection.rows || []);
   const sourceHealth = (m.briefing_source_health || []);
@@ -2940,17 +3545,21 @@ function renderBriefSnapshot(snapshot,lens) {
   const newsCard = renderBriefCollection('news',attachRequestedBriefContent(m.news || []));
   const futureEvents = (m.calendar || []).filter(e => Number.isFinite(Date.parse(e.at_utc)) && Date.parse(e.at_utc) >= Date.now())
     .sort((a,b) => Date.parse(a.at_utc) - Date.parse(b.at_utc)).slice(0,3);
-  const upcomingCard = `<div class="card t1"><h3>다가오는 발표 <a class="chip" href="#brief:macro">매크로 상세 →</a></h3>` +
+  const urgentEvents = futureEvents.filter(e => e.d_days != null && e.d_days >= 0 && e.d_days <= 1).length;
+  const upcomingCard = `<div class="card t1"><h3>다가오는 발표 <span class="note">${urgentEvents ? 'D-0·D-1 '+urgentEvents+'건 · ' : ''}등록 일정</span> <a class="chip" href="#brief:macro">매크로 상세 →</a></h3>` +
     (futureEvents.length ? futureEvents.map(e => `<div class="brief-event"><div><b>${esc(e.label || e.kind || '등록 일정')}</b>` +
       `<time datetime="${esc(e.at_utc)}">${timeAxisText(e.time_axis)}</time></div>` +
       `<span class="due" data-event-at="${esc(e.at_utc)}">${briefCountdown(e.at_utc)}</span></div>`).join('') :
       `<div class="line missing">${Array.isArray(m.calendar) ? '앞으로 예정된 등록 일정이 없습니다.' : '일정 데이터 조회 실패 — 발표가 없다는 뜻은 아닙니다.'}</div>`) +
     `<div class="fnote">등록된 일정 기준 · 남은 시간은 발표 시각까지이며 가격 방향 예측이 아닙니다.</div>` +
     `<button class="btn mini" onclick="openBriefCalendar()">전체 달력 보기 ↓</button></div>`;
-  const healthCard = `<div class="card t2"><h3>읽기 전 확인 <span class="note">응답 갱신과 원천 시각을 구분합니다</span></h3>` +
+  const healthCard = `<div class="card t2"><h3>데이터 상태 <span class="note">갱신 · 원천 신선도 · 수집기 상태</span></h3>` +
     `<div class="brief-status-row"><b>포지션</b><span>${positionsFailure ? esc(positionsFailure) : '원장 조회 성공'}</span></div>` +
     `<div class="brief-status-row"><b>시장 응답</b><span>${mAsOf || MISSING_DISPLAY}</span><span class="sub">조립 시각 · 원천 신선도 아님</span></div>` +
     (briefFailure ? `<div class="line missing">${esc(brief.reason)}</div>` : '') +
+    (sourceHealth.length ? `<div class="brief-health-table"><table><thead><tr><th>원천</th><th>상태</th><th>행</th><th>마지막 성공</th></tr></thead><tbody>` +
+      sourceHealth.map(row => `<tr><td>${esc(row.source)}</td><td><span class="chip ${row.status === 'OK' && !row.stale ? 'good' : 'dim'}">${esc(row.stale ? 'STALE' : row.status)}</span></td><td>${countDisplay(row.row_count)}</td><td>${fmtDeskTime(row.last_success_at)}</td></tr>`).join('') + `</tbody></table></div>`
+      : `<div class="line" style="color:var(--secondary)">${sourceFailures.markets ? '원천 상태 ' + esc(sourceFailures.markets) : '수집기 상태 영수증이 아직 없습니다.'}</div>`) +
     `<div class="brief-reading-links"><a href="#trade:ops">포지션·게이트</a><a href="#trade:perf">성과 상세</a><a href="#brief:macro">발표 수치·반응</a></div></div>`;
   const item = (id, html, cls = '') => ({id,html,cls});
   if (lens === 'macro') {
@@ -2965,8 +3574,8 @@ function renderBriefSnapshot(snapshot,lens) {
       item('positions',seatCard,'wide'),
       item('account',`<div class="strip">${$('brief-strip').innerHTML}</div>`,'wide brief-account'),
       item('attention',conclusion),item('upcoming',upcomingCard),
-      item('news',newsCard,'wide'),item('whales',cohortCard,'wide'),item('catalysts',catalystCard),
-      item('calendar',calFold),item('health',healthCard),item('sources',sourceHealthCard),
+      item('news',newsCard,'wide'),item('whales',cohortCard,'wide'),
+      item('calendar',calFold),item('health',healthCard,'wide'),
     ]);
   }
   restoreFolds($('pg-brief'));
@@ -3442,7 +4051,7 @@ async function loadAnalysisHistoryDetail(id) {
       `<h4>청산 이후 복기</h4><p>${positionValue(j.retrospective?.verdict,j.retrospective?.reason || '복기 미수집')}</p>`+analysisRaw({original_entry:j.original_entry,retrospective:j.retrospective,sources:j.sources}));
   }catch(e){if(sequence===analysisExtraSequence&&analysisSelected.history===String(id))setIfChanged('analysis-selected',`<p class="why">${esc(e.message)}</p>`);}
 }
-let selectedPositionKey = null, tradePositionSnapshot = null, positionDetailSequence = 0;
+let selectedPositionKey = null, tradePositionSnapshot = null, tradeOverviewSnapshot = null, positionDetailSequence = 0;
 let positionJournal = {id:null,data:null,error:null,pending:false};
 const positionKey = (p,i) => String(p.position_id || `unidentified:${p.symbol}:${p.direction}:${p.entry_price}:${i}`);
 function positionValue(value, missing='기록 미확인') {
@@ -3463,11 +4072,15 @@ function renderTradePositions(j) {
   const rows = failed ? [] : (j.open_positions || []);
   const known = rows.filter(p=>isNum(p.unrealized_pnl_usdt)), perf=j.performance || {};
   const pnl = known.reduce((sum,p)=>sum+Number(p.unrealized_pnl_usdt),0);
-  setIfChanged('trade-pnl-strip',cell('오늘 순실현 · USDT / 초기 시드 %',fmtQuoteWithPct(perf.today_realized, perf.seed),true) +
+  const ov=tradeOverviewSnapshot || {}, acct=ov.account || {}, sum=ov.summary || {};
+  setIfChanged('trade-pnl-strip',
+    cell('현재 자본',isNum(acct.balance)?fmtQuote(acct.balance)+' USDT':fmtQuoteWithPct(perf.total_realized_net,perf.seed),true) +
+    cell('누적 수익률',isNum(acct.return_pct)?pct(acct.return_pct):'미확인') +
+    cell('오늘 순실현',isNum(acct.today_realized)?fmtQuote(acct.today_realized)+' USDT':fmtQuoteWithPct(perf.today_realized, perf.seed)) +
     cell(failed ? '현재 미실현 · 조회 실패' : `현재 미실현 · ${known.length === rows.length ? '합계' : '확인분 소계'}`,
       failed ? '미확인' : known.length ? fmtQuote(pnl)+' USDT' : rows.length ? '미확인' : '0 USDT') +
-    cell('누적 순실현 · USDT / 초기 시드 %',fmtQuoteWithPct(perf.total_realized_net,perf.seed)) +
-    cell('평가 범위',failed ? esc(j.positions_reason || '원장 조회 실패') : `${known.length}/${rows.length}건 확인 · 미실현은 수수료·펀딩 제외`));
+    cell('승률',isNum(sum.win_rate_real)?num(sum.win_rate_real,1)+'%':'미확인') +
+    cell('종결 / 열림',`${sum.real_closed ?? '미확인'} / ${failed ? '미확인' : rows.length}`));
   if (failed) {
     ++positionDetailSequence;positionJournal={id:null,data:null,error:null,pending:false};
     setIfChanged('trade-left',emptyState('포지션 조회 실패',esc(j.positions_reason || '원장 조회 실패'),'<button class="btn" type="button" onclick="loadTrade()">다시 조회</button>'));
@@ -3505,7 +4118,7 @@ function renderTradePositions(j) {
     /* 마지막 포지션이 닫힌 직후: 오른쪽 상세·진행 중 journal 요청도 같이 정리한다(astra A6 #9 —
        조기 반환이 아래의 정리를 건너뛰어 닫힌 포지션의 상세와 요청 세대가 남았다). */
     ++positionDetailSequence;positionJournal={id:null,data:null,error:null,pending:false};
-    setIfChanged('trade-right','<h3>진입 근거</h3><p class="sub">현재 보유 포지션이 없습니다. 포지션이 생기면 이곳에서 진입 이유와 시나리오를 확인합니다.</p>');
+    setIfChanged('trade-right','');
     return;
   }
   while(slots.length<Math.min(6,rows.length+1))slots.push(`<article class="position-slot vacant"><strong>${slots.length+1}번 자리</strong><p>미보유</p><span class="sub">진입 시 포지션이 표시됩니다.</span></article>`);
@@ -3520,7 +4133,7 @@ function renderTradePositions(j) {
   };
   if(focusedKey){const buttons=[...$('trade-left').querySelectorAll('[data-position-select]')];(buttons.find(b=>b.dataset.positionSelect===focusedKey)||buttons.find(b=>b.dataset.positionSelect===selectedPositionKey))?.focus({preventScroll:true});}
   const p=rows[keys.indexOf(selectedPositionKey)];
-  if(!p){++positionDetailSequence;positionJournal={id:null,data:null,error:null,pending:false};setIfChanged('trade-right','<h3>진입 근거</h3><p class="sub">현재 보유 포지션이 없습니다. 포지션이 생기면 이곳에서 진입 이유와 시나리오를 확인합니다.</p>');return;}
+  if(!p){++positionDetailSequence;positionJournal={id:null,data:null,error:null,pending:false};setIfChanged('trade-right','');return;}
   renderSelectedPosition(p);
   if(tradeView==='ops' && p.position_id) loadSelectedPosition(p);
 }
@@ -3632,6 +4245,53 @@ async function loadSelectedPosition(p) {
   if(tradeView==='ops' && tradePositionSnapshot?.positions_available!==false){const current=(tradePositionSnapshot.open_positions||[]).find(x=>String(x.position_id)===id);if(current)renderSelectedPosition(current);}
 }
 
+function renderTradeFlowMap(funnel) {
+  const host=$('trade-flow-map'); if(!host)return;
+  const t=funnel?.today || {}, watch=t.watch || {}, risk=t.risk || {}, fills=t.fills || {}, close=t.closures || {};
+  const defers=(watch.watch_defers || []).reduce((n,x)=>n+(Number(x.count)||0),0);
+  const holds=(watch.gate_holds || []).reduce((n,x)=>n+(Number(x.count)||0),0);
+  const topDefer=(watch.watch_defers || [])[0], topDeny=(risk.deny_reasons || [])[0];
+  const stages=[
+    ['관측 발화',t.opinion_firings,'03'],
+    ['시나리오',t.materializations ?? t.unique_scenarios,'04'],
+    ['Watch',defers,'05 · 보류 횟수'],
+    ['Risk',risk.evaluations ?? t.risk_evaluations,'06'],
+    ['승인 / 거절',`${risk.allowed ?? 0} / ${risk.denied ?? 0}`,'판정'],
+    ['체결',Number(fills.entries||0)+Number(fills.adds||0),'07 · ENTRY+ADD'],
+    ['종결',close.fully_closed_positions ?? fills.fully_closed_positions ?? 0,'포지션']
+  ];
+  host.innerHTML=`<div class="trade-flow-head"><h3>오늘 자동매매 흐름</h3><span>각 단계 단위가 달라 비율로 환산하지 않습니다</span></div>
+    <div class="trade-flow-track">${stages.map(([label,value,note],i)=>`<div class="trade-flow-step">
+      <small>${esc(label)}</small><b>${value==null?MISSING_DISPLAY:esc(String(value))}</b><em>${esc(note)}</em>
+    </div>`).join('')}</div>
+    <div class="trade-flow-notes">
+      <span>Watch 보류 <b>${defers}</b>${topDefer?` · ${esc(topDefer.label || topDefer.code)} ${num(topDefer.count,0)}`:''}</span>
+      <span>Gate hold <b>${holds}</b></span>
+      <span>주요 거절 <b>${topDeny?esc(topDeny.label || topDeny.code)+' '+num(topDeny.count,0):'없음'}</b></span>
+    </div>`;
+}
+function renderTradeOpsSummary(ov) {
+  const host=$('trade-ops-summary'); if(!host)return;
+  const exits=(ov?.recent_exits || []).slice(0,8), costs=ov?.costs || {};
+  const exitRows=exits.map(x=>`<tr><td>${esc((x.symbol||'').replace('USDT',''))}</td><td>${esc(x.side||'')}</td><td class="${Number(x.net_r)>=0?'r':'f'}">${isNum(x.net_r)?fmtR(x.net_r):MISSING_DISPLAY}</td><td>${verdictChip(x)}</td><td>${esc(x.reason||'')}</td><td class="sub">${esc(fmtDeskTime(x.closed_at,{timeOnly:true}))}</td></tr>`).join('');
+  const gross=Number(costs.realized_pnl_gross), fees=Number(costs.fees_paid), funding=Number(costs.funding_pnl), net=Number(costs.net_after_costs);
+  const vals=[gross,fees,funding,net].filter(Number.isFinite), max=Math.max(1,...vals.map(v=>Math.abs(v)));
+  const costRow=(label,value,tone,basis='')=>`<div class="ops-cost-row"><span>${esc(label)}</span><i><b class="${tone}" style="width:${Number.isFinite(value)?Math.max(2,Math.abs(value)/max*100):0}%"></b></i><strong class="${tone}">${Number.isFinite(value)?fmtQuote(value)+' USDT':MISSING_DISPLAY}</strong>${basis?`<small>${esc(basis)}</small>`:''}</div>`;
+  host.innerHTML=`
+    <section class="ops-summary-section">
+      <div class="ops-summary-head"><h3>최근 청산</h3><span>최근 ${exits.length}건 · 실제 원장</span></div>
+      <div class="tbl-wrap ops-exit-table">${exitRows?`<table><thead><tr><th>심볼</th><th>방향</th><th>net-R</th><th>복기</th><th>사유</th><th>시각</th></tr></thead><tbody>${exitRows}</tbody></table>`:'<p class="sub">최근 청산 기록 없음</p>'}</div>
+    </section>
+    <section class="ops-summary-section">
+      <div class="ops-summary-head"><h3>실제 비용</h3><span>${esc(costs.net_after_costs_basis||'실현손익·수수료·펀딩')}</span></div>
+      <div class="ops-costs">
+        ${costRow('Gross realized',gross,gross>=0?'r':'f')}
+        ${costRow('Fees',Number.isFinite(fees)?-Math.abs(fees):fees,'f')}
+        ${costRow('Funding',funding,funding>=0?'r':'f',isNum(costs.funding_settlements_n)?'정산 '+num(costs.funding_settlements_n,0)+'회':'')}
+        ${costRow('Net after costs',net,net>=0?'r':'f')}
+      </div>
+    </section>`;
+}
 let tradeLoadSequence = 0;
 async function loadTrade() {
   const sequence = ++tradeLoadSequence;
@@ -3645,12 +4305,15 @@ async function loadTrade() {
     if (sequence !== tradeLoadSequence) return;
     if (!r.ok || !j.available) { renderTradePositions({positions_available:false,positions_reason:j.reason || '자동매매 조회 실패'}); return; }
     let tradeCosts = { reason: '계정 원장(/api/overview) 조회 실패 — 비용 누계를 읽지 못했습니다.' };
+    tradeOverviewSnapshot = null;
     if (ro) {
       try {
         const ov = await ro.json();
+        tradeOverviewSnapshot = ov;
         tradeCosts = ov.costs || { reason: ov.reason || '계정 원장에 비용 블록이 없습니다.' };
       } catch (_) { /* 위 기본 사유 유지 */ }
     }
+    renderTradeOpsSummary(tradeOverviewSnapshot || {});
     if (sequence !== tradeLoadSequence) return;
     const kill = j.kill || {};
     // 래치 사유별 해제 경로(실코드 SSOT = infra/kill.py): manual:만 '매매 ON' 버튼으로 풀린다.
@@ -3683,6 +4346,7 @@ async function loadTrade() {
       (todayZero ? `<div class="cell"><span class="k">경보</span><span class="v sm"><span class="chip bad">오늘 산출 0</span></span></div>` : '');
 
     renderMarketBand(j);
+    renderTradeFlowMap(j.funnel || {});
     const positionFailure = j.positions_available === false ? j.positions_reason || '포지션 원장 조회 실패' : null;
     const positions = positionFailure ? [] : j.open_positions || [];
     const posRows = positions.map(p => {
@@ -5177,7 +5841,8 @@ function setWatchStale(since,reason='') {
 }
 function buildWatchSkeleton() {
   tvKey = '';
-  showTv = true;
+  const compactWatch = window.matchMedia('(max-width: 56rem)').matches;
+  showTv = false;  // 외부 검산 TV는 중복 차트라 필요할 때만 펼친다. 봇 관찰 차트는 항상 노출.
   // 2026-08-04 존 아키텍처(가독성 개편): ①판독 밴드 ②방향 데이터 = 풀폭 축 타일
   // 그리드(구 사이드 15행 적층 폐지) ③봇 시야 차트 풀폭 ④TV ⑤하단 2단(자리·레벨 | 수급·근거)
   $('watch-main').innerHTML = `
@@ -5206,7 +5871,7 @@ function buildWatchSkeleton() {
         <div style="font-size:11px;color:var(--tertiary);margin-top:6px" id="chart-legend"></div>
         <div style="font-size:11px;color:var(--warn);margin-top:4px" id="chart-fallback"></div>
       </div>
-      <details class="watch-fold" id="tv-card" open><summary>TradingView 차트 <span class="fold-note">외부 검산 차트 · Desk 레벨 데이터 원천 아님</span></summary>
+      <details class="watch-fold" id="tv-card" ${showTv ? 'open' : ''}><summary>TradingView 차트 <span class="fold-note">외부 검산 차트 · Desk 레벨 데이터 원천 아님</span></summary>
         <div class="u8-tv-shell" id="tv-shell" data-armed="off">
           <div id="tv-box"></div>
           <div class="u8-tv-shield"><button type="button" class="u8-shield-btn" id="tv-arm" aria-pressed="false" onclick="armTv()">차트 조작 켜기</button></div>
@@ -5219,9 +5884,11 @@ function buildWatchSkeleton() {
       </aside>
     </div>
     <div id="side-kinetics"></div>
-    <section class="card t2"><h3>근거 변화 이력 <span class="note">저장된 원인과 가시 시각</span></h3><div id="watch-decision-timeline"></div></section>
-    <section class="card t2"><h3>원천 데이터 <span class="note" id="watch-source-cutoff"></span></h3><div id="watch-source-table"></div></section>
-    <div class="card t2"><h3>원천별 변화 <span class="note">지표별 독립 단위</span><span class="grow btnrow" id="watch-source-range"></span></h3><div class="dx-source-grid" id="watch-source-charts"></div></div>
+    <div class="watch-audit-grid">
+      <section class="card t2 watch-audit-card"><h3>근거 변화 이력 <span class="note">저장된 원인과 가시 시각</span></h3><div id="watch-decision-timeline"></div></section>
+      <section class="card t2 watch-audit-card"><h3>원천 데이터 <span class="note" id="watch-source-cutoff"></span></h3><div id="watch-source-table"></div></section>
+    </div>
+    <div class="card t2 watch-source-history"><h3>원천별 변화 <span class="note">지표별 독립 단위</span><span class="grow btnrow" id="watch-source-range"></span></h3><div class="dx-source-grid" id="watch-source-charts"></div></div>
     <div class="watch-zone-split">
       <div class="card t2"><h3>구조 구간 <span class="note">1h+ 확정봉 · 밴드/합류/근거시각</span></h3><div id="lv-structural"></div></div>
       <div class="card t3"><h3>단기·참조 구간 <span class="note">15m 이하 + 24h/라운드 · 구조 승격 아님</span></h3><div id="lv-micro"></div></div>
@@ -5246,9 +5913,10 @@ function buildWatchSkeleton() {
 }
 const decisionNarrow=window.matchMedia('(max-width:650px)');
 function layoutDecisionPanels() {
-  const score=$('watch-evidence-scoreboard'),hypotheses=$('watch-hypotheses'),chart=document.querySelector('#watch-main .watch-chart-grid');
-  if(!score||!hypotheses||!chart)return;
-  if(decisionNarrow.matches)chart.after(score);else hypotheses.before(score);
+  const score=$('watch-evidence-scoreboard'),hypotheses=$('watch-hypotheses'),grid=document.querySelector('#watch-main .dx-decision-grid');
+  if(!score||!hypotheses||!grid)return;
+  // 저장 판단·근거·동시 시나리오는 같은 질문의 세 면이다. 폰에서도 분리해 아래로 내리지 않고 한 rack에 둔다.
+  if(score.parentElement!==grid) grid.insertBefore(score,hypotheses);
 }
 decisionNarrow.addEventListener('change',layoutDecisionPanels);
 const watchSummaryState = new Map();      // symbol -> { payload, fetchedAt, lastChecked }; DOM 복원용
