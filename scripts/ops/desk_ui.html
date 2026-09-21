@@ -737,6 +737,139 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
   #hub .hub-main { width: calc(100% - 1.5rem); padding-top: 2.3rem; }
 }
 
+
+/* DDOL 2026-09 UI polish — preserve the working desk, remove wasted chrome, normalize density */
+.surface-flow { display: none !important; }
+
+.toolbar {
+  padding: 1.05rem 1rem .55rem !important;
+  align-items: flex-start;
+}
+.toolbar h1 { font-size: 1.28rem !important; }
+.toolbar .lede {
+  margin-top: .25rem !important;
+  font-size: .78rem !important;
+  line-height: 1.5 !important;
+  color: var(--secondary);
+}
+.toolbar .meta { margin-top: .08rem !important; }
+
+.content {
+  max-width: none !important;
+  margin: 0 1rem 2.2rem !important;
+}
+.card, .card.t1, .card.t2, .card.t3 {
+  padding: .68rem .76rem !important;
+}
+.card h3 {
+  margin-bottom: .45rem !important;
+  font-size: .78rem !important;
+}
+.card h3 .note { font-size: .66rem !important; }
+.card .line { padding: .3rem 0 !important; }
+
+.strip {
+  margin: 0 !important;
+  padding: 0 !important;
+}
+.strip .cell {
+  min-height: 3.45rem !important;
+  padding: .5rem .7rem !important;
+}
+.strip .cell + .cell { padding-left: .7rem !important; }
+.strip .k { font-size: .65rem !important; }
+.strip .v, .strip .v.hero { font-size: .95rem !important; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+th {
+  padding: .36rem .46rem !important;
+  font-size: .66rem !important;
+  text-align: left;
+  white-space: nowrap;
+}
+td {
+  padding: .42rem .46rem !important;
+  font-size: .73rem !important;
+  vertical-align: top;
+}
+tbody tr + tr td { border-top: 1px solid rgba(148,155,175,.08); }
+
+.watch-command, .watch-chart-grid, .watch-zone-split,
+.cols, .cols.half, .cols.thirds, .duo, .cols.watch-bottom {
+  gap: 0 !important;
+}
+.watch-pulse { padding: .62rem .72rem !important; }
+.watch-glance .glance-axis { min-height: 4.65rem !important; padding: .38rem .46rem !important; }
+.watch-zone-map { padding: .54rem .65rem !important; }
+.watch-zone-list .zone { padding: .3rem .4rem !important; }
+
+.surface-trade #view-ops > .cols {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+}
+#trade-views, #perf-period {
+  min-height: 2.25rem;
+  align-items: center;
+}
+#trade-views button, #perf-period button {
+  font-size: .72rem !important;
+}
+
+@media (max-width: 56rem) {
+  .toolbar {
+    padding: .82rem .75rem .45rem !important;
+  }
+  .toolbar h1 { font-size: 1.15rem !important; }
+  .toolbar .lede {
+    font-size: .75rem !important;
+    line-height: 1.45 !important;
+  }
+  .content {
+    width: calc(100% - 1.5rem) !important;
+    margin: 0 .75rem 1.5rem !important;
+  }
+  .strip .cell {
+    flex-basis: 7.4rem !important;
+    min-height: 3.3rem !important;
+    padding: .46rem .58rem !important;
+  }
+  .strip .cell + .cell { padding-left: .58rem !important; }
+  .strip .v, .strip .v.hero { font-size: .9rem !important; }
+
+  .card, .card.t1, .card.t2, .card.t3 {
+    padding: .62rem .64rem !important;
+  }
+  .card h3 { font-size: .76rem !important; }
+  .card .line { font-size: .72rem !important; }
+
+  th { font-size: .64rem !important; }
+  td { font-size: .71rem !important; }
+
+  .watch-glance {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .watch-glance .glance-axis {
+    min-height: 4.25rem !important;
+  }
+  .watch-pulse-grid {
+    grid-template-columns: repeat(2, minmax(0,1fr)) !important;
+  }
+}
+
+@media (max-width: 36rem) {
+  .toolbar .lede { max-width: 34rem; }
+  .brief-lenses, .content > .tabs {
+    padding: .36rem .5rem !important;
+  }
+  .brief-lenses button, .tabs button {
+    padding: .3rem .55rem !important;
+    font-size: .69rem !important;
+  }
+}
+
 </style>
 </head>
 <body>
@@ -757,7 +890,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
   <!-- Atlas crypto desk index: 동일한 제품바와 5개 작업 목적지를 공유한다. -->
   <section id="hub">
     <header class="atlas-topbar">
-      <button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button>
+      <button type="button" class="atlas-wordmark" onclick="go('brief')">atlas <span>crypto desk</span></button>
       <span class="atlas-context">DESK</span>
       <div class="atlas-top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>PUBLIC READ · ORDER CAPABILITY 0</span></div>
     </header>
@@ -766,7 +899,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
       <div class="mark">Crypto<b>T</b>rader</div>
       <div class="tag" id="hub-tag">관측부터 복기까지 한 원장 위에서 읽는 크립토 데스크. 공개 시장 데이터와 paper-shadow 체결만 다룹니다.</div>
       <nav id="hub-nav" aria-label="크립토 데스크 목적지">
-        <button type="button" data-go="brief"><i>01</i><span class="tx"><b>브리핑</b><small>코어 6 · 매크로 · 인물 · 고래 · 흐름을 한 장으로 읽습니다.</small></span><em>→</em></button>
+        <button type="button" data-go="brief"><i>01</i><span class="tx"><b>홈</b><small>코어 6 · 매크로 · 인물 · 고래 · 흐름을 한 장으로 읽습니다.</small></span><em>→</em></button>
         <button type="button" data-go="watch"><i>02</i><span class="tx"><b>관찰</b><small>심볼별 구조·레벨·수급·파생 근거와 봇 시야를 확인합니다.</small></span><em>→</em></button>
         <button type="button" data-go="trade"><i>03</i><span class="tx"><b>자동매매</b><small>paper-shadow 포지션·시나리오·게이트·전략·성과를 관제합니다.</small></span><em>→</em></button>
         <button type="button" data-go="btest"><i>04</i><span class="tx"><b>백테스트</b><small>Replay Lab에서 전략 성적표와 파라미터 변주를 비교합니다.</small></span><em>→</em></button>
@@ -778,14 +911,14 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 
   <div id="shell">
   <header class="atlas-topbar">
-    <button type="button" class="atlas-wordmark" onclick="go('hub')">atlas <span>crypto desk</span></button>
+    <button type="button" class="atlas-wordmark" onclick="go('brief')">atlas <span>crypto desk</span></button>
     <span class="atlas-context">DESK</span>
     <div class="atlas-top-status" id="top-status"><span class="atlas-mode">PAPER-SHADOW</span><span>상태 확인 중…</span></div>
   </header>
   <aside class="rail" aria-label="주 메뉴">
     <div class="brand">workspace<b>Crypto Desk</b></div>
     <nav id="rail-nav">
-      <button data-go="brief" class="on">브리핑 <span class="kb">1</span></button>
+      <button data-go="brief" class="on">홈 <span class="kb">1</span></button>
       <button data-go="watch">관찰 <span class="kb">2</span></button>
       <button data-go="trade">자동매매 <span class="kb">3</span></button>
       <button data-go="btest">백테스트 <span class="kb">4</span></button>
@@ -799,8 +932,8 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 
     <section class="screen on" id="pg-brief">
       <div class="toolbar">
-        <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>브리핑</h1><p class="lede">코어 6의 밤과 하루를 한 문장과 스트립으로. AI는 관측을 옮길 뿐 방향을 만들지 않습니다.</p></div>
+        <button class="btn mini" type="button" onclick="go('brief')">←</button>
+        <div class="page-heading"><h1>홈</h1><p class="lede">시장 · 코어 심볼 · 지표 · 뉴스 · 포지션 · 리스크</p></div>
         <div class="meta" id="brief-meta"></div>
       </div>
       <div class="content page-surface surface-brief">
@@ -816,8 +949,8 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 
     <section class="screen" id="pg-watch">
       <div class="toolbar">
-        <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>관찰</h1><p class="lede">코어 6의 구조·수급·파생 근거를 봇이 실제로 읽는 도면 위에서 확인합니다.</p></div>
+        <button class="btn mini" type="button" onclick="go('brief')">←</button>
+        <div class="page-heading"><h1>관찰</h1><p class="lede">가격 · 구조 · 레벨 · 수급 · 파생 · 전략 상태</p></div>
         <div id="sym-tabs" class="btnrow" style="margin-left:8px"></div>
         <div class="meta" id="watch-meta"></div>
       </div>
@@ -832,8 +965,8 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 
     <section class="screen" id="pg-trade">
       <div class="toolbar">
-        <button class="btn mini" type="button" onclick="go('hub')">←</button>
-        <div class="page-heading"><h1>자동매매</h1><p class="lede">paper-shadow 실행 상태와 모든 진입·관리 게이트를 한 경로에서 관제합니다.</p></div>
+        <button class="btn mini" type="button" onclick="go('brief')">←</button>
+        <div class="page-heading"><h1>자동매매</h1><p class="lede">실행 상태 · 포지션 · 시나리오 · 게이트 · 전략 · 성과</p></div>
         <div class="meta">
           <button class="btn mini" id="autotrade-toggle" onclick="autotrade()">자동매매 —</button>
           <button class="btn mini" onclick="ctl('bot','restart','봇을 재시작합니까?')">재시작</button>
@@ -879,7 +1012,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
     </section>
 
     <section class="screen" id="pg-btest">
-      <div class="toolbar"><button class="btn mini" type="button" onclick="go('hub')">←</button><div class="page-heading"><h1>백테스트</h1><p class="lede">같은 시점의 증거로 전략을 재생하고 성적표·다이얼 변주를 나란히 비교합니다.</p></div><div class="meta" id="btest-meta">Replay Lab</div></div>
+      <div class="toolbar"><button class="btn mini" type="button" onclick="go('brief')">←</button><div class="page-heading"><h1>백테스트</h1><p class="lede">같은 시점의 증거로 전략을 재생하고 성적표·다이얼 변주를 나란히 비교합니다.</p></div><div class="meta" id="btest-meta">Replay Lab</div></div>
       <div class="content page-surface surface-btest">
         <div class="surface-flow" aria-label="백테스트 작업 순서"><span><b>01</b> 전략 입력</span><span><b>02</b> 번들 선택</span><span><b>03</b> 재생 실행</span><span><b>04</b> 변주·A/B 비교</span></div>
         <div class="strip" id="btest-strip"></div>
@@ -906,7 +1039,7 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 
     <section class="screen" id="pg-grow">
       <div class="toolbar">
-        <button class="btn mini" type="button" onclick="go('hub')">←</button>
+        <button class="btn mini" type="button" onclick="go('brief')">←</button>
         <div class="page-heading"><h1>자가발전</h1><p class="lede">원장에 남은 결과에서 문제·개선 다이얼·복기 근거를 분리해 검토합니다.</p></div>
         <div class="meta">규칙 기반 · 원장 인용 · 봇 매매 무영향 · 최종 판단 = 대표님</div>
       </div>
@@ -928,11 +1061,11 @@ textarea { border-radius: 2px; background: var(--surface-3); font-size: .76rem; 
 <script>
 const H = { 'Content-Type': 'application/json', 'X-Crypto-Desk': '1' };
 const $ = (id) => document.getElementById(id);
-let toastT = null, lastStatus = null, curPage = 'hub', pagePoll = null;
+let toastT = null, lastStatus = null, curPage = 'brief', pagePoll = null;
 let showTv = true, scenarioFilter = 'live', tradeTab = 'pos', perfPeriod = 'all', lastPerfSeries = null;
 let tradeView = 'ops';   // 자동매매 3뷰: ops(운영) | strat(보유 전략) | perf(성과 — 구 성과 페이지 통합)
 let curSym = 'BTCUSDT', curTf = '15m', tvLoaded = null, tvKey = '', lastWatch = null, watchTimer = null;
-const SYMS = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT','DOGEUSDT'];
+const SYMS = ['BTCUSDT','ETHUSDT','SOLUSDT','XRPUSDT','BNBUSDT'];
 // 활성 무기고 요구 시간축: M1(cascade), M3(L4), M5(BM3), M15/H1/H4.
 const TF_KR = { '1m': '1분', '3m': '3분', '5m': '5분', '15m': '15분', '1h': '1시간', '4h': '4시간' };
 const TF_MS = { '1m': 60000, '3m': 180000, '5m': 300000, '15m': 900000, '1h': 3600000, '4h': 14400000 };
@@ -1055,8 +1188,9 @@ function routeFromHash() {
     return;
   }
   if (LOADERS[dest]) { go(dest, true); return; }
-  if (location.hash !== '#hub') history.replaceState(null, '', '#hub');
-  go('hub', true);
+  const homeHash = routeHashFor('brief');
+  if (location.hash !== homeHash) history.replaceState(null, '', homeHash);
+  go('brief', true);
 }
 if (window.addEventListener) window.addEventListener('hashchange', routeFromHash);
 function bindNav(root) {
@@ -1197,7 +1331,7 @@ async function loadRoster() {
 document.addEventListener('keydown', (e) => {
   const tag = e.target && e.target.tagName;
   if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || e.target.isContentEditable || e.altKey || e.ctrlKey || e.metaKey) return;
-  if (e.key === 'Escape') { go('hub'); return; }
+  if (e.key === 'Escape') { go('brief'); return; }
   const map = { '1': 'brief', '2': 'watch', '3': 'trade', '4': 'btest', '5': 'grow' };
   if (map[e.key]) go(map[e.key]);
 });
@@ -1235,7 +1369,7 @@ async function boot() {
   // 관찰 탭으로 바로 들어오면 같은 Promise를 재사용해 오래된 저장본을 먼저 그리지 않는다.
   warmWatchAtBoot();
   bar.style.width = '100%';
-  const wait = Math.max(0, 3000 - (Date.now() - started));   // 대표님: "천천히 감상" — 모션 완주 + 여운
+  const wait = Math.max(0, 850 - (Date.now() - started));   // 대표님: "천천히 감상" — 모션 완주 + 여운
   setTimeout(() => {
     $('boot').classList.add('done');
     $('app').classList.add('on');
