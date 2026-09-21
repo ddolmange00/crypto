@@ -870,6 +870,85 @@ tbody tr + tr td { border-top: 1px solid rgba(148,155,175,.08); }
   }
 }
 
+
+/* DDOL auto-trade composition — primary evidence visible, operational bulk secondary */
+#trade-tab-body { overflow-x: auto; scrollbar-width: thin; }
+#trade-tab-body > table { min-width: 760px; }
+
+.trade-side-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  border-bottom: 1px solid var(--sep);
+}
+.trade-side-grid > .card {
+  min-width: 0;
+  height: 100%;
+  border-bottom: 0 !important;
+}
+.trade-side-grid > .card:nth-child(odd) {
+  border-right: 1px solid var(--sep) !important;
+}
+.trade-risk-card,
+.trade-journal-card {
+  grid-column: 1 / -1;
+  border-right: 0 !important;
+  border-top: 1px solid var(--sep) !important;
+}
+.trade-risk-card { grid-row: 1; }
+.trade-audit-card { grid-row: 2; }
+.trade-heart-card { grid-row: 2; }
+.trade-journal-card { grid-row: 3; }
+
+.trade-table-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.trade-table-scroll table { min-width: 540px; }
+
+.trade-secondary-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  border-bottom: 1px solid var(--sep);
+}
+.trade-secondary-grid > * + * { border-left: 1px solid var(--sep); }
+.trade-secondary { border-bottom: 0 !important; }
+.trade-secondary > summary {
+  min-height: 2.35rem !important;
+  padding: .5rem .72rem !important;
+}
+.trade-secondary .card { padding: .6rem .72rem !important; }
+.trade-secondary .log {
+  max-height: 15rem;
+  overflow: auto;
+  font-size: .65rem;
+  line-height: 1.5;
+}
+
+@media (max-width: 72rem) {
+  .trade-side-grid { grid-template-columns: minmax(0,1fr); }
+  .trade-side-grid > .card,
+  .trade-side-grid > .card:nth-child(odd),
+  .trade-risk-card,
+  .trade-journal-card {
+    grid-column: 1 !important;
+    grid-row: auto !important;
+    border-right: 0 !important;
+    border-top: 1px solid var(--sep) !important;
+  }
+  .trade-side-grid > .card:first-child { border-top: 0 !important; }
+}
+@media (max-width: 56rem) {
+  .trade-secondary-grid {
+    grid-template-columns: minmax(0,1fr);
+  }
+  .trade-secondary-grid > * + * {
+    border-left: 0;
+    border-top: 1px solid var(--sep);
+  }
+  #trade-tab-body > table { min-width: 680px; }
+}
+
 </style>
 </head>
 <body>
@@ -2035,23 +2114,26 @@ async function loadTrade() {
          ${rkRows ? `<table class="zb" style="margin-top:6px"><tr><th>시각</th><th>레인</th><th>판정</th><th>심볼</th><th>사유·사이징</th></tr>${rkRows}</table>` : ''}`
       : `<div class="line" style="color:var(--secondary)">${esc(rk.reason || '기록 없음')}</div>`;
     $('trade-right').innerHTML = `
-      <div class="card"><h3>재발 감사 <span class="note">${esc(rec.verdict || '')}</span></h3>
-        ${checks || `<div class="line">${esc(rec.verdict || '미확인')}</div>`}
-        ${rec.note ? `<div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(rec.note)}</div>` : ''}</div>
-      <div class="card t2"><h3>리스크 판정 <span class="note">06 사이징 인과 — 오늘 ${esc(rk.kst_day || '')} KST</span></h3>${rkPanel}</div>
-      <div class="card t2"><h3>관리 판정 저널 <span class="note">최근 10</span></h3>
-        ${decRows ? `<table><tr><th>시각</th><th>심볼</th><th>상황</th><th>액션</th><th>처리</th></tr>${decRows}</table>`
-                  : '<div class="line" style="color:var(--secondary)">기록 없음</div>'}</div>
-      <div class="card t3"><h3>레인 심장박동</h3>${sigRows || '<div class="line">기록 없음</div>'}</div>
-      <div class="card t2"><h3>학습 셀 졸업 승인 큐 <span class="note">${esc(j.calibration_note || '')}</span></h3>
-        <div id="grad-body"><div class="line" style="color:var(--secondary)">불러오는 중…</div></div></div>
-      <div class="card t2"><h3>실시간 로그</h3>
-        <div class="btnrow" style="margin-bottom:6px">
-          <button class="btn mini" type="button" onclick="loadLogs('')">전체</button>
-          <button class="btn mini" type="button" onclick="loadLogs('WARNING')">경고+</button>
-          <button class="btn mini" type="button" onclick="loadLogs('ERROR')">오류만</button>
-        </div>
-        <pre class="log" id="log-view">불러오는 중…</pre></div>`;
+      <div class="trade-side-grid">
+        <section class="card trade-risk-card"><h3>리스크 판정 <span class="note">오늘 ${esc(rk.kst_day || '')} KST</span></h3>${rkPanel}</section>
+        <section class="card trade-audit-card"><h3>재발 감사 <span class="note">${esc(rec.verdict || '')}</span></h3>
+          ${checks || `<div class="line">${esc(rec.verdict || '미확인')}</div>`}
+          ${rec.note ? `<div class="line" style="color:var(--tertiary);font-size:11.5px">${esc(rec.note)}</div>` : ''}</section>
+        <section class="card trade-heart-card"><h3>레인 심장박동</h3>${sigRows || '<div class="line">기록 없음</div>'}</section>
+        <section class="card trade-journal-card"><h3>관리 판정 저널 <span class="note">최근 10</span></h3>
+          <div class="trade-table-scroll">${decRows ? `<table><tr><th>시각</th><th>심볼</th><th>상황</th><th>액션</th><th>처리</th></tr>${decRows}</table>`
+                    : '<div class="line" style="color:var(--secondary)">기록 없음</div>'}</div></section>
+      </div>
+      <div class="trade-secondary-grid">
+        <details class="watch-fold trade-secondary"><summary>학습 셀 졸업 승인 큐 <span class="fold-note">${esc(j.calibration_note || '')}</span></summary>
+          <div class="card"><div id="grad-body"><div class="line" style="color:var(--secondary)">불러오는 중…</div></div></div></details>
+        <details class="watch-fold trade-secondary"><summary>실시간 로그 <span class="fold-note">운영 확인용</span></summary>
+          <div class="card"><div class="btnrow" style="margin-bottom:6px">
+            <button class="btn mini" type="button" onclick="loadLogs('')">전체</button>
+            <button class="btn mini" type="button" onclick="loadLogs('WARNING')">경고+</button>
+            <button class="btn mini" type="button" onclick="loadLogs('ERROR')">오류만</button>
+          </div><pre class="log" id="log-view">불러오는 중…</pre></div></details>
+      </div>`;
     loadLogs('');
     loadGraduation();
   } catch (e) { dataFail('trade-left', '자동매매', 'loadTrade'); }
