@@ -1989,6 +1989,37 @@ details.fold > summary { font-size: var(--t-sm); }
 #view-ops>.cols:has(#trade-right:empty){grid-template-columns:minmax(0,1fr)!important;}
 #trade-right:empty{display:none!important;border:0!important;padding:0!important;}
 
+
+
+/* calendar rows behave like stock watch rows: datum first, drilldown on click */
+.cal-grid .day .ev{
+  display:block;
+  width:100%;
+  appearance:none;
+  border:0;
+  text-align:left;
+  cursor:pointer;
+  font:inherit;
+}
+.cal-grid .day .ev:hover{filter:brightness(1.16);}
+.cal-grid .day .ev:focus-visible{outline:1px solid var(--label);outline-offset:1px;}
+.cal-history-btn{margin:6px 0 4px;}
+
+
+
+/* compact previous/today trade stats on Home */
+.brief-day-ribbon{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  border-block:1px solid var(--sep);
+  margin:5px 0 7px;
+}
+.brief-day-stat{min-width:0;padding:6px 8px;}
+.brief-day-stat+.brief-day-stat{border-left:1px solid var(--sep);}
+.brief-day-stat small{display:block;color:var(--tertiary);font:9px/1.3 var(--sans);}
+.brief-day-stat b{display:block;margin-top:2px;font:650 12px/1.35 var(--mono);font-variant-numeric:tabular-nums;}
+.brief-day-stat em{display:block;margin-top:2px;color:var(--secondary);font:normal 8.5px/1.3 var(--sans);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
 </style>
 </head>
 <body>
@@ -3152,6 +3183,10 @@ function setBriefLens(lens) {
   if (location.hash !== targetHash) { location.hash = targetHash; return; }
   loadBrief({reuse:true});
 }
+function openMacroFromCalendar(kind) {
+  macroSelected = String(kind || 'CPI').toUpperCase();
+  setBriefLens('macro');
+}
 function renderBriefLenses() {
   const tabs = [['today','오늘'],['macro','지표 해석'],['people','인물 레이더'],['whales','고래']];
   return tabs.map(([id,label]) => `<button type="button" role="tab" aria-selected="${briefLens === id}" class="${briefLens === id ? 'on' : ''}" onclick="setBriefLens('${id}')">${label}</button>`).join('');
@@ -3194,7 +3229,8 @@ function renderMacroCalendar(events, guide) {
     const evHtml = evs.slice(0, 2).map(e => {
       const soon = (e.d_days != null && e.d_days <= 2);
       const short = (e.label || '').replace('미국 ', '').slice(0, 10);
-      return `<span class="ev${soon ? ' soon' : ''}" title="${esc(e.label || '')}">${esc(short)}</span>`;
+      const kind = encodeURIComponent(String(e.kind || ''));
+      return `<button type="button" class="ev${soon ? ' soon' : ''}" title="${esc(e.label || '')} · 과거 흐름 보기" onclick="openMacroFromCalendar(decodeURIComponent('${kind}'))">${esc(short)}</button>`;
     }).join('');
     cells += `<div class="day${out ? ' out' : ''}${isToday ? ' today' : ''}"><div class="n">${dayNum}</div>${evHtml}</div>`;
   }
@@ -3220,7 +3256,8 @@ function renderMacroCalendar(events, guide) {
       <div class="line"><span style="color:var(--tertiary)">무엇</span> — ${esc(g.what)}</div>
       <div class="line"><span style="color:var(--good)">호재</span> — ${esc(g.good)}</div>
       <div class="line"><span style="color:var(--rise)">악재</span> — ${esc(g.bad)}</div>
-      <div class="line" style="color:var(--tertiary);font-size:11px">${esc(g.note)}</div>${observed}${mismatch}`
+      <div class="line" style="color:var(--tertiary);font-size:11px">${esc(g.note)}</div>${observed}${mismatch}` +
+      `<button class="btn mini cal-history-btn" type="button" onclick="openMacroFromCalendar(decodeURIComponent('${encodeURIComponent(String(c.kind || ''))}'))">과거 흐름·발표값 보기 →</button>`
       : '<div class="line" style="color:var(--secondary)">해설 없음</div>';
     return `<details class="fold"><summary style="display:flex;justify-content:space-between;gap:8px;padding:6px 0;cursor:pointer">
         <span>${esc(c.label)} <span style="color:var(--tertiary);font-size:11px">▸ 설명</span></span>
@@ -3459,7 +3496,13 @@ function renderBriefSnapshot(snapshot,lens) {
   } else if (!isNum(brief.today_exit_count)) {
     why.push({ t: `오늘 채점 청산 ${MISSING_DISPLAY}`, go: '#trade:perf', label: '성과' });
   }
-  const conclusion = `<div class="card t2"><h3>봇 오늘 <span class="note">경보와 그 사유로 가는 길</span></h3>
+  const dailyPerf=(perfNow && perfNow.daily) || [];
+  const todayPerf=dailyPerf.length ? dailyPerf[dailyPerf.length-1] : null;
+  const prevPerf=dailyPerf.length > 1 ? dailyPerf[dailyPerf.length-2] : null;
+  const todayOps=(tradeNow && tradeNow.today) || {};
+  const dayStat=(label,row,extra='')=>`<div class="brief-day-stat"><small>${esc(label)}${row?.date ? ' · '+esc(row.date.slice(5)) : ''}</small><b class="${isNum(row?.pnl)&&Number(row.pnl)<0?'f':isNum(row?.pnl)&&Number(row.pnl)>0?'r':''}">${isNum(row?.pnl)?fmtQuote(row.pnl)+' USDT':MISSING_DISPLAY}</b>${extra?`<em>${extra}</em>`:''}</div>`;
+  const dayRibbon=`<div class="brief-day-ribbon">${dayStat('전일',prevPerf)}${dayStat('오늘',todayPerf,`gate ${todayOps.gate_decisions ?? MISSING_DISPLAY} · fill ${todayOps.fills ?? MISSING_DISPLAY} · manage ${todayOps.manage_decisions ?? MISSING_DISPLAY}`)}</div>`;
+  const conclusion = `<div class="card t2"><h3>봇 오늘 <span class="note">전일·오늘 · 경보 · 사유</span></h3>${dayRibbon}
     ${why.length ? why.map(w => `<div class="line">${esc(w.t)} <a class="chip" href="${esc(w.go)}">${esc(w.label)} →</a></div>`).join('')
                  : '<div class="line" style="color:var(--secondary)">특이 경보 없음.</div>'}
     <div class="btnrow" style="margin-top:8px">
