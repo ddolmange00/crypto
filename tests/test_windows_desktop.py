@@ -548,6 +548,67 @@ def test_stale_observe_autostart_helper_cannot_probe_or_start_bot(monkeypatch, t
     assert "owner was superseded" in (tmp_path / "boot.log").read_text(encoding="utf-8")
 
 
+def _autostart_fixture(monkeypatch, tmp_path, *, autotrade_on: bool, status: dict):
+    from scripts.ops import crypto_desk
+
+    monkeypatch.setattr(crypto_desk, "_DESK_BOOT_LOG", tmp_path / "boot.log")
+    monkeypatch.setattr(crypto_desk, "_DESK_OWNER_FILE", tmp_path / "owner")
+    monkeypatch.setattr(crypto_desk, "_DESK_LIFECYCLE_LOCK", tmp_path / "lifecycle.lock")
+    flag = tmp_path / "autotrade_enabled"
+    if autotrade_on:
+        flag.write_text("on\n", encoding="utf-8")
+    monkeypatch.setattr(crypto_desk, "_AUTOTRADE_FLAG", flag)
+
+    class _Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr(
+        crypto_desk.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Resp(crypto_desk.json.dumps(status).encode("utf-8")),
+    )
+    ctl_calls = []
+    monkeypatch.setattr(crypto_desk, "_IS_WINDOWS", False)
+    monkeypatch.setattr(
+        crypto_desk.subprocess,
+        "run",
+        lambda cmd, **_kwargs: ctl_calls.append(list(cmd))
+        or subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr=""),
+    )
+    crypto_desk._claim_owner("window")
+    return crypto_desk, flag, ctl_calls
+
+
+def test_manual_stop_is_not_revived_by_kill_latch_autostart(monkeypatch, tmp_path, capsys):
+    # 2026-09-23 실사고: 토글 OFF(사람의 bot stop) + kill 래치 ON 에서 관측모드 자동기동이
+    # `bot start` 를 불러 토글을 ON 으로 덮어쓰고 봇을 되살렸다.
+    crypto_desk, flag, ctl_calls = _autostart_fixture(
+        monkeypatch, tmp_path, autotrade_on=False, status={"bot_alive": False, "kill_active": True}
+    )
+
+    crypto_desk._ensure_observe_mode_bot("window")
+
+    assert ctl_calls == []
+    assert not flag.exists()
+    assert "autotrade OFF (manual stop)" in capsys.readouterr().err
+
+
+def test_autotrade_on_autostart_uses_keepalive_not_start(monkeypatch, tmp_path):
+    crypto_desk, flag, ctl_calls = _autostart_fixture(
+        monkeypatch, tmp_path, autotrade_on=True, status={"bot_alive": False, "kill_active": False}
+    )
+
+    crypto_desk._ensure_observe_mode_bot("window")
+
+    assert len(ctl_calls) == 1
+    assert ctl_calls[0][-2:] == ["bot", "keepalive"]
+    assert "start" not in ctl_calls[0]
+
+
 def test_desk_readiness_uses_absolute_deadline_including_http_probe(monkeypatch):
     from scripts.ops import crypto_desk
 

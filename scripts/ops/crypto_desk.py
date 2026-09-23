@@ -2931,17 +2931,16 @@ def _teardown(owner_token: str | None = None) -> int:
 
 
 def _ensure_observe_mode_bot(owner_token: str | None = None) -> None:
-    """앱 기동 시 봇 상태를 자동매매 토글에 맞춘다 (대표님 계약 2026-08-10).
+    """앱 기동 시 봇 상태를 자동매매 토글에 맞춘다 (대표님 계약 2026-09-05, ``crypto_ctl`` 자동매매 의사).
 
-    토글이 봇 수명주기를 소유한다:
+    토글(= 사람의 기동·종료 의사)만이 자동 기동을 허락한다:
     * 봇이 이미 가동 중 → 불간섭(kill 상태 그대로 — 매매 중이면 매매 유지).
-    * 봇 미가동 + **자동매매 ON** → ``./ctl bot start``. 대표님이 켜둔 의사가 durable 하게 남아
-      있으므로, 재부팅·크래시 뒤 앱을 켜면 매매가 스스로 재개된다. 이것이 "ON 이면 앱을 꺼도
-      봇이 돈다"의 나머지 절반이다.
-    * 봇 미가동 + 자동매매 OFF + **kill 래치 활성** → 관측모드로만 기동(진입 차단·관측/시나리오 가동).
-      매매 의사 없이 데이터만 쌓는 기존 거동을 보존한다.
-    * 봇 미가동 + 자동매매 OFF + kill 없음/미확인 → 자동 기동 **안 함**(켜는 순간 매매 가능
-      상태이므로 대표님의 명시 조작만이 그것을 연다).
+    * 봇 미가동 + **자동매매 ON** → ``./ctl bot keepalive``. keepalive 는 실행 시점에 토글을 다시 읽고
+      ON 일 때만 기동하며 토글을 기록하지 않는다 — 판정과 기동 사이에 사람이 끈 의사를 덮어쓰지 않는다.
+    * 봇 미가동 + **자동매매 OFF** → 자동 기동 **안 함**. kill 래치가 켜져 있어도 같다 — 사람이
+      ``bot stop`` 으로 끈 봇은 사람이 다시 켤 때까지 꺼져 있다.
+      (2026-09-23 실사고: kill 래치를 이유로 한 '관측모드' 자동기동이 ``bot start`` 를 불러 토글을
+      ON 으로 덮어썼고, 수동 종료한 봇이 데스크 ``--ensure`` 때마다 되살아났다.)
     실패는 전부 조용히 무시하지 않고 stderr 1줄.
     """
     # Status and possible start are one lifecycle transition. Whichever side wins the lease is
@@ -2950,6 +2949,9 @@ def _ensure_observe_mode_bot(owner_token: str | None = None) -> None:
     with _lifecycle_lease():
         if not _owner_is_current(owner_token):
             _append_boot_log("observe-mode autostart skipped: desktop owner was superseded")
+            return
+        if not autotrade_enabled():
+            print("observe-mode autostart skipped: autotrade OFF (manual stop) — manual start only", file=sys.stderr)
             return
         try:
             with urllib.request.urlopen(
@@ -2961,28 +2963,24 @@ def _ensure_observe_mode_bot(owner_token: str | None = None) -> None:
             return
         if status.get("bot_alive") is True:
             return
-        if autotrade_enabled():
-            print("autotrade ON — restoring the bot the toggle owns", file=sys.stderr)
-        elif status.get("kill_active") is not True:
-            print("observe-mode autostart skipped: kill latch not active — manual start only", file=sys.stderr)
-            return
+        print("autotrade ON — restoring the bot the toggle owns", file=sys.stderr)
         try:
             if _IS_WINDOWS:
                 proc = _win_helpers().run_hidden(
-                    _ctl_cmd("bot", "start"),
+                    _ctl_cmd("bot", "keepalive"),
                     cwd=PROJECT_ROOT,
                     timeout=_OBSERVE_AUTOSTART_TIMEOUT_SECONDS,
                 )
             else:
                 proc = subprocess.run(
-                    _ctl_cmd("bot", "start"),
+                    _ctl_cmd("bot", "keepalive"),
                     cwd=str(PROJECT_ROOT),
                     capture_output=True,
                     text=True,
                     timeout=_OBSERVE_AUTOSTART_TIMEOUT_SECONDS,
                 )
             tail = (proc.stdout + proc.stderr).strip().splitlines()[-1:] or ["(no output)"]
-            print(f"observe-mode autostart: ctl bot start rc={proc.returncode} — {tail[0]}", file=sys.stderr)
+            print(f"observe-mode autostart: ctl bot keepalive rc={proc.returncode} — {tail[0]}", file=sys.stderr)
         except Exception as exc:
             print(f"observe-mode autostart failed: {exc}", file=sys.stderr)
 
