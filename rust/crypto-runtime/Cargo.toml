@@ -1,0 +1,24 @@
+[package]
+name = "crypto-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Single assembly point: live mode and replay mode share one kernel; dirty DAG, supervisor, decision hash (ARCHITECTURE.md §4·§5)."
+
+[dependencies]
+crypto-domain = { path = "../crypto-domain" }
+crypto-data = { path = "../crypto-data" }
+crypto-map = { path = "../crypto-map" }
+crypto-scenario = { path = "../crypto-scenario" }
+crypto-campaign = { path = "../crypto-campaign" }
+crypto-shadow = { path = "../crypto-shadow" }
+crypto-store = { path = "../crypto-store" }
+tokio = { version = "1.53.1", features = ["full"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+anyhow = "1.0.104"
+thiserror = "2.0.20"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

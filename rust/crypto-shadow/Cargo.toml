@@ -1,0 +1,15 @@
+[package]
+name = "crypto-shadow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Shadow-only execution: limit policy, queue model, 3-arm fills, protection state machine. Never a private endpoint (AGENTS.md §1·§2)."
+
+[dependencies]
+crypto-domain = { path = "../crypto-domain" }
+crypto-campaign = { path = "../crypto-campaign" }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.20"
+rand = "0.10.3"

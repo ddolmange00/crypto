@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crypto-domain",
+    "crypto-data",
+    "crypto-map",
+    "crypto-scenario",
+    "crypto-campaign",
+    "crypto-shadow",
+    "crypto-store",
+    "crypto-runtime",
+    "crypto-surface",
+    "crypto-py",
+]
+# crypto-py (PyO3 extension) needs a Python toolchain; build it explicitly with `cargo build -p crypto-py` / maturin.
+default-members = [
+    "crypto-domain",
+    "crypto-data",
+    "crypto-map",
+    "crypto-scenario",
+    "crypto-campaign",
+    "crypto-shadow",
+    "crypto-store",
+    "crypto-runtime",
+    "crypto-surface",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "UNLICENSED"
+repository = "local"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+debug = 1
+
+[profile.dev]
+opt-level = 0

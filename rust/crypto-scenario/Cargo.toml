@@ -1,0 +1,16 @@
+[package]
+name = "crypto-scenario"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Scenario book: active levels, room gate, paired cards, revisions, trigger grammar, recipe packages (STRATEGY §5)."
+
+[dependencies]
+crypto-domain = { path = "../crypto-domain" }
+crypto-map = { path = "../crypto-map" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.20"
+toml = "1.1.6"

@@ -1,0 +1,20 @@
+[package]
+name = "crypto-py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "PyO3 bindings so research code can call the map/scenario/campaign kernels (ARCHITECTURE.md §7)."
+
+[lib]
+name = "crypto_py"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+crypto-domain = { path = "../crypto-domain" }
+crypto-map = { path = "../crypto-map" }
+crypto-scenario = { path = "../crypto-scenario" }
+crypto-campaign = { path = "../crypto-campaign" }
+crypto-runtime = { path = "../crypto-runtime" }
+pyo3 = { version = "0.29.2", features = ["extension-module", "abi3-py312"] }
