@@ -13,7 +13,7 @@
   --ok:#34d1a4; --warn:#f5a524; --crit:#ff7a45; --live:#2ad4c4;
   --warn-soft:rgba(245,165,36,.14); --crit-soft:rgba(255,122,69,.16); --ok-soft:rgba(52,209,164,.14);
   --card-sb:#4cc9f0; --card-sx:#f472b6; --card-rb:#a3e635; --card-rf:#fdba74;
-  --heat:#ff7a45; --gex-pos:#34d1a4; --gex-neg:#ff5468;
+  --heat:#ff7a45; --liq1:#3a2f68; --liq2:#8a3f8f; --liq3:#ec6a3a; --liq4:#ffd84d; --gex-pos:#34d1a4; --gex-neg:#ff5468;
   --splash-bg:#070c17; --scrim:rgba(4,8,16,.62);
   --shadow:0 18px 48px rgba(0,0,0,.45);
   --f-sans:"IBM Plex Sans KR","Pretendard Variable",Pretendard,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;
@@ -30,7 +30,7 @@
   --ok:#0b8f6b; --warn:#a86300; --crit:#c2410c; --live:#0b8c82;
   --warn-soft:rgba(168,99,0,.12); --crit-soft:rgba(194,65,12,.12); --ok-soft:rgba(11,143,107,.12);
   --card-sb:#0a7fa6; --card-sx:#be2a78; --card-rb:#4f7d00; --card-rf:#b85f12;
-  --heat:#d9480f; --gex-pos:#0b8f6b; --gex-neg:#d1293f;
+  --heat:#d9480f; --liq1:#ece6fb; --liq2:#cfa6e0; --liq3:#f2894a; --liq4:#b8360a; --gex-pos:#0b8f6b; --gex-neg:#d1293f;
   --splash-bg:#0b1220; --scrim:rgba(20,28,44,.38); --shadow:0 18px 48px rgba(20,30,50,.18);
 }
 @media (prefers-color-scheme: light){
@@ -42,7 +42,7 @@
     --ok:#0b8f6b; --warn:#a86300; --crit:#c2410c; --live:#0b8c82;
     --warn-soft:rgba(168,99,0,.12); --crit-soft:rgba(194,65,12,.12); --ok-soft:rgba(11,143,107,.12);
     --card-sb:#0a7fa6; --card-sx:#be2a78; --card-rb:#4f7d00; --card-rf:#b85f12;
-    --heat:#d9480f; --gex-pos:#0b8f6b; --gex-neg:#d1293f;
+    --heat:#d9480f; --liq1:#ece6fb; --liq2:#cfa6e0; --liq3:#f2894a; --liq4:#b8360a; --gex-pos:#0b8f6b; --gex-neg:#d1293f;
     --splash-bg:#0b1220; --scrim:rgba(20,28,44,.38); --shadow:0 18px 48px rgba(20,30,50,.18);
   }
 }
@@ -54,7 +54,7 @@
   --ok:#34d1a4; --warn:#f5a524; --crit:#ff7a45; --live:#2ad4c4;
   --warn-soft:rgba(245,165,36,.14); --crit-soft:rgba(255,122,69,.16); --ok-soft:rgba(52,209,164,.14);
   --card-sb:#4cc9f0; --card-sx:#f472b6; --card-rb:#a3e635; --card-rf:#fdba74;
-  --heat:#ff7a45; --gex-pos:#34d1a4; --gex-neg:#ff5468;
+  --heat:#ff7a45; --liq1:#3a2f68; --liq2:#8a3f8f; --liq3:#ec6a3a; --liq4:#ffd84d; --gex-pos:#34d1a4; --gex-neg:#ff5468;
   --splash-bg:#070c17; --scrim:rgba(4,8,16,.62); --shadow:0 18px 48px rgba(0,0,0,.45);
 }
 [hidden]{display:none !important}
@@ -375,7 +375,10 @@ th:last-child,td:last-child{padding-right:0}
 .ol{border:0;padding:0}
 .ol .d{font-size:18px}
 .sample{margin-bottom:6px}
-.scr-head{margin-bottom:4px}
+.scr-head{margin-bottom:10px;align-items:center}
+.scr-head .tt{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
+.scr-head .sub{font-size:13px;color:var(--ink2);font-family:var(--f-mono)}
+.samplechip{align-self:center;font-family:var(--f-mono);font-size:10.5px;letter-spacing:.06em;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);border-radius:4px;padding:1px 6px;cursor:help}
 .tabs{margin:8px 0 0}
 /* 사이드바: 위쪽 토글 · 폭 전환 모션 · 라벨 페이드 */
 .side{overflow:hidden}
@@ -425,7 +428,7 @@ th:last-child,td:last-child{padding-right:0}
 .drawer.wide{width:min(760px,100%)}
 /* 파생 해석 */
 .der{display:flex;flex-direction:column}
-.der .r{display:grid;grid-template-columns:150px 140px minmax(0,1fr) auto;gap:14px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px}
+.der .r{display:grid;grid-template-columns:132px 110px minmax(0,1fr) auto;gap:14px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:12.5px}
 .der .r .v{font-family:var(--f-mono);font-size:13px}
 .der .r .why{color:var(--ink2)}
 .der .sum{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding-top:10px;font-size:12.5px}
@@ -624,8 +627,8 @@ function W(o){
 const chip = (t, cls = '', pop = '') => pop ? '<button class="chip ' + cls + '" data-pop="' + pop + '">' + esc(t) + '</button>' : '<span class="chip ' + cls + '">' + esc(t) + '</span>';
 const alChip = a => chip(a, 'al-' + a, 'align:' + a);
 const reasonChip = r => '<button class="chip code" data-pop="reason:' + r + '">' + r + '</button>';
-function head(id, title, q, tools = ''){
-  return '<div class="sample"><b>예시 데이터</b>화면 시안 r3 — 값은 현행 데스크 2026-09-23 19:14 KST 스냅샷과 예시 값입니다(plan §6). 지표 반응 통계·CNN 지수는 예시입니다.</div><div class="scr-head"><div><h1 id="scrTitle">' + esc(title) + '</h1><p class="q">' + esc(q) + '</p></div><div class="scr-tools">' + tools + '</div></div>';
+function head(id, title, sub, tools = ''){
+  return '<div class="scr-head"><div class="tt"><h1 id="scrTitle">' + esc(title) + '</h1>' + (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + '<span class="samplechip" title="화면 시안 r4 — 값은 현행 데스크 2026-09-23 19:14 KST 스냅샷과 예시 값(plan §6). 지표 반응 통계·CNN 지수·BTC 고래 값은 예시.">예시 데이터</span></div><div class="scr-tools">' + tools + '</div></div>';
 }
 
 function tbl(cols, rows, act){
@@ -699,18 +702,18 @@ function scr01(){
     const cls = [ev ? 'evd' : '', key === '9-23' ? 'today' : '', (m === 9 && d < 23) ? 'past' : ''].filter(Boolean).join(' ');
     cal += '<span' + (cls ? ' class="' + cls + '"' : '') + (ev ? ' data-ind="' + ev[1] + '"' : '') + '>' + (d === 1 ? '<b>' + m + '/1</b>' : d) + (ev ? '<em>' + ev[0] + '</em>' : '') + '</span>';
   }
-  cal += '</div><p style="margin:8px 0 0;font-size:11px;color:var(--ink3)">표식을 누르면 그 지표의 과거·예상·시장 분석이 열립니다.</p>';
-  const rel = '<div class="rel">' + ['pce', 'nfp', 'cpi', 'fomc'].map(k => { const d = IND[k]; return '<button data-ind="' + k + '"><span class="nm">' + d.name + '</span><span class="left">' + d.left + ' 후</span><span class="tm">' + d.next + '</span><span class="cf">예상 ' + d.cons.toFixed(d.dp) + d.unit + ' · 이전 ' + d.prev.toFixed(d.dp) + d.unit + '</span></button>'; }).join('') + '</div><p style="margin:8px 0 0;font-size:11px;color:var(--ink3)">발표 ±창 = EVENT_WINDOW 태그(STATE-05) · 누르면 상세</p>';
-  const whale = '<div class="stats"><div class="stat"><span class="l">순명목 USD</span><span class="v" style="font-size:16px">−218.8M</span></div><div class="stat"><span class="l">롱 / 숏</span><span class="v" style="font-size:16px">362.6M / 581.4M</span></div><div class="stat"><span class="l">롱 비중 · 지갑</span><span class="v" style="font-size:16px">38% · 22</span></div></div><div style="margin-top:8px">' + spark([-150,-162,-171,-168,-180,-190,-176,-160,-172,-205,-199,-210,-215,-219], 'var(--warn)', 400, 56) + '</div><p style="margin:6px 0 0;font-size:11px;color:var(--ink3)">공개 지갑(Hyperliquid) · 컨텍스트 — 매매 판단 입력 아님 · 요약 시계열만 보존</p>';
+  cal += '</div>';
+  const rel = '<div class="rel">' + ['pce', 'nfp', 'cpi', 'fomc'].map(k => { const d = IND[k]; return '<button data-ind="' + k + '"><span class="nm">' + d.name + '</span><span class="left">' + d.left + ' 후</span><span class="tm">' + d.next + '</span><span class="cf">예상 ' + d.cons.toFixed(d.dp) + d.unit + ' · 이전 ' + d.prev.toFixed(d.dp) + d.unit + '</span></button>'; }).join('') + '</div>';
+  const whale = '<div class="stats"><div class="stat"><span class="l">순명목 USD</span><span class="v up" style="font-size:16px">+371.2M</span></div><div class="stat"><span class="l">롱 / 숏</span><span class="v" style="font-size:16px">1,214.6M / 843.4M</span></div><div class="stat"><span class="l">롱 비중 · 지갑</span><span class="v" style="font-size:16px">59% · 31</span></div></div><div style="margin-top:8px">' + spark([298,305,312,309,322,330,318,326,341,352,347,360,366,371], 'var(--up)', 400, 56) + '</div><p style="margin:6px 0 0;font-size:11px;color:var(--ink3)">공개 지갑(Hyperliquid) BTC · 컨텍스트 — 매매 판단 입력 아님 · 요약 시계열만 보존 · 다른 심볼은 관찰 화면</p>';
   const src = tbl([{t:'원천'},{t:'상태'},{t:'마지막 성공'}], [['BLS', chip('ERROR','crit'), '09-23 17:31'], ['FAIRECONOMY(컨센서스)', chip('OK','ok'), '09-23 18:31'], ['FRED_HISTORY', chip('OK','ok'), '09-23 17:31'], ['FEDERAL_RESERVE_BOARD', chip('OK','ok'), '09-23 18:31'], ['alternative.me F&G', chip('OK','ok'), '09-23 09:00'], ['X_OFFICIAL', chip('STALE','warn'), '—']]);
-  return head('SCR-01', '지금 시장은 어떤가, 어디로 가나', '방향성·심리·미장·BTC 뉴스를 스크롤 없이 봅니다.') + '<div class="grid">' +
+  return head('SCR-01', '브리핑', 'BTC · 2026-09-23 (수)') + '<div class="grid">' +
     W({ t:'시장 요약·방향성 전망', c:8, r:4, src:'rm.interpretation.outlook · macro', chips:[chip('확률 아님', 'warn')], b:outlook }) +
     W({ t:'공포·탐욕 지수', c:4, r:4, src:'rm.interpretation.sentiment', b:fg }) +
     W({ t:'크립토 시장', c:7, r:3, src:'rm.assets[]', b:cryptoT }) +
     W({ t:'뉴스·해석', c:5, r:3, src:'rm.interpretation.news', chips:[chip('§19 enum')], b:news }) +
     W({ t:'경제지표 달력 · 9/20 ~ 10/31', c:6, r:3, src:'rm.interpretation.calendar', b:cal }) +
     W({ t:'다가오는 지표 발표', c:6, r:3, src:'rm.interpretation.calendar', b:rel }) +
-    W({ t:'고래·포지셔닝 · ETH', c:6, r:2, src:'rm.interpretation.positioning', b:whale }) +
+    W({ t:'고래·포지셔닝 · BTC', c:6, r:2, src:'rm.interpretation.positioning', b:whale }) +
     W({ t:'원천 상태', c:6, r:2, src:'rm.capability.sources', b:src }) + '</div>';
 }
 function openIndicator(k){
@@ -792,15 +795,22 @@ function cardChip(s, k, c){
   const col = c.st === 'TRIGGERED' ? 'var(--accent)' : c.st === 'ARMED' ? 'var(--live)' : 'var(--ink3)';
   return '<button class="cc k-' + k + (k === 'RB' || k === 'SX' ? ' brk' : '') + (c.rank === '부' ? ' sec' : '') + dim + '" data-drawer="card:' + s + ':' + k + '"><span class="top"><span class="k">SC-' + k + '</span>' + DIR[k] + ' <span style="color:var(--ink3);font-weight:500">' + KIND[k] + ' · ' + c.rank + '</span></span><span class="st" style="color:' + col + '">' + c.st + '</span><span class="cond">' + esc(c.cond) + '</span><span class="meta"><span>' + c.lvl + '</span><span>room ' + c.room.toFixed(2) + '</span>' + (c.ttl != null ? '<span>TTL ' + c.ttl + '</span>' : '') + (c.why ? '<span>' + c.why + '</span>' : '') + '</span></button>';
 }
-function liqMapSVG(W0 = 520, H = 240){
-  const cols = 36, pl = 4, pr = 108, top = 8, h = H - 26, y = p => top + (87800 - p) / 4000 * h;
-  const r = seeded(21); let s = '<svg viewBox="0 0 ' + W0 + ' ' + H + '" width="' + W0 + '" height="' + H + '" role="img" aria-label="추정 청산 맵">';
-  const cw = (W0 - pl - pr) / cols;
-  for (let c = 0; c < cols; c++) for (let p = 83800; p < 87800; p += 100){ const dist = Math.min(Math.abs(p - (87050 - c * 4)), Math.abs(p - (84950 + c * 3))); const v = Math.max(0, 1 - dist / 420) * (0.4 + r() * 0.6) * (0.5 + c / cols * 0.5); if (v > 0.06) s += '<rect x="' + (pl + c * cw) + '" y="' + y(p + 100) + '" width="' + (cw + .4) + '" height="' + (y(p) - y(p + 100) + .4) + '" fill="var(--heat)" fill-opacity="' + (v * 0.85).toFixed(2) + '"/>'; }
-  for (let p = 84000; p <= 87500; p += 500){ s += '<text x="' + (W0 - pr + 4) + '" y="' + (y(p) + 3) + '" font-size="9.5" fill="var(--ink3)" font-family="JetBrains Mono,monospace">' + fmt(p, 0) + '</text>'; }
-  const bx = W0 - 50; [[87000, 0.9, 'up'], [86900, 0.7, 'up'], [87200, 0.5, 'up'], [85000, 0.8, 'down'], [84900, 0.6, 'down'], [85200, 0.35, 'down']].forEach(([p, v, d]) => { s += '<rect x="' + bx + '" y="' + (y(p) - 5) + '" width="' + (v * 46) + '" height="9" rx="2" fill="var(--' + d + ')" fill-opacity=".75"/>'; });
-  s += '<text x="' + bx + '" y="' + (top + 10) + '" font-size="9" fill="var(--up)" font-family="JetBrains Mono,monospace">숏 청산 ↑</text><text x="' + bx + '" y="' + (H - 6) + '" font-size="9" fill="var(--down)" font-family="JetBrains Mono,monospace">롱 청산 ↓</text>';
-  const px = SYMS[0].px; s += '<line x1="' + pl + '" x2="' + (W0 - pr) + '" y1="' + y(px) + '" y2="' + y(px) + '" stroke="var(--accent)" stroke-dasharray="3 3"/><text x="' + (pl + 4) + '" y="' + (y(px) - 4) + '" font-size="9.5" fill="var(--accent)" font-family="JetBrains Mono,monospace">현재 ' + fmt(px, 0) + '</text><text x="' + pl + '" y="' + (H - 6) + '" font-size="9" fill="var(--ink3)" font-family="JetBrains Mono,monospace">← 72h · 시간</text>';
+const LIQ = [[87050, 46, 'S'], [87450, 22, 'S'], [86350, 17, 'S'], [85050, 38, 'L'], [84550, 15, 'L'], [85350, 11, 'L']];  // 예시 — 서버 rm.derivs.liq_map 격자가 대체
+const liqAt = q => LIQ.reduce((a, [c, m]) => a + m * Math.exp(-(((q - c) / 150) ** 2)), 0);
+const LIQ_TOP = [...LIQ].sort((a, b) => b[1] - a[1]).slice(0, 3);
+function liqMapSVG(W0 = 520, H = 260){
+  const cols = 36, pl = 4, pr = 150, top = 10, h = H - 34, lo = 83800, hi = 87800, y = q => top + (hi - q) / (hi - lo) * h;
+  const cw = (W0 - pl - pr) / cols, mx = liqAt(87050), r = seeded(21), lv = v => v >= .75 ? 4 : v >= .55 ? 3 : v >= .35 ? 2 : v >= .15 ? 1 : 0;
+  let s = '<svg viewBox="0 0 ' + W0 + ' ' + H + '" width="' + W0 + '" height="' + H + '" role="img" aria-label="추정 청산 맵 — 강도 4단계, 상위 3곳 표시">';
+  for (let c = 0; c < cols; c++) for (let q = lo; q < hi; q += 100){ const v = liqAt(q + 50) / mx * (0.5 + 0.5 * c / (cols - 1)) * (0.9 + r() * 0.2), k = lv(v); if (k) s += '<rect x="' + (pl + c * cw).toFixed(1) + '" y="' + y(q + 100).toFixed(1) + '" width="' + (cw + .5).toFixed(1) + '" height="' + (y(q) - y(q + 100) + .5).toFixed(1) + '" fill="var(--liq' + k + ')"/>'; }
+  const ax = W0 - pr + 6, bx = W0 - pr + 58, bw = pr - 62;
+  for (let q = 84000; q <= 87500; q += 500) s += '<text x="' + ax + '" y="' + (y(q) + 3) + '" font-size="10" fill="var(--ink3)" font-family="JetBrains Mono,monospace">' + fmt(q, 0) + '</text>';
+  for (let q = lo; q < hi; q += 100){ const m = liqAt(q + 50), k = lv(m / mx); if (k < 2) continue; const up = q + 50 > SYMS[0].px; s += '<rect x="' + bx + '" y="' + (y(q + 100) + .5).toFixed(1) + '" width="' + (m / mx * bw).toFixed(1) + '" height="' + (y(q) - y(q + 100) - 1).toFixed(1) + '" fill="var(--' + (up ? 'up' : 'down') + ')" fill-opacity="' + (k === 4 ? 1 : k === 3 ? .6 : .3) + '"/>'; }
+  const px = SYMS[0].px;
+  LIQ_TOP.forEach(([c, m, sd], i) => { const yy = y(c), d = (c - px) / px * 100, lab = (i + 1) + '위 ' + fmt(c, 0) + ' ' + (sd === 'S' ? '숏' : '롱') + ' ' + m + 'M ' + (d >= 0 ? '+' : '') + d.toFixed(1) + '%';
+    s += '<line x1="' + pl + '" x2="' + (W0 - 4) + '" y1="' + yy + '" y2="' + yy + '" stroke="var(--ink)" stroke-opacity=".55" stroke-dasharray="4 3"/><rect x="' + (pl + 6) + '" y="' + (yy - 9) + '" width="' + (lab.length * 7.2 + 10) + '" height="18" rx="4" fill="var(--bg)" fill-opacity=".86"/><text x="' + (pl + 11) + '" y="' + (yy + 4) + '" font-size="11" font-weight="600" fill="var(--ink)" font-family="JetBrains Mono,monospace">' + lab + '</text>'; });
+  s += '<line x1="' + pl + '" x2="' + (W0 - 4) + '" y1="' + y(px) + '" y2="' + y(px) + '" stroke="var(--accent)" stroke-width="1.5"/><text x="' + (W0 - pr - 4) + '" y="' + (y(px) - 5) + '" text-anchor="end" font-size="10.5" fill="var(--accent)" font-family="JetBrains Mono,monospace">현재 ' + fmt(px, 0) + '</text>';
+  const gy = H - 12; s += '<text x="' + pl + '" y="' + (gy + 8) + '" font-size="10" fill="var(--ink3)">← 72시간</text><text x="' + (pl + 70) + '" y="' + (gy + 8) + '" font-size="10" fill="var(--ink3)">약</text>' + [1, 2, 3, 4].map(k => '<rect x="' + (pl + 86 + (k - 1) * 20) + '" y="' + gy + '" width="18" height="10" rx="2" fill="var(--liq' + k + ')"/>').join('') + '<text x="' + (pl + 170) + '" y="' + (gy + 8) + '" font-size="10" fill="var(--ink3)">강</text><text x="' + (W0 - 4) + '" y="' + (gy + 8) + '" text-anchor="end" font-size="10" fill="var(--ink3)">가격대 합계</text>';
   return s + '</svg>';
 }
 function gexSVG(W0 = 520, H = 200){
@@ -820,7 +830,7 @@ function scr02(){
   const tools = '<div class="seg" role="group" aria-label="심볼">' + SYMS.map(x => '<button data-setsym="' + x.s + '" aria-pressed="' + (x.s === sym) + '">' + x.s + '</button>').join('') + '</div><div class="seg" role="group" aria-label="시나리오 TF"><button aria-pressed="true">sTF 1H</button><button aria-pressed="false">4H</button></div>';
   const strip = '<div class="strip" style="margin-bottom:14px">' + [['가격', '<span data-apx="' + a.s + '">' + fmt(a.px, a.dp) + '</span> <span class="' + (a.d24 >= 0 ? 'up' : 'down') + '" style="font-size:12px">' + (a.d24 >= 0 ? '+' : '') + a.d24.toFixed(2) + '%</span>'], ['24h 고/저', fmt(a.hi, a.dp) + ' / ' + fmt(a.lo, a.dp)], ['거래대금', a.vol], ['펀딩(8h)', '<span class="up">' + a.fund + '</span>'], ['OI', a.oi], ['basis', a.basis], ['추세 · 정렬', a.trend + ' ' + alChip(a.al)], ['가까운 레벨', sym === 'BTC' ? '1H 85,650 · 0.3×ATR' : '—']].map(x => '<div class="stat"><span class="l">' + x[0] + '</span><span class="v">' + x[1] + '</span></div>').join('') + '</div>';
   if (sym !== 'BTC') {
-    return head('SCR-02', sym + ' 관찰', '시안에는 BTC 차트·청산·옵션을 채웠습니다. 다른 심볼은 같은 모양으로 채워집니다.', tools) + strip + '<div class="grid">' + W({ t:'이 심볼의 시나리오 카드', c:12, r:2, src:'rm.cardbook.cards[' + sym + ']', b:'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">' + ['SB','SX','RB','RF'].map(k => cardChip(sym, k, CARDS[sym][k])).join('') + '</div>' }) + W({ t:'옵션', c:12, r:1, src:'rm.derivs.options', b: (sym === 'ETH' ? '<p style="margin:0;font-size:12.5px">ETH 옵션 — gamma flip 2,244 · max pain 2,700 · 벽 2,100 / 3,200 (Deribit, 703 계약·만기 11)</p>' : '<div style="display:flex;gap:8px;align-items:center">' + chip('UNSUPPORTED', 'warn') + '<span class="mono" style="font-size:12px">NO_OPTIONS_MARKET — ' + sym + ' 옵션 시장 없음</span></div>') }) + '</div>';
+    return head('SCR-02', '관찰', sym + ' · 시나리오 1H', tools) + strip + '<div class="grid">' + W({ t:'이 심볼의 시나리오 카드', c:12, r:2, src:'rm.cardbook.cards[' + sym + ']', b:'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px">' + ['SB','SX','RB','RF'].map(k => cardChip(sym, k, CARDS[sym][k])).join('') + '</div>' }) + W({ t:'옵션', c:12, r:1, src:'rm.derivs.options', b: (sym === 'ETH' ? '<p style="margin:0;font-size:12.5px">ETH 옵션 — gamma flip 2,244 · max pain 2,700 · 벽 2,100 / 3,200 (Deribit, 703 계약·만기 11)</p>' : '<div style="display:flex;gap:8px;align-items:center">' + chip('UNSUPPORTED', 'warn') + '<span class="mono" style="font-size:12px">NO_OPTIONS_MARKET — ' + sym + ' 옵션 시장 없음</span></div>') }) + '</div>';
   }
   const ctools = '<div class="chart-tools" id="ctools">' + [['zones','구역·레벨'],['events','LevelEvent'],['camp','캠페인 선'],['liq','청산 히트'],['opt','옵션 벽'],['trend','추세선']].map(t => '<button class="tg" data-ov="' + t[0] + '" aria-pressed="' + !chartOff.has(t[0]) + '">' + t[1] + '</button>').join('') + '</div>';
   const rtabs = '<div class="chart-tools" role="tablist">' + [['book','호가북'],['ladder','사다리'],['trades','체결']].map(t => '<button class="tg" role="tab" data-rtab="' + t[0] + '" aria-pressed="' + (rightTab === t[0]) + '" aria-selected="' + (rightTab === t[0]) + '">' + t[1] + '</button>').join('') + '</div>';
@@ -836,17 +846,17 @@ function scr02(){
     ['CVD 1h', '+2.1M', [2,4,3,1,-1,-3,-2,0,1,2], 'var(--accent)', '긍정', 'upc', '시장가 매수가 매도보다 많다 — 단기 수요 회복'],
     ['테이커 매수비율', '52%', [51,49,48,50,52,53,51,50,52,52], 'var(--warn)', '약한 긍정', 'upc', '50% 초과 — 공격적 매수 소폭 우위']
   ];
-  const series = '<div class="der">' + DER.map(x => '<div class="r"><span><span style="color:var(--ink2)">' + x[0] + '</span><br><span class="v">' + x[1] + '</span></span><span class="spk">' + spark(x[2], x[3], 140, 30) + '</span><span class="why">' + x[6] + '</span>' + chip(x[4], x[5]) + '</div>').join('') + '</div><div class="sum">' + chip('파생 종합 · 중립(약한 매수 우위)', 'fill') + '<span style="color:var(--ink2)">펀딩×OI 4사분면 = 보합(§18-2, 가설 등급). 맥락 지표이며 단독 매매 신호가 아닙니다. 판정은 롱 기준, 빨강 = 롱 우호.</span></div>';
-  const hist = tbl([{t:'시각'},{t:'사건'},{t:'내용'}], [['19:00','LevelEvent','1H 85,650 LEVEL_HELD(2차)'], ['17:12','카드','SC-SB TRIGGERED · SC-SX INVALIDATED(PAIR)'], ['13:17','원천 근거','4h_structure 근거 변경']], 'event');
-  return head('SCR-02', '이 심볼은 어디에 있고 무엇을 기다리나', 'BTC · 차트 옆 호가북·레벨 사다리(같은 가격축), 이 심볼의 카드·청산·옵션을 한 화면에서 봅니다.', tools) + strip + '<div class="grid">' +
+  const series = '<div class="der">' + DER.map(x => '<div class="r"><span><span style="color:var(--ink2)">' + x[0] + '</span><br><span class="v">' + x[1] + '</span></span><span class="spk">' + spark(x[2], x[3], 110, 30) + '</span><span class="why">' + x[6] + '</span>' + chip(x[4], x[5]) + '</div>').join('') + '</div><div class="sum">' + chip('파생 종합 · 중립(약한 매수 우위)', 'fill') + '<span style="color:var(--ink2)">펀딩×OI 4사분면 = 보합(§18-2, 가설 등급). 맥락 지표이며 단독 매매 신호가 아닙니다. 판정은 롱 기준, 빨강 = 롱 우호.</span></div>';
+  const hist = tbl([{t:'시각'},{t:'사건'},{t:'내용'}], [['19:00','LevelEvent','1H 85,650 LEVEL_HELD(2차)'], ['18:04','캠페인','CONFIRMATION 체결 0.050'], ['17:12','카드','SC-SB TRIGGERED · SC-SX INVALIDATED(PAIR)'], ['16:00','LevelEvent','4H 86,215 TOUCH'], ['13:17','원천 근거','4h_structure 근거 변경'], ['11:05','카드','SC-RF ARMED 4H 86,215~86,320']], 'event');
+  return head('SCR-02', '관찰', 'BTC · 시나리오 1H', tools) + strip + '<div class="grid">' +
     W({ t:'차트 · 1H 확정봉', c:8, r:6, src:'rm.map.bars · zones · events', chips:[ctools], b:'<div class="chartbox" id="chartbox" data-off="' + [...chartOff].join(' ') + '">' + chartSVG() + '</div>' }) +
     W({ t:'호가 ±10bp · 레벨 · 체결', c:4, r:6, src:'rm.derivs.book · rm.map.zones · 차트와 같은 가격축', chips:[rtabs], b:right }) +
     W({ t:'이 심볼의 시나리오 카드', c:8, r:4, src:'rm.cardbook.cards[BTC] · rm.whynot.rows[BTC]', b:cards }) +
     W({ t:'LSM 상태', c:4, r:4, src:'rm.map.lsm[]', b:lsm }) +
-    W({ t:'청산 맵 · 추정', c:6, r:3, src:'rm.derivs.liq_map', chips:[chip('D_ESTIMATED','warn')], b:'<div class="plot" id="liqbox" style="height:240px">' + liqMapSVG() + '</div><p style="margin:8px 0 0;font-size:11.5px;color:var(--ink2)">위 87,000 부근 숏 청산 밀집 · 아래 85,000 부근 롱 청산 밀집 — 가격이 끌려갈 수 있는 자석 후보(추정).</p>' }) +
+    W({ t:'청산 맵 · 추정', c:6, r:3, src:'rm.derivs.liq_map', chips:[chip('D_ESTIMATED','warn')], b:'<div class="plot" id="liqbox" style="height:260px">' + liqMapSVG() + '</div>' + tbl([{t:'끌림 순위'},{t:'가격'},{t:'쪽'},{t:'추정 규모',n:1},{t:'현재가 대비',n:1}], LIQ_TOP.map(([c, m, sd], i) => { const d = (c - SYMS[0].px) / SYMS[0].px * 100; return [(i + 1) + '위', fmt(c, 0), sd === 'S' ? '<span class="up">숏 청산 ↑</span>' : '<span class="down">롱 청산 ↓</span>', m + 'M', (d >= 0 ? '+' : '') + d.toFixed(2) + '%']; })) }) +
     W({ t:'옵션 · 행사가별 GEX (Deribit)', c:6, r:3, src:'rm.derivs.options · 850 계약 · 만기 11', chips:[chip('flip 71,155')], b:'<div class="plot" id="gexbox" style="height:200px">' + gexSVG() + '</div>' + iv }) +
-    W({ t:'파생 지표와 해석', c:12, r:3, src:'rm.derivs.series · 해석 = §18 결정식(LLM 아님)', b:series }) +
-    W({ t:'근거 이력', c:12, r:2, src:'rm.map.events · rm.cardbook.events', b:hist }) + '</div>';
+    W({ t:'파생 지표와 해석', c:7, r:3, src:'rm.derivs.series · 해석 = §18 결정식(LLM 아님)', b:series }) +
+    W({ t:'근거 이력', c:5, r:3, src:'rm.map.events · rm.cardbook.events', b:hist }) + '</div>';
 }
 
 /* ── SCR-03 자동매매 ── */
@@ -884,7 +894,7 @@ function scr03(){
       W({ t:'미체결 주문', c:12, r:2, src:'rm.orders.open', b:tbl([{t:'주문'},{t:'심볼'},{t:'측'},{t:'가격',n:1},{t:'상한 p*',n:1},{t:'수량',n:1},{t:'reduce-only'},{t:'시간 상자'}], [['O-7741','BTC','BUY','85,690.0','85,760.0','0.028','no','14:52'], ['O-7742','BTC','SELL','86,190.0','—','0.033','yes','T1 대기']], 'order') }) +
       W({ t:'체결', c:12, r:2, src:'rm.orders.fills', b:tbl([{t:'시각'},{t:'주문'},{t:'가격',n:1},{t:'수량',n:1},{t:'maker/taker'},{t:'수수료',n:1}], [['17:12:08','O-7739','85,712.5','0.033','maker','0.57'], ['18:04:40','O-7740','85,698.0','0.022','maker','0.38']], 'order') }) + '</div>';
   }
-  return head('SCR-03', '무엇을 들고 있고 무엇을 기다리나', '보유 포지션을 누르면 타임라인·사다리·논지가 한 팝업에 나옵니다.') + tabs + body;
+  return head('SCR-03', '자동매매', '보유 2 · 대기 카드 4 · KILL_ENTRIES') + tabs + body;
 }
 function campLadder(c){
   const dp = c.s === 'XRP' ? 4 : 1, lo = c.s === 'XRP' ? 1.54 : 85300, hi = c.s === 'XRP' ? 1.675 : 86400;
@@ -916,7 +926,7 @@ function openCampaign(id){
 
 /* ── SCR-04 ~ SCR-08 ── */
 function scr04(){
-  return head('SCR-04', '백테스트', '재생 run·귀속·dual-run 비교를 봅니다. 읽기 전용이며 실행은 CLI로만 합니다.', '<button class="chip" data-modal="replay">명령 안내</button>') + '<div class="grid">' +
+  return head('SCR-04', '백테스트', 'run 2 · 읽기 전용', '<button class="chip" data-modal="replay">명령 안내</button>') + '<div class="grid">' +
     W({ t:'재생 run 목록', c:6, r:3, src:'rm.replay.runs · 전체 20GB LRU', b:tbl([{t:'runkey'},{t:'DecisionHash'},{t:'상태'},{t:'크기',n:1}], [['rk-h1-btc-2021..2026','dh:0c9f…',chip('golden','ok'),'1.2 GB'], ['rk-fx-0918-a','dh:41aa…',chip('BURNED','warn'),'0.2 GB']], 'event') }) +
     W({ t:'run 요약', c:6, r:2, src:'rm.replay.summary', b:'<div class="stats">' + [['캠페인','37'],['순손익','+4.1 R'],['수수료','−1.3 R'],['maker','71%']].map(x => '<div class="stat"><span class="v" style="font-size:16px">' + x[1] + '</span><span class="l">' + x[0] + '</span></div>').join('') + '</div>' }) +
     W({ t:'귀속', c:6, r:1, src:'rm.replay.attribution', b:'<dl class="kvs"><dt>진입 위치</dt><dd>+2.9 R</dd><dt>관리</dt><dd>+2.7 R</dd><dt>비용</dt><dd>−1.5 R</dd></dl>' }) +
@@ -925,7 +935,7 @@ function scr04(){
 const CPS = [[10,'기준선 봉인·저장 계약·데이터 감축·자동 압축 보관·도구체인·holdout 잠금','I20 · I20-b · I20-c · I20-d · I20-f · I21-a',18],[20,'H1 레이크 + domain·수치·시간·봉 SSOT','I21 · I22 · I20-e',14],[30,'지도 생산자 + 이관 동결','I23 · I23-d · I30-a',12],[40,'레벨 상태기계·추세·rank','I24 · I25',12],[50,'카드북 + 트리거·레시피 + 조기 경제성','I26 · I27',14],[60,'미세구조 + 자본·리스크','I28 · I29',11],[70,'관리 문법·회계·절제 arm','I30',11],[80,'섀도우·재생·공개 ingest 기록기','I31 · I32 · I32-p · I34-a',13],[90,'검증 판정 기록 + 24/7 shadow 코어','I33 · R05 · R07-a · I33-p · I34-b',13],[100,'데스크·dual-run 진단·soak·인수','I35 · I36 · I37',12]];
 function scr05(){
   const ticks = [0,10,20,30,40,50,60,70,80,90,100].map(p => '<div class="tick' + (p === 0 ? ' now' : '') + '" style="left:' + p + '%"><b></b><span>' + p + '</span></div>').join('');
-  return head('SCR-05', '진행률 0~100', '10개 체크포인트가 증거로만 오릅니다. 경제성(M0~M3)은 따로 봅니다.') + '<div class="grid">' +
+  return head('SCR-05', '진행률', '0% · 설계 동결') + '<div class="grid">' +
     W({ t:'11단 막대', c:12, r:2, src:'docs/progress.v1.json', b:'<div class="prog"><div class="prog-track"><div class="prog-fill" id="progFill"></div>' + ticks + '</div></div><p style="margin:0;font-size:12px;color:var(--ink3)">현재 % = PLAN §1 완료 행 ÷ 10 · 0% = 설계 동결(시작점)</p>' }) +
     [['플랫폼','0%','10행 중 완료 0'],['설계 배지','OK 대기','D08 · 대표님 최종 OK'],['경제성','M0 미판정','막대와 합치지 않음']].map(b => W({ t:b[0], c:4, r:1, src:'docs/progress.v1.json', b:'<div class="stat"><span class="v" style="font-size:18px">' + b[1] + '</span><span class="l">' + b[2] + '</span></div>' })).join('') +
     W({ t:'체크포인트', c:12, r:5, src:'PLAN §1 · plan §1', b:tbl([{t:'눈금',n:1},{t:'이름'},{t:'포함 ID'},{t:'상태'},{t:'check',n:1}], CPS.map(r => [r[0] + '%', esc(r[1]), '<span class="mono">' + r[2] + '</span>', chip('대기'), (r[0] === 10 ? '0' : '—') + ' / ' + r[3]]), 'cp') }) + '</div>';
@@ -934,7 +944,7 @@ const ZB = [['Z1','레이크 H1 봉·mark·funding·OI·거시',10,0],['Z2','Tap
 function scr06(){
   const zones = '<div class="bars">' + ZB.map(z => '<div class="zb"><span class="z">' + z[0] + '</span><span class="tr"><i class="' + (z[3] / z[2] > .7 ? 'hot' : '') + '" style="transform:scaleX(' + Math.min(1, z[3] / z[2]) + ')"></i></span><span class="v">' + z[3].toFixed(1) + ' / ' + z[2] + ' GB</span><span class="nm">' + z[1] + '</span></div>').join('') + '</div>';
   const legacy = tbl([{t:'묶음'},{t:'대상'},{t:'절감',n:1},{t:'상태'}], [['LG6','C:/pt 테스트 임시물','≈ 70 GB',chip('완료 09-23','ok')],['LG1','실패 replay run·데스크 브리프 등','38.8 GB',chip('승인 대기','warn')],['LG2','runtime·snapshots 빈 페이지 회수','17.7 GB',chip('승인 대기','warn')],['LG3','소비자 0 대형 저장소 → Parquet','20.6~21.5 GB',chip('승인 대기','warn')],['LG5','.git·rust/target','9.7 GB',chip('승인 대기','warn')]]);
-  return head('SCR-06', '저장이 상한 안에 있나', '모든 스트림에 보존 기간·GB 상한·소유 writer가 있어야 합니다.') + '<div class="grid">' +
+  return head('SCR-06', '데이터 용량', '워터마크 W0 · 예산 76.5 GB') + '<div class="grid">' +
     W({ t:'워터마크', c:4, r:2, src:'rm.health.storage.watermark', b:'<div class="stat"><span class="v">W0</span><span class="l">C: 여유 214 GB · 착수 게이트 ≥ 115GB ∧ runway 30일(측정 중)</span></div>' }) +
     W({ t:'구역별 예산 · B_v3 76.5GB', c:8, r:4, src:'rm.health.storage.zones[] · ARCH §3', b:zones }) +
     W({ t:'자동 압축 보관', c:4, r:2, src:'rm.health.storage.maintenance', b:'<div style="display:flex;flex-wrap:wrap;gap:5px">' + ['활성 보존 경과','봉인','Parquet+ZSTD','보관 계층','해시 검증','원본 제거','RetentionApplied'].map((x, i) => chip((i + 1) + ' ' + x, i === 6 ? 'live' : '')).join('') + '</div>' }) +
@@ -952,12 +962,12 @@ function scr07(){
       W({ t:'권한 상태', c:4, r:2, src:'rm.health.authority', chips:[chip('KILL','crit')], b:'<dl class="kvs"><dt>mode</dt><dd>KILL_ENTRIES</dd><dt>kill_epoch</dt><dd>103 (Arm A 103 일치)</dd><dt>reason</dt><dd>manual:telegram:/kill</dd></dl>' }) +
       W({ t:'경보 원장', c:4, r:2, src:'rm.health.alerts_log', b:tbl([{t:'시각'},{t:'경보'}], [['18:14','데스크 서버 8개 중복 → 정리'],['14:24','봇 정지'],['07:49','Arm A 자동 재기동(원인 제거 b70d00fa)']]) }) + '</div>';
   }
-  return head('SCR-07', '시스템', '능력·품질과 런타임 건강을 봅니다.') + tabs + b;
+  return head('SCR-07', '시스템', '능력·품질 · 런타임 건강') + tabs + b;
 }
 function scr08(){
   const theme = document.documentElement.dataset.theme || 'system', motion = document.documentElement.dataset.motion === 'reduce', sb = $('#body').dataset.sb;
   const setting = '<div style="display:flex;flex-direction:column;gap:12px;font-size:13px"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><span>테마</span><div class="seg">' + ['system','dark','light'].map(t => '<button data-theme-set="' + t + '" aria-pressed="' + (theme === t) + '">' + ({system:'시스템',dark:'다크',light:'라이트'})[t] + '</button>').join('') + '</div></div><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><span>사이드바</span><div class="seg">' + [['rail','레일'],['expanded','펼침'],['closed','닫힘']].map(t => '<button data-sb-set="' + t[0] + '" aria-pressed="' + (sb === t[0]) + '">' + t[1] + '</button>').join('') + '</div></div><div style="display:flex;justify-content:space-between;align-items:center"><label for="motionSw">모션 줄이기</label><input type="checkbox" id="motionSw" ' + (motion ? 'checked' : '') + '></div><div style="display:flex;justify-content:space-between;align-items:center"><span>실행창</span><button class="chip" id="replaySplash">다시 보기</button></div></div>';
-  return head('SCR-08', '설정·정보', '바꿀 수 있는 것은 표시 설정뿐입니다. 서버로 가는 쓰기는 0입니다.') + '<div class="grid">' +
+  return head('SCR-08', '설정', '표시 설정 · 계약 정보') + '<div class="grid">' +
     W({ t:'표시 설정', c:6, r:3, src:'localStorage(per-viewer)', b:setting }) +
     W({ t:'명령 안내', c:6, r:3, src:'정적', b:'<p style="margin:0 0 10px;font-size:12.5px;color:var(--ink2)">데스크는 명령을 실행하지 않습니다. 문구만 복사합니다.</p><button class="chip" data-modal="kill">kill 명령 안내 열기</button><p style="margin:12px 0 0;font-size:12px;color:var(--ink3)">단축키: <span class="mono">[</span> 사이드바 · <span class="mono">/ Ctrl K</span> 팔레트 · <span class="mono">Alt+1~8</span> 화면</p>' }) + '</div>';
 }
