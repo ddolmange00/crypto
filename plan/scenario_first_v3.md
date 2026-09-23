@@ -710,12 +710,12 @@
 
 | # | 질문 | 답이 있는 화면 |
 |---|---|---|
-| Q1 | 왜 들어왔나 / **왜 안 들어왔나** | SCR-03 카드북(why-not 퍼널) → SCR-04 캠페인 |
-| Q2 | 지금 어떤 상태인가 | SCR-01 개요 → SCR-02 심볼 지도(LSM) |
-| Q3 | 무엇을 기다리나 | SCR-03(ARMED 카드의 TRIGGERED 사건) · SCR-04(다음 T 사건) |
-| Q4 | 추가와 보호는 어디인가 | SCR-04 레벨 사다리(BUILD·PYRAMID 구역, S_close·E_rt) |
-| Q5 | 무엇이 깨지면 나가나 | SCR-04 논지 사망 조건(§D-2 짝 발화)·보호 2선 |
-| Q6 | 비용 후 얼마인가 | SCR-04·SCR-06(net_room_r, 수수료·펀딩 차감 손익) |
+| Q1 | 왜 들어왔나 / **왜 안 들어왔나** | SCR-02 관찰(이 심볼 카드·why-not) → SCR-03 포지션 팝업 |
+| Q2 | 지금 어떤 상태인가 | SCR-01 브리핑 → SCR-02 관찰(차트·LSM) |
+| Q3 | 무엇을 기다리나 | SCR-02 카드(TRIGGERED 조건) · SCR-03 포지션 팝업(다음 T 사건) |
+| Q4 | 추가와 보호는 어디인가 | SCR-03 포지션 팝업 사다리(BUILD·PYRAMID 구역, S_close·E_rt) · SCR-02 차트 캠페인 선 |
+| Q5 | 무엇이 깨지면 나가나 | SCR-03 포지션 팝업 논지·결정(짝 발화·보호 2선) |
+| Q6 | 비용 후 얼마인가 | SCR-03 포지션 팝업·자본 탭(net_room_r, 수수료·펀딩 차감 손익) |
 
 **원칙**
 
@@ -746,57 +746,74 @@
 
 | # | ARCH §4 축 | 축 id | 주 소비 화면 |
 |---|---|---|---|
-| 1 | 5자산 요약 | `rm.assets` | SCR-01, TopBar |
+| 1 | 5자산 요약 | `rm.assets` | SCR-01 · SCR-02 · 시장 테이프 |
 | 2 | 다중 TF 지도 | `rm.map` | SCR-02 |
-| 3 | 파생/옵션/미세구조 | `rm.derivs` | SCR-02 하단 |
-| 4 | 해석 | `rm.interpretation` | SCR-01 |
-| 5 | 카드북 | `rm.cardbook` | SCR-03 |
-| 6 | 레시피 why-not | `rm.whynot` | SCR-03 |
-| 7 | 자본/리스크/예약 | `rm.capital` | SCR-06 |
-| 8 | 섀도우 주문 | `rm.orders` | SCR-05 |
-| 9 | 캠페인 타임라인 | `rm.campaigns` | SCR-04 |
-| 10 | 재생/귀속 | `rm.replay` | SCR-09 |
-| 11 | 능력/품질 | `rm.capability` | SCR-10 |
-| 12 | 런타임 건강 | `rm.health`(하위 `storage` 포함, data_lifecycle §6-3) | SCR-11, SCR-08, Annunciator |
-| 축 밖 | 진행률 | 생성기(D08-b) 산출 정적 파일 `docs/progress.v1.json`(경로 `# unverified initial`, D08-b에서 확정) | SCR-07 |
+| 3 | 파생/옵션/미세구조 | `rm.derivs` | SCR-02(호가·청산 맵·옵션·파생) |
+| 4 | 해석 | `rm.interpretation` | SCR-01(방향성·뉴스·미장·달력·포지셔닝) |
+| 5 | 카드북 | `rm.cardbook` | SCR-02(이 심볼) · SCR-03(대기 카드) |
+| 6 | 레시피 why-not | `rm.whynot` | SCR-02 · SCR-03 |
+| 7 | 자본/리스크/예약 | `rm.capital` | SCR-03 자본 탭 |
+| 8 | 섀도우 주문 | `rm.orders` | SCR-03 주문 탭 · 포지션 팝업 |
+| 9 | 캠페인 타임라인 | `rm.campaigns` | SCR-03 포지션 팝업 · SCR-02 차트 캠페인 선 |
+| 10 | 재생/귀속 | `rm.replay` | SCR-04 |
+| 11 | 능력/품질 | `rm.capability` | SCR-07 · SCR-01 원천 상태 |
+| 12 | 런타임 건강 | `rm.health`(하위 `storage` 포함, data_lifecycle §6-3) | SCR-07 · SCR-06 · Annunciator · TopBar |
+| 축 밖 | 진행률 | 생성기(D08-b) 산출 정적 파일 `docs/progress.v1.json`(경로 `# unverified initial`, D08-b에서 확정) | SCR-05 · TopBar 미니 |
 
 진행률은 런타임 데이터가 아니므로 축에 넣지 않는다. surface는 이 파일을 읽어 그대로 전달한다.
 
 ### §6-3. 셸
 
+> **v2 개정(2026-09-23 대표님 피드백)**: "사이드바는 닫을 수 있어야 함 … 디자인 사이트(rewampui)에서 볼 수 있을 거야" · "미국지수도 위에 테이프로 띄워서 미장 상황, 비트코인 상황 관련 뉴스, 시장 요약과 방향성 예측" · "카드북의 각 카드는 관찰 탭에서 심볼 데이터와 함께" · "차트 왼쪽, 그 옆에 레벨 사다리(차트와 높이 맞춤) 또는 차트 옆 호가북 + 레벨 사다리를 차트 안 토글" · "청산맵·옵션 데이터 화면" · "타임라인은 자동매매 페이지의 보유 포지션을 누르면 팝업으로" · "현행 크립토 데스크의 페이지·내용·데이터를 보고 참고". 현행 데스크(`scripts/ops/desk/shell.html`, :9103) 실화면 7장(브리핑·관찰·자동매매 운영/분석/전략·백테스트·자가발전)을 직접 보고 반영했다.
+
 **3-1 앱 실행창(Splash) 부팅 시퀀스** — 스톡봇 `Splash.svelte` 시퀀스를 승계한다(lead 확인 수치).
 
 | 구간 | 내용 | 실패·예외 |
 |---|---|---|
-| 0 ms | 바탕색 `--splash-bg`. 부팅 요청(§3-1 점검 4건)은 `main.ts`에서 병렬로 이미 시작한다 | — |
+| 0 ms | 바탕색 `--splash-bg`. 부팅 요청(점검 4건)은 `main.ts`에서 병렬로 이미 시작한다 | — |
 | 0–900 ms | 워드마크 "CRYPTO" 입자 수렴(육각 격자 샘플, 스프링) | — |
 | 600 ms | 부제 "v3 paper-shadow desk"에 글자 스크램블 1회(§6-6) | — |
-| 900–1,600 ms | 실제 점검 4줄을 170 ms 간격으로 표시한다. ① surface 연결 `GET /api/v1/health` ② 축 12개 스키마 major 대조 ③ runtime heartbeat 나이 ④ kill 래치·워터마크 단계 | 실패·지연은 호박색(`--warn`) 줄로 표시하고 진행은 막지 않는다. 결과는 Annunciator로 넘긴다 |
+| 900–1,600 ms | 실제 점검 4줄을 170 ms 간격으로 표시한다. ① surface 연결 `GET /api/v1/health` ② 축 스키마 major 대조 ③ runtime heartbeat 나이 ④ kill 래치·워터마크 단계 | 실패·지연은 호박색(`--warn`) 줄로 표시하고 진행은 막지 않는다. 결과는 Annunciator로 넘긴다 |
 | 1,600–2,200 ms | 2겹 시차 커튼이 걷히며 본 화면 공개 | — |
-| 예외 | 같은 날 재실행 = 문구만 0.4초. 아무 키·클릭 = 즉시 커튼. 모션 줄이기 = 정적 문구 + 점검 줄 뒤 150 ms 크로스페이드 | "같은 날" 기록은 `localStorage`(try/catch, 실패하면 전체 시퀀스) |
+| 예외 | 같은 날 재실행 = 문구만 0.4초. 아무 키·클릭 = 즉시 커튼. 모션 줄이기 = 정적 문구 + 점검 줄 뒤 150 ms 크로스페이드. **종료 보장**: 애니메이션 종료 신호와 별개로 타이머로 숨기고, 기동 4초 뒤에는 무조건 본 화면(시안 v1에서 종료 신호 미수신으로 실행창이 남은 결함의 재발 방지). 실행창 DOM은 `hidden`으로 시작해 스크립트가 띄운다 | "같은 날" 기록은 `localStorage`(try/catch, 실패하면 전체 시퀀스) |
 
 **3-2 셸 구성요소**
 
 | 요소 | 내용 | 원천 | 동작 |
 |---|---|---|---|
-| TopBar (56 px) | ① 5심볼 틱커 BTC·ETH·SOL·XRP·BNB(가격·24h 변화·mark 원천 태그) ② 세션 시계(UTC·KST, 다음 1H·4H 마감 카운트다운) ③ 런타임 건강 램프 ④ **kill 래치 배지**(CLEAR / KILL_ENTRIES / KILL_FLATTEN + epoch) ⑤ 워터마크 배지 W0~W5 ⑥ 플랫폼 진행률 미니(NN%) | `rm.assets` · `rm.health.authority` · `rm.health.storage.watermark` · 진행률 파일 | 틱커 클릭 → SCR-02 해당 심볼. kill 배지 클릭 → 팝오버(사유·tripped_at·epoch·명령 안내). 래치 ON이면 배지는 `--crit` 상시 표시 |
-| Annunciator (36 px 띠) | 우선순위 순 경보 항목: 원장·재고 불일치(R0) > KILL_FLATTEN > inbox 판독 불가 > 보호 PENDING·DEGRADED > 워터마크 ≥ W1 > 능력 DEGRADED > 축 STALE | `rm.health.alerts[]`(서버가 정렬, 화면 재정렬 0) | 항목 클릭 → 원인 드로어. 정상이면 한 줄 "정상 · as_of". `aria-live=polite`는 이 띠에만 둔다 |
-| Rail / Tabbar | 폭 ≥ 761 px: 왼쪽 Rail 208 px(접으면 56 px). 폭 ≤ 760 px: 하단 Tabbar 60 px(개요·지도·카드북·캠페인·더보기) | `nav.ts` 정적 목록 | Rail 접힘 상태는 `localStorage` |
-| CommandPalette | `/` · `Ctrl K`. 결과 묶음: 화면 · 심볼 · card_id · campaign_id · 최근 · **명령 안내**(KILL_* CLI 문구 복사, 실행 0) | 목록형 축의 id 색인(Worker 보유) | ↑↓ 이동, Enter 열기, Shift+Enter 새 창 |
-| 오버레이 호스트 | 드로어·모달·팝오버·토스트를 한 곳에서 관리 | `overlay.svelte.ts` 승계 | 동시에 열리는 오버레이 1개 + 토스트 스택 ≤ 3. Esc 닫기, 포커스 가두기·복귀 |
+| TopBar (52 px) | ☰ 사이드바 토글 · 브랜드 · `PAPER-SHADOW` 배지 · 봇 상태 · **kill 래치 배지**(CLEAR / KILL_ENTRIES / KILL_FLATTEN + epoch) · 워터마크 배지 W0~W5 · 플랫폼 진행률 미니(NN%) · 세션 시계(UTC·KST, 다음 1H·4H 마감 카운트다운) | `rm.health.authority` · `rm.health.storage.watermark` · 진행률 파일 | kill 배지 클릭 → 팝오버(사유·tripped_at·epoch·명령 안내). 래치 ON이면 배지는 `--crit` 상시 |
+| **시장 테이프 (32 px)** | 흐르는 테이프(rewampui Velocity Marquee 방식). 항목 = 미 지수 S&P 500·나스닥·다우(장외면 선물 값 + `장외` 태그) · DXY · 미 10년물 · VIX · 금 · 크립토 BTC·ETH·SOL·XRP·BNB · BTC 도미넌스 · 전체 시총 24h | `rm.assets` · `rm.interpretation.macro`(§18 입력, 매매 판단 컨텍스트) | 초당 2% 흐름(4벌 연결, 끊김 없음), 마우스를 올리면 멈춤, 항목 클릭 → 크립토는 SCR-02 해당 심볼·지수는 SCR-01. 값 변경 = 즉시 교체 + 600 ms 틴트(스크램블 금지). 모션 줄이기 = 정지 + 가로 스크롤 |
+| Annunciator (30 px 띠) | 우선순위 순 경보: 원장·재고 불일치(R0) > KILL_FLATTEN > inbox 판독 불가 > 보호 PENDING·DEGRADED > 워터마크 ≥ W1 > 능력 DEGRADED > 축 STALE | `rm.health.alerts[]`(서버 정렬, 화면 재정렬 0) | 항목 클릭 → 원인 드로어. 정상이면 한 줄 "정상 · as_of". `aria-live=polite`는 이 띠에만 |
+| **사이드바** | rewampui `Sidebar` 방식 **아이콘 레일 64 px**: 버튼 44 px, 활성 = 스프링 알약 배경 + 왼쪽 막대(강성 420·감쇠 32), hover = 아이콘 미세 모션 450 ms + 말풍선(이름·단축키 `Alt+1~8`, 스프링 480/28). **펼침 모드 208 px**(이름 표시)와 **완전 닫힘**(폭 0) 3상태 | `nav.ts` 정적 목록 | ☰ 또는 `[` 키 = 레일 ↔ 닫힘 순환, `Shift+[` = 펼침. 닫힌 동안 왼쪽 가장자리에 "사이드바 열기" 탭(reopen). 전환 = transform(translateX) 240 ms, 본문 폭은 전환 끝에 한 번 바뀜. 상태는 `localStorage`(per-viewer). 폰(≤ 760 px) = 하단 탭바(브리핑·관찰·자동매매·검증·더보기) |
+| CommandPalette | `/` · `Ctrl K`. 결과 묶음: 화면 · 심볼 · card_id · campaign_id · 최근 · **명령 안내**(KILL_* CLI 문구 복사, 실행 0) | 목록형 축의 id 색인(Worker 보유) | ↑↓ 이동, Enter 열기 |
+| 오버레이 호스트 | 드로어·모달·팝오버·토스트를 한 곳에서 관리 | `overlay.svelte.ts` 승계 | 동시에 열리는 오버레이 1개 + 토스트 ≤ 3. Esc 닫기, 포커스 가두기·복귀 |
 
 **3-3 오버레이 사용 규칙**
 
 | 종류 | 쓰는 곳 | 금지 |
 |---|---|---|
-| 드로어(오른쪽, 폰은 아래 시트) | 상세: 카드·캠페인·레벨·주문·경보 원인 | 드로어 안에서 또 드로어 |
-| 모달 | 명령 안내(kill), 계약 불일치 설명, 스키마 차이 | 데이터 입력 폼 |
-| 팝오버 | 칩 설명(사유 코드 정의·정렬 태그·LSM phase), kill 배지 | 표 전체 |
-| 토스트 | 새 캠페인 OPEN·EXIT, WS 재연결, resync 완료 | 가격 변동 알림 |
+| **포지션 팝업(대형 모달, 폭 min(1100 px, 92vw))** | 자동매매 보유 포지션 클릭 → 캠페인 전체(타임라인·사다리·논지·체결) | 팝업 안에서 또 팝업 |
+| 드로어(오른쪽, 폰은 아래 시트) | 상세: 카드·레벨·주문·경보 원인·뉴스 해석 | 드로어 안에서 또 드로어 |
+| 모달 | 명령 안내(kill), 계약 불일치 설명 | 데이터 입력 폼 |
+| 팝오버 | 칩 설명(사유 코드·정렬 태그·LSM phase·방향성 근거), kill 배지 | 표 전체 |
+| 토스트 | 캠페인 OPEN·EXIT, WS 재연결, resync 완료 | 가격 변동 알림 |
 
-### §6-4. 화면 목록
+### §6-4. 화면 목록 (v2 — 8 페이지)
 
-**격자** — 12열 bento 격자, 간격 16 px, 위젯 최소 높이 = 행 단위 88 px `# unverified initial`. 표기 `c×r` = 열 수 × 행 수. 폰(≤ 760 px)에서는 1열로 쌓고 표기 순서를 따른다.
+**격자** — 12열 bento 격자, 간격 16 px, 위젯 최소 높이 = 행 단위 88 px `# unverified initial`. 표기 `c×r` = 열 수 × 행 수. 폰(≤ 760 px)에서는 1열로 쌓는다.
+
+**페이지 재편(v1 → v2)** — 현행 데스크의 5페이지(브리핑·관찰·자동매매·백테스트·자가발전) 흐름을 승계하고 v3 축을 붙인다.
+
+| v2 | 페이지 | v1에서 흡수 | 현행 데스크 대응 |
+|---|---|---|---|
+| SCR-01 | 브리핑 | 개요(v1 SCR-01) + **시장 요약·방향성·뉴스·미장** | 브리핑(오늘·지표 해석·인물 레이더·고래) |
+| SCR-02 | 관찰 | 심볼 지도(v1 SCR-02) + **카드북(v1 SCR-03)** + 파생 + **청산 맵·옵션** + 호가북 | 관찰 |
+| SCR-03 | 자동매매 | 캠페인(v1 SCR-04, **포지션 팝업**) + 주문·체결(v1 SCR-05) + 자본·리스크(v1 SCR-06) + why-not | 자동매매(운영·분석·전략) |
+| SCR-04 | 검증 | 재생·귀속(v1 SCR-09) | 백테스트 |
+| SCR-05 | 진행률 0~100 | v1 SCR-07 | — |
+| SCR-06 | 데이터 용량 | v1 SCR-08 | — |
+| SCR-07 | 시스템 | 능력·품질(v1 SCR-10) + 런타임 건강(v1 SCR-11) | 자가발전의 이상 후보 일부 |
+| SCR-08 | 설정 | v1 SCR-12 | — |
 
 **공통 상태 (모든 위젯, 스톡봇 `widgets/state/*` 승계)**
 
@@ -804,110 +821,122 @@
 |---|---|---|
 | LOADING | 첫 스냅샷 수신 전 | Skeleton. 150 ms 지연 뒤에만 표시(깜박임 방지) |
 | EMPTY | 축은 정상인데 항목 0 | Blank + **사유 코드**(예: `NO_OPEN_CAMPAIGN`, `NO_ARMED_CARD`)와 다음 확인 시각 |
-| STALE | 축 as_of 나이 > 축별 한계(§6-4 각 화면) | 값은 흐리게 유지하고 호박 칩 "STALE · as-of HH:MM (N분 전)". 0이나 빈칸으로 바꾸지 않는다 |
+| STALE | 축 as_of 나이 > 축별 한계 | 값은 흐리게 유지하고 호박 칩 "STALE · as-of HH:MM (N분 전)". 0이나 빈칸으로 바꾸지 않는다 |
 | ERROR | REST 실패·WS 끊김·파싱 실패 | ErrorState(오류 코드·마지막 정상 gen 유지·재시도 버튼 = 재조회만) |
-| UNSUPPORTED | 스키마 major 불일치 | ContractGap(기대 major ↔ 받은 major, 스키마 파일 경로) |
-| NOT_READY | 해당 능력 `CapabilityDegraded` | 위젯 머리에 능력 태그(예: `STORAGE_DEGRADED`, `B_RECONSTRUCTED`) |
+| UNSUPPORTED | 스키마 major 불일치 · 해당 심볼에 시장 없음(예: XRP 옵션) | ContractGap(기대 major ↔ 받은 major) 또는 사유 코드 `NO_OPTIONS_MARKET` |
+| NOT_READY | 해당 능력 `CapabilityDegraded` | 위젯 머리에 능력 태그(예: `STORAGE_DEGRADED`, `B_RECONSTRUCTED`, `D_ESTIMATED`) |
 
 **공통 수용 기준**
 
 | ID | 기준 | 시험 |
 |---|---|---|
-| A-1 | 화면 표시값 = read model 값(서식만 다름) | 고정 read model fixture → 렌더 → DOM 텍스트와 fixture 필드 대조(vitest, `ui/desk/tests/contract_*.test.ts`) |
-| A-2 | 쓰기 요청 0 | surface 라우트 표 = GET·WS뿐임을 Rust 시험으로 확인. 데스크 번들에서 `POST|PUT|PATCH|DELETE` 호출 0(정적 스캔) |
+| A-1 | 화면 표시값 = read model 값(서식만 다름) | 고정 read model fixture → 렌더 → DOM 텍스트와 fixture 필드 대조(vitest) |
+| A-2 | 쓰기 요청 0 | surface 라우트 표 = GET·WS뿐, 데스크 번들에서 `POST|PUT|PATCH|DELETE` 호출 0(정적 스캔) |
 | A-3 | REST p95 응답시간 측정(C100-02) | soak 계측 |
 | A-4 | OPS-01 30초 | 대표님이 임의 심볼·시점을 골라 Q1~Q6을 30초 안에 답할 수 있는지 확인(C100-02) |
 
 ---
 
-#### SCR-01 개요 — "지금 5자산은 어떤가"
+#### SCR-01 브리핑 — "지금 시장은 어떤가, 어디로 가나"
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
-| 자산 타일 ×5 | 각 2×2(+ 여백 2열에 합산 타일) | 가격·24h·추세 5상태·정렬(WITH/NEUTRAL/AGAINST)·가장 가까운 활성 레벨까지 거리(ATR 배수)·열린 캠페인 수·ARMED 카드 수 | `rm.assets[]` |
-| 오늘 합산 | 2×2 | 실현 손익(수수료·펀딩 차감)·미실현·열린 캠페인 수·오늘 체결 수 | `rm.capital.today` |
-| 중요 사건 | 6×3 | 최근 LevelEvent·카드 TRIGGERED·캠페인 OPEN/EXIT·kill·워터마크 전이(시간 역순, 20건 페이지) | `rm.campaigns.events` · `rm.cardbook.events` · `rm.health.events` |
-| 해석 | 6×3 | §19 semantic 분류 결과(enum)·근거 ref·모델/프롬프트 버전·만료. "제안, 결정 아님" 고정 표기 | `rm.interpretation` |
+| 시장 요약·방향성 전망 | 6×3 | 기간별(4H·1D·1W) 편향 칩(상승·중립·하락) + 근거 목록(지도 `map_bias` · 흐름 · 파생 쏠림(펀딩×OI 4사분면) · 매크로(DXY·금리·VIX) · 뉴스 enum) + 요약 3줄. **고정 표기**: "방향 = 근거 요약이며 확률이 아니다(EVID-04 보정 전) · 매매 결정이 아니다(§19)". 근거 칩 클릭 → 팝오버(값·시각·출처) | `rm.interpretation.outlook`(커널 `map_bias`/`flow` + §18 결정식 + §19 enum) |
+| 크립토 시장 | 6×3 | 5종 표: 가격·24h·대금·호가 매수/매도 비율 막대·상대강도·추세 5상태·정렬 태그 + BTC 도미넌스·전체 시총 24h | `rm.assets[]` |
+| 미국 시장 | 6×2 | S&P 500·나스닥·다우(현물 + 선물, 장 마감이면 `장외` 태그)·DXY·미 10년물·VIX + 해석 1~3줄 | `rm.interpretation.macro` |
+| 뉴스·해석 | 6×4 | 뉴스 목록(출처·시각·심볼 태그·영향 enum 칩, 페이지 단위). 행 클릭 → 해석 드로어(§19 enum, 모델·프롬프트 버전·만료, 원문 링크). 번역·요약은 요청 시에만 | `rm.interpretation.news` |
+| 다가오는 발표 | 3×2 | NFP·CPI·FOMC 등 남은 시간 카운트다운 + `EVENT_WINDOW` 태그 연결(STATE-05) | `rm.interpretation.calendar` |
+| 경제지표 달력 | 3×3 | 월 격자, 발표일 표식 | `rm.interpretation.calendar` |
+| 고래·포지셔닝 | 6×3 | 공개 지갑(Hyperliquid) 순포지션·롱/숏 비중·추이(코어 5종만). **"컨텍스트 — 매매 판단 입력 아님"**(커널 입력 레지스트리 밖, ARCH §3). 보존 = 요약 시계열만(상한은 데이터 설계) | `rm.interpretation.positioning` |
+| 원천 상태 | 3×2 | 원천별 OK·STALE·ERROR + 마지막 성공 시각 | `rm.capability.sources` |
 
-- 상호작용: 자산 타일 클릭 → SCR-02 해당 심볼. 사건 행 클릭 → 해당 카드·캠페인 드로어.
-- 팝업: 정렬 태그·추세 상태 팝오버(정의 1줄).
-- STALE 한계: `rm.assets` 10초, 나머지 2분 `# unverified initial`.
-- 수용: 첫 화면에서 kill 래치·열린 캠페인·오늘 손익을 스크롤 없이 본다(1440×900 기준). 해석 위젯이 만료되면 흐리게 표시하고 EXPIRED 칩을 붙인다.
+- 수용: 첫 화면에서 방향성 요약·미장·BTC 관련 뉴스를 스크롤 없이 본다(1440×900). 방향성 위젯에 "확률 아님·결정 아님" 표기가 항상 있다. 해석이 만료되면 흐리게 + `EXPIRED` 칩.
+- STALE 한계: `rm.assets` 10초, 나머지 2~5분 `# unverified initial`.
 
-#### SCR-02 심볼 지도 — "어느 구역에서 무엇을 기다리나"
-
-| 위젯 | 격자 | 내용 | 원천 |
-|---|---|---|---|
-| 심볼 선택 | 12×1 | BTC·ETH·SOL·XRP·BNB 탭 + sTF 선택(1H·4H) | 정적 |
-| 레벨 사다리 | 4×6 | MO1·W1·D1·4H·1H 구역을 가격축에 세로 배치. 구역 폭은 sTF 투영 기하(D-29). 등급·blocking·T1 표시. 현재가 선 | `rm.map.zones[]` |
-| 캔들 + 구역 띠 | 8×4 | sTF 확정봉(재계산 0, 봉은 read model이 준 것만) + 구역 띠 + LevelEvent 표식 | `rm.map.bars` · `rm.map.events` |
-| LSM 상태표 | 8×2 | 구역별 phase(IDLE·APPROACHING·TESTING·HELD·BROKEN_PROV·EXPIRED)·a(ABOVE/BELOW)·episode_id·accept_count·dwell·retest_count·role_uncertain | `rm.map.lsm[]` |
-| 파생·미세구조 | 12×2 | OI·펀딩·basis·청산 프린트 1m·호가 불균형·스프레드 | `rm.derivs` |
-
-- 상호작용: 구역 클릭 → 레벨 드로어(동결 기하 lo·hi·mid·ε·A, role_history, 이 구역에 걸린 카드). 사다리 ↔ 캔들 hover 동기화.
-- 팝업: phase 칩 팝오버 = C-4 전이표에서 이 phase를 떠나는 사건 목록.
-- 상태: 1m 결손으로 5m·sTF 범위로 판정한 구간은 capability 태그(C-2)를 표시한다. 밀도 경고(D-32): 구역 간격 ≤ 0.4·ATR인 뭉침은 사다리에 묶음 표시.
-- STALE 한계: sTF 마감 + 2분 `# unverified initial`.
-- 수용: 사다리의 구역 경계값 = `rm.map.zones[].geom` 값. 화면에서 ATR·폭을 계산하지 않는다.
-
-#### SCR-03 카드북 — "왜 들어왔나 / 왜 안 들어왔나"
+#### SCR-02 관찰 — "이 심볼은 어디에 있고 무엇을 기다리나"
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
-| 카드 보드 | 8×5 | 심볼 × 카드 4종(SC-SB·SC-SX·SC-RB·SC-RF) 격자. 칸 = 카드 칩(수명 상태 CREATED·ARMED·REVISED·TRIGGERED·INVALIDATED·EXPIRED·CLOSED, 주/부, 정렬, net_room_r, TTL 남은 봉) | `rm.cardbook.cards[]` |
-| 짝 표시 | 보드 안 | SB↔SX, RB↔RF 짝을 선으로 잇는다. 짝이 먼저 TRIGGERED면 INVALIDATED(PAIR) | 같음 |
-| 5심볼 배분 순위 | 4×2 | D-4 결정 키 순서 그대로(rank·alignment·net_room_r·sTF·symbol·card_id), `CAPACITY_RANKED_OUT{순위, 잔여 증거금}` | `rm.cardbook.allocation` |
-| why-not 퍼널 | 4×3 | 단계별 탈락 수와 사유 코드: `ROOM_FAIL` · `COST_FAIL` · `OPPOSITE_CAMPAIGN_OPEN` · `CAPACITY_RANKED_OUT` · `LIQ_BEFORE_EMERGENCY` · `SYMBOL_NOT_ALLOWED` · KILL_ENTRIES 기록 · 이벤트 창 · 능력 NOT_READY · `STORAGE_DEGRADED` | `rm.whynot.funnel` |
-| why-not 목록 | 12×3 | 시점·심볼·레벨·카드·사유 코드·수치(net_room_r vs room_min_r, 비용, p*) 페이지 목록 | `rm.whynot.rows`(trace 90일, data_lifecycle §4) |
+| 심볼·TF 선택 | 12×1 | 심볼 탭 BTC·ETH·SOL·XRP·BNB · 시나리오 TF(1H·4H) · 차트 TF(1m~1D) | 정적 |
+| 요약 띠 | 12×1 | 가격·24h 고저·대금·펀딩(8h)·OI·basis·추세 5상태·정렬·가장 가까운 활성 레벨(ATR 배수) | `rm.assets` · `rm.derivs` |
+| **차트** | 8×6 | 확정봉(재계산 0) + **겹쳐 보기 토글 6개**: [구역·레벨] [LevelEvent 표식] [캠페인 선 = 진입 띠·BUILD 구역·T1·S_close·E_rt] [청산 히트맵] [옵션 벽·max pain] [추세선]. 토글 상태 `localStorage`. 구역 클릭 → 레벨 드로어 | `rm.map.bars` · `rm.map.zones` · `rm.map.events` · `rm.campaigns.detail.ladder` · `rm.derivs.liq_map` · `rm.derivs.options` |
+| **오른쪽 열** | 4×6 | 탭 3개: **[호가북 ±10bp]** 가격·수량·누적 명목 + 매수/매도 비율 막대 + 스프레드 · **[레벨 사다리]** 차트와 **같은 높이·같은 가격축**(y 스케일 공유)의 구역·blocking·T1·현재가 · **[체결 흐름]** 최근 체결·테이커 비율 | `rm.derivs.book` · `rm.map.zones` · `rm.derivs.trades` |
+| **이 심볼의 시나리오 카드** | 8×3 | 카드 4종(SC-SB·SX·RB·RF) 칩: 수명 상태·주/부·정렬·net_room_r·TTL·TRIGGERED 조건 한 줄 + 짝 연결(SB↔SX, RB↔RF) + 이 심볼 why-not 최근 5건(사유 코드·수치). 카드 클릭 → 카드 드로어 | `rm.cardbook.cards[symbol]` · `rm.whynot.rows[symbol]` |
+| LSM 상태 | 4×3 | 구역별 phase·a·episode·accept_count·dwell·retest | `rm.map.lsm[]` |
+| **청산 맵** | 6×4 | 가격(세로) × 시간(가로) 추정 청산 밀도 히트맵 + 오른쪽 가격대별 누적 막대(현재가 아래 = 롱 청산, 위 = 숏 청산) + 현재가 선. 태그 `D_ESTIMATED`(추정, 관측 사실 아님, OBS-06) | `rm.derivs.liq_map`(서버 격자, 화면 계산 0) |
+| **옵션** | 6×4 | BTC·ETH만(Deribit). 행사가별 GEX 막대(콜 +, 풋 −) + gamma flip·max pain·콜/풋 벽 선 + 만기별 IV·기대 변동폭 표. 그 밖 심볼 = UNSUPPORTED `NO_OPTIONS_MARKET` | `rm.derivs.options` |
+| 파생 시계열 | 12×2 | 펀딩·OI·basis·CVD·테이커 매수비율 스파크라인(서버 다운샘플) + 변화율(속도·가속) 요약 | `rm.derivs.series` |
+| 근거 이력 | 12×2 | 원천 근거 변경·시나리오 수명 이벤트 시간 역순(페이지) | `rm.map.events` · `rm.cardbook.events` |
 
-- 상호작용: 카드 칩 클릭 → 카드 드로어(생성 입력 D-0, 여지 게이트 계산 결과 값, TRIGGERED 사건 조건, 논지 사망 조건, 수명 전이 이력). why-not 행 클릭 → 그 시점 SCR-02 지도로 이동(as_of 고정 보기).
-- 팝업: 사유 코드 칩 팝오버 = 코드 정의 1줄 + 정본 절(예: "§E-4 여지 게이트").
-- 상태: kill 중이면 카드는 계산되고 why-not에 기록된다(§F-12). 보드 상단에 "KILL_ENTRIES — 카드 계산만" 띠.
-- STALE 한계: 1분 `# unverified initial`.
-- 수용: 임의 심볼·시점에서 "왜 안 들어왔나"를 **3클릭 안에** 사유 코드 + 수치로 답한다. 사유 코드 목록은 스키마 enum과 같다(미지 코드는 UNSUPPORTED 칩).
+- 상호작용: 차트 hover ↔ 레벨 사다리 hover 동기화(같은 가격). 청산·옵션 위젯의 가격 hover → 차트에 가로선 표시.
+- 상태: kill 중이면 카드 영역 상단에 "KILL_ENTRIES — 카드 계산만" 띠. 1m 결손 구간은 능력 태그.
+- 수용: 차트와 레벨 사다리의 가격축이 일치한다(같은 가격이 같은 높이). 토글 6개가 각각 켜고 꺼진다. 청산 맵·옵션이 스크롤 1회 안에 보인다. "왜 안 들어왔나"를 이 페이지 안에서 사유 코드 + 수치로 답한다(3클릭).
+- STALE 한계: 호가 5초, 봉 sTF 마감 + 2분, 청산·옵션 5분 `# unverified initial`.
 
-#### SCR-04 캠페인 — "추가·보호·청산 조건은 어디인가"
+#### SCR-03 자동매매 — "무엇을 들고 있고 무엇을 기다리나"
 
-| 위젯 | 격자 | 내용 | 원천 |
-|---|---|---|---|
-| 캠페인 목록 | 3×6 | 열린 캠페인(심볼·방향·카드·빌드 상태 SCOUT_ONLY·BUILDING·BUILT·PYRAMIDED(n)·R_E 손익) + 닫힌 캠페인 페이지 | `rm.campaigns.list` |
-| 레벨 사다리(캠페인) | 3×6 | 진입 띠·BUILD 구역·T1(T_k)·**S_close·E_rt 두 선**(no-retreat 이력 점)·평단·청산가 | `rm.campaigns.detail.ladder` |
-| 타임라인 | 6×3 | 사건 가로 타임라인: 체결 단계(SCOUT·TACTICAL·BUILD·PYRAMID)·ratchet·T 사건·체크포인트·익절·EXIT(F-11 사유) | `rm.campaigns.detail.timeline` |
-| 논지·결정 | 6×3 | thesis health 4층 현재값, 마지막 결정 행(R0~R19)과 reason, 논지 사망 조건(§D-2, 핀 기하), R 분모 `|P−E|+slip+수수료` 값, net_room_r | `rm.campaigns.detail.thesis` |
+탭 4개: **운영 · 성과 · 자본·리스크 · 주문·체결**.
 
-- 표시 규칙: R7 상위 TF 반대 구조는 결정 A3대로 THESIS_DEGRADE 강등(HOLD·러너 0·증가 0)으로 표시하고 EXIT로 표시하지 않는다. 청산 사유는 F-11 닫힌 집합만 쓴다(`_LATE` 접미사 포함).
-- 상호작용: 타임라인 사건 클릭 → 사건 드로어(원장 seq·as_of·결정 묶음). 사다리 선 hover → 선 이력 팝오버.
-- 팝업: EXIT 토스트(캠페인 id·사유·실현 손익).
-- 상태: R0 불일치 중이면 캠페인 머리에 `ACCOUNTING` 띠, 보호 PENDING·DEGRADED면 `PROTECTION_DEBT` 띠와 경과 분.
-- STALE 한계: 30초 `# unverified initial`.
-- 수용: 열린 캠페인 1건에서 Q3~Q6을 이 화면 하나로 답한다. S_close·E_rt 표시값이 후퇴하면(롱 기준 이전 값보다 낮으면) 계약 대조 시험 실패로 본다.
-
-#### SCR-05 섀도우 주문·체결
+**운영 탭**
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
-| 미체결 주문 | 12×3 | post-only 페그 주문(가격·상한 = 경계 + 0.15·ATR_sTF·room-limit p*)·reduce-only 여부·시간 상자 남은 시간·idempotency 키 | `rm.orders.open` |
-| 체결 | 12×3 | 체결가·수량·maker/taker·수수료·체결 모형 태그·캠페인 id(페이지) | `rm.orders.fills` |
-| 취소·거절 | 12×2 | 취소 사유(TRIGGERED 시 SCOUT 취소, kill, 창)·거절 코드 | `rm.orders.cancels` |
+| KPI 띠 | 12×1 | 오늘 순실현 · 미실현 · 누적 순실현(초기 시드 %) · 봇·kill 상태 · 오늘 게이트·체결·관리 건수 | `rm.capital.today` · `rm.health.authority` |
+| **보유 포지션** | 8×4 | 캠페인 카드 목록: 심볼·방향·카드 종류·빌드 상태(SCOUT_ONLY·BUILDING·BUILT·PYRAMIDED(n))·평단·현재가·R_E·S_close/E_rt까지 거리·T1까지 거리. **카드 클릭 → 포지션 팝업** | `rm.campaigns.list` |
+| 대기 카드(5심볼) | 4×4 | ARMED·TRIGGERED 카드 요약 + 5심볼 배분 순위(D-4 키 순서, `CAPACITY_RANKED_OUT`) | `rm.cardbook.cards` · `rm.cardbook.allocation` |
+| why-not 퍼널 | 6×3 | 단계별 탈락 수와 사유 코드(`ROOM_FAIL`·`COST_FAIL`·`OPPOSITE_CAMPAIGN_OPEN`·`CAPACITY_RANKED_OUT`·`LIQ_BEFORE_EMERGENCY`·KILL_ENTRIES·이벤트 창·NOT_READY·`STORAGE_DEGRADED`) | `rm.whynot.funnel` |
+| 호가 압력 5심볼 | 6×3 | 매수/매도 명목 비율 막대·스프레드 | `rm.derivs.book` |
 
-- 상호작용: 행 클릭 → 주문 드로어(주문 수명 이력). 캠페인 id → SCR-04.
-- 상태: 섀도우 원장 외 주문 경로는 존재하지 않는다. 화면 머리에 "paper-shadow · 실주문 0" 고정 표기.
-- STALE 한계: 30초. 수용: 목록은 페이지 단위이고 누적 스크롤을 하지 않는다(OPS-01).
+**포지션 팝업** (대형 모달) — 한 캠페인의 Q3~Q6을 한 화면에:
 
-#### SCR-06 자본·리스크
+| 영역 | 내용 | 원천 |
+|---|---|---|
+| 머리 | campaign_id·심볼·방향·entry_card_pin·빌드 상태·R_E·실현/미실현(수수료·펀딩 차감) | `rm.campaigns.detail` |
+| 타임라인 | 가로 시간축: 체결 단계(SCOUT·TACTICAL·BUILD·PYRAMID)·ratchet·T 사건·체크포인트·익절·EXIT(F-11 사유). 서버 순서 = 원장 seq | `rm.campaigns.detail.timeline` |
+| 캠페인 사다리 | 진입 띠·BUILD 구역·T1(T_k)·**S_close·E_rt 두 선**(no-retreat 이력 점)·평단·청산가 | `rm.campaigns.detail.ladder` |
+| 논지·결정 | thesis health 4층, 마지막 결정 행(R0~R19)과 reason, 논지 사망 조건(짝 발화, 핀 기하), R 분모 `|P−E|+slip+수수료`, net_room_r. R7 상위 TF 반대 구조 = THESIS_DEGRADE 강등 표시(EXIT 아님) | `rm.campaigns.detail.thesis` |
+| 체결 | 이 캠페인의 주문·체결·취소 | `rm.orders.*[campaign]` |
+
+- 수용: 보유 포지션 1건 클릭 → 팝업 하나로 Q3~Q6에 답한다. S_close·E_rt 표시값이 후퇴하면(롱 기준 이전 값보다 낮으면) 계약 대조 시험 실패.
+
+**성과 탭** — 현행 데스크 분석 탭 승계(값은 서버 계산): KST 달력일별 실현 손익 막대(무거래일 포함) · 평가액 곡선(펀딩 제외 표기) · BTC 대비 성장 · 언더워터 · 최근 청산 표(심볼·방향·net-R·복기 판정·사유·시각) · 비용 축(수수료·펀딩 누계).
+
+**자본·리스크 탭**
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
 | 자본 타일 | 3×2 ×2 | Equity_snapshot(init + Σ실현 + min(0, Σ미실현)) · 사용 증거금 | `rm.capital.equity` |
 | 심볼별 노출 | 6×3 | 심볼·방향·수량·레버리지 L*·청산가·E_rt까지 거리·isolated margin | `rm.capital.positions[]` |
-| 예약·feasibility | 6×3 | 공동 feasibility(증거금·청산가 합산) 잔여, 예약 중 CapitalRequest | `rm.capital.reservations` |
+| 예약·feasibility | 6×3 | 공동 feasibility 잔여, 예약 중 CapitalRequest | `rm.capital.reservations` |
 | 합산 비상선 손실 | 6×2 | Σq·|avg−E_rt|(R 단위, 측정만 D-8) | `rm.capital.emergency_loss` |
 | MMR 표 버전 | 6×2 | 심볼별 MMR·provenance(BNB 0.010 provenance C, 결정 A4)·config 버전 | `rm.capital.mmr` |
 
-- 상태: 측정 전용 지표(A군 daily_loss·heat·cluster)는 "측정만" 칩을 붙인다(rust_python §3-10).
-- STALE 한계: 30초. 수용: 모든 금액은 USDT·소수 자릿수 고정, 계산 0.
+- 측정 전용 지표(daily_loss·heat·cluster)는 "측정만" 칩. 모든 금액 USDT·자릿수 고정, 계산 0.
 
-#### SCR-07 진행률 0~100
+**주문·체결 탭**
+
+| 위젯 | 격자 | 내용 | 원천 |
+|---|---|---|---|
+| 미체결 주문 | 12×3 | post-only 페그 주문(가격·상한 p*)·reduce-only·시간 상자 남은 시간·idempotency 키 | `rm.orders.open` |
+| 체결 | 12×3 | 체결가·수량·maker/taker·수수료·체결 모형 태그·캠페인 id(페이지) | `rm.orders.fills` |
+| 취소·거절 | 12×2 | 취소 사유(TRIGGERED 시 SCOUT 취소, kill, 창)·거절 코드 | `rm.orders.cancels` |
+
+- 머리 고정 표기 "paper-shadow · 실주문 0". 목록은 페이지 단위.
+
+#### SCR-04 검증 — 재생·귀속·dual-run (현행 데스크 백테스트 대응)
+
+| 위젯 | 격자 | 내용 | 원천 |
+|---|---|---|---|
+| 재생 run 목록 | 6×4 | runkey·입력 매니페스트 해시·정책 fingerprint·DecisionHash·상태·크기(전체 20GB LRU, golden·표시 run 제외) | `rm.replay.runs` |
+| run 요약 | 6×2 | 캠페인 수·순손익·수수료·펀딩·maker 비율 | `rm.replay.summary` |
+| 귀속 | 6×2 | 알파 ↔ 집행 귀속(진입 위치·관리·비용) | `rm.replay.attribution` |
+| dual-run 교차표 | 12×3 | I36 divergence census(Arm A 후보 ↔ v3 카드 상태, 비게이트, BURNED 창 표시) | `rm.replay.divergence` |
+
+- 상호작용: 읽기 전용. run 시작 버튼은 두지 않는다. 재생은 CLI `crypto-runtime replay`로만 실행한다(U-2). 화면은 "명령 안내" 모달에서 문구만 보여 준다.
+- 상태: BURNED 창(2026-09-18 08:07Z~)에 걸친 run은 `BURNED` 칩, M1 증거로 표시하지 않는다(S-09).
+- 수용: run 비교 수치는 read model 값 그대로. 두 run의 차이도 서버가 계산한 값만 쓴다.
+
+#### SCR-05 진행률 0~100
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
@@ -920,7 +949,7 @@
 - 상태: 파일 없음 = ERROR(`PROGRESS_FILE_MISSING`, 생성기 D08-b 미완 표시). 되돌림 이력(진행률 §7)이 있으면 해당 행에 되돌림 칩.
 - 수용: 표시 % = 파일의 값. 화면에서 행 수를 세어 다시 계산하지 않는다.
 
-#### SCR-08 데이터 용량 예산 — "저장이 상한 안에 있나"
+#### SCR-06 데이터 용량 예산 — "저장이 상한 안에 있나"
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
@@ -935,20 +964,11 @@
 - STALE 한계: 5분 `# unverified initial`.
 - 수용: 스트림 표의 모든 행에 보존 기간·GB 상한·소유 writer가 채워져 있다. 빈칸이면 위젯 오류로 표시한다.
 
-#### SCR-09 재생·귀속
+#### SCR-07 시스템 — 능력·품질 · 런타임 건강
 
-| 위젯 | 격자 | 내용 | 원천 |
-|---|---|---|---|
-| 재생 run 목록 | 6×4 | runkey·입력 매니페스트 해시·정책 fingerprint·DecisionHash·상태·크기(전체 20GB LRU, golden·표시 run 제외) | `rm.replay.runs` |
-| run 요약 | 6×2 | 캠페인 수·순손익·수수료·펀딩·maker 비율 | `rm.replay.summary` |
-| 귀속 | 6×2 | 알파 ↔ 집행 귀속(진입 위치·관리·비용) | `rm.replay.attribution` |
-| dual-run 교차표 | 12×3 | I36 divergence census(Arm A 후보 ↔ v3 카드 상태, 비게이트, BURNED 창 표시) | `rm.replay.divergence` |
+탭 2개로 나눈다. 현행 데스크 자가발전의 이상 후보(2σ)는 런타임 건강 탭의 경보 원장으로 흡수한다.
 
-- 상호작용: 읽기 전용. run 시작 버튼은 두지 않는다. 재생은 CLI `crypto-runtime replay`로만 실행한다(U-2). 화면은 "명령 안내" 모달에서 문구만 보여 준다.
-- 상태: BURNED 창(2026-09-18 08:07Z~)에 걸친 run은 `BURNED` 칩, M1 증거로 표시하지 않는다(S-09).
-- 수용: run 비교 수치는 read model 값 그대로. 두 run의 차이도 서버가 계산한 값만 쓴다.
-
-#### SCR-10 능력·품질
+**탭 1 · 능력·품질**
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
@@ -956,9 +976,9 @@
 | 품질 사건 | 4×4 | CapabilityDegraded/Recovered 최근 사건, mark 폴백 사슬 상태(WS mark → REST premiumIndex → markPriceKlines 소급, S-12) | `rm.capability.events` |
 | 결손 태그 | 12×2 | TAPE_INCOMPLETE·B_RECONSTRUCTED·STORAGE_DEGRADED 구간 | `rm.capability.gaps` |
 
-- 수용: 카드 NOT_READY 사유가 이 화면의 능력 칸과 1:1로 이어진다(카드 드로어 → 능력 칸 링크).
+- 수용: 카드 NOT_READY 사유가 이 화면의 능력 칸과 1:1로 이어진다(SCR-02 카드 드로어 → 능력 칸 링크).
 
-#### SCR-11 런타임 건강
+**탭 2 · 런타임 건강**
 
 | 위젯 | 격자 | 내용 | 원천 |
 |---|---|---|---|
@@ -971,11 +991,11 @@
 - 상태: runtime heartbeat 나이 > 30초 `# unverified initial`이면 전 화면에 STALE 전파. surface 자체 장애는 브라우저 쪽 ErrorState(연결 끊김·마지막 수신 시각).
 - 수용: `./ctl bot status`가 보여 주는 v3 AuthorityState와 이 화면 값이 같다.
 
-#### SCR-12 설정/정보
+#### SCR-08 설정/정보
 
 | 위젯 | 내용 | 원천 |
 |---|---|---|
-| 표시 설정 | 테마(다크 기본·라이트), 모션 줄이기, Rail 접힘, 시간대(UTC/KST) | `localStorage`(per-viewer, try/catch) |
+| 표시 설정 | 테마(다크 기본·라이트), 모션 줄이기, 사이드바 상태(레일·펼침·닫힘), 시간대(UTC/KST) | `localStorage`(per-viewer, try/catch) |
 | 정책 정보(읽기 전용) | policy_fingerprint, 파라미터 버전, 활성 절제 arm, MMR 표 버전 | `rm.health.policy` |
 | 계약 정보 | 축 12개의 스키마 파일·major·서버 gen | `/api/v1/health` |
 | 명령 안내 | KILL_ENTRIES·KILL_FLATTEN·KILL_CLEAR CLI 문구와 텔레그램 명령(복사만). "KILL_CLEAR = 대표님 승인" 고정 표기 | 정적 |
@@ -1010,7 +1030,7 @@
 | `--dur-flash` | 600 ms | 값 변경 배경 틴트(상승 `--up-soft`, 하락 `--down-soft`) |
 | `--dur-fade` | 150 ms | 모션 줄이기의 모든 전환(크로스페이드) |
 | `--ease` | cubic-bezier(0.22, 1, 0.36, 1) | 모든 전환 |
-| `--dur-scramble` | 480 ms `# unverified initial` | 글자 스크램블 총 길이 |
+| `--scramble-frames` | 글자당 3 frame(rewampui 원본) | 글자 스크램블 확정 간격 |
 | `--dur-skeleton` | 1.2 s 선형 반복 `# unverified initial` | skeleton 광택 |
 
 전환은 transform·opacity만 쓴다. 레이아웃 속성(width·height·top) 애니메이션은 금지한다. 진행 막대 폭은 transform scaleX로 한다.
@@ -1020,8 +1040,8 @@
 | 항목 | 명세 |
 |---|---|
 | 방식 | 각 글자 칸이 무작위 문자를 순환하다가 **왼쪽부터 차례로 최종 글자로 확정**된다 |
-| 문자 집합 | 대문자·숫자·기호 `A–Z 0–9 #%&*+-/<>` (한글 원문이면 확정 전에 같은 폭의 기호만 순환) |
-| 시간 | 총 480 ms, 글자당 확정 간격 = 480 ÷ 글자 수(최소 12 ms, 최대 40 ms), 순환 갱신 = animation frame당 1회 |
+| 문자 집합 | `A–Z a–z 0–9 @#$%&`(rewampui `CharacterScrambleText` 원본). 한글 원문이면 확정 전에 기호 `@#$%&`만 순환 |
+| 시간 | 원본 = **글자 1개가 animation frame 3개마다 왼쪽부터 확정**(60 fps ≈ 50 ms/글자), 총 프레임 = 글자 수 × 3, 순환 갱신 = frame당 1회, 공백은 순환하지 않음. 트리거 = 마운트 + 클릭(재생) |
 | 폭 | 고정폭(JetBrains Mono) 또는 `min-width`로 칸 폭을 잠가 레이아웃이 흔들리지 않게 한다 |
 | 적용처 | Splash 부제 1회 · 화면 제목 진입 1회 · 카드 칩 수명 상태가 **TRIGGERED로 바뀌는 순간** 1회 · 캠페인 OPEN·EXIT 토스트 제목 · 사유 코드 칩 첫 등장 |
 | 금지처 | **실시간 가격**·수량·손익·R·net_room_r·시계·진행률 숫자·표 셀·kill 배지·경보 문구. 같은 요소에서 1초 안에 다시 발생하면 생략한다 |
@@ -1036,7 +1056,9 @@
 | 진행 바 | Splash 점검 = 결정형(4단계). 재생 run 진행 = 결정형(read model의 진행 값). 값이 없으면 막대 대신 "진행 값 없음" 문구(가짜 비결정형 막대 금지) |
 | 숫자 전환 | 가격·수량·R·손익은 **즉시 교체** + 600 ms 배경 틴트. 중간값을 보여 주는 트윈은 금지한다(판단 화면에 존재하지 않는 값이 나타나므로). 진행률 막대 폭만 240 ms 전환, 숫자는 즉시 |
 | 카드 상태 전이 | 칩 테두리 색 180 ms 전환 + TRIGGERED 때 스크램블 1회 |
-| reduced-motion | OS 설정 또는 `data-motion="reduce"`면 모든 전환 = 150 ms 크로스페이드, 스크램블·광택·입자 수렴 끔, 틴트는 애니메이션 없이 600 ms 정적 표시 |
+| 시장 테이프 | rewampui `VelocityMarquee` 방식: 같은 항목 4벌을 이어 `translateX`로 흘림(wrap −20%~−45%), 기본 속도 2 %/s `# unverified initial`, 마우스 올림 = 정지. 값 교체는 즉시(틴트만) |
+| 사이드바 | rewampui `Sidebar` 방식: 활성 알약·막대 = 스프링 강성 420·감쇠 32, 말풍선 = 스프링 480·28(x −8 → 0, scale 0.94 → 1), 아이콘 hover 모션 450 ms. 열고 닫기 = transform 240 ms |
+| reduced-motion | OS 설정 또는 `data-motion="reduce"`면 모든 전환 = 150 ms 크로스페이드, 스크램블·광택·입자 수렴 끔, 틴트는 애니메이션 없이 600 ms 정적 표시 | 테이프 = 정지·가로 스크롤 |
 
 ### §6-7. 디자인 토큰
 
@@ -1093,9 +1115,9 @@
 | 단계 | 시점 | 내용 |
 |---|---|---|
 | M0 | 지금 ~ 90% | Python 데스크는 유지보수만 한다. 새 기능은 0이다. 자동기동 결함은 `b70d00fa`로 제거됐다 |
-| M1 | 100%(C100-01) | `crypto-surface` + `ui/desk` 셸·계약·상태 위젯. SCR-11·SCR-08을 먼저 붙인다(런타임 건강·저장 축만 있으면 됨) |
-| M2 | 100% | SCR-01~06·SCR-10을 붙인다(80%·90%에서 생긴 read model 사용) |
-| M3 | 100% | SCR-09 재생(읽기 전용), SCR-07 진행률(D08-b 생성기 파일) |
+| M1 | 100%(C100-01) | `crypto-surface` + `ui/desk` 셸·계약·상태 위젯. SCR-07·SCR-06을 먼저 붙인다(런타임 건강·저장 축만 있으면 됨) |
+| M2 | 100% | SCR-01~03을 붙인다(80%·90%에서 생긴 read model 사용) |
+| M3 | 100% | SCR-04 검증(읽기 전용), SCR-05 진행률(D08-b 생성기 파일) |
 | M4 | 100%(C100-03) | 텔레그램 알림·조회 이관(읽기 전용). kill은 `operator_command` |
 | M5 | 100%(C100-10·11) | Python 데스크 퇴역: `legacy/`로 이동, :9103 종료. 삭제는 대표님 승인 항목. orca 제어면 등록 변경은 프로젝트 밖이므로 대표님이 대상을 지정한 뒤 한다 |
 
@@ -1103,18 +1125,20 @@
 
 | 현행 라우트 | 처분 |
 |---|---|
-| `/api/overview` · `/api/markets` · `/api/status` | SCR-01 · SCR-11로 이관 |
+| `/api/overview` · `/api/markets` · `/api/status` | SCR-01 · 시장 테이프 · SCR-07로 이관 |
 | `/api/observe` · `/api/observe/summary` | SCR-02로 이관 |
-| `/api/interpretation` | SCR-01 해석 위젯(§19 outbox enum)으로 이관 |
-| `/api/funnel` · `/api/rejected` | SCR-03 why-not으로 이관 |
-| `/api/portfolio` · `/api/risk_policy` · `/api/sizing_cells` | SCR-06으로 이관 |
-| `/api/trade` · `/api/trade/journal` | SCR-04 · SCR-05로 이관 |
-| `/api/replay/result` · `/status` · `/entries` · `/compare` · `/setup` | SCR-09(읽기 전용)로 이관 |
+| `/api/interpretation` | SCR-01 방향성·뉴스 해석(§19 outbox enum)으로 이관 |
+| `/api/funnel` · `/api/rejected` | SCR-02 · SCR-03 why-not으로 이관 |
+| `/api/portfolio` · `/api/risk_policy` · `/api/sizing_cells` | SCR-03 자본·리스크 탭으로 이관 |
+| `/api/trade` · `/api/trade/journal` | SCR-03 보유 포지션·포지션 팝업·주문 탭·성과 탭으로 이관 |
+| `/api/replay/result` · `/status` · `/entries` · `/compare` · `/setup` | SCR-04(읽기 전용)로 이관 |
 | `/api/replay/run` · `/variation` · `/dials` | **폐기** — 재생 실행은 CLI만(U-2) |
 | `/api/kill` · `/api/ctl` · `/api/autotrade` | **폐기** — 데스크 mutation 0(U-2·U-3) |
 | `/api/briefing` | **폐기** — 폴링마다 응답 전문 저장 경로(U-6). 해석은 outbox enum으로 대체 |
-| `/api/logs` | SCR-11 경보 원장으로 대체, 원문 로그 열람은 폐기 |
-| `/api/bundle_*` · `/api/graduation*` · `/api/growth_policy` · `/api/self_improvement` · `/api/insights` · `/api/roster` · `/api/perf_series` · `/api/hyperliquid/*` · `/api/macro/history` · `/api/context` | 폐기 후보(v3 12축에 대응 축 없음). 소비자 확인 뒤 확정 |
+| `/api/logs` | SCR-07 경보 원장으로 대체, 원문 로그 열람은 폐기 |
+| `/api/bundle_*` · `/api/graduation*` · `/api/growth_policy` · `/api/self_improvement` · `/api/insights` · `/api/roster` · `/api/context` | 폐기 후보(v3 12축에 대응 축 없음). 소비자 확인 뒤 확정 |
+| `/api/perf_series` | SCR-03 성과 탭으로 이관 |
+| `/api/macro/history` · `/api/hyperliquid/*` | SCR-01 미국 시장·달력·고래·포지셔닝으로 이관(요약 시계열만, 보존 상한 = 데이터 설계) |
 
 ### §6-11. 구현 체크포인트 매핑 (진행률 100% 눈금의 I35 하위 작업)
 
@@ -1126,7 +1150,7 @@
 | I35-b | `crypto-surface`: reader·REST·WS·정적 서빙, 쓰기 라우트 0 | `rust/crypto-surface/src/{readmodel_reader,routes,ws}.rs` · `bin/crypto-surface.rs` | I35-a | C100-01 | `cargo test -p crypto-surface` ✓ok · arch_deps ✓ok · A-2 |
 | I35-c | `ui/desk` 셸: Splash·TopBar·Annunciator·Rail/Tabbar·CommandPalette·오버레이·토큰·모션 | `ui/desk/src/lib/shell/*` · `tokens.css` | Node 도구체인 승인 | C100-01 | reduced-motion 경로 시험, 스크램블 금지처 정적 스캔 |
 | I35-d | 상태 위젯 6종 + 위젯 카탈로그 W-00~W-10 + Worker | `ui/desk/src/lib/widgets/*` · `desk.worker.ts` | I35-c | C100-01 | A-1 계약 대조 시험 |
-| I35-e | 화면 SCR-01~12 | `ui/desk/src/lib/pages/*` | I35-d | C100-01 | 화면별 수용 기준 |
+| I35-e | 화면 SCR-01~08(v2 8페이지) | `ui/desk/src/lib/pages/*` | I35-d | C100-01 | 화면별 수용 기준 |
 | I35-f | T25 · 화면 재계산 0 · why-not 사유 코드 · REST p95 측정 · 30초 확인 | `ui/desk/tests/*` · soak 계측 | I35-e | C100-02 | T25 ✓ · A-1~A-4 |
 | I35-g | 텔레그램 알림·조회 이관(읽기 전용, kill = `operator_command`) | surface 텔레그램 모듈 | I35-b | C100-03 | 호출자 허용목록 시험(S-11) |
 | I35-h | Python 데스크 퇴역(§6-10 M5) | `legacy/` 이동 | I35-e·C100-10 | C100-10·11 | :9103 응답 0, 대표님 OK |
