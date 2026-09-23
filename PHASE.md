@@ -1,24 +1,24 @@
 ---
 type: board
 status: active
-updated: 2026-09-11
+updated: 2026-09-23
 tags: [crypto, phase, roadmap, ssot]
 ---
 
 # CRYPTO_PROJECT — 제품 전체 작업 계획
 
-> **역할:** 대표님이 확인하는 제품 전체 순서·현재 단계·승격 조건의 단일 SSOT.
-> V3의 슬라이스 순서와 계층별 구현 계약은 [`01_flow_V3/PLAN.md`](01_flow_V3/PLAN.md)와
-> `01_flow_V3/<NN_layer>/plan.md`만 소유한다. 이 파일에는 세부 슬라이스를 복제하지 않는다.
-> 대표님 지시별 수행 여부는 [`01_flow_V3/CHECKLIST.md`](01_flow_V3/CHECKLIST.md)에서 확인한다.
+> **역할:** 대표님이 확인하는 제품 전체 보드(현재 단계·승격 조건·역사). **v3 목표와 실행 순서의 정본은 이 파일이 아니다.**
+> v3(2026-09-23~) 권위 = `STRATEGY.md` → `ARCHITECTURE.md` → `PLAN.md` → `plan/scenario_first_v3.md` → `pipeline/results/session_*`.
+> `01_flow_V3/PLAN.md`와 계층 plan은 **현행 Python V3(Arm A)의 역사·유지보수 레인**만 소유하며 새 v3 슬라이스를 받지 않는다.
+> 대표님 지시별 수행 여부는 [`01_flow_V3/CHECKLIST.md`](01_flow_V3/CHECKLIST.md)에서 파생 view로 확인한다.
 
 ## 1. 현재 실행 커서
 
 | Field | Value |
 |---|---|
-| Active Phase | **V2 rebuild — 실행 중.** S01~S05·S07~S09 및 S16 주요 구현, S12 공통 MODEL 측정 배선 반영. 09-10 진입 원본 보존·거래별 근거·Desk5화면 개편과 비용 R 단위 교정 배포 완료. 엔진7298passed/1skipped, Desk/일일복기287passed(서로 다른 두 실행), 후속 UI127passed·실제 화면 검증. 잔여 계약은 중앙 PLAN이 소유한다. |
+| Active Phase | **v3.1 설계 확정안 반영 — 진행률 0%(설계 동결), 대표님 최종 OK 대기(2026-09-23).** `STRATEGY.md` v3.1(D-13~D-38) · `ARCHITECTURE.md` v3.1(crate 10·저장 계약표·자동 압축 보관·워터마크) · `PLAN.md` §1 진행률 10행(10%~100%) · `plan/scenario_first_v3.md`(체크포인트·UI 기능명세서). 현행 Python V3 = Arm A 기준선 자산, 라이브 영구 정지(D-36, 봇 정지 14:24 KST·자동기동 결함 `b70d00fa` 제거). 근거 = `docs/research/2026-09-23-scenario-first-v3/`. |
 | 최신 UI 재요청 | 09-10 과업형5화면·고정 스크롤·좌우 페이지·거절 사후 결과·백테스트 날짜 재구성 배포. Desk/복기401회귀·watch65·실제2폭16조합 검증, 봇PID/보유/KILL 유지. [증거](pipeline/results/session_20260910_task_workbench.md) |
-| Immediate next task | **09-13 업그레이드 캠페인(코덱스 한도 인수, lead=Claude Fable) — 착륙 U0 `77c8f00c` · U7 `192153a9` · U6 `c42d33c5` · U9-a `143bafd1` · U4 `27eb52f3` · F2 `52b48ce7` + 라이브 핫픽스 4건(`b47fd203` 까지) — 봇 재기동 11:2x KST 검증(`conflicts=0 errors=0`). U9-b1/b2·U5·U0-c·F1b/F4b 착륙 → **재기동 #2 16:27 KST(`0bea3831`)**: 캔들 저장소 수천 봉·전 TF S/M/L 정책 빗각·추정 청산 분포 라이브. 진행 중 = U9-c(무기·다이얼 시간 선언, Hurst 512) · U8(impeccable) · U3.** 계획 = [PLAN.md#upgrade-campaign-20260913](01_flow_V3/PLAN.md#upgrade-campaign-20260913) · 증거 = [세션 결과](pipeline/results/session_20260913_0400_upgrade_takeover.md). (이전 커서:) 09-11 대표님 명시 GOAL로 DX00~DX09·이월 구현/검증 진행 중. S12 고정 A/B를 변경하지 않고 실행 상태를 인수했다. 원천 공통 타입·시장근거·동시 가설·Desk 조회·캠페인 체결귀속을 구현·표적 검증했으며 공급 배선·목표노출/관리·5화면·경제검증·운영통합은 진행 중이다. 전체 완료/성과 통과를 뜻하지 않는다. [중앙 실행 큐](01_flow_V3/PLAN.md#desk-exposure-goal) · [현재 실행 증거](pipeline/results/session_20260911_desk_exposure_execution.md) · [이전 계획 인계](pipeline/results/session_20260911_desk_scenario_exposure.md) |
+| Immediate next task | **D08 최종본 준비 완료 — 대표님 확인 대기(2026-09-23).** GPT↔Claude 교차검토와 독립 최종 반증 결과 **P0=0/P1=0**, HTML exact parity·prompt drift PASS. 승인·실행됨: `rust/` workspace 골격(I22 🟡) · 봇 정지(I20 ✅) · GPT 문서 이동. 대표님 확인 뒤 = P0 I21 capability-tier 레이크+holdout 선잠금 → P1 지도 → P2 scenario → P3 I29→**I30-a 기존 관리논리 이관 freeze**→I30 → P5 M1 게이트. 이전 Python 큐는 `01_flow_V3/PLAN.md`에서 Arm A 역사로 보존. |
 | 이전 Phase (이월 보존) | **Phase 2-G0 — promotion-grade evidence closure.** F축은 2026-08-18 완료했고, 중단한 5년 Replay 캠페인의 런·데이터셋·Replay Lab은 보존한다. **2026-09-03 현재 실행선은 실가동 관제·라이브 결함 수술로 옮겨가 있다**(봇 paper-shadow 실가동 중) — 아래 promotion-grade 큐는 그대로 열린 이월이다. |
 | 이전 실행 커서 (09-05~09-07, 현재 권위 아님) | **(09-05 저녁) 캠페인 4차 = 라이브 결정 프레임(watch/manage 가 45s 스냅샷 mark 대신 ≤1s 스트림 호가 mid 를 PIT-정직하게 판정) + HTF 구조 반전 disqualifier — 코드·회귀·2렌즈 검수 반영 완료, 봇 재기동 완료(대표님 직접, 09-05 22:05·23:51 KST) — 첫 3.5h 실측: watch 심볼-틱 99.7% 스트림 호가 판정(median 1.06 bps) · 04 물질화 109(전부 A6 XRP long) · 05 봉경계 쿨오프 hold 4 → 인텐트 0 · 06 도달 0. `/loop` 1회차(09-06) 원인 확정 = opportunity gate `market_view:not_selected`(대표님 채택 V-3 유니버스가 유일 셋업 XRP long 을 배제) — 3.5h 무음 보류의 관측 구멍 봉합(`watch_dispositions.sqlite3` 원장·60s census·래치 로그·일일 리포트 실건수, PLAN #16) · 🔒 유니버스 규칙 ⓐ유지/ⓑ확대/ⓒ소프트 대표님 판정(추천 ⓐ) · 종료 경로 잔여(데스크 롱폴 vs 15s 종료 예산) 해소(PLAN #17) · 3차 이월 κ 정규화 분모·giveback 자체 k 구현 + 2렌즈 반영(승격 전 k 하한 150 = 라이브 가중 불변, PLAN #18) · RS 입력 기록·무효화 폴백 census(PLAN #19·#20) · **`/loop` 종료 09-06 04:31 — 커밋 7건, 라이브 PID 14096 은 라이브 프레임+HTF 코드까지만 반영, 나머지 6 커밋은 🔒 재기동 대기** · 다음 수술 = 선별 심볼 위 03/04 공급(유니버스 판정 ⓐ 전제)** · **2차 재기동 09-06 09:34 KST(PID 31716, 7커밋 전부 라이브)** → 첫 체결 2건(ETH A6 long 스톱 12회 전진·부분청산 / BNB L1 short) · 06 7일 census deny 683 최다 = `size_below_economic_floor` 345(🔒 다이얼 판정) · 05 깔때기 census(PLAN #21 `f3d2e6c8`) · manage 저널 divergence 클래스 제거 + 결정-시각 호가 읽기(PLAN #22 `2caca58d`, 🔒 재기동 시 반영) · **대표님 일괄 승인(09-06 13:0x) → 3차 재기동 13:54 KST(PID 27036, #21·#22 라이브)** · push · `deepseek-r1:7b` · 사이즈 하한 변경 없음 · 유니버스 ⓐ 확정 · **03 근접-실패 census**(PLAN #23 `69bef305`: 14/19 무기 후보 0 의 '어느 가드' 를 원장에 — ✅ 4차 재기동 14:47 KST PID 37760 로 가동, 첫 2스캔 96행 → ACTIVE 7/7 `accb6b1a` → **PASSIVE 12/12 `a721e103` = 19/19 계측, 6차 재기동 09-07 00:09 KST PID 36000 으로 `uninstrumented` 0 착륙**; manage 레인 수정 사후 검증 = XRP 숏 2건 저널 130/130 호가 basis·DIVERGENCE 0) · 잔여 위험 해소 `f440e75d`(복합 코드 19곳 분리·리포트 frames 정직화·push, 7차 재기동 01:07 KST) · census 예비 판독 = 임계 단일 병목 RF3/RF4/RF6(100%)·RF1(94%)·BM1(92%)·L3(62%)·B(44%) → **마진 분포 계측 PLAN #24 구현·착륙(`af8a4b0d`, 8차 재기동 02:10 KST, 19무기 79 사이트·5빈 원장·리포트 `relax_admits`)** → **PLAN #25 `1a1a6da4` = Replay Lab 완화 채점 경로(force_state·MFE/MAE·excursions) + 파일럿: RF3 z 완화·BM1 형상 완화 데이터로 기각(후보 +0), AND 복합 3곳 분리 `f8f52c42`** → 다음 = 09-08 00:05 리포트 `relax_admits` 로 `0.95-1.00` 빈이 실린 셀만 리플레이 채점(`01_flow_V3/PLAN.md` #15 · 증거 `pipeline/results/session_20260905_2000_live_decision_frame.md` §6; 대표님 북극성 = **일일 +50% 이상**). 그 앞 3차 = **(09-05 오전) +30%/일 캠페인 3차 = 부검·갈아엎기 배치 1~3 가동(07:38 KST) + 2렌즈 검수 교정 반영(회귀 → 커밋 → 재기동):** 시장관 층(BTC bias·RS 선별·노출 예산 R 단위/gross 3R)·06 RR 게이트(불리한 진입가 앵커, 진입+ADD 레인)·로스터 ACTIVE 7/PASSIVE 12(+04 강등무기 deny-list)·공개 WS 평면(이 호스트 = bookTicker/depth 만)·excursion 기반 유동 관리·일일 자가복기 00:05 KST. 다음 = 일일 리포트로 06 deny/04 defer census·E[R] **2주 표본 실측**(공급 축소 5중 복합 감시) → κ 정규화 분모·giveback 자체 k·RS 초과수익 분모 교정 → keepalive 활성(control 레지스트리, 타 세션) → 공격 티어 다이얼·`max_daily_loss_fraction`(대표님 판정) → 결함 B 수술 → P2-D0/I10a → O6 → M7 → D1. 증거 = `pipeline/results/session_20260905_full_audit_and_surgery_plan.md` |
 | **✅ 채택(09-08) · 🟡 실행 중 — V2 전면 재설계(Phase "V2 rebuild")** | 대표님 지시로 Claude Fable × Codex Astra 가 공동 작성한 [`01_flow_V3/DESIGN_V2_REBUILD.md`](01_flow_V3/DESIGN_V2_REBUILD.md) — 대표님 판정 5건(09-08): 측정 정의 채택·계획 채택·위임표 항목별 발효(§15.5)·Codex 일꾼 유지·**루프 착수**. 대표님이 정한 위험·안전 수치 계약은 구속 해제(실거래 차단만 절대, §15.2). 실행 큐 = PLAN.md §V2 rebuild(S01~S18), 브랜치 `feature/v2-rebuild`. **09-09 인수: S01~S05·S07~S09 및 S16 주요 구현 반영, S06·S10·S12 기존 구현 인수·교정 및 전체 회귀 7194 passed, 1 skipped. 세 슬라이스의 잔여 계약은 진행 중. Fable 한도 이후 Codex 병렬 구현 + GPT Web 검수 사용; 완료/미완 세부 상태는 실행 큐와 각 세션 결과가 소유한다.** 증거 = [세션 결과](pipeline/results/session_20260907_v2_rebuild_joint_plan.md) |
@@ -53,17 +53,22 @@ ADVERSE/REVERSAL 소비 배선은 이미 완료**, `manual:` kill_exit도 이미
 ## 2. 문서 권위와 읽는 순서
 
 ```text
+[v3 목표/구현]
+STRATEGY.md
+  무엇을 만들지 · 매매 의미론
+└─ ARCHITECTURE.md
+   crate/계약/소유권
+   └─ PLAN.md
+      열린 실행 큐
+      └─ plan/scenario_first_v3.md
+         승인된 ID 상세
+         └─ pipeline/results/session_*
+            완료 증거
+
+[Arm A 역사/유지보수]
 PHASE.md
-  제품 전체 순서 · 현재 Phase · 진입/완료/승격 조건
-
 └─ 01_flow_V3/PLAN.md
-   현재 V3 실행 큐 · 횡단 계약 · 완료 증거 포인터
-
-   └─ 01_flow_V3/<NN_layer>/plan.md
-      계층별 세부 작업계약 · 열린 체크리스트
-
-   └─ 01_flow_V3/<NN_layer>/{Goal.md,research.md}
-      목표형 계약 · 채택 근거
+   └─ 01_flow_V3/<NN_layer>/{plan,Goal,research}.md
 ```
 
 - 구현 사실의 최종 권위는 현재 코드와 테스트다. 문서 의도·정적 등록·테스트 전용 배선·실제 runtime
@@ -81,6 +86,7 @@ PHASE.md
 | **3** | V3 정본을 읽는 전용 Desk | **✅ 완료** | 구 :9102 Dashboard 삭제·Desk :9103 일원화, V3 원장 직독·실브라우저 QA 완료(2026-08-18) |
 | **4** | Telegram 알림·조회 관제 | 🟡 알림+조회 desk 구현 · 재시작 후 운용 | V3 알림 + `infra/telegram_desk.py` 명령(`/status`·`/positions`·`/today`·`/market`·`/news`·`/macro`·`/kill`·`/killclear`) · financial kill 원격 해제 없음 |
 | **5** | V2 정리 | 🟡 V2 코드 purge 선집행(`5dbc104`) · 잔여 정리는 승인 후 | cutover는 07-20 05:04 완료 · V2 코드 삭제는 대표님 지시로 선집행됨 |
+| **6** | **v3 시나리오 우선 커널(Rust)** — 지도·카드·캠페인·섀도우·재생 → M0/M1 게이트 → 라이브·인수 | ⬜ 정본 검수 대기 (2026-09-23) | `PLAN.md` §1 P0~P8 · `plan/scenario_first_v3.md` · 정본 `STRATEGY.md` v3 |
 
 부분 코드나 테스트 존재만으로 Phase를 완료 처리하지 않는다. 완료 게이트와 실제 producer→consumer→runtime
 배선을 모두 확인하고 대표님 승인 조건이 있는 단계는 승인 후에만 승격한다.
@@ -160,11 +166,11 @@ effect transition clock과 fee·funding·slippage·book economics도 append-only
 
 ## 7. 변경 규칙
 
-- 전체 제품 순서·Phase 완료 게이트: `PHASE.md`
-- 대표님 지시별 수행 여부·상세 링크: `01_flow_V3/CHECKLIST.md` (파생 view, 계획 권위 아님)
-- V3 중앙 실행 큐·현재 슬라이스·횡단 상태: `01_flow_V3/PLAN.md`
-- 계층별 세부 계약·열린 일: `01_flow_V3/<NN_layer>/plan.md`
-- 목표형·연구 근거: 같은 계층의 `Goal.md`·`research.md`에 누적
+- **v3(2026-09-23~) 권위 = `STRATEGY.md` → `ARCHITECTURE.md` → `PLAN.md` → `plan/scenario_first_v3.md` → 증거** (STRATEGY D-5·D-22).
+- `PHASE.md` = 제품 전체 보드/역사. v3 세부 큐를 독자적으로 소유하지 않는다.
+- 대표님 지시별 수행 여부·상세 링크: `01_flow_V3/CHECKLIST.md` (파생 view, 계획 권위 아님).
+- **Arm A** 중앙 큐/계층 계획만: `01_flow_V3/PLAN.md` → `01_flow_V3/<NN_layer>/plan.md`; 새 v3 작업을 여기 추가하지 않는다.
+- 옛 `Goal.md`·`research.md`는 이관 근거/역사 자료이며 v3 정본과 충돌하면 정본을 우선한다.
 - 완료 증거: `pipeline/results/session_*`; 장문 과거 로그는 Git 이력
 - 임시 작업 파일은 원칙적으로 만들지 않는다. 불가피한 경우 한 건만 두고 완료 즉시 위 SSOT에 흡수 후 삭제한다.
 

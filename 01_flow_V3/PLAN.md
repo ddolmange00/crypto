@@ -6,6 +6,8 @@ tags: [crypto, flow_v3, plan, checklist, rebuild, aggressive, selectivity]
 ---
 # 01_flow_V3 — V3 세부 실행 계획 (PLAN)
 
+> **2026-09-23 v3 배너:** 이 파일은 **현행 Python V3(Arm A) 계층 계획**이다. 목표·계획 권위는 루트 `STRATEGY.md`(v3 시나리오 우선) → `PLAN.md`(P0~P8) → `plan/scenario_first_v3.md`로 옮겨졌다. 여기 열린 항목은 Arm A 동결 운영 범위(핫픽스·기준선 유지)에서만 유효하며 새 슬라이스를 여기에 추가하지 않는다.
+
 > **코드 도착지:** `00_auto_trade/src/auto_trade/` (번호 폴더는 층 인덱스, 생산 import는 유효한 Python 패키지명 사용)
 > **층별 목표:** `01_flow_V3/<NN_*>/Goal.md`
 > **V2:** 라이브 코드(`trade/`·`bot_app/`)는 `5dbc104`로 purge(2026-07-20 대표님 지시). `docs/research/2026-08-08-flow-v2-archive/flow_V2/`만 역사 문서로 보존.

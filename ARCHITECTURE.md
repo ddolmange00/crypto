@@ -1,9 +1,639 @@
-# ARCHITECTURE.md — V3 흐름 지도 (파일 이름만 보고 어디를 고칠지 찾는다)
+# ARCHITECTURE.md — 구조·프로세스·경계·데이터 계층 (v3.1 · 2026-09-23)
 
-> 코드는 아직 이동하지 않았다(R1이 옮긴다). 이 문서는 R1 이후 디렉터리 이름을 기준으로 쓰고, 현재 위치를 괄호로 병기한다.
-> 상세 계층 설계 = `01_flow_V3/<NN_*>/plan.md`. 각 계층 책임·핵심 파일 = 각 디렉터리 `README.md`.
+> 코드 미러. 목표 구조(v3 Rust 커널)와 현행 구조(Python V3 = Arm A, 라이브 영구 정지)를 한 문서에 둔다. 매매 목표·판단 의미는 [`STRATEGY.md`](STRATEGY.md), 작업 순서는 [`PLAN.md`](PLAN.md)·[`plan/scenario_first_v3.md`](plan/scenario_first_v3.md), 안전선은 [`AGENTS.md`](AGENTS.md)가 소유한다. 역사 서술은 넣지 않는다(구판 = git 이력). 설계 원문 = `docs/research/2026-09-23-scenario-first-v3/06~12`(근거이지 권위가 아니다).
+> **판단 순서 = 생성형 시나리오 우선**(STRATEGY D-13): `지도 → 흐름 → 레벨 시나리오 → 발화 → 집행 → 다음 레벨 관리`. 이 문서는 그 순서를 어떤 crate·프로세스·저장소·시간 계약이 담는지만 적는다. 매매 의미는 STRATEGY 절 번호로만 가리킨다(부록 S-01).
+> **절대 안전선**: 이 저장소는 authenticated order / signature / private endpoint capability를 만들지 않는다. `crypto-shadow`는 섀도우 전용 상태기계다. 부재는 **cargo test 트립와이어(소스 스캔) + 의존 그래프 테스트**가 강제한다(§7-3).
+> **데이터 무한 증가 금지(대표님 지시 2026-09-23)**: 모든 저장 경로는 **소유 writer 1개 · 활성 보존 기간 · GB 상한 · 기간 경과 압축 보관 규칙 · 디스크 워터마크 가드**를 계약으로 가진다. 하나라도 없는 저장 경로는 설계 미완이며, `crypto-store`는 그 경로의 핸들을 만들지 않는다(§3).
+> **상태 표기**: §1~§7·§9·§10은 목표 계약(설계 동결 대상)이다. 구현 실재(2026-09-23): `rust/` = workspace 골격(crate 10개, 본문 약 70줄, 의존 등록만), `python/`·`ui/desk/`·`strategies/` 없음. 실재 대조 규칙 = §11.
 
-## 흐름과 계약 객체
+---
+
+## §0. 두 세계와 권한
+
+| 세계 | 위치 | 언어 | 권한 | 언제까지 |
+|---|---|---|---|---|
+| **v3 커널**(목표) | `rust/` workspace + `strategies/packages/` + `python/`(오프라인) + `ui/desk/` | Rust 2024 · Python 3.12 · TypeScript/Svelte 5 | 재생·백테스트·라이브 섀도우의 **단일 매매 의미론 소유자** | 영구 |
+| **현행 Python V3**(Arm A) | `00_auto_trade/src/auto_trade/` · `tests/auto_trade/` | Python 3.12 | v3의 **기준선 자산**(봉인 원장·scan disposition·golden primitive·실패 사례). **라이브는 영구 정지**(D-36). 비교는 봉인 원장 대 v3 재생으로만 한다(I36, 비게이트). 코드는 golden oracle로만 읽기 전용 실행 | P7 legacy authority zero(C100-10)까지 |
+| 연구 랩 | `research/lab/`(백테스트 v1·Kraken 적재 R2) · `crypto-scenario-v1/research/fast_ab`(Rust 실험) | Python · Rust | 참고·자료 적재. 두 번째 트레이딩 엔진이 아니다 | v3 커널이 흡수하면 fixture로 강등 |
+
+**Arm A 현재 상태(실측)**
+
+| 항목 | 값 |
+|---|---|
+| 봇 | 2026-09-23 14:24:01 KST 정지. 14:24~14:51 `./ctl bot status` 미가동, 자동매매 토글 OFF |
+| 07:49·13:15 재가동 원인 | 데스크 자동기동(`_ensure_observe_mode_bot`)이 kill 래치를 이유로 `ctl bot start`를 불러 토글을 ON으로 덮어쓴 결함. 커밋 `b70d00fa`로 제거(자동기동은 토글 ON일 때 `ctl bot keepalive`만). 효과 판정 = 24h start 마커 0 |
+| kill 래치 · 포지션 | ON(`manual:telegram:/kill`, epoch 103) 유지 · 0 |
+| 기준선 창(비교 증거, 닫힘) | 2026-09-18T08:07Z ~ 2026-09-22T22:40:29Z |
+| BURNED 창(노출, 열림) | 2026-09-18T08:07Z ~ 최종 정지 후보 2026-09-23T05:24:01Z(= 14:24:01 KST). 이후 24h `crypto_ctl start` 마커 0 확인 전까지 열린 구간(S-09). 전체 BURNED 목록 = holdout 원장·STRATEGY EVID-00 |
+| 저장소 증가 | 정지 뒤 `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B가 C10-02 조건(S-10) |
+
+두 세계는 같은 자료(Parquet 레이크)를 읽을 수 있으나 서로의 상태를 쓰지 않는다. Arm A 라이브와 v3 라이브의 이중 상주는 없다(D-36).
+
+---
+
+## §1. v3 파이프라인과 crate 지도
+
+```
+공개 WS/REST ─▶ crypto-runtime::live ─▶ Tape(write-ahead) ─▶ Kernel::step(단일 스레드)
+                 (수신·ingest_seq)                              │
+   crypto-data(봉투 검증·봉 SSOT·PIT·호가·mark·barrier) ─▶ crypto-map(뷰·LSM·추세·정렬)
+   ─▶ crypto-scenario(카드·여지 게이트·트리거·레시피) ─▶ crypto-campaign(승인·사이징·관리)
+   ─▶ crypto-shadow(지정가·체결·보호) ─▶ DurableTransition ─▶ crypto-store(원장·레이크·보관)
+                                                        └─▶ projection ─▶ readmodel ─▶ crypto-surface ─▶ ui/desk
+재생 = 같은 Kernel::step에 봉인 Tape를 공급(crypto-runtime replay)
+```
+
+### §1-1. crate 10개
+
+| # | crate | 책임(매매 의미의 정본 = STRATEGY 절) | 의존(목표) |
+|---|---|---|---|
+| 1 | `crypto-domain` | 타입·enum·수치/시간 newtype·정준 인코딩·SHA-256·fingerprint·**스트림 레지스트리 const**·**보존 클래스 enum**·config 금지 키. IO 0. 선언 파일은 크기 경고선 예외 | serde, serde_json, thiserror, **sha2 0.11.0**(추가) |
+| 2 | `crypto-data` | **IO 없음.** EventEnvelope 검증 · PIT FactStore · 봉 SSOT(집계·리샘플·확정/잠정·revision) · 호가 상태(snapshot+diff 적용·resync 판정) · 파생 상태 · 능력 판정 · mark 시리즈 · barrier 상태기계 · `BarRing` 구조(인스턴스 소유 = runtime kernel) | domain |
+| 3 | `crypto-map` | 레벨 생산자·sTF 뷰·blocking·등급·T1(STRATEGY §3 OBS-03·04) · LSM 21행(OBS-05) · 추세·정렬·BTC 컨텍스트(§4 STATE-01~04) · 접근 성격(R05 전 기록만) | domain, data |
+| 4 | `crypto-scenario` | 카드 수명·짝 카드·TTL·태그(§5) · **ScenarioRevision 단일 writer**(campaign의 PROMOTE/REPLAN 요청도 reducer가 revision으로 만든다) · 위험 기하 u(P)·여지 게이트(§5·§8 RISK-00·§9 EXEC-00) · 결정적 키·심볼 안 충돌(§8 RISK-03·§5) · 논지 신호(§5·§6 MGMT-00) · 트리거 문법·레시피 컴파일러(§5) · rank(§4 STATE-03) | domain, map |
+| 5 | `crypto-campaign` | 승인·배분·사이징·예약·feasibility·레버리지 규칙(§8 RISK-00~06) · thesis health·관리 결정·T 매트릭스·PYRAMID·체크포인트·ratchet·승격(§6 MGMT-00~07) · 회계 항등식·protection debt. Scenario를 직접 수정하지 않고 `ScenarioChangeRequest`만 낸다 | domain, scenario |
+| 6 | `crypto-shadow` | 지정가 정책·큐 모형·3-arm 결정적 체결·부분체결·비용·역사실(§9 EXEC-00~04) · **보호 판정 순수 함수**(§6 MGMT-05·§9 EXEC-01·04) · effect gate(§8 RISK-06). private endpoint 0 | domain, campaign |
+| 7 | `crypto-store` | 레이크 Parquet **유일 writer**(과거 적재·Tape 봉인·compaction·보관 계층)·reader·content hash · SQLite 원장 writer(lockfile + `BEGIN EXCLUSIVE`)/reader(RO) · 체크포인트 파일 · holdout 원장 검증 · readmodel 세대 파일 · **보존 레지스트리 강제·StorageBudget preflight**. DataFusion = 비기본 feature `sql`(소비자 0) | domain(+arrow, parquet, rusqlite; `[sql]` = datafusion optional) |
+| 8 | `crypto-runtime` | 조립 유일 지점. `Kernel::step` · 체인 · 재생·attribution · config 로더 · 권한(`control`, epoch 증가 단일 writer) · LLM subprocess · projection · supervisor · recovery · scheduler(시계·timeout 공급) · **정비 태스크**(§4-2) · feature `live`: 공개 WS/REST 수신(Binance USDⓈ-M, `PublicEndpoint` 허용목록) · census · Tape write-ahead. 실제 주문 capability 없음 | 전 커널 + store, toml, tracing · `[live]` = tokio·reqwest·tokio-tungstenite |
+| 9 | `crypto-surface` | Axum read model(readmodel 세대 파일 읽기) · WebSocket 델타 · why-not · provenance · **`ui/desk/dist` 정적 서빙** · 명령 경계 = `operator_command` 1개. 매매 state mutation 0 | domain, arrow(IPC 읽기), axum, tokio, serde |
+| 10 | `crypto-py` | PyO3 순수 함수만(`canonical_hash`·`quantize_qty`·`quantize_from_f64_snap`·`map_snapshot`·`evaluate_trigger`). 입출력 = Arrow IPC bytes. live·원장 경로 없음. workspace default-members 제외 | domain, data, map, scenario, campaign, arrow, pyo3 |
+
+Kraken·Deribit 라이브 어댑터는 커널 입력 레지스트리(§3-3)에 소비자가 없으므로 두지 않는다. Kraken 과거 자료는 `crypto_etl` 다운로드 + store ingest로만 들어온다(S-19).
+
+### §1-2. 의존 방향(불변)
+
+```
+crypto-domain ← crypto-data ← crypto-map ← crypto-scenario ← crypto-campaign ← crypto-shadow
+       ↑                                                                            ↑
+crypto-store(domain; arrow·parquet·rusqlite; [sql]=datafusion)                      │
+       ↑                                                                            │
+crypto-runtime(전 커널 + store; [live]=tokio·reqwest·tungstenite) ───────────────────┘
+crypto-surface(domain·arrow·axum·tokio)           crypto-py(domain·data·map·scenario·campaign·arrow·pyo3)
+```
+
+- 커널 체인 = `domain ← data ← map ← scenario ← campaign ← shadow ← runtime`. 뒤 crate는 앞 crate의 계약 객체만 보고 구현 내부를 모른다. 순환은 cargo workspace 구조로 불가능하다.
+- **store는 domain에만 의존한다. 커널 crate(data~shadow)는 store에 의존하지 않고 runtime만 store를 쓴다. surface·py는 store·runtime에 의존하지 않는다.**
+- **scenario는 `CampaignView`(domain 계약 객체, 직전 step 종료 상태)를 runtime에게서 입력으로만 받는다.** scenario → campaign 의존 0(T137).
+
+### §1-3. 모듈 소유(함수 단위, 부록 S-01·S-02)
+
+| 함수·모듈 | 소유 | 호출자 | 의미 정본 |
+|---|---|---|---|
+| `collect_members`·`fatigue_filter`·`build_views`·`classify_blocking`·`select_t1` | crypto-map::{producers, views, blocking} | map kernel | STRATEGY §3 OBS-03·04 |
+| `lsm_on_1m`·`lsm_on_stf_close`(21행 L01~L21) · `lsm_pinned_step`(핀 기하 전용) | crypto-map::lsm | map kernel · scenario::thesis | §3 OBS-05 |
+| 추세 5상태·정렬·BTC 컨텍스트 | crypto-map::{trend, alignment} | map kernel | §4 STATE-01~04 |
+| rank(first-match 전함수) | crypto-scenario::rank | scenario::book | §4 STATE-03 |
+| `emergency_line`·`u_cost`·`entry_cost`·`room_gate`·`room_limit_price` | crypto-scenario::risk_geometry | scenario::book(CREATED/REVISED/단계 재검사) · campaign::sizing(import) | §5(I·E 식) · §8 RISK-00(u(P)) · §9 EXEC-00(cost·p*) |
+| `admission_key(card)` | crypto-scenario::arbitrate(순수) | campaign::approval | §8 RISK-03 |
+| `arbitrate_symbol`(심볼 안 충돌) | crypto-scenario::arbitrate | scenario::book(입력 `CampaignView`) | §5 |
+| 논지 = 짝 발화 → `ThesisSignal` | crypto-scenario::thesis | campaign::thesis_health | §5 · §6 MGMT-00 |
+| `allocate`(증거금 합산 탐욕 배분, `CAPACITY_RANKED_OUT`) | **crypto-campaign::approval** | runtime step ⑨ | §8 RISK-03 |
+| `size_stage` · `liq_feasible` · `leverage_rule` | crypto-campaign::{sizing, feasibility} | approval | §8 RISK-00·05 |
+| `thesis_health`(4층) | crypto-campaign::thesis_health | manage | §6 MGMT-00 |
+| `manage_decide`(first-match, 결정 묶음 1개) | crypto-campaign::manage | runtime step ⑨ | §6 MGMT-01·02 |
+| `pyramid_check` · `checkpoint_decide` | crypto-campaign::{pyramid, checkpoint} | manage | §6 MGMT-03·07 · §8 RISK-04 |
+| ratchet(no-retreat = 정수 Px 비교 + revision CAS) · 승격 요청 | crypto-campaign::{ratchet, promotion} | manage | §6 MGMT-05·06 |
+| `protection_eval` | **crypto-shadow::protection** | runtime step ③ | §6 MGMT-05 · §9 EXEC-01·04 |
+| `effect_gate`(kill_epoch 대조, 위험 축소·보호 면제) | crypto-shadow::effect_gate | runtime step ⑩ | §8 RISK-06 |
+| barrier 상태기계 / 시계·timeout 공급 | crypto-data::barrier / crypto-runtime::scheduler | kernel | 이 문서 §5-5 |
+| 재기동 복구 | crypto-runtime::recovery | supervisor | §9 EXEC-05 · 이 문서 §6-4 |
+
+Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 다시 쓰지 않고 위 STRATEGY 절 번호만 적는다. 두 벌 정의가 생기면 STRATEGY가 이긴다.
+
+### §1-4. 금지 import와 강제 수단
+
+| 금지 | 강제 수단 |
+|---|---|
+| 커널 crate(domain~shadow) → store·runtime·surface·py·tokio·reqwest·tungstenite·arrow·parquet·rusqlite·datafusion | `rust/crypto-runtime/tests/arch_deps.rs`(`cargo metadata --no-deps`로 멤버별 직접 의존 대조) |
+| surface → store·campaign·shadow·runtime · py → runtime | 같음 |
+| reqwest·tokio-tungstenite는 runtime(optional `live`)에만 | 같음 |
+| 직접 의존 금지: hmac·ed25519-dalek·rsa·ring·aws-lc-rs·jsonwebtoken·rand | 같음(ring·aws-lc-rs는 rustls 전이 의존이라 직접만 금지) |
+| Cargo.lock에 hmac·ed25519-dalek·ed25519·rsa·jsonwebtoken·signature 신규 등장 | `arch_deps.rs` lock 스캔(현재 0건) |
+| `crypto-shadow/src/protection.rs`에서 `crypto_campaign`·`crypto_scenario`·`crypto_map` 사용 | `arch_kernel_purity.rs` 소스 스캔 |
+| 커널 crate에서 `SystemTime::now`·`Instant::now`·`chrono::Utc::now`·`thread::spawn`·`std::fs`·`std::net`·`HashMap`·`HashSet`·`sort_unstable*`·`f64::{ln,exp,powf,powi,log*,sin,cos,tan,mul_add}` | crate별 `clippy.toml` disallowed-methods/types + `arch_kernel_purity.rs` 소스 스캔 이중화 |
+| surface가 원장 경로 문자열·SQLite READ_WRITE 플래그 사용 | `arch_kernel_purity.rs` |
+| 레지스트리(§3-3)에 없는 스트림의 store 핸들 생성 | crypto-store 핸들 생성자 + T111 |
+
+---
+
+## §2. 계약 객체 (v3, `crypto-domain` 소유)
+
+필드 타입은 §5-1 수치 규칙을 따른다(가격·수량 = e8 정수, 금액 = e16, 시각 = µs UTC).
+
+| 객체 | 핵심 필드 | 생산 → 소비 |
+|---|---|---|
+| `EventEnvelope` | event_id · venue · symbol(`enum Symbol{BTC,ETH,SOL,XRP,BNB}`) · stream · source_event_time · received_at · **available_at** · venue_seq · ingest_seq · schema_version · source_revision · payload_hash · provenance(A_OFFICIAL/B_RECONSTRUCTED/C_MODELLED/D) · quality · capability_id | runtime::live·store::tape → data → 전부 |
+| `Bar` | series_id(native/derived) · tf(`M1…MO1`) · open_time · 반개구간 `[open, open+interval)` · OHLC(e8) · volume(`Vol` i128 e8) · finalized · bar_source_revision · late | data → map·scenario·campaign |
+| `InstrumentSpec` / `InstrumentHistory` | venue · symbol · tick · step · min_qty · min_notional · **mmr(Rate) · mmr_cum(Money) · mmr_table_version** · provenance · `spec_at(venue, symbol, at)` | domain → scenario·campaign·shadow |
+| `LevelZone`(1층 지도) | level_id(가격과 무관) · revision · producer · 대표 TF · lo/hi/mid · formed/confirmed/available_at · touches[] · reactions[] · **structural_role(SUPPORT/RESISTANCE)** · role_history[] · strength(tuple) · blocking · grade | map → scenario·campaign·surface |
+| `ZoneView`(2층 sTF 뷰) | view_id = (부모 level_id, sub_index) · sTF · lo/hi/mid · A_s · grade · blocking · **relative_position(ABOVE/INSIDE/BELOW)** | map → LSM·카드(카드가 보는 유일한 기하) |
+| `EpisodeGeom` | {lo, hi, mid, ε, A} — TOUCH에서 동결, 체크포인트에 저장 | map::lsm → scenario::thesis·campaign |
+| `LsmState` | (level_id#sub, sTF) · phase{IDLE, APPROACHING, TESTING, HELD, BROKEN_PROV, EXPIRED} · a{ABOVE,BELOW} · episode_id · geom · break_id · accept_count · dwell · retest_count · fail_count · departure_ok · pending_expire · role_uncertain · role_history | map 내부 → 체크포인트 |
+| `LevelEvent` | view_id · sTF · 종류(정본 = STRATEGY OBS-05 L01~L21: LEVEL_APPROACH · TOUCH · CLOSE_BREAK[GAPPED] · LEVEL_HELD{REJECT·SWEEP·DEPART} · TEST_TIMEOUT · ACCEPT(RETEST_HOLD) · ROLE_FLIP · RETEST_PENDING · BREAK_VOID · BREAK_FAIL · LEVEL_LEAVE · LEVEL_EXPIRE · CAPABILITY_GAP · ROLE_UNCERTAIN) · episode_id · bar_ref · available_at · 멱등 키(view_id, sTF, episode_id, transition, bar_close_time) | map → scenario·campaign (durable) |
+| `TrendContext` | tf · direction · location(room_up/down, near_major) · health · maturity · hazard · map_bias(+source) · flow | map → scenario |
+| `ScenarioCard` | card_id · revision · scenario_tf · view_id · side · kind(SB/SX/RB/RF, 변형) · alignment · rank · evidence_score · calibrated_probability? · anchor_zone · stages[] · 논지선 I · 비상선 E · targets[] · allowed_recipes[] · tags[] · ttl · pin{map_revision, recipe versions, config_hash, **emergency_px, calibration_artifact_id**} | scenario → campaign·surface |
+| `ScenarioRevision` | card_id · from → to · kind(CREATED/REVISED/PROMOTED/INVALIDATED/EXPIRED/REPLACED) · cause(LevelEvent/TriggerEvent/ScenarioChangeRequest ref) | **scenario reducer → 원장** |
+| `ScenarioChangeRequest` | campaign_id · entry_card_pin · current_revision · action(PROMOTE/REPLAN) · cause · requested_policy_delta | campaign → runtime → scenario reducer |
+| `TriggerEvent` | card_id · recipe_id · event · trigger_tf · bar_ref · price_basis · available_at · consume_key · ambiguity | scenario → campaign |
+| `EntryIntent` | card_id · stage(닫힌 enum = STRATEGY §5 단계표) · side · zone band · limit policy · expiry · intent_hash | scenario → campaign |
+| `ThesisSignal` | campaign_id · kind{PAIR_FIRED \| RISK \| RISK_CLEARED} · LevelEvent ref · 핀 기하 ref | scenario::thesis → campaign::thesis_health |
+| `CampaignView` | 직전 step 종료 시점의 캠페인 요약(심볼·방향·상태·핀·레이어 요약) | runtime → scenario::arbitrate(입력 전용) |
+| `CapitalRequest / Grant / Denial` · `RiskApproval` | campaign_id · layer_id · risk_fraction · multipliers · qty · feasibility checks · reservation_id · **kill_epoch · intent_hash · expiry** · DenialReason(닫힌 enum). `RiskApproval`·`ApprovedOrderIntent`는 `pub(crate)` 생성자, Deserialize 미구현 | campaign 내부 → shadow |
+| `Campaign` / `Layer` | campaign_id · **entry_card_pin(불변)** · current_management_scenario_revision(명시 revision만 변경) · R0_plan · R_filled · build_state · layers[] · realized/unrealized(Money) · protection · cost budget · promotion history | campaign → shadow·surface |
+| `ManageIntent` / `DecisionBundle` | campaign_id · action(닫힌 enum = STRATEGY §6 MGMT-01 결정 목록) · cause · sizes · ExitReason(닫힌 enum, MGMT-06). 평가마다 결정 묶음 1개 | campaign → shadow |
+| `OrderIntent` / `ShadowOrder` / `ShadowFill` | intent_hash · approval_id · limit policy · queue estimate(D) · fills[] · fees · funding · counterfactual paths | campaign → shadow → 원장 |
+| `ProtectionState` | campaign_id · **close_stop(S_close) · realtime_stop(E_rt)**, 필드마다 no-retreat version + CAS · reduce-only · armed/pending/degraded · mark_source{MARK_WS, MARK_SAMPLED, MARK_OFFICIAL, LAST_1M} | shadow ↔ campaign |
+| `AuthorityState` / `OperatorCommand` | {kill_epoch: u64, mode: Clear\|Entries\|Flatten, reason, tripped_at, available_at} / {seq, nonce, command ∈ KILL_ENTRIES\|KILL_FLATTEN\|KILL_CLEAR, reason, requested_by, requested_at_us} | inbox → runtime::control → 전 커널 |
+| `CapabilityMask` | 스트림별 READY/DEGRADED/MISSING · **H1 tier** = {BOOK: MISSING, aggTrades 수신시각: MISSING, TEXT: MISSING, mark: A_OFFICIAL 아카이브 또는 B_RECONSTRUCTED} | data → 전부 · RunKey 입력 |
+| `StepBatch` / `BarrierClosed` | decision_at · boundary · events[] · barrier{boundary, present_mask, closed_at} | data::barrier·runtime → kernel(Tape 기록) |
+| `DurableTransition` | §6-1 목록 · kind_rank | 전 커널 → 원장·체인 |
+| `RetentionPolicy` / 보존 클래스 | stream_id · class(§3-5) · active_ttl · rollup · cap_bytes(구역) · budget_bytes_per_day · consumers[] · archive_rule | domain(const) → store(강제) |
+| `StreamRegistry` | R1~R11(§3-3) const 표. 레지스트리 밖 스트림은 표현 불가 | domain → store·runtime::live |
+| `ModelArtifact` | artifact_id · kind · schema_version · trained_window[] · excluded_windows[] · trained_through · available_at · embargo_us · input_manifest_hash · code_hash · sha256. 확률 = Rate e8 | Python → Rust 로더(§10-6) |
+| `ClassificationEnvelopeV1` | TEXT 분류 enum · 인용 hash · instrument_ids | crypto_semantic → runtime 재검증 → Tape |
+| `SemanticFingerprint` / `RunKey` / `DecisionChain` / `ReleaseBundle` | §5-7 | runtime |
+
+현행 Python 계약 객체(`SymbolSnapshot`·`LevelBook`·`StrategyOpinion`·`ScenarioCandidate`·`EntryIntent`·`RiskDecision`·`ExecutionEvent`·`TradeCampaignParent`·`PositionAttribution`)는 §8 표에 대응시킨다. 이름이 같은 `EntryIntent`는 다른 타입이며 golden 어댑터에서만 만난다.
+
+**Level 역할 불변식**: `relative_position`(ZoneView)은 가격이 구역 위/안/아래로 움직일 때 바뀔 수 있다. `structural_role`(LevelZone)은 그 자체로 바뀌지 않는다. BROKEN_PROV 동안에는 역할을 유지하고, **ACCEPT → ROLE_FLIP**(LSM L10·L11)이 확정된 뒤에만 revision한다. 결손 경로로 가격이 기록된 a의 반대편에서 발견되면(L21) `role_uncertain=true`만 세우고 역할을 뒤집지 않는다. 현재가 위치로 structural role을 재라벨링하지 않는다.
+
+---
+
+## §3. 데이터 플레인과 저장 계층
+
+### §3-0. 원칙
+
+| # | 원칙 | 강제 |
+|---|---|---|
+| DP-1 | **writer 1개**. 레이크·보관 계층 Parquet = crypto-store, 원장 = runtime 원장 태스크, Tape(활성) = 커널 스레드, inbox = `operator_command()`. Python·DuckDB는 레이크·보관 계층에 쓰지 않는다(Python은 staging까지) | 경로별 lockfile · §1-4 |
+| DP-2 | **선언 먼저**. 첫 바이트 전에 `RetentionPolicy{class, active_ttl, cap, consumers}`를 레지스트리에 둔다. 소비자 0이면 저장 0 | 핸들 생성 불가(T111) |
+| DP-3 | **SQLite에는 결정 전이만**. per-tick 쓰기 0, update-in-place 테이블 0, 전체 상태 스냅샷을 틱·스캔마다 쓰지 않는다 | 원장 행 ≤ 16KB(T116) |
+| DP-4 | **시계열 대량 자료 = Parquet 파티션**. 불변 파일, 파티션 파일 단위로만 지운다(행 DELETE·전체 스캔 정리 0) | crypto-store |
+| DP-5 | **보존 기간과 GB 상한을 둘 다 둔다**. 먼저 닿는 쪽이 발동한다 | StorageBudget preflight(C20-12) |
+| DP-6 | **기간 경과 = 자동 압축 보관**. 사람이 치우지 않는다. 정비 태스크가 실행하고 `RetentionApplied`를 원장에 남긴다. 거래 증거는 삭제 없이 압축 보관한다 | §3-6 |
+| DP-7 | **해시는 논리 해시**. 파일 바이트(무결성)와 정준 행 인코딩(identity)을 분리한다. 재압축·병합해도 논리 해시는 불변 | T114 |
+| DP-8 | **정리는 결정 루프와 독립**. 정비는 별도 스케줄·P3 레인이며 결정 루프가 멈춰도 돌고, 정비가 P0 쓰기를 막지 않는다 | §4-2 · T117 |
+| DP-9 | **재취득 가능 원천은 로컬 원본을 두지 않는다**. 받아서 적재·롤업하고 원본은 매니페스트(URL·sha256·크기·source_revision) + 보관/COLD로 보낸다 | §3-9 LG4 |
+
+### §3-1. 저장 계층
+
+| 계층 | 도구 | 위치 | 내용 |
+|---|---|---|---|
+| HOT | Rust SoA 링(`crypto-data::bars::BarRing`, 인스턴스 = runtime kernel) | 프로세스 메모리 | 심볼·TF별 봉·호가·파생 상태. 용량 상한 있음, 5심볼 합 ≤ 256MB RSS(`# unverified initial`), 초과 = `RESOURCE_DEGRADED`. 체크포인트에 넣지 않고 cold boot 때 레이크 + Tape 꼬리로 재구성 |
+| 레이크 | Parquet + ZSTD | `data/lake/` | 봉·롤업·mark·funding·OI·premiumIndex·거시·봉인 Tape·사건 슬라이스·trace. 매니페스트·논리 해시 |
+| Tape(활성) | Arrow IPC stream | `data/runtime_v3/tape/` | 커널이 소비한 전순서 입력(write-ahead). 시간 마감 뒤 봉인 |
+| 원장 | SQLite WAL | `data/runtime_v3/ledger.sqlite3` | §6-1 durable 전이만(순수 append) |
+| 체크포인트 | Arrow IPC + zstd | `data/runtime_v3/checkpoints/` | 도메인 상태만. 원장에는 포인터 1행 |
+| readmodel | Arrow IPC 세대 파일 | `data/runtime_v3/readmodel/` | 화면 투영(캐시) |
+| 보관(로컬) | Parquet + ZSTD 고압축 | `data/archive/` | 기간 경과 SOR·체결 슬라이스·월 체크포인트·outbox·trace 롤업 |
+| COLD | 봉인 파일 복제 | 외장/NAS — **매체 지정 = 대표님 결정 대기(B7, OWN-G)** | 런타임 의존 없음 |
+| 카탈로그 | DuckDB VIEW | `data/lake/_catalog.duckdb` | 연구 조회 전용 |
+| 선언 | TOML → 정준 JSON | `strategies/packages/<ID>/<VER>/`, `config/v3/*.toml` | 레시피 패키지·정책 값(`config_hash`) |
+
+### §3-2. 저장 계약표 (유일 정본, 부록 S-04 확장)
+
+"구역"은 §3-7 예산표의 Z번호다. 보관 계층분은 원 구역 상한에 합산한다. 수치는 모두 `# unverified initial`이며 I34 실측으로 잠근다.
+
+| # | 저장소 | 위치 · 형식 | writer(1) | reader | 클래스 | 활성 보존 | GB 상한(구역) | 기간 경과 처리(§3-6) | 상한 도달 시 | 시험 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a | 원장 | `data/runtime_v3/ledger.sqlite3` **단일 파일**, 순수 append, 행 ≤ 16KB(초과 = content-addressed 파일 + digest 행) | runtime 원장 태스크(`crypto-store::ledger::writer`, lockfile(pid·boot_id) + `BEGIN EXCLUSIVE`) | runtime · 감사 도구(RO) | SOR_PERMANENT | 영구 | 1GB 경보(Z5) | **회전 조건**: I34-a 뒤 30일 실측 성장 × 365 ≥ 1GB이면 I34-b에서 UTC 월 세그먼트 회전 구현 의무, 미만이면 회전 구현 0. 회전 시 봉인 세그먼트 → Parquet+ZSTD 사본 → 보관 → 체인 재계산 일치 → SQLite 원본은 COLD 해시 일치 뒤에만 로컬 제거 | 경보·워터마크만. 삭제 0 | T116·T117·T121 |
+| b | 체크포인트 | `data/runtime_v3/checkpoints/<sha256>.arrow.zst`(원장 밖) + 원장 포인터 1행 | runtime | runtime | DERIVED(월 1개 = SOR) | 최근 48개 + 일 1개 × 30일 | ≤ 8MB/개(초과 경보), Z5 | 30일 지난 일 체크포인트 삭제. 월 1개는 보관 계층 영구 | 경보 | T122 |
+| c | readmodel | `data/runtime_v3/readmodel/<axis>/gen-<n>.arrow`(새 이름으로만 생성, 덮어쓰기 0) | runtime::projection | surface | EPHEMERAL | 최근 2세대 | 합 ≤ 50MB(Z6) | 새 세대 생성 뒤 3번째 세대 삭제 | 투영 중지 + 경보(매매 영향 0) | — |
+| d | holdout 원장 | `config/v3/holdout_ledger.jsonl`(git 추적, 행마다 `prev_sha256`). config_hash 입력 아님 | 시드 = `crypto_etl holdout seed` 1회(I21-a) → 이후 `crypto-runtime holdout {open,freeze,declare-forward}` 단일 writer(lockfile) | crypto-store::holdout(로더 거부) · Python RO | SOR | 영구(git) | 수 KB | 없음(git 이력이 보관) | — | T123 |
+| e | 운영자 inbox | `data/runtime_v3/control_inbox.sqlite3` | `operator_command()` 단일 함수(§4-3) | runtime RO | SOR | 영구 | 수 KB(Z5) | 없음 | — | T127·T128 |
+| f | 레이크 H1·롤업 | `data/lake/<venue>/<symbol>/<stream>/year=/month=/part-<gen>-<seq>.parquet` + `_manifests/` | crypto-store(`crypto-runtime lake {ingest,seal,compact}`, `data/lake/.writer.lock`) | store · DuckDB VIEW · Python RO | ROLLUP_PERMANENT | 영구 | Z1 10GB | 일 파티션 → 월·연 compaction(ZSTD 3 → 9), 8MB 미만 파일 병합, 구 파일은 24h 유예 뒤 삭제 | 신규 ingest 거부 + 경보 | T114·T115·T125 |
+| g | 레이크 staging | `data/lake/_staging/<job_id>/*.arrows` · `data/archive/_staging/<job_id>/` | ingest/보관 job(Python은 다운로드·CHECKSUM 뒤 여기까지만 씀) | crypto-store | EPHEMERAL | job 수명 | Z7 5GB | job 완료 즉시 삭제(job 소유), 고아는 24h 뒤 GC | 새 job 거부 | T113 |
+| h | Tape(활성) | `data/runtime_v3/tape/<yyyymmdd>/<HH>.arrows`(**단일 전순서 스트림**, 전 심볼·전 stream) | 커널 스레드(write-ahead) | replay · 봉인 job | RAW_ROLLING | 해당 시간 | Z2 | 시간 마감 +2분 봉인 → `data/lake/tape/date=/hour=HH.parquet`(ZSTD) → 논리 해시 대조 → .arrows 삭제 | 쓰기 실패 = `CapabilityDegraded(TAPE)` → 신규 위험 0, 보호 유지 | T114 |
+| i | 봉인 Tape | `data/lake/tape/date=/hour=HH.parquet` | crypto-store | replay | RAW_ROLLING(30일) | 30일 | Z2 9GB | 30일 경과: 사건 슬라이스·soak 보류·열린 캠페인 구간을 먼저 추출 → 나머지는 COLD 지정 전 = 정책 삭제, 지정 뒤 = COLD 복제·해시 일치 뒤 로컬 제거 | 가장 오래된 시간 파일부터 같은 처리(기간·GB 중 먼저) | T110 |
+| j | soak Tape 보류 | 봉인 Tape 중 soak 5일분(EVALUATION_WINDOW 표시) | crypto-store | I36 · T38 | EVALUATION_WINDOW | M 판정 + 90일 | Z3 1.5GB | 기한 뒤 RAW_ROLLING으로 강등(`RetentionApplied`) | 새 평가 창 선언 거부 | — |
+| k | 사건 슬라이스 | `data/lake/slices/<event_id>/`(진입·청산·급변·레벨 사건 주변 원천 부분집합) | crypto-store(runtime 요청) | 복기·검수·재생 | EVENT_SLICE | 체결 = 영구 · 비체결 = 1년 | Z4 3GB/년 | 1년 경과: 체결분 → 보관 계층(영구), 비체결분 → COLD(지정 전에는 보관 계층 유지) | W2 비체결 신규 중지 · W3 전부 중지 | — |
+| l | trace(퍼널·why-not) | `data/lake/trace/date=/` 일 1파일(run-length) | crypto-store(runtime::funnel 산출) | surface · research | EPHEMERAL → 롤업 = ROLLUP | 90일 | Z6 | 90일 경과: 일·월 롤업 생성·해시 확인 → 원본 일 파일 삭제 | W2 상세 중지 | — |
+| m | 로그 | `data/runtime_v3/logs/<process>.log` | 각 프로세스(tracing appender) | 사람 · surface(파일 끝만) | EPHEMERAL | 50MB × 5세대 | 합 ≤ 350MB(Z6) | 회전분 zstd 압축 → 7일 경과 삭제. 같은 예외 시그니처는 N분(`# unverified initial`)에 전체 trace 1회 + 카운터 | 가장 오래된 세대 삭제 | — |
+| n | LLM outbox | `data/exchange_v3/semantic/outbox/` 월 JSONL | crypto_semantic | runtime(재검증) | SOR(감사) | 당월 | Z5 | 월 경과 봉인 → Parquet+ZSTD 보관 → 해시 일치 → 원본 삭제 | 경보 | T25 |
+| o | LLM inbox | `data/exchange_v3/semantic/inbox/` | runtime | crypto_semantic | EPHEMERAL | 처리 완료까지 | 수 MB | 처리 뒤 삭제 | — | — |
+| p | 재생 run | `data/replay_v3/runs/<runkey16>/{run_manifest.json, ledger.sqlite3, chain.jsonl, out/*.parquet}` | `crypto-runtime replay`(run마다 lease·heartbeat) | crypto_research | DERIVED | LRU | Z9 20GB | **실패·중단 run(lease 만료)** = run_manifest·chain·오류 요약만 남기고 자동 회수. 정상 run = golden·보고서 인용 run 제외 LRU | **신규 replay 시작 거부** + `gc` 계획 산출(apply는 대표님 승인) | — |
+| q | 연구 study · artifact | `data/research_v3/{studies/<name>/, artifacts/<id>/}` | Python | Python · Rust artifact 로더 | study = DERIVED · artifact = SOR | study 수명 | Z10 10GB(study당 5GB) | study 종료 → 요약은 `pipeline/results/session_*`, 원본은 gc 계획. artifact 영구(수 MB) | 초과 쓰기 거부 | — |
+| r | DuckDB 카탈로그 | `data/lake/_catalog.duckdb`(VIEW만) | `crypto_etl catalog rebuild`(temp + rename) | 연구(`read_only=True`) | DERIVED | 최신 1개 | ≤ 50MB(Z1) | 매니페스트 세대가 바뀌면 재생성 | — | T124 |
+| s | 보관 계층(로컬) | `data/archive/<class>/<store>/year=/month=/part-<gen>.parquet` + `data/archive/_manifest/<store>.json` | crypto-store(`crypto-runtime archive seal`) | 감사·재생·연구(RO) | 원 클래스 유지 | COLD 복제 전까지 로컬 | 원 구역에 합산 | COLD 지정 뒤 COLD 복제·해시 일치 → SOR 원본 제거 허가 | 원 구역 규칙 | T122 |
+| t | ballast | `data/runtime_v3/.reserve` | runtime(부팅 시 생성) | — | — | 상주 | Z8 2GB | — | W5에서 해제 | T120 |
+| u | Rust 빌드 산출 | `rust/target` | cargo | — | BUILD_ARTIFACT | — | Z11 8GB | — | `cargo clean` 별도 호출 | — |
+| v | 도구체인 캐시 | `python/.venv` · uv cache · `ui/desk/node_modules` · pnpm store | uv · pnpm | — | BUILD_ARTIFACT | — | Z12 3GB(Node 몫 ≤ 1GB, `# unverified initial`) | `uv cache prune`·`pnpm store prune` 별도 호출 | 경보 | — |
+| w | pytest basetemp(저장소 밖) | `C:/pt/<고정 이름>`(§10-7) | pytest | — | BUILD_ARTIFACT | 직전 실행 1회분 | B_v3 밖, 5GB 경보(`# unverified initial`) | 같은 이름 재사용 → pytest가 실행 시작에 삭제 | 세션 종료 시 정리 | — |
+
+- **새 저장 경로 추가 = 이 표에 행 추가 + `RetentionPolicy` + 레지스트리 + §3-7 예산 재산출이 먼저다.** 행 없는 SQLite 파일·디렉터리는 만들지 않는다.
+- `gc --dry-run` / `gc --apply <plan>`은 **표 밖**(레거시 §3-9, 정상 재생 run LRU 초과, study) 전용이다. apply는 대표님이 승인한 plan만 실행한다. 표 안의 기간 경과 처리는 정책 실행이므로 정비 태스크가 자동으로 한다.
+
+### §3-3. 커널 입력 레지스트리 (부록 S-05)
+
+등록 위치 = `crypto-domain::stream_registry` const 표. 레지스트리에 없는 스트림은 crypto-store 핸들을 만들 수 없다(T111). §3-2의 레이크 행은 이 표에서만 파생한다.
+
+| # | 입력 | 소비 함수 | 저장 |
+|---|---|---|---|
+| R1 | 확정봉 1m native(라이브 Binance USDⓈ-M klines REST, 과거 Binance/Kraken 아카이브) | map · LSM · trigger | 레이크 H1 영구 |
+| R2 | 파생 TF 3m~MO1 | 같음 | **영속 0**(메모리 재집계) |
+| R3 | mark 1m OHLC + `mark_source` 태그(S1~S4, STRATEGY EXEC-01) | shadow::protection · feasibility · equity | 1m 영구 |
+| R4 | funding(`premiumIndex.lastFundingRate`·정산 fundingRate) | 비용 게이트 · 펀딩 규칙 · 회계 | 영구 |
+| R5 | OI(`/fapi/v1/openInterest` 1m 샘플) | thesis health THESIS_DEGRADE | 1m 영구 |
+| R6 | premiumIndex(mark·index·basis) 1m 샘플 | R3·R4 원천 | 1m 영구 |
+| R7 | top-20 호가 스냅샷 — 주문 게시·재페그·체결 판정 step에서만 | shadow 페그·TOB arm | Tape + 사건 슬라이스 |
+| R8 | bookTicker(라이브) | 메모리 페그 기준만 | **원시 0**(R7에 포함) |
+| R9 | aggTrades 라이브 REST: 1m 롤업(taker buy/sell·count·CVD) 상시 + 원시는 **주문 활성 구간 ±30분만** | evidence_score(기록) · 큐 arm | 롤업 영구 · 원시 EVENT_SLICE |
+| R10 | L2 depth WS(이 호스트 배달됨) | 메모리 호가 → R7 · OFI 1m 롤업 | **원시 0**, OFI 롤업 영구 |
+| R11 | capability · AuthorityChanged · TEXT 분류 봉투 · 거시 달력 | 전 커널 | 원장·Tape |
+
+- mark 원천 사슬(S-12): S1 WS `markPrice@1s`(이 호스트 no_delivery) → S2 REST `premiumIndex` 5초 폴링(`# unverified initial`) → S3 REST `/fapi/v1/markPriceKlines` 1m(**`PublicEndpoint` enum 신규 등록 필요**, 이 호스트 응답 미확인) → S4 REST `klines` last 1m. 판정 규칙 = STRATEGY EXEC-01. 원장에는 원천 전이(`ProtectionSourceChanged`, 히스테리시스 60초)만 쓰고 분마다 쓰지 않는다.
+- 옵션·forceOrder는 R06/R09 승인 시 `data/research_v3/lake_optional/`에 연구 전용·별도 예산으로만 둔다(현재 0).
+
+### §3-4. 저장 금지 목록
+
+| # | 금지 | 근거(86GB 실측, §3-9) | 대신 |
+|---|---|---|---|
+| N1 | 레지스트리(R1~R11) 밖 스트림 저장 · 소비자 0 저장 | source_availability 12.46GB·liquidation_estimates 3.44GB·capture_completeness 2.8GB 모두 매매 소비자 0 | 저장 0 |
+| N2 | REST/WS 원시 응답 전문을 증거로 영구 저장 | source_availability: 모든 REST 응답을 틱마다, 메타 3중 | 롤업·결정 전이만 |
+| N3 | 화면(HTTP·readmodel) 응답 아카이브 | ollama_desk_brief 8.32GB, 하루 7.44GB | readmodel 최근 2세대 |
+| N4 | 전체 상태 스냅샷을 틱·스캔마다 기록 | hypothesis_sets 2.6~3.7MB/스캔 | 원장 = 전이만, 체크포인트 = 1H·수명 전이·종료 |
+| N5 | 재계산 가능한 파생값 영속(파생 TF 봉 포함) | observation_snapshots kinetics_json 73% | 메모리 재계산 |
+| N6 | 변화 없는 틱마다 1행 · no-op 영수증 · 증가하는 sequence로 멱등 작업 재기록 | capture_completeness 97.4% no-op, calibration 199/200 written=0 | 멱등 키 = 내용 digest, 변경 시에만 기록 |
+| N7 | L2 diff·bookTicker·Deribit 옵션·forceOrder 원시 | depth 분당 약 84,000 프레임(SAF-10) | R7·R10 롤업 |
+| N8 | 원장 update-in-place 테이블 · 16KB 초과 행 | runtime freelist 70.7% | 순수 append + 메모리 projection |
+| N9 | 실패·중단 run의 부분 산출 방치 · 오류를 무한 반복하는 run | replay 22.65GB·6.48GB, 같은 TypeError 120,501회 | lease·연속 오류 fail-fast·자동 회수 |
+| N10 | 전 페어·전 TF 원천 아카이브 로컬 보관 | Kraken 3,042 페어 × 8TF, 사용 7% 미만 | 코어 추출만 레이크 적재 |
+| N11 | 레포 작업트리의 대용량 원천·DB를 git에 포획 | .git 4.51GB, 절단 손상 blob 3.59GB | `data/`·원천 zip·캐시는 `.gitignore`. 레포 = 코드·문서만 |
+| N12 | Python·DuckDB의 레이크·보관 계층 쓰기(`COPY TO`, CTAS 포함) | — | crypto-store 단일 writer |
+| N13 | 결정 루프(스캔 틱)에 편승한 정리 · 쓰기 락을 잡은 채 전체 스캔 | source_availability 보존 패스 37분~6시간 51분 동안 scan 틱 미완료 | 정비 태스크 분리, 파티션 파일 삭제 |
+| N14 | 회전 없는 로그 · 같은 traceback 반복 기록 | v3_runtime.log 85.6MB/일, Traceback 239,670회 | §3-2 m행 |
+| N15 | 실행마다 새 이름의 테스트 임시 디렉터리 | C:/pt 70GB | 고정 basetemp 재사용(§10-7) |
+
+### §3-5. 보존 클래스와 기간 경과 동작
+
+| 클래스 | 뜻 | 기간 경과 동작 | 삭제 | COLD |
+|---|---|---|---|---|
+| `SOR_PERMANENT` | 원장 이벤트·체결·보호·holdout·매니페스트·LLM outbox·model artifact | 봉인 → Parquet+ZSTD → 보관 계층 | **금지**(원본 제거는 보관 사본 해시 일치 + COLD 해시 일치 뒤에만) | 필수 |
+| `ROLLUP_PERMANENT` | 1m 봉·1m 롤업(OFI·aggTrades)·trace 일/월 롤업·mark·funding·OI | 레이크 안 compaction(연 파일로 병합, ZSTD 9) | 금지 | 필수 |
+| `RAW_ROLLING(n)` | 봉인 Tape | n일 경과 → 슬라이스 추출 뒤 COLD 또는 정책 삭제 | TTL(`RetentionApplied`) | 지정 뒤 |
+| `EVENT_SLICE` | 사건 전후 원천 부분집합 | 1년 경과 → 체결분 보관 계층, 비체결분 COLD | 체결분 금지 | 필수(체결분) |
+| `EVALUATION_WINDOW` | soak 5일 Tape | M 판정 + 90일 뒤 RAW_ROLLING 강등 | 강등 뒤 TTL | 선택 |
+| `DERIVED_REBUILDABLE` | 체크포인트(월 1개 제외)·재생 run·study·카탈로그 | LRU·TTL | 가능(실패 run 자동, 정상 run은 gc 계획) | 불필요 |
+| `EPHEMERAL` | readmodel·로그·staging·LLM inbox | TTL(시간~일) | 가능 | 불필요 |
+| `BUILD_ARTIFACT` | rust/target·도구체인 캐시·pytest basetemp | 상한 관측, 정리는 별도 호출 | 가능 | 불필요 |
+
+### §3-6. 기간 경과 자동 압축 보관 파이프라인 (대표님 지시 2026-09-23)
+
+사람이 수동으로 정리하지 않는다. runtime 정비 태스크(§4-2)가 아래 단계를 자동 실행하고 결과를 원장에 남긴다.
+
+| 단계 | 동작 | 주체 | 통과 조건 |
+|---|---|---|---|
+| ① 활성 | writer 1개가 파티션(시간·일·월)에 append | 저장소별 writer(§3-2) | 파티션 경계 도달 또는 활성 보존 경과 |
+| ② 봉인 | writer가 파일을 닫고 read-only로 표시. 정렬 키 순서로 **논리 해시**(정준 행 인코딩 SHA-256, 시간별 Merkle root) 계산 → 매니페스트 `sealed` | crypto-store | 봉인 뒤 쓰기 0 |
+| ③ 변환 | Parquet + ZSTD(레이크 봉인 3, 보관 계층 9, `# unverified initial`)로 `_staging/<job_id>/`에 쓴다. 파일 KV 메타 = schema_version·logical_hash·source_revision·release_bundle_id·retention_class | crypto-store | StorageBudget preflight: 여유 ≥ max(10GB, 1.5 × 예정 쓰기량) |
+| ④ 보관 계층 기록 | staging → 원자적 rename으로 `data/archive/…`(또는 레이크 연 파일) → 매니페스트 세대 교체(temp + rename) | crypto-store | rename 성공 |
+| ⑤ 해시 검증 | 사본 파일 sha256 기록 + 사본 재판독 논리 해시 = 원본 논리 해시. 원장 세그먼트는 DecisionHash 체인 재계산 = 기록 체인 | crypto-store | 불일치 = 원본 유지 + 경보 + job 실패 기록 |
+| ⑥ 원본 제거 | ⑤ 일치 + 리더 보호 유예 24h 뒤, 파티션 **파일 단위 unlink**(행 DELETE 0). SOR 클래스는 COLD 사본 해시 일치까지 원본 유지(COLD 지정 전에는 read-only 원본 유지) | crypto-store | — |
+| ⑦ 기록 | `RetentionApplied{policy_id, class, src_path, src_bytes, logical_hash, dst_path, dst_sha256, job_id}`를 원장 P3 레인에 append | runtime 원장 태스크 | — |
+
+- **멱등**: job_id = (kind, store, partition, input_manifest_gen). 이미 적용된 job은 no-op. 어느 단계에서 크래시해도 재실행하면 같은 최종 상태로 수렴한다(매니페스트가 진실). 고아 staging은 24h 뒤 GC(T112·T113).
+- **비용 상한**: 정리 비용은 파티션 수에 비례하고 저장소 행 수에 비례하지 않는다. 한 번에 job 1개, 결정 step 지연 예산(§5-10)을 넘으면 정비를 양보한다.
+- **스케줄**: Tape 봉인 = 매시 마감 +2분. compaction·보관·TTL = 하루 1회 정비 창(1H 마감 뒤). 원장 세그먼트 = 회전 조건 충족 시 UTC 월 경계. W1 이상이면 정비 창을 당겨 즉시 실행.
+- **감시**: `retention_debt`(TTL이 지났는데 남은 바이트), 마지막 정비 시각, 정비 연속 실패 2회 → 텔레그램 경보(§4-2).
+- **COLD 매체 미지정(B7) 동안**: SOR·체결 슬라이스는 로컬 보관 계층에 read-only로 남고 원 구역 상한에 합산된다. 봉인 Tape 30일 경과분은 정책 삭제한다.
+
+### §3-7. 디스크 예산 · 게이트 · 워터마크
+
+**v3 저장 예산 B_v3 = 76.5GB**(부록 S-05, 전부 `# unverified initial`, I34 실측으로 잠금)
+
+| 구역 | 내용 | 상한 |
+|---|---|---|
+| Z1 | 레이크 H1 봉(Binance 5심볼 1m + Kraken 과거) · 롤업 · mark · funding · OI · premiumIndex · 거시 · 카탈로그 | 10GB |
+| Z2 | Tape 활성 + 봉인 30일 롤링(일 300MB 가정) | 9GB |
+| Z3 | soak Tape 5일 보류분 | 1.5GB |
+| Z4 | 사건 슬라이스(연 상한, 보관분 포함) | 3GB |
+| Z5 | 원장 · 체크포인트 · inbox · LLM outbox(보관분 포함) | 3GB |
+| Z6 | readmodel · 로그 · trace | 2GB |
+| Z7 | 정비 스테이징 헤드룸 | 5GB |
+| Z8 | ballast | 2GB |
+| Z9 | 재생 run LRU | 20GB |
+| Z10 | 연구 study 2개 | 10GB |
+| Z11 | rust/target | 8GB |
+| Z12 | 도구체인 캐시(python/.venv · uv cache · node_modules · pnpm store) | 3GB |
+| **합계** | | **76.5GB** |
+
+- **정상 상태 = 평탄(plateau)**. 해마다 늘어나는 것은 SOR·체결 슬라이스·롤업뿐이다(연 수 GB 이하, 가정). 구역 상한에 닿기 전에 COLD로 이관한다(B7 결정 뒤). 레거시 Arm A 저장소는 B_v3 밖이며 §3-9 순서로 0을 향해 줄인다.
+- **착수 디스크 게이트(C10-04, 유일값)**: C: 여유 ≥ ⌈1.5 × 76.5⌉ = **115GB ∧ runway ≥ 30일**. runway = 여유 ÷ 일 감소량(48h 이상 간격을 둔 `df` 3회 측정의 (첫 값 − 끝 값) ÷ 경과일). **연속 두 측정 차이가 20GB를 넘으면 '불안정' = FAIL**. 2026-09-23 실측: 09:45 17GB → 12:40 160GB(다른 세션의 C:/pt 정리로 회복, 주체 미확인) → **불안정 FAIL**.
+- **작업별 preflight(C20-12 StorageBudget)**: 여유 ≥ max(10GB, 1.5 × 예정 쓰기량). cargo build = 예정량 8GB → 12GB.
+- **census**: 정비 태스크가 C: 여유·구역별 바이트를 5분마다 측정(`# unverified initial`)하고 워터마크를 판정한다.
+
+**워터마크(두 축 중 더 심한 쪽 적용, 복귀는 한 단계 아래 조건이 연속 10분 유지될 때)**
+
+| 단계 | B_v3 사용률 | 또는 C: 여유 / runway | 자동 동작 | 매매 영향(정본 = STRATEGY OBS-07) |
+|---|---|---|---|---|
+| W0 | < 80% | ≥ 50GB ∧ runway ≥ 14일 | — | 없음 |
+| W1 | ≥ 80% | < 50GB ∨ runway < 14일 | 경보 · 정비 창 즉시 실행(보관·compaction 우선) · 새 평가 창 선언 금지 | 없음 |
+| W2 | ≥ 85% | < 30GB ∨ runway < 7일 | 비체결 사건 슬라이스 · trace 상세 기록 중지 | 없음 |
+| W3 | ≥ 90% | < 20GB | 사건 슬라이스 전부 중지 · 신규 replay run·study 쓰기 거부 | **SCOUT 금지**(큐 arm 원천 결손) |
+| W4 | ≥ 95% | < 10GB | 원장 P0/P1·보호·Tape만 쓰기, 나머지 중지 | **신규 위험 0**, 보호·청산 유지 |
+| W5 | — | 쓰기 실패(ENOSPC) | ballast 2GB 해제 → P0 commit → 보호 전용 모드 → 경보 | 신규 위험 0 |
+
+- 부팅 preflight: W3 이상이면 24/7 모드 거부, 재생 모드는 허용. 단계 전이는 `CapabilityDegraded/Recovered{STORAGE, W<n>}`로 원장에 기록한다.
+- surface 런타임 건강 축: 구역별 bytes/day·예산 대비 비율 · 파티션별 파일 수와 8MB 미만 비율 · 가장 오래된 미정비 파티션 나이 · WAL 크기·체크포인트 연속 실패 시간 · 원장 P0 commit p50/p99 · 체크포인트 크기 · C: 여유·runway·워터마크 단계 · 마지막 정비 시각 · `retention_debt`.
+
+### §3-8. 도구 역할: DuckDB · Arrow · Parquet · DataFusion · SQLite
+
+| 도구 | 쓰는 쪽 | 읽는 쪽 | 금지 |
+|---|---|---|---|
+| **Parquet**(Apache) | crypto-store만(Tape 봉인·compaction·과거 적재·보관 계층) | crypto-store(재생 Tape 조립 = Rust k-way merge) · DuckDB VIEW · Polars/PyArrow(Python RO) | Python·DuckDB 쓰기 |
+| **Arrow IPC** | 커널 스레드(활성 Tape) · crypto-store(체크포인트·staging 수용) · runtime::projection(readmodel) · Python(staging, 교환 파일) | runtime(복구·재생) · surface(readmodel) · crypto-py(bytes) | 장기 보관(봉인 뒤 Parquet) |
+| **DuckDB** | `crypto_etl catalog rebuild` one-shot만(VIEW 파일, temp + rename) | Python 연구·보고서·검수 · (선택) 데스크 로컬 분석 DuckDB-WASM | 물질화 테이블 · CTAS · `COPY TO` 레이크/보관 · 판단 코드 사용 · 긴 read-write 세션. 리더는 `read_only=True`, 기본은 세션별 in-memory VIEW |
+| **DataFusion** | — | — | crypto-store `optional = true` + feature `sql`(기본 off, 켜는 crate 0). 결정 경로 사용 금지. 재도입 조건 = surface 대화형 질의가 필요할 때 surface feature로만, ORDER BY 전순서 키 필수·target_partitions = 1·산출물을 결정 입력으로 쓰지 않음 |
+| **SQLite** | 원장 태스크(원장) · `operator_command()`(inbox) · 재생 run(자기 run 원장) | runtime · 감사(RO) | surface 직접 접근 · §3-2 행 없는 새 SQLite 파일 |
+| **Polars · PyArrow** | — | Python 통계·보정·리포트 | 레이크·보관 쓰기 · pandas 쓰기 경로 |
+
+- 동시성: 파티션마다 writer 1개. 라이브 writer와 과거 적재 CLI는 watermark로 시간을 나눈다. 리더는 매니페스트 세대 스냅샷의 파일만 읽고, 구 파일은 24h 유예 뒤 지운다.
+- Arrow 타입 규칙·버전 호환 = §10-5.
+
+### §3-9. 86GB 근본 원인과 레거시 감축
+
+**공통 근본 원인(실측, `tool-results/b7070bhrz.txt` 6그룹 조사 + 반증)**: 틱마다 '영구 증거'로 쌓으면서 **크기 상한·보존 기한·정리 주체를 어느 저장 경로에도 두지 않은 설계**. 루프 실패 가설(09-20~23 구간 스캔 기반 스토어 증가율 90~97% 감소)은 맞지만, 이는 보호 장치가 아니라 장애 증상이다. 86GB는 `data/` 기준(09-21 기록 86.3, 09-23 `du -h` 84.5GiB — 단위 혼용 주의).
+
+| 대상 | 크기 | 원인(실측) | v3 방지 계약 |
+|---|---|---|---|
+| `C:/pt`(저장소 밖) | 70.0GB | 실행마다 고유 basetemp, 정리 주체·상한 없음, 테스트마다 전체 SQLite store 세트. 이 중 replay run store 15.76GB | 고정 basetemp 재사용(§10-7) · §3-2 w행 |
+| `runtime.sqlite3` | 23.2GB(빈 페이지 16.4GB, 70.7%) | hypothesis_sets가 전체 상태 스냅샷(행당 2.6~3.7MB)을 심볼·스캔마다 append, 크기 아닌 시간 기준 보존(30일 → 6.8일 만에 42.5GB), auto_vacuum=0 | DP-3 · N4 · N8 · 체크포인트 ≤ 8MB 원장 밖 |
+| 실패 replay run `cd259c4ab` + `replay_archive` `bed7a25` | 22.65GB + 6.48GB | 라이브 조립 그대로 5년 재생이 틱마다 감사 평면 기록, 비정상 종료 뒤 회수 주체 없음 · 같은 예외 120,501회에도 48h 타임아웃까지 계속 | N9 · §3-2 p행(lease·자동 회수·LRU) · 연속 오류 fail-fast |
+| `source_availability.sqlite3` | 12.46GB | 모든 REST 응답을 모든 레인·틱마다 PIT 증거로 영구 append, 메타 3중, 매매 소비자 0, 정리 패스가 전체 스캔 | N1 · N2 · N13 · 레지스트리 R1~R11 |
+| `ollama_desk_brief.sqlite3` | 8.32GB | 데스크 화면 GET 응답 전문을 폴링마다 불변 증거로 저장(하루 7.44GB), 생산자 사멸 뒤 고아 | N3 · Python 화면 서버 0(§4-1) |
+| `research/lab/Kraken_OHLCVT.zip` | 7.89GB | 3,042 페어 × 8TF 전체를 작업트리·ignore 밖에 보관, 사용 7% 미만 | N10 · DP-9 |
+| `rust/target` | 6.2GB | 미사용 datafusion 2.49GB · dev full debuginfo · arrow/parquet 3가지 feature 조합 중복 약 1.39GB(가설) · 상한 없음 | datafusion `sql` off · debug `line-tables-only` · Z11 8GB |
+| `.git` | 4.51GB | 작업트리 스냅샷 도구가 대용량 원천·DB를 객체로 복제, 4GiB 초과 zip이 3.59GB 손상 blob | N11 |
+| `liquidation_estimates.sqlite3` | 3.44GB | 틱마다 약 130셀 60~90KB JSON, 보존 함수 호출자 0 | DP-2(보존 = store 강제) · T111 |
+| `capture_completeness.sqlite3` | 2.8GB | attempt마다 증가 sequence로 새 행, 영수증 97.4% no-op | N6 |
+| `observation_snapshots.sqlite3` | 1.93GB(빈 페이지 1.33GB) | 프레임마다 70KB 재직렬화, 보존은 있으나 공간 회수 없음 · 쓰기 락 안 전체 스캔 | N5 · N8 · N13 |
+| scan_dispositions·learning·calibration·hyperliquid·direction_feed | 0.77 · 0.58 · 0.54 · 0.55 · 0.11GB | 변화 없어도 틱마다 1행, 보존 정책 없음 | N6 · DP-2 |
+| 로그 · pipeline stderr | 0.34 · 0.49GB | 회전 없음, 같은 traceback 반복(85.6MB/일), 실패 루프 stderr 상한 없음 | N14 |
+
+**레거시 감축 단계** — 삭제·VACUUM·이동은 전부 **대표님 승인 항목**이다. 공통 전제(LG0): 봇 정지 실측 · Arm A 기준선 봉인(C10-01, ATTACH 사본 + sha256·행 수·PK 최소/최대) · 대상별 매니페스트(경로·크기·mtime·sha256) 기록 · 삭제는 별도 호출. 절감량은 조사 추정치다.
+
+| 단계 | 대상 | 방법 | 예상 절감 | 시점 |
+|---|---|---|---|---|
+| LG1 | GARBAGE(data/): replay run `cd259c4ab` 22.65 · `bed7a25` 6.45(요약 약 20KB 보존) · 기타 run 9개 store 0.65(report 보존) · desk_exposure 번들 중복 2개 0.37 · `data/backups` 0.34 · `ollama_desk_brief` 8.32(소유 확인 뒤, 데스크 = orca 제어면 가능성) | 매니페스트 → 삭제 | **약 38.8GB** | 10% 전(승인 즉시 가능) |
+| LG2 | 빈 페이지 회수: `runtime.sqlite3` 16.4 · `observation_snapshots` 1.33 | 기준선 봉인 뒤 `VACUUM INTO` 새 파일 → 교체(대상 여유 ≥ 8GB) | **약 17.7GB** | 10% |
+| LG3 | 소비자 0 대형 저장소(data/): source_availability 11.5~12.0 · capture_completeness 2.5~2.6 · liquidation_estimates 약 3.4 · calibration 0.54 · scan_dispositions 약 0.7(I36 증거라 이관만) · hyperliquid 약 0.5 · learning 0.2~0.3 · direction_feed 0.1 · replay_archive 나머지 1.2~1.4 | Python sqlite3 RO → staging Arrow IPC → `crypto-runtime archive seal`(Parquet+ZSTD, 논리 해시 대조) → 원본 제거 | **약 20.6~21.5GB** | 20%(crypto-store 보관 writer 뒤) |
+| LG4 | 재취득 가능 원천: Kraken zip 7.2(코어 추출 0.6~0.7GB 레이크 적재 뒤 zip → COLD) · `data/replay/datasets` 1.28(파일 261,141개 → 레이크 파티션 수백 개) | 레이크 적재(I21) → 매니페스트 → COLD 이동 | **약 7.2GB** + 파일 수 감축 | 20% + B7 |
+| LG5 | 개발 산출물(레포): `.git` 4.35(refs/codex/turn-diffs 삭제 + gc, 사용 중인 Codex 세션 영향 확인 선행) · `rust/target` ≥ 3.9(datafusion optional 2.5 + feature 통일 1.4, debuginfo 축소 30~50%는 가설) · 로그 0.32 · pipeline stderr 0.4 · research/lab 캐시 0.3~0.4 · 구 `.venv`·`.tmp` 0.4 | 의존 재배치(C10-08) · gc · 회전·압축 | **약 9.7GB** | 10% |
+| LG6 | `C:/pt`(저장소 밖) 크립토 몫 ≥ 55GB. **stockbot 몫 9GB는 다른 프로젝트라 손대지 않는다** | 진행 중 워커 0 확인 → 오래된 basetemp·미사용 worktree 정리 | **≥ 55GB** | 대표님 대상 지정 시 즉시 |
+| LG7 | Arm A 잔여(runtime 잔여 약 6.8GB 등) | 기준선 봉인본 → Parquet 보관 → `00_auto_trade` legacy 이동 → 원본 제거 | 잔여 전량(크기 미측정) | 100%(C100-10·11) |
+
+- **목표**: `data/` 레거시 86GB → LG1~LG3 뒤 약 8.5GB(추정) → LG7 뒤 Arm A 로컬 원본 0(보관 계층 Parquet만). 레포의 data/ 밖 약 17GB(LG4·LG5) · 저장소 밖 ≥ 55GB(LG6)는 별도.
+- 감축 뒤 재발 방지는 §3-2~§3-7이 맡는다. Arm A 라이브는 영구 정지이므로(D-36) Arm A 저장소 증가는 0이어야 한다(C10-02).
+
+### §3-10. 시장 자료 계약
+
+- 무료 공개 소스가 코어다(Binance Spot/Futures public, Kraken public 아카이브, BLS/Fed/BEA/SEC/CFTC 달력). 유료는 optional enrichment.
+- **과거 검증 capability tier**: `H1_CORE_HISTORY` = OHLCV·mark 1m 아카이브·지도/레벨/시나리오 장기 이력 · `H2_DERIVATIVES_HISTORY` = aggTrades/OI/funding의 실제 coverage 구간만 · `H3_MICROSTRUCTURE` = L2/OFI/queue/fill realism의 보존된 recent tape + forward shadow. Recipe는 required/optional capability와 유효 시작일을 선언한다. 과거에 없던 L2/OI를 0 또는 미래자료로 복원하지 않는다. **M1 판정 대상 = H1 tier mask의 `policy_fingerprint`**(SemanticFingerprint − latency_model_version). full-tier 정책은 M1 PASS를 승계하지 않고 자기 forward 창을 선언한다(S-07).
+- **봉 SSOT**: 1m·3m·5m·15m·30m·1h·4h·1d·1w 원천/파생, MO1 = D1 재집계. 구간은 **반개구간 `[open_time, open_time+interval)`**, 라벨 = open_time. Kraken에 native가 없는 TF는 결정적 리샘플. 확정/잠정·late correction(`BarRevised`)을 명시한다. `empty_interval_semantics`: Kraken 1m 결측 = NO_TRADE, Binance kline 결측 = GAP. TF별로 map이 소비할 `series_id`를 config에 하나만 선언한다(native 우선).
+- 시간 4축(source_event_time·received_at·available_at·decision_at)을 섞지 않는다(§5-3).
+
+---
+
+## §4. 프로세스 모델
+
+### §4-1. 프로세스
+
+| 프로세스 | 내용 | 상주 |
+|---|---|---|
+| `crypto-runtime`(feature `live`) | 단일 프로세스. tokio는 live IO에만: 공개 WS/REST 수신 → ingest_seq → **Tape write-ahead** → `Kernel::step`(단일 스레드, §5-5 순서) → 원장 태스크(P0~P3 레인) → projection → 체크포인트. backpressure 우선순위 P0 순번 복구·호가 무결·체결/캠페인 안전 > P1 체결·호가·확정봉·OI/펀딩 > P2 교차 venue·TEXT > P3 화면 투영·정비. **supervisor**: 워커 반복 예외 → 보호 전용 모드(신규 위험 0·보호·청산·알림 유지), 영구 정지 없음(T39). 프로세스 사망 → 마지막 체크포인트에서 같은 `protection.rs`로 보호 전용 커널 기동 | 24/7(P6 진입 = M0 PASS ∧ M1 ≠ FAIL, D-33) |
+| `crypto-runtime` 비상주 서브커맨드 | `replay` · `tape build` · `lake {ingest,seal,compact,verify}` · `archive seal` · `holdout {open,freeze,declare-forward,list}` · `schema check` · `gc {--dry-run \| --apply <plan>}` · `perf <case>`. CLI 파서는 std 수작업. 코드에 PLAN ID를 쓰지 않는다 | one-shot |
+| `crypto-surface` | Axum read model(readmodel 세대 파일) + WS 델타 + why-not + provenance + **`ui/desk/dist` 정적 서빙**. 계산 재생산 없음. 원장·store 미접근. 명령 경계 = `operator_command` 1개 | 24/7, 별도 프로세스 |
+| `ui/desk` | **Svelte 5 + Vite + TypeScript(pnpm)** 정적 앱. 데이터는 surface HTTP/WS만. 화면 구성·모션(글자 모션·로딩창·앱 실행창·위젯 박스·팝업, stockbot 대시보드·rewampui 참고) = UI 화면구성 기능명세서 소관. **Python 화면 서버 0** | 빌드 산출물(dist) |
+| Python one-shot | `crypto_etl`(원천 다운로드·staging·매니페스트·holdout seed·catalog·legacy export) · `crypto_research`(`crypto-runtime replay` subprocess 조율·절제·통계·리포트) · `crypto_models`(보정·walk-forward·artifact) · `crypto_semantic`(TEXT 분류, enum만) · `crypto_contracts`(정준 인코딩·고정소수·레지스트리·`operator_command`, stdlib만) — 입력 매니페스트 → 산출 + lineage → 종료 | 비상주 |
+| LLM 분류 | runtime이 TEXT 사건 수신 시 `python -m crypto_semantic classify --input <manifest> --out <outbox>`를 동시성 1~2, timeout `llm.timeout_s`로 실행 → outbox → Rust가 스키마·enum·인용 hash 재검증 → `EventEnvelope(TEXT_CLASSIFICATION, C_MODELLED, available_at = 수신 ClockTick)`로 Tape 기록. 재생은 기록을 재사용하고 LLM을 재호출하지 않는다. 폴백 의미 = STRATEGY §19 | runtime 자식 |
+| 현행 Arm A 봇 | **라이브 영구 정지**(D-36). `./ctl bot *`로만 제어(승인 필요). 데스크 :9103은 orca 제어면 소유(v3 데스크 대체 = PLAN I35) | 정지 |
+
+실제 execution daemon(credential 보유)은 만들지 않는다. `crypto-shadow`는 runtime 내부 상태기계다.
+
+### §4-2. 정비 태스크 (runtime 내부, P3 레인, 결정 루프와 독립 스케줄)
+
+| 태스크 | 주기·창 | 동작 | 멱등 키 | 실패 시 |
+|---|---|---|---|---|
+| Tape 봉인 | 매시 마감 +2분 | §3-6 ②~⑦(.arrows → 레이크 Parquet) | (tape, hour, input_gen) | 원본 .arrows 유지 + 경보 |
+| 레이크 compaction·롤업 | 하루 1회 정비 창(1H 마감 뒤) · W1 이상 즉시 | 8MB 미만 병합, 일 → 월·연, ZSTD 재압축, 롤업 생성 | (stream, partition, input_gen) | 재실행 수렴 |
+| 보존 집행·보관 | 같음 | §3-5 클래스별 기간 경과 동작, §3-6 파이프라인 | job_id | 원본 유지 |
+| 원장 WAL | 1H 마감 직후 | `wal_checkpoint(TRUNCATE)` 1회. WAL > 256MB ∨ 체크포인트 연속 실패 > 10분 → `STORAGE=DEGRADED` | — | 경보 |
+| 원장 회전 | 회전 조건 충족 시 UTC 월 경계 | Checkpoint → `SegmentOpened{prev_sha256, carry_checkpoint_digest}` → 구 세그먼트 `SegmentSealed` → §3-6 | `SegmentSealed` 존재 | 재실행 |
+| 체크포인트 | 1H 마감 · 캠페인 수명 전이 · 정상 종료 | 원장 트랜잭션 밖에서 쓰고 fsync, 원장에 포인터 1행 | sha256 | 경보(> 8MB) |
+| 재생 run 회수 | `crypto-runtime replay` 시작 시 + 하루 1회 | lease 만료 run = manifest·chain·오류 요약만 남기고 회수 | runkey | — |
+| 디스크 census·워터마크 | 5분(`# unverified initial`) | §3-7 | — | census 실패 = W1 취급 |
+| 경보 | 상시 | W1 이상 진입 · 정비 연속 실패 2회 · 체크포인트 > 8MB · 원장 행 16KB 초과 거부 → 텔레그램 | — | — |
+
+정비는 P0 쓰기를 막지 않는다(T117). 정비가 결정 step 지연 예산을 넘기면 양보한다.
+
+### §4-3. 운영자 명령(kill) 경로 (부록 S-11)
+
+| 항목 | 계약 |
+|---|---|
+| 단일 함수 | `operator_command(mode ∈ {KILL_ENTRIES, KILL_FLATTEN, KILL_CLEAR}, reason, source)` — `python/src/crypto_contracts/operator_inbox.py`(stdlib sqlite3만). 스키마 = `rust/crypto-domain/schemas/control/operator_command.v1.json`. inbox가 없으면 만든다 |
+| inbox 테이블 | `operator_command(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce TEXT UNIQUE, command TEXT CHECK(command IN ('KILL_ENTRIES','KILL_FLATTEN','KILL_CLEAR')), reason TEXT NOT NULL, requested_by TEXT, requested_at_us INTEGER)` |
+| 호출자 허용목록 | Arm A `storage.kill.trip_manual`(Arm A 저장소 기록 뒤 KILL_FLATTEN) · `storage.kill.clear_manual`(KILL_CLEAR) · v3 surface 텔레그램(subprocess) · P7 CLI. inbox 파일을 직접 여는 코드 0(`python/tests/test_operator_inbox_single_writer.py`) |
+| 적용 | runtime `control`이 inbox를 RO로 읽어 seq 순으로 `AuthorityChanged{inbox_seq}`(멱등)를 원장에 기록. epoch 증가는 여기서만 |
+| 실패 | inbox 기록 실패 → CLI exit ≠ 0, 텔레그램은 실패 회신. `./ctl bot status`는 Arm A epoch와 v3 AuthorityState를 나란히 표시하고 불일치면 경보 |
+| 정본 명령 문구 | AGENTS §1 `kill-manual/kill-clear`는 P7까지 유효. 문구 변경은 대표님 지시로만 |
+
+### §4-4. 인터프리터 역할
+
+| 인터프리터 | 역할 | 금지 |
+|---|---|---|
+| `.venv-win` | Arm A 봇·ctl · golden 생성기 실행(읽기 전용 사용) | 설치·변경 0(동결), `maturin develop` 금지 |
+| `python/.venv`(uv, `==3.12.*`, 3.12.10) | v3 오프라인 전부 + `maturin develop` | Arm A 경로 import |
+| 전역 Python312 | 사용 안 함(잠금 없음) | — |
+
+---
+
+## §5. 결정론 (유일 정본: 부록 S-03이 Rust 설계 §3-5·§3-7·§3-8·§3-9를 여기로 확정)
+
+### §5-1. 수치 타입
+
+| 타입 | Rust | 스케일 | 용도 | Arrow/레이크 |
+|---|---|---|---|---|
+| 가격 | `Px(i64)` | 1e-8 quote | 호가·손절·구역·지정가 | Int64 `*_e8` |
+| 수량 | `Qty(i64)` | 1e-8 base | 주문·레이어 수량 | Int64 `*_e8` |
+| 거래량·집계 | `Vol(i128)` | 1e-8 base | 봉 거래량·OI 명목 | Decimal128(38,8) |
+| 금액 | `Money(i128)` | **1e-16 quote** | 명목·PnL·수수료·R_cash(px_e8 × qty_e8 정확 곱) | 원장 = 정준 JSON 문자열 |
+| 비율 | `Rate(i64)` | 1e-8 | r_fraction·배수·단계 비율·수수료율·펀딩률·mmr | Int64 `*_e8` |
+| 시각 | `Ts(i64)`·`Dur(i64)` | µs UTC | 4축 전부 | `Timestamp(Microsecond,"UTC")` |
+| 통계 | `f64` | — | ATR·EMA·VP·ER·z·evidence_score | Float64 `*_f64`(연구 산출만) |
+
+틱·스텝 수 newtype은 두지 않는다(tickSize가 시기·venue마다 바뀜). 양자화는 `CapitalGrant/OrderIntent` 경계 한 곳에서만 한다.
+
+### §5-2. 경계 변환·반올림
+
+| 값 | 규칙 |
+|---|---|
+| 매수/매도 진입 지정가 | `floor_to_tick` / `ceil_to_tick`(post-only 쪽) |
+| 손절·비상선 | 바깥쪽: 롱 floor, 숏 ceil(`stop_outward`) |
+| 익절 지정가·여지 게이트 목표가 | 진입 쪽(롱 floor, 숏 ceil) |
+| `ZoneView` lo / hi · ε·버퍼 | lo floor / hi ceil · ceil |
+| 수량 | 정렬된 스톱으로 재계산 → `floor_qty`. 올림 금지. 최소 미달 = DENY |
+| float 기원 수량(연구·golden 입력) | `quantize_from_f64_snap`(Arm A `_STEP_SNAP_FRACTION = 1e-9` 의미, golden 고정). 커널 정수 경로에는 snap 없음 |
+| no-retreat | 정렬된 정수 Px 비교 + revision CAS |
+| 수수료·펀딩 | 지불 ceil, 수취 floor. 슬리피지는 불리한 방향 |
+| stat → 해시 입력 | `(x*1e8).round_ties_even()` |
+| e8 정수 → f64 | 정확 반올림(\|n\| < 2^53은 `(n as f64)/1e8`, 그 이상은 i128 정확 나눗셈) |
+| 원천 문자열 → e8 | Decimal 파싱 → 정수(float 경유 금지) |
+| 공식 과거 규격 부재 | aggTrades 가격 해상도로 추정, `B_RECONSTRUCTED` |
+
+### §5-3. 시간 헌장
+
+| 규칙 | 내용 |
+|---|---|
+| 단위 | 모든 시각 = i64 epoch µs UTC. **Int64 시각 열은 로더가 거부**. tz 문자열은 "UTC"·"+00:00"만 허용·정규화 |
+| 라벨 의미 | 레지스트리 필드 `label_semantics ∈ {START, END, INSTANT}` 필수. Kraken OHLCVT = START·초, Binance kline openTime = START·ms |
+| available_at | 역사: `open + interval + publish_lag(venue, stream)`(lag는 매니페스트 기록, 모형 버전은 fingerprint). 라이브: `received_at`. 불변식 `available_at ≥ open + interval`. Binance closeTime(open+interval−1ms)을 available_at으로 쓰지 않는다 |
+| decision_at | barrier가 닫힌 시각. 커널 안 시간 비교(TTL·만료·시간 상자)는 전부 이 값 기준, wall clock 0 |
+| wall clock | `crypto-runtime::live::clock`·`perf`에서만 읽는다 |
+| 반례 | T01에 초↔ms 오해석 fixture(1726963200초를 ms로 읽으면 1970-01-20) |
+
+### §5-4. 부동소수 허용 범위
+
+통계 특징에서 `+ − × ÷ sqrt abs min max floor ceil round_ties_even`만 쓴다. 초월 함수·`mul_add`는 커널에서 금지(머신 간 비트 차이). 비교는 `total_cmp`, `==`는 clippy `float_cmp` deny. 가격·수량·금액·시각·해시 입력에는 f64를 쓰지 않는다.
+
+### §5-5. 전순서 키 · barrier · step 적용 순서
+
+| 항목 | 규칙 |
+|---|---|
+| Tape 전순서 키 | `(available_at_us, class_rank, tf_rank, symbol_rank, venue_rank, venue_seq, ingest_seq)`. class_rank = `AuthorityChanged < Capability < Bar(MO1>W1>D1>4H>1H>15m>5m>1m) < Mark < Book < Deriv < Text < ClockTick`. symbol_rank = BTC, ETH, SOL, XRP, BNB. 역사 아카이브에 seq가 없으면 null이고 앞 키로 유일성 보장(유일하지 않으면 적재 거부) |
+| barrier | 1m 격자 경계 B마다 5심볼 확정봉이 모두 오거나 timeout τ(`step.barrier_timeout`, `# unverified initial`, I34 p99로 잠금)가 지나면 닫힌다. 미도착 심볼 = MISSING, 해당 카드 NOT_READY. `BarrierClosed{boundary, present_mask, closed_at}`를 Tape에 기록하고 재생은 기록을 그대로 소비 |
+| **step 내 순서** | ① AuthorityChanged ② Capability ③ **보호 평가**(mark 1m, BTC 먼저) ④ 봉 적용(TF 높은 순 × symbol_rank) ⑤ 전 심볼 map ⑥ BTC 컨텍스트 ⑦ scenario(`CampaignView` = 직전 step 종료 상태) ⑧ SCR 재실행 ≤ 1(넘으면 `ORDER_AMBIGUOUS`) ⑨ campaign(내부: 관리 — 청산이 신규보다 먼저 → 승인·`allocate`) ⑩ shadow effect gate ⑪ 체인 갱신 |
+| 보호 선행 이유 | 거래소 상주 stop은 봉 중간에 발동하므로 종가 기반 결정보다 먼저 평가해야 모형이 실거래와 같아진다 |
+| E_rt 갱신 적용 | ⑨에서 S_close ratchet으로 생긴 새 E_rt는 **다음 1m 경계의 ③부터** 적용(지연 최대 1m, 보수적). 같은 경계에서 E_rt 관통과 종가 규칙이 동시에 나면 ③ 체결이 먼저이고 종가 규칙은 재고 0으로 no-op(T130) |
+| 봉 사이 사건 | 1m 이하 트리거·top-N 호가·kill: `(available_at, ingest_seq)` 순서 |
+| 늦게 온 봉 | 다음 barrier에서 `late=true`로 적용 |
+| 라이브 소비 기록 | 커널 스레드가 dequeue 순서로 ingest_seq를 붙이고 **적용 전에 Tape에 기록**. Tape 쓰기 실패 → `CapabilityDegraded(TAPE)` → 신규 위험 0, 보호 유지 |
+
+### §5-6. 정준 인코딩 · 해시
+
+- 정준 JSON 부분집합: 키 ASCII 사전순, 구분자 `,` `:`, 공백 없음, UTF-8. 값은 i64·문자열·bool·null·배열·객체만. i128 = `{"i128":"<10진>"}`, f64 비트(golden 전용) = `{"f64b":"<16 hex>"}`. float 발견 = 오류. Python(`json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False, allow_nan=False)` + float 선검사)과 Rust(`serde_json::Value` 순회, BTreeMap)가 교차 golden으로 바이트 동일.
+- 해시 = `SHA-256(tag ‖ 0x00 ‖ bytes)`, tag 예 `crypto.v3.LevelZone.v1`. blake3는 Python 표준 라이브러리 밖이라 쓰지 않는다.
+- `config_hash` = TOML 파일 바이트가 아니라 파싱 값의 섹션별 정준 해시(주석 변경 불변). **TOML float 금지**(정수 + 단위 접미 또는 10진 문자열 `"0.25"`). `config/v3/ops/`는 fingerprint 제외.
+- 파일 sha256(무결성, 압축 버전에 따라 바뀜)과 `content_hash`·`tape_hash`(정준 행 인코딩, 결정 identity)를 분리한다.
+
+### §5-7. 식별자와 해시 체인
+
+| 식별자 | 정의 |
+|---|---|
+| SemanticFingerprint | engine_version · domain_schema_hash · map/lsm/trend/scenario policy versions · recipe_set_hash · campaign_policy_version · execution_model_version · cost_model_version · 섹션별 config_hash · calibration versions · numeric/time/ordering_contract_version · latency_model_version · capability_mask_hash · calibration_set_hash |
+| policy_fingerprint | SemanticFingerprint − latency_model_version(M1 판정 대상, §3-10) |
+| **RunKey** | `H(tape_hash, fingerprint, package_set_hash, capability_mask_hash)`. **release_bundle_id는 넣지 않는다** |
+| ReleaseBundle | git tree hash · toolchain · Cargo.lock/uv.lock 해시 · schema 해시 · 바이너리/휠 체크섬 · 패키지 집합 · 데이터셋 매니페스트. RunManifest에 기록만 |
+| **DecisionHash 체인** | `h_0 = H("crypto.v3.chain.genesis" ‖ RunKey)`, `h_n = H("crypto.v3.chain" ‖ h_{n-1} ‖ seq_n(u64 BE) ‖ H(canonical(transition_n)))`. 입력 = §6-1 durable 전이 전부(원장 순서). Checkpoint는 체인에서 빼고 체인 값만 저장 |
+| 부분 체인 | 체크포인트마다 `(seq, h)`를 원장에 남기고, 불일치 시 이분 탐색으로 첫 분기 전이를 찾아 divergence axis로 기록 |
+| bump 강제 | Golden Decision Tape에 `(RunKey, 기대 DecisionHash, fingerprint)`를 커밋. 출력이 바뀌었는데 fingerprint가 같으면 실패 |
+| T38·T92 | 같은 RunKey 2회 · 재생 병렬 설정 · debug vs release에서 DecisionHash 동일 |
+
+### §5-8. 난수
+
+난수 0. 3-arm은 결정적 모형이고 `rand` 직접 의존을 제거한다. 확률 arm이 등록되면 그때만 키 기반 `u = SHA256(seed ‖ order_intent_hash ‖ attempt_no) → [0,1)`. `StdRng`·`thread_rng`·`rand::rng`·ChaCha 스트림 금지. DataFusion은 결정 경로 금지.
+
+### §5-9. 병렬 · 패닉 · 격리
+
+- 커널 step = 단일 스레드 동기 함수. 병렬은 run 단위로만(각 run 단일 스레드, 결과는 RunKey 순 병합). 공유 자본 run은 단일.
+- reducer 호출은 심볼 단위 `catch_unwind`. 같은 event_id에서 3회 panic → `EventQuarantined{event_id, symbol, panic_hash}`. 격리 심볼은 scenario·campaign reducer만 동결하고 ③ 보호 평가·알림은 계속. 재생에서도 같은 격리가 재현되고 체인에 들어간다.
+- 보호를 다른 스레드·task에서 돌리지 않는다(전순서 파괴). 같은 스레드 안에서 fault domain만 분리한다.
+- `[profile.release] overflow-checks = true`. `panic = "abort"` 금지.
+- 커널 패턴: `reduce(&State, &Input, &Policy) -> Result<Vec<DurableTransition>, E>`(순수) + `apply(&mut State, &DurableTransition)`(실패 없음). 복구 = 체크포인트 + apply, 재생 = reduce 다음 apply.
+
+### §5-10. 핀 · 캐시 · 성능 예산
+
+- **포지션 pin**: 캠페인 개시 시 map_revision·card revision·recipe versions·정책 버전·config_hash·release_bundle_id를 고정한다. 새 패키지 배포가 열린 캠페인을 자동 변경하지 않는다(explicit migration만). config_hash만 다르면 핀 config로 관리 계속, engine·schema·campaign_policy가 다르면 PROTECT_ONLY(STRATEGY §8 RISK-06·§6).
+- **캐시 correctness**: key = 입력 revision·feature version·달력 revision·config_hash·engine version. TTL로 정확성을 주장하지 않는다. 원천 정정·백필은 DAG를 따라 무효화한다.
+- **성능 예산**: 먼저 측정하고 잠근다. release 프로필로만, 봇 정지 창·동시 빌드 0, 워밍업 1 + 측정 5회, 중앙값·p95·max, 잠금값 = p95 × 1.5(`# unverified initial`) → `config/v3/ops/perf_budget.toml`. 지표 = 빌드 시간·target 크기 · 레이크 읽기/리샘플 행/s · 지도 5심볼×5년 시간·RSS · 단계별 step 지연 p50/95/99 · 재생 steps/s·RSS·write 바이트·run 원장 commit p99 · ingest lag·barrier 닫힘 지연·결정 지연·복구 시간·디스크/일. 근거 없는 지연 숫자를 정본에 박지 않는다.
+
+---
+
+## §6. 이벤트 소싱 · 체크포인트 · 복구
+
+### §6-1. durable 전이 (전부 append-only)
+
+`MapRevision` · `LevelEvent` · `TrendRevision` · `BarRevised` · `ScenarioCreated/Revised/Promoted/Invalidated/Expired/Replaced` · `TriggerObserved` · `EntryIntent` · `CapitalReserved/Released` · `OrderIntent` · `ShadowOrderCreated/Amended/Canceled` · `FillObserved` · `ProtectionArmed/Moved` · **`ProtectionTriggered`** · **`ProtectionSourceChanged`** · `ManageIntent` · `CampaignOpened/Closed` · `CapabilityDegraded/Recovered`(STORAGE·TAPE 포함) · **`AuthorityChanged`** · **`EventQuarantined`** · `HumanOverride` · **`RetentionApplied`** · `Checkpoint`(포인터) · (회전 도입 시) `SegmentOpened/Sealed`. `BarrierClosed`는 원장이 아니라 Tape에 기록한다. read model은 캐시이고 authoritative history는 원장이다.
+
+### §6-2. 원장 쓰기
+
+| 항목 | 규칙 |
+|---|---|
+| writer | 단일 원장 태스크(lockfile pid·boot_id + `BEGIN EXCLUSIVE`), step당 트랜잭션 1개, 체인 해시 기록 |
+| 우선순위 레인 | **P0** = Protection·Exit·OrderIntent · **P1** = Fill·Order · **P2** = Card·Level·Scenario revision · **P3** = 체크포인트 포인터·능력 사건·`RetentionApplied`. P0는 대기열 맨 앞 |
+| 행 | 페이로드 ≤ 16KB. 초과 = content-addressed 파일 + digest 행(거부 시 경보) |
+| 활성 상태 | 활성 카드·캠페인·예약은 update-in-place 테이블 없이 메모리 projection(freelist ≈ 0) |
+| PRAGMA(생성 시) | `journal_mode=WAL, synchronous=FULL, auto_vacuum=INCREMENTAL, wal_autocheckpoint=1000, journal_size_limit=67108864` |
+| 파일 재작성 | `VACUUM INTO`만 |
+| 보호 평가 | commit 지연 동안 기존 stop이 유효. write-ahead 지연 시 `ProtectionState=degraded` 표시 |
+
+### §6-3. 권한 부팅 규칙 (부록 S-11)
+
+1. genesis AuthorityState = `KILL_ENTRIES{epoch 1, reason "genesis"}`. Arm A 래치 reason은 기록만 한다.
+2. 이후 상태는 체크포인트에서 복원한다.
+3. inbox 행 중 `requested_at ≥ genesis_at`인 것만 seq 순서로 적용한다(v3 생성 전 kill-clear는 v3 가동 동의가 아니다).
+4. inbox가 없거나 판독 불가 → 현재 mode가 CLEAR이면 `KILL_ENTRIES{reason "inbox_unreadable"}` + 알림. KILL_FLATTEN을 자동으로 푸는 경로 0.
+5. 신규 위험은 inbox `KILL_CLEAR` 행(대표님)이 적용된 뒤에만 허용한다.
+6. `FORBIDDEN_CONFIG_PREFIXES`(`manual_kill`·`thesis_invalidation`·`data_eligibility`·`liquidity_eligibility`·`duplicate_guard`) 키가 보이면 부팅 실패. 비핵심 심볼은 `enum Symbol`로 표현 불가, 봉투 적재 단계에서 거부(T45).
+
+### §6-4. 복구
+
+- cold boot = 마지막 durable 체크포인트 + 이후 전이 apply → 캠페인·섀도우 주문·예약·보호 대사 → **정합 전 신규 위험 0**. 정지 중 마감 봉 처리·소급 진입 0·소급 위험 축소 즉시(`*_LATE`)·E_rt mark 1m 백필 판정 = STRATEGY §9 EXEC-05.
+- 복구 전후 semantic fingerprint가 다르면 자동 continuation 금지(explicit migration). 모르는 상태를 정상으로 가장하지 않는다. required capability 결손은 관련 카드만 NOT_READY. 위험 축소 행동은 stale advisory에 막히지 않는다.
+
+### §6-5. failure matrix (P7 전수 시험, 26행)
+
+| # | 주입 | # | 주입 |
+|---|---|---|---|
+| F01 | WS 단절 | F14 | Parquet 손상 |
+| F02 | REST 타임아웃 | F15 | 부분 섀도우 체결 |
+| F03 | 순번 갭 | F16 | cancel/replace 경합 |
+| F04 | L2 체크섬 실패 | F17 | 미체결 주문·열린 캠페인 상태의 재시작 |
+| F05 | 중복/역순/지연 이벤트 | F18 | 체크포인트 손상 |
+| F06 | stale provider | F19 | config/schema 불일치 |
+| F07 | venue 충돌 | F20 | 모델 artifact 결손 |
+| F08 | OI/펀딩 갭 | F21 | 패키지 비호환 |
+| F09 | 옵션/거시 결손 | F22 | 워커 반복 예외 |
+| F10 | 시계 점프 | F23 | mark 4원천 결손(S-12, T129) |
+| F11 | 프로세스 크래시 | F24 | inbox 판독 불가(T128) |
+| F12 | SQLite busy | F25 | 보관 파이프라인 단계별 크래시(T113) |
+| F13 | 디스크 부족·ENOSPC(W1~W5, T119·T120) | F26 | Tape 쓰기 실패 |
+
+PLAN C100-06 수용 = 이 표 26/26.
+
+---
+
+## §7. 검증 플레인
+
+### §7-1. 플레인
+
+| 플레인 | 무엇 | 도구 |
+|---|---|---|
+| 동일 커널 재생 | 5심볼 × 5년 레이크 → `crypto-runtime replay` → 카드·의도·체결·회계·DecisionHash | Rust |
+| 절제·통계 | STRATEGY EVID-00 절제 축, 레짐 버킷, 비용 스트레스, 공유 자본, holdout 원장 준수(P5 산출 = PASS / FAIL / `INCONCLUSIVE_NO_UNTOUCHED`) | Python(`crypto-runtime replay` subprocess) · DuckDB |
+| 지도 parity | Python 참조구현(Arm A 스윙 클러스터·VP·기간 레벨)과 Rust 지도의 PIT 일치 — **지도만**. 기준 = bin·HVN 후보 인덱스 exact, 좌표 e8 ±1틱. CPython 호환 보정은 **oracle 쪽**(golden 생성 스크립트)에 두고 운영 커널에 넣지 않는다. "revision 시계열 재생 = 일괄 계산" 대조 포함 | pytest + Rust tests |
+| Arm A 비교(I36, 비게이트) | **기준선 창(2026-09-18T08:07Z~09-22T22:40:29Z) 입력으로 v3를 재생한 결과 대 봉인 Arm A 원장**의 divergence census. Arm A 라이브·Arm A forward 재생은 하지 않는다(D-36) | 원장 대 원장 |
+| Golden Decision Tape | `tests/v3/golden/tapes/<name>/{tape.jsonl, runkey.json, fingerprint.json, expected.json{decision_hash, checkpoint_hashes[], transition_count}}` | Rust |
+| 데이터 플레인 | T110~T125(plateau·레지스트리 도달성·정비 멱등·크래시 수렴·논리 해시 불변·PIT revision·원장 행 상한·P0 격리·능력 진동·워터마크·ENOSPC·원장 회전·백업 복원·holdout 무결·DuckDB 읽기 전용·small-file) | Rust · pytest |
+
+옛 무기 의미론을 Rust로 복제하는 parity는 하지 않는다(STRATEGY D-20).
+
+### §7-2. golden primitive
+
+한 줄 정준 JSON: `{"schema":"golden.v1","primitive":…,"case_id":…,"legacy_symbol":…,"legacy_git_sha":"<40hex>","input":…,"expected":…,"compare":"exact"}`. `legacy_git_sha`는 I30-a에서 고정하고 이후 Arm A 코드 변경 금지. 생성 2단계: ① `python/.venv` `crypto_etl export-fixture` → `tests/v3/golden/inputs/*.jsonl`(e8 정수) ② `.venv-win` `scripts/research/golden_export_<p>.py` → expected. 대상은 import 부작용 없는 순수 함수만. 속성 기반 사례는 hypothesis로 생성해 JSONL로 고정하고 Rust는 재생만 한다(proptest 미도입). 랩 `export_golden_rust.py`(pickle → f64 struct, 레포 밖) 형식은 재사용 금지.
+
+### §7-3. 아키텍처 테스트
+
+| 테스트 | 내용 |
+|---|---|
+| `crypto-shadow/tests/no_private_capability.rs`(확장) | 범위 = rust/(target 제외) + python + strategies + config/v3 + ui/desk(node_modules·dist 제외), 확장자 .rs/.toml/.json/.py/.ts/.svelte/.js. **읽기 실패 = FAIL**. 토큰(ci = 대소문자 무시): `ws-fapi` `ws-api.binance` `order.place` `order.cancel` `order.modify` `session.logon` `/fapi/v3/` `/sapi/` `/dapi/` `/papi/` `listenkey`(ci) `recvwindow`(ci) `x-mbx-apikey`(ci) `signature=`(ci) `"signature"` `Hmac<` `hmac::` `ring::hmac` `aws_lc_rs::hmac` `ring::signature` `ed25519`(ci) `testnet`(ci) |
+| `crypto-runtime/tests/arch_deps.rs` | `cargo metadata --no-deps`로 §1-4 금지 의존 대조 + Cargo.lock 신규 서명 crate 검사 + 의존 그래프가 커널 체인의 부분그래프인지(T137). 네트워크 없음 |
+| `crypto-runtime/tests/arch_kernel_purity.rs` | 커널 crate 금지 심볼 스캔 · protection.rs import 금지 · surface 원장 경로·READ_WRITE 미사용 |
+| `crypto-domain/tests/config_forbidden_keys.rs` | 금지 키·TOML float 거부 |
+| `crypto-runtime/tests/live_endpoints.rs` | `PublicEndpoint` enum = GET 전용 허용목록(Arm A `test_binance_rest.py:125` allowlist를 KEEP-AS-IS 이관 + markPriceKlines 등록) |
+
+---
+
+## §8. 현행 Python V3 (Arm A) — 흐름 지도
 
 ```
 market_data → structure → strategies → setup → entry → risk → execution(shadow) → position → research
@@ -11,44 +641,149 @@ market_data → structure → strategies → setup → entry → risk → execut
                            weapons)                                                            replay)
 ```
 
-| 단계 | 산출 계약 객체 | 정의 위치 |
-|---|---|---|
-| market_data | `SymbolSnapshot` | `00_auto_trade/src/auto_trade/market_data/models.py:2196` |
-| structure | `LevelBook` | `00_auto_trade/src/auto_trade/structure/models.py:159` |
-| strategies | `StrategyOpinion` | `00_auto_trade/src/auto_trade/strategies/models.py:207` |
-| setup | `ScenarioCandidate` | `00_auto_trade/src/auto_trade/setup/models.py:828` |
-| entry | `EntryIntent` | `00_auto_trade/src/auto_trade/entry/models.py:182` |
-| risk | `RiskDecision`(+`RiskApproval`) | `00_auto_trade/src/auto_trade/risk/models.py:929` |
-| execution(shadow) | `ExecutionEvent` | `00_auto_trade/src/auto_trade/execution/lifecycle.py:106` |
-| position | `TradeCampaignParent`(+`ManageDecision`) | `00_auto_trade/src/auto_trade/position/models.py:385` |
-| research | `PositionAttribution` | `00_auto_trade/src/auto_trade/research/learn/attribution.py:755` |
+| 단계 | 산출 계약 객체 | 정의 위치 | v3 crate 대응 |
+|---|---|---|---|
+| market_data | `SymbolSnapshot` | `00_auto_trade/src/auto_trade/market_data/models.py:2196` | `crypto-data` |
+| structure | `LevelBook` | `00_auto_trade/src/auto_trade/structure/models.py:159` | `crypto-map` |
+| strategies | `StrategyOpinion` | `00_auto_trade/src/auto_trade/strategies/models.py:207` | `crypto-scenario`(레시피) |
+| setup | `ScenarioCandidate` | `00_auto_trade/src/auto_trade/setup/models.py:828` | `crypto-scenario`(카드) |
+| entry | `EntryIntent` | `00_auto_trade/src/auto_trade/entry/models.py:182` | `crypto-scenario`·`crypto-campaign` |
+| risk | `RiskDecision`(+`RiskApproval`) | `00_auto_trade/src/auto_trade/risk/models.py:929` | `crypto-campaign` |
+| execution(shadow) | `ExecutionEvent` | `00_auto_trade/src/auto_trade/execution/lifecycle.py:106` | `crypto-shadow` |
+| position | `TradeCampaignParent`(+`ManageDecision`) | `00_auto_trade/src/auto_trade/position/models.py:385` | `crypto-campaign` |
+| research | `PositionAttribution` | `00_auto_trade/src/auto_trade/research/learn/attribution.py:755` | `crypto-runtime`(attribution) |
+| storage | (원장·저장소) | `00_auto_trade/src/auto_trade/storage/` | `crypto-store` |
+| app | (조립·레인) | `00_auto_trade/src/auto_trade/app/` | `crypto-runtime` |
 
 각 단계는 다음 단계로 전달할 계약 객체만 만든다. 리스크 증가(entry/ADD)는 `(setup|position)→risk 승인→execution`, 리스크 감소(exit/SL tighten)는 `position→execution`로만 흐른다(`AGENTS.md` §4).
 
-## 의존 방향
+**의존 방향(현행, 불변)**: 위 순서가 SSOT다. 상위(뒤) 단계가 하위(앞) 단계의 구현 내부를 import하지 않는다 — 계약 객체만 참조한다(예: `strategies/`는 `market_data/sources/`를 몰라야 하고 `market_data.models.SymbolSnapshot`만 안다). 하위(앞)가 상위(뒤)를 import하면 역방향(금지). `storage/`(옛 `infra/`)는 최하위 공용 계층이라 순서 밖이고, `app/`은 조립·호출 순서만 가지며 어떤 단계도 `app/`을 import하지 않는다. 기계적 tripwire(경고만) = `.claude/hooks/posttooluse_pycheck.py`. 레인·호출 순서 = `STRATEGY.md` §16-0, 모듈 지도 = §16.
 
-- 위 순서가 SSOT다. **상위(뒤) 단계가 하위(앞) 단계의 구현 내부를 import 하지 않는다** — 하위 단계가 만든 계약 객체(위 표)만 참조한다. 예: `strategies/`는 `market_data/sources/`(거래소별 어댑터 내부)를 몰라야 하고 `market_data.models.SymbolSnapshot`만 안다.
-- 반대로 **하위(앞) 단계가 상위(뒤) 단계를 import하면 역방향**이다 — 예: `market_data/`가 `strategies/`를 import. 금지.
-- `storage/`(옛 `infra/`)는 모든 단계가 의존할 수 있는 최하위 공용 계층이라 순서 밖이다. `app/`은 조립·호출 순서만 가지며 모든 단계를 알 수 있지만, 어떤 단계도 `app/`을 import하지 않는다.
-- 기계적 tripwire(경고만) = `.claude/hooks/posttooluse_pycheck.py`.
+디렉터리 대응(R1 이동 2026-09-14): `observe/→market_data/` · `levels/→structure/` · `strategy/+weapons/→strategies/` · `scenario/→setup/` · `entry/` · `risk/` · `execute/→execution/` · `manage/→position/` · `learn/+replay/→research/` · `infra/→storage/` · `app/`.
 
-## 디렉터리 표 (R1 이동 완료 2026-09-14, 매핑 정본 = `pipeline/results/session_20260913_upgrade_bundle/research/RF0_brief.md`)
+---
 
-| 옛 `auto_trade/` | 현재 | 한 문장 |
+## §9. 저장소 배치 (목표, PROJECT_LAYOUT §1)
+
+```
+rust/                crypto-domain(+schemas/{lake,replay_out,readmodel,artifact,classification,control}/*.v<N>.json) · crypto-data · crypto-map
+                     crypto-scenario · crypto-campaign · crypto-shadow · crypto-store · crypto-runtime · crypto-surface · crypto-py
+strategies/          schema/ · packages/<ID>/<VERSION>/strategy.toml → strategy.spkg.json(정준 JSON) + manifest.json
+python/              pyproject.toml · uv.lock · src/{crypto_contracts, crypto_etl, crypto_research, crypto_models, crypto_semantic} · tests/
+ui/desk/             Svelte 5 + Vite + TypeScript(pnpm) · Lightweight Charts · Arrow IPC → dist/(crypto-surface가 서빙, git 추적 0)
+config/v3/           정책 값 TOML(config_hash) · ops/(fingerprint 제외) · holdout_ledger.jsonl(git 추적, prev_sha256 체인)
+tests/v3/            golden/{canon,numeric,time,inputs,primitive/<name>,map_parity,tapes/<name>,arrow_compat}/ · holdout/
+data/                lake/(+_staging, _manifests, tape, slices, trace, _catalog.duckdb) · runtime_v3/ · replay_v3/ · research_v3/
+                     archive/(+_staging, _manifest) · exchange_v3/semantic/{inbox,outbox} · auto_trade_runtime/(Arm A, 감축 대상)   .gitignore
+scripts/research/    golden_export_<p>.py(.venv-win 실행)
+00_auto_trade/       현행 Python V3(Arm A) — P7에서 legacy/로 이동
+```
+
+새 루트 디렉터리는 위 목록 밖에 만들지 않는다. 스키마 파일은 필드 추가·타입 변경·의미 변경마다 새 `v<N>` 파일로 만들고 기존 버전은 고치지 않는다.
+
+---
+
+## §10. Rust/Python 분담과 빌드·테스트
+
+### §10-1. 분담 원칙
+
+| # | 원칙 |
+|---|---|
+| P-1 | Rust = 결정을 만들거나 재생하는 코드 전부 + 커널 입력 순서를 정하는 코드(라이브 ingest·barrier·Tape 기록) + 원장·체크포인트·holdout 원장·레이크·보관 계층의 유일 writer |
+| P-2 | Python = 오프라인 one-shot만: 원천 다운로드(native), 통계·절제·보정·리포트, LLM 텍스트 분류, Arm A golden 생성 |
+| P-3 | Python이 쓰는 파일은 전부 "후보": ① 레이크·보관 staging IPC ② ModelArtifact ③ ClassificationEnvelope outbox ④ 운영자 inbox(`operator_command`). Rust 관문(ingest 봉인·artifact 로더·outbox 재검증·inbox 수집)이 받아야 커널이 본다 |
+| P-4 | 주 경계 = 프로세스와 파일(`crypto-runtime` CLI → Parquet / Arrow IPC / 정준 JSONL). PyO3는 순수 함수만, live·원장 경로 없음 |
+| P-5 | 같은 의미를 두 언어로 구현하지 않는다. 예외: ⓐ parity 참조(Arm A oracle, 동결) ⓑ 정준 인코딩(양쪽 필수, 교차 golden으로 바이트 동일) |
+| P-6 | SQL 엔진은 결정 경로에 들어가지 않는다. 연구 SQL = DuckDB, Tape 조립 = Rust k-way merge |
+
+### §10-2. 구성요소 분담표
+
+| 구성요소 | 언어·위치 | 경계 객체(입력 → 출력) |
 |---|---|---|
-| `observe/` | `market_data/` | 시장 데이터 취득·표준화·파생 |
-| `levels/` | `structure/` | 가격 구조·레벨 |
-| `strategy/` + `weapons/` | `strategies/`(+ `<family>/<weapon>/`) | 시장 의견(`StrategyOpinion`)만 생성 |
-| `scenario/` | `setup/` | 의견 → 매매 후보(진입·무효화·목표·2차진입 선언) |
-| `entry/` | `entry/` | 진입 감시·트리거·인텐트 |
-| `risk/` | `risk/` | 허용 여부·수량·스탑 |
-| `execute/` | `execution/` | 주문·체결(섀도우)만 |
-| `manage/` | `position/` | 열린 포지션 관리 |
-| `learn/` + `replay/` | `research/`(`learn/` `replay/`) | 결과 분석·학습·리플레이 |
-| `infra/` | `storage/`(DB·원장·저장소 — `shared/` 분리는 R2 이후) | 저장소 / 공용 |
-| `app/` | `app/` | 조립·호출 순서만 |
+| 공개 WS/REST 라이브 ingest | Rust `crypto-runtime::live`(feature `live`) | 원시 프레임 → `EventEnvelope` → Tape |
+| 과거 원천 다운로드(Kraken zip CSV, Binance 공개 아카이브) | Python `crypto_etl` | 원천 → `_staging/<job_id>/*.arrows` + 매니페스트 |
+| 레이크 적재·봉인·compaction·content hash · 보관 계층 | Rust `crypto-store`(`lake`·`archive` CLI) | staging → Parquet + `LakeSeal{content_hash}` |
+| 파생 TF·W1/MO1 재집계 | Rust `crypto-data::bars`(메모리만) | native `Bar` → derived `Bar` |
+| Tape 조립(k-way merge·가용성 모형·capability 마스크·합성 barrier) | Rust `crypto-store::tape` | 레이크 → Tape(Arrow IPC) |
+| 지도·LSM·추세·정렬 / 카드·트리거·레시피 / 사이징·승인·관리·회계 / 섀도우 체결·보호 | Rust `crypto-map` / `crypto-scenario` / `crypto-campaign` / `crypto-shadow` | §2 계약 객체 |
+| 원장·체크포인트·holdout 원장 | Rust `crypto-store` | `DurableTransition` → SQLite |
+| 재생·DecisionHash·퍼널·attribution | Rust `crypto-runtime replay` | Tape + RunManifest → run 산출 Parquet |
+| 절제·레짐·비용 스트레스·공유자본·리포트 | Python `crypto_research` | run 산출 → `session_*.md` |
+| 보정(R05) | Python `crypto_models` | RESEARCH 창 run 산출 → ModelArtifact(정준 JSON, pickle 금지) |
+| LLM 텍스트 분류 | Python `crypto_semantic`(runtime subprocess) | TEXT manifest → outbox → Rust 재검증 |
+| 거시 달력·vintage | Python `crypto_etl.macro` | → staging → 레이크 macro stream |
+| Arm A 레거시 이관(LG3) | Python `crypto_etl legacy-export`(sqlite3 RO) → Rust `archive seal` | SQLite → staging IPC → 보관 계층 Parquet |
+| Arm A golden·지도 참조 | Python `scripts/research/golden_export_*.py`(`.venv-win`) | fixture JSONL → golden JSONL |
+| 카탈로그·연구 SQL | DuckDB VIEW(`crypto_etl catalog`) | 판단 코드는 읽지 않음 |
+| readmodel 투영 / 데스크 API / 데스크 화면 | Rust `runtime::projection` / Rust `crypto-surface` / Svelte `ui/desk` | readmodel 세대 파일 → HTTP/WS → 화면 |
+| 운영 CLI | Python `scripts/ops/crypto_ctl.py`(AGENTS §13) | → 프로세스 기동·inbox(`operator_command`) |
+| 대화형 호출 | `crypto-py`(PyO3) | Arrow IPC bytes ↔ Arrow IPC bytes |
 
-## 이 문서를 갱신할 때
+**Python이 하지 않는 것**: 원장·체크포인트·holdout 원장·readmodel·레이크·보관 계층 쓰기 · 파생 TF·레벨·카드·사이징 산출을 커널 입력으로 공급 · float 가격·수량 쓰기·pandas 쓰기 · 24/7 상주 · 매매 방향·수량·주문 결정(LLM 포함) · private/서명 endpoint · pickle·joblib 산출물 · `.venv-win` 변경 · 봇 가동 중 무거운 실행 · crypto-py로 live·원장 경로 호출.
 
-- 계약 객체 이름·위치가 바뀌면(R1 이동 포함) 위 표의 파일 경로를 `grep "^class "`로 재확인 후 갱신한다. 지어내지 않는다.
-- 계층 하나를 깊게 알고 싶으면 그 디렉터리의 `README.md`를 먼저 연다.
+### §10-3. Rust 의존 변경 (전부 승인 필요, 10% 체크포인트 C10-08)
+
+| 변경 | 대상 | 이유 |
+|---|---|---|
+| 추가 sha2 0.11.0 | domain | SHA-256 |
+| 추가 arrow 59(+`ipc_compression`) | store(feature) · surface·py(직접) | IPC zstd·IPC 읽기 |
+| 추가 toml 1.1.6 | runtime(직접) | 설정 로더 |
+| 제거 rand | shadow | 난수 0 |
+| optional화 datafusion | store `sql`(기본 off) | 빌드 비용 0(약 2.5GB), 결정 경로 금지 |
+| 이동 reqwest·tokio-tungstenite·tokio | data → runtime `live` | data IO 0 |
+| 이동 arrow·parquet | data → store | 단일 writer |
+| 제거 crypto-store | data·surface에서 | 원장 writer 도달 불가 |
+| 제거/추가 crypto-runtime / crypto-data | py | py의 runtime 의존 0 |
+| 보류(권장 대안) | proptest·insta → hypothesis golden · criterion·windows-sys → perf CLI + PowerShell · libm → 커널 초월 함수 금지 · clap·cargo-deny → 수작업 파서·`arch_deps.rs` | 의존 최소 |
+
+### §10-4. Python 환경
+
+단일 uv 프로젝트 1개·lock 1개·venv 1개(`python/.venv`, `.gitignore` `.venv/`가 모든 깊이 매칭). 버전(전역 실측값, 설치는 승인 필요, C7 = 10%): Python 3.12.10 · pyarrow 25.0.1 · duckdb 1.5.5 · polars 1.44.2 · pydantic 2.13.4 · numpy 2.5.2 · scipy 1.18.1 · dev: pytest 9.1.1 · hypothesis 6.165.2 · maturin 1.15.0. 제외: pandas(쓰기 경로 금지), requests·httpx(stdlib urllib), scikit-learn(PAV 자체 구현). Arm A 지도 참조는 `scripts/research/golden_export_map.py`(`.venv-win`)에 둔다.
+
+### §10-5. 경계 파일·스키마·Arrow 타입
+
+- 스키마 레지스트리 = `rust/crypto-domain/schemas/…/*.v<N>.json`(사람이 커밋, SSOT). 예: `lake/bar_ohlcv.v1.json` = `label_semantics START · interval_rule HALF_OPEN · empty_interval_semantics · source_time_unit · sort_key · partition · compression zstd · row_group_rows(# unverified initial) · fields(open_time timestamp_us_utc, *_e8 int64, volume_e8 decimal128_38_8)`. 레지스트리 파일 sha256은 매니페스트와 fingerprint(`domain_schema_hash`)에 넣는다.
+- Arrow 허용(pyarrow 25.0.1 ↔ arrow-rs 59.3.0): Int8/16/32/64 · Boolean · Utf8 · Binary · FixedSizeBinary(32) · Timestamp(µs,"UTC") · Decimal128(38,8) · Float64(`*_f64` 연구 산출만). 금지: LargeUtf8·Utf8View/BinaryView(Polars string_view는 캐스트) · Float16/32 · tz 없는 Timestamp · Date · Duration(→ Int64 `*_us`) · Map · Union · 레이크의 List/Struct · Dictionary. 호환 게이트 `tests/v3/golden/arrow_compat/`(양방향 왕복), 버전 상향 시 필수 통과.
+- ModelArtifact 로더: `available_at ≤ decision_at` 아니면 거부 · `trained_window ∩ FINAL_UNTOUCHED ≠ ∅`이면 실패 · 재생 사다리 기본 `calibrated_probability = null`(배수 1.0) · 보정 배수는 walk-forward(`trained_through < 적용 창 시작 − embargo`) 절제 arm으로만 · FINAL·forward 판정은 holdout 시작 전 artifact 1개 고정 · `ScenarioCard.pin.calibration_artifact_id` 기록.
+- holdout: 재생은 열리지 않은 FINAL 창을 읽지 않는다. 원장 = `config/v3/holdout_ledger.jsonl`(§3-2 d행).
+
+### §10-6. 빌드·테스트 명령 (Windows, 레포 루트 기준, 실행은 승인 후)
+
+| 단계 | 명령 |
+|---|---|
+| ⑤ Rust 해당 테스트 1회 | `cargo test --manifest-path rust/Cargo.toml --locked -p <crate> --test <name>` |
+| ⑦ Rust 전체 회귀 1회 | `cargo fmt --manifest-path rust/Cargo.toml --all -- --check` → `cargo clippy --manifest-path rust/Cargo.toml --locked --all-targets -- -D warnings` → `cargo test --manifest-path rust/Cargo.toml --locked`(default-members = crypto-py 제외, `rust/Cargo.toml:16`). crypto-py는 pytest 스모크로 검증 |
+| 안전 트립와이어(모든 v3 변경) | `cargo test --manifest-path rust/Cargo.toml --locked -p crypto-shadow --test no_private_capability` · `… -p crypto-runtime --test arch_deps --test arch_kernel_purity` |
+| Python ⑤ | `python/.venv/Scripts/python.exe -m pytest -o addopts= -q python/tests/<x>.py --basetemp=C:/pt/v3u` |
+| Python ⑦ | `python/.venv/Scripts/python.exe -m pytest -o addopts= -q python/tests --basetemp=C:/pt/v3r` |
+| golden 생성 | `.venv-win/Scripts/python.exe scripts/research/golden_export_<p>.py --out tests/v3/golden/primitive/<p>/cases.jsonl` |
+| crypto-py | `uv run --project python maturin develop --release -m rust/crypto-py/Cargo.toml` → `pytest python/tests/test_crypto_py_smoke.py`(Windows cp312-abi3 휠 1회) |
+| ui/desk | `pnpm --dir ui/desk install --frozen-lockfile` → `pnpm --dir ui/desk build`(→ `ui/desk/dist`). Node·pnpm 설치 = 대표님 승인 항목 |
+| Arm A | AGENTS §10 명령 그대로(`--basetemp=C:/pt/<짧은이름>`, 전체 회귀 `C:/pt/reg`) |
+
+PLAN의 `cargo test --workspace` 표기는 crypto-py 링크 문제(미확인)를 피하려고 default-members 기준 위 명령으로 맞춘다(PLAN 소관).
+
+### §10-7. 선행 게이트 · 경로 · 디스크 규칙
+
+| 규칙 | 내용 |
+|---|---|
+| 디스크 preflight | 무거운 빌드·테스트·재생·적재 전 StorageBudget: 여유 ≥ max(10GB, 1.5 × 예정 쓰기량). cargo build = 12GB |
+| 봇 | Arm A 영구 정지 상태 확인(`./ctl bot status` 미가동). 이 호스트에서는 봇 가동 중 pytest·빌드 금지(디스크 포화 선례) |
+| 동시 부하 | pytest·빌드·재생은 한 번에 하나 |
+| `--basetemp` | 슬래시 + 짧은 경로(백슬래시 = 레포 루트 오염, 긴 경로 = MAX_PATH 가짜 실패). **이름은 고정 목록만 재사용**(`C:/pt/v3u` 단위 · `C:/pt/v3r` 회귀 · Arm A `C:/pt/reg` 등). pytest는 `--basetemp` 디렉터리가 있으면 실행 시작에 지우므로 실행 1회분만 남는다. 실행마다 새 이름 금지. 세션 종료 시 자기 basetemp를 정리한다 |
+| `rust/target` | 현재 위치 유지, 상한 8GB(Z11). 넘으면 `cargo clean`을 별도 호출. profile: `[profile.dev] debug = "line-tables-only"`, `[profile.dev.package."*"] debug = false`, `[profile.release] codegen-units = 1, lto = "thin", debug = 1, overflow-checks = true` |
+| lints | `[workspace.lints.rust] unsafe_code = "forbid"`(crypto-py 미상속) · `[workspace.lints.clippy]` disallowed_methods/types·unwrap_used·expect_used·panic·float_cmp = deny. 커널 crate마다 `clippy.toml`(`allow-unwrap-in-tests = true`) |
+| 캐시 | uv 캐시 = `uv sync` 뒤 `uv cache prune` 별도 호출 · pnpm store = `pnpm store prune` 별도 호출(Z12 3GB) |
+
+---
+
+## §11. 이 문서를 갱신할 때
+
+| 층 | 규칙 |
+|---|---|
+| 목표 계약(§1~§7·§9·§10) | 대표님 승인(D08 계열)으로만 갱신한다. 구현이 없는 항목은 목표 계약으로 읽는다. 바꾸면 STRATEGY 절 번호 참조·PLAN 체크포인트와 함께 고친다 |
+| 구현 실재 | crate·계약 객체·의존을 "구현됨"으로 적기 전에 `cargo metadata --manifest-path rust/Cargo.toml --no-deps`·`grep -rn "^pub struct\|^pub enum" rust`로 실재를 확인한다. 지어내지 않는다 |
+| 현행 Python 지도(§8) | 경로가 바뀌면 `grep "^class "`로 재확인한 뒤 갱신한다 |
+| 저장 경로 | 새 저장 경로는 §3-2 행 + `RetentionPolicy` + §3-3 레지스트리 + §3-7 예산 재산출을 먼저 넣는다. 상한 없는 저장 경로는 추가하지 않는다 |
+| 경계 | 매매 판단 규칙(식·임계·전이·파라미터·반례)은 여기 적지 않는다(`STRATEGY.md`). 작업 순서·진행률은 여기 적지 않는다(`PLAN.md`·`plan/scenario_first_v3.md`). 안전선 문구는 `AGENTS.md`(대표님 지시로만) |
+| 수치 | 근거 없는 수치는 `# unverified initial`로 표기하고 I34 실측으로 잠근 뒤 표기를 뗀다 |

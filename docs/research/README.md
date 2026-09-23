@@ -2,13 +2,24 @@
 type: research
 status: archive-index
 owner_id: product-lead
-updated: 2026-09-15
+updated: 2026-09-23
 ---
 
 # docs/research — 조사·설계 원문 색인
 
 > 규격 = `~/aibrain/main/instructions/PROJECT_LAYOUT.md` §1·§4. 여기 있는 것은 **계획이 아니라 근거**다.
 > 열린 작업은 [`../../PLAN.md`](../../PLAN.md), 완료 요약은 [`../../CHANGELOG.md`](../../CHANGELOG.md), 세대 판정은 `PLAN.md` §9 에 있다.
+
+## 2026-09-23 · 시나리오 우선 v3 설계 근거 (`2026-09-23-scenario-first-v3/`)
+
+| 파일 | 내용 | 반영 |
+|---|---|---|
+| `README.md` | 색인·조사 방법(읽기 전용 조사팀 5, opus) | — |
+| `01_conflict_matrix_and_answers.md` | 기존 설계 vs 대표님 구상 충돌 18건 · GPT `CLAUDE_READ_SCENARIO_FIRST.md` 질문 12개 답 · 누락 계약 · 복잡도 감사 | `STRATEGY.md` D-13~D-21 · `ARCHITECTURE.md` §1 |
+| `02_trade_postmortem_BTC_20260918.md` | BTC 롱 +14.09R 원장 복기(관리 워커 34h 정지·저항 밑 역추세 진입·사후 대안 가정 계산) | §1 진단 · MGMT-06 승격 · T35·T39 · I20·I33 |
+| `03_legacy_code_map.md` | 현행 Python V3 부품표(재사용/수정/폐기)·19무기 × 4시나리오·D1/W1/MO1 확장 장애물 11·손절/관리 자(尺) 실측 | §14·§15 · I20~I25 |
+| `04_stockbot_transfer.md` | 스톡봇 설계 이식표(가져올 10·안 가져올 5·스키마) | OBS-05 · MGMT-03 · RISK-00 |
+| `05_weekend_gpt_artifacts.md` | 주말 GPT 산출물 실체(관문형·fast_ab parity·LAB 측정 원문) | D-13 · D-20 · EVID-00 |
 
 ## 2026-09-16 · 정답지 v2 외부 조사 (`2026-09-16-target-v2-research/`)
 

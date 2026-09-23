@@ -1,7 +1,7 @@
 ---
 type: checklist
 status: active
-updated: 2026-09-13
+updated: 2026-09-23
 tags: [crypto, flow_v3, owner, command, verification]
 ---
 
@@ -178,3 +178,5 @@ tags: [crypto, flow_v3, owner, command, verification]
 - [~] 2026-09-11 GOAL DX00~DX09·이월 의존순 실행·검증: 원천/가설·캠페인/목표·예산 승인 연결과 루트/펀딩 회귀를 확인했다. 원본 ADD 재개·긴급 실제Q·작은 절대잔량 보완 후 앱/관리/공동배분2104검증, 캠페인 귀속73·daily 연결76검증. 목표 해제/re-add·hedge·Learn join·전체 통합 및 운영/경제 평가·이월 전체는 진행 중입니다. [중앙 실행](PLAN.md#desk-exposure-goal) · [실행 증거](../pipeline/results/session_20260911_desk_exposure_execution.md).
 
 - [~] 2026-09-16 대표님 지시 "목표를 정하고 그거에 맞게 계획을 수립 … 전략-시나리오-시장국면-셋업-기하-포지션관리 한묶음 · 코드 파일 매칭·데드코드 한눈에": 🟡 루트 `STRATEGY.md` 정본 신설(TARGET_STATE 채택 + 결정 7건 + 코드 실측 §14~§16), `PLAN.md` 28 ID 재작성, `docs/cryptoplan.html`을 `scripts/viz/build_cryptoplan.py` 단일 통로로 재생성. 이후 대표님 지시별 한 줄은 루트 `PLAN.md` §2 ID가 소유한다. 근거: `pipeline/results/session_20260916_target_v1_goal_plan.md`.
+
+- [~] 2026-09-23 대표님 지시 "시나리오를 먼저 설계하고 그 안에서 시나리오에 해당하는 전략이 발화 … 월봉·주봉·일봉으로 흐름 → 4시간봉 → 1시간봉 시나리오(지지선 반등·반등 실패·저항선 돌파·돌파 실패 4가지) → 15분·5분·1분·호가창 지정가 진입 … 진입 후 불타기·익절 시나리오 … PLAN·STRATEGY·아키텍처 싹 업데이트, 갈아엎어도 좋다": 🟡 `STRATEGY.md` v3(§0~§6·§14·§15 재작성 + §7~§13·§16~§23 v3 조항, 결정 D-13~D-21, 반례 T29~T42) · `ARCHITECTURE.md` v3(Rust crate 10·두 세계·이벤트 소싱) · `PLAN.md` P0~P8 + `plan/scenario_first_v3.md` · 근거 `docs/research/2026-09-23-scenario-first-v3/` 6파일 · `docs/cryptoplan*.html` 재생성. **설계 문서 갱신이며 코드 변경·구현·재기동 아님. 대표님 검수(D08) 대기.** 근거: `pipeline/results/session_20260923_scenario_first_v3_design.md`.

@@ -34,7 +34,7 @@ PAGES = [
     (P_COVER, "표지", "지금 어디까지 왔고 무엇이 되면 끝인가 + 네 장 안내", ["1", "2"]),
     (P_BIG, "큰 그림", "매매 파이프라인 10단 다이어그램과 레인별 호출 순서", ["3"]),
     (P_STRAT, "전략", "플레이북 PB01~05 × 무기 19 × 코드, 그리고 반례 28 판정", ["4", "6"]),
-    (P_PLAN, "계획", "슬라이스·작업 ID 28·결정 대기, 그리고 완성된 사항", ["5", "8"]),
+    (P_PLAN, "계획", "슬라이스·작업 ID·결정 대기, 그리고 완성된 사항", ["5", "8"]),
     (P_CODE, "코드 지도", "패키지별 모듈 전수·데드코드 판정, 그리고 근거·출처", ["7", "9"]),
 ]
 SECTION_PAGE = {key: name for name, _label, _desc, keys in PAGES for key in keys}
@@ -890,7 +890,10 @@ def verdict_map():
     if not tables:
         return out
     for row in tables[0][1]:
-        out[row[0].strip("*` ")] = row[1].replace("*", "").strip().split()[0] if row[1].strip() else "—"
+        key = row[0].strip("*` ")
+        raw = row[1].replace("*", "").strip() if row[1].strip() else "—"
+        verdict = next((v for v in ("COVERED", "PARTIAL", "MISSING") if raw.startswith(v)), raw.split()[0])
+        out[key] = verdict
     return out
 
 
@@ -1488,7 +1491,7 @@ def section_plan():
         def cell(r_i, c_i, text, name):
             out = md_inline(text)
             if name in ("선행",):
-                out = re.sub(r"\b([IDR]\d{2})\b", r'<a href="%s#id-\1">\1</a>' % P_PLAN, out)
+                out = re.sub(r"\b([IDR]\d{2}(?:-a)?)\b", r'<a href="%s#id-\1">\1</a>' % P_PLAN, out)
             elif name.startswith("수용"):
                 out = re.sub(r"\bT(\d{2})\b", r'<a href="%s#T\1">T\1</a>' % P_STRAT, out)
             elif name == "ID":
@@ -1498,7 +1501,7 @@ def section_plan():
         def row_attr(r_i, row):
             return ' id="id-%s"' % esc(row[id_i].strip("*` "))
 
-        parts.append('<div class="eyebrow mt24">작업 ID 28 (PLAN §2) — 선행 ID·수용 시험 T 는 같은 페이지로 이동</div>')
+        parts.append('<div class="eyebrow mt24">작업 ID %d (PLAN §2) — 선행 ID·수용 시험 T 는 같은 페이지로 이동</div>' % len(rows))
         parts.append(table_html(header, rows, cell=cell, row_attr=row_attr))
         tail = PLAN_T.get("2_chunk") or ""
         note = [l.strip() for l in tail.splitlines() if l.strip().startswith("작업 순서")]

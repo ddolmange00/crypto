@@ -1,9 +1,9 @@
 # STATUS — crypto 커서
 
-> 한 화면. 지금·다음만. 목표 정본 = [STRATEGY.md](../../STRATEGY.md) · 열린 작업 = [PLAN.md](../../PLAN.md) · 완료 = [CHANGELOG.md](../../CHANGELOG.md) · 화면 = [docs/cryptoplan.html](../../docs/cryptoplan.html) 표지 + 4장(큰 그림·전략·계획·코드 지도).
-> 갱신 2026-09-16 밤 (`date` 실측). 세션 종료: 코드 작업은 다음 주(대표님). **봇·데스크 상태는 이 문서가 아니라 `./ctl bot status` 실측으로 확인한다.**
+> 한 화면. 지금·다음만. 목표 정본 = [STRATEGY.md](../../STRATEGY.md)(v3.1 시나리오 우선) · 열린 작업 = [PLAN.md](../../PLAN.md) · 세부 = [plan/scenario_first_v3.md](../../plan/scenario_first_v3.md) · 완료 = [CHANGELOG.md](../../CHANGELOG.md) · 화면 = [docs/cryptoplan.html](../../docs/cryptoplan.html).
+> 갱신 2026-09-23 18:01 KST(`date` 실측). **봇·데스크 상태는 이 문서가 아니라 `./ctl bot status` 실측으로 확인한다.**
 
-- **현재**: **정답지 v2 초안 = 대표님 검수 대기.** `STRATEGY.md`에 2차 지시 반영: §0-5 결정 D-8(리스크 = 진입 정밀도, A 제거·B 유지)~D-12 · §18 이벤트·지표 결정 규칙(LLM 없음)+PB06 · §19 LLM 배치 계약(3자리·불변식 10) · §20 포지션 관리 상황 매트릭스(+대표님 원칙 대조) · §21 크립토 밖 컨텍스트(미 거시·지수)·Binance 규격 — **국장·미장 주식 매매는 3차 지시(D-9)로 범위 밖, 정본에서 제거** · §22 계약 규약 20건 · §23 근거 대장(외부 조사: 학술 77·크립토 실전 204행·미 거시/LLM 74(국장 조사는 aibrain 주식 폴더로 이관)). 계획 화면 5장은 단계 노드 모달 팝업+시각화로 재생성, 커맨더센터 `/plan` 세부 장 서빙 수리(control `c22a95b`). 측정 사다리 **M0 안**, M1 미도달.
-- **가동**: `./ctl bot status` 09-16 02:2x KST 실측 — paper-shadow 봇 PID 19392 가동, kill_entries=0, 열린 포지션 4, manage 틱 2.6s 경고(slow manage tick). 브랜치 `feature/v2-rebuild`.
-- **다음**: ① 외부 검수(GPT) 4묶음 반영 완료(D-8 플래그 계약·§18 상태 태그·§19 스키마 본체/봉투·§20 기본 행) → **대표님 최종 검수** → 확정 시 §0-3 개정 이력 기록 ② 확정 후 `PLAN.md` 개정(I-작업 재배치: 이벤트 파이프라인·LLM 분류기·D-8 다이얼) ③ 그 뒤 I01·I02 → I05 PB01 수직 경로 착수.
-- **결정 대기**: `STRATEGY.md` §0-5 D-8~D-12(검수) · `PLAN.md` §3 OWN-A(스캘핑 2종 강등 시점) · OWN-B(폐기 6문서 이관) · X 쿠키 설정(`agent-reach configure twitter-cookies`, 조사 보강용).
+- **현재**: **v3.1 설계 확정안 정본 반영 — 진행률 0%(설계 동결 시작점), 대표님 최종 OK 대기.** 검수 7렌즈 finding 147건(accepted 146·disputed 1, S0 0·S1 34) → 시나리오 3안 심사(contract 뼈대) → 비평 gap 21 → 부록 S-01~S-19 해소 → `STRATEGY.md`(§0·§3~§6·§8~§15·§20·§22·§23)·`ARCHITECTURE.md`(저장 계약표·자동 압축 보관·워터마크·86GB 감축 LG1~LG7)·`PLAN.md`(§1 진행률 10행)·`plan/scenario_first_v3.md`(체크포인트·ID 상세·§6 UI 기능명세서) 반영. 근거 = `docs/research/2026-09-23-scenario-first-v3/06~13`. 코드 착수 전.
+- **가동**: **봇 정지**(2026-09-23 14:24:01 KST, `./ctl bot status` 미가동·자동매매 토글 OFF·kill 래치 ON epoch 103·포지션 0). 07:49·13:15 재가동 원인(데스크 자동기동이 `ctl bot start`로 토글을 ON으로 덮어씀)은 `b70d00fa`로 제거. Arm A 라이브는 영구 정지(D-36). 브랜치 `backtest-v2-5s-checkpoint`(미커밋 `storage/scenario_store.py`·`target_playbooks_v1/integration/timeframes.py` = 다른 세션, 손대지 않음).
+- **다음**: 대표님 OK → 10% 체크포인트(I20 봉인·I20-b 저장 계약·I20-d 레거시 86GB 감축·I20-f 기간 경과 자동 압축 보관·I20-c 도구체인·I21-a holdout 잠금) → 20% 레이크·domain → … → 100% 인수.
+- **결정 대기**: `PLAN.md` §3 — OWN-E(D08 OK) · OWN-G(COLD 보관 매체) · OWN-H(D08-b 생성기 수정) · OWN-I/J(레거시·C:/pt·.git 삭제·이동 단계별 승인) · OWN-F(설치·의존) · OWN-L(예약 작업) · OWN-M(LAB prereg v2).

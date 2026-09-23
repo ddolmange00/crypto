@@ -2,13 +2,12 @@
 
 > 작업 방식: Claude = `~/aibrain/main/instructions/PRINCIPLES.md` · Codex = `~/.codex/AGENTS.md`(원본 `CODEX.md`).
 > **7단계 흐름: 브리핑·승인 → 승인 범위만 실행 → 외부 검수·토론 브리핑 → 반영 → 해당 테스트 1회 → 커밋 → 최종 검수(전체 회귀 1회) → 대표님 OK.**
-> 이 파일 = CRYPTO 안전선·경계·명령의 단일 정본. Claude는 `CLAUDE.md`의 `@AGENTS.md` import로 읽는다. 2026-09-14 재작성(구판 52KB는 Codex 32KiB 읽기 한도를 넘어 뒤쪽 안전 규칙이 잘렸다). 수정은 대표님 지시로만, ≤ 16KB.
+> 이 파일 = CRYPTO 안전선·경계·명령의 단일 정본. Claude는 `CLAUDE.md`의 `@AGENTS.md` import로 읽는다. 2026-09-14 재작성. 수정은 대표님 지시로만, ≤ 16KB.
 
 ## 0. 추정 금지
 모르면 찾아보고, 못 찾으면 "모른다"고 말한다. **킬스위치 상태·포지션 유무·봇 가동 여부·시각은 실측 후에만** 보고한다(`./ctl bot status`, `date`, 읽기 전용 sqlite `?mode=ro`).
 
-### Absence / Missing-Implementation Claim Gate
-"없음/미구현/미배선" 주장 전: ①이름·별칭·config 키·도메인 용어를 `rg`로 검색 ②생산자(collector/store)와 소비자(strategy/scenario/risk/manage) 경로를 모두 추적 ③관련 테스트·최신 세션 결과 확인 ④일부만 봤으면 "확인한 범위에서 미발견 (범위: …)"으로만 쓴다. 문서·등록·테스트 존재는 런타임 가동의 증거가 아니다.
+- **Absence / Missing-Implementation Claim Gate**: "없음/미구현/미배선" 주장 = PRINCIPLES §1-5 절차 + 생산자(collector/store)→소비자(strategy/scenario/risk/manage) 경로 추적. 일부만 봤으면 "확인한 범위에서 미발견 (범위: …)".
 
 ## 1. Highest-Priority Rules
 - Do not implement or activate real trading. Binance mainnet order endpoints are permanently blocked.
@@ -35,16 +34,22 @@
 - Deterministic safety rules always override LLM output. Never send or log API keys, `.env` values, account identifiers, or tokens.
 
 ## 4. Architecture
-Live code = `00_auto_trade/src/auto_trade/**` · tests = `tests/auto_trade/**` · layer design = `01_flow_V3/<NN_*>/`.
+**두 세계를 구분한다.** 현행 Arm A 유지보수 코드는 `00_auto_trade/src/auto_trade/**` · 테스트는 `tests/auto_trade/**`. 목표 v3는 `rust/` 단일 커널 + `strategies/packages/` + offline `python/` + `ui/desk/`이며 상세 경계는 `ARCHITECTURE.md`가 소유한다.
+
+Arm A 역사/유지보수 흐름:
 ```
 01 market_data → 02 structure → 03 strategies(<family>/<id>) → 04 setup → 05 entry → 06 risk → 07 execution(shadow) → 08 position → 09 research
 ```
-- All position mutations go through 07: risk-increasing (entry/ADD) = `(05|08)→06 approval→07`; risk-reducing (exit/SL tighten) = `08→07`.
+v3 목표 흐름:
+```
+crypto-domain ← crypto-data ← crypto-map ← crypto-scenario ← crypto-campaign ← crypto-shadow ← crypto-runtime
+```
+- **Arm A:** all position mutations go through 07: risk-increasing (entry/ADD) = `(05|08)→06 approval→07`; risk-reducing (exit/SL tighten) = `08→07`. **v3:** risk increase = `scenario/campaign → campaign approval → crypto-shadow`, risk reduce = `campaign → crypto-shadow`; exact contract is `ARCHITECTURE.md` §1~§2.
 - Do not mix scanner, signal, risk, execution, and review logic in one file.
 - No env toggles that create a second code path; revert with `git revert`.
 - Parameters and thresholds are code: no intuition hard-coding; cite evidence or mark `# unverified initial`.
 - V2 (`trade/`, `bot_app/`, `bot.py`, `main.py`, `backtest.py`) was purged in `5dbc104`; old paths in docs/prompts are history.
-- 의존 방향(R1 SSOT = `ARCHITECTURE.md`): `market_data → structure → strategies → setup → entry → risk → execution → position → research`. 하위(앞) 단계가 상위(뒤) 단계를 import하면 역방향(금지) — 상위는 하위의 계약 객체만 참조하고 구현 내부(예: `market_data/sources/`)는 모른다. `storage`(옛 `infra/`)는 전 단계 공용, `app/`은 조립·호출 순서만 갖고 어떤 단계도 `app/`을 import하지 않는다.
+- 의존 방향 = 위 두 흐름. 역참조·순환 금지, 계약 객체만 넘긴다(v3 SSOT = `ARCHITECTURE.md`, 이관 원칙 = `STRATEGY.md` D-22).
 - 파일 크기 경고선(초과 시 리팩터링 검토 대상, 선언·매핑 표는 예외): 함수 60줄 · 클래스 300줄 · 파일 500줄 · 엔진(핵심 판단 파일) 800줄 · 1000줄+.
 - 함수 동사: 조회 `fetch/read/load` · 산출 `calculate/estimate/compute` · 생성 `build/create/materialize` · 판정 `evaluate/assess/validate/is/can` · 반영 `apply/update/transition/record` · 실행 `execute/submit/cancel`. `resolve_`는 후보 중 선택일 때만. `process/handle/do/run_logic` 금지(구체 동사로 교체).
 - `utils.py`·`helpers.py`·`common.py`·`misc.py`·`base.py` 신설 금지 — 실제 내용을 가리키는 이름을 쓴다(예: `structure/config.py`·`market_data/robust_stats.py`).
@@ -56,9 +61,13 @@ Live code = `00_auto_trade/src/auto_trade/**` · tests = `tests/auto_trade/**` �
 - 인프라·데이터 수집·UI는 대표님 지시가 있을 때만. 새 데이터는 매매 판단 코드가 실제로 읽어야 완료다.
 
 ## 6. 권위 문서
-`PHASE.md` → `01_flow_V3/PLAN.md` → `01_flow_V3/<NN_*>/plan.md` → `pipeline/results/session_*` (상태 충돌 시 이 순서).
-- `01_flow_V3/CHECKLIST.md` = 대표님 지시당 한 줄(✅/🟡/⬜/🔒). ⑥ 커밋에 🟡로 포함하고, 대표님 OK 후 ✅ 전환 + 결과 기록을 **커밋 1회**로 남긴다(허용되는 유일한 문서 커밋). 코드·테스트 증거 없이 ✅ 금지.
-- 새 plan/backlog 파일 금지. 작업원장 = `C:/Users/ddolm/orca/control/tasks/crypto.jsonl`(프로젝트 안에 tasks 파일 금지).
+**v3 목표/구현 권위:** `STRATEGY.md`(무엇을 만들지) → `ARCHITECTURE.md`(누가 소유할지) → `PLAN.md`(열린 실행 큐) → `plan/scenario_first_v3.md`(승인된 ID 상세) → `pipeline/results/session_*`(증거).
+
+**Arm A 역사/유지보수 권위:** `PHASE.md` 제품 보드 → `01_flow_V3/PLAN.md` → `01_flow_V3/<NN_*>/plan.md`. 이 레인은 v3 신규 설계 큐가 아니며 새 v3 슬라이스를 여기에 추가하지 않는다.
+
+충돌 시 v3는 첫 체인, Arm A 사실은 둘째 체인. 최종 증거 = 코드·테스트·원장.
+- `01_flow_V3/CHECKLIST.md` = 대표님 지시당 파생 한 줄(✅/🟡/⬜/🔒), 계획 권위 아님. 코드·테스트 증거 없이 ✅ 금지.
+- **새 plan/backlog 파일은 계속 금지.** `plan/scenario_first_v3.md`는 이미 승인된 v3 세부계획 정본이며 이외 신규 backlog 문서를 만들지 않는다. 작업원장 = `C:/Users/ddolm/orca/control/tasks/crypto.jsonl`.
 - 세션 결과 = 작업 1건당 `pipeline/results/session_<날짜>_<주제>.md` 1개(목표·변경 파일·실행한 테스트와 결과·남은 위험).
 
 ## 7. Scope Boundaries
@@ -71,9 +80,13 @@ Live code = `00_auto_trade/src/auto_trade/**` · tests = `tests/auto_trade/**` �
 
 | New file type (only when unavoidable) | Location |
 |---|---|
-| V3 logic / tests | `00_auto_trade/src/auto_trade/<layer>/` · `tests/auto_trade/<layer>/` |
+| v3 Rust kernel / tests | `rust/<crate>/` · crate-local tests + `tests/v3/` cross-contract |
+| v3 Strategy Packages | `strategies/schema/` · `strategies/packages/<ID>/<VERSION>/` |
+| v3 offline Python | `python/crypto_{etl,research,models,semantic}/` |
+| v3 Desk | `ui/desk/` |
+| Arm A maintenance logic / tests | `00_auto_trade/src/auto_trade/<layer>/` · `tests/auto_trade/<layer>/` |
 | Ops/analysis/diagnostic scripts | `scripts/<analysis\|research\|ops\|diagnostics\|llm\|viz>/` |
-| Plans / layer design | `PHASE.md` · `01_flow_V3/PLAN.md` · `01_flow_V3/<NN_*>/{Goal,plan,research}.md` |
+| Arm A layer history/design | `PHASE.md` · `01_flow_V3/PLAN.md` · `01_flow_V3/<NN_*>/{Goal,plan,research}.md` |
 | Session results / diagrams | `pipeline/results/session_<date>_<topic>.md` · `docs/architecture/` (update same-topic file) |
 Temporary files go to a scratch directory, never the repo root.
 
@@ -84,6 +97,7 @@ Temporary files go to a scratch directory, never the repo root.
 - Treat partial fills, rejects, timeouts, disconnects, and duplicate submissions as first-class cases.
 - Preserve duplicate-order guards and idempotency keys; no second order for the same symbol/side/intent while one is pending or retrying.
 - Any async task that can place, cancel, or amend an order must be protected by the existing locks/guards.
+- **저장 상한(대표님 2026-09-23):** 모든 저장 경로는 소유 writer·활성 보존 기간·GB 상한·디스크 워터마크 가드를 가진다(`ARCHITECTURE.md` §3 저장 계약표). 기간 경과분 = runtime 정비 태스크가 자동 봉인·압축 보관(거래 증거 삭제 0). 상한 없는 저장·틱마다 전체 스냅샷 append 금지. 실제 삭제는 대표님 승인.
 - No new background loops, daemons, or schedulers without an approved task. On restart, reconcile shadow position state with the durable effect ledger before management actions.
 - Check div-by-zero, NaN, None, and lookahead in trading/learning code.
 
@@ -100,10 +114,13 @@ Temporary files go to a scratch directory, never the repo root.
 .venv-win/Scripts/python.exe C:/pt/lowprio.py -- .venv-win/Scripts/python.exe -m pytest -o addopts= -q tests/auto_trade --basetemp=C:/pt/reg
 # 실행·리스크·LLM 관리 변경
 python3 scripts/diagnostics/safety_invariant_check.py --paths <변경 파일>
+# v3 Rust(해당 crate 1회 · ⑦ 전체)
+cargo test --manifest-path rust/Cargo.toml --locked -p <crate>
+cargo clippy --manifest-path rust/Cargo.toml --locked -- -D warnings
 # 지침·프롬프트 문서 변경
 python3 scripts/diagnostics/prompt_drift_audit.py
 ```
-- `--basetemp`는 슬래시 + 짧은 경로(백슬래시는 레포 루트 오염, 긴 경로는 MAX_PATH 가짜 실패).
+- `--basetemp` = 슬래시 + 짧은 **고정 이름 재사용**(백슬래시 = 루트 오염, 긴 경로 = MAX_PATH, 새 이름마다 = C:/pt 누적).
 - 테스트 실패 → 원인 수정 후 재실행. 같은 원인으로 2회 실패하면 멈추고 보고. 저우선순위 묶음에서만 빨간 타이밍 테스트는 일반 우선순위 단독 재실행으로 분류.
 - 개수는 pytest 요약 줄을 인용한 뒤에만 쓴다. 안 돌린 검증은 안 돌렸다고 쓴다.
 - 영역별 필수 케이스 — 리스크: 거절·레버리지/수량 상한·SL no-retreat·킬스위치 · 실행: private/order endpoint 부재·중복 가드·부분체결·재시도/타임아웃·reduce-only · LLM 관리: malformed/unknown action/low confidence/stale/invalid TP-SL → 폴백 · scanner/signal: 실행·리스크 동작 무변경.
@@ -112,8 +129,8 @@ python3 scripts/diagnostics/prompt_drift_audit.py
 | 변경 영역 | Claude가 lead일 때 | Codex가 lead일 때 |
 |---|---|---|
 | 전략·시나리오·포지션관리 (`strategies/` `setup/` `entry/` `structure/` `position/`) | `codex exec -m gpt-6-astra` (xhigh) 검수·토론 | Claude 또는 `grok` |
-| S0 위험 구역 (`risk/` `execution/` `app/*_execution.py` `research/learn/`) | astra + `safety-auditor`(opus) | Claude 또는 `grok` + 수동 `safety_invariant_check.py` |
-| 인프라·핫픽스·데스크·관측 저장소 | opus `code-reviewer` (astra 사용 금지) | Claude `code-reviewer` |
+| S0 위험 구역 (`risk/` `execution/` `app/*_execution.py` `research/learn/` · v3 `crypto-campaign` 승인·`crypto-shadow`·`crypto-runtime` 복구/kill) | astra + `safety-auditor`(opus) | Claude 또는 `grok` + 수동 `safety_invariant_check.py` |
+| 인프라·핫픽스·데스크·관측 저장소 (v3 `crypto-store`·`crypto-surface`·`ui/desk`) | opus `code-reviewer` (astra 사용 금지) | Claude `code-reviewer` |
 - 외부 모델 브리핑은 자기완결로 쓰고 stdin으로 넣은 뒤 닫는다. 검수 프로세스가 도는 동안 커밋하지 않고, 끝나면 `git status`로 의도치 않은 변경이 없는지 확인한다.
 - finding 판정·심각도·⑦ 체크리스트 = `.claude/rules/review_stack.md`.
 
