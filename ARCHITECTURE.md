@@ -113,6 +113,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | 커널 crate에서 `SystemTime::now`·`Instant::now`·`chrono::Utc::now`·`thread::spawn`·`std::fs`·`std::net`·`HashMap`·`HashSet`·`sort_unstable*`·`f64::{ln,exp,powf,powi,log*,sin,cos,tan,mul_add}` | crate별 `clippy.toml` disallowed-methods/types + `arch_kernel_purity.rs` 소스 스캔 이중화 |
 | surface가 원장 경로 문자열·SQLite READ_WRITE 플래그 사용 | `arch_kernel_purity.rs` |
 | 레지스트리(§3-3)에 없는 스트림의 store 핸들 생성 | crypto-store 핸들 생성자 + T111 |
+| **강화(2026-09-24 검수 반영)**: 커널 외부 의존 = 허용 목록(crypto-* · serde · serde_json · sha2 · thiserror · chrono · toml · tracing), store의 멤버 의존 = domain만, 예상 밖 새 멤버 금지, 다른 멤버의 optional feature(`sql`·`live`) 켜기 금지, 서명 계열에 openssl·p256·k256·ecdsa 추가, 초월 함수 = f32·f64 std 전체(§5-4 허용 목록 밖), 커널 std::process·std::env·별칭 그룹 import 금지, private 능력 토큰에 Python·JS 서명 관용구·주문 라이브러리·USER_DATA 경로 추가 | `arch_deps.rs` · `arch_kernel_purity.rs` · 커널 `clippy.toml` · `no_private_capability.rs`(음성 사례 포함) |
 
 ---
 
@@ -199,8 +200,8 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | a | 원장 | `data/runtime_v3/ledger.sqlite3` **단일 파일**, 순수 append, 행 ≤ 16KB(초과 = content-addressed 파일 + digest 행) | runtime 원장 태스크(`crypto-store::ledger::writer`, lockfile(pid·boot_id) + `BEGIN EXCLUSIVE`) | runtime · 감사 도구(RO) | SOR_PERMANENT | 영구 | 1GB 경보(Z5) | **회전 조건**: I34-a 뒤 30일 실측 성장 × 365 ≥ 1GB이면 I34-b에서 UTC 월 세그먼트 회전 구현 의무, 미만이면 회전 구현 0. 회전 시 봉인 세그먼트 → Parquet+ZSTD 사본 → 보관 → 체인 재계산 일치 → SQLite 원본은 COLD 해시 일치 뒤에만 로컬 제거 | 경보·워터마크만. 삭제 0 | T116·T117·T121 |
 | b | 체크포인트 | `data/runtime_v3/checkpoints/<sha256>.arrow.zst`(원장 밖) + 원장 포인터 1행 | runtime | runtime | DERIVED(월 1개 = SOR) | 최근 48개 + 일 1개 × 30일 | ≤ 8MB/개(초과 경보), Z5 | 30일 지난 일 체크포인트 삭제. 월 1개는 보관 계층 영구 | 경보 | T122 |
 | c | readmodel | `data/runtime_v3/readmodel/<axis>/gen-<n>.arrow`(새 이름으로만 생성, 덮어쓰기 0) | runtime::projection | surface | EPHEMERAL | 최근 2세대 | 합 ≤ 50MB(Z6) | 새 세대 생성 뒤 3번째 세대 삭제 | 투영 중지 + 경보(매매 영향 0) | — |
-| d | holdout 원장 | `config/v3/holdout_ledger.jsonl`(git 추적, 행마다 `prev_sha256`). config_hash 입력 아님 | 시드 = `crypto_etl holdout seed` 1회(I21-a) → 이후 `crypto-runtime holdout {open,freeze,declare-forward}` 단일 writer(lockfile) | crypto-store::holdout(로더 거부) · Python RO | SOR | 영구(git) | 수 KB | 없음(git 이력이 보관) | — | T123 |
-| e | 운영자 inbox | `data/runtime_v3/control_inbox.sqlite3` | `operator_command()` 단일 함수(§4-3) | runtime RO | SOR | 영구 | 수 KB(Z5) | 없음 | — | T127·T128 |
+| d | holdout 원장 | `config/v3/holdout_ledger.jsonl`(git 추적, 행마다 `prev_sha256`). config_hash 입력 아님 | 시드 = `crypto_etl holdout seed` 1회(I21-a) → 이후 `crypto-runtime holdout {open,freeze,declare-forward}` 단일 writer(lockfile) | crypto-store::holdout(로더 거부) · Python RO | SOR_PERMANENT | 영구(git) | ≤ 1MB(`# unverified initial`) | 없음(git 이력이 보관) | — | T123 |
+| e | 운영자 inbox | `data/runtime_v3/control_inbox.sqlite3` | `operator_command()` 단일 함수(§4-3) | runtime RO | SOR_PERMANENT | 영구 | 수 KB(Z5) | 없음 | — | T127·T128 |
 | f | 레이크 H1·롤업 | `data/lake/<venue>/<symbol>/<stream>/year=/month=/part-<gen>-<seq>.parquet` + `_manifests/` | crypto-store(`crypto-runtime lake {ingest,seal,compact}`, `data/lake/.writer.lock`) | store · DuckDB VIEW · Python RO | ROLLUP_PERMANENT | 영구 | Z1 10GB | 일 파티션 → 월·연 compaction(ZSTD 3 → 9), 8MB 미만 파일 병합, 구 파일은 24h 유예 뒤 삭제 | 신규 ingest 거부 + 경보 | T114·T115·T125 |
 | g | 레이크 staging | `data/lake/_staging/<job_id>/*.arrows` · `data/archive/_staging/<job_id>/` | ingest/보관 job(Python은 다운로드·CHECKSUM 뒤 여기까지만 씀) | crypto-store | EPHEMERAL | job 수명 | Z7 5GB | job 완료 즉시 삭제(job 소유), 고아는 24h 뒤 GC | 새 job 거부 | T113 |
 | h | Tape(활성) | `data/runtime_v3/tape/<yyyymmdd>/<HH>.arrows`(**단일 전순서 스트림**, 전 심볼·전 stream) | 커널 스레드(write-ahead) | replay · 봉인 job | RAW_ROLLING | 해당 시간 | Z2 | 시간 마감 +2분 봉인 → `data/lake/tape/date=/hour=HH.parquet`(ZSTD) → 논리 해시 대조 → .arrows 삭제 | 쓰기 실패 = `CapabilityDegraded(TAPE)` → 신규 위험 0, 보호 유지 | T114 |
@@ -209,16 +210,16 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | k | 사건 슬라이스 | `data/lake/slices/<event_id>/`(진입·청산·급변·레벨 사건 주변 원천 부분집합) | crypto-store(runtime 요청) | 복기·검수·재생 | EVENT_SLICE | 체결 = 영구 · 비체결 = 1년 | Z4 3GB/년 | 1년 경과: 체결분 → 보관 계층(영구), 비체결분 → COLD(지정 전에는 보관 계층 유지) | W2 비체결 신규 중지 · W3 전부 중지 | — |
 | l | trace(퍼널·why-not) | `data/lake/trace/date=/` 일 1파일(run-length) | crypto-store(runtime::funnel 산출) | surface · research | EPHEMERAL → 롤업 = ROLLUP | 90일 | Z6 | 90일 경과: 일·월 롤업 생성·해시 확인 → 원본 일 파일 삭제 | W2 상세 중지 | — |
 | m | 로그 | `data/runtime_v3/logs/<process>.log` | 각 프로세스(tracing appender) | 사람 · surface(파일 끝만) | EPHEMERAL | 50MB × 5세대 | 합 ≤ 350MB(Z6) | 회전분 zstd 압축 → 7일 경과 삭제. 같은 예외 시그니처는 N분(`# unverified initial`)에 전체 trace 1회 + 카운터 | 가장 오래된 세대 삭제 | — |
-| n | LLM outbox | `data/exchange_v3/semantic/outbox/` 월 JSONL | crypto_semantic | runtime(재검증) | SOR(감사) | 당월 | Z5 | 월 경과 봉인 → Parquet+ZSTD 보관 → 해시 일치 → 원본 삭제 | 경보 | T25 |
-| o | LLM inbox | `data/exchange_v3/semantic/inbox/` | runtime | crypto_semantic | EPHEMERAL | 처리 완료까지 | 수 MB | 처리 뒤 삭제 | — | — |
-| p | 재생 run | `data/replay_v3/runs/<runkey16>/{run_manifest.json, ledger.sqlite3, chain.jsonl, out/*.parquet}` | `crypto-runtime replay`(run마다 lease·heartbeat) | crypto_research | DERIVED | LRU | Z9 20GB | **실패·중단 run(lease 만료)** = run_manifest·chain·오류 요약만 남기고 자동 회수. 정상 run = golden·보고서 인용 run 제외 LRU | **신규 replay 시작 거부** + `gc` 계획 산출(apply는 대표님 승인) | — |
+| n | LLM outbox | `data/exchange_v3/semantic/outbox/` 월 JSONL | crypto_semantic | runtime(재검증) | SOR_PERMANENT(감사) | 당월 | Z5 | 월 경과 봉인 → Parquet+ZSTD 보관 → 해시 일치 → COLD 사본 해시 일치 뒤 원본 삭제(COLD 지정 전 로컬 유지, §3-5) | 경보 | T25 |
+| o | LLM inbox | `data/exchange_v3/semantic/inbox/` | runtime | crypto_semantic | EPHEMERAL | 처리 완료까지 | ≤ 64MB(`# unverified initial`) | 처리 뒤 삭제 | — | — |
+| p | 재생 run | `data/replay_v3/runs/<runkey16>/{run_manifest.json, ledger.sqlite3, chain.jsonl, out/*.parquet}` | `crypto-runtime replay`(run마다 lease·heartbeat) | crypto_research | DERIVED_REBUILDABLE | LRU | Z9 20GB | **실패·중단 run(lease 만료)** = run_manifest·chain·오류 요약만 남기고 자동 회수. 정상 run = golden·보고서 인용 run 제외 LRU | **신규 replay 시작 거부** + `gc` 계획 산출(apply는 대표님 승인) | — |
 | q | 연구 study · artifact | `data/research_v3/{studies/<name>/, artifacts/<id>/}` | Python | Python · Rust artifact 로더 | study = DERIVED · artifact = SOR | study 수명 | Z10 10GB(study당 5GB) | study 종료 → 요약은 `pipeline/results/session_*`, 원본은 gc 계획. artifact 영구(수 MB) | 초과 쓰기 거부 | — |
-| r | DuckDB 카탈로그 | `data/lake/_catalog.duckdb`(VIEW만) | `crypto_etl catalog rebuild`(temp + rename) | 연구(`read_only=True`) | DERIVED | 최신 1개 | ≤ 50MB(Z1) | 매니페스트 세대가 바뀌면 재생성 | — | T124 |
+| r | DuckDB 카탈로그 | `data/lake/_catalog.duckdb`(VIEW만) | `crypto_etl catalog rebuild`(temp + rename) | 연구(`read_only=True`) | DERIVED_REBUILDABLE | 최신 1개 | ≤ 50MB(Z1) | 매니페스트 세대가 바뀌면 재생성 | — | T124 |
 | s | 보관 계층(로컬) | `data/archive/<class>/<store>/year=/month=/part-<gen>.parquet` + `data/archive/_manifest/<store>.json` | crypto-store(`crypto-runtime archive seal`) | 감사·재생·연구(RO) | 원 클래스 유지 | COLD 복제 전까지 로컬 | 원 구역에 합산 | COLD 지정 뒤 COLD 복제·해시 일치 → SOR 원본 제거 허가 | 원 구역 규칙 | T122 |
 | t | ballast | `data/runtime_v3/.reserve` | runtime(부팅 시 생성) | — | — | 상주 | Z8 2GB | — | W5에서 해제 | T120 |
 | u | Rust 빌드 산출 | `rust/target` | cargo | — | BUILD_ARTIFACT | — | Z11 8GB | — | `cargo clean` 별도 호출 | — |
 | v | 도구체인 캐시 | `python/.venv` · uv cache · `ui/desk/node_modules` · pnpm store | uv · pnpm | — | BUILD_ARTIFACT | — | Z12 3GB(Node 몫 ≤ 1GB, `# unverified initial`) | `uv cache prune`·`pnpm store prune` 별도 호출 | 경보 | — |
-| w | pytest basetemp(저장소 밖) | `C:/pt/<고정 이름>`(§10-7) | pytest | — | BUILD_ARTIFACT | 직전 실행 1회분 | B_v3 밖, 5GB 경보(`# unverified initial`) | 같은 이름 재사용 → pytest가 실행 시작에 삭제 | 세션 종료 시 정리 | — |
+| w | pytest basetemp(저장소 밖) | `C:/pt/<고정 이름>`(§10-7) | pytest | — | BUILD_ARTIFACT | 직전 실행 1회분 | B_v3 밖, 5GB 상한(`# unverified initial`) | 같은 이름 재사용 → pytest가 실행 시작에 삭제 | 세션 종료 시 정리 | — |
 
 - **새 저장 경로 추가 = 이 표에 행 추가 + `RetentionPolicy` + 레지스트리 + §3-7 예산 재산출이 먼저다.** 행 없는 SQLite 파일·디렉터리는 만들지 않는다.
 - `gc --dry-run` / `gc --apply <plan>`은 **표 밖**(레거시 §3-9, 정상 재생 run LRU 초과, study) 전용이다. apply는 대표님이 승인한 plan만 실행한다. 표 안의 기간 경과 처리는 정책 실행이므로 정비 태스크가 자동으로 한다.
@@ -401,7 +402,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | 프로세스 | 내용 | 상주 |
 |---|---|---|
 | `crypto-runtime`(feature `live`) | 단일 프로세스. tokio는 live IO에만: 공개 WS/REST 수신 → ingest_seq → **Tape write-ahead** → `Kernel::step`(단일 스레드, §5-5 순서) → 원장 태스크(P0~P3 레인) → projection → 체크포인트. backpressure 우선순위 P0 순번 복구·호가 무결·체결/캠페인 안전 > P1 체결·호가·확정봉·OI/펀딩 > P2 교차 venue·TEXT > P3 화면 투영·정비. **supervisor**: 워커 반복 예외 → 보호 전용 모드(신규 위험 0·보호·청산·알림 유지), 영구 정지 없음(T39). 프로세스 사망 → 마지막 체크포인트에서 같은 `protection.rs`로 보호 전용 커널 기동 | 24/7(P6 진입 = M0 PASS ∧ M1 ≠ FAIL, D-33) |
-| `crypto-runtime` 비상주 서브커맨드 | `replay` · `tape build` · `lake {ingest,seal,compact,verify}` · `archive seal` · `holdout {open,freeze,declare-forward,list}` · `schema check` · `gc {--dry-run \| --apply <plan>}` · `perf <case>`. CLI 파서는 std 수작업. 코드에 PLAN ID를 쓰지 않는다 | one-shot |
+| `crypto-runtime` 비상주 서브커맨드 | `replay` · `tape build` · `lake {ingest,seal,compact,verify}` · `archive seal` · `holdout {open,freeze,declare-forward,list}` · `schema check` · `gc {--dry-run \| --apply <plan>}` · `perf <case>` · `maintain --plan`. CLI 파서 = clap(derive, 2026-09-24 채택 — 대표님 의존 승인 OWN-F, 서브커맨드 증가로 수작업 파서 대신). 코드에 PLAN ID를 쓰지 않는다 | one-shot |
 | `crypto-surface` | Axum read model(readmodel 세대 파일) + WS 델타 + why-not + provenance + **`ui/desk/dist` 정적 서빙**. 계산 재생산 없음. 원장·store 미접근. 명령 경계 = `operator_command` 1개 | 24/7, 별도 프로세스 |
 | `ui/desk` | **Svelte 5 + Vite + TypeScript(pnpm)** 정적 앱. 데이터는 surface HTTP/WS만. 화면 구성·모션(글자 모션·로딩창·앱 실행창·위젯 박스·팝업, stockbot 대시보드·rewampui 참고) = UI 화면구성 기능명세서 소관. **Python 화면 서버 0** | 빌드 산출물(dist) |
 | Python one-shot | `crypto_etl`(원천 다운로드·staging·매니페스트·holdout seed·catalog·legacy export) · `crypto_research`(`crypto-runtime replay` subprocess 조율·절제·통계·리포트) · `crypto_models`(보정·walk-forward·artifact) · `crypto_semantic`(TEXT 분류, enum만) · `crypto_contracts`(정준 인코딩·고정소수·레지스트리·`operator_command`, stdlib만) — 입력 매니페스트 → 산출 + lineage → 종료 | 비상주 |
@@ -510,7 +511,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 
 ### §5-6. 정준 인코딩 · 해시
 
-- 정준 JSON 부분집합: 키 ASCII 사전순, 구분자 `,` `:`, 공백 없음, UTF-8. 값은 i64·문자열·bool·null·배열·객체만. i128 = `{"i128":"<10진>"}`, f64 비트(golden 전용) = `{"f64b":"<16 hex>"}`. float 발견 = 오류. Python(`json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False, allow_nan=False)` + float 선검사)과 Rust(`serde_json::Value` 순회, BTreeMap)가 교차 golden으로 바이트 동일.
+- 정준 JSON 부분집합: 키 ASCII 사전순, 구분자 `,` `:`, 공백 없음, UTF-8. 값은 i64·문자열·bool·null·배열·객체만. i128 = `{"i128":"<10진>"}`, f64 비트(golden 전용) = `{"f64b":"<16 hex>"}`. float 발견 = 오류. **보관 행 인코딩 확장 `crypto.v3.archive.row.v1`**(§3-6 논리 해시 전용, 결정 identity 아님): 보관 대상 행의 f64 값 = `{"f64b":…}`, 바이너리 = `{"hex":"…"}`, 봉인 스키마(필드·타입·nullability)를 해시 입력 앞에 둔다(`crypto_domain::canonical`·`crypto_store::retention`). Python(`json.dumps(sort_keys=True, separators=(',',':'), ensure_ascii=False, allow_nan=False)` + float 선검사)과 Rust(`serde_json::Value` 순회, BTreeMap)가 교차 golden으로 바이트 동일.
 - 해시 = `SHA-256(tag ‖ 0x00 ‖ bytes)`, tag 예 `crypto.v3.LevelZone.v1`. blake3는 Python 표준 라이브러리 밖이라 쓰지 않는다.
 - `config_hash` = TOML 파일 바이트가 아니라 파싱 값의 섹션별 정준 해시(주석 변경 불변). **TOML float 금지**(정수 + 단위 접미 또는 10진 문자열 `"0.25"`). `config/v3/ops/`는 fingerprint 제외.
 - 파일 sha256(무결성, 압축 버전에 따라 바뀜)과 `content_hash`·`tape_hash`(정준 행 인코딩, 결정 identity)를 분리한다.
@@ -734,7 +735,9 @@ scripts/research/    golden_export_<p>.py(.venv-win 실행)
 | 이동 arrow·parquet | data → store | 단일 writer |
 | 제거 crypto-store | data·surface에서 | 원장 writer 도달 불가 |
 | 제거/추가 crypto-runtime / crypto-data | py | py의 runtime 의존 0 |
-| 보류(권장 대안) | proptest·insta → hypothesis golden · criterion·windows-sys → perf CLI + PowerShell · libm → 커널 초월 함수 금지 · clap·cargo-deny → 수작업 파서·`arch_deps.rs` | 의존 최소 |
+| 추가 clap 4.6.7(derive) | runtime | CLI 서브커맨드(2026-09-24 채택) |
+| 추가 fs4 1.1.0(default-features off) | store | StorageBudget preflight 여유 공간 조회(unsafe 금지라 windows-sys 직접 호출 대신, 2026-09-24) |
+| 보류(권장 대안) | proptest·insta → hypothesis golden · criterion·windows-sys → perf CLI + PowerShell · libm → 커널 초월 함수 금지 · cargo-deny → `arch_deps.rs`(clap은 2026-09-24 crypto-runtime CLI에 채택, §4-1) | 의존 최소 |
 
 ### §10-4. Python 환경
 

@@ -1,0 +1,518 @@
+# 수치는 모두 unverified initial(ARCH §3-2), 정본 = ARCHITECTURE.md §3-2·§3-7
+#
+# Machine-readable storage contract (schema = crypto-store retention::policy module doc).
+# `crypto-runtime maintain --plan` loads this file, validates it, compares the [[store]] rows with
+# the ARCHITECTURE.md §3-2 table (id = "#" column, name = "저장소" column, verbatim; class = the
+# "클래스" cell must name `class` as a whole token, otherwise the row carries
+# arch_override = "<reason>", counted as an override) and measures the bytes currently on disk;
+# any unbounded / unowned / no_consumer row, any other defect or an ARCH mismatch (including a
+# class difference without a reason and a reason on a row whose cell names the class) = exit 1.
+# Summary line: unbounded unowned no_consumer arch_mismatch (exit) + overrides unattributed_bytes
+# (information).
+#
+# Grammar used by `maintain --plan` for `path`:
+# - one or more locations separated by " · ";
+# - a location is relative to the repository root; its fixed prefix = the leading segments before
+#   the first segment containing `<`, `>`, `*`, `{`, `}` or `=` (template part);
+# - a location that is absolute (`C:/…`) or has no fixed prefix (`<uv cache>`) is reported as
+#   unmeasured, never as 0 bytes;
+# - bytes under a directory that is another location's fixed prefix belong to that location
+#   (deepest prefix owns them); a prefix shared by two rows is measured once, under the first row;
+# - a symlink or junction at a fixed prefix, on the way to it or inside it is never followed and is
+#   reported as unmeasured (link), never as 0 bytes;
+# - archive-tier location "<prefix>/<class>/<store>/…" (row s): bytes under <prefix>/<CLASS>/<row id>/
+#   count in that origin row's zone (ARCH §3-2 "원 구역에 합산"); other entries under <prefix>
+#   (e.g. data/archive/pt_legacy_20260923) are legacy and reported as unattributed;
+# - unattributed_bytes = bytes under data/ outside every row location (legacy §3-9) + archive legacy.
+# `crypto-runtime archive seal --store <id> --src …` accepts only sources under a fixed prefix of
+# that row's locations (same rule, relative to --root).
+#
+# TOML floats are forbidden (ARCHITECTURE.md §5-6): sizes are strings ("76.5GB", 1GB = 1024^3 B).
+schema_version = "crypto.v3.storage_policy.v1"
+policy_id = "storage-policy-v1"
+budget_total = "76.5GB" # B_v3 = sum of Z1~Z12 (ARCH §3-7) — unverified initial
+
+# C10-04 start gate (ARCH §3-7): free >= ceil(1.5 × 76.5) = 115GB and runway >= 30 days, runway from
+# 3 `df` samples at least 48h apart; two consecutive samples differing by more than 20GB = unstable = FAIL.
+[gate]
+min_free = "115GB"
+min_runway_days = 30
+sample_count = 3
+min_sample_interval_hours = 48
+max_consecutive_delta = "20GB"
+
+# C20-12 per-job StorageBudget preflight (ARCH §3-7 · §10-7): free >= max(10GB, 1.5 × planned write).
+[preflight]
+min_free = "10GB"
+write_multiplier = "1.5"
+
+# ---------------------------------------------------------------- zones Z1~Z12 (ARCH §3-7)
+
+[[zone]]
+id = "Z1"
+name = "레이크 H1 봉(Binance 5심볼 1m + Kraken 과거) · 롤업 · mark · funding · OI · premiumIndex · 거시 · 카탈로그"
+cap = "10GB"
+
+[[zone]]
+id = "Z2"
+name = "Tape 활성 + 봉인 30일 롤링(일 300MB 가정)"
+cap = "9GB"
+
+[[zone]]
+id = "Z3"
+name = "soak Tape 5일 보류분"
+cap = "1.5GB"
+
+[[zone]]
+id = "Z4"
+name = "사건 슬라이스(연 상한, 보관분 포함)"
+cap = "3GB"
+
+[[zone]]
+id = "Z5"
+name = "원장 · 체크포인트 · inbox · LLM outbox(보관분 포함)"
+cap = "3GB"
+
+[[zone]]
+id = "Z6"
+name = "readmodel · 로그 · trace"
+cap = "2GB"
+
+[[zone]]
+id = "Z7"
+name = "정비 스테이징 헤드룸"
+cap = "5GB"
+
+[[zone]]
+id = "Z8"
+name = "ballast"
+cap = "2GB"
+
+[[zone]]
+id = "Z9"
+name = "재생 run LRU"
+cap = "20GB"
+
+[[zone]]
+id = "Z10"
+name = "연구 study 2개"
+cap = "10GB"
+
+[[zone]]
+id = "Z11"
+name = "rust/target"
+cap = "8GB"
+
+[[zone]]
+id = "Z12"
+name = "도구체인 캐시(python/.venv · uv cache · node_modules · pnpm store)"
+cap = "3GB"
+
+# ---------------------------------------------------------------- watermarks W0~W5 (ARCH §3-7)
+# The more severe of the two axes applies; recovery = the next lower step's condition held for
+# 10 minutes. Trading effect wording is owned by STRATEGY OBS-07.
+
+[[watermark]]
+id = "W0" # B_v3 < 80% and free >= 50GB and runway >= 14 days
+actions = []
+trading_effect = "none"
+
+[[watermark]]
+id = "W1"
+budget_used_pct_at_least = 80
+free_below = "50GB"
+runway_days_below = 14
+actions = ["alarm", "maintenance_now", "no_new_evaluation_window"]
+trading_effect = "none"
+
+[[watermark]]
+id = "W2"
+budget_used_pct_at_least = 85
+free_below = "30GB"
+runway_days_below = 7
+actions = ["stop_non_fill_event_slices", "stop_trace_detail"]
+trading_effect = "none"
+
+[[watermark]]
+id = "W3"
+budget_used_pct_at_least = 90
+free_below = "20GB"
+actions = ["stop_all_event_slices", "refuse_new_replay_run", "refuse_new_study_write"]
+trading_effect = "scout_forbidden"
+
+[[watermark]]
+id = "W4"
+budget_used_pct_at_least = 95
+free_below = "10GB"
+actions = ["write_only_ledger_p0_p1_protection_tape", "stop_other_writes"]
+trading_effect = "no_new_risk"
+
+[[watermark]]
+id = "W5" # write failure (ENOSPC)
+on_write_failure = true
+actions = ["release_ballast", "p0_commit", "protection_only_mode", "alarm"]
+trading_effect = "no_new_risk"
+
+# ---------------------------------------------------------------- stores a~w (ARCH §3-2)
+
+[[store]]
+id = "a"
+name = "원장"
+# SQLite WAL mode keeps its -wal/-shm sidecar files next to the database file.
+path = "data/runtime_v3/ledger.sqlite3 · data/runtime_v3/ledger.sqlite3-wal · data/runtime_v3/ledger.sqlite3-shm"
+format = "SQLite WAL 단일 파일, 순수 append, 행 ≤ 16KB(초과 = content-addressed 파일 + digest 행)"
+writer = "runtime 원장 태스크(crypto-store::ledger::writer, lockfile(pid·boot_id) + BEGIN EXCLUSIVE)"
+readers = ["runtime", "감사 도구(RO)"]
+class = "SOR_PERMANENT"
+active_ttl = "permanent"
+cap = { alarm = "1GB", zone = "Z5" }
+zone = "Z5"
+on_expiry = "회전 조건: I34-a 뒤 30일 실측 성장 × 365 ≥ 1GB이면 I34-b에서 UTC 월 세그먼트 회전 구현 의무, 미만이면 회전 구현 0. 회전 시 봉인 세그먼트 → Parquet+ZSTD 사본 → 보관 → 체인 재계산 일치 → SQLite 원본은 COLD 해시 일치 뒤에만 로컬 제거"
+on_cap = "경보·워터마크만. 삭제 0"
+tests = ["T116", "T117", "T121"]
+
+[[store]]
+id = "b"
+name = "체크포인트"
+path = "data/runtime_v3/checkpoints/<sha256>.arrow.zst"
+format = "Arrow IPC + zstd(원장 밖) + 원장 포인터 1행"
+writer = "runtime"
+readers = ["runtime"]
+# The only archive target of this row is the monthly checkpoint (SOR). Deleting daily checkpoints
+# after 30 days is the maintenance task's separate TTL action, not an archive job.
+class = "SOR_PERMANENT"
+arch_override = "ARCH 클래스 칸 'DERIVED(월 1개 = SOR)': 보관 대상은 월 체크포인트 1개(SOR)뿐이라 행 클래스 = SOR_PERMANENT. 일 체크포인트 30일 삭제는 정비 태스크의 별도 TTL 동작"
+active_ttl = { lifecycle = "최근 48개 + 일 1개 × 30일" }
+cap = { zone = "Z5" }
+zone = "Z5"
+on_expiry = "30일 지난 일 체크포인트 삭제. 월 1개는 보관 계층 영구"
+on_cap = "경보(≤ 8MB/개, 초과 경보)"
+tests = ["T122"]
+
+[[store]]
+id = "c"
+name = "readmodel"
+path = "data/runtime_v3/readmodel/<axis>/gen-<n>.arrow"
+format = "Arrow IPC 세대 파일(새 이름으로만 생성, 덮어쓰기 0)"
+writer = "runtime::projection"
+readers = ["surface"]
+class = "EPHEMERAL"
+active_ttl = { generations = 2 }
+cap = { bytes = "50MB", zone = "Z6" }
+zone = "Z6"
+on_expiry = "새 세대 생성 뒤 3번째 세대 삭제"
+on_cap = "투영 중지 + 경보(매매 영향 0)"
+tests = []
+
+[[store]]
+id = "d"
+name = "holdout 원장"
+path = "config/v3/holdout_ledger.jsonl"
+format = "JSONL(git 추적, 행마다 prev_sha256). config_hash 입력 아님"
+writer = "시드 = crypto_etl holdout seed 1회(I21-a) → 이후 crypto-runtime holdout {open,freeze,declare-forward} 단일 writer(lockfile)"
+readers = ["crypto-store::holdout(로더 거부)", "Python RO"]
+class = "SOR_PERMANENT"
+active_ttl = "permanent"
+# ARCH "수 KB", outside B_v3 (config/, git tracked): 1MB hard cap + 64KB alarm — unverified initial
+cap = { bytes = "1MB", alarm = "64KB" }
+on_expiry = "없음(git 이력이 보관)"
+on_cap = "— (64KB 초과 = 경보, 1MB 초과 = over_cap 경보. 삭제 0)"
+tests = ["T123"]
+
+[[store]]
+id = "e"
+name = "운영자 inbox"
+path = "data/runtime_v3/control_inbox.sqlite3"
+format = "SQLite"
+writer = "operator_command() 단일 함수(§4-3)"
+readers = ["runtime RO"]
+class = "SOR_PERMANENT"
+active_ttl = "permanent"
+cap = { alarm = "64KB", zone = "Z5" } # ARCH "수 KB(Z5)" — unverified initial
+zone = "Z5"
+on_expiry = "없음"
+on_cap = "— (alarm 초과 = 경보만)"
+tests = ["T127", "T128"]
+
+[[store]]
+id = "f"
+name = "레이크 H1·롤업"
+path = "data/lake/<venue>/<symbol>/<stream>/year=<yyyy>/month=<mm>/part-<gen>-<seq>.parquet · data/lake/_manifests/"
+format = "Parquet + ZSTD 파티션 + _manifests/"
+writer = "crypto-store(crypto-runtime lake {ingest,seal,compact}, data/lake/.writer.lock)"
+readers = ["store", "DuckDB VIEW", "Python RO"]
+class = "ROLLUP_PERMANENT"
+active_ttl = "permanent"
+cap = { zone = "Z1" }
+zone = "Z1"
+on_expiry = "일 파티션 → 월·연 compaction(ZSTD 3 → 9), 8MB 미만 파일 병합, 구 파일은 24h 유예 뒤 삭제"
+on_cap = "신규 ingest 거부 + 경보"
+tests = ["T114", "T115", "T125"]
+
+[[store]]
+id = "g"
+name = "레이크 staging"
+path = "data/lake/_staging/<job_id>/*.arrows · data/archive/_staging/<job_id>/"
+format = "Arrow IPC stream(.arrows) staging · 보관 job staging"
+writer = "ingest/보관 job(Python은 다운로드·CHECKSUM 뒤 여기까지만 씀)"
+readers = ["crypto-store"]
+class = "EPHEMERAL"
+active_ttl = { lifecycle = "job 수명" }
+cap = { zone = "Z7" }
+zone = "Z7"
+on_expiry = "job 완료 즉시 삭제(job 소유), 고아는 24h 뒤 GC"
+on_cap = "새 job 거부"
+tests = ["T113"]
+
+[[store]]
+id = "h"
+name = "Tape(활성)"
+path = "data/runtime_v3/tape/<yyyymmdd>/<HH>.arrows"
+format = "Arrow IPC stream(단일 전순서 스트림, 전 심볼·전 stream)"
+writer = "커널 스레드(write-ahead)"
+readers = ["replay", "봉인 job"]
+class = "RAW_ROLLING"
+active_ttl = { lifecycle = "해당 시간" }
+cap = { zone = "Z2" }
+zone = "Z2"
+on_expiry = "시간 마감 +2분 봉인 → data/lake/tape/date=/hour=HH.parquet(ZSTD) → 논리 해시 대조 → .arrows 삭제"
+on_cap = "쓰기 실패 = CapabilityDegraded(TAPE) → 신규 위험 0, 보호 유지"
+tests = ["T114"]
+
+[[store]]
+id = "i"
+name = "봉인 Tape"
+path = "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet"
+format = "Parquet + ZSTD"
+writer = "crypto-store"
+readers = ["replay"]
+class = "RAW_ROLLING"
+active_ttl = { duration = "30d" }
+cap = { zone = "Z2" }
+zone = "Z2"
+on_expiry = "30일 경과: 사건 슬라이스·soak 보류·열린 캠페인 구간을 먼저 추출 → 나머지는 COLD 지정 전 = 정책 삭제, 지정 뒤 = COLD 복제·해시 일치 뒤 로컬 제거"
+on_cap = "가장 오래된 시간 파일부터 같은 처리(기간·GB 중 먼저)"
+tests = ["T110"]
+
+[[store]]
+id = "j"
+name = "soak Tape 보류"
+# Same files as row i (the soak 5-day subset marked EVALUATION_WINDOW); measured under row i.
+path = "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet"
+format = "봉인 Tape 중 soak 5일분(EVALUATION_WINDOW 표시)"
+writer = "crypto-store"
+readers = ["I36", "T38"]
+class = "EVALUATION_WINDOW"
+active_ttl = { lifecycle = "M 판정 + 90일" }
+cap = { zone = "Z3" }
+zone = "Z3"
+on_expiry = "기한 뒤 RAW_ROLLING으로 강등(RetentionApplied)"
+on_cap = "새 평가 창 선언 거부"
+tests = []
+
+[[store]]
+id = "k"
+name = "사건 슬라이스"
+path = "data/lake/slices/<event_id>/"
+format = "진입·청산·급변·레벨 사건 주변 원천 부분집합"
+writer = "crypto-store(runtime 요청)"
+readers = ["복기", "검수", "재생"]
+class = "EVENT_SLICE"
+active_ttl = { lifecycle = "체결 = 영구 · 비체결 = 1년" }
+cap = { zone = "Z4" }
+zone = "Z4"
+on_expiry = "1년 경과: 체결분 → 보관 계층(영구), 비체결분 → COLD(지정 전에는 보관 계층 유지)"
+on_cap = "W2 비체결 신규 중지 · W3 전부 중지"
+tests = []
+
+[[store]]
+id = "l"
+name = "trace(퍼널·why-not)"
+path = "data/lake/trace/date=<yyyy-mm-dd>/"
+format = "일 1파일(run-length)"
+writer = "crypto-store(runtime::funnel 산출)"
+readers = ["surface", "research"]
+# ARCH class cell = "EPHEMERAL → 롤업 = ROLLUP": the daily files at this path are EPHEMERAL.
+class = "EPHEMERAL"
+active_ttl = { duration = "90d" }
+cap = { zone = "Z6" }
+zone = "Z6"
+on_expiry = "90일 경과: 일·월 롤업 생성·해시 확인 → 원본 일 파일 삭제"
+on_cap = "W2 상세 중지"
+tests = []
+
+[[store]]
+id = "m"
+name = "로그"
+path = "data/runtime_v3/logs/<process>.log"
+format = "텍스트 로그(tracing appender), 50MB 회전"
+writer = "각 프로세스(tracing appender)"
+readers = ["사람", "surface(파일 끝만)"]
+class = "EPHEMERAL"
+active_ttl = { generations = 5 } # 50MB × 5세대
+cap = { bytes = "350MB", zone = "Z6" }
+zone = "Z6"
+on_expiry = "회전분 zstd 압축 → 7일 경과 삭제. 같은 예외 시그니처는 N분(unverified initial)에 전체 trace 1회 + 카운터"
+on_cap = "가장 오래된 세대 삭제"
+tests = []
+
+[[store]]
+id = "n"
+name = "LLM outbox"
+path = "data/exchange_v3/semantic/outbox/"
+format = "월 JSONL"
+writer = "crypto_semantic"
+readers = ["runtime(재검증)"]
+class = "SOR_PERMANENT"
+active_ttl = { lifecycle = "당월" }
+cap = { zone = "Z5" }
+zone = "Z5"
+# §3-5 SOR_PERMANENT: the original stays until the COLD copy hash matches as well.
+on_expiry = "월 경과 봉인 → Parquet+ZSTD 보관 → 보관 사본 해시 일치 → COLD 사본 해시 일치 전까지 원본 유지(COLD 지정 전 = read-only 원본 유지) → COLD 해시 일치 뒤 원본 삭제"
+on_cap = "경보"
+tests = ["T25"]
+
+[[store]]
+id = "o"
+name = "LLM inbox"
+path = "data/exchange_v3/semantic/inbox/"
+format = "LLM 분류 입력(ARCH 형식 미기재)"
+writer = "runtime"
+readers = ["crypto_semantic"]
+class = "EPHEMERAL"
+active_ttl = { lifecycle = "처리 완료까지" }
+# ARCH "수 MB", no zone (outside B_v3): 64MB hard cap — unverified initial
+cap = { bytes = "64MB" }
+on_expiry = "처리 뒤 삭제"
+on_cap = "— (64MB 초과 = over_cap 경보)"
+tests = []
+
+[[store]]
+id = "p"
+name = "재생 run"
+path = "data/replay_v3/runs/<runkey16>/{run_manifest.json, ledger.sqlite3, chain.jsonl, out/*.parquet}"
+format = "run 디렉터리(run_manifest.json · ledger.sqlite3 · chain.jsonl · out/*.parquet)"
+writer = "crypto-runtime replay(run마다 lease·heartbeat)"
+readers = ["crypto_research"]
+class = "DERIVED_REBUILDABLE"
+active_ttl = "lru"
+cap = { zone = "Z9" }
+zone = "Z9"
+on_expiry = "실패·중단 run(lease 만료) = run_manifest·chain·오류 요약만 남기고 자동 회수. 정상 run = golden·보고서 인용 run 제외 LRU"
+on_cap = "신규 replay 시작 거부 + gc 계획 산출(apply는 대표님 승인)"
+tests = []
+
+[[store]]
+id = "q"
+name = "연구 study · artifact"
+path = "data/research_v3/studies/<name>/ · data/research_v3/artifacts/<id>/"
+format = "study 디렉터리 · model artifact 디렉터리"
+writer = "Python"
+readers = ["Python", "Rust artifact 로더"]
+class = "SOR_PERMANENT"
+arch_override = "ARCH 클래스 칸 'study = DERIVED · artifact = SOR': 스키마 v1은 행당 클래스 1개라 원본을 지우지 않는 SOR_PERMANENT(artifact)를 택함. study 정리는 gc 계획"
+active_ttl = { lifecycle = "study 수명" }
+cap = { zone = "Z10" }
+zone = "Z10"
+on_expiry = "study 종료 → 요약은 pipeline/results/session_*, 원본은 gc 계획. artifact 영구(수 MB)"
+on_cap = "초과 쓰기 거부(study당 5GB)"
+tests = []
+
+[[store]]
+id = "r"
+name = "DuckDB 카탈로그"
+path = "data/lake/_catalog.duckdb"
+format = "DuckDB(VIEW만)"
+writer = "crypto_etl catalog rebuild(temp + rename)"
+readers = ["연구(read_only=True)"]
+class = "DERIVED_REBUILDABLE"
+active_ttl = { generations = 1 } # 최신 1개
+cap = { bytes = "50MB", zone = "Z1" }
+zone = "Z1"
+on_expiry = "매니페스트 세대가 바뀌면 재생성"
+on_cap = "—"
+tests = ["T124"]
+
+[[store]]
+id = "s"
+name = "보관 계층(로컬)"
+path = "data/archive/<class>/<store>/year=<yyyy>/month=<mm>/part-<gen>.parquet · data/archive/_manifest/<store>.json · data/archive/retention_log.jsonl"
+format = "Parquet + ZSTD 고압축 + _manifest/<store>.json + retention_log.jsonl(RetentionApplied 체인)"
+writer = "crypto-store(crypto-runtime archive seal)"
+readers = ["감사", "재생", "연구(RO)"]
+class = "SOR_PERMANENT"
+arch_override = "ARCH 클래스 칸 '원 클래스 유지': 사본마다 원 행 클래스(<CLASS> 디렉터리)를 유지하고, 행 클래스는 원본을 지우지 않는 SOR_PERMANENT"
+active_ttl = { lifecycle = "COLD 복제 전까지 로컬" }
+# ARCH cap = "원 구역에 합산": maintain --plan adds the bytes under data/archive/<CLASS>/<row id>/
+# to that origin row's zone, so this row has no zone of its own (a zone here would count the
+# copies twice). bytes = safety ceiling of the whole local archive tier = Z4 3GB + Z5 3GB, the
+# zones that include archive shares (§3-7) — unverified initial.
+cap = { bytes = "6GB" }
+on_expiry = "COLD 지정 뒤 COLD 복제·해시 일치 → SOR 원본 제거 허가"
+on_cap = "원 구역 규칙"
+tests = ["T122"]
+
+[[store]]
+id = "t"
+name = "ballast"
+path = "data/runtime_v3/.reserve"
+format = "예약 파일"
+writer = "runtime(부팅 시 생성)"
+# ARCH reader = "—"; consumer = runtime releasing it at W5 (same row, "상한 도달 시" column).
+readers = ["runtime(W5 해제)"]
+class = "BUILD_ARTIFACT"
+arch_override = "ARCH 클래스 칸 '—': 보관·정리 대상이 아닌 예약 파일(부팅 시 runtime이 생성, W5에서 runtime이 해제)이라 원본 제거 규칙이 가장 엄격한 보관 불가 클래스 BUILD_ARTIFACT"
+active_ttl = { lifecycle = "상주" }
+cap = { bytes = "2GB", zone = "Z8" }
+zone = "Z8"
+on_expiry = "—"
+on_cap = "W5에서 해제"
+tests = ["T120"]
+
+[[store]]
+id = "u"
+name = "Rust 빌드 산출"
+path = "rust/target"
+format = "cargo 빌드 산출"
+writer = "cargo"
+# ARCH reader = "—"; consumer = cargo incremental builds (same row, writer column).
+readers = ["cargo(증분 빌드)"]
+class = "BUILD_ARTIFACT"
+active_ttl = { lifecycle = "— (상한 관측, 정리는 cargo clean 별도 호출)" }
+cap = { bytes = "8GB", zone = "Z11" }
+zone = "Z11"
+on_expiry = "—"
+on_cap = "cargo clean 별도 호출"
+tests = []
+
+[[store]]
+id = "v"
+name = "도구체인 캐시"
+path = "python/.venv · <uv cache> · ui/desk/node_modules · <pnpm store>"
+format = "도구체인 캐시(uv 캐시·pnpm store 위치는 도구가 정함)"
+writer = "uv · pnpm"
+# ARCH reader = "—"; consumers = uv / pnpm (same row, writer column).
+readers = ["uv", "pnpm"]
+class = "BUILD_ARTIFACT"
+active_ttl = { lifecycle = "— (상한 관측, 정리는 uv cache prune·pnpm store prune 별도 호출)" }
+cap = { bytes = "3GB", zone = "Z12" } # Node 몫 ≤ 1GB — unverified initial
+zone = "Z12"
+on_expiry = "uv cache prune·pnpm store prune 별도 호출"
+on_cap = "경보"
+tests = []
+
+[[store]]
+id = "w"
+name = "pytest basetemp(저장소 밖)"
+path = "C:/pt/<고정 이름>"
+format = "pytest 임시 디렉터리(고정 이름 재사용, ARCH §10-7)"
+writer = "pytest"
+# ARCH reader = "—"; consumer = the next pytest run reusing the fixed name (same row, expiry column).
+readers = ["pytest(다음 실행)"]
+class = "BUILD_ARTIFACT"
+active_ttl = { generations = 1 } # 직전 실행 1회분
+# ARCH "B_v3 밖, 5GB 경보": outside B_v3, the 5GB figure as a hard cap — unverified initial
+cap = { bytes = "5GB" }
+on_expiry = "같은 이름 재사용 → pytest가 실행 시작에 삭제"
+on_cap = "세션 종료 시 정리"
+tests = []

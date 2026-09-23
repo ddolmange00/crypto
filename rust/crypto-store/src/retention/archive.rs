@@ -1,0 +1,577 @@
+//! Archive steps ②~⑥ of the automatic compression pipeline (ARCHITECTURE.md §3-6).
+//! [`super::job::execute_archive_job`] composes them in this order under the single-writer lock;
+//! the steps that write are crate-private, so no public path writes without that lock:
+//!
+//! 1. [`compute_seal`] — source files (Arrow IPC streams `.arrows` in sort-key order, §3-9 LG3:
+//!    Python writes staging IPC only), each ending with its end-of-stream marker exactly at the
+//!    end of the file → per-file bytes/sha256, row count, logical hash, `input_gen`.
+//! 2. [`build_job_entry`] + StorageBudget preflight + `update_manifest_job` — write-ahead
+//!    reservation (`staged`) of `part_gen` and `dst_path` in the manifest.
+//! 3. `create_staged_copy` — Parquet + ZSTD(level 9) in `archive_root/_staging/<job_id>/`,
+//!    file key-value metadata (schema_version, logical_hash, retention_class, policy_id,
+//!    row_count, sources, job_id, row_encoding), sha256 hashed while writing. Crypto-store is the
+//!    only Parquet writer.
+//! 4. `apply_promotion` — atomic rename to `archive_root/<CLASS>/<store>/<partition>/part-<gen>.parquet`.
+//! 5. [`validate_archive_copy`] — re-read the copy: rows, logical hash (values and schema) and file
+//!    sha256 equal to the seal and to the hash taken while writing.
+//! 6. `execute_source_removal` — unlink the requested sources only, after the 3-way match, the
+//!    reader grace and a class that allows it ([`SourceRemovalRule`]).
+//!
+//! Deletion is confined to `archive_root` (own staging directories, the manifest temp file) plus
+//! the request's own source files in step 6.
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use arrow::datatypes::SchemaRef;
+use arrow::ipc::reader::StreamReader;
+use crypto_domain::canonical::{
+    ARCHIVE_ROW_ENCODING_VERSION, encode_canonical, encode_hex, tagged_hash,
+};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::basic::{Compression, ZstdLevel};
+use parquet::file::metadata::KeyValue;
+use parquet::file::properties::WriterProperties;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::durable::{
+    HashingReader, HashingWriter, compute_file_sha256, create_dir_all, remove_dir_inside,
+    sync_parent_dir, write_file_atomic,
+};
+use super::error::RetentionError;
+use super::manifest::{ArchiveJobEntry, ArchiveManifest, JobState, SourceRecord};
+use super::policy::{Preflight, RetentionClass, SourceRemovalRule};
+use super::rows::LogicalHasher;
+
+/// Archive-tier ZSTD level (ARCHITECTURE.md §3-6 ③). // unverified initial
+pub const ARCHIVE_ZSTD_LEVEL: i32 = 9;
+pub const JOB_ID_TAG: &str = "crypto.v3.archive.job.v1";
+pub const INPUT_GEN_TAG: &str = "crypto.v3.archive.input_gen.v1";
+pub const STAGING_DIR: &str = "_staging";
+const JOB_KIND_ARCHIVE: &str = "archive";
+pub(crate) const STAGING_MARKER: &str = ".archive_job.json";
+const STAGED_FILE: &str = "part.parquet";
+
+/// One archive job request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveRequest {
+    /// Absolute archive root (`data/archive` in production).
+    pub archive_root: PathBuf,
+    /// Store name, `[A-Za-z0-9_-]+` (`source_availability`, `tape` …).
+    pub store: String,
+    /// Relative `/`-separated partition, segments `[A-Za-z0-9_=.-]+` (`year=2026/month=09`).
+    pub partition: String,
+    pub class: RetentionClass,
+    /// Policy row identifier recorded in manifest, Parquet metadata and `RetentionApplied`.
+    pub policy_id: String,
+    pub schema_version: String,
+    /// Absolute paths of Arrow IPC stream files. Contract: the caller lists them in sort-key
+    /// order; the partition content is their concatenation in exactly this order (the store
+    /// never reorders them, and the order is part of the logical hash). A path listed twice is
+    /// rejected.
+    pub sources: Vec<PathBuf>,
+    /// Reader-protection grace between verification and source removal, > 0
+    /// ([`super::removal::DEFAULT_SOURCE_REMOVAL_GRACE_MS`] in production).
+    pub source_removal_grace_ms: i64,
+    /// StorageBudget preflight values of the storage policy (`[preflight]`).
+    pub preflight: Preflight,
+}
+
+/// Output of step 1.
+#[derive(Debug, Clone)]
+pub struct SealRecord {
+    pub sources: Vec<SourceRecord>,
+    pub schema: SchemaRef,
+    pub row_count: u64,
+    pub logical_hash: String,
+    /// Hex `tagged_hash(INPUT_GEN_TAG, sha256(source_1) ‖ … ‖ sha256(source_n))` (raw digests).
+    pub input_gen: String,
+}
+
+/// Output of step 3.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedCopy {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// What a verified copy must reproduce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyExpectation {
+    pub row_count: u64,
+    pub logical_hash: String,
+    pub sha256: String,
+}
+
+/// Result of step 5. `read_error` is set when the copy could not be read at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifyReport {
+    pub rows_equal: bool,
+    pub logical_hash_equal: bool,
+    pub sha256_equal: bool,
+    pub read_error: Option<String>,
+}
+
+impl VerifyReport {
+    pub fn is_match(&self) -> bool {
+        self.rows_equal && self.logical_hash_equal && self.sha256_equal
+    }
+}
+
+/// Structural checks of a request: names cannot escape the archive root, sources are absolute
+/// UTF-8 paths without duplicates (order is kept as given), the class is archivable, the reader
+/// grace is positive.
+pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), RetentionError> {
+    let invalid = |reason: String| Err(RetentionError::InvalidRequest(reason));
+    if !request.archive_root.is_absolute() {
+        return invalid(format!(
+            "archive root {} is not absolute",
+            request.archive_root.display()
+        ));
+    }
+    if !is_name(&request.store, false) {
+        return invalid(format!("store {:?} is not [A-Za-z0-9_-]+", request.store));
+    }
+    if !request
+        .partition
+        .split('/')
+        .all(|segment| is_name(segment, true))
+    {
+        return invalid(format!(
+            "partition {:?} has an invalid segment",
+            request.partition
+        ));
+    }
+    if request.policy_id.trim().is_empty() || request.schema_version.trim().is_empty() {
+        return invalid("policy_id and schema_version are required".to_string());
+    }
+    if request.class.source_removal_rule() == SourceRemovalRule::NotArchivable {
+        return invalid(format!(
+            "{} is not an archive target",
+            request.class.as_str()
+        ));
+    }
+    if request.source_removal_grace_ms <= 0 {
+        return invalid(format!(
+            "source_removal_grace_ms {} must be positive",
+            request.source_removal_grace_ms
+        ));
+    }
+    if request.sources.is_empty() {
+        return invalid("no source files".to_string());
+    }
+    for (index, source) in request.sources.iter().enumerate() {
+        let text = path_text(source)?;
+        if !source.is_absolute() {
+            return invalid(format!("source {text} is not absolute"));
+        }
+        // Path equality compares components, so `C:\x\a` and `C:/x/a` are the same source.
+        if request.sources[..index]
+            .iter()
+            .any(|earlier| earlier == source)
+        {
+            return invalid(format!("source {text} is listed twice"));
+        }
+    }
+    Ok(())
+}
+
+fn is_name(text: &str, allow_partition_chars: bool) -> bool {
+    !text.is_empty()
+        && text != "."
+        && text != ".."
+        && text.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == '_'
+                || c == '-'
+                || (allow_partition_chars && (c == '=' || c == '.'))
+        })
+}
+
+pub(crate) fn path_text(path: &Path) -> Result<String, RetentionError> {
+    path.to_str().map(str::to_string).ok_or_else(|| {
+        RetentionError::InvalidRequest(format!("path {} is not UTF-8", path.display()))
+    })
+}
+
+/// Step 1: one read pass per source (Arrow IPC stream) → sha256, bytes, rows, logical hash.
+/// Every source must carry exactly the first source's schema, and the stream must end with its
+/// end-of-stream marker (`0xFFFFFFFF 0x00000000`, or the legacy `0x00000000`) exactly at the end
+/// of the file. Bytes after the marker (a second stream appended to the same file, a stray tail)
+/// are [`RetentionError::TrailingBytesAfterStream`]; a stream that runs into the end of the file
+/// instead — cut before the marker, or followed by 1~3 stray bytes, which arrow-ipc reads as a
+/// clean end — is [`RetentionError::MissingEndOfStream`]. Neither is ever silently hashed.
+pub fn compute_seal(sources: &[PathBuf]) -> Result<SealRecord, RetentionError> {
+    let mut records = Vec::with_capacity(sources.len());
+    let mut schema: Option<SchemaRef> = None;
+    let mut hasher: Option<LogicalHasher> = None;
+    let mut digests = Vec::with_capacity(sources.len() * 32);
+    for source in sources {
+        let file = File::open(source).map_err(RetentionError::io(source))?;
+        let input = EndOfFileProbe::new(HashingReader::new(BufReader::new(file)));
+        let mut reader = StreamReader::try_new(input, None)?;
+        let source_schema = reader.schema();
+        match &schema {
+            Some(first) if *first != source_schema => {
+                return Err(RetentionError::SchemaMismatch {
+                    path: source.clone(),
+                });
+            }
+            Some(_) => {}
+            None => {
+                hasher = Some(LogicalHasher::try_new(&source_schema)?);
+                schema = Some(source_schema);
+            }
+        }
+        let Some(rows) = hasher.as_mut() else {
+            return Err(RetentionError::InvalidRequest("no schema".to_string()));
+        };
+        for batch in reader.by_ref() {
+            rows.update_batch(&batch?)?;
+        }
+        let input = reader.get_mut();
+        let stream_bytes = input.inner.bytes_read();
+        let ended_at_end_of_file = input.reached_end_of_file;
+        let (digest, bytes) = input.inner.finish().map_err(RetentionError::io(source))?;
+        if bytes != stream_bytes {
+            return Err(RetentionError::TrailingBytesAfterStream {
+                path: source.clone(),
+                stream_bytes,
+                file_bytes: bytes,
+            });
+        }
+        if ended_at_end_of_file {
+            return Err(RetentionError::MissingEndOfStream {
+                path: source.clone(),
+            });
+        }
+        digests.extend_from_slice(&digest);
+        records.push(SourceRecord {
+            path: path_text(source)?,
+            bytes: to_i64(bytes)?,
+            sha256: encode_hex(&digest),
+        });
+    }
+    let (Some(schema), Some(rows)) = (schema, hasher) else {
+        return Err(RetentionError::InvalidRequest(
+            "no source files".to_string(),
+        ));
+    };
+    let (row_count, logical_hash) = rows.finalize();
+    Ok(SealRecord {
+        sources: records,
+        schema,
+        row_count,
+        logical_hash,
+        input_gen: encode_hex(&tagged_hash(INPUT_GEN_TAG, &digests)),
+    })
+}
+
+/// Read adapter between the Arrow IPC stream reader and the hashed source file: records whether
+/// the stream reader ran into the end of the file. arrow-ipc stops right after an end-of-stream
+/// marker without another read, but also accepts end of file where it expects the next message
+/// length as a clean end; only that second case reaches the end of this adapter's input.
+struct EndOfFileProbe<R> {
+    inner: R,
+    reached_end_of_file: bool,
+}
+
+impl<R> EndOfFileProbe<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            reached_end_of_file: false,
+        }
+    }
+}
+
+impl<R: Read> Read for EndOfFileProbe<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        if read == 0 && !buf.is_empty() {
+            self.reached_end_of_file = true;
+        }
+        Ok(read)
+    }
+}
+
+/// `job_id` = first 32 hex of `tagged_hash(JOB_ID_TAG, canonical {input_gen, kind, partition, store})`.
+pub fn compute_job_id(
+    store: &str,
+    partition: &str,
+    input_gen: &str,
+) -> Result<String, RetentionError> {
+    let identity = json!({
+        "kind": JOB_KIND_ARCHIVE,
+        "store": store,
+        "partition": partition,
+        "input_gen": input_gen,
+    });
+    let hash = encode_hex(&tagged_hash(JOB_ID_TAG, &encode_canonical(&identity)?));
+    Ok(hash[..32].to_string())
+}
+
+/// Step 2 (plan): the `staged` entry of this job. A `staged`/`failed` entry keeps its reserved
+/// `part_gen`/`dst_path` (retry); a new job takes the next store-wide `part_gen` and must not
+/// find a file at its destination (a lost manifest is an error, never an overwrite). A source
+/// already archived by another published job of the same partition is
+/// [`RetentionError::PartitionOverlap`] (the same rows would be published twice).
+pub fn build_job_entry(
+    request: &ArchiveRequest,
+    manifest: &ArchiveManifest,
+    seal: &SealRecord,
+    job_id: &str,
+    now_ms: i64,
+) -> Result<ArchiveJobEntry, RetentionError> {
+    validate_no_partition_overlap(manifest, request, job_id, &seal.sources)?;
+    let (part_gen, dst_path) = match manifest.find_job(job_id) {
+        Some(existing) => {
+            validate_same_job(existing, request, &seal.sources)?;
+            if existing.state.is_published() {
+                return Err(RetentionError::InvalidRequest(format!(
+                    "job {job_id} is already {:?}",
+                    existing.state
+                )));
+            }
+            (existing.part_gen, existing.dst_path.clone())
+        }
+        None => {
+            let part_gen = manifest.next_part_gen();
+            let dst_path = format!(
+                "{}/{}/{}/part-{part_gen}.parquet",
+                request.class.as_str(),
+                request.store,
+                request.partition
+            );
+            let dst = resolve_archive_path(&request.archive_root, &dst_path);
+            if dst.try_exists().map_err(RetentionError::io(&dst))? {
+                return Err(RetentionError::UnreservedDestination { path: dst });
+            }
+            (part_gen, dst_path)
+        }
+    };
+    Ok(ArchiveJobEntry {
+        job_id: job_id.to_string(),
+        part_gen,
+        state: JobState::Staged,
+        partition: request.partition.clone(),
+        class: request.class,
+        policy_id: request.policy_id.clone(),
+        schema_version: request.schema_version.clone(),
+        sources: seal.sources.clone(),
+        input_gen: seal.input_gen.clone(),
+        row_count: to_i64(seal.row_count)?,
+        logical_hash: seal.logical_hash.clone(),
+        dst_path,
+        dst_bytes: None,
+        dst_sha256: None,
+        staged_at_ms: now_ms,
+        verified_at_ms: None,
+        source_removed_at_ms: None,
+        verify: None,
+        failure: None,
+    })
+}
+
+fn validate_no_partition_overlap(
+    manifest: &ArchiveManifest,
+    request: &ArchiveRequest,
+    job_id: &str,
+    sources: &[SourceRecord],
+) -> Result<(), RetentionError> {
+    let published = manifest.jobs.iter().filter(|job| {
+        job.job_id != job_id && job.partition == request.partition && job.state.is_published()
+    });
+    for job in published {
+        let overlap = sources.iter().find(|source| {
+            job.sources
+                .iter()
+                .any(|archived| Path::new(&archived.path) == Path::new(&source.path))
+        });
+        if let Some(source) = overlap {
+            return Err(RetentionError::PartitionOverlap {
+                partition: request.partition.clone(),
+                job_id: job.job_id.clone(),
+                path: PathBuf::from(&source.path),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A located job must describe the same sources and class as the request: removal only ever
+/// touches the request's files, and a class change is an operator decision.
+pub(crate) fn validate_same_job(
+    entry: &ArchiveJobEntry,
+    request: &ArchiveRequest,
+    sources: &[SourceRecord],
+) -> Result<(), RetentionError> {
+    let same_paths = entry.sources.len() == sources.len()
+        && entry
+            .sources
+            .iter()
+            .zip(sources)
+            .all(|(a, b)| a.path == b.path);
+    if !same_paths || entry.class != request.class || entry.partition != request.partition {
+        return Err(RetentionError::InvalidRequest(format!(
+            "job {} was recorded for other sources/class/partition ({} {})",
+            entry.job_id,
+            entry.class.as_str(),
+            entry.partition
+        )));
+    }
+    Ok(())
+}
+
+/// Step 3: writes the Parquet copy into `archive_root/_staging/<job_id>/part.parquet`
+/// (leftovers of an earlier attempt of the same job are removed first) and fsyncs it. The
+/// returned sha256/bytes are hashed from the bytes as they are written, so step 5's re-read of
+/// the promoted file is compared against an independent record, not against itself.
+pub(crate) fn create_staged_copy(
+    request: &ArchiveRequest,
+    entry: &ArchiveJobEntry,
+    seal: &SealRecord,
+) -> Result<StagedCopy, RetentionError> {
+    let root = request.archive_root.as_path();
+    let staging = staging_dir(root, &entry.job_id);
+    remove_dir_inside(root, &staging)?;
+    create_dir_all(&staging)?;
+    let marker = json!({"job_id": entry.job_id, "created_at_ms": entry.staged_at_ms});
+    write_file_atomic(&staging.join(STAGING_MARKER), &encode_canonical(&marker)?)?;
+
+    let path = staging.join(STAGED_FILE);
+    let file = File::create(&path).map_err(RetentionError::io(&path))?;
+    let mut writer = ArrowWriter::try_new(
+        BufWriter::new(HashingWriter::new(file)),
+        Arc::clone(&seal.schema),
+        Some(build_writer_properties(entry)?),
+    )?;
+    for source in &entry.sources {
+        let source_path = PathBuf::from(&source.path);
+        let file = File::open(&source_path).map_err(RetentionError::io(&source_path))?;
+        let reader = StreamReader::try_new(BufReader::new(file), None)?;
+        if reader.schema() != seal.schema {
+            return Err(RetentionError::SchemaMismatch { path: source_path });
+        }
+        for batch in reader {
+            writer.write(&batch?)?;
+        }
+    }
+    let (file, digest, bytes) = writer
+        .into_inner()?
+        .into_inner()
+        .map_err(|e| RetentionError::io(&path)(e.into_error()))?
+        .finish();
+    file.sync_all().map_err(RetentionError::io(&path))?;
+    drop(file);
+    Ok(StagedCopy {
+        path,
+        bytes,
+        sha256: encode_hex(&digest),
+    })
+}
+
+fn build_writer_properties(entry: &ArchiveJobEntry) -> Result<WriterProperties, RetentionError> {
+    let sources: Vec<&str> = entry.sources.iter().map(|s| s.path.as_str()).collect();
+    let sources_json = String::from_utf8(encode_canonical(&json!(sources))?)
+        .map_err(|e| RetentionError::InvalidRequest(e.to_string()))?;
+    let metadata = [
+        ("schema_version", entry.schema_version.clone()),
+        ("logical_hash", entry.logical_hash.clone()),
+        ("retention_class", entry.class.as_str().to_string()),
+        ("policy_id", entry.policy_id.clone()),
+        ("row_count", entry.row_count.to_string()),
+        ("sources", sources_json),
+        ("job_id", entry.job_id.clone()),
+        ("row_encoding", ARCHIVE_ROW_ENCODING_VERSION.to_string()),
+    ]
+    .into_iter()
+    .map(|(key, value)| KeyValue::new(key.to_string(), value))
+    .collect();
+    Ok(WriterProperties::builder()
+        .set_compression(Compression::ZSTD(ZstdLevel::try_new(ARCHIVE_ZSTD_LEVEL)?))
+        .set_key_value_metadata(Some(metadata))
+        .build())
+}
+
+/// Step 4: atomic rename of the staged copy onto the reserved destination (replacing a copy
+/// left by an interrupted attempt of the same job), then removal of the job's staging directory.
+pub(crate) fn apply_promotion(
+    archive_root: &Path,
+    entry: &ArchiveJobEntry,
+    staged: &StagedCopy,
+) -> Result<PathBuf, RetentionError> {
+    let staging = staging_dir(archive_root, &entry.job_id);
+    if !staged.path.starts_with(&staging) {
+        return Err(RetentionError::InvalidRequest(format!(
+            "staged copy {} is not in {}",
+            staged.path.display(),
+            staging.display()
+        )));
+    }
+    let dst = resolve_archive_path(archive_root, &entry.dst_path);
+    if let Some(parent) = dst.parent() {
+        create_dir_all(parent)?;
+    }
+    std::fs::rename(&staged.path, &dst).map_err(RetentionError::io(&dst))?;
+    sync_parent_dir(&dst)?;
+    remove_dir_inside(archive_root, &staging)?;
+    Ok(dst)
+}
+
+/// Step 5: re-reads the copy. Unreadable = mismatch with `read_error`, never a pass.
+pub fn validate_archive_copy(path: &Path, expected: &CopyExpectation) -> VerifyReport {
+    let mut report = VerifyReport {
+        rows_equal: false,
+        logical_hash_equal: false,
+        sha256_equal: false,
+        read_error: None,
+    };
+    match compute_file_sha256(path) {
+        Ok((sha256, _)) => report.sha256_equal = sha256 == expected.sha256,
+        Err(e) => report.read_error = Some(e.to_string()),
+    }
+    match compute_parquet_logical_hash(path) {
+        Ok((rows, hash)) => {
+            report.rows_equal = rows == expected.row_count;
+            report.logical_hash_equal = hash == expected.logical_hash;
+        }
+        Err(e) => {
+            report.read_error.get_or_insert(e.to_string());
+        }
+    }
+    report
+}
+
+fn compute_parquet_logical_hash(path: &Path) -> Result<(u64, String), RetentionError> {
+    let file = File::open(path).map_err(RetentionError::io(path))?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let mut hasher = LogicalHasher::try_new(builder.schema())?;
+    for batch in builder.build()? {
+        hasher.update_batch(&batch?)?;
+    }
+    Ok(hasher.finalize())
+}
+
+pub fn staging_dir(archive_root: &Path, job_id: &str) -> PathBuf {
+    archive_root.join(STAGING_DIR).join(job_id)
+}
+
+/// `archive_root` joined with a `/`-separated relative path.
+pub fn resolve_archive_path(archive_root: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(archive_root.to_path_buf(), |path, segment| {
+            path.join(segment)
+        })
+}
+
+fn to_i64(value: u64) -> Result<i64, RetentionError> {
+    i64::try_from(value)
+        .map_err(|_| RetentionError::InvalidRequest(format!("{value} exceeds the i64 range")))
+}

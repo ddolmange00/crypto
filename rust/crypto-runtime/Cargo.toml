@@ -8,6 +8,8 @@ license.workspace = true
 description = "Single assembly point: live mode and replay mode share one kernel; dirty DAG, supervisor, decision hash (ARCHITECTURE.md §4·§5)."
 
 [dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
 crypto-domain = { path = "../crypto-domain" }
 crypto-data = { path = "../crypto-data" }
 crypto-map = { path = "../crypto-map" }
@@ -15,10 +17,25 @@ crypto-scenario = { path = "../crypto-scenario" }
 crypto-campaign = { path = "../crypto-campaign" }
 crypto-shadow = { path = "../crypto-shadow" }
 crypto-store = { path = "../crypto-store" }
-tokio = { version = "1.53.1", features = ["full"] }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-anyhow = "1.0.104"
-thiserror = "2.0.20"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+reqwest = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+arrow = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[features]
+default = []
+# Public market-data WS/REST ingest only (Binance USDⓈ-M public GET/WS allowlist). Never an order path.
+live = ["dep:tokio", "dep:reqwest", "dep:tokio-tungstenite"]
+
+[lints]
+workspace = true

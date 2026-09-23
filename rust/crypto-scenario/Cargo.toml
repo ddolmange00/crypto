@@ -10,7 +10,10 @@ description = "Scenario book: active levels, room gate, paired cards, revisions,
 [dependencies]
 crypto-domain = { path = "../crypto-domain" }
 crypto-map = { path = "../crypto-map" }
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-thiserror = "2.0.20"
-toml = "1.1.6"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+
+[lints]
+workspace = true

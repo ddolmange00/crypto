@@ -50,13 +50,13 @@
 
 | ID | 눈금 | 작업 | 선행 | 수용 | 상태 |
 |---|---|---|---|---|---|
-| D08 | 0 | v3.1 설계 동결: 정본 5종·plan·rust 골격 커밋, D-13~D-38 기록, finding 반영표 | — | C00-01~12 · S0·S1 accepted 0 | 🟡 동결 커밋 · 대표님 OK 대기 |
+| D08 | 0 | v3.1 설계 동결: 정본 5종·plan·rust 골격 커밋, D-13~D-38 기록, finding 반영표 | — | C00-01~12 · S0·S1 accepted 0 | 🟡 동결 커밋 · 대표님 OK 2026-09-24(OWN-E) · C00-09(D08-b)만 열림 |
 | D08-b | 0 | 생성기 v3: `--check` exit≠0 · 3배지·g/n · T100+·접미 ID 링크 | D08 | C00-09 | ⬜ 승인 대기 · 10% 완료 전 닫음 |
-| I20 | 10 | Arm A 기준선 봉인·영구 정지 확인(D-36)·kill inbox 배선 | D08 | C10-01~03 · C10-14 | 🟡 09-23 14:24:01 KST 정지 · 24h 확인 대기 |
-| I20-b | 10 | 저장 계약표(보존·GB 상한·writer·소비자·워터마크)·B_v3 76.5GB·디스크 게이트·W1~W5 | D08 | C10-04~06 | ⬜ |
-| I20-c | 10 | 도구체인: `python/` uv+lock · Rust 의존 재배치·lints·target 상한 · arch 테스트 3종 | D08 | C10-07~10 · C10-12 · T137 | ⬜ |
-| I20-d | 10 | 레거시 86GB 감축: 처분 매니페스트 → 승인 단계 실행(C:/pt·실패 run·VACUUM·무소비 저장소·Kraken zip·.git) | I20 I20-b I20-f | C10-15·16 | ⬜ |
-| I20-f | 10 | 자동 압축 보관: 봉인 → Parquet+ZSTD → 보관 계층 → 해시 검증 → 원본 제거 · `RetentionApplied` · 자동 트리거 | I20-b I20-c | C10-17·18 · T112c T113c | ⬜ |
+| I20 | 10 | Arm A 기준선 봉인·영구 정지 확인(D-36)·kill inbox 배선 | D08 | C10-01~03 · C10-14 | 🟡 09-23 14:24:01 KST 정지(봇 start 마커 0, 09-24 03:01 실측) · **C10-02 red**: 데스크 `crypto_desk.py`(PID 42684, orca 제어면 기동)의 부속 수집기 3개(hyperliquid·거시 발표·인물 게시물, 443·520·554행)가 `data/auto_trade_runtime`에 계속 씀 — 처리 방법 대표님 결정 대기 |
+| I20-b | 10 | 저장 계약표(보존·GB 상한·writer·소비자·워터마크)·B_v3 76.5GB·디스크 게이트·W1~W5 | D08 | C10-04~06 | 🟡 C10-05 green(`maintain --plan` clean, 09-24) · C10-04 1/3회(09-24 01:46 여유 204.56GiB) · C10-06 OWN-G 대기 |
+| I20-c | 10 | 도구체인: `python/` uv+lock · Rust 의존 재배치·lints·target 상한 · arch 테스트 3종 | D08 | C10-07~10 · C10-12 · T137 | 🟡 C10-07~10·12 green(09-24, `session_20260924_v3_10pct_slice1.md`) · 대표님 OK 대기 |
+| I20-d | 10 | 레거시 86GB 감축: 처분 매니페스트 → 승인 단계 실행(C:/pt·실패 run·VACUUM·무소비 저장소·Kraken zip·.git) | I20 I20-b I20-f | C10-15·16 | 🟡 C10-15 처분 목록(삭제 0, `session_20260924_legacy_reduction.md`) · C10-16 단계별 승인(OWN-I) 대기 |
+| I20-f | 10 | 자동 압축 보관: 봉인 → Parquet+ZSTD → 보관 계층 → 해시 검증 → 원본 제거 · `RetentionApplied` · 자동 트리거 | I20-b I20-c | C10-17·18 · T112c T113c | 🟡 C10-17 green(T112c·T113c, 09-24) · C10-18 자동 트리거·OS 예약(OWN-L) 미착수 |
 | I21-a | 10 | holdout 선잠금: BURNED B01~B08 · FINAL 잠금(D-35 a) · prev_sha256 체인 | D08 | C10-11 · T134 | ⬜ |
 | I21 | 20 | H1 레이크: Binance USDT-M 1m 정본 + Kraken FINAL 셀 · 매니페스트·coverage matrix | I21-a I20-c | C20-01~06 · T04 T05 | ⬜ |
 | I22 | 20 | crypto-domain 계약·수치·시간·봉·PIT + crypto-store lake reader·seal·StorageBudget·holdout 로더 거부 | D08 | C20-07~12 · T01 T02 T45 T105 | 🟡 workspace 골격 · 계약 0 |
@@ -80,7 +80,7 @@
 | R07-a | 90 | 사전 등록 격자 38개(결과 뒤 변경 금지) | I32 | C90-03 · T135 | ⬜ |
 | I33-p | 90 | 동결 사건·M1 검정력·forward 창 선언(대상 = H1 mask fingerprint) | I33 | C90-06 | ⬜ |
 | I34-b | 90 | 24/7 shadow 코어: 복구·supervisor·운영자 inbox·저장 정비 자동화·워터마크 | I33-p | C90-09~12 · T26 T39 T127 | ⬜ M0 PASS ∧ M1≠FAIL · 기동 승인 |
-| I35 | 100 | crypto-surface(Axum·WS 델타·dist 서빙) + `ui/desk`(Svelte 5·Vite·TS) + 텔레그램 | I34-b | C100-01~03 · T25 | ⬜ |
+| I35 | 100 | crypto-surface(Axum·WS 델타·dist 서빙) + `ui/desk`(Svelte 5·Vite·TS) + 텔레그램 | I34-b | C100-01~03 · T25 | ⬜ I35-a~d(스키마·surface·셸·상태 위젯)는 20% 완료 뒤 선행 착수, 이후 눈금마다 해당 화면 연결(대표님 2026-09-24 승인) · 수용 판정은 100% |
 | I36 | 100 | dual-run 진단(비게이트): 기준선 창 v3 재생 vs 봉인 Arm A 원장 | I32 I20 | C100-04·05 | ⬜ |
 | I37 | 100 | failure matrix·5일 soak·백업 복원·legacy zero·레거시 처분 | I35 I36 | C100-06~12 · T110 T122 | ⬜ |
 | R06 | 연구 | Tier A 레시피 추가 | I33 | T48 · 표준 사다리 | ⬜ |
@@ -94,12 +94,12 @@
 
 | ID | 항목 | 내용 |
 |---|---|---|
-| OWN-E | D08 설계 동결 OK | v3.1 정본·D-23~D-38 채택분(2026-09-23)·이 계획 |
-| OWN-G | COLD 보관 매체 | 외장 또는 NAS 1개 지정. G:는 같은 기기라 권장하지 않음. I20-d·I20-e·I20-f·I21이 기다림 |
+| OWN-E | D08 설계 동결 OK | **승인 2026-09-24**(대표님 "오케이 전부 승인") |
+| OWN-G | COLD 보관 매체 | 2026-09-24 전부 승인에 포함됐으나 **기기 지정이 없어 대기**. 외장 또는 NAS 1개 지정. G:는 같은 기기라 권장하지 않음. I20-d·I20-e·I20-f·I21이 기다림 |
 | OWN-H | D08-b 생성기 수정 | 이번 커밋은 문서만. 승인 전 화면은 §1 `완료` 행 식만 표시 |
 | OWN-I | 레거시 데이터 삭제·이동 | I20-d 단계 D2~D11 단계별 승인. 삭제 전 압축 보관·해시 대사 |
 | OWN-J | .git 정리 | `.git` `refs/codex/turn-diffs` 삭제+gc(Codex 세션 영향 확인 뒤). **C:/pt는 2026-09-23 대표님 지시로 완료**: 70GB → 425MB, 미커밋분·패치 보관 = `data/archive/pt_legacy_20260923/`(zip 12·MANIFEST). 남은 Codex 샌드박스 ACL 폴더 5개는 관리자 권한 필요 |
-| OWN-F | 설치·의존 변경 | `python/` uv·lock, Rust 의존 재배치(10%) · Node·pnpm(I35 착수 전) |
+| OWN-F | 설치·의존 변경 | **승인 2026-09-24**: `python/` uv·lock, Rust 의존 재배치·`cargo clean`(D10) · Node·pnpm(I35 선행 착수 때) |
 | OWN-L | 기동·예약 작업 | I20-f 일 1회 OS 예약(10%) · I34-a 기록기 24h(80%) · I34-b 24/7(90%) |
 | OWN-M | LAB prereg v2 | D-35 (a) 조건: LAB Phase-2 ERA-A를 2013-10-06~2017-12-31로 축소. I21-a가 기다림 |
 | OWN-B | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에 |

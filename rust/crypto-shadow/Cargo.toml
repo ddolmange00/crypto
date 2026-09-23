@@ -7,9 +7,12 @@ publish.workspace = true
 license.workspace = true
 description = "Shadow-only execution: limit policy, queue model, 3-arm fills, protection state machine. Never a private endpoint (AGENTS.md §1·§2)."
 
+# Deterministic fills only: no RNG crate (ARCHITECTURE.md §5-8 · §10-3).
 [dependencies]
 crypto-domain = { path = "../crypto-domain" }
 crypto-campaign = { path = "../crypto-campaign" }
-serde = { version = "1.0.229", features = ["derive"] }
-thiserror = "2.0.20"
-rand = "0.10.3"
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

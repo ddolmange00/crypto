@@ -10,5 +10,8 @@ description = "Capital/risk sizing, staged entry, campaign management grammar, p
 [dependencies]
 crypto-domain = { path = "../crypto-domain" }
 crypto-scenario = { path = "../crypto-scenario" }
-serde = { version = "1.0.229", features = ["derive"] }
-thiserror = "2.0.20"
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

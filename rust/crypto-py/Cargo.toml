@@ -11,10 +11,24 @@ description = "PyO3 bindings so research code can call the map/scenario/campaign
 name = "crypto_py"
 crate-type = ["cdylib", "rlib"]
 
+# Pure functions only; no crypto-runtime / crypto-store (ARCHITECTURE.md §1-1 · §1-4).
 [dependencies]
+arrow = { workspace = true }
 crypto-domain = { path = "../crypto-domain" }
+crypto-data = { path = "../crypto-data" }
 crypto-map = { path = "../crypto-map" }
 crypto-scenario = { path = "../crypto-scenario" }
 crypto-campaign = { path = "../crypto-campaign" }
-crypto-runtime = { path = "../crypto-runtime" }
-pyo3 = { version = "0.29.2", features = ["extension-module", "abi3-py312"] }
+pyo3 = { workspace = true }
+
+# Workspace lint table minus `unsafe_code` (PyO3 macros expand to unsafe code, ARCHITECTURE.md §10-7).
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+float_cmp = "deny"

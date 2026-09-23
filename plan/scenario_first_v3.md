@@ -73,7 +73,7 @@
 |---|---|
 | 들어가는 조건 | 0% 커밋 ∧ 대표님 OK(OWN-E) ∧ `./ctl bot status` 미가동 |
 | 포함 ID · check | I20(C10-01~03·14) · I20-b(C10-04~06) · I20-c(C10-07~10·12) · I20-d(C10-15·16) · I20-f(C10-17·18) · I21-a(C10-11) · 공통 C10-13(⑦ 회귀). n = 18 |
-| 수용 명령 → 기대 출력 | ① `./ctl bot status` → `미가동` ∧ `T_stop_final` 뒤 24h 동안 `logs/v3_runtime.log`의 `crypto_ctl start` 마커 0 ∧ `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B<br>② 봉인 매니페스트의 sha256·행수·PK 최소/최대 = 원본 읽기 전용 조회값<br>③ `crypto-runtime maintain --plan` → `unbounded=0 unowned=0 no_consumer=0`<br>④ `df` 48h 이상 간격 3회 → C: 여유 ≥ 115GB ∧ runway ≥ 30일 ∧ 연속 두 값 차 ≤ 20GB<br>⑤ I20-d 단계마다 `du -sb` 전후 값 + `crypto-runtime archive verify` → `rows_equal=true logical_hash_equal=true sha256_equal=true`<br>⑥ `cargo test -p crypto-store --test retention` → ✓ok<br>⑦ `uv run --project python python -c "import duckdb,pyarrow,polars,scipy;print('ok')"` → `ok`<br>⑧ `cargo clippy --all-targets -- -D warnings` → exit 0<br>⑨ `cargo test -p crypto-shadow --test no_private_capability` · `cargo test -p crypto-runtime --test arch_deps --test arch_kernel_purity` → ✓ok<br>⑩ `crypto_etl holdout verify` → `chain=ok final_locked>=1` |
+| 수용 명령 → 기대 출력 | ① `./ctl bot status` → `미가동` ∧ `T_stop_final` 뒤 24h 동안 `logs/v3_runtime.log`의 `crypto_ctl start` 마커 0 ∧ `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B<br>② 봉인 매니페스트의 sha256·행수·PK 최소/최대 = 원본 읽기 전용 조회값<br>③ `crypto-runtime maintain --plan` → `unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0`(뒤따르는 `overrides=<n> unattributed_bytes=<n>`은 정보 — 레거시 §3-9 바이트는 LG7까지 unattributed)<br>④ `df` 48h 이상 간격 3회 → C: 여유 ≥ 115GB ∧ runway ≥ 30일 ∧ 연속 두 값 차 ≤ 20GB<br>⑤ I20-d 단계마다 `du -sb` 전후 값 + `crypto-runtime archive verify` → `rows_equal=true logical_hash_equal=true sha256_equal=true`<br>⑥ `cargo test -p crypto-store --test retention` → ✓ok<br>⑦ `uv run --project python python -c "import duckdb,pyarrow,polars,scipy;print('ok')"` → `ok`<br>⑧ `cargo clippy --all-targets -- -D warnings` → exit 0<br>⑨ `cargo test -p crypto-shadow --test no_private_capability` · `cargo test -p crypto-runtime --test arch_deps --test arch_kernel_purity` → ✓ok<br>⑩ `crypto_etl holdout verify` → `chain=ok final_locked>=1` |
 | 반례 T | T112c(정비 멱등) · T113c(크래시 수렴) · T137(arch_deps) |
 | 대표님 확인(필수) | 봇 정지 유지 · COLD 매체(OWN-G) · 설치·의존(OWN-F) · 감축 단계별 삭제·이동(OWN-I·OWN-J) · OS 예약 작업(OWN-L) · LAB prereg v2(OWN-M) · kill 배선 S0 검수 |
 | 하지 않는 것 | 봇 기동·재기동 · Arm A 로스터·다이얼·정책 변경 · 거래 증거 행 수정·삭제(압축 보관만) · 해시 대사 전 원본 제거 · 보존표 밖 자동 삭제 · stockbot의 C:/pt 몫 · `.venv-win` 변경 · 레이크 적재(20%) |
@@ -282,7 +282,7 @@
 - **86GB 근본 원인(09-23 6그룹 조사, 반증 포함)**: 틱마다 '영구 증거'로 쌓으면서 크기 상한·보존 기한·정리 주체를 어느 저장 경로에도 두지 않은 설계. 루프 실패(09-20~23)로 증가율이 90~97% 줄었던 것은 보호 장치가 아니라 장애 증상이다.
 - **계약**: 저장 경로 한 행 = 경로 · 보존 클래스 · 활성 보존 기간 · GB 상한 · writer 1개 · 소비자(읽는 매매 판단 함수) · 보관 계층 · 워터마크 동작. 소비자가 0이면 저장하지 않는다. 한 칸이라도 비면 그 경로는 저장 금지(설계 미완).
 - 정본 = ARCHITECTURE §3 저장 계약표(S-04 a~k)와 커널 입력 레지스트리(S-05 R1~R11). 기계 판독본 = `config/v3/storage_policy.toml`. 둘이 다르면 `crypto-runtime maintain --plan`이 exit 1.
-- 계약에 개발 산출 경로도 넣는다: `C:/pt/crypto-*`(EPHEMERAL, TTL 1일, 상한 10GB) · `rust/target`(상한 8GB) · `logs/`(크기 회전 + zstd) · `data/replay_v3/runs`(LRU 20GB, golden·보고서 인용 run 제외) · `data/research_v3/studies`(5GB/개). 수치 `# unverified initial`.
+- 계약에 개발 산출 경로도 넣는다: `C:/pt/<고정 이름>`(ARCH §3-2 w행이 정본 = BUILD_ARTIFACT, 직전 실행 1회분, 5GB 경보 — 2026-09-24 이 줄의 옛 값 'EPHEMERAL·TTL 1일·10GB'를 정본에 맞춤) · `rust/target`(상한 8GB) · `logs/`(크기 회전 + zstd) · `data/replay_v3/runs`(LRU 20GB, golden·보고서 인용 run 제외) · `data/research_v3/studies`(5GB/개). 수치 `# unverified initial`.
 
 **예산 B_v3 (S-05, `# unverified initial`)**
 | 구역 | 상한 |
@@ -315,7 +315,7 @@
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|
 | C10-04 | 디스크 게이트 판정(48h 간격 `df` 3회) | 세션 결과 | 측정 3줄 |
-| C10-05 | 저장 계약표 동결(ARCH §3) + `config/v3/storage_policy.toml` + 레지스트리 R1~R11 | `ARCHITECTURE.md` §3, `config/v3/` | `maintain --plan` → `unbounded=0 unowned=0 no_consumer=0` |
+| C10-05 | 저장 계약표 동결(ARCH §3) + `config/v3/storage_policy.toml` + 레지스트리 R1~R11 | `ARCHITECTURE.md` §3, `config/v3/` | `maintain --plan` → `unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0` |
 | C10-06 | COLD 매체 결정(OWN-G) + 보관 계층 경로 확정(WARM `data/archive/` → COLD) | 세션 결과 | 대표님 결정 |
 
 ### I20-c · v3 도구체인 (10%)
@@ -349,7 +349,7 @@
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|
 | C10-15 | 처분 매니페스트: 경로·바이트·분류·소비자·처분·예상 절감·승인 칸(삭제 0 상태로 작성) | `pipeline/results/session_<d>_legacy_reduction.md` | 매니페스트 |
-| C10-16 | 승인 단계 실행: 단계마다 `du -sb` 전후, 압축 보관분은 `archive verify` 3중 일치, 결과 기록 | 같은 세션 결과 | `rows_equal=true` 등 |
+| C10-16 | 승인 단계 실행: 단계마다 `du -sb` 전후, 압축 보관분은 `archive verify` 3중 일치, 결과 기록. **SQLite 원본 삭제 근거는 `archive verify`만으로 부족하다**(검수 2026-09-24: verify는 Parquet = staging `.arrows`만 증명). SQLite → `.arrows` 내보내기에서 원본 행 수·정준 논리 해시(같은 `crypto.v3.archive.rows` 인코딩)를 따로 계산해 사본과 대사한 뒤에만 원본 파일 제거를 요청한다 | 같은 세션 결과 | `rows_equal=true` 등 |
 
 ### I20-f · 자동 압축 보관 (10%)
 - 대표님 지시(2026-09-23): "일정 기간 지난 것들은 자동 압축해서 보관되도록". 사람 수동 정리가 아니라 정비 함수가 자동으로 실행한다.
@@ -1131,7 +1131,7 @@
 | 단계 | 시점 | 내용 |
 |---|---|---|
 | M0 | 지금 ~ 90% | Python 데스크는 유지보수만 한다. 새 기능은 0이다. 자동기동 결함은 `b70d00fa`로 제거됐다 |
-| M1 | 100%(C100-01) | `crypto-surface` + `ui/desk` 셸·계약·상태 위젯. SCR-07·SCR-06을 먼저 붙인다(런타임 건강·저장 축만 있으면 됨) |
+| M1 | 20% 완료 뒤 착수(대표님 2026-09-24 승인) · 수용 100%(C100-01) | `crypto-surface` + `ui/desk` 셸·계약·상태 위젯. 이후 눈금마다 그 눈금의 read model 화면을 붙인다(30~40% 지도 → SCR-02 차트·사다리, 50% 카드북, 60~70% 자본·관리 → SCR-03). SCR-07·SCR-06을 먼저 붙인다(런타임 건강·저장 축만 있으면 됨) |
 | M2 | 100% | SCR-01~03을 붙인다(80%·90%에서 생긴 read model 사용) |
 | M3 | 100% | SCR-04 백테스트(읽기 전용), SCR-05 진행률(D08-b 생성기 파일) |
 | M4 | 100%(C100-03) | 텔레그램 알림·조회 이관(읽기 전용). kill은 `operator_command` |

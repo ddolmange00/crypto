@@ -10,5 +10,8 @@ description = "Level producers, zone contract, merge, level state machine, trend
 [dependencies]
 crypto-domain = { path = "../crypto-domain" }
 crypto-data = { path = "../crypto-data" }
-serde = { version = "1.0.229", features = ["derive"] }
-thiserror = "2.0.20"
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
