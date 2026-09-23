@@ -379,7 +379,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | LG3 | 소비자 0 대형 저장소(data/): source_availability 11.5~12.0 · capture_completeness 2.5~2.6 · liquidation_estimates 약 3.4 · calibration 0.54 · scan_dispositions 약 0.7(I36 증거라 이관만) · hyperliquid 약 0.5 · learning 0.2~0.3 · direction_feed 0.1 · replay_archive 나머지 1.2~1.4 | Python sqlite3 RO → staging Arrow IPC → `crypto-runtime archive seal`(Parquet+ZSTD, 논리 해시 대조) → 원본 제거 | **약 20.6~21.5GB** | 20%(crypto-store 보관 writer 뒤) |
 | LG4 | 재취득 가능 원천: Kraken zip 7.2(코어 추출 0.6~0.7GB 레이크 적재 뒤 zip → COLD) · `data/replay/datasets` 1.28(파일 261,141개 → 레이크 파티션 수백 개) | 레이크 적재(I21) → 매니페스트 → COLD 이동 | **약 7.2GB** + 파일 수 감축 | 20% + B7 |
 | LG5 | 개발 산출물(레포): `.git` 4.35(refs/codex/turn-diffs 삭제 + gc, 사용 중인 Codex 세션 영향 확인 선행) · `rust/target` ≥ 3.9(datafusion optional 2.5 + feature 통일 1.4, debuginfo 축소 30~50%는 가설) · 로그 0.32 · pipeline stderr 0.4 · research/lab 캐시 0.3~0.4 · 구 `.venv`·`.tmp` 0.4 | 의존 재배치(C10-08) · gc · 회전·압축 | **약 9.7GB** | 10% |
-| LG6 | `C:/pt`(저장소 밖) 크립토 몫 ≥ 55GB. **stockbot 몫 9GB는 다른 프로젝트라 손대지 않는다** | 진행 중 워커 0 확인 → 오래된 basetemp·미사용 worktree 정리 | **≥ 55GB** | 대표님 대상 지정 시 즉시 |
+| LG6 | `C:/pt`(저장소 밖) 크립토 몫 ≥ 55GB. **stockbot 몫 9GB는 다른 프로젝트라 손대지 않는다** | 진행 중 워커 0 확인 → 오래된 basetemp·미사용 worktree 정리 | **≥ 55GB** | 대표님 대상 지정 시 즉시 **→ 2026-09-23 완료(대표님 지시): 70GB → 425MB, 보관 `data/archive/pt_legacy_20260923/`** |
 | LG7 | Arm A 잔여(runtime 잔여 약 6.8GB 등) | 기준선 봉인본 → Parquet 보관 → `00_auto_trade` legacy 이동 → 원본 제거 | 잔여 전량(크기 미측정) | 100%(C100-10·11) |
 
 - **목표**: `data/` 레거시 86GB → LG1~LG3 뒤 약 8.5GB(추정) → LG7 뒤 Arm A 로컬 원본 0(보관 계층 Parquet만). 레포의 data/ 밖 약 17GB(LG4·LG5) · 저장소 밖 ≥ 55GB(LG6)는 별도.

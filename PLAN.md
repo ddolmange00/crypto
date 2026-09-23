@@ -98,7 +98,7 @@
 | OWN-G | COLD 보관 매체 | 외장 또는 NAS 1개 지정. G:는 같은 기기라 권장하지 않음. I20-d·I20-e·I20-f·I21이 기다림 |
 | OWN-H | D08-b 생성기 수정 | 이번 커밋은 문서만. 승인 전 화면은 §1 `완료` 행 식만 표시 |
 | OWN-I | 레거시 데이터 삭제·이동 | I20-d 단계 D2~D11 단계별 승인. 삭제 전 압축 보관·해시 대사 |
-| OWN-J | C:/pt·.git 정리 | 워커 0 확인 뒤 C:/pt 크립토 몫만(stockbot 몫 제외) · `.git` `refs/codex/turn-diffs` 삭제+gc(Codex 세션 영향 확인 뒤) |
+| OWN-J | .git 정리 | `.git` `refs/codex/turn-diffs` 삭제+gc(Codex 세션 영향 확인 뒤). **C:/pt는 2026-09-23 대표님 지시로 완료**: 70GB → 425MB, 미커밋분·패치 보관 = `data/archive/pt_legacy_20260923/`(zip 12·MANIFEST). 남은 Codex 샌드박스 ACL 폴더 5개는 관리자 권한 필요 |
 | OWN-F | 설치·의존 변경 | `python/` uv·lock, Rust 의존 재배치(10%) · Node·pnpm(I35 착수 전) |
 | OWN-L | 기동·예약 작업 | I20-f 일 1회 OS 예약(10%) · I34-a 기록기 24h(80%) · I34-b 24/7(90%) |
 | OWN-M | LAB prereg v2 | D-35 (a) 조건: LAB Phase-2 ERA-A를 2013-10-06~2017-12-31로 축소. I21-a가 기다림 |
