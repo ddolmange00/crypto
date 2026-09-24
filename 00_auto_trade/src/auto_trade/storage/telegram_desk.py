@@ -36,6 +36,7 @@ from urllib.request import Request
 from auto_trade.storage.kill import (
     OPERATOR_CLEARABLE_METRIC_PREFIXES,
     AuthorityVersionStore,
+    OperatorInboxWriteError,
     clear_manual,
     clear_metric_reason,
     snapshot_demands_flatten,
@@ -1130,6 +1131,13 @@ class TelegramCommandDesk:
             return "kill 스토어 없음 — 발동 불가"
         try:
             snap = trip_manual(self._authority, note)
+        except OperatorInboxWriteError as exc:
+            # ARCH §4-3 실패 행: the Arm A latch IS on — only the v3 inbox record failed.
+            return (
+                "⚠️ <b>수동 킬: Arm A 적용 · v3 inbox 기록 실패</b>\n"
+                f"<code>{_esc(exc)}</code>\n"
+                f"원인: {_esc(type(exc.__cause__).__name__)} · 재시도 또는 서버 확인"
+            )
         except Exception as exc:  # noqa: BLE001
             return f"수동 킬 발동 실패: {_esc(type(exc).__name__)}"
         return (
@@ -1157,7 +1165,14 @@ class TelegramCommandDesk:
         head = args[0].lower()
         if head in ("confirm", "yes", "수동", "manual"):
             try:
-                ok = clear_manual(self._authority)
+                ok = clear_manual(self._authority, note="telegram:/killclear")
+            except OperatorInboxWriteError as exc:
+                # ARCH §4-3 실패 행: the Arm A clear stands — v3 got no KILL_CLEAR row (stays killed).
+                return (
+                    "⚠️ <b>킬 해제: Arm A 반영 · v3 inbox KILL_CLEAR 기록 실패</b>\n"
+                    f"<code>{_esc(exc)}</code>\n"
+                    f"원인: {_esc(type(exc.__cause__).__name__)} · 재시도 또는 서버 확인"
+                )
             except Exception as exc:  # noqa: BLE001
                 return f"수동 킬 해제 실패: {_esc(type(exc).__name__)}"
             if ok:
@@ -1165,7 +1180,7 @@ class TelegramCommandDesk:
                     "✅ <b>수동 킬 해제</b> (killoff)\n"
                     "metric 축이 남아 있으면 entries는 계속 차단"
                 )
-            return "해제할 수동 킬 없음 (metric-only 이면 /killclear metric …)"
+            return "해제할 수동 킬 없음 · v3 inbox KILL_CLEAR는 기록됨 (metric-only 이면 /killclear metric …)"
         if head in ("metric", "m"):
             if len(args) < 2:
                 allowed = ", ".join(sorted(OPERATOR_CLEARABLE_METRIC_PREFIXES))

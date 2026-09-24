@@ -31,7 +31,7 @@
 
 ## 1. 진행률 — 체크포인트 10행
 
-**0% = 설계 동결(D08, 이번 커밋)** — 행이 아니라 시작점. 화면 진행률 = `완료` 행 수 ÷ 10. 행 `완료` = 그 눈금 check 전량 green ∧ ⑦ 전체 회귀 1회 ∧ lead 판정 ∧ 대표님 OK. 상태 = ⬜ 미착수 · 🟡 진행 · `완료`(✅ — 생성기 `build_cryptoplan.py:671`은 `완료` 한 단어만 세므로 칸에는 이 단어를 쓴다). 들어가는 조건·명령·기대 출력·반례 T·롤백 = plan §1.
+**0% = 설계 동결(D08, 이번 커밋)** — 행이 아니라 시작점. 화면 진행률 = `완료` 행 수 ÷ 10. 행 `완료` = 그 눈금 check 전량 green ∧ ⑦ 전체 회귀 1회 ∧ lead 판정 ∧ 대표님 OK. 상태 = ⬜ 미착수 · 🟡 진행 · `완료`(✅ — 생성기 `build_cryptoplan.py`는 `완료` 한 단어만 세므로 칸에는 이 단어를 쓴다. 세부 g/n은 %에 더하지 않고 '다음 눈금 g/n'으로 따로 표시). 들어가는 조건·명령·기대 출력·반례 T·롤백 = plan §1.
 
 | 눈금 | 이름 | 포함 ID | 수용 게이트 | 상태 |
 |---|---|---|---|---|
@@ -50,16 +50,16 @@
 
 | ID | 눈금 | 작업 | 선행 | 수용 | 상태 |
 |---|---|---|---|---|---|
-| D08 | 0 | v3.1 설계 동결: 정본 5종·plan·rust 골격 커밋, D-13~D-38 기록, finding 반영표 | — | C00-01~12 · S0·S1 accepted 0 | 🟡 동결 커밋 · 대표님 OK 2026-09-24(OWN-E) · C00-09(D08-b)만 열림 |
-| D08-b | 0 | 생성기 v3: `--check` exit≠0 · 3배지·g/n · T100+·접미 ID 링크 | D08 | C00-09 | ⬜ 승인 대기 · 10% 완료 전 닫음 |
-| I20 | 10 | Arm A 기준선 봉인·영구 정지 확인(D-36)·kill inbox 배선 | D08 | C10-01~03 · C10-14 | 🟡 09-23 14:24:01 KST 정지(봇 start 마커 0, 09-24 03:01 실측) · **C10-02 red**: 데스크 `crypto_desk.py`(PID 42684, orca 제어면 기동)의 부속 수집기 3개(hyperliquid·거시 발표·인물 게시물, 443·520·554행)가 `data/auto_trade_runtime`에 계속 씀 — 처리 방법 대표님 결정 대기 |
-| I20-b | 10 | 저장 계약표(보존·GB 상한·writer·소비자·워터마크)·B_v3 76.5GB·디스크 게이트·W1~W5 | D08 | C10-04~06 | 🟡 C10-05 green(`maintain --plan` clean, 09-24) · C10-04 1/3회(09-24 01:46 여유 204.56GiB) · C10-06 OWN-G 대기 |
+| D08 | 0 | v3.1 설계 동결: 정본 5종·plan·rust 골격 커밋, D-13~D-38 기록, finding 반영표 | — | C00-01~08·10~12 · S0·S1 accepted 0 | 완료 — 대표님 OK 2026-09-24(OWN-E) · `pipeline/results/session_20260923_v31_design_final.md` |
+| D08-b | 0 | 생성기 v3: `--check` exit≠0 · 3배지·g/n · T100+·접미 ID 링크 | D08 | C00-09 | 완료 — C00-09 green(`--check` → `parse_failures=0 evidence_missing=0 state_mismatch=0`, 2026-09-24) · `pipeline/results/session_20260924_v3_10pct_slice2.md` |
+| I20 | 10 | Arm A 기준선 봉인·영구 정지 확인(D-36)·kill inbox 배선 | D08 | C10-01~03 · C10-14 | 🟡 09-23 14:24:01 KST 정지(봇 start 마커 0) · C10-01 green(82 테이블 · 529,321 행 · 창에 못 든 행 0 · verify 82/82 · 원본 불변, `pipeline/results/session_20260924_arm_a_baseline_seal.md`) · C10-02·03 재측정 창: 데스크 부속 수집기 제거 → 데스크 재기동 09-24 10:30:06 KST, 기준선 10:32:24 = 45 파일 55,111,554,144 B(16:04 재실측 변화 0 B) → 09-25 10:32 KST 이후 판정 · C10-14 green(kill 입력 단일화, S0 검수 = safety-auditor S0 0 · opencode muse spark 1.3 xhigh S0 0·sign, `pipeline/results/session_20260924_v3_10pct_slice2.md`) |
+| I20-b | 10 | 저장 계약표(보존·GB 상한·writer·소비자·워터마크)·B_v3 76.5GB·디스크 게이트·W1~W5 | D08 | C10-04~06 | 🟡 C10-05 green(`maintain --plan` clean, 09-24, `pipeline/results/session_20260924_v3_10pct_slice1.md`) · C10-04 1/3회(09-24 01:46 여유 204.56GiB) · C10-06 green(COLD = `G:\내 드라이브\crypto_cold\`, OWN-G 2026-09-24) |
 | I20-c | 10 | 도구체인: `python/` uv+lock · Rust 의존 재배치·lints·target 상한 · arch 테스트 3종 | D08 | C10-07~10 · C10-12 · T137 | 🟡 C10-07~10·12 green(09-24, `session_20260924_v3_10pct_slice1.md`) · 대표님 OK 대기 |
-| I20-d | 10 | 레거시 86GB 감축: 처분 매니페스트 → 승인 단계 실행(C:/pt·실패 run·VACUUM·무소비 저장소·Kraken zip·.git) | I20 I20-b I20-f | C10-15·16 | 🟡 C10-15 처분 목록(삭제 0, `session_20260924_legacy_reduction.md`) · C10-16 단계별 승인(OWN-I) 대기 |
-| I20-f | 10 | 자동 압축 보관: 봉인 → Parquet+ZSTD → 보관 계층 → 해시 검증 → 원본 제거 · `RetentionApplied` · 자동 트리거 | I20-b I20-c | C10-17·18 · T112c T113c | 🟡 C10-17 green(T112c·T113c, 09-24) · C10-18 자동 트리거·OS 예약(OWN-L) 미착수 |
-| I21-a | 10 | holdout 선잠금: BURNED B01~B08 · FINAL 잠금(D-35 a) · prev_sha256 체인 | D08 | C10-11 · T134 | ⬜ |
+| I20-d | 10 | 레거시 86GB 감축: 처분 매니페스트 → 승인 단계 실행(C:/pt·실패 run·VACUUM·무소비 저장소·Kraken zip·.git) | I20 I20-b I20-f | C10-15·16 | 🟡 C10-15 green(처분 매니페스트, `pipeline/results/session_20260924_legacy_reduction.md`) · C10-16 D2·D3·LG1 실행: 파일 217개 29,786,610,604 B 삭제 · 보존분 40 테이블 14,103 행 y 봉인 verify 40/40 · C: 여유 230.7 GB(같은 세션 결과) — LG2·LG3는 C10-02 창 뒤, desk_exposure 묶음은 WAL이 달라 중복이 아님(보존) |
+| I20-f | 10 | 자동 압축 보관: 봉인 → Parquet+ZSTD → 보관 계층 → 해시 검증 → 원본 제거 · `RetentionApplied` · 자동 트리거 | I20-b I20-c | C10-17·18 · T112c T113c | 🟡 C10-17 green(T112c·T113c, 09-24, `pipeline/results/session_20260924_v3_10pct_slice1.md`) · C10-18 배선 완료: 작업 스케줄러 `\crypto\crypto-v3-maintain-once` 매일 05:07(headless) · 수동 1회 결과 0 · 멈춘 job(stalled) 보고 = exit 1 → 48h 관찰(RetentionApplied ≥ 1 ∧ 해시 불일치 원본 제거 0) 09-26 05:07 KST 이후 판정 |
+| I21-a | 10 | holdout 선잠금: BURNED B01~B08 · FINAL 잠금(D-35 a) · prev_sha256 체인 | D08 | C10-11 · T134 | 🟡 C10-11 green(`crypto_etl holdout verify` → `chain=ok final_locked=5 burned=27`, `pipeline/results/session_20260924_v3_10pct_slice2.md`) · T134 로더 거부는 C20-11과 함께 · 대표님 OK 대기 |
 | I21 | 20 | H1 레이크: Binance USDT-M 1m 정본 + Kraken FINAL 셀 · 매니페스트·coverage matrix | I21-a I20-c | C20-01~06 · T04 T05 | ⬜ |
-| I22 | 20 | crypto-domain 계약·수치·시간·봉·PIT + crypto-store lake reader·seal·StorageBudget·holdout 로더 거부 | D08 | C20-07~12 · T01 T02 T45 T105 | 🟡 workspace 골격 · 계약 0 |
+| I22 | 20 | crypto-domain 계약·수치·시간·봉·PIT + crypto-store lake reader·seal·StorageBudget·holdout 로더 거부 | D08 | C20-07~12 · T01 T02 T45 T105 | 🟡 C20-07 green(domain 계약 · `enum Symbol` · `AuthorityState` · `FORBIDDEN_CONFIG_PREFIXES` · `stream_registry.rs` R1~R11 · T45 T105) · C20-08 green(수치·시간·정준 해시 golden Rust ↔ Python 바이트 동일) — 둘 다 `pipeline/results/session_20260924_v3_10pct_slice2.md` · C20-09~12 대기 |
 | I20-e | 20 | Arm A 봉인 원장 Parquet ZSTD export → 대사 → COLD | I20 I20-f | C20-13 | ⬜ |
 | I23 | 30 | crypto-map 생산자 5종·sTF 뷰·blocking·구역 · 오라클·Python parity | I22 I21 | C30-01~07 · T41 T49 | ⬜ |
 | I23-d | 30 | 지도 밀도 보고(D-32) | I23 | C30-08·09 | ⬜ |
@@ -92,18 +92,24 @@
 
 ## 3. 대표님 결정 대기
 
+> **2026-09-24 대표님 "결정사항중에서 필요한거는 다 승인이고 이론값 그런것들은 외부 문헌이나 조사해서 최적의 수치값으로 넣어놔 그다음에 작업 끝나고 브리핑만 해"** — 아래 결정은 전부 승인으로 기록한다. 되돌릴 수 없는 삭제는 승인 뒤에도 매니페스트 → 보관·해시 대사 → 별도 호출 순서를 지킨다.
+>
+> | ID | 결정 | 기록 |
+> |---|---|---|
+> | OWN-E | D08 설계 동결 OK | 승인 2026-09-24 |
+> | OWN-F | 설치·의존 변경 | 승인 2026-09-24(uv·lock, Rust 의존 재배치·`cargo clean`, Node·pnpm) |
+> | OWN-G | COLD 보관 매체 | 승인 2026-09-24 · **매체 = `G:\내 드라이브\crypto_cold\`**(Google Drive for desktop, 400GB 중 여유 202.6GB, 2026-09-24 실측). 이 호스트의 고정 디스크는 C: 하나뿐이라 기기 밖 사본을 만드는 유일한 수단이다(옛 판단 "G:는 같은 기기"는 오인 — 클라우드 동기화 드라이브). 주의: 업로드 전 로컬 캐시가 C:를 일시 사용, 비밀값·계정 식별자가 든 저장소는 COLD 대상에서 제외. 다른 매체를 원하면 경로만 바꾼다 |
+> | OWN-H | D08-b 생성기 | 승인·적용 2026-09-24(`--check`·`--json`) |
+> | OWN-I | 레거시 데이터 삭제·이동 | 승인 2026-09-24 — 단계마다 처분 매니페스트 → 보관·원본 대사 → 별도 호출로 삭제 |
+> | OWN-J | .git 정리 | 승인 2026-09-24 — Codex 세션 4개 실행 중(09-24 실측)이라 `refs/codex` 삭제·gc는 Codex 유휴 때 |
+> | OWN-L | 기동·예약 작업 | 승인 2026-09-24(I20-f 일 1회 OS 예약 · I34-a 기록기 · I34-b 24/7은 해당 눈금에서) |
+> | OWN-M | LAB prereg v2 | 승인 2026-09-24(D-35 (a): LAB Phase-2 ERA-A = 2013-10-06~2017-12-31) |
+> | OWN-N | 다시 봉인할 수 없는 보관 job 종결 | 승인 2026-09-24(일괄 승인 · ⑦ 최종 검수 F2 권장안): 원본이 바뀌거나 사라져 다시 봉인할 수 없는 `failed`/`staged` job은 운영자 승인 명령으로 종결 상태와 `RetentionApplied` 1줄을 기록하고 파일은 지우지 않는다. 구현은 정비 연속 실패 텔레그램 경보(ARCH §3-6)와 함께 — 해당 job 현재 0건(x 91·y 31 전부 verified) |
+> | OWN-A | 스캘핑 2종 강등 | 종결(D-36 Arm A 영구 정지로 대상 소멸) |
+
 | ID | 항목 | 내용 |
 |---|---|---|
-| OWN-E | D08 설계 동결 OK | **승인 2026-09-24**(대표님 "오케이 전부 승인") |
-| OWN-G | COLD 보관 매체 | 2026-09-24 전부 승인에 포함됐으나 **기기 지정이 없어 대기**. 외장 또는 NAS 1개 지정. G:는 같은 기기라 권장하지 않음. I20-d·I20-e·I20-f·I21이 기다림 |
-| OWN-H | D08-b 생성기 수정 | 이번 커밋은 문서만. 승인 전 화면은 §1 `완료` 행 식만 표시 |
-| OWN-I | 레거시 데이터 삭제·이동 | I20-d 단계 D2~D11 단계별 승인. 삭제 전 압축 보관·해시 대사 |
-| OWN-J | .git 정리 | `.git` `refs/codex/turn-diffs` 삭제+gc(Codex 세션 영향 확인 뒤). **C:/pt는 2026-09-23 대표님 지시로 완료**: 70GB → 425MB, 미커밋분·패치 보관 = `data/archive/pt_legacy_20260923/`(zip 12·MANIFEST). 남은 Codex 샌드박스 ACL 폴더 5개는 관리자 권한 필요 |
-| OWN-F | 설치·의존 변경 | **승인 2026-09-24**: `python/` uv·lock, Rust 의존 재배치·`cargo clean`(D10) · Node·pnpm(I35 선행 착수 때) |
-| OWN-L | 기동·예약 작업 | I20-f 일 1회 OS 예약(10%) · I34-a 기록기 24h(80%) · I34-b 24/7(90%) |
-| OWN-M | LAB prereg v2 | D-35 (a) 조건: LAB Phase-2 ERA-A를 2013-10-06~2017-12-31로 축소. I21-a가 기다림 |
-| OWN-B | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에 |
-| OWN-A | 스캘핑 2종 강등 | D-36(Arm A 영구 정지)로 대상이 사라짐. 종결 확인만 |
+| OWN-B | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에(결정은 승인, 작업 순서 미정 — v3 진행에 막힘 없음) |
 
 ## 4. 안전 경계 (불변)
 

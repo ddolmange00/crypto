@@ -6,12 +6,18 @@ Behaviour is selected by an explicit CLI command, never an env feature toggle (p
   * ``scan-once``  — assemble, boot, run exactly one scan tick, then stop (contract check).
   * ``kill-manual``— operator (대표님) manual FULL-EXIT: trip the durable kill under ``manual:<reason>``
                      so the next manage tick flattens EVERY open position (KILL_EXIT_REQUIRED P1).
+                     With ``--entries-only`` it trips ``manual_entries:<reason>`` instead: new entries
+                     blocked, nothing flattened.
   * ``kill-clear`` — release an active manual kill (re-enable entries). No-op if the active kill is
                      not a ``manual:`` reason. With ``--metric <namespace>`` it instead releases an
                      OPERATIONAL metric kill (``reducer:`` / ``recovery:`` / ``worker_critical:``) —
                      the escape hatch for a system-degradation latch. Financial/rate breaches
                      (``daily_loss:`` / ``entry_rate:`` / ``add_rate:``) are never
                      clearable here.
+
+``kill-manual`` and ``kill-clear`` (not ``--metric``) also record the command in the v3 operator inbox
+(ARCHITECTURE.md §4-3: KILL_FLATTEN / KILL_ENTRIES / KILL_CLEAR) after the Arm A write; if that record
+fails the command exits non-zero with the Arm A half already applied.
 
 WHICH KILLS FLATTEN (SSOT = ``infra/kill.DEFAULT_EXIT_FLATTEN_PREFIXES`` — this list is a pointer,
 not a second copy): ``manual:`` is not the only one any more. ``daily_loss:`` ALSO flattens every open
@@ -59,8 +65,10 @@ from auto_trade.storage.effect_store import (
 _CONFIG_DIR = Path(__file__).resolve().parents[4] / "config"
 from auto_trade.storage.kill import (
     OPERATOR_CLEARABLE_METRIC_PREFIXES,
+    OperatorInboxWriteError,
     clear_manual,
     clear_metric_reason,
+    snapshot_demands_flatten,
     trip_manual,
 )
 
@@ -84,7 +92,8 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
         ),
         help=(
             "run: long-lived paper-shadow runtime; scan-once: one scan tick then stop; "
-            "kill-manual: operator manual full-exit trip (needs --reason); kill-clear: release it; "
+            "kill-manual: operator manual full-exit trip (needs --reason; --entries-only = entries "
+            "block without flatten); kill-clear: release it; "
             "compact-decision-contexts: losslessly re-encode already-stored DC1 contexts (maintenance)"
         ),
     )
@@ -96,7 +105,19 @@ def _parse_args(argv: Optional[Sequence[str]]) -> argparse.Namespace:
     parser.add_argument(
         "--reason",
         default=None,
-        help="manual kill note (required for kill-manual); recorded durably as 'manual:<reason>'",
+        help=(
+            "kill-manual: required note, recorded durably as 'manual:<reason>' (or "
+            "'manual_entries:<reason>' with --entries-only); kill-clear: optional note for the v3 "
+            "inbox KILL_CLEAR record"
+        ),
+    )
+    parser.add_argument(
+        "--entries-only",
+        action="store_true",
+        help=(
+            "kill-manual only: block new entries WITHOUT flattening open positions "
+            "(v3 inbox KILL_ENTRIES); refused while a manual full-exit kill is active"
+        ),
     )
     parser.add_argument(
         "--force",
@@ -404,11 +425,37 @@ async def _scan_once(config: RuntimeConfig, data_dir: str) -> None:
         await runtime.controller.stop("scan-once")
 
 
-def _kill_manual(data_dir: str, reason: Optional[str]) -> None:
-    """Trip the durable authority under ``manual:<reason>`` — the operator manual full-exit channel."""
+def _kill_manual(data_dir: str, reason: Optional[str], entries_only: bool) -> None:
+    """Trip the durable manual kill: ``manual:<reason>`` = full exit (v3 KILL_FLATTEN), or with
+    ``--entries-only`` ``manual_entries:<reason>`` = entries blocked, no flatten (v3 KILL_ENTRIES)."""
     if reason is None or not reason.strip():
         raise SystemExit('kill-manual requires --reason "<note>"')
-    snapshot = trip_manual(open_authority_store(data_dir), reason)
+    try:
+        snapshot = trip_manual(open_authority_store(data_dir), reason, entries_only=entries_only)
+    except OperatorInboxWriteError as error:
+        logger.error("kill-manual: %s (cause: %r)", error, error.__cause__)
+        raise SystemExit(f"kill-manual: {error}") from error
+    except ValueError as error:
+        # e.g. an entries-only request while a full-exit manual latch holds (downgrade refused).
+        raise SystemExit(f"kill-manual: {error}") from error
+    if entries_only:
+        if snapshot_demands_flatten(snapshot):
+            logger.warning(
+                "ENTRIES-ONLY MANUAL KILL TRIPPED reason=%s kill_epoch=%d — new entries blocked; "
+                "ANOTHER active kill axis (metric reason=%r) still demands a full exit, so open "
+                "positions WILL flatten on the next manage tick.",
+                snapshot.manual_reason,
+                snapshot.kill_epoch,
+                snapshot.kill_reason,
+            )
+        else:
+            logger.warning(
+                "ENTRIES-ONLY MANUAL KILL TRIPPED reason=%s kill_epoch=%d — new entries blocked; open "
+                "positions are NOT flattened; entries stay blocked until 'kill-clear'.",
+                snapshot.manual_reason,
+                snapshot.kill_epoch,
+            )
+        return
     logger.warning(
         "MANUAL KILL TRIPPED reason=%s kill_epoch=%d — every open position flattens on the next "
         "manage tick; entries stay blocked until 'kill-clear'.",
@@ -417,7 +464,7 @@ def _kill_manual(data_dir: str, reason: Optional[str]) -> None:
     )
 
 
-def _kill_clear(data_dir: str, metric: Optional[str]) -> None:
+def _kill_clear(data_dir: str, metric: Optional[str], reason: Optional[str]) -> None:
     """Release an active kill — the manual axis by default, an OPERATIONAL metric axis with --metric.
 
     The ``--metric`` path is the operator escape hatch for a kill that no automatic release rule
@@ -428,6 +475,10 @@ def _kill_clear(data_dir: str, metric: Optional[str]) -> None:
     migration, which is what makes a store latched under the pre-namespace ``reducer_unavailable``
     reason releasable at all.
     """
+    if metric is not None and reason is not None:
+        # --metric releases an OPERATIONAL axis and records nothing in the v3 inbox, so a note would be
+        # silently dropped — refuse the combination instead.
+        raise SystemExit("kill-clear: --reason is the v3 inbox note of a MANUAL clear; drop it with --metric")
     store = open_authority_store(data_dir)
     if metric is not None:
         if clear_metric_reason(store, metric):
@@ -444,13 +495,21 @@ def _kill_clear(data_dir: str, metric: Optional[str]) -> None:
                 store.read().manual_reason,
             )
         return
-    if clear_manual(store):
+    try:
+        cleared = clear_manual(store) if reason is None else clear_manual(store, note=reason)
+    except OperatorInboxWriteError as error:
+        logger.error("kill-clear: %s (cause: %r)", error, error.__cause__)
+        raise SystemExit(f"kill-clear: {error}") from error
+    except ValueError as error:
+        # e.g. a blank --reason note.
+        raise SystemExit(f"kill-clear: {error}") from error
+    if cleared:
         logger.warning("MANUAL KILL CLEARED — entries re-enabled.")
     else:
         logger.warning(
-            "no active manual kill to clear (the active kill, if any, is not a 'manual:' reason). "
-            "Current metric reason=%r — release an operational one with "
-            "'kill-clear --metric <namespace>'.",
+            "no active manual kill to clear (the active kill, if any, is not a 'manual:' reason) — "
+            "the v3 inbox KILL_CLEAR was still recorded. Current metric reason=%r — release an "
+            "operational one with 'kill-clear --metric <namespace>'.",
             store.read().kill_reason,
         )
 
@@ -528,11 +587,13 @@ def _compact_decision_contexts(data_dir: str, batch: int, force: bool) -> None:
 def main(argv: Optional[Sequence[str]] = None) -> None:
     _configure_logging()
     args = _parse_args(argv)
+    if args.entries_only and args.command != "kill-manual":
+        raise SystemExit("--entries-only applies to kill-manual only")
     if args.command == "kill-manual":
-        _kill_manual(args.data_dir, args.reason)
+        _kill_manual(args.data_dir, args.reason, args.entries_only)
         return
     if args.command == "kill-clear":
-        _kill_clear(args.data_dir, args.metric)
+        _kill_clear(args.data_dir, args.metric, args.reason)
         return
     if args.command == "compact-decision-contexts":
         _compact_decision_contexts(args.data_dir, args.compact_batch, args.force)

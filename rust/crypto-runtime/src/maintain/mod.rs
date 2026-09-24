@@ -1,23 +1,29 @@
-//! `crypto-runtime maintain --plan`: read-only storage plan (ARCHITECTURE.md §3-2 · §3-3 · §3-7).
+//! `crypto-runtime maintain --plan`: read-only storage plan (ARCHITECTURE.md §3-2 · §3-3 · §3-7);
+//! `maintain --once` ([`once`]) runs the maintenance on top of it.
 //!
 //! Loads and validates `config/v3/storage_policy.toml`, compares it with the ARCHITECTURE.md §3-2
-//! table (id, name, class) and the §3-3 registry routes, measures the bytes on disk per row and
-//! per zone (archive-tier copies count in their origin row's zone, §3-2 row s "원 구역에 합산")
-//! and the bytes under `data/` that no row covers, and ends with the summary line
-//! `unbounded=<n> unowned=<n> no_consumer=<n> arch_mismatch=<n> overrides=<n> unattributed_bytes=<n>`.
-//! The plan is clean only when the first four counts and every other policy defect are 0;
-//! `overrides` (class differences explained by `arch_override` that keep or tighten the
-//! source-removal rule — a loosening override counts in `arch_mismatch`) and `unattributed_bytes`
+//! table (id, name, consumer present, class) and the §3-3 registry routes, measures the bytes on
+//! disk per row and per zone (archive-tier copies count in their origin row's zone, §3-2 row s
+//! "원 구역에 합산") and the bytes under `data/` that no row covers, and ends with the summary line
+//! `unbounded=<n> unowned=<n> no_consumer=<n> arch_mismatch=<n> overrides=<n> exempt=<n>
+//! unattributed_bytes=<n>`. The plan is clean only when the first four counts and every other
+//! policy defect are 0; `overrides` (class differences explained by `arch_override` that keep or
+//! tighten the source-removal rule — a loosening override counts in `arch_mismatch`), `exempt`
+//! (BUILD_ARTIFACT rows without a reader, exempt from the consumer rule) and `unattributed_bytes`
 //! (legacy Arm A bytes stay under `data/` until ARCHITECTURE.md §3-9 LG7) are information only.
+//! [`plan_json::build_plan_json`] renders the same plan as JSON (`--json`).
 pub mod arch_table;
 pub mod disk_usage;
+pub mod once;
+pub mod plan_json;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
 use crypto_store::retention::{
-    CapSpec, PolicyDefect, RetentionClass, ZoneSpec, load_storage_policy, validate_storage_policy,
+    CapSpec, PolicyDefect, RetentionClass, StoragePolicy, ZoneSpec, load_storage_policy,
+    validate_storage_policy,
 };
 
 use crate::error::StorageCommandError;
@@ -103,9 +109,11 @@ pub struct Plan {
     pub defects: Vec<PolicyDefect>,
     pub arch_mismatches: Vec<ArchMismatch>,
     pub arch_overrides: Vec<ArchOverride>,
+    /// Rows exempt from the consumer rule (BUILD_ARTIFACT without a reader), policy order.
+    pub consumer_exempt: Vec<String>,
 }
 
-/// The counters of the summary line: four defect counts, then two information values.
+/// The counters of the summary line: four defect counts, then three information values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlanSummary {
     pub unbounded: usize,
@@ -113,6 +121,7 @@ pub struct PlanSummary {
     pub no_consumer: usize,
     pub arch_mismatch: usize,
     pub overrides: usize,
+    pub exempt: usize,
     pub unattributed_bytes: u64,
 }
 
@@ -120,15 +129,23 @@ impl fmt::Display for PlanSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "unbounded={} unowned={} no_consumer={} arch_mismatch={} overrides={} unattributed_bytes={}",
+            "unbounded={} unowned={} no_consumer={} arch_mismatch={} overrides={} exempt={} unattributed_bytes={}",
             self.unbounded,
             self.unowned,
             self.no_consumer,
             self.arch_mismatch,
             self.overrides,
+            self.exempt,
             self.unattributed_bytes
         )
     }
+}
+
+/// B_v3 total over the zones: bytes used and whether some zone is only a lower bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BudgetUsage {
+    pub used: u64,
+    pub partial: bool,
 }
 
 impl Plan {
@@ -145,7 +162,19 @@ impl Plan {
             no_consumer: count("no_consumer"),
             arch_mismatch: self.arch_mismatches.len(),
             overrides: self.arch_overrides.len(),
+            exempt: self.consumer_exempt.len(),
             unattributed_bytes: self.unattributed.bytes,
+        }
+    }
+
+    /// Sum of the zones' used bytes against `budget_total`.
+    pub fn budget_usage(&self) -> BudgetUsage {
+        BudgetUsage {
+            used: self
+                .zones
+                .iter()
+                .fold(0u64, |sum, zone| sum.saturating_add(zone.used)),
+            partial: self.zones.iter().any(|zone| zone.partial),
         }
     }
 
@@ -170,10 +199,18 @@ pub fn build_plan(
     arch_path: &Path,
     repo_root: &Path,
 ) -> Result<Plan, StorageCommandError> {
-    let policy = load_storage_policy(policy_path)?;
-    let defects = validate_storage_policy(&policy);
+    build_policy_plan(&load_storage_policy(policy_path)?, arch_path, repo_root)
+}
+
+/// [`build_plan`] of an already loaded policy.
+pub fn build_policy_plan(
+    policy: &StoragePolicy,
+    arch_path: &Path,
+    repo_root: &Path,
+) -> Result<Plan, StorageCommandError> {
+    let defects = validate_storage_policy(policy);
     let arch_rows = load_arch_store_rows(arch_path)?;
-    let comparison = evaluate_arch_mismatches(&policy, &arch_rows);
+    let comparison = evaluate_arch_mismatches(policy, &arch_rows);
     let usage = compute_disk_usage(&policy.stores, repo_root)?;
     let rows: Vec<RowPlan> = policy
         .stores
@@ -205,7 +242,7 @@ pub fn build_plan(
         .map(|zone| build_zone_plan(zone, &rows, &archives))
         .collect();
     Ok(Plan {
-        policy_id: policy.policy_id,
+        policy_id: policy.policy_id.clone(),
         budget_total: policy.budget_total.0,
         rows,
         zones,
@@ -214,6 +251,12 @@ pub fn build_plan(
         defects,
         arch_mismatches: comparison.mismatches,
         arch_overrides: comparison.overrides,
+        consumer_exempt: policy
+            .stores
+            .iter()
+            .filter(|store| store.is_consumer_exempt())
+            .map(|store| store.id.clone())
+            .collect(),
     })
 }
 
@@ -296,7 +339,7 @@ fn evaluate_row_status(cap: &CapSpec, bytes: u64) -> RowStatus {
 }
 
 /// Human report: row table, zone table, archive shares, unattributed bytes, defect / mismatch /
-/// override lines, summary line last.
+/// override / exempt lines, summary line last.
 pub fn build_plan_report(plan: &Plan) -> String {
     let mut out = String::new();
     let mut write_row = |line: String| {
@@ -322,11 +365,7 @@ pub fn build_plan_report(plan: &Plan) -> String {
     write_row(String::new());
     write_row("| zone | cap | used | used% | status | archive | rows | name |".to_string());
     write_row("|---|---|---|---|---|---|---|---|".to_string());
-    let mut zones_used = 0u64;
-    let mut zones_partial = false;
     for zone in &plan.zones {
-        zones_used = zones_used.saturating_add(zone.used);
-        zones_partial |= zone.partial;
         write_row(format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} |",
             zone.id,
@@ -339,12 +378,13 @@ pub fn build_plan_report(plan: &Plan) -> String {
             zone.name,
         ));
     }
+    let budget = plan.budget_usage();
     write_row(format!(
         "| B_v3 | {} | {} | {} | {} | - | - | budget_total |",
         build_size_text(plan.budget_total),
-        build_size_text(zones_used),
-        build_percent_text(zones_used, plan.budget_total),
-        build_usage_status(zones_used, plan.budget_total, zones_partial),
+        build_size_text(budget.used),
+        build_percent_text(budget.used, plan.budget_total),
+        build_usage_status(budget.used, plan.budget_total, budget.partial),
     ));
     write_row(String::new());
     for archive in &plan.archives {
@@ -364,6 +404,11 @@ pub fn build_plan_report(plan: &Plan) -> String {
     }
     for arch_override in &plan.arch_overrides {
         write_row(format!("arch_override {arch_override}"));
+    }
+    for id in &plan.consumer_exempt {
+        write_row(format!(
+            "exempt store {id}: BUILD_ARTIFACT without reader (consumer rule exempt)"
+        ));
     }
     let other = plan.other_defects().count();
     if other > 0 {
@@ -405,7 +450,8 @@ fn build_archive_text(archive: &ArchivePlan) -> String {
     )
 }
 
-fn build_usage_status(used: u64, cap: u64, partial: bool) -> &'static str {
+/// `over_cap` beats `partial` (a lower bound already over the cap), else `ok`.
+pub fn build_usage_status(used: u64, cap: u64, partial: bool) -> &'static str {
     match (used > cap, partial) {
         (true, _) => "over_cap",
         (false, true) => "partial",

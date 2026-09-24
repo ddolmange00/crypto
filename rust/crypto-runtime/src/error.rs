@@ -1,4 +1,4 @@
-//! Errors of the storage commands (`maintain --plan`, `archive seal|verify`).
+//! Errors of the storage commands (`maintain --plan|--once`, `archive seal|verify`).
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -43,6 +43,10 @@ pub enum StorageCommandError {
     UnknownJob { store: String, job_id: String },
     #[error("job {job_id} is {state:?}: it has no published archive copy to verify")]
     JobNotPublished { job_id: String, state: JobState },
+    #[error(
+        "the storage policy declares {count} archive-tier locations (`<prefix>/<class>/<store>/…`); maintain --once needs exactly one"
+    )]
+    ArchiveRootNotDeclared { count: usize },
 }
 
 impl StorageCommandError {

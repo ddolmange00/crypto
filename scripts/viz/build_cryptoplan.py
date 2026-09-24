@@ -2,21 +2,30 @@
 # -*- coding: utf-8 -*-
 """docs/cryptoplan.html 단일 생성 통로 (손으로 고치지 않는다 — 재생성만).
 
-입력 (이 다섯 + git log 만 읽는다):
-    STRATEGY.md · PLAN.md · aibrain/state/STATUS.md · CHANGELOG.md · docs/research/README.md
+입력 (이것만 읽는다):
+    STRATEGY.md · PLAN.md · plan/scenario_first_v3.md · aibrain/state/STATUS.md · CHANGELOG.md · docs/research/README.md
+    + rust/Cargo.toml [workspace] members 와 각 crate 의 Cargo.toml · src/ · tests/ .rs (v3 crate 노드)
     + CHANGELOG 가 인용한 커밋 해시의 `git log -1 --format=%s --stat <hash>` (생성 시 1회)
 
 규격 = ~/aibrain/main/instructions/PROJECT_LAYOUT.md §7 · 시각 문법 = ~/aibrain/domains/create/web/design-grammar.md
-화면 명세 = lead 승인본(2026-09-16) 절 9개.
+화면 명세 = lead 승인본(2026-09-16) 절 9개 · 진행률 3배지 = plan/scenario_first_v3.md §0-1·§0-3 (D08-b).
 
-실행:  python scripts/viz/build_cryptoplan.py
+실행:
+    python scripts/viz/build_cryptoplan.py              # docs/cryptoplan*.html 5장 재생성 (exit 0)
+    python scripts/viz/build_cryptoplan.py --check      # HTML 을 쓰지 않는다. 파싱 실패·증거 없는 `완료`·
+                                                        # 문서 간 상태 불일치가 하나라도 있으면 exit 1
+    python scripts/viz/build_cryptoplan.py --json PATH  # SCR-05 진행률 JSON 만 쓴다(HTML 을 쓰지 않는다, 예: ui/desk/preview-live/progress.json)
 """
 from __future__ import annotations
 
+import argparse
 import html
+import json
 import re
 import subprocess
 import sys
+import tomllib
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,9 +41,9 @@ P_PLAN = "cryptoplan-plan.html"
 P_CODE = "cryptoplan-code.html"
 PAGES = [
     (P_COVER, "표지", "지금 어디까지 왔고 무엇이 되면 끝인가 + 네 장 안내", ["1", "2"]),
-    (P_BIG, "큰 그림", "매매 파이프라인 10단 다이어그램과 레인별 호출 순서", ["3"]),
-    (P_STRAT, "전략", "플레이북 PB01~05 × 무기 19 × 코드, 그리고 반례 28 판정", ["4", "6"]),
-    (P_PLAN, "계획", "슬라이스·작업 ID·결정 대기, 그리고 완성된 사항", ["5", "8"]),
+    (P_BIG, "큰 그림", "v3 crate 지도, 매매 파이프라인 10단 다이어그램과 레인별 호출 순서", ["3"]),
+    (P_STRAT, "전략", "플레이북 PB01~05 × 무기 19 × 코드, 그리고 반례 판정", ["4", "6"]),
+    (P_PLAN, "계획", "체크포인트 10행·작업 ID·결정 대기, 그리고 완성된 사항", ["5", "8"]),
     (P_CODE, "코드 지도", "패키지별 모듈 전수·데드코드 판정, 그리고 근거·출처", ["7", "9"]),
 ]
 SECTION_PAGE = {key: name for name, _label, _desc, keys in PAGES for key in keys}
@@ -50,7 +59,12 @@ def read_source(rel: str):
         return None
 
 
+# build() 1회분 — 화면에 '없음' 블록으로 나간 원본 결손·파싱 실패. --check 가 parse_failures 로 센다.
+PARSE_FAILURES: list[str] = []
+
+
 def missing_block(label: str, rel: str, todo: str) -> str:
+    PARSE_FAILURES.append("%s 없음 — %s" % (label, rel))
     return (
         '<div class="empty"><b>%s 없음</b>'
         '<div class="k2">만들 절대경로: <code>%s</code></div>'
@@ -60,6 +74,7 @@ def missing_block(label: str, rel: str, todo: str) -> str:
 
 
 def parse_fail(what: str, where: str, todo: str) -> str:
+    PARSE_FAILURES.append("%s 파싱 실패 — %s" % (what, where))
     return (
         '<div class="empty"><b>%s 없음 (파싱 실패)</b>'
         '<div class="k2">찾은 곳: <code>%s</code></div>'
@@ -277,15 +292,42 @@ def pkg_anchor(pkg: str) -> str:
     return "pkg-" + name.replace("/", "-")
 
 
+# PLAN ID = I20 · D08-b · R07-a · I32-p … (접미 -a~-f·-p). 앞뒤가 글자·하이픈이면 ID 가 아니다
+# (LAB-R00 · href="#id-I20" 안의 I20 은 건너뛴다).
+ID_TOKEN = r"[IDR]\d{2}(?:-[a-z])?"
+_ID_REF = re.compile(r"(?<![\w-])(%s)(?![\w-])" % ID_TOKEN)
+# 반례 T01~T137 (+ 층 접미 c · 변형 a/b · ′). 앵커는 번호만(T112c → #T112). '#' 뒤는 이미 링크.
+_T_REF = re.compile(r"(?<![\w#-])T(\d{2,3})([a-z]?)(?!\w)")
+
+
 def link_plan_ids(markup: str) -> str:
-    """본문 안의 PLAN ID → 계획 장 절대 앵커."""
-    return re.sub(
-        r"\b([IDR]\d{2})\b",
-        lambda m: '<a href="%s#id-%s">%s</a>' % (P_PLAN, m.group(1), m.group(1))
-        if m.group(1) in PLAN_OPEN_IDS
-        else m.group(1),
-        markup,
-    )
+    """본문 안의 PLAN ID → 계획 장 절대 앵커. §2 표에 없는 ID 는 글자 그대로 둔다 (죽은 링크 0).
+
+    `I35-a` 처럼 §2 에 없는 접미 ID 는 본 ID(`I35`)만 링크하고 접미는 글자로 남긴다.
+    """
+
+    def repl(m: "re.Match[str]") -> str:
+        token = m.group(1)
+        if token in PLAN_OPEN_IDS:
+            return '<a href="%s#id-%s">%s</a>' % (P_PLAN, token, token)
+        base = token.split("-")[0]
+        if base != token and base in PLAN_OPEN_IDS:
+            return '<a href="%s#id-%s">%s</a>%s' % (P_PLAN, base, base, token[len(base):])
+        return token
+
+    return _ID_REF.sub(repl, markup)
+
+
+def link_t_ids(markup: str) -> str:
+    """본문 안의 반례 T 번호 → 전략 장 절 6 의 그 행. 반례 표(TEST-01·TEST-03)에 없는 번호는 글자 그대로."""
+
+    def repl(m: "re.Match[str]") -> str:
+        anchor = "T" + m.group(1)
+        if anchor not in T_ANCHORS:
+            return m.group(0)
+        return '<a href="%s#%s">%s</a>' % (P_STRAT, anchor, m.group(0))
+
+    return _T_REF.sub(repl, markup)
 
 
 def status_dot(symbol: str) -> str:
@@ -300,6 +342,8 @@ def status_dot(symbol: str) -> str:
 
 STRATEGY = read_source("STRATEGY.md")
 PLAN = read_source("PLAN.md")
+PLAN_DETAIL_REL = "plan/scenario_first_v3.md"
+PLAN_DETAIL = read_source(PLAN_DETAIL_REL)
 STATUS = read_source("aibrain/state/STATUS.md")
 CHANGELOG = read_source("CHANGELOG.md")
 RESEARCH = read_source("docs/research/README.md")
@@ -320,6 +364,23 @@ STAGES = [
 
 def strategy_chunk(start: str, end: str | None):
     return slice_section(STRATEGY, start, end)
+
+
+def counter_tables():
+    """§13 반례 원문 표 2개: TEST-01(T01~T42, 판정은 TEST-02) · TEST-03(T43~T137, 표에 판정 열 없음).
+
+    반환 = (TEST-01 (헤더, 행) | None, TEST-03 본문 | None, TEST-03 (헤더, 행) | None).
+    """
+    t1 = parse_tables(strategy_chunk(r"^### TEST-01 · ", r"^#### TEST-02 · ") or "")
+    body3 = doc_block("TEST-03 · ", include_deeper=False)
+    t3 = parse_tables(body3 or "")
+    return (t1[0] if t1 else None), body3, (t3[0] if t3 else None)
+
+
+def counter_ids() -> set:
+    """전략 장 절 6 이 행 앵커로 싣는 T 번호 전부 (T 링크는 이 집합 안에서만 건다)."""
+    t1, _body3, t3 = counter_tables()
+    return {row[0].strip("*` ") for table in (t1, t3) if table for row in table[1]}
 
 
 # §16 패키지별 표 -------------------------------------------------
@@ -480,7 +541,6 @@ def contract_names(stage: str) -> str:
 
 # §14 → PLAN ID ---------------------------------------------------
 
-_ID = re.compile(r"\b([IDR]\d{2})\b")
 _STAGE_TOKEN = re.compile(
     r"\b(research/learn|research/replay|market_data|structure|strategies|setup|entry|risk|execution|position"
     r"|storage|app)/"
@@ -518,7 +578,7 @@ def plan_ids_by_stage():
         if not data["rows"]:
             continue
         for row in data["rows"]:
-            ids = set(_ID.findall(row[-1]))
+            ids = set(_ID_REF.findall(row[-1]))
             if not ids:
                 continue
             text = " ".join(row)
@@ -624,14 +684,14 @@ def t_ids_by_package():
 
 # PLAN ------------------------------------------------------------
 
-def plan_tables():
+def plan_tables(text: str | None):
     result = {}
-    if not PLAN:
+    if not text:
         return result
-    slice0 = slice_section(PLAN, r"^## 0\. ", r"^## 1\. ")
-    slice1 = slice_section(PLAN, r"^## 1\. ", r"^## 2\. ")
-    slice2 = slice_section(PLAN, r"^## 2\. ", r"^## 3\. ")
-    slice3 = slice_section(PLAN, r"^## 3\. ", r"^## 4\. ")
+    slice0 = slice_section(text, r"^## 0\. ", r"^## 1\. ")
+    slice1 = slice_section(text, r"^## 1\. ", r"^## 2\. ")
+    slice2 = slice_section(text, r"^## 2\. ", r"^## 3\. ")
+    slice3 = slice_section(text, r"^## 3\. ", r"^## 4\. ")
     for name, chunk in (("0", slice0), ("1", slice1), ("2", slice2), ("3", slice3)):
         tables = parse_tables(chunk or "")
         result[name] = tables[0] if tables else None
@@ -639,7 +699,7 @@ def plan_tables():
     return result
 
 
-PLAN_T = plan_tables()
+PLAN_T = plan_tables(PLAN)
 PLAN_OPEN_IDS: dict[str, str] = {}
 if PLAN_T.get("2"):
     _h2, _r2 = PLAN_T["2"]
@@ -650,9 +710,418 @@ if PLAN_T.get("2"):
         _idc, _stc = 0, len(_h2) - 1
     for _row in _r2:
         PLAN_OPEN_IDS[_row[_idc].strip("*` ")] = _row[_stc]
+T_ANCHORS = counter_ids()
+
+
+# ---------------------------------------------------------------- 진행률 3배지 (D08-b)
+# 정의 = plan §0-1(설계·플랫폼·경제성 세 배지, 합치지 않는다) · §0-3(다음 눈금 g/n, n 은 0% 에서 동결) ·
+# PLAN §1(화면 % = `완료` 행 수 ÷ 10). 상태의 원천 = PLAN.md §1·§2·§3 표. check 목록·동결 n = plan §0-3·§1.
+
+S_TODO, S_ACTIVE, DONE, S_LOCK = "⬜", "🟡", "완료", "🔒"  # 미착수 · 진행 · 완료 (PLAN §1 범례) · 🔒 (CHECKLIST 범례)
+STATE_SYMBOLS = (S_TODO, S_ACTIVE, DONE, S_LOCK)
+NOT_STARTED = (S_TODO, S_LOCK)
+RUNG_PCTS = tuple(range(10, 101, 10))
+# 경제성 판정 기록의 소유 ID = plan §1-9 C90-07(M0 판정)·C90-08(M1 판정 기록). 상태 집합 = plan §7.
+ECONOMICS_OWNER = "I33"
+_M_STATE = re.compile(
+    r"(?<![\w-])M([0-3])\s*[=:]?\s*(NOT_RUN|PENDING_FORWARD(?:\([^)]*\))?|PASS|FAIL|INCONCLUSIVE"
+    r"|SAMPLE_INSUFFICIENT|DATA_UNAVAILABLE)(?!\w)"
+)
+# check 표기 = plan §0-2 `C<눈금>-<nn>` 과 묶음 `C10-07~10·12` · `C100-01~03`.
+_CHECK_EXPR = re.compile(r"(?<![\w-])C(\d{2,3})-(\d{2}(?:~\d{2})?(?:·\d{2}(?:~\d{2})?)*)")
+# PLAN §2 상태 칸은 check 바로 뒤의 세 표기만 상태로 읽는다: `C10-05 green` · `C10-02 red` · `C00-09(D08-b)만 열림`.
+_DECL_TAIL = re.compile(r"[\s*]*(?:\([^()]*\))?\s*(?:(green|red)(?![A-Za-z])|(만\s*열림))")
+# plan §1 '포함 ID · check' 칸의 `I20(C10-01~03·14)` · `R05·R07-a(C90-03)` 묶음.
+_OWNER_GROUP = re.compile(r"(?<![\w-])((?:%s)(?:·(?:%s))*)\(([^)]*)\)" % (ID_TOKEN, ID_TOKEN))
+# 증거 = `pipeline/results/session_*.md` (plan §0-2 green 조건 2 · §0-4).
+_SESSION = re.compile(r"(?:pipeline/results/)?(session_[\w.\-]+?\.md)")
+
+
+def expand_check_match(m: "re.Match[str]") -> list[str]:
+    tick = m.group(1)
+    out = []
+    for item in m.group(2).split("·"):
+        lo, _sep, hi = item.partition("~")
+        out.extend("C%s-%02d" % (tick, n) for n in range(int(lo), int(hi or lo) + 1))
+    return out
+
+
+def expand_checks(text: str) -> list[str]:
+    """`C10-07~10 · C10-12` → C10-07 · C10-08 · C10-09 · C10-10 · C10-12 (등장 순서, 중복 제거)."""
+    out: list[str] = []
+    for m in _CHECK_EXPR.finditer(text or ""):
+        out.extend(c for c in expand_check_match(m) if c not in out)
+    return out
+
+
+def check_tick(cid: str) -> int:
+    return int(cid[1:].split("-")[0])
+
+
+def state_token(cell: str):
+    """상태 칸 맨 앞 기호(원문 그대로). 범례 밖이면 None."""
+    text = (cell or "").strip()
+    return next((s for s in STATE_SYMBOLS if text.startswith(s)), None)
+
+
+def column_map(header, names, where: str, issues: dict):
+    missing = [n for n in names if n not in header]
+    if missing:
+        issues["parse_failures"].append("%s 열 없음: %s" % (where, " · ".join(missing)))
+        return None
+    return {n: header.index(n) for n in names}
+
+
+def evidence_files(text: str, root: Path):
+    """글 안의 `session_*.md` 인용 → (있는 파일, 없는 파일). 위치 = <root>/pipeline/results/."""
+    found, absent = [], []
+    for name in dict.fromkeys(_SESSION.findall(text or "")):
+        (found if (root / "pipeline" / "results" / name).is_file() else absent).append(name)
+    return found, absent
+
+
+def changelog_line(token: str, changelog_text: str | None):
+    """PLAN 머리말 '닫히면 줄을 지우고 CHANGELOG 에 한 줄' — §2 에 없는 ID 의 닫힘 줄."""
+    pattern = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(token))
+    for line in (changelog_text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- ") and pattern.search(stripped):
+            return stripped
+    return None
+
+
+def frozen_n(detail_text: str | None, issues: dict) -> dict:
+    """plan §0-3 동결 n 표 → {10: 18, …, 100: 12}."""
+    chunk = slice_section(detail_text, r"^### §0-3 ", r"^### §0-4 ")
+    for header, rows in parse_tables(chunk or ""):
+        if header[:1] != ["눈금"]:
+            continue
+        for row in rows:
+            if row[0] != "n":
+                continue
+            try:
+                values = {int(h): int(v) for h, v in zip(header[1:], row[1:], strict=True)}
+            except ValueError:
+                break
+            if tuple(sorted(values)) == RUNG_PCTS:
+                return values
+    issues["parse_failures"].append("plan §0-3 동결 n 표(눈금 10~100 × n) 파싱 실패 — %s" % PLAN_DETAIL_REL)
+    return {}
+
+
+def check_universe(detail_text: str | None, issues: dict) -> dict:
+    """plan §1 눈금별 check 와 소유 ID → {눈금: {'checks': {check: [소유 ID | '공통']}, 'n_stated': n}}.
+
+    0% = §1-0 표(check · 내용 · 소유), 10~100% = 각 눈금 표의 '포함 ID · check' 칸.
+    """
+    pf = issues["parse_failures"].append
+    out: dict = {}
+    sec = slice_section(detail_text, r"^## §1\. ", r"^## §2\. ")
+    if not sec:
+        pf("plan §1 체크포인트 게이트 없음 — %s" % PLAN_DETAIL_REL)
+        return out
+    heads = list(re.finditer(r"^### ", sec, re.M))
+    for i, head in enumerate(heads):
+        body = sec[head.start() : heads[i + 1].start() if i + 1 < len(heads) else len(sec)]
+        m = re.match(r"### §1-\d+ (\d+)% ", body)
+        if not m:
+            continue
+        tick = int(m.group(1))
+        checks: dict = {}
+        n_stated = None
+        tables = parse_tables(body)
+        if tick == 0:
+            for header, rows in tables:
+                if header[:1] == ["check"]:
+                    for row in rows:
+                        checks[row[0].strip("*` ")] = _ID_REF.findall(row[-1])[:1]
+        else:
+            cell = next((row[1] for _h, rows in tables for row in rows if row[0].strip() == "포함 ID · check"), None)
+            if cell is None:
+                pf("plan §1 %d%% '포함 ID · check' 칸 없음" % tick)
+                continue
+            for group in _OWNER_GROUP.finditer(cell):
+                for cid in expand_checks(group.group(2)):
+                    checks.setdefault(cid, []).extend(group.group(1).split("·"))
+            for common in re.finditer(r"공통\s+", cell):
+                em = _CHECK_EXPR.match(cell, common.end())
+                for cid in expand_check_match(em) if em else []:
+                    checks.setdefault(cid, []).append("공통")
+            nm = re.search(r"\bn\s*=\s*(\d+)", cell)
+            n_stated = int(nm.group(1)) if nm else None
+            if n_stated is None:
+                pf("plan §1 %d%% 'n = ' 없음" % tick)
+        stray = [c for c in checks if check_tick(c) != tick]
+        if stray or not checks:
+            pf("plan §1 %d%% check 목록 이상: %s" % (tick, " · ".join(stray) or "비어 있음"))
+        out[tick] = {"checks": checks, "n_stated": n_stated}
+    return out
+
+
+def detail_sections(detail_text: str | None):
+    """plan §2 `### <ID> · 제목 (<눈금>% …)` 절 → [(IDs, 눈금 int | '연구' | None, 헤딩, 본문)]. §2 가 없으면 None."""
+    sec = slice_section(detail_text, r"^## §2\. ", r"^## §3\. ")
+    if not sec:
+        return None
+    heads = list(re.finditer(r"^### (.+)$", sec, re.M))
+    out = []
+    for i, head in enumerate(heads):
+        title = head.group(1).strip()
+        lead = re.match(r"(%s(?:\s*·\s*%s)*)" % (ID_TOKEN, ID_TOKEN), title)
+        paren = re.search(r"\(\s*(?:(\d+)%|(연구))[^()]*\)\s*$", title)
+        tick = (int(paren.group(1)) if paren.group(1) else "연구") if paren else None
+        body = sec[head.start() : heads[i + 1].start() if i + 1 < len(heads) else len(sec)]
+        out.append((re.split(r"\s*·\s*", lead.group(1)) if lead else [], tick, title, body))
+    return out
+
+
+def detail_headings(detail_text: str | None, issues: dict):
+    """plan §2 헤딩 → {ID: 눈금(int) | '연구'}. §2 자체가 없으면 None (파싱 실패 1건, 대조는 건너뛴다)."""
+    sections = detail_sections(detail_text)
+    if sections is None:
+        issues["parse_failures"].append("plan §2 ID 상세 없음 — %s" % PLAN_DETAIL_REL)
+        return None
+    out: dict = {}
+    for tokens, tick, title, _body in sections:
+        if not tokens or tick is None:
+            issues["parse_failures"].append("plan §2 헤딩 형식(`### <ID> · 제목 (<눈금>%)`) 아님: " + title)
+            continue
+        out.update((token, tick) for token in tokens)
+    return out
+
+
+def build_progress(plan_text, detail_text, changelog_text, status_text, root: Path) -> dict:
+    """PLAN §1·§2·§3 표 + plan §0-3·§1·§2 → 세 배지 · 눈금 · ID · 결정 대기 + --check 3종 목록."""
+    issues: dict = {"parse_failures": [], "evidence_missing": [], "state_mismatch": []}
+    pf, ev, sm = (issues[k].append for k in ("parse_failures", "evidence_missing", "state_mismatch"))
+    tables = plan_tables(plan_text)
+    if not plan_text:
+        pf("PLAN.md 없음")
+
+    ids, by_id, row_text, accept = [], {}, {}, {}
+    t2 = tables.get("2")
+    c2 = column_map(t2[0], ("ID", "눈금", "작업", "선행", "수용", "상태"), "PLAN.md §2", issues) if t2 else None
+    if plan_text and not t2:
+        pf("PLAN.md §2 작업 ID 표 없음")
+    for row in t2[1] if c2 else []:
+        token, rung_raw, state = row[c2["ID"]].strip("*` "), row[c2["눈금"]].strip(), state_token(row[c2["상태"]])
+        rung = int(rung_raw) if rung_raw in {str(p) for p in (0,) + RUNG_PCTS} else ("연구" if rung_raw == "연구" else None)
+        if not re.fullmatch(ID_TOKEN, token) or token in by_id:
+            pf("PLAN.md §2 ID 형식 아님 또는 중복: %r" % token)
+            continue
+        if rung is None:
+            pf("PLAN.md §2 %s 눈금 %r — 0 · 10~100 · 연구 중 하나" % (token, rung_raw))
+        if state is None:
+            pf("PLAN.md §2 %s 상태 칸이 ⬜·🟡·완료·🔒 로 시작하지 않음: %r" % (token, row[c2["상태"]][:16]))
+        entry = {"id": token, "rung": rung, "title": row[c2["작업"]], "status_text": row[c2["상태"]], "state": state}
+        ids.append(entry)
+        by_id[token], row_text[token], accept[token] = entry, " ".join(row), row[c2["수용"]]
+
+    rungs = []
+    t1 = tables.get("1")
+    c1 = column_map(t1[0], ("눈금", "이름", "포함 ID", "수용 게이트", "상태"), "PLAN.md §1", issues) if t1 else None
+    if plan_text and not t1:
+        pf("PLAN.md §1 진행률 표 없음")
+    for row in t1[1] if c1 else []:
+        pm, state = re.fullmatch(r"(\d+)%", row[c1["눈금"]].strip()), state_token(row[c1["상태"]])
+        if not pm:
+            pf("PLAN.md §1 눈금 칸 %r — `NN%%` 형식" % row[c1["눈금"]])
+            continue
+        if state is None:
+            pf("PLAN.md §1 %s 상태 칸 %r — ⬜ · 🟡 · `완료` 중 하나 (✅ 대신 `완료`)" % (pm.group(0), row[c1["상태"]]))
+        rungs.append({"pct": int(pm.group(1)), "name": row[c1["이름"]], "ids": _ID_REF.findall(row[c1["포함 ID"]]),
+                      "gate": row[c1["수용 게이트"]], "status": state, "_row": " ".join(row)})
+    if c1 and tuple(r["pct"] for r in rungs) != RUNG_PCTS:
+        pf("PLAN.md §1 눈금 = %s — 10%%~100%% 10행이어야 화면 %% = 완료 행 수 ÷ 10"
+           % " · ".join("%d%%" % r["pct"] for r in rungs))
+
+    decisions = []
+    t3 = tables.get("3")
+    c3 = column_map(t3[0], ("ID", "항목", "내용"), "PLAN.md §3", issues) if t3 else None
+    if plan_text and not t3:
+        pf("PLAN.md §3 결정 대기 표 없음")
+    for row in t3[1] if c3 else []:
+        decisions.append({"id": row[c3["ID"]].strip("*` "), "title": row[c3["항목"]], "text": row[c3["내용"]]})
+
+    def effective(token: str):
+        """§2 에 있으면 그 상태, 없으면 CHANGELOG 닫힘 줄이 있을 때만 `완료`."""
+        if token in by_id:
+            return by_id[token]["state"], None
+        line = changelog_line(token, changelog_text)
+        return (DONE, line) if line else (None, None)
+
+    # check 상태: PLAN §2 상태 칸의 green/red/만 열림 기록 + 소유 ID 완료 + 눈금 행 완료
+    frozen = frozen_n(detail_text, issues)
+    universe = check_universe(detail_text, issues)
+    known = {c for u in universe.values() for c in u["checks"]}
+    green: dict = {}
+    red: dict = {}
+    for entry in ids:
+        text = entry["status_text"]
+        for m in _CHECK_EXPR.finditer(text):
+            tail = _DECL_TAIL.match(text, m.end())
+            if not tail:
+                continue
+            cids = expand_check_match(m)
+            if known and any(c not in known for c in cids):
+                pf("PLAN.md §2 %s 상태 칸 %s — plan §1 check 목록에 없음" % (entry["id"], m.group(0)))
+            if tail.group(1):
+                for c in cids:
+                    (green if tail.group(1) == "green" else red).setdefault(c, []).append(entry["id"])
+                continue
+            for c in expand_checks(accept[entry["id"]]):  # `X 만 열림` = 이 행 수용 check 중 X 밖은 green
+                if c not in cids:
+                    green.setdefault(c, []).append(entry["id"])
+    rung_state = {r["pct"]: r["status"] for r in rungs}
+    detail = {}
+    for tick, u in sorted(universe.items()):
+        g_list = sorted(
+            c for c, owners in u["checks"].items()
+            if c in green or rung_state.get(tick) == DONE
+            or any(effective(o)[0] == DONE for o in owners if o != "공통")
+        )
+        n = frozen.get(tick, len(u["checks"])) if tick else len(u["checks"])
+        detail[tick] = {"g": len(g_list), "n": n, "green": g_list, "red": sorted(c for c in u["checks"] if c in red)}
+        both = [c for c in g_list if c in red]
+        if both:
+            sm("check %s — green 과 red 가 함께 기록됨(%s)" % (" · ".join(both), " · ".join(sorted({i for c in both for i in red[c]}))))
+        if tick and frozen.get(tick) is not None and frozen[tick] != len(u["checks"]):
+            sm("plan §0-3 동결 n %d%% = %d ↔ plan §1 check %d개" % (tick, frozen[tick], len(u["checks"])))
+        if tick and u["n_stated"] is not None and frozen.get(tick) not in (None, u["n_stated"]):
+            sm("plan §0-3 동결 n %d%% = %d ↔ plan §1 'n = %d'" % (tick, frozen[tick], u["n_stated"]))
+    for entry in ids:
+        early = [c for c in expand_checks(accept[entry["id"]]) if c in green]
+        if entry["state"] in NOT_STARTED and early:
+            sm("PLAN.md §2 %s = %s 인데 check %s green 기록" % (entry["id"], entry["state"], " · ".join(early)))
+
+    # PLAN §1 행 ↔ §2 ID (눈금·상태) · §2 ↔ plan §2 상세 헤딩
+    listed = {}
+    for r in rungs:
+        known_states = []
+        for token in r["ids"]:
+            listed[token] = r["pct"]
+            state, _line = effective(token)
+            if token in by_id and by_id[token]["rung"] != r["pct"]:
+                sm("PLAN.md §1 %d%% 행 %s ↔ §2 눈금 %s" % (r["pct"], token, by_id[token]["rung"]))
+            if state is None and token not in by_id:
+                sm("PLAN.md §1 %d%% 행 %s — §2 표에도 CHANGELOG 에도 없음" % (r["pct"], token))
+            if state:
+                known_states.append(state)
+        if not r["ids"]:
+            pf("PLAN.md §1 %d%% 포함 ID 없음" % r["pct"])
+        started = any(s in (S_ACTIVE, DONE) for s in known_states)
+        if r["status"] == DONE and any(s != DONE for s in known_states):
+            sm("PLAN.md §1 %d%% = 완료 인데 포함 ID 중 완료 아님: %s"
+               % (r["pct"], " · ".join(t for t in r["ids"] if effective(t)[0] not in (DONE, None))))
+        if r["status"] in NOT_STARTED and started:
+            sm("PLAN.md §1 %d%% = %s 인데 포함 ID 가 진행·완료" % (r["pct"], r["status"]))
+        if r["status"] == S_ACTIVE and known_states and not started:
+            sm("PLAN.md §1 %d%% = 🟡 인데 포함 ID 전부 미착수" % r["pct"])
+    heads = detail_headings(detail_text, issues)
+    for entry in ids:
+        if isinstance(entry["rung"], int) and entry["rung"] >= 10 and entry["id"] not in listed:
+            sm("PLAN.md §2 %s(눈금 %d) — §1 %d%% 행 포함 ID 에 없음" % (entry["id"], entry["rung"], entry["rung"]))
+        if heads is None:
+            continue
+        if entry["id"] not in heads:
+            sm("PLAN.md §2 %s — plan §2 상세 헤딩 `### %s · ` 없음" % (entry["id"], entry["id"]))
+        elif entry["rung"] is not None and heads[entry["id"]] != entry["rung"]:
+            sm("PLAN.md §2 %s 눈금 %s ↔ plan §2 헤딩 %s" % (entry["id"], entry["rung"], heads[entry["id"]]))
+
+    done_rows = sum(1 for r in rungs if r["status"] == DONE)
+    platform_pct = done_rows * 100 // len(RUNG_PCTS)
+    for line in (status_text or "").splitlines():
+        cm = re.search(r"진행률\s*(\d+)%", line) if line.strip().startswith("- **현재**") else None
+        if cm and int(cm.group(1)) != platform_pct:
+            sm("aibrain/state/STATUS.md 현재 = 진행률 %s%% ↔ PLAN §1 완료 %d행 = %d%%" % (cm.group(1), done_rows, platform_pct))
+
+    # 증거 없는 `완료` (plan §0-4): §2 ID 는 자기 행의 session 인용, §1 행은 자기 행 또는 포함 ID 전부의 증거
+    for entry in ids:
+        if entry["state"] == DONE:
+            found, absent = evidence_files(row_text[entry["id"]], root)
+            if absent or not found:
+                ev("PLAN.md §2 %s = 완료 — %s" % (entry["id"], "인용 파일 없음: " + " · ".join(absent) if absent
+                                                  else "증거 `pipeline/results/session_*.md` 인용 없음"))
+    for r in rungs:
+        if r["status"] != DONE:
+            continue
+        found, absent = evidence_files(r["_row"], root)
+        if found and not absent:
+            continue
+        lacking = []
+        for token in r["ids"]:
+            source = row_text.get(token) or changelog_line(token, changelog_text) or ""
+            f, a = evidence_files(source, root)
+            if a or not (f or (token not in by_id and _HASH.search(source))):
+                lacking.append(token)
+        if absent or lacking:
+            ev("PLAN.md §1 %d%% = 완료 — 증거 없음: %s" % (r["pct"], " · ".join(absent + lacking)))
+
+    nxt = next((r for r in rungs if r["status"] != DONE), None)
+    nd = detail.get(nxt["pct"]) if nxt else None
+    ahead = sum(v["g"] for t, v in detail.items() if nxt and t > nxt["pct"])
+    label = "%d%%" % platform_pct
+    if nd:
+        label += " (다음 눈금 %d/%d%s)" % (nd["g"], nd["n"], " · 선행 green %d" % ahead if ahead else "")
+    d0 = detail.get(0, {"g": 0, "n": 0, "green": []})
+    design = {"g": d0["g"], "n": d0["n"],
+              "open": sorted(c for c in universe.get(0, {}).get("checks", {}) if c not in d0["green"])}
+    design["label"] = "설계 PASS" if d0["n"] and d0["g"] == d0["n"] else "설계 %d/%d" % (d0["g"], d0["n"])
+    owner_state, owner_line = effective(ECONOMICS_OWNER)
+    recorded = {m.group(1): m.group(2) for m in _M_STATE.finditer(
+        by_id[ECONOMICS_OWNER]["status_text"] if ECONOMICS_OWNER in by_id else owner_line or "")}
+    economics = {
+        "M%s" % k: recorded.get(k) or ("NOT_RUN" if owner_state in NOT_STARTED else None) for k in "0123"
+    }
+    return {
+        "platform_pct": platform_pct,
+        "badges": {
+            "platform": {"pct": platform_pct, "done_rows": done_rows, "rows": len(RUNG_PCTS),
+                         "next": {"pct": nxt["pct"], "g": nd["g"], "n": nd["n"]} if nd else None,
+                         "ahead_green": ahead, "label": label},
+            "design": design,
+            "economics": economics,
+        },
+        "rungs": [{"pct": r["pct"], "name": r["name"], "ids": r["ids"], "gate": r["gate"], "status": r["status"],
+                   "detail": detail.get(r["pct"])} for r in rungs],
+        "ids": ids,
+        "decisions_pending": decisions,
+        "issues": issues,
+    }
+
+
+def economics_label(economics: dict) -> str:
+    return " · ".join("%s %s" % (k, v or "기록 없음") for k, v in economics.items())
 
 
 # ---------------------------------------------------------------- 절 1
+
+
+def progress_badges_html(model: dict) -> str:
+    """세 배지 — 플랫폼(막대) · 설계 · 경제성. 하나의 완료율로 합치지 않는다 (plan §0-1)."""
+    badges = model["badges"]
+    platform, design = badges["platform"], badges["design"]
+    nxt = platform["next"]
+    detail = ""
+    if nxt:
+        detail = " · 다음 눈금 %d%% green check %d/%d (n = plan §0-3 동결값, %%에 가산 0)" % (nxt["pct"], nxt["g"], nxt["n"])
+        if platform["ahead_green"]:
+            detail += " · 선행 green %d" % platform["ahead_green"]
+    return (
+        '<div class="kpi"><div><div class="kpi-val">%s</div>'
+        '<div class="k2">플랫폼 — PLAN §1 <code>완료</code> %d행 ÷ %d%s</div></div>'
+        '<div class="bar"><span style="width:%d%%"></span></div></div>'
+        % (esc(platform["label"]), platform["done_rows"], platform["rows"], esc(detail), platform["pct"])
+    ) + tiles(
+        [
+            (design["label"], "설계 — plan §1-0 C00 check" + (" · 열림 %s" % " ".join(design["open"]) if design["open"] else "")),
+            (economics_label(badges["economics"]), "경제성 — PLAN §2 %s 상태 칸의 M 판정 기록 (plan §7)" % ECONOMICS_OWNER),
+        ]
+    ) + (
+        '<p class="k2">세 배지는 합치지 않는다(plan §0-1). check 상태는 PLAN §2 상태 칸의 <code>C… green</code> · '
+        "<code>C… red</code> · <code>C…만 열림</code> 기록과 소유 ID <code>완료</code>만 읽는다. 경제성은 판정 기록이 "
+        "없을 때 소유 ID가 미착수(⬜)면 NOT_RUN, 그 밖은 ‘기록 없음’.</p>"
+    )
 
 
 def section_now():
@@ -660,22 +1129,10 @@ def section_now():
     parts = ['<section id="s1"><div class="eyebrow">절 1</div><h2>지금 — 어디까지 왔나</h2>']
     table = PLAN_T.get("1")
     if not table:
-        parts.append(missing_block("PLAN.md §1 슬라이스 표", "PLAN.md", "슬라이스 표(상태 칸 포함)를 §1에 적는다."))
+        parts.append(missing_block("PLAN.md §1 진행률 표", "PLAN.md", "눈금 10행 표(상태 칸 포함)를 §1에 적는다."))
     else:
-        header, rows = table
-        try:
-            col = header.index("상태")
-        except ValueError:
-            col = 2
-        total = len(rows)
-        done = sum(1 for r in rows if r[col].strip() == "완료")
-        pct = round(done * 100 / total) if total else 0
-        items += 1
-        parts.append(
-            '<div class="kpi"><div><div class="kpi-val">%d%%</div>'
-            '<div class="k2">PLAN §1 완료 %d 행 ÷ 전체 %d 행 (다른 식 없음)</div></div>'
-            '<div class="bar"><span style="width:%d%%"></span></div></div>' % (pct, done, total, pct)
-        )
+        items += 3
+        parts.append(progress_badges_html(PROGRESS))
     if not STATUS:
         parts.append(missing_block("aibrain/state/STATUS.md", "aibrain/state/STATUS.md", "현재·가동·다음·결정 대기 4줄을 적는다."))
     else:
@@ -745,9 +1202,7 @@ def section_goal():
 
         def cell(r_i, c_i, text, name):
             if name.startswith("귀속"):
-                return re.sub(
-                    r"\b([IDR]\d{2})\b", r'<a href="%s#id-\1">\1</a>' % P_PLAN, md_inline(text)
-                )
+                return link_plan_ids(md_inline(text))
             return md_inline(text)
 
         parts.append('<div class="eyebrow mt24">목표별 완성 기준 (PLAN §0)</div>')
@@ -1139,9 +1594,199 @@ def swimlane_svg(header, rows):
     return '<div class="sc">%s</div>' % "".join(out)
 
 
+def line_count(path: Path) -> int:
+    data = path.read_bytes()
+    return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def rust_crates():
+    """rust/Cargo.toml [workspace] members → [{name, deps, description, src, tests}] — 생성 시점 실측.
+
+    deps = 그 crate Cargo.toml [dependencies] 중 workspace member · src/tests = (.rs 파일 수, 줄 수).
+    실패는 (None, 사유).
+    """
+    text = read_source("rust/Cargo.toml")
+    if text is None:
+        return None, "rust/Cargo.toml 없음"
+    try:
+        members = list(tomllib.loads(text)["workspace"]["members"])
+    except (tomllib.TOMLDecodeError, KeyError, TypeError) as exc:
+        return None, "rust/Cargo.toml [workspace] members 파싱 실패 (%s)" % exc
+    if not members:
+        return None, "rust/Cargo.toml [workspace] members 비어 있음"
+    crates = []
+    for name in members:
+        manifest = read_source("rust/%s/Cargo.toml" % name)
+        if manifest is None:
+            return None, "rust/%s/Cargo.toml 없음" % name
+        try:
+            data = tomllib.loads(manifest)
+        except tomllib.TOMLDecodeError as exc:
+            return None, "rust/%s/Cargo.toml 파싱 실패 (%s)" % (name, exc)
+        stats = {}
+        for part in ("src", "tests"):
+            files = sorted((ROOT / "rust" / name / part).rglob("*.rs"))
+            stats[part] = (len(files), sum(line_count(p) for p in files))
+        crates.append({
+            "name": name,
+            "deps": [d for d in data.get("dependencies", {}) if d in members],
+            "description": data.get("package", {}).get("description", ""),
+            "src": stats["src"],
+            "tests": stats["tests"],
+        })
+    return crates, None
+
+
+def crate_layout(crates) -> dict:
+    """열 = crypto-* 의존의 최장 경로 깊이, 행 = 같은 열 안의 members 순서 → {crate: (열, 행)}."""
+    by_name = {c["name"]: c for c in crates}
+    depth: dict = {}
+
+    def walk(name, trail):
+        if name in trail:
+            raise ValueError("의존 순환 " + " → ".join(trail + (name,)))
+        if name not in depth:
+            depth[name] = 1 + max((walk(d, trail + (name,)) for d in by_name[name]["deps"]), default=-1)
+        return depth[name]
+
+    pos, used = {}, {}
+    for c in crates:
+        col = walk(c["name"], ())
+        pos[c["name"]] = (col, used.get(col, 0))
+        used[col] = used.get(col, 0) + 1
+    return pos
+
+
+def reduced_edges(crates) -> list:
+    """직접 의존 중 다른 의존을 거쳐서도 닿는 간선은 그림에서 뺀다 (표에는 직접 의존 전부)."""
+    by_name = {c["name"]: c for c in crates}
+    reach: dict = {}
+
+    def closure(name):
+        if name not in reach:
+            reach[name] = set()
+            for d in by_name[name]["deps"]:
+                reach[name] |= {d} | closure(d)
+        return reach[name]
+
+    return [
+        (c["name"], d)
+        for c in crates
+        for d in c["deps"]
+        if not any(d in closure(o) for o in c["deps"] if o != d)
+    ]
+
+
+def crate_plan_ids(names) -> dict:
+    """plan §2 ID 상세 절 본문이 crate 이름을 언급하면 그 ID (PLAN §2 에 열린 것만) — 언급이지 소유 판정이 아니다."""
+    out = {n: [] for n in names}
+    for tokens, _tick, _title, body in detail_sections(PLAN_DETAIL) or []:
+        open_tokens = [t for t in tokens if t in PLAN_OPEN_IDS]
+        for n in names:
+            if re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(n), body):
+                out[n].extend(t for t in open_tokens if t not in out[n])
+    return out
+
+
+def crate_map_svg(crates, pos, edges, mentions) -> str:
+    w, h, gx, gy, x0, y0 = 156, 70, 20, 22, 16, 16
+    cols = 1 + max(c for c, _r in pos.values())
+    rows = 1 + max(r for _c, r in pos.values())
+    width, height = x0 * 2 + cols * (w + gx) - gx, y0 * 2 + rows * (h + gy) - gy + 8
+
+    def box(name):
+        col, row = pos[name]
+        return x0 + col * (w + gx), y0 + row * (h + gy)
+
+    out = [
+        '<svg viewBox="0 0 %d %d" role="img" aria-label="v3 crate 의존 지도" class="dg">' % (width, height),
+        '<defs><marker id="ac" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">'
+        '<path d="M0 0 L8 4 L0 8 z" fill="#5a5a5a"/></marker></defs>',
+    ]
+    far = [e for e in edges if pos[e[0]][0] - pos[e[1]][0] != 1]
+    for a, b in edges:
+        (ax, ay), (bx, by) = box(a), box(b)
+        if (a, b) in far:  # 열을 건너뛰는 간선 = 아래쪽 행 밑 통로로 돌린다
+            lane = y0 + max(pos[a][1], pos[b][1]) * (h + gy) + h + gy / 2 + 4 * far.index((a, b))
+            out.append(
+                '<path d="M%d %d V%d H%d V%d" fill="none" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ac)"/>'
+                % (ax + w / 2, ay + h, lane, bx + w / 2, by + h + 3)
+            )
+        else:
+            out.append(
+                '<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="#5a5a5a" stroke-width="1.5" marker-end="url(#ac)"/>'
+                % (ax - 2, ay + h / 2, bx + w + 5, by + h / 2)
+            )
+    for c in crates:
+        x, y = box(c["name"])
+        ids = " ".join(mentions.get(c["name"], [])) or "plan §2 언급 ID 없음"
+        out.append('<a class="nd" href="#crate-%s" aria-label="%s 표 행으로">' % (esc(c["name"]), esc(c["name"])))
+        out.append('<rect x="%d" y="%d" width="%d" height="%d" rx="7" fill="#1a1a1a" stroke="#2a2a2a"/>' % (x, y, w, h))
+        out.append('<text x="%d" y="%d" class="nt">%s</text>' % (x + 10, y + 18, esc(c["name"])))
+        out.append('<text x="%d" y="%d" class="nm">rust/%s/</text>' % (x + 10, y + 33, esc(c["name"])))
+        out.append(
+            '<text x="%d" y="%d" class="nm">src %d·%s줄 · tests %d·%s줄</text>'
+            % (x + 10, y + 48, c["src"][0], "{:,}".format(c["src"][1]), c["tests"][0], "{:,}".format(c["tests"][1]))
+        )
+        out.append('<text x="%d" y="%d" class="ni">%s</text>' % (x + 10, y + 63, esc(ids if len(ids) <= 24 else ids[:23] + "…")))
+        out.append("</a>")
+    out.append("</svg>")
+    return "".join(out)
+
+
+def section_crates():
+    """절 3 앞머리 — v3 crate 지도. 노드 = rust/Cargo.toml members, 화살표 = crate Cargo.toml 의 crypto-* 의존."""
+    head = '<div class="eyebrow">v3 crate 지도 — <code>rust/</code> 실측 (목표 구조·의존 방향 정본 = ARCHITECTURE §1)</div>'
+    crates, error = rust_crates()
+    if error:
+        return head + parse_fail("v3 crate 노드", error, "rust/Cargo.toml [workspace] members 와 각 crate Cargo.toml 을 확인한다."), 0
+    try:
+        pos = crate_layout(crates)
+    except ValueError as exc:
+        return head + parse_fail("v3 crate 의존 깊이", str(exc), "crate Cargo.toml 의 crypto-* 의존 순환을 없앤다."), 0
+    mentions = crate_plan_ids([c["name"] for c in crates])
+    header = ["crate", "위치", "직접 의존 (Cargo.toml)", "src .rs", "tests .rs", "설명 (Cargo.toml description)", "plan §2 언급 ID"]
+    rows = [
+        [
+            c["name"],
+            "`rust/%s/`" % c["name"],
+            " · ".join(c["deps"]) or "—",
+            "%d파일 %s줄" % (c["src"][0], "{:,}".format(c["src"][1])),
+            "%d파일 %s줄" % (c["tests"][0], "{:,}".format(c["tests"][1])),
+            c["description"] or "—",
+            " ".join(mentions[c["name"]]) or "—",
+        ]
+        for c in crates
+    ]
+
+    def cell(r_i, c_i, text, name):
+        if c_i == 0:
+            return "<b>%s</b>" % esc(text)
+        if name.startswith("plan"):
+            return link_plan_ids(md_inline(text))
+        return md_inline(text)
+
+    return (
+        head
+        + '<div class="sc">%s</div>' % crate_map_svg(crates, pos, reduced_edges(crates), mentions)
+        + '<p class="k2">노드 = <code>rust/Cargo.toml</code> [workspace] members · 열 = <code>crypto-*</code> 의존의 최장 깊이 · '
+        "화살표 머리 = 의존 대상(다른 의존을 거쳐 닿는 간선은 그림에서 생략, 표는 직접 의존 전부) · 파일·줄 = 생성 시점 "
+        "<code>src/</code>·<code>tests/</code> .rs 실측 · 언급 ID = plan §2 그 ID 절이 crate 이름을 적은 것(소유 판정 아님). "
+        "노드를 누르면 표의 그 행으로 간다.</p>"
+        + table_html(header, rows, cell=cell, row_attr=lambda r_i, row: ' id="crate-%s"' % esc(row[0]))
+    ), len(crates)
+
+
 def section_pipeline():
     items = 0
     parts = ['<section id="s3"><div class="eyebrow">절 3</div><h2>다이어그램 A — 매매 파이프라인</h2>']
+    crate_html, crate_items = section_crates()
+    items += crate_items
+    parts.append(crate_html)
+    parts.append(
+        '<div class="eyebrow mt24">Arm A 10단 — 현행 Python <code>00_auto_trade/src/auto_trade/</code> '
+        "(역사·유지보수, STRATEGY §16)</div>"
+    )
     if not CODE_MAP or not SEC16:
         parts.append(missing_block("STRATEGY.md §16 코드 지도", "STRATEGY.md", "§16 에 패키지별 모듈 표(파일·줄·책임·핵심 심볼·importer·상태)를 적는다."))
         parts.append("</section>")
@@ -1444,25 +2089,18 @@ def section_plan():
         for row in r2:
             key = row[w_i].strip("*` ") or "—"
             weeks[key] = weeks.get(key, 0) + 1
-    slice_done = slice_total = 0
-    if PLAN_T.get("1"):
-        h1, r1 = PLAN_T["1"]
-        try:
-            s_i = h1.index("상태")
-        except ValueError:
-            s_i = 2
-        slice_total = len(r1)
-        slice_done = sum(1 for r in r1 if r[s_i].strip() == "완료")
+    badges = PROGRESS["badges"]
     parts.append(
         tiles(
             [
-                ("%d%%" % (round(slice_done * 100 / slice_total) if slice_total else 0), "진행률 (§1 완료÷전체)"),
+                (badges["platform"]["label"], "플랫폼 (§1 완료 ÷ 10)"),
+                (badges["design"]["label"], "설계 (C00)"),
                 (sum(weeks.values()), "작업 ID"),
             ]
             + [(v, "%s 건" % k) for k, v in sorted(weeks.items())]
             + [
                 (len(PLAN_T.get("3", ([], []))[1]) if PLAN_T.get("3") else 0, "결정 대기"),
-                (sum(1 for v in verdicts.values() if v == "MISSING"), "반례 MISSING"),
+                (sum(1 for v in verdicts.values() if v == "MISSING"), "반례 MISSING (TEST-02)"),
             ]
         )
     )
@@ -1470,15 +2108,25 @@ def section_plan():
     if PLAN_T.get("1"):
         header, rows = PLAN_T["1"]
         items += len(rows)
+        detail = {r["pct"]: r["detail"] for r in PROGRESS["rungs"]}
+        tick_i = header.index("눈금") if "눈금" in header else 0
 
         def cell(r_i, c_i, text, name):
             if name == "상태":
-                done = text.strip() == "완료"
-                return (dot("ok") if done else dot("mid")) + md_inline(text)
+                return (dot("ok") if state_token(text) == DONE else dot("mid")) + md_inline(text)
+            if name == "포함 ID":
+                return link_plan_ids(md_inline(text))
+            if name.startswith("수용"):
+                return link_t_ids(md_inline(text))
             return md_inline(text)
 
-        parts.append('<div class="eyebrow">슬라이스 (PLAN §1)</div>')
-        parts.append(table_html(header, rows, cell=cell))
+        def gn(row):
+            m = re.fullmatch(r"(\d+)%", row[tick_i].strip())
+            d = detail.get(int(m.group(1))) if m else None
+            return "%d/%d" % (d["g"], d["n"]) if d else "—"
+
+        parts.append('<div class="eyebrow">체크포인트 10행 (PLAN §1) — green check g/n 은 표시만, %에 가산 0</div>')
+        parts.append(table_html(header + ["green check g/n"], [row + [gn(row)] for row in rows], cell=cell))
 
     if PLAN_T.get("2"):
         header, rows = PLAN_T["2"]
@@ -1490,10 +2138,10 @@ def section_plan():
 
         def cell(r_i, c_i, text, name):
             out = md_inline(text)
-            if name in ("선행",):
-                out = re.sub(r"\b([IDR]\d{2}(?:-a)?)\b", r'<a href="%s#id-\1">\1</a>' % P_PLAN, out)
+            if name == "선행":
+                out = link_plan_ids(out)
             elif name.startswith("수용"):
-                out = re.sub(r"\bT(\d{2})\b", r'<a href="%s#T\1">T\1</a>' % P_STRAT, out)
+                out = link_t_ids(out)
             elif name == "ID":
                 out = '<b>%s</b>' % out
             return out
@@ -1522,11 +2170,15 @@ def section_plan():
 
 def section_counters():
     items = 0
-    parts = ['<section id="s6"><div class="eyebrow">절 6</div><h2>반례 28 — 어떤 상황을 보장해야 하고 지금 어디까지 되나</h2>']
+    _table1, body3, table3 = counter_tables()
+    parts = [
+        '<section id="s6"><div class="eyebrow">절 6</div><h2>반례 %d — 어떤 상황을 보장해야 하고 지금 어디까지 되나</h2>'
+        % len(T_ANCHORS)
+    ]
     t1 = strategy_chunk(r"^### TEST-01 · ", r"^#### TEST-02 · ")
     t2 = strategy_chunk(r"^#### TEST-02 · ", r"^#### 계약 실재 확인")
     if not t1 or not t2:
-        parts.append(missing_block("STRATEGY.md §13 반례 표", "STRATEGY.md", "§13 TEST-01(T01~T28) 와 TEST-02(판정표)를 적는다."))
+        parts.append(missing_block("STRATEGY.md §13 반례 표", "STRATEGY.md", "§13 TEST-01(반례 표)과 TEST-02(판정표)를 적는다."))
         parts.append("</section>")
         return "".join(parts), items
 
@@ -1587,6 +2239,29 @@ def section_counters():
         return ' id="%s"' % esc(row[0])
 
     parts.append(table_html(header, rows, cls="t ct", cell=cell, row_attr=row_attr))
+
+    if table3:
+        h3, r3 = table3
+        items += len(r3)
+        intro = "\n".join(l for l in (body3 or "").splitlines()[1:] if not l.lstrip().startswith("|"))
+
+        def cell3(r_i, c_i, text, name):
+            if c_i == 0:
+                return "<b>%s</b>" % md_inline(text)
+            if name.startswith("PLAN"):
+                return link_plan_ids(md_inline(text))
+            return md_inline(text)
+
+        parts.append(
+            '<div class="eyebrow mt24">TEST-03 · 반례 %s~%s (%d행) — 원문 표, 판정 열 없음</div>'
+            % (esc(r3[0][0].strip("*` ")), esc(r3[-1][0].strip("*` ")), len(r3))
+        )
+        parts.append(render_md(intro))
+        parts.append(
+            table_html(h3, r3, cls="t ct", cell=cell3, row_attr=lambda r_i, row: ' id="%s"' % esc(row[0].strip("*` ")))
+        )
+    else:
+        parts.append(parse_fail("TEST-03 반례 표", "STRATEGY.md §13 TEST-03", "TEST-03 표(ID·주입할 상황·기대 결과·출처·PLAN·check)를 적는다."))
 
     contract_chunk = strategy_chunk(r"^#### 계약 실재 확인", r"^#### 설계·구현·경제성 완료는 분리한다")
     if contract_chunk:
@@ -1825,7 +2500,8 @@ def section_sources():
         parts.append('<details class="blk"><summary>STRATEGY §17 출처·근거 범위 (O1 · 사용 방식 · S1~S10)</summary>%s</details>' % render_md(re.sub(r"^## §17\..*$", "", chunk, count=1, flags=re.M)))
     parts.append(
         '<p class="k2">이 화면은 <code>scripts/viz/build_cryptoplan.py</code> 가 <code>STRATEGY.md</code> · <code>PLAN.md</code> · '
-        "<code>aibrain/state/STATUS.md</code> · <code>CHANGELOG.md</code> · <code>docs/research/README.md</code> 다섯 파일과 "
+        "<code>plan/scenario_first_v3.md</code> · <code>aibrain/state/STATUS.md</code> · <code>CHANGELOG.md</code> · "
+        "<code>docs/research/README.md</code> 여섯 파일, <code>rust/</code> crate 매니페스트·소스, "
         "<code>git log</code> 만 읽어 생성한다. 손으로 고치지 않는다 — 내용을 바꾸려면 원본 파일을 고치고 다시 생성한다.</p>"
     )
     parts.append("</section>")
@@ -2078,7 +2754,7 @@ SECTION_TITLES = {
     "3": "3 다이어그램 A 파이프라인",
     "4": "4 다이어그램 B 전략 묶음",
     "5": "5 세부 계획",
-    "6": "6 반례 28",
+    "6": "6 반례",
     "7": "7 코드 지도",
     "8": "8 완성된 사항",
     "9": "9 근거·출처",
@@ -2102,11 +2778,12 @@ def page_shell(filename: str, label: str, section_keys, body: str, built) -> str
         "<title>%s</title>"
         "<style>%s</style></head><body>"
         '<header class="top"><div class="wrap"><h1>%s</h1>'
-        '<div class="k2">목표 정본 STRATEGY.md · 계획 PLAN.md · 커서 STATUS.md · 완료 CHANGELOG.md · 근거 docs/research — '
-        "다섯 장 전부 그 다섯 파일에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div>"
+        '<div class="k2">목표 정본 STRATEGY.md · 계획 PLAN.md + plan/scenario_first_v3.md · 커서 STATUS.md · 완료 CHANGELOG.md · '
+        "근거 docs/research · v3 crate rust/ — 다섯 장 전부 이 원본에서 생성된다 (<code>scripts/viz/build_cryptoplan.py</code>)</div>"
         '<nav>%s<button id="xall" type="button" data-o="0">전체 펼치기</button></nav></div></header>'
         '<main class="wrap">%s</main>'
         '<footer class="wrap">재생성 = <code>python scripts/viz/build_cryptoplan.py</code> (5장 동시) · '
+        "검사 = <code>--check</code> · "
         "외부 요청 0 (스크립트·폰트·이미지 전부 인라인) · 손으로 고치지 않는다</footer>"
         "<script>%s</script></body></html>"
     ) % (esc(title), CSS, esc(title), "".join(nav), body, JS)
@@ -2135,7 +2812,15 @@ def cover_index(page_stats) -> str:
     )
 
 
+# build() 1회분 진행률 모델 (build_progress 결과). 절 1·5 화면과 --check · --json 이 같은 값을 쓴다.
+PROGRESS: dict = {}
+
+
 def build():
+    PANEL_REPORT.clear()
+    PARSE_FAILURES.clear()
+    PROGRESS.clear()
+    PROGRESS.update(build_progress(PLAN, PLAN_DETAIL, CHANGELOG, STATUS, ROOT))
     built = {}
     for key, fn in (
         ("1", section_now),
@@ -2171,8 +2856,55 @@ def build():
     return docs, built, git_calls
 
 
-def main() -> int:
+CHECK_KINDS = ("parse_failures", "evidence_missing", "state_mismatch")
+
+
+def check_findings(model: dict) -> dict:
+    """--check 3종: 진행률 모델의 목록 + 화면에 '없음' 블록으로 나간 파싱 실패."""
+    found = {kind: list(model["issues"][kind]) for kind in CHECK_KINDS}
+    found["parse_failures"] += PARSE_FAILURES
+    return found
+
+
+def print_findings(found: dict) -> None:
+    for kind in CHECK_KINDS:
+        for item in found[kind]:
+            print("[%s] %s" % (kind, item))
+    print(" ".join("%s=%d" % (kind, len(found[kind])) for kind in CHECK_KINDS))
+
+
+def write_progress_json(path: Path, model: dict) -> None:
+    """SCR-05 진행률 파일. 화면은 이 값에 서식만 입힌다(재계산 0). 임시 파일 → 교체 — 읽는 쪽이 반쪽 파일을 보지 않는다."""
+    payload = {"schema": "progress.v1", "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    payload.update((key, model[key]) for key in ("platform_pct", "badges", "rungs", "ids", "decisions_pending"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="docs/cryptoplan*.html 단일 생성 통로")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="HTML 을 쓰지 않는다. 파싱 실패·증거 없는 `완료`·문서 간 상태 불일치가 하나라도 있으면 exit 1",
+    )
+    parser.add_argument("--json", type=Path, metavar="PATH", help="SCR-05 진행률 JSON 을 PATH 에 쓴다")
+    args = parser.parse_args(argv)
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure:  # cp949 콘솔에서 상태 기호(⬜·🟡)가 인코딩 예외로 출력을 끊지 않게
+        reconfigure(errors="backslashreplace")
     docs, built, git_calls = build()
+    found = check_findings(PROGRESS)
+    if args.json:
+        write_progress_json(args.json, PROGRESS)
+        print("진행률 JSON: %s" % args.json)
+    if args.check:
+        print_findings(found)
+        return 1 if any(found.values()) else 0
+    if args.json:
+        return 0  # --json writes only the JSON; the tracked docs/cryptoplan*.html change only on a plain run
     DOCS.mkdir(parents=True, exist_ok=True)
     over = 0
     print("git log 조회: %d회 (CHANGELOG 인용 해시, 생성 시 1회)" % git_calls)
@@ -2220,6 +2952,11 @@ def main() -> int:
         print("상한 초과 %d장 — 내용을 지우지 않고 그대로 둔다 (PLAN §3 OWN-B 판단 대상)." % over)
     else:
         print("모든 장이 상한 이내.")
+    badges = PROGRESS["badges"]
+    print()
+    print("진행률 — 플랫폼 %s · %s · 경제성 %s"
+          % (badges["platform"]["label"], badges["design"]["label"], economics_label(badges["economics"])))
+    print_findings(found)  # 정보 — 기본 실행은 exit 0 (판정은 --check)
     return 0
 
 

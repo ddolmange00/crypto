@@ -1,7 +1,8 @@
-//! `crypto-runtime archive seal|verify` (ARCHITECTURE.md §3-2 row s · §3-6). The archive steps
-//! themselves are `crypto_store::retention`; this module only turns a storage-policy row into an
-//! archive request, checks that the row agrees with ARCHITECTURE.md §3-2 (the `maintain --plan`
-//! comparison) and that the sources belong to it, and reads a job back from its manifest.
+//! `crypto-runtime archive seal|verify` (ARCHITECTURE.md §3-2 rows s·x·y · §3-6). The archive
+//! steps themselves are `crypto_store::retention`; this module only turns a storage-policy row
+//! into an archive request, checks that the row agrees with ARCHITECTURE.md §3-2 (the
+//! `maintain --plan` comparison) and that the sources belong to it, and reads a job back from its
+//! manifest.
 use std::path::{Component, Path, PathBuf};
 
 use crypto_store::retention::{
@@ -63,10 +64,11 @@ pub fn find_policy_store<'a>(
         .ok_or_else(|| StorageCommandError::UnknownStore(store_id.to_string()))
 }
 
-/// Archive request for policy row `store`: class from the row, `policy_id` =
-/// `<policy_id>/<row id>`, sources made absolute in the caller's order (the partition content is
-/// their concatenation in that order), default reader grace, StorageBudget preflight values of
-/// the policy `[preflight]`.
+/// Archive request for policy row `store`: class and source role from the row (rows x·y =
+/// staging exports, unlinked after the 3-way match and the grace; the copy keeps the class),
+/// `policy_id` = `<policy_id>/<row id>`, sources made absolute in the caller's order (the
+/// partition content is their concatenation in that order), default reader grace, StorageBudget
+/// preflight values of the policy `[preflight]`.
 pub fn build_archive_request(
     policy: &StoragePolicy,
     store: &StoreSpec,
@@ -82,6 +84,7 @@ pub fn build_archive_request(
         store: store.id.clone(),
         partition: command.partition.clone(),
         class: store.class,
+        source_role: store.source_role,
         policy_id: format!("{}/{}", policy.policy_id, store.id),
         schema_version: command.schema_version.clone(),
         sources,
@@ -155,7 +158,8 @@ pub fn validate_arch_row(
 /// `free_space` answering the StorageBudget preflight. Refused before the archive root is touched:
 /// a policy with any defect, an unknown row, a row that disagrees with ARCHITECTURE.md §3-2
 /// ([`validate_arch_row`]), an invalid request (non-archivable class such as BUILD_ARTIFACT,
-/// duplicate source …), a source outside the row's locations.
+/// duplicate source, staging export outside the archive root …), a source outside the row's
+/// locations.
 pub fn execute_archive_seal(
     command: &SealCommand,
     free_space: &dyn FreeSpaceProbe,

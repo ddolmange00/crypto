@@ -1,9 +1,9 @@
 # STATUS — crypto 커서
 
 > 한 화면. 지금·다음만. 목표 정본 = [STRATEGY.md](../../STRATEGY.md)(v3.1 시나리오 우선) · 열린 작업 = [PLAN.md](../../PLAN.md) · 세부 = [plan/scenario_first_v3.md](../../plan/scenario_first_v3.md) · 완료 = [CHANGELOG.md](../../CHANGELOG.md) · 화면 = [docs/cryptoplan.html](../../docs/cryptoplan.html).
-> 갱신 2026-09-23 18:01 KST(`date` 실측). **봇·데스크 상태는 이 문서가 아니라 `./ctl bot status` 실측으로 확인한다.**
+> 갱신 2026-09-24 19:17 KST(`date` 실측). **봇·데스크 상태는 이 문서가 아니라 `./ctl bot status` 실측으로 확인한다.**
 
-- **현재**: **v3.1 설계 확정안 정본 반영 — 진행률 0%(설계 동결 시작점), 대표님 최종 OK 대기.** 검수 7렌즈 finding 147건(accepted 146·disputed 1, S0 0·S1 34) → 시나리오 3안 심사(contract 뼈대) → 비평 gap 21 → 부록 S-01~S-19 해소 → `STRATEGY.md`(§0·§3~§6·§8~§15·§20·§22·§23)·`ARCHITECTURE.md`(저장 계약표·자동 압축 보관·워터마크·86GB 감축 LG1~LG7)·`PLAN.md`(§1 진행률 10행)·`plan/scenario_first_v3.md`(체크포인트·ID 상세·§6 UI 기능명세서) 반영. 근거 = `docs/research/2026-09-23-scenario-first-v3/06~13`. 코드 착수 전.
-- **가동**: **봇 정지**(2026-09-23 14:24:01 KST, `./ctl bot status` 미가동·자동매매 토글 OFF·kill 래치 ON epoch 103·포지션 0). 07:49·13:15 재가동 원인(데스크 자동기동이 `ctl bot start`로 토글을 ON으로 덮어씀)은 `b70d00fa`로 제거. Arm A 라이브는 영구 정지(D-36). 브랜치 `backtest-v2-5s-checkpoint`(미커밋 `storage/scenario_store.py`·`target_playbooks_v1/integration/timeframes.py` = 다른 세션, 손대지 않음).
-- **다음**: 대표님 OK → 10% 체크포인트(I20 봉인·I20-b 저장 계약·I20-d 레거시 86GB 감축·I20-f 기간 경과 자동 압축 보관·I20-c 도구체인·I21-a holdout 잠금) → 20% 레이크·domain → … → 100% 인수.
-- **결정 대기**: `PLAN.md` §3 — OWN-E(D08 OK) · OWN-G(COLD 보관 매체) · OWN-H(D08-b 생성기 수정) · OWN-I/J(레거시·C:/pt·.git 삭제·이동 단계별 승인) · OWN-F(설치·의존) · OWN-L(예약 작업) · OWN-M(LAB prereg v2).
+- **현재**: **진행률 0% — 10% 눈금 check 12/18 green · red 0**(대표님 2026-09-24 설계 확정·결정 전부 승인). 둘째 묶음 = kill 입력 단일화 C10-14 green(S0 검수 safety-auditor·opencode muse spark 1.3 모두 S0 0) · 기준선 봉인 C10-01 green · holdout C10-11 green · 처분 매니페스트 C10-15 green · 레거시 감축 C10-16 1차(파일 217개 29.8GB 회수) · 자동 트리거 C10-18 배선(48h 관찰 중) · 20% 선행 C20-07·C20-08 green. 결과 = `pipeline/results/session_20260924_v3_10pct_slice2.md`. 실시간 화면 = `http://127.0.0.1:5180/desk_v3_mockup.html`(ui/desk Vite 미리보기 — PLAN·설계 문서·`config/v3`·보관 매니페스트가 바뀌면 서버가 진행률·용량 데이터를 다시 만들고 그 밖에도 5분마다 다시 만든다. 화면은 5초마다 읽고, 10분 넘게 새 데이터가 없으면 칩이 '지연'으로 바뀐다).
+- **가동**: **봇 정지**(2026-09-24 19:17 KST `./ctl bot status` 실측: 미가동 · kill 래치 ON epoch 103 `manual:telegram:/kill` · 열린 포지션 0). Arm A 라이브는 영구 정지(D-36). 데스크(:9103)는 orca 제어면이 관리하며 부속 수집기 4개는 09-24 제거(재기동 10:30:06 KST).
+- **다음**: 09-25 10:32 KST 뒤 C10-02·03 판정 → 레거시 LG2·LG3(C10-16) · Arm A 원장 COLD(I20-e C20-13) → 09-26 C10-04 2회·C10-18 판정 → 09-28 C10-04 3회 → 10% 눈금 PASS(⑦ + 대표님 OK). 병행 20% 셋째 묶음: 레이크 reader·writer·매니페스트(C20-09) · holdout 로더 거부(C20-11) · 레지스트리 밖 핸들 거부(C20-12) · 봉·PIT(C20-10) · H1 레이크 적재(I21 C20-01~06). 그 뒤 데스크 뼈대(I35-a~d).
+- **결정 대기**: 없음 — 2026-09-24 대표님 "결정사항중에서 필요한거는 다 승인"으로 OWN-E·F·G(COLD = `G:\내 드라이브\crypto_cold\`)·H·I·J·L·M·N 기록(`PLAN.md` §3). OWN-N = 다시 봉인할 수 없는 보관 job은 운영자 명령으로 종결 기록, 파일 삭제 없음.

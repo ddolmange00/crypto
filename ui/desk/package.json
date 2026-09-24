@@ -1,0 +1,13 @@
+{
+  "name": "crypto-desk",
+  "private": true,
+  "type": "module",
+  "description": "v3 read-only desk (ARCHITECTURE §1-1 surface + ui/desk). Until the Svelte app lands, `preview:mockup` serves the design mockup with live reload.",
+  "scripts": {
+    "preview:mockup": "vite --config vite.preview.config.mjs",
+    "preview:data": "node scripts/refresh-preview-data.mjs"
+  },
+  "devDependencies": {
+    "vite": "^8.3.0"
+  }
+}

@@ -6,6 +6,8 @@
 //! bytes (without its `\n`), 64 zeros for the first line. `(job_id, action)` is recorded at most
 //! once. Byte accounting of the local disk effect: `archived` = before `src_bytes`, after
 //! `src_bytes + dst_bytes`; `source_removed` = before `src_bytes + dst_bytes`, after `dst_bytes`.
+//! `source_role` explains a `source_removed` line of a class that keeps its originals: only a
+//! `staging_export` job (a re-exportable copy) reaches it.
 //!
 //! Crash mid-append: an append writes `line + \n` and returns only after fsync, so bytes after
 //! the last `\n` (a torn tail) were never committed. [`validate_retention_log`] (read-only)
@@ -29,7 +31,7 @@ use sha2::{Digest, Sha256};
 use super::durable::sync_parent_dir;
 use super::error::RetentionError;
 use super::manifest::{ArchiveJobEntry, JobState};
-use super::policy::RetentionClass;
+use super::policy::{RetentionClass, SourceRole};
 
 pub const RETENTION_LOG_FILE: &str = "retention_log.jsonl";
 /// Local archive tier; COLD (B7, OWN-G) is not designated yet.
@@ -44,6 +46,16 @@ pub enum RetentionAction {
     SourceRemoved,
 }
 
+impl RetentionAction {
+    /// Name used in the log lines (`"archived"`, `"source_removed"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Archived => "archived",
+            Self::SourceRemoved => "source_removed",
+        }
+    }
+}
+
 /// One `RetentionApplied` line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +63,7 @@ pub struct RetentionAppliedRecord {
     pub action: RetentionAction,
     pub policy_id: String,
     pub class: RetentionClass,
+    pub source_role: SourceRole,
     pub job_id: String,
     pub src_paths: Vec<String>,
     pub src_bytes: i64,
@@ -204,6 +217,7 @@ pub(crate) fn record_retention_applied(
         action,
         policy_id: entry.policy_id.clone(),
         class: entry.class,
+        source_role: entry.source_role,
         job_id: entry.job_id.clone(),
         src_paths: entry.sources.iter().map(|s| s.path.clone()).collect(),
         src_bytes,

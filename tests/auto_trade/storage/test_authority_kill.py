@@ -1205,7 +1205,11 @@ def test_metric_trip_rejects_the_reserved_manual_prefix(tmp_path) -> None:
     assert tripped.kill_reason == ""  # the metric slot stays empty — axes disjoint
 
 
-@pytest.mark.parametrize("reason", ["MANUAL:x", "Manual:override", "MaNuAl:y"])
+@pytest.mark.parametrize(
+    "reason",
+    # The last two: the entries-only operator prefix — in the metric slot no release path would own it.
+    ["MANUAL:x", "Manual:override", "MaNuAl:y", "manual_entries:x", "Manual_Entries:y"],
+)
 def test_metric_trip_rejects_the_reserved_prefix_case_insensitively(tmp_path, reason) -> None:
     # B (S0): the construction migration matches the reserved prefix ASCII-case-INSENSITIVELY (SQLite
     # collation), so a metric trip with a DIFFERENTLY-CASED ``manual:`` reason would be accepted here yet

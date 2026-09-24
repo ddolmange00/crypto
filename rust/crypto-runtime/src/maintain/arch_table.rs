@@ -1,8 +1,9 @@
 //! Reads the storage contract table ARCHITECTURE.md §3-2 (the human canonical copy) and compares
 //! it with the machine copy `config/v3/storage_policy.toml` row by row (id = `#` column, name =
-//! `저장소` column, verbatim; class = the `클래스` cell must name the policy class as a whole
-//! token, otherwise the policy row carries `arch_override = "<reason>"`). Registry routes (§3-3)
-//! are checked against the same policy rows.
+//! `저장소` column, verbatim; readers = the `reader` cell and the policy `readers` must agree on
+//! whether the row has a consumer — both "—" or both naming one; class = the `클래스` cell must
+//! name the policy class as a whole token, otherwise the policy row carries
+//! `arch_override = "<reason>"`). Registry routes (§3-3) are checked against the same policy rows.
 //!
 //! An override may keep or tighten, never loosen, when originals are unlinked: the policy class's
 //! [`SourceRemovalRule`] must be at least as strict ([`compute_removal_strictness`]) as the rule of
@@ -13,7 +14,9 @@ use std::fmt;
 use std::path::Path;
 
 use crypto_domain::stream_registry::STREAM_REGISTRY;
-use crypto_store::retention::{RetentionClass, SourceRemovalRule, StoragePolicy, StoreSpec};
+use crypto_store::retention::{
+    RetentionClass, SourceRemovalRule, StoragePolicy, StoreSpec, is_empty_value,
+};
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 
@@ -23,12 +26,16 @@ use crate::error::StorageCommandError;
 pub const ARCH_STORE_SECTION_HEADING: &str = "### §3-2.";
 /// Header cell of the class column in the §3-2 table.
 pub const ARCH_CLASS_HEADER: &str = "클래스";
+/// Header cell of the reader column in the §3-2 table.
+pub const ARCH_READER_HEADER: &str = "reader";
 
 /// One data row of the §3-2 table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchStoreRow {
     pub id: String,
     pub name: String,
+    /// `reader` cell, verbatim ("—" = no consumer).
+    pub readers: String,
     /// `클래스` cell, verbatim.
     pub class: String,
     /// 1-based line number in ARCHITECTURE.md.
@@ -73,6 +80,13 @@ pub enum ArchMismatch {
         arch: String,
         policy: String,
     },
+    /// The ARCH reader cell and the policy `readers` disagree on whether the row has a consumer
+    /// ("—" on one side, a reader on the other).
+    ReadersDiffer {
+        id: String,
+        arch: String,
+        policy: Vec<String>,
+    },
     /// The ARCH class cell does not name the policy class and the row has no `arch_override`
     /// reason.
     ClassDiffers {
@@ -113,6 +127,10 @@ impl fmt::Display for ArchMismatch {
             Self::NameDiffers { id, arch, policy } => {
                 write!(f, "store {id} name: ARCH {arch:?} != policy {policy:?}")
             }
+            Self::ReadersDiffer { id, arch, policy } => write!(
+                f,
+                "store {id} readers: ARCH {arch:?} and policy {policy:?} disagree on whether the row has a consumer"
+            ),
             Self::ClassDiffers { id, arch, policy } => write!(
                 f,
                 "store {id} class: ARCH {arch:?} does not name policy {policy} and the row has no arch_override reason"
@@ -141,6 +159,7 @@ impl ArchMismatch {
             Self::MissingInPolicy { id, .. }
             | Self::MissingInArch { id }
             | Self::NameDiffers { id, .. }
+            | Self::ReadersDiffer { id, .. }
             | Self::ClassDiffers { id, .. }
             | Self::UnusedOverride { id, .. }
             | Self::OverrideLoosensRemoval { id, .. }
@@ -161,13 +180,13 @@ pub fn load_arch_store_rows(path: &Path) -> Result<Vec<ArchStoreRow>, StorageCom
 
 /// Data rows of the first Markdown table in the section headed [`ARCH_STORE_SECTION_HEADING`]
 /// (section ends at the next `##`/`###` heading). The header row (`#` first cell) locates the
-/// [`ARCH_CLASS_HEADER`] column; it and the separator row are skipped. A missing section, a
-/// header without that column, a data row before the header or without a class cell, or a table
-/// without data rows is an error.
+/// [`ARCH_READER_HEADER`] and [`ARCH_CLASS_HEADER`] columns; it and the separator row are
+/// skipped. A missing section, a header without those columns, a data row before the header or
+/// without a reader or class cell, or a table without data rows is an error.
 pub fn read_arch_store_rows(text: &str) -> Result<Vec<ArchStoreRow>, String> {
     let mut in_section = false;
     let mut found_section = false;
-    let mut class_column: Option<usize> = None;
+    let mut columns: Option<(usize, usize)> = None;
     let mut rows = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.starts_with(ARCH_STORE_SECTION_HEADING) {
@@ -189,13 +208,13 @@ pub fn read_arch_store_rows(text: &str) -> Result<Vec<ArchStoreRow>, String> {
             ));
         };
         if *id == "#" {
-            let column = cells.iter().position(|cell| *cell == ARCH_CLASS_HEADER);
-            class_column = Some(column.ok_or_else(|| {
-                format!(
-                    "line {}: header has no {ARCH_CLASS_HEADER:?} column",
-                    index + 1
-                )
-            })?);
+            let find = |header: &str| {
+                cells
+                    .iter()
+                    .position(|cell| *cell == header)
+                    .ok_or_else(|| format!("line {}: header has no {header:?} column", index + 1))
+            };
+            columns = Some((find(ARCH_READER_HEADER)?, find(ARCH_CLASS_HEADER)?));
             continue;
         }
         let is_separator = id.chars().all(|c| c == '-' || c == ':') && !id.is_empty();
@@ -205,20 +224,24 @@ pub fn read_arch_store_rows(text: &str) -> Result<Vec<ArchStoreRow>, String> {
         if id.is_empty() || name.is_empty() {
             return Err(format!("line {}: empty `#` or `저장소` cell", index + 1));
         }
-        let Some(column) = class_column else {
+        let Some((reader_column, class_column)) = columns else {
             return Err(format!(
                 "line {}: data row before the header row",
                 index + 1
             ));
         };
-        let class = cells
-            .get(column)
-            .filter(|cell| !cell.is_empty())
-            .ok_or_else(|| format!("line {}: empty or missing class cell", index + 1))?;
+        let cell = |column: usize, what: &str| {
+            cells
+                .get(column)
+                .filter(|cell| !cell.is_empty())
+                .map(|cell| (*cell).to_string())
+                .ok_or_else(|| format!("line {}: empty or missing {what} cell", index + 1))
+        };
         rows.push(ArchStoreRow {
             id: (*id).to_string(),
             name: (*name).to_string(),
-            class: (*class).to_string(),
+            readers: cell(reader_column, "reader")?,
+            class: cell(class_column, "class")?,
             line: index + 1,
         });
     }
@@ -231,8 +254,8 @@ pub fn read_arch_store_rows(text: &str) -> Result<Vec<ArchStoreRow>, String> {
     Ok(rows)
 }
 
-/// ARCH rows vs policy stores (id set, verbatim names, classes), then registry routes; ARCH order
-/// first, policy-only ids after.
+/// ARCH rows vs policy stores (id set, verbatim names, consumer present on both sides or on
+/// neither, classes), then registry routes; ARCH order first, policy-only ids after.
 pub fn evaluate_arch_mismatches(
     policy: &StoragePolicy,
     arch_rows: &[ArchStoreRow],
@@ -262,6 +285,13 @@ pub fn evaluate_arch_mismatches(
                 id: row.id.clone(),
                 arch: row.name.clone(),
                 policy: store.name.clone(),
+            });
+        }
+        if is_empty_value(&row.readers) != store.has_no_readers() {
+            mismatches.push(ArchMismatch::ReadersDiffer {
+                id: row.id.clone(),
+                arch: row.readers.clone(),
+                policy: store.readers.clone(),
             });
         }
         let class = store.class.as_str();

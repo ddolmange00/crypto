@@ -61,7 +61,7 @@ pub const STREAM_REGISTRY: &[StreamSpec] = &[
     },
     StreamSpec {
         id: "R2",
-        input: "파생 TF 3m~MO1",
+        input: "파생 TF 5m~MO1(ARCH §5-5 8종 중 1m 제외)",
         consumers: &["map", "LSM", "trigger"],
         storage: StreamStorage::NotPersisted,
     },

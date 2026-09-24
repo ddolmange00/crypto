@@ -71,6 +71,20 @@ def test_post_without_desk_header_is_rejected(desk_server):
     assert code == 403
 
 
+def test_a_failed_kill_cli_is_reported_as_failure_not_done(desk_server, monkeypatch):
+    """C10-14 safety review S2 #1: a kill CLI exit != 0 (e.g. the v3 operator inbox write failed)
+    must reach the operator as a failure — HTTP 502 + ``error`` — never as a silent "완료"."""
+    monkeypatch.setattr(
+        desk, "_run_kill", lambda op, reason: {"code": 1, "output": "kill-manual: v3 operator inbox write FAILED"}
+    )
+    code, body = _post(desk_server, "/api/kill", {"op": "manual", "reason": "x"}, {"X-Crypto-Desk": "1"})
+    assert code == 502
+    assert body["error"] == "exit 1: kill-manual: v3 operator inbox write FAILED"
+    monkeypatch.setattr(desk, "_run_kill", lambda op, reason: {"code": 0, "output": "MANUAL KILL TRIPPED"})
+    code, body = _post(desk_server, "/api/kill", {"op": "manual", "reason": "x"}, {"X-Crypto-Desk": "1"})
+    assert code == 200 and "error" not in body
+
+
 def test_cross_origin_post_is_rejected_even_with_header(desk_server):
     """잠금 ③: 타 Origin은 헤더가 있어도 403."""
     code, body = _post(
@@ -1861,9 +1875,10 @@ def test_calendar_release_merge_never_overwrites_local_hazard_time():
     assert merged[0]["actual"] == 2.7
 
 
-def test_serve_warms_before_the_notifier_and_non_llm_producer_lanes(monkeypatch):
-    """예열 스레드는 **바인드 직후 첫 번째**로 뜬다 — 앱의 첫 요청 앞에 캐시를 채우는 것이 목적이라
-    데몬 레인들보다 뒤에 서면 그 목적이 사라진다(2026-09-14 콜드 스타트 실사고)."""
+def test_serve_starts_only_the_refresher_then_the_notifier(monkeypatch):
+    """예열 스레드는 **바인드 직후 첫 번째**로 뜬다 — 앱의 첫 요청 앞에 캐시를 채우는 것이 목적이다
+    (2026-09-14 콜드 스타트 실사고). 그 밖의 백그라운드 스레드는 알림 폴러뿐이다 — 부속 수집기
+    (방향 기록·공개 코호트·매크로/인물 관측)는 대표님 2026-09-24 승인으로 제거됐다."""
     from types import SimpleNamespace
 
     started = []
@@ -1884,34 +1899,69 @@ def test_serve_warms_before_the_notifier_and_non_llm_producer_lanes(monkeypatch)
             self.served = True
 
     server = FakeServer()
+    boot_log = []
     monkeypatch.setattr(desk, "ThreadingHTTPServer", lambda *_args: server)
     monkeypatch.setattr(desk, "threading", SimpleNamespace(Thread=FakeThread))
+    # 테스트 프로세스에 새지 않게 한다: 실제 yield_to_foreground 는 이 pytest 프로세스를 낮은 CPU/IO
+    # 우선순위로 내리고, start_refresher 는 모듈 전역 _REFRESHER 에 FakeThread 를 남긴다(뒤 테스트의
+    # _prerender_or_build 가 is_alive 에서 깨진다). 부팅 로그도 실제 logs/ 파일 대신 목록에 받는다.
+    monkeypatch.setattr(desk, "_win_helpers",
+                        lambda: SimpleNamespace(yield_to_foreground=lambda kind: f"{kind}: test"))
+    monkeypatch.setattr(desk, "_append_boot_log", boot_log.append)
+    monkeypatch.setattr(desk, "_REFRESHER", None)
 
     desk.serve()
 
     assert server.served is True
-    assert started == [
-        "desk-refresher",
-        "desk-notifier",
-        "direction-recorder",
-        "hyperliquid-cohort",
-        "briefing-observations",
-    ]
+    assert started == ["desk-refresher", "desk-notifier"]
+    assert boot_log[0] == "priority: desk: test"
 
 
-def test_briefing_thread_calls_both_receipted_sublanes(monkeypatch):
-    calls = []
+#: 데스크가 부르던 data/ 쓰기 본체 — 공개 코호트·매크로 발표·공개 인물 수집, 방향 기록, 롤업 갱신,
+#: 레인 영수증 실행기. 이 이름이 데스크 모듈에 다시 나타나면 부속 수집기가 되살아난 것이다.
+_DESK_REMOVED_WRITERS = frozenset({
+    "run_collection_cycle",
+    "HyperliquidCohortCollector",
+    "SqliteHyperliquidObservationStore",
+    "record_direction_feed",
+    "refresh_rollups",
+    "run_lane",
+    "_run_receipted_lane",
+})
 
-    class StopLoop(RuntimeError):
-        pass
 
-    monkeypatch.setattr(desk, "_run_receipted_lane", lambda lane: calls.append(lane))
-    monkeypatch.setattr(desk.time, "sleep", lambda _seconds: (_ for _ in ()).throw(StopLoop()))
+def test_desk_modules_run_no_collector_and_open_every_sqlite_store_read_only():
+    """대표님 2026-09-24 승인 "데스크 부속 수집기 제거" — 데스크는 data/ 아래에 수집·기록하지 않는다.
 
-    with pytest.raises(StopLoop):
-        desk._briefing_observation_collector_loop()
+    소스 스캔: 서버(crypto_desk)·읽기 모델(desk_data)·레인 CLI(desk_jobs)는 수집 본체와 레인 실행기를
+    참조하지 않고, 모든 ``sqlite3.connect`` 는 ``mode=ro`` 로만 연다(쓰기 연결은 닫힐 때 체크포인트로
+    파일을 바꾼다). 명시 POST(졸업 승인·원문 해석·번들 저장)는 저장소 클래스를 거치므로 이 스캔의
+    범위 밖이다 — 그 경로는 대표님 버튼 없이는 돌지 않는다.
+    """
+    import ast
 
-    assert calls == ["macro-releases", "public-figures"]
+    for name in ("crypto_desk.py", "desk_data.py", "desk_jobs.py"):
+        source = Path(desk.__file__).with_name(name).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        nodes = list(ast.walk(tree))
+        referenced = {node.id for node in nodes if isinstance(node, ast.Name)}
+        referenced |= {node.attr for node in nodes if isinstance(node, ast.Attribute)}
+        referenced |= {alias.name for node in nodes
+                       if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+        functions = [node for node in nodes
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        referenced |= {function.name for function in functions}
+        assert not referenced & _DESK_REMOVED_WRITERS, (name, sorted(referenced & _DESK_REMOVED_WRITERS))
+        for call in nodes:
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "connect" and isinstance(call.func.value, ast.Name)
+                    and call.func.value.id == "sqlite3"):
+                continue
+            owners = [function for function in functions
+                      if function.lineno <= call.lineno <= function.end_lineno]
+            assert owners, (name, call.lineno, "module-level sqlite3.connect")
+            owner = max(owners, key=lambda function: function.lineno)
+            assert "mode=ro" in ast.get_source_segment(source, owner), (name, owner.name, call.lineno)
 
 
 def test_explicit_content_request_reserves_before_capture_and_runs_only_one_interpreter(monkeypatch):
@@ -1989,23 +2039,6 @@ def test_offline_ollama_is_reported_before_content_can_be_persisted(monkeypatch)
     assert desk._LLM_STATE["running"] is False
 
 
-def test_macro_scheduler_wakes_at_the_pre_release_window(monkeypatch):
-    from datetime import datetime, timezone
-    from types import SimpleNamespace
-    from auto_trade.market_data import macro_calendar
-
-    now = datetime(2026, 9, 4, 0, 0, tzinfo=timezone.utc)
-    event = SimpleNamespace(
-        scheduled_at=datetime(2026, 9, 4, 12, 30, tzinfo=timezone.utc)
-    )
-    monkeypatch.setattr(macro_calendar, "all_events", lambda: (event,))
-
-    assert desk._macro_refresh_seconds(now) == 3600
-    assert desk._macro_refresh_seconds(
-        datetime(2026, 9, 4, 11, 30, tzinfo=timezone.utc)
-    ) == 120.0
-
-
 def test_briefing_api_projects_macro_and_public_producer_freshness(monkeypatch):
     desk_data = _desk_data()
 
@@ -2071,7 +2104,7 @@ def test_hyperliquid_api_projects_receipt_freshness(desk_server, monkeypatch):
     assert payload["age_min"] == 6.0 and payload["producer"] == "job"
 
 
-def test_direction_feed_status_projects_nullable_receipt_metadata(tmp_path, monkeypatch):
+def test_direction_feed_status_reports_a_stopped_archive_and_nullable_receipts(tmp_path, monkeypatch):
     desk_data = _desk_data()
     monkeypatch.setattr(desk_data, "_DIRECTION_FEED_DB", tmp_path / "missing.sqlite3")
     monkeypatch.setattr(
@@ -2085,6 +2118,31 @@ def test_direction_feed_status_projects_nullable_receipt_metadata(tmp_path, monk
     assert status["available"] is False
     assert status["last_produced_kst"] is None
     assert status["age_min"] is None and status["producer"] is None
+
+    # 기록기가 없는 보존본이 '영구 기록 중'으로 보이면 안 된다 — 화면은 available 로 그 문구를 고르고,
+    # 아니면 reason 을 그대로 적는다. 멈춘 시각과 보존 행수가 그 reason 에 실린다.
+    archive = tmp_path / "direction_feed.sqlite3"
+    last_at = 1_790_000_000.0
+    connection = sqlite3.connect(archive)
+    try:
+        connection.execute(
+            "CREATE TABLE direction_axes (seq INTEGER PRIMARY KEY, observed_at REAL NOT NULL)"
+        )
+        connection.execute("INSERT INTO direction_axes (observed_at) VALUES (?)", (last_at,))
+        connection.commit()
+    finally:
+        connection.close()
+    monkeypatch.setattr(desk_data, "_DIRECTION_FEED_DB", archive)
+
+    stopped = desk_data.direction_feed_stats()
+
+    last_kst = datetime.fromtimestamp(last_at, timezone.utc).astimezone(
+        timezone(timedelta(hours=9))
+    ).isoformat(timespec="seconds")
+    assert stopped["available"] is False
+    assert stopped["rows"] == 1 and stopped["last_at"] == last_at
+    assert "중단" in stopped["reason"] and "보존 1행" in stopped["reason"]
+    assert last_kst in stopped["reason"]
 
 
 def test_desk_macro_capabilities_are_secret_free_and_ui_visible(monkeypatch):

@@ -1,7 +1,7 @@
 # plan/scenario_first_v3 — v3.1 체크포인트 게이트·작업 ID 상세
 
 > 루트 [`PLAN.md`](../PLAN.md) §1(10눈금)·§2(ID)를 여기서 풀어 쓴다(규격 = PROJECT_LAYOUT §2). 목표 = [`STRATEGY.md`](../STRATEGY.md) v3.1 · 구조 = [`ARCHITECTURE.md`](../ARCHITECTURE.md) · 설계 원문 = `docs/research/2026-09-23-scenario-first-v3/06~12`(근거이지 권위가 아님). 2026-09-23 v3.1 설계 동결판.
-> 명령은 **제안 형태**이며 대부분 아직 저장소에 없다. 지금 있는 것은 `./ctl bot status`, `rust/crypto-shadow/tests/no_private_capability.rs`, `scripts/viz/build_cryptoplan.py`(`--check` 없음)뿐이다. cargo 명령은 `--manifest-path rust/Cargo.toml --locked`를 생략해 적는다. `✓ok` = `^test result: ok\. \d+ passed; 0 failed`. 수치는 근거가 없으면 `# unverified initial`이다. T 뒤 `c` = contract 층, `′` = 변형, 표시 없음 = 그 눈금에서 E2E로 끝남.
+> 명령은 **제안 형태**이며 대부분 아직 저장소에 없다. 2026-09-24 현재 있는 것: `./ctl bot status` · `crypto-runtime maintain --plan|archive seal|archive verify` · 구조 검사 테스트 3종(`no_private_capability`·`arch_deps`·`arch_kernel_purity`) · `scripts/viz/build_cryptoplan.py --check|--json`(D08-b) · `crypto_etl`(holdout·legacy export, 10% 작업 중). cargo 명령은 `--manifest-path rust/Cargo.toml --locked`를 생략해 적는다. `✓ok` = `^test result: ok\. \d+ passed; 0 failed`. 수치는 근거가 없으면 `# unverified initial`이다. T 뒤 `c` = contract 층, `′` = 변형, 표시 없음 = 그 눈금에서 E2E로 끝남.
 
 ## §0. 진행률 산정 규칙
 
@@ -23,8 +23,8 @@
   4. mock·stub이 아니다. T check는 소유 crate의 공개 API를 호출한다. 테스트 안에서 만든 가짜 구현으로는 green이 될 수 없다.
 
 ### §0-3 식
-- 현행 화면: `완료` 행 수 ÷ 10(PLAN §1). 생성기 `build_cryptoplan.py:671`은 상태 칸이 정확히 `완료`인 행만 센다.
-- D08-b 뒤 세부 표시: `P = 10·k + ⌊10·g/n⌋`.
+- 플랫폼 % = `완료` 행 수 × 10(PLAN §1). 생성기는 상태 칸이 정확히 `완료`인 행만 센다.
+- 세부 표시(D08-b, 2026-09-24): g/n은 %에 **더하지 않고** `0% (다음 눈금 g/n)`처럼 따로 보인다(대표님 요청 0·10·…·100 눈금과 PLAN §1 식을 따름). 아래 k 정의는 '다음 눈금'을 고르는 데만 쓴다. 옛 식 `P = 10·k + ⌊10·g/n⌋`은 폐기.
   - k = 자기 check와 그 아래 모든 눈금 check가 green인 가장 높은 눈금(눈금 PASS = check 전량 green ∧ 그 커밋의 ⑦ 전체 회귀 1회 green ∧ lead 판정 ∧ 대표님 OK).
   - g/n = 눈금 k+10의 green check 수 ÷ 전체 check 수.
 - **n은 0% 시작점에서 동결한다.** 바꾸려면 재승인.
@@ -389,10 +389,10 @@
 | B01 | BTC | 2020-01-01~2024-12-31 | `session_20260916T154512Z_lab_5y_actual.md` Kraken XBTUSD 15m |
 | B02 | BTC·ETH·SOL | support_bounce 1h 5년(날짜 미확인, B03에 포함되는 것으로 보수 처리) | v3.1 §H-0 |
 | B03-01~14 | BTC·ETH·SOL·XRP | Arm A replay 노출 데이터셋 14개(2021-06-02~2026-07-30 외 ETH 2026-08 단기 3개). manifest 없는 4개는 디렉터리 트리 sha256 | 부록 S-08 표 |
-| B04 | BTC·ETH·SOL·XRP | 2026-08-12T17:00Z~2026-09-16T04:30Z | LAB Phase-1 frozen manifest |
-| B05 | 5심볼 | min(Arm A 저장소 최초 행, 로그 최초 start 2026-08-08T06:30:07Z, 세션 기록 최초일 2026-05-25T00:00Z) ~ `T_stop_final`(열림). 측정 전 기본 시작 = 2026-05-25T00:00Z | 저장소 최초 행은 인덱스 MIN 조회(전체 스캔 금지) |
+| B04 | BTC·ETH·SOL·XRP | 2026-08-12T17:00Z~2026-09-16T04:45Z(04:30Z는 마지막 봉의 시작 — 봉 끝까지, 원장 2026-09-24) | LAB Phase-1 frozen manifest |
+| B05 | 5심볼 | min(Arm A 저장소 최초 행, 로그 최초 start 2026-08-08T06:30:07Z, 세션 기록 최초일 2026-05-25T00:00Z) ~ `T_stop_final`(열림). 측정 전 기본 시작 = 2026-05-25T00:00Z → **원장 시작 2026-05-14T15:00Z**(더 이른 기록 `git show d63ba67a:docs/architecture/SYSTEM_ARCHITECTURE.md` 1277행 "2026-05-15 구조 감사", 보수 채택 2026-09-24) | 저장소 최초 행은 인덱스 MIN 조회(전체 스캔 금지) |
 | B06 | BTC | 2026-09-18 fixture(B05 안) | v3.1 |
-| B07 | 미확인 | CORE_BO50 TEST 창 | 세션 파일로 확정 |
+| B07 | BTC | 2025-08-06~2026-07-31(확정 2026-09-24) | CORE_BO50 `v51_out.json` `splits.TEST` |
 | B08 | 4심볼 | 2025-04-01~09-30 LAB FINAL · 2025-03-27~31 격리 | D-34 |
 - 추가 시드: zoo EXPOSED · trials 계보 import.
 - **historical FINAL(D-35 a)**: Kraken 2018-01-01~2019-12-31 BTC/ETH/XRP(현물 USD, H1 tier) + 미노출 Binance perp 셀(BNB, 2021-06-02 이전 ETH/SOL/XRP — 노출 여부는 grep으로 확정)을 한 번의 개봉에 묶어 잠근다. 조건: 셀 안 지도·체결 모의는 같은 venue 시리즈 · 4H는 Kraken 1h native에서 결정적 리샘플 · 1H 결측률 > 5%인 (심볼, 연)은 `DATA_UNAVAILABLE` · 1m 결측은 봉 단위 5m 폴백 태그 · 비용 = Binance 선물 fee · 펀딩 0.01%/8h 지불 가정 · mark = last 1m(B_RECONSTRUCTED). 선행 = LAB prereg v2(ERA-A 축소, OWN-M).
@@ -564,6 +564,7 @@
 | C80-11 | capture-only 기록기 24h(기동 승인). bytes/day 실측으로 B_v3 가정값 교체 | 데이터 플레인 | 리포트 |
 
 ### I33 · 검증 사다리 (90%, 게이트)
+- **FINAL 개봉 전 확인(2026-09-24 holdout 시드 때 발견)**: 2026-08-21 데스크가 BTC 일봉 전체 이력(2019-09-08~)을 레벨 계산 문맥으로 읽은 기록(`pipeline/results/session_20260821_atlas_desk_ui_redesign.md:183`)이 HF1-KRAKEN FINAL(BTC 2018-01-01~2020-01-01)과 일봉 단위로 겹친다. 성과 열람이 아니라 노출로 보지 않았으나(B05 정의), 개봉 전에 astra 채널로 판정을 받는다. 다른 심볼 열람 여부는 미확인.
 | check | 작업(순서 고정) | T·증거 |
 |---|---|---|
 | C90-01 | ① 자료 무결, ② 지도 parity 재확인 | 리포트 |
@@ -600,7 +601,7 @@
 | check | 작업 | T·증거 |
 |---|---|---|
 | C90-09 | checkpoint·recovery, supervisor 보호전용. 정합 전 신규 0 | T26 T39 |
-| C90-10 | 운영자 inbox → AuthorityChanged, kill 원천 1개(`operator_command`), 첫 부팅·inbox 판독 불가 반례 | T43 T44 T88 T127 T128 |
+| C90-10 | 운영자 inbox → AuthorityChanged, kill 원천 1개(`operator_command`), 첫 부팅·inbox 판독 불가 반례. **착수 조건(C10-14 safety 검수 2026-09-24 defer 3건)**: ① `./ctl bot status`가 Arm A epoch와 v3 AuthorityState를 나란히 보이고 불일치면 경보 ② trip/clear의 Arm A 기록과 inbox 기록을 직렬화(Arm A `BEGIN IMMEDIATE`를 쥔 채 inbox 기록, inbox 실패여도 Arm A 커밋) — 동시 명령에서 순서 역전 방지 ③ reducer가 FLATTEN 뒤 CLEAR 없는 ENTRIES를 받아도 FLATTEN 유지(STRATEGY RISK-06) 시험 | T43 T44 T88 T127 T128 |
 | C90-11 | 저장 정비 태스크: I20-f 함수를 정비 태스크로 이관(OS 예약 해제) · 봉인 · compaction · TTL · 원장 회전(조건부) · 워터마크 W1~W5 · ballast | T112 T113 T119 T120 T121 T125 |
 | C90-12 | 성능 예산 잠금값 기록 | 리포트 |
 
@@ -775,11 +776,11 @@
 | 구간 | 내용 | 실패·예외 |
 |---|---|---|
 | 0 ms | 바탕색 `--splash-bg`. 부팅 요청(점검 4건)은 `main.ts`에서 병렬로 이미 시작한다 | — |
-| 0–900 ms | 워드마크 "CRYPTO" 입자 수렴(육각 격자 샘플, 스프링) | — |
-| 600 ms | 부제 "v3 paper-shadow desk"에 글자 스크램블 1회(§6-6) | — |
-| 900–1,600 ms | 실제 점검 4줄을 170 ms 간격으로 표시한다. ① surface 연결 `GET /api/v1/health` ② 축 스키마 major 대조 ③ runtime heartbeat 나이 ④ kill 래치·워터마크 단계 | 실패·지연은 호박색(`--warn`) 줄로 표시하고 진행은 막지 않는다. 결과는 Annunciator로 넘긴다 |
-| 1,600–2,200 ms | 2겹 시차 커튼이 걷히며 본 화면 공개 | — |
-| 예외 | 같은 날 재실행 = 문구만 0.4초. 아무 키·클릭 = 즉시 커튼. 모션 줄이기 = 정적 문구 + 점검 줄 뒤 150 ms 크로스페이드. **종료 보장**: 애니메이션 종료 신호와 별개로 타이머로 숨기고, 기동 4초 뒤에는 무조건 본 화면(시안 v1에서 종료 신호 미수신으로 실행창이 남은 결함의 재발 방지). 실행창 DOM은 `hidden`으로 시작해 스크립트가 띄운다 | "같은 날" 기록은 `localStorage`(try/catch, 실패하면 전체 시퀀스) |
+| 0–1,600 ms | 워드마크 "CRYPTO" 입자 수렴(육각 격자 샘플, 스프링 k 0.03·감쇠 0.9/frame → 1% 정착 ≈ 88 frame ≈ 1.5 s) | — |
+| 800 ms | 부제 "v3 paper-shadow desk"에 글자 스크램블 1회(§6-6) | — |
+| 1,500–2,800 ms | 실제 점검 4줄을 320 ms 간격으로 표시한다(줄마다 읽히는 시간 확보). ① surface 연결 `GET /api/v1/health` ② 축 스키마 major 대조 ③ runtime heartbeat 나이 ④ kill 래치·워터마크 단계 | 실패·지연은 호박색(`--warn`) 줄로 표시하고 진행은 막지 않는다. 결과는 Annunciator로 넘긴다 |
+| 3,100–4,000 ms | 2겹 시차 커튼이 걷히며 본 화면 공개(520 ms + 시차 120 ms) | — |
+| 예외 | **r5(대표님 2026-09-24 "앱 실행화면이 너무 짧다")로 전체 2.2 s → 4.0 s, 같은 날 재실행 0.4 s → 약 2.0 s(정적 워드마크 + 점검 줄 110 ms 간격 + 커튼)**. 같은 날 재실행 = 짧은 시퀀스. 아무 키·클릭 = 즉시 커튼. 모션 줄이기 = 정적 문구 + 점검 줄 뒤 150 ms 크로스페이드. **종료 보장**: 애니메이션 종료 신호와 별개로 타이머로 숨기고, 기동 6초 뒤에는 무조건 본 화면(시안 v1에서 종료 신호 미수신으로 실행창이 남은 결함의 재발 방지). 실행창 DOM은 `hidden`으로 시작해 스크립트가 띄운다 | "같은 날" 기록은 `localStorage`(try/catch, 실패하면 전체 시퀀스) |
 
 **3-2 셸 구성요소**
 
@@ -1183,7 +1184,7 @@
 - 24/7 shadow 진입 = `M0 PASS ∧ M1 ≠ FAIL`(D-33). M1 FAIL(economic edge) = 90%에서 정지, 새 정책은 연구 트랙 → 새 동결 → 새 forward 창.
 
 ```
-플랫폼  ██████▏░░░ 62%   (60 완료 · 70 진행 3/11 · 선행 green 4)
+플랫폼  ██████░░░░ 60%   (60 완료 · 다음 눈금 70: 3/11 · 선행 green 4)
 설계    PASS (D08 판정일)
 경제    M0 PASS · M1 PENDING_FORWARD 41/390일 [fp 3a9c…, FINAL 잔여 0] · M2 대기 · M3 대기
 ```

@@ -1,0 +1,398 @@
+//! Scenario card contracts (ARCHITECTURE.md §2 `ScenarioCard` · `ScenarioRevision` ·
+//! `ScenarioChangeRequest`; STRATEGY §5 SC-CORE · §6 MGMT-06). No IO.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::campaign::CampaignPin;
+use crate::error::{ContractError, ensure};
+use crate::ids::{
+    ArtifactId, CampaignId, CardId, Digest32, EpisodeId, RecipeId, RecipeVersion, Revision, ViewId,
+};
+use crate::level::{ApproachSide, EpisodeGeom, LevelEventKey, StructuralRole, is_scenario_tf};
+use crate::num::convert::stat_e8;
+use crate::num::{E8, Px, Rate, Ts};
+use crate::symbol::{Side, Symbol};
+use crate::time::Tf;
+use crate::trend::{Alignment, ApproachCharacter, MapBiasSource, Rank};
+
+/// Card kind (SC-CORE 짝): `a = ABOVE` → SB ↔ SX, `a = BELOW` → RF ↔ RB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CardKind {
+    #[serde(rename = "SC-SB")]
+    SB,
+    #[serde(rename = "SC-SX")]
+    SX,
+    #[serde(rename = "SC-RB")]
+    RB,
+    #[serde(rename = "SC-RF")]
+    RF,
+}
+
+/// Hypothesized branch (SC-CORE 분기).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Branch {
+    Rejection,
+    Acceptance,
+}
+
+impl CardKind {
+    /// SB, RB long; SX, RF short.
+    pub const fn side(self) -> Side {
+        match self {
+            CardKind::SB | CardKind::RB => Side::Long,
+            CardKind::SX | CardKind::RF => Side::Short,
+        }
+    }
+
+    /// SB, RF rejection; SX, RB acceptance.
+    pub const fn branch(self) -> Branch {
+        match self {
+            CardKind::SB | CardKind::RF => Branch::Rejection,
+            CardKind::SX | CardKind::RB => Branch::Acceptance,
+        }
+    }
+
+    /// SB, SX from above (support test); RB, RF from below (resistance test).
+    pub const fn approach_side(self) -> ApproachSide {
+        match self {
+            CardKind::SB | CardKind::SX => ApproachSide::Above,
+            CardKind::RB | CardKind::RF => ApproachSide::Below,
+        }
+    }
+
+    /// The other card of the pair.
+    pub const fn pair(self) -> CardKind {
+        match self {
+            CardKind::SB => CardKind::SX,
+            CardKind::SX => CardKind::SB,
+            CardKind::RB => CardKind::RF,
+            CardKind::RF => CardKind::RB,
+        }
+    }
+}
+
+/// Entry path variant (SC-CORE 하위 변형). SX-C and RB-C are disabled by default (D-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum CardVariant {
+    #[serde(rename = "SB-R")]
+    SbR,
+    #[serde(rename = "SB-S")]
+    SbS,
+    #[serde(rename = "SB-F")]
+    SbF,
+    #[serde(rename = "SX-A")]
+    SxA,
+    #[serde(rename = "SX-C")]
+    SxC,
+    #[serde(rename = "RB-R")]
+    RbR,
+    #[serde(rename = "RB-C")]
+    RbC,
+    #[serde(rename = "RF-R")]
+    RfR,
+    #[serde(rename = "RF-U")]
+    RfU,
+    #[serde(rename = "RF-F")]
+    RfF,
+}
+
+impl CardVariant {
+    pub const fn kind(self) -> CardKind {
+        match self {
+            CardVariant::SbR | CardVariant::SbS | CardVariant::SbF => CardKind::SB,
+            CardVariant::SxA | CardVariant::SxC => CardKind::SX,
+            CardVariant::RbR | CardVariant::RbC => CardKind::RB,
+            CardVariant::RfR | CardVariant::RfU | CardVariant::RfF => CardKind::RF,
+        }
+    }
+}
+
+/// Entry stage (SC-CORE 진입 단계 × 카드). Declaration order = build order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EntryStage {
+    Scout,
+    Confirmation,
+    Conviction,
+}
+
+/// Card tags (SC-CORE 카드 필드 태그).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CardTag {
+    TfConflict,
+    EventWindow,
+    Gapped,
+    Late,
+    RoleUncertain,
+}
+
+/// Scenario lifecycle (SC-CORE 상태 3축 ②); REVISED is a revision event while ARMED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScenarioLifecycle {
+    Created,
+    Armed,
+    Triggered,
+    Closed,
+    Invalidated,
+    Expired,
+}
+
+/// Build state (SC-CORE 상태 3축 ③).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BuildState {
+    Unbuilt,
+    ScoutPending,
+    ScoutFilled,
+    ConfirmationPending,
+    ConfirmationFilled,
+    ConvictionPending,
+    ConvictionFilled,
+}
+
+/// Price band `[lo, hi]` on the e8 grid (anchor zone, entry band).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneBand {
+    pub lo: Px,
+    pub hi: Px,
+}
+
+/// `T2 | BLUE_SKY` (SC-CORE 생성 조건 ②).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SecondTarget {
+    /// Next blocking view and its near boundary.
+    View { view_id: ViewId, near: Px },
+    /// No blocking beyond T1: virtual target price.
+    BlueSky { virtual_px: Px },
+}
+
+/// `targets[T1, T1_near, T2|BLUE_SKY]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Targets {
+    pub t1_view: ViewId,
+    /// Near boundary of T1 (long `T1.lo`, short `T1.hi`).
+    pub t1_near: Px,
+    pub t2: SecondTarget,
+}
+
+/// Card pin (ARCHITECTURE.md §2 `pin{…}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardPin {
+    pub map_revision: Revision,
+    pub recipe_versions: Vec<RecipeVersion>,
+    pub config_hash: Digest32,
+    pub emergency_px: Px,
+    pub calibration_artifact_id: Option<ArtifactId>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioCardFields {
+    pub card_id: CardId,
+    pub revision: Revision,
+    pub symbol: Symbol,
+    pub scenario_tf: Tf,
+    pub view_id: ViewId,
+    pub episode_id: EpisodeId,
+    /// History attribute copied from the parent LevelZone; never decides the kind (SC-CORE).
+    pub structural_role: StructuralRole,
+    pub side: Side,
+    pub kind: CardKind,
+    pub variant: CardVariant,
+    pub lifecycle: ScenarioLifecycle,
+    pub alignment: Alignment,
+    pub map_bias_source: MapBiasSource,
+    pub rank: Rank,
+    pub approach_character: Option<ApproachCharacter>,
+    /// Recorded only; never sizes or probabilities before EVID-04 (I14).
+    #[serde(with = "stat_e8")]
+    pub evidence_score_f64: f64,
+    /// Rate e8 in [0, 1]; `None` until a calibration artifact passes EVID-04.
+    pub calibrated_probability: Option<Rate>,
+    pub anchor_zone: ZoneBand,
+    /// Episode geometry frozen at TOUCH (OBS-05); `None` while the level is not yet touched.
+    pub pinned_geometry: Option<EpisodeGeom>,
+    pub stages: Vec<EntryStage>,
+    /// Thesis line I.
+    pub thesis_px: Px,
+    /// Emergency line E.
+    pub emergency_px: Px,
+    pub targets: Targets,
+    pub net_room_r: Rate,
+    pub allowed_recipes: Vec<RecipeId>,
+    pub tags: BTreeSet<CardTag>,
+    /// TTL in sTF bars, counted on sTF closes including gapped bars.
+    pub ttl_bars: u32,
+    pub pin: CardPin,
+    pub created_at: Ts,
+    pub revised_at: Ts,
+}
+
+fn check_scenario_card(fields: &ScenarioCardFields) -> Result<(), ContractError> {
+    const OBJECT: &str = "ScenarioCard";
+    ensure(
+        is_scenario_tf(fields.scenario_tf),
+        OBJECT,
+        "scenario_tf is 1H or 4H",
+    )?;
+    ensure(
+        fields.variant.kind() == fields.kind,
+        OBJECT,
+        "variant belongs to kind",
+    )?;
+    ensure(
+        fields.kind.side() == fields.side,
+        OBJECT,
+        "side follows kind (SB·RB long, SX·RF short)",
+    )?;
+    ensure(
+        fields.anchor_zone.lo <= fields.anchor_zone.hi,
+        OBJECT,
+        "anchor_zone lo <= hi",
+    )?;
+    let emergency_beyond_thesis = match fields.side {
+        Side::Long => fields.emergency_px < fields.thesis_px,
+        Side::Short => fields.emergency_px > fields.thesis_px,
+    };
+    ensure(
+        emergency_beyond_thesis,
+        OBJECT,
+        "E lies beyond I (E = I ∓ max(m·A_pin, tick), SC-CORE 논지선 I와 비상선 E)",
+    )?;
+    ensure(
+        !fields.stages.is_empty() && fields.stages.windows(2).all(|pair| pair[0] < pair[1]),
+        OBJECT,
+        "stages non-empty, in SCOUT < CONFIRMATION < CONVICTION order, no repeats",
+    )?;
+    ensure(
+        fields
+            .calibrated_probability
+            .is_none_or(|probability| (0..=E8).contains(&probability.0)),
+        OBJECT,
+        "calibrated_probability in [0, 1]",
+    )?;
+    ensure(fields.ttl_bars > 0, OBJECT, "ttl_bars > 0")?;
+    ensure(
+        fields.created_at <= fields.revised_at,
+        OBJECT,
+        "created_at <= revised_at",
+    )
+}
+
+validated_contract!(
+    /// Scenario card (SC-CORE 카드 필드).
+    #[derive(Debug, Clone)]
+    ScenarioCard,
+    ScenarioCardFields,
+    check_scenario_card
+);
+
+impl ScenarioCard {
+    pub fn branch(&self) -> Branch {
+        self.kind.branch()
+    }
+
+    pub fn approach_side(&self) -> ApproachSide {
+        self.kind.approach_side()
+    }
+}
+
+/// `ScenarioRevision.kind` (ARCHITECTURE.md §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScenarioRevisionKind {
+    Created,
+    Revised,
+    Promoted,
+    Invalidated,
+    Expired,
+    Replaced,
+}
+
+/// What caused a revision or a change request. `LevelEvent`, `Trigger` and `ChangeRequest` are
+/// the ARCHITECTURE.md §2 refs; `MapRevision` (view geometry or a new blocking view, REVISED)
+/// and `TtlElapsed` (EXPIRED) cover causes that are not events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RevisionCause {
+    LevelEvent(LevelEventKey),
+    Trigger {
+        card_id: CardId,
+        consume_key: Digest32,
+    },
+    ChangeRequest {
+        campaign_id: CampaignId,
+        current_revision: Revision,
+    },
+    MapRevision {
+        map_revision: Revision,
+    },
+    TtlElapsed {
+        at: Ts,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioRevisionFields {
+    pub card_id: CardId,
+    pub from: Revision,
+    pub to: Revision,
+    pub kind: ScenarioRevisionKind,
+    pub cause: RevisionCause,
+}
+
+fn check_scenario_revision(fields: &ScenarioRevisionFields) -> Result<(), ContractError> {
+    ensure(
+        fields.from.0.checked_add(1) == Some(fields.to.0),
+        "ScenarioRevision",
+        "to = from + 1 (append-only, single writer)",
+    )
+}
+
+validated_contract!(
+    /// Card revision written only by the crypto-scenario reducer (ARCHITECTURE.md §1-1).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    ScenarioRevision,
+    ScenarioRevisionFields,
+    check_scenario_revision
+);
+
+/// `ScenarioChangeRequest.action` (MGMT-06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ChangeAction {
+    Promote,
+    Replan,
+}
+
+/// Management policy change a campaign asks for (MGMT-06: PROMOTE sets the runner policy to WITH,
+/// allows PYRAMID and raises S; REPLAN moves the target to the next blocking view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyDelta {
+    pub runner_alignment: Option<Alignment>,
+    pub pyramid_allowed: Option<bool>,
+    pub target_view: Option<ViewId>,
+    pub close_stop_floor: Option<Px>,
+}
+
+/// Campaign → runtime → scenario reducer; the campaign never writes a revision itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenarioChangeRequest {
+    pub campaign_id: CampaignId,
+    pub entry_card_pin: CampaignPin,
+    pub current_revision: Revision,
+    pub action: ChangeAction,
+    pub cause: RevisionCause,
+    pub requested_policy_delta: PolicyDelta,
+}

@@ -4,8 +4,34 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
+#[macro_use]
+mod validated;
+
+pub mod artifact;
+pub mod authority;
+pub mod bar;
+pub mod campaign;
 pub mod canonical;
+pub mod capability;
+pub mod capital;
+pub mod config;
+pub mod envelope;
+pub mod error;
+pub mod fingerprint;
+pub mod ids;
+pub mod instrument;
+pub mod level;
+pub mod num;
+pub mod scenario;
+pub mod semantic;
+pub mod shadow;
+pub mod step;
 pub mod stream_registry;
+pub mod symbol;
+pub mod time;
+pub mod transition;
+pub mod trend;
+pub mod trigger;
 
 /// Kernel version string that enters the semantic fingerprint (ARCHITECTURE.md §5).
 pub const KERNEL_VERSION: &str = "0.1.0-skeleton";

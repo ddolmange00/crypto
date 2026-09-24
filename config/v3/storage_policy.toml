@@ -1,14 +1,19 @@
-# 수치는 모두 unverified initial(ARCH §3-2), 정본 = ARCHITECTURE.md §3-2·§3-7
+# 수치 = 외부 근거 확인분(주석에 출처 URL) 또는 정책값(I34 실측으로 확정). 정본 = ARCHITECTURE.md §3-2·§3-7
 #
 # Machine-readable storage contract (schema = crypto-store retention::policy module doc).
 # `crypto-runtime maintain --plan` loads this file, validates it, compares the [[store]] rows with
-# the ARCHITECTURE.md §3-2 table (id = "#" column, name = "저장소" column, verbatim; class = the
-# "클래스" cell must name `class` as a whole token, otherwise the row carries
-# arch_override = "<reason>", counted as an override) and measures the bytes currently on disk;
-# any unbounded / unowned / no_consumer row, any other defect or an ARCH mismatch (including a
-# class difference without a reason and a reason on a row whose cell names the class) = exit 1.
-# Summary line: unbounded unowned no_consumer arch_mismatch (exit) + overrides unattributed_bytes
-# (information).
+# the ARCHITECTURE.md §3-2 table (id = "#" column, name = "저장소" column, verbatim; readers = the
+# "reader" cell and `readers` both name a consumer or are both "—"; class = the "클래스" cell must
+# name `class` as a whole token, otherwise the row carries arch_override = "<reason>", counted as
+# an override) and measures the bytes currently on disk; any unbounded / unowned / no_consumer row
+# (a BUILD_ARTIFACT row without a reader is exempt: cleaned by its own tool, read by no decision),
+# any other defect or an ARCH mismatch (including a class difference without a reason and a
+# reason on a row whose cell names the class) = exit 1. Summary line: unbounded unowned
+# no_consumer arch_mismatch (exit) + overrides exempt unattributed_bytes (information).
+#
+# source_role (optional, default "original"): "staging_export" (rows x·y) = the row's files are
+# copies that can be exported again from their original; an archive job unlinks them after the
+# 3-way match and the reader grace whatever the class, while the archive copy keeps the class.
 #
 # Grammar used by `maintain --plan` for `path`:
 # - one or more locations separated by " · ";
@@ -25,12 +30,14 @@
 #   (e.g. data/archive/pt_legacy_20260923) are legacy and reported as unattributed;
 # - unattributed_bytes = bytes under data/ outside every row location (legacy §3-9) + archive legacy.
 # `crypto-runtime archive seal --store <id> --src …` accepts only sources under a fixed prefix of
-# that row's locations (same rule, relative to --root).
+# that row's locations (same rule, relative to --root). `crypto-runtime maintain --once` (daily
+# scheduled task) = census + watermark, due source removal and abandoned staging cleanup in the
+# archive root of row s (fixed prefix data/archive), only while this plan is clean.
 #
 # TOML floats are forbidden (ARCHITECTURE.md §5-6): sizes are strings ("76.5GB", 1GB = 1024^3 B).
 schema_version = "crypto.v3.storage_policy.v1"
 policy_id = "storage-policy-v1"
-budget_total = "76.5GB" # B_v3 = sum of Z1~Z12 (ARCH §3-7) — unverified initial
+budget_total = "76.5GB" # B_v3 = sum of Z1~Z12 (ARCH §3-7) — 정책값(I34 실측으로 확정)
 
 # C10-04 start gate (ARCH §3-7): free >= ceil(1.5 × 76.5) = 115GB and runway >= 30 days, runway from
 # 3 `df` samples at least 48h apart; two consecutive samples differing by more than 20GB = unstable = FAIL.
@@ -42,9 +49,20 @@ min_sample_interval_hours = 48
 max_consecutive_delta = "20GB"
 
 # C20-12 per-job StorageBudget preflight (ARCH §3-7 · §10-7): free >= max(10GB, 1.5 × planned write).
+# min_free 10GB = 정책값(I34 실측으로 확정). write_multiplier: https://www.sqlite.org/lang_vacuum.html —
+# VACUUM INTO needs the new file only (1×); a Parquet staging copy is no larger than its sources and
+# is renamed on the same volume, so 1.5 = 50% headroom (a plain VACUUM path would need 2.0).
 [preflight]
 min_free = "10GB"
 write_multiplier = "1.5"
+
+# Census cadence of the maintenance task (ARCH §3-7 · §4-2); a one-shot `maintain --once` measures
+# once and reports these. free bytes = one fs4 call:
+# https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/cluster-level-shard-allocation-routing-settings
+# — cluster.info.update.interval defaults to 30s. zone bytes = a directory walk, 5m = 정책값(I34 실측으로 확정).
+[census]
+free_space_interval = "30s"
+zone_bytes_interval = "5m"
 
 # ---------------------------------------------------------------- zones Z1~Z12 (ARCH §3-7)
 
@@ -111,6 +129,13 @@ cap = "3GB"
 # ---------------------------------------------------------------- watermarks W0~W5 (ARCH §3-7)
 # The more severe of the two axes applies; recovery = the next lower step's condition held for
 # 10 minutes. Trading effect wording is owned by STRATEGY OBS-07.
+# B_v3 use 80/85/90/95%: kubelet image GC 80/85 —
+# https://raw.githubusercontent.com/kubernetes/kubernetes/master/pkg/kubelet/apis/config/v1beta1/defaults.go
+# and Elasticsearch disk low/high/flood_stage 85/90/95 —
+# https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/cluster-level-shard-allocation-routing-settings
+# C: free W1 50GB · W2 30GB: node-mixin free-space alerts at 5% / 3% (of 952GB = 47.6 / 28.6GB) —
+# https://raw.githubusercontent.com/prometheus/node_exporter/master/docs/node-mixin/alerts/alerts.libsonnet
+# W3 20GB · W4 10GB · runway 14 / 7 days · 10-minute recovery = 정책값(I34 실측으로 확정).
 
 [[watermark]]
 id = "W0" # B_v3 < 80% and free >= 50GB and runway >= 14 days
@@ -213,7 +238,7 @@ writer = "시드 = crypto_etl holdout seed 1회(I21-a) → 이후 crypto-runtime
 readers = ["crypto-store::holdout(로더 거부)", "Python RO"]
 class = "SOR_PERMANENT"
 active_ttl = "permanent"
-# ARCH "수 KB", outside B_v3 (config/, git tracked): 1MB hard cap + 64KB alarm — unverified initial
+# ARCH "수 KB", outside B_v3 (config/, git tracked): 1MB hard cap + 64KB alarm — 정책값(I34 실측으로 확정)
 cap = { bytes = "1MB", alarm = "64KB" }
 on_expiry = "없음(git 이력이 보관)"
 on_cap = "— (64KB 초과 = 경보, 1MB 초과 = over_cap 경보. 삭제 0)"
@@ -228,7 +253,7 @@ writer = "operator_command() 단일 함수(§4-3)"
 readers = ["runtime RO"]
 class = "SOR_PERMANENT"
 active_ttl = "permanent"
-cap = { alarm = "64KB", zone = "Z5" } # ARCH "수 KB(Z5)" — unverified initial
+cap = { alarm = "64KB", zone = "Z5" } # ARCH "수 KB(Z5)" — 정책값(I34 실측으로 확정)
 zone = "Z5"
 on_expiry = "없음"
 on_cap = "— (alarm 초과 = 경보만)"
@@ -260,7 +285,7 @@ class = "EPHEMERAL"
 active_ttl = { lifecycle = "job 수명" }
 cap = { zone = "Z7" }
 zone = "Z7"
-on_expiry = "job 완료 즉시 삭제(job 소유), 고아는 24h 뒤 GC"
+on_expiry = "job 완료 즉시 삭제(job 소유), 고아 GC = 마커 있는 staging(crypto-store job) 24h · 마커 없는 staging(Python export 등, Rust 잠금 밖) 3일"
 on_cap = "새 job 거부"
 tests = ["T113"]
 
@@ -381,7 +406,7 @@ writer = "runtime"
 readers = ["crypto_semantic"]
 class = "EPHEMERAL"
 active_ttl = { lifecycle = "처리 완료까지" }
-# ARCH "수 MB", no zone (outside B_v3): 64MB hard cap — unverified initial
+# ARCH "수 MB", no zone (outside B_v3): 64MB hard cap — 정책값(I34 실측으로 확정)
 cap = { bytes = "64MB" }
 on_expiry = "처리 뒤 삭제"
 on_cap = "— (64MB 초과 = over_cap 경보)"
@@ -445,9 +470,15 @@ arch_override = "ARCH 클래스 칸 '원 클래스 유지': 사본마다 원 행
 active_ttl = { lifecycle = "COLD 복제 전까지 로컬" }
 # ARCH cap = "원 구역에 합산": maintain --plan adds the bytes under data/archive/<CLASS>/<row id>/
 # to that origin row's zone, so this row has no zone of its own (a zone here would count the
-# copies twice). bytes = safety ceiling of the whole local archive tier = Z4 3GB + Z5 3GB, the
-# zones that include archive shares (§3-7) — unverified initial.
-cap = { bytes = "6GB" }
+# copies twice). bytes = safety ceiling of the whole local archive tier, compared with this row's
+# own bytes: every copy under data/archive/<CLASS>/<row id>/ — copies of rows x·y included (no
+# zone, so outside B_v3, but inside this cap) — plus the manifests, the retention log and the
+# writer lock. 16GB = Z4 3GB + Z5 3GB (the zones that include archive shares, §3-7) + 10GB for
+# the legacy x·y copies: 292,683,027 B on 2026-09-24; LG3 seals about 21GB of SQLite (§3-9) and
+# the Arm A baseline seal turned its 1,503,336,352 B export into 258,136,552 B of copies (17%,
+# learning 71%), so a few GB are expected — 정책값(I34 실측으로 확정). 레거시 보관은 COLD
+# 이동(I20-e·LG7)으로 줄어든다.
+cap = { bytes = "16GB" }
 on_expiry = "COLD 지정 뒤 COLD 복제·해시 일치 → SOR 원본 제거 허가"
 on_cap = "원 구역 규칙"
 tests = ["T122"]
@@ -458,8 +489,7 @@ name = "ballast"
 path = "data/runtime_v3/.reserve"
 format = "예약 파일"
 writer = "runtime(부팅 시 생성)"
-# ARCH reader = "—"; consumer = runtime releasing it at W5 (same row, "상한 도달 시" column).
-readers = ["runtime(W5 해제)"]
+readers = ["—"] # ARCH reader "—"; BUILD_ARTIFACT = consumer rule exempt (maintain --plan exempt=)
 class = "BUILD_ARTIFACT"
 arch_override = "ARCH 클래스 칸 '—': 보관·정리 대상이 아닌 예약 파일(부팅 시 runtime이 생성, W5에서 runtime이 해제)이라 원본 제거 규칙이 가장 엄격한 보관 불가 클래스 BUILD_ARTIFACT"
 active_ttl = { lifecycle = "상주" }
@@ -475,8 +505,7 @@ name = "Rust 빌드 산출"
 path = "rust/target"
 format = "cargo 빌드 산출"
 writer = "cargo"
-# ARCH reader = "—"; consumer = cargo incremental builds (same row, writer column).
-readers = ["cargo(증분 빌드)"]
+readers = ["—"] # ARCH reader "—"; BUILD_ARTIFACT = consumer rule exempt
 class = "BUILD_ARTIFACT"
 active_ttl = { lifecycle = "— (상한 관측, 정리는 cargo clean 별도 호출)" }
 cap = { bytes = "8GB", zone = "Z11" }
@@ -491,11 +520,10 @@ name = "도구체인 캐시"
 path = "python/.venv · <uv cache> · ui/desk/node_modules · <pnpm store>"
 format = "도구체인 캐시(uv 캐시·pnpm store 위치는 도구가 정함)"
 writer = "uv · pnpm"
-# ARCH reader = "—"; consumers = uv / pnpm (same row, writer column).
-readers = ["uv", "pnpm"]
+readers = ["—"] # ARCH reader "—"; BUILD_ARTIFACT = consumer rule exempt
 class = "BUILD_ARTIFACT"
 active_ttl = { lifecycle = "— (상한 관측, 정리는 uv cache prune·pnpm store prune 별도 호출)" }
-cap = { bytes = "3GB", zone = "Z12" } # Node 몫 ≤ 1GB — unverified initial
+cap = { bytes = "3GB", zone = "Z12" } # Node 몫 ≤ 1GB — 정책값(I34 실측으로 확정)
 zone = "Z12"
 on_expiry = "uv cache prune·pnpm store prune 별도 호출"
 on_cap = "경보"
@@ -507,12 +535,50 @@ name = "pytest basetemp(저장소 밖)"
 path = "C:/pt/<고정 이름>"
 format = "pytest 임시 디렉터리(고정 이름 재사용, ARCH §10-7)"
 writer = "pytest"
-# ARCH reader = "—"; consumer = the next pytest run reusing the fixed name (same row, expiry column).
-readers = ["pytest(다음 실행)"]
+readers = ["—"] # ARCH reader "—"; BUILD_ARTIFACT = consumer rule exempt
 class = "BUILD_ARTIFACT"
 active_ttl = { generations = 1 } # 직전 실행 1회분
-# ARCH "B_v3 밖, 5GB 경보": outside B_v3, the 5GB figure as a hard cap — unverified initial
+# ARCH "B_v3 밖, 5GB 상한": outside B_v3, a hard cap — 정책값(I34 실측으로 확정)
 cap = { bytes = "5GB" }
 on_expiry = "같은 이름 재사용 → pytest가 실행 시작에 삭제"
 on_cap = "세션 종료 시 정리"
+tests = []
+
+# ---------------------------------------------------------------- legacy exports x·y (ARCH §3-2, §3-9 LG3)
+# `crypto_etl legacy-export` (Python, sqlite3 RO) writes staging Arrow IPC here, never Parquet
+# (DP-1); `crypto-runtime archive seal --store x|y` turns each job directory into a verified copy
+# under data/archive/<CLASS>/<x|y>/. source_role = staging_export: the .arrows are unlinked after
+# the 3-way match and the 24h reader grace whatever the class (they can be exported again from the
+# SQLite original, whose own removal is a separate 대표님-approved step, plan C10-16). The archive
+# copy keeps the row class; active_ttl is the copy's. Legacy is outside B_v3 (ARCH §3-7): no zone,
+# the copies count as "no zone" archive shares; cap bounds the in-flight staging only.
+
+[[store]]
+id = "x"
+name = "Arm A 레거시 증거 export"
+path = "data/archive/_legacy_staging/evidence/<job_id>/*.arrows"
+format = "Arrow IPC stream(.arrows) staging, SQLite 원본에서 다시 만들 수 있는 사본"
+writer = "crypto_etl legacy-export(Python, staging까지만 — DP-1)"
+readers = ["crypto-store archive seal"]
+class = "SOR_PERMANENT"
+source_role = "staging_export"
+active_ttl = "permanent" # 보관 사본(SOR_PERMANENT); staging = job 수명
+cap = { bytes = "10GB" } # staging 동시 보유 상한 — 정책값(I34 실측으로 확정)
+on_expiry = "staging: 3중 검증 + 유예 24h 뒤 .arrows 제거(원천 역할 staging_export, 클래스 무관) · 보관 사본: SOR_PERMANENT(COLD 사본 해시 일치 전까지 로컬 영구)"
+on_cap = "새 export 거부"
+tests = []
+
+[[store]]
+id = "y"
+name = "레거시 진단 export"
+path = "data/archive/_legacy_staging/diagnostic/<job_id>/*.arrows"
+format = "Arrow IPC stream(.arrows) staging, SQLite 원본에서 다시 만들 수 있는 사본"
+writer = "crypto_etl legacy-export(Python, staging까지만 — DP-1)"
+readers = ["crypto-store archive seal"]
+class = "RAW_ROLLING"
+source_role = "staging_export"
+active_ttl = { duration = "365d" } # 보관 사본 기준 — 정책값(I34 실측으로 확정); staging = job 수명
+cap = { bytes = "10GB" } # staging 동시 보유 상한 — 정책값(I34 실측으로 확정)
+on_expiry = "staging: 3중 검증 + 유예 24h 뒤 .arrows 제거(원천 역할 staging_export) · 보관 사본: 365일 경과 = 정책 삭제(요약 1행만)"
+on_cap = "새 export 거부"
 tests = []

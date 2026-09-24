@@ -123,7 +123,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 
 | 객체 | 핵심 필드 | 생산 → 소비 |
 |---|---|---|
-| `EventEnvelope` | event_id · venue · symbol(`enum Symbol{BTC,ETH,SOL,XRP,BNB}`) · stream · source_event_time · received_at · **available_at** · venue_seq · ingest_seq · schema_version · source_revision · payload_hash · provenance(A_OFFICIAL/B_RECONSTRUCTED/C_MODELLED/D) · quality · capability_id | runtime::live·store::tape → data → 전부 |
+| `EventEnvelope` | event_id · venue · symbol(`enum Symbol{BTC,ETH,SOL,XRP,BNB}`) · stream · source_event_time · received_at · **available_at** · venue_seq · ingest_seq · schema_version · source_revision · payload_hash · provenance(A_DIRECT/B_RECONSTRUCTED/C_MODELLED/D_ESTIMATED — STRATEGY OBS-01) · quality · capability_id | runtime::live·store::tape → data → 전부 |
 | `Bar` | series_id(native/derived) · tf(`M1…MO1`) · open_time · 반개구간 `[open, open+interval)` · OHLC(e8) · volume(`Vol` i128 e8) · finalized · bar_source_revision · late | data → map·scenario·campaign |
 | `InstrumentSpec` / `InstrumentHistory` | venue · symbol · tick · step · min_qty · min_notional · **mmr(Rate) · mmr_cum(Money) · mmr_table_version** · provenance · `spec_at(venue, symbol, at)` | domain → scenario·campaign·shadow |
 | `LevelZone`(1층 지도) | level_id(가격과 무관) · revision · producer · 대표 TF · lo/hi/mid · formed/confirmed/available_at · touches[] · reactions[] · **structural_role(SUPPORT/RESISTANCE)** · role_history[] · strength(tuple) · blocking · grade | map → scenario·campaign·surface |
@@ -139,13 +139,13 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | `EntryIntent` | card_id · stage(닫힌 enum = STRATEGY §5 단계표) · side · zone band · limit policy · expiry · intent_hash | scenario → campaign |
 | `ThesisSignal` | campaign_id · kind{PAIR_FIRED \| RISK \| RISK_CLEARED} · LevelEvent ref · 핀 기하 ref | scenario::thesis → campaign::thesis_health |
 | `CampaignView` | 직전 step 종료 시점의 캠페인 요약(심볼·방향·상태·핀·레이어 요약) | runtime → scenario::arbitrate(입력 전용) |
-| `CapitalRequest / Grant / Denial` · `RiskApproval` | campaign_id · layer_id · risk_fraction · multipliers · qty · feasibility checks · reservation_id · **kill_epoch · intent_hash · expiry** · DenialReason(닫힌 enum). `RiskApproval`·`ApprovedOrderIntent`는 `pub(crate)` 생성자, Deserialize 미구현 | campaign 내부 → shadow |
+| `CapitalRequest / Grant / Denial` · `RiskApproval` | campaign_id · layer_id · risk_fraction · multipliers · qty · feasibility checks · reservation_id · **kill_epoch · intent_hash · expiry** · DenialReason(닫힌 enum). `RiskApproval`·`ApprovedOrderIntent`는 **`crypto-campaign` 소유**(`approval.rs`, C60-07 — 비공개 생성자가 의미를 가지려면 생성하는 crate에 있어야 한다, 2026-09-24 결정), `pub(crate)` 생성자, Deserialize 미구현. domain은 Request/Grant/Denial만 | campaign 내부 → shadow |
 | `Campaign` / `Layer` | campaign_id · **entry_card_pin(불변)** · current_management_scenario_revision(명시 revision만 변경) · R0_plan · R_filled · build_state · layers[] · realized/unrealized(Money) · protection · cost budget · promotion history | campaign → shadow·surface |
 | `ManageIntent` / `DecisionBundle` | campaign_id · action(닫힌 enum = STRATEGY §6 MGMT-01 결정 목록) · cause · sizes · ExitReason(닫힌 enum, MGMT-06). 평가마다 결정 묶음 1개 | campaign → shadow |
 | `OrderIntent` / `ShadowOrder` / `ShadowFill` | intent_hash · approval_id · limit policy · queue estimate(D) · fills[] · fees · funding · counterfactual paths | campaign → shadow → 원장 |
-| `ProtectionState` | campaign_id · **close_stop(S_close) · realtime_stop(E_rt)**, 필드마다 no-retreat version + CAS · reduce-only · armed/pending/degraded · mark_source{MARK_WS, MARK_SAMPLED, MARK_OFFICIAL, LAST_1M} | shadow ↔ campaign |
+| `ProtectionState` | campaign_id · **close_stop(S_close) · realtime_stop(E_rt)**, 필드마다 no-retreat version + CAS · reduce-only · 보호 상태 PROTECTED/PENDING/DEGRADED(STRATEGY MGMT-00 이름) · mark_source{MARK_WS, MARK_SAMPLED, MARK_OFFICIAL, LAST_1M} | shadow ↔ campaign |
 | `AuthorityState` / `OperatorCommand` | {kill_epoch: u64, mode: Clear\|Entries\|Flatten, reason, tripped_at, available_at} / {seq, nonce, command ∈ KILL_ENTRIES\|KILL_FLATTEN\|KILL_CLEAR, reason, requested_by, requested_at_us} | inbox → runtime::control → 전 커널 |
-| `CapabilityMask` | 스트림별 READY/DEGRADED/MISSING · **H1 tier** = {BOOK: MISSING, aggTrades 수신시각: MISSING, TEXT: MISSING, mark: A_OFFICIAL 아카이브 또는 B_RECONSTRUCTED} | data → 전부 · RunKey 입력 |
+| `CapabilityMask` | 스트림별 READY/DEGRADED/MISSING · **H1 tier** = {BOOK: MISSING, aggTrades 수신시각: MISSING, TEXT: MISSING, mark: A_DIRECT 아카이브 또는 B_RECONSTRUCTED}(provenance 이름 = STRATEGY OBS-01 A_DIRECT/B_RECONSTRUCTED/C_MODELLED/D_ESTIMATED) | data → 전부 · RunKey 입력 |
 | `StepBatch` / `BarrierClosed` | decision_at · boundary · events[] · barrier{boundary, present_mask, closed_at} | data::barrier·runtime → kernel(Tape 기록) |
 | `DurableTransition` | §6-1 목록 · kind_rank | 전 커널 → 원장·체인 |
 | `RetentionPolicy` / 보존 클래스 | stream_id · class(§3-5) · active_ttl · rollup · cap_bytes(구역) · budget_bytes_per_day · consumers[] · archive_rule | domain(const) → store(강제) |
@@ -202,14 +202,14 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | c | readmodel | `data/runtime_v3/readmodel/<axis>/gen-<n>.arrow`(새 이름으로만 생성, 덮어쓰기 0) | runtime::projection | surface | EPHEMERAL | 최근 2세대 | 합 ≤ 50MB(Z6) | 새 세대 생성 뒤 3번째 세대 삭제 | 투영 중지 + 경보(매매 영향 0) | — |
 | d | holdout 원장 | `config/v3/holdout_ledger.jsonl`(git 추적, 행마다 `prev_sha256`). config_hash 입력 아님 | 시드 = `crypto_etl holdout seed` 1회(I21-a) → 이후 `crypto-runtime holdout {open,freeze,declare-forward}` 단일 writer(lockfile) | crypto-store::holdout(로더 거부) · Python RO | SOR_PERMANENT | 영구(git) | ≤ 1MB(`# unverified initial`) | 없음(git 이력이 보관) | — | T123 |
 | e | 운영자 inbox | `data/runtime_v3/control_inbox.sqlite3` | `operator_command()` 단일 함수(§4-3) | runtime RO | SOR_PERMANENT | 영구 | 수 KB(Z5) | 없음 | — | T127·T128 |
-| f | 레이크 H1·롤업 | `data/lake/<venue>/<symbol>/<stream>/year=/month=/part-<gen>-<seq>.parquet` + `_manifests/` | crypto-store(`crypto-runtime lake {ingest,seal,compact}`, `data/lake/.writer.lock`) | store · DuckDB VIEW · Python RO | ROLLUP_PERMANENT | 영구 | Z1 10GB | 일 파티션 → 월·연 compaction(ZSTD 3 → 9), 8MB 미만 파일 병합, 구 파일은 24h 유예 뒤 삭제 | 신규 ingest 거부 + 경보 | T114·T115·T125 |
-| g | 레이크 staging | `data/lake/_staging/<job_id>/*.arrows` · `data/archive/_staging/<job_id>/` | ingest/보관 job(Python은 다운로드·CHECKSUM 뒤 여기까지만 씀) | crypto-store | EPHEMERAL | job 수명 | Z7 5GB | job 완료 즉시 삭제(job 소유), 고아는 24h 뒤 GC | 새 job 거부 | T113 |
+| f | 레이크 H1·롤업 | `data/lake/<venue>/<symbol>/<stream>/year=/month=/part-<gen>-<seq>.parquet` + `_manifests/` | crypto-store(`crypto-runtime lake {ingest,seal,compact}`, `data/lake/.writer.lock`) | store · DuckDB VIEW · Python RO | ROLLUP_PERMANENT | 영구 | Z1 10GB | 일 파티션 → 월·연 compaction(ZSTD 3 → 9). **병합 대상 = 닫힌 파티션 안 파일 2개 이상**(Iceberg rewrite의 '최소 입력 파일' 원리 — 8MB 미만 비율은 건강 지표로만 본다, 저빈도 스트림 연 파일이 영구 병합 후보가 되는 것을 막음). 병합으로 대체된 구 파일은 새 파일 논리 해시 일치 + 24h 유예 뒤 삭제(같은 계층 안 대체라 COLD 규칙 비적용) | 신규 ingest 거부 + 경보 | T114·T115·T125 |
+| g | 레이크 staging | `data/lake/_staging/<job_id>/*.arrows` · `data/archive/_staging/<job_id>/` | ingest/보관 job(Python은 다운로드·CHECKSUM 뒤 여기까지만 씀) | crypto-store | EPHEMERAL | job 수명 | Z7 5GB | job 완료 즉시 삭제(job 소유), 고아 GC = 마커 있는 staging(crypto-store job) 24h · 마커 없는 staging(Python export 등, Rust 잠금 밖) 3일 | 새 job 거부 | T113 |
 | h | Tape(활성) | `data/runtime_v3/tape/<yyyymmdd>/<HH>.arrows`(**단일 전순서 스트림**, 전 심볼·전 stream) | 커널 스레드(write-ahead) | replay · 봉인 job | RAW_ROLLING | 해당 시간 | Z2 | 시간 마감 +2분 봉인 → `data/lake/tape/date=/hour=HH.parquet`(ZSTD) → 논리 해시 대조 → .arrows 삭제 | 쓰기 실패 = `CapabilityDegraded(TAPE)` → 신규 위험 0, 보호 유지 | T114 |
 | i | 봉인 Tape | `data/lake/tape/date=/hour=HH.parquet` | crypto-store | replay | RAW_ROLLING(30일) | 30일 | Z2 9GB | 30일 경과: 사건 슬라이스·soak 보류·열린 캠페인 구간을 먼저 추출 → 나머지는 COLD 지정 전 = 정책 삭제, 지정 뒤 = COLD 복제·해시 일치 뒤 로컬 제거 | 가장 오래된 시간 파일부터 같은 처리(기간·GB 중 먼저) | T110 |
 | j | soak Tape 보류 | 봉인 Tape 중 soak 5일분(EVALUATION_WINDOW 표시) | crypto-store | I36 · T38 | EVALUATION_WINDOW | M 판정 + 90일 | Z3 1.5GB | 기한 뒤 RAW_ROLLING으로 강등(`RetentionApplied`) | 새 평가 창 선언 거부 | — |
 | k | 사건 슬라이스 | `data/lake/slices/<event_id>/`(진입·청산·급변·레벨 사건 주변 원천 부분집합) | crypto-store(runtime 요청) | 복기·검수·재생 | EVENT_SLICE | 체결 = 영구 · 비체결 = 1년 | Z4 3GB/년 | 1년 경과: 체결분 → 보관 계층(영구), 비체결분 → COLD(지정 전에는 보관 계층 유지) | W2 비체결 신규 중지 · W3 전부 중지 | — |
 | l | trace(퍼널·why-not) | `data/lake/trace/date=/` 일 1파일(run-length) | crypto-store(runtime::funnel 산출) | surface · research | EPHEMERAL → 롤업 = ROLLUP | 90일 | Z6 | 90일 경과: 일·월 롤업 생성·해시 확인 → 원본 일 파일 삭제 | W2 상세 중지 | — |
-| m | 로그 | `data/runtime_v3/logs/<process>.log` | 각 프로세스(tracing appender) | 사람 · surface(파일 끝만) | EPHEMERAL | 50MB × 5세대 | 합 ≤ 350MB(Z6) | 회전분 zstd 압축 → 7일 경과 삭제. 같은 예외 시그니처는 N분(`# unverified initial`)에 전체 trace 1회 + 카운터 | 가장 오래된 세대 삭제 | — |
+| m | 로그 | `data/runtime_v3/logs/<process>.log` | 각 프로세스(자체 크기 회전 writer — tracing-appender 0.2는 시간 회전만 지원해 50MB 기준 회전 불가, 새 의존 없이 `tracing_subscriber` Layer 1개) | 사람 · surface(파일 끝만) | EPHEMERAL | 50MB × 5세대 | 합 ≤ 350MB(Z6) | 회전분 zstd 압축 → 7일 경과 삭제. 같은 예외 시그니처는 N분(`# unverified initial`)에 전체 trace 1회 + 카운터 | 가장 오래된 세대 삭제 | — |
 | n | LLM outbox | `data/exchange_v3/semantic/outbox/` 월 JSONL | crypto_semantic | runtime(재검증) | SOR_PERMANENT(감사) | 당월 | Z5 | 월 경과 봉인 → Parquet+ZSTD 보관 → 해시 일치 → COLD 사본 해시 일치 뒤 원본 삭제(COLD 지정 전 로컬 유지, §3-5) | 경보 | T25 |
 | o | LLM inbox | `data/exchange_v3/semantic/inbox/` | runtime | crypto_semantic | EPHEMERAL | 처리 완료까지 | ≤ 64MB(`# unverified initial`) | 처리 뒤 삭제 | — | — |
 | p | 재생 run | `data/replay_v3/runs/<runkey16>/{run_manifest.json, ledger.sqlite3, chain.jsonl, out/*.parquet}` | `crypto-runtime replay`(run마다 lease·heartbeat) | crypto_research | DERIVED_REBUILDABLE | LRU | Z9 20GB | **실패·중단 run(lease 만료)** = run_manifest·chain·오류 요약만 남기고 자동 회수. 정상 run = golden·보고서 인용 run 제외 LRU | **신규 replay 시작 거부** + `gc` 계획 산출(apply는 대표님 승인) | — |
@@ -220,6 +220,8 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | u | Rust 빌드 산출 | `rust/target` | cargo | — | BUILD_ARTIFACT | — | Z11 8GB | — | `cargo clean` 별도 호출 | — |
 | v | 도구체인 캐시 | `python/.venv` · uv cache · `ui/desk/node_modules` · pnpm store | uv · pnpm | — | BUILD_ARTIFACT | — | Z12 3GB(Node 몫 ≤ 1GB, `# unverified initial`) | `uv cache prune`·`pnpm store prune` 별도 호출 | 경보 | — |
 | w | pytest basetemp(저장소 밖) | `C:/pt/<고정 이름>`(§10-7) | pytest | — | BUILD_ARTIFACT | 직전 실행 1회분 | B_v3 밖, 5GB 상한(`# unverified initial`) | 같은 이름 재사용 → pytest가 실행 시작에 삭제 | 세션 종료 시 정리 | — |
+| x | Arm A 레거시 증거 export | `data/archive/_legacy_staging/evidence/<job_id>/*.arrows`(Arrow IPC staging, SQLite 원본에서 다시 만들 수 있는 사본) | `crypto_etl legacy-export`(Python, staging까지만 — DP-1) | crypto-store `archive seal` | SOR_PERMANENT(보관 사본) | staging = job 수명 · 보관 사본 영구 | B_v3 밖, staging ≤ 10GB(`# unverified initial`) | 원천 역할 staging_export: 3중 검증 + 유예 24h 뒤 staging `.arrows` 제거(클래스 무관) → 보관 사본 `data/archive/SOR_PERMANENT/x/`는 COLD 해시 일치 전까지 로컬 영구 | 새 export 거부 | — |
+| y | 레거시 진단 export | `data/archive/_legacy_staging/diagnostic/<job_id>/*.arrows`(Arrow IPC staging, SQLite 원본에서 다시 만들 수 있는 사본) | `crypto_etl legacy-export`(Python, staging까지만 — DP-1) | crypto-store `archive seal` | RAW_ROLLING(보관 사본) | staging = job 수명 · 보관 사본 365일(`# unverified initial`) | B_v3 밖, staging ≤ 10GB(`# unverified initial`) | 원천 역할 staging_export: 3중 검증 + 유예 24h 뒤 staging `.arrows` 제거 → 보관 사본 `data/archive/RAW_ROLLING/y/` 365일 경과 = 정책 삭제(요약 1행만) | 새 export 거부 | — |
 
 - **새 저장 경로 추가 = 이 표에 행 추가 + `RetentionPolicy` + 레지스트리 + §3-7 예산 재산출이 먼저다.** 행 없는 SQLite 파일·디렉터리는 만들지 않는다.
 - `gc --dry-run` / `gc --apply <plan>`은 **표 밖**(레거시 §3-9, 정상 재생 run LRU 초과, study) 전용이다. apply는 대표님이 승인한 plan만 실행한다. 표 안의 기간 경과 처리는 정책 실행이므로 정비 태스크가 자동으로 한다.
@@ -231,7 +233,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | # | 입력 | 소비 함수 | 저장 |
 |---|---|---|---|
 | R1 | 확정봉 1m native(라이브 Binance USDⓈ-M klines REST, 과거 Binance/Kraken 아카이브) | map · LSM · trigger | 레이크 H1 영구 |
-| R2 | 파생 TF 3m~MO1 | 같음 | **영속 0**(메모리 재집계) |
+| R2 | 파생 TF 5m~MO1(§5-5 순위 8종 중 1m 제외 — 3m은 v3 판단 TF가 아님) | 같음 | **영속 0**(메모리 재집계) |
 | R3 | mark 1m OHLC + `mark_source` 태그(S1~S4, STRATEGY EXEC-01) | shadow::protection · feasibility · equity | 1m 영구 |
 | R4 | funding(`premiumIndex.lastFundingRate`·정산 fundingRate) | 비용 게이트 · 펀딩 규칙 · 회계 | 영구 |
 | R5 | OI(`/fapi/v1/openInterest` 1m 샘플) | thesis health THESIS_DEGRADE | 1m 영구 |
@@ -292,7 +294,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | ⑥ 원본 제거 | ⑤ 일치 + 리더 보호 유예 24h 뒤, 파티션 **파일 단위 unlink**(행 DELETE 0). SOR 클래스는 COLD 사본 해시 일치까지 원본 유지(COLD 지정 전에는 read-only 원본 유지) | crypto-store | — |
 | ⑦ 기록 | `RetentionApplied{policy_id, class, src_path, src_bytes, logical_hash, dst_path, dst_sha256, job_id}`를 원장 P3 레인에 append | runtime 원장 태스크 | — |
 
-- **멱등**: job_id = (kind, store, partition, input_manifest_gen). 이미 적용된 job은 no-op. 어느 단계에서 크래시해도 재실행하면 같은 최종 상태로 수렴한다(매니페스트가 진실). 고아 staging은 24h 뒤 GC(T112·T113).
+- **멱등**: job_id = (kind, store, partition, input_manifest_gen). 이미 적용된 job은 no-op. 어느 단계에서 크래시해도 재실행하면 같은 최종 상태로 수렴한다(매니페스트가 진실). 고아 staging GC = 마커 있는 staging(crypto-store job) 24h · 마커 없는 staging(Python export 등, Rust 잠금 밖) 3일(T112·T113).
 - **비용 상한**: 정리 비용은 파티션 수에 비례하고 저장소 행 수에 비례하지 않는다. 한 번에 job 1개, 결정 step 지연 예산(§5-10)을 넘으면 정비를 양보한다.
 - **스케줄**: Tape 봉인 = 매시 마감 +2분. compaction·보관·TTL = 하루 1회 정비 창(1H 마감 뒤). 원장 세그먼트 = 회전 조건 충족 시 UTC 월 경계. W1 이상이면 정비 창을 당겨 즉시 실행.
 - **감시**: `retention_debt`(TTL이 지났는데 남은 바이트), 마지막 정비 시각, 정비 연속 실패 2회 → 텔레그램 경보(§4-2).
@@ -321,7 +323,8 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 - **정상 상태 = 평탄(plateau)**. 해마다 늘어나는 것은 SOR·체결 슬라이스·롤업뿐이다(연 수 GB 이하, 가정). 구역 상한에 닿기 전에 COLD로 이관한다(B7 결정 뒤). 레거시 Arm A 저장소는 B_v3 밖이며 §3-9 순서로 0을 향해 줄인다.
 - **착수 디스크 게이트(C10-04, 유일값)**: C: 여유 ≥ ⌈1.5 × 76.5⌉ = **115GB ∧ runway ≥ 30일**. runway = 여유 ÷ 일 감소량(48h 이상 간격을 둔 `df` 3회 측정의 (첫 값 − 끝 값) ÷ 경과일). **연속 두 측정 차이가 20GB를 넘으면 '불안정' = FAIL**. 2026-09-23 실측: 09:45 17GB → 12:40 160GB(다른 세션의 C:/pt 정리로 회복, 주체 미확인) → **불안정 FAIL**.
 - **작업별 preflight(C20-12 StorageBudget)**: 여유 ≥ max(10GB, 1.5 × 예정 쓰기량). cargo build = 예정량 8GB → 12GB.
-- **census**: 정비 태스크가 C: 여유·구역별 바이트를 5분마다 측정(`# unverified initial`)하고 워터마크를 판정한다.
+- **census**: 정비 태스크가 **C: 여유를 30초마다**(Elasticsearch `cluster.info.update.interval` 기본 30s, 비용 = `fs4::available_space` 1회) · **구역별 바이트를 5분마다**(디렉터리 순회라 무거움) 측정하고 워터마크를 판정한다(`config/v3/storage_policy.toml` `[census]`).
+- **빠른 누수 규칙**(node_exporter node-mixin `NodeFilesystemSpaceFillingUp` 경보, `docs/node-mixin/alerts/alerts.libsonnet`·`config.libsonnet`): 최근 6시간 여유 감소 추세(`predict_linear`)로 24시간 안 소진이 예측되고 여유율 < 40%면 W1, 4시간 안 소진 예측이고 여유율 < 20%면 W2 — 둘 다 조건이 1시간 지속될 때 발동. 여유율 조건이 없으면 여유가 넉넉할 때의 일시적 대량 쓰기에도 경보가 난다. 일 단위 runway(14/7일)는 계획용이고, v3 밖의 대량 쓰기(예: 09-23 C:/pt 70GB)를 이 규칙이 잡는다.
 
 **워터마크(두 축 중 더 심한 쪽 적용, 복귀는 한 단계 아래 조건이 연속 10분 유지될 때)**
 
@@ -418,11 +421,11 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | Tape 봉인 | 매시 마감 +2분 | §3-6 ②~⑦(.arrows → 레이크 Parquet) | (tape, hour, input_gen) | 원본 .arrows 유지 + 경보 |
 | 레이크 compaction·롤업 | 하루 1회 정비 창(1H 마감 뒤) · W1 이상 즉시 | 8MB 미만 병합, 일 → 월·연, ZSTD 재압축, 롤업 생성 | (stream, partition, input_gen) | 재실행 수렴 |
 | 보존 집행·보관 | 같음 | §3-5 클래스별 기간 경과 동작, §3-6 파이프라인 | job_id | 원본 유지 |
-| 원장 WAL | 1H 마감 직후 | `wal_checkpoint(TRUNCATE)` 1회. WAL > 256MB ∨ 체크포인트 연속 실패 > 10분 → `STORAGE=DEGRADED` | — | 경보 |
+| 원장 WAL | 1H 마감 직후 | `wal_checkpoint(TRUNCATE)` 1회를 **busy_timeout 0으로 시도**(TRUNCATE는 대기 중 새 writer를 막으므로 P0 commit을 늦추지 않게, SQLITE_BUSY면 연속 실패로 집계 — sqlite.org c3ref/wal_checkpoint_v2). **WAL > 64MiB = 경보**(정상 WAL ≈ 4MB = wal_autocheckpoint 1000쪽; 64MiB 초과는 checkpoint starvation 신호, sqlite.org/wal.html) · WAL > 256MB ∨ 체크포인트 연속 실패 > 10분 → `STORAGE=DEGRADED` | — | 경보 |
 | 원장 회전 | 회전 조건 충족 시 UTC 월 경계 | Checkpoint → `SegmentOpened{prev_sha256, carry_checkpoint_digest}` → 구 세그먼트 `SegmentSealed` → §3-6 | `SegmentSealed` 존재 | 재실행 |
 | 체크포인트 | 1H 마감 · 캠페인 수명 전이 · 정상 종료 | 원장 트랜잭션 밖에서 쓰고 fsync, 원장에 포인터 1행 | sha256 | 경보(> 8MB) |
 | 재생 run 회수 | `crypto-runtime replay` 시작 시 + 하루 1회 | lease 만료 run = manifest·chain·오류 요약만 남기고 회수 | runkey | — |
-| 디스크 census·워터마크 | 5분(`# unverified initial`) | §3-7 | — | census 실패 = W1 취급 |
+| 디스크 census·워터마크 | C: 여유 30초 · 구역 바이트 5분(§3-7 근거) | §3-7 | — | census 실패 = W1 취급 |
 | 경보 | 상시 | W1 이상 진입 · 정비 연속 실패 2회 · 체크포인트 > 8MB · 원장 행 16KB 초과 거부 → 텔레그램 | — | — |
 
 정비는 P0 쓰기를 막지 않는다(T117). 정비가 결정 step 지연 예산을 넘기면 양보한다.
@@ -433,7 +436,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 |---|---|
 | 단일 함수 | `operator_command(mode ∈ {KILL_ENTRIES, KILL_FLATTEN, KILL_CLEAR}, reason, source)` — `python/src/crypto_contracts/operator_inbox.py`(stdlib sqlite3만). 스키마 = `rust/crypto-domain/schemas/control/operator_command.v1.json`. inbox가 없으면 만든다 |
 | inbox 테이블 | `operator_command(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce TEXT UNIQUE, command TEXT CHECK(command IN ('KILL_ENTRIES','KILL_FLATTEN','KILL_CLEAR')), reason TEXT NOT NULL, requested_by TEXT, requested_at_us INTEGER)` |
-| 호출자 허용목록 | Arm A `storage.kill.trip_manual`(Arm A 저장소 기록 뒤 KILL_FLATTEN) · `storage.kill.clear_manual`(KILL_CLEAR) · v3 surface 텔레그램(subprocess) · P7 CLI. inbox 파일을 직접 여는 코드 0(`python/tests/test_operator_inbox_single_writer.py`) |
+| 호출자 허용목록 | Arm A `storage.kill.trip_manual`(Arm A 저장소 기록 뒤 KILL_FLATTEN, `kill-manual --entries-only`면 KILL_ENTRIES — 전량청산 래치가 걸린 동안의 진입전용 요청은 거부) · `storage.kill.clear_manual`(KILL_CLEAR) · v3 surface 텔레그램(subprocess) · P7 CLI. inbox 파일을 직접 여는 코드 0(`python/tests/test_operator_inbox_single_writer.py`) |
 | 적용 | runtime `control`이 inbox를 RO로 읽어 seq 순으로 `AuthorityChanged{inbox_seq}`(멱등)를 원장에 기록. epoch 증가는 여기서만 |
 | 실패 | inbox 기록 실패 → CLI exit ≠ 0, 텔레그램은 실패 회신. `./ctl bot status`는 Arm A epoch와 v3 AuthorityState를 나란히 표시하고 불일치면 경보 |
 | 정본 명령 문구 | AGENTS §1 `kill-manual/kill-clear`는 P7까지 유효. 문구 변경은 대표님 지시로만 |
@@ -563,7 +566,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | 우선순위 레인 | **P0** = Protection·Exit·OrderIntent · **P1** = Fill·Order · **P2** = Card·Level·Scenario revision · **P3** = 체크포인트 포인터·능력 사건·`RetentionApplied`. P0는 대기열 맨 앞 |
 | 행 | 페이로드 ≤ 16KB. 초과 = content-addressed 파일 + digest 행(거부 시 경보) |
 | 활성 상태 | 활성 카드·캠페인·예약은 update-in-place 테이블 없이 메모리 projection(freelist ≈ 0) |
-| PRAGMA(생성 시) | `journal_mode=WAL, synchronous=FULL, auto_vacuum=INCREMENTAL, wal_autocheckpoint=1000, journal_size_limit=67108864` |
+| PRAGMA(생성 시) | `journal_mode=WAL, synchronous=FULL, auto_vacuum=NONE, wal_autocheckpoint=1000, journal_size_limit=67108864` — auto_vacuum은 SQLite 기본 NONE(순수 append 원장에는 비는 페이지가 없어 INCREMENTAL은 포인터맵 쓰기만 늘고 "can actually make fragmentation worse", sqlite.org/pragma.html), synchronous=FULL = WAL에서 전원 차단 뒤에도 커밋 유지(NORMAL은 롤백 가능) |
 | 파일 재작성 | `VACUUM INTO`만 |
 | 보호 평가 | commit 지연 동안 기존 stop이 유효. write-ahead 지연 시 `ProtectionState=degraded` 표시 |
 
@@ -745,7 +748,7 @@ scripts/research/    golden_export_<p>.py(.venv-win 실행)
 
 ### §10-5. 경계 파일·스키마·Arrow 타입
 
-- 스키마 레지스트리 = `rust/crypto-domain/schemas/…/*.v<N>.json`(사람이 커밋, SSOT). 예: `lake/bar_ohlcv.v1.json` = `label_semantics START · interval_rule HALF_OPEN · empty_interval_semantics · source_time_unit · sort_key · partition · compression zstd · row_group_rows(# unverified initial) · fields(open_time timestamp_us_utc, *_e8 int64, volume_e8 decimal128_38_8)`. 레지스트리 파일 sha256은 매니페스트와 fingerprint(`domain_schema_hash`)에 넣는다.
+- 스키마 레지스트리 = `rust/crypto-domain/schemas/…/*.v<N>.json`(사람이 커밋, SSOT). 예: `lake/bar_ohlcv.v1.json` = `label_semantics START · interval_rule HALF_OPEN · empty_interval_semantics · source_time_unit · sort_key · partition · compression **zstd level 3 명시**(parquet-rs 기본은 무압축, `ZstdLevel::default()`=1 — zstd 공식 기본 레벨 3) · row_group_rows = 1,048,576(DuckDB 권장 100K~1M행, 1분봉 연 파일 525,600행 = row group 1개) · fields(open_time timestamp_us_utc, *_e8 int64, volume_e8 decimal128_38_8)`. 레지스트리 파일 sha256은 매니페스트와 fingerprint(`domain_schema_hash`)에 넣는다.
 - Arrow 허용(pyarrow 25.0.1 ↔ arrow-rs 59.3.0): Int8/16/32/64 · Boolean · Utf8 · Binary · FixedSizeBinary(32) · Timestamp(µs,"UTC") · Decimal128(38,8) · Float64(`*_f64` 연구 산출만). 금지: LargeUtf8·Utf8View/BinaryView(Polars string_view는 캐스트) · Float16/32 · tz 없는 Timestamp · Date · Duration(→ Int64 `*_us`) · Map · Union · 레이크의 List/Struct · Dictionary. 호환 게이트 `tests/v3/golden/arrow_compat/`(양방향 왕복), 버전 상향 시 필수 통과.
 - ModelArtifact 로더: `available_at ≤ decision_at` 아니면 거부 · `trained_window ∩ FINAL_UNTOUCHED ≠ ∅`이면 실패 · 재생 사다리 기본 `calibrated_probability = null`(배수 1.0) · 보정 배수는 walk-forward(`trained_through < 적용 창 시작 − embargo`) 절제 arm으로만 · FINAL·forward 판정은 holdout 시작 전 artifact 1개 고정 · `ScenarioCard.pin.calibration_artifact_id` 기록.
 - holdout: 재생은 열리지 않은 FINAL 창을 읽지 않는다. 원장 = `config/v3/holdout_ledger.jsonl`(§3-2 d행).

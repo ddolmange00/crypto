@@ -1,9 +1,11 @@
-//! `maintain --plan` and `archive seal|verify` (ARCHITECTURE.md §3-2 · §3-3 · §3-6 · §3-7).
+//! `maintain --plan|--once` and `archive seal|verify` (ARCHITECTURE.md §3-2 · §3-3 · §3-6 · §3-7
+//! · §4-2).
 //!
 //! The real `config/v3/storage_policy.toml` and `ARCHITECTURE.md` are read-only inputs; every byte
 //! measurement and every archive write happens in a `TempDir`.
 use std::error::Error;
 use std::fs::{self, File};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -12,17 +14,47 @@ use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
+use crypto_domain::canonical::encode_canonical;
+use crypto_runtime::archive::{SealCommand, execute_archive_seal};
+use crypto_runtime::error::StorageCommandError;
 use crypto_runtime::maintain::arch_table::ArchMismatch;
 use crypto_runtime::maintain::disk_usage::UnmeasuredReason;
+use crypto_runtime::maintain::once::{
+    MaintenanceStatus, OnceCommand, build_once_json, build_once_report, build_once_summary_line,
+    evaluate_watermark, execute_maintenance_once,
+};
+use crypto_runtime::maintain::plan_json::build_plan_json;
 use crypto_runtime::maintain::{Plan, RowPlan, ZonePlan, build_plan, build_plan_report};
+use crypto_store::retention::{
+    DEFAULT_SOURCE_REMOVAL_GRACE_MS, FreeSpaceProbe, JobState, PendingWork, load_storage_policy,
+    manifest_path,
+};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// The four exit-deciding counts of a clean plan.
-const CLEAN_COUNTS: &str = "unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0";
+/// Summary line of the real policy on an empty root (the first four counts decide the exit code).
+const CLEAN_SUMMARY: &str =
+    "unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0 overrides=4 exempt=4 unattributed_bytes=0";
 /// Rows whose class the ARCH §3-2 class cell does not name, each with an `arch_override` reason.
 const OVERRIDE_IDS: [&str; 4] = ["b", "q", "s", "t"];
+/// BUILD_ARTIFACT rows without a reader (ARCH reader "—"), exempt from the consumer rule.
+const EXEMPT_IDS: [&str; 4] = ["t", "u", "v", "w"];
+const T0: i64 = 1_790_000_000_000;
+const GRACE: i64 = DEFAULT_SOURCE_REMOVAL_GRACE_MS;
+const GB: u64 = 1 << 30;
+
+/// Free-space probe answering a fixed figure (`None` = the reading fails).
+struct FixedFreeSpace(Option<u64>);
+
+impl FreeSpaceProbe for FixedFreeSpace {
+    fn read_available_bytes(&self, _path: &Path) -> io::Result<u64> {
+        self.0.ok_or_else(|| io::Error::other("probe failure"))
+    }
+}
+
+const PLENTY: FixedFreeSpace = FixedFreeSpace(Some(500 * GB));
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -186,12 +218,10 @@ fn real_policy_matches_architecture_without_defects() -> TestResult {
         .map(|arch_override| arch_override.id.as_str())
         .collect();
     assert_eq!(overrides, OVERRIDE_IDS);
-    assert_eq!(
-        plan.summary().to_string(),
-        format!("{CLEAN_COUNTS} overrides=4 unattributed_bytes=0")
-    );
+    assert_eq!(plan.consumer_exempt, EXEMPT_IDS);
+    assert_eq!(plan.summary().to_string(), CLEAN_SUMMARY);
     let ids: Vec<&str> = plan.rows.iter().map(|row| row.id.as_str()).collect();
-    let expected: Vec<String> = ('a'..='w').map(String::from).collect();
+    let expected: Vec<String> = ('a'..='y').map(String::from).collect();
     assert_eq!(ids, expected);
     assert_eq!(plan.zones.len(), 12);
     assert_eq!(plan.budget_total, 76 * (1 << 30) + (1 << 29));
@@ -201,15 +231,40 @@ fn real_policy_matches_architecture_without_defects() -> TestResult {
 }
 
 #[test]
-fn empty_readers_is_one_no_consumer_and_a_deleted_row_is_an_arch_mismatch() -> TestResult {
+fn readers_follow_the_arch_cell_build_artifacts_are_exempt_and_a_deleted_row_is_a_mismatch()
+-> TestResult {
     let dir = TempDir::new()?;
+    // Row o: the ARCH cell names crypto_semantic; no reader = no_consumer and a readers mismatch.
     let no_readers = write_edited_policy(dir.path(), "no_readers.toml", |table| {
         find_store(table, "o")?.insert("readers".into(), toml::Value::Array(Vec::new()));
         Ok(())
     })?;
     let plan = build_plan(&no_readers, &arch_path(), dir.path())?;
-    assert_eq!(summary_counts(&plan), (0, 0, 1, 0));
+    assert_eq!(summary_counts(&plan), (0, 0, 1, 1));
+    assert!(
+        matches!(plan.arch_mismatches.as_slice(), [ArchMismatch::ReadersDiffer { id, .. }] if id == "o"),
+        "{:?}",
+        plan.arch_mismatches
+    );
     assert!(!plan.is_clean());
+
+    // Row u: the ARCH cell is "—"; a reader only in the policy is a mismatch, not an exemption.
+    let consumer = write_edited_policy(dir.path(), "consumer.toml", |table| {
+        let readers = vec![toml::Value::String("cargo(증분 빌드)".into())];
+        find_store(table, "u")?.insert("readers".into(), toml::Value::Array(readers));
+        Ok(())
+    })?;
+    let plan = build_plan(&consumer, &arch_path(), dir.path())?;
+    assert_eq!(
+        plan.arch_mismatches,
+        vec![ArchMismatch::ReadersDiffer {
+            id: "u".to_string(),
+            arch: "—".to_string(),
+            policy: vec!["cargo(증분 빌드)".to_string()],
+        }]
+    );
+    assert_eq!(plan.summary().exempt, EXEMPT_IDS.len() - 1);
+    assert_eq!(plan.summary().no_consumer, 0);
 
     let deleted =
         write_edited_policy(dir.path(), "deleted.toml", |table| remove_store(table, "t"))?;
@@ -368,6 +423,8 @@ fn an_override_may_keep_or_tighten_the_source_removal_rule_but_never_loosen_it()
         ("t", "EVALUATION_WINDOW", true),
         ("s", "DERIVED_REBUILDABLE", true),
         ("f", "EVALUATION_WINDOW", true),
+        // A staging-export row keeps the class rule for its copy: SOR → RAW_ROLLING loosens.
+        ("x", "RAW_ROLLING", true),
     ] {
         let edited = write_edited_policy(dir.path(), "edited.toml", |table| {
             set_store_value(table, id, "class", class)?;
@@ -609,8 +666,7 @@ fn cli_plan_prints_the_summary_line_and_exits_by_defects() -> TestResult {
     ];
     let output = run_cli(dir.path(), &args)?;
     let stdout = String::from_utf8(output.stdout)?;
-    let clean_line = format!("{CLEAN_COUNTS} overrides=4 unattributed_bytes=0");
-    assert_eq!(stdout.lines().last(), Some(clean_line.as_str()), "{stdout}");
+    assert_eq!(stdout.lines().last(), Some(CLEAN_SUMMARY), "{stdout}");
     assert_eq!(output.status.code(), Some(0));
 
     let broken = write_edited_policy(dir.path(), "broken.toml", |table| {
@@ -625,7 +681,7 @@ fn cli_plan_prints_the_summary_line_and_exits_by_defects() -> TestResult {
     assert_eq!(
         stdout.lines().last(),
         Some(
-            "unbounded=0 unowned=1 no_consumer=0 arch_mismatch=0 overrides=4 unattributed_bytes=0"
+            "unbounded=0 unowned=1 no_consumer=0 arch_mismatch=0 overrides=4 exempt=4 unattributed_bytes=0"
         )
     );
     assert_eq!(output.status.code(), Some(1));
@@ -648,8 +704,7 @@ fn cli_plan_exits_1_on_a_defect_outside_the_summary_counts() -> TestResult {
     let output = run_cli(dir.path(), &args)?;
     let stdout = String::from_utf8(output.stdout)?;
     let mut lines = stdout.lines().rev();
-    let clean_line = format!("{CLEAN_COUNTS} overrides=4 unattributed_bytes=0");
-    assert_eq!(lines.next(), Some(clean_line.as_str()), "{stdout}");
+    assert_eq!(lines.next(), Some(CLEAN_SUMMARY), "{stdout}");
     assert_eq!(lines.next(), Some("other_defects=1"), "{stdout}");
     assert!(stdout.contains("zone_sum_mismatch"), "{stdout}");
     assert_eq!(output.status.code(), Some(1));
@@ -845,6 +900,423 @@ fn cli_archive_seal_refusals_exit_2_without_creating_the_archive_root() -> TestR
         assert_eq!(output.status.code(), Some(2), "{name}: {stderr}");
         assert!(stderr.contains(reason), "{name}: {stderr}");
         assert!(!archive_root.exists(), "{name}: archive root created");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- plan JSON (desk SCR-06)
+
+#[test]
+fn plan_json_carries_rows_zones_budget_summary_and_unattributed() -> TestResult {
+    let dir = TempDir::new()?;
+    write_file(dir.path(), "data/runtime_v3/ledger.sqlite3", 5)?;
+    write_file(dir.path(), "data/runtime.sqlite3", 23)?;
+    let plan = build_plan(&policy_path(), &arch_path(), dir.path())?;
+    let value = build_plan_json(&plan);
+    assert_eq!(value["clean"], true);
+    assert_eq!(value["summary"]["exempt"], 4);
+    assert_eq!(value["summary"]["arch_mismatch"], 0);
+    assert_eq!(value["summary"]["unattributed_bytes"], 23);
+    let rows = value["rows"].as_array().ok_or("rows")?;
+    assert_eq!(rows.len(), 25);
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["bytes"], &rows[0]["alarm_bytes"]),
+        (&json!("a"), &json!(5), &json!(GB))
+    );
+    let row_t = rows.iter().find(|row| row["id"] == "t").ok_or("row t")?;
+    assert_eq!(row_t["consumer_exempt"], true);
+    let zones = value["zones"].as_array().ok_or("zones")?;
+    assert_eq!(zones.len(), 12);
+    let z5 = zones.iter().find(|zone| zone["id"] == "Z5").ok_or("Z5")?;
+    assert_eq!(
+        (&z5["used_bytes"], &z5["status"]),
+        (&json!(5), &json!("ok"))
+    );
+    assert_eq!(value["budget"]["used_bytes"], 5);
+    assert_eq!(
+        value["unattributed"]["entries"],
+        json!([{"path": "data/runtime.sqlite3", "bytes": 23}])
+    );
+
+    // The CLI prints the same document with the text report's exit code.
+    let (root, policy, arch) = (
+        dir.path().to_string_lossy().into_owned(),
+        policy_path().to_string_lossy().into_owned(),
+        arch_path().to_string_lossy().into_owned(),
+    );
+    let args = [
+        "maintain", "--plan", "--json", "--policy", &policy, "--arch", &arch, "--root", &root,
+    ];
+    let output = run_cli(dir.path(), &args)?;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout)?, value);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- staging exports (rows x·y)
+
+fn seal_command(root: &Path, store: &str, partition: &str, sources: Vec<PathBuf>) -> SealCommand {
+    SealCommand {
+        policy_path: policy_path(),
+        arch_path: arch_path(),
+        archive_root: build_path(root, "data/archive"),
+        repo_root: root.to_path_buf(),
+        store_id: store.to_string(),
+        partition: partition.to_string(),
+        schema_version: "test.v1".to_string(),
+        sources,
+    }
+}
+
+#[test]
+fn staging_export_rows_are_measured_sealed_into_their_class_and_dropped_after_grace() -> TestResult
+{
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    let evidence = build_path(
+        root,
+        "data/archive/_legacy_staging/evidence/job-1/fills.arrows",
+    );
+    let diagnostic = build_path(
+        root,
+        "data/archive/_legacy_staging/diagnostic/job-2/availability.arrows",
+    );
+    write_ipc(&evidence, 0, &["BTCUSDT", "ETHUSDT"])?;
+    write_ipc(&diagnostic, 0, &["SOLUSDT"])?;
+    let plan = build_plan(&policy_path(), &arch_path(), root)?;
+    assert_eq!(
+        find_row(&plan, "x")?.usage.bytes,
+        fs::metadata(&evidence)?.len()
+    );
+    assert_eq!(
+        find_row(&plan, "y")?.usage.bytes,
+        fs::metadata(&diagnostic)?.len()
+    );
+    assert!(
+        plan.unattributed.entries.is_empty(),
+        "{:?}",
+        plan.unattributed.entries
+    );
+
+    // Row y's location does not cover row x's staging.
+    let command = seal_command(root, "y", "source=runtime", vec![evidence.clone()]);
+    let result = execute_archive_seal(&command, &PLENTY, T0);
+    assert!(
+        matches!(result, Err(StorageCommandError::SourceOutsideStore { .. })),
+        "{result:?}"
+    );
+    let archive = build_path(root, "data/archive");
+    for (store, source, class) in [
+        ("x", &evidence, "SOR_PERMANENT"),
+        ("y", &diagnostic, "RAW_ROLLING"),
+    ] {
+        let command = seal_command(root, store, "source=runtime", vec![source.clone()]);
+        let sealed = execute_archive_seal(&command, &PLENTY, T0)?;
+        assert_eq!(sealed.state, JobState::Verified, "{store}");
+        assert!(
+            sealed.dst_path.starts_with(archive.join(class).join(store)),
+            "{:?}",
+            sealed.dst_path
+        );
+        let removed = execute_archive_seal(&command, &PLENTY, T0 + GRACE)?;
+        assert_eq!(removed.state, JobState::SourceRemoved, "{store}");
+        assert!(!source.exists(), "{store}: staging export kept");
+        assert!(sealed.dst_path.is_file(), "{store}: copy lost");
+    }
+    // The copies count as archive shares outside B_v3; the empty staging parent is not legacy.
+    let plan = build_plan(&policy_path(), &arch_path(), root)?;
+    let shares: Vec<(&str, Option<&str>)> = plan
+        .archives
+        .iter()
+        .flat_map(|archive| &archive.shares)
+        .map(|share| (share.origin.as_str(), share.zone.as_deref()))
+        .collect();
+    assert_eq!(shares, vec![("x", None), ("y", None)]);
+    assert!(
+        plan.unattributed.entries.is_empty(),
+        "{:?}",
+        plan.unattributed.entries
+    );
+    assert!(plan.is_clean());
+    Ok(())
+}
+
+// ---------------------------------------------------------------- maintain --once
+
+#[test]
+fn watermark_takes_the_most_severe_step_that_holds_and_a_census_failure_is_w1() -> TestResult {
+    let policy = load_storage_policy(&policy_path())?;
+    let total = policy.budget_total.0;
+    let at_least = |pct: u64| (total * pct).div_ceil(100);
+    let level = |used: u64, free: Option<u64>| {
+        evaluate_watermark(&policy.watermarks, used, total, free)
+            .map(|level| (level.id, level.reasons))
+    };
+    let id = |used: u64, free: Option<u64>| level(used, free).map(|(id, _)| id);
+    let w = |name: &str| Some(name.to_string());
+    assert_eq!(id(0, Some(50 * GB)), w("W0"));
+    assert_eq!(id(0, Some(50 * GB - 1)), w("W1"));
+    assert_eq!(id(0, Some(30 * GB - 1)), w("W2"));
+    assert_eq!(id(0, Some(20 * GB - 1)), w("W3"));
+    assert_eq!(id(0, Some(10 * GB - 1)), w("W4"));
+    assert_eq!(id(at_least(80) - 1, Some(100 * GB)), w("W0"));
+    assert_eq!(id(at_least(80), Some(100 * GB)), w("W1"));
+    assert_eq!(id(at_least(95), Some(100 * GB)), w("W4"));
+    // The more severe axis applies.
+    assert_eq!(id(at_least(85), Some(15 * GB)), w("W3"));
+    assert_eq!(id(at_least(90), Some(40 * GB)), w("W3"));
+    // Unreadable free bytes = W1 (§4-2), never milder than what the budget axis says.
+    assert_eq!(
+        level(0, None),
+        Some(("W1".to_string(), vec!["census_failed".to_string()]))
+    );
+    assert_eq!(id(at_least(95), None), w("W4"));
+    assert_eq!(evaluate_watermark(&[], 0, total, None), None);
+    Ok(())
+}
+
+fn once_command(root: &Path, dry_run: bool) -> OnceCommand {
+    OnceCommand {
+        policy_path: policy_path(),
+        arch_path: arch_path(),
+        repo_root: root.to_path_buf(),
+        dry_run,
+    }
+}
+
+#[test]
+fn maintain_once_removes_due_staging_exports_and_refuses_a_job_its_row_does_not_cover() -> TestResult
+{
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    let evidence = build_path(
+        root,
+        "data/archive/_legacy_staging/evidence/job-1/fills.arrows",
+    );
+    let tape = build_path(root, "data/runtime_v3/tape/20260924/00.arrows");
+    write_ipc(&evidence, 0, &["BTCUSDT", "ETHUSDT"])?;
+    write_ipc(&tape, 0, &["BTCUSDT"])?;
+    let evidence_bytes = fs::metadata(&evidence)?.len();
+    let seal_x = seal_command(root, "x", "source=runtime", vec![evidence.clone()]);
+    let seal_h = seal_command(root, "h", "date=2026-09-24", vec![tape.clone()]);
+    execute_archive_seal(&seal_x, &PLENTY, T0)?;
+    execute_archive_seal(&seal_h, &PLENTY, T0)?;
+
+    // Row h's manifest edited to name a file outside row h (same bytes, so the same sha256).
+    let archive = build_path(root, "data/archive");
+    let foreign = build_path(root, "elsewhere/00.arrows");
+    fs::create_dir_all(foreign.parent().ok_or("no parent")?)?;
+    fs::copy(&tape, &foreign)?;
+    let h_manifest = manifest_path(&archive, "h");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&h_manifest)?)?;
+    manifest["jobs"][0]["sources"][0]["path"] = json!(foreign.to_string_lossy());
+    fs::write(&h_manifest, encode_canonical(&manifest)?)?;
+
+    // Before the grace nothing is pending: no byte written.
+    let log = archive.join("retention_log.jsonl");
+    let log_before = fs::read(&log)?;
+    let report = execute_maintenance_once(&once_command(root, false), &PLENTY, T0 + GRACE - 1)?;
+    assert!(report.is_clean());
+    assert_eq!(
+        report.maintenance,
+        MaintenanceStatus::Done(Default::default())
+    );
+    assert_eq!(fs::read(&log)?, log_before);
+
+    // Dry run at the grace: two removals pending, h would be refused, nothing written.
+    let report = execute_maintenance_once(&once_command(root, true), &PLENTY, T0 + GRACE)?;
+    let MaintenanceStatus::Planned { plan, refusals } = &report.maintenance else {
+        return Err(format!("{:?}", report.maintenance).into());
+    };
+    assert_eq!(plan.pending.len(), 2);
+    assert_eq!(
+        refusals
+            .iter()
+            .map(|(job, _)| job.store.as_str())
+            .collect::<Vec<_>>(),
+        vec!["h"]
+    );
+    assert!(!report.is_clean());
+    assert!(evidence.exists());
+    assert_eq!(fs::read(&log)?, log_before);
+
+    // The run: row x's staging export goes, row h's job is refused and both of its files stay.
+    let report = execute_maintenance_once(&once_command(root, false), &PLENTY, T0 + GRACE)?;
+    let MaintenanceStatus::Done(outcome) = &report.maintenance else {
+        return Err(format!("{:?}", report.maintenance).into());
+    };
+    assert_eq!(outcome.applied.len(), 1);
+    assert_eq!(
+        (
+            outcome.applied[0].job.store.as_str(),
+            outcome.applied[0].job.work
+        ),
+        ("x", PendingWork::SourceRemoval)
+    );
+    assert_eq!(outcome.refused.len(), 1);
+    assert!(
+        outcome.refused[0]
+            .reason
+            .contains("is not under a location of store h"),
+        "{}",
+        outcome.refused[0].reason
+    );
+    assert!(!evidence.exists(), "due staging export kept");
+    assert!(
+        tape.exists() && foreign.exists(),
+        "a refused job lost a file"
+    );
+    assert!(!report.is_clean());
+    let line = build_once_summary_line(&report);
+    assert!(
+        line.starts_with("mode=once watermark=W0 free_bytes=536870912000 "),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(&format!(
+            "runway=unmeasured maintenance=done source_removals=1 source_bytes={evidence_bytes} log_records=1 orphan_staging=0 refused=1 stalled=0 removed_log_tail_bytes=0"
+        )),
+        "{line}"
+    );
+    Ok(())
+}
+
+#[test]
+fn maintain_once_reports_a_failed_job_as_stalled_and_exits_1_on_every_run_until_it_is_resealed()
+-> TestResult {
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    let tape = build_path(root, "data/runtime_v3/tape/20260924/00.arrows");
+    write_ipc(&tape, 0, &["BTCUSDT", "ETHUSDT"])?;
+    let seal_h = seal_command(root, "h", "date=2026-09-24", vec![tape.clone()]);
+    let sealed = execute_archive_seal(&seal_h, &PLENTY, T0)?;
+    let mut bytes = fs::read(&sealed.dst_path)?;
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&sealed.dst_path, &bytes)?;
+
+    // The run at the grace: re-verification fails, the job is refused and stalled.
+    let report = execute_maintenance_once(&once_command(root, false), &PLENTY, T0 + GRACE)?;
+    let line = build_once_summary_line(&report);
+    assert!(
+        line.ends_with("refused=1 stalled=1 removed_log_tail_bytes=0"),
+        "{line}"
+    );
+    assert!(!report.is_clean());
+    assert!(tape.exists(), "the source of a failed job was removed");
+
+    // Every later run reports it again, dry run included; nothing is pending, nothing is written.
+    let h_manifest = manifest_path(&build_path(root, "data/archive"), "h");
+    let manifest_before = fs::read(&h_manifest)?;
+    for dry_run in [false, true] {
+        let report =
+            execute_maintenance_once(&once_command(root, dry_run), &PLENTY, T0 + 2 * GRACE)?;
+        assert!(!report.is_clean(), "dry_run={dry_run}");
+        let line = build_once_summary_line(&report);
+        assert!(
+            line.ends_with("refused=0 stalled=1 removed_log_tail_bytes=0"),
+            "{line}"
+        );
+        let text = build_once_report(&report);
+        assert!(
+            text.contains(&format!("stalled failed h {}", sealed.job_id)),
+            "{text}"
+        );
+        let value = build_once_json(&report);
+        assert_eq!(value["clean"], false);
+        assert_eq!(value["summary"]["stalled"], 1);
+        let stalled = &value["maintenance"]["stalled"][0];
+        assert_eq!(stalled["job_id"], sealed.job_id.as_str());
+        assert_eq!(stalled["state"], "failed");
+        assert_eq!(stalled["verify"]["sha256_equal"], false);
+    }
+    assert_eq!(fs::read(&h_manifest)?, manifest_before, "reporting wrote");
+
+    let (root_text, policy, arch) = (
+        root.to_string_lossy().into_owned(),
+        policy_path().to_string_lossy().into_owned(),
+        arch_path().to_string_lossy().into_owned(),
+    );
+    let args = [
+        "maintain",
+        "--once",
+        "--dry-run",
+        "--policy",
+        &policy,
+        "--arch",
+        &arch,
+        "--root",
+        &root_text,
+    ];
+    let output = run_cli(root, &args)?;
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout
+            .lines()
+            .last()
+            .is_some_and(|last| last.contains(" stalled=1 ")),
+        "{stdout}"
+    );
+
+    // A new seal of the same source retries the job: the report is clean again.
+    assert_eq!(
+        execute_archive_seal(&seal_h, &PLENTY, T0 + 2 * GRACE)?.state,
+        JobState::Verified
+    );
+    let report = execute_maintenance_once(&once_command(root, true), &PLENTY, T0 + 2 * GRACE)?;
+    assert!(report.is_clean(), "{}", build_once_report(&report));
+    Ok(())
+}
+
+#[test]
+fn cli_maintain_once_writes_nothing_without_pending_work_and_prints_json_on_request() -> TestResult
+{
+    let dir = TempDir::new()?;
+    let (root, policy, arch) = (
+        dir.path().to_string_lossy().into_owned(),
+        policy_path().to_string_lossy().into_owned(),
+        arch_path().to_string_lossy().into_owned(),
+    );
+    let base = ["--policy", &policy, "--arch", &arch, "--root", &root];
+    let output = run_cli(dir.path(), &[&["maintain", "--once"][..], &base].concat())?;
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let last = stdout.lines().last().ok_or("no output")?;
+    assert!(last.starts_with("mode=once watermark=W"), "{last}");
+    assert!(
+        last.ends_with(
+            "maintenance=done source_removals=0 source_bytes=0 log_records=0 orphan_staging=0 refused=0 stalled=0 removed_log_tail_bytes=0"
+        ),
+        "{last}"
+    );
+    assert!(!dir.path().join("data").exists(), "a quiet run wrote");
+
+    let args = [&["maintain", "--once", "--dry-run", "--json"][..], &base].concat();
+    let output = run_cli(dir.path(), &args)?;
+    assert_eq!(output.status.code(), Some(0));
+    let value: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(value["mode"], "dry_run");
+    assert_eq!(value["maintenance"]["status"], "planned");
+    assert_eq!(value["census"]["zones"].as_array().map(Vec::len), Some(12));
+    assert_eq!(value["census"]["free_space_interval_ms"], 30_000);
+    assert_eq!(value["census"]["zone_bytes_interval_ms"], 300_000);
+    assert!(value["census"]["runway_days"].is_null());
+    assert!(!dir.path().join("data").exists(), "a dry run wrote");
+
+    // --dry-run belongs to --once; --plan and --once exclude each other.
+    for extra in [["--plan", "--dry-run"], ["--plan", "--once"]] {
+        let args = [&["maintain"][..], &extra, &base].concat();
+        assert_eq!(
+            run_cli(dir.path(), &args)?.status.code(),
+            Some(2),
+            "{extra:?}"
+        );
     }
     Ok(())
 }

@@ -1,0 +1,2 @@
+# Byte-exact chained ledgers: prev_sha256 chains hash the raw line bytes, so no EOL conversion.
+config/v3/holdout_ledger.jsonl -text

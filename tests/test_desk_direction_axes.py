@@ -9,7 +9,6 @@ HTTP 는 전부 monkeypatch 다(데스크 테스트는 네트워크 0). 잠그�
 from __future__ import annotations
 
 import math
-import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1235,23 +1234,3 @@ def test_live_market_unusable_source_does_not_feed_values_or_level_rebase(monkey
     assert live["funding_rate"] is None
     assert live["open_interest"] is None
     assert {x["quality"] for x in live["sources"]} == {"unusable"}
-
-
-def test_direction_feed_migrates_and_persists_provenance(tmp_path, monkeypatch) -> None:
-    db = tmp_path / "direction.sqlite3"
-    monkeypatch.setattr(desk_data, "_DIRECTION_FEED_DB", db)
-    axis = desk_data._axis(
-        "test", "1", "fact", raw=1.0, event_time=100.0,
-        window_start=40.0, window_end=100.0, status="closed",
-    )
-    axis.update({"axis_id": "test:0", "schema_version": 1, "source": "unit",
-                 "endpoint": "/public", "role": "context"})
-
-    assert desk_data.record_direction_feed("BTCUSDT", {"axes": [axis]}) == 1
-    with sqlite3.connect(db) as conn:
-        columns = {row[1] for row in conn.execute("PRAGMA table_info(direction_axes)")}
-        row = conn.execute(
-            "SELECT event_time, window_start, window_end, axis_id, source, quality FROM direction_axes"
-        ).fetchone()
-    assert {"event_time", "received_at", "axis_id", "schema_version", "quality", "role"} <= columns
-    assert row == (100.0, 40.0, 100.0, "test:0", "unit", "current")

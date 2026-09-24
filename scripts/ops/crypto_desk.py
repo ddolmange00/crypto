@@ -47,14 +47,9 @@ import time
 import urllib.parse
 import urllib.request
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-
-# ``python scripts/ops/crypto_desk.py`` loads this file as ``__main__``. Register
-# that instance before desk_jobs imports the package name so receipt lanes share state.
-if __name__ == "__main__":
-    sys.modules.setdefault("scripts.ops.crypto_desk", sys.modules[__name__])
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CTL = PROJECT_ROOT / "ctl"
@@ -398,25 +393,6 @@ def _reader():
         return _READER
 
 
-def _run_receipted_lane(lane: str) -> dict:
-    """Run one daemon iteration through the same receipt claimed by control jobs."""
-    from scripts.ops import desk_jobs
-
-    try:
-        return desk_jobs.run_lane(lane, producer="thread")
-    except Exception as exc:  # a receipt failure must not kill the long-lived desk thread
-        detail = f"{type(exc).__name__}: {exc}"
-        _append_boot_log(f"{lane} receipt/run failed: {detail}")
-        return {
-            "lane": lane,
-            "producer": "thread",
-            "processed": 0,
-            "errors": [detail],
-            "idempotent_skip": False,
-            "details": {},
-        }
-
-
 def _lane_freshness(lane: str) -> dict:
     """Read-only producer liveness projection; missing evidence stays nullable."""
     try:
@@ -425,158 +401,6 @@ def _lane_freshness(lane: str) -> dict:
         return desk_jobs.lane_freshness(lane)
     except Exception:
         return {"last_produced_kst": None, "age_min": None, "producer": None}
-
-
-def _hyperliquid_collector_loop(*, once: bool = False) -> dict | None:
-    """Refresh the credential-free public cohort on an isolated 15-minute lane.
-
-    ``once=True`` is the control-registry job seam.  The daemon and the job use this
-    same body so capture behavior cannot drift during the S16-c ownership transfer.
-    """
-    if not once:
-        while True:
-            _run_receipted_lane("hyperliquid-cohort")
-            from scripts.ops import desk_jobs
-
-            time.sleep(desk_jobs.seconds_until_next_slot("hyperliquid-cohort"))
-    try:
-        from auto_trade.storage.hyperliquid_observations import (
-            SqliteHyperliquidObservationStore,
-        )
-        from auto_trade.market_data.hyperliquid_collector import HyperliquidCohortCollector
-        from auto_trade.market_data.sources.hyperliquid_transport import (
-            HyperliquidPublicTransport,
-        )
-        from auto_trade.market_data.sources.hyperliquid_source import (
-            parse_verified_wallet_identities,
-        )
-
-        target = PROJECT_ROOT / "data" / "auto_trade_runtime" / "hyperliquid_observations.sqlite3"
-        labels_path = PROJECT_ROOT / "config" / "hyperliquid_verified_wallets.json"
-        identities = parse_verified_wallet_identities(
-            json.loads(labels_path.read_text(encoding="utf-8"))
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        collector = HyperliquidCohortCollector(
-            HyperliquidPublicTransport(timeout_seconds=30.0),
-            SqliteHyperliquidObservationStore(target),
-            verified_identities=identities,
-        )
-    except Exception as exc:
-        detail = f"{type(exc).__name__}: {exc}"
-        _append_boot_log(f"hyperliquid cohort disabled: {detail}")
-        return {"processed": 0, "errors": [detail]} if once else None
-    errors: list[str] = []
-    details: dict = {}
-    processed = 0
-    try:
-        result = collector.capture()
-        processed = int(bool(result.inserted))
-        details = {
-            "capture_id": result.capture_id,
-            "inserted": bool(result.inserted),
-            "attempted_wallets": int(result.attempted_wallets),
-            "successful_wallets": int(result.successful_wallets),
-        }
-        _append_boot_log(
-            "hyperliquid cohort captured: "
-            f"{result.successful_wallets}/{result.attempted_wallets} wallets"
-        )
-    except Exception as exc:
-        detail = f"{type(exc).__name__}: {exc}"
-        errors.append(detail)
-        _append_boot_log(f"hyperliquid cohort refresh failed: {detail}")
-    return {"processed": processed, "errors": errors, "details": details}
-
-
-def _macro_refresh_seconds(now: datetime) -> float:
-    """Tighten polling only around a known release; otherwise protect public sources."""
-    try:
-        from auto_trade.market_data.macro_calendar import all_events
-
-        deltas = [
-            (event.scheduled_at.astimezone(timezone.utc) - now).total_seconds()
-            for event in all_events()
-        ]
-        nearest = min((abs(delta) for delta in deltas), default=float("inf"))
-    except Exception:  # noqa: BLE001 — scheduler remains fail-soft
-        return 3600.0
-    if nearest <= 2 * 60:
-        return 30.0
-    if nearest <= 10 * 60:
-        return 60.0
-    if nearest <= 60 * 60:
-        return 120.0
-    # Recheck hourly even outside release windows (source retries and daily history).
-    # Wake sooner when approaching T-1h, then enter the 120/60/30s cadence.
-    future = [delta for delta in deltas if delta > 60 * 60]
-    until_window = min((delta - 60 * 60 for delta in future), default=86400.0)
-    return max(30.0, min(3600.0, until_window))
-
-
-def _macro_release_cycle(*, once: bool = False) -> dict:
-    """Collect official macro releases once; desk_jobs owns the persisted due guard."""
-    del once
-    from scripts.macro.fetch_macro_releases import run_collection_cycle as collect_macro
-
-    data_dir = PROJECT_ROOT / "data" / "auto_trade_runtime"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    wall_now = datetime.now(timezone.utc)
-    try:
-        receipt = collect_macro(data_dir, now=wall_now,
-                                    history_path=PROJECT_ROOT / "data" / "reference" / "macro_monthly_history.sqlite3")
-        inserted = int(receipt["inserted"])
-        details = {
-            "rows": int(receipt["rows"]),
-            "inserted": inserted,
-            "row_errors": int(receipt["row_errors"]),
-            "skipped_sources": list(receipt.get("skipped_sources") or []),
-            "sources": receipt.get("sources") or {},
-        }
-        _append_boot_log(
-            f"macro briefing captured: {receipt['inserted']}/{receipt['rows']} new rows"
-        )
-        errors = [f"{source}: {item.get('error_code') or item.get('status')}"
-                  for source, item in (receipt.get("sources") or {}).items()
-                  if item.get("status") != "OK"]
-        if receipt["row_errors"]:
-            errors.append(f"macro row validation: {receipt['row_errors']}")
-        return {"processed": inserted, "errors": errors, "details": details}
-    except Exception as exc:  # noqa: BLE001 — public source failure is isolated
-        detail = f"macro: {type(exc).__name__}: {exc}"
-        _append_boot_log(f"macro briefing refresh failed: {detail}")
-        return {"processed": 0, "errors": [detail], "details": {}}
-
-
-def _public_figure_cycle(*, once: bool = False) -> dict:
-    """Collect public-figure observations once on their independent five-minute lane."""
-    del once
-    from scripts.social.fetch_public_figure_posts import run_collection_cycle as collect_people
-
-    data_dir = PROJECT_ROOT / "data" / "auto_trade_runtime"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    wall_now = datetime.now(timezone.utc)
-    try:
-        receipt = collect_people(data_dir, now=wall_now)
-        inserted = int(receipt["inserted"])
-        details = {
-            "inserted": inserted,
-            "sources": len(receipt.get("sources") or {}),
-        }
-        _append_boot_log(f"public figure briefing captured: {inserted} new rows")
-        return {"processed": inserted, "errors": [], "details": details}
-    except Exception as exc:  # noqa: BLE001
-        detail = f"public_figures: {type(exc).__name__}: {exc}"
-        _append_boot_log(f"public figure briefing refresh failed: {detail}")
-        return {"processed": 0, "errors": [detail], "details": {}}
-
-
-def _briefing_observation_collector_loop() -> None:
-    """Keep macro/public sublanes alive while sharing their control-job receipts."""
-    while True:
-        _run_receipted_lane("macro-releases")
-        _run_receipted_lane("public-figures")
-        time.sleep(30.0)
 
 
 _CACHE_REASONS: dict = {}
@@ -1680,67 +1504,6 @@ def _notifier_loop(state: _NotifierState) -> None:
             state.open_positions = positions
 
 
-_DIRECTION_RECORD_SECONDS = 300.0  # 5분 — LSR/펀딩 5m 프린트와 정렬(그보다 잘게 받아도 새 값 없음)
-
-
-def _direction_recorder_loop(*, once: bool = False) -> dict | None:
-    """방향 데이터 상시 수집 데몬 (대표님 2026-08-02: "데이터만 남겨줘 실시간으로 — 나중에
-    이 데이터로 전략 수립·시나리오·진입 배선"). 6심볼 × 전 축을 5분마다 append-only 원장에
-    기록한다. 실패는 다음 주기에 재시도(데몬은 죽지 않는다) — 성공/실패는 desk 로그에 남는다."""
-    import desk_data
-    if not once:
-        time.sleep(15.0)  # 부팅 직후 혼잡 회피
-        while True:
-            _run_receipted_lane("direction-recorder")
-            from scripts.ops import desk_jobs
-
-            time.sleep(desk_jobs.seconds_until_next_slot("direction-recorder"))
-
-    wrote = 0
-    failed_axes = 0
-    errors: list[str] = []
-    try:
-        for symbol in desk_data.SYMBOLS:
-            try:
-                panel = desk_data.direction_panel(symbol)
-                panel_failures = [str(item) for item in (panel.get("failures") or [])]
-                failed_axes += len(panel_failures)
-                errors.extend(f"{symbol}: {item}" for item in panel_failures)
-                if not panel.get("available"):
-                    errors.append(f"{symbol}: direction panel unavailable")
-                    continue
-                wrote += desk_data.record_direction_feed(symbol, panel)
-            except Exception as exc:
-                detail = f"{symbol}: {type(exc).__name__}: {exc}"
-                errors.append(detail)
-                print(f"direction-recorder {detail}", flush=True)
-        if wrote:
-            print(f"direction-recorder: {wrote} rows appended", flush=True)
-    except Exception as exc:
-        detail = f"loop: {type(exc).__name__}: {exc}"
-        errors.append(detail)
-        print(f"direction-recorder {detail}", flush=True)
-    if wrote == 0:
-        errors.append("direction-recorder: 0 rows collected")
-    warning = (
-        f"direction rows below baseline: {wrote}<60 for {len(desk_data.SYMBOLS)} symbols"
-        if wrote < 60
-        else None
-    )
-    return {
-        "processed": wrote,
-        "rows": wrote,
-        "failed_axes": failed_axes,
-        "warning": warning,
-        "errors": errors,
-        "details": {
-            "rows": wrote,
-            "failed_axes": failed_axes,
-            "symbols": len(desk_data.SYMBOLS),
-        },
-    }
-
-
 # Desk v2 정적 조립 SSOT. 이름 allowlist 밖의 파일은 어떤 경로로도 내려주지 않는다.
 _DESK_UI_DIR = Path(__file__).resolve().parent / "desk"
 _DESK_SHELL_PATH = _DESK_UI_DIR / "shell.html"
@@ -2331,7 +2094,14 @@ class DeskHandler(BaseHTTPRequestHandler):
                 self._json(200, _set_autotrade(bool(payload.get("enabled"))))
                 return
             if self.path == "/api/kill":
-                self._json(200, _run_kill(str(payload.get("op", "")), str(payload.get("reason", ""))))
+                result = _run_kill(str(payload.get("op", "")), str(payload.get("reason", "")))
+                if result.get("code") != 0:
+                    # A failed kill CLI (e.g. the v3 operator inbox write failed) must never read as done.
+                    last = (result.get("output") or "").strip().splitlines()[-1:] or ["no output"]
+                    result["error"] = f"exit {result.get('code')}: {last[0]}"
+                    self._json(502, result)
+                    return
+                self._json(200, result)
                 return
             if self.path == "/api/bundle_draft":
                 self._json(200, _save_bundle_draft(str(payload.get("text", ""))))
@@ -2832,20 +2602,11 @@ def serve() -> None:
     server = ThreadingHTTPServer((DESK_HOST, DESK_PORT), DeskHandler)
     # The socket is bound and listening as soon as the server object exists, so the launcher's
     # ``--ensure`` probe answers immediately while this fills the response caches behind it.
+    # 백그라운드 스레드는 리프레셔(읽기 캐시)와 알림 폴러뿐이다. 데스크는 data/ 아래에 수집·기록하지
+    # 않는다(대표님 2026-09-24 승인: 방향 기록·공개 코호트·매크로/인물 관측 부속 수집기 제거).
     start_refresher()
     state = _NotifierState()
     threading.Thread(target=_notifier_loop, args=(state,), daemon=True, name="desk-notifier").start()
-    threading.Thread(target=_direction_recorder_loop, daemon=True, name="direction-recorder").start()
-    threading.Thread(
-        target=_hyperliquid_collector_loop,
-        daemon=True,
-        name="hyperliquid-cohort",
-    ).start()
-    threading.Thread(
-        target=_briefing_observation_collector_loop,
-        daemon=True,
-        name="briefing-observations",
-    ).start()
     print(f"crypto desk on http://{DESK_HOST}:{DESK_PORT} (data: crypto_reader in-process)")
     server.serve_forever()
 

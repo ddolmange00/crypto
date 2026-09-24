@@ -2509,7 +2509,8 @@ async function killOp(op, msg) {
   try {
     const r = await fetch('/api/kill', { method: 'POST', headers: H, body: JSON.stringify({ op, reason }) });
     const j = await r.json();
-    toast(j.error ? '실패 — ' + j.error : '완료');
+    const failed = !r.ok || j.error || (typeof j.code === 'number' && j.code !== 0);
+    toast(failed ? '실패 — ' + (j.error || ('exit ' + j.code)) : '완료');
   } catch (e) { toast('실패 — ' + e); }
   setTimeout(refresh, 1500);
 }
@@ -3245,6 +3246,7 @@ function renderWhaleExplorer(payload) {
   const net=row&&isNum(row.long_notional)&&isNum(row.short_notional)?Number(row.long_notional)-Number(row.short_notional):null;
   return `<div class="card whale-explorer"><h3>고래 · 공개 지갑 포지션 변화 <span class="note">${esc(payload.captured_at ? fmtDeskTime(payload.captured_at) : '관측 대기')}</span>` +
     `<label class="grow">자산 <select aria-label="고래 자산" onchange="selectWhaleAsset(this.value)">${rows.map(r=>`<option value="${esc(r.asset)}" ${r.asset===whaleAsset?'selected':''}>${esc(r.asset)}</option>`).join('')}</select></label></h3>` +
+    (payload.stale ? `<p class="market-warning">수집 중단 — 데스크 부속 수집기 제거(2026-09-24) · 마지막 관측 ${esc(payload.captured_at ? fmtDeskTime(payload.captured_at) : '없음')}${isNum(payload.age_seconds) ? ' · ' + num(Number(payload.age_seconds) / 60, 0) + '분 전' : ''} — 아래 값은 현재 포지션이 아닙니다.</p>` : '') +
     (!row ? `<p class="missing">${esc(payload.reason || '공개 지갑 관측 대기')}</p></div>` : `<div class="macro-values"><div><span>순명목 USD</span><b>${briefNumber(net)}</b></div><div><span>롱 / 숏 USD</span><b>${briefNumber(row.long_notional)} / ${briefNumber(row.short_notional)}</b></div><div><span>롱 명목 비중</span><b>${isNum(row.notional_long_ratio)?num(Number(row.notional_long_ratio)*100,0)+'%':'미수집'}</b></div><div><span>관측 지갑</span><b>${countDisplay(row.wallet_count)}개</b></div></div>` +
     `<div class="whale-split"><section><div class="chart-toolbar"><span>순명목 노출 · USD</span><div>${[[1,'1일'],[7,'7일'],[30,'30일'],[0,'전체']].map(([n,label])=>`<button class="btn mini ${whaleRange===n?'on':''}" aria-pressed="${whaleRange===n}" onclick="setWhaleRange(${n})">${label}</button>`).join('')}</div></div>` +
     historySvg(history,{label:whaleAsset+' 공개 지갑 순명목 변화',key:'net_notional',unit:' USD'}) +

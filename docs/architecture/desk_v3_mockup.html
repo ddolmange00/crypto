@@ -1,3 +1,8 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>크립토 v3 데스크</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -378,6 +383,11 @@ th:last-child,td:last-child{padding-right:0}
 .scr-head{margin-bottom:10px;align-items:center}
 .scr-head .tt{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
 .scr-head .sub{font-size:13px;color:var(--ink2);font-family:var(--f-mono)}
+.livechip{align-self:center;font-family:var(--f-mono);font-size:10.5px;letter-spacing:.06em;color:var(--ok);border:1px solid color-mix(in srgb,var(--ok) 45%,transparent);border-radius:4px;padding:1px 6px;cursor:help;display:inline-flex;gap:6px;align-items:center}
+.livechip::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--ok);animation:livepulse 1.6s var(--ease) infinite}
+@keyframes livepulse{0%{opacity:1}60%{opacity:.25}100%{opacity:1}}
+.livechip.stale{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent)}.livechip.stale::before{background:var(--warn);animation:none}
+@media (prefers-reduced-motion: reduce){.livechip::before{animation:none}}
 .samplechip{align-self:center;font-family:var(--f-mono);font-size:10.5px;letter-spacing:.06em;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);border-radius:4px;padding:1px 6px;cursor:help}
 .tabs{margin:8px 0 0}
 /* 사이드바: 위쪽 토글 · 폭 전환 모션 · 라벨 페이드 */
@@ -437,6 +447,8 @@ th:last-child,td:last-child{padding-right:0}
 .log .tm{font-family:var(--f-mono);font-size:11.5px;color:var(--ink3)}
 @media (max-width:760px){ .body,.body[data-sb]{grid-template-columns:minmax(0,1fr)} .grid{grid-template-columns:minmax(0,1fr);gap:4px 0} .der .r{grid-template-columns:1fr auto} .der .r .spk,.der .r .why{grid-column:1/-1} }
 </style>
+</head>
+<body>
 
 <div class="app">
   <header class="topbar">
@@ -620,15 +632,20 @@ function renderAnnun(){
 
 /* ── 위젯 헬퍼 ── */
 function W(o){
-  const prov = 'as_of ' + AS_OF + ' · gen 4182 · ' + PFP + (o.src ? ' · ' + o.src : '');
-  return '<section class="w" style="--c:' + (o.c || 4) + ';--r:' + (o.r || 2) + '" aria-label="' + esc(o.t) + '"><div class="w-h"><h3>' + esc(o.t) + '</h3><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center">' + (o.chips || []).join('') + '<span class="when" title="' + esc(prov) + '">10:14Z</span></div></div><div class="w-b">' + o.b + '</div></section>';
+  // o.at = ISO time the live data was generated (live views); otherwise the r4 sample snapshot stamp.
+  const at = o.at ? new Date(o.at) : null;
+  const prov = at ? (o.src ? o.src + ' · ' : '') + '생성 ' + o.at : 'as_of ' + AS_OF + ' · gen 4182 · ' + PFP + (o.src ? ' · ' + o.src : '');
+  const when = at && !isNaN(at) ? at.toISOString().slice(11, 16) + 'Z' : (at ? '시각 오류' : '10:14Z');
+  return '<section class="w" style="--c:' + (o.c || 4) + ';--r:' + (o.r || 2) + '" aria-label="' + esc(o.t) + '"><div class="w-h"><h3>' + esc(o.t) + '</h3><div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;align-items:center">' + (o.chips || []).join('') + '<span class="when" title="' + esc(prov) + '">' + when + '</span></div></div><div class="w-b">' + o.b + '</div></section>';
 }
 
 const chip = (t, cls = '', pop = '') => pop ? '<button class="chip ' + cls + '" data-pop="' + pop + '">' + esc(t) + '</button>' : '<span class="chip ' + cls + '">' + esc(t) + '</span>';
 const alChip = a => chip(a, 'al-' + a, 'align:' + a);
 const reasonChip = r => '<button class="chip code" data-pop="reason:' + r + '">' + r + '</button>';
-function head(id, title, sub, tools = ''){
-  return '<div class="scr-head"><div class="tt"><h1 id="scrTitle">' + esc(title) + '</h1>' + (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + '<span class="samplechip" title="화면 시안 r4 — 값은 현행 데스크 2026-09-23 19:14 KST 스냅샷과 예시 값(plan §6). 지표 반응 통계·CNN 지수·BTC 고래 값은 예시.">예시 데이터</span></div><div class="scr-tools">' + tools + '</div></div>';
+function head(id, title, sub, tools = '', live = null){
+  const sample = '<span class="samplechip" title="화면 시안 r4 — 값은 현행 데스크 2026-09-23 19:14 KST 스냅샷과 예시 값(plan §6). 지표 반응 통계·CNN 지수·BTC 고래 값은 예시.">예시 데이터</span>';
+  const badge = live ? liveChip(live) : sample;
+  return '<div class="scr-head"><div class="tt"><h1 id="scrTitle">' + esc(title) + '</h1>' + (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + badge + '</div><div class="scr-tools">' + tools + '</div></div>';
 }
 
 function tbl(cols, rows, act){
@@ -933,15 +950,92 @@ function scr04(){
     W({ t:'dual-run 교차표', c:12, r:2, src:'rm.replay.divergence · 비게이트', b:'<p style="margin:0;font-size:12.5px;color:var(--ink2)">Arm A 후보 ↔ v3 카드 상태 divergence. BURNED 창(2026-09-18 08:07Z~)에 걸친 run은 ' + chip('BURNED','warn') + '로 표시하고 M1 증거로 쓰지 않습니다.</p>' }) + '</div>';
 }
 const CPS = [[10,'기준선 봉인·저장 계약·데이터 감축·자동 압축 보관·도구체인·holdout 잠금','I20 · I20-b · I20-c · I20-d · I20-f · I21-a',18],[20,'H1 레이크 + domain·수치·시간·봉 SSOT','I21 · I22 · I20-e',14],[30,'지도 생산자 + 이관 동결','I23 · I23-d · I30-a',12],[40,'레벨 상태기계·추세·rank','I24 · I25',12],[50,'카드북 + 트리거·레시피 + 조기 경제성','I26 · I27',14],[60,'미세구조 + 자본·리스크','I28 · I29',11],[70,'관리 문법·회계·절제 arm','I30',11],[80,'섀도우·재생·공개 ingest 기록기','I31 · I32 · I32-p · I34-a',13],[90,'검증 판정 기록 + 24/7 shadow 코어','I33 · R05 · R07-a · I33-p · I34-b',13],[100,'데스크·dual-run 진단·soak·인수','I35 · I36 · I37',12]];
+const LIVE = { progress:null, storage:null };
+const LIVE_STALE_S = 600; // no regeneration for 10 minutes = the preview server's watch/5-minute census stopped
+const liveStamp = iso => {
+  const d = new Date(iso);
+  if (isNaN(d)) return { text:'시각 오류 ' + String(iso), stale:true };
+  const age = Math.max(0, (Date.now() - d.getTime()) / 1000);
+  const ago = age < 60 ? Math.round(age) + '초 전' : age < 3600 ? Math.round(age / 60) + '분 전' : Math.round(age / 3600) + '시간 전';
+  const md = String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const hms = [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => String(x).padStart(2, '0')).join(':');
+  return { text:md + ' ' + hms + ' · ' + ago, stale:age > LIVE_STALE_S };
+};
+const liveChip = live => { const s = liveStamp(live.iso); return '<span class="livechip' + (s.stale ? ' stale' : '') + '" data-at="' + esc(live.iso) + '" title="' + esc(live.src + ' · 생성 ' + live.iso + ' · 10분 넘게 새로 생성되지 않으면 지연') + '">' + (s.stale ? '지연 · ' : 'LIVE · ') + esc(s.text) + '</span>'; };
+function tickLiveChips(){ document.querySelectorAll('.livechip[data-at]').forEach(el => { const s = liveStamp(el.dataset.at); el.textContent = (s.stale ? '지연 · ' : 'LIVE · ') + s.text; el.classList.toggle('stale', s.stale); }); }
+const gibm = b => b == null || !isFinite(Number(b)) ? '미측정' : gib(b);
+const stateChip = s => { const x = String(s || ''); return x.includes('완료') ? chip('완료', 'ok') : x.includes('\u{1F7E1}') ? chip('진행', 'warn') : x.includes('\u{1F512}') ? chip('잠금', 'crit') : x.includes('\u2B1C') ? chip('대기') : chip(esc(x.slice(0, 12)) || '—'); };
+const stripStateMark = s => String(s || '').replace(/^(\u2B1C|\u{1F7E1}|\u{1F512}|\u2705)\s*/u, '');
+const plainMd = s => String(s || '').replace(/\*\*/g, '').replace(/`/g, '');
+const rungDetail = d => { if (!d || typeof d !== 'object') return esc(plainMd(d)); const g = (d.green || []).map(c => chip(c, 'ok')).join(' '); const r = (d.red || []).map(c => chip(c, 'crit')).join(' '); return '<span class="mono">' + esc(String(d.g)) + ' / ' + esc(String(d.n)) + '</span> ' + g + (r ? ' ' + r : ''); };
+async function loadLive(){
+  if (location.protocol === 'file:') return;
+  const pull = async name => { try { const r = await fetch('/' + name + '?t=' + Date.now(), { cache:'no-store' }); return r.ok ? await r.json() : null; } catch { return null; } };
+  const [p, s] = await Promise.all([pull('progress.json'), pull('storage.json')]);
+  const key = x => x ? (x.generated_at || '') : '';
+  const changed = key(p) !== key(LIVE.progress) || key(s) !== key(LIVE.storage);
+  LIVE.progress = p; LIVE.storage = s;
+  if (changed && (current === 'SCR-05' || current === 'SCR-06')) go(current, { keep:true, quiet:true });
+}
 function scr05(){
-  const ticks = [0,10,20,30,40,50,60,70,80,90,100].map(p => '<div class="tick' + (p === 0 ? ' now' : '') + '" style="left:' + p + '%"><b></b><span>' + p + '</span></div>').join('');
-  return head('SCR-05', '진행률', '0% · 설계 동결') + '<div class="grid">' +
-    W({ t:'11단 막대', c:12, r:2, src:'docs/progress.v1.json', b:'<div class="prog"><div class="prog-track"><div class="prog-fill" id="progFill"></div>' + ticks + '</div></div><p style="margin:0;font-size:12px;color:var(--ink3)">현재 % = PLAN §1 완료 행 ÷ 10 · 0% = 설계 동결(시작점)</p>' }) +
+  const P = LIVE.progress;
+  const pctRaw = P ? Number(P.platform_pct) : 0;
+  const pctOk = Number.isFinite(pctRaw);
+  const pct = pctOk ? pctRaw : 0; // bar geometry only — the text says 미확인 instead of 0%
+  const ticks = [0,10,20,30,40,50,60,70,80,90,100].map(p => '<div class="tick' + (p === Math.floor(pct / 10) * 10 ? ' now' : '') + '" style="left:' + p + '%"><b></b><span>' + p + '</span></div>').join('');
+  const bar = W({ t:'11단 막대', c:12, r:2, src:'PLAN §1', at:P ? P.generated_at : null, b:'<div class="prog"><div class="prog-track"><div class="prog-fill" id="progFill" data-pct="' + pct + '"></div>' + ticks + '</div></div><p style="margin:26px 0 0;font-size:12px;color:var(--ink3)">현재 ' + (pctOk ? pct + '%' : '미확인(생성기 platform_pct 없음)') + ' = PLAN §1 완료 행 ÷ 10 · 0% = 설계 동결(시작점)</p>' });
+  if (!P) return head('SCR-05', '진행률', '0% · 설계 동결') + '<div class="grid">' + bar +
     [['플랫폼','0%','10행 중 완료 0'],['설계 배지','OK 대기','D08 · 대표님 최종 OK'],['경제성','M0 미판정','막대와 합치지 않음']].map(b => W({ t:b[0], c:4, r:1, src:'docs/progress.v1.json', b:'<div class="stat"><span class="v" style="font-size:18px">' + b[1] + '</span><span class="l">' + b[2] + '</span></div>' })).join('') +
     W({ t:'체크포인트', c:12, r:5, src:'PLAN §1 · plan §1', b:tbl([{t:'눈금',n:1},{t:'이름'},{t:'포함 ID'},{t:'상태'},{t:'check',n:1}], CPS.map(r => [r[0] + '%', esc(r[1]), '<span class="mono">' + r[2] + '</span>', chip('대기'), (r[0] === 10 ? '0' : '—') + ' / ' + r[3]]), 'cp') }) + '</div>';
+  const live = { iso:P.generated_at, src:'PLAN.md 생성기(scripts/viz/build_cryptoplan.py --json)' };
+  const at = P.generated_at;
+  const pctText = pctOk ? pct + '%' : '미확인';
+  const done = (P.rungs || []).filter(r => String(r.status).includes('완료')).length;
+  const B = P.badges || {};
+  const design = B.design ? (B.design.g + ' / ' + B.design.n) : '—';
+  const econ = B.economics && typeof B.economics === 'object' ? Object.entries(B.economics).map(([k, v]) => k + ' ' + (v === null ? '—' : v)).join(' · ') : '—';
+  const next = B.platform && B.platform.next ? '다음 눈금 ' + B.platform.next.pct + '% · check ' + B.platform.next.g + ' / ' + B.platform.next.n : done + ' / 10 행 완료';
+  const badges = [['플랫폼', pctText, esc(next)], ['설계 배지', esc(design), 'D08 설계 동결 check' + (B.design && B.design.open && B.design.open.length ? ' · 열림 ' + esc(B.design.open.join(' ')) : '')], ['경제성', '<span style="font-size:13px">' + esc(econ) + '</span>', '막대와 합치지 않음']];
+  const rungs = tbl([{t:'눈금',n:1},{t:'이름'},{t:'포함 ID'},{t:'상태'},{t:'세부'}], (P.rungs || []).map(r => [r.pct + '%', esc(r.name || ''), '<span class="mono">' + esc((r.ids || []).join(' · ')) + '</span>', stateChip(r.status), '<span style="white-space:normal;font-size:12px;color:var(--ink2)">' + rungDetail(r.detail) + '</span>']), 'cp');
+  const horizon = Math.max(20, Math.floor(pct / 10) * 10 + 20);
+  const idsNow = (P.ids || []).filter(x => Number(x.rung) <= horizon);
+  const ids = tbl([{t:'ID'},{t:'눈금',n:1},{t:'작업'},{t:'상태'}], idsNow.map(x => ['<span class="mono">' + esc(x.id) + '</span>', esc(String(x.rung)) + '%', '<span style="white-space:normal">' + esc(plainMd(x.title)) + '</span>', stateChip(x.state || x.status_text) + ' <span style="font-size:11.5px;color:var(--ink3);white-space:normal">' + esc(plainMd(stripStateMark(x.status_text))) + '</span>']));
+  const decs = P.decisions_pending || [];
+  const dec = decs.length ? '<div class="evi">' + decs.map(d => '<div class="r"><span class="k mono">' + esc(d.id) + '</span><span>' + esc(plainMd(d.title)) + ' — <span style="color:var(--ink2)">' + esc(plainMd(d.text)) + '</span></span>' + chip('결정') + '</div>').join('') + '</div>' : '<p style="margin:0;color:var(--ink3)">대기 결정 없음</p>';
+  return head('SCR-05', '진행률', pctText + ' · 10행 중 ' + done + ' 완료', '', live) + '<div class="grid">' + bar +
+    badges.map(b => W({ t:b[0], c:4, r:1, src:'PLAN.md', at, b:'<div class="stat"><span class="v" style="font-size:18px">' + b[1] + '</span><span class="l">' + b[2] + '</span></div>' })).join('') +
+    W({ t:'체크포인트', c:12, r:5, src:'PLAN §1', at, b:rungs }) +
+    W({ t:'진행 중 작업 ID(현재 눈금 + 20%p까지)', c:7, r:5, src:'PLAN §2', at, b:ids }) +
+    W({ t:'대표님 결정 대기', c:5, r:5, src:'PLAN §3', at, b:dec }) + '</div>';
 }
 const ZB = [['Z1','레이크 H1 봉·mark·funding·OI·거시',10,0],['Z2','Tape 활성 + 봉인 30일',9,0],['Z3','soak Tape 5일',1.5,0],['Z4','사건 슬라이스',3,0],['Z5','원장·체크포인트·inbox·outbox',3,0],['Z6','readmodel·로그·trace',2,0],['Z7','정비 스테이징',5,0],['Z8','ballast',2,2],['Z9','재생 run LRU',20,0],['Z10','연구 study 2개',10,0],['Z11','rust/target',8,6.2],['Z12','도구체인 캐시',3,0.4]];
+const gib = b => (Number(b) / 1073741824).toFixed(Number(b) >= 10 * 1073741824 ? 1 : 2) + ' GiB';
+function scr06live(S){
+  const plan = S.plan || {}, census = S.census || {}, sum = plan.summary || {};
+  const live = { iso:S.generated_at, src:'crypto-runtime maintain --plan --json · maintain --once --dry-run --json' };
+  const at = S.generated_at;
+  const zoneBars = '<div class="bars">' + (plan.zones || []).map(z => { const r = z.cap_bytes && isFinite(z.used_bytes) ? Math.min(1, z.used_bytes / z.cap_bytes) : 0; return '<div class="zb"><span class="z">' + esc(z.id) + '</span><span class="tr"><i class="' + (r > .7 ? 'hot' : '') + '" style="transform:scaleX(' + r + ')"></i></span><span class="v">' + gibm(z.used_bytes) + ' / ' + gibm(z.cap_bytes) + (z.partial ? ' · 일부 미측정' : '') + '</span><span class="nm">' + esc(z.name) + '</span></div>'; }).join('') + '</div>';
+  const b = plan.budget || {};
+  const wm = census.watermark || '—';
+  const wmStat = '<div class="stat"><span class="v">' + esc(wm) + '</span><span class="l">C: 여유 ' + gibm(census.free_bytes) + ' · B_v3 사용 ' + gibm(b.used_bytes) + ' / ' + gibm(b.cap_bytes) + (b.partial ? '(일부 미측정)' : '') + ' · runway ' + (census.runway_days == null ? '측정 중(3회 필요)' : census.runway_days + '일') + '</span></div>' + ((census.watermark_reasons || []).length ? '<p style="margin:6px 0 0;font-size:12px;color:var(--warn)">' + esc(census.watermark_reasons.join(' · ')) + '</p>' : '');
+  const counts = [['unbounded', sum.unbounded], ['unowned', sum.unowned], ['no_consumer', sum.no_consumer], ['arch_mismatch', sum.arch_mismatch], ['overrides', sum.overrides], ['exempt', sum.exempt]];
+  const contract = '<div style="display:flex;flex-wrap:wrap;gap:6px">' + counts.map(c => chip(c[0] + ' ' + c[1], (c[0] === 'overrides' || c[0] === 'exempt') ? '' : (Number(c[1]) === 0 ? 'ok' : 'crit'))).join('') + '</div><p style="margin:8px 0 0;font-size:12px;color:var(--ink3)">' + (plan.clean ? '저장 계약 clean — 모든 경로에 보존·상한·writer·소비자' : '저장 계약 결함 있음') + '</p>';
+  const rows = tbl([{t:'행'},{t:'저장소'},{t:'클래스'},{t:'사용',n:1},{t:'상한',n:1},{t:'상태'}], (plan.rows || []).map(r => ['<span class="mono">' + esc(r.id) + '</span>', esc(r.name), '<span class="mono" style="font-size:11px">' + esc(r.class) + '</span>', gibm(r.bytes), r.cap_bytes ? gib(r.cap_bytes) : (r.zone ? esc(r.zone) : (r.alarm_bytes ? '경보 ' + gib(r.alarm_bytes) : '—')), chip(esc(r.status), r.status === 'ok' ? 'ok' : 'warn') + ((r.unmeasured || []).length ? ' ' + chip('미측정', 'warn') : '')]));
+  const un = plan.unattributed || {};
+  const legacy = tbl([{t:'경로'},{t:'크기',n:1}], (un.entries || []).map(e => ['<span class="mono">' + esc(e.path) + '</span>', gibm(e.bytes)])) + '<p style="margin:8px 0 0;font-size:12px;color:var(--ink2)">어느 저장 계약 행에도 속하지 않은 바이트 합 ' + gibm(un.bytes) + ' — 레거시 Arm A(§3-9), LG 단계로 0을 향해 줄인다.</p>';
+  const m = S.maintenance || {}, mm = m.maintenance || {};
+  const ms = mm.status === 'skipped_plan_not_clean' ? {} : (m.summary || {}); // skipped run: its zero counts are not measurements
+  const maint = '<div class="evi">' + [['정비(dry-run)', (mm.status || '—') + ' · 대상 job ' + ((mm.jobs || []).length)], ['원본 제거 대기', String(ms.source_removals ?? '—') + '건 · ' + gibm(ms.source_bytes)], ['고아 staging', String(ms.orphan_staging ?? '—')], ['거부된 job', String(ms.refused ?? '—')], ['멈춘 job(stalled)', String(ms.stalled ?? '—')]].map(x => '<div class="r"><span class="k">' + esc(x[0]) + '</span><span class="mono">' + esc(String(x[1])) + '</span></div>').join('') + '</div>';
+  return head('SCR-06', '데이터 용량', '워터마크 ' + wm + ' · 예산 ' + gibm(b.cap_bytes), '', live) + '<div class="grid">' +
+    W({ t:'워터마크', c:4, r:2, src:'maintain --once --dry-run census', at, b:wmStat }) +
+    W({ t:'구역별 예산 · B_v3', c:8, r:4, src:'maintain --plan zones', at, b:zoneBars }) +
+    W({ t:'저장 계약 점검', c:4, r:2, src:'maintain --plan summary', at, b:contract }) +
+    W({ t:'자동 정비', c:4, r:2, src:'maintain --once --dry-run', at, b:maint }) +
+    W({ t:'저장 계약 행 a~y', c:8, r:5, src:'config/v3/storage_policy.toml', at, b:rows }) +
+    W({ t:'레거시(행 밖 바이트)', c:12, r:3, src:'maintain --plan unattributed', at, b:legacy }) + '</div>';
+}
 function scr06(){
+  if (LIVE.storage && LIVE.storage.plan) return scr06live(LIVE.storage);
   const zones = '<div class="bars">' + ZB.map(z => '<div class="zb"><span class="z">' + z[0] + '</span><span class="tr"><i class="' + (z[3] / z[2] > .7 ? 'hot' : '') + '" style="transform:scaleX(' + Math.min(1, z[3] / z[2]) + ')"></i></span><span class="v">' + z[3].toFixed(1) + ' / ' + z[2] + ' GB</span><span class="nm">' + z[1] + '</span></div>').join('') + '</div>';
   const legacy = tbl([{t:'묶음'},{t:'대상'},{t:'절감',n:1},{t:'상태'}], [['LG6','C:/pt 테스트 임시물','≈ 70 GB',chip('완료 09-23','ok')],['LG1','실패 replay run·데스크 브리프 등','38.8 GB',chip('승인 대기','warn')],['LG2','runtime·snapshots 빈 페이지 회수','17.7 GB',chip('승인 대기','warn')],['LG3','소비자 0 대형 저장소 → Parquet','20.6~21.5 GB',chip('승인 대기','warn')],['LG5','.git·rust/target','9.7 GB',chip('승인 대기','warn')]]);
   return head('SCR-06', '데이터 용량', '워터마크 W0 · 예산 76.5 GB') + '<div class="grid">' +
@@ -979,7 +1073,7 @@ function go(id, o = {}){
   renderSide();
   const t = $('#scrTitle'); if (t && !o.quiet) scramble(t, t.textContent);
   if (id === 'SCR-02') requestAnimationFrame(fitCharts);
-  if (id === 'SCR-05') requestAnimationFrame(() => { const f = $('#progFill'); if (f) f.style.transform = 'scaleX(0)'; });
+  if (id === 'SCR-05') requestAnimationFrame(() => { const f = $('#progFill'); if (f) f.style.transform = 'scaleX(' + (Number(f.dataset.pct) || 0) / 100 + ')'; });
   try { history.replaceState(null, '', '#' + id); } catch {}
   store.set('desk.screen', id);
 }
@@ -1090,7 +1184,7 @@ function particles(cv){
   const data = o.getImageData(0, 0, W0, H0).data, pts = [], gap = 9;
   for (let y = 0; y < H0; y += gap * .866){ const row = Math.round(y / (gap * .866)); for (let x = (row % 2) * gap / 2; x < W0; x += gap){ const i = (Math.round(y) * W0 + Math.round(x)) * 4; if (data[i + 3] > 128) pts.push({ tx:x, ty:y, x:W0 / 2 + (Math.random() - .5) * W0 * 1.2, y:H0 / 2 + (Math.random() - .5) * H0 * 2.4, vx:0, vy:0 }); } }
   const t0 = performance.now();
-  const fr = t => { ctx.clearRect(0, 0, W0, H0); for (const p of pts){ p.vx = (p.vx + (p.tx - p.x) * .075) * .78; p.vy = (p.vy + (p.ty - p.y) * .075) * .78; p.x += p.vx; p.y += p.vy; const sp = Math.min(1, Math.hypot(p.vx, p.vy) / 24); ctx.fillStyle = sp > .05 ? 'rgba(' + Math.round(76 + 106 * sp) + ',' + Math.round(201 - 45 * sp) + ',' + Math.round(240 + 15 * sp) + ',' + (.55 + .45 * (1 - sp)) + ')' : '#e7edf6'; ctx.beginPath(); ctx.arc(p.x, p.y, 2.6, 0, Math.PI * 2); ctx.fill(); } if (t - t0 < 1400) spRaf = requestAnimationFrame(fr); };
+  const fr = t => { ctx.clearRect(0, 0, W0, H0); for (const p of pts){ p.vx = (p.vx + (p.tx - p.x) * .03) * .9; p.vy = (p.vy + (p.ty - p.y) * .03) * .9; p.x += p.vx; p.y += p.vy; const sp = Math.min(1, Math.hypot(p.vx, p.vy) / 24); ctx.fillStyle = sp > .05 ? 'rgba(' + Math.round(76 + 106 * sp) + ',' + Math.round(201 - 45 * sp) + ',' + Math.round(240 + 15 * sp) + ',' + (.55 + .45 * (1 - sp)) + ')' : '#e7edf6'; ctx.beginPath(); ctx.arc(p.x, p.y, 2.6, 0, Math.PI * 2); ctx.fill(); } if (t - t0 < 2600) spRaf = requestAnimationFrame(fr); };
   spRaf = requestAnimationFrame(fr);
 }
 function hideSplash(){ const sp = $('#splash'); if (sp.hidden) return; sp.hidden = true; sp.setAttribute('aria-hidden', 'true'); sp.querySelectorAll('.cur,.stage').forEach(s => s.getAnimations().forEach(x => x.cancel())); spT.forEach(clearTimeout); spT = []; cancelAnimationFrame(spRaf); }
@@ -1100,7 +1194,7 @@ function runSplash(force){
   sp.querySelectorAll('.cur,.stage').forEach(s => s.getAnimations().forEach(x => x.cancel()));
   $('#bootList').innerHTML = ''; const sub = $('#splashSub'); sub.textContent = '';
   const today = new Date().toISOString().slice(0, 10), short = !force && store.get('desk.splash') === today; store.set('desk.splash', today);
-  const R = reduced(), T = R ? { sub:0, boot:0, step:0, curtain:900, lift:150, stagger:0 } : short ? { sub:0, boot:-1, step:0, curtain:400, lift:120, stagger:30 } : { sub:600, boot:900, step:170, curtain:1600, lift:360, stagger:100 };
+  const R = reduced(), T = R ? { sub:0, boot:0, step:0, curtain:900, lift:150, stagger:0 } : short ? { sub:0, boot:250, step:110, curtain:1400, lift:300, stagger:60 } : { sub:800, boot:1500, step:320, curtain:3100, lift:520, stagger:120 };
   const later = (ms, fn) => spT.push(setTimeout(fn, ms));
   if (!R && !short) (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(() => particles($('#splashCanvas')));
   else { const c = $('#splashCanvas'), x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.fillStyle = '#e7edf6'; x.font = '700 200px "JetBrains Mono", monospace'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('CRYPTO', c.width / 2, c.height / 2 + 8); }
@@ -1132,9 +1226,12 @@ $('#splash').addEventListener('click', finishSplash);
   const h = (location.hash || '').replace('#', ''), saved = store.get('desk.screen');
   go(RENDER[h] ? h : (RENDER[saved] ? saved : 'SCR-01'), { quiet:true });
   setInterval(renderClock, 1000);
+  loadLive(); setInterval(() => { if (!document.hidden) { loadLive(); tickLiveChips(); } }, 5000);
   setInterval(() => { if (!document.hidden) tickPrices(); }, 2000);
   runSplash(false);
-  setTimeout(() => { if (!lifted) finishSplash(); }, 4000);
+  setTimeout(() => { if (!lifted) finishSplash(); }, 6000);
 })();
 })();
 </script>
+</body>
+</html>

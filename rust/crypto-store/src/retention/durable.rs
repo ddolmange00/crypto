@@ -118,8 +118,9 @@ pub(crate) fn temp_path_of(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Makes a completed rename durable. Unix: fsync the parent directory. Windows: std cannot open
-/// a directory handle, NTFS journals the rename metadata itself, so there is nothing to call.
+/// Makes a completed rename durable. Unix: fsync the parent directory. Windows: not called — a
+/// directory handle needs `FILE_FLAG_BACKUP_SEMANTICS` (`OpenOptionsExt::custom_flags`), and NTFS
+/// journals the rename metadata itself; the unlink that depends on it runs a grace period later.
 pub(crate) fn sync_parent_dir(path: &Path) -> Result<(), RetentionError> {
     #[cfg(unix)]
     {

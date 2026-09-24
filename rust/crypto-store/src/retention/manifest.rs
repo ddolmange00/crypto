@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use crypto_domain::canonical::encode_canonical;
 use serde::{Deserialize, Serialize};
 
-use super::archive::{StagedCopy, VerifyReport};
+use super::archive::{StagedCopy, VerifyReport, is_staging_export_path};
 use super::durable::{create_dir_all, write_file_atomic};
 use super::error::RetentionError;
-use super::policy::{RetentionClass, SourceRemovalRule};
+use super::policy::{RetentionClass, SourceRemovalRule, SourceRole};
 
 pub const MANIFEST_FORMAT: &str = "crypto.v3.archive.manifest.v1";
 pub const MANIFEST_DIR: &str = "_manifest";
@@ -54,7 +54,11 @@ pub struct ArchiveJobEntry {
     pub part_gen: i64,
     pub state: JobState,
     pub partition: String,
+    /// Class of the archive copy.
     pub class: RetentionClass,
+    /// Role of the sources; decides with the class when they are unlinked
+    /// ([`ArchiveJobEntry::source_removal_rule`]).
+    pub source_role: SourceRole,
     pub policy_id: String,
     pub schema_version: String,
     pub sources: Vec<SourceRecord>,
@@ -109,7 +113,16 @@ impl ArchiveJobEntry {
         self.sources.iter().map(|s| s.bytes).sum()
     }
 
-    fn validate_consistency(&self) -> Result<(), String> {
+    /// When the sources may be unlinked: a staging export after the grace whatever the class
+    /// (it can be exported again from its original), an original as its class allows.
+    pub fn source_removal_rule(&self) -> SourceRemovalRule {
+        match self.source_role {
+            SourceRole::StagingExport => SourceRemovalRule::AfterGrace,
+            SourceRole::Original => self.class.source_removal_rule(),
+        }
+    }
+
+    fn validate_consistency(&self, archive_root: &Path) -> Result<(), String> {
         if self.state.is_published()
             && (self.verified_at_ms.is_none()
                 || self.dst_sha256.is_none()
@@ -126,7 +139,19 @@ impl ArchiveJobEntry {
                 self.job_id
             ));
         }
-        let rule = self.class.source_removal_rule();
+        if self.source_role == SourceRole::StagingExport {
+            let outside = self
+                .sources
+                .iter()
+                .find(|source| !is_staging_export_path(archive_root, Path::new(&source.path)));
+            if let Some(source) = outside {
+                return Err(format!(
+                    "job {} is a staging export but source {} is not inside the archive root outside its layout",
+                    self.job_id, source.path
+                ));
+            }
+        }
+        let rule = self.source_removal_rule();
         if self.state == JobState::SourceRemoved && rule != SourceRemovalRule::AfterGrace {
             return Err(format!(
                 "job {} is source_removed but class {} keeps its originals ({rule:?})",
@@ -175,9 +200,10 @@ pub fn manifest_path(archive_root: &Path, store: &str) -> PathBuf {
 }
 
 /// Loads the store manifest; a missing file is an empty manifest. Rejects non-canonical bytes,
-/// a foreign format/store and internally inconsistent entries (missing verification fields, or a
-/// `source_removed` job whose class keeps its originals — only
-/// [`SourceRemovalRule::AfterGrace`] classes ever reach that state).
+/// a foreign format/store and internally inconsistent entries (missing verification fields, a
+/// staging-export job whose sources are not staging exports of this archive root, or a
+/// `source_removed` job whose rule keeps its originals — only
+/// [`SourceRemovalRule::AfterGrace`] jobs ever reach that state).
 pub fn load_manifest(archive_root: &Path, store: &str) -> Result<ArchiveManifest, RetentionError> {
     let path = manifest_path(archive_root, store);
     let bytes = match std::fs::read(&path) {
@@ -203,7 +229,7 @@ pub fn load_manifest(archive_root: &Path, store: &str) -> Result<ArchiveManifest
         )));
     }
     for job in &manifest.jobs {
-        job.validate_consistency().map_err(invalid)?;
+        job.validate_consistency(archive_root).map_err(invalid)?;
     }
     Ok(manifest)
 }

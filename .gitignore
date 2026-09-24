@@ -90,3 +90,7 @@ pipeline/results/**/*.log
 
 # === Rust (v3 kernel) build output ===
 rust/target/
+
+# v3 desk (ui/desk): Node deps and live-preview generated data
+ui/desk/node_modules/
+ui/desk/preview-live/

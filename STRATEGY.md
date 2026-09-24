@@ -2072,7 +2072,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 - 번호: T43~T49 = SAF finding 번호 그대로, T50~T109 = v3.1 신규, T110~T125 = 데이터 수명주기 시험(부록 S-06), T126~T137 = 부록 S. TEST-01 T01~T42와 번호가 겹치지 않는다(T01~T137 연속).
 - 판정: 전부 **MISSING**(v3 설계, 2026-09-23). 구현은 `rust/` 커널·`python/`이 한다. "PLAN·check" 열은 수용 작업(PLAN ID) 또는 진행률 check다.
 - 출처 열의 §기호는 v3.1 설계 원문(`docs/research/2026-09-23-scenario-first-v3/`)의 절이고, S-NN은 부록 S다.
-- 생성기(`scripts/viz/build_cryptoplan.py`)는 D08-b 전까지 이 절을 읽지 않는다(T 정규식이 두 자리만 잡음).
+- 생성기(`scripts/viz/build_cryptoplan.py`)는 D08-b(2026-09-24)부터 이 절을 읽는다(T01~T137과 접미 `T112c` 등 링크).
 
 | ID | 주입할 상황 | 기대 결과 | 출처 | PLAN·check |
 |---|---|---|---|---|

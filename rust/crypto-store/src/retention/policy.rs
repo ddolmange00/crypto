@@ -1,5 +1,6 @@
 //! Machine-readable storage contract `config/v3/storage_policy.toml` (ARCHITECTURE.md §3-2 rows
-//! a~w, §3-5 classes, §3-7 zones Z1~Z12 · watermarks W0~W5 · start gate; PLAN I20-b C10-05).
+//! a~y, §3-5 classes, §3-7 zones Z1~Z12 · watermarks W0~W5 · census · start gate; PLAN I20-b
+//! C10-05).
 //!
 //! Schema `crypto.v3.storage_policy.v1` (every table denies unknown keys, TOML floats are
 //! rejected anywhere — use integers or decimal strings, ARCHITECTURE.md §5-6):
@@ -19,6 +20,10 @@
 //! [preflight]                         # C20-12 per-job StorageBudget
 //! min_free = "10GB"
 //! write_multiplier = "1.5"            # decimal string, stored in thousandths
+//!
+//! [census]                            # maintenance census cadence (§3-7 · §4-2)
+//! free_space_interval = "30s"         # volume free bytes (one system call)
+//! zone_bytes_interval = "5m"          # bytes per zone (a directory walk)
 //!
 //! [[zone]]
 //! id = "Z1"
@@ -40,8 +45,11 @@
 //! path = "data/runtime_v3/ledger.sqlite3"
 //! format = "sqlite_wal"
 //! writer = "runtime ledger task (crypto-store::ledger::writer)"  # blank or "—"/"-"/"–" = unowned
-//! readers = ["runtime", "audit (read-only)"]  # all blank or dashes = no_consumer
+//! readers = ["runtime", "audit (read-only)"]  # all blank or dashes = no_consumer, except a
+//!                                     # BUILD_ARTIFACT row (exempt: cleaned by its own tool)
 //! class = "SOR_PERMANENT"
+//! source_role = "original"            # optional, default; "staging_export" = the row's files are
+//!                                     # re-exportable copies (SourceRole::StagingExport)
 //! arch_override = "..."               # optional: why `class` is not named in the ARCH §3-2
 //!                                     # class cell (maintain --plan counts it as an override)
 //! active_ttl = "permanent"            # | "lru" | { duration = "30d" } | { generations = 2 }
@@ -83,6 +91,28 @@ pub enum RetentionClass {
     BuildArtifact,
 }
 
+/// Role of an archive job's source files (ARCHITECTURE.md §3-2 rows x·y).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceRole {
+    /// The store's own data: unlinked only as the class allows ([`SourceRemovalRule`]).
+    #[default]
+    Original,
+    /// A copy that can be exported again from its original (Arm A SQLite → staging `.arrows`):
+    /// unlinked after the 3-way match and the reader grace whatever the class, while the archive
+    /// copy keeps the class. Its files lie inside the archive root, outside the archive layout.
+    StagingExport,
+}
+
+impl SourceRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Original => "original",
+            Self::StagingExport => "staging_export",
+        }
+    }
+}
+
 /// When an archived source may be unlinked (ARCHITECTURE.md §3-5 · §3-6 ⑥).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceRemovalRule {
@@ -98,6 +128,17 @@ pub enum SourceRemovalRule {
 }
 
 impl RetentionClass {
+    pub const ALL: [RetentionClass; 8] = [
+        Self::SorPermanent,
+        Self::RollupPermanent,
+        Self::RawRolling,
+        Self::EventSlice,
+        Self::EvaluationWindow,
+        Self::DerivedRebuildable,
+        Self::Ephemeral,
+        Self::BuildArtifact,
+    ];
+
     /// Name used in paths, manifests and logs (`"SOR_PERMANENT"` …).
     pub fn as_str(self) -> &'static str {
         match self {
@@ -134,6 +175,7 @@ pub struct StoragePolicy {
     pub budget_total: ByteSize,
     pub gate: StartGate,
     pub preflight: Preflight,
+    pub census: CensusSpec,
     #[serde(rename = "zone")]
     pub zones: Vec<ZoneSpec>,
     #[serde(rename = "watermark")]
@@ -159,6 +201,15 @@ pub struct StartGate {
 pub struct Preflight {
     pub min_free: ByteSize,
     pub write_multiplier: DecimalMilli,
+}
+
+/// Census cadence of the maintenance task (ARCHITECTURE.md §3-7 · §4-2): the volume free bytes are
+/// one system call, the bytes per zone a directory walk, so they are measured on separate clocks.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CensusSpec {
+    pub free_space_interval: DurationMs,
+    pub zone_bytes_interval: DurationMs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -194,6 +245,9 @@ pub struct StoreSpec {
     pub writer: String,
     pub readers: Vec<String>,
     pub class: RetentionClass,
+    /// Role of the row's files as archive sources (default [`SourceRole::Original`]).
+    #[serde(default)]
+    pub source_role: SourceRole,
     /// Reason `class` differs from the ARCHITECTURE.md §3-2 class cell (the cell does not name
     /// it). `crypto-runtime maintain --plan` counts a reasoned difference as an override, a
     /// difference without a reason — or a reason on a row whose cell names the class — as an
@@ -208,6 +262,20 @@ pub struct StoreSpec {
     pub on_cap: String,
     #[serde(default)]
     pub tests: Vec<String>,
+}
+
+impl StoreSpec {
+    /// Every reader is blank or a dash placeholder.
+    pub fn has_no_readers(&self) -> bool {
+        self.readers.iter().all(|reader| is_empty_value(reader))
+    }
+
+    /// A BUILD_ARTIFACT row without a reader is exempt from DP-2 "no consumer, no storage": build
+    /// output, tool caches and the ballast reservation are cleaned by their own tool and never read
+    /// by a decision (ARCHITECTURE.md §3-5).
+    pub fn is_consumer_exempt(&self) -> bool {
+        self.class == RetentionClass::BuildArtifact && self.has_no_readers()
+    }
 }
 
 /// Active retention before the expiry action runs.
@@ -249,7 +317,8 @@ pub enum DefectKind {
     },
     /// Empty writer.
     Unowned,
-    /// No reader: DP-2 "소비자 0이면 저장 0".
+    /// No reader: DP-2 "소비자 0이면 저장 0" (BUILD_ARTIFACT rows are exempt,
+    /// [`StoreSpec::is_consumer_exempt`]).
     NoConsumer,
     UndefinedZone {
         zone: String,
@@ -306,7 +375,7 @@ impl fmt::Display for PolicyDefect {
 const EMPTY_VALUE_MARKERS: [&str; 3] = ["\u{2014}", "-", "\u{2013}"];
 
 /// Blank, or only a dash placeholder (em dash, hyphen, en dash) after trimming.
-fn is_empty_value(text: &str) -> bool {
+pub fn is_empty_value(text: &str) -> bool {
     let text = text.trim();
     text.is_empty() || EMPTY_VALUE_MARKERS.contains(&text)
 }
@@ -368,8 +437,8 @@ fn collect_float_keys(value: &toml::Value, path: &str, out: &mut Vec<String>) {
 
 /// Every contract defect, in file order: duplicate ids, row defects (unbounded — no `bytes` and
 /// no `zone`, an alarm alone included; unowned — writer blank or a dash; no_consumer — every
-/// reader blank or a dash; undefined zone; `cap.zone` ≠ row `zone`), watermark values, zone sum
-/// ≠ budget_total.
+/// reader blank or a dash, BUILD_ARTIFACT rows exempt; undefined zone; `cap.zone` ≠ row `zone`),
+/// watermark values, zone sum ≠ budget_total.
 pub fn validate_storage_policy(policy: &StoragePolicy) -> Vec<PolicyDefect> {
     let mut defects = Vec::new();
     let zone_ids = collect_unique_ids(
@@ -403,7 +472,7 @@ pub fn validate_storage_policy(policy: &StoragePolicy) -> Vec<PolicyDefect> {
         if is_empty_value(&store.writer) {
             push(DefectKind::Unowned);
         }
-        if store.readers.iter().all(|reader| is_empty_value(reader)) {
+        if store.has_no_readers() && !store.is_consumer_exempt() {
             push(DefectKind::NoConsumer);
         }
         for zone in [&store.zone, &store.cap.zone].into_iter().flatten() {

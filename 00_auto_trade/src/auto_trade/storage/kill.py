@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
+import sys
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -22,6 +24,7 @@ from auto_trade.storage.recovery import (
 )
 from auto_trade.risk.models import RiskLimits
 
+logger = logging.getLogger(__name__)
 
 # 리스크 일 경계 = KST 00:00 (대표님 2026-07-23 — 텔레그램·대시보드와 통일). 봇이 실제로 트레이딩하는
 # 시간대의 하루로 일일 손실한도(daily_loss)를 리셋한다(UTC 00:00 = KST 09:00 아님). KST 는 DST 없는
@@ -37,6 +40,14 @@ _UNINITIALIZED_REASON = "authority_uninitialized"
 # the single source of truth so the trip helper, the reason-scoped clear, and the manage kill-exit
 # allowlist (``app/manage_execution.py``) all key on ONE string.
 MANUAL_KILL_REASON_PREFIX = "manual:"
+
+# Operator ENTRIES-ONLY manual namespace (C10-14 ``kill-manual --entries-only`` → v3 inbox
+# KILL_ENTRIES). Same INDEPENDENT manual axis as ``manual:`` (released only by :func:`clear_manual`; no
+# metric release touches it) but deliberately NOT in :data:`DEFAULT_EXIT_FLATTEN_PREFIXES`: it blocks
+# new entries and never flattens (``"manual_entries:x".startswith("manual:")`` is False, so no flatten
+# prefix matches). It never replaces an active ``manual:`` FLATTEN latch either
+# (:meth:`AuthorityVersionStore.set_manual_kill`).
+MANUAL_ENTRIES_KILL_REASON_PREFIX = "manual_entries:"
 
 # ── Freq-kill (claim-rate) METRIC reason namespaces — TWO INDEPENDENT AXES (KILL-1, 2026-07-27) ──
 # The freq kill exists to stop a RUNAWAY LOOP (a claim storm / churn), and until this slice it counted
@@ -234,6 +245,23 @@ def _decode_stamp(value: object) -> "datetime | None":
 
 class AuthorityStoreUnavailable(RuntimeError):
     """The durable authority row could not be safely read or mutated."""
+
+
+class OperatorInboxWriteError(RuntimeError):
+    """The Arm A kill write SUCCEEDED, then its v3 operator-inbox record FAILED (ARCH §4-3 실패 행).
+
+    Raised by :func:`trip_manual` / :func:`clear_manual` only AFTER the Arm A store was written; that
+    write is never undone (a tripped latch stays tripped). ``command`` is the inbox command that was not
+    recorded and ``arm_a_state`` what Arm A now holds, so the CLI (exit != 0) and the Telegram desk
+    (failure reply) can report both halves. The underlying error is chained as ``__cause__``.
+    """
+
+    def __init__(self, command: str, arm_a_state: str) -> None:
+        super().__init__(
+            f"v3 operator inbox write FAILED for {command}; Arm A already applied: {arm_a_state}"
+        )
+        self.command = command
+        self.arm_a_state = arm_a_state
 
 
 @dataclass(frozen=True)
@@ -594,6 +622,11 @@ class AuthorityVersionStore:
         self._path = str(path)
         self._initialize()
 
+    @property
+    def path(self) -> Path:
+        """The durable authority file (the v3 operator inbox is located from it — ``trip_manual``)."""
+        return Path(self._path)
+
     def _connect(self) -> sqlite3.Connection:
         # DELIBERATELY UNPOOLED (unlike the other stores, infra/sqlite_conn): this authority's
         # fail-closed contract includes "the durable store file was removed/replaced" —
@@ -781,12 +814,14 @@ class AuthorityVersionStore:
         # cased ``MANUAL:``/``Manual:`` reason would be accepted here yet later relocated onto the
         # operator manual axis (where a ``clear_manual`` could release a genuine metric kill). Reject
         # every casing at the source so the two axes stay disjoint (matches the migration's GLOB).
-        if normalized.lower().startswith(MANUAL_KILL_REASON_PREFIX):
-            raise ValueError(
-                f"metric trip reason must not use the reserved "
-                f"'{MANUAL_KILL_REASON_PREFIX}' prefix (that is the operator manual kill axis — "
-                "use set_manual_kill/trip_manual)"
-            )
+        # ``manual_entries:`` is the entries-only operator axis: in the metric slot no release path would
+        # own it (``clear_manual`` reads the manual axis, ``clear_metric_reason`` its allowlist).
+        for reserved in (MANUAL_KILL_REASON_PREFIX, MANUAL_ENTRIES_KILL_REASON_PREFIX):
+            if normalized.lower().startswith(reserved):
+                raise ValueError(
+                    f"metric trip reason must not use the reserved '{reserved}' prefix (that is the "
+                    "operator manual kill axis — use set_manual_kill/trip_manual)"
+                )
         return normalized
 
     def initialize(
@@ -1119,6 +1154,11 @@ class AuthorityVersionStore:
         ``now`` (default = wall-clock UTC) stamps ``manual_tripped_at`` — the durable Slice-9
         provenance the kill-exit lane anchors a manual flatten's 09 ``available_at`` to (the manual
         axis is the DEFAULT flatten channel, so this stamp is load-bearing for the no-lookahead fix).
+
+        An entries-only reason (``manual_entries:``) is REFUSED (``ValueError``, nothing written) while
+        a ``manual:`` FLATTEN latch is active: that latch is released only by :func:`clear_manual`
+        (STRATEGY RISK-06 "래치를 유지한다"), never downgraded by a later trip. Checked inside this
+        transaction, so no concurrent trip can slip between the check and the write.
         """
 
         normalized_reason = self._text(reason, "reason")
@@ -1150,6 +1190,13 @@ class AuthorityVersionStore:
                 )
             else:
                 current = self._snapshot(rows)
+                if normalized_reason.startswith(
+                    MANUAL_ENTRIES_KILL_REASON_PREFIX
+                ) and current.manual_reason.startswith(MANUAL_KILL_REASON_PREFIX):
+                    raise ValueError(
+                        "a manual FLATTEN kill is active; an entries-only kill cannot replace it "
+                        "(release it with kill-clear first)"
+                    )
                 connection.execute(
                     """
                     UPDATE authority_versions
@@ -1494,8 +1541,54 @@ def run_kill_producers(
     return KillProducer.evaluate_and_apply(store, facts, limits, tuning)
 
 
+# ── Unified operator kill input (C10-14 · ARCHITECTURE.md §4-3 · appendix S-11) ────────────────────
+# The operator's manual kill commands reach the v3 operator inbox through these two bottlenecks ONLY:
+# trip_manual → KILL_FLATTEN (default) / KILL_ENTRIES (``entries_only``), clear_manual → KILL_CLEAR.
+# Each writes the Arm A store FIRST and records the inbox row after it. The writer is the v3 contract
+# function ``operator_command`` (package ``crypto_contracts`` under ``<repo>/python/src``, stdlib
+# only); ``.venv-win`` is frozen (ARCH §4-4: no install), so the package is reached by path.
+_V3_CONTRACTS_SRC = Path(__file__).resolve().parents[4] / "python" / "src"
+_TRIP_MANUAL_SOURCE = "arm_a:storage.kill.trip_manual"
+_CLEAR_MANUAL_SOURCE = "arm_a:storage.kill.clear_manual"
+_DEFAULT_CLEAR_NOTE = "kill-clear"
+
+
+def _record_operator_command(
+    store: AuthorityVersionStore, command: str, note: str, source: str, arm_a_state: str
+) -> None:
+    """Record ``command`` in the v3 operator inbox AFTER the Arm A write; raise if it is not recorded.
+
+    The inbox lives in the data root that holds this Arm A store (``data/auto_trade_runtime/
+    runtime.sqlite3`` → ``data/``), so a store under a test or sandbox directory can never command the
+    live v3 runtime. The import is deferred to this call so a broken v3 package fails only the inbox
+    half, never the Arm A latch already written. Every failure (import, path, SQLite, validation)
+    becomes :class:`OperatorInboxWriteError` with the cause chained — never swallowed.
+    """
+    try:
+        if str(_V3_CONTRACTS_SRC) not in sys.path:
+            sys.path.append(str(_V3_CONTRACTS_SRC))
+        from crypto_contracts.operator_inbox import operator_command
+
+        record = operator_command(
+            command, note, source, data_root=store.path.resolve().parent.parent
+        )
+    except Exception as error:
+        raise OperatorInboxWriteError(command, arm_a_state) from error
+    logger.info(
+        "operator inbox recorded %s seq=%d nonce=%s (Arm A: %s)",
+        record.command,
+        record.seq,
+        record.nonce,
+        arm_a_state,
+    )
+
+
 def trip_manual(
-    store: AuthorityVersionStore, note: str, *, now: "datetime | None" = None
+    store: AuthorityVersionStore,
+    note: str,
+    *,
+    now: "datetime | None" = None,
+    entries_only: bool = False,
 ) -> AuthorityVersionSnapshot:
     """Operator-initiated (대표님) manual kill trip — the manual FULL-EXIT channel.
 
@@ -1516,11 +1609,29 @@ def trip_manual(
     guard exists because a blind auto-flatten mid-degradation is dangerous, whereas a MANUAL flatten
     is the operator's explicit, informed choice (reduce-only shadow), so it is intentionally not
     vetoed; the metric axis keeps blocking new entries throughout.
+
+    ``entries_only`` (C10-14, CLI ``kill-manual --entries-only``) trips the manual axis under
+    ``manual_entries:<note>`` instead: new entries blocked, NOTHING flattened. It is refused while a
+    ``manual:`` FLATTEN latch is active (see :meth:`AuthorityVersionStore.set_manual_kill`).
+
+    Unified kill input (ARCH §4-3): after the Arm A write the same command is recorded in the v3
+    operator inbox — ``KILL_FLATTEN``, or ``KILL_ENTRIES`` with ``entries_only``. If that record fails,
+    :class:`OperatorInboxWriteError` is raised and the Arm A latch STAYS tripped (a kill is never
+    rolled back); the caller reports the failure (CLI exit != 0, Telegram failure reply).
     """
     normalized = note.strip()
     if not normalized:
         raise ValueError("manual kill note must be non-empty")
-    return store.set_manual_kill(f"{MANUAL_KILL_REASON_PREFIX}{normalized}", now=now)
+    prefix = MANUAL_ENTRIES_KILL_REASON_PREFIX if entries_only else MANUAL_KILL_REASON_PREFIX
+    snapshot = store.set_manual_kill(f"{prefix}{normalized}", now=now)
+    _record_operator_command(
+        store,
+        "KILL_ENTRIES" if entries_only else "KILL_FLATTEN",
+        normalized,
+        _TRIP_MANUAL_SOURCE,
+        f"manual kill ON reason={snapshot.manual_reason!r} epoch={snapshot.kill_epoch}",
+    )
+    return snapshot
 
 
 def clear_metric_reason(store: AuthorityVersionStore, prefix: str) -> bool:
@@ -1551,14 +1662,31 @@ def clear_metric_reason(store: AuthorityVersionStore, prefix: str) -> bool:
     return store.clear_if_reason(normalized)
 
 
-def clear_manual(store: AuthorityVersionStore) -> bool:
+def clear_manual(store: AuthorityVersionStore, *, note: str = _DEFAULT_CLEAR_NOTE) -> bool:
     """Release ONLY the active manual kill axis (never the independent metric axis).
 
     Returns False (no-op) when no manual kill is active. A concurrent metric/system kill keeps
     ``kill_entries`` at 1, so entries stay blocked until the metric condition itself clears — there
     is no window where a manual clear re-enables entries over a still-breaching metric kill.
+
+    Unified kill input (ARCH §4-3): after the Arm A clear, ``KILL_CLEAR`` is recorded in the v3
+    operator inbox with ``note`` as its reason — also when no Arm A manual kill was active, because the
+    operator's clear command is itself the v3 release signal (v3 allows new risk only after a KILL_CLEAR
+    row, ARCH §6-3). If that record fails, :class:`OperatorInboxWriteError` is raised: the Arm A clear
+    stands and v3 stays killed (no KILL_CLEAR row) — the fail-closed side.
     """
-    return store.clear_manual_kill()
+    normalized = note.strip()
+    if not normalized:
+        raise ValueError("kill-clear note must be non-empty")
+    cleared = store.clear_manual_kill()
+    _record_operator_command(
+        store,
+        "KILL_CLEAR",
+        normalized,
+        _CLEAR_MANUAL_SOURCE,
+        "manual kill released" if cleared else "no manual kill was active",
+    )
+    return cleared
 
 
 __all__ = [
@@ -1569,6 +1697,7 @@ __all__ = [
     "DEFAULT_EXIT_OBSERVE_PREFIXES",
     "ENTRY_RATE_KILL_REASON_PREFIX",
     "FORBIDDEN_EXIT_KILL_PREFIXES",
+    "MANUAL_ENTRIES_KILL_REASON_PREFIX",
     "MANUAL_KILL_REASON_PREFIX",
     "OPERATOR_CLEARABLE_METRIC_PREFIXES",
     "REDUCER_KILL_REASON_PREFIX",
@@ -1581,6 +1710,7 @@ __all__ = [
     "KillPolicy",
     "KillPolicyTuning",
     "KillProducer",
+    "OperatorInboxWriteError",
     "apply_recovery_kill",
     "claims_in_window",
     "derive_add_rate_count",

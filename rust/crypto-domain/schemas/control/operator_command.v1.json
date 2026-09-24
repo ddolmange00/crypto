@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:crypto:v3:schema:control:operator_command:v1",
+  "title": "operator_command v1 - one operator inbox row",
+  "description": "ARCHITECTURE.md §4-3 (appendix S-11). One row of table operator_command in the operator inbox (§3-2 row e, SOR_PERMANENT, append-only). Single writer: python/src/crypto_contracts/operator_inbox.py operator_command(mode, reason, source). The v3 runtime reads the inbox read-only and applies rows in seq order as AuthorityChanged{inbox_seq}; only rows with requested_at_us >= genesis_at apply (ARCHITECTURE.md §6-3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "nonce", "command", "reason", "requested_by", "requested_at_us"],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "INTEGER PRIMARY KEY AUTOINCREMENT. Application order."
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "TEXT UNIQUE. Idempotency key: one nonce names one command; a repeat with the same payload returns the original row."
+    },
+    "command": {
+      "type": "string",
+      "enum": ["KILL_ENTRIES", "KILL_FLATTEN", "KILL_CLEAR"],
+      "description": "KILL_ENTRIES = no new risk; KILL_FLATTEN = KILL_ENTRIES + reduce-only exit of every campaign, latched; KILL_CLEAR = operator release (STRATEGY.md §8 RISK-06)."
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "TEXT NOT NULL. Operator note, stripped, never blank."
+    },
+    "requested_by": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "TEXT. The source argument = the allowlisted caller (ARCHITECTURE.md §4-3), e.g. arm_a:storage.kill.trip_manual."
+    },
+    "requested_at_us": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "INTEGER. UTC epoch microseconds when the row was written."
+    }
+  },
+  "x-sqlite": {
+    "path": "data/runtime_v3/control_inbox.sqlite3",
+    "table": "operator_command",
+    "definition": "operator_command(seq INTEGER PRIMARY KEY AUTOINCREMENT, nonce TEXT UNIQUE, command TEXT CHECK(command IN ('KILL_ENTRIES','KILL_FLATTEN','KILL_CLEAR')), reason TEXT NOT NULL, requested_by TEXT, requested_at_us INTEGER)",
+    "writer": "python/src/crypto_contracts/operator_inbox.py operator_command",
+    "readers": ["crypto-runtime control (read-only)"]
+  }
+}

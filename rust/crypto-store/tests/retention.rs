@@ -1,13 +1,14 @@
 //! Retention tests (PLAN I20-f C10-17: T112c idempotence, T113c crash convergence, hash-mismatch
-//! protection, single writer, StorageBudget preflight; I20-b C10-05 policy loader). Every test
-//! works inside its own temporary directory; no repository data is read or written.
+//! protection, single writer, StorageBudget preflight; C10-18 manifest-driven maintenance;
+//! ARCHITECTURE.md §3-2 rows x·y staging exports; I20-b C10-05 policy loader). Every test works
+//! inside its own temporary directory; no repository data is read or written.
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow::array::{
     ArrayRef, BinaryArray, BooleanArray, Decimal128Array, FixedSizeBinaryArray, Float64Array,
@@ -17,15 +18,18 @@ use arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 use crypto_domain::canonical::{TaggedHasher, encode_canonical, encode_hex};
+use crypto_store::retention::maintenance::{StallKind, StalledJob};
 use crypto_store::retention::{
     ArchiveJobEntry, ArchiveOutcome, ArchiveRequest, ByteSize, CopyExpectation,
     DEFAULT_SOURCE_REMOVAL_GRACE_MS, DecimalMilli, DefectKind, DurationMs, FreeSpaceProbe,
-    JobState, LOGICAL_ROWS_HASH_TAG, ORPHAN_STAGING_TTL_MS, Preflight, RetentionAction,
-    RetentionClass, RetentionError, SourceDisposition, SourceRemovalRule, SystemFreeSpaceProbe,
+    JobState, LOGICAL_ROWS_HASH_TAG, MaintenanceOutcome, ORPHAN_STAGING_TTL_MS, PendingJob,
+    PendingWork, Preflight, RetentionAction, RetentionClass, RetentionError, SourceDisposition,
+    SourceRemovalRule, SourceRole, StoragePolicy, SystemFreeSpaceProbe, UNMARKED_STAGING_TTL_MS,
     WRITER_LOCK_FILE, compute_job_id, compute_required_free_bytes, compute_seal,
-    evaluate_source_disposition, execute_archive_job, load_manifest, manifest_path,
-    parse_storage_policy, retention_log_path, validate_archive_copy, validate_retention_log,
-    validate_storage_policy,
+    evaluate_source_disposition, execute_archive_job, execute_archive_maintenance,
+    find_orphan_staging, is_same_partition, is_staging_export_path, load_manifest, manifest_path,
+    parse_storage_policy, plan_archive_maintenance, retention_log_path, validate_archive_copy,
+    validate_retention_log, validate_storage_policy,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -267,14 +271,7 @@ impl Workspace {
 
     /// Writes the two fixture sources of `name` (identical bytes on every call).
     fn write_sources(&self, name: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-        let a = self.root.join("src").join(name).join("a.arrows");
-        let b = self.root.join("src").join(name).join("b.arrows");
-        write_stream(
-            &a,
-            &[build_batch(&rows_a()[..2])?, build_batch(&rows_a()[2..])?],
-        )?;
-        write_stream(&b, &[build_batch(&rows_b())?])?;
-        Ok(vec![a, b])
+        write_sources_in(&self.root.join("src").join(name))
     }
 
     fn request(
@@ -288,6 +285,7 @@ impl Workspace {
             store: "source_availability".to_string(),
             partition: partition.to_string(),
             class,
+            source_role: SourceRole::Original,
             policy_id: "storage-policy-test#s".to_string(),
             schema_version: "test.rows.v1".to_string(),
             sources,
@@ -305,6 +303,25 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// Writes the two fixture sources `a.arrows` and `b.arrows` into `dir`.
+fn write_sources_in(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let a = dir.join("a.arrows");
+    let b = dir.join("b.arrows");
+    write_stream(
+        &a,
+        &[build_batch(&rows_a()[..2])?, build_batch(&rows_a()[2..])?],
+    )?;
+    write_stream(&b, &[build_batch(&rows_b())?])?;
+    Ok(vec![a, b])
+}
+
+/// Wall clock in ms, for rules that read file modification times.
+fn read_wall_clock_ms() -> Result<i64, Box<dyn Error>> {
+    Ok(i64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?)
 }
 
 type Snapshot = BTreeMap<String, (Option<Vec<u8>>, Option<SystemTime>)>;
@@ -1016,6 +1033,180 @@ fn a_published_source_cannot_be_archived_again_in_the_same_partition() -> TestRe
     Ok(())
 }
 
+#[test]
+fn partitions_compare_case_insensitively_and_a_trailing_dot_is_refused() -> TestResult {
+    let ws = Workspace::new()?;
+    let sources = ws.write_sources("p")?;
+    run(
+        &ws.request(
+            RetentionClass::Ephemeral,
+            "day=01",
+            vec![sources[0].clone()],
+        ),
+        T0,
+    )?;
+    let before = snapshot(&ws.root)?;
+    assert!(is_same_partition("Day=01", "day=01"));
+
+    // `Day=01` is the directory of `day=01` on Windows and default macOS volumes.
+    let result = run(
+        &ws.request(RetentionClass::Ephemeral, "Day=01", sources.clone()),
+        T0,
+    );
+    assert!(
+        matches!(&result, Err(RetentionError::PartitionOverlap { path, .. }) if *path == sources[0]),
+        "{result:?}"
+    );
+    // Windows strips a trailing dot: `day=01.` would also be `day=01`.
+    let result = run(
+        &ws.request(
+            RetentionClass::Ephemeral,
+            "day=01.",
+            vec![sources[1].clone()],
+        ),
+        T0,
+    );
+    assert!(
+        matches!(result, Err(RetentionError::InvalidRequest(_))),
+        "{result:?}"
+    );
+    assert_eq!(snapshot(&ws.root)?, before, "a refused job wrote");
+    Ok(())
+}
+
+// ---------------------------------------------------------------- staging exports (rows x·y)
+
+/// Staging-export request of store `x`: sources inside the archive root, class of the copy.
+fn staging_export_request(
+    ws: &Workspace,
+    class: RetentionClass,
+    sources: Vec<PathBuf>,
+) -> ArchiveRequest {
+    ArchiveRequest {
+        store: "x".to_string(),
+        source_role: SourceRole::StagingExport,
+        ..ws.request(class, "source=runtime/table=fills", sources)
+    }
+}
+
+#[test]
+fn staging_export_sources_are_unlinked_after_grace_whatever_the_class() -> TestResult {
+    let ws = Workspace::new()?;
+    let export_dir = ws
+        .archive_root()
+        .join("_legacy_staging")
+        .join("evidence")
+        .join("job-1");
+    let sources = write_sources_in(&export_dir)?;
+    let request = staging_export_request(&ws, RetentionClass::SorPermanent, sources.clone());
+
+    let outcome = run(&request, T0)?;
+    assert_eq!(outcome.state, JobState::Verified);
+    let expected_dst = ws
+        .archive_root()
+        .join("SOR_PERMANENT")
+        .join("x")
+        .join("source=runtime")
+        .join("table=fills")
+        .join("part-1.parquet");
+    assert_eq!(outcome.dst_path, expected_dst);
+    let outcome = run(&request, T1 - 1)?;
+    assert_eq!(
+        outcome.source_disposition,
+        SourceDisposition::GracePending { remaining_ms: 1 }
+    );
+    assert!(sources.iter().all(|p| p.exists()), "removed before grace");
+
+    // A role change for the same job is an operator decision, never a request.
+    let original = ArchiveRequest {
+        source_role: SourceRole::Original,
+        ..request.clone()
+    };
+    let result = run(&original, T1);
+    assert!(
+        matches!(result, Err(RetentionError::InvalidRequest(_))),
+        "{result:?}"
+    );
+
+    let outcome = run(&request, T1)?;
+    assert_eq!(outcome.state, JobState::SourceRemoved);
+    assert_eq!(outcome.source_disposition, SourceDisposition::Removed);
+    assert!(sources.iter().all(|p| !p.exists()), "staging export kept");
+    assert!(expected_dst.is_file(), "the SOR copy was touched");
+    let manifest = load_manifest(&ws.archive_root(), "x")?;
+    let job = manifest.jobs.first().ok_or("no job")?;
+    assert_eq!(
+        (job.class, job.source_role),
+        (RetentionClass::SorPermanent, SourceRole::StagingExport)
+    );
+    let lines = read_log_lines(&ws.archive_root())?;
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["action"], "source_removed");
+    assert_eq!(lines[1]["class"], "SOR_PERMANENT");
+    assert_eq!(lines[1]["source_role"], "staging_export");
+    Ok(())
+}
+
+#[test]
+fn staging_export_sources_must_lie_inside_the_archive_root_outside_its_layout() -> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    let outside = write_sources_in(&ws.root.join("src").join("p"))?;
+    let refused_dirs = [
+        root.join("_staging").join("job"),
+        root.join("_manifest").join("job"),
+        root.join("SOR_PERMANENT").join("x"),
+        root.join("sor_permanent").join("x"),
+    ];
+    let mut cases = vec![outside.clone()];
+    for dir in &refused_dirs {
+        cases.push(write_sources_in(dir)?);
+    }
+    fs::copy(&outside[0], root.join("a.arrows"))?;
+    cases.push(vec![root.join("a.arrows")]);
+    for sources in cases {
+        let request = staging_export_request(&ws, RetentionClass::SorPermanent, sources.clone());
+        let result = run(&request, T1);
+        assert!(
+            matches!(&result, Err(RetentionError::InvalidRequest(reason)) if reason.contains("staging export")),
+            "{sources:?}: {result:?}"
+        );
+        assert!(sources.iter().all(|p| p.exists()));
+    }
+    assert!(
+        !root.join(WRITER_LOCK_FILE).exists(),
+        "a refused request locked"
+    );
+    let climbing = root.join("_legacy_staging").join("..").join("a.arrows");
+    assert!(!is_staging_export_path(&root, &climbing));
+    assert!(is_staging_export_path(
+        &root,
+        &root.join("_legacy_staging").join("a.arrows")
+    ));
+
+    // A manifest edited to call an original a staging export is refused at load.
+    let request = ws.request(
+        RetentionClass::SorPermanent,
+        "month=2026-09",
+        outside.clone(),
+    );
+    run(&request, T0)?;
+    let path = manifest_path(&root, "source_availability");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    manifest["jobs"][0]["source_role"] = json!("staging_export");
+    fs::write(&path, encode_canonical(&manifest)?)?;
+    let result = run(&request, T0 + 10 * GRACE);
+    assert!(
+        matches!(&result, Err(RetentionError::ManifestInvalid { reason, .. }) if reason.contains("staging export")),
+        "{result:?}"
+    );
+    assert!(
+        outside.iter().all(|p| p.exists()),
+        "an original was removed"
+    );
+    Ok(())
+}
+
 // ---------------------------------------------------------------- single writer · budget
 
 #[test]
@@ -1141,6 +1332,9 @@ fn corrupted_copy_keeps_sources_records_failed_and_is_retried() -> TestResult {
         1,
         "source_removed logged"
     );
+    // The copy that failed verification left the published tree (only verified copies stay).
+    assert!(!outcome.dst_path.exists(), "failed copy kept");
+    assert!(list_part_files(&ws.archive_root())?.is_empty());
 
     // Next run re-creates the copy; its grace starts again.
     let outcome = run(&request, T1)?;
@@ -1154,6 +1348,132 @@ fn corrupted_copy_keeps_sources_records_failed_and_is_retried() -> TestResult {
     let outcome = run(&request, T1 + GRACE)?;
     assert_eq!(outcome.state, JobState::SourceRemoved);
     assert_eq!(validate_retention_log(&ws.archive_root())?.lines, 2);
+
+    // Interrupted unlink (source `b` already gone, `a` back in place) and then a corrupted copy:
+    // the originals no longer hold the sealed content, so the failed copy is the only trace of
+    // `b` and stays where it is.
+    ws.reset()?;
+    let sources = ws.write_sources("p")?;
+    let request = ws.request(RetentionClass::Ephemeral, "day=01", sources.clone());
+    run(&request, T0)?;
+    let outcome = run(&request, T1)?;
+    ws.write_sources("p")?;
+    fs::remove_file(&sources[1])?;
+    let mut bytes = fs::read(&outcome.dst_path)?;
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&outcome.dst_path, &bytes)?;
+    let result = run(&request, T1 + 1);
+    assert!(
+        matches!(result, Err(RetentionError::VerifyMismatch { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        fs::read(&outcome.dst_path)?,
+        bytes,
+        "the only copy of b was removed"
+    );
+    assert!(sources[0].exists(), "a source was unlinked");
+    let manifest = load_manifest(&ws.archive_root(), "source_availability")?;
+    assert_eq!(
+        manifest.jobs.first().ok_or("no job")?.state,
+        JobState::Failed
+    );
+    Ok(())
+}
+
+/// How a verified copy fails its re-verification before source removal.
+#[derive(Debug, Clone, Copy)]
+enum CopyFault {
+    /// Bytes as recorded, but the reader derives another logical hash (a reader regression,
+    /// simulated by a canonical manifest edit of the expected hash).
+    ReaderRegression,
+    /// The copy cannot be read (a directory in its place).
+    Unreadable,
+    /// One byte of the Parquet key-value metadata changed: readable, same rows and logical hash,
+    /// another sha256.
+    BytesChanged,
+    /// Only the first half of the copy: its sha256 is computed but differs and the Parquet reader
+    /// fails, so the re-hash decides — the bytes changed (not a transient read error).
+    Truncated,
+}
+
+#[test]
+fn a_reverified_copy_leaves_the_published_tree_only_when_its_bytes_changed() -> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    for fault in [
+        CopyFault::ReaderRegression,
+        CopyFault::Unreadable,
+        CopyFault::BytesChanged,
+        CopyFault::Truncated,
+    ] {
+        ws.reset()?;
+        let sources = ws.write_sources("p")?;
+        let request = ws.request(RetentionClass::Ephemeral, "day=01", sources.clone());
+        let copy = run(&request, T0)?;
+        let recorded = fs::read(&copy.dst_path)?;
+        match fault {
+            CopyFault::ReaderRegression => {
+                let path = manifest_path(&root, "source_availability");
+                let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                manifest["jobs"][0]["logical_hash"] = json!("0".repeat(64));
+                fs::write(&path, encode_canonical(&manifest)?)?;
+            }
+            CopyFault::Unreadable => {
+                fs::remove_file(&copy.dst_path)?;
+                fs::create_dir(&copy.dst_path)?;
+            }
+            CopyFault::BytesChanged => {
+                let needle: &[u8] = b"test.rows.v1";
+                let found: Vec<usize> = recorded
+                    .windows(needle.len())
+                    .enumerate()
+                    .filter(|(_, window)| *window == needle)
+                    .map(|(at, _)| at)
+                    .collect();
+                let [at] = found.as_slice() else {
+                    return Err(format!("schema_version found at {found:?}").into());
+                };
+                let mut bytes = recorded.clone();
+                bytes[at + needle.len() - 1] = b'2';
+                fs::write(&copy.dst_path, &bytes)?;
+            }
+            CopyFault::Truncated => fs::write(&copy.dst_path, &recorded[..recorded.len() / 2])?,
+        }
+
+        let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1)?;
+        assert!(
+            matches!(outcome.refused.as_slice(), [refused] if refused.reason.contains("failed verification")),
+            "{fault:?}: {outcome:?}"
+        );
+        match fault {
+            CopyFault::ReaderRegression => assert_eq!(
+                fs::read(&copy.dst_path)?,
+                recorded,
+                "a copy with the recorded bytes was removed"
+            ),
+            CopyFault::Unreadable => {
+                assert!(copy.dst_path.is_dir(), "an unreadable copy was removed")
+            }
+            CopyFault::BytesChanged | CopyFault::Truncated => assert!(
+                !copy.dst_path.exists(),
+                "{fault:?}: a copy whose bytes changed stayed in the published tree"
+            ),
+        }
+        assert!(
+            sources.iter().all(|p| p.exists()),
+            "{fault:?}: a source was unlinked"
+        );
+        let manifest = load_manifest(&root, "source_availability")?;
+        let job = manifest.jobs.first().ok_or("no job")?;
+        assert_eq!(job.state, JobState::Failed, "{fault:?}");
+        assert_eq!(
+            list_stalled(&outcome.stalled),
+            vec![(copy.job_id.clone(), StallKind::Failed)],
+            "{fault:?}"
+        );
+    }
     Ok(())
 }
 
@@ -1355,7 +1675,8 @@ fn an_interrupted_unlink_is_finished_but_a_changed_or_missing_source_is_refused(
 }
 
 #[test]
-fn orphan_staging_of_other_jobs_is_removed_only_after_ttl_and_only_with_marker() -> TestResult {
+fn abandoned_staging_is_removed_after_its_ttl_marked_by_marker_time_unmarked_by_quiet_time()
+-> TestResult {
     let ws = Workspace::new()?;
     let staging = ws.archive_root().join("_staging");
     let orphan = staging.join("0123456789abcdef0123456789abcdef");
@@ -1365,21 +1686,33 @@ fn orphan_staging_of_other_jobs_is_removed_only_after_ttl_and_only_with_marker()
         br#"{"created_at_ms":1790000000000,"job_id":"0123456789abcdef0123456789abcdef"}"#,
     )?;
     fs::write(orphan.join("part.parquet"), b"partial")?;
-    let python_input = staging.join("py-job-1");
-    fs::create_dir_all(&python_input)?;
-    fs::write(python_input.join("rows.arrows"), b"python staging input")?;
+    // No marker (a crash before the marker, or a writer outside the lock): its age is the newest
+    // modification time inside it, on the wall clock.
+    let unmarked = staging.join("fedcba9876543210fedcba9876543210");
+    fs::create_dir_all(unmarked.join("nested"))?;
+    fs::write(unmarked.join("nested").join("rows.arrows"), b"partial")?;
+    let written_at = read_wall_clock_ms()?;
     let loose_file = staging.join("loose.bin");
     fs::write(&loose_file, b"not a job directory")?;
 
     let sources = ws.write_sources("p")?;
     let request = ws.request(RetentionClass::Ephemeral, "day=02", sources);
     run(&request, T0 + ORPHAN_STAGING_TTL_MS - 1)?;
-    assert!(orphan.exists(), "orphan removed before its TTL");
+    assert!(orphan.exists(), "marked orphan removed before its TTL");
     run(&request, T0 + ORPHAN_STAGING_TTL_MS)?;
-    assert!(!orphan.exists(), "orphan kept after its TTL");
+    assert!(!orphan.exists(), "marked orphan kept after its TTL");
+    assert!(unmarked.exists(), "unmarked directory removed after 24h");
+
+    // Read-only boundary around the unmarked TTL (a minute of margin for the file clock).
+    let root = ws.archive_root();
+    let before = written_at + UNMARKED_STAGING_TTL_MS - 60_000;
+    let after = read_wall_clock_ms()? + UNMARKED_STAGING_TTL_MS + 60_000;
+    assert!(find_orphan_staging(&root, before)?.is_empty());
+    assert_eq!(find_orphan_staging(&root, after)?, vec![unmarked.clone()]);
+    run(&request, after)?;
     assert!(
-        python_input.join("rows.arrows").exists(),
-        "unmarked staging input was touched"
+        !unmarked.exists(),
+        "unmarked directory kept after its quiet TTL"
     );
     assert!(
         loose_file.exists(),
@@ -1425,6 +1758,269 @@ fn a_corrupt_staging_marker_fails_the_run_and_a_manifest_temp_leftover_is_cleane
     assert!(!manifest_temp.exists(), "manifest temp leftover kept");
     assert_no_partial_state(&ws.archive_root())?;
     assert_eq!(list_part_files(&ws.archive_root())?.len(), 2);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- manifest-driven maintenance
+
+const STORES: [&str; 1] = ["source_availability"];
+
+fn allow_all(_job: &PendingJob) -> Result<(), String> {
+    Ok(())
+}
+
+/// (job id, kind) of reported stalled jobs, in report order.
+fn list_stalled(stalled: &[StalledJob]) -> Vec<(String, StallKind)> {
+    stalled
+        .iter()
+        .map(|job| (job.entry.job_id.clone(), job.kind))
+        .collect()
+}
+
+#[test]
+fn maintenance_unlinks_due_sources_from_the_manifest_and_a_quiet_run_writes_nothing() -> TestResult
+{
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+
+    // Nothing pending on a missing archive root: no lock, the root is not even created.
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1)?;
+    assert_eq!(outcome, MaintenanceOutcome::default());
+    assert!(!root.exists());
+
+    let sources = ws.write_sources("p")?;
+    run(
+        &ws.request(RetentionClass::Ephemeral, "day=01", sources.clone()),
+        T0,
+    )?;
+    let before = snapshot(&ws.root)?;
+    assert!(!plan_archive_maintenance(&root, &STORES, GRACE, T1 - 1)?.has_work());
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1 - 1)?;
+    assert_eq!(outcome, MaintenanceOutcome::default());
+    assert_eq!(snapshot(&ws.root)?, before, "a quiet run changed bytes");
+
+    let plan = plan_archive_maintenance(&root, &STORES, GRACE, T1)?;
+    assert_eq!(
+        plan.pending.iter().map(|job| job.work).collect::<Vec<_>>(),
+        vec![PendingWork::SourceRemoval]
+    );
+    assert_eq!(snapshot(&ws.root)?, before, "planning wrote");
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1)?;
+    assert_eq!(outcome.applied.len(), 1);
+    assert_eq!(
+        outcome.applied[0].recorded,
+        vec![RetentionAction::SourceRemoved]
+    );
+    assert!(outcome.refused.is_empty());
+    assert!(sources.iter().all(|p| !p.exists()), "due sources kept");
+    let manifest = load_manifest(&root, "source_availability")?;
+    assert_eq!(
+        manifest.jobs.first().ok_or("no job")?.state,
+        JobState::SourceRemoved
+    );
+    assert_eq!(validate_retention_log(&root)?.lines, 2);
+
+    let after = snapshot(&ws.root)?;
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1 + GRACE)?;
+    assert_eq!(outcome, MaintenanceOutcome::default());
+    assert_eq!(snapshot(&ws.root)?, after, "a repeated run changed bytes");
+    Ok(())
+}
+
+#[test]
+fn maintenance_keeps_refused_jobs_repairs_a_missing_log_line_and_removes_orphans() -> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    let kept = ws.write_sources("kept")?;
+    let removed = ws.write_sources("removed")?;
+    let kept_id = run(
+        &ws.request(RetentionClass::RawRolling, "day=01", kept.clone()),
+        T0,
+    )?
+    .job_id;
+    run(
+        &ws.request(RetentionClass::RawRolling, "day=02", removed.clone()),
+        T0,
+    )?;
+    let orphan = root
+        .join("_staging")
+        .join("0123456789abcdef0123456789abcdef");
+    fs::create_dir_all(&orphan)?;
+    fs::write(
+        orphan.join(".archive_job.json"),
+        format!("{{\"created_at_ms\":{T0},\"job_id\":\"0123456789abcdef0123456789abcdef\"}}"),
+    )?;
+
+    let refuse_kept = |job: &PendingJob| {
+        if job.entry.job_id == kept_id {
+            Err("test refusal".to_string())
+        } else {
+            Ok(())
+        }
+    };
+    let outcome = execute_archive_maintenance(&root, &STORES, &refuse_kept, GRACE, T1)?;
+    assert_eq!(outcome.refused.len(), 1);
+    assert_eq!(outcome.refused[0].reason, "test refusal");
+    assert_eq!(outcome.applied.len(), 1);
+    assert_eq!(outcome.removed_staging, vec![orphan.clone()]);
+    assert!(
+        kept.iter().all(|p| p.exists()),
+        "a refused job lost sources"
+    );
+    assert!(removed.iter().all(|p| !p.exists()));
+
+    // The writer lock is honoured once there is work.
+    {
+        let held = OpenOptions::new()
+            .write(true)
+            .open(root.join(WRITER_LOCK_FILE))?;
+        held.try_lock()?;
+        let result = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1);
+        assert!(
+            matches!(result, Err(RetentionError::WriterBusy { .. })),
+            "{result:?}"
+        );
+    }
+
+    // Drop the last line (a crash between the manifest update and the append): the next run
+    // appends it again from the manifest, without touching any source.
+    let log = retention_log_path(&root);
+    let text = fs::read_to_string(&log)?;
+    let body = text.strip_suffix('\n').ok_or("no trailing newline")?;
+    let cut = body.rfind('\n').map_or(0, |index| index + 1);
+    fs::write(&log, &text[..cut])?;
+    let plan = plan_archive_maintenance(&root, &STORES, GRACE, T1)?;
+    let works: Vec<PendingWork> = plan.pending.iter().map(|job| job.work).collect();
+    assert_eq!(
+        works,
+        vec![PendingWork::SourceRemoval, PendingWork::LogRecord]
+    );
+    let outcome = execute_archive_maintenance(&root, &STORES, &refuse_kept, GRACE, T1 + 1)?;
+    assert_eq!(outcome.applied.len(), 1);
+    assert_eq!(outcome.applied[0].job.work, PendingWork::LogRecord);
+    assert_eq!(
+        outcome.applied[0].recorded,
+        vec![RetentionAction::SourceRemoved]
+    );
+    assert_eq!(fs::read_to_string(&log)?.lines().count(), 3);
+    assert!(kept.iter().all(|p| p.exists()));
+    Ok(())
+}
+
+#[test]
+fn a_job_that_failed_reverification_is_reported_stalled_on_every_run_until_sealed_again()
+-> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    let request = ws.request(RetentionClass::Ephemeral, "day=01", ws.write_sources("p")?);
+    let copy = run(&request, T0)?;
+    let mut bytes = fs::read(&copy.dst_path)?;
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&copy.dst_path, &bytes)?;
+    let failed = vec![(copy.job_id.clone(), StallKind::Failed)];
+
+    // The run whose re-verification fails refuses the job and already reports it stalled.
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1)?;
+    assert_eq!(outcome.refused.len(), 1);
+    assert_eq!(list_stalled(&outcome.stalled), failed);
+
+    // Every later plan and run reports it again; nothing is pending, so nothing is written.
+    let before = snapshot(&ws.root)?;
+    for now in [T1 + 1, T1 + 10 * GRACE] {
+        let plan = plan_archive_maintenance(&root, &STORES, GRACE, now)?;
+        assert!(!plan.has_work(), "{plan:?}");
+        assert_eq!(list_stalled(&plan.stalled), failed);
+        let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, now)?;
+        assert_eq!(
+            outcome,
+            MaintenanceOutcome {
+                stalled: plan.stalled,
+                ..MaintenanceOutcome::default()
+            }
+        );
+    }
+    assert_eq!(snapshot(&ws.root)?, before, "reporting a stalled job wrote");
+
+    // A new seal of the same sources retries the job and ends the report.
+    assert_eq!(run(&request, T1 + 10 * GRACE)?.state, JobState::Verified);
+    let plan = plan_archive_maintenance(&root, &STORES, GRACE, T1 + 10 * GRACE)?;
+    assert!(plan.stalled.is_empty(), "{plan:?}");
+    Ok(())
+}
+
+#[test]
+fn a_staged_job_is_stalled_exactly_when_its_staging_marker_is_an_orphan() -> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    let request = ws.request(RetentionClass::Ephemeral, "day=01", ws.write_sources("p")?);
+    let seal = compute_seal(&request.sources)?;
+    let job_id = compute_job_id(&request.store, &request.partition, &seal.input_gen)?;
+
+    // A plain file at `_staging/<job_id>` stops the run right after the `staged` reservation.
+    let staging = root.join("_staging").join(&job_id);
+    fs::create_dir_all(root.join("_staging"))?;
+    fs::write(&staging, b"obstacle")?;
+    assert!(run(&request, T0).is_err());
+    let manifest = load_manifest(&root, "source_availability")?;
+    assert_eq!(
+        manifest
+            .jobs
+            .first()
+            .map(|job| (job.state, job.staged_at_ms)),
+        Some((JobState::Staged, T0))
+    );
+    // The staging directory as a run that stopped after writing its marker leaves it.
+    fs::remove_file(&staging)?;
+    fs::create_dir_all(&staging)?;
+    fs::write(
+        staging.join(".archive_job.json"),
+        format!("{{\"created_at_ms\":{T0},\"job_id\":\"{job_id}\"}}"),
+    )?;
+
+    let plan = plan_archive_maintenance(&root, &STORES, GRACE, T0 + ORPHAN_STAGING_TTL_MS - 1)?;
+    assert!(
+        plan.stalled.is_empty() && plan.orphan_staging.is_empty(),
+        "{plan:?}"
+    );
+    let now = T0 + ORPHAN_STAGING_TTL_MS;
+    let staged = vec![(job_id.clone(), StallKind::Staged)];
+    let plan = plan_archive_maintenance(&root, &STORES, GRACE, now)?;
+    assert_eq!(list_stalled(&plan.stalled), staged);
+    assert_eq!(plan.orphan_staging, vec![staging.clone()]);
+
+    // The run removes the orphan directory and still reports the job: only a new seal ends it.
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, now)?;
+    assert_eq!(outcome.removed_staging, vec![staging.clone()]);
+    assert_eq!(list_stalled(&outcome.stalled), staged);
+    assert!(!staging.exists());
+    Ok(())
+}
+
+#[test]
+fn a_build_artifact_row_without_reader_is_exempt_from_the_consumer_rule() -> TestResult {
+    let text = VALID_POLICY.replacen("readers = [\"replay\"]", "readers = [\"\u{2014}\"]", 1);
+    let policy = parse_storage_policy(&text)?;
+    let codes = |policy: &StoragePolicy| -> Vec<(String, &'static str)> {
+        validate_storage_policy(policy)
+            .iter()
+            .map(|d| (d.subject.clone(), d.kind.code()))
+            .collect()
+    };
+    assert_eq!(codes(&policy), vec![("store i".to_string(), "no_consumer")]);
+
+    let exempt = parse_storage_policy(&text.replacen(
+        "class = \"RAW_ROLLING\"",
+        "class = \"BUILD_ARTIFACT\"",
+        1,
+    ))?;
+    assert!(codes(&exempt).is_empty());
+    let row = exempt
+        .stores
+        .iter()
+        .find(|store| store.id == "i")
+        .ok_or("no row i")?;
+    assert!(row.is_consumer_exempt() && row.has_no_readers());
     Ok(())
 }
 
@@ -1627,6 +2223,10 @@ max_consecutive_delta = "20GB"
 min_free = "10GB"
 write_multiplier = "1.5"
 
+[census]
+free_space_interval = "30s"
+zone_bytes_interval = "5m"
+
 [[zone]]
 id = "Z1"
 name = "lake"
@@ -1733,7 +2333,16 @@ fn policy_loader_parses_units_ttl_forms_and_a_clean_contract() -> TestResult {
     let policy = parse_storage_policy(VALID_POLICY)?;
     assert_eq!(policy.budget_total, ByteSize(76 * (1 << 30) + (1 << 29)));
     assert_eq!(policy.preflight.write_multiplier, DecimalMilli(1500));
+    assert_eq!(policy.census.free_space_interval, DurationMs(30_000));
+    assert_eq!(policy.census.zone_bytes_interval, DurationMs(300_000));
     assert_eq!(policy.stores.len(), 5);
+    assert!(
+        policy
+            .stores
+            .iter()
+            .all(|store| store.source_role == SourceRole::Original),
+        "source_role defaults to original"
+    );
     let defects = validate_storage_policy(&policy);
     assert!(defects.is_empty(), "{defects:?}");
 

@@ -7530,68 +7530,21 @@ def direction_panel(symbol: str = "BTCUSDT") -> dict:
     }
 
 
-# ── 방향 데이터 영구 기록 (2026-08-02 대표님: "데이터만 남겨줘 실시간으로 — 나중에 GPU 업글
+# ── 방향 데이터 보존본 (2026-08-02 대표님: "데이터만 남겨줘 실시간으로 — 나중에 GPU 업글
 # 후 이 데이터로 전략 수립·시나리오·진입 배선") ──────────────────────────────────────────
-# append-only sqlite 시계열. raw(숫자 원값)가 후속 학습·백테스트 조인축이고, 표시 문자열은
-# 사람 검수용 사본이다. 기록 주체 = desk thread 또는 control job이며 둘 다 desk_jobs receipt를
-# 먼저 claim한다. 생산 로직 = crypto_desk._direction_recorder_loop(once=True) 단일 본체.
+# append-only sqlite 시계열(raw 숫자 원값 = 후속 학습·백테스트 조인축, 표시 문자열 = 사람 검수용
+# 사본). 대표님 2026-09-24 승인 "데스크 부속 수집기 제거"로 기록 주체가 없다 — 데스크는 그때까지
+# 쌓인 행을 mode=ro 로 읽기만 한다.
 _DIRECTION_FEED_DB = PROJECT_ROOT / "data" / "direction_feed" / "direction_feed.sqlite3"
 
 
-def record_direction_feed(symbol: str, panel: dict) -> int:
-    """패널 1회 수집분을 시계열 원장에 append — 반환 = 이번에 쓴 행 수."""
-    _DIRECTION_FEED_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(_DIRECTION_FEED_DB), timeout=5.0)
-    try:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS direction_axes (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                observed_at REAL NOT NULL,
-                symbol TEXT NOT NULL,
-                axis TEXT NOT NULL,
-                raw REAL,
-                value_text TEXT NOT NULL,
-                lean TEXT NOT NULL,
-                read TEXT NOT NULL
-            )"""
-        )
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_direction_axes_sym_t "
-            "ON direction_axes(symbol, axis, observed_at)"
-        )
-        existing = {row[1] for row in conn.execute("PRAGMA table_info(direction_axes)")}
-        additions = {
-            "received_at": "REAL", "event_time": "REAL", "window_start": "REAL",
-            "window_end": "REAL", "axis_id": "TEXT", "schema_version": "INTEGER",
-            "source": "TEXT", "endpoint": "TEXT", "status": "TEXT",
-            "quality": "TEXT", "role": "TEXT",
-        }
-        for column, sql_type in additions.items():
-            if column not in existing:
-                conn.execute(f"ALTER TABLE direction_axes ADD COLUMN {column} {sql_type}")
-        now = time.time()
-        rows = [
-            (now, symbol, a["label"], a.get("raw"), a["value"], a["lean"], a["read"],
-             a.get("received_at"), a.get("event_time"), a.get("window_start"),
-             a.get("window_end"), a.get("axis_id"), a.get("schema_version"),
-             a.get("source"), a.get("endpoint"), a.get("status"), a.get("quality"),
-             a.get("role"))
-            for a in (panel.get("axes") or [])
-        ]
-        conn.executemany(
-            "INSERT INTO direction_axes (observed_at, symbol, axis, raw, value_text, lean, read, "
-            "received_at, event_time, window_start, window_end, axis_id, schema_version, source, "
-            "endpoint, status, quality, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
-        )
-        conn.commit()
-        return len(rows)
-    finally:
-        conn.close()
-
-
 def direction_feed_stats() -> dict:
-    """기록 현황(관찰탭 표시용) — 총 행수·최근 기록 시각."""
+    """방향 기록 보존본 현황(관찰탭 표시용) — 총 행수·마지막 기록 시각.
+
+    기록기가 없으므로 ``available`` 은 언제나 False 다. 화면은 이 값으로 '영구 기록 중' 문구를
+    고르고 아니면 ``reason`` 을 적는다 — 멈춘 기록이 진행 중으로 보이지 않게 reason 에 보존
+    행수와 마지막 기록 시각(KST)을 싣는다.
+    """
     freshness = desk_lane_freshness("direction-recorder")
     if not _DIRECTION_FEED_DB.exists():
         return {
@@ -7606,7 +7559,6 @@ def direction_feed_stats() -> dict:
         total, last = conn.execute(
             "SELECT COUNT(*), MAX(observed_at) FROM direction_axes"
         ).fetchone()
-        return {"available": True, "rows": int(total), "last_at": last, **freshness}
     except sqlite3.OperationalError as exc:
         return {
             "available": False,
@@ -7617,6 +7569,19 @@ def direction_feed_stats() -> dict:
         }
     finally:
         conn.close()
+    last_kst = "없음"
+    if isinstance(last, (int, float)) and math.isfinite(last):
+        try:
+            last_kst = _kst_iso(datetime.fromtimestamp(float(last), timezone.utc))
+        except (OverflowError, OSError, ValueError):
+            last_kst = f"판독 불가({last!r})"
+    return {
+        "available": False,
+        "rows": int(total),
+        "last_at": last,
+        "reason": f"방향 기록 중단(데스크 수집기 제거) — 보존 {int(total):,}행 · 마지막 기록 {last_kst}",
+        **freshness,
+    }
 
 
 # ── 자연어 초안 → 백테스트 번들 생성기 (2026-08-04 R④ — 초안 큐의 "생성기 연결 대기" 해소) ──
@@ -9415,12 +9380,15 @@ def _context_today(reader, moment: datetime) -> dict:
 
 
 def _context_rollup_rows(kst_day: str | None) -> list[dict]:
-    """오늘의 전략별 롤업 셀 — 원장 재스캔 대신 사전집계 테이블을 읽는다(L3 소비자)."""
+    """오늘의 전략별 롤업 셀 — 원장 재스캔 대신 사전집계 테이블을 읽는다(L3 소비자).
+
+    읽기만 한다. 갱신(``daily_rollup.refresh_rollups``)은 data/auto_trade_runtime 에 쓰므로
+    데스크 경로에서 부르지 않는다(대표님 2026-09-24 승인 "데스크 부속 수집기 제거").
+    """
     try:
         import daily_rollup
     except ImportError:  # 패키지 경로로 로드된 경우
         from scripts.ops import daily_rollup  # type: ignore[no-redef]
-    _cached("rollup_refresh", 60.0, daily_rollup.refresh_rollups)
     rows = daily_rollup.daily_strategy_rows(kst_day=kst_day) if kst_day else []
     return [
         {

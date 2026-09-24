@@ -14,7 +14,7 @@
 //!   `<CLASS>/<store>/<partition>/part-<gen>.parquet`): bytes under `<prefix>/<CLASS>/<row id>/`
 //!   are that origin row's share (the plan adds it to the origin row's zone, ARCHITECTURE.md §3-2
 //!   row s "원 구역에 합산"), the archive writer lock is the archive row's own, every other entry
-//!   under the prefix is legacy (no row's bytes);
+//!   under the prefix that holds bytes outside the other rows' locations is legacy;
 //! - unattributed = bytes under [`DATA_ROOT`] outside every row location, plus archive legacy.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -313,17 +313,24 @@ fn compute_archive_usage(
                     scan.attributed.add(tree);
                 } else {
                     let tree = compute_child_bytes(repo_root, &origin, prefixes)?;
-                    scan.archive.legacy.push((origin.relative, tree.bytes));
-                    scan.legacy_links.extend(tree.links);
+                    push_legacy(&mut scan, origin.relative, tree);
                 }
             }
         } else {
             let tree = compute_child_bytes(repo_root, &child, prefixes)?;
-            scan.archive.legacy.push((child.relative, tree.bytes));
-            scan.legacy_links.extend(tree.links);
+            push_legacy(&mut scan, child.relative, tree);
         }
     }
     Ok(scan)
+}
+
+/// Legacy entry with bytes (a directory that only holds other rows' locations, such as the
+/// staging-export parent of rows x·y, has none and is not listed); its links always are.
+fn push_legacy(scan: &mut ArchiveScan, relative: String, tree: TreeBytes) {
+    if tree.bytes > 0 {
+        scan.archive.legacy.push((relative, tree.bytes));
+    }
+    scan.legacy_links.extend(tree.links);
 }
 
 /// Children of [`DATA_ROOT`] outside every owned prefix, one entry per child with bytes.

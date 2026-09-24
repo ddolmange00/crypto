@@ -15,13 +15,15 @@
 //! 5. [`validate_archive_copy`] — re-read the copy: rows, logical hash (values and schema) and file
 //!    sha256 equal to the seal and to the hash taken while writing.
 //! 6. `execute_source_removal` — unlink the requested sources only, after the 3-way match, the
-//!    reader grace and a class that allows it ([`SourceRemovalRule`]).
+//!    reader grace and a rule that allows it ([`SourceRemovalRule`] of the class, or
+//!    [`SourceRole::StagingExport`]).
 //!
-//! Deletion is confined to `archive_root` (own staging directories, the manifest temp file) plus
-//! the request's own source files in step 6.
+//! Deletion is confined to `archive_root` (own and orphan staging directories, the manifest temp
+//! file, a copy that failed verification, staging exports) plus the request's own source files in
+//! step 6.
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
@@ -42,11 +44,13 @@ use super::durable::{
     sync_parent_dir, write_file_atomic,
 };
 use super::error::RetentionError;
-use super::manifest::{ArchiveJobEntry, ArchiveManifest, JobState, SourceRecord};
-use super::policy::{Preflight, RetentionClass, SourceRemovalRule};
+use super::manifest::{ArchiveJobEntry, ArchiveManifest, JobState, MANIFEST_DIR, SourceRecord};
+use super::policy::{Preflight, RetentionClass, SourceRemovalRule, SourceRole};
 use super::rows::LogicalHasher;
 
-/// Archive-tier ZSTD level (ARCHITECTURE.md §3-6 ③). // unverified initial
+/// Archive-tier ZSTD level (ARCHITECTURE.md §3-6 ③).
+/// Source: https://github.com/facebook/zstd/blob/dev/README.md — decompression speed holds at every
+/// level; a copy is written once, read many times (pyarrow 25, 10M rows: 3 → 9 = −0.13% size).
 pub const ARCHIVE_ZSTD_LEVEL: i32 = 9;
 pub const JOB_ID_TAG: &str = "crypto.v3.archive.job.v1";
 pub const INPUT_GEN_TAG: &str = "crypto.v3.archive.input_gen.v1";
@@ -62,9 +66,15 @@ pub struct ArchiveRequest {
     pub archive_root: PathBuf,
     /// Store name, `[A-Za-z0-9_-]+` (`source_availability`, `tape` …).
     pub store: String,
-    /// Relative `/`-separated partition, segments `[A-Za-z0-9_=.-]+` (`year=2026/month=09`).
+    /// Relative `/`-separated partition, segments `[A-Za-z0-9_=.-]+` not ending in `.`
+    /// (`year=2026/month=09`). Partitions are compared ASCII case-insensitively
+    /// ([`is_same_partition`]).
     pub partition: String,
+    /// Class of the archive copy (its `<CLASS>` directory); decides when an original is unlinked.
     pub class: RetentionClass,
+    /// [`SourceRole::StagingExport`] = the sources are re-exportable copies inside the archive
+    /// root: unlinked after the 3-way match and the grace whatever the class.
+    pub source_role: SourceRole,
     /// Policy row identifier recorded in manifest, Parquet metadata and `RetentionApplied`.
     pub policy_id: String,
     pub schema_version: String,
@@ -124,8 +134,9 @@ impl VerifyReport {
 }
 
 /// Structural checks of a request: names cannot escape the archive root, sources are absolute
-/// UTF-8 paths without duplicates (order is kept as given), the class is archivable, the reader
-/// grace is positive.
+/// UTF-8 paths without duplicates (order is kept as given), staging-export sources lie inside the
+/// archive root outside its layout ([`is_staging_export_path`]), the class is archivable, the
+/// reader grace is positive.
 pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), RetentionError> {
     let invalid = |reason: String| Err(RetentionError::InvalidRequest(reason));
     if !request.archive_root.is_absolute() {
@@ -177,20 +188,62 @@ pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), Retentio
         {
             return invalid(format!("source {text} is listed twice"));
         }
+        if request.source_role == SourceRole::StagingExport
+            && !is_staging_export_path(&request.archive_root, source)
+        {
+            return invalid(format!(
+                "staging export {text} is not inside archive root {} outside its layout",
+                request.archive_root.display()
+            ));
+        }
     }
     Ok(())
 }
 
-fn is_name(text: &str, allow_partition_chars: bool) -> bool {
+/// A store name or partition segment: `[A-Za-z0-9_-]` (plus `=` and `.` in partitions), never `.`
+/// or `..`, never ending in `.` (Windows strips a trailing dot: `day=01.` is `day=01`).
+pub(crate) fn is_name(text: &str, allow_partition_chars: bool) -> bool {
     !text.is_empty()
         && text != "."
         && text != ".."
+        && !text.ends_with('.')
         && text.chars().all(|c| {
             c.is_ascii_alphanumeric()
                 || c == '_'
                 || c == '-'
                 || (allow_partition_chars && (c == '=' || c == '.'))
         })
+}
+
+/// Partitions compare ASCII case-insensitively: Windows (and default macOS) volumes resolve
+/// `Day=01` and `day=01` to one directory, and the decision must not depend on the host.
+pub fn is_same_partition(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
+
+/// A staging export (ARCHITECTURE.md §3-2 rows x·y) lies strictly inside `archive_root`, at least
+/// one directory deep, and outside the archive's own layout: not under `_staging/`, `_manifest/`
+/// or a `<CLASS>/` directory (names compared ASCII case-insensitively), no `..`. Only such files
+/// are unlinked whatever the class. Lexical check: links are not resolved.
+pub fn is_staging_export_path(archive_root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(archive_root) else {
+        return false;
+    };
+    let mut components = relative.components();
+    let Some(Component::Normal(first)) = components.next() else {
+        return false;
+    };
+    let first = first.to_string_lossy();
+    let reserved = [STAGING_DIR, MANIFEST_DIR]
+        .into_iter()
+        .chain(RetentionClass::ALL.iter().map(|class| class.as_str()))
+        .any(|name| first.eq_ignore_ascii_case(name));
+    let rest: Vec<Component<'_>> = components.collect();
+    !reserved
+        && !rest.is_empty()
+        && rest
+            .iter()
+            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 pub(crate) fn path_text(path: &Path) -> Result<String, RetentionError> {
@@ -361,6 +414,7 @@ pub fn build_job_entry(
         state: JobState::Staged,
         partition: request.partition.clone(),
         class: request.class,
+        source_role: request.source_role,
         policy_id: request.policy_id.clone(),
         schema_version: request.schema_version.clone(),
         sources: seal.sources.clone(),
@@ -385,7 +439,9 @@ fn validate_no_partition_overlap(
     sources: &[SourceRecord],
 ) -> Result<(), RetentionError> {
     let published = manifest.jobs.iter().filter(|job| {
-        job.job_id != job_id && job.partition == request.partition && job.state.is_published()
+        job.job_id != job_id
+            && is_same_partition(&job.partition, &request.partition)
+            && job.state.is_published()
     });
     for job in published {
         let overlap = sources.iter().find(|source| {
@@ -404,8 +460,9 @@ fn validate_no_partition_overlap(
     Ok(())
 }
 
-/// A located job must describe the same sources and class as the request: removal only ever
-/// touches the request's files, and a class change is an operator decision.
+/// A located job must describe the same sources, class, source role and partition as the
+/// request: removal only ever touches the request's files, and a class or role change is an
+/// operator decision.
 pub(crate) fn validate_same_job(
     entry: &ArchiveJobEntry,
     request: &ArchiveRequest,
@@ -417,11 +474,16 @@ pub(crate) fn validate_same_job(
             .iter()
             .zip(sources)
             .all(|(a, b)| a.path == b.path);
-    if !same_paths || entry.class != request.class || entry.partition != request.partition {
+    if !same_paths
+        || entry.class != request.class
+        || entry.source_role != request.source_role
+        || !is_same_partition(&entry.partition, &request.partition)
+    {
         return Err(RetentionError::InvalidRequest(format!(
-            "job {} was recorded for other sources/class/partition ({} {})",
+            "job {} was recorded for other sources/class/role/partition ({} {} {})",
             entry.job_id,
             entry.class.as_str(),
+            entry.source_role.as_str(),
             entry.partition
         )));
     }
