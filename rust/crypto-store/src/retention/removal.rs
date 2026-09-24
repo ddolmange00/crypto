@@ -98,11 +98,13 @@ pub fn evaluate_source_disposition(
 }
 
 /// Step 6: unlinks the job's recorded sources. Allowed only when the removal is due (or the
-/// job is already `source_removed` and files remain after an interrupted removal). The copy is
-/// re-verified first; every remaining source must still hash to its sealed sha256 before any
-/// file is unlinked.
+/// job is already `source_removed` and files remain after an interrupted removal). The entry's
+/// paths are checked against the layout of `store` again before any file is read
+/// ([`ArchiveJobEntry::validate_layout`]), the copy is re-verified, and every remaining source
+/// must still hash to its sealed sha256 before any file is unlinked.
 pub(crate) fn execute_source_removal(
     archive_root: &Path,
+    store: &str,
     entry: &ArchiveJobEntry,
     grace_ms: i64,
     now_ms: i64,
@@ -117,6 +119,7 @@ pub(crate) fn execute_source_removal(
             entry.job_id
         )));
     }
+    entry.validate_layout(archive_root, store)?;
     let (Some(dst_sha256), Ok(row_count)) = (&entry.dst_sha256, u64::try_from(entry.row_count))
     else {
         return Err(RetentionError::InvalidRequest(format!(
@@ -190,7 +193,7 @@ pub fn find_orphan_staging(
         let is_due = match read_marker_created_at_ms(&dir)? {
             Some(created_at_ms) => is_marked_staging_expired(created_at_ms, now_ms),
             None => match compute_newest_modified_ms(&dir)? {
-                Some(modified_ms) => modified_ms.saturating_add(UNMARKED_STAGING_TTL_MS) <= now_ms,
+                Some(modified_ms) => is_unmarked_staging_expired(modified_ms, now_ms),
                 None => continue,
             },
         };
@@ -207,6 +210,13 @@ pub fn find_orphan_staging(
 /// its staging directory is an orphan and when a `staged` job is stalled.
 pub(crate) fn is_marked_staging_expired(created_at_ms: i64, now_ms: i64) -> bool {
     created_at_ms.saturating_add(ORPHAN_STAGING_TTL_MS) <= now_ms
+}
+
+/// Staging without this writer's marker whose newest modification is `modified_ms` is abandoned at
+/// `now_ms`: nothing changed for [`UNMARKED_STAGING_TTL_MS`]. Also the rule of the lake staging area
+/// (`crate::lake::staging_gc`).
+pub(crate) fn is_unmarked_staging_expired(modified_ms: i64, now_ms: i64) -> bool {
+    modified_ms.saturating_add(UNMARKED_STAGING_TTL_MS) <= now_ms
 }
 
 /// Removes the directories [`find_orphan_staging`] lists (caller holds the writer lock) and
@@ -242,7 +252,7 @@ fn read_marker_created_at_ms(dir: &Path) -> Result<Option<i64>, RetentionError> 
 
 /// Newest modification time (ms since the epoch) of `dir` and everything below it, links not
 /// followed; `None` = the directory vanished. Entries that vanish during the walk are skipped.
-fn compute_newest_modified_ms(dir: &Path) -> Result<Option<i64>, RetentionError> {
+pub(crate) fn compute_newest_modified_ms(dir: &Path) -> Result<Option<i64>, RetentionError> {
     let Some(metadata) = read_metadata_if_present(dir)? else {
         return Ok(None);
     };
@@ -268,7 +278,8 @@ fn compute_newest_modified_ms(dir: &Path) -> Result<Option<i64>, RetentionError>
     Ok(Some(newest))
 }
 
-fn read_metadata_if_present(path: &Path) -> Result<Option<Metadata>, RetentionError> {
+/// Metadata of `path` itself (a link is not followed); `None` = it vanished.
+pub(crate) fn read_metadata_if_present(path: &Path) -> Result<Option<Metadata>, RetentionError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -277,7 +288,7 @@ fn read_metadata_if_present(path: &Path) -> Result<Option<Metadata>, RetentionEr
 }
 
 /// Modification time in ms since the epoch; a time before the epoch reads as 0 (oldest).
-fn read_modified_ms(metadata: &Metadata, path: &Path) -> Result<i64, RetentionError> {
+pub(crate) fn read_modified_ms(metadata: &Metadata, path: &Path) -> Result<i64, RetentionError> {
     let modified = metadata.modified().map_err(RetentionError::io(path))?;
     Ok(modified.duration_since(UNIX_EPOCH).map_or(0, |elapsed| {
         i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)

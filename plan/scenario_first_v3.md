@@ -84,7 +84,7 @@
 |---|---|
 | 들어가는 조건 | 10% `완료`. 예외: I22의 domain·수치·시간 부분은 0% 뒤 착수 가능, 과거 로더는 C20-02 뒤 |
 | 포함 ID · check | I21(C20-01~06) · I22(C20-07~12) · I20-e(C20-13) · 공통 C20-14. n = 14 |
-| 수용 명령 → 기대 출력 | `crypto-runtime lake verify --manifest data/lake/binance_um/_manifest.json` → `integrity=PASS` · 같은 명령 2회 → `seal content_hash=` 값 동일 · `cargo test -p crypto-domain -p crypto-data -p crypto-store` → ✓ok · Python ↔ Rust 수치·시간·정준 해시 교차 golden → 바이트 차이 0 · `crypto-runtime archive verify --store arm_a` → `rows_equal=true` |
+| 수용 명령 → 기대 출력 | `crypto-runtime lake verify --manifest data/lake/_manifests/binance_um.json` → `integrity=PASS`(매니페스트 위치 = ARCH §3-2 f행 `data/lake/_manifests/<venue>.json`, 형식 = `rust/crypto-domain/schemas/lake/manifest.v1.json`) · 같은 명령 2회 → `seal content_hash=` 값 동일 · `cargo test -p crypto-domain -p crypto-data -p crypto-store` → ✓ok · Python ↔ Rust 수치·시간·정준 해시 교차 golden → 바이트 차이 0 · `crypto-runtime archive verify --store arm_a` → `rows_equal=true` |
 | 반례 T | T01(초↔ms 포함) T02 T04 T05 T27′(잠금 창 로더 거부) T38′(봉 해시) T45 T105 T111 T114 T115 T123 T124 T134 |
 | 대표님 확인 | 공개 GET 다운로드(용량 보고 뒤) · COLD 이동(I20-e) |
 | 하지 않는 것 | Python·DuckDB의 레이크 쓰기(staging까지만) · DataFusion 결정 경로 · 잠금 창(VALIDATION·FINAL) 로드 · Kraken 자료를 판단 입력으로 사용(교차검증 리포트만, FINAL 셀은 잠금) · 매매 판단 코드 |
@@ -406,7 +406,7 @@
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|
 | C20-01 | H1 정본 = Binance USDT-M perp 1m. 기존 `data/replay/datasets` 인벤토리, BNB 전 구간과 2026-07-31 이후 공백만 공개 GET(승인·예산 확인 뒤) | `python/src/crypto_etl/sources/binance_vision.py` | 다운로드 매니페스트 |
-| C20-02 | Python staging(`data/lake/_staging/<job_id>/*.arrows`) → `crypto-runtime lake ingest` → Parquet + `_manifest.json` | `crypto-store/lake/*` | `integrity=PASS` |
+| C20-02 | Python staging(`data/lake/_staging/<job_id>/*.arrows`) → `crypto-runtime lake ingest` → Parquet + `data/lake/_manifests/<venue>.json`(인계 형식 `schemas/lake/staging_job.v1.json`) | `crypto-store/lake/*` | `integrity=PASS` |
 | C20-03 | coverage matrix(심볼×TF×연도×tier, 시작·끝·결측률). '5년' 대신 '공통 coverage 시작일 ~ 잠금 경계' | `capability_matrix.py` | 리포트 |
 | C20-04 | 레이크 무결 반례 | I21 | T04 T05 |
 | C20-05 | 09-18 fixture tape 별도 매니페스트. 1m이 없으면 T42 강등을 기대값에 명시 | I21 | 매니페스트 |
@@ -647,7 +647,7 @@
 | Python 오프라인 | `python/src/crypto_{etl,research,models,semantic,contracts}/` · `python/tests/` |
 | 데스크 | `ui/desk/`(Svelte 5·Vite·TS) |
 | 설정 | `config/v3/`(정책 TOML · `storage_policy.toml` · `holdout_ledger.jsonl` · ablation) |
-| 레이크 | `data/lake/<venue>/<symbol>/<stream>/…`(Parquet ZSTD + `_manifest.json`) · staging `data/lake/_staging/` |
+| 레이크 | `data/lake/<venue>/<symbol>/<stream>/…`(Parquet ZSTD) + `data/lake/_manifests/<venue>.json` · staging `data/lake/_staging/` |
 | 런타임 | `data/runtime_v3/{ledger.sqlite3, checkpoints/, readmodel/, tape/, control_inbox.sqlite3}` |
 | 재생·연구 | `data/replay_v3/runs/<runkey16>/` · `data/research_v3/{studies,artifacts}/` |
 | 보관 | WARM `data/archive/<store>/<yyyy>/<mm>/` + `retention_log.jsonl` → COLD(OWN-G) |

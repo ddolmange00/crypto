@@ -1207,6 +1207,231 @@ fn staging_export_sources_must_lie_inside_the_archive_root_outside_its_layout() 
     Ok(())
 }
 
+// ---------------------------------------------------------------- manifest layout (tampering)
+
+/// Rewrites job `index` of `store`'s manifest through `edit`, keeping the bytes canonical.
+fn edit_manifest_job(
+    root: &Path,
+    store: &str,
+    index: usize,
+    edit: impl FnOnce(&mut Value),
+) -> TestResult {
+    let path = manifest_path(root, store);
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    edit(manifest["jobs"].get_mut(index).ok_or("no such job")?);
+    fs::write(&path, encode_canonical(&manifest)?)?;
+    Ok(())
+}
+
+/// Paths whose bytes or modification time differ between two snapshots, or that exist in one only.
+fn list_changed_paths(before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let mut keys: Vec<&String> = before.keys().chain(after.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter(|key| before.get(*key) != after.get(*key))
+        .cloned()
+        .collect()
+}
+
+/// A tampered `source_availability` manifest: a maintenance run once everything is due, the
+/// archive job, the plan and the loader all refuse it naming `needle`, and no file changes.
+fn assert_tampered_manifest_refused(
+    ws: &Workspace,
+    request: &ArchiveRequest,
+    case: &str,
+    needle: &str,
+) -> TestResult {
+    let root = ws.archive_root();
+    let before = snapshot(&ws.root)?;
+    let at = T1 + GRACE;
+    let maintenance = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, at);
+    let results = [
+        ("maintenance", maintenance.map(|_| ())),
+        ("archive job", run(request, at).map(|_| ())),
+        (
+            "plan",
+            plan_archive_maintenance(&root, &STORES, GRACE, at).map(|_| ()),
+        ),
+        (
+            "load",
+            load_manifest(&root, "source_availability").map(|_| ()),
+        ),
+    ];
+    let changed = list_changed_paths(&before, &snapshot(&ws.root)?);
+    assert!(changed.is_empty(), "{case}: files changed {changed:?}");
+    for (what, result) in results {
+        assert!(
+            matches!(&result, Err(RetentionError::ManifestInvalid { reason, .. }) if reason.contains(needle)),
+            "{case} {what}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_manifest_dst_path_outside_its_job_layout_is_refused_and_nothing_is_touched() -> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    let sources = ws.write_sources("p")?;
+    let request = ws.request(RetentionClass::Ephemeral, "day=01", sources.clone());
+    run(&request, T0)?;
+    let path = manifest_path(&root, "source_availability");
+    let untampered = fs::read(&path)?;
+    let manifest = load_manifest(&root, "source_availability")?;
+    assert_eq!(
+        manifest.jobs.first().ok_or("no job")?.dst_path,
+        "EPHEMERAL/source_availability/day=01/part-1.parquet"
+    );
+    // Files a tampered path could name: another store's manifest, a file outside the root.
+    let other = root.join("_manifest").join("other.json");
+    fs::write(&other, b"{}")?;
+    let victim = ws.root.join("victim.txt");
+    fs::write(&victim, b"victim")?;
+    for tampered in [
+        "_manifest/other.json",
+        "retention_log.jsonl",
+        "../victim.txt",
+        "EPHEMERAL/source_availability/day=01/../../../_manifest/other.json",
+        "EPHEMERAL/source_availability//day=01/part-1.parquet",
+        "EPHEMERAL/source_availability/day=01/part-1.parquet/",
+        "/EPHEMERAL/source_availability/day=01/part-1.parquet",
+        "C:/victim.txt",
+        "C:victim.txt",
+        "EPHEMERAL\\source_availability\\day=01\\part-1.parquet",
+        "ephemeral/source_availability/day=01/part-1.parquet",
+        "RAW_ROLLING/source_availability/day=01/part-1.parquet",
+        "EPHEMERAL/other/day=01/part-1.parquet",
+        "EPHEMERAL/source_availability/day=02/part-1.parquet",
+        "EPHEMERAL/source_availability/day=01/part-2.parquet",
+    ] {
+        edit_manifest_job(&root, "source_availability", 0, |job| {
+            job["dst_path"] = json!(tampered);
+        })?;
+        assert_tampered_manifest_refused(&ws, &request, tampered, "dst_path")?;
+    }
+    // A partition or part_gen outside the layout is refused even when dst_path matches it.
+    for (partition, part_gen, dst_path) in [
+        ("..", 1, "EPHEMERAL/source_availability/../part-1.parquet"),
+        (
+            "day=01",
+            0,
+            "EPHEMERAL/source_availability/day=01/part-0.parquet",
+        ),
+    ] {
+        edit_manifest_job(&root, "source_availability", 0, |job| {
+            job["partition"] = json!(partition);
+            job["part_gen"] = json!(part_gen);
+            job["dst_path"] = json!(dst_path);
+        })?;
+        assert_tampered_manifest_refused(&ws, &request, dst_path, "outside the archive layout")?;
+    }
+
+    // The untampered manifest loads again and its due removal runs.
+    fs::write(&path, &untampered)?;
+    let outcome = execute_archive_maintenance(&root, &STORES, &allow_all, GRACE, T1)?;
+    assert_eq!(outcome.applied.len(), 1, "{outcome:?}");
+    assert!(sources.iter().all(|p| !p.exists()), "due sources kept");
+    assert!(other.exists() && victim.exists());
+    Ok(())
+}
+
+#[test]
+fn a_source_in_the_archive_layout_is_refused_in_a_manifest_and_in_a_request() -> TestResult {
+    let ws = Workspace::new()?;
+    let root = ws.archive_root();
+    let sources = ws.write_sources("p")?;
+    let request = ws.request(RetentionClass::Ephemeral, "day=01", sources.clone());
+    let copy = run(&request, T0)?.dst_path;
+    let other = root.join("_manifest").join("other.json");
+    fs::write(&other, b"{}")?;
+    let staged = root.join("_staging").join("job").join("a.arrows");
+    fs::create_dir_all(staged.parent().ok_or("no parent")?)?;
+    fs::copy(&sources[0], &staged)?;
+    let path = manifest_path(&root, "source_availability");
+    let untampered = fs::read(&path)?;
+    // (path named as a source, file whose bytes and sha256 are recorded): only the path rule stands
+    // between the file and the unlink of a due Ephemeral job. The last two name `other` through
+    // another spelling (one file on Windows and default macOS volumes; a climb back into the root).
+    let climbing = ws
+        .root
+        .join("src")
+        .join("p")
+        .join("..")
+        .join("..")
+        .join("archive")
+        .join("_manifest")
+        .join("other.json");
+    let targets = [
+        (other.clone(), other.clone()),
+        (retention_log_path(&root), retention_log_path(&root)),
+        (root.join(WRITER_LOCK_FILE), root.join(WRITER_LOCK_FILE)),
+        (copy.clone(), copy.clone()),
+        (staged.clone(), staged),
+        (
+            ws.root.join("ARCHIVE").join("_MANIFEST").join("other.json"),
+            other.clone(),
+        ),
+        (climbing, other.clone()),
+    ];
+    for (named, content) in &targets {
+        let bytes = fs::read(content)?;
+        let text = named.to_str().ok_or("non-UTF-8 path")?;
+        edit_manifest_job(&root, "source_availability", 0, |job| {
+            job["sources"][0] = json!({
+                "bytes": bytes.len(),
+                "path": text,
+                "sha256": encode_hex(&Sha256::digest(&bytes)),
+            });
+        })?;
+        assert_tampered_manifest_refused(&ws, &request, text, "lies in the layout")?;
+    }
+    edit_manifest_job(&root, "source_availability", 0, |job| {
+        job["sources"][0]["path"] = json!("archive/_manifest/other.json");
+    })?;
+    assert_tampered_manifest_refused(&ws, &request, "relative", "is not absolute")?;
+    fs::write(&path, &untampered)?;
+
+    // A request naming a file of the layout is refused before the archive root is locked.
+    let inside = write_sources_in(&root.join("RAW_ROLLING").join("x"))?;
+    let before = snapshot(&ws.root)?;
+    let result = run(&ws.request(RetentionClass::Ephemeral, "day=02", inside), T0);
+    assert!(
+        matches!(&result, Err(RetentionError::InvalidRequest(reason)) if reason.contains("lies in the layout")),
+        "{result:?}"
+    );
+    let changed = list_changed_paths(&before, &snapshot(&ws.root)?);
+    assert!(changed.is_empty(), "a refused request wrote {changed:?}");
+    assert!(other.exists() && copy.exists());
+    Ok(())
+}
+
+#[test]
+fn two_manifest_jobs_on_one_part_gen_are_refused() -> TestResult {
+    let ws = Workspace::new()?;
+    let sources = ws.write_sources("p")?;
+    let first = ws.request(
+        RetentionClass::Ephemeral,
+        "day=01",
+        vec![sources[0].clone()],
+    );
+    run(&first, T0)?;
+    let second = ws.request(
+        RetentionClass::Ephemeral,
+        "day=02",
+        vec![sources[1].clone()],
+    );
+    run(&second, T0)?;
+    // Job 2 moved onto job 1's archive file: its own entry is consistent, but its copy handling
+    // would then replace or remove job 1's copy.
+    edit_manifest_job(&ws.archive_root(), "source_availability", 1, |job| {
+        job["part_gen"] = json!(1);
+        job["partition"] = json!("day=01");
+        job["dst_path"] = json!("EPHEMERAL/source_availability/day=01/part-1.parquet");
+    })?;
+    assert_tampered_manifest_refused(&ws, &second, "shared part_gen", "repeats part_gen 1")
+}
+
 // ---------------------------------------------------------------- single writer · budget
 
 #[test]

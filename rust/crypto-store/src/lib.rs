@@ -4,4 +4,6 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
+pub mod holdout;
+pub mod lake;
 pub mod retention;

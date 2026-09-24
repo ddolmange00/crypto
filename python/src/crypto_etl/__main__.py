@@ -10,9 +10,9 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from crypto_etl import holdout, legacy_export
+from crypto_etl import capability_matrix, catalog, fixture_manifest, holdout, kraken_ohlcvt, lake_cli, legacy_export
 
-_SUBCOMMAND_MODULES = (holdout, legacy_export)
+_SUBCOMMAND_MODULES = (holdout, legacy_export, lake_cli, capability_matrix, kraken_ohlcvt, fixture_manifest, catalog)
 
 
 def build_parser() -> argparse.ArgumentParser:

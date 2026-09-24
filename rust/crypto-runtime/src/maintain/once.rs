@@ -7,48 +7,70 @@
 //! ② due source removal — `crypto_store::retention::execute_archive_maintenance` on the archive
 //!   root the policy declares (fixed prefix of its archive-tier row), each pending job first
 //!   checked against its policy row ([`validate_pending_job`]);
-//! ③ abandoned staging directories removed (same call);
-//! ④ stalled jobs listed (same call): `failed`, or `staged` as long as an abandoned staging
+//! ③ abandoned staging removed: the archive root's `_staging/` (same call), then the lake root's
+//!   `_staging/` (ARCHITECTURE.md §3-2 row g, [`crypto_store::lake::staging_gc`]: a staging job,
+//!   partial or compaction directory once quiet for 3 days, each file under `_download/` once its
+//!   own age is 3 days). Lake root = fixed prefix of row f's part-file location
+//!   (`data/lake/<venue>/…`), and its `_staging/` must lie under a row g location. The removal
+//!   holds the lake writer lock of `lake ingest`; held = the lake part is skipped and reported
+//!   (`lake_staging=writer_busy`), never waited for. The lake part runs after the archive part and
+//!   never fails it: a lake root that cannot be located or listed is reported (`failed`);
+//! ④ stalled jobs listed (same call as ②): `failed`, or `staged` as long as an abandoned staging
 //!   directory — no run finishes them, only a new `archive seal` of the same sources, so every run
 //!   lists them until then (sources that changed or are gone cannot be sealed again: the job stays
 //!   listed until an operator disposal, not wired yet);
 //! ⑤ a report whose last line is the summary (`--json`: one document).
 //!
-//! Writes stay inside that archive root; outside it only the manifest-recorded sources of a due
-//! job are unlinked, and they must lie under the job's policy row locations. Nothing pending = no
-//! byte written. A plan that is not clean (policy defect or ARCH mismatch) runs the census only.
-//! `--dry-run` = the census, the pending work and the stalled jobs, no lock, nothing written.
+//! Writes stay inside that archive root and the lake root's `_staging/` (plus its writer lock
+//! file); outside them only the manifest-recorded sources of a due job are unlinked, and they must
+//! lie under the job's policy row locations. Nothing pending = no byte written. A plan that is not
+//! clean (policy defect or ARCH mismatch) runs the census only. `--dry-run` = the census, the
+//! pending work, the due staging of both roots and the stalled jobs, no lock, nothing written.
 //! Runway needs the C10-04 sample series, so a one-shot census does not measure it
 //! (`runway=unmeasured`) and the runway conditions of the watermarks are not evaluated.
 //!
-//! Exit code (the binary maps [`OnceReport::is_clean`]; dry run alike): 0 = no job refused and
-//! `stalled=0`; 1 = a job refused (`refused > 0`), a job stalled (`stalled > 0`, on every run
-//! until a new seal of the same sources retries it), or a plan that is not clean; 2 = error before
-//! a report. A skipped run (plan not clean) counts nothing: its zero counts are not measurements.
+//! Exit code (the binary maps [`OnceReport::is_clean`]; dry run alike): 0 = no job refused,
+//! `stalled=0` and the lake part not failed (a held lake writer lock is not a failure); 1 = a job
+//! refused (`refused > 0`), a job stalled (`stalled > 0`, on every run until a new seal of the same
+//! sources retries it), `lake_staging=failed` (a lake staging entry not removed — the next run
+//! retries it — or a lake root not located or listed), or a plan that is not clean; 2 = error
+//! before a report. A skipped run (plan not clean) counts nothing: its zero counts are not
+//! measurements.
 use std::path::{Path, PathBuf};
 
+use crypto_store::lake::{
+    LAKE_STORE_ROW, LakeStagingCleanup, STAGING_DIR, execute_lake_staging_cleanup,
+    find_lake_orphan_staging,
+};
 use crypto_store::retention::maintenance::StalledJob;
 use crypto_store::retention::{
     DEFAULT_SOURCE_REMOVAL_GRACE_MS, FreeSpaceProbe, MaintenanceOutcome, MaintenancePlan,
-    PendingJob, PendingWork, StoragePolicy, WatermarkSpec, execute_archive_maintenance,
-    load_storage_policy, plan_archive_maintenance,
+    PendingJob, PendingWork, RetentionError, StoragePolicy, WatermarkSpec,
+    execute_archive_maintenance, load_storage_policy, plan_archive_maintenance,
 };
 use serde_json::{Value, json};
 
-use super::disk_usage::build_prefix_path;
+use super::disk_usage::{
+    LOCATION_SEPARATOR, LocationPrefix, build_prefix_path, compute_location_prefix,
+};
 use super::plan_json::build_zone_json;
 use super::{Plan, ZonePlan, build_policy_plan, build_size_text};
-use crate::archive::{build_verify_line, validate_source_locations};
+use crate::archive::{build_verify_line, find_policy_store, validate_source_locations};
 use crate::error::StorageCommandError;
+use crate::lake::LAKE_STAGING_ROW;
+
+/// First template segment of row f's part-file location (`<prefix>/<venue>/<symbol>/<stream>/…`,
+/// the lake layout of `crypto_store::lake::paths`).
+const LAKE_PART_LAYOUT_SEGMENT: &str = "<venue>";
 
 /// Inputs of `maintain --once`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnceCommand {
     pub policy_path: PathBuf,
     pub arch_path: PathBuf,
-    /// Repository root the policy locations (and so the archive root) are relative to.
+    /// Repository root the policy locations (and so the archive and lake roots) are relative to.
     pub repo_root: PathBuf,
-    /// Census and pending work only: no lock, nothing written.
+    /// Census, pending work and due staging only: no lock, nothing written.
     pub dry_run: bool,
 }
 
@@ -78,7 +100,7 @@ pub struct Census {
     pub zones: Vec<ZonePlan>,
 }
 
-/// ②·③ of the run.
+/// ②·③ of the run for the archive root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MaintenanceStatus {
     /// The write run happened (an empty outcome = nothing was pending, nothing written).
@@ -92,6 +114,68 @@ pub enum MaintenanceStatus {
     SkippedPlanNotClean,
 }
 
+/// ③ of the run for the lake root's `_staging/` (ARCHITECTURE.md §3-2 row g).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LakeStagingStatus {
+    /// Write run: removed entries and failed removals (nothing due = no lock, nothing written), or
+    /// skipped because the lake writer lock is held.
+    Done(LakeStagingCleanup),
+    /// Dry run: the entries due.
+    Planned(Vec<PathBuf>),
+    /// The lake root could not be located or its staging area not listed: nothing removed.
+    Failed(String),
+    /// The storage plan has a defect or an ARCH mismatch: census only.
+    SkippedPlanNotClean,
+}
+
+impl LakeStagingStatus {
+    /// The part could not run, or a due entry was not removed (the next run retries it).
+    pub fn is_failed(&self) -> bool {
+        match self {
+            Self::Done(LakeStagingCleanup::Removed { failed, .. }) => !failed.is_empty(),
+            Self::Failed(_) => true,
+            Self::Done(LakeStagingCleanup::WriterBusy { .. })
+            | Self::Planned(_)
+            | Self::SkippedPlanNotClean => false,
+        }
+    }
+
+    /// `done` · `planned` · `writer_busy` · `failed` ([`LakeStagingStatus::is_failed`]) ·
+    /// `skipped_plan_not_clean`.
+    pub fn as_str(&self) -> &'static str {
+        if self.is_failed() {
+            return "failed";
+        }
+        match self {
+            Self::Done(LakeStagingCleanup::Removed { .. }) => "done",
+            Self::Done(LakeStagingCleanup::WriterBusy { .. }) => "writer_busy",
+            Self::Planned(_) => "planned",
+            Self::Failed(_) => "failed",
+            Self::SkippedPlanNotClean => "skipped_plan_not_clean",
+        }
+    }
+
+    /// Listed entries: removed (dry run: due; writer busy: due and kept).
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            Self::Done(LakeStagingCleanup::Removed { removed, .. }) => removed,
+            Self::Done(LakeStagingCleanup::WriterBusy { due, .. }) | Self::Planned(due) => due,
+            Self::Failed(_) | Self::SkippedPlanNotClean => &[],
+        }
+    }
+
+    /// Entries removed (dry run: due); 0 when the part was skipped or failed before a removal.
+    fn count(&self) -> usize {
+        match self {
+            Self::Done(LakeStagingCleanup::Removed { removed, .. }) => removed.len(),
+            Self::Planned(due) => due.len(),
+            Self::Done(LakeStagingCleanup::WriterBusy { .. })
+            | Self::Failed(_)
+            | Self::SkippedPlanNotClean => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnceReport {
     pub dry_run: bool,
@@ -99,6 +183,9 @@ pub struct OnceReport {
     /// `None` when the maintenance was skipped.
     pub archive_root: Option<PathBuf>,
     pub maintenance: MaintenanceStatus,
+    /// `None` when the maintenance was skipped or the lake root could not be located.
+    pub lake_root: Option<PathBuf>,
+    pub lake_staging: LakeStagingStatus,
 }
 
 /// Counters of the summary line.
@@ -110,8 +197,10 @@ pub struct OnceSummary {
     pub source_bytes: i64,
     /// `RetentionApplied` lines appended (dry run: jobs that owe only a line).
     pub log_records: usize,
-    /// Abandoned staging directories removed (dry run: due).
+    /// Abandoned staging directories of the archive root removed (dry run: due).
     pub orphan_staging: usize,
+    /// Abandoned lake staging entries (directories and download files) removed (dry run: due).
+    pub lake_orphan_staging: usize,
     /// Jobs left with their sources: refused by the policy check or failed (dry run: would be
     /// refused by the policy check).
     pub refused: usize,
@@ -121,15 +210,15 @@ pub struct OnceSummary {
 }
 
 impl OnceReport {
-    /// Exit 0 condition: the maintenance ran (or would run) without a refused job and no job is
-    /// stalled; a plan that is not clean never is.
+    /// Exit 0 condition: the maintenance ran (or would run) without a refused job, no job is
+    /// stalled and the lake part did not fail; a plan that is not clean never is.
     pub fn is_clean(&self) -> bool {
         let no_refusal = match &self.maintenance {
             MaintenanceStatus::Done(outcome) => outcome.refused.is_empty(),
             MaintenanceStatus::Planned { refusals, .. } => refusals.is_empty(),
             MaintenanceStatus::SkippedPlanNotClean => return false,
         };
-        no_refusal && self.stalled().is_empty()
+        no_refusal && self.stalled().is_empty() && !self.lake_staging.is_failed()
     }
 
     /// `failed` jobs and jobs `staged` as long as an abandoned staging directory, as the run
@@ -160,6 +249,7 @@ impl OnceReport {
                         .map(|applied| applied.recorded.len())
                         .sum(),
                     orphan_staging: outcome.removed_staging.len(),
+                    lake_orphan_staging: self.lake_staging.count(),
                     refused: outcome.refused.len(),
                     stalled: outcome.stalled.len(),
                     removed_log_tail_bytes: outcome.removed_log_tail_bytes,
@@ -180,6 +270,7 @@ impl OnceReport {
                         .filter(|job| job.work == PendingWork::LogRecord)
                         .count(),
                     orphan_staging: plan.orphan_staging.len(),
+                    lake_orphan_staging: self.lake_staging.count(),
                     refused: refusals.len(),
                     stalled: plan.stalled.len(),
                     removed_log_tail_bytes: 0,
@@ -214,6 +305,8 @@ pub fn execute_maintenance_once(
             census,
             archive_root: None,
             maintenance: MaintenanceStatus::SkippedPlanNotClean,
+            lake_root: None,
+            lake_staging: LakeStagingStatus::SkippedPlanNotClean,
         });
     }
     let archive_root = locate_archive_root(&plan, &repo_root)?;
@@ -241,12 +334,78 @@ pub fn execute_maintenance_once(
             now_ms,
         )?)
     };
+    let (lake_root, lake_staging) =
+        execute_lake_staging(&policy, &repo_root, command.dry_run, now_ms);
     Ok(OnceReport {
         dry_run: command.dry_run,
         census,
         archive_root: Some(archive_root),
         maintenance,
+        lake_root,
+        lake_staging,
     })
+}
+
+/// ③ for the lake root, after the archive part and never an error of the run: the dry run lists
+/// the due entries, a run removes them ([`execute_lake_staging_cleanup`]; a held lake writer lock
+/// skips it). A lake root that cannot be located or listed is reported as failed.
+fn execute_lake_staging(
+    policy: &StoragePolicy,
+    repo_root: &Path,
+    dry_run: bool,
+    now_ms: i64,
+) -> (Option<PathBuf>, LakeStagingStatus) {
+    let lake_root = match locate_lake_root(policy, repo_root) {
+        Ok(lake_root) => lake_root,
+        Err(error) => return (None, LakeStagingStatus::Failed(error.to_string())),
+    };
+    let status = if dry_run {
+        find_lake_orphan_staging(&lake_root, now_ms).map(LakeStagingStatus::Planned)
+    } else {
+        execute_lake_staging_cleanup(&lake_root, now_ms).map(LakeStagingStatus::Done)
+    };
+    let status = status.unwrap_or_else(|error| LakeStagingStatus::Failed(error.to_string()));
+    (Some(lake_root), status)
+}
+
+/// The lake root = `repo_root` + the fixed prefix of row f's only part-file location
+/// (`data/lake/<venue>/…`, like [`locate_archive_root`]); its `_staging/` — the only place the
+/// lake part deletes — must lie under a location of row g.
+fn locate_lake_root(
+    policy: &StoragePolicy,
+    repo_root: &Path,
+) -> Result<PathBuf, StorageCommandError> {
+    let lake_row = find_policy_store(policy, LAKE_STORE_ROW)?;
+    let roots: Vec<PathBuf> = lake_row
+        .path
+        .split(LOCATION_SEPARATOR)
+        .filter_map(|location| match compute_location_prefix(location) {
+            LocationPrefix::Relative(prefix) if is_lake_part_location(location, &prefix) => {
+                Some(build_prefix_path(repo_root, &prefix))
+            }
+            LocationPrefix::Relative(_) | LocationPrefix::Unmeasured(_) => None,
+        })
+        .collect();
+    let [lake_root] = roots.as_slice() else {
+        return Err(RetentionError::Policy(format!(
+            "row {LAKE_STORE_ROW} declares {} lake part-file locations (`<prefix>/{LAKE_PART_LAYOUT_SEGMENT}/…`); maintain --once needs exactly one",
+            roots.len()
+        ))
+        .into());
+    };
+    let staging_row = find_policy_store(policy, LAKE_STAGING_ROW)?;
+    validate_source_locations(staging_row, &[lake_root.join(STAGING_DIR)], repo_root)?;
+    Ok(lake_root.clone())
+}
+
+/// A location whose first segment after the fixed prefix is [`LAKE_PART_LAYOUT_SEGMENT`].
+fn is_lake_part_location(location: &str, prefix: &str) -> bool {
+    location
+        .trim()
+        .split('/')
+        .filter(|segment| *segment != ".")
+        .nth(prefix.split('/').count())
+        == Some(LAKE_PART_LAYOUT_SEGMENT)
 }
 
 /// ① Free bytes (a failed reading is kept as the error text), zone totals from the plan,
@@ -378,8 +537,8 @@ pub fn validate_pending_job(
     Ok(())
 }
 
-/// Text report: census problems, one line per job, staging directory and stalled job, summary
-/// line last.
+/// Text report: census problems, one line per job, archive staging directory, lake staging entry
+/// (`build_lake_staging_lines`) and stalled job, summary line last.
 pub fn build_once_report(report: &OnceReport) -> String {
     let mut lines = Vec::new();
     let census = &report.census;
@@ -432,11 +591,47 @@ pub fn build_once_report(report: &OnceReport) -> String {
             "maintenance skipped: the storage plan is not clean (see maintain --plan)".to_string(),
         ),
     }
+    lines.extend(build_lake_staging_lines(&report.lake_staging));
     lines.extend(report.stalled().iter().map(build_stalled_text));
     lines.push(build_once_summary_line(report));
     let mut out = lines.join("\n");
     out.push('\n');
     out
+}
+
+/// Lake staging lines: `due_staging <path>` (dry run) or `removed_staging <path>` per entry,
+/// `lake_staging failed <path>: <error>` per entry not removed, `lake_staging skipped: …` and the
+/// kept `due_staging` entries while the writer lock is held, `lake_staging failed: <reason>` when
+/// the part could not run.
+fn build_lake_staging_lines(status: &LakeStagingStatus) -> Vec<String> {
+    let listed = |label: &str, paths: &[PathBuf]| -> Vec<String> {
+        paths
+            .iter()
+            .map(|path| format!("{label} {}", path.display()))
+            .collect()
+    };
+    match status {
+        LakeStagingStatus::Planned(due) => listed("due_staging", due),
+        LakeStagingStatus::Done(LakeStagingCleanup::Removed { removed, failed }) => {
+            let mut lines = listed("removed_staging", removed);
+            lines.extend(
+                failed.iter().map(|(path, error)| {
+                    format!("lake_staging failed {}: {error}", path.display())
+                }),
+            );
+            lines
+        }
+        LakeStagingStatus::Done(LakeStagingCleanup::WriterBusy { lock, due }) => {
+            let mut lines = vec![format!(
+                "lake_staging skipped: writer lock {} is held (lake ingest or compaction running); the next run retries",
+                lock.display()
+            )];
+            lines.extend(listed("due_staging", due));
+            lines
+        }
+        LakeStagingStatus::Failed(reason) => vec![format!("lake_staging failed: {reason}")],
+        LakeStagingStatus::SkippedPlanNotClean => Vec::new(),
+    }
 }
 
 /// `stalled <failed|staged> <store> <job_id> staged_at_ms=<n>`, then for a failed job
@@ -468,13 +663,15 @@ fn build_stalled_text(job: &StalledJob) -> String {
 
 /// `mode=<once|dry_run> watermark=<id> free_bytes=<n|unmeasured> budget_used_bytes=<n>
 /// budget_total_bytes=<n> runway=unmeasured maintenance=<done|planned|skipped_plan_not_clean>
-/// source_removals=<n> source_bytes=<n> log_records=<n> orphan_staging=<n> refused=<n>
-/// stalled=<n> removed_log_tail_bytes=<n>`.
+/// source_removals=<n> source_bytes=<n> log_records=<n> orphan_staging=<n>
+/// lake_staging=<done|planned|writer_busy|failed|skipped_plan_not_clean> lake_orphan_staging=<n>
+/// refused=<n> stalled=<n> removed_log_tail_bytes=<n>` (`orphan_staging` = archive root,
+/// `lake_orphan_staging` = lake root entries).
 pub fn build_once_summary_line(report: &OnceReport) -> String {
     let census = &report.census;
     let summary = report.summary();
     format!(
-        "mode={} watermark={} free_bytes={} budget_used_bytes={} budget_total_bytes={} runway=unmeasured maintenance={} source_removals={} source_bytes={} log_records={} orphan_staging={} refused={} stalled={} removed_log_tail_bytes={}",
+        "mode={} watermark={} free_bytes={} budget_used_bytes={} budget_total_bytes={} runway=unmeasured maintenance={} source_removals={} source_bytes={} log_records={} orphan_staging={} lake_staging={} lake_orphan_staging={} refused={} stalled={} removed_log_tail_bytes={}",
         build_mode_text(report),
         census
             .watermark
@@ -490,13 +687,16 @@ pub fn build_once_summary_line(report: &OnceReport) -> String {
         summary.source_bytes,
         summary.log_records,
         summary.orphan_staging,
+        report.lake_staging.as_str(),
+        summary.lake_orphan_staging,
         summary.refused,
         summary.stalled,
         summary.removed_log_tail_bytes,
     )
 }
 
-/// `--once --json`: census, maintenance jobs, stalled jobs and summary as one document.
+/// `--once --json`: census, maintenance jobs, archive staging, stalled jobs, lake staging
+/// (`build_lake_staging_json`) and summary as one document.
 pub fn build_once_json(report: &OnceReport) -> Value {
     let census = &report.census;
     let summary = report.summary();
@@ -598,16 +798,54 @@ pub fn build_once_json(report: &OnceReport) -> Value {
             "jobs": jobs,
             "staging": staging,
             "stalled": stalled,
+            "lake_root": report.lake_root.as_ref().map(|root| root.display().to_string()),
+            "lake_staging": build_lake_staging_json(&report.lake_staging),
         },
         "summary": {
             "source_removals": summary.source_removals,
             "source_bytes": summary.source_bytes,
             "log_records": summary.log_records,
             "orphan_staging": summary.orphan_staging,
+            "lake_staging": report.lake_staging.as_str(),
+            "lake_orphan_staging": summary.lake_orphan_staging,
             "refused": summary.refused,
             "stalled": summary.stalled,
             "removed_log_tail_bytes": summary.removed_log_tail_bytes,
         },
+    })
+}
+
+/// `maintenance.lake_staging`: the summary status, `paths` as the text lines list them (removed;
+/// dry run and writer busy: due), entries not removed with their error, and the reason of a
+/// skipped or failed part.
+fn build_lake_staging_json(status: &LakeStagingStatus) -> Value {
+    let (failed, reason): (Vec<Value>, Option<String>) = match status {
+        LakeStagingStatus::Done(LakeStagingCleanup::Removed { failed, .. }) => (
+            failed
+                .iter()
+                .map(|(path, error)| json!({"path": path.display().to_string(), "error": error}))
+                .collect(),
+            None,
+        ),
+        LakeStagingStatus::Done(LakeStagingCleanup::WriterBusy { lock, .. }) => (
+            Vec::new(),
+            Some(format!("writer lock {} is held", lock.display())),
+        ),
+        LakeStagingStatus::Failed(reason) => (Vec::new(), Some(reason.clone())),
+        LakeStagingStatus::Planned(_) | LakeStagingStatus::SkippedPlanNotClean => {
+            (Vec::new(), None)
+        }
+    };
+    let paths: Vec<String> = status
+        .paths()
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    json!({
+        "status": status.as_str(),
+        "paths": paths,
+        "failed": failed,
+        "reason": reason,
     })
 }
 

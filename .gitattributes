@@ -1,2 +1,7 @@
 # Byte-exact chained ledgers: prev_sha256 chains hash the raw line bytes, so no EOL conversion.
 config/v3/holdout_ledger.jsonl -text
+# Schema registry files: their file sha256 is a contract value (lake_schema_sha256, domain_schema_hash),
+# so the bytes must be identical on every checkout (ARCHITECTURE.md §10-5).
+rust/crypto-domain/schemas/** -text
+# Golden fixtures are byte-exact (Arrow IPC/Parquet copies and their generators).
+tests/v3/golden/** -text

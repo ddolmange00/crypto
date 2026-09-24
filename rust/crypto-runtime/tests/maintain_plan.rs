@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use arrow::array::{ArrayRef, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
@@ -20,14 +21,15 @@ use crypto_runtime::error::StorageCommandError;
 use crypto_runtime::maintain::arch_table::ArchMismatch;
 use crypto_runtime::maintain::disk_usage::UnmeasuredReason;
 use crypto_runtime::maintain::once::{
-    MaintenanceStatus, OnceCommand, build_once_json, build_once_report, build_once_summary_line,
-    evaluate_watermark, execute_maintenance_once,
+    LakeStagingStatus, MaintenanceStatus, OnceCommand, build_once_json, build_once_report,
+    build_once_summary_line, evaluate_watermark, execute_maintenance_once,
 };
 use crypto_runtime::maintain::plan_json::build_plan_json;
 use crypto_runtime::maintain::{Plan, RowPlan, ZonePlan, build_plan, build_plan_report};
+use crypto_store::lake::LakeStagingCleanup;
 use crypto_store::retention::{
-    DEFAULT_SOURCE_REMOVAL_GRACE_MS, FreeSpaceProbe, JobState, PendingWork, load_storage_policy,
-    manifest_path,
+    DEFAULT_SOURCE_REMOVAL_GRACE_MS, FreeSpaceProbe, JobState, PendingWork,
+    UNMARKED_STAGING_TTL_MS, load_storage_policy, manifest_path,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1174,7 +1176,7 @@ fn maintain_once_removes_due_staging_exports_and_refuses_a_job_its_row_does_not_
     );
     assert!(
         line.ends_with(&format!(
-            "runway=unmeasured maintenance=done source_removals=1 source_bytes={evidence_bytes} log_records=1 orphan_staging=0 refused=1 stalled=0 removed_log_tail_bytes=0"
+            "runway=unmeasured maintenance=done source_removals=1 source_bytes={evidence_bytes} log_records=1 orphan_staging=0 lake_staging=done lake_orphan_staging=0 refused=1 stalled=0 removed_log_tail_bytes=0"
         )),
         "{line}"
     );
@@ -1291,7 +1293,7 @@ fn cli_maintain_once_writes_nothing_without_pending_work_and_prints_json_on_requ
     assert!(last.starts_with("mode=once watermark=W"), "{last}");
     assert!(
         last.ends_with(
-            "maintenance=done source_removals=0 source_bytes=0 log_records=0 orphan_staging=0 refused=0 stalled=0 removed_log_tail_bytes=0"
+            "maintenance=done source_removals=0 source_bytes=0 log_records=0 orphan_staging=0 lake_staging=done lake_orphan_staging=0 refused=0 stalled=0 removed_log_tail_bytes=0"
         ),
         "{last}"
     );
@@ -1303,6 +1305,8 @@ fn cli_maintain_once_writes_nothing_without_pending_work_and_prints_json_on_requ
     let value: Value = serde_json::from_slice(&output.stdout)?;
     assert_eq!(value["mode"], "dry_run");
     assert_eq!(value["maintenance"]["status"], "planned");
+    assert_eq!(value["maintenance"]["lake_staging"]["status"], "planned");
+    assert_eq!(value["summary"]["lake_orphan_staging"], 0);
     assert_eq!(value["census"]["zones"].as_array().map(Vec::len), Some(12));
     assert_eq!(value["census"]["free_space_interval_ms"], 30_000);
     assert_eq!(value["census"]["zone_bytes_interval_ms"], 300_000);
@@ -1318,5 +1322,161 @@ fn cli_maintain_once_writes_nothing_without_pending_work_and_prints_json_on_requ
             "{extra:?}"
         );
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- maintain --once: lake staging
+
+/// Wall clock in ms: the staging rules read file modification times.
+fn read_wall_clock_ms() -> Result<i64, Box<dyn Error>> {
+    Ok(i64::try_from(
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
+    )?)
+}
+
+const LAKE_JOB: &str = "data/lake/_staging/binance_um-BTC-bars_1m-0123456789abcdef";
+const LAKE_DOWNLOAD: &str =
+    "data/lake/_staging/_download/binance_um/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2024-01.zip";
+const ARCHIVE_ORPHAN: &str = "data/archive/_staging/fedcba9876543210fedcba9876543210";
+
+#[test]
+fn maintain_once_collects_lake_staging_after_the_archive_part_and_skips_it_while_the_lake_is_locked()
+-> TestResult {
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    write_file(root, &format!("{LAKE_JOB}/job.json"), 10)?;
+    write_file(root, &format!("{LAKE_JOB}/part-000000.arrows"), 100)?;
+    write_file(root, LAKE_DOWNLOAD, 50)?;
+    write_file(root, "data/lake/_staging/loose.txt", 5)?;
+    write_file(root, &format!("{ARCHIVE_ORPHAN}/rows.arrows"), 20)?;
+    let now = read_wall_clock_ms()? + UNMARKED_STAGING_TTL_MS + 60_000;
+    let lake_due = vec![build_path(root, LAKE_DOWNLOAD), build_path(root, LAKE_JOB)];
+    let lock = build_path(root, "data/lake/.writer.lock");
+
+    // Dry run: the due staging of both roots is listed; nothing removed, no lock file.
+    let report = execute_maintenance_once(&once_command(root, true), &PLENTY, now)?;
+    assert_eq!(
+        report.lake_staging,
+        LakeStagingStatus::Planned(lake_due.clone())
+    );
+    let text = build_once_report(&report);
+    for path in [ARCHIVE_ORPHAN, LAKE_JOB, LAKE_DOWNLOAD] {
+        let line = format!("due_staging {}", build_path(root, path).display());
+        assert!(text.contains(&line), "{text}");
+    }
+    assert!(
+        text.contains(" orphan_staging=1 lake_staging=planned lake_orphan_staging=2 "),
+        "{text}"
+    );
+    assert!(report.is_clean());
+    assert!(lake_due.iter().all(|path| path.exists()) && !lock.exists());
+
+    // The lake writer lock is held (an ingest runs): the archive part runs, the lake part is
+    // skipped and reported, never waited for, and the run stays clean.
+    let holder = File::create(&lock)?;
+    holder.try_lock()?;
+    let report = execute_maintenance_once(&once_command(root, false), &PLENTY, now)?;
+    let MaintenanceStatus::Done(outcome) = &report.maintenance else {
+        return Err(format!("{:?}", report.maintenance).into());
+    };
+    assert_eq!(
+        outcome.removed_staging,
+        vec![build_path(root, ARCHIVE_ORPHAN)]
+    );
+    assert_eq!(
+        report.lake_staging,
+        LakeStagingStatus::Done(LakeStagingCleanup::WriterBusy {
+            lock: lock.clone(),
+            due: lake_due.clone(),
+        })
+    );
+    assert!(report.is_clean());
+    let text = build_once_report(&report);
+    assert!(text.contains("lake_staging skipped: writer lock"), "{text}");
+    assert!(
+        text.contains(" orphan_staging=1 lake_staging=writer_busy lake_orphan_staging=0 "),
+        "{text}"
+    );
+    assert!(
+        lake_due.iter().all(|path| path.exists()),
+        "removed under a held lock"
+    );
+    drop(holder);
+
+    // The next run removes them; plain files and download directories stay.
+    let report = execute_maintenance_once(&once_command(root, false), &PLENTY, now)?;
+    assert_eq!(
+        report.lake_staging,
+        LakeStagingStatus::Done(LakeStagingCleanup::Removed {
+            removed: lake_due.clone(),
+            failed: Vec::new(),
+        })
+    );
+    assert!(report.is_clean());
+    let text = build_once_report(&report);
+    for path in &lake_due {
+        let line = format!("removed_staging {}", path.display());
+        assert!(text.contains(&line), "{text}");
+    }
+    assert!(
+        text.ends_with(
+            "maintenance=done source_removals=0 source_bytes=0 log_records=0 orphan_staging=0 lake_staging=done lake_orphan_staging=2 refused=0 stalled=0 removed_log_tail_bytes=0\n"
+        ),
+        "{text}"
+    );
+    assert!(lake_due.iter().all(|path| !path.exists()));
+    assert!(build_path(root, "data/lake/_staging/loose.txt").exists());
+    assert!(build_path(root, "data/lake/_staging/_download/binance_um/monthly").is_dir());
+    let value = build_once_json(&report);
+    assert_eq!(value["summary"]["lake_staging"], "done");
+    assert_eq!(value["summary"]["lake_orphan_staging"], 2);
+    let lake_root = build_path(root, "data/lake").display().to_string();
+    assert_eq!(value["maintenance"]["lake_root"], json!(lake_root));
+    let paths: Vec<String> = lake_due
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    assert_eq!(value["maintenance"]["lake_staging"]["paths"], json!(paths));
+    Ok(())
+}
+
+#[test]
+fn maintain_once_reports_a_lake_root_it_cannot_locate_and_still_runs_the_archive_part() -> TestResult
+{
+    let dir = TempDir::new()?;
+    let root = dir.path();
+    write_file(root, &format!("{ARCHIVE_ORPHAN}/rows.arrows"), 20)?;
+    let now = read_wall_clock_ms()? + UNMARKED_STAGING_TTL_MS + 60_000;
+    // Row f without its part-file location `data/lake/<venue>/…`.
+    let policy = write_edited_policy(root, "policy.toml", |table| {
+        set_store_value(table, "f", "path", "data/lake/_manifests/")
+    })?;
+    let command = OnceCommand {
+        policy_path: policy,
+        ..once_command(root, false)
+    };
+    let report = execute_maintenance_once(&command, &PLENTY, now)?;
+    let MaintenanceStatus::Done(outcome) = &report.maintenance else {
+        return Err(format!("{:?}", report.maintenance).into());
+    };
+    assert_eq!(
+        outcome.removed_staging,
+        vec![build_path(root, ARCHIVE_ORPHAN)]
+    );
+    let LakeStagingStatus::Failed(reason) = &report.lake_staging else {
+        return Err(format!("{:?}", report.lake_staging).into());
+    };
+    assert!(
+        reason.contains("row f declares 0 lake part-file locations"),
+        "{reason}"
+    );
+    assert_eq!(report.lake_root, None);
+    assert!(!report.is_clean());
+    let text = build_once_report(&report);
+    assert!(text.contains("lake_staging failed: "), "{text}");
+    assert!(
+        text.contains(" orphan_staging=1 lake_staging=failed lake_orphan_staging=0 "),
+        "{text}"
+    );
     Ok(())
 }

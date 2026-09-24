@@ -117,7 +117,7 @@ pub(crate) fn apply_published_job(
     }
     let disposition = evaluate_source_disposition(entry, grace_ms, now_ms);
     if disposition == SourceDisposition::RemovalDue || has_interrupted_removal(entry)? {
-        match execute_source_removal(root, entry, grace_ms, now_ms)? {
+        match execute_source_removal(root, &manifest.store, entry, grace_ms, now_ms)? {
             SourceRemoval::Removed { .. } => {
                 if entry.state == JobState::Verified {
                     entry.transition_to_source_removed(now_ms);
@@ -161,7 +161,8 @@ pub(crate) fn has_interrupted_removal(entry: &ArchiveJobEntry) -> Result<bool, R
 ///   or that cannot be read (possibly transient) stays.
 ///
 /// Returns the [`RetentionError::VerifyMismatch`] to report; an error while recording wins over
-/// it.
+/// it. An entry whose paths leave the archive layout (`ArchiveJobEntry::validate_layout`) records
+/// and removes nothing: that error is returned.
 fn record_failed_copy(
     root: &Path,
     manifest: &mut ArchiveManifest,
@@ -169,6 +170,9 @@ fn record_failed_copy(
     report: VerifyReport,
     reason: &str,
 ) -> RetentionError {
+    if let Err(error) = entry.validate_layout(root, &manifest.store) {
+        return error;
+    }
     let dst = resolve_archive_path(root, &entry.dst_path);
     let copy_disposable =
         !entry.state.is_published() || is_copy_bytes_changed(&dst, entry, &report);
@@ -239,7 +243,7 @@ fn create_verified_copy(
     validate_storage_budget(free_space, root, &request.preflight, planned_write_bytes)?;
     update_manifest_job(root, manifest, &entry)?;
     let staged = create_staged_copy(request, &entry, seal)?;
-    let dst = apply_promotion(root, &entry, &staged)?;
+    let dst = apply_promotion(root, &request.store, &entry, &staged)?;
     let expected = CopyExpectation {
         row_count: seal.row_count,
         logical_hash: seal.logical_hash.clone(),

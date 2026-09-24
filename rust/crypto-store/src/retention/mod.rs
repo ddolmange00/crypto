@@ -17,7 +17,7 @@
 //! that write, rename or delete; the remaining public functions only read.
 pub mod archive;
 pub mod budget;
-mod durable;
+pub(crate) mod durable;
 pub mod error;
 pub mod job;
 pub mod log;
@@ -25,7 +25,7 @@ pub mod maintenance;
 pub mod manifest;
 pub mod policy;
 pub mod removal;
-mod rows;
+pub(crate) mod rows;
 pub mod units;
 pub mod writer_lock;
 

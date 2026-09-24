@@ -1,0 +1,93 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:mark_ohlc:v1",
+  "schema": "crypto.v3.lake.mark_ohlc.v1",
+  "title": "mark_ohlc v1 - 1m mark price OHLC rows of the H1 lake (registry R3)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R3 (mark 1m OHLC + mark_source) · §5-1 · §5-3 · §10-5; STRATEGY EXEC-01 mark source chain S1~S4. Binance USDⓈ-M only: the Binance Vision markPriceKlines archive is the official mark kline series (mark_source MARK_OFFICIAL, crypto_domain::shadow::MarkSource). Kraken has no mark stream in the lake (FINAL cells use last 1m = LAST_1M, B_RECONSTRUCTED, derived at replay and never stored). Writer = crypto-store only; Python staging uses the same columns.",
+  "table": {
+    "stream": "mark_1m",
+    "registry_stream": "R3",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "binance_um": "GAP"
+    },
+    "venues": ["binance_um"],
+    "sort_key": ["open_time", "revision"],
+    "unique_key": ["open_time", "revision"],
+    "partition": "<venue>/<symbol>/mark_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Mark kline open = label (START). Epoch µs UTC (Binance openTime MILLIS converted at staging)."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Historical archive: open_time + interval_us + publish_lag_us (manifest). Live: received_at. Invariant available_at >= open_time + interval_us."
+    },
+    {
+      "name": "open_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Mark Px × 1e8."
+    },
+    {
+      "name": "high_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Mark Px × 1e8."
+    },
+    {
+      "name": "low_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Mark Px × 1e8."
+    },
+    {
+      "name": "close_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Mark Px × 1e8."
+    },
+    {
+      "name": "mark_source",
+      "arrow": "utf8",
+      "nullable": false,
+      "description": "crypto_domain::shadow::MarkSource serde name: MARK_WS | MARK_SAMPLED | MARK_OFFICIAL | LAST_1M. Binance Vision markPriceKlines = MARK_OFFICIAL."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole UTC minute (open_time % interval_us == 0)",
+    "available_at >= open_time + interval_us",
+    "0 < low_e8 <= min(open_e8, close_e8) and max(open_e8, close_e8) <= high_e8",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "historical staging jobs carry revision 0 only (first publication, available_at by the publish_lag formula); for one (venue, symbol, open_time) available_at strictly increases with revision — a correction is never available at or before the revision it corrects (T115); ingest refuses a job that would break this and `lake verify` checks it",
+    "a source row listed in config/v3/lake_source_defects.toml (venue, symbol, stream, open_time, evidence) is excluded at staging, so its minute is a GAP; any other rule violation refuses the whole staging job",
+    "mark_source is one of the four MarkSource names",
+    "source decimal text -> e8 integer by exact decimal parsing (never through a float); a non-zero digit beyond 8 fractional digits is refused, not rounded",
+    "the volume columns of the Binance markPriceKlines CSV are not stored",
+    "a missing minute is not a row (GAP); rows are never synthesized",
+    "a row that breaks a rule refuses the whole staging job"
+  ]
+}

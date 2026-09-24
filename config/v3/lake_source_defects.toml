@@ -1,0 +1,18 @@
+# Source-row defects excluded at lake staging (schemas/lake/bar_ohlcv.v1.json · mark_ohlc.v1.json
+# row_rules). Only the rows listed here are excluded; the excluded minute becomes an empty interval of
+# the venue (Binance = GAP) and shows in the coverage matrix. Any other row-rule violation still refuses
+# the whole staging job. Staging must confirm that a listed row really breaks the listed rule (a listed
+# row that no longer breaks it = stale entry = refused). No floats (ARCHITECTURE.md §5-6).
+schema = "crypto.v3.lake.source_defects.v1"
+
+[[defect]]
+venue = "binance_um"
+symbol = "XRP"
+stream = "bars_1m"
+open_time = "2023-11-30T12:35:00Z"
+open_time_us = 1701347700000000
+rule = "taker_buy_volume_e8 <= volume_e8"
+observed = "volume 91695.7 · quote_volume 200298.79368 · trades 470 · taker_buy_volume 132462.5 · taker_buy_quote_volume 79957.28937 · close 0.6036"
+evidence = "quote_volume / close = 331,840 and taker_buy_quote_volume / close = 132,467 (= taker_buy_volume), so the volume field 91,695.7 is the inconsistent value; the neighbouring minutes 12:34 and 12:36 are consistent. Source file data/replay/datasets/XRPUSDT_2021-06-02_2026-07-30_1713db415e28/daily/klines/XRPUSDT/1m/XRPUSDT-1m-2023-11-30.zip (Binance Vision daily kline archive)"
+action = "EXCLUDE_ROW"
+recorded = "2026-09-24"

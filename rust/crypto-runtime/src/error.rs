@@ -1,7 +1,9 @@
-//! Errors of the storage commands (`maintain --plan|--once`, `archive seal|verify`).
+//! Errors of the storage commands (`maintain --plan|--once`, `archive seal|verify`,
+//! `lake ingest|verify`).
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crypto_store::lake::LakeError;
 use crypto_store::retention::{JobState, PolicyDefect, RetentionError};
 
 use crate::maintain::arch_table::ArchMismatch;
@@ -10,6 +12,20 @@ use crate::maintain::arch_table::ArchMismatch;
 pub enum StorageCommandError {
     #[error(transparent)]
     Retention(#[from] RetentionError),
+    #[error(transparent)]
+    Lake(#[from] LakeError),
+    #[error(
+        "lake schema of {stream} has retention class {schema_class}, storage policy row f has {policy_class}"
+    )]
+    LakeClassMismatch {
+        stream: String,
+        schema_class: String,
+        policy_class: String,
+    },
+    #[error(
+        "storage policy row {store} names no zone cap (`cap.zone` of a declared zone): new lake ingests cannot be bounded"
+    )]
+    LakeZoneMissing { store: String },
     #[error("io at {path}: {source}")]
     Io {
         path: PathBuf,

@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:crypto:v3:schema:lake:manifest:v1",
+  "title": "lake manifest v1 - one venue of the H1 lake",
+  "description": "ARCHITECTURE.md §3-0 DP-4 · DP-7 · §3-2 row f · §3-8. File `data/lake/_manifests/<venue>.json`, the source of truth of which lake files exist. Single writer = crypto-store under `data/lake/.writer.lock`; a new generation is written to a temp file and renamed over the old one (readers see the old or the new generation, never a mix). Readers use only the files listed here; a file under data/lake/<venue>/ that the manifest does not list is not lake data. `crypto-runtime lake verify --manifest <file>` re-reads every listed file and prints `integrity=PASS|FAIL … seal content_hash=<hex>`.\n\nHashes (DP-7: file bytes and logical content are separate):\n- file `sha256` = SHA-256 of the Parquet file bytes (integrity; changes with compression).\n- file `content_hash` and day leaf = crypto_store::retention::rows logical rows hash (tag `crypto.v3.archive.rows.v2`: schema descriptor + canonical row encoding `crypto.v3.archive.row.v1`) over the rows in sort-key order — per file, and per UTC day of open_time (a day's rows may span files).\n- series `content_root` = SHA-256(\"crypto.v3.lake.series.v1\" ‖ 0x00 ‖ canonical JSON {\"days\":[[\"YYYY-MM-DD\",\"<leaf hex>\"],…],\"lake_schema_sha256\":…,\"stream\":…,\"symbol\":…,\"venue\":…}) with days ascending. It does not depend on file boundaries or compression, so daily → monthly compaction and ZSTD 3 → 9 re-compression keep it (T114).\n- `seal.content_hash` = SHA-256(\"crypto.v3.lake.seal.v1\" ‖ 0x00 ‖ canonical JSON {\"series\":[[symbol, stream, content_root],…],\"venue\":…}) with series in (symbol_rank, stream) order. Two verify runs over the same files print the same value.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "venue", "generation", "previous_sha256", "written_at_us", "writer", "series", "seal"],
+  "properties": {
+    "schema": {
+      "const": "crypto.v3.lake.manifest.v1"
+    },
+    "venue": {
+      "enum": ["binance_um", "kraken"]
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Increments by 1 on every write. Parquet files written by this generation are named part-<generation:06>-<seq:04>.parquet."
+    },
+    "previous_sha256": {
+      "type": ["string", "null"],
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the previous generation's manifest file bytes; null for generation 1."
+    },
+    "written_at_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "writer": {
+      "type": "string",
+      "pattern": "\\S",
+      "description": "`crypto-runtime lake ingest <version>` (or compact/seal)."
+    },
+    "series": {
+      "type": "array",
+      "description": "One entry per (symbol, stream), in (symbol_rank, stream) order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "symbol", "stream", "registry_stream", "lake_schema", "lake_schema_sha256",
+          "empty_interval_semantics", "publish_lag_us", "publish_lag_evidence", "files",
+          "rows", "min_open_time_us", "max_open_time_us", "day_count", "content_root", "sources", "jobs"
+        ],
+        "properties": {
+          "symbol": { "enum": ["BTC", "ETH", "SOL", "XRP", "BNB"] },
+          "stream": { "enum": ["bars_1m", "mark_1m"] },
+          "registry_stream": { "enum": ["R1", "R3"] },
+          "lake_schema": { "enum": ["crypto.v3.lake.bar_ohlcv.v1", "crypto.v3.lake.mark_ohlc.v1"] },
+          "lake_schema_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "empty_interval_semantics": { "enum": ["GAP", "NO_TRADE"] },
+          "publish_lag_us": { "type": "integer", "minimum": 0 },
+          "publish_lag_evidence": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "Source of the publish_lag_us value (document URL or measurement file), recorded once per series."
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "path", "partition", "rows", "bytes", "sha256", "content_hash",
+                "min_open_time_us", "max_open_time_us", "min_revision", "max_revision", "generation"
+              ],
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Relative to data/lake/: <venue>/<symbol>/<stream>/year=<yyyy>/month=<mm>/part-<gen:06>-<seq:04>.parquet. Must match that shape exactly (verify refuses any other path, `..`, absolute or drive paths)."
+                },
+                "partition": {
+                  "type": "string",
+                  "pattern": "^year=[0-9]{4}/month=(0[1-9]|1[0-2])$"
+                },
+                "rows": { "type": "integer", "minimum": 1 },
+                "bytes": { "type": "integer", "minimum": 1 },
+                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "min_open_time_us": { "type": "integer" },
+                "max_open_time_us": { "type": "integer" },
+                "min_revision": { "type": "integer", "minimum": 0 },
+                "max_revision": { "type": "integer", "minimum": 0 },
+                "generation": { "type": "integer", "minimum": 1 }
+              }
+            }
+          },
+          "rows": { "type": "integer", "minimum": 0 },
+          "min_open_time_us": { "type": ["integer", "null"] },
+          "max_open_time_us": { "type": ["integer", "null"] },
+          "day_count": { "type": "integer", "minimum": 0 },
+          "content_root": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "sources": {
+            "type": "array",
+            "description": "Every source object ever ingested into this series (from staging_job.v1 `sources`), sorted by uri. DP-9: the raw object is not kept locally after ingest; this record is how it is re-acquired.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["uri", "sha256", "bytes", "source_revision", "retrieved_at_us", "job_id"],
+              "properties": {
+                "uri": { "type": "string" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                "bytes": { "type": "integer", "minimum": 0 },
+                "source_revision": { "type": "string" },
+                "retrieved_at_us": { "type": "integer" },
+                "job_id": { "type": "string" }
+              }
+            }
+          },
+          "jobs": {
+            "type": "array",
+            "description": "Applied staging jobs in application order. Re-ingesting an applied job_id with the recorded staged_digest is a no-op; the same job_id with another staged_digest is refused. The union of the jobs' windows is what the series has collected: the reader refuses a read window that meets a span outside it (uncollected, never read as GAP/NO_TRADE).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["job_id", "generation", "rows_added", "rows_already_present", "window", "staged_digest"],
+              "properties": {
+                "job_id": { "type": "string" },
+                "generation": { "type": "integer", "minimum": 1 },
+                "rows_added": { "type": "integer", "minimum": 0 },
+                "rows_already_present": { "type": "integer", "minimum": 0 },
+                "window": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["t0_us", "t1_us"],
+                  "properties": {
+                    "t0_us": { "type": "integer" },
+                    "t1_us": { "type": "integer" }
+                  },
+                  "description": "The staging job's window [t0_us, t1_us) (staging_job.v1.json `window`, t0_us < t1_us): the span its sources cover."
+                },
+                "staged_digest": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Hex SHA-256 over the job's staging_job.v1.json files[].sha256 values in listed order joined by \\n: what the staging directory held when the job was applied."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "seal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "content_hash"],
+      "properties": {
+        "algorithm": { "const": "crypto.v3.lake.seal.v1" },
+        "content_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

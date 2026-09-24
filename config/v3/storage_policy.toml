@@ -32,7 +32,9 @@
 # `crypto-runtime archive seal --store <id> --src …` accepts only sources under a fixed prefix of
 # that row's locations (same rule, relative to --root). `crypto-runtime maintain --once` (daily
 # scheduled task) = census + watermark, due source removal and abandoned staging cleanup in the
-# archive root of row s (fixed prefix data/archive), only while this plan is clean.
+# archive root of row s (fixed prefix data/archive), then abandoned lake staging cleanup of row g
+# (data/lake/_staging: unmarked job dirs by newest mtime, _download files one by one, 3 days, under
+# data/lake/.writer.lock — skipped and reported when an ingest holds it), only while this plan is clean.
 #
 # TOML floats are forbidden (ARCHITECTURE.md §5-6): sizes are strings ("76.5GB", 1GB = 1024^3 B).
 schema_version = "crypto.v3.storage_policy.v1"
@@ -270,7 +272,7 @@ class = "ROLLUP_PERMANENT"
 active_ttl = "permanent"
 cap = { zone = "Z1" }
 zone = "Z1"
-on_expiry = "일 파티션 → 월·연 compaction(ZSTD 3 → 9), 8MB 미만 파일 병합, 구 파일은 24h 유예 뒤 삭제"
+on_expiry = "UTC 월 파티션 안 파일 2개 이상 → 1개로 compaction(ZSTD 3 → 9), 구 파일은 새 파일 논리 해시 일치 + 24h 유예 뒤 삭제"
 on_cap = "신규 ingest 거부 + 경보"
 tests = ["T114", "T115", "T125"]
 
@@ -446,9 +448,9 @@ tests = []
 [[store]]
 id = "r"
 name = "DuckDB 카탈로그"
-path = "data/lake/_catalog.duckdb"
+path = "data/lake/_catalog/gen-<n:06>.duckdb · data/lake/_catalog/CURRENT"
 format = "DuckDB(VIEW만)"
-writer = "crypto_etl catalog rebuild(temp + rename)"
+writer = "crypto_etl catalog rebuild(새 세대 파일 → CURRENT 원자 교체 → 읽는 중이 아닌 구 세대 삭제)"
 readers = ["연구(read_only=True)"]
 class = "DERIVED_REBUILDABLE"
 active_ttl = { generations = 1 } # 최신 1개

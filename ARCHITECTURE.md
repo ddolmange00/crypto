@@ -188,7 +188,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | readmodel | Arrow IPC 세대 파일 | `data/runtime_v3/readmodel/` | 화면 투영(캐시) |
 | 보관(로컬) | Parquet + ZSTD 고압축 | `data/archive/` | 기간 경과 SOR·체결 슬라이스·월 체크포인트·outbox·trace 롤업 |
 | COLD | 봉인 파일 복제 | 외장/NAS — **매체 지정 = 대표님 결정 대기(B7, OWN-G)** | 런타임 의존 없음 |
-| 카탈로그 | DuckDB VIEW | `data/lake/_catalog.duckdb` | 연구 조회 전용 |
+| 카탈로그 | DuckDB VIEW | `data/lake/_catalog/gen-<n>.duckdb` + `CURRENT` | 연구 조회 전용 |
 | 선언 | TOML → 정준 JSON | `strategies/packages/<ID>/<VER>/`, `config/v3/*.toml` | 레시피 패키지·정책 값(`config_hash`) |
 
 ### §3-2. 저장 계약표 (유일 정본, 부록 S-04 확장)
@@ -202,7 +202,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | c | readmodel | `data/runtime_v3/readmodel/<axis>/gen-<n>.arrow`(새 이름으로만 생성, 덮어쓰기 0) | runtime::projection | surface | EPHEMERAL | 최근 2세대 | 합 ≤ 50MB(Z6) | 새 세대 생성 뒤 3번째 세대 삭제 | 투영 중지 + 경보(매매 영향 0) | — |
 | d | holdout 원장 | `config/v3/holdout_ledger.jsonl`(git 추적, 행마다 `prev_sha256`). config_hash 입력 아님 | 시드 = `crypto_etl holdout seed` 1회(I21-a) → 이후 `crypto-runtime holdout {open,freeze,declare-forward}` 단일 writer(lockfile) | crypto-store::holdout(로더 거부) · Python RO | SOR_PERMANENT | 영구(git) | ≤ 1MB(`# unverified initial`) | 없음(git 이력이 보관) | — | T123 |
 | e | 운영자 inbox | `data/runtime_v3/control_inbox.sqlite3` | `operator_command()` 단일 함수(§4-3) | runtime RO | SOR_PERMANENT | 영구 | 수 KB(Z5) | 없음 | — | T127·T128 |
-| f | 레이크 H1·롤업 | `data/lake/<venue>/<symbol>/<stream>/year=/month=/part-<gen>-<seq>.parquet` + `_manifests/` | crypto-store(`crypto-runtime lake {ingest,seal,compact}`, `data/lake/.writer.lock`) | store · DuckDB VIEW · Python RO | ROLLUP_PERMANENT | 영구 | Z1 10GB | 일 파티션 → 월·연 compaction(ZSTD 3 → 9). **병합 대상 = 닫힌 파티션 안 파일 2개 이상**(Iceberg rewrite의 '최소 입력 파일' 원리 — 8MB 미만 비율은 건강 지표로만 본다, 저빈도 스트림 연 파일이 영구 병합 후보가 되는 것을 막음). 병합으로 대체된 구 파일은 새 파일 논리 해시 일치 + 24h 유예 뒤 삭제(같은 계층 안 대체라 COLD 규칙 비적용) | 신규 ingest 거부 + 경보 | T114·T115·T125 |
+| f | 레이크 H1·롤업 | `data/lake/<venue>/<symbol>/<stream>/year=/month=/part-<gen>-<seq>.parquet` + `data/lake/_manifests/<venue>.json`(계약 `rust/crypto-domain/schemas/lake/*.v1.json`) | crypto-store(`crypto-runtime lake {ingest,seal,compact}`, `data/lake/.writer.lock`) | store · DuckDB VIEW · Python RO | ROLLUP_PERMANENT | 영구 | Z1 10GB | UTC 월 파티션(`year=/month=`) 안의 파일을 1개로 compaction(ZSTD 3 → 9). **병합 대상 = 닫힌 파티션 안 파일 2개 이상**(Iceberg rewrite의 '최소 입력 파일' 원리 — 8MB 미만 비율은 건강 지표로만 본다, 저빈도 스트림 월 파일이 영구 병합 후보가 되는 것을 막음). 병합으로 대체된 구 파일은 새 파일 논리 해시 일치 + 24h 유예 뒤 삭제(같은 계층 안 대체라 COLD 규칙 비적용) | 신규 ingest 거부 + 경보 | T114·T115·T125 |
 | g | 레이크 staging | `data/lake/_staging/<job_id>/*.arrows` · `data/archive/_staging/<job_id>/` | ingest/보관 job(Python은 다운로드·CHECKSUM 뒤 여기까지만 씀) | crypto-store | EPHEMERAL | job 수명 | Z7 5GB | job 완료 즉시 삭제(job 소유), 고아 GC = 마커 있는 staging(crypto-store job) 24h · 마커 없는 staging(Python export 등, Rust 잠금 밖) 3일 | 새 job 거부 | T113 |
 | h | Tape(활성) | `data/runtime_v3/tape/<yyyymmdd>/<HH>.arrows`(**단일 전순서 스트림**, 전 심볼·전 stream) | 커널 스레드(write-ahead) | replay · 봉인 job | RAW_ROLLING | 해당 시간 | Z2 | 시간 마감 +2분 봉인 → `data/lake/tape/date=/hour=HH.parquet`(ZSTD) → 논리 해시 대조 → .arrows 삭제 | 쓰기 실패 = `CapabilityDegraded(TAPE)` → 신규 위험 0, 보호 유지 | T114 |
 | i | 봉인 Tape | `data/lake/tape/date=/hour=HH.parquet` | crypto-store | replay | RAW_ROLLING(30일) | 30일 | Z2 9GB | 30일 경과: 사건 슬라이스·soak 보류·열린 캠페인 구간을 먼저 추출 → 나머지는 COLD 지정 전 = 정책 삭제, 지정 뒤 = COLD 복제·해시 일치 뒤 로컬 제거 | 가장 오래된 시간 파일부터 같은 처리(기간·GB 중 먼저) | T110 |
@@ -214,7 +214,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | o | LLM inbox | `data/exchange_v3/semantic/inbox/` | runtime | crypto_semantic | EPHEMERAL | 처리 완료까지 | ≤ 64MB(`# unverified initial`) | 처리 뒤 삭제 | — | — |
 | p | 재생 run | `data/replay_v3/runs/<runkey16>/{run_manifest.json, ledger.sqlite3, chain.jsonl, out/*.parquet}` | `crypto-runtime replay`(run마다 lease·heartbeat) | crypto_research | DERIVED_REBUILDABLE | LRU | Z9 20GB | **실패·중단 run(lease 만료)** = run_manifest·chain·오류 요약만 남기고 자동 회수. 정상 run = golden·보고서 인용 run 제외 LRU | **신규 replay 시작 거부** + `gc` 계획 산출(apply는 대표님 승인) | — |
 | q | 연구 study · artifact | `data/research_v3/{studies/<name>/, artifacts/<id>/}` | Python | Python · Rust artifact 로더 | study = DERIVED · artifact = SOR | study 수명 | Z10 10GB(study당 5GB) | study 종료 → 요약은 `pipeline/results/session_*`, 원본은 gc 계획. artifact 영구(수 MB) | 초과 쓰기 거부 | — |
-| r | DuckDB 카탈로그 | `data/lake/_catalog.duckdb`(VIEW만) | `crypto_etl catalog rebuild`(temp + rename) | 연구(`read_only=True`) | DERIVED_REBUILDABLE | 최신 1개 | ≤ 50MB(Z1) | 매니페스트 세대가 바뀌면 재생성 | — | T124 |
+| r | DuckDB 카탈로그 | `data/lake/_catalog/gen-<n:06>.duckdb` + `data/lake/_catalog/CURRENT`(VIEW만, FINAL_LOCK 창 제외 술어) | `crypto_etl catalog rebuild`(새 세대 파일 → `CURRENT` 원자 교체 → 읽는 중이 아닌 구 세대 삭제. Windows는 열린 DuckDB 파일 위 rename 불가) | 연구(`read_only=True`) | DERIVED_REBUILDABLE | 최신 1개 | ≤ 50MB(Z1) | 매니페스트 세대가 바뀌면 재생성 | — | T124 |
 | s | 보관 계층(로컬) | `data/archive/<class>/<store>/year=/month=/part-<gen>.parquet` + `data/archive/_manifest/<store>.json` | crypto-store(`crypto-runtime archive seal`) | 감사·재생·연구(RO) | 원 클래스 유지 | COLD 복제 전까지 로컬 | 원 구역에 합산 | COLD 지정 뒤 COLD 복제·해시 일치 → SOR 원본 제거 허가 | 원 구역 규칙 | T122 |
 | t | ballast | `data/runtime_v3/.reserve` | runtime(부팅 시 생성) | — | — | 상주 | Z8 2GB | — | W5에서 해제 | T120 |
 | u | Rust 빌드 산출 | `rust/target` | cargo | — | BUILD_ARTIFACT | — | Z11 8GB | — | `cargo clean` 별도 호출 | — |
@@ -677,7 +677,7 @@ python/              pyproject.toml · uv.lock · src/{crypto_contracts, crypto_
 ui/desk/             Svelte 5 + Vite + TypeScript(pnpm) · Lightweight Charts · Arrow IPC → dist/(crypto-surface가 서빙, git 추적 0)
 config/v3/           정책 값 TOML(config_hash) · ops/(fingerprint 제외) · holdout_ledger.jsonl(git 추적, prev_sha256 체인)
 tests/v3/            golden/{canon,numeric,time,inputs,primitive/<name>,map_parity,tapes/<name>,arrow_compat}/ · holdout/
-data/                lake/(+_staging, _manifests, tape, slices, trace, _catalog.duckdb) · runtime_v3/ · replay_v3/ · research_v3/
+data/                lake/(+_staging, _manifests, tape, slices, trace, _catalog/) · runtime_v3/ · replay_v3/ · research_v3/
                      archive/(+_staging, _manifest) · exchange_v3/semantic/{inbox,outbox} · auto_trade_runtime/(Arm A, 감축 대상)   .gitignore
 scripts/research/    golden_export_<p>.py(.venv-win 실행)
 00_auto_trade/       현행 Python V3(Arm A) — P7에서 legacy/로 이동
@@ -748,7 +748,7 @@ scripts/research/    golden_export_<p>.py(.venv-win 실행)
 
 ### §10-5. 경계 파일·스키마·Arrow 타입
 
-- 스키마 레지스트리 = `rust/crypto-domain/schemas/…/*.v<N>.json`(사람이 커밋, SSOT). 예: `lake/bar_ohlcv.v1.json` = `label_semantics START · interval_rule HALF_OPEN · empty_interval_semantics · source_time_unit · sort_key · partition · compression **zstd level 3 명시**(parquet-rs 기본은 무압축, `ZstdLevel::default()`=1 — zstd 공식 기본 레벨 3) · row_group_rows = 1,048,576(DuckDB 권장 100K~1M행, 1분봉 연 파일 525,600행 = row group 1개) · fields(open_time timestamp_us_utc, *_e8 int64, volume_e8 decimal128_38_8)`. 레지스트리 파일 sha256은 매니페스트와 fingerprint(`domain_schema_hash`)에 넣는다.
+- 스키마 레지스트리 = `rust/crypto-domain/schemas/…/*.v<N>.json`(사람이 커밋, SSOT). 예: `lake/bar_ohlcv.v1.json` = `label_semantics START · interval_rule HALF_OPEN · empty_interval_semantics · source_time_unit · sort_key · partition · compression **zstd level 3 명시**(parquet-rs 기본은 무압축, `ZstdLevel::default()`=1 — zstd 공식 기본 레벨 3) · row_group_rows = 1,048,576(DuckDB 권장 100K~1M행, 1분봉 월 파일 ≤ 44,640행 = row group 1개) · fields(open_time timestamp_us_utc, *_e8 int64, volume_e8 decimal128_38_8)`. 레지스트리 파일 sha256은 매니페스트와 fingerprint(`domain_schema_hash`)에 넣는다.
 - Arrow 허용(pyarrow 25.0.1 ↔ arrow-rs 59.3.0): Int8/16/32/64 · Boolean · Utf8 · Binary · FixedSizeBinary(32) · Timestamp(µs,"UTC") · Decimal128(38,8) · Float64(`*_f64` 연구 산출만). 금지: LargeUtf8·Utf8View/BinaryView(Polars string_view는 캐스트) · Float16/32 · tz 없는 Timestamp · Date · Duration(→ Int64 `*_us`) · Map · Union · 레이크의 List/Struct · Dictionary. 호환 게이트 `tests/v3/golden/arrow_compat/`(양방향 왕복), 버전 상향 시 필수 통과.
 - ModelArtifact 로더: `available_at ≤ decision_at` 아니면 거부 · `trained_window ∩ FINAL_UNTOUCHED ≠ ∅`이면 실패 · 재생 사다리 기본 `calibrated_probability = null`(배수 1.0) · 보정 배수는 walk-forward(`trained_through < 적용 창 시작 − embargo`) 절제 arm으로만 · FINAL·forward 판정은 holdout 시작 전 artifact 1개 고정 · `ScenarioCard.pin.calibration_artifact_id` 기록.
 - holdout: 재생은 열리지 않은 FINAL 창을 읽지 않는다. 원장 = `config/v3/holdout_ledger.jsonl`(§3-2 d행).

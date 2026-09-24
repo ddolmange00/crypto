@@ -5,12 +5,15 @@
 //! archive files changes (a job enters or leaves `verified`/`source_removed`), so replaying a
 //! crashed job converges to the same functional state as an uninterrupted run (same jobs, states,
 //! paths, hashes and generation; only the `*_at_ms` fields carry the rerun's clock).
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crypto_domain::canonical::encode_canonical;
 use serde::{Deserialize, Serialize};
 
-use super::archive::{StagedCopy, VerifyReport, is_staging_export_path};
+use super::archive::{
+    StagedCopy, VerifyReport, build_dst_path, is_name, is_partition, validate_source_path,
+};
 use super::durable::{create_dir_all, write_file_atomic};
 use super::error::RetentionError;
 use super::policy::{RetentionClass, SourceRemovalRule, SourceRole};
@@ -65,7 +68,8 @@ pub struct ArchiveJobEntry {
     pub input_gen: String,
     pub row_count: i64,
     pub logical_hash: String,
-    /// Relative to the archive root, `/`-separated: `<CLASS>/<store>/<partition>/part-<gen>.parquet`.
+    /// Relative to the archive root, `/`-separated: exactly
+    /// `<CLASS>/<store>/<partition>/part-<gen>.parquet` of this entry (checked at load).
     pub dst_path: String,
     pub dst_bytes: Option<i64>,
     pub dst_sha256: Option<String>,
@@ -122,7 +126,49 @@ impl ArchiveJobEntry {
         }
     }
 
-    fn validate_consistency(&self, archive_root: &Path) -> Result<(), String> {
+    /// [`Self::evaluate_layout`] again right before an unlink or rename that takes a path from
+    /// this entry of `store`'s manifest: a violation is [`RetentionError::ManifestInvalid`] and
+    /// nothing is touched.
+    pub(crate) fn validate_layout(
+        &self,
+        archive_root: &Path,
+        store: &str,
+    ) -> Result<(), RetentionError> {
+        self.evaluate_layout(archive_root, store).map_err(|reason| {
+            RetentionError::ManifestInvalid {
+                path: manifest_path(archive_root, store),
+                reason,
+            }
+        })
+    }
+
+    /// The paths this entry names keep the archive layout, so an edited manifest cannot aim an
+    /// unlink or rename anywhere else: `dst_path` is exactly [`build_dst_path`] of this entry's
+    /// class, `store`, partition and `part_gen` (store and partition segments [`is_name`],
+    /// `part_gen` ≥ 1 — no `..`, root, drive letter, backslash or empty segment can pass), and
+    /// every source passes [`validate_source_path`] for the entry's role.
+    fn evaluate_layout(&self, archive_root: &Path, store: &str) -> Result<(), String> {
+        if !is_name(store, false) || !is_partition(&self.partition) || self.part_gen < 1 {
+            return Err(format!(
+                "job {} has store {store:?}, partition {:?} or part_gen {} outside the archive layout",
+                self.job_id, self.partition, self.part_gen
+            ));
+        }
+        let expected = build_dst_path(self.class, store, &self.partition, self.part_gen);
+        if self.dst_path != expected {
+            return Err(format!(
+                "job {} dst_path {:?} is not {expected:?}",
+                self.job_id, self.dst_path
+            ));
+        }
+        for source in &self.sources {
+            validate_source_path(archive_root, self.source_role, Path::new(&source.path))
+                .map_err(|reason| format!("job {}: {reason}", self.job_id))?;
+        }
+        Ok(())
+    }
+
+    fn validate_consistency(&self, archive_root: &Path, store: &str) -> Result<(), String> {
         if self.state.is_published()
             && (self.verified_at_ms.is_none()
                 || self.dst_sha256.is_none()
@@ -139,18 +185,7 @@ impl ArchiveJobEntry {
                 self.job_id
             ));
         }
-        if self.source_role == SourceRole::StagingExport {
-            let outside = self
-                .sources
-                .iter()
-                .find(|source| !is_staging_export_path(archive_root, Path::new(&source.path)));
-            if let Some(source) = outside {
-                return Err(format!(
-                    "job {} is a staging export but source {} is not inside the archive root outside its layout",
-                    self.job_id, source.path
-                ));
-            }
-        }
+        self.evaluate_layout(archive_root, store)?;
         let rule = self.source_removal_rule();
         if self.state == JobState::SourceRemoved && rule != SourceRemovalRule::AfterGrace {
             return Err(format!(
@@ -200,10 +235,13 @@ pub fn manifest_path(archive_root: &Path, store: &str) -> PathBuf {
 }
 
 /// Loads the store manifest; a missing file is an empty manifest. Rejects non-canonical bytes,
-/// a foreign format/store and internally inconsistent entries (missing verification fields, a
-/// staging-export job whose sources are not staging exports of this archive root, or a
+/// a foreign format/store and internally inconsistent entries: missing verification fields, paths
+/// outside the archive layout (`dst_path` other than the entry's own
+/// `<CLASS>/<store>/<partition>/part-<gen>.parquet`, a source that fails
+/// `archive::validate_source_path` — the rule `ArchiveJobEntry::validate_layout` checks again
+/// before every unlink or rename), two jobs on one `part_gen` (one archive file), or a
 /// `source_removed` job whose rule keeps its originals — only
-/// [`SourceRemovalRule::AfterGrace`] jobs ever reach that state).
+/// [`SourceRemovalRule::AfterGrace`] jobs ever reach that state.
 pub fn load_manifest(archive_root: &Path, store: &str) -> Result<ArchiveManifest, RetentionError> {
     let path = manifest_path(archive_root, store);
     let bytes = match std::fs::read(&path) {
@@ -228,8 +266,16 @@ pub fn load_manifest(archive_root: &Path, store: &str) -> Result<ArchiveManifest
             manifest.format, manifest.store
         )));
     }
+    let mut part_gens = BTreeSet::new();
     for job in &manifest.jobs {
-        job.validate_consistency(archive_root).map_err(invalid)?;
+        job.validate_consistency(archive_root, store)
+            .map_err(invalid)?;
+        if !part_gens.insert(job.part_gen) {
+            return Err(invalid(format!(
+                "job {} repeats part_gen {}: two jobs would share one archive file",
+                job.job_id, job.part_gen
+            )));
+        }
     }
     Ok(manifest)
 }

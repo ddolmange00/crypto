@@ -21,6 +21,7 @@
 //! Deletion is confined to `archive_root` (own and orphan staging directories, the manifest temp
 //! file, a copy that failed verification, staging exports) plus the request's own source files in
 //! step 6.
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read};
 use std::path::{Component, Path, PathBuf};
@@ -133,10 +134,11 @@ impl VerifyReport {
     }
 }
 
-/// Structural checks of a request: names cannot escape the archive root, sources are absolute
-/// UTF-8 paths without duplicates (order is kept as given), staging-export sources lie inside the
-/// archive root outside its layout ([`is_staging_export_path`]), the class is archivable, the
-/// reader grace is positive.
+/// Structural checks of a request: names cannot escape the archive root, sources are UTF-8 paths
+/// without duplicates (order is kept as given) that pass `validate_source_path` (absolute, never
+/// in the archive layout, staging exports in their shape) — the rule every manifest entry is
+/// loaded with, so a valid request never records an entry the loader refuses — the class is
+/// archivable, the reader grace is positive.
 pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), RetentionError> {
     let invalid = |reason: String| Err(RetentionError::InvalidRequest(reason));
     if !request.archive_root.is_absolute() {
@@ -148,11 +150,7 @@ pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), Retentio
     if !is_name(&request.store, false) {
         return invalid(format!("store {:?} is not [A-Za-z0-9_-]+", request.store));
     }
-    if !request
-        .partition
-        .split('/')
-        .all(|segment| is_name(segment, true))
-    {
+    if !is_partition(&request.partition) {
         return invalid(format!(
             "partition {:?} has an invalid segment",
             request.partition
@@ -178,9 +176,8 @@ pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), Retentio
     }
     for (index, source) in request.sources.iter().enumerate() {
         let text = path_text(source)?;
-        if !source.is_absolute() {
-            return invalid(format!("source {text} is not absolute"));
-        }
+        validate_source_path(&request.archive_root, request.source_role, source)
+            .map_err(RetentionError::InvalidRequest)?;
         // Path equality compares components, so `C:\x\a` and `C:/x/a` are the same source.
         if request.sources[..index]
             .iter()
@@ -188,16 +185,108 @@ pub fn validate_archive_request(request: &ArchiveRequest) -> Result<(), Retentio
         {
             return invalid(format!("source {text} is listed twice"));
         }
-        if request.source_role == SourceRole::StagingExport
-            && !is_staging_export_path(&request.archive_root, source)
-        {
-            return invalid(format!(
-                "staging export {text} is not inside archive root {} outside its layout",
-                request.archive_root.display()
-            ));
-        }
     }
     Ok(())
+}
+
+/// Where a job source may lie, for every request and every manifest entry (checked at load and
+/// again before an unlink): an absolute path; with `.` and `..` resolved lexically, never the
+/// archive root itself or inside its layout ([`is_in_archive_layout`]); for
+/// [`SourceRole::StagingExport`] a staging export ([`is_staging_export_path`]). Lexical: links
+/// and other spellings of a path (`\\?\`, UNC shares, short names) are not resolved — that a
+/// source belongs to its policy row's locations is the caller's allow-list (crypto-runtime
+/// `validate_source_locations`, before a seal and for every due removal).
+pub(crate) fn validate_source_path(
+    archive_root: &Path,
+    role: SourceRole,
+    path: &Path,
+) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("source {} is not absolute", path.display()));
+    }
+    if role == SourceRole::StagingExport && !is_staging_export_path(archive_root, path) {
+        return Err(format!(
+            "staging export {} is not inside archive root {} outside its layout",
+            path.display(),
+            archive_root.display()
+        ));
+    }
+    if is_in_archive_layout(archive_root, path) {
+        return Err(format!(
+            "source {} lies in the layout of archive root {} (the root, a file directly in it, {STAGING_DIR}/, {MANIFEST_DIR}/ or a class directory)",
+            path.display(),
+            archive_root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// `path` is `archive_root` or lies in the archive's own layout: a file directly in the root (the
+/// retention log, the writer lock) or anything under `_staging/`, `_manifest/` or a `<CLASS>/`
+/// directory. `.` and `..` are resolved lexically first (as Windows resolves a path before the
+/// file system sees it), and components compare ASCII case-insensitively (Windows and default
+/// macOS volumes resolve `Archive\_Manifest` to `archive\_manifest`).
+fn is_in_archive_layout(archive_root: &Path, path: &Path) -> bool {
+    let root = build_lexical_components(archive_root);
+    let target = build_lexical_components(path);
+    let Some(below_root) = target.get(root.len()..) else {
+        return false;
+    };
+    let inside = root
+        .iter()
+        .zip(&target)
+        .all(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b.as_os_str()));
+    inside
+        && match below_root {
+            [] | [_] => true,
+            [first, ..] => is_reserved_layout_name(first.as_os_str()),
+        }
+}
+
+/// Components of `path` with `.` dropped and each `..` removing the normal component before it
+/// (never a root or prefix).
+fn build_lexical_components(path: &Path) -> Vec<Component<'_>> {
+    let mut components = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(components.last(), Some(Component::Normal(_))) {
+                    components.pop();
+                }
+            }
+            other => components.push(other),
+        }
+    }
+    components
+}
+
+/// A top-level name of the archive layout: `_staging`, `_manifest` or a class directory (ASCII
+/// case-insensitive).
+fn is_reserved_layout_name(name: &OsStr) -> bool {
+    [STAGING_DIR, MANIFEST_DIR]
+        .into_iter()
+        .chain(RetentionClass::ALL.iter().map(|class| class.as_str()))
+        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+}
+
+/// A partition: `/`-separated [`is_name`] segments with the partition characters.
+pub(crate) fn is_partition(text: &str) -> bool {
+    text.split('/').all(|segment| is_name(segment, true))
+}
+
+/// The only `dst_path` of a job: `<CLASS>/<store>/<partition>/part-<part_gen>.parquet`, relative
+/// to the archive root, `/`-separated.
+pub(crate) fn build_dst_path(
+    class: RetentionClass,
+    store: &str,
+    partition: &str,
+    part_gen: i64,
+) -> String {
+    format!(
+        "{}/{store}/{partition}/part-{part_gen}.parquet",
+        class.as_str()
+    )
 }
 
 /// A store name or partition segment: `[A-Za-z0-9_-]` (plus `=` and `.` in partitions), never `.`
@@ -233,13 +322,8 @@ pub fn is_staging_export_path(archive_root: &Path, path: &Path) -> bool {
     let Some(Component::Normal(first)) = components.next() else {
         return false;
     };
-    let first = first.to_string_lossy();
-    let reserved = [STAGING_DIR, MANIFEST_DIR]
-        .into_iter()
-        .chain(RetentionClass::ALL.iter().map(|class| class.as_str()))
-        .any(|name| first.eq_ignore_ascii_case(name));
     let rest: Vec<Component<'_>> = components.collect();
-    !reserved
+    !is_reserved_layout_name(first)
         && !rest.is_empty()
         && rest
             .iter()
@@ -395,12 +479,8 @@ pub fn build_job_entry(
         }
         None => {
             let part_gen = manifest.next_part_gen();
-            let dst_path = format!(
-                "{}/{}/{}/part-{part_gen}.parquet",
-                request.class.as_str(),
-                request.store,
-                request.partition
-            );
+            let dst_path =
+                build_dst_path(request.class, &request.store, &request.partition, part_gen);
             let dst = resolve_archive_path(&request.archive_root, &dst_path);
             if dst.try_exists().map_err(RetentionError::io(&dst))? {
                 return Err(RetentionError::UnreservedDestination { path: dst });
@@ -563,11 +643,15 @@ fn build_writer_properties(entry: &ArchiveJobEntry) -> Result<WriterProperties, 
 
 /// Step 4: atomic rename of the staged copy onto the reserved destination (replacing a copy
 /// left by an interrupted attempt of the same job), then removal of the job's staging directory.
+/// The entry's layout in `store` is checked again before the rename
+/// ([`ArchiveJobEntry::validate_layout`]).
 pub(crate) fn apply_promotion(
     archive_root: &Path,
+    store: &str,
     entry: &ArchiveJobEntry,
     staged: &StagedCopy,
 ) -> Result<PathBuf, RetentionError> {
+    entry.validate_layout(archive_root, store)?;
     let staging = staging_dir(archive_root, &entry.job_id);
     if !staged.path.starts_with(&staging) {
         return Err(RetentionError::InvalidRequest(format!(
