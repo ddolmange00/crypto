@@ -1,6 +1,6 @@
 ---
 type: result
-status: partial-awaiting-owner
+status: awaiting-owner-ok
 updated: 2026-09-25
 tags: [crypto, v3, 20pct, lake, holdout, bars, pit, staging, kraken, binance-vision, I21, I22]
 ---
@@ -25,16 +25,23 @@ tags: [crypto, v3, 20pct, lake, holdout, bars, pit, staging, kraken, binance-vis
 - **레이크 staging 회수(W3-F)**: `maintain --once`가 `data/lake/_staging`의 버려진 job(최신 mtime 3일)·`_download` 파일(파일별 3일)을 레이크 lock 아래에서 회수, lock 사용 중이면 건너뛰고 보고.
 - **Python(W3-B)**: `crypto_etl lake inventory|plan-download|download|stage|prune-downloads` · `coverage` · `kraken-report` · `fixture-manifest` · `catalog rebuild`(VIEW만, FINAL_LOCK 창 제외 술어, `data/lake/_catalog/gen-<n>.duckdb` + `CURRENT`).
 - **C20-01 실측**: 인벤토리 `data/replay/datasets` 파일 261,141개 3,376,091,227 B(고유 95,221개 1,215,928,921 B, 하드링크·사본 165,900) · 공개 GET(data.binance.vision) 약 1,832건 225 MB 전부 `.CHECKSUM` sha256 일치 · BNB markPriceKlines 2026-06 월 파일에 06-29 누락(일 파일 07-23 재게시) → 더 늦게 게시되고 달을 다 덮는 일 파일을 우선.
-- **적재(C20-02, 부분)**: release 바이너리로 시리즈당 job 1개 → ingest.
+- **적재(C20-02)**: release 바이너리로 시리즈당 job 1개 → ingest. 09-25 00:24~00:31 백그라운드 루프가 SOL staging 중 하네스 메모리 회수로 중단(레이크 쓰기 전, 4세대 일관) → 대표님 "계속 이어나가" 뒤 01:06~01:21 시리즈별 foreground로 완료.
 
-| 시리즈 | 행 | 파일 | 일수 | 세대 |
+| venue | 시리즈 | 행 | 파일 | 비고 |
 |---|---|---|---|---|
-| BTC bars_1m | 2,707,200 | 62 | 1,880 | 1 |
-| BTC mark_1m | 2,707,198 | 62 | 1,880 | 2 |
-| ETH bars_1m | 2,707,200 | 62 | 1,880 | 3 |
-| ETH mark_1m | 2,708,627 | 63 | 1,881 | 4 |
+| binance_um | BTC bars / mark | 2,707,200 / 2,707,198 | 62 / 62 | 2021-08-01~2026-09-23, mark 2024년 2분 GAP |
+| binance_um | ETH bars / mark | 2,707,200 / 2,708,627 | 62 / 63 | mark 2021-07-31부터 |
+| binance_um | SOL bars / mark | 2,707,200 / 2,708,632 | 62 / 63 | |
+| binance_um | XRP bars / mark | 2,707,199 / 2,708,633 | 62 / 63 | bars = 결함 목록 1행 제외(2023-11-30T12:35Z) |
+| binance_um | BNB bars / mark | 3,481,439 / 3,536,581 | 80 / 82 | bars 2020-02-10T08:01Z(상장)~, mark 2019-12-31~ |
+| kraken | BTC · ETH · SOL · XRP bars | 4,636,234 · 4,130,951 · 1,969,957 · 2,956,113 | 147 · 125 · 55 · 104 | volume 양자화 24,701 · 26,012 · 26,197 · 50,569, 거부 0 |
 
-  `data/lake/_manifests/binance_um.json` 4세대 seal `25021cc40a1de79740b06d85cbe71afcd43bde09a8532e01484e665389475ff5`. BTC bars staging = 원천 1,850개 · 145,192,568 B, 창 2021-08-01 ~ 2026-09-24T00:00Z. **09-25 00:31 KST SOL bars staging 중 Claude Code가 시스템 메모리 부족(여유 1.4/31.3 GB, 다른 프로젝트 python 프로세스 다수)으로 적재 루프를 중단** — 레이크 쓰기 중이 아니었고 4세대는 일관 상태. 남은 것: SOL·XRP·BNB 6 시리즈 · Kraken 4 시리즈 적재 → `lake verify` 2회 → prune → coverage → fixture → catalog.
+- **C20-02 · C20-09 수용**: `crypto-runtime lake verify` 2회씩 — `venue=binance_um generation=10 series=10 files=661 rows=28679909 orphans=0 integrity=PASS seal content_hash=23861aa66f179ea8db19e4bbf4ece490512b5b4173c904835b0cd51f8c1ea5d2`(2회 동일, 53 s·46 s) · `venue=kraken generation=4 series=4 files=431 rows=13693255 orphans=0 integrity=PASS seal content_hash=de142abb060ba6a787b216c57a48954ae503449d9d5d4638ec4f78078e715167`(2회 동일). 레이크 1.5 GB(Z1 10 GB 안), `maintain --plan` unattributed 불변(레이크 바이트 = f·g·r행 귀속).
+- **DP-9**: `crypto_etl lake prune-downloads` dry-run → 실행 = 1,832개 삭제 · 적재 안 된 것 0 · 해시 불일치 0(원천은 매니페스트 URL·sha256·CHECKSUM으로 재취득).
+- **C20-03 coverage**: `session_20260925_v3_20pct_slice3/coverage_matrix.{md,json}` — H1 101행 · H2 48행 · 공통 구간 9 · 제외 1(Kraken BNB). Binance bars_1m 수집 구간 안 결측 = BTC·ETH·SOL 0 · XRP 1분(결함 제외 행) · BNB 481분(2020-02-10 상장 전). → F4(GAP 1분 = D1·W1·MO1 미확정)의 실제 영향 = XRP 2023-11-30 일·주·월뿐, 정책 결정은 30% 지도에서.
+- **C20-05**: `tests/v3/fixtures/fx_0918_a/manifest.json` — BTC bars·mark 각 2,880행, 결측 0 → T42 강등 없음.
+- **C20-06**: `session_20260925_v3_20pct_slice3/kraken_crosscheck.{md,json}`(판단 입력 금지, FINAL_LOCK 창 값 미계산) — Kraken 1m 종가 vs Binance 1m 종가 연도별 중앙값 5~8 bps · p99 17~71 bps · Kraken native 1h = Kraken 1m 재집계 1h 221,870시간 일치, 불일치 0(native 없는 1시간 1개) → 레지스트리 R1(1m)만으로 FINAL 셀 1H·4H 재현 가능, Kraken 1h native 추가 불필요.
+- **T124 카탈로그**: `crypto_etl catalog rebuild` → `data/lake/_catalog/gen-000001.duckdb`(VIEW 3개). 잠금 창 행 수 = BNB 잠금 전 0 · Kraken BTC 2018~2019 0, 잠금 밖 BNB 258,240 · Kraken BTC 2020+ 3,104,773, 리더 연결 쓰기 거부(`InvalidInputException`).
 
 ## 결정(대표님 09-24 일괄 승인 범위, 근거)
 - publish_lag: bars_1m 250,000 µs(Binance kline 스트림 250 ms 갱신) · mark_1m 1,000,000 µs(mark price 스트림 1 s) · Kraken 0(근거 없음 명시). 자체 로그 측정은 `max_bar_confirm_lag=n/a`라 불가.
@@ -56,7 +63,7 @@ tags: [crypto, v3, 20pct, lake, holdout, bars, pit, staging, kraken, binance-vis
 - code-reviewer(저장): S0 0 · L-01(= muse F1)·L-02·L-03·L-04·L-16·L-06 일부 반영 · L-05(reader 5년 1회 읽기 약 2 GB 피크, 첫 소비자 I23 전 필수) · L-07~L-15·L-17(ARCH 문구로 해소)·L-18·L-20 기록 · L-19 기각(0행 job도 원천 계보 기록).
 
 ## 남은 위험
-- **적재 미완**: 6 + 4 시리즈 남음(메모리 부족 중단, 재개 대기). `_download` 캐시 파일은 2026-09-27 12:4x UTC 이후 정비가 회수 → 그 전에 적재하거나 다시 받음. `.partial-…SOL…` staging 1개와 W3-B 표본 job 2개가 staging에 남음(재실행 때 덮어씀 / 3일 뒤 회수).
+- 백그라운드 셸은 이 호스트 메모리 압박 때 하네스가 회수한다 — 긴 작업은 단위별 foreground로 돈다.
 - reader 메모리(L-05) · `BarAggregator` 무한 보관(F8) — 런타임·지도 소비 전 상한 필요.
 - holdout T123 "부팅 실패"는 아직 부팅 경로 없음(I32/I34에서 연결). open 사건 kind 없음 → FINAL 읽기는 전부 거부.
 - ETH/SOL/XRP 2019-09~2021-06 perp(HF1 FINAL 셀)·BTC perp 2021-08 이전은 로컬·승인 다운로드 범위 밖 — coverage에 미수집으로 표시될 것.

@@ -5,3 +5,4 @@ config/v3/holdout_ledger.jsonl -text
 rust/crypto-domain/schemas/** -text
 # Golden fixtures are byte-exact (Arrow IPC/Parquet copies and their generators).
 tests/v3/golden/** -text
+tests/v3/fixtures/** -text

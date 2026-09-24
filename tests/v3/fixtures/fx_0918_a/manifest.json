@@ -1,0 +1,60 @@
+{
+  "expected_degradation": null,
+  "expected_degradation_basis": null,
+  "fixture": "FX-0918-A",
+  "holdout_rows": [
+    "B05",
+    "B06"
+  ],
+  "lake_manifest": {
+    "generation": 10,
+    "path": "data/lake/_manifests/binance_um.json",
+    "seal_content_hash": "23861aa66f179ea8db19e4bbf4ece490512b5b4173c904835b0cd51f8c1ea5d2",
+    "sha256": "021310ed2c4f487462e8d3d89d42da81661b0c56b74a6a933cc8fbfd5671ea2c"
+  },
+  "schema": "crypto.v3.fixture.lake_window.v1",
+  "streams": {
+    "bars_1m": {
+      "absent_minutes": 0,
+      "absent_ranges": [],
+      "expected_minutes": 2880,
+      "files": [
+        {
+          "content_hash": "800cade99cba1284f43c661d44b16cb1a59c0b0ecae92302c24016e731358a46",
+          "path": "binance_um/BTC/bars_1m/year=2026/month=09/part-000001-0061.parquet",
+          "rows": 33120,
+          "rows_in_window": 2880,
+          "sha256": "060fb4e8067a5e83591768a4f76a188b48c3fa1e38d2c7cfe892980d5a3dbf3f"
+        }
+      ],
+      "lake_schema_sha256": "106cadff4370560482aa107cda9c378cf6291af51be6d69abfa5d2ff64be02ad",
+      "present_minutes": 2880,
+      "rows_in_window": 2880
+    },
+    "mark_1m": {
+      "absent_minutes": 0,
+      "absent_ranges": [],
+      "expected_minutes": 2880,
+      "files": [
+        {
+          "content_hash": "21939783c652cb10f77136fdb2da18f1d73baa876603fc1d3f30b91c296515ed",
+          "path": "binance_um/BTC/mark_1m/year=2026/month=09/part-000002-0061.parquet",
+          "rows": 33120,
+          "rows_in_window": 2880,
+          "sha256": "aef0ed02e0d2f4fb3e36b913bc21c609ed6d3b5c2056ab7762247760fcef8542"
+        }
+      ],
+      "lake_schema_sha256": "111544a049d23a8674d7f7aeccffb9269e96bb1e15c7cc51c2a80c6ccf105932",
+      "present_minutes": 2880,
+      "rows_in_window": 2880
+    }
+  },
+  "symbol": "BTC",
+  "venue": "binance_um",
+  "window": {
+    "t0": "2026-09-18T00:00:00Z",
+    "t0_us": 1789689600000000,
+    "t1": "2026-09-20T00:00:00Z",
+    "t1_us": 1789862400000000
+  }
+}

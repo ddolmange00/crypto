@@ -73,7 +73,7 @@
 |---|---|
 | 들어가는 조건 | 0% 커밋 ∧ 대표님 OK(OWN-E) ∧ `./ctl bot status` 미가동 |
 | 포함 ID · check | I20(C10-01~03·14) · I20-b(C10-04~06) · I20-c(C10-07~10·12) · I20-d(C10-15·16) · I20-f(C10-17·18) · I21-a(C10-11) · 공통 C10-13(⑦ 회귀). n = 18 |
-| 수용 명령 → 기대 출력 | ① `./ctl bot status` → `미가동` ∧ `T_stop_final` 뒤 24h 동안 `logs/v3_runtime.log`의 `crypto_ctl start` 마커 0 ∧ `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B<br>② 봉인 매니페스트의 sha256·행수·PK 최소/최대 = 원본 읽기 전용 조회값<br>③ `crypto-runtime maintain --plan` → `unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0`(뒤따르는 `overrides=<n> unattributed_bytes=<n>`은 정보 — 레거시 §3-9 바이트는 LG7까지 unattributed)<br>④ `df` 48h 이상 간격 3회 → C: 여유 ≥ 115GB ∧ runway ≥ 30일 ∧ 연속 두 값 차 ≤ 20GB<br>⑤ I20-d 단계마다 `du -sb` 전후 값 + `crypto-runtime archive verify` → `rows_equal=true logical_hash_equal=true sha256_equal=true`<br>⑥ `cargo test -p crypto-store --test retention` → ✓ok<br>⑦ `uv run --project python python -c "import duckdb,pyarrow,polars,scipy;print('ok')"` → `ok`<br>⑧ `cargo clippy --all-targets -- -D warnings` → exit 0<br>⑨ `cargo test -p crypto-shadow --test no_private_capability` · `cargo test -p crypto-runtime --test arch_deps --test arch_kernel_purity` → ✓ok<br>⑩ `crypto_etl holdout verify` → `chain=ok final_locked>=1` |
+| 수용 명령 → 기대 출력 | ① `./ctl bot status` → `미가동` ∧ 자동매매 의사 OFF(`data/auto_trade_runtime/autotrade_enabled` 없음 = 데스크·keepalive 자동 기동 불가) ∧ `T_stop_final` 뒤 `logs/v3_runtime.log`의 `crypto_ctl start` 마커 0 ∧ 두 실측 사이 `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B. **봇은 섀도우 완전 구현 전까지 켜지 않는다(대표님 2026-09-25) — 봇이 꺼진 동안 용량 변화 창을 기다리지 않는다**<br>② 봉인 매니페스트의 sha256·행수·PK 최소/최대 = 원본 읽기 전용 조회값<br>③ `crypto-runtime maintain --plan` → `unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0`(뒤따르는 `overrides=<n> unattributed_bytes=<n>`은 정보 — 레거시 §3-9 바이트는 LG7까지 unattributed)<br>④ C: 여유 ≥ 115GB 실측. runway ≥ 30일은 크립토가 쓰는 동안에만 측정 가능 → 80% 기록기 24h bytes/day(C80-10·11)·정비 census 빠른 누수 규칙으로 이관(대표님 2026-09-25 "봇을 안켤건데 용량변화를 어캐보냐")<br>⑤ I20-d 단계마다 `du -sb` 전후 값 + `crypto-runtime archive verify` → `rows_equal=true logical_hash_equal=true sha256_equal=true`<br>⑥ `cargo test -p crypto-store --test retention` → ✓ok<br>⑦ `uv run --project python python -c "import duckdb,pyarrow,polars,scipy;print('ok')"` → `ok`<br>⑧ `cargo clippy --all-targets -- -D warnings` → exit 0<br>⑨ `cargo test -p crypto-shadow --test no_private_capability` · `cargo test -p crypto-runtime --test arch_deps --test arch_kernel_purity` → ✓ok<br>⑩ `crypto_etl holdout verify` → `chain=ok final_locked>=1` |
 | 반례 T | T112c(정비 멱등) · T113c(크래시 수렴) · T137(arch_deps) |
 | 대표님 확인(필수) | 봇 정지 유지 · COLD 매체(OWN-G) · 설치·의존(OWN-F) · 감축 단계별 삭제·이동(OWN-I·OWN-J) · OS 예약 작업(OWN-L) · LAB prereg v2(OWN-M) · kill 배선 S0 검수 |
 | 하지 않는 것 | 봇 기동·재기동 · Arm A 로스터·다이얼·정책 변경 · 거래 증거 행 수정·삭제(압축 보관만) · 해시 대사 전 원본 제거 · 보존표 밖 자동 삭제 · stockbot의 C:/pt 몫 · `.venv-win` 변경 · 레이크 적재(20%) |
@@ -273,8 +273,8 @@
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|
 | C10-01 | 기준선 봉인: runtime·scan_dispositions·watch_dispositions·calibration·learning의 창 행을 읽기 전용 ATTACH로 사본화, sha256·행수·PK 최소/최대 기록 | `pipeline/results/session_<d>_arm_a_baseline_seal.md` | 매니페스트 |
-| C10-02 | 정지 실측 + `T_stop_final` 뒤 24h start 마커 0 ∧ `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B. 데스크 부속 수집기가 이 경로에 쓰면 red(원인 보고) | `./ctl bot status`, `logs/v3_runtime.log` | 로그 인용 |
-| C10-03 | 재기동 원인 수정(`b70d00fa`) 효과 확인 = C10-02와 같은 24h 창 | 세션 결과 | — |
+| C10-02 | 정지 실측 + 자동매매 의사 OFF + `T_stop_final` 뒤 start 마커 0 ∧ 두 실측 사이 `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B(24h 대기 없음 — 봇이 꺼진 동안 용량 변화는 관측 대상이 아님, 대표님 2026-09-25). 데스크 부속 수집기가 이 경로에 쓰면 red(원인 보고) | `./ctl bot status`, `logs/v3_runtime.log` | 로그 인용 |
+| C10-03 | 재기동 원인 수정(`b70d00fa`) 효과 확인 = C10-02와 같은 실측(자동 기동 경로가 자동매매 의사 OFF에서 기동하지 않음) | 세션 결과 | — |
 | C10-14 | kill 입력 단일화 배선: `operator_command(mode ∈ {KILL_ENTRIES, KILL_FLATTEN, KILL_CLEAR}, reason, source)`를 `storage.kill.trip_manual`·`clear_manual` 두 병목에만 연결(Arm A 저장소에 먼저 기록한 뒤 호출), `kill-manual --entries-only` 추가, 기록 실패 = CLI exit ≠ 0·텔레그램 실패 회신. C30-11(`legacy_git_sha`) 전에 커밋 | `python/src/crypto_contracts/operator_inbox.py`, `rust/crypto-domain/schemas/control/operator_command.v1.json`, `python/tests/test_operator_inbox_single_writer.py` | S0 구역: astra + safety-auditor |
 - 수용: C10-01·02·03·14 green. 봉인 뒤 Arm A 원장은 읽기 전용이다.
 
@@ -314,7 +314,7 @@
 
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|
-| C10-04 | 디스크 게이트 판정(48h 간격 `df` 3회) | 세션 결과 | 측정 3줄 |
+| C10-04 | 디스크 게이트 판정: C: 여유 ≥ 115GB 실측(runway는 80% 기록기 실측으로 이관) | 세션 결과 | 측정 1줄 |
 | C10-05 | 저장 계약표 동결(ARCH §3) + `config/v3/storage_policy.toml` + 레지스트리 R1~R11 | `ARCHITECTURE.md` §3, `config/v3/` | `maintain --plan` → `unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0` |
 | C10-06 | COLD 매체 결정(OWN-G) + 보관 계층 경로 확정(WARM `data/archive/` → COLD) | 세션 결과 | 대표님 결정 |
 
