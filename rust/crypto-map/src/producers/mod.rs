@@ -8,7 +8,17 @@
 //! producer; a zone records one revision at every close that changes it. Nothing is dated before
 //! the close that produced it (T02, T49), so the facts of an earlier `decision_at` are the
 //! revision prefix of a later run (OBS-04 "revision 시계열 재생 = 일괄 계산 결과"). The per-card
-//! `map.lookback` and the sTF views are `collect_members` / `build_views` (ARCHITECTURE §1-3).
+//! producer list and `map.lookback` are [`crate::members::collect_members`], the sTF views
+//! [`crate::views::build_zone_views`] (ARCHITECTURE §1-3).
+//!
+//! GAPPED bars (the caller passes FINALIZED bars only; a hole in a series is a GAPPED or missing
+//! interval, `series`): a hole removes only the outputs whose window contains it and is never
+//! filled — a pivot whose `2k + 1` window holds it is not formed (`pivots`); the period holding it
+//! has no level and the previous period's levels still retire at its close (`period_levels`); a VP
+//! window or session holding it abstains and a naked POC is retired at the first missing hour after
+//! its session (`volume`, `naked_poc`); the ATR of the bar after it is `None` ([`crate::atr`]), so
+//! members scaled on it are unscaled and counted; a missing bar adds no reaction excursion and no
+//! `held_intact` close (`swing`). The rule "≥ 1 GAP minute ⇒ GAPPED" is crypto-data's.
 //!
 //! | OBS-03 | module | members | lifetime |
 //! |---|---|---|---|
@@ -111,7 +121,7 @@ pub enum ProducerError {
     },
     #[error("tick {tick:?} must be positive")]
     Tick { tick: Px },
-    #[error("no usable {tf:?} ATR at {at:?} for a live zone (zero-volatility window)")]
+    #[error("no usable {tf:?} ATR at or before {at:?} for a live zone (zero-volatility window)")]
     AtrUnavailable { tf: Tf, at: Ts },
     #[error("level id {level_id:?} derived twice (digest collision)")]
     LevelIdCollision { level_id: LevelId },

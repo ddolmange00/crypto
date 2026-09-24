@@ -6,7 +6,8 @@
 //!   formation time, kind and profile rank — never its price ("정체성에 가격을 넣지 않는다").
 //!   `TouchId` is derived the same way from the touch's first pivot. A collision is an error.
 //! - Band (OBS-03 "1층 구역 폭"): swing = `max(core span, map.member_w × ATR_rep)` with the ATR of
-//!   the representative TF at the revision, padded inward like OBS-04 view step 5 when the cluster
+//!   the representative TF in force at the revision (its latest usable value, which stays in force
+//!   across a GAPPED bar, `series::TfSeries::scale_at`), padded inward like OBS-04 view step 5 when the cluster
 //!   is one-sided (lows only: up from the lowest pivot; highs only: down from the highest) and
 //!   around the core middle when mixed; the other producers take the hull of their member bands.
 //!   lo floor · hi ceil (§5-2); `mid` = integer middle of the band.
@@ -170,7 +171,7 @@ impl ZoneState {
         self.band = if self.producer == LevelProducer::SwingPivot {
             let atr = series
                 .get(rep_tf)?
-                .atr_at(at)
+                .scale_at(at)
                 .ok_or(ProducerError::AtrUnavailable { tf: rep_tf, at })?;
             compute_swing_band(&self.members, policy.member_w.to_f64() * atr)?
         } else {

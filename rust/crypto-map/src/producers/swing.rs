@@ -21,6 +21,9 @@
 //! - `held_direction` = side of the latest rejected pivot (by pivot close, higher TF on a tie);
 //!   `held_intact` turns false after `map.held_break_closes` consecutive member-timeframe closes
 //!   through the band (below `lo` for Up, above `hi` for Down) after that pivot bar.
+//! - GAPPED rule: a GAPPED or missing bar is no observation — it adds no excursion to a reaction
+//!   and no close to a `held_intact` run; closes on both sides of it are not consecutive, so a run
+//!   restarts after it. A pivot whose window holds it is not formed (`pivots`).
 use crypto_domain::bar::Bar;
 use crypto_domain::ids::TouchId;
 use crypto_domain::num::{Px, Ts};
@@ -200,12 +203,12 @@ impl ZoneState {
         self.held = Some(state);
     }
 
-    /// Re-measures reactions and `held_intact` on the close of bar `index` of `tf` (`at`).
+    /// Re-measures reactions and `held_intact` on the close of bar `index` of `tf` (`at`);
+    /// `after_gap` = the bar opens after a GAPPED or missing interval (module docs).
     pub fn update_on_bar_close(
         &mut self,
         at: Ts,
-        tf: Tf,
-        index: usize,
+        (tf, index, after_gap): (Tf, usize, bool),
         bar: &Bar,
         needed: u32,
     ) -> Result<(), ProducerError> {
@@ -238,6 +241,9 @@ impl ZoneState {
             && held.facts.intact
             && held.next_index == index
         {
+            if after_gap {
+                held.run = 0;
+            }
             changed |= update_held(held, bar, band, needed);
         }
         if changed {

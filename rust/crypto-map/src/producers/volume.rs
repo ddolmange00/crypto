@@ -9,7 +9,11 @@
 //!   (Arm A `structure/naked_poc.py` uses closed hourly bars for the UTC day), MO1 sessions from 4H
 //!   bars. Only complete sessions are profiled. Decision: only the last closed session is live,
 //!   like the period levels ("직전 기간"): a session member retires when the next session closes
-//!   within the supplied bars; older unvisited daily POCs live on as naked POCs (OBS-03 #4).
+//!   by `decision_at`; older unvisited daily POCs live on as naked POCs (OBS-03 #4).
+//! - GAPPED rule: a window or session holding a GAPPED or missing sub-bar abstains (no member); the
+//!   previous window / session still retires at the close that supersedes it (grid), so the
+//!   profile is absent, never stale. A profile scaled on an ATR whose window holds a hole is
+//!   unscaled and counted.
 use crypto_domain::num::{Px, Rounding, Ts};
 use crypto_domain::time::Tf;
 
@@ -99,6 +103,9 @@ pub(crate) fn record_window_profiles(
         return Ok(());
     };
     for end in first_end..series.bars.len() {
+        if !series.is_contiguous(end - first_end, end) {
+            continue;
+        }
         let bars = &series.bars[end - first_end..=end];
         let Some(profile) = build_volume_profile(bars, policy.vp_bins, &policy.vp_nodes) else {
             continue;
@@ -114,7 +121,7 @@ pub(crate) fn record_window_profiles(
             tf: series.tf,
             formed_at: bars[0].open_time,
             available_at: series.closes[end],
-            retires_at: series.closes.get(end + 1).copied(),
+            retires_at: series.successor_close(series.closes[end])?,
             atr,
             reference_close: bars[first_end].close,
         };
@@ -150,7 +157,9 @@ pub(crate) fn build_session_profiles(
                 rule: "sub-bar crosses a session boundary",
             });
         };
-        let complete = sub.bars[start].open_time == open && sub.closes[last_index] == close;
+        let complete = sub.bars[start].open_time == open
+            && sub.closes[last_index] == close
+            && sub.is_contiguous(start, last_index);
         if complete
             && let Some(profile) =
                 build_volume_profile(&sub.bars[start..end], policy.vp_bins, &policy.vp_nodes)
@@ -163,11 +172,7 @@ pub(crate) fn build_session_profiles(
                 last_index,
                 reference_close: sub.bars[last_index].close,
                 profile,
-                superseded_at: sub
-                    .closes
-                    .last()
-                    .filter(|last| **last >= next_close)
-                    .map(|_| next_close),
+                superseded_at: (next_close <= sub.decision_at).then_some(next_close),
             });
         }
         start = end;
@@ -183,7 +188,7 @@ pub(crate) fn record_session_members(
     session_series: &TfSeries<'_>,
 ) -> Result<(), ProducerError> {
     for session in sessions {
-        let Some(atr) = session_series.atr_at(session.close) else {
+        let Some(atr) = session_series.atr_at(session.close)? else {
             timeline.record_unscaled(member_count(&session.profile));
             continue;
         };

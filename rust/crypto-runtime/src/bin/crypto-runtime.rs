@@ -1,7 +1,17 @@
 //! `crypto-runtime` command line. Argument parsing and output only; the work is in the library
-//! (`crypto_runtime::maintain`, `crypto_runtime::archive`, `crypto_runtime::lake`).
+//! (`crypto_runtime::maintain`, `crypto_runtime::archive`, `crypto_runtime::lake`,
+//! `crypto_runtime::dump`).
 //!
-//! Exit codes (every subcommand):
+//! `bars dump` / `map dump` write JSONL to `--out` (contract: `crypto_runtime::dump` module docs;
+//! line schemas `crypto.v3.bars_dump.v1` · `.error.v1` · `.summary.v1` and
+//! `crypto.v3.map_dump.v1` · `.summary.v1`) and print one text line; exit 0 = every line computed,
+//! 1 = finished with error lines (`bars dump`: an unread span — outside the lake coverage or a
+//! FINAL_LOCK window refused by the holdout guard; `map dump`: a close without a map — history
+//! meeting such a span, GAPPED or missing sTF bar, NOT_READY, no `A_s`, a kernel refusal), 2 =
+//! refused or failed (arguments, holdout ledger, lake manifest or files, I/O; the file then has
+//! no summary line).
+//!
+//! Exit codes (every other subcommand):
 //! - 0 = clean plan / maintenance run without a refused or stalled job / sealed and verified job /
 //!   verified copy / ingested (or already applied) staging job / lake `integrity=PASS`;
 //! - 1 = the check ran and found a difference: plan defects or ARCH mismatch (`maintain --plan`,
@@ -32,8 +42,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
+use crypto_data::bars::DERIVED_TFS;
+use crypto_domain::num::Px;
+use crypto_domain::time::Tf;
 use crypto_runtime::archive::{
     SealCommand, build_seal_line, build_verify_line, execute_archive_seal, validate_archive_job,
+};
+use crypto_runtime::dump::bars::{BarsDumpCommand, build_bars_dump_line, execute_bars_dump};
+use crypto_runtime::dump::map::{MapDumpCommand, build_map_dump_line, execute_map_dump};
+use crypto_runtime::dump::{
+    DumpError, DumpSource, parse_minute_instant, parse_symbol_arg, parse_tf_arg, parse_tick_arg,
+    parse_venue_arg,
 };
 use crypto_runtime::error::StorageCommandError;
 use crypto_runtime::lake::{
@@ -68,6 +87,74 @@ enum Command {
     /// H1 lake (ARCHITECTURE.md §3-2 rows f·g).
     #[command(subcommand)]
     Lake(LakeCommand),
+    /// Derived bars of the bar SSOT over the lake (PLAN I23 C30-04 oracle input).
+    #[command(subcommand)]
+    Bars(BarsCommand),
+    /// Card views per sTF close over the lake (PLAN I23 C30-05~09 evidence).
+    #[command(subcommand)]
+    Map(MapCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum BarsCommand {
+    /// Every derived `--tf` interval closing in [--from, --to) as JSONL (summary line last).
+    Dump(BarsDumpArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum MapCommand {
+    /// One JSONL line per sTF bar close in [--from, --to): views, active levels, optional members.
+    Dump(MapDumpArgs),
+}
+
+/// Lake series, range and output of a dump.
+#[derive(Debug, Args)]
+struct DumpSourceArgs {
+    /// binance_um or kraken.
+    #[arg(long)]
+    venue: String,
+    /// BTC, ETH, SOL, XRP or BNB.
+    #[arg(long)]
+    symbol: String,
+    /// Range start, RFC 3339 UTC on the 1-minute grid (`2024-01-01T00:00:00Z`).
+    #[arg(long)]
+    from: String,
+    /// Range end (exclusive), same form.
+    #[arg(long)]
+    to: String,
+    /// JSONL output file (created or truncated).
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, default_value = "data/lake")]
+    lake_root: PathBuf,
+    /// Holdout ledger: the read guard (FINAL_LOCK windows are refused).
+    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
+    ledger: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct BarsDumpArgs {
+    #[command(flatten)]
+    source: DumpSourceArgs,
+    /// M5, M15, H1, H4, D1, W1 or MO1.
+    #[arg(long)]
+    tf: String,
+}
+
+#[derive(Debug, Args)]
+struct MapDumpArgs {
+    #[command(flatten)]
+    source: DumpSourceArgs,
+    /// Card sTF: H1 or H4.
+    #[arg(long)]
+    stf: String,
+    /// Also write the card members of every close.
+    #[arg(long)]
+    members: bool,
+    /// Period-level width floor as a decimal price (default: the e8 grid unit 0.00000001; no v3
+    /// instrument history exists yet).
+    #[arg(long)]
+    tick: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -264,7 +351,49 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
             Ok(exit_code_for(report.is_match()))
         }
         Command::Lake(command) => execute_lake(command),
+        Command::Bars(BarsCommand::Dump(args)) => execute_bars_dump_args(args),
+        Command::Map(MapCommand::Dump(args)) => execute_map_dump_args(args),
     }
+}
+
+fn execute_bars_dump_args(args: BarsDumpArgs) -> anyhow::Result<ExitCode> {
+    let command = BarsDumpCommand {
+        source: parse_dump_source(&args.source)?,
+        tf: parse_tf_arg("tf", &args.tf, &DERIVED_TFS)?,
+        out: args.source.out,
+    };
+    let summary = execute_bars_dump(&command)?;
+    println!("{}", build_bars_dump_line(&summary, &command.out));
+    Ok(exit_code_for(summary.errors == 0))
+}
+
+fn execute_map_dump_args(args: MapDumpArgs) -> anyhow::Result<ExitCode> {
+    let tick = match &args.tick {
+        Some(text) => parse_tick_arg(text)?,
+        // The e8 grid unit (`MapDumpArgs::tick`).
+        None => Px(1),
+    };
+    let command = MapDumpCommand {
+        source: parse_dump_source(&args.source)?,
+        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
+        out: args.source.out,
+        with_members: args.members,
+        tick,
+    };
+    let summary = execute_map_dump(&command)?;
+    println!("{}", build_map_dump_line(&summary, &command.out));
+    Ok(exit_code_for(summary.errors == 0))
+}
+
+fn parse_dump_source(args: &DumpSourceArgs) -> Result<DumpSource, DumpError> {
+    Ok(DumpSource {
+        venue: parse_venue_arg(&args.venue)?,
+        symbol: parse_symbol_arg(&args.symbol)?,
+        lake_root: args.lake_root.clone(),
+        ledger: args.ledger.clone(),
+        from_us: parse_minute_instant("from", &args.from)?,
+        to_us: parse_minute_instant("to", &args.to)?,
+    })
 }
 
 fn execute_lake(command: LakeCommand) -> anyhow::Result<ExitCode> {

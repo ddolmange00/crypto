@@ -6,8 +6,11 @@
 //! target candidate, never blocking (OBS-04 blocking table).
 //!
 //! Differences from Arm A: no `naked_poc_max_age_sessions` expiry (the canon has none; the D1
-//! `map.lookback` of the views bounds the age) and no UNKNOWN state (input bars are contiguous).
-use crypto_domain::num::{Px, Rounding};
+//! `map.lookback` of the views bounds the age). Arm A's UNKNOWN state (the hourly future after the
+//! session is not contiguous) is the GAPPED rule here: whether the POC was visited during a GAPPED
+//! or missing hour is unknown, so the member retires at the close of the first missing 1H interval
+//! after the session unless a visit came first; it is never assumed unvisited.
+use crypto_domain::num::{Px, Rounding, Ts};
 use crypto_domain::time::Tf;
 
 use super::ProducerError;
@@ -25,19 +28,18 @@ pub(crate) fn record_naked_pocs(
     d1: &TfSeries<'_>,
 ) -> Result<(), ProducerError> {
     for session in sessions {
-        let Some(atr) = d1.atr_at(session.close) else {
+        let Some(atr) = d1.atr_at(session.close)? else {
             timeline.record_unscaled(1);
             continue;
         };
         let half = session.profile.bin_size / 2.0;
         let (band_low, band_high) = (session.profile.poc - half, session.profile.poc + half);
-        let first_future = session.last_index + 1;
-        let visited_at = h1.bars.get(first_future..).and_then(|future| {
-            future
-                .iter()
-                .position(|bar| bar.low.to_f64() <= band_high && bar.high.to_f64() >= band_low)
-                .map(|offset| h1.closes[first_future + offset])
-        });
+        let visited_at = find_first_visit(h1, session.last_index, band_low, band_high);
+        let unknown_at = h1.first_hole_after(session.last_index)?;
+        let retires_at = match (visited_at, unknown_at) {
+            (Some(visit), Some(hole)) => Some(visit.min(hole)),
+            (visit, hole) => visit.or(hole),
+        };
         timeline.record(Observation {
             key: MemberKey {
                 source: MemberSource::NakedPoc,
@@ -48,7 +50,7 @@ pub(crate) fn record_naked_pocs(
             },
             anchor: Px::from_stat(session.profile.poc, Rounding::Floor)?,
             available_at: session.close,
-            retires_at: visited_at,
+            retires_at,
             atr,
             band: MemberBand::Fixed {
                 lo: Px::from_stat(band_low, Rounding::Floor)?,
@@ -59,4 +61,20 @@ pub(crate) fn record_naked_pocs(
         });
     }
     Ok(())
+}
+
+/// Close of the first 1H bar after `last_index` whose range overlaps `[band_low, band_high]`.
+fn find_first_visit(
+    h1: &TfSeries<'_>,
+    last_index: usize,
+    band_low: f64,
+    band_high: f64,
+) -> Option<Ts> {
+    let first_future = last_index + 1;
+    h1.bars.get(first_future..).and_then(|future| {
+        future
+            .iter()
+            .position(|bar| bar.low.to_f64() <= band_high && bar.high.to_f64() >= band_low)
+            .map(|offset| h1.closes[first_future + offset])
+    })
 }

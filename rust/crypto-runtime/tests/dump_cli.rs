@@ -1,0 +1,279 @@
+//! `bars dump` · `map dump` (PLAN I23 C30-04~09 exports, `crypto_runtime::dump`): the JSONL line
+//! contracts, an error line (never a silent skip) for a FINAL_LOCK window refused by the real
+//! holdout ledger (read-only input), and the exit codes 1 / 2 — on a tiny BTC lake in a TempDir:
+//! 2019-12-31 22:00 … 2020-01-01 02:59 with 01:30 missing (GAP), the first two hours inside
+//! FINAL_LOCK HF1-KRAKEN [2018-01-01, 2020-01-01).
+use std::error::Error;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use arrow::ipc::writer::StreamWriter;
+use crypto_domain::symbol::{Symbol, Venue};
+use crypto_runtime::lake::{LakeIngestCommand, execute_lake_ingest_command};
+use crypto_store::lake::{
+    BarRow, LakeRow, LakeStream, StagedFileReader, compute_staging_job_id, load_lake_schema,
+};
+use crypto_store::retention::FreeSpaceProbe;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const MINUTE: i64 = 60_000_000;
+const HOUR: i64 = 60 * MINUTE;
+/// 2020-01-01T00:00:00Z.
+const JAN_01: i64 = 1_577_836_800_000_000;
+/// First staged minute, 2019-12-31T22:00:00Z.
+const T0: i64 = JAN_01 - 2 * HOUR;
+const ROWS: i64 = 300;
+/// 2020-01-01T01:30 is never staged.
+const MISSING: i64 = 210;
+const LAG: i64 = 250_000;
+const NOW: i64 = 1_790_000_000_000_000;
+const GB: u64 = 1 << 30;
+const BASE: i64 = 7_000_000_000_000;
+const VOLUME: i128 = 1_000_000_000;
+
+struct FixedFreeSpace(u64);
+
+impl FreeSpaceProbe for FixedFreeSpace {
+    fn read_available_bytes(&self, _path: &Path) -> io::Result<u64> {
+        Ok(self.0)
+    }
+}
+
+fn repo_file(parts: &[&str]) -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    parts.iter().fold(root, |path, part| path.join(part))
+}
+
+/// Minute `index` after `T0`: open `BASE + index · 0.01`, close +0.005, high +0.015, low −0.01.
+fn bar(index: i64) -> BarRow {
+    let open_time_us = T0 + index * MINUTE;
+    let open = BASE + index * 1_000_000;
+    BarRow {
+        open_time_us,
+        revision: 0,
+        available_at_us: open_time_us + MINUTE + LAG,
+        open_e8: open,
+        high_e8: open + 1_500_000,
+        low_e8: open - 1_000_000,
+        close_e8: open + 500_000,
+        volume_e8: VOLUME,
+        quote_volume_e8: None,
+        trade_count: Some(10),
+        taker_buy_volume_e8: None,
+        taker_buy_quote_volume_e8: None,
+    }
+}
+
+/// Stages and ingests the BTC bars_1m job into `<root>/data/lake`.
+fn build_lake(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let lake = root.join("data").join("lake");
+    let schema = load_lake_schema(LakeStream::Bars1m)?;
+    let source = "cd".repeat(32);
+    let venue = Venue::BinanceUm;
+    let job_id = compute_staging_job_id(venue, Symbol::BTC, LakeStream::Bars1m, &[source.as_str()]);
+    let dir = lake.join("_staging").join(&job_id);
+    fs::create_dir_all(&dir)?;
+    let rows: Vec<BarRow> = (0..ROWS).filter(|i| *i != MISSING).map(bar).collect();
+    let path = dir.join("part-000000.arrows");
+    let mut writer = StreamWriter::try_new(File::create(&path)?, &schema.arrow_schema)?;
+    writer.write(&BarRow::build_batch(&rows, &schema.arrow_schema)?)?;
+    writer.finish()?;
+    let mut reader = StagedFileReader::<BarRow>::open(&path, &schema)?;
+    while reader.read_next()?.is_some() {}
+    let (sha256, bytes) = reader.finish()?;
+    let job = json!({
+        "schema": "crypto.v3.lake.staging_job.v1", "job_id": job_id, "created_at_us": NOW,
+        "producer": "crypto-runtime dump_cli test", "venue": "binance_um", "symbol": "BTC",
+        "stream": "bars_1m", "lake_schema": "crypto.v3.lake.bar_ohlcv.v1",
+        "lake_schema_sha256": schema.sha256, "source_time_unit": "MILLIS",
+        "label_semantics": "START", "empty_interval_semantics": "GAP", "publish_lag_us": LAG,
+        "publish_lag_evidence": "test", "window": {"t0_us": T0, "t1_us": T0 + ROWS * MINUTE},
+        "sources": [{"uri": "https://data.binance.vision/data/x.zip", "sha256": source, "bytes": 1,
+                     "source_revision": "CHECKSUM x", "retrieved_at_us": NOW}],
+        "files": [{"path": "part-000000.arrows", "rows": rows.len(), "bytes": bytes,
+                   "sha256": sha256, "min_open_time_us": T0,
+                   "max_open_time_us": T0 + (ROWS - 1) * MINUTE}],
+    });
+    fs::write(dir.join("job.json"), serde_json::to_vec_pretty(&job)?)?;
+    let command = LakeIngestCommand {
+        job_dir: dir,
+        lake_root: lake.clone(),
+        policy_path: repo_file(&["config", "v3", "storage_policy.toml"]),
+        repo_root: root.to_path_buf(),
+    };
+    execute_lake_ingest_command(&command, &FixedFreeSpace(500 * GB), NOW)?;
+    Ok(lake)
+}
+
+fn run(args: &[&str]) -> io::Result<Output> {
+    Command::new(env!("CARGO_BIN_EXE_crypto-runtime"))
+        .args(args)
+        .output()
+}
+
+fn text(path: &Path) -> Result<&str, Box<dyn Error>> {
+    Ok(path.to_str().ok_or("path is not UTF-8")?)
+}
+
+fn read_lines(path: &Path) -> Result<Vec<Value>, Box<dyn Error>> {
+    let body = fs::read_to_string(path)?;
+    assert!(body.ends_with('\n'), "every line ends with \\n");
+    let lines = body.lines().map(serde_json::from_str::<Value>);
+    Ok(lines.collect::<Result<_, _>>()?)
+}
+
+/// The H1 line of the bar opening at minute `first` (60 minutes, `missing` absent).
+fn bar_line(first: i64, status: &str, present: i64) -> Value {
+    let last = first + 59;
+    let open = BASE + first * 1_000_000;
+    let close = BASE + last * 1_000_000 + 500_000;
+    json!({
+        "schema": "crypto.v3.bars_dump.v1", "venue": "binance_um", "symbol": "BTC", "tf": "H1",
+        "open_time_us": T0 + first * MINUTE, "close_time_us": T0 + first * MINUTE + HOUR,
+        "status": status, "open_e8": open, "high_e8": BASE + last * 1_000_000 + 1_500_000,
+        "low_e8": open - 1_000_000, "close_e8": close,
+        "volume_e8": (i128::from(present) * VOLUME).to_string(), "present_minutes": present,
+        "expected_minutes": 60, "revision": present,
+    })
+}
+
+#[test]
+fn dumps_write_the_line_contracts_and_report_refused_windows_as_error_lines() -> TestResult {
+    let temp = TempDir::new()?;
+    let root = temp.path().to_path_buf();
+    let lake = build_lake(&root)?;
+    let ledger = repo_file(&["config", "v3", "holdout_ledger.jsonl"]);
+    let (lake, ledger) = (text(&lake)?.to_string(), text(&ledger)?.to_string());
+    let roots = ["--lake-root", &lake, "--ledger", &ledger];
+    let series = ["--venue", "binance_um", "--symbol", "BTC"];
+
+    // bars dump: 23:00 and 00:00 closes lie in the refused December part (one error line), 01:00
+    // is FINALIZED, 02:00 is GAPPED (01:30 missing), 03:00 = --to is excluded.
+    let bars_out = root.join("bars.jsonl");
+    let mut args = vec!["bars", "dump", "--tf", "H1", "--out", text(&bars_out)?];
+    args.extend([
+        "--from",
+        "2019-12-31T23:00:00Z",
+        "--to",
+        "2020-01-01T03:00:00Z",
+    ]);
+    args.extend(series.iter().chain(&roots));
+    let output = run(&args)?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert!(
+        stdout.starts_with("bars dump venue=binance_um symbol=BTC tf=H1 "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(" lines=2 finalized=1 gapped=1 errors=1 "),
+        "{stdout}"
+    );
+    let lines = read_lines(&bars_out)?;
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["schema"], json!("crypto.v3.bars_dump.error.v1"));
+    let span = (&lines[0]["kind"], &lines[0]["t0_us"], &lines[0]["t1_us"]);
+    assert_eq!(span, (&json!("REFUSED"), &json!(T0), &json!(JAN_01)));
+    let reason = lines[0]["error"].as_str().unwrap_or_default();
+    assert!(reason.contains("HF1-KRAKEN"), "{reason}");
+    assert_eq!(lines[1], bar_line(120, "FINALIZED", 60));
+    assert_eq!(lines[2], bar_line(180, "GAPPED", 59));
+    let summary = &lines[3];
+    assert_eq!(summary["schema"], json!("crypto.v3.bars_dump.summary.v1"));
+    let counts = [
+        "lines",
+        "finalized",
+        "gapped",
+        "gapped_without_bar",
+        "errors",
+    ];
+    let counts: Vec<&Value> = counts.iter().map(|key| &summary[*key]).collect();
+    assert_eq!(
+        counts,
+        [&json!(2), &json!(1), &json!(1), &json!(0), &json!(1)]
+    );
+
+    // map dump: both closes are error lines — their history meets the refused span (and the
+    // 02:00 sTF bar is GAPPED: close_e8 null); members are present but empty.
+    let map_out = root.join("map.jsonl");
+    let mut args = vec![
+        "map",
+        "dump",
+        "--stf",
+        "H1",
+        "--members",
+        "--out",
+        text(&map_out)?,
+    ];
+    args.extend([
+        "--from",
+        "2020-01-01T01:00:00Z",
+        "--to",
+        "2020-01-01T03:00:00Z",
+    ]);
+    args.extend(series.iter().chain(&roots));
+    let output = run(&args)?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let lines = read_lines(&map_out)?;
+    assert_eq!(lines.len(), 3);
+    let closes = [
+        (JAN_01 + HOUR, json!(BASE + 179 * 1_000_000 + 500_000)),
+        (JAN_01 + 2 * HOUR, Value::Null),
+    ];
+    for (line, (t_us, close)) in lines.iter().zip(closes) {
+        assert_eq!(line["schema"], json!("crypto.v3.map_dump.v1"));
+        assert_eq!((&line["t_us"], &line["close_e8"]), (&json!(t_us), &close));
+        let empty = (
+            &line["views"],
+            &line["members"],
+            &line["a_s_f64"],
+            &line["active_below"],
+        );
+        assert_eq!(empty, (&json!([]), &json!([]), &Value::Null, &Value::Null));
+        let error = line["error"].as_str().unwrap_or_default();
+        assert!(
+            error.contains("Refused") && error.contains("HF1-KRAKEN"),
+            "{error}"
+        );
+    }
+    let summary = &lines[2];
+    assert_eq!(summary["schema"], json!("crypto.v3.map_dump.summary.v1"));
+    let fields = [
+        "lines",
+        "errors",
+        "per_close_us_p50",
+        "warm_up_months",
+        "history_start_us",
+    ];
+    let fields: Vec<&Value> = fields.iter().map(|key| &summary[*key]).collect();
+    // History of the 01:00 close starts 36 months before January 2020: 2017-01-01.
+    let expected = [
+        &json!(2),
+        &json!(2),
+        &Value::Null,
+        &json!(36),
+        &json!(1_483_228_800_000_000_i64),
+    ];
+    assert_eq!(fields, expected);
+
+    // Refused before any output: --from off the 1-minute grid (exit 2, no file).
+    let refused_out = root.join("refused.jsonl");
+    let mut args = vec!["map", "dump", "--stf", "H1", "--out", text(&refused_out)?];
+    args.extend([
+        "--from",
+        "2020-01-01T00:00:30Z",
+        "--to",
+        "2020-01-01T03:00:00Z",
+    ]);
+    args.extend(series.iter().chain(&roots));
+    let output = run(&args)?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8(output.stderr)?.contains("on the 1-minute grid"));
+    assert!(!refused_out.exists());
+    Ok(())
+}

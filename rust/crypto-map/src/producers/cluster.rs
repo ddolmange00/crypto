@@ -6,7 +6,8 @@
 //! nearest live zone of its producer whose core (anchor range of the live members) it reaches within
 //! `map.link × ATR` while the joined core stays within `map.core_cap × ATR` — OBS-04 view steps 3~4
 //! on the first layer — where ATR is the ATR, at the arrival, of the finer of the anchor's and the
-//! zone's representative timeframe (two structures are one identity only if they are one price at
+//! zone's representative timeframe (the anchor's own ATR, or the zone TF's latest usable ATR, which
+//! stays in force across a GAPPED bar) (two structures are one identity only if they are one price at
 //! the finer scale; the choice is symmetric in the pair). Ties go to the older zone. Otherwise the
 //! anchor founds a zone. Assignments are never revisited, so identities are stable and a replay of
 //! a prefix reproduces the same zones. Arm A instead re-clusters every window with a fee distance
@@ -79,12 +80,13 @@ impl<'a> ZoneBook<'a> {
             rule: "bar close outside its series",
         })?;
         let needed = self.policy.held_break_closes;
+        let close = (tf, index, tf_series.follows_gap(index));
         for zone in self
             .zones
             .iter_mut()
             .filter(|zone| zone.producer == LevelProducer::SwingPivot && !zone.dissolved)
         {
-            zone.update_on_bar_close(at, tf, index, bar, needed)?;
+            zone.update_on_bar_close(at, close, bar, needed)?;
         }
         Ok(())
     }
@@ -132,7 +134,7 @@ impl<'a> ZoneBook<'a> {
             } else {
                 self.series
                     .get(ruler_tf)?
-                    .atr_at(at)
+                    .scale_at(at)
                     .ok_or(ProducerError::AtrUnavailable { tf: ruler_tf, at })?
             };
             let Some(distance) = zone.evaluate_join(observation.anchor, ruler, self.policy) else {

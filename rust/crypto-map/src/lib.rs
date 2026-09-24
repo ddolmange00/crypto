@@ -8,6 +8,7 @@ pub mod atr;
 pub mod blocking;
 pub mod float_sum;
 pub mod member;
+pub mod members;
 pub mod policy;
 pub mod producers;
 pub mod targets;

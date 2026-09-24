@@ -46,10 +46,18 @@
 //!   every minute opening before B before handing in B. A NO_TRADE minute inserted into an
 //!   interval already materialized FINALIZED is therefore refused; a correction (`Revised`) is
 //!   allowed. Under GAP a minute arriving after its barrier is normal (T115).
-//!
-//! The working set (applied minutes, materialized records) grows with the applied history. The
-//! bounded HOT structure (`BarRing`, §3-1) is not part of C20-10; it has to bound this set before
-//! the runtime kernel owns an instance.
+//! - **Retention** (review F8, bounded memory; the caller calls
+//!   [`BarAggregator::apply_retention`] after a materialization, a long replay after each one). A
+//!   UTC day is *sealed* when its D1, W1 and MO1 intervals have closed by the last boundary and
+//!   their latest records are FINALIZED and not pending again (then so is every interval inside
+//!   the day). Sealing drops the day's minutes and the records of every interval that meets a sealed
+//!   day (they can no longer change); emissions are unchanged. Every later offer (insert,
+//!   correction or duplicate) whose M5 … MO1 intervals meet a sealed day is refused with
+//!   [`BarError::Sealed`] — its dropped minutes can no longer be re-folded, and a silently wrong
+//!   re-fold is worse than a refusal. A day is sealed once its week and month have closed (within
+//!   ~5 weeks), so the working set stays at the open week and month plus every GAPPED stretch,
+//!   which keeps its minutes so a late minute can still complete it (T115). Without the call
+//!   nothing is dropped. The HOT ring (`BarRing`, §3-1) is a separate structure.
 use crypto_domain::bar::{Bar, SeriesId};
 use crypto_domain::error::ContractError;
 use crypto_domain::num::{NumError, Ts};
@@ -61,7 +69,7 @@ mod aggregate;
 mod aggregator;
 mod hash;
 
-pub use aggregator::{BarAggregator, MinuteApplied};
+pub use aggregator::{BarAggregator, MinuteApplied, WorkingSetSize};
 pub use hash::{BAR_SERIES_HASH_TAG, compute_series_hash};
 
 /// Derived timeframes (R2 = the §5-5 Bar order without 1m), highest first (`tf_rank` order).
@@ -215,4 +223,12 @@ pub enum BarError {
     PendingWithoutSource { tf: Tf, open_time: Ts },
     #[error("series records are not strictly increasing at {open_time:?}")]
     SeriesNotIncreasing { open_time: Ts },
+    #[error(
+        "minute {open_time:?}: {tf:?} interval {interval_open:?} meets a day sealed by retention (its dropped minutes cannot be re-folded)"
+    )]
+    Sealed {
+        open_time: Ts,
+        tf: Tf,
+        interval_open: Ts,
+    },
 }

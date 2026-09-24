@@ -4,11 +4,13 @@
 //! contain authenticated order, signature or private-endpoint capability.
 //!
 //! Storage commands (ARCHITECTURE.md §3): [`maintain`] (`maintain --plan|--once`), [`archive`]
-//! (`archive seal|verify`) and [`lake`] (`lake ingest|verify`); the binary
-//! `src/bin/crypto-runtime.rs` only parses arguments.
+//! (`archive seal|verify`) and [`lake`] (`lake ingest|verify`); evidence exports [`dump`]
+//! (`bars dump`, `map dump`, PLAN I23 C30-04~09); the binary `src/bin/crypto-runtime.rs` only
+//! parses arguments.
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod dump;
 pub mod error;
 pub mod lake;
 pub mod maintain;

@@ -1,11 +1,11 @@
 ---
 type: result
-status: in-progress
+status: awaiting-owner-ok
 updated: 2026-09-25
 tags: [crypto, v3, 30pct, map, producers, views, blocking, t1, I23, I30-a, golden]
 ---
 
-# session_20260925 · v3 30% 첫 묶음 — 지도 생산자 · sTF 뷰·blocking·T1 · 관리 코드 이관 동결
+# session_20260925 · v3 30% — 지도 생산자 · sTF 뷰·blocking·T1 · 관리 코드 이관 동결 · 오라클·parity·밀도
 
 ## 목표
 대표님 2026-09-25 "계속 이어나가 권장하는거 진행하"(권장 순서 3번 = 30% 지도) · "섀도우 돌리기 완벽 구현 전까지는 봇 안켜" · "과한 검수 태스트 금지"(개발 단계 = 영향 테스트 + lint + lead diff).
@@ -27,8 +27,23 @@ tags: [crypto, v3, 30pct, map, producers, views, blocking, t1, I23, I30-a, golde
 - `cargo clippy --locked -p crypto-map --all-targets -D warnings` → 경고 0 · `rustfmt --check` 통과 · `arch_deps` `18 passed` · `arch_kernel_purity` `15 passed`(작업자 실행)
 - `.venv-win/Scripts/python.exe scripts/research/manage_disposition_audit.py` → `i30a_disposition legacy_git_sha=75116beb… scope_modules=44 public_symbols=434 runtime_reachable=396 disposed=396 undisposed=0 unreachable_undisposed=0 unknown_refs=0 bad_verdicts=0 t_sources_missing=0 golden_missing=0 sha_mismatch=0` · `golden_export_harness.py --list` → `golden_list primitives=6 total_rows=126 consumers[I27=1 I29=3 I30=3]`
 
-## 남은 일(둘째 묶음)
-- **`collect_members` 누락**: 카드별 생산자 목록(1H 카드 = 1H·4H·D1·W1 피벗 · 기간 레벨 · VP HVN(1H 창·D1 세션) · naked POC / 4H 카드 = 4H·D1·W1 피벗 · 기간 레벨 · VP HVN(4H 창·W1 세션))과 `map.lookback` 필터가 어느 쪽에도 없음(두 작업자가 서로 상대 몫으로 가정).
-- **GAPPED 봉**: 생산자가 구멍 있는 시리즈를 통째로 거부 → XRP 2023-11-30(결함 제외 1분)의 D1 GAPPED가 긴 기간 지도를 막음. 그 봉에 의존하는 산출물만 만들지 않게(피벗 확인 창·기간 레벨·VP 창 단위) 바꾼다.
-- C30-04 오라클(Binance 원본 1d·1w·1M 봉은 로컬에 없음 → 공개 GET 소량, 원본 1h·4h는 로컬에 있음) · C30-05 Python parity(swing·VP) · C30-06 revision 재생 = 일괄 · C30-07 perf · C30-08 밀도 · C30-09 FX-0918-A 03:00 보고.
-- 기록(뒤 눈금): 극점 T1의 domain 표현(`scenario::Targets.t1_view: ViewId`로 불가 → 50%) · churn ε(`lsm.eps_k`, 40%) · 단일 상위 TF 피벗 arm의 1층 blocking 규칙(절제 ⑭, 기본 Strict에선 무관) · `sub_index` revision 간 안정성(40% LSM 매칭) · 1층 합류가 view 파라미터(link·core_cap)를 재사용 → 절제 때 정체성도 움직임 · 전 이력 재계산(증분 builder = C30-07 뒤) · 다른 세션의 미커밋 `scenario_store.py`가 커밋되면 "동결 뒤 Arm A 변경 금지"와 충돌(golden 입력 파일은 아님).
+## 둘째 묶음(W2-A Rust · W2-B Python, 03:0x~04:4x KST)
+- **W2-A**: `crypto-map/src/members.rs` `collect_members`(카드별 생산자 목록 + `map.lookback`; lookback은 피벗·naked POC에만, VP HVN은 살아 있는 창·세션, 비-naked POC는 카드 표에 없어 제외) · GAPPED 봉 국소화(구멍 봉에 의존하는 피벗·기간 레벨·VP 창·ATR만 빠짐, 채우지 않음) · `crypto-data` 집계기 보존(`apply_retention`: D1·W1·MO1이 모두 FINALIZED로 닫힌 UTC 일 봉인, 봉인 구간 정정은 `BarError::Sealed`로 거부, GAPPED 구간은 보존) · `crypto-runtime bars dump`·`map dump`(JSONL, LakeReader + holdout 원장 가드, 월 단위 스트리밍, 잠금·미수집 구간 = 오류 줄) · C30-06 테스트(증분 = 일괄, JSON 줄 동일). `atr.rs`에 구멍 인식 추가(연속 입력은 결과 동일).
+- **W2-B**: Binance 원본 1d·1w·1mo 1,509건 861,060 B(CHECKSUM 일치, BNB 잠금 창 2,239일은 받지 않음, 원본 1w·1mo는 2024-01 이후 파일 없음 → 1d 합으로 대체 비교) · `scripts/research/oracle_parity_bars.py` · `golden_export_map.py` + `rust/crypto-map/tests/pycompat.rs` · `python/src/crypto_research/{dumps,oracle_parity,density}.py` · `scripts/research/fx_0918a_map_view.py`.
+- **lead 실행(release 바이너리 재빌드 뒤)**:
+  - **C30-04 오라클**: `bars dump` D1·W1·MO1 × 5심볼(각 3~4.5 s) + 4H 표본 `map dump --members`(매월 1·15일 00:00, 4심볼 × 100) → `oracle_parity_bars.py`: 기간 레벨 32 시리즈 **mismatch 0**(DuckDB SQL 대조) · 봉 OHLC 전 구간 불일치 0 · 거래량만 106건 차이(중앙값 0.013%, 최대 3.2%) — 같은 12일에 전 심볼 공통 → **Binance 원천 주기별 아카이브 불일치**: BTC 2023-08-16 Σ1m 280,543.089 = 레이크 D1, Σ1h = Σ4h 280,542.952, 1d 파일 272,023.138. 우리 집계 결함 아님(원천 불일치로 분류) · XRP 2023-11-30 D1·W1·MO1 GAPPED 1개씩(결함 제외 1분) · 오라클 파일 없는 날 12건 제외 · BNB 잠금 창 57 오류 줄.
+  - **C30-05 Python parity**: W2-A 반영 뒤 재실행 `pycompat profile rows=12 checks=23 mismatch=0` · `pycompat swing rows=30 checks=30 mismatch=0`(비트 단위, 허용 오차 없음).
+  - **C30-06**: `map_replay` 증분 = 일괄 통과.
+  - **C30-07 perf**: release `map dump` close당 p50 1.94 s · p99 1.97 s(36개월 전 이력 재계산 구조) → 라이브·전 이력 dump에는 증분 builder 필수(80% 전 과제). 표본 1회 호출 = 약 4.6 s(36개월 레이크 읽기 포함).
+  - **C30-08 밀도(표본)**: 1H 매월 15일·4H 매월 1·15일 00:00, 2022-08~2026-09, BTC·ETH·SOL·XRP(BNB는 잠금으로 D1 1년 이력 불가) — blocking 인접 간격 중앙값 0.56~0.81 A_s · 간격 0(붙은 뷰) 15~21% · 월 카드 하한(D-32, 월 1장) 미달 = BTC·ETH·SOL 0, XRP 1개월(AGAINST). 여지 실패 비율은 proxy(slip·거래소 tick·극점·정렬 제외)라 하한. `session_20260925_v3_30pct_slice1/c30_08.md`.
+  - **C30-09 FX-0918-A 03:00(보고)**: 레이크 실데이터 A_s 366.28(설계 366.3) · 설계 뷰 10개 중 MATCH 5 · SHIFTED 5 · MISSING 0 · EXTRA 1. 이동 원인: 설계 조건은 VP·W1 피벗 제외인데 커널은 1H 카드 표대로 W1 피벗 포함(Z3가 W1 저점 80,600까지 확장) · 4H 단일 고점 구역 2곳(78,314.9 · 81,270.5)이 설계 MINOR ↔ 커널 MAJOR(1층 병합의 부모 MAJOR 전파 — 40% 전 점검 항목) · Zlow/Ztop 경계 77,149.8 ↔ 77,130.34(겹침 정리 강도 순서). `c30_09.md`.
+- **lead 결함 1건(수정)**: 75116beb에서 카탈로그 경로를 세대 방식으로 바꾸며 `maintain_plan` 테스트의 옛 경로(`data/lake/_catalog.duckdb`)를 고치지 않았고, 그 회귀는 변경 전에 돌렸다 → 테스트 경로 수정 뒤 `19 passed`.
+
+## ⑦ 회귀 1회(09-25 04:3x KST, 30% 마일스톤·공유 계약 변경)
+- `cargo fmt --check` exit 0 · `cargo clippy --locked --all-targets -D warnings` exit 0 · `cargo test --locked` 46개 묶음 합계 `249 passed, 0 failed` · `pytest python/tests` `114 passed in 10.49s`. Arm A 회귀는 Arm A 코드 변경 0이라 실행 안 함.
+
+## 남은 위험·다음
+- 30% `완료`는 대표님 OK 필요. 밀도는 월 표본·proxy 기반 — 전 이력 밀도는 증분 builder 뒤 재측정.
+- 1층 병합 부모 MAJOR 전파(FX 2곳) · `sub_index`·level_id의 달 경계 안정성 · 극점 T1 domain 표현(50%) · churn ε(40%) · 단일 상위 TF 피벗 arm 1층 규칙(절제) · retention: GAPPED 월 영구 보존·W1/MO1이 분봉에서 접혀 분봉 약 5주 보존.
+- 다른 세션의 미커밋 `scenario_store.py`가 커밋되면 "동결 뒤 Arm A 변경 금지"와 충돌(golden 입력 아님).
+- 오라클 원본 캐시(`data/lake/_staging/_download/`)는 정비가 3일 뒤 회수(재취득 가능, `crypto_etl.sources.binance_oracle plan` → `lake download`).

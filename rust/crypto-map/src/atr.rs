@@ -6,7 +6,16 @@
 //! as Python's `float(text)`), so the values match bit for bit on the same bars. Only
 //! ARCHITECTURE.md §5-4 float operations. `None` before the seed and for a value that is not finite
 //! and positive (a zero-volatility window is not a usable width — callers fail closed).
+//!
+//! GAPPED bars (added 2026-09-25 for the producers' gap rule, STRATEGY OBS-02 "1m 갭을 상위 TF 봉으로
+//! 몰래 메우지 않는다"): a hole in `bars` (a bar opening after the previous close = a GAPPED or
+//! missing interval) is never bridged. The bar after the hole has no true range (its previous close
+//! is missing), so its ATR is `None` and the recurrence skips it; a hole inside the seed window
+//! restarts the seed. Every other value is unchanged, so on contiguous bars the series is exactly
+//! the Arm A twin, and a gap removes the ATR of the bar after it only (not of the rest of the
+//! series).
 use crypto_domain::bar::Bar;
+use crypto_domain::error::ContractError;
 
 use crate::float_sum::compute_neumaier_sum;
 
@@ -17,9 +26,14 @@ pub enum AtrError {
     Period { period: u32 },
     #[error("bar {index} is not finalized (closed-bar contract: a provisional bar is lookahead)")]
     NotFinalized { index: usize },
+    #[error("bar {index} opens before the previous bar closes (disorder or overlap)")]
+    Disorder { index: usize },
+    #[error(transparent)]
+    Contract(#[from] ContractError),
 }
 
-/// ATR at every bar, aligned 1:1 with `bars` (confirmed bars of one series in time order).
+/// ATR at every bar, aligned 1:1 with `bars` (confirmed bars of one series in time order; a hole
+/// between two bars is a gap, see the module docs).
 pub fn compute_wilder_atr_series(bars: &[Bar], period: u32) -> Result<Vec<Option<f64>>, AtrError> {
     if period < 2 {
         return Err(AtrError::Period { period });
@@ -28,21 +42,34 @@ pub fn compute_wilder_atr_series(bars: &[Bar], period: u32) -> Result<Vec<Option
         return Err(AtrError::NotFinalized { index });
     }
     let seed_len = period as usize;
-    let mut values = vec![None; bars.len()];
-    if bars.len() < seed_len + 1 {
-        return Ok(values);
-    }
-    let true_ranges: Vec<f64> = bars
-        .windows(2)
-        .map(|pair| compute_true_range(&pair[0], &pair[1]))
-        .collect();
     let period_f = f64::from(period);
-    let (seed, rest) = true_ranges.split_at(seed_len);
-    let mut atr = compute_neumaier_sum(seed.iter().copied()) / period_f;
-    values[seed_len] = select_usable(atr);
-    for (offset, tr) in rest.iter().enumerate() {
-        atr = ((period_f - 1.0) * atr + tr) / period_f;
-        values[seed_len + 1 + offset] = select_usable(atr);
+    let mut values = vec![None; bars.len()];
+    let mut seed: Vec<f64> = Vec::with_capacity(seed_len);
+    let mut atr: Option<f64> = None;
+    for (index, pair) in bars.windows(2).enumerate() {
+        let (previous, current) = (&pair[0], &pair[1]);
+        let previous_close = previous.close_time()?;
+        if current.open_time < previous_close {
+            return Err(AtrError::Disorder { index: index + 1 });
+        }
+        if current.open_time > previous_close {
+            // No true range across a hole: the seed restarts, a seeded recurrence skips it.
+            seed.clear();
+            continue;
+        }
+        let tr = compute_true_range(previous, current);
+        let next = match atr {
+            Some(atr) => ((period_f - 1.0) * atr + tr) / period_f,
+            None => {
+                seed.push(tr);
+                if seed.len() < seed_len {
+                    continue;
+                }
+                compute_neumaier_sum(seed.iter().copied()) / period_f
+            }
+        };
+        atr = Some(next);
+        values[index + 1] = select_usable(next);
     }
     Ok(values)
 }

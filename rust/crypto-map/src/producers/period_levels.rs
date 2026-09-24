@@ -6,6 +6,11 @@
 //! period close. Width = `max(tick, map.period_width × ATR_TF)` with the ATR of the period bar,
 //! placed inward like the view bands (OBS-04 view step 5): HIGH `[p − w, p]`, LOW `[p, p + w]`,
 //! CENTER `[p − w/2, p + w/2]`, lo floored and hi ceiled to e8 (§5-2).
+//!
+//! GAPPED rule: a GAPPED or missing period has no bar, so it produces no level; the previous
+//! period's levels still retire at that period's close (grid), so the absence is visible and never
+//! filled by older levels. The period after a hole has no ATR (its true range needs the missing
+//! close): its levels are unscaled and counted, like the series warm-up.
 use crypto_domain::num::{Px, Rate, Rounding};
 use crypto_domain::time::Tf;
 
@@ -53,6 +58,7 @@ pub(crate) fn record_period_levels(
             );
             levels.push((MemberSource::PeriodClose, AnchorKind::Center, close, lo, hi));
         }
+        let retires_at = series.successor_close(series.closes[index])?;
         for (source, kind, anchor, lo, hi) in levels {
             timeline.record(Observation {
                 key: MemberKey {
@@ -64,7 +70,7 @@ pub(crate) fn record_period_levels(
                 },
                 anchor,
                 available_at: series.closes[index],
-                retires_at: series.closes.get(index + 1).copied(),
+                retires_at,
                 atr,
                 band: MemberBand::Fixed { lo, hi },
                 reference_close: close,

@@ -1,13 +1,10 @@
 """Binance Vision public archive: download plan, CHECKSUM-verified download, source selection, prune (PLAN I21 C20-01).
 
-**Endpoints (public GET only)**: objects at ``https://data.binance.vision/<key>`` and the public
-bucket listing the site itself reads (``BUCKET_URL`` of https://data.binance.vision/index.html =
-``https://s3-ap-northeast-1.amazonaws.com/data.binance.vision?delimiter=/&prefix=…``). Keys verified on
-that listing (2026-09-24): ``data/futures/um/{monthly,daily}/{klines,markPriceKlines}/<PAIR>/1m/<PAIR>-1m-
-<YYYY-MM | YYYY-MM-DD>.zip`` each with ``.zip.CHECKSUM`` (``<sha256>  <file name>``). Any other host or
-scheme is refused before a request is built; no account, order or signed endpoint exists here.
-HTTP = stdlib urllib, sequential, retry with exponential backoff on 429/5xx and transport errors, a
-descriptive User-Agent.
+**Endpoints (public GET only)**: the HTTPS client and the bucket listing are :mod:`crypto_etl.sources.binance_archive`
+(re-exported here). Keys verified on the listing (2026-09-24): ``data/futures/um/{monthly,daily}/{klines,
+markPriceKlines}/<PAIR>/1m/<PAIR>-1m-<YYYY-MM | YYYY-MM-DD>.zip`` each with ``.zip.CHECKSUM`` (``<sha256>  <file
+name>``); (2026-09-25) the same layout with the kline intervals ``1d`` · ``1w`` · ``1mo`` of the C30-04 oracle streams
+(:data:`ORACLE_STREAMS`, planned by :mod:`crypto_etl.sources.binance_oracle`, never staged).
 
 **Plan**: BNB (``--full``) = the whole listed range; the other symbols = days from ``--gap-from``
 (2026-07-31) through the last complete UTC day that no local replay dataset holds. A complete month
@@ -35,139 +32,37 @@ same CHECKSUM check), and staging refuses a recorded download that is gone inste
 
 from __future__ import annotations
 
-import hashlib
-import http.client
-import importlib.metadata
 import json
 import os
 import re
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any
 
 from crypto_contracts.timeutil import DAY_US
 from crypto_etl import legacy_export
 from crypto_etl.lake_read import load_lake_manifest
 from crypto_etl.lake_staging import StagingSource, now_us
+# Re-exported: ``crypto_etl lake`` and the tests reach the archive client through this module.
+from crypto_etl.sources.binance_archive import LISTING_URL, OBJECT_URL, USER_AGENT, ArchiveClient, ArchiveError, ListedObject, fetch_listing
 from crypto_etl.sources.replay_inventory import (
     CORE_PAIRS, REPLAY_DATASETS, ReplayFile, format_day, list_replay_files, load_dataset_manifest, period_end_us, period_start_us,
 )
 
-OBJECT_URL = "https://data.binance.vision"
-LISTING_URL = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
-ALLOWED_HOSTS = frozenset({"data.binance.vision", "s3-ap-northeast-1.amazonaws.com"})
 UM_PREFIX = "data/futures/um"
 STREAM_DIRS = {"bars_1m": "klines", "mark_1m": "markPriceKlines"}
 STREAM_FORMATS = {"bars_1m": "binance_kline", "mark_1m": "binance_mark"}
+#: C30-04 oracle kline series (Binance native bars for the ``crypto-runtime bars dump`` parity): a download cache
+#: only — no lake stream, no registry row; :func:`resolve_binance_sources` reads ``bars_1m``/``mark_1m`` records only.
+ORACLE_STREAMS = {"oracle_1d": "1d", "oracle_1w": "1w", "oracle_1mo": "1mo"}
+#: Archive (directory, kline interval) of every downloadable stream.
+STREAM_PATHS = {**{stream: (directory, "1m") for stream, directory in STREAM_DIRS.items()}, **{stream: ("klines", interval) for stream, interval in ORACLE_STREAMS.items()}}
 DOWNLOAD_DIR = Path("data/lake/_staging/_download/binance_um")
 DOWNLOAD_MANIFEST = DOWNLOAD_DIR / "download_manifest.json"
 DOWNLOAD_SCHEMA = "crypto.v3.etl.binance_vision_downloads.v1"
 PRUNED_INGESTED = "ingested: sha256 listed in the lake manifest sources (DP-9)"
 PRUNED_SUPERSEDED = "superseded: the month was taken as daily files published after this monthly file"
 GAP_FROM = "2026-07-31"  # PLAN C20-01: local datasets end 2026-07-30; the gap starts the next day
-USER_AGENT = f"crypto_etl/{importlib.metadata.version('crypto-python')} (CRYPTO_PROJECT v3 H1 lake; public archive GET only)"
-RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
-_S3 = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 _CHECKSUM = re.compile(r"([0-9a-f]{64})\s+(\S+)\s*")
-_CHUNK = 1 << 20
-T = TypeVar("T")
-
-
-class ArchiveError(Exception):
-    """A request, listing, checksum or manifest problem; the command stops (exit 2)."""
-
-
-class ArchiveClient:
-    """Sequential GET of public archive objects with retry/backoff (``open_url`` is injectable for tests)."""
-
-    def __init__(
-        self,
-        open_url: Callable[..., Any] = urllib.request.urlopen,
-        *,
-        retries: int = 4,
-        backoff_s: float = 2.0,
-        timeout_s: float = 60.0,
-        sleep: Callable[[float], None] = time.sleep,
-    ) -> None:
-        self._open_url, self._retries, self._backoff_s, self._timeout_s, self._sleep = open_url, retries, backoff_s, timeout_s, sleep
-
-    def fetch_bytes(self, url: str) -> tuple[bytes, dict[str, str]]:
-        return self._with_retries(url, lambda response: (response.read(), dict(response.headers)))
-
-    def fetch_to_file(self, url: str, path: Path) -> tuple[str, int, dict[str, str]]:
-        """Streams the object into ``path``; returns (sha256, bytes, headers)."""
-
-        def copy(response: Any) -> tuple[str, int, dict[str, str]]:
-            digest, size = hashlib.sha256(), 0
-            with open(path, "wb") as target:
-                for chunk in iter(lambda: response.read(_CHUNK), b""):
-                    digest.update(chunk)
-                    target.write(chunk)
-                    size += len(chunk)
-                target.flush()
-                os.fsync(target.fileno())
-            return digest.hexdigest(), size, dict(response.headers)
-
-        return self._with_retries(url, copy)
-
-    def _with_retries(self, url: str, action: Callable[[Any], T]) -> T:
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "https" or parts.hostname not in ALLOWED_HOSTS:
-            raise ArchiveError(f"{url}: only https GET of {sorted(ALLOWED_HOSTS)} is allowed")
-        request = urllib.request.Request(url, method="GET", headers={"User-Agent": USER_AGENT})
-        for attempt in range(self._retries + 1):
-            try:
-                with self._open_url(request, timeout=self._timeout_s) as response:
-                    return action(response)
-            except urllib.error.HTTPError as error:
-                if error.code not in RETRY_STATUS or attempt == self._retries:
-                    raise ArchiveError(f"{url}: HTTP {error.code}") from error
-            except (OSError, http.client.HTTPException) as error:  # URLError, timeouts, resets, incomplete reads
-                if attempt == self._retries:
-                    raise ArchiveError(f"{url}: {error}") from error
-            self._sleep(self._backoff_s * 2**attempt)
-        raise ArchiveError(f"{url}: retries exhausted")
-
-
-@dataclass(frozen=True)
-class ListedObject:
-    key: str
-    size: int
-    last_modified: str
-
-
-def fetch_listing(client: ArchiveClient, prefix: str, marker: str | None = None) -> list[ListedObject]:
-    """Every key under ``prefix`` (after ``marker``) from the public bucket listing, following truncation."""
-    objects: list[ListedObject] = []
-    while True:
-        query = {"delimiter": "/", "prefix": prefix} | ({} if marker is None else {"marker": marker})
-        body, _ = client.fetch_bytes(f"{LISTING_URL}?{urllib.parse.urlencode(query)}")
-        tree, page = _read_listing_page(prefix, body)
-        objects.extend(page)
-        if tree.findtext(f"{_S3}IsTruncated") != "true":
-            return objects
-        if not page:
-            raise ArchiveError(f"listing {prefix}: truncated page without keys")
-        marker = tree.findtext(f"{_S3}NextMarker") or page[-1].key
-
-
-def _read_listing_page(prefix: str, body: bytes) -> tuple[ET.Element, list[ListedObject]]:
-    try:
-        tree = ET.fromstring(body)
-        page = [
-            ListedObject(item.findtext(f"{_S3}Key"), int(item.findtext(f"{_S3}Size")), item.findtext(f"{_S3}LastModified"))
-            for item in tree.iter(f"{_S3}Contents")
-        ]
-    except (ET.ParseError, TypeError, ValueError) as error:
-        raise ArchiveError(f"listing {prefix}: not an S3 ListBucketResult ({error})") from error
-    if any(not item.key or not item.last_modified for item in page):
-        raise ArchiveError(f"listing {prefix}: an entry without Key or LastModified")
-    return tree, page
 
 
 # ---------------------------------------------------------------- plan
@@ -175,7 +70,8 @@ def _read_listing_page(prefix: str, body: bytes) -> tuple[ET.Element, list[Liste
 
 def build_series_prefix(cadence: str, stream: str, symbol: str) -> str:
     pair = next(pair for pair, code in CORE_PAIRS.items() if code == symbol)
-    return f"{UM_PREFIX}/{cadence}/{STREAM_DIRS[stream]}/{pair}/1m/"
+    directory, interval = STREAM_PATHS[stream]
+    return f"{UM_PREFIX}/{cadence}/{directory}/{pair}/{interval}/"
 
 
 def fetch_series_objects(client: ArchiveClient, symbol: str, stream: str, daily_from: str | None) -> dict[str, dict[str, tuple[ListedObject, ListedObject]]]:
@@ -183,10 +79,10 @@ def fetch_series_objects(client: ArchiveClient, symbol: str, stream: str, daily_
     found: dict[str, dict[str, tuple[ListedObject, ListedObject]]] = {}
     for cadence in ("monthly", "daily"):
         prefix = build_series_prefix(cadence, stream, symbol)
-        pair = prefix.split("/")[-3]
-        marker = f"{prefix}{pair}-1m-{daily_from}" if cadence == "daily" and daily_from is not None else None
+        pair, interval = prefix.split("/")[-3:-1]
+        marker = f"{prefix}{pair}-{interval}-{daily_from}" if cadence == "daily" and daily_from is not None else None
         listed = {item.key: item for item in fetch_listing(client, prefix, marker)}
-        pattern = re.compile(rf"{re.escape(prefix)}{pair}-1m-(\d{{4}}-\d{{2}}(?:-\d{{2}})?)\.zip")
+        pattern = re.compile(rf"{re.escape(prefix)}{pair}-{re.escape(interval)}-(\d{{4}}-\d{{2}}(?:-\d{{2}})?)\.zip")
         found[cadence] = {match.group(1): (item, listed[f"{key}.CHECKSUM"]) for key, item in listed.items() if (match := pattern.fullmatch(key)) and f"{key}.CHECKSUM" in listed}
     return found
 

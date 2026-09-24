@@ -508,7 +508,7 @@ fn bytes_belong_to_the_deepest_location_and_outside_locations_are_listed() -> Te
         "data/lake/tape/date=2026-09-24/hour=01.parquet",
         50,
     )?;
-    write_file(root.path(), "data/lake/_catalog.duckdb", 4)?;
+    write_file(root.path(), "data/lake/_catalog/gen-000001.duckdb", 4)?;
     write_file(root.path(), "data/lake/_staging/job1/a.arrows", 7)?;
     write_file(root.path(), "data/archive/_staging/job2/part.parquet", 8)?;
     write_file(

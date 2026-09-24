@@ -180,7 +180,8 @@ pub struct ViewInput<'a> {
     pub a_s: f64,
     /// Price the relative position is measured against (the caller's last confirmed price).
     pub reference_px: Px,
-    /// Producer members; step 1 keeps `available_at <= decision_at` and TF ≥ sTF.
+    /// Card members (`members::collect_members`, wired by `members::build_card_views`); step 1
+    /// keeps `available_at <= decision_at` and TF ≥ sTF.
     pub members: &'a [MapMember],
     /// First-layer zones (revision available at `decision_at`) of the members.
     pub parents: &'a [LevelZone],
