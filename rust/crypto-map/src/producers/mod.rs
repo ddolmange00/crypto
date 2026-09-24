@@ -1,0 +1,325 @@
+//! Level producers (STRATEGY §3 OBS-03, PLAN I23 C30-01): confirmed swing pivot clusters, volume
+//! profile HVN/POC, period levels, daily naked POC, round-number context — each with PIT
+//! `available_at` (OBS-04 "PIT 산출 시점").
+//!
+//! [`build_pit_facts`] reads the finalized MO1·W1·D1·4H·1H bars of one symbol, all closed by
+//! `decision_at`, and replays them in `available_at` order: every producer anchor becomes a
+//! [`MapMember`] when it is available and joins or founds a first-layer [`LevelZone`] of its
+//! producer; a zone records one revision at every close that changes it. Nothing is dated before
+//! the close that produced it (T02, T49), so the facts of an earlier `decision_at` are the
+//! revision prefix of a later run (OBS-04 "revision 시계열 재생 = 일괄 계산 결과"). The per-card
+//! `map.lookback` and the sTF views are `collect_members` / `build_views` (ARCHITECTURE §1-3).
+//!
+//! | OBS-03 | module | members | lifetime |
+//! |---|---|---|---|
+//! | #1 swing pivot cluster | [`pivots`] · `swing` | PH HIGH · PL LOW on W1·D1·4H·1H | whole history |
+//! | #2 volume profile | [`profile`] · `volume` | POC · HVN CENTER, windows 1H·4H, sessions D1·W1·MO1 | until the next window / session |
+//! | #3 period levels | `period_levels` | PDH·PDL · PWH·PWL·PWC · PMH·PML·PMC | until the next period close |
+//! | #4 daily naked POC | `naked_poc` | CENTER, D1 | until the first visit |
+//! | #5 round numbers | [`round_levels`] | none (context partition, pure function) | — |
+//!
+//! Decisions where the canon is silent (I23), each stated where it is implemented:
+//! 1. MO1 has no `map.pivot_k` (§12): MO1 produces no pivots ([`PIVOT_TFS`]).
+//! 2. Zone identity (`cluster`): anchors join the nearest live zone of their producer in
+//!    `available_at` order, OBS-04 view steps 3~4 (`map.link`, `map.core_cap`) projected to the
+//!    first layer on the ATR of the finer of the two timeframes; ids are SHA-256 of the founding
+//!    anchor's key, never of a price (`zone`).
+//! 3. Zone band (`zone`): swing `max(core span, map.member_w × ATR_TF)` of the representative TF,
+//!    padded inward for one-sided clusters; the other producers use the hull of member bands.
+//! 4. VP: HVN kind = CENTER and the HVN/LVN rule of Arm A ([`profile`]); session sub-bars 1H for
+//!    D1·W1 and 4H for MO1, only the last closed session and window are live (`volume`).
+//! 5. Swing lineage (`swing`): one reaction per pivot member, touches deduplicated across
+//!    timeframes by overlapping bars, `held_direction`·`held_intact` kept beside the domain zone.
+//! 6. First-layer grade, blocking, strength and initial role (`zone`).
+use std::collections::BTreeMap;
+
+use crypto_domain::bar::Bar;
+use crypto_domain::error::ContractError;
+use crypto_domain::ids::LevelId;
+use crypto_domain::level::{LevelProducer, LevelZone};
+use crypto_domain::num::{NumError, Px, Ts};
+use crypto_domain::symbol::Symbol;
+use crypto_domain::time::{Tf, TimeError};
+
+use crate::atr::AtrError;
+use crate::member::MapMember;
+use crate::policy::MapPolicy;
+
+mod cluster;
+mod naked_poc;
+mod observation;
+mod period_levels;
+pub mod pivots;
+pub mod profile;
+pub mod round_levels;
+mod series;
+mod swing;
+mod volume;
+mod zone;
+
+use cluster::ZoneBook;
+use observation::Timeline;
+use series::SeriesSet;
+
+/// Timeframes with pivots: OBS-03 #1 lists MO1·W1·D1·4H·1H, but `map.pivot_k` (§12) has no MO1
+/// value and the canon forbids guessing one, so MO1 produces no pivots.
+pub const PIVOT_TFS: [Tf; 4] = [Tf::W1, Tf::D1, Tf::H4, Tf::H1];
+
+/// Timeframes with period levels (OBS-03 #3): previous day, week and month.
+pub const PERIOD_TFS: [Tf; 3] = [Tf::D1, Tf::W1, Tf::MO1];
+
+/// Timeframes with rolling VP windows (`map.vp_window`, OBS-03 #2).
+pub const WINDOW_TFS: [Tf; 2] = [Tf::H1, Tf::H4];
+
+/// Finalized bars of one symbol per map timeframe, each series in time order and closed by
+/// `decision_at` (OBS-02 봉 SSOT). An empty series produces nothing for that timeframe.
+#[derive(Debug, Clone, Copy)]
+pub struct MapBars<'a> {
+    pub mo1: &'a [Bar],
+    pub w1: &'a [Bar],
+    pub d1: &'a [Bar],
+    pub h4: &'a [Bar],
+    pub h1: &'a [Bar],
+}
+
+/// Producer input at one decision instant.
+#[derive(Debug, Clone, Copy)]
+pub struct ProducerInput<'a> {
+    pub symbol: Symbol,
+    pub decision_at: Ts,
+    /// Tick in force at `decision_at` (`InstrumentHistory::spec_at`): the floor of the period-level
+    /// width (OBS-03 #3).
+    pub tick: Px,
+    pub bars: MapBars<'a>,
+}
+
+/// Why the producers refused their input.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProducerError {
+    #[error("{tf:?} bar {index}: {rule}")]
+    Series {
+        tf: Tf,
+        index: usize,
+        rule: &'static str,
+    },
+    #[error("{tf:?} is not a map timeframe (MO1·W1·D1·4H·1H)")]
+    NotMapTf { tf: Tf },
+    #[error("map policy `{key}`: {rule}")]
+    Policy {
+        key: &'static str,
+        rule: &'static str,
+    },
+    #[error("tick {tick:?} must be positive")]
+    Tick { tick: Px },
+    #[error("no usable {tf:?} ATR at {at:?} for a live zone (zero-volatility window)")]
+    AtrUnavailable { tf: Tf, at: Ts },
+    #[error("level id {level_id:?} derived twice (digest collision)")]
+    LevelIdCollision { level_id: LevelId },
+    #[error("zone book: {rule}")]
+    Book { rule: &'static str },
+    #[error("round numbers: {rule}")]
+    RoundScale { rule: &'static str },
+    #[error(transparent)]
+    Contract(#[from] ContractError),
+    #[error(transparent)]
+    Num(#[from] NumError),
+    #[error(transparent)]
+    Time(#[from] TimeError),
+    #[error(transparent)]
+    Atr(#[from] AtrError),
+}
+
+/// Direction the last rejection went (Arm A `held_direction`): `Up` = a floor held (pivot low
+/// closed above the band), `Down` = a ceiling held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HeldDirection {
+    Up,
+    Down,
+}
+
+/// `held_direction` · `held_intact` lineage of a pivot cluster (OBS-03 #1). The domain `LevelZone`
+/// has no field for it, so it travels beside each revision. It is a lineage fact, not the break
+/// judgement (OBS-05 owns CLOSE_BREAK / ACCEPT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldFacts {
+    pub direction: HeldDirection,
+    /// Close of the pivot bar of the latest rejection.
+    pub held_at: Ts,
+    /// No run of `map.held_break_closes` closes through the band since `held_at`.
+    pub intact: bool,
+}
+
+/// One PIT revision of a first-layer zone.
+#[derive(Debug, Clone)]
+pub struct ZoneRevision {
+    pub zone: LevelZone,
+    /// Pivot clusters only.
+    pub held: Option<HeldFacts>,
+    /// Every member retired at `zone.available_at` (OBS-05 L18 input); the geometry is the last
+    /// live one.
+    pub dissolved: bool,
+}
+
+/// Revision chain of one first-layer zone, in `available_at` order.
+#[derive(Debug, Clone)]
+pub struct ZoneLineage {
+    level_id: LevelId,
+    producer: LevelProducer,
+    revisions: Vec<ZoneRevision>,
+}
+
+impl ZoneLineage {
+    pub fn level_id(&self) -> LevelId {
+        self.level_id
+    }
+
+    pub fn producer(&self) -> LevelProducer {
+        self.producer
+    }
+
+    pub fn revisions(&self) -> &[ZoneRevision] {
+        &self.revisions
+    }
+
+    /// The revision in force at `decision_at` (latest `available_at <= decision_at`, I1).
+    pub fn revision_at(&self, decision_at: Ts) -> Option<&ZoneRevision> {
+        let known = self
+            .revisions
+            .partition_point(|revision| revision.zone.available_at <= decision_at);
+        known
+            .checked_sub(1)
+            .and_then(|index| self.revisions.get(index))
+    }
+}
+
+/// Producer facts at `decision_at` (the `PitFacts` of the v3.1 design §B-8 `collect_members`).
+#[derive(Debug, Clone)]
+pub struct PitFacts {
+    symbol: Symbol,
+    decision_at: Ts,
+    zones: Vec<ZoneLineage>,
+    zone_index: BTreeMap<LevelId, usize>,
+    members: Vec<MapMember>,
+    unscaled: u32,
+}
+
+impl PitFacts {
+    pub fn symbol(&self) -> Symbol {
+        self.symbol
+    }
+
+    pub fn decision_at(&self) -> Ts {
+        self.decision_at
+    }
+
+    /// Every zone of the supplied history in founding order, dissolved ones included.
+    pub fn zones(&self) -> &[ZoneLineage] {
+        &self.zones
+    }
+
+    pub fn zone(&self, level_id: LevelId) -> Option<&ZoneLineage> {
+        self.zone_index
+            .get(&level_id)
+            .and_then(|index| self.zones.get(*index))
+    }
+
+    /// Members live at `decision_at`, ordered by anchor; each `available_at <= decision_at`.
+    pub fn members(&self) -> &[MapMember] {
+        &self.members
+    }
+
+    /// Anchors dropped because their timeframe had no ATR yet at `available_at` (series warm-up):
+    /// without a scale they have no width and no join ruler.
+    pub fn unscaled(&self) -> u32 {
+        self.unscaled
+    }
+}
+
+/// Runs the OBS-03 producers #1~#4 over `input` (see the module table).
+pub fn build_pit_facts(
+    input: &ProducerInput<'_>,
+    policy: &MapPolicy,
+) -> Result<PitFacts, ProducerError> {
+    validate_policy(policy)?;
+    if input.tick.0 <= 0 {
+        return Err(ProducerError::Tick { tick: input.tick });
+    }
+    let series = SeriesSet::load(input, policy.atr_period)?;
+    let timeline = build_timeline(&series, input.tick, policy)?;
+    let unscaled = timeline.unscaled();
+    let mut book = ZoneBook::new(input.symbol, &series, policy);
+    for (at, batch) in timeline.into_batches() {
+        book.apply_batch(at, batch)?;
+    }
+    Ok(book.into_pit_facts(input.decision_at, unscaled))
+}
+
+fn validate_policy(policy: &MapPolicy) -> Result<(), ProducerError> {
+    if policy.vp_bins == 0 {
+        return Err(ProducerError::Policy {
+            key: "vp_bins",
+            rule: "at least one bin",
+        });
+    }
+    if policy.held_break_closes == 0 {
+        return Err(ProducerError::Policy {
+            key: "held_break_closes",
+            rule: "at least one close",
+        });
+    }
+    Ok(())
+}
+
+/// `policy` bar count for `tf`, refused when absent or zero (no guessing, `BarsPerTf`).
+fn read_bar_count(value: Option<u32>, key: &'static str) -> Result<usize, ProducerError> {
+    let count = value.ok_or(ProducerError::Policy {
+        key,
+        rule: "no value for a timeframe the canon requires",
+    })?;
+    match usize::try_from(count) {
+        Ok(count) if count > 0 => Ok(count),
+        _ => Err(ProducerError::Policy {
+            key,
+            rule: "must be at least 1",
+        }),
+    }
+}
+
+fn build_timeline(
+    series: &SeriesSet<'_>,
+    tick: Px,
+    policy: &MapPolicy,
+) -> Result<Timeline, ProducerError> {
+    let mut timeline = Timeline::default();
+    for tf in PIVOT_TFS {
+        let tf_series = series.get(tf)?;
+        let k = read_bar_count(policy.pivot_k.get(tf), "map.pivot_k")?;
+        pivots::record_pivots(&mut timeline, tf_series, k);
+        timeline.record_bar_closes(tf_series);
+    }
+    for tf in PERIOD_TFS {
+        period_levels::record_period_levels(
+            &mut timeline,
+            series.get(tf)?,
+            tick,
+            policy.period_width,
+        )?;
+    }
+    for tf in WINDOW_TFS {
+        let window = read_bar_count(policy.vp_window.get(tf), "map.vp_window")?;
+        volume::record_window_profiles(&mut timeline, series.get(tf)?, window, policy)?;
+    }
+    let d1_sessions = volume::build_session_profiles(series.get(Tf::H1)?, Tf::D1, policy)?;
+    volume::record_session_members(&mut timeline, &d1_sessions, series.get(Tf::D1)?)?;
+    naked_poc::record_naked_pocs(
+        &mut timeline,
+        &d1_sessions,
+        series.get(Tf::H1)?,
+        series.get(Tf::D1)?,
+    )?;
+    let w1_sessions = volume::build_session_profiles(series.get(Tf::H1)?, Tf::W1, policy)?;
+    volume::record_session_members(&mut timeline, &w1_sessions, series.get(Tf::W1)?)?;
+    let mo1_sessions = volume::build_session_profiles(series.get(Tf::H4)?, Tf::MO1, policy)?;
+    volume::record_session_members(&mut timeline, &mo1_sessions, series.get(Tf::MO1)?)?;
+    Ok(timeline)
+}

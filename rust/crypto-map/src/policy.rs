@@ -1,0 +1,216 @@
+//! Map policy values (STRATEGY §12 PARAM-00 `map.*` rows · §3 OBS-02~04). Every value is
+//! `# unverified initial` (calibrated later, never tuned to pass a fixture — SAF-14); the source of
+//! each value is the §12 "근거" column quoted on the field. The runtime loads the values from
+//! `config/v3` into this struct (config_hash); kernel code never reads files and never hard-codes a
+//! threshold outside this struct.
+use crypto_domain::num::Rate;
+use crypto_domain::time::Tf;
+
+/// `Rate` of `units` hundredths (`0.25` = `hundredths(25)`).
+const fn hundredths(units: i64) -> Rate {
+    Rate(units * 1_000_000)
+}
+
+/// Confirmed-bar counts per timeframe; `None` = the canon gives no value for that timeframe (a
+/// consumer that needs it refuses with an explicit error instead of guessing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarsPerTf {
+    pub mo1: Option<u32>,
+    pub w1: Option<u32>,
+    pub d1: Option<u32>,
+    pub h4: Option<u32>,
+    pub h1: Option<u32>,
+    pub m15: Option<u32>,
+    pub m5: Option<u32>,
+}
+
+impl BarsPerTf {
+    pub const fn get(&self, tf: Tf) -> Option<u32> {
+        match tf {
+            Tf::MO1 => self.mo1,
+            Tf::W1 => self.w1,
+            Tf::D1 => self.d1,
+            Tf::H4 => self.h4,
+            Tf::H1 => self.h1,
+            Tf::M15 => self.m15,
+            Tf::M5 => self.m5,
+            Tf::M1 => None,
+        }
+    }
+}
+
+/// Search range of a producer timeframe for one card sTF (OBS-03 "sTF 카드별 생산자와 탐색 범위").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookback {
+    Days(u32),
+    Months(u32),
+}
+
+/// `map.lookback`: per card sTF, per producer timeframe; period levels always use the previous
+/// period (not a lookback).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardLookback {
+    pub h1_card: [(Tf, Lookback); 4],
+    pub h4_card: [(Tf, Lookback); 4],
+}
+
+/// `map.churn` (ablation ⑭): off by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChurnRule {
+    Off,
+    /// A zone crossed outside ε on both sides at least `min_crossings` times within `window_bars`
+    /// sTF bars is not blocking.
+    On {
+        window_bars: u32,
+        min_crossings: u32,
+    },
+}
+
+/// `map.single_htf_pivot_blocking` (ablation ⑭).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SingleHtfPivotBlocking {
+    /// Every confirmed pivot cluster with TF >= sTF is blocking (default).
+    Strict,
+    /// A single higher-TF pivot is blocking only when MAJOR (arm B).
+    MajorOnly,
+}
+
+/// `map.major_rule` (OBS-04 "등급과 합류"): MAJOR ⇔ a member with TF ≥ D1 (period level or pivot)
+/// ∨ (4H members ≥ `min_h4_members` ∧ reaction ≥ `min_reaction_h4_atr` · ATR_4H) ∨ parent MAJOR.
+/// §12 writes "4H 터치 ≥ 2" where OBS-04 writes "4H 구성원 ≥ 2"; OBS-04 (§3, the semantic owner)
+/// is used — record the choice where the rule is implemented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MajorRule {
+    pub min_h4_members: u32,
+    pub min_reaction_h4_atr: Rate,
+}
+
+/// HVN rule of the volume profile (OBS-03 #2 현행 부품 `structure/profile.py` `_nodes` ·
+/// `peak_separation_bins` · `structure_abstained`; values `structure/config.py:33-36`). §12 has no
+/// row for them: they are carried over from Arm A so the VP producer is its parity twin (C30-05).
+/// All `# unverified initial`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VpNodeRule {
+    /// Legacy peak separation as a fraction of the bin count — 0.05 (Arm A: "근거 미확인").
+    pub peak_separation: Rate,
+    /// Structural separation as a fraction of the window mid price — 0.0010 (Arm A: one taker
+    /// round trip); a window no wider than it abstains (no POC, no HVN).
+    pub min_structure_separation: Rate,
+    /// HVN threshold factor on the mean non-zero smoothed bin — 1.0.
+    pub hvn_mean_factor: Rate,
+}
+
+/// `map.*` policy (STRATEGY §12 PARAM-00).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MapPolicy {
+    /// `map.atr`: Wilder ATR period on confirmed sTF bars — 14 (`market_data/horizons.py:277`, contract).
+    pub atr_period: u32,
+    /// `map.pivot_k`: 1H 4 · 4H 4 · D1 5 · W1 2 · 15m 3 · 5m 3 (`market_data/horizons.py:216-219`);
+    /// MO1 has no canon value.
+    pub pivot_k: BarsPerTf,
+    /// `map.min_history`: MO1 24 · W1 52 · D1 365 · 4H 540 · 1H 720 bars (OBS-02).
+    pub min_history: BarsPerTf,
+    /// `map.lookback` (OBS-03 table): 1H card = 1H 7d · 4H 28d · D1 180d · W1 365d; 4H card = 4H 28d ·
+    /// D1 180d · W1 365d · MO1 3 years.
+    pub lookback: CardLookback,
+    /// `map.member_w` 0.5 × A_s (replaces `map.k_zone`, OBS-04).
+    pub member_w: Rate,
+    /// `map.link` 0.5 × A_s (v3.1 design, edge variant).
+    pub link: Rate,
+    /// `map.core_cap` 1.0 × A_s (v3.1 design · FX-0918-A map).
+    pub core_cap: Rate,
+    /// `map.min_width` 0.25 × A_s (fragment guard, v3.1 §B-3 measurement).
+    pub min_width: Rate,
+    /// `map.fatigue_tau_max` 3 crossings, sTF-TF MINOR members only (T78); `None` = ∞ (ablation arm).
+    pub fatigue_tau_max: Option<u32>,
+    /// `map.churn` off (arm: 24 bars, 2 crossings).
+    pub churn: ChurnRule,
+    /// `map.single_htf_pivot_blocking` strict.
+    pub single_htf_pivot_blocking: SingleHtfPivotBlocking,
+    /// `map.near_major` 1.0 × A_s (ENTRY-15).
+    pub near_major: Rate,
+    /// `map.vp_window`: 1H 168 · 4H 180 confirmed bars (SAF-11).
+    pub vp_window: BarsPerTf,
+    /// VP bin count 240 (`structure/profile.py:342`, OBS-03 #2 "현행 부품").
+    pub vp_bins: u32,
+    /// `map.major_rule`.
+    pub major_rule: MajorRule,
+    /// Period-level member width 0.25 × ATR_TF, floored at one tick (OBS-03 #3 "1층 구역 폭").
+    pub period_width: Rate,
+    /// Consecutive confirmed closes through the band that end `held_intact` in the pivot-cluster
+    /// lineage — 2 (OBS-03 #1 현행 부품 `structure/swing.py:150` `_BREAK_ACCEPTANCE_BARS`).
+    pub held_break_closes: u32,
+    /// VP HVN rule (OBS-03 #2 현행 부품).
+    pub vp_nodes: VpNodeRule,
+}
+
+impl MapPolicy {
+    /// The §12 initial values (all `# unverified initial`).
+    pub const fn v3_initial() -> Self {
+        Self {
+            atr_period: 14,
+            pivot_k: BarsPerTf {
+                mo1: None,
+                w1: Some(2),
+                d1: Some(5),
+                h4: Some(4),
+                h1: Some(4),
+                m15: Some(3),
+                m5: Some(3),
+            },
+            min_history: BarsPerTf {
+                mo1: Some(24),
+                w1: Some(52),
+                d1: Some(365),
+                h4: Some(540),
+                h1: Some(720),
+                m15: None,
+                m5: None,
+            },
+            lookback: CardLookback {
+                h1_card: [
+                    (Tf::H1, Lookback::Days(7)),
+                    (Tf::H4, Lookback::Days(28)),
+                    (Tf::D1, Lookback::Days(180)),
+                    (Tf::W1, Lookback::Days(365)),
+                ],
+                h4_card: [
+                    (Tf::H4, Lookback::Days(28)),
+                    (Tf::D1, Lookback::Days(180)),
+                    (Tf::W1, Lookback::Days(365)),
+                    (Tf::MO1, Lookback::Months(36)),
+                ],
+            },
+            member_w: hundredths(50),
+            link: hundredths(50),
+            core_cap: hundredths(100),
+            min_width: hundredths(25),
+            fatigue_tau_max: Some(3),
+            churn: ChurnRule::Off,
+            single_htf_pivot_blocking: SingleHtfPivotBlocking::Strict,
+            near_major: hundredths(100),
+            vp_window: BarsPerTf {
+                mo1: None,
+                w1: None,
+                d1: None,
+                h4: Some(180),
+                h1: Some(168),
+                m15: None,
+                m5: None,
+            },
+            vp_bins: 240,
+            major_rule: MajorRule {
+                min_h4_members: 2,
+                min_reaction_h4_atr: hundredths(100),
+            },
+            period_width: hundredths(25),
+            held_break_closes: 2,
+            vp_nodes: VpNodeRule {
+                peak_separation: hundredths(5),
+                // 0.0010 = 100_000 e8.
+                min_structure_separation: Rate(100_000),
+                hvn_mean_factor: hundredths(100),
+            },
+        }
+    }
+}
