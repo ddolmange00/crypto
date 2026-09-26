@@ -6,8 +6,9 @@
 //!
 //! History (decided here): ONE producer replay for the whole run over a FIXED history start —
 //! `--history-from`, default the MO1 open [`compute_warm_up_months`] months before the month of the
-//! first close (`map dump`'s `S_T` of that close). LSM state is keyed by `view_id`, and a view id
-//! is derived from the zone identity of the history the producers read; `map dump` slides `S_T`
+//! first close (`map dump`'s `S_T` of that close). LSM tracks follow `view_id`s (re-keyed only to
+//! an overlapping successor view, `crypto_map::lsm` track continuity), and a view id is derived
+//! from the zone identity of the history the producers read; `map dump` slides `S_T`
 //! monthly (identities may change at a month boundary), which would expire and re-create every
 //! track at the boundary. The kernel driver must not slide the history start, so neither does this
 //! dump: identities are stable through the whole run, and a close's map equals `map dump`'s only
@@ -43,7 +44,7 @@ use crypto_domain::level::LevelEvent;
 use crypto_domain::num::{Px, Ts, Vol};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
-use crypto_map::lsm::{LsmBook, LsmContext, RangeSource, StfClose};
+use crypto_map::lsm::{LevelTrack, LsmBook, LsmContext, RangeSource, StfClose};
 use crypto_map::policy::{LsmPolicy, MapPolicy, TrendPolicy};
 use crypto_map::views::ViewSet;
 use crypto_store::holdout::HoldoutLedger;
@@ -62,7 +63,10 @@ use super::{
 
 mod lines;
 
-pub use lines::{LsmCloseLine, LsmEventLine, TrendLine};
+pub use lines::{
+    CloseParts, LsmCloseLine, LsmEventLine, TrendLine, TrendReport, TrendRequest, build_event_line,
+    compute_trend, read_trend_bars,
+};
 
 pub const LSM_DUMP_SUMMARY_SCHEMA: &str = "crypto.v3.lsm_dump.summary.v1";
 
@@ -120,9 +124,20 @@ pub trait MinuteFeed {
 }
 
 /// The lake's 1m series as the minute feed.
-struct LakeMinutes<'l, 'g> {
+pub struct LakeMinutes<'l, 'g> {
     lake: &'l LakeMonths<'g>,
     source: SeriesId,
+}
+
+impl<'l, 'g> LakeMinutes<'l, 'g> {
+    pub fn new(lake: &'l LakeMonths<'g>, source: &DumpSource) -> LakeMinutes<'l, 'g> {
+        let source = SeriesId {
+            venue: source.venue,
+            symbol: source.symbol,
+            origin: SeriesOrigin::Native,
+        };
+        LakeMinutes { lake, source }
+    }
 }
 
 impl MinuteFeed for LakeMinutes<'_, '_> {
@@ -197,16 +212,7 @@ pub fn execute_lsm_dump(command: &LsmDumpCommand) -> Result<LsmDumpSummary, Dump
     let lake = LakeMonths::open(source, &ledger)?;
     let mut writer = JsonlWriter::create(&command.out)?;
     let book = load_history_book(&lake, source, history_start, closes.1)?;
-    let origin = SeriesOrigin::Native;
-    let series = SeriesId {
-        venue: source.venue,
-        symbol: source.symbol,
-        origin,
-    };
-    let mut minutes = LakeMinutes {
-        lake: &lake,
-        source: series,
-    };
+    let mut minutes = LakeMinutes::new(&lake, source);
     let counts = compute_lsm_closes(&book, &run, closes, &mut minutes, &mut writer)?;
     let summary = LsmDumpSummary {
         schema: LSM_DUMP_SUMMARY_SCHEMA,
@@ -226,7 +232,7 @@ pub fn execute_lsm_dump(command: &LsmDumpCommand) -> Result<LsmDumpSummary, Dump
 }
 
 /// The bar book of `[history_start, last_close]`, every month materialized, nothing trimmed.
-fn load_history_book(
+pub fn load_history_book(
     lake: &LakeMonths<'_>,
     source: &DumpSource,
     history_start: Ts,
@@ -245,13 +251,138 @@ fn load_history_book(
     Ok(book)
 }
 
-/// Mutable state of one run.
+/// One sTF's level state machine driven over the map (module docs "Driving order"): the LSM book
+/// and the view set in force. `lsm dump` drives one lane; the scenario replay drives the 1H and 4H
+/// lanes of a symbol side by side on one producer replay.
+pub struct LsmLane {
+    pub lsm: LsmBook,
+    /// View set of the last applied close (the revision in force).
+    pub views: Option<ViewSet>,
+}
+
+/// What one sTF close did to a lane.
+pub struct LaneClose<'b> {
+    /// The FINALIZED sTF bar closing at the close (`None` = GAPPED or missing).
+    pub stf_bar: Option<&'b Bar>,
+    /// The map built at the close when the LSM applied it (commit it with [`LsmLane::commit`]).
+    pub map: Option<MapClose>,
+    pub events: Vec<LevelEvent>,
+    /// Final states of the tracks the close expired (`LsmCloseStep::expired`).
+    pub expired: Vec<LevelTrack>,
+    /// Why the close has no map (the error line text).
+    pub error: Option<String>,
+    /// LSM refusals of the close (module decision).
+    pub refusals: Vec<String>,
+}
+
+impl LsmLane {
+    pub fn create(symbol: Symbol, stf: Tf) -> Result<LsmLane, DumpError> {
+        Ok(LsmLane {
+            lsm: LsmBook::create(symbol, stf).map_err(lines::refuse_lsm)?,
+            views: None,
+        })
+    }
+
+    /// One confirmed 1m bar against the view set in force (none before the first applied close);
+    /// an LSM refusal is its text.
+    pub fn apply_minute(
+        &mut self,
+        bar: &Bar,
+        tick: Px,
+        policy: &LsmPolicy,
+    ) -> Result<Vec<LevelEvent>, String> {
+        let Some(views) = &self.views else {
+            return Ok(Vec::new());
+        };
+        let available_at = bar.close_time().map_err(|error| error.to_string())?;
+        let ctx = LsmContext { tick, available_at };
+        self.lsm
+            .apply_intrabar_bar(views, bar, &ctx, policy)
+            .map_err(|error| format!("1m {}: {error}", bar.open_time.0))
+    }
+
+    /// One sTF close of `settings.map.stf` (module docs): the map at `close` over the fixed history
+    /// with the producer facts of `facts`, then the LSM close rows. `fed` = a 1m bar of this sTF
+    /// bar went through [`LsmLane::apply_minute`].
+    pub fn apply_close<'b>(
+        &mut self,
+        book: &'b BarBook,
+        settings: &LsmRunSettings<'_>,
+        (close, fed): (Ts, bool),
+        facts: &mut FactsSource<'_, '_>,
+    ) -> Result<LaneClose<'b>, DumpError> {
+        let map = &settings.map;
+        let stf_bar = find_stf_bar(book, map.stf, close).map_err(lines::refuse_map)?;
+        let role_uncertain = self.lsm.read_role_uncertain_views();
+        let request = CloseRequest {
+            decision_at: close,
+            history_start: settings.history_start,
+            role_uncertain: &role_uncertain,
+        };
+        let computed = compute_map_close(book, map, &request, stf_bar, facts);
+        let ctx = LsmContext {
+            tick: map.tick,
+            available_at: close,
+        };
+        let mut out = LaneClose {
+            stf_bar,
+            map: None,
+            events: Vec::new(),
+            expired: Vec::new(),
+            error: None,
+            refusals: Vec::new(),
+        };
+        match (stf_bar, computed) {
+            (Some(bar), Ok(map_close)) => {
+                let range_source = if fed {
+                    RangeSource::Intrabar
+                } else {
+                    RangeSource::StfBar
+                };
+                let step = StfClose::Closed { bar, range_source };
+                let views = Some(&map_close.card.views);
+                match self.lsm.apply_stf_close(step, views, &ctx, settings.lsm) {
+                    Ok(step) => {
+                        out.events = step.events;
+                        out.expired = step.expired;
+                        out.map = Some(map_close);
+                    }
+                    Err(refusal) => out.refusals.push(format!("close: {refusal}")),
+                }
+            }
+            (None, computed) => {
+                let bar_ref = BarRef::try_from(BarRefFields {
+                    symbol: map.symbol,
+                    tf: map.stf,
+                    open_time: map.stf.bar_open(Ts(close.0 - 1))?,
+                    close_time: close,
+                })?;
+                let step = StfClose::Gapped { bar_ref };
+                match self.lsm.apply_stf_close(step, None, &ctx, settings.lsm) {
+                    Ok(step) => {
+                        out.events = step.events;
+                        out.expired = step.expired;
+                    }
+                    Err(refusal) => out.refusals.push(format!("close: {refusal}")),
+                }
+                out.error = computed.err().map(|e| e.to_string());
+            }
+            (Some(_), Err(map_error)) => out.error = Some(map_error.to_string()),
+        }
+        Ok(out)
+    }
+
+    /// The applied close's view set becomes the revision in force.
+    pub fn commit(&mut self, map: MapClose) {
+        self.views = Some(map.card.views);
+    }
+}
+
+/// Mutable state of one `lsm dump` run.
 struct LsmRun<'b, 'p> {
     book: &'b BarBook,
     settings: &'b LsmRunSettings<'p>,
-    lsm: LsmBook,
-    /// View set of the last applied close (the revision in force).
-    views: Option<ViewSet>,
+    lane: LsmLane,
     group: ReplayGroup<'b>,
     counts: LsmCounts,
     /// Events and LSM refusals since the last close line.
@@ -275,8 +406,7 @@ pub fn compute_lsm_closes<'p>(
     let mut run = LsmRun {
         book,
         settings,
-        lsm: LsmBook::create(map.symbol, map.stf).map_err(lines::refuse_lsm)?,
-        views: None,
+        lane: LsmLane::create(map.symbol, map.stf)?,
         group: ReplayGroup::new(book, map, settings.history_start, last_close),
         counts: LsmCounts::default(),
         close_events: 0,
@@ -302,26 +432,12 @@ pub fn compute_lsm_closes<'p>(
 }
 
 impl LsmRun<'_, '_> {
-    fn ctx(&self, available_at: Ts) -> LsmContext {
-        LsmContext {
-            tick: self.settings.map.tick,
-            available_at,
-        }
-    }
-
     fn apply_minute(&mut self, bar: &Bar, writer: &mut JsonlWriter) -> Result<(), DumpError> {
-        let Some(views) = &self.views else {
-            return Ok(());
-        };
-        let ctx = self.ctx(bar.close_time()?);
-        match self
-            .lsm
-            .apply_intrabar_bar(views, bar, &ctx, self.settings.lsm)
-        {
+        let settings = self.settings;
+        match self.lane.apply_minute(bar, settings.map.tick, settings.lsm) {
             Ok(events) => self.write_events(&events, None, writer),
-            Err(error) => {
-                self.refusals
-                    .push(format!("1m {}: {error}", bar.open_time.0));
+            Err(refusal) => {
+                self.refusals.push(refusal);
                 Ok(())
             }
         }
@@ -333,66 +449,42 @@ impl LsmRun<'_, '_> {
         fed: bool,
         writer: &mut JsonlWriter,
     ) -> Result<(), DumpError> {
-        let map = &self.settings.map;
-        let stf_bar = find_stf_bar(self.book, map.stf, close).map_err(lines::refuse_map)?;
-        let role_uncertain = self.lsm.read_role_uncertain_views();
-        let request = CloseRequest {
-            decision_at: close,
-            history_start: self.settings.history_start,
-            role_uncertain: &role_uncertain,
-        };
         let facts = &mut FactsSource::Group(&mut self.group);
-        let computed = compute_map_close(self.book, map, &request, stf_bar, facts);
-        let ctx = self.ctx(close);
-        let mut error = None;
-        let mut applied: Option<MapClose> = None;
-        match (stf_bar, computed) {
-            (Some(bar), Ok(map_close)) => {
-                let range_source = if fed {
-                    RangeSource::Intrabar
-                } else {
-                    RangeSource::StfBar
-                };
-                let step = StfClose::Closed { bar, range_source };
-                let views = Some(&map_close.card.views);
-                match self
-                    .lsm
-                    .apply_stf_close(step, views, &ctx, self.settings.lsm)
-                {
-                    Ok(events) => {
-                        self.write_events(&events, Some(&map_close.card.views), writer)?;
-                        applied = Some(map_close);
-                    }
-                    Err(refusal) => self.refusals.push(format!("close: {refusal}")),
-                }
-            }
-            (None, computed) => {
-                let bar_ref = BarRef::try_from(BarRefFields {
-                    symbol: map.symbol,
-                    tf: map.stf,
-                    open_time: map.stf.bar_open(Ts(close.0 - 1))?,
-                    close_time: close,
-                })?;
-                let step = StfClose::Gapped { bar_ref };
-                match self
-                    .lsm
-                    .apply_stf_close(step, None, &ctx, self.settings.lsm)
-                {
-                    Ok(events) => self.write_events(&events, None, writer)?,
-                    Err(refusal) => self.refusals.push(format!("close: {refusal}")),
-                }
-                error = computed.err().map(|e| e.to_string());
-            }
-            (Some(_), Err(map_error)) => error = Some(map_error.to_string()),
-        }
-        let line = lines::build_close_line(self, close, stf_bar, applied.as_ref(), error);
+        let mut out = self
+            .lane
+            .apply_close(self.book, self.settings, (close, fed), facts)?;
+        let built = out.map.as_ref().map(|map_close| &map_close.card.views);
+        self.write_events(&out.events, built, writer)?;
+        self.refusals.append(&mut out.refusals);
+        let settings = self.settings;
+        let request = TrendRequest {
+            book: self.book,
+            history_start: settings.history_start,
+            map: settings.map.policy,
+            trend: settings.trend,
+            stf: settings.map.stf,
+            close,
+            trend_bars: None,
+        };
+        let views = out.map.as_ref().zip(out.stf_bar);
+        let views = views.map(|(map_close, bar)| (&map_close.card.views, bar.close));
+        let trend = compute_trend(&request, views, &self.lane.lsm);
+        let parts = CloseParts {
+            close,
+            stf_bar: out.stf_bar,
+            applied: out.map.as_ref(),
+            error: out.error.take(),
+            refusals: std::mem::take(&mut self.refusals),
+            events: std::mem::take(&mut self.close_events),
+        };
+        let line = lines::build_close_line(&self.lane.lsm, &settings.map, parts, trend);
         self.counts.closes += 1;
         if line.error.is_some() {
             self.counts.errors += 1;
         }
         writer.write_line(&line)?;
-        if let Some(map_close) = applied {
-            self.views = Some(map_close.card.views);
+        if let Some(map_close) = out.map {
+            self.lane.commit(map_close);
         }
         Ok(())
     }
@@ -405,17 +497,15 @@ impl LsmRun<'_, '_> {
         writer: &mut JsonlWriter,
     ) -> Result<(), DumpError> {
         for event in events {
-            let line = lines::build_event_line(self, event, built)?;
+            let fallback = self.lane.views.as_ref();
+            let line =
+                build_event_line(&self.lane.lsm, &self.settings.map, event, (built, fallback));
             writer.write_line(&line)?;
         }
         let count = events.len() as u64;
         self.counts.events += count;
         self.close_events += count;
         Ok(())
-    }
-
-    fn symbol(&self) -> Symbol {
-        self.settings.map.symbol
     }
 }
 

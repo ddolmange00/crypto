@@ -6,6 +6,7 @@
 
 ## 2026-09 — v3 구현 (plan/scenario_first_v3.md)
 
+- 2026-09-26 — **40% 눈금 `완료`(대표님 OK)** — LSM 21행·barrier 전순서·추세 5상태·정렬·rank · 부모 등급 카드 탐색 범위 한정 · 지도 replay builder(close당 1.96 s → 1.5 ms)(I24·I25, `0b84d89e`). 증거 = `pipeline/results/session_20260926_v3_40pct.md`
 - 2026-09-26 — **20%·30% 눈금 `완료`(대표님 OK)** — H1 레이크·domain SSOT·Arm A 원장 COLD(I21·I22·I20-e, `39ccd4ef` `75116beb`) · 지도 생산자·밀도·관리 코드 이관 동결(I23·I23-d·I30-a, `1f800ffc` `cfe5467e`). 10%는 I20·I20-b·I20-c·I20-f·I21-a `완료`, I20-d(C10-16)·C10-13 남음. 증거 = `pipeline/results/session_20260925_v3_{20pct_slice3,30pct_slice1}.md`
 
 ## 2026-09 — 목표 동결 (STRATEGY.md)

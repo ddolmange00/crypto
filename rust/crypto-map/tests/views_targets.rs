@@ -58,14 +58,15 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
         (px("77380")?, ExclusionReason::BelowStf),
     ];
     assert_eq!(reasons, expected_excluded);
-    // Invariants, also checked here directly: no overlap, min_w = 0.25·A ≤ width ≤ 2·A + min_w, members
-    // visible at T.
+    // Invariants, also checked here directly: no overlap, min_w = 0.25·A ≤ width ≤ 2·A + k·min_w
+    // (k = absorptions ≤ members − 1), members visible at T.
     set.validate_invariants()?;
-    let (min_w, max_w) = (px("91.575")?, px("824.175")?);
+    let (min_w, max_w) = (px("91.575")?, px("732.6")?);
     assert_eq!((set.scales.min_width, set.scales.max_width), (min_w, max_w));
     for (index, entry) in set.views.iter().enumerate() {
         let (lo, hi, next) = (entry.view.lo, entry.view.hi, set.views.get(index + 1));
-        assert!(min_w.0 <= hi.0 - lo.0 && hi.0 - lo.0 <= max_w.0);
+        let bound = set.scales.compute_width_bound(entry.members.len() - 1)?;
+        assert!(min_w.0 <= hi.0 - lo.0 && hi.0 - lo.0 <= bound.0);
         assert!(next.is_none_or(|next| hi <= next.view.lo), "no overlap");
     }
     let late = px("77700")?;

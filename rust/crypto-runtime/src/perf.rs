@@ -12,6 +12,15 @@
 //! - `peak`: the largest input and timeline sizes of a load and the largest book (zones, revisions,
 //!   live zones) and live-member count seen by a close.
 //!
+//! `--stage scenario` (PLAN I27 C50-12): one run = the scenario replay of `[--from, --to)` for one
+//! symbol without its file (`replay::run_window`: history book, one producer replay, the 1H + 4H
+//! LSM lanes and the ScenarioBook stepped at every 1H close, trend window
+//! [`SCENARIO_TREND_BARS`], no BTC context). `step_us` = wall time of one grid close: the 1m bars
+//! of its interval through the outcome tracker and both LSM lanes, the lane closes (map at the
+//! close, card views, LSM close rows), trend and book inputs and the book step, error closes
+//! included (they are cheap); the replay load is `load_us`; `error_closes_per_run` counts error
+//! lines; `peak` is not collected (zeros).
+//!
 //! Percentiles are nearest rank. The line records the build profile (`release` / `debug`): only a
 //! release run is budget evidence (§5-10). Nothing is written except `--out` (the same line).
 use std::time::Instant;
@@ -26,8 +35,17 @@ use serde::Serialize;
 use crate::dump::map::{
     MapCloseSink, compute_close_range, compute_map_closes, compute_nearest_rank,
 };
-use crate::dump::map_close::{GroupReport, MapLine, MapSettings, compute_warm_up_months};
+use crate::dump::map_close::{
+    GroupReport, MapLine, MapSettings, compute_history_start, compute_warm_up_months,
+};
 use crate::dump::{DumpError, DumpSource, LakeMonths, compute_elapsed_ms};
+use crate::replay::driver::ReplaySink;
+use crate::replay::lines::{ErrorLine, FunnelLine, RevisionLine};
+use crate::replay::manifest::{RunWindow, compute_config_hash};
+use crate::replay::outcome::OutcomeLine;
+use crate::replay::{
+    ReplayError, ReplaySinkWithOutcomes, RunPlan, compute_grid_closes, run_window,
+};
 
 pub const PERF_STEP_SCHEMA: &str = "crypto.v3.perf_step.v1";
 
@@ -40,7 +58,12 @@ pub const MEASURED_RUNS: usize = 5;
 #[serde(rename_all = "snake_case")]
 pub enum PerfStage {
     Map,
+    /// Map + LSM lanes + ScenarioBook per grid close (C50-12, `replay::driver`).
+    Scenario,
 }
+
+/// Trend window of the scenario stage: the C50-14 manifest's pre-registered `trend_bars`.
+pub const SCENARIO_TREND_BARS: u32 = 1500;
 
 /// Inputs of `perf step`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +189,126 @@ impl MapCloseSink for PerfSink {
 }
 
 /// Runs the warm-up and measured runs of `command` (module docs).
-pub fn execute_perf_step(command: &PerfStepCommand) -> Result<PerfStepReport, DumpError> {
+pub fn execute_perf_step(command: &PerfStepCommand) -> Result<PerfStepReport, ReplayError> {
+    match command.stage {
+        PerfStage::Map => Ok(execute_perf_map(command)?),
+        PerfStage::Scenario => execute_perf_scenario(command),
+    }
+}
+
+fn read_profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
+}
+
+/// Step timings of the scenario stage.
+#[derive(Default)]
+struct ScenarioPerfSink {
+    steps: u64,
+    errors: u64,
+    step_us: Vec<u64>,
+    load_us: Vec<u64>,
+}
+
+impl ReplaySink for ScenarioPerfSink {
+    fn write_revision(&mut self, _line: &RevisionLine) -> Result<(), DumpError> {
+        Ok(())
+    }
+
+    fn write_funnel(&mut self, _line: &FunnelLine) -> Result<(), DumpError> {
+        Ok(())
+    }
+
+    fn write_error(&mut self, _line: &ErrorLine) -> Result<(), DumpError> {
+        self.errors += 1;
+        Ok(())
+    }
+
+    fn record_step(&mut self, step_us: u64, load_us: Option<u64>) {
+        self.steps += 1;
+        self.step_us.push(step_us);
+        self.load_us.extend(load_us);
+    }
+}
+
+impl ReplaySinkWithOutcomes for ScenarioPerfSink {
+    fn as_replay_sink(&mut self) -> &mut dyn ReplaySink {
+        self
+    }
+
+    fn write_outcome(&mut self, _line: &OutcomeLine) -> Result<(), DumpError> {
+        Ok(())
+    }
+}
+
+/// The scenario stage (module docs): lanes 1H + 4H on the 1H grid for `--stf H1`, the 4H lane
+/// alone for `--stf H4`; the history start of `replay` (`WARMUP_AFTER_LOCK` without a lock:
+/// a history meeting a FINAL_LOCK window is refused); no BTC context (one symbol).
+fn execute_perf_scenario(command: &PerfStepCommand) -> Result<PerfStepReport, ReplayError> {
+    let source = &command.source;
+    let stfs = match command.stf {
+        Tf::H1 => vec![Tf::H1, Tf::H4],
+        _ => vec![Tf::H4],
+    };
+    let plan = RunPlan {
+        venue: source.venue,
+        stfs,
+        tick: command.tick,
+        trend_bars: SCENARIO_TREND_BARS,
+        config_hash: compute_config_hash(command.tick, SCENARIO_TREND_BARS)?,
+    };
+    let grid = plan.stfs.first().copied().unwrap_or(Tf::H1);
+    let (first, _) = compute_grid_closes(grid, source.from_us, source.to_us)?;
+    let warm_up = compute_warm_up_months(&MapPolicy::v3_initial());
+    let history_start = compute_history_start(first, warm_up)?;
+    let ledger = HoldoutLedger::load(&source.ledger)?;
+    ledger.validate_read(source.symbol, history_start.0, source.to_us)?;
+    let window = RunWindow {
+        symbol: source.symbol,
+        from_us: source.from_us,
+        to_us: source.to_us,
+        history_start,
+    };
+    let lake = LakeMonths::open(source, &ledger)?;
+    let mut measured = ScenarioPerfSink::default();
+    let mut run_ms = Vec::with_capacity(MEASURED_RUNS);
+    for run in 0..WARM_UP_RUNS + MEASURED_RUNS {
+        let started = Instant::now();
+        let mut sink = ScenarioPerfSink::default();
+        run_window(&plan, &window, &lake, &[], &mut sink)?;
+        if run < WARM_UP_RUNS {
+            continue;
+        }
+        run_ms.push(compute_elapsed_ms(started));
+        measured.step_us.append(&mut sink.step_us);
+        measured.load_us.append(&mut sink.load_us);
+        (measured.steps, measured.errors) = (sink.steps, sink.errors);
+    }
+    Ok(PerfStepReport {
+        schema: PERF_STEP_SCHEMA,
+        stage: command.stage,
+        profile: read_profile(),
+        venue: venue_name(source.venue),
+        symbol: source.symbol.code(),
+        stf: command.stf,
+        from_us: source.from_us,
+        to_us: source.to_us,
+        warm_up_runs: WARM_UP_RUNS,
+        measured_runs: MEASURED_RUNS,
+        closes_per_run: measured.steps,
+        error_closes_per_run: measured.errors,
+        loads_per_run: u64::try_from(measured.load_us.len() / MEASURED_RUNS).unwrap_or(0),
+        step_us: Distribution::compute(measured.step_us),
+        load_us: Distribution::compute(measured.load_us),
+        run_ms: Distribution::compute(run_ms),
+        peak: PeakCounts::default(),
+    })
+}
+
+fn execute_perf_map(command: &PerfStepCommand) -> Result<PerfStepReport, DumpError> {
     let source = &command.source;
     let closes = compute_close_range(source, command.stf)?;
     let policy = MapPolicy::v3_initial();
@@ -199,11 +341,7 @@ pub fn execute_perf_step(command: &PerfStepCommand) -> Result<PerfStepReport, Du
     Ok(PerfStepReport {
         schema: PERF_STEP_SCHEMA,
         stage: command.stage,
-        profile: if cfg!(debug_assertions) {
-            "debug"
-        } else {
-            "release"
-        },
+        profile: read_profile(),
         venue: venue_name(source.venue),
         symbol: source.symbol.code(),
         stf: command.stf,

@@ -36,6 +36,7 @@ fn apply_approach_rows(
         let from_idle = work.track.state.phase == LsmPhase::Idle;
         let geom = work.build_view_geom(view)?;
         work.start_episode(geom, LsmPhase::Testing)?;
+        work.record_touch_id()?;
         let kinds: &[LevelEventKind] = if from_idle {
             LsmRow::L02.emitted_kinds()
         } else {
@@ -76,6 +77,7 @@ fn apply_retouch_rows(
         };
         let next_geom = work.build_view_geom(view)?;
         work.start_episode(next_geom, LsmPhase::Testing)?;
+        work.record_touch_id()?;
         let state = &mut work.track.state;
         state.retest_count = state.retest_count.saturating_add(1);
         let q = Qualifiers {

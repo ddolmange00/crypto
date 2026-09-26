@@ -324,6 +324,8 @@ pub enum FactsSource<'g, 'b> {
     PerClose,
     /// The replay of the close's group.
     Group(&'g mut ReplayGroup<'b>),
+    /// The replay of the close's group, shared by several sTF cards of one close.
+    Memo(&'g mut FactsMemo<'b>),
 }
 
 impl FactsSource<'_, '_> {
@@ -335,7 +337,48 @@ impl FactsSource<'_, '_> {
         match self {
             FactsSource::PerClose => build_pit_facts(input, policy),
             FactsSource::Group(group) => group.fetch_facts(input, policy),
+            FactsSource::Memo(memo) => memo.fetch_facts(input, policy),
         }
+    }
+}
+
+/// A [`ReplayGroup`] whose facts at one decision time serve every card of that close (the 1H and
+/// 4H cards of the scenario replay read one producer replay). The held snapshot shares the
+/// replay's lineage storage, so [`FactsMemo::clear`] must run before the next close advances the
+/// replay (otherwise the advance copies the lineages, `MapReplay` copy on write).
+pub struct FactsMemo<'b> {
+    group: ReplayGroup<'b>,
+    held: Option<PitFacts>,
+}
+
+impl<'b> FactsMemo<'b> {
+    pub fn new(group: ReplayGroup<'b>) -> FactsMemo<'b> {
+        FactsMemo { group, held: None }
+    }
+
+    fn fetch_facts(
+        &mut self,
+        input: &ProducerInput<'_>,
+        policy: &MapPolicy,
+    ) -> Result<PitFacts, ProducerError> {
+        if let Some(held) = &self.held
+            && held.decision_at() == input.decision_at
+        {
+            return Ok(held.clone());
+        }
+        self.held = None;
+        let facts = self.group.fetch_facts(input, policy)?;
+        self.held = Some(facts.clone());
+        Ok(facts)
+    }
+
+    /// Drops the held snapshot (end of a close).
+    pub fn clear(&mut self) {
+        self.held = None;
+    }
+
+    pub fn group_mut(&mut self) -> &mut ReplayGroup<'b> {
+        &mut self.group
     }
 }
 

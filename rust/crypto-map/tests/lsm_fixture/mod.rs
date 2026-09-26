@@ -8,7 +8,7 @@
 use std::error::Error;
 
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
-use crypto_domain::ids::{EpisodeId, LevelId, ViewId};
+use crypto_domain::ids::{EpisodeId, LevelId, LevelTrackId, ViewId};
 use crypto_domain::level::{ApproachSide, EpisodeGeom, EpisodeGeomFields, Grade, LevelEvent};
 use crypto_domain::level::{LevelEventKind, LsmPhase, LsmRow, LsmState, RelativePosition};
 use crypto_domain::level::{ZoneView, ZoneViewFields};
@@ -16,7 +16,8 @@ use crypto_domain::num::{E8, Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_map::blocking::Mo1Status;
-use crypto_map::lsm::{LevelTrack, LsmBook, LsmContext, LsmProgress, RangeSource, StfClose};
+use crypto_map::lsm::StfClose;
+use crypto_map::lsm::{LevelTrack, LsmBook, LsmCloseStep, LsmContext, LsmProgress, RangeSource};
 use crypto_map::member::{AnchorKind, MapMember, MemberSource};
 use crypto_map::policy::{LsmPolicy, MapPolicy};
 use crypto_map::views::{ViewEntry, ViewSet, compute_view_scales};
@@ -182,13 +183,14 @@ pub fn frozen_geom() -> Fallible<EpisodeGeom> {
 }
 
 /// Track of the fixture zone in `phase` with approach side `a`, last close = `hour(1)`, previous
-/// close `prev`; TESTING / HELD / BROKEN_PROV carry the frozen geometry and episode 1.
+/// close `prev`, events emitted before (expiry not silent); TESTING / HELD / BROKEN_PROV carry the frozen geometry and episode 1.
 pub fn track(phase: LsmPhase, a: ApproachSide, prev: i64) -> Fallible<LevelTrack> {
     let in_episode = matches!(
         phase,
         LsmPhase::Testing | LsmPhase::Held | LsmPhase::BrokenProv
     );
     let state = LsmState {
+        track_id: LevelTrackId(1),
         view_id: view_id(1),
         stf: Tf::H1,
         phase,
@@ -208,11 +210,14 @@ pub fn track(phase: LsmPhase, a: ApproachSide, prev: i64) -> Fallible<LevelTrack
         pending_expire: false,
         role_uncertain: false,
         role_history: Vec::new(),
+        touch_id: None,
     };
     let progress = LsmProgress {
         last_stf_close: Some(hour(1)),
         last_intrabar_close: Some(hour(1)),
         prev_stf_close: Some(px(prev)),
+        // A track with history: its expiry is not silent.
+        emitted: true,
         ..LsmProgress::default()
     };
     Ok(LevelTrack { state, progress })
@@ -262,6 +267,11 @@ impl Runner {
         ohlc: Ohlc,
         range_source: RangeSource,
     ) -> Fallible<Vec<LevelEvent>> {
+        Ok(self.close_step(ohlc, range_source)?.events)
+    }
+
+    /// The close's full step output (events and the final states of expired tracks).
+    pub fn close_step(&mut self, ohlc: Ohlc, range_source: RangeSource) -> Fallible<LsmCloseStep> {
         let bar = h1(self.hour, ohlc)?;
         let close = bar.close_time()?;
         let views = view_set(close, self.views.clone())?;
@@ -269,11 +279,11 @@ impl Runner {
             bar: &bar,
             range_source,
         };
-        let events = self
+        let step = self
             .book
             .apply_stf_close(stf_close, Some(&views), &ctx(close), &policy())?;
         self.hour += 1;
-        Ok(events)
+        Ok(step)
     }
 
     pub fn close(&mut self, ohlc: Ohlc) -> Fallible<Vec<LevelEvent>> {
@@ -288,7 +298,7 @@ impl Runner {
             self.book
                 .apply_stf_close(StfClose::Gapped { bar_ref }, None, &ctx(at), &policy())?;
         self.hour += 1;
-        Ok(events)
+        Ok(events.events)
     }
 
     pub fn state(&self, level: u64) -> Fallible<LsmState> {

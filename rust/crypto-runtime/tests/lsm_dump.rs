@@ -183,6 +183,11 @@ fn lsm_run_emits_level_events_and_is_deterministic() -> TestResult {
     for kind in ["TOUCH", "CAPABILITY_GAP"] {
         assert!(kinds.contains(kind), "{kind} in {kinds:?}");
     }
+    // Every event names its track; every TOUCH carries its touch id.
+    let hex16 = |value: &Value| value.as_str().is_some_and(|text| text.len() == 16);
+    assert!(events.iter().all(|event| hex16(&event["track_id"])));
+    let touches = events.iter().filter(|event| event["kind"] == "TOUCH");
+    assert!(touches.clone().count() > 0 && touches.clone().all(|event| hex16(&event["touch_id"])));
     assert!(kinds.len() >= 4, "{kinds:?}");
     // The GAPPED 10:00-11:00 bar of 07-06 is an error line with CAPABILITY_GAP; most closes carry
     // views and a trend context.

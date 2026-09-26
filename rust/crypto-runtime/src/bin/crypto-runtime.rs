@@ -9,8 +9,13 @@
 //! FINAL_LOCK window refused by the holdout guard; `map dump`: a close without a map — history
 //! meeting such a span, GAPPED or missing sTF bar, NOT_READY, no `A_s`, a kernel refusal), 2 =
 //! refused or failed (arguments, holdout ledger, lake manifest or files, I/O; the file then has
-//! no summary line). `lsm dump` follows the same contract (`crypto_runtime::dump::lsm`; exit 1 =
+//! no summary line). `replay --stage scenario` too (`crypto_runtime::replay`; exit 1 = error
+//! lines, 2 = manifest or ledger refusal, e.g. a FINAL_LOCK window). `lsm dump` follows the same contract (`crypto_runtime::dump::lsm`; exit 1 =
 //! a close line with an error). `perf step` prints one JSON line (`crypto_runtime::perf`); exit 0, or 2.
+//! `recipe compile|verify` print one line per package and a summary (`crypto_runtime::recipe_cli`);
+//! exit 0 = every package written/unchanged (compile) or matching (verify), 1 = `verify` found a
+//! file that differs from the recompiled bytes, 2 = a package was refused (does not compile, or its
+//! directory is not `<id>/<version>`) or I/O failed.
 //!
 //! Exit codes (every other subcommand):
 //! - 0 = clean plan / maintenance run without a refused or stalled job / sealed and verified job /
@@ -67,6 +72,10 @@ use crypto_runtime::maintain::once::{
 use crypto_runtime::maintain::plan_json::build_plan_json;
 use crypto_runtime::maintain::{build_plan, build_plan_report};
 use crypto_runtime::perf::{PerfStage, PerfStepCommand, execute_perf_step};
+use crypto_runtime::recipe_cli::{
+    PackageOutcome, PackageStatus, execute_recipe_compile, execute_recipe_verify,
+};
+use crypto_runtime::replay::{ScenarioReplayCommand, build_replay_line, execute_scenario_replay};
 use crypto_store::lake::LakeError;
 use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
 
@@ -102,6 +111,44 @@ enum Command {
     /// Kernel stage timing over the lake (ARCHITECTURE.md §5-10, C40-11).
     #[command(subcommand)]
     Perf(PerfCommand),
+    /// Recipe packages (ARCHITECTURE.md §9 `strategies/packages`, PLAN I27 C50-08).
+    #[command(subcommand)]
+    Recipe(RecipeCommand),
+    /// Kernel replay over the lake from a pre-registered run manifest (PLAN I26 C50-14).
+    Replay(ReplayArgs),
+}
+
+#[derive(Debug, Args)]
+struct ReplayArgs {
+    /// Stage: scenario (map + LSM + ScenarioBook).
+    #[arg(long, value_parser = ["scenario"])]
+    stage: String,
+    /// Run manifest (JSON, `crypto_runtime::replay::manifest`).
+    #[arg(long)]
+    run_manifest: PathBuf,
+    /// JSONL output file (created or truncated).
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, default_value = "data/lake")]
+    lake_root: PathBuf,
+    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
+    ledger: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum RecipeCommand {
+    /// Compile every `packages/<id>/<version>/strategy.toml` into `strategy.spkg.json` and
+    /// `manifest.json` next to it.
+    Compile(RecipeArgs),
+    /// Recompile every package and compare both files byte for byte (nothing is written).
+    Verify(RecipeArgs),
+}
+
+#[derive(Debug, Args)]
+struct RecipeArgs {
+    /// Strategies root holding `packages/` (and `schema/`).
+    #[arg(long, default_value = "strategies")]
+    root: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -135,7 +182,7 @@ enum PerfCommand {
 #[derive(Debug, Args)]
 struct PerfStepArgs {
     /// Stage: map.
-    #[arg(long, value_parser = ["map"])]
+    #[arg(long, value_parser = ["map", "scenario"])]
     stage: String,
     #[arg(long)]
     venue: String,
@@ -420,7 +467,43 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Map(MapCommand::Dump(args)) => execute_map_dump_args(args),
         Command::Lsm(LsmCommand::Dump(args)) => execute_lsm_dump_args(args),
         Command::Perf(PerfCommand::Step(args)) => execute_perf_step_args(args),
+        Command::Recipe(command) => execute_recipe(command),
+        Command::Replay(args) => execute_replay_args(args),
     }
+}
+
+fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
+    let command = ScenarioReplayCommand {
+        manifest: args.run_manifest,
+        out: args.out,
+        lake_root: args.lake_root,
+        ledger: args.ledger,
+    };
+    let report = execute_scenario_replay(&command)?;
+    println!("{}", build_replay_line(&report));
+    Ok(exit_code_for(report.error_lines == 0))
+}
+
+fn execute_recipe(command: RecipeCommand) -> anyhow::Result<ExitCode> {
+    let (name, outcomes) = match command {
+        RecipeCommand::Compile(args) => ("compile", execute_recipe_compile(&args.root)?),
+        RecipeCommand::Verify(args) => ("verify", execute_recipe_verify(&args.root)?),
+    };
+    for outcome in &outcomes {
+        println!("{}", outcome.build_line());
+    }
+    let count = |test: fn(&PackageOutcome) -> bool| outcomes.iter().filter(|o| test(o)).count();
+    let refused = count(|o| matches!(o.status, PackageStatus::Refused { .. }));
+    let mismatched = count(|o| matches!(o.status, PackageStatus::Mismatch { .. }));
+    println!(
+        "recipe {name} packages={} refused={refused} mismatched={mismatched}",
+        outcomes.len()
+    );
+    Ok(if refused > 0 {
+        ExitCode::from(2)
+    } else {
+        exit_code_for(mismatched == 0)
+    })
 }
 
 fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCode> {
@@ -450,7 +533,10 @@ fn execute_perf_step_args(args: PerfStepArgs) -> anyhow::Result<ExitCode> {
     };
     let command = PerfStepCommand {
         source,
-        stage: PerfStage::Map,
+        stage: match args.stage.as_str() {
+            "scenario" => PerfStage::Scenario,
+            _ => PerfStage::Map,
+        },
         stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
         tick: parse_tick_or_grid(args.tick.as_deref())?,
     };

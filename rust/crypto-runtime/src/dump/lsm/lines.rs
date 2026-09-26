@@ -4,7 +4,8 @@
 //! Decisions (canon silent):
 //! - Event geometry: `view_*` = the event's view in the view set built at that close (close steps),
 //!   else in the view set in force (intrabar steps, and a view absent at the close: L18 / L19);
-//!   `geom`, `phase_after` and `a_after` = the track after the whole step (`None` once an EXPIRED
+//!   `track_id` / `touch_id` come from the event itself (`touch_id` = the track's touch after the
+//!   row, or the touch an ending row resolves); `geom`, `phase_after` and `a_after` = the track after the whole step (`None` once an EXPIRED
 //!   track is dropped; after an identity-drift re-bind in that step they show the fresh track, so
 //!   read an event's own transition from `kind` / `lsm_row`, not from `a_after`).
 //! - Trend line: ① direction readings of the card sTF, 4H (`flow`), D1 and W1 over the run's bars
@@ -26,7 +27,9 @@ use crypto_domain::trend::{
     Direction, Hazard, Health, MapBias, MapBiasSource, Maturity, TrendContext,
 };
 use crypto_map::alignment::{MapFrame, build_map_frame};
+use crypto_map::lsm::LsmBook;
 use crypto_map::lsm::LsmError;
+use crypto_map::policy::{MapPolicy, TrendPolicy};
 use crypto_map::trend::location::{LocationInput, compute_location, select_defense_view};
 use crypto_map::trend::maturity::evaluate_maturity;
 use crypto_map::trend::{
@@ -37,8 +40,8 @@ use crypto_store::lake::venue_name;
 use serde::Serialize;
 
 use super::super::DumpError;
-use super::super::map_close::{MapClose, MapCloseError};
-use super::LsmRun;
+use super::super::book::BarBook;
+use super::super::map_close::{MapClose, MapCloseError, MapSettings};
 
 pub const LSM_EVENT_SCHEMA: &str = "crypto.v3.lsm_dump.event.v1";
 pub const LSM_CLOSE_SCHEMA: &str = "crypto.v3.lsm_dump.close.v1";
@@ -60,7 +63,12 @@ pub struct LsmEventLine {
     pub venue: &'static str,
     pub symbol: &'static str,
     pub stf: Tf,
-    /// Parent `LevelId` as 16 lowercase hex digits.
+    /// `LevelTrackId` as 16 lowercase hex digits: the event's track (stable across view re-keys).
+    pub track_id: String,
+    /// LSM `TouchId` of the event as 16 lowercase hex digits: the track's touch after the row, or
+    /// the touch an ending row resolves (null without touch lineage).
+    pub touch_id: Option<String>,
+    /// Parent `LevelId` of the event's view as 16 lowercase hex digits.
     pub level_id: String,
     pub sub_index: u32,
     pub kind: LevelEventKind,
@@ -176,22 +184,25 @@ pub(super) fn refuse_map(error: MapCloseError) -> DumpError {
     }
 }
 
-fn format_level_id(level_id: u64) -> String {
-    format!("{level_id:016x}")
+/// A `u64` id (level, track, touch) as 16 lowercase hex digits.
+fn format_level_id(id: u64) -> String {
+    format!("{id:016x}")
 }
 
-/// The event line of `event` (module docs: view lookup, track after the step).
-pub(super) fn build_event_line(
-    run: &LsmRun<'_, '_>,
+/// The event line of `event` (module docs: view lookup in `built`, then `fallback`; track after the
+/// step).
+pub fn build_event_line(
+    lsm: &LsmBook,
+    map: &MapSettings<'_>,
     event: &LevelEvent,
-    built: Option<&ViewSet>,
-) -> Result<LsmEventLine, DumpError> {
+    (built, fallback): (Option<&ViewSet>, Option<&ViewSet>),
+) -> LsmEventLine {
     let view_id = event.view_id;
     let view = built
         .and_then(|set| set.read_view(view_id))
-        .or_else(|| run.views.as_ref().and_then(|set| set.read_view(view_id)))
+        .or_else(|| fallback.and_then(|set| set.read_view(view_id)))
         .map(|entry| &entry.view);
-    let track = run.lsm.read_track(view_id).map(|track| &track.state);
+    let track = lsm.read_track(view_id).map(|track| &track.state);
     let geom = track.and_then(|state| state.geom).map(|geom| GeomLine {
         lo_e8: geom.lo.0,
         hi_e8: geom.hi.0,
@@ -199,12 +210,13 @@ pub(super) fn build_event_line(
         eps_e8: geom.eps.0,
         a_f64: geom.a_f64,
     });
-    let map = &run.settings.map;
-    Ok(LsmEventLine {
+    LsmEventLine {
         schema: LSM_EVENT_SCHEMA,
         venue: venue_name(map.venue),
-        symbol: run.symbol().code(),
+        symbol: map.symbol.code(),
         stf: event.stf,
+        track_id: format_level_id(event.track_id.0),
+        touch_id: event.touch_id.map(|touch| format_level_id(touch.0)),
         level_id: format_level_id(view_id.level_id.0),
         sub_index: view_id.sub_index,
         kind: event.kind,
@@ -224,39 +236,48 @@ pub(super) fn build_event_line(
         phase_after: track.map(|state| state.phase),
         a_after: track.map(|state| state.a),
         geom,
-    })
+    }
 }
 
-/// The close line of `close` (resets the run's per-close event count and refusals).
+/// Everything a close line reports besides the trend.
+pub struct CloseParts<'a> {
+    pub close: Ts,
+    pub stf_bar: Option<&'a Bar>,
+    pub applied: Option<&'a MapClose>,
+    pub error: Option<String>,
+    pub refusals: Vec<String>,
+    pub events: u64,
+}
+
+/// The close line (`crypto.v3.lsm_dump.close.v1`).
 pub(super) fn build_close_line(
-    run: &mut LsmRun<'_, '_>,
-    close: Ts,
-    stf_bar: Option<&Bar>,
-    applied: Option<&MapClose>,
-    error: Option<String>,
+    lsm: &LsmBook,
+    map: &MapSettings<'_>,
+    parts: CloseParts<'_>,
+    trend: Result<TrendReport, TrendError>,
 ) -> LsmCloseLine {
-    let (trend, trend_error) = match build_trend_line(run, close, stf_bar, applied) {
-        Ok(trend) => (Some(trend), None),
+    let (trend, trend_error) = match trend {
+        Ok(report) => (Some(report.line), None),
         Err(error) => (None, Some(error.to_string())),
     };
-    let refusals = std::mem::take(&mut run.refusals);
-    let error = match (error, refusals.is_empty()) {
+    let refusals = parts.refusals;
+    let error = match (parts.error, refusals.is_empty()) {
         (error, true) => error,
         (Some(error), false) => Some(format!("{error}; lsm: {}", refusals.join("; "))),
         (None, false) => Some(format!("lsm: {}", refusals.join("; "))),
     };
-    let map = &run.settings.map;
+    let applied = parts.applied;
     LsmCloseLine {
         schema: LSM_CLOSE_SCHEMA,
         venue: venue_name(map.venue),
-        symbol: run.symbol().code(),
+        symbol: map.symbol.code(),
         stf: map.stf,
-        t_us: close.0,
-        close_e8: stf_bar.map(|bar| bar.close.0),
+        t_us: parts.close.0,
+        close_e8: parts.stf_bar.map(|bar| bar.close.0),
         a_s_f64: applied.map(|map_close| map_close.a_s),
         views: applied.map_or(0, |map_close| map_close.card.views.views.len()),
-        tracks: run.lsm.tracks.len(),
-        events: std::mem::take(&mut run.close_events),
+        tracks: lsm.tracks.len(),
+        events: parts.events,
         trend,
         trend_error,
         error,
@@ -278,29 +299,57 @@ fn build_reading_line(trend: &TfTrend) -> TfReadingLine {
     }
 }
 
-/// ① of the card sTF, 4H, D1 and W1, the map frame, and the card context (module docs).
-fn build_trend_line(
-    run: &LsmRun<'_, '_>,
-    close: Ts,
-    stf_bar: Option<&Bar>,
-    applied: Option<&MapClose>,
-) -> Result<TrendLine, TrendError> {
-    let settings = run.settings;
-    let map = &settings.map;
+/// Inputs of one trend reading at `close`.
+#[derive(Clone, Copy)]
+pub struct TrendRequest<'a> {
+    pub book: &'a BarBook,
+    pub history_start: Ts,
+    pub map: &'a MapPolicy,
+    pub trend: &'a TrendPolicy,
+    /// Card sTF.
+    pub stf: Tf,
+    pub close: Ts,
+    /// Read only the last `n` confirmed bars of each TF (`None` = the whole history since
+    /// `history_start`; the scenario replay bounds the per-close cost with it).
+    pub trend_bars: Option<usize>,
+}
+
+/// One trend reading: the line, the card-sTF context (with a view set) and the card-sTF reading.
+#[derive(Debug, Clone)]
+pub struct TrendReport {
+    pub line: TrendLine,
+    pub context: Option<TrendContext>,
+    /// Card-sTF reading; its swing indices index [`read_trend_bars`] of the same request.
+    pub card: TfTrend,
+}
+
+/// The confirmed `tf` bars a trend reading of `request` reads.
+pub fn read_trend_bars<'a>(request: &TrendRequest<'a>, tf: Tf) -> &'a [Bar] {
+    let bars = request
+        .book
+        .read_closed(tf, request.history_start, request.close)
+        .unwrap_or_default();
+    match request.trend_bars {
+        Some(n) => &bars[bars.len().saturating_sub(n)..],
+        None => bars,
+    }
+}
+
+/// ① of the card sTF, 4H, D1 and W1, the map frame, and the card context when `views` (the view
+/// set in force and the reference price) is given (module docs).
+pub fn compute_trend(
+    request: &TrendRequest<'_>,
+    views: Option<(&ViewSet, Px)>,
+    lsm: &LsmBook,
+) -> Result<TrendReport, TrendError> {
     let assess = |tf: Tf| {
-        let bars = run.book.read_closed(tf, settings.history_start, close);
-        assess_trend(
-            tf,
-            bars.unwrap_or_default(),
-            close,
-            map.policy,
-            settings.trend,
-        )
+        let bars = read_trend_bars(request, tf);
+        assess_trend(tf, bars, request.close, request.map, request.trend)
     };
-    let card = assess(map.stf)?;
+    let card = assess(request.stf)?;
     let mut others = Vec::new();
     for tf in [Tf::H4, Tf::D1, Tf::W1] {
-        if tf != map.stf {
+        if tf != request.stf {
             others.push(assess(tf)?);
         }
     }
@@ -325,47 +374,48 @@ fn build_trend_line(
         flow: frame.flow,
         context: None,
     };
-    if let (Some(map_close), Some(bar)) = (applied, stf_bar) {
-        let context = build_card_context(run, &card, &frame, map_close, bar.close)?;
-        line.context = Some(ContextLine::build(&context));
-    }
-    Ok(line)
+    let context = match views {
+        Some((set, price)) => {
+            let context = build_card_context(request, (&card, &frame), set, price, lsm)?;
+            line.context = Some(ContextLine::build(&context));
+            Some(context)
+        }
+        None => None,
+    };
+    Ok(TrendReport {
+        line,
+        context,
+        card,
+    })
 }
 
 fn build_card_context(
-    run: &LsmRun<'_, '_>,
-    card: &TfTrend,
-    frame: &MapFrame,
-    map_close: &MapClose,
+    request: &TrendRequest<'_>,
+    (card, frame): (&TfTrend, &MapFrame),
+    set: &ViewSet,
     price: Px,
+    lsm: &LsmBook,
 ) -> Result<TrendContext, TrendError> {
-    let settings = run.settings;
-    let views: Vec<ZoneView> = map_close
-        .card
-        .views
-        .views
-        .iter()
-        .map(|entry| entry.view)
-        .collect();
+    let views: Vec<ZoneView> = set.views.iter().map(|entry| entry.view).collect();
     let side = card.structure.side();
     let location = compute_location(
         &LocationInput {
             views: &views,
             price,
-            a_s: map_close.a_s,
-            atr_tf: map_close.a_s,
+            a_s: set.a_s,
+            atr_tf: set.a_s,
             // No v3 cost model yet: the cost units are not reported (module docs).
             round_trip_cost: Px(1),
             side,
         },
-        settings.map.policy,
+        request.map,
     )?;
-    let maturity = evaluate_maturity(card, location.near_major, false, settings.trend)?;
+    let maturity = evaluate_maturity(card, location.near_major, false, request.trend)?;
     let defense = card
         .structure
         .defending_swing()
         .and_then(|swing| select_defense_view(&views, swing.price))
-        .and_then(|view_id| run.lsm.read_track(view_id))
+        .and_then(|view_id| lsm.read_track(view_id))
         .map(|track| DefenseZoneState {
             phase: track.state.phase,
             opposite_accept: false,

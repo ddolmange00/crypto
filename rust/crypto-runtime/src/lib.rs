@@ -6,7 +6,9 @@
 //! Storage commands (ARCHITECTURE.md §3): [`maintain`] (`maintain --plan|--once`), [`archive`]
 //! (`archive seal|verify`) and [`lake`] (`lake ingest|verify`); evidence exports [`dump`]
 //! (`bars dump`, `map dump`, PLAN I23 C30-04~09); stage timing [`perf`] (`perf step --stage map`,
-//! C40-11); the binary `src/bin/crypto-runtime.rs` only parses arguments.
+//! C40-11 · `--stage scenario`, C50-12); the scenario replay [`replay`] (`replay --stage
+//! scenario`, PLAN I26 C50-14 · C50-11); recipe packages [`recipe_cli`] (`recipe compile|verify`, PLAN I27 C50-08); the binary
+//! `src/bin/crypto-runtime.rs` only parses arguments.
 #![forbid(unsafe_code)]
 
 pub mod archive;
@@ -15,3 +17,5 @@ pub mod error;
 pub mod lake;
 pub mod maintain;
 pub mod perf;
+pub mod recipe_cli;
+pub mod replay;

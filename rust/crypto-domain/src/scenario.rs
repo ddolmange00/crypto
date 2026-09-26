@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::campaign::CampaignPin;
 use crate::error::{ContractError, ensure};
 use crate::ids::{
-    ArtifactId, CampaignId, CardId, Digest32, EpisodeId, RecipeId, RecipeVersion, Revision, ViewId,
+    ArtifactId, CampaignId, CardId, Digest32, EpisodeId, LevelTrackId, RecipeId, RecipeVersion,
+    Revision, TouchId, ViewId,
 };
 use crate::level::{ApproachSide, EpisodeGeom, LevelEventKey, StructuralRole, is_scenario_tf};
 use crate::num::convert::stat_e8;
@@ -118,7 +119,9 @@ pub enum EntryStage {
     Conviction,
 }
 
-/// Card tags (SC-CORE 카드 필드 태그).
+/// Card tags (SC-CORE 카드 필드 태그). `M1_MISSING` · `BOOK_MISSING` · `FUNDING_ESTIMATED` are
+/// the capability tags of SC-CORE 「창·결손에서의 진입」 (1m MISSING, BOOK MISSING, FUNDING
+/// MISSING rows; T42 "카드 태그 기록", I13 "결손은 태그일 뿐").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CardTag {
@@ -127,6 +130,10 @@ pub enum CardTag {
     Gapped,
     Late,
     RoleUncertain,
+    #[serde(rename = "M1_MISSING")]
+    M1Missing,
+    BookMissing,
+    FundingEstimated,
 }
 
 /// Scenario lifecycle (SC-CORE 상태 3축 ②); REVISED is a revision event while ARMED.
@@ -172,11 +179,21 @@ pub enum SecondTarget {
     BlueSky { virtual_px: Px },
 }
 
+/// What T1 is (SC-CORE 생성 조건 ②): the nearest blocking view, or for a rejection card the
+/// unconfirmed approach-origin extreme band when it is nearer (OBS-04 blocking table "접근 기원
+/// 극점", T64) — a provisional band with no view identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FirstTargetRef {
+    View { view_id: ViewId },
+    ApproachOrigin { band: ZoneBand },
+}
+
 /// `targets[T1, T1_near, T2|BLUE_SKY]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Targets {
-    pub t1_view: ViewId,
+    pub t1: FirstTargetRef,
     /// Near boundary of T1 (long `T1.lo`, short `T1.hi`).
     pub t1_near: Px,
     pub t2: SecondTarget,
@@ -201,7 +218,12 @@ pub struct ScenarioCardFields {
     pub symbol: Symbol,
     pub scenario_tf: Tf,
     pub view_id: ViewId,
+    /// LSM track the card follows (`LevelEvent.track_id`; stable across view re-keys).
+    pub track_id: LevelTrackId,
     pub episode_id: EpisodeId,
+    /// Touch the card is bound to (OBS-05 L02 `touch_id`, the consume key after a TTL, T60);
+    /// `None` for a card created at LEVEL_APPROACH before its first TOUCH.
+    pub touch_id: Option<TouchId>,
     /// History attribute copied from the parent LevelZone; never decides the kind (SC-CORE).
     pub structural_role: StructuralRole,
     pub side: Side,
@@ -279,6 +301,11 @@ fn check_scenario_card(fields: &ScenarioCardFields) -> Result<(), ContractError>
         OBJECT,
         "calibrated_probability in [0, 1]",
     )?;
+    ensure(
+        fields.pinned_geometry.is_some() == fields.touch_id.is_some(),
+        OBJECT,
+        "episode geometry is pinned iff the card is bound to a TOUCH (OBS-05 동결 기하)",
+    )?;
     ensure(fields.ttl_bars > 0, OBJECT, "ttl_bars > 0")?;
     ensure(
         fields.created_at <= fields.revised_at,
@@ -337,6 +364,10 @@ pub enum RevisionCause {
     },
     TtlElapsed {
         at: Ts,
+    },
+    /// The entry campaign of the card closed (SC-CORE 수명표 "임의 → 캠페인 CLOSED → CLOSED").
+    CampaignClosed {
+        campaign_id: CampaignId,
     },
 }
 

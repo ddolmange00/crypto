@@ -4,4 +4,17 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
+pub mod arbitrate;
+pub mod book;
+pub mod cards;
+pub mod evidence;
+pub mod intent;
+pub mod leg;
+pub mod pairing;
 pub mod rank;
+pub mod recipe;
+pub mod risk_geometry;
+pub mod room_gate;
+pub mod tags;
+pub mod trigger;
+pub mod ttl;

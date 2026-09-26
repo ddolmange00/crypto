@@ -46,18 +46,20 @@ fn up_and_down_need_ema_order_slope_and_swings_to_agree() -> TestResult {
 /// v3.1 §I-1a D1 case: EMA20 above EMA50 while the slope is negative → TRANSITION.
 #[test]
 fn ema_order_against_slope_sign_is_transition() -> TestResult {
+    // A stair-step rise (HH/HL, EMA20 above EMA50), then 60 bars drifting down: the SHORT-horizon
+    // slope (1H 72 bars) turns negative before the EMA cross and against the swing structure.
     let mut anchors = vec![(0, 3000)];
     let (mut index, mut price) = (0, 3000);
-    for _ in 0..8 {
-        index += 30;
-        price -= 80;
-        anchors.push((index, price));
+    for _ in 0..12 {
         index += 15;
-        price += 20;
+        price += 100;
+        anchors.push((index, price));
+        index += 10;
+        price -= 40;
         anchors.push((index, price));
     }
-    anchors.push((index + 25, price + 150));
-    let trend = assess_h1(&path_bars(&anchors)?, index + 25)?;
+    anchors.push((index + 60, price - 10));
+    let trend = assess_h1(&path_bars(&anchors)?, index + 60)?;
     let readings = trend.readings;
     let (fast, slow) = (
         readings.ema_fast.ok_or("ema")?,

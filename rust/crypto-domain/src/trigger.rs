@@ -16,6 +16,9 @@ use crate::time::Tf;
 pub const ENTRY_INTENT_TAG: &str = "crypto.v3.EntryIntent.v1";
 
 /// Trigger grammar events (PB-CORE 공통 트리거 문법 table, every name in its 사건 column).
+/// `NEW_SWING_CONFIRMED` (sTF new HL / LH confirmed with `mgmt.k_trail` beyond I) is the CONVICTION
+/// qualifier of the SC-CORE stage table; `PULLBACK_RESUME` is the close through the correction's
+/// internal LH / HL (PYRAMID ②). The E_rt breach is a protection concept, not a trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TriggerEventKind {
@@ -36,6 +39,7 @@ pub enum TriggerEventKind {
     BreakVoid,
     TestTimeout,
     PullbackResume,
+    NewSwingConfirmed,
     Invalidate,
     Stale,
     Expire,

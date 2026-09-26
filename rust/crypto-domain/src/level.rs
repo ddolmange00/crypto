@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bar::BarRef;
 use crate::error::{ContractError, ensure};
-use crate::ids::{BreakId, EpisodeId, LevelId, Revision, TouchId, ViewId};
+use crate::ids::{BreakId, EpisodeId, LevelId, LevelTrackId, Revision, TouchId, ViewId};
 use crate::num::convert::stat_e8;
 use crate::num::{Px, Ts};
 use crate::symbol::Symbol;
@@ -244,10 +244,13 @@ pub enum LsmPhase {
     Expired,
 }
 
-/// LSM state per `(level_id#sub, sTF)` (OBS-05 상태). Map-internal; checkpointed.
+/// LSM state per `(level_id#sub, sTF)` (OBS-05 상태). Map-internal; checkpointed. `view_id` = the
+/// view the track follows now (the book may re-key it to a successor view); `track_id` never
+/// changes (lead decision 2026-09-26).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LsmState {
+    pub track_id: LevelTrackId,
     pub view_id: ViewId,
     pub stf: Tf,
     pub phase: LsmPhase,
@@ -264,6 +267,9 @@ pub struct LsmState {
     pub pending_expire: bool,
     pub role_uncertain: bool,
     pub role_history: Vec<RoleChange>,
+    /// Touch of the running episode chain: set by every TOUCH row (L02 · L03 · L15 · L16), kept
+    /// through the episodes that follow from it (L13 · L14), cleared back in IDLE / APPROACHING.
+    pub touch_id: Option<TouchId>,
 }
 
 /// LSM transition rows L01~L21 (OBS-05 전이표).
@@ -352,6 +358,9 @@ impl LsmRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LevelEventFields {
+    /// LSM track that emitted the event (stable across view re-keys).
+    pub track_id: LevelTrackId,
+    /// The track's view at the event (current geometry reference).
     pub view_id: ViewId,
     pub stf: Tf,
     pub kind: LevelEventKind,
@@ -365,6 +374,10 @@ pub struct LevelEventFields {
     /// `TOUCH(retest)` (L16).
     pub retest: bool,
     pub episode_id: EpisodeId,
+    /// The track's `touch_id` after the row; a row that ends the touch chain (ACCEPT, ROLE_FLIP,
+    /// TEST_TIMEOUT, LEAVE, EXPIRE after an episode) carries the touch it resolves; `None` without
+    /// touch lineage (lead decision 2026-09-26).
+    pub touch_id: Option<TouchId>,
     pub bar_ref: BarRef,
     pub available_at: Ts,
 }
@@ -404,6 +417,11 @@ fn check_level_event(fields: &LevelEventFields) -> Result<(), ContractError> {
         "price source bar is 1m, 5m or the sTF bar (OBS-05 가격 원천)",
     )?;
     ensure(
+        fields.kind != K::Touch || fields.touch_id.is_some(),
+        OBJECT,
+        "a TOUCH carries its touch_id (OBS-05 L02, T60)",
+    )?;
+    ensure(
         fields.available_at >= fields.bar_ref.close_time,
         OBJECT,
         "available_at >= close of the deciding bar",
@@ -418,13 +436,15 @@ validated_contract!(
     check_level_event
 );
 
-/// Idempotency key `(view_id, sTF, episode_id, transition, bar_close_time)` (OBS-05 멱등성, T06).
+/// Idempotency key `(track_id, sTF, episode_id, transition, bar_close_time)` (OBS-05 멱등성, T06).
 /// `transition` is the event kind: rows L03 · L10 · L11 · L15 emit two events from one bar, so
-/// the row number alone would collide.
+/// the row number alone would collide. `track_id` replaces the canon's `level_id#sub` (lead
+/// decision 2026-09-26): a view id can reappear with a fresh track whose episodes restart, a
+/// track id cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LevelEventKey {
-    pub view_id: ViewId,
+    pub track_id: LevelTrackId,
     pub stf: Tf,
     pub episode_id: EpisodeId,
     pub kind: LevelEventKind,
@@ -434,7 +454,7 @@ pub struct LevelEventKey {
 impl LevelEvent {
     pub fn idempotency_key(&self) -> LevelEventKey {
         LevelEventKey {
-            view_id: self.view_id,
+            track_id: self.track_id,
             stf: self.stf,
             episode_id: self.episode_id,
             kind: self.kind,

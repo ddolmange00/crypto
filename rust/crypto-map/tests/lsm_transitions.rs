@@ -8,6 +8,7 @@ mod lsm_fixture;
 
 use std::collections::BTreeSet;
 
+use crypto_domain::ids::{EpisodeId, compute_lsm_touch_id};
 use crypto_domain::level::{ApproachSide, HeldShape, LevelEvent, LevelEventKind, LsmPhase};
 use crypto_domain::level::{LsmRow, RelativePosition, StructuralRole};
 use crypto_domain::time::Tf;
@@ -558,13 +559,15 @@ fn approach_hysteresis_single_approach_and_depart_first_t30() -> TestResult {
 #[test]
 fn role_flip_keeps_history_and_retest_is_a_new_episode_t34() -> TestResult {
     let (mut run, _) = Runner::start(vec![zone_entry(RelativePosition::Below)?], 9900)?;
-    run.minute(1, Ohlc(9950, 10010, 9940, 10000))?;
+    let touch = run.minute(1, Ohlc(9950, 10010, 9940, 10000))?;
     run.close(Ohlc(10000, 10140, 9990, 10130))?;
     let accept = run.close(Ohlc(10130, 10200, 10125, 10190))?;
     assert_eq!(
         rows_kinds(&accept),
         [(LsmRow::L10, K::Accept), (LsmRow::L10, K::RoleFlip)]
     );
+    // ACCEPT and ROLE_FLIP carry the touch they resolve (card join by touch_id).
+    assert!(accept.iter().all(|e| e.touch_id == touch[1].touch_id));
     let flipped = run.state(1)?;
     assert_eq!(
         (flipped.phase, flipped.a, flipped.role_history.len()),
@@ -932,20 +935,160 @@ fn same_inputs_give_identical_events_with_unique_keys() -> TestResult {
     Ok(())
 }
 
-/// A new view with price inside takes `a` from the NEAR_HALF split; a view absent at a later
-/// revision expires (L18) and its track leaves the book.
+/// A new view with price inside takes `a` from the NEAR_HALF split.
 #[test]
-fn inside_view_side_and_vanished_view_leaves_the_book() -> TestResult {
+fn inside_view_takes_its_side_from_mid() -> TestResult {
     for (close, side) in [(10050, Below), (10051, Above)] {
         let (run, _) = Runner::start(vec![zone_entry(RelativePosition::Inside)?], close)?;
         assert_eq!(run.state(1)?.a, side, "close {close}");
     }
+    Ok(())
+}
+
+/// Silent expiry (lead decision 2026-09-26): an IDLE track that never emitted leaves the book on
+/// L18 without LEVEL_EXPIRE.
+#[test]
+fn never_active_idle_track_disappears_silently() -> TestResult {
     let (mut run, _) = Runner::start(vec![zone_entry(RelativePosition::Below)?], 9700)?;
     run.views.clear();
-    assert_eq!(
-        rows_kinds(&run.close(Ohlc(9700, 9710, 9690, 9700))?),
-        [(LsmRow::L18, K::LevelExpire)]
-    );
+    assert!(run.close(Ohlc(9700, 9710, 9690, 9700))?.is_empty());
     assert!(run.book.tracks.is_empty());
+    Ok(())
+}
+
+/// The close returns the final state of every track it expired: a vanished APPROACHING track
+/// (L18, dropped from the book) and the predecessor an identity-drift re-bind replaced.
+#[test]
+fn close_returns_the_final_states_of_expired_tracks() -> TestResult {
+    let views = vec![
+        zone_entry(RelativePosition::Below)?,
+        entry(2, 10400, 10500, RelativePosition::Below)?,
+    ];
+    let (mut run, _) = Runner::start(views, 9700)?;
+    let approach = run.minute(1, Ohlc(9700, 9865, 9700, 9860))?;
+    run.views = vec![entry(2, 11000, 11100, RelativePosition::Below)?];
+    let step = run.close_step(Ohlc(9860, 9865, 9850, 9860), RangeSource::Intrabar)?;
+    assert_eq!(rows_kinds(&step.events), [(LsmRow::L18, K::LevelExpire)]);
+    let expired: Vec<_> = step
+        .expired
+        .iter()
+        .map(|t| (t.state.view_id, t.state.phase))
+        .collect();
+    assert_eq!(
+        expired,
+        [
+            (view_id(1), LsmPhase::Expired),
+            (view_id(2), LsmPhase::Expired)
+        ]
+    );
+    assert_eq!(
+        step.expired[0].state.track_id, approach[0].track_id,
+        "the L18 track"
+    );
+    let fresh = run.state(2)?;
+    assert_ne!(
+        fresh.track_id, step.expired[1].state.track_id,
+        "drift predecessor replaced"
+    );
+    assert!(run.book.read_track(view_id(1)).is_none());
+    Ok(())
+}
+
+/// Track continuity (lead decision 2026-09-26): the view id changes (anchor member replaced) while
+/// the band overlaps; the APPROACHING track is re-keyed without LEVEL_EXPIRE and its next event
+/// carries the same `track_id` with the new `view_id`.
+#[test]
+fn anchor_change_rekeys_an_approaching_track_without_expiry() -> TestResult {
+    let (mut run, _) = Runner::start(vec![zone_entry(RelativePosition::Below)?], 9700)?;
+    let approach = run.minute(1, Ohlc(9700, 9865, 9700, 9860))?;
+    assert_eq!(rows_kinds(&approach), [(LsmRow::L01, K::LevelApproach)]);
+    run.views = vec![entry(2, 10010, 10110, RelativePosition::Below)?];
+    assert!(
+        run.close(Ohlc(9860, 9875, 9855, 9870))?.is_empty(),
+        "no LEVEL_EXPIRE"
+    );
+    assert!(run.book.read_track(view_id(1)).is_none());
+    let rekeyed = run.state(2)?;
+    assert_eq!(
+        (rekeyed.phase, rekeyed.track_id),
+        (LsmPhase::Approaching, approach[0].track_id)
+    );
+    let touch = run.minute(3, Ohlc(9870, 10020, 9865, 10015))?;
+    assert_eq!(rows_kinds(&touch), [(LsmRow::L02, K::Touch)]);
+    assert_eq!(
+        (touch[0].track_id, touch[0].view_id),
+        (approach[0].track_id, view_id(2))
+    );
+    Ok(())
+}
+
+/// `touch_id` (OBS-05 L02, T60): set on TOUCH, carried through the break and the BREAK_FAIL episode
+/// that follows; the LEAVE that ends the chain carries the touch it resolves (lead decision
+/// 2026-09-26) and the track holds none afterwards, so the next APPROACH has no touch.
+#[test]
+fn touch_id_follows_the_episode_chain_and_resolves_on_leave() -> TestResult {
+    let (mut run, _) = Runner::start(vec![zone_entry(RelativePosition::Below)?], 9900)?;
+    let touch = run.minute(1, Ohlc(9950, 10010, 9940, 10000))?;
+    let touch_id = touch[1].touch_id.ok_or("TOUCH carries touch_id")?;
+    let expected = compute_lsm_touch_id(
+        touch[1].track_id,
+        Tf::H1,
+        EpisodeId(1),
+        touch[1].bar_ref.close_time,
+    )?;
+    assert_eq!(touch_id, expected);
+    let mut chain = run.close(BEYOND_CLOSE)?;
+    chain.extend(run.close(Ohlc(10060, 10070, 10030, 10040))?);
+    chain.extend(run.close(Ohlc(9990, 9995, 9895, 9900))?);
+    let kinds = [
+        (LsmRow::L05, K::CloseBreak),
+        (LsmRow::L14, K::BreakFail),
+        (LsmRow::L06, K::LevelHeld),
+    ];
+    assert_eq!(rows_kinds(&chain), kinds);
+    assert!(
+        chain.iter().all(|e| e.touch_id == Some(touch_id)),
+        "{chain:?}"
+    );
+    assert_eq!(run.state(1)?.episode_id.0, 2);
+    let leave = run.close(LEAVE_210)?;
+    assert_eq!(rows_kinds(&leave), [(LsmRow::L17, K::LevelLeave)]);
+    assert_eq!(
+        leave[0].touch_id,
+        Some(touch_id),
+        "LEAVE carries the touch it resolves"
+    );
+    assert_eq!(run.state(1)?.touch_id, None);
+    let approach = run.minute(1, Ohlc(9790, 9865, 9785, 9860))?;
+    assert_eq!(rows_kinds(&approach), [(LsmRow::L01, K::LevelApproach)]);
+    assert_eq!(approach[0].touch_id, None, "no touch lineage");
+    Ok(())
+}
+
+/// A view id that reappears after its track expired starts a new track (new `track_id`); the
+/// idempotency keys of both lives stay distinct.
+#[test]
+fn reappearing_view_id_gets_a_new_track_with_distinct_keys() -> TestResult {
+    let entry_1 = zone_entry(RelativePosition::Below)?;
+    let (mut run, _) = Runner::start(vec![entry_1.clone()], 9700)?;
+    let mut events = run.minute(1, Ohlc(9700, 9865, 9700, 9860))?;
+    run.views.clear();
+    events.extend(run.close(Ohlc(9860, 9865, 9850, 9860))?);
+    run.views = vec![entry_1];
+    events.extend(run.close(Ohlc(9860, 9865, 9700, 9700))?);
+    events.extend(run.minute(1, Ohlc(9700, 9865, 9700, 9860))?);
+    let kinds = [
+        (LsmRow::L01, K::LevelApproach),
+        (LsmRow::L18, K::LevelExpire),
+        (LsmRow::L01, K::LevelApproach),
+    ];
+    assert_eq!(rows_kinds(&events), kinds);
+    assert_ne!(events[0].track_id, events[2].track_id);
+    assert_eq!(
+        (events[0].view_id, events[0].episode_id),
+        (events[2].view_id, events[2].episode_id)
+    );
+    let keys: BTreeSet<_> = events.iter().map(LevelEvent::idempotency_key).collect();
+    assert_eq!(keys.len(), events.len());
     Ok(())
 }

@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "crypto.v3.strategy_package.v1",
+  "title": "RecipePackage v1 (STRATEGY.md §5 PB-CORE; ARCHITECTURE.md §9)",
+  "description": "Mirror of crypto_scenario::recipe::package::RecipePackage. Source = strategies/packages/<ID>/<VERSION>/strategy.toml; frozen = strategy.spkg.json (canonical JSON, ARCHITECTURE.md §5-6). Every object is closed (additionalProperties false) and every key is required (an absent optional value is null). The semantic rules (SC-CORE stage table, pair-fire hard invalidations, tighten-only policy delta, build zone ceilings, no dead condition) are enforced by crypto_scenario::recipe::validate, not by this schema. Card-owned keys (targets, t1, t1_near, t2, blue_sky, pair, pair_card, alignment, thesis_line, thesis_px, emergency_line, emergency_px, anchor_zone, approach_side, branch, net_room_r, ttl, ttl_bars) are refused anywhere. TOML floats are refused: fractions are decimal strings.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "version", "title", "tier", "lifecycle", "families", "lineage", "hypothesis", "scope", "setup", "conditions", "stages", "pyramid", "management", "risk_execution", "reentry", "policy_delta", "verification", "legacy_parameters", "unconfirmed"],
+  "properties": {
+    "schema": { "const": "crypto.v3.strategy_package.v1" },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_]+$" },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "title": { "$ref": "#/$defs/text" },
+    "tier": { "enum": ["A"] },
+    "lifecycle": { "enum": ["DRAFT", "CONTRACT_TESTED", "RESEARCH_EVALUATED", "PAPER_CANDIDATE", "ACCEPTED", "REJECTED"] },
+    "families": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["PB01", "PB02", "PB03", "PB04", "PB05"] } },
+    "lineage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["disposition", "weapons", "legacy_paths", "canon"],
+      "properties": {
+        "disposition": { "enum": ["RECIPE", "NEW"] },
+        "weapons": { "$ref": "#/$defs/texts" },
+        "legacy_paths": { "$ref": "#/$defs/texts" },
+        "canon": { "$ref": "#/$defs/texts" }
+      }
+    },
+    "hypothesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["economic", "refuted_by"],
+      "properties": {
+        "economic": { "$ref": "#/$defs/text" },
+        "refuted_by": { "$ref": "#/$defs/texts" }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["card_kinds", "variants", "scenario_tfs", "alignments", "capabilities", "optional_evidence"],
+      "properties": {
+        "card_kinds": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/card_kind" } },
+        "variants": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/card_variant" } },
+        "scenario_tfs": { "type": "array", "uniqueItems": true, "items": { "enum": ["H1", "H4"] } },
+        "alignments": { "type": "array", "uniqueItems": true, "items": { "enum": ["AGAINST", "NEUTRAL", "WITH"] } },
+        "capabilities": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["required", "optional", "effective_from"],
+          "properties": {
+            "required": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/capability" } },
+            "optional": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/capability" } },
+            "effective_from": { "type": "string", "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}|미확인)$" }
+          }
+        },
+        "optional_evidence": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/evidence_provider" } }
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["level_phases", "required_sequence", "note"],
+      "properties": {
+        "level_phases": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/lsm_phase" } },
+        "required_sequence": { "type": "array", "items": { "$ref": "#/$defs/predicate" } },
+        "note": { "$ref": "#/$defs/text" }
+      }
+    },
+    "conditions": { "type": "array", "items": { "$ref": "#/$defs/condition" } },
+    "stages": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feeds", "skipped"],
+      "properties": {
+        "feeds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["stage", "any_of"],
+            "properties": {
+              "stage": { "$ref": "#/$defs/entry_stage" },
+              "any_of": { "$ref": "#/$defs/texts" }
+            }
+          }
+        },
+        "skipped": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/entry_stage" } }
+      }
+    },
+    "pyramid": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "events", "note"],
+      "properties": {
+        "status": { "enum": ["DECLARED", "UNCONFIRMED"] },
+        "events": { "type": "array", "uniqueItems": true, "items": { "enum": ["RETEST_AFTER_T_ACCEPT", "PULLBACK_RESUME"] } },
+        "note": { "$ref": "#/$defs/text" }
+      }
+    },
+    "management": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thesis", "hard_invalidations", "emergency_invalidations", "soft_disqualifiers", "add_blockers", "continuation_proofs", "build_zones", "risk_vs_death", "take_profit_events"],
+      "properties": {
+        "thesis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["statement"],
+          "properties": { "statement": { "$ref": "#/$defs/text" } }
+        },
+        "hard_invalidations": { "$ref": "#/$defs/condition_ids" },
+        "emergency_invalidations": { "$ref": "#/$defs/condition_ids" },
+        "soft_disqualifiers": { "$ref": "#/$defs/condition_ids" },
+        "add_blockers": { "$ref": "#/$defs/condition_ids" },
+        "continuation_proofs": { "$ref": "#/$defs/condition_ids" },
+        "build_zones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "serves", "base", "width_a"],
+            "properties": {
+              "id": { "$ref": "#/$defs/text" },
+              "serves": { "enum": ["CONVICTION", "PYRAMID_RETEST", "PYRAMID_PULLBACK"] },
+              "base": { "enum": ["ENTRY_ZONE_BOUNDARY", "FLIPPED_TARGET_BOUNDARY", "PULLBACK_SWING"] },
+              "width_a": { "$ref": "#/$defs/decimal" }
+            }
+          }
+        },
+        "risk_vs_death": { "$ref": "#/$defs/text" },
+        "take_profit_events": { "type": "array", "uniqueItems": true, "items": { "enum": ["TOUCH", "T1_NEAR_REJECT", "REJECT", "ACCEPT", "BREAK_FAIL"] } }
+      }
+    },
+    "risk_execution": { "enum": ["CAMPAIGN_COMMON_POLICY"] },
+    "reentry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "note"],
+      "properties": {
+        "rule": { "enum": ["SC_CORE_REENTRY_TABLE"] },
+        "note": { "$ref": "#/$defs/text" }
+      }
+    },
+    "policy_delta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pyramid_allowed", "max_pyramid_adds"],
+      "properties": {
+        "pyramid_allowed": { "description": "tighten only: false or null", "type": ["boolean", "null"] },
+        "max_pyramid_adds": { "description": "tighten only: <= common mgmt.max_adds", "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counterexamples", "comparison", "stop_conditions"],
+      "properties": {
+        "counterexamples": { "$ref": "#/$defs/texts" },
+        "comparison": { "$ref": "#/$defs/texts" },
+        "stop_conditions": { "$ref": "#/$defs/texts" }
+      }
+    },
+    "legacy_parameters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value", "unit", "source", "status"],
+        "properties": {
+          "name": { "$ref": "#/$defs/text" },
+          "value": { "$ref": "#/$defs/decimal" },
+          "unit": { "$ref": "#/$defs/text" },
+          "source": { "$ref": "#/$defs/text" },
+          "status": { "enum": ["UNVERIFIED_INITIAL"] }
+        }
+      }
+    },
+    "unconfirmed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["topic", "note"],
+        "properties": {
+          "topic": { "$ref": "#/$defs/text" },
+          "note": { "$ref": "#/$defs/text" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "texts": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "condition_ids": { "type": "array", "items": { "$ref": "#/$defs/text" } },
+    "decimal": { "description": "exact decimal string, canonical form (no exponent, no trailing fractional zeros)", "type": "string", "pattern": "^-?[0-9]+(\\.[0-9]*[1-9])?$" },
+    "card_kind": { "enum": ["SC-SB", "SC-SX", "SC-RB", "SC-RF"] },
+    "card_variant": { "description": "SX-C and RB-C are refused by the validator (D-31 default disabled)", "enum": ["SB-R", "SB-S", "SB-F", "SX-A", "SX-C", "RB-R", "RB-C", "RF-R", "RF-U", "RF-F"] },
+    "entry_stage": { "enum": ["SCOUT", "CONFIRMATION", "CONVICTION"] },
+    "capability": { "enum": ["TRADE", "OHLCV_1M", "ORDERBOOK_L2", "BOOK_TICKER", "MARK", "FUNDING", "OPEN_INTEREST", "BASIS", "LIQUIDATION_PRINTS", "MACRO_EVENT", "CROSS_ASSET", "TEXT", "TAPE", "STORAGE"] },
+    "evidence_provider": { "enum": ["RF3", "RF4", "RF6"] },
+    "lsm_phase": { "enum": ["IDLE", "APPROACHING", "TESTING", "HELD", "BROKEN_PROV", "EXPIRED"] },
+    "trigger_event": { "enum": ["LEVEL_APPROACH", "LEVEL_LEAVE", "TOUCH", "CLOSE_BREAK", "GAP_THROUGH", "ACCEPT", "RETEST_HOLD", "RETEST_REJECT", "REJECT", "SWEEP_RECLAIM", "SWEEP_RETURN", "DEPART", "RECLAIM", "BREAK_FAIL", "BREAK_VOID", "TEST_TIMEOUT", "PULLBACK_RESUME", "NEW_SWING_CONFIRMED", "INVALIDATE", "STALE", "EXPIRE"] },
+    "level_event": { "enum": ["LEVEL_APPROACH", "TOUCH", "CLOSE_BREAK", "LEVEL_HELD", "TEST_TIMEOUT", "ACCEPT", "ROLE_FLIP", "RETEST_PENDING", "BREAK_VOID", "BREAK_FAIL", "LEVEL_LEAVE", "LEVEL_EXPIRE", "CAPABILITY_GAP", "ROLE_UNCERTAIN"] },
+    "predicate": {
+      "oneOf": [
+        { "type": "object", "additionalProperties": false, "required": ["trigger"], "properties": { "trigger": { "$ref": "#/$defs/trigger_event" } } },
+        { "type": "object", "additionalProperties": false, "required": ["level_event"], "properties": { "level_event": { "$ref": "#/$defs/level_event" } } },
+        { "type": "object", "additionalProperties": false, "required": ["level_phase"], "properties": { "level_phase": { "$ref": "#/$defs/lsm_phase" } } },
+        { "type": "object", "additionalProperties": false, "required": ["protection"], "properties": { "protection": { "enum": ["E_RT_BREACH"] } } },
+        { "type": "object", "additionalProperties": false, "required": ["evidence_conflict"], "properties": { "evidence_conflict": { "$ref": "#/$defs/evidence_provider" } } }
+      ]
+    },
+    "condition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "predicate", "timeframe", "anchor", "direction", "price_basis", "required_sequence", "confirmation", "available_at", "reset_condition"],
+      "properties": {
+        "id": { "$ref": "#/$defs/text" },
+        "predicate": { "$ref": "#/$defs/predicate" },
+        "timeframe": { "enum": ["STF", "M15", "M5", "M1"] },
+        "anchor": { "enum": ["ENTRY_ZONE", "PINNED_ZONE", "TARGET_ZONE", "BUILD_ZONE"] },
+        "direction": { "enum": ["WITH_CARD", "AGAINST_CARD"] },
+        "price_basis": { "enum": ["BAR", "MID", "BOOK", "MARK"] },
+        "required_sequence": { "type": "array", "items": { "$ref": "#/$defs/predicate" } },
+        "confirmation": { "enum": ["CLOSED_BAR", "INTRABAR_RANGE"] },
+        "available_at": { "enum": ["BAR_CLOSE", "LEVEL_EVENT", "MARK_1M", "EVIDENCE_READING"] },
+        "reset_condition": { "enum": ["NEW_EPISODE", "NEW_TOUCH", "NEXT_STF_CLOSE", "CAMPAIGN_CLOSE"] }
+      }
+    }
+  }
+}

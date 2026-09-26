@@ -1,0 +1,296 @@
+# RecipePackage A6 1.0.0 — STRATEGY §5 PB-CORE · §15 D-19 (PLAN I27 C50-08).
+# Compiled by `crypto-runtime recipe compile --root strategies` into strategy.spkg.json + manifest.json.
+# Numbers under legacy_parameters are Arm A detector values: # unverified initial (research record only).
+schema = "crypto.v3.strategy_package.v1"
+id = "A6"
+version = "1.0.0"
+title = "방어 HL 붕괴 숏 — 지지 이탈 SX-A 단계 공급 + CONVICTION·PYRAMID ②(PB01 미러·PB05)"
+tier = "A"
+lifecycle = "DRAFT"
+families = ["PB01", "PB05"]
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+
+[lineage]
+disposition = "RECIPE"
+weapons = ["A6_breakdown_short_swing"]
+legacy_paths = ["00_auto_trade/src/auto_trade/strategies/trend_resume/A6_breakdown_short_swing/"]
+canon = ["STRATEGY §15 A6_breakdown_short_swing(SC-SX · SC-RF · PB01/PB05, 숏 미러)", "§5 SC-CORE 하위 변형 SX-A(PB02·PB05·A6·C1·C2)", "§5 PB05 옛 무기 부품"]
+
+[hypothesis]
+economic = "기존 방향의 방어 구조(마지막 HL/LH 구역)가 깨지고 반대 방향이 재시험에서 유지되면 새 추세가 형성될 수 있다(STRATEGY §5 PB05). 숏 미러: 하락 추세의 되돌림이 뒤집힌 저항에서 거부되면 하락이 재개될 수 있다(PB01 미러)."
+refuted_by = ["약화/로컬 회복/전환 정착이 같은 표본을 세 번 독립 기회로 셈(PB05 검증)", "카드만 대비 카드+레시피의 비용 후 개선 없음(§10 EVID-00)"]
+
+[scope]
+card_kinds = ["SC-SX"]
+variants = ["SX-A"]
+scenario_tfs = ["H1", "H4"]
+alignments = ["WITH", "NEUTRAL", "AGAINST"]
+optional_evidence = []
+
+[scope.capabilities]
+# D1·4H·1H·15m·5m·1m 봉 = OHLCV_1M 파생(ARCHITECTURE §3-10 봉 SSOT). BOOK은 SCOUT 페그용(결손이면 경계 고정가, SC-CORE 창·결손 표).
+required = ["OHLCV_1M"]
+optional = ["BOOK_TICKER"]
+effective_from = "미확인"
+
+[setup]
+level_phases = ["APPROACHING", "TESTING", "BROKEN_PROV"]
+required_sequence = [{ trigger = "LEVEL_APPROACH" }]
+note = "방어 HL(지지 구역) 하향 CLOSE_BREAK → 반대 수용 → 아래에서 리테스트 거부(§15 A6 근거). 옛 트리거 a6_*_retest_limit = SX-A 리테스트 띠."
+
+# SC-CORE SCOUT RB-R/SX-A: 15m 종가 ≥ hi + ε_trig ∧ departure_ok 뒤 리테스트 띠 resting (SX 미러)
+[[conditions]]
+id = "scout_close_break_15m"
+predicate = { trigger = "CLOSE_BREAK" }
+timeframe = "M15"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ trigger = "TOUCH" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEW_EPISODE"
+
+# SC-CORE CONFIRMATION RB/SX: TRIGGERED(ACCEPT = BEYOND 종가 2개 ∨ RETEST_HOLD/REJECT)
+[[conditions]]
+id = "confirm_accept"
+predicate = { level_event = "ACCEPT" }
+timeframe = "STF"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "NEW_EPISODE"
+
+# SC-CORE CONVICTION · MGMT-00 CONTINUATION_PROOF: sTF 새 HL(k_trail) 확정 > I (숏 = 새 LH < I)
+[[conditions]]
+id = "swing_k_trail"
+predicate = { trigger = "NEW_SWING_CONFIRMED" }
+timeframe = "STF"
+anchor = "BUILD_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+# 짝 발화(ACCEPT 전): sTF HELD = 거부형 짝 카드 발화 (T108)
+[[conditions]]
+id = "hard_held_against"
+predicate = { level_event = "LEVEL_HELD" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ trigger = "TOUCH" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 짝 발화(ACCEPT 전): 돌파의 BREAK_FAIL(종가가 mid 복귀)
+[[conditions]]
+id = "hard_break_fail_against"
+predicate = { level_event = "BREAK_FAIL" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 짝 발화: 반대 방향 ACCEPT_against (BEYOND 종가 #1 = RISK, #2 = 사망; 사이 DEAD·FAR_HALF 계수 동결)
+[[conditions]]
+id = "hard_accept_against"
+predicate = { level_event = "ACCEPT" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 짝 발화: 상향 이탈 확인 뒤 리테스트 유지 (숏 카드, RETEST_REJECT의 미러)
+[[conditions]]
+id = "hard_retest_hold"
+predicate = { trigger = "RETEST_HOLD" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# MGMT-00 EMERGENCY_FAIL: mark 1m high/low가 E_rt 관통 (MGMT-05)
+[[conditions]]
+id = "emergency_e_rt"
+predicate = { protection = "E_RT_BREACH" }
+timeframe = "M1"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "MARK"
+required_sequence = []
+confirmation = "INTRABAR_RANGE"
+available_at = "MARK_1M"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 앵커 RISK: 진입 구역 1봉 반대 BEYOND 종가 → 증가 취소·HOLD (MGMT-01 R9, MGMT-00 THESIS_DEGRADE)
+[[conditions]]
+id = "anchor_risk"
+predicate = { trigger = "CLOSE_BREAK" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+# BREAK_VOID(DEAD 포함 dwell 3) → 돌파형 미체결 취소, 보유분 HOLD_CHECKPOINT (PB02, T55)
+[[conditions]]
+id = "break_void"
+predicate = { level_event = "BREAK_VOID" }
+timeframe = "STF"
+anchor = "ENTRY_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "NEW_EPISODE"
+
+# PB01 PULLBACK_RESUME: 새 HL 확정 뒤 조정 내부 확정 LH를 sTF 종가 돌파 → PYRAMID ② 후보 (MGMT-03, T13)
+[[conditions]]
+id = "proof_pullback_resume"
+predicate = { trigger = "PULLBACK_RESUME" }
+timeframe = "STF"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ trigger = "NEW_SWING_CONFIRMED" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+[stages]
+# 가격·시간 상자·취소 조건은 SC-CORE 단계표를 따른다(레시피가 바꾸지 않음). any_of = 자격 사건 중 하나.
+skipped = []
+
+[[stages.feeds]]
+stage = "SCOUT"
+any_of = ["scout_close_break_15m"]
+
+[[stages.feeds]]
+stage = "CONFIRMATION"
+any_of = ["confirm_accept"]
+
+[[stages.feeds]]
+stage = "CONVICTION"
+any_of = ["swing_k_trail"]
+
+[pyramid]
+status = "DECLARED"
+events = ["PULLBACK_RESUME"]
+note = "PB05: 새 방향 첫 정착 이후 PB01 부품(CONVICTION·PYRAMID ②) 사용(숏 미러: 조정 내부 확정 HL 종가 하향 돌파)"
+
+[management]
+hard_invalidations = ["hard_held_against", "hard_break_fail_against", "hard_accept_against", "hard_retest_hold"]
+emergency_invalidations = ["emergency_e_rt"]
+soft_disqualifiers = ["anchor_risk"]
+add_blockers = ["anchor_risk", "break_void"]
+continuation_proofs = ["swing_k_trail", "proof_pullback_resume"]
+risk_vs_death = "1봉 반대 BEYOND 종가 = 앵커 RISK(증가 취소·HOLD, soft_disqualifiers·add_blockers) · 논지 사망 = 핀 기하의 짝 발화(hard_invalidations, 2봉 ACCEPT_against ∨ 리테스트) · RISK 뒤 BREAK_FAIL(종가가 mid 복귀)이면 RISK 해제·보유 유지 (SC-CORE 논지 = 짝 발화, MGMT-01 R5·R9, T50)"
+take_profit_events = ["TOUCH", "T1_NEAR_REJECT", "REJECT", "BREAK_FAIL"]
+
+[management.thesis]
+statement = "캠페인의 논지 = 첫 체결 에피소드의 핀 기하에서 짝 카드가 발화하지 않는 것(SC-CORE 논지 = 짝 발화). 돌파수용형: 돌파 구역 너머 수용이 유지됨."
+
+# SC-CORE CONVICTION build zone [hi, hi + 0.5·A_s] (숏 [lo − 0.5·A_s, lo]) — # unverified initial (공통 상한과 같은 값, 조이기만 가능)
+[[management.build_zones]]
+id = "bz_conviction"
+serves = "CONVICTION"
+base = "ENTRY_ZONE_BOUNDARY"
+width_a = "0.5"
+
+# MGMT-03 ② 조정 내부 LH + 0.10·A_pin, 상한 +0.15·A_pin — # unverified initial (공통 상한과 같은 값, 조이기만 가능)
+[[management.build_zones]]
+id = "bz_pyramid_pullback"
+serves = "PYRAMID_PULLBACK"
+base = "PULLBACK_SWING"
+width_a = "0.15"
+
+[reentry]
+rule = "SC_CORE_REENTRY_TABLE"
+note = "HARD_INVALIDATION·EMERGENCY 뒤 같은 에피소드 금지, 새 에피소드의 새 카드만. 같은 사건 역전 금지(N5, T52). 쿨다운 없음(SC-CORE 재진입 표)"
+
+[policy_delta]
+
+[verification]
+counterexamples = ["T52", "T70", "T33"]
+comparison = ["카드만 vs 카드+PB05 레시피", "약화·로컬 회복(PB03)·전환 정착(PB05)이 서로 다른 카드를 만드는지(PB05 검증)"]
+stop_conditions = ["미확인 — 기각·중단 문턱은 §10 EVID-00 절제·R07 사전 등록이 정한다(레시피가 새 수치를 만들지 않음)"]
+
+# trend_resume/A6_breakdown_short_swing/detectors.py:159 — # unverified initial
+[[legacy_parameters]]
+name = "a6_ema_touch_atr"
+value = "0.25"
+unit = "ATR_15m"
+source = "trend_resume/A6_breakdown_short_swing/detectors.py:159"
+status = "UNVERIFIED_INITIAL"
+
+# trend_resume/A6_breakdown_short_swing/detectors.py:163 — # unverified initial
+[[legacy_parameters]]
+name = "a6_min_bounce_atr"
+value = "1.0"
+unit = "ATR_15m"
+source = "trend_resume/A6_breakdown_short_swing/detectors.py:163"
+status = "UNVERIFIED_INITIAL"
+
+# trend_resume/A6_breakdown_short_swing/detectors.py:167 — # unverified initial
+[[legacy_parameters]]
+name = "a6_rsi_short_min"
+value = "30"
+unit = "RSI"
+source = "trend_resume/A6_breakdown_short_swing/detectors.py:167"
+status = "UNVERIFIED_INITIAL"
+
+# trend_resume/A6_breakdown_short_swing/detectors.py:169 — # unverified initial
+[[legacy_parameters]]
+name = "a6_atr_sl_mult"
+value = "1.50"
+unit = "ATR_15m"
+source = "trend_resume/A6_breakdown_short_swing/detectors.py:169"
+status = "UNVERIFIED_INITIAL"
+
+# trend_resume/A6_breakdown_short_swing/detectors.py:141 — # unverified initial
+[[legacy_parameters]]
+name = "a6_ema_fast_4h"
+value = "20"
+unit = "4h bars"
+source = "trend_resume/A6_breakdown_short_swing/detectors.py:141"
+status = "UNVERIFIED_INITIAL"
+
+# trend_resume/A6_breakdown_short_swing/detectors.py:142 — # unverified initial
+[[legacy_parameters]]
+name = "a6_ema_slow_4h"
+value = "50"
+unit = "4h bars"
+source = "trend_resume/A6_breakdown_short_swing/detectors.py:142"
+status = "UNVERIFIED_INITIAL"
+
+[[unconfirmed]]
+topic = "SC-RF 귀속"
+note = "§15 A6 행은 SC-SX · SC-RF를 쓰지만 §5 SC-CORE RF-R 레시피 목록(S 숏·PB04)과 §15 집계(SC-RF 3 = S·L1·PB04)는 A6를 넣지 않는다. RF는 포함하지 않음."
+
+[[unconfirmed]]
+topic = "detector 본문"
+note = "A6 detector 본문 대응은 §14-7 미확인 범위."

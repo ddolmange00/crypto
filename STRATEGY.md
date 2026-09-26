@@ -286,12 +286,12 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
    sub_index = 앵커 멤버의 불변 키 digest(앵커 멤버가 같으면 마감이 바뀌어도 같은 id = LSM 상태 키, 2026-09-26)
    grade · blocking = max(자기 멤버 판정, 부모 판정). 부모 판정은 그 카드 탐색 범위(map.lookback) 안의 부모 멤버와
    그 카드 4H 멤버 자신의 반응으로만 잰다 — 탐색 범위 밖 옛 멤버가 등급을 전파하지 않는다(2026-09-26, FX-0918-A 4H 고점 2곳)
-결과 폭: min_w ~ 2.0·A_s(코어 1.0 + 양쪽 안쪽 패드) + 6단계 흡수분(< min_w). 폭 > 2.0·A_s + min_w는 구성상 불가(2026-09-25 개정: 흡수 누락 정정)
+결과 폭: min_w ~ 2.0·A_s(코어 1.0 + 양쪽 안쪽 패드) + 6단계 흡수분(흡수 1회당 < min_w: 조각은 강한 쪽에 붙어 있고 폭 < min_w이며 강한 쪽은 흡수한 앵커까지만 확장). 흡수는 양쪽에서, 확장 뒤 같은 쪽에서 다시 일어날 수 있어 상수 상한은 없다. 구성상 상한 = 2.0·A_s + k·min_w(k = 그 뷰의 흡수 횟수 ≤ 멤버 수 − 1, 조각마다 멤버 ≥ 1)(2026-09-26 개정: 양쪽·반복 흡수 누락 정정, 실측 BTC 1H 2024-09-21 05:00 양쪽 1회씩 828.4 = 2.32·A_s · 2024-10-15 16:00 같은 쪽 2회)
 ```
 
 - 뷰는 IDLE·APPROACHING 동안 sTF 마감마다 다시 계산한다. TOUCH 순간 `{lo, hi, mid, ε, A_s}`를 에피소드에 동결하고 checkpoint에 저장한다(불변식 I3, T62).
 - D1·W1 구역도 1H 카드에서는 폭·ε·비상선 E를 1H 척도로 잰다(D-29 sTF 투영). 상위 TF의 의미는 등급·blocking·강도로만 전달한다. LSM 상태는 원래 sTF별로만 존재하므로 돌파 의미는 바뀌지 않는다. 대안(지도 원폭 + ε 불확실성 항)은 절제 ⑯이다.
-- 불변: 뷰 사이 겹침 0 · min_w ≤ 폭 ≤ 2·A_s + min_w · 멤버 `available_at ≤ T` · 피로도 필터는 TF = sTF MINOR만 제거. 소유 = `crypto-map::{producers, views, blocking}`(PLAN I23).
+- 불변: 뷰 사이 겹침 0 · min_w ≤ 폭 ≤ 2·A_s + k·min_w(k = 흡수 횟수 ≤ 멤버 수 − 1) · 멤버 `available_at ≤ T` · 피로도 필터는 TF = sTF MINOR만 제거. 소유 = `crypto-map::{producers, views, blocking}`(PLAN I23).
 
 **blocking 판정표**:
 
@@ -942,6 +942,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | BREAK_VOID | BROKEN_PROV dwell ≥ 3(DEAD 포함)(L13) → TESTING(count = 0). 돌파형 미체결 취소, 보유분 HOLD_CHECKPOINT(T55) | 사각지대 무한 체류 |
 | TEST_TIMEOUT | TESTING dwell ≥ 12(L09) → APPROACHING, 에피소드 종료. 카드 TTL은 유지(T56) | 장기 TESTING을 HELD로 간주 |
 | PULLBACK_RESUME | 추세 진행→역행 조정→논지 유지→조정 내부 확정 LH/HL을 종가로 돌파 | 상승 % 또는 1R 도달만으로 불타기 |
+| NEW_SWING_CONFIRMED | TRIGGERED 뒤 sTF 새 HL(롱)·LH(숏)가 k_trail(`mgmt.k_trail` = 2) 확정봉으로 확정되고 I 너머(롱 > I, 숏 < I). SC-CORE 「진입 단계 × 카드」 CONVICTION 자격 사건(PULLBACK_RESUME = PYRAMID ② 돌파와 별개) | 미확정 스윙, TRIGGERED 전 스윙, 직전 스윙보다 낮은 저점(롱)을 HL로 셈 |
 | INVALIDATE | 논지 사망 = 핀 기하에서 짝 카드 발화(SC-CORE 「논지 = 짝 발화」). 반대편 CLOSE_BREAK 1봉은 RISK | 점수가 조금 낮아졌다는 것과 혼합, 1봉 반대 돌파를 사망으로 셈 |
 | STALE/EXPIRE | 데이터·사건·주문·카드 각각의 시계가 만료. 카드 TTL = sTF 봉 마감 시각 기준(결손 봉 포함) | 카드 대기 만료를 보유 전량 청산으로 전환 |
 

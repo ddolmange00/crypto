@@ -15,9 +15,19 @@ use crypto_domain::time::Tf;
 use serde::{Deserialize, Serialize};
 
 use super::{LevelTrack, LsmContext, LsmError, StfClose, input_error};
-use super::{create_level_track, drift, lsm_on_1m};
+use super::{continuity, create_level_track, drift, lsm_on_1m};
 use crate::policy::LsmPolicy;
 use crate::views::ViewSet;
+
+/// Output of one sTF close: the events (view-id order) and the final states of the tracks this
+/// close expired — dropped from the book, replaced by an identity-drift re-bind, or expired
+/// silently — ordered by (view id, track id), so callers read the last facts of a track from the
+/// kernel instead of keeping their own copy.
+#[derive(Debug, Clone, Default)]
+pub struct LsmCloseStep {
+    pub events: Vec<LevelEvent>,
+    pub expired: Vec<LevelTrack>,
+}
 
 /// LSM tracks of one symbol and sTF (checkpointed).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,7 +150,8 @@ impl LsmBook {
     }
 
     /// One sTF close. FINALIZED: `views` = the view set built at this close (required); tracks of
-    /// absent views expire (L18 / L19), a view id re-pointed to a disjoint band re-binds
+    /// vanished views are first re-keyed to overlapping new view ids (track continuity, `lsm`
+    /// module doc), the rest expire (L18 / L19), a view id re-pointed to a disjoint band re-binds
     /// (identity-drift guard, `lsm` module doc), new view ids start IDLE. GAPPED: L20 only, `views` unused.
     pub fn apply_stf_close(
         &mut self,
@@ -148,7 +159,7 @@ impl LsmBook {
         views: Option<&ViewSet>,
         ctx: &LsmContext,
         policy: &LsmPolicy,
-    ) -> Result<Vec<LevelEvent>, LsmError> {
+    ) -> Result<LsmCloseStep, LsmError> {
         let close_time = match close {
             StfClose::Closed { bar, .. } => {
                 self.validate_bar(bar)?;
@@ -164,16 +175,22 @@ impl LsmBook {
         let applied = self.last_close.is_some_and(|last| close_time <= last);
         let gapped = matches!(close, StfClose::Gapped { .. });
         if applied || (gapped && self.last_gap == Some(close_time)) {
-            return Ok(Vec::new());
+            return Ok(LsmCloseStep::default());
         }
         let views = self.read_close_views(close, views, close_time)?;
-        let mut next = Vec::with_capacity(self.tracks.len());
-        let mut events = Vec::new();
-        for track in &self.tracks {
+        let mut current = self.tracks.clone();
+        if let Some(views) = views {
+            continuity::apply_track_continuity(&mut current, views);
+            current.sort_by_key(|track| track.state.view_id);
+        }
+        let mut next = Vec::with_capacity(current.len());
+        let mut step = LsmCloseStep::default();
+        for track in &current {
             let view = views.and_then(|set| set.read_view(track.state.view_id));
-            let (track, emitted) = drift::apply_track_close(track, view, close, ctx, policy)?;
-            next.push(track);
-            events.extend(emitted);
+            let out = drift::apply_track_close(track, view, close, ctx, policy)?;
+            next.push(out.track);
+            step.events.extend(out.events);
+            step.expired.extend(out.replaced);
         }
         if let (StfClose::Closed { bar, .. }, Some(views)) = (close, views) {
             let known: BTreeSet<ViewId> = next.iter().map(|track| track.state.view_id).collect();
@@ -183,12 +200,18 @@ impl LsmBook {
                 }
             }
             next.sort_by_key(|track| track.state.view_id);
-            next.retain(|track| track.state.phase != LsmPhase::Expired);
+            let (expired, kept): (Vec<LevelTrack>, Vec<LevelTrack>) = next
+                .into_iter()
+                .partition(|track| track.state.phase == LsmPhase::Expired);
+            step.expired.extend(expired);
+            step.expired
+                .sort_by_key(|track| (track.state.view_id, track.state.track_id));
+            next = kept;
             self.last_close = Some(close_time);
         } else {
             self.last_gap = Some(close_time);
         }
         self.tracks = next;
-        Ok(events)
+        Ok(step)
     }
 }

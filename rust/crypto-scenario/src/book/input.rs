@@ -1,0 +1,161 @@
+//! Step inputs and outputs of the scenario book (PLAN I26 C50-01 · C50-05; ARCHITECTURE §5-5
+//! step ⑦: scenario reads the previous step's `CampaignView`). Plain data; no IO.
+use std::collections::BTreeMap;
+
+use crypto_domain::campaign::CampaignView;
+use crypto_domain::ids::{CardId, Digest32, LevelTrackId, RecipeVersion, Revision, ViewId};
+use crypto_domain::level::{LevelEvent, LevelEventKey, LsmState};
+use crypto_domain::num::{Px, Rate, Ts};
+use crypto_domain::scenario::{CardKind, EntryStage, ScenarioCard, ScenarioRevision};
+use crypto_domain::symbol::Symbol;
+use crypto_domain::time::Tf;
+use crypto_domain::trend::TrendContext;
+use crypto_map::alignment::BtcZoneState;
+use crypto_map::targets::{ApproachOrigin, ConfirmedLeg};
+use crypto_map::views::ViewSet;
+
+use crate::arbitrate::{Absorber, ArbitrationVerdict, ConfirmEvidence};
+use crate::risk_geometry::GateReading;
+use crate::tags::{MacroWindow, NotReadyCause, SymbolCapabilities};
+
+/// One book step at a closed barrier (`decision_at`).
+#[derive(Debug, Clone, Copy)]
+pub struct StepInput<'a> {
+    pub decision_at: Ts,
+    /// Map revision in force (card `pin.map_revision`, REVISED cause).
+    pub map_revision: Revision,
+    /// `config_hash` of the pinned configuration (card `pin.config_hash`).
+    pub config_hash: Digest32,
+    pub symbols: &'a [SymbolStep<'a>],
+    /// Previous step's campaigns (T137: views only).
+    pub campaigns: &'a [CampaignView],
+    /// Stage fills since the last step (empty in map/scenario-only replay).
+    pub fills: &'a [FillFact],
+    /// BTC LSM states for the BTC context of alt cards (STATE-04, T69 · T74).
+    pub btc: &'a [BtcZoneState],
+    pub macro_windows: &'a [MacroWindow],
+    /// Pinned recipe versions allowed per card kind (recipe layer's catalog).
+    pub recipes: &'a BTreeMap<CardKind, Vec<RecipeVersion>>,
+}
+
+/// Cost inputs of one symbol (SC-CORE `slip`, `fund_rate`); the capability mask decides which
+/// of them the book may read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CostInputs {
+    pub spread_p95: Option<Px>,
+    pub atr_1m: Option<f64>,
+    pub atr_5m: Option<f64>,
+    /// Funding estimate per funding interval, positive = longs pay.
+    pub funding_per_interval: Option<Rate>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SymbolStep<'a> {
+    pub symbol: Symbol,
+    pub tick: Px,
+    pub capabilities: SymbolCapabilities,
+    pub costs: CostInputs,
+    pub stfs: &'a [StfStep<'a>],
+}
+
+/// One sTF of one symbol.
+#[derive(Debug, Clone, Copy)]
+pub struct StfStep<'a> {
+    /// View set in force (its `stf` is the step's sTF).
+    pub views: &'a ViewSet,
+    /// Trend context of this sTF (health, maturity, hazard, near_major, map_bias, flow).
+    pub trend: Option<TrendContext>,
+    /// LSM states of the tracks after this step's rows.
+    pub lsm_states: &'a [LsmState],
+    /// LevelEvents of this step (available at `decision_at`), in LSM emission order.
+    pub events: &'a [LevelEvent],
+    /// Last confirmed price the active levels are measured from.
+    pub last_px: Px,
+    /// Unconfirmed approach-origin candidates (SB / RF) per anchor view.
+    pub origins: &'a [ProvisionalOrigin],
+    /// Last confirmed sTF leg (BLUE_SKY).
+    pub leg: Option<ConfirmedLeg>,
+    /// `sweep_low / high_since_TOUCH` per touched track.
+    pub sweeps: &'a [TrackSweep],
+    /// The sTF bar of this step is GAPPED (T94: no new card).
+    pub gapped: bool,
+    /// The sTF bar of this step was applied late (tag LATE).
+    pub late: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvisionalOrigin {
+    pub anchor: ViewId,
+    pub origin: ApproachOrigin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackSweep {
+    pub track_id: LevelTrackId,
+    pub low: Px,
+    pub high: Px,
+}
+
+/// A stage of a card filled (campaign/shadow fact, input only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FillFact {
+    pub card_id: CardId,
+    pub stage: EntryStage,
+    pub at: Ts,
+}
+
+/// A revision and the card snapshot it produced (append-only ledger rows).
+#[derive(Debug, Clone)]
+pub struct RevisionRecord {
+    pub revision: ScenarioRevision,
+    pub card: ScenarioCard,
+}
+
+/// Why a candidate card was not created (funnel why-not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNot {
+    NotReady(NotReadyCause),
+    /// ① the view is not an active (nearest anchor-eligible) level (N1).
+    NotActive,
+    /// ② no T1 beyond the anchor.
+    NoTarget,
+    RoomFail,
+    CostFail,
+    /// ④ (N11), or a card input the canon requires is missing (slip, BLUE_SKY leg).
+    IncompleteProfile,
+    /// ⑥ an open card or live campaign holds the key; the candidate is its evidence (R 0, T72).
+    Duplicate {
+        into: Absorber,
+        evidence: Option<ConfirmEvidence>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FunnelRecord {
+    pub at: Ts,
+    pub symbol: Symbol,
+    pub stf: Tf,
+    pub track_id: LevelTrackId,
+    pub view_id: ViewId,
+    pub kind: CardKind,
+    pub cause: LevelEventKey,
+    pub reason: WhyNot,
+    /// Gate numbers where the gate ran (FX-0918-A card table columns).
+    pub gate: Option<GateReading>,
+}
+
+/// Effects the book hands to the campaign layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardSignal {
+    /// ARMED with a fill, not TRIGGERED, at TTL → EXIT `SCOUT_UNCONFIRMED` (T59).
+    ScoutUnconfirmed { card_id: CardId, decided_at: Ts },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StepOutput {
+    pub revisions: Vec<RevisionRecord>,
+    pub funnel: Vec<FunnelRecord>,
+    /// Arbitration of the cards created or TRIGGERED in this step, admission-key order per symbol.
+    pub verdicts: Vec<ArbitrationVerdict>,
+    pub signals: Vec<CardSignal>,
+}

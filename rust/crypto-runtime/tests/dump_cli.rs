@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use arrow::ipc::writer::StreamWriter;
+use crypto_domain::num::Px;
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_runtime::lake::{LakeIngestCommand, execute_lake_ingest_command};
+use crypto_runtime::replay::manifest::compute_config_hash;
 use crypto_store::lake::{
     BarRow, LakeRow, LakeStream, StagedFileReader, compute_staging_job_id, load_lake_schema,
 };
@@ -351,5 +353,84 @@ fn dumps_write_the_line_contracts_and_report_refused_windows_as_error_lines() ->
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8(output.stderr)?.contains("on the 1-minute grid"));
     assert!(!refused_out.exists());
+    Ok(())
+}
+
+/// A run manifest of BTC over `[from, to)` (both sTFs, the policy set's computed `config_hash`).
+fn write_manifest(path: &Path, from: &str, to: &str) -> Result<(), Box<dyn Error>> {
+    let config_hash = compute_config_hash(Px(1), 1500)?.to_hex();
+    let manifest = json!({
+        "schema": "crypto.v3.scenario_replay.manifest.v1", "run_id": "dump_cli", "stage": "scenario",
+        "venue": "binance_um",
+        "symbols": [{"symbol": "BTC", "windows": [{"from": from, "to": to}]}],
+        "stfs": ["H1", "H4"], "history_start_rule": "WARMUP_AFTER_LOCK", "policy_set": "v3_initial",
+        "tick": null, "trend_bars": 1500, "horizon": "CARD_TTL", "config_hash": config_hash,
+        "registered_at": "2026-09-26T00:00:00Z",
+    });
+    fs::write(path, serde_json::to_vec_pretty(&manifest)?)?;
+    Ok(())
+}
+
+#[test]
+fn replay_refuses_a_locked_window_and_repeats_a_burned_window_byte_for_byte() -> TestResult {
+    let temp = TempDir::new()?;
+    let root = temp.path().to_path_buf();
+    let lake = build_lake(&root)?;
+    let ledger = repo_file(&["config", "v3", "holdout_ledger.jsonl"]);
+    let (lake, ledger) = (text(&lake)?.to_string(), text(&ledger)?.to_string());
+    let replay = |manifest: &Path, out: &Path| -> io::Result<Output> {
+        let (manifest, out) = (manifest.to_string_lossy(), out.to_string_lossy());
+        run(&[
+            "replay",
+            "--stage",
+            "scenario",
+            "--run-manifest",
+            &manifest,
+            "--out",
+            &out,
+            "--lake-root",
+            &lake,
+            "--ledger",
+            &ledger,
+        ])
+    };
+    // A window meeting FINAL_LOCK HF1-KRAKEN [2018-01-01, 2020-01-01) is refused before any output
+    // (T27′ · T134).
+    let locked = root.join("locked.json");
+    write_manifest(&locked, "2019-12-31T22:00:00Z", "2020-01-01T03:00:00Z")?;
+    let locked_out = root.join("locked.jsonl");
+    let output = replay(&locked, &locked_out)?;
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8(output.stderr)?.contains("HF1-KRAKEN"));
+    assert!(!locked_out.exists());
+    // A BURNED window (B01) runs: the history starts at the lock's end, so no read is refused; the
+    // two 1H closes are NOT_READY map error lines (exit 1) and a second run writes the same bytes.
+    let burned = root.join("burned.json");
+    write_manifest(&burned, "2020-01-01T01:00:00Z", "2020-01-01T03:00:00Z")?;
+    let (first, second) = (root.join("first.jsonl"), root.join("second.jsonl"));
+    let output = replay(&burned, &first)?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(replay(&burned, &second)?.status.code(), Some(1));
+    assert_eq!(fs::read(&first)?, fs::read(&second)?);
+    let lines = read_lines(&first)?;
+    let errors: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["schema"] == json!("crypto.v3.scenario_replay.error.v1"))
+        .collect();
+    assert!(
+        errors.iter().all(|line| line["source"] == json!("MAP")),
+        "{errors:?}"
+    );
+    assert_eq!(errors.len(), 2);
+    let summary = lines.last().ok_or("no summary")?;
+    assert_eq!(
+        summary["schema"],
+        json!("crypto.v3.scenario_replay.summary.v1")
+    );
+    let window = &summary["windows"][0];
+    assert_eq!(
+        (&window["history_start_us"], &window["steps"]),
+        (&json!(JAN_01), &json!(2))
+    );
     Ok(())
 }

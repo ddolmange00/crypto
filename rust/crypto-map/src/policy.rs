@@ -282,13 +282,18 @@ pub struct TrendPolicy {
     /// does not depend on how much older history the caller passes). Arm A
     /// `market_data/indicators.py:526` `EMA_WARMUP_FACTOR` · `:588-597` `warmed_ema`.
     pub ema_warmup_factor: u32,
-    /// Least-squares slope window in bars (the ATR-normalised slope of STATE-01 ①): the Arm A
-    /// direction reads the MEDIUM trend-angle horizon (`market_view.py:388` `slope_atr_per_bar` =
-    /// `indicators.py:689` medium reading; horizons `market_data/horizons.py:172-180`
-    /// `TREND_ANGLE`): 1H 10 days = 240 · 4H 3 weeks = 126 · D1 135 days = 135 · 15m 3 days = 288 ·
-    /// 5m 2 days = 576. Arm A has no W1 row: W1 = 30, the Arm A regression floor
-    /// (`market_data/regression.py:55` `MIN_REGRESSION_BARS`, horizons `min_bars=30`) — no source
-    /// for a W1 horizon was found. MO1: no value (MO1 is background only, STATE-01).
+    /// Least-squares slope window in bars (the ATR-normalised slope of STATE-01 ①) = the Arm A
+    /// SHORT trend-angle horizon (`market_data/horizons.py:172-180` `TREND_ANGLE`, the R3 §2
+    /// range medians): 1H 3 days = 72 · 4H 6 days = 36 · D1 45 days = 45 · 15m 16 h = 64 ·
+    /// 5m 8 h = 96. Lead decision 2026-09-26 (measured, not tuned on returns): the direction test
+    /// pairs the EMA20/50 order with the slope sign, so the slope must turn *before* the EMA cross
+    /// to mark a turn. Share of bars where the sign contradicts the EMA order and toggles of that
+    /// state, BTC·ETH·SOL D1 2021-08~2026-09 / BTC H4·H1 2025-01~2026-09: 3 bars 47~49% (≈ 600
+    /// toggles, noise — the v3.1 §I-1a "3일 기울기" example) · 20 bars 29~32% · SHORT 12~18%
+    /// (D1 ≈ 65 toggles; H4 18.4%, H1 14.8%) · MEDIUM 24~29% (H1 240: 38.9%; lags the EMA cross by
+    /// months, the Arm A `market_view.py:388` reading used at 40%). W1 = 30, the Arm A regression
+    /// floor (`market_data/regression.py:55`, horizons `min_bars=30`) — no W1 horizon exists.
+    /// MO1: no value (background only, STATE-01).
     pub slope_bars: BarsPerTf,
     /// Efficiency-ratio window n = 10 bars (STATE-01 ③ `ER = |x_t − x_(t−n)| / Σ|Δx|`; n = 10 is
     /// Kaufman's ER period of the adaptive moving average, P. J. Kaufman, *Smarter Trading*, 1995,
@@ -332,11 +337,11 @@ impl TrendPolicy {
             slope_bars: BarsPerTf {
                 mo1: None,
                 w1: Some(30),
-                d1: Some(135),
-                h4: Some(126),
-                h1: Some(240),
-                m15: Some(288),
-                m5: Some(576),
+                d1: Some(45),
+                h4: Some(36),
+                h1: Some(72),
+                m15: Some(64),
+                m5: Some(96),
             },
             er_bars: 10,
             // 0.236 = 23_600_000 e8.

@@ -11,6 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::canonical::{encode_canonical, encode_hex, tagged_hash};
 use crate::error::ContractError;
+use crate::num::Ts;
+use crate::time::Tf;
 
 /// SHA-256 value; serialized as 64 lowercase hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,8 +104,15 @@ u64_id!(
     BreakId
 );
 u64_id!(
-    /// Touch issued at L02 TOUCH; the card consume key after a TTL (OBS-05, T60).
+    /// Touch identity. LSM touch (OBS-05 L02 `touch_id`, the card consume key after a TTL, T60):
+    /// [`compute_lsm_touch_id`], set by every TOUCH row. Map touch records of the
+    /// first-layer zone use their own tag (`crypto_map` producers).
     TouchId
+);
+u64_id!(
+    /// LSM track identity (lead decision 2026-09-26): one level state machine life, stable while
+    /// the book re-keys it to a successor view id ([`compute_level_track_id`]).
+    LevelTrackId
 );
 u64_id!(
     /// Scenario card identity (STRATEGY §5 SC-CORE).
@@ -160,3 +169,72 @@ pub struct RecipeVersion {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ArtifactId(pub String);
+
+const LEVEL_TRACK_ID_TAG: &str = "crypto.v3.lsm.LevelTrackId.v1";
+const LSM_TOUCH_ID_TAG: &str = "crypto.v3.lsm.TouchId.v1";
+
+/// A `u64` id as 16 lowercase hex digits: canonical JSON holds integers within i64 only (§5-6).
+fn encode_id_hex(id: u64) -> String {
+    format!("{id:016x}")
+}
+
+fn compute_u64_digest<T: Serialize>(tag: &str, key: &T) -> Result<u64, ContractError> {
+    let digest = canonical_digest(tag, key)?;
+    let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = digest.0;
+    Ok(u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
+}
+
+/// `LevelTrackId` = first 8 bytes (big-endian) of `canonical_digest("crypto.v3.lsm.LevelTrackId.v1",
+/// {view_id at creation, stf, created_at close})`; `u64` ids as 16 hex digits (lead decision
+/// 2026-09-26).
+pub fn compute_level_track_id(
+    view_id: ViewId,
+    stf: Tf,
+    created_at: Ts,
+) -> Result<LevelTrackId, ContractError> {
+    #[derive(Serialize)]
+    struct ViewKey {
+        level_id: String,
+        sub_index: u32,
+    }
+    #[derive(Serialize)]
+    struct TrackKey {
+        view_id: ViewKey,
+        stf: Tf,
+        created_at: Ts,
+    }
+    let view_id = ViewKey {
+        level_id: encode_id_hex(view_id.level_id.0),
+        sub_index: view_id.sub_index,
+    };
+    let key = TrackKey {
+        view_id,
+        stf,
+        created_at,
+    };
+    compute_u64_digest(LEVEL_TRACK_ID_TAG, &key).map(LevelTrackId)
+}
+
+/// LSM `TouchId` = first 8 bytes of `canonical_digest("crypto.v3.lsm.TouchId.v1", {track_id, stf,
+/// episode_id, touching bar close time})` (OBS-05 L02 `touch_id`, T60; lead decision 2026-09-26).
+pub fn compute_lsm_touch_id(
+    track_id: LevelTrackId,
+    stf: Tf,
+    episode_id: EpisodeId,
+    touched_at: Ts,
+) -> Result<TouchId, ContractError> {
+    #[derive(Serialize)]
+    struct TouchKey {
+        track_id: String,
+        stf: Tf,
+        episode_id: String,
+        touched_at: Ts,
+    }
+    let key = TouchKey {
+        track_id: encode_id_hex(track_id.0),
+        stf,
+        episode_id: encode_id_hex(episode_id.0),
+        touched_at,
+    };
+    compute_u64_digest(LSM_TOUCH_ID_TAG, &key).map(TouchId)
+}

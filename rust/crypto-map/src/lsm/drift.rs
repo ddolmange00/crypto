@@ -4,15 +4,33 @@
 //! approach side or role recorded on the old band never carries over. Frozen episodes are never
 //! re-pointed (I3): the test runs when the track is (again) IDLE / APPROACHING.
 use crypto_domain::bar::Bar;
-use crypto_domain::level::{LsmPhase, LsmRow};
+use crypto_domain::level::{LevelEvent, LsmPhase};
 
-use super::{BoundBand, LevelTrack, LsmContext, LsmError, LsmOutput, Qualifiers, StfClose, Work};
+use super::{BoundBand, LevelTrack, LsmContext, LsmError, LsmOutput, StfClose, Work};
 use super::{create_level_track, lsm_on_stf_close, validate_step};
 use crate::policy::LsmPolicy;
 use crate::views::ViewEntry;
 
 fn is_live(phase: LsmPhase) -> bool {
     matches!(phase, LsmPhase::Idle | LsmPhase::Approaching)
+}
+
+/// One track at one sTF close: the track after it, its events, and the final state of the track
+/// it replaced (EXPIRED) when the drift guard re-bound the view to a fresh track.
+pub(super) struct TrackClose {
+    pub(super) track: LevelTrack,
+    pub(super) events: Vec<LevelEvent>,
+    pub(super) replaced: Option<LevelTrack>,
+}
+
+impl TrackClose {
+    fn kept((track, events): LsmOutput) -> TrackClose {
+        TrackClose {
+            track,
+            events,
+            replaced: None,
+        }
+    }
 }
 
 /// One track at one sTF close with the drift guard around [`lsm_on_stf_close`].
@@ -22,9 +40,9 @@ pub(super) fn apply_track_close(
     close: StfClose<'_>,
     ctx: &LsmContext,
     policy: &LsmPolicy,
-) -> Result<LsmOutput, LsmError> {
+) -> Result<TrackClose, LsmError> {
     let (StfClose::Closed { bar, .. }, Some(view)) = (close, view) else {
-        return lsm_on_stf_close(track, view, close, ctx, policy);
+        return lsm_on_stf_close(track, view, close, ctx, policy).map(TrackClose::kept);
     };
     let close_time = bar.close_time()?;
     if track
@@ -32,37 +50,58 @@ pub(super) fn apply_track_close(
         .last_stf_close
         .is_some_and(|t| close_time <= t)
     {
-        return lsm_on_stf_close(track, Some(view), close, ctx, policy);
+        return lsm_on_stf_close(track, Some(view), close, ctx, policy).map(TrackClose::kept);
     }
     let band = BoundBand::read_view(view);
     let bound = track.progress.bound;
     if is_live(track.state.phase) && bound.is_some_and(|b| b.is_disjoint(&band)) {
-        return apply_identity_drift(track, view, bar, ctx, policy);
+        return transition_to_rebound_track(track, Vec::new(), view, bar, (ctx, policy));
     }
     let frozen = track.state.geom.filter(|_| !is_live(track.state.phase));
-    let (mut next, mut events) = lsm_on_stf_close(track, Some(view), close, ctx, policy)?;
+    let (mut next, events) = lsm_on_stf_close(track, Some(view), close, ctx, policy)?;
     if next.state.phase == LsmPhase::Expired && track.state.phase != LsmPhase::Expired {
         // Expired on a vanished / disjoint zone while its id is in this revision: re-bind now.
-        return Ok((create_rebound_track(&next, view, bar)?, events));
+        let fresh = create_rebound_track(&next, view, bar)?;
+        return Ok(TrackClose {
+            track: fresh,
+            events,
+            replaced: Some(next),
+        });
     }
     if !is_live(next.state.phase) {
-        return Ok((next, events));
+        return Ok(TrackClose::kept((next, events)));
     }
     let frozen_band = frozen.map(|geom| BoundBand {
         lo: geom.lo,
         hi: geom.hi,
     });
     if frozen_band.is_some_and(|f| f.is_disjoint(&band)) {
-        let (fresh, expired) = apply_identity_drift(&next, view, bar, ctx, policy)?;
-        events.extend(expired);
-        return Ok((fresh, events));
+        return transition_to_rebound_track(&next, events, view, bar, (ctx, policy));
     }
     next.progress.bound = Some(band);
-    Ok((next, events))
+    Ok(TrackClose::kept((next, events)))
 }
 
-/// LEVEL_EXPIRE (row L18) for `track`, then a fresh IDLE track of `view` bound to its band;
-/// `episode_id` and `break_id` continue, `role_history` does not.
+/// Expires `track` (after `events` of this close) and re-binds `view` to a fresh track.
+fn transition_to_rebound_track(
+    track: &LevelTrack,
+    mut events: Vec<LevelEvent>,
+    view: &ViewEntry,
+    bar: &Bar,
+    (ctx, policy): (&LsmContext, &LsmPolicy),
+) -> Result<TrackClose, LsmError> {
+    let (expired, fresh, emitted) = expire_for_rebind(track, view, bar, ctx, policy)?;
+    events.extend(emitted);
+    Ok(TrackClose {
+        track: fresh,
+        events,
+        replaced: Some(expired),
+    })
+}
+
+/// LEVEL_EXPIRE (row L18; silent when `track` never emitted) for `track`, then a fresh IDLE track
+/// of `view` bound to its band (new `track_id`); `episode_id` and `break_id` continue,
+/// `role_history` does not.
 pub fn apply_identity_drift(
     track: &LevelTrack,
     view: &ViewEntry,
@@ -70,6 +109,18 @@ pub fn apply_identity_drift(
     ctx: &LsmContext,
     policy: &LsmPolicy,
 ) -> Result<LsmOutput, LsmError> {
+    let (_, fresh, events) = expire_for_rebind(track, view, bar, ctx, policy)?;
+    Ok((fresh, events))
+}
+
+/// The expired final state of `track`, the fresh track of `view`, and the expiry events.
+fn expire_for_rebind(
+    track: &LevelTrack,
+    view: &ViewEntry,
+    bar: &Bar,
+    ctx: &LsmContext,
+    policy: &LsmPolicy,
+) -> Result<(LevelTrack, LevelTrack, Vec<LevelEvent>), LsmError> {
     validate_step(track, ctx, policy)?;
     let mut work = Work {
         track: track.clone(),
@@ -78,13 +129,15 @@ pub fn apply_identity_drift(
         available_at: ctx.available_at,
         tick: ctx.tick,
         policy,
+        resolved_touch: None,
     };
-    work.record(LsmRow::L18, Qualifiers::default())?;
-    Ok((create_rebound_track(track, view, bar)?, work.events))
+    work.expire()?;
+    let fresh = create_rebound_track(track, view, bar)?;
+    Ok((work.track, fresh, work.events))
 }
 
-/// Fresh IDLE track of `view` after `previous`: `episode_id` and `break_id` continue (unique
-/// keys), `role_history` does not.
+/// Fresh IDLE track of `view` after `previous` (its own `track_id`): `episode_id` and `break_id`
+/// continue, `role_history` does not.
 fn create_rebound_track(
     previous: &LevelTrack,
     view: &ViewEntry,

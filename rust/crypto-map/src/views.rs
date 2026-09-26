@@ -24,11 +24,18 @@
 //!   first-layer zone keeps the id; a second view of the parent on the same slot falls back to the
 //!   member digest. Two views of one parent with one sub_index are an error; `mid` floors.
 //!
-//! Invariants (no overlap, `min_w ≤ width ≤ core_cap + 2·member_w + min_w` = 2·A_s + min_w
-//! initially, members visible at `T`) are checked on every build; a violation is an error, never a
-//! clipped view. The `+ min_w` term is the step-6 absorption allowance: an absorbed fragment is
-//! narrower than `min_w`, so the absorbing view grows by less than `min_w` (lead decision
-//! 2026-09-25, STRATEGY OBS-04 "결과 폭" amended; keeping the absorbed obstacle is conservative).
+//! Invariants (no overlap, `min_w ≤ width ≤ core_cap + 2·member_w + k·min_w`, members visible at
+//! `T`) are checked on every build; a violation is an error, never a clipped view. Width bound
+//! (2026-09-26, STRATEGY OBS-04 "결과 폭" · "불변" amended; the 2026-09-25 `+ min_w` allowance
+//! counted one absorption): a step-4 part spans ≤ `core_cap` and step 5 pads each side by at most
+//! `member_w`, so a draft — and every piece cut from it — is ≤ `core_cap + 2·member_w`. Step 6
+//! widens a view only by absorbing a fragment: the fragment is adjacent to its holder and narrower
+//! than `min_w`, and the holder grows only to the absorbed anchors inside it, so each absorption
+//! adds < `min_w`. A holder can absorb on both sides and, after growing, again on the same side
+//! (BTC 1H 2024-09-21 05:00: one each side, 828.4 = 2.32·A_s; 2024-10-15 16:00: two below), so no
+//! constant bound exists: the build checks `core_cap + 2·member_w + k·min_w` with `k` = the view's
+//! absorptions, and [`ViewSet::validate_invariants`] (which sees only the set) uses
+//! `k ≤ members − 1` (every absorbed fragment carries at least one member).
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,6 +64,13 @@ pub enum ViewError {
     Policy { rule: &'static str },
     #[error("view invariant: {rule}")]
     Invariant { rule: &'static str },
+    #[error("view invariant: width of [{lo:?}, {hi:?}] outside [{min_width:?}, {max_width:?}]")]
+    Width {
+        lo: Px,
+        hi: Px,
+        min_width: Px,
+        max_width: Px,
+    },
     #[error(transparent)]
     Blocking(#[from] BlockingError),
     #[error(transparent)]
@@ -78,8 +92,34 @@ pub struct ViewScales {
     pub core_cap: Px,
     /// `map.min_width · A_s`, ceil.
     pub min_width: Px,
-    /// `core_cap + 2·member_w`: the width bound by construction (2·A_s at the initial values).
+    /// `core_cap + 2·member_w`: the width bound of a view without step-6 absorption (2·A_s at the
+    /// initial values); each absorption adds < `min_width` ([`ViewScales::compute_width_bound`]).
     pub max_width: Px,
+}
+
+impl ViewScales {
+    /// Width bound of a view with `absorptions` step-6 absorptions (module doc).
+    pub fn compute_width_bound(&self, absorptions: usize) -> Result<Px, ViewError> {
+        let count = i64::try_from(absorptions).map_err(|_| NumError::Overflow { op: "width" })?;
+        let allowance = self.min_width.0.checked_mul(count);
+        let allowance = allowance.ok_or(NumError::Overflow { op: "width" })?;
+        Ok(self.max_width.checked_add(Px(allowance))?)
+    }
+
+    fn validate_width(&self, lo: Px, hi: Px, absorptions: usize) -> Result<(), ViewError> {
+        let max_width = self.compute_width_bound(absorptions)?;
+        let width = hi.0 - lo.0;
+        if width < self.min_width.0 || width > max_width.0 {
+            let min_width = self.min_width;
+            return Err(ViewError::Width {
+                lo,
+                hi,
+                min_width,
+                max_width,
+            });
+        }
+        Ok(())
+    }
 }
 
 pub(crate) type MemberKey = (Px, Tf, Ts, Ts, MemberSource, AnchorKind, LevelId);
@@ -147,8 +187,8 @@ impl ViewSet {
             .find(|entry| entry.view.view_id == view_id)
     }
 
-    /// OBS-04 "불변": no overlap, `min_w ≤ width ≤ max_width`, members visible at `T`, TF ≥ sTF
-    /// and anchored inside their view.
+    /// OBS-04 "불변": no overlap, `min_w ≤ width ≤ max_width + (members − 1)·min_w` (module doc),
+    /// members visible at `T`, TF ≥ sTF and anchored inside their view.
     pub fn validate_invariants(&self) -> Result<(), ViewError> {
         let fail = |rule| Err(ViewError::Invariant { rule });
         if self
@@ -160,10 +200,8 @@ impl ViewSet {
         }
         for entry in &self.views {
             let (lo, hi) = (entry.view.lo, entry.view.hi);
-            let width = hi.0 - lo.0;
-            if width < self.scales.min_width.0 || width > self.scales.max_width.0 {
-                return fail("min_w <= width <= core_cap + 2·member_w (2·A_s)");
-            }
+            let absorptions = entry.members.len().saturating_sub(1);
+            self.scales.validate_width(lo, hi, absorptions)?;
             let misplaced = entry.members.iter().any(|member| {
                 !member.is_visible_at(self.decision_at)
                     || member.tf < self.stf
@@ -209,6 +247,8 @@ struct Draft {
     hi: Px,
     members: Vec<MapMember>,
     rank: (Tf, usize, Ts, Reverse<Px>),
+    /// Step-6 fragments absorbed into this band (width bound, module doc).
+    absorbed: usize,
 }
 
 /// `(lo, hi, cutter below, cutter above)`: part of a band left after removing the stronger bands,
@@ -240,6 +280,9 @@ pub fn build_zone_views(input: &ViewInput<'_>, policy: &MapPolicy) -> Result<Vie
     };
     let (members, excluded) = select_view_members(&scope, policy)?;
     let drafts = apply_overlap_cuts(build_drafts(members, &scales)?, scales.min_width)?;
+    for draft in &drafts {
+        scales.validate_width(draft.lo, draft.hi, draft.absorbed)?;
+    }
     let set = ViewSet {
         symbol: input.symbol,
         stf: input.stf,
@@ -272,10 +315,7 @@ pub fn compute_view_scales(a_s: f64, policy: &MapPolicy) -> Result<ViewScales, V
         link: Px::from_stat(scaled(p.link), Rounding::Floor)?,
         core_cap,
         min_width: Px::from_stat(scaled(p.min_width), Rounding::Ceil)?,
-        max_width: core_cap
-            .checked_add(member_w)?
-            .checked_add(member_w)?
-            .checked_add(Px::from_stat(scaled(p.min_width), Rounding::Ceil)?)?,
+        max_width: core_cap.checked_add(member_w)?.checked_add(member_w)?,
     })
 }
 
@@ -319,6 +359,7 @@ fn build_drafts(members: Vec<MapMember>, scales: &ViewScales) -> Result<Vec<Draf
             hi,
             members: part,
             rank,
+            absorbed: 0,
         });
     }
     Ok(drafts)
@@ -379,6 +420,7 @@ fn apply_overlap_cuts(mut drafts: Vec<Draft>, min_width: Px) -> Result<Vec<Draft
                     hi,
                     members,
                     rank,
+                    absorbed: 0,
                 });
             } else {
                 apply_absorption(&mut accepted, piece, members)?;
@@ -434,6 +476,7 @@ fn apply_absorption(
         }
     }
     view.members.extend(members);
+    view.absorbed = view.absorbed.saturating_add(1);
     Ok(())
 }
 

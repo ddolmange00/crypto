@@ -1,0 +1,155 @@
+# Synthetic Tier A package for PLAN I27 C50-10 ("Tier A 패키지를 추가해도 코어 수정 0").
+# Test fixture only: not under strategies/packages/, never deployed. It exercises paths the nine
+# D-19 packages do not: a NEW package without legacy weapon, a skipped stage (CONVICTION) and a
+# tighten-only policy delta (pyramid_allowed = false, max_pyramid_adds = 0).
+schema = "crypto.v3.strategy_package.v1"
+id = "ZZ_SYNTH_SPRING"
+version = "0.1.0"
+title = "합성 스프링 레시피 — SB-S 단계 공급만(C50-10 fixture)"
+tier = "A"
+lifecycle = "DRAFT"
+families = ["PB03"]
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+legacy_parameters = []
+unconfirmed = []
+
+[lineage]
+disposition = "NEW"
+weapons = []
+legacy_paths = []
+canon = ["STRATEGY §5 PB03 (SB-S 스프링)", "PLAN I27 C50-10"]
+
+[hypothesis]
+economic = "지지 하향 이탈이 유지되지 못하고 mid 위로 복귀하면 반등이 이어질 수 있다(PB03 가설의 합성 사례)."
+refuted_by = ["합성 fixture: 경제성 주장 없음"]
+
+[scope]
+card_kinds = ["SC-SB"]
+variants = ["SB-S"]
+scenario_tfs = ["H1"]
+alignments = ["NEUTRAL"]
+optional_evidence = []
+
+[scope.capabilities]
+required = ["OHLCV_1M"]
+optional = []
+effective_from = "2024-01-01"
+
+[setup]
+level_phases = ["BROKEN_PROV"]
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+note = "지지 구역 하향 CLOSE_BREAK 뒤 BROKEN_PROV."
+
+[[conditions]]
+id = "scout_reclaim"
+predicate = { trigger = "RECLAIM" }
+timeframe = "M5"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEW_EPISODE"
+
+[[conditions]]
+id = "confirm_spring"
+predicate = { level_event = "BREAK_FAIL" }
+timeframe = "STF"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "NEW_EPISODE"
+
+[[conditions]]
+id = "death_accept"
+predicate = { level_event = "ACCEPT" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+[[conditions]]
+id = "death_retest_reject"
+predicate = { trigger = "RETEST_REJECT" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "CAMPAIGN_CLOSE"
+
+[[conditions]]
+id = "e_rt"
+predicate = { protection = "E_RT_BREACH" }
+timeframe = "M1"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "MARK"
+required_sequence = []
+confirmation = "INTRABAR_RANGE"
+available_at = "MARK_1M"
+reset_condition = "CAMPAIGN_CLOSE"
+
+[[conditions]]
+id = "risk"
+predicate = { trigger = "CLOSE_BREAK" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+[stages]
+skipped = ["CONVICTION"]
+
+[[stages.feeds]]
+stage = "SCOUT"
+any_of = ["scout_reclaim"]
+
+[[stages.feeds]]
+stage = "CONFIRMATION"
+any_of = ["confirm_spring"]
+
+[pyramid]
+status = "DECLARED"
+events = []
+note = "합성: 불타기 금지(policy_delta로 조임)"
+
+[management]
+hard_invalidations = ["death_accept", "death_retest_reject"]
+emergency_invalidations = ["e_rt"]
+soft_disqualifiers = ["risk"]
+add_blockers = ["risk"]
+continuation_proofs = []
+build_zones = []
+risk_vs_death = "1봉 반대 BEYOND = RISK(HOLD), 2봉 ACCEPT_against ∨ RETEST_REJECT = 사망"
+take_profit_events = ["TOUCH", "REJECT"]
+
+[management.thesis]
+statement = "핀 기하에서 짝 SX가 발화하지 않는 동안 유지"
+
+[reentry]
+rule = "SC_CORE_REENTRY_TABLE"
+note = "SC-CORE 재진입 표"
+
+[policy_delta]
+pyramid_allowed = false
+max_pyramid_adds = 0
+
+[verification]
+counterexamples = ["T50"]
+comparison = ["카드만 vs 카드+합성 레시피"]
+stop_conditions = ["합성 fixture"]

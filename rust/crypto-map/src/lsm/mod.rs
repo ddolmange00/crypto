@@ -52,14 +52,14 @@
 //! - New view: IDLE, `a` from `relative_position`; INSIDE → sTF close ≤ mid → BELOW, else ABOVE
 //!   (the NEAR_HALF split of the band). The book drops EXPIRED tracks after the close that expired
 //!   them (bounded state; LEVEL_EXPIRE is the durable record); an id seen again later starts a fresh
-//!   IDLE track (keys stay unique through `bar_close_time`).
+//!   IDLE track with a new `track_id` (keys cannot collide, see "Track identity").
 //! - Identity-drift guard (lead decision 2026-09-26, `drift`): a view id of a rolling member slot
 //!   (VP HVN, period level) keeps its id while its band moves. Each track is bound to a band (the
 //!   view band at creation, re-bound each close while the new band intersects it). At a FINALIZED
 //!   close an IDLE / APPROACHING track whose view band is disjoint from its bound band names a
 //!   different level: LEVEL_EXPIRE (row L18) for the old track, then a fresh IDLE track for the new
-//!   band (`a` from `relative_position`, INSIDE rule above; `role_history` not carried; `episode_id`
-//!   and `break_id` continue so keys stay unique); no close row runs on the fresh track at that
+//!   band (`a` from `relative_position`, INSIDE rule above; `role_history` not carried; new
+//!   `track_id`; `episode_id` and `break_id` continue); no close row runs on the fresh track at that
 //!   close. TESTING / HELD / BROKEN_PROV keep their frozen geometry (I3); when one returns to IDLE /
 //!   APPROACHING at a close, its frozen band is tested against the view band the same way, after
 //!   the result events of that close.
@@ -70,28 +70,52 @@
 //!   then expires at a close where the view exists, the book re-binds a fresh IDLE track to it in
 //!   the same close (no second LEVEL_EXPIRE). L02 · L03 freeze only from IDLE / APPROACHING, which
 //!   hold no frozen band.
+//! - Track identity (lead decisions 2026-09-26): every track has a `LevelTrackId` (digest of its
+//!   view id, sTF and creation close; domain `compute_level_track_id`) that events carry and the
+//!   idempotency key uses instead of the view id (`LevelEventKey`), so a view id that reappears
+//!   with a fresh track cannot collide with the old track's keys. `touch_id` (OBS-05 L02, T60) =
+//!   domain `compute_lsm_touch_id` over {track, sTF, episode, touching bar close}, set by every
+//!   TOUCH row (L02 · L03 · L15 · L16), kept through the episodes that follow (L13 · L14), cleared
+//!   back in IDLE / APPROACHING (and at EXPIRED). Events carry the track's touch after their row;
+//!   a row that ends the touch chain (ACCEPT · ROLE_FLIP · TEST_TIMEOUT · LEVEL_LEAVE from HELD ·
+//!   LEVEL_EXPIRE after an episode) carries the touch it resolves, so a card joins its result by
+//!   `touch_id`; events without touch lineage (L01, L04, L18 of a live track, L21) carry none
+//!   (lead decision 2026-09-26). BREAK_VOID and BREAK_FAIL keep the touch.
+//! - Track continuity (`continuity`): at a FINALIZED close, before the close rows, a track whose
+//!   view id vanished is re-keyed to a newly appeared view id (present, no track) whose band
+//!   overlaps its band (frozen band in an episode, else the bound band). Greedy in view-id order,
+//!   largest overlap first (tie → smaller view id), each new view claimed once. The re-keyed track
+//!   keeps `track_id`, counters, `role_history` and frozen geometry, re-binds its bound band and
+//!   clears `pending_expire`, with no event. Unmatched vanished tracks follow L18 / L19; the drift
+//!   guards still apply.
+//! - Silent expiry: a track that has emitted no `LevelEvent` since its creation expires without
+//!   LEVEL_EXPIRE (nothing downstream can reference it; the durable stream carries no map
+//!   bookkeeping).
 //! - Not here: `lsm_pinned_step` (campaign thesis), approach character ORDERLY / PANIC (recorded
 //!   only until R05, inputs missing in the H1 tier).
 mod book;
 mod close;
+mod continuity;
 mod drift;
 pub mod geometry;
 mod intrabar;
+mod work;
 
 use crypto_domain::bar::{Bar, BarRef};
 use crypto_domain::error::ContractError;
-use crypto_domain::ids::{BreakId, EpisodeId};
-use crypto_domain::level::{ApproachSide, EpisodeGeom, HeldShape, LevelEvent, LevelEventFields};
-use crypto_domain::level::{LevelEventKind, LsmPhase, LsmRow, LsmState, RelativePosition};
+use crypto_domain::ids::{EpisodeId, compute_level_track_id};
+use crypto_domain::level::RelativePosition;
+use crypto_domain::level::{ApproachSide, LevelEvent, LsmPhase, LsmRow, LsmState};
 use crypto_domain::num::{NumError, Px, Ts};
 use crypto_domain::time::Tf;
 use serde::{Deserialize, Serialize};
 
 use crate::policy::LsmPolicy;
 use crate::views::ViewEntry;
-pub use book::LsmBook;
+pub use book::{LsmBook, LsmCloseStep};
 pub use drift::apply_identity_drift;
 use geometry::PriceRange;
+use work::{Qualifiers, Work};
 
 /// The break bar is ACCEPT count #1 (OBS-05 전이표 "`lsm.accept_bars` 2(돌파 봉 = #1)").
 const BREAK_BAR_COUNT: u32 = 1;
@@ -179,6 +203,8 @@ pub struct LsmProgress {
     pub departure: BarRun,
     /// Band the view id is bound to (identity-drift guard); `None` = bind at the next close.
     pub bound: Option<BoundBand>,
+    /// The track has emitted a `LevelEvent` since its creation (silent expiry, module doc).
+    pub emitted: bool,
 }
 
 /// LSM state of one `(view_id, sTF)` and its tracking.
@@ -221,140 +247,6 @@ pub enum StfClose<'a> {
 
 /// Track and events after one step.
 pub type LsmOutput = (LevelTrack, Vec<LevelEvent>);
-
-/// Event qualifiers of one row (applied to the kinds they belong to).
-#[derive(Debug, Clone, Copy, Default)]
-struct Qualifiers {
-    held_shape: Option<HeldShape>,
-    gapped: bool,
-    retest_hold: bool,
-    retest: bool,
-}
-
-/// Working copy of one step.
-struct Work<'p> {
-    track: LevelTrack,
-    events: Vec<LevelEvent>,
-    bar_ref: BarRef,
-    available_at: Ts,
-    tick: Px,
-    policy: &'p LsmPolicy,
-}
-
-impl Work<'_> {
-    fn record_kinds(
-        &mut self,
-        row: LsmRow,
-        kinds: &[LevelEventKind],
-        q: Qualifiers,
-    ) -> Result<(), LsmError> {
-        use LevelEventKind as K;
-        let state = &self.track.state;
-        for &kind in kinds {
-            self.events.push(LevelEvent::try_from(LevelEventFields {
-                view_id: state.view_id,
-                stf: state.stf,
-                kind,
-                lsm_row: row,
-                held_shape: q.held_shape.filter(|_| kind == K::LevelHeld),
-                gapped: q.gapped && kind == K::CloseBreak,
-                retest_hold: q.retest_hold && kind == K::Accept,
-                retest: q.retest && kind == K::Touch,
-                episode_id: state.episode_id,
-                bar_ref: self.bar_ref,
-                available_at: self.available_at,
-            })?);
-        }
-        Ok(())
-    }
-
-    fn record(&mut self, row: LsmRow, q: Qualifiers) -> Result<(), LsmError> {
-        self.record_kinds(row, row.emitted_kinds(), q)
-    }
-
-    fn frozen_geom(&self) -> Result<EpisodeGeom, LsmError> {
-        let rule = "TESTING / HELD / BROKEN_PROV carry the frozen geometry";
-        self.track.state.geom.ok_or(input_error(rule))
-    }
-
-    /// View a mid-episode re-freeze (L14 · L15 · L16) may read: none when the zone vanished (L19)
-    /// or its current band is disjoint from the frozen band — then the id names a different level
-    /// and the view counts as vanished for this track (`pending_expire`, lead decision 2026-09-26).
-    fn read_refreeze_view<'v>(
-        &mut self,
-        view: Option<&'v ViewEntry>,
-    ) -> Result<Option<&'v ViewEntry>, LsmError> {
-        let geom = self.frozen_geom()?;
-        let frozen = BoundBand {
-            lo: geom.lo,
-            hi: geom.hi,
-        };
-        if view.is_some_and(|view| frozen.is_disjoint(&BoundBand::read_view(view))) {
-            self.track.state.pending_expire = true;
-        }
-        let pending = self.track.state.pending_expire;
-        Ok(view.filter(|_| !pending))
-    }
-
-    /// Geometry of the current view revision (ε from its `A_s`).
-    fn build_view_geom(&self, view: &ViewEntry) -> Result<EpisodeGeom, LsmError> {
-        let eps = geometry::compute_eps(view.view.a_s_f64, self.tick, self.policy)?;
-        Ok(view.build_episode_geom(eps)?)
-    }
-
-    /// New episode (TOUCH · BREAK_FAIL): `episode_id + 1`, geometry frozen, counters of the
-    /// episode cleared.
-    fn start_episode(&mut self, geom: EpisodeGeom, phase: LsmPhase) -> Result<(), LsmError> {
-        let state = &mut self.track.state;
-        let next = state.episode_id.0.checked_add(1);
-        state.episode_id = EpisodeId(next.ok_or(NumError::Overflow { op: "episode_id" })?);
-        state.geom = Some(geom);
-        self.enter_phase(phase);
-        Ok(())
-    }
-
-    /// CLOSE_BREAK: BROKEN_PROV, count = 1 (break bar), dwell 0, next `break_id`.
-    fn start_break(&mut self) -> Result<(), LsmError> {
-        let state = &mut self.track.state;
-        let next = state.break_id.map_or(0, |id| id.0).checked_add(1);
-        state.break_id = Some(BreakId(next.ok_or(NumError::Overflow { op: "break_id" })?));
-        self.enter_phase(LsmPhase::BrokenProv);
-        self.track.state.accept_count = BREAK_BAR_COUNT;
-        Ok(())
-    }
-
-    /// Phase change that resets the per-stay counters and runs.
-    fn enter_phase(&mut self, phase: LsmPhase) {
-        let state = &mut self.track.state;
-        state.phase = phase;
-        state.dwell = 0;
-        state.accept_count = 0;
-        state.departure_ok = false;
-        let progress = &mut self.track.progress;
-        progress.separation = BarRun::default();
-        progress.separated = false;
-        progress.departure = BarRun::default();
-    }
-
-    /// Back to IDLE / APPROACHING: the episode ends and the geometry follows the view again.
-    fn end_episode(&mut self, phase: LsmPhase) {
-        self.enter_phase(phase);
-        self.track.state.geom = None;
-    }
-
-    /// After a result transition: a pending expiry completes (L19 → EXPIRED, LEVEL_EXPIRE).
-    fn finish_result(&mut self) -> Result<(), LsmError> {
-        if self.track.state.pending_expire {
-            self.expire()?;
-        }
-        Ok(())
-    }
-
-    fn expire(&mut self) -> Result<(), LsmError> {
-        self.end_episode(LsmPhase::Expired);
-        self.record(LsmRow::L18, Qualifiers::default())
-    }
-}
 
 /// `lsm.*` values the rows rely on (a refused policy is an error, never a clipped value).
 pub fn validate_lsm_policy(policy: &LsmPolicy) -> Result<(), LsmError> {
@@ -409,9 +301,11 @@ pub fn create_level_track(view: &ViewEntry, bar: &Bar) -> Result<LevelTrack, Lsm
         RelativePosition::Inside if bar.close <= view.view.mid => ApproachSide::Below,
         RelativePosition::Inside => ApproachSide::Above,
     };
+    let (view_id, stf) = (view.view.view_id, view.view.stf);
     let state = LsmState {
-        view_id: view.view.view_id,
-        stf: view.view.stf,
+        track_id: compute_level_track_id(view_id, stf, close_time)?,
+        view_id,
+        stf,
         phase: LsmPhase::Idle,
         a,
         episode_id: EpisodeId(0),
@@ -425,6 +319,7 @@ pub fn create_level_track(view: &ViewEntry, bar: &Bar) -> Result<LevelTrack, Lsm
         pending_expire: false,
         role_uncertain: false,
         role_history: Vec::new(),
+        touch_id: None,
     };
     let progress = LsmProgress {
         last_stf_close: Some(close_time),
@@ -469,6 +364,7 @@ pub fn lsm_on_1m(
         available_at: ctx.available_at,
         tick: ctx.tick,
         policy,
+        resolved_touch: None,
     };
     intrabar::apply_range_rows(&mut work, view, &read_range(bar), bar.tf != Tf::M1)?;
     work.track.progress.last_intrabar_close = Some(bar_ref.close_time);
@@ -522,6 +418,7 @@ fn apply_gapped_close(
         available_at: ctx.available_at,
         tick: ctx.tick,
         policy,
+        resolved_touch: None,
     };
     work.record(LsmRow::L20, Qualifiers::default())?;
     work.track.progress.gap_reported = Some(close_time);

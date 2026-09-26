@@ -49,6 +49,7 @@ pub(super) fn apply_closed_bar(
         available_at: ctx.available_at,
         tick: ctx.tick,
         policy,
+        resolved_touch: None,
     };
     let range = read_range(bar);
     if stf_range {
@@ -115,6 +116,7 @@ fn apply_live_rows(
     if prev_near_out && geometry::is_range_beyond(range, &geom, a) {
         work.start_episode(geom, LsmPhase::BrokenProv)?;
         work.start_break()?;
+        work.record_touch_id()?;
         let q = Qualifiers {
             gapped: true,
             ..Qualifiers::default()
@@ -256,6 +258,7 @@ fn apply_held_rows(
         let next_geom = work.build_view_geom(view)?;
         work.start_episode(next_geom, LsmPhase::BrokenProv)?;
         work.start_break()?;
+        work.record_touch_id()?;
         return work.record(LsmRow::L15, Qualifiers::default());
     }
     let leave = geometry::compute_a_multiple(work.policy.n_leave, geom.a_f64)?;

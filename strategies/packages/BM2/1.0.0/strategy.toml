@@ -1,0 +1,305 @@
+# RecipePackage BM2 1.0.0 — STRATEGY §5 PB-CORE · §15 D-19 (PLAN I27 C50-08).
+# Compiled by `crypto-runtime recipe compile --root strategies` into strategy.spkg.json + manifest.json.
+# Numbers under legacy_parameters are Arm A detector values: # unverified initial (research record only).
+schema = "crypto.v3.strategy_package.v1"
+id = "BM2"
+version = "1.0.0"
+title = "변동성 수축 뒤 돌파 — RB-R 단계 공급, 수축 = 보조 증거(PB02)"
+tier = "A"
+lifecycle = "DRAFT"
+families = ["PB02"]
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+
+[lineage]
+disposition = "RECIPE"
+weapons = ["BM2_vol_contraction_scalp"]
+legacy_paths = ["00_auto_trade/src/auto_trade/strategies/breakout/BM2_vol_contraction_scalp/"]
+canon = ["STRATEGY §15 BM2_vol_contraction_scalp(SC-RB · SC-SX · PB02, 수축 = 증거)", "§5 SC-CORE 하위 변형 RB-R(BM2 = 증거)", "§5 PB02 옛 무기 부품(수축 증거 부품)"]
+
+[hypothesis]
+economic = "균형·수축에서 벗어난 가격이 지도의 저항(지지) 구역 밖에서 수용되면 확장이 이어질 수 있다(STRATEGY §5 PB02). 수축은 보조 증거이며 그 자체로 방향을 말하지 않는다."
+refuted_by = ["진입 확인을 늘린 효과가 늦어진 가격·미체결·놓친 확장보다 작음(p_fill·역선택 AS·역사실 MFE/MAE, 절제 ⑩)", "카드만 대비 카드+레시피의 비용 후 개선 없음(§10 EVID-00)"]
+
+[scope]
+card_kinds = ["SC-RB"]
+variants = ["RB-R"]
+scenario_tfs = ["H1", "H4"]
+alignments = ["WITH", "NEUTRAL", "AGAINST"]
+optional_evidence = []
+
+[scope.capabilities]
+# D1·4H·1H·15m·5m·1m 봉 = OHLCV_1M 파생(ARCHITECTURE §3-10 봉 SSOT). BOOK은 SCOUT 페그용(결손이면 경계 고정가, SC-CORE 창·결손 표).
+required = ["OHLCV_1M"]
+optional = ["BOOK_TICKER"]
+effective_from = "미확인"
+
+[setup]
+level_phases = ["APPROACHING", "TESTING", "BROKEN_PROV"]
+required_sequence = [{ trigger = "LEVEL_APPROACH" }]
+note = "BB 스퀴즈(수축) 뒤 저항 구역 15m CLOSE_BREAK → ACCEPT. 수축은 방향을 말하지 않는 보조 증거(PB02). 스캘핑 출구는 이식하지 않는다(§15)."
+
+# SC-CORE SCOUT RB-R/SX-A: 15m 종가 ≥ hi + ε_trig ∧ departure_ok 뒤 리테스트 띠 resting (SX 미러)
+[[conditions]]
+id = "scout_close_break_15m"
+predicate = { trigger = "CLOSE_BREAK" }
+timeframe = "M15"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ trigger = "TOUCH" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEW_EPISODE"
+
+# SC-CORE CONFIRMATION RB/SX: TRIGGERED(ACCEPT = BEYOND 종가 2개 ∨ RETEST_HOLD/REJECT)
+[[conditions]]
+id = "confirm_accept"
+predicate = { level_event = "ACCEPT" }
+timeframe = "STF"
+anchor = "ENTRY_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "NEW_EPISODE"
+
+# SC-CORE CONVICTION · MGMT-00 CONTINUATION_PROOF: sTF 새 HL(k_trail) 확정 > I (숏 = 새 LH < I)
+[[conditions]]
+id = "swing_k_trail"
+predicate = { trigger = "NEW_SWING_CONFIRMED" }
+timeframe = "STF"
+anchor = "BUILD_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+# 짝 발화(ACCEPT 전): sTF HELD = 거부형 짝 카드 발화 (T108)
+[[conditions]]
+id = "hard_held_against"
+predicate = { level_event = "LEVEL_HELD" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ trigger = "TOUCH" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 짝 발화(ACCEPT 전): 돌파의 BREAK_FAIL(종가가 mid 복귀)
+[[conditions]]
+id = "hard_break_fail_against"
+predicate = { level_event = "BREAK_FAIL" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 짝 발화: 반대 방향 ACCEPT_against (BEYOND 종가 #1 = RISK, #2 = 사망; 사이 DEAD·FAR_HALF 계수 동결)
+[[conditions]]
+id = "hard_accept_against"
+predicate = { level_event = "ACCEPT" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 짝 발화: 하향 이탈 확인 뒤 [lo − 0.15·A_s, lo] 리테스트, 종가 ≤ lo, REJECT 형태 (롱 카드)
+[[conditions]]
+id = "hard_retest_reject"
+predicate = { trigger = "RETEST_REJECT" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# MGMT-00 EMERGENCY_FAIL: mark 1m high/low가 E_rt 관통 (MGMT-05)
+[[conditions]]
+id = "emergency_e_rt"
+predicate = { protection = "E_RT_BREACH" }
+timeframe = "M1"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "MARK"
+required_sequence = []
+confirmation = "INTRABAR_RANGE"
+available_at = "MARK_1M"
+reset_condition = "CAMPAIGN_CLOSE"
+
+# 앵커 RISK: 진입 구역 1봉 반대 BEYOND 종가 → 증가 취소·HOLD (MGMT-01 R9, MGMT-00 THESIS_DEGRADE)
+[[conditions]]
+id = "anchor_risk"
+predicate = { trigger = "CLOSE_BREAK" }
+timeframe = "STF"
+anchor = "PINNED_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = []
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+# BREAK_VOID(DEAD 포함 dwell 3) → 돌파형 미체결 취소, 보유분 HOLD_CHECKPOINT (PB02, T55)
+[[conditions]]
+id = "break_void"
+predicate = { level_event = "BREAK_VOID" }
+timeframe = "STF"
+anchor = "ENTRY_ZONE"
+direction = "AGAINST_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "NEW_EPISODE"
+
+# MGMT-02 T ACCEPT(2봉) → REPLAN · PYRAMID ① 게시 (MGMT-03)
+[[conditions]]
+id = "proof_t_accept"
+predicate = { level_event = "ACCEPT" }
+timeframe = "STF"
+anchor = "TARGET_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "CLOSE_BREAK" }]
+confirmation = "CLOSED_BAR"
+available_at = "LEVEL_EVENT"
+reset_condition = "NEXT_STF_CLOSE"
+
+# PYRAMID ① 확정: T ACCEPT 뒤 뒤집힌 구역 RETEST_HOLD 종가 (롱)
+[[conditions]]
+id = "proof_retest_hold"
+predicate = { trigger = "RETEST_HOLD" }
+timeframe = "STF"
+anchor = "TARGET_ZONE"
+direction = "WITH_CARD"
+price_basis = "BAR"
+required_sequence = [{ level_event = "ACCEPT" }]
+confirmation = "CLOSED_BAR"
+available_at = "BAR_CLOSE"
+reset_condition = "NEXT_STF_CLOSE"
+
+[stages]
+# 가격·시간 상자·취소 조건은 SC-CORE 단계표를 따른다(레시피가 바꾸지 않음). any_of = 자격 사건 중 하나.
+skipped = []
+
+[[stages.feeds]]
+stage = "SCOUT"
+any_of = ["scout_close_break_15m"]
+
+[[stages.feeds]]
+stage = "CONFIRMATION"
+any_of = ["confirm_accept"]
+
+[[stages.feeds]]
+stage = "CONVICTION"
+any_of = ["swing_k_trail"]
+
+[pyramid]
+status = "DECLARED"
+events = ["RETEST_AFTER_T_ACCEPT"]
+note = "PB02 패밀리 규칙 = PYRAMID ①만(Arm A second_entry NONE은 스캘핑 도면 값, unconfirmed 참조)"
+
+[management]
+hard_invalidations = ["hard_held_against", "hard_break_fail_against", "hard_accept_against", "hard_retest_reject"]
+emergency_invalidations = ["emergency_e_rt"]
+soft_disqualifiers = ["anchor_risk"]
+add_blockers = ["anchor_risk", "break_void"]
+continuation_proofs = ["swing_k_trail", "proof_t_accept", "proof_retest_hold"]
+risk_vs_death = "1봉 반대 BEYOND 종가 = 앵커 RISK(증가 취소·HOLD, soft_disqualifiers·add_blockers) · 논지 사망 = 핀 기하의 짝 발화(hard_invalidations, 2봉 ACCEPT_against ∨ 리테스트) · RISK 뒤 BREAK_FAIL(종가가 mid 복귀)이면 RISK 해제·보유 유지 (SC-CORE 논지 = 짝 발화, MGMT-01 R5·R9, T50)"
+take_profit_events = ["TOUCH", "T1_NEAR_REJECT", "REJECT", "BREAK_FAIL"]
+
+[management.thesis]
+statement = "캠페인의 논지 = 첫 체결 에피소드의 핀 기하에서 짝 카드가 발화하지 않는 것(SC-CORE 논지 = 짝 발화). 돌파수용형: 돌파 구역 너머 수용이 유지됨."
+
+# SC-CORE CONVICTION build zone [hi, hi + 0.5·A_s] (숏 [lo − 0.5·A_s, lo]) — # unverified initial (공통 상한과 같은 값, 조이기만 가능)
+[[management.build_zones]]
+id = "bz_conviction"
+serves = "CONVICTION"
+base = "ENTRY_ZONE_BOUNDARY"
+width_a = "0.5"
+
+# MGMT-03 ① min(best_bid, T.hi + 0.10·A_pin, p*) — # unverified initial (공통 상한과 같은 값, 조이기만 가능)
+[[management.build_zones]]
+id = "bz_pyramid_retest"
+serves = "PYRAMID_RETEST"
+base = "FLIPPED_TARGET_BOUNDARY"
+width_a = "0.10"
+
+[reentry]
+rule = "SC_CORE_REENTRY_TABLE"
+note = "HARD_INVALIDATION·EMERGENCY 뒤 같은 에피소드 금지, 새 에피소드의 새 카드만. 같은 사건 역전 금지(N5, T52). 쿨다운 없음(SC-CORE 재진입 표)"
+
+[policy_delta]
+
+[verification]
+counterexamples = ["T33", "T55", "T71", "T95"]
+comparison = ["카드만 vs 카드+PB02 레시피", "절제 ⑩ 가격 배치(경계 페그 0.15/0.35/0.5/하반부/RETEST_HOLD 확인 뒤 게시)", "스캘핑 버전 성적을 잇지 않음(PB02 검증)"]
+stop_conditions = ["미확인 — 기각·중단 문턱은 §10 EVID-00 절제·R07 사전 등록이 정한다(레시피가 새 수치를 만들지 않음)"]
+
+# breakout/BM2_vol_contraction_scalp/detectors.py:149 — # unverified initial
+[[legacy_parameters]]
+name = "bm2_bb_period"
+value = "20"
+unit = "15m bars"
+source = "breakout/BM2_vol_contraction_scalp/detectors.py:149"
+status = "UNVERIFIED_INITIAL"
+
+# breakout/BM2_vol_contraction_scalp/detectors.py:150 — # unverified initial
+[[legacy_parameters]]
+name = "bm2_bb_num_std"
+value = "2.0"
+unit = "std"
+source = "breakout/BM2_vol_contraction_scalp/detectors.py:150"
+status = "UNVERIFIED_INITIAL"
+
+# breakout/BM2_vol_contraction_scalp/detectors.py:154 — # unverified initial
+[[legacy_parameters]]
+name = "bm2_squeeze_ratio"
+value = "0.55"
+unit = "band width ratio"
+source = "breakout/BM2_vol_contraction_scalp/detectors.py:154"
+status = "UNVERIFIED_INITIAL"
+
+# breakout/BM2_vol_contraction_scalp/detectors.py:156 — # unverified initial
+[[legacy_parameters]]
+name = "bm2_volume_mult"
+value = "1.5"
+unit = "x baseline volume"
+source = "breakout/BM2_vol_contraction_scalp/detectors.py:156"
+status = "UNVERIFIED_INITIAL"
+
+# breakout/BM2_vol_contraction_scalp/detectors.py:178 — # unverified initial
+[[legacy_parameters]]
+name = "bm2_atr_sl_mult"
+value = "1.5"
+unit = "ATR_15m"
+source = "breakout/BM2_vol_contraction_scalp/detectors.py:178"
+status = "UNVERIFIED_INITIAL"
+
+[[unconfirmed]]
+topic = "수축 증거 제공자"
+note = "§14-2는 '수축 = 증거 제공자 → I27'이라 하지만 C50-09 증거 제공자는 RF3·RF4·RF6뿐이다. BB 스퀴즈 제공자의 구현 check는 미확인이며 이 패키지는 수축을 predicate로 요구하지 않는다(어휘에 없음)."
+
+[[unconfirmed]]
+topic = "SC-SX 귀속"
+note = "§15 BM2 행은 SC-SX를 쓰지만 §5 SC-CORE SX-A 목록과 §15 집계(SC-SX 4)는 BM2를 넣지 않는다. SX는 포함하지 않음."
+
+[[unconfirmed]]
+topic = "PYRAMID"
+note = "Arm A 도면 second_entry = NONE, PB02 패밀리 = PYRAMID ①. PB02(정본)를 채택했고 옳은지는 미확인."

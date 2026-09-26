@@ -5,15 +5,16 @@ use std::collections::BTreeSet;
 
 use crypto_domain::bar::{BarRef, BarRefFields};
 use crypto_domain::error::ContractError;
-use crypto_domain::ids::{CardId, Digest32, EpisodeId, LevelId, Revision, ViewId};
+use crypto_domain::ids::ViewId;
+use crypto_domain::ids::{CardId, Digest32, EpisodeId, LevelId, LevelTrackId, Revision, TouchId};
 use crypto_domain::level::{
     EpisodeGeom, EpisodeGeomFields, Grade, HeldShape, LevelEvent, LevelEventFields, LevelEventKind,
     LevelProducer, LevelZone, LevelZoneFields, LsmRow, RoleChange, Strength, StructuralRole,
 };
 use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{
-    Branch, CardKind, CardPin, CardVariant, EntryStage, RevisionCause, ScenarioCard,
-    ScenarioCardFields, ScenarioLifecycle, ScenarioRevision, ScenarioRevisionFields,
+    Branch, CardKind, CardPin, CardVariant, EntryStage, FirstTargetRef, RevisionCause,
+    ScenarioCard, ScenarioCardFields, ScenarioLifecycle, ScenarioRevision, ScenarioRevisionFields,
     ScenarioRevisionKind, SecondTarget, Targets, ZoneBand,
 };
 use crypto_domain::symbol::{Side, Symbol};
@@ -38,6 +39,7 @@ fn event_fields(kind: LevelEventKind, lsm_row: LsmRow) -> Result<LevelEventField
         close_time: Ts(H1_OPEN.0 + HOUR),
     })?;
     Ok(LevelEventFields {
+        track_id: LevelTrackId(7),
         view_id: VIEW,
         stf: Tf::H1,
         kind,
@@ -47,6 +49,7 @@ fn event_fields(kind: LevelEventKind, lsm_row: LsmRow) -> Result<LevelEventField
         retest_hold: false,
         retest: false,
         episode_id: EpisodeId(3),
+        touch_id: None,
         bar_ref,
         available_at: Ts(H1_OPEN.0 + HOUR),
     })
@@ -81,6 +84,13 @@ fn level_event_kind_must_come_from_its_lsm_row() {
         LevelEvent::try_from(gapped_l05).is_err(),
         "GAPPED only on L03"
     );
+    let mut touch = event_fields(LevelEventKind::Touch, LsmRow::L02).unwrap();
+    assert!(
+        LevelEvent::try_from(touch).is_err(),
+        "a TOUCH carries its touch_id"
+    );
+    touch.touch_id = Some(TouchId(9));
+    assert!(LevelEvent::try_from(touch).is_ok());
     let mut retest_hold = event_fields(LevelEventKind::Accept, LsmRow::L11).unwrap();
     retest_hold.retest_hold = true;
     assert!(LevelEvent::try_from(retest_hold).is_ok());
@@ -229,7 +239,9 @@ fn card_fields(kind: CardKind, variant: CardVariant, side: Side) -> ScenarioCard
         symbol: Symbol::BTC,
         scenario_tf: Tf::H1,
         view_id: VIEW,
+        track_id: LevelTrackId(7),
         episode_id: EpisodeId(3),
+        touch_id: None,
         structural_role: StructuralRole::Support,
         side,
         kind,
@@ -254,9 +266,11 @@ fn card_fields(kind: CardKind, variant: CardVariant, side: Side) -> ScenarioCard
         thesis_px: thesis,
         emergency_px: emergency,
         targets: Targets {
-            t1_view: ViewId {
-                level_id: LevelId(43),
-                sub_index: 0,
+            t1: FirstTargetRef::View {
+                view_id: ViewId {
+                    level_id: LevelId(43),
+                    sub_index: 0,
+                },
             },
             t1_near: Px(7_813_170_000_000),
             t2: SecondTarget::BlueSky {
@@ -325,6 +339,12 @@ fn card_emergency_line_lies_beyond_the_thesis_line() {
     let mut probability = card_fields(CardKind::SB, CardVariant::SbR, Side::Long);
     probability.calibrated_probability = Some(Rate(100_000_001));
     assert!(ScenarioCard::try_from(probability).is_err());
+    let mut unpinned_touch = card_fields(CardKind::SB, CardVariant::SbR, Side::Long);
+    unpinned_touch.touch_id = Some(TouchId(9));
+    assert!(
+        ScenarioCard::try_from(unpinned_touch).is_err(),
+        "a touch-bound card pins the episode geometry"
+    );
 }
 
 #[test]
