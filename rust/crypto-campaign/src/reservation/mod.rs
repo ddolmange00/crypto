@@ -1,0 +1,496 @@
+//! BUILD reservations, PYRAMID limits and the no-carry-over rule (PLAN I29 C60-06; STRATEGY §6
+//! MGMT-03 · §8 RISK-00 1 · 4 · §5 SC-CORE 「진입 단계 × 카드」 · 「사이징」; D-18; T08 T16 T37
+//! T40 T83). No IO.
+//!
+//! One [`CampaignBudget`] per campaign holds the fixed plan risk `R0_plan` and the risk actually
+//! filled. BUILD: each planned stage owns `R0_plan × s_stage`; the budget is reserved when that
+//! stage's `CapitalRequest` is granted ([`CampaignBudget::reserve_stage`]) and whatever stays
+//! unfilled is dropped when the stage completes, is SKIPPED, expires, is cancelled or killed
+//! ([`CampaignBudget::release`]) — never carried to a later stage or to PYRAMID (RISK-00 1, T83).
+//! PYRAMID: eligibility and the per-layer / campaign limits of MGMT-03 · RISK-00 4 are
+//! [`CampaignBudget::reserve_pyramid`] (module [`pyramid_limit`]).
+//!
+//! Inputs computed elsewhere, passed in as values: `u(P)` per unit (`crypto-campaign::sizing`,
+//! RISK-00 1 — here only `q × u` is formed), the campaign emergency loss after an add (the MGMT-03
+//! campaign line; C70-04 `pyramid`), the leg cost estimate, and the PYRAMID facts (scenario room
+//! gate, map maturity, protection state, authority).
+//!
+//! `R_filled` vs PYRAMID risk (coordinator decision 2026-09-26, SC-CORE 「사이징」 "R_filled = Σ_체결
+//! q_i · u_i ≤ R0_plan // PYRAMID 한도의 기준" and "PYRAMID 뒤에도 캠페인 합산 비상선 손실 ≤ R0_plan"
+//! (MGMT-03, I7)): [`CampaignBudget::r_filled`] is the BUILD-filled risk only and never exceeds
+//! `R0_plan` (a BUILD fill that would push it over is refused as `FilledOverPlan`, state unchanged;
+//! the excess path is T46 `PROTECTION_SLIPPAGE_EXCESS`, C60-08). PYRAMID layer risk is kept apart
+//! ([`CampaignBudget::pyramid_risk`], [`CampaignBudget::pyramid_risk_total`]). The layer cap is
+//! `add_risk_r × R_filled(BUILD) × decay^(n−1)` — one base for both layers, as the canon's "1차 ≤
+//! 0.5·R_filled, 2차 ≤ 0.25·R_filled" — and the post-add gate is the E_rt-based campaign emergency
+//! loss ≤ `R0_plan`, not a sum of fill-time `q × u`.
+//!
+//! Decisions (canon silent):
+//! - A stage the card did not plan has no budget (SECONDARY without SCOUT; a B/C zone with no real
+//!   map anchor, T08): reserving it is refused, and its share is not redistributed (RISK-00 1
+//!   "미사용 40%는 재배분하지 않는다").
+//! - A stage is reserved at most once; after its release it stays closed (SC-CORE "SCOUT 무장은
+//!   (card_id, episode_id)당 1회"; a new episode is a new card and a new campaign budget).
+//! - A carry-over attempt is refused on either axis: a `stage_fraction` other than the planned
+//!   share, or a granted risk `q × u` above `R0_plan × s_stage`.
+//! - The first PYRAMID reservation ends BUILD: stages never requested become `Forgone` (their
+//!   budget is not carried over either). An add counts toward `max_adds` once it fills anything;
+//!   the continuation event is consumed when the add is reserved (MGMT-03 "독립 continuation
+//!   사건 1회당 1회").
+//! - Campaign cost budget (T40, `campaign.cost_budget_r` κ): a new leg is refused when the costs
+//!   already paid plus the leg's own cost estimate exceed `κ × R0_plan`.
+//! - Rounding: every budget and cap `R0_plan × rate` rounds down (a limit never grows by
+//!   rounding).
+mod build;
+pub mod pyramid_limit;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crypto_domain::campaign::LayerKind;
+use crypto_domain::capital::CapitalRequest;
+use crypto_domain::ids::{CampaignId, LayerId, ReservationId};
+use crypto_domain::num::{E8, Money, NumError, Px, Qty, Rate, Rounding};
+use crypto_domain::scenario::EntryStage;
+
+use crate::policy::{CampaignRiskPolicy, StageSplit};
+
+pub use pyramid_limit::{ContinuationKey, PyramidBlock, PyramidFacts, PyramidLeg};
+
+/// Reservation and PYRAMID parameters (STRATEGY §12 PARAM-00; all `# unverified initial`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservationPolicy {
+    /// `card.stage_split` (s_stage); the one declaration is `crate::policy::StageSplit`.
+    pub stage_split: StageSplit,
+    /// `mgmt.add_risk_r`: first PYRAMID layer risk ≤ 0.5 × R_filled (`# unverified initial`,
+    /// PARAM-00 · RISK-00 4 · MGMT-03).
+    pub add_risk_r: Rate,
+    /// Decay per further layer, `0.5^(n−1)` (`# unverified initial`, PARAM-00 `mgmt.add_risk_r`
+    /// "0.5(감쇠 0.5)" · RISK-00 4).
+    pub add_risk_decay: Rate,
+    /// `mgmt.max_adds`: 2 (`# unverified initial`, PARAM-00 · MGMT-03 "n < 2").
+    pub max_adds: u8,
+    /// `campaign.cost_budget_r` κ: 0.25 × R0_plan (`# unverified initial`, PARAM-00 · MGMT-07 · T40).
+    pub cost_budget_r: Rate,
+}
+
+impl ReservationPolicy {
+    pub const INITIAL: ReservationPolicy = ReservationPolicy {
+        stage_split: CampaignRiskPolicy::v3_initial().stage_split,
+        add_risk_r: Rate(50_000_000),
+        add_risk_decay: Rate(50_000_000),
+        max_adds: 2,
+        cost_budget_r: Rate(25_000_000),
+    };
+
+    pub fn stage_share(&self, stage: EntryStage) -> Rate {
+        self.stage_split.get(stage)
+    }
+
+    /// Shares are positive and split exactly one `R0_plan`; the PYRAMID rates lie in (0, 1].
+    pub fn validate(&self) -> Result<(), ReservationError> {
+        let shares = [
+            EntryStage::Scout,
+            EntryStage::Confirmation,
+            EntryStage::Conviction,
+        ]
+        .map(|stage| self.stage_share(stage));
+        let unit = |rate: Rate| rate.0 > 0 && rate.0 <= E8;
+        if !shares.iter().all(|share| share.0 > 0) {
+            return Err(ReservationError::InvalidPolicy("stage shares > 0"));
+        }
+        if shares.iter().map(|share| i128::from(share.0)).sum::<i128>() != i128::from(E8) {
+            return Err(ReservationError::InvalidPolicy("stage shares sum to 1"));
+        }
+        if !(unit(self.add_risk_r) && unit(self.add_risk_decay)) {
+            return Err(ReservationError::InvalidPolicy(
+                "0 < add_risk_r, add_risk_decay <= 1",
+            ));
+        }
+        if self.cost_budget_r.0 <= 0 {
+            return Err(ReservationError::InvalidPolicy("cost_budget_r > 0"));
+        }
+        Ok(())
+    }
+}
+
+/// Why a reservation ended; the unfilled remainder is dropped in every case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReleaseReason {
+    /// Filled as far as it will (time box over after fills, or fully filled).
+    Completed,
+    /// The stage re-check at the actual limit price failed (SC-CORE, T67).
+    Skipped,
+    /// Time box or card TTL elapsed.
+    Expired,
+    /// Cancelled (card RISK, pair triggered, event window, mark through E, …).
+    Cancelled,
+    /// KILL_ENTRIES / KILL_FLATTEN cancels every risk-increasing order (RISK-00 5, T43).
+    Killed,
+}
+
+/// Where a planned BUILD stage stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageStatus {
+    /// Not requested yet.
+    Open,
+    Reserved(ReservationId),
+    Closed(ReleaseReason),
+    /// Never requested and BUILD ended with the first PYRAMID.
+    Forgone,
+}
+
+/// One open reservation (a BUILD stage or a PYRAMID layer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reservation {
+    pub reservation_id: ReservationId,
+    pub layer_id: LayerId,
+    pub kind: LayerKind,
+    /// `q × u` granted (PYRAMID: plus the funding estimate).
+    pub reserved_risk: Money,
+    pub filled_qty: Qty,
+    pub filled_risk: Money,
+}
+
+impl Reservation {
+    /// Reserved risk not yet filled (never negative).
+    pub fn unfilled_risk(&self) -> Result<Money, NumError> {
+        let rest = self.reserved_risk.checked_sub(self.filled_risk)?;
+        Ok(rest.max(Money(0)))
+    }
+}
+
+/// A closed reservation; `unfilled_risk` is dropped, not carried over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Released {
+    pub reservation: Reservation,
+    pub reason: ReleaseReason,
+    pub unfilled_risk: Money,
+}
+
+/// Granted leg to reserve: identifiers, quantity, `u(P)` per unit and the leg cost estimate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LegReservation {
+    pub reservation_id: ReservationId,
+    pub layer_id: LayerId,
+    pub qty: Qty,
+    /// `u(P)` per unit from `sizing` (BUILD: against E; PYRAMID: against E_rt).
+    pub u_px: Px,
+    /// Expected fees and funding of this leg (T40 cost budget).
+    pub leg_cost: Money,
+}
+
+/// Misuse (first group) or refusal (from `StageNotPlanned` on) of a reservation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReservationError {
+    #[error("invalid reservation policy: {0}")]
+    InvalidPolicy(&'static str),
+    #[error("request belongs to another campaign")]
+    CampaignMismatch,
+    #[error("R0_plan, quantity and u(P) must be positive; costs not negative")]
+    NotPositive,
+    #[error("a stage is planned twice")]
+    DuplicateStage,
+    #[error("reservation {0:?} already exists")]
+    DuplicateReservation(ReservationId),
+    #[error("reservation {0:?} is not open")]
+    UnknownReservation(ReservationId),
+    /// T08 · SECONDARY: the card planned no such stage; nothing is interpolated or redistributed.
+    #[error("stage {0:?} is not planned by the card")]
+    StageNotPlanned(EntryStage),
+    #[error("stage {0:?} was already reserved once")]
+    StageAlreadyUsed(EntryStage),
+    #[error("BUILD ended with the first PYRAMID")]
+    BuildEnded,
+    /// T83: a stage asks for another share than planned (carry-over).
+    #[error("stage {stage:?} asks share {requested:?}, planned {planned:?}")]
+    StageFractionMismatch {
+        stage: EntryStage,
+        requested: Rate,
+        planned: Rate,
+    },
+    /// T83: granted risk above the stage budget (carry-over).
+    #[error("stage {stage:?} risk {risk:?} above its budget {budget:?}")]
+    OverStageBudget {
+        stage: EntryStage,
+        risk: Money,
+        budget: Money,
+    },
+    /// A BUILD fill would push `R_filled` above `R0_plan` (module doc; T46 path, C60-08).
+    #[error("BUILD fill {risk:?} on R_filled {r_filled:?} exceeds R0_plan {r0_plan:?}")]
+    FilledOverPlan {
+        risk: Money,
+        r_filled: Money,
+        r0_plan: Money,
+    },
+    #[error("filled + reserved + {risk:?} exceeds R0_plan {r0_plan:?}")]
+    OverPlan { risk: Money, r0_plan: Money },
+    /// T40: campaign cost budget exceeded.
+    #[error("cost {spent:?} + {leg_cost:?} exceeds budget {budget:?}")]
+    CostBudgetExceeded {
+        spent: Money,
+        leg_cost: Money,
+        budget: Money,
+    },
+    /// MGMT-03 eligibility failed; every failed condition is listed.
+    #[error("PYRAMID not eligible: {0:?}")]
+    PyramidIneligible(BTreeSet<PyramidBlock>),
+    /// RISK-04 · MGMT-03 layer limit `add_risk_r × R_filled × decay^(n−1)` (T83).
+    #[error("PYRAMID layer {layer} risk {risk:?} above cap {cap:?}")]
+    LayerOverCap { layer: u8, risk: Money, cap: Money },
+    /// MGMT-03 campaign line: emergency loss after the add above R0_plan.
+    #[error("campaign emergency loss {loss:?} above R0_plan {r0_plan:?}")]
+    CampaignLossOverPlan { loss: Money, r0_plan: Money },
+    #[error(transparent)]
+    Num(#[from] NumError),
+}
+
+/// Plan risk, stage budgets, open reservations and filled risk of one campaign.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampaignBudget {
+    campaign_id: CampaignId,
+    r0_plan: Money,
+    policy: ReservationPolicy,
+    stages: BTreeMap<EntryStage, StageStatus>,
+    open: BTreeMap<ReservationId, Reservation>,
+    used_reservations: BTreeSet<ReservationId>,
+    r_filled: Money,
+    pyramid_risk: BTreeMap<u8, Money>,
+    cost_spent: Money,
+    build_ended: bool,
+    adds_filled: u8,
+    continuations: BTreeSet<ContinuationKey>,
+}
+
+impl CampaignBudget {
+    /// Opens the budget at the first CapitalRequest; `r0_plan` is fixed from here on (T16).
+    pub fn open(
+        campaign_id: CampaignId,
+        r0_plan: Money,
+        planned: &[EntryStage],
+        policy: ReservationPolicy,
+    ) -> Result<CampaignBudget, ReservationError> {
+        policy.validate()?;
+        if r0_plan.0 <= 0 {
+            return Err(ReservationError::NotPositive);
+        }
+        let mut stages = BTreeMap::new();
+        for stage in planned {
+            if stages.insert(*stage, StageStatus::Open).is_some() {
+                return Err(ReservationError::DuplicateStage);
+            }
+        }
+        Ok(CampaignBudget {
+            campaign_id,
+            r0_plan,
+            policy,
+            stages,
+            open: BTreeMap::new(),
+            used_reservations: BTreeSet::new(),
+            r_filled: Money(0),
+            pyramid_risk: BTreeMap::new(),
+            cost_spent: Money(0),
+            build_ended: false,
+            adds_filled: 0,
+            continuations: BTreeSet::new(),
+        })
+    }
+
+    pub fn campaign_id(&self) -> CampaignId {
+        self.campaign_id
+    }
+
+    /// Plan 1R, invariant for the campaign (RISK-00 1, T16).
+    pub fn r0_plan(&self) -> Money {
+        self.r0_plan
+    }
+
+    /// `R_filled = Σ q_i · u_i` over BUILD fills, `≤ R0_plan`; the PYRAMID base (module doc).
+    pub fn r_filled(&self) -> Money {
+        self.r_filled
+    }
+
+    /// Filled risk `Σ q · u` (u against E_rt) of PYRAMID layer `n`; 0 if it has no fill.
+    pub fn pyramid_risk(&self, layer: u8) -> Money {
+        self.pyramid_risk.get(&layer).copied().unwrap_or(Money(0))
+    }
+
+    /// Filled risk of every PYRAMID layer.
+    pub fn pyramid_risk_total(&self) -> Result<Money, NumError> {
+        let mut total = Money(0);
+        for risk in self.pyramid_risk.values() {
+            total = total.checked_add(*risk)?;
+        }
+        Ok(total)
+    }
+
+    pub fn cost_spent(&self) -> Money {
+        self.cost_spent
+    }
+
+    /// PYRAMID layers that filled.
+    pub fn adds_filled(&self) -> u8 {
+        self.adds_filled
+    }
+
+    /// `R0_plan × s_stage` for a planned stage; `None` for an unplanned one.
+    pub fn stage_budget(&self, stage: EntryStage) -> Result<Option<Money>, NumError> {
+        if !self.stages.contains_key(&stage) {
+            return Ok(None);
+        }
+        self.r0_plan
+            .mul_rate(self.policy.stage_share(stage), Rounding::Floor)
+            .map(Some)
+    }
+
+    pub fn stage_status(&self, stage: EntryStage) -> Option<StageStatus> {
+        self.stages.get(&stage).copied()
+    }
+
+    /// Open reservations in id order.
+    pub fn open_reservations(&self) -> impl Iterator<Item = &Reservation> {
+        self.open.values()
+    }
+
+    /// `Σ` unfilled reserved risk of the open reservations.
+    pub fn outstanding_risk(&self) -> Result<Money, NumError> {
+        let mut total = Money(0);
+        for reservation in self.open.values() {
+            total = total.checked_add(reservation.unfilled_risk()?)?;
+        }
+        Ok(total)
+    }
+
+    /// `κ × R0_plan`.
+    pub fn cost_budget(&self) -> Result<Money, NumError> {
+        self.r0_plan
+            .mul_rate(self.policy.cost_budget_r, Rounding::Floor)
+    }
+
+    /// Records a fill against an open reservation; returns its risk `q × u`.
+    pub fn record_fill(
+        &mut self,
+        reservation_id: ReservationId,
+        qty: Qty,
+        u_px: Px,
+    ) -> Result<Money, ReservationError> {
+        if qty.0 <= 0 || u_px.0 <= 0 {
+            return Err(ReservationError::NotPositive);
+        }
+        let reservation = *self
+            .open
+            .get(&reservation_id)
+            .ok_or(ReservationError::UnknownReservation(reservation_id))?;
+        let risk = Money::notional(u_px, qty);
+        let filled_qty = reservation.filled_qty.checked_add(qty)?;
+        let filled_risk = reservation.filled_risk.checked_add(risk)?;
+        match reservation.kind {
+            LayerKind::Build(_) => {
+                let r_filled = self.r_filled.checked_add(risk)?;
+                if r_filled > self.r0_plan {
+                    return Err(ReservationError::FilledOverPlan {
+                        risk,
+                        r_filled: self.r_filled,
+                        r0_plan: self.r0_plan,
+                    });
+                }
+                self.r_filled = r_filled;
+            }
+            LayerKind::Pyramid(layer) => {
+                let layer_risk = self.pyramid_risk(layer).checked_add(risk)?;
+                self.pyramid_risk.insert(layer, layer_risk);
+                if reservation.filled_qty.0 == 0 {
+                    self.adds_filled = self.adds_filled.saturating_add(1);
+                }
+            }
+        }
+        if let Some(open) = self.open.get_mut(&reservation_id) {
+            open.filled_qty = filled_qty;
+            open.filled_risk = filled_risk;
+        }
+        Ok(risk)
+    }
+
+    /// Paid fees and funding of the campaign (T40, MGMT-07 κ).
+    pub fn record_cost(&mut self, amount: Money) -> Result<(), ReservationError> {
+        if amount.0 < 0 {
+            return Err(ReservationError::NotPositive);
+        }
+        self.cost_spent = self.cost_spent.checked_add(amount)?;
+        Ok(())
+    }
+
+    /// Closes a reservation; its unfilled risk is dropped (RISK-00 1 "이월하지 않는다", T83).
+    pub fn release(
+        &mut self,
+        reservation_id: ReservationId,
+        reason: ReleaseReason,
+    ) -> Result<Released, ReservationError> {
+        let reservation = self
+            .open
+            .remove(&reservation_id)
+            .ok_or(ReservationError::UnknownReservation(reservation_id))?;
+        if let LayerKind::Build(stage) = reservation.kind {
+            self.stages.insert(stage, StageStatus::Closed(reason));
+        }
+        Ok(Released {
+            reservation,
+            reason,
+            unfilled_risk: reservation.unfilled_risk()?,
+        })
+    }
+
+    /// Closes every open reservation (kill: RISK-00 5 "증가 방향 미체결을 취소", T43).
+    pub fn release_all(
+        &mut self,
+        reason: ReleaseReason,
+    ) -> Result<Vec<Released>, ReservationError> {
+        let ids: Vec<ReservationId> = self.open.keys().copied().collect();
+        ids.into_iter()
+            .map(|reservation_id| self.release(reservation_id, reason))
+            .collect()
+    }
+
+    fn validate_leg(
+        &self,
+        request: &CapitalRequest,
+        leg: &LegReservation,
+    ) -> Result<(), ReservationError> {
+        if request.campaign_id != self.campaign_id || request.layer_id != leg.layer_id {
+            return Err(ReservationError::CampaignMismatch);
+        }
+        if leg.qty.0 <= 0 || leg.u_px.0 <= 0 || leg.leg_cost.0 < 0 {
+            return Err(ReservationError::NotPositive);
+        }
+        if self.used_reservations.contains(&leg.reservation_id) {
+            return Err(ReservationError::DuplicateReservation(leg.reservation_id));
+        }
+        Ok(())
+    }
+
+    fn evaluate_cost_budget(&self, leg_cost: Money) -> Result<(), ReservationError> {
+        let budget = self.cost_budget()?;
+        if self.cost_spent.checked_add(leg_cost)? > budget {
+            return Err(ReservationError::CostBudgetExceeded {
+                spent: self.cost_spent,
+                leg_cost,
+                budget,
+            });
+        }
+        Ok(())
+    }
+
+    fn insert_reservation(&mut self, leg: LegReservation, kind: LayerKind, risk: Money) {
+        self.used_reservations.insert(leg.reservation_id);
+        self.open.insert(
+            leg.reservation_id,
+            Reservation {
+                reservation_id: leg.reservation_id,
+                layer_id: leg.layer_id,
+                kind,
+                reserved_risk: risk,
+                filled_qty: Qty(0),
+                filled_risk: Money(0),
+            },
+        );
+    }
+}

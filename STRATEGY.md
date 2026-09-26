@@ -1832,6 +1832,9 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `lsm.retest_band_k` | 0.15 | ×A_s | ENTRY-19 | — |
 | `lsm.sep_1m` | 3(1m 결손: 5m 1) | 봉 | SAF-12 | — |
 | `lsm.approach_char_bars` | 15 | 1m봉 | SAF-12 | — |
+| `micro.flow_window_1m` / `micro.recent_window_1m` | 15 / 5 | 1m봉 | 접근 성격 15봉(`lsm.approach_char_bars`) / SCOUT 1m 창(`trig.sweep_reclaim_bars`) — I28 2026-09-26 | — |
+| `micro.taker_dominance` | 0.5(엄격 과반) | 테이커 비중 | RF3 flow flip 부호 검정(`RF3 detectors.py:266-283`); §23-4 CVD·테이커 임계 미수집 | — |
+| `micro.absorption_ratio` / `micro.reload_consumed_ratio` / `micro.reload_refill_ratio` | 1.0 / 0.5 / 1.0 | × 창 시작 호가량 | 출처 없음(정의상 손익분기: 흡수 = 표시량 이상 체결, 재적재 = 시작 호가량 회복) — R05·R07 전 증거 기록만(I14) | — |
 | `trig.eps_k` | 0.25 | ×ATR_15m | v3.1 신규 | — |
 | `trig.sweep_reclaim_bars` | 5 | 1m봉 | v3.1 설계(contract안) | {3, 5, 10} |
 | `card.room_min_r` | WITH 0.8 · NEUTRAL 1.0 · AGAINST 1.2 | R_E | D-24 | {0.6, 0.8, 1.0, 1.2, 1.6} |

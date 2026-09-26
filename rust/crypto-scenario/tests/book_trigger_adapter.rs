@@ -76,6 +76,8 @@ fn scenario_card(geometry: EpisodeGeom) -> Fallible<ScenarioCard> {
         },
         net_room_r: Rate(100_000_000),
         allowed_recipes: vec![RecipeId("PB04".to_string())],
+        supporting_evidence: Vec::new(),
+        conflicting_evidence: Vec::new(),
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {

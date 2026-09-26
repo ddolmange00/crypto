@@ -48,18 +48,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use crypto_data::bars::DERIVED_TFS;
-use crypto_domain::num::Px;
-use crypto_domain::time::Tf;
 use crypto_runtime::archive::{
     SealCommand, build_seal_line, build_verify_line, execute_archive_seal, validate_archive_job,
-};
-use crypto_runtime::dump::bars::{BarsDumpCommand, build_bars_dump_line, execute_bars_dump};
-use crypto_runtime::dump::lsm::{LsmDumpCommand, build_lsm_dump_line, execute_lsm_dump};
-use crypto_runtime::dump::map::{MapDumpCommand, build_map_dump_line, execute_map_dump};
-use crypto_runtime::dump::{
-    DumpError, DumpSource, parse_minute_instant, parse_symbol_arg, parse_tf_arg, parse_tick_arg,
-    parse_venue_arg,
 };
 use crypto_runtime::error::StorageCommandError;
 use crypto_runtime::lake::{
@@ -71,13 +61,20 @@ use crypto_runtime::maintain::once::{
 };
 use crypto_runtime::maintain::plan_json::build_plan_json;
 use crypto_runtime::maintain::{build_plan, build_plan_report};
-use crypto_runtime::perf::{PerfStage, PerfStepCommand, execute_perf_step};
 use crypto_runtime::recipe_cli::{
     PackageOutcome, PackageStatus, execute_recipe_compile, execute_recipe_verify,
 };
-use crypto_runtime::replay::{ScenarioReplayCommand, build_replay_line, execute_scenario_replay};
 use crypto_store::lake::LakeError;
 use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
+
+// The binary is a crate root in `src/bin/`, whose sibling `.rs` files are binaries of their own.
+#[path = "crypto-runtime/evidence.rs"]
+mod evidence;
+
+use evidence::{
+    BarsCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs, execute_bars_dump_args,
+    execute_lsm_dump_args, execute_map_dump_args, execute_perf_step_args, execute_replay_args,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -118,23 +115,6 @@ enum Command {
     Replay(ReplayArgs),
 }
 
-#[derive(Debug, Args)]
-struct ReplayArgs {
-    /// Stage: scenario (map + LSM + ScenarioBook).
-    #[arg(long, value_parser = ["scenario"])]
-    stage: String,
-    /// Run manifest (JSON, `crypto_runtime::replay::manifest`).
-    #[arg(long)]
-    run_manifest: PathBuf,
-    /// JSONL output file (created or truncated).
-    #[arg(long)]
-    out: PathBuf,
-    #[arg(long, default_value = "data/lake")]
-    lake_root: PathBuf,
-    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
-    ledger: PathBuf,
-}
-
 #[derive(Debug, Subcommand)]
 enum RecipeCommand {
     /// Compile every `packages/<id>/<version>/strategy.toml` into `strategy.spkg.json` and
@@ -149,124 +129,6 @@ struct RecipeArgs {
     /// Strategies root holding `packages/` (and `schema/`).
     #[arg(long, default_value = "strategies")]
     root: PathBuf,
-}
-
-#[derive(Debug, Subcommand)]
-enum LsmCommand {
-    /// LevelEvent lines, one close line per sTF close in [--from, --to) and a summary (JSONL).
-    Dump(LsmDumpArgs),
-}
-
-#[derive(Debug, Args)]
-struct LsmDumpArgs {
-    #[command(flatten)]
-    source: DumpSourceArgs,
-    /// Card sTF: H1 or H4.
-    #[arg(long)]
-    stf: String,
-    /// Instrument tick (as `map dump --tick`).
-    #[arg(long)]
-    tick: Option<String>,
-    /// Fixed history start of the one producer replay (default: the MO1 open 36 months before the
-    /// month of the first close).
-    #[arg(long)]
-    history_from: Option<String>,
-}
-
-#[derive(Debug, Subcommand)]
-enum PerfCommand {
-    /// Warm-up 1 + measured 5 runs of one stage over [--from, --to): one JSON line.
-    Step(PerfStepArgs),
-}
-
-#[derive(Debug, Args)]
-struct PerfStepArgs {
-    /// Stage: map.
-    #[arg(long, value_parser = ["map", "scenario"])]
-    stage: String,
-    #[arg(long)]
-    venue: String,
-    #[arg(long)]
-    symbol: String,
-    /// Card sTF: H1 or H4.
-    #[arg(long)]
-    stf: String,
-    #[arg(long)]
-    from: String,
-    #[arg(long)]
-    to: String,
-    #[arg(long, default_value = "data/lake")]
-    lake_root: PathBuf,
-    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
-    ledger: PathBuf,
-    /// Period-level width floor (as `map dump --tick`).
-    #[arg(long)]
-    tick: Option<String>,
-    /// Also write the line to this file.
-    #[arg(long)]
-    out: Option<PathBuf>,
-}
-
-#[derive(Debug, Subcommand)]
-enum BarsCommand {
-    /// Every derived `--tf` interval closing in [--from, --to) as JSONL (summary line last).
-    Dump(BarsDumpArgs),
-}
-
-#[derive(Debug, Subcommand)]
-enum MapCommand {
-    /// One JSONL line per sTF bar close in [--from, --to): views, active levels, optional members.
-    Dump(MapDumpArgs),
-}
-
-/// Lake series, range and output of a dump.
-#[derive(Debug, Args)]
-struct DumpSourceArgs {
-    /// binance_um or kraken.
-    #[arg(long)]
-    venue: String,
-    /// BTC, ETH, SOL, XRP or BNB.
-    #[arg(long)]
-    symbol: String,
-    /// Range start, RFC 3339 UTC on the 1-minute grid (`2024-01-01T00:00:00Z`).
-    #[arg(long)]
-    from: String,
-    /// Range end (exclusive), same form.
-    #[arg(long)]
-    to: String,
-    /// JSONL output file (created or truncated).
-    #[arg(long)]
-    out: PathBuf,
-    #[arg(long, default_value = "data/lake")]
-    lake_root: PathBuf,
-    /// Holdout ledger: the read guard (FINAL_LOCK windows are refused).
-    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
-    ledger: PathBuf,
-}
-
-#[derive(Debug, Args)]
-struct BarsDumpArgs {
-    #[command(flatten)]
-    source: DumpSourceArgs,
-    /// M5, M15, H1, H4, D1, W1 or MO1.
-    #[arg(long)]
-    tf: String,
-}
-
-#[derive(Debug, Args)]
-struct MapDumpArgs {
-    #[command(flatten)]
-    source: DumpSourceArgs,
-    /// Card sTF: H1 or H4.
-    #[arg(long)]
-    stf: String,
-    /// Also write the card members of every close.
-    #[arg(long)]
-    members: bool,
-    /// Period-level width floor as a decimal price (default: the e8 grid unit 0.00000001; no v3
-    /// instrument history exists yet).
-    #[arg(long)]
-    tick: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -472,18 +334,6 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
     }
 }
 
-fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
-    let command = ScenarioReplayCommand {
-        manifest: args.run_manifest,
-        out: args.out,
-        lake_root: args.lake_root,
-        ledger: args.ledger,
-    };
-    let report = execute_scenario_replay(&command)?;
-    println!("{}", build_replay_line(&report));
-    Ok(exit_code_for(report.error_lines == 0))
-}
-
 fn execute_recipe(command: RecipeCommand) -> anyhow::Result<ExitCode> {
     let (name, outcomes) = match command {
         RecipeCommand::Compile(args) => ("compile", execute_recipe_compile(&args.root)?),
@@ -503,96 +353,6 @@ fn execute_recipe(command: RecipeCommand) -> anyhow::Result<ExitCode> {
         ExitCode::from(2)
     } else {
         exit_code_for(mismatched == 0)
-    })
-}
-
-fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCode> {
-    let history_from = args.history_from.as_deref();
-    let command = LsmDumpCommand {
-        source: parse_dump_source(&args.source)?,
-        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
-        out: args.source.out,
-        tick: parse_tick_or_grid(args.tick.as_deref())?,
-        history_from_us: history_from
-            .map(|text| parse_minute_instant("history-from", text))
-            .transpose()?,
-    };
-    let summary = execute_lsm_dump(&command)?;
-    println!("{}", build_lsm_dump_line(&summary, &command.out));
-    Ok(exit_code_for(summary.counts.errors == 0))
-}
-
-fn execute_perf_step_args(args: PerfStepArgs) -> anyhow::Result<ExitCode> {
-    let source = DumpSource {
-        venue: parse_venue_arg(&args.venue)?,
-        symbol: parse_symbol_arg(&args.symbol)?,
-        lake_root: args.lake_root,
-        ledger: args.ledger,
-        from_us: parse_minute_instant("from", &args.from)?,
-        to_us: parse_minute_instant("to", &args.to)?,
-    };
-    let command = PerfStepCommand {
-        source,
-        stage: match args.stage.as_str() {
-            "scenario" => PerfStage::Scenario,
-            _ => PerfStage::Map,
-        },
-        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
-        tick: parse_tick_or_grid(args.tick.as_deref())?,
-    };
-    let line = serde_json::to_string(&execute_perf_step(&command)?)?;
-    if let Some(out) = &args.out {
-        std::fs::write(
-            out,
-            format!(
-                "{line}
-"
-            ),
-        )
-        .with_context(|| out.display().to_string())?;
-    }
-    println!("{line}");
-    Ok(ExitCode::SUCCESS)
-}
-
-/// `--tick`, or the e8 grid unit (`MapDumpArgs::tick`).
-fn parse_tick_or_grid(text: Option<&str>) -> Result<Px, DumpError> {
-    text.map_or(Ok(Px(1)), parse_tick_arg)
-}
-
-fn execute_bars_dump_args(args: BarsDumpArgs) -> anyhow::Result<ExitCode> {
-    let command = BarsDumpCommand {
-        source: parse_dump_source(&args.source)?,
-        tf: parse_tf_arg("tf", &args.tf, &DERIVED_TFS)?,
-        out: args.source.out,
-    };
-    let summary = execute_bars_dump(&command)?;
-    println!("{}", build_bars_dump_line(&summary, &command.out));
-    Ok(exit_code_for(summary.errors == 0))
-}
-
-fn execute_map_dump_args(args: MapDumpArgs) -> anyhow::Result<ExitCode> {
-    let tick = parse_tick_or_grid(args.tick.as_deref())?;
-    let command = MapDumpCommand {
-        source: parse_dump_source(&args.source)?,
-        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
-        out: args.source.out,
-        with_members: args.members,
-        tick,
-    };
-    let summary = execute_map_dump(&command)?;
-    println!("{}", build_map_dump_line(&summary, &command.out));
-    Ok(exit_code_for(summary.errors == 0))
-}
-
-fn parse_dump_source(args: &DumpSourceArgs) -> Result<DumpSource, DumpError> {
-    Ok(DumpSource {
-        venue: parse_venue_arg(&args.venue)?,
-        symbol: parse_symbol_arg(&args.symbol)?,
-        lake_root: args.lake_root.clone(),
-        ledger: args.ledger.clone(),
-        from_us: parse_minute_instant("from", &args.from)?,
-        to_us: parse_minute_instant("to", &args.to)?,
     })
 }
 

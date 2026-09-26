@@ -4,9 +4,13 @@
 //! Readiness (⑤ and the gap table): D1, 4H and 1H bars must be READY (D1 MISSING/STALE →
 //! NOT_READY; sTF GAPPED → "신규 0", T94; 4H is the flow of every card, STATE-04); TEXT/LLM
 //! FALLBACK holds new cards (T106). 15m/5m not READY → SCOUT impossible, the card starts at
-//! CONFIRMATION and is tagged GAPPED. 1m / BOOK / FUNDING not READY → the cost inputs drop out
-//! (`risk_geometry::estimate_slip`, `estimate_fund_rate`) and the card is tagged `M1_MISSING` /
-//! `BOOK_MISSING` / `FUNDING_ESTIMATED` (T42: "카드 태그 기록"; a gap is a tag, never a 0, I13).
+//! CONFIRMATION and is tagged GAPPED. 1m / BOOK / FUNDING not READY → the card is tagged
+//! `M1_MISSING` / `BOOK_MISSING` / `FUNDING_ESTIMATED` from the capability state itself
+//! ([`evaluate_capability_tags`]; T42 "카드 태그 기록"; a gap is a tag, never a 0, I13), the same
+//! state that routes SCOUT and pricing, so tags and routing never disagree. The cost inputs the
+//! capability does not admit drop out of `slip` / `fund_rate`; a READY capability without its
+//! cost input (or a cost input under a not-READY capability) is a book diagnostic
+//! (`book::CostInputMismatch`), never a silent choice.
 //!
 //! Decisions (canon silent):
 //! - Only `READY` counts as ready; every other `CapabilityState` (DEGRADED, RECOVERING, …) is not.
@@ -29,8 +33,6 @@ use crypto_domain::num::{Dur, Ts};
 use crypto_domain::scenario::{Branch, CardTag};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
-
-use crate::risk_geometry::SlipEstimate;
 
 /// Per-symbol capability states the book reads (OBS-01 per-symbol states). A timeframe absent
 /// from `bars` is MISSING.
@@ -135,6 +137,22 @@ pub fn is_in_event_window(windows: &[MacroWindow], at: Ts) -> bool {
         .any(|window| window.start <= at && at < window.end)
 }
 
+/// Capability tags of a symbol (module doc).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapabilityTags {
+    pub m1_missing: bool,
+    pub book_missing: bool,
+    pub funding_estimated: bool,
+}
+
+pub fn evaluate_capability_tags(caps: &SymbolCapabilities) -> CapabilityTags {
+    CapabilityTags {
+        m1_missing: !caps.is_bar_ready(Tf::M1),
+        book_missing: !caps.is_book_ready(),
+        funding_estimated: !caps.is_funding_ready(),
+    }
+}
+
 /// Tag inputs of one card at creation or revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TagInputs {
@@ -143,8 +161,7 @@ pub struct TagInputs {
     pub gapped: bool,
     pub late: bool,
     pub role_uncertain: bool,
-    pub slip: SlipEstimate,
-    pub funding_estimated: bool,
+    pub capability: CapabilityTags,
 }
 
 /// The card's `tags[]`.
@@ -155,9 +172,12 @@ pub fn build_tags(inputs: &TagInputs) -> BTreeSet<CardTag> {
         (inputs.gapped, CardTag::Gapped),
         (inputs.late, CardTag::Late),
         (inputs.role_uncertain, CardTag::RoleUncertain),
-        (inputs.slip.m1_missing, CardTag::M1Missing),
-        (inputs.slip.book_missing, CardTag::BookMissing),
-        (inputs.funding_estimated, CardTag::FundingEstimated),
+        (inputs.capability.m1_missing, CardTag::M1Missing),
+        (inputs.capability.book_missing, CardTag::BookMissing),
+        (
+            inputs.capability.funding_estimated,
+            CardTag::FundingEstimated,
+        ),
     ];
     flags
         .into_iter()

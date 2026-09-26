@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::campaign::CampaignPin;
+use crate::envelope::Provenance;
 use crate::error::{ContractError, ensure};
 use crate::ids::{
     ArtifactId, CampaignId, CardId, Digest32, EpisodeId, LevelTrackId, RecipeId, RecipeVersion,
@@ -199,6 +200,48 @@ pub struct Targets {
     pub t2: SecondTarget,
 }
 
+/// Source of a card evidence item (SC-CORE 카드 필드 `supporting_evidence[]` ·
+/// `conflicting_evidence[]`): the demoted evidence providers RF3 · RF4 · RF6 (§15 D-19) and the six
+/// microstructure features (PLAN I28 C60-01). Closed set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EvidenceSource {
+    #[serde(rename = "RF3")]
+    Rf3,
+    #[serde(rename = "RF4")]
+    Rf4,
+    #[serde(rename = "RF6")]
+    Rf6,
+    Cvd,
+    Ofi,
+    TakerShare,
+    Absorption,
+    Reload,
+    #[serde(rename = "SWEEP_1M")]
+    Sweep1m,
+}
+
+/// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:
+/// UNKNOWN stays UNKNOWN (I13) and is not laundered into either list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EvidenceStance {
+    Supporting,
+    Conflicting,
+}
+
+/// One evidence item on a card. Recorded only: never a size, score or probability (I14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceItem {
+    pub source: EvidenceSource,
+    pub stance: EvidenceStance,
+    /// Worst grade of the inputs the verdict read (OBS-01).
+    pub provenance: Provenance,
+    /// Latest `available_at` of those inputs; `<=` the revision's decision time (I1).
+    pub available_at: Ts,
+}
+
 /// Card pin (ARCHITECTURE.md §2 `pin{…}`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -250,12 +293,23 @@ pub struct ScenarioCardFields {
     pub targets: Targets,
     pub net_room_r: Rate,
     pub allowed_recipes: Vec<RecipeId>,
+    /// SUPPORTING items, ascending by source.
+    pub supporting_evidence: Vec<EvidenceItem>,
+    /// CONFLICTING items, ascending by source.
+    pub conflicting_evidence: Vec<EvidenceItem>,
     pub tags: BTreeSet<CardTag>,
     /// TTL in sTF bars, counted on sTF closes including gapped bars.
     pub ttl_bars: u32,
     pub pin: CardPin,
     pub created_at: Ts,
     pub revised_at: Ts,
+}
+
+fn is_evidence_list(items: &[EvidenceItem], stance: EvidenceStance, decided_at: Ts) -> bool {
+    items
+        .iter()
+        .all(|item| item.stance == stance && item.available_at <= decided_at)
+        && items.windows(2).all(|pair| pair[0].source < pair[1].source)
 }
 
 fn check_scenario_card(fields: &ScenarioCardFields) -> Result<(), ContractError> {
@@ -305,6 +359,25 @@ fn check_scenario_card(fields: &ScenarioCardFields) -> Result<(), ContractError>
         fields.pinned_geometry.is_some() == fields.touch_id.is_some(),
         OBJECT,
         "episode geometry is pinned iff the card is bound to a TOUCH (OBS-05 동결 기하)",
+    )?;
+    ensure(
+        is_evidence_list(
+            &fields.supporting_evidence,
+            EvidenceStance::Supporting,
+            fields.revised_at,
+        ) && is_evidence_list(
+            &fields.conflicting_evidence,
+            EvidenceStance::Conflicting,
+            fields.revised_at,
+        ) && fields.supporting_evidence.iter().all(|item| {
+            fields
+                .conflicting_evidence
+                .iter()
+                .all(|other| other.source != item.source)
+        }),
+        OBJECT,
+        "evidence lists: own stance, one item per source ascending, disjoint, available by \
+         revised_at (I1)",
     )?;
     ensure(fields.ttl_bars > 0, OBJECT, "ttl_bars > 0")?;
     ensure(

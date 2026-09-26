@@ -339,6 +339,40 @@ fn dumps_write_the_line_contracts_and_report_refused_windows_as_error_lines() ->
     assert_eq!(report["step_us"]["samples"], json!(0));
     assert_eq!(report["run_ms"]["samples"], json!(5));
 
+    // perf step --stage campaign over the same closes (C60-10): the scenario stage and the
+    // campaign path per close, the measurement-only CLEAR authority recorded; the history starts at
+    // the end of HF1-KRAKEN (the replay's WARMUP_AFTER_LOCK), both closes are map error lines, so
+    // no card reaches the campaign path.
+    let campaign_out = root.join("campaign.json");
+    let mut args = vec!["perf", "step", "--stage", "campaign", "--stf", "H1"];
+    args.extend(["--out", text(&campaign_out)?]);
+    args.extend([
+        "--from",
+        "2020-01-01T01:00:00Z",
+        "--to",
+        "2020-01-01T03:00:00Z",
+    ]);
+    let mmr = repo_file(&["config", "v3", "mmr_table.v1.toml"]);
+    args.extend(["--mmr-table", text(&mmr)?]);
+    args.extend(series.iter().chain(&roots));
+    let output = run(&args)?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(fs::read_to_string(&campaign_out)?, stdout);
+    let report: Value = serde_json::from_str(stdout.trim_end())?;
+    let fields = ["stage", "closes_per_run", "error_closes_per_run"];
+    let fields: Vec<&Value> = fields.iter().map(|key| &report[*key]).collect();
+    assert_eq!(fields, [&json!("campaign"), &json!(2), &json!(2)]);
+    for key in ["scenario_step_us", "campaign_us", "total_step_us"] {
+        assert_eq!(report[key]["samples"], json!(10), "{key}");
+    }
+    assert!(
+        report["authority"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("CLEAR"))
+    );
+    assert_eq!(report["counts"]["candidates"], json!(0));
+
     // Refused before any output: --from off the 1-minute grid (exit 2, no file).
     let refused_out = root.join("refused.jsonl");
     let mut args = vec!["map", "dump", "--stf", "H1", "--out", text(&refused_out)?];

@@ -15,8 +15,11 @@ use crypto_map::targets::{ApproachOrigin, ConfirmedLeg};
 use crypto_map::views::ViewSet;
 
 use crate::arbitrate::{Absorber, ArbitrationVerdict, ConfirmEvidence};
+use crate::evidence::EvidenceRecord;
+use crate::micro::MicroEvidenceLists;
 use crate::risk_geometry::GateReading;
 use crate::tags::{MacroWindow, NotReadyCause, SymbolCapabilities};
+use crypto_domain::envelope::Provenance;
 
 /// One book step at a closed barrier (`decision_at`).
 #[derive(Debug, Clone, Copy)]
@@ -144,6 +147,44 @@ pub struct FunnelRecord {
     pub gate: Option<GateReading>,
 }
 
+/// Per-symbol evidence feed of a step (`book::evidence`); the book reads only the card side's
+/// SUPPORTING / CONFLICTING items.
+#[derive(Debug, Clone, Copy)]
+pub struct SymbolEvidence<'a> {
+    pub symbol: Symbol,
+    pub micro: Option<MicroFeed<'a>>,
+    /// RF3 · RF4 · RF6 records (`crate::evidence::evaluate_evidence`) for either card side.
+    pub providers: &'a [EvidenceRecord],
+}
+
+/// `crate::micro::split_micro_evidence` output with the time and grade of its inputs.
+#[derive(Debug, Clone, Copy)]
+pub struct MicroFeed<'a> {
+    pub lists: &'a MicroEvidenceLists,
+    pub available_at: Ts,
+    pub provenance: Provenance,
+}
+
+/// Cost input of `slip` / `fund_rate` checked against its capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CostInput {
+    Spread,
+    Atr1m,
+    Atr5m,
+    Funding,
+}
+
+/// A capability and its cost input disagree (READY without the input, or the input under a
+/// not-READY capability). Tags follow the capability; pricing reads only admitted inputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CostInputMismatch {
+    pub at: Ts,
+    pub symbol: Symbol,
+    pub input: CostInput,
+    pub capability_ready: bool,
+    pub input_present: bool,
+}
+
 /// Effects the book hands to the campaign layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardSignal {
@@ -158,4 +199,6 @@ pub struct StepOutput {
     /// Arbitration of the cards created or TRIGGERED in this step, admission-key order per symbol.
     pub verdicts: Vec<ArbitrationVerdict>,
     pub signals: Vec<CardSignal>,
+    /// Capability / cost-input disagreements, per symbol in symbol order.
+    pub diagnostics: Vec<CostInputMismatch>,
 }

@@ -302,6 +302,22 @@ fn validate_window(
     }
     let grid = stfs.first().copied().unwrap_or(Tf::H1);
     let first_close = grid.bar_close(grid.bar_open(Ts(from_us - 1))?)?;
+    let history_start = compute_history_after_lock(symbol, first_close, rows)?;
+    Ok(RunWindow {
+        symbol,
+        from_us,
+        to_us,
+        history_start,
+    })
+}
+
+/// `WARMUP_AFTER_LOCK` (module docs): the warm-up start of `first_close`, moved past the end of
+/// every FINAL_LOCK window of `symbol` that ends by `first_close`.
+fn compute_history_after_lock(
+    symbol: Symbol,
+    first_close: Ts,
+    rows: &[LedgerWindow],
+) -> Result<Ts, ReplayError> {
     let warm_up = compute_warm_up_months(&MapPolicy::v3_initial());
     let mut history_start = compute_history_start(first_close, warm_up)?;
     for row in rows
@@ -312,12 +328,16 @@ fn validate_window(
             history_start = history_start.max(Ts(end));
         }
     }
-    Ok(RunWindow {
-        symbol,
-        from_us,
-        to_us,
-        history_start,
-    })
+    Ok(history_start)
+}
+
+/// [`HISTORY_RULE`] over the ledger file at `ledger_path` (`perf step` uses the replay's rule).
+pub fn read_history_start(
+    ledger_path: &Path,
+    symbol: Symbol,
+    first_close: Ts,
+) -> Result<Ts, ReplayError> {
+    compute_history_after_lock(symbol, first_close, &read_ledger_windows(ledger_path)?)
 }
 
 /// `[t0, t1)` lies inside the union of the BURNED rows naming `symbol`.

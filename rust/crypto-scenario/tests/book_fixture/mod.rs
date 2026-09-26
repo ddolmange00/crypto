@@ -33,7 +33,7 @@ use crypto_map::targets::ConfirmedLeg;
 use crypto_map::views::{ViewEntry, ViewSet, compute_view_scales};
 use crypto_scenario::book::{
     BookError, CostInputs, FillFact, ProvisionalOrigin, ScenarioBook, StepInput, StepOutput,
-    StfStep, SymbolStep, TrackSweep,
+    StfStep, SymbolEvidence, SymbolStep, TrackSweep,
 };
 use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::tags::{MacroWindow, SymbolCapabilities};
@@ -360,13 +360,14 @@ pub struct Extras {
     pub windows: Vec<MacroWindow>,
 }
 
-/// One book step over owned data.
-pub fn run_step_with(
+/// One book step over owned data with evidence feeds.
+pub fn run_step_evidence(
     book: &mut ScenarioBook,
     decision_at: Ts,
     symbols: &[SymbolData],
     extras: &Extras,
     policy: &ScenarioPolicy,
+    evidence: &[SymbolEvidence<'_>],
 ) -> Result<StepOutput, BookError> {
     let stf_steps: Vec<Vec<StfStep<'_>>> = symbols
         .iter()
@@ -412,7 +413,18 @@ pub fn run_step_with(
         macro_windows: &extras.windows,
         recipes: &recipes,
     };
-    book.apply_step(&input, policy, &lsm_policy())
+    book.apply_step_with_evidence(&input, evidence, policy, &lsm_policy())
+}
+
+/// One book step over owned data.
+pub fn run_step_with(
+    book: &mut ScenarioBook,
+    decision_at: Ts,
+    symbols: &[SymbolData],
+    extras: &Extras,
+    policy: &ScenarioPolicy,
+) -> Result<StepOutput, BookError> {
+    run_step_evidence(book, decision_at, symbols, extras, policy, &[])
 }
 
 pub fn run_step(

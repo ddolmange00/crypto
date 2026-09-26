@@ -34,6 +34,7 @@ use serde::Serialize;
 
 pub mod bars;
 pub mod book;
+pub mod facts;
 pub mod lsm;
 pub mod map;
 pub mod map_close;

@@ -1135,3 +1135,162 @@ fn tf_conflict_window_includes_its_boundary() {
         window
     ));
 }
+
+/// T42c tag source: M1_MISSING / BOOK_MISSING / FUNDING_ESTIMATED follow the capability state,
+/// not which slip term happened to be present; a READY capability without its cost input (or an
+/// input under a not-READY capability) is a diagnostic, and pricing reads only admitted inputs.
+#[test]
+fn capability_tags_follow_the_capability_and_mismatches_are_diagnosed() -> TestResult {
+    use crypto_scenario::book::{CostInput, CostInputMismatch};
+    let run = |edit: &dyn Fn(&mut SymbolData)| -> Fallible<(ScenarioCard, Vec<CostInputMismatch>)> {
+        let mut symbols = btc_1h(vec![approaching()], vec![approach(hour(1))?], hour(1))?;
+        edit(&mut symbols[0]);
+        let out = run_step(&mut book_new(), hour(1), &symbols, &Extras::default())?;
+        Ok((card_of(&out, CardKind::SB)?, out.diagnostics))
+    };
+    let (sb, diagnostics) = run(&|s| s.costs.spread_p95 = None)?;
+    assert!(!sb.tags.contains(&CardTag::BookMissing), "BOOK is READY");
+    let ready_without_input = CostInputMismatch {
+        at: hour(1),
+        symbol: crypto_domain::symbol::Symbol::BTC,
+        input: CostInput::Spread,
+        capability_ready: true,
+        input_present: false,
+    };
+    assert_eq!(diagnostics, vec![ready_without_input]);
+    let (sb, diagnostics) = run(&|s| s.caps.book = CapabilityState::Missing)?;
+    assert!(sb.tags.contains(&CardTag::BookMissing));
+    let input_without_ready = CostInputMismatch {
+        capability_ready: false,
+        input_present: true,
+        ..ready_without_input
+    };
+    assert_eq!(diagnostics, vec![input_without_ready]);
+    let (_, diagnostics) = run(&|_| {})?;
+    assert!(diagnostics.is_empty());
+    Ok(())
+}
+
+/// SC-CORE `supporting_evidence[]` / `conflicting_evidence[]`: the card side's SUPPORTING and
+/// CONFLICTING micro and provider items with provenance and time; SILENT / UNKNOWN stay out,
+/// `evidence_score` stays 0 (I13, I14); a later revision without a feed keeps the lists.
+#[test]
+fn card_evidence_lists_come_from_micro_and_provider_verdicts() -> TestResult {
+    use crypto_domain::envelope::Provenance;
+    use crypto_domain::scenario::{EvidenceItem, EvidenceSource, EvidenceStance};
+    use crypto_scenario::book::{MicroFeed, SymbolEvidence};
+    use crypto_scenario::evidence::{
+        EvidenceInput, EvidenceProvider, EvidenceRecord, EvidenceVerdict, InputProvenance,
+    };
+    use crypto_scenario::micro::{MicroEvidence, MicroFeature, split_micro_evidence};
+    let micro = |feature, card_side, verdict| MicroEvidence {
+        feature,
+        card_side,
+        verdict,
+        not_ready: None,
+        silence: None,
+        book_revision: None,
+    };
+    let lists = split_micro_evidence(&[
+        micro(MicroFeature::Cvd, Side::Long, EvidenceVerdict::Supporting),
+        micro(
+            MicroFeature::TakerShare,
+            Side::Long,
+            EvidenceVerdict::Conflicting,
+        ),
+        micro(MicroFeature::Ofi, Side::Long, EvidenceVerdict::Unknown),
+        micro(
+            MicroFeature::Absorption,
+            Side::Short,
+            EvidenceVerdict::Supporting,
+        ),
+    ]);
+    let record = |provider, verdict, inputs: Vec<InputProvenance>| EvidenceRecord {
+        provider,
+        card_side: Side::Long,
+        verdict,
+        unknown_cause: None,
+        silent_reason: None,
+        inputs,
+        legacy_source: "test",
+    };
+    let funding = InputProvenance {
+        input: EvidenceInput::FundingRate,
+        available_at: hour(0),
+        provenance: Provenance::ADirect,
+    };
+    let providers = vec![
+        record(
+            EvidenceProvider::Rf4,
+            EvidenceVerdict::Supporting,
+            vec![funding],
+        ),
+        record(EvidenceProvider::Rf3, EvidenceVerdict::Unknown, vec![]),
+    ];
+    let micro_at = Ts(hour(1).0 - 60_000_000);
+    let feed = [SymbolEvidence {
+        symbol: crypto_domain::symbol::Symbol::BTC,
+        micro: Some(MicroFeed {
+            lists: &lists,
+            available_at: micro_at,
+            provenance: Provenance::BReconstructed,
+        }),
+        providers: &providers,
+    }];
+    let mut book = book_new();
+    let symbols = btc_1h(vec![approaching()], vec![approach(hour(1))?], hour(1))?;
+    let out = run_step_evidence(
+        &mut book,
+        hour(1),
+        &symbols,
+        &Extras::default(),
+        &policy(),
+        &feed,
+    )?;
+    let item = |source, stance, provenance, available_at| EvidenceItem {
+        source,
+        stance,
+        provenance,
+        available_at,
+    };
+    let (sb, sx) = (card_of(&out, CardKind::SB)?, card_of(&out, CardKind::SX)?);
+    let supporting = vec![
+        item(
+            EvidenceSource::Rf4,
+            EvidenceStance::Supporting,
+            Provenance::ADirect,
+            hour(0),
+        ),
+        item(
+            EvidenceSource::Cvd,
+            EvidenceStance::Supporting,
+            Provenance::BReconstructed,
+            micro_at,
+        ),
+    ];
+    assert_eq!(sb.supporting_evidence, supporting);
+    let conflicting = vec![item(
+        EvidenceSource::TakerShare,
+        EvidenceStance::Conflicting,
+        Provenance::BReconstructed,
+        micro_at,
+    )];
+    assert_eq!(sb.conflicting_evidence, conflicting);
+    assert_eq!(sx.supporting_evidence.len(), 1);
+    assert!(sx.conflicting_evidence.is_empty());
+    assert!(
+        sb.evidence_score_f64.abs() < f64::EPSILON,
+        "recorded only (I14)"
+    );
+    let touch = on_s(
+        LevelEventKind::Touch,
+        LsmRow::L02,
+        1,
+        Some(TOUCH_A),
+        hour(2),
+    )?;
+    let symbols = btc_1h(vec![testing(TOUCH_A, 1)?], vec![touch], hour(2))?;
+    let out = run_step(&mut book, hour(2), &symbols, &Extras::default())?;
+    assert_eq!(card_of(&out, CardKind::SB)?.supporting_evidence, supporting);
+    Ok(())
+}

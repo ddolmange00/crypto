@@ -2,7 +2,7 @@
 //! cost rows). Shared by creation, TOUCH binding and view revisions.
 use crypto_domain::ids::{CardId, LevelTrackId};
 use crypto_domain::level::EpisodeGeom;
-use crypto_domain::num::Px;
+use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::{
     EntryStage, RevisionCause, ScenarioCardFields, ScenarioRevisionKind,
 };
@@ -12,23 +12,62 @@ use crypto_map::lsm::geometry::compute_eps;
 use crypto_map::policy::LsmPolicy;
 use crypto_map::views::ViewEntry;
 
-use super::input::{StfStep, SymbolStep};
+use super::input::{CostInput, CostInputMismatch, StfStep, SymbolStep};
 use super::{BookError, ScenarioBook, StepContext, input_error};
 use crate::cards::policy::ScenarioPolicy;
 use crate::cards::{
     build_stage_plan, compute_build_zone, is_build_zone_short_of_target, plan_stages,
 };
-use crate::risk_geometry::{
-    CostTerms, SlipEstimate, SlipInputs, estimate_fund_rate, estimate_slip,
-};
+use crate::risk_geometry::{CostTerms, SlipInputs, estimate_fund_rate, estimate_slip};
 use crate::room_gate::{AnchorGeometry, CardGateInput, CardGateOutcome, evaluate_card_gate};
 
-/// Cost terms of one card side plus the capability flags they went through.
+/// Cost terms of one card side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Pricing {
     pub terms: CostTerms,
-    pub slip: SlipEstimate,
-    pub funding_estimated: bool,
+}
+
+/// Capability / cost-input disagreements of a symbol (tags.rs module doc).
+pub(super) fn evaluate_cost_input_mismatches(
+    symbol: &SymbolStep<'_>,
+    at: Ts,
+) -> Vec<CostInputMismatch> {
+    let (caps, costs) = (&symbol.capabilities, symbol.costs);
+    let pairs = [
+        (
+            CostInput::Spread,
+            caps.is_book_ready(),
+            costs.spread_p95.is_some(),
+        ),
+        (
+            CostInput::Atr1m,
+            caps.is_bar_ready(Tf::M1),
+            costs.atr_1m.is_some(),
+        ),
+        (
+            CostInput::Atr5m,
+            caps.is_bar_ready(Tf::M5),
+            costs.atr_5m.is_some(),
+        ),
+        (
+            CostInput::Funding,
+            caps.is_funding_ready(),
+            costs.funding_per_interval.is_some(),
+        ),
+    ];
+    pairs
+        .into_iter()
+        .filter(|(_, ready, present)| ready != present)
+        .map(
+            |(input, capability_ready, input_present)| CostInputMismatch {
+                at,
+                symbol: symbol.symbol,
+                input,
+                capability_ready,
+                input_present,
+            },
+        )
+        .collect()
 }
 
 /// `slip` and `fund_rate` from the inputs the capability mask admits (tags.rs module doc);
@@ -73,8 +112,6 @@ pub(super) fn compute_pricing(
             slip: slip.slip,
             fund_rate: fund.fund_rate,
         },
-        slip,
-        funding_estimated: fund.estimated,
     }))
 }
 

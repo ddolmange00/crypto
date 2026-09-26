@@ -29,8 +29,8 @@ use crypto_domain::ids::{TouchId, ViewId};
 use crypto_domain::level::{EpisodeGeom, StructuralRole};
 use crypto_domain::num::{NumError, Px, Rate, Ts};
 use crypto_domain::scenario::{
-    CardKind, CardPin, CardTag, CardVariant, EntryStage, FirstTargetRef, ScenarioCard,
-    ScenarioCardFields, ScenarioLifecycle, Targets, ZoneBand,
+    CardKind, CardPin, CardTag, CardVariant, EntryStage, EvidenceItem, FirstTargetRef,
+    ScenarioCard, ScenarioCardFields, ScenarioLifecycle, Targets, ZoneBand,
 };
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
@@ -209,6 +209,9 @@ pub struct CardSeed<'a> {
     /// SCOUT allowed ([`is_scout_planned`]).
     pub scout: bool,
     pub tags: BTreeSet<CardTag>,
+    /// Evidence lists (`book::evidence`); recorded only (I14).
+    pub supporting_evidence: Vec<EvidenceItem>,
+    pub conflicting_evidence: Vec<EvidenceItem>,
     pub map_revision: Revision,
     pub config_hash: Digest32,
     pub recipes: Vec<RecipeVersion>,
@@ -319,6 +322,8 @@ pub fn build_card(seed: &CardSeed<'_>, policy: &ScenarioPolicy) -> Result<CardBu
         targets: build_card_targets(seed.targets, gate.t1_near),
         net_room_r: gate.reading.net_room_r.unwrap_or_default(),
         allowed_recipes: seed.recipes.iter().map(|v| v.recipe_id.clone()).collect(),
+        supporting_evidence: seed.supporting_evidence.clone(),
+        conflicting_evidence: seed.conflicting_evidence.clone(),
         tags: seed.tags.clone(),
         ttl_bars: read_ttl_bars(seed.stf, policy)?,
         pin: CardPin {

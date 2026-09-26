@@ -45,6 +45,9 @@ use manifest::{RunWindow, ValidManifest, load_manifest};
 pub enum ReplayError {
     #[error("run manifest {rule}: {detail}")]
     Manifest { rule: &'static str, detail: String },
+    /// `perf step --stage campaign`: the campaign path of a close failed (a kernel error).
+    #[error("campaign stage: {0}")]
+    Campaign(String),
     #[error(transparent)]
     Holdout(#[from] HoldoutError),
     #[error(transparent)]

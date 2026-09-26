@@ -11,6 +11,7 @@ use crypto_map::alignment::{MapFrame, apply_btc_context, evaluate_alignment};
 use crypto_map::lsm::geometry::evaluate_tested_role;
 use crypto_map::targets::{TargetError, TargetGeometry, select_active_levels, select_targets};
 
+use super::evidence::build_card_evidence;
 use super::input::{FunnelRecord, RevisionRecord, StfStep, SymbolStep, WhyNot};
 use super::pricing::{Pricing, Reprice, compute_pricing, frozen_anchor, read_sweep, view_anchor};
 use super::{BookCard, BookError, ScenarioBook, StepContext, input_error};
@@ -23,7 +24,8 @@ use crate::rank::{RankInput, evaluate_rank};
 use crate::risk_geometry::GateReading;
 use crate::room_gate::{AnchorGeometry, CardGate};
 use crate::tags::{
-    NotReadyCause, TagInputs, build_tags, evaluate_readiness, is_in_event_window, is_tf_conflict,
+    NotReadyCause, TagInputs, build_tags, evaluate_capability_tags, evaluate_readiness,
+    is_in_event_window, is_tf_conflict,
 };
 
 /// Per-event facts shared by both kinds of the pair.
@@ -403,9 +405,13 @@ impl ScenarioBook {
             gapped: !candidate.scout_triggers || stf.gapped,
             late: stf.late,
             role_uncertain: state.role_uncertain,
-            slip: pricing.slip,
-            funding_estimated: pricing.funding_estimated,
+            capability: evaluate_capability_tags(&symbol.capabilities),
         });
+        let (supporting_evidence, conflicting_evidence) =
+            match self.read_evidence_feed(ctx, symbol.symbol) {
+                Some(feed) => build_card_evidence(feed, kind.side(), at)?,
+                None => (Vec::new(), Vec::new()),
+            };
         let consume = candidate.consume;
         Ok(CardSeed {
             card_id: compute_card_id(symbol.symbol, event.stf, event.track_id, kind, consume)?,
@@ -428,6 +434,8 @@ impl ScenarioBook {
             tick: symbol.tick,
             scout: is_scout_planned(rank, exception, candidate.scout_triggers),
             tags,
+            supporting_evidence,
+            conflicting_evidence,
             map_revision: ctx.input.map_revision,
             config_hash: ctx.input.config_hash,
             recipes: ctx.input.recipes.get(&kind).cloned().unwrap_or_default(),

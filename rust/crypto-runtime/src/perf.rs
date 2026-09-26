@@ -23,6 +23,7 @@
 //!
 //! Percentiles are nearest rank. The line records the build profile (`release` / `debug`): only a
 //! release run is budget evidence (§5-10). Nothing is written except `--out` (the same line).
+use std::path::PathBuf;
 use std::time::Instant;
 
 use crypto_domain::num::Px;
@@ -35,14 +36,15 @@ use serde::Serialize;
 use crate::dump::map::{
     MapCloseSink, compute_close_range, compute_map_closes, compute_nearest_rank,
 };
-use crate::dump::map_close::{
-    GroupReport, MapLine, MapSettings, compute_history_start, compute_warm_up_months,
-};
+use crate::dump::map_close::{GroupReport, MapLine, MapSettings, compute_warm_up_months};
 use crate::dump::{DumpError, DumpSource, LakeMonths, compute_elapsed_ms};
 use crate::replay::driver::ReplaySink;
 use crate::replay::lines::{ErrorLine, FunnelLine, RevisionLine};
-use crate::replay::manifest::{RunWindow, compute_config_hash};
+use crate::replay::manifest::{RunWindow, compute_config_hash, read_history_start};
 use crate::replay::outcome::OutcomeLine;
+mod campaign;
+mod campaign_run;
+
 use crate::replay::{
     ReplayError, ReplaySinkWithOutcomes, RunPlan, compute_grid_closes, run_window,
 };
@@ -60,6 +62,9 @@ pub enum PerfStage {
     Map,
     /// Map + LSM lanes + ScenarioBook per grid close (C50-12, `replay::driver`).
     Scenario,
+    /// The scenario stage plus the no-fill campaign path of every open card (C60-10,
+    /// [`campaign`]).
+    Campaign,
 }
 
 /// Trend window of the scenario stage: the C50-14 manifest's pre-registered `trend_bars`.
@@ -74,6 +79,16 @@ pub struct PerfStepCommand {
     pub stf: Tf,
     /// Period-level width floor (`map dump --tick`).
     pub tick: Px,
+    /// `config/v3/mmr_table.v1.toml` (campaign stage only; read from the file).
+    pub mmr_table: PathBuf,
+}
+
+/// One `perf step` line: the step report of the map and scenario stages, or the campaign report.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum PerfReport {
+    Step(Box<PerfStepReport>),
+    Campaign(Box<campaign_run::CampaignPerfReport>),
 }
 
 /// Nearest-rank summary of one sample set.
@@ -189,10 +204,13 @@ impl MapCloseSink for PerfSink {
 }
 
 /// Runs the warm-up and measured runs of `command` (module docs).
-pub fn execute_perf_step(command: &PerfStepCommand) -> Result<PerfStepReport, ReplayError> {
+pub fn execute_perf_step(command: &PerfStepCommand) -> Result<PerfReport, ReplayError> {
     match command.stage {
-        PerfStage::Map => Ok(execute_perf_map(command)?),
-        PerfStage::Scenario => execute_perf_scenario(command),
+        PerfStage::Map => Ok(PerfReport::Step(Box::new(execute_perf_map(command)?))),
+        PerfStage::Scenario => Ok(PerfReport::Step(Box::new(execute_perf_scenario(command)?))),
+        PerfStage::Campaign => Ok(PerfReport::Campaign(Box::new(
+            campaign_run::execute_perf_campaign(command)?,
+        ))),
     }
 }
 
@@ -211,6 +229,37 @@ struct ScenarioPerfSink {
     errors: u64,
     step_us: Vec<u64>,
     load_us: Vec<u64>,
+}
+
+/// The plan and window of the scenario and campaign stages (module docs) and the ledger they
+/// read through.
+fn plan_scenario(
+    command: &PerfStepCommand,
+) -> Result<(RunPlan, RunWindow, HoldoutLedger), ReplayError> {
+    let source = &command.source;
+    let stfs = match command.stf {
+        Tf::H1 => vec![Tf::H1, Tf::H4],
+        _ => vec![Tf::H4],
+    };
+    let plan = RunPlan {
+        venue: source.venue,
+        stfs,
+        tick: command.tick,
+        trend_bars: SCENARIO_TREND_BARS,
+        config_hash: compute_config_hash(command.tick, SCENARIO_TREND_BARS)?,
+    };
+    let grid = plan.stfs.first().copied().unwrap_or(Tf::H1);
+    let (first, _) = compute_grid_closes(grid, source.from_us, source.to_us)?;
+    let ledger = HoldoutLedger::load(&source.ledger)?;
+    let history_start = read_history_start(&source.ledger, source.symbol, first)?;
+    ledger.validate_read(source.symbol, history_start.0, source.to_us)?;
+    let window = RunWindow {
+        symbol: source.symbol,
+        from_us: source.from_us,
+        to_us: source.to_us,
+        history_start,
+    };
+    Ok((plan, window, ledger))
 }
 
 impl ReplaySink for ScenarioPerfSink {
@@ -245,33 +294,11 @@ impl ReplaySinkWithOutcomes for ScenarioPerfSink {
 }
 
 /// The scenario stage (module docs): lanes 1H + 4H on the 1H grid for `--stf H1`, the 4H lane
-/// alone for `--stf H4`; the history start of `replay` (`WARMUP_AFTER_LOCK` without a lock:
-/// a history meeting a FINAL_LOCK window is refused); no BTC context (one symbol).
+/// alone for `--stf H4`; the history start of `replay` (`WARMUP_AFTER_LOCK`, then the read guard
+/// over `[history start, --to)`); no BTC context (one symbol).
 fn execute_perf_scenario(command: &PerfStepCommand) -> Result<PerfStepReport, ReplayError> {
     let source = &command.source;
-    let stfs = match command.stf {
-        Tf::H1 => vec![Tf::H1, Tf::H4],
-        _ => vec![Tf::H4],
-    };
-    let plan = RunPlan {
-        venue: source.venue,
-        stfs,
-        tick: command.tick,
-        trend_bars: SCENARIO_TREND_BARS,
-        config_hash: compute_config_hash(command.tick, SCENARIO_TREND_BARS)?,
-    };
-    let grid = plan.stfs.first().copied().unwrap_or(Tf::H1);
-    let (first, _) = compute_grid_closes(grid, source.from_us, source.to_us)?;
-    let warm_up = compute_warm_up_months(&MapPolicy::v3_initial());
-    let history_start = compute_history_start(first, warm_up)?;
-    let ledger = HoldoutLedger::load(&source.ledger)?;
-    ledger.validate_read(source.symbol, history_start.0, source.to_us)?;
-    let window = RunWindow {
-        symbol: source.symbol,
-        from_us: source.from_us,
-        to_us: source.to_us,
-        history_start,
-    };
+    let (plan, window, ledger) = plan_scenario(command)?;
     let lake = LakeMonths::open(source, &ledger)?;
     let mut measured = ScenarioPerfSink::default();
     let mut run_ms = Vec::with_capacity(MEASURED_RUNS);

@@ -279,6 +279,8 @@ fn card_fields(kind: CardKind, variant: CardVariant, side: Side) -> ScenarioCard
         },
         net_room_r: Rate(80_000_000),
         allowed_recipes: vec![],
+        supporting_evidence: vec![],
+        conflicting_evidence: vec![],
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {

@@ -95,6 +95,8 @@ fn card(spec: &Spec) -> Fallible<ScenarioCard> {
         },
         net_room_r: Rate(spec.net * E8 / 100),
         allowed_recipes: Vec::new(),
+        supporting_evidence: Vec::new(),
+        conflicting_evidence: Vec::new(),
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {

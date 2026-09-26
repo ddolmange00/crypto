@@ -1,0 +1,38 @@
+# mmr_table.v1 — versioned static MMR model (정본 = STRATEGY.md §5 SC-CORE 「청산 실행 가능성」 표 MMR 행 ·
+# §8 RISK-00 3 · §12 PARAM-00 `mmr_table.v1` · §21-3 "v3 MMR 모형").
+# Parsed by rust/crypto-campaign/src/feasibility/mmr_table.rs (`parse_mmr_table`, grammar in its module
+# doc); the runtime reads this file and passes the text, kernel crates do no IO.
+#
+# Model, not a measurement: provenance C_MODELLED. leverageBracket is a SIGNED endpoint and is never
+# queried. Single tier, cum 0. Values = Arm A `app/venue_bracket.py` `_MEASURED_MMR_BY_SYMBOL`
+# (BTC·ETH·SOL·XRP) and `_CONSERVATIVE_FALLBACK_MMR` 0.01 (BNB, A4); every symbol is at or above its
+# live tier-1 MMR (§21-3: BTC·ETH 0.40 %, SOL·XRP·BNB 0.50 %), so the model is conservative.
+# A new value = a new version file (mmr_table.v2), never an in-place edit.
+
+version = "mmr_table.v1"
+provenance = "C_MODELLED"
+
+# `venue.max_notional_usdt`: a combined symbol notional above this has an unknown tier → DENY
+# (RISK-00 3). 1,000,000 USDT # unverified initial — Arm A `app/venue_bracket.py:95`
+# `_CONSERVATIVE_MAX_NOTIONAL` (the consumer-side default of the Arm A dial of the same name).
+max_notional_usdt = 1000000
+
+[symbols.BTC]
+mmr = 0.004
+cum_usdt = 0
+
+[symbols.ETH]
+mmr = 0.005
+cum_usdt = 0
+
+[symbols.SOL]
+mmr = 0.010
+cum_usdt = 0
+
+[symbols.XRP]
+mmr = 0.006
+cum_usdt = 0
+
+[symbols.BNB]
+mmr = 0.010
+cum_usdt = 0

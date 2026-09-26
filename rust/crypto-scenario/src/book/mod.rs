@@ -43,6 +43,7 @@
 //!   in the step output); branch firings, consumed keys and seen event keys are kept for the
 //!   longest TTL / conflict window and dropped with the track's LEVEL_EXPIRE.
 mod create;
+mod evidence;
 mod input;
 mod lifecycle;
 mod pricing;
@@ -65,8 +66,9 @@ use crypto_map::policy::LsmPolicy;
 use crypto_map::targets::TargetError;
 
 pub use input::{
-    CardSignal, CostInputs, FillFact, FunnelRecord, ProvisionalOrigin, RevisionRecord, StepInput,
-    StepOutput, StfStep, SymbolStep, TrackSweep, WhyNot,
+    CardSignal, CostInput, CostInputMismatch, CostInputs, FillFact, FunnelRecord, MicroFeed,
+    ProvisionalOrigin, RevisionRecord, StepInput, StepOutput, StfStep, SymbolEvidence, SymbolStep,
+    TrackSweep, WhyNot,
 };
 pub use view::CardContext;
 
@@ -145,6 +147,8 @@ pub(crate) struct StepContext<'a, 'p> {
     pub policy: &'p ScenarioPolicy,
     pub lsm: &'p LsmPolicy,
     pub out: StepOutput,
+    /// Per-symbol evidence feeds of the step (empty = no feed; lists are then kept).
+    pub evidence: &'a [SymbolEvidence<'a>],
     /// Cards created or TRIGGERED in this step (arbitration input).
     pub touched: BTreeSet<CardId>,
 }
@@ -159,11 +163,23 @@ impl ScenarioBook {
         self.last_step
     }
 
-    /// One step (module doc). `decision_at` equal to the last step → empty output (idempotent);
-    /// earlier → error.
+    /// One step without evidence feeds (map/scenario replay).
     pub fn apply_step(
         &mut self,
         input: &StepInput<'_>,
+        policy: &ScenarioPolicy,
+        lsm: &LsmPolicy,
+    ) -> Result<StepOutput, BookError> {
+        self.apply_step_with_evidence(input, &[], policy, lsm)
+    }
+
+    /// One step (module doc) with per-symbol evidence feeds for `supporting_evidence[]` /
+    /// `conflicting_evidence[]`. `decision_at` equal to the last step → empty output
+    /// (idempotent); earlier → error.
+    pub fn apply_step_with_evidence(
+        &mut self,
+        input: &StepInput<'_>,
+        evidence: &[SymbolEvidence<'_>],
         policy: &ScenarioPolicy,
         lsm: &LsmPolicy,
     ) -> Result<StepOutput, BookError> {
@@ -182,6 +198,7 @@ impl ScenarioBook {
             policy,
             lsm,
             out: StepOutput::default(),
+            evidence,
             touched: BTreeSet::new(),
         };
         next.apply_fills(&ctx);
@@ -190,6 +207,10 @@ impl ScenarioBook {
         next.record_firings(input);
         let mut symbols: Vec<&SymbolStep<'_>> = input.symbols.iter().collect();
         symbols.sort_by_key(|step| step.symbol);
+        for symbol in &symbols {
+            let mismatches = pricing::evaluate_cost_input_mismatches(symbol, input.decision_at);
+            ctx.out.diagnostics.extend(mismatches);
+        }
         for symbol in &symbols {
             for stf in symbol.stfs {
                 next.apply_track_rekeys(&mut ctx, symbol, stf)?;
@@ -226,6 +247,16 @@ impl ScenarioBook {
         let from = entry.card.revision;
         let mut fields = entry.card.clone().into_fields();
         change(&mut fields);
+        let feed = ctx
+            .evidence
+            .iter()
+            .find(|feed| feed.symbol == fields.symbol);
+        if let Some(feed) = feed {
+            let (supporting, conflicting) =
+                evidence::build_card_evidence(feed, fields.side, ctx.input.decision_at)?;
+            fields.supporting_evidence = supporting;
+            fields.conflicting_evidence = conflicting;
+        }
         fields.revision = crypto_domain::ids::Revision(from.0 + 1);
         fields.revised_at = ctx.input.decision_at;
         let card = ScenarioCard::try_from(fields)?;
@@ -239,6 +270,15 @@ impl ScenarioBook {
         entry.card = card.clone();
         ctx.out.revisions.push(RevisionRecord { revision, card });
         Ok(())
+    }
+
+    /// The step's evidence feed of `symbol`, if any.
+    pub(crate) fn read_evidence_feed<'e>(
+        &self,
+        ctx: &StepContext<'e, '_>,
+        symbol: Symbol,
+    ) -> Option<&'e SymbolEvidence<'e>> {
+        ctx.evidence.iter().find(|feed| feed.symbol == symbol)
     }
 
     fn prune(&mut self, decision_at: Ts, policy: &ScenarioPolicy) -> Result<(), BookError> {
