@@ -40,11 +40,10 @@ use crypto_domain::instrument::{InstrumentSpec, QtyDenied};
 use crypto_domain::num::{E8, Money, NumError, Px, Qty, Rate, Rounding};
 use crypto_domain::symbol::Side;
 use crypto_domain::trend::{Alignment, Rank};
+use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::risk_geometry::{
     CostTerms, GateReading, GateThresholds, RoomVerdict, room_gate, u_cost,
 };
-
-use crate::policy::CampaignRiskPolicy;
 
 /// Why sizing could not run (malformed input or arithmetic), as opposed to a skipped stage.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -93,15 +92,12 @@ pub fn compute_equity_snapshot(inputs: &EquityInputs) -> Result<Money, SizingErr
         .checked_add(unrealized_loss)?)
 }
 
-/// `m_align` × `m_rank` of the card (RISK-00 1; the two only size multipliers, no clamp).
-pub fn build_multipliers(
-    policy: &CampaignRiskPolicy,
-    alignment: Alignment,
-    rank: Rank,
-) -> Multipliers {
+/// `m_align` × `m_rank` of the card (RISK-00 1; the two only size multipliers, no clamp), read
+/// from their single declaration `ScenarioPolicy` (`risk.alignment_mult` · `risk.rank_mult`).
+pub fn build_multipliers(card: &ScenarioPolicy, alignment: Alignment, rank: Rank) -> Multipliers {
     Multipliers {
-        alignment: policy.alignment_mult.get(alignment),
-        rank: policy.rank_mult.get(rank),
+        alignment: card.alignment_mult.read(alignment),
+        rank: card.rank_mult(rank),
     }
 }
 
@@ -265,6 +261,48 @@ fn floor_stage_qty(
             notional,
             min_notional,
         })),
+    }
+}
+
+/// `risk.r_denominator` (D-17; 절제 ⑪): the line `u(P)` and the stage's room gate are measured
+/// against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RDenominator {
+    /// Emergency line E (D-17 기본).
+    Emergency,
+    /// Ablation ⑪: thesis line I.
+    Thesis,
+}
+
+/// Sizing switches (STRATEGY §12 PARAM-00 `risk.r_denominator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizingPolicy {
+    /// `risk.r_denominator` E `# unverified initial` (D-17; 절제 ⑪ = I).
+    pub r_denominator: RDenominator,
+}
+
+impl SizingPolicy {
+    pub const fn v3_initial() -> Self {
+        Self {
+            r_denominator: RDenominator::Emergency,
+        }
+    }
+}
+
+/// [`size_stage`] with the R denominator of `policy`: under [`RDenominator::Thesis`] the stage is
+/// sized and gated against the card's thesis line `thesis_px` in place of E (ablation ⑪); the
+/// default is `size_stage(input)` unchanged.
+pub fn size_stage_with(
+    input: &StageSizingInput<'_>,
+    policy: &SizingPolicy,
+    thesis_px: Px,
+) -> Result<StageSizing, SizingError> {
+    match policy.r_denominator {
+        RDenominator::Emergency => size_stage(input),
+        RDenominator::Thesis => size_stage(&StageSizingInput {
+            emergency_px: thesis_px,
+            ..*input
+        }),
     }
 }
 

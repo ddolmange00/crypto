@@ -99,6 +99,7 @@ mod continuity;
 mod drift;
 pub mod geometry;
 mod intrabar;
+mod pinned;
 mod work;
 
 use crypto_domain::bar::{Bar, BarRef};
@@ -115,7 +116,8 @@ use crate::views::ViewEntry;
 pub use book::{LsmBook, LsmCloseStep};
 pub use drift::apply_identity_drift;
 use geometry::PriceRange;
-use work::{Qualifiers, Work};
+pub use pinned::{PinnedBar, create_pinned_track, lsm_pinned_step};
+use work::{Qualifiers, Work, ZoneSource};
 
 /// The break bar is ACCEPT count #1 (OBS-05 전이표 "`lsm.accept_bars` 2(돌파 봉 = #1)").
 const BREAK_BAR_COUNT: u32 = 1;
@@ -265,6 +267,7 @@ pub fn validate_lsm_policy(policy: &LsmPolicy) -> Result<(), LsmError> {
         p.shape_k,
         p.depart_k,
         p.retest_band_k,
+        p.eps_uncertainty_c,
     ];
     if rates.iter().any(|rate| rate.0 < 0) || p.n_leave < p.n_arm {
         return fail("rates >= 0 and n_leave >= n_arm (hysteresis)");
@@ -341,6 +344,17 @@ pub fn lsm_on_1m(
     ctx: &LsmContext,
     policy: &LsmPolicy,
 ) -> Result<LsmOutput, LsmError> {
+    step_intrabar(track, ZoneSource::Live(view), bar, ctx, policy)
+}
+
+/// [`lsm_on_1m`] on a zone source (live view or pinned geometry).
+fn step_intrabar(
+    track: &LevelTrack,
+    source: ZoneSource<'_>,
+    bar: &Bar,
+    ctx: &LsmContext,
+    policy: &LsmPolicy,
+) -> Result<LsmOutput, LsmError> {
     validate_step(track, ctx, policy)?;
     if !matches!(bar.tf, Tf::M1 | Tf::M5) || !bar.finalized {
         return Err(input_error(
@@ -366,7 +380,7 @@ pub fn lsm_on_1m(
         policy,
         resolved_touch: None,
     };
-    intrabar::apply_range_rows(&mut work, view, &read_range(bar), bar.tf != Tf::M1)?;
+    intrabar::apply_range_rows(&mut work, source, &read_range(bar), bar.tf != Tf::M1)?;
     work.track.progress.last_intrabar_close = Some(bar_ref.close_time);
     Ok((work.track, work.events))
 }
@@ -381,11 +395,22 @@ pub fn lsm_on_stf_close(
     ctx: &LsmContext,
     policy: &LsmPolicy,
 ) -> Result<LsmOutput, LsmError> {
+    step_stf_close(track, ZoneSource::Live(view), close, ctx, policy)
+}
+
+/// [`lsm_on_stf_close`] on a zone source (live view or pinned geometry).
+fn step_stf_close(
+    track: &LevelTrack,
+    source: ZoneSource<'_>,
+    close: StfClose<'_>,
+    ctx: &LsmContext,
+    policy: &LsmPolicy,
+) -> Result<LsmOutput, LsmError> {
     validate_step(track, ctx, policy)?;
     match close {
         StfClose::Gapped { bar_ref } => apply_gapped_close(track, bar_ref, ctx, policy),
         StfClose::Closed { bar, range_source } => {
-            close::apply_closed_bar(track, view, bar, range_source, ctx, policy)
+            close::apply_closed_bar(track, source, bar, range_source, ctx, policy)
         }
     }
 }

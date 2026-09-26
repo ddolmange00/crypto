@@ -1,0 +1,11 @@
+# Ablation arm ⑩ 가격 배치 → RETEST_HOLD 확인 뒤 게시 (EVID-00 ⑩; R07-a #21).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 10
+variant = "RETEST_HOLD_CONFIRM"
+
+[exec]
+peg_rule = "RETEST_HOLD_CONFIRM"

@@ -1,0 +1,11 @@
+# Ablation arm ⑫ T1_NEAR_REJECT(D-26) 켬 → 끔 (EVID-00 ⑫; PARAM-00 mgmt.near_reject; R07-a #29).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 12
+variant = "OFF"
+
+[mgmt.near_reject]
+enabled = false

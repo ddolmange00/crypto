@@ -1,0 +1,14 @@
+# Ablation arm ⑯ 구역 기하(D-29) sTF 투영 → 지도 원폭 + ε uncertainty(c_eps 1.0) (EVID-00 ⑯; R07 잔여).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 16
+variant = "RAW_WIDTH"
+
+[lsm]
+eps_uncertainty_c = "1.0"
+
+[map]
+zone_geometry = "RAW_WIDTH_UNCERTAINTY"

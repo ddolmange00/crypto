@@ -1,0 +1,401 @@
+//! Ablation arms ①~⑱ as config variants — no code branches (PLAN I30 C70-10 · §1-7 수용 "절제 arm
+//! ①~⑱ 각 config 변형이 NUMERIC 경계를 통과하고 기본값과 다른 decision hash를 냄"; STRATEGY §10
+//! EVID-00 절제 축 · 튜닝 규약; §12 PARAM-00 · R07-a; ARCHITECTURE §5-6 config_hash · TOML float
+//! 금지; D-23 D-25 D-26 D-29 D-32 D-37 D-38). Pure: the loader takes text, no IO.
+//!
+//! [`REGISTRY`] is the pre-registered list: every arm variant with its delta over the §12 initial
+//! policies. An arm file (`config/v3/ablation/arm_NN_*.toml`) names `[arm] id` and `variant` and
+//! must carry exactly that delta ([`load_arm_config`]); a file outside the registry is refused
+//! (EVID-00 "결과를 본 뒤 격자를 바꾸지 않는다", T135). The delta is applied to the policy structs the
+//! kernel reads ([`ArmPolicySet`]: one owner struct per key — `crypto_map::policy::{MapPolicy,
+//! LsmPolicy, TrendPolicy}`, `crypto_scenario::cards::ScenarioPolicy` (room gate, peg cap, runner
+//! fraction, STATE-03 row 2 rank), `crypto_scenario::thesis::ThesisPolicy`,
+//! `crypto_campaign::{policy::CampaignRiskPolicy, reservation::ReservationPolicy, sizing::
+//! SizingPolicy, manage::MgmtPolicy}`), the owners' NUMERIC validators run, and the effective values
+//! of the registry keys are hashed per section ([`ArmConfig::section_hashes`]).
+//!
+//! The config loader is runtime-owned (ARCHITECTURE): the registry lives in `crypto-runtime` (moved
+//! from `crypto-campaign::promotion::ablation`, 2026-09-26) so it can reach every owner. Keys whose
+//! consumer acts only in the 80 % shadow or has no kernel model yet live in [`PendingSwitches`]
+//! with the reason on the field; the C70-10 acceptance lists those variants as PENDING.
+//!
+//! Decisions (canon silent):
+//! - One file per (arm, variant): multi-alternative axes register each EVID-00 alternative (⑦ A · B ·
+//!   하위 TF 트레일, ⑩ 0.35 · 0.5 · 하반부 · RETEST_HOLD 확인 뒤 게시, ⑭ τ_max ∞ · churn · MAJOR만,
+//!   ⑮ −0.10·A · +0.25·폭).
+//! - ③ 단일 진입 100 % = CONFIRMATION 1.0 (the TRIGGERED stage; SCOUT is pre-trigger), SCOUT and
+//!   CONVICTION 0.
+//! - ⑤ 고정 TP 40/60 = TACTICAL 40 / runner 60 for every alignment (MGMT-02 column notation).
+//! - ⑬ 50 % resting + 50 % REJECT 조건부 = `mgmt.runner_fraction.against` 0.5: the runner half is
+//!   then handled by the MGMT-02 REJECT rule like any runner.
+//! - ⑭ churn arm = the PARAM-00 value "24봉 안 2회"; τ_max arm = ∞ (the grid end; 2 · 5 are R07-a
+//!   rows 14-15, a separate numeric axis).
+//! - `mgmt.max_adds` ∈ [0, 2]: the `Layer` contract admits PYRAMID layers 1 and 2 only.
+mod apply;
+mod hash;
+pub mod toml_subset;
+
+use crypto_domain::num::Rate;
+
+pub use apply::{
+    ArmConfig, ArmPolicySet, PendingSwitches, build_arm_config, load_arm_config, validate_policies,
+};
+pub use hash::{ARM_CONFIG_SECTION_TAG, project_sections};
+
+/// The EVID-00 절제 axes ①~⑱ (⑲ is R07 잔여, M1 이후).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AblationArm {
+    /// ① 지도(D1 이상 레벨) → 4H·1H 구역만.
+    MapHigherLevels,
+    /// ② 여지 게이트 → 카드 무제한 생성.
+    RoomGate,
+    /// ③ 단계 진입 → 단일 진입 100 %.
+    StagedEntry,
+    /// ④ 불타기 ①② → 추가 없음.
+    Pyramid,
+    /// ⑤ 정렬별 러너 → 고정 TP 40/60.
+    RunnerByAlignment,
+    /// ⑥ sTF 관리 → 3분봉 관리.
+    StfManagement,
+    /// ⑦ 러너 규칙(D-25) C → A / B / 하위 TF 트레일.
+    RunnerRule,
+    /// ⑧ 거부형 논지(D-23) 2봉 → 1봉.
+    RejectionThesis,
+    /// ⑨ 돌파형 ACCEPT 후 논지(D-23) 뒤집힌 구역 2봉 → mid 1종가.
+    AcceptanceThesis,
+    /// ⑩ 가격 배치 경계 페그 0.15 → 0.35 / 0.5 / 하반부 / RETEST_HOLD 확인 뒤 게시.
+    PricePlacement,
+    /// ⑪ R 분모 E → I.
+    RDenominator,
+    /// ⑫ T1_NEAR_REJECT(D-26) 켬 → 끔.
+    NearReject,
+    /// ⑬ AGAINST T1 실현(D-26) 100 % resting → 50 % resting + 50 % REJECT 조건부.
+    AgainstRealization,
+    /// ⑭ 지도 밀도(D-32) τ_max · churn · 단일 상위 TF 피벗 blocking.
+    MapDensity,
+    /// ⑮ TACTICAL 위치(D-26) +0.10·A → −0.10·A / +0.25·폭.
+    TacticalOffset,
+    /// ⑯ 구역 기하(D-29) sTF 투영 → 지도 원폭 + ε uncertainty(c_eps 1.0).
+    ZoneGeometry,
+    /// ⑰ R7 상위 TF 반대 구조(D-38) THESIS_DEGRADE → EXIT(`HTF_REVERSAL`).
+    HtfReversal,
+    /// ⑱ RANGE 출처 SB·RF(D-37) 주 카드 → 부 카드.
+    RangeRejectionRank,
+}
+
+impl AblationArm {
+    pub const ALL: [AblationArm; 18] = [
+        AblationArm::MapHigherLevels,
+        AblationArm::RoomGate,
+        AblationArm::StagedEntry,
+        AblationArm::Pyramid,
+        AblationArm::RunnerByAlignment,
+        AblationArm::StfManagement,
+        AblationArm::RunnerRule,
+        AblationArm::RejectionThesis,
+        AblationArm::AcceptanceThesis,
+        AblationArm::PricePlacement,
+        AblationArm::RDenominator,
+        AblationArm::NearReject,
+        AblationArm::AgainstRealization,
+        AblationArm::MapDensity,
+        AblationArm::TacticalOffset,
+        AblationArm::ZoneGeometry,
+        AblationArm::HtfReversal,
+        AblationArm::RangeRejectionRank,
+    ];
+
+    /// EVID-00 number ①~⑱ = 1..=18.
+    pub fn number(self) -> u8 {
+        let index = AblationArm::ALL
+            .iter()
+            .position(|arm| *arm == self)
+            .unwrap_or_default();
+        u8::try_from(index + 1).unwrap_or_default()
+    }
+
+    pub fn from_number(number: i64) -> Option<AblationArm> {
+        let index = usize::try_from(number.checked_sub(1)?).ok()?;
+        AblationArm::ALL.get(index).copied()
+    }
+}
+
+/// How a key's value is written in an arm file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    /// Decimal string, e8 exact (`"0.35"`); `signed` admits a leading `-`.
+    Rate {
+        signed: bool,
+    },
+    /// Non-negative integer.
+    Count,
+    /// Integer ≥ 1 or the string `"INF"`.
+    CountOrInfinite,
+    Bool,
+    /// One of the listed strings.
+    Choice(&'static [&'static str]),
+}
+
+/// A typed value of a registry key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ArmValue {
+    Rate(Rate),
+    Count(u32),
+    Infinite,
+    Bool(bool),
+    Choice(&'static str),
+}
+
+macro_rules! config_keys {
+    ($($(#[$doc:meta])* $name:ident => $path:literal, $kind:expr;)*) => {
+        /// Config keys the arms touch (path = `section.key`).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum ConfigKey {
+            $($(#[$doc])* $name,)*
+        }
+
+        impl ConfigKey {
+            pub const ALL: &'static [ConfigKey] = &[$(ConfigKey::$name,)*];
+
+            pub fn path(self) -> &'static str {
+                match self {
+                    $(ConfigKey::$name => $path,)*
+                }
+            }
+
+            pub fn kind(self) -> ValueKind {
+                match self {
+                    $(ConfigKey::$name => $kind,)*
+                }
+            }
+        }
+    };
+}
+
+const RATE: ValueKind = ValueKind::Rate { signed: false };
+
+config_keys! {
+    /// ① `MapPolicy.level_scope` (views).
+    MapLevelScope => "map.level_scope", ValueKind::Choice(&["D1_AND_ABOVE", "H4_H1_ONLY"]);
+    /// ② `ScenarioPolicy.room_gate` (`gate_thresholds`).
+    CardRoomGate => "card.room_gate", ValueKind::Bool;
+    /// ③ `ReservationPolicy.stage_split` (single declaration).
+    StageSplitScout => "card.stage_split.scout", RATE;
+    StageSplitConfirmation => "card.stage_split.confirmation", RATE;
+    StageSplitConviction => "card.stage_split.conviction", RATE;
+    /// ④ `ReservationPolicy.max_adds`.
+    MaxAdds => "mgmt.max_adds", ValueKind::Count;
+    /// ⑤ ⑬ `ScenarioPolicy.runner_fraction` (single declaration; manage reads the pinned table).
+    RunnerWith => "mgmt.runner_fraction.with", RATE;
+    RunnerNeutral => "mgmt.runner_fraction.neutral", RATE;
+    RunnerAgainst => "mgmt.runner_fraction.against", RATE;
+    /// ⑥ management timeframe (no 3m bars in the kernel; pending).
+    ManageTf => "mgmt.manage_tf", ValueKind::Choice(&["STF", "M3"]);
+    /// ⑦ `MgmtPolicy.runner_rule` (C · A · B); LOWER_TF_TRAIL pending (not modelled).
+    RunnerRule => "mgmt.runner_rule", ValueKind::Choice(&["C", "A", "B", "LOWER_TF_TRAIL"]);
+    /// ⑧ `ThesisPolicy.rejection` (`crypto_scenario::thesis`).
+    RejectionThesis => "thesis.rejection", ValueKind::Choice(&["ACCEPT_AGAINST", "ONE_BAR"]);
+    /// ⑨ `ThesisPolicy.acceptance`.
+    AcceptanceThesis => "thesis.acceptance", ValueKind::Choice(&["FLIPPED_ZONE_TWO_CLOSES", "MID_ONE_CLOSE"]);
+    /// ⑩ `ScenarioPolicy.peg_cap_k` (single declaration; the entry intent receives it).
+    PegCap => "exec.peg_cap", RATE;
+    /// ⑩ placement rule (`crypto-shadow::limit_policy`, 80 %).
+    PegRule => "exec.peg_rule", ValueKind::Choice(&["BOUNDARY", "LOWER_HALF", "RETEST_HOLD_CONFIRM"]);
+    /// ⑪ `SizingPolicy.r_denominator` (`sizing::size_stage_with`).
+    RDenominator => "risk.r_denominator", ValueKind::Choice(&["E", "I"]);
+    /// ⑫ `MgmtPolicy.near_reject.enabled`.
+    NearReject => "mgmt.near_reject.enabled", ValueKind::Bool;
+    /// ⑭ `MapPolicy.fatigue_tau_max` override.
+    FatigueTauMax => "map.fatigue_tau_max", ValueKind::CountOrInfinite;
+    /// ⑭ `MapPolicy.churn` override (both keys together).
+    ChurnWindowBars => "map.churn.window_bars", ValueKind::Count;
+    ChurnMinCrossings => "map.churn.min_crossings", ValueKind::Count;
+    /// ⑭ `MapPolicy.single_htf_pivot_blocking` override.
+    SingleHtfPivot => "map.single_htf_pivot_blocking", ValueKind::Choice(&["STRICT", "MAJOR_ONLY"]);
+    /// ⑮ `MgmtPolicy.tp_offset_a` (× A_pin, signed).
+    TpOffset => "mgmt.tp_offset", ValueKind::Rate { signed: true };
+    /// ⑮ `MgmtPolicy.tp_offset_width` (TACTICAL offset in zone widths).
+    TpOffsetWidth => "mgmt.tp_offset_width", RATE;
+    /// ⑯ `MapPolicy.zone_geometry` (D-29): `RAW_WIDTH_UNCERTAINTY` = `ZoneGeometry::MapRaw`.
+    ZoneGeometry => "map.zone_geometry", ValueKind::Choice(&["STF_PROJECTION", "RAW_WIDTH_UNCERTAINTY"]);
+    /// ⑯ `LsmPolicy.eps_uncertainty_c` (`c_eps`; ε = max(tick, eps_k·A_s + c·band half-width)).
+    EpsUncertaintyC => "lsm.eps_uncertainty_c", RATE;
+    /// ⑰ `MgmtPolicy.htf_reversal`.
+    R7Action => "mgmt.r7_action", ValueKind::Choice(&["THESIS_DEGRADE", "EXIT"]);
+    /// ⑱ `ScenarioPolicy.range_rejection_rank` (`rank::evaluate_rank_with`).
+    RangeRejectionRank => "rank.range_rejection", ValueKind::Choice(&["PRIMARY", "SECONDARY"]);
+}
+
+impl ConfigKey {
+    pub fn from_path(path: &str) -> Option<ConfigKey> {
+        ConfigKey::ALL
+            .iter()
+            .copied()
+            .find(|key| key.path() == path)
+    }
+}
+
+/// One pre-registered arm variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmVariant {
+    pub arm: AblationArm,
+    pub name: &'static str,
+    pub delta: &'static [(ConfigKey, ArmValue)],
+}
+
+const fn hundredths(units: i64) -> Rate {
+    Rate(units * 1_000_000)
+}
+
+macro_rules! variant {
+    ($arm:ident, $name:literal, [$(($key:ident, $value:expr)),+ $(,)?]) => {
+        ArmVariant {
+            arm: AblationArm::$arm,
+            name: $name,
+            delta: &[$((ConfigKey::$key, $value)),+],
+        }
+    };
+}
+
+use ArmValue::{Bool, Choice, Count, Infinite};
+
+/// The pre-registered arm variants (module doc).
+pub const REGISTRY: &[ArmVariant] = &[
+    variant!(
+        MapHigherLevels,
+        "H4_H1_ONLY",
+        [(MapLevelScope, Choice("H4_H1_ONLY"))]
+    ),
+    variant!(RoomGate, "OFF", [(CardRoomGate, Bool(false))]),
+    variant!(
+        StagedEntry,
+        "SINGLE_ENTRY",
+        [
+            (StageSplitScout, ArmValue::Rate(Rate(0))),
+            (StageSplitConfirmation, ArmValue::Rate(hundredths(100))),
+            (StageSplitConviction, ArmValue::Rate(Rate(0))),
+        ]
+    ),
+    variant!(Pyramid, "NO_PYRAMID", [(MaxAdds, Count(0))]),
+    variant!(
+        RunnerByAlignment,
+        "FIXED_40_60",
+        [
+            (RunnerWith, ArmValue::Rate(hundredths(60))),
+            (RunnerNeutral, ArmValue::Rate(hundredths(60))),
+            (RunnerAgainst, ArmValue::Rate(hundredths(60))),
+        ]
+    ),
+    variant!(StfManagement, "M3", [(ManageTf, Choice("M3"))]),
+    variant!(RunnerRule, "A", [(RunnerRule, Choice("A"))]),
+    variant!(RunnerRule, "B", [(RunnerRule, Choice("B"))]),
+    variant!(
+        RunnerRule,
+        "LOWER_TF_TRAIL",
+        [(RunnerRule, Choice("LOWER_TF_TRAIL"))]
+    ),
+    variant!(
+        RejectionThesis,
+        "ONE_BAR",
+        [(RejectionThesis, Choice("ONE_BAR"))]
+    ),
+    variant!(
+        AcceptanceThesis,
+        "MID_ONE_CLOSE",
+        [(AcceptanceThesis, Choice("MID_ONE_CLOSE"))]
+    ),
+    variant!(
+        PricePlacement,
+        "PEG_0_35",
+        [(PegCap, ArmValue::Rate(hundredths(35)))]
+    ),
+    variant!(
+        PricePlacement,
+        "PEG_0_50",
+        [(PegCap, ArmValue::Rate(hundredths(50)))]
+    ),
+    variant!(
+        PricePlacement,
+        "LOWER_HALF",
+        [(PegRule, Choice("LOWER_HALF"))]
+    ),
+    variant!(
+        PricePlacement,
+        "RETEST_HOLD_CONFIRM",
+        [(PegRule, Choice("RETEST_HOLD_CONFIRM"))]
+    ),
+    variant!(RDenominator, "I", [(RDenominator, Choice("I"))]),
+    variant!(NearReject, "OFF", [(NearReject, Bool(false))]),
+    variant!(
+        AgainstRealization,
+        "HALF_RESTING",
+        [(RunnerAgainst, ArmValue::Rate(hundredths(50)))]
+    ),
+    variant!(MapDensity, "TAU_INF", [(FatigueTauMax, Infinite)]),
+    variant!(
+        MapDensity,
+        "CHURN_ON",
+        [(ChurnWindowBars, Count(24)), (ChurnMinCrossings, Count(2))]
+    ),
+    variant!(
+        MapDensity,
+        "MAJOR_ONLY",
+        [(SingleHtfPivot, Choice("MAJOR_ONLY"))]
+    ),
+    variant!(
+        TacticalOffset,
+        "MINUS_0_10A",
+        [(TpOffset, ArmValue::Rate(hundredths(-10)))]
+    ),
+    variant!(
+        TacticalOffset,
+        "PLUS_0_25W",
+        [(TpOffsetWidth, ArmValue::Rate(hundredths(25)))]
+    ),
+    variant!(
+        ZoneGeometry,
+        "RAW_WIDTH",
+        [
+            (ZoneGeometry, Choice("RAW_WIDTH_UNCERTAINTY")),
+            (EpsUncertaintyC, ArmValue::Rate(hundredths(100))),
+        ]
+    ),
+    variant!(HtfReversal, "EXIT", [(R7Action, Choice("EXIT"))]),
+    variant!(
+        RangeRejectionRank,
+        "SECONDARY",
+        [(RangeRejectionRank, Choice("SECONDARY"))]
+    ),
+];
+
+/// The registered variant `(arm, name)`.
+pub fn find_variant(arm: AblationArm, name: &str) -> Option<&'static ArmVariant> {
+    REGISTRY
+        .iter()
+        .find(|variant| variant.arm == arm && variant.name == name)
+}
+
+/// Why an arm file or its policies were refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AblationError {
+    #[error(transparent)]
+    Toml(#[from] toml_subset::TomlSubsetError),
+    #[error("`[arm]` needs exactly `id` (1..=18) and `variant`")]
+    ArmHeader,
+    #[error("key `{0}` is not a registry key")]
+    UnknownKey(String),
+    #[error("key `{path}` uses forbidden prefix `{prefix}` (D-8 B군, T105)")]
+    ForbiddenKey { path: String, prefix: &'static str },
+    #[error("key `{path}`: {reason}")]
+    Value { path: String, reason: &'static str },
+    #[error("arm {arm:?} variant `{variant}` is not pre-registered with this delta (T135)")]
+    NotRegistered { arm: AblationArm, variant: String },
+    #[error("policy bounds refused arm {arm:?} `{variant}`: {rule}")]
+    Bounds {
+        arm: AblationArm,
+        variant: &'static str,
+        rule: String,
+    },
+    #[error("config hash failed: {0}")]
+    Hash(String),
+}

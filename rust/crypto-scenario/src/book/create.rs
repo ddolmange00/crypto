@@ -20,7 +20,7 @@ use crate::arbitrate::{Absorber, DedupeKey, dedupe_key, evaluate_confirm_evidenc
 use crate::cards::{CardBuild, CardSeed, GateRejection, build_card, build_stage_plan};
 use crate::cards::{build_target_plan, is_scout_planned};
 use crate::pairing::{ConsumeKey, compute_card_id, pair_kinds, select_creation_variant};
-use crate::rank::{RankInput, evaluate_rank};
+use crate::rank::{RankInput, evaluate_rank_with};
 use crate::risk_geometry::GateReading;
 use crate::room_gate::{AnchorGeometry, CardGate};
 use crate::tags::{
@@ -250,7 +250,7 @@ impl ScenarioBook {
         Ok(Assessed {
             alignment,
             tf_conflict,
-            rank: evaluate_rank(rank_input, kind),
+            rank: evaluate_rank_with(rank_input, kind, ctx.policy.range_rejection_rank),
         })
     }
 

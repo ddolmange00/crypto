@@ -85,7 +85,7 @@ fn check_layer(fields: &LayerFields) -> Result<(), ContractError> {
 }
 
 validated_contract!(
-    /// Filled layer; `R_filled` sums `q · u(P)` over layers.
+    /// Filled layer; `R_filled` sums `q · u(P)` over the BUILD layers (PYRAMID risk is separate).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     Layer,
     LayerFields,
@@ -120,6 +120,9 @@ pub struct CampaignFields {
     pub current_management_scenario_revision: Revision,
     /// Plan 1R, fixed for the whole campaign (RISK-00 1).
     pub r0_plan: Money,
+    /// `R_filled = Σ q_i · u_i` over the BUILD layers, `≤ R0_plan` (RISK-00 1, T36). PYRAMID layer
+    /// risk is kept apart: it is bounded by the MGMT-03 layer cap and the campaign emergency-loss
+    /// line against `E_rt` (I7), not summed here (`crypto-campaign::reservation` module doc).
     pub r_filled: Money,
     pub build_state: BuildPhase,
     pub layers: Vec<Layer>,
@@ -141,14 +144,18 @@ fn check_campaign(fields: &CampaignFields) -> Result<(), ContractError> {
         OBJECT,
         "0 <= R_filled <= R0_plan (RISK-00 1, T36)",
     )?;
-    let mut layer_risk = Money(0);
-    for layer in &fields.layers {
-        layer_risk = layer_risk.checked_add(layer.risk())?;
+    let mut build_risk = Money(0);
+    for layer in fields
+        .layers
+        .iter()
+        .filter(|layer| matches!(layer.kind, LayerKind::Build(_)))
+    {
+        build_risk = build_risk.checked_add(layer.risk())?;
     }
     ensure(
-        layer_risk == fields.r_filled,
+        build_risk == fields.r_filled,
         OBJECT,
-        "R_filled = Σ q_i · u_i over filled layers",
+        "R_filled = Σ q_i · u_i over filled BUILD layers (PYRAMID risk is separate)",
     )?;
     ensure(
         fields.protection.campaign_id == fields.campaign_id

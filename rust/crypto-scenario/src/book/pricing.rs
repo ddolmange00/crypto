@@ -8,7 +8,7 @@ use crypto_domain::scenario::{
 };
 use crypto_domain::symbol::Side;
 use crypto_domain::time::Tf;
-use crypto_map::lsm::geometry::compute_eps;
+use crypto_map::lsm::geometry::compute_zone_eps;
 use crypto_map::policy::LsmPolicy;
 use crypto_map::views::ViewEntry;
 
@@ -115,7 +115,8 @@ pub(super) fn compute_pricing(
     }))
 }
 
-/// The sTF view's geometry before a TOUCH: ε = max(tick, `lsm.eps_k`·A_s) (OBS-04 척도).
+/// The sTF view's geometry before a TOUCH: ε = max(tick, `lsm.eps_k`·A_s + c·uncertainty) (OBS-04
+/// 척도; c = `lsm.eps_uncertainty_c`, 0 by default — ablation ⑯), the same ε the LSM freezes.
 pub(super) fn view_anchor(
     entry: &ViewEntry,
     tick: Px,
@@ -125,7 +126,7 @@ pub(super) fn view_anchor(
     Ok(AnchorGeometry {
         lo: entry.view.lo,
         hi: entry.view.hi,
-        eps: compute_eps(a, tick, lsm)?,
+        eps: compute_zone_eps(a, tick, (entry.view.lo, entry.view.hi), lsm)?,
         a,
     })
 }

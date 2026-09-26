@@ -11,7 +11,7 @@ use crypto_domain::trigger::{PriceBasis, TriggerEvent, TriggerEventFields, Trigg
 use crypto_map::lsm::geometry::compute_a_multiple;
 
 use super::input_error;
-use super::{CardContext, EntryPolicy, FeedSlice, FeedStatus, TriggerBar, TriggerError};
+use super::{CardContext, EntryRules, FeedSlice, FeedStatus, TriggerBar, TriggerError};
 
 /// Hash tag of [`ConsumeKeyFields`] (§5-6 tag form).
 pub const CONSUME_KEY_TAG: &str = "crypto.v3.TriggerConsumeKey.v1";
@@ -77,12 +77,14 @@ pub(super) fn counts_for_episode(
 pub(super) fn compute_trigger_eps(
     atr_15m: Option<f64>,
     tick: Px,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Option<Px>, TriggerError> {
     let Some(atr) = atr_15m.filter(|atr| atr.is_finite() && *atr > 0.0) else {
         return Ok(None);
     };
-    Ok(Some(compute_a_multiple(policy.trig_eps_k, atr)?.max(tick)))
+    Ok(Some(
+        compute_a_multiple(policy.entry.trig_eps_k, atr)?.max(tick),
+    ))
 }
 
 /// Exclusive end of a time box of `bars` bars of `tf` counted from the first `tf` boundary at or

@@ -1,0 +1,11 @@
+# Ablation arm ⑧ 거부형 논지(D-23) 2봉 → 1봉 (EVID-00 ⑧; R07-a #10).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 8
+variant = "ONE_BAR"
+
+[thesis]
+rejection = "ONE_BAR"

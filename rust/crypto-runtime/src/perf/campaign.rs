@@ -36,9 +36,10 @@ use crypto_campaign::feasibility::{
 };
 use crypto_campaign::policy::CampaignRiskPolicy;
 use crypto_campaign::protection_debt::ProtectionDebtBook;
+use crypto_campaign::reservation::ReservationPolicy;
 use crypto_campaign::sizing::{
-    EquityInputs, SizedStage, StageSizing, StageSizingInput, build_multipliers,
-    compute_equity_snapshot, compute_r0_plan, size_stage,
+    EquityInputs, SizedStage, SizingPolicy, StageSizing, StageSizingInput, build_multipliers,
+    compute_equity_snapshot, compute_r0_plan, size_stage_with,
 };
 use crypto_domain::authority::{AuthorityState, AuthorityStateFields, KillMode};
 use crypto_domain::capital::{CapitalRequest, CapitalRequestFields};
@@ -152,9 +153,29 @@ struct Pending {
     a_s: f64,
 }
 
+/// The campaign policies the probe reads (the §12 initial values, or an ablation arm's).
+#[derive(Debug, Clone, Copy)]
+pub struct CampaignPolicies {
+    pub risk: CampaignRiskPolicy,
+    pub reservation: ReservationPolicy,
+    pub sizing: SizingPolicy,
+}
+
+impl CampaignPolicies {
+    pub const fn v3_initial() -> Self {
+        Self {
+            risk: CampaignRiskPolicy::v3_initial(),
+            reservation: ReservationPolicy::INITIAL,
+            sizing: SizingPolicy::v3_initial(),
+        }
+    }
+}
+
 /// The campaign path of one run (module docs).
 pub struct CampaignProbe {
     policy: CampaignRiskPolicy,
+    reservation: ReservationPolicy,
+    sizing: SizingPolicy,
     table: MmrTable,
     spec: InstrumentSpec,
     authority: AuthorityState,
@@ -162,6 +183,9 @@ pub struct CampaignProbe {
     spent: SpentIntents,
     pub counts: CampaignCounts,
     pub campaign_us: Vec<u64>,
+    /// One line per close: the open cards' target plans, the sized candidates (qty, u, leverage,
+    /// liquidation price) and the counts after the close (the C70-10 decision tape).
+    pub tape: Vec<String>,
 }
 
 impl CampaignProbe {
@@ -169,6 +193,16 @@ impl CampaignProbe {
         mmr_path: &Path,
         venue: Venue,
         symbol: Symbol,
+    ) -> Result<CampaignProbe, ReplayError> {
+        CampaignProbe::load_with(mmr_path, venue, symbol, CampaignPolicies::v3_initial())
+    }
+
+    /// The probe with `policies` (the C70-10 ablation harness).
+    pub fn load_with(
+        mmr_path: &Path,
+        venue: Venue,
+        symbol: Symbol,
+        policies: CampaignPolicies,
     ) -> Result<CampaignProbe, ReplayError> {
         let text = std::fs::read_to_string(mmr_path).map_err(|source| ReplayError::Io {
             path: mmr_path.to_path_buf(),
@@ -184,7 +218,9 @@ impl CampaignProbe {
             available_at: Ts(0),
         })?;
         Ok(CampaignProbe {
-            policy: CampaignRiskPolicy::v3_initial(),
+            policy: policies.risk,
+            reservation: policies.reservation,
+            sizing: policies.sizing,
             table,
             spec,
             authority,
@@ -192,6 +228,7 @@ impl CampaignProbe {
             spent: SpentIntents::new(),
             counts: CampaignCounts::default(),
             campaign_us: Vec::new(),
+            tape: Vec::new(),
         })
     }
 
@@ -207,6 +244,7 @@ impl CampaignProbe {
         })
         .map_err(|error| refuse(error.to_string()))?;
         let mut candidates = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         let mut pending: BTreeMap<Digest32, Pending> = BTreeMap::new();
         for card_id in step.book.read_open_card_ids() {
             let Some(ctx) = step
@@ -217,15 +255,28 @@ impl CampaignProbe {
                 continue;
             };
             self.counts.candidates += 1;
+            notes.push(format!("{:016x} plan {:?}", card_id.0, ctx.target_plan));
             let Some(request) = self.build_request(step, &ctx, equity)? else {
                 continue;
             };
             if let Some((candidate, facts)) = self.size_candidate(step, &ctx, request)? {
+                notes.push(format!(
+                    "{:016x} {:?} qty {} u {} limit {}",
+                    card_id.0,
+                    facts.stage,
+                    facts.sized.qty.0,
+                    facts.sized.u_px.0,
+                    candidate.request.limit_px.0
+                ));
                 pending.insert(candidate.request.intent_hash, facts);
                 candidates.push(candidate);
             }
         }
         self.allocate_and_approve(step, equity, candidates, &pending)?;
+        if !notes.is_empty() {
+            let at = step.decision_at.0;
+            self.tape.push(format!("{at} {notes:?} {:?}", self.counts));
+        }
         let micros = u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX);
         self.campaign_us.push(micros);
         Ok(())
@@ -246,11 +297,10 @@ impl CampaignProbe {
             bump(&mut self.counts.skipped, "NOT_OPEN");
             return Ok(None);
         }
-        let next = card
-            .stages
-            .iter()
-            .enumerate()
-            .find(|(_, stage)| !ctx.filled.contains(stage));
+        let reservation = self.reservation;
+        let next = card.stages.iter().enumerate().find(|(_, stage)| {
+            !ctx.filled.contains(stage) && reservation.stage_share(**stage).0 > 0
+        });
         let Some((index, stage)) = next else {
             bump(&mut self.counts.skipped, "NO_STAGE");
             return Ok(None);
@@ -259,7 +309,7 @@ impl CampaignProbe {
             bump(&mut self.counts.skipped, "NO_SLIP");
             return Ok(None);
         };
-        let multipliers = build_multipliers(&self.policy, card.alignment, card.rank);
+        let multipliers = build_multipliers(step.scenario, card.alignment, card.rank);
         let r0_plan = compute_r0_plan(equity, self.policy.r_fraction, multipliers)
             .map_err(|error| refuse(error.to_string()))?;
         let intent_hash = canonical_digest(
@@ -277,7 +327,7 @@ impl CampaignProbe {
             side: card.side,
             risk_fraction: self.policy.r_fraction,
             multipliers,
-            stage_fraction: self.policy.stage_split.get(*stage),
+            stage_fraction: self.reservation.stage_share(*stage),
             limit_px: ctx.gate.order_limit,
             emergency_px: ctx.gate.emergency_px,
             intent_hash,
@@ -313,7 +363,9 @@ impl CampaignProbe {
             thresholds,
             &self.spec,
         );
-        let sized = match size_stage(&input).map_err(|error| refuse(error.to_string()))? {
+        let sized = match size_stage_with(&input, &self.sizing, card.thesis_px)
+            .map_err(|error| refuse(error.to_string()))?
+        {
             StageSizing::Sized(sized) => sized,
             StageSizing::Skipped(skip) => {
                 bump(&mut self.counts.skipped, &name_variant(&skip));

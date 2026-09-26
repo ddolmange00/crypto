@@ -52,14 +52,16 @@ use crypto_domain::ids::{CampaignId, LayerId, ReservationId};
 use crypto_domain::num::{E8, Money, NumError, Px, Qty, Rate, Rounding};
 use crypto_domain::scenario::EntryStage;
 
-use crate::policy::{CampaignRiskPolicy, StageSplit};
+use crate::policy::StageSplit;
 
 pub use pyramid_limit::{ContinuationKey, PyramidBlock, PyramidFacts, PyramidLeg};
 
 /// Reservation and PYRAMID parameters (STRATEGY §12 PARAM-00; all `# unverified initial`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReservationPolicy {
-    /// `card.stage_split` (s_stage); the one declaration is `crate::policy::StageSplit`.
+    /// `card.stage_split` (s_stage) SCOUT 0.40 / CONFIRMATION 0.35 / CONVICTION 0.25
+    /// `# unverified initial` (구 PARAM-00, BT01 시드; 절제 ③). The single declaration of the key
+    /// (type `crate::policy::StageSplit`); a zero share = the stage is not planned.
     pub stage_split: StageSplit,
     /// `mgmt.add_risk_r`: first PYRAMID layer risk ≤ 0.5 × R_filled (`# unverified initial`,
     /// PARAM-00 · RISK-00 4 · MGMT-03).
@@ -75,7 +77,11 @@ pub struct ReservationPolicy {
 
 impl ReservationPolicy {
     pub const INITIAL: ReservationPolicy = ReservationPolicy {
-        stage_split: CampaignRiskPolicy::v3_initial().stage_split,
+        stage_split: StageSplit {
+            scout: Rate(40_000_000),
+            confirmation: Rate(35_000_000),
+            conviction: Rate(25_000_000),
+        },
         add_risk_r: Rate(50_000_000),
         add_risk_decay: Rate(50_000_000),
         max_adds: 2,
@@ -86,7 +92,8 @@ impl ReservationPolicy {
         self.stage_split.get(stage)
     }
 
-    /// Shares are positive and split exactly one `R0_plan`; the PYRAMID rates lie in (0, 1].
+    /// Shares are ≥ 0, at least one > 0, and split exactly one `R0_plan` (a zero share = the stage
+    /// is not planned, T08; 절제 ③ single entry); the PYRAMID rates lie in (0, 1].
     pub fn validate(&self) -> Result<(), ReservationError> {
         let shares = [
             EntryStage::Scout,
@@ -95,8 +102,10 @@ impl ReservationPolicy {
         ]
         .map(|stage| self.stage_share(stage));
         let unit = |rate: Rate| rate.0 > 0 && rate.0 <= E8;
-        if !shares.iter().all(|share| share.0 > 0) {
-            return Err(ReservationError::InvalidPolicy("stage shares > 0"));
+        if !shares.iter().all(|share| share.0 >= 0) || !shares.iter().any(|share| share.0 > 0) {
+            return Err(ReservationError::InvalidPolicy(
+                "stage shares >= 0, at least one > 0",
+            ));
         }
         if shares.iter().map(|share| i128::from(share.0)).sum::<i128>() != i128::from(E8) {
             return Err(ReservationError::InvalidPolicy("stage shares sum to 1"));
@@ -262,7 +271,8 @@ pub struct CampaignBudget {
 }
 
 impl CampaignBudget {
-    /// Opens the budget at the first CapitalRequest; `r0_plan` is fixed from here on (T16).
+    /// Opens the budget at the first CapitalRequest; `r0_plan` is fixed from here on (T16). A
+    /// planned stage with a zero `stage_split` share is not planned (T08).
     pub fn open(
         campaign_id: CampaignId,
         r0_plan: Money,
@@ -273,10 +283,15 @@ impl CampaignBudget {
         if r0_plan.0 <= 0 {
             return Err(ReservationError::NotPositive);
         }
+        let mut seen = BTreeSet::new();
         let mut stages = BTreeMap::new();
         for stage in planned {
-            if stages.insert(*stage, StageStatus::Open).is_some() {
+            if !seen.insert(*stage) {
                 return Err(ReservationError::DuplicateStage);
+            }
+            // A zero share plans no stage (T08: no budget, nothing redistributed).
+            if policy.stage_share(*stage).0 > 0 {
+                stages.insert(*stage, StageStatus::Open);
             }
         }
         Ok(CampaignBudget {

@@ -1,0 +1,11 @@
+# Ablation arm ⑱ RANGE 출처 SB·RF(D-37) 주 카드 → 부 카드 (EVID-00 ⑱; STATE-03 rank 2행; R07-a #38).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 18
+variant = "SECONDARY"
+
+[rank]
+range_rejection = "SECONDARY"

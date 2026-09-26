@@ -1,0 +1,11 @@
+# Ablation arm ⑦ 러너 규칙(D-25) C → 하위 TF 트레일(arm 전용, D-14와 충돌) (EVID-00 ⑦; R07-a #9).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 7
+variant = "LOWER_TF_TRAIL"
+
+[mgmt]
+runner_rule = "LOWER_TF_TRAIL"

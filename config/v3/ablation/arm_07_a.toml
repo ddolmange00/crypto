@@ -1,0 +1,11 @@
+# Ablation arm ⑦ 러너 규칙(D-25) C → A 원안(직전 HL − ε 유지) (EVID-00 ⑦; R07-a #7).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 7
+variant = "A"
+
+[mgmt]
+runner_rule = "A"

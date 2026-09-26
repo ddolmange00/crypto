@@ -1,0 +1,13 @@
+# Ablation arm ③ 단계 진입 40/35/25 → 단일 진입 100 % (EVID-00 ③; PARAM-00 card.stage_split; 귀속 절제).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 3
+variant = "SINGLE_ENTRY"
+
+[card.stage_split]
+scout = "0"
+confirmation = "1.0"
+conviction = "0"

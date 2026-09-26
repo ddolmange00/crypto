@@ -85,6 +85,13 @@ fn rank_uptrend(kind: CardKind, health: Health, maturity: Maturity, near_major: 
 
 /// STRATEGY §4 STATE-03 rank, first-match, total over every input combination (rule 5; T75).
 pub fn evaluate_rank(input: RankInput, kind: CardKind) -> Rank {
+    evaluate_rank_with(input, kind, Rank::Primary)
+}
+
+/// [`evaluate_rank`] with the row-2 rank of SB · RF under `map_bias_source = RANGE`
+/// (`ScenarioPolicy::range_rejection_rank`: D-37 PRIMARY; ablation ⑱ SECONDARY). Every other row
+/// and source is unchanged.
+pub fn evaluate_rank_with(input: RankInput, kind: CardKind, range_rejection: Rank) -> Rank {
     if input.hazard == Hazard::High
         || input.map_bias_source == MapBiasSource::Transition
         || input.tf_conflict
@@ -94,7 +101,10 @@ pub fn evaluate_rank(input: RankInput, kind: CardKind) -> Rank {
     }
     match input.map_bias {
         MapBias::Neutral => match kind {
-            // Row 2.
+            // Row 2 (⑱: RANGE-sourced SB · RF at the policy's rank).
+            CardKind::SB | CardKind::RF if input.map_bias_source == MapBiasSource::Range => {
+                range_rejection
+            }
             CardKind::SB | CardKind::RF => Rank::Primary,
             CardKind::SX | CardKind::RB => Rank::Secondary,
         },

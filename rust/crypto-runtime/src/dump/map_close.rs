@@ -26,16 +26,17 @@ use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::ViewId;
 use crypto_domain::level::{Grade, RelativePosition};
-use crypto_domain::num::{Px, Ts};
+use crypto_domain::num::{NumError, Px, Rate, Ts};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::{Tf, TimeError};
 use crypto_map::atr::{AtrError, compute_wilder_atr};
 use crypto_map::blocking::{BlockingError, evaluate_mo1_status};
+use crypto_map::lsm::geometry::compute_eps;
 use crypto_map::member::{AnchorKind, MapMember, MemberSource};
 use crypto_map::members::{
     CardMap, CardViewInput, MemberError, build_card_views, compute_months_back,
 };
-use crypto_map::policy::{Lookback, MapPolicy};
+use crypto_map::policy::{ChurnRule, Lookback, LsmPolicy, MapPolicy};
 use crypto_map::producers::{MapBars, ProducerError, ProducerInput};
 use crypto_map::targets::{ActiveLevels, select_active_levels};
 use crypto_map::views::ViewEntry;
@@ -59,6 +60,9 @@ pub struct MapSettings<'p> {
     pub warm_up_months: u32,
     pub policy: &'p MapPolicy,
     pub with_members: bool,
+    /// `lsm.eps_k`: ε = max(tick, eps_k · A_s) of `map.churn` (read only while the churn rule is on,
+    /// ablation ⑭).
+    pub lsm_eps_k: Rate,
 }
 
 /// Months of history a close reads before its month (module docs): the largest of every
@@ -185,6 +189,8 @@ pub enum MapCloseError {
     Time(#[from] TimeError),
     #[error(transparent)]
     Contract(#[from] ContractError),
+    #[error(transparent)]
+    Num(#[from] NumError),
 }
 
 /// The map of one computed close.
@@ -307,12 +313,24 @@ pub fn compute_map_close(
         reference_px: stf_bar.close,
         stf_bars,
         mo1: mo1_status,
-        churn_eps: None,
+        churn_eps: match policy.churn {
+            ChurnRule::Off => None,
+            ChurnRule::On { .. } => Some(compute_a_multiple_eps(settings, a_s)?),
+        },
         role_uncertain: request.role_uncertain,
     };
     let card = build_card_views(&facts, &card, policy)?;
     let active = select_active_levels(&card.views, stf_bar.close);
     Ok(MapClose { a_s, card, active })
+}
+
+/// ε = max(tick, `lsm.eps_k` · A_s), ceil (OBS-04 척도; `crypto_map::lsm::geometry::compute_eps`).
+fn compute_a_multiple_eps(settings: &MapSettings<'_>, a_s: f64) -> Result<Px, MapCloseError> {
+    let lsm = LsmPolicy {
+        eps_k: settings.lsm_eps_k,
+        ..LsmPolicy::v3_initial()
+    };
+    Ok(compute_eps(a_s, settings.tick, &lsm)?)
 }
 
 /// The history `[S_T, T)` meets no `NOT_COLLECTED` / `REFUSED` span (module docs).

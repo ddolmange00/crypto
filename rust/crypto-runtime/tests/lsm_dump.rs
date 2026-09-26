@@ -136,6 +136,7 @@ fn run_lsm(path: &std::path::Path) -> Result<Vec<Value>, Box<dyn Error>> {
         warm_up_months: compute_warm_up_months(&map_policy),
         policy: &map_policy,
         with_members: false,
+        lsm_eps_k: LsmPolicy::v3_initial().eps_k,
     };
     let settings = LsmRunSettings {
         history_start: compute_history_start(first, map.warm_up_months)?,

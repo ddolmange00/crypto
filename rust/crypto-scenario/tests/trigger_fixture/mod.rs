@@ -16,9 +16,11 @@ use crypto_domain::scenario::{CardKind, CardVariant, EntryStage, ScenarioLifecyc
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::Rank;
+use crypto_map::policy::LsmPolicy;
+use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::trigger::{
-    CardContext, EntryPolicy, FeedSlice, FeedStatus, NoTrigger, Qualification, StageInputs,
-    TriggerBar, TriggerFeed, TriggerHit, qualify_stage,
+    CardContext, EntryPolicy, EntryRules, FeedSlice, FeedStatus, NoTrigger, Qualification,
+    StageInputs, TriggerBar, TriggerFeed, TriggerHit, qualify_stage,
 };
 
 pub type TestResult = Result<(), Box<dyn Error>>;
@@ -42,8 +44,17 @@ pub fn at(minutes: i64) -> Ts {
     Ts(DAY_START + minutes * Dur::MINUTE.0)
 }
 
-pub fn policy() -> EntryPolicy {
-    EntryPolicy::v3_initial()
+static ENTRY: EntryPolicy = EntryPolicy::v3_initial();
+static LSM: LsmPolicy = LsmPolicy::v3_initial();
+static CARD: ScenarioPolicy = ScenarioPolicy::v3_initial();
+
+/// §12 initial rules: the entry policy with the one `LsmPolicy` and `ScenarioPolicy`.
+pub fn policy() -> EntryRules<'static> {
+    EntryRules {
+        entry: &ENTRY,
+        lsm: &LSM,
+        card: &CARD,
+    }
 }
 
 /// `(open, high, low, close)` as decimal text.

@@ -72,8 +72,9 @@ use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
 mod evidence;
 
 use evidence::{
-    BarsCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs, execute_bars_dump_args,
-    execute_lsm_dump_args, execute_map_dump_args, execute_perf_step_args, execute_replay_args,
+    AblationCommand, BarsCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
+    execute_ablation_check_args, execute_bars_dump_args, execute_lsm_dump_args,
+    execute_map_dump_args, execute_perf_step_args, execute_replay_args,
 };
 
 #[derive(Debug, Parser)]
@@ -113,6 +114,9 @@ enum Command {
     Recipe(RecipeCommand),
     /// Kernel replay over the lake from a pre-registered run manifest (PLAN I26 C50-14).
     Replay(ReplayArgs),
+    /// Ablation arms over a pre-registered real window (PLAN I30 C70-10).
+    #[command(subcommand)]
+    Ablation(AblationCommand),
 }
 
 #[derive(Debug, Subcommand)]
@@ -331,6 +335,7 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Perf(PerfCommand::Step(args)) => execute_perf_step_args(args),
         Command::Recipe(command) => execute_recipe(command),
         Command::Replay(args) => execute_replay_args(args),
+        Command::Ablation(AblationCommand::Check(args)) => execute_ablation_check_args(args),
     }
 }
 

@@ -25,6 +25,8 @@
 //! Decisions (canon silent):
 //! - **Stage cap computed here** ([`compute_stage_cap`], public for the book's creation gate) from
 //!   the frozen geometry and `exec.peg_cap` / `card.build_zone`, so the cap has one definition.
+//!   Both keys are declared once, in `cards::ScenarioPolicy` (`peg_cap_k`, `build_zone_k`), and
+//!   reach the intent through the caller's [`EntryRules`].
 //! - **Tick alignment**: long cap, p* and limit floor to tick, short ceil (a buy never rounds up, a
 //!   sell never rounds down).
 //! - **`zone_band` = the card's anchor zone.**
@@ -47,8 +49,8 @@ use crypto_domain::trigger::{EntryIntent, EntryIntentBody, LimitPolicy};
 use crypto_map::lsm::geometry::compute_a_multiple;
 
 use crate::trigger::{
-    CardContext, Consumption, EntryPolicy, ScoutKey, TriggerBar, TriggerError, TriggerHit,
-    TriggerLedger, validate_entry_policy,
+    CardContext, Consumption, EntryRules, ScoutKey, TriggerBar, TriggerError, TriggerHit,
+    TriggerLedger, validate_entry_rules,
 };
 
 /// Top of book at the barrier; `None` in a request = BOOK MISSING.
@@ -162,11 +164,11 @@ pub enum IntentRevision {
 pub fn compute_stage_cap(
     ctx: &CardContext,
     stage: EntryStage,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Px, TriggerError> {
     let k = match stage {
-        EntryStage::Scout | EntryStage::Confirmation => policy.peg_cap,
-        EntryStage::Conviction => policy.build_zone,
+        EntryStage::Scout | EntryStage::Confirmation => policy.card.peg_cap_k,
+        EntryStage::Conviction => policy.card.build_zone_k,
     };
     let offset = compute_a_multiple(k, ctx.geometry.a_f64)?;
     Ok(match ctx.side() {
@@ -180,9 +182,9 @@ pub fn build_entry_intent(
     req: &IntentRequest<'_>,
     ledger: &mut TriggerLedger,
     room_gate: impl Fn(Px) -> bool,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<StageDecision, TriggerError> {
-    validate_entry_policy(policy)?;
+    validate_entry_rules(policy)?;
     req.ctx.validate()?;
     validate_request(req)?;
     if let Some(refusal) = evaluate_refusal(req, ledger) {

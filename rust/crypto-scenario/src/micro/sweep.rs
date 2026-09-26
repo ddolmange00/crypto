@@ -10,7 +10,7 @@ use crypto_domain::trigger::TriggerEventKind;
 
 use super::{FeatureState, MicroError, NotReady};
 use crate::trigger::{
-    CardContext, EntryPolicy, FeedSlice, FeedStatus, Qualification, StageInputs, TriggerBar,
+    CardContext, EntryRules, FeedSlice, FeedStatus, Qualification, StageInputs, TriggerBar,
     TriggerFeed, qualify_stage,
 };
 
@@ -33,7 +33,7 @@ pub fn evaluate_sweep(
     m1_state: CapabilityState,
     m1: &[TriggerBar],
     decision_at: Ts,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<FeatureState<Option<SweepEvent>>, MicroError> {
     if let Some(state) = NotReady::from_capability(m1_state) {
         return Ok(FeatureState::NotReady(state));

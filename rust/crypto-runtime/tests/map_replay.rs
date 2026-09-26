@@ -11,7 +11,7 @@ use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
 use crypto_domain::num::{E8, Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
-use crypto_map::policy::{BarsPerTf, CardLookback, Lookback, MapPolicy};
+use crypto_map::policy::{BarsPerTf, CardLookback, Lookback, LsmPolicy, MapPolicy};
 use crypto_runtime::dump::book::BarBook;
 use crypto_runtime::dump::map_close::{
     FactsSource, MapSettings, ReplayGroup, build_map_line, build_map_line_from,
@@ -119,6 +119,7 @@ fn settings(policy: &MapPolicy) -> MapSettings<'_> {
         warm_up_months: compute_warm_up_months(policy),
         policy,
         with_members: true,
+        lsm_eps_k: LsmPolicy::v3_initial().eps_k,
     }
 }
 

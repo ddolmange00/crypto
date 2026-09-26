@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod config;
 pub mod dump;
 pub mod error;
 pub mod lake;

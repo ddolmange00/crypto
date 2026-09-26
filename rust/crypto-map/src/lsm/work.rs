@@ -10,6 +10,22 @@ use super::{BREAK_BAR_COUNT, BarRun, BoundBand, LevelTrack, LsmError, geometry, 
 use crate::policy::LsmPolicy;
 use crate::views::ViewEntry;
 
+/// Where a step reads its zone geometry: the live track follows the view revisions (re-freezes
+/// at TOUCH / L14, may find the zone absent); the pinned step (`lsm_pinned_step`) always reads the
+/// campaign's pinned geometry — never re-frozen, never absent, never re-keyed.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ZoneSource<'v> {
+    Live(Option<&'v ViewEntry>),
+    Pinned(&'v EpisodeGeom),
+}
+
+impl ZoneSource<'_> {
+    /// The live zone is absent from the revision of this close (L18 / L19).
+    pub(super) fn is_absent(&self) -> bool {
+        matches!(self, ZoneSource::Live(None))
+    }
+}
+
 /// Event qualifiers of one row (applied to the kinds they belong to).
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Qualifiers {
@@ -79,6 +95,34 @@ impl Work<'_> {
         self.track.state.geom.ok_or(input_error(rule))
     }
 
+    /// Geometry of the zone now: the live view revision (`None` = absent) or the pinned geometry.
+    pub(super) fn read_zone_geom(
+        &self,
+        source: ZoneSource<'_>,
+    ) -> Result<Option<EpisodeGeom>, LsmError> {
+        match source {
+            ZoneSource::Live(Some(view)) => self.build_view_geom(view).map(Some),
+            ZoneSource::Live(None) => Ok(None),
+            ZoneSource::Pinned(geom) => Ok(Some(*geom)),
+        }
+    }
+
+    /// Geometry a mid-episode re-freeze (L14 · L15 · L16) freezes: live = the current view unless
+    /// the zone vanished or its band is disjoint from the frozen one ([`Work::read_refreeze_view`]);
+    /// pinned = the pinned geometry again (never re-frozen, OBS-05 논지 판정용 핀 기하).
+    pub(super) fn read_refreeze_geom(
+        &mut self,
+        source: ZoneSource<'_>,
+    ) -> Result<Option<EpisodeGeom>, LsmError> {
+        match source {
+            ZoneSource::Live(view) => match self.read_refreeze_view(view)? {
+                Some(view) => self.build_view_geom(view).map(Some),
+                None => Ok(None),
+            },
+            ZoneSource::Pinned(geom) => Ok(Some(*geom)),
+        }
+    }
+
     /// View a mid-episode re-freeze (L14 · L15 · L16) may read: none when the zone vanished (L19)
     /// or its current band is disjoint from the frozen band — then the id names a different level
     /// and the view counts as vanished for this track (`pending_expire`, lead decision 2026-09-26).
@@ -100,7 +144,8 @@ impl Work<'_> {
 
     /// Geometry of the current view revision (ε from its `A_s`).
     pub(super) fn build_view_geom(&self, view: &ViewEntry) -> Result<EpisodeGeom, LsmError> {
-        let eps = geometry::compute_eps(view.view.a_s_f64, self.tick, self.policy)?;
+        let band = (view.view.lo, view.view.hi);
+        let eps = geometry::compute_zone_eps(view.view.a_s_f64, self.tick, band, self.policy)?;
         Ok(view.build_episode_geom(eps)?)
     }
 

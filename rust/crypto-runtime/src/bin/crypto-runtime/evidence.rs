@@ -1,6 +1,7 @@
 //! Evidence and measurement commands of the `crypto-runtime` binary: `bars dump`, `map dump`,
-//! `lsm dump`, `perf step`, `replay` (argument parsing and the output line only; the work is in
-//! `crypto_runtime::dump`, `crypto_runtime::perf`, `crypto_runtime::replay`).
+//! `lsm dump`, `perf step`, `replay`, `ablation check` (argument parsing and the output line only;
+//! the work is in `crypto_runtime::dump`, `crypto_runtime::perf`, `crypto_runtime::replay`,
+//! `crypto_runtime::config::check`).
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -9,6 +10,7 @@ use clap::{Args, Subcommand};
 use crypto_data::bars::DERIVED_TFS;
 use crypto_domain::num::Px;
 use crypto_domain::time::Tf;
+use crypto_runtime::config::check::{AblationCheckCommand, execute_ablation_check};
 use crypto_runtime::dump::bars::{BarsDumpCommand, build_bars_dump_line, execute_bars_dump};
 use crypto_runtime::dump::lsm::{LsmDumpCommand, build_lsm_dump_line, execute_lsm_dump};
 use crypto_runtime::dump::map::{MapDumpCommand, build_map_dump_line, execute_map_dump};
@@ -58,6 +60,32 @@ pub(super) struct LsmDumpArgs {
     /// month of the first close).
     #[arg(long)]
     history_from: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum AblationCommand {
+    /// Baseline + every arm file over the pre-registered window: one JSON line per run, summary
+    /// last (`crypto_runtime::config::check`). Exit 1 when an arm FAILs.
+    Check(AblationCheckArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct AblationCheckArgs {
+    /// Pre-registered window set: C70_10 = `registry::C70_10_WINDOW` for every arm and
+    /// `registry::C70_10_RANGE_WINDOW` for the RANGE-axis arms (`crypto_runtime::config::check`).
+    #[arg(long, value_parser = ["C70_10"])]
+    window: String,
+    #[arg(long, default_value = "config/v3/ablation")]
+    arms_dir: PathBuf,
+    #[arg(long, default_value = "data/lake")]
+    lake_root: PathBuf,
+    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
+    ledger: PathBuf,
+    #[arg(long, default_value = "config/v3/mmr_table.v1.toml")]
+    mmr_table: PathBuf,
+    /// Also write the lines to this file.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -254,4 +282,26 @@ pub(super) fn parse_dump_source(args: &DumpSourceArgs) -> Result<DumpSource, Dum
         from_us: parse_minute_instant("from", &args.from)?,
         to_us: parse_minute_instant("to", &args.to)?,
     })
+}
+
+pub(super) fn execute_ablation_check_args(args: AblationCheckArgs) -> anyhow::Result<ExitCode> {
+    let command = AblationCheckCommand {
+        arms_dir: args.arms_dir,
+        lake_root: args.lake_root,
+        ledger: args.ledger,
+        mmr_table: args.mmr_table,
+    };
+    let report = execute_ablation_check(&command)?;
+    let mut text = String::new();
+    for line in &report.lines {
+        text += &serde_json::to_string(line)?;
+        text.push('\n');
+    }
+    text += &serde_json::to_string(&report.summary)?;
+    text.push('\n');
+    if let Some(out) = &args.out {
+        std::fs::write(out, &text).with_context(|| out.display().to_string())?;
+    }
+    print!("{text}");
+    Ok(exit_code_for(report.summary.fail == 0))
 }

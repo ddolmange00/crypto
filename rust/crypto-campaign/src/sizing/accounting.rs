@@ -2,10 +2,14 @@
 //! 「사이징」 "1R 보장" · "복기 기록" · T102 · T46; §8 RISK-00 1; PLAN I29 C60-03 · C60-08). Pure.
 //!
 //! API for `approval` / `reservation` / `manage`:
-//! - [`record_fill_risk`] on every entry fill: `R_filled' = R_filled + q·u_px ≤ R0_plan`, else
-//!   [`SizingError::RFilledAboveR0Plan`] (the fill must not be booked as within plan).
-//! - [`compute_r_filled`] from the filled legs (same sum as `Campaign` / `Layer::risk`).
-//! - [`compute_review_denominators`] → `R_E` (Σ q·u) and `R_I` (Σ q·|P − I|) for the review.
+//! - [`record_fill_risk`] on every BUILD fill: `R_filled' = R_filled + q·u_px ≤ R0_plan`, else
+//!   [`SizingError::RFilledAboveR0Plan`] (the fill must not be booked as within plan); a PYRAMID
+//!   fill leaves `R_filled` unchanged.
+//! - [`compute_r_filled`] = Σ q·u over the BUILD legs — the domain `Campaign` check and
+//!   `reservation::CampaignBudget::r_filled`; PYRAMID risk is kept apart (MGMT-03 layer cap and
+//!   campaign emergency line, I7).
+//! - [`compute_review_denominators`] → `R_E` (Σ q·u) and `R_I` (Σ q·|P − I|) over every filled leg
+//!   (PYRAMID included) for the review.
 //! - [`build_stop_out_review`] for a stop-out after SCOUT only: record `−R_filled` with the
 //!   `R0_plan` denominator (T102).
 //! - [`assess_exit_loss`] for an emergency / close-through exit: realized loss vs
@@ -17,7 +21,7 @@
 //!   `Σ q·u_px` (each fee ceil adds < 1e-16 USDT, the slip term of `u` covers it).
 //! - `r_of_plan` (`−R_filled / R0_plan`) is floored toward −∞ (the recorded loss never looks
 //!   smaller than it is).
-use crypto_domain::campaign::Layer;
+use crypto_domain::campaign::{Layer, LayerKind};
 use crypto_domain::num::{
     CashFlow, E8, Money, NumError, Px, Qty, Rate, Rounding, settle_cash_flow,
 };
@@ -26,12 +30,19 @@ use crypto_scenario::risk_geometry::FeeSchedule;
 
 use super::SizingError;
 
-/// One filled entry leg: fill price, quantity and its `u(P)` in the layer unit.
+/// One filled entry leg: fill price, quantity, its `u(P)` in the layer unit and its layer kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilledLeg {
     pub px: Px,
     pub qty: Qty,
     pub u_px: Px,
+    pub kind: LayerKind,
+}
+
+impl FilledLeg {
+    fn is_build(&self) -> bool {
+        matches!(self.kind, LayerKind::Build(_))
+    }
 }
 
 impl From<&Layer> for FilledLeg {
@@ -40,6 +51,7 @@ impl From<&Layer> for FilledLeg {
             px: layer.avg_px,
             qty: layer.qty,
             u_px: layer.u_px,
+            kind: layer.kind,
         }
     }
 }
@@ -51,23 +63,34 @@ fn validate_leg(leg: &FilledLeg) -> Result<(), SizingError> {
     Ok(())
 }
 
-/// `R_filled = Σ q_i · u_i` (RISK-00 1).
-pub fn compute_r_filled(legs: &[FilledLeg]) -> Result<Money, SizingError> {
+/// `Σ q_i · u_i` over the legs `keep` selects.
+fn sum_leg_risk(legs: &[FilledLeg], keep: fn(&FilledLeg) -> bool) -> Result<Money, SizingError> {
     let mut total = Money(0);
     for leg in legs {
         validate_leg(leg)?;
-        total = total.checked_add(Money::notional(leg.u_px, leg.qty))?;
+        if keep(leg) {
+            total = total.checked_add(Money::notional(leg.u_px, leg.qty))?;
+        }
     }
     Ok(total)
 }
 
-/// Books one fill: `R_filled + q·u_px`, refused above `R0_plan` (RISK-00 1, T36).
+/// `R_filled = Σ q_i · u_i` over the BUILD legs (RISK-00 1; PYRAMID risk is separate).
+pub fn compute_r_filled(legs: &[FilledLeg]) -> Result<Money, SizingError> {
+    sum_leg_risk(legs, FilledLeg::is_build)
+}
+
+/// Books one fill: a BUILD fill adds `q·u_px`, refused above `R0_plan` (RISK-00 1, T36); a
+/// PYRAMID fill leaves `R_filled` unchanged.
 pub fn record_fill_risk(
     r0_plan: Money,
     r_filled: Money,
     fill: &FilledLeg,
 ) -> Result<Money, SizingError> {
     validate_leg(fill)?;
+    if !fill.is_build() {
+        return Ok(r_filled);
+    }
     let next = r_filled.checked_add(Money::notional(fill.u_px, fill.qty))?;
     if next > r0_plan {
         return Err(SizingError::RFilledAboveR0Plan {
@@ -91,7 +114,7 @@ pub fn compute_review_denominators(
     legs: &[FilledLeg],
     thesis: Px,
 ) -> Result<ReviewDenominators, SizingError> {
-    let r_e = compute_r_filled(legs)?;
+    let r_e = sum_leg_risk(legs, |_| true)?;
     let mut r_i = Money(0);
     for leg in legs {
         let distance = Px(leg

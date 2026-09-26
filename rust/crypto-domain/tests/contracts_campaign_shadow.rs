@@ -2,16 +2,19 @@
 //! bundles, protection no-retreat + CAS, TEXT classification envelope (ARCHITECTURE.md §2 · §5-2;
 //! STRATEGY MGMT-01 · MGMT-05 · RISK-00 · §19).
 use crypto_domain::campaign::{
-    CheckpointOutcome, ExitCause, ExitReason, ManageAction, ManageIntent, ManageIntentFields,
-    ManageRule, ThesisDeath,
+    BuildPhase, Campaign, CampaignFields, CampaignLifecycle, CampaignPin, CheckpointOutcome,
+    ExitCause, ExitReason, Layer, LayerFields, LayerKind, ManageAction, ManageIntent,
+    ManageIntentFields, ManageRule, ThesisDeath,
 };
 use crypto_domain::capital::{
     CapitalGrant, CapitalGrantFields, CapitalRequest, CapitalRequestFields, DenialReason,
     FeasibilityChecks, Multipliers,
 };
 use crypto_domain::error::ContractError;
-use crypto_domain::ids::{ApprovalId, CampaignId, Digest32, LayerId, ReservationId};
-use crypto_domain::num::{Money, Px, Qty, Rate, Ts};
+use crypto_domain::ids::{
+    ApprovalId, CampaignId, CardId, Digest32, LayerId, ReservationId, Revision,
+};
+use crypto_domain::num::{E8, Money, Px, Qty, Rate, Ts};
 use crypto_domain::semantic::{
     ClassificationEnvelopeV1, ClassificationEnvelopeV1Fields, EventClassificationV1,
     EventClassificationV1Fields, FallbackReason, PolicyTone, TextDirection, TextEventKind,
@@ -338,4 +341,74 @@ fn classification_envelope_is_valid_or_a_clean_fallback() {
         serde_json::from_value::<ClassificationEnvelopeV1>(unknown).is_err(),
         "fields outside the schema"
     );
+}
+
+/// `R_filled` sums the BUILD layers only and stays within `R0_plan`; PYRAMID layer risk is kept
+/// apart (RISK-00 1 · MGMT-03 · I7, `crypto-campaign::reservation`).
+#[test]
+fn campaign_r_filled_counts_build_layers_only() -> Result<(), ContractError> {
+    let usdt = |units: i128| Money(units * i128::from(E8) * i128::from(E8));
+    let layer = |id: u64, kind: LayerKind, u: i64| {
+        Layer::try_from(LayerFields {
+            layer_id: LayerId(id),
+            kind,
+            qty: Qty(E8),
+            avg_px: Px(100 * E8),
+            u_px: Px(u * E8),
+            filled_at: H1_OPEN,
+        })
+    };
+    let layers = vec![
+        layer(
+            1,
+            LayerKind::Build(crypto_domain::scenario::EntryStage::Scout),
+            40,
+        )?,
+        layer(
+            2,
+            LayerKind::Build(crypto_domain::scenario::EntryStage::Confirmation),
+            60,
+        )?,
+        layer(3, LayerKind::Pyramid(1), 30)?,
+    ];
+    let campaign = |r0_plan: Money, r_filled: Money| {
+        Campaign::try_from(CampaignFields {
+            campaign_id: CampaignId(5),
+            symbol: Symbol::BTC,
+            side: Side::Long,
+            lifecycle: CampaignLifecycle::Open,
+            entry_card_pin: CampaignPin {
+                card_id: CardId(1),
+                card_revision: Revision(1),
+                map_revision: Revision(1),
+                recipe_versions: Vec::new(),
+                policy_version: "v3".to_string(),
+                config_hash: Digest32([1; 32]),
+                release_bundle_id: Digest32([2; 32]),
+            },
+            current_management_scenario_revision: Revision(1),
+            r0_plan,
+            r_filled,
+            build_state: BuildPhase::Pyramided(1),
+            layers: layers.clone(),
+            realized: Money(0),
+            unrealized: Money(0),
+            protection: protection(Side::Long)?,
+            cost_budget: Money(0),
+            cost_spent: Money(0),
+            promotion_history: Vec::new(),
+            htf_reversal_latch: false,
+        })
+    };
+    // BUILD 40 + 60 = R0_plan 100; the PYRAMID layer's 30 is not part of R_filled.
+    assert!(campaign(usdt(100), usdt(100)).is_ok());
+    assert!(
+        campaign(usdt(100), usdt(130)).is_err(),
+        "PYRAMID risk summed in"
+    );
+    assert!(
+        campaign(usdt(90), usdt(100)).is_err(),
+        "BUILD risk above R0_plan"
+    );
+    Ok(())
 }

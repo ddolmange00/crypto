@@ -41,8 +41,8 @@
 | 40% | 레벨 상태기계·추세·rank | I24 · I25 | T09 T29b T30c T33c T34 T50~T58 T61 T74~T76 T92c T94 T95 T107 T108c T109 | 완료 |
 | 50% | 카드북 + 트리거·레시피 + 조기 경제성 | I26 · I27 | FX-0918-A 보고(비게이트) · C50-14 보고(미달 = 60% 착수 보류) · T06 T08c T10 T11 T18 T29a T30 T33 T37c T40c T42c T59 T60 T63 T64 T66 T67~T72 T97c T100 | 완료 |
 | 60% | 미세구조 + 자본·리스크 | I28 · I29 | T03c T08 T14 T16 T19c T23 T36c T37 T40 T42 T43c T44c T46 T73 T83 T84 T96 T98 T102 T126 T127c T131 T132 T136 | 완료 |
-| 70% | 관리 문법·회계·절제 arm | I30 | T07 T12 T13 T15 T17 T21c T24c T31 T32 T35 T36 T79~T81 T85~T87 T88c T89~T91 T99 T103 T106 T108 T133 | 🟡 |
-| 80% | 섀도우·재생·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a | debug·release 같은 DecisionHash · 휠 스모크 · 기록기 24h bytes/day · T19 T20 T21 T24 T27 T38 T47 T82 T92 T93 T97 T101 T104 T116 T117 T118 T129c T130 | ⬜ |
+| 70% | 관리 문법·회계·절제 arm | I30 | T07 T12 T13 T15 T17 T21c T24c T31 T32 T35 T36 T79~T81 T85~T87 T88c T89~T91 T99 T103 T106 T108 T133 | 완료 |
+| 80% | 섀도우·재생·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a | debug·release 같은 DecisionHash · 휠 스모크 · 기록기 24h bytes/day · T19 T20 T21 T24 T27 T38 T47 T82 T92 T93 T97 T101 T104 T116 T117 T118 T129c T130 | 🟡 |
 | 90% | 검증 판정 기록 + 24/7 shadow 코어 | I33 · R05 · R07-a · I33-p · I34-b | 사다리 ①~⑦ · 동결·검정력·forward 원장 행 · M0 PASS · M1 기록 · T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 | ⬜ |
 | 100% | 데스크·dual-run 진단·soak·인수 | I35 · I36 · I37 | failure matrix 26/26 · 5일 soak(예산·divergence 0·저장 plateau) · 백업 복원 · legacy zero · T19~T27 E2E T25 T110 T122 | ⬜ |
 
@@ -70,8 +70,8 @@
 | I27 | 50 | 트리거 13사건·intent·레시피 패키지 9·증거 3 | I26 I30-a | C50-06~12 · T06 T10 T11 T18 | 완료 — 대표님 OK 2026-09-26 · C50-06~12 green(2026-09-26): 트리거 문법·NEW_SWING_CONFIRMED `trigger_grammar` 22 · 의도·추격 금지 `entry_intent` 12 · 레시피 9종 컴파일·검증 `recipe_packages` 15 · 증거 RF3/4/6 6 · leg_lifecycle golden PASS · FX 카드표 0건(설계 일치) · perf p50 2,175 µs — `pipeline/results/session_20260926_v3_50pct.md` |
 | I28 | 60 | 미세구조 6종·SCOUT 타이밍·결손 강등 · OFI = 1m 롤업(원시 0) | I26 | C60-01·02 · T03c T42 T136 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C60-01·02 green: 미세구조 6종·OFI 1m 롤업(원시 0)·NotReady 타입·SCOUT 경로 강등(T03c T42 T136) `microstructure` 16 — `pipeline/results/session_20260926_v3_60pct.md` |
 | I29 | 60 | 자본·리스크: u(P)·p*·feasibility(E 기준·ISOLATED·L*·MMR 표)·예약·승인·protection debt | I26 I30-a | C60-03~10 · T14 T73 T126 T131 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C60-03~10 green: 사이징·R0/R_filled·수량 양자화·p*·feasibility L*(T84 T131)·MMR 표·예약·PYRAMID 한도·allocate·승인(모듈 전용 생성자)·kill epoch·보호 부채·golden(`add_risk_gate` 분류) `capital` 16 · `primitive_golden` 4 · `reservation` 8 · `approval` 13 · 독립 검수 S0 3건 수정 · perf campaign p95 28 µs — `pipeline/results/session_20260926_v3_60pct.md` |
-| I30 | 70 | 관리 R0~R19·ratchet·PYRAMID·checkpoint·승격·회계·절제 arm | I29 I30-a | C70-01~10 · T12 T31 T133 | 🟡 착수 2026-09-26 |
-| I31 | 80 | crypto-shadow: 지정가 정책·3-arm·보호 판정·비용 | I30 | C80-01~04 · T19 T47 T129c | ⬜ |
+| I30 | 70 | 관리 R0~R19·ratchet·PYRAMID·checkpoint·승격·회계·절제 arm | I29 I30-a | C70-01~10 · T12 T31 T133 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C70-01~11 green: 결정 목록 R0~R19(전수 속성 시험)·T 매트릭스·R7 THESIS_DEGRADE · 보호 2선 ratchet·PYRAMID·체크포인트·kill·fingerprint · 승격·회계 항등식 · 핀 기하 논지(lsm_pinned_step + scenario::thesis) · golden PASS · 절제 arm PASS 15·PASS_FIXTURE 7·PENDING(80%) 4·FAIL 0 · 독립 검수 S0 0 · 회귀 Rust 534·Python 117 — `pipeline/results/session_20260926_v3_70pct.md` |
+| I31 | 80 | crypto-shadow: 지정가 정책·3-arm·보호 판정·비용 | I30 | C80-01~04 · T19 T47 T129c | 🟡 착수 2026-09-26 |
 | I32 | 80 | 원장 writer·재생·DecisionHash·Golden Tape·퍼널 | I31 | C80-05~08·12 · T27 T38 T130 | ⬜ |
 | I32-p | 80 | crypto-py 바인딩·휠 스모크 | I32 | C80-09 | ⬜ |
 | I34-a | 80 | 공개 ingest·capability census·capture-only 기록기 24h | I22 I20-b | C80-10·11 · T118 | ⬜ 기동 승인 |

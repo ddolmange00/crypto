@@ -1,0 +1,11 @@
+# Ablation arm ④ 불타기 ①② → 추가 없음 (EVID-00 ④; PARAM-00 mgmt.max_adds; 귀속 절제).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 4
+variant = "NO_PYRAMID"
+
+[mgmt]
+max_adds = 0

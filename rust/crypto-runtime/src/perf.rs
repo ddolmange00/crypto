@@ -28,7 +28,7 @@ use std::time::Instant;
 
 use crypto_domain::num::Px;
 use crypto_domain::time::Tf;
-use crypto_map::policy::MapPolicy;
+use crypto_map::policy::{LsmPolicy, MapPolicy};
 use crypto_store::holdout::HoldoutLedger;
 use crypto_store::lake::venue_name;
 use serde::Serialize;
@@ -42,7 +42,7 @@ use crate::replay::driver::ReplaySink;
 use crate::replay::lines::{ErrorLine, FunnelLine, RevisionLine};
 use crate::replay::manifest::{RunWindow, compute_config_hash, read_history_start};
 use crate::replay::outcome::OutcomeLine;
-mod campaign;
+pub mod campaign;
 mod campaign_run;
 
 use crate::replay::{
@@ -347,6 +347,7 @@ fn execute_perf_map(command: &PerfStepCommand) -> Result<PerfStepReport, DumpErr
         warm_up_months: compute_warm_up_months(&policy),
         policy: &policy,
         with_members: false,
+        lsm_eps_k: LsmPolicy::v3_initial().eps_k,
     };
     let ledger = HoldoutLedger::load(&source.ledger)?;
     let lake = LakeMonths::open(source, &ledger)?;

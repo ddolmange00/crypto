@@ -1,0 +1,13 @@
+# Ablation arm ⑤ 정렬별 러너 → 고정 TP 40/60 (EVID-00 ⑤; PARAM-00 mgmt.runner_fraction; 귀속 절제).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 5
+variant = "FIXED_40_60"
+
+[mgmt.runner_fraction]
+with = "0.6"
+neutral = "0.6"
+against = "0.6"

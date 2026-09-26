@@ -75,7 +75,7 @@ use crypto_map::lsm::LsmError;
 pub use ambiguity::{SameBarOrder, SameBarReach, evaluate_same_bar_order};
 pub use context::{CardContext, TrackFacts};
 pub use ledger::{Consumption, ScoutKey, TriggerLedger};
-pub use policy::{EntryPolicy, validate_entry_policy};
+pub use policy::{EntryPolicy, EntryRules, validate_entry_policy, validate_entry_rules};
 pub use series::{CONSUME_KEY_TAG, ConsumeKeyFields, compute_consume_key};
 
 /// Why a trigger evaluation was refused (malformed input, never a market outcome).
@@ -199,9 +199,9 @@ pub fn qualify_stage(
     ctx: &CardContext,
     stage: EntryStage,
     inputs: &StageInputs<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Qualification, TriggerError> {
-    validate_entry_policy(policy)?;
+    validate_entry_rules(policy)?;
     ctx.validate()?;
     validate_feed(&inputs.feed, ctx.stf, inputs.decision_at)?;
     if inputs.feed.stf.status == FeedStatus::Missing {

@@ -41,9 +41,32 @@ pub fn compute_a_multiple(rate: Rate, a: f64) -> Result<Px, NumError> {
     Px::from_stat(rate.to_f64() * a, Rounding::Ceil)
 }
 
-/// ε = max(tick, `lsm.eps_k` · A), ceil (OBS-04 척도 ε).
+/// ε = max(tick, `lsm.eps_k` · A), ceil (OBS-04 척도 ε) — the zone-independent form (no
+/// uncertainty term; callers without a zone band, and every caller at `eps_uncertainty_c` = 0).
 pub fn compute_eps(a: f64, tick: Px, policy: &LsmPolicy) -> Result<Px, NumError> {
     Ok(compute_a_multiple(policy.eps_k, a)?.max(tick))
+}
+
+/// ε of a zone band `[lo, hi]` = max(tick, `lsm.eps_k` · A + `lsm.eps_uncertainty_c` ·
+/// uncertainty), uncertainty = (hi − lo) / 2, the band half-width (Arm A `Level.uncertainty`,
+/// `structure/book.py:168` VP bin/2 · `:217` pivot-cluster (high − low)/2 · `:330` merged
+/// (hi − lo)/2). Each term ceils; at `eps_uncertainty_c` = 0 this is [`compute_eps`] exactly
+/// (ablation ⑯ only, STRATEGY PB-CORE "구역 불확실성 항을 더한 ε는 절제 ⑯으로만").
+pub fn compute_zone_eps(
+    a: f64,
+    tick: Px,
+    (lo, hi): (Px, Px),
+    policy: &LsmPolicy,
+) -> Result<Px, NumError> {
+    let base = compute_a_multiple(policy.eps_k, a)?;
+    let width = wide(hi) - wide(lo);
+    let scaled = i128::from(policy.eps_uncertainty_c.0) * width;
+    let divisor = 2 * i128::from(E8);
+    let term = scaled.div_euclid(divisor) + i128::from(scaled.rem_euclid(divisor) != 0);
+    let term = i64::try_from(term).map_err(|_| NumError::Overflow {
+        op: "eps uncertainty",
+    })?;
+    Ok(base.checked_add(Px(term))?.max(tick))
 }
 
 /// OBS-05 "종가 대역" of `close` for approach side `a`.

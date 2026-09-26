@@ -1,24 +1,25 @@
 //! Range rows on an intrabar bar (STRATEGY §3 OBS-05 L01 · L02 · L16 and the `departure_ok` run;
 //! 가격 원천 "APPROACH·TOUCH·재접촉 분리 = 확정 1m 봉 범위, 결손이면 5m, 그것도 없으면 sTF 봉 범위").
-use crypto_domain::level::{LevelEventKind, LsmPhase, LsmRow};
+use crypto_domain::level::{EpisodeGeom, LevelEventKind, LsmPhase, LsmRow};
 
 use super::geometry::{self, PriceRange};
+use super::work::ZoneSource;
 use super::{LsmError, Qualifiers, Work, input_error};
-use crate::views::ViewEntry;
 
 /// Range rows of the track's phase; `coarse` = a 5m bar or the sTF range fallback.
 pub(super) fn apply_range_rows(
     work: &mut Work<'_>,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     range: &PriceRange,
     coarse: bool,
 ) -> Result<(), LsmError> {
     match work.track.state.phase {
         LsmPhase::Idle | LsmPhase::Approaching => {
             let rule = "an IDLE / APPROACHING zone is in the view revision in force";
-            apply_approach_rows(work, view.ok_or(input_error(rule))?, range)
+            let geom = work.read_zone_geom(source)?.ok_or(input_error(rule))?;
+            apply_approach_rows(work, geom, range)
         }
-        LsmPhase::Held => apply_retouch_rows(work, view, range, coarse),
+        LsmPhase::Held => apply_retouch_rows(work, source, range, coarse),
         LsmPhase::BrokenProv => update_departure(work, range, coarse),
         LsmPhase::Testing | LsmPhase::Expired => Ok(()),
     }
@@ -27,14 +28,13 @@ pub(super) fn apply_range_rows(
 /// L02 (range meets the band) before L01 (close within `n_arm · A` of the band, from IDLE).
 fn apply_approach_rows(
     work: &mut Work<'_>,
-    view: &ViewEntry,
+    geom: EpisodeGeom,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
-    let (lo, hi) = (view.view.lo, view.view.hi);
+    let (lo, hi) = (geom.lo, geom.hi);
     let a = work.track.state.a;
     if geometry::is_range_touching(range, lo, hi) {
         let from_idle = work.track.state.phase == LsmPhase::Idle;
-        let geom = work.build_view_geom(view)?;
         work.start_episode(geom, LsmPhase::Testing)?;
         work.record_touch_id()?;
         let kinds: &[LevelEventKind] = if from_idle {
@@ -48,7 +48,7 @@ fn apply_approach_rows(
     if geometry::evaluate_price_side(range.close, lo, hi) != Some(a) {
         return Ok(());
     }
-    let arm = geometry::compute_a_multiple(work.policy.n_arm, view.view.a_s_f64)?;
+    let arm = geometry::compute_a_multiple(work.policy.n_arm, geom.a_f64)?;
     let near = geometry::compute_band_distance(range.close, lo, hi) <= i128::from(arm.0);
     if work.track.state.phase == LsmPhase::Idle && near {
         work.track.state.phase = LsmPhase::Approaching;
@@ -60,7 +60,7 @@ fn apply_approach_rows(
 /// L16: after the separation run, a bar meeting the frozen band starts a new TESTING episode.
 fn apply_retouch_rows(
     work: &mut Work<'_>,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     range: &PriceRange,
     coarse: bool,
 ) -> Result<(), LsmError> {
@@ -72,10 +72,9 @@ fn apply_retouch_rows(
         if !separated {
             return Ok(());
         }
-        let Some(view) = work.read_refreeze_view(view)? else {
+        let Some(next_geom) = work.read_refreeze_geom(source)? else {
             return Ok(());
         };
-        let next_geom = work.build_view_geom(view)?;
         work.start_episode(next_geom, LsmPhase::Testing)?;
         work.record_touch_id()?;
         let state = &mut work.track.state;

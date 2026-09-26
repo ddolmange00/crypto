@@ -12,7 +12,7 @@ use super::series::{
     is_share_at_least, wide,
 };
 use super::{
-    CardContext, EntryPolicy, FeedStatus, Found, NoTrigger, StageInputs, TriggerBar, TriggerError,
+    CardContext, EntryRules, FeedStatus, Found, NoTrigger, StageInputs, TriggerBar, TriggerError,
     TriggerFeed, TriggerHit,
 };
 
@@ -21,7 +21,7 @@ use super::{
 pub(super) fn qualify_scout(
     ctx: &CardContext,
     inputs: &StageInputs<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     let feed = &inputs.feed;
     if feed.m5.status == FeedStatus::Missing || feed.m15.status == FeedStatus::Missing {
@@ -42,7 +42,7 @@ pub(super) fn qualify_scout(
 fn qualify_rejection_scout(
     ctx: &CardContext,
     feed: &TriggerFeed<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     if ctx.phase != LsmPhase::Testing {
         return Ok(Err(NoTrigger::PhaseNotEligible));
@@ -72,7 +72,7 @@ fn qualify_rejection_scout(
 fn qualify_spring_scout(
     ctx: &CardContext,
     feed: &TriggerFeed<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     if ctx.phase != LsmPhase::BrokenProv {
         return Ok(Err(NoTrigger::PhaseNotEligible));
@@ -100,7 +100,7 @@ fn build_timed_scout(
     ctx: &CardContext,
     bar: &TriggerBar,
     kind: TriggerEventKind,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<TriggerHit, TriggerError> {
     let event = build_trigger_event(
         ctx,
@@ -109,8 +109,11 @@ fn build_timed_scout(
         bar.available_at,
         Lineage::read_card(ctx),
     )?;
-    let valid_until =
-        compute_time_box_end(Tf::M5, bar.available_at, policy.scout_time_box_5m_bars)?;
+    let valid_until = compute_time_box_end(
+        Tf::M5,
+        bar.available_at,
+        policy.entry.scout_time_box_5m_bars,
+    )?;
     Ok(TriggerHit {
         stage: EntryStage::Scout,
         event,
@@ -124,7 +127,7 @@ fn build_timed_scout(
 fn find_bar_reject<'b>(
     ctx: &CardContext,
     bars: &'b [TriggerBar],
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Option<&'b TriggerBar>, TriggerError> {
     let Some(current) = bars.last() else {
         return Ok(None);
@@ -149,7 +152,7 @@ fn find_bar_reject<'b>(
 fn find_sweep_reclaim<'b>(
     ctx: &CardContext,
     bars: &'b [TriggerBar],
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Option<&'b TriggerBar>, TriggerError> {
     let Some((current, earlier)) = bars.split_last() else {
         return Ok(None);
@@ -157,7 +160,7 @@ fn find_sweep_reclaim<'b>(
     if !counts_for_episode(current, ctx.episode_start)? {
         return Ok(None);
     }
-    let window_len = usize::try_from(policy.sweep_reclaim_bars)
+    let window_len = usize::try_from(policy.entry.sweep_reclaim_bars)
         .map_err(|_| super::input_error("sweep window fits usize"))?;
     let start = bars.len().saturating_sub(window_len);
     let mut window = Vec::with_capacity(window_len);
@@ -191,7 +194,7 @@ fn find_sweep_reclaim<'b>(
 fn qualify_breakout_scout(
     ctx: &CardContext,
     feed: &TriggerFeed<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     if !matches!(ctx.phase, LsmPhase::Testing | LsmPhase::BrokenProv) {
         return Ok(Err(NoTrigger::PhaseNotEligible));
@@ -256,7 +259,7 @@ struct DepartureFeed<'b> {
 }
 
 impl<'b> DepartureFeed<'b> {
-    fn read(feed: &TriggerFeed<'b>, policy: &EntryPolicy) -> DepartureFeed<'b> {
+    fn read(feed: &TriggerFeed<'b>, policy: &EntryRules<'_>) -> DepartureFeed<'b> {
         match feed.m1.status {
             FeedStatus::Ready => DepartureFeed {
                 bars: feed.m1.bars,

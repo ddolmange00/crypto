@@ -1,0 +1,11 @@
+# Ablation arm ⑥ sTF 관리 → 3분봉 관리(현행 방식) (EVID-00 ⑥; 귀속 절제).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 6
+variant = "M3"
+
+[mgmt]
+manage_tf = "M3"

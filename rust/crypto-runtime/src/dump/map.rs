@@ -20,7 +20,7 @@ use std::time::Instant;
 use crypto_domain::level::is_scenario_tf;
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::time::Tf;
-use crypto_map::policy::MapPolicy;
+use crypto_map::policy::{LsmPolicy, MapPolicy};
 use crypto_store::holdout::HoldoutLedger;
 use crypto_store::lake::venue_name;
 use serde::Serialize;
@@ -101,6 +101,7 @@ pub fn execute_map_dump(command: &MapDumpCommand) -> Result<MapDumpSummary, Dump
         warm_up_months: compute_warm_up_months(&policy),
         policy: &policy,
         with_members: command.with_members,
+        lsm_eps_k: LsmPolicy::v3_initial().eps_k,
     };
     let history_start = compute_history_start(closes.0, settings.warm_up_months)?;
     let mut summary = MapDumpSummary {

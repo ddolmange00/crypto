@@ -17,5 +17,6 @@ pub mod recipe;
 pub mod risk_geometry;
 pub mod room_gate;
 pub mod tags;
+pub mod thesis;
 pub mod trigger;
 pub mod ttl;

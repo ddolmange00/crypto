@@ -8,6 +8,9 @@ use crypto_domain::num::{Dur, Rate};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Rank};
 
+use serde::Serialize;
+use serde::ser::SerializeStruct;
+
 use crate::risk_geometry::{FeeSchedule, GateThresholds, SlipPolicy};
 
 /// `Rate` of `units` hundredths (`0.25` = `hundredths(25)`).
@@ -16,7 +19,7 @@ const fn hundredths(units: i64) -> Rate {
 }
 
 /// One value per alignment tag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct AlignmentTable<T> {
     pub with: T,
     pub neutral: T,
@@ -34,7 +37,7 @@ impl<T: Copy> AlignmentTable<T> {
 }
 
 /// One value per scenario timeframe (1H, 4H).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StfTable<T> {
     pub h1: T,
     pub h4: T,
@@ -58,8 +61,9 @@ pub struct PolicyError {
     pub rule: &'static str,
 }
 
-/// The book's policy (module doc).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The book's policy (module doc). `Serialize` = the canonical field map of the replay
+/// `config_hash` (ARCHITECTURE §5-6); `slip` and `fees` are written field by field below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ScenarioPolicy {
     /// `card.room_min_r` WITH 0.8 · NEUTRAL 1.0 · AGAINST 1.2 R_E (D-24).
     pub room_min_r: AlignmentTable<Rate>,
@@ -71,11 +75,15 @@ pub struct ScenarioPolicy {
     pub build_zone_k: Rate,
     /// `card.tf_conflict_bars` 24 sTF bars (v3.1 설계 contract안).
     pub tf_conflict_bars: u32,
-    /// `exec.peg_cap` 0.15 × A_s: entry cap = edge ± 0.15·A_s (ENTRY-19).
+    /// `exec.peg_cap` 0.15 × A_s: entry cap = edge ± 0.15·A_s (ENTRY-19). The single declaration
+    /// of the key: the card gate reads it here and the entry intent receives it as
+    /// `intent::IntentRequest::peg_cap_k` (절제 ⑩).
     pub peg_cap_k: Rate,
     /// `exec.slip` (v3.1 설계 contract안).
+    #[serde(serialize_with = "serialize_slip")]
     pub slip: SlipPolicy,
     /// `fees` maker 0.0002 · taker 0.0005 (`app/fees.py:57-58`).
+    #[serde(serialize_with = "serialize_fees")]
     pub fees: FeeSchedule,
     /// `mgmt.emergency_m` 0.5 × A_pin (ENTRY-04 · MGMT-02).
     pub emergency_m: Rate,
@@ -86,7 +94,8 @@ pub struct ScenarioPolicy {
     /// `risk.rank_mult` SECONDARY 0.7 (구 PARAM-00).
     pub rank_mult_secondary: Rate,
     /// `mgmt.runner_fraction` WITH 0.6 · NEUTRAL 0.4 · AGAINST 0 (구 PARAM-00; AGAINST = T1 전량,
-    /// T37).
+    /// T37; 절제 ⑤ ⑬). The single declaration of the key: the card target plan reads it here and
+    /// campaign management receives the pinned table (`crypto_campaign::manage::TargetFacts`).
     pub runner_fraction: AlignmentTable<Rate>,
     /// `cost.expected_hold_bars` 1H 12 · 4H 18 sTF bars (v3.1 설계 contract안).
     pub expected_hold_bars: StfTable<u32>,
@@ -94,6 +103,51 @@ pub struct ScenarioPolicy {
     pub funding_fallback: Rate,
     /// The 8 h funding interval of the `fund_rate` formula (SC-CORE "× H_exp / 8h").
     pub funding_interval: Dur,
+    /// `card.room_gate` on (SC-CORE ③). Ablation ② (`false`, "카드 무제한 생성"): the gate
+    /// thresholds become `room_min_r 0 · cost_multiple 0` ([`ScenarioPolicy::gate_thresholds`]), so a
+    /// card is created whenever its target covers its cost (`net_room_r ≥ 0`); a target at or behind
+    /// the entry stays ROOM_FAIL (no T1 in front of the card). Decision: the room-limit and cost
+    /// bounds stay solvable (a negative `room_min_r` has no p*), so "unlimited" stops at net ≥ 0.
+    #[serde(skip_serializing_if = "is_room_gate_default")]
+    pub room_gate: bool,
+    /// STATE-03 row 2 rank of SB · RF when `map_bias_source = RANGE` (D-37 PRIMARY; ablation ⑱
+    /// SECONDARY), read by `crate::rank::evaluate_rank_with`.
+    #[serde(skip_serializing_if = "is_range_rejection_rank_default")]
+    pub range_rejection_rank: Rank,
+}
+
+/// Default-off ablation switches (② ⑱) are left out of the config hash at their default
+/// (`crypto_runtime::replay::manifest` rule); a non-default value is serialized.
+fn is_room_gate_default(room_gate: &bool) -> bool {
+    *room_gate
+}
+
+fn is_range_rejection_rank_default(rank: &Rank) -> bool {
+    *rank == Rank::Primary
+}
+
+/// `exec.slip` as its field map (every field, destructured so a new one cannot be missed).
+fn serialize_slip<S: serde::Serializer>(
+    slip: &SlipPolicy,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let SlipPolicy { atr_1m_k, atr_5m_k } = *slip;
+    let mut map = serializer.serialize_struct("SlipPolicy", 2)?;
+    map.serialize_field("atr_1m_k", &atr_1m_k)?;
+    map.serialize_field("atr_5m_k", &atr_5m_k)?;
+    map.end()
+}
+
+/// `fees` as its field map (every field, destructured).
+fn serialize_fees<S: serde::Serializer>(
+    fees: &FeeSchedule,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let FeeSchedule { maker, taker } = *fees;
+    let mut map = serializer.serialize_struct("FeeSchedule", 2)?;
+    map.serialize_field("maker", &maker)?;
+    map.serialize_field("taker", &taker)?;
+    map.end()
 }
 
 impl ScenarioPolicy {
@@ -134,11 +188,19 @@ impl ScenarioPolicy {
             expected_hold_bars: StfTable { h1: 12, h4: 18 },
             funding_fallback: Rate(10_000),
             funding_interval: Dur(8 * Dur::HOUR.0),
+            room_gate: true,
+            range_rejection_rank: Rank::Primary,
         }
     }
 
     /// Gate thresholds for `alignment`.
     pub fn gate_thresholds(&self, alignment: Alignment) -> GateThresholds {
+        if !self.room_gate {
+            return GateThresholds {
+                room_min_r: Rate(0),
+                cost_multiple: Rate(0),
+            };
+        }
         GateThresholds {
             room_min_r: self.room_min_r.read(alignment),
             cost_multiple: self.cost_multiple,
@@ -153,7 +215,7 @@ impl ScenarioPolicy {
     }
 
     /// Ranges that keep the exact integer gate inside i128 and meaningful: `room_min_r` in (0, 10],
-    /// `cost_multiple` in [1, 10], fees and fallback funding in [0, 1 %), fractions in [0, 1],
+    /// `cost_multiple` in [1, 10], fees and fallback funding in [0, 1 %), runner fractions in [0, 1],
     /// positive TTL / hold / interval.
     pub fn validate(&self) -> Result<(), PolicyError> {
         let fail = |rule| Err(PolicyError { rule });
@@ -183,14 +245,21 @@ impl ScenarioPolicy {
             self.rank_mult_primary,
             self.rank_mult_secondary,
         ];
-        let tables = [self.alignment_mult, self.runner_fraction];
-        let table_values = tables.iter().flat_map(|t| [t.with, t.neutral, t.against]);
+        let m = self.alignment_mult;
+        let table_values = [m.with, m.neutral, m.against];
         if !fractions
             .into_iter()
             .chain(table_values)
             .all(|rate| rate.0 >= 0 && rate.0 <= 10 * unit.0)
         {
             return fail("multipliers and fractions in [0, 10]");
+        }
+        let r = self.runner_fraction;
+        if ![r.with, r.neutral, r.against]
+            .iter()
+            .all(|rate| rate.0 >= 0 && rate.0 <= unit.0)
+        {
+            return fail("runner fractions in [0, 1]");
         }
         let counts = [
             self.ttl_bars.h1,

@@ -13,10 +13,20 @@
 //! FINAL_LOCK window of the symbol that ends by the first close, so no read of the run meets a
 //! locked window; it stays fixed for the whole window (the LSM keys, `dump::lsm` module docs).
 //!
-//! `config_hash` = the domain canonical digest (tag `crypto.v3.scenario_replay.config.v1`) of the
-//! policy set's `Debug` forms (map, LSM, trend, scenario policies at their §12 initial values), the
-//! tick, the trend window, the horizon and history rules. The run refuses a manifest whose
-//! `config_hash` differs from the computed one (the refusal names the computed value).
+//! `config_hash` = the domain canonical digest (tag `crypto.v3.scenario_replay.config.v2`) of the
+//! policy set's parsed values, one section per policy (map, LSM, trend, scenario at their §12
+//! initial values, each its serde field map: integers, e8 `Rate`s, enum names — no floats, no
+//! `Debug` text; ARCHITECTURE §5-6 "config_hash = 파싱 값의 섹션별 정준 해시"), the tick, the trend
+//! window, the horizon and history rules.
+//!
+//! Field rule: a new policy parameter changes the hash even at its default (the manifest is
+//! re-registered). An ablation-only switch that is OFF by default is left out of the hash at its
+//! default (`skip_serializing_if` on the field: `MapPolicy.level_scope` · `zone_geometry`,
+//! `LsmPolicy.eps_uncertainty_c`, `ScenarioPolicy.room_gate` · `range_rejection_rank`), so adding
+//! one never invalidates a pre-registered manifest; any non-default value is serialized and
+//! changes the hash. A new default-off switch must declare the same attribute. The run refuses a manifest whose `config_hash` differs from
+//! the computed one (the refusal names the computed value). v1 (tag `…config.v1`, `Debug` forms)
+//! is history: the C50-11 · C50-14 manifests were re-registered as `*_manifest.v2.json`.
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -35,7 +45,7 @@ use crate::dump::map_close::{compute_history_start, compute_warm_up_months};
 use crate::dump::{parse_minute_instant, parse_tick_arg, parse_venue_arg};
 
 pub const MANIFEST_SCHEMA: &str = "crypto.v3.scenario_replay.manifest.v1";
-const CONFIG_TAG: &str = "crypto.v3.scenario_replay.config.v1";
+const CONFIG_TAG: &str = "crypto.v3.scenario_replay.config.v2";
 const MANIFEST_TAG: &str = "crypto.v3.scenario_replay.manifest.v1";
 pub const POLICY_SET: &str = "v3_initial";
 pub const HISTORY_RULE: &str = "WARMUP_AFTER_LOCK";
@@ -104,13 +114,19 @@ pub struct ValidManifest {
     pub manifest_hash: Digest32,
 }
 
+/// The policy sections of `config_hash` (module docs).
+#[derive(Serialize)]
+struct PolicySections {
+    map: MapPolicy,
+    lsm: LsmPolicy,
+    trend: TrendPolicy,
+    scenario: ScenarioPolicy,
+}
+
 #[derive(Serialize)]
 struct ConfigDescription {
     policy_set: &'static str,
-    map: String,
-    lsm: String,
-    trend: String,
-    scenario: String,
+    policies: PolicySections,
     tick_e8: i64,
     trend_bars: u32,
     horizon: &'static str,
@@ -121,10 +137,12 @@ struct ConfigDescription {
 pub fn compute_config_hash(tick: Px, trend_bars: u32) -> Result<Digest32, ReplayError> {
     let description = ConfigDescription {
         policy_set: POLICY_SET,
-        map: format!("{:?}", MapPolicy::v3_initial()),
-        lsm: format!("{:?}", LsmPolicy::v3_initial()),
-        trend: format!("{:?}", TrendPolicy::v3_initial()),
-        scenario: format!("{:?}", ScenarioPolicy::v3_initial()),
+        policies: PolicySections {
+            map: MapPolicy::v3_initial(),
+            lsm: LsmPolicy::v3_initial(),
+            trend: TrendPolicy::v3_initial(),
+            scenario: ScenarioPolicy::v3_initial(),
+        },
         tick_e8: tick.0,
         trend_bars,
         horizon: HORIZON_RULE,

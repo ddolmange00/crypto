@@ -196,6 +196,26 @@ impl ValidManifest {
     }
 }
 
+/// The kernel policies a replay reads (the §12 initial values, or an ablation arm's).
+#[derive(Debug, Clone, Copy)]
+pub struct ReplayPolicies {
+    pub map: MapPolicy,
+    pub lsm: LsmPolicy,
+    pub trend: TrendPolicy,
+    pub scenario: ScenarioPolicy,
+}
+
+impl ReplayPolicies {
+    pub const fn v3_initial() -> Self {
+        Self {
+            map: MapPolicy::v3_initial(),
+            lsm: LsmPolicy::v3_initial(),
+            trend: TrendPolicy::v3_initial(),
+            scenario: ScenarioPolicy::v3_initial(),
+        }
+    }
+}
+
 /// One symbol window: history book, driver over the grid closes, outcome lines.
 pub fn run_window(
     plan: &RunPlan,
@@ -204,8 +224,25 @@ pub fn run_window(
     btc_states: &[BtcZoneState],
     sink: &mut dyn ReplaySinkWithOutcomes,
 ) -> Result<(WindowCounts, Vec<BtcZoneState>), ReplayError> {
-    let (map, lsm) = (MapPolicy::v3_initial(), LsmPolicy::v3_initial());
-    let (trend, scenario) = (TrendPolicy::v3_initial(), ScenarioPolicy::v3_initial());
+    let policies = ReplayPolicies::v3_initial();
+    run_window_with(plan, window, lake, btc_states, sink, &policies)
+}
+
+/// [`run_window`] with the kernel policies of `policies`.
+pub fn run_window_with(
+    plan: &RunPlan,
+    window: &RunWindow,
+    lake: &LakeMonths<'_>,
+    btc_states: &[BtcZoneState],
+    sink: &mut dyn ReplaySinkWithOutcomes,
+    policies: &ReplayPolicies,
+) -> Result<(WindowCounts, Vec<BtcZoneState>), ReplayError> {
+    let ReplayPolicies {
+        map,
+        lsm,
+        trend,
+        scenario,
+    } = *policies;
     let grid = plan.stfs.first().copied().unwrap_or(Tf::H1);
     let closes = compute_grid_closes(grid, window.from_us, window.to_us)?;
     let source = DumpSource {

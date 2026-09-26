@@ -4,9 +4,16 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
+pub mod accounting;
 pub mod approval;
+pub mod checkpoint;
 pub mod feasibility;
+pub mod manage;
 pub mod policy;
+pub mod promotion;
 pub mod protection_debt;
+pub mod pyramid;
+pub mod ratchet;
 pub mod reservation;
 pub mod sizing;
+pub mod thesis_health;

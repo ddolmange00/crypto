@@ -14,6 +14,7 @@ use crypto_domain::level::{LsmRow, RelativePosition, StructuralRole};
 use crypto_domain::time::Tf;
 use crypto_map::lsm::geometry::{CloseBand, evaluate_close_band};
 use crypto_map::lsm::{LevelTrack, RangeSource, StfClose, lsm_on_1m, lsm_on_stf_close};
+use crypto_map::lsm::{PinnedBar, create_pinned_track, lsm_pinned_step};
 use lsm_fixture::*;
 
 use ApproachSide::{Above, Below};
@@ -786,6 +787,91 @@ fn reapplied_bars_are_noops_c40_05() -> TestResult {
         "a bar of a closed sTF bar"
     );
     assert_eq!(run.state(1)?.dwell, 1);
+    Ok(())
+}
+
+/// `lsm_pinned_step` (OBS-05 논지 판정용 핀 기하): BREAK_FAIL re-freezes the live track onto the
+/// moved view [10060, 10160] but the pinned track keeps [10000, 10100], so the next close 10130 is
+/// FAR_HALF live and a CLOSE_BREAK on the pinned band.
+#[test]
+fn pinned_step_keeps_the_pinned_band_where_the_live_track_refreezes() -> TestResult {
+    let live = track(LsmPhase::BrokenProv, Below, 10130)?;
+    let pinned_geom = frozen_geom()?;
+    let pinned = create_pinned_track(&live, &pinned_geom);
+    let moved = entry(1, 10060, 10160, RelativePosition::Inside)?;
+    let policy = policy();
+    let (fail_bar, next_bar) = (
+        h1(1, Ohlc(10060, 10070, 10030, 10040))?,
+        h1(2, Ohlc(10100, 10135, 10095, 10130))?,
+    );
+    let close = |bar| StfClose::Closed {
+        bar,
+        range_source: RangeSource::Intrabar,
+    };
+    let at = |bar: &crypto_domain::bar::Bar| bar.close_time().map(ctx);
+    let (live, live_fail) = lsm_on_stf_close(
+        &live,
+        Some(&moved),
+        close(&fail_bar),
+        &at(&fail_bar)?,
+        &policy,
+    )?;
+    let (pinned, pinned_fail) = lsm_pinned_step(
+        &pinned,
+        &pinned_geom,
+        PinnedBar::Close(close(&fail_bar)),
+        &at(&fail_bar)?,
+        &policy,
+    )?;
+    assert_eq!(rows_kinds(&live_fail), rows_kinds(&pinned_fail));
+    assert_eq!(
+        live.state.geom.map(|g| g.lo),
+        Some(px(10060)),
+        "live re-froze"
+    );
+    assert_eq!(
+        pinned.state.geom.map(|g| g.lo),
+        Some(px(LO)),
+        "pinned kept the band"
+    );
+    let (_, live_next) = lsm_on_stf_close(
+        &live,
+        Some(&moved),
+        close(&next_bar),
+        &at(&next_bar)?,
+        &policy,
+    )?;
+    let (_, pinned_next) = lsm_pinned_step(
+        &pinned,
+        &pinned_geom,
+        PinnedBar::Close(close(&next_bar)),
+        &at(&next_bar)?,
+        &policy,
+    )?;
+    assert!(live_next.is_empty(), "{live_next:?}");
+    assert_eq!(rows_kinds(&pinned_next), [(LsmRow::L05, K::CloseBreak)]);
+    Ok(())
+}
+
+/// Ablation ⑯ ε (`lsm.eps_uncertainty_c` 1.0): the TOUCH freeze of a 400-wide zone band gets
+/// ε = 0.25·A + 1.0 · (400 / 2) = 225 instead of 25 (uncertainty = band half-width, Arm A
+/// `Level.uncertainty`).
+#[test]
+fn eps_includes_the_uncertainty_term_under_arm_16() -> TestResult {
+    let wide = entry(1, 9_900, 10_300, RelativePosition::Below)?;
+    let idle = track(LsmPhase::Idle, Below, 9_850)?;
+    let bar = m1(1, 10, Ohlc(9_890, 9_910, 9_880, 9_905))?;
+    let at = ctx(bar.close_time()?);
+    let arm = crypto_map::policy::LsmPolicy {
+        eps_uncertainty_c: crypto_domain::num::Rate(crypto_domain::num::E8),
+        ..policy()
+    };
+    let eps = |policy| -> Fallible<Option<crypto_domain::num::Px>> {
+        let (after, _) = lsm_on_1m(&idle, Some(&wide), &bar, &at, &policy)?;
+        Ok(after.state.geom.map(|g| g.eps))
+    };
+    assert_eq!(eps(policy())?, Some(px(EPS)), "canon ε");
+    assert_eq!(eps(arm)?, Some(px(225)), "ε + c·uncertainty");
     Ok(())
 }
 

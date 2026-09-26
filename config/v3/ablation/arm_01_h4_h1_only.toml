@@ -1,0 +1,11 @@
+# Ablation arm ① 지도(D1 이상 레벨) → 4H·1H 구역만 (EVID-00 절제 축 ①; 귀속 절제, R07-a N 제외).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 1
+variant = "H4_H1_ONLY"
+
+[map]
+level_scope = "H4_H1_ONLY"

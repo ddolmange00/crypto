@@ -12,7 +12,7 @@ use crypto_campaign::feasibility::{
     FeasibilityInput, FeasibilityVerdict, IsolatedPosition, PositionLeg, evaluate_feasibility,
     resolve_outermost_emergency,
 };
-use crypto_campaign::reservation::{CampaignBudget, LegReservation, ReservationPolicy};
+use crypto_campaign::reservation::{CampaignBudget, LegReservation};
 use crypto_domain::capital::{CapitalGrant, CapitalGrantFields, CapitalRequest, FeasibilityChecks};
 use crypto_domain::ids::{Digest32, ReservationId, Revision};
 use crypto_domain::num::{Money, Px, Qty};
@@ -111,7 +111,7 @@ impl CampaignProbe {
             request.campaign_id,
             facts.r0_plan,
             &facts.planned,
-            ReservationPolicy::INITIAL,
+            self.reservation,
         )
         .map_err(|error| refuse(error.to_string()))?;
         let leg = LegReservation {

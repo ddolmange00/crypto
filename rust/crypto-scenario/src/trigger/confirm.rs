@@ -10,7 +10,7 @@ use crypto_map::producers::pivots::{ConfirmedPivot, compute_confirmed_pivots};
 
 use super::series::{Lineage, build_trigger_event, compute_time_box_end, wide};
 use super::{
-    CardContext, EntryPolicy, Found, NoTrigger, StageInputs, TriggerError, TriggerHit, input_error,
+    CardContext, EntryRules, Found, NoTrigger, StageInputs, TriggerError, TriggerHit, input_error,
 };
 
 /// CONFIRMATION = the card's TRIGGERED `LevelEvent`: SB · RF on HELD ∨ BREAK_FAIL, RB · SX on
@@ -18,7 +18,7 @@ use super::{
 pub(super) fn qualify_confirmation(
     ctx: &CardContext,
     inputs: &StageInputs<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     let Some(level_event) = inputs.triggered_by else {
         return Ok(Err(NoTrigger::NotTriggered));
@@ -50,7 +50,7 @@ pub(super) fn qualify_confirmation(
     let valid_until = compute_time_box_end(
         ctx.stf,
         level_event.available_at,
-        policy.stage_time_box_stf_bars,
+        policy.entry.stage_time_box_stf_bars,
     )?;
     Ok(Ok(TriggerHit {
         stage: EntryStage::Confirmation,
@@ -91,7 +91,7 @@ fn map_triggering_event(ctx: &CardContext, event: &LevelEvent) -> Option<Trigger
 pub(super) fn qualify_conviction(
     ctx: &CardContext,
     inputs: &StageInputs<'_>,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<Found, TriggerError> {
     let Some(triggered_at) = ctx.triggered_at else {
         return Ok(Err(NoTrigger::NotTriggered));
@@ -104,7 +104,7 @@ pub(super) fn qualify_conviction(
         return Ok(Err(NoTrigger::NoQualifyingEvent));
     }
     let plain: Vec<Bar> = bars.iter().map(|item| item.bar.clone()).collect();
-    let k = usize::try_from(policy.k_trail).map_err(|_| input_error("k_trail fits usize"))?;
+    let k = usize::try_from(policy.entry.k_trail).map_err(|_| input_error("k_trail fits usize"))?;
     if !is_new_trail_swing(ctx, &compute_confirmed_pivots(&plain, k), plain.len(), k) {
         return Ok(Err(NoTrigger::NoQualifyingEvent));
     }
@@ -121,7 +121,7 @@ pub(super) fn qualify_conviction(
     let valid_until = compute_time_box_end(
         ctx.stf,
         confirm.available_at,
-        policy.stage_time_box_stf_bars,
+        policy.entry.stage_time_box_stf_bars,
     )?;
     Ok(Ok(TriggerHit {
         stage: EntryStage::Conviction,
@@ -155,9 +155,12 @@ fn is_new_trail_swing(ctx: &CardContext, pivots: &[ConfirmedPivot], len: usize, 
 fn is_in_build_zone(
     ctx: &CardContext,
     price: crypto_domain::num::Px,
-    policy: &EntryPolicy,
+    policy: &EntryRules<'_>,
 ) -> Result<bool, TriggerError> {
-    let zone = wide(compute_a_multiple(policy.build_zone, ctx.geometry.a_f64)?);
+    let zone = wide(compute_a_multiple(
+        policy.card.build_zone_k,
+        ctx.geometry.a_f64,
+    )?);
     let (p, lo, hi) = (wide(price), wide(ctx.geometry.lo), wide(ctx.geometry.hi));
     Ok(match ctx.side() {
         Side::Long => hi <= p && p <= hi + zone,

@@ -36,6 +36,10 @@
 //! constant bound exists: the build checks `core_cap + 2·member_w + k·min_w` with `k` = the view's
 //! absorptions, and [`ViewSet::validate_invariants`] (which sees only the set) uses
 //! `k ≤ members − 1` (every absorbed fragment carries at least one member).
+//!
+//! `map.zone_geometry = MapRaw` (ablation ⑯, D-29 대안) replaces steps 3–5 with the first-layer zone
+//! bands at their own TF scale (`raw` module rules); steps 1–2, 6 and 7 are unchanged and the width
+//! bound becomes the widest raw band of the build (`ViewScales::max_width`) + `k·min_w`.
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,7 +55,9 @@ use crypto_domain::time::Tf;
 use crate::blocking::{BlockingError, ExcludedMember, MemberScope, Mo1Status, VerdictInput};
 use crate::blocking::{evaluate_view_verdict, select_view_members, validate_stf_bars};
 use crate::member::{AnchorKind, MapMember, MemberSource};
-use crate::policy::MapPolicy;
+use crate::policy::{LevelScope, MapPolicy, ZoneGeometry};
+
+mod raw;
 
 /// Why a view set was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -92,8 +98,9 @@ pub struct ViewScales {
     pub core_cap: Px,
     /// `map.min_width · A_s`, ceil.
     pub min_width: Px,
-    /// `core_cap + 2·member_w`: the width bound of a view without step-6 absorption (2·A_s at the
-    /// initial values); each absorption adds < `min_width` ([`ViewScales::compute_width_bound`]).
+    /// Width bound of a view without step-6 absorption: `core_cap + 2·member_w` (2·A_s at the
+    /// initial values) under the sTF projection, the widest raw band of the build under MapRaw
+    /// (⑯); each absorption adds < `min_width` ([`ViewScales::compute_width_bound`]).
     pub max_width: Px,
 }
 
@@ -269,17 +276,39 @@ pub fn build_zone_views(input: &ViewInput<'_>, policy: &MapPolicy) -> Result<Vie
             return Err(BlockingError::Parent { level_id, rule }.into());
         }
     }
+    let scoped: Vec<MapMember>;
+    let members = match policy.level_scope {
+        LevelScope::D1AndAbove => input.members,
+        LevelScope::H4H1Only => {
+            scoped = input
+                .members
+                .iter()
+                .filter(|member| member.tf <= Tf::H4)
+                .copied()
+                .collect();
+            &scoped
+        }
+    };
     let scope = MemberScope {
         symbol: input.symbol,
         stf: input.stf,
         decision_at: input.decision_at,
-        members: input.members,
+        members,
         parents: &parents,
         stf_bars: input.stf_bars,
         scales: &scales,
     };
     let (members, excluded) = select_view_members(&scope, policy)?;
-    let drafts = apply_overlap_cuts(build_drafts(members, &scales)?, scales.min_width)?;
+    let mut scales = scales;
+    let drafts = match policy.zone_geometry {
+        ZoneGeometry::StfProjection => build_drafts(members, &scales)?,
+        ZoneGeometry::MapRaw => {
+            let (drafts, widest) = raw::build_raw_drafts(members, &parents, &scales)?;
+            scales.max_width = widest;
+            drafts
+        }
+    };
+    let drafts = apply_overlap_cuts(drafts, scales.min_width)?;
     for draft in &drafts {
         scales.validate_width(draft.lo, draft.hi, draft.absorbed)?;
     }
@@ -329,6 +358,17 @@ pub fn compute_member_band(member: &MapMember, scales: &ViewScales) -> Result<(P
     })
 }
 
+/// Step-6 strength of a band's members `(top TF, members, latest formation, lowest anchor)`.
+fn compute_draft_rank(part: &[MapMember]) -> (Tf, usize, Ts, Reverse<Px>) {
+    let mut rank = (Tf::M1, part.len(), Ts(i64::MIN), Reverse(Px(i64::MAX)));
+    for member in part {
+        rank.0 = rank.0.max(member.tf);
+        rank.2 = rank.2.max(member.formed_at);
+        rank.3 = rank.3.max(Reverse(member.anchor));
+    }
+    rank
+}
+
 /// Steps 3–5: single-link chains on ascending anchors (gap ≤ link), core cap, band hull.
 fn build_drafts(members: Vec<MapMember>, scales: &ViewScales) -> Result<Vec<Draft>, ViewError> {
     let mut chains: Vec<Vec<MapMember>> = Vec::new();
@@ -346,14 +386,11 @@ fn build_drafts(members: Vec<MapMember>, scales: &ViewScales) -> Result<Vec<Draf
         .flat_map(|chain| apply_core_cap(chain, scales))
     {
         let (mut lo, mut hi) = (Px(i64::MAX), Px(i64::MIN));
-        let mut rank = (Tf::M1, part.len(), Ts(i64::MIN), Reverse(Px(i64::MAX)));
         for member in &part {
             let (band_lo, band_hi) = compute_member_band(member, scales)?;
             (lo, hi) = (lo.min(band_lo), hi.max(band_hi));
-            rank.0 = rank.0.max(member.tf);
-            rank.2 = rank.2.max(member.formed_at);
-            rank.3 = rank.3.max(Reverse(member.anchor));
         }
+        let rank = compute_draft_rank(&part);
         drafts.push(Draft {
             lo,
             hi,

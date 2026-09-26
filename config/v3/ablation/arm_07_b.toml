@@ -1,0 +1,11 @@
+# Ablation arm ⑦ 러너 규칙(D-25) C → B 사건형 BE(S := max(S, 평단 + c_rt)) (EVID-00 ⑦; R07-a #8).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 7
+variant = "B"
+
+[mgmt]
+runner_rule = "B"

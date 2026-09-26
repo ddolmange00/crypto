@@ -7,13 +7,16 @@ use crypto_campaign::feasibility::{
     compute_liquidation_price, evaluate_feasibility, leverage_rule, liq_feasible, parse_mmr_table,
 };
 use crypto_campaign::policy::CampaignRiskPolicy;
+use crypto_campaign::reservation::ReservationPolicy;
 use crypto_campaign::sizing::accounting::{
-    FilledLeg, assess_exit_loss, build_stop_out_review, compute_r_filled, record_fill_risk,
+    FilledLeg, assess_exit_loss, build_stop_out_review, compute_r_filled,
+    compute_review_denominators, record_fill_risk,
 };
 use crypto_campaign::sizing::{
     EquityInputs, SizingError, StageSizing, StageSizingInput, StageSkip, build_multipliers,
     compute_equity_snapshot, compute_r0_plan, compute_u_px, size_stage,
 };
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::DenialReason;
 use crypto_domain::envelope::Provenance;
 use crypto_domain::error::ContractError;
@@ -22,12 +25,14 @@ use crypto_domain::num::{Money, Px, Qty, Rate, Ts};
 use crypto_domain::scenario::EntryStage;
 use crypto_domain::symbol::{Side, Symbol, Venue};
 use crypto_domain::trend::{Alignment, Rank};
+use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::risk_geometry::{
     CostTerms, FeeSchedule, GateThresholds, room_gate, room_limit_price,
 };
 
 const MMR_TABLE_TEXT: &str = include_str!("../../../config/v3/mmr_table.v1.toml");
 const POLICY: CampaignRiskPolicy = CampaignRiskPolicy::v3_initial();
+const CARD: ScenarioPolicy = ScenarioPolicy::v3_initial();
 
 /// Price in cents (e8 = cents × 1e6).
 const fn cents(value: i64) -> Px {
@@ -119,7 +124,7 @@ fn stage_input<'a>(
 
 /// 10,000 × 1 % × WITH 1.0 × PRIMARY 1.0 = 100 USDT.
 fn r0_default() -> Result<Money, SizingError> {
-    let multipliers = build_multipliers(&POLICY, Alignment::With, Rank::Primary);
+    let multipliers = build_multipliers(&CARD, Alignment::With, Rank::Primary);
     compute_r0_plan(POLICY.shadow_equity_init, POLICY.r_fraction, multipliers)
 }
 
@@ -153,7 +158,7 @@ fn t126_short_cross_golden_is_exact() {
 /// R_filled = Σ q·u ≤ R0_plan, and a fill that would pass R0_plan is refused.
 #[test]
 fn t36c_r0_plan_and_r_filled_stay_within_plan() {
-    let neutral_secondary = build_multipliers(&POLICY, Alignment::Neutral, Rank::Secondary);
+    let neutral_secondary = build_multipliers(&CARD, Alignment::Neutral, Rank::Secondary);
     // 10,000 × 1 % × 0.7 × 0.7 = 49 USDT: the product is applied as is (no 0.25 floor, no clamp).
     let r0 = compute_r0_plan(usdt(10_000), POLICY.r_fraction, neutral_secondary).unwrap();
     assert_eq!(r0, usdt(49));
@@ -166,7 +171,7 @@ fn t36c_r0_plan_and_r_filled_stay_within_plan() {
         (EntryStage::Confirmation, cents(6_030_000)),
         (EntryStage::Conviction, cents(6_000_000)),
     ] {
-        let fraction = POLICY.stage_split.get(stage);
+        let fraction = ReservationPolicy::INITIAL.stage_share(stage);
         let input = stage_input(
             Side::Long,
             [limit, emergency, cents(7_000_000)],
@@ -182,6 +187,7 @@ fn t36c_r0_plan_and_r_filled_stay_within_plan() {
             px: limit,
             qty: sized.qty,
             u_px: sized.u_px,
+            kind: LayerKind::Build(stage),
         };
         r_filled = record_fill_risk(r0, r_filled, &fill).unwrap();
     }
@@ -190,6 +196,7 @@ fn t36c_r0_plan_and_r_filled_stay_within_plan() {
         px: cents(6_000_000),
         qty: milli(10),
         u_px: cents(200_000),
+        kind: LayerKind::Build(EntryStage::Conviction),
     };
     assert!(matches!(
         record_fill_risk(r0, r_filled, &extra),
@@ -200,7 +207,7 @@ fn t36c_r0_plan_and_r_filled_stay_within_plan() {
 /// T96: a leg whose multiplied budget floors below the venue minimum is dropped, never raised.
 #[test]
 fn t96_sub_minimum_leg_is_dropped_not_raised() {
-    let against_secondary = build_multipliers(&POLICY, Alignment::Against, Rank::Secondary);
+    let against_secondary = build_multipliers(&CARD, Alignment::Against, Rank::Secondary);
     let r0 = compute_r0_plan(usdt(10_000), POLICY.r_fraction, against_secondary).unwrap(); // 35
     let spec = btc_spec().unwrap();
 
@@ -210,7 +217,7 @@ fn t96_sub_minimum_leg_is_dropped_not_raised() {
         [cents(10_000_000), cents(9_000_000), cents(14_000_000)],
         cents(1_000),
         r0,
-        POLICY.stage_split.get(EntryStage::Conviction),
+        ReservationPolicy::INITIAL.stage_share(EntryStage::Conviction),
         &spec,
     );
     let outcome = size_stage(&below_qty).unwrap();
@@ -225,7 +232,7 @@ fn t96_sub_minimum_leg_is_dropped_not_raised() {
         [cents(4_000_000), cents(3_000_000), cents(8_000_000)],
         cents(1_000),
         r0,
-        POLICY.stage_split.get(EntryStage::Scout),
+        ReservationPolicy::INITIAL.stage_share(EntryStage::Scout),
         &spec,
     );
     let StageSizing::Skipped(skip) = size_stage(&below_notional).unwrap() else {
@@ -301,7 +308,7 @@ fn t102_scout_only_stop_records_minus_r_filled_over_r0_plan() {
         [limit, emergency, cents(6_600_000)],
         cents(1_000),
         r0,
-        POLICY.stage_split.get(EntryStage::Scout),
+        ReservationPolicy::INITIAL.stage_share(EntryStage::Scout),
         &spec,
     );
     let StageSizing::Sized(sized) = size_stage(&input).unwrap() else {
@@ -311,6 +318,7 @@ fn t102_scout_only_stop_records_minus_r_filled_over_r0_plan() {
         px: limit,
         qty: sized.qty,
         u_px: sized.u_px,
+        kind: LayerKind::Build(EntryStage::Scout),
     }])
     .unwrap();
     let review = build_stop_out_review(r0, r_filled).unwrap();
@@ -345,7 +353,7 @@ fn t132_unrealized_profit_excluded_loss_included() {
     .unwrap();
     assert_eq!(in_profit, flat);
     assert_eq!(in_loss, usdt(9_475));
-    let multipliers = build_multipliers(&POLICY, Alignment::With, Rank::Primary);
+    let multipliers = build_multipliers(&CARD, Alignment::With, Rank::Primary);
     let r0 = |equity| compute_r0_plan(equity, POLICY.r_fraction, multipliers).unwrap();
     assert_eq!(r0(in_profit), r0(flat));
     assert!(r0(in_loss) < r0(flat));
@@ -371,13 +379,14 @@ fn sized_legs(
         (EntryStage::Confirmation, toward_e(4)),
         (EntryStage::Conviction, toward_e(2)),
     ] {
-        let fraction = POLICY.stage_split.get(stage);
+        let fraction = ReservationPolicy::INITIAL.stage_share(stage);
         let input = stage_input(side, [limit, emergency, t1], slip, r0, fraction, spec);
         match size_stage(&input) {
             Ok(StageSizing::Sized(sized)) => legs.push(FilledLeg {
                 px: limit,
                 qty: sized.qty,
                 u_px: sized.u_px,
+                kind: LayerKind::Build(stage),
             }),
             other => {
                 return Err(format!(
@@ -566,11 +575,13 @@ fn t14_add_above_protection_is_not_risk_free() {
             px: cents(6_000_000),
             qty: milli(100),
             u_px: cents(100_000),
+            kind: LayerKind::Build(EntryStage::Scout),
         },
         FilledLeg {
             px: cents(6_600_000),
             qty: milli(100),
             u_px: cents(560_000),
+            kind: LayerKind::Pyramid(1),
         },
     ];
     let exit = assess_exit_loss(Side::Long, &legs, emergency, FEES, usdt(1_000), Rate(0)).unwrap();
@@ -688,4 +699,30 @@ fn mmr_table_rejects_malformed_text_and_mismatched_spec() {
         table.validate_spec(&wrong),
         Err(MmrTableError::SpecMismatch { field: "mmr", .. })
     ));
+}
+
+/// `R_filled` is BUILD-only (RISK-00 1; domain `Campaign` · `CampaignBudget::r_filled`): a PYRAMID
+/// leg neither adds to it nor is refused against `R0_plan`; the review `R_E` still covers it.
+#[test]
+fn r_filled_counts_build_legs_only() {
+    let build = FilledLeg {
+        px: cents(6_000_000),
+        qty: milli(100),
+        u_px: cents(100_000),
+        kind: LayerKind::Build(EntryStage::Scout),
+    };
+    let pyramid = FilledLeg {
+        px: cents(6_600_000),
+        qty: milli(100),
+        u_px: cents(560_000),
+        kind: LayerKind::Pyramid(1),
+    };
+    let build_risk = compute_r_filled(&[build]).unwrap();
+    assert_eq!(compute_r_filled(&[build, pyramid]).unwrap(), build_risk);
+    assert_eq!(
+        record_fill_risk(build_risk, build_risk, &pyramid).unwrap(),
+        build_risk
+    );
+    let review = compute_review_denominators(&[build, pyramid], cents(5_900_000)).unwrap();
+    assert!(review.r_e > build_risk);
 }

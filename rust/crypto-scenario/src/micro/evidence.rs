@@ -28,7 +28,7 @@ use super::features::{
 use super::sweep::{SweepEvent, evaluate_sweep};
 use super::{FeatureState, MicroError, MicroPolicy, NotReady};
 use crate::evidence::EvidenceVerdict;
-use crate::trigger::{CardContext, EntryPolicy, TriggerBar};
+use crate::trigger::{CardContext, EntryRules, TriggerBar};
 
 /// The six features (PLAN I28 C60-01).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -207,7 +207,7 @@ pub fn evaluate_micro_evidence(
     inputs: &MicroInputs<'_>,
     m1: OneMinuteBars<'_>,
     policy: &MicroPolicy,
-    entry_policy: &EntryPolicy,
+    entry_policy: &EntryRules<'_>,
 ) -> Result<Vec<MicroEvidence>, MicroError> {
     let side = ctx.side();
     let zone = ZoneBand {

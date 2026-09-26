@@ -1,0 +1,11 @@
+# Ablation arm ② 여지 게이트 → 카드 무제한 생성 (EVID-00 ②; 귀속 절제).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 2
+variant = "OFF"
+
+[card]
+room_gate = false

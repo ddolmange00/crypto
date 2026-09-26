@@ -189,6 +189,7 @@ pub fn execute_lsm_dump(command: &LsmDumpCommand) -> Result<LsmDumpSummary, Dump
         warm_up_months: compute_warm_up_months(&map_policy),
         policy: &map_policy,
         with_members: false,
+        lsm_eps_k: lsm_policy.eps_k,
     };
     let history_start = match command.history_from_us {
         Some(from_us) => Ts(from_us),

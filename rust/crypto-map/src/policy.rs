@@ -5,6 +5,7 @@
 //! threshold outside this struct.
 use crypto_domain::num::Rate;
 use crypto_domain::time::Tf;
+use serde::Serialize;
 
 /// `Rate` of `units` hundredths (`0.25` = `hundredths(25)`).
 const fn hundredths(units: i64) -> Rate {
@@ -13,7 +14,7 @@ const fn hundredths(units: i64) -> Rate {
 
 /// Confirmed-bar counts per timeframe; `None` = the canon gives no value for that timeframe (a
 /// consumer that needs it refuses with an explicit error instead of guessing).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct BarsPerTf {
     pub mo1: Option<u32>,
     pub w1: Option<u32>,
@@ -40,7 +41,7 @@ impl BarsPerTf {
 }
 
 /// Search range of a producer timeframe for one card sTF (OBS-03 "sTF 카드별 생산자와 탐색 범위").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Lookback {
     Days(u32),
     Months(u32),
@@ -48,14 +49,14 @@ pub enum Lookback {
 
 /// `map.lookback`: per card sTF, per producer timeframe; period levels always use the previous
 /// period (not a lookback).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct CardLookback {
     pub h1_card: [(Tf, Lookback); 4],
     pub h4_card: [(Tf, Lookback); 4],
 }
 
 /// `map.churn` (ablation ⑭): off by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum ChurnRule {
     Off,
     /// A zone crossed outside ε on both sides at least `min_crossings` times within `window_bars`
@@ -66,8 +67,48 @@ pub enum ChurnRule {
     },
 }
 
+/// `map.zone_geometry` (STRATEGY D-29; ablation ⑯ "지도 원폭 + ε uncertainty").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ZoneGeometry {
+    /// OBS-04 2층 steps 3–5: member bands at the sTF scale (default, D-29).
+    #[default]
+    StfProjection,
+    /// Arm ⑯: each card view is its first-layer zone band at the zone's own TF scale
+    /// (`views::build_zone_views` module doc, "MapRaw").
+    MapRaw,
+}
+
+impl ZoneGeometry {
+    fn is_default(&self) -> bool {
+        *self == ZoneGeometry::StfProjection
+    }
+}
+
+fn is_zero_rate(rate: &Rate) -> bool {
+    rate.0 == 0
+}
+
+/// `map.level_scope` (ablation ① "지도(D1 이상 레벨) → 4H·1H 구역만").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum LevelScope {
+    /// Every map timeframe's members build views (default).
+    D1AndAbove,
+    /// Arm ①: only 4H and 1H members build views; D1 · W1 · MO1 members are left out of the view
+    /// input (`views::build_zone_views`). Higher-TF meaning still reaches the parents' grade.
+    H4H1Only,
+}
+
+impl LevelScope {
+    /// The default-off ablation value is left out of the config hash (`crypto_runtime::replay::
+    /// manifest` rule).
+    fn is_default(&self) -> bool {
+        *self == LevelScope::D1AndAbove
+    }
+}
+
 /// `map.single_htf_pivot_blocking` (ablation ⑭).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SingleHtfPivotBlocking {
     /// Every confirmed pivot cluster with TF >= sTF is blocking (default).
     Strict,
@@ -79,7 +120,7 @@ pub enum SingleHtfPivotBlocking {
 /// ∨ (4H members ≥ `min_h4_members` ∧ reaction ≥ `min_reaction_h4_atr` · ATR_4H) ∨ parent MAJOR.
 /// §12 writes "4H 터치 ≥ 2" where OBS-04 writes "4H 구성원 ≥ 2"; OBS-04 (§3, the semantic owner)
 /// is used — record the choice where the rule is implemented.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MajorRule {
     pub min_h4_members: u32,
     pub min_reaction_h4_atr: Rate,
@@ -89,7 +130,7 @@ pub struct MajorRule {
 /// `peak_separation_bins` · `structure_abstained`; values `structure/config.py:33-36`). §12 has no
 /// row for them: they are carried over from Arm A so the VP producer is its parity twin (C30-05).
 /// All `# unverified initial`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct VpNodeRule {
     /// Legacy peak separation as a fraction of the bin count — 0.05 (Arm A: "근거 미확인").
     pub peak_separation: Rate,
@@ -101,7 +142,7 @@ pub struct VpNodeRule {
 }
 
 /// `map.*` policy (STRATEGY §12 PARAM-00).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MapPolicy {
     /// `map.atr`: Wilder ATR period on confirmed sTF bars — 14 (`market_data/horizons.py:277`, contract).
     pub atr_period: u32,
@@ -127,6 +168,13 @@ pub struct MapPolicy {
     pub churn: ChurnRule,
     /// `map.single_htf_pivot_blocking` strict.
     pub single_htf_pivot_blocking: SingleHtfPivotBlocking,
+    /// `map.level_scope` D1 and above (ablation ①: 4H · 1H only).
+    #[serde(skip_serializing_if = "LevelScope::is_default")]
+    pub level_scope: LevelScope,
+    /// `map.zone_geometry` sTF projection (D-29; ablation ⑯ MapRaw). Not serialized at its default
+    /// (the baseline policy bytes do not change).
+    #[serde(skip_serializing_if = "ZoneGeometry::is_default")]
+    pub zone_geometry: ZoneGeometry,
     /// `map.near_major` 1.0 × A_s (ENTRY-15).
     pub near_major: Rate,
     /// `map.vp_window`: 1H 168 · 4H 180 confirmed bars (SAF-11).
@@ -188,6 +236,8 @@ impl MapPolicy {
             fatigue_tau_max: Some(3),
             churn: ChurnRule::Off,
             single_htf_pivot_blocking: SingleHtfPivotBlocking::Strict,
+            level_scope: LevelScope::D1AndAbove,
+            zone_geometry: ZoneGeometry::StfProjection,
             near_major: hundredths(100),
             vp_window: BarsPerTf {
                 mo1: None,
@@ -217,7 +267,7 @@ impl MapPolicy {
 
 /// `lsm.*` policy (STRATEGY §12 PARAM-00 `lsm.*` rows · §3 OBS-04 척도 · OBS-05). Every value is
 /// `# unverified initial`; the source is the §12 "근거" column quoted on the field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LsmPolicy {
     /// `lsm.eps_k` 0.25 × A_s: ε = max(tick, eps_k · A_s), no uncertainty term (v3.1 §B-1).
     pub eps_k: Rate,
@@ -243,6 +293,12 @@ pub struct LsmPolicy {
     pub sep_5m: u32,
     /// `lsm.approach_char_bars` 15 1m bars before TOUCH (SAF-12; recorded only until R05).
     pub approach_char_bars: u32,
+    /// `lsm.eps_uncertainty_c` 0: ε = max(tick, eps_k · A_s + c · uncertainty) with uncertainty =
+    /// the zone band's half-width (Arm A `structure/book.py:168,217,330` `Level.uncertainty`).
+    /// 0 = the canon ε (OBS-04 척도: "구역 폭 불확실성 항은 넣지 않는다"); ablation ⑯ 1.0
+    /// (EVID-00 ⑯ `c_eps 1.0`). Not serialized at 0 (the baseline policy bytes do not change).
+    #[serde(skip_serializing_if = "is_zero_rate")]
+    pub eps_uncertainty_c: Rate,
 }
 
 impl LsmPolicy {
@@ -261,6 +317,7 @@ impl LsmPolicy {
             sep_1m: 3,
             sep_5m: 1,
             approach_char_bars: 15,
+            eps_uncertainty_c: Rate(0),
         }
     }
 }
@@ -270,7 +327,7 @@ impl LsmPolicy {
 /// where it has one, else the Arm A file:line or the literature it is carried over from, else it
 /// says that no source was found. `map.pivot_k` (swing structure) and `map.atr` (ATR_TF) come from
 /// [`MapPolicy`]; `map.near_major` (② location) too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct TrendPolicy {
     /// Fast EMA period 20 (STATE-01 ① "EMA20/50"; Arm A `market_data/market_view.py:263`
     /// `STRUCTURE_EMA_FAST`).

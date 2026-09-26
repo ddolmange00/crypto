@@ -6,15 +6,15 @@ use crypto_domain::level::{LsmPhase, LsmRow, RoleChange};
 use crypto_domain::time::Tf;
 
 use super::geometry::{self, CloseBand, PriceRange};
+use super::work::ZoneSource;
 use super::{LevelTrack, LsmContext, LsmError, LsmOutput, Qualifiers, RangeSource, Work};
 use super::{input_error, intrabar, read_range};
 use crate::policy::LsmPolicy;
-use crate::views::ViewEntry;
 
 /// One FINALIZED sTF bar: the range fallback (T61), the close rows, then the progress marks.
 pub(super) fn apply_closed_bar(
     track: &LevelTrack,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     bar: &Bar,
     range_source: RangeSource,
     ctx: &LsmContext,
@@ -53,9 +53,9 @@ pub(super) fn apply_closed_bar(
     };
     let range = read_range(bar);
     if stf_range {
-        intrabar::apply_range_rows(&mut work, view, &range, bar.tf != Tf::M1)?;
+        intrabar::apply_range_rows(&mut work, source, &range, bar.tf != Tf::M1)?;
     }
-    apply_close_rows(&mut work, view, &range)?;
+    apply_close_rows(&mut work, source, &range)?;
     let progress = &mut work.track.progress;
     progress.prev_stf_close = Some(bar.close);
     progress.last_stf_close = Some(close_time);
@@ -65,49 +65,51 @@ pub(super) fn apply_closed_bar(
 
 fn apply_close_rows(
     work: &mut Work<'_>,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
     let phase = work.track.state.phase;
-    let Some(view) = view else {
+    if source.is_absent() {
         return match phase {
             LsmPhase::Idle | LsmPhase::Approaching => work.expire(),
             LsmPhase::Expired => Ok(()),
             LsmPhase::Testing | LsmPhase::Held | LsmPhase::BrokenProv => {
                 work.track.state.pending_expire = true;
-                apply_frozen_rows(work, None, range)
+                apply_frozen_rows(work, source, range)
             }
         };
-    };
+    }
     match phase {
-        LsmPhase::Idle | LsmPhase::Approaching => apply_live_rows(work, view, range),
+        LsmPhase::Idle | LsmPhase::Approaching => apply_live_rows(work, source, range),
         LsmPhase::Expired => Ok(()),
         LsmPhase::Testing | LsmPhase::Held | LsmPhase::BrokenProv => {
-            apply_frozen_rows(work, Some(view), range)
+            apply_frozen_rows(work, source, range)
         }
     }
 }
 
 fn apply_frozen_rows(
     work: &mut Work<'_>,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
     match work.track.state.phase {
         LsmPhase::Testing => apply_testing_rows(work, range),
-        LsmPhase::BrokenProv => apply_broken_rows(work, view, range),
-        LsmPhase::Held => apply_held_rows(work, view, range),
+        LsmPhase::BrokenProv => apply_broken_rows(work, source, range),
+        LsmPhase::Held => apply_held_rows(work, source, range),
         LsmPhase::Idle | LsmPhase::Approaching | LsmPhase::Expired => Ok(()),
     }
 }
 
-/// IDLE: L03 → L21. APPROACHING: L03 → L21 → L04. Geometry = the view revision of this close.
+/// IDLE: L03 → L21. APPROACHING: L03 → L21 → L04. Geometry = the view revision of this close (or
+/// the pinned geometry).
 fn apply_live_rows(
     work: &mut Work<'_>,
-    view: &ViewEntry,
+    source: ZoneSource<'_>,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
-    let geom = work.build_view_geom(view)?;
+    let rule = "an IDLE / APPROACHING zone is in the view revision of this close";
+    let geom = work.read_zone_geom(source)?.ok_or(input_error(rule))?;
     let a = work.track.state.a;
     let prev_near_out =
         work.track.progress.prev_stf_close.is_some_and(|prev| {
@@ -175,7 +177,7 @@ fn apply_testing_rows(work: &mut Work<'_>, range: &PriceRange) -> Result<(), Lsm
 /// BROKEN_PROV: L10 → L11 → L14 → L12 → L13.
 fn apply_broken_rows(
     work: &mut Work<'_>,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
     let geom = work.frozen_geom()?;
@@ -193,7 +195,7 @@ fn apply_broken_rows(
         return apply_accept(work, LsmRow::L11);
     }
     if matches!(band, CloseBand::NearOut | CloseBand::NearHalf) {
-        return apply_break_fail(work, view);
+        return apply_break_fail(work, source);
     }
     let state = &mut work.track.state;
     state.dwell = state.dwell.saturating_add(1);
@@ -226,12 +228,11 @@ fn apply_accept(work: &mut Work<'_>, row: LsmRow) -> Result<(), LsmError> {
 }
 
 /// L14: BREAK_FAIL → TESTING, new episode re-frozen from this close's revision, fail_count + 1.
-fn apply_break_fail(work: &mut Work<'_>, view: Option<&ViewEntry>) -> Result<(), LsmError> {
+fn apply_break_fail(work: &mut Work<'_>, source: ZoneSource<'_>) -> Result<(), LsmError> {
     let state = &mut work.track.state;
     state.fail_count = state.fail_count.saturating_add(1);
-    match work.read_refreeze_view(view)? {
-        Some(view) => {
-            let geom = work.build_view_geom(view)?;
+    match work.read_refreeze_geom(source)? {
+        Some(geom) => {
             work.start_episode(geom, LsmPhase::Testing)?;
             work.record(LsmRow::L14, Qualifiers::default())
         }
@@ -246,16 +247,15 @@ fn apply_break_fail(work: &mut Work<'_>, view: Option<&ViewEntry>) -> Result<(),
 /// HELD: L15 (BEYOND close, new episode) → L17 (close beyond `n_leave · A` of the frozen band).
 fn apply_held_rows(
     work: &mut Work<'_>,
-    view: Option<&ViewEntry>,
+    source: ZoneSource<'_>,
     range: &PriceRange,
 ) -> Result<(), LsmError> {
     let geom = work.frozen_geom()?;
     let a = work.track.state.a;
     if geometry::evaluate_close_band(range.close, &geom, a) == CloseBand::Beyond {
-        let Some(view) = work.read_refreeze_view(view)? else {
+        let Some(next_geom) = work.read_refreeze_geom(source)? else {
             return work.expire();
         };
-        let next_geom = work.build_view_geom(view)?;
         work.start_episode(next_geom, LsmPhase::BrokenProv)?;
         work.start_break()?;
         work.record_touch_id()?;

@@ -1,0 +1,11 @@
+# Ablation arm ⑭ 지도 밀도(D-32) map.fatigue_tau_max 3 → ∞ (EVID-00 ⑭; PARAM-00 격자 {2, 3, 5, ∞}).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 14
+variant = "TAU_INF"
+
+[map]
+fatigue_tau_max = "INF"

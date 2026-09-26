@@ -31,6 +31,7 @@ use crypto_domain::num::{Px, Ts};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_map::alignment::BtcZoneState;
+use crypto_map::lsm::LsmBook;
 use crypto_map::policy::{LsmPolicy, MapPolicy, TrendPolicy};
 use crypto_map::views::ViewSet;
 use crypto_scenario::book::{CostInputs, ScenarioBook};
@@ -88,6 +89,14 @@ pub struct StepView<'s> {
     /// The step's cost inputs (the book priced its cards with them).
     pub costs: CostInputs,
     pub scenario: &'s ScenarioPolicy,
+    pub lsm: &'s LsmPolicy,
+    pub tick: Px,
+    /// The window's bar book (sTF bars of the close).
+    pub bars: &'s BarBook,
+    /// The confirmed 1m bars of the interval closing at `decision_at`, ascending.
+    pub minutes: &'s [Bar],
+    /// Each lane's LSM book after the close.
+    pub lanes: Vec<(Tf, &'s LsmBook)>,
 }
 
 /// One sTF lane of the driver.
@@ -139,6 +148,7 @@ impl<'a> ScenarioDriver<'a> {
             warm_up_months: compute_warm_up_months(settings.map),
             policy: settings.map,
             with_members: false,
+            lsm_eps_k: settings.lsm.eps_k,
         };
         let mut lanes = Vec::new();
         for stf in settings.stfs {
@@ -199,6 +209,7 @@ impl<'a> ScenarioDriver<'a> {
             let mut cursor = 0;
             while next <= last_close && next.0 <= t1 {
                 let clock = Instant::now();
+                let interval_start = cursor;
                 while let Some(bar) = bars.get(cursor).filter(|bar| bar.open_time < next) {
                     self.apply_minute(bar, sink)?;
                     cursor += 1;
@@ -213,6 +224,15 @@ impl<'a> ScenarioDriver<'a> {
                     book: &self.scenario,
                     costs: build_costs(&self.recent, self.settings.map.atr_period),
                     scenario: self.settings.scenario,
+                    lsm: self.settings.lsm,
+                    tick: self.settings.tick,
+                    bars: self.book,
+                    minutes: &bars[interval_start..cursor],
+                    lanes: self
+                        .lanes
+                        .iter()
+                        .map(|lane| (lane.stf, &lane.lane.lsm))
+                        .collect(),
                 })?;
                 next = grid.bar_close(next)?;
             }

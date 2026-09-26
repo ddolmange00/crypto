@@ -1,0 +1,11 @@
+# Ablation arm ⑮ TACTICAL 위치(D-26) T1_near + 0.10·A → −0.10·A(선행) (EVID-00 ⑮; PARAM-00 mgmt.tp_offset; R07 잔여).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 15
+variant = "MINUS_0_10A"
+
+[mgmt]
+tp_offset = "-0.10"

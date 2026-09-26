@@ -1,0 +1,11 @@
+# Ablation arm ⑭ 지도 밀도(D-32) 단일 상위 TF 피벗 MAJOR만 blocking (EVID-00 ⑭; R07-a #16).
+# Delta over the STRATEGY §12 PARAM-00 initial policies; validated against
+# crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load, T135).
+# TOML floats are forbidden (ARCHITECTURE §5-6): fractions are decimal strings.
+
+[arm]
+id = 14
+variant = "MAJOR_ONLY"
+
+[map]
+single_htf_pivot_blocking = "MAJOR_ONLY"
