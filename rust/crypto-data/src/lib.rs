@@ -6,5 +6,6 @@
 //! Landed: [`bars`] (bar SSOT) and [`pit`] (PIT bar fact store), plan/scenario_first_v3.md C20-10.
 #![forbid(unsafe_code)]
 
+pub mod barrier;
 pub mod bars;
 pub mod pit;

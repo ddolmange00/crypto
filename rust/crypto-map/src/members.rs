@@ -20,18 +20,28 @@
 //!   session timeframe. The VP POC (a magnet) is not in the card table, so it is not a member; the
 //!   MO1 session is in no card.
 //! - The naked POC (1H card) is bounded by the card's D1 lookback (the producer has no age expiry).
+//! - Card-scoped parent (lead decision 2026-09-26, OBS-04 view step 7 "grade · blocking = max(자기
+//!   멤버 판정, 부모 판정)" read together with `map.lookback`): the parent verdict a card sees is
+//!   the first-layer grade rule re-run on the parent's *card members* and on the reactions of the
+//!   parent's 4H card members (`ZoneRevision::member_reactions`; independent review 2026-09-26:
+//!   no representative-TF gate, no reactions of other timeframes). A first-layer zone keeps its members for its whole
+//!   history, so without this a pivot older than every lookback (FX-0918-A 03:00: the D1 PL
+//!   78,200.2 of 2025-02-28 and the 4H pivots of 2025-04 founding the zones of the 4H highs
+//!   78,314.9 and 81,270.5) would make a view MAJOR that none of its visible members supports —
+//!   the lookback would bound membership but not grade. Blocking is unchanged (it does not depend
+//!   on grade at the first layer).
 use std::collections::BTreeSet;
 
 use crypto_domain::bar::Bar;
 use crypto_domain::ids::{LevelId, ViewId};
-use crypto_domain::level::LevelZone;
+use crypto_domain::level::{Grade, LevelZone};
 use crypto_domain::num::{Dur, NumError, Px, Ts};
 use crypto_domain::time::{Tf, TimeError, civil_from_days, days_from_civil};
 
-use crate::blocking::Mo1Status;
+use crate::blocking::{Mo1Status, evaluate_member_grade};
 use crate::member::{MapMember, MemberSource};
 use crate::policy::{Lookback, MapPolicy};
-use crate::producers::PitFacts;
+use crate::producers::{PitFacts, ZoneRevision};
 use crate::views::{ViewError, ViewInput, ViewSet, build_zone_views, member_order_key};
 
 /// Why card members or card views were refused.
@@ -187,7 +197,7 @@ pub fn build_card_views(
 ) -> Result<CardMap, MemberError> {
     let decision_at = facts.decision_at();
     let members = collect_members(decision_at, card.stf, facts, policy)?;
-    let parents = read_parent_revisions(facts, &members)?;
+    let parents = read_parent_revisions(facts, &members, policy)?;
     let input = ViewInput {
         symbol: facts.symbol(),
         stf: card.stf,
@@ -205,10 +215,13 @@ pub fn build_card_views(
     Ok(CardMap { members, views })
 }
 
-/// The revision in force at the decision time of every distinct parent, by level id.
+/// The revision in force at the decision time of every distinct parent, by level id, scoped to
+/// the card (module rule "Card-scoped parent"): grade from the card members of that parent and the
+/// reactions of its 4H card members.
 fn read_parent_revisions(
     facts: &PitFacts,
     members: &[MapMember],
+    policy: &MapPolicy,
 ) -> Result<Vec<LevelZone>, MemberError> {
     let decision_at = facts.decision_at();
     let parents: BTreeSet<LevelId> = members.iter().map(|member| member.parent).collect();
@@ -218,7 +231,146 @@ fn read_parent_revisions(
             let lineage = facts.zone(level_id);
             let revision = lineage.and_then(|lineage| lineage.revision_at(decision_at));
             let revision = revision.ok_or(MemberError::Parent { level_id })?;
-            Ok(revision.zone.clone())
+            let own: Vec<&MapMember> = members.iter().filter(|m| m.parent == level_id).collect();
+            scope_parent(revision, &own, policy)
         })
         .collect()
+}
+
+/// The first-layer grade rule (`map.major_rule`, `producers` zone grade) re-run on the card's view
+/// of one parent: a D1+ pivot / period card member, or ≥ `min_h4_members` 4H card members with one
+/// of *their* reactions ≥ `min_reaction_h4_atr` (ATR_4H units, the member's own ATR). The scoped
+/// zone carries exactly those 4H card members' reactions, which the view step-7 confluence reads.
+fn scope_parent(
+    revision: &ZoneRevision,
+    card_members: &[&MapMember],
+    policy: &MapPolicy,
+) -> Result<LevelZone, MemberError> {
+    let mut fields = revision.zone.clone().into_fields();
+    let h4_members: Vec<&&MapMember> = card_members.iter().filter(|m| m.tf == Tf::H4).collect();
+    fields.reactions = revision
+        .member_reactions
+        .iter()
+        .filter(|reaction| h4_members.iter().any(|member| reaction.is_of(member)))
+        .map(|reaction| reaction.reaction)
+        .collect();
+    fields.grade = Grade::Minor;
+    let unscoped = LevelZone::try_from(fields.clone()).map_err(ViewError::from)?;
+    let daily = card_members
+        .iter()
+        .any(|member| evaluate_member_grade(member, &unscoped) == Grade::Major);
+    let rule = &policy.major_rule;
+    let threshold = rule.min_reaction_h4_atr.to_f64();
+    let reacted = fields
+        .reactions
+        .iter()
+        .any(|reaction| reaction.magnitude_f64.total_cmp(&threshold).is_ge());
+    if daily || (reacted && h4_members.len() >= rule.min_h4_members as usize) {
+        fields.grade = Grade::Major;
+    }
+    Ok(LevelZone::try_from(fields).map_err(ViewError::from)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use crypto_domain::ids::{LevelId, Revision};
+    use crypto_domain::level::{
+        LevelProducer, LevelZoneFields, ReactionRecord, Strength, StructuralRole,
+    };
+    use crypto_domain::symbol::Symbol;
+
+    use super::*;
+    use crate::member::AnchorKind;
+    use crate::producers::MemberReaction;
+
+    const HOUR: i64 = 3_600_000_000;
+
+    fn pivot(tf: Tf, anchor: i64, formed_h: i64) -> MapMember {
+        MapMember {
+            parent: LevelId(7),
+            symbol: Symbol::BTC,
+            tf,
+            source: MemberSource::SwingPivot,
+            kind: AnchorKind::High,
+            anchor: Px(anchor),
+            formed_at: Ts(formed_h * HOUR),
+            available_at: Ts((formed_h + 20) * HOUR),
+        }
+    }
+
+    fn reaction_of(member: &MapMember, magnitude_f64: f64) -> MemberReaction {
+        MemberReaction {
+            tf: member.tf,
+            kind: member.kind,
+            anchor: member.anchor,
+            formed_at: member.formed_at,
+            reaction: ReactionRecord {
+                at: member.available_at,
+                magnitude_f64,
+                held: true,
+            },
+        }
+    }
+
+    /// A zone whose representative TF is D1 (an old D1 founder outside every lookback).
+    fn revision(member_reactions: Vec<MemberReaction>) -> Result<ZoneRevision, ContractErrorBox> {
+        let zone = LevelZone::try_from(LevelZoneFields {
+            level_id: LevelId(7),
+            revision: Revision(3),
+            symbol: Symbol::BTC,
+            producer: LevelProducer::SwingPivot,
+            tf: Tf::D1,
+            lo: Px(90),
+            hi: Px(110),
+            mid: Px(100),
+            formed_at: Ts(0),
+            confirmed_at: Ts(HOUR),
+            available_at: Ts(1_000 * HOUR),
+            touches: Vec::new(),
+            reactions: member_reactions.iter().map(|r| r.reaction).collect(),
+            structural_role: StructuralRole::Resistance,
+            role_history: Vec::new(),
+            strength: Strength {
+                tf_grade: Tf::D1,
+                reaction_x_hold_f64: 0.0,
+                touch_fatigue: 0,
+                recency: Ts(0),
+            },
+            blocking: true,
+            grade: Grade::Major,
+        })?;
+        Ok(ZoneRevision {
+            zone,
+            member_reactions,
+            held: None,
+            dissolved: false,
+        })
+    }
+
+    type ContractErrorBox = Box<dyn std::error::Error>;
+
+    /// Independent review 2026-09-26 (S1 × 2): the scoped grade reads the reactions of the card's
+    /// 4H members — whatever the full-history representative TF — and nothing else.
+    #[test]
+    fn scoped_parent_grade_reads_only_the_card_h4_members_reactions() -> Result<(), ContractErrorBox>
+    {
+        let policy = MapPolicy::v3_initial();
+        let (h4_a, h4_b, h1) = (
+            pivot(Tf::H4, 100, 900),
+            pivot(Tf::H4, 101, 950),
+            pivot(Tf::H1, 99, 990),
+        );
+        let card = [&h4_a, &h4_b, &h1];
+        let reacted = revision(vec![reaction_of(&h4_a, 1.2), reaction_of(&h1, 5.0)])?;
+        assert_eq!(scope_parent(&reacted, &card, &policy)?.grade, Grade::Major);
+        let only_h1 = revision(vec![reaction_of(&h4_a, 0.4), reaction_of(&h1, 5.0)])?;
+        let scoped = scope_parent(&only_h1, &card, &policy)?;
+        assert_eq!(scoped.grade, Grade::Minor);
+        assert_eq!(
+            scoped.reactions.len(),
+            1,
+            "only the 4H card member's reaction is carried"
+        );
+        Ok(())
+    }
 }

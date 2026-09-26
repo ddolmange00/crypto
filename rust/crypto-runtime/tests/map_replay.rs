@@ -3,7 +3,8 @@
 //! built at every 1H close — equals the map computed in one batch at that close (the whole
 //! `map dump` line: views, active levels, members). Synthetic BTC minutes 2024-07-01 … 07-12 with
 //! 07-06 10:17 missing (that hour, day and week are GAPPED holes in both paths), a small policy
-//! so twelve days carry every producer.
+//! so twelve days carry every producer. The `map dump` path (one producer replay per history
+//! start, `ReplayGroup`) gives the same line as the per-close oracle at every close.
 use std::error::Error;
 
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
@@ -12,7 +13,10 @@ use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_map::policy::{BarsPerTf, CardLookback, Lookback, MapPolicy};
 use crypto_runtime::dump::book::BarBook;
-use crypto_runtime::dump::map_close::{MapSettings, build_map_line, compute_warm_up_months};
+use crypto_runtime::dump::map_close::{
+    FactsSource, MapSettings, ReplayGroup, build_map_line, build_map_line_from,
+    compute_history_start, compute_warm_up_months,
+};
 use serde_json::Value;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -106,18 +110,22 @@ fn build_batch(close: Ts) -> Result<BarBook, Box<dyn Error>> {
     Ok(book)
 }
 
-#[test]
-fn map_replayed_close_by_close_equals_the_batch_map_at_each_close() -> TestResult {
-    let policy = policy();
-    let settings = MapSettings {
+fn settings(policy: &MapPolicy) -> MapSettings<'_> {
+    MapSettings {
         venue: Venue::BinanceUm,
         symbol: Symbol::BTC,
         stf: Tf::H1,
         tick: Px(1_000_000),
-        warm_up_months: compute_warm_up_months(&policy),
-        policy: &policy,
+        warm_up_months: compute_warm_up_months(policy),
+        policy,
         with_members: true,
-    };
+    }
+}
+
+#[test]
+fn map_replayed_close_by_close_equals_the_batch_map_at_each_close() -> TestResult {
+    let policy = policy();
+    let settings = settings(&policy);
     // Incremental: minutes of each hour, materialization at its close, a line per close of the
     // last three days.
     let mut incremental = BarBook::new(Venue::BinanceUm, Symbol::BTC)?;
@@ -158,5 +166,44 @@ fn map_replayed_close_by_close_equals_the_batch_map_at_each_close() -> TestResul
         let batch = build_map_line(&build_batch(*close)?, &settings, *close);
         assert_eq!(&serde_json::to_string(&batch)?, line, "close {close:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn replay_group_lines_equal_the_per_close_lines_at_every_close() -> TestResult {
+    let policy = policy();
+    let settings = settings(&policy);
+    // Every 1H close from 07-04 (warm-up done) to the end: one month, one history start.
+    let closes: Vec<Ts> = (3 * 24..DAYS * 24)
+        .map(|hour| Ts(START + (hour + 1) * HOUR))
+        .collect();
+    let last = *closes.last().ok_or("no close")?;
+    let book = build_batch(last)?;
+    let start = compute_history_start(closes[0], settings.warm_up_months)?;
+    let mut group = ReplayGroup::new(&book, &settings, start, last);
+    let mut computed = 0;
+    for close in &closes {
+        let replayed = build_map_line_from(
+            &book,
+            &settings,
+            *close,
+            &mut FactsSource::Group(&mut group),
+        );
+        let oracle = build_map_line(&book, &settings, *close);
+        computed += usize::from(oracle.error.is_none() && !oracle.views.is_empty());
+        let (replayed, oracle) = (
+            serde_json::to_string(&replayed)?,
+            serde_json::to_string(&oracle)?,
+        );
+        assert_eq!(replayed, oracle, "close {close:?}");
+    }
+    // Not vacuous: most closes carry a map, the GAPPED hour and NOT_READY ones are error lines in
+    // both paths; the replay was loaded once.
+    assert!(
+        computed > closes.len() / 2,
+        "{computed} of {}",
+        closes.len()
+    );
+    assert!(group.report().loaded);
     Ok(())
 }

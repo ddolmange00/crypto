@@ -29,7 +29,7 @@ pub(crate) fn record_period_levels(
     let with_close = matches!(series.tf, Tf::W1 | Tf::MO1);
     for (index, bar) in series.bars.iter().enumerate() {
         let Some(atr) = series.atr[index] else {
-            timeline.record_unscaled(if with_close { 3 } else { 2 });
+            timeline.record_unscaled(series.closes[index], if with_close { 3 } else { 2 });
             continue;
         };
         let width = tick.to_f64().max(period_width.to_f64() * atr);

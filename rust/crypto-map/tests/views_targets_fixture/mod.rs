@@ -39,10 +39,17 @@ pub fn px(text: &str) -> Fallible<Px> {
     Ok(Px::from_decimal_str(text)?)
 }
 
-pub fn vid(level_id: u64) -> ViewId {
-    ViewId {
-        level_id: LevelId(level_id),
-        sub_index: 0,
+/// The id of the one view of parent `level_id` in `set` (the sub_index is the anchor digest,
+/// `views` step 7).
+pub fn vid(set: &ViewSet, level_id: u64) -> Result<ViewId, String> {
+    let mut ids = set
+        .views
+        .iter()
+        .map(|entry| entry.view.view_id)
+        .filter(|id| id.level_id == LevelId(level_id));
+    match (ids.next(), ids.next()) {
+        (Some(id), None) => Ok(id),
+        _ => Err(format!("exactly one view of parent {level_id}")),
     }
 }
 

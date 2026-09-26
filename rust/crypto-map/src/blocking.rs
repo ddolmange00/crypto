@@ -4,8 +4,10 @@
 //!
 //! Decisions recorded here (the canon leaves them open):
 //! - `map.major_rule` counts 4H *members* (OBS-04 "4H 구성원", not the §12 "터치"). Its reaction
-//!   clause reads 4H parent zones only (reactions are in owning-TF ATR units, so only a 4H zone
-//!   measures ATR_4H), held or not; a reaction dated after the decision time is refused (T49).
+//!   clause reads the parents' `reactions`, held or not; a reaction dated after the decision time is
+//!   refused (T49). The card wiring (`members::build_card_views`) passes card-scoped parents whose
+//!   `reactions` are exactly their 4H card members' reactions (ATR_4H units); a direct caller of
+//!   `views::build_zone_views` must pass parents in the same form.
 //! - A member is MAJOR for a period level or pivot with TF ≥ D1 or a MAJOR parent zone, so an
 //!   sTF-TF swing member is MINOR exactly when its parent is (fatigue candidates).
 //! - A VP POC that is not naked is a magnet (OBS-03 #2), not a blocking-table row: not blocking.
@@ -390,7 +392,7 @@ fn is_h4_confluence_major(
     let mut major = false;
     for level_id in h4_parents.into_iter().collect::<BTreeSet<_>>() {
         let parent = read_parent(input.parents, level_id)?;
-        for reaction in parent.reactions.iter().filter(|_| parent.tf == Tf::H4) {
+        for reaction in &parent.reactions {
             if reaction.at > input.decision_at || !reaction.magnitude_f64.is_finite() {
                 let rule = "reactions are finite PIT revision values (T49)";
                 return Err(BlockingError::Parent { level_id, rule });

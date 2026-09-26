@@ -13,6 +13,7 @@
 //! a prefix reproduces the same zones. Arm A instead re-clusters every window with a fee distance
 //! (`structure/swing.py:_cluster`, average linkage), which OBS-03 #1 does not cite.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crypto_domain::ids::LevelId;
 use crypto_domain::level::LevelProducer;
@@ -21,61 +22,82 @@ use crypto_domain::symbol::Symbol;
 use crypto_domain::time::{Tf, tf_rank};
 
 use super::observation::{Batch, MemberKey, Observation};
+use super::replay::BookCounts;
 use super::series::SeriesSet;
 use super::zone::{ZoneMember, ZoneState, compute_level_id, producer_of};
 use super::{PitFacts, ProducerError, ZoneLineage};
 use crate::member::MapMember;
 use crate::policy::MapPolicy;
 
+/// Zone states and their revision chains. `lineages[i]` is the chain of `zones[i]`; the chains and
+/// the id index are shared with the [`PitFacts`] snapshots ([`ZoneBook::build_pit_facts`]) and
+/// copied on write only while a snapshot is still held (`Arc::make_mut`).
 pub(crate) struct ZoneBook<'a> {
     symbol: Symbol,
-    series: &'a SeriesSet<'a>,
     policy: &'a MapPolicy,
     zones: Vec<ZoneState>,
-    ids: BTreeMap<LevelId, usize>,
+    lineages: Arc<Vec<ZoneLineage>>,
+    ids: Arc<BTreeMap<LevelId, usize>>,
     member_zone: BTreeMap<MemberKey, usize>,
 }
 
 impl<'a> ZoneBook<'a> {
-    pub fn new(symbol: Symbol, series: &'a SeriesSet<'a>, policy: &'a MapPolicy) -> ZoneBook<'a> {
+    pub fn new(symbol: Symbol, policy: &'a MapPolicy) -> ZoneBook<'a> {
         ZoneBook {
             symbol,
-            series,
             policy,
             zones: Vec::new(),
-            ids: BTreeMap::new(),
+            lineages: Arc::new(Vec::new()),
+            ids: Arc::new(BTreeMap::new()),
             member_zone: BTreeMap::new(),
         }
     }
 
     /// Applies one instant: bar closes, arrivals (higher TF first), retirements, then one revision
     /// per changed zone dated `at`.
-    pub fn apply_batch(&mut self, at: Ts, mut batch: Batch) -> Result<(), ProducerError> {
+    pub fn apply_batch(
+        &mut self,
+        series: &SeriesSet<'_>,
+        at: Ts,
+        mut batch: Batch,
+    ) -> Result<(), ProducerError> {
         batch
             .bar_closes
             .sort_by_key(|(tf, index)| (tf_rank(*tf), *index));
         for (tf, index) in batch.bar_closes {
-            self.apply_bar_close(at, tf, index)?;
+            self.apply_bar_close(series, at, tf, index)?;
         }
         batch
             .arrivals
             .sort_by_key(|observation| observation.key.arrival_order());
         for observation in batch.arrivals {
-            self.apply_arrival(at, observation)?;
+            self.apply_arrival(series, at, observation)?;
         }
         batch.retirements.sort();
         for key in batch.retirements {
-            self.apply_retirement(at, key)?;
+            self.apply_retirement(series, at, key)?;
         }
-        let (symbol, policy) = (self.symbol, self.policy);
-        for zone in self.zones.iter_mut().filter(|zone| zone.changed) {
-            zone.record_revision(at, symbol, policy)?;
+        if !self.zones.iter().any(|zone| zone.changed) {
+            return Ok(());
+        }
+        let context = (self.symbol, self.policy);
+        let lineages = Arc::make_mut(&mut self.lineages);
+        for (zone, lineage) in self.zones.iter_mut().zip(lineages.iter_mut()) {
+            if zone.changed {
+                zone.record_revision(at, context, &mut lineage.revisions)?;
+            }
         }
         Ok(())
     }
 
-    fn apply_bar_close(&mut self, at: Ts, tf: Tf, index: usize) -> Result<(), ProducerError> {
-        let tf_series = self.series.get(tf)?;
+    fn apply_bar_close(
+        &mut self,
+        series: &SeriesSet<'_>,
+        at: Ts,
+        tf: Tf,
+        index: usize,
+    ) -> Result<(), ProducerError> {
+        let tf_series = series.get(tf)?;
         let bar = tf_series.bars.get(index).ok_or(ProducerError::Book {
             rule: "bar close outside its series",
         })?;
@@ -91,8 +113,13 @@ impl<'a> ZoneBook<'a> {
         Ok(())
     }
 
-    fn apply_arrival(&mut self, at: Ts, observation: Observation) -> Result<(), ProducerError> {
-        let index = match self.resolve_zone(at, &observation)? {
+    fn apply_arrival(
+        &mut self,
+        series: &SeriesSet<'_>,
+        at: Ts,
+        observation: Observation,
+    ) -> Result<(), ProducerError> {
+        let index = match self.resolve_zone(series, at, &observation)? {
             Some(index) => index,
             None => self.create_zone(at, &observation)?,
         };
@@ -101,7 +128,7 @@ impl<'a> ZoneBook<'a> {
                 rule: "one member key arrived twice",
             });
         }
-        let (symbol, series, policy) = (self.symbol, self.series, self.policy);
+        let (symbol, policy) = (self.symbol, self.policy);
         let zone = self.zones.get_mut(index).ok_or(ProducerError::Book {
             rule: "member assigned to a missing zone",
         })?;
@@ -119,6 +146,7 @@ impl<'a> ZoneBook<'a> {
     /// The live zone of the observation's producer it joins, if any (module rule).
     fn resolve_zone(
         &self,
+        series: &SeriesSet<'_>,
         at: Ts,
         observation: &Observation,
     ) -> Result<Option<usize>, ProducerError> {
@@ -132,7 +160,7 @@ impl<'a> ZoneBook<'a> {
             let ruler = if ruler_tf == observation.key.tf {
                 observation.atr
             } else {
-                self.series
+                series
                     .get(ruler_tf)?
                     .scale_at(at)
                     .ok_or(ProducerError::AtrUnavailable { tf: ruler_tf, at })?
@@ -150,18 +178,32 @@ impl<'a> ZoneBook<'a> {
     fn create_zone(&mut self, at: Ts, founder: &Observation) -> Result<usize, ProducerError> {
         let level_id = compute_level_id(self.symbol, founder.key)?;
         let index = self.zones.len();
-        if self.ids.insert(level_id, index).is_some() {
+        if Arc::make_mut(&mut self.ids)
+            .insert(level_id, index)
+            .is_some()
+        {
             return Err(ProducerError::LevelIdCollision { level_id });
         }
-        self.zones.push(ZoneState::create(level_id, founder, at));
+        let zone = ZoneState::create(level_id, founder, at);
+        Arc::make_mut(&mut self.lineages).push(ZoneLineage {
+            level_id,
+            producer: zone.producer,
+            revisions: Vec::new(),
+        });
+        self.zones.push(zone);
         Ok(index)
     }
 
-    fn apply_retirement(&mut self, at: Ts, key: MemberKey) -> Result<(), ProducerError> {
+    fn apply_retirement(
+        &mut self,
+        series: &SeriesSet<'_>,
+        at: Ts,
+        key: MemberKey,
+    ) -> Result<(), ProducerError> {
         let index = self.member_zone.remove(&key).ok_or(ProducerError::Book {
             rule: "retirement of a member that never arrived",
         })?;
-        let (series, policy) = (self.series, self.policy);
+        let policy = self.policy;
         let zone = self.zones.get_mut(index).ok_or(ProducerError::Book {
             rule: "member assigned to a missing zone",
         })?;
@@ -175,8 +217,9 @@ impl<'a> ZoneBook<'a> {
         Ok(())
     }
 
-    /// Facts at `decision_at`: every zone lineage and the live members ordered by anchor.
-    pub fn into_pit_facts(self, decision_at: Ts, unscaled: u32) -> PitFacts {
+    /// Facts at `decision_at` after every batch through it: the zone lineages so far (shared, not
+    /// copied) and the live members ordered by anchor.
+    pub fn build_pit_facts(&self, decision_at: Ts, unscaled: u32) -> PitFacts {
         let symbol = self.symbol;
         let mut members: Vec<MapMember> = self
             .zones
@@ -197,22 +240,25 @@ impl<'a> ZoneBook<'a> {
                 member.kind,
             )
         });
-        let zones = self
-            .zones
-            .into_iter()
-            .map(|zone| ZoneLineage {
-                level_id: zone.level_id,
-                producer: zone.producer,
-                revisions: zone.revisions,
-            })
-            .collect();
         PitFacts {
             symbol,
             decision_at,
-            zones,
-            zone_index: self.ids,
+            zones: Arc::clone(&self.lineages),
+            zone_index: Arc::clone(&self.ids),
             members,
             unscaled,
+        }
+    }
+
+    /// Current sizes.
+    pub fn measure(&self) -> BookCounts {
+        let live = self.zones.iter().filter(|zone| !zone.dissolved);
+        let revisions = self.lineages.iter().map(|lineage| lineage.revisions.len());
+        BookCounts {
+            zones: self.zones.len(),
+            live_zones: live.clone().count(),
+            revisions: revisions.sum(),
+            live_members: live.map(|zone| zone.members.len()).sum(),
         }
     }
 }

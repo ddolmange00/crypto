@@ -39,7 +39,7 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
     assert_eq!(set.views.len(), expected.len());
     for (entry, (id, lo, hi, grade, position)) in set.views.iter().zip(expected) {
         let view = &entry.view;
-        assert_eq!(view.view_id, vid(id));
+        assert_eq!(view.view_id, vid(&set, id)?);
         assert_eq!((view.lo, view.hi), (px(lo)?, px(hi)?), "{id}");
         assert_eq!((view.grade, view.relative_position), (grade, position));
         assert!(view.blocking);
@@ -88,31 +88,37 @@ fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
     let inside = select_active_levels(&set, px("77349")?);
     assert_eq!(
         (inside.below, inside.above),
-        (Some(vid(114)), Some(vid(114)))
+        (Some(vid(&set, 114)?), Some(vid(&set, 114)?))
     );
     let between = select_active_levels(&set, px("78000")?);
     assert_eq!(
         (between.below, between.above),
-        (Some(vid(114)), Some(vid(120)))
+        (Some(vid(&set, 114)?), Some(vid(&set, 120)?))
     );
-    let zlow_rb = select_targets(&set, vid(104), CardKind::RB, None, None)?;
+    let zlow_rb = select_targets(&set, vid(&set, 104)?, CardKind::RB, None, None)?;
     assert_eq!((zlow_rb.t1_near, zlow_rb.t1_gap), (px("77149.8")?, Px(0)));
     assert!(
         zlow_rb.is_t1_adjacent(),
         "adjacent T1: target <= 0, no card"
     );
-    let ztop_rb = select_targets(&set, vid(114), CardKind::RB, None, None)?;
+    let ztop_rb = select_targets(&set, vid(&set, 114)?, CardKind::RB, None, None)?;
     assert_eq!(ztop_rb.t1_near, px("78131.75")?);
     assert!(!ztop_rb.is_t1_adjacent());
     let near = px("78458.025")?;
     assert_eq!(
         ztop_rb.t2,
         SecondTarget::View {
-            view_id: vid(121),
+            view_id: vid(&set, 121)?,
             near
         }
     );
-    let ztop_rf = select_targets(&set, vid(114), CardKind::RF, None, leg("77783", "76283")?)?;
+    let ztop_rf = select_targets(
+        &set,
+        vid(&set, 114)?,
+        CardKind::RF,
+        None,
+        leg("77783", "76283")?,
+    )?;
     assert_eq!(ztop_rf.t1_near, px("77149.8")?);
     assert!(ztop_rf.is_t1_adjacent());
     Ok(())
@@ -162,7 +168,7 @@ fn t78_fatigue_removes_only_stf_minor_swing_members() -> TestResult {
         vec![(LevelId(203), ExclusionReason::Fatigue { tau: 4 })]
     );
     assert_eq!(four_hour.views.len(), 1);
-    assert_eq!(four_hour.views[0].view.view_id, vid(204));
+    assert_eq!(four_hour.views[0].view.view_id, vid(&four_hour, 204)?);
     Ok(())
 }
 
@@ -174,7 +180,8 @@ fn t62_touch_freezes_the_view_geometry_across_an_atr_jump_and_a_merge() -> TestR
     ];
     let mut fixture = Fixture::small(&rows, &[])?;
     let touch = fixture.build(&no_fatigue())?;
-    let touched = touch.read_view(vid(301)).ok_or("view at TOUCH")?;
+    let touched_id = vid(&touch, 301)?;
+    let touched = touch.read_view(touched_id).ok_or("view at TOUCH")?;
     let eps = Px::from_stat(0.25 * fixture.a_s, Rounding::Ceil)?;
     let frozen = touched.build_episode_geom(eps)?;
     let tag = "crypto.v3.EpisodeGeom.v1";
@@ -188,8 +195,8 @@ fn t62_touch_freezes_the_view_geometry_across_an_atr_jump_and_a_merge() -> TestR
     let later =
         fixture.build_with_new_member((303, Tf::H1, SwingPivot, Low, "108", -1), &no_fatigue())?;
     let moved = later
-        .read_view(vid(301))
-        .ok_or("identity survives the merge")?;
+        .read_view(touched_id)
+        .ok_or("identity survives the merge (same anchor member, same view id)")?;
     assert_eq!((moved.view.lo, moved.view.hi), (px("94")?, px("118")?));
     assert_eq!(moved.members.len(), 3);
     // The episode keeps its frozen {lo, hi, mid, ε, A}: same hash, not the live view's.
@@ -224,7 +231,7 @@ fn t41_mo1_missing_lowers_the_grade_without_w1_substitution() -> TestResult {
     ];
     let mut fixture = Fixture::small(&rows, &[])?;
     let verdict = |set: &ViewSet, id| {
-        set.read_view(vid(id))
+        set.read_view(vid(set, id).ok()?)
             .map(|e| (e.view.grade, e.view.blocking))
     };
     assert_eq!(

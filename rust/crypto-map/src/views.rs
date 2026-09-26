@@ -13,8 +13,16 @@
 //!   stays; a cut-out anchor joins the strongest band containing it; a fragment below `min_w` joins
 //!   its stronger cutter, which grows only to the absorbed anchors; a band left without members
 //!   disappears (no anchor, no identity);
-//! - step 7: anchor member = highest TF, oldest formation, then member order; `sub_index` numbers
-//!   the views of one parent 0, 1, … by ascending `lo`; `mid` floors.
+//! - step 7: anchor member = highest TF, oldest formation, then member order; `sub_index` = the
+//!   first 4 bytes (big-endian) of `SHA-256("crypto.v3.map.ViewSub.v1" ‖ 0x00 ‖ canonical anchor
+//!   member {source, tf, kind, anchor, formed_at, available_at})` (§5-6), so a view keeps its id
+//!   across closes while its anchor member anchors it (the LSM state key, OBS-05; lead decision
+//!   2026-09-26 — numbering a parent's views 0, 1, … by ascending `lo` renumbered them whenever one
+//!   appeared below). A member's anchor never moves, so the price in the key is no price identity
+//!   of the zone. A rolling anchor (VP HVN, period level: replaced at every window / session /
+//!   period close) is keyed by its slot {source, tf, kind} only, so its successor in the same
+//!   first-layer zone keeps the id; a second view of the parent on the same slot falls back to the
+//!   member digest. Two views of one parent with one sub_index are an error; `mid` floors.
 //!
 //! Invariants (no overlap, `min_w ≤ width ≤ core_cap + 2·member_w + min_w` = 2·A_s + min_w
 //! initially, members visible at `T`) are checked on every build; a violation is an error, never a
@@ -26,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
-use crypto_domain::ids::{LevelId, ViewId};
+use crypto_domain::ids::{LevelId, ViewId, canonical_digest};
 use crypto_domain::level::{EpisodeGeom, EpisodeGeomFields, LevelZone, RelativePosition};
 use crypto_domain::level::{ZoneView, ZoneViewFields, is_scenario_tf};
 use crypto_domain::num::{NumError, Px, Rate, Rounding, Ts};
@@ -430,13 +438,59 @@ fn apply_absorption(
 }
 
 /// Step 7: identity, grade · blocking, geometry.
+const VIEW_SUB_TAG: &str = "crypto.v3.map.ViewSub.v1";
+
+/// Anchors whose producer replaces the member at every window / session / period close (VP HVN,
+/// period levels): the successor of such a member is a new member, so a digest of the member
+/// would renumber the view at every replacement (C40-10: a 1H-window HVN view got a new id every
+/// hour and its LSM state expired hourly).
+fn is_rolling_anchor(anchor: &MapMember) -> bool {
+    matches!(
+        anchor.source,
+        MemberSource::VolumeHvn
+            | MemberSource::VolumePoc
+            | MemberSource::PeriodHigh
+            | MemberSource::PeriodLow
+            | MemberSource::PeriodClose
+    )
+}
+
+/// `sub_index` of a view (module rule, step 7): a persistent anchor (pivot, naked POC) → digest of
+/// the member; a rolling anchor → digest of its slot `{source, tf, kind}` within the parent, so a
+/// successor that joins the same first-layer zone keeps the view id (`slot = true`). `slot = false`
+/// forces the member digest (the fallback when two views of one parent share a slot).
+fn compute_sub_index(anchor: &MapMember, slot: bool) -> Result<u32, ContractError> {
+    #[derive(serde::Serialize)]
+    struct SubKey {
+        source: MemberSource,
+        tf: Tf,
+        kind: AnchorKind,
+        anchor: Option<Px>,
+        formed_at: Option<Ts>,
+        available_at: Option<Ts>,
+    }
+    let member = !(slot && is_rolling_anchor(anchor));
+    let key = SubKey {
+        source: anchor.source,
+        tf: anchor.tf,
+        kind: anchor.kind,
+        anchor: member.then_some(anchor.anchor),
+        formed_at: member.then_some(anchor.formed_at),
+        available_at: member.then_some(anchor.available_at),
+    };
+    let digest = canonical_digest(VIEW_SUB_TAG, &key)?;
+    let mut head = [0u8; 4];
+    head.copy_from_slice(&digest.0[..4]);
+    Ok(u32::from_be_bytes(head))
+}
+
 fn build_view_entries(
     drafts: Vec<Draft>,
     input: &ViewInput<'_>,
     parents: &BTreeMap<LevelId, &LevelZone>,
     policy: &MapPolicy,
 ) -> Result<Vec<ViewEntry>, ViewError> {
-    let mut next_sub_index: BTreeMap<LevelId, u32> = BTreeMap::new();
+    let mut seen_ids: BTreeSet<ViewId> = BTreeSet::new();
     let mut entries = Vec::with_capacity(drafts.len());
     for mut draft in drafts {
         draft.members.sort_by_key(member_order_key);
@@ -445,12 +499,17 @@ fn build_view_entries(
         let anchor = draft.members.iter().min_by_key(identity);
         let anchor_member = *anchor.ok_or(ViewError::Invariant { rule })?;
         let level_id = anchor_member.parent;
-        let sub_index = next_sub_index.entry(level_id).or_insert(0);
-        let view_id = ViewId {
+        let mut view_id = ViewId {
             level_id,
-            sub_index: *sub_index,
+            sub_index: compute_sub_index(&anchor_member, true)?,
         };
-        *sub_index += 1;
+        if seen_ids.contains(&view_id) {
+            view_id.sub_index = compute_sub_index(&anchor_member, false)?;
+        }
+        if !seen_ids.insert(view_id) {
+            let rule = "one sub_index per view of a parent (anchor digest)";
+            return Err(ViewError::Invariant { rule });
+        }
         let verdict_input = VerdictInput {
             stf: input.stf,
             decision_at: input.decision_at,

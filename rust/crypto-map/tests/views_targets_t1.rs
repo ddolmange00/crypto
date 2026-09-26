@@ -24,9 +24,9 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         (403, Tf::D1, SwingPivot, High, "150", -200), // far MAJOR [145, 150]
     ];
     let set = Fixture::small(&rows, &[403])?.build(&no_fatigue())?;
-    let targets = select_targets(&set, vid(401), CardKind::SB, None, None)?;
+    let targets = select_targets(&set, vid(&set, 401)?, CardKind::SB, None, None)?;
     let near_minor = FirstTarget::View {
-        view_id: vid(402),
+        view_id: vid(&set, 402)?,
         lo: px("107")?,
         hi: px("112")?,
     };
@@ -38,7 +38,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
     assert_eq!(
         targets.t2,
         SecondTarget::View {
-            view_id: vid(403),
+            view_id: vid(&set, 403)?,
             near: px("145")?
         }
     );
@@ -46,20 +46,32 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
     let mut poc_rows = rows;
     poc_rows[1] = (404, Tf::D1, NakedPoc, Center, "110", -20);
     let poc_set = Fixture::small(&poc_rows, &[403])?.build(&no_fatigue())?;
-    assert!(!poc_set.read_view(vid(404)).ok_or("poc view")?.view.blocking);
-    let past_poc = select_targets(&poc_set, vid(401), CardKind::SB, None, leg("90", "140")?)?;
+    assert!(
+        !poc_set
+            .read_view(vid(&poc_set, 404)?)
+            .ok_or("poc view")?
+            .view
+            .blocking
+    );
+    let past_poc = select_targets(
+        &poc_set,
+        vid(&poc_set, 401)?,
+        CardKind::SB,
+        None,
+        leg("90", "140")?,
+    )?;
     assert_eq!(past_poc.t1_near, px("145")?);
     // BLUE_SKY: nothing beyond T1 → anchor far edge + last confirmed leg height.
-    let blue = select_targets(&set, vid(402), CardKind::RB, None, leg("90", "140")?)?;
+    let blue = select_targets(&set, vid(&set, 402)?, CardKind::RB, None, leg("90", "140")?)?;
     assert_eq!(
         blue.t2,
         SecondTarget::BlueSky {
             virtual_px: px("162")?
         }
     );
-    let no_leg = select_targets(&set, vid(402), CardKind::RB, None, None);
+    let no_leg = select_targets(&set, vid(&set, 402)?, CardKind::RB, None, None);
     assert_eq!(no_leg, Err(TargetError::MissingLeg));
-    let below = select_targets(&set, vid(401), CardKind::SX, None, None);
+    let below = select_targets(&set, vid(&set, 401)?, CardKind::SX, None, None);
     assert_eq!(below, Err(TargetError::NoFirstTarget));
     Ok(())
 }
@@ -82,13 +94,13 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
         px("24")?.0,
         "origin high 24 USD above entry"
     );
-    let targets = select_targets(&set, vid(501), CardKind::SB, Some(&origin), None)?;
+    let targets = select_targets(&set, vid(&set, 501)?, CardKind::SB, Some(&origin), None)?;
     assert_eq!(targets.t1, FirstTarget::Provisional(origin));
     assert_eq!((targets.t1_near, targets.t1_gap), (px("124")?, px("19")?));
     assert_eq!(
         targets.t2,
         SecondTarget::View {
-            view_id: vid(502),
+            view_id: vid(&set, 502)?,
             near: px("145")?
         }
     );
@@ -102,9 +114,15 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
     let confirmed_set = Fixture::small(&rows, &[502])?.build(&no_fatigue())?;
     let confirmed = compute_approach_origin(&confirmed_set, &window(CardKind::SB, &bars))?;
     assert_eq!(confirmed, ApproachOriginOutcome::Confirmed);
-    let formal = select_targets(&confirmed_set, vid(501), CardKind::SB, None, None)?;
+    let formal = select_targets(
+        &confirmed_set,
+        vid(&confirmed_set, 501)?,
+        CardKind::SB,
+        None,
+        None,
+    )?;
     let formal_zone = FirstTarget::View {
-        view_id: vid(503),
+        view_id: vid(&confirmed_set, 503)?,
         lo: px("124")?,
         hi: px("129")?,
     };
@@ -121,7 +139,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
         assert_eq!(outcome, ApproachOriginOutcome::NotApplicable, "{kind:?}");
     }
     let leg = leg("100", "160")?;
-    let breakout = select_targets(&set, vid(501), CardKind::RB, None, leg)?;
+    let breakout = select_targets(&set, vid(&set, 501)?, CardKind::RB, None, leg)?;
     assert_eq!(
         breakout.t1_near,
         px("145")?,
@@ -131,7 +149,7 @@ fn t65_breakout_cards_do_not_use_the_approach_origin() -> TestResult {
     let ApproachOriginOutcome::Candidate(origin) = sb else {
         return Err("SB candidate".into());
     };
-    let refused = select_targets(&set, vid(501), CardKind::RB, Some(&origin), leg);
+    let refused = select_targets(&set, vid(&set, 501)?, CardKind::RB, Some(&origin), leg);
     let (card, provisional) = (CardKind::RB, CardKind::SB);
     assert_eq!(
         refused,
@@ -145,24 +163,21 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
     let base = Fixture::small(&SUPPORT_AND_RESISTANCE, &[502])?;
     let policy = no_fatigue();
     let blue_sky_leg = leg("100", "160")?;
-    let pinned = select_targets(
-        &base.build(&policy)?,
-        vid(501),
-        CardKind::SB,
-        None,
-        blue_sky_leg,
-    )?;
+    let base_set = base.build(&policy)?;
+    // The anchor view keeps its id in every rebuild below (same anchor member).
+    let anchor_id = vid(&base_set, 501)?;
+    let pinned = select_targets(&base_set, anchor_id, CardKind::SB, None, blue_sky_leg)?;
     assert_eq!(pinned.t1_near, px("145")?);
     let band = ZoneBand {
         lo: px("103")?,
         hi: px("105")?,
     };
-    let detect = |set: &ViewSet| select_nearer_t1(set, Side::Long, band, vid(501), pinned.t1_near);
+    let detect = |set: &ViewSet| select_nearer_t1(set, Side::Long, band, anchor_id, pinned.t1_near);
     assert_eq!(detect(&base.build(&policy)?), None);
     let new_blocking =
         base.build_with_new_member((503, Tf::H1, SwingPivot, High, "125", -1), &policy)?;
     let expected = NearerT1 {
-        view_id: vid(503),
+        view_id: vid(&new_blocking, 503)?,
         near: px("120")?,
     };
     assert_eq!(
@@ -170,7 +185,13 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
         Some(expected),
         "card REVISED(T1 := new view)"
     );
-    let revised = select_targets(&new_blocking, vid(501), CardKind::SB, None, None)?;
+    let revised = select_targets(
+        &new_blocking,
+        vid(&new_blocking, 501)?,
+        CardKind::SB,
+        None,
+        None,
+    )?;
     assert_eq!(revised.t1_near, expected.near);
     let poc = base.build_with_new_member((504, Tf::D1, NakedPoc, Center, "125", -1), &policy)?;
     assert_eq!(detect(&poc), None, "a non-blocking view does not change T1");
@@ -199,7 +220,7 @@ fn t77_nearest_of_four_mixed_blocking_kinds_is_t1() -> TestResult {
         let ApproachOriginOutcome::Candidate(origin) = outcome else {
             return Err(format!("rotation {rotation}: {outcome:?}").into());
         };
-        let targets = select_targets(&set, vid(701), CardKind::SB, Some(&origin), None)?;
+        let targets = select_targets(&set, vid(&set, 701)?, CardKind::SB, Some(&origin), None)?;
         let nearest = (0..4)
             .find(|&kind| place(kind) == 120)
             .ok_or("a kind at 120")?;
@@ -212,7 +233,11 @@ fn t77_nearest_of_four_mixed_blocking_kinds_is_t1() -> TestResult {
         match (nearest, targets.t1) {
             (3, FirstTarget::Provisional(found)) => assert_eq!(found, origin),
             (kind, FirstTarget::View { view_id, .. }) => {
-                assert_eq!(view_id, vid(703 + kind as u64), "rotation {rotation}")
+                assert_eq!(
+                    view_id,
+                    vid(&set, 703 + kind as u64)?,
+                    "rotation {rotation}"
+                )
             }
             (kind, other) => return Err(format!("kind {kind}: {other:?}").into()),
         }

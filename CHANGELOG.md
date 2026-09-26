@@ -4,6 +4,10 @@
 > 2026-09-15 신설. 아래는 `PHASE.md`·`01_flow_V3/PLAN.md`(143KB)·`01_flow_V3/CHECKLIST.md`(100KB)의 닫힌 항목과 `pipeline/results/session_*` 증거를 의미 단위로 요약한 것이다. **원문은 전부 제자리에 있다**(삭제 0건 — 세대 판정은 `PLAN.md` §9).
 > "완료"는 코드·테스트·실제 composition 또는 저장된 session evidence 가 있을 때만 적었다.
 
+## 2026-09 — v3 구현 (plan/scenario_first_v3.md)
+
+- 2026-09-26 — **20%·30% 눈금 `완료`(대표님 OK)** — H1 레이크·domain SSOT·Arm A 원장 COLD(I21·I22·I20-e, `39ccd4ef` `75116beb`) · 지도 생산자·밀도·관리 코드 이관 동결(I23·I23-d·I30-a, `1f800ffc` `cfe5467e`). 10%는 I20·I20-b·I20-c·I20-f·I21-a `완료`, I20-d(C10-16)·C10-13 남음. 증거 = `pipeline/results/session_20260925_v3_{20pct_slice3,30pct_slice1}.md`
+
 ## 2026-09 — 목표 동결 (STRATEGY.md)
 
 - 2026-09-16 — **정답지 v2 초안(검수 대기, 외부 GPT 검수 4묶음 반영: D-8 비활성 플래그 계약·§18 값 상태 태그/UNMEASURED→ABSTAIN·§19 EventClassificationV1/Envelope·§20 UNKNOWN_UNSUPPORTED 기본 행)** — `STRATEGY.md` §0-5 D-8~D-12 · §18 이벤트·지표 결정 규칙+PB06 · §19 LLM 배치 계약 · §20 상황 매트릭스 · §21 미 거시·지수 컨텍스트 + Binance 규격(주식 매매 내용은 3차 지시 D-9로 제거, 국장 조사 원문은 aibrain 주식 폴더로 이관) · §22 계약 규약 20 · §23 근거 대장. 외부 조사 원문 `docs/research/2026-09-16-target-v2-research/`(3파일). 계획 화면 단계 노드 모달 팝업·스윔레인·히트 스트립(`8d86001c`), 커맨더센터 세부 장 서빙(control `c22a95b`)

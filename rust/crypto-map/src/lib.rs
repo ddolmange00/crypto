@@ -4,12 +4,15 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
+pub mod alignment;
 pub mod atr;
 pub mod blocking;
 pub mod float_sum;
+pub mod lsm;
 pub mod member;
 pub mod members;
 pub mod policy;
 pub mod producers;
 pub mod targets;
+pub mod trend;
 pub mod views;

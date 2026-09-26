@@ -9,7 +9,8 @@
 //! FINAL_LOCK window refused by the holdout guard; `map dump`: a close without a map — history
 //! meeting such a span, GAPPED or missing sTF bar, NOT_READY, no `A_s`, a kernel refusal), 2 =
 //! refused or failed (arguments, holdout ledger, lake manifest or files, I/O; the file then has
-//! no summary line).
+//! no summary line). `lsm dump` follows the same contract (`crypto_runtime::dump::lsm`; exit 1 =
+//! a close line with an error). `perf step` prints one JSON line (`crypto_runtime::perf`); exit 0, or 2.
 //!
 //! Exit codes (every other subcommand):
 //! - 0 = clean plan / maintenance run without a refused or stalled job / sealed and verified job /
@@ -49,6 +50,7 @@ use crypto_runtime::archive::{
     SealCommand, build_seal_line, build_verify_line, execute_archive_seal, validate_archive_job,
 };
 use crypto_runtime::dump::bars::{BarsDumpCommand, build_bars_dump_line, execute_bars_dump};
+use crypto_runtime::dump::lsm::{LsmDumpCommand, build_lsm_dump_line, execute_lsm_dump};
 use crypto_runtime::dump::map::{MapDumpCommand, build_map_dump_line, execute_map_dump};
 use crypto_runtime::dump::{
     DumpError, DumpSource, parse_minute_instant, parse_symbol_arg, parse_tf_arg, parse_tick_arg,
@@ -64,6 +66,7 @@ use crypto_runtime::maintain::once::{
 };
 use crypto_runtime::maintain::plan_json::build_plan_json;
 use crypto_runtime::maintain::{build_plan, build_plan_report};
+use crypto_runtime::perf::{PerfStage, PerfStepCommand, execute_perf_step};
 use crypto_store::lake::LakeError;
 use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
 
@@ -93,6 +96,68 @@ enum Command {
     /// Card views per sTF close over the lake (PLAN I23 C30-05~09 evidence).
     #[command(subcommand)]
     Map(MapCommand),
+    /// Level state machine events per sTF close over the lake (PLAN I24 C40-10 evidence).
+    #[command(subcommand)]
+    Lsm(LsmCommand),
+    /// Kernel stage timing over the lake (ARCHITECTURE.md §5-10, C40-11).
+    #[command(subcommand)]
+    Perf(PerfCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum LsmCommand {
+    /// LevelEvent lines, one close line per sTF close in [--from, --to) and a summary (JSONL).
+    Dump(LsmDumpArgs),
+}
+
+#[derive(Debug, Args)]
+struct LsmDumpArgs {
+    #[command(flatten)]
+    source: DumpSourceArgs,
+    /// Card sTF: H1 or H4.
+    #[arg(long)]
+    stf: String,
+    /// Instrument tick (as `map dump --tick`).
+    #[arg(long)]
+    tick: Option<String>,
+    /// Fixed history start of the one producer replay (default: the MO1 open 36 months before the
+    /// month of the first close).
+    #[arg(long)]
+    history_from: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+enum PerfCommand {
+    /// Warm-up 1 + measured 5 runs of one stage over [--from, --to): one JSON line.
+    Step(PerfStepArgs),
+}
+
+#[derive(Debug, Args)]
+struct PerfStepArgs {
+    /// Stage: map.
+    #[arg(long, value_parser = ["map"])]
+    stage: String,
+    #[arg(long)]
+    venue: String,
+    #[arg(long)]
+    symbol: String,
+    /// Card sTF: H1 or H4.
+    #[arg(long)]
+    stf: String,
+    #[arg(long)]
+    from: String,
+    #[arg(long)]
+    to: String,
+    #[arg(long, default_value = "data/lake")]
+    lake_root: PathBuf,
+    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
+    ledger: PathBuf,
+    /// Period-level width floor (as `map dump --tick`).
+    #[arg(long)]
+    tick: Option<String>,
+    /// Also write the line to this file.
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -353,7 +418,60 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Lake(command) => execute_lake(command),
         Command::Bars(BarsCommand::Dump(args)) => execute_bars_dump_args(args),
         Command::Map(MapCommand::Dump(args)) => execute_map_dump_args(args),
+        Command::Lsm(LsmCommand::Dump(args)) => execute_lsm_dump_args(args),
+        Command::Perf(PerfCommand::Step(args)) => execute_perf_step_args(args),
     }
+}
+
+fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCode> {
+    let history_from = args.history_from.as_deref();
+    let command = LsmDumpCommand {
+        source: parse_dump_source(&args.source)?,
+        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
+        out: args.source.out,
+        tick: parse_tick_or_grid(args.tick.as_deref())?,
+        history_from_us: history_from
+            .map(|text| parse_minute_instant("history-from", text))
+            .transpose()?,
+    };
+    let summary = execute_lsm_dump(&command)?;
+    println!("{}", build_lsm_dump_line(&summary, &command.out));
+    Ok(exit_code_for(summary.counts.errors == 0))
+}
+
+fn execute_perf_step_args(args: PerfStepArgs) -> anyhow::Result<ExitCode> {
+    let source = DumpSource {
+        venue: parse_venue_arg(&args.venue)?,
+        symbol: parse_symbol_arg(&args.symbol)?,
+        lake_root: args.lake_root,
+        ledger: args.ledger,
+        from_us: parse_minute_instant("from", &args.from)?,
+        to_us: parse_minute_instant("to", &args.to)?,
+    };
+    let command = PerfStepCommand {
+        source,
+        stage: PerfStage::Map,
+        stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,
+        tick: parse_tick_or_grid(args.tick.as_deref())?,
+    };
+    let line = serde_json::to_string(&execute_perf_step(&command)?)?;
+    if let Some(out) = &args.out {
+        std::fs::write(
+            out,
+            format!(
+                "{line}
+"
+            ),
+        )
+        .with_context(|| out.display().to_string())?;
+    }
+    println!("{line}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `--tick`, or the e8 grid unit (`MapDumpArgs::tick`).
+fn parse_tick_or_grid(text: Option<&str>) -> Result<Px, DumpError> {
+    text.map_or(Ok(Px(1)), parse_tick_arg)
 }
 
 fn execute_bars_dump_args(args: BarsDumpArgs) -> anyhow::Result<ExitCode> {
@@ -368,11 +486,7 @@ fn execute_bars_dump_args(args: BarsDumpArgs) -> anyhow::Result<ExitCode> {
 }
 
 fn execute_map_dump_args(args: MapDumpArgs) -> anyhow::Result<ExitCode> {
-    let tick = match &args.tick {
-        Some(text) => parse_tick_arg(text)?,
-        // The e8 grid unit (`MapDumpArgs::tick`).
-        None => Px(1),
-    };
+    let tick = parse_tick_or_grid(args.tick.as_deref())?;
     let command = MapDumpCommand {
         source: parse_dump_source(&args.source)?,
         stf: parse_tf_arg("stf", &args.stf, &[Tf::H1, Tf::H4])?,

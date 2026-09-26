@@ -114,7 +114,7 @@ pub(crate) fn record_window_profiles(
             continue;
         }
         let Some(atr) = series.atr[end] else {
-            timeline.record_unscaled(member_count(&profile));
+            timeline.record_unscaled(series.closes[end], member_count(&profile));
             continue;
         };
         let context = ProfileContext {
@@ -189,7 +189,7 @@ pub(crate) fn record_session_members(
 ) -> Result<(), ProducerError> {
     for session in sessions {
         let Some(atr) = session_series.atr_at(session.close)? else {
-            timeline.record_unscaled(member_count(&session.profile));
+            timeline.record_unscaled(session.close, member_count(&session.profile));
             continue;
         };
         let context = ProfileContext {

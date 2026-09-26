@@ -4,4 +4,4 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
-// intentionally empty until the corresponding PLAN.md task lands
+pub mod rank;

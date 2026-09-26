@@ -40,7 +40,7 @@ use serde::Serialize;
 use super::observation::{MemberBand, MemberKey, Observation};
 use super::series::SeriesSet;
 use super::swing::{HeldState, Reaction, Touch};
-use super::{ProducerError, ZoneRevision};
+use super::{MemberReaction, ProducerError, ZoneRevision};
 use crate::member::{AnchorKind, MemberSource};
 use crate::policy::{MajorRule, MapPolicy};
 
@@ -97,7 +97,8 @@ impl ZoneMember {
     }
 }
 
-/// Mutable state of one first-layer zone and its recorded revisions.
+/// Mutable state of one first-layer zone (its recorded revisions live in the book's shared
+/// [`ZoneLineage`](super::ZoneLineage), `cluster`).
 pub(crate) struct ZoneState {
     pub level_id: LevelId,
     pub producer: LevelProducer,
@@ -111,7 +112,6 @@ pub(crate) struct ZoneState {
     pub rep_tf: Tf,
     pub dissolved: bool,
     pub changed: bool,
-    pub revisions: Vec<ZoneRevision>,
 }
 
 impl ZoneState {
@@ -130,7 +130,6 @@ impl ZoneState {
             rep_tf: founder.key.tf,
             dissolved: false,
             changed: true,
-            revisions: Vec::new(),
         }
     }
 
@@ -180,20 +179,26 @@ impl ZoneState {
         Ok(())
     }
 
-    /// Appends the revision of `at` and clears the change flag.
+    /// Appends the revision of `at` to `revisions` (this zone's chain) and clears the change flag.
     pub fn record_revision(
         &mut self,
         at: Ts,
-        symbol: Symbol,
-        policy: &MapPolicy,
+        (symbol, policy): (Symbol, &MapPolicy),
+        revisions: &mut Vec<ZoneRevision>,
     ) -> Result<(), ProducerError> {
         let zone = if self.dissolved {
-            self.build_dissolved_zone(at)?
+            build_dissolved_zone(revisions, at)?
         } else {
-            self.build_live_zone(at, symbol, policy)?
+            self.build_live_zone(at, symbol, policy, revisions.len())?
         };
-        self.revisions.push(ZoneRevision {
+        let member_reactions = if self.dissolved {
+            Vec::new()
+        } else {
+            self.build_member_reactions()
+        };
+        revisions.push(ZoneRevision {
             zone,
+            member_reactions,
             held: self.held.map(|state| state.facts),
             dissolved: self.dissolved,
         });
@@ -201,11 +206,32 @@ impl ZoneState {
         Ok(())
     }
 
+    fn build_member_reactions(&self) -> Vec<MemberReaction> {
+        self.members
+            .iter()
+            .filter_map(|member| {
+                let reaction = member.reaction?;
+                Some(MemberReaction {
+                    tf: member.observation.key.tf,
+                    kind: member.observation.key.kind,
+                    anchor: member.observation.anchor,
+                    formed_at: member.observation.key.formed_at,
+                    reaction: ReactionRecord {
+                        at: reaction.published_at,
+                        magnitude_f64: member.reaction_magnitude()?,
+                        held: reaction.held,
+                    },
+                })
+            })
+            .collect()
+    }
+
     fn build_live_zone(
         &self,
         at: Ts,
         symbol: Symbol,
         policy: &MapPolicy,
+        revision: usize,
     ) -> Result<LevelZone, ProducerError> {
         let (lo, hi) = self.band;
         let reactions = self
@@ -222,7 +248,7 @@ impl ZoneState {
             .collect();
         let fields = LevelZoneFields {
             level_id: self.level_id,
-            revision: Revision(self.revisions.len() as u64),
+            revision: Revision(revision as u64),
             symbol,
             producer: self.producer,
             tf: self.rep_tf,
@@ -247,17 +273,6 @@ impl ZoneState {
             blocking: self.is_blocking(),
             grade: self.evaluate_grade(&policy.major_rule),
         };
-        Ok(LevelZone::try_from(fields)?)
-    }
-
-    /// The last live geometry, re-dated to the dissolving close.
-    fn build_dissolved_zone(&self, at: Ts) -> Result<LevelZone, ProducerError> {
-        let last = self.revisions.last().ok_or(ProducerError::Book {
-            rule: "a zone dissolves only after a live revision",
-        })?;
-        let mut fields = last.zone.clone().into_fields();
-        fields.revision = Revision(self.revisions.len() as u64);
-        fields.available_at = at;
         Ok(LevelZone::try_from(fields)?)
     }
 
@@ -336,6 +351,17 @@ impl ZoneState {
             LevelProducer::NakedPoc => false,
         }
     }
+}
+
+/// The last live geometry of `revisions`, re-dated to the dissolving close.
+fn build_dissolved_zone(revisions: &[ZoneRevision], at: Ts) -> Result<LevelZone, ProducerError> {
+    let last = revisions.last().ok_or(ProducerError::Book {
+        rule: "a zone dissolves only after a live revision",
+    })?;
+    let mut fields = last.zone.clone().into_fields();
+    fields.revision = Revision(revisions.len() as u64);
+    fields.available_at = at;
+    Ok(LevelZone::try_from(fields)?)
 }
 
 fn evaluate_initial_role(founder: &Observation) -> StructuralRole {

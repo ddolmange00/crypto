@@ -29,7 +29,7 @@ pub(crate) fn record_naked_pocs(
 ) -> Result<(), ProducerError> {
     for session in sessions {
         let Some(atr) = d1.atr_at(session.close)? else {
-            timeline.record_unscaled(1);
+            timeline.record_unscaled(session.close, 1);
             continue;
         };
         let half = session.profile.bin_size / 2.0;

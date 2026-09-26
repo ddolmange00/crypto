@@ -70,7 +70,7 @@ pub(crate) fn record_pivots(timeline: &mut Timeline, series: &TfSeries<'_>, k: u
         // `compute_confirmed_pivots` only returns `index + k` inside the run.
         let confirm_index = pivot.index + k;
         let Some(atr) = series.atr[confirm_index] else {
-            timeline.record_unscaled(1);
+            timeline.record_unscaled(series.closes[confirm_index], 1);
             continue;
         };
         let bar = &series.bars[pivot.index];

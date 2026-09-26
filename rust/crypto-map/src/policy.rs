@@ -1,4 +1,4 @@
-//! Map policy values (STRATEGY §12 PARAM-00 `map.*` rows · §3 OBS-02~04). Every value is
+//! Map policy values (STRATEGY §12 PARAM-00 `map.*` · `lsm.*` rows · §3 OBS-02~04). Every value is
 //! `# unverified initial` (calibrated later, never tuned to pass a fixture — SAF-14); the source of
 //! each value is the §12 "근거" column quoted on the field. The runtime loads the values from
 //! `config/v3` into this struct (config_hash); kernel code never reads files and never hard-codes a
@@ -211,6 +211,145 @@ impl MapPolicy {
                 min_structure_separation: Rate(100_000),
                 hvn_mean_factor: hundredths(100),
             },
+        }
+    }
+}
+
+/// `lsm.*` policy (STRATEGY §12 PARAM-00 `lsm.*` rows · §3 OBS-04 척도 · OBS-05). Every value is
+/// `# unverified initial`; the source is the §12 "근거" column quoted on the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LsmPolicy {
+    /// `lsm.eps_k` 0.25 × A_s: ε = max(tick, eps_k · A_s), no uncertainty term (v3.1 §B-1).
+    pub eps_k: Rate,
+    /// `lsm.n_arm` 1.5 × A_s: IDLE → APPROACHING on a 1m close within it (ENTRY-13).
+    pub n_arm: Rate,
+    /// `lsm.n_leave` 2.0 × A_s: APPROACHING / HELD → IDLE on an sTF close beyond it (ENTRY-13).
+    pub n_leave: Rate,
+    /// `lsm.accept_bars` 2 BEYOND closes, the break bar = #1 (구 PARAM-00).
+    pub accept_bars: u32,
+    /// `lsm.retest_dwell_max` 3 sTF bars in BROKEN_PROV before BREAK_VOID (ENTRY-08).
+    pub retest_dwell_max: u32,
+    /// `lsm.test_dwell_max` 12 sTF bars in TESTING before TEST_TIMEOUT (ENTRY-13).
+    pub test_dwell_max: u32,
+    /// `lsm.shape_k` 0.6 range ratio: REJECT · HOLD_SHAPE (ENTRY-09).
+    pub shape_k: Rate,
+    /// `lsm.depart_k` 1.0 × A: DEPART close distance (v3.1 design, trader variant).
+    pub depart_k: Rate,
+    /// `lsm.retest_band_k` 0.15 × A: retest band beyond the broken edge (ENTRY-19).
+    pub retest_band_k: Rate,
+    /// `lsm.sep_1m` 3 consecutive 1m bars: re-touch separation and `departure_ok` (SAF-12).
+    pub sep_1m: u32,
+    /// `lsm.sep_1m` 1m-missing fallback: 1 5m bar (SAF-12 "1m 결손: 5m 1").
+    pub sep_5m: u32,
+    /// `lsm.approach_char_bars` 15 1m bars before TOUCH (SAF-12; recorded only until R05).
+    pub approach_char_bars: u32,
+}
+
+impl LsmPolicy {
+    /// The §12 initial values (all `# unverified initial`).
+    pub const fn v3_initial() -> Self {
+        Self {
+            eps_k: hundredths(25),
+            n_arm: hundredths(150),
+            n_leave: hundredths(200),
+            accept_bars: 2,
+            retest_dwell_max: 3,
+            test_dwell_max: 12,
+            shape_k: hundredths(60),
+            depart_k: hundredths(100),
+            retest_band_k: hundredths(15),
+            sep_1m: 3,
+            sep_5m: 1,
+            approach_char_bars: 15,
+        }
+    }
+}
+
+/// Trend policy of STRATEGY §4 STATE-01 (① direction · ③ health · ④ maturity; PLAN I25 C40-07 ·
+/// C40-09). Every value is `# unverified initial`; the field doc names its source — the canon row
+/// where it has one, else the Arm A file:line or the literature it is carried over from, else it
+/// says that no source was found. `map.pivot_k` (swing structure) and `map.atr` (ATR_TF) come from
+/// [`MapPolicy`]; `map.near_major` (② location) too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrendPolicy {
+    /// Fast EMA period 20 (STATE-01 ① "EMA20/50"; Arm A `market_data/market_view.py:263`
+    /// `STRUCTURE_EMA_FAST`).
+    pub ema_fast: u32,
+    /// Slow EMA period 50 (STATE-01 ①; Arm A `market_view.py:264` `STRUCTURE_EMA_SLOW`).
+    pub ema_slow: u32,
+    /// Warm-up factor 3: an EMA is the SMA-seeded recursion over exactly the last
+    /// `ema_warmup_factor × period` closes, absent below that (depth-invariant: the value at `T`
+    /// does not depend on how much older history the caller passes). Arm A
+    /// `market_data/indicators.py:526` `EMA_WARMUP_FACTOR` · `:588-597` `warmed_ema`.
+    pub ema_warmup_factor: u32,
+    /// Least-squares slope window in bars (the ATR-normalised slope of STATE-01 ①): the Arm A
+    /// direction reads the MEDIUM trend-angle horizon (`market_view.py:388` `slope_atr_per_bar` =
+    /// `indicators.py:689` medium reading; horizons `market_data/horizons.py:172-180`
+    /// `TREND_ANGLE`): 1H 10 days = 240 · 4H 3 weeks = 126 · D1 135 days = 135 · 15m 3 days = 288 ·
+    /// 5m 2 days = 576. Arm A has no W1 row: W1 = 30, the Arm A regression floor
+    /// (`market_data/regression.py:55` `MIN_REGRESSION_BARS`, horizons `min_bars=30`) — no source
+    /// for a W1 horizon was found. MO1: no value (MO1 is background only, STATE-01).
+    pub slope_bars: BarsPerTf,
+    /// Efficiency-ratio window n = 10 bars (STATE-01 ③ `ER = |x_t − x_(t−n)| / Σ|Δx|`; n = 10 is
+    /// Kaufman's ER period of the adaptive moving average, P. J. Kaufman, *Smarter Trading*, 1995,
+    /// and *Trading Systems and Methods*). The canon gives no ER cut point and none was found in the
+    /// literature or Arm A (Arm A has no ER): the WEAKENING cut is the driftless random-walk
+    /// expectation `1/√n` (E|S_n| = σ√(2n/π) over E Σ|Δx| = nσ√(2/π)), derived from `n`, so it is
+    /// not a separate number. A zero denominator is "no directionality" (STRATEGY v2 §3), never 0/0.
+    pub er_bars: u32,
+    /// Retracement "shallow" below 0.236 of the impulse leg (STATE-01 ③; Arm A
+    /// `01_flow_V3/04_scenario/Goal.md:692-693`). Reported only; a shallow pullback is not unhealthy.
+    pub retrace_shallow: Rate,
+    /// Retracement deeper than 0.618 of the impulse leg = continuation-invalid candidate
+    /// (STATE-01 ③; `Goal.md:693` ">61.8% = continuation 무효") → health BROKEN.
+    pub retrace_invalid: Rate,
+    /// Swing-leg symmetry (STATE-01 ③): the latest impulse leg of the current trend shorter than
+    /// 0.618 × the impulse before it is asymmetric → WEAKENING. No source was found for a symmetry
+    /// cut: 0.618 reuses the canon's own ③ Fibonacci level; `# unverified initial`.
+    pub leg_symmetry_min: Rate,
+    /// Median of the same-direction last 5 legs (STATE-01 ④; §12 `maturity` "중앙값 5").
+    pub maturity_median_legs: u32,
+    /// Fewer same-direction legs than 3 → maturity UNKNOWN (STATE-01 ④; §12 "최소 3").
+    pub maturity_median_min: u32,
+    /// EARLY ⇔ confirmed legs ≤ 1 (STATE-01 ④).
+    pub early_legs_max: u32,
+    /// LATE ⇔ confirmed legs ≥ 3 ∨ current leg ≥ 2 × median (STATE-01 ④).
+    pub late_legs: u32,
+    /// LATE current-leg multiple 2 × median (STATE-01 ④).
+    pub late_leg_multiple: Rate,
+    /// Failed extension: the last impulse extreme beyond the prior swing by less than 0.25 × A_s
+    /// (STATE-01 ④; §12 `maturity` "실패 연장 0.25·A_s").
+    pub failed_extension: Rate,
+}
+
+impl TrendPolicy {
+    /// The initial values (all `# unverified initial`, sources on the fields).
+    pub const fn v3_initial() -> Self {
+        Self {
+            ema_fast: 20,
+            ema_slow: 50,
+            ema_warmup_factor: 3,
+            slope_bars: BarsPerTf {
+                mo1: None,
+                w1: Some(30),
+                d1: Some(135),
+                h4: Some(126),
+                h1: Some(240),
+                m15: Some(288),
+                m5: Some(576),
+            },
+            er_bars: 10,
+            // 0.236 = 23_600_000 e8.
+            retrace_shallow: Rate(23_600_000),
+            // 0.618 = 61_800_000 e8.
+            retrace_invalid: Rate(61_800_000),
+            leg_symmetry_min: Rate(61_800_000),
+            maturity_median_legs: 5,
+            maturity_median_min: 3,
+            early_legs_max: 1,
+            late_legs: 3,
+            late_leg_multiple: hundredths(200),
+            failed_extension: hundredths(25),
         }
     }
 }

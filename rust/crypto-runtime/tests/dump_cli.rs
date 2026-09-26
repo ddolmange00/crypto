@@ -249,17 +249,93 @@ fn dumps_write_the_line_contracts_and_report_refused_windows_as_error_lines() ->
         "per_close_us_p50",
         "warm_up_months",
         "history_start_us",
+        "replay_loads",
     ];
     let fields: Vec<&Value> = fields.iter().map(|key| &summary[*key]).collect();
-    // History of the 01:00 close starts 36 months before January 2020: 2017-01-01.
+    // History of the 01:00 close starts 36 months before January 2020: 2017-01-01. No close
+    // needed producer facts, so no replay was loaded.
     let expected = [
         &json!(2),
         &json!(2),
         &Value::Null,
         &json!(36),
         &json!(1_483_228_800_000_000_i64),
+        &json!(0),
     ];
     assert_eq!(fields, expected);
+
+    // lsm dump over the same closes: two close lines with the refused-history error (the LSM
+    // gets no view set, so no track and no event), then the summary.
+    let lsm_out = root.join("lsm.jsonl");
+    let mut args = vec!["lsm", "dump", "--stf", "H1", "--out", text(&lsm_out)?];
+    args.extend([
+        "--from",
+        "2020-01-01T01:00:00Z",
+        "--to",
+        "2020-01-01T03:00:00Z",
+    ]);
+    args.extend(series.iter().chain(&roots));
+    let output = run(&args)?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let lines = read_lines(&lsm_out)?;
+    assert_eq!(lines.len(), 3);
+    for (line, t_us) in lines.iter().zip([JAN_01 + HOUR, JAN_01 + 2 * HOUR]) {
+        assert_eq!(line["schema"], json!("crypto.v3.lsm_dump.close.v1"));
+        assert_eq!((&line["t_us"], &line["views"]), (&json!(t_us), &json!(0)));
+        let error = line["error"].as_str().unwrap_or_default();
+        assert!(error.contains("HF1-KRAKEN"), "{error}");
+    }
+    let summary = &lines[2];
+    assert_eq!(summary["schema"], json!("crypto.v3.lsm_dump.summary.v1"));
+    let counts = ["closes", "errors", "events", "history_start_us"];
+    let counts: Vec<&Value> = counts.iter().map(|key| &summary[*key]).collect();
+    let expected = [
+        &json!(2),
+        &json!(2),
+        &json!(0),
+        &json!(1_483_228_800_000_000_i64),
+    ];
+    assert_eq!(counts, expected);
+
+    // perf step --stage map over the same closes: one JSON line on stdout, the same in --out;
+    // both closes are error lines, so there is no step sample.
+    let perf_out = root.join("perf.json");
+    let mut args = vec!["perf", "step", "--stage", "map", "--stf", "H1"];
+    args.extend(["--out", text(&perf_out)?]);
+    args.extend([
+        "--from",
+        "2020-01-01T01:00:00Z",
+        "--to",
+        "2020-01-01T03:00:00Z",
+    ]);
+    args.extend(series.iter().chain(&roots));
+    let output = run(&args)?;
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(fs::read_to_string(&perf_out)?, stdout);
+    let report: Value = serde_json::from_str(stdout.trim_end())?;
+    let fields = [
+        "schema",
+        "stage",
+        "warm_up_runs",
+        "measured_runs",
+        "closes_per_run",
+        "error_closes_per_run",
+        "loads_per_run",
+    ];
+    let fields: Vec<&Value> = fields.iter().map(|key| &report[*key]).collect();
+    let expected = [
+        &json!("crypto.v3.perf_step.v1"),
+        &json!("map"),
+        &json!(1),
+        &json!(5),
+        &json!(2),
+        &json!(2),
+        &json!(0),
+    ];
+    assert_eq!(fields, expected);
+    assert_eq!(report["step_us"]["samples"], json!(0));
+    assert_eq!(report["run_ms"]["samples"], json!(5));
 
     // Refused before any output: --from off the 1-minute grid (exit 2, no file).
     let refused_out = root.join("refused.jsonl");

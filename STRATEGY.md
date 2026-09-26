@@ -283,7 +283,9 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 6 겹침: 인접 밴드가 겹치면 약한 쪽(강도 사전식: 최고 멤버 TF, 멤버 수, 최신 형성)의 가장자리를 강한 쪽 가장자리까지 자른다.
    앵커가 잘린 영역에 든 멤버는 그 가격을 포함하는 구역으로 재배정한다. 남은 폭 < min_w 이면 강한 쪽에 흡수한다(강한 쪽은 흡수한 앵커 가격까지만 확장)
 7 신원: 뷰 id = (부모 level_id, sub_index). 부모 = 뷰 앵커 멤버(최고 TF, 가장 오래된 형성)가 속한 1층 LevelZone.
-   grade · blocking = max(자기 멤버 판정, 부모 판정)
+   sub_index = 앵커 멤버의 불변 키 digest(앵커 멤버가 같으면 마감이 바뀌어도 같은 id = LSM 상태 키, 2026-09-26)
+   grade · blocking = max(자기 멤버 판정, 부모 판정). 부모 판정은 그 카드 탐색 범위(map.lookback) 안의 부모 멤버와
+   그 카드 4H 멤버 자신의 반응으로만 잰다 — 탐색 범위 밖 옛 멤버가 등급을 전파하지 않는다(2026-09-26, FX-0918-A 4H 고점 2곳)
 결과 폭: min_w ~ 2.0·A_s(코어 1.0 + 양쪽 안쪽 패드) + 6단계 흡수분(< min_w). 폭 > 2.0·A_s + min_w는 구성상 불가(2026-09-25 개정: 흡수 누락 정정)
 ```
 
@@ -503,7 +505,7 @@ v2의 `지속 / 균형 회귀 / 반전 / 미상` 경쟁 가설은 v3에서 **레
 | 3 | UP ∧ health ∈ {WEAKENING, BROKEN, UNKNOWN} | 부 | 부 | 부 | 부 |
 | 4 | UP ∧ HEALTHY ∧ (EXHAUSTED ∨ LATE ∧ near_major) | 부 | 부 | 부(ACCEPT 뒤에만 의미) | **주** |
 | 5 | UP ∧ HEALTHY ∧ (EARLY ∨ MID ∨ UNKNOWN ∨ LATE ∧ ¬near_major) | 주 | 부 | 주 | 부 |
-| 3′~5′ | DOWN: 3~5의 완전한 미러(SB↔SX, RB↔RF, MAJOR 저항↔지지) | | | | |
+| 3′~5′ | DOWN: 3~5의 완전한 가격 반사 미러(SB↔RF, SX↔RB, MAJOR 저항↔지지). 2026-09-26 정정: 옛 문구 "SB↔SX, RB↔RF"는 5행에서는 같은 결과(SX·RF 주)지만 4행에서 "MAJOR 지지 근처 하락 끝물 → RB 주"가 되어 "MAJOR 저항↔지지"와 충돌했다. 반사 미러로는 4′행 = SB 주(지지 되돌림), SX = 부(ACCEPT 뒤에만 의미) | | | | |
 
 - 속성 시험 T75: 모든 (map_bias × source × health × maturity × near_major) 조합에서 rank가 하나로 정의된다. T109: `map_bias_source` = TRANSITION이면 4카드 전부 부(RANGE 행보다 우선).
 - 부 카드도 살아 있다. 다만 SCOUT 단계는 스킵하고(재배분 0) CONFIRMATION부터 진입하며, 크기 배수 `m_rank` = 0.7이다(§8 RISK-00 `R0_plan`, `# unverified initial`). SCOUT 예외는 STATE-04의 BTC 지지 HELD 알트 반등 하나뿐이다(T69).

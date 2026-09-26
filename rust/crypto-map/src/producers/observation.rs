@@ -103,13 +103,24 @@ pub(crate) struct Batch {
     pub bar_closes: Vec<(Tf, usize)>,
     pub arrivals: Vec<Observation>,
     pub retirements: Vec<MemberKey>,
+    /// Anchors computed now but dropped for lack of an ATR (`PitFacts::unscaled`).
+    pub unscaled: u32,
+}
+
+/// Sizes of one timeline (`super::replay::ReplayCounts`).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TimelineCounts {
+    pub batches: usize,
+    pub bar_closes: usize,
+    pub arrivals: usize,
+    pub retirements: usize,
+    pub unscaled: u32,
 }
 
 /// The replay clock of one input.
 #[derive(Debug, Default)]
 pub(crate) struct Timeline {
     batches: BTreeMap<Ts, Batch>,
-    unscaled: u32,
 }
 
 impl Timeline {
@@ -128,9 +139,10 @@ impl Timeline {
             .push(observation);
     }
 
-    /// Anchors dropped for lack of an ATR at their `available_at`.
-    pub fn record_unscaled(&mut self, count: u32) {
-        self.unscaled = self.unscaled.saturating_add(count);
+    /// `count` anchors computed at `at` (their `available_at`) dropped for lack of an ATR.
+    pub fn record_unscaled(&mut self, at: Ts, count: u32) {
+        let batch = self.batches.entry(at).or_default();
+        batch.unscaled = batch.unscaled.saturating_add(count);
     }
 
     pub fn record_bar_closes(&mut self, series: &TfSeries<'_>) {
@@ -143,12 +155,22 @@ impl Timeline {
         }
     }
 
-    pub fn unscaled(&self) -> u32 {
-        self.unscaled
+    pub fn measure(&self) -> TimelineCounts {
+        let mut counts = TimelineCounts {
+            batches: self.batches.len(),
+            ..TimelineCounts::default()
+        };
+        for batch in self.batches.values() {
+            counts.bar_closes += batch.bar_closes.len();
+            counts.arrivals += batch.arrivals.len();
+            counts.retirements += batch.retirements.len();
+            counts.unscaled = counts.unscaled.saturating_add(batch.unscaled);
+        }
+        counts
     }
 
     /// Batches in time order.
-    pub fn into_batches(self) -> impl Iterator<Item = (Ts, Batch)> {
+    pub fn into_batches(self) -> std::collections::btree_map::IntoIter<Ts, Batch> {
         self.batches.into_iter()
     }
 }

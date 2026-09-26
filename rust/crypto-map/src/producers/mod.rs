@@ -7,7 +7,10 @@
 //! [`MapMember`] when it is available and joins or founds a first-layer [`LevelZone`] of its
 //! producer; a zone records one revision at every close that changes it. Nothing is dated before
 //! the close that produced it (T02, T49), so the facts of an earlier `decision_at` are the
-//! revision prefix of a later run (OBS-04 "revision 시계열 재생 = 일괄 계산 결과"). The per-card
+//! revision prefix of a later run (OBS-04 "revision 시계열 재생 = 일괄 계산 결과"). [`MapReplay`] uses
+//! that prefix property: it builds the timeline of a whole range once and advances the zone book
+//! close by close, each snapshot equal to [`build_pit_facts`] over the bars closed by it (which is
+//! the replay advanced once to its own `decision_at`). The per-card
 //! producer list and `map.lookback` are [`crate::members::collect_members`], the sTF views
 //! [`crate::views::build_zone_views`] (ARCHITECTURE §1-3).
 //!
@@ -42,11 +45,12 @@
 //!    timeframes by overlapping bars, `held_direction`·`held_intact` kept beside the domain zone.
 //! 6. First-layer grade, blocking, strength and initial role (`zone`).
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crypto_domain::bar::Bar;
 use crypto_domain::error::ContractError;
 use crypto_domain::ids::LevelId;
-use crypto_domain::level::{LevelProducer, LevelZone};
+use crypto_domain::level::{LevelProducer, LevelZone, ReactionRecord};
 use crypto_domain::num::{NumError, Px, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::{Tf, TimeError};
@@ -61,14 +65,15 @@ mod observation;
 mod period_levels;
 pub mod pivots;
 pub mod profile;
+mod replay;
 pub mod round_levels;
 mod series;
 mod swing;
 mod volume;
 mod zone;
 
-use cluster::ZoneBook;
 use observation::Timeline;
+pub use replay::{BookCounts, MapReplay, ReplayCounts};
 use series::SeriesSet;
 
 /// Timeframes with pivots: OBS-03 #1 lists MO1·W1·D1·4H·1H, but `map.pivot_k` (§12) has no MO1
@@ -127,6 +132,8 @@ pub enum ProducerError {
     LevelIdCollision { level_id: LevelId },
     #[error("zone book: {rule}")]
     Book { rule: &'static str },
+    #[error("map replay: {rule}")]
+    Replay { rule: &'static str },
     #[error("round numbers: {rule}")]
     RoundScale { rule: &'static str },
     #[error(transparent)]
@@ -159,10 +166,33 @@ pub struct HeldFacts {
     pub intact: bool,
 }
 
+/// The reaction of one live pivot member (OBS-04 강도 "반응 크기"), keyed like its [`MapMember`]
+/// (`tf`, `kind`, `anchor`, `formed_at`). The domain `ReactionRecord` of `LevelZone.reactions`
+/// carries no member identity, and the card-scoped parent grade (`members`) must read only the
+/// reactions of the card's 4H members.
+#[derive(Debug, Clone, Copy)]
+pub struct MemberReaction {
+    pub tf: Tf,
+    pub kind: crate::member::AnchorKind,
+    pub anchor: Px,
+    pub formed_at: Ts,
+    pub reaction: ReactionRecord,
+}
+
+impl MemberReaction {
+    /// This reaction belongs to `member`.
+    pub fn is_of(&self, member: &MapMember) -> bool {
+        (self.tf, self.kind, self.anchor, self.formed_at)
+            == (member.tf, member.kind, member.anchor, member.formed_at)
+    }
+}
+
 /// One PIT revision of a first-layer zone.
 #[derive(Debug, Clone)]
 pub struct ZoneRevision {
     pub zone: LevelZone,
+    /// Live pivot members' reactions at this revision (empty once dissolved).
+    pub member_reactions: Vec<MemberReaction>,
     /// Pivot clusters only.
     pub held: Option<HeldFacts>,
     /// Every member retired at `zone.available_at` (OBS-05 L18 input); the geometry is the last
@@ -203,12 +233,13 @@ impl ZoneLineage {
 }
 
 /// Producer facts at `decision_at` (the `PitFacts` of the v3.1 design §B-8 `collect_members`).
+/// The zone lineages are shared with the [`MapReplay`] that produced them (read-only here).
 #[derive(Debug, Clone)]
 pub struct PitFacts {
     symbol: Symbol,
     decision_at: Ts,
-    zones: Vec<ZoneLineage>,
-    zone_index: BTreeMap<LevelId, usize>,
+    zones: Arc<Vec<ZoneLineage>>,
+    zone_index: Arc<BTreeMap<LevelId, usize>>,
     members: Vec<MapMember>,
     unscaled: u32,
 }
@@ -245,23 +276,13 @@ impl PitFacts {
     }
 }
 
-/// Runs the OBS-03 producers #1~#4 over `input` (see the module table).
+/// Runs the OBS-03 producers #1~#4 over `input` (see the module table): the [`MapReplay`] of
+/// `input` advanced once to `input.decision_at`.
 pub fn build_pit_facts(
     input: &ProducerInput<'_>,
     policy: &MapPolicy,
 ) -> Result<PitFacts, ProducerError> {
-    validate_policy(policy)?;
-    if input.tick.0 <= 0 {
-        return Err(ProducerError::Tick { tick: input.tick });
-    }
-    let series = SeriesSet::load(input, policy.atr_period)?;
-    let timeline = build_timeline(&series, input.tick, policy)?;
-    let unscaled = timeline.unscaled();
-    let mut book = ZoneBook::new(input.symbol, &series, policy);
-    for (at, batch) in timeline.into_batches() {
-        book.apply_batch(at, batch)?;
-    }
-    Ok(book.into_pit_facts(input.decision_at, unscaled))
+    MapReplay::load(input, policy)?.apply_through(input.decision_at)
 }
 
 fn validate_policy(policy: &MapPolicy) -> Result<(), ProducerError> {
