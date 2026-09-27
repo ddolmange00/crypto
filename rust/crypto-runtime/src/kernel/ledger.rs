@@ -1,0 +1,259 @@
+//! Step ⑪: the ledger task and the DecisionHash chain (ARCHITECTURE §5-7 · §6-2 · §4-2; STRATEGY
+//! T117; PLAN I32 C80-05 · C80-06).
+//!
+//! Queue order: a step's transitions are appended to the queue, and the queue is kept in lane
+//! order P0 → P3 (`crypto_store::ledger::lane_of`), stable within a lane — "P0는 대기열 맨 앞". A
+//! flush commits the P0 rows first as their own batch (P0 synchronous), then the other rows in
+//! batches of at most `max_rows_per_commit`. The chain is pushed as rows commit, so the chain
+//! order is the ledger order (§5-7 "입력 = … 원장 순서"). Without a sink (a replay that keeps the
+//! chain only) every row commits at once.
+//!
+//! Lag (T117): a sink that cannot take a batch now answers [`LedgerSinkError::Lagging`]; the rows
+//! stay queued and the next step flushes them after its own P0 rows. While a P0 row is queued the
+//! task reports `protection_degraded` (§6-2 "write-ahead 지연 시 ProtectionState=degraded 표시":
+//! a read-model flag — the existing stop keeps protecting; the flag is not a decision input, so a
+//! lagging disk never changes a decision). A failed sink stops the run (`KernelError::Ledger`).
+//!
+//! Decision (canon: the chain input is the ledger order, §5-7; "P0는 대기열 맨 앞", §6-2): a lag
+//! reorders lanes across steps (a later P0 row commits before an earlier P2 row), so the chain of
+//! a lagged live run is its ledger's order, not the unlagged tape replay's. Recovery therefore
+//! reproduces the ledger's committed order (`crate::recovery`: the re-executed steps commit
+//! through a sink that takes a batch only when it is the ledger's next rows), and the rows the
+//! ledger never received stay queued in the recovered kernel.
+//!
+//! Queue bound (S2): the queue holds at most [`LedgerQueuePolicy::max_queued_rows`]. From
+//! `warn_permille` of it the report flags `queue_degraded` (a read-model alert, like
+//! `protection_degraded`); at the bound the kernel refuses the next step before any work
+//! (`KernelError::Ledger`), so the run stops at a consistent step instead of growing without limit
+//! (the supervisor's protection-only boot takes over, ARCHITECTURE §7).
+use std::collections::VecDeque;
+
+use crypto_store::ledger::{
+    LedgerError, LedgerLane, LedgerPolicy, LedgerWriter, TransitionRecord, Watermark, lane_of,
+};
+
+use super::KernelError;
+use crate::chain::{DurableTransition, HashChain};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LedgerSinkError {
+    /// The sink cannot take the batch now (bounded commit in progress, W4 shedding, busy).
+    #[error("ledger lagging: {0}")]
+    Lagging(String),
+    #[error("ledger failed: {0}")]
+    Failed(String),
+}
+
+/// Where the ledger task commits (the ledger writer, or a test double).
+pub trait LedgerSink {
+    fn append(&mut self, batch: &[TransitionRecord]) -> Result<(), LedgerSinkError>;
+
+    /// The pointer row of a checkpoint written and fsynced outside the ledger (§4-2); a sink
+    /// without checkpoints refuses.
+    fn append_checkpoint(
+        &mut self,
+        _file: crypto_store::ledger::CheckpointFile,
+        _at: crypto_domain::num::Ts,
+    ) -> Result<(), LedgerSinkError> {
+        Err(LedgerSinkError::Failed(
+            "this sink records no checkpoint".to_string(),
+        ))
+    }
+}
+
+/// The production sink: `LedgerWriter::append` at the census watermark. A busy database and a
+/// shed lane are lag; every other error fails the run.
+pub struct WriterSink {
+    pub writer: LedgerWriter,
+    pub watermark: Watermark,
+}
+
+impl LedgerSink for WriterSink {
+    fn append(&mut self, batch: &[TransitionRecord]) -> Result<(), LedgerSinkError> {
+        match self.writer.append(batch, self.watermark) {
+            Ok(_) => Ok(()),
+            Err(error @ LedgerError::LaneShed { .. }) => {
+                Err(LedgerSinkError::Lagging(error.to_string()))
+            }
+            Err(error) => Err(LedgerSinkError::Failed(error.to_string())),
+        }
+    }
+
+    fn append_checkpoint(
+        &mut self,
+        file: crypto_store::ledger::CheckpointFile,
+        at: crypto_domain::num::Ts,
+    ) -> Result<(), LedgerSinkError> {
+        self.writer
+            .append_checkpoint(file, at, self.watermark)
+            .map(|_| ())
+            .map_err(|error| LedgerSinkError::Failed(error.to_string()))
+    }
+}
+
+/// Bound of the ledger queue (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerQueuePolicy {
+    pub max_queued_rows: usize,
+    /// `queue_degraded` from this share of the bound, per mille.
+    pub warn_permille: u32,
+}
+
+impl LedgerQueuePolicy {
+    /// # unverified initial — 50,000 rows ≈ 16 weeks of rows of the five symbols at the measured
+    /// 3,174 rows / week (c80_12 five-symbol week) and ≈ 50 MiB at ~1 KiB per queued row; warn at
+    /// 80 %.
+    pub const INITIAL: LedgerQueuePolicy = LedgerQueuePolicy {
+        max_queued_rows: 50_000,
+        warn_permille: 800,
+    };
+}
+
+/// State of the queue after a step.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LedgerStepReport {
+    pub committed: usize,
+    pub queued: usize,
+    pub queued_p0: usize,
+    pub protection_degraded: bool,
+    /// The queue is at or above the warn share of its bound.
+    pub queue_degraded: bool,
+}
+
+/// The ledger task (module docs).
+pub struct LedgerTask<'a> {
+    chain: HashChain,
+    sink: Option<Box<dyn LedgerSink + 'a>>,
+    queue: VecDeque<(LedgerLane, DurableTransition)>,
+    max_rows: usize,
+    bound: LedgerQueuePolicy,
+    report: LedgerStepReport,
+}
+
+impl<'a> LedgerTask<'a> {
+    pub fn new(
+        chain: HashChain,
+        sink: Option<Box<dyn LedgerSink + 'a>>,
+        bound: LedgerQueuePolicy,
+    ) -> LedgerTask<'a> {
+        LedgerTask {
+            chain,
+            sink,
+            queue: VecDeque::new(),
+            max_rows: LedgerPolicy::default().max_rows_per_commit,
+            bound,
+            report: LedgerStepReport::default(),
+        }
+    }
+
+    /// Installs another sink; the queue is kept (recovery hands its unreceived rows on).
+    pub fn replace_sink(&mut self, sink: Option<Box<dyn LedgerSink + 'a>>) {
+        self.sink = sink;
+    }
+
+    /// Refuses a new step while the queue is at its bound (module docs).
+    pub fn validate_capacity(&self) -> Result<(), KernelError> {
+        if self.queue.len() >= self.bound.max_queued_rows {
+            return Err(KernelError::Ledger(format!(
+                "ledger queue at its bound ({} rows)",
+                self.queue.len()
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn chain(&self) -> &HashChain {
+        &self.chain
+    }
+
+    /// Appends a checkpoint pointer once the queue is empty (a checkpoint names the chain value
+    /// of every committed row, §5-7).
+    pub fn record_checkpoint(
+        &mut self,
+        file: crypto_store::ledger::CheckpointFile,
+        at: crypto_domain::num::Ts,
+    ) -> Result<(), KernelError> {
+        if !self.queue.is_empty() {
+            return Err(KernelError::Ledger(
+                "checkpoint with rows still queued".to_string(),
+            ));
+        }
+        match self.sink.as_mut() {
+            Some(sink) => sink
+                .append_checkpoint(file, at)
+                .map_err(|error| KernelError::Ledger(error.to_string())),
+            None => Err(KernelError::Ledger("no ledger sink".to_string())),
+        }
+    }
+
+    /// A given chain head with an empty queue (`Kernel::restore_state`).
+    pub fn restore_chain(&mut self, chain: HashChain) {
+        self.chain = chain;
+        self.queue.clear();
+    }
+
+    pub fn report(&self) -> LedgerStepReport {
+        self.report
+    }
+
+    /// Queues the step's transitions (lane order) and flushes (module docs); returns the rows
+    /// committed and chained in this call, in ledger order.
+    pub fn submit(
+        &mut self,
+        step: Vec<DurableTransition>,
+    ) -> Result<Vec<DurableTransition>, KernelError> {
+        let mut rows: Vec<(LedgerLane, DurableTransition)> = self.queue.drain(..).collect();
+        rows.extend(step.into_iter().map(|t| (lane_of(t.kind), t)));
+        rows.sort_by_key(|(lane, _)| *lane);
+        self.queue = rows.into();
+        let mut committed = Vec::new();
+        while !self.queue.is_empty() {
+            let p0 = self
+                .queue
+                .front()
+                .is_some_and(|(lane, _)| *lane == LedgerLane::P0);
+            let take = self
+                .queue
+                .iter()
+                .take(self.max_rows)
+                .take_while(|(lane, _)| !p0 || *lane == LedgerLane::P0)
+                .count();
+            let batch: Vec<DurableTransition> = self
+                .queue
+                .iter()
+                .take(take)
+                .map(|(_, t)| t.clone())
+                .collect();
+            if let Some(sink) = self.sink.as_mut() {
+                let records: Vec<TransitionRecord> =
+                    batch.iter().map(DurableTransition::to_record).collect();
+                match sink.append(&records) {
+                    Ok(()) => {}
+                    Err(LedgerSinkError::Lagging(_)) => break,
+                    Err(LedgerSinkError::Failed(detail)) => {
+                        return Err(KernelError::Ledger(detail));
+                    }
+                }
+            }
+            for transition in &batch {
+                self.chain.push(transition)?;
+            }
+            self.queue.drain(..take);
+            committed.extend(batch);
+        }
+        let queued_p0 = self
+            .queue
+            .iter()
+            .filter(|(lane, _)| *lane == LedgerLane::P0)
+            .count();
+        let warn = self.bound.max_queued_rows as u128 * u128::from(self.bound.warn_permille);
+        self.report = LedgerStepReport {
+            committed: committed.len(),
+            queued: self.queue.len(),
+            queued_p0,
+            protection_degraded: queued_p0 > 0,
+            queue_degraded: self.queue.len() as u128 * 1000 >= warn,
+        };
+        Ok(committed)
+    }
+}

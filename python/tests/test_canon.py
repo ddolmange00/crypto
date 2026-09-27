@@ -8,8 +8,10 @@ from crypto_contracts.canon import (
     encode_canonical,
     f64_bits_value,
     i128_value,
+    parse_u64_id,
     tagged_hash,
     TaggedHasher,
+    u64_id_value,
 )
 
 TEST_TAG = "crypto.v3.test.v1"
@@ -58,3 +60,19 @@ def test_archive_row_extensions_match_rust():
     assert encode_canonical(i128_value(-(2**127))) == b'{"i128":"-170141183460469231731687303715884105728"}'
     with pytest.raises(CanonicalError):
         i128_value(2**127)
+
+
+def test_u64_ids_are_sixteen_lowercase_hex_digits():
+    """Every ``u64_id!`` value on the wire (lead decision 2026-09-27): fixed width, full u64 range."""
+    assert u64_id_value(42) == "000000000000002a"
+    big = 0xFEDCBA9876543210
+    assert big > 2**63 - 1
+    assert u64_id_value(big) == "fedcba9876543210"
+    assert parse_u64_id("fedcba9876543210") == big
+    assert encode_canonical({"card_id": u64_id_value(big)}) == b'{"card_id":"fedcba9876543210"}'
+    for bad in ("2a", "000000000000002A", "0x0000000000002a", "000000000000002g"):
+        with pytest.raises(CanonicalError):
+            parse_u64_id(bad)
+    for bad in (-1, 2**64, True):
+        with pytest.raises(CanonicalError):
+            u64_id_value(bad)

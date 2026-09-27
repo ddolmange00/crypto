@@ -74,7 +74,7 @@ pub fn execute_lake_ingest_command(
 
 /// The cap new ingests are bounded by (ARCHITECTURE.md §3-0 DP-5, row f `on_cap`): the zone that
 /// row f's `cap.zone` names, or row f's own `cap.bytes` when that is smaller.
-fn find_lake_zone_cap(
+pub(crate) fn find_lake_zone_cap(
     policy: &StoragePolicy,
     lake_row: &StoreSpec,
 ) -> Result<ZoneCap, StorageCommandError> {

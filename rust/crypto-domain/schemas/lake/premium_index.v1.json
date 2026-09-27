@@ -1,0 +1,111 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:premium_index:v1",
+  "schema": "crypto.v3.lake.premium_index.v1",
+  "title": "premium_index v1 - 1m premiumIndex samples of the H1 lake (registry R6: mark · index · basis; the R4 funding source value)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R6 (premiumIndex mark · index · basis 1m sample, the R3 and R4 source) · §5-1 · §5-3 · §10-5. One row = the last sample of the minute by source event time from REST /fapi/v1/premiumIndex (MARK_SAMPLED) or WS markPrice@1s (MARK_WS). last_funding_rate_e8 is the premiumIndex `lastFundingRate` (R4 source value); the settlement fundingRate history of R4 is not in this table. Writer = crypto-store only (live capture staging job → `crypto-runtime lake ingest`).",
+  "table": {
+    "stream": "premium_1m",
+    "registry_stream": "R6",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "binance_um": "GAP"
+    },
+    "venues": [
+      "binance_um"
+    ],
+    "sort_key": [
+      "open_time",
+      "revision"
+    ],
+    "unique_key": [
+      "open_time",
+      "revision"
+    ],
+    "partition": "<venue>/<symbol>/premium_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Minute open = label (START). Epoch µs UTC."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Live capture: received_at of the frame (or the evaluation instant after the close grace) that closed the minute. Invariant available_at >= open_time + interval_us."
+    },
+    {
+      "name": "sample_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Source event time (ms → µs) of the sample kept for the minute."
+    },
+    {
+      "name": "mark_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Mark price Px × 1e8."
+    },
+    {
+      "name": "index_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Index price Px × 1e8."
+    },
+    {
+      "name": "basis_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "mark_e8 - index_e8."
+    },
+    {
+      "name": "last_funding_rate_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Rate × 1e8 of `lastFundingRate` (WS `r`)."
+    },
+    {
+      "name": "next_funding_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "`nextFundingTime` (WS `T`), ms → µs."
+    },
+    {
+      "name": "sample_source",
+      "arrow": "utf8",
+      "nullable": false,
+      "description": "crypto_domain::shadow::MarkSource serde name of the sample: MARK_SAMPLED (REST premiumIndex) or MARK_WS (WS markPrice@1s)."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole UTC minute (open_time % interval_us == 0)",
+    "available_at >= open_time + interval_us",
+    "open_time <= sample_time < open_time + interval_us and sample_time <= available_at",
+    "mark_e8 > 0 and index_e8 > 0; basis_e8 = mark_e8 - index_e8",
+    "sample_source is MARK_SAMPLED or MARK_WS",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "live capture staging jobs (available_at_rule RECEIVED_AT) carry revision 0 only and available_at = the receipt instant of the frame that closed the minute (ARCHITECTURE.md §5-3 live available_at = received_at); for one (venue, symbol, open_time) available_at strictly increases with revision (T115)",
+    "a missing minute is not a row: its meaning is empty_interval_semantics of the venue (GAP = data missing); rows are never synthesized to fill it",
+    "a row that breaks a rule refuses the whole staging job (no silent drop, no repair)"
+  ]
+}

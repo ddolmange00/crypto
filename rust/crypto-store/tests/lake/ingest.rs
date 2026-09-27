@@ -44,7 +44,15 @@ fn assert_keys(value: &Value, schema: &Value, label: &str) -> TestResult {
         .map(String::as_str)
         .collect();
     assert_eq!(keys, required, "{label}: keys vs required");
-    assert_eq!(keys, properties, "{label}: keys vs properties");
+    // The only optional property: `available_at_rule` of a staging job, absent = PUBLISH_LAG
+    // (written only by live capture jobs, crypto_store::lake::live_staging).
+    let optional: BTreeSet<&str> = properties.difference(&required).copied().collect();
+    let allowed: BTreeSet<&str> = if label == "job" {
+        ["available_at_rule"].into_iter().collect()
+    } else {
+        BTreeSet::new()
+    };
+    assert_eq!(optional, allowed, "{label}: optional properties");
     Ok(())
 }
 

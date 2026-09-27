@@ -4,4 +4,10 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
-// intentionally empty until the corresponding PLAN.md task lands
+pub mod arms;
+pub mod costs;
+pub mod counterfactual;
+pub mod effect_gate;
+pub mod fills;
+pub mod limit_policy;
+pub mod protection;

@@ -31,6 +31,15 @@ pub enum RowRule {
     TradeCountNonNegative,
     DecimalPrecision,
     MarkSourceName,
+    TradeVolumeNonNegative,
+    CvdIsDelta,
+    AggTradeIdSpan,
+    SampleInsideMinute,
+    OpenInterestNonNegative,
+    PremiumPricePositive,
+    BasisIsDelta,
+    SampleSourceName,
+    AvailableBeforeStaging,
 }
 
 impl RowRule {
@@ -64,6 +73,23 @@ impl RowRule {
             Self::TradeCountNonNegative => "trade_count >= 0 when present",
             Self::DecimalPrecision => "decimal128_38_8 value fits precision 38",
             Self::MarkSourceName => "mark_source is one of the four MarkSource names",
+            Self::TradeVolumeNonNegative => {
+                "taker_buy_volume_e8 >= 0 and taker_sell_volume_e8 >= 0"
+            }
+            Self::CvdIsDelta => "cvd_e8 = taker_buy_volume_e8 - taker_sell_volume_e8",
+            Self::AggTradeIdSpan => {
+                "agg_trade_count >= 1, 0 <= first_agg_trade_id <= last_agg_trade_id and last - first + 1 = agg_trade_count"
+            }
+            Self::SampleInsideMinute => {
+                "open_time <= sample_time < open_time + interval_us and sample_time <= available_at"
+            }
+            Self::OpenInterestNonNegative => "open_interest_e8 >= 0",
+            Self::PremiumPricePositive => "mark_e8 > 0 and index_e8 > 0",
+            Self::BasisIsDelta => "basis_e8 = mark_e8 - index_e8",
+            Self::SampleSourceName => "sample_source is MARK_SAMPLED or MARK_WS",
+            Self::AvailableBeforeStaging => {
+                "live capture (RECEIVED_AT): available_at <= created_at_us of the staging job"
+            }
         }
     }
 }
@@ -190,6 +216,20 @@ pub enum LakeError {
         lake_bytes: u64,
         planned_bytes: u64,
     },
+    #[error(
+        "storage zone {zone} caps lake staging at {cap_bytes} bytes: staged bytes {staging_bytes} + planned write {planned_bytes} exceed it; new staging job refused (row g on_cap)"
+    )]
+    StagingZoneFull {
+        zone: String,
+        cap_bytes: u64,
+        staging_bytes: u64,
+        planned_bytes: u64,
+    },
+    /// ARCHITECTURE.md §3-7 W4/W5: only ledger P0/P1, protection and Tape write; rollups stop.
+    #[error("watermark {watermark:?}: lake staging writes are stopped (ARCHITECTURE.md §3-7 W4)")]
+    WatermarkStop { watermark: crate::ledger::Watermark },
+    #[error("live staging request refused: {reason}")]
+    LiveStagingInvalid { reason: String },
     #[error("series {series}: {reason}")]
     SeriesContract { series: String, reason: String },
     #[error("lake manifest {path}: {reason}")]

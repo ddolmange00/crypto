@@ -3,18 +3,30 @@
 //! `StepInput` of the grid close and the step's output lines.
 use std::collections::BTreeMap;
 
-use crypto_domain::ids::{LevelTrackId, Revision};
+use crypto_domain::campaign::CampaignView;
+use crypto_domain::ids::{LevelTrackId, RecipeVersion, Revision};
 use crypto_domain::level::{LevelEvent, LsmState};
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::CardKind;
+use crypto_map::alignment::BtcZoneState;
 use crypto_map::views::ViewSet;
-use crypto_scenario::book::{StepInput, StepOutput, StfStep, SymbolStep};
+use crypto_scenario::book::{FillFact, StepInput, StepOutput, StfStep, SymbolStep};
 
 use super::super::inputs::{build_capabilities, build_costs, build_leg, build_origins};
 use super::super::lines::{build_funnel_line, build_revision_line};
 use super::{ReplaySink, ScenarioDriver};
 use crate::dump::DumpError;
 use crate::dump::lsm::{TrendRequest, compute_trend, read_trend_bars};
+
+/// What a book step reads beside the lanes: previous-step campaigns and stage fills (empty in the
+/// scenario replay), the BTC context prefix source and the recipe catalog per card kind.
+#[derive(Debug, Clone, Copy)]
+pub struct BookContext<'c> {
+    pub campaigns: &'c [CampaignView],
+    pub fills: &'c [FillFact],
+    pub btc: &'c [BtcZoneState],
+    pub recipes: &'c BTreeMap<CardKind, Vec<RecipeVersion>>,
+}
 
 /// One closed lane's book input parts.
 pub(super) struct StepParts {
@@ -52,12 +64,21 @@ impl ScenarioDriver<'_> {
             close: at,
             trend_bars: Some(settings.trend_bars),
         };
+        let injected_trend = lane.lane.injection.as_ref().and_then(|i| i.trend);
         let (trend, origins, leg) =
             match compute_trend(&request, Some((views, price)), &lane.lane.lsm) {
                 Ok(report) => {
                     let bars = read_trend_bars(&request, lane.stf);
                     let origins = build_origins(views, &events, &report.card, bars);
-                    (report.context, origins, build_leg(&report.card))
+                    let context = match (injected_trend, report.context) {
+                        (Some(trend), computed) => Some(crypto_domain::trend::TrendContext {
+                            tf: lane.stf,
+                            location: computed.map_or(trend.location, |c| c.location),
+                            ..trend
+                        }),
+                        (None, computed) => computed,
+                    };
+                    (context, origins, build_leg(&report.card))
                 }
                 Err(error) => {
                     let stf = lane.stf;
@@ -106,8 +127,9 @@ impl ScenarioDriver<'_> {
         &mut self,
         at: Ts,
         parts: Vec<StepParts>,
+        ctx: &BookContext<'_>,
         sink: &mut dyn ReplaySink,
-    ) -> Result<(), DumpError> {
+    ) -> Result<Option<StepOutput>, DumpError> {
         let settings = self.settings;
         let mut stfs = Vec::new();
         for part in &parts {
@@ -124,30 +146,31 @@ impl ScenarioDriver<'_> {
             stfs: &stfs,
         };
         let symbols = [symbol_step];
-        let btc_end = self
-            .btc_in
-            .partition_point(|state| state.available_at <= at);
-        let recipes: BTreeMap<CardKind, Vec<crypto_domain::ids::RecipeVersion>> = BTreeMap::new();
+        let btc_end = ctx.btc.partition_point(|state| state.available_at <= at);
         let input = StepInput {
             decision_at: at,
             map_revision: Revision(self.map_revision),
             config_hash: settings.config_hash,
             symbols: &symbols,
-            campaigns: &[],
-            fills: &[],
-            btc: &self.btc_in[..btc_end],
+            campaigns: ctx.campaigns,
+            fills: ctx.fills,
+            btc: &ctx.btc[..btc_end],
             macro_windows: &[],
-            recipes: &recipes,
+            recipes: ctx.recipes,
         };
         self.counts.steps += 1;
         match self
             .scenario
             .apply_step(&input, settings.scenario, settings.lsm)
         {
-            Ok(output) => self.write_output(&output, sink),
+            Ok(output) => {
+                self.write_output(&output, sink)?;
+                Ok(Some(output))
+            }
             Err(error) => {
                 self.counts.book_errors += 1;
-                self.write_error(sink, (None, at, "BOOK"), error.to_string())
+                self.write_error(sink, (None, at, "BOOK"), error.to_string())?;
+                Ok(None)
             }
         }
     }

@@ -19,16 +19,25 @@ use super::arrow_types::validate_lake_arrow_schema;
 use super::error::{LakeError, RowRule};
 use super::rows::LakeRow;
 use super::schema::LakeSchema;
-use super::staging::{StagingJob, StagingWindow};
+use super::staging::{AvailableAtRule, StagingJob, StagingWindow};
 use crate::retention::durable::HashingReader;
 
 /// Read adapter recording whether the IPC stream reader ran into the end of the file: arrow-ipc
 /// stops right after an end-of-stream marker without another read, but also takes end of file
 /// where it expects the next message length as a clean end (a truncated stream). Only the second
 /// case reaches the end of this adapter's input.
-struct EndOfStreamProbe<R> {
-    inner: R,
-    reached_end_of_file: bool,
+pub(crate) struct EndOfStreamProbe<R> {
+    pub(crate) inner: R,
+    pub(crate) reached_end_of_file: bool,
+}
+
+impl<R> EndOfStreamProbe<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        Self {
+            inner,
+            reached_end_of_file: false,
+        }
+    }
 }
 
 impl<R: Read> Read for EndOfStreamProbe<R> {
@@ -122,6 +131,8 @@ pub struct StagedRowCheck {
     interval_us: i64,
     window: StagingWindow,
     publish_lag: Dur,
+    rule: AvailableAtRule,
+    created_at_us: i64,
     unit: EpochUnit,
     previous_key: Option<(i64, i32)>,
 }
@@ -132,6 +143,8 @@ impl StagedRowCheck {
             interval_us: schema.interval_us,
             window: job.window,
             publish_lag: Dur(job.publish_lag_us),
+            rule: job.available_at_rule,
+            created_at_us: job.created_at_us,
             unit: job.source_time_unit,
             previous_key: None,
         }
@@ -187,6 +200,14 @@ impl StagedRowCheck {
         }
         if check_bar_available_at(Ts(open), Tf::M1, Ts(available)).is_err() {
             return Err((RowRule::AvailableAfterClose, at("available_at")));
+        }
+        if self.rule == AvailableAtRule::ReceivedAt {
+            // Live capture: close <= available_at <= created_at_us (staging module docs). The
+            // receipt instant itself is the producer's fact and cannot be re-derived here.
+            if available > self.created_at_us {
+                return Err((RowRule::AvailableBeforeStaging, at("available_at")));
+            }
+            return Ok(());
         }
         let expected = historical_available_at(Ts(open), Tf::M1, self.publish_lag)
             .map_err(|_| (RowRule::PublishLag, at("available_at")))?;

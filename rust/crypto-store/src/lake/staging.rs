@@ -7,6 +7,25 @@
 //! end-of-stream marker required exactly at the end of the file, schema = the lake schema), and
 //! `super::staged_rows::StagedRowCheck` applies the row rules shared by every stream (the value rules are
 //! `LakeRow::validate_values`).
+//!
+//! **Live capture jobs** (`available_at_rule = RECEIVED_AT`, written by
+//! [`super::live_staging::write_live_staging_job`]): rows carry `available_at = received_at`
+//! (ARCHITECTURE.md §5-3 live) instead of the publish-lag formula, `publish_lag_us` is 0 with the
+//! fixed evidence [`LIVE_CAPTURE_EVIDENCE`], and the only source is the capture itself:
+//! `uri = capture:<venue>/<stream>`, `sha256` = the job's `staged_digest` (raw live frames are not
+//! persisted, §3-4 N7 · R9 raw = event slices only). A job without the field is a historical job
+//! (`PUBLISH_LAG`), exactly as before.
+//!
+//! **Live `available_at` rule (exact):** the producer sets `available_at` = the receipt instant of
+//! the input that completed the row (the frame that closed the minute, or the official row), or
+//! the evaluation instant that released it at close + grace — never earlier than the input that
+//! completed it; if the local receipt clock reads before the close, the close is used (later =
+//! conservative). The ingest enforces `open_time + interval_us <= available_at <= created_at_us`
+//! for every row (a row cannot claim availability after the job was written) and, for the sample
+//! streams, `sample_time <= available_at`. The receipt instant itself is not re-derivable from the
+//! job (raw frames are not stored), so the lower bound beyond the close rests on the producer
+//! (`crypto_runtime::live::rollup` · `live::recorder::samples`); a per-row copy of it would be the
+//! same producer's value, so none is carried.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +41,28 @@ use super::paths::{INFLIGHT_DIR, JOB_FILE};
 use super::schema::{EmptyIntervalSemantics, LakeSchema, LakeStream, load_lake_schema, venue_name};
 
 pub const STAGING_JOB_SCHEMA: &str = "crypto.v3.lake.staging_job.v1";
+/// `publish_lag_evidence` of every live capture job.
+pub const LIVE_CAPTURE_EVIDENCE: &str =
+    "live capture: available_at = received_at (ARCHITECTURE.md §5-3), no publish lag";
+/// `sources[].uri` prefix of a live capture job's single source (`capture:<venue>/<stream>`).
+pub const CAPTURE_URI_PREFIX: &str = "capture:";
+
+/// How `available_at` of a job's rows is defined (staging_job.v1.json `available_at_rule`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AvailableAtRule {
+    /// Historical archive: `open_time + interval_us + publish_lag_us` for every row.
+    #[default]
+    PublishLag,
+    /// Live capture: the receipt instant; only `available_at >= open_time + interval_us` holds.
+    ReceivedAt,
+}
+
+impl AvailableAtRule {
+    pub fn is_publish_lag(&self) -> bool {
+        *self == AvailableAtRule::PublishLag
+    }
+}
 /// `sources[].uri` of a remote object: a public archive object of data.binance.vision only
 /// (staging_job.v1.json `sources.uri`); never an account, order or signed endpoint.
 pub const PUBLIC_ARCHIVE_URL_PREFIX: &str = "https://data.binance.vision/";
@@ -49,6 +90,9 @@ pub struct StagingJob {
     pub empty_interval_semantics: EmptyIntervalSemantics,
     pub publish_lag_us: i64,
     pub publish_lag_evidence: String,
+    /// Absent = [`AvailableAtRule::PublishLag`] (every Python job).
+    #[serde(default, skip_serializing_if = "AvailableAtRule::is_publish_lag")]
+    pub available_at_rule: AvailableAtRule,
     pub window: StagingWindow,
     pub sources: Vec<StagingSource>,
     pub files: Vec<StagingFile>,
@@ -152,7 +196,10 @@ pub fn load_staging_job(job_dir: &Path) -> Result<StagedJob, LakeError> {
         reason,
     };
     validate_job_identity(job_dir, &job, &schema, stream).map_err(invalid)?;
-    validate_job_sources(&job).map_err(invalid)?;
+    match job.available_at_rule {
+        AvailableAtRule::PublishLag => validate_job_sources(&job).map_err(invalid)?,
+        AvailableAtRule::ReceivedAt => validate_capture_job(&job, stream).map_err(invalid)?,
+    }
     validate_job_files(&job).map_err(invalid)?;
     validate_job_directory(job_dir, &job).map_err(invalid)?;
     Ok(StagedJob {
@@ -235,6 +282,42 @@ fn validate_job_scalars(job: &StagingJob) -> FieldResult {
         ));
     }
     Ok(())
+}
+
+/// Live capture job: publish lag 0 with [`LIVE_CAPTURE_EVIDENCE`], exactly one source
+/// `capture:<venue>/<stream>` whose sha256 is the job's `staged_digest`.
+fn validate_capture_job(job: &StagingJob, stream: LakeStream) -> FieldResult {
+    if job.publish_lag_us != 0 || job.publish_lag_evidence != LIVE_CAPTURE_EVIDENCE {
+        return Err((
+            "publish_lag_us",
+            format!(
+                "a RECEIVED_AT job has publish_lag_us 0 and evidence {LIVE_CAPTURE_EVIDENCE:?}"
+            ),
+        ));
+    }
+    let uri = format!(
+        "{CAPTURE_URI_PREFIX}{}/{}",
+        venue_name(job.venue),
+        stream.name()
+    );
+    let digest = compute_staged_digest(&job.files);
+    match job.sources.as_slice() {
+        [source]
+            if source.uri == uri
+                && source.sha256 == digest
+                && source.bytes >= 0
+                && source.retrieved_at_us >= 0
+                && has_text(&source.source_revision) =>
+        {
+            Ok(())
+        }
+        _ => Err((
+            "sources",
+            format!(
+                "a RECEIVED_AT job has exactly one source {uri:?} with sha256 = staged_digest {digest}, bytes >= 0, retrieved_at_us >= 0 and a source_revision"
+            ),
+        )),
+    }
 }
 
 fn validate_job_sources(job: &StagingJob) -> FieldResult {

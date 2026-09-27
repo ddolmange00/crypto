@@ -74,7 +74,7 @@ mod evidence;
 use evidence::{
     AblationCommand, BarsCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
     execute_ablation_check_args, execute_bars_dump_args, execute_lsm_dump_args,
-    execute_map_dump_args, execute_perf_step_args, execute_replay_args,
+    execute_map_dump_args, execute_perf_replay_args, execute_perf_step_args, execute_replay_args,
 };
 
 #[derive(Debug, Parser)]
@@ -117,6 +117,50 @@ enum Command {
     /// Ablation arms over a pre-registered real window (PLAN I30 C70-10).
     #[command(subcommand)]
     Ablation(AblationCommand),
+    /// Capture-only public market-data recorder (feature `live`, ARCHITECTURE.md §3-3, PLAN I34-a
+    /// C80-11). `--dry-run` prints the plan and opens no connection; `--run` starts the recorder
+    /// (public GET/WS only), which needs 대표님 approval (OWN-L).
+    #[cfg(feature = "live")]
+    Record(RecordArgs),
+}
+
+#[cfg(feature = "live")]
+#[derive(Debug, Args)]
+#[command(group(clap::ArgGroup::new("record_mode").required(true).args(["dry_run", "run"])))]
+struct RecordArgs {
+    /// Print endpoints, streams, request weight, rollups, storage budget and retention; connect
+    /// to nothing, write nothing.
+    #[arg(long)]
+    dry_run: bool,
+    /// Start the recorder (OWN-L approval): Tape (row h) and rollup staging (row g) under the
+    /// storage policy's zone caps and watermark guard, until --for elapses, `<report>.stop`
+    /// appears, Ctrl-C, or the census reaches W4; then the JSON report is written.
+    #[arg(long, requires_all = ["run_for", "report"])]
+    run: bool,
+    /// Run length, `<positive integer><s|m|h|d>` (e.g. 10m, 24h).
+    #[arg(long = "for", conflicts_with = "dry_run", value_parser = parse_run_duration)]
+    run_for: Option<crypto_domain::num::Dur>,
+    /// Report JSON path; the stop file is this path + `.stop`.
+    #[arg(long, conflicts_with = "dry_run")]
+    report: Option<PathBuf>,
+    /// Storage policy (rows f · g · h, zones, `[preflight]`, `[census]`, `[[watermark]]`).
+    #[arg(long, default_value = "config/v3/storage_policy.toml")]
+    policy: PathBuf,
+    /// ARCHITECTURE.md (the watermark census is the `maintain --once` census).
+    #[arg(long, default_value = "ARCHITECTURE.md")]
+    arch: PathBuf,
+    /// Repository root the policy locations are relative to.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+}
+
+/// `--for` value: the storage policy duration grammar (`crypto_store::retention::DurationMs`).
+#[cfg(feature = "live")]
+fn parse_run_duration(text: &str) -> Result<crypto_domain::num::Dur, String> {
+    let ms = crypto_store::retention::DurationMs::parse(text)?;
+    crypto_domain::num::Dur(ms.0)
+        .checked_mul(crypto_domain::num::Dur::MILLISECOND.0)
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Debug, Subcommand)]
@@ -333,10 +377,69 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Map(MapCommand::Dump(args)) => execute_map_dump_args(args),
         Command::Lsm(LsmCommand::Dump(args)) => execute_lsm_dump_args(args),
         Command::Perf(PerfCommand::Step(args)) => execute_perf_step_args(args),
+        Command::Perf(PerfCommand::Replay(args)) => execute_perf_replay_args(args),
         Command::Recipe(command) => execute_recipe(command),
         Command::Replay(args) => execute_replay_args(args),
         Command::Ablation(AblationCommand::Check(args)) => execute_ablation_check_args(args),
+        #[cfg(feature = "live")]
+        Command::Record(args) if args.run => execute_record_run_args(&args),
+        #[cfg(feature = "live")]
+        Command::Record(args) => execute_record_dry_run(&args),
     }
+}
+
+/// `record --dry-run`: the recorder plan text (`crypto_runtime::live::recorder`); exit 0, or 2 when
+/// the storage policy cannot be read. Opens no connection.
+#[cfg(feature = "live")]
+fn execute_record_dry_run(args: &RecordArgs) -> anyhow::Result<ExitCode> {
+    use crypto_runtime::live::policy::LivePolicy;
+    use crypto_runtime::live::recorder::{RecorderPolicy, build_recorder_plan_report};
+    anyhow::ensure!(args.dry_run, "record needs --dry-run or --run");
+    let storage = crypto_store::retention::load_storage_policy(&args.policy)?;
+    let report =
+        build_recorder_plan_report(&LivePolicy::initial(), &RecorderPolicy::initial(), &storage)?;
+    print!("{report}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `record --run`: runs the recorder (`crypto_runtime::live::recorder::start`), writes the report
+/// JSON and prints its summary. Exit 0 = stopped by --for, the stop file or Ctrl-C with no
+/// recorder or close error; 1 = report written but the run stopped on a watermark, ended on its
+/// own or failed; 2 = refused before start (policy, stop file present, W4 at start, Tape writer
+/// lock held).
+#[cfg(feature = "live")]
+fn execute_record_run_args(args: &RecordArgs) -> anyhow::Result<ExitCode> {
+    use crypto_runtime::live::recorder::report::{
+        build_record_report_json, build_record_summary_text,
+    };
+    use crypto_runtime::live::recorder::start::{
+        RecordRunCommand, StopReason, execute_record_command,
+    };
+    let (Some(duration), Some(report_path)) = (args.run_for, args.report.clone()) else {
+        anyhow::bail!("record --run needs --for and --report");
+    };
+    let mut stop_file = report_path.clone().into_os_string();
+    stop_file.push(".stop");
+    let command = RecordRunCommand {
+        policy_path: args.policy.clone(),
+        arch_path: args.arch.clone(),
+        repo_root: args.root.clone(),
+        duration,
+        stop_file: PathBuf::from(stop_file),
+    };
+    let report = execute_record_command(&command)?;
+    let document = serde_json::to_string_pretty(&build_record_report_json(&report))?;
+    std::fs::write(&report_path, document + "\n")
+        .with_context(|| format!("writing {}", report_path.display()))?;
+    print!("{}", build_record_summary_text(&report));
+    println!("report: {}", report_path.display());
+    let clean = report.recorder_error.is_none()
+        && report.close_error.is_none()
+        && matches!(
+            report.stop_reason,
+            StopReason::DurationElapsed | StopReason::StopFile | StopReason::Interrupted
+        );
+    Ok(exit_code_for(clean))
 }
 
 fn execute_recipe(command: RecipeCommand) -> anyhow::Result<ExitCode> {

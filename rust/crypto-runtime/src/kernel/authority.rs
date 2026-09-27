@@ -1,0 +1,111 @@
+//! Steps ① and ②: inbox commands → `AuthorityChanged`, capability facts →
+//! `CapabilityDegraded/Recovered` (ARCHITECTURE §4-3 · §6-3; STRATEGY §8 RISK-06; T127).
+//!
+//! Authority reducer (the canon names the reducer's owner as `crypto-runtime::control`, with the
+//! `KILL_ENTRIES` / `KILL_FLATTEN` precedence rule of `OperatorCommandKind::target_mode`):
+//! - a row with `seq ≤` the last applied seq is ignored (idempotent, §4-3 "멱등");
+//! - a row requested before the v3 genesis is ignored (§6-3 rule 3);
+//! - `KILL_CLEAR` → CLEAR; `KILL_FLATTEN` → FLATTEN; `KILL_ENTRIES` → ENTRIES unless the mode is
+//!   FLATTEN (a flatten latch is released only by `KILL_CLEAR`, RISK-06);
+//! - a row that changes the mode raises `kill_epoch` by one (the single epoch writer) and writes
+//!   `AuthorityChanged{inbox_seq, state}`; a row that leaves the mode unchanged records the seq
+//!   only (no transition: the durable state did not change).
+use crypto_domain::authority::{
+    AuthorityChanged, AuthorityState, AuthorityStateFields, KillMode, OperatorCommand,
+    OperatorCommandKind,
+};
+use crypto_domain::capability::CapabilityState;
+use crypto_domain::num::Ts;
+use crypto_domain::symbol::Symbol;
+use crypto_domain::transition::DurableTransitionKind;
+
+use super::event::CapabilityFact;
+use super::payload::CapabilityPayload;
+use super::state::DecisionState;
+use super::{KernelConfig, KernelError, StepWork};
+
+fn next_mode(current: KillMode, command: OperatorCommandKind) -> KillMode {
+    match (current, command) {
+        (_, OperatorCommandKind::KillClear) => KillMode::Clear,
+        (_, OperatorCommandKind::KillFlatten) => KillMode::Flatten,
+        (KillMode::Flatten, OperatorCommandKind::KillEntries) => KillMode::Flatten,
+        (_, OperatorCommandKind::KillEntries) => KillMode::Entries,
+    }
+}
+
+/// Step ① (module docs).
+pub(super) fn apply_commands(
+    state: &mut DecisionState,
+    commands: &[OperatorCommand],
+    config: &KernelConfig,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    for command in commands {
+        let seq = command.seq;
+        if state.last_inbox_seq.is_some_and(|last| seq <= last)
+            || !command.applies_after_genesis(config.genesis_at)
+        {
+            continue;
+        }
+        state.last_inbox_seq = Some(seq);
+        let mode = next_mode(state.authority.mode, command.command);
+        if mode == state.authority.mode {
+            continue;
+        }
+        let next = AuthorityState::try_from(AuthorityStateFields {
+            kill_epoch: state.authority.kill_epoch + 1,
+            mode,
+            reason: command.reason.clone(),
+            tripped_at: command.requested_at_us,
+            available_at: at,
+        })?;
+        work.push(
+            DurableTransitionKind::AuthorityChanged,
+            at,
+            &AuthorityChanged {
+                inbox_seq: Some(seq),
+                state: next.clone(),
+            },
+        )?;
+        state.authority = next;
+    }
+    Ok(())
+}
+
+/// Step ② : a fact that changes the recorded state writes `CapabilityDegraded` (any state other
+/// than READY) or `CapabilityRecovered` (back to READY).
+pub(super) fn apply_capabilities(
+    state: &mut DecisionState,
+    facts: &[(Option<Symbol>, CapabilityFact)],
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    for (symbol, fact) in facts {
+        let key = (*symbol, fact.capability);
+        let before = state
+            .capabilities
+            .get(&key)
+            .copied()
+            .unwrap_or(CapabilityState::Ready);
+        if before == fact.state {
+            continue;
+        }
+        let kind = if fact.state == CapabilityState::Ready {
+            DurableTransitionKind::CapabilityRecovered
+        } else {
+            DurableTransitionKind::CapabilityDegraded
+        };
+        work.push(
+            kind,
+            at,
+            &CapabilityPayload {
+                symbol: *symbol,
+                capability: fact.capability,
+                state: fact.state,
+            },
+        )?;
+        state.capabilities.insert(key, fact.state);
+    }
+    Ok(())
+}

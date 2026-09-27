@@ -37,7 +37,7 @@ pub struct DecodeFailure {
 }
 
 impl DecodeFailure {
-    fn column(detail: String) -> Self {
+    pub(crate) fn column(detail: String) -> Self {
         Self {
             row: None,
             rule: None,
@@ -127,14 +127,14 @@ const MARK_SOURCES: [MarkSource; 4] = [
     MarkSource::Last1m,
 ];
 
-fn parse_mark_source(name: &str) -> Option<MarkSource> {
+pub(crate) fn parse_mark_source(name: &str) -> Option<MarkSource> {
     MARK_SOURCES
         .into_iter()
         .find(|source| mark_source_name(*source) == name)
 }
 
 /// Detail of a broken value rule: open_time and column names only, never the values.
-fn describe_value_break(open_time_us: i64, columns: &str) -> String {
+pub(crate) fn describe_value_break(open_time_us: i64, columns: &str) -> String {
     format!("open_time_us {open_time_us}, column {columns}")
 }
 
@@ -352,7 +352,7 @@ fn decode_mark_source(sources: &StringArray, row: usize) -> Result<MarkSource, D
     })
 }
 
-fn primitive_column<T: ArrowPrimitiveType>(
+pub(crate) fn primitive_column<T: ArrowPrimitiveType>(
     batch: &RecordBatch,
     index: usize,
 ) -> Result<&PrimitiveArray<T>, DecodeFailure> {
@@ -371,7 +371,7 @@ fn primitive_column<T: ArrowPrimitiveType>(
 
 /// A `decimal128_38_8` column whose values all fit precision 38 (the first row that does not is
 /// [`RowRule::DecimalPrecision`]).
-fn decimal_column(
+pub(crate) fn decimal_column(
     batch: &RecordBatch,
     index: usize,
 ) -> Result<&PrimitiveArray<Decimal128Type>, DecodeFailure> {
@@ -392,7 +392,7 @@ fn decimal_column(
     }
 }
 
-fn required<T: ArrowPrimitiveType>(
+pub(crate) fn required<T: ArrowPrimitiveType>(
     array: &PrimitiveArray<T>,
     row: usize,
 ) -> Result<T::Native, DecodeFailure> {
@@ -414,11 +414,13 @@ fn optional<T: ArrowPrimitiveType>(array: &PrimitiveArray<T>, row: usize) -> Opt
     }
 }
 
-fn timestamp_array(values: impl Iterator<Item = i64>) -> ArrayRef {
+pub(crate) fn timestamp_array(values: impl Iterator<Item = i64>) -> ArrayRef {
     Arc::new(TimestampMicrosecondArray::from_iter_values(values).with_timezone("UTC"))
 }
 
-fn decimal_array(values: impl Iterator<Item = Option<i128>>) -> Result<ArrayRef, ArrowError> {
+pub(crate) fn decimal_array(
+    values: impl Iterator<Item = Option<i128>>,
+) -> Result<ArrayRef, ArrowError> {
     Ok(Arc::new(
         values
             .collect::<Decimal128Array>()

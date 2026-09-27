@@ -37,6 +37,12 @@ const BAR_OHLCV_SCHEMA: &[u8] =
     include_bytes!("../../../crypto-domain/schemas/lake/bar_ohlcv.v1.json");
 const MARK_OHLC_SCHEMA: &[u8] =
     include_bytes!("../../../crypto-domain/schemas/lake/mark_ohlc.v1.json");
+const AGG_TRADE_FLOW_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/agg_trade_flow.v1.json");
+const OPEN_INTEREST_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/open_interest.v1.json");
+const PREMIUM_INDEX_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/premium_index.v1.json");
 
 /// A lake stream: registered in `crypto_domain::stream_registry` and stored in row f.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,6 +51,12 @@ pub enum LakeStream {
     Bars1m,
     /// `mark_1m` = registry R3, schema `crypto.v3.lake.mark_ohlc.v1`.
     Mark1m,
+    /// `trades_1m` = registry R9 (1m rollup), schema `crypto.v3.lake.agg_trade_flow.v1`.
+    Trades1m,
+    /// `open_interest_1m` = registry R5, schema `crypto.v3.lake.open_interest.v1`.
+    OpenInterest1m,
+    /// `premium_1m` = registry R6, schema `crypto.v3.lake.premium_index.v1`.
+    Premium1m,
 }
 
 /// Column this code reads and writes: name, lake schema `arrow` type name, nullability.
@@ -91,14 +103,59 @@ pub const MARK_COLUMNS: [ColumnSpec; 8] = [
     column("mark_source", "utf8", false),
 ];
 
+/// `agg_trade_flow.v1` columns in file order (`crate::lake::sample_rows::TradeRow`).
+pub const TRADE_COLUMNS: [ColumnSpec; 9] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("taker_buy_volume_e8", "decimal128_38_8", false),
+    column("taker_sell_volume_e8", "decimal128_38_8", false),
+    column("cvd_e8", "decimal128_38_8", false),
+    column("agg_trade_count", "int64", false),
+    column("first_agg_trade_id", "int64", false),
+    column("last_agg_trade_id", "int64", false),
+];
+
+/// `open_interest.v1` columns in file order (`crate::lake::sample_rows::OpenInterestRow`).
+pub const OPEN_INTEREST_COLUMNS: [ColumnSpec; 5] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("sample_time", TIMESTAMP_US_UTC, false),
+    column("open_interest_e8", "decimal128_38_8", false),
+];
+
+/// `premium_index.v1` columns in file order (`crate::lake::sample_rows::PremiumRow`).
+pub const PREMIUM_COLUMNS: [ColumnSpec; 10] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("sample_time", TIMESTAMP_US_UTC, false),
+    column("mark_e8", "int64", false),
+    column("index_e8", "int64", false),
+    column("basis_e8", "int64", false),
+    column("last_funding_rate_e8", "int64", false),
+    column("next_funding_time", TIMESTAMP_US_UTC, false),
+    column("sample_source", "utf8", false),
+];
+
 impl LakeStream {
-    pub const ALL: [LakeStream; 2] = [LakeStream::Bars1m, LakeStream::Mark1m];
+    pub const ALL: [LakeStream; 5] = [
+        LakeStream::Bars1m,
+        LakeStream::Mark1m,
+        LakeStream::Trades1m,
+        LakeStream::OpenInterest1m,
+        LakeStream::Premium1m,
+    ];
 
     /// Lake stream name (`table.stream`, path segment, manifest `stream`).
     pub const fn name(self) -> &'static str {
         match self {
             Self::Bars1m => "bars_1m",
             Self::Mark1m => "mark_1m",
+            Self::Trades1m => "trades_1m",
+            Self::OpenInterest1m => "open_interest_1m",
+            Self::Premium1m => "premium_1m",
         }
     }
 
@@ -107,6 +164,9 @@ impl LakeStream {
         match self {
             Self::Bars1m => "R1",
             Self::Mark1m => "R3",
+            Self::Trades1m => "R9",
+            Self::OpenInterest1m => "R5",
+            Self::Premium1m => "R6",
         }
     }
 
@@ -115,6 +175,9 @@ impl LakeStream {
         match self {
             Self::Bars1m => "crypto.v3.lake.bar_ohlcv.v1",
             Self::Mark1m => "crypto.v3.lake.mark_ohlc.v1",
+            Self::Trades1m => "crypto.v3.lake.agg_trade_flow.v1",
+            Self::OpenInterest1m => "crypto.v3.lake.open_interest.v1",
+            Self::Premium1m => "crypto.v3.lake.premium_index.v1",
         }
     }
 
@@ -122,6 +185,9 @@ impl LakeStream {
         match self {
             Self::Bars1m => &BAR_COLUMNS,
             Self::Mark1m => &MARK_COLUMNS,
+            Self::Trades1m => &TRADE_COLUMNS,
+            Self::OpenInterest1m => &OPEN_INTEREST_COLUMNS,
+            Self::Premium1m => &PREMIUM_COLUMNS,
         }
     }
 
@@ -130,6 +196,9 @@ impl LakeStream {
         match self {
             Self::Bars1m => BAR_OHLCV_SCHEMA,
             Self::Mark1m => MARK_OHLC_SCHEMA,
+            Self::Trades1m => AGG_TRADE_FLOW_SCHEMA,
+            Self::OpenInterest1m => OPEN_INTEREST_SCHEMA,
+            Self::Premium1m => PREMIUM_INDEX_SCHEMA,
         }
     }
 

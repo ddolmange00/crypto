@@ -12,11 +12,17 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod chain;
 pub mod config;
 pub mod dump;
 pub mod error;
+pub mod funnel;
+pub mod kernel;
 pub mod lake;
+#[cfg(feature = "live")]
+pub mod live;
 pub mod maintain;
 pub mod perf;
 pub mod recipe_cli;
+pub mod recovery;
 pub mod replay;

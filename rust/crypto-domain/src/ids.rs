@@ -80,14 +80,52 @@ pub fn canonical_digest<T: Serialize>(tag: &str, value: &T) -> Result<Digest32, 
     Ok(Digest32(tagged_hash(tag, &bytes)))
 }
 
+/// A `u64` id on the wire: exactly 16 lowercase hex digits (lead decision 2026-09-27).
+/// Canonical JSON holds integers within i64 only (ARCHITECTURE.md §5-6) and digest-derived ids
+/// use the full `u64` range, so every `u64_id!` type — counters too, one rule for all — is a fixed
+/// width hex string in canonical JSON and in every serde form (`42` = `"000000000000002a"`).
+pub fn encode_u64_id(id: u64) -> String {
+    format!("{id:016x}")
+}
+
+/// Inverse of [`encode_u64_id`]: exactly 16 lowercase hex digits.
+pub fn parse_u64_id(text: &str) -> Result<u64, ContractError> {
+    let malformed = || ContractError::Malformed {
+        text: text.to_string(),
+        expected: "16 lowercase hex digits (u64 id)",
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() != 16 || !bytes.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(malformed());
+    }
+    u64::from_str_radix(text, 16).map_err(|_| malformed())
+}
+
 macro_rules! u64_id {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
-        #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-        )]
-        #[serde(transparent)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(pub u64);
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&encode_u64_id(self.0))
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = String::deserialize(deserializer)?;
+                parse_u64_id(&text).map($name).map_err(D::Error::custom)
+            }
+        }
+
+        /// The wire form: 16 lowercase hex digits.
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:016x}", self.0)
+            }
+        }
     };
 }
 
@@ -173,11 +211,6 @@ pub struct ArtifactId(pub String);
 const LEVEL_TRACK_ID_TAG: &str = "crypto.v3.lsm.LevelTrackId.v1";
 const LSM_TOUCH_ID_TAG: &str = "crypto.v3.lsm.TouchId.v1";
 
-/// A `u64` id as 16 lowercase hex digits: canonical JSON holds integers within i64 only (§5-6).
-fn encode_id_hex(id: u64) -> String {
-    format!("{id:016x}")
-}
-
 fn compute_u64_digest<T: Serialize>(tag: &str, key: &T) -> Result<u64, ContractError> {
     let digest = canonical_digest(tag, key)?;
     let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = digest.0;
@@ -185,28 +218,19 @@ fn compute_u64_digest<T: Serialize>(tag: &str, key: &T) -> Result<u64, ContractE
 }
 
 /// `LevelTrackId` = first 8 bytes (big-endian) of `canonical_digest("crypto.v3.lsm.LevelTrackId.v1",
-/// {view_id at creation, stf, created_at close})`; `u64` ids as 16 hex digits (lead decision
-/// 2026-09-26).
+/// {view_id at creation, stf, created_at close})` (lead decision 2026-09-26; ids in their 16-hex
+/// wire form).
 pub fn compute_level_track_id(
     view_id: ViewId,
     stf: Tf,
     created_at: Ts,
 ) -> Result<LevelTrackId, ContractError> {
     #[derive(Serialize)]
-    struct ViewKey {
-        level_id: String,
-        sub_index: u32,
-    }
-    #[derive(Serialize)]
     struct TrackKey {
-        view_id: ViewKey,
+        view_id: ViewId,
         stf: Tf,
         created_at: Ts,
     }
-    let view_id = ViewKey {
-        level_id: encode_id_hex(view_id.level_id.0),
-        sub_index: view_id.sub_index,
-    };
     let key = TrackKey {
         view_id,
         stf,
@@ -225,15 +249,15 @@ pub fn compute_lsm_touch_id(
 ) -> Result<TouchId, ContractError> {
     #[derive(Serialize)]
     struct TouchKey {
-        track_id: String,
+        track_id: LevelTrackId,
         stf: Tf,
-        episode_id: String,
+        episode_id: EpisodeId,
         touched_at: Ts,
     }
     let key = TouchKey {
-        track_id: encode_id_hex(track_id.0),
+        track_id,
         stf,
-        episode_id: encode_id_hex(episode_id.0),
+        episode_id,
         touched_at,
     };
     compute_u64_digest(LSM_TOUCH_ID_TAG, &key).map(TouchId)

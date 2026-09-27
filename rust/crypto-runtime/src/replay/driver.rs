@@ -46,7 +46,11 @@ use crate::dump::map_close::compute_warm_up_months;
 use crate::dump::map_close::{FactsMemo, FactsSource, MapSettings, ReplayGroup};
 use crate::dump::{DumpError, split_months};
 
+mod kernel_api;
 mod step;
+
+pub use kernel_api::LaneView;
+pub use step::BookContext;
 
 /// Policies and fixed inputs of one symbol window.
 #[derive(Debug, Clone, Copy)]
@@ -127,6 +131,9 @@ pub struct ScenarioDriver<'a> {
     last_px: Option<Px>,
     last_data: Option<Ts>,
     counts: WindowCounts,
+    /// Kernel mode: every LevelEvent produced is also kept here until drained (`kernel_api`).
+    record_fresh: bool,
+    fresh: Vec<LevelEvent>,
 }
 
 fn is_close_of(tf: Tf, at: Ts) -> Result<bool, DumpError> {
@@ -188,6 +195,8 @@ impl<'a> ScenarioDriver<'a> {
             last_px: None,
             last_data: None,
             counts: WindowCounts::default(),
+            record_fresh: false,
+            fresh: Vec::new(),
         })
     }
 
@@ -278,6 +287,9 @@ impl<'a> ScenarioDriver<'a> {
                     self.counts.events += events.len() as u64;
                     let lane = &self.lanes[index];
                     record_btc_states(&mut self.btc_out, self.settings.symbol, lane, &events, None);
+                    if self.record_fresh {
+                        self.fresh.extend(events.iter().cloned());
+                    }
                     self.lanes[index].pending.extend(events);
                 }
                 Err(refusal) => refusals.push((lane.stf, refusal)),
@@ -292,6 +304,25 @@ impl<'a> ScenarioDriver<'a> {
 
     /// Lane closes at `at`, then one book step (module docs).
     fn apply_step(&mut self, at: Ts, sink: &mut dyn ReplaySink) -> Result<(), DumpError> {
+        let closed = self.apply_lane_closes(at, sink)?;
+        let btc = self.btc_in;
+        let recipes = BTreeMap::new();
+        let ctx = BookContext {
+            campaigns: &[],
+            fills: &[],
+            btc,
+            recipes: &recipes,
+        };
+        self.apply_closed_lanes(at, closed, &ctx, sink)?;
+        Ok(())
+    }
+
+    /// The lane closes at `at` (map + LSM close rows): `(lane index, applied)` per closed lane.
+    fn apply_lane_closes(
+        &mut self,
+        at: Ts,
+        sink: &mut dyn ReplaySink,
+    ) -> Result<Vec<(usize, bool)>, DumpError> {
         let mut closed = Vec::new();
         let mut applied_any = false;
         for index in 0..self.lanes.len() {
@@ -306,13 +337,24 @@ impl<'a> ScenarioDriver<'a> {
         if applied_any {
             self.map_revision += 1;
         }
+        Ok(closed)
+    }
+
+    /// Trend and book input of the closed lanes, then one book step; the book output when it ran.
+    fn apply_closed_lanes(
+        &mut self,
+        at: Ts,
+        closed: Vec<(usize, bool)>,
+        ctx: &BookContext<'_>,
+        sink: &mut dyn ReplaySink,
+    ) -> Result<Option<crypto_scenario::book::StepOutput>, DumpError> {
         let mut parts = Vec::new();
         for (index, applied) in closed {
             if let Some(part) = self.build_parts(index, at, !applied, sink)? {
                 parts.push(part);
             }
         }
-        self.apply_book_step(at, parts, sink)
+        self.apply_book_step(at, parts, ctx, sink)
     }
 
     /// One lane close; `true` when the LSM applied it.
@@ -336,6 +378,9 @@ impl<'a> ScenarioDriver<'a> {
             }
         }
         self.counts.events += out.events.len() as u64;
+        if self.record_fresh {
+            self.fresh.extend(out.events.iter().cloned());
+        }
         let built = out.map.as_ref().map(|map_close| &map_close.card.views);
         record_btc_states(
             &mut self.btc_out,

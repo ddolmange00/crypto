@@ -24,12 +24,12 @@ pub const FUNNEL_SCHEMA: &str = "crypto.v3.scenario_replay.funnel.v1";
 pub const ERROR_SCHEMA: &str = "crypto.v3.scenario_replay.error.v1";
 pub const SUMMARY_SCHEMA: &str = "crypto.v3.scenario_replay.summary.v1";
 
-fn hex(id: u64) -> String {
+pub(crate) fn hex(id: u64) -> String {
     format!("{id:016x}")
 }
 
 /// A view id as `<level_id hex>#<sub_index>`.
-fn view_ref(view_id: ViewId) -> String {
+pub(crate) fn view_ref(view_id: ViewId) -> String {
     format!("{}#{}", hex(view_id.level_id.0), view_id.sub_index)
 }
 

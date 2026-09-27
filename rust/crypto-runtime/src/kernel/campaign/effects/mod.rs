@@ -1,0 +1,342 @@
+//! Step ⑩: the effect gate (`crypto_shadow::effect_gate`) over the step's management effects and
+//! approved entries, then one tick per working stage order (`WorkingOrder::evaluate_tick`) (STRATEGY
+//! §8 RISK-06; §9 EXEC-00 2 · 3 · EXEC-04; T19 T44 T68 T97 T99 T130).
+//!
+//! Request order: management effects in symbol rank × campaign order (cancels, exits, re-arms),
+//! then the approved increases; the gate itself applies the EXIT inner order (cancel increases →
+//! reduce-only exits → protection re-arm → increases).
+//!
+//! Decisions (canon silent):
+//! - **Reduce intents**: a marketable exit and a resting TACTICAL are reduce-only `OrderIntent`s
+//!   of layer 0 without a limit policy (the gate reads side, quantity and identity; the TACTICAL
+//!   limit rests beside the intent); `created_at` = the barrier, so each decision is its own
+//!   intent.
+//! - A re-arm acknowledges the admitted coverage (`record_protection_ack`) and marks the
+//!   protection PROTECTED (`ProtectionMoved` when the status changes).
+//! - **Working order posting**: an admitted increase opens its `WorkingOrder` (sweep basis = its
+//!   E; no sweep record precedes the post) and ticks at once (price posted at the barrier, fillable
+//!   from the next bar); quote basis = the last trade (BOOK MISSING in replay).
+//! - **Tick cancels**: the campaign's `CANCEL` → `Exit`; card no longer open in the book →
+//!   `Ttl`; SCOUT while the card is TRIGGERED → `Triggered` (T68). A deeper sweep has no replan
+//!   (the E·q recomputation is not wired): the order is cancelled (`SweepGateFailed`, the
+//!   conservative branch of T97).
+//! - A terminal order leaves the book: its reservation is released (`Completed` with a fill,
+//!   else `Expired` / `Killed` / `Cancelled`) and `ShadowOrderCanceled` records the end.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crypto_campaign::reservation::ReleaseReason;
+use crypto_domain::ids::{CampaignId, LayerId};
+use crypto_domain::num::{Px, Qty};
+use crypto_domain::scenario::EntryStage;
+use crypto_domain::shadow::{FillArm, OrderIntent, OrderIntentBody, StopLine};
+use crypto_shadow::effect_gate::{
+    AdmittedEffect, CampaignExposure, EffectContext, EffectOutcome, EffectRequest, effect_gate,
+};
+
+use super::StepCampaign;
+use super::entry::ApprovedEntry;
+use super::manage::ManageEffect;
+use crate::kernel::state::{DecisionState, PendingExit, TacticalOrder};
+use crate::kernel::symbol::SymbolLane;
+use crate::kernel::{KernelError, StepWork};
+
+mod orders;
+
+/// `E_rt` reference of a campaign without protection yet (working orders only, zero inventory):
+/// no re-arm is requested for it (`push_manage_request`), so the gate never compares this line.
+const NO_LINE: StopLine = StopLine {
+    px: Px(0),
+    version: 0,
+};
+
+fn effect_error(detail: impl ToString) -> KernelError {
+    KernelError::Campaign(detail.to_string())
+}
+
+/// What a request stands for, by request index.
+enum Plan {
+    Cancel,
+    Exit {
+        reason: Option<crypto_domain::campaign::ExitReason>,
+    },
+    Tactical {
+        limit_px: Px,
+    },
+    Rearm,
+    Increase(Box<ApprovedEntryMeta>),
+}
+
+struct ApprovedEntryMeta {
+    campaign_id: CampaignId,
+    symbol: crypto_domain::symbol::Symbol,
+    stage: EntryStage,
+    layer_id: LayerId,
+    reservation_id: crypto_domain::ids::ReservationId,
+    u_px: Px,
+    emergency_px: Px,
+}
+
+fn all_arms() -> BTreeSet<FillArm> {
+    [FillArm::TradeThrough, FillArm::Queue, FillArm::Tob]
+        .into_iter()
+        .collect()
+}
+
+impl StepCampaign<'_> {
+    fn build_reduce_intent(
+        &self,
+        state: &DecisionState,
+        campaign_id: CampaignId,
+        qty: Qty,
+    ) -> Result<Option<OrderIntent>, KernelError> {
+        let Some(c) = state.campaigns.get(&campaign_id) else {
+            return Ok(None);
+        };
+        if qty.0 <= 0 {
+            return Ok(None);
+        }
+        Ok(Some(OrderIntent::seal(OrderIntentBody {
+            campaign_id,
+            layer_id: LayerId(0),
+            symbol: c.symbol,
+            side: c.side,
+            qty,
+            reduce_only: true,
+            approval_id: None,
+            limit_policy: None,
+            created_at: self.at,
+        })?))
+    }
+
+    /// The ⑩ requests of one management effect.
+    fn push_manage_request(
+        &self,
+        state: &DecisionState,
+        effect: ManageEffect,
+        requests: &mut Vec<EffectRequest>,
+        plans: &mut Vec<Plan>,
+    ) -> Result<(), KernelError> {
+        match effect {
+            ManageEffect::CancelIncreases { campaign_id } => {
+                for order in state
+                    .orders
+                    .values()
+                    .filter(|o| o.campaign_id == campaign_id)
+                {
+                    requests.push(EffectRequest::CancelIncrease {
+                        campaign_id,
+                        intent_hash: order.order.intent_hash(),
+                    });
+                    plans.push(Plan::Cancel);
+                }
+            }
+            ManageEffect::Exit {
+                campaign_id,
+                qty,
+                reason,
+            } => {
+                if let Some(order) = self.build_reduce_intent(state, campaign_id, qty)? {
+                    requests.push(EffectRequest::Reduce { order });
+                    plans.push(Plan::Exit { reason });
+                }
+            }
+            ManageEffect::Tactical {
+                campaign_id,
+                qty,
+                limit_px,
+            } => {
+                let same = state
+                    .tactical
+                    .get(&campaign_id)
+                    .is_some_and(|t| t.qty == qty && t.limit_px == limit_px);
+                if !same && let Some(order) = self.build_reduce_intent(state, campaign_id, qty)? {
+                    requests.push(EffectRequest::Reduce { order });
+                    plans.push(Plan::Tactical { limit_px });
+                }
+            }
+            ManageEffect::Rearm { campaign_id } => {
+                if let Some(c) = state.campaigns.get(&campaign_id)
+                    && let Some(protection) = c.protection
+                {
+                    requests.push(EffectRequest::ProtectionRearm {
+                        campaign_id,
+                        stop: protection.realtime_stop,
+                        qty: c.inventory(),
+                    });
+                    plans.push(Plan::Rearm);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Requests of the step in the module order.
+    fn build_requests(
+        &self,
+        state: &DecisionState,
+        manage: Vec<ManageEffect>,
+        approved: Vec<ApprovedEntry>,
+    ) -> Result<(Vec<EffectRequest>, Vec<Plan>), KernelError> {
+        let (mut requests, mut plans) = (Vec::new(), Vec::new());
+        for effect in manage {
+            self.push_manage_request(state, effect, &mut requests, &mut plans)?;
+        }
+        for entry in approved {
+            plans.push(Plan::Increase(Box::new(ApprovedEntryMeta {
+                campaign_id: entry.campaign_id,
+                symbol: entry.symbol,
+                stage: entry.stage,
+                layer_id: entry.layer_id,
+                reservation_id: entry.reservation_id,
+                u_px: entry.u_px,
+                emergency_px: entry.emergency_px,
+            })));
+            requests.push(EffectRequest::Increase {
+                order: entry.order,
+                approval: entry.approval,
+            });
+        }
+        Ok((requests, plans))
+    }
+
+    /// ⑩ (module docs).
+    pub(crate) fn apply_effects(
+        &mut self,
+        state: &mut DecisionState,
+        lanes: &[SymbolLane<'_>],
+        manage: Vec<ManageEffect>,
+        approved: Vec<ApprovedEntry>,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let (requests, plans) = self.build_requests(state, manage, approved)?;
+        if requests.is_empty() {
+            return Ok(());
+        }
+        let exposures: BTreeMap<CampaignId, CampaignExposure> = state
+            .campaigns
+            .values()
+            .filter(|c| c.is_open())
+            .map(|c| {
+                (
+                    c.campaign_id,
+                    CampaignExposure {
+                        symbol: c.symbol,
+                        side: c.side,
+                        inventory: c.inventory(),
+                        realtime_stop: c.protection.map_or(NO_LINE, |p| p.realtime_stop),
+                    },
+                )
+            })
+            .collect();
+        let budgets = state
+            .campaigns
+            .iter()
+            .map(|(id, c)| (*id, c.budget.clone()))
+            .collect();
+        let authority = state.authority.clone();
+        let mut spent = state.spent.clone();
+        let ctx = EffectContext {
+            authority: &authority,
+            budgets: &budgets,
+            exposures: &exposures,
+            now: self.at,
+        };
+        let verdicts = effect_gate(requests, &ctx, &mut spent);
+        state.spent = spent;
+        let mut plans: Vec<Option<Plan>> = plans.into_iter().map(Some).collect();
+        for verdict in verdicts {
+            let plan = plans[verdict.request_index].take();
+            self.apply_verdict(state, lanes, plan, verdict.outcome, work)?;
+        }
+        Ok(())
+    }
+
+    /// An admitted reduce-only intent: a pending exit, or the campaign's resting TACTICAL.
+    fn apply_admitted_reduce(
+        &self,
+        state: &mut DecisionState,
+        order: OrderIntent,
+        qty: Qty,
+        plan: Plan,
+    ) {
+        let campaign_id = order.body.campaign_id;
+        let symbol = order.body.symbol;
+        match plan {
+            Plan::Exit { reason } => {
+                state.tactical.remove(&campaign_id);
+                state.exits.push(PendingExit {
+                    intent: order,
+                    campaign_id,
+                    symbol,
+                    qty,
+                    reason,
+                });
+            }
+            Plan::Tactical { limit_px } => {
+                state.tactical.insert(
+                    campaign_id,
+                    TacticalOrder {
+                        intent: order,
+                        campaign_id,
+                        symbol,
+                        limit_px,
+                        qty,
+                        posted_at: self.at,
+                    },
+                );
+            }
+            Plan::Cancel | Plan::Rearm | Plan::Increase(_) => {}
+        }
+    }
+
+    fn apply_verdict(
+        &mut self,
+        state: &mut DecisionState,
+        lanes: &[SymbolLane<'_>],
+        plan: Option<Plan>,
+        outcome: EffectOutcome,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let Some(plan) = plan else {
+            return Ok(());
+        };
+        match (outcome, plan) {
+            (EffectOutcome::Admitted(AdmittedEffect::CancelIncrease { intent_hash, .. }), _) => {
+                if let Some(order) = state.orders.get_mut(&intent_hash) {
+                    order.pending_cancel = true;
+                }
+                Ok(())
+            }
+            (EffectOutcome::Admitted(AdmittedEffect::Reduce { order, qty }), plan) => {
+                self.apply_admitted_reduce(state, order, qty, plan);
+                Ok(())
+            }
+            (
+                EffectOutcome::Admitted(AdmittedEffect::ProtectionRearm {
+                    campaign_id, qty, ..
+                }),
+                _,
+            ) => self.apply_rearm(state, campaign_id, qty, work),
+            (
+                EffectOutcome::Admitted(AdmittedEffect::Increase {
+                    order, kill_epoch, ..
+                }),
+                Plan::Increase(meta),
+            ) => self.post_increase(state, lanes, order, kill_epoch, &meta, work),
+            (EffectOutcome::NoOp(reason), _) => {
+                self.bump_drop("effect", &format!("NOOP:{reason:?}"));
+                Ok(())
+            }
+            (EffectOutcome::Refused(refusal), Plan::Increase(meta)) => {
+                self.bump_drop("effect", &format!("REFUSED:{refusal:?}"));
+                let reason = ReleaseReason::Cancelled;
+                self.release_reservation(state, &meta, reason, "EFFECT_REFUSED", work)
+            }
+            (EffectOutcome::Refused(refusal), _) => {
+                self.bump_drop("effect", &format!("REFUSED:{refusal:?}"));
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+}

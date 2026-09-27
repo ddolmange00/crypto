@@ -27,6 +27,8 @@ pub enum RecipeCliError {
     },
     #[error("{root}: no package under packages/<id>/<version>/strategy.toml")]
     NoPackages { root: String },
+    #[error("{dir}: package refused: {reason}")]
+    Refused { dir: String, reason: String },
 }
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> RecipeCliError + '_ {
@@ -195,4 +197,57 @@ pub fn execute_recipe_verify(root: &Path) -> Result<Vec<PackageOutcome>, RecipeC
         .iter()
         .map(|dir| execute_package_dir(dir, false))
         .collect()
+}
+
+/// Hash tag of the package set of a run (RunKey input, ARCHITECTURE §5-7).
+pub const PACKAGE_SET_TAG: &str = "crypto.v3.PackageSet.v1";
+
+/// Every package under `root` compiled read-only: the recipe versions per card kind (the book's
+/// `recipes` catalog, id order) and the package set hash (sorted `(id, version, fingerprint)`).
+/// A refused package fails the load (a run never starts on a partial catalog).
+pub fn load_recipe_catalog(
+    root: &Path,
+) -> Result<
+    (
+        std::collections::BTreeMap<
+            crypto_domain::scenario::CardKind,
+            Vec<crypto_domain::ids::RecipeVersion>,
+        >,
+        crypto_domain::ids::Digest32,
+    ),
+    RecipeCliError,
+> {
+    let mut catalog: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
+    let mut members = Vec::new();
+    for dir in find_package_dirs(root)? {
+        let compiled = match compile_dir(&dir)? {
+            Ok(compiled) => compiled,
+            Err(reason) => {
+                return Err(RecipeCliError::Refused {
+                    dir: dir.display().to_string(),
+                    reason,
+                });
+            }
+        };
+        members.push((
+            compiled.manifest.id.0.clone(),
+            compiled.manifest.version.clone(),
+            compiled.manifest.fingerprint.to_hex(),
+        ));
+        for kind in &compiled.package.scope.card_kinds {
+            catalog
+                .entry(*kind)
+                .or_default()
+                .push(compiled.recipe_version());
+        }
+    }
+    members.sort();
+    let digest =
+        crypto_domain::ids::canonical_digest(PACKAGE_SET_TAG, &members).map_err(|error| {
+            RecipeCliError::Refused {
+                dir: root.display().to_string(),
+                reason: error.to_string(),
+            }
+        })?;
+    Ok((catalog, digest))
 }

@@ -1,0 +1,350 @@
+//! Entry: one allocation over the step's candidates, BUILD reservation, grant and approval
+//! (`super` module docs).
+use std::collections::BTreeMap;
+
+use crypto_campaign::accounting::CampaignLedger;
+use crypto_campaign::approval::{
+    AllocationCandidate, AllocationVerdict, ApprovalError, IncreaseContext, MarginBook,
+    RiskApproval, allocate, approve_risk_increase,
+};
+use crypto_campaign::feasibility::{
+    FeasibilityInput, FeasibilityVerdict, IsolatedPosition, MarginClaim, PositionLeg,
+    evaluate_feasibility, resolve_outermost_emergency,
+};
+use crypto_campaign::reservation::{CampaignBudget, LegReservation};
+use crypto_domain::campaign::CampaignPin;
+use crypto_domain::capital::{CapitalGrant, CapitalGrantFields, FeasibilityChecks};
+use crypto_domain::ids::{Digest32, ReservationId, Revision};
+use crypto_domain::num::{Money, Px};
+use crypto_domain::shadow::{OrderIntent, OrderIntentBody};
+use crypto_domain::symbol::{Side, Symbol};
+use crypto_domain::transition::DurableTransitionKind as K;
+
+use super::{ApprovedEntry, EntryCandidate, campaign_error};
+use crate::kernel::campaign::StepCampaign;
+use crate::kernel::payload::CapitalPayload;
+use crate::kernel::state::{CampaignState, CampaignStepFacts, DecisionState};
+use crate::kernel::{KernelConfig, KernelError, StepWork};
+
+/// Held inventory of the joint line: `(symbol, side, leg at the average, E_rt)`.
+type HeldLeg = (Symbol, Side, PositionLeg, Px);
+
+/// Joint same-symbol liquidation line of `allocate` (held inventory + admitted + candidate).
+fn build_joint_check<'c>(
+    config: &'c KernelConfig,
+    state: &DecisionState,
+    by_hash: &'c BTreeMap<Digest32, &'c EntryCandidate>,
+) -> impl Fn(&[&AllocationCandidate], &AllocationCandidate) -> bool + 'c {
+    let held: Vec<HeldLeg> = state
+        .campaigns
+        .values()
+        .filter(|c| c.is_open() && c.inventory().0 > 0)
+        .filter_map(|c| {
+            let avg = c.ledger.open_average().ok().flatten()?;
+            let stop = c.protection.map(|p| p.realtime_stop.px)?;
+            let leg = PositionLeg {
+                px: avg,
+                qty: c.inventory(),
+            };
+            Some((c.symbol, c.side, leg, stop))
+        })
+        .collect();
+    move |admitted: &[&AllocationCandidate], candidate: &AllocationCandidate| {
+        let (symbol, side) = (candidate.request.symbol, candidate.request.side);
+        let mut legs: Vec<PositionLeg> = Vec::new();
+        let mut lines: Vec<Px> = Vec::new();
+        for (s, sd, leg, stop) in &held {
+            if *s == symbol && *sd == side {
+                legs.push(*leg);
+                lines.push(*stop);
+            }
+        }
+        for other in admitted.iter().chain(std::iter::once(&candidate)) {
+            if other.request.symbol == symbol && other.request.side == side {
+                legs.push(PositionLeg {
+                    px: other.request.limit_px,
+                    qty: other.qty,
+                });
+                lines.push(other.request.emergency_px);
+            }
+        }
+        let (Ok(position), Some(emergency), Some(facts), Some(spec)) = (
+            IsolatedPosition::from_legs(side, &legs),
+            resolve_outermost_emergency(side, &lines),
+            by_hash.get(&candidate.request.intent_hash),
+            config.specs.get(&symbol),
+        ) else {
+            return false;
+        };
+        matches!(
+            evaluate_feasibility(&FeasibilityInput {
+                position,
+                emergency,
+                stress_slip: facts.terms.slip,
+                a_s: facts.a_s,
+                fees: config.policies.scenario.fees,
+                spec,
+                table: &config.mmr,
+                policy: &config.policies.risk,
+            }),
+            Ok(FeasibilityVerdict::Feasible(_))
+        )
+    }
+}
+
+impl StepCampaign<'_> {
+    /// One `allocate` over the step's candidates, then reservation + approval of the admitted
+    /// (module docs).
+    pub(crate) fn approve_entries(
+        &mut self,
+        state: &mut DecisionState,
+        equity: Money,
+        candidates: Vec<EntryCandidate>,
+        work: &mut StepWork,
+    ) -> Result<Vec<ApprovedEntry>, KernelError> {
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let by_hash: BTreeMap<Digest32, &EntryCandidate> = candidates
+            .iter()
+            .map(|c| (c.request.intent_hash, c))
+            .collect();
+        let allocation_input: Vec<AllocationCandidate> = candidates
+            .iter()
+            .map(|c| {
+                AllocationCandidate::for_card(&c.card, c.request.clone(), c.sized.qty, c.claim)
+            })
+            .collect();
+        let committed: Vec<MarginClaim> = state
+            .campaigns
+            .values()
+            .filter(|c| c.is_open())
+            .flat_map(|c| c.claims.iter().copied())
+            .collect();
+        let joint = build_joint_check(self.config, state, &by_hash);
+        let book = MarginBook {
+            equity_snapshot: equity,
+            committed,
+        };
+        let allocation = allocate(allocation_input, book, &joint).map_err(campaign_error)?;
+        let mut approved = Vec::new();
+        for row in &allocation.rows {
+            let Some(candidate) = by_hash.get(&row.candidate.request.intent_hash) else {
+                continue;
+            };
+            match &row.verdict {
+                AllocationVerdict::Denied(reason) => {
+                    self.bump_drop("capacity", &format!("ALLOCATION:{reason:?}"));
+                }
+                AllocationVerdict::Admitted => {
+                    if let Some(entry) = self.reserve_and_approve(state, candidate, work)? {
+                        approved.push(entry);
+                    }
+                }
+            }
+        }
+        Ok(approved)
+    }
+
+    /// The campaign budget with the candidate's stage reserved: `(budget, reservation id)`, or a
+    /// drop.
+    fn reserve_leg(
+        &mut self,
+        state: &DecisionState,
+        candidate: &EntryCandidate,
+    ) -> Result<Option<(CampaignBudget, ReservationId)>, KernelError> {
+        let request = &candidate.request;
+        let campaign_id = request.campaign_id;
+        let mut budget = match state.campaigns.get(&campaign_id) {
+            Some(campaign) => campaign.budget.clone(),
+            None => CampaignBudget::open(
+                campaign_id,
+                candidate.r0_plan,
+                &candidate.card.stages,
+                self.config.policies.reservation,
+            )
+            .map_err(campaign_error)?,
+        };
+        let reservation_id = ReservationId(
+            state
+                .campaigns
+                .get(&campaign_id)
+                .map_or(1, |c| c.next_reservation),
+        );
+        let leg = LegReservation {
+            reservation_id,
+            layer_id: request.layer_id,
+            qty: candidate.sized.qty,
+            u_px: candidate.sized.u_px,
+            leg_cost: candidate.claim.expected_fees,
+        };
+        match budget.reserve_stage(candidate.stage, request, leg) {
+            Ok(()) => Ok(Some((budget, reservation_id))),
+            Err(error) => {
+                self.bump_drop("capacity", &format!("RESERVE:{error:?}"));
+                Ok(None)
+            }
+        }
+    }
+
+    /// The grant at the current kill epoch and `approve_risk_increase` (or an approval drop).
+    fn grant_and_approve(
+        &mut self,
+        state: &DecisionState,
+        candidate: &EntryCandidate,
+        budget: &CampaignBudget,
+        reservation_id: ReservationId,
+    ) -> Result<Option<RiskApproval>, KernelError> {
+        let request = &candidate.request;
+        let grant = CapitalGrant::try_from(CapitalGrantFields {
+            campaign_id: request.campaign_id,
+            layer_id: request.layer_id,
+            qty: candidate.sized.qty,
+            feasibility: FeasibilityChecks {
+                margin: true,
+                liquidation: true,
+                liquidity: true,
+                min_qty: true,
+                min_notional: true,
+                protection: true,
+                cost_budget: true,
+            },
+            reservation_id,
+            kill_epoch: state.authority.kill_epoch,
+            intent_hash: request.intent_hash,
+            expiry: candidate.grant_expiry,
+        })?;
+        let ctx = IncreaseContext {
+            authority: &state.authority,
+            protection: &state.debt,
+            budget,
+            spent: &state.spent,
+            reconciled: true,
+            sized_revision: Revision(0),
+            current_revision: Revision(0),
+            now: self.at,
+        };
+        match approve_risk_increase(request, &grant, &ctx) {
+            Ok(approval) => Ok(Some(approval)),
+            Err(ApprovalError::Refused(refusals)) => {
+                let names: Vec<String> = refusals.iter().map(|r| format!("{r:?}")).collect();
+                self.bump_drop("approval", &format!("APPROVAL:{}", names.join("+")));
+                Ok(None)
+            }
+            Err(error) => Err(campaign_error(error)),
+        }
+    }
+
+    /// Reserve the stage, grant and approve one admitted candidate (module docs).
+    fn reserve_and_approve(
+        &mut self,
+        state: &mut DecisionState,
+        candidate: &EntryCandidate,
+        work: &mut StepWork,
+    ) -> Result<Option<ApprovedEntry>, KernelError> {
+        let Some((budget, reservation_id)) = self.reserve_leg(state, candidate)? else {
+            return Ok(None);
+        };
+        let Some(approval) = self.grant_and_approve(state, candidate, &budget, reservation_id)?
+        else {
+            return Ok(None);
+        };
+        let request = &candidate.request;
+        let order = OrderIntent::seal(OrderIntentBody {
+            campaign_id: request.campaign_id,
+            layer_id: request.layer_id,
+            symbol: request.symbol,
+            side: request.side,
+            qty: candidate.sized.qty,
+            reduce_only: false,
+            approval_id: Some(approval.approval_id()),
+            limit_policy: Some(candidate.intent.body.limit_policy),
+            created_at: self.at,
+        })?;
+        work.push(
+            K::CapitalReserved,
+            self.at,
+            &CapitalPayload {
+                symbol: request.symbol,
+                campaign_id: request.campaign_id,
+                stage: candidate.stage,
+                reservation_id,
+                qty_e8: candidate.sized.qty.0,
+                u_e8: candidate.sized.u_px.0,
+                reason: "RESERVED".to_string(),
+            },
+        )?;
+        self.install_campaign(state, candidate, budget, reservation_id.0 + 1);
+        Ok(Some(ApprovedEntry {
+            campaign_id: request.campaign_id,
+            symbol: request.symbol,
+            stage: candidate.stage,
+            layer_id: request.layer_id,
+            reservation_id,
+            u_px: candidate.sized.u_px,
+            emergency_px: request.emergency_px,
+            order,
+            approval: approval.into_order_intent(),
+        }))
+    }
+
+    fn install_campaign(
+        &self,
+        state: &mut DecisionState,
+        candidate: &EntryCandidate,
+        budget: CampaignBudget,
+        next_reservation: u64,
+    ) {
+        let campaign_id = candidate.request.campaign_id;
+        if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
+            campaign.budget = budget;
+            campaign.next_reservation = next_reservation;
+            campaign.claims.push(candidate.claim);
+            return;
+        }
+        let card = &candidate.card;
+        let policies = &self.config.policies;
+        let pin = CampaignPin {
+            card_id: card.card_id,
+            card_revision: card.revision,
+            map_revision: card.pin.map_revision,
+            recipe_versions: card.pin.recipe_versions.clone(),
+            policy_version: "v3_initial".to_string(),
+            config_hash: card.pin.config_hash,
+            release_bundle_id: Digest32([0; 32]),
+        };
+        let campaign = CampaignState {
+            campaign_id,
+            card_id: card.card_id,
+            symbol: card.symbol,
+            side: card.side,
+            stf: card.scenario_tf,
+            alignment: card.alignment,
+            rank: card.rank,
+            entry_view: card.view_id,
+            pin,
+            planned: card.stages.clone(),
+            r0_plan: candidate.r0_plan,
+            budget,
+            ledger: CampaignLedger::open(campaign_id, card.side, policies.scenario.fees),
+            geometry: candidate.geometry,
+            target: candidate.target,
+            runner_fraction: policies.scenario.runner_fraction,
+            opened_at: None,
+            protection: None,
+            protection_book: None,
+            pending_stop: None,
+            thesis: None,
+            htf_latch: false,
+            stages_filled: Default::default(),
+            next_reservation,
+            closed: None,
+            step_facts: CampaignStepFacts::default(),
+            claims: vec![candidate.claim],
+            stop_lines: Vec::new(),
+            fill_unmanaged: false,
+            closure_reported: false,
+        };
+        state.campaigns.insert(campaign_id, campaign);
+    }
+}

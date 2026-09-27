@@ -23,8 +23,8 @@
 //!   candidate as one isolated position against their outermost E (`resolve_outermost_emergency`);
 //!   an opposite-side candidate is not combined.
 //! - Ids: campaign = the card id, layer = the stage's position in the plan (1-based), reservation
-//!   1, intent hash = domain digest of `(card id hex, stage, close)` (the canonical encoding holds
-//!   i64 integers only); grant expiry = one sTF bar.
+//!   1, intent hash = domain digest of `(card id, stage, close)` (ids are 16-hex strings on the
+//!   wire); grant expiry = one sTF bar.
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
@@ -255,14 +255,13 @@ impl CampaignProbe {
                 continue;
             };
             self.counts.candidates += 1;
-            notes.push(format!("{:016x} plan {:?}", card_id.0, ctx.target_plan));
+            notes.push(format!("{card_id} plan {:?}", ctx.target_plan));
             let Some(request) = self.build_request(step, &ctx, equity)? else {
                 continue;
             };
             if let Some((candidate, facts)) = self.size_candidate(step, &ctx, request)? {
                 notes.push(format!(
-                    "{:016x} {:?} qty {} u {} limit {}",
-                    card_id.0,
+                    "{card_id} {:?} qty {} u {} limit {}",
                     facts.stage,
                     facts.sized.qty.0,
                     facts.sized.u_px.0,
@@ -314,11 +313,7 @@ impl CampaignProbe {
             .map_err(|error| refuse(error.to_string()))?;
         let intent_hash = canonical_digest(
             "crypto.v3.perf.campaign.intent",
-            &(
-                format!("{:016x}", card.card_id.0),
-                *stage,
-                step.decision_at.0,
-            ),
+            &(card.card_id, *stage, step.decision_at.0),
         )?;
         let request = CapitalRequest::try_from(CapitalRequestFields {
             campaign_id: CampaignId(card.card_id.0),

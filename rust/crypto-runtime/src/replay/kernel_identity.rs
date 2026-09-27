@@ -1,0 +1,108 @@
+//! The SemanticFingerprint of a kernel replay (ARCHITECTURE §5-7 SemanticFingerprint · RunKey;
+//! `super::kernel_run` module docs "Identity").
+//!
+//! Sections of `config_hashes`: the four serde policy sections (map, LSM, trend, scenario — the
+//! `config_hash` field rule of `super::manifest`), the kernel shape (sTFs, trend window, tick,
+//! venue) and, for a contract vector, the map injection. Policies without a serde form enter as
+//! their version names with the engine version (the bump handle, T38).
+use std::collections::BTreeMap;
+
+use crypto_domain::fingerprint::SemanticFingerprint;
+use crypto_domain::ids::{Digest32, canonical_digest};
+use serde::Serialize;
+
+use super::ReplayError;
+use super::kernel_run::{KERNEL_ENGINE_VERSION, KernelRunSpec};
+
+/// Hash tag of a serde policy section.
+pub const POLICY_SECTION_TAG: &str = "crypto.v3.PolicySection.v1";
+
+fn digest_section<T: Serialize>(name: &str, value: &T) -> Result<(String, Digest32), ReplayError> {
+    Ok((
+        name.to_string(),
+        canonical_digest(POLICY_SECTION_TAG, value)?,
+    ))
+}
+
+/// `config_hashes` of `spec` (module docs).
+fn build_config_hashes(spec: &KernelRunSpec) -> Result<BTreeMap<String, Digest32>, ReplayError> {
+    let p = &spec.policies;
+    let shape = (
+        spec.stfs.clone(),
+        spec.trend_bars,
+        spec.tick.0,
+        format!("{:?}", spec.venue),
+    );
+    let mut hashes: BTreeMap<String, Digest32> = [
+        digest_section("map", &p.map)?,
+        digest_section("lsm", &p.lsm)?,
+        digest_section("trend", &p.trend)?,
+        digest_section("scenario", &p.scenario)?,
+        (
+            "kernel".to_string(),
+            canonical_digest("crypto.v3.KernelShape.v1", &shape)?,
+        ),
+    ]
+    .into_iter()
+    .collect();
+    if let Some((stf, injection)) = &spec.injection {
+        let zones: Vec<(String, i64, i64, String, bool)> = injection
+            .zones
+            .iter()
+            .map(|z| {
+                (
+                    format!("{:016x}", z.level_id.0),
+                    z.lo.0,
+                    z.hi.0,
+                    format!("{:?}", z.grade),
+                    z.blocking,
+                )
+            })
+            .collect();
+        let trend = injection.trend.map(|t| format!("{t:?}"));
+        hashes.insert(
+            "injection".to_string(),
+            canonical_digest(
+                "crypto.v3.MapInjection.v1",
+                &(format!("{stf:?}"), zones, trend),
+            )?,
+        );
+    }
+    Ok(hashes)
+}
+
+/// The SemanticFingerprint of `spec` (module docs).
+pub fn build_fingerprint(
+    spec: &KernelRunSpec,
+    package_set_hash: Digest32,
+) -> Result<SemanticFingerprint, ReplayError> {
+    let capabilities = super::inputs::build_capabilities();
+    let mask: Vec<(String, String)> = capabilities
+        .bars
+        .iter()
+        .map(|(tf, state)| (format!("{tf:?}"), format!("{state:?}")))
+        .collect();
+    let capability_mask_hash = canonical_digest("crypto.v3.CapabilityMask.v1", &mask)?;
+    let version = |name: &str| format!("{name}:v3_initial:{KERNEL_ENGINE_VERSION}");
+    let ordering = crypto_domain::envelope::ORDERING_CONTRACT_VERSION;
+    Ok(SemanticFingerprint {
+        engine_version: KERNEL_ENGINE_VERSION.to_string(),
+        domain_schema_hash: canonical_digest("crypto.v3.DomainSchema.v1", &ordering)?,
+        map_policy_version: version("map"),
+        lsm_policy_version: version("lsm"),
+        trend_policy_version: version("trend"),
+        scenario_policy_version: version("scenario"),
+        recipe_set_hash: package_set_hash,
+        campaign_policy_version: version("campaign"),
+        execution_model_version: version("shadow"),
+        cost_model_version: version("costs"),
+        config_hashes: build_config_hashes(spec)?,
+        calibration_versions: BTreeMap::new(),
+        numeric_contract_version: "crypto.v3.numeric.v1".to_string(),
+        time_contract_version: "crypto.v3.time.v1".to_string(),
+        ordering_contract_version: ordering.to_string(),
+        latency_model_version: "replay.pit.v1".to_string(),
+        capability_mask_hash,
+        calibration_set_hash: Digest32([0; 32]),
+    })
+}

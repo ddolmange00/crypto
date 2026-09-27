@@ -1,0 +1,289 @@
+//! ⑩ working stage orders: posting an admitted increase, the per-step tick, the end of an order,
+//! the re-arm acknowledgement (`super` module docs).
+use crypto_campaign::reservation::ReleaseReason;
+use crypto_domain::ids::{CampaignId, Digest32};
+use crypto_domain::num::Qty;
+use crypto_domain::scenario::{EntryStage, ScenarioLifecycle};
+use crypto_domain::shadow::{OrderIntent, OrderState, ProtectionStateFields, ProtectionStatus};
+use crypto_domain::symbol::Side;
+use crypto_domain::transition::DurableTransitionKind as K;
+use crypto_shadow::limit_policy::{
+    LimitAction, LimitTick, QuoteBasis, UpstreamCancel, WorkingOrder,
+};
+
+use super::{ApprovedEntryMeta, all_arms, effect_error};
+use crate::kernel::campaign::StepCampaign;
+use crate::kernel::campaign::booking::build_protection_payload;
+use crate::kernel::payload::{CapitalPayload, OrderClosedPayload, OrderPayload};
+use crate::kernel::state::{DecisionState, StageOrder};
+use crate::kernel::symbol::SymbolLane;
+use crate::kernel::{KernelError, StepWork};
+
+impl StepCampaign<'_> {
+    pub(super) fn apply_rearm(
+        &mut self,
+        state: &mut DecisionState,
+        campaign_id: CampaignId,
+        qty: Qty,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        state
+            .debt
+            .record_protection_ack(campaign_id, qty, self.at)
+            .map_err(effect_error)?;
+        let Some(c) = state.campaigns.get_mut(&campaign_id) else {
+            return Ok(());
+        };
+        let evicted = c
+            .protection_book
+            .as_ref()
+            .is_some_and(|book| book.evicted_minutes() > 0);
+        if let Some(protection) = c.protection
+            && protection.status != ProtectionStatus::Protected
+            && !evicted
+        {
+            let next = crypto_domain::shadow::ProtectionState::try_from(ProtectionStateFields {
+                status: ProtectionStatus::Protected,
+                ..*protection
+            })?;
+            work.push(
+                K::ProtectionMoved,
+                self.at,
+                &build_protection_payload(c, &next),
+            )?;
+            c.protection = Some(next);
+        }
+        Ok(())
+    }
+
+    pub(super) fn post_increase(
+        &mut self,
+        state: &mut DecisionState,
+        lanes: &[SymbolLane<'_>],
+        order: OrderIntent,
+        kill_epoch: u64,
+        meta: &ApprovedEntryMeta,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let working = WorkingOrder::open(
+            order.clone(),
+            kill_epoch,
+            meta.emergency_px,
+            meta.emergency_px,
+        )
+        .map_err(effect_error)?;
+        let last = lanes
+            .iter()
+            .find(|lane| lane.symbol() == meta.symbol)
+            .and_then(|lane| lane.feed.m1.bars.last())
+            .map_or(meta.emergency_px, |bar| bar.bar.close);
+        let arms = all_arms();
+        let authority = state.authority.clone();
+        let tick = LimitTick {
+            now: self.at,
+            tick: self.config.tick,
+            quote: QuoteBasis::LastTrade(last),
+            authority: &authority,
+            mark_extreme: None,
+            sweep_extreme: None,
+            cancel: None,
+            fill_arms: &arms,
+        };
+        let step = working
+            .evaluate_tick(&tick, |_| None, &self.config.policies.fill)
+            .map_err(effect_error)?;
+        let body = &order.body;
+        let payload = OrderPayload {
+            symbol: meta.symbol,
+            campaign_id: meta.campaign_id,
+            card_id: state.campaigns.get(&meta.campaign_id).map(|c| c.card_id),
+            intent_hash: order.intent_hash.to_hex(),
+            side: body.side,
+            stage: Some(meta.stage),
+            reduce_only: false,
+            qty_e8: body.qty.0,
+            limit_e8: step.order.resting_px().map(|px| px.0),
+            emergency_e8: meta.emergency_px.0,
+            time_box_end_us: body.limit_policy.map(|p| p.time_box_end.0),
+            kill_epoch,
+        };
+        work.push(K::OrderIntent, self.at, &payload)?;
+        work.push(K::ShadowOrderCreated, self.at, &payload)?;
+        state.orders.insert(
+            order.intent_hash,
+            StageOrder {
+                order: step.order,
+                campaign_id: meta.campaign_id,
+                symbol: meta.symbol,
+                stage: meta.stage,
+                layer_id: meta.layer_id,
+                reservation_id: meta.reservation_id,
+                u_px: meta.u_px,
+                sweep_extreme: meta.emergency_px,
+                pending_cancel: false,
+                posted_at: self.at,
+            },
+        );
+        Ok(())
+    }
+
+    pub(super) fn release_reservation(
+        &mut self,
+        state: &mut DecisionState,
+        meta: &ApprovedEntryMeta,
+        reason: ReleaseReason,
+        label: &str,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        if let Some(c) = state.campaigns.get_mut(&meta.campaign_id)
+            && c.budget.release(meta.reservation_id, reason).is_ok()
+        {
+            work.push(
+                K::CapitalReleased,
+                self.at,
+                &CapitalPayload {
+                    symbol: meta.symbol,
+                    campaign_id: meta.campaign_id,
+                    stage: meta.stage,
+                    reservation_id: meta.reservation_id,
+                    qty_e8: 0,
+                    u_e8: meta.u_px.0,
+                    reason: label.to_string(),
+                },
+            )?;
+            if c.opened_at.is_none()
+                && !state
+                    .orders
+                    .values()
+                    .any(|o| o.campaign_id == meta.campaign_id)
+            {
+                state.campaigns.remove(&meta.campaign_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// One tick per working order not posted in this step, then terminal orders leave (module
+    /// docs).
+    pub(crate) fn apply_order_ticks(
+        &mut self,
+        state: &mut DecisionState,
+        lanes: &[SymbolLane<'_>],
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let keys: Vec<Digest32> = state.orders.keys().copied().collect();
+        let arms = all_arms();
+        let authority = state.authority.clone();
+        for key in keys {
+            let Some(order) = state.orders.get(&key).cloned() else {
+                continue;
+            };
+            let lane = lanes.iter().find(|lane| lane.symbol() == order.symbol);
+            let mut next = order.clone();
+            if order.posted_at < self.at && !order.order.is_terminal() {
+                let cancel = self.read_upstream_cancel(state, lane, &order);
+                let last = lane
+                    .and_then(|l| l.feed.m1.bars.last())
+                    .map_or(order.order.emergency_px(), |bar| bar.bar.close);
+                let mark_extreme = lane
+                    .and_then(|l| l.feed.m1.bars.last())
+                    .map(|bar| match order.order.side() {
+                        Side::Long => bar.bar.low,
+                        Side::Short => bar.bar.high,
+                    });
+                let tick = LimitTick {
+                    now: self.at,
+                    tick: self.config.tick,
+                    quote: QuoteBasis::LastTrade(last),
+                    authority: &authority,
+                    mark_extreme,
+                    sweep_extreme: Some(order.sweep_extreme),
+                    cancel,
+                    fill_arms: &arms,
+                };
+                let step = order
+                    .order
+                    .evaluate_tick(&tick, |_| None, &self.config.policies.fill)
+                    .map_err(effect_error)?;
+                if let LimitAction::Cancel(cause) = step.action {
+                    self.bump_drop("fill", &format!("ORDER_CANCEL:{cause:?}"));
+                }
+                next.order = step.order;
+            }
+            if next.order.is_terminal() {
+                self.finalize_order(state, &next, work)?;
+            } else {
+                state.orders.insert(key, next);
+            }
+        }
+        Ok(())
+    }
+
+    fn read_upstream_cancel(
+        &self,
+        state: &DecisionState,
+        lane: Option<&SymbolLane<'_>>,
+        order: &StageOrder,
+    ) -> Option<UpstreamCancel> {
+        if order.pending_cancel {
+            return Some(UpstreamCancel::Exit);
+        }
+        let campaign = state.campaigns.get(&order.campaign_id)?;
+        let card = lane.and_then(|l| l.book().read_card(campaign.card_id).ok().flatten());
+        match card {
+            None => Some(UpstreamCancel::Ttl),
+            Some(ctx)
+                if order.stage == EntryStage::Scout
+                    && ctx.card.lifecycle == ScenarioLifecycle::Triggered =>
+            {
+                Some(UpstreamCancel::Triggered)
+            }
+            Some(_) => None,
+        }
+    }
+
+    fn finalize_order(
+        &mut self,
+        state: &mut DecisionState,
+        order: &StageOrder,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        state.orders.remove(&order.order.intent_hash());
+        let booked = order.order.booked();
+        let state_name = order.order.state();
+        let reason = match (booked.0 > 0, state_name) {
+            (true, _) | (_, OrderState::Filled) => ReleaseReason::Completed,
+            (false, OrderState::Expired) => ReleaseReason::Expired,
+            (false, _) if !state.authority.mode.allows_new_risk() => ReleaseReason::Killed,
+            _ => ReleaseReason::Cancelled,
+        };
+        if let Some(c) = state.campaigns.get_mut(&order.campaign_id) {
+            let _ = c.budget.release(order.reservation_id, reason);
+        }
+        if state_name != OrderState::Filled {
+            work.push(
+                K::ShadowOrderCanceled,
+                self.at,
+                &OrderClosedPayload {
+                    symbol: order.symbol,
+                    campaign_id: order.campaign_id,
+                    intent_hash: order.order.intent_hash().to_hex(),
+                    cause: format!("{state_name:?}:{reason:?}"),
+                    booked_e8: booked.0,
+                },
+            )?;
+        }
+        let orphan = state
+            .campaigns
+            .get(&order.campaign_id)
+            .is_some_and(|c| c.opened_at.is_none())
+            && !state
+                .orders
+                .values()
+                .any(|o| o.campaign_id == order.campaign_id);
+        if orphan {
+            state.campaigns.remove(&order.campaign_id);
+        }
+        Ok(())
+    }
+}

@@ -6,6 +6,7 @@ mod arrow_compat;
 mod fixture;
 mod ingest;
 mod ingest_refusals;
+mod live_staging;
 mod reader;
 mod row_rules;
 mod schema;

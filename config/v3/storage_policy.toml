@@ -185,8 +185,10 @@ trading_effect = "no_new_risk"
 [[store]]
 id = "a"
 name = "원장"
-# SQLite WAL mode keeps its -wal/-shm sidecar files next to the database file.
-path = "data/runtime_v3/ledger.sqlite3 · data/runtime_v3/ledger.sqlite3-wal · data/runtime_v3/ledger.sqlite3-shm"
+# SQLite WAL mode keeps its -wal/-shm sidecar files next to the database file. The writer's
+# lockfile (pid·boot_id) and the digest-path payload files of rows above 16KB
+# (crypto-store::ledger::{lock, blob}) sit next to it and belong to this row.
+path = "data/runtime_v3/ledger.sqlite3 · data/runtime_v3/ledger.sqlite3-wal · data/runtime_v3/ledger.sqlite3-shm · data/runtime_v3/ledger.sqlite3.lock · data/runtime_v3/ledger.sqlite3.blobs/<sha256>.json"
 format = "SQLite WAL 단일 파일, 순수 append, 행 ≤ 16KB(초과 = content-addressed 파일 + digest 행)"
 writer = "runtime 원장 태스크(crypto-store::ledger::writer, lockfile(pid·boot_id) + BEGIN EXCLUSIVE)"
 readers = ["runtime", "감사 도구(RO)"]
@@ -294,7 +296,10 @@ tests = ["T113"]
 [[store]]
 id = "h"
 name = "Tape(활성)"
-path = "data/runtime_v3/tape/<yyyymmdd>/<HH>.arrows"
+# Segments `<HH>-<seg:04>.arrows` (crypto-store::tape::segment): an IPC stream is never reopened
+# after a crash and a segment is size-bounded, so one hour holds segments -0000, -0001, …; the
+# writer lock (pid·boot_id) sits at the root.
+path = "data/runtime_v3/tape/<yyyymmdd>/<HH>-<seg>.arrows · data/runtime_v3/tape/.writer.lock"
 format = "Arrow IPC stream(단일 전순서 스트림, 전 심볼·전 stream)"
 writer = "커널 스레드(write-ahead)"
 readers = ["replay", "봉인 job"]

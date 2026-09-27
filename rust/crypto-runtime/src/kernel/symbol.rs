@@ -1,0 +1,460 @@
+//! One symbol's scenario reducers inside the kernel: steps ④ (1m bars), ⑤ (lane closes: map +
+//! LSM close rows + trend) and ⑦ (book step) through the replay driver's per-stage API
+//! (`crate::replay::driver::ScenarioDriver`), plus the trigger-TF series and the mark minutes the
+//! later stages read. The durable transitions of the stages: `LevelEvent` per event, `MapRevision`
+//! per applied lane close, `Scenario*` per card revision (payload = the replay revision line).
+//!
+//! Track facts for the trigger context (`crypto_scenario::trigger::TrackFacts`): per track the
+//! bar close of the event that entered the current phase, the start of the running episode (its
+//! TOUCH's bar open, or the close of the event that opened it) and whether the episode opened
+//! with `CLOSE_BREAK[GAPPED]`.
+use std::collections::BTreeMap;
+
+use crypto_domain::bar::Bar;
+use crypto_domain::campaign::CampaignView;
+use crypto_domain::ids::{LevelTrackId, RecipeVersion};
+use crypto_domain::level::{LevelEvent, LevelEventKind, LsmPhase};
+use crypto_domain::num::Ts;
+use crypto_domain::scenario::{CardKind, ScenarioRevisionKind};
+use crypto_domain::symbol::Symbol;
+use crypto_domain::time::Tf;
+use crypto_domain::transition::DurableTransitionKind;
+use crypto_map::alignment::BtcZoneState;
+use crypto_scenario::book::{FillFact, ScenarioBook, StepOutput};
+use crypto_scenario::trigger::TrackFacts;
+use crypto_shadow::protection::MarkMinute;
+
+use super::event::{MarkOhlc, StepInputs};
+use super::feed::TriggerSeries;
+use super::payload::{MapRevisionPayload, build_level_event_payload};
+use super::{KernelConfig, KernelError, SymbolSource};
+use crate::chain::DurableTransition;
+use crate::dump::DumpError;
+use crate::replay::driver::{
+    BookContext, LaneView, ReplaySettings, ReplaySink, ScenarioDriver, StepView,
+};
+use crate::replay::lines::{ErrorLine, FunnelLine, RevisionLine, view_ref};
+
+/// Collects the driver's lines of one stage.
+#[derive(Debug, Default)]
+pub struct LineSink {
+    pub revisions: Vec<RevisionLine>,
+    pub funnel: Vec<FunnelLine>,
+    pub errors: Vec<ErrorLine>,
+}
+
+impl ReplaySink for LineSink {
+    fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError> {
+        self.revisions.push(line.clone());
+        Ok(())
+    }
+    fn write_funnel(&mut self, line: &FunnelLine) -> Result<(), DumpError> {
+        self.funnel.push(line.clone());
+        Ok(())
+    }
+    fn write_error(&mut self, line: &ErrorLine) -> Result<(), DumpError> {
+        self.errors.push(line.clone());
+        Ok(())
+    }
+    fn record_step(&mut self, _step_us: u64, _load_us: Option<u64>) {}
+    fn inspect_step(&mut self, _step: &StepView<'_>) -> Result<(), DumpError> {
+        Ok(())
+    }
+}
+
+/// What a symbol's ④ ⑤ ⑦ produced in one step.
+#[derive(Debug, Default)]
+pub struct SymbolStepOut {
+    pub symbol: Option<Symbol>,
+    pub frozen: bool,
+    pub transitions: Vec<DurableTransition>,
+    /// LevelEvents of the step (④ intrabar and ⑤ close rows), in emission order.
+    pub events: Vec<LevelEvent>,
+    /// sTFs whose lane closed at this barrier.
+    pub closed_stfs: Vec<Tf>,
+    pub book: Option<StepOutput>,
+    pub funnel: Vec<FunnelLine>,
+    pub revisions: Vec<RevisionLine>,
+    pub errors: Vec<ErrorLine>,
+    /// The step's 1m bars (fills, thesis, triggers).
+    pub minutes: Vec<Bar>,
+}
+
+impl SymbolStepOut {
+    pub fn frozen(symbol: Symbol) -> SymbolStepOut {
+        SymbolStepOut {
+            symbol: Some(symbol),
+            frozen: true,
+            ..SymbolStepOut::default()
+        }
+    }
+}
+
+/// Phase / episode bookkeeping of one track (module docs).
+#[derive(Debug, Clone, Copy)]
+struct TrackRecord {
+    phase: LsmPhase,
+    facts: TrackFacts,
+    episode: u64,
+}
+
+/// One symbol in the kernel (module docs).
+pub struct SymbolLane<'a> {
+    symbol: Symbol,
+    driver: ScenarioDriver<'a>,
+    pub feed: TriggerSeries,
+    /// Mark minutes by open time (R3, or S4 from the Tape bar), retained for the late window.
+    pub marks: BTreeMap<Ts, MarkMinute>,
+    closed: Vec<(usize, bool)>,
+    tracks: BTreeMap<LevelTrackId, TrackRecord>,
+    /// LevelEvents of the retention window (trigger invalidation and TRIGGERED lookups).
+    recent_events: Vec<LevelEvent>,
+}
+
+fn kind_of_revision(kind: ScenarioRevisionKind) -> DurableTransitionKind {
+    match kind {
+        ScenarioRevisionKind::Created => DurableTransitionKind::ScenarioCreated,
+        ScenarioRevisionKind::Revised => DurableTransitionKind::ScenarioRevised,
+        ScenarioRevisionKind::Promoted => DurableTransitionKind::ScenarioPromoted,
+        ScenarioRevisionKind::Invalidated => DurableTransitionKind::ScenarioInvalidated,
+        ScenarioRevisionKind::Expired => DurableTransitionKind::ScenarioExpired,
+        ScenarioRevisionKind::Replaced => DurableTransitionKind::ScenarioReplaced,
+    }
+}
+
+/// The stage fills a book step at `close` may read: those booked by then (`at ≤ close`; a
+/// catch-up book step never sees a fill of a later minute of the same step).
+pub fn select_known_fills(fills: &[FillFact], close: Ts) -> Vec<FillFact> {
+    fills
+        .iter()
+        .filter(|fill| fill.at <= close)
+        .copied()
+        .collect()
+}
+
+/// Mark minutes kept behind the barrier: the S3 late window plus the longest protection backlog
+/// the evaluator walks in one step (one day, a restart gap).
+const MARK_RETENTION_US: i64 = 24 * 3_600_000_000;
+
+impl<'a> SymbolLane<'a> {
+    pub fn create(config: &'a KernelConfig, source: SymbolSource<'a>) -> Result<Self, KernelError> {
+        let policies = &config.policies;
+        let settings = ReplaySettings {
+            venue: config.venue,
+            symbol: source.symbol,
+            tick: config.tick,
+            map: &policies.map,
+            lsm: &policies.lsm,
+            trend: &policies.trend,
+            scenario: &policies.scenario,
+            stfs: &config.stfs,
+            history_start: source.history_start,
+            trend_bars: config.trend_bars,
+            config_hash: config.config_hash,
+        };
+        let mut driver = ScenarioDriver::create(source.book, settings, source.last_close, &[])?;
+        driver.enable_fresh_events();
+        for ((symbol, stf), injection) in &config.injections {
+            if *symbol == source.symbol {
+                driver.set_injection(*stf, injection.clone());
+            }
+        }
+        Ok(SymbolLane {
+            symbol: source.symbol,
+            driver,
+            feed: TriggerSeries::new(config.venue, source.symbol)?,
+            marks: BTreeMap::new(),
+            closed: Vec::new(),
+            tracks: BTreeMap::new(),
+            recent_events: Vec::new(),
+        })
+    }
+
+    pub fn symbol(&self) -> Symbol {
+        self.symbol
+    }
+
+    pub fn book(&self) -> &ScenarioBook {
+        self.driver.book()
+    }
+
+    pub fn lanes(&self) -> Vec<LaneView<'_>> {
+        self.driver.lanes()
+    }
+
+    pub fn open_card_count(&self) -> usize {
+        self.driver.book().read_open_card_ids().len()
+    }
+
+    pub fn bar_book(&self) -> &'a crate::dump::book::BarBook {
+        self.driver.bar_book()
+    }
+
+    pub fn costs(&self) -> crypto_scenario::book::CostInputs {
+        self.driver.costs()
+    }
+
+    pub fn track_facts(&self, track: LevelTrackId) -> Option<TrackFacts> {
+        self.tracks.get(&track).map(|record| record.facts)
+    }
+
+    /// Retained LevelEvents of `track`, emission order.
+    pub fn read_track_events(&self, track: LevelTrackId) -> Vec<LevelEvent> {
+        self.recent_events
+            .iter()
+            .filter(|event| event.track_id == track)
+            .cloned()
+            .collect()
+    }
+
+    /// The retained LevelEvent with idempotency key `key`.
+    pub fn find_event(&self, key: &crypto_domain::level::LevelEventKey) -> Option<LevelEvent> {
+        self.recent_events
+            .iter()
+            .rev()
+            .find(|event| &event.idempotency_key() == key)
+            .cloned()
+    }
+
+    pub fn take_btc_states(&mut self) -> Vec<BtcZoneState> {
+        self.driver.take_btc_states()
+    }
+
+    /// Mark minutes of the step: R3 bodies, else S4 from the Tape's 1m bar of the minute.
+    pub fn record_marks(&mut self, inputs: &StepInputs, at: Ts) {
+        for fact in inputs.marks.get(&self.symbol).into_iter().flatten() {
+            self.marks.insert(fact.open_time, fact.to_minute());
+        }
+        for (_, bar) in inputs.bars.get(&self.symbol).into_iter().flatten() {
+            self.marks
+                .entry(bar.open_time)
+                .or_insert_with(|| MarkMinute {
+                    open_time: bar.open_time,
+                    ws: None,
+                    sampled: None,
+                    official: None,
+                    last: None,
+                })
+                .last
+                .get_or_insert(
+                    MarkOhlc {
+                        open: bar.open,
+                        high: bar.high,
+                        low: bar.low,
+                        close: bar.close,
+                    }
+                    .to_bar(),
+                );
+        }
+        let keep = Ts(at.0 - MARK_RETENTION_US);
+        self.marks = self.marks.split_off(&keep);
+    }
+
+    /// Steps ④ and ⑤ for this symbol. Late bars (a restart's downtime, EXEC-05 "정지 중 마감 봉")
+    /// whose close is a lane close before the barrier close their lanes and run their book step in
+    /// minute order first (a missed close is processed, never skipped), each with the book context
+    /// of its own minute: `catchup`'s campaigns, only the stage fills with `at ≤` that close, and
+    /// the BTC states known by it — the kernel's prefix plus this lane's own states of the step
+    /// (the BTC lane), cut at the close by the book step (`available_at ≤ at`).
+    pub fn apply_bars_and_closes(
+        &mut self,
+        inputs: &StepInputs,
+        at: Ts,
+        catchup: &BookContext<'_>,
+    ) -> Result<SymbolStepOut, KernelError> {
+        let mut out = SymbolStepOut {
+            symbol: Some(self.symbol),
+            ..SymbolStepOut::default()
+        };
+        let mut sink = LineSink::default();
+        for (_, bar) in inputs.bars.get(&self.symbol).into_iter().flatten() {
+            self.feed.apply_minute(bar)?;
+            self.driver.feed_minute(bar, &mut sink)?;
+            out.minutes.push(bar.clone());
+            let close = bar.close_time()?;
+            if close < at && self.driver.has_close_at(close)? {
+                let closed = self.driver.close_lanes(close, &mut sink)?;
+                self.record_map_revisions(&closed, at, &mut out)?;
+                self.step_catchup_book(close, closed, catchup, &mut sink)?;
+            }
+        }
+        self.closed = if self.driver.has_close_at(at)? {
+            self.driver.close_lanes(at, &mut sink)?
+        } else {
+            Vec::new()
+        };
+        let closed = self.closed.clone();
+        self.record_map_revisions(&closed, at, &mut out)?;
+        for line in &sink.revisions {
+            out.transitions.push(DurableTransition::build(
+                kind_of_revision(line.revision_kind),
+                at,
+                line,
+            )?);
+        }
+        out.revisions.extend(std::mem::take(&mut sink.revisions));
+        out.funnel.extend(std::mem::take(&mut sink.funnel));
+        let events = self.driver.take_fresh();
+        for event in &events {
+            out.transitions.push(DurableTransition::build(
+                DurableTransitionKind::LevelEvent,
+                at,
+                &build_level_event_payload(self.symbol, event),
+            )?);
+        }
+        self.record_track_facts(&events);
+        self.recent_events.extend(events.iter().cloned());
+        let from = Ts(at.0 - TriggerSeries::RETENTION.0);
+        let cut = self
+            .recent_events
+            .partition_point(|event| event.available_at < from);
+        if cut > 0 && cut * 2 >= self.recent_events.len() {
+            self.recent_events.drain(..cut);
+        }
+        out.events = events;
+        out.errors = sink.errors;
+        Ok(out)
+    }
+
+    /// One catch-up book step at `close` (see [`SymbolLane::apply_bars_and_closes`]).
+    fn step_catchup_book(
+        &mut self,
+        close: Ts,
+        closed: Vec<(usize, bool)>,
+        catchup: &BookContext<'_>,
+        sink: &mut LineSink,
+    ) -> Result<(), KernelError> {
+        let fills = select_known_fills(catchup.fills, close);
+        let own = self.driver.btc_states();
+        let merged: Vec<BtcZoneState>;
+        let btc = if own.is_empty() {
+            catchup.btc
+        } else {
+            let mut all = catchup.btc.to_vec();
+            all.extend(own.iter().cloned());
+            all.sort_by_key(|state| state.available_at);
+            merged = all;
+            &merged
+        };
+        let ctx = BookContext {
+            campaigns: catchup.campaigns,
+            fills: &fills,
+            btc,
+            recipes: catchup.recipes,
+        };
+        self.driver.step_book(close, closed, &ctx, sink)?;
+        Ok(())
+    }
+
+    fn record_map_revisions(
+        &self,
+        closed: &[(usize, bool)],
+        at: Ts,
+        out: &mut SymbolStepOut,
+    ) -> Result<(), KernelError> {
+        let lanes = self.driver.lanes();
+        for (index, applied) in closed {
+            let lane = &lanes[*index];
+            out.closed_stfs.push(lane.stf);
+            if let (true, Some(views)) = (*applied, lane.views) {
+                let payload = MapRevisionPayload {
+                    symbol: self.symbol,
+                    stf: lane.stf,
+                    map_revision: self.driver.map_revision(),
+                    views: views
+                        .views
+                        .iter()
+                        .map(|entry| {
+                            (
+                                view_ref(entry.view.view_id),
+                                entry.view.lo.0,
+                                entry.view.hi.0,
+                            )
+                        })
+                        .collect(),
+                };
+                out.transitions.push(DurableTransition::build(
+                    DurableTransitionKind::MapRevision,
+                    at,
+                    &payload,
+                )?);
+            }
+        }
+        Ok(())
+    }
+
+    fn record_track_facts(&mut self, events: &[LevelEvent]) {
+        let lanes = self.driver.lanes();
+        for event in events {
+            let phase = lanes
+                .iter()
+                .find(|lane| lane.stf == event.stf)
+                .and_then(|lane| lane.lsm.read_track(event.view_id))
+                .map(|track| track.state.phase);
+            let close = event.bar_ref.close_time;
+            let record = self.tracks.entry(event.track_id).or_insert(TrackRecord {
+                phase: phase.unwrap_or(LsmPhase::Idle),
+                facts: TrackFacts {
+                    phase_since: close,
+                    episode_start: event.bar_ref.open_time,
+                    gapped_episode: false,
+                },
+                episode: event.episode_id.0,
+            });
+            if record.episode != event.episode_id.0 {
+                record.episode = event.episode_id.0;
+                record.facts.episode_start = if event.kind == LevelEventKind::Touch {
+                    event.bar_ref.open_time
+                } else {
+                    close
+                };
+                record.facts.gapped_episode =
+                    event.kind == LevelEventKind::CloseBreak && event.gapped;
+            }
+            if let Some(phase) = phase
+                && phase != record.phase
+            {
+                record.phase = phase;
+                record.facts.phase_since = close;
+            }
+            if event.kind == LevelEventKind::LevelExpire {
+                self.tracks.remove(&event.track_id);
+            }
+        }
+    }
+
+    /// Step ⑦ for this symbol (runs only when a lane closed at this barrier).
+    pub fn apply_book(
+        &mut self,
+        at: Ts,
+        out: &mut SymbolStepOut,
+        campaigns: &[CampaignView],
+        fills: &[FillFact],
+        btc: &[BtcZoneState],
+        recipes: &BTreeMap<CardKind, Vec<RecipeVersion>>,
+    ) -> Result<(), KernelError> {
+        let closed = std::mem::take(&mut self.closed);
+        if closed.is_empty() {
+            return Ok(());
+        }
+        let mut sink = LineSink::default();
+        let ctx = BookContext {
+            campaigns,
+            fills,
+            btc,
+            recipes,
+        };
+        out.book = self.driver.step_book(at, closed, &ctx, &mut sink)?;
+        for line in &sink.revisions {
+            out.transitions.push(DurableTransition::build(
+                kind_of_revision(line.revision_kind),
+                at,
+                line,
+            )?);
+        }
+        out.revisions.extend(sink.revisions);
+        out.funnel.extend(sink.funnel);
+        out.errors.extend(sink.errors);
+        Ok(())
+    }
+}

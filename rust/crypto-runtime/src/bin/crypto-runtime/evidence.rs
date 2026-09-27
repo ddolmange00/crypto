@@ -92,6 +92,37 @@ pub(super) struct AblationCheckArgs {
 pub(super) enum PerfCommand {
     /// Warm-up 1 + measured 5 runs of one stage over [--from, --to): one JSON line.
     Step(PerfStepArgs),
+    /// Warm-up 1 + measured 5 kernel replays of one window (`--single`: one run, its outcome).
+    Replay(PerfReplayArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct PerfReplayArgs {
+    #[arg(long)]
+    venue: String,
+    /// Comma-separated symbols (BTC,ETH,…), stepped in symbol rank.
+    #[arg(long)]
+    symbols: String,
+    #[arg(long)]
+    from: String,
+    #[arg(long)]
+    to: String,
+    #[arg(long, default_value = "data/lake")]
+    lake_root: PathBuf,
+    #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
+    ledger: PathBuf,
+    #[arg(long, default_value = "config/v3/mmr_table.v1.toml")]
+    mmr_table: PathBuf,
+    #[arg(long, default_value = "strategies")]
+    strategies: PathBuf,
+    /// Do not record the operator KILL_CLEAR fixture row at --from (genesis KILL_ENTRIES stays).
+    #[arg(long)]
+    no_clear: bool,
+    /// One run: print its outcome (identity, DecisionHash, funnel) instead of the timing report.
+    #[arg(long)]
+    single: bool,
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -213,6 +244,46 @@ pub(super) fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCod
     let summary = execute_lsm_dump(&command)?;
     println!("{}", build_lsm_dump_line(&summary, &command.out));
     Ok(exit_code_for(summary.counts.errors == 0))
+}
+
+pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<ExitCode> {
+    let from_us = parse_minute_instant("from", &args.from)?;
+    let symbols = args
+        .symbols
+        .split(',')
+        .map(parse_symbol_arg)
+        .collect::<Result<Vec<_>, _>>()?;
+    let spec = crypto_runtime::replay::kernel_run::KernelRunSpec {
+        name: format!("perf_replay_{}", args.symbols.replace(',', "_")),
+        venue: parse_venue_arg(&args.venue)?,
+        symbols,
+        from_us,
+        to_us: parse_minute_instant("to", &args.to)?,
+        stfs: vec![Tf::H1, Tf::H4],
+        trend_bars: crypto_runtime::perf::SCENARIO_TREND_BARS,
+        tick: Px(1),
+        lake_root: args.lake_root,
+        ledger: args.ledger,
+        mmr_table: args.mmr_table,
+        strategies_root: args.strategies,
+        clear_at: (!args.no_clear).then_some(crypto_domain::num::Ts(from_us)),
+        policies: crypto_runtime::kernel::KernelPolicies::v3_initial(),
+        faults: crypto_runtime::kernel::FaultPlan::default(),
+        injection: None,
+    };
+    let line = if args.single {
+        let outcome = crypto_runtime::replay::kernel_run::execute_kernel_run(&spec, None)?;
+        serde_json::to_string(&outcome)?
+    } else {
+        serde_json::to_string(&crypto_runtime::perf::replay_run::execute_perf_replay(
+            &spec,
+        )?)?
+    };
+    if let Some(out) = &args.out {
+        std::fs::write(out, format!("{line}\n")).with_context(|| out.display().to_string())?;
+    }
+    println!("{line}");
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(super) fn execute_perf_step_args(args: PerfStepArgs) -> anyhow::Result<ExitCode> {

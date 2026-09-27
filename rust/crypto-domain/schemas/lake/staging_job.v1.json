@@ -38,11 +38,14 @@
       "description": "crypto_domain::symbol::Symbol code (CORE_SYMBOLS only)."
     },
     "stream": {
-      "enum": ["bars_1m", "mark_1m"],
-      "description": "Lake stream name = `table.stream` of the lake schema (bars_1m = R1, mark_1m = R3)."
+      "enum": ["bars_1m", "mark_1m", "trades_1m", "open_interest_1m", "premium_1m"],
+      "description": "Lake stream name = `table.stream` of the lake schema (bars_1m = R1, mark_1m = R3, trades_1m = R9 rollup, open_interest_1m = R5, premium_1m = R6)."
     },
     "lake_schema": {
-      "enum": ["crypto.v3.lake.bar_ohlcv.v1", "crypto.v3.lake.mark_ohlc.v1"]
+      "enum": [
+        "crypto.v3.lake.bar_ohlcv.v1", "crypto.v3.lake.mark_ohlc.v1", "crypto.v3.lake.agg_trade_flow.v1",
+        "crypto.v3.lake.open_interest.v1", "crypto.v3.lake.premium_index.v1"
+      ]
     },
     "lake_schema_sha256": {
       "type": "string",
@@ -69,6 +72,10 @@
       "type": "string",
       "pattern": "\\S",
       "description": "Source of the publish_lag_us value (document URL or measurement file path + measured statistic). Copied to the manifest series entry the first time the series is written; later jobs of the series must carry the same publish_lag_us (a different value = refused)."
+    },
+    "available_at_rule": {
+      "enum": ["PUBLISH_LAG", "RECEIVED_AT"],
+      "description": "Optional; absent = PUBLISH_LAG (every Python job). PUBLISH_LAG: available_at = open_time + interval_us + publish_lag_us for every row. RECEIVED_AT = live capture job written by crypto-store (`crypto_store::lake::live_staging`): rows carry available_at = received_at (ARCHITECTURE.md §5-3 live; only available_at >= open_time + interval_us is checked), publish_lag_us = 0 with publish_lag_evidence = crypto_store::lake::LIVE_CAPTURE_EVIDENCE, and exactly one source `capture:<venue>/<stream>` whose sha256 is the job's staged_digest (raw live frames are not persisted, §3-4 N7). The series keeps the publish lag of its historical jobs."
     },
     "window": {
       "type": "object",

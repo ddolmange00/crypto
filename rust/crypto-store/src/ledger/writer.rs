@@ -1,0 +1,518 @@
+//! The single ledger writer (`crypto-store::ledger::writer`, ARCHITECTURE.md §3-2 row a · §6-2).
+//!
+//! Every append is one `BEGIN EXCLUSIVE` transaction committed with `synchronous=FULL` before the
+//! call returns (P0 semantics: durable before the caller proceeds). Rows keep the caller's order
+//! (= kernel order = chain order); nothing is reordered by lane inside a batch.
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crypto_domain::fingerprint::RunKey;
+use crypto_domain::num::Ts;
+use crypto_domain::transition::DurableTransitionKind;
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use serde_json::{Map, Value};
+
+use super::blob::{blob_dir_of, read_blob, write_blob};
+use super::chain::{LedgerTail, verify_ledger};
+use super::error::LedgerError;
+use super::lane::{Watermark, assess_admission};
+use super::lock::{LedgerLock, LockOwner, create_ledger_lock};
+use super::policy::LedgerPolicy;
+use super::record::{
+    ChainMark, CheckpointFile, CheckpointRecord, EXTERNAL_PAYLOAD_KEY, TransitionRecord,
+    claims_external_key, compute_transition_digest, encode_payload, kind_name, parse_external_ref,
+};
+use super::schema::{
+    INSERT_ROW_SQL, LedgerMeta, ROW_PAYLOAD_LIMIT_BYTES, apply_writer_pragmas, initialize,
+    is_empty_database, validate_schema,
+};
+use crate::retention::budget::{FreeSpaceProbe, validate_storage_budget};
+use crate::retention::policy::Preflight;
+
+/// Everything [`LedgerWriter::open`] needs besides the path.
+pub struct LedgerOptions {
+    /// Genesis of the chain; a new ledger stores it, an existing one must match it.
+    pub genesis: RunKey,
+    pub owner: LockOwner,
+    pub policy: LedgerPolicy,
+    /// `[preflight]` of the storage policy (StorageBudget, C20-12).
+    pub preflight: Preflight,
+    pub free_space: Box<dyn FreeSpaceProbe + Send>,
+}
+
+/// Result of a committed append.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppendReceipt {
+    /// Seq range written, `None` for an empty batch.
+    pub seqs: Option<(u64, u64)>,
+    /// Tail after the commit.
+    pub tail: LedgerTail,
+    /// Partial-chain mark written in the same commit, if one fell due.
+    pub mark: Option<ChainMark>,
+}
+
+/// Result of one `wal_checkpoint(TRUNCATE)` attempt (§4-2, busy_timeout 0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalCheckpoint {
+    /// SQLITE_BUSY: a reader or writer prevented completion (counted as a failed attempt).
+    pub busy: bool,
+    pub wal_frames: i64,
+    pub checkpointed_frames: i64,
+}
+
+/// Sizes of the ledger files and the §4-2 WAL thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerHealth {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub wal_alarm: bool,
+    pub wal_degraded: bool,
+}
+
+struct PlannedRow {
+    seq: u64,
+    chain_seq: u64,
+    kind_name: String,
+    available_at: Ts,
+    payload: String,
+    head: [u8; 32],
+}
+
+struct EncodedRecord {
+    kind: DurableTransitionKind,
+    kind_name: String,
+    available_at: Ts,
+    payload: String,
+}
+
+pub struct LedgerWriter {
+    conn: Connection,
+    path: PathBuf,
+    blob_dir: PathBuf,
+    meta: LedgerMeta,
+    policy: LedgerPolicy,
+    preflight: Preflight,
+    free_space: Box<dyn FreeSpaceProbe + Send>,
+    tail: LedgerTail,
+    /// Declared last: dropped after the connection closes.
+    _lock: LedgerLock,
+}
+
+impl LedgerWriter {
+    /// Takes the lockfile, opens or creates the ledger, verifies the whole chain and positions
+    /// the writer at the verified tail. A torn WAL tail is discarded by SQLite's own recovery
+    /// (that batch was never acknowledged); any row-level violation refuses the open.
+    pub fn open(path: &Path, options: LedgerOptions) -> Result<LedgerWriter, LedgerError> {
+        options.policy.validate()?;
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(LedgerError::io(parent))?;
+        }
+        let lock = create_ledger_lock(path, &options.owner)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut conn =
+            Connection::open_with_flags(path, flags).map_err(LedgerError::sqlite(path))?;
+        apply_writer_pragmas(&conn, path, options.policy.writer_busy_timeout)?;
+        if is_empty_database(&conn, path)? {
+            initialize(&mut conn, path, &options.genesis)?;
+        }
+        let meta = validate_schema(&conn, path)?;
+        if meta.genesis != options.genesis {
+            return Err(LedgerError::GenesisMismatch {
+                path: path.to_path_buf(),
+                stored: meta.genesis,
+                requested: options.genesis,
+            });
+        }
+        let tail = verify_ledger(&conn, path, &meta.genesis, options.policy.reader_page_rows)?;
+        Ok(LedgerWriter {
+            conn,
+            path: path.to_path_buf(),
+            blob_dir: blob_dir_of(path),
+            meta,
+            policy: options.policy,
+            preflight: options.preflight,
+            free_space: options.free_space,
+            tail,
+            _lock: lock,
+        })
+    }
+
+    pub fn tail(&self) -> LedgerTail {
+        self.tail
+    }
+
+    pub fn meta(&self) -> &LedgerMeta {
+        &self.meta
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Appends one step's transitions in one exclusive transaction (module docs of
+    /// [`super`]); `watermark` = the runtime's current census step. All-or-nothing: on any error
+    /// nothing is written and the tail is unchanged.
+    pub fn append(
+        &mut self,
+        batch: &[TransitionRecord],
+        watermark: Watermark,
+    ) -> Result<AppendReceipt, LedgerError> {
+        let encoded = batch
+            .iter()
+            .map(|record| self.encode_record(record))
+            .collect::<Result<Vec<_>, _>>()?;
+        if encoded.is_empty() {
+            return Ok(AppendReceipt {
+                seqs: None,
+                tail: self.tail,
+                mark: None,
+            });
+        }
+        let bytes: u64 = encoded
+            .iter()
+            .map(|record| record.payload.len() as u64)
+            .sum();
+        self.validate_commit_bounds(encoded.len(), bytes)?;
+        if assess_admission(encoded.iter().map(|record| record.kind), watermark)? {
+            self.validate_budget(bytes)?;
+        }
+        let (rows, tail, mark) = self.plan_rows(encoded)?;
+        self.commit(&rows)?;
+        self.tail = tail;
+        Ok(AppendReceipt {
+            seqs: Some((rows[0].seq, tail.last_seq)),
+            tail,
+            mark,
+        })
+    }
+
+    /// Records the pointer of a state checkpoint already written and fsynced outside the ledger
+    /// (§4-2), with the running `(seq, h)`. Lane P3: shed at W4/W5.
+    pub fn append_checkpoint(
+        &mut self,
+        file: CheckpointFile,
+        available_at: Ts,
+        watermark: Watermark,
+    ) -> Result<AppendReceipt, LedgerError> {
+        validate_checkpoint_path(&file.path)?;
+        assess_admission([DurableTransitionKind::Checkpoint], watermark)?;
+        let mark = ChainMark {
+            seq: self.tail.chain.last_seq,
+            head: self.tail.chain.head,
+        };
+        let row =
+            self.build_checkpoint_row(self.tail.last_seq + 1, available_at, mark, Some(file))?;
+        self.validate_budget(row.payload.len() as u64)?;
+        self.commit(std::slice::from_ref(&row))?;
+        self.tail.last_seq = row.seq;
+        self.tail.chained_since_mark = 0;
+        Ok(AppendReceipt {
+            seqs: Some((row.seq, row.seq)),
+            tail: self.tail,
+            mark: Some(mark),
+        })
+    }
+
+    /// Digest path (T116): stores the canonical payload of `record` as a content-addressed file
+    /// (durable before return) and returns the record to append in its place, whose payload is
+    /// `{"external_payload":{"bytes":…,"sha256":…}}`. Same lane admission as the record itself.
+    pub fn externalize(
+        &mut self,
+        record: &TransitionRecord,
+        watermark: Watermark,
+    ) -> Result<TransitionRecord, LedgerError> {
+        validate_appendable_kind(record.kind)?;
+        let payload = encode_payload(record.kind, &record.payload)?;
+        if payload.len() as u64 > self.policy.max_external_payload_bytes {
+            return Err(LedgerError::InvalidRecord {
+                kind: record.kind,
+                reason: format!(
+                    "payload {} bytes above max_external_payload_bytes {}",
+                    payload.len(),
+                    self.policy.max_external_payload_bytes
+                ),
+            });
+        }
+        if assess_admission([record.kind], watermark)? {
+            self.validate_budget(payload.len() as u64)?;
+        }
+        let reference = write_blob(&self.blob_dir, payload.as_bytes())?;
+        let reference =
+            serde_json::to_value(reference).map_err(|error| LedgerError::InvalidRecord {
+                kind: record.kind,
+                reason: error.to_string(),
+            })?;
+        let mut payload = Map::new();
+        payload.insert(EXTERNAL_PAYLOAD_KEY.to_string(), reference);
+        Ok(TransitionRecord {
+            kind: record.kind,
+            available_at: record.available_at,
+            payload: Value::Object(payload),
+        })
+    }
+
+    /// One `PRAGMA wal_checkpoint(TRUNCATE)` with busy_timeout 0 (§4-2: never delays a P0
+    /// commit), then the writer busy timeout is restored.
+    pub fn try_truncate_wal(&mut self) -> Result<WalCheckpoint, LedgerError> {
+        let sqlite = || LedgerError::sqlite(&self.path);
+        self.conn
+            .busy_timeout(std::time::Duration::ZERO)
+            .map_err(sqlite())?;
+        let result = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok(WalCheckpoint {
+                    busy: row.get::<_, i64>(0)? != 0,
+                    wal_frames: row.get(1)?,
+                    checkpointed_frames: row.get(2)?,
+                })
+            })
+            .map_err(sqlite());
+        self.conn
+            .busy_timeout(self.policy.writer_busy_timeout)
+            .map_err(sqlite())?;
+        result
+    }
+
+    /// Current file sizes and the WAL alarm / degraded flags of §4-2.
+    pub fn read_health(&self) -> Result<LedgerHealth, LedgerError> {
+        let size_of = |path: &Path| match fs::metadata(path) {
+            Ok(meta) => Ok(meta.len()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(LedgerError::io(path)(error)),
+        };
+        let mut wal = self.path.as_os_str().to_os_string();
+        wal.push("-wal");
+        let wal_bytes = size_of(Path::new(&wal))?;
+        Ok(LedgerHealth {
+            db_bytes: size_of(&self.path)?,
+            wal_bytes,
+            wal_alarm: wal_bytes > self.policy.wal_alarm_bytes,
+            wal_degraded: wal_bytes > self.policy.wal_degraded_bytes,
+        })
+    }
+
+    fn encode_record(&self, record: &TransitionRecord) -> Result<EncodedRecord, LedgerError> {
+        validate_appendable_kind(record.kind)?;
+        let payload = encode_payload(record.kind, &record.payload)?;
+        if payload.len() > ROW_PAYLOAD_LIMIT_BYTES {
+            return Err(LedgerError::PayloadTooLarge {
+                kind: record.kind,
+                bytes: payload.len(),
+                limit: ROW_PAYLOAD_LIMIT_BYTES,
+            });
+        }
+        if claims_external_key(&record.payload) {
+            self.validate_external_ref(record.kind, &record.payload)?;
+        }
+        Ok(EncodedRecord {
+            kind: record.kind,
+            kind_name: kind_name(record.kind)?,
+            available_at: record.available_at,
+            payload,
+        })
+    }
+
+    /// A payload using the digest-path key must be exactly a reference whose file is present and
+    /// verifies — the row is never committed ahead of its content.
+    fn validate_external_ref(
+        &self,
+        kind: DurableTransitionKind,
+        payload: &Value,
+    ) -> Result<(), LedgerError> {
+        let reference = parse_external_ref(payload).ok_or_else(|| LedgerError::InvalidRecord {
+            kind,
+            reason: format!("`{EXTERNAL_PAYLOAD_KEY}` is reserved for digest-path references"),
+        })?;
+        read_blob(&self.blob_dir, &reference).map(|_| ())
+    }
+
+    fn validate_commit_bounds(&self, rows: usize, bytes: u64) -> Result<(), LedgerError> {
+        if rows > self.policy.max_rows_per_commit || bytes > self.policy.max_bytes_per_commit {
+            return Err(LedgerError::BatchTooLarge {
+                rows,
+                bytes,
+                max_rows: self.policy.max_rows_per_commit,
+                max_bytes: self.policy.max_bytes_per_commit,
+            });
+        }
+        Ok(())
+    }
+
+    fn validate_budget(&self, planned_bytes: u64) -> Result<(), LedgerError> {
+        let volume = self.path.parent().unwrap_or(Path::new("."));
+        validate_storage_budget(&*self.free_space, volume, &self.preflight, planned_bytes)?;
+        Ok(())
+    }
+
+    /// Seq numbers, chain heads and, when due, the partial-chain mark. The mark never breaks the
+    /// commit bound: it goes at the end of this commit when it fits, otherwise at the start of the
+    /// next commit that has room (placement depends on the batch sequence only; the chain does not
+    /// depend on it at all).
+    fn plan_rows(
+        &self,
+        encoded: Vec<EncodedRecord>,
+    ) -> Result<(Vec<PlannedRow>, LedgerTail, Option<ChainMark>), LedgerError> {
+        let mut tail = self.tail;
+        let mut rows = Vec::with_capacity(encoded.len() + 1);
+        let mut bytes: u64 = encoded.iter().map(|r| r.payload.len() as u64).sum();
+        let mut mark = None;
+        if let Some(first) = encoded.first() {
+            let extra = encoded.len();
+            mark = self.push_mark_if_fits(
+                &mut rows,
+                &mut tail,
+                &mut bytes,
+                extra,
+                first.available_at,
+            )?;
+        }
+        let mut last_available_at = Ts(0);
+        for record in encoded {
+            let seq = tail.last_seq + 1;
+            let chain_seq = tail.chain.last_seq + 1;
+            let digest =
+                compute_transition_digest(&record.kind_name, record.available_at, &record.payload);
+            let head = tail
+                .chain
+                .push(chain_seq, digest)
+                .map_err(|error| LedgerError::corrupt(&self.path, seq, error.to_string()))?;
+            tail.last_seq = seq;
+            tail.chained_since_mark += 1;
+            last_available_at = record.available_at;
+            rows.push(PlannedRow {
+                seq,
+                chain_seq,
+                kind_name: record.kind_name,
+                available_at: record.available_at,
+                payload: record.payload,
+                head: head.0,
+            });
+        }
+        if mark.is_none() {
+            mark =
+                self.push_mark_if_fits(&mut rows, &mut tail, &mut bytes, 0, last_available_at)?;
+        }
+        Ok((rows, tail, mark))
+    }
+
+    /// Appends a due partial-chain mark to `rows` when `rows + 1 + reserved_rows` rows and the
+    /// bytes still fit the commit bound.
+    fn push_mark_if_fits(
+        &self,
+        rows: &mut Vec<PlannedRow>,
+        tail: &mut LedgerTail,
+        bytes: &mut u64,
+        reserved_rows: usize,
+        available_at: Ts,
+    ) -> Result<Option<ChainMark>, LedgerError> {
+        if tail.chained_since_mark < self.policy.partial_chain_interval {
+            return Ok(None);
+        }
+        let point = ChainMark {
+            seq: tail.chain.last_seq,
+            head: tail.chain.head,
+        };
+        let row = self.build_checkpoint_row(tail.last_seq + 1, available_at, point, None)?;
+        let next_bytes = *bytes + row.payload.len() as u64;
+        let next_rows = rows.len() + 1 + reserved_rows;
+        if next_rows > self.policy.max_rows_per_commit
+            || next_bytes > self.policy.max_bytes_per_commit
+        {
+            return Ok(None);
+        }
+        *bytes = next_bytes;
+        rows.push(row);
+        tail.last_seq += 1;
+        tail.chained_since_mark = 0;
+        Ok(Some(point))
+    }
+
+    fn build_checkpoint_row(
+        &self,
+        seq: u64,
+        available_at: Ts,
+        mark: ChainMark,
+        state: Option<CheckpointFile>,
+    ) -> Result<PlannedRow, LedgerError> {
+        let kind = DurableTransitionKind::Checkpoint;
+        let record = CheckpointRecord { chain: mark, state };
+        let value = serde_json::to_value(&record).map_err(|error| LedgerError::InvalidRecord {
+            kind,
+            reason: error.to_string(),
+        })?;
+        Ok(PlannedRow {
+            seq,
+            chain_seq: mark.seq,
+            kind_name: kind_name(kind)?,
+            available_at,
+            payload: encode_payload(kind, &value)?,
+            head: mark.head.0,
+        })
+    }
+
+    fn commit(&mut self, rows: &[PlannedRow]) -> Result<(), LedgerError> {
+        let path = self.path.clone();
+        let sqlite = || LedgerError::sqlite(&path);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Exclusive)
+            .map_err(sqlite())?;
+        {
+            let mut statement = tx.prepare_cached(INSERT_ROW_SQL).map_err(sqlite())?;
+            for row in rows {
+                let beyond = || LedgerError::corrupt(&path, row.seq, "seq beyond i64");
+                let seq = i64::try_from(row.seq).map_err(|_| beyond())?;
+                let chain_seq = i64::try_from(row.chain_seq).map_err(|_| beyond())?;
+                statement
+                    .execute(params![
+                        seq,
+                        row.kind_name,
+                        row.available_at.0,
+                        row.payload,
+                        chain_seq,
+                        row.head.as_slice()
+                    ])
+                    .map_err(sqlite())?;
+            }
+        }
+        tx.commit().map_err(sqlite())
+    }
+}
+
+/// `Checkpoint` rows come from [`LedgerWriter::append_checkpoint`] and the partial-chain marks;
+/// `SegmentOpened/Sealed` wait for rotation (I34-b).
+fn validate_appendable_kind(kind: DurableTransitionKind) -> Result<(), LedgerError> {
+    let reason = match kind {
+        DurableTransitionKind::Checkpoint => "Checkpoint rows are written by append_checkpoint",
+        DurableTransitionKind::SegmentOpened | DurableTransitionKind::SegmentSealed => {
+            "ledger rotation is not implemented (I34-b)"
+        }
+        _ => return Ok(()),
+    };
+    Err(LedgerError::InvalidRecord {
+        kind,
+        reason: reason.to_string(),
+    })
+}
+
+/// Repository-relative, forward slashes, no `..` / empty segment.
+fn validate_checkpoint_path(path: &str) -> Result<(), LedgerError> {
+    let bad = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "..");
+    if bad {
+        return Err(LedgerError::InvalidRecord {
+            kind: DurableTransitionKind::Checkpoint,
+            reason: format!("checkpoint path {path:?} is not repository-relative"),
+        });
+    }
+    Ok(())
+}

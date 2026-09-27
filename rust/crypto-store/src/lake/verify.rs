@@ -16,6 +16,7 @@ use super::manifest::{FileEntry, LakeManifest, SeriesEntry, load_lake_manifest};
 use super::part::{VerifyFailure, verify_part_file};
 use super::paths::MANIFESTS_DIR;
 use super::rows::{BarRow, LakeRow, MarkRow};
+use super::sample_rows::{OpenInterestRow, PremiumRow, TradeRow};
 use super::schema::{
     LakeSchema, LakeStream, load_lake_schema, parse_venue, validate_lake_schemas, venue_name,
 };
@@ -74,6 +75,13 @@ pub fn verify_lake_manifest(manifest_path: &Path) -> Result<LakeVerifyReport, La
         let checked = match stream {
             LakeStream::Bars1m => verify_series::<BarRow>(&lake_root, venue, &schema, series)?,
             LakeStream::Mark1m => verify_series::<MarkRow>(&lake_root, venue, &schema, series)?,
+            LakeStream::Trades1m => verify_series::<TradeRow>(&lake_root, venue, &schema, series)?,
+            LakeStream::OpenInterest1m => {
+                verify_series::<OpenInterestRow>(&lake_root, venue, &schema, series)?
+            }
+            LakeStream::Premium1m => {
+                verify_series::<PremiumRow>(&lake_root, venue, &schema, series)?
+            }
         };
         failures.extend(checked.failures);
         match checked.content_root {

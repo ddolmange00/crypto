@@ -32,6 +32,8 @@ use crate::dump::{DumpError, DumpSource, JsonlWriter, LakeMonths, compute_elapse
 
 pub mod driver;
 pub mod inputs;
+pub mod kernel_identity;
+pub mod kernel_run;
 pub mod lines;
 pub mod manifest;
 pub mod outcome;

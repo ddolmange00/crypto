@@ -1,0 +1,356 @@
+//! Decision state of the kernel: authority, capabilities, campaigns with their budget, ledger,
+//! protection lines and pinned thesis, working stage orders, pending exits and TACTICAL orders,
+//! the effected-intent set and the protection debt book (ARCHITECTURE §6-1 projections; §6-2
+//! "활성 카드·캠페인·예약은 … 메모리 projection").
+//!
+//! The book of cards is the scenario reducer's (`symbol::SymbolLane`); the campaigns read it
+//! through `CampaignView` (previous step end state, T137) and write back stage fills only.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crypto_campaign::accounting::CampaignLedger;
+use crypto_campaign::approval::SpentIntents;
+use crypto_campaign::protection_debt::ProtectionDebtBook;
+use crypto_campaign::ratchet::PendingRealtimeStop;
+use crypto_campaign::reservation::CampaignBudget;
+use crypto_domain::authority::AuthorityState;
+use crypto_domain::campaign::{CampaignLifecycle, CampaignPin, CampaignView, ExitReason};
+use crypto_domain::capability::{Capability, CapabilityState};
+use crypto_domain::ids::{CampaignId, CardId, Digest32, LayerId, ReservationId, ViewId};
+use crypto_domain::level::EpisodeGeom;
+use crypto_domain::num::{Money, Px, Qty, Ts};
+use crypto_domain::scenario::{EntryStage, ZoneBand};
+use crypto_domain::shadow::{OrderIntent, ProtectionState};
+use crypto_domain::symbol::{Side, Symbol};
+use crypto_domain::time::Tf;
+use crypto_domain::trend::{Alignment, Rank};
+use crypto_scenario::book::FillFact;
+use crypto_scenario::cards::policy::AlignmentTable;
+use crypto_scenario::thesis::PinnedThesis;
+use crypto_shadow::limit_policy::WorkingOrder;
+use crypto_shadow::protection::{ProtectionBook, StopLineAt};
+
+/// The management target the campaign pinned at its first stage (MGMT-02: T1 of the card).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TargetPin {
+    pub view_id: ViewId,
+    pub zone: ZoneBand,
+    pub eps: Px,
+}
+
+/// One campaign (one per card, `campaign_id` = `card_id`).
+#[derive(Debug, Clone)]
+pub struct CampaignState {
+    pub campaign_id: CampaignId,
+    pub card_id: CardId,
+    pub symbol: Symbol,
+    pub side: Side,
+    pub stf: Tf,
+    pub alignment: Alignment,
+    pub rank: Rank,
+    pub entry_view: ViewId,
+    pub pin: CampaignPin,
+    pub planned: Vec<EntryStage>,
+    pub r0_plan: Money,
+    pub budget: CampaignBudget,
+    pub ledger: CampaignLedger,
+    /// Episode geometry of the card at the first request (ε, A_pin, mid).
+    pub geometry: EpisodeGeom,
+    pub target: Option<TargetPin>,
+    pub runner_fraction: AlignmentTable<crypto_domain::num::Rate>,
+    /// First fill instant (`CampaignOpened`); `None` while only orders exist.
+    pub opened_at: Option<Ts>,
+    pub protection: Option<ProtectionState>,
+    pub protection_book: Option<ProtectionBook>,
+    pub pending_stop: Option<PendingRealtimeStop>,
+    pub thesis: Option<PinnedThesis>,
+    pub htf_latch: bool,
+    pub stages_filled: BTreeSet<EntryStage>,
+    pub next_reservation: u64,
+    pub closed: Option<ExitReason>,
+    /// The step's facts the management evaluation reads (reset every step).
+    pub step_facts: CampaignStepFacts,
+    /// Margin claims of the granted stages (committed against the equity snapshot).
+    pub claims: Vec<crypto_campaign::feasibility::MarginClaim>,
+    /// Every `E_rt` change since open with its effective time (`ProtectionInput::line_history`;
+    /// empty while the opening line stands).
+    pub stop_lines: Vec<StopLineAt>,
+    /// A BUILD fill the management matrix has not evaluated yet: the fill step's evaluation is
+    /// pre-empted by R4 (protection PENDING until the same step's ⑩ re-arm), so the fact carries
+    /// to the next evaluation R4 no longer pre-empts (MGMT-04 "첫 체결" TACTICAL row).
+    pub fill_unmanaged: bool,
+    /// The book has been handed this campaign's closure (`CampaignLifecycle::Closed` view, SC-CORE
+    /// "캠페인 CLOSED → CLOSED").
+    pub closure_reported: bool,
+}
+
+/// Per-step facts of a campaign (reset at step start).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CampaignStepFacts {
+    pub layer_filled: bool,
+    pub realtime_stop_filled: bool,
+    pub tactical_filled: Qty,
+}
+
+impl CampaignState {
+    pub fn inventory(&self) -> Qty {
+        self.ledger.open_qty()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.closed.is_none()
+    }
+}
+
+/// A working risk-increasing stage order.
+#[derive(Debug, Clone)]
+pub struct StageOrder {
+    pub order: WorkingOrder,
+    pub campaign_id: CampaignId,
+    pub symbol: Symbol,
+    pub stage: EntryStage,
+    pub layer_id: LayerId,
+    pub reservation_id: ReservationId,
+    pub u_px: Px,
+    /// Sweep extreme since posting (T97 input).
+    pub sweep_extreme: Px,
+    /// The campaign's CANCEL was admitted at ⑩: the next tick cancels (`UpstreamCancel::Exit`).
+    pub pending_cancel: bool,
+    pub posted_at: Ts,
+}
+
+/// An admitted reduce-only exit awaiting the next 1m bar (EXEC-04 "다음 결정의 reduce-only 청산").
+#[derive(Debug, Clone)]
+pub struct PendingExit {
+    pub intent: OrderIntent,
+    pub campaign_id: CampaignId,
+    pub symbol: Symbol,
+    pub qty: Qty,
+    pub reason: Option<ExitReason>,
+}
+
+/// A resting post-only reduce-only order (TACTICAL / T1_NEAR_REJECT).
+#[derive(Debug, Clone)]
+pub struct TacticalOrder {
+    pub intent: OrderIntent,
+    pub campaign_id: CampaignId,
+    pub symbol: Symbol,
+    pub limit_px: Px,
+    pub qty: Qty,
+    pub posted_at: Ts,
+}
+
+/// Decision state (module docs).
+#[derive(Debug, Clone)]
+pub struct DecisionState {
+    pub authority: AuthorityState,
+    pub last_inbox_seq: Option<i64>,
+    pub capabilities: BTreeMap<(Option<Symbol>, Capability), CapabilityState>,
+    pub campaigns: BTreeMap<CampaignId, CampaignState>,
+    pub orders: BTreeMap<Digest32, StageOrder>,
+    pub exits: Vec<PendingExit>,
+    pub tactical: BTreeMap<CampaignId, TacticalOrder>,
+    pub spent: SpentIntents,
+    pub debt: ProtectionDebtBook,
+    /// Trigger consumption and SCOUT arming per symbol (T06 · T18 · T68).
+    pub trigger_ledgers: BTreeMap<Symbol, crypto_scenario::trigger::TriggerLedger>,
+    /// Stage fills not yet handed to the symbol's book (⑦ reads them at its next book step).
+    pub pending_fill_facts: BTreeMap<Symbol, Vec<FillFact>>,
+    /// Realized PnL and fees of closed campaigns (equity snapshot input).
+    pub realized_closed: Money,
+    pub fees_closed: Money,
+    pub last_decision_at: Option<Ts>,
+}
+
+impl DecisionState {
+    pub fn genesis(genesis_at: Ts) -> DecisionState {
+        DecisionState {
+            authority: AuthorityState::genesis(genesis_at),
+            last_inbox_seq: None,
+            capabilities: BTreeMap::new(),
+            campaigns: BTreeMap::new(),
+            orders: BTreeMap::new(),
+            exits: Vec::new(),
+            tactical: BTreeMap::new(),
+            spent: SpentIntents::new(),
+            debt: ProtectionDebtBook::new(),
+            trigger_ledgers: BTreeMap::new(),
+            pending_fill_facts: BTreeMap::new(),
+            realized_closed: Money(0),
+            fees_closed: Money(0),
+            last_decision_at: None,
+        }
+    }
+
+    /// `CampaignView`s of every symbol (T137: views only) in id order: the open campaigns, and a
+    /// closed one as `CLOSED` until a book step of its symbol has read it.
+    pub fn build_campaign_views(&self) -> BTreeMap<Symbol, Vec<CampaignView>> {
+        let mut views: BTreeMap<Symbol, Vec<CampaignView>> = BTreeMap::new();
+        for campaign in self
+            .campaigns
+            .values()
+            .filter(|c| c.is_open() || !c.closure_reported)
+        {
+            let lifecycle = match (campaign.is_open(), campaign.opened_at) {
+                (false, _) => CampaignLifecycle::Closed,
+                (true, Some(_)) => CampaignLifecycle::Open,
+                (true, None) => CampaignLifecycle::Working,
+            };
+            views
+                .entry(campaign.symbol)
+                .or_default()
+                .push(CampaignView {
+                    campaign_id: campaign.campaign_id,
+                    symbol: campaign.symbol,
+                    side: campaign.side,
+                    lifecycle,
+                    entry_card_pin: campaign.pin.clone(),
+                    entry_view: campaign.entry_view,
+                    target_view: campaign
+                        .target
+                        .map_or(campaign.entry_view, |target| target.view_id),
+                    layer_count: u32::try_from(campaign.stages_filled.len()).unwrap_or(u32::MAX),
+                    total_qty: campaign.inventory(),
+                });
+        }
+        views
+    }
+
+    /// The closed campaigns of `symbol` handed to its book in `views` are reported.
+    pub fn record_closures_reported(
+        &mut self,
+        symbol: Symbol,
+        views: &BTreeMap<Symbol, Vec<CampaignView>>,
+    ) {
+        for view in views.get(&symbol).into_iter().flatten() {
+            if view.lifecycle == CampaignLifecycle::Closed
+                && let Some(c) = self.campaigns.get_mut(&view.campaign_id)
+            {
+                c.closure_reported = true;
+            }
+        }
+    }
+
+    /// Open campaign of `card_id`, if any.
+    pub fn campaign_of_card(&self, card_id: CardId) -> Option<&CampaignState> {
+        self.campaigns.get(&CampaignId(card_id.0))
+    }
+
+    /// Canonical digest input of the decision state (recovery cross-check, checkpoint body):
+    /// every decision input the next step reads — authority, campaigns with their lines, pending
+    /// `E_rt`, protection book, budget and ledger, working orders, pending exits and TACTICAL,
+    /// the effected-intent set, the protection debt, the trigger ledgers and the stage fills not
+    /// yet handed to a book. Owner objects without a serde form enter as the digest of their
+    /// `Debug` form (BTree-ordered, no hash maps: deterministic for one binary, which the RunKey's
+    /// engine version pins).
+    pub fn build_summary(&self) -> DecisionSummary {
+        DecisionSummary {
+            kill_epoch: self.authority.kill_epoch,
+            mode: format!("{:?}", self.authority.mode),
+            last_inbox_seq: self.last_inbox_seq,
+            campaigns: self.campaigns.values().map(summarize_campaign).collect(),
+            orders: self.orders.keys().map(Digest32::to_hex).collect(),
+            orders_digest: debug_digest(&self.orders.values().collect::<Vec<_>>()),
+            exits: self.exits.len() as u64,
+            exits_digest: debug_digest(&self.exits),
+            tactical: self.tactical.keys().copied().collect(),
+            tactical_digest: debug_digest(&self.tactical),
+            spent_digest: debug_digest(&self.spent),
+            debt_digest: debug_digest(&self.debt),
+            trigger_ledgers_digest: debug_digest(&self.trigger_ledgers),
+            pending_fill_facts: self
+                .pending_fill_facts
+                .iter()
+                .flat_map(|(symbol, facts)| {
+                    facts
+                        .iter()
+                        .map(move |f| (*symbol, f.card_id, f.stage, f.at.0))
+                })
+                .collect(),
+            realized_closed_e16: self.realized_closed.0.to_string(),
+            fees_closed_e16: self.fees_closed.0.to_string(),
+        }
+    }
+}
+
+/// `tagged_hash` of the `Debug` form of `value` (`DecisionState::build_summary` docs).
+fn debug_digest<T: std::fmt::Debug + ?Sized>(value: &T) -> String {
+    let text = format!("{value:?}");
+    Digest32(crypto_domain::canonical::tagged_hash(
+        SUMMARY_DEBUG_TAG,
+        text.as_bytes(),
+    ))
+    .to_hex()
+}
+
+/// Hash tag of a `Debug`-form summary digest.
+pub const SUMMARY_DEBUG_TAG: &str = "crypto.v3.DecisionSummaryDebug.v1";
+
+fn summarize_campaign(c: &CampaignState) -> CampaignSummary {
+    CampaignSummary {
+        campaign_id: c.campaign_id,
+        inventory_e8: c.inventory().0,
+        realtime_stop_e8: c.protection.map(|p| p.realtime_stop.px.0),
+        realtime_version: c.protection.map(|p| p.realtime_stop.version),
+        close_stop_e8: c.protection.and_then(|p| p.close_stop.map(|s| s.px.0)),
+        protection_status: c.protection.map(|p| format!("{:?}", p.status)),
+        pending_stop: c
+            .pending_stop
+            .map(|p| (p.px.0, p.expected_version, p.effective_from.0)),
+        stop_lines: c
+            .stop_lines
+            .iter()
+            .map(|l| (l.effective_from.0, l.line.px.0, l.line.version))
+            .collect(),
+        stages_filled: c.stages_filled.iter().copied().collect(),
+        closed: c.closed.map(|reason| format!("{reason:?}")),
+        objects_digest: debug_digest(&(
+            &c.budget,
+            &c.ledger,
+            &c.protection_book,
+            &c.claims,
+            &c.thesis,
+            (c.htf_latch, c.next_reservation, c.opened_at, &c.target),
+            (c.fill_unmanaged, c.closure_reported),
+        )),
+    }
+}
+
+/// Serializable summary of the decision state (module docs of `crate::recovery`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DecisionSummary {
+    pub kill_epoch: u64,
+    pub mode: String,
+    pub last_inbox_seq: Option<i64>,
+    pub campaigns: Vec<CampaignSummary>,
+    pub orders: Vec<String>,
+    pub orders_digest: String,
+    pub exits: u64,
+    pub exits_digest: String,
+    pub tactical: Vec<CampaignId>,
+    pub tactical_digest: String,
+    pub spent_digest: String,
+    pub debt_digest: String,
+    pub trigger_ledgers_digest: String,
+    /// `(symbol, card, stage, at_us)` of the fills not yet handed to a book.
+    pub pending_fill_facts: Vec<(Symbol, CardId, EntryStage, i64)>,
+    pub realized_closed_e16: String,
+    pub fees_closed_e16: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampaignSummary {
+    pub campaign_id: CampaignId,
+    pub inventory_e8: i64,
+    pub realtime_stop_e8: Option<i64>,
+    pub realtime_version: Option<u64>,
+    pub close_stop_e8: Option<i64>,
+    pub protection_status: Option<String>,
+    /// `(px_e8, expected_version, effective_from_us)`.
+    pub pending_stop: Option<(i64, u64, i64)>,
+    /// `(effective_from_us, px_e8, version)` per `E_rt` change.
+    pub stop_lines: Vec<(i64, i64, u64)>,
+    pub stages_filled: Vec<EntryStage>,
+    pub closed: Option<String>,
+    /// Budget, campaign ledger, protection book, margin claims, thesis and bookkeeping (`Debug`).
+    pub objects_digest: String,
+}

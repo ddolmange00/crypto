@@ -25,6 +25,88 @@ pub struct LsmLane {
     pub lsm: LsmBook,
     /// View set of the last applied close (the revision in force).
     pub views: Option<ViewSet>,
+    /// Contract-vector map injection (T101 FX-0918-B): replaces the computed views at every
+    /// close; `None` in every map-driven run.
+    pub injection: Option<MapInjection>,
+}
+
+/// An injected zone band of [`MapInjection`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InjectedZone {
+    pub level_id: crypto_domain::ids::LevelId,
+    pub lo: Px,
+    pub hi: Px,
+    pub grade: crypto_domain::level::Grade,
+    pub blocking: bool,
+}
+
+/// The injected map of a contract vector (STRATEGY FX-0918-B "주입 지도"): exactly these bands are
+/// the lane's views at every close, with the computed close's `A_s` and scales; relative position
+/// from the close price; members are one anchor at the band mid (the book reads views only).
+#[derive(Debug, Clone)]
+pub struct MapInjection {
+    pub zones: Vec<InjectedZone>,
+    /// sTF trend context written over the computed one (direction, health, maturity, hazard, map
+    /// bias and its source, flow; the computed location is kept).
+    pub trend: Option<crypto_domain::trend::TrendContext>,
+}
+
+impl MapInjection {
+    /// The injected view set built on `computed` (template for A_s, scales and a member).
+    pub fn build_views(
+        &self,
+        computed: &ViewSet,
+        price: Px,
+    ) -> Result<ViewSet, crypto_domain::error::ContractError> {
+        use crypto_domain::level::{RelativePosition, ZoneView, ZoneViewFields};
+        let template =
+            computed
+                .views
+                .first()
+                .ok_or(crypto_domain::error::ContractError::Invariant {
+                    object: "MapInjection",
+                    rule: "the computed close has a view to take the member template from",
+                })?;
+        let mut views = Vec::new();
+        for zone in &self.zones {
+            let mid = Px((zone.lo.0 + zone.hi.0) / 2);
+            let view = ZoneView::try_from(ZoneViewFields {
+                view_id: crypto_domain::ids::ViewId {
+                    level_id: zone.level_id,
+                    sub_index: 0,
+                },
+                stf: computed.stf,
+                lo: zone.lo,
+                hi: zone.hi,
+                mid,
+                a_s_f64: computed.a_s,
+                grade: zone.grade,
+                blocking: zone.blocking,
+                relative_position: if price > zone.hi {
+                    RelativePosition::Above
+                } else if price < zone.lo {
+                    RelativePosition::Below
+                } else {
+                    RelativePosition::Inside
+                },
+            })?;
+            let mut member = template.anchor_member;
+            member.parent = zone.level_id;
+            member.anchor = mid;
+            views.push(crypto_map::views::ViewEntry {
+                view,
+                members: vec![member],
+                anchor_member: member,
+                role_uncertain: false,
+            });
+        }
+        views.sort_by_key(|entry| entry.view.lo);
+        Ok(ViewSet {
+            views,
+            excluded: Vec::new(),
+            ..computed.clone()
+        })
+    }
 }
 
 /// What one sTF close did to a lane.
@@ -47,6 +129,7 @@ impl LsmLane {
         Ok(LsmLane {
             lsm: LsmBook::create(symbol, stf).map_err(lines::refuse_lsm)?,
             views: None,
+            injection: None,
         })
     }
 
@@ -86,7 +169,12 @@ impl LsmLane {
             history_start: settings.history_start,
             role_uncertain: &role_uncertain,
         };
-        let computed = compute_map_close(book, map, &request, stf_bar, facts);
+        let mut computed = compute_map_close(book, map, &request, stf_bar, facts);
+        if let (Some(injection), Ok(map_close), Some(bar)) =
+            (&self.injection, &mut computed, stf_bar)
+        {
+            map_close.card.views = injection.build_views(&map_close.card.views, bar.close)?;
+        }
         let ctx = LsmContext {
             tick: map.tick,
             available_at: close,

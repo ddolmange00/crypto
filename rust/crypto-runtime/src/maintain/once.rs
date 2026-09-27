@@ -371,7 +371,7 @@ fn execute_lake_staging(
 /// The lake root = `repo_root` + the fixed prefix of row f's only part-file location
 /// (`data/lake/<venue>/…`, like [`locate_archive_root`]); its `_staging/` — the only place the
 /// lake part deletes — must lie under a location of row g.
-fn locate_lake_root(
+pub(crate) fn locate_lake_root(
     policy: &StoragePolicy,
     repo_root: &Path,
 ) -> Result<PathBuf, StorageCommandError> {

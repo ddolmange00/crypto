@@ -7,6 +7,9 @@ Byte-identical to ``rust/crypto-domain/src/canonical.rs`` (golden tests on both 
   UTF-8, ``ensure_ascii=False``. A float anywhere, an int outside i64 or a non-str key raises
   ``CanonicalError`` with a JSONPath-like locator.
 - i128 values use ``{"i128": "<decimal>"}`` (``i128_value``).
+- ``u64`` ids (every Rust ``u64_id!`` type: level, track, touch, card, campaign, approval, episode,
+  revision …) are exactly 16 lowercase hex digits (``u64_id_value`` / ``parse_u64_id``; lead decision
+  2026-09-27): digest-derived ids use the full u64 range, which canonical integers (i64) cannot.
 - Archive row extension ``crypto.v3.archive.row.v1`` (archive rows only, never fingerprints or
   config hashes): f64 = ``{"f64b": "<16 lowercase hex of the IEEE-754 bits>"}`` (``f64_bits_value``),
   binary = ``{"hex": "<lowercase hex>"}`` (``bytes_value``).
@@ -65,6 +68,24 @@ def i128_value(value: int) -> dict[str, str]:
     if isinstance(value, bool) or not isinstance(value, int) or not I128_MIN <= value <= I128_MAX:
         raise CanonicalError(f"{value!r} is not an i128")
     return {"i128": str(value)}
+
+
+U64_MAX = 2**64 - 1
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def u64_id_value(value: int) -> str:
+    """A ``u64`` id in its wire form: 16 lowercase hex digits (``42`` -> ``"000000000000002a"``)."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= U64_MAX:
+        raise CanonicalError(f"{value!r} is not a u64 id")
+    return format(value, "016x")
+
+
+def parse_u64_id(text: str) -> int:
+    """Inverse of ``u64_id_value``: exactly 16 lowercase hex digits."""
+    if not isinstance(text, str) or len(text) != 16 or not set(text) <= _HEX_DIGITS:
+        raise CanonicalError(f"{text!r} is not 16 lowercase hex digits (u64 id)")
+    return int(text, 16)
 
 
 def f64_bits_value(value: float) -> dict[str, str]:

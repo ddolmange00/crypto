@@ -61,7 +61,7 @@ use super::{
 mod lane;
 mod lines;
 
-pub use lane::{LaneClose, LsmLane};
+pub use lane::{InjectedZone, LaneClose, LsmLane, MapInjection};
 pub use lines::{
     CloseParts, LsmCloseLine, LsmEventLine, TrendLine, TrendReport, TrendRequest, build_event_line,
     compute_trend, read_trend_bars,

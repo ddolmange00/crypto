@@ -18,10 +18,9 @@
 //! Decisions (canon silent):
 //! - The spent key is the economic intent (`CapitalRequest.intent_hash`), not the approval: two
 //!   approvals minted for one intent (replay, recovery) still give one effect (T19).
-//! - `approval_id` = the first 8 bytes of `canonical_digest(APPROVAL_ID_TAG, (intent_hash,
-//!   reservation_id, kill_epoch))` shifted right by one bit, so the same approval inputs name the
-//!   same id on replay and the id stays inside the canonical-JSON i64 range (ARCHITECTURE §5-6) that
-//!   the `OrderIntent` digest requires.
+//! - `approval_id` = the first 8 bytes (big-endian) of `canonical_digest(APPROVAL_ID_TAG,
+//!   (intent_hash, reservation_id, kill_epoch))`, the full `u64`, so the same approval inputs name
+//!   the same id on replay (ids are 16-hex strings in canonical JSON, lead decision 2026-09-27).
 //! - An order may ask for less than the approved quantity, never more.
 use std::collections::BTreeSet;
 
@@ -51,7 +50,7 @@ fn derive_approval_id(
     let digest = canonical_digest(APPROVAL_ID_TAG, &(intent_hash, reservation_id, kill_epoch))?;
     let mut head = [0u8; 8];
     head.copy_from_slice(&digest.0[..8]);
-    Ok(ApprovalId(u64::from_be_bytes(head) >> 1))
+    Ok(ApprovalId(u64::from_be_bytes(head)))
 }
 
 /// Fields shared by the approval and the order intent it becomes.

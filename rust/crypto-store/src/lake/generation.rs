@@ -98,7 +98,9 @@ fn build_series_entry<R: LakeRow>(
         lake_schema: staged.stream.schema_id().to_string(),
         lake_schema_sha256: staged.schema.sha256.clone(),
         empty_interval_semantics: job.empty_interval_semantics,
-        publish_lag_us: job.publish_lag_us,
+        // A later job never changes the series lag (historical jobs must match it, a live
+        // capture job has none).
+        publish_lag_us: previous.map_or(job.publish_lag_us, |s| s.publish_lag_us),
         publish_lag_evidence: previous.map_or_else(
             || job.publish_lag_evidence.clone(),
             |s| s.publish_lag_evidence.clone(),

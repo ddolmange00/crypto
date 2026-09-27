@@ -23,7 +23,13 @@ from typing import Any, Mapping
 import pyarrow as pa
 
 SCHEMA_DIR = Path("rust/crypto-domain/schemas/lake")
-TABLE_FILES = {"bars_1m": "bar_ohlcv.v1.json", "mark_1m": "mark_ohlc.v1.json"}
+TABLE_FILES = {
+    "bars_1m": "bar_ohlcv.v1.json",
+    "mark_1m": "mark_ohlc.v1.json",
+    "trades_1m": "agg_trade_flow.v1.json",
+    "open_interest_1m": "open_interest.v1.json",
+    "premium_1m": "premium_index.v1.json",
+}
 STAGING_JOB_FILE = "staging_job.v1.json"
 MANIFEST_FILE = "manifest.v1.json"
 DECIMAL_38_8 = pa.decimal128(38, 8)

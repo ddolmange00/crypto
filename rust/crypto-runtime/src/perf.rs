@@ -44,6 +44,7 @@ use crate::replay::manifest::{RunWindow, compute_config_hash, read_history_start
 use crate::replay::outcome::OutcomeLine;
 pub mod campaign;
 mod campaign_run;
+pub mod replay_run;
 
 use crate::replay::{
     ReplayError, ReplaySinkWithOutcomes, RunPlan, compute_grid_closes, run_window,
@@ -102,7 +103,7 @@ pub struct Distribution {
 }
 
 impl Distribution {
-    fn compute(mut samples: Vec<u64>) -> Distribution {
+    pub fn compute(mut samples: Vec<u64>) -> Distribution {
         samples.sort();
         Distribution {
             samples: samples.len(),
@@ -214,7 +215,7 @@ pub fn execute_perf_step(command: &PerfStepCommand) -> Result<PerfReport, Replay
     }
 }
 
-fn read_profile() -> &'static str {
+pub fn read_profile() -> &'static str {
     if cfg!(debug_assertions) {
         "debug"
     } else {

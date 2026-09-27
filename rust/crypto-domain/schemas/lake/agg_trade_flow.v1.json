@@ -1,0 +1,104 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:agg_trade_flow:v1",
+  "schema": "crypto.v3.lake.agg_trade_flow.v1",
+  "title": "agg_trade_flow v1 - 1m aggregate-trade flow rows of the H1 lake (registry R9 rollup)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R9 (aggTrades 1m rollup: taker buy/sell · count · CVD; raw trades are event slices only) · §5-1 · §5-3 · §10-5. Binance USDⓈ-M public REST /fapi/v1/aggTrades folded by trade time T per minute (crypto_runtime::live::rollup::TradeMinuteBuilder). Writer = crypto-store only (live capture staging job → `crypto-runtime lake ingest`).",
+  "table": {
+    "stream": "trades_1m",
+    "registry_stream": "R9",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "binance_um": "GAP"
+    },
+    "venues": [
+      "binance_um"
+    ],
+    "sort_key": [
+      "open_time",
+      "revision"
+    ],
+    "unique_key": [
+      "open_time",
+      "revision"
+    ],
+    "partition": "<venue>/<symbol>/trades_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Minute open = label (START). Epoch µs UTC."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Live capture: received_at of the frame (or the evaluation instant after the close grace) that closed the minute. Invariant available_at >= open_time + interval_us."
+    },
+    {
+      "name": "taker_buy_volume_e8",
+      "arrow": "decimal128_38_8",
+      "nullable": false,
+      "description": "Vol, base quantity of aggregate trades whose taker bought (m = false), × 1e8."
+    },
+    {
+      "name": "taker_sell_volume_e8",
+      "arrow": "decimal128_38_8",
+      "nullable": false,
+      "description": "Vol, base quantity of aggregate trades whose taker sold (m = true), × 1e8."
+    },
+    {
+      "name": "cvd_e8",
+      "arrow": "decimal128_38_8",
+      "nullable": false,
+      "description": "taker_buy_volume_e8 - taker_sell_volume_e8 of this minute (per-minute delta, not a running sum)."
+    },
+    {
+      "name": "agg_trade_count",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Number of aggregate trades (not venue trades) in the minute."
+    },
+    {
+      "name": "first_agg_trade_id",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "First aggregate trade id `a` of the minute."
+    },
+    {
+      "name": "last_agg_trade_id",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Last aggregate trade id `a` of the minute."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole UTC minute (open_time % interval_us == 0)",
+    "available_at >= open_time + interval_us",
+    "taker_buy_volume_e8 >= 0 and taker_sell_volume_e8 >= 0; cvd_e8 = taker_buy_volume_e8 - taker_sell_volume_e8",
+    "agg_trade_count >= 1; 0 <= first_agg_trade_id <= last_agg_trade_id; last_agg_trade_id - first_agg_trade_id + 1 = agg_trade_count (aggregate trade ids are contiguous; a minute with an id hole is never emitted)",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "live capture staging jobs (available_at_rule RECEIVED_AT) carry revision 0 only and available_at = the receipt instant of the frame that closed the minute (ARCHITECTURE.md §5-3 live available_at = received_at); for one (venue, symbol, open_time) available_at strictly increases with revision (T115)",
+    "a missing minute is not a row: its meaning is empty_interval_semantics of the venue (GAP = data missing); rows are never synthesized to fill it",
+    "a row that breaks a rule refuses the whole staging job (no silent drop, no repair)"
+  ]
+}

@@ -130,8 +130,10 @@ impl DecisionChain {
         }
     }
 
-    /// Appends transition `seq` (strictly increasing ledger seq; checkpoint pointer rows are not
-    /// pushed, so gaps are allowed) and returns the new head.
+    /// Appends transition `seq` and returns the new head. `seq` is the chained-transition ordinal
+    /// (1, 2, 3 … over chained rows only, ARCHITECTURE §5-7 "Checkpoint는 체인에서 빼고"), not the ledger
+    /// row seq, so checkpoint placement never changes the chain (`crypto_store::ledger` `chain_seq`).
+    /// A strictly increasing `seq` is still all this function requires.
     pub fn push(
         &mut self,
         seq: u64,

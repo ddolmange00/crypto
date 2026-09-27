@@ -34,8 +34,9 @@ use super::part::verify_part_file;
 use super::paths::{CATALOG_PREFIX, INFLIGHT_DIR, MAX_GENERATION, STAGING_DIR, is_strictly_inside};
 use super::publish::{discard_inflight, publish_new_parts};
 use super::rows::{BarRow, LakeRow, MarkRow};
+use super::sample_rows::{OpenInterestRow, PremiumRow, TradeRow};
 use super::schema::{LAKE_VENUES, LakeStream, validate_lake_schemas};
-use super::staging::{StagedJob, compute_staged_digest, load_staging_job};
+use super::staging::{AvailableAtRule, StagedJob, compute_staged_digest, load_staging_job};
 use crate::retention::budget::{FreeSpaceProbe, validate_storage_budget};
 use crate::retention::durable::{create_dir_all, remove_dir_inside};
 use crate::retention::policy::Preflight;
@@ -100,6 +101,11 @@ pub fn execute_lake_ingest(
     match staged.stream {
         LakeStream::Bars1m => ingest_locked::<BarRow>(&request.lake_root, &staged, now_us),
         LakeStream::Mark1m => ingest_locked::<MarkRow>(&request.lake_root, &staged, now_us),
+        LakeStream::Trades1m => ingest_locked::<TradeRow>(&request.lake_root, &staged, now_us),
+        LakeStream::OpenInterest1m => {
+            ingest_locked::<OpenInterestRow>(&request.lake_root, &staged, now_us)
+        }
+        LakeStream::Premium1m => ingest_locked::<PremiumRow>(&request.lake_root, &staged, now_us),
     }
 }
 
@@ -224,7 +230,7 @@ fn ingest_locked<R: LakeRow>(
 }
 
 /// A later job of an existing series must carry the series' lake schema, empty-interval semantics
-/// and publish lag (one publish_lag_us per series).
+/// and publish lag (one publish_lag_us per series; a live capture job has no lag to compare).
 fn validate_series_contract(series: &SeriesEntry, staged: &StagedJob) -> Result<(), LakeError> {
     let job = &staged.job;
     if series.lake_schema_sha256 != staged.schema.sha256 {
@@ -236,9 +242,11 @@ fn validate_series_contract(series: &SeriesEntry, staged: &StagedJob) -> Result<
             ),
         ));
     }
-    if series.empty_interval_semantics != job.empty_interval_semantics
-        || series.publish_lag_us != job.publish_lag_us
-    {
+    // A live capture job has no publish lag (its rows carry received_at); the series keeps the
+    // lag and evidence of its historical jobs.
+    let lag_differs = job.available_at_rule == AvailableAtRule::PublishLag
+        && series.publish_lag_us != job.publish_lag_us;
+    if series.empty_interval_semantics != job.empty_interval_semantics || lag_differs {
         return Err(series_error(
             staged,
             format!(

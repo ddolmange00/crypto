@@ -1,0 +1,124 @@
+//! Steps ⑨ and ⑩ of the kernel (ARCHITECTURE §5-5; STRATEGY §6 MGMT-01 "청산이 신규보다 먼저" ·
+//! §8 RISK-03 · RISK-06): per non-frozen symbol in rank order, the pinned theses and the management
+//! of filled campaigns ([`manage`]); then the entries of every symbol with one allocation
+//! ([`entry`]); then the effect gate and the working-order ticks ([`effects`]). Fills are booked
+//! by [`booking`] (called from before-③, ③ and here).
+use std::collections::{BTreeMap, BTreeSet};
+
+use crypto_campaign::sizing::{EquityInputs, compute_equity_snapshot};
+use crypto_domain::num::{Money, Ts};
+use crypto_domain::symbol::Symbol;
+
+use super::state::DecisionState;
+use super::symbol::{SymbolLane, SymbolStepOut};
+use super::{KernelConfig, KernelError, StepWork};
+
+pub mod booking;
+pub mod effects;
+pub mod entry;
+pub mod manage;
+
+/// Drops of the step by funnel stage and reason (C80-08).
+pub type StepDrops = BTreeMap<(String, String), u64>;
+
+/// ⑨ ⑩ of one step.
+pub struct StepCampaign<'c> {
+    pub(crate) config: &'c KernelConfig,
+    pub(crate) at: Ts,
+    pub drops: StepDrops,
+}
+
+impl<'c> StepCampaign<'c> {
+    pub fn new(config: &'c KernelConfig, at: Ts) -> StepCampaign<'c> {
+        StepCampaign {
+            config,
+            at,
+            drops: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn bump_drop(&mut self, stage: &str, reason: &str) {
+        *self
+            .drops
+            .entry((stage.to_string(), reason.to_string()))
+            .or_insert(0) += 1;
+    }
+
+    /// Equity snapshot at this barrier (module docs of [`entry`]).
+    fn compute_equity(
+        &self,
+        state: &DecisionState,
+        lanes: &[SymbolLane<'_>],
+    ) -> Result<Money, KernelError> {
+        let error = |e: crypto_domain::num::NumError| KernelError::Campaign(e.to_string());
+        let mut realized = state.realized_closed;
+        let mut fees = state.fees_closed;
+        let mut unrealized = Money(0);
+        for campaign in state.campaigns.values().filter(|c| c.is_open()) {
+            realized = realized
+                .checked_add(campaign.ledger.realized().map_err(error)?)
+                .map_err(error)?;
+            fees = fees
+                .checked_add(campaign.ledger.fees_paid())
+                .map_err(error)?;
+            let mark = lanes
+                .iter()
+                .find(|lane| lane.symbol() == campaign.symbol)
+                .and_then(|lane| lane.feed.m1.bars.last())
+                .map(|bar| bar.bar.close);
+            if let (Some(mark), true) = (mark, campaign.inventory().0 > 0)
+                && let Ok(value) = campaign.ledger.unrealized(mark)
+            {
+                unrealized = unrealized.checked_add(value).map_err(error)?;
+            }
+        }
+        compute_equity_snapshot(&EquityInputs {
+            init: self.config.policies.risk.shadow_equity_init,
+            realized_pnl: realized,
+            fees_paid: fees,
+            funding_paid: Money(0),
+            unrealized_at_mark: unrealized,
+        })
+        .map_err(|e| KernelError::Campaign(e.to_string()))
+    }
+
+    /// ⑨ ⑩ (module docs).
+    pub fn apply(
+        &mut self,
+        state: &mut DecisionState,
+        lanes: &mut [SymbolLane<'_>],
+        outs: &[SymbolStepOut],
+        frozen: &BTreeSet<Symbol>,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let mut manage_effects = Vec::new();
+        for (lane, out) in lanes.iter().zip(outs) {
+            if frozen.contains(&lane.symbol()) || out.frozen {
+                continue;
+            }
+            let emissions = self.step_theses(state, lane, out)?;
+            manage_effects.extend(self.manage_campaigns(state, lane, out, &emissions, work)?);
+        }
+        let equity = self.compute_equity(state, lanes)?;
+        let mut candidates = Vec::new();
+        for (lane, out) in lanes.iter().zip(outs) {
+            if frozen.contains(&lane.symbol()) || out.frozen {
+                continue;
+            }
+            if out.minutes.iter().any(|bar| bar.late) {
+                self.bump_drop("trigger", "LATE_BARS_NO_ENTRY");
+                continue;
+            }
+            for card_id in lane.book().read_open_card_ids() {
+                if let Some(posted) = self.evaluate_card_entry(state, lane, card_id, work)?
+                    && let Some(candidate) = self.size_entry(state, lane, posted, equity)?
+                {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        let approved = self.approve_entries(state, equity, candidates, work)?;
+        self.apply_effects(state, lanes, manage_effects, approved, work)?;
+        self.apply_order_ticks(state, lanes, work)
+    }
+}

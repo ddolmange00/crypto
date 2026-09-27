@@ -1,0 +1,472 @@
+//! `Kernel::step`: one 1m barrier through the ARCHITECTURE §5-5 order (PLAN I32 C80-06 · C80-07;
+//! STRATEGY §9 EXEC-05 · MGMT-05 평가 순서; T38 T92 T93 T104 T117 T130).
+//!
+//! Step order at `decision_at` (= barrier `closed_at`):
+//! 1. ① `AuthorityChanged` — inbox commands in `inbox_seq` order ([`authority`]); genesis is
+//!    `KILL_ENTRIES` and nothing opens before an applied `KILL_CLEAR` (§6-3, T127).
+//! 2. ② capability facts → `CapabilityDegraded/Recovered`.
+//! 3. Before ③: the fills of the minute that just closed — working increase orders
+//!    (`crypto_shadow::fills::evaluate_order_bar`, trade-through booked, queue-capped), reduce-only
+//!    exits admitted at the previous step (next bar's open ∓ slip), resting TACTICAL orders — then
+//!    every pending `E_rt` with `effective_from ≤ decision_at` ([`protection`]).
+//! 4. ③ protection: `crypto_shadow::protection::protection_eval` per campaign with inventory, BTC
+//!    first (symbol rank), mark minutes of the Tape (R3).
+//! 5. ④ bars: the step's 1m bars (R1), symbol rank; higher TFs are derived (§3-10).
+//! 6. ⑤ every symbol's lane closes (map + LSM close rows) and ⑥ the BTC context prefix.
+//! 7. ⑦ scenario per symbol (book with `CampaignView` = previous step end state, stage fills since
+//!    the last book step), pinned thesis per campaign.
+//! 8. ⑧ scenario change requests: the book has no `ScenarioChangeRequest` input yet, so the re-run
+//!    count stays 0; a second request in one step is recorded `ORDER_AMBIGUOUS` (never occurs
+//!    while none is produced).
+//! 9. ⑨ campaign: management first (exits before new risk), then entries (trigger → intent →
+//!    sizing → feasibility → allocate → reserve → approve) ([`campaign`]).
+//! 10. ⑩ effect gate (`crypto_shadow::effect_gate`) → working orders, exits, cancels.
+//! 11. ⑪ the step's transitions in lane order (P0 first, stable within a lane) → ledger append and
+//!     DecisionHash chain ([`ledger`]).
+//!
+//! Pure reduce + apply (§5-9): every stage reads the decision state as it stood when the stage
+//! began and writes its durable transitions with the new objects they describe; the step commits
+//! only when every stage succeeded (an error leaves the kernel at the previous step). The
+//! map / LSM / book reducers of a symbol run inside `catch_unwind` ([`quarantine`]).
+//!
+//! Decisions (canon silent), besides the module ones:
+//! - **Replay input form**: the domain `StepBatch` carries envelopes only; the bodies come beside
+//!   it (`event::StepPayloads`), checked against `payload_hash`.
+//! - **Bar SSOT source in replay**: the map and trend read a `BarBook` loaded from the lake for the
+//!   run window (PIT: every read is bounded by `decision_at`); the Tape's 1m bars drive the lanes,
+//!   triggers, fills and marks. A live incremental bar book is the live mode's (not built here).
+//! - **One campaign per card**, `campaign_id` = `card_id` (as the C60-10 probe).
+//! - **Mark in replay** = S4 `LAST_1M` from the Tape's 1m bar when the Tape has no R3 minute for
+//!   the symbol (the lake has no mark series; `B_RECONSTRUCTED`).
+use std::collections::{BTreeMap, BTreeSet};
+
+use crypto_campaign::feasibility::MmrTable;
+use crypto_campaign::manage::MgmtPolicy;
+use crypto_campaign::policy::CampaignRiskPolicy;
+use crypto_campaign::reservation::ReservationPolicy;
+use crypto_campaign::sizing::SizingPolicy;
+use crypto_domain::fingerprint::RunKey;
+use crypto_domain::ids::{Digest32, RecipeVersion};
+use crypto_domain::instrument::InstrumentSpec;
+use crypto_domain::num::{Px, Ts};
+use crypto_domain::scenario::CardKind;
+use crypto_domain::step::StepBatch;
+use crypto_domain::symbol::{Symbol, Venue};
+use crypto_domain::time::Tf;
+use crypto_map::alignment::BtcZoneState;
+use crypto_map::policy::{LsmPolicy, MapPolicy, TrendPolicy};
+use crypto_scenario::cards::policy::ScenarioPolicy;
+use crypto_scenario::thesis::ThesisPolicy;
+use crypto_scenario::trigger::EntryPolicy;
+use crypto_shadow::arms::FillPolicy;
+use crypto_shadow::costs::ShadowFeeSchedule;
+use crypto_shadow::protection::ProtectionPolicy;
+
+use crate::chain::{ChainError, DurableTransition, HashChain};
+use crate::dump::DumpError;
+use crate::dump::book::BarBook;
+use crate::funnel::FunnelLedger;
+
+mod authority;
+pub mod campaign;
+pub mod event;
+mod feed;
+pub mod ledger;
+pub mod payload;
+mod protection;
+pub mod quarantine;
+pub mod state;
+pub mod symbol;
+
+pub use event::{EventPayload, StepPayloads};
+pub use ledger::{LedgerQueuePolicy, LedgerSink, LedgerSinkError, LedgerStepReport};
+pub use quarantine::FaultPlan;
+pub use state::{CampaignState, DecisionState};
+
+use campaign::StepCampaign;
+use ledger::LedgerTask;
+use quarantine::QuarantineBook;
+use symbol::{SymbolLane, SymbolStepOut};
+
+/// Every policy the kernel reads, each the owner's struct (§12 initial values or an ablation
+/// arm's).
+#[derive(Debug, Clone, Copy)]
+pub struct KernelPolicies {
+    pub map: MapPolicy,
+    pub lsm: LsmPolicy,
+    pub trend: TrendPolicy,
+    pub scenario: ScenarioPolicy,
+    pub entry: EntryPolicy,
+    pub thesis: ThesisPolicy,
+    pub risk: CampaignRiskPolicy,
+    pub reservation: ReservationPolicy,
+    pub sizing: SizingPolicy,
+    pub management: MgmtPolicy,
+    pub protection: ProtectionPolicy,
+    pub fill: FillPolicy,
+    pub fees: ShadowFeeSchedule,
+    pub ledger_queue: ledger::LedgerQueuePolicy,
+}
+
+impl KernelPolicies {
+    pub fn v3_initial() -> KernelPolicies {
+        let scenario = ScenarioPolicy::v3_initial();
+        KernelPolicies {
+            map: MapPolicy::v3_initial(),
+            lsm: LsmPolicy::v3_initial(),
+            trend: TrendPolicy::v3_initial(),
+            scenario,
+            entry: EntryPolicy::v3_initial(),
+            thesis: ThesisPolicy::v3_initial(),
+            risk: CampaignRiskPolicy::v3_initial(),
+            reservation: ReservationPolicy::INITIAL,
+            sizing: SizingPolicy::v3_initial(),
+            management: MgmtPolicy::v3_initial(),
+            protection: ProtectionPolicy::INITIAL,
+            fill: FillPolicy::INITIAL,
+            fees: ShadowFeeSchedule {
+                maker: scenario.fees.maker,
+                taker: scenario.fees.taker,
+            },
+            ledger_queue: ledger::LedgerQueuePolicy::INITIAL,
+        }
+    }
+}
+
+/// Fixed inputs of one run.
+#[derive(Debug, Clone)]
+pub struct KernelConfig {
+    pub run_key: RunKey,
+    pub venue: Venue,
+    /// Card sTFs, ascending (the first is the finest).
+    pub stfs: Vec<Tf>,
+    /// Scenario price grid (`map dump --tick`).
+    pub tick: Px,
+    pub trend_bars: usize,
+    /// Replay identity pinned on cards (`replay::manifest::compute_config_hash`).
+    pub config_hash: Digest32,
+    pub policies: KernelPolicies,
+    /// Instrument specs of the traded symbols (sizing, feasibility, fills).
+    pub specs: BTreeMap<Symbol, InstrumentSpec>,
+    pub mmr: MmrTable,
+    /// Pinned recipe versions per card kind (the recipe catalog).
+    pub recipes: BTreeMap<CardKind, Vec<RecipeVersion>>,
+    /// v3 genesis instant (§6-3: inbox rows requested before it do not apply).
+    pub genesis_at: Ts,
+    /// Failure injection for the F22 / T104 tests; empty in every run.
+    pub faults: FaultPlan,
+    /// Contract-vector map injections per `(symbol, sTF)` (T101 FX-0918-B); empty in every
+    /// map-driven run.
+    pub injections: BTreeMap<(Symbol, Tf), crate::dump::lsm::MapInjection>,
+}
+
+/// One symbol's bar source for the run.
+pub struct SymbolSource<'a> {
+    pub symbol: Symbol,
+    pub book: &'a BarBook,
+    pub history_start: Ts,
+    pub last_close: Ts,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum KernelError {
+    #[error("step batch: {0}")]
+    Batch(String),
+    #[error("step at {at:?} does not follow the last step {last:?}")]
+    OutOfOrder { at: Ts, last: Ts },
+    #[error(transparent)]
+    Dump(#[from] DumpError),
+    #[error(transparent)]
+    Chain(#[from] ChainError),
+    #[error(transparent)]
+    Contract(#[from] crypto_domain::error::ContractError),
+    #[error(transparent)]
+    Time(#[from] crypto_domain::time::TimeError),
+    #[error("ledger: {0}")]
+    Ledger(String),
+    #[error("campaign stage: {0}")]
+    Campaign(String),
+    #[error("protection stage: {0}")]
+    Protection(String),
+}
+
+/// Transitions of the step in kernel order, before lane ordering.
+#[derive(Debug, Default)]
+pub struct StepWork {
+    pub transitions: Vec<DurableTransition>,
+}
+
+impl StepWork {
+    pub fn push<T: serde::Serialize>(
+        &mut self,
+        kind: crypto_domain::transition::DurableTransitionKind,
+        at: Ts,
+        payload: &T,
+    ) -> Result<(), KernelError> {
+        self.transitions
+            .push(DurableTransition::build(kind, at, payload)?);
+        Ok(())
+    }
+}
+
+/// The kernel of one run (module docs).
+pub struct Kernel<'a> {
+    config: &'a KernelConfig,
+    lanes: Vec<SymbolLane<'a>>,
+    state: DecisionState,
+    ledger: LedgerTask<'a>,
+    quarantine: QuarantineBook,
+    funnel: FunnelLedger,
+    btc_states: Vec<BtcZoneState>,
+    last_decision_at: Option<Ts>,
+}
+
+impl<'a> Kernel<'a> {
+    /// A kernel at genesis (`KILL_ENTRIES`, empty books); `sink` = the ledger, `None` in a replay
+    /// that keeps the chain only.
+    pub fn create(
+        config: &'a KernelConfig,
+        sources: Vec<SymbolSource<'a>>,
+        sink: Option<Box<dyn LedgerSink + 'a>>,
+    ) -> Result<Kernel<'a>, KernelError> {
+        let mut sources = sources;
+        sources.sort_by_key(|source| crypto_domain::symbol::symbol_rank(source.symbol));
+        let mut lanes = Vec::new();
+        for source in sources {
+            lanes.push(SymbolLane::create(config, source)?);
+        }
+        Ok(Kernel {
+            config,
+            lanes,
+            state: DecisionState::genesis(config.genesis_at),
+            ledger: LedgerTask::new(
+                HashChain::genesis(&config.run_key),
+                sink,
+                config.policies.ledger_queue,
+            ),
+            quarantine: QuarantineBook::default(),
+            funnel: FunnelLedger::default(),
+            btc_states: Vec::new(),
+            last_decision_at: None,
+        })
+    }
+
+    pub fn chain(&self) -> &HashChain {
+        self.ledger.chain()
+    }
+
+    /// Positions a freshly created kernel at a given decision state, chain head and last barrier
+    /// (test fixtures that place a campaign; the queue is emptied).
+    pub fn restore_state(&mut self, state: DecisionState, chain: HashChain, last: Option<Ts>) {
+        self.state = state;
+        self.ledger.restore_chain(chain);
+        self.last_decision_at = last;
+    }
+
+    /// Installs the ledger sink of a recovered kernel (`crate::recovery`); the rows the ledger
+    /// never received stay queued and commit with the next step.
+    pub fn replace_sink(&mut self, sink: Option<Box<dyn LedgerSink + 'a>>) {
+        self.ledger.replace_sink(sink);
+    }
+
+    pub fn state(&self) -> &DecisionState {
+        &self.state
+    }
+
+    pub fn funnel(&self) -> &FunnelLedger {
+        &self.funnel
+    }
+
+    /// Appends the pointer row of a checkpoint file (`crate::recovery::write_checkpoint_file`).
+    pub fn record_checkpoint(
+        &mut self,
+        file: crypto_store::ledger::CheckpointFile,
+        at: Ts,
+    ) -> Result<(), KernelError> {
+        self.ledger.record_checkpoint(file, at)
+    }
+
+    pub fn ledger_report(&self) -> LedgerStepReport {
+        self.ledger.report()
+    }
+
+    pub fn quarantined(&self) -> BTreeSet<Symbol> {
+        self.quarantine.frozen()
+    }
+
+    /// Open cards per symbol now (the funnel's in-progress cross-check).
+    pub fn open_cards(&self) -> BTreeMap<Symbol, usize> {
+        self.lanes
+            .iter()
+            .map(|lane| (lane.symbol(), lane.open_card_count()))
+            .collect()
+    }
+
+    /// One barrier (module docs); returns the transitions the step chained (ledger order).
+    pub fn step(
+        &mut self,
+        batch: &StepBatch,
+        payloads: &StepPayloads,
+    ) -> Result<Vec<DurableTransition>, KernelError> {
+        let at = batch.decision_at;
+        if let Some(last) = self.last_decision_at
+            && at <= last
+        {
+            return Err(KernelError::OutOfOrder { at, last });
+        }
+        self.ledger.validate_capacity()?;
+        let inputs = event::sort_step_events(batch, payloads)?;
+        let mut work = StepWork::default();
+        let mut state = self.state.clone();
+        authority::apply_commands(&mut state, &inputs.operators, self.config, at, &mut work)?;
+        authority::apply_capabilities(&mut state, &inputs.capabilities, at, &mut work)?;
+        for lane in &mut self.lanes {
+            lane.record_marks(&inputs, at);
+        }
+        protection::apply_minute_fills(
+            &mut state,
+            &mut self.lanes,
+            self.config,
+            &inputs,
+            at,
+            &mut work,
+        )?;
+        protection::apply_pending_stops(&mut state, at, &mut work)?;
+        protection::evaluate_protection(&mut state, &self.lanes, self.config, at, &mut work)?;
+        let views = self.state.build_campaign_views();
+        let fills = state.pending_fill_facts.clone();
+        let symbol_out = self.apply_scenario_stages(&views, &fills, &inputs, at, &mut work)?;
+        for out in &symbol_out {
+            if let (Some(symbol), true) = (out.symbol, out.book.is_some()) {
+                state.pending_fill_facts.remove(&symbol);
+                state.record_closures_reported(symbol, &views);
+            }
+        }
+        let mut step_campaign = StepCampaign::new(self.config, at);
+        step_campaign.apply(
+            &mut state,
+            &mut self.lanes,
+            &symbol_out,
+            &self.quarantine.frozen(),
+            &mut work,
+        )?;
+        self.funnel
+            .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
+        let chained = self.ledger.submit(work.transitions)?;
+        state.last_decision_at = Some(at);
+        self.state = state;
+        self.last_decision_at = Some(at);
+        Ok(chained)
+    }
+
+    /// ④ ⑤ ⑥ ⑦ for every symbol (module docs), each symbol inside its fault domain.
+    fn apply_scenario_stages(
+        &mut self,
+        views: &BTreeMap<Symbol, Vec<crypto_domain::campaign::CampaignView>>,
+        fills: &BTreeMap<Symbol, Vec<crypto_scenario::book::FillFact>>,
+        inputs: &event::StepInputs,
+        at: Ts,
+        work: &mut StepWork,
+    ) -> Result<Vec<SymbolStepOut>, KernelError> {
+        let mut outs = self.apply_bar_stages(views, fills, inputs, at, work)?;
+        self.apply_book_stages(views, fills, inputs, at, &mut outs, work)?;
+        for out in &outs {
+            for transition in &out.transitions {
+                work.transitions.push(transition.clone());
+            }
+        }
+        Ok(outs)
+    }
+
+    /// ④ ⑤ ⑥ per symbol (module docs).
+    fn apply_bar_stages(
+        &mut self,
+        views: &BTreeMap<Symbol, Vec<crypto_domain::campaign::CampaignView>>,
+        fills: &BTreeMap<Symbol, Vec<crypto_scenario::book::FillFact>>,
+        inputs: &event::StepInputs,
+        at: Ts,
+        work: &mut StepWork,
+    ) -> Result<Vec<SymbolStepOut>, KernelError> {
+        let faults = &self.config.faults;
+        let mut outs = Vec::new();
+        for lane in &mut self.lanes {
+            let symbol = lane.symbol();
+            let event_id = inputs.bar_event(symbol);
+            let campaigns = views.get(&symbol).cloned().unwrap_or_default();
+            let symbol_fills = fills.get(&symbol).cloned().unwrap_or_default();
+            let catchup = crate::replay::driver::BookContext {
+                campaigns: &campaigns,
+                fills: &symbol_fills,
+                btc: &self.btc_states,
+                recipes: &self.config.recipes,
+            };
+            let guarded = self
+                .quarantine
+                .run_guarded(symbol, event_id, at, faults, || {
+                    lane.apply_bars_and_closes(inputs, at, &catchup)
+                });
+            match guarded {
+                quarantine::Guarded::Ran(result) => outs.push(result?),
+                quarantine::Guarded::Frozen => outs.push(SymbolStepOut::frozen(symbol)),
+                quarantine::Guarded::Quarantined(payload) => {
+                    work.push(
+                        crypto_domain::transition::DurableTransitionKind::EventQuarantined,
+                        at,
+                        &payload,
+                    )?;
+                    outs.push(SymbolStepOut::frozen(symbol));
+                }
+            }
+            // ⑥ right after BTC's ④ ⑤ (BTC is first in rank): the catch-up book steps of the
+            // other symbols in this step read BTC's states of this step, cut at their minute.
+            if symbol == Symbol::BTC {
+                self.btc_states.extend(lane.take_btc_states());
+                self.btc_states.sort_by_key(|s| s.available_at);
+            }
+        }
+        Ok(outs)
+    }
+
+    /// ⑦ per symbol (module docs).
+    fn apply_book_stages(
+        &mut self,
+        views: &BTreeMap<Symbol, Vec<crypto_domain::campaign::CampaignView>>,
+        fills: &BTreeMap<Symbol, Vec<crypto_scenario::book::FillFact>>,
+        inputs: &event::StepInputs,
+        at: Ts,
+        outs: &mut [SymbolStepOut],
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let faults = &self.config.faults;
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            let symbol = lane.symbol();
+            if self.quarantine.is_frozen(symbol) {
+                continue;
+            }
+            let event_id = inputs.bar_event(symbol);
+            let campaigns = views.get(&symbol).cloned().unwrap_or_default();
+            let fills = fills.get(&symbol).cloned().unwrap_or_default();
+            let btc = &self.btc_states;
+            let recipes = &self.config.recipes;
+            let out = &mut outs[index];
+            let guarded = self
+                .quarantine
+                .run_guarded(symbol, event_id, at, faults, || {
+                    lane.apply_book(at, out, &campaigns, &fills, btc, recipes)
+                });
+            match guarded {
+                quarantine::Guarded::Ran(result) => result?,
+                quarantine::Guarded::Frozen => {}
+                quarantine::Guarded::Quarantined(payload) => {
+                    work.push(
+                        crypto_domain::transition::DurableTransitionKind::EventQuarantined,
+                        at,
+                        &payload,
+                    )?;
+                    outs[index].frozen = true;
+                }
+            }
+        }
+        Ok(())
+    }
+}

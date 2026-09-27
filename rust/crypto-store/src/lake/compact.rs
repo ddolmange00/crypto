@@ -19,6 +19,7 @@ use super::part::write_part_file;
 use super::paths::{COMPACT_STAGING, MAX_GENERATION, MonthPartition, PartPath, STAGING_DIR};
 use super::publish::{NewPart, discard_inflight, publish_new_parts};
 use super::rows::{BarRow, LakeRow, MarkRow};
+use super::sample_rows::{OpenInterestRow, PremiumRow, TradeRow};
 use super::schema::{LakeSchema, LakeStream, load_lake_schema, validate_lake_schemas, venue_name};
 use super::seal::{DayLeaf, compute_content_root, compute_day_leaves};
 use super::series::{compute_series_days, compute_series_totals, read_merged_rows};
@@ -99,6 +100,15 @@ pub fn execute_lake_compaction(
     validate_storage_budget(free_space, lake_root, &request.preflight, planned)?;
     match request.stream {
         LakeStream::Bars1m => compact_locked::<BarRow>(request, &loaded, series, partition, now_us),
+        LakeStream::Trades1m => {
+            compact_locked::<TradeRow>(request, &loaded, series, partition, now_us)
+        }
+        LakeStream::OpenInterest1m => {
+            compact_locked::<OpenInterestRow>(request, &loaded, series, partition, now_us)
+        }
+        LakeStream::Premium1m => {
+            compact_locked::<PremiumRow>(request, &loaded, series, partition, now_us)
+        }
         LakeStream::Mark1m => {
             compact_locked::<MarkRow>(request, &loaded, series, partition, now_us)
         }

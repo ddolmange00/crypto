@@ -1,0 +1,99 @@
+//! Step ⑨ entries: open card → stage trigger → entry intent → sizing → feasibility → one
+//! `allocate` over the step's candidates → BUILD reservation → approval → the effect request
+//! (STRATEGY §5 SC-CORE 「진입 단계 × 카드」 · PB-CORE 트리거 문법; §8 RISK-00 · RISK-03 · RISK-06; §9
+//! EXEC-00 1 · 2; ARCHITECTURE §1-3 rows `qualify` · `size_stage` · `allocate` · §5-5 ⑨; T06 T33
+//! T44 T67 T68 T83 T93 T127).
+//!
+//! Per open card of a non-frozen symbol (card-id order), the first planned stage that is not
+//! filled, not working and still open in the campaign budget is qualified
+//! (`crypto_scenario::trigger::qualify_stage`) and, when it qualifies, priced and posted by
+//! `crypto_scenario::intent::build_entry_intent` (the trigger is consumed there; a room-gate miss
+//! at the actual limit is SKIPPED, T67). A posted intent becomes a `CapitalRequest` at its limit
+//! and the card's E, sized (`crypto_campaign::sizing::size_stage_with`) and checked for
+//! liquidation feasibility; the step's candidates go through one `allocate` with the joint
+//! same-symbol line. An admitted candidate reserves its stage (`CampaignBudget::reserve_stage`),
+//! gets its `CapitalGrant` at the current kill epoch and `approve_risk_increase`; the approval is
+//! handed to ⑩ with the sealed post-only `OrderIntent`. Under genesis `KILL_ENTRIES` every
+//! approval is refused (T127) and the reservation is released.
+//!
+//! Decisions (canon silent), besides the C60-10 probe's (spec, cost terms, ids):
+//! - **Recipe** = the first of the card's `allowed_recipes` (catalog order); a card without one
+//!   has no trigger (`NO_RECIPE`).
+//! - **Stage E** = the card's current `emergency_px` (the book re-prices it at TOUCH binding);
+//!   `T1_near` = the gate's tick-aligned one.
+//! - **BOOK MISSING** in replay: no quote, fixed edge (EXEC-00 BOOK row).
+//! - **`campaign_id` = `card_id`** (same `u64`): a card opens at most one campaign and its id is
+//!   already the replay-stable content digest of the card identity (`crypto_scenario::pairing`), so
+//!   the campaign inherits a unique id. Ids are 16-hex strings on the wire (lead decision
+//!   2026-09-27), so the full `u64` range digests without the former `>> 1` shift.
+//! - **Equity snapshot** = init + realized (closed and open campaigns) − fees − funding + min(0,
+//!   unrealized at the symbol's last 1m close) (`compute_equity_snapshot`), once per step.
+use crypto_campaign::approval::ApprovedOrderIntent;
+use crypto_campaign::feasibility::MarginClaim;
+use crypto_campaign::sizing::SizedStage;
+use crypto_domain::capital::CapitalRequest;
+use crypto_domain::ids::{CampaignId, CardId, LayerId, ReservationId};
+use crypto_domain::level::EpisodeGeom;
+use crypto_domain::num::{Money, Px, Ts};
+use crypto_domain::scenario::{EntryStage, ScenarioCard};
+use crypto_domain::shadow::OrderIntent;
+use crypto_domain::symbol::Symbol;
+use crypto_domain::trigger::EntryIntent;
+use crypto_scenario::risk_geometry::CostTerms;
+
+use crate::kernel::KernelError;
+use crate::kernel::state::TargetPin;
+
+mod approve;
+mod sizing;
+mod trigger;
+
+/// Hash tag of a stage request's economic intent.
+pub const STAGE_INTENT_TAG: &str = "crypto.v3.kernel.stage_intent.v1";
+
+pub(crate) fn campaign_id_of(card_id: CardId) -> CampaignId {
+    CampaignId(card_id.0)
+}
+
+fn campaign_error(detail: impl ToString) -> KernelError {
+    KernelError::Campaign(detail.to_string())
+}
+
+/// One posted stage competing for capital.
+pub(crate) struct EntryCandidate {
+    pub card: ScenarioCard,
+    pub stage: EntryStage,
+    pub intent: EntryIntent,
+    pub request: CapitalRequest,
+    pub sized: SizedStage,
+    pub claim: MarginClaim,
+    pub r0_plan: Money,
+    pub terms: CostTerms,
+    pub a_s: f64,
+    pub grant_expiry: Ts,
+    pub target: Option<TargetPin>,
+    pub geometry: EpisodeGeom,
+}
+
+/// A stage the intent builder posted, with the episode geometry of its trigger context.
+pub(crate) struct PostedStage {
+    pub intent: EntryIntent,
+    pub stage: EntryStage,
+    pub card: ScenarioCard,
+    pub terms: CostTerms,
+    pub limit_px: Px,
+    pub geometry: EpisodeGeom,
+}
+
+/// An approved increase for ⑩.
+pub(crate) struct ApprovedEntry {
+    pub campaign_id: CampaignId,
+    pub symbol: Symbol,
+    pub stage: EntryStage,
+    pub layer_id: LayerId,
+    pub reservation_id: ReservationId,
+    pub u_px: Px,
+    pub emergency_px: Px,
+    pub order: OrderIntent,
+    pub approval: ApprovedOrderIntent,
+}
