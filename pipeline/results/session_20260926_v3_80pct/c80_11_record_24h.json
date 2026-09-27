@@ -1,0 +1,413 @@
+{
+  "bytes": [
+    {
+      "after_bytes": 8720077,
+      "before_bytes": 1072061,
+      "bytes_per_day": 279433247,
+      "created_bytes": 7648016,
+      "files_written": 2,
+      "root": "C:\\Users\\ddolm\\orca\\crypto\\data\\runtime_v3\\tape",
+      "row": "h"
+    },
+    {
+      "after_bytes": 4433186,
+      "before_bytes": 4189299,
+      "bytes_per_day": 8910825,
+      "created_bytes": 243887,
+      "files_written": 100,
+      "root": "C:\\Users\\ddolm\\orca\\crypto\\data\\lake\\_staging",
+      "row": "g"
+    }
+  ],
+  "bytes_per_day_total": 288344072,
+  "capture_id": "rec-1790481419280093-41236",
+  "census": {
+    "durable_transitions": 35,
+    "state_counts": {
+      "MISSING": 15,
+      "READY": 35
+    },
+    "states": [
+      {
+        "source": "ws:bookTicker",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "ws:depth@100ms",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "ws:markPrice@1s",
+        "state": "MISSING",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "ws:kline_1m",
+        "state": "MISSING",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "ws:aggTrade",
+        "state": "MISSING",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/klines",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/premiumIndex",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/markPriceKlines",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/aggTrades",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/openInterest",
+        "state": "READY",
+        "symbol": "BTCUSDT"
+      },
+      {
+        "source": "ws:bookTicker",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "ws:depth@100ms",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "ws:markPrice@1s",
+        "state": "MISSING",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "ws:kline_1m",
+        "state": "MISSING",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "ws:aggTrade",
+        "state": "MISSING",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/klines",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/premiumIndex",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/markPriceKlines",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/aggTrades",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/openInterest",
+        "state": "READY",
+        "symbol": "ETHUSDT"
+      },
+      {
+        "source": "ws:bookTicker",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "ws:depth@100ms",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "ws:markPrice@1s",
+        "state": "MISSING",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "ws:kline_1m",
+        "state": "MISSING",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "ws:aggTrade",
+        "state": "MISSING",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/klines",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/premiumIndex",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/markPriceKlines",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/aggTrades",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/openInterest",
+        "state": "READY",
+        "symbol": "SOLUSDT"
+      },
+      {
+        "source": "ws:bookTicker",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "ws:depth@100ms",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "ws:markPrice@1s",
+        "state": "MISSING",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "ws:kline_1m",
+        "state": "MISSING",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "ws:aggTrade",
+        "state": "MISSING",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/klines",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/premiumIndex",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/markPriceKlines",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/aggTrades",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/openInterest",
+        "state": "READY",
+        "symbol": "XRPUSDT"
+      },
+      {
+        "source": "ws:bookTicker",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "ws:depth@100ms",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "ws:markPrice@1s",
+        "state": "MISSING",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "ws:kline_1m",
+        "state": "MISSING",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "ws:aggTrade",
+        "state": "MISSING",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/klines",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/premiumIndex",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/markPriceKlines",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/aggTrades",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      },
+      {
+        "source": "rest:/fapi/v1/openInterest",
+        "state": "READY",
+        "symbol": "BNBUSDT"
+      }
+    ]
+  },
+  "close_error": null,
+  "created_bytes_total": 7891903,
+  "dropped_ws_kinds": [
+    "markPrice@1s",
+    "kline_1m",
+    "aggTrade"
+  ],
+  "ended_at": "2026-09-27T04:36:24Z",
+  "ended_at_us": 1790483784025839,
+  "extrapolation": "created bytes x 86400 s / wall seconds; rollup staging (row g) is released per UTC hour and at close, so a run of minutes overstates the per-job overhead of row g",
+  "not_wired": [
+    "ledger capability rows (row a): durable transitions are counted only",
+    "automatic lake ingest of staged jobs (row g -> row f): run `crypto-runtime lake ingest`",
+    "Tape seal (row h -> data/lake/tape): no seal job yet"
+  ],
+  "recorder_counters": {
+    "bars": 203,
+    "decode_errors": 0,
+    "depth_gaps": 0,
+    "durable_transitions": 35,
+    "frames": {
+      "rest:/fapi/v1/aggTrades": 41325,
+      "rest:/fapi/v1/klines": 396,
+      "rest:/fapi/v1/markPriceKlines": 400,
+      "rest:/fapi/v1/openInterest": 200,
+      "rest:/fapi/v1/premiumIndex": 2205,
+      "ws:bookTicker": 979717,
+      "ws:depth@100ms": 112298
+    },
+    "marks": 200,
+    "open_interest_rows": 183,
+    "premium_rows": 195,
+    "rest_failures": {},
+    "tape_failures": 0,
+    "tape_records": 3201,
+    "trade_gaps": 0,
+    "trade_minutes": 234,
+    "ws_connect_failures": 0,
+    "ws_connects": 1,
+    "ws_ends": 0
+  },
+  "recorder_error": null,
+  "schema": "crypto.v3.record_run.v1",
+  "sink_counters": {
+    "jobs_already_staged": 0,
+    "jobs_staged": 50,
+    "rows_dropped_error": 0,
+    "rows_dropped_watermark": 0,
+    "rows_staged": 1015,
+    "tape_records": 3201
+  },
+  "started_at": "2026-09-27T03:56:59Z",
+  "started_at_us": 1790481419280093,
+  "stop_reason": "STOP_FILE",
+  "wall_seconds": 2364,
+  "watermark_max": "W0",
+  "watermarks": [
+    {
+      "at": "2026-09-27T03:56:59Z",
+      "at_us": 1790481419280483,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15653261193,
+      "free_bytes": 85684826112,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:02:04Z",
+      "at_us": 1790481724124750,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15654362233,
+      "free_bytes": 85644922880,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:07:04Z",
+      "at_us": 1790482024109137,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15655329913,
+      "free_bytes": 85401591808,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:12:04Z",
+      "at_us": 1790482324092800,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15656299577,
+      "free_bytes": 85175296000,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:17:04Z",
+      "at_us": 1790482624072882,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15657265145,
+      "free_bytes": 85151346688,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:22:04Z",
+      "at_us": 1790482924068757,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15658229945,
+      "free_bytes": 84652605440,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:27:04Z",
+      "at_us": 1790483224054053,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15659197177,
+      "free_bytes": 82034741248,
+      "reasons": [],
+      "watermark": "W0"
+    },
+    {
+      "at": "2026-09-27T04:32:04Z",
+      "at_us": 1790483524030437,
+      "budget_total_bytes": 82141249536,
+      "budget_used_bytes": 15660164345,
+      "free_bytes": 149453516800,
+      "reasons": [],
+      "watermark": "W0"
+    }
+  ]
+}

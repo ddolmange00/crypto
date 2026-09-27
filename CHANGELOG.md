@@ -6,6 +6,7 @@
 
 ## 2026-09 — v3 구현 (plan/scenario_first_v3.md)
 
+- 2026-09-27 — **80% 눈금 `완료`(대표님 "끝나면 끄고 마무리")** — 섀도우 3-arm·보호 판정(I31) · 원장·Tape·Kernel::step·DecisionHash·Golden Tape v2·복구·퍼널(I32) · crypto-py·u64 id 16-hex(I32-p) · 공개 ingest·census·기록기 기동 모드와 실측 39분(I34-a, 24h는 대표님 단축), 독립 검수 S0 8건 수정(`77e9d377`). 증거 = `pipeline/results/session_20260926_v3_80pct.md`
 - 2026-09-26 — **70% 눈금 `완료`(대표님 "쭉 진행하자")** — 관리 문법·보호 2선·PYRAMID·체크포인트·승격·회계·절제 arm·핀 기하 논지(I30), 독립 검수 S0 0. 증거 = `pipeline/results/session_20260926_v3_70pct.md`
 - 2026-09-26 — **60% 눈금 `완료`(대표님 "쭉 진행하자")** — 미세구조·SCOUT 강등(I28) · 사이징·feasibility·예약·승인·보호 부채(I29), 독립 검수 S0 3건 수정. 증거 = `pipeline/results/session_20260926_v3_60pct.md`
 - 2026-09-26 — **50% 눈금 `완료`(대표님 OK)** — 카드북·여지 게이트·트리거·의도·레시피 9종·조기 경제성(I26·I27, `4c46e330`); C50-14 INSUFFICIENT(n 19 < 30) → D-32 = 60% 진행(대표님 "쭉 진행하자"). 증거 = `pipeline/results/session_20260926_v3_50pct.md`

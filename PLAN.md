@@ -42,7 +42,7 @@
 | 50% | 카드북 + 트리거·레시피 + 조기 경제성 | I26 · I27 | FX-0918-A 보고(비게이트) · C50-14 보고(미달 = 60% 착수 보류) · T06 T08c T10 T11 T18 T29a T30 T33 T37c T40c T42c T59 T60 T63 T64 T66 T67~T72 T97c T100 | 완료 |
 | 60% | 미세구조 + 자본·리스크 | I28 · I29 | T03c T08 T14 T16 T19c T23 T36c T37 T40 T42 T43c T44c T46 T73 T83 T84 T96 T98 T102 T126 T127c T131 T132 T136 | 완료 |
 | 70% | 관리 문법·회계·절제 arm | I30 | T07 T12 T13 T15 T17 T21c T24c T31 T32 T35 T36 T79~T81 T85~T87 T88c T89~T91 T99 T103 T106 T108 T133 | 완료 |
-| 80% | 섀도우·재생·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a | debug·release 같은 DecisionHash · 휠 스모크 · 기록기 24h bytes/day · T19 T20 T21 T24 T27 T38 T47 T82 T92 T93 T97 T101 T104 T116 T117 T118 T129c T130 | 🟡 |
+| 80% | 섀도우·재생·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a | debug·release 같은 DecisionHash · 휠 스모크 · 기록기 24h bytes/day · T19 T20 T21 T24 T27 T38 T47 T82 T92 T93 T97 T101 T104 T116 T117 T118 T129c T130 | 완료 |
 | 90% | 검증 판정 기록 + 24/7 shadow 코어 | I33 · R05 · R07-a · I33-p · I34-b | 사다리 ①~⑦ · 동결·검정력·forward 원장 행 · M0 PASS · M1 기록 · T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 | ⬜ |
 | 100% | 데스크·dual-run 진단·soak·인수 | I35 · I36 · I37 | failure matrix 26/26 · 5일 soak(예산·divergence 0·저장 plateau) · 백업 복원 · legacy zero · T19~T27 E2E T25 T110 T122 | ⬜ |
 
@@ -74,12 +74,12 @@
 | I31 | 80 | crypto-shadow: 지정가 정책·3-arm·보호 판정·비용 | I30 | C80-01~04 · T19 T47 T129c | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C80-01~04 green: 지정가 정책·3-arm 체결(booked = trade-through를 큐로 상한)·부분 체결·비용·counterfactual·effect gate(재무장 no-retreat)·보호 판정(분별 stop 선 이력·mark 대체·PROT_UNION) `shadow_fills` 11 · `protection` 9 · `effect_gate` 4 · `no_private_capability` 7 · 독립 검수 S0 8건 수정 — `pipeline/results/session_20260926_v3_80pct.md` |
 | I32 | 80 | 원장 writer·재생·DecisionHash·Golden Tape·퍼널 | I31 | C80-05~08·12 · T27 T38 T130 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C80-05~08·12 green: append-only 원장·Tape·live staging(RECEIVED_AT) `ledger` 14 · `tape` 7 · Kernel::step ①~⑪·quarantine·DecisionHash·복구(commit 순서 재현) `kernel_order` 10 · `replay_determinism` 6 · `quarantine` 2 · Golden Tape engine v2 재동결(btc `05ad516a…` · fx `e2cb391e…`, debug=release) · 퍼널 항등식 3 run 위반 0 · T101 MATCH 8·SHIFTED 4 · perf replay 리포트 — `pipeline/results/session_20260926_v3_80pct.md` |
 | I32-p | 80 | crypto-py 바인딩·휠 스모크 | I32 | C80-09 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C80-09 green: 바인딩 + 휠 스모크 10 passed(scratch venv) · 도메인 u64 id 16-hex 경계 통일(Rust·Python·golden canon) — `pipeline/results/session_20260926_v3_80pct.md` |
-| I34-a | 80 | 공개 ingest·capability census·capture-only 기록기 24h | I22 I20-b | C80-10·11 · T118 | 🟡 C80-10 green(공개 ingest·census 호스트 실측 일치 `live_census` 21) · C80-11 기록기 24h 가동 중(대표님 기동 승인 2026-09-27 "가동필요하면 하고 끝나면 끄고", 2026-09-27 03:57Z ~ 09-28 03:57Z, `record --run --for 24h`) |
+| I34-a | 80 | 공개 ingest·capability census·capture-only 기록기 24h | I22 I20-b | C80-10·11 · T118 | 완료 — 대표님 2026-09-27 "가동필요하면 하고 끝나면 끄고 마무리" · "24시간 점검도 투머치, 이상없으면 끝내자" · C80-10 green(공개 ingest·census 호스트 실측 일치 `live_census` 21) · C80-11 기록기 기동 모드 + 실측 39분(24h → 대표님 단축): 오류·끊김·버린 행 0, 하루 환산 Tape 279 MB + staging 9 MB, census READY 35·MISSING 15(WS 3종 → REST), 워터마크 W0 — 리포트 수치만 보존, 캡처물 삭제 — `pipeline/results/session_20260926_v3_80pct.md` |
 | I33 | 90 | 검증 사다리 ①~⑦ → 동결 적격 → ⑧ 판정 기록 | I32 R07-a | C90-01·02·04·05·07·08 | ⬜ **게이트** |
 | R05 | 90 | 보정: evidence_score·강도 튜플·접근 성격(5년) | I32 | C90-03 | ⬜ |
 | R07-a | 90 | 사전 등록 격자 38개(결과 뒤 변경 금지) | I32 | C90-03 · T135 | ⬜ |
 | I33-p | 90 | 동결 사건·M1 검정력·forward 창 선언(대상 = H1 mask fingerprint) | I33 | C90-06 | ⬜ |
-| I34-b | 90 | 24/7 shadow 코어: 복구·supervisor·운영자 inbox·저장 정비 자동화·워터마크 | I33-p | C90-09~12 · T26 T39 T127 | ⬜ M0 PASS ∧ M1≠FAIL · 기동 승인 |
+| I34-b | 90 | 24/7 shadow 코어: 복구·supervisor·운영자 inbox·저장 정비 자동화·워터마크 | I33-p | C90-09~12 · T26 T39 T127 | ⬜ M0 PASS ∧ M1≠FAIL · 기동 승인 · 저장 방향(대표님 2026-09-27 제기): 실시간 입력(Tape·1m 요약)은 일일 자가 피드백 재현(DecisionHash 대조)·기록 뒤 삭제, 이상한 날만 해결까지 보관, 원장(판단 기록) 영구, 아카이브로 받는 1m 요약은 lake 중복 저장 안 함 → 착수 때 ARCHITECTURE §3 h행 개정 |
 | I35 | 100 | crypto-surface(Axum·WS 델타·dist 서빙) + `ui/desk`(Svelte 5·Vite·TS) + 텔레그램 | I34-b | C100-01~03 · T25 | ⬜ I35-a~d(스키마·surface·셸·상태 위젯)는 20% 완료 뒤 선행 착수, 이후 눈금마다 해당 화면 연결(대표님 2026-09-24 승인) · 수용 판정은 100% |
 | I36 | 100 | dual-run 진단(비게이트): 기준선 창 v3 재생 vs 봉인 Arm A 원장 | I32 I20 | C100-04·05 | ⬜ |
 | I37 | 100 | failure matrix·5일 soak·백업 복원·legacy zero·레거시 처분 | I35 I36 | C100-06~12 · T110 T122 | ⬜ |
