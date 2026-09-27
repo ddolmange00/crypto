@@ -292,14 +292,15 @@ fn readers_follow_the_arch_cell_build_artifacts_are_exempt_and_a_deleted_row_is_
         plan.arch_mismatches
     );
 
-    // Row f receives registry streams R1, R3~R6, R9, R10 (§3-3): removing it also unroutes them.
+    // Row f receives registry streams R1, R3~R6, R9, R10, R12 (§3-3): removing it also unroutes
+    // them.
     let unrouted = write_edited_policy(dir.path(), "unrouted.toml", |table| {
         remove_store(table, "f")
     })?;
     let plan = build_plan(&unrouted, &arch_path(), dir.path())?;
     assert_eq!(
         plan.summary().arch_mismatch,
-        1 + 7,
+        1 + 8,
         "{:?}",
         plan.arch_mismatches
     );

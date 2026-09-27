@@ -37,7 +37,8 @@ use crypto_map::views::ViewSet;
 use crypto_scenario::book::{CostInputs, ScenarioBook};
 use crypto_scenario::cards::policy::ScenarioPolicy;
 
-use super::inputs::{RECENT_MINUTES, SweepBook, build_costs};
+use super::context::{ContextSeries, ContextSwitches};
+use super::inputs::{FiveMinuteBars, RECENT_MINUTES, SweepBook};
 use super::lines::{ERROR_SCHEMA, ErrorLine, FunnelLine, RevisionLine, WindowCounts};
 use super::outcome::{OutcomeLine, OutcomeTracker};
 use crate::dump::book::BarBook;
@@ -67,6 +68,9 @@ pub struct ReplaySettings<'a> {
     pub history_start: Ts,
     pub trend_bars: usize,
     pub config_hash: Digest32,
+    /// The symbol's context rows (`super::context`; empty = no context streams read).
+    pub context: &'a ContextSeries,
+    pub switches: ContextSwitches,
 }
 
 /// Receiver of the replay's lines and step timings.
@@ -124,6 +128,7 @@ pub struct ScenarioDriver<'a> {
     scenario: ScenarioBook,
     sweeps: SweepBook,
     recent: Vec<Bar>,
+    five: FiveMinuteBars,
     outcomes: OutcomeTracker,
     btc_in: &'a [BtcZoneState],
     btc_out: Vec<BtcZoneState>,
@@ -188,6 +193,7 @@ impl<'a> ScenarioDriver<'a> {
             scenario: ScenarioBook::create(),
             sweeps: SweepBook::default(),
             recent: Vec::with_capacity(RECENT_MINUTES + 1),
+            five: FiveMinuteBars::new(settings.venue, settings.symbol)?,
             outcomes: OutcomeTracker::default(),
             btc_in,
             btc_out: Vec::new(),
@@ -231,7 +237,7 @@ impl<'a> ScenarioDriver<'a> {
                     decision_at: next,
                     symbol: self.settings.symbol,
                     book: &self.scenario,
-                    costs: build_costs(&self.recent, self.settings.map.atr_period),
+                    costs: self.read_step_costs(next)?.0,
                     scenario: self.settings.scenario,
                     lsm: self.settings.lsm,
                     tick: self.settings.tick,
@@ -271,6 +277,7 @@ impl<'a> ScenarioDriver<'a> {
             self.write_error(sink, (None, close, "OUTCOME"), error)?;
         }
         self.sweeps.apply_minute(bar);
+        self.five.apply_minute(bar)?;
         self.recent.push(bar.clone());
         if self.recent.len() > RECENT_MINUTES {
             self.recent.remove(0);
@@ -312,6 +319,7 @@ impl<'a> ScenarioDriver<'a> {
             fills: &[],
             btc,
             recipes: &recipes,
+            late: false,
         };
         self.apply_closed_lanes(at, closed, &ctx, sink)?;
         Ok(())

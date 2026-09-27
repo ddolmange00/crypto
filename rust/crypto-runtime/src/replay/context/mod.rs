@@ -1,0 +1,231 @@
+//! Context layer ① of the book step (PLAN I38-a "이미 있는 v3 부품 연결"): the lake's settled funding
+//! (R4 `funding_1m`), 5m positioning snapshots (R12 `positioning_1m`) and 1m aggTrades rollups
+//! (R9 `trades_1m`) → the book's FUNDING capability and `funding_per_interval` (SC-CORE `fund_rate`,
+//! cost gate), the RF3 · RF4 · RF6 evidence records (`crypto_scenario::evidence`, STRATEGY §15 D-19)
+//! and the zone-free microstructure items (`crypto_scenario::micro::evaluate_flow_evidence`, PLAN
+//! I28 C60-01). Context never places an order: the evidence lists are records only (I14); funding
+//! prices the cost gate exactly as the canon's FUNDING READY row does.
+//!
+//! **PIT (replay latency model `replay.pit.v1`).** Every lake row carries `available_at` = the
+//! archive rule (`staging_job.v1` PUBLISH_LAG: `open_time + 1m + publish_lag_us`, evidence per
+//! series in `crypto_etl.lake_context_rows`). A row is admitted at the first 1m barrier `B` with
+//! `available_at ≤ B + step.barrier_timeout` ([`admit_at_barrier`], `crypto_data::barrier::
+//! BarrierPolicy::INITIAL`, 3 s): the live barrier closes when its events arrived or at `B + 3 s`
+//! (ARCHITECTURE §5-5), and the replay Tape already admits a 1m bar (publish lag 250 ms) at the
+//! barrier of its close. So a trade minute (100 ms) and a settlement on the minute grid (3 s) are
+//! admitted at their close, a positioning snapshot `T` (240 s + 60 s) at `T + 5m`. The admitted
+//! barrier is the `available_at` handed to the scenario crate, whose own checks (`≤ decision_at`,
+//! I1) then hold by construction. No lookahead: nothing admitted after `decision_at` is read.
+//!
+//! **Coverage.** Outside the collected spans of a series (the union of its applied job windows)
+//! the capability is MISSING; inside, a missing settlement or snapshot shows as an old last row
+//! (FUNDING STALE past `interval + funding_grace`, positioning dropped past `positioning_max_age`)
+//! and a missing trade minute as the micro feature's own GAPPED / STALE (never a laundered 0, I13).
+//!
+//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ = one switch OFF each): default ON, the
+//! canon rows these inputs feed — SC-CORE `fund_rate` reads funding when FUNDING is READY, the card
+//! carries `supporting/conflicting_evidence[]` from the D-19 providers and C60-01 micro features —
+//! and the M1 target mask (STRATEGY EVID-00 S-07) masks only BOOK, aggTrades receipt time and TEXT.
+//! PLAN "컨텍스트 층 원칙": I33 keeps or drops each layer by the with/without comparison.
+use crypto_data::barrier::BarrierPolicy;
+use crypto_domain::num::{Dur, Rate, Ts, Vol};
+use crypto_domain::time::Tf;
+use crypto_scenario::micro::{AggIdRange, TapeMinute, TradeMinuteStats, TradeRollup1m};
+use crypto_store::lake::{FundingRow, PositioningRow, TradeRow};
+use serde::Serialize;
+
+use crate::dump::{DumpError, LakeMonths};
+
+pub mod stats;
+pub mod step;
+
+pub use step::{ContextReading, read_context, read_funding_cost, read_trade_state};
+
+/// Context switches (module docs "Switches"): each is one ablation arm's key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ContextSwitches {
+    /// `context.funding` (arm ⑳ OFF): settled funding → FUNDING READY and `funding_per_interval`.
+    pub funding: bool,
+    /// `context.providers` (arm ㉑ OFF): RF3 · RF4 · RF6 evidence records on the cards.
+    pub providers: bool,
+    /// `context.micro` (arm ㉒ OFF): trade-flow micro items (CVD · OFI · taker share) on the cards.
+    pub micro: bool,
+}
+
+impl ContextSwitches {
+    /// Every layer on (module docs).
+    pub const V3_INITIAL: ContextSwitches = ContextSwitches {
+        funding: true,
+        providers: true,
+        micro: true,
+    };
+
+    /// `true` when some switch reads the lake's context streams.
+    pub fn is_any_on(&self) -> bool {
+        self.funding || self.providers || self.micro
+    }
+}
+
+/// Context policy (not ablation keys); every value's source is on its field.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContextPolicy {
+    /// Warm-up read before the window: the RF3 crowd baseline (288 × 5m = 24 h) plus a margin.
+    /// `# unverified initial` 2 days.
+    pub warmup: Dur,
+    /// A settlement stays READY for its own interval plus this grace (a `calc_time` a few ms after
+    /// the boundary is labelled one minute later, `funding_rate.v1`). `# unverified initial` 2 min.
+    pub funding_grace: Dur,
+    /// A positioning snapshot is read while `decision_at − snapshot ≤` this. `# unverified initial`
+    /// 10 min = two 5m snapshots (Arm A's staleness gate lived in `strategies/requirements.py`,
+    /// `crypto_scenario::evidence` module docs).
+    pub positioning_max_age: Dur,
+    /// RF3 crowd window: the newest snapshot and up to 287 earlier ones (Arm A
+    /// `_DIVERGENCE_HISTORY_LIMIT` 288, `market_data/sources/binance_rest.py:184`).
+    pub crowd_window: usize,
+    /// RF3 flow bars (15m) of the taker delta window, the newest included (Arm A BAR_FLOW M15
+    /// lookback = `CVD_DIVERGENCE` M horizon 50 bars, `market_data/indicators.py:719-726`).
+    pub flow_bars: usize,
+    /// Minimum baseline samples of a robust z (Arm A `_DIVERGENCE_MIN_SAMPLES` 20,
+    /// `binance_rest.py:201`; `BAR_FLOW_MIN_SAMPLES` 20, `indicators.py:731`).
+    pub z_min_samples: usize,
+}
+
+impl ContextPolicy {
+    pub const INITIAL: ContextPolicy = ContextPolicy {
+        warmup: Dur(2 * Dur::DAY.0),
+        funding_grace: Dur(2 * Dur::MINUTE.0),
+        positioning_max_age: Dur(10 * Dur::MINUTE.0),
+        crowd_window: 288,
+        flow_bars: 50,
+        z_min_samples: 20,
+    };
+}
+
+/// One settlement as the book reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FundingPoint {
+    pub funding_time: Ts,
+    pub admitted_at: Ts,
+    pub interval: Dur,
+    /// Settled rate per `interval`, positive = longs pay.
+    pub rate: Rate,
+}
+
+/// One positioning snapshot as the book reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PositioningPoint {
+    pub snapshot_at: Ts,
+    pub admitted_at: Ts,
+    /// Global account long/short ratio (crowd).
+    pub crowd: Rate,
+    /// Top-trader position long/short ratio (smart money).
+    pub top: Rate,
+}
+
+/// One symbol's context rows for a run (read once, PIT-cut at every step).
+#[derive(Debug, Clone, Default)]
+pub struct ContextSeries {
+    /// 1m trade rollups; `available_at` = the admitted barrier.
+    pub trades: Vec<TradeRollup1m>,
+    pub trade_coverage: Vec<(Ts, Ts)>,
+    pub funding: Vec<FundingPoint>,
+    pub funding_coverage: Vec<(Ts, Ts)>,
+    pub positioning: Vec<PositioningPoint>,
+    pub positioning_coverage: Vec<(Ts, Ts)>,
+}
+
+/// No context rows: synthetic kernels, runs without context streams.
+pub static EMPTY_CONTEXT: ContextSeries = ContextSeries {
+    trades: Vec::new(),
+    trade_coverage: Vec::new(),
+    funding: Vec::new(),
+    funding_coverage: Vec::new(),
+    positioning: Vec::new(),
+    positioning_coverage: Vec::new(),
+};
+
+/// The first 1m barrier that admits a row available at `available_at` (module docs "PIT").
+pub fn admit_at_barrier(available_at: Ts, policy: &BarrierPolicy) -> Result<Ts, DumpError> {
+    let latest = Ts(available_at.0 - policy.barrier_timeout.0);
+    let open = Tf::M1.bar_open(latest)?;
+    Ok(if open == latest {
+        open
+    } else {
+        Tf::M1.bar_close(open)?
+    })
+}
+
+fn spans(read: &[(i64, i64)]) -> Vec<(Ts, Ts)> {
+    read.iter().map(|(a, b)| (Ts(*a), Ts(*b))).collect()
+}
+
+fn build_trade(row: &TradeRow, policy: &BarrierPolicy) -> Result<TradeRollup1m, DumpError> {
+    let first = u64::try_from(row.first_agg_trade_id).unwrap_or(0);
+    let last = u64::try_from(row.last_agg_trade_id).unwrap_or(0);
+    Ok(TradeRollup1m {
+        open_time: Ts(row.open_time_us),
+        available_at: admit_at_barrier(Ts(row.available_at_us), policy)?,
+        tape: TapeMinute::Complete(TradeMinuteStats {
+            taker_buy: Vol(row.taker_buy_volume_e8),
+            taker_sell: Vol(row.taker_sell_volume_e8),
+            agg_ids: Some(AggIdRange { first, last }),
+        }),
+    })
+}
+
+impl ContextSeries {
+    /// No context (a run without context streams, or every switch off).
+    pub fn empty() -> ContextSeries {
+        ContextSeries::default()
+    }
+
+    /// The context rows of `[t0, t1)` from the symbol's lake (module docs).
+    pub fn load(lake: &LakeMonths<'_>, t0: i64, t1: i64) -> Result<ContextSeries, DumpError> {
+        let barrier = BarrierPolicy::INITIAL;
+        let (trade_rows, trade_read) = lake.read_collected_rows::<TradeRow>(t0, t1)?;
+        let (funding_rows, funding_read) = lake.read_collected_rows::<FundingRow>(t0, t1)?;
+        let (positioning_rows, positioning_read) =
+            lake.read_collected_rows::<PositioningRow>(t0, t1)?;
+        let mut series = ContextSeries {
+            trade_coverage: spans(&trade_read),
+            funding_coverage: spans(&funding_read),
+            positioning_coverage: spans(&positioning_read),
+            ..ContextSeries::default()
+        };
+        for row in &trade_rows {
+            series.trades.push(build_trade(row, &barrier)?);
+        }
+        for row in &funding_rows {
+            series.funding.push(FundingPoint {
+                funding_time: Ts(row.funding_time_us),
+                admitted_at: admit_at_barrier(Ts(row.available_at_us), &barrier)?,
+                interval: Dur(i64::from(row.funding_interval_hours) * Dur::HOUR.0),
+                rate: Rate(row.funding_rate_e8),
+            });
+        }
+        for row in &positioning_rows {
+            series.positioning.push(PositioningPoint {
+                snapshot_at: Ts(row.open_time_us),
+                admitted_at: admit_at_barrier(Ts(row.available_at_us), &barrier)?,
+                crowd: Rate(row.global_long_short_ratio_e8),
+                top: Rate(row.top_position_long_short_ratio_e8),
+            });
+        }
+        Ok(series)
+    }
+
+    /// Row counts `(trades, funding, positioning)` (run reports).
+    pub fn counts(&self) -> (usize, usize, usize) {
+        (
+            self.trades.len(),
+            self.funding.len(),
+            self.positioning.len(),
+        )
+    }
+}
+
+/// `at` lies inside one of `spans` (`[start, end]`: a step at the exclusive end still reads the
+/// span's last rows).
+pub(crate) fn is_covered(spans: &[(Ts, Ts)], at: Ts) -> bool {
+    spans.iter().any(|(start, end)| *start < at && at <= *end)
+}

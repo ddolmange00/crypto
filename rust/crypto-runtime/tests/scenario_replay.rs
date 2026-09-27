@@ -174,6 +174,8 @@ fn run_driver() -> Result<(Vec<String>, u64), Box<dyn Error>> {
         history_start: compute_history_start(first, compute_warm_up_months(&map))?,
         trend_bars: 1_500,
         config_hash: Digest32([7; 32]),
+        context: &crypto_runtime::replay::context::EMPTY_CONTEXT,
+        switches: crypto_runtime::replay::context::ContextSwitches::V3_INITIAL,
     };
     let mut driver = ScenarioDriver::create(&book, settings, last, &[])?;
     let mut sink = Collect::default();

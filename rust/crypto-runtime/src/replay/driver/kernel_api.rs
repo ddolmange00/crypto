@@ -16,6 +16,7 @@ use super::super::inputs::build_costs;
 use super::{BookContext, ReplaySink, ScenarioDriver, is_close_of};
 use crate::dump::DumpError;
 use crate::dump::book::BarBook;
+use crypto_scenario::tags::SymbolCapabilities;
 
 /// One lane of the driver as the kernel reads it.
 pub struct LaneView<'l> {
@@ -104,8 +105,24 @@ impl<'a> ScenarioDriver<'a> {
         &self.recent
     }
 
+    /// Slip inputs of the last confirmed bars (no funding: protection and exits read slip only).
     pub fn costs(&self) -> CostInputs {
-        build_costs(&self.recent, self.settings.map.atr_period)
+        build_costs(
+            &self.recent,
+            self.five.read(),
+            self.settings.map.atr_period,
+            None,
+        )
+    }
+
+    /// TRADE capability at `at` (`super::super::context::read_trade_state`).
+    pub fn step_trade_state(&self, at: Ts) -> crypto_domain::capability::CapabilityState {
+        super::super::context::read_trade_state(self.settings.context, at)
+    }
+
+    /// Cost inputs and capability mask of a step at `at` (the book's, with the context's funding).
+    pub fn step_costs(&self, at: Ts) -> Result<(CostInputs, SymbolCapabilities), DumpError> {
+        self.read_step_costs(at)
     }
 
     pub fn map_revision(&self) -> u64 {

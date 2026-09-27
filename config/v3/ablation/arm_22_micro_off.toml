@@ -1,0 +1,10 @@
+# Ablation arm ㉒ 컨텍스트 미세구조 CVD · OFI · 테이커 비중(PLAN I38-a, C60-01) 켬 → 끔.
+# Context arm registered 2026-09-27 before any context replay result (PLAN I38-a "절제 on/off"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 22
+variant = "OFF"
+
+[context]
+micro = false

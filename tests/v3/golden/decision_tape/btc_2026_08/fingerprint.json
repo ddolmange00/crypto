@@ -1,15 +1,16 @@
 {
-  "engine_version": "crypto-runtime.kernel.v2",
+  "engine_version": "crypto-runtime.kernel.v3",
   "domain_schema_hash": "2bdfb026bc6b55f6faacf742d2331785cd7c881d5e2d94eee184f55509a603fa",
-  "map_policy_version": "map:v3_initial:crypto-runtime.kernel.v2",
-  "lsm_policy_version": "lsm:v3_initial:crypto-runtime.kernel.v2",
-  "trend_policy_version": "trend:v3_initial:crypto-runtime.kernel.v2",
-  "scenario_policy_version": "scenario:v3_initial:crypto-runtime.kernel.v2",
+  "map_policy_version": "map:v3_initial:crypto-runtime.kernel.v3",
+  "lsm_policy_version": "lsm:v3_initial:crypto-runtime.kernel.v3",
+  "trend_policy_version": "trend:v3_initial:crypto-runtime.kernel.v3",
+  "scenario_policy_version": "scenario:v3_initial:crypto-runtime.kernel.v3",
   "recipe_set_hash": "76a16b42aeee00f1a6bc3ff6b54b7aa2287556c1c917b866f8f2f7ed2699053b",
-  "campaign_policy_version": "campaign:v3_initial:crypto-runtime.kernel.v2",
-  "execution_model_version": "shadow:v3_initial:crypto-runtime.kernel.v2",
-  "cost_model_version": "costs:v3_initial:crypto-runtime.kernel.v2",
+  "campaign_policy_version": "campaign:v3_initial:crypto-runtime.kernel.v3",
+  "execution_model_version": "shadow:v3_initial:crypto-runtime.kernel.v3",
+  "cost_model_version": "costs:v3_initial:crypto-runtime.kernel.v3",
   "config_hashes": {
+    "context": "e6be0b995c8e639538925aaddcfa28e384c647e22cef22635b12b111aa2d0c23",
     "kernel": "6d4c420d9fe87827e1b5aad88fbdee3987e0befb89eade587089b279f5c13e21",
     "lsm": "54ecaa34d3c1f0614ec0b90b5853701ef01ed6c8eac4ab5bc6c59742718cd542",
     "map": "a204061a8b415a33133a754b0fed309c318e3d8d06293d0ee1c07c568fc530ba",
@@ -21,6 +22,6 @@
   "time_contract_version": "crypto.v3.time.v1",
   "ordering_contract_version": "crypto.v3.ordering.v1",
   "latency_model_version": "replay.pit.v1",
-  "capability_mask_hash": "28307a9eaecb308a10671123abac8749f29302d1ba1067be3b233fbfd407bfa9",
+  "capability_mask_hash": "7a9ffbbe13d36e12128933f1ffcc4c5096443eb339da7fc2e3ce15050b9ca3b0",
   "calibration_set_hash": "0000000000000000000000000000000000000000000000000000000000000000"
 }

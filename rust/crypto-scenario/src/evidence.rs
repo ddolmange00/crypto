@@ -25,11 +25,10 @@
 //!   "군중 쏠림 z · 펀딩 극단 · LSR 극단 = 증거".
 //! - **RF3 divergence sign = sign(crowd − top)**, identical to the sign of `ln(crowd/top)` for
 //!   positive ratios, so the kernel needs no transcendental (§5-4). The robust z itself comes from
-//!   its producer (not yet in v3) as a statistic.
-//! - **Capabilities**: funding = `FUNDING`, taker flow = `TRADE` (aggTrades; the H1 tier has no
-//!   taker flow and Arm A's kline taker aggregates are not a lake column). The long/short ratios
-//!   have no capability in the OBS-01 registry and no stream in ARCHITECTURE §3-3; their reading
-//!   is the only gate, and the H1 tier passes none.
+//!   its producer as a statistic (`crypto-runtime` `replay::context::stats`, PLAN I38-a).
+//! - **Capabilities**: funding = `FUNDING`, taker flow = `TRADE` (the aggTrades 1m rollup R9;
+//!   Arm A's kline taker aggregates are not read). The long/short ratios have no capability in the
+//!   OBS-01 registry (their stream is R12, PLAN I38-a); their reading is the only gate.
 //! - **Freshness**: a reading counts once `available_at ≤ decision_at`; a staleness ceiling is
 //!   미확인 (Arm A's gate lived in `strategies/requirements.py`), so the caller passes only readings
 //!   the data layer admitted.

@@ -8,6 +8,7 @@ use crypto_domain::num::Ts;
 use crypto_domain::symbol::Symbol;
 use crypto_runtime::chain::HashChain;
 use crypto_runtime::kernel::{Kernel, SymbolSource};
+use crypto_runtime::replay::context::EMPTY_CONTEXT;
 use crypto_runtime::replay::kernel_run::execute_kernel_run_observed;
 use kernel_fixture::*;
 
@@ -69,6 +70,7 @@ fn t104_protection_keeps_evaluating_a_quarantined_symbols_campaign() -> Fallible
             book: &book,
             history_start: Ts(SYNTH_START - 24 * HOUR),
             last_close: bars.last().ok_or("bars")?.close_time()?,
+            context: &EMPTY_CONTEXT,
         }],
         None,
     )?;

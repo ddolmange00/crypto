@@ -1,4 +1,4 @@
-//! Kernel input registry R1~R11 (ARCHITECTURE.md §3-3). No IO.
+//! Kernel input registry R1~R12 (ARCHITECTURE.md §3-3). No IO.
 //!
 //! A stream that is not in [`STREAM_REGISTRY`] has no store handle (§3-3, DP-2 "선언 먼저"), and
 //! the lake rows of the storage contract (§3-2) derive from this table only. Input and consumer
@@ -51,7 +51,7 @@ pub struct StreamSpec {
     pub storage: StreamStorage,
 }
 
-/// Registry R1~R11 in §3-3 order.
+/// Registry R1~R12 in §3-3 order.
 pub const STREAM_REGISTRY: &[StreamSpec] = &[
     StreamSpec {
         id: "R1",
@@ -119,6 +119,12 @@ pub const STREAM_REGISTRY: &[StreamSpec] = &[
         consumers: &["전 커널"],
         storage: StreamStorage::LedgerAndTape,
     },
+    StreamSpec {
+        id: "R12",
+        input: "포지셔닝 5m 스냅샷(전체 계정 롱숏비·상위 트레이더 포지션 롱숏비, Binance Vision metrics 아카이브·/futures/data 공개 REST)",
+        consumers: &["증거 RF3 · RF6(기록)"],
+        storage: StreamStorage::LakePermanent,
+    },
 ];
 
 /// Registry row with this id (`"R7"`), `None` for an unregistered stream.
@@ -131,9 +137,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_lists_r1_to_r11_in_order_with_consumers() {
+    fn registry_lists_r1_to_r12_in_order_with_consumers() {
         let ids: Vec<&str> = STREAM_REGISTRY.iter().map(|spec| spec.id).collect();
-        let expected: Vec<String> = (1..=11).map(|n| format!("R{n}")).collect();
+        let expected: Vec<String> = (1..=12).map(|n| format!("R{n}")).collect();
         assert_eq!(ids, expected);
         assert!(
             STREAM_REGISTRY
@@ -148,7 +154,7 @@ mod tests {
             find_stream("R9").map(|spec| spec.storage),
             Some(StreamStorage::RollupPermanentRawEventSlice)
         );
-        assert!(find_stream("R12").is_none());
+        assert!(find_stream("R13").is_none());
         assert!(find_stream("r1").is_none());
         assert!(!StreamStorage::NotPersisted.is_persisted());
         assert!(StreamStorage::NotPersisted.store_rows().is_empty());

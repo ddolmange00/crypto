@@ -1,0 +1,10 @@
+# Ablation arm ㉑ 컨텍스트 증거 제공자 RF3 · RF4 · RF6(PLAN I38-a, STRATEGY §15 D-19) 켬 → 끔.
+# Context arm registered 2026-09-27 before any context replay result (PLAN I38-a "절제 on/off"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 21
+variant = "OFF"
+
+[context]
+providers = false

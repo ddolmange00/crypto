@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crypto_domain::symbol::{Symbol, Venue};
 
+use super::context_rows::{FundingRow, PositioningRow};
 use super::error::LakeError;
 use super::generation::{build_seal, order_series};
 use super::manifest::{
@@ -108,6 +109,12 @@ pub fn execute_lake_compaction(
         }
         LakeStream::Premium1m => {
             compact_locked::<PremiumRow>(request, &loaded, series, partition, now_us)
+        }
+        LakeStream::Funding1m => {
+            compact_locked::<FundingRow>(request, &loaded, series, partition, now_us)
+        }
+        LakeStream::Positioning1m => {
+            compact_locked::<PositioningRow>(request, &loaded, series, partition, now_us)
         }
         LakeStream::Mark1m => {
             compact_locked::<MarkRow>(request, &loaded, series, partition, now_us)

@@ -106,6 +106,8 @@ pub struct KernelPolicies {
     pub fill: FillPolicy,
     pub fees: ShadowFeeSchedule,
     pub ledger_queue: ledger::LedgerQueuePolicy,
+    /// Context layer switches (`crate::replay::context`, PLAN I38-a).
+    pub context: crate::replay::context::ContextSwitches,
 }
 
 impl KernelPolicies {
@@ -129,6 +131,7 @@ impl KernelPolicies {
                 taker: scenario.fees.taker,
             },
             ledger_queue: ledger::LedgerQueuePolicy::INITIAL,
+            context: crate::replay::context::ContextSwitches::V3_INITIAL,
         }
     }
 }
@@ -166,6 +169,8 @@ pub struct SymbolSource<'a> {
     pub book: &'a BarBook,
     pub history_start: Ts,
     pub last_close: Ts,
+    /// Context rows of the run (`crate::replay::context`; `EMPTY_CONTEXT` without context).
+    pub context: &'a crate::replay::context::ContextSeries,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -399,6 +404,7 @@ impl<'a> Kernel<'a> {
                 fills: &symbol_fills,
                 btc: &self.btc_states,
                 recipes: &self.config.recipes,
+                late: true,
             };
             let guarded = self
                 .quarantine

@@ -11,7 +11,7 @@ pub enum LiveError {
     LimitOutOfRange { limit: u16, max: u16 },
     #[error("a combined WebSocket subscription needs at least one stream")]
     EmptySubscription,
-    #[error("stream `{id}` is not in the kernel input registry R1~R11")]
+    #[error("stream `{id}` is not in the kernel input registry R1~R12")]
     UnregisteredStream { id: &'static str },
     #[error("malformed frame: {detail}")]
     Frame { detail: String },

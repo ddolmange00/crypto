@@ -11,7 +11,7 @@ use crypto_shadow::limit_policy::{
     LimitAction, LimitTick, QuoteBasis, UpstreamCancel, WorkingOrder,
 };
 
-use super::{ApprovedEntryMeta, all_arms, effect_error};
+use super::{ApprovedEntryMeta, effect_error, read_fill_arms};
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::campaign::booking::build_protection_payload;
 use crate::kernel::payload::{CapitalPayload, OrderClosedPayload, OrderPayload};
@@ -77,7 +77,7 @@ impl StepCampaign<'_> {
             .find(|lane| lane.symbol() == meta.symbol)
             .and_then(|lane| lane.feed.m1.bars.last())
             .map_or(meta.emergency_px, |bar| bar.bar.close);
-        let arms = all_arms();
+        let arms = read_fill_arms(lanes, meta.symbol, self.at)?;
         let authority = state.authority.clone();
         let tick = LimitTick {
             now: self.at,
@@ -172,7 +172,6 @@ impl StepCampaign<'_> {
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
         let keys: Vec<Digest32> = state.orders.keys().copied().collect();
-        let arms = all_arms();
         let authority = state.authority.clone();
         for key in keys {
             let Some(order) = state.orders.get(&key).cloned() else {
@@ -181,6 +180,7 @@ impl StepCampaign<'_> {
             let lane = lanes.iter().find(|lane| lane.symbol() == order.symbol);
             let mut next = order.clone();
             if order.posted_at < self.at && !order.order.is_terminal() {
+                let arms = read_fill_arms(lanes, order.symbol, self.at)?;
                 let cancel = self.read_upstream_cancel(state, lane, &order);
                 let last = lane
                     .and_then(|l| l.feed.m1.bars.last())

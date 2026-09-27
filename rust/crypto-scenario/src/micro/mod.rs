@@ -97,7 +97,7 @@ use crate::trigger::TriggerError;
 
 pub use evidence::{
     MicroEvidence, MicroEvidenceLists, MicroFeature, MicroSilence, OneMinuteBars,
-    evaluate_micro_evidence, split_micro_evidence,
+    evaluate_flow_evidence, evaluate_micro_evidence, split_micro_evidence,
 };
 pub use features::{
     BookSide, FlowSplit, MicroInputs, OfiReading, TakerTotals, ZoneDefense, compute_cvd,

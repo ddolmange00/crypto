@@ -3,10 +3,16 @@
 //!
 //! Sections of `config_hashes`: the four serde policy sections (map, LSM, trend, scenario — the
 //! `config_hash` field rule of `super::manifest`), the kernel shape (sTFs, trend window, tick,
-//! venue) and, for a contract vector, the map injection. Policies without a serde form enter as
-//! their version names with the engine version (the bump handle, T38).
+//! venue), the context switches (`super::context`, PLAN I38-a) and, for a contract vector, the
+//! map injection. Policies without a serde form enter as their version names with the engine
+//! version (the bump handle, T38).
+//!
+//! Capability mask = the declared tier of the run: the bar TFs READY, BOOK MISSING (no historical
+//! book), FUNDING · TRADE · POSITIONING = `LAKE_COVERAGE` when a context switch reads them (READY
+//! exactly where the lake's series covers a step, `super::context`), else MISSING.
 use std::collections::BTreeMap;
 
+use crypto_domain::capability::CapabilityState;
 use crypto_domain::fingerprint::SemanticFingerprint;
 use crypto_domain::ids::{Digest32, canonical_digest};
 use serde::Serialize;
@@ -38,6 +44,7 @@ fn build_config_hashes(spec: &KernelRunSpec) -> Result<BTreeMap<String, Digest32
         digest_section("lsm", &p.lsm)?,
         digest_section("trend", &p.trend)?,
         digest_section("scenario", &p.scenario)?,
+        digest_section("context", &p.context)?,
         (
             "kernel".to_string(),
             canonical_digest("crypto.v3.KernelShape.v1", &shape)?,
@@ -76,12 +83,22 @@ pub fn build_fingerprint(
     spec: &KernelRunSpec,
     package_set_hash: Digest32,
 ) -> Result<SemanticFingerprint, ReplayError> {
-    let capabilities = super::inputs::build_capabilities();
-    let mask: Vec<(String, String)> = capabilities
+    let capabilities = super::inputs::build_capabilities(CapabilityState::Missing);
+    let mut mask: Vec<(String, String)> = capabilities
         .bars
         .iter()
         .map(|(tf, state)| (format!("{tf:?}"), format!("{state:?}")))
         .collect();
+    let switches = spec.policies.context;
+    let tier = |on: bool| if on { "LAKE_COVERAGE" } else { "MISSING" };
+    for (name, state) in [
+        ("BOOK", "MISSING"),
+        ("FUNDING", tier(switches.funding)),
+        ("TRADE", tier(switches.providers || switches.micro)),
+        ("POSITIONING", tier(switches.providers)),
+    ] {
+        mask.push((name.to_string(), state.to_string()));
+    }
     let capability_mask_hash = canonical_digest("crypto.v3.CapabilityMask.v1", &mask)?;
     let version = |name: &str| format!("{name}:v3_initial:{KERNEL_ENGINE_VERSION}");
     let ordering = crypto_domain::envelope::ORDERING_CONTRACT_VERSION;

@@ -7,7 +7,7 @@
 //! these types. Every REST request is a GET with a fixed query-key set (`symbol`, `interval`,
 //! `limit`, `fromId`); no header, key or signing parameter can be attached.
 //!
-//! Only endpoints behind a kernel input registry row (§3-3 R1~R11) are listed. The Arm A path set
+//! Only endpoints behind a kernel input registry row (§3-3 R1~R12) are listed. The Arm A path set
 //! (`00_auto_trade/src/auto_trade/storage/market_data.py` `_PUBLIC_REST_PATHS`) also holds ratio,
 //! exchange-info and time paths; those feed no registry row, so N1 (§3-4) leaves them out here.
 //! `/fapi/v1/markPriceKlines` is newly listed for the mark chain S3 (§3-3 "PublicEndpoint enum
@@ -140,7 +140,7 @@ impl RestEndpoint {
     }
 }
 
-/// Registry row (§3-3) of each normalized payload family; `StreamId` values exist only for R1~R11.
+/// Registry row (§3-3) of each normalized payload family; `StreamId` values exist only for R1~R12.
 pub(crate) fn registry_stream(id: &'static str) -> Result<StreamId, LiveError> {
     StreamId::from_registry(id).ok_or(LiveError::UnregisteredStream { id })
 }

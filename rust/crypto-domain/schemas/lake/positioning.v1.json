@@ -1,0 +1,78 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:positioning:v1",
+  "schema": "crypto.v3.lake.positioning.v1",
+  "title": "positioning v1 - 5m long/short ratio snapshots of the H1 lake on the 1m grid (registry R12)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R12 · §5-1 · §5-3 · §10-5. One row = one 5m snapshot of the Binance Vision `metrics` archive (`create_time` = the instant of the /futures/data snapshot: the public REST row labelled T appeared 5~70 s after T, measured 2026-09-27 at two 5m boundaries), labelled by the minute that starts at the snapshot (open_time = snapshot time); available_at = open_time + interval_us + publish_lag_us (PUBLISH_LAG 240 s: visible one 5m period after the snapshot). Only the columns the kernel reads are stored (§3-4 N1): the global account long/short ratio (crowd; RF3 · RF6) and the top-trader position long/short ratio (smart money; RF3). Writer = crypto-store only (Python staging job → `crypto-runtime lake ingest`).",
+  "table": {
+    "stream": "positioning_1m",
+    "registry_stream": "R12",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "binance_um": "NO_EVENT"
+    },
+    "venues": [
+      "binance_um"
+    ],
+    "sort_key": [
+      "open_time",
+      "revision"
+    ],
+    "unique_key": [
+      "open_time",
+      "revision"
+    ],
+    "partition": "<venue>/<symbol>/positioning_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Snapshot instant (`create_time`, a whole 5-minute UTC boundary) = label (START) of its minute. Epoch µs UTC."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Historical archive: open_time + interval_us + publish_lag_us (staging_job PUBLISH_LAG)."
+    },
+    {
+      "name": "global_long_short_ratio_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Global account long/short ratio × 1e8 (`count_long_short_ratio`; REST globalLongShortAccountRatio)."
+    },
+    {
+      "name": "top_position_long_short_ratio_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Top-trader position long/short ratio × 1e8 (`sum_toptrader_long_short_ratio`; REST topLongShortPositionRatio)."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole 5-minute UTC boundary (open_time % 300000000 == 0)",
+    "available_at >= open_time + interval_us",
+    "global_long_short_ratio_e8 > 0 and top_position_long_short_ratio_e8 > 0",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "a minute without a row is NO_EVENT (not a snapshot minute); a missing snapshot is visible to readers as an older last snapshot, never a synthesized row",
+    "a row that breaks a rule refuses the whole staging job (no silent drop, no repair)"
+  ]
+}

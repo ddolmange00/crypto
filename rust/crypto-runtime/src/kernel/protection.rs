@@ -17,17 +17,17 @@
 //! - **Late bars** (the minutes of a downtime delivered after a restart, `Bar.late`) never fill a
 //!   working increase order (EXEC-05 소급 진입 0, T93); exits, TACTICAL and protection read them
 //!   (소급 위험 축소 즉시).
-//! - **Queue arm in replay**: the lake has no aggTrades, so the queue arm is not valid for any bar
-//!   and the booked fill is the trade-through arm's (the canon's conservative arm); every arm is
-//!   allowed by the route (`fill_arms`), TOB is never booked (EXEC-03).
+//! - **Queue arm in replay**: the arms are the SCOUT route's (`SymbolLane::fill_arms`,
+//!   `crypto_scenario::micro::evaluate_scout_route`): the queue arm needs BOOK and TRADE READY and the
+//!   lake has no book (and only 1m aggTrades rollups, no prints), so it is never allowed and the
+//!   booked fill is the trade-through arm's (the canon's conservative arm); TOB is never booked
+//!   (EXEC-03).
 //! - **TACTICAL fill model**: a resting reduce-only post-only limit fills its whole resting
 //!   quantity when a bar trades through the limit (sell: `high > limit`), at the limit, maker fee;
 //!   no queue model for reduces (conservative: a touch does not fill).
 //! - **Exit slip** = `exec.slip` of the symbol's cost inputs (`risk_geometry::estimate_slip` on
 //!   `ATR_1m`), the same pessimistic arm the protection fill uses; without an ATR the slip is one
 //!   tick.
-use std::collections::BTreeSet;
-
 use crypto_campaign::accounting::{Liquidity, ReduceCause};
 use crypto_campaign::ratchet::{RealtimeApply, apply_realtime_stop};
 use crypto_domain::bar::Bar;
@@ -82,12 +82,6 @@ pub(super) fn compute_exit_slip(lane: &SymbolLane<'_>, config: &KernelConfig) ->
     }
 }
 
-fn all_arms() -> BTreeSet<FillArm> {
-    [FillArm::TradeThrough, FillArm::Queue, FillArm::Tob]
-        .into_iter()
-        .collect()
-}
-
 /// Fills of the minute that just closed (module docs).
 pub(super) fn apply_minute_fills(
     state: &mut DecisionState,
@@ -139,7 +133,7 @@ fn apply_order_bars(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
-    let arms = all_arms();
+    let arms = lane.fill_arms(at)?;
     for key in select_live_orders(state, lane.symbol()) {
         let Some(order) = state.orders.get(&key).cloned() else {
             continue;

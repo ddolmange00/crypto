@@ -16,6 +16,7 @@ use crypto_domain::symbol::{Side, Symbol};
 use crypto_runtime::chain::{DurableTransition, HashChain};
 use crypto_runtime::kernel::state::DecisionState;
 use crypto_runtime::kernel::{Kernel, KernelConfig, SymbolSource};
+use crypto_runtime::replay::context::EMPTY_CONTEXT;
 use crypto_runtime::replay::kernel_run::execute_kernel_run_observed;
 use kernel_fixture::*;
 
@@ -38,6 +39,7 @@ fn run_synthetic(
             book: &book,
             history_start: Ts(SYNTH_START - 24 * HOUR),
             last_close,
+            context: &EMPTY_CONTEXT,
         }],
         None,
     )?;
@@ -411,6 +413,7 @@ fn synthetic_kernel<'a>(
             book,
             history_start: Ts(SYNTH_START - 24 * HOUR),
             last_close,
+            context: &EMPTY_CONTEXT,
         }],
         None,
     )?;

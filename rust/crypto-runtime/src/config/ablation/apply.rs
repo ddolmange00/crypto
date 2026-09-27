@@ -19,6 +19,8 @@ use crypto_map::views::compute_view_scales;
 use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::thesis::{AcceptanceDeath, RejectionDeath, ThesisPolicy};
 
+use crate::replay::context::ContextSwitches;
+
 use super::hash::compute_section_hashes;
 use super::toml_subset::{RawValue, parse_tables};
 use super::{AblationArm, AblationError, ArmValue, ArmVariant, ConfigKey, ValueKind, find_variant};
@@ -64,6 +66,8 @@ pub struct ArmPolicySet {
     pub sizing: SizingPolicy,
     pub management: MgmtPolicy,
     pub pending: PendingSwitches,
+    /// Context layer switches (arms ⑳ ㉑ ㉒).
+    pub context: ContextSwitches,
 }
 
 impl ArmPolicySet {
@@ -79,6 +83,7 @@ impl ArmPolicySet {
             sizing: SizingPolicy::v3_initial(),
             management: MgmtPolicy::v3_initial(),
             pending: PendingSwitches::v3_initial(),
+            context: ContextSwitches::V3_INITIAL,
         }
     }
 }
@@ -366,6 +371,9 @@ fn apply_value(
                 _ => Rank::Primary,
             };
         }
+        K::ContextFunding => set.context.funding = expect_bool(key, value)?,
+        K::ContextProviders => set.context.providers = expect_bool(key, value)?,
+        K::ContextMicro => set.context.micro = expect_bool(key, value)?,
     }
     Ok(())
 }

@@ -54,6 +54,13 @@ pub struct BarrierPolicy {
     pub barrier_timeout: Dur,
 }
 
+impl BarrierPolicy {
+    /// The documented 3 s (type docs; `# unverified initial`, I34 replaces it with the live p99).
+    pub const INITIAL: BarrierPolicy = BarrierPolicy {
+        barrier_timeout: Dur(3 * Dur::SECOND.0),
+    };
+}
+
 /// An event plus the class/tf its producer already knows (module doc "Gap found"). `envelope`
 /// carries the rest of the §5-5 key.
 #[derive(Debug, Clone, PartialEq, Eq)]

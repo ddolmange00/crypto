@@ -29,7 +29,9 @@ use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::{Tf, TimeError, days_from_civil};
 use crypto_map::members::MemberError;
 use crypto_store::holdout::{HoldoutError, HoldoutLedger};
-use crypto_store::lake::{BarRow, LakeError, LakeReader, LakeStream, parse_venue, venue_name};
+use crypto_store::lake::{
+    BarRow, LakeError, LakeReader, LakeRow, LakeStream, parse_venue, venue_name,
+};
 use serde::Serialize;
 
 pub mod bars;
@@ -72,6 +74,13 @@ pub enum DumpError {
     },
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
+    /// A context input the scenario crate refused (PLAN I38-a, `replay::context`).
+    #[error("context of {symbol} at {at_us}: {detail}")]
+    Context {
+        symbol: Symbol,
+        at_us: i64,
+        detail: String,
+    },
 }
 
 /// Lake series and read range shared by both dumps.
@@ -224,6 +233,9 @@ pub enum MonthPart {
     Unread(UnreadSpan),
 }
 
+/// Rows of a context stream and the collected spans `[t0, t1)` they were read from.
+pub type CollectedRows<R> = (Vec<R>, Vec<(i64, i64)>);
+
 /// Guarded reader of one `(venue, symbol)` bars_1m series.
 pub struct LakeMonths<'g> {
     reader: LakeReader<'g>,
@@ -278,6 +290,37 @@ impl<'g> LakeMonths<'g> {
             parts.push(MonthPart::Unread(self.build_uncollected(cursor, t1)));
         }
         Ok(parts)
+    }
+
+    /// Rows of `R::STREAM` (a context stream, PLAN I38-a) inside `[t0, t1)` on every collected
+    /// span of that series, with the spans read (revisions available at `--to`). A span the
+    /// holdout guard refuses, or a symbol without the series, is simply not read: the context
+    /// reader then reports the capability MISSING there, never a laundered value.
+    pub fn read_collected_rows<R: LakeRow>(
+        &self,
+        t0: i64,
+        t1: i64,
+    ) -> Result<CollectedRows<R>, DumpError> {
+        let mut rows = Vec::new();
+        let mut spans = Vec::new();
+        for (start, end) in self.reader.coverage(self.symbol, R::STREAM) {
+            let (from, until) = (start.max(t0), end.min(t1));
+            if from >= until {
+                continue;
+            }
+            match self
+                .reader
+                .read_rows::<R>(self.symbol, from, until, self.decision_at_us)
+            {
+                Ok(read) => {
+                    rows.extend(read.rows);
+                    spans.push((from, until));
+                }
+                Err(LakeError::ReadRefused { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok((rows, spans))
     }
 
     fn build_uncollected(&self, t0_us: i64, t1_us: i64) -> UnreadSpan {

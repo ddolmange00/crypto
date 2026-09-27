@@ -18,7 +18,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 import pyarrow as pa
 
@@ -29,6 +29,8 @@ TABLE_FILES = {
     "trades_1m": "agg_trade_flow.v1.json",
     "open_interest_1m": "open_interest.v1.json",
     "premium_1m": "premium_index.v1.json",
+    "funding_1m": "funding_rate.v1.json",
+    "positioning_1m": "positioning.v1.json",
 }
 STAGING_JOB_FILE = "staging_job.v1.json"
 MANIFEST_FILE = "manifest.v1.json"
@@ -195,3 +197,17 @@ def _validate_object(value: Mapping[str, Any], schema: Mapping[str, Any], where:
     for key, item in value.items():
         if key in properties:
             _validate_node(item, properties[key], f"{where}.{key}", problems)
+
+
+def build_decimal_array(values: Sequence[int | None]) -> pa.Array:
+    """Decimal128(38, 8) from e8 integers, bit-exact (16-byte little-endian two's complement per value)."""
+    count = len(values)
+    data, validity, nulls = bytearray(16 * count), bytearray((count + 7) // 8), 0
+    for index, value in enumerate(values):
+        if value is None:
+            nulls += 1
+            continue
+        data[16 * index : 16 * index + 16] = value.to_bytes(16, "little", signed=True)
+        validity[index >> 3] |= 1 << (index & 7)
+    bitmap = None if nulls == 0 else pa.py_buffer(bytes(validity))
+    return pa.Array.from_buffers(DECIMAL_38_8, count, [bitmap, pa.py_buffer(bytes(data))], null_count=nulls)

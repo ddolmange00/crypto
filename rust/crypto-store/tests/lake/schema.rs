@@ -53,7 +53,7 @@ fn check(schema: &LakeSchema, actual: &Schema) -> Result<(), LakeError> {
 fn only_registered_lake_streams_have_a_handle() -> TestResult {
     assert_eq!(LakeStream::parse("bars_1m")?, LakeStream::Bars1m);
     assert_eq!(LakeStream::parse("mark_1m")?, LakeStream::Mark1m);
-    for name in ["funding_1m", "book_top20", "Bars_1m", "bars_1m ", "", "R1"] {
+    for name in ["funding_8h", "book_top20", "Bars_1m", "bars_1m ", "", "R1"] {
         assert!(
             matches!(
                 LakeStream::parse(name),
@@ -66,7 +66,7 @@ fn only_registered_lake_streams_have_a_handle() -> TestResult {
     for stream in LakeStream::ALL {
         assert!(is_lake_registry_stream(stream.registry_id()));
     }
-    for id in ["R2", "R7", "R8", "R11", "R12", "r1", ""] {
+    for id in ["R2", "R7", "R8", "R11", "R13", "r1", ""] {
         assert!(
             !is_lake_registry_stream(id),
             "{id} is not a lake registry stream"

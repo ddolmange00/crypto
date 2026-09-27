@@ -1,17 +1,24 @@
 //! Book step of the driver (`super` module docs): the book input parts of each closed lane (trend
 //! context, LSM states with the tracks dropped at the close, approach origins, leg, sweeps), the
-//! `StepInput` of the grid close and the step's output lines.
+//! `StepInput` of the grid close with the context layer's capabilities, costs and per-symbol
+//! evidence feed (`super::super::context`, PLAN I38-a) and the step's output lines.
 use std::collections::BTreeMap;
 
 use crypto_domain::campaign::CampaignView;
+use crypto_domain::capability::CapabilityState;
+use crypto_domain::envelope::Provenance;
 use crypto_domain::ids::{LevelTrackId, RecipeVersion, Revision};
 use crypto_domain::level::{LevelEvent, LsmState};
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::CardKind;
 use crypto_map::alignment::BtcZoneState;
 use crypto_map::views::ViewSet;
-use crypto_scenario::book::{FillFact, StepInput, StepOutput, StfStep, SymbolStep};
+use crypto_scenario::book::{
+    CostInputs, FillFact, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence, SymbolStep,
+};
+use crypto_scenario::tags::SymbolCapabilities;
 
+use super::super::context::{ContextReading, read_context, read_funding_cost};
 use super::super::inputs::{build_capabilities, build_costs, build_leg, build_origins};
 use super::super::lines::{build_funnel_line, build_revision_line};
 use super::{ReplaySink, ScenarioDriver};
@@ -26,6 +33,9 @@ pub struct BookContext<'c> {
     pub fills: &'c [FillFact],
     pub btc: &'c [BtcZoneState],
     pub recipes: &'c BTreeMap<CardKind, Vec<RecipeVersion>>,
+    /// The book step runs for a close that passed before the kernel barrier (a restart's catch-up
+    /// minutes, EXEC-05): its sTF steps are tagged LATE.
+    pub late: bool,
 }
 
 /// One closed lane's book input parts.
@@ -123,6 +133,43 @@ impl ScenarioDriver<'_> {
         }))
     }
 
+    /// The context of a step at `at` (`super::super::context`).
+    fn read_step_context(&self, at: Ts) -> Result<ContextReading, DumpError> {
+        let settings = self.settings;
+        let interval = settings.scenario.funding_interval;
+        read_context(settings.context, settings.switches, at, interval).map_err(|detail| {
+            DumpError::Context {
+                symbol: settings.symbol,
+                at_us: at.0,
+                detail,
+            }
+        })
+    }
+
+    /// Cost inputs and capability mask of a step at `at` (module docs).
+    pub(super) fn read_step_costs(
+        &self,
+        at: Ts,
+    ) -> Result<(CostInputs, SymbolCapabilities), DumpError> {
+        let settings = self.settings;
+        let interval = settings.scenario.funding_interval;
+        let funding = read_funding_cost(settings.context, settings.switches, at, interval);
+        Ok(self.build_step_costs(funding))
+    }
+
+    fn build_step_costs(
+        &self,
+        (funding, rate): (CapabilityState, Option<crypto_domain::num::Rate>),
+    ) -> (CostInputs, SymbolCapabilities) {
+        let costs = build_costs(
+            &self.recent,
+            self.five.read(),
+            self.settings.map.atr_period,
+            rate,
+        );
+        (costs, build_capabilities(funding))
+    }
+
     pub(super) fn apply_book_step(
         &mut self,
         at: Ts,
@@ -136,13 +183,16 @@ impl ScenarioDriver<'_> {
             let Some(views) = self.lanes[part.index].lane.views.as_ref() else {
                 continue;
             };
-            stfs.push(build_stf_step(views, part, self.last_px));
+            stfs.push(build_stf_step(views, part, self.last_px, ctx.late));
         }
+        let reading = self.read_step_context(at)?;
+        let funding = reading.funding.unwrap_or(CapabilityState::Missing);
+        let (costs, capabilities) = self.build_step_costs((funding, reading.funding_per_interval));
         let symbol_step = SymbolStep {
             symbol: settings.symbol,
             tick: settings.tick,
-            capabilities: build_capabilities(),
-            costs: build_costs(&self.recent, settings.map.atr_period),
+            capabilities,
+            costs,
             stfs: &stfs,
         };
         let symbols = [symbol_step];
@@ -159,10 +209,15 @@ impl ScenarioDriver<'_> {
             recipes: ctx.recipes,
         };
         self.counts.steps += 1;
-        match self
-            .scenario
-            .apply_step(&input, settings.scenario, settings.lsm)
-        {
+        let feeds = build_evidence_feed(settings.symbol, &reading);
+        let fed = settings.switches.providers || settings.switches.micro;
+        let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
+        match self.scenario.apply_step_with_evidence(
+            &input,
+            evidence,
+            settings.scenario,
+            settings.lsm,
+        ) {
             Ok(output) => {
                 self.write_output(&output, sink)?;
                 Ok(Some(output))
@@ -200,7 +255,30 @@ impl ScenarioDriver<'_> {
     }
 }
 
-fn build_stf_step<'s>(views: &'s ViewSet, part: &'s StepParts, price: Option<Px>) -> StfStep<'s> {
+/// The per-symbol evidence feed of a step (`book::SymbolEvidence`): the context's micro lists and
+/// provider records (`super::super::context`).
+fn build_evidence_feed(
+    symbol: crypto_domain::symbol::Symbol,
+    reading: &ContextReading,
+) -> [SymbolEvidence<'_>; 1] {
+    let micro = reading.micro.as_ref().map(|(lists, fed_at)| MicroFeed {
+        lists,
+        available_at: *fed_at,
+        provenance: Provenance::ADirect,
+    });
+    [SymbolEvidence {
+        symbol,
+        micro,
+        providers: &reading.providers,
+    }]
+}
+
+fn build_stf_step<'s>(
+    views: &'s ViewSet,
+    part: &'s StepParts,
+    price: Option<Px>,
+    late: bool,
+) -> StfStep<'s> {
     StfStep {
         views,
         trend: part.trend,
@@ -211,6 +289,6 @@ fn build_stf_step<'s>(views: &'s ViewSet, part: &'s StepParts, price: Option<Px>
         leg: part.leg,
         sweeps: &part.sweeps,
         gapped: part.gapped,
-        late: false,
+        late,
     }
 }

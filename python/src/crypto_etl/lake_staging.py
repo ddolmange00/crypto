@@ -45,13 +45,12 @@ import pyarrow.compute as pc
 from crypto_contracts.timeutil import bar_close, bar_open
 from crypto_etl import holdout, legacy_export
 from crypto_etl.lake_read import JOB_FILE, STAGING_DIR, LakeReadError, list_staging_files, load_staging_job
-from crypto_etl.lake_rows import (
-    FORMAT_COLUMNS, FORMAT_PARSERS, FORMAT_UNITS, KRAKEN_VOLUME_QUANTIZED, RULE_SORT, STAGED_REVISION, RowContext, RowRuleError, RowRuleReport,
-    is_binance_header,
-)
+from crypto_etl.lake_context_rows import CONTEXT_AGGREGATORS, CONTEXT_PUBLISH_LAGS, FORMAT_COLUMNS, FORMAT_PARSERS, FORMAT_UNITS, is_format_header
+from crypto_etl.lake_context_rows import CONTEXT_COUNTS
+from crypto_etl.lake_rows import KRAKEN_VOLUME_QUANTIZED, RULE_SORT, STAGED_REVISION, RowContext, RowRuleError, RowRuleReport
 from crypto_etl.lake_source_defects import DEFECTS_PATH, SourceDefect, SourceDefectError, SourceDefects, load_source_defects
 from crypto_etl.lake_storage import StagingStorageError, validate_staging_storage
-from crypto_etl.lake_schema import ARROW_TYPES, DECIMAL_38_8, STAGING_JOB_FILE, LakeContractError, LakeTable, load_json_schema, load_lake_table, validate_document
+from crypto_etl.lake_schema import ARROW_TYPES, STAGING_JOB_FILE, LakeContractError, LakeTable, build_decimal_array, load_json_schema, load_lake_table, validate_document
 
 STAGING_JOB_SCHEMA = "crypto.v3.lake.staging_job.v1"
 PRODUCER = f"crypto_etl lake stage {importlib.metadata.version('crypto-python')}"
@@ -84,6 +83,7 @@ PUBLISH_LAGS: dict[tuple[str, str], tuple[int, str]] = {
         "states only 'The last entry in the OHLC array is for the current, not-yet-committed timeframe' (no latency figure); no own "
         "measurement exists, so 0 = visible at the bar close",
     ),
+    **CONTEXT_PUBLISH_LAGS,  # trades_1m · funding_1m · positioning_1m (PLAN I38-a, evidence in lake_context_rows)
 }
 _CHUNK = 1 << 20
 _ONE_US = timedelta(microseconds=1)
@@ -183,20 +183,6 @@ def compute_source_identity(source: StagingSource) -> tuple[str, int, int]:
 # ---------------------------------------------------------------- parts
 
 
-def build_decimal_array(values: Sequence[int | None]) -> pa.Array:
-    """Decimal128(38, 8) from e8 integers, bit-exact (16-byte little-endian two's complement per value)."""
-    count = len(values)
-    data, validity, nulls = bytearray(16 * count), bytearray((count + 7) // 8), 0
-    for index, value in enumerate(values):
-        if value is None:
-            nulls += 1
-            continue
-        data[16 * index : 16 * index + 16] = value.to_bytes(16, "little", signed=True)
-        validity[index >> 3] |= 1 << (index & 7)
-    bitmap = None if nulls == 0 else pa.py_buffer(bytes(validity))
-    return pa.Array.from_buffers(DECIMAL_38_8, count, [bitmap, pa.py_buffer(bytes(data))], null_count=nulls)
-
-
 class _MonthPartWriter:
     """Sorted rows → one ZSTD Arrow IPC stream part per UTC month of open_time."""
 
@@ -278,8 +264,9 @@ def _scan_source(source: StagingSource, context: RowContext, scan: _Scan, writer
 
     Returns the sha256 of exactly the bytes parsed: a Binance zip is read once into memory (a few MB) and hashed
     from those bytes; an archive member is hashed while it streams. The caller compares it with the identity."""
+    if source.csv_format in CONTEXT_AGGREGATORS:
+        return _scan_folded_source(source, context, scan, writer)
     parse = FORMAT_PARSERS[source.csv_format]
-    header_allowed = source.csv_format != "kraken_ohlcvt"
     try:
         data = source.path.read_bytes() if source.member is None else None
         with zipfile.ZipFile(source.path if data is None else io.BytesIO(data)) as archive, archive.open(_select_member(archive, source)) as member:
@@ -287,11 +274,26 @@ def _scan_source(source: StagingSource, context: RowContext, scan: _Scan, writer
             text = io.TextIOWrapper(io.BufferedReader(reader, _CHUNK), encoding="ascii", newline="")
             for number, line in enumerate(text, start=1):
                 fields = line.rstrip("\r\n").split(",")
-                if number == 1 and header_allowed and is_binance_header(fields):
+                if number == 1 and is_format_header(source.csv_format, fields):
                     continue
                 _scan_line(parse, fields, context, (source.uri, number), scan, writer)
             return reader.digest.hexdigest() if data is None else hashlib.sha256(data).hexdigest()
     except (OSError, UnicodeDecodeError, zipfile.BadZipFile, KeyError) as error:
+        raise StagingError(f"{source.uri}: unreadable source: {error}") from error
+
+
+def _scan_folded_source(source: StagingSource, context: RowContext, scan: _Scan, writer: _MonthPartWriter) -> str:
+    """A member folded whole (aggTrades → 1m rows): streamed, never read into memory; the zip is hashed on its own."""
+    fold = CONTEXT_AGGREGATORS[source.csv_format]
+    try:
+        with zipfile.ZipFile(source.path) as archive, archive.open(_select_member(archive, source)) as member:
+            try:
+                for row in fold(member, context):
+                    _scan_line(lambda fields, _: tuple(fields), list(row), context, (source.uri, None), scan, writer)
+            except RowRuleError as error:
+                scan.report.record(error, source.uri, None)
+        return legacy_export.compute_file_sha256(source.path)
+    except (OSError, zipfile.BadZipFile, KeyError) as error:
         raise StagingError(f"{source.uri}: unreadable source: {error}") from error
 
 
@@ -413,7 +415,7 @@ def _materialize_job(
     window = _compute_window([source for source, _ in sources], scan, table.interval_us)
     if window is not None:
         _record_missing_defects(scan, window)
-    outcome = {"excluded_rows": scan.excluded, KRAKEN_VOLUME_QUANTIZED: counts.get(KRAKEN_VOLUME_QUANTIZED, 0), "source_defects_sha256": defects.sha256}
+    outcome = {"excluded_rows": scan.excluded, KRAKEN_VOLUME_QUANTIZED: counts.get(KRAKEN_VOLUME_QUANTIZED, 0), **{key: counts.get(key, 0) for key in CONTEXT_COUNTS}, "source_defects_sha256": defects.sha256}
     if scan.report.total:
         report = {"status": "REFUSED", "job_id": job_id, "venue": venue, "symbol": symbol, "stream": table.stream, "rows_valid": scan.rows, **outcome}
         raise StagingRefused({**report, "violations": dict(sorted(scan.report.counts.items())), "examples": scan.report.examples})

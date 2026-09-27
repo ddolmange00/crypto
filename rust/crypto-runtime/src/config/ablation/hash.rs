@@ -46,6 +46,9 @@ pub fn project_sections(
     };
     let rows: Vec<(&'static str, &'static str, String)> = vec![
         ("card", "room_gate", set.scenario.room_gate.to_string()),
+        ("context", "funding", set.context.funding.to_string()),
+        ("context", "providers", set.context.providers.to_string()),
+        ("context", "micro", set.context.micro.to_string()),
         ("card", "stage_split.scout", format_rate(split.scout)),
         (
             "card",

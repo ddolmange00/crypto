@@ -201,25 +201,17 @@ fn build_item<T>(
     item
 }
 
-/// One item per feature, in [`MicroFeature`] order, for `ctx`'s side and frozen zone.
-pub fn evaluate_micro_evidence(
-    ctx: &CardContext,
+/// The zone-free items (CVD, OFI, taker share, in [`MicroFeature`] order) for `side`: the per-symbol
+/// micro feed of a book step (`book::SymbolEvidence::micro`, PLAN I38-a). Absorption, reload and the
+/// 1m sweep read a card's frozen zone and trigger context, so they have no per-symbol form.
+pub fn evaluate_flow_evidence(
     inputs: &MicroInputs<'_>,
-    m1: OneMinuteBars<'_>,
     policy: &MicroPolicy,
-    entry_policy: &EntryRules<'_>,
+    side: Side,
 ) -> Result<Vec<MicroEvidence>, MicroError> {
-    let side = ctx.side();
-    let zone = ZoneBand {
-        lo: ctx.geometry.lo,
-        hi: ctx.geometry.hi,
-    };
     let cvd = compute_cvd(inputs, policy)?;
     let ofi = compute_ofi(inputs, policy)?;
     let taker = compute_taker_totals(inputs, policy)?;
-    let defense = compute_zone_defense(inputs, zone, ctx.approach_side(), policy)?;
-    let sweep = evaluate_sweep(ctx, m1.state, m1.bars, inputs.decision_at, entry_policy)?;
-    let defense_revision = |value: &ZoneDefense| Some(value.last_update_id);
     Ok(vec![
         build_item(MicroFeature::Cvd, side, &cvd, assess_reversal, |_| None),
         build_item(
@@ -236,6 +228,27 @@ pub fn evaluate_micro_evidence(
             |value| assess_taker(value, policy),
             |_| None,
         ),
+    ])
+}
+
+/// One item per feature, in [`MicroFeature`] order, for `ctx`'s side and frozen zone.
+pub fn evaluate_micro_evidence(
+    ctx: &CardContext,
+    inputs: &MicroInputs<'_>,
+    m1: OneMinuteBars<'_>,
+    policy: &MicroPolicy,
+    entry_policy: &EntryRules<'_>,
+) -> Result<Vec<MicroEvidence>, MicroError> {
+    let side = ctx.side();
+    let zone = ZoneBand {
+        lo: ctx.geometry.lo,
+        hi: ctx.geometry.hi,
+    };
+    let mut items = evaluate_flow_evidence(inputs, policy, side)?;
+    let defense = compute_zone_defense(inputs, zone, ctx.approach_side(), policy)?;
+    let sweep = evaluate_sweep(ctx, m1.state, m1.bars, inputs.decision_at, entry_policy)?;
+    let defense_revision = |value: &ZoneDefense| Some(value.last_update_id);
+    items.extend([
         build_item(
             MicroFeature::Absorption,
             side,
@@ -251,7 +264,8 @@ pub fn evaluate_micro_evidence(
             defense_revision,
         ),
         build_item(MicroFeature::Sweep1m, side, &sweep, assess_sweep, |_| None),
-    ])
+    ]);
+    Ok(items)
 }
 
 /// Files items into the card's evidence lists by verdict (order kept).

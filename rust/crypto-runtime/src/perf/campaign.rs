@@ -16,7 +16,8 @@
 //!   `config/v3/mmr_table.v1.toml` (read from the file, `parse_mmr_table`). The scenario stage keeps
 //!   its e8 tick (as C50-12), so card prices are not re-aligned to the venue tick.
 //! - Cost terms of a card: the book's pricing rule re-applied (`estimate_slip` on the step's
-//!   `ATR_1m`, funding fallback over `cost.expected_hold_bars`); the book does not expose the terms
+//!   `ATR_1m` / `ATR_5m`, the context's settled funding while FUNDING is READY — else the fallback —
+//!   over `cost.expected_hold_bars`, PLAN I38-a); the book does not expose the terms
 //!   it priced a card with (API gap, reported). `stress_slip` = that slip; `A_s` = the card
 //!   anchor's `A`.
 //! - Joint liquidation for `allocate`: the admitted same-symbol same-side candidates plus the
@@ -413,7 +414,7 @@ impl CampaignProbe {
         Ok(Some((candidate, facts)))
     }
 
-    /// The book's pricing rule for a card side (module docs); `None` without an `ATR_1m`.
+    /// The book's pricing rule for a card side (module docs); `None` without an ATR.
     fn compute_terms(
         &self,
         step: &StepView<'_>,
@@ -424,7 +425,7 @@ impl CampaignProbe {
         let inputs = SlipInputs {
             spread_p95: None,
             atr_1m: step.costs.atr_1m,
-            atr_5m: None,
+            atr_5m: step.costs.atr_5m,
         };
         let Some(slip) = estimate_slip(inputs, policy.slip).map_err(|e| refuse(e.to_string()))?
         else {
@@ -440,9 +441,10 @@ impl CampaignProbe {
         let hold = interval
             .checked_mul(i64::from(bars))
             .map_err(|e| refuse(e.to_string()))?;
+        // `StepView::costs` carries the context's funding only while FUNDING is READY (PLAN I38-a).
         let fund = estimate_fund_rate(
             side,
-            None,
+            step.costs.funding_per_interval,
             hold,
             policy.funding_fallback,
             policy.funding_interval,

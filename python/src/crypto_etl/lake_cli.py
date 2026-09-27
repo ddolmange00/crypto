@@ -8,6 +8,7 @@
   use: one job per series, one part per month, since ``crypto-runtime lake ingest`` re-reads a series per job) or
   ``--months A[..B]``; Kraken = the whole 1m member of a symbol.
 - ``prune-downloads --manifest M``: delete downloaded zips whose sha256 the lake manifest lists as ingested (DP-9).
+- ``context``: context archives (fundingRate · metrics · aggTrades, PLAN I38-a) — :mod:`crypto_etl.lake_context_cli`.
 
 Exit codes: 0 ok · 1 a check found a difference · 2 refused or failed.
 """
@@ -22,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from crypto_etl import kraken_ohlcvt, legacy_export
+from crypto_etl import kraken_ohlcvt, lake_context_cli, legacy_export
 from crypto_etl.lake_read import STAGING_DIR, LakeReadError, write_json_report
 from crypto_etl.lake_staging import StagingError, StagingRefused, create_staging_job, now_us
 from crypto_etl.lake_storage import StagingStorageError, validate_staging_storage
@@ -182,3 +183,4 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
     for action in (inventory, plan, download, stage, prune):
         action.add_argument("--root", type=Path, default=Path("."), help=root_help)
+    lake_context_cli.register(actions, root_help)

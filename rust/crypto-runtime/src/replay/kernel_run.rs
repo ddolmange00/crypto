@@ -16,7 +16,7 @@
 //!   that changes a golden output must bump it (T38 "출력이 바뀌었는데 fingerprint가 같으면 실패").
 //!   Policies without a serde form (campaign, reservation, sizing, management, protection, fill,
 //!   fees) enter as their version name `v3_initial` plus this engine version.
-//! - **Capability mask** = the H1-tier mask of the lake (`replay::inputs::build_capabilities`),
+//! - **Capability mask** = the declared tier of the run (`replay::kernel_identity` module docs),
 //!   hashed canonically.
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -47,7 +47,11 @@ use crate::perf::campaign::build_spec;
 /// digits and ≥ 2^63 card ids seal (`campaign_id` = `card_id`); a closing campaign cancels its
 /// working orders; PIT-bounded step inputs; per-minute catch-up book context; the unmanaged BUILD
 /// fill reaches the management matrix after R4; a closed campaign is handed to its book.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v2";
+/// v3 (2026-09-27, PLAN I38-a): the context layer — settled funding prices the card and trigger
+/// cost gates (FUNDING READY where the lake covers), RF3 · RF4 · RF6 and trade-flow micro evidence
+/// on the cards (revision payloads carry the lists), `ATR_5m` in the cost inputs, catch-up book
+/// steps tagged LATE.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v3";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
@@ -281,6 +285,8 @@ pub struct LoadedRun {
     pub fingerprint: SemanticFingerprint,
     pub tape: Tape,
     pub books: BTreeMap<Symbol, crate::dump::book::BarBook>,
+    /// Context rows per symbol (`super::context`; absent = none read).
+    pub contexts: BTreeMap<Symbol, super::context::ContextSeries>,
     pub history_starts: BTreeMap<Symbol, Ts>,
     pub last_close: Ts,
     pub load_ms: u64,
@@ -300,6 +306,10 @@ impl LoadedRun {
                         .get(symbol)
                         .ok_or_else(|| refuse("history start"))?,
                     last_close: self.last_close,
+                    context: self
+                        .contexts
+                        .get(symbol)
+                        .unwrap_or(&super::context::EMPTY_CONTEXT),
                 })
             })
             .collect()
@@ -324,6 +334,7 @@ pub fn load_kernel_run(
     let grid = spec.stfs.first().copied().unwrap_or(Tf::H1);
     let (first, last) = compute_grid_closes(grid, spec.from_us, spec.to_us)?;
     let mut books = BTreeMap::new();
+    let mut contexts = BTreeMap::new();
     let mut starts = BTreeMap::new();
     for symbol in &spec.symbols {
         let history_start = read_history_start(&spec.ledger, *symbol, first)?;
@@ -333,6 +344,10 @@ pub fn load_kernel_run(
         books.insert(
             *symbol,
             load_history_book(lake, &source, history_start, last)?,
+        );
+        contexts.insert(
+            *symbol,
+            load_symbol_context(spec, *symbol, lake, history_start)?,
         );
         starts.insert(*symbol, history_start);
     }
@@ -351,10 +366,27 @@ pub fn load_kernel_run(
         fingerprint,
         tape,
         books,
+        contexts,
         history_starts: starts,
         last_close: last,
         load_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
+}
+
+/// Context rows of one symbol of `spec` (`super::context`, warm-up from the history start).
+fn load_symbol_context(
+    spec: &KernelRunSpec,
+    symbol: Symbol,
+    lake: &LakeMonths<'_>,
+    history_start: Ts,
+) -> Result<super::context::ContextSeries, ReplayError> {
+    let window = super::manifest::RunWindow {
+        symbol,
+        from_us: spec.from_us,
+        to_us: spec.to_us,
+        history_start,
+    };
+    super::load_window_context(lake, &window, spec.policies.context)
 }
 
 /// [`execute_kernel_run`] with a Tape transform (tests: shuffled or truncated Tapes) and an

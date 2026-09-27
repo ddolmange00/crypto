@@ -151,6 +151,8 @@ impl<'a> SymbolLane<'a> {
             history_start: source.history_start,
             trend_bars: config.trend_bars,
             config_hash: config.config_hash,
+            context: source.context,
+            switches: policies.context,
         };
         let mut driver = ScenarioDriver::create(source.book, settings, source.last_close, &[])?;
         driver.enable_fresh_events();
@@ -192,6 +194,32 @@ impl<'a> SymbolLane<'a> {
 
     pub fn costs(&self) -> crypto_scenario::book::CostInputs {
         self.driver.costs()
+    }
+
+    /// Fill arms of the symbol's orders at `at`: `crypto_scenario::micro::evaluate_scout_route`
+    /// (EXEC-00 3-arm; the queue arm needs BOOK and TRADE READY, so a replay without a book never
+    /// admits it — `kernel::protection` module docs).
+    pub fn fill_arms(
+        &self,
+        at: Ts,
+    ) -> Result<std::collections::BTreeSet<crypto_domain::shadow::FillArm>, KernelError> {
+        let (_, caps) = self.step_costs(at)?;
+        let trade = self.driver.step_trade_state(at);
+        Ok(crypto_scenario::micro::evaluate_scout_route(&caps, trade).fill_arms)
+    }
+
+    /// Cost inputs and capability mask at `at` (the book's, with the context's funding).
+    pub fn step_costs(
+        &self,
+        at: Ts,
+    ) -> Result<
+        (
+            crypto_scenario::book::CostInputs,
+            crypto_scenario::tags::SymbolCapabilities,
+        ),
+        KernelError,
+    > {
+        Ok(self.driver.step_costs(at)?)
     }
 
     pub fn track_facts(&self, track: LevelTrackId) -> Option<TrackFacts> {
@@ -341,6 +369,7 @@ impl<'a> SymbolLane<'a> {
             fills: &fills,
             btc,
             recipes: catchup.recipes,
+            late: true,
         };
         self.driver.step_book(close, closed, &ctx, sink)?;
         Ok(())
@@ -443,6 +472,7 @@ impl<'a> SymbolLane<'a> {
             fills,
             btc,
             recipes,
+            late: false,
         };
         out.book = self.driver.step_book(at, closed, &ctx, &mut sink)?;
         for line in &sink.revisions {

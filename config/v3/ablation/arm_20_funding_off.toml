@@ -1,0 +1,10 @@
+# Ablation arm ⑳ 컨텍스트 펀딩(PLAN I38-a) 켬 → 끔: FUNDING MISSING(fund_rate = cost.funding_fallback), RF4 · RF6 UNKNOWN.
+# Context arm registered 2026-09-27 before any context replay result (PLAN I38-a "절제 on/off"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 20
+variant = "OFF"
+
+[context]
+funding = false

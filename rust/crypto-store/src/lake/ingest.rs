@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crypto_domain::symbol::{Symbol, Venue};
 
+use super::context_rows::{FundingRow, PositioningRow};
 use super::error::LakeError;
 use super::generation::{build_next_manifest, to_u64};
 use super::manifest::{
@@ -106,6 +107,10 @@ pub fn execute_lake_ingest(
             ingest_locked::<OpenInterestRow>(&request.lake_root, &staged, now_us)
         }
         LakeStream::Premium1m => ingest_locked::<PremiumRow>(&request.lake_root, &staged, now_us),
+        LakeStream::Funding1m => ingest_locked::<FundingRow>(&request.lake_root, &staged, now_us),
+        LakeStream::Positioning1m => {
+            ingest_locked::<PositioningRow>(&request.lake_root, &staged, now_us)
+        }
     }
 }
 

@@ -1,0 +1,85 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:funding_rate:v1",
+  "schema": "crypto.v3.lake.funding_rate.v1",
+  "title": "funding_rate v1 - settled funding rates of the H1 lake on the 1m grid (registry R4 settlement fundingRate)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R4 (funding: premiumIndex.lastFundingRate · settlement fundingRate; this table holds the settlement history, the lastFundingRate samples are premium_1m) · §5-1 · §5-3 · §10-5. One row = one settlement: the Binance Vision `fundingRate` archive row (`calc_time` ms, `funding_interval_hours`, `last_funding_rate`) labelled by the 1m bar that closes at or after the settlement instant (open_time = floor_minute(funding_time - 1 µs)), so available_at = open_time + interval_us + publish_lag_us is never before the settlement. Consumers (PLAN I38-a): SC-CORE fund_rate (cost gate, FUNDING capability), evidence RF4 · RF6. Writer = crypto-store only (Python staging job → `crypto-runtime lake ingest`).",
+  "table": {
+    "stream": "funding_1m",
+    "registry_stream": "R4",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "binance_um": "NO_EVENT"
+    },
+    "venues": [
+      "binance_um"
+    ],
+    "sort_key": [
+      "open_time",
+      "revision"
+    ],
+    "unique_key": [
+      "open_time",
+      "revision"
+    ],
+    "partition": "<venue>/<symbol>/funding_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Label (START) of the 1m bar closing at or after the settlement: floor_minute(funding_time - 1 µs). Epoch µs UTC."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Historical archive: open_time + interval_us + publish_lag_us (staging_job PUBLISH_LAG). Invariant available_at >= funding_time."
+    },
+    {
+      "name": "funding_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Settlement instant (`calc_time`, ms → µs)."
+    },
+    {
+      "name": "funding_interval_hours",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "Funding interval of the settlement in hours (`funding_interval_hours`)."
+    },
+    {
+      "name": "funding_rate_e8",
+      "arrow": "int64",
+      "nullable": false,
+      "description": "Settled funding rate per interval × 1e8 (`last_funding_rate`), positive = longs pay."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole UTC minute (open_time % interval_us == 0)",
+    "open_time < funding_time <= open_time + interval_us (the row labels the 1m bar that closes at or after the settlement)",
+    "available_at >= open_time + interval_us, hence available_at >= funding_time",
+    "1 <= funding_interval_hours <= 24",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "a minute without a row is NO_EVENT (no settlement closed in it); a missed settlement is visible to readers as a funding_time older than one funding interval (FUNDING not READY), never a synthesized row",
+    "a row that breaks a rule refuses the whole staging job (no silent drop, no repair)"
+  ]
+}

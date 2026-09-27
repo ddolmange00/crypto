@@ -43,6 +43,10 @@ const OPEN_INTEREST_SCHEMA: &[u8] =
     include_bytes!("../../../crypto-domain/schemas/lake/open_interest.v1.json");
 const PREMIUM_INDEX_SCHEMA: &[u8] =
     include_bytes!("../../../crypto-domain/schemas/lake/premium_index.v1.json");
+const FUNDING_RATE_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/funding_rate.v1.json");
+const POSITIONING_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/positioning.v1.json");
 
 /// A lake stream: registered in `crypto_domain::stream_registry` and stored in row f.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -57,6 +61,10 @@ pub enum LakeStream {
     OpenInterest1m,
     /// `premium_1m` = registry R6, schema `crypto.v3.lake.premium_index.v1`.
     Premium1m,
+    /// `funding_1m` = registry R4 settlements, schema `crypto.v3.lake.funding_rate.v1`.
+    Funding1m,
+    /// `positioning_1m` = registry R12, schema `crypto.v3.lake.positioning.v1`.
+    Positioning1m,
 }
 
 /// Column this code reads and writes: name, lake schema `arrow` type name, nullability.
@@ -139,13 +147,34 @@ pub const PREMIUM_COLUMNS: [ColumnSpec; 10] = [
     column("sample_source", "utf8", false),
 ];
 
+/// `funding_rate.v1` columns in file order (`crate::lake::context_rows::FundingRow`).
+pub const FUNDING_COLUMNS: [ColumnSpec; 6] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("funding_time", TIMESTAMP_US_UTC, false),
+    column("funding_interval_hours", "int32", false),
+    column("funding_rate_e8", "int64", false),
+];
+
+/// `positioning.v1` columns in file order (`crate::lake::context_rows::PositioningRow`).
+pub const POSITIONING_COLUMNS: [ColumnSpec; 5] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("global_long_short_ratio_e8", "int64", false),
+    column("top_position_long_short_ratio_e8", "int64", false),
+];
+
 impl LakeStream {
-    pub const ALL: [LakeStream; 5] = [
+    pub const ALL: [LakeStream; 7] = [
         LakeStream::Bars1m,
         LakeStream::Mark1m,
         LakeStream::Trades1m,
         LakeStream::OpenInterest1m,
         LakeStream::Premium1m,
+        LakeStream::Funding1m,
+        LakeStream::Positioning1m,
     ];
 
     /// Lake stream name (`table.stream`, path segment, manifest `stream`).
@@ -156,6 +185,8 @@ impl LakeStream {
             Self::Trades1m => "trades_1m",
             Self::OpenInterest1m => "open_interest_1m",
             Self::Premium1m => "premium_1m",
+            Self::Funding1m => "funding_1m",
+            Self::Positioning1m => "positioning_1m",
         }
     }
 
@@ -167,6 +198,8 @@ impl LakeStream {
             Self::Trades1m => "R9",
             Self::OpenInterest1m => "R5",
             Self::Premium1m => "R6",
+            Self::Funding1m => "R4",
+            Self::Positioning1m => "R12",
         }
     }
 
@@ -178,6 +211,8 @@ impl LakeStream {
             Self::Trades1m => "crypto.v3.lake.agg_trade_flow.v1",
             Self::OpenInterest1m => "crypto.v3.lake.open_interest.v1",
             Self::Premium1m => "crypto.v3.lake.premium_index.v1",
+            Self::Funding1m => "crypto.v3.lake.funding_rate.v1",
+            Self::Positioning1m => "crypto.v3.lake.positioning.v1",
         }
     }
 
@@ -188,6 +223,8 @@ impl LakeStream {
             Self::Trades1m => &TRADE_COLUMNS,
             Self::OpenInterest1m => &OPEN_INTEREST_COLUMNS,
             Self::Premium1m => &PREMIUM_COLUMNS,
+            Self::Funding1m => &FUNDING_COLUMNS,
+            Self::Positioning1m => &POSITIONING_COLUMNS,
         }
     }
 
@@ -199,6 +236,8 @@ impl LakeStream {
             Self::Trades1m => AGG_TRADE_FLOW_SCHEMA,
             Self::OpenInterest1m => OPEN_INTEREST_SCHEMA,
             Self::Premium1m => PREMIUM_INDEX_SCHEMA,
+            Self::Funding1m => FUNDING_RATE_SCHEMA,
+            Self::Positioning1m => POSITIONING_SCHEMA,
         }
     }
 
@@ -266,12 +305,15 @@ const _: () = {
 };
 
 /// `empty_interval_semantics` of a venue (ARCHITECTURE.md §3-10): a missing minute is a data gap
-/// (Binance) or a minute without trades (Kraken); never a row.
+/// (Binance bars and rollups), a minute without trades (Kraken), or a minute in which the event
+/// stream had no event (settlements, 5m snapshots on the 1m grid; a missed event shows as an older
+/// last event, PLAN I38-a); never a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EmptyIntervalSemantics {
     Gap,
     NoTrade,
+    NoEvent,
 }
 
 /// A validated lake schema.

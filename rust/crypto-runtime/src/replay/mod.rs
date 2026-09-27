@@ -30,6 +30,7 @@ use crypto_store::lake::venue_name;
 use crate::dump::lsm::{LakeMinutes, load_history_book};
 use crate::dump::{DumpError, DumpSource, JsonlWriter, LakeMonths, compute_elapsed_ms};
 
+pub mod context;
 pub mod driver;
 pub mod inputs;
 pub mod kernel_identity;
@@ -38,6 +39,7 @@ pub mod lines;
 pub mod manifest;
 pub mod outcome;
 
+use context::{ContextSeries, ContextSwitches};
 use driver::{ReplaySettings, ReplaySink, ScenarioDriver};
 use lines::{ErrorLine, FunnelLine, RevisionLine, SUMMARY_SCHEMA, SummaryLine, WindowCounts};
 use manifest::{RunWindow, ValidManifest, load_manifest};
@@ -205,6 +207,8 @@ pub struct ReplayPolicies {
     pub lsm: LsmPolicy,
     pub trend: TrendPolicy,
     pub scenario: ScenarioPolicy,
+    /// Context layer switches (`context`, PLAN I38-a).
+    pub context: ContextSwitches,
 }
 
 impl ReplayPolicies {
@@ -214,6 +218,7 @@ impl ReplayPolicies {
             lsm: LsmPolicy::v3_initial(),
             trend: TrendPolicy::v3_initial(),
             scenario: ScenarioPolicy::v3_initial(),
+            context: ContextSwitches::V3_INITIAL,
         }
     }
 }
@@ -244,6 +249,7 @@ pub fn run_window_with(
         lsm,
         trend,
         scenario,
+        context: switches,
     } = *policies;
     let grid = plan.stfs.first().copied().unwrap_or(Tf::H1);
     let closes = compute_grid_closes(grid, window.from_us, window.to_us)?;
@@ -256,6 +262,7 @@ pub fn run_window_with(
         to_us: window.to_us,
     };
     let book = load_history_book(lake, &source, window.history_start, closes.1)?;
+    let context = load_window_context(lake, window, switches)?;
     let settings = ReplaySettings {
         venue: plan.venue,
         symbol: window.symbol,
@@ -268,6 +275,8 @@ pub fn run_window_with(
         history_start: window.history_start,
         trend_bars: usize::try_from(plan.trend_bars).unwrap_or(usize::MAX),
         config_hash: plan.config_hash,
+        context: &context,
+        switches,
     };
     let mut driver = ScenarioDriver::create(&book, settings, closes.1, btc_states)?;
     let mut minutes = LakeMinutes::new(lake, &source);
@@ -281,6 +290,21 @@ pub fn run_window_with(
     counts.to_us = window.to_us;
     counts.history_start_us = window.history_start.0;
     Ok((counts, states))
+}
+
+/// The context rows of a window (warm-up included, never before the history start); none when
+/// every switch is off.
+pub fn load_window_context(
+    lake: &LakeMonths<'_>,
+    window: &RunWindow,
+    switches: ContextSwitches,
+) -> Result<ContextSeries, ReplayError> {
+    if !switches.is_any_on() {
+        return Ok(ContextSeries::empty());
+    }
+    let warmup = context::ContextPolicy::INITIAL.warmup;
+    let t0 = (window.from_us - warmup.0).max(window.history_start.0);
+    Ok(ContextSeries::load(lake, t0, window.to_us)?)
 }
 
 /// A replay sink that also receives the outcome lines.

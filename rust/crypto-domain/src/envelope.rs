@@ -62,7 +62,7 @@ impl<'de> Deserialize<'de> for StreamId {
         let id = String::deserialize(deserializer)?;
         StreamId::from_registry(&id).ok_or_else(|| {
             D::Error::custom(format!(
-                "stream `{id}` is not in the kernel input registry R1~R11"
+                "stream `{id}` is not in the kernel input registry R1~R12"
             ))
         })
     }

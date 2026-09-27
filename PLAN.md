@@ -43,7 +43,7 @@
 | 60% | 미세구조 + 자본·리스크 | I28 · I29 | T03c T08 T14 T16 T19c T23 T36c T37 T40 T42 T43c T44c T46 T73 T83 T84 T96 T98 T102 T126 T127c T131 T132 T136 | 완료 |
 | 70% | 관리 문법·회계·절제 arm | I30 | T07 T12 T13 T15 T17 T21c T24c T31 T32 T35 T36 T79~T81 T85~T87 T88c T89~T91 T99 T103 T106 T108 T133 | 완료 |
 | 80% | 섀도우·재생·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a | debug·release 같은 DecisionHash · 휠 스모크 · 기록기 24h bytes/day · T19 T20 T21 T24 T27 T38 T47 T82 T92 T93 T97 T101 T104 T116 T117 T118 T129c T130 | 완료 |
-| 90% | 검증 판정 기록 + 24/7 shadow 코어 | I33 · R05 · R07-a · I33-p · I34-b | 사다리 ①~⑦ · 동결·검정력·forward 원장 행 · M0 PASS · M1 기록 · T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 | ⬜ |
+| 90% | 검증 판정 기록 + 24/7 shadow 코어 | I38-a~e · I33 · R05 · R07-a · I33-p · I34-b | 사다리 ①~⑦ · 동결·검정력·forward 원장 행 · M0 PASS · M1 기록 · T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 | ⬜ |
 | 100% | 데스크·dual-run 진단·soak·인수 | I35 · I36 · I37 | failure matrix 26/26 · 5일 soak(예산·divergence 0·저장 plateau) · 백업 복원 · legacy zero · T19~T27 E2E T25 T110 T122 | ⬜ |
 
 ## 2. 작업 ID (상세·check·명령 = `plan/scenario_first_v3.md` 같은 ID)
@@ -75,7 +75,12 @@
 | I32 | 80 | 원장 writer·재생·DecisionHash·Golden Tape·퍼널 | I31 | C80-05~08·12 · T27 T38 T130 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C80-05~08·12 green: append-only 원장·Tape·live staging(RECEIVED_AT) `ledger` 14 · `tape` 7 · Kernel::step ①~⑪·quarantine·DecisionHash·복구(commit 순서 재현) `kernel_order` 10 · `replay_determinism` 6 · `quarantine` 2 · Golden Tape engine v2 재동결(btc `05ad516a…` · fx `e2cb391e…`, debug=release) · 퍼널 항등식 3 run 위반 0 · T101 MATCH 8·SHIFTED 4 · perf replay 리포트 — `pipeline/results/session_20260926_v3_80pct.md` |
 | I32-p | 80 | crypto-py 바인딩·휠 스모크 | I32 | C80-09 | 완료 — 대표님 "쭉 진행하자" 2026-09-26 · C80-09 green: 바인딩 + 휠 스모크 10 passed(scratch venv) · 도메인 u64 id 16-hex 경계 통일(Rust·Python·golden canon) — `pipeline/results/session_20260926_v3_80pct.md` |
 | I34-a | 80 | 공개 ingest·capability census·capture-only 기록기 24h | I22 I20-b | C80-10·11 · T118 | 완료 — 대표님 2026-09-27 "가동필요하면 하고 끝나면 끄고 마무리" · "24시간 점검도 투머치, 이상없으면 끝내자" · C80-10 green(공개 ingest·census 호스트 실측 일치 `live_census` 21) · C80-11 기록기 기동 모드 + 실측 39분(24h → 대표님 단축): 오류·끊김·버린 행 0, 하루 환산 Tape 279 MB + staging 9 MB, census READY 35·MISSING 15(WS 3종 → REST), 워터마크 W0 — 리포트 수치만 보존, 캡처물 삭제 — `pipeline/results/session_20260926_v3_80pct.md` |
-| I33 | 90 | 검증 사다리 ①~⑦ → 동결 적격 → ⑧ 판정 기록 | I32 R07-a | C90-01·02·04·05·07·08 | ⬜ **게이트** |
+| I38-a | 90 | 컨텍스트 층 ①: 이미 있는 v3 부품 연결 — 공개 입력선(`live`) → 커널 · 미세구조(OFI·CVD·흡수·SCOUT 경로) · 증거 RF3/RF4/RF6 · 실제 펀딩(`premiumIndex`) · 비용 입력(spread p95·ATR 5m) | I32 I34-a | 입력 칸별 생산자 존재·replay 결정 해시 결정성·절제 on/off | 완료 — 대표님 "저대로 플랜에 넣고 권장대로 가자" 2026-09-27 · 무료 아카이브(data.binance.vision) 적재: funding 전 기간 · positioning(metrics 5m) 전 기간 · trades_1m 2026-08-01~09-25(aggTrades 전 기간 100GB는 보류) · 원본 zip 삭제, lake 1.5GB · 배선: 실제 펀딩·RF3/4/6 증거·CVD·테이커 비중·ATR 5m·SCOUT 경로 → 커널(엔진 v3) · 절제 ⑳㉑㉒ PASS(전체 29 arm FAIL 0) · golden 재동결(btc `ff64b8fc…` 전이 3397 불변, COST_FAIL 240→224·ROOM_FAIL 399→415) · Rust 611 passed·pytest 122 · 과거 호가 없음 → BOOK MISSING(OFI·spread) — `pipeline/results/session_20260927_v3_i38a.md` |
+| I38-b | 90 | 컨텍스트 층 ②: 포지셔닝 수집(바이낸스 롱숏 3종·OI 이력·테이커 비율·펀딩 이력, Hyperliquid 공개 포지션) + **자체 청산맵**(Rust, 지도 생산자 7 = 강도 보정자) — 유료 히트맵(CoinGlass) 대체 | I38-a | 청산맵 PIT·결정성 · 절제 on/off | ⬜ |
+| I38-c | 90 | 컨텍스트 층 ③: 거시 — 달력 → `macro_windows` 생산자(D-30) · 거시 레짐(규칙, Rust: 주가지수·달러·VIX·10년물) · 발표 전 컨센서스 저장(§18 서프라이즈 z) | I38-a | 이벤트 창 T85 · vintage T48 · 절제 on/off | ⬜ |
+| I38-d | 90 | 컨텍스트 층 ④: 뉴스·공시 — Ollaya 상주 분류(§19 enum+확률, 텍스트 도착 시만) + Ollama 유휴 시간 배치(공시·뉴스 인용·근거) → `EVENT_IMPACT` 태그 · 숫자 브리핑(위험·미장·BTC 상황)은 규칙 계산 + 템플릿 자연어(LLM 없음) | I38-a | 분류 정확도(사람 라벨 표본)·폴백률·지연 p95 · 출력 원장 저장(재생 재호출 0) | ⬜ |
+| I38-e | 90 | 컨텍스트 층 ⑤: 옵션(Deribit DVOL·감마 벽) · 여러 거래소 합산(Bybit·OKX OI·펀딩, 코인베이스 프리미엄) | I38-b | 절제 on/off | ⬜ |
+| I33 | 90 | 검증 사다리 ①~⑦ → 동결 적격 → ⑧ 판정 기록 | I32 R07-a I38-a~e | C90-01·02·04·05·07·08 | ⬜ **게이트** |
 | R05 | 90 | 보정: evidence_score·강도 튜플·접근 성격(5년) | I32 | C90-03 | ⬜ |
 | R07-a | 90 | 사전 등록 격자 38개(결과 뒤 변경 금지) | I32 | C90-03 · T135 | ⬜ |
 | I33-p | 90 | 동결 사건·M1 검정력·forward 창 선언(대상 = H1 mask fingerprint) | I33 | C90-06 | ⬜ |
@@ -86,7 +91,9 @@
 | R06 | 연구 | Tier A 레시피 추가 | I33 | T48 · 표준 사다리 | ⬜ |
 | R07 | 연구 | 잔여 파라미터 튜닝(M1 뒤) | I33 | 미측정 = INCONCLUSIVE | ⬜ |
 | R08 | 연구 | 양방향·헤지(T22 이관) | I30 I32 | T22 T28 | ⬜ |
-| R09 | 연구 | 포지셔닝·펀딩·이벤트·RS | I32 | 외부차단 자료 가정 0 | ⬜ |
+| R09 | 연구 | 포지셔닝·펀딩·이벤트·RS | I32 | 외부차단 자료 가정 0 | ⬜ 포지셔닝·펀딩·이벤트는 I38-b~e로 승격(2026-09-27), RS만 연구 |
+
+> **컨텍스트 층 원칙(대표님 2026-09-27)**: 목표 = 실제 트레이더의 탑다운(상위 구조 → 거시·일정 → 포지셔닝·청산맵·옵션 → 뉴스 → 시나리오 → 실시간 진입). 외부 유료·2차 가공 정보는 **무료 원천을 최대한 모아 직접 가공**해 유료급으로 만든다(직접 그릴 수 있으면 그린다). 컨텍스트는 시나리오 생성·순위·강도 입력이지 주문을 직접 내지 않으며, I33에서 넣은 버전/뺀 버전 비교로 남길지 정한다. LLM = Ollaya 상주 분류(메모리 작음) + Ollama는 컴퓨터 부하가 없을 때만 공시·뉴스 해석.
 
 작업 순서 = §1 눈금 순서, 눈금 안은 표 순서(DAG·병렬 줄기 = plan §1-11). 보고 = `ID / 이전 상태 / 변경 파일 / 동작 계약 / 실행 시험·결과 / 남은 제한 / rollback / 새 상태`. 코드 착수는 D08 OK 뒤.
 

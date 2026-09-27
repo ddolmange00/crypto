@@ -105,17 +105,19 @@ impl StepCampaign<'_> {
             .map_err(|_| "NO_GEOMETRY")
     }
 
-    /// Cost terms of a card side at this barrier (the C60-10 probe's rule).
+    /// Cost terms of a card side at this barrier (the C60-10 probe's rule; the inputs the step's
+    /// capability mask admits, as the book prices its cards: `book::pricing::compute_pricing`).
     pub(super) fn compute_terms(
         &self,
         lane: &SymbolLane<'_>,
         card: &ScenarioCard,
     ) -> Result<Option<CostTerms>, KernelError> {
         let policy = &self.config.policies.scenario;
+        let (costs, caps) = lane.step_costs(self.at)?;
         let inputs = SlipInputs {
-            spread_p95: None,
-            atr_1m: lane.costs().atr_1m,
-            atr_5m: None,
+            spread_p95: costs.spread_p95.filter(|_| caps.is_book_ready()),
+            atr_1m: costs.atr_1m.filter(|_| caps.is_bar_ready(Tf::M1)),
+            atr_5m: costs.atr_5m.filter(|_| caps.is_bar_ready(Tf::M5)),
         };
         let Some(slip) = estimate_slip(inputs, policy.slip).map_err(campaign_error)? else {
             return Ok(None);
@@ -131,9 +133,12 @@ impl StepCampaign<'_> {
         let hold = interval
             .checked_mul(i64::from(bars))
             .map_err(campaign_error)?;
+        let funding = costs
+            .funding_per_interval
+            .filter(|_| caps.is_funding_ready());
         let fund = estimate_fund_rate(
             card.side,
-            None,
+            funding,
             hold,
             policy.funding_fallback,
             policy.funding_interval,

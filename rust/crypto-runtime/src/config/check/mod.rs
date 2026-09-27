@@ -143,6 +143,7 @@ fn run_arm(ctx: &CheckContext<'_>, config: &ArmConfig) -> Result<RunDigest, Repl
         lsm: set.lsm,
         trend: set.trend,
         scenario: set.scenario,
+        context: set.context,
     };
     let campaign = CampaignPolicies {
         risk: set.risk,

@@ -31,6 +31,10 @@
 //! - ⑭ churn arm = the PARAM-00 value "24봉 안 2회"; τ_max arm = ∞ (the grid end; 2 · 5 are R07-a
 //!   rows 14-15, a separate numeric axis).
 //! - `mgmt.max_adds` ∈ [0, 2]: the `Layer` contract admits PYRAMID layers 1 and 2 only.
+//! - **Context arms ⑳ ㉑ ㉒** (PLAN I38-a "절제 on/off", 컨텍스트 층 원칙 "I33에서 넣은 버전/뺀 버전
+//!   비교"): one context switch OFF each (`crate::replay::context::ContextSwitches`). ⑲ stays
+//!   reserved for the EVID-00 RANGE ratchet arm (R07 잔여, M1 이후), so the context arms are numbered
+//!   from 20. Registered 2026-09-27 before any context replay result was read (T135).
 mod apply;
 mod hash;
 pub mod toml_subset;
@@ -81,10 +85,16 @@ pub enum AblationArm {
     HtfReversal,
     /// ⑱ RANGE 출처 SB·RF(D-37) 주 카드 → 부 카드.
     RangeRejectionRank,
+    /// ⑳ 컨텍스트 펀딩(I38-a) 켬 → 끔: FUNDING MISSING, `fund_rate` = fallback, RF4 · RF6 UNKNOWN.
+    ContextFunding,
+    /// ㉑ 컨텍스트 증거 제공자 RF3 · RF4 · RF6(I38-a) 켬 → 끔.
+    ContextProviders,
+    /// ㉒ 컨텍스트 미세구조 CVD · OFI · 테이커(I38-a) 켬 → 끔.
+    ContextMicro,
 }
 
 impl AblationArm {
-    pub const ALL: [AblationArm; 18] = [
+    pub const ALL: [AblationArm; 21] = [
         AblationArm::MapHigherLevels,
         AblationArm::RoomGate,
         AblationArm::StagedEntry,
@@ -103,20 +113,26 @@ impl AblationArm {
         AblationArm::ZoneGeometry,
         AblationArm::HtfReversal,
         AblationArm::RangeRejectionRank,
+        AblationArm::ContextFunding,
+        AblationArm::ContextProviders,
+        AblationArm::ContextMicro,
     ];
 
-    /// EVID-00 number ①~⑱ = 1..=18.
+    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳ ㉑ ㉒ = 20..=22 (context arms, module docs; ⑲ reserved).
     pub fn number(self) -> u8 {
         let index = AblationArm::ALL
             .iter()
             .position(|arm| *arm == self)
             .unwrap_or_default();
-        u8::try_from(index + 1).unwrap_or_default()
+        let number = if index < 18 { index + 1 } else { index + 2 };
+        u8::try_from(number).unwrap_or_default()
     }
 
     pub fn from_number(number: i64) -> Option<AblationArm> {
-        let index = usize::try_from(number.checked_sub(1)?).ok()?;
-        AblationArm::ALL.get(index).copied()
+        AblationArm::ALL
+            .iter()
+            .copied()
+            .find(|arm| i64::from(arm.number()) == number)
     }
 }
 
@@ -224,6 +240,12 @@ config_keys! {
     R7Action => "mgmt.r7_action", ValueKind::Choice(&["THESIS_DEGRADE", "EXIT"]);
     /// ⑱ `ScenarioPolicy.range_rejection_rank` (`rank::evaluate_rank_with`).
     RangeRejectionRank => "rank.range_rejection", ValueKind::Choice(&["PRIMARY", "SECONDARY"]);
+    /// ⑳ `ContextSwitches.funding` (`crate::replay::context`).
+    ContextFunding => "context.funding", ValueKind::Bool;
+    /// ㉑ `ContextSwitches.providers`.
+    ContextProviders => "context.providers", ValueKind::Bool;
+    /// ㉒ `ContextSwitches.micro`.
+    ContextMicro => "context.micro", ValueKind::Bool;
 }
 
 impl ConfigKey {
@@ -366,6 +388,9 @@ pub const REGISTRY: &[ArmVariant] = &[
         "SECONDARY",
         [(RangeRejectionRank, Choice("SECONDARY"))]
     ),
+    variant!(ContextFunding, "OFF", [(ContextFunding, Bool(false))]),
+    variant!(ContextProviders, "OFF", [(ContextProviders, Bool(false))]),
+    variant!(ContextMicro, "OFF", [(ContextMicro, Bool(false))]),
 ];
 
 /// The registered variant `(arm, name)`.
@@ -380,7 +405,7 @@ pub fn find_variant(arm: AblationArm, name: &str) -> Option<&'static ArmVariant>
 pub enum AblationError {
     #[error(transparent)]
     Toml(#[from] toml_subset::TomlSubsetError),
-    #[error("`[arm]` needs exactly `id` (1..=18) and `variant`")]
+    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=22) and `variant`")]
     ArmHeader,
     #[error("key `{0}` is not a registry key")]
     UnknownKey(String),

@@ -12,18 +12,24 @@
 //! - Sweeps (`sweep_low/high_since_TOUCH`): a track's range restarts with the bar of each TOUCH
 //!   (the 1m bar, or the sTF bar for a close-row TOUCH) and widens with every later 1m bar while the
 //!   track holds a frozen geometry.
-//! - Costs and capabilities (H1 tier of the lake): 1m, 5m, 15m, 1H, 4H and D1 bars READY (all are
-//!   built from the lake's 1m series), BOOK and FUNDING MISSING (no book or funding series in the
-//!   lake: slip = 0.5·ATR_1m, funding = the fallback, tags BOOK_MISSING · FUNDING_ESTIMATED),
-//!   `ATR_1m` = Wilder `map.atr` over the last [`RECENT_MINUTES`] confirmed 1m bars (`None` across a
-//!   hole in that window → INCOMPLETE_PROFILE).
+//! - Costs and capabilities: 1m, 5m, 15m, 1H, 4H and D1 bars READY (all are built from the lake's
+//!   1m series); BOOK MISSING (no historical book: slip = 0.5·ATR_1m, tag BOOK_MISSING, `spread_p95`
+//!   `None`); FUNDING from the context layer (`super::context`: READY with the settled rate where the
+//!   lake's `funding_1m` covers the step, else MISSING / STALE → the fallback, tag
+//!   FUNDING_ESTIMATED). `ATR_1m` = Wilder `map.atr` over the last [`RECENT_MINUTES`] confirmed 1m
+//!   bars (`None` across a hole in that window → INCOMPLETE_PROFILE); `ATR_5m` = Wilder `map.atr`
+//!   over the last [`RECENT_FIVE_MINUTES`] 5m bars of the bar SSOT aggregator (5m is READY, so the
+//!   book's cost-input contract needs it: `book::CostInputMismatch` otherwise; PLAN I38-a).
 use std::collections::BTreeMap;
 
-use crypto_domain::bar::Bar;
+use crypto_data::bars::{BarAggregator, BarStatus};
+use crypto_domain::bar::{Bar, SeriesId, SeriesOrigin};
 use crypto_domain::capability::CapabilityState;
 use crypto_domain::ids::LevelTrackId;
 use crypto_domain::level::{LevelEvent, LevelEventKind};
+use crypto_domain::num::Rate;
 use crypto_domain::scenario::CardKind;
+use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_map::atr::compute_wilder_atr;
 use crypto_map::targets::{
@@ -34,11 +40,15 @@ use crypto_map::views::ViewSet;
 use crypto_scenario::book::{CostInputs, ProvisionalOrigin, TrackSweep};
 use crypto_scenario::tags::SymbolCapabilities;
 
+use crate::dump::DumpError;
+
 /// 1m bars kept for `ATR_1m` (Wilder `map.atr` = 14 needs 15; the rest absorbs the seed).
 pub const RECENT_MINUTES: usize = 64;
+/// 5m bars kept for `ATR_5m` (same reading as [`RECENT_MINUTES`]).
+pub const RECENT_FIVE_MINUTES: usize = 64;
 
-/// The H1-tier capability mask of the lake (module docs).
-pub fn build_capabilities() -> SymbolCapabilities {
+/// The capability mask of a book step (module docs): bars READY, BOOK MISSING, FUNDING as read.
+pub fn build_capabilities(funding: CapabilityState) -> SymbolCapabilities {
     let ready = [Tf::M1, Tf::M5, Tf::M15, Tf::H1, Tf::H4, Tf::D1];
     SymbolCapabilities {
         bars: ready
@@ -46,18 +56,68 @@ pub fn build_capabilities() -> SymbolCapabilities {
             .map(|tf| (tf, CapabilityState::Ready))
             .collect(),
         book: CapabilityState::Missing,
-        funding: CapabilityState::Missing,
+        funding,
         text_fallback: false,
     }
 }
 
-/// Cost inputs from the last confirmed 1m bars.
-pub fn build_costs(recent: &[Bar], atr_period: u32) -> CostInputs {
+/// Cost inputs from the last confirmed 1m and 5m bars and the context's funding estimate.
+pub fn build_costs(
+    recent: &[Bar],
+    five: &[Bar],
+    atr_period: u32,
+    funding_per_interval: Option<Rate>,
+) -> CostInputs {
     CostInputs {
         spread_p95: None,
         atr_1m: compute_wilder_atr(recent, atr_period).ok().flatten(),
-        atr_5m: None,
-        funding_per_interval: None,
+        atr_5m: compute_wilder_atr(five, atr_period).ok().flatten(),
+        funding_per_interval,
+    }
+}
+
+/// Confirmed 5m bars derived from the 1m bars by the bar SSOT aggregator (ARCHITECTURE §3-10), the
+/// last [`RECENT_FIVE_MINUTES`] kept; a GAPPED 5m interval is a hole (Wilder skips it).
+pub struct FiveMinuteBars {
+    aggregator: BarAggregator,
+    bars: Vec<Bar>,
+}
+
+impl FiveMinuteBars {
+    pub fn new(venue: Venue, symbol: Symbol) -> Result<FiveMinuteBars, DumpError> {
+        let source = SeriesId {
+            venue,
+            symbol,
+            origin: SeriesOrigin::Native,
+        };
+        Ok(FiveMinuteBars {
+            aggregator: BarAggregator::new(source)?,
+            bars: Vec::with_capacity(RECENT_FIVE_MINUTES + 1),
+        })
+    }
+
+    /// One confirmed 1m bar; the 5m bar closing at its close is appended when FINALIZED.
+    pub fn apply_minute(&mut self, bar: &Bar) -> Result<(), DumpError> {
+        let close = bar.close_time()?;
+        self.aggregator.apply_minute(bar.clone())?;
+        for record in self.aggregator.materialize_through(close)? {
+            if record.tf() != Tf::M5 || record.status() != BarStatus::Finalized {
+                continue;
+            }
+            if let Some(five) = record.bar() {
+                self.bars.push(five.clone());
+            }
+        }
+        if self.bars.len() > RECENT_FIVE_MINUTES {
+            let excess = self.bars.len() - RECENT_FIVE_MINUTES;
+            self.bars.drain(..excess);
+        }
+        self.aggregator.apply_retention()?;
+        Ok(())
+    }
+
+    pub fn read(&self) -> &[Bar] {
+        &self.bars
     }
 }
 

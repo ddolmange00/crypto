@@ -76,10 +76,17 @@ struct ApprovedEntryMeta {
     emergency_px: Px,
 }
 
-fn all_arms() -> BTreeSet<FillArm> {
-    [FillArm::TradeThrough, FillArm::Queue, FillArm::Tob]
-        .into_iter()
-        .collect()
+/// Fill arms of `symbol`'s orders at `at` (`SymbolLane::fill_arms`; a symbol without a lane gets
+/// the route's arms of a book-less symbol: trade-through and TOB).
+fn read_fill_arms(
+    lanes: &[crate::kernel::symbol::SymbolLane<'_>],
+    symbol: crypto_domain::symbol::Symbol,
+    at: crypto_domain::num::Ts,
+) -> Result<BTreeSet<FillArm>, KernelError> {
+    match lanes.iter().find(|lane| lane.symbol() == symbol) {
+        Some(lane) => lane.fill_arms(at),
+        None => Ok([FillArm::TradeThrough, FillArm::Tob].into_iter().collect()),
+    }
 }
 
 impl StepCampaign<'_> {

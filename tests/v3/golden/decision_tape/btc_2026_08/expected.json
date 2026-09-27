@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "df874f6100feb105a0ca3d667b5127e1d82ad427aa314a9020966660f8510562",
-  "fingerprint_digest": "5bfc0c927c78463e1a1721714c2ead32c8c8fc2febc62a0439dbe3380d2ad6df",
+  "run_key": "e497680853d7e4533e4412d005481e552b58e2241d2666bafe7ba1a7eaf1eb8b",
+  "fingerprint_digest": "3ebcf780e0ae2af4a2c87cc538ab966f72ed9ea7308278f95a3f154cb8028c3c",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "05ad516ad981220265375da460ae869e38af68272e9fded73aff659dbe40107f",
+  "decision_hash": "ff64b8fcadd8ed95f3283f0fb7d6ae37092fb8e404717845d77ca078aa9d577b",
   "transition_count": 3397,
   "checkpoint_hashes": [
     [
       1025,
-      "b441360268af3074ae3904d7c99f27f1229ecfb7ca06f4e06e218fcdd8d1dd3e"
+      "eb3cffcfb2d92abea088d1b3ac5f0fa96ff62ee3a46e6f84992b5682807e0b53"
     ],
     [
       2050,
-      "eb3cef89840a1604237f50a8e2a48480ee201ed162e1c7a9f998b60f7bd19439"
+      "57bf2f66dbaf06ae700bc2750634d228ce49be3bc0019df5cb153c6d40c91299"
     ],
     [
       3072,
-      "38ed2c5e0ce8c2f234b6dc9436b7aacf4926707c548fb0aa8893af5f52e44e75"
+      "58674776c8e61f6dc3935296da5d89a82cc27ac79661348b013a64f08523e73e"
     ]
   ],
   "refreeze": [
@@ -31,6 +31,11 @@
       "2026-09-27",
       "crypto-runtime.kernel.v2",
       "engine v2: u64 ids as 16-hex (card_id >= 2^63 intents seal; campaign_id = card_id) -> former INTENT_ERROR stages post/fill; closing campaign cancels its working orders; PIT-bounded step inputs; per-minute catch-up book context; unmanaged BUILD fill reaches the management matrix after R4 (TACTICAL rests); closed campaign handed to its book (card CLOSED). Stream diff in pipeline/results/session_20260926_v3_80pct/c80_06.md"
+    ],
+    [
+      "2026-09-27",
+      "crypto-runtime.kernel.v3",
+      "engine v3 (PLAN I38-a context layer ①): settled funding (lake funding_1m, R4) prices the card and trigger cost gates where the lake covers (FUNDING READY, fund_rate from the last settlement; btc_2026_08: COST_FAIL 240->224, ROOM_FAIL 399->415, cards 13 = 13, transitions 3397 = 3397), RF3/RF4/RF6 evidence (positioning_1m R12, trades_1m R9) and trade-flow micro items (CVD/taker share; OFI UNKNOWN, no historical book) on the cards, revision payloads carry supporting/conflicting_evidence, ATR_5m in cost inputs, fill arms from the SCOUT route (queue arm never: BOOK MISSING), catch-up book steps tagged LATE; fingerprint config_hashes.context + declared capability tier. fx0918b: funding not yet archived for 2026-09 (FUNDING MISSING, fallback as before), evidence only; transitions 72 = 72."
     ]
   ]
 }

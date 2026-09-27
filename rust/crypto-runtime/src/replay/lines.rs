@@ -6,7 +6,7 @@ use crypto_domain::ids::ViewId;
 use crypto_domain::level::LevelEventKey;
 use crypto_domain::num::Px;
 use crypto_domain::scenario::{
-    CardKind, CardTag, CardVariant, EntryStage, RevisionCause, ScenarioLifecycle,
+    CardKind, CardTag, CardVariant, EntryStage, EvidenceItem, RevisionCause, ScenarioLifecycle,
     ScenarioRevisionKind, SecondTarget,
 };
 use crypto_domain::symbol::{Side, Symbol};
@@ -67,6 +67,13 @@ pub struct RevisionLine {
     pub ttl_bars: u32,
     pub created_at_us: i64,
     pub revised_at_us: i64,
+    /// SC-CORE `supporting_evidence[]` / `conflicting_evidence[]` of the snapshot (records only,
+    /// I14; PLAN I38-a context layer). Omitted when empty, so a run without evidence feeds writes
+    /// the lines it wrote before.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub supporting_evidence: Vec<EvidenceItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_evidence: Vec<EvidenceItem>,
 }
 
 pub fn build_revision_line(record: &RevisionRecord) -> RevisionLine {
@@ -103,6 +110,8 @@ pub fn build_revision_line(record: &RevisionRecord) -> RevisionLine {
         ttl_bars: card.ttl_bars,
         created_at_us: card.created_at.0,
         revised_at_us: card.revised_at.0,
+        supporting_evidence: card.supporting_evidence.clone(),
+        conflicting_evidence: card.conflicting_evidence.clone(),
     }
 }
 

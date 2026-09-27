@@ -210,12 +210,12 @@ fn source_uri_must_be_a_public_archive_object_or_a_relative_path() -> TestResult
 fn unregistered_stream_in_job_is_refused() -> TestResult {
     let lake = Lake::new()?;
     let dir = stage_default(&lake)?;
-    edit_job_json(&dir, |v| v["stream"] = json!("funding_1m"))?;
+    edit_job_json(&dir, |v| v["stream"] = json!("funding_8h"))?;
     assert_refused(
         &lake,
         &dir,
         "stream",
-        |e| matches!(e, LakeError::UnregisteredStream { name } if name == "funding_1m"),
+        |e| matches!(e, LakeError::UnregisteredStream { name } if name == "funding_8h"),
     )
 }
 

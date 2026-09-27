@@ -61,7 +61,7 @@ pub struct PremiumRow {
     pub sample_source: MarkSource,
 }
 
-fn first_broken(
+pub(crate) fn first_broken(
     open_time_us: i64,
     checks: &[(bool, RowRule, &str)],
 ) -> Result<(), (RowRule, String)> {
@@ -78,7 +78,7 @@ fn is_sample_outside(open_time_us: i64, sample_time_us: i64, available_at_us: i6
         || sample_time_us > available_at_us
 }
 
-fn build_key_columns<R: LakeRow>(rows: &[R]) -> Vec<ArrayRef> {
+pub(crate) fn build_key_columns<R: LakeRow>(rows: &[R]) -> Vec<ArrayRef> {
     vec![
         timestamp_array(rows.iter().map(LakeRow::open_time_us)),
         Arc::new(Int32Array::from_iter_values(

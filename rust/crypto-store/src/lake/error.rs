@@ -40,6 +40,10 @@ pub enum RowRule {
     BasisIsDelta,
     SampleSourceName,
     AvailableBeforeStaging,
+    FundingTimeInsideMinute,
+    FundingIntervalHours,
+    SnapshotOnFiveMinutes,
+    RatioPositive,
 }
 
 impl RowRule {
@@ -89,6 +93,16 @@ impl RowRule {
             Self::SampleSourceName => "sample_source is MARK_SAMPLED or MARK_WS",
             Self::AvailableBeforeStaging => {
                 "live capture (RECEIVED_AT): available_at <= created_at_us of the staging job"
+            }
+            Self::FundingTimeInsideMinute => {
+                "open_time < funding_time <= open_time + interval_us and funding_time <= available_at"
+            }
+            Self::FundingIntervalHours => "1 <= funding_interval_hours <= 24",
+            Self::SnapshotOnFiveMinutes => {
+                "open_time is a whole 5-minute UTC boundary (open_time % 300000000 == 0)"
+            }
+            Self::RatioPositive => {
+                "global_long_short_ratio_e8 > 0 and top_position_long_short_ratio_e8 > 0"
             }
         }
     }
