@@ -30,7 +30,7 @@
       "description": "Program and version, e.g. `crypto_etl lake stage 0.1.0`."
     },
     "venue": {
-      "enum": ["binance_um", "kraken"],
+      "enum": ["binance_um", "kraken", "hyperliquid"],
       "description": "crypto_domain::symbol::Venue serde name."
     },
     "symbol": {
@@ -38,14 +38,15 @@
       "description": "crypto_domain::symbol::Symbol code (CORE_SYMBOLS only)."
     },
     "stream": {
-      "enum": ["bars_1m", "mark_1m", "trades_1m", "open_interest_1m", "premium_1m", "funding_1m", "positioning_1m"],
-      "description": "Lake stream name = `table.stream` of the lake schema (bars_1m = R1, mark_1m = R3, trades_1m = R9 rollup, open_interest_1m = R5, premium_1m = R6, funding_1m = R4 settlements, positioning_1m = R12)."
+      "enum": ["bars_1m", "mark_1m", "trades_1m", "open_interest_1m", "premium_1m", "funding_1m", "positioning_1m", "open_interest_hist_1m", "hl_asset_ctx_1m"],
+      "description": "Lake stream name = `table.stream` of the lake schema (bars_1m = R1, mark_1m = R3, trades_1m = R9 rollup, open_interest_1m = R5, premium_1m = R6, funding_1m = R4 settlements, positioning_1m = R12, open_interest_hist_1m = R12 OI snapshots, hl_asset_ctx_1m = R13)."
     },
     "lake_schema": {
       "enum": [
         "crypto.v3.lake.bar_ohlcv.v1", "crypto.v3.lake.mark_ohlc.v1", "crypto.v3.lake.agg_trade_flow.v1",
         "crypto.v3.lake.open_interest.v1", "crypto.v3.lake.premium_index.v1",
-        "crypto.v3.lake.funding_rate.v1", "crypto.v3.lake.positioning.v1"
+        "crypto.v3.lake.funding_rate.v1", "crypto.v3.lake.positioning.v1",
+              "crypto.v3.lake.open_interest_hist.v1", "crypto.v3.lake.hl_asset_ctx.v1"
       ]
     },
     "lake_schema_sha256": {

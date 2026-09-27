@@ -31,6 +31,8 @@ TABLE_FILES = {
     "premium_1m": "premium_index.v1.json",
     "funding_1m": "funding_rate.v1.json",
     "positioning_1m": "positioning.v1.json",
+    "open_interest_hist_1m": "open_interest_hist.v1.json",
+    "hl_asset_ctx_1m": "hl_asset_ctx.v1.json",
 }
 STAGING_JOB_FILE = "staging_job.v1.json"
 MANIFEST_FILE = "manifest.v1.json"

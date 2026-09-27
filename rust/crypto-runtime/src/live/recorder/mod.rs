@@ -2,7 +2,8 @@
 //!
 //! What it does when started: one combined WebSocket connection over the five core symbols
 //! (bookTicker, depth@100ms, markPrice@1s, kline_1m, aggTrade), REST pollers for klines,
-//! markPriceKlines, premiumIndex, aggTrades and openInterest, the capability census with
+//! markPriceKlines, premiumIndex, aggTrades, openInterest, the `/futures/data` 5m snapshots and
+//! fundingRate, the read-only Hyperliquid info poller (PLAN I38-b), the capability census with
 //! hysteresis, and 1m rollups (R1 bars, R3 mark, R9 trade minutes, R5 open interest and R6
 //! premium samples). It decides nothing and persists no raw bookTicker or L2 frame. A WS kind
 //! silent on every symbol for the silence window is dropped from the next subscription (REST stays
@@ -20,6 +21,7 @@
 //! Start mode: `crypto-runtime record --run --for <d> --report <p>` ([`start`]: sink from the
 //! storage policy, watermark guard, stop on duration / `<report>.stop` / Ctrl-C, bytes/day report
 //! [`report`]). Starting the recorder needs 대표님 approval (OWN-L); `--dry-run` prints the plan.
+pub mod context;
 pub mod core;
 pub mod report;
 pub mod run;
@@ -173,7 +175,21 @@ fn write_rollup_lines(out: &mut String, recorder: &RecorderPolicy) {
     );
     let _ = writeln!(
         out,
-        "not persisted: bookTicker R8 and depth R10 raw (N7), R7 top-20 snapshots, raw aggTrades (R9 raw = event slices only), R4 settlement funding history (no allowlisted endpoint)"
+        "not persisted: bookTicker R8 and depth R10 raw (N7), R7 top-20 snapshots, raw aggTrades (R9 raw = event slices only)"
+    );
+    let _ = writeln!(
+        out,
+        "context R12 open_interest_hist_1m (REST openInterestHist 5m) + positioning_1m (globalLongShortAccountRatio + topLongShortPositionRatio 5m, joined per snapshot): {} rows/day each -> lake row f (schemas open_interest_hist.v1, positioning.v1)",
+        5 * 288
+    );
+    let _ = writeln!(
+        out,
+        "context R4 funding_1m (REST fundingRate, settled, labelled like the archive) -> lake row f (schema funding_rate.v1)"
+    );
+    let _ = writeln!(
+        out,
+        "context R13 hl_asset_ctx_1m (read-only POST {} metaAndAssetCtxs, weight 20/min of 1200): {rows} rows/day -> lake row f venue hyperliquid (schema hl_asset_ctx.v1)",
+        crate::live::hyperliquid::HL_INFO_URL
     );
 }
 

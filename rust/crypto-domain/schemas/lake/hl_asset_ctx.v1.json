@@ -1,0 +1,84 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:hl_asset_ctx:v1",
+  "schema": "crypto.v3.lake.hl_asset_ctx.v1",
+  "title": "hl_asset_ctx v1 - 1m Hyperliquid asset context samples of the H1 lake (registry R13)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R13 · §5-1 · §5-3 · §10-5; PLAN I38-b C90-16. One row = the last sample of the minute (by receipt) of the public read-only Hyperliquid `POST https://api.hyperliquid.xyz/info {\"type\":\"metaAndAssetCtxs\"}` for one core coin (Hyperliquid coin name = the core symbol code). Forward collection only: Hyperliquid publishes no archive of asset contexts, so a replay before the first captured minute reads the stream as MISSING. available_at = received_at (live capture, RECEIVED_AT). Only the columns the kernel reads are stored (§3-4 N1): open interest (coins) and the asset's max leverage, read by the liquidation map (map producer 7, cross-venue open interest; maintenance margin = half the initial margin at max leverage, Hyperliquid docs \"Liquidations\"). Writer = crypto-store only (live capture staging job → `crypto-runtime lake ingest`).",
+  "table": {
+    "stream": "hl_asset_ctx_1m",
+    "registry_stream": "R13",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "hyperliquid": "GAP"
+    },
+    "venues": [
+      "hyperliquid"
+    ],
+    "sort_key": [
+      "open_time",
+      "revision"
+    ],
+    "unique_key": [
+      "open_time",
+      "revision"
+    ],
+    "partition": "<venue>/<symbol>/hl_asset_ctx_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Minute of the sample (START label). Epoch µs UTC."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "received_at of the response that carried the sample (live capture, RECEIVED_AT)."
+    },
+    {
+      "name": "sample_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "received_at of the kept sample (the response has no server time field); open_time <= sample_time < open_time + interval_us."
+    },
+    {
+      "name": "open_interest_e8",
+      "arrow": "decimal128_38_8",
+      "nullable": false,
+      "description": "Open interest in coins × 1e8 (`assetCtxs[i].openInterest`)."
+    },
+    {
+      "name": "max_leverage",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "Max leverage of the coin (`universe[i].maxLeverage`)."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole UTC minute (open_time % interval_us == 0)",
+    "open_time <= sample_time < open_time + interval_us and sample_time <= available_at",
+    "open_interest_e8 >= 0 and 1 <= max_leverage <= 200",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "a minute without a row is a GAP (capture missed or not running); never a synthesized row",
+    "a row that breaks a rule refuses the whole staging job (no silent drop, no repair)"
+  ]
+}

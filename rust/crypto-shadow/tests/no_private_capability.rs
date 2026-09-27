@@ -101,6 +101,15 @@ const EXACT_TOKENS: &[&str] = &[
     "createHmac(",
     "subtle.sign(",
     "private/",
+    // Hyperliquid (PLAN I38-b: only the read-only `POST /info` is allowed): the order path and its
+    // EIP-712 signing helpers (official SDK names).
+    "hyperliquid.xyz/exchange",
+    "\"/exchange\"",
+    "sign_l1_action",
+    "signL1Action",
+    "sign_user_signed_action",
+    "eth_account",
+    "signTypedData",
 ];
 
 /// Case-insensitive tokens (written in lower case).
@@ -113,6 +122,11 @@ const CASE_INSENSITIVE_TOKENS: &[&str] = &[
     "apisecret",
     "ed25519",
     "testnet",
+    "privatekey",
+    "private_key",
+    "eip712",
+    "secp256k1",
+    "agentaddress",
 ];
 
 /// Exchange order libraries, matched as whole words in the lower-cased line with `_` read as `-`
@@ -123,16 +137,25 @@ const PACKAGE_TOKENS: &[&str] = &[
     "python-binance",
     "binance-connector",
     "binance-futures-connector",
+    "hyperliquid-python-sdk",
+    "eth-account",
 ];
 
 /// This file defines every token, so it is exempt from all of them.
 const SELF_PATH: &str = "rust/crypto-shadow/tests/no_private_capability.rs";
 /// Files that must name specific tokens to forbid them elsewhere: (repo-relative path, tokens).
-/// arch_deps.rs lists the signing crates (`ed25519-dalek`, `"signature"`) it bans from Cargo.lock.
-const TOKEN_EXEMPTIONS: &[(&str, &[&str])] = &[(
-    "rust/crypto-runtime/tests/arch_deps.rs",
-    &["ed25519", "\"signature\""],
-)];
+/// arch_deps.rs lists the signing crates (`ed25519-dalek`, `"signature"`) it bans from Cargo.lock;
+/// live_context.rs lists the Hyperliquid order path and signing field it bans from `src/live`.
+const TOKEN_EXEMPTIONS: &[(&str, &[&str])] = &[
+    (
+        "rust/crypto-runtime/tests/arch_deps.rs",
+        &["ed25519", "\"signature\""],
+    ),
+    (
+        "rust/crypto-runtime/tests/live_context.rs",
+        &["\"/exchange\"", "\"signature\""],
+    ),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Hit {
@@ -368,6 +391,13 @@ fn negative_private_paths_and_signing_code_are_found() {
             "/fapi/v1/allOrders",
         ),
         ("GET /fapi/v1/forceOrders", "/fapi/v1/forceOrders"),
+        (
+            "POST https://api.hyperliquid.xyz/exchange",
+            "hyperliquid.xyz/exchange",
+        ),
+        ("url = BASE + \"/exchange\"", "\"/exchange\""),
+        ("signed = sign_l1_action(wallet, action)", "sign_l1_action"),
+        ("from eth_account import Account", "eth_account"),
         ("GET /fapi/v1/account", "/fapi/v1/account"),
         ("GET /fapi/v2/account", "/fapi/v2/account"),
         ("GET /fapi/v1/leverageBracket", "/fapi/v1/leverageBracket"),
@@ -416,6 +446,13 @@ fn negative_case_insensitive_tokens_are_found() {
         ("let apiSecret = x;", "apisecret"),
         ("use ed25519_dalek::SigningKey;", "ed25519"),
         ("BASE = 'https://testnet.binancefuture.com'", "testnet"),
+        (
+            "let wallet = LocalWallet::from(PrivateKey::new());",
+            "privatekey",
+        ),
+        ("HL_PRIVATE_KEY = env()", "private_key"),
+        ("domain = build_eip712_domain()", "eip712"),
+        ("use k256::ecdsa::Secp256k1;", "secp256k1"),
     ];
     for (line, expected) in cases {
         let hits = find_capability_tokens(line);
@@ -477,6 +514,8 @@ fn negative_public_market_data_endpoints_are_not_flagged() {
         "GET /fapi/v1/markPriceKlines?symbol=BTCUSDT&interval=1m",
         "GET /fapi/v1/aggTrades?symbol=BTCUSDT",
         "GET /fapi/v1/exchangeInfo",
+        "POST https://api.hyperliquid.xyz/info {\"type\":\"metaAndAssetCtxs\"}",
+        "GET /futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=5m",
         "wss://fstream.binance.com/stream?streams=btcusdt@bookTicker",
         "let order_book = OrderBook::default();",
         "let signature_hash = canonical_hash(&card);",

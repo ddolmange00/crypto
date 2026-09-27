@@ -66,6 +66,7 @@ const ARM_FILES: &[(&str, &str)] = &[
     arm_file!("arm_20_funding_off.toml"),
     arm_file!("arm_21_providers_off.toml"),
     arm_file!("arm_22_micro_off.toml"),
+    arm_file!("arm_23_liquidation_off.toml"),
 ];
 
 /// Variants whose keys the fixture tape does not read (decision hash = baseline), and where they act.
@@ -133,6 +134,11 @@ const NOT_IN_TAPE: &[(AblationArm, &str, &str)] = &[
         "OFF",
         "crypto-runtime replay context: micro card evidence (ablation check)",
     ),
+    (
+        AblationArm::ContextLiquidation,
+        "OFF",
+        "crypto-runtime replay context: liquidation map LIQ_PRESSURE card evidence (ablation check)",
+    ),
 ];
 
 fn loaded() -> Vec<(&'static str, Result<ArmConfig, AblationError>)> {
@@ -148,7 +154,7 @@ fn key_of(config: &ArmConfig) -> Fallible<(AblationArm, &'static str)> {
 }
 
 #[test]
-fn every_file_is_a_registered_variant_and_the_registry_covers_arms_1_to_18_and_20_to_22()
+fn every_file_is_a_registered_variant_and_the_registry_covers_arms_1_to_18_and_20_to_23()
 -> TestResult {
     let mut seen = BTreeSet::new();
     for (name, result) in loaded() {
@@ -163,7 +169,7 @@ fn every_file_is_a_registered_variant_and_the_registry_covers_arms_1_to_18_and_2
     let registered: BTreeSet<_> = REGISTRY.iter().map(|v| (v.arm, v.name)).collect();
     assert_eq!(seen, registered);
     let arms: BTreeSet<u8> = registered.iter().map(|(arm, _)| arm.number()).collect();
-    assert_eq!(arms, (1..=18).chain(20..=22).collect());
+    assert_eq!(arms, (1..=18).chain(20..=23).collect());
     Ok(())
 }
 

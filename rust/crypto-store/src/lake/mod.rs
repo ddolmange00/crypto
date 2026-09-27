@@ -3,12 +3,13 @@
 //!
 //! Contracts (the only definitions this module implements; their file sha256 is a contract value):
 //! `rust/crypto-domain/schemas/lake/{bar_ohlcv,mark_ohlc,agg_trade_flow,open_interest,premium_index,
-//! funding_rate,positioning}.v1.json`
+//! funding_rate,positioning,open_interest_hist,hl_asset_ctx}.v1.json`
 //! (row schemas, embedded),
 //! `staging_job.v1.json` (Python → Rust handoff), `manifest.v1.json` (venue manifest and hashes).
 //!
 //! - Streams: only [`LakeStream`] values (bars_1m = R1, mark_1m = R3, trades_1m = R9 rollup,
-//!   open_interest_1m = R5, premium_1m = R6, funding_1m = R4 settlements, positioning_1m = R12)
+//!   open_interest_1m = R5, premium_1m = R6, funding_1m = R4 settlements, positioning_1m = R12,
+//!   open_interest_hist_1m = R12 OI snapshots, hl_asset_ctx_1m = R13 on venue `hyperliquid`)
 //!   have a lake handle; the set is closed at compile
 //!   time against `crypto_domain::stream_registry` ([`schema`]).
 //! - Live capture staging ([`write_live_staging_job`]): typed rollup rows → a RECEIVED_AT staging
@@ -33,6 +34,7 @@ pub mod compact;
 pub mod context_rows;
 pub mod error;
 pub(crate) mod generation;
+pub mod hl_rows;
 pub mod ingest;
 pub mod live_staging;
 pub mod manifest;
@@ -53,8 +55,9 @@ pub mod verify;
 
 pub use arrow_types::{validate_allowed_arrow_type, validate_lake_arrow_schema};
 pub use compact::{COMPACT_WRITER, CompactOutcome, CompactRequest, execute_lake_compaction};
-pub use context_rows::{FundingRow, PositioningRow};
+pub use context_rows::{FundingRow, OpenInterestHistRow, PositioningRow};
 pub use error::{LakeError, RowRule};
+pub use hl_rows::HlAssetCtxRow;
 pub use ingest::{INGEST_WRITER, IngestOutcome, IngestRequest, ZoneCap, execute_lake_ingest};
 pub use live_staging::{
     LIVE_STAGED_FILE, LiveStagingOutcome, LiveStagingRequest, write_live_staging_job,
@@ -73,10 +76,11 @@ pub use reader::{LakeRead, LakeReadGuard, LakeReader, select_visible_revisions};
 pub use rows::{BarRow, DecodeFailure, LakeRow, MarkRow, mark_source_name};
 pub use sample_rows::{OpenInterestRow, PremiumRow, TradeRow};
 pub use schema::{
-    BAR_COLUMNS, ColumnSpec, EmptyIntervalSemantics, FUNDING_COLUMNS, LAKE_KEY_COLUMNS,
-    LAKE_STORE_ROW, LakeSchema, LakeStream, MARK_COLUMNS, OPEN_INTEREST_COLUMNS,
-    POSITIONING_COLUMNS, PREMIUM_COLUMNS, TRADE_COLUMNS, is_lake_registry_stream, load_lake_schema,
-    parse_lake_schema, parse_venue, validate_lake_schemas, venue_name,
+    BAR_COLUMNS, ColumnSpec, EmptyIntervalSemantics, FUNDING_COLUMNS, HL_ASSET_CTX_COLUMNS,
+    LAKE_KEY_COLUMNS, LAKE_STORE_ROW, LakeSchema, LakeStream, MARK_COLUMNS, OPEN_INTEREST_COLUMNS,
+    OPEN_INTEREST_HIST_COLUMNS, POSITIONING_COLUMNS, PREMIUM_COLUMNS, TRADE_COLUMNS,
+    is_lake_registry_stream, load_lake_schema, parse_lake_schema, parse_venue,
+    validate_lake_schemas, venue_name,
 };
 pub use seal::{DayLeaf, SEAL_TAG, SERIES_ROOT_TAG, compute_content_root, compute_seal_hash};
 pub use staged_rows::{StagedFileReader, StagedRowCheck};

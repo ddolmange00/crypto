@@ -72,9 +72,10 @@ use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
 mod evidence;
 
 use evidence::{
-    AblationCommand, BarsCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
-    execute_ablation_check_args, execute_bars_dump_args, execute_lsm_dump_args,
-    execute_map_dump_args, execute_perf_replay_args, execute_perf_step_args, execute_replay_args,
+    AblationCommand, BarsCommand, LiqMapCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
+    execute_ablation_check_args, execute_bars_dump_args, execute_liqmap_dump_args,
+    execute_lsm_dump_args, execute_map_dump_args, execute_perf_replay_args, execute_perf_step_args,
+    execute_replay_args,
 };
 
 #[derive(Debug, Parser)]
@@ -103,6 +104,9 @@ enum Command {
     /// Card views per sTF close over the lake (PLAN I23 C30-05~09 evidence).
     #[command(subcommand)]
     Map(MapCommand),
+    /// Own liquidation map (map producer 7) per instant over the lake (PLAN I38-b C90-17).
+    #[command(subcommand)]
+    Liqmap(LiqMapCommand),
     /// Level state machine events per sTF close over the lake (PLAN I24 C40-10 evidence).
     #[command(subcommand)]
     Lsm(LsmCommand),
@@ -375,6 +379,7 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Lake(command) => execute_lake(command),
         Command::Bars(BarsCommand::Dump(args)) => execute_bars_dump_args(args),
         Command::Map(MapCommand::Dump(args)) => execute_map_dump_args(args),
+        Command::Liqmap(LiqMapCommand::Dump(args)) => execute_liqmap_dump_args(args),
         Command::Lsm(LsmCommand::Dump(args)) => execute_lsm_dump_args(args),
         Command::Perf(PerfCommand::Step(args)) => execute_perf_step_args(args),
         Command::Perf(PerfCommand::Replay(args)) => execute_perf_replay_args(args),

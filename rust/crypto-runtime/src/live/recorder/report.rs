@@ -53,6 +53,7 @@ fn build_source_text(source: CensusSource) -> String {
     match source {
         CensusSource::Ws(kind) => format!("ws:{}", kind.stream_suffix()),
         CensusSource::Rest(endpoint) => format!("rest:{}", endpoint.path()),
+        CensusSource::Hyperliquid(kind) => format!("hyperliquid:{}", kind.body()),
     }
 }
 
@@ -108,6 +109,9 @@ fn build_recorder_json(counters: &RecorderCounters) -> Value {
         "trade_gaps": counters.trade_gaps,
         "depth_gaps": counters.depth_gaps,
         "durable_transitions": counters.durable_transitions,
+        "context_rows": counters.context_rows,
+        "hl_failures": counters.hl_failures,
+        "positioning_unpaired": counters.positioning_unpaired,
     })
 }
 

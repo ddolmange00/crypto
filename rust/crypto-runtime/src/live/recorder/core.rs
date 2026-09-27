@@ -12,6 +12,10 @@
 //!   and depth are never persisted (§3-4 N7) — depth only checks `pu` continuity (a break = GAPPED);
 //!   REST openInterest → R5 minute samples; every mark sample (S1 · S2) also → R6 premium minute
 //!   samples ([`super::samples`]).
+//! - `/futures/data` 5m snapshots, settled fundingRate and Hyperliquid asset contexts → the context
+//!   rows `open_interest_hist_1m` · `positioning_1m` · `funding_1m` · `hl_asset_ctx_1m`
+//!   ([`super::context`], PLAN I38-b) through [`RollupSink::record_context`]. They are not written
+//!   ahead to the Tape: the kernel reads context from the lake (`replay::context`).
 //!
 //! Write-ahead (§5-5): a frame the kernel would consume ([`super::tape::build_tape_record`]) goes to
 //! [`RollupSink::write_ahead`] after sequencing and before its rollups. A write-ahead error is
@@ -40,8 +44,10 @@ use crate::live::rollup::{
 use crate::live::sources::plan_ws_subscription;
 
 use super::RecorderPolicy;
+use super::context::{ContextRollups, ContextRow};
 use super::samples::{LastSampleBuilder, build_open_interest_row, build_premium_row};
 use super::tape::build_tape_record;
+use crate::live::hyperliquid::HlInfoType;
 
 /// Where the recorder's durable output goes: the Tape write-ahead and the rollup rows. The store
 /// sink is [`super::sink::StoreRollupSink`]; tests use an in-memory sink.
@@ -58,6 +64,8 @@ pub trait RollupSink {
         row: OpenInterestRow,
     ) -> Result<(), LiveError>;
     fn record_premium(&mut self, symbol: Symbol, row: PremiumRow) -> Result<(), LiveError>;
+    /// One context row (`super::context`, PLAN I38-b).
+    fn record_context(&mut self, row: ContextRow) -> Result<(), LiveError>;
     /// Time-driven work of the sink at `now` (e.g. staging the rows of a completed window).
     fn release_due(&mut self, now: Ts) -> Result<(), LiveError>;
 }
@@ -81,6 +89,11 @@ pub struct RecorderCounters {
     pub trade_gaps: u64,
     pub depth_gaps: u64,
     pub durable_transitions: u64,
+    /// Context rows per lake stream (PLAN I38-b).
+    pub context_rows: BTreeMap<&'static str, u64>,
+    pub hl_failures: u64,
+    /// Ratio halves dropped without a partner (`super::context`).
+    pub positioning_unpaired: u64,
 }
 
 /// One evaluation tick's result.
@@ -105,6 +118,7 @@ pub struct RecorderCore {
     premium: BTreeMap<Symbol, LastSampleBuilder<(MarkSample, MarkSource)>>,
     depth_last: BTreeMap<Symbol, u64>,
     dropped_ws: BTreeSet<WsStreamKind>,
+    context: ContextRollups,
     counters: RecorderCounters,
 }
 
@@ -115,6 +129,10 @@ impl RecorderCore {
         for symbol in CORE_SYMBOLS {
             for endpoint in RestEndpoint::ALL {
                 let source = CensusSource::Rest(endpoint);
+                census.record_watch_started(CensusKey { symbol, source }, started_at);
+            }
+            for kind in HlInfoType::ALL {
+                let source = CensusSource::Hyperliquid(kind);
                 census.record_watch_started(CensusKey { symbol, source }, started_at);
             }
         }
@@ -130,6 +148,7 @@ impl RecorderCore {
             premium: BTreeMap::new(),
             depth_last: BTreeMap::new(),
             dropped_ws: BTreeSet::new(),
+            context: ContextRollups::default(),
             counters: RecorderCounters::default(),
         }
     }
@@ -196,6 +215,18 @@ impl RecorderCore {
             IngestInput::RestFailed { endpoint, .. } => {
                 *self.counters.rest_failures.entry(endpoint).or_default() += 1;
             }
+            IngestInput::HlPolled { kind, frames, at } => {
+                let source = CensusSource::Hyperliquid(kind);
+                for frame in frames {
+                    let key = CensusKey {
+                        symbol: frame.symbol,
+                        source,
+                    };
+                    transitions.extend(self.census.record_frame(key, at));
+                    transitions.extend(self.apply_frame(frame, sink)?);
+                }
+            }
+            IngestInput::HlFailed { .. } => self.counters.hl_failures += 1,
         }
         self.note(&transitions);
         Ok(transitions)
@@ -263,6 +294,18 @@ impl RecorderCore {
             (MarketPayload::AggTrade(trade), CensusSource::Rest(_)) => {
                 return self.apply_agg_trade(key, trade, received_at, sink);
             }
+            (
+                MarketPayload::OpenInterestHist { .. }
+                | MarketPayload::LongShortRatio { .. }
+                | MarketPayload::FundingSettlement { .. }
+                | MarketPayload::HlAssetCtx(_),
+                source,
+            ) => {
+                let rows = self
+                    .context
+                    .apply(symbol, source, &frame.payload, received_at)?;
+                self.record_context_rows(rows, sink)?;
+            }
             (MarketPayload::DepthDiff(diff), _) => {
                 let previous = self.depth_last.insert(symbol, diff.final_update_id);
                 if previous.is_some_and(|last| last != diff.prev_final_update_id) {
@@ -287,7 +330,8 @@ impl RecorderCore {
     ) -> Result<(), LiveError> {
         let tag = match source {
             CensusSource::Ws(_) => MarkSource::MarkWs,
-            CensusSource::Rest(_) => MarkSource::MarkSampled,
+            // Hyperliquid carries no mark sample (R13 asset contexts only).
+            CensusSource::Rest(_) | CensusSource::Hyperliquid(_) => MarkSource::MarkSampled,
         };
         let builder = self
             .samples
@@ -312,7 +356,8 @@ impl RecorderCore {
     ) -> Result<(), LiveError> {
         let tag = match source {
             CensusSource::Ws(_) => MarkSource::MarkWs,
-            CensusSource::Rest(_) => MarkSource::MarkSampled,
+            // Hyperliquid carries no mark sample (R13 asset contexts only).
+            CensusSource::Rest(_) | CensusSource::Hyperliquid(_) => MarkSource::MarkSampled,
         };
         let builder = self.premium.entry(symbol).or_default();
         if let Some(closed) =
@@ -351,6 +396,19 @@ impl RecorderCore {
             }
             Err(error) => Err(error),
         }
+    }
+
+    fn record_context_rows(
+        &mut self,
+        rows: Vec<ContextRow>,
+        sink: &mut dyn RollupSink,
+    ) -> Result<(), LiveError> {
+        for row in rows {
+            *self.counters.context_rows.entry(row.label()).or_default() += 1;
+            sink.record_context(row)?;
+        }
+        self.counters.positioning_unpaired = self.context.positioning_unpaired;
+        Ok(())
     }
 
     fn selector(&mut self, symbol: Symbol) -> &mut MarkRowSelector {
@@ -402,6 +460,8 @@ impl RecorderCore {
                 sink.record_premium(*symbol, build_premium_row(&closed)?)?;
             }
         }
+        let context_rows = self.context.close_due(now, grace)?;
+        self.record_context_rows(context_rows, sink)?;
         sink.release_due(now)?;
         let subscription =
             plan_ws_subscription(&self.census, &CORE_SYMBOLS, now, &mut self.dropped_ws)?;

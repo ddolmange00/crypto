@@ -149,7 +149,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | `StepBatch` / `BarrierClosed` | decision_at · boundary · events[] · barrier{boundary, present_mask, closed_at} | data::barrier·runtime → kernel(Tape 기록) |
 | `DurableTransition` | §6-1 목록 · kind_rank | 전 커널 → 원장·체인 |
 | `RetentionPolicy` / 보존 클래스 | stream_id · class(§3-5) · active_ttl · rollup · cap_bytes(구역) · budget_bytes_per_day · consumers[] · archive_rule | domain(const) → store(강제) |
-| `StreamRegistry` | R1~R12(§3-3) const 표. 레지스트리 밖 스트림은 표현 불가 | domain → store·runtime::live |
+| `StreamRegistry` | R1~R13(§3-3) const 표. 레지스트리 밖 스트림은 표현 불가 | domain → store·runtime::live |
 | `ModelArtifact` | artifact_id · kind · schema_version · trained_window[] · excluded_windows[] · trained_through · available_at · embargo_us · input_manifest_hash · code_hash · sha256. 확률 = Rate e8 | Python → Rust 로더(§10-6) |
 | `ClassificationEnvelopeV1` | TEXT 분류 enum · 인용 hash · instrument_ids | crypto_semantic → runtime 재검증 → Tape |
 | `SemanticFingerprint` / `RunKey` / `DecisionChain` / `ReleaseBundle` | §5-7 | runtime |
@@ -243,7 +243,8 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | R9 | aggTrades 라이브 REST: 1m 롤업(taker buy/sell·count·CVD) 상시 + 원시는 **주문 활성 구간 ±30분만** | evidence_score(기록) · 큐 arm | 롤업 영구 · 원시 EVENT_SLICE |
 | R10 | L2 depth WS(이 호스트 배달됨) | 메모리 호가 → R7 · OFI 1m 롤업 | **원시 0**, OFI 롤업 영구 |
 | R11 | capability · AuthorityChanged · TEXT 분류 봉투 · 거시 달력 | 전 커널 | 원장·Tape |
-| R12 | 포지셔닝 5m 스냅샷(전체 계정 롱숏비 · 상위 트레이더 포지션 롱숏비; 과거 Binance Vision `metrics` 아카이브, 라이브 `/futures/data` 공개 REST) | 증거 RF3 · RF6(기록, PLAN I38-a) | 레이크 영구(`positioning_1m`) |
+| R12 | 포지셔닝 5m 스냅샷(전체 계정 롱숏비 · 상위 트레이더 포지션 롱숏비 · OI 합계; 과거 Binance Vision `metrics` 아카이브, 라이브 `/futures/data` 공개 REST) | 증거 RF3 · RF6(기록, PLAN I38-a) · 청산맵 생산자 7(OI 합계, PLAN I38-b) | 레이크 영구(`positioning_1m` · `open_interest_hist_1m`) |
+| R13 | Hyperliquid 공개 자산 컨텍스트 1m 샘플(`metaAndAssetCtxs`: OI · 펀딩 · mark · oracle · 최대 레버리지; `POST /info` 읽기 전용 형식만, `/exchange`·서명·지갑 0; 전진 수집 전용 — 수집 시작 전 재생은 MISSING) | 청산맵 생산자 7(교차 venue OI, PLAN I38-b) | 레이크 영구(`hyperliquid/hl_asset_ctx_1m`) |
 
 - mark 원천 사슬(S-12): S1 WS `markPrice@1s`(이 호스트 no_delivery) → S2 REST `premiumIndex` 5초 폴링(`# unverified initial`) → S3 REST `/fapi/v1/markPriceKlines` 1m(**`PublicEndpoint` enum 신규 등록 필요**, 이 호스트 응답 미확인) → S4 REST `klines` last 1m. 판정 규칙 = STRATEGY EXEC-01. 원장에는 원천 전이(`ProtectionSourceChanged`, 히스테리시스 60초)만 쓰고 분마다 쓰지 않는다.
 - 옵션·forceOrder는 R06/R09 승인 시 `data/research_v3/lake_optional/`에 연구 전용·별도 예산으로만 둔다(현재 0).
@@ -252,7 +253,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 
 | # | 금지 | 근거(86GB 실측, §3-9) | 대신 |
 |---|---|---|---|
-| N1 | 레지스트리(R1~R12) 밖 스트림 저장 · 소비자 0 저장 | source_availability 12.46GB·liquidation_estimates 3.44GB·capture_completeness 2.8GB 모두 매매 소비자 0 | 저장 0 |
+| N1 | 레지스트리(R1~R13) 밖 스트림 저장 · 소비자 0 저장 | source_availability 12.46GB·liquidation_estimates 3.44GB·capture_completeness 2.8GB 모두 매매 소비자 0 | 저장 0 |
 | N2 | REST/WS 원시 응답 전문을 증거로 영구 저장 | source_availability: 모든 REST 응답을 틱마다, 메타 3중 | 롤업·결정 전이만 |
 | N3 | 화면(HTTP·readmodel) 응답 아카이브 | ollama_desk_brief 8.32GB, 하루 7.44GB | readmodel 최근 2세대 |
 | N4 | 전체 상태 스냅샷을 틱·스캔마다 기록 | hypothesis_sets 2.6~3.7MB/스캔 | 원장 = 전이만, 체크포인트 = 1H·수명 전이·종료 |

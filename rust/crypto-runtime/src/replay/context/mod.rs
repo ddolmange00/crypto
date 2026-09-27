@@ -22,7 +22,11 @@
 //! (FUNDING STALE past `interval + funding_grace`, positioning dropped past `positioning_max_age`)
 //! and a missing trade minute as the micro feature's own GAPPED / STALE (never a laundered 0, I13).
 //!
-//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ = one switch OFF each): default ON, the
+//! **Liquidation map** ([`liquidation`], PLAN I38-b C90-17): map producer 7 read at every book step
+//! into the per-symbol evidence feed (`LIQ_PRESSURE` item of a card's anchor zone); its inputs load
+//! only when its switch is on.
+//!
+//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ = one switch OFF each): default ON, the
 //! canon rows these inputs feed — SC-CORE `fund_rate` reads funding when FUNDING is READY, the card
 //! carries `supporting/conflicting_evidence[]` from the D-19 providers and C60-01 micro features —
 //! and the M1 target mask (STRATEGY EVID-00 S-07) masks only BOOK, aggTrades receipt time and TEXT.
@@ -36,12 +40,17 @@ use serde::Serialize;
 
 use crate::dump::{DumpError, LakeMonths};
 
+pub mod liquidation;
 pub mod stats;
 pub mod step;
 
+pub use liquidation::{LiqSeries, load_liq_series};
 pub use step::{ContextReading, read_context, read_funding_cost, read_trade_state};
 
-/// Context switches (module docs "Switches"): each is one ablation arm's key.
+/// Context switches (module docs "Switches"): each is one ablation arm's key. `liquidation`
+/// default ON (PLAN I38-b): map producer 7 is a strength modifier (STRATEGY OBS-03 #7) recorded as a
+/// card evidence item only — it creates no level and changes no card creation, gate or size
+/// (evidence is never a size, score or probability, I14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ContextSwitches {
     /// `context.funding` (arm ⑳ OFF): settled funding → FUNDING READY and `funding_per_interval`.
@@ -50,6 +59,8 @@ pub struct ContextSwitches {
     pub providers: bool,
     /// `context.micro` (arm ㉒ OFF): trade-flow micro items (CVD · OFI · taker share) on the cards.
     pub micro: bool,
+    /// `context.liquidation` (arm ㉓ OFF): the liquidation map's `LIQ_PRESSURE` item on the cards.
+    pub liquidation: bool,
 }
 
 impl ContextSwitches {
@@ -58,11 +69,17 @@ impl ContextSwitches {
         funding: true,
         providers: true,
         micro: true,
+        liquidation: true,
     };
 
     /// `true` when some switch reads the lake's context streams.
     pub fn is_any_on(&self) -> bool {
-        self.funding || self.providers || self.micro
+        self.funding || self.providers || self.micro || self.liquidation
+    }
+
+    /// `true` when the step hands the book an evidence feed.
+    pub fn is_feed_on(&self) -> bool {
+        self.providers || self.micro || self.liquidation
     }
 }
 
@@ -132,6 +149,8 @@ pub struct ContextSeries {
     pub funding_coverage: Vec<(Ts, Ts)>,
     pub positioning: Vec<PositioningPoint>,
     pub positioning_coverage: Vec<(Ts, Ts)>,
+    /// Map producer 7 inputs (`liquidation`); `None` = switch off or not loaded.
+    pub liquidation: Option<LiqSeries>,
 }
 
 /// No context rows: synthetic kernels, runs without context streams.
@@ -142,6 +161,7 @@ pub static EMPTY_CONTEXT: ContextSeries = ContextSeries {
     funding_coverage: Vec::new(),
     positioning: Vec::new(),
     positioning_coverage: Vec::new(),
+    liquidation: None,
 };
 
 /// The first 1m barrier that admits a row available at `available_at` (module docs "PIT").

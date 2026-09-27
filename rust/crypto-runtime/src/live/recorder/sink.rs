@@ -1,5 +1,6 @@
 //! Store sink of the recorder (ARCHITECTURE.md §3-2 rows f · g · h · §3-7): Tape write-ahead
-//! through `crypto_store::tape::TapeWriter`, rollup rows staged per (symbol, stream, UTC window)
+//! through `crypto_store::tape::TapeWriter`, rollup and context rows (PLAN I38-b: the Hyperliquid
+//! rows under venue `hyperliquid`, the others under `binance_um`) staged per (symbol, stream, UTC window)
 //! through `crypto_store::lake::write_live_staging_job` (row g; `crypto-runtime lake ingest` then
 //! moves a job into the lake, row f). No Arrow and no file layout here.
 //!
@@ -22,14 +23,16 @@ use std::path::PathBuf;
 use crypto_domain::num::{Dur, Ts};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_store::lake::{
-    BarRow, LakeError, LakeRow, LiveStagingOutcome, LiveStagingRequest, MarkRow, OpenInterestRow,
-    PremiumRow, StagingWindow, TradeRow, ZoneCap, write_live_staging_job,
+    BarRow, FundingRow, HlAssetCtxRow, LakeError, LakeRow, LiveStagingOutcome, LiveStagingRequest,
+    MarkRow, OpenInterestHistRow, OpenInterestRow, PositioningRow, PremiumRow, StagingWindow,
+    TradeRow, ZoneCap, write_live_staging_job,
 };
 use crypto_store::ledger::Watermark;
 use crypto_store::retention::{FreeSpaceProbe, Preflight};
 use crypto_store::tape::{TapeOptions, TapeRecord, TapeWriter};
 
 use super::RecorderPolicy;
+use super::context::ContextRow;
 use super::core::RollupSink;
 use super::samples::build_trade_row;
 use crate::live::error::LiveError;
@@ -78,6 +81,10 @@ pub struct StoreRollupSink {
     trades: Windows<TradeRow>,
     open_interest: Windows<OpenInterestRow>,
     premium: Windows<PremiumRow>,
+    oi_hist: Windows<OpenInterestHistRow>,
+    positioning: Windows<PositioningRow>,
+    funding: Windows<FundingRow>,
+    hl_asset_ctx: Windows<HlAssetCtxRow>,
     counters: SinkCounters,
 }
 
@@ -117,6 +124,10 @@ impl StoreRollupSink {
             trades: BTreeMap::new(),
             open_interest: BTreeMap::new(),
             premium: BTreeMap::new(),
+            oi_hist: BTreeMap::new(),
+            positioning: BTreeMap::new(),
+            funding: BTreeMap::new(),
+            hl_asset_ctx: BTreeMap::new(),
             counters: SinkCounters::default(),
         })
     }
@@ -148,16 +159,34 @@ impl StoreRollupSink {
         let trades = take_before(&mut self.trades, |_, start| start < limit);
         let oi = take_before(&mut self.open_interest, |_, start| start < limit);
         let premium = take_before(&mut self.premium, |_, start| start < limit);
+        let oi_hist = take_before(&mut self.oi_hist, |_, start| start < limit);
+        let positioning = take_before(&mut self.positioning, |_, start| start < limit);
+        let funding = take_before(&mut self.funding, |_, start| start < limit);
+        let hl = take_before(&mut self.hl_asset_ctx, |_, start| start < limit);
         self.stage_all(bars, now);
         self.stage_all(marks, now);
         self.stage_all(trades, now);
         self.stage_all(oi, now);
         self.stage_all(premium, now);
+        self.stage_all(oi_hist, now);
+        self.stage_all(positioning, now);
+        self.stage_all(funding, now);
+        self.stage_all(hl, now);
     }
 
     fn stage_all<R: LakeRow>(&mut self, windows: Windows<R>, now: Ts) {
         for ((symbol, start), rows) in windows {
             self.stage_window(symbol, start, &rows, now);
+        }
+    }
+
+    /// Venue a row family is staged under: Hyperliquid asset contexts on `hyperliquid` (R13), every
+    /// other stream on `binance_um`.
+    fn venue_of<R: LakeRow>() -> Venue {
+        if R::STREAM == crypto_store::lake::LakeStream::HlAssetCtx1m {
+            Venue::Hyperliquid
+        } else {
+            Venue::BinanceUm
         }
     }
 
@@ -172,7 +201,7 @@ impl StoreRollupSink {
         let now = Ts(now.0.max(newest));
         let request = LiveStagingRequest {
             lake_root: &self.config.lake_root,
-            venue: Venue::BinanceUm,
+            venue: Self::venue_of::<R>(),
             symbol,
             window: StagingWindow {
                 t0_us: start,
@@ -270,6 +299,22 @@ impl RollupSink for StoreRollupSink {
 
     fn record_premium(&mut self, symbol: Symbol, row: PremiumRow) -> Result<(), LiveError> {
         self.buffer(|sink| &mut sink.premium, symbol, row);
+        Ok(())
+    }
+
+    fn record_context(&mut self, row: ContextRow) -> Result<(), LiveError> {
+        match row {
+            ContextRow::OpenInterestHist(symbol, row) => {
+                self.buffer(|sink| &mut sink.oi_hist, symbol, row);
+            }
+            ContextRow::Positioning(symbol, row) => {
+                self.buffer(|sink| &mut sink.positioning, symbol, row);
+            }
+            ContextRow::Funding(symbol, row) => self.buffer(|sink| &mut sink.funding, symbol, row),
+            ContextRow::HlAssetCtx(symbol, row) => {
+                self.buffer(|sink| &mut sink.hl_asset_ctx, symbol, row);
+            }
+        }
         Ok(())
     }
 

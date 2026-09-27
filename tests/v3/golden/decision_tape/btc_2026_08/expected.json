@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "e497680853d7e4533e4412d005481e552b58e2241d2666bafe7ba1a7eaf1eb8b",
-  "fingerprint_digest": "3ebcf780e0ae2af4a2c87cc538ab966f72ed9ea7308278f95a3f154cb8028c3c",
+  "run_key": "af9ab7d9a1cda03c246aad5f6d703a6c596f2161e24198099b959071aa1e075d",
+  "fingerprint_digest": "543a69d7001df7d244c0829dec9672b515366789ac6e39c7bd5ea31458238032",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "ff64b8fcadd8ed95f3283f0fb7d6ae37092fb8e404717845d77ca078aa9d577b",
+  "decision_hash": "3f478dca291ad9db380f01ddd0f4ddcf8e687dbc3be4e998f74c9cac38828f73",
   "transition_count": 3397,
   "checkpoint_hashes": [
     [
       1025,
-      "eb3cffcfb2d92abea088d1b3ac5f0fa96ff62ee3a46e6f84992b5682807e0b53"
+      "2c828cb2ed2e627f5b9418c123c556be5a9197e840ae54992d339dc98b017825"
     ],
     [
       2050,
-      "57bf2f66dbaf06ae700bc2750634d228ce49be3bc0019df5cb153c6d40c91299"
+      "349a6a922a66099e1ce3dd5be53d6f7f3e8f0dddbc4d8c6e1111a7b658a46c4b"
     ],
     [
       3072,
-      "58674776c8e61f6dc3935296da5d89a82cc27ac79661348b013a64f08523e73e"
+      "535e522e4eb7fe1297138933cb07eda5cc889e6ae1aa1e82ab828d0b665a82dd"
     ]
   ],
   "refreeze": [
@@ -36,6 +36,11 @@
       "2026-09-27",
       "crypto-runtime.kernel.v3",
       "engine v3 (PLAN I38-a context layer ①): settled funding (lake funding_1m, R4) prices the card and trigger cost gates where the lake covers (FUNDING READY, fund_rate from the last settlement; btc_2026_08: COST_FAIL 240->224, ROOM_FAIL 399->415, cards 13 = 13, transitions 3397 = 3397), RF3/RF4/RF6 evidence (positioning_1m R12, trades_1m R9) and trade-flow micro items (CVD/taker share; OFI UNKNOWN, no historical book) on the cards, revision payloads carry supporting/conflicting_evidence, ATR_5m in cost inputs, fill arms from the SCOUT route (queue arm never: BOOK MISSING), catch-up book steps tagged LATE; fingerprint config_hashes.context + declared capability tier. fx0918b: funding not yet archived for 2026-09 (FUNDING MISSING, fallback as before), evidence only; transitions 72 = 72."
+    ],
+    [
+      "2026-09-27",
+      "crypto-runtime.kernel.v4",
+      "engine v4 (PLAN I38-b context layer ②): own liquidation map = map producer 7 (bars_1m R1 VWAP/taker split + open_interest_hist_1m R12 5m OI steps + positioning_1m top-trader tilt; Hyperliquid hl_asset_ctx_1m R13 MISSING before live collection) read PIT at every book step; LIQ_PRESSURE item (D_ESTIMATED) on cards whose anchor zone band holds a top-quintile liquidation cluster (SC-SX/SC-RB supporting, SC-SB/SC-RF conflicting); fingerprint config_hashes.context gains liquidation=true. Evidence only: every durable transition kind keeps its count (tests/context_layer.rs liquidation_map_changes_card_evidence_only)."
     ]
   ]
 }

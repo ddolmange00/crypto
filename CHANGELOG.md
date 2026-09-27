@@ -6,6 +6,7 @@
 
 ## 2026-09 — v3 구현 (plan/scenario_first_v3.md)
 
+- 2026-09-27 — **I38-b 컨텍스트 층 ② `완료`** — 라이브 포지셔닝·정산 펀딩·Hyperliquid 조회 수집, OI 이력 전 기간, 유료 히트맵 대신 자체 청산맵(Rust) → 카드 증거 `LIQ_PRESSURE`, 절제 ㉓. 증거 = `pipeline/results/session_20260927_v3_i38b.md`
 - 2026-09-27 — **I38-a 컨텍스트 층 ① `완료`(대표님 "권장대로 가자")** — 무료 아카이브(펀딩·metrics 5m 전 기간, aggTrades 2026-08~) 적재 뒤 원본 삭제, 실제 펀딩·RF3/4/6 증거·CVD·테이커 비중·ATR 5m 커널 연결(엔진 v3), 절제 ⑳㉑㉒, golden 재동결. 증거 = `pipeline/results/session_20260927_v3_i38a.md`
 - 2026-09-27 — **80% 눈금 `완료`(대표님 "끝나면 끄고 마무리")** — 섀도우 3-arm·보호 판정(I31) · 원장·Tape·Kernel::step·DecisionHash·Golden Tape v2·복구·퍼널(I32) · crypto-py·u64 id 16-hex(I32-p) · 공개 ingest·census·기록기 기동 모드와 실측 39분(I34-a, 24h는 대표님 단축), 독립 검수 S0 8건 수정(`77e9d377`). 증거 = `pipeline/results/session_20260926_v3_80pct.md`
 - 2026-09-26 — **70% 눈금 `완료`(대표님 "쭉 진행하자")** — 관리 문법·보호 2선·PYRAMID·체크포인트·승격·회계·절제 arm·핀 기하 논지(I30), 독립 검수 S0 0. 증거 = `pipeline/results/session_20260926_v3_70pct.md`

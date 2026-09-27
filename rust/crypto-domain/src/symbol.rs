@@ -111,13 +111,17 @@ impl<'de> Deserialize<'de> for Symbol {
 }
 
 /// Market venue. Binance USDⓈ-M is the live and H1 source; Kraken enters only as archive data
-/// (ARCHITECTURE.md §1-1 last paragraph). Serialized as the lake directory name (`binance_um`).
+/// (ARCHITECTURE.md §1-1 last paragraph); Hyperliquid enters only as public read-only context
+/// (registry R13 asset contexts, PLAN I38-b — never an execution venue). Serialized as the lake
+/// directory name (`binance_um`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Venue {
     #[serde(rename = "binance_um")]
     BinanceUm,
     #[serde(rename = "kraken")]
     Kraken,
+    #[serde(rename = "hyperliquid")]
+    Hyperliquid,
 }
 
 /// Tape total-order key component (§5-5). The canon names no venue order; declaration order is
@@ -126,6 +130,7 @@ pub const fn venue_rank(venue: Venue) -> u8 {
     match venue {
         Venue::BinanceUm => 0,
         Venue::Kraken => 1,
+        Venue::Hyperliquid => 2,
     }
 }
 

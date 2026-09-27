@@ -47,6 +47,10 @@ const FUNDING_RATE_SCHEMA: &[u8] =
     include_bytes!("../../../crypto-domain/schemas/lake/funding_rate.v1.json");
 const POSITIONING_SCHEMA: &[u8] =
     include_bytes!("../../../crypto-domain/schemas/lake/positioning.v1.json");
+const OPEN_INTEREST_HIST_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/open_interest_hist.v1.json");
+const HL_ASSET_CTX_SCHEMA: &[u8] =
+    include_bytes!("../../../crypto-domain/schemas/lake/hl_asset_ctx.v1.json");
 
 /// A lake stream: registered in `crypto_domain::stream_registry` and stored in row f.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,6 +69,12 @@ pub enum LakeStream {
     Funding1m,
     /// `positioning_1m` = registry R12, schema `crypto.v3.lake.positioning.v1`.
     Positioning1m,
+    /// `open_interest_hist_1m` = registry R12 OI snapshots, schema
+    /// `crypto.v3.lake.open_interest_hist.v1` (PLAN I38-b).
+    OpenInterestHist1m,
+    /// `hl_asset_ctx_1m` = registry R13 (venue `hyperliquid`), schema
+    /// `crypto.v3.lake.hl_asset_ctx.v1` (PLAN I38-b).
+    HlAssetCtx1m,
 }
 
 /// Column this code reads and writes: name, lake schema `arrow` type name, nullability.
@@ -166,8 +176,26 @@ pub const POSITIONING_COLUMNS: [ColumnSpec; 5] = [
     column("top_position_long_short_ratio_e8", "int64", false),
 ];
 
+/// `open_interest_hist.v1` columns in file order (`crate::lake::context_rows::OpenInterestHistRow`).
+pub const OPEN_INTEREST_HIST_COLUMNS: [ColumnSpec; 4] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("sum_open_interest_e8", "decimal128_38_8", false),
+];
+
+/// `hl_asset_ctx.v1` columns in file order (`crate::lake::hl_rows::HlAssetCtxRow`).
+pub const HL_ASSET_CTX_COLUMNS: [ColumnSpec; 6] = [
+    column("open_time", TIMESTAMP_US_UTC, false),
+    column("revision", "int32", false),
+    column("available_at", TIMESTAMP_US_UTC, false),
+    column("sample_time", TIMESTAMP_US_UTC, false),
+    column("open_interest_e8", "decimal128_38_8", false),
+    column("max_leverage", "int32", false),
+];
+
 impl LakeStream {
-    pub const ALL: [LakeStream; 7] = [
+    pub const ALL: [LakeStream; 9] = [
         LakeStream::Bars1m,
         LakeStream::Mark1m,
         LakeStream::Trades1m,
@@ -175,6 +203,8 @@ impl LakeStream {
         LakeStream::Premium1m,
         LakeStream::Funding1m,
         LakeStream::Positioning1m,
+        LakeStream::OpenInterestHist1m,
+        LakeStream::HlAssetCtx1m,
     ];
 
     /// Lake stream name (`table.stream`, path segment, manifest `stream`).
@@ -187,6 +217,8 @@ impl LakeStream {
             Self::Premium1m => "premium_1m",
             Self::Funding1m => "funding_1m",
             Self::Positioning1m => "positioning_1m",
+            Self::OpenInterestHist1m => "open_interest_hist_1m",
+            Self::HlAssetCtx1m => "hl_asset_ctx_1m",
         }
     }
 
@@ -199,7 +231,8 @@ impl LakeStream {
             Self::OpenInterest1m => "R5",
             Self::Premium1m => "R6",
             Self::Funding1m => "R4",
-            Self::Positioning1m => "R12",
+            Self::Positioning1m | Self::OpenInterestHist1m => "R12",
+            Self::HlAssetCtx1m => "R13",
         }
     }
 
@@ -213,6 +246,8 @@ impl LakeStream {
             Self::Premium1m => "crypto.v3.lake.premium_index.v1",
             Self::Funding1m => "crypto.v3.lake.funding_rate.v1",
             Self::Positioning1m => "crypto.v3.lake.positioning.v1",
+            Self::OpenInterestHist1m => "crypto.v3.lake.open_interest_hist.v1",
+            Self::HlAssetCtx1m => "crypto.v3.lake.hl_asset_ctx.v1",
         }
     }
 
@@ -225,6 +260,8 @@ impl LakeStream {
             Self::Premium1m => &PREMIUM_COLUMNS,
             Self::Funding1m => &FUNDING_COLUMNS,
             Self::Positioning1m => &POSITIONING_COLUMNS,
+            Self::OpenInterestHist1m => &OPEN_INTEREST_HIST_COLUMNS,
+            Self::HlAssetCtx1m => &HL_ASSET_CTX_COLUMNS,
         }
     }
 
@@ -238,6 +275,8 @@ impl LakeStream {
             Self::Premium1m => PREMIUM_INDEX_SCHEMA,
             Self::Funding1m => FUNDING_RATE_SCHEMA,
             Self::Positioning1m => POSITIONING_SCHEMA,
+            Self::OpenInterestHist1m => OPEN_INTEREST_HIST_SCHEMA,
+            Self::HlAssetCtx1m => HL_ASSET_CTX_SCHEMA,
         }
     }
 
@@ -590,11 +629,12 @@ pub const fn venue_name(venue: Venue) -> &'static str {
     match venue {
         Venue::BinanceUm => "binance_um",
         Venue::Kraken => "kraken",
+        Venue::Hyperliquid => "hyperliquid",
     }
 }
 
 /// Every venue a lake manifest can name (`manifest.v1.json` `venue`).
-pub const LAKE_VENUES: [Venue; 2] = [Venue::BinanceUm, Venue::Kraken];
+pub const LAKE_VENUES: [Venue; 3] = [Venue::BinanceUm, Venue::Kraken, Venue::Hyperliquid];
 
 /// Venue of a manifest/path name.
 pub fn parse_venue(name: &str) -> Option<Venue> {

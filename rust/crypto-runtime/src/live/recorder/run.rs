@@ -1,4 +1,5 @@
-//! The recorder process loop: spawns the WS lane and one REST poller per endpoint, owns the
+//! The recorder process loop: spawns the WS lane, one REST poller per endpoint and the read-only
+//! Hyperliquid info poller (PLAN I38-b), owns the
 //! [`IngestInput`] receiver and a [`RecorderCore`], and evaluates the census every
 //! `census.evaluate_every`. The caller is [`super::start::execute_record_run`]
 //! (`crypto-runtime record --run`, whose start needs 대표님 approval, OWN-L); it passes the sink
@@ -15,7 +16,8 @@ use crate::live::census::CensusKey;
 use crate::live::clock::WallClock;
 use crate::live::endpoint::{RestEndpoint, WsStreamKind};
 use crate::live::error::LiveError;
-use crate::live::ingest::{IngestInput, run_rest_poller, run_ws_lane};
+use crate::live::hyperliquid::HlInfoClient;
+use crate::live::ingest::{IngestInput, run_hl_poller, run_rest_poller, run_ws_lane};
 use crate::live::policy::LivePolicy;
 use crate::live::transport::rest::RestClient;
 use crate::live::transport::to_std_duration;
@@ -44,6 +46,7 @@ pub async fn execute_recorder(
 ) -> Result<RecorderRunEnd, LiveError> {
     live.validate()?;
     let rest = RestClient::build(&live.transport)?;
+    let hyperliquid = HlInfoClient::build(&live.transport)?;
     let connector = WsConnector::build(&live.transport)?;
     let mut core = RecorderCore::new(live.clone(), policy, clock.read_now());
     let first = core.evaluate(clock.read_now(), sink)?;
@@ -68,6 +71,13 @@ pub async fn execute_recorder(
             stop.clone(),
         ));
     }
+    tasks.spawn(run_hl_poller(
+        hyperliquid,
+        live.clone(),
+        sender.clone(),
+        Arc::clone(&clock),
+        stop.clone(),
+    ));
     drop(sender);
     let mut tick = tokio::time::interval(to_std_duration(live.census.evaluate_every));
     loop {

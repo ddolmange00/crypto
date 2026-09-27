@@ -11,6 +11,7 @@ use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 use crypto_domain::trend::TrendContext;
 use crypto_map::alignment::BtcZoneState;
+use crypto_map::liquidation::{LiqMapPolicy, LiqMapSnapshot};
 use crypto_map::targets::{ApproachOrigin, ConfirmedLeg};
 use crypto_map::views::ViewSet;
 
@@ -155,6 +156,16 @@ pub struct SymbolEvidence<'a> {
     pub micro: Option<MicroFeed<'a>>,
     /// RF3 · RF4 · RF6 records (`crate::evidence::evaluate_evidence`) for either card side.
     pub providers: &'a [EvidenceRecord],
+    /// Map producer 7: the liquidation map the step reads (`crypto_map::liquidation`, PLAN I38-b);
+    /// `None` = switched off or not enough history.
+    pub liquidation: Option<LiqFeed<'a>>,
+}
+
+/// The liquidation map snapshot of a step and the policy its zone pressure is read with.
+#[derive(Debug, Clone, Copy)]
+pub struct LiqFeed<'a> {
+    pub snapshot: &'a LiqMapSnapshot,
+    pub policy: &'a LiqMapPolicy,
 }
 
 /// `crate::micro::split_micro_evidence` output with the time and grade of its inputs.

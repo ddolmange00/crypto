@@ -1,4 +1,4 @@
-"""Context source rows → lake rows (PLAN I38-a): Binance Vision ``fundingRate`` · ``metrics`` · ``aggTrades``.
+"""Context source rows → lake rows (PLAN I38-a · I38-b): Binance Vision ``fundingRate`` · ``metrics`` · ``aggTrades``.
 
 Formats (one CSV member per source; the Rust row rules of each lake schema are the contract):
 
@@ -21,6 +21,13 @@ Formats (one CSV member per source; the Rust row rules of each lake schema are t
   row: the day's file owns its snapshots) is no snapshot of this table: not emitted, counted
   (``METRICS_ROWS_WITHOUT_RATIO`` · ``METRICS_ROWS_OFF_GRID`` · ``METRICS_ROWS_OUTSIDE_DAY``), so it reads as an older
   last snapshot.
+- ``binance_metrics_oi`` (the same ``metrics`` daily files, PLAN I38-b): ``create_time`` and ``sum_open_interest`` (base
+  asset open interest, the value REST ``/futures/data/openInterestHist`` serves as ``sumOpenInterest`` for the snapshot)
+  → ``open_interest_hist_1m`` (``open_interest_hist.v1``), read by the liquidation map (map producer 7). Same grid, day
+  and duplicate rules as ``binance_metrics``. The archive writes the quantity with 16 decimals
+  (``112026.1090000000000000``); a value exact at e8 passes unchanged, a non-zero digit beyond e8 is rounded half-even
+  and counted (``METRICS_OI_QUANTIZED``, none seen on the sampled files); a row without it (empty or ``""``) is not
+  emitted and counted (``METRICS_ROWS_WITHOUT_OI``).
 - ``binance_aggtrades`` (``aggTrades`` monthly/daily): aggregate trades folded per 1m of ``transact_time`` →
   ``trades_1m`` (``agg_trade_flow.v1``): taker buy = ``is_buyer_maker`` false, sell = true, count and first/last
   ``agg_trade_id``. Read with the pyarrow CSV reader (decimal128(38, 8) quantities: a quantity with a non-zero digit
@@ -55,6 +62,8 @@ METRICS_RATIO_QUANTIZED = "metrics_ratio_quantized"
 METRICS_ROWS_WITHOUT_RATIO = "metrics_rows_without_ratio"
 METRICS_ROWS_OFF_GRID = "metrics_rows_off_grid"
 METRICS_ROWS_OUTSIDE_DAY = "metrics_rows_outside_day"
+METRICS_ROWS_WITHOUT_OI = "metrics_rows_without_oi"
+METRICS_OI_QUANTIZED = "metrics_oi_quantized"
 CSV_LINE_END = "\r\n"
 RULE_INTERVAL_HOURS = "funding_interval_hours"
 RULE_RATIO = "ratio_positive"
@@ -67,6 +76,7 @@ METRICS_HEADER = (
 AGGTRADES_HEADER = ("agg_trade_id", "price", "quantity", "first_trade_id", "last_trade_id", "transact_time", "is_buyer_maker")
 FUNDING_COLUMNS = ("open_time", "revision", "available_at", "funding_time", "funding_interval_hours", "funding_rate_e8")
 POSITIONING_COLUMNS = ("open_time", "revision", "available_at", "global_long_short_ratio_e8", "top_position_long_short_ratio_e8")
+OPEN_INTEREST_HIST_COLUMNS = ("open_time", "revision", "available_at", "sum_open_interest_e8")
 TRADE_COLUMNS = (
     "open_time", "revision", "available_at", "taker_buy_volume_e8", "taker_sell_volume_e8", "cvd_e8", "agg_trade_count",
     "first_agg_trade_id", "last_agg_trade_id",
@@ -93,11 +103,24 @@ CONTEXT_PUBLISH_LAGS: dict[tuple[str, str], tuple[int, str]] = {
         "boundaries): the row labelled T appeared between T+5 s and T+26 s (05:50) and at T+70 s (05:55); no latency is "
         "documented. Conservative: available one full 5m period after the snapshot (open_time + 60 s + 240 s)",
     ),
+    ("binance_um", "open_interest_hist_1m"): (
+        240_000_000,
+        "the same metrics snapshot as positioning_1m (one /futures/data 5m snapshot family; PLAN I38-b): own measurement "
+        "2026-09-27 of /futures/data/globalLongShortAccountRatio period=5m, the row labelled T appeared between T+5 s and "
+        "T+70 s; no latency is documented. Conservative: available one full 5m period after the snapshot "
+        "(open_time + 60 s + 240 s)",
+    ),
 }
-CONTEXT_FORMAT_UNITS = {"binance_funding": "MILLIS", "binance_metrics": "MILLIS", "binance_aggtrades": "MILLIS"}
-CONTEXT_FORMAT_COLUMNS = {"binance_funding": FUNDING_COLUMNS, "binance_metrics": POSITIONING_COLUMNS, "binance_aggtrades": TRADE_COLUMNS}
+CONTEXT_FORMAT_UNITS = {"binance_funding": "MILLIS", "binance_metrics": "MILLIS", "binance_metrics_oi": "MILLIS", "binance_aggtrades": "MILLIS"}
+CONTEXT_FORMAT_COLUMNS = {
+    "binance_funding": FUNDING_COLUMNS, "binance_metrics": POSITIONING_COLUMNS, "binance_metrics_oi": OPEN_INTEREST_HIST_COLUMNS,
+    "binance_aggtrades": TRADE_COLUMNS,
+}
 #: The header row each format may carry as its first line (archives from some dates omit it).
-FORMAT_HEADERS = {"binance_kline": lake_rows.BINANCE_HEADER, "binance_mark": lake_rows.BINANCE_HEADER, "binance_funding": FUNDING_HEADER, "binance_metrics": METRICS_HEADER}
+FORMAT_HEADERS = {
+    "binance_kline": lake_rows.BINANCE_HEADER, "binance_mark": lake_rows.BINANCE_HEADER, "binance_funding": FUNDING_HEADER,
+    "binance_metrics": METRICS_HEADER, "binance_metrics_oi": METRICS_HEADER,
+}
 
 
 def funding_coverage(t0_us: int, t1_us: int) -> tuple[int, int]:
@@ -166,9 +189,8 @@ def _ratio_e8(text: str, name: str, open_time_us: int, context: RowContext) -> i
     return value
 
 
-def parse_binance_metrics(fields: Sequence[str], context: RowContext) -> tuple[Any, ...] | None:
-    """One ``metrics`` CSV row → ``POSITIONING_COLUMNS`` values, or ``None`` for a row that is not a two-ratio snapshot on
-    the 5m grid (counted, module docs)."""
+def _metrics_snapshot_time(fields: Sequence[str], context: RowContext) -> int | None:
+    """The 5m snapshot instant of one ``metrics`` row inside its file's day, or ``None`` (counted, module docs)."""
     if len(fields) != len(METRICS_HEADER):
         raise RowRuleError(RULE_FORMAT, [f"columns={len(fields)}"])
     open_time_us = _parse_utc_seconds(fields[0])
@@ -178,6 +200,15 @@ def parse_binance_metrics(fields: Sequence[str], context: RowContext) -> tuple[A
     t0, t1 = context.coverage_t0_us, context.coverage_t1_us
     if (t0 is not None and open_time_us < t0) or (t1 is not None and open_time_us >= t1):
         _count(context, METRICS_ROWS_OUTSIDE_DAY)
+        return None
+    return open_time_us
+
+
+def parse_binance_metrics(fields: Sequence[str], context: RowContext) -> tuple[Any, ...] | None:
+    """One ``metrics`` CSV row → ``POSITIONING_COLUMNS`` values, or ``None`` for a row that is not a two-ratio snapshot on
+    the 5m grid (counted, module docs)."""
+    open_time_us = _metrics_snapshot_time(fields, context)
+    if open_time_us is None:
         return None
     if any(fields[index] in ("", '""') for index in (5, 6)):
         _count(context, METRICS_ROWS_WITHOUT_RATIO)
@@ -190,9 +221,41 @@ def parse_binance_metrics(fields: Sequence[str], context: RowContext) -> tuple[A
     return (open_time_us, STAGED_REVISION, available_at, crowd, top)
 
 
+def _quantity_e8(text: str, name: str, open_time_us: int, context: RowContext) -> int:
+    """A base-asset quantity → e8: exact when every digit beyond e8 is zero, else rounded half-even and counted."""
+    try:
+        with localcontext() as exact:
+            exact.prec = 60
+            value = Decimal(text)
+            scaled = value.scaleb(8)
+            if scaled == scaled.to_integral_value():
+                return int(scaled)
+            rounded = int(value.quantize(Decimal("1e-8"), rounding=ROUND_HALF_EVEN).scaleb(8))
+    except (InvalidOperation, ValueError):
+        raise RowRuleError(RULE_FORMAT, [name], open_time_us) from None
+    _count(context, METRICS_OI_QUANTIZED)
+    return rounded
+
+
+def parse_binance_metrics_oi(fields: Sequence[str], context: RowContext) -> tuple[Any, ...] | None:
+    """One ``metrics`` CSV row → ``OPEN_INTEREST_HIST_COLUMNS`` values, or ``None`` (counted, module docs)."""
+    open_time_us = _metrics_snapshot_time(fields, context)
+    if open_time_us is None:
+        return None
+    if fields[2] in ("", '""'):
+        _count(context, METRICS_ROWS_WITHOUT_OI)
+        return None
+    open_interest = _quantity_e8(fields[2], "sum_open_interest", open_time_us, context)
+    if open_interest < 0:
+        raise RowRuleError(RULE_FORMAT, ["sum_open_interest"], open_time_us, "sum_open_interest >= 0")
+    available_at = open_time_us + context.interval_us + context.publish_lag_us
+    return (open_time_us, STAGED_REVISION, available_at, open_interest)
+
+
 CONTEXT_FORMAT_PARSERS: dict[str, Callable[[Sequence[str], RowContext], tuple[Any, ...]]] = {
     "binance_funding": parse_binance_funding,
     "binance_metrics": parse_binance_metrics,
+    "binance_metrics_oi": parse_binance_metrics_oi,
 }
 
 
@@ -252,14 +315,15 @@ def fold_aggtrades(member: BinaryIO, context: RowContext) -> Iterator[tuple[Any,
         yield (open_time_us, STAGED_REVISION, available_at, buy, sell, buy - sell, count, first, last)
 
 
-def fold_metrics(member: BinaryIO, context: RowContext) -> Iterator[tuple[Any, ...]]:
-    """The ``positioning_1m`` rows of one ``metrics`` member in time order (module docs: the archive is unsorted)."""
+def _fold_metrics_with(
+    member: BinaryIO, context: RowContext, parse: Callable[[Sequence[str], RowContext], tuple[Any, ...] | None]
+) -> Iterator[tuple[Any, ...]]:
     rows: dict[int, tuple[Any, ...]] = {}
     for number, line in enumerate(io.TextIOWrapper(member, encoding="ascii", newline=""), start=1):
         fields = line.rstrip(CSV_LINE_END).split(",")
         if number == 1 and tuple(fields) == METRICS_HEADER:
             continue
-        row = parse_binance_metrics(fields, context)
+        row = parse(fields, context)
         if row is None:
             continue
         held = rows.get(row[0])
@@ -272,16 +336,27 @@ def fold_metrics(member: BinaryIO, context: RowContext) -> Iterator[tuple[Any, .
         yield rows[open_time_us]
 
 
+def fold_metrics(member: BinaryIO, context: RowContext) -> Iterator[tuple[Any, ...]]:
+    """The ``positioning_1m`` rows of one ``metrics`` member in time order (module docs: the archive is unsorted)."""
+    return _fold_metrics_with(member, context, parse_binance_metrics)
+
+
+def fold_metrics_oi(member: BinaryIO, context: RowContext) -> Iterator[tuple[Any, ...]]:
+    """The ``open_interest_hist_1m`` rows of one ``metrics`` member in time order (same rules as :func:`fold_metrics`)."""
+    return _fold_metrics_with(member, context, parse_binance_metrics_oi)
+
+
 #: Job report counters of the context formats (``lake_staging`` job outcome).
 CONTEXT_COUNTS = (
     TRADE_MINUTES_ID_HOLE, METRICS_DUPLICATE_ROWS, METRICS_RATIO_QUANTIZED, METRICS_ROWS_WITHOUT_RATIO, METRICS_ROWS_OFF_GRID,
-    METRICS_ROWS_OUTSIDE_DAY,
+    METRICS_ROWS_OUTSIDE_DAY, METRICS_ROWS_WITHOUT_OI, METRICS_OI_QUANTIZED,
 )
 
 #: Formats whose rows are folded from the whole member (not one row per CSV line).
 CONTEXT_AGGREGATORS: dict[str, Callable[[BinaryIO, RowContext], Iterator[tuple[Any, ...]]]] = {
     "binance_aggtrades": fold_aggtrades,
     "binance_metrics": fold_metrics,
+    "binance_metrics_oi": fold_metrics_oi,
 }
 FORMAT_PARSERS = {**lake_rows.FORMAT_PARSERS, **CONTEXT_FORMAT_PARSERS}
 FORMAT_COLUMNS = {**lake_rows.FORMAT_COLUMNS, **CONTEXT_FORMAT_COLUMNS}

@@ -11,7 +11,7 @@
       "const": "crypto.v3.lake.manifest.v1"
     },
     "venue": {
-      "enum": ["binance_um", "kraken"]
+      "enum": ["binance_um", "kraken", "hyperliquid"]
     },
     "generation": {
       "type": "integer",
@@ -45,13 +45,14 @@
         ],
         "properties": {
           "symbol": { "enum": ["BTC", "ETH", "SOL", "XRP", "BNB"] },
-          "stream": { "enum": ["bars_1m", "mark_1m", "trades_1m", "open_interest_1m", "premium_1m", "funding_1m", "positioning_1m"] },
+          "stream": { "enum": ["bars_1m", "mark_1m", "trades_1m", "open_interest_1m", "premium_1m", "funding_1m", "positioning_1m", "open_interest_hist_1m", "hl_asset_ctx_1m"] },
           "registry_stream": { "enum": ["R1", "R3", "R9", "R5", "R6", "R4", "R12"] },
           "lake_schema": {
             "enum": [
               "crypto.v3.lake.bar_ohlcv.v1", "crypto.v3.lake.mark_ohlc.v1", "crypto.v3.lake.agg_trade_flow.v1",
               "crypto.v3.lake.open_interest.v1", "crypto.v3.lake.premium_index.v1",
-              "crypto.v3.lake.funding_rate.v1", "crypto.v3.lake.positioning.v1"
+              "crypto.v3.lake.funding_rate.v1", "crypto.v3.lake.positioning.v1",
+              "crypto.v3.lake.open_interest_hist.v1", "crypto.v3.lake.hl_asset_ctx.v1"
             ]
           },
           "lake_schema_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },

@@ -1,6 +1,15 @@
 //! Public REST response bodies → [`DecodedFrame`]s (one per row). Row shapes: Binance USDⓈ-M REST
 //! docs ("Kline/Candlestick Data", "Mark Price Kline/Candlestick Data", "Mark Price",
-//! "Compressed/Aggregate Trades List", "Open Interest").
+//! "Compressed/Aggregate Trades List", "Open Interest", "Open Interest Statistics", "Long/Short
+//! Ratio", "Top Trader Long/Short Ratio (Positions)", "Get Funding Rate History").
+//!
+//! - `/futures/data` 5m snapshots: `timestamp` arrives as a number or a numeric string (the docs
+//!   show both); a row later than `received_at` is dropped (no forming snapshot).
+//! - fundingRate: rows in time order; each row's interval = the gap to the previous row of the same
+//!   response rounded to whole hours (1..=24) when it lies within one minute of them — `fundingTime`
+//!   carries millisecond jitter (`1790438400001` then `1790467200000`, measured 2026-09-27) — and
+//!   `None` for the oldest row (the recorder emits only rows with an interval, so the archive's
+//!   `funding_interval_hours` column is matched).
 //!
 //! - klines / markPriceKlines: a row whose bar has not closed at `received_at`
 //!   (`open + 1m > received_at`) is dropped — only confirmed bars leave this module (LOOKAHEAD 0).
@@ -12,6 +21,7 @@ use crypto_domain::envelope::EventClass;
 use crypto_domain::num::{Dur, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
+use crypto_domain::time::{EpochUnit, MARKET_DATA_EPOCH_WINDOW, parse_epoch};
 use serde_json::Value;
 
 use super::fields::{
@@ -40,6 +50,12 @@ pub fn decode_rest_body(
         RestEndpoint::PremiumIndex => decode_premium_index(symbol, &root, received_at),
         RestEndpoint::AggTrades => decode_agg_trades(symbol, &root, received_at),
         RestEndpoint::OpenInterest => decode_open_interest(symbol, &root, received_at),
+        RestEndpoint::OpenInterestHist5m
+        | RestEndpoint::GlobalLongShortAccountRatio5m
+        | RestEndpoint::TopLongShortPositionRatio5m => {
+            decode_futures_data(request.endpoint(), symbol, &root, received_at)
+        }
+        RestEndpoint::FundingRate => decode_funding_rate(symbol, &root, received_at),
     }
 }
 
@@ -279,4 +295,107 @@ fn decode_open_interest(
         None,
         payload,
     )?])
+}
+
+/// A ms epoch given as a JSON number or a numeric string.
+fn read_ms_time_loose(value: &Value, what: &str) -> Result<Ts, LiveError> {
+    let raw = match value.as_str() {
+        Some(text) => text
+            .parse::<i64>()
+            .map_err(|_| LiveError::frame(format!("`{what}` is not a ms epoch")))?,
+        None => value
+            .as_i64()
+            .ok_or_else(|| LiveError::frame(format!("`{what}` is not a ms epoch")))?,
+    };
+    Ok(parse_epoch(
+        raw,
+        EpochUnit::Millis,
+        MARKET_DATA_EPOCH_WINDOW,
+    )?)
+}
+
+fn decode_futures_data(
+    endpoint: RestEndpoint,
+    symbol: Symbol,
+    root: &Value,
+    received_at: Ts,
+) -> Result<Vec<DecodedFrame>, LiveError> {
+    let meta = FrameMeta {
+        symbol,
+        endpoint,
+        stream: "R12",
+        class: EventClass::Deriv,
+        tf: None,
+        received_at,
+    };
+    let mut out = Vec::new();
+    for row_value in read_array(root, endpoint.path())? {
+        let row = read_object(row_value, "statistics row")?;
+        check_symbol(row, symbol)?;
+        let at = read_ms_time_loose(read_field(row, "timestamp")?, "timestamp")?;
+        if at > received_at {
+            continue;
+        }
+        let payload = if endpoint == RestEndpoint::OpenInterestHist5m {
+            MarketPayload::OpenInterestHist {
+                at,
+                open_interest: read_vol(read_field(row, "sumOpenInterest")?, "sumOpenInterest")?,
+            }
+        } else {
+            MarketPayload::LongShortRatio {
+                at,
+                ratio: read_rate(read_field(row, "longShortRatio")?, "longShortRatio")?,
+            }
+        };
+        out.push(build_frame(&meta, row_value, Some(at), None, payload)?);
+    }
+    Ok(out)
+}
+
+fn decode_funding_rate(
+    symbol: Symbol,
+    root: &Value,
+    received_at: Ts,
+) -> Result<Vec<DecodedFrame>, LiveError> {
+    let meta = FrameMeta {
+        symbol,
+        endpoint: RestEndpoint::FundingRate,
+        stream: "R4",
+        class: EventClass::Deriv,
+        tf: None,
+        received_at,
+    };
+    let mut out = Vec::new();
+    let mut previous: Option<Ts> = None;
+    for row_value in read_array(root, "fundingRate")? {
+        let row = read_object(row_value, "fundingRate row")?;
+        check_symbol(row, symbol)?;
+        let funding_time = read_ms_time(read_field(row, "fundingTime")?, "fundingTime")?;
+        if previous.is_some_and(|p| funding_time <= p) {
+            return Err(LiveError::frame("fundingRate rows are not in time order"));
+        }
+        let interval_hours = previous.and_then(|p| compute_interval_hours(funding_time.0 - p.0));
+        previous = Some(funding_time);
+        let payload = MarketPayload::FundingSettlement {
+            funding_time,
+            rate: read_rate(read_field(row, "fundingRate")?, "fundingRate")?,
+            interval_hours,
+        };
+        out.push(build_frame(
+            &meta,
+            row_value,
+            Some(funding_time),
+            None,
+            payload,
+        )?);
+    }
+    Ok(out)
+}
+
+/// Whole hours (1..=24) of a settlement gap within one minute of them, `None` otherwise.
+fn compute_interval_hours(gap_us: i64) -> Option<i32> {
+    let hour = Dur::HOUR.0;
+    let hours = (gap_us + hour / 2).div_euclid(hour);
+    let off = (gap_us - hours * hour).abs();
+    (off <= Dur::MINUTE.0 && (1..=24).contains(&hours)).then(|| i32::try_from(hours).unwrap_or(0))
 }

@@ -30,13 +30,15 @@ use crypto_domain::time::{Tf, TimeError, days_from_civil};
 use crypto_map::members::MemberError;
 use crypto_store::holdout::{HoldoutError, HoldoutLedger};
 use crypto_store::lake::{
-    BarRow, LakeError, LakeReader, LakeRow, LakeStream, parse_venue, venue_name,
+    BarRow, LakeError, LakeReader, LakeRow, LakeStream, load_venue_manifest, parse_venue,
+    venue_name,
 };
 use serde::Serialize;
 
 pub mod bars;
 pub mod book;
 pub mod facts;
+pub mod liqmap;
 pub mod lsm;
 pub mod map;
 pub mod map_close;
@@ -236,9 +238,11 @@ pub enum MonthPart {
 /// Rows of a context stream and the collected spans `[t0, t1)` they were read from.
 pub type CollectedRows<R> = (Vec<R>, Vec<(i64, i64)>);
 
-/// Guarded reader of one `(venue, symbol)` bars_1m series.
+/// Guarded reader of one `(venue, symbol)` bars_1m series (and, when the lake holds a
+/// `hyperliquid` manifest, of the symbol's Hyperliquid context series, PLAN I38-b).
 pub struct LakeMonths<'g> {
     reader: LakeReader<'g>,
+    hyperliquid: Option<LakeReader<'g>>,
     symbol: Symbol,
     /// Revisions available at `--to` (module docs).
     decision_at_us: i64,
@@ -260,8 +264,17 @@ impl<'g> LakeMonths<'g> {
                 generation: reader.generation(),
             }));
         }
+        let hyperliquid = match load_venue_manifest(&source.lake_root, Venue::Hyperliquid)? {
+            Some(_) => Some(LakeReader::open(
+                &source.lake_root,
+                Venue::Hyperliquid,
+                ledger,
+            )?),
+            None => None,
+        };
         Ok(Self {
             reader,
+            hyperliquid,
             symbol: source.symbol,
             decision_at_us: source.to_us,
             coverage,
@@ -301,17 +314,36 @@ impl<'g> LakeMonths<'g> {
         t0: i64,
         t1: i64,
     ) -> Result<CollectedRows<R>, DumpError> {
+        self.read_rows_from(&self.reader, t0, t1)
+    }
+
+    /// [`LakeMonths::read_collected_rows`] on the `hyperliquid` venue (R13, PLAN I38-b): empty
+    /// when the lake has no Hyperliquid manifest (forward-only data, MISSING before collection).
+    pub fn read_hyperliquid_rows<R: LakeRow>(
+        &self,
+        t0: i64,
+        t1: i64,
+    ) -> Result<CollectedRows<R>, DumpError> {
+        match &self.hyperliquid {
+            Some(reader) => self.read_rows_from(reader, t0, t1),
+            None => Ok((Vec::new(), Vec::new())),
+        }
+    }
+
+    fn read_rows_from<R: LakeRow>(
+        &self,
+        reader: &LakeReader<'g>,
+        t0: i64,
+        t1: i64,
+    ) -> Result<CollectedRows<R>, DumpError> {
         let mut rows = Vec::new();
         let mut spans = Vec::new();
-        for (start, end) in self.reader.coverage(self.symbol, R::STREAM) {
+        for (start, end) in reader.coverage(self.symbol, R::STREAM) {
             let (from, until) = (start.max(t0), end.min(t1));
             if from >= until {
                 continue;
             }
-            match self
-                .reader
-                .read_rows::<R>(self.symbol, from, until, self.decision_at_us)
-            {
+            match reader.read_rows::<R>(self.symbol, from, until, self.decision_at_us) {
                 Ok(read) => {
                     rows.extend(read.rows);
                     spans.push((from, until));

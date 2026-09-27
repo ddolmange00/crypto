@@ -49,6 +49,11 @@ pub fn project_sections(
         ("context", "funding", set.context.funding.to_string()),
         ("context", "providers", set.context.providers.to_string()),
         ("context", "micro", set.context.micro.to_string()),
+        (
+            "context",
+            "liquidation",
+            set.context.liquidation.to_string(),
+        ),
         ("card", "stage_split.scout", format_rate(split.scout)),
         (
             "card",

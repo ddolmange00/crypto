@@ -66,9 +66,9 @@ use crypto_map::policy::LsmPolicy;
 use crypto_map::targets::TargetError;
 
 pub use input::{
-    CardSignal, CostInput, CostInputMismatch, CostInputs, FillFact, FunnelRecord, MicroFeed,
-    ProvisionalOrigin, RevisionRecord, StepInput, StepOutput, StfStep, SymbolEvidence, SymbolStep,
-    TrackSweep, WhyNot,
+    CardSignal, CostInput, CostInputMismatch, CostInputs, FillFact, FunnelRecord, LiqFeed,
+    MicroFeed, ProvisionalOrigin, RevisionRecord, StepInput, StepOutput, StfStep, SymbolEvidence,
+    SymbolStep, TrackSweep, WhyNot,
 };
 pub use view::CardContext;
 
@@ -252,8 +252,13 @@ impl ScenarioBook {
             .iter()
             .find(|feed| feed.symbol == fields.symbol);
         if let Some(feed) = feed {
+            let key = evidence::CardEvidenceKey {
+                kind: fields.kind,
+                lo: fields.anchor_zone.lo,
+                hi: fields.anchor_zone.hi,
+            };
             let (supporting, conflicting) =
-                evidence::build_card_evidence(feed, fields.side, ctx.input.decision_at)?;
+                evidence::build_card_evidence(feed, key, ctx.input.decision_at)?;
             fields.supporting_evidence = supporting;
             fields.conflicting_evidence = conflicting;
         }

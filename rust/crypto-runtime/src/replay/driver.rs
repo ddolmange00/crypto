@@ -139,6 +139,8 @@ pub struct ScenarioDriver<'a> {
     /// Kernel mode: every LevelEvent produced is also kept here until drained (`kernel_api`).
     record_fresh: bool,
     fresh: Vec<LevelEvent>,
+    /// Map producer 7 runner (`super::context::liquidation`); `None` with the switch off.
+    liq: Option<crypto_map::liquidation::LiqMapRunner>,
 }
 
 fn is_close_of(tf: Tf, at: Ts) -> Result<bool, DumpError> {
@@ -178,6 +180,10 @@ impl<'a> ScenarioDriver<'a> {
                 dropped: BTreeMap::new(),
             });
         }
+        let liq = match (&settings.context.liquidation, settings.switches.liquidation) {
+            (Some(series), true) => Some(series.build_runner(settings.symbol)?),
+            _ => None,
+        };
         let grid = settings.stfs.first().copied().unwrap_or(Tf::H1);
         let group = ReplayGroup::new(
             book,
@@ -203,6 +209,7 @@ impl<'a> ScenarioDriver<'a> {
             counts: WindowCounts::default(),
             record_fresh: false,
             fresh: Vec::new(),
+            liq,
         })
     }
 

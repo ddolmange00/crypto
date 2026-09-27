@@ -221,7 +221,10 @@ def execute_download_plan(root: Path, client: ArchiveClient, plan: dict[str, Any
     for item in plan["objects"]:
         target = root / DOWNLOAD_DIR / item["local_path"]
         known = records.get(item["url"])
-        if known is not None and known.get("pruned_reason") == PRUNED_INGESTED:
+        # One archive object can feed two lake streams (the ``metrics`` daily file → positioning_1m and
+        # open_interest_hist_1m, PLAN I38-b): "already ingested" holds only for the stream that ingested it; another
+        # stream downloads it again and its record then names that stream (the lake manifest keeps each series' sources).
+        if known is not None and known.get("pruned_reason") == PRUNED_INGESTED and known.get("stream", item["stream"]) == item["stream"]:
             counts["already_ingested"] += 1
             continue
         if known is not None and known["pruned_at_us"] is None and target.is_file() and legacy_export.compute_file_sha256(target) == known["sha256"]:

@@ -5,13 +5,18 @@
 //! [`RestEndpoint`]) and a core [`Symbol`]; the URL fields are private and there is no
 //! constructor from text, so an account, order, key, signed or other-venue URL has no value of
 //! these types. Every REST request is a GET with a fixed query-key set (`symbol`, `interval`,
-//! `limit`, `fromId`); no header, key or signing parameter can be attached.
+//! `period`, `limit`, `fromId`); no header, key or signing parameter can be attached.
 //!
-//! Only endpoints behind a kernel input registry row (§3-3 R1~R12) are listed. The Arm A path set
-//! (`00_auto_trade/src/auto_trade/storage/market_data.py` `_PUBLIC_REST_PATHS`) also holds ratio,
+//! Only endpoints behind a kernel input registry row (§3-3 R1~R13) are listed. The Arm A path set
+//! (`00_auto_trade/src/auto_trade/storage/market_data.py` `_PUBLIC_REST_PATHS`) also holds
 //! exchange-info and time paths; those feed no registry row, so N1 (§3-4) leaves them out here.
 //! `/fapi/v1/markPriceKlines` is newly listed for the mark chain S3 (§3-3 "PublicEndpoint enum
-//! 신규 등록 필요").
+//! 신규 등록 필요"). PLAN I38-b adds the public 5m positioning snapshots of R12
+//! (`/futures/data/openInterestHist` · `globalLongShortAccountRatio` · `topLongShortPositionRatio`,
+//! the live twins of the Binance Vision `metrics` columns the lake already holds) and the settled
+//! funding history of R4 (`/fapi/v1/fundingRate`). `topLongShortAccountRatio` and
+//! `takerlongshortRatio` stay out: no kernel reader (N1) — the taker split is already R1's kline
+//! taker-buy volume, and no rule reads the top-trader account ratio.
 use std::collections::BTreeSet;
 
 use crypto_domain::capability::Capability;
@@ -34,6 +39,12 @@ pub const KLINES_MAX_LIMIT: u16 = 1500;
 /// Largest `limit` of `/fapi/v1/aggTrades` (Binance docs "Compressed/Aggregate Trades List":
 /// default 500, max 1000; Arm A `binance_rest.py` `AGG_TRADES_MAX_LIMIT`).
 pub const AGG_TRADES_MAX_LIMIT: u16 = 1000;
+/// Largest `limit` of the `/futures/data` statistics endpoints (Binance docs "Open Interest
+/// Statistics" · "Long/Short Ratio": default 30, max 500).
+pub const FUTURES_DATA_MAX_LIMIT: u16 = 500;
+/// Largest `limit` of `/fapi/v1/fundingRate` (Binance docs "Get Funding Rate History": default 100,
+/// max 1000).
+pub const FUNDING_RATE_MAX_LIMIT: u16 = 1000;
 
 /// WebSocket stream kinds this runtime may subscribe (Arm A `market_data.py` `_STREAM` allowlist,
 /// narrowed to the registry rows R1 · R6 · R8 · R9 · R10).
@@ -85,7 +96,7 @@ impl WsStreamKind {
     }
 }
 
-/// Public REST GET endpoints (all under `/fapi/v1/`).
+/// Public REST GET endpoints (under `/fapi/v1/` and `/futures/data/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RestEndpoint {
     /// R1 confirmed 1m bars.
@@ -98,16 +109,38 @@ pub enum RestEndpoint {
     AggTrades,
     /// R5 open interest sample.
     OpenInterest,
+    /// R12 5m open-interest snapshots (`sumOpenInterest` = archive `sum_open_interest`).
+    OpenInterestHist5m,
+    /// R12 5m global account long/short ratio (= archive `count_long_short_ratio`).
+    GlobalLongShortAccountRatio5m,
+    /// R12 5m top-trader position long/short ratio (= archive `sum_toptrader_long_short_ratio`).
+    TopLongShortPositionRatio5m,
+    /// R4 settled funding history.
+    FundingRate,
 }
 
 impl RestEndpoint {
-    pub const ALL: [RestEndpoint; 5] = [
+    pub const ALL: [RestEndpoint; 9] = [
         RestEndpoint::Klines1m,
         RestEndpoint::PremiumIndex,
         RestEndpoint::MarkPriceKlines1m,
         RestEndpoint::AggTrades,
         RestEndpoint::OpenInterest,
+        RestEndpoint::OpenInterestHist5m,
+        RestEndpoint::GlobalLongShortAccountRatio5m,
+        RestEndpoint::TopLongShortPositionRatio5m,
+        RestEndpoint::FundingRate,
     ];
+
+    /// The 5m statistics endpoints (`/futures/data`, `period=5m`).
+    pub const fn is_five_minute(self) -> bool {
+        matches!(
+            self,
+            Self::OpenInterestHist5m
+                | Self::GlobalLongShortAccountRatio5m
+                | Self::TopLongShortPositionRatio5m
+        )
+    }
 
     pub const fn path(self) -> &'static str {
         match self {
@@ -116,31 +149,48 @@ impl RestEndpoint {
             Self::MarkPriceKlines1m => "/fapi/v1/markPriceKlines",
             Self::AggTrades => "/fapi/v1/aggTrades",
             Self::OpenInterest => "/fapi/v1/openInterest",
+            Self::OpenInterestHist5m => "/futures/data/openInterestHist",
+            Self::GlobalLongShortAccountRatio5m => "/futures/data/globalLongShortAccountRatio",
+            Self::TopLongShortPositionRatio5m => "/futures/data/topLongShortPositionRatio",
+            Self::FundingRate => "/fapi/v1/fundingRate",
         }
     }
 
     /// Request weight for one symbol at the limits this module builds (Binance USDⓈ-M REST docs:
     /// klines / markPriceKlines `limit` < 100 = 1; premiumIndex with symbol = 1; aggTrades = 20
-    /// (Arm A `market_data.py` "IP weight 20"); openInterest = 1).
+    /// (Arm A `market_data.py` "IP weight 20"); openInterest = 1). The `/futures/data` statistics and
+    /// `fundingRate` are limited by their own IP counters ("1000 requests/5min"; fundingRate "shares
+    /// 500/5min/IP rate limit with GET /fapi/v1/fundingInfo"), not by REQUEST_WEIGHT; they are
+    /// counted as 1 here so the dry-run plan still prints a request rate.
     pub const fn weight(self) -> u32 {
         match self {
             Self::AggTrades => 20,
-            Self::Klines1m | Self::PremiumIndex | Self::MarkPriceKlines1m | Self::OpenInterest => 1,
+            Self::Klines1m
+            | Self::PremiumIndex
+            | Self::MarkPriceKlines1m
+            | Self::OpenInterest
+            | Self::OpenInterestHist5m
+            | Self::GlobalLongShortAccountRatio5m
+            | Self::TopLongShortPositionRatio5m
+            | Self::FundingRate => 1,
         }
     }
 
-    /// OBS-01 capability the endpoint observes.
-    pub const fn capability(self) -> Capability {
+    /// OBS-01 capability the endpoint observes; `None` for the long/short ratios (their stream R12
+    /// has no OBS-01 capability, `crypto_scenario::evidence` module docs).
+    pub const fn capability(self) -> Option<Capability> {
         match self {
-            Self::Klines1m => Capability::Ohlcv1m,
-            Self::PremiumIndex | Self::MarkPriceKlines1m => Capability::Mark,
-            Self::AggTrades => Capability::Trade,
-            Self::OpenInterest => Capability::OpenInterest,
+            Self::Klines1m => Some(Capability::Ohlcv1m),
+            Self::PremiumIndex | Self::MarkPriceKlines1m => Some(Capability::Mark),
+            Self::AggTrades => Some(Capability::Trade),
+            Self::OpenInterest | Self::OpenInterestHist5m => Some(Capability::OpenInterest),
+            Self::FundingRate => Some(Capability::Funding),
+            Self::GlobalLongShortAccountRatio5m | Self::TopLongShortPositionRatio5m => None,
         }
     }
 }
 
-/// Registry row (§3-3) of each normalized payload family; `StreamId` values exist only for R1~R12.
+/// Registry row (§3-3) of each normalized payload family; `StreamId` values exist only for R1~R13.
 pub(crate) fn registry_stream(id: &'static str) -> Result<StreamId, LiveError> {
     StreamId::from_registry(id).ok_or(LiveError::UnregisteredStream { id })
 }
@@ -213,6 +263,35 @@ impl PublicRestRequest {
     /// `openInterest?symbol=`.
     pub fn open_interest(symbol: Symbol) -> Self {
         Self::build(RestEndpoint::OpenInterest, symbol, &[])
+    }
+
+    /// A `/futures/data` 5m statistics request: `?symbol=&period=5m&limit=` (1 ≤ limit ≤ 500).
+    pub fn futures_data_5m(
+        endpoint: RestEndpoint,
+        symbol: Symbol,
+        limit: u16,
+    ) -> Result<Self, LiveError> {
+        if !endpoint.is_five_minute() {
+            return Err(LiveError::Policy {
+                detail: format!("{} is not a 5m statistics endpoint", endpoint.path()),
+            });
+        }
+        let limit = check_limit(limit, FUTURES_DATA_MAX_LIMIT)?;
+        Ok(Self::build(
+            endpoint,
+            symbol,
+            &[("period", "5m".to_string()), ("limit", limit)],
+        ))
+    }
+
+    /// `fundingRate?symbol=&limit=` (1 ≤ limit ≤ 1000).
+    pub fn funding_rate(symbol: Symbol, limit: u16) -> Result<Self, LiveError> {
+        let limit = check_limit(limit, FUNDING_RATE_MAX_LIMIT)?;
+        Ok(Self::build(
+            RestEndpoint::FundingRate,
+            symbol,
+            &[("limit", limit)],
+        ))
     }
 
     /// `aggTrades?symbol=&limit=` plus `fromId=` when a cursor is known (1 ≤ limit ≤ 1000).

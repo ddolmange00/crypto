@@ -12,9 +12,11 @@ use crypto_domain::level::{LevelEvent, LsmState};
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::CardKind;
 use crypto_map::alignment::BtcZoneState;
+use crypto_map::liquidation::{LiqMapPolicy, LiqMapSnapshot};
 use crypto_map::views::ViewSet;
 use crypto_scenario::book::{
-    CostInputs, FillFact, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence, SymbolStep,
+    CostInputs, FillFact, LiqFeed, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence,
+    SymbolStep,
 };
 use crypto_scenario::tags::SymbolCapabilities;
 
@@ -146,6 +148,22 @@ impl ScenarioDriver<'_> {
         })
     }
 
+    /// The liquidation map snapshot a step at `at` reads (`super::super::context::liquidation`);
+    /// `None` with the switch off or before an epoch is covered.
+    fn read_step_liquidation(&mut self, at: Ts) -> Result<Option<LiqMapSnapshot>, DumpError> {
+        let symbol = self.settings.symbol;
+        match self.liq.as_mut() {
+            Some(runner) => runner
+                .read_snapshot(at)
+                .map_err(|error| DumpError::Context {
+                    symbol,
+                    at_us: at.0,
+                    detail: error.to_string(),
+                }),
+            None => Ok(None),
+        }
+    }
+
     /// Cost inputs and capability mask of a step at `at` (module docs).
     pub(super) fn read_step_costs(
         &self,
@@ -178,6 +196,7 @@ impl ScenarioDriver<'_> {
         sink: &mut dyn ReplaySink,
     ) -> Result<Option<StepOutput>, DumpError> {
         let settings = self.settings;
+        let liquidation = self.read_step_liquidation(at)?;
         let mut stfs = Vec::new();
         for part in &parts {
             let Some(views) = self.lanes[part.index].lane.views.as_ref() else {
@@ -209,8 +228,8 @@ impl ScenarioDriver<'_> {
             recipes: ctx.recipes,
         };
         self.counts.steps += 1;
-        let feeds = build_evidence_feed(settings.symbol, &reading);
-        let fed = settings.switches.providers || settings.switches.micro;
+        let feeds = build_evidence_feed(settings.symbol, &reading, liquidation.as_ref());
+        let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
         match self.scenario.apply_step_with_evidence(
             &input,
@@ -256,11 +275,12 @@ impl ScenarioDriver<'_> {
 }
 
 /// The per-symbol evidence feed of a step (`book::SymbolEvidence`): the context's micro lists and
-/// provider records (`super::super::context`).
-fn build_evidence_feed(
+/// provider records (`super::super::context`) and the liquidation map snapshot (PLAN I38-b).
+fn build_evidence_feed<'r>(
     symbol: crypto_domain::symbol::Symbol,
-    reading: &ContextReading,
-) -> [SymbolEvidence<'_>; 1] {
+    reading: &'r ContextReading,
+    liquidation: Option<&'r LiqMapSnapshot>,
+) -> [SymbolEvidence<'r>; 1] {
     let micro = reading.micro.as_ref().map(|(lists, fed_at)| MicroFeed {
         lists,
         available_at: *fed_at,
@@ -270,6 +290,10 @@ fn build_evidence_feed(
         symbol,
         micro,
         providers: &reading.providers,
+        liquidation: liquidation.map(|snapshot| LiqFeed {
+            snapshot,
+            policy: &LiqMapPolicy::INITIAL,
+        }),
     }]
 }
 

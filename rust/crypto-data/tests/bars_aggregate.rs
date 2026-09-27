@@ -183,6 +183,7 @@ fn empty_gap_interval_is_recorded_without_a_bar_and_no_trade_stays_silent() -> T
                 assert!(empty.is_err(), "NO_TRADE: no record without a minute");
                 (BarStatus::Finalized, true)
             }
+            Venue::Hyperliquid => return Err("the loop covers bar venues only".into()),
         };
         for record in [h1, m5] {
             assert_eq!((record.status(), stamp(record).2), (status, finalized));

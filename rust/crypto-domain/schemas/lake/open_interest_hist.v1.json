@@ -1,0 +1,72 @@
+{
+  "$id": "urn:crypto:v3:schema:lake:open_interest_hist:v1",
+  "schema": "crypto.v3.lake.open_interest_hist.v1",
+  "title": "open_interest_hist v1 - 5m open interest snapshots of the H1 lake on the 1m grid (registry R12)",
+  "description": "ARCHITECTURE.md §3-2 row f · §3-3 R12 · §5-1 (OI = Vol, i128 e8) · §5-3 · §10-5; PLAN I38-b C90-16 · C90-17. One row = one 5m open-interest snapshot of the same Binance series in both worlds: the Binance Vision `metrics` archive column `sum_open_interest` (history) and the public REST `/futures/data/openInterestHist?period=5m` field `sumOpenInterest` (live; the archive row and the REST row labelled T carry the same value), labelled by the minute that starts at the snapshot (open_time = snapshot time). Archive available_at = open_time + interval_us + publish_lag_us (PUBLISH_LAG 240 s, the positioning.v1 rule: the /futures/data row labelled T appeared 5~70 s after T); live available_at = received_at. Kept apart from `open_interest_1m` (R5, /fapi/v1/openInterest instant samples every minute, GAP semantics): a 5m snapshot row in that stream would collide with a live sample of the same minute. Only the column the kernel reads is stored (§3-4 N1): the base-asset open interest read by the liquidation map (map producer 7). Writer = crypto-store only (Python staging job or live capture staging job → `crypto-runtime lake ingest`).",
+  "table": {
+    "stream": "open_interest_hist_1m",
+    "registry_stream": "R12",
+    "tf": "M1",
+    "interval_us": 60000000,
+    "label_semantics": "START",
+    "interval_rule": "HALF_OPEN",
+    "empty_interval_semantics": {
+      "binance_um": "NO_EVENT"
+    },
+    "venues": [
+      "binance_um"
+    ],
+    "sort_key": [
+      "open_time",
+      "revision"
+    ],
+    "unique_key": [
+      "open_time",
+      "revision"
+    ],
+    "partition": "<venue>/<symbol>/open_interest_hist_1m/year=<yyyy>/month=<mm>",
+    "partition_by": "UTC calendar month of open_time",
+    "file_name": "part-<gen:06>-<seq:04>.parquet",
+    "compression": {
+      "codec": "zstd",
+      "level": 3
+    },
+    "row_group_rows": 1048576,
+    "retention_class": "ROLLUP_PERMANENT",
+    "store_row": "f"
+  },
+  "columns": [
+    {
+      "name": "open_time",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Snapshot instant (`create_time`, a whole 5-minute UTC boundary) = label (START) of its minute. Epoch µs UTC."
+    },
+    {
+      "name": "revision",
+      "arrow": "int32",
+      "nullable": false,
+      "description": "0 = first publication; a correction is a new row with a higher revision."
+    },
+    {
+      "name": "available_at",
+      "arrow": "timestamp_us_utc",
+      "nullable": false,
+      "description": "Historical archive: open_time + interval_us + publish_lag_us (staging_job PUBLISH_LAG); live capture: received_at of the REST response (RECEIVED_AT)."
+    },
+    {
+      "name": "sum_open_interest_e8",
+      "arrow": "decimal128_38_8",
+      "nullable": false,
+      "description": "Open interest in base-asset units × 1e8 (`sum_open_interest`; REST openInterestHist `sumOpenInterest`)."
+    }
+  ],
+  "row_rules": [
+    "open_time is a whole 5-minute UTC boundary (open_time % 300000000 == 0)",
+    "available_at >= open_time + interval_us (archive) / available_at <= created_at_us of the staging job (live)",
+    "sum_open_interest_e8 >= 0",
+    "revision >= 0 and (open_time, revision) unique within (venue, symbol); rows sorted by sort_key in every staging file and lake file",
+    "a minute without a row is NO_EVENT (not a snapshot minute); a missing snapshot is visible to readers as an older last snapshot, never a synthesized row",
+    "a row that breaks a rule refuses the whole staging job (no silent drop, no repair)"
+  ]
+}

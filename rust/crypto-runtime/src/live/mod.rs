@@ -2,8 +2,9 @@
 //! §3-3 · §4-1 · §5-3 · §5-5; STRATEGY §3 OBS-01; PLAN I34-a C80-10 · C80-11; T118).
 //!
 //! Safety (AGENTS.md §1-§3): only public GET and WebSocket market-data URLs exist
-//! ([`endpoint`]); there is no account, order, key, signing or other-venue capability, no
-//! credential is read, and nothing here places, cancels or amends anything. The recorder
+//! ([`endpoint`]) plus one read-only Hyperliquid info POST with a fixed body ([`hyperliquid`], no
+//! `/exchange`, no parameter, no signature); there is no account, order, key or signing
+//! capability, no credential is read, and nothing here places, cancels or amends anything. The recorder
 //! ([`recorder`]) is capture-only; `crypto-runtime record --run` starts it (대표님 approval, OWN-L).
 //!
 //! Modules: [`endpoint`] allowlist · [`policy`] numbers · [`clock`] the wall clock ·
@@ -23,6 +24,7 @@ pub mod census;
 pub mod clock;
 pub mod endpoint;
 pub mod error;
+pub mod hyperliquid;
 pub mod ingest;
 pub mod normalize;
 pub mod policy;

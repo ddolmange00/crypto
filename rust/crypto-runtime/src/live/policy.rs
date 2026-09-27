@@ -4,7 +4,10 @@
 use crypto_domain::num::Dur;
 
 use super::census::CensusSource;
-use super::endpoint::{AGG_TRADES_MAX_LIMIT, KLINES_MAX_LIMIT, RestEndpoint, WsStreamKind};
+use super::endpoint::{
+    AGG_TRADES_MAX_LIMIT, FUNDING_RATE_MAX_LIMIT, FUTURES_DATA_MAX_LIMIT, KLINES_MAX_LIMIT,
+    RestEndpoint, WsStreamKind,
+};
 use super::error::LiveError;
 
 /// Transport numbers.
@@ -93,6 +96,20 @@ pub struct RestPollPolicy {
     pub agg_trades_max_pages: u16,
     /// openInterest per symbol: R5 "1m 샘플".
     pub open_interest_every: Dur,
+    /// Poll offset after each 5m boundary for the `/futures/data` snapshots and fundingRate.
+    /// `# unverified initial` 30 s: the snapshot labelled T appeared 5~70 s after T (own measurement
+    /// 2026-09-27, `crypto_etl.lake_context_rows` PUBLISH_LAGS); a snapshot missed at +30 s is
+    /// served by the next poll (the page covers several periods).
+    pub five_minute_offset: Dur,
+    /// `limit` of the 5m statistics requests: 3 periods = 15 min, so two missed polls lose nothing.
+    /// `# unverified initial`.
+    pub five_minute_limit: u16,
+    /// `limit` of the fundingRate request: 3 settlements (the oldest gives the next one's
+    /// interval). `# unverified initial`.
+    pub funding_rate_limit: u16,
+    /// Hyperliquid `metaAndAssetCtxs` cadence. `# unverified initial` 60 s = R5 / R6 "1m 샘플" cadence;
+    /// weight 20 of the 1200/min IP budget (Hyperliquid docs "Rate limits and user limits").
+    pub hyperliquid_every: Dur,
 }
 
 /// Every number of the public ingest.
@@ -132,6 +149,10 @@ impl LivePolicy {
                 agg_trades_limit: 1000,
                 agg_trades_max_pages: 5,
                 open_interest_every: Dur::MINUTE,
+                five_minute_offset: Dur(30 * Dur::SECOND.0),
+                five_minute_limit: 3,
+                funding_rate_limit: 3,
+                hyperliquid_every: Dur::MINUTE,
             },
         }
     }
@@ -157,6 +178,7 @@ impl LivePolicy {
             r.one_minute_every,
             r.agg_trades_every,
             r.open_interest_every,
+            r.hyperliquid_every,
         ];
         let checks = [
             (durations.iter().all(|d| d.0 > 0), "durations > 0"),
@@ -180,6 +202,18 @@ impl LivePolicy {
                 "agg_trades_limit in 1..=1000 (aggTrades max)",
             ),
             (r.agg_trades_max_pages > 0, "agg_trades_max_pages > 0"),
+            (
+                (0..Dur::MINUTE.0 * 5).contains(&r.five_minute_offset.0),
+                "five_minute_offset in [0, 5m)",
+            ),
+            (
+                (1..=FUTURES_DATA_MAX_LIMIT).contains(&r.five_minute_limit),
+                "five_minute_limit in 1..=500 (/futures/data max)",
+            ),
+            (
+                (2..=FUNDING_RATE_MAX_LIMIT).contains(&r.funding_rate_limit),
+                "funding_rate_limit in 2..=1000 (an interval needs two settlements)",
+            ),
         ];
         match checks.iter().find(|(ok, _)| !ok) {
             Some((_, rule)) => Err(LiveError::Policy {
@@ -201,6 +235,7 @@ impl LivePolicy {
                 WsStreamKind::BookTicker | WsStreamKind::Kline1m | WsStreamKind::AggTrade,
             ) => Dur::MINUTE,
             CensusSource::Rest(endpoint) => self.poll_every(endpoint),
+            CensusSource::Hyperliquid(_) => self.rest_poll.hyperliquid_every,
         }
     }
 
@@ -212,6 +247,10 @@ impl LivePolicy {
             RestEndpoint::Klines1m | RestEndpoint::MarkPriceKlines1m => r.one_minute_every,
             RestEndpoint::AggTrades => r.agg_trades_every,
             RestEndpoint::OpenInterest => r.open_interest_every,
+            RestEndpoint::OpenInterestHist5m
+            | RestEndpoint::GlobalLongShortAccountRatio5m
+            | RestEndpoint::TopLongShortPositionRatio5m
+            | RestEndpoint::FundingRate => Dur(5 * Dur::MINUTE.0),
         }
     }
 

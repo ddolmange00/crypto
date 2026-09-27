@@ -201,8 +201,9 @@ pub struct Targets {
 }
 
 /// Source of a card evidence item (SC-CORE 카드 필드 `supporting_evidence[]` ·
-/// `conflicting_evidence[]`): the demoted evidence providers RF3 · RF4 · RF6 (§15 D-19) and the six
-/// microstructure features (PLAN I28 C60-01). Closed set.
+/// `conflicting_evidence[]`): the demoted evidence providers RF3 · RF4 · RF6 (§15 D-19), the six
+/// microstructure features (PLAN I28 C60-01) and the liquidation map (OBS-03 #7, PLAN I38-b).
+/// Closed set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EvidenceSource {
@@ -219,6 +220,9 @@ pub enum EvidenceSource {
     Reload,
     #[serde(rename = "SWEEP_1M")]
     Sweep1m,
+    /// Liquidation pressure at the card's anchor zone: map producer 7 (STRATEGY OBS-03 #7, a
+    /// strength modifier of an existing zone, `D_ESTIMATED`; PLAN I38-b C90-17).
+    LiqPressure,
 }
 
 /// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:

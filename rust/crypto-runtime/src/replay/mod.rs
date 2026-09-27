@@ -304,7 +304,16 @@ pub fn load_window_context(
     }
     let warmup = context::ContextPolicy::INITIAL.warmup;
     let t0 = (window.from_us - warmup.0).max(window.history_start.0);
-    Ok(ContextSeries::load(lake, t0, window.to_us)?)
+    let mut series = ContextSeries::load(lake, t0, window.to_us)?;
+    if switches.liquidation {
+        series.liquidation = Some(context::load_liq_series(
+            lake,
+            window.from_us,
+            window.to_us,
+            window.history_start.0,
+        )?);
+    }
+    Ok(series)
 }
 
 /// A replay sink that also receives the outcome lines.

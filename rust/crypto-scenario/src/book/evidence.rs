@@ -14,13 +14,25 @@
 //! - The lists are refreshed at creation and at every revision of the card while the step has a
 //!   feed for the card's symbol; an evidence change alone does not write a revision (a 1m feed
 //!   would otherwise append a revision per minute per card — the storage cap, ARCHITECTURE §3).
+//! - **`LIQ_PRESSURE`** (map producer 7, STRATEGY OBS-03 #7 — a strength modifier of the card's
+//!   anchor zone, never a level; PLAN I38-b): the zone band is read against the step's liquidation
+//!   map (`crypto_map::liquidation::evaluate_zone_pressure`). A cluster at the zone means price
+//!   arriving there triggers forced orders in the arrival direction (long liquidations = forced
+//!   sells at a support below, short liquidations = forced buys at a resistance above): continuation
+//!   fuel. So a cluster SUPPORTS the break cards (SC-SX support break, SC-RB resistance break) and
+//!   CONFLICTS with the hold cards (SC-SB support bounce, SC-RF resistance fail). Hypothesis
+//!   `# unverified initial` (the "sweep, then reverse" reading is the alternative); I33 keeps or
+//!   drops the item by ablation arm ㉓. No cluster, not enough history or too little OI coverage →
+//!   no item (never a neutral stance, I13). Provenance `D_ESTIMATED`; `available_at` = the latest
+//!   admission among the map's inputs.
 use std::collections::BTreeMap;
 
-use crypto_domain::num::Ts;
-use crypto_domain::scenario::{EvidenceItem, EvidenceSource, EvidenceStance};
-use crypto_domain::symbol::Side;
+use crypto_domain::envelope::Provenance;
+use crypto_domain::num::{Px, Ts};
+use crypto_domain::scenario::{CardKind, EvidenceItem, EvidenceSource, EvidenceStance};
+use crypto_map::liquidation::{ZoneSide, evaluate_zone_pressure};
 
-use super::input::SymbolEvidence;
+use super::input::{LiqFeed, SymbolEvidence};
 use super::{BookError, input_error};
 use crate::evidence::{EvidenceProvider, EvidenceRecord, EvidenceVerdict};
 use crate::micro::MicroFeature;
@@ -66,12 +78,47 @@ fn provider_item(record: &EvidenceRecord, stance: EvidenceStance) -> Option<Evid
     })
 }
 
+/// What the evidence of one card is read for: its kind (side) and anchor zone band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CardEvidenceKey {
+    pub kind: CardKind,
+    pub lo: Px,
+    pub hi: Px,
+}
+
+/// The `LIQ_PRESSURE` item of a card (module doc), `None` without a cluster at its zone.
+fn liquidation_item(
+    feed: &LiqFeed<'_>,
+    key: CardEvidenceKey,
+) -> Result<Option<EvidenceItem>, BookError> {
+    let side = match key.kind {
+        CardKind::SB | CardKind::SX => ZoneSide::Support,
+        CardKind::RB | CardKind::RF => ZoneSide::Resistance,
+    };
+    let pressure = evaluate_zone_pressure(feed.snapshot, (key.lo, key.hi), side, feed.policy)
+        .map_err(|_| input_error("liquidation zone band lo <= hi"))?;
+    if !pressure.is_some_and(|p| p.is_cluster) {
+        return Ok(None);
+    }
+    let stance = match key.kind {
+        CardKind::SX | CardKind::RB => EvidenceStance::Supporting,
+        CardKind::SB | CardKind::RF => EvidenceStance::Conflicting,
+    };
+    Ok(Some(EvidenceItem {
+        source: EvidenceSource::LiqPressure,
+        stance,
+        provenance: Provenance::DEstimated,
+        available_at: feed.snapshot.available_at,
+    }))
+}
+
 /// The card's evidence lists from the symbol's feed (module doc).
 pub(crate) fn build_card_evidence(
     feed: &SymbolEvidence<'_>,
-    side: Side,
+    key: CardEvidenceKey,
     decision_at: Ts,
 ) -> Result<EvidenceLists, BookError> {
+    let side = key.kind.side();
     let mut items: BTreeMap<EvidenceSource, EvidenceItem> = BTreeMap::new();
     if let Some(micro) = feed.micro {
         let lists = micro.lists;
@@ -99,6 +146,11 @@ pub(crate) fn build_card_evidence(
             items.entry(item.source).or_insert(item);
         }
     }
+    if let Some(liquidation) = &feed.liquidation
+        && let Some(item) = liquidation_item(liquidation, key)?
+    {
+        items.entry(item.source).or_insert(item);
+    }
     if items.values().any(|item| item.available_at > decision_at) {
         return Err(input_error("evidence available by decision_at (I1)"));
     }
@@ -106,4 +158,66 @@ pub(crate) fn build_card_evidence(
         .into_values()
         .partition(|item| item.stance == EvidenceStance::Supporting);
     Ok((supporting, conflicting))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crypto_domain::num::Money;
+    use crypto_domain::symbol::Symbol;
+    use crypto_map::liquidation::{LiqBucket, LiqMapPolicy, LiqMapSnapshot};
+
+    const E8: i64 = 100_000_000;
+
+    fn snapshot() -> LiqMapSnapshot {
+        let bucket = |lo: i64, long: i128| LiqBucket {
+            lo: Px(lo * E8),
+            hi: Px((lo + 100) * E8),
+            long_liq: Money(long),
+            short_liq: Money(0),
+        };
+        let mut buckets: Vec<LiqBucket> = (0..200)
+            .map(|k| bucket(87_000 + 100 * k, i128::from(10 * E8)))
+            .collect();
+        buckets[100] = bucket(97_000, i128::from(400 * E8));
+        LiqMapSnapshot {
+            symbol: Symbol::BTC,
+            at: Ts(0),
+            available_at: Ts(0),
+            epoch: Ts(0),
+            bucket_width: Px(100 * E8),
+            buckets,
+            intervals: 10,
+            intervals_with_oi: 10,
+            intervals_with_venue: 0,
+        }
+    }
+
+    fn key(kind: CardKind, lo: i64) -> CardEvidenceKey {
+        CardEvidenceKey {
+            kind,
+            lo: Px(lo * E8),
+            hi: Px((lo + 100) * E8),
+        }
+    }
+
+    #[test]
+    fn a_cluster_at_the_zone_supports_breaks_and_conflicts_with_holds() -> Result<(), BookError> {
+        let snap = snapshot();
+        let feed = LiqFeed {
+            snapshot: &snap,
+            policy: &LiqMapPolicy::INITIAL,
+        };
+        let stance_of = |kind| -> Result<Option<EvidenceStance>, BookError> {
+            Ok(liquidation_item(&feed, key(kind, 97_000))?.map(|item| item.stance))
+        };
+        assert_eq!(stance_of(CardKind::SX)?, Some(EvidenceStance::Supporting));
+        assert_eq!(stance_of(CardKind::RB)?, Some(EvidenceStance::Supporting));
+        assert_eq!(stance_of(CardKind::SB)?, Some(EvidenceStance::Conflicting));
+        assert_eq!(stance_of(CardKind::RF)?, Some(EvidenceStance::Conflicting));
+        let item = liquidation_item(&feed, key(CardKind::SB, 97_000))?;
+        assert_eq!(item.map(|i| i.provenance), Some(Provenance::DEstimated));
+        assert_eq!(liquidation_item(&feed, key(CardKind::SB, 95_500))?, None);
+        Ok(())
+    }
 }

@@ -11,7 +11,7 @@ pub enum LiveError {
     LimitOutOfRange { limit: u16, max: u16 },
     #[error("a combined WebSocket subscription needs at least one stream")]
     EmptySubscription,
-    #[error("stream `{id}` is not in the kernel input registry R1~R12")]
+    #[error("stream `{id}` is not in the kernel input registry R1~R13")]
     UnregisteredStream { id: &'static str },
     #[error("malformed frame: {detail}")]
     Frame { detail: String },
@@ -22,6 +22,14 @@ pub enum LiveError {
     #[error("{endpoint:?} rate limited (HTTP {status}); retry after {retry_after_s:?} s")]
     RateLimited {
         endpoint: RestEndpoint,
+        status: u16,
+        retry_after_s: Option<u64>,
+    },
+    #[error("{venue} answered HTTP {status}")]
+    VenueHttpStatus { venue: &'static str, status: u16 },
+    #[error("{venue} rate limited (HTTP {status}); retry after {retry_after_s:?} s")]
+    VenueRateLimited {
+        venue: &'static str,
         status: u16,
         retry_after_s: Option<u64>,
     },

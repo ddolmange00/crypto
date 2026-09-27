@@ -75,7 +75,7 @@ fn t45_envelope_with_non_core_symbol_is_refused_at_load() {
     assert_eq!(ok.symbol, Some(Symbol::ETH));
     let error = serde_json::from_value::<EventEnvelope>(envelope_json("DOGE", "R1")).unwrap_err();
     assert!(error.to_string().contains("SYMBOL_NOT_ALLOWED"), "{error}");
-    let error = serde_json::from_value::<EventEnvelope>(envelope_json("BTC", "R13")).unwrap_err();
+    let error = serde_json::from_value::<EventEnvelope>(envelope_json("BTC", "R14")).unwrap_err();
     assert!(
         error
             .to_string()

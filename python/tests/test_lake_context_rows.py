@@ -20,7 +20,7 @@ SEP_01_US = 1_788_220_800_000_000
 
 def _root(tmp_path):
     root = build_lake_root(tmp_path)
-    for name in ("funding_rate.v1.json", "positioning.v1.json", "agg_trade_flow.v1.json"):
+    for name in ("funding_rate.v1.json", "positioning.v1.json", "agg_trade_flow.v1.json", "open_interest_hist.v1.json"):
         shutil.copyfile(REPO / SCHEMA_DIR / name, root / SCHEMA_DIR / name)
     return root
 
@@ -96,6 +96,26 @@ def test_older_float_repr_ratios_round_half_even_and_rows_without_a_ratio_or_off
     assert (rows[0]["global_long_short_ratio_e8"], rows[0]["top_position_long_short_ratio_e8"]) == (287093426, 86159751)
     report = result.report
     assert (report["metrics_ratio_quantized"], report["metrics_rows_without_ratio"], report["metrics_rows_off_grid"]) == (2, 1, 1)
+
+
+def test_metrics_open_interest_stages_exact_e8_and_rows_without_it_are_counted(tmp_path):
+    """PLAN I38-b: the same metrics member → open_interest_hist_1m (sum_open_interest, 16-decimal archive text)."""
+    root = _root(tmp_path)
+    day = (AUG_01_US, AUG_01_US + 24 * 60 * MINUTE_US)
+    lines = [
+        ",".join(METRICS_HEADER),
+        "2026-08-01 00:05:00,BTCUSDT,112149.6290000000000000,7074322410.33,2.15,1.47,2.08,2.01",
+        "2026-08-01 00:00:00,BTCUSDT,112026.1090000000000000,7056681442.46,2.16,1.48,2.07,1.31",
+        '2026-08-01 00:10:00,BTCUSDT,"",1.0,2.1,1.5,2.2,1.0',
+        "2026-08-01 00:15:00,BTCUSDT,74930.491000004,2971533467.68,2.1,1.5,2.2,1.0",
+    ]
+    path = write_zip(root / "src" / "BTCUSDT-metrics-2026-08-01.zip", "BTCUSDT-metrics-2026-08-01.csv", "\n".join(lines) + "\n")
+    result = ls.create_staging_job(root, "binance_um", "BTC", "open_interest_hist_1m", [_source(path, "binance_metrics_oi", day)], created_at_us=7, free_space=plenty)
+    rows = _rows(result)
+    assert [_us(row["open_time"]) for row in rows] == [AUG_01_US, AUG_01_US + 5 * MINUTE_US, AUG_01_US + 15 * MINUTE_US]
+    assert [int(row["sum_open_interest_e8"].scaleb(8)) for row in rows] == [11202610900000, 11214962900000, 7493049100000]
+    assert all(_us(row["available_at"]) == _us(row["open_time"]) + 5 * MINUTE_US for row in rows), "snapshot T visible at T + 5m"
+    assert (result.report["metrics_rows_without_oi"], result.report["metrics_oi_quantized"]) == (1, 1)
 
 
 def test_aggtrades_fold_per_minute_and_a_minute_with_an_id_hole_is_not_emitted(tmp_path):

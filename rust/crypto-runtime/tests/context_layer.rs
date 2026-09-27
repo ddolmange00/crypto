@@ -1,6 +1,7 @@
-//! Context layer ① (PLAN I38-a; `crypto_runtime::replay::context`): on the lake's real context
-//! streams the inputs reach their consumers, nothing admitted after `decision_at` is read (PIT, I1),
-//! and each context arm (⑳ ㉑ ㉒) changes the kernel's decisions.
+//! Context layer ① ② (PLAN I38-a · I38-b; `crypto_runtime::replay::context`): on the lake's real
+//! context streams the inputs reach their consumers, nothing admitted after `decision_at` is read
+//! (PIT, I1), and each context arm (⑳ ㉑ ㉒ ㉓) changes the kernel's decisions; the liquidation map
+//! (㉓) changes card evidence only — card creation, gates and funnel are the same with it off.
 mod kernel_fixture;
 
 use std::collections::BTreeMap;
@@ -152,14 +153,30 @@ fn context_inputs_reach_every_provider_and_read_nothing_after_decision_at() -> F
     Ok(())
 }
 
-/// Evidence items of the scenario revision payloads by source, and the revisions still tagged
-/// FUNDING_ESTIMATED, of one kernel replay.
+/// What one kernel replay put on its cards: decision hash, evidence items by source, revisions still
+/// tagged FUNDING_ESTIMATED, and the count of each durable transition kind.
+struct CardTally {
+    hash: String,
+    sources: BTreeMap<String, usize>,
+    estimated: usize,
+    kinds: BTreeMap<String, usize>,
+}
+
 fn tally_cards(switches: ContextSwitches) -> Fallible<(String, BTreeMap<String, usize>, usize)> {
+    let tally = tally_cards_full(switches)?;
+    Ok((tally.hash, tally.sources, tally.estimated))
+}
+
+fn tally_cards_full(switches: ContextSwitches) -> Fallible<CardTally> {
     let mut spec = lake_spec("context_arm", AUG_20_2026, 4, true);
     spec.policies.context = switches;
     let mut sources: BTreeMap<String, usize> = BTreeMap::new();
     let mut estimated = 0usize;
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
     let mut observe = |_: Ts, chained: &[crypto_runtime::chain::DurableTransition]| {
+        for transition in chained {
+            *kinds.entry(format!("{:?}", transition.kind)).or_default() += 1;
+        }
         for transition in chained.iter().filter(|t| {
             matches!(
                 t.kind,
@@ -180,7 +197,12 @@ fn tally_cards(switches: ContextSwitches) -> Fallible<(String, BTreeMap<String, 
         }
     };
     let outcome = execute_kernel_run_observed(&spec, None, None, &mut observe)?;
-    Ok((outcome.decision_hash, sources, estimated))
+    Ok(CardTally {
+        hash: outcome.decision_hash,
+        sources,
+        estimated,
+        kinds,
+    })
 }
 
 /// ㉑ ㉒ OFF removes every evidence item from the cards, ⑳ OFF brings FUNDING_ESTIMATED back; each
@@ -192,6 +214,7 @@ fn evidence_reaches_the_cards_and_each_context_arm_changes_the_decisions() -> Fa
     let (hash_quiet, sources_quiet, _) = tally_cards(ContextSwitches {
         providers: false,
         micro: false,
+        liquidation: false,
         ..on
     })?;
     let (hash_fallback, _, estimated_off) = tally_cards(ContextSwitches {
@@ -211,5 +234,31 @@ fn evidence_reaches_the_cards_and_each_context_arm_changes_the_decisions() -> Fa
     assert!(estimated_off > 0);
     assert_ne!(hash_on, hash_quiet);
     assert_ne!(hash_on, hash_fallback);
+    Ok(())
+}
+
+/// ㉓ (PLAN I38-b): the liquidation map puts `LIQ_PRESSURE` items (D_ESTIMATED) on cards whose anchor
+/// zone holds a cluster; switching it off removes exactly those items and changes the DecisionHash,
+/// while every durable transition kind keeps its count (no card created, gated, triggered or
+/// expired differently) — the reason the switch is default ON (a strength modifier, OBS-03 #7).
+#[test]
+fn liquidation_map_changes_card_evidence_only() -> Fallible<()> {
+    let on = tally_cards_full(ContextSwitches::V3_INITIAL)?;
+    let off = tally_cards_full(ContextSwitches {
+        liquidation: false,
+        ..ContextSwitches::V3_INITIAL
+    })?;
+    let items = on.sources.get("LIQ_PRESSURE").copied().unwrap_or(0);
+    assert!(
+        items > 0,
+        "no LIQ_PRESSURE item reached a card: {:?}",
+        on.sources
+    );
+    assert_eq!(off.sources.get("LIQ_PRESSURE"), None);
+    let mut without = on.sources.clone();
+    without.remove("LIQ_PRESSURE");
+    assert_eq!(without, off.sources, "the other evidence is untouched");
+    assert_eq!(on.kinds, off.kinds, "same transitions of every kind");
+    assert_ne!(on.hash, off.hash);
     Ok(())
 }

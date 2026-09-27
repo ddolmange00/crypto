@@ -1,6 +1,6 @@
-"""Binance Vision context archives (PLAN I38-a): plan, CHECKSUM-verified download and staging sources for
-``fundingRate`` (monthly) → ``funding_1m``, ``metrics`` (daily) → ``positioning_1m`` and ``aggTrades`` (monthly +
-daily) → ``trades_1m``.
+"""Binance Vision context archives (PLAN I38-a · I38-b): plan, CHECKSUM-verified download and staging sources for
+``fundingRate`` (monthly) → ``funding_1m``, ``metrics`` (daily) → ``positioning_1m`` and ``open_interest_hist_1m``
+(the same daily files, two formats) and ``aggTrades`` (monthly + daily) → ``trades_1m``.
 
 **Endpoints (public GET only)**: the bucket listing and objects of :mod:`crypto_etl.sources.binance_archive`
 (``data/futures/um/<cadence>/<dir>/<PAIR>/<PAIR>-<dir>-<period>.zip`` + ``.CHECKSUM``, verified on the listing
@@ -30,6 +30,7 @@ from crypto_etl.sources.replay_inventory import CORE_PAIRS, format_day, period_e
 CONTEXT_STREAMS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "funding_1m": ("fundingRate", "binance_funding", ("monthly",)),
     "positioning_1m": ("metrics", "binance_metrics", ("daily",)),
+    "open_interest_hist_1m": ("metrics", "binance_metrics_oi", ("daily",)),
     "trades_1m": ("aggTrades", "binance_aggtrades", ("monthly", "daily")),
 }
 

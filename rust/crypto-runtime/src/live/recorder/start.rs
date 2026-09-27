@@ -344,6 +344,10 @@ impl RollupSink for WatermarkGatedSink<'_> {
         self.apply_step().record_premium(symbol, row)
     }
 
+    fn record_context(&mut self, row: super::context::ContextRow) -> Result<(), LiveError> {
+        self.apply_step().record_context(row)
+    }
+
     fn release_due(&mut self, now: Ts) -> Result<(), LiveError> {
         self.apply_step().release_due(now)
     }

@@ -44,6 +44,7 @@ pub enum RowRule {
     FundingIntervalHours,
     SnapshotOnFiveMinutes,
     RatioPositive,
+    MaxLeverageRange,
 }
 
 impl RowRule {
@@ -104,6 +105,7 @@ impl RowRule {
             Self::RatioPositive => {
                 "global_long_short_ratio_e8 > 0 and top_position_long_short_ratio_e8 > 0"
             }
+            Self::MaxLeverageRange => "1 <= max_leverage <= 200",
         }
     }
 }

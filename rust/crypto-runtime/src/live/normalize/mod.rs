@@ -14,9 +14,10 @@
 //!   replaying a frame) has the same id.
 //!
 //! Registry rows: bookTicker R8, depth R10, markPrice WS / premiumIndex R6, markPriceKlines R3,
-//! klines / WS kline R1, aggTrade R9, openInterest R5. Classes (§5-5): Bar (kline, tf 1m), Mark
-//! (mark samples and klines), Book (bookTicker, depth, aggTrade — see `endpoint::ws_event_class`),
-//! Deriv (open interest).
+//! klines / WS kline R1, aggTrade R9, openInterest R5, `/futures/data` 5m snapshots R12, settled
+//! fundingRate R4, Hyperliquid asset contexts R13 (venue `hyperliquid`). Classes (§5-5): Bar (kline,
+//! tf 1m), Mark (mark samples and klines), Book (bookTicker, depth, aggTrade — see
+//! `endpoint::ws_event_class`), Deriv (open interest, positioning, settlements, asset contexts).
 pub(crate) mod fields;
 pub mod rest;
 pub mod ws;
@@ -33,6 +34,7 @@ use serde_json::Value;
 
 use super::census::{CensusKey, CensusSource};
 use super::error::LiveError;
+use super::hyperliquid::HlAssetCtx;
 
 /// Envelope `schema_version` of live frames.
 pub const LIVE_ENVELOPE_SCHEMA_VERSION: u32 = 1;
@@ -115,7 +117,28 @@ pub enum MarketPayload {
     Kline(KlineBar),
     MarkKline(MarkKline),
     AggTrade(AggTrade),
-    OpenInterest { open_interest: Qty },
+    OpenInterest {
+        open_interest: Qty,
+    },
+    /// One 5m OI snapshot (`openInterestHist.sumOpenInterest`, base units × 1e8).
+    OpenInterestHist {
+        at: Ts,
+        open_interest: Vol,
+    },
+    /// One 5m long/short ratio snapshot (global account or top-trader position, by source).
+    LongShortRatio {
+        at: Ts,
+        ratio: Rate,
+    },
+    /// One settled funding rate; `interval_hours` from the previous settlement of the same
+    /// response (`None` for the oldest row of a response).
+    FundingSettlement {
+        funding_time: Ts,
+        rate: Rate,
+        interval_hours: Option<i32>,
+    },
+    /// One Hyperliquid coin's asset context (R13).
+    HlAssetCtx(HlAssetCtx),
 }
 
 /// One decoded frame before sequencing.
@@ -149,9 +172,23 @@ pub(crate) fn compute_payload_hash(value: &Value) -> Result<Digest32, LiveError>
     Ok(Digest32(tagged_hash(PAYLOAD_HASH_TAG, &bytes)))
 }
 
-fn compute_event_id(symbol: Symbol, stream: StreamId, payload_hash: Digest32) -> EventId {
+/// Venue of a frame's source: Hyperliquid for its info requests, Binance USDⓈ-M otherwise.
+pub fn venue_of(source: CensusSource) -> Venue {
+    match source {
+        CensusSource::Hyperliquid(_) => Venue::Hyperliquid,
+        CensusSource::Ws(_) | CensusSource::Rest(_) => Venue::BinanceUm,
+    }
+}
+
+fn compute_event_id(
+    venue: Venue,
+    symbol: Symbol,
+    stream: StreamId,
+    payload_hash: Digest32,
+) -> EventId {
     let mut hasher = TaggedHasher::new(EVENT_ID_TAG);
-    for part in ["binance_um", symbol.code(), stream.as_str()] {
+    let venue = crypto_store::lake::venue_name(venue);
+    for part in [venue, symbol.code(), stream.as_str()] {
         hasher.update(part.as_bytes());
         hasher.update(&[0]);
     }
@@ -188,9 +225,10 @@ impl IngestSequencer {
     pub fn assign(&mut self, frame: DecodedFrame, quality: CapabilityState) -> SequencedFrame {
         let ingest_seq = self.next;
         self.next = self.next.saturating_add(1);
+        let venue = venue_of(frame.source);
         let envelope = EventEnvelope {
-            event_id: compute_event_id(frame.symbol, frame.stream, frame.payload_hash),
-            venue: Venue::BinanceUm,
+            event_id: compute_event_id(venue, frame.symbol, frame.stream, frame.payload_hash),
+            venue,
             symbol: Some(frame.symbol),
             stream: frame.stream,
             source_event_time: frame.source_event_time,
@@ -203,7 +241,7 @@ impl IngestSequencer {
             payload_hash: frame.payload_hash,
             provenance: Provenance::ADirect,
             quality,
-            capability_id: Some(capability_of(frame.source)),
+            capability_id: capability_of(frame.source),
         };
         SequencedFrame {
             event: ClassifiedEvent {
@@ -217,9 +255,10 @@ impl IngestSequencer {
     }
 }
 
-fn capability_of(source: CensusSource) -> crypto_domain::capability::Capability {
+fn capability_of(source: CensusSource) -> Option<crypto_domain::capability::Capability> {
     match source {
-        CensusSource::Ws(kind) => kind.capability(),
+        CensusSource::Ws(kind) => Some(kind.capability()),
         CensusSource::Rest(endpoint) => endpoint.capability(),
+        CensusSource::Hyperliquid(kind) => Some(kind.capability()),
     }
 }

@@ -31,10 +31,11 @@
 //! - ⑭ churn arm = the PARAM-00 value "24봉 안 2회"; τ_max arm = ∞ (the grid end; 2 · 5 are R07-a
 //!   rows 14-15, a separate numeric axis).
 //! - `mgmt.max_adds` ∈ [0, 2]: the `Layer` contract admits PYRAMID layers 1 and 2 only.
-//! - **Context arms ⑳ ㉑ ㉒** (PLAN I38-a "절제 on/off", 컨텍스트 층 원칙 "I33에서 넣은 버전/뺀 버전
-//!   비교"): one context switch OFF each (`crate::replay::context::ContextSwitches`). ⑲ stays
-//!   reserved for the EVID-00 RANGE ratchet arm (R07 잔여, M1 이후), so the context arms are numbered
-//!   from 20. Registered 2026-09-27 before any context replay result was read (T135).
+//! - **Context arms ⑳ ㉑ ㉒ ㉓** (PLAN I38-a · I38-b "절제 on/off", 컨텍스트 층 원칙 "I33에서 넣은
+//!   버전/뺀 버전 비교"): one context switch OFF each (`crate::replay::context::ContextSwitches`). ⑲
+//!   stays reserved for the EVID-00 RANGE ratchet arm (R07 잔여, M1 이후), so the context arms are
+//!   numbered from 20. ⑳~㉒ registered 2026-09-27 before any context replay result was read (T135);
+//!   ㉓ (liquidation map, I38-b) registered 2026-09-27 before any liquidation-map replay result.
 mod apply;
 mod hash;
 pub mod toml_subset;
@@ -91,10 +92,12 @@ pub enum AblationArm {
     ContextProviders,
     /// ㉒ 컨텍스트 미세구조 CVD · OFI · 테이커(I38-a) 켬 → 끔.
     ContextMicro,
+    /// ㉓ 컨텍스트 청산맵(지도 생산자 7, I38-b) 켬 → 끔: `LIQ_PRESSURE` 증거 항목 없음.
+    ContextLiquidation,
 }
 
 impl AblationArm {
-    pub const ALL: [AblationArm; 21] = [
+    pub const ALL: [AblationArm; 22] = [
         AblationArm::MapHigherLevels,
         AblationArm::RoomGate,
         AblationArm::StagedEntry,
@@ -116,9 +119,10 @@ impl AblationArm {
         AblationArm::ContextFunding,
         AblationArm::ContextProviders,
         AblationArm::ContextMicro,
+        AblationArm::ContextLiquidation,
     ];
 
-    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳ ㉑ ㉒ = 20..=22 (context arms, module docs; ⑲ reserved).
+    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉓ = 20..=23 (context arms, module docs; ⑲ reserved).
     pub fn number(self) -> u8 {
         let index = AblationArm::ALL
             .iter()
@@ -246,6 +250,8 @@ config_keys! {
     ContextProviders => "context.providers", ValueKind::Bool;
     /// ㉒ `ContextSwitches.micro`.
     ContextMicro => "context.micro", ValueKind::Bool;
+    /// ㉓ `ContextSwitches.liquidation`.
+    ContextLiquidation => "context.liquidation", ValueKind::Bool;
 }
 
 impl ConfigKey {
@@ -391,6 +397,11 @@ pub const REGISTRY: &[ArmVariant] = &[
     variant!(ContextFunding, "OFF", [(ContextFunding, Bool(false))]),
     variant!(ContextProviders, "OFF", [(ContextProviders, Bool(false))]),
     variant!(ContextMicro, "OFF", [(ContextMicro, Bool(false))]),
+    variant!(
+        ContextLiquidation,
+        "OFF",
+        [(ContextLiquidation, Bool(false))]
+    ),
 ];
 
 /// The registered variant `(arm, name)`.
@@ -405,7 +416,7 @@ pub fn find_variant(arm: AblationArm, name: &str) -> Option<&'static ArmVariant>
 pub enum AblationError {
     #[error(transparent)]
     Toml(#[from] toml_subset::TomlSubsetError),
-    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=22) and `variant`")]
+    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=23) and `variant`")]
     ArmHeader,
     #[error("key `{0}` is not a registry key")]
     UnknownKey(String),

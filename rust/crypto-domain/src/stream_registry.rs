@@ -1,4 +1,4 @@
-//! Kernel input registry R1~R12 (ARCHITECTURE.md §3-3). No IO.
+//! Kernel input registry R1~R13 (ARCHITECTURE.md §3-3). No IO.
 //!
 //! A stream that is not in [`STREAM_REGISTRY`] has no store handle (§3-3, DP-2 "선언 먼저"), and
 //! the lake rows of the storage contract (§3-2) derive from this table only. Input and consumer
@@ -42,7 +42,7 @@ impl StreamStorage {
 /// One registry row (§3-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSpec {
-    /// `R1` … `R11`.
+    /// `R1` … `R13`.
     pub id: &'static str,
     /// §3-3 "입력".
     pub input: &'static str,
@@ -51,7 +51,7 @@ pub struct StreamSpec {
     pub storage: StreamStorage,
 }
 
-/// Registry R1~R12 in §3-3 order.
+/// Registry R1~R13 in §3-3 order.
 pub const STREAM_REGISTRY: &[StreamSpec] = &[
     StreamSpec {
         id: "R1",
@@ -121,8 +121,17 @@ pub const STREAM_REGISTRY: &[StreamSpec] = &[
     },
     StreamSpec {
         id: "R12",
-        input: "포지셔닝 5m 스냅샷(전체 계정 롱숏비·상위 트레이더 포지션 롱숏비, Binance Vision metrics 아카이브·/futures/data 공개 REST)",
-        consumers: &["증거 RF3 · RF6(기록)"],
+        input: "포지셔닝 5m 스냅샷(전체 계정 롱숏비·상위 트레이더 포지션 롱숏비·OI 합계, Binance Vision metrics 아카이브·/futures/data 공개 REST)",
+        consumers: &[
+            "증거 RF3 · RF6(기록)",
+            "청산맵 생산자 7(OI 합계, PLAN I38-b)",
+        ],
+        storage: StreamStorage::LakePermanent,
+    },
+    StreamSpec {
+        id: "R13",
+        input: "Hyperliquid 공개 자산 컨텍스트 1m 샘플(metaAndAssetCtxs: OI·펀딩·mark·oracle·최대 레버리지, POST /info 읽기 전용, 전진 수집 전용)",
+        consumers: &["청산맵 생산자 7(교차 venue OI, PLAN I38-b)"],
         storage: StreamStorage::LakePermanent,
     },
 ];
@@ -137,9 +146,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_lists_r1_to_r12_in_order_with_consumers() {
+    fn registry_lists_r1_to_r13_in_order_with_consumers() {
         let ids: Vec<&str> = STREAM_REGISTRY.iter().map(|spec| spec.id).collect();
-        let expected: Vec<String> = (1..=12).map(|n| format!("R{n}")).collect();
+        let expected: Vec<String> = (1..=13).map(|n| format!("R{n}")).collect();
         assert_eq!(ids, expected);
         assert!(
             STREAM_REGISTRY
@@ -154,7 +163,7 @@ mod tests {
             find_stream("R9").map(|spec| spec.storage),
             Some(StreamStorage::RollupPermanentRawEventSlice)
         );
-        assert!(find_stream("R13").is_none());
+        assert!(find_stream("R14").is_none());
         assert!(find_stream("r1").is_none());
         assert!(!StreamStorage::NotPersisted.is_persisted());
         assert!(StreamStorage::NotPersisted.store_rows().is_empty());

@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use crypto_domain::symbol::{Symbol, Venue};
 
-use super::context_rows::{FundingRow, PositioningRow};
+use super::context_rows::{FundingRow, OpenInterestHistRow, PositioningRow};
 use super::error::LakeError;
 use super::generation::{build_seal, order_series};
+use super::hl_rows::HlAssetCtxRow;
 use super::manifest::{
     FileEntry, LakeManifest, LoadedManifest, SeriesEntry, load_venue_manifest, write_lake_manifest,
 };
@@ -115,6 +116,12 @@ pub fn execute_lake_compaction(
         }
         LakeStream::Positioning1m => {
             compact_locked::<PositioningRow>(request, &loaded, series, partition, now_us)
+        }
+        LakeStream::OpenInterestHist1m => {
+            compact_locked::<OpenInterestHistRow>(request, &loaded, series, partition, now_us)
+        }
+        LakeStream::HlAssetCtx1m => {
+            compact_locked::<HlAssetCtxRow>(request, &loaded, series, partition, now_us)
         }
         LakeStream::Mark1m => {
             compact_locked::<MarkRow>(request, &loaded, series, partition, now_us)

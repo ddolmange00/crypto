@@ -20,7 +20,7 @@ use crypto_domain::capability::{Capability, CapabilityState, MaskState};
 use crypto_domain::envelope::Provenance;
 use crypto_domain::num::{Dur, Px, Qty, Ts, Vol};
 use crypto_domain::shadow::MarkSource;
-use crypto_domain::symbol::{CORE_SYMBOLS, Symbol, symbol_rank};
+use crypto_domain::symbol::{CORE_SYMBOLS, Symbol, Venue, symbol_rank};
 use crypto_runtime::live::census::{CapabilityCensus, CensusKey, CensusSource};
 use crypto_runtime::live::clock::WallClock;
 use crypto_runtime::live::endpoint::{
@@ -28,6 +28,7 @@ use crypto_runtime::live::endpoint::{
     WsStreamKind, parse_stream_name,
 };
 use crypto_runtime::live::error::LiveError;
+use crypto_runtime::live::hyperliquid::{HlInfoType, decode_asset_ctxs};
 use crypto_runtime::live::ingest::{IngestInput, compute_rate_limit_pause};
 use crypto_runtime::live::normalize::rest::decode_rest_body;
 use crypto_runtime::live::normalize::ws::decode_ws_text;
@@ -151,6 +152,12 @@ impl RollupSink for MemorySink {
         Ok(())
     }
     fn release_due(&mut self, _now: Ts) -> Result<(), LiveError> {
+        Ok(())
+    }
+    fn record_context(
+        &mut self,
+        _row: crypto_runtime::live::recorder::context::ContextRow,
+    ) -> Result<(), LiveError> {
         Ok(())
     }
     fn record_bar(&mut self, symbol: Symbol, row: BarRow) -> Result<(), LiveError> {
@@ -302,6 +309,67 @@ fn rest_decode_admits_only_confirmed_bars_and_contiguous_trades() -> TestResult 
 /// Drives a recorder core through 10 minutes of this host's measured reality: bookTicker and
 /// depth deliver, markPrice@1s / kline_1m / aggTrade connect and deliver nothing, every REST
 /// poll succeeds.
+/// `metaAndAssetCtxs` body listing the five core coins (and one other coin first).
+fn hl_asset_ctxs_body() -> String {
+    let names = ["HYPE", "BTC", "ETH", "SOL", "XRP", "BNB"];
+    let universe: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#"{{"name":"{name}","szDecimals":2,"maxLeverage":20}}"#))
+        .collect();
+    let ctxs: Vec<String> = names
+        .iter()
+        .map(|_| r#"{"funding":"0.0000125","openInterest":"1234.5","markPx":"100.1","oraclePx":"100.0","premium":"0.0001"}"#.to_string())
+        .collect();
+    format!(
+        r#"[{{"universe":[{}]}},[{}]]"#,
+        universe.join(","),
+        ctxs.join(",")
+    )
+}
+
+/// The context endpoints of PLAN I38-b at the poll instant `ms` (5m boundary + 30 s): OI and the two
+/// ratios for the last two snapshots, the last three funding settlements.
+fn feed_context(
+    core: &mut RecorderCore,
+    sink: &mut dyn RollupSink,
+    symbol: Symbol,
+    ms: i64,
+) -> Result<(), Box<dyn Error>> {
+    let snapshot = T0_MS + ms - 30_000;
+    for endpoint in [
+        RestEndpoint::OpenInterestHist5m,
+        RestEndpoint::GlobalLongShortAccountRatio5m,
+        RestEndpoint::TopLongShortPositionRatio5m,
+    ] {
+        let rows: Vec<String> = [snapshot - 300_000, snapshot]
+            .iter()
+            .map(|t| {
+                format!(
+                    r#"{{"symbol":"{}","sumOpenInterest":"1000.5","longShortRatio":"1.2500","timestamp":"{t}"}}"#,
+                    code(symbol)
+                )
+            })
+            .collect();
+        let request = PublicRestRequest::futures_data_5m(endpoint, symbol, 3)?;
+        let body = format!("[{}]", rows.join(","));
+        core.apply_input(rest_polled(&request, &body, at_ms(ms + 70))?, sink)?;
+    }
+    let settlements: Vec<String> = [-16, -8, 0]
+        .iter()
+        .map(|h| {
+            format!(
+                r#"{{"symbol":"{}","fundingTime":{},"fundingRate":"0.00010000","markPrice":"100.0"}}"#,
+                code(symbol),
+                T0_MS + h * 3_600_000
+            )
+        })
+        .collect();
+    let request = PublicRestRequest::funding_rate(symbol, 3)?;
+    let body = format!("[{}]", settlements.join(","));
+    core.apply_input(rest_polled(&request, &body, at_ms(ms + 80))?, sink)?;
+    Ok(())
+}
+
 fn simulate_host(core: &mut RecorderCore, sink: &mut dyn RollupSink) -> Result<(), Box<dyn Error>> {
     let pairs: BTreeSet<_> = CORE_SYMBOLS
         .iter()
@@ -355,6 +423,20 @@ fn simulate_host(core: &mut RecorderCore, sink: &mut dyn RollupSink) -> Result<(
                 );
                 core.apply_input(rest_polled(&request, &body, at_ms(ms + 60))?, sink)?;
             }
+            if ms % 300_000 == 30_000 {
+                feed_context(core, sink, symbol, ms)?;
+            }
+        }
+        if ms % 60_000 == 2_000 {
+            let frames = decode_asset_ctxs(hl_asset_ctxs_body().as_bytes(), at_ms(ms + 90))?;
+            core.apply_input(
+                IngestInput::HlPolled {
+                    kind: HlInfoType::MetaAndAssetCtxs,
+                    frames,
+                    at: at_ms(ms + 90),
+                },
+                sink,
+            )?;
         }
         if ms % 1_000 == 0 {
             core.evaluate(at_ms(ms + 100), sink)?;
@@ -908,9 +990,20 @@ fn store_sink_writes_consumed_frames_ahead_and_stages_every_rollup_stream() -> T
         job_dirs.push(job.dir.clone());
     }
     assert_eq!(staged.len(), 5 * LakeStream::ALL.len());
-    // Bars and marks also have the 23:59 minute of the previous hour: its own window job.
+    // Extra window jobs of the previous hours: bars and marks (the 23:59 minute), the OI and
+    // positioning snapshot of 23:55, and the funding settlements labelled 15:59 and 23:59 (the
+    // 00:00 settlement's bar closes at 00:00, PLAN I38-b labelling) — no row of 00:xx.
     assert_eq!(counters.jobs_staged, job_dirs.len() as u64);
-    assert_eq!(job_dirs.len(), 5 * (LakeStream::ALL.len() + 2));
+    assert_eq!(job_dirs.len(), 5 * (LakeStream::ALL.len() + 2 + 2 + 1));
+    let venues: BTreeSet<Venue> = job_dirs
+        .iter()
+        .map(|dir| load_staging_job(dir).map(|job| job.job.venue))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        venues,
+        [Venue::BinanceUm, Venue::Hyperliquid].into_iter().collect(),
+        "R13 rows stage under the hyperliquid venue"
+    );
     for job_dir in job_dirs {
         let outcome = execute_lake_ingest(
             &IngestRequest {

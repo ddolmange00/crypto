@@ -1,8 +1,9 @@
-//! Typed rows of the context lake streams (PLAN I38-a): `funding_rate.v1` → [`FundingRow`]
-//! (registry R4 settlements) and `positioning.v1` → [`PositioningRow`] (registry R12 5m long/short
-//! ratio snapshots). Arrow batch decoding/encoding and the value row rules of each schema; column
-//! order = `schema::{FUNDING,POSITIONING}_COLUMNS`. Helpers are shared with [`super::rows`] and
-//! [`super::sample_rows`].
+//! Typed rows of the context lake streams (PLAN I38-a · I38-b): `funding_rate.v1` → [`FundingRow`]
+//! (registry R4 settlements), `positioning.v1` → [`PositioningRow`] (registry R12 5m long/short
+//! ratio snapshots) and `open_interest_hist.v1` → [`OpenInterestHistRow`] (registry R12 5m open
+//! interest snapshots). Arrow batch decoding/encoding and the value row rules of each schema;
+//! column order = `schema::{FUNDING,POSITIONING,OPEN_INTEREST_HIST}_COLUMNS`. Helpers are shared
+//! with [`super::rows`] and [`super::sample_rows`].
 use std::sync::Arc;
 
 use arrow::array::{ArrayRef, Int32Array, Int64Array};
@@ -11,7 +12,10 @@ use arrow::error::ArrowError;
 use arrow::record_batch::RecordBatch;
 
 use super::error::RowRule;
-use super::rows::{DecodeFailure, LakeRow, primitive_column, required, timestamp_array};
+use super::rows::{
+    DecodeFailure, LakeRow, decimal_array, decimal_column, primitive_column, required,
+    timestamp_array,
+};
 use super::sample_rows::{build_key_columns, first_broken};
 use super::schema::LakeStream;
 
@@ -44,6 +48,17 @@ pub struct PositioningRow {
     pub available_at_us: i64,
     pub global_long_short_ratio_e8: i64,
     pub top_position_long_short_ratio_e8: i64,
+}
+
+/// One `open_interest_hist_1m` row (registry R12, `open_interest_hist.v1`): a 5m OI snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenInterestHistRow {
+    /// Snapshot instant (a whole 5m boundary) = the minute label.
+    pub open_time_us: i64,
+    pub revision: i32,
+    pub available_at_us: i64,
+    /// Open interest in base-asset units × 1e8.
+    pub sum_open_interest_e8: i128,
 }
 
 impl LakeRow for FundingRow {
@@ -177,6 +192,65 @@ impl LakeRow for PositioningRow {
                 rows.iter().map(|r| r.top_position_long_short_ratio_e8),
             )),
         ]);
+        RecordBatch::try_new(Arc::clone(schema), columns)
+    }
+}
+
+impl LakeRow for OpenInterestHistRow {
+    const STREAM: LakeStream = LakeStream::OpenInterestHist1m;
+
+    fn open_time_us(&self) -> i64 {
+        self.open_time_us
+    }
+
+    fn revision(&self) -> i32 {
+        self.revision
+    }
+
+    fn available_at_us(&self) -> i64 {
+        self.available_at_us
+    }
+
+    fn validate_values(&self) -> Result<(), (RowRule, String)> {
+        first_broken(
+            self.open_time_us,
+            &[
+                (
+                    self.open_time_us.rem_euclid(FIVE_MINUTES_US) != 0,
+                    RowRule::SnapshotOnFiveMinutes,
+                    "open_time",
+                ),
+                (
+                    self.sum_open_interest_e8 < 0,
+                    RowRule::OpenInterestNonNegative,
+                    "sum_open_interest_e8",
+                ),
+            ],
+        )
+    }
+
+    fn decode_batch(batch: &RecordBatch) -> Result<Vec<Self>, DecodeFailure> {
+        let open_time = primitive_column::<TimestampMicrosecondType>(batch, 0)?;
+        let revision = primitive_column::<Int32Type>(batch, 1)?;
+        let available_at = primitive_column::<TimestampMicrosecondType>(batch, 2)?;
+        let open_interest = decimal_column(batch, 3)?;
+        (0..batch.num_rows())
+            .map(|row| {
+                Ok(OpenInterestHistRow {
+                    open_time_us: required(open_time, row)?,
+                    revision: required(revision, row)?,
+                    available_at_us: required(available_at, row)?,
+                    sum_open_interest_e8: required(open_interest, row)?,
+                })
+            })
+            .collect()
+    }
+
+    fn build_batch(rows: &[Self], schema: &SchemaRef) -> Result<RecordBatch, ArrowError> {
+        let mut columns = build_key_columns(rows);
+        columns.push(decimal_array(
+            rows.iter().map(|r| Some(r.sum_open_interest_e8)),
+        )?);
         RecordBatch::try_new(Arc::clone(schema), columns)
     }
 }

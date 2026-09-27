@@ -51,7 +51,10 @@ use crate::perf::campaign::build_spec;
 /// cost gates (FUNDING READY where the lake covers), RF3 · RF4 · RF6 and trade-flow micro evidence
 /// on the cards (revision payloads carry the lists), `ATR_5m` in the cost inputs, catch-up book
 /// steps tagged LATE.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v3";
+/// v4 (2026-09-27, PLAN I38-b): map producer 7 — the own liquidation map read at every book step,
+/// its `LIQ_PRESSURE` item on the cards whose anchor zone holds a cluster (revision payloads carry
+/// it; no card creation, gate or size change), context switch `liquidation` in the fingerprint.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v4";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

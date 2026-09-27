@@ -88,7 +88,8 @@ impl EmptyIntervalSemantics {
     /// The venue's rule (§3-10: Kraken 1m 결측 = NO_TRADE, Binance kline 결측 = GAP).
     pub const fn for_venue(venue: Venue) -> EmptyIntervalSemantics {
         match venue {
-            Venue::BinanceUm => EmptyIntervalSemantics::Gap,
+            // Hyperliquid carries no bars here (R13 asset contexts only); a missing sample is a gap.
+            Venue::BinanceUm | Venue::Hyperliquid => EmptyIntervalSemantics::Gap,
             Venue::Kraken => EmptyIntervalSemantics::NoTrade,
         }
     }

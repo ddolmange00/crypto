@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 
 use crypto_domain::symbol::Venue;
 
-use super::context_rows::{FundingRow, PositioningRow};
+use super::context_rows::{FundingRow, OpenInterestHistRow, PositioningRow};
 use super::error::LakeError;
+use super::hl_rows::HlAssetCtxRow;
 use super::manifest::{FileEntry, LakeManifest, SeriesEntry, load_lake_manifest};
 use super::part::{VerifyFailure, verify_part_file};
 use super::paths::MANIFESTS_DIR;
@@ -88,6 +89,12 @@ pub fn verify_lake_manifest(manifest_path: &Path) -> Result<LakeVerifyReport, La
             }
             LakeStream::Positioning1m => {
                 verify_series::<PositioningRow>(&lake_root, venue, &schema, series)?
+            }
+            LakeStream::OpenInterestHist1m => {
+                verify_series::<OpenInterestHistRow>(&lake_root, venue, &schema, series)?
+            }
+            LakeStream::HlAssetCtx1m => {
+                verify_series::<HlAssetCtxRow>(&lake_root, venue, &schema, series)?
             }
         };
         failures.extend(checked.failures);

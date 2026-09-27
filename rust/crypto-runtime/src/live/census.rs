@@ -28,6 +28,7 @@ use crypto_domain::num::Ts;
 use crypto_domain::symbol::Symbol;
 
 use super::endpoint::{RestEndpoint, WsStreamKind};
+use super::hyperliquid::HlInfoType;
 use super::policy::LivePolicy;
 
 /// Where a capability observation comes from.
@@ -35,6 +36,8 @@ use super::policy::LivePolicy;
 pub enum CensusSource {
     Ws(WsStreamKind),
     Rest(RestEndpoint),
+    /// Hyperliquid read-only info request (R13, PLAN I38-b).
+    Hyperliquid(HlInfoType),
 }
 
 /// One census entry key.

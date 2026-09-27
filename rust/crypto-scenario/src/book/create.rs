@@ -11,7 +11,7 @@ use crypto_map::alignment::{MapFrame, apply_btc_context, evaluate_alignment};
 use crypto_map::lsm::geometry::evaluate_tested_role;
 use crypto_map::targets::{TargetError, TargetGeometry, select_active_levels, select_targets};
 
-use super::evidence::build_card_evidence;
+use super::evidence::{CardEvidenceKey, build_card_evidence};
 use super::input::{FunnelRecord, RevisionRecord, StfStep, SymbolStep, WhyNot};
 use super::pricing::{Pricing, Reprice, compute_pricing, frozen_anchor, read_sweep, view_anchor};
 use super::{BookCard, BookError, ScenarioBook, StepContext, input_error};
@@ -409,7 +409,14 @@ impl ScenarioBook {
         });
         let (supporting_evidence, conflicting_evidence) =
             match self.read_evidence_feed(ctx, symbol.symbol) {
-                Some(feed) => build_card_evidence(feed, kind.side(), at)?,
+                Some(feed) => {
+                    let key = CardEvidenceKey {
+                        kind,
+                        lo: anchor.lo,
+                        hi: anchor.hi,
+                    };
+                    build_card_evidence(feed, key, at)?
+                }
                 None => (Vec::new(), Vec::new()),
             };
         let consume = candidate.consume;

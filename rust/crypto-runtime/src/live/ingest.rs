@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, watch};
 use super::clock::WallClock;
 use super::endpoint::{PublicRestRequest, PublicWsSubscription, RestEndpoint, WsStreamKind};
 use super::error::LiveError;
+use super::hyperliquid::{HlInfoClient, HlInfoType, decode_asset_ctxs};
 use super::normalize::DecodedFrame;
 use super::normalize::rest::decode_rest_body;
 use super::policy::LivePolicy;
@@ -58,6 +59,17 @@ pub enum IngestInput {
         detail: String,
         at: Ts,
     },
+    /// One Hyperliquid info poll (frames of every listed core coin).
+    HlPolled {
+        kind: HlInfoType,
+        frames: Vec<DecodedFrame>,
+        at: Ts,
+    },
+    HlFailed {
+        kind: HlInfoType,
+        detail: String,
+        at: Ts,
+    },
 }
 
 /// Next poll instant of `endpoint` after `now`: 1m endpoints poll at the next 1m boundary plus
@@ -67,6 +79,13 @@ pub fn next_poll_at(policy: &LivePolicy, endpoint: RestEndpoint, now: Ts) -> Res
         RestEndpoint::Klines1m | RestEndpoint::MarkPriceKlines1m => {
             let boundary = Tf::M1.bar_open(now)?.checked_add(Dur::MINUTE)?;
             Ok(boundary.checked_add(policy.rest_poll.one_minute_offset)?)
+        }
+        other if other.is_five_minute() || other == RestEndpoint::FundingRate => {
+            let offset = policy.rest_poll.five_minute_offset;
+            let boundary = Tf::M5.bar_open(now.checked_sub(offset)?)?;
+            Ok(boundary
+                .checked_add(Dur(5 * Dur::MINUTE.0))?
+                .checked_add(offset)?)
         }
         other => Ok(now.checked_add(policy.poll_every(other))?),
     }
@@ -261,6 +280,14 @@ async fn poll_symbol(
             }
             RestEndpoint::PremiumIndex => PublicRestRequest::premium_index(symbol),
             RestEndpoint::OpenInterest => PublicRestRequest::open_interest(symbol),
+            RestEndpoint::OpenInterestHist5m
+            | RestEndpoint::GlobalLongShortAccountRatio5m
+            | RestEndpoint::TopLongShortPositionRatio5m => {
+                PublicRestRequest::futures_data_5m(endpoint, symbol, r.five_minute_limit)?
+            }
+            RestEndpoint::FundingRate => {
+                PublicRestRequest::funding_rate(symbol, r.funding_rate_limit)?
+            }
             RestEndpoint::AggTrades => {
                 let from_id = cursors.get(&symbol).map(|id| id.saturating_add(1));
                 PublicRestRequest::agg_trades(symbol, from_id, r.agg_trades_limit)?
@@ -278,4 +305,51 @@ async fn poll_symbol(
         }
     }
     Ok(frames)
+}
+
+/// Wait after a Hyperliquid rate-limit answer (the Binance rule of [`compute_rate_limit_pause`]).
+fn compute_hl_pause(error: &LiveError, policy: &LivePolicy) -> Option<Dur> {
+    let LiveError::VenueRateLimited { retry_after_s, .. } = error else {
+        return None;
+    };
+    let t = &policy.transport;
+    Some(retry_after_s.map_or(t.rate_limit_fallback_wait, |seconds| {
+        let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
+        Dur(seconds.saturating_mul(Dur::SECOND.0)).min(t.rate_limit_max_wait)
+    }))
+}
+
+/// Hyperliquid info poller (read-only `metaAndAssetCtxs`, `super::hyperliquid`) — until `stop`
+/// flips. HTTP 429 pauses it for `Retry-After` or the fallback wait.
+pub async fn run_hl_poller(
+    client: HlInfoClient,
+    policy: LivePolicy,
+    sender: mpsc::Sender<IngestInput>,
+    clock: Arc<dyn WallClock>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let kind = HlInfoType::MetaAndAssetCtxs;
+    while !*stop.borrow() {
+        let outcome = match client.fetch(kind, clock.as_ref()).await {
+            Ok(reply) => decode_asset_ctxs(&reply.body, reply.received_at),
+            Err(error) => Err(error),
+        };
+        let at = clock.read_now();
+        let (input, pause) = match outcome {
+            Ok(frames) => (IngestInput::HlPolled { kind, frames, at }, None),
+            Err(error) => {
+                let pause = compute_hl_pause(&error, &policy);
+                let detail = error.to_string();
+                (IngestInput::HlFailed { kind, detail, at }, pause)
+            }
+        };
+        if sender.send(input).await.is_err() {
+            return;
+        }
+        let wait = pause.unwrap_or(policy.rest_poll.hyperliquid_every);
+        let next = Ts(clock.read_now().0.saturating_add(wait.0));
+        if !sleep_until(clock.as_ref(), next, &mut stop).await {
+            return;
+        }
+    }
 }

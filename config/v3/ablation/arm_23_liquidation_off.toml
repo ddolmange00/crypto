@@ -1,0 +1,10 @@
+# Ablation arm ㉓ 컨텍스트 청산맵(지도 생산자 7, PLAN I38-b C90-17) 켬 → 끔: 카드 `LIQ_PRESSURE` 증거 항목 없음.
+# Context arm registered 2026-09-27 before any liquidation-map replay result (PLAN I38-b "절제 on/off"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 23
+variant = "OFF"
+
+[context]
+liquidation = false

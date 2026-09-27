@@ -8,10 +8,13 @@ use std::process::ExitCode;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use crypto_data::bars::DERIVED_TFS;
-use crypto_domain::num::Px;
+use crypto_domain::num::{Dur, Px, Ts};
 use crypto_domain::time::Tf;
 use crypto_runtime::config::check::{AblationCheckCommand, execute_ablation_check};
 use crypto_runtime::dump::bars::{BarsDumpCommand, build_bars_dump_line, execute_bars_dump};
+use crypto_runtime::dump::liqmap::{
+    LiqMapDumpCommand, build_liqmap_dump_line, execute_liqmap_dump,
+};
 use crypto_runtime::dump::lsm::{LsmDumpCommand, build_lsm_dump_line, execute_lsm_dump};
 use crypto_runtime::dump::map::{MapDumpCommand, build_map_dump_line, execute_map_dump};
 use crypto_runtime::dump::{
@@ -216,6 +219,52 @@ pub(super) struct MapDumpArgs {
     /// instrument history exists yet).
     #[arg(long)]
     tick: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum LiqMapCommand {
+    /// One JSONL line per `--every` instant in [--from, --to): the liquidation map a decision
+    /// reads (map producer 7, PLAN I38-b), display bins and the strongest bins per side.
+    Dump(LiqMapDumpArgs),
+}
+
+#[derive(Debug, Args)]
+pub(super) struct LiqMapDumpArgs {
+    #[command(flatten)]
+    source: DumpSourceArgs,
+    /// Snapshot grid in minutes (60 = the 1H book step).
+    #[arg(long, default_value_t = 60)]
+    every_minutes: i64,
+    /// Map buckets merged into one display bin.
+    #[arg(long, default_value_t = 5)]
+    bin_buckets: i64,
+    /// Strongest bins listed per side.
+    #[arg(long, default_value_t = 8)]
+    top: usize,
+    /// Half-width of the listed range around the reference price, percent.
+    #[arg(long, default_value_t = 15)]
+    span_pct: i64,
+}
+
+pub(super) fn execute_liqmap_dump_args(args: LiqMapDumpArgs) -> anyhow::Result<ExitCode> {
+    let source = parse_dump_source(&args.source)?;
+    let history_start = crypto_runtime::replay::manifest::read_history_start(
+        &source.ledger,
+        source.symbol,
+        Ts(source.from_us),
+    )?;
+    let command = LiqMapDumpCommand {
+        source,
+        out: args.source.out,
+        every: Dur(args.every_minutes.max(1) * Dur::MINUTE.0),
+        bin_buckets: args.bin_buckets.max(1),
+        top: args.top,
+        span_pct: args.span_pct.max(1),
+        history_start,
+    };
+    let summary = execute_liqmap_dump(&command)?;
+    println!("{}", build_liqmap_dump_line(&summary, &command.out));
+    Ok(exit_code_for(true))
 }
 
 pub(super) fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
