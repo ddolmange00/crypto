@@ -563,6 +563,37 @@
 | C80-10 | `live` 공개 ingest + capability census가 호스트 실측과 일치(bookTicker·depth READY, markPrice·kline·aggTrade WS MISSING → REST) + 능력 진동 반례 | `live/*` | T118 |
 | C80-11 | capture-only 기록기 24h(기동 승인). bytes/day 실측으로 B_v3 가정값 교체 | 데이터 플레인 | 리포트 |
 
+### I38-a · 컨텍스트 층 ① 기존 v3 부품 연결 (90%, I33 선행)
+- 대표님 2026-09-27: 목표 = 실제 트레이더의 탑다운(상위 구조 → 거시·일정 → 포지셔닝·청산맵·옵션 → 뉴스 → 시나리오 → 실시간 진입), 외부 유료·2차 가공 정보는 무료 원천을 모아 직접 가공. 컨텍스트는 시나리오 생성·순위·강도 입력이며 주문을 직접 내지 않는다. 각 항목은 I33 절제 on/off로 존치를 정한다.
+
+| check | 작업 | 파일·모듈 | T·증거 |
+|---|---|---|---|
+| C90-14 | 무료 아카이브(펀딩·metrics 5m·aggTrades → 1m) 적재, 원본 삭제, PIT `open + 1m + publish_lag` | `python/src/crypto_etl/lake_context_*`, `crypto-store/src/lake/context_rows.rs` | `tests/context_layer.rs` |
+| C90-15 | 실제 펀딩·RF3/4/6 증거·체결 흐름 미세구조·ATR 5m를 커널 입력으로 + 절제 ⑳㉑㉒ + golden 재동결 | `crypto-runtime/src/replay/context/` | `session_20260927_v3_i38a.md` |
+
+### I38-b · 컨텍스트 층 ② 포지셔닝·자체 청산맵 (90%)
+| check | 작업 | 파일·모듈 | T·증거 |
+|---|---|---|---|
+| C90-16 | 포지셔닝 라이브 수집(바이낸스 롱숏 3종·OI 이력·테이커 비율·펀딩) + Hyperliquid 공개 포지션 | `live/*`, `crypto_etl` | PIT·결정성 |
+| C90-17 | 자체 청산맵(Rust) = 지도 생산자 7(강도 보정자, 레벨 생성 없음), 유료 히트맵 대체 | `crypto-map` | 절제 on/off |
+
+### I38-c · 컨텍스트 층 ③ 거시 (90%)
+| check | 작업 | 파일·모듈 | T·증거 |
+|---|---|---|---|
+| C90-18 | 달력 → `macro_windows` 생산자(D-30) + 발표 전 컨센서스 저장(§18 서프라이즈 z, vintage) | runtime·`crypto_etl` | T85 · T48 |
+| C90-19 | 거시 레짐(규칙, Rust: 주가지수·달러·VIX·10년물) → 시나리오 순위 입력 | `crypto-scenario` | 절제 on/off |
+
+### I38-d · 컨텍스트 층 ④ 뉴스·공시 (90%)
+| check | 작업 | 파일·모듈 | T·증거 |
+|---|---|---|---|
+| C90-20 | Ollaya 상주 분류(§19 enum+확률, 텍스트 도착 시만) + Ollama 유휴 시간 배치(인용·근거) → `EVENT_IMPACT` 태그, 출력 원장 저장(재생 재호출 0) | §19 경로 | 분류 정확도·폴백률·지연 p95 |
+| C90-21 | 숫자 브리핑(위험·미장·BTC 상황) = 규칙 계산 + 템플릿 자연어(LLM 없음) | surface | 리포트 |
+
+### I38-e · 컨텍스트 층 ⑤ 옵션·여러 거래소 (90%)
+| check | 작업 | 파일·모듈 | T·증거 |
+|---|---|---|---|
+| C90-22 | Deribit DVOL·감마 벽 · Bybit·OKX OI·펀딩 합산 · 코인베이스 프리미엄 | `live/*`, `crypto_etl`, `crypto-map` | 절제 on/off |
+
 ### I33 · 검증 사다리 (90%, 게이트)
 - **FINAL 개봉 전 확인(2026-09-24 holdout 시드 때 발견)**: 2026-08-21 데스크가 BTC 일봉 전체 이력(2019-09-08~)을 레벨 계산 문맥으로 읽은 기록(`pipeline/results/session_20260821_atlas_desk_ui_redesign.md:183`)이 HF1-KRAKEN FINAL(BTC 2018-01-01~2020-01-01)과 일봉 단위로 겹친다. 성과 열람이 아니라 노출로 보지 않았으나(B05 정의), 개봉 전에 astra 채널로 판정을 받는다. 다른 심볼 열람 여부는 미확인.
 | check | 작업(순서 고정) | T·증거 |
