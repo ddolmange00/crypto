@@ -7,10 +7,10 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "4898ddd3a169791e9c3589965a1e4ea4b5c3a21f9fadc6fa225461cd99b0f801",
-  "fingerprint_digest": "d5ab1426679734cc721ad3d96f591e9c3ede7b1e16ec7215b667504887ebb75d",
+  "run_key": "4c8d848413ee9b7ecc209af82396cb3247e7f52bf27d003108b2a53919add32e",
+  "fingerprint_digest": "6ae884e1c5757855338718668b4c7ccc340b7fbcd70ae7dfaf1917b776978cb7",
   "tape_hash": "3f804b1df43c375147579f5d940c0d33c1562bac75264adbee01e65e0044764d",
-  "decision_hash": "699af567ee7032d826c3d180803c8189d3ec76fa1405e1a3da72df05f282eaf9",
+  "decision_hash": "23fc6d096e62afee879745cfc14ae0c63d8f05dc4834ec542028f1f3b8f7ac47",
   "transition_count": 72,
   "checkpoint_hashes": [],
   "refreeze": [
@@ -28,6 +28,16 @@
       "2026-09-27",
       "crypto-runtime.kernel.v4",
       "engine v4 (PLAN I38-b context layer ②): own liquidation map = map producer 7 (bars_1m R1 VWAP/taker split + open_interest_hist_1m R12 5m OI steps + positioning_1m top-trader tilt; Hyperliquid hl_asset_ctx_1m R13 MISSING before live collection) read PIT at every book step; LIQ_PRESSURE item (D_ESTIMATED) on cards whose anchor zone band holds a top-quintile liquidation cluster (SC-SX/SC-RB supporting, SC-SB/SC-RF conflicting); fingerprint config_hashes.context gains liquidation=true. Evidence only: every durable transition kind keeps its count (tests/context_layer.rs liquidation_map_changes_card_evidence_only)."
+    ],
+    [
+      "2026-09-27",
+      "crypto-runtime.kernel.v5",
+      "engine v5 (PLAN I38-c context layer ③): lake macro/macro_calendar.v1.json (CPI/NFP/PCE/FOMC; FRED release dates + Fed/BEA pages; ET->UTC by the US DST rule; available_at = release - 24h) gives the D-30 windows (book tag EVENT_WINDOW, no stage posts, management R10 Blocked(EventWindow) CANCEL, working increase orders cancelled; reduce/protect unchanged) and lake macro/us_macro_daily.v1.json (SP500/VIXCLS/DGS10/DTWEXBGS first releases, registry R14) gives the MACRO_REGIME card evidence item (C_MODELLED; RISK_ON supports LONG/conflicts SHORT, RISK_OFF reverse, NEUTRAL none); fingerprint: config_hashes.context gains event_window/macro_regime, config_hashes.macro = digests of the macro rows the run reads + D-30/regime constants, capability MACRO_CALENDAR/MACRO_DAILY. btc_2026_08: no release window met a card creation or stage (decision stream identical with arm 24 off), all 13 cards carry MACRO_REGIME (August = RISK_ON: 7 supporting, 6 conflicting), transitions 3397 = 3397. fx0918b: 3 cards carry MACRO_REGIME (1 supporting, 2 conflicting), transitions 72 = 72, stage orders unchanged."
+    ],
+    [
+      "",
+      "crypto-runtime.kernel.v5",
+      "engine v5 (PLAN I38-c follow-up): macro artifacts extended back to 2017-07 (calendar 420 events; daily series from 2016, DTWEXB spliced before DTWEXBGS as segment 0/1) and the loader now pins only the macro rows a run can read (calendar events released from the window start minus the longest D-30 after-span; daily rows within the 400-day lookback), so config_hashes.macro changed; decision counts unchanged (btc_2026_08 transitions 3397, funnel COST_FAIL 224 / ROOM_FAIL 415 / cards 13 / campaigns 2; fx0918b transitions 72)"
     ]
   ]
 }

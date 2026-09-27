@@ -60,7 +60,10 @@ impl StepCampaign<'_> {
                 feasible_reduce_qty: None,
             },
             thesis: self.build_thesis_facts(lane, c, out, (stf_bar, stf_close), avg, signals),
-            gates: GateFacts::default(),
+            gates: GateFacts {
+                event_window: self.is_in_event_window(),
+                ..GateFacts::default()
+            },
             fingerprint: FingerprintGrade::Identical,
             target: self.build_target_facts(lane, c, out, stf_bar, avg)?,
             checkpoint: CheckpointDecision::NotFired,

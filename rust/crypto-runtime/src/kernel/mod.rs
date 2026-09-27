@@ -161,6 +161,9 @@ pub struct KernelConfig {
     /// Contract-vector map injections per `(symbol, sTF)` (T101 FX-0918-B); empty in every
     /// map-driven run.
     pub injections: BTreeMap<(Symbol, Tf), crate::dump::lsm::MapInjection>,
+    /// The run's macro calendar and daily series (`crate::replay::context::macro_ctx`, PLAN I38-c);
+    /// empty when both macro switches are off.
+    pub macro_ctx: crate::replay::context::MacroContext,
 }
 
 /// One symbol's bar source for the run.

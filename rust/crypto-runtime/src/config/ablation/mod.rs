@@ -35,7 +35,10 @@
 //!   버전/뺀 버전 비교"): one context switch OFF each (`crate::replay::context::ContextSwitches`). ⑲
 //!   stays reserved for the EVID-00 RANGE ratchet arm (R07 잔여, M1 이후), so the context arms are
 //!   numbered from 20. ⑳~㉒ registered 2026-09-27 before any context replay result was read (T135);
-//!   ㉓ (liquidation map, I38-b) registered 2026-09-27 before any liquidation-map replay result.
+//!   ㉓ (liquidation map, I38-b) registered 2026-09-27 before any liquidation-map replay result;
+//!   ㉔ (D-30 event windows) and ㉕ (macro regime evidence, I38-c) registered 2026-09-27 before any
+//!   macro replay result. ㉔ switches off a canon core rule (D-30): it measures what the windows
+//!   cost or save, and I33 reads it as such — dropping the windows would need a canon change.
 mod apply;
 mod hash;
 pub mod toml_subset;
@@ -94,10 +97,14 @@ pub enum AblationArm {
     ContextMicro,
     /// ㉓ 컨텍스트 청산맵(지도 생산자 7, I38-b) 켬 → 끔: `LIQ_PRESSURE` 증거 항목 없음.
     ContextLiquidation,
+    /// ㉔ 이벤트 창(D-30, I38-c) 켬 → 끔: `EVENT_WINDOW` 태그·창 안 증가 차단·증가 주문 취소 없음.
+    ContextEventWindow,
+    /// ㉕ 거시 레짐(I38-c) 켬 → 끔: `MACRO_REGIME` 증거 항목 없음.
+    ContextMacroRegime,
 }
 
 impl AblationArm {
-    pub const ALL: [AblationArm; 22] = [
+    pub const ALL: [AblationArm; 24] = [
         AblationArm::MapHigherLevels,
         AblationArm::RoomGate,
         AblationArm::StagedEntry,
@@ -120,9 +127,11 @@ impl AblationArm {
         AblationArm::ContextProviders,
         AblationArm::ContextMicro,
         AblationArm::ContextLiquidation,
+        AblationArm::ContextEventWindow,
+        AblationArm::ContextMacroRegime,
     ];
 
-    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉓ = 20..=23 (context arms, module docs; ⑲ reserved).
+    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉕ = 20..=25 (context arms, module docs; ⑲ reserved).
     pub fn number(self) -> u8 {
         let index = AblationArm::ALL
             .iter()
@@ -252,6 +261,10 @@ config_keys! {
     ContextMicro => "context.micro", ValueKind::Bool;
     /// ㉓ `ContextSwitches.liquidation`.
     ContextLiquidation => "context.liquidation", ValueKind::Bool;
+    /// ㉔ `ContextSwitches.event_window`.
+    ContextEventWindow => "context.event_window", ValueKind::Bool;
+    /// ㉕ `ContextSwitches.macro_regime`.
+    ContextMacroRegime => "context.macro_regime", ValueKind::Bool;
 }
 
 impl ConfigKey {
@@ -402,6 +415,16 @@ pub const REGISTRY: &[ArmVariant] = &[
         "OFF",
         [(ContextLiquidation, Bool(false))]
     ),
+    variant!(
+        ContextEventWindow,
+        "OFF",
+        [(ContextEventWindow, Bool(false))]
+    ),
+    variant!(
+        ContextMacroRegime,
+        "OFF",
+        [(ContextMacroRegime, Bool(false))]
+    ),
 ];
 
 /// The registered variant `(arm, name)`.
@@ -416,7 +439,7 @@ pub fn find_variant(arm: AblationArm, name: &str) -> Option<&'static ArmVariant>
 pub enum AblationError {
     #[error(transparent)]
     Toml(#[from] toml_subset::TomlSubsetError),
-    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=23) and `variant`")]
+    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=25) and `variant`")]
     ArmHeader,
     #[error("key `{0}` is not a registry key")]
     UnknownKey(String),

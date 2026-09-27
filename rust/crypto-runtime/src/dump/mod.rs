@@ -281,6 +281,11 @@ impl<'g> LakeMonths<'g> {
         })
     }
 
+    /// The lake root of the venue manifest this window reads.
+    pub fn lake_root(&self) -> &std::path::Path {
+        self.reader.lake_root()
+    }
+
     /// The parts of `[t0, t1)`: collected parts read through the guard, the rest unread.
     pub fn read_window(&self, t0: i64, t1: i64) -> Result<Vec<MonthPart>, DumpError> {
         let mut parts = Vec::new();

@@ -25,16 +25,25 @@
 //!   drops the item by ablation arm ㉓. No cluster, not enough history or too little OI coverage →
 //!   no item (never a neutral stance, I13). Provenance `D_ESTIMATED`; `available_at` = the latest
 //!   admission among the map's inputs.
+//! - **`MACRO_REGIME`** (US macro context, STRATEGY §21-2; PLAN I38-c C90-19): the step's regime
+//!   (`crate::macro_ctx::regime`) read through BTC's broad-market beta (§21-2 P1: BTC ≈ broad market
+//!   beta; alts through BTC, §18-1): RISK_ON supports LONG cards and conflicts with SHORT cards,
+//!   RISK_OFF the reverse; NEUTRAL (a measured result) and UNKNOWN give no item. §21-2 calls the axis
+//!   context, not a direction signal: the item is a record for I33's comparison (arm ㉕), never a size,
+//!   score, probability, gate or rank (I14). Provenance `C_MODELLED` (a rule over official series);
+//!   `available_at` = the latest first-release admission read.
 use std::collections::BTreeMap;
 
 use crypto_domain::envelope::Provenance;
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::{CardKind, EvidenceItem, EvidenceSource, EvidenceStance};
+use crypto_domain::symbol::Side;
 use crypto_map::liquidation::{ZoneSide, evaluate_zone_pressure};
 
 use super::input::{LiqFeed, SymbolEvidence};
 use super::{BookError, input_error};
 use crate::evidence::{EvidenceProvider, EvidenceRecord, EvidenceVerdict};
+use crate::macro_ctx::{MacroRegime, RiskRegime};
 use crate::micro::MicroFeature;
 
 /// `(supporting, conflicting)` of one card.
@@ -112,6 +121,25 @@ fn liquidation_item(
     }))
 }
 
+/// The `MACRO_REGIME` item of a card of `side` (module doc), `None` for NEUTRAL.
+fn macro_item(regime: &MacroRegime, side: Side) -> Option<EvidenceItem> {
+    let stance = match (regime.risk, side) {
+        (RiskRegime::Neutral, _) => return None,
+        (RiskRegime::RiskOn, Side::Long) | (RiskRegime::RiskOff, Side::Short) => {
+            EvidenceStance::Supporting
+        }
+        (RiskRegime::RiskOn, Side::Short) | (RiskRegime::RiskOff, Side::Long) => {
+            EvidenceStance::Conflicting
+        }
+    };
+    Some(EvidenceItem {
+        source: EvidenceSource::MacroRegime,
+        stance,
+        provenance: Provenance::CModelled,
+        available_at: regime.available_at,
+    })
+}
+
 /// The card's evidence lists from the symbol's feed (module doc).
 pub(crate) fn build_card_evidence(
     feed: &SymbolEvidence<'_>,
@@ -149,6 +177,9 @@ pub(crate) fn build_card_evidence(
     if let Some(liquidation) = &feed.liquidation
         && let Some(item) = liquidation_item(liquidation, key)?
     {
+        items.entry(item.source).or_insert(item);
+    }
+    if let Some(item) = feed.macro_regime.as_ref().and_then(|r| macro_item(r, side)) {
         items.entry(item.source).or_insert(item);
     }
     if items.values().any(|item| item.available_at > decision_at) {
@@ -219,5 +250,42 @@ mod tests {
         assert_eq!(item.map(|i| i.provenance), Some(Provenance::DEstimated));
         assert_eq!(liquidation_item(&feed, key(CardKind::SB, 95_500))?, None);
         Ok(())
+    }
+
+    #[test]
+    fn macro_regime_reads_through_the_card_side_and_neutral_gives_no_item() {
+        let regime = |risk| MacroRegime {
+            risk,
+            above_trend: true,
+            vix: 15 * E8,
+            dollar_change_bp: 0,
+            rates_change_bp: 0,
+            dollar_stress: false,
+            rates_stress: false,
+            available_at: Ts(7),
+        };
+        let stance = |risk, side| macro_item(&regime(risk), side).map(|item| item.stance);
+        assert_eq!(
+            stance(RiskRegime::RiskOn, Side::Long),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(
+            stance(RiskRegime::RiskOn, Side::Short),
+            Some(EvidenceStance::Conflicting)
+        );
+        assert_eq!(
+            stance(RiskRegime::RiskOff, Side::Long),
+            Some(EvidenceStance::Conflicting)
+        );
+        assert_eq!(
+            stance(RiskRegime::RiskOff, Side::Short),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(stance(RiskRegime::Neutral, Side::Long), None);
+        let item = macro_item(&regime(RiskRegime::RiskOff), Side::Long);
+        assert_eq!(
+            item.map(|i| (i.provenance, i.available_at)),
+            Some((Provenance::CModelled, Ts(7)))
+        );
     }
 }

@@ -205,7 +205,7 @@ fn tally_cards_full(switches: ContextSwitches) -> Fallible<CardTally> {
     })
 }
 
-/// ㉑ ㉒ OFF removes every evidence item from the cards, ⑳ OFF brings FUNDING_ESTIMATED back; each
+/// ㉑ ㉒ (with ㉓ ㉕) OFF removes every evidence item from the cards, ⑳ OFF brings FUNDING_ESTIMATED back; each
 /// arm changes the DecisionHash of the same Tape.
 #[test]
 fn evidence_reaches_the_cards_and_each_context_arm_changes_the_decisions() -> Fallible<()> {
@@ -215,6 +215,7 @@ fn evidence_reaches_the_cards_and_each_context_arm_changes_the_decisions() -> Fa
         providers: false,
         micro: false,
         liquidation: false,
+        macro_regime: false,
         ..on
     })?;
     let (hash_fallback, _, estimated_off) = tally_cards(ContextSwitches {

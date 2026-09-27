@@ -581,7 +581,7 @@
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|
 | C90-18 | 달력 → `macro_windows` 생산자(D-30) + 발표 전 컨센서스 저장(§18 서프라이즈 z, vintage) | runtime·`crypto_etl` | T85 · T48 |
-| C90-19 | 거시 레짐(규칙, Rust: 주가지수·달러·VIX·10년물) → 시나리오 순위 입력 | `crypto-scenario` | 절제 on/off |
+| C90-19 | 거시 레짐(규칙, Rust: 주가지수·달러·VIX·10년물) → 카드 증거 `MACRO_REGIME`(순위 미사용, §21-2 컨텍스트 축) | `crypto-scenario` | 절제 on/off |
 
 ### I38-d · 컨텍스트 층 ④ 뉴스·공시 (90%)
 | check | 작업 | 파일·모듈 | T·증거 |

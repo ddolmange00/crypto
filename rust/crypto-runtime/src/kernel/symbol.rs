@@ -153,6 +153,7 @@ impl<'a> SymbolLane<'a> {
             config_hash: config.config_hash,
             context: source.context,
             switches: policies.context,
+            macro_ctx: &config.macro_ctx,
         };
         let mut driver = ScenarioDriver::create(source.book, settings, source.last_close, &[])?;
         driver.enable_fresh_events();

@@ -1,0 +1,10 @@
+# Ablation arm ㉕ 거시 레짐(미 주가지수 추세·VIX·달러·10년물, PLAN I38-c C90-19) 켬 → 끔: 카드 `MACRO_REGIME` 증거 항목 없음.
+# Context arm registered 2026-09-27 before any macro-regime replay result (PLAN I38-c "절제 on/off"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 25
+variant = "OFF"
+
+[context]
+macro_regime = false

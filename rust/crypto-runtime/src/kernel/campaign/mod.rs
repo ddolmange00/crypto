@@ -37,6 +37,13 @@ impl<'c> StepCampaign<'c> {
         }
     }
 
+    /// `decision_at` lies in a D-30 scheduled-macro window (STATE-05; MGMT-07; EXEC-00 취소 조건): risk
+    /// increase 0 — no stage posts, management's R10 blocks increase rows, working increase orders are
+    /// cancelled. Reduce and protection run as always (I12, T85).
+    pub(crate) fn is_in_event_window(&self) -> bool {
+        self.config.macro_ctx.is_event_window(self.at)
+    }
+
     pub(crate) fn bump_drop(&mut self, stage: &str, reason: &str) {
         *self
             .drops

@@ -10,6 +10,7 @@ pub mod cards;
 pub mod evidence;
 pub mod intent;
 pub mod leg;
+pub mod macro_ctx;
 pub mod micro;
 pub mod pairing;
 pub mod rank;

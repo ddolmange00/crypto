@@ -54,6 +54,16 @@ pub fn project_sections(
             "liquidation",
             set.context.liquidation.to_string(),
         ),
+        (
+            "context",
+            "event_window",
+            set.context.event_window.to_string(),
+        ),
+        (
+            "context",
+            "macro_regime",
+            set.context.macro_regime.to_string(),
+        ),
         ("card", "stage_split.scout", format_rate(split.scout)),
         (
             "card",

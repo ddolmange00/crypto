@@ -223,6 +223,9 @@ pub enum EvidenceSource {
     /// Liquidation pressure at the card's anchor zone: map producer 7 (STRATEGY OBS-03 #7, a
     /// strength modifier of an existing zone, `D_ESTIMATED`; PLAN I38-b C90-17).
     LiqPressure,
+    /// US macro risk regime (S&P 500 trend · VIX · broad dollar · 10-year yield first releases, STRATEGY §21-2
+    /// context axis, `C_MODELLED`; PLAN I38-c C90-19).
+    MacroRegime,
 }
 
 /// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:

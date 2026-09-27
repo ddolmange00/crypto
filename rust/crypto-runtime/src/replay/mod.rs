@@ -1,7 +1,8 @@
 //! `crypto-runtime replay --stage scenario --run-manifest <m>` (PLAN I26 C50-14 조기 경제성, C50-11
 //! FX-0918-A card table; STRATEGY §5 SC-CORE): map replay + the level state machine (as `lsm dump`)
 //! and the ScenarioBook per sTF close, for each manifest symbol × window × {1H, 4H}, over the lake,
-//! with the campaign layer empty (no `CampaignView`, no fills, no recipes, no macro calendar).
+//! with the campaign layer empty (no `CampaignView`, no fills, no recipes); the macro calendar and
+//! regime of the lake's `macro/` artifacts are read as the kernel reads them (PLAN I38-c).
 //!
 //! The manifest ([`manifest`]) is registered before the run and checked by it: windows inside
 //! BURNED only, a FINAL_LOCK window refused by the holdout read guard (T27′ · T134), `config_hash`
@@ -263,6 +264,8 @@ pub fn run_window_with(
     };
     let book = load_history_book(lake, &source, window.history_start, closes.1)?;
     let context = load_window_context(lake, window, switches)?;
+    let macro_ctx =
+        context::MacroContext::load(lake.lake_root(), switches, (window.from_us, window.to_us))?;
     let settings = ReplaySettings {
         venue: plan.venue,
         symbol: window.symbol,
@@ -277,6 +280,7 @@ pub fn run_window_with(
         config_hash: plan.config_hash,
         context: &context,
         switches,
+        macro_ctx: &macro_ctx,
     };
     let mut driver = ScenarioDriver::create(&book, settings, closes.1, btc_states)?;
     let mut minutes = LakeMinutes::new(lake, &source);

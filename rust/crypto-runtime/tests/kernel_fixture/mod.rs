@@ -151,6 +151,7 @@ pub fn synthetic_config() -> Fallible<KernelConfig> {
         genesis_at: Ts(SYNTH_START),
         faults: FaultPlan::default(),
         injections: BTreeMap::new(),
+        macro_ctx: crypto_runtime::replay::context::MacroContext::default(),
     })
 }
 

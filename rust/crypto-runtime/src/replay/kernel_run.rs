@@ -54,7 +54,12 @@ use crate::perf::campaign::build_spec;
 /// v4 (2026-09-27, PLAN I38-b): map producer 7 — the own liquidation map read at every book step,
 /// its `LIQ_PRESSURE` item on the cards whose anchor zone holds a cluster (revision payloads carry
 /// it; no card creation, gate or size change), context switch `liquidation` in the fingerprint.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v4";
+/// v5 (2026-09-27, PLAN I38-c): context layer ③ — the lake's macro calendar gives the D-30 windows
+/// (book tag `EVENT_WINDOW`, no stage posts, management increase rows blocked, working increase orders
+/// cancelled; reduce and protection unchanged) and the US macro daily first releases give the
+/// `MACRO_REGIME` card evidence item; switches `event_window` · `macro_regime`, the macro artifact
+/// digests and rule constants in the fingerprint.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v5";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
@@ -420,7 +425,13 @@ pub fn build_kernel_config(
 ) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
     let (recipes, package_set_hash) =
         crate::recipe_cli::load_recipe_catalog(&spec.strategies_root).map_err(refuse)?;
-    let fingerprint = super::kernel_identity::build_fingerprint(spec, package_set_hash)?;
+    let macro_ctx = super::context::MacroContext::load(
+        &spec.lake_root,
+        spec.policies.context,
+        (spec.from_us, spec.to_us),
+    )?;
+    let fingerprint =
+        super::kernel_identity::build_fingerprint(spec, package_set_hash, &macro_ctx.identity())?;
     let run_key = RunKey::derive(
         tape.tape_hash,
         fingerprint.digest()?,
@@ -458,6 +469,7 @@ pub fn build_kernel_config(
                     .map(move |symbol| ((*symbol, *stf), injection.clone()))
             })
             .collect(),
+        macro_ctx,
     };
     Ok((config, fingerprint))
 }

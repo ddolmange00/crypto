@@ -23,6 +23,8 @@
 //! - Joint liquidation for `allocate`: the admitted same-symbol same-side candidates plus the
 //!   candidate as one isolated position against their outermost E (`resolve_outermost_emergency`);
 //!   an opposite-side candidate is not combined.
+//! - D-30 macro window at the close (`StepView::event_window`, PLAN I38-c): no request is built, as
+//!   step ⑨ posts no stage inside a window.
 //! - Ids: campaign = the card id, layer = the stage's position in the plan (1-based), reservation
 //!   1, intent hash = domain digest of `(card id, stage, close)` (ids are 16-hex strings on the
 //!   wire); grant expiry = one sTF bar.
@@ -247,7 +249,14 @@ impl CampaignProbe {
         let mut candidates = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let mut pending: BTreeMap<Digest32, Pending> = BTreeMap::new();
-        for card_id in step.book.read_open_card_ids() {
+        let open_cards = if step.event_window {
+            // D-30: risk increase 0 inside a macro window — step ⑨ posts no stage (PLAN I38-c).
+            notes.push("EVENT_WINDOW".to_string());
+            Vec::new()
+        } else {
+            step.book.read_open_card_ids()
+        };
+        for card_id in open_cards {
             let Some(ctx) = step
                 .book
                 .read_card(card_id)

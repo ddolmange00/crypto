@@ -228,6 +228,10 @@ impl StepCampaign<'_> {
         if order.pending_cancel {
             return Some(UpstreamCancel::Exit);
         }
+        if self.is_in_event_window() {
+            // D-30: a window cancels the working increase orders (EXEC-00 취소 조건 `MacroWindow`).
+            return Some(UpstreamCancel::MacroWindow);
+        }
         let campaign = state.campaigns.get(&order.campaign_id)?;
         let card = lane.and_then(|l| l.book().read_card(campaign.card_id).ok().flatten());
         match card {

@@ -37,7 +37,7 @@ use crypto_map::views::ViewSet;
 use crypto_scenario::book::{CostInputs, ScenarioBook};
 use crypto_scenario::cards::policy::ScenarioPolicy;
 
-use super::context::{ContextSeries, ContextSwitches};
+use super::context::{ContextSeries, ContextSwitches, MacroContext};
 use super::inputs::{FiveMinuteBars, RECENT_MINUTES, SweepBook};
 use super::lines::{ERROR_SCHEMA, ErrorLine, FunnelLine, RevisionLine, WindowCounts};
 use super::outcome::{OutcomeLine, OutcomeTracker};
@@ -71,6 +71,8 @@ pub struct ReplaySettings<'a> {
     /// The symbol's context rows (`super::context`; empty = no context streams read).
     pub context: &'a ContextSeries,
     pub switches: ContextSwitches,
+    /// The run's macro inputs (`super::context::macro_ctx`; `EMPTY_MACRO` = none read).
+    pub macro_ctx: &'a MacroContext,
 }
 
 /// Receiver of the replay's lines and step timings.
@@ -105,6 +107,8 @@ pub struct StepView<'s> {
     pub minutes: &'s [Bar],
     /// Each lane's LSM book after the close.
     pub lanes: Vec<(Tf, &'s LsmBook)>,
+    /// `decision_at` lies in a D-30 macro window (risk increase 0: the campaign probe posts nothing).
+    pub event_window: bool,
 }
 
 /// One sTF lane of the driver.
@@ -255,6 +259,7 @@ impl<'a> ScenarioDriver<'a> {
                         .iter()
                         .map(|lane| (lane.stf, &lane.lane.lsm))
                         .collect(),
+                    event_window: self.settings.macro_ctx.is_event_window(next),
                 })?;
                 next = grid.bar_close(next)?;
             }

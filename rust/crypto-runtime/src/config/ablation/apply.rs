@@ -66,7 +66,7 @@ pub struct ArmPolicySet {
     pub sizing: SizingPolicy,
     pub management: MgmtPolicy,
     pub pending: PendingSwitches,
-    /// Context layer switches (arms ⑳ ㉑ ㉒ ㉓).
+    /// Context layer switches (arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕).
     pub context: ContextSwitches,
 }
 
@@ -375,6 +375,8 @@ fn apply_value(
         K::ContextProviders => set.context.providers = expect_bool(key, value)?,
         K::ContextMicro => set.context.micro = expect_bool(key, value)?,
         K::ContextLiquidation => set.context.liquidation = expect_bool(key, value)?,
+        K::ContextEventWindow => set.context.event_window = expect_bool(key, value)?,
+        K::ContextMacroRegime => set.context.macro_regime = expect_bool(key, value)?,
     }
     Ok(())
 }

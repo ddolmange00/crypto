@@ -26,7 +26,11 @@
 //! into the per-symbol evidence feed (`LIQ_PRESSURE` item of a card's anchor zone); its inputs load
 //! only when its switch is on.
 //!
-//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ = one switch OFF each): default ON, the
+//! **Macro** ([`macro_ctx`], PLAN I38-c C90-18 · C90-19): the lake's macro calendar (D-30 windows → book tag
+//! `EVENT_WINDOW`, campaign increase block, working increase orders cancelled) and the US macro daily first
+//! releases (regime → card evidence `MACRO_REGIME`), loaded once per run, read PIT at every step.
+//!
+//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕ = one switch OFF each): default ON, the
 //! canon rows these inputs feed — SC-CORE `fund_rate` reads funding when FUNDING is READY, the card
 //! carries `supporting/conflicting_evidence[]` from the D-19 providers and C60-01 micro features —
 //! and the M1 target mask (STRATEGY EVID-00 S-07) masks only BOOK, aggTrades receipt time and TEXT.
@@ -41,16 +45,20 @@ use serde::Serialize;
 use crate::dump::{DumpError, LakeMonths};
 
 pub mod liquidation;
+pub mod macro_ctx;
 pub mod stats;
 pub mod step;
 
 pub use liquidation::{LiqSeries, load_liq_series};
+pub use macro_ctx::{EMPTY_MACRO, MacroContext};
 pub use step::{ContextReading, read_context, read_funding_cost, read_trade_state};
 
 /// Context switches (module docs "Switches"): each is one ablation arm's key. `liquidation`
 /// default ON (PLAN I38-b): map producer 7 is a strength modifier (STRATEGY OBS-03 #7) recorded as a
 /// card evidence item only — it creates no level and changes no card creation, gate or size
-/// (evidence is never a size, score or probability, I14).
+/// (evidence is never a size, score or probability, I14). `event_window` default ON (PLAN I38-c):
+/// D-30 is canon core ("창 안 위험 증가 0"), not an optional layer. `macro_regime` default ON as a
+/// record-only item (as `liquidation`; §21-2 context axis).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct ContextSwitches {
     /// `context.funding` (arm ⑳ OFF): settled funding → FUNDING READY and `funding_per_interval`.
@@ -61,6 +69,10 @@ pub struct ContextSwitches {
     pub micro: bool,
     /// `context.liquidation` (arm ㉓ OFF): the liquidation map's `LIQ_PRESSURE` item on the cards.
     pub liquidation: bool,
+    /// `context.event_window` (arm ㉔ OFF): the D-30 scheduled-macro windows (STATE-05; canon core, so ON).
+    pub event_window: bool,
+    /// `context.macro_regime` (arm ㉕ OFF): the US macro regime's `MACRO_REGIME` item on the cards.
+    pub macro_regime: bool,
 }
 
 impl ContextSwitches {
@@ -70,6 +82,8 @@ impl ContextSwitches {
         providers: true,
         micro: true,
         liquidation: true,
+        event_window: true,
+        macro_regime: true,
     };
 
     /// `true` when some switch reads the lake's context streams.
@@ -79,7 +93,7 @@ impl ContextSwitches {
 
     /// `true` when the step hands the book an evidence feed.
     pub fn is_feed_on(&self) -> bool {
-        self.providers || self.micro || self.liquidation
+        self.providers || self.micro || self.liquidation || self.macro_regime
     }
 }
 

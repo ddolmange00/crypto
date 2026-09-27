@@ -1,0 +1,11 @@
+# Ablation arm ㉔ 이벤트 창(D-30, PLAN I38-c C90-18) 켬 → 끔: 카드 `EVENT_WINDOW` 태그 없음 · 창 안 단계 게시·관리 증가 차단 없음 · 걸린 증가 주문 취소 없음.
+# D-30은 정본 핵심 규칙이다: 이 arm은 창이 비용인지 이득인지 재는 비교이며, 결과로 창을 빼려면 정본 개정이 필요하다.
+# Context arm registered 2026-09-27 before any macro replay result (PLAN I38-c "절제 on/off"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 24
+variant = "OFF"
+
+[context]
+event_window = false

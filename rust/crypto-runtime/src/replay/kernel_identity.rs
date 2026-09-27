@@ -4,12 +4,14 @@
 //! Sections of `config_hashes`: the four serde policy sections (map, LSM, trend, scenario — the
 //! `config_hash` field rule of `super::manifest`), the kernel shape (sTFs, trend window, tick,
 //! venue), the context switches (`super::context`, PLAN I38-a) and, for a contract vector, the
-//! map injection. Policies without a serde form enter as their version names with the engine
-//! version (the bump handle, T38).
+//! map injection, and — with a macro switch on — the macro section (artifact digests of the lake's
+//! `macro/` files and the D-30 / regime constants, PLAN I38-c). Policies without a serde form enter
+//! as their version names with the engine version (the bump handle, T38).
 //!
 //! Capability mask = the declared tier of the run: the bar TFs READY, BOOK MISSING (no historical
-//! book), FUNDING · TRADE · POSITIONING = `LAKE_COVERAGE` when a context switch reads them (READY
-//! exactly where the lake's series covers a step, `super::context`), else MISSING.
+//! book), FUNDING · TRADE · POSITIONING · MACRO_CALENDAR · MACRO_DAILY = `LAKE_COVERAGE` when a
+//! context switch reads them (READY exactly where the lake's series covers a step, `super::context`),
+//! else MISSING.
 use std::collections::BTreeMap;
 
 use crypto_domain::capability::CapabilityState;
@@ -18,6 +20,7 @@ use crypto_domain::ids::{Digest32, canonical_digest};
 use serde::Serialize;
 
 use super::ReplayError;
+use super::context::macro_ctx::MacroIdentity;
 use super::kernel_run::{KERNEL_ENGINE_VERSION, KernelRunSpec};
 
 /// Hash tag of a serde policy section.
@@ -31,7 +34,10 @@ fn digest_section<T: Serialize>(name: &str, value: &T) -> Result<(String, Digest
 }
 
 /// `config_hashes` of `spec` (module docs).
-fn build_config_hashes(spec: &KernelRunSpec) -> Result<BTreeMap<String, Digest32>, ReplayError> {
+fn build_config_hashes(
+    spec: &KernelRunSpec,
+    macro_identity: &MacroIdentity,
+) -> Result<BTreeMap<String, Digest32>, ReplayError> {
     let p = &spec.policies;
     let shape = (
         spec.stfs.clone(),
@@ -52,6 +58,10 @@ fn build_config_hashes(spec: &KernelRunSpec) -> Result<BTreeMap<String, Digest32
     ]
     .into_iter()
     .collect();
+    if p.context.event_window || p.context.macro_regime {
+        let (name, digest) = digest_section("macro", macro_identity)?;
+        hashes.insert(name, digest);
+    }
     if let Some((stf, injection)) = &spec.injection {
         let zones: Vec<(String, i64, i64, String, bool)> = injection
             .zones
@@ -82,6 +92,7 @@ fn build_config_hashes(spec: &KernelRunSpec) -> Result<BTreeMap<String, Digest32
 pub fn build_fingerprint(
     spec: &KernelRunSpec,
     package_set_hash: Digest32,
+    macro_identity: &MacroIdentity,
 ) -> Result<SemanticFingerprint, ReplayError> {
     let capabilities = super::inputs::build_capabilities(CapabilityState::Missing);
     let mut mask: Vec<(String, String)> = capabilities
@@ -96,6 +107,8 @@ pub fn build_fingerprint(
         ("FUNDING", tier(switches.funding)),
         ("TRADE", tier(switches.providers || switches.micro)),
         ("POSITIONING", tier(switches.providers)),
+        ("MACRO_CALENDAR", tier(switches.event_window)),
+        ("MACRO_DAILY", tier(switches.macro_regime)),
     ] {
         mask.push((name.to_string(), state.to_string()));
     }
@@ -113,7 +126,7 @@ pub fn build_fingerprint(
         campaign_policy_version: version("campaign"),
         execution_model_version: version("shadow"),
         cost_model_version: version("costs"),
-        config_hashes: build_config_hashes(spec)?,
+        config_hashes: build_config_hashes(spec, macro_identity)?,
         calibration_versions: BTreeMap::new(),
         numeric_contract_version: "crypto.v3.numeric.v1".to_string(),
         time_contract_version: "crypto.v3.time.v1".to_string(),

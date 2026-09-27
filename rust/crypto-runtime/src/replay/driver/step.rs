@@ -1,7 +1,8 @@
 //! Book step of the driver (`super` module docs): the book input parts of each closed lane (trend
 //! context, LSM states with the tracks dropped at the close, approach origins, leg, sweeps), the
 //! `StepInput` of the grid close with the context layer's capabilities, costs and per-symbol
-//! evidence feed (`super::super::context`, PLAN I38-a) and the step's output lines.
+//! evidence feed (`super::super::context`, PLAN I38-a), the D-30 macro windows and the macro regime
+//! (`super::super::context::macro_ctx`, PLAN I38-c) and the step's output lines.
 use std::collections::BTreeMap;
 
 use crypto_domain::campaign::CampaignView;
@@ -18,6 +19,7 @@ use crypto_scenario::book::{
     CostInputs, FillFact, LiqFeed, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence,
     SymbolStep,
 };
+use crypto_scenario::macro_ctx::MacroRegime;
 use crypto_scenario::tags::SymbolCapabilities;
 
 use super::super::context::{ContextReading, read_context, read_funding_cost};
@@ -216,6 +218,7 @@ impl ScenarioDriver<'_> {
         };
         let symbols = [symbol_step];
         let btc_end = ctx.btc.partition_point(|state| state.available_at <= at);
+        let windows = settings.macro_ctx.read_windows(at);
         let input = StepInput {
             decision_at: at,
             map_revision: Revision(self.map_revision),
@@ -224,11 +227,12 @@ impl ScenarioDriver<'_> {
             campaigns: ctx.campaigns,
             fills: ctx.fills,
             btc: &ctx.btc[..btc_end],
-            macro_windows: &[],
+            macro_windows: &windows,
             recipes: ctx.recipes,
         };
         self.counts.steps += 1;
-        let feeds = build_evidence_feed(settings.symbol, &reading, liquidation.as_ref());
+        let regime = settings.macro_ctx.read_regime(at);
+        let feeds = build_evidence_feed(settings.symbol, &reading, liquidation.as_ref(), regime);
         let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
         match self.scenario.apply_step_with_evidence(
@@ -275,11 +279,13 @@ impl ScenarioDriver<'_> {
 }
 
 /// The per-symbol evidence feed of a step (`book::SymbolEvidence`): the context's micro lists and
-/// provider records (`super::super::context`) and the liquidation map snapshot (PLAN I38-b).
+/// provider records (`super::super::context`), the liquidation map snapshot (PLAN I38-b) and the
+/// macro regime (PLAN I38-c).
 fn build_evidence_feed<'r>(
     symbol: crypto_domain::symbol::Symbol,
     reading: &'r ContextReading,
     liquidation: Option<&'r LiqMapSnapshot>,
+    macro_regime: Option<MacroRegime>,
 ) -> [SymbolEvidence<'r>; 1] {
     let micro = reading.micro.as_ref().map(|(lists, fed_at)| MicroFeed {
         lists,
@@ -294,6 +300,7 @@ fn build_evidence_feed<'r>(
             snapshot,
             policy: &LiqMapPolicy::INITIAL,
         }),
+        macro_regime,
     }]
 }
 

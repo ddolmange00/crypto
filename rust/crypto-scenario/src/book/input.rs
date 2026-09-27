@@ -17,6 +17,7 @@ use crypto_map::views::ViewSet;
 
 use crate::arbitrate::{Absorber, ArbitrationVerdict, ConfirmEvidence};
 use crate::evidence::EvidenceRecord;
+use crate::macro_ctx::MacroRegime;
 use crate::micro::MicroEvidenceLists;
 use crate::risk_geometry::GateReading;
 use crate::tags::{MacroWindow, NotReadyCause, SymbolCapabilities};
@@ -159,6 +160,9 @@ pub struct SymbolEvidence<'a> {
     /// Map producer 7: the liquidation map the step reads (`crypto_map::liquidation`, PLAN I38-b);
     /// `None` = switched off or not enough history.
     pub liquidation: Option<LiqFeed<'a>>,
+    /// US macro risk regime at the step (`crate::macro_ctx::regime`, PLAN I38-c); `None` = switched off or
+    /// UNKNOWN (a series stale or too short).
+    pub macro_regime: Option<MacroRegime>,
 }
 
 /// The liquidation map snapshot of a step and the policy its zone pressure is read with.

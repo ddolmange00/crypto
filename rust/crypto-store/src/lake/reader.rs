@@ -72,6 +72,11 @@ impl<'g> LakeReader<'g> {
         })
     }
 
+    /// The lake root this reader serves (macro artifacts live beside the venue trees, PLAN I38-c).
+    pub fn lake_root(&self) -> &Path {
+        &self.lake_root
+    }
+
     pub fn generation(&self) -> i64 {
         self.manifest.generation
     }

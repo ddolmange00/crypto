@@ -298,6 +298,12 @@ impl StepCampaign<'_> {
         let Some(candidate) = self.select_stage(state, lane, card_id)? else {
             return Ok(None);
         };
+        if self.is_in_event_window() {
+            // D-30: no stage posts inside a macro window; the trigger is not qualified, so it is not
+            // consumed and is evaluated again after the window (SC-CORE 「창·결손에서의 진입」).
+            self.bump_drop("trigger", "EVENT_WINDOW");
+            return Ok(None);
+        }
         let Some(hit) = self.qualify_candidate(lane, &candidate)? else {
             return Ok(None);
         };

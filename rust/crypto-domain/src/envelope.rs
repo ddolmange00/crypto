@@ -29,7 +29,7 @@ pub enum Provenance {
     DEstimated,
 }
 
-/// Registered kernel input stream `R1`…`R13` (§3-3). A stream outside the registry has no value
+/// Registered kernel input stream `R1`…`R14` (§3-3). A stream outside the registry has no value
 /// of this type, so an envelope naming one does not deserialize.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StreamId(&'static str);
@@ -62,7 +62,7 @@ impl<'de> Deserialize<'de> for StreamId {
         let id = String::deserialize(deserializer)?;
         StreamId::from_registry(&id).ok_or_else(|| {
             D::Error::custom(format!(
-                "stream `{id}` is not in the kernel input registry R1~R13"
+                "stream `{id}` is not in the kernel input registry R1~R14"
             ))
         })
     }

@@ -109,7 +109,35 @@ fn build_lake(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
         repo_root: root.to_path_buf(),
     };
     execute_lake_ingest_command(&command, &FixedFreeSpace(500 * GB), NOW)?;
+    write_macro_artifacts(&lake)?;
     Ok(lake)
+}
+
+/// The lake's macro artifacts (PLAN I38-c; the replay refuses to run without them, STRATEGY OBS-07 "거시 달력 파일
+/// 없음 → 부팅 실패"): a calendar covering 2019-01-01 … 2021-01-01 with no release in the tiny window and empty daily
+/// series (regime UNKNOWN), so the dumps below are the same as before the macro layer.
+fn write_macro_artifacts(lake: &Path) -> Result<(), Box<dyn Error>> {
+    let dir = lake.join("macro");
+    fs::create_dir_all(&dir)?;
+    let calendar = json!({
+        "schema": "crypto.v3.macro_calendar.v1",
+        "coverage": {"start_us": 1_546_300_800_000_000_i64, "end_us": 1_609_459_200_000_000_i64},
+        "events": [],
+    });
+    fs::write(
+        dir.join("macro_calendar.v1.json"),
+        serde_json::to_vec(&calendar)?,
+    )?;
+    let series: Vec<Value> = ["SP500", "VIXCLS", "DGS10", "DTWEXBGS"]
+        .iter()
+        .map(|id| json!({"id": id, "observations": []}))
+        .collect();
+    let daily = json!({"schema": "crypto.v3.us_macro_daily.v1", "series": series});
+    fs::write(
+        dir.join("us_macro_daily.v1.json"),
+        serde_json::to_vec(&daily)?,
+    )?;
+    Ok(())
 }
 
 fn run(args: &[&str]) -> io::Result<Output> {
