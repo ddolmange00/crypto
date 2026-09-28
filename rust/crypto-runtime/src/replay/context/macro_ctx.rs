@@ -6,6 +6,10 @@
 //!   `EVENT_WINDOW`, campaign increase block, working increase orders cancelled; STATE-05 · MGMT-07 · EXEC-00).
 //! - `us_macro_daily.v1.json` (`crypto_etl macro daily`; registry R14): first releases of SP500 · VIXCLS · DGS10 ·
 //!   DTWEXBGS → the macro regime (card evidence `MACRO_REGIME`, record only).
+//! - `macro_surprise.v1.json` (`crypto_etl macro expectation|actual|surprise`; registry R15, PLAN I38-f): CPI ·
+//!   core PCE · NFP · FOMC `z` vs the Kalshi `MARKET_IMPLIED` reading, already resolved to a direction at ETL time
+//!   (STRATEGY §18-0 2) → the card evidence item `MACRO_SURPRISE` while the release is inside its post-release
+//!   window (record only). `UNMEASURED` rows are never loaded (I13).
 //!
 //! **Load checks (a refusal stops the run — STATE-05's boot failure on a missing calendar):** the file exists and
 //! parses; every event kind is one of the four; every `release_at_us` equals its ET wall time converted by the US
@@ -27,8 +31,9 @@ use crypto_domain::num::{Dur, Ts};
 use crypto_domain::time::days_from_civil;
 use crypto_scenario::macro_ctx::{
     DailyObservation, EventWindowPolicy, MacroDailySet, MacroEventKind, MacroRegime,
-    MacroSeriesKind, RegimePolicy, ScheduledMacroEvent, eastern_to_utc, evaluate_active_windows,
-    evaluate_macro_regime, validate_calendar, validate_series,
+    MacroSeriesKind, MacroSurprise, RegimePolicy, ScheduledMacroEvent, SurpriseDirection,
+    SurprisePolicy, SurpriseRow, eastern_to_utc, evaluate_active_surprise, evaluate_active_windows,
+    evaluate_macro_regime, validate_calendar, validate_series, validate_surprise_series,
 };
 use crypto_scenario::tags::MacroWindow;
 use serde::{Deserialize, Serialize};
@@ -50,6 +55,11 @@ pub const DAILY_LOOKBACK: Dur = Dur(400 * Dur::DAY.0);
 pub const DAILY_SCHEMA: &str = "crypto.v3.us_macro_daily.v1";
 /// Tag of the digest of the macro rows a run reads (fingerprint).
 pub const ARTIFACT_TAG: &str = "crypto.v3.MacroArtifact.v1";
+pub const SURPRISE_FILE: &str = "macro_surprise.v1.json";
+pub const SURPRISE_SCHEMA: &str = "crypto.v3.macro_surprise.v1";
+/// Surprise rows kept before the run start: a release older than the post-release window cannot answer any
+/// step in the run, so it is not held (module docs "Load checks").
+pub const SURPRISE_LOOKBACK: Dur = SurprisePolicy::INITIAL.post_release_horizon;
 
 #[derive(Debug, Deserialize)]
 struct CoverageDoc {
@@ -100,11 +110,19 @@ pub struct LoadedDaily {
     pub digest: Digest32,
 }
 
+/// The loaded surprise rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedSurprise {
+    pub rows: Vec<SurpriseRow>,
+    pub digest: Digest32,
+}
+
 /// Macro inputs of one run (module docs); `None` parts are switched off.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MacroContext {
     pub calendar: Option<LoadedCalendar>,
     pub daily: Option<LoadedDaily>,
+    pub surprise: Option<LoadedSurprise>,
 }
 
 /// The regime constants the fingerprint pins (`crypto_scenario::macro_ctx::RegimePolicy::INITIAL`).
@@ -128,12 +146,16 @@ pub struct MacroIdentity {
     pub windows_min: Option<[i64; 4]>,
     pub daily: Option<String>,
     pub regime: Option<RegimeConstants>,
+    pub surprise: Option<String>,
+    /// Post-release evidence window, minutes (`SurprisePolicy::post_release_horizon`).
+    pub surprise_horizon_min: Option<i64>,
 }
 
-/// No macro inputs (synthetic kernels, runs with both switches off).
+/// No macro inputs (synthetic kernels, runs with every switch off).
 pub static EMPTY_MACRO: MacroContext = MacroContext {
     calendar: None,
     daily: None,
+    surprise: None,
 };
 
 fn refuse(detail: impl ToString) -> ReplayError {
@@ -312,6 +334,93 @@ fn compute_daily_digest(set: &MacroDailySet) -> Result<Digest32, ReplayError> {
     Ok(canonical_digest(ARTIFACT_TAG, &("daily", rows))?)
 }
 
+#[derive(Debug, Deserialize)]
+struct SurpriseRowDoc {
+    kind: String,
+    release_at_us: i64,
+    status: String,
+    direction: Option<String>,
+    z_e8: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SurpriseDoc {
+    schema: String,
+    rows: Vec<SurpriseRowDoc>,
+}
+
+fn parse_direction(text: &str) -> Option<SurpriseDirection> {
+    match text {
+        "SUPPORTS_LONG" => Some(SurpriseDirection::SupportsLong),
+        "SUPPORTS_SHORT" => Some(SurpriseDirection::SupportsShort),
+        "NEUTRAL" => Some(SurpriseDirection::Neutral),
+        "MIXED" => Some(SurpriseDirection::Mixed),
+        _ => None,
+    }
+}
+
+/// `MEASURED` rows of `doc` in `[from, window.1]` (module docs "Load checks"); an `UNMEASURED` row (§18-0 4
+/// ABSTAIN) is never held (I13).
+fn build_surprise_rows(
+    doc: &SurpriseDoc,
+    from: i64,
+    window_end: i64,
+) -> Result<Vec<SurpriseRow>, String> {
+    let mut out = Vec::new();
+    for (index, row) in doc.rows.iter().enumerate() {
+        if row.status != "MEASURED" {
+            continue;
+        }
+        if row.release_at_us < from || row.release_at_us > window_end {
+            continue;
+        }
+        let kind = MacroEventKind::parse(&row.kind)
+            .ok_or_else(|| format!("row {index}: kind {:?}", row.kind))?;
+        let direction = row
+            .direction
+            .as_deref()
+            .and_then(parse_direction)
+            .ok_or_else(|| format!("row {index}: direction {:?}", row.direction))?;
+        let z_e8 = row
+            .z_e8
+            .ok_or_else(|| format!("row {index}: MEASURED without z_e8"))?;
+        out.push(SurpriseRow {
+            kind,
+            release_at: Ts(row.release_at_us),
+            direction,
+            z_e8,
+        });
+    }
+    out.sort_by_key(|row| row.release_at);
+    Ok(out)
+}
+
+fn load_surprise(root: &Path, window: (i64, i64)) -> Result<LoadedSurprise, ReplayError> {
+    let bytes = read_artifact(&root.join(MACRO_DIR).join(SURPRISE_FILE))?;
+    let doc: SurpriseDoc = serde_json::from_slice(&bytes)?;
+    if doc.schema != SURPRISE_SCHEMA {
+        return Err(refuse(format!("surprise schema {:?}", doc.schema)));
+    }
+    let from = window.0.saturating_sub(SURPRISE_LOOKBACK.0);
+    let rows = build_surprise_rows(&doc, from, window.1).map_err(refuse)?;
+    validate_surprise_series(&rows)
+        .map_err(|index| refuse(format!("surprise breaks order at row {index}")))?;
+    let digest_rows: Vec<(&str, i64, &str, i64)> = rows
+        .iter()
+        .map(|row| {
+            let direction = match row.direction {
+                SurpriseDirection::SupportsLong => "SUPPORTS_LONG",
+                SurpriseDirection::SupportsShort => "SUPPORTS_SHORT",
+                SurpriseDirection::Neutral => "NEUTRAL",
+                SurpriseDirection::Mixed => "MIXED",
+            };
+            (row.kind.code(), row.release_at.0, direction, row.z_e8)
+        })
+        .collect();
+    let digest = canonical_digest(ARTIFACT_TAG, &("surprise", digest_rows))?;
+    Ok(LoadedSurprise { rows, digest })
+}
+
 impl MacroContext {
     /// The macro inputs `switches` read for the run window `[from, to)` (module docs).
     pub fn load(
@@ -327,6 +436,10 @@ impl MacroContext {
             daily: switches
                 .macro_regime
                 .then(|| load_daily(lake_root, window))
+                .transpose()?,
+            surprise: switches
+                .macro_surprise
+                .then(|| load_surprise(lake_root, window))
                 .transpose()?,
         })
     }
@@ -346,6 +459,12 @@ impl MacroContext {
     pub fn read_regime(&self, at: Ts) -> Option<MacroRegime> {
         let daily = self.daily.as_ref()?;
         evaluate_macro_regime(&daily.set, at, &RegimePolicy::INITIAL)
+    }
+
+    /// The active surprise at `at` (PLAN I38-f); `None` = off or no release inside its window.
+    pub fn read_surprise(&self, at: Ts) -> Option<MacroSurprise> {
+        let surprise = self.surprise.as_ref()?;
+        evaluate_active_surprise(&surprise.rows, at, &SurprisePolicy::INITIAL)
     }
 
     /// Fingerprint section (module docs).
@@ -371,6 +490,11 @@ impl MacroContext {
                 max_age_days: days(r.max_age),
                 dollar_max_age_days: days(r.dollar_max_age),
             }),
+            surprise: self.surprise.as_ref().map(|s| s.digest.to_hex()),
+            surprise_horizon_min: self
+                .surprise
+                .as_ref()
+                .map(|_| minutes(SurprisePolicy::INITIAL.post_release_horizon)),
         }
     }
 }

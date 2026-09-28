@@ -113,9 +113,10 @@ fn build_lake(root: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(lake)
 }
 
-/// The lake's macro artifacts (PLAN I38-c; the replay refuses to run without them, STRATEGY OBS-07 "거시 달력 파일
-/// 없음 → 부팅 실패"): a calendar covering 2019-01-01 … 2021-01-01 with no release in the tiny window and empty daily
-/// series (regime UNKNOWN), so the dumps below are the same as before the macro layer.
+/// The lake's macro artifacts (PLAN I38-c · I38-f; the replay refuses to run without them, STRATEGY OBS-07 "거시
+/// 달력 파일 없음 → 부팅 실패"): a calendar covering 2019-01-01 … 2021-01-01 with no release in the tiny window,
+/// empty daily series (regime UNKNOWN) and no surprise rows, so the dumps below are the same as before the macro
+/// layer.
 fn write_macro_artifacts(lake: &Path) -> Result<(), Box<dyn Error>> {
     let dir = lake.join("macro");
     fs::create_dir_all(&dir)?;
@@ -136,6 +137,11 @@ fn write_macro_artifacts(lake: &Path) -> Result<(), Box<dyn Error>> {
     fs::write(
         dir.join("us_macro_daily.v1.json"),
         serde_json::to_vec(&daily)?,
+    )?;
+    let surprise = json!({"schema": "crypto.v3.macro_surprise.v1", "rows": []});
+    fs::write(
+        dir.join("macro_surprise.v1.json"),
+        serde_json::to_vec(&surprise)?,
     )?;
     Ok(())
 }

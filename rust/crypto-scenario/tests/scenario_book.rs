@@ -1238,6 +1238,7 @@ fn card_evidence_lists_come_from_micro_and_provider_verdicts() -> TestResult {
         providers: &providers,
         liquidation: None,
         macro_regime: None,
+        macro_surprise: None,
     }];
     let mut book = book_new();
     let symbols = btc_1h(vec![approaching()], vec![approach(hour(1))?], hour(1))?;

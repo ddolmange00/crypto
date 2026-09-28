@@ -17,7 +17,7 @@ use crypto_map::views::ViewSet;
 
 use crate::arbitrate::{Absorber, ArbitrationVerdict, ConfirmEvidence};
 use crate::evidence::EvidenceRecord;
-use crate::macro_ctx::MacroRegime;
+use crate::macro_ctx::{MacroRegime, MacroSurprise};
 use crate::micro::MicroEvidenceLists;
 use crate::risk_geometry::GateReading;
 use crate::tags::{MacroWindow, NotReadyCause, SymbolCapabilities};
@@ -163,6 +163,9 @@ pub struct SymbolEvidence<'a> {
     /// US macro risk regime at the step (`crate::macro_ctx::regime`, PLAN I38-c); `None` = switched off or
     /// UNKNOWN (a series stale or too short).
     pub macro_regime: Option<MacroRegime>,
+    /// The active CPI · core PCE · NFP · FOMC surprise at the step (`crate::macro_ctx::surprise`, PLAN I38-f);
+    /// `None` = switched off or no release inside its post-release window.
+    pub macro_surprise: Option<MacroSurprise>,
 }
 
 /// The liquidation map snapshot of a step and the policy its zone pressure is read with.

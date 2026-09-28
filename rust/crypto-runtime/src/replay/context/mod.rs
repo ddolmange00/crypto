@@ -26,11 +26,12 @@
 //! into the per-symbol evidence feed (`LIQ_PRESSURE` item of a card's anchor zone); its inputs load
 //! only when its switch is on.
 //!
-//! **Macro** ([`macro_ctx`], PLAN I38-c C90-18 · C90-19): the lake's macro calendar (D-30 windows → book tag
-//! `EVENT_WINDOW`, campaign increase block, working increase orders cancelled) and the US macro daily first
-//! releases (regime → card evidence `MACRO_REGIME`), loaded once per run, read PIT at every step.
+//! **Macro** ([`macro_ctx`], PLAN I38-c C90-18 · C90-19 · I38-f): the lake's macro calendar (D-30 windows → book
+//! tag `EVENT_WINDOW`, campaign increase block, working increase orders cancelled), the US macro daily first
+//! releases (regime → card evidence `MACRO_REGIME`) and the Kalshi `MARKET_IMPLIED` surprise (§18-0 2 → card
+//! evidence `MACRO_SURPRISE`), loaded once per run, read PIT at every step.
 //!
-//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕ = one switch OFF each): default ON, the
+//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕ ㉖ = one switch OFF each): default ON, the
 //! canon rows these inputs feed — SC-CORE `fund_rate` reads funding when FUNDING is READY, the card
 //! carries `supporting/conflicting_evidence[]` from the D-19 providers and C60-01 micro features —
 //! and the M1 target mask (STRATEGY EVID-00 S-07) masks only BOOK, aggTrades receipt time and TEXT.
@@ -73,6 +74,9 @@ pub struct ContextSwitches {
     pub event_window: bool,
     /// `context.macro_regime` (arm ㉕ OFF): the US macro regime's `MACRO_REGIME` item on the cards.
     pub macro_regime: bool,
+    /// `context.macro_surprise` (arm ㉖ OFF): the CPI · core PCE · NFP · FOMC surprise's `MACRO_SURPRISE`
+    /// item on the cards (PLAN I38-f).
+    pub macro_surprise: bool,
 }
 
 impl ContextSwitches {
@@ -84,6 +88,7 @@ impl ContextSwitches {
         liquidation: true,
         event_window: true,
         macro_regime: true,
+        macro_surprise: true,
     };
 
     /// `true` when some switch reads the lake's context streams.
@@ -93,7 +98,7 @@ impl ContextSwitches {
 
     /// `true` when the step hands the book an evidence feed.
     pub fn is_feed_on(&self) -> bool {
-        self.providers || self.micro || self.liquidation || self.macro_regime
+        self.providers || self.micro || self.liquidation || self.macro_regime || self.macro_surprise
     }
 }
 

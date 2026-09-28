@@ -32,6 +32,11 @@
 //!   context, not a direction signal: the item is a record for I33's comparison (arm ㉕), never a size,
 //!   score, probability, gate or rank (I14). Provenance `C_MODELLED` (a rule over official series);
 //!   `available_at` = the latest first-release admission read.
+//! - **`MACRO_SURPRISE`** (CPI · core PCE · NFP · FOMC vs Kalshi `MARKET_IMPLIED`, STRATEGY §18-0 2; PLAN I38-f):
+//!   `crate::macro_ctx::surprise` resolves the active release (if any) within its post-release window into a
+//!   `SUPPORTS_LONG` / `SUPPORTS_SHORT` / `NEUTRAL` / `MIXED` direction at ETL time (§18-0 2 sign convention); only
+//!   the first two ever produce an item (`NEUTRAL` is a measured tie, `MIXED` is NFP's permanent no-stance,
+//!   §18-2). Record only (I14), like `MACRO_REGIME`. Provenance `C_MODELLED`; `available_at` = the release instant.
 use std::collections::BTreeMap;
 
 use crypto_domain::envelope::Provenance;
@@ -43,7 +48,7 @@ use crypto_map::liquidation::{ZoneSide, evaluate_zone_pressure};
 use super::input::{LiqFeed, SymbolEvidence};
 use super::{BookError, input_error};
 use crate::evidence::{EvidenceProvider, EvidenceRecord, EvidenceVerdict};
-use crate::macro_ctx::{MacroRegime, RiskRegime};
+use crate::macro_ctx::{MacroRegime, MacroSurprise, RiskRegime, SurpriseDirection};
 use crate::micro::MicroFeature;
 
 /// `(supporting, conflicting)` of one card.
@@ -140,6 +145,24 @@ fn macro_item(regime: &MacroRegime, side: Side) -> Option<EvidenceItem> {
     })
 }
 
+/// The `MACRO_SURPRISE` item of a card of `side` (module doc), `None` for `NEUTRAL`/`MIXED` (no stance) or
+/// without an active surprise.
+fn surprise_item(surprise: &MacroSurprise, side: Side) -> Option<EvidenceItem> {
+    let stance = match (surprise.direction, side) {
+        (SurpriseDirection::Neutral | SurpriseDirection::Mixed, _) => return None,
+        (SurpriseDirection::SupportsLong, Side::Long)
+        | (SurpriseDirection::SupportsShort, Side::Short) => EvidenceStance::Supporting,
+        (SurpriseDirection::SupportsLong, Side::Short)
+        | (SurpriseDirection::SupportsShort, Side::Long) => EvidenceStance::Conflicting,
+    };
+    Some(EvidenceItem {
+        source: EvidenceSource::MacroSurprise,
+        stance,
+        provenance: Provenance::CModelled,
+        available_at: surprise.available_at,
+    })
+}
+
 /// The card's evidence lists from the symbol's feed (module doc).
 pub(crate) fn build_card_evidence(
     feed: &SymbolEvidence<'_>,
@@ -180,6 +203,13 @@ pub(crate) fn build_card_evidence(
         items.entry(item.source).or_insert(item);
     }
     if let Some(item) = feed.macro_regime.as_ref().and_then(|r| macro_item(r, side)) {
+        items.entry(item.source).or_insert(item);
+    }
+    if let Some(item) = feed
+        .macro_surprise
+        .as_ref()
+        .and_then(|s| surprise_item(s, side))
+    {
         items.entry(item.source).or_insert(item);
     }
     if items.values().any(|item| item.available_at > decision_at) {
@@ -286,6 +316,39 @@ mod tests {
         assert_eq!(
             item.map(|i| (i.provenance, i.available_at)),
             Some((Provenance::CModelled, Ts(7)))
+        );
+    }
+
+    #[test]
+    fn macro_surprise_resolves_a_stance_and_neutral_mixed_give_no_item() {
+        use crate::macro_ctx::MacroEventKind;
+
+        let surprise = |direction| MacroSurprise {
+            kind: MacroEventKind::Cpi,
+            direction,
+            z_e8: 150_000_000,
+            available_at: Ts(9),
+        };
+        let stance =
+            |direction, side| surprise_item(&surprise(direction), side).map(|item| item.stance);
+        assert_eq!(
+            stance(SurpriseDirection::SupportsShort, Side::Short),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(
+            stance(SurpriseDirection::SupportsShort, Side::Long),
+            Some(EvidenceStance::Conflicting)
+        );
+        assert_eq!(
+            stance(SurpriseDirection::SupportsLong, Side::Long),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(stance(SurpriseDirection::Neutral, Side::Long), None);
+        assert_eq!(stance(SurpriseDirection::Mixed, Side::Short), None);
+        let item = surprise_item(&surprise(SurpriseDirection::SupportsShort), Side::Short);
+        assert_eq!(
+            item.map(|i| (i.source, i.provenance, i.available_at)),
+            Some((EvidenceSource::MacroSurprise, Provenance::CModelled, Ts(9)))
         );
     }
 }

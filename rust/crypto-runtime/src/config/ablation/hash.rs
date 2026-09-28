@@ -64,6 +64,11 @@ pub fn project_sections(
             "macro_regime",
             set.context.macro_regime.to_string(),
         ),
+        (
+            "context",
+            "macro_surprise",
+            set.context.macro_surprise.to_string(),
+        ),
         ("card", "stage_split.scout", format_rate(split.scout)),
         (
             "card",

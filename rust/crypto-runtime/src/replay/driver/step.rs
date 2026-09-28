@@ -19,7 +19,7 @@ use crypto_scenario::book::{
     CostInputs, FillFact, LiqFeed, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence,
     SymbolStep,
 };
-use crypto_scenario::macro_ctx::MacroRegime;
+use crypto_scenario::macro_ctx::{MacroRegime, MacroSurprise};
 use crypto_scenario::tags::SymbolCapabilities;
 
 use super::super::context::{ContextReading, read_context, read_funding_cost};
@@ -232,7 +232,14 @@ impl ScenarioDriver<'_> {
         };
         self.counts.steps += 1;
         let regime = settings.macro_ctx.read_regime(at);
-        let feeds = build_evidence_feed(settings.symbol, &reading, liquidation.as_ref(), regime);
+        let surprise = settings.macro_ctx.read_surprise(at);
+        let feeds = build_evidence_feed(
+            settings.symbol,
+            &reading,
+            liquidation.as_ref(),
+            regime,
+            surprise,
+        );
         let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
         match self.scenario.apply_step_with_evidence(
@@ -286,6 +293,7 @@ fn build_evidence_feed<'r>(
     reading: &'r ContextReading,
     liquidation: Option<&'r LiqMapSnapshot>,
     macro_regime: Option<MacroRegime>,
+    macro_surprise: Option<MacroSurprise>,
 ) -> [SymbolEvidence<'r>; 1] {
     let micro = reading.micro.as_ref().map(|(lists, fed_at)| MicroFeed {
         lists,
@@ -301,6 +309,7 @@ fn build_evidence_feed<'r>(
             policy: &LiqMapPolicy::INITIAL,
         }),
         macro_regime,
+        macro_surprise,
     }]
 }
 

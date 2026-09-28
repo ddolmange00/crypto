@@ -38,7 +38,8 @@
 //!   ㉓ (liquidation map, I38-b) registered 2026-09-27 before any liquidation-map replay result;
 //!   ㉔ (D-30 event windows) and ㉕ (macro regime evidence, I38-c) registered 2026-09-27 before any
 //!   macro replay result. ㉔ switches off a canon core rule (D-30): it measures what the windows
-//!   cost or save, and I33 reads it as such — dropping the windows would need a canon change.
+//!   cost or save, and I33 reads it as such — dropping the windows would need a canon change. ㉖
+//!   (macro surprise evidence, I38-f) registered 2026-09-28 before any surprise replay result.
 mod apply;
 mod hash;
 pub mod toml_subset;
@@ -101,10 +102,12 @@ pub enum AblationArm {
     ContextEventWindow,
     /// ㉕ 거시 레짐(I38-c) 켬 → 끔: `MACRO_REGIME` 증거 항목 없음.
     ContextMacroRegime,
+    /// ㉖ 거시 서프라이즈(I38-f) 켬 → 끔: `MACRO_SURPRISE` 증거 항목 없음.
+    ContextMacroSurprise,
 }
 
 impl AblationArm {
-    pub const ALL: [AblationArm; 24] = [
+    pub const ALL: [AblationArm; 25] = [
         AblationArm::MapHigherLevels,
         AblationArm::RoomGate,
         AblationArm::StagedEntry,
@@ -129,9 +132,10 @@ impl AblationArm {
         AblationArm::ContextLiquidation,
         AblationArm::ContextEventWindow,
         AblationArm::ContextMacroRegime,
+        AblationArm::ContextMacroSurprise,
     ];
 
-    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉕ = 20..=25 (context arms, module docs; ⑲ reserved).
+    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉖ = 20..=26 (context arms, module docs; ⑲ reserved).
     pub fn number(self) -> u8 {
         let index = AblationArm::ALL
             .iter()
@@ -265,6 +269,8 @@ config_keys! {
     ContextEventWindow => "context.event_window", ValueKind::Bool;
     /// ㉕ `ContextSwitches.macro_regime`.
     ContextMacroRegime => "context.macro_regime", ValueKind::Bool;
+    /// ㉖ `ContextSwitches.macro_surprise`.
+    ContextMacroSurprise => "context.macro_surprise", ValueKind::Bool;
 }
 
 impl ConfigKey {
@@ -425,6 +431,11 @@ pub const REGISTRY: &[ArmVariant] = &[
         "OFF",
         [(ContextMacroRegime, Bool(false))]
     ),
+    variant!(
+        ContextMacroSurprise,
+        "OFF",
+        [(ContextMacroSurprise, Bool(false))]
+    ),
 ];
 
 /// The registered variant `(arm, name)`.
@@ -439,7 +450,7 @@ pub fn find_variant(arm: AblationArm, name: &str) -> Option<&'static ArmVariant>
 pub enum AblationError {
     #[error(transparent)]
     Toml(#[from] toml_subset::TomlSubsetError),
-    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=25) and `variant`")]
+    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=26) and `variant`")]
     ArmHeader,
     #[error("key `{0}` is not a registry key")]
     UnknownKey(String),

@@ -9,9 +9,12 @@
 //! - [`regime`]: daily S&P 500 · VIX · 10-year yield · broad dollar (first releases, PIT) → a risk regime label, a
 //!   context axis (§21-2 "방향 신호 아님"): recorded as the card evidence item `MACRO_REGIME` only (never a size,
 //!   score, probability, gate or rank, I14).
+//! - [`surprise`]: CPI · core PCE · NFP · FOMC actual vs Kalshi `MARKET_IMPLIED` z (§18-0 2, PLAN I38-f) → the card
+//!   evidence item `MACRO_SURPRISE`, record only like `MACRO_REGIME` (I14).
 pub mod calendar;
 pub mod eastern;
 pub mod regime;
+pub mod surprise;
 
 pub use calendar::{
     EventWindowPolicy, MacroCalendarError, MacroEventKind, ScheduledMacroEvent, build_window,
@@ -21,4 +24,8 @@ pub use eastern::{EasternError, eastern_to_utc, is_eastern_daylight};
 pub use regime::{
     DailyObservation, MacroDailySet, MacroRegime, MacroSeriesKind, RegimePolicy, RiskRegime,
     evaluate_macro_regime, validate_series,
+};
+pub use surprise::{
+    MacroSurprise, SurpriseDirection, SurprisePolicy, SurpriseRow, evaluate_active_surprise,
+    validate_surprise_series,
 };

@@ -1,4 +1,4 @@
-//! Kernel input registry R1~R14 (ARCHITECTURE.md §3-3). No IO.
+//! Kernel input registry R1~R15 (ARCHITECTURE.md §3-3). No IO.
 //!
 //! A stream that is not in [`STREAM_REGISTRY`] has no store handle (§3-3, DP-2 "선언 먼저"), and
 //! the lake rows of the storage contract (§3-2) derive from this table only. Input and consumer
@@ -42,7 +42,7 @@ impl StreamStorage {
 /// One registry row (§3-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSpec {
-    /// `R1` … `R14`.
+    /// `R1` … `R15`.
     pub id: &'static str,
     /// §3-3 "입력".
     pub input: &'static str,
@@ -51,7 +51,7 @@ pub struct StreamSpec {
     pub storage: StreamStorage,
 }
 
-/// Registry R1~R14 in §3-3 order.
+/// Registry R1~R15 in §3-3 order.
 pub const STREAM_REGISTRY: &[StreamSpec] = &[
     StreamSpec {
         id: "R1",
@@ -140,6 +140,12 @@ pub const STREAM_REGISTRY: &[StreamSpec] = &[
         consumers: &["거시 레짐 증거 MACRO_REGIME(기록, PLAN I38-c)"],
         storage: StreamStorage::LakePermanent,
     },
+    StreamSpec {
+        id: "R15",
+        input: "Kalshi MARKET_IMPLIED 예상값 · FRED/Kalshi 초판 실제값 · z 서프라이즈(CPI·PCE·NFP·FOMC, vintage = 발표일, available_at = release_at)",
+        consumers: &["거시 서프라이즈 증거 MACRO_SURPRISE(기록, PLAN I38-f)"],
+        storage: StreamStorage::LakePermanent,
+    },
 ];
 
 /// Registry row with this id (`"R7"`), `None` for an unregistered stream.
@@ -152,9 +158,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_lists_r1_to_r14_in_order_with_consumers() {
+    fn registry_lists_r1_to_r15_in_order_with_consumers() {
         let ids: Vec<&str> = STREAM_REGISTRY.iter().map(|spec| spec.id).collect();
-        let expected: Vec<String> = (1..=14).map(|n| format!("R{n}")).collect();
+        let expected: Vec<String> = (1..=15).map(|n| format!("R{n}")).collect();
         assert_eq!(ids, expected);
         assert!(
             STREAM_REGISTRY
@@ -169,7 +175,7 @@ mod tests {
             find_stream("R9").map(|spec| spec.storage),
             Some(StreamStorage::RollupPermanentRawEventSlice)
         );
-        assert!(find_stream("R15").is_none());
+        assert!(find_stream("R16").is_none());
         assert!(find_stream("r1").is_none());
         assert!(!StreamStorage::NotPersisted.is_persisted());
         assert!(StreamStorage::NotPersisted.store_rows().is_empty());

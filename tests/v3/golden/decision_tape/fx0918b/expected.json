@@ -7,10 +7,10 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "4c8d848413ee9b7ecc209af82396cb3247e7f52bf27d003108b2a53919add32e",
-  "fingerprint_digest": "6ae884e1c5757855338718668b4c7ccc340b7fbcd70ae7dfaf1917b776978cb7",
+  "run_key": "4c10cfa7d9b9ffef54e2eefcaa924ac9f8542c4a0be93c2a5f642ffbe7547e65",
+  "fingerprint_digest": "ef44682d0ce0b9473c715de0127f5b8c881649b9dc9695c67e4deeb3b7aba3bd",
   "tape_hash": "3f804b1df43c375147579f5d940c0d33c1562bac75264adbee01e65e0044764d",
-  "decision_hash": "23fc6d096e62afee879745cfc14ae0c63d8f05dc4834ec542028f1f3b8f7ac47",
+  "decision_hash": "f26444e717b14855bfada5a2fcecf312d5b9c38d8eed157ed685898e0bc08d7b",
   "transition_count": 72,
   "checkpoint_hashes": [],
   "refreeze": [
@@ -38,6 +38,11 @@
       "",
       "crypto-runtime.kernel.v5",
       "engine v5 (PLAN I38-c follow-up): macro artifacts extended back to 2017-07 (calendar 420 events; daily series from 2016, DTWEXB spliced before DTWEXBGS as segment 0/1) and the loader now pins only the macro rows a run can read (calendar events released from the window start minus the longest D-30 after-span; daily rows within the 400-day lookback), so config_hashes.macro changed; decision counts unchanged (btc_2026_08 transitions 3397, funnel COST_FAIL 224 / ROOM_FAIL 415 / cards 13 / campaigns 2; fx0918b transitions 72)"
+    ],
+    [
+      "2026-09-28",
+      "crypto-runtime.kernel.v5",
+      "engine v5 + registry R15 (PLAN I38-f macro surprise): Kalshi MARKET_IMPLIED pre-release expectation (crypto_etl macro expectation, ladder isotonic survival -> implied mean/stdev, FOMC outcome mids) + FRED/Kalshi first-release actual (crypto_etl macro actual) -> z = (actual-implied)/sigma over strictly-prior same-kind events (crypto_etl macro surprise, STRATEGY §18-0 2) read PIT at every book step (crypto_scenario::macro_ctx::surprise) gives the MACRO_SURPRISE card evidence item (C_MODELLED, record only, arm 26 OFF) while a release stays inside its 24h post-release window; fingerprint: config_hashes.context gains macro_surprise=true, config_hashes.macro gains the surprise row digest, capability MACRO_SURPRISE; registry R15. btc_2026_08: transitions 3397=3397 unchanged, at least one card carries MACRO_SURPRISE; fx0918b: transitions 72=72 unchanged. Decision counts unchanged, only the fingerprint/evidence changed (tests/macro_context.rs macro_surprise_changes_card_evidence_only)."
     ]
   ]
 }

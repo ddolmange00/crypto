@@ -118,6 +118,7 @@ struct RunTally {
     kinds: BTreeMap<String, usize>,
     window_tags: BTreeSet<String>,
     macro_items: BTreeMap<String, String>,
+    surprise_items: BTreeMap<String, String>,
     orders: Vec<(i64, String)>,
     triggers: Vec<(i64, String)>,
     /// Every chained transition as `(barrier, kind, payload)` (the decisions without the chain identity).
@@ -144,6 +145,9 @@ fn run(spec: &KernelRunSpec) -> Fallible<RunTally> {
                         for item in p[list].as_array().into_iter().flatten() {
                             if item["source"].as_str() == Some("MACRO_REGIME") {
                                 tally.macro_items.insert(card.clone(), list.to_string());
+                            }
+                            if item["source"].as_str() == Some("MACRO_SURPRISE") {
+                                tally.surprise_items.insert(card.clone(), list.to_string());
                             }
                         }
                     }
@@ -219,6 +223,30 @@ fn macro_regime_changes_card_evidence_only() -> Fallible<()> {
     assert_eq!(on.kinds, off.kinds, "same transitions of every kind");
     assert_eq!(on.orders, off.orders);
     eprintln!("㉕ MACRO_REGIME items by card: {:?}", on.macro_items);
+    assert_ne!(
+        on.stream, off.stream,
+        "the items are in the revision payloads"
+    );
+    Ok(())
+}
+
+/// ㉖: the CPI · NFP · PCE surprise puts `MACRO_SURPRISE` items on cards created/revised within the post-release
+/// window and nothing else changes kind counts (PLAN I38-f).
+#[test]
+fn macro_surprise_changes_card_evidence_only() -> Fallible<()> {
+    let on = run(&august_spec(ContextSwitches::V3_INITIAL))?;
+    let off = run(&august_spec(ContextSwitches {
+        macro_surprise: false,
+        ..ContextSwitches::V3_INITIAL
+    }))?;
+    assert!(
+        !on.surprise_items.is_empty(),
+        "no MACRO_SURPRISE item on a card"
+    );
+    assert!(off.surprise_items.is_empty());
+    assert_eq!(on.kinds, off.kinds, "same transitions of every kind");
+    assert_eq!(on.orders, off.orders);
+    eprintln!("㉖ MACRO_SURPRISE items by card: {:?}", on.surprise_items);
     assert_ne!(
         on.stream, off.stream,
         "the items are in the revision payloads"

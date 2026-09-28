@@ -120,3 +120,22 @@ def fetch_current(series_id: str, observation_start: str) -> list[dict[str, str]
     """Current FRED values (no vintage history; for series ALFRED does not keep, e.g. ``SP500``)."""
     document = fetch_json("series/observations", {"series_id": series_id, "observation_start": observation_start})
     return list(document.get("observations", []))
+
+
+def fetch_vintage_snapshot(
+    series_id: str, observation_start: str, observation_end: str, vintage_date: str
+) -> list[dict[str, str]]:
+    """``series_id`` observations in ``[observation_start, observation_end]`` as known on ``vintage_date``
+    (ALFRED ``realtime_start=realtime_end=vintage_date``; PLAN I38-f, STRATEGY §18-0 8): the values a reader saw
+    that day, any prior-period revision folded in the same as it would have been read then."""
+    document = fetch_json(
+        "series/observations",
+        {
+            "series_id": series_id,
+            "observation_start": observation_start,
+            "observation_end": observation_end,
+            "realtime_start": vintage_date,
+            "realtime_end": vintage_date,
+        },
+    )
+    return list(document.get("observations", []))

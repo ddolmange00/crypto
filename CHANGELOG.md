@@ -6,6 +6,7 @@
 
 ## 2026-09 — v3 구현 (plan/scenario_first_v3.md)
 
+- 2026-09-28 — **I38-f 거시 서프라이즈 `완료`** — Kalshi 예측시장 내재 기대치(`MARKET_IMPLIED`) + FRED 초판 → z → 카드 증거 `MACRO_SURPRISE`, 절제 ㉖. 증거 = `pipeline/results/session_20260928_v3_i38f.md`
 - 2026-09-28 — **I38-c 컨텍스트 층 ③ `완료`** — CPI·NFP·PCE·FOMC 발표 일정표(2017-07~2026-12) → D-30 이벤트 창 생산자, 미 거시 일간(ALFRED 초판) → `MACRO_REGIME` 카드 증거, 절제 ㉔㉕. 증거 = `pipeline/results/session_20260928_v3_i38c.md`
 - 2026-09-27 — **I38-b 컨텍스트 층 ② `완료`** — 라이브 포지셔닝·정산 펀딩·Hyperliquid 조회 수집, OI 이력 전 기간, 유료 히트맵 대신 자체 청산맵(Rust) → 카드 증거 `LIQ_PRESSURE`, 절제 ㉓. 증거 = `pipeline/results/session_20260927_v3_i38b.md`
 - 2026-09-27 — **I38-a 컨텍스트 층 ① `완료`(대표님 "권장대로 가자")** — 무료 아카이브(펀딩·metrics 5m 전 기간, aggTrades 2026-08~) 적재 뒤 원본 삭제, 실제 펀딩·RF3/4/6 증거·CVD·테이커 비중·ATR 5m 커널 연결(엔진 v3), 절제 ⑳㉑㉒, golden 재동결. 증거 = `pipeline/results/session_20260927_v3_i38a.md`

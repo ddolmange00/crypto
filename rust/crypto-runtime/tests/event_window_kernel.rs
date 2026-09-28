@@ -33,6 +33,7 @@ fn calendar_around(at: Ts) -> MacroContext {
             digest: Digest32([0; 32]),
         }),
         daily: None,
+        surprise: None,
     }
 }
 

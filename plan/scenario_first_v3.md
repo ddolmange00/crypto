@@ -583,6 +583,11 @@
 | C90-18 | 달력 → `macro_windows` 생산자(D-30) + 발표 전 컨센서스 저장(§18 서프라이즈 z, vintage) | runtime·`crypto_etl` | T85 · T48 |
 | C90-19 | 거시 레짐(규칙, Rust: 주가지수·달러·VIX·10년물) → 카드 증거 `MACRO_REGIME`(순위 미사용, §21-2 컨텍스트 축) | `crypto-scenario` | 절제 on/off |
 
+### I38-f · 컨텍스트 층 ③ 보완: 거시 서프라이즈 (90%)
+| check | 작업 | 파일·모듈 | T·증거 |
+|---|---|---|---|
+| C90-23 | Kalshi 예측시장 내재 기대치(`MARKET_IMPLIED`, 발표 − 1h 이전 마지막 시간봉) + FRED 초판 실제값(발표일 vintage) → z(엄격히 이전 이벤트만으로 σ, 최소 표본 미달 ABSTAIN) → 카드 증거 `MACRO_SURPRISE`(발표 뒤 24h, 기록 전용) · 절제 ㉖ | `crypto_etl/macro_{expectation,actual,surprise}*`, `sources/kalshi.py`, `crypto-scenario/src/macro_ctx/surprise.rs` | PIT·가드 시험 |
+
 ### I38-d · 컨텍스트 층 ④ 뉴스·공시 (90%)
 | check | 작업 | 파일·모듈 | T·증거 |
 |---|---|---|---|

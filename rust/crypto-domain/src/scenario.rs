@@ -226,6 +226,9 @@ pub enum EvidenceSource {
     /// US macro risk regime (S&P 500 trend · VIX · broad dollar · 10-year yield first releases, STRATEGY §21-2
     /// context axis, `C_MODELLED`; PLAN I38-c C90-19).
     MacroRegime,
+    /// A CPI · core PCE · NFP · FOMC surprise vs its Kalshi ``MARKET_IMPLIED`` reading within the post-release
+    /// horizon (STRATEGY §18-0 2, `C_MODELLED`; PLAN I38-f). Record only, like `MacroRegime` (I14).
+    MacroSurprise,
 }
 
 /// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:

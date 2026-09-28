@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "b76182247a2bd3bf4d9cb9300711bc50886ef0abd9d2afd637daa78aabfe3c3a",
-  "fingerprint_digest": "1da4ee618f7bb429760ba3107152d76985443eb2ad44025885084d7428aea6cc",
+  "run_key": "c537e7769a3b09665550b8933294570dd530cd94e61615b6c46a58c0805f2677",
+  "fingerprint_digest": "40e2e9d9ef3619b87accf9ea7ede6157ef6b257d9d05815a122aa1c4f5339526",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "79dfe7dad0a2fa676eb8b3c08939cac9d6978b5f9a8577603c3f59c5fdbf836c",
+  "decision_hash": "d51541ba53548896bf5826939d9a19febb4fc4d80dea06d8bc93b2fcab3343c2",
   "transition_count": 3397,
   "checkpoint_hashes": [
     [
       1025,
-      "2a9dc63c1fcc62891cdd188519bff09f8942c1a39ca29eff2ccfab999361a943"
+      "08ff4e74374a6e709ddc165cb681cf0f3a89c0083c52c0a7c4cbb90ddcb08449"
     ],
     [
       2050,
-      "23ade3e5a160fe9da17437ef850c7d83c898c2c0b2c547e275b6fbe590c30792"
+      "92d385de20570e3013161c9795c9596660e98538d7c92ffdbea36c697586582e"
     ],
     [
       3072,
-      "97fd3fff48378c31f1b69c2c716dc98c501f0361bef4888b3a8f738b77a4a6fa"
+      "2fe5160149b7b5d397e55af138f2e8fb8b376c82c96504bd39143e69e91f73ec"
     ]
   ],
   "refreeze": [
@@ -51,6 +51,11 @@
       "",
       "crypto-runtime.kernel.v5",
       "engine v5 (PLAN I38-c follow-up): macro artifacts extended back to 2017-07 (calendar 420 events; daily series from 2016, DTWEXB spliced before DTWEXBGS as segment 0/1) and the loader now pins only the macro rows a run can read (calendar events released from the window start minus the longest D-30 after-span; daily rows within the 400-day lookback), so config_hashes.macro changed; decision counts unchanged (btc_2026_08 transitions 3397, funnel COST_FAIL 224 / ROOM_FAIL 415 / cards 13 / campaigns 2; fx0918b transitions 72)"
+    ],
+    [
+      "2026-09-28",
+      "crypto-runtime.kernel.v5",
+      "engine v5 + registry R15 (PLAN I38-f macro surprise): Kalshi MARKET_IMPLIED pre-release expectation (crypto_etl macro expectation, ladder isotonic survival -> implied mean/stdev, FOMC outcome mids) + FRED/Kalshi first-release actual (crypto_etl macro actual) -> z = (actual-implied)/sigma over strictly-prior same-kind events (crypto_etl macro surprise, STRATEGY §18-0 2) read PIT at every book step (crypto_scenario::macro_ctx::surprise) gives the MACRO_SURPRISE card evidence item (C_MODELLED, record only, arm 26 OFF) while a release stays inside its 24h post-release window; fingerprint: config_hashes.context gains macro_surprise=true, config_hashes.macro gains the surprise row digest, capability MACRO_SURPRISE; registry R15. btc_2026_08: transitions 3397=3397 unchanged, at least one card carries MACRO_SURPRISE; fx0918b: transitions 72=72 unchanged. Decision counts unchanged, only the fingerprint/evidence changed (tests/macro_context.rs macro_surprise_changes_card_evidence_only)."
     ]
   ]
 }

@@ -5,13 +5,13 @@
 //! `config_hash` field rule of `super::manifest`), the kernel shape (sTFs, trend window, tick,
 //! venue), the context switches (`super::context`, PLAN I38-a) and, for a contract vector, the
 //! map injection, and — with a macro switch on — the macro section (artifact digests of the lake's
-//! `macro/` files and the D-30 / regime constants, PLAN I38-c). Policies without a serde form enter
-//! as their version names with the engine version (the bump handle, T38).
+//! `macro/` files and the D-30 / regime / surprise constants, PLAN I38-c · I38-f). Policies without a
+//! serde form enter as their version names with the engine version (the bump handle, T38).
 //!
 //! Capability mask = the declared tier of the run: the bar TFs READY, BOOK MISSING (no historical
-//! book), FUNDING · TRADE · POSITIONING · MACRO_CALENDAR · MACRO_DAILY = `LAKE_COVERAGE` when a
-//! context switch reads them (READY exactly where the lake's series covers a step, `super::context`),
-//! else MISSING.
+//! book), FUNDING · TRADE · POSITIONING · MACRO_CALENDAR · MACRO_DAILY · MACRO_SURPRISE =
+//! `LAKE_COVERAGE` when a context switch reads them (READY exactly where the lake's series covers a
+//! step, `super::context`), else MISSING.
 use std::collections::BTreeMap;
 
 use crypto_domain::capability::CapabilityState;
@@ -58,7 +58,7 @@ fn build_config_hashes(
     ]
     .into_iter()
     .collect();
-    if p.context.event_window || p.context.macro_regime {
+    if p.context.event_window || p.context.macro_regime || p.context.macro_surprise {
         let (name, digest) = digest_section("macro", macro_identity)?;
         hashes.insert(name, digest);
     }
@@ -109,6 +109,7 @@ pub fn build_fingerprint(
         ("POSITIONING", tier(switches.providers)),
         ("MACRO_CALENDAR", tier(switches.event_window)),
         ("MACRO_DAILY", tier(switches.macro_regime)),
+        ("MACRO_SURPRISE", tier(switches.macro_surprise)),
     ] {
         mask.push((name.to_string(), state.to_string()));
     }

@@ -10,10 +10,10 @@
   "execution_model_version": "shadow:v3_initial:crypto-runtime.kernel.v5",
   "cost_model_version": "costs:v3_initial:crypto-runtime.kernel.v5",
   "config_hashes": {
-    "context": "ed6548b4cf308dfc966d403f3e3e532ef30a4042c780f64c7ffefc502f8b5ed0",
+    "context": "306f5d9ff80db7d5443f4b96c87f262884ffc15e9d18387f97a21d20a9af90d0",
     "kernel": "6d4c420d9fe87827e1b5aad88fbdee3987e0befb89eade587089b279f5c13e21",
     "lsm": "54ecaa34d3c1f0614ec0b90b5853701ef01ed6c8eac4ab5bc6c59742718cd542",
-    "macro": "f13dd0c0487fcdfa4d34a90c115c13532c62d7423360033af125e62106ec4126",
+    "macro": "514edb518eae9df6b2a3b02d82d73a0937fc39995b2afe6499cab00d943a0d14",
     "map": "a204061a8b415a33133a754b0fed309c318e3d8d06293d0ee1c07c568fc530ba",
     "scenario": "42a56b507669b2d8d6733237c2cb1039daa14cc6847b82cdfaecaaf8e3b4d088",
     "trend": "47c746246b4bf90e74b57c01aa13271bd2a000995e868ef5407a0278e54c24f0"
@@ -23,6 +23,6 @@
   "time_contract_version": "crypto.v3.time.v1",
   "ordering_contract_version": "crypto.v3.ordering.v1",
   "latency_model_version": "replay.pit.v1",
-  "capability_mask_hash": "542286878d7fd84e479298186cd86b33e0075381243b0eebc35d5cb078313b86",
+  "capability_mask_hash": "9bd5f2dcba1ab8678ef8e73086deac601ab4234fbeaedbb0223e77fd20b2c0f3",
   "calibration_set_hash": "0000000000000000000000000000000000000000000000000000000000000000"
 }
