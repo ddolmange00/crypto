@@ -1,0 +1,12 @@
+# Ablation arm 27 TEXT classification (STRATEGY §19, PLAN I38-d) on -> off: no `EVENT_IMPACT` card
+# evidence and no `text_fallback` capability from the classification outbox.
+# Context arm registered 2026-09-28 before any TEXT-layer replay result (PLAN I38-d "절제 arm ㉗
+# text layer off"; T135); validated against crypto_runtime::config::ablation::REGISTRY (only
+# pre-registered variants load).
+
+[arm]
+id = 27
+variant = "OFF"
+
+[context]
+text_layer = false

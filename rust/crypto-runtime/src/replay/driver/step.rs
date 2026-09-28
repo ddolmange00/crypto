@@ -17,7 +17,7 @@ use crypto_map::liquidation::{LiqMapPolicy, LiqMapSnapshot};
 use crypto_map::views::ViewSet;
 use crypto_scenario::book::{
     CostInputs, FillFact, LiqFeed, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence,
-    SymbolStep,
+    SymbolStep, TextFeed,
 };
 use crypto_scenario::macro_ctx::{MacroRegime, MacroSurprise};
 use crypto_scenario::tags::SymbolCapabilities;
@@ -174,11 +174,12 @@ impl ScenarioDriver<'_> {
         let settings = self.settings;
         let interval = settings.scenario.funding_interval;
         let funding = read_funding_cost(settings.context, settings.switches, at, interval);
-        Ok(self.build_step_costs(funding))
+        Ok(self.build_step_costs(at, funding))
     }
 
     fn build_step_costs(
         &self,
+        at: Ts,
         (funding, rate): (CapabilityState, Option<crypto_domain::num::Rate>),
     ) -> (CostInputs, SymbolCapabilities) {
         let costs = build_costs(
@@ -187,7 +188,11 @@ impl ScenarioDriver<'_> {
             self.settings.map.atr_period,
             rate,
         );
-        (costs, build_capabilities(funding))
+        let text_fallback = self
+            .settings
+            .text_ctx
+            .is_fallback_held(self.settings.symbol, at);
+        (costs, build_capabilities(funding, text_fallback))
     }
 
     pub(super) fn apply_book_step(
@@ -208,7 +213,8 @@ impl ScenarioDriver<'_> {
         }
         let reading = self.read_step_context(at)?;
         let funding = reading.funding.unwrap_or(CapabilityState::Missing);
-        let (costs, capabilities) = self.build_step_costs((funding, reading.funding_per_interval));
+        let (costs, capabilities) =
+            self.build_step_costs(at, (funding, reading.funding_per_interval));
         let symbol_step = SymbolStep {
             symbol: settings.symbol,
             tick: settings.tick,
@@ -233,12 +239,14 @@ impl ScenarioDriver<'_> {
         self.counts.steps += 1;
         let regime = settings.macro_ctx.read_regime(at);
         let surprise = settings.macro_ctx.read_surprise(at);
+        let text_event = settings.text_ctx.read_active(settings.symbol, at);
         let feeds = build_evidence_feed(
             settings.symbol,
             &reading,
             liquidation.as_ref(),
             regime,
             surprise,
+            text_event,
         );
         let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
@@ -286,14 +294,15 @@ impl ScenarioDriver<'_> {
 }
 
 /// The per-symbol evidence feed of a step (`book::SymbolEvidence`): the context's micro lists and
-/// provider records (`super::super::context`), the liquidation map snapshot (PLAN I38-b) and the
-/// macro regime (PLAN I38-c).
+/// provider records (`super::super::context`), the liquidation map snapshot (PLAN I38-b), the
+/// macro regime and surprise (PLAN I38-c · I38-f) and the active TEXT classification (PLAN I38-d).
 fn build_evidence_feed<'r>(
     symbol: crypto_domain::symbol::Symbol,
     reading: &'r ContextReading,
     liquidation: Option<&'r LiqMapSnapshot>,
     macro_regime: Option<MacroRegime>,
     macro_surprise: Option<MacroSurprise>,
+    text_event: Option<TextFeed<'r>>,
 ) -> [SymbolEvidence<'r>; 1] {
     let micro = reading.micro.as_ref().map(|(lists, fed_at)| MicroFeed {
         lists,
@@ -310,6 +319,7 @@ fn build_evidence_feed<'r>(
         }),
         macro_regime,
         macro_surprise,
+        text_event,
     }]
 }
 

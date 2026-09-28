@@ -19,9 +19,20 @@ from crypto_etl import (
     lake_cli,
     legacy_export,
     macro_cli,
+    text_cli,
 )
 
-_SUBCOMMAND_MODULES = (holdout, legacy_export, lake_cli, capability_matrix, kraken_ohlcvt, fixture_manifest, catalog, macro_cli)
+_SUBCOMMAND_MODULES = (
+    holdout,
+    legacy_export,
+    lake_cli,
+    capability_matrix,
+    kraken_ohlcvt,
+    fixture_manifest,
+    catalog,
+    macro_cli,
+    text_cli,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:

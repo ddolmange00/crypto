@@ -6,6 +6,7 @@
 
 ## 2026-09 — v3 구현 (plan/scenario_first_v3.md)
 
+- 2026-09-28 — **I38-d 뉴스·공시 분류(C90-20)** — 공식 RSS·Finnhub 수집, Ollaya 상주 1차 + Ollama 유휴 2차, 카드 증거 `EVENT_IMPACT`·폴백 보류, 절제 ㉗, 거시 숫자 브리핑(템플릿). 증거 = `pipeline/results/session_20260928_v3_i38d.md`
 - 2026-09-28 — **I38-f 거시 서프라이즈 `완료`** — Kalshi 예측시장 내재 기대치(`MARKET_IMPLIED`) + FRED 초판 → z → 카드 증거 `MACRO_SURPRISE`, 절제 ㉖. 증거 = `pipeline/results/session_20260928_v3_i38f.md`
 - 2026-09-28 — **I38-c 컨텍스트 층 ③ `완료`** — CPI·NFP·PCE·FOMC 발표 일정표(2017-07~2026-12) → D-30 이벤트 창 생산자, 미 거시 일간(ALFRED 초판) → `MACRO_REGIME` 카드 증거, 절제 ㉔㉕. 증거 = `pipeline/results/session_20260928_v3_i38c.md`
 - 2026-09-27 — **I38-b 컨텍스트 층 ② `완료`** — 라이브 포지셔닝·정산 펀딩·Hyperliquid 조회 수집, OI 이력 전 기간, 유료 히트맵 대신 자체 청산맵(Rust) → 카드 증거 `LIQ_PRESSURE`, 절제 ㉓. 증거 = `pipeline/results/session_20260927_v3_i38b.md`

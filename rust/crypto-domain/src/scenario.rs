@@ -202,7 +202,8 @@ pub struct Targets {
 
 /// Source of a card evidence item (SC-CORE 카드 필드 `supporting_evidence[]` ·
 /// `conflicting_evidence[]`): the demoted evidence providers RF3 · RF4 · RF6 (§15 D-19), the six
-/// microstructure features (PLAN I28 C60-01) and the liquidation map (OBS-03 #7, PLAN I38-b).
+/// microstructure features (PLAN I28 C60-01), the liquidation map (OBS-03 #7, PLAN I38-b), the US
+/// macro regime and surprise (PLAN I38-c · I38-f) and the §19 TEXT classification (PLAN I38-d).
 /// Closed set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -229,6 +230,10 @@ pub enum EvidenceSource {
     /// A CPI · core PCE · NFP · FOMC surprise vs its Kalshi ``MARKET_IMPLIED`` reading within the post-release
     /// horizon (STRATEGY §18-0 2, `C_MODELLED`; PLAN I38-f). Record only, like `MacroRegime` (I14).
     MacroSurprise,
+    /// A §19 TEXT classification (`VALID`, `magnitude > 0`, `direction` POSITIVE/NEGATIVE) affecting the card's
+    /// symbol (STRATEGY §19 · §18-1 "뉴스(비정형)"; PLAN I38-d C90-20). Record only, like `MacroSurprise` (I14):
+    /// never a size, gate or automatic exit (RISK-00 5).
+    EventImpact,
 }
 
 /// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:

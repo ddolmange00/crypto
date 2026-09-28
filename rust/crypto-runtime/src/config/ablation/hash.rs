@@ -69,6 +69,7 @@ pub fn project_sections(
             "macro_surprise",
             set.context.macro_surprise.to_string(),
         ),
+        ("context", "text_layer", set.context.text_layer.to_string()),
         ("card", "stage_split.scout", format_rate(split.scout)),
         (
             "card",

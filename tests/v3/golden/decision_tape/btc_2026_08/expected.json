@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "c537e7769a3b09665550b8933294570dd530cd94e61615b6c46a58c0805f2677",
-  "fingerprint_digest": "40e2e9d9ef3619b87accf9ea7ede6157ef6b257d9d05815a122aa1c4f5339526",
+  "run_key": "df85fdc833ff3b474b7f8d54b55aa6db36146d01a9bb0b1c44cfeb39f3473fc6",
+  "fingerprint_digest": "5ade6df1161314ea5d8facffc1a6b83b68aca47777c1699b46fd42fd9ab55ad4",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "d51541ba53548896bf5826939d9a19febb4fc4d80dea06d8bc93b2fcab3343c2",
+  "decision_hash": "f67c1d3fe81f562d8ea98402ac0e1917f48c72e620245f6eab7870809e0525ea",
   "transition_count": 3397,
   "checkpoint_hashes": [
     [
       1025,
-      "08ff4e74374a6e709ddc165cb681cf0f3a89c0083c52c0a7c4cbb90ddcb08449"
+      "2cf41ce4f8b1e5c76fa0678702189d8e37bd2425e1bbafb10869403a807ed70e"
     ],
     [
       2050,
-      "92d385de20570e3013161c9795c9596660e98538d7c92ffdbea36c697586582e"
+      "2cb79f59cda0162ab87a22d8dd67887a88730fe42ce4879180b098f4ceae5f98"
     ],
     [
       3072,
-      "2fe5160149b7b5d397e55af138f2e8fb8b376c82c96504bd39143e69e91f73ec"
+      "6762567b11a804683b2be7918ced263079601e3829b13b85bce8ce2f95add19b"
     ]
   ],
   "refreeze": [
@@ -56,6 +56,11 @@
       "2026-09-28",
       "crypto-runtime.kernel.v5",
       "engine v5 + registry R15 (PLAN I38-f macro surprise): Kalshi MARKET_IMPLIED pre-release expectation (crypto_etl macro expectation, ladder isotonic survival -> implied mean/stdev, FOMC outcome mids) + FRED/Kalshi first-release actual (crypto_etl macro actual) -> z = (actual-implied)/sigma over strictly-prior same-kind events (crypto_etl macro surprise, STRATEGY §18-0 2) read PIT at every book step (crypto_scenario::macro_ctx::surprise) gives the MACRO_SURPRISE card evidence item (C_MODELLED, record only, arm 26 OFF) while a release stays inside its 24h post-release window; fingerprint: config_hashes.context gains macro_surprise=true, config_hashes.macro gains the surprise row digest, capability MACRO_SURPRISE; registry R15. btc_2026_08: transitions 3397=3397 unchanged, at least one card carries MACRO_SURPRISE; fx0918b: transitions 72=72 unchanged. Decision counts unchanged, only the fingerprint/evidence changed (tests/macro_context.rs macro_surprise_changes_card_evidence_only)."
+    ],
+    [
+      "2026-09-28",
+      "crypto-runtime.kernel.v5",
+      "engine v6 (PLAN I38-d context layer text): the durable §19 classification outbox (data/lake/text/classification_outbox.v1.json, crypto_semantic classify) read PIT at every book step (crypto-runtime replay/context/text_ctx.rs) gives the EVENT_IMPACT card evidence item (C_MODELLED, record only, arm 27 OFF) for an active VALID classification and holds SCOUT/new cards via SymbolCapabilities.text_fallback for FALLBACK envelopes (llm.fallback_block_s, crypto_campaign::promotion::llm_fallback); fingerprint: config_hashes.context gains text_layer=true, config_hashes.text = digest of the outbox rows a run reads (none for these historical windows, forward collection only), capability TEXT. btc_2026_08 and fx0918b: no outbox rows exist for these historical windows, transitions unchanged (3397 / 72), only the fingerprint/capability mask changed (tests/text_context.rs and crypto-runtime lib tests)."
     ]
   ]
 }

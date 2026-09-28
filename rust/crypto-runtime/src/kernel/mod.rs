@@ -164,6 +164,9 @@ pub struct KernelConfig {
     /// The run's macro calendar and daily series (`crate::replay::context::macro_ctx`, PLAN I38-c);
     /// empty when both macro switches are off.
     pub macro_ctx: crate::replay::context::MacroContext,
+    /// The run's §19 classification outbox (`crate::replay::context::text_ctx`, PLAN I38-d); empty when the
+    /// TEXT switch is off.
+    pub text_ctx: crate::replay::context::TextContext,
 }
 
 /// One symbol's bar source for the run.

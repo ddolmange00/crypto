@@ -68,7 +68,7 @@ use crypto_map::targets::TargetError;
 pub use input::{
     CardSignal, CostInput, CostInputMismatch, CostInputs, FillFact, FunnelRecord, LiqFeed,
     MicroFeed, ProvisionalOrigin, RevisionRecord, StepInput, StepOutput, StfStep, SymbolEvidence,
-    SymbolStep, TrackSweep, WhyNot,
+    SymbolStep, TextFeed, TrackSweep, WhyNot,
 };
 pub use view::CardContext;
 

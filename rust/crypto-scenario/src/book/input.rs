@@ -7,6 +7,7 @@ use crypto_domain::ids::{CardId, Digest32, LevelTrackId, RecipeVersion, Revision
 use crypto_domain::level::{LevelEvent, LevelEventKey, LsmState};
 use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{CardKind, EntryStage, ScenarioCard, ScenarioRevision};
+use crypto_domain::semantic::EventClassificationV1;
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 use crypto_domain::trend::TrendContext;
@@ -166,6 +167,18 @@ pub struct SymbolEvidence<'a> {
     /// The active CPI · core PCE · NFP · FOMC surprise at the step (`crate::macro_ctx::surprise`, PLAN I38-f);
     /// `None` = switched off or no release inside its post-release window.
     pub macro_surprise: Option<MacroSurprise>,
+    /// The active `VALID` §19 TEXT classification for this symbol at the step (`crate::text_ctx`, PLAN I38-d);
+    /// `None` = switched off, no classification affecting this symbol, or the active envelope is FALLBACK
+    /// (FALLBACK holds cards instead, `tags::SymbolCapabilities.text_fallback`, never a card evidence item).
+    pub text_event: Option<TextFeed<'a>>,
+}
+
+/// A `VALID` §19 classification feed of a step (module doc).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextFeed<'a> {
+    pub classification: &'a EventClassificationV1,
+    /// The classification envelope's `available_at` (§19: the completion instant of the classification).
+    pub available_at: Ts,
 }
 
 /// The liquidation map snapshot of a step and the policy its zone pressure is read with.

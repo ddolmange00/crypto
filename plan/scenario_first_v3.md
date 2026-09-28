@@ -31,7 +31,8 @@
 
   | 눈금 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 100 |
   |---|---|---|---|---|---|---|---|---|---|---|
-  | n | 18 | 14 | 12 | 12 | 14 | 11 | 11 | 13 | 13 | 12 |
+  | n | 18 | 14 | 12 | 12 | 14 | 11 | 11 | 13 | 23 | 12 |
+- 90% n 13 → 23: 대표님 2026-09-27 "저대로 플랜에 넣고 일단 권장대로 가자"(컨텍스트 층 I38-a·b·c·d·e·f, C90-14~23) = 재승인.
 - 위 눈금 check를 먼저 끝내면 %에 넣지 않고 `선행 green n건`으로 따로 보인다.
 - 회귀로 check가 red가 되면 k가 자동으로 내려간다. 내려간 이력은 `aibrain/state/STATUS.md`에 한 줄.
 
@@ -160,7 +161,7 @@
 | 항목 | 내용 |
 |---|---|
 | 들어가는 조건 | 80% `완료`. C90-09~12(I34-b)는 `M0 PASS ∧ M1 ≠ FAIL`(D-33) 뒤에만 |
-| 포함 ID · check | I33(C90-01·02·04·05·07·08) · R05·R07-a(C90-03) · I33-p(C90-06) · I34-b(C90-09~12) · 공통 C90-13. n = 13 |
+| 포함 ID · check | I38-a(C90-14·15) · I38-b(C90-16·17) · I38-c(C90-18·19) · I38-f(C90-23) · I38-d(C90-20·21) · I38-e(C90-22) · I33(C90-01·02·04·05·07·08) · R05·R07-a(C90-03) · I33-p(C90-06) · I34-b(C90-09~12) · 공통 C90-13. n = 23 |
 | 수용 명령 → 기대 출력 | `pipeline/results/session_<d>_v3_validation_ladder.md` ①~⑦ · holdout 원장에 `FreezeEvent`·`PowerRegistration`·(`HoldoutOpened` 또는 `ForwardWindowDeclared`) 행, `crypto-runtime holdout verify` → `chain=ok` · M0 = PASS · M1 ∈ {PASS, INCONCLUSIVE, SAMPLE_INSUFFICIENT, PENDING_FORWARD} 기록 · `cargo test -p crypto-runtime --test recovery --test supervisor --test authority_inbox --test storage_watermark` → ✓ok |
 | 반례 T | T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 |
 | 대표님 확인(필수) | 동결 사건 · M1 판정 보고 · 24/7 기동(OWN-L) · kill 입력 경로(AGENTS §1·§13) |

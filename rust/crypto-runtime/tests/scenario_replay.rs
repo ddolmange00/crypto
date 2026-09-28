@@ -177,6 +177,7 @@ fn run_driver() -> Result<(Vec<String>, u64), Box<dyn Error>> {
         context: &crypto_runtime::replay::context::EMPTY_CONTEXT,
         switches: crypto_runtime::replay::context::ContextSwitches::V3_INITIAL,
         macro_ctx: &crypto_runtime::replay::context::EMPTY_MACRO,
+        text_ctx: &crypto_runtime::replay::context::EMPTY_TEXT,
     };
     let mut driver = ScenarioDriver::create(&book, settings, last, &[])?;
     let mut sink = Collect::default();

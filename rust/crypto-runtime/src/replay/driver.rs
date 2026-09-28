@@ -37,7 +37,7 @@ use crypto_map::views::ViewSet;
 use crypto_scenario::book::{CostInputs, ScenarioBook};
 use crypto_scenario::cards::policy::ScenarioPolicy;
 
-use super::context::{ContextSeries, ContextSwitches, MacroContext};
+use super::context::{ContextSeries, ContextSwitches, MacroContext, TextContext};
 use super::inputs::{FiveMinuteBars, RECENT_MINUTES, SweepBook};
 use super::lines::{ERROR_SCHEMA, ErrorLine, FunnelLine, RevisionLine, WindowCounts};
 use super::outcome::{OutcomeLine, OutcomeTracker};
@@ -73,6 +73,8 @@ pub struct ReplaySettings<'a> {
     pub switches: ContextSwitches,
     /// The run's macro inputs (`super::context::macro_ctx`; `EMPTY_MACRO` = none read).
     pub macro_ctx: &'a MacroContext,
+    /// The run's TEXT classification outbox (`super::context::text_ctx`; `EMPTY_TEXT` = none read, PLAN I38-d).
+    pub text_ctx: &'a TextContext,
 }
 
 /// Receiver of the replay's lines and step timings.

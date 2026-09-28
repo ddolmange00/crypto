@@ -104,10 +104,12 @@ pub enum AblationArm {
     ContextMacroRegime,
     /// ㉖ 거시 서프라이즈(I38-f) 켬 → 끔: `MACRO_SURPRISE` 증거 항목 없음.
     ContextMacroSurprise,
+    /// TEXT classification (I38-d) ON -> OFF: no `EVENT_IMPACT` card evidence and `text_fallback` capability.
+    ContextText,
 }
 
 impl AblationArm {
-    pub const ALL: [AblationArm; 25] = [
+    pub const ALL: [AblationArm; 26] = [
         AblationArm::MapHigherLevels,
         AblationArm::RoomGate,
         AblationArm::StagedEntry,
@@ -133,9 +135,10 @@ impl AblationArm {
         AblationArm::ContextEventWindow,
         AblationArm::ContextMacroRegime,
         AblationArm::ContextMacroSurprise,
+        AblationArm::ContextText,
     ];
 
-    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉖ = 20..=26 (context arms, module docs; ⑲ reserved).
+    /// Number ①~⑱ = 1..=18 (EVID-00), ⑳~㉗ = 20..=27 (context arms, module docs; ⑲ reserved).
     pub fn number(self) -> u8 {
         let index = AblationArm::ALL
             .iter()
@@ -271,6 +274,8 @@ config_keys! {
     ContextMacroRegime => "context.macro_regime", ValueKind::Bool;
     /// ㉖ `ContextSwitches.macro_surprise`.
     ContextMacroSurprise => "context.macro_surprise", ValueKind::Bool;
+    /// ㉗ `ContextSwitches.text_layer`.
+    ContextText => "context.text_layer", ValueKind::Bool;
 }
 
 impl ConfigKey {
@@ -436,6 +441,7 @@ pub const REGISTRY: &[ArmVariant] = &[
         "OFF",
         [(ContextMacroSurprise, Bool(false))]
     ),
+    variant!(ContextText, "OFF", [(ContextText, Bool(false))]),
 ];
 
 /// The registered variant `(arm, name)`.
@@ -450,7 +456,7 @@ pub fn find_variant(arm: AblationArm, name: &str) -> Option<&'static ArmVariant>
 pub enum AblationError {
     #[error(transparent)]
     Toml(#[from] toml_subset::TomlSubsetError),
-    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=26) and `variant`")]
+    #[error("`[arm]` needs exactly `id` (1..=18 or 20..=27) and `variant`")]
     ArmHeader,
     #[error("key `{0}` is not a registry key")]
     UnknownKey(String),

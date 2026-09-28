@@ -48,7 +48,10 @@ pub enum FallbackOutcome {
     AlertOnly,
 }
 
-fn read_core_symbol(id: &str) -> Option<Symbol> {
+/// A core symbol named by its canonical code (`BTC`) or Binance USDⓈ-M code (`BTCUSDT`); anything
+/// else is outside CORE (module doc "Decisions"). Shared with `crypto-runtime`'s TEXT context
+/// loader (`replay::context::text_ctx`, PLAN I38-d), which reads the same input `instrument_ids`.
+pub fn read_core_symbol(id: &str) -> Option<Symbol> {
     Symbol::parse(id)
         .or_else(|_| Symbol::from_binance_um_code(id))
         .ok()

@@ -49,10 +49,12 @@ pub mod liquidation;
 pub mod macro_ctx;
 pub mod stats;
 pub mod step;
+pub mod text_ctx;
 
 pub use liquidation::{LiqSeries, load_liq_series};
 pub use macro_ctx::{EMPTY_MACRO, MacroContext};
 pub use step::{ContextReading, read_context, read_funding_cost, read_trade_state};
+pub use text_ctx::{EMPTY_TEXT, TextContext};
 
 /// Context switches (module docs "Switches"): each is one ablation arm's key. `liquidation`
 /// default ON (PLAN I38-b): map producer 7 is a strength modifier (STRATEGY OBS-03 #7) recorded as a
@@ -77,6 +79,10 @@ pub struct ContextSwitches {
     /// `context.macro_surprise` (arm ㉖ OFF): the CPI · core PCE · NFP · FOMC surprise's `MACRO_SURPRISE`
     /// item on the cards (PLAN I38-f).
     pub macro_surprise: bool,
+    /// `context.text_layer` (arm ㉗ OFF, PLAN I38-d): the §19 TEXT classification outbox — the active
+    /// classification's `EVENT_IMPACT` card evidence item and the FALLBACK hold on
+    /// `SymbolCapabilities.text_fallback`.
+    pub text_layer: bool,
 }
 
 impl ContextSwitches {
@@ -89,6 +95,7 @@ impl ContextSwitches {
         event_window: true,
         macro_regime: true,
         macro_surprise: true,
+        text_layer: true,
     };
 
     /// `true` when some switch reads the lake's context streams.
@@ -98,7 +105,12 @@ impl ContextSwitches {
 
     /// `true` when the step hands the book an evidence feed.
     pub fn is_feed_on(&self) -> bool {
-        self.providers || self.micro || self.liquidation || self.macro_regime || self.macro_surprise
+        self.providers
+            || self.micro
+            || self.liquidation
+            || self.macro_regime
+            || self.macro_surprise
+            || self.text_layer
     }
 }
 

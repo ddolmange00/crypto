@@ -37,6 +37,12 @@
 //!   `SUPPORTS_LONG` / `SUPPORTS_SHORT` / `NEUTRAL` / `MIXED` direction at ETL time (§18-0 2 sign convention); only
 //!   the first two ever produce an item (`NEUTRAL` is a measured tie, `MIXED` is NFP's permanent no-stance,
 //!   §18-2). Record only (I14), like `MACRO_REGIME`. Provenance `C_MODELLED`; `available_at` = the release instant.
+//! - **`EVENT_IMPACT`** (§19 TEXT classification, STRATEGY §19 · §18-1 "뉴스(비정형)"; PLAN I38-d C90-20):
+//!   `crate::text_ctx::evaluate_event_impact_stance` reads a `VALID` classification's `direction` /
+//!   `magnitude` through the card's side (`magnitude == 0` or `direction` MIXED/UNCLEAR → no item, I13). Record
+//!   only (I14): never a size, gate or automatic exit — `risk == CRITICAL` is a risk-reduce candidate elsewhere
+//!   (§19 권한), not a card stance. Provenance `C_MODELLED` (the classification is a model output, not a direct
+//!   observation); `available_at` = the classification envelope's completion instant.
 use std::collections::BTreeMap;
 
 use crypto_domain::envelope::Provenance;
@@ -45,11 +51,12 @@ use crypto_domain::scenario::{CardKind, EvidenceItem, EvidenceSource, EvidenceSt
 use crypto_domain::symbol::Side;
 use crypto_map::liquidation::{ZoneSide, evaluate_zone_pressure};
 
-use super::input::{LiqFeed, SymbolEvidence};
+use super::input::{LiqFeed, SymbolEvidence, TextFeed};
 use super::{BookError, input_error};
 use crate::evidence::{EvidenceProvider, EvidenceRecord, EvidenceVerdict};
 use crate::macro_ctx::{MacroRegime, MacroSurprise, RiskRegime, SurpriseDirection};
 use crate::micro::MicroFeature;
+use crate::text_ctx::evaluate_event_impact_stance;
 
 /// `(supporting, conflicting)` of one card.
 pub(crate) type EvidenceLists = (Vec<EvidenceItem>, Vec<EvidenceItem>);
@@ -163,6 +170,17 @@ fn surprise_item(surprise: &MacroSurprise, side: Side) -> Option<EvidenceItem> {
     })
 }
 
+/// The `EVENT_IMPACT` item of a card of `side` (module doc), `None` without a catalyst or a side-naming direction.
+fn event_impact_item(feed: &TextFeed<'_>, side: Side) -> Option<EvidenceItem> {
+    let stance = evaluate_event_impact_stance(feed.classification, side)?;
+    Some(EvidenceItem {
+        source: EvidenceSource::EventImpact,
+        stance,
+        provenance: Provenance::CModelled,
+        available_at: feed.available_at,
+    })
+}
+
 /// The card's evidence lists from the symbol's feed (module doc).
 pub(crate) fn build_card_evidence(
     feed: &SymbolEvidence<'_>,
@@ -209,6 +227,13 @@ pub(crate) fn build_card_evidence(
         .macro_surprise
         .as_ref()
         .and_then(|s| surprise_item(s, side))
+    {
+        items.entry(item.source).or_insert(item);
+    }
+    if let Some(item) = feed
+        .text_event
+        .as_ref()
+        .and_then(|t| event_impact_item(t, side))
     {
         items.entry(item.source).or_insert(item);
     }
@@ -349,6 +374,59 @@ mod tests {
         assert_eq!(
             item.map(|i| (i.source, i.provenance, i.available_at)),
             Some((EvidenceSource::MacroSurprise, Provenance::CModelled, Ts(9)))
+        );
+    }
+
+    #[test]
+    fn event_impact_reads_through_the_card_side_and_no_catalyst_gives_no_item() {
+        use crypto_domain::num::{E8, Rate};
+        use crypto_domain::semantic::{
+            EventClassificationV1Fields, PolicyTone, TextDirection, TextEventKind, TextHorizon,
+            TextRisk,
+        };
+
+        let classification =
+            |direction, magnitude| -> crypto_domain::semantic::EventClassificationV1 {
+                EventClassificationV1Fields {
+                    evidence_quotes: Vec::new(),
+                    reasoning: String::new(),
+                    event_kind: TextEventKind::Regulatory,
+                    direction,
+                    magnitude,
+                    risk: TextRisk::Medium,
+                    horizon: TextHorizon::Days,
+                    affected: vec!["BTC".to_string()],
+                    confidence: Rate(9 * E8 / 10),
+                    policy_tone: PolicyTone::NotStated,
+                }
+                .try_into()
+                .expect("valid fixture")
+            };
+        let feed = |direction, magnitude| TextFeed {
+            classification: Box::leak(Box::new(classification(direction, magnitude))),
+            available_at: Ts(11),
+        };
+        assert_eq!(
+            event_impact_item(&feed(TextDirection::Positive, 0), Side::Long),
+            None
+        );
+        let item = event_impact_item(&feed(TextDirection::Positive, 1), Side::Long);
+        assert_eq!(
+            item.map(|i| (i.source, i.stance, i.provenance, i.available_at)),
+            Some((
+                EvidenceSource::EventImpact,
+                EvidenceStance::Supporting,
+                Provenance::CModelled,
+                Ts(11)
+            ))
+        );
+        assert_eq!(
+            event_impact_item(&feed(TextDirection::Negative, 2), Side::Long).map(|i| i.stance),
+            Some(EvidenceStance::Conflicting)
+        );
+        assert_eq!(
+            event_impact_item(&feed(TextDirection::Mixed, 2), Side::Long),
+            None
         );
     }
 }

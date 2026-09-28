@@ -430,8 +430,14 @@ pub fn build_kernel_config(
         spec.policies.context,
         (spec.from_us, spec.to_us),
     )?;
-    let fingerprint =
-        super::kernel_identity::build_fingerprint(spec, package_set_hash, &macro_ctx.identity())?;
+    let text_ctx =
+        super::context::TextContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
+    let fingerprint = super::kernel_identity::build_fingerprint(
+        spec,
+        package_set_hash,
+        &macro_ctx.identity(),
+        &text_ctx,
+    )?;
     let run_key = RunKey::derive(
         tape.tape_hash,
         fingerprint.digest()?,
@@ -470,6 +476,7 @@ pub fn build_kernel_config(
             })
             .collect(),
         macro_ctx,
+        text_ctx,
     };
     Ok((config, fingerprint))
 }

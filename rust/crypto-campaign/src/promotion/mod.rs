@@ -45,6 +45,7 @@ use crypto_domain::trend::Alignment;
 
 pub use llm_fallback::{
     FallbackHold, FallbackOutcome, LlmFallbackPolicy, evaluate_llm_fallback, is_new_risk_held,
+    read_core_symbol,
 };
 pub use pin::{CurrentCardRef, ManagementBasis, PinAxis, assess_management_basis};
 
