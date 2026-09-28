@@ -19,12 +19,11 @@ output, so reading them here is not a kernel-logic duplication (ARCHITECTURE P-4
 `crypto-scenario` state). The GEX/DVOL/premium numbers restate what `crypto_etl.options_gamma`/`crypto_etl.cross_venue`
 already computed; they enter the kernel only as `OBS-03`-style context (record-only), never sizing.
 
-**Known limitation (documented, not fabricated):** BTC/major MAP state (trend, nearest levels, liquidation
-clusters) and live funding/positioning READ FROM THE KERNEL are still NOT included — they are Rust
-`crypto-map`/`crypto-scenario` kernel outputs with no read-only CLI export at this PLAN slice; a future
-`crypto-runtime dump` addition would need to supply them instead of a Python reimplementation (ARCHITECTURE P-4).
-The funding/OI numbers this module DOES report (module doc above) come from the ETL's own venue polling
-(Bybit/OKX/Coinbase/Binance reference), not from the kernel's `ContextSeries`/liquidation map.
+**BTC/ETH map section** (`crypto_research.brief_market`): trend per TF, nearest support/resistance zones and the
+strongest liquidation bins come from the kernel's own read-only dumps (`crypto-runtime map|lsm|liqmap dump`) at the
+last close at or before `at` — no Python re-implementation (ARCHITECTURE P-4). `--runtime` picks the binary (default:
+the release build), `--no-market` skips the section. The funding/OI numbers of the options section come from the ETL's
+own venue polling (Bybit/OKX/Coinbase/Binance reference), not from the kernel's `ContextSeries`.
 """
 
 from __future__ import annotations
@@ -37,6 +36,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from crypto_contracts.num import e8_to_f64
+
+from crypto_research.brief_market import build_market_lines, read_kernel_market
+
+#: Release binary the map section runs (`crypto-runtime map|lsm|liqmap dump`).
+DEFAULT_RUNTIME = Path("rust/target/release/crypto-runtime.exe")
+#: Symbols of the map section (report only).
+MARKET_SYMBOLS = ("BTC", "ETH")
 
 # Rule constants (module doc; `crypto_scenario::macro_ctx::regime::RegimePolicy::INITIAL`, `# unverified initial`).
 TREND_WINDOW = 200
@@ -265,7 +271,7 @@ def build_options_cross_venue_lines(lake_root: Path, currency: str, at_us: int) 
     return lines
 
 
-def build_briefing_korean(lake_root: Path, at_us: int) -> str:
+def build_briefing_korean(lake_root: Path, at_us: int, runtime: Path | None = None) -> str:
     macro_dir = lake_root / "macro"
     calendar_doc = json.loads((macro_dir / "macro_calendar.v1.json").read_text(encoding="utf-8"))
     daily_doc = json.loads((macro_dir / "us_macro_daily.v1.json").read_text(encoding="utf-8"))
@@ -309,10 +315,13 @@ def build_briefing_korean(lake_root: Path, at_us: int) -> str:
     for currency in ("BTC", "ETH"):
         lines.extend(build_options_cross_venue_lines(lake_root, currency, at_us))
 
+    if runtime is not None:
+        for symbol in MARKET_SYMBOLS:
+            lines.extend(build_market_lines(read_kernel_market(runtime, lake_root, symbol, at_us)))
+    else:
+        lines.append("지도: 생략(--no-market)")
     lines.append(
-        "제한: BTC/알트 '지도'(커널 추세·레벨·청산 클러스터, crypto-map/crypto-scenario)는 본 브리핑에 포함되지 않음"
-        "(읽기 전용 CLI export 없음, PLAN I38-d 남은 위험). 위 옵션·포지셔닝 수치는 ETL이 직접 폴링한 값(기록용, D-19)이며 "
-        "커널의 청산맵·펀딩 게이트 값과는 다른 경로다."
+        "참고: 옵션·거래소 포지셔닝 수치는 ETL이 직접 폴링한 값(기록용, D-19)이고, 지도·청산 밀집은 커널 덤프 값이다."
     )
     return "\n".join(lines)
 
@@ -321,15 +330,28 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser("brief", help="deterministic Korean macro briefing (PLAN I38-d C90-21)")
     parser.add_argument("--lake-root", default="data/lake")
     parser.add_argument("--at", required=True, help="ISO 8601 instant or epoch microseconds")
-    parser.set_defaults(func=lambda args: print(build_briefing_korean(Path(args.lake_root), parse_at(args.at))) or 0)
+    _add_market_args(parser)
+    parser.set_defaults(
+        func=lambda args: print(build_briefing_korean(Path(args.lake_root), parse_at(args.at), _runtime_of(args))) or 0
+    )
+
+
+def _add_market_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--runtime", default=str(DEFAULT_RUNTIME), help="crypto-runtime binary for the map section")
+    parser.add_argument("--no-market", action="store_true", help="skip the BTC/ETH map section")
+
+
+def _runtime_of(args: argparse.Namespace) -> Path | None:
+    return None if args.no_market else Path(args.runtime)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="crypto_research.brief")
     parser.add_argument("--lake-root", default="data/lake")
     parser.add_argument("--at", required=True, help="ISO 8601 instant or epoch microseconds")
+    _add_market_args(parser)
     args = parser.parse_args(argv)
-    print(build_briefing_korean(Path(args.lake_root), parse_at(args.at)))
+    print(build_briefing_korean(Path(args.lake_root), parse_at(args.at), _runtime_of(args)))
     return 0
 
 

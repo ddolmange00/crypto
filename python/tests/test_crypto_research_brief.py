@@ -118,7 +118,7 @@ def test_build_briefing_korean_end_to_end_on_synthetic_lake(tmp_path: Path) -> N
     assert "RISK_ON" in text
     assert "예정 발표" in text
     assert "최근 서프라이즈" in text
-    assert "제한:" in text
+    assert "지도: 생략(--no-market)" in text  # no runtime passed: the kernel map section is skipped, not faked
     assert "수집된 스냅샷 없음" in text  # PLAN I38-e: no options/cross_venue artifacts in this synthetic lake
 
 
