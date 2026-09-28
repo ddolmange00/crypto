@@ -110,6 +110,25 @@ const EXACT_TOKENS: &[&str] = &[
     "sign_user_signed_action",
     "eth_account",
     "signTypedData",
+    // Bybit v5 (PLAN I38-e: only `/v5/market/open-interest` and `/v5/market/funding/history` are allowed): the
+    // order, position and account/asset namespaces. (Deribit's private namespace is already covered by the
+    // generic `private/` token above.)
+    "/v5/order/",
+    "/v5/position/",
+    "/v5/account/",
+    "/v5/asset/",
+    // OKX v5 (PLAN I38-e: only `/api/v5/public/open-interest` and `/api/v5/public/funding-rate-history` are
+    // allowed): the trade, account and asset namespaces.
+    "/api/v5/trade/",
+    "/api/v5/account/",
+    "/api/v5/asset/",
+    // Coinbase Exchange (PLAN I38-e: only `/products/*/ticker` and `/products/*/candles` are allowed): the order
+    // and account namespaces. `/orders` and `/fills` are not listed here — legitimate unrelated repo strings
+    // (Kalshi's own guard-test fixture `/portfolio/orders`; `maintain_plan.rs`'s fixture path
+    // `.../job-1/fills.arrows`) contain the same substrings; Coinbase's signing headers below already gate its
+    // private surface.
+    "/accounts",
+    "/withdrawals",
 ];
 
 /// Case-insensitive tokens (written in lower case).
@@ -127,6 +146,16 @@ const CASE_INSENSITIVE_TOKENS: &[&str] = &[
     "eip712",
     "secp256k1",
     "agentaddress",
+    // Signing/auth headers of the PLAN I38-e venues (Bybit, OKX, Coinbase Exchange); Deribit's private surface
+    // uses OAuth-style bearer tokens already covered by the generic `private/` token above.
+    "x-bapi-sign",
+    "x-bapi-api-key",
+    "ok-access-sign",
+    "ok-access-passphrase",
+    "ok-access-key",
+    "cb-access-sign",
+    "cb-access-passphrase",
+    "cb-access-key",
 ];
 
 /// Exchange order libraries, matched as whole words in the lower-cased line with `_` read as `-`
@@ -145,7 +174,10 @@ const PACKAGE_TOKENS: &[&str] = &[
 const SELF_PATH: &str = "rust/crypto-shadow/tests/no_private_capability.rs";
 /// Files that must name specific tokens to forbid them elsewhere: (repo-relative path, tokens).
 /// arch_deps.rs lists the signing crates (`ed25519-dalek`, `"signature"`) it bans from Cargo.lock;
-/// live_context.rs lists the Hyperliquid order path and signing field it bans from `src/live`.
+/// live_context.rs lists the Hyperliquid order path and signing field it bans from `src/live`; the PLAN I38-e
+/// Python guard tests list the private/order path or method of the venue they refuse (module docs of
+/// `crypto_etl.sources.{deribit,bybit,okx,coinbase,binance_public}`), the same role `test_kalshi_guard.py`'s own
+/// `/portfolio/orders` fixture plays without needing an exemption (it happens not to collide with a global token).
 const TOKEN_EXEMPTIONS: &[(&str, &[&str])] = &[
     (
         "rust/crypto-runtime/tests/arch_deps.rs",
@@ -154,6 +186,37 @@ const TOKEN_EXEMPTIONS: &[(&str, &[&str])] = &[
     (
         "rust/crypto-runtime/tests/live_context.rs",
         &["\"/exchange\"", "\"signature\""],
+    ),
+    ("python/tests/test_deribit_guard.py", &["private/"]),
+    (
+        "python/tests/test_bybit_guard.py",
+        &["/v5/order/", "/v5/position/", "/v5/account/", "/v5/asset/"],
+    ),
+    (
+        "python/tests/test_okx_guard.py",
+        // `/api/v5/account/...` and `/api/v5/asset/...` also contain the Bybit-shaped substrings
+        // `/v5/account/` and `/v5/asset/` (both are global tokens too).
+        &[
+            "/api/v5/trade/",
+            "/api/v5/account/",
+            "/api/v5/asset/",
+            "/v5/account/",
+            "/v5/asset/",
+        ],
+    ),
+    (
+        "python/tests/test_coinbase_guard.py",
+        &["/accounts", "/withdrawals"],
+    ),
+    (
+        "python/tests/test_binance_public_guard.py",
+        &[
+            "/api/v3/order",
+            "/api/v3/account",
+            "/fapi/v1/order",
+            "/fapi/v2/account",
+            "/fapi/v1/leverage",
+        ],
     ),
 ];
 
@@ -424,6 +487,18 @@ fn negative_private_paths_and_signing_code_are_found() {
             "await crypto.subtle.sign('HMAC', key, data)",
             "subtle.sign(",
         ),
+        (
+            "POST https://www.deribit.com/api/v2/private/buy",
+            "private/",
+        ),
+        ("POST /v5/order/create", "/v5/order/"),
+        ("POST /v5/position/set-leverage", "/v5/position/"),
+        ("GET /v5/account/wallet-balance", "/v5/account/"),
+        ("POST /api/v5/trade/order", "/api/v5/trade/"),
+        ("GET /api/v5/account/balance", "/api/v5/account/"),
+        ("POST /api/v5/asset/withdrawal", "/api/v5/asset/"),
+        ("GET /accounts/{account_id}", "/accounts"),
+        ("POST /withdrawals/crypto", "/withdrawals"),
     ];
     for (line, expected) in cases {
         let hits = find_capability_tokens(line);
@@ -453,6 +528,20 @@ fn negative_case_insensitive_tokens_are_found() {
         ("HL_PRIVATE_KEY = env()", "private_key"),
         ("domain = build_eip712_domain()", "eip712"),
         ("use k256::ecdsa::Secp256k1;", "secp256k1"),
+        ("headers['X-BAPI-SIGN'] = sig", "x-bapi-sign"),
+        ("headers['X-BAPI-API-KEY'] = key", "x-bapi-api-key"),
+        ("headers['OK-ACCESS-SIGN'] = sig", "ok-access-sign"),
+        (
+            "headers['OK-ACCESS-PASSPHRASE'] = pw",
+            "ok-access-passphrase",
+        ),
+        ("headers['OK-ACCESS-KEY'] = key", "ok-access-key"),
+        ("headers['CB-ACCESS-SIGN'] = sig", "cb-access-sign"),
+        (
+            "headers['CB-ACCESS-PASSPHRASE'] = pw",
+            "cb-access-passphrase",
+        ),
+        ("headers['CB-ACCESS-KEY'] = key", "cb-access-key"),
     ];
     for (line, expected) in cases {
         let hits = find_capability_tokens(line);
@@ -519,6 +608,16 @@ fn negative_public_market_data_endpoints_are_not_flagged() {
         "wss://fstream.binance.com/stream?streams=btcusdt@bookTicker",
         "let order_book = OrderBook::default();",
         "let signature_hash = canonical_hash(&card);",
+        // PLAN I38-e public endpoints (module docs of `crypto_etl.sources.{deribit,bybit,okx,coinbase}`).
+        "GET https://www.deribit.com/api/v2/public/get_volatility_index_data?currency=BTC",
+        "GET https://www.deribit.com/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option",
+        "GET https://www.deribit.com/api/v2/public/get_instruments?currency=BTC&kind=option",
+        "GET /v5/market/open-interest?category=linear&symbol=BTCUSDT",
+        "GET /v5/market/funding/history?category=linear&symbol=BTCUSDT",
+        "GET /api/v5/public/open-interest?instType=SWAP&instId=BTC-USDT-SWAP",
+        "GET /api/v5/public/funding-rate-history?instId=BTC-USDT-SWAP",
+        "GET https://api.exchange.coinbase.com/products/BTC-USD/ticker",
+        "GET https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=300",
     ] {
         let hits = find_capability_tokens(line);
         assert!(hits.is_empty(), "`{line}` flagged: {hits:?}");

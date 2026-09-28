@@ -13,12 +13,14 @@ from collections.abc import Sequence
 from crypto_etl import (
     capability_matrix,
     catalog,
+    cross_venue_cli,
     fixture_manifest,
     holdout,
     kraken_ohlcvt,
     lake_cli,
     legacy_export,
     macro_cli,
+    options_cli,
     text_cli,
 )
 
@@ -32,6 +34,8 @@ _SUBCOMMAND_MODULES = (
     catalog,
     macro_cli,
     text_cli,
+    options_cli,
+    cross_venue_cli,
 )
 
 
