@@ -12,7 +12,7 @@ def test_build_dvol_document_dedups_and_sorts_by_timestamp():
     assert document["schema"] == options.DVOL_SCHEMA
     assert document["currency"] == "BTC"
     assert [r["at_us"] for r in document["rows"]] == [1_000_000, 2_000_000]
-    assert document["rows"][0]["open"] == 9.0  # de-duplication keeps the last row of a repeated timestamp
+    assert document["rows"][0]["open_e8"] == 900_000_000  # de-duplication keeps the last row of a repeated timestamp
 
 
 def test_merge_dvol_documents_unions_by_timestamp():
@@ -38,7 +38,7 @@ def test_build_gamma_snapshot_row_carries_every_field():
     row = options.build_gamma_snapshot_row(1_000_000, _profile())
     assert row["snapshot_at_us"] == 1_000_000
     assert row["currency"] == "BTC"
-    assert row["gamma_flip_level"] == 99.0
+    assert row["gamma_flip_level_e8"] == 9_900_000_000
     assert row["walls"] == []
 
 
@@ -52,4 +52,4 @@ def test_append_gamma_snapshot_dedups_by_snapshot_instant_and_keeps_other_curren
     assert document["schema"] == options.GAMMA_SCHEMA
     assert len(document["rows"]) == 2
     btc_row = next(r for r in document["rows"] if r["currency"] == "BTC")
-    assert btc_row["spot"] == 200.0  # re-fetch of the same snapshot instant overwrites, not duplicates
+    assert btc_row["spot_e8"] == 20_000_000_000  # re-fetch of the same snapshot instant overwrites, not duplicates

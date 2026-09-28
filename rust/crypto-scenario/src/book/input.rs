@@ -17,9 +17,11 @@ use crypto_map::targets::{ApproachOrigin, ConfirmedLeg};
 use crypto_map::views::ViewSet;
 
 use crate::arbitrate::{Absorber, ArbitrationVerdict, ConfirmEvidence};
+use crate::cross_venue_ctx::CrossVenueReading;
 use crate::evidence::EvidenceRecord;
 use crate::macro_ctx::{MacroRegime, MacroSurprise};
 use crate::micro::MicroEvidenceLists;
+use crate::options_ctx::{DvolRegime, GammaSnapshot};
 use crate::risk_geometry::GateReading;
 use crate::tags::{MacroWindow, NotReadyCause, SymbolCapabilities};
 use crypto_domain::envelope::Provenance;
@@ -171,6 +173,15 @@ pub struct SymbolEvidence<'a> {
     /// `None` = switched off, no classification affecting this symbol, or the active envelope is FALLBACK
     /// (FALLBACK holds cards instead, `tags::SymbolCapabilities.text_fallback`, never a card evidence item).
     pub text_event: Option<TextFeed<'a>>,
+    /// Deribit DVOL implied-vol regime at the step (`crate::options_ctx`, PLAN I38-e); `None` = switched off,
+    /// not BTC/ETH, or UNKNOWN (too few or stale observations).
+    pub vol_regime: Option<DvolRegime>,
+    /// The step's GEX snapshot (`crate::options_ctx`, PLAN I38-e); `None` = switched off, not BTC/ETH, or no
+    /// snapshot collected yet (forward-only, module doc of `crate::options_ctx`).
+    pub gamma: Option<GammaSnapshot>,
+    /// Coinbase-vs-Binance premium reading (`crate::cross_venue_ctx`, PLAN I38-e); `None` = switched off, no
+    /// Coinbase spot listing (BNB), or UNKNOWN (no row yet or stale).
+    pub cross_venue: Option<CrossVenueReading>,
 }
 
 /// A `VALID` §19 classification feed of a step (module doc).

@@ -1,0 +1,10 @@
+# Ablation arm ㉙ 크로스베뉴 프리미엄(코인베이스 vs 바이낸스, PLAN I38-e C90-22) 켬 → 끔: 카드 `CROSS_VENUE` 증거 항목 없음.
+# Context arm registered 2026-09-28 before any cross-venue-layer replay result (PLAN I38-e "절제 arm ㉙"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 29
+variant = "OFF"
+
+[context]
+cross_venue = false

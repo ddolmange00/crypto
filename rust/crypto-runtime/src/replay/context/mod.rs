@@ -31,7 +31,11 @@
 //! releases (regime → card evidence `MACRO_REGIME`) and the Kalshi `MARKET_IMPLIED` surprise (§18-0 2 → card
 //! evidence `MACRO_SURPRISE`), loaded once per run, read PIT at every step.
 //!
-//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕ ㉖ = one switch OFF each): default ON, the
+//! **Options + cross-venue** ([`options_ctx`], [`cross_venue_ctx`], PLAN I38-e C90-22): the lake's Deribit DVOL/GEX
+//! artifacts (BTC/ETH only → card evidence `VOL_REGIME` · `OPTIONS_GAMMA`) and the Coinbase-vs-Binance premium
+//! (→ card evidence `CROSS_VENUE`), loaded once per run, read PIT at every step.
+//!
+//! **Switches** ([`ContextSwitches`], ablation arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕ ㉖ ㉗ ㉘ ㉙ = one switch OFF each): default ON, the
 //! canon rows these inputs feed — SC-CORE `fund_rate` reads funding when FUNDING is READY, the card
 //! carries `supporting/conflicting_evidence[]` from the D-19 providers and C60-01 micro features —
 //! and the M1 target mask (STRATEGY EVID-00 S-07) masks only BOOK, aggTrades receipt time and TEXT.
@@ -45,14 +49,18 @@ use serde::Serialize;
 
 use crate::dump::{DumpError, LakeMonths};
 
+pub mod cross_venue_ctx;
 pub mod liquidation;
 pub mod macro_ctx;
+pub mod options_ctx;
 pub mod stats;
 pub mod step;
 pub mod text_ctx;
 
+pub use cross_venue_ctx::{CrossVenueContext, EMPTY_CROSS_VENUE};
 pub use liquidation::{LiqSeries, load_liq_series};
 pub use macro_ctx::{EMPTY_MACRO, MacroContext};
+pub use options_ctx::{EMPTY_OPTIONS, OptionsContext};
 pub use step::{ContextReading, read_context, read_funding_cost, read_trade_state};
 pub use text_ctx::{EMPTY_TEXT, TextContext};
 
@@ -83,6 +91,12 @@ pub struct ContextSwitches {
     /// classification's `EVENT_IMPACT` card evidence item and the FALLBACK hold on
     /// `SymbolCapabilities.text_fallback`.
     pub text_layer: bool,
+    /// `context.options` (arm ㉘ OFF, PLAN I38-e): Deribit DVOL/GEX — the `VOL_REGIME` and `OPTIONS_GAMMA`
+    /// card evidence items (BTC/ETH only).
+    pub options_context: bool,
+    /// `context.cross_venue` (arm ㉙ OFF, PLAN I38-e): the Coinbase-vs-Binance premium — the `CROSS_VENUE`
+    /// card evidence item.
+    pub cross_venue_context: bool,
 }
 
 impl ContextSwitches {
@@ -96,6 +110,8 @@ impl ContextSwitches {
         macro_regime: true,
         macro_surprise: true,
         text_layer: true,
+        options_context: true,
+        cross_venue_context: true,
     };
 
     /// `true` when some switch reads the lake's context streams.
@@ -111,6 +127,8 @@ impl ContextSwitches {
             || self.macro_regime
             || self.macro_surprise
             || self.text_layer
+            || self.options_context
+            || self.cross_venue_context
     }
 }
 

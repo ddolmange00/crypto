@@ -19,7 +19,9 @@ use crypto_scenario::book::{
     CostInputs, FillFact, LiqFeed, MicroFeed, StepInput, StepOutput, StfStep, SymbolEvidence,
     SymbolStep, TextFeed,
 };
+use crypto_scenario::cross_venue_ctx::CrossVenueReading;
 use crypto_scenario::macro_ctx::{MacroRegime, MacroSurprise};
+use crypto_scenario::options_ctx::{DvolRegime, GammaSnapshot};
 use crypto_scenario::tags::SymbolCapabilities;
 
 use super::super::context::{ContextReading, read_context, read_funding_cost};
@@ -240,6 +242,9 @@ impl ScenarioDriver<'_> {
         let regime = settings.macro_ctx.read_regime(at);
         let surprise = settings.macro_ctx.read_surprise(at);
         let text_event = settings.text_ctx.read_active(settings.symbol, at);
+        let vol_regime = settings.options_ctx.read_vol_regime(settings.symbol, at);
+        let gamma = settings.options_ctx.read_gamma(settings.symbol, at);
+        let cross_venue = settings.cross_venue_ctx.read(settings.symbol, at);
         let feeds = build_evidence_feed(
             settings.symbol,
             &reading,
@@ -247,6 +252,9 @@ impl ScenarioDriver<'_> {
             regime,
             surprise,
             text_event,
+            vol_regime,
+            gamma,
+            cross_venue,
         );
         let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
@@ -295,7 +303,9 @@ impl ScenarioDriver<'_> {
 
 /// The per-symbol evidence feed of a step (`book::SymbolEvidence`): the context's micro lists and
 /// provider records (`super::super::context`), the liquidation map snapshot (PLAN I38-b), the
-/// macro regime and surprise (PLAN I38-c · I38-f) and the active TEXT classification (PLAN I38-d).
+/// macro regime and surprise (PLAN I38-c · I38-f), the active TEXT classification (PLAN I38-d) and
+/// the Deribit vol regime, GEX snapshot and cross-venue premium reading (PLAN I38-e).
+#[allow(clippy::too_many_arguments)]
 fn build_evidence_feed<'r>(
     symbol: crypto_domain::symbol::Symbol,
     reading: &'r ContextReading,
@@ -303,6 +313,9 @@ fn build_evidence_feed<'r>(
     macro_regime: Option<MacroRegime>,
     macro_surprise: Option<MacroSurprise>,
     text_event: Option<TextFeed<'r>>,
+    vol_regime: Option<DvolRegime>,
+    gamma: Option<GammaSnapshot>,
+    cross_venue: Option<CrossVenueReading>,
 ) -> [SymbolEvidence<'r>; 1] {
     let micro = reading.micro.as_ref().map(|(lists, fed_at)| MicroFeed {
         lists,
@@ -320,6 +333,9 @@ fn build_evidence_feed<'r>(
         macro_regime,
         macro_surprise,
         text_event,
+        vol_regime,
+        gamma,
+        cross_venue,
     }]
 }
 

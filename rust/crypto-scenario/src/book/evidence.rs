@@ -43,6 +43,22 @@
 //!   only (I14): never a size, gate or automatic exit — `risk == CRITICAL` is a risk-reduce candidate elsewhere
 //!   (§19 권한), not a card stance. Provenance `C_MODELLED` (the classification is a model output, not a direct
 //!   observation); `available_at` = the classification envelope's completion instant.
+//! - **`VOL_REGIME`** (Deribit DVOL implied-vol regime, STRATEGY §21-2; PLAN I38-e C90-22): reads through BTC's
+//!   broad-market beta like `MACRO_REGIME` (§21-2 P1) — RiskOff (elevated trailing IV percentile) supports LONG
+//!   cards and conflicts with SHORT, RiskOn the reverse; Neutral gives no item. Record only (I14). Provenance
+//!   `C_MODELLED`; `available_at` = the newest DVOL observation read.
+//! - **`OPTIONS_GAMMA`** (dealer-gamma wall inside the card's anchor zone, STRATEGY §21-2, D-19; PLAN I38-e
+//!   C90-22): like `LIQ_PRESSURE`, a strength modifier of the zone, never a level. The call wall (resistance
+//!   side, SC-RB/SC-RF) or put wall (support side, SC-SB/SC-SX) landing inside `[lo, hi]` with a positive
+//!   `gex_total` (dealers net long gamma, a pin) SUPPORTS the hold cards (SC-SB, SC-RF) and CONFLICTS with the
+//!   break cards (SC-SX, SC-RB); negative `gex_total` (net short gamma, amplifying) is the mirror. No wall in
+//!   the zone or `gex_total == 0` → no item (I13). Hypothesis `# unverified initial` (STRATEGY D-19); I33 keeps
+//!   or drops the item by ablation arm ㉘. Provenance `D_ESTIMATED` (a model over the venue's own OI/IV inputs,
+//!   like `LIQ_PRESSURE`); `available_at` = the snapshot instant.
+//! - **`CROSS_VENUE`** (Coinbase-vs-Binance premium sign, STRATEGY §21-2; PLAN I38-e C90-22):
+//!   `crate::cross_venue_ctx::evaluate_cross_venue_reading` resolves the reading (SupportsLong / SupportsShort /
+//!   Neutral) at ETL boundary time; only the first two ever produce an item. Record only (I14), like
+//!   `MACRO_SURPRISE`. Provenance `C_MODELLED`; `available_at` = the reading's instant.
 use std::collections::BTreeMap;
 
 use crypto_domain::envelope::Provenance;
@@ -53,9 +69,11 @@ use crypto_map::liquidation::{ZoneSide, evaluate_zone_pressure};
 
 use super::input::{LiqFeed, SymbolEvidence, TextFeed};
 use super::{BookError, input_error};
+use crate::cross_venue_ctx::{CrossVenueDirection, CrossVenueReading};
 use crate::evidence::{EvidenceProvider, EvidenceRecord, EvidenceVerdict};
 use crate::macro_ctx::{MacroRegime, MacroSurprise, RiskRegime, SurpriseDirection};
 use crate::micro::MicroFeature;
+use crate::options_ctx::{DvolRegime, GammaSnapshot, VolRegime, WallSide, evaluate_wall_in_zone};
 use crate::text_ctx::evaluate_event_impact_stance;
 
 /// `(supporting, conflicting)` of one card.
@@ -181,6 +199,73 @@ fn event_impact_item(feed: &TextFeed<'_>, side: Side) -> Option<EvidenceItem> {
     })
 }
 
+/// The `VOL_REGIME` item of a card of `side` (module doc), `None` for Neutral.
+fn vol_regime_item(regime: &DvolRegime, side: Side) -> Option<EvidenceItem> {
+    let stance = match (regime.risk, side) {
+        (VolRegime::Neutral, _) => return None,
+        (VolRegime::RiskOff, Side::Long) | (VolRegime::RiskOn, Side::Short) => {
+            EvidenceStance::Supporting
+        }
+        (VolRegime::RiskOff, Side::Short) | (VolRegime::RiskOn, Side::Long) => {
+            EvidenceStance::Conflicting
+        }
+    };
+    Some(EvidenceItem {
+        source: EvidenceSource::VolRegime,
+        stance,
+        provenance: Provenance::CModelled,
+        available_at: regime.available_at,
+    })
+}
+
+/// The `OPTIONS_GAMMA` item of a card (module doc), `None` without a wall in the zone or `gex_total_e8 == 0`.
+fn gamma_wall_item(
+    snapshot: &GammaSnapshot,
+    key: CardEvidenceKey,
+) -> Result<Option<EvidenceItem>, BookError> {
+    if key.lo > key.hi {
+        return Err(input_error("gamma zone band lo <= hi"));
+    }
+    let (side, hold) = match key.kind {
+        CardKind::SX => (WallSide::Put, false),
+        CardKind::SB => (WallSide::Put, true),
+        CardKind::RB => (WallSide::Call, false),
+        CardKind::RF => (WallSide::Call, true),
+    };
+    if snapshot.gex_total_e8 == 0 || !evaluate_wall_in_zone(snapshot, (key.lo, key.hi), side) {
+        return Ok(None);
+    }
+    let pinning = snapshot.gex_total_e8 > 0;
+    let stance = if pinning == hold {
+        EvidenceStance::Supporting
+    } else {
+        EvidenceStance::Conflicting
+    };
+    Ok(Some(EvidenceItem {
+        source: EvidenceSource::OptionsGamma,
+        stance,
+        provenance: Provenance::DEstimated,
+        available_at: snapshot.available_at,
+    }))
+}
+
+/// The `CROSS_VENUE` item of a card of `side` (module doc), `None` for Neutral.
+fn cross_venue_item(reading: &CrossVenueReading, side: Side) -> Option<EvidenceItem> {
+    let stance = match (reading.direction, side) {
+        (CrossVenueDirection::Neutral, _) => return None,
+        (CrossVenueDirection::SupportsLong, Side::Long)
+        | (CrossVenueDirection::SupportsShort, Side::Short) => EvidenceStance::Supporting,
+        (CrossVenueDirection::SupportsLong, Side::Short)
+        | (CrossVenueDirection::SupportsShort, Side::Long) => EvidenceStance::Conflicting,
+    };
+    Some(EvidenceItem {
+        source: EvidenceSource::CrossVenue,
+        stance,
+        provenance: Provenance::CModelled,
+        available_at: reading.available_at,
+    })
+}
+
 /// The card's evidence lists from the symbol's feed (module doc).
 pub(crate) fn build_card_evidence(
     feed: &SymbolEvidence<'_>,
@@ -234,6 +319,25 @@ pub(crate) fn build_card_evidence(
         .text_event
         .as_ref()
         .and_then(|t| event_impact_item(t, side))
+    {
+        items.entry(item.source).or_insert(item);
+    }
+    if let Some(item) = feed
+        .vol_regime
+        .as_ref()
+        .and_then(|r| vol_regime_item(r, side))
+    {
+        items.entry(item.source).or_insert(item);
+    }
+    if let Some(gamma) = &feed.gamma
+        && let Some(item) = gamma_wall_item(gamma, key)?
+    {
+        items.entry(item.source).or_insert(item);
+    }
+    if let Some(item) = feed
+        .cross_venue
+        .as_ref()
+        .and_then(|r| cross_venue_item(r, side))
     {
         items.entry(item.source).or_insert(item);
     }
@@ -428,5 +532,127 @@ mod tests {
             event_impact_item(&feed(TextDirection::Mixed, 2), Side::Long),
             None
         );
+    }
+
+    #[test]
+    fn vol_regime_reads_through_the_card_side_and_neutral_gives_no_item() {
+        let regime = |risk| DvolRegime {
+            risk,
+            percentile_e8: 50 * E8 / 100,
+            value_e8: 40 * E8,
+            available_at: Ts(13),
+        };
+        let stance = |risk, side| vol_regime_item(&regime(risk), side).map(|item| item.stance);
+        assert_eq!(
+            stance(VolRegime::RiskOff, Side::Long),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(
+            stance(VolRegime::RiskOff, Side::Short),
+            Some(EvidenceStance::Conflicting)
+        );
+        assert_eq!(
+            stance(VolRegime::RiskOn, Side::Short),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(stance(VolRegime::Neutral, Side::Long), None);
+        let item = vol_regime_item(&regime(VolRegime::RiskOff), Side::Long);
+        assert_eq!(
+            item.map(|i| (i.source, i.provenance, i.available_at)),
+            Some((EvidenceSource::VolRegime, Provenance::CModelled, Ts(13)))
+        );
+    }
+
+    #[test]
+    fn cross_venue_reads_through_the_card_side_and_neutral_gives_no_item() {
+        let reading = |direction| CrossVenueReading {
+            direction,
+            premium_vs_perp_pct_e8: 10_000_000,
+            available_at: Ts(17),
+        };
+        let stance =
+            |direction, side| cross_venue_item(&reading(direction), side).map(|item| item.stance);
+        assert_eq!(
+            stance(CrossVenueDirection::SupportsLong, Side::Long),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(
+            stance(CrossVenueDirection::SupportsLong, Side::Short),
+            Some(EvidenceStance::Conflicting)
+        );
+        assert_eq!(
+            stance(CrossVenueDirection::SupportsShort, Side::Short),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(stance(CrossVenueDirection::Neutral, Side::Long), None);
+        let item = cross_venue_item(&reading(CrossVenueDirection::SupportsShort), Side::Short);
+        assert_eq!(
+            item.map(|i| (i.source, i.provenance, i.available_at)),
+            Some((EvidenceSource::CrossVenue, Provenance::CModelled, Ts(17)))
+        );
+    }
+
+    fn gamma_snapshot(
+        gex_total_e8: i64,
+        call_wall: Option<i64>,
+        put_wall: Option<i64>,
+    ) -> GammaSnapshot {
+        GammaSnapshot {
+            snapshot_at: Ts(19),
+            available_at: Ts(19),
+            gex_total_e8,
+            call_wall: call_wall.map(|p| Px(p * E8)),
+            put_wall: put_wall.map(|p| Px(p * E8)),
+        }
+    }
+
+    #[test]
+    fn a_pinning_wall_supports_the_hold_cards_and_conflicts_with_the_break_cards()
+    -> Result<(), BookError> {
+        let snap = gamma_snapshot(1, Some(90_000), Some(60_000));
+        let call_zone = key(CardKind::RB, 90_000);
+        let put_zone = key(CardKind::SB, 60_000);
+        assert_eq!(
+            gamma_wall_item(&snap, call_zone)?.map(|i| i.stance),
+            Some(EvidenceStance::Conflicting) // RB is a break card
+        );
+        assert_eq!(
+            gamma_wall_item(&snap, key(CardKind::RF, 90_000))?.map(|i| i.stance),
+            Some(EvidenceStance::Supporting) // RF is a hold card
+        );
+        assert_eq!(
+            gamma_wall_item(&snap, put_zone)?.map(|i| i.stance),
+            Some(EvidenceStance::Supporting) // SB is a hold card
+        );
+        assert_eq!(
+            gamma_wall_item(&snap, key(CardKind::SX, 60_000))?.map(|i| i.stance),
+            Some(EvidenceStance::Conflicting) // SX is a break card
+        );
+        let item = gamma_wall_item(&snap, put_zone)?;
+        assert_eq!(item.map(|i| i.provenance), Some(Provenance::DEstimated));
+        Ok(())
+    }
+
+    #[test]
+    fn a_negative_gex_wall_reverses_the_stance() -> Result<(), BookError> {
+        let snap = gamma_snapshot(-1, Some(90_000), None);
+        assert_eq!(
+            gamma_wall_item(&snap, key(CardKind::RB, 90_000))?.map(|i| i.stance),
+            Some(EvidenceStance::Supporting)
+        );
+        assert_eq!(
+            gamma_wall_item(&snap, key(CardKind::RF, 90_000))?.map(|i| i.stance),
+            Some(EvidenceStance::Conflicting)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_wall_in_the_zone_or_zero_gex_gives_no_item() -> Result<(), BookError> {
+        let snap = gamma_snapshot(1, Some(90_000), Some(60_000));
+        assert_eq!(gamma_wall_item(&snap, key(CardKind::RB, 50_000))?, None);
+        let flat = gamma_snapshot(0, Some(90_000), Some(60_000));
+        assert_eq!(gamma_wall_item(&flat, key(CardKind::RB, 90_000))?, None);
+        Ok(())
     }
 }

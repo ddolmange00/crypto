@@ -379,6 +379,8 @@ fn apply_value(
         K::ContextMacroRegime => set.context.macro_regime = expect_bool(key, value)?,
         K::ContextMacroSurprise => set.context.macro_surprise = expect_bool(key, value)?,
         K::ContextText => set.context.text_layer = expect_bool(key, value)?,
+        K::ContextOptions => set.context.options_context = expect_bool(key, value)?,
+        K::ContextCrossVenue => set.context.cross_venue_context = expect_bool(key, value)?,
     }
     Ok(())
 }

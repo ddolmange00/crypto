@@ -10,12 +10,14 @@
   "execution_model_version": "shadow:v3_initial:crypto-runtime.kernel.v5",
   "cost_model_version": "costs:v3_initial:crypto-runtime.kernel.v5",
   "config_hashes": {
-    "context": "52a9fbf897a8d2e448a541448bce72cab499704e4bba240d5c74d265a2bd31d5",
+    "context": "e578193e53d193b872db1f618143c50a0f69427c88f202032b95ce4d7b51bab3",
+    "cross_venue": "654bed52324d04efeb945b59d5e00245243a407f780f07bbdb87874e12f01ab1",
     "injection": "0b441563f5108c0bfdb281d20d8119c17cfabcaafcb969690cc6db73b8e81fd3",
     "kernel": "683d46339f46473bb019f1492ef76c617ca6f906ed5ac79fde4be4efa3a593c9",
     "lsm": "54ecaa34d3c1f0614ec0b90b5853701ef01ed6c8eac4ab5bc6c59742718cd542",
     "macro": "c8738b9a288a277cb89f713d37e6297509c2558082aab46500a13ad2988e684f",
     "map": "a204061a8b415a33133a754b0fed309c318e3d8d06293d0ee1c07c568fc530ba",
+    "options": "90870f01174fd7dd2a748220313d5a576f9939ed79eaaf1079cdce6d6ba94c1d",
     "scenario": "42a56b507669b2d8d6733237c2cb1039daa14cc6847b82cdfaecaaf8e3b4d088",
     "text": "62032003139e5d85a9fef0e3c4cd2fc82349fd586c935900b05c9867987883ec",
     "trend": "47c746246b4bf90e74b57c01aa13271bd2a000995e868ef5407a0278e54c24f0"
@@ -25,6 +27,6 @@
   "time_contract_version": "crypto.v3.time.v1",
   "ordering_contract_version": "crypto.v3.ordering.v1",
   "latency_model_version": "replay.pit.v1",
-  "capability_mask_hash": "1aa6c403ade2d997f61d25b4bdf6d8b497f6d866dbdeb0eacd2e59c667a3be6e",
+  "capability_mask_hash": "16138f6842452ade66a3fe81d75b844d7cc5b20fd85aeb49110d8267e96add3d",
   "calibration_set_hash": "0000000000000000000000000000000000000000000000000000000000000000"
 }

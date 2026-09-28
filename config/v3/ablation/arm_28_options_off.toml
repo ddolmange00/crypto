@@ -1,0 +1,10 @@
+# Ablation arm ㉘ Deribit 옵션(DVOL·GEX, PLAN I38-e C90-22) 켬 → 끔: 카드 `VOL_REGIME`·`OPTIONS_GAMMA` 증거 항목 없음.
+# Context arm registered 2026-09-28 before any options-layer replay result (PLAN I38-e "절제 arm ㉘"; T135);
+# validated against crypto_runtime::config::ablation::REGISTRY (only pre-registered variants load).
+
+[arm]
+id = 28
+variant = "OFF"
+
+[context]
+options = false

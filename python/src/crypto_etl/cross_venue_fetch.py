@@ -9,6 +9,7 @@ import datetime as dt
 from crypto_etl.cross_venue import (
     build_bybit_funding_rows,
     build_bybit_oi_rows,
+    build_candle_rows,
     build_okx_funding_rows,
     build_okx_oi_row,
     build_premium_row,
@@ -53,3 +54,13 @@ def fetch_premium(symbol: str) -> dict | None:
     return build_premium_row(
         symbol, at_us, coinbase_price=coinbase_price, binance_spot_price=binance_spot, binance_perp_price=binance_perp
     )
+
+
+def fetch_candles(symbol: str, *, granularity: int = 86400, start_iso: str | None = None, end_iso: str | None = None) -> list[dict]:
+    """One page of Coinbase spot candles of ``symbol`` -> normalized rows (module docs of
+    :func:`crypto_etl.cross_venue.build_candle_rows`); ``[]`` for BNB (no Coinbase spot listing)."""
+    product = coinbase.CORE_PRODUCTS.get(symbol)
+    if product is None:
+        return []
+    raw = coinbase.fetch_candles(product, granularity=granularity, start=start_iso, end=end_iso)
+    return build_candle_rows(symbol, raw)

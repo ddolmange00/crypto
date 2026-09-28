@@ -267,6 +267,9 @@ pub fn run_window_with(
     let macro_ctx =
         context::MacroContext::load(lake.lake_root(), switches, (window.from_us, window.to_us))?;
     let text_ctx = context::TextContext::load(lake.lake_root(), switches, window.to_us)?;
+    let options_ctx = context::OptionsContext::load(lake.lake_root(), switches, window.to_us)?;
+    let cross_venue_ctx =
+        context::CrossVenueContext::load(lake.lake_root(), switches, window.to_us)?;
     let settings = ReplaySettings {
         venue: plan.venue,
         symbol: window.symbol,
@@ -283,6 +286,8 @@ pub fn run_window_with(
         switches,
         macro_ctx: &macro_ctx,
         text_ctx: &text_ctx,
+        options_ctx: &options_ctx,
+        cross_venue_ctx: &cross_venue_ctx,
     };
     let mut driver = ScenarioDriver::create(&book, settings, closes.1, btc_states)?;
     let mut minutes = LakeMinutes::new(lake, &source);

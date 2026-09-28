@@ -167,6 +167,12 @@ pub struct KernelConfig {
     /// The run's §19 classification outbox (`crate::replay::context::text_ctx`, PLAN I38-d); empty when the
     /// TEXT switch is off.
     pub text_ctx: crate::replay::context::TextContext,
+    /// The run's Deribit options inputs (`crate::replay::context::options_ctx`, PLAN I38-e); empty when the
+    /// options switch is off.
+    pub options_ctx: crate::replay::context::OptionsContext,
+    /// The run's cross-venue premium inputs (`crate::replay::context::cross_venue_ctx`, PLAN I38-e); empty when
+    /// the cross-venue switch is off.
+    pub cross_venue_ctx: crate::replay::context::CrossVenueContext,
 }
 
 /// One symbol's bar source for the run.

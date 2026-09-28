@@ -71,6 +71,8 @@ const ARM_FILES: &[(&str, &str)] = &[
     arm_file!("arm_25_macro_regime_off.toml"),
     arm_file!("arm_26_macro_surprise_off.toml"),
     arm_file!("arm_27_text_layer_off.toml"),
+    arm_file!("arm_28_options_off.toml"),
+    arm_file!("arm_29_cross_venue_off.toml"),
 ];
 
 /// Variants whose keys the fixture tape does not read (decision hash = baseline), and where they act.
@@ -163,6 +165,16 @@ const NOT_IN_TAPE: &[(AblationArm, &str, &str)] = &[
         "OFF",
         "crypto-runtime replay context: EVENT_IMPACT card evidence · text_fallback capability (ablation check; tests/text_context.rs)",
     ),
+    (
+        AblationArm::ContextOptions,
+        "OFF",
+        "crypto-runtime replay context: VOL_REGIME · OPTIONS_GAMMA card evidence (ablation check; tests/options_cross_venue_context.rs)",
+    ),
+    (
+        AblationArm::ContextCrossVenue,
+        "OFF",
+        "crypto-runtime replay context: CROSS_VENUE card evidence (ablation check; tests/options_cross_venue_context.rs)",
+    ),
 ];
 
 fn loaded() -> Vec<(&'static str, Result<ArmConfig, AblationError>)> {
@@ -178,7 +190,7 @@ fn key_of(config: &ArmConfig) -> Fallible<(AblationArm, &'static str)> {
 }
 
 #[test]
-fn every_file_is_a_registered_variant_and_the_registry_covers_arms_1_to_18_and_20_to_27()
+fn every_file_is_a_registered_variant_and_the_registry_covers_arms_1_to_18_and_20_to_29()
 -> TestResult {
     let mut seen = BTreeSet::new();
     for (name, result) in loaded() {
@@ -193,7 +205,7 @@ fn every_file_is_a_registered_variant_and_the_registry_covers_arms_1_to_18_and_2
     let registered: BTreeSet<_> = REGISTRY.iter().map(|v| (v.arm, v.name)).collect();
     assert_eq!(seen, registered);
     let arms: BTreeSet<u8> = registered.iter().map(|(arm, _)| arm.number()).collect();
-    assert_eq!(arms, (1..=18).chain(20..=27).collect());
+    assert_eq!(arms, (1..=18).chain(20..=29).collect());
     Ok(())
 }
 

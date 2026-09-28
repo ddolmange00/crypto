@@ -58,7 +58,13 @@ use crate::perf::campaign::build_spec;
 /// (book tag `EVENT_WINDOW`, no stage posts, management increase rows blocked, working increase orders
 /// cancelled; reduce and protection unchanged) and the US macro daily first releases give the
 /// `MACRO_REGIME` card evidence item; switches `event_window` · `macro_regime`, the macro artifact
-/// digests and rule constants in the fingerprint.
+/// digests and rule constants in the fingerprint. Unchanged since (PLAN I38-f · I38-d add only new
+/// `config_hashes`/capability sections, not a decision-path code change): the lake's Kalshi-vs-actual
+/// surprise gives `MACRO_SURPRISE`, the §19 classification outbox gives `EVENT_IMPACT` and the
+/// `text_fallback` capability, switches `macro_surprise` · `text_layer`. PLAN I38-e (2026-09-28): Deribit
+/// DVOL/GEX give `VOL_REGIME` · `OPTIONS_GAMMA` (BTC/ETH only) and the Coinbase-vs-Binance premium gives
+/// `CROSS_VENUE`; switches `options_context` · `cross_venue_context`, the two artifact digests and rule
+/// constants in the fingerprint.
 pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v5";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
@@ -432,11 +438,20 @@ pub fn build_kernel_config(
     )?;
     let text_ctx =
         super::context::TextContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
+    let options_ctx =
+        super::context::OptionsContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
+    let cross_venue_ctx = super::context::CrossVenueContext::load(
+        &spec.lake_root,
+        spec.policies.context,
+        spec.to_us,
+    )?;
     let fingerprint = super::kernel_identity::build_fingerprint(
         spec,
         package_set_hash,
         &macro_ctx.identity(),
         &text_ctx,
+        &options_ctx.identity(),
+        &cross_venue_ctx.identity(),
     )?;
     let run_key = RunKey::derive(
         tape.tape_hash,
@@ -477,6 +492,8 @@ pub fn build_kernel_config(
             .collect(),
         macro_ctx,
         text_ctx,
+        options_ctx,
+        cross_venue_ctx,
     };
     Ok((config, fingerprint))
 }

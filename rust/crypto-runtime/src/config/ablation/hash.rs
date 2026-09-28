@@ -70,6 +70,16 @@ pub fn project_sections(
             set.context.macro_surprise.to_string(),
         ),
         ("context", "text_layer", set.context.text_layer.to_string()),
+        (
+            "context",
+            "options",
+            set.context.options_context.to_string(),
+        ),
+        (
+            "context",
+            "cross_venue",
+            set.context.cross_venue_context.to_string(),
+        ),
         ("card", "stage_split.scout", format_rate(split.scout)),
         (
             "card",

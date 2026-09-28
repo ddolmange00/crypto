@@ -37,7 +37,9 @@ use crypto_map::views::ViewSet;
 use crypto_scenario::book::{CostInputs, ScenarioBook};
 use crypto_scenario::cards::policy::ScenarioPolicy;
 
-use super::context::{ContextSeries, ContextSwitches, MacroContext, TextContext};
+use super::context::{
+    ContextSeries, ContextSwitches, CrossVenueContext, MacroContext, OptionsContext, TextContext,
+};
 use super::inputs::{FiveMinuteBars, RECENT_MINUTES, SweepBook};
 use super::lines::{ERROR_SCHEMA, ErrorLine, FunnelLine, RevisionLine, WindowCounts};
 use super::outcome::{OutcomeLine, OutcomeTracker};
@@ -75,6 +77,11 @@ pub struct ReplaySettings<'a> {
     pub macro_ctx: &'a MacroContext,
     /// The run's TEXT classification outbox (`super::context::text_ctx`; `EMPTY_TEXT` = none read, PLAN I38-d).
     pub text_ctx: &'a TextContext,
+    /// The run's Deribit options inputs (`super::context::options_ctx`; `EMPTY_OPTIONS` = none read, PLAN I38-e).
+    pub options_ctx: &'a OptionsContext,
+    /// The run's cross-venue premium inputs (`super::context::cross_venue_ctx`; `EMPTY_CROSS_VENUE` = none read,
+    /// PLAN I38-e).
+    pub cross_venue_ctx: &'a CrossVenueContext,
 }
 
 /// Receiver of the replay's lines and step timings.

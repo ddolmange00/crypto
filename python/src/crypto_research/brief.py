@@ -36,6 +36,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from crypto_contracts.num import e8_to_f64
+
 # Rule constants (module doc; `crypto_scenario::macro_ctx::regime::RegimePolicy::INITIAL`, `# unverified initial`).
 TREND_WINDOW = 200
 CHANGE_WINDOW = 20
@@ -227,31 +229,34 @@ def build_options_cross_venue_lines(lake_root: Path, currency: str, at_us: int) 
     else:
         parts = []
         if dvol is not None:
-            parts.append(f"DVOL {dvol['close']:.1f}({_fmt_time(dvol['at_us'])})")
+            parts.append(f"DVOL {e8_to_f64(dvol['close_e8']):.1f}({_fmt_time(dvol['at_us'])})")
         if gamma is not None:
-            flip = gamma["gamma_flip_level"]
+            flip_e8 = gamma["gamma_flip_level_e8"]
+            max_pain_e8 = gamma["max_pain_e8"]
+            gex_total = e8_to_f64(gamma["gex_total_e8"])
             parts.append(
-                f"GEX {'양(콜 우위)' if gamma['gex_total'] >= 0 else '음(풋 우위)' } "
-                f"{abs(gamma['gex_total']):,.0f} USD/1%"
-                + (f", flip {flip:,.0f}" if flip is not None else ", flip 없음(창 밖)")
-                + (f", max pain {gamma['max_pain']:,.0f}" if gamma["max_pain"] is not None else "")
+                f"GEX {'양(콜 우위)' if gex_total >= 0 else '음(풋 우위)' } "
+                f"{abs(gex_total):,.0f} USD/1%"
+                + (f", flip {e8_to_f64(flip_e8):,.0f}" if flip_e8 is not None else ", flip 없음(창 밖)")
+                + (f", max pain {e8_to_f64(max_pain_e8):,.0f}" if max_pain_e8 is not None else "")
                 + f" (스냅샷 {_fmt_time(gamma['snapshot_at_us'])}, 부호규약 {gamma['sign_convention']}, 기록용)"
             )
         lines.append(f"{currency} 옵션(Deribit): " + " · ".join(parts))
     oi_funding = latest_oi_funding(lake_root, currency, at_us)
     oi_parts = []
     if oi_funding["bybit_oi"] is not None:
-        oi_parts.append(f"Bybit OI {oi_funding['bybit_oi']['open_interest_base']:,.0f}")
+        oi_parts.append(f"Bybit OI {e8_to_f64(oi_funding['bybit_oi']['open_interest_base_e8']):,.0f}")
     if oi_funding["okx_oi"] is not None:
-        oi_parts.append(f"OKX OI {oi_funding['okx_oi']['open_interest_base']:,.0f}")
+        oi_parts.append(f"OKX OI {e8_to_f64(oi_funding['okx_oi']['open_interest_base_e8']):,.0f}")
     if oi_funding["bybit_funding"] is not None:
-        oi_parts.append(f"Bybit 펀딩 {oi_funding['bybit_funding']['funding_rate'] * 100:+.4f}%")
+        oi_parts.append(f"Bybit 펀딩 {e8_to_f64(oi_funding['bybit_funding']['funding_rate_e8']) * 100:+.4f}%")
     if oi_funding["okx_funding"] is not None:
-        oi_parts.append(f"OKX 펀딩 {oi_funding['okx_funding']['funding_rate'] * 100:+.4f}%")
+        oi_parts.append(f"OKX 펀딩 {e8_to_f64(oi_funding['okx_funding']['funding_rate_e8']) * 100:+.4f}%")
     premium = latest_premium(lake_root, currency, at_us)
     if premium is not None:
         oi_parts.append(
-            f"코인베이스 프리미엄 현물 {premium['premium_vs_spot_pct']:+.3f}% / perp {premium['premium_vs_perp_pct']:+.3f}%"
+            f"코인베이스 프리미엄 현물 {e8_to_f64(premium['premium_vs_spot_pct_e8']):+.3f}% / "
+            f"perp {e8_to_f64(premium['premium_vs_perp_pct_e8']):+.3f}%"
             f"({_fmt_time(premium['at_us'])})"
         )
     lines.append(

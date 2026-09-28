@@ -153,6 +153,8 @@ pub fn synthetic_config() -> Fallible<KernelConfig> {
         injections: BTreeMap::new(),
         macro_ctx: crypto_runtime::replay::context::MacroContext::default(),
         text_ctx: crypto_runtime::replay::context::TextContext::default(),
+        options_ctx: crypto_runtime::replay::context::OptionsContext::default(),
+        cross_venue_ctx: crypto_runtime::replay::context::CrossVenueContext::default(),
     })
 }
 

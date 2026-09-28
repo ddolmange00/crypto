@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "df85fdc833ff3b474b7f8d54b55aa6db36146d01a9bb0b1c44cfeb39f3473fc6",
-  "fingerprint_digest": "5ade6df1161314ea5d8facffc1a6b83b68aca47777c1699b46fd42fd9ab55ad4",
+  "run_key": "d0a2a79e144ac4f832be93d47acf559c603cbd1664261dfde021542e3dc35d87",
+  "fingerprint_digest": "49166db4bc02c0cfd7c6325322cf876b6d3673734629654aa4c7bc35c90a135a",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "f67c1d3fe81f562d8ea98402ac0e1917f48c72e620245f6eab7870809e0525ea",
+  "decision_hash": "d1b8291477dc08e4e01f0e9fc228b59d1e20fa10de34d9b53c2a86788b4f568f",
   "transition_count": 3397,
   "checkpoint_hashes": [
     [
       1025,
-      "2cf41ce4f8b1e5c76fa0678702189d8e37bd2425e1bbafb10869403a807ed70e"
+      "4e0df3f1f48f98301f5b8e9d83b45b443da4f79639faaea73d6209ae21985f8a"
     ],
     [
       2050,
-      "2cb79f59cda0162ab87a22d8dd67887a88730fe42ce4879180b098f4ceae5f98"
+      "2a2306c304d85e1d6f923662798ae9e8ac39cda25803e458af344289deb74e27"
     ],
     [
       3072,
-      "6762567b11a804683b2be7918ced263079601e3829b13b85bce8ce2f95add19b"
+      "7b046b13b3095357c32b2d2eebcd8caac35c0b1fe8c688fc421eb1650fac9093"
     ]
   ],
   "refreeze": [
@@ -61,6 +61,11 @@
       "2026-09-28",
       "crypto-runtime.kernel.v5",
       "engine v6 (PLAN I38-d context layer text): the durable §19 classification outbox (data/lake/text/classification_outbox.v1.json, crypto_semantic classify) read PIT at every book step (crypto-runtime replay/context/text_ctx.rs) gives the EVENT_IMPACT card evidence item (C_MODELLED, record only, arm 27 OFF) for an active VALID classification and holds SCOUT/new cards via SymbolCapabilities.text_fallback for FALLBACK envelopes (llm.fallback_block_s, crypto_campaign::promotion::llm_fallback); fingerprint: config_hashes.context gains text_layer=true, config_hashes.text = digest of the outbox rows a run reads (none for these historical windows, forward collection only), capability TEXT. btc_2026_08 and fx0918b: no outbox rows exist for these historical windows, transitions unchanged (3397 / 72), only the fingerprint/capability mask changed (tests/text_context.rs and crypto-runtime lib tests)."
+    ],
+    [
+      "2026-09-28",
+      "crypto-runtime.kernel.v5",
+      "engine v5 + PLAN I38-e (Deribit DVOL/GEX -> VOL_REGIME/OPTIONS_GAMMA BTC/ETH only, Coinbase-vs-Binance premium -> CROSS_VENUE): config_hashes gains options/cross_venue sections + capability rows OPTIONS_DVOL/OPTIONS_GAMMA/CROSS_VENUE_PREMIUM; arms 28/29 OFF. btc_2026_08: transitions 3397=3397 unchanged, at least one card carries VOL_REGIME (August 2026 real DVOL backfill); OPTIONS_GAMMA/CROSS_VENUE empty this window (no wall landed in a card zone; premium artifact is forward-only and postdates August). fx0918b: transitions 72=72 unchanged. Decision counts unchanged, only the fingerprint/evidence changed (tests/options_cross_venue_context.rs)."
     ]
   ]
 }

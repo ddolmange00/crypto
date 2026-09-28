@@ -128,52 +128,57 @@ def test_build_briefing_korean_end_to_end_on_synthetic_lake(tmp_path: Path) -> N
 def test_latest_gamma_and_dvol_pick_the_row_at_or_before_at_us(tmp_path: Path) -> None:
     options_dir = tmp_path / "options"
     options_dir.mkdir()
+    e8 = 100_000_000
     gamma_doc = {"rows": [
-        {"currency": "BTC", "snapshot_at_us": 100, "gex_total": 1.0, "gamma_notional_total": 1.0,
-         "sign_convention": "dealer_long_call_short_put", "gamma_flip_level": 90.0, "max_pain": 100.0,
-         "call_wall": 110.0, "put_wall": 90.0},
-        {"currency": "BTC", "snapshot_at_us": 200, "gex_total": -2.0, "gamma_notional_total": 2.0,
-         "sign_convention": "dealer_long_call_short_put", "gamma_flip_level": None, "max_pain": None,
-         "call_wall": None, "put_wall": None},
-        {"currency": "ETH", "snapshot_at_us": 150, "gex_total": 5.0, "gamma_notional_total": 5.0,
-         "sign_convention": "dealer_long_call_short_put", "gamma_flip_level": None, "max_pain": None,
-         "call_wall": None, "put_wall": None},
+        {"currency": "BTC", "snapshot_at_us": 100, "gex_total_e8": 1 * e8, "gamma_notional_total_e8": 1 * e8,
+         "sign_convention": "dealer_long_call_short_put", "gamma_flip_level_e8": 90 * e8, "max_pain_e8": 100 * e8,
+         "call_wall_e8": 110 * e8, "put_wall_e8": 90 * e8},
+        {"currency": "BTC", "snapshot_at_us": 200, "gex_total_e8": -2 * e8, "gamma_notional_total_e8": 2 * e8,
+         "sign_convention": "dealer_long_call_short_put", "gamma_flip_level_e8": None, "max_pain_e8": None,
+         "call_wall_e8": None, "put_wall_e8": None},
+        {"currency": "ETH", "snapshot_at_us": 150, "gex_total_e8": 5 * e8, "gamma_notional_total_e8": 5 * e8,
+         "sign_convention": "dealer_long_call_short_put", "gamma_flip_level_e8": None, "max_pain_e8": None,
+         "call_wall_e8": None, "put_wall_e8": None},
     ]}
     (options_dir / "gamma_btc.v1.json").write_text(json.dumps(gamma_doc), encoding="utf-8")
-    dvol_doc = {"currency": "BTC", "rows": [{"at_us": 100, "open": 30, "high": 31, "low": 29, "close": 30.5}]}
+    dvol_doc = {"currency": "BTC", "rows": [
+        {"at_us": 100, "open_e8": 30 * e8, "high_e8": 31 * e8, "low_e8": 29 * e8, "close_e8": int(30.5 * e8)}
+    ]}
     (options_dir / "dvol_btc.v1.json").write_text(json.dumps(dvol_doc), encoding="utf-8")
 
     assert brief.latest_gamma(tmp_path, "BTC", 150)["snapshot_at_us"] == 100  # 200 is after at_us
-    assert brief.latest_gamma(tmp_path, "BTC", 200)["gex_total"] == -2.0
+    assert brief.latest_gamma(tmp_path, "BTC", 200)["gex_total_e8"] == -2 * e8
     assert brief.latest_gamma(tmp_path, "BTC", 50) is None  # before first collection
     assert brief.latest_gamma(tmp_path, "ETH", 200) is None  # ETH artifact file was never written
-    assert brief.latest_dvol(tmp_path, "BTC", 150)["close"] == 30.5
+    assert brief.latest_dvol(tmp_path, "BTC", 150)["close_e8"] == int(30.5 * e8)
     assert brief.latest_dvol(tmp_path, "ETH", 150) is None
 
 
 def test_latest_premium_excludes_other_symbols_and_missing_artifact(tmp_path: Path) -> None:
+    e8 = 100_000_000
     cross_venue_dir = tmp_path / "cross_venue"
     cross_venue_dir.mkdir()
-    doc = {"rows": [{"symbol": "BTC", "at_us": 100, "premium_vs_spot_pct": 0.1, "premium_vs_perp_pct": 0.2}]}
+    doc = {"rows": [{"symbol": "BTC", "at_us": 100, "premium_vs_spot_pct_e8": e8 // 10, "premium_vs_perp_pct_e8": e8 // 5}]}
     (cross_venue_dir / "premium_btc.v1.json").write_text(json.dumps(doc), encoding="utf-8")
-    assert brief.latest_premium(tmp_path, "BTC", 200)["premium_vs_spot_pct"] == 0.1
+    assert brief.latest_premium(tmp_path, "BTC", 200)["premium_vs_spot_pct_e8"] == e8 // 10
     assert brief.latest_premium(tmp_path, "BTC", 50) is None
     assert brief.latest_premium(tmp_path, "BNB", 200) is None  # no Coinbase spot listing -> no artifact
 
 
 def test_latest_oi_funding_splits_by_venue_and_kind(tmp_path: Path) -> None:
+    e8 = 100_000_000
     cross_venue_dir = tmp_path / "cross_venue"
     cross_venue_dir.mkdir()
     doc = {"rows": [
-        {"venue": "bybit", "symbol": "BTC", "kind": "OI", "at_us": 100, "open_interest_base": 1000.0, "open_interest_usd": None},
-        {"venue": "okx", "symbol": "BTC", "kind": "OI", "at_us": 100, "open_interest_base": 500.0, "open_interest_usd": None},
-        {"venue": "bybit", "symbol": "BTC", "kind": "FUNDING", "at_us": 100, "funding_rate": 0.0001},
+        {"venue": "bybit", "symbol": "BTC", "kind": "OI", "at_us": 100, "open_interest_base_e8": 1000 * e8, "open_interest_usd_e8": None},
+        {"venue": "okx", "symbol": "BTC", "kind": "OI", "at_us": 100, "open_interest_base_e8": 500 * e8, "open_interest_usd_e8": None},
+        {"venue": "bybit", "symbol": "BTC", "kind": "FUNDING", "at_us": 100, "funding_rate_e8": 10_000},
     ]}
     (cross_venue_dir / "oi_funding_btc.v1.json").write_text(json.dumps(doc), encoding="utf-8")
     result = brief.latest_oi_funding(tmp_path, "BTC", 200)
-    assert result["bybit_oi"]["open_interest_base"] == 1000.0
-    assert result["okx_oi"]["open_interest_base"] == 500.0
-    assert result["bybit_funding"]["funding_rate"] == 0.0001
+    assert result["bybit_oi"]["open_interest_base_e8"] == 1000 * e8
+    assert result["okx_oi"]["open_interest_base_e8"] == 500 * e8
+    assert result["bybit_funding"]["funding_rate_e8"] == 10_000
     assert result["okx_funding"] is None
     empty = brief.latest_oi_funding(tmp_path, "ETH", 200)
     assert empty == {"bybit_oi": None, "bybit_funding": None, "okx_oi": None, "okx_funding": None}
@@ -182,14 +187,15 @@ def test_latest_oi_funding_splits_by_venue_and_kind(tmp_path: Path) -> None:
 def test_build_options_cross_venue_lines_reports_measured_facts(tmp_path: Path) -> None:
     (tmp_path / "options").mkdir()
     (tmp_path / "cross_venue").mkdir()
+    e8 = 100_000_000
     gamma_doc = {"rows": [{
-        "currency": "BTC", "snapshot_at_us": 100, "gex_total": -12345.0, "gamma_notional_total": 12345.0,
-        "sign_convention": "dealer_long_call_short_put", "gamma_flip_level": 71000.0, "max_pain": 84000.0,
-        "call_wall": 90000.0, "put_wall": 60000.0,
+        "currency": "BTC", "snapshot_at_us": 100, "gex_total_e8": -12345 * e8, "gamma_notional_total_e8": 12345 * e8,
+        "sign_convention": "dealer_long_call_short_put", "gamma_flip_level_e8": 71000 * e8, "max_pain_e8": 84000 * e8,
+        "call_wall_e8": 90000 * e8, "put_wall_e8": 60000 * e8,
     }]}
     (tmp_path / "options" / "gamma_btc.v1.json").write_text(json.dumps(gamma_doc), encoding="utf-8")
     oi_doc = {"rows": [
-        {"venue": "bybit", "symbol": "BTC", "kind": "OI", "at_us": 100, "open_interest_base": 56311.0, "open_interest_usd": None},
+        {"venue": "bybit", "symbol": "BTC", "kind": "OI", "at_us": 100, "open_interest_base_e8": 56311 * e8, "open_interest_usd_e8": None},
     ]}
     (tmp_path / "cross_venue" / "oi_funding_btc.v1.json").write_text(json.dumps(oi_doc), encoding="utf-8")
     lines = brief.build_options_cross_venue_lines(tmp_path, "BTC", 200)

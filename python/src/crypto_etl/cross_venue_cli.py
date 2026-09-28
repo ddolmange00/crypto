@@ -58,6 +58,23 @@ def run_oi_funding(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_candles(args: argparse.Namespace) -> int:
+    rows = cross_venue_fetch.fetch_candles(
+        args.symbol, granularity=args.granularity, start_iso=args.start, end_iso=args.end
+    )
+    if not rows and args.symbol.upper() == "BNB":
+        sys.stderr.write("cross-venue candles: BNB: no Coinbase spot listing (module docs)\n")
+        return 2
+    incoming = cross_venue.build_candle_document(rows)
+    name = _artifact_name("candles", args.symbol)
+    existing = options.read_document(Path(args.lake_root), Path("cross_venue") / name)
+    merged = cross_venue.merge_candle_documents(existing, incoming)
+    path, sha = options.write_canonical_json(Path(args.lake_root) / "cross_venue" / name, merged)
+    _print({"artifact": str(path), "sha256": sha, "symbol": args.symbol.upper(), "rows": len(merged["rows"]),
+            "fetched_rows": len(rows)})
+    return 0
+
+
 def run_premium(args: argparse.Namespace) -> int:
     try:
         row = cross_venue_fetch.fetch_premium(args.symbol)
@@ -89,3 +106,10 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     premium.add_argument("--lake-root", required=True)
     premium.add_argument("--symbol", required=True, choices=list(cross_venue_fetch.CORE_SYMBOLS))
     premium.set_defaults(func=run_premium)
+    candles = commands.add_parser("candles", help="Coinbase spot candles -> cross_venue/candles_<symbol>.v1.json (backfillable, PLAN I38-e 남은 위험 7)")
+    candles.add_argument("--lake-root", required=True)
+    candles.add_argument("--symbol", required=True, choices=list(cross_venue_fetch.CORE_SYMBOLS))
+    candles.add_argument("--start", help="ISO 8601 instant (Coinbase candles cursor start)")
+    candles.add_argument("--end", help="ISO 8601 instant (Coinbase candles cursor end)")
+    candles.add_argument("--granularity", type=int, default=86400, choices=[60, 300, 900, 3600, 21600, 86400])
+    candles.set_defaults(func=run_candles)

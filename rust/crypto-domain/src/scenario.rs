@@ -203,7 +203,8 @@ pub struct Targets {
 /// Source of a card evidence item (SC-CORE 카드 필드 `supporting_evidence[]` ·
 /// `conflicting_evidence[]`): the demoted evidence providers RF3 · RF4 · RF6 (§15 D-19), the six
 /// microstructure features (PLAN I28 C60-01), the liquidation map (OBS-03 #7, PLAN I38-b), the US
-/// macro regime and surprise (PLAN I38-c · I38-f) and the §19 TEXT classification (PLAN I38-d).
+/// macro regime and surprise (PLAN I38-c · I38-f), the §19 TEXT classification (PLAN I38-d) and the
+/// Deribit implied-vol regime, dealer gamma walls and multi-venue positioning (PLAN I38-e).
 /// Closed set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -234,6 +235,18 @@ pub enum EvidenceSource {
     /// symbol (STRATEGY §19 · §18-1 "뉴스(비정형)"; PLAN I38-d C90-20). Record only, like `MacroSurprise` (I14):
     /// never a size, gate or automatic exit (RISK-00 5).
     EventImpact,
+    /// Deribit DVOL implied-vol regime read through the card's side, like `MacroRegime` but crypto's own vol
+    /// index instead of VIX (STRATEGY §21-2 컨텍스트 축; PLAN I38-e C90-22). Record only (I14); BTC/ETH only
+    /// (Deribit lists no other core-symbol option chain, structurally MISSING elsewhere).
+    VolRegime,
+    /// A dealer-gamma (GEX) wall (call/put) inside the card's anchor zone — a strength modifier like
+    /// `LiqPressure`, not a level (STRATEGY §21-2, D-19 "옵션은 컨텍스트 증거로만"; PLAN I38-e C90-22). Record
+    /// only (I14); BTC/ETH only.
+    OptionsGamma,
+    /// Coinbase-vs-Binance premium (institutional flow direction; CryptoQuant "Coinbase Premium Index" reading)
+    /// through the card's side (STRATEGY §21-2; PLAN I38-e C90-22). Record only (I14); BNB has no Coinbase spot
+    /// listing (structurally MISSING).
+    CrossVenue,
 }
 
 /// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:

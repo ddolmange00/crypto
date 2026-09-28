@@ -205,8 +205,10 @@ fn tally_cards_full(switches: ContextSwitches) -> Fallible<CardTally> {
     })
 }
 
-/// ㉑ ㉒ (with ㉓ ㉕) OFF removes every evidence item from the cards, ⑳ OFF brings FUNDING_ESTIMATED back; each
-/// arm changes the DecisionHash of the same Tape.
+/// ㉑ ㉒ (with ㉓ ㉕ ㉘ ㉙) OFF removes every evidence item from the cards, ⑳ OFF brings FUNDING_ESTIMATED back;
+/// each arm changes the DecisionHash of the same Tape. `options_context`/`cross_venue_context` (PLAN I38-e) join
+/// "quiet" here too: this window's real DVOL backfill now gives a `VOL_REGIME` reading, so leaving either switch
+/// on would make `sources_quiet` non-empty for a reason unrelated to this test's own four arms.
 #[test]
 fn evidence_reaches_the_cards_and_each_context_arm_changes_the_decisions() -> Fallible<()> {
     let on = ContextSwitches::V3_INITIAL;
@@ -216,6 +218,8 @@ fn evidence_reaches_the_cards_and_each_context_arm_changes_the_decisions() -> Fa
         micro: false,
         liquidation: false,
         macro_regime: false,
+        options_context: false,
+        cross_venue_context: false,
         ..on
     })?;
     let (hash_fallback, _, estimated_off) = tally_cards(ContextSwitches {
