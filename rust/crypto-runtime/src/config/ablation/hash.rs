@@ -10,13 +10,13 @@ use crypto_domain::num::{E8, Rate};
 use crypto_map::policy::{ChurnRule, ZoneGeometry};
 
 use super::AblationError;
-use super::apply::ArmPolicySet;
+use super::policy_set::ArmPolicySet;
 
 /// Hash tag of one config section (ARCHITECTURE §5-6 tag form).
 pub const ARM_CONFIG_SECTION_TAG: &str = "crypto.v3.AblationConfigSection.v1";
 
 /// `0.35000000`-style exact text of a rate.
-fn format_rate(rate: Rate) -> String {
+pub(super) fn format_rate(rate: Rate) -> String {
     let sign = if rate.0 < 0 { "-" } else { "" };
     let magnitude = rate.0.unsigned_abs();
     let unit = E8.unsigned_abs();
@@ -44,8 +44,26 @@ pub fn project_sections(
             min_crossings,
         } => format!("{window_bars}/{min_crossings}"),
     };
+    let room = set.scenario.room_min_r;
+    let horizon = set.checkpoint.horizon_bars;
     let rows: Vec<(&'static str, &'static str, String)> = vec![
         ("card", "room_gate", set.scenario.room_gate.to_string()),
+        ("card", "room_min_r.with", format_rate(room.with)),
+        ("card", "room_min_r.neutral", format_rate(room.neutral)),
+        ("card", "room_min_r.against", format_rate(room.against)),
+        (
+            "campaign",
+            "cost_budget_r",
+            format_rate(set.reservation.cost_budget_r),
+        ),
+        ("lsm", "eps_k", format_rate(set.lsm.eps_k)),
+        ("lsm", "n_arm", format_rate(set.lsm.n_arm)),
+        ("map", "core_cap", format_rate(set.map.core_cap)),
+        ("map", "link", format_rate(set.map.link)),
+        ("mgmt", "emergency_m", format_rate(set.scenario.emergency_m)),
+        ("mgmt", "k_trail", set.entry.k_trail.to_string()),
+        ("mgmt", "horizon_bars.h1", horizon.h1.to_string()),
+        ("mgmt", "horizon_bars.h4", horizon.h4.to_string()),
         ("context", "funding", set.context.funding.to_string()),
         ("context", "providers", set.context.providers.to_string()),
         ("context", "micro", set.context.micro.to_string()),

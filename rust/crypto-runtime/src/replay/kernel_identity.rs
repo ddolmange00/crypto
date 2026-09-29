@@ -2,7 +2,8 @@
 //! `super::kernel_run` module docs "Identity").
 //!
 //! Sections of `config_hashes`: the four serde policy sections (map, LSM, trend, scenario — the
-//! `config_hash` field rule of `super::manifest`), the kernel shape (sTFs, trend window, tick,
+//! `config_hash` field rule of `super::manifest`), the `policy_delta` section when the other
+//! policy owners differ from §12 ([`POLICY_DELTA_TAG`]), the kernel shape (sTFs, trend window, tick,
 //! venue), the context switches (`super::context`, PLAN I38-a) and, for a contract vector, the
 //! map injection, and — with a macro switch on — the macro section (artifact digests of the lake's
 //! `macro/` files and the D-30 / regime / surprise constants, PLAN I38-c · I38-f) and — with the
@@ -28,6 +29,7 @@ use super::context::macro_ctx::MacroIdentity;
 use super::context::options_ctx::OptionsIdentity;
 use super::context::text_ctx::TextContext;
 use super::kernel_run::{KERNEL_ENGINE_VERSION, KernelRunSpec};
+use crate::kernel::KernelPolicies;
 
 /// Hash tag of a serde policy section.
 pub const POLICY_SECTION_TAG: &str = "crypto.v3.PolicySection.v1";
@@ -37,6 +39,31 @@ fn digest_section<T: Serialize>(name: &str, value: &T) -> Result<(String, Digest
         name.to_string(),
         canonical_digest(POLICY_SECTION_TAG, value)?,
     ))
+}
+
+/// Hash tag of the `policy_delta` section.
+pub const POLICY_DELTA_TAG: &str = "crypto.v3.KernelPolicyDelta.v1";
+
+/// The kernel policies outside the serde sections (entry, thesis, risk, reservation, sizing,
+/// management, checkpoint, PYRAMID), as their `Debug` text.
+fn format_policy_delta(p: &KernelPolicies) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        p.entry, p.thesis, p.risk, p.reservation, p.sizing, p.management, p.checkpoint, p.pyramid
+    )
+}
+
+/// The `policy_delta` section: present only when [`format_policy_delta`] differs from the §12
+/// initial policies (an R07-a grid row or an arm on those owners,
+/// `crate::config::ablation::grid`), so the baseline identity is unchanged — the default-off
+/// switch rule of `super::manifest` — while two runs with different owner values never share a
+/// RunKey.
+fn digest_policy_delta(p: &KernelPolicies) -> Result<Option<Digest32>, ReplayError> {
+    let text = format_policy_delta(p);
+    if text == format_policy_delta(&KernelPolicies::v3_initial()) {
+        return Ok(None);
+    }
+    Ok(Some(canonical_digest(POLICY_DELTA_TAG, &text)?))
 }
 
 /// `config_hashes` of `spec` (module docs).
@@ -82,6 +109,9 @@ fn build_config_hashes(
     if p.context.cross_venue_context {
         let (name, digest) = digest_section("cross_venue", cross_venue_identity)?;
         hashes.insert(name, digest);
+    }
+    if let Some(digest) = digest_policy_delta(p)? {
+        hashes.insert("policy_delta".to_string(), digest);
     }
     if let Some((stf, injection)) = &spec.injection {
         let zones: Vec<(String, i64, i64, String, bool)> = injection

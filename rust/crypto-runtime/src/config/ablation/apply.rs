@@ -1,97 +1,30 @@
 //! Arm file → typed delta → the kernel policy that owns each key → the owners' NUMERIC
-//! validators → per-section config hash (decisions in the parent module doc). Pure.
+//! validators → per-section config hash (decisions in the parent module doc). The same delta
+//! path serves the R07-a grid rows ([`build_delta_config`], `super::grid`). Pure.
 use std::collections::BTreeMap;
 
-use crypto_campaign::manage::{HtfReversalAction, MgmtPolicy, RunnerRule};
-use crypto_campaign::policy::CampaignRiskPolicy;
-use crypto_campaign::reservation::ReservationPolicy;
-use crypto_campaign::sizing::{RDenominator, SizingPolicy};
+use crypto_campaign::manage::{HtfReversalAction, RunnerRule};
+use crypto_campaign::sizing::RDenominator;
 use crypto_domain::config::FORBIDDEN_CONFIG_PREFIXES;
 use crypto_domain::ids::Digest32;
+use crypto_domain::num::Rate;
 use crypto_domain::num::convert::parse_decimal_e8;
-use crypto_domain::num::{E8, Rate};
 use crypto_domain::trend::Rank;
-use crypto_map::lsm::validate_lsm_policy;
-use crypto_map::policy::{
-    ChurnRule, LevelScope, LsmPolicy, MapPolicy, SingleHtfPivotBlocking, TrendPolicy, ZoneGeometry,
-};
-use crypto_map::views::compute_view_scales;
-use crypto_scenario::cards::ScenarioPolicy;
-use crypto_scenario::thesis::{AcceptanceDeath, RejectionDeath, ThesisPolicy};
-
-use crate::replay::context::ContextSwitches;
+use crypto_map::policy::{ChurnRule, LevelScope, SingleHtfPivotBlocking, ZoneGeometry};
+use crypto_scenario::thesis::{AcceptanceDeath, RejectionDeath};
 
 use super::hash::compute_section_hashes;
+use super::policy_set::{ArmPolicySet, validate_policies};
 use super::toml_subset::{RawValue, parse_tables};
 use super::{AblationArm, AblationError, ArmValue, ArmVariant, ConfigKey, ValueKind, find_variant};
 
 /// Upper bound of `mgmt.max_adds` (the `Layer` contract: PYRAMID layers 1 and 2).
 const MAX_ADDS_CONTRACT: u32 = 2;
 
-/// Switches whose consumer acts only in the 80 % shadow or has no kernel model yet: their
-/// variants are PENDING in the C70-10 acceptance with the reason on each field. Defaults are the
-/// canon values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingSwitches {
-    /// ⑥ `STF` (D-14). No 3m bar path exists in the kernel.
-    pub manage_tf: &'static str,
-    /// ⑦ lower-TF trail variant (arm only, D-14 conflict): C · A · B live in
-    /// `MgmtPolicy.runner_rule`; the lower-TF trail needs lower-TF swings `manage` does not model.
-    pub runner_lower_tf_trail: bool,
-    /// ⑩ `BOUNDARY` peg (EXEC-00 2). Owner: `crypto-shadow::limit_policy` (80 %).
-    pub peg_rule: &'static str,
-}
-
-impl PendingSwitches {
-    pub const fn v3_initial() -> Self {
-        Self {
-            manage_tf: "STF",
-            runner_lower_tf_trail: false,
-            peg_rule: "BOUNDARY",
-        }
-    }
-}
-
-/// Every kernel policy an arm can change, at the §12 initial values by default. Each registry key
-/// has exactly one owner field here (the struct its consumer reads).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArmPolicySet {
-    pub map: MapPolicy,
-    pub lsm: LsmPolicy,
-    pub trend: TrendPolicy,
-    pub scenario: ScenarioPolicy,
-    pub thesis: ThesisPolicy,
-    pub risk: CampaignRiskPolicy,
-    pub reservation: ReservationPolicy,
-    pub sizing: SizingPolicy,
-    pub management: MgmtPolicy,
-    pub pending: PendingSwitches,
-    /// Context layer switches (arms ⑳ ㉑ ㉒ ㉓ ㉔ ㉕ ㉖).
-    pub context: ContextSwitches,
-}
-
-impl ArmPolicySet {
-    pub const fn v3_initial() -> Self {
-        Self {
-            map: MapPolicy::v3_initial(),
-            lsm: LsmPolicy::v3_initial(),
-            trend: TrendPolicy::v3_initial(),
-            scenario: ScenarioPolicy::v3_initial(),
-            thesis: ThesisPolicy::v3_initial(),
-            risk: CampaignRiskPolicy::v3_initial(),
-            reservation: ReservationPolicy::INITIAL,
-            sizing: SizingPolicy::v3_initial(),
-            management: MgmtPolicy::v3_initial(),
-            pending: PendingSwitches::v3_initial(),
-            context: ContextSwitches::V3_INITIAL,
-        }
-    }
-}
-
 /// A loaded arm (or the baseline): policies and their per-section config hashes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArmConfig {
-    /// `None` = the §12 baseline.
+    /// `None` = the §12 baseline, or a grid row (`super::grid`).
     pub variant: Option<&'static ArmVariant>,
     pub policies: ArmPolicySet,
     pub section_hashes: BTreeMap<String, Digest32>,
@@ -209,17 +142,27 @@ pub fn load_arm_config(text: &str) -> Result<ArmConfig, AblationError> {
 
 /// Applies a registered variant to the baseline, validates and hashes it.
 pub fn build_arm_config(variant: &'static ArmVariant) -> Result<ArmConfig, AblationError> {
-    let mut policies = ArmPolicySet::v3_initial();
-    for (key, value) in variant.delta {
-        apply_value(&mut policies, *key, *value)?;
-    }
-    validate_policies(&policies).map_err(|rule| AblationError::Bounds {
+    let mut config = build_delta_config(variant.delta, |rule| AblationError::Bounds {
         arm: variant.arm,
         variant: variant.name,
         rule,
     })?;
+    config.variant = Some(variant);
+    Ok(config)
+}
+
+/// Applies `delta` to the baseline, validates (a refusal becomes `bounds(rule)`) and hashes it.
+pub fn build_delta_config(
+    delta: &[(ConfigKey, ArmValue)],
+    bounds: impl FnOnce(String) -> AblationError,
+) -> Result<ArmConfig, AblationError> {
+    let mut policies = ArmPolicySet::v3_initial();
+    for (key, value) in delta {
+        apply_value(&mut policies, *key, *value)?;
+    }
+    validate_policies(&policies).map_err(bounds)?;
     Ok(ArmConfig {
-        variant: Some(variant),
+        variant: None,
         section_hashes: compute_section_hashes(&policies)?,
         policies,
     })
@@ -381,52 +324,19 @@ fn apply_value(
         K::ContextText => set.context.text_layer = expect_bool(key, value)?,
         K::ContextOptions => set.context.options_context = expect_bool(key, value)?,
         K::ContextCrossVenue => set.context.cross_venue_context = expect_bool(key, value)?,
+        // R07-a numeric axes (PARAM-00 rows; `super::grid`).
+        K::RoomMinRWith => set.scenario.room_min_r.with = expect_rate(key, value)?,
+        K::RoomMinRNeutral => set.scenario.room_min_r.neutral = expect_rate(key, value)?,
+        K::RoomMinRAgainst => set.scenario.room_min_r.against = expect_rate(key, value)?,
+        K::EmergencyM => set.scenario.emergency_m = expect_rate(key, value)?,
+        K::MapCoreCap => set.map.core_cap = expect_rate(key, value)?,
+        K::MapLink => set.map.link = expect_rate(key, value)?,
+        K::KTrail => set.entry.k_trail = expect_count(key, value)?,
+        K::HorizonH1 => set.checkpoint.horizon_bars.h1 = expect_count(key, value)?,
+        K::HorizonH4 => set.checkpoint.horizon_bars.h4 = expect_count(key, value)?,
+        K::CostBudgetR => set.reservation.cost_budget_r = expect_rate(key, value)?,
+        K::LsmEpsK => set.lsm.eps_k = expect_rate(key, value)?,
+        K::LsmNArm => set.lsm.n_arm = expect_rate(key, value)?,
     }
     Ok(())
-}
-
-/// The owners' NUMERIC validators and the map / pending switch shapes.
-pub fn validate_policies(set: &ArmPolicySet) -> Result<(), String> {
-    set.scenario.validate().map_err(|error| error.to_string())?;
-    set.reservation
-        .validate()
-        .map_err(|error| error.to_string())?;
-    set.management
-        .validate()
-        .map_err(|error| error.to_string())?;
-    validate_lsm_policy(&set.lsm).map_err(|error| error.to_string())?;
-    // The view scales carry the map's width rules (they scale linearly with A_s).
-    compute_view_scales(1.0, &set.map).map_err(|error| error.to_string())?;
-    validate_map_switches(&set.map)?;
-    validate_zone_geometry(&set.map, &set.lsm)
-}
-
-fn validate_map_switches(map: &MapPolicy) -> Result<(), String> {
-    let fail = |rule: &str| Err(rule.to_string());
-    if map.fatigue_tau_max == Some(0) {
-        return fail("map.fatigue_tau_max >= 1 or INF");
-    }
-    if let ChurnRule::On {
-        window_bars,
-        min_crossings,
-    } = map.churn
-        && (window_bars == 0 || min_crossings < 2)
-    {
-        return fail("map.churn: window_bars >= 1, min_crossings >= 2");
-    }
-    Ok(())
-}
-
-/// ⑯ comes as one pair (EVID-00 ⑯ "지도 원폭 + ε uncertainty(c_eps 1.0)"): MapRaw with
-/// `lsm.eps_uncertainty_c` in (0, 10], and the ε term only with MapRaw.
-fn validate_zone_geometry(map: &MapPolicy, lsm: &LsmPolicy) -> Result<(), String> {
-    let fail = |rule: &str| Err(rule.to_string());
-    let raw_width = map.zone_geometry == ZoneGeometry::MapRaw;
-    let c = lsm.eps_uncertainty_c;
-    match (raw_width, c.0) {
-        (true, 0) => fail("RAW_WIDTH_UNCERTAINTY needs lsm.eps_uncertainty_c"),
-        (true, c) if !(1..=10 * E8).contains(&c) => fail("lsm.eps_uncertainty_c in (0, 10]"),
-        (false, c) if c != 0 => fail("lsm.eps_uncertainty_c only with RAW_WIDTH_UNCERTAINTY"),
-        _ => Ok(()),
-    }
 }

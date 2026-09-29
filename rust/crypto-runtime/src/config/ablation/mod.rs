@@ -19,6 +19,11 @@
 //! consumer acts only in the 80 % shadow or has no kernel model yet live in [`PendingSwitches`]
 //! with the reason on the field; the C70-10 acceptance lists those variants as PENDING.
 //!
+//! The R07-a numeric grid ([`grid`], PLAN C90-03 · T135) reuses the same keys and delta path:
+//! the keys of its numeric axes (`card.room_min_r.*`, `mgmt.emergency_m`, `map.core_cap`,
+//! `map.link`, `mgmt.k_trail`, `mgmt.horizon_bars.*`, `campaign.cost_budget_r`, `lsm.eps_k`,
+//! `lsm.n_arm`) are registry keys too, so every arm hash covers them (registered 2026-09-29).
+//!
 //! Decisions (canon silent):
 //! - One file per (arm, variant): multi-alternative axes register each EVID-00 alternative (⑦ A · B ·
 //!   하위 TF 트레일, ⑩ 0.35 · 0.5 · 하반부 · RETEST_HOLD 확인 뒤 게시, ⑭ τ_max ∞ · churn · MAJOR만,
@@ -44,15 +49,16 @@
 //!   options — `VOL_REGIME` · `OPTIONS_GAMMA`, I38-e) and ㉙ (cross-venue premium — `CROSS_VENUE`, I38-e)
 //!   registered 2026-09-28 before any options/cross-venue replay result.
 mod apply;
+pub mod grid;
 mod hash;
+mod policy_set;
 pub mod toml_subset;
 
 use crypto_domain::num::Rate;
 
-pub use apply::{
-    ArmConfig, ArmPolicySet, PendingSwitches, build_arm_config, load_arm_config, validate_policies,
-};
+pub use apply::{ArmConfig, build_arm_config, build_delta_config, load_arm_config};
 pub use hash::{ARM_CONFIG_SECTION_TAG, project_sections};
+pub use policy_set::{ArmPolicySet, PendingSwitches, validate_policies};
 
 /// The EVID-00 절제 axes ①~⑱ (⑲ is R07 잔여, M1 이후).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -289,6 +295,28 @@ config_keys! {
     ContextOptions => "context.options", ValueKind::Bool;
     /// ㉙ `ContextSwitches.cross_venue_context`.
     ContextCrossVenue => "context.cross_venue", ValueKind::Bool;
+    /// R07-a rows 2-4: `ScenarioPolicy.room_min_r` (D-24; room gate and checkpoint read it).
+    RoomMinRWith => "card.room_min_r.with", RATE;
+    RoomMinRNeutral => "card.room_min_r.neutral", RATE;
+    RoomMinRAgainst => "card.room_min_r.against", RATE;
+    /// R07-a rows 5-6: `ScenarioPolicy.emergency_m` (ENTRY-04 · MGMT-02; ratchet, room gate,
+    /// pricing and orders read the one field).
+    EmergencyM => "mgmt.emergency_m", RATE;
+    /// R07-a rows 12-13: `MapPolicy.core_cap` (× A_s).
+    MapCoreCap => "map.core_cap", RATE;
+    /// R07-a rows 17-18: `MapPolicy.link` (× A_s).
+    MapLink => "map.link", RATE;
+    /// R07-a rows 22-23: `EntryPolicy.k_trail` (sTF bars; trigger CONVICTION and manage facts).
+    KTrail => "mgmt.k_trail", ValueKind::Count;
+    /// R07-a rows 24-25: `CheckpointPolicy.horizon_bars` (sTF bars, 1H / 4H).
+    HorizonH1 => "mgmt.horizon_bars.h1", ValueKind::Count;
+    HorizonH4 => "mgmt.horizon_bars.h4", ValueKind::Count;
+    /// R07-a rows 26-27: `ReservationPolicy.cost_budget_r` κ (× R0_plan).
+    CostBudgetR => "campaign.cost_budget_r", RATE;
+    /// R07-a rows 34-35: `LsmPolicy.eps_k` (× A_s).
+    LsmEpsK => "lsm.eps_k", RATE;
+    /// R07-a rows 36-37: `LsmPolicy.n_arm` (× A_s; `n_leave` ≥ `n_arm` holds at 2.0).
+    LsmNArm => "lsm.n_arm", RATE;
 }
 
 impl ConfigKey {
@@ -489,4 +517,8 @@ pub enum AblationError {
     },
     #[error("config hash failed: {0}")]
     Hash(String),
+    #[error("R07-a grid row {0} is not pre-registered (rows 1..=38, T135)")]
+    GridRow(u8),
+    #[error("policy bounds refused R07-a grid row {row}: {rule}")]
+    GridBounds { row: u8, rule: String },
 }

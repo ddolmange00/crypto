@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use crypto_domain::num::Px;
+use crypto_runtime::config::ablation::ArmConfig;
+use crypto_runtime::config::check::compute_arm_config_hash;
 use crypto_runtime::replay::ReplayError;
 use crypto_runtime::replay::kernel_run::execute_kernel_run;
 use crypto_runtime::replay::kernel_stage::{
@@ -62,6 +64,7 @@ fn build_command(manifest: PathBuf, out: PathBuf, chunking: TapeChunking) -> Ker
         mmr_table: root.join("config/v3/mmr_table.v1.toml"),
         strategies_root: root.join("strategies"),
         chunking,
+        grid: None,
     }
 }
 
@@ -123,6 +126,55 @@ fn same_manifest_twice_gives_identical_bytes_and_one_line_per_kst_midnight() -> 
         summary["decision_hash"],
         Value::from(report.runs[0].summary.decision_hash.clone())
     );
+    Ok(())
+}
+
+/// `--grid 1` is the §12 baseline: same DecisionHash and RunKey as no grid selection, with the
+/// row and its config hash on the header; a row outside 1..=38 is refused before any read
+/// (T135; PLAN C90-03). No other row runs here (registration precedes every grid result).
+#[test]
+fn grid_row_1_reproduces_the_baseline_and_unregistered_rows_are_refused() -> Fallible<()> {
+    let dir = tempfile::tempdir()?;
+    let manifest = write_manifest(
+        dir.path(),
+        "kernel",
+        &[("BTC", "2026-08-20T00:00:00Z", "2026-08-23T00:00:00Z")],
+    )?;
+    let with_grid = |grid: Option<u8>, name: &str| {
+        let mut command =
+            build_command(manifest.clone(), dir.path().join(name), TapeChunking::Whole);
+        command.grid = grid;
+        command
+    };
+    let baseline = execute_kernel_stage(&with_grid(None, "baseline.jsonl"))?;
+    let row_1 = execute_kernel_stage(&with_grid(Some(1), "grid_1.jsonl"))?;
+    assert_eq!(
+        row_1.runs[0].summary.decision_hash,
+        baseline.runs[0].summary.decision_hash
+    );
+    assert_eq!(row_1.grid_row, Some(1));
+    let header = |name: &str| -> Fallible<Value> {
+        let lines = read_lines(&dir.path().join(name))?;
+        Ok(lines_of(&lines, "crypto.v3.kernel_replay.run.v1")[0].clone())
+    };
+    let (base, grid) = (header("baseline.jsonl")?, header("grid_1.jsonl")?);
+    assert_eq!(grid["run_key"], base["run_key"]);
+    assert_eq!(base["grid_row"], Value::Null);
+    assert_eq!(grid["grid_row"], 1);
+    let baseline_hash = compute_arm_config_hash(&ArmConfig::baseline()?)?.to_hex();
+    assert_eq!(grid["grid_config_hash"], Value::from(baseline_hash));
+
+    for row in [0u8, 39] {
+        let refused = execute_kernel_stage(&with_grid(Some(row), "refused.jsonl"));
+        assert!(
+            matches!(refused, Err(ReplayError::Manifest { rule: "grid", .. })),
+            "row {row}: {refused:?}"
+        );
+        assert!(
+            !dir.path().join("refused.jsonl").exists(),
+            "refused before any write"
+        );
+    }
     Ok(())
 }
 

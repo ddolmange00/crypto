@@ -74,6 +74,18 @@ impl CheckpointPolicy {
         max_extensions: 2,
     };
 
+    /// Both scenario horizons admit a checkpoint (≥ 2 sTF bars, the `horizon` rule) and at least
+    /// one extension exists (REDUCE needs one).
+    pub fn validate(&self) -> Result<(), CheckpointError> {
+        for stf in [Tf::H1, Tf::H4] {
+            self.horizon(stf)?;
+        }
+        if self.max_extensions == 0 {
+            return Err(CheckpointError::InvalidInput("checkpoint_ext >= 1"));
+        }
+        Ok(())
+    }
+
     fn horizon(&self, stf: Tf) -> Result<u32, CheckpointError> {
         match self.horizon_bars.read(stf) {
             Some(bars) if bars >= 2 => Ok(bars),

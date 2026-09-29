@@ -1,0 +1,399 @@
+{
+  "schema": "crypto.v3.r07a_grid.v1",
+  "canon": "STRATEGY §12 PARAM-00 R07-a 사전 등록 목록 38 · §10 EVID-00 튜닝 규약 · PLAN C90-03 T135",
+  "registered_at": "2026-09-29",
+  "hash_tag": "crypto.v3.AblationConfig.v1",
+  "rows": [
+    {
+      "row": 1,
+      "axis": "baseline",
+      "label": "§12 initial",
+      "delta": {},
+      "config_hash": "c3a0bb44bbdf833ae8fd164e6bf3c509296f21e0b487d8bbe74f2b4827a8e925",
+      "pending": null
+    },
+    {
+      "row": 2,
+      "axis": "card.room_min_r",
+      "label": "0.6/0.8/1.0",
+      "delta": {
+        "card.room_min_r.against": "1.00000000",
+        "card.room_min_r.neutral": "0.80000000",
+        "card.room_min_r.with": "0.60000000"
+      },
+      "config_hash": "dd6d7a8e1881be6e4bd977e20ea44f15cc52cd1c0dadc190f92b00a2ae15ab4b",
+      "pending": null
+    },
+    {
+      "row": 3,
+      "axis": "card.room_min_r",
+      "label": "1.0/1.2/1.4",
+      "delta": {
+        "card.room_min_r.against": "1.40000000",
+        "card.room_min_r.neutral": "1.20000000",
+        "card.room_min_r.with": "1.00000000"
+      },
+      "config_hash": "758debab8f0a82894a2fde2e530e5ff19d728c8c958bc3b5825f0415444af7e7",
+      "pending": null
+    },
+    {
+      "row": 4,
+      "axis": "card.room_min_r",
+      "label": "1.2/1.4/1.6",
+      "delta": {
+        "card.room_min_r.against": "1.60000000",
+        "card.room_min_r.neutral": "1.40000000",
+        "card.room_min_r.with": "1.20000000"
+      },
+      "config_hash": "08ba993a15af592924bb1969b5f634f4fd59c9bce33cd64174968ad0d27fbcab",
+      "pending": null
+    },
+    {
+      "row": 5,
+      "axis": "mgmt.emergency_m",
+      "label": "0.35",
+      "delta": {
+        "mgmt.emergency_m": "0.35000000"
+      },
+      "config_hash": "3b01e90865577ca3ae98644e0b733122d81367c1e61ea568daf2216d009fe893",
+      "pending": null
+    },
+    {
+      "row": 6,
+      "axis": "mgmt.emergency_m",
+      "label": "0.75",
+      "delta": {
+        "mgmt.emergency_m": "0.75000000"
+      },
+      "config_hash": "2237009f97d28f4f1e447ef38bdaee3e6719e0622788c97b5ecc1792e8312bf6",
+      "pending": null
+    },
+    {
+      "row": 7,
+      "axis": "arm07.runner_rule",
+      "label": "A",
+      "delta": {
+        "mgmt.runner_rule": "A"
+      },
+      "config_hash": "6d8d473270b0c8cc49743f886b480fa8741c35c79be9437ce14dfcfe6670015a",
+      "pending": null
+    },
+    {
+      "row": 8,
+      "axis": "arm07.runner_rule",
+      "label": "B",
+      "delta": {
+        "mgmt.runner_rule": "B"
+      },
+      "config_hash": "c21e86c9c9fc8bedf3736aa6540e15d990f201c18f12a7daaa5b06e7193d9454",
+      "pending": null
+    },
+    {
+      "row": 9,
+      "axis": "arm07.runner_rule",
+      "label": "LOWER_TF_TRAIL",
+      "delta": {
+        "mgmt.runner_rule": "LOWER_TF_TRAIL"
+      },
+      "config_hash": "4a6096ec1f807e60f17fd696afb90cad9366d8478794462aadf14ea586eb9e6e",
+      "pending": "runner trail on lower-TF swings; manage models C · A · B only (PendingSwitches)"
+    },
+    {
+      "row": 10,
+      "axis": "arm08.thesis.rejection",
+      "label": "ONE_BAR",
+      "delta": {
+        "thesis.rejection": "ONE_BAR"
+      },
+      "config_hash": "be7ac0e8baa6d48a21e344d64ad84f3e8872a6d1f59edca85d38f6e1a495af0e",
+      "pending": null
+    },
+    {
+      "row": 11,
+      "axis": "arm09.thesis.acceptance",
+      "label": "MID_ONE_CLOSE",
+      "delta": {
+        "thesis.acceptance": "MID_ONE_CLOSE"
+      },
+      "config_hash": "4dcf8e9c8de9d30176503ca448f82b4d5e238e4421c6f45a0e842ab962469703",
+      "pending": null
+    },
+    {
+      "row": 12,
+      "axis": "map.core_cap",
+      "label": "0.75",
+      "delta": {
+        "map.core_cap": "0.75000000"
+      },
+      "config_hash": "d0688032e6034cd0250d3fa9e90cfb0b98ba1914c558e209aef40284588d74ab",
+      "pending": null
+    },
+    {
+      "row": 13,
+      "axis": "map.core_cap",
+      "label": "1.5",
+      "delta": {
+        "map.core_cap": "1.50000000"
+      },
+      "config_hash": "f5bb78ad1ee2cc7b2cb1d893a9a1826d681beb99d26c1aafc8072b0192e3162e",
+      "pending": null
+    },
+    {
+      "row": 14,
+      "axis": "map.fatigue_tau_max",
+      "label": "2",
+      "delta": {
+        "map.fatigue_tau_max": "2"
+      },
+      "config_hash": "b133e90a55563e343a2c4dd21a48467af400ad511b8940490bf5605e236f6fa5",
+      "pending": null
+    },
+    {
+      "row": 15,
+      "axis": "map.fatigue_tau_max",
+      "label": "5",
+      "delta": {
+        "map.fatigue_tau_max": "5"
+      },
+      "config_hash": "23c9b5a0c2e38a9c18eb3a30faa7322ddc72b02e45941f4164ecbe4bf67cb703",
+      "pending": null
+    },
+    {
+      "row": 16,
+      "axis": "arm14.single_htf_pivot_blocking",
+      "label": "MAJOR_ONLY",
+      "delta": {
+        "map.single_htf_pivot_blocking": "MAJOR_ONLY"
+      },
+      "config_hash": "6810bf979c4cef6da56b5ad55a553870401f9c98304e2bb5903fc5df43d41b1b",
+      "pending": null
+    },
+    {
+      "row": 17,
+      "axis": "map.link",
+      "label": "0.35",
+      "delta": {
+        "map.link": "0.35000000"
+      },
+      "config_hash": "bf5255df017be7693f254aa8abfdce063708c768995ee1bc10932c5e7de180d8",
+      "pending": null
+    },
+    {
+      "row": 18,
+      "axis": "map.link",
+      "label": "0.75",
+      "delta": {
+        "map.link": "0.75000000"
+      },
+      "config_hash": "e6243d0228262b37df68d8fd25b91912d39a59e9c688524c3ca986b10ff21fc7",
+      "pending": null
+    },
+    {
+      "row": 19,
+      "axis": "exec.peg_cap",
+      "label": "0.35",
+      "delta": {
+        "exec.peg_cap": "0.35000000"
+      },
+      "config_hash": "95a60dc170c6f2be1ea8f17118a7d06d98cb464d05518ac0b53877ffab3891e4",
+      "pending": null
+    },
+    {
+      "row": 20,
+      "axis": "exec.peg_cap",
+      "label": "0.5",
+      "delta": {
+        "exec.peg_cap": "0.50000000"
+      },
+      "config_hash": "7575f26254ca6ac909cc1e8c9042f0de786fb2b7617037c30eb1ab15cd16920a",
+      "pending": null
+    },
+    {
+      "row": 21,
+      "axis": "arm10.peg_rule",
+      "label": "RETEST_HOLD_CONFIRM",
+      "delta": {
+        "exec.peg_rule": "RETEST_HOLD_CONFIRM"
+      },
+      "config_hash": "c241d55bd24c0dc2aa1bae8191549b93cc465ee38e18c75987138e7b9d0e3599",
+      "pending": "crypto-shadow limit policy owns the placement rule (PendingSwitches)"
+    },
+    {
+      "row": 22,
+      "axis": "mgmt.k_trail",
+      "label": "1",
+      "delta": {
+        "mgmt.k_trail": "1"
+      },
+      "config_hash": "1e771c05be56e428aac9e5264df5359517a4fc7c8e7ca1b06c8172203b032407",
+      "pending": null
+    },
+    {
+      "row": 23,
+      "axis": "mgmt.k_trail",
+      "label": "3",
+      "delta": {
+        "mgmt.k_trail": "3"
+      },
+      "config_hash": "b79c5031dbeab3541179cea3fcb6b886ea35230caa6747435122584f8f1a805e",
+      "pending": null
+    },
+    {
+      "row": 24,
+      "axis": "mgmt.horizon_bars",
+      "label": "1H 48 / 4H 40",
+      "delta": {
+        "mgmt.horizon_bars.h1": "48",
+        "mgmt.horizon_bars.h4": "40"
+      },
+      "config_hash": "1f3f209aa6befa656ef9970e97d97e393f461de6b149fa85084e254d934fac59",
+      "pending": null
+    },
+    {
+      "row": 25,
+      "axis": "mgmt.horizon_bars",
+      "label": "1H 120 / 4H 100",
+      "delta": {
+        "mgmt.horizon_bars.h1": "120",
+        "mgmt.horizon_bars.h4": "100"
+      },
+      "config_hash": "bcf87e948944bb9e7613dfa8bc8dd3654ada22370187dd8a9630e461454c4791",
+      "pending": null
+    },
+    {
+      "row": 26,
+      "axis": "campaign.cost_budget_r",
+      "label": "0.15",
+      "delta": {
+        "campaign.cost_budget_r": "0.15000000"
+      },
+      "config_hash": "4eed58ff5414bc236d3de2e6015776ab148f1f75166aee9ec1e3ef4103de405d",
+      "pending": null
+    },
+    {
+      "row": 27,
+      "axis": "campaign.cost_budget_r",
+      "label": "0.40",
+      "delta": {
+        "campaign.cost_budget_r": "0.40000000"
+      },
+      "config_hash": "b565e58f71ec2b1bdae7919c5efeaaddcd4c1d2beb2d5745f1f97dfce3d90e6f",
+      "pending": null
+    },
+    {
+      "row": 28,
+      "axis": "arm17.r7_action",
+      "label": "EXIT",
+      "delta": {
+        "mgmt.r7_action": "EXIT"
+      },
+      "config_hash": "140e30084b83708a6f5d84ae649645b868223081629694b80e618d0082717417",
+      "pending": null
+    },
+    {
+      "row": 29,
+      "axis": "arm12.near_reject",
+      "label": "OFF",
+      "delta": {
+        "mgmt.near_reject.enabled": "false"
+      },
+      "config_hash": "fddb3f6213dc679181c5f76051f4964368f9bf4118f0beffca9a52387a8624de",
+      "pending": null
+    },
+    {
+      "row": 30,
+      "axis": "corner.arm07x08x14",
+      "label": "B · ONE_BAR · STRICT",
+      "delta": {
+        "mgmt.runner_rule": "B",
+        "thesis.rejection": "ONE_BAR"
+      },
+      "config_hash": "9f9c10aeb67e393c7a5ff9052d1a26a10f108ac42af033f2fc331865eb413b9f",
+      "pending": null
+    },
+    {
+      "row": 31,
+      "axis": "corner.arm07x08x14",
+      "label": "B · 2봉 · MAJOR_ONLY",
+      "delta": {
+        "map.single_htf_pivot_blocking": "MAJOR_ONLY",
+        "mgmt.runner_rule": "B"
+      },
+      "config_hash": "9c0583331fb8dd2a97307108fa126f90fc88e8320e0d972f10e16570b1d397af",
+      "pending": null
+    },
+    {
+      "row": 32,
+      "axis": "corner.arm07x08x14",
+      "label": "C · ONE_BAR · MAJOR_ONLY",
+      "delta": {
+        "map.single_htf_pivot_blocking": "MAJOR_ONLY",
+        "thesis.rejection": "ONE_BAR"
+      },
+      "config_hash": "9c0094b5b413924e29df10e8c500b0e3d04f74bfdbda8b401c3a23c6b611ba97",
+      "pending": null
+    },
+    {
+      "row": 33,
+      "axis": "corner.arm07x08x14",
+      "label": "B · ONE_BAR · MAJOR_ONLY",
+      "delta": {
+        "map.single_htf_pivot_blocking": "MAJOR_ONLY",
+        "mgmt.runner_rule": "B",
+        "thesis.rejection": "ONE_BAR"
+      },
+      "config_hash": "a3a923f9fb965f23398e46abda18e653cb12dc835aaec4ea5733892dae3859be",
+      "pending": null
+    },
+    {
+      "row": 34,
+      "axis": "lsm.eps_k",
+      "label": "0.15",
+      "delta": {
+        "lsm.eps_k": "0.15000000"
+      },
+      "config_hash": "6b037666688e7e5564b4820701d6f4f1be81bb14ce2d92d5a522f869acdda339",
+      "pending": null
+    },
+    {
+      "row": 35,
+      "axis": "lsm.eps_k",
+      "label": "0.40",
+      "delta": {
+        "lsm.eps_k": "0.40000000"
+      },
+      "config_hash": "2c811de65baadf11e9835930596711623ba016a261975e9bcbbb4a06be03cebe",
+      "pending": null
+    },
+    {
+      "row": 36,
+      "axis": "lsm.n_arm",
+      "label": "1.0",
+      "delta": {
+        "lsm.n_arm": "1.00000000"
+      },
+      "config_hash": "96f2d77e718a7fbbb1a92a7bcc4c3a4b3c782cf4af6527f4dae350aec31ad2fc",
+      "pending": null
+    },
+    {
+      "row": 37,
+      "axis": "lsm.n_arm",
+      "label": "2.0",
+      "delta": {
+        "lsm.n_arm": "2.00000000"
+      },
+      "config_hash": "055e3b01f8b7693aacc462b80e7928879d567e9010345a8082c811bfe24e51a9",
+      "pending": null
+    },
+    {
+      "row": 38,
+      "axis": "arm18.rank.range_rejection",
+      "label": "SECONDARY",
+      "delta": {
+        "rank.range_rejection": "SECONDARY"
+      },
+      "config_hash": "d112fd8dcd6daeaf67d20d2c38bc36636b998a99360eed5249d141aa42673c2b",
+      "pending": null
+    }
+  ]
+}

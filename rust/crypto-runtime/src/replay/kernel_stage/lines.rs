@@ -33,6 +33,13 @@ pub struct RunLine {
     pub tape_hash: String,
     pub package_set_hash: String,
     pub config_hash: String,
+    /// R07-a grid row (`--grid`, `crate::config::ablation::grid`); `None` = the §12 baseline
+    /// policies without a grid selection.
+    pub grid_row: Option<u8>,
+    /// Combined config hash of the grid row's effective policies
+    /// (`crate::config::check::compute_arm_config_hash`), the identity frozen in
+    /// `config/v3/r07a_grid.v1.json`.
+    pub grid_config_hash: Option<String>,
     pub engine_version: String,
     pub capability_mask_hash: String,
     /// `(capability, state)` pairs (`replay::kernel_identity::build_capability_mask`).

@@ -57,6 +57,11 @@ pub(super) struct ReplayArgs {
     /// (one Tape in memory, the one-shot path). Same output either way.
     #[arg(long, default_value = "monthly", value_parser = ["monthly", "whole"])]
     tape_chunking: String,
+    /// Kernel stage: R07-a pre-registered grid row 1..=38 (`crypto_runtime::config::ablation::grid`,
+    /// STRATEGY §12 PARAM-00); any other row is refused before any read (T135). Omitted = the §12
+    /// baseline policies.
+    #[arg(long)]
+    grid: Option<u8>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -311,6 +316,7 @@ fn execute_kernel_stage_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
         mmr_table: args.mmr_table,
         strategies_root: args.strategies,
         chunking,
+        grid: args.grid,
     };
     let report = execute_kernel_stage_observed(&command, &mut |run| {
         eprintln!("{}", build_run_line(run));

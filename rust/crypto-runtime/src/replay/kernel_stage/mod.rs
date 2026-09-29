@@ -40,6 +40,8 @@ use super::kernel_run::{
     load_run_sources, open_lakes,
 };
 use super::manifest::{RunWindow, ValidManifest, load_manifest_for_stage};
+use crate::config::ablation::grid::build_grid_config;
+use crate::config::check::compute_arm_config_hash;
 use crate::dump::{JsonlWriter, LakeMonths, compute_elapsed_ms, split_months};
 use crate::kernel::{FaultPlan, Kernel, KernelPolicies};
 
@@ -89,6 +91,33 @@ pub struct KernelStageCommand {
     pub mmr_table: PathBuf,
     pub strategies_root: PathBuf,
     pub chunking: TapeChunking,
+    /// R07-a grid row 1..=38 (`crate::config::ablation::grid`; PLAN C90-03 · T135): every run
+    /// uses the row's policies and the header records the row and its config hash. `None` = the
+    /// §12 baseline. A row outside the registry is refused before any read.
+    pub grid: Option<u8>,
+}
+
+/// A resolved grid selection (module docs).
+struct GridRun {
+    row: u8,
+    config_hash: Digest32,
+    policies: KernelPolicies,
+}
+
+/// The registered row `grid`, or the T135 refusal; `None` = no grid selection.
+fn resolve_grid(grid: Option<u8>) -> Result<Option<GridRun>, ReplayError> {
+    let Some(row) = grid else {
+        return Ok(None);
+    };
+    let config = build_grid_config(row).map_err(|error| ReplayError::Manifest {
+        rule: "grid",
+        detail: error.to_string(),
+    })?;
+    Ok(Some(GridRun {
+        row,
+        config_hash: compute_arm_config_hash(&config)?,
+        policies: config.policies.into_kernel_policies(),
+    }))
 }
 
 /// What one run did (its summary line and its wall time).
@@ -105,6 +134,8 @@ pub struct KernelStageReport {
     pub run_id: String,
     pub manifest_hash: String,
     pub config_hash: String,
+    /// The grid row every run used (`KernelStageCommand::grid`).
+    pub grid_row: Option<u8>,
     pub runs: Vec<RunReport>,
     pub elapsed_ms: u64,
 }
@@ -126,6 +157,7 @@ pub fn execute_kernel_stage_observed(
     observer: &mut dyn FnMut(&RunReport),
 ) -> Result<KernelStageReport, ReplayError> {
     let started = Instant::now();
+    let grid_row = resolve_grid(command.grid)?.map(|grid| grid.row);
     let ledger = HoldoutLedger::load(&command.ledger)?;
     let valid = load_manifest_for_stage(&command.manifest, &command.ledger, &ledger, STAGE)?;
     let mut writer = JsonlWriter::create(&command.out)?;
@@ -141,6 +173,7 @@ pub fn execute_kernel_stage_observed(
         run_id: valid.manifest.run_id.clone(),
         manifest_hash: valid.manifest_hash.to_hex(),
         config_hash: valid.config_hash.to_hex(),
+        grid_row,
         runs,
         elapsed_ms: compute_elapsed_ms(started),
     })
@@ -166,7 +199,8 @@ pub fn build_run_spec(
         mmr_table: command.mmr_table.clone(),
         strategies_root: command.strategies_root.clone(),
         clear_at: Some(Ts(window.from_us)),
-        policies: KernelPolicies::v3_initial(),
+        policies: resolve_grid(command.grid)?
+            .map_or_else(KernelPolicies::v3_initial, |grid| grid.policies),
         faults: FaultPlan::default(),
         injection: None,
     })
@@ -313,6 +347,7 @@ fn build_run_header(
     spec: &KernelRunSpec,
     facts: &RunHeaderFacts<'_>,
 ) -> Result<RunLine, ReplayError> {
+    let grid = resolve_grid(facts.command.grid)?;
     Ok(RunLine {
         schema: RUN_SCHEMA,
         run_id: facts.valid.manifest.run_id.clone(),
@@ -331,6 +366,8 @@ fn build_run_header(
         tape_hash: facts.identity.tape_hash.to_hex(),
         package_set_hash: facts.fingerprint.recipe_set_hash.to_hex(),
         config_hash: facts.config.config_hash.to_hex(),
+        grid_row: grid.as_ref().map(|grid| grid.row),
+        grid_config_hash: grid.as_ref().map(|grid| grid.config_hash.to_hex()),
         engine_version: facts.fingerprint.engine_version.clone(),
         capability_mask_hash: facts.fingerprint.capability_mask_hash.to_hex(),
         capability_mask: build_capability_mask(spec),
@@ -415,14 +452,17 @@ fn build_summary(
     })
 }
 
-/// `replay stage=kernel run_id=<id> runs=<n> days=<n> campaigns=<n> fills=<n> bankrupt=<n>
-/// elapsed_ms=<n> manifest_hash=<h> config_hash=<h>`.
+/// `replay stage=kernel run_id=<id> grid=<row|NONE> runs=<n> days=<n> campaigns=<n> fills=<n>
+/// bankrupt=<n> elapsed_ms=<n> manifest_hash=<h> config_hash=<h>`.
 pub fn build_kernel_stage_line(report: &KernelStageReport) -> String {
     let sum =
         |field: fn(&SummaryLine) -> u64| report.runs.iter().map(|r| field(&r.summary)).sum::<u64>();
     format!(
-        "replay stage=kernel run_id={} runs={} days={} campaigns={} fills={} bankrupt={} elapsed_ms={} manifest_hash={} config_hash={}",
+        "replay stage=kernel run_id={} grid={} runs={} days={} campaigns={} fills={} bankrupt={} elapsed_ms={} manifest_hash={} config_hash={}",
         report.run_id,
+        report
+            .grid_row
+            .map_or_else(|| "NONE".to_string(), |row| row.to_string()),
         report.runs.len(),
         sum(|s| s.days),
         sum(|s| s.campaigns_filled),
