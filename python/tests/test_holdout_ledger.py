@@ -182,3 +182,20 @@ def test_store_probe_reads_first_rows_read_only(tmp_path: Path) -> None:
     before = db.read_bytes()
     assert holdout.measure_store_first_row(store) == (utc_us(2026, 7, 25, 3, 15), "runtime.sqlite3:sync_state.floor_open_ms")
     assert db.read_bytes() == before
+
+
+def test_research_and_validation_kinds_verify_and_never_overlap() -> None:
+    """EVID-00 (PLAN I33, 2026-09-29): the two declared kinds load, VALIDATION needs a unit, and a
+    VALIDATION window overlapping a RESEARCH window of a shared symbol is refused (Rust parity:
+    `rust/crypto-store/tests/holdout.rs` declared_validation_locks_evaluation_not_reads)."""
+    base = dict(identity=None, source="python/tests/test_holdout_ledger.py", symbols=("BTC",), venue="*", reason="test")
+    research = holdout.Entry(kind="RESEARCH", id="RES-T", window=Window(utc_us(2022, 1, 1), utc_us(2023, 1, 1)), unit=None, **base)
+    validation = holdout.Entry(kind="VALIDATION", id="VAL-T", window=Window(utc_us(2023, 1, 1), utc_us(2023, 4, 1)), unit="VALT", **base)
+    summary = holdout.verify_ledger_bytes(holdout.encode_ledger([research, validation], utc_us(2026, 9, 29)))
+    assert summary.status_line() == "chain=ok final_locked=0 burned=0 research=1 validation=1"
+    overlapping = holdout.Entry(kind="VALIDATION", id="VAL-X", window=Window(utc_us(2022, 6, 1), utc_us(2022, 7, 1)), unit="VALX", **base)
+    with pytest.raises(holdout.HoldoutError, match=r"VALIDATION VAL-X overlaps RESEARCH RES-T \(line 1\) for \['BTC'\] \(EVID-00\)"):
+        holdout.verify_ledger_bytes(holdout.encode_ledger([research, overlapping], utc_us(2026, 9, 29)))
+    no_unit = holdout.Entry(kind="VALIDATION", id="VAL-N", window=validation.window, unit=None, **base)
+    with pytest.raises(holdout.HoldoutError, match="a VALIDATION row needs a unit"):
+        holdout.verify_ledger_bytes(holdout.encode_ledger([no_unit], utc_us(2026, 9, 29)))

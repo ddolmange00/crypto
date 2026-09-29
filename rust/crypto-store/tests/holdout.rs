@@ -17,8 +17,11 @@ use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// `crypto_etl holdout verify` on the real ledger (32 rows, 2026-09-24); a new row changes it.
-const PYTHON_VERIFY_LINE: &str = "chain=ok final_locked=5 burned=27";
+/// `crypto_etl holdout verify` on the real ledger (32 seed rows 2026-09-24 + RES-V3-01 ·
+/// VAL-V3-01 2026-09-29); a new row changes it.
+const PYTHON_VERIFY_LINE: &str = "chain=ok final_locked=5 burned=27 research=1 validation=1";
+/// Rows written by the seed (lines 1..=32 of the real ledger).
+const SEED_ROWS: usize = 32;
 const HOUR_US: i64 = 3_600_000_000;
 const DAY_US: i64 = 86_400_000_000;
 /// HF1-PERP-BNB of the real ledger (line 32): BNB [2019-09-08, 2026-03-28T16:00Z).
@@ -51,6 +54,11 @@ fn read_real_lines() -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
         .split(|&byte| byte == b'\n')
         .map(<[u8]>::to_vec)
         .collect())
+}
+
+/// The seed rows of the real ledger (the tamper cases need a stable last line).
+fn read_seed_lines() -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
+    Ok(read_real_lines()?.into_iter().take(SEED_ROWS).collect())
 }
 
 fn join_lines(lines: &[Vec<u8>]) -> Vec<u8> {
@@ -207,7 +215,7 @@ fn real_ledger_loads_with_the_crypto_etl_verify_summary() -> TestResult {
         summary.last_sha256
     );
     assert_eq!(summary.status_line(), PYTHON_VERIFY_LINE);
-    assert_eq!(summary.rows, 32);
+    assert_eq!(summary.rows, SEED_ROWS + 2);
     let lines = read_real_lines()?;
     let last = lines.last().ok_or("empty ledger")?;
     assert_eq!(summary.last_sha256, sha256_hex(last));
@@ -220,7 +228,7 @@ fn real_ledger_loads_with_the_crypto_etl_verify_summary() -> TestResult {
 #[test]
 fn a_changed_byte_removed_row_or_swapped_rows_refuse_the_ledger() -> TestResult {
     let dir = TempDir::new()?;
-    let lines = read_real_lines()?;
+    let lines = read_seed_lines()?;
 
     // One byte of line 5 (its own schema stays valid): line 6 no longer chains to it.
     let mut changed = lines.clone();
@@ -270,7 +278,7 @@ fn a_changed_byte_removed_row_or_swapped_rows_refuse_the_ledger() -> TestResult 
 #[test]
 fn an_unknown_kind_refuses_the_whole_ledger_even_when_chained() -> TestResult {
     let dir = TempDir::new()?;
-    let mut lines = read_real_lines()?;
+    let mut lines = read_seed_lines()?;
     let last = lines.last().ok_or("empty ledger")?;
     // An open event of a newer writer, appended with a correct chain: never read as absent.
     let mut row: Value = serde_json::from_slice(last)?;
@@ -451,5 +459,79 @@ fn a_final_lock_refuses_reads_whatever_its_venue_and_a_burned_window_never_unloc
     ledger.validate_read(Symbol::SOL, day.0, day.1)?;
     ledger.validate_read(Symbol::ETH, Y2022_US, Y2022_US + HOUR_US)?;
     ledger.validate_read(Symbol::ETH, Y2020_US, Y2021_US)?;
+    Ok(())
+}
+
+/// EVID-00 (PLAN I33, decision 2026-09-29): a RESEARCH and a VALIDATION row appended through the
+/// single writer load; VALIDATION refuses an evaluation window but not a history read; a RESEARCH
+/// window overlapping the VALIDATION window is refused before anything is written.
+#[test]
+fn declared_validation_locks_evaluation_not_reads() -> TestResult {
+    use crypto_store::holdout::{Declaration, DeclaredKind, append_declaration};
+    let dir = TempDir::new()?;
+    let path = dir.path().join("ledger.jsonl");
+    fs::write(&path, join_lines(&read_seed_lines()?))?;
+    let declare = |kind, id: &str, unit: Option<&str>, t0_us, t1_us| Declaration {
+        kind,
+        id: id.to_string(),
+        unit: unit.map(str::to_string),
+        symbols: vec![Symbol::BTC, Symbol::ETH],
+        t0_us,
+        t1_us,
+        reason: "test".to_string(),
+        source: "rust/crypto-store/tests/holdout.rs".to_string(),
+        now_us: CREATED_AT_US,
+    };
+    append_declaration(
+        &path,
+        &declare(DeclaredKind::Research, "RES-T", None, Y2022_US, Y2023_US),
+    )?;
+    let summary = append_declaration(
+        &path,
+        &declare(
+            DeclaredKind::Validation,
+            "VAL-T",
+            Some("VALT"),
+            Y2023_US,
+            Y2023_US + 90 * DAY_US,
+        ),
+    )?;
+    assert_eq!(
+        summary.status_line(),
+        "chain=ok final_locked=5 burned=27 research=1 validation=1"
+    );
+    let before = fs::read(&path)?;
+    let overlap = append_declaration(
+        &path,
+        &declare(
+            DeclaredKind::Research,
+            "RES-X",
+            None,
+            Y2023_US - DAY_US,
+            Y2023_US + DAY_US,
+        ),
+    );
+    assert!(
+        matches!(overlap, Err(HoldoutError::DeclarationRefused { .. })),
+        "{overlap:?}"
+    );
+    assert_eq!(
+        fs::read(&path)?,
+        before,
+        "a refused declaration writes nothing"
+    );
+    let ledger = HoldoutLedger::load(&path)?;
+    let inside = (Y2023_US + DAY_US, Y2023_US + 2 * DAY_US);
+    ledger.validate_read(Symbol::BTC, inside.0, inside.1)?;
+    assert!(matches!(
+        ledger.validate_evaluation(Symbol::BTC, inside.0, inside.1),
+        Err(HoldoutError::ValidationLocked { .. })
+    ));
+    ledger.validate_evaluation(Symbol::BTC, Y2022_US, Y2022_US + DAY_US)?;
+    ledger.validate_evaluation(Symbol::SOL, inside.0, inside.1)?;
+    assert_eq!(
+        ledger.research_windows(Symbol::ETH),
+        vec![("RES-T".to_string(), Y2022_US, Y2023_US)]
+    );
     Ok(())
 }

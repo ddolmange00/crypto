@@ -2,11 +2,11 @@
 //! symbols, windows, sTFs, history-start rule, policy set and its `config_hash`, trend window and
 //! outcome horizon, fixed before the run and checked by it. JSON, `deny_unknown_fields`.
 //!
-//! Window rule (C50-14 "창 = BURNED ∪ RESEARCH만", T27′ · T134): every `(symbol, window)` is
-//! refused when it meets a FINAL_LOCK row of that symbol (the holdout read guard,
-//! `HoldoutLedger::validate_read`), and must lie inside the union of the symbol's BURNED rows —
-//! the ledger has no RESEARCH or VALIDATION kind yet (its loader refuses any other kind), so a
-//! window outside BURNED is unclassified and refused.
+//! Window rule (C50-14 "창 = BURNED ∪ RESEARCH만", T27′ · T134, EVID-00): every `(symbol, window)`
+//! is refused when it meets a FINAL_LOCK or an unopened VALIDATION row of that symbol (the holdout
+//! evaluation guard, `HoldoutLedger::validate_evaluation`), and must lie inside the union of the
+//! symbol's BURNED and RESEARCH rows (`HoldoutLedger::is_research_readable`); a window outside them
+//! is unclassified and refused.
 //!
 //! History start rule `WARMUP_AFTER_LOCK` (decided here): the MO1 open `map.*` warm-up months
 //! before the month of the first close (`map dump`'s `S_T`), moved forward to the end of any
@@ -251,12 +251,11 @@ fn parse_stfs(names: &[String]) -> Result<Vec<Tf>, ReplayError> {
     Ok(stfs.into_iter().collect())
 }
 
-/// One ledger row as the window rule reads it.
+/// One ledger row as the history rule reads it.
 #[derive(Debug, Clone)]
 struct LedgerWindow {
-    burned: bool,
+    final_lock: bool,
     symbols: Vec<Symbol>,
-    t0_us: i64,
     /// `None` = open end.
     t1_us: Option<i64>,
 }
@@ -280,9 +279,8 @@ fn read_ledger_windows(path: &Path) -> Result<Vec<LedgerWindow>, ReplayError> {
         let window = &row["window"];
         let end_open = window["end_open"].as_bool().unwrap_or(false);
         rows.push(LedgerWindow {
-            burned: row["kind"] == "BURNED",
+            final_lock: row["kind"] == "FINAL_LOCK",
             symbols,
-            t0_us: window["t0_us"].as_i64().unwrap_or(i64::MAX),
             t1_us: if end_open {
                 None
             } else {
@@ -308,12 +306,12 @@ fn validate_window(
             format!("{symbol} {} ≥ {}", spec.from, spec.to),
         ));
     }
-    ledger.validate_read(symbol, from_us, to_us)?;
-    if !is_burned(symbol, from_us, to_us, rows) {
+    ledger.validate_evaluation(symbol, from_us, to_us)?;
+    if !ledger.is_research_readable(symbol, from_us, to_us) {
         return Err(refuse(
-            "window outside BURNED",
+            "window outside BURNED ∪ RESEARCH",
             format!(
-                "{symbol} [{}, {}) is not inside the symbol's BURNED rows (RESEARCH/VALIDATION are not declared in the ledger)",
+                "{symbol} [{}, {}) is not inside the symbol's BURNED and RESEARCH rows",
                 spec.from, spec.to
             ),
         ));
@@ -340,7 +338,7 @@ fn compute_history_after_lock(
     let mut history_start = compute_history_start(first_close, warm_up)?;
     for row in rows
         .iter()
-        .filter(|row| !row.burned && row.symbols.contains(&symbol))
+        .filter(|row| row.final_lock && row.symbols.contains(&symbol))
     {
         if let Some(end) = row.t1_us.filter(|end| *end <= first_close.0) {
             history_start = history_start.max(Ts(end));
@@ -356,28 +354,4 @@ pub fn read_history_start(
     first_close: Ts,
 ) -> Result<Ts, ReplayError> {
     compute_history_after_lock(symbol, first_close, &read_ledger_windows(ledger_path)?)
-}
-
-/// `[t0, t1)` lies inside the union of the BURNED rows naming `symbol`.
-fn is_burned(symbol: Symbol, t0: i64, t1: i64, rows: &[LedgerWindow]) -> bool {
-    let mut spans: Vec<(i64, Option<i64>)> = rows
-        .iter()
-        .filter(|row| row.burned && row.symbols.contains(&symbol))
-        .map(|row| (row.t0_us, row.t1_us))
-        .collect();
-    spans.sort();
-    let mut covered = t0;
-    for (start, end) in spans {
-        if start > covered {
-            break;
-        }
-        match end {
-            None => return true,
-            Some(end) => covered = covered.max(end),
-        }
-        if covered >= t1 {
-            return true;
-        }
-    }
-    covered >= t1
 }

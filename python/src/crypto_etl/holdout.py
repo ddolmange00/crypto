@@ -7,9 +7,16 @@ rules of ``rust/crypto-domain/src/canonical.rs``), terminated by ``\\n`` (LF onl
 "symbols", "unit", "venue", "window": {"end_open", "t0_us", "t1_us"}}``
 
 - ``schema`` = ``crypto.v3.holdout_ledger.v1``; ``seq`` = 1-based line number.
-- ``kind`` ∈ {``BURNED``, ``FINAL_LOCK``}. BURNED = the (symbol, window) was seen and never serves as
-  FINAL; FINAL_LOCK = untouched cell locked until its one opening; ``unit`` names the opening unit
-  (every FINAL_LOCK row of a unit opens together), null for BURNED.
+- ``kind`` ∈ {``BURNED``, ``FINAL_LOCK``, ``RESEARCH``, ``VALIDATION``} (STRATEGY EVID-00 "분류 4값").
+  BURNED = the (symbol, window) was seen and never serves as FINAL; FINAL_LOCK = untouched cell locked
+  until its one opening; RESEARCH = pre-registered tuning window of v3 (R05 · R07-a · ladder ③~⑦);
+  VALIDATION = pre-registered window where the selected config is compared with the baseline once
+  (R07-a) — an *evaluation* lock: no outcome-producing run may evaluate inside it before its opening,
+  while reading its bars as history (map warm-up, dumps) stays allowed because the data is already
+  BURNED (PLAN I33, decision 2026-09-29 in ``pipeline/results/session_20260929_v3_i33/c90_02.md``).
+  RESEARCH and VALIDATION rows lie inside BURNED windows (all Binance perp history is BURNED).
+  ``unit`` names the opening unit of a FINAL_LOCK or VALIDATION row (every row of a unit opens together),
+  null for BURNED and RESEARCH.
 - ``symbols`` = core codes of ``rust/crypto-domain/src/symbol.rs`` in rank order (BTC ETH SOL XRP BNB).
 - ``window`` = [t0_us, t1_us) in i64 µs since the UTC epoch (ARCHITECTURE.md §5-3). ``end_open`` = true
   only on BURNED rows whose end is not confirmed yet: every check reads such a window as [t0_us, +∞).
@@ -23,8 +30,9 @@ rules of ``rust/crypto-domain/src/canonical.rs``), terminated by ``\\n`` (LF onl
 ``file:…?mode=ro&immutable=1`` with a first-row lookup (``MIN(rowid)``, query plans containing SCAN are
 refused), logs by head/tail bytes. **Verify** (``crypto_etl holdout verify``) prints exactly
 ``chain=ok final_locked=<n> burned=<n>`` or exits 1: complete LF lines, canonical bytes, row schema,
-chain, unique ids, window format, and no FINAL_LOCK window overlapping a BURNED window of a shared
-symbol (T134).
+chain, unique ids, window format, no FINAL_LOCK window overlapping any other row's window of a shared
+symbol (T134), and no RESEARCH window overlapping a VALIDATION window of a shared symbol. The status
+line gains `` research=<n> validation=<n>`` once either kind exists.
 
 **Limit**: the chain is anchored inside the file only. An edited last line that stays valid, or a
 truncation at a line boundary, still verifies; the anchor for the last line is the ``last_sha256``
@@ -55,7 +63,11 @@ LEDGER_PATH = Path("config/v3/holdout_ledger.jsonl")
 GENESIS_PREV_SHA256 = "0" * 64
 KIND_BURNED = "BURNED"
 KIND_FINAL_LOCK = "FINAL_LOCK"
-KINDS = (KIND_BURNED, KIND_FINAL_LOCK)
+KIND_RESEARCH = "RESEARCH"
+KIND_VALIDATION = "VALIDATION"
+KINDS = (KIND_BURNED, KIND_FINAL_LOCK, KIND_RESEARCH, KIND_VALIDATION)
+#: Kinds whose row names an opening unit (the others carry a null unit).
+UNIT_KINDS = (KIND_FINAL_LOCK, KIND_VALIDATION)
 VENUE_ANY = "*"
 VENUES = (VENUE_ANY, "binance_um", "kraken")
 CORE_SYMBOLS = ("BTC", "ETH", "SOL", "XRP", "BNB")
@@ -181,9 +193,14 @@ class LedgerSummary:
     final_locked: int
     burned: int
     last_sha256: str
+    research: int = 0
+    validation: int = 0
 
     def status_line(self) -> str:
-        return f"chain=ok final_locked={self.final_locked} burned={self.burned}"
+        line = f"chain=ok final_locked={self.final_locked} burned={self.burned}"
+        if self.research or self.validation:
+            line += f" research={self.research} validation={self.validation}"
+        return line
 
 
 @dataclass(frozen=True)
@@ -270,10 +287,12 @@ def _check_row(number: int, row: Any, expected_prev: str) -> _Checked:
     if not _is_text(row["reason"]) or not _is_text(row["source"]):
         raise fail("reason and source must be non-empty strings")
     unit, end_open = row["unit"], row["window"]["end_open"]
-    if kind == KIND_FINAL_LOCK and (not isinstance(unit, str) or not _ID.fullmatch(unit) or end_open):
-        raise fail("a FINAL_LOCK row needs a unit [A-Z0-9][A-Z0-9-]* and a closed window")
-    if kind == KIND_BURNED and unit is not None:
-        raise fail("a BURNED row has no unit")
+    if kind in UNIT_KINDS and (not isinstance(unit, str) or not _ID.fullmatch(unit) or end_open):
+        raise fail(f"a {kind} row needs a unit [A-Z0-9][A-Z0-9-]* and a closed window")
+    if kind not in UNIT_KINDS and unit is not None:
+        raise fail(f"a {kind} row has no unit")
+    if kind == KIND_RESEARCH and end_open:
+        raise fail("a RESEARCH row needs a closed window")
     prev_sha256 = row["prev_sha256"]
     if not isinstance(prev_sha256, str) or prev_sha256 != expected_prev:
         raise fail(f"prev_sha256 {prev_sha256!r} does not match the previous line {expected_prev}")
@@ -323,16 +342,26 @@ def verify_ledger_bytes(data: bytes) -> LedgerSummary:
         seen[checked.id] = number
         rows.append(checked)
         prev_sha256 = hashlib.sha256(line).hexdigest()
-    burned = [row for row in rows if row.kind == KIND_BURNED]
     finals = [row for row in rows if row.kind == KIND_FINAL_LOCK]
-    for final in finals:
-        for row in burned:
-            shared = sorted(set(final.symbols) & set(row.symbols), key=CORE_SYMBOLS.index)
-            if shared and _overlaps(final.t0_us, final.end_us, row.t0_us, row.end_us):
+    _check_separation(finals, [row for row in rows if row.kind != KIND_FINAL_LOCK], "(T134)")
+    _check_separation(
+        [row for row in rows if row.kind == KIND_VALIDATION], [row for row in rows if row.kind == KIND_RESEARCH], "(EVID-00)"
+    )
+    count = {kind: sum(row.kind == kind for row in rows) for kind in KINDS}
+    return LedgerSummary(
+        len(rows), count[KIND_FINAL_LOCK], count[KIND_BURNED], prev_sha256, count[KIND_RESEARCH], count[KIND_VALIDATION]
+    )
+
+
+def _check_separation(locks: Sequence[_Checked], others: Sequence[_Checked], rule: str) -> None:
+    """No ``locks`` window overlaps an ``others`` window of a shared symbol (first offending lock line named)."""
+    for lock in locks:
+        for row in others:
+            shared = sorted(set(lock.symbols) & set(row.symbols), key=CORE_SYMBOLS.index)
+            if shared and _overlaps(lock.t0_us, lock.end_us, row.t0_us, row.end_us):
                 raise HoldoutError(
-                    f"line {final.number}: FINAL_LOCK {final.id} overlaps BURNED {row.id} (line {row.number}) for {shared} (T134)"
+                    f"line {lock.number}: {lock.kind} {lock.id} overlaps {row.kind} {row.id} (line {row.number}) for {shared} {rule}"
                 )
-    return LedgerSummary(len(rows), len(finals), len(burned), prev_sha256)
 
 
 def verify_ledger(path: Path) -> LedgerSummary:

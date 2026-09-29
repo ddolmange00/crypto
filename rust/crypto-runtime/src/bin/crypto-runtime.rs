@@ -70,6 +70,8 @@ use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
 // The binary is a crate root in `src/bin/`, whose sibling `.rs` files are binaries of their own.
 #[path = "crypto-runtime/evidence.rs"]
 mod evidence;
+#[path = "crypto-runtime/holdout_cli.rs"]
+mod holdout_cli;
 
 use evidence::{
     AblationCommand, BarsCommand, LiqMapCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
@@ -121,6 +123,9 @@ enum Command {
     /// Ablation arms over a pre-registered real window (PLAN I30 C70-10).
     #[command(subcommand)]
     Ablation(AblationCommand),
+    /// Holdout ledger: verify, declare RESEARCH/VALIDATION rows (ARCHITECTURE.md §3-2 row d).
+    #[command(subcommand)]
+    Holdout(holdout_cli::HoldoutCommand),
     /// Capture-only public market-data recorder (feature `live`, ARCHITECTURE.md §3-3, PLAN I34-a
     /// C80-11). `--dry-run` prints the plan and opens no connection; `--run` starts the recorder
     /// (public GET/WS only), which needs 대표님 approval (OWN-L).
@@ -386,6 +391,7 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Recipe(command) => execute_recipe(command),
         Command::Replay(args) => execute_replay_args(args),
         Command::Ablation(AblationCommand::Check(args)) => execute_ablation_check_args(args),
+        Command::Holdout(command) => holdout_cli::execute_holdout(command),
         #[cfg(feature = "live")]
         Command::Record(args) if args.run => execute_record_run_args(&args),
         #[cfg(feature = "live")]

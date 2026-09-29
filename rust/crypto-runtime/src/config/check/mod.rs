@@ -110,6 +110,7 @@ fn plan_window(
     let ledger = HoldoutLedger::load(&command.ledger)?;
     let history_start = read_history_start(&command.ledger, window.symbol, first)?;
     ledger.validate_read(window.symbol, history_start.0, window.to_us)?;
+    ledger.validate_evaluation(window.symbol, window.from_us, window.to_us)?;
     let run = RunWindow {
         symbol: window.symbol,
         from_us: window.from_us,
