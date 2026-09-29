@@ -205,6 +205,11 @@ impl<'a> SymbolLane<'a> {
         self.driver.context()
     }
 
+    /// Fixed history start of the window (trend readings of the management facts).
+    pub fn history_start(&self) -> Ts {
+        self.driver.history_start()
+    }
+
     /// The mark at the instant `at`: the mark minute closing at `at` (S3 official when received,
     /// else S4 last-trade close, `record_marks`), else the latest retained mark minute before it,
     /// else the last confirmed 1m close; `None` before any bar.

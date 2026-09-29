@@ -23,7 +23,7 @@ use crypto_domain::transition::DurableTransitionKind as K;
 use super::{ApprovedEntry, EntryCandidate, campaign_error};
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::payload::CapitalPayload;
-use crate::kernel::state::{CampaignState, CampaignStepFacts, DecisionState};
+use crate::kernel::state::{CampaignState, CampaignStepFacts, DecisionState, ManagementMemory};
 use crate::kernel::{KernelConfig, KernelError, StepWork};
 
 /// Held inventory of the joint line: `(symbol, side, leg at the average, E_rt)`.
@@ -300,6 +300,7 @@ impl StepCampaign<'_> {
             campaign.budget = budget;
             campaign.next_reservation = next_reservation;
             campaign.claims.push(candidate.claim);
+            campaign.mgmt.leverage = campaign.mgmt.leverage.max(candidate.leverage);
             return;
         }
         let card = &candidate.card;
@@ -344,6 +345,10 @@ impl StepCampaign<'_> {
             stop_lines: Vec::new(),
             fill_unmanaged: false,
             closure_reported: false,
+            mgmt: ManagementMemory {
+                leverage: candidate.leverage,
+                ..ManagementMemory::default()
+            },
         };
         state.campaigns.insert(campaign_id, campaign);
     }

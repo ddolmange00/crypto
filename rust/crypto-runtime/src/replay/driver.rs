@@ -162,6 +162,11 @@ impl<'a> ScenarioDriver<'a> {
     pub fn context(&self) -> &'a ContextSeries {
         self.settings.context
     }
+
+    /// The window's fixed history start (`ReplaySettings::history_start`).
+    pub fn history_start(&self) -> Ts {
+        self.settings.history_start
+    }
 }
 
 fn is_close_of(tf: Tf, at: Ts) -> Result<bool, DumpError> {

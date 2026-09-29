@@ -42,9 +42,11 @@
 //!   the symbol (the lake has no mark series; `B_RECONSTRUCTED`).
 use std::collections::{BTreeMap, BTreeSet};
 
+use crypto_campaign::checkpoint::CheckpointPolicy;
 use crypto_campaign::feasibility::MmrTable;
 use crypto_campaign::manage::MgmtPolicy;
 use crypto_campaign::policy::CampaignRiskPolicy;
+use crypto_campaign::pyramid::PyramidPolicy;
 use crypto_campaign::reservation::ReservationPolicy;
 use crypto_campaign::sizing::SizingPolicy;
 use crypto_domain::fingerprint::RunKey;
@@ -108,6 +110,10 @@ pub struct KernelPolicies {
     pub protection: ProtectionPolicy,
     pub fill: FillPolicy,
     pub fees: ShadowFeeSchedule,
+    /// HOLD_CHECKPOINT (R12, MGMT-07; `crypto_campaign::checkpoint`).
+    pub checkpoint: CheckpointPolicy,
+    /// PYRAMID prices and time boxes (MGMT-03; `crypto_campaign::pyramid`).
+    pub pyramid: PyramidPolicy,
     pub ledger_queue: ledger::LedgerQueuePolicy,
     /// Context layer switches (`crate::replay::context`, PLAN I38-a).
     pub context: crate::replay::context::ContextSwitches,
@@ -129,6 +135,8 @@ impl KernelPolicies {
             management: MgmtPolicy::v3_initial(),
             protection: ProtectionPolicy::INITIAL,
             fill: FillPolicy::INITIAL,
+            checkpoint: CheckpointPolicy::INITIAL,
+            pyramid: PyramidPolicy::INITIAL,
             fees: ShadowFeeSchedule {
                 maker: scenario.fees.maker,
                 taker: scenario.fees.taker,

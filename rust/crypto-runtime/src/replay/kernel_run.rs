@@ -70,7 +70,13 @@ use crate::perf::campaign::build_spec;
 /// replay's `LAST_1M` close at the settlement instant, `cost.funding_fallback` 0.01 %/8h paid
 /// where MISSING) through `CampaignLedger::record_funding`; the equity snapshot (sizing basis)
 /// and the closed campaigns' `funding_e16` carry it, so decisions can change through size.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v6";
+/// v7 (2026-09-29, PLAN I33 C90-02): the management facts the kernel filled with neutral values are
+/// wired to their canon producers (`kernel::campaign::manage` module docs): HOLD_CHECKPOINT (R12),
+/// the margin re-check at mark (R3), the R10 gates, the higher-TF opposite structure (R7), the
+/// THESIS_DEGRADE facts, PULLBACK_RESUME, the PROMOTE verdict and campaign-side effect, REPLAN,
+/// R17, PYRAMID eligibility; the entry path honours management increase blocks; a deeper sweep
+/// re-computes E·q (T97); fill fees and paid funding enter the campaign cost budget.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v7";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

@@ -328,6 +328,10 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
             stop_lines: Vec::new(),
             fill_unmanaged: false,
             closure_reported: false,
+            mgmt: crypto_runtime::kernel::state::ManagementMemory {
+                leverage: 1,
+                ..Default::default()
+            },
         },
     );
     Ok(state)

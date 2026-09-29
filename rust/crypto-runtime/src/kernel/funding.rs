@@ -146,10 +146,18 @@ fn book_settlement(
     };
     for campaign_id in holders {
         if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
-            campaign
+            let entry = campaign
                 .ledger
                 .record_funding(settlement, fallback)
                 .map_err(funding_error)?;
+            // Paid funding joins the campaign's cost budget (MGMT-07 κ "누적 펀딩+수수료"; received
+            // funding is not credited, `checkpoint` module docs).
+            if let Some(entry) = entry.filter(|entry| entry.amount.0 > 0) {
+                campaign
+                    .budget
+                    .record_cost(entry.amount)
+                    .map_err(funding_error)?;
+            }
         }
     }
     Ok(())

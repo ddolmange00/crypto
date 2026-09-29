@@ -1,10 +1,12 @@
-//! Management: the `ManageInput` of a campaign (`super` module docs, facts list).
-use crypto_campaign::checkpoint::CheckpointDecision;
+//! Management: the `ManageInput` of a campaign (`super` module docs, facts list) and the memo of
+//! what this evaluation read that the campaign remembers afterwards (`EvalMemo`).
+use crypto_campaign::checkpoint::CheckpointState;
 use crypto_campaign::checkpoint::fingerprint::FingerprintGrade;
 use crypto_campaign::manage::{
-    AccountingStatus, AdvanceFacts, ContinuationFacts, GateFacts, ManageInput, MarginFacts,
-    PositionFacts, ProtectionFacts, StfBar, TargetFacts, ThesisFacts, evaluate_near_reject,
+    AccountingStatus, ContinuationFacts, ManageInput, PositionFacts, ProtectionFacts, StfBar,
+    TargetFacts, ThesisFacts, evaluate_near_reject,
 };
+use crypto_campaign::pyramid::evaluate_retest_layer;
 use crypto_campaign::ratchet::close_stop::{CloseStopVerdict, evaluate_close_stop};
 use crypto_domain::campaign::TEvent;
 use crypto_domain::ids::CampaignId;
@@ -15,11 +17,26 @@ use crypto_map::producers::pivots::compute_confirmed_pivots;
 use crypto_scenario::book::CardSignal;
 use crypto_scenario::thesis::ThesisEmission;
 
+use super::advance::AdvanceInputs;
 use super::{manage_error, map_t_event};
 use crate::kernel::KernelError;
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::state::{CampaignState, DecisionState};
 use crate::kernel::symbol::{SymbolLane, SymbolStepOut};
+
+/// What the evaluation read that the campaign memory keeps after the decision.
+#[derive(Debug, Clone, Default)]
+pub(super) struct EvalMemo {
+    /// The higher-TF opposite flip this evaluation read (R7), its `available_at`.
+    pub htf_flip: Option<Ts>,
+    /// The checkpoint state R12 was evaluated from (`None` = not evaluated).
+    pub checkpoint_state: Option<CheckpointState>,
+    /// A CONTINUATION_PROOF fact of this evaluation.
+    pub continuation_proof: bool,
+    /// The T event reached T (TOUCH or beyond).
+    pub target_reached: bool,
+    pub decided_at: Ts,
+}
 
 impl StepCampaign<'_> {
     pub(super) fn build_manage_input(
@@ -29,7 +46,7 @@ impl StepCampaign<'_> {
         out: &SymbolStepOut,
         campaign_id: CampaignId,
         signals: Vec<ThesisEmission>,
-    ) -> Result<Option<ManageInput>, KernelError> {
+    ) -> Result<Option<(ManageInput, EvalMemo)>, KernelError> {
         let Some(c) = state.campaigns.get(&campaign_id) else {
             return Ok(None);
         };
@@ -40,11 +57,46 @@ impl StepCampaign<'_> {
         };
         let stf_close = out.closed_stfs.contains(&c.stf);
         let stf_bar = self.read_stf_bar(lane, c, stf_close);
-        Ok(Some(ManageInput {
+        let mark = lane.read_mark_close_at(self.at);
+        let position = self.build_position_facts(state, c, avg)?;
+        let target = self.build_target_facts(lane, c, out, stf_bar, avg)?;
+        let (thesis, htf_flip) =
+            self.build_thesis_facts(lane, c, out, (stf_bar, stf_close), avg, mark, signals)?;
+        let checkpoint = self.build_checkpoint(lane, c, stf_close, mark)?;
+        let advance = self.build_advance_facts(
+            state,
+            lane,
+            c,
+            &AdvanceInputs {
+                t_event: target.event,
+                stf_close,
+                mark,
+                pullback_resume: thesis.continuation.pullback_resume,
+                runner_qty: Qty(position.inventory.0 - position.tactical_resting_qty.0),
+            },
+        )?;
+        let memo = EvalMemo {
+            decided_at: self.at,
+            htf_flip,
+            checkpoint_state: checkpoint.state,
+            continuation_proof: thesis.continuation.new_trail_swing.is_some()
+                || thesis.continuation.pullback_resume
+                || matches!(target.event, TEvent::Accept | TEvent::RetestHold),
+            target_reached: matches!(
+                target.event,
+                TEvent::Touch
+                    | TEvent::Reject
+                    | TEvent::CloseBreak
+                    | TEvent::Accept
+                    | TEvent::RetestHold
+                    | TEvent::BreakFail
+            ),
+        };
+        let input = ManageInput {
             campaign_id,
             side: c.side,
             decided_at: self.at,
-            position: self.build_position_facts(state, c, avg)?,
+            position,
             accounting: AccountingStatus::Consistent,
             kill: state.authority.mode,
             protection: ProtectionFacts {
@@ -55,20 +107,15 @@ impl StepCampaign<'_> {
                 close_stop: protection.close_stop.map(|line| line.px),
                 pinned_eps: c.geometry.eps,
             },
-            margin: MarginFacts {
-                buffer_violated: false,
-                feasible_reduce_qty: None,
-            },
-            thesis: self.build_thesis_facts(lane, c, out, (stf_bar, stf_close), avg, signals),
-            gates: GateFacts {
-                event_window: self.is_in_event_window(),
-                ..GateFacts::default()
-            },
+            margin: self.build_margin_facts(lane, c, avg)?,
+            thesis,
+            gates: self.build_gate_facts(state, lane)?,
             fingerprint: FingerprintGrade::Identical,
-            target: self.build_target_facts(lane, c, out, stf_bar, avg)?,
-            checkpoint: CheckpointDecision::NotFired,
-            advance: AdvanceFacts::default(),
-        }))
+            target,
+            checkpoint: checkpoint.decision,
+            advance,
+        };
+        Ok(Some((input, memo)))
     }
 
     fn build_position_facts(
@@ -100,6 +147,7 @@ impl StepCampaign<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_thesis_facts(
         &self,
         lane: &SymbolLane<'_>,
@@ -107,8 +155,9 @@ impl StepCampaign<'_> {
         out: &SymbolStepOut,
         (stf_bar, stf_close): (Option<StfBar>, bool),
         avg: Px,
+        mark: Option<Px>,
         signals: Vec<ThesisEmission>,
-    ) -> ThesisFacts {
+    ) -> Result<(ThesisFacts, Option<Ts>), KernelError> {
         let close_stop = c.protection.and_then(|p| p.close_stop);
         let close_stop_verdict = match stf_bar {
             Some(bar) => {
@@ -122,20 +171,22 @@ impl StepCampaign<'_> {
             })
         });
         let (latest, new_swing) = self.read_trail_swings(lane, c, avg, stf_close);
-        ThesisFacts {
+        let htf_flip = self.read_htf_opposite(lane, c, stf_close)?;
+        let facts = ThesisFacts {
             signals,
             anchor_risk_active: c.thesis.as_ref().is_some_and(|t| t.risk_active),
             close_stop_verdict,
             scout_unconfirmed,
-            htf_opposite_confirmed: false,
+            htf_opposite_confirmed: htf_flip.is_some(),
             htf_latch: c.htf_latch,
-            degrade: Default::default(),
+            degrade: self.build_degrade_facts(lane, c, stf_close, mark)?,
             continuation: ContinuationFacts {
                 new_trail_swing: new_swing,
                 latest_trail_swing: latest,
-                pullback_resume: false,
+                pullback_resume: self.read_pullback_resume(lane, c, avg, stf_bar),
             },
-        }
+        };
+        Ok((facts, htf_flip))
     }
 
     fn build_target_facts(
@@ -160,9 +211,10 @@ impl StepCampaign<'_> {
         let rate = self.config.policies.fees.maker.0 + self.config.policies.fees.taker.0;
         let per_unit = (i128::from(avg.0) * i128::from(rate) + i128::from(E8) - 1) / i128::from(E8);
         let c_rt = Px(i64::try_from(per_unit).map_err(manage_error)? + slip.0);
+        let event = self.read_t_event(c, out, stf_bar, zone)?;
         Ok(TargetFacts {
-            event: self.read_t_event(c, out, stf_bar, zone)?,
-            alignment: c.alignment,
+            event,
+            alignment: super::facts::management_alignment(c),
             runner_fraction: c.runner_fraction,
             zone,
             eps,
@@ -172,8 +224,29 @@ impl StepCampaign<'_> {
             best_opposite: None,
             tactical_filled_qty: c.step_facts.tactical_filled,
             round_trip_cost_px: c_rt,
-            pyramid_retest: None,
+            pyramid_retest: self.read_pyramid_retest(c, stf_bar, event),
         })
+    }
+
+    /// The filled PYRAMID ① layer's retest verdict at a card-sTF close after the ACCEPT
+    /// (`crypto_campaign::pyramid::evaluate_retest_layer`); `None` without such a layer.
+    fn read_pyramid_retest(
+        &self,
+        c: &CampaignState,
+        stf_bar: Option<StfBar>,
+        event: TEvent,
+    ) -> Option<crypto_campaign::manage::RetestLayer> {
+        let (layer, flipped) = c.mgmt.pyramid_retest?;
+        let bar = stf_bar?;
+        let layer_qty = c
+            .ledger
+            .layer_books()
+            .find(|book| book.kind == crypto_domain::campaign::LayerKind::Pyramid(layer))
+            .map(|book| book.open_qty)
+            .filter(|qty| qty.0 > 0)?;
+        let verdict =
+            evaluate_retest_layer(c.side, flipped, bar.close, event == TEvent::RetestHold);
+        Some(crypto_campaign::manage::RetestLayer { verdict, layer_qty })
     }
 
     fn read_stf_bar(

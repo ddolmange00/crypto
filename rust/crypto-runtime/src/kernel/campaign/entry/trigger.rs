@@ -107,7 +107,7 @@ impl StepCampaign<'_> {
 
     /// Cost terms of a card side at this barrier (the C60-10 probe's rule; the inputs the step's
     /// capability mask admits, as the book prices its cards: `book::pricing::compute_pricing`).
-    pub(super) fn compute_terms(
+    pub(crate) fn compute_terms(
         &self,
         lane: &SymbolLane<'_>,
         card: &ScenarioCard,

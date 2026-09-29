@@ -81,6 +81,33 @@ pub struct CampaignState {
     /// The book has been handed this campaign's closure (`CampaignLifecycle::Closed` view, SC-CORE
     /// "캠페인 CLOSED → CLOSED").
     pub closure_reported: bool,
+    /// Management memory the R0~R19 facts read (`campaign::manage::facts`).
+    pub mgmt: ManagementMemory,
+}
+
+/// What management remembers about a campaign between evaluations (MGMT-01 · MGMT-06 · MGMT-07;
+/// `campaign::manage::facts` module docs).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ManagementMemory {
+    /// HOLD_CHECKPOINT state since the first fill (`crypto_campaign::checkpoint`).
+    pub checkpoint: Option<crypto_campaign::checkpoint::CheckpointState>,
+    /// Last CONTINUATION_PROOF instant (an sTF close).
+    pub last_proof_at: Option<Ts>,
+    /// The management target T was reached (TOUCH or beyond) since it was set.
+    pub target_reached: bool,
+    /// Highest leverage `L*` granted to the campaign's legs (the margin re-check reads it).
+    pub leverage: u32,
+    /// PROMOTE records (MGMT-06; once per campaign).
+    pub promotions: Vec<crypto_domain::campaign::PromotionRecord>,
+    /// Management runner alignment: the entry alignment, WITH after PROMOTE.
+    pub alignment: Option<Alignment>,
+    /// Blocking views between the entry band and T when T was set (R17 "새 blocking"); `None`
+    /// until the first evaluation with a T.
+    pub blocking_inside: Option<BTreeSet<ViewId>>,
+    /// `available_at` of the last higher-TF opposite structure flip R7 read.
+    pub htf_flip_seen: Option<Ts>,
+    /// PYRAMID ① layer resting/filled after the last T ACCEPT: `(layer, flipped zone)`.
+    pub pyramid_retest: Option<(u8, ZoneBand)>,
 }
 
 /// Per-step facts of a campaign (reset at step start).
@@ -89,6 +116,8 @@ pub struct CampaignStepFacts {
     pub layer_filled: bool,
     pub realtime_stop_filled: bool,
     pub tactical_filled: Qty,
+    /// BREAK_VOID on the pinned level in this step (`ThesisStep::checkpoint`, L13 · T55).
+    pub break_void: bool,
 }
 
 impl CampaignState {
@@ -323,6 +352,7 @@ fn summarize_campaign(c: &CampaignState) -> CampaignSummary {
             &c.thesis,
             (c.htf_latch, c.next_reservation, c.opened_at, &c.target),
             (c.fill_unmanaged, c.closure_reported),
+            &c.mgmt,
         )),
     }
 }

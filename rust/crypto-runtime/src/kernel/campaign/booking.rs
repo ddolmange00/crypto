@@ -155,6 +155,10 @@ pub(crate) fn book_stage_fill(
         .budget
         .record_fill(order.reservation_id, fill.qty, order.u_px)
         .map_err(campaign_error)?;
+    campaign
+        .budget
+        .record_cost(fill.fee)
+        .map_err(campaign_error)?;
     state
         .debt
         .record_entry_fill(order.campaign_id, fill.qty, at)
@@ -259,6 +263,10 @@ pub(crate) fn book_reduce_fill(
             liquidity,
             decision_mid: None,
         })
+        .map_err(campaign_error)?;
+    campaign
+        .budget
+        .record_cost(fill.fee)
         .map_err(campaign_error)?;
     match cause {
         ReduceCause::ProtectionStop => state.debt.record_protection_fill(campaign_id, fill.qty, at),

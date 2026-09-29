@@ -1,6 +1,6 @@
 //! Entry: stage request, sizing and single-leg feasibility (`super` module docs).
 use crypto_campaign::feasibility::{
-    FeasibilityInput, FeasibilityVerdict, IsolatedPosition, MarginClaim, PositionLeg,
+    FeasibilityGrant, FeasibilityInput, FeasibilityVerdict, IsolatedPosition, PositionLeg,
     evaluate_feasibility,
 };
 use crypto_campaign::sizing::{
@@ -99,7 +99,7 @@ impl StepCampaign<'_> {
         posted: &PostedStage,
         request: &CapitalRequest,
         r0_plan: Money,
-    ) -> Result<Option<(SizedStage, MarginClaim, f64)>, KernelError> {
+    ) -> Result<Option<(SizedStage, FeasibilityGrant, f64)>, KernelError> {
         let policies = &self.config.policies;
         let card = &posted.card;
         let spec = self
@@ -153,7 +153,7 @@ impl StepCampaign<'_> {
         })
         .map_err(campaign_error)?;
         match verdict {
-            FeasibilityVerdict::Feasible(grant) => Ok(Some((sized, grant.margin_claim, a_s))),
+            FeasibilityVerdict::Feasible(grant) => Ok(Some((sized, grant, a_s))),
             FeasibilityVerdict::Denied(denial) => {
                 self.bump_drop("economics", &format!("FEASIBILITY:{denial:?}"));
                 Ok(None)
@@ -173,7 +173,7 @@ impl StepCampaign<'_> {
         else {
             return Ok(None);
         };
-        let Some((sized, claim, a_s)) = self.size_and_check(lane, &posted, &request, r0_plan)?
+        let Some((sized, grant, a_s)) = self.size_and_check(lane, &posted, &request, r0_plan)?
         else {
             return Ok(None);
         };
@@ -189,7 +189,8 @@ impl StepCampaign<'_> {
             intent: posted.intent,
             request,
             sized,
-            claim,
+            claim: grant.margin_claim,
+            leverage: grant.leverage,
             r0_plan,
             terms: posted.terms,
             a_s,

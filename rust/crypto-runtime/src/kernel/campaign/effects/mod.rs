@@ -17,9 +17,10 @@
 //!   E; no sweep record precedes the post) and ticks at once (price posted at the barrier, fillable
 //!   from the next bar); quote basis = the last trade (BOOK MISSING in replay).
 //! - **Tick cancels**: the campaign's `CANCEL` → `Exit`; card no longer open in the book →
-//!   `Ttl`; SCOUT while the card is TRIGGERED → `Triggered` (T68). A deeper sweep has no replan
-//!   (the E·q recomputation is not wired): the order is cancelled (`SweepGateFailed`, the
-//!   conservative branch of T97).
+//!   `Ttl`; SCOUT while the card is TRIGGERED → `Triggered` (T68). A deeper sweep re-computes
+//!   E·q and re-runs the gate (`orders::compute_sweep_replan`, SC-CORE 「논지선 I와 비상선 E」
+//!   cancel/replace, T97); a refused gate cancels (`SweepGateFailed`). The working order's `u`
+//!   follows the replan so the fill books the recomputed risk.
 //! - A terminal order leaves the book: its reservation is released (`Completed` with a fill,
 //!   else `Expired` / `Killed` / `Cancelled`) and `ShadowOrderCanceled` records the end.
 use std::collections::{BTreeMap, BTreeSet};

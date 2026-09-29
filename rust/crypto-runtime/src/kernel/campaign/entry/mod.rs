@@ -67,6 +67,8 @@ pub(crate) struct EntryCandidate {
     pub request: CapitalRequest,
     pub sized: SizedStage,
     pub claim: MarginClaim,
+    /// `L*` of the single-leg feasibility grant (the margin re-check at mark reads the max).
+    pub leverage: u32,
     pub r0_plan: Money,
     pub terms: CostTerms,
     pub a_s: f64,

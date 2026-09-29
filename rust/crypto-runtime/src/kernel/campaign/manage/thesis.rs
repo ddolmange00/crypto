@@ -69,6 +69,7 @@ impl StepCampaign<'_> {
             )
             .map_err(manage_error)?;
             thesis = next;
+            campaign.step_facts.break_void |= step.checkpoint.is_some();
             signals.extend(step.signals);
         }
         if out.closed_stfs.contains(&campaign.stf) {
@@ -86,6 +87,7 @@ impl StepCampaign<'_> {
             )
             .map_err(manage_error)?;
             thesis = next;
+            campaign.step_facts.break_void |= step.checkpoint.is_some();
             signals.extend(step.signals);
         }
         campaign.thesis = Some(thesis);

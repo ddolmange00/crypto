@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "8f3625b59fc71b54d364e0800e446906349ac3c7b89a1d24144714d9cb94d004",
-  "fingerprint_digest": "80fc59934b4e24ce8e361a1cb3f415409cbb1194acaa5f49d38aaebf452d4ef2",
+  "run_key": "7c719cc278feb8740e0bda548d1d026d05b00dc20ea11f813b351b74d3aae78b",
+  "fingerprint_digest": "9d7635b725ccd4a2ac9cfd266f58b73fa8b1e07325d344e334d9bdd8030581ab",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "5bb167843d9c190a3847df8113564df620d7d9d24be94eff15add9be48572024",
-  "transition_count": 3397,
+  "decision_hash": "c009e0f82e2a77ffb435a5f9ce52c126f1974250f1456fe1289bbb46f235357c",
+  "transition_count": 3400,
   "checkpoint_hashes": [
     [
       1025,
-      "a0ba87a2cafba1205390645e38b3f2d76fdca14e753b9e1e4ec38ebc835a3b43"
+      "16d25c18a22764e52d254ac6245442bbb9069f310e994256c6c4b205b0cec1de"
     ],
     [
       2050,
-      "ddd784c9258136cf88e1449cae7fb1d1d0f15fe22d225367b34422371a71e691"
+      "8c394c242ba16d8216d696dc8dbf9594ba4afea88272bd14ca0f86f14f367364"
     ],
     [
       3072,
-      "df9a517701f1d09a9c853141aab32fd0e1872b255e308e868ece291cbb7d3c55"
+      "bd40a67605a65dbcd75984d8f8e707e6d396541aca33805e3fb31f8321fee4cb"
     ]
   ],
   "refreeze": [
@@ -71,6 +71,11 @@
       "2026-09-29",
       "crypto-runtime.kernel.v6",
       "engine v6 (PLAN I33 C90-02 funding settlements): perp funding is booked on the held inventory at every settlement instant (kernel/funding.rs: lake funding_1m rows PIT at the first barrier >= admitted_at, mark = the replay LAST_1M close of the minute closing at the settlement instant, payment = qty x mark x rate, long pays when rate > 0 and short receives, through CampaignLedger::record_funding; cost.funding_fallback 0.01%/8h paid at the 00/08/16 UTC grid where funding is MISSING, FundingBasis::FallbackAssumed); the equity snapshot (sizing basis) subtracts signed funding, CampaignClosed payloads gain funding_e16, the decision-state summary gains funding_closed/funding_settled. btc_2026_08: transitions 3397 = 3397 (checkpoint hashes moved with the CampaignClosed payload field and engine v6); fx0918b: transitions 72 = 72 (2026-09 funding not archived: fallback settlements). Decision counts unchanged (tests/kernel_funding.rs; ladder ③ account path emits funding in day/campaign/summary lines)."
+    ],
+    [
+      "2026-09-29",
+      "crypto-runtime.kernel.v7",
+      "engine v7 (PLAN I33 C90-02 management facts): the ManageInput fields the kernel filled with neutral values are wired to their canon producers (kernel/campaign/manage/{facts,checkpoint,advance}.rs): HOLD_CHECKPOINT R12 (crypto_campaign::checkpoint at the card-sTF close; fees + paid funding enter CampaignBudget::record_cost), margin re-check at mark R3 (isolated liquidation at the granted L* vs E_rt -/+ B), R10 gates DATA_GAP/MARK_UNAVAILABLE/W4/LLM fallback, R7 higher-TF opposite structure (assess_trend 4H/D1 flip), THESIS_DEGRADE flow/alignment/room re-check, PULLBACK_RESUME (pyramid::evaluate_trigger on k_trail swings), PROMOTE verdict (promotion::evaluate_promotion over the domain Campaign) + campaign-side MGMT-06 delta, REPLAN (next blocking view: beyond T after ACCEPT, beyond the entry band on R17), R17 new blocking inside, PYRAMID eligibility (reserve gate facts); the entry path skips cards whose decision blocked increases; a deeper sweep recomputes E and q (T97) instead of cancelling. btc_2026_08: transitions 3397 -> 3400 (ManageIntent 6 -> 8: +R17 Replan, +R11 T(Approach); FillObserved 5 -> 6; exits EMERGENCY 1 + T1_REJECT_RUNNER 1 unchanged; 8 trigger drops MANAGE_INCREASE_BLOCKED). fx0918b: transitions 72 -> 73. Not built (module docs): ScenarioChangeRequest -> ScenarioRevision leg of PROMOTE/REPLAN, PYRAMID order posting (decided and recorded only), build_stage fact (BUILD posts through the entry path)."
     ]
   ]
 }

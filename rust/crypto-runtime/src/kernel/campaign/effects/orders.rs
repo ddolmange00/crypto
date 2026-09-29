@@ -2,13 +2,14 @@
 //! the re-arm acknowledgement (`super` module docs).
 use crypto_campaign::reservation::ReleaseReason;
 use crypto_domain::ids::{CampaignId, Digest32};
-use crypto_domain::num::Qty;
+use crypto_domain::num::{E8, Money, Px, Qty, floor_to_step, stop_outward};
 use crypto_domain::scenario::{EntryStage, ScenarioLifecycle};
 use crypto_domain::shadow::{OrderIntent, OrderState, ProtectionStateFields, ProtectionStatus};
 use crypto_domain::symbol::Side;
 use crypto_domain::transition::DurableTransitionKind as K;
+use crypto_scenario::risk_geometry::{RoomVerdict, compute_a_buffer, entry_price_limit, room_gate};
 use crypto_shadow::limit_policy::{
-    LimitAction, LimitTick, QuoteBasis, UpstreamCancel, WorkingOrder,
+    LimitAction, LimitTick, QuoteBasis, SweepReplan, UpstreamCancel, WorkingOrder,
 };
 
 use super::{ApprovedEntryMeta, effect_error, read_fill_arms};
@@ -201,12 +202,32 @@ impl StepCampaign<'_> {
                     cancel,
                     fill_arms: &arms,
                 };
+                let mut replanned_u: Option<Px> = None;
                 let step = order
                     .order
-                    .evaluate_tick(&tick, |_| None, &self.config.policies.fill)
+                    .evaluate_tick(
+                        &tick,
+                        |sweep| {
+                            let (replan, u_px) =
+                                self.compute_sweep_replan(state, lane, &order, sweep)?;
+                            replanned_u = Some(u_px);
+                            Some(replan)
+                        },
+                        &self.config.policies.fill,
+                    )
                     .map_err(effect_error)?;
-                if let LimitAction::Cancel(cause) = step.action {
-                    self.bump_drop("fill", &format!("ORDER_CANCEL:{cause:?}"));
+                match step.action {
+                    LimitAction::Cancel(cause) => {
+                        self.bump_drop("fill", &format!("ORDER_CANCEL:{cause:?}"));
+                    }
+                    LimitAction::ReplaceOnSweep { .. } => {
+                        if let Some(u_px) = replanned_u {
+                            next.u_px = u_px;
+                        }
+                        next.sweep_extreme = order.sweep_extreme;
+                        self.bump_drop("fill", "ORDER_SWEEP_REPLAN");
+                    }
+                    _ => {}
                 }
                 next.order = step.order;
             }
@@ -217,6 +238,68 @@ impl StepCampaign<'_> {
             }
         }
         Ok(())
+    }
+
+    /// T97 cancel/replace after a deeper sweep (`super` module docs): `E' = min(I, sweep) −
+    /// max(m·A_pin, tick)` (long; short mirrored) aligned outward, the room gate re-run at the
+    /// resting price on the card's `T1_near` with `E'`, and `q' = floor_step(q·u / u')` (never
+    /// more than the approved quantity). `None` = the gate refused (the order is cancelled).
+    fn compute_sweep_replan(
+        &self,
+        state: &DecisionState,
+        lane: Option<&SymbolLane<'_>>,
+        order: &StageOrder,
+        sweep: Px,
+    ) -> Option<(SweepReplan, Px)> {
+        let lane = lane?;
+        let c = state.campaigns.get(&order.campaign_id)?;
+        let book = lane.book().read_card(c.card_id).ok()??;
+        let terms = self.compute_terms(lane, book.card).ok()??;
+        let policies = &self.config.policies;
+        let tick = self.config.tick;
+        let buffer = compute_a_buffer(policies.scenario.emergency_m, c.geometry.a_f64)
+            .ok()?
+            .max(tick);
+        let side = c.side;
+        let raw = match side {
+            Side::Long => {
+                let thesis = c.geometry.lo.0.checked_sub(c.geometry.eps.0)?;
+                Px(thesis.min(sweep.0).checked_sub(buffer.0)?)
+            }
+            Side::Short => {
+                let thesis = c.geometry.hi.0.checked_add(c.geometry.eps.0)?;
+                Px(thesis.max(sweep.0).checked_add(buffer.0)?)
+            }
+        };
+        let emergency = stop_outward(raw, tick, side).ok()?;
+        let resting = order.order.resting_px()?;
+        let t1 = book.gate.t1_near;
+        let thresholds = policies.scenario.gate_thresholds(book.card.alignment);
+        let reading = room_gate(side, resting, emergency, t1, &terms, thresholds).ok()?;
+        if reading.verdict != RoomVerdict::Pass || reading.u.0 <= 0 {
+            return None;
+        }
+        let scale = i128::from(E8);
+        let u_px = Px(i64::try_from((reading.u.0 + scale - 1) / scale).ok()?);
+        let risk = Money::notional(order.u_px, order.order.target());
+        let units = i64::try_from(risk.0.div_euclid(i128::from(u_px.0))).ok()?;
+        let spec = self.config.specs.get(&c.symbol)?;
+        let qty = floor_to_step(Qty(units), spec.step)
+            .ok()?
+            .min(order.order.target());
+        if qty.0 <= 0 {
+            return None;
+        }
+        let room_limit_px =
+            entry_price_limit(side, t1, emergency, &terms, thresholds, tick).ok()?;
+        Some((
+            SweepReplan {
+                emergency_px: emergency,
+                qty,
+                room_limit_px,
+            },
+            u_px,
+        ))
     }
 
     fn read_upstream_cancel(

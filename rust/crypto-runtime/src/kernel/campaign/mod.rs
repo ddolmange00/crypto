@@ -103,12 +103,15 @@ impl<'c> StepCampaign<'c> {
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
         let mut manage_effects = Vec::new();
+        let mut blocked_cards = BTreeSet::new();
         for (lane, out) in lanes.iter().zip(outs) {
             if frozen.contains(&lane.symbol()) || out.frozen {
                 continue;
             }
             let emissions = self.step_theses(state, lane, out)?;
-            manage_effects.extend(self.manage_campaigns(state, lane, out, &emissions, work)?);
+            let outcome = self.manage_campaigns(state, lane, out, &emissions, work)?;
+            manage_effects.extend(outcome.effects);
+            blocked_cards.extend(outcome.blocked_cards);
         }
         let equity = self.compute_equity(state, lanes)?;
         let mut candidates = Vec::new();
@@ -121,6 +124,13 @@ impl<'c> StepCampaign<'c> {
                 continue;
             }
             for card_id in lane.book().read_open_card_ids() {
+                if blocked_cards.contains(&card_id) {
+                    // MGMT-01 R7 · R9 · R10 · R18: the management decision blocked increases of
+                    // this campaign in this step, so no BUILD stage posts (the trigger is not
+                    // consumed and is evaluated again once the block lifts).
+                    self.bump_drop("trigger", "MANAGE_INCREASE_BLOCKED");
+                    continue;
+                }
                 if let Some(posted) = self.evaluate_card_entry(state, lane, card_id, work)?
                     && let Some(candidate) = self.size_entry(state, lane, posted, equity)?
                 {
