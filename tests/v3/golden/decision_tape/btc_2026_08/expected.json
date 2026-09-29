@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "d0a2a79e144ac4f832be93d47acf559c603cbd1664261dfde021542e3dc35d87",
-  "fingerprint_digest": "49166db4bc02c0cfd7c6325322cf876b6d3673734629654aa4c7bc35c90a135a",
+  "run_key": "8f3625b59fc71b54d364e0800e446906349ac3c7b89a1d24144714d9cb94d004",
+  "fingerprint_digest": "80fc59934b4e24ce8e361a1cb3f415409cbb1194acaa5f49d38aaebf452d4ef2",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "d1b8291477dc08e4e01f0e9fc228b59d1e20fa10de34d9b53c2a86788b4f568f",
+  "decision_hash": "5bb167843d9c190a3847df8113564df620d7d9d24be94eff15add9be48572024",
   "transition_count": 3397,
   "checkpoint_hashes": [
     [
       1025,
-      "4e0df3f1f48f98301f5b8e9d83b45b443da4f79639faaea73d6209ae21985f8a"
+      "a0ba87a2cafba1205390645e38b3f2d76fdca14e753b9e1e4ec38ebc835a3b43"
     ],
     [
       2050,
-      "2a2306c304d85e1d6f923662798ae9e8ac39cda25803e458af344289deb74e27"
+      "ddd784c9258136cf88e1449cae7fb1d1d0f15fe22d225367b34422371a71e691"
     ],
     [
       3072,
-      "7b046b13b3095357c32b2d2eebcd8caac35c0b1fe8c688fc421eb1650fac9093"
+      "df9a517701f1d09a9c853141aab32fd0e1872b255e308e868ece291cbb7d3c55"
     ]
   ],
   "refreeze": [
@@ -66,6 +66,11 @@
       "2026-09-28",
       "crypto-runtime.kernel.v5",
       "engine v5 + PLAN I38-e (Deribit DVOL/GEX -> VOL_REGIME/OPTIONS_GAMMA BTC/ETH only, Coinbase-vs-Binance premium -> CROSS_VENUE): config_hashes gains options/cross_venue sections + capability rows OPTIONS_DVOL/OPTIONS_GAMMA/CROSS_VENUE_PREMIUM; arms 28/29 OFF. btc_2026_08: transitions 3397=3397 unchanged, at least one card carries VOL_REGIME (August 2026 real DVOL backfill); OPTIONS_GAMMA/CROSS_VENUE empty this window (no wall landed in a card zone; premium artifact is forward-only and postdates August). fx0918b: transitions 72=72 unchanged. Decision counts unchanged, only the fingerprint/evidence changed (tests/options_cross_venue_context.rs)."
+    ],
+    [
+      "2026-09-29",
+      "crypto-runtime.kernel.v6",
+      "engine v6 (PLAN I33 C90-02 funding settlements): perp funding is booked on the held inventory at every settlement instant (kernel/funding.rs: lake funding_1m rows PIT at the first barrier >= admitted_at, mark = the replay LAST_1M close of the minute closing at the settlement instant, payment = qty x mark x rate, long pays when rate > 0 and short receives, through CampaignLedger::record_funding; cost.funding_fallback 0.01%/8h paid at the 00/08/16 UTC grid where funding is MISSING, FundingBasis::FallbackAssumed); the equity snapshot (sizing basis) subtracts signed funding, CampaignClosed payloads gain funding_e16, the decision-state summary gains funding_closed/funding_settled. btc_2026_08: transitions 3397 = 3397 (checkpoint hashes moved with the CampaignClosed payload field and engine v6); fx0918b: transitions 72 = 72 (2026-09 funding not archived: fallback settlements). Decision counts unchanged (tests/kernel_funding.rs; ladder ③ account path emits funding in day/campaign/summary lines)."
     ]
   ]
 }

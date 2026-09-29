@@ -65,7 +65,12 @@ use crate::perf::campaign::build_spec;
 /// DVOL/GEX give `VOL_REGIME` · `OPTIONS_GAMMA` (BTC/ETH only) and the Coinbase-vs-Binance premium gives
 /// `CROSS_VENUE`; switches `options_context` · `cross_venue_context`, the two artifact digests and rule
 /// constants in the fingerprint.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v5";
+/// v6 (2026-09-29, PLAN I33 C90-02): perp funding settlements are booked on the held inventory
+/// (`kernel::funding`: `funding_1m` rows PIT at the first barrier ≥ `available_at`, mark = the
+/// replay's `LAST_1M` close at the settlement instant, `cost.funding_fallback` 0.01 %/8h paid
+/// where MISSING) through `CampaignLedger::record_funding`; the equity snapshot (sizing basis)
+/// and the closed campaigns' `funding_e16` carry it, so decisions can change through size.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v6";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
@@ -210,7 +215,13 @@ pub fn build_lake_tape(
 /// The chained digest of every step's barrier and event ids, the events of a step in Tape total
 /// order (`TapeOrderKey`, then event id): arrival order inside a barrier does not change it (T92).
 pub fn compute_tape_hash(steps: &[TapeStep]) -> Result<Digest32, ReplayError> {
-    let mut hash = [0u8; 32];
+    chain_tape_hash(Digest32([0u8; 32]), steps)
+}
+
+/// [`compute_tape_hash`] continued from `seed`: chaining the month chunks of one window in order
+/// from the zero seed gives the whole window's hash (`super::kernel_stage` streams the Tape).
+pub fn chain_tape_hash(seed: Digest32, steps: &[TapeStep]) -> Result<Digest32, ReplayError> {
+    let mut hash = seed.0;
     for step in steps {
         crate::kernel::event::sort_step_events(&step.batch, &step.payloads).map_err(refuse)?;
         let at = step.batch.decision_at;
@@ -309,42 +320,83 @@ pub struct LoadedRun {
 impl LoadedRun {
     /// The kernel's symbol sources (borrowing the loaded books).
     pub fn build_sources(&self) -> Result<Vec<SymbolSource<'_>>, ReplayError> {
-        self.books
-            .iter()
-            .map(|(symbol, book)| {
-                Ok(SymbolSource {
-                    symbol: *symbol,
-                    book,
-                    history_start: *self
-                        .history_starts
-                        .get(symbol)
-                        .ok_or_else(|| refuse("history start"))?,
-                    last_close: self.last_close,
-                    context: self
-                        .contexts
-                        .get(symbol)
-                        .unwrap_or(&super::context::EMPTY_CONTEXT),
-                })
-            })
-            .collect()
+        build_symbol_sources(
+            &self.books,
+            &self.contexts,
+            &self.history_starts,
+            self.last_close,
+        )
     }
 }
 
-/// Loads the lake, the history books and the Tape of `spec` (module docs); `transform` edits the
-/// Tape before the identity is derived.
-pub fn load_kernel_run(
+/// The kernel's symbol sources over loaded books, context rows and history starts.
+fn build_symbol_sources<'s>(
+    books: &'s BTreeMap<Symbol, crate::dump::book::BarBook>,
+    contexts: &'s BTreeMap<Symbol, super::context::ContextSeries>,
+    history_starts: &BTreeMap<Symbol, Ts>,
+    last_close: Ts,
+) -> Result<Vec<SymbolSource<'s>>, ReplayError> {
+    books
+        .iter()
+        .map(|(symbol, book)| {
+            Ok(SymbolSource {
+                symbol: *symbol,
+                book,
+                history_start: *history_starts
+                    .get(symbol)
+                    .ok_or_else(|| refuse("history start"))?,
+                last_close,
+                context: contexts
+                    .get(symbol)
+                    .unwrap_or(&super::context::EMPTY_CONTEXT),
+            })
+        })
+        .collect()
+}
+
+/// The history books, context rows and history starts of a run's symbols (what the kernel reads
+/// beside the Tape), loaded through the holdout read guard.
+pub struct RunSources {
+    pub books: BTreeMap<Symbol, crate::dump::book::BarBook>,
+    pub contexts: BTreeMap<Symbol, super::context::ContextSeries>,
+    pub history_starts: BTreeMap<Symbol, Ts>,
+    pub last_close: Ts,
+}
+
+impl RunSources {
+    /// The kernel's symbol sources (borrowing the loaded books).
+    pub fn build_sources(&self) -> Result<Vec<SymbolSource<'_>>, ReplayError> {
+        build_symbol_sources(
+            &self.books,
+            &self.contexts,
+            &self.history_starts,
+            self.last_close,
+        )
+    }
+}
+
+/// Opens the guarded lake reader of every symbol of `spec` (`ledger` = the read guard).
+pub fn open_lakes<'g>(
     spec: &KernelRunSpec,
-    transform: Option<&dyn Fn(Tape) -> Tape>,
-) -> Result<LoadedRun, ReplayError> {
-    let started = Instant::now();
-    let ledger = HoldoutLedger::load(&spec.ledger)?;
+    ledger: &'g HoldoutLedger,
+) -> Result<BTreeMap<Symbol, LakeMonths<'g>>, ReplayError> {
     let mut lakes = BTreeMap::new();
     for symbol in &spec.symbols {
         lakes.insert(
             *symbol,
-            LakeMonths::open(&build_source(spec, *symbol), &ledger)?,
+            LakeMonths::open(&build_source(spec, *symbol), ledger)?,
         );
     }
+    Ok(lakes)
+}
+
+/// Loads the history books and the context rows of `spec` from `lakes` (module docs of
+/// [`load_kernel_run`]; the read of every symbol is validated against `ledger` first).
+pub fn load_run_sources(
+    spec: &KernelRunSpec,
+    ledger: &HoldoutLedger,
+    lakes: &BTreeMap<Symbol, LakeMonths<'_>>,
+) -> Result<RunSources, ReplayError> {
     let grid = spec.stfs.first().copied().unwrap_or(Tf::H1);
     let (first, last) = compute_grid_closes(grid, spec.from_us, spec.to_us)?;
     let mut books = BTreeMap::new();
@@ -365,6 +417,24 @@ pub fn load_kernel_run(
         );
         starts.insert(*symbol, history_start);
     }
+    Ok(RunSources {
+        books,
+        contexts,
+        history_starts: starts,
+        last_close: last,
+    })
+}
+
+/// Loads the lake, the history books and the Tape of `spec` (module docs); `transform` edits the
+/// Tape before the identity is derived.
+pub fn load_kernel_run(
+    spec: &KernelRunSpec,
+    transform: Option<&dyn Fn(Tape) -> Tape>,
+) -> Result<LoadedRun, ReplayError> {
+    let started = Instant::now();
+    let ledger = HoldoutLedger::load(&spec.ledger)?;
+    let lakes = open_lakes(spec, &ledger)?;
+    let sources = load_run_sources(spec, &ledger, &lakes)?;
     let tape = build_lake_tape(spec, &lakes)?;
     let tape = match transform {
         Some(transform) => {
@@ -379,10 +449,10 @@ pub fn load_kernel_run(
         config,
         fingerprint,
         tape,
-        books,
-        contexts,
-        history_starts: starts,
-        last_close: last,
+        books: sources.books,
+        contexts: sources.contexts,
+        history_starts: sources.history_starts,
+        last_close: sources.last_close,
         load_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
 }
@@ -429,6 +499,15 @@ pub fn build_kernel_config(
     spec: &KernelRunSpec,
     tape: &Tape,
 ) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
+    build_kernel_config_for_tape_hash(spec, tape.tape_hash)
+}
+
+/// [`build_kernel_config`] from the Tape's hash alone (a streamed Tape is hashed before any step
+/// is materialized for the kernel, `super::kernel_stage`).
+pub fn build_kernel_config_for_tape_hash(
+    spec: &KernelRunSpec,
+    tape_hash: Digest32,
+) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
     let (recipes, package_set_hash) =
         crate::recipe_cli::load_recipe_catalog(&spec.strategies_root).map_err(refuse)?;
     let macro_ctx = super::context::MacroContext::load(
@@ -457,7 +536,7 @@ pub fn build_kernel_config(
         &cross_venue_ctx.identity(),
     )?;
     let run_key = RunKey::derive(
-        tape.tape_hash,
+        tape_hash,
         fingerprint.digest()?,
         package_set_hash,
         fingerprint.capability_mask_hash,

@@ -22,16 +22,22 @@ use crypto_runtime::dump::{
     parse_venue_arg,
 };
 use crypto_runtime::perf::{PerfStage, PerfStepCommand, execute_perf_step};
+use crypto_runtime::replay::kernel_stage::{
+    KernelStageCommand, TapeChunking, build_kernel_stage_line, build_run_line,
+    execute_kernel_stage_observed,
+};
 use crypto_runtime::replay::{ScenarioReplayCommand, build_replay_line, execute_scenario_replay};
 
 use super::exit_code_for;
 
 #[derive(Debug, Args)]
 pub(super) struct ReplayArgs {
-    /// Stage: scenario (map + LSM + ScenarioBook).
-    #[arg(long, value_parser = ["scenario"])]
+    /// Stage: scenario (map + LSM + ScenarioBook), or kernel (the full kernel, one isolated
+    /// $10k run per manifest symbol × window — the ladder ③ standalone account path,
+    /// `crypto_runtime::replay::kernel_stage`).
+    #[arg(long, value_parser = ["scenario", "kernel"])]
     stage: String,
-    /// Run manifest (JSON, `crypto_runtime::replay::manifest`).
+    /// Run manifest (JSON, `crypto_runtime::replay::manifest`; its `stage` must match).
     #[arg(long)]
     run_manifest: PathBuf,
     /// JSONL output file (created or truncated).
@@ -41,6 +47,16 @@ pub(super) struct ReplayArgs {
     lake_root: PathBuf,
     #[arg(long, default_value = "config/v3/holdout_ledger.jsonl")]
     ledger: PathBuf,
+    /// Kernel stage: MMR model (`crypto_campaign::feasibility::parse_mmr_table`).
+    #[arg(long, default_value = "config/v3/mmr_table.v1.toml")]
+    mmr_table: PathBuf,
+    /// Kernel stage: strategies root holding the recipe packages.
+    #[arg(long, default_value = "strategies")]
+    strategies: PathBuf,
+    /// Kernel stage: Tape materialization — monthly (streamed, bounded memory; default) or whole
+    /// (one Tape in memory, the one-shot path). Same output either way.
+    #[arg(long, default_value = "monthly", value_parser = ["monthly", "whole"])]
+    tape_chunking: String,
 }
 
 #[derive(Debug, Subcommand)]
@@ -268,6 +284,9 @@ pub(super) fn execute_liqmap_dump_args(args: LiqMapDumpArgs) -> anyhow::Result<E
 }
 
 pub(super) fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
+    if args.stage == "kernel" {
+        return execute_kernel_stage_args(args);
+    }
     let command = ScenarioReplayCommand {
         manifest: args.run_manifest,
         out: args.out,
@@ -277,6 +296,27 @@ pub(super) fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> 
     let report = execute_scenario_replay(&command)?;
     println!("{}", build_replay_line(&report));
     Ok(exit_code_for(report.error_lines == 0))
+}
+
+/// `replay --stage kernel`: one progress line per finished run (stderr), the report line last
+/// (stdout); exit 0, or 2 = refused (manifest, ledger, lake) or a kernel error.
+fn execute_kernel_stage_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
+    let chunking = TapeChunking::parse(&args.tape_chunking)
+        .with_context(|| format!("--tape-chunking {}", args.tape_chunking))?;
+    let command = KernelStageCommand {
+        manifest: args.run_manifest,
+        out: args.out,
+        lake_root: args.lake_root,
+        ledger: args.ledger,
+        mmr_table: args.mmr_table,
+        strategies_root: args.strategies,
+        chunking,
+    };
+    let report = execute_kernel_stage_observed(&command, &mut |run| {
+        eprintln!("{}", build_run_line(run));
+    })?;
+    println!("{}", build_kernel_stage_line(&report));
+    Ok(ExitCode::SUCCESS)
 }
 
 pub(super) fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCode> {

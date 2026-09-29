@@ -147,6 +147,8 @@ pub struct CampaignPayload {
     pub build: BuildPhase,
     pub realized_e16: String,
     pub fees_e16: String,
+    /// Σ signed funding booked on the campaign (`super::funding`; paid > 0).
+    pub funding_e16: String,
     pub exit: Option<ExitReason>,
 }
 

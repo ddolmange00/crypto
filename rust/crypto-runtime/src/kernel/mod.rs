@@ -5,7 +5,9 @@
 //! 1. ① `AuthorityChanged` — inbox commands in `inbox_seq` order ([`authority`]); genesis is
 //!    `KILL_ENTRIES` and nothing opens before an applied `KILL_CLEAR` (§6-3, T127).
 //! 2. ② capability facts → `CapabilityDegraded/Recovered`.
-//! 3. Before ③: the fills of the minute that just closed — working increase orders
+//! 3. Before ③: the funding settlements of every symbol that became visible by the barrier, on
+//!    the inventory held ([`funding`]: `funding_1m` rows PIT, the canon fallback where MISSING);
+//!    then the fills of the minute that just closed — working increase orders
 //!    (`crypto_shadow::fills::evaluate_order_bar`, trade-through booked, queue-capped), reduce-only
 //!    exits admitted at the previous step (next bar's open ∓ slip), resting TACTICAL orders — then
 //!    every pending `E_rt` with `effective_from ≤ decision_at` ([`protection`]).
@@ -71,6 +73,7 @@ mod authority;
 pub mod campaign;
 pub mod event;
 mod feed;
+mod funding;
 pub mod ledger;
 pub mod payload;
 mod protection;
@@ -340,6 +343,7 @@ impl<'a> Kernel<'a> {
         for lane in &mut self.lanes {
             lane.record_marks(&inputs, at);
         }
+        funding::apply_funding_settlements(&mut state, &self.lanes, self.config, at)?;
         protection::apply_minute_fills(
             &mut state,
             &mut self.lanes,

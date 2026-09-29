@@ -72,7 +72,7 @@ pub struct SymbolSpec {
 pub struct ReplayManifest {
     pub schema: String,
     pub run_id: String,
-    /// `scenario`.
+    /// `scenario`, or `kernel` (`super::kernel_stage`).
     pub stage: String,
     pub venue: String,
     pub symbols: Vec<SymbolSpec>,
@@ -158,11 +158,23 @@ fn refuse(rule: &'static str, detail: impl Into<String>) -> ReplayError {
     }
 }
 
-/// Reads and checks the manifest at `path` against `ledger` (module docs).
+/// Reads and checks the manifest at `path` against `ledger` (module docs) for the scenario stage.
 pub fn load_manifest(
     path: &Path,
     ledger_path: &Path,
     ledger: &HoldoutLedger,
+) -> Result<ValidManifest, ReplayError> {
+    load_manifest_for_stage(path, ledger_path, ledger, "scenario")
+}
+
+/// [`load_manifest`] for the replay stage named `stage` (`scenario`, or `kernel` =
+/// `super::kernel_stage`): the manifest's `stage` field must name it; every other check is the
+/// same (window rule, `config_hash` of the shared policy set).
+pub fn load_manifest_for_stage(
+    path: &Path,
+    ledger_path: &Path,
+    ledger: &HoldoutLedger,
+    stage: &str,
 ) -> Result<ValidManifest, ReplayError> {
     let bytes = std::fs::read(path).map_err(|source| ReplayError::Io {
         path: path.to_path_buf(),
@@ -173,7 +185,7 @@ pub fn load_manifest(
     let manifest_hash = canonical_digest(MANIFEST_TAG, &value)?;
     let fixed = [
         (manifest.schema.as_str(), MANIFEST_SCHEMA, "schema"),
-        (manifest.stage.as_str(), "scenario", "stage"),
+        (manifest.stage.as_str(), stage, "stage"),
         (manifest.policy_set.as_str(), POLICY_SET, "policy_set"),
         (
             manifest.history_start_rule.as_str(),

@@ -90,6 +90,12 @@ pub(crate) fn build_campaign_payload(
             .0
             .to_string(),
         fees_e16: campaign.ledger.fees_paid().0.to_string(),
+        funding_e16: campaign
+            .ledger
+            .funding_paid()
+            .map_err(campaign_error)?
+            .0
+            .to_string(),
         exit,
     })
 }
@@ -305,6 +311,7 @@ pub(crate) fn close_campaign(
     campaign.pending_stop = None;
     let realized = campaign.ledger.realized().map_err(campaign_error)?;
     let fees = campaign.ledger.fees_paid();
+    let funding = campaign.ledger.funding_paid().map_err(campaign_error)?;
     work.push(
         K::CampaignClosed,
         at,
@@ -317,6 +324,10 @@ pub(crate) fn close_campaign(
     state.fees_closed = state
         .fees_closed
         .checked_add(fees)
+        .map_err(campaign_error)?;
+    state.funding_closed = state
+        .funding_closed
+        .checked_add(funding)
         .map_err(campaign_error)?;
     state.tactical.remove(&campaign_id);
     state.exits.retain(|exit| exit.campaign_id != campaign_id);

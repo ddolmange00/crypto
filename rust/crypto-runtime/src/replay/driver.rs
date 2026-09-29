@@ -156,6 +156,14 @@ pub struct ScenarioDriver<'a> {
     liq: Option<crypto_map::liquidation::LiqMapRunner>,
 }
 
+impl<'a> ScenarioDriver<'a> {
+    /// The window's context rows (the kernel's funding settlements read the same series the
+    /// cost gates read, `crate::kernel::funding`).
+    pub fn context(&self) -> &'a ContextSeries {
+        self.settings.context
+    }
+}
+
 fn is_close_of(tf: Tf, at: Ts) -> Result<bool, DumpError> {
     Ok(tf.bar_close(tf.bar_open(Ts(at.0 - 1))?)? == at)
 }

@@ -200,6 +200,28 @@ impl<'a> SymbolLane<'a> {
         self.driver.costs()
     }
 
+    /// The run's context rows of this symbol (funding settlements, `super::funding`).
+    pub fn context(&self) -> &'a crate::replay::context::ContextSeries {
+        self.driver.context()
+    }
+
+    /// The mark at the instant `at`: the mark minute closing at `at` (S3 official when received,
+    /// else S4 last-trade close, `record_marks`), else the latest retained mark minute before it,
+    /// else the last confirmed 1m close; `None` before any bar.
+    pub fn read_mark_close_at(&self, at: Ts) -> Option<crypto_domain::num::Px> {
+        let close_of = |minute: &MarkMinute| {
+            minute
+                .official
+                .map(|official| official.bar.close)
+                .or(minute.last.map(|bar| bar.close))
+        };
+        self.marks
+            .range(..at)
+            .rev()
+            .find_map(|(_, minute)| close_of(minute))
+            .or_else(|| self.feed.m1.bars.last().map(|bar| bar.bar.close))
+    }
+
     /// Fill arms of the symbol's orders at `at`: `crypto_scenario::micro::evaluate_scout_route`
     /// (EXEC-00 3-arm; the queue arm needs BOOK and TRADE READY, so a replay without a book never
     /// admits it — `kernel::protection` module docs).

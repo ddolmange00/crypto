@@ -60,6 +60,7 @@ impl<'c> StepCampaign<'c> {
         let error = |e: crypto_domain::num::NumError| KernelError::Campaign(e.to_string());
         let mut realized = state.realized_closed;
         let mut fees = state.fees_closed;
+        let mut funding = state.funding_closed;
         let mut unrealized = Money(0);
         for campaign in state.campaigns.values().filter(|c| c.is_open()) {
             realized = realized
@@ -67,6 +68,9 @@ impl<'c> StepCampaign<'c> {
                 .map_err(error)?;
             fees = fees
                 .checked_add(campaign.ledger.fees_paid())
+                .map_err(error)?;
+            funding = funding
+                .checked_add(campaign.ledger.funding_paid().map_err(error)?)
                 .map_err(error)?;
             let mark = lanes
                 .iter()
@@ -83,7 +87,7 @@ impl<'c> StepCampaign<'c> {
             init: self.config.policies.risk.shadow_equity_init,
             realized_pnl: realized,
             fees_paid: fees,
-            funding_paid: Money(0),
+            funding_paid: funding,
             unrealized_at_mark: unrealized,
         })
         .map_err(|e| KernelError::Campaign(e.to_string()))

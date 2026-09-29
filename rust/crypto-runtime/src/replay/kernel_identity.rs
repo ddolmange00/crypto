@@ -109,16 +109,9 @@ fn build_config_hashes(
     Ok(hashes)
 }
 
-/// The SemanticFingerprint of `spec` (module docs).
-pub fn build_fingerprint(
-    spec: &KernelRunSpec,
-    package_set_hash: Digest32,
-    macro_identity: &MacroIdentity,
-    text_ctx: &TextContext,
-    options_identity: &OptionsIdentity,
-    cross_venue_identity: &CrossVenueIdentity,
-) -> Result<SemanticFingerprint, ReplayError> {
-    let text_identity = text_ctx.identity();
+/// The capability mask of `spec` (module docs): `(capability, state)` pairs in mask order, the
+/// input of `capability_mask_hash`.
+pub fn build_capability_mask(spec: &KernelRunSpec) -> Vec<(String, String)> {
     let capabilities = super::inputs::build_capabilities(CapabilityState::Missing, false);
     let mut mask: Vec<(String, String)> = capabilities
         .bars
@@ -142,6 +135,20 @@ pub fn build_fingerprint(
     ] {
         mask.push((name.to_string(), state.to_string()));
     }
+    mask
+}
+
+/// The SemanticFingerprint of `spec` (module docs).
+pub fn build_fingerprint(
+    spec: &KernelRunSpec,
+    package_set_hash: Digest32,
+    macro_identity: &MacroIdentity,
+    text_ctx: &TextContext,
+    options_identity: &OptionsIdentity,
+    cross_venue_identity: &CrossVenueIdentity,
+) -> Result<SemanticFingerprint, ReplayError> {
+    let text_identity = text_ctx.identity();
+    let mask = build_capability_mask(spec);
     let capability_mask_hash = canonical_digest("crypto.v3.CapabilityMask.v1", &mask)?;
     let version = |name: &str| format!("{name}:v3_initial:{KERNEL_ENGINE_VERSION}");
     let ordering = crypto_domain::envelope::ORDERING_CONTRACT_VERSION;

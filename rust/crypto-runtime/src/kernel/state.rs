@@ -155,9 +155,13 @@ pub struct DecisionState {
     pub trigger_ledgers: BTreeMap<Symbol, crypto_scenario::trigger::TriggerLedger>,
     /// Stage fills not yet handed to the symbol's book (⑦ reads them at its next book step).
     pub pending_fill_facts: BTreeMap<Symbol, Vec<FillFact>>,
-    /// Realized PnL and fees of closed campaigns (equity snapshot input).
+    /// Realized PnL, fees and signed funding of closed campaigns (equity snapshot input).
     pub realized_closed: Money,
     pub fees_closed: Money,
+    pub funding_closed: Money,
+    /// Last funding settlement instant booked per symbol (`super::funding`; absent = none since
+    /// genesis).
+    pub funding_settled: BTreeMap<Symbol, Ts>,
     pub last_decision_at: Option<Ts>,
 }
 
@@ -177,6 +181,8 @@ impl DecisionState {
             pending_fill_facts: BTreeMap::new(),
             realized_closed: Money(0),
             fees_closed: Money(0),
+            funding_closed: Money(0),
+            funding_settled: BTreeMap::new(),
             last_decision_at: None,
         }
     }
@@ -268,6 +274,12 @@ impl DecisionState {
                 .collect(),
             realized_closed_e16: self.realized_closed.0.to_string(),
             fees_closed_e16: self.fees_closed.0.to_string(),
+            funding_closed_e16: self.funding_closed.0.to_string(),
+            funding_settled: self
+                .funding_settled
+                .iter()
+                .map(|(symbol, at)| (*symbol, at.0))
+                .collect(),
         }
     }
 }
@@ -335,6 +347,9 @@ pub struct DecisionSummary {
     pub pending_fill_facts: Vec<(Symbol, CardId, EntryStage, i64)>,
     pub realized_closed_e16: String,
     pub fees_closed_e16: String,
+    pub funding_closed_e16: String,
+    /// `(symbol, funding_time_us)` of the last settlement booked per symbol.
+    pub funding_settled: Vec<(Symbol, i64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

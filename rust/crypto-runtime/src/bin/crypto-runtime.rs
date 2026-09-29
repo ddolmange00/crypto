@@ -10,7 +10,10 @@
 //! meeting such a span, GAPPED or missing sTF bar, NOT_READY, no `A_s`, a kernel refusal), 2 =
 //! refused or failed (arguments, holdout ledger, lake manifest or files, I/O; the file then has
 //! no summary line). `replay --stage scenario` too (`crypto_runtime::replay`; exit 1 = error
-//! lines, 2 = manifest or ledger refusal, e.g. a FINAL_LOCK window). `lsm dump` follows the same contract (`crypto_runtime::dump::lsm`; exit 1 =
+//! lines, 2 = manifest or ledger refusal, e.g. a FINAL_LOCK window). `replay --stage kernel`
+//! (`crypto_runtime::replay::kernel_stage`, the ladder ③ standalone account path) writes no
+//! error lines: exit 0, or 2 = refused (manifest, ledger, lake) or a kernel error (the file then
+//! ends before that run's summary line). `lsm dump` follows the same contract (`crypto_runtime::dump::lsm`; exit 1 =
 //! a close line with an error). `perf step` prints one JSON line (`crypto_runtime::perf`); exit 0, or 2.
 //! `recipe compile|verify` print one line per package and a summary (`crypto_runtime::recipe_cli`);
 //! exit 0 = every package written/unchanged (compile) or matching (verify), 1 = `verify` found a
