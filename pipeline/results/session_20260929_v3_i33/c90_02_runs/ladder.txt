@@ -1,0 +1,12 @@
+ladder D-1 daily log return — C:\pt\c90_02_all.jsonl (α=0.0125, B=7999, seed=20260929)
+BTC [2021-08-02 → 2025-09-11] n=1501 mean ℓ=-0.000014 geo/day=-0.0014% sd=0.00038 b*=4.1 LB(α=0.0125)=-0.000034 [½b -0.000036 · 2b -0.000035 · HAC-t -0.000034 (L=7)] MDD=2.30% up-days=32
+    trades=55 (0.037/day) fills=146 pyramids=0/0 fees=65.42 funding=0.28 (100 settlements, 0 fallback) gross_profit=318.52 fees/gross=0.205 turnover=20.80x final_equity=9,799.06
+ETH [2021-08-02 → 2025-09-11] n=1501 mean ℓ=-0.000009 geo/day=-0.0009% sd=0.00041 b*=1.0 LB(α=0.0125)=-0.000033 [½b -0.000033 · 2b -0.000032 · HAC-t -0.000028 (L=7)] MDD=1.67% up-days=30
+    trades=54 (0.036/day) fills=145 pyramids=0/0 fees=44.94 funding=-2.73 (81 settlements, 0 fallback) gross_profit=363.21 fees/gross=0.124 turnover=14.65x final_equity=9,873.22
+SOL [2021-08-02 → 2025-09-11] n=1501 mean ℓ=-0.000045 geo/day=-0.0045% sd=0.00051 b*=1.0 LB(α=0.0125)=-0.000075 [½b -0.000075 · 2b -0.000075 · HAC-t -0.000074 (L=7)] MDD=6.91% up-days=30
+    trades=65 (0.043/day) fills=170 pyramids=0/0 fees=41.30 funding=2.77 (90 settlements, 0 fallback) gross_profit=244.81 fees/gross=0.169 turnover=12.95x final_equity=9,357.20
+XRP [2021-08-02 → 2025-09-11] n=1501 mean ℓ=-0.000007 geo/day=-0.0007% sd=0.00042 b*=2.5 LB(α=0.0125)=-0.000031 [½b -0.000031 · 2b -0.000031 · HAC-t -0.000031 (L=7)] MDD=1.94% up-days=25
+    trades=47 (0.031/day) fills=120 pyramids=0/0 fees=32.29 funding=1.59 (39 settlements, 0 fallback) gross_profit=438.12 fees/gross=0.074 turnover=10.52x final_equity=9,893.42
+standalone_equal_weight: n=1501 mean ℓ=-0.000019 geo/day=-0.0019% sd=0.00021 b*=1.0 LB(α=0.0125)=-0.000031 [½b -0.000031 · 2b -0.000031 · HAC-t -0.000030 (L=7)] MDD=2.82% up-days=94
+note: standalone runs: isolated equity per symbol; the pooled series is their equal-weight average of daily log returns, not the shared-capital ladder ⑦
+note: funding: booked by the kernel at every settlement (funding_1m rows PIT; canon fallback 0.01 %/8h paid where MISSING) — funding_fallback_settlements counts the fallback ones per symbol

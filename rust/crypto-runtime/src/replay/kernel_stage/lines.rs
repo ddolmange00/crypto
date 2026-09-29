@@ -10,6 +10,7 @@ pub const RUN_SCHEMA: &str = "crypto.v3.kernel_replay.run.v1";
 pub const DAY_SCHEMA: &str = "crypto.v3.kernel_replay.day.v1";
 pub const CAMPAIGN_SCHEMA: &str = "crypto.v3.kernel_replay.campaign.v1";
 pub const SUMMARY_SCHEMA: &str = "crypto.v3.kernel_replay.summary.v1";
+pub const FUNNEL_SCHEMA: &str = "crypto.v3.kernel_replay.funnel.v1";
 
 /// Run header: identity and the fixed account setting of one standalone run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -150,4 +151,14 @@ pub struct SummaryLine {
     pub final_equity_e16: Option<String>,
     pub bankrupt: bool,
     pub quarantined: Vec<String>,
+}
+
+/// The run's funnel (why-not drops, stage reasons, transition kinds) after the summary: the
+/// ladder's diagnosis of where cards and triggers stop (`crate::funnel::FunnelReport`).
+#[derive(Debug, Clone, Serialize)]
+pub struct FunnelLine {
+    pub schema: &'static str,
+    pub run_name: String,
+    pub symbol: String,
+    pub funnel: crate::funnel::FunnelReport,
 }

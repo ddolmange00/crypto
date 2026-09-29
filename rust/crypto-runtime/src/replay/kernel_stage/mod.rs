@@ -49,7 +49,7 @@ pub mod account;
 pub mod lines;
 
 use account::{AccountPath, US_PER_MINUTE, format_utc_minute, is_kst_midnight};
-use lines::{RUN_SCHEMA, RunLine, SUMMARY_SCHEMA, SummaryLine};
+use lines::{FUNNEL_SCHEMA, FunnelLine, RUN_SCHEMA, RunLine, SUMMARY_SCHEMA, SummaryLine};
 
 /// The manifest `stage` this command runs.
 pub const STAGE: &str = "kernel";
@@ -325,6 +325,12 @@ pub fn execute_standalone_run(
     )?;
     let summary = build_summary(&kernel, spec, &account, config.run_key.0.to_hex(), steps)?;
     writer.write_line(&summary)?;
+    writer.write_line(&FunnelLine {
+        schema: FUNNEL_SCHEMA,
+        run_name: spec.name.clone(),
+        symbol: summary.symbol.clone(),
+        funnel: kernel.funnel().build_report(None),
+    })?;
     Ok(RunReport {
         summary,
         load_ms,

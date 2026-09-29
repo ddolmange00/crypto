@@ -1,0 +1,17 @@
+{
+  "schema": "crypto.v3.scenario_replay.manifest.v1",
+  "run_id": "c90_02_standalone_BTC_20260929",
+  "stage": "kernel",
+  "venue": "binance_um",
+  "symbols": [
+    {"symbol": "BTC", "windows": [{"from": "2021-08-01T00:00:00Z", "to": "2025-09-11T00:00:00Z"}]}
+  ],
+  "stfs": ["H1", "H4"],
+  "history_start_rule": "WARMUP_AFTER_LOCK",
+  "policy_set": "v3_initial",
+  "tick": null,
+  "trend_bars": 1500,
+  "horizon": "CARD_TTL",
+  "config_hash": "6e2ca566ada3cc6049e3091e9b56813468d81817ea48d6795c59ad9cdb2319e3",
+  "registered_at": "2026-09-29T08:24:00Z"
+}
