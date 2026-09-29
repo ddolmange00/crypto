@@ -36,6 +36,8 @@ pub(super) struct EvalMemo {
     /// The T event reached T (TOUCH or beyond).
     pub target_reached: bool,
     pub decided_at: Ts,
+    /// Failed MGMT-03 conditions per PYRAMID path read (funnel "why no add").
+    pub pyramid_blocks: super::advance::PyramidBlocksRead,
 }
 
 impl StepCampaign<'_> {
@@ -63,7 +65,7 @@ impl StepCampaign<'_> {
         let (thesis, htf_flip) =
             self.build_thesis_facts(lane, c, out, (stf_bar, stf_close), avg, mark, signals)?;
         let checkpoint = self.build_checkpoint(lane, c, stf_close, mark)?;
-        let advance = self.build_advance_facts(
+        let (advance, pyramid_blocks) = self.build_advance_facts(
             state,
             lane,
             c,
@@ -77,6 +79,7 @@ impl StepCampaign<'_> {
         )?;
         let memo = EvalMemo {
             decided_at: self.at,
+            pyramid_blocks,
             htf_flip,
             checkpoint_state: checkpoint.state,
             continuation_proof: thesis.continuation.new_trail_swing.is_some()

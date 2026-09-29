@@ -1,4 +1,5 @@
 //! Entry: stage selection, trigger qualification and the entry intent (`super` module docs).
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::CardId;
 use crypto_domain::num::{Dur, Px, Ts};
 use crypto_domain::scenario::{EntryStage, ScenarioCard, ScenarioLifecycle};
@@ -164,7 +165,7 @@ impl StepCampaign<'_> {
             state
                 .orders
                 .values()
-                .any(|o| o.campaign_id == campaign_id && o.stage == stage)
+                .any(|o| o.campaign_id == campaign_id && o.kind == LayerKind::Build(stage))
         };
         card.stages.iter().copied().find(|stage| {
             !book.filled.contains(stage)
@@ -406,13 +407,16 @@ impl StepCampaign<'_> {
             .orders
             .values()
             .filter(|o| o.campaign_id == campaign_id_of(card_id))
-            .map(|o| OpenStageOrder {
-                intent_hash: o.order.intent_hash(),
-                stage: o.stage,
-                unfilled: o.order.booked() < o.order.target(),
-                posted_at: o.order.intent().body.created_at,
-                emergency_px: o.order.emergency_px(),
-                sweep_extreme: o.sweep_extreme,
+            .filter_map(|o| match o.kind {
+                LayerKind::Build(stage) => Some(OpenStageOrder {
+                    intent_hash: o.order.intent_hash(),
+                    stage,
+                    unfilled: o.order.booked() < o.order.target(),
+                    posted_at: o.order.intent().body.created_at,
+                    emergency_px: o.order.emergency_px(),
+                    sweep_extreme: o.sweep_extreme,
+                }),
+                LayerKind::Pyramid(_) => None,
             })
             .collect()
     }

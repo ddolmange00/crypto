@@ -105,6 +105,7 @@ fn build_fill_payload(
     fill: &ShadowFill,
     reduce: bool,
     cause: &str,
+    layer_kind: Option<LayerKind>,
 ) -> FillPayload {
     FillPayload {
         symbol: campaign.symbol,
@@ -119,6 +120,7 @@ fn build_fill_payload(
         fee_e16: fill.fee.0.to_string(),
         filled_at_us: fill.filled_at.0,
         inventory_after_e8: campaign.inventory().0,
+        layer_kind,
     }
 }
 
@@ -144,7 +146,7 @@ pub(crate) fn book_stage_fill(
             fill,
             target: FillTarget::Increase {
                 layer_id: order.layer_id,
-                kind: LayerKind::Build(order.stage),
+                kind: order.kind,
                 u_px: order.u_px,
             },
             liquidity: Liquidity::Maker,
@@ -163,28 +165,41 @@ pub(crate) fn book_stage_fill(
         .debt
         .record_entry_fill(order.campaign_id, fill.qty, at)
         .map_err(campaign_error)?;
-    campaign.stages_filled.insert(order.stage);
+    match order.kind {
+        LayerKind::Build(stage) => {
+            campaign.stages_filled.insert(stage);
+        }
+        LayerKind::Pyramid(layer) => {
+            // MGMT-02 "ACCEPT 뒤 리테스트 봉": the filled ① layer is judged at the retest closes.
+            if let Some(zone) = order.retest_zone {
+                campaign.mgmt.pyramid_retest = Some((layer, zone));
+            }
+        }
+    }
     campaign.step_facts.layer_filled = true;
     campaign.fill_unmanaged = true;
-    let cause = if ambiguous {
-        "STAGE_ORDER_AMBIGUOUS"
-    } else {
-        "STAGE"
+    let cause = match (order.kind, ambiguous) {
+        (LayerKind::Pyramid(_), true) => "PYRAMID_ORDER_AMBIGUOUS",
+        (LayerKind::Pyramid(_), false) => "PYRAMID",
+        (LayerKind::Build(_), true) => "STAGE_ORDER_AMBIGUOUS",
+        (LayerKind::Build(_), false) => "STAGE",
     };
     work.push(
         K::FillObserved,
         at,
-        &build_fill_payload(campaign, fill, false, cause),
+        &build_fill_payload(campaign, fill, false, cause, Some(order.kind)),
     )?;
-    state
-        .pending_fill_facts
-        .entry(order.symbol)
-        .or_default()
-        .push(FillFact {
-            card_id: campaign.card_id,
-            stage: order.stage,
-            at: fill.filled_at,
-        });
+    if let LayerKind::Build(stage) = order.kind {
+        state
+            .pending_fill_facts
+            .entry(order.symbol)
+            .or_default()
+            .push(FillFact {
+                card_id: campaign.card_id,
+                stage,
+                at: fill.filled_at,
+            });
+    }
     if campaign.opened_at.is_none() {
         open_campaign(
             campaign,
@@ -277,7 +292,7 @@ pub(crate) fn book_reduce_fill(
     work.push(
         K::FillObserved,
         at,
-        &build_fill_payload(campaign, fill, true, &label),
+        &build_fill_payload(campaign, fill, true, &label, None),
     )?;
     if campaign.inventory().0 == 0 {
         close_campaign(

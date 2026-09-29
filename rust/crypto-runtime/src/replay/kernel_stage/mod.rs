@@ -398,6 +398,8 @@ fn build_summary(
         campaigns_closed: account.campaigns_closed,
         campaigns_filled: account.campaigns_filled,
         fills: account.fills,
+        pyramids_posted: account.pyramids_posted,
+        pyramids_filled: account.pyramids_filled,
         fees_e16: end.fees.0.to_string(),
         funding_e16: end.funding.0.to_string(),
         funding_settlements: end.funding_settlements,
@@ -433,17 +435,20 @@ pub fn build_kernel_stage_line(report: &KernelStageReport) -> String {
 }
 
 /// `replay stage=kernel run=<name> steps=<n> transitions=<n> days=<n> campaigns=<n> fills=<n>
-/// final_equity_e16=<v> funding_e16=<v> funding_fallback=<n> decision_hash=<h> load_ms=<n> elapsed_ms=<n>` (one per finished run).
+/// pyramids=<posted>/<filled> final_equity_e16=<v> funding_e16=<v> funding_fallback=<n>
+/// decision_hash=<h> load_ms=<n> elapsed_ms=<n>` (one per finished run).
 pub fn build_run_line(report: &RunReport) -> String {
     let s = &report.summary;
     format!(
-        "replay stage=kernel run={} steps={} transitions={} days={} campaigns={} fills={} final_equity_e16={} funding_e16={} funding_fallback={} decision_hash={} load_ms={} elapsed_ms={}",
+        "replay stage=kernel run={} steps={} transitions={} days={} campaigns={} fills={} pyramids={}/{} final_equity_e16={} funding_e16={} funding_fallback={} decision_hash={} load_ms={} elapsed_ms={}",
         s.run_name,
         s.steps,
         s.transitions,
         s.days,
         s.campaigns_filled,
         s.fills,
+        s.pyramids_posted,
+        s.pyramids_filled,
         s.final_equity_e16.as_deref().unwrap_or("null"),
         s.funding_e16,
         s.funding_fallback_settlements,

@@ -110,6 +110,8 @@ pub struct CampaignLine {
     /// `net / R0_plan` in e8 (the plan-R multiple, truncated toward zero); `None` without a plan.
     pub r_plan_e8: Option<i64>,
     pub filled: bool,
+    /// PYRAMID layers filled (`CampaignBudget::adds_filled`).
+    pub pyramid_layers: u64,
 }
 
 /// Summary of one run (last line of the run).
@@ -127,6 +129,9 @@ pub struct SummaryLine {
     pub campaigns_closed: u64,
     pub campaigns_filled: u64,
     pub fills: u64,
+    /// PYRAMID orders posted and PYRAMID layer fills (`layer_kind` PYRAMID on the payloads).
+    pub pyramids_posted: u64,
+    pub pyramids_filled: u64,
     pub fees_e16: String,
     /// Σ signed funding of the run (paid > 0), and the settlements it came from.
     pub funding_e16: String,

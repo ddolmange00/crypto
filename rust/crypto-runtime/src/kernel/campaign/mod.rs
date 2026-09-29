@@ -26,6 +26,9 @@ pub struct StepCampaign<'c> {
     pub(crate) config: &'c KernelConfig,
     pub(crate) at: Ts,
     pub drops: StepDrops,
+    /// `PYRAMID` decisions of ⑨ management, planned into entry candidates after the step's equity
+    /// snapshot (`entry::pyramid`).
+    pub(crate) pending_pyramids: Vec<entry::pyramid::PendingPyramid>,
 }
 
 impl<'c> StepCampaign<'c> {
@@ -34,6 +37,7 @@ impl<'c> StepCampaign<'c> {
             config,
             at,
             drops: BTreeMap::new(),
+            pending_pyramids: Vec::new(),
         }
     }
 
@@ -136,6 +140,26 @@ impl<'c> StepCampaign<'c> {
                 {
                     candidates.push(candidate);
                 }
+            }
+        }
+        for pending in std::mem::take(&mut self.pending_pyramids) {
+            let lane = lanes.iter().zip(outs).find(|(lane, out)| {
+                !out.frozen
+                    && !frozen.contains(&lane.symbol())
+                    && state
+                        .campaigns
+                        .get(&pending.campaign_id)
+                        .is_some_and(|c| c.symbol == lane.symbol())
+            });
+            let Some((lane, out)) = lane else {
+                continue;
+            };
+            if out.minutes.iter().any(|bar| bar.late) {
+                self.bump_drop("pyramid", "LATE_BARS_NO_ENTRY");
+                continue;
+            }
+            if let Some(candidate) = self.build_pyramid_candidate(state, lane, &pending)? {
+                candidates.push(candidate);
             }
         }
         let approved = self.approve_entries(state, equity, candidates, work)?;

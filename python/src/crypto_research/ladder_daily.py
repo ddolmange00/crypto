@@ -132,6 +132,8 @@ class SymbolReport:
     fees_to_gross_profit: float | None
     turnover: float
     fills: int
+    pyramids_posted: int
+    pyramids_filled: int
     final_equity: float | None
     first_kst_date: str
     last_kst_date: str
@@ -477,6 +479,8 @@ def evaluate_symbol(path: RunPath, alpha: float = ALPHA) -> SymbolReport:
         fees_to_gross_profit=(fees_total / gross_profit) if gross_profit > 0.0 else None,
         turnover=turnover_notional / path.equity_init if path.equity_init > 0.0 else math.nan,
         fills=int(path.summary["fills"]),
+        pyramids_posted=int(path.summary.get("pyramids_posted", 0)),
+        pyramids_filled=int(path.summary.get("pyramids_filled", 0)),
         final_equity=_e16(final_equity, "final_equity_e16") if final_equity is not None else None,
         first_kst_date=_kst_date(int(path.at_us[0])),
         last_kst_date=_kst_date(int(path.at_us[-1])),
@@ -562,7 +566,8 @@ def build_text(report: LadderReport) -> str:
         fee_ratio = "n/a" if symbol.fees_to_gross_profit is None else f"{symbol.fees_to_gross_profit:.3f}"
         final = "null" if symbol.final_equity is None else f"{symbol.final_equity:,.2f}"
         lines.append(
-            f"    trades={symbol.trades} ({symbol.trades_per_day:.3f}/day) fills={symbol.fills} fees={symbol.fees_total:,.2f} "
+            f"    trades={symbol.trades} ({symbol.trades_per_day:.3f}/day) fills={symbol.fills} "
+            f"pyramids={symbol.pyramids_posted}/{symbol.pyramids_filled} fees={symbol.fees_total:,.2f} "
             f"funding={symbol.funding_total:,.2f} ({symbol.funding_settlements} settlements, "
             f"{symbol.funding_fallback_settlements} fallback) gross_profit={symbol.gross_profit:,.2f} "
             f"fees/gross={fee_ratio} turnover={symbol.turnover:.2f}x final_equity={final}"

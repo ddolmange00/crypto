@@ -26,9 +26,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_campaign::reservation::ReleaseReason;
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::{CampaignId, LayerId};
 use crypto_domain::num::{Px, Qty};
-use crypto_domain::scenario::EntryStage;
 use crypto_domain::shadow::{FillArm, OrderIntent, OrderIntentBody, StopLine};
 use crypto_shadow::effect_gate::{
     AdmittedEffect, CampaignExposure, EffectContext, EffectOutcome, EffectRequest, effect_gate,
@@ -70,7 +70,8 @@ enum Plan {
 struct ApprovedEntryMeta {
     campaign_id: CampaignId,
     symbol: crypto_domain::symbol::Symbol,
-    stage: EntryStage,
+    kind: LayerKind,
+    retest_zone: Option<crypto_domain::scenario::ZoneBand>,
     layer_id: LayerId,
     reservation_id: crypto_domain::ids::ReservationId,
     u_px: Px,
@@ -193,7 +194,8 @@ impl StepCampaign<'_> {
             plans.push(Plan::Increase(Box::new(ApprovedEntryMeta {
                 campaign_id: entry.campaign_id,
                 symbol: entry.symbol,
-                stage: entry.stage,
+                kind: entry.kind,
+                retest_zone: entry.retest_zone,
                 layer_id: entry.layer_id,
                 reservation_id: entry.reservation_id,
                 u_px: entry.u_px,

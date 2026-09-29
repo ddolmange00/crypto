@@ -172,6 +172,8 @@ pub struct AccountPath {
     /// `(close_time, close)` of the last confirmed 1m bar of the symbol.
     last_mark: Option<(Ts, Px)>,
     pub fills: u64,
+    pub pyramids_posted: u64,
+    pub pyramids_filled: u64,
     pub turnover: Money,
     pub campaigns_closed: u64,
     pub campaigns_filled: u64,
@@ -188,6 +190,8 @@ impl AccountPath {
             equity_init,
             last_mark: None,
             fills: 0,
+            pyramids_posted: 0,
+            pyramids_filled: 0,
             turnover: Money(0),
             campaigns_closed: 0,
             campaigns_filled: 0,
@@ -214,6 +218,11 @@ impl AccountPath {
         for transition in chained {
             match transition.kind {
                 DurableTransitionKind::FillObserved => self.record_fill(&transition.payload)?,
+                DurableTransitionKind::OrderIntent => {
+                    if is_pyramid_layer(&transition.payload) {
+                        self.pyramids_posted += 1;
+                    }
+                }
                 DurableTransitionKind::CampaignClosed => {
                     lines.push(self.build_campaign_line(transition, state)?);
                 }
@@ -243,6 +252,9 @@ impl AccountPath {
         let qty = read_i64(payload, "qty_e8")?;
         let px = read_i64(payload, "px_e8")?;
         self.fills += 1;
+        if is_pyramid_layer(payload) {
+            self.pyramids_filled += 1;
+        }
         let notional = Money::notional(Px(px), Qty(qty.abs()));
         self.turnover = self.turnover.checked_add(notional).map_err(money_error)?;
         Ok(())
@@ -311,6 +323,7 @@ impl AccountPath {
             r0_plan_e16: r0_plan.to_string(),
             r_plan_e8,
             filled: opened_at.is_some(),
+            pyramid_layers: campaign.map_or(0, |c| u64::from(c.budget.adds_filled())),
         })
     }
 
@@ -354,6 +367,11 @@ impl AccountPath {
     pub fn read_final(&self, state: &DecisionState) -> Result<AccountSnapshot, ReplayError> {
         read_account(state, self.equity_init, self.mark())
     }
+}
+
+/// The payload's `layer_kind` is a PYRAMID layer (`{"PYRAMID": n}`).
+fn is_pyramid_layer(payload: &Value) -> bool {
+    payload["layer_kind"]["PYRAMID"].is_number()
 }
 
 fn read_i64(payload: &Value, field: &str) -> Result<i64, ReplayError> {

@@ -1,6 +1,7 @@
 //! ⑩ working stage orders: posting an admitted increase, the per-step tick, the end of an order,
 //! the re-arm acknowledgement (`super` module docs).
 use crypto_campaign::reservation::ReleaseReason;
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::{CampaignId, Digest32};
 use crypto_domain::num::{E8, Money, Px, Qty, floor_to_step, stop_outward};
 use crypto_domain::scenario::{EntryStage, ScenarioLifecycle};
@@ -100,7 +101,11 @@ impl StepCampaign<'_> {
             card_id: state.campaigns.get(&meta.campaign_id).map(|c| c.card_id),
             intent_hash: order.intent_hash.to_hex(),
             side: body.side,
-            stage: Some(meta.stage),
+            stage: match meta.kind {
+                LayerKind::Build(stage) => Some(stage),
+                LayerKind::Pyramid(_) => None,
+            },
+            layer_kind: Some(meta.kind),
             reduce_only: false,
             qty_e8: body.qty.0,
             limit_e8: step.order.resting_px().map(|px| px.0),
@@ -116,7 +121,8 @@ impl StepCampaign<'_> {
                 order: step.order,
                 campaign_id: meta.campaign_id,
                 symbol: meta.symbol,
-                stage: meta.stage,
+                kind: meta.kind,
+                retest_zone: meta.retest_zone,
                 layer_id: meta.layer_id,
                 reservation_id: meta.reservation_id,
                 u_px: meta.u_px,
@@ -145,7 +151,7 @@ impl StepCampaign<'_> {
                 &CapitalPayload {
                     symbol: meta.symbol,
                     campaign_id: meta.campaign_id,
-                    stage: meta.stage,
+                    kind: meta.kind,
                     reservation_id: meta.reservation_id,
                     qty_e8: 0,
                     u_e8: meta.u_px.0,
@@ -316,11 +322,17 @@ impl StepCampaign<'_> {
             return Some(UpstreamCancel::MacroWindow);
         }
         let campaign = state.campaigns.get(&order.campaign_id)?;
+        if matches!(order.kind, LayerKind::Pyramid(_)) {
+            // A PYRAMID layer lives by its own time box (EXEC-00 `exec.time_box` PYRAMID ① 3 ·
+            // ② 1 sTF bars), not the entry card's TTL: the card may have left the book while the
+            // campaign lives on.
+            return None;
+        }
         let card = lane.and_then(|l| l.book().read_card(campaign.card_id).ok().flatten());
         match card {
             None => Some(UpstreamCancel::Ttl),
             Some(ctx)
-                if order.stage == EntryStage::Scout
+                if order.kind == LayerKind::Build(EntryStage::Scout)
                     && ctx.card.lifecycle == ScenarioLifecycle::Triggered =>
             {
                 Some(UpstreamCancel::Triggered)

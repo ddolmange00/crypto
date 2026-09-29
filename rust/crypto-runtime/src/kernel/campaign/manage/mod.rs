@@ -43,10 +43,7 @@
 //!
 //! Still not built (reasoned remainder): the `ScenarioChangeRequest → ScenarioRevision` leg of
 //! PROMOTE / REPLAN (the book has no change-request input, ⑧ — the campaign-side policy delta and
-//! the target move are applied here instead), the PYRAMID order itself (`PYRAMID` is decided and
-//! recorded in the `ManageIntent`; posting it through the entry/approval path with the
-//! `reserve_pyramid` budget line needs the working-order and booking paths to carry
-//! `LayerKind::Pyramid`, PLAN follow-up), and `storage_w4` from a live census (read from the
+//! the target move are applied here instead) and `storage_w4` from a live census (read from the
 //! Tape's STORAGE capability fact only).
 //!
 //! Effects: `CANCEL` cancels the campaign's working stage orders and its resting TACTICAL; `EXIT`
@@ -56,12 +53,15 @@
 //! pending from the next 1m boundary); `REARM` / an outstanding protection debt = a protection
 //! re-arm at ⑩. `PROMOTE` = the campaign-side MGMT-06 delta ([`advance`]: runner alignment WITH,
 //! PYRAMID allowed, `S` floor `T.lo − ε` through the ratchet); `REPLAN` = T := the next blocking
-//! view ([`advance`]); `PYRAMID` · `BUILD` are recorded in the `ManageIntent` only (module docs
-//! "Still not built"). HOLD bundles are not written.
+//! view ([`advance`]); `PYRAMID` = a pending request planned into the entry path of the same step
+//! after the equity snapshot (`entry::pyramid`); `BUILD` is recorded in the `ManageIntent` only
+//! (the entry path posts the stage). HOLD bundles are not written.
 use std::collections::BTreeSet;
 
 use crypto_campaign::checkpoint::CheckpointDecision;
-use crypto_campaign::manage::{ManageDecision, ManageInput, OrderStyle, manage_decide};
+use crypto_campaign::manage::{
+    IncreaseKind, ManageDecision, ManageInput, OrderStyle, manage_decide,
+};
 use crypto_campaign::ratchet::{
     RatchetGeometry, RatchetOutcome, RatchetSource, ratchet_close_stop,
 };
@@ -75,14 +75,15 @@ use crypto_scenario::thesis::ThesisEmission;
 
 use super::StepCampaign;
 use super::booking::build_protection_payload;
+use crate::kernel::campaign::entry::pyramid::PendingPyramid;
 use crate::kernel::payload::ManagePayload;
 use crate::kernel::state::{CampaignState, DecisionState};
 use crate::kernel::symbol::{SymbolLane, SymbolStepOut};
 use crate::kernel::{KernelError, StepWork};
 
-mod advance;
+pub(crate) mod advance;
 mod checkpoint;
-mod facts;
+pub(crate) mod facts;
 mod input;
 mod thesis;
 
@@ -197,6 +198,12 @@ impl StepCampaign<'_> {
             };
             let decision =
                 manage_decide(&input, &self.config.policies.management).map_err(manage_error)?;
+            for (path, blocks) in &memo.pyramid_blocks {
+                if !blocks.is_empty() {
+                    let names: Vec<String> = blocks.iter().map(|b| format!("{b:?}")).collect();
+                    self.bump_drop("pyramid", &format!("INELIGIBLE_{path}:{}", names.join("+")));
+                }
+            }
             if let Some(c) = state.campaigns.get_mut(&campaign_id) {
                 if decision.bundle.rule != ManageRule::R4 {
                     c.fill_unmanaged = false;
@@ -261,6 +268,17 @@ impl StepCampaign<'_> {
                 crypto_domain::symbol::Side::Long => px.max(floor),
                 crypto_domain::symbol::Side::Short => px.min(floor),
             }));
+        }
+        if actions.contains(&ManageAction::Pyramid)
+            && let Some(IncreaseKind::Pyramid(path)) = decision.increase
+            && let Some(c) = state.campaigns.get(&campaign_id)
+        {
+            // Read the T band before REPLAN moves it: ① rests in the accepted band.
+            self.pending_pyramids.push(PendingPyramid {
+                campaign_id,
+                path,
+                flipped_zone: advance::target_zone(c),
+            });
         }
         if actions.contains(&ManageAction::Replan)
             && let Some(c) = state.campaigns.get_mut(&campaign_id)

@@ -22,14 +22,15 @@
 //!   evaluation after T is set and after every REPLAN).
 //! - **PYRAMID eligibility facts** = `CampaignBudget::evaluate_pyramid_eligibility` with the
 //!   maturity of this close's card-sTF trend, T PROVISIONAL = the T view's track in BROKEN_PROV
-//!   (or no track), the room gate at the mark against the T the add would be priced on (① the
-//!   next blocking view, ② the current T) and the current `E_rt`, the event window, protection,
+//!   (no track = not provisional: PROVISIONAL is an LSM phase), the room gate at the mark
+//!   against the T the add would be priced on (① the next blocking view, ② the current T) and
+//!   the current `E_rt` on the entry-card snapshot's cost terms, the event window, protection,
 //!   authority and the R7 latch; the continuation key names the campaign, the path and the
 //!   close. ① is read at a T ACCEPT, ② when PULLBACK_RESUME is confirmed.
 //! - **BUILD stage fact** stays `None`: the next BUILD stage qualifies and posts through the
 //!   entry path (step ⑨ entries), which now skips a card whose management decision blocked
 //!   increases in this step, so R16's ordering is kept without a second request path.
-//! - **PYRAMID posting** is not built here (see `super` module docs "not built").
+//! - **PYRAMID posting** = `crate::kernel::campaign::entry::pyramid` (the entry path).
 use std::collections::BTreeSet;
 
 use crypto_campaign::promotion::{PromoteBlock, PromotionFacts, evaluate_promotion};
@@ -68,16 +69,22 @@ pub(super) struct AdvanceInputs {
     pub runner_qty: Qty,
 }
 
+/// The failed MGMT-03 conditions per PYRAMID path read in one evaluation.
+pub(super) type PyramidBlocksRead = Vec<(
+    &'static str,
+    BTreeSet<crypto_campaign::reservation::PyramidBlock>,
+)>;
+
 /// What a PYRAMID eligibility read prices on.
-struct PyramidRead {
-    mark: Px,
-    target: ZoneBand,
-    maturity: Maturity,
-    path: &'static str,
+pub(crate) struct PyramidRead {
+    pub mark: Px,
+    pub target: ZoneBand,
+    pub maturity: Maturity,
+    pub path: &'static str,
 }
 
 /// The management target band of `c`.
-pub(super) fn target_zone(c: &CampaignState) -> ZoneBand {
+pub(crate) fn target_zone(c: &CampaignState) -> ZoneBand {
     c.target.map_or(
         ZoneBand {
             lo: c.geometry.lo,
@@ -169,7 +176,7 @@ fn snapshot_blocking_inside(lane: &SymbolLane<'_>, c: &CampaignState) -> BTreeSe
 impl StepCampaign<'_> {
     /// The nearest blocking view beyond `beyond` as a management target (module docs); `None` =
     /// BLUE_SKY.
-    pub(super) fn find_target_beyond(
+    pub(crate) fn find_target_beyond(
         &self,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
@@ -211,55 +218,66 @@ impl StepCampaign<'_> {
         )))
     }
 
-    /// MGMT-03 eligibility of a PYRAMID path priced on `read.target` (module docs).
-    fn is_pyramid_eligible(
+    /// MGMT-03 eligibility of a PYRAMID path priced on `read.target` (module docs): the failed
+    /// conditions (empty = eligible), recorded by the caller as a funnel reason.
+    fn evaluate_pyramid_blocks(
         &self,
         state: &DecisionState,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
         read: &PyramidRead,
-    ) -> Result<bool, KernelError> {
+    ) -> Result<BTreeSet<crypto_campaign::reservation::PyramidBlock>, KernelError> {
+        let facts = self.build_pyramid_facts(state, lane, c, read)?;
+        Ok(c.budget.evaluate_pyramid_eligibility(&facts))
+    }
+
+    /// The MGMT-03 eligibility facts of a PYRAMID path priced on `read.target` (module docs; T
+    /// PROVISIONAL = the T view's track in BROKEN_PROV).
+    pub(crate) fn build_pyramid_facts(
+        &self,
+        state: &DecisionState,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        read: &PyramidRead,
+    ) -> Result<PyramidFacts, KernelError> {
         let (mark, target, maturity, path) = (read.mark, read.target, read.maturity, read.path);
-        let Some(protection) = c.protection else {
-            return Ok(false);
-        };
-        let target_provisional = c.target.is_none_or(|t| {
+        let protection = c
+            .protection
+            .ok_or_else(|| manage_error("PYRAMID facts of an unprotected campaign"))?;
+        let target_provisional = c.target.is_some_and(|t| {
             let lanes = lane.lanes();
             lanes
                 .iter()
                 .find(|l| l.stf == c.stf)
                 .and_then(|l| l.lsm.read_track(t.view_id))
-                .is_none_or(|track| track.state.phase == LsmPhase::BrokenProv)
+                .is_some_and(|track| track.state.phase == LsmPhase::BrokenProv)
         });
-        let room_passes = match lane.book().read_card(c.card_id).map_err(manage_error)? {
-            Some(book) => match self.compute_terms(lane, book.card)? {
-                Some(terms) => {
-                    let near = match c.side {
-                        Side::Long => target.lo,
-                        Side::Short => target.hi,
-                    };
-                    let thresholds = self
-                        .config
-                        .policies
-                        .scenario
-                        .gate_thresholds(management_alignment(c));
-                    room_gate(
-                        c.side,
-                        mark,
-                        protection.realtime_stop.px,
-                        near,
-                        &terms,
-                        thresholds,
-                    )
-                    .map_err(manage_error)?
-                    .verdict
-                        == RoomVerdict::Pass
-                }
-                None => false,
-            },
+        let room_passes = match self.compute_terms(lane, &c.card)? {
+            Some(terms) => {
+                let near = match c.side {
+                    Side::Long => target.lo,
+                    Side::Short => target.hi,
+                };
+                let thresholds = self
+                    .config
+                    .policies
+                    .scenario
+                    .gate_thresholds(management_alignment(c));
+                room_gate(
+                    c.side,
+                    mark,
+                    protection.realtime_stop.px,
+                    near,
+                    &terms,
+                    thresholds,
+                )
+                .map_err(manage_error)?
+                .verdict
+                    == RoomVerdict::Pass
+            }
             None => false,
         };
-        let facts = PyramidFacts {
+        Ok(PyramidFacts {
             alignment: management_alignment(c),
             promoted: !c.mgmt.promotions.is_empty(),
             r_e_pnl: compute_net_pnl(c, mark)?,
@@ -274,26 +292,27 @@ impl StepCampaign<'_> {
                 CONTINUATION_TAG,
                 &(c.campaign_id, path, target_near(c).0, self.at.0),
             )?,
-        };
-        Ok(c.budget.evaluate_pyramid_eligibility(&facts).is_empty())
+        })
     }
 
-    /// `AdvanceFacts` of this evaluation (module docs).
+    /// `AdvanceFacts` of this evaluation (module docs) and, per PYRAMID path read, the failed
+    /// MGMT-03 conditions (the funnel's "why no add").
     pub(super) fn build_advance_facts(
         &self,
         state: &DecisionState,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
         inputs: &AdvanceInputs,
-    ) -> Result<crypto_campaign::manage::AdvanceFacts, KernelError> {
+    ) -> Result<(crypto_campaign::manage::AdvanceFacts, PyramidBlocksRead), KernelError> {
         let promotion = self.evaluate_promote(lane, c, inputs)?;
         let mut facts = crypto_campaign::manage::AdvanceFacts {
             promotion,
             new_blocking_inside: self.read_new_blocking_inside(lane, c),
             ..Default::default()
         };
+        let mut blocks = PyramidBlocksRead::default();
         let (true, Some(mark)) = (inputs.stf_close, inputs.mark) else {
-            return Ok(facts);
+            return Ok((facts, blocks));
         };
         let maturity = self
             .read_trend_frame(lane, c, mark)
@@ -307,7 +326,9 @@ impl StepCampaign<'_> {
                 maturity,
                 path: "ACCEPT",
             };
-            facts.pyramid_accept_eligible = self.is_pyramid_eligible(state, lane, c, &read)?;
+            let failed = self.evaluate_pyramid_blocks(state, lane, c, &read)?;
+            facts.pyramid_accept_eligible = failed.is_empty();
+            blocks.push(("ACCEPT", failed));
         }
         if inputs.pullback_resume {
             let read = PyramidRead {
@@ -316,9 +337,11 @@ impl StepCampaign<'_> {
                 maturity,
                 path: "PULLBACK",
             };
-            facts.pyramid_pullback_eligible = self.is_pyramid_eligible(state, lane, c, &read)?;
+            let failed = self.evaluate_pyramid_blocks(state, lane, c, &read)?;
+            facts.pyramid_pullback_eligible = failed.is_empty();
+            blocks.push(("PULLBACK", failed));
         }
-        Ok(facts)
+        Ok((facts, blocks))
     }
 
     /// R17 "new blocking inside" against the campaign's snapshot (module docs).

@@ -13,7 +13,9 @@ use crypto_campaign::protection_debt::ProtectionDebtBook;
 use crypto_campaign::ratchet::PendingRealtimeStop;
 use crypto_campaign::reservation::CampaignBudget;
 use crypto_domain::authority::AuthorityState;
-use crypto_domain::campaign::{CampaignLifecycle, CampaignPin, CampaignView, ExitReason};
+use crypto_domain::campaign::{
+    CampaignLifecycle, CampaignPin, CampaignView, ExitReason, LayerKind,
+};
 use crypto_domain::capability::{Capability, CapabilityState};
 use crypto_domain::ids::{CampaignId, CardId, Digest32, LayerId, ReservationId, ViewId};
 use crypto_domain::level::EpisodeGeom;
@@ -83,6 +85,9 @@ pub struct CampaignState {
     pub closure_reported: bool,
     /// Management memory the R0~R19 facts read (`campaign::manage::facts`).
     pub mgmt: ManagementMemory,
+    /// The entry card as pinned at the first reservation (PYRAMID pricing and allocation read it
+    /// after the card left the book, `campaign::entry::pyramid` module docs).
+    pub card: crypto_domain::scenario::ScenarioCard,
 }
 
 /// What management remembers about a campaign between evaluations (MGMT-01 · MGMT-06 · MGMT-07;
@@ -130,13 +135,15 @@ impl CampaignState {
     }
 }
 
-/// A working risk-increasing stage order.
+/// A working risk-increasing order: a BUILD stage or a PYRAMID layer (one order path, MGMT-03).
 #[derive(Debug, Clone)]
 pub struct StageOrder {
     pub order: WorkingOrder,
     pub campaign_id: CampaignId,
     pub symbol: Symbol,
-    pub stage: EntryStage,
+    pub kind: LayerKind,
+    /// PYRAMID ①: the flipped zone the layer rests in (its retest verdict, MGMT-02).
+    pub retest_zone: Option<ZoneBand>,
     pub layer_id: LayerId,
     pub reservation_id: ReservationId,
     pub u_px: Px,

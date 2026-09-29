@@ -6,6 +6,7 @@ use crypto_campaign::feasibility::{
 use crypto_campaign::sizing::{
     SizedStage, StageSizing, StageSizingInput, build_multipliers, compute_r0_plan, size_stage_with,
 };
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::{CapitalRequest, CapitalRequestFields};
 use crypto_domain::ids::{LayerId, canonical_digest};
 use crypto_domain::num::{Money, Px};
@@ -185,8 +186,8 @@ impl StepCampaign<'_> {
         let policies = &self.config.policies;
         let target = build_target_pin(lane, &posted.card, &policies.lsm, self.config.tick);
         Ok(Some(EntryCandidate {
-            stage: posted.stage,
-            intent: posted.intent,
+            kind: LayerKind::Build(posted.stage),
+            limit_policy: posted.intent.body.limit_policy,
             request,
             sized,
             claim: grant.margin_claim,
@@ -198,6 +199,7 @@ impl StepCampaign<'_> {
             target,
             geometry: posted.geometry,
             card: posted.card,
+            pyramid: None,
         }))
     }
 }

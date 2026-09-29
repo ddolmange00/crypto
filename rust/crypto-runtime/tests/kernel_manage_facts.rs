@@ -226,19 +226,23 @@ fn a_barrier_without_a_mark_minute_blocks_increases_and_cancels_the_resting_buil
     Ok(())
 }
 
-/// Hourly path (open → close, high, low) of a long: impulse to 103, correction with an internal
-/// lower high at 102.1, a higher low at 100.85, then the close through the LH.
-const PULLBACK_HOURS: [(f64, f64, f64, f64); 10] = [
+/// Hourly path (open → close, high, low) of a long: impulse top 103 (3rd hour), correction with the
+/// internal lower high 102.1 (7th), the higher low 100.85 (9th, confirmed at the 11th close, still
+/// below the LH), then the first close through the LH at the 12th (every pivot has its `k_trail = 2`
+/// clearance, so the resume close and the swing confirmation fall on different closes).
+const PULLBACK_HOURS: [(f64, f64, f64, f64); 12] = [
     (100.0, 101.0, 101.0, 100.0),
     (101.0, 102.0, 102.0, 101.0),
-    (102.0, 103.0, 103.0, 102.0),
-    (103.0, 101.5, 103.0, 101.5),
+    (102.0, 102.9, 103.0, 102.0),
+    (102.9, 101.5, 102.95, 101.5),
     (101.5, 100.9, 101.6, 100.7),
-    (100.9, 102.0, 102.1, 100.9),
+    (100.9, 101.7, 101.8, 100.9),
+    (101.7, 102.0, 102.1, 101.6),
     (102.0, 101.2, 102.05, 101.1),
     (101.2, 100.9, 101.3, 100.85),
     (100.9, 101.4, 101.5, 100.9),
-    (101.4, 102.3, 102.3, 101.3),
+    (101.4, 101.9, 102.0, 101.3),
+    (101.9, 102.4, 102.45, 101.8),
 ];
 
 /// Minute bars tracing `PULLBACK_HOURS`: the hour's open moves linearly to its close, the extreme
@@ -273,10 +277,12 @@ fn a_confirmed_pullback_resume_is_remembered_as_a_continuation_proof() -> Fallib
     let state = held_long(&config, E8)?;
     let (_, after) = run_synthetic(&config, &pullback_bars()?, &[], state)?;
     let campaign = after.campaigns.get(&CAMPAIGN).ok_or("campaign")?;
+    // The higher low confirms at the 11th close (a NEW_SWING proof); the resume close is the 12th:
+    // a proof there can only be PULLBACK_RESUME.
     assert_eq!(
         campaign.mgmt.last_proof_at,
-        Some(Ts(SYNTH_START + 10 * HOUR)),
-        "PULLBACK_RESUME at the close through the internal LH (the 10th hour)"
+        Some(Ts(SYNTH_START + 12 * HOUR)),
+        "PULLBACK_RESUME at the first close through the internal LH (the 12th hour)"
     );
     Ok(())
 }

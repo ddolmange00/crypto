@@ -7,23 +7,23 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "7c719cc278feb8740e0bda548d1d026d05b00dc20ea11f813b351b74d3aae78b",
-  "fingerprint_digest": "9d7635b725ccd4a2ac9cfd266f58b73fa8b1e07325d344e334d9bdd8030581ab",
+  "run_key": "93d273f4b0ff199345e1353a040499ff12bdfdcefc8f97b899d8922e750ce13d",
+  "fingerprint_digest": "83827c9b24e4c5991b18bff6691cb8047d7fd461f4aa7aa3522c55fe4e13120c",
   "tape_hash": "ee2b22795dcc58a5a819c95372e257ab000e5756ab3f9eca9370fe7505ae0eca",
-  "decision_hash": "c009e0f82e2a77ffb435a5f9ce52c126f1974250f1456fe1289bbb46f235357c",
+  "decision_hash": "80d4a97c24b3435ddee6300a95b6bedefd0d759d263708ac0dbe838a5d787500",
   "transition_count": 3400,
   "checkpoint_hashes": [
     [
       1025,
-      "16d25c18a22764e52d254ac6245442bbb9069f310e994256c6c4b205b0cec1de"
+      "108d0333332f99f16487d85a0c2c09c65fb55453da28b38eb3cd7c9cde228bf1"
     ],
     [
       2050,
-      "8c394c242ba16d8216d696dc8dbf9594ba4afea88272bd14ca0f86f14f367364"
+      "b38628a34c6432ee6fcfc10720f544905b9b6c9b7a6506fe679d97a06444e8ac"
     ],
     [
       3072,
-      "bd40a67605a65dbcd75984d8f8e707e6d396541aca33805e3fb31f8321fee4cb"
+      "dd9292dc502b4898815bbe99e8b9776f6acee20bd8b5bdba6bc3e54636366de0"
     ]
   ],
   "refreeze": [
@@ -76,6 +76,11 @@
       "2026-09-29",
       "crypto-runtime.kernel.v7",
       "engine v7 (PLAN I33 C90-02 management facts): the ManageInput fields the kernel filled with neutral values are wired to their canon producers (kernel/campaign/manage/{facts,checkpoint,advance}.rs): HOLD_CHECKPOINT R12 (crypto_campaign::checkpoint at the card-sTF close; fees + paid funding enter CampaignBudget::record_cost), margin re-check at mark R3 (isolated liquidation at the granted L* vs E_rt -/+ B), R10 gates DATA_GAP/MARK_UNAVAILABLE/W4/LLM fallback, R7 higher-TF opposite structure (assess_trend 4H/D1 flip), THESIS_DEGRADE flow/alignment/room re-check, PULLBACK_RESUME (pyramid::evaluate_trigger on k_trail swings), PROMOTE verdict (promotion::evaluate_promotion over the domain Campaign) + campaign-side MGMT-06 delta, REPLAN (next blocking view: beyond T after ACCEPT, beyond the entry band on R17), R17 new blocking inside, PYRAMID eligibility (reserve gate facts); the entry path skips cards whose decision blocked increases; a deeper sweep recomputes E and q (T97) instead of cancelling. btc_2026_08: transitions 3397 -> 3400 (ManageIntent 6 -> 8: +R17 Replan, +R11 T(Approach); FillObserved 5 -> 6; exits EMERGENCY 1 + T1_REJECT_RUNNER 1 unchanged; 8 trigger drops MANAGE_INCREASE_BLOCKED). fx0918b: transitions 72 -> 73. Not built (module docs): ScenarioChangeRequest -> ScenarioRevision leg of PROMOTE/REPLAN, PYRAMID order posting (decided and recorded only), build_stage fact (BUILD posts through the entry path)."
+    ],
+    [
+      "2026-09-29",
+      "crypto-runtime.kernel.v8",
+      "engine v8 (PLAN I33 C90-02 PYRAMID posting): PYRAMID ① (T ACCEPT retest band) and ② (PULLBACK_RESUME) decisions become entry candidates of LayerKind::Pyramid(n) on the one entry path (kernel/campaign/entry/pyramid.rs: crypto_campaign::pyramid::evaluate_pyramid_event -> post-only limit min(quote, anchor + 0.10 A_pin, p*) with the EXEC-00 time box (1: 3 sTF bars, 2: 1 sTF bar), MGMT-03 eligibility, layer cap add_risk_r 0.5 x R_filled x decay 0.5^(n-1), campaign loss line <= R0_plan, combined-position feasibility, allocate, CampaignBudget::reserve_pyramid, approve_risk_increase at the kill epoch, working order at step 10, fills before step 3 booked as Pyramid(n) with the protection debt re-arm); the working order, capital, order and fill payloads carry the layer kind (BUILD stage or PYRAMID layer), a PYRAMID order lives by its own time box (not the entry card TTL), the campaign keeps its entry-card snapshot (CampaignState::card). btc_2026_08: transitions 3400 = 3400, every kind count unchanged (no T ACCEPT / PULLBACK_RESUME add in this window), decision hash moved with the payload fields; fx0918b: transitions 73 = 73. tests/kernel_pyramid.rs: a PULLBACK_RESUME posts PYRAMID(1) at LH + 0.10 A_pin under the layer cap, the fill books the layer with E_rt ratcheted and re-armed; KILL_ENTRIES leaves it unposted."
     ]
   ]
 }

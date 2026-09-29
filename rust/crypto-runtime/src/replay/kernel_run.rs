@@ -76,7 +76,12 @@ use crate::perf::campaign::build_spec;
 /// THESIS_DEGRADE facts, PULLBACK_RESUME, the PROMOTE verdict and campaign-side effect, REPLAN,
 /// R17, PYRAMID eligibility; the entry path honours management increase blocks; a deeper sweep
 /// re-computes E·q (T97); fill fees and paid funding enter the campaign cost budget.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v7";
+/// v8 (2026-09-29, PLAN I33 C90-02): PYRAMID ① / ② orders post through the one entry path
+/// (`kernel::campaign::entry::pyramid`: plan, `reserve_pyramid` layer cap `add_risk_r × R_filled ×
+/// decay^(n−1)`, campaign loss line, approval, post-only time-boxed order, fill and booking as
+/// `LayerKind::Pyramid(n)`); order, capital and fill payloads carry the layer kind; the campaign
+/// keeps its entry-card snapshot.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v8";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

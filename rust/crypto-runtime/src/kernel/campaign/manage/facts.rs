@@ -55,18 +55,18 @@ use crate::kernel::symbol::SymbolLane;
 
 /// Alignment and maturity read from the map frame at a card-sTF close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TrendFrame {
+pub(crate) struct TrendFrame {
     pub alignment: Alignment,
     pub maturity: Maturity,
 }
 
 /// The management runner alignment (entry alignment, WITH after PROMOTE).
-pub(super) fn management_alignment(c: &CampaignState) -> Alignment {
+pub(crate) fn management_alignment(c: &CampaignState) -> Alignment {
     c.mgmt.alignment.unwrap_or(c.alignment)
 }
 
 /// Near edge of the management target T (long `T.lo`, short `T.hi`).
-pub(super) fn target_near(c: &CampaignState) -> Px {
+pub(crate) fn target_near(c: &CampaignState) -> Px {
     let zone = c
         .target
         .map_or((c.geometry.lo, c.geometry.hi), |t| (t.zone.lo, t.zone.hi));
@@ -198,7 +198,7 @@ impl StepCampaign<'_> {
 
     /// The map frame's alignment for the campaign side and the card-sTF maturity at this close
     /// (`None` = no view set or no trend reading).
-    pub(super) fn read_trend_frame(
+    pub(crate) fn read_trend_frame(
         &self,
         lane: &SymbolLane<'_>,
         c: &CampaignState,
@@ -297,17 +297,27 @@ impl StepCampaign<'_> {
         avg: Px,
         stf_bar: Option<StfBar>,
     ) -> bool {
-        let (Some(bar), Some(opened)) = (stf_bar, c.opened_at) else {
-            return false;
-        };
-        let Some(bars) = lane.bar_book().read_closed(c.stf, Ts(opened.0), self.at) else {
-            return false;
-        };
+        stf_bar.is_some()
+            && self
+                .read_pullback_trigger(lane, c, avg)
+                .is_some_and(|trigger| evaluate_trigger(c.side, &trigger, self.at).is_ok())
+    }
+
+    /// The ② trigger of this card-sTF close (module docs): the confirmed pullback and internal
+    /// swings with the close, when this close is the first one beyond the internal swing.
+    pub(crate) fn read_pullback_trigger(
+        &self,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        avg: Px,
+    ) -> Option<PyramidTrigger> {
+        let opened = c.opened_at?;
+        let bars = lane.bar_book().read_closed(c.stf, Ts(opened.0), self.at)?;
+        let open = c.stf.bar_open(Ts(self.at.0 - 1)).ok()?;
+        let bar = bars.last().filter(|bar| bar.open_time == open)?;
         let k = self.config.policies.entry.k_trail as usize;
         let pivots = compute_confirmed_pivots(bars, k);
-        let Some((pullback, internal)) = find_pullback_swings(c.side, &pivots, avg) else {
-            return false;
-        };
+        let (pullback, internal) = find_pullback_swings(c.side, &pivots, avg)?;
         let confirmed = |pivot: &ConfirmedPivot| ConfirmedSwing {
             px: pivot.price,
             available_at: bars
@@ -320,17 +330,11 @@ impl StepCampaign<'_> {
             Side::Long => prev <= internal.price,
             Side::Short => prev >= internal.price,
         });
-        first_beyond
-            && evaluate_trigger(
-                c.side,
-                &PyramidTrigger::PullbackResume {
-                    pullback_swing: Some(confirmed(pullback)),
-                    internal_swing: Some(confirmed(internal)),
-                    close: bar.close,
-                },
-                self.at,
-            )
-            .is_ok()
+        first_beyond.then(|| PyramidTrigger::PullbackResume {
+            pullback_swing: Some(confirmed(pullback)),
+            internal_swing: Some(confirmed(internal)),
+            close: bar.close,
+        })
     }
 }
 

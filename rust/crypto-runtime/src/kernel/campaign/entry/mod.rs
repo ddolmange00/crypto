@@ -30,21 +30,24 @@
 //!   unrealized at the symbol's last 1m close) (`compute_equity_snapshot`), once per step.
 use crypto_campaign::approval::ApprovedOrderIntent;
 use crypto_campaign::feasibility::MarginClaim;
+use crypto_campaign::reservation::PyramidFacts;
 use crypto_campaign::sizing::SizedStage;
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::CapitalRequest;
 use crypto_domain::ids::{CampaignId, CardId, LayerId, ReservationId};
 use crypto_domain::level::EpisodeGeom;
 use crypto_domain::num::{Money, Px, Ts};
-use crypto_domain::scenario::{EntryStage, ScenarioCard};
+use crypto_domain::scenario::{EntryStage, ScenarioCard, ZoneBand};
 use crypto_domain::shadow::OrderIntent;
 use crypto_domain::symbol::Symbol;
-use crypto_domain::trigger::EntryIntent;
+use crypto_domain::trigger::{EntryIntent, LimitPolicy};
 use crypto_scenario::risk_geometry::CostTerms;
 
 use crate::kernel::KernelError;
 use crate::kernel::state::TargetPin;
 
 mod approve;
+pub mod pyramid;
 mod sizing;
 mod trigger;
 
@@ -59,11 +62,20 @@ fn campaign_error(detail: impl ToString) -> KernelError {
     KernelError::Campaign(detail.to_string())
 }
 
-/// One posted stage competing for capital.
+/// What a PYRAMID candidate reserves beside its leg (`reservation::pyramid_limit`).
+pub(crate) struct PyramidReservation {
+    pub facts: PyramidFacts,
+    pub funding: Money,
+    pub campaign_loss_after: Money,
+    /// ①: the flipped zone the layer rests in.
+    pub retest_zone: Option<ZoneBand>,
+}
+
+/// One posted BUILD stage or planned PYRAMID layer competing for capital (one path, MGMT-03).
 pub(crate) struct EntryCandidate {
     pub card: ScenarioCard,
-    pub stage: EntryStage,
-    pub intent: EntryIntent,
+    pub kind: LayerKind,
+    pub limit_policy: LimitPolicy,
     pub request: CapitalRequest,
     pub sized: SizedStage,
     pub claim: MarginClaim,
@@ -75,6 +87,8 @@ pub(crate) struct EntryCandidate {
     pub grant_expiry: Ts,
     pub target: Option<TargetPin>,
     pub geometry: EpisodeGeom,
+    /// `Some` for a PYRAMID layer (`pyramid` module).
+    pub pyramid: Option<PyramidReservation>,
 }
 
 /// A stage the intent builder posted, with the episode geometry of its trigger context.
@@ -91,7 +105,8 @@ pub(crate) struct PostedStage {
 pub(crate) struct ApprovedEntry {
     pub campaign_id: CampaignId,
     pub symbol: Symbol,
-    pub stage: EntryStage,
+    pub kind: LayerKind,
+    pub retest_zone: Option<ZoneBand>,
     pub layer_id: LayerId,
     pub reservation_id: ReservationId,
     pub u_px: Px,

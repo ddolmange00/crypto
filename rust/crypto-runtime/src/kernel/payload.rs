@@ -3,7 +3,7 @@
 //! with prices as e8 integers and statistics dropped. Ids are the domain id types, which serialize
 //! as 16 lowercase hex digits (lead decision 2026-09-27) — the replay lines' convention
 //! (`crate::replay::lines`), whose revision line is the payload of the `Scenario*` kinds.
-use crypto_domain::campaign::{BuildPhase, ExitReason, ManageAction, ManageRule};
+use crypto_domain::campaign::{BuildPhase, ExitReason, LayerKind, ManageAction, ManageRule};
 use crypto_domain::capability::{Capability, CapabilityState};
 use crypto_domain::ids::{CampaignId, CardId, EpisodeId, LevelTrackId, ReservationId, TouchId};
 use crypto_domain::level::{HeldShape, LevelEvent, LevelEventKind, LsmRow};
@@ -98,6 +98,8 @@ pub struct OrderPayload {
     pub intent_hash: String,
     pub side: Side,
     pub stage: Option<EntryStage>,
+    /// BUILD stage or PYRAMID layer of a risk-increasing order (`None` for a reduce).
+    pub layer_kind: Option<LayerKind>,
     pub reduce_only: bool,
     pub qty_e8: i64,
     pub limit_e8: Option<i64>,
@@ -131,6 +133,8 @@ pub struct FillPayload {
     pub fee_e16: String,
     pub filled_at_us: i64,
     pub inventory_after_e8: i64,
+    /// The layer an increase fill opened (`None` for a reduce).
+    pub layer_kind: Option<LayerKind>,
 }
 
 /// `CampaignOpened` / `CampaignClosed` (§6-1).
@@ -214,7 +218,7 @@ pub struct EntryPayload {
 pub struct CapitalPayload {
     pub symbol: Symbol,
     pub campaign_id: CampaignId,
-    pub stage: EntryStage,
+    pub kind: LayerKind,
     pub reservation_id: ReservationId,
     pub qty_e8: i64,
     pub u_e8: i64,

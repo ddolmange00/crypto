@@ -11,8 +11,8 @@ use crypto_campaign::feasibility::{
     FeasibilityInput, FeasibilityVerdict, IsolatedPosition, MarginClaim, PositionLeg,
     evaluate_feasibility, resolve_outermost_emergency,
 };
-use crypto_campaign::reservation::{CampaignBudget, LegReservation};
-use crypto_domain::campaign::CampaignPin;
+use crypto_campaign::reservation::{CampaignBudget, LegReservation, PyramidLeg};
+use crypto_domain::campaign::{CampaignPin, LayerKind};
 use crypto_domain::capital::{CapitalGrant, CapitalGrantFields, FeasibilityChecks};
 use crypto_domain::ids::{Digest32, ReservationId, Revision};
 use crypto_domain::num::{Money, Px};
@@ -178,7 +178,26 @@ impl StepCampaign<'_> {
             u_px: candidate.sized.u_px,
             leg_cost: candidate.claim.expected_fees,
         };
-        match budget.reserve_stage(candidate.stage, request, leg) {
+        let reserved = match (candidate.kind, &candidate.pyramid) {
+            (LayerKind::Build(stage), _) => budget.reserve_stage(stage, request, leg),
+            (LayerKind::Pyramid(_), Some(pyramid)) => budget
+                .reserve_pyramid(
+                    request,
+                    &pyramid.facts,
+                    PyramidLeg {
+                        leg,
+                        funding: pyramid.funding,
+                        campaign_loss_after: pyramid.campaign_loss_after,
+                    },
+                )
+                .map(|_| ()),
+            (LayerKind::Pyramid(_), None) => {
+                return Err(campaign_error(
+                    "PYRAMID candidate without its reservation facts",
+                ));
+            }
+        };
+        match reserved {
             Ok(()) => Ok(Some((budget, reservation_id))),
             Err(error) => {
                 self.bump_drop("capacity", &format!("RESERVE:{error:?}"));
@@ -258,7 +277,7 @@ impl StepCampaign<'_> {
             qty: candidate.sized.qty,
             reduce_only: false,
             approval_id: Some(approval.approval_id()),
-            limit_policy: Some(candidate.intent.body.limit_policy),
+            limit_policy: Some(candidate.limit_policy),
             created_at: self.at,
         })?;
         work.push(
@@ -267,7 +286,7 @@ impl StepCampaign<'_> {
             &CapitalPayload {
                 symbol: request.symbol,
                 campaign_id: request.campaign_id,
-                stage: candidate.stage,
+                kind: candidate.kind,
                 reservation_id,
                 qty_e8: candidate.sized.qty.0,
                 u_e8: candidate.sized.u_px.0,
@@ -278,7 +297,8 @@ impl StepCampaign<'_> {
         Ok(Some(ApprovedEntry {
             campaign_id: request.campaign_id,
             symbol: request.symbol,
-            stage: candidate.stage,
+            kind: candidate.kind,
+            retest_zone: candidate.pyramid.as_ref().and_then(|p| p.retest_zone),
             layer_id: request.layer_id,
             reservation_id,
             u_px: candidate.sized.u_px,
@@ -349,6 +369,7 @@ impl StepCampaign<'_> {
                 leverage: candidate.leverage,
                 ..ManagementMemory::default()
             },
+            card: card.clone(),
         };
         state.campaigns.insert(campaign_id, campaign);
     }

@@ -20,7 +20,7 @@ use crypto_domain::ids::{
 };
 use crypto_domain::level::{EpisodeGeom, EpisodeGeomFields};
 use crypto_domain::num::{E8, Money, Px, Qty, Rate, Ts, Vol};
-use crypto_domain::scenario::EntryStage;
+use crypto_domain::scenario::{EntryStage, ScenarioCard};
 use crypto_domain::shadow::{
     MarkSource, ProtectionState, ProtectionStateFields, ProtectionStatus, ShadowFill,
     ShadowFillFields, StopLine,
@@ -180,6 +180,78 @@ pub fn clear_authority(at: Ts) -> Fallible<AuthorityState> {
     })?)
 }
 
+/// The entry card of the synthetic long campaign as the campaign pins it (SB card on the
+/// anchor band `[entry − 2, entry − 1]`, T1 = the view `LevelId(12)` at `entry + 10`).
+pub fn synthetic_card(spec: &LongCampaign, geometry: EpisodeGeom) -> Fallible<ScenarioCard> {
+    use crypto_domain::ids::{EpisodeId, LevelTrackId, RecipeId, TouchId};
+    use crypto_domain::level::StructuralRole;
+    use crypto_domain::scenario::{
+        CardPin, CardVariant, FirstTargetRef, ScenarioCardFields, ScenarioLifecycle, SecondTarget,
+        Targets,
+    };
+    use crypto_domain::trend::MapBiasSource;
+    Ok(ScenarioCard::try_from(ScenarioCardFields {
+        card_id: CardId(14),
+        revision: Revision(1),
+        symbol: Symbol::BTC,
+        scenario_tf: Tf::H1,
+        view_id: ViewId {
+            level_id: LevelId(11),
+            sub_index: 0,
+        },
+        track_id: LevelTrackId(11),
+        episode_id: EpisodeId(1),
+        touch_id: Some(TouchId(1)),
+        structural_role: StructuralRole::Support,
+        side: Side::Long,
+        kind: CardVariant::SbR.kind(),
+        variant: CardVariant::SbR,
+        lifecycle: ScenarioLifecycle::Triggered,
+        alignment: Alignment::With,
+        map_bias_source: MapBiasSource::D1,
+        rank: Rank::Primary,
+        approach_character: None,
+        evidence_score_f64: 0.0,
+        calibrated_probability: None,
+        anchor_zone: crypto_domain::scenario::ZoneBand {
+            lo: geometry.lo,
+            hi: geometry.hi,
+        },
+        pinned_geometry: Some(geometry),
+        stages: vec![EntryStage::Confirmation],
+        // I = E + max(m·A_pin, tick) (SC-CORE: E lies beyond I by the emergency buffer).
+        thesis_px: px(spec.e_rt + 0.5),
+        emergency_px: px(spec.e_rt),
+        targets: Targets {
+            t1: FirstTargetRef::View {
+                view_id: ViewId {
+                    level_id: LevelId(12),
+                    sub_index: 0,
+                },
+            },
+            t1_near: px(spec.entry + 10.0),
+            t2: SecondTarget::BlueSky {
+                virtual_px: px(spec.entry + 20.0),
+            },
+        },
+        net_room_r: Rate(E8),
+        allowed_recipes: vec![RecipeId("PB01".to_string())],
+        supporting_evidence: Vec::new(),
+        conflicting_evidence: Vec::new(),
+        tags: BTreeSet::new(),
+        ttl_bars: 24,
+        pin: CardPin {
+            map_revision: Revision(1),
+            recipe_versions: Vec::new(),
+            config_hash: Digest32([0; 32]),
+            emergency_px: px(spec.e_rt),
+            calibration_artifact_id: None,
+        },
+        created_at: Ts(spec.first_minute),
+        revised_at: Ts(spec.first_minute),
+    })?)
+}
+
 /// What a synthetic long campaign holds.
 pub struct LongCampaign {
     pub entry: f64,
@@ -332,6 +404,7 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
                 leverage: 1,
                 ..Default::default()
             },
+            card: synthetic_card(spec, geometry)?,
         },
     );
     Ok(state)
@@ -579,7 +652,8 @@ pub fn rest_stage_order(
             order: posted.order,
             campaign_id: CAMPAIGN,
             symbol: Symbol::BTC,
-            stage: order.stage,
+            kind: crypto_domain::campaign::LayerKind::Build(order.stage),
+            retest_zone: None,
             layer_id: LayerId(order.layer),
             reservation_id: ReservationId(order.reservation),
             u_px,

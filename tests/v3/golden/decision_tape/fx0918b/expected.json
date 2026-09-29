@@ -7,10 +7,10 @@
   "symbols": [
     "BTC"
   ],
-  "run_key": "7dce40f072e1b73892dc672c28f2242fed06762eb53876936b2c77112222585f",
-  "fingerprint_digest": "4f541a2b77804c434b5305fb4f300071cfb0c9d15063f0cb57f9a2f83b4cf05b",
+  "run_key": "1cb8f1bc6295f1e81eebc34c5db6fb66150d8632373073e6e945c203da2365e5",
+  "fingerprint_digest": "c0300a095f55e17ba028de87e4cc4061211a1ab76b7b17595bd3889ef81f2896",
   "tape_hash": "3f804b1df43c375147579f5d940c0d33c1562bac75264adbee01e65e0044764d",
-  "decision_hash": "2ebb695bace63b31ff0ae5385e21dce80dd768e6a46c47e351463f8df1c395bc",
+  "decision_hash": "2dfdd78fd4899a70d05cb4dd695a7663096bb1d58a97f5dc85bb10a8fb7a64e6",
   "transition_count": 73,
   "checkpoint_hashes": [],
   "refreeze": [
@@ -63,6 +63,11 @@
       "2026-09-29",
       "crypto-runtime.kernel.v7",
       "engine v7 (PLAN I33 C90-02 management facts): the ManageInput fields the kernel filled with neutral values are wired to their canon producers (kernel/campaign/manage/{facts,checkpoint,advance}.rs): HOLD_CHECKPOINT R12 (crypto_campaign::checkpoint at the card-sTF close; fees + paid funding enter CampaignBudget::record_cost), margin re-check at mark R3 (isolated liquidation at the granted L* vs E_rt -/+ B), R10 gates DATA_GAP/MARK_UNAVAILABLE/W4/LLM fallback, R7 higher-TF opposite structure (assess_trend 4H/D1 flip), THESIS_DEGRADE flow/alignment/room re-check, PULLBACK_RESUME (pyramid::evaluate_trigger on k_trail swings), PROMOTE verdict (promotion::evaluate_promotion over the domain Campaign) + campaign-side MGMT-06 delta, REPLAN (next blocking view: beyond T after ACCEPT, beyond the entry band on R17), R17 new blocking inside, PYRAMID eligibility (reserve gate facts); the entry path skips cards whose decision blocked increases; a deeper sweep recomputes E and q (T97) instead of cancelling. btc_2026_08: transitions 3397 -> 3400 (ManageIntent 6 -> 8: +R17 Replan, +R11 T(Approach); FillObserved 5 -> 6; exits EMERGENCY 1 + T1_REJECT_RUNNER 1 unchanged; 8 trigger drops MANAGE_INCREASE_BLOCKED). fx0918b: transitions 72 -> 73. Not built (module docs): ScenarioChangeRequest -> ScenarioRevision leg of PROMOTE/REPLAN, PYRAMID order posting (decided and recorded only), build_stage fact (BUILD posts through the entry path)."
+    ],
+    [
+      "2026-09-29",
+      "crypto-runtime.kernel.v8",
+      "engine v8 (PLAN I33 C90-02 PYRAMID posting): PYRAMID ① (T ACCEPT retest band) and ② (PULLBACK_RESUME) decisions become entry candidates of LayerKind::Pyramid(n) on the one entry path (kernel/campaign/entry/pyramid.rs: crypto_campaign::pyramid::evaluate_pyramid_event -> post-only limit min(quote, anchor + 0.10 A_pin, p*) with the EXEC-00 time box (1: 3 sTF bars, 2: 1 sTF bar), MGMT-03 eligibility, layer cap add_risk_r 0.5 x R_filled x decay 0.5^(n-1), campaign loss line <= R0_plan, combined-position feasibility, allocate, CampaignBudget::reserve_pyramid, approve_risk_increase at the kill epoch, working order at step 10, fills before step 3 booked as Pyramid(n) with the protection debt re-arm); the working order, capital, order and fill payloads carry the layer kind (BUILD stage or PYRAMID layer), a PYRAMID order lives by its own time box (not the entry card TTL), the campaign keeps its entry-card snapshot (CampaignState::card). btc_2026_08: transitions 3400 = 3400, every kind count unchanged (no T ACCEPT / PULLBACK_RESUME add in this window), decision hash moved with the payload fields; fx0918b: transitions 73 = 73. tests/kernel_pyramid.rs: a PULLBACK_RESUME posts PYRAMID(1) at LH + 0.10 A_pin under the layer cap, the fill books the layer with E_rt ratcheted and re-armed; KILL_ENTRIES leaves it unposted."
     ]
   ]
 }
