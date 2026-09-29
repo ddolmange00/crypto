@@ -107,7 +107,7 @@ impl<'c> StepCampaign<'c> {
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
         let mut manage_effects = Vec::new();
-        let mut blocked_cards = BTreeSet::new();
+        let mut blocked_cards = BTreeMap::new();
         for (lane, out) in lanes.iter().zip(outs) {
             if frozen.contains(&lane.symbol()) || out.frozen {
                 continue;
@@ -128,11 +128,12 @@ impl<'c> StepCampaign<'c> {
                 continue;
             }
             for card_id in lane.book().read_open_card_ids() {
-                if blocked_cards.contains(&card_id) {
+                if let Some(blocks) = blocked_cards.get(&card_id) {
                     // MGMT-01 R7 · R9 · R10 · R18: the management decision blocked increases of
                     // this campaign in this step, so no BUILD stage posts (the trigger is not
-                    // consumed and is evaluated again once the block lifts).
-                    self.bump_drop("trigger", "MANAGE_INCREASE_BLOCKED");
+                    // consumed and is evaluated again once the block lifts). The funnel names
+                    // the blocks (review S3, 2026-09-29).
+                    self.bump_drop("trigger", &format!("MANAGE_INCREASE_BLOCKED:{blocks}"));
                     continue;
                 }
                 if let Some(posted) = self.evaluate_card_entry(state, lane, card_id, work)?

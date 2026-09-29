@@ -56,7 +56,7 @@
 //! view ([`advance`]); `PYRAMID` = a pending request planned into the entry path of the same step
 //! after the equity snapshot (`entry::pyramid`); `BUILD` is recorded in the `ManageIntent` only
 //! (the entry path posts the stage). HOLD bundles are not written.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_campaign::checkpoint::CheckpointDecision;
 use crypto_campaign::manage::{
@@ -161,9 +161,10 @@ fn map_t_event(event: &LevelEvent) -> TEvent {
 #[derive(Debug, Default)]
 pub(crate) struct ManageOutcome {
     pub effects: Vec<ManageEffect>,
-    /// Cards whose campaign decision blocked increases this step (R7 · R9 · R10 · R18 …): the
-    /// entry path posts no BUILD stage for them (MGMT-01 "증가 행만 차단").
-    pub blocked_cards: BTreeSet<CardId>,
+    /// Cards whose campaign decision blocked increases this step (R7 · R9 · R10 · R18 …), with the
+    /// block names joined by `+` for the funnel: the entry path posts no BUILD stage for them
+    /// (MGMT-01 "증가 행만 차단").
+    pub blocked_cards: BTreeMap<CardId, String>,
 }
 
 impl StepCampaign<'_> {
@@ -210,7 +211,12 @@ impl StepCampaign<'_> {
                 }
                 record_memo(c, &memo, &input.checkpoint, decision.bundle.rule);
                 if !decision.increase_blocks.is_empty() {
-                    outcome.blocked_cards.insert(c.card_id);
+                    let names: Vec<String> = decision
+                        .increase_blocks
+                        .iter()
+                        .map(|block| format!("{block:?}"))
+                        .collect();
+                    outcome.blocked_cards.insert(c.card_id, names.join("+"));
                 }
             }
             self.apply_decision(
