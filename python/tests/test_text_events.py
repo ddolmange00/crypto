@@ -6,6 +6,8 @@ from __future__ import annotations
 import datetime as dt
 from pathlib import Path
 
+import pytest
+
 from crypto_etl import text_events
 from crypto_etl.sources.text_feeds import FeedSource, RawTextEvent, TextFeedError, parse_feed
 
@@ -81,3 +83,18 @@ def test_append_events_dedupes_by_url(tmp_path: Path) -> None:
     assert len(document["events"]) == 1
     assert document["events"][0]["instrument_ids"] == ["BTC"]
     assert path.exists()
+
+
+def test_finnhub_error_never_carries_the_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+    import urllib.request
+
+    from crypto_etl.sources import text_feeds
+
+    def refuse(request, timeout):
+        raise urllib.error.URLError("refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    with pytest.raises(text_feeds.TextFeedError) as caught:
+        text_feeds.fetch_finnhub_news("crypto", "SECRET-KEY-123")
+    assert "SECRET-KEY-123" not in str(caught.value)

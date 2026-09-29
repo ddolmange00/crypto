@@ -107,3 +107,38 @@ def test_ollama_schema_constrains_affected_to_instrument_ids() -> None:
     doc = schema.ollama_json_schema(["BTC", "ETH"])
     assert doc["properties"]["affected"]["items"]["enum"] == ["BTC", "ETH"]
     assert set(doc["required"]) >= {"evidence_quotes", "reasoning", "event_kind", "confidence"}
+
+
+def test_ollaya_down_writes_a_fallback_row_instead_of_crashing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*a, **k):
+        raise laya_classify.client.OllayaClientError("Ollaya connection failed: URLError: refused")
+
+    monkeypatch.setattr(laya_classify.client, "decide", refuse)
+    outcome = classify_mod.classify_event("btc news", ["BTC"], source_id="s", event_id="e10")
+    assert outcome.envelope["validation_status"] == "FALLBACK"
+    assert outcome.envelope["fallback_reason"] == "TIMEOUT"
+
+
+def test_ollaya_choice_outside_the_enum_is_fallback_enum_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    answer = {"choice": "LOW", "confidence": 0.9, "probabilities": {}}
+    answers = {
+        "relevance": {"noul": 0.9},
+        "event_kind": {"choice": "MOONSHOT", "confidence": 0.9, "probabilities": {}},
+        "direction": {"choice": "POSITIVE", "confidence": 0.9, "probabilities": {}},
+        "magnitude": {"score": 1.0, "confidence": 0.9, "probabilities": {}},
+        "risk": answer,
+    }
+    monkeypatch.setattr(laya_classify.client, "decide", lambda *a, **k: answers)
+    outcome = classify_mod.classify_event("btc news", ["BTC"], source_id="s", event_id="e11")
+    assert outcome.envelope["validation_status"] == "FALLBACK"
+    assert outcome.envelope["fallback_reason"] == "ENUM_INVALID"
+
+
+def test_ollama_impact_claim_without_a_quote_is_quote_mismatch() -> None:
+    payload = {
+        "evidence_quotes": [], "reasoning": "", "event_kind": "HACK_EXPLOIT", "direction": "NEGATIVE",
+        "magnitude": 3, "risk": "CRITICAL", "horizon": "INTRADAY", "affected": ["BTC"], "confidence": 0.9,
+        "policy_tone": "NOT_STATED",
+    }
+    with pytest.raises(ollama_classify.OllamaClassifyError, match="^QUOTE_MISMATCH"):
+        ollama_classify.validate_payload(payload, "exchange hacked", ["BTC"])

@@ -42,15 +42,17 @@ def test_classify_cli_processes_new_rows_and_skips_known(monkeypatch: pytest.Mon
         {"event_id": "e2", "source_id": "s", "headline": "b", "summary": "", "instrument_ids": []},
     ]}), encoding="utf-8")
 
-    lake_root = tmp_path / "lake"
-    rc = cli.main(["classify", "--input", str(manifest), "--out", str(lake_root)])
+    outbox_dir = tmp_path / "exchange_v3" / "semantic" / "outbox"
+    rc = cli.main(["classify", "--input", str(manifest), "--out", str(outbox_dir)])
     assert rc == 0
     assert calls == ["e1", "e2"]
-    assert len(outbox.read_outbox(lake_root)["rows"]) == 2
+    assert len(outbox.read_rows(outbox_dir)) == 2
+    # One line per row in the UTC month file of `available_at` (1_000 us = 1970-01), never a whole-file rewrite.
+    assert len((outbox_dir / "1970-01.jsonl").read_text(encoding="utf-8").splitlines()) == 2
 
     # Re-run: both rows already classified, no new calls, outbox unchanged.
     calls.clear()
-    rc2 = cli.main(["classify", "--input", str(manifest), "--out", str(lake_root)])
+    rc2 = cli.main(["classify", "--input", str(manifest), "--out", str(outbox_dir)])
     assert rc2 == 0
     assert calls == []
-    assert len(outbox.read_outbox(lake_root)["rows"]) == 2
+    assert len(outbox.read_rows(outbox_dir)) == 2

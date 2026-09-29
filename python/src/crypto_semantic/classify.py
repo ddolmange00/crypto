@@ -36,7 +36,7 @@ class ClassifyOutcome:
     instrument_ids: list[str]
     envelope: dict[str, Any]
     escalated: bool
-    laya: laya_classify.LayaResult
+    laya: laya_classify.LayaResult | None  # None = Ollaya itself failed (FALLBACK row)
 
 
 def now_us() -> int:
@@ -58,10 +58,10 @@ def _laya_valid_envelope(
     classification = {
         "evidence_quotes": [],
         "reasoning": "",
-        "event_kind": laya.event_kind.choice or "OTHER",
-        "direction": (laya.direction.choice or "UNCLEAR") if relevant else "UNCLEAR",
+        "event_kind": laya.event_kind.choice,
+        "direction": laya.direction.choice if relevant else "UNCLEAR",
         "magnitude": magnitude,
-        "risk": (laya.risk.choice or "UNKNOWN") if relevant else "UNKNOWN",
+        "risk": laya.risk.choice if relevant else "UNKNOWN",
         "horizon": "UNKNOWN",
         "affected": instrument_ids,
         "confidence": laya.overall_confidence,
@@ -89,7 +89,16 @@ def classify_event(
     """`force_idle` overrides the live idle read (tests only; `None` = read the real host state)."""
     input_hash = outbox.compute_input_hash(source_id, event_id, text)
     generated_at_us = now_us()
-    laya = laya_classify.classify(text, base_url=ollaya_base_url)
+    try:
+        laya = laya_classify.classify(text, base_url=ollaya_base_url)
+    except laya_classify.LayaClassifyError as error:
+        family = str(error).split(":", 1)[0]
+        reason = {"TIMEOUT_OR_TRANSPORT": "TIMEOUT", "ENUM_INVALID": "ENUM_INVALID"}.get(family, "SCHEMA_INVALID")
+        envelope = outbox.build_fallback_envelope(
+            reason=reason, model=laya_classify.client.DEFAULT_MODEL,
+            prompt_version=PROMPT_VERSION, input_hash=input_hash, generated_at_us=now_us(),
+        )
+        return ClassifyOutcome(instrument_ids, envelope, escalated=False, laya=None)
     relevant = laya.relevance >= RELEVANCE_MIN
     magnitude_bucket = laya.magnitude_bucket if relevant else 0
     high_stakes = magnitude_bucket >= 2 or laya.risk.choice in HIGH_RISK

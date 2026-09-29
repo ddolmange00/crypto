@@ -1,24 +1,31 @@
 """Durable §19 classification outbox writer (STRATEGY §19 "기록"; PLAN I38-d; read by `crypto-runtime`'s
-`replay::context::text_ctx`). Append-only: existing rows are never edited or removed, only appended (the file is
-rewritten atomically each time via `crypto_etl.macro_calendar.write_canonical_json`, the same convention as the
-macro artifacts — the outbox is expected to stay small, sparse text events, not a per-tick stream).
+`replay::context::text_ctx`). Storage contract = ARCHITECTURE §3 row n / `config/v3/storage_policy.toml` store
+`n`: `data/exchange_v3/semantic/outbox/<YYYY-MM>.jsonl` (UTC month of `available_at`), one canonical JSON row per
+line, append-only — a row is never edited or removed, only appended as one new line (never a whole-file rewrite).
+Month sealing / archiving / the Z5 cap are the storage maintenance task's job (`crypto-runtime maintain`), not this
+writer's.
 
-Row shape (`OutboxRowDoc` on the Rust side): ``{"instrument_ids": [...], "envelope": ClassificationEnvelopeV1}``.
-``instrument_ids`` is carried beside the envelope because a FALLBACK envelope's `classification` is `null` (no
-`affected` list to recover the input manifest from).
+Row shape (`OutboxRowDoc` on the Rust side): ``{"schema": SCHEMA, "instrument_ids": [...], "envelope":
+ClassificationEnvelopeV1}``. ``instrument_ids`` is carried beside the envelope because a FALLBACK envelope's
+`classification` is `null` (no `affected` list to recover the input manifest from).
+
+Concurrency: ARCHITECTURE §4-1 runs `classify` 1~2 at a time, so every append holds an OS lock on the month file
+for the one-line write (released by the OS if the writer dies — no stale lockfile).
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
+import json
+import os
 from pathlib import Path
 from typing import Any
 
-from crypto_etl.macro_calendar import write_canonical_json
-
-ARTIFACT_DIR = "text"
-ARTIFACT_NAME = "classification_outbox.v1.json"
 SCHEMA = "crypto.v3.classification_outbox.v1"
+#: Outbox directory relative to the data root (ARCHITECTURE §3 row n); the lake root is `<data root>/lake`.
+OUTBOX_RELATIVE = Path("exchange_v3") / "semantic" / "outbox"
+MONTH_SUFFIX = ".jsonl"
 
 #: `# unverified initial` — how long a VALID classification stays an active `EVENT_IMPACT` candidate after
 #: `generated_at` (STRATEGY §19 어디에도 아직 값이 없음; conservative default mirroring the macro surprise
@@ -88,33 +95,79 @@ def build_fallback_envelope(
     }
 
 
-def read_outbox(lake_root: Path) -> dict[str, Any]:
-    path = lake_root / ARTIFACT_DIR / ARTIFACT_NAME
-    if not path.exists():
-        return {"schema": SCHEMA, "rows": []}
-    import json
-
-    return json.loads(path.read_text(encoding="utf-8"))
+def month_file(outbox_dir: Path, available_at_us: int) -> Path:
+    month = dt.datetime.fromtimestamp(available_at_us / 1_000_000, tz=dt.timezone.utc).strftime("%Y-%m")
+    return outbox_dir / f"{month}{MONTH_SUFFIX}"
 
 
-def append_row(lake_root: Path, instrument_ids: list[str], envelope: dict[str, Any]) -> tuple[Path, str]:
-    document = read_outbox(lake_root)
-    if document.get("schema") != SCHEMA:
-        raise ValueError(f"classification_outbox.v1.json schema {document.get('schema')!r}")
-    document["rows"].append({"instrument_ids": instrument_ids, "envelope": envelope})
-    document["rows"].sort(key=lambda row: row["envelope"]["available_at"])
-    return write_canonical_json(lake_root / ARTIFACT_DIR / ARTIFACT_NAME, document)
+def read_rows(outbox_dir: Path) -> list[dict[str, Any]]:
+    """Every row of every month file, in file-name then line order."""
+    if not outbox_dir.is_dir():
+        return []
+    rows: list[dict[str, Any]] = []
+    for path in sorted(outbox_dir.glob(f"*{MONTH_SUFFIX}")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if row.get("schema") != SCHEMA:
+                raise ValueError(f"{path.name}:{number}: outbox schema {row.get('schema')!r}")
+            rows.append(row)
+    return rows
+
+
+def _lock(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock(handle: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def append_row(outbox_dir: Path, instrument_ids: list[str], envelope: dict[str, Any]) -> Path:
+    """Append one row as one line to its UTC month file (module doc) and fsync it."""
+    row = {"schema": SCHEMA, "instrument_ids": instrument_ids, "envelope": envelope}
+    line = (json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    path = month_file(outbox_dir, envelope["available_at"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as handle:
+        _lock(handle)
+        try:
+            handle.seek(0, os.SEEK_END)
+            handle.write(line)
+            handle.flush()
+            os.fsync(handle.fileno())
+        finally:
+            _unlock(handle)
+    return path
 
 
 __all__ = [
-    "ARTIFACT_DIR",
-    "ARTIFACT_NAME",
+    "MONTH_SUFFIX",
+    "OUTBOX_RELATIVE",
     "SCHEMA",
     "VALID_TTL_US",
     "append_row",
     "build_fallback_envelope",
     "build_valid_envelope",
     "compute_input_hash",
+    "month_file",
     "rate_e8",
-    "read_outbox",
+    "read_rows",
 ]

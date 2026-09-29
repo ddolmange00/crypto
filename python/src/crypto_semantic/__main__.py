@@ -1,6 +1,6 @@
-"""``python -m crypto_semantic classify --input <raw_events.v1.json> --out <lake-root>`` (ARCHITECTURE §4-1 "LLM
-분류"): classifies every raw text event not yet in the outbox and appends the result — VALID or FALLBACK, never
-both, never a partial value (§19). Idempotent: a re-run skips `input_hash`es already in the outbox (replay never
+"""``python -m crypto_semantic classify --input <raw_events.v1.json> --out <outbox dir>`` (ARCHITECTURE §4-1 "LLM
+분류"; outbox dir = ``data/exchange_v3/semantic/outbox``, §3 row n): classifies every raw text event not yet in
+the outbox and appends the result — VALID or FALLBACK, never both, never a partial value (§19). Idempotent: a re-run skips `input_hash`es already in the outbox (replay never
 re-calls the LLM, module doc of `replay::context::text_ctx`)."""
 
 from __future__ import annotations
@@ -22,9 +22,8 @@ def _print(document: Any) -> None:
 def run_classify(args: argparse.Namespace) -> int:
     manifest = json.loads(Path(args.input).read_text(encoding="utf-8"))
     rows = manifest.get("events", manifest if isinstance(manifest, list) else [])
-    lake_root = Path(args.out)
-    existing = outbox.read_outbox(lake_root)
-    known_hashes = {row["envelope"]["input_hash"] for row in existing["rows"]}
+    outbox_dir = Path(args.out)
+    known_hashes = {row["envelope"]["input_hash"] for row in outbox.read_rows(outbox_dir)}
     processed = 0
     skipped = 0
     valid = 0
@@ -41,7 +40,7 @@ def run_classify(args: argparse.Namespace) -> int:
         outcome = classify_mod.classify_event(
             text, row.get("instrument_ids", []), source_id=row["source_id"], event_id=row["event_id"]
         )
-        outbox.append_row(lake_root, outcome.instrument_ids, outcome.envelope)
+        outbox.append_row(outbox_dir, outcome.instrument_ids, outcome.envelope)
         known_hashes.add(input_hash)
         processed += 1
         escalated += int(outcome.escalated)
@@ -59,7 +58,7 @@ def run_classify(args: argparse.Namespace) -> int:
 def register(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser("classify", help="classify raw text events into the durable outbox")
     parser.add_argument("--input", required=True, help="raw_events.v1.json (or a bare JSON array of the same rows)")
-    parser.add_argument("--out", required=True, help="lake root (writes <out>/text/classification_outbox.v1.json)")
+    parser.add_argument("--out", required=True, help="outbox dir, data/exchange_v3/semantic/outbox (appends to <out>/<YYYY-MM>.jsonl)")
     parser.set_defaults(func=run_classify)
 
 

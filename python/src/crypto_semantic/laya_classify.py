@@ -6,6 +6,7 @@ high-stakes reading is a *candidate* for escalation, decided by `classify.classi
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from crypto_semantic import ollaya_client as client
@@ -22,6 +23,12 @@ DIRECTION_INSTRUCTIONS = (
 MAGNITUDE_INSTRUCTIONS = "How large is the likely market impact?"
 MAGNITUDE_LEGEND = ["0 no catalyst", "1 minor", "2 moderate", "3 major"]
 RISK_INSTRUCTIONS = "Immediate risk level to a holder of the mentioned coin (CRITICAL = exchange halt/hack/depeg-scale)."
+
+
+class LayaClassifyError(RuntimeError):
+    """Prefix = §19 fallback family, mirroring `ollama_classify.OllamaClassifyError`: ``TIMEOUT_OR_TRANSPORT:``
+    (Ollaya down/unreachable), ``SCHEMA_INVALID:`` (malformed answers), ``ENUM_INVALID:`` (a choice outside its §19
+    enum). The caller writes the one deterministic FALLBACK row (§19 검증), never a partial VALID."""
 
 
 @dataclass(frozen=True)
@@ -51,12 +58,32 @@ class LayaResult:
         return max(0, min(schema.MAX_MAGNITUDE, round(score)))
 
 
-def _answer(raw: dict) -> LayaAnswer:
+def _read_unit(value: object, what: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0.0 <= value <= 1.0:
+        raise LayaClassifyError(f"SCHEMA_INVALID: {what} {value!r} is not a probability in [0, 1]")
+    return float(value)
+
+
+def _answer(raw: object, name: str, allowed: tuple[str, ...] | None) -> LayaAnswer:
+    """`allowed` = the §19 enum of a choice question (`None` = score question, `score` must be finite)."""
+    if not isinstance(raw, dict):
+        raise LayaClassifyError(f"SCHEMA_INVALID: answer {name} is not an object")
+    choice = raw.get("choice")
+    score = raw.get("score")
+    if allowed is not None and choice not in allowed:
+        raise LayaClassifyError(f"ENUM_INVALID: {name} {choice!r} is outside {allowed}")
+    if allowed is None and (
+        isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score)
+    ):
+        raise LayaClassifyError(f"SCHEMA_INVALID: {name} score {score!r} is not a finite number")
+    probabilities = raw.get("probabilities") or {}
+    if not isinstance(probabilities, dict):
+        raise LayaClassifyError(f"SCHEMA_INVALID: {name} probabilities is not an object")
     return LayaAnswer(
-        choice=raw.get("choice"),
-        score=raw.get("score"),
-        confidence=float(raw.get("confidence", 0.0)),
-        probabilities=dict(raw.get("probabilities") or {}),
+        choice=choice,
+        score=score,
+        confidence=_read_unit(raw.get("confidence"), f"{name} confidence"),
+        probabilities=dict(probabilities),
     )
 
 
@@ -71,14 +98,22 @@ def build_questions() -> dict:
 
 
 def classify(text: str, *, model: str = client.DEFAULT_MODEL, base_url: str = client.DEFAULT_BASE_URL) -> LayaResult:
-    answers = client.decide(text, build_questions(), model=model, base_url=base_url)
+    """Raises `LayaClassifyError` (class doc) — never returns an unvalidated answer."""
+    try:
+        answers = client.decide(text, build_questions(), model=model, base_url=base_url)
+    except client.OllayaClientError as error:
+        family = "TIMEOUT_OR_TRANSPORT" if str(error).startswith(("Ollaya HTTP", "Ollaya connection")) else "SCHEMA_INVALID"
+        raise LayaClassifyError(f"{family}: {error}") from None
+    relevance = answers.get("relevance")
+    if not isinstance(relevance, dict):
+        raise LayaClassifyError("SCHEMA_INVALID: answer relevance is not an object")
     return LayaResult(
-        relevance=float(answers["relevance"]["noul"]),
-        event_kind=_answer(answers["event_kind"]),
-        direction=_answer(answers["direction"]),
-        magnitude=_answer(answers["magnitude"]),
-        risk=_answer(answers["risk"]),
+        relevance=_read_unit(relevance.get("noul"), "relevance"),
+        event_kind=_answer(answers.get("event_kind"), "event_kind", schema.EVENT_KIND),
+        direction=_answer(answers.get("direction"), "direction", schema.DIRECTION),
+        magnitude=_answer(answers.get("magnitude"), "magnitude", None),
+        risk=_answer(answers.get("risk"), "risk", schema.RISK),
     )
 
 
-__all__ = ["LayaAnswer", "LayaResult", "build_questions", "classify"]
+__all__ = ["LayaAnswer", "LayaClassifyError", "LayaResult", "build_questions", "classify"]

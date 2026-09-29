@@ -266,7 +266,11 @@ pub fn run_window_with(
     let context = load_window_context(lake, window, switches)?;
     let macro_ctx =
         context::MacroContext::load(lake.lake_root(), switches, (window.from_us, window.to_us))?;
-    let text_ctx = context::TextContext::load(lake.lake_root(), switches, window.to_us)?;
+    let text_ctx = context::TextContext::load(
+        &context::text_ctx::outbox_dir(lake.lake_root()),
+        switches,
+        window.to_us,
+    )?;
     let options_ctx = context::OptionsContext::load(lake.lake_root(), switches, window.to_us)?;
     let cross_venue_ctx =
         context::CrossVenueContext::load(lake.lake_root(), switches, window.to_us)?;

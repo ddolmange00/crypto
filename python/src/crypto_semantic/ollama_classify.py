@@ -135,6 +135,10 @@ def validate_payload(payload: dict[str, Any], source_text: str, instrument_ids: 
     for quote in quotes:
         if quote not in source_text:
             fail("QUOTE_MISMATCH", f"quote not found verbatim in source text: {quote!r}")
+    # An impact claim needs at least one verbatim quote: this escalation pass exists to ground high-stakes readings
+    # in the source text (§19 검증 "원문 인용 대조"); an empty list would pass the check above vacuously.
+    if not quotes and (magnitude > 0 or payload["risk"] in ("HIGH", "CRITICAL")):
+        fail("QUOTE_MISMATCH", "an impact claim (magnitude > 0 or HIGH/CRITICAL risk) carries no evidence quote")
     affected = payload.get("affected")
     if not isinstance(affected, list) or not all(isinstance(a, str) for a in affected):
         fail("SCHEMA_INVALID", f"affected {affected!r}")

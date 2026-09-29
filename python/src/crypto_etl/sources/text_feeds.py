@@ -62,17 +62,18 @@ class RawTextEvent:
     published_at_us: int | None  # None = the feed gave no parseable date
 
 
-def _get(url: str, *, headers: dict[str, str] | None = None) -> bytes:
+def _get(url: str, *, label: str, headers: dict[str, str] | None = None) -> bytes:
+    """`label` names the request in every error instead of `url` (a Finnhub URL carries the API key)."""
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_S) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:
-        raise TextFeedError(f"{url}: HTTP {error.code}") from None
+        raise TextFeedError(f"{label}: HTTP {error.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise TextFeedError(f"{url}: {type(error).__name__}: {error}") from None
+        raise TextFeedError(f"{label}: {type(error).__name__}: {error}") from None
     if len(body) > _MAX_RESPONSE_BYTES:
-        raise TextFeedError(f"{url}: response exceeded {_MAX_RESPONSE_BYTES} bytes")
+        raise TextFeedError(f"{label}: response exceeded {_MAX_RESPONSE_BYTES} bytes")
     return body
 
 
@@ -135,7 +136,7 @@ def parse_feed(source: FeedSource, body: bytes) -> list[RawTextEvent]:
 
 
 def fetch_feed(source: FeedSource) -> list[RawTextEvent]:
-    return parse_feed(source, _get(source.url))
+    return parse_feed(source, _get(source.url, label=source.url))
 
 
 def fetch_finnhub_news(category: str, api_key: str) -> list[RawTextEvent]:
@@ -145,7 +146,7 @@ def fetch_finnhub_news(category: str, api_key: str) -> list[RawTextEvent]:
         raise TextFeedError(f"unsupported Finnhub news category {category!r}")
     url = "https://finnhub.io/api/v1/news?" + urllib.parse.urlencode({"category": category, "token": api_key})
     try:
-        document = json.loads(_get(url))
+        document = json.loads(_get(url, label=f"finnhub {category}"))
     except json.JSONDecodeError as error:
         raise TextFeedError(f"finnhub {category}: invalid JSON: {error}") from None
     if not isinstance(document, list):

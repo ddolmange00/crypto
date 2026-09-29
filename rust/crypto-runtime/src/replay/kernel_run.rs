@@ -436,8 +436,11 @@ pub fn build_kernel_config(
         spec.policies.context,
         (spec.from_us, spec.to_us),
     )?;
-    let text_ctx =
-        super::context::TextContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
+    let text_ctx = super::context::TextContext::load(
+        &super::context::text_ctx::outbox_dir(&spec.lake_root),
+        spec.policies.context,
+        spec.to_us,
+    )?;
     let options_ctx =
         super::context::OptionsContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
     let cross_venue_ctx = super::context::CrossVenueContext::load(
