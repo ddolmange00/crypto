@@ -1,5 +1,5 @@
 //! PROMOTE / REPLAN requests, the explicit management revision, the entry pin and the LLM fallback
-//! hold (PLAN I30 C70-06; STRATEGY §6 MGMT-01 R14 · R17 ·
+//! alert (PLAN I30 C70-06; STRATEGY §6 MGMT-01 R14 · R17 ·
 //! MGMT-06; ARCHITECTURE §1-3 "승격 요청" · §2 `Campaign` · `ScenarioChangeRequest` ·
 //! `ScenarioRevision` rows; T07 T35 T90 T91 T106). No IO.
 //!
@@ -43,10 +43,7 @@ use crypto_domain::shadow::NoRetreatError;
 use crypto_domain::symbol::Side;
 use crypto_domain::trend::Alignment;
 
-pub use llm_fallback::{
-    FallbackHold, FallbackOutcome, LlmFallbackPolicy, evaluate_llm_fallback, is_new_risk_held,
-    read_core_symbol,
-};
+pub use llm_fallback::{FallbackAlert, evaluate_llm_fallback, read_core_symbol};
 pub use pin::{CurrentCardRef, ManagementBasis, PinAxis, assess_management_basis};
 
 /// Inputs of the PROMOTE rule at one evaluation.

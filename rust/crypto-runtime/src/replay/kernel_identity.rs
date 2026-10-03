@@ -142,7 +142,7 @@ fn build_config_hashes(
 /// The capability mask of `spec` (module docs): `(capability, state)` pairs in mask order, the
 /// input of `capability_mask_hash`.
 pub fn build_capability_mask(spec: &KernelRunSpec) -> Vec<(String, String)> {
-    let capabilities = super::inputs::build_capabilities(CapabilityState::Missing, false);
+    let capabilities = super::inputs::build_capabilities(CapabilityState::Missing);
     let mut mask: Vec<(String, String)> = capabilities
         .bars
         .iter()

@@ -73,7 +73,7 @@ fn registry() -> Fallible<PackageRegistry> {
 fn binding(id: &str) -> Fallible<ActivePackage> {
     let key = PackageKey {
         id: id.to_string(),
-        version: "0.32.0".to_string(),
+        version: "0.33.0".to_string(),
     };
     let catalog = catalog()?;
     let bundle = catalog.fetch(&key).ok_or("missing reference bundle")?;
@@ -355,13 +355,13 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
         "../../../strategies/packages/A/1.0.0/strategy.toml"
     ))?)?;
     let first = compile_bundle(
-        include_str!("../../../strategies/packages/REFERENCE_A/0.32.0/bundle.toml"),
+        include_str!("../../../strategies/packages/REFERENCE_A/0.33.0/bundle.toml"),
         &dependencies,
         &AvailablePrimitives::v3_initial(KERNEL_ENGINE_VERSION),
         &CampaignCommonBounds::INITIAL,
         &ScenarioPolicy::v3_initial(),
     )?;
-    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.32.0/bundle.toml")
+    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.33.0/bundle.toml")
         .replace("id = \"REFERENCE_A\"", "id = \"REFERENCE_SECOND\"");
     let second = compile_bundle(
         &text,

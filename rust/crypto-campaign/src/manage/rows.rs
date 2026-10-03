@@ -306,7 +306,6 @@ fn read_r10_blocks(scan: &Scan) -> Vec<IncreaseBlock> {
         (gates.mark_unavailable, IncreaseBlock::MarkUnavailable),
         (gates.event_window, IncreaseBlock::EventWindow),
         (gates.storage_w4, IncreaseBlock::StorageW4),
-        (gates.llm_fallback, IncreaseBlock::LlmFallback),
         (gates.package_add_blocked, IncreaseBlock::ThesisDegrade),
         (
             gates.package_unavailable || scan.cell == Some(MatrixCell::Unsupported),

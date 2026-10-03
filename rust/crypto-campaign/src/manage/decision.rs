@@ -31,8 +31,6 @@ pub enum IncreaseBlock {
     EventWindow,
     /// R10 저장 워터마크 W4.
     StorageW4,
-    /// R10 LLM 폴백.
-    LlmFallback,
     /// R10 `UNKNOWN_UNSUPPORTED` (a "—" cell of MGMT-02, or an inconsistent T fact).
     UnknownUnsupported,
     /// R10 fingerprint PROTECT_ONLY.

@@ -2,10 +2,11 @@
 //! 진입」 table; §3 OBS-05 "TF 간 상태 충돌"; PLAN I26 C50-05, T42c · T94 · T106). No IO.
 //!
 //! Readiness (⑤ and the gap table): D1, 4H and 1H bars must be READY (D1 MISSING/STALE →
-//! NOT_READY; sTF GAPPED → "신규 0", T94; 4H is the flow of every card, STATE-04); TEXT/LLM
-//! FALLBACK holds new cards (T106). 15m/5m not READY → SCOUT impossible, the card starts at
-//! CONFIRMATION and is tagged GAPPED. 1m / BOOK / FUNDING not READY → the card is tagged
-//! `M1_MISSING` / `BOOK_MISSING` / `FUNDING_ESTIMATED` from the capability state itself
+//! NOT_READY; sTF GAPPED → "신규 0", T94; 4H is the flow of every card, STATE-04). TEXT/LLM
+//! FALLBACK is an alert only and never a readiness input (D-41, T106). 15m/5m not READY → SCOUT
+//! impossible, the card starts at CONFIRMATION and is tagged GAPPED. 1m / BOOK / FUNDING not READY
+//! → the card is tagged `M1_MISSING` / `BOOK_MISSING` / `FUNDING_ESTIMATED` from the capability
+//! state itself
 //! ([`evaluate_capability_tags`]; T42 "카드 태그 기록"; a gap is a tag, never a 0, I13), the same
 //! state that routes SCOUT and pricing, so tags and routing never disagree. The cost inputs the
 //! capability does not admit drop out of `slip` / `fund_rate`; a READY capability without its
@@ -41,8 +42,6 @@ pub struct SymbolCapabilities {
     pub bars: BTreeMap<Tf, CapabilityState>,
     pub book: CapabilityState,
     pub funding: CapabilityState,
-    /// TEXT/LLM FALLBACK hold active for this symbol (`llm.fallback_block_s`, T106).
-    pub text_fallback: bool,
 }
 
 impl SymbolCapabilities {
@@ -59,12 +58,11 @@ impl SymbolCapabilities {
     }
 }
 
-/// Why no card may be created (⑤, T94, T106).
+/// Why no card may be created (⑤, T94).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NotReadyCause {
     /// D1, 4H or 1H bars not READY.
     Bars(Tf),
-    TextFallback,
     /// No LSM state for the event's track (the map did not hand the book the track).
     TrackState,
     /// No trend context for the card's sTF (⑦ alignment / rank not computable).
@@ -78,15 +76,12 @@ pub struct Readiness {
     pub scout_triggers: bool,
 }
 
-/// ⑤ and the gap table rows for D1 / sTF / 15m·5m / TEXT (module doc).
+/// ⑤ and the gap table rows for D1 / sTF / 15m·5m (module doc).
 pub fn evaluate_readiness(caps: &SymbolCapabilities) -> Result<Readiness, NotReadyCause> {
     for tf in [Tf::D1, Tf::H4, Tf::H1] {
         if !caps.is_bar_ready(tf) {
             return Err(NotReadyCause::Bars(tf));
         }
-    }
-    if caps.text_fallback {
-        return Err(NotReadyCause::TextFallback);
     }
     Ok(Readiness {
         scout_triggers: caps.is_bar_ready(Tf::M15) && caps.is_bar_ready(Tf::M5),

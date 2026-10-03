@@ -156,8 +156,6 @@ pub struct GateFacts {
     pub event_window: bool,
     /// Storage watermark W4 (§3 OBS-07). Filled by: crypto-store maintenance census.
     pub storage_w4: bool,
-    /// LLM fallback block for the symbol (`llm.fallback_block_s`). Filled by: runtime LLM lane.
-    pub llm_fallback: bool,
 }
 
 /// Management target T facts (MGMT-02).

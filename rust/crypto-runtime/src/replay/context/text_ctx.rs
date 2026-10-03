@@ -1,5 +1,6 @@
-//! Context layer ④ (PLAN I38-d C90-20): the durable §19 classification outbox, loaded once per run and read PIT at
-//! every step through `crypto_scenario::text_ctx` and `crypto_campaign::promotion::llm_fallback`.
+//! Context layer ④ (PLAN I38-d C90-20): the durable §19 classification outbox, loaded once per run; the active `VALID`
+//! classification is read PIT at every step through `crypto_scenario::text_ctx`, a `FALLBACK` envelope becomes an
+//! alert record through `crypto_campaign::promotion::llm_fallback`.
 //!
 //! **Outbox** (`<data root>/exchange_v3/semantic/outbox/<YYYY-MM>.jsonl`, [`outbox_dir`]; ARCHITECTURE §3 row n,
 //! §4-1 "LLM 분류": `python -m crypto_semantic classify` appends one line per classified text event, never
@@ -17,10 +18,10 @@
 //! **PIT.** A row is read once its envelope's `available_at` (§19: the classification's completion instant) is
 //! `≤` the run window's end (never a future row, I1); rows are sorted by `available_at`. A `VALID` envelope is the
 //! active classification of its `affected` symbols over `[available_at, expires_at)` ([`TextContext::read_active`],
-//! card evidence `EVENT_IMPACT`, `crypto_scenario::text_ctx`). A `FALLBACK` envelope holds SCOUT and new cards of its
-//! input `instrument_ids` ∩ CORE for `llm.fallback_block_s` from `available_at`
-//! ([`TextContext::is_fallback_held`], `crypto_campaign::promotion::llm_fallback`,
-//! `crypto_scenario::tags::SymbolCapabilities.text_fallback`), independent of its own `expires_at`.
+//! card evidence `EVENT_IMPACT`, `crypto_scenario::text_ctx`). A `FALLBACK` envelope raises one alert and nothing else
+//! (STRATEGY D-41, T106; [`TextContext::read_fallback_alerts`], `crypto_campaign::promotion::llm_fallback`): no card
+//! evidence item, no SCOUT / new-card hold, no R10 increase block, and it does not mask another row. The alert record
+//! is all this layer produces; the operator alert sink is not wired here.
 //!
 //! **Historical coverage.** Text collection is forward-only (PLAN I38-d): a run whose window predates collection, or
 //! any run before the outbox directory exists, reads no rows — TEXT capability MISSING, never a laundered NEUTRAL (I13).
@@ -29,10 +30,7 @@
 //! context layer with no history before this PLAN slice.
 use std::path::{Path, PathBuf};
 
-use crypto_campaign::promotion::{
-    FallbackHold, FallbackOutcome, LlmFallbackPolicy, evaluate_llm_fallback, is_new_risk_held,
-    read_core_symbol,
-};
+use crypto_campaign::promotion::{FallbackAlert, evaluate_llm_fallback, read_core_symbol};
 use crypto_domain::ids::{Digest32, canonical_digest};
 use crypto_domain::num::Ts;
 use crypto_domain::semantic::{
@@ -81,7 +79,7 @@ struct TextRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedText {
     rows: Vec<TextRow>,
-    holds: Vec<FallbackHold>,
+    alerts: Vec<FallbackAlert>,
     digest: Digest32,
 }
 
@@ -189,19 +187,14 @@ fn load_outbox(dir: &Path, window_end: i64) -> Result<LoadedText, ReplayError> {
         }
     }
     rows.sort_by_key(|row| row.envelope.available_at);
-    let policy = LlmFallbackPolicy::v3_initial();
-    let mut holds = Vec::new();
-    for row in &rows {
-        let outcome = evaluate_llm_fallback(&row.envelope, &row.instrument_ids, &policy)
-            .map_err(|error| refuse(format!("fallback hold: {error}")))?;
-        if let Some(FallbackOutcome::Hold(hold)) = outcome {
-            holds.push(hold);
-        }
-    }
+    let alerts = rows
+        .iter()
+        .filter_map(|row| evaluate_llm_fallback(&row.envelope, &row.instrument_ids))
+        .collect();
     let digest = compute_digest(&rows)?;
     Ok(LoadedText {
         rows,
-        holds,
+        alerts,
         digest,
     })
 }
@@ -223,10 +216,10 @@ impl TextContext {
     }
 
     /// The active `VALID` classification of `symbol` at `at` (module doc): the symbol must be in the
-    /// classification's own `affected` list (the classifier may narrow its input manifest; a FALLBACK row's hold
-    /// uses the manifest instead). `None` = off, no row affects this
-    /// symbol, or the newest applicable envelope is FALLBACK (a FALLBACK envelope never yields an evidence item —
-    /// `is_fallback_held` covers it instead).
+    /// classification's own `affected` list (the classifier may narrow its input manifest; a FALLBACK row's alert
+    /// names the manifest instead). `None` = off, or no `VALID` row is active for this symbol (a FALLBACK envelope
+    /// never yields an evidence item and never masks another row; its alert is
+    /// [`TextContext::read_fallback_alerts`]).
     pub fn read_active(&self, symbol: Symbol, at: Ts) -> Option<TextFeed<'_>> {
         let loaded = self.loaded.as_ref()?;
         loaded
@@ -260,15 +253,17 @@ impl TextContext {
             })
     }
 
-    /// `symbol` is held by a FALLBACK envelope at `at` (module doc; `SymbolCapabilities.text_fallback`, T106).
-    pub fn is_fallback_held(&self, symbol: Symbol, at: Ts) -> bool {
-        self.loaded
-            .as_ref()
-            .is_some_and(|loaded| is_new_risk_held(&loaded.holds, symbol, at))
+    /// The alerts of the FALLBACK rows the run reads, oldest `available_at` first (module doc, D-41, T106); empty
+    /// with the switch off. A record only: it holds nothing, and nothing in this crate consumes it yet (the operator
+    /// alert sink is not wired).
+    pub fn read_fallback_alerts(&self) -> &[FallbackAlert] {
+        match &self.loaded {
+            Some(loaded) => &loaded.alerts,
+            None => &[],
+        }
     }
 
-    /// Fingerprint section: a digest of the rows a run reads and the fallback-block policy (`# unverified
-    /// initial`, SAF-15) — `None` with the switch off.
+    /// Fingerprint section: a digest of the rows a run reads (FALLBACK rows included) — `None` with the switch off.
     pub fn identity(&self) -> Option<String> {
         self.loaded.as_ref().map(|loaded| loaded.digest.to_hex())
     }
@@ -277,6 +272,7 @@ impl TextContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crypto_domain::semantic::FallbackReason;
     use tempfile::TempDir;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -352,7 +348,7 @@ mod tests {
         let dir = TempDir::new()?;
         let ctx = TextContext::load(dir.path(), ContextSwitches::V3_INITIAL, 1_000_000_000)?;
         assert_eq!(ctx.read_active(Symbol::BTC, Ts(0)), None);
-        assert!(!ctx.is_fallback_held(Symbol::BTC, Ts(0)));
+        assert!(ctx.read_fallback_alerts().is_empty());
         assert_eq!(ctx.identity(), Some(compute_digest(&[])?.to_hex()));
         Ok(())
     }
@@ -383,21 +379,32 @@ mod tests {
     }
 
     #[test]
-    fn a_fallback_row_holds_new_risk_and_gives_no_evidence_item() -> TestResult {
+    fn a_fallback_row_raises_one_alert_and_gives_no_evidence_item() -> TestResult {
         let dir = TempDir::new()?;
         write_outbox(dir.path(), &[fallback_row(100)])?;
         let ctx = TextContext::load(dir.path(), ContextSwitches::V3_INITIAL, 10_000)?;
-        assert_eq!(ctx.read_active(Symbol::BTC, Ts(150)), None);
-        assert!(!ctx.is_fallback_held(Symbol::BTC, Ts(99)));
-        assert!(ctx.is_fallback_held(Symbol::BTC, Ts(100)));
-        assert!(ctx.is_fallback_held(
-            Symbol::BTC,
-            Ts(100 + LlmFallbackPolicy::v3_initial().block.0 - 1)
-        ));
-        assert!(!ctx.is_fallback_held(
-            Symbol::BTC,
-            Ts(100 + LlmFallbackPolicy::v3_initial().block.0)
-        ));
+        // D-41 / T106: the one alert names the manifest's core symbol; no evidence item at any instant.
+        assert_eq!(
+            ctx.read_fallback_alerts(),
+            [FallbackAlert {
+                symbols: [Symbol::BTC].into(),
+                available_at: Ts(100),
+                reason: Some(FallbackReason::Timeout),
+            }]
+        );
+        for at in [100, 150, 10_000] {
+            assert_eq!(ctx.read_active(Symbol::BTC, Ts(at)), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_fallback_row_does_not_mask_an_active_valid_row() -> TestResult {
+        let dir = TempDir::new()?;
+        write_outbox(dir.path(), &[valid_row(100, 300), fallback_row(150)])?;
+        let ctx = TextContext::load(dir.path(), ContextSwitches::V3_INITIAL, 10_000)?;
+        assert!(ctx.read_active(Symbol::BTC, Ts(160)).is_some());
+        assert_eq!(ctx.read_fallback_alerts().len(), 1);
         Ok(())
     }
 
@@ -450,8 +457,8 @@ mod tests {
             ContextSwitches::V3_INITIAL,
             1_790_700_000_000_000,
         )?;
-        // Every row is VALID, so no fallback hold and every row is readable as an EVENT_IMPACT feed.
-        assert!(!ctx.is_fallback_held(Symbol::BTC, Ts(1_790_566_690_587_721)));
+        // Every row is VALID, so no fallback alert and every row is readable as an EVENT_IMPACT feed.
+        assert!(ctx.read_fallback_alerts().is_empty());
         let feed = ctx
             .read_active(Symbol::BTC, Ts(1_790_566_695_149_120))
             .ok_or("the sanctions row is active")?;

@@ -207,7 +207,6 @@ pub fn caps(
         ]),
         book,
         funding: READY,
-        text_fallback: false,
     }
 }
 

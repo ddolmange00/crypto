@@ -1,8 +1,8 @@
 //! §19 TEXT classification → card evidence stance (STRATEGY §19 · §18-1 "뉴스(비정형)"; PLAN I38-d
 //! C90-20). Pure: the runtime loads the `ClassificationEnvelopeV1` (`replay::context::text_ctx`,
 //! §19 durable outbox) and hands this module the body of a `VALID` envelope only — a `FALLBACK`
-//! envelope never reaches here (it holds SCOUT/new cards instead, `crypto_campaign::promotion::
-//! llm_fallback`, `tags::SymbolCapabilities.text_fallback`).
+//! envelope never reaches here (it raises an alert only and holds nothing, D-41,
+//! `crypto_campaign::promotion::llm_fallback`).
 //!
 //! Decisions (canon silent):
 //! - `magnitude == 0` ("촉매 없음", §19 enum doc) gives no item, like a below-threshold macro

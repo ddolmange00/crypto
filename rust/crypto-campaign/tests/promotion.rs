@@ -1,5 +1,5 @@
 //! PROMOTE / REPLAN requests, the explicit management revision, the entry pin, same-tick exit order
-//! and the LLM fallback hold (PLAN I30 C70-06; STRATEGY §6 MGMT-01 R14 · R17 · MGMT-06; §9 EXEC-00
+//! and the LLM fallback alert (PLAN I30 C70-06; STRATEGY §6 MGMT-01 R14 · R17 · MGMT-06; §9 EXEC-00
 //! 3; T07 T35 T90 T91 T99 T106). Synthetic campaigns; prices in USDT.
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,10 +7,9 @@ use crypto_campaign::accounting::{
     CampaignLedger, FillTarget, LedgerFill, Liquidity, ReduceCause, ReduceScope,
 };
 use crypto_campaign::promotion::{
-    CurrentCardRef, FallbackOutcome, LlmFallbackPolicy, PinAxis, PromoteBlock, PromotionError,
-    PromotionFacts, apply_scenario_revision, assess_management_basis, build_promote_request,
-    build_replan_request, compute_accept_stop_floor, evaluate_llm_fallback, evaluate_promotion,
-    is_new_risk_held,
+    CurrentCardRef, FallbackAlert, PinAxis, PromoteBlock, PromotionError, PromotionFacts,
+    apply_scenario_revision, assess_management_basis, build_promote_request, build_replan_request,
+    compute_accept_stop_floor, evaluate_llm_fallback, evaluate_promotion,
 };
 use crypto_campaign::ratchet::close_stop::{CancelScope, ExitStep, build_exit_steps};
 use crypto_campaign::reservation::{
@@ -33,7 +32,9 @@ use crypto_domain::scenario::{
     ScenarioRevisionFields, ScenarioRevisionKind, ZoneBand,
 };
 use crypto_domain::semantic::{
-    ClassificationEnvelopeV1, ClassificationEnvelopeV1Fields, FallbackReason, ValidationStatus,
+    ClassificationEnvelopeV1, ClassificationEnvelopeV1Fields, EventClassificationV1Fields,
+    FallbackReason, PolicyTone, TextDirection, TextEventKind, TextHorizon, TextRisk,
+    ValidationStatus,
 };
 use crypto_domain::shadow::{
     FillArm, MarkSource, ProtectionState, ProtectionStateFields, ProtectionStatus, ShadowFill,
@@ -43,7 +44,7 @@ use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::Alignment;
 use crypto_scenario::cards::ScenarioPolicy;
-use crypto_scenario::tags::{NotReadyCause, SymbolCapabilities, evaluate_readiness};
+use crypto_scenario::tags::{SymbolCapabilities, evaluate_readiness};
 
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 type TestResult = Fallible<()>;
@@ -528,46 +529,72 @@ fn fallback_envelope(available_at: Ts) -> Fallible<ClassificationEnvelopeV1> {
     )?)
 }
 
+fn valid_envelope(available_at: Ts) -> Fallible<ClassificationEnvelopeV1> {
+    let classification = EventClassificationV1Fields {
+        evidence_quotes: Vec::new(),
+        reasoning: String::new(),
+        event_kind: TextEventKind::Regulatory,
+        direction: TextDirection::Positive,
+        magnitude: 2,
+        risk: TextRisk::Medium,
+        horizon: TextHorizon::Days,
+        affected: vec!["BTC".to_string()],
+        confidence: Rate(9 * E8 / 10),
+        policy_tone: PolicyTone::NotStated,
+    };
+    Ok(ClassificationEnvelopeV1::try_from(
+        ClassificationEnvelopeV1Fields {
+            classification: Some(classification.try_into()?),
+            validation_status: ValidationStatus::Valid,
+            fallback_reason: None,
+            model: "local".to_string(),
+            prompt_version: "v1".to_string(),
+            input_hash: Digest32([5; 32]),
+            generated_at: available_at,
+            available_at,
+            expires_at: Ts(available_at.0 + Dur::HOUR.0),
+        },
+    )?)
+}
+
+/// STRATEGY D-41: a FALLBACK envelope is one alert and nothing else.
 #[test]
-fn t106_llm_fallback_holds_new_risk_of_core_symbols_for_the_block_only() -> TestResult {
-    let policy = LlmFallbackPolicy::v3_initial();
+fn t106_llm_fallback_raises_one_alert_and_holds_nothing() -> TestResult {
     let at = Ts(1_000 * Dur::SECOND.0);
     let ids = ["BTCUSDT", "DOGEUSDT", "ETH"].map(str::to_string);
-    let outcome = evaluate_llm_fallback(&fallback_envelope(at)?, &ids, &policy)?;
-    let Some(FallbackOutcome::Hold(hold)) = outcome else {
-        return Err("expected a hold".into());
-    };
-    assert_eq!(hold.symbols, [Symbol::BTC, Symbol::ETH].into());
-    let holds = [hold];
-    let last = Ts(at.0 + policy.block.0 - 1);
-    assert!(is_new_risk_held(&holds, Symbol::BTC, last));
-    assert!(!is_new_risk_held(
-        &holds,
-        Symbol::BTC,
-        Ts(at.0 + policy.block.0)
-    ));
-    assert!(!is_new_risk_held(&holds, Symbol::SOL, at));
+    let envelope = fallback_envelope(at)?;
+    // One alert naming the core symbols among the inputs (DOGEUSDT is outside CORE).
+    assert_eq!(
+        evaluate_llm_fallback(&envelope, &ids),
+        Some(FallbackAlert {
+            symbols: [Symbol::BTC, Symbol::ETH].into(),
+            available_at: at,
+            reason: Some(FallbackReason::Timeout),
+        })
+    );
 
-    // The hold reaches the book as TEXT FALLBACK (SCOUT · new cards held) and nothing else.
-    let caps = |symbol| SymbolCapabilities {
+    // It holds nothing: the readiness of an alerted core symbol is unchanged (SCOUT and new cards
+    // stay open; the capability mask has no TEXT input, and MGMT-01 R10 has no LLM reason).
+    let caps = SymbolCapabilities {
         bars: [Tf::D1, Tf::H4, Tf::H1, Tf::M15, Tf::M5]
             .map(|tf| (tf, CapabilityState::Ready))
             .into(),
         book: CapabilityState::Ready,
         funding: CapabilityState::Ready,
-        text_fallback: is_new_risk_held(&holds, symbol, at),
     };
     assert_eq!(
-        evaluate_readiness(&caps(Symbol::BTC)),
-        Err(NotReadyCause::TextFallback)
+        evaluate_readiness(&caps).map(|ready| ready.scout_triggers),
+        Ok(true)
     );
-    assert!(evaluate_readiness(&caps(Symbol::SOL)).is_ok());
+    // A FALLBACK envelope carries no classification body: no EVENT_IMPACT stance to give.
+    assert!(envelope.classification.is_none());
 
-    // No core symbol among the inputs → alert only.
+    // No core symbol among the inputs: still the one alert, naming no symbol.
     let foreign = ["DOGEUSDT".to_string()];
-    assert_eq!(
-        evaluate_llm_fallback(&fallback_envelope(at)?, &foreign, &policy)?,
-        Some(FallbackOutcome::AlertOnly)
-    );
+    let alert = evaluate_llm_fallback(&envelope, &foreign).ok_or("the alert")?;
+    assert!(alert.symbols.is_empty());
+
+    // A VALID envelope raises nothing.
+    assert_eq!(evaluate_llm_fallback(&valid_envelope(at)?, &ids), None);
     Ok(())
 }

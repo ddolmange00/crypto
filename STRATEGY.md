@@ -1904,7 +1904,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `alignment.rule` | map_bias = D1 → W1 폴백, flow = 4H | — | STATE-04(정렬 단일 규칙이 정본) | — |
 | `event.window` | CPI·NFP·PCE −5/+15 · FOMC −15/+30 | 분 | D-30 | — |
 | `prot.unverified_alert` | 5 | 분 | SAF-06 | — |
-| `llm.fallback_block_s` | 폐지(D-41) | 초 | 옛 SAF-15 1800초 보류. 코드 제거는 PLAN OWN-O | — |
+| `llm.fallback_block_s` | 폐지(D-41) | 초 | 옛 SAF-15 1800초 보류. 코드 제거 완료(PLAN OWN-O, engine v41, 2026-10-04) | — |
 | `density.min_cards` | 심볼당 월 1장(1H+4H) | 장/월 | D-32 | 대표님 결정 |
 | `mgmt.be_fallback_mfe_r` | 0.75 | R | D-2 비교 arm 전용(절제 ⑦ B). 정책 경로에서 읽는 코드 0 | — |
 
@@ -3043,7 +3043,7 @@ https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures
 | 호출 조건 | **텍스트 사건 도착 시에만**: 크립토 뉴스 헤드라인+본문, 거래소·프로토콜 공지(상장/상폐·유지보수·업그레이드·언락), 규제 발표문, 거시 성명문(FOMC 성명·의사록). 주기적 상주·"시장 해석" 호출·가격/지표 해석 호출 = 금지. |
 | 입력 | `{source_id, instrument_ids, published_at, received_at, available_at, text(원문), text_hash, market}` — 가격·포지션·계좌를 넣지 않는다(LLM은 포지션을 모른다). |
 | 출력 스키마(엄격) | **본체 `EventClassificationV1`(10필드, 순서 고정 = 근거→추론→결론)**: `evidence_quotes[≤3]`(원문 인용, 문자열 대조) → `reasoning`(≤400자 자유 서술, 감사용·판정 미소비) → `event_kind ∈ {LISTING, DELISTING, HACK_EXPLOIT, REGULATORY, ETF_FLOW, PROTOCOL_UPGRADE, TOKEN_UNLOCK, EXCHANGE_NOTICE, MACRO_STATEMENT, PARTNERSHIP, OTHER}` · `direction ∈ {POSITIVE, NEGATIVE, MIXED, UNCLEAR}`(위험자산/해당 심볼 기준) · `magnitude ∈ {0,1,2,3}`(0 = 촉매 없음) · `risk ∈ {UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL}`(CRITICAL = 상폐·해킹·거래소 출금 중단·디페그 등 보유 재고의 즉시 위험) · `horizon ∈ {INTRADAY, DAYS, WEEKS, UNKNOWN}` · `affected ⊆ 입력 instrument_ids` · `confidence ∈ [0,1]` · `policy_tone ∈ {HAWKISH, NEUTRAL, DOVISH, NOT_STATED}`(MACRO_STATEMENT 외에는 NOT_STATED). **봉투 `ClassificationEnvelopeV1`**(메타, 별도): `classification`(본체 또는 null) · `validation_status ∈ {VALID, FALLBACK}` · `fallback_reason ∈ {TIMEOUT, SCHEMA_INVALID, ENUM_INVALID, QUOTE_MISMATCH, LOW_CONFIDENCE, STALE_INPUT, NOT_CALLED}` · `model` · `prompt_version` · `input_hash` · `generated_at` · `available_at` · `expires_at`. 스키마 밖 필드·새 enum = 거부. |
-| 검증 | JSON Schema 강제(Ollama `format`) + enum 검사 + `evidence_quotes`가 원문에 실제로 존재하는지 문자열 대조 + `confidence < c_min`(§12) → 무효. 무효·타임아웃(§12 `llm.timeout_s`)·미호출 = **결정적 폴백 1경로**: 봉투 `validation_status=FALLBACK` + `fallback_reason` 기록, `classification=null`(부분 값을 채우지 않는다) → 소비자는 `UNKNOWN`으로 읽고 신규 위험 증가 금지·기존 보호 유지·사람 알림. 폴백 봉투도 스키마를 통과한다(strict schema 위반 없음). |
+| 검증 | JSON Schema 강제(Ollama `format`) + enum 검사 + `evidence_quotes`가 원문에 실제로 존재하는지 문자열 대조 + `confidence < c_min`(§12) → 무효. 무효·타임아웃(§12 `llm.timeout_s`)·미호출 = **결정적 폴백 1경로**: 봉투 `validation_status=FALLBACK` + `fallback_reason` 기록, `classification=null`(부분 값을 채우지 않는다) → 소비자는 `UNKNOWN`으로 읽고(그 봉투의 `EVENT_IMPACT` 증거 없음) 기존 보호 유지·사람 알림만 한다. 신규 위험·카드 보류는 하지 않는다(D-41, 2026-10-03 대표님 "알림만", 코드 engine v41). 폴백 봉투도 스키마를 통과한다(strict schema 위반 없음). |
 | 권한 | 제안만. 최종 행동은 §18-1 조회표 → 플레이북 → 리스크 승인. `risk=CRITICAL`은 **위험 축소 후보**(REDUCE/EXIT 검토)를 만들 뿐 자동 전량 청산이 아니다(대표님 KILL_FLATTEN과 구분, RISK-00). 보호선 후퇴·무효화 취소는 어떤 출력으로도 불가(현행 `position/llm.py:199` no-retreat 소비 유지). |
 | 기록 | durable outbox: 입력 해시·출력·모델·프롬프트 버전·지연·검증 결과·폴백 여부. 리플레이는 저장된 출력을 재사용(재호출 금지 = 룩어헤드 차단). |
 | 평가 | 분류 정확도(사람 라벨 표본) · 폴백률 · 지연 p95 · 잘못된 CRITICAL 비율. 임계는 §12. |

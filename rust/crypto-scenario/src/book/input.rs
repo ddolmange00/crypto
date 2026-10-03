@@ -174,8 +174,8 @@ pub struct SymbolEvidence<'a> {
     /// `None` = switched off or no release inside its post-release window.
     pub macro_surprise: Option<MacroSurprise>,
     /// The active `VALID` §19 TEXT classification for this symbol at the step (`crate::text_ctx`, PLAN I38-d);
-    /// `None` = switched off, no classification affecting this symbol, or the active envelope is FALLBACK
-    /// (FALLBACK holds cards instead, `tags::SymbolCapabilities.text_fallback`, never a card evidence item).
+    /// `None` = switched off, no classification affecting this symbol, or the envelope is FALLBACK (an alert
+    /// only, D-41: never a card evidence item and no card hold).
     pub text_event: Option<TextFeed<'a>>,
     /// Deribit DVOL implied-vol regime at the step (`crate::options_ctx`, PLAN I38-e); `None` = switched off,
     /// not BTC/ETH, or UNKNOWN (too few or stale observations).

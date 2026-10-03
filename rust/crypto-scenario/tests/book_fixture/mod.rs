@@ -280,7 +280,6 @@ pub fn caps_ready() -> SymbolCapabilities {
             .collect(),
         book: CapabilityState::Ready,
         funding: CapabilityState::Ready,
-        text_fallback: false,
     }
 }
 

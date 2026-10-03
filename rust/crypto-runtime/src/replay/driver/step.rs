@@ -188,12 +188,11 @@ impl ScenarioDriver<'_> {
         let settings = self.settings;
         let interval = settings.scenario.funding_interval;
         let funding = read_funding_cost(settings.context, settings.switches, at, interval);
-        Ok(self.build_step_costs(at, funding))
+        Ok(self.build_step_costs(funding))
     }
 
     fn build_step_costs(
         &self,
-        at: Ts,
         (funding, rate): (CapabilityState, Option<crypto_domain::num::Rate>),
     ) -> (CostInputs, SymbolCapabilities) {
         let costs = build_costs(
@@ -202,11 +201,7 @@ impl ScenarioDriver<'_> {
             self.settings.map.atr_period,
             rate,
         );
-        let text_fallback = self
-            .settings
-            .text_ctx
-            .is_fallback_held(self.settings.symbol, at);
-        (costs, build_capabilities(funding, text_fallback))
+        (costs, build_capabilities(funding))
     }
 
     pub(super) fn apply_book_step(
@@ -233,8 +228,7 @@ impl ScenarioDriver<'_> {
             }
         }
         let funding = reading.funding.unwrap_or(CapabilityState::Missing);
-        let (costs, capabilities) =
-            self.build_step_costs(at, (funding, reading.funding_per_interval));
+        let (costs, capabilities) = self.build_step_costs((funding, reading.funding_per_interval));
         let trends: Vec<_> = self.lanes.iter().filter_map(|lane| lane.trend).collect();
         let symbol_step = SymbolStep {
             symbol: settings.symbol,

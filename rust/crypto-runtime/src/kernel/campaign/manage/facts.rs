@@ -5,10 +5,10 @@
 //!
 //! Decisions (canon silent):
 //! - **DATA_GAP** = a D1 / 4H / 1H bar capability of the symbol not READY at the barrier
-//!   (`crypto_scenario::tags::evaluate_readiness` bar rows; the TEXT hold is the LLM gate).
+//!   (`crypto_scenario::tags::evaluate_readiness` bar rows).
 //!   **MARK_UNAVAILABLE** = no mark minute closed at the barrier (`SymbolLane::marks`; in replay
-//!   the S4 minute is the Tape bar, so a missing bar is a missing mark). **LLM 폴백** = the TEXT
-//!   context's FALLBACK hold of the symbol (`TextContext::is_fallback_held`).
+//!   the S4 minute is the Tape bar, so a missing bar is a missing mark). **LLM 폴백** is no R10
+//!   gate (STRATEGY D-41: a FALLBACK classification is an alert only, `TextContext::read_fallback_alerts`).
 //! - **Margin re-check at mark**: the isolated liquidation price of the campaign's inventory at
 //!   its average, at the highest `L*` granted to its legs (`ManagementMemory::leverage`), against
 //!   the current `E_rt` and buffer `B = slip + ceil(k·A_pin)` (`feasibility::compute_liq_buffer`):
@@ -115,7 +115,6 @@ impl StepCampaign<'_> {
             mark_unavailable: !lane.marks.contains_key(&minute_open),
             event_window: self.is_in_event_window(),
             storage_w4: fact(None, Capability::Storage),
-            llm_fallback: self.config.text_ctx.is_fallback_held(symbol, self.at),
         })
     }
 

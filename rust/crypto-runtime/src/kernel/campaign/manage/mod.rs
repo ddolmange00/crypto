@@ -29,7 +29,7 @@
 //!   (`crypto_map::producers::pivots`); `new_trail_swing` = the same when confirmed by this close;
 //!   `pullback_resume`: [`facts`] (`crypto_campaign::pyramid::evaluate_trigger` on the
 //!   confirmed k_trail swings);
-//! - gates: [`facts`] (DATA_GAP · MARK_UNAVAILABLE · event window · W4 · LLM fallback);
+//! - gates: [`facts`] (DATA_GAP · MARK_UNAVAILABLE · event window · W4);
 //!   fingerprint `Identical` (one pinned configuration per run);
 //! - target: T event = the last LevelEvent of the step on the pinned T1 view (MGMT-00 T 사건 map:
 //!   APPROACH, TOUCH, HELD → REJECT, CLOSE_BREAK, ACCEPT (RETEST_HOLD when flagged), BREAK_FAIL,

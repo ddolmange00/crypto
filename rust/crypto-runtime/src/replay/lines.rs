@@ -172,7 +172,6 @@ fn format_reason(reason: &WhyNot) -> String {
     match reason {
         WhyNot::NotReady(cause) => match cause {
             NotReadyCause::Bars(tf) => format!("NOT_READY:BARS_{tf:?}"),
-            NotReadyCause::TextFallback => "NOT_READY:TEXT_FALLBACK".to_string(),
             NotReadyCause::TrackState => "NOT_READY:TRACK_STATE".to_string(),
             NotReadyCause::TrendContext => "NOT_READY:TREND_CONTEXT".to_string(),
         },

@@ -88,8 +88,7 @@ pub struct ContextSwitches {
     /// item on the cards (PLAN I38-f).
     pub macro_surprise: bool,
     /// `context.text_layer` (arm ㉗ OFF, PLAN I38-d): the §19 TEXT classification outbox — the active
-    /// classification's `EVENT_IMPACT` card evidence item and the FALLBACK hold on
-    /// `SymbolCapabilities.text_fallback`.
+    /// classification's `EVENT_IMPACT` card evidence item and the FALLBACK alert record (no hold, D-41).
     pub text_layer: bool,
     /// `context.options` (arm ㉘ OFF, PLAN I38-e): Deribit DVOL/GEX — the `VOL_REGIME` and `OPTIONS_GAMMA`
     /// card evidence items (BTC/ETH only).

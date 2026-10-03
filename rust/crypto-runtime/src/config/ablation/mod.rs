@@ -114,7 +114,7 @@ pub enum AblationArm {
     ContextMacroRegime,
     /// ㉖ 거시 서프라이즈(I38-f) 켬 → 끔: `MACRO_SURPRISE` 증거 항목 없음.
     ContextMacroSurprise,
-    /// TEXT classification (I38-d) ON -> OFF: no `EVENT_IMPACT` card evidence and `text_fallback` capability.
+    /// TEXT classification (I38-d) ON -> OFF: no `EVENT_IMPACT` card evidence and no FALLBACK alert record.
     ContextText,
     /// ㉘ Deribit 옵션(I38-e) 켬 → 끔: `VOL_REGIME` · `OPTIONS_GAMMA` 증거 항목 없음.
     ContextOptions,

@@ -371,7 +371,7 @@ fn explicit_registry_startup_is_pinned_and_source_changes_or_missing_setup_are_r
     let mut declared: RegistryDeclaration = toml::from_str(&text)?;
     let key = PackageKey {
         id: "REFERENCE_A".to_string(),
-        version: "0.32.0".to_string(),
+        version: "0.33.0".to_string(),
     };
     let catalog = load_bundle_catalog(&command.strategies_root)?;
     let bundle = catalog.fetch(&key).ok_or("reference A")?;
@@ -461,7 +461,7 @@ fn registry_loader_rejects_unknown_fields_floats_and_exceeded_read_budgets() -> 
     for changed in [
         source.replace("purpose =", "unknown_field = 1\npurpose ="),
         source.replace("max_active = 16", "max_active = 16.0"),
-        source.replace("max_package_versions = 64", "max_package_versions = 1"),
+        source.replace("max_package_versions = 256", "max_package_versions = 1"),
         source.replace("max_frozen_bytes = 8388608", "max_frozen_bytes = 1"),
         "#".repeat(MAX_SETUP_BYTES + 1),
     ] {

@@ -47,9 +47,9 @@ pub const RECENT_MINUTES: usize = 64;
 /// 5m bars kept for `ATR_5m` (same reading as [`RECENT_MINUTES`]).
 pub const RECENT_FIVE_MINUTES: usize = 64;
 
-/// The capability mask of a book step (module docs): bars READY, BOOK MISSING, FUNDING as read,
-/// TEXT/LLM FALLBACK from the run's classification outbox (`super::context::text_ctx`, PLAN I38-d).
-pub fn build_capabilities(funding: CapabilityState, text_fallback: bool) -> SymbolCapabilities {
+/// The capability mask of a book step (module docs): bars READY, BOOK MISSING, FUNDING as read.
+/// TEXT/LLM FALLBACK is no capability input: an alert only (D-41, `super::context::text_ctx`).
+pub fn build_capabilities(funding: CapabilityState) -> SymbolCapabilities {
     let ready = [Tf::M1, Tf::M5, Tf::M15, Tf::H1, Tf::H4, Tf::D1];
     SymbolCapabilities {
         bars: ready
@@ -58,7 +58,6 @@ pub fn build_capabilities(funding: CapabilityState, text_fallback: bool) -> Symb
             .collect(),
         book: CapabilityState::Missing,
         funding,
-        text_fallback,
     }
 }
 

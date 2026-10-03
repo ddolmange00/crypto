@@ -163,7 +163,7 @@ const NOT_IN_TAPE: &[(AblationArm, &str, &str)] = &[
     (
         AblationArm::ContextText,
         "OFF",
-        "crypto-runtime replay context: EVENT_IMPACT card evidence · text_fallback capability (ablation check; tests/text_context.rs)",
+        "crypto-runtime replay context: EVENT_IMPACT card evidence (ablation check; tests/text_context.rs)",
     ),
     (
         AblationArm::ContextOptions,
