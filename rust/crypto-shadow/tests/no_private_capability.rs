@@ -208,6 +208,10 @@ const TOKEN_EXEMPTIONS: &[(&str, &[&str])] = &[
         "python/tests/test_coinbase_guard.py",
         &["/accounts", "/withdrawals"],
     ),
+    // I47 public-data sources (PLAN I47 A5·A7·A8): the guard tests feed `/accounts` as a path that must be refused.
+    ("python/tests/test_alternative_me_guard.py", &["/accounts"]),
+    ("python/tests/test_defillama_guard.py", &["/accounts"]),
+    ("python/tests/test_cftc_guard.py", &["/accounts"]),
     (
         "python/tests/test_binance_public_guard.py",
         &[

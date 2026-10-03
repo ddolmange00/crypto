@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from crypto_etl import (
     capability_matrix,
     catalog,
+    cot_cli,
     cross_venue_cli,
     fixture_manifest,
     holdout,
@@ -21,6 +22,7 @@ from crypto_etl import (
     legacy_export,
     macro_cli,
     options_cli,
+    slow_context_cli,
     text_cli,
 )
 
@@ -36,6 +38,8 @@ _SUBCOMMAND_MODULES = (
     text_cli,
     options_cli,
     cross_venue_cli,
+    slow_context_cli,
+    cot_cli,
 )
 
 

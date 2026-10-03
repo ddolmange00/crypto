@@ -74,12 +74,12 @@ def load_lake_manifest(root: Path, manifest_path: Path) -> dict[str, Any]:
     return document
 
 
-def list_manifest_files(root: Path, manifest: dict[str, Any]) -> list[SeriesFile]:
+def list_manifest_files(root: Path, manifest: dict[str, Any], *, lake_root: Path | None = None) -> list[SeriesFile]:
     """Every listed file (existence and byte size checked, content not read)."""
     files = []
     for series in manifest["series"]:
         for item in series["files"]:
-            path = root / LAKE_DIR / item["path"]
+            path = (lake_root if lake_root is not None else root / LAKE_DIR) / item["path"]
             _validate_size(path, item["bytes"])
             files.append(
                 SeriesFile(

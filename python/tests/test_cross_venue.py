@@ -97,3 +97,106 @@ def test_merge_candle_documents_unions_by_day():
     merged = cv.merge_candle_documents(first, second)
     assert [r["at_us"] for r in merged["rows"]] == [1_000_000, 2_000_000]
     assert cv.merge_candle_documents(None, second) == second
+
+
+def test_v2_bybit_both_sides_is_halved_and_receipt_is_pit():
+    rows = cv.build_bybit_oi_rows_v2("BTC", [{"timestamp": "1700000000000", "openInterest": "123.45"}],
+                                     received_at_us=1_700_000_000_000_007)
+    assert rows[0]["raw_open_interest_e8"] == 12_345_000_000
+    assert rows[0]["side_convention"] == "BOTH_SIDES"
+    assert rows[0]["open_interest_single_base_e8"] == 6_172_500_000
+    assert rows[0]["available_at_us"] == 1_700_000_000_000_007
+    assert cv.build_oi_funding_document_v2(rows)["schema"] == "crypto.v3.cross_venue_oi_funding.v2"
+
+
+def test_v2_okx_unknown_sides_and_missing_values_stay_null():
+    row = cv.build_okx_oi_row_v2("BTC", {"ts": "1", "oiCcy": "10", "oiUsd": ""}, received_at_us=2000)
+    assert row["raw_open_interest_e8"] == 1_000_000_000
+    assert row["side_convention"] == "UNVERIFIED"
+    assert row["open_interest_single_base_e8"] is None
+    assert row["open_interest_usd_e8"] is None
+    assert cv.build_okx_oi_row_v2("BTC", {"ts": "1", "oiCcy": ""}, received_at_us=2000) is None
+    assert cv.build_bybit_oi_rows_v2("BTC", [{"timestamp": "1", "openInterest": ""}], received_at_us=2000) == []
+
+
+def test_v2_funding_uses_actual_settlement_and_omits_unknown_or_future():
+    rows = cv.build_okx_funding_rows_v2("BTC", [
+        {"fundingTime": "1", "fundingRate": "0.9", "realizedRate": "0.00008"},
+        {"fundingTime": "2", "fundingRate": "0.9", "realizedRate": ""},
+        {"fundingTime": "9", "realizedRate": "0.1"},
+    ], received_at_us=8000)
+    assert rows == [{"venue": "okx", "symbol": "BTC", "kind": "FUNDING", "at_us": 1000,
+                     "available_at_us": 8000, "funding_rate_e8": 8000}]
+
+
+def test_v2_append_only_reports_changed_source_values_not_receipt_changes():
+    row = cv.build_bybit_oi_rows_v2("BTC", [{"timestamp": "1", "openInterest": "10"}], received_at_us=2000)[0]
+    first = cv.build_oi_funding_document_v2([row])
+    received_again = cv.build_oi_funding_document_v2([{**row, "available_at_us": 4000}])
+    merged, changed = cv.merge_oi_funding_documents_v2(first, received_again)
+    assert merged == first and changed == 0
+    revised = cv.build_bybit_oi_rows_v2("BTC", [{"timestamp": "1", "openInterest": "12"}], received_at_us=4000)
+    merged, changed = cv.merge_oi_funding_documents_v2(first, cv.build_oi_funding_document_v2(revised))
+    assert merged == first and changed == 1
+    with pytest.raises(ValueError, match="schema"):
+        cv.merge_oi_funding_documents_v2(cv.build_oi_funding_document([]), first)
+
+
+def test_v2_rejects_premature_availability_and_invalid_numbers():
+    rows = cv.build_bybit_oi_rows_v2("BTC", [{"timestamp": "1", "openInterest": "10"}], received_at_us=2000)
+    with pytest.raises(ValueError, match="available_at_us"):
+        cv.build_oi_funding_document_v2([{**rows[0], "available_at_us": 999}])
+    for value in ("NaN", "Infinity", "-1"):
+        with pytest.raises(ValueError):
+            cv.build_bybit_oi_rows_v2("BTC", [{"timestamp": "1", "openInterest": value}], received_at_us=2000)
+
+
+def test_v2_single_side_rounding_uses_integer_half_even():
+    rows = cv.build_bybit_oi_rows_v2("BTC", [
+        {"timestamp": "1", "openInterest": "0.00000001"},
+        {"timestamp": "2", "openInterest": "0.00000003"},
+    ], received_at_us=3000)
+    assert [row["open_interest_single_base_e8"] for row in rows] == [0, 2]
+
+
+def test_oi_funding_cli_writes_v2_and_keeps_v1_bytes(tmp_path, monkeypatch, capsys):
+    import argparse
+    import json
+    from crypto_etl import cross_venue_cli as cli, cross_venue_fetch as fetch, options
+
+    relative_v1 = tmp_path / "cross_venue/oi_funding_btc.v1.json"
+    options.write_canonical_json(relative_v1, cv.build_oi_funding_document(cv.build_bybit_oi_rows(
+        "BTC", [{"timestamp": "1", "openInterest": "10"}],
+    )))
+    original = relative_v1.read_bytes()
+    raw = [{"timestamp": "1", "openInterest": "10"}]
+
+    def fetch_fixture(symbol, *, schema_version, **kwargs):
+        assert schema_version == 2
+        return cv.build_bybit_oi_rows_v2(symbol, raw, received_at_us=2000), []
+
+    monkeypatch.setattr(fetch, "fetch_bybit_oi_funding", fetch_fixture)
+    monkeypatch.setattr(fetch, "fetch_okx_oi_funding", lambda *args, **kwargs: (None, []))
+    args = argparse.Namespace(symbol="BTC", lake_root=str(tmp_path), start=None, end=None, interval="1h")
+    assert cli.run_oi_funding(args) == 0
+    capsys.readouterr()
+    v2_path = tmp_path / "cross_venue/oi_funding_btc.v2.json"
+    first_v2 = v2_path.read_bytes()
+    raw[0]["openInterest"] = "20"
+    assert cli.run_oi_funding(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["changed_rows"] == 1
+    assert v2_path.read_bytes() == first_v2
+    assert relative_v1.read_bytes() == original
+
+
+def test_v2_fetch_retains_separate_response_receipt_times(monkeypatch):
+    from crypto_etl import cross_venue_fetch as fetch
+
+    receipt_ns = iter([2000000, 3000000])
+    monkeypatch.setattr(fetch.time, "time_ns", lambda: next(receipt_ns))
+    monkeypatch.setattr(fetch.bybit, "fetch_open_interest", lambda *args, **kwargs: [{"timestamp": "1", "openInterest": "10"}])
+    monkeypatch.setattr(fetch.bybit, "fetch_funding_history", lambda *args, **kwargs: [{"fundingRateTimestamp": "1", "fundingRate": "0.1"}])
+    oi, funding = fetch.fetch_bybit_oi_funding("BTC", schema_version=2)
+    assert oi[0]["available_at_us"] == 2000
+    assert funding[0]["available_at_us"] == 3000
