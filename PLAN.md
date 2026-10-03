@@ -174,7 +174,7 @@
 |---|---|---|
 | OWN-B | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에(결정은 승인, 작업 순서 미정 — v3 진행에 막힘 없음) |
 | OWN-O | 뉴스 분류기 장애 = 알림만 | **결정 2026-10-03 대표님 "알림만 남기는 거로"** → STRATEGY D-41 반영. 코드 반영 대기: `crypto_campaign::promotion::llm_fallback` 보류 제거·`tags::SymbolCapabilities.text_fallback` 카드 보류 제거·MGMT-01 R10 사유 제거·T106 시험 갱신·알림 유지. 같은 크레이트를 고치는 I43 Codex 작업이 끝난 뒤 착수(동시 수정·공유 target 충돌 회피) |
-| OWN-P | 검증 무게중심 = 섀도우 | 대표님 2026-10-03 "검증은 섀도우 매매 안에서". STRATEGY D-1 측정 사다리(M0~M3)·holdout 잠금 문구를 개정할지 결정(현재 PLAN 순서만 반영, STRATEGY 미개정) |
+| OWN-P | 검증 무게중심 = 섀도우 | **결정 2026-10-03 대표님 승인 → STRATEGY D-42.** M0~M4 숫자·α·holdout 잠금(원장·BURNED·T123·T134) 불변. M1~M3 1차 증거 = 전방 섀도우(EVID-00 ⑨), 과거 재생 ①~⑦ = 섀도우 후보 선별, ⑧ historical FINAL = 선택 확인. 전방 창 사전 등록 = I33-p(등록 전 M 판정 미사용) |
 
 ## 4. 안전 경계 (불변)
 
