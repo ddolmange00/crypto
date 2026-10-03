@@ -75,6 +75,8 @@ use crypto_store::retention::{RetentionError, SystemFreeSpaceProbe};
 mod evidence;
 #[path = "crypto-runtime/holdout_cli.rs"]
 mod holdout_cli;
+#[path = "crypto-runtime/bundle_cli.rs"]
+mod bundle_cli;
 
 use evidence::{
     AblationCommand, BarsCommand, LiqMapCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
@@ -121,6 +123,9 @@ enum Command {
     /// Recipe packages (ARCHITECTURE.md §9 `strategies/packages`, PLAN I27 C50-08).
     #[command(subcommand)]
     Recipe(RecipeCommand),
+    /// Full strategy bundles: compile/verify complete IR without activation.
+    #[command(subcommand)]
+    Bundle(bundle_cli::BundleCommand),
     /// Kernel replay over the lake from a pre-registered run manifest (PLAN I26 C50-14).
     Replay(ReplayArgs),
     /// Ablation arms over a pre-registered real window (PLAN I30 C70-10).
@@ -392,6 +397,7 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Perf(PerfCommand::Step(args)) => execute_perf_step_args(args),
         Command::Perf(PerfCommand::Replay(args)) => execute_perf_replay_args(args),
         Command::Recipe(command) => execute_recipe(command),
+        Command::Bundle(command) => bundle_cli::execute_bundle(command),
         Command::Replay(args) => execute_replay_args(args),
         Command::Ablation(AblationCommand::Check(args)) => execute_ablation_check_args(args),
         Command::Holdout(command) => holdout_cli::execute_holdout(command),

@@ -162,7 +162,10 @@ fn compute_runner_keep_stop(scan: &Scan) -> Result<Option<Px>, ManageError> {
 
 fn apply_accept(scan: &Scan) -> Result<Draft, ManageError> {
     let input = scan.input;
-    let mut draft = Draft::new(ManageRule::R11, Why::T(input.target.event), &[A::Replan]);
+    let mut draft = Draft::new(ManageRule::R11, Why::T(input.target.event), &[]);
+    if input.permissions.replan {
+        draft.actions.insert(A::Replan);
+    }
     let stop = compute_accept_stop(input)?;
     if is_tighter(input.side, stop, input.protection.close_stop) {
         draft.actions.insert(A::AdjustProtection);
@@ -173,13 +176,19 @@ fn apply_accept(scan: &Scan) -> Result<Draft, ManageError> {
     }
     if scan.blocks.is_empty() {
         let advance = &input.advance;
-        if scan.column == Alignment::With && advance.pyramid_accept_eligible {
+        if input.permissions.pyramid_accept
+            && scan.column == Alignment::With
+            && advance.pyramid_accept_eligible
+        {
             draft.actions.insert(A::Pyramid);
             draft.increase = Some(IncreaseKind::Pyramid(PyramidPath::AcceptRetest));
         }
         if scan.can_promote()? {
             draft.actions.insert(A::Promote);
         }
+    }
+    if draft.actions.is_empty() {
+        draft.actions.insert(A::Hold);
     }
     Ok(draft)
 }

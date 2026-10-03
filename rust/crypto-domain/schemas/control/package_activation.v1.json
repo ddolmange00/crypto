@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:crypto:v3:schema:control:package_activation:v1",
+  "title": "Full strategy package activation request",
+  "description": "R11 Tape input; separate from kill commands. Runtime validates generation/authority epoch, full content/IR identity, declared scope, lifecycle and capabilities. Inbox writer/Desk routing is I35/I46; no operational writer added here. Bounded receipt journal is replayed from the durable PackageActivation records.",
+  "$defs": {
+    "active_package": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "content_hash",
+        "ir_hash",
+        "priority",
+        "symbols",
+        "scenario_tfs"
+      ],
+      "properties": {
+        "key": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "version"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+\\.\\d+$"
+            }
+          }
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ir_hash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "symbols": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "BTC",
+              "ETH",
+              "SOL",
+              "XRP",
+              "BNB"
+            ]
+          }
+        },
+        "scenario_tfs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "H1",
+              "H4"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "command_id",
+    "nonce",
+    "requested_at",
+    "expected_generation",
+    "expected_kill_epoch",
+    "active"
+  ],
+  "properties": {
+    "schema": {
+      "const": "crypto.v3.package_activation.v1"
+    },
+    "command_id": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "requested_at": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "expected_generation": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "expected_kill_epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807
+    },
+    "active": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/active_package"
+      }
+    }
+  }
+}

@@ -2,9 +2,9 @@
 //! cost rows). Shared by creation, TOUCH binding and view revisions.
 use crypto_domain::ids::{CardId, LevelTrackId};
 use crypto_domain::level::EpisodeGeom;
-use crypto_domain::num::{Px, Ts};
+use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{
-    EntryStage, RevisionCause, ScenarioCardFields, ScenarioRevisionKind,
+    EntryStage, RevisionCause, ScenarioCardFields, ScenarioLifecycle, ScenarioRevisionKind,
 };
 use crypto_domain::symbol::Side;
 use crypto_domain::time::Tf;
@@ -14,11 +14,14 @@ use crypto_map::views::ViewEntry;
 
 use super::input::{CostInput, CostInputMismatch, StfStep, SymbolStep};
 use super::{BookError, ScenarioBook, StepContext, input_error};
+use crate::bundle::stages::PackageStageRequest;
 use crate::cards::policy::ScenarioPolicy;
 use crate::cards::{
     build_stage_plan, compute_build_zone, is_build_zone_short_of_target, plan_stages,
 };
-use crate::risk_geometry::{CostTerms, SlipInputs, estimate_fund_rate, estimate_slip};
+use crate::risk_geometry::{
+    CostTerms, GateThresholds, SlipInputs, estimate_fund_rate, estimate_slip,
+};
 use crate::room_gate::{AnchorGeometry, CardGateInput, CardGateOutcome, evaluate_card_gate};
 
 /// Cost terms of one card side.
@@ -165,7 +168,7 @@ impl ScenarioBook {
     /// The gate of a book card under new geometry.
     pub(super) fn evaluate_reprice(
         &self,
-        policy: &ScenarioPolicy,
+        ctx: &StepContext<'_, '_>,
         card_id: CardId,
         reprice: &Reprice,
     ) -> Result<CardGateOutcome, BookError> {
@@ -179,9 +182,9 @@ impl ScenarioBook {
             t1_near: reprice.t1_near,
             sweep: reprice.sweep,
             terms: reprice.terms,
-            thresholds: policy.gate_thresholds(entry.card.alignment),
-            peg_cap_k: policy.peg_cap_k,
-            emergency_m: policy.emergency_m,
+            thresholds: read_package_thresholds(ctx, &entry.card)?,
+            peg_cap_k: ctx.policy.peg_cap_k,
+            emergency_m: ctx.policy.emergency_m,
             tick: reprice.tick,
         };
         Ok(evaluate_card_gate(&input)?)
@@ -197,7 +200,7 @@ impl ScenarioBook {
         cause: RevisionCause,
         change: impl FnOnce(&mut ScenarioCardFields),
     ) -> Result<(), BookError> {
-        let outcome = self.evaluate_reprice(ctx.policy, card_id, reprice)?;
+        let outcome = self.evaluate_reprice(ctx, card_id, reprice)?;
         let gate = *outcome.gate();
         let entry = self
             .cards
@@ -206,17 +209,44 @@ impl ScenarioBook {
         let side = entry.card.side;
         let scout = entry.card.stages.contains(&EntryStage::Scout);
         let zone = compute_build_zone(side, &reprice.anchor, ctx.policy.build_zone_k)?;
-        let stages = plan_stages(
+        let common_stages = plan_stages(
             scout,
             is_build_zone_short_of_target(side, zone, gate.t1_near),
         );
-        let plan = build_stage_plan(
-            &stages,
-            side,
-            &reprice.anchor,
-            gate.reference_px,
-            ctx.policy,
-        )?;
+        let plan = if let Some(pin) = &entry.card.pin.package {
+            ctx.input.packages.read_stage_plan(
+                pin,
+                &PackageStageRequest {
+                    recipes: &entry.card.pin.recipe_versions,
+                    side,
+                    anchor: &reprice.anchor,
+                    scout_allowed: scout,
+                    t1_near: gate.t1_near,
+                    reference_px: gate.reference_px,
+                    common: ctx.policy,
+                },
+            )?
+        } else {
+            build_stage_plan(
+                &common_stages,
+                side,
+                &reprice.anchor,
+                gate.reference_px,
+                ctx.policy,
+            )?
+        };
+        if plan.is_empty() {
+            return self.record_revision(
+                ctx,
+                card_id,
+                ScenarioRevisionKind::Invalidated,
+                cause,
+                |f| {
+                    f.lifecycle = ScenarioLifecycle::Invalidated;
+                },
+            );
+        }
+        let stages = plan.iter().map(|entry| entry.stage).collect();
         let kind = ScenarioRevisionKind::Revised;
         self.record_revision(ctx, card_id, kind, cause, |f| {
             change(f);
@@ -236,4 +266,19 @@ impl ScenarioBook {
         }
         Ok(())
     }
+}
+
+/// A package may tighten, never relax, the common room threshold on any repricing.
+pub(super) fn read_package_thresholds(
+    ctx: &StepContext<'_, '_>,
+    card: &crypto_domain::scenario::ScenarioCard,
+) -> Result<GateThresholds, BookError> {
+    let mut thresholds = ctx.policy.gate_thresholds(card.alignment);
+    if let Some(pin) = &card.pin.package {
+        let limits = ctx.input.packages.read_limits(pin)?;
+        let floor = i64::try_from(limits.min_room_r.e8)
+            .map_err(|_| input_error("package room floor fits the numeric rate contract"))?;
+        thresholds.room_min_r = thresholds.room_min_r.max(Rate(floor));
+    }
+    Ok(thresholds)
 }

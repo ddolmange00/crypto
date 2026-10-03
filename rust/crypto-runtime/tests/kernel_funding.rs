@@ -39,6 +39,125 @@ fn flat_bars(count: i64) -> Fallible<Vec<Bar>> {
         .collect()
 }
 
+#[test]
+fn historical_funding_mark_never_reads_a_later_confirmed_close() -> Fallible<()> {
+    use crypto_runtime::kernel::symbol::SymbolLane;
+    let config = synthetic_config()?;
+    let bars = [
+        minute_bar(SETTLEMENT - MINUTE, 100.0, 100.0, 100.0, 100.0)?,
+        minute_bar(SETTLEMENT, 200.0, 200.0, 200.0, 200.0)?,
+    ];
+    let book = synthetic_book(&bars)?;
+    let mut lane = SymbolLane::create(
+        &config,
+        SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: bars[0].open_time,
+            last_close: bars[1].close_time()?,
+            context: &EMPTY_CONTEXT,
+        },
+    )?;
+    for bar in &bars {
+        lane.feed.apply_minute(bar)?;
+    }
+    assert!(
+        lane.marks.is_empty(),
+        "retained mark evidence is unavailable"
+    );
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT)), Some(px(100.0)));
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT - 1)), None);
+    assert_eq!(
+        lane.read_mark_close_at(Ts(SETTLEMENT + MINUTE - 1)),
+        Some(px(100.0))
+    );
+    assert_eq!(
+        lane.read_mark_close_at(Ts(SETTLEMENT + MINUTE)),
+        Some(px(200.0))
+    );
+    let step = bar_step(&bars[0])?;
+    let inputs = crypto_runtime::kernel::event::sort_step_events(&step.batch, &step.payloads)?;
+    lane.record_marks(&inputs, bars[1].close_time()?);
+    assert!(lane.marks.contains_key(&bars[0].open_time));
+    lane.record_marks(
+        &crypto_runtime::kernel::event::StepInputs::default(),
+        Ts(SETTLEMENT + 24 * HOUR + MINUTE),
+    );
+    assert!(
+        lane.marks.is_empty(),
+        "the old mark was actually retained out"
+    );
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT)), Some(px(100.0)));
+    lane.feed.apply_minute(&minute_bar(
+        SETTLEMENT + 24 * HOUR,
+        300.0,
+        300.0,
+        300.0,
+        300.0,
+    )?)?;
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT)), None);
+    Ok(())
+}
+
+#[test]
+fn retained_mark_minutes_are_bounded_by_close_and_keep_official_priority() -> Fallible<()> {
+    use crypto_runtime::kernel::symbol::SymbolLane;
+    use crypto_shadow::protection::{MarkBar, MarkMinute, OfficialMark};
+    let config = synthetic_config()?;
+    let bars = flat_bars(6)?;
+    let book = synthetic_book(&bars)?;
+    let mut lane = SymbolLane::create(
+        &config,
+        SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: bars[0].open_time,
+            last_close: bars[5].close_time()?,
+            context: &EMPTY_CONTEXT,
+        },
+    )?;
+    for (open, official, last) in [
+        (SETTLEMENT - MINUTE, 110.0, 105.0),
+        (SETTLEMENT, 210.0, 205.0),
+    ] {
+        let flat = |price| MarkBar {
+            open: px(price),
+            high: px(price),
+            low: px(price),
+            close: px(price),
+        };
+        lane.marks.insert(
+            Ts(open),
+            MarkMinute {
+                open_time: Ts(open),
+                ws: None,
+                sampled: None,
+                official: Some(OfficialMark {
+                    bar: flat(official),
+                    received_at: Ts(SETTLEMENT + MINUTE),
+                }),
+                last: Some(flat(last)),
+            },
+        );
+    }
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT - 1)), None);
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT)), Some(px(110.0)));
+    assert_eq!(
+        lane.read_mark_close_at(Ts(SETTLEMENT + MINUTE - 1)),
+        Some(px(110.0))
+    );
+    assert_eq!(
+        lane.read_mark_close_at(Ts(SETTLEMENT + MINUTE)),
+        Some(px(210.0))
+    );
+    lane.marks
+        .get_mut(&Ts(SETTLEMENT - MINUTE))
+        .ok_or("mark")?
+        .official = None;
+    assert_eq!(lane.read_mark_close_at(Ts(SETTLEMENT)), Some(px(105.0)));
+    Ok(())
+}
+
 /// Steps `bars` on a kernel restored with the fixture long campaign; the final decision state.
 fn run_held_long(
     config: &KernelConfig,
@@ -93,8 +212,77 @@ fn observed_context(rows: bool) -> ContextSeries {
     }
 }
 
+#[test]
+fn a_delayed_settlement_between_closes_books_the_earlier_price_in_the_kernel() -> Fallible<()> {
+    let config = synthetic_config()?;
+    let mut context = observed_context(true);
+    context.funding[0].funding_time = Ts(SETTLEMENT + MINUTE / 2);
+    let mut bars = flat_bars(5)?;
+    bars.push(minute_bar(SETTLEMENT, 200.0, 200.0, 200.0, 200.0)?);
+    let state = run_held_long(&config, &bars, &context)?;
+    let ledger = funding_of(&state)?;
+    let entries = ledger.funding_entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].at, Ts(SETTLEMENT + MINUTE / 2));
+    assert_eq!(entries[0].basis, FundingBasis::Observed);
+    assert_eq!(entries[0].notional, Money::notional(px(100.2), Qty(QTY_E8)));
+    assert_eq!(entries[0].amount, Money(100_200_000_000_000));
+    assert_eq!(
+        state.funding_settled.get(&Symbol::BTC),
+        Some(&entries[0].at)
+    );
+    ledger.validate_at_mark(px(200.0))?;
+    Ok(())
+}
+
 fn funding_of(state: &DecisionState) -> Fallible<&CampaignLedger> {
     Ok(&state.campaigns.get(&CAMPAIGN).ok_or("campaign")?.ledger)
+}
+
+#[test]
+fn zero_exposure_still_records_the_original_funding_selection_once() -> Fallible<()> {
+    let config = synthetic_config()?;
+    let bars = flat_bars(10)?;
+    let book = synthetic_book(&bars)?;
+    let mut kernel = Kernel::create(
+        &config,
+        vec![SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: Ts(FIRST_OPEN),
+            last_close: bars.last().ok_or("bars")?.close_time()?,
+            context: &EMPTY_CONTEXT,
+        }],
+        None,
+    )?;
+    let mut settlements = Vec::new();
+    for bar in &bars {
+        let step = bar_step(bar)?;
+        settlements.extend(
+            kernel
+                .step(&step.batch, &step.payloads)?
+                .into_iter()
+                .filter(|row| {
+                    row.kind == crypto_domain::transition::DurableTransitionKind::FundingSettled
+                }),
+        );
+    }
+    assert!(kernel.state().campaigns.is_empty());
+    assert_eq!(
+        kernel.state().funding_settled.get(&Symbol::BTC),
+        Some(&Ts(SETTLEMENT))
+    );
+    assert_eq!(
+        settlements.len(),
+        1,
+        "watermark alone does not preserve the selected evidence"
+    );
+    let payload = &settlements[0].payload;
+    assert_eq!(payload["source"]["basis"], "FALLBACK_ASSUMED");
+    assert_eq!(payload["source"]["rate"], RATE.0);
+    assert_eq!(payload["source"]["mark"]["px"], px(100.2).0);
+    assert_eq!(payload["postings"], serde_json::json!([]));
+    Ok(())
 }
 
 #[test]
@@ -114,6 +302,11 @@ fn a_held_long_pays_the_observed_settlement_once_pit_and_the_identities_hold() -
     assert_eq!(entry.basis, FundingBasis::Observed);
     assert_eq!(entry.at, Ts(SETTLEMENT));
     assert_eq!(entry.rate, RATE);
+    let source = after.funding_sources.get(&Symbol::BTC).ok_or("source")?;
+    assert_eq!(entry.source_id, Some(source.source_id));
+    assert_eq!(entry.mark, source.mark.ok_or("mark")?.px);
+    assert_eq!(entry.inventory, Qty(QTY_E8));
+    assert_eq!(source.rate_available_at, Some(Ts(SETTLEMENT + MINUTE)));
     let mark = px(100.2);
     assert_eq!(entry.notional, Money::notional(mark, Qty(QTY_E8)));
     // long pays: qty × mark × 0.01 % = 1 × 100.2 × 0.0001 = 0.01002 USDT (e16).
@@ -223,5 +416,91 @@ fn a_missing_settlement_books_the_canon_fallback_at_the_8h_grid_and_is_flagged()
             "{name}: once"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_native_exit_before_the_rate_arrives_keeps_the_settlement_exposure_and_closed_totals()
+-> Fallible<()> {
+    use crypto_domain::campaign::ExitReason;
+    use crypto_domain::shadow::{OrderIntent, OrderIntentBody};
+    use crypto_runtime::kernel::state::PendingExit;
+    let config = synthetic_config()?;
+    let mut context = observed_context(true);
+    context.funding[0].admitted_at = Ts(SETTLEMENT + 2 * MINUTE);
+    let bars = flat_bars(8)?;
+    let book = synthetic_book(&bars)?;
+    let mut kernel = Kernel::create(
+        &config,
+        vec![SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: Ts(FIRST_OPEN),
+            last_close: bars.last().ok_or("bars")?.close_time()?,
+            context: &context,
+        }],
+        None,
+    )?;
+    let state = long_campaign_state(
+        &config,
+        &LongCampaign {
+            entry: 100.0,
+            qty: QTY_E8,
+            e_rt: 98.0,
+            s_close: None,
+            first_minute: FIRST_OPEN,
+        },
+    )?;
+    kernel.restore_state(state, HashChain::genesis(&config.run_key), None);
+    for bar in &bars[..5] {
+        let step = bar_step(bar)?;
+        kernel.step(&step.batch, &step.payloads)?;
+    }
+    let mut state = kernel.state().clone();
+    let c = state.campaigns.get(&CAMPAIGN).ok_or("campaign")?;
+    let pin = c.pin.clone();
+    let intent = OrderIntent::seal(OrderIntentBody {
+        recipe: c.pin.entry_recipe.clone(),
+        package: c.pin.package.clone(),
+        campaign_id: CAMPAIGN,
+        layer_id: LayerId(0),
+        symbol: Symbol::BTC,
+        side: Side::Long,
+        qty: c.inventory(),
+        reduce_only: true,
+        approval_id: None,
+        limit_policy: None,
+        created_at: Ts(SETTLEMENT),
+    })?;
+    state.exits.push(PendingExit {
+        intent,
+        campaign_id: CAMPAIGN,
+        symbol: Symbol::BTC,
+        qty: Qty(QTY_E8),
+        reason: Some(ExitReason::Emergency),
+    });
+    kernel.restore_state(state, *kernel.chain(), Some(Ts(SETTLEMENT)));
+    let exit = bar_step(&bars[5])?;
+    kernel.step(&exit.batch, &exit.payloads)?;
+    let c = kernel.state().campaigns.get(&CAMPAIGN).ok_or("campaign")?;
+    assert_eq!(c.inventory(), Qty(0));
+    assert_eq!(c.closed, Some(ExitReason::Emergency));
+    assert!(c.ledger.funding_entries().is_empty());
+    let realized = kernel.state().realized_closed;
+    let fees = kernel.state().fees_closed;
+    for bar in &bars[6..] {
+        let step = bar_step(bar)?;
+        kernel.step(&step.batch, &step.payloads)?;
+    }
+    let c = kernel.state().campaigns.get(&CAMPAIGN).ok_or("campaign")?;
+    assert_eq!(c.pin, pin);
+    assert_eq!(c.closed, Some(ExitReason::Emergency));
+    assert_eq!(c.ledger.funding_entries().len(), 1);
+    let entry = c.ledger.funding_entries()[0];
+    assert_eq!(entry.notional, Money::notional(px(100.2), Qty(QTY_E8)));
+    assert_eq!(kernel.state().funding_closed, entry.amount);
+    assert_eq!(kernel.state().realized_closed, realized);
+    assert_eq!(kernel.state().fees_closed, fees);
+    c.ledger.validate_at_mark(px(100.2))?;
     Ok(())
 }

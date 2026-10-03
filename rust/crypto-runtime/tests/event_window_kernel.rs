@@ -163,6 +163,8 @@ fn t85_a_reduce_only_exit_inside_the_window_still_fills() -> Fallible<()> {
     config.macro_ctx = calendar_around(first_close()?);
     let mut state = long_with_resting_conviction(&config)?;
     let exit = OrderIntent::seal(OrderIntentBody {
+        recipe: None,
+        package: None,
         campaign_id: CAMPAIGN,
         layer_id: LayerId(0),
         symbol: Symbol::BTC,

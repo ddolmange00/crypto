@@ -187,6 +187,7 @@ fn build_card_context(args: &CardContextArgs) -> PyResult<CardContext> {
     .map_err(to_value_error)?;
     let ctx = CardContext {
         card_id: CardId(parse_id_hex(&args.card_id)?),
+        package: None,
         symbol: parse_symbol(&args.symbol)?,
         recipe_id: RecipeId(args.recipe_id.clone()),
         kind: parse_card_kind(&args.kind)?,

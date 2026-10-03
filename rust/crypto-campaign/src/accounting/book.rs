@@ -104,6 +104,8 @@ impl CampaignLedger {
         book.open_basis = book.open_basis.checked_add(notional)?;
         book.last_filled_at = book.last_filled_at.max(fill.filled_at);
         self.open_qty = self.open_qty.checked_add(fill.qty)?;
+        self.inventory_history
+            .increase(layer_id, fill.filled_at, fill.qty)?;
         Ok(())
     }
 
@@ -115,13 +117,13 @@ impl CampaignLedger {
     ) -> Result<Money, AccountingError> {
         let shares = self.allocate_reduce(scope, fill.qty)?;
         let mut realized = Money(0);
-        for (layer_id, qty) in shares {
+        for (layer_id, qty) in &shares {
             let side = self.side;
             let book = self
                 .layers
-                .get_mut(&layer_id)
-                .ok_or(AccountingError::UnknownLayer(layer_id))?;
-            let removed = if qty == book.open_qty {
+                .get_mut(layer_id)
+                .ok_or(AccountingError::UnknownLayer(*layer_id))?;
+            let removed = if *qty == book.open_qty {
                 book.open_basis
             } else {
                 let product = mul(book.open_basis.0, i128::from(qty.0), "basis × q")?;
@@ -131,17 +133,19 @@ impl CampaignLedger {
                     side == Side::Long,
                 )?)
             };
-            let exit = Money::notional(fill.px, qty);
+            let exit = Money::notional(fill.px, *qty);
             let pnl = match side {
                 Side::Long => exit.checked_sub(removed)?,
                 Side::Short => removed.checked_sub(exit)?,
             };
-            book.open_qty = book.open_qty.checked_sub(qty)?;
+            book.open_qty = book.open_qty.checked_sub(*qty)?;
             book.open_basis = book.open_basis.checked_sub(removed)?;
             book.realized = book.realized.checked_add(pnl)?;
             realized = realized.checked_add(pnl)?;
         }
         self.open_qty = self.open_qty.checked_sub(fill.qty)?;
+        self.inventory_history
+            .reduce(&shares, scope, fill.filled_at, fill.qty)?;
         Ok(realized)
     }
 
@@ -163,21 +167,33 @@ impl CampaignLedger {
             }
             return Ok(vec![(layer_id, qty)]);
         }
-        let total = self
+        let quantities = self
             .layers
             .values()
-            .try_fold(Qty(0), |sum, book| sum.checked_add(book.open_qty))?;
+            .map(|book| {
+                let available = match scope {
+                    ReduceScope::Through(at) => {
+                        self.inventory_history.layer_at(book.layer_id, at)?
+                    }
+                    _ => book.open_qty,
+                };
+                Ok((book.layer_id, available))
+            })
+            .collect::<Result<Vec<_>, AccountingError>>()?;
+        let total = quantities
+            .iter()
+            .try_fold(Qty(0), |sum, (_, q)| sum.checked_add(*q))?;
         if qty > total || total.0 == 0 {
             return Err(exceeds(total));
         }
         let mut shares: Vec<(LayerId, Qty, Qty)> = Vec::new();
         let mut assigned = 0_i128;
-        for book in self.layers.values().filter(|book| book.open_qty.0 > 0) {
-            let product = mul(i128::from(qty.0), i128::from(book.open_qty.0), "q × open")?;
+        for (layer_id, open_qty) in quantities.into_iter().filter(|(_, q)| q.0 > 0) {
+            let product = mul(i128::from(qty.0), i128::from(open_qty.0), "q × open")?;
             let share = divide(product, i128::from(total.0), false)?;
             assigned += share;
             let share = i64::try_from(share).map_err(|_| NumError::OutOfRange { target: "Qty" })?;
-            shares.push((book.layer_id, Qty(share), book.open_qty));
+            shares.push((layer_id, Qty(share), open_qty));
         }
         let mut remainder = i128::from(qty.0) - assigned;
         while remainder > 0 {

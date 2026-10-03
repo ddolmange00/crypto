@@ -180,7 +180,7 @@ impl CampaignBudget {
         }
         self.continuations.insert(facts.continuation);
         let kind = LayerKind::Pyramid(layer);
-        self.insert_reservation(leg, kind, risk);
+        self.insert_reservation(leg, kind, risk, request.intent_hash);
         Ok(kind)
     }
 }

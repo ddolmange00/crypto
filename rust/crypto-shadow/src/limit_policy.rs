@@ -32,6 +32,7 @@
 //! - The tick is the step (1m barrier) or a between-bar event; a price posted at `now` is
 //!   fillable from the first bar opening at or after `now` (a bar whose price changed inside it is
 //!   not fillable — [`crate::fills`]).
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use crypto_domain::authority::AuthorityState;
@@ -144,7 +145,8 @@ pub enum LimitError {
 }
 
 /// Pending end of an order (cancel or expiry awaiting the fill race).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Closing {
     pub requested_at: Ts,
     /// `Canceled` or `Expired`.
@@ -152,7 +154,8 @@ pub struct Closing {
 }
 
 /// One arm's fill in one bar (booked or not), for counterfactual attribution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArmFill {
     pub arm: FillArm,
     pub qty: Qty,

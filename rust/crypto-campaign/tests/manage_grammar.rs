@@ -9,7 +9,7 @@ use crypto_campaign::manage::{
     AccountingStatus, AdvanceFacts, ContinuationFacts, DegradeFacts, GateFacts, HtfReversalAction,
     IncreaseBlock, ManageDecision, ManageInput, ManageReason, MarginFacts, MgmtPolicy, OrderStyle,
     PositionFacts, ProtectionFacts, RetestLayer, StfBar, TargetFacts, ThesisFacts,
-    evaluate_near_reject, manage_decide,
+    evaluate_near_reject, manage_decide, orient_t_event,
 };
 use crypto_campaign::promotion::{PromotionFacts, evaluate_promotion};
 use crypto_campaign::pyramid::RetestLayerVerdict;
@@ -38,6 +38,29 @@ use crypto_scenario::thesis::ThesisEmission;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 type TestResult = Fallible<()>;
 
+#[test]
+fn package_axis_block_cancels_increases_and_keeps_common_ratchet() -> TestResult {
+    let mut input = base()?;
+    input.gates.package_add_blocked = true;
+    input.position.resting_increase = true;
+    input.thesis.continuation.new_trail_swing = Some(px("103")?);
+    let decision = manage_decide(&input, &MgmtPolicy::v3_initial())?;
+    assert!(
+        decision
+            .increase_blocks
+            .contains(&IncreaseBlock::ThesisDegrade)
+    );
+    assert!(decision.bundle.actions.contains(&A::Cancel));
+    assert!(decision.bundle.actions.contains(&A::AdjustProtection));
+    assert!(decision.increase.is_none());
+    assert_eq!(decision.close_stop_candidate, Some(px("102.9")?));
+    input.protection.realtime_stop_filled = true;
+    let emergency = manage_decide(&input, &MgmtPolicy::v3_initial())?;
+    assert_eq!(emergency.bundle.rule, ManageRule::R2);
+    assert!(emergency.bundle.actions.contains(&A::Exit));
+    Ok(())
+}
+
 const CAMPAIGN: CampaignId = CampaignId(11);
 const VIEW: ViewId = ViewId {
     level_id: LevelId(5),
@@ -61,6 +84,7 @@ fn qty(text: &str) -> Fallible<Qty> {
 /// WITH long, nothing happening: R19 HOLD.
 fn base() -> Fallible<ManageInput> {
     Ok(ManageInput {
+        permissions: crypto_scenario::bundle::management::ManagementPermissions::COMMON,
         campaign_id: CAMPAIGN,
         side: Side::Long,
         decided_at: Ts(10 * HOUR_US),
@@ -241,6 +265,54 @@ fn t79_reject_runner_rule_c() -> TestResult {
     Ok(())
 }
 
+/// A break-type T event counts as a T1 break only with the sTF close beyond T in the campaign's
+/// direction: the same ACCEPT from a track crossed downward (long T = [110, 111], close 108 — the
+/// 2022-09-06 BTC replay case that ratcheted a long's stop above the market) is no T event.
+#[test]
+fn break_type_t_event_needs_a_close_beyond_t_in_the_campaign_direction() -> TestResult {
+    let zone = base()?.target.zone;
+    let bar = |close: &str| -> Fallible<Option<StfBar>> {
+        Ok(Some(StfBar {
+            high: px("112")?,
+            low: px("107")?,
+            close: px(close)?,
+        }))
+    };
+    for event in [TEvent::Accept, TEvent::CloseBreak] {
+        assert_eq!(
+            orient_t_event(Side::Long, event, bar("111.5")?, zone),
+            event
+        );
+        assert_eq!(
+            orient_t_event(Side::Long, event, bar("108")?, zone),
+            TEvent::None
+        );
+        assert_eq!(orient_t_event(Side::Long, event, None, zone), TEvent::None);
+        assert_eq!(orient_t_event(Side::Short, event, bar("108")?, zone), event);
+        assert_eq!(
+            orient_t_event(Side::Short, event, bar("111.5")?, zone),
+            TEvent::None
+        );
+    }
+    assert_eq!(
+        orient_t_event(Side::Long, TEvent::RetestHold, bar("110.5")?, zone),
+        TEvent::RetestHold
+    );
+    assert_eq!(
+        orient_t_event(Side::Long, TEvent::RetestHold, bar("109")?, zone),
+        TEvent::None
+    );
+    for event in [
+        TEvent::Touch,
+        TEvent::Reject,
+        TEvent::BreakFail,
+        TEvent::Approach,
+    ] {
+        assert_eq!(orient_t_event(Side::Long, event, bar("108")?, zone), event);
+    }
+    Ok(())
+}
+
 /// T80: T1_NEAR_REJECT (untouched, within n_arm·A_pin, CLV ≤ 0.3) sells the TACTICAL unfilled
 /// part post-only at `max(best_ask, c − 0.25·A_pin)`; CLV 0.35, a touch or a far close is not one.
 #[test]
@@ -377,6 +449,8 @@ fn promotion_campaign() -> Fallible<Campaign> {
         side: Side::Long,
         lifecycle: CampaignLifecycle::Open,
         entry_card_pin: CampaignPin {
+            entry_recipe: None,
+            package: None,
             card_id: CardId(4),
             card_revision: Revision(1),
             map_revision: Revision(1),
@@ -433,6 +507,86 @@ fn t35_t91_promote_only_on_an_eligible_verdict() -> TestResult {
     assert!(!has(&no_runner, A::Promote));
     let with_entry = decide(&neutral_accept(Alignment::With, Qty(0))?)?;
     assert!(!has(&with_entry, A::Promote));
+    Ok(())
+}
+
+#[test]
+fn package_filters_cover_accept_actions_without_suppressing_protection_or_cancel() -> TestResult {
+    use crypto_scenario::bundle::management::ManagementPermissions as P;
+    let mut input = neutral_accept(Alignment::Neutral, qty("0.3")?)?;
+    let allowed = decide(&input)?;
+    assert!(has(&allowed, A::Promote) && has(&allowed, A::Replan));
+    input.permissions = P::DENIED;
+    let denied = decide(&input)?;
+    assert_eq!(denied.bundle.rule, ManageRule::R11);
+    assert!(!has(&denied, A::Promote) && !has(&denied, A::Replan) && !has(&denied, A::Pyramid));
+    assert!(has(&denied, A::AdjustProtection) && has(&denied, A::Cancel));
+    assert_eq!(denied.close_stop_candidate, allowed.close_stop_candidate);
+    input.target.alignment = Alignment::With;
+    input.permissions = P {
+        pyramid_accept: true,
+        ..P::DENIED
+    };
+    assert!(has(&decide(&input)?, A::Pyramid));
+    input.permissions = P::DENIED;
+    assert!(!has(&decide(&input)?, A::Pyramid));
+    Ok(())
+}
+
+#[test]
+fn package_filters_cover_standalone_rows_and_allow_later_required_ratchet() -> TestResult {
+    use crypto_scenario::bundle::management::ManagementPermissions as P;
+    let mut input = base()?;
+    input.thesis.continuation.pullback_resume = true;
+    input.advance.pyramid_pullback_eligible = true;
+    assert_eq!(decide(&input)?.bundle.rule, ManageRule::R15);
+    input.permissions = P::DENIED;
+    assert_eq!(decide(&input)?.bundle.rule, ManageRule::R19);
+    input.thesis.continuation.pullback_resume = false;
+    input.advance.build_stage = Some(EntryStage::Conviction);
+    input.permissions = P::COMMON;
+    assert_eq!(decide(&input)?.bundle.rule, ManageRule::R16);
+    input.permissions = P::DENIED;
+    assert_eq!(decide(&input)?.bundle.rule, ManageRule::R19);
+    input.advance.new_blocking_inside = true;
+    assert!(!has(&decide(&input)?, A::Replan));
+    input.permissions.replan = true;
+    assert_eq!(decide(&input)?.bundle.rule, ManageRule::R17);
+    input.permissions = P::DENIED;
+    input.thesis.continuation.new_trail_swing = Some(px("104")?);
+    let ratchet = decide(&input)?;
+    assert_eq!(ratchet.bundle.rule, ManageRule::R13);
+    assert!(has(&ratchet, A::AdjustProtection));
+    Ok(())
+}
+
+#[test]
+fn unavailable_package_blocks_increases_but_keeps_reduce_rearm_and_emergency_exit() -> TestResult {
+    use crypto_scenario::bundle::management::ManagementPermissions as P;
+    let mut input = base()?;
+    input.permissions = P::DENIED;
+    input.gates.package_unavailable = true;
+    input.position.resting_increase = true;
+    assert!(
+        decide(&input)?
+            .increase_blocks
+            .contains(&IncreaseBlock::UnknownUnsupported)
+    );
+    assert!(has(&decide(&input)?, A::Cancel));
+    input.target.event = TEvent::NearReject;
+    input.position.tactical_resting_qty = qty("0.4")?;
+    input.target.stf_bar = Some(StfBar {
+        high: px("109")?,
+        low: px("107")?,
+        close: px("107.5")?,
+    });
+    let reduce = decide(&input)?;
+    assert!(has(&reduce, A::Reduce));
+    input.protection.status = ProtectionStatus::Pending;
+    input.protection.unprotected_since = Some(input.decided_at);
+    assert!(has(&decide(&input)?, A::Rearm));
+    input.protection.realtime_stop_filled = true;
+    assert!(has(&decide(&input)?, A::Exit));
     Ok(())
 }
 

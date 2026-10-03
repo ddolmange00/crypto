@@ -203,7 +203,7 @@ fn build_venues(
     policy: &LiqMapPolicy,
 ) -> (Vec<VenueStep>, bool, bool) {
     let mut venues = Vec::with_capacity(2);
-    let first = find_exact(&inputs.oi, start, |p| p.at);
+    let first = find_exact(&inputs.oi, start, |p| p.at).filter(|p| p.admitted_at <= admitted);
     let last = find_exact(&inputs.oi, end, |p| p.at).filter(|p| p.admitted_at <= admitted);
     let primary = matches!((first, last), (Some(_), Some(_)));
     if let (Some(a), Some(b)) = (first, last) {
@@ -269,6 +269,41 @@ pub fn build_interval_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_start_oi_cannot_change_an_already_admitted_interval() -> Result<(), String> {
+        let policy = LiqMapPolicy::INITIAL;
+        let mut inputs = LiqInputs {
+            oi: vec![
+                LiqOiPoint {
+                    at: Ts(0),
+                    admitted_at: Ts(STEP_US + 1),
+                    open_interest: Vol(100),
+                },
+                LiqOiPoint {
+                    at: Ts(STEP_US),
+                    admitted_at: Ts(STEP_US),
+                    open_interest: Vol(200),
+                },
+            ],
+            ..LiqInputs::default()
+        };
+        let original = build_interval_plan(&inputs, Symbol::BTC, Ts(0), &policy)
+            .ok_or("interval admission")?;
+        assert!(!original.has_primary_oi);
+        assert!(original.venues.is_empty());
+        inputs.oi[0].open_interest = Vol(10_000);
+        assert_eq!(
+            build_interval_plan(&inputs, Symbol::BTC, Ts(0), &policy),
+            Some(original)
+        );
+        inputs.oi[0].admitted_at = Ts(STEP_US);
+        let admitted = build_interval_plan(&inputs, Symbol::BTC, Ts(0), &policy)
+            .ok_or("interval admission")?;
+        assert!(admitted.has_primary_oi);
+        assert_eq!(admitted.venues[0].delta, -9_800);
+        Ok(())
+    }
 
     #[test]
     fn capped_tiers_fold_mass_into_the_venue_cap() {

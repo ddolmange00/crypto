@@ -17,6 +17,11 @@
 //! - **Ruin** = equity at mark ≤ 0 at any midnight, sticky (`DayLine::bankrupt`): the kernel has no
 //!   liquidation engine, so this is the only bankruptcy signal; `MARGIN` closures are counted
 //!   beside it.
+//! - **Campaign trail** (diagnostic, read only): every chained transition that names a campaign
+//!   (orders, fills, protection, management) is kept per campaign and written on its closed line
+//!   with the entry card, so a closure can be explained without re-running the kernel.
+use std::collections::BTreeMap;
+
 use crypto_campaign::accounting::FundingBasis;
 use crypto_domain::ids::CampaignId;
 use crypto_domain::num::{E8, Money, NumError, Px, Qty, Ts};
@@ -115,16 +120,15 @@ pub fn read_account(
     let mut open_campaigns = 0u64;
     let (funding_settlements, funding_fallback_settlements) = count_funding_settlements(state);
     for campaign in state.campaigns.values() {
-        if !campaign.is_open() {
-            continue;
+        if campaign.is_open() {
+            open_campaigns += 1;
+            realized = add(realized, campaign.ledger.realized().map_err(money_error)?)?;
+            fees = add(fees, campaign.ledger.fees_paid())?;
+            funding = add(
+                funding,
+                campaign.ledger.funding_paid().map_err(money_error)?,
+            )?;
         }
-        open_campaigns += 1;
-        realized = add(realized, campaign.ledger.realized().map_err(money_error)?)?;
-        fees = add(fees, campaign.ledger.fees_paid())?;
-        funding = add(
-            funding,
-            campaign.ledger.funding_paid().map_err(money_error)?,
-        )?;
         let inventory = campaign.inventory();
         if inventory.0 == 0 {
             continue;
@@ -180,6 +184,23 @@ pub struct AccountPath {
     pub margin_exits: u64,
     pub days: u64,
     pub bankrupt: bool,
+    /// Campaign trail rows by `campaign_id` (module docs), drained on the closed line.
+    trails: BTreeMap<String, Vec<Value>>,
+}
+
+/// Transitions kept on a campaign trail (module docs).
+fn is_trail_kind(kind: DurableTransitionKind) -> bool {
+    matches!(
+        kind,
+        DurableTransitionKind::OrderIntent
+            | DurableTransitionKind::ShadowOrderCreated
+            | DurableTransitionKind::ShadowOrderCanceled
+            | DurableTransitionKind::FillObserved
+            | DurableTransitionKind::ProtectionArmed
+            | DurableTransitionKind::ProtectionMoved
+            | DurableTransitionKind::ProtectionTriggered
+            | DurableTransitionKind::ManageIntent
+    )
 }
 
 impl AccountPath {
@@ -198,6 +219,7 @@ impl AccountPath {
             margin_exits: 0,
             days: 0,
             bankrupt: false,
+            trails: BTreeMap::new(),
         }
     }
 
@@ -216,6 +238,7 @@ impl AccountPath {
         self.record_marks(step)?;
         let mut lines = Vec::new();
         for transition in chained {
+            self.record_trail(transition);
             match transition.kind {
                 DurableTransitionKind::FillObserved => self.record_fill(&transition.payload)?,
                 DurableTransitionKind::OrderIntent => {
@@ -230,6 +253,23 @@ impl AccountPath {
             }
         }
         Ok(lines)
+    }
+
+    fn record_trail(&mut self, transition: &DurableTransition) {
+        if !is_trail_kind(transition.kind) {
+            return;
+        }
+        let Some(id) = transition.payload["campaign_id"].as_str() else {
+            return;
+        };
+        self.trails
+            .entry(id.to_string())
+            .or_default()
+            .push(serde_json::json!({
+                "kind": format!("{:?}", transition.kind),
+                "at_us": transition.available_at.0,
+                "payload": transition.payload,
+            }));
     }
 
     fn record_marks(&mut self, step: &TapeStep) -> Result<(), ReplayError> {
@@ -324,6 +364,16 @@ impl AccountPath {
             r_plan_e8,
             filled: opened_at.is_some(),
             pyramid_layers: campaign.map_or(0, |c| u64::from(c.budget.adds_filled())),
+            stages_filled: campaign
+                .map(|c| serde_json::to_value(&c.stages_filled))
+                .transpose()?,
+            card: campaign
+                .map(|c| serde_json::to_value(&c.card))
+                .transpose()?,
+            trail: payload["campaign_id"]
+                .as_str()
+                .and_then(|id| self.trails.remove(id))
+                .unwrap_or_default(),
         })
     }
 

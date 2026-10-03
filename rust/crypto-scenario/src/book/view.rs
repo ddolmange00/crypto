@@ -22,6 +22,8 @@ pub struct CardContext<'a> {
     /// Latest revision snapshot (lifecycle, kind/variant, rank, alignment, I, E, targets, tags,
     /// stages, touch binding).
     pub card: &'a ScenarioCard,
+    /// Latest package lifecycle assessment; absent/stale cannot authorize runtime entry.
+    pub package_review: Option<&'a super::PackageReviewRecord>,
     /// The other card created by the same event (the invalidation watcher, T30), if it passed.
     pub pair: Option<CardId>,
     pub consume: ConsumeKey,
@@ -50,6 +52,7 @@ impl ScenarioBook {
         let ttl_deadline = compute_ttl_deadline(card.scenario_tf, card.created_at, card.ttl_bars)?;
         Ok(Some(CardContext {
             card,
+            package_review: entry.package_review.as_ref(),
             pair: entry.pair,
             consume: entry.consume,
             anchor: entry.anchor,

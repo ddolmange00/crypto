@@ -274,6 +274,9 @@ pub struct EvidenceItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CardPin {
+    /// Full bundle identity; None decodes historical/primitive records, never new runtime entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crate::strategy_activation::PackagePin>>,
     pub map_revision: Revision,
     pub recipe_versions: Vec<RecipeVersion>,
     pub config_hash: Digest32,
@@ -451,6 +454,11 @@ pub enum ScenarioRevisionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RevisionCause {
+    /// Pinned package assessment recorded with the same decision time and content digest.
+    PackageEvaluation {
+        at: Ts,
+        assessment_hash: Digest32,
+    },
     LevelEvent(LevelEventKey),
     Trigger {
         card_id: CardId,

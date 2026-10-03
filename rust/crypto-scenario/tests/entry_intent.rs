@@ -31,6 +31,7 @@ fn request<'a>(
         decision_at: hit.event.available_at,
         quote,
         room_limit_px: p("101.5"),
+        reference_px: None,
         open_orders: &[],
         btc_support_held: None,
     }
@@ -410,5 +411,42 @@ fn foreign_or_early_hit_is_refused_as_input() -> TestResult {
     assert!(
         build_entry_intent(&early, &mut TriggerLedger::default(), |_| true, &policy()).is_err()
     );
+    Ok(())
+}
+
+/// Hypothesis row 101 (`exec.entry_price = TRIGGER_CLOSE`): SCOUT · CONFIRMATION rest post-only at
+/// the decision's last 1m close bounded by p* (not at the zone edge cap `hi + 0.15·A_s`), and the
+/// stage refuses without that close. The canon ZONE_CAP rule ignores the close.
+#[test]
+fn trigger_close_rule_rests_at_the_decision_close_bounded_by_p_star() -> TestResult {
+    use crypto_scenario::cards::policy::EntryPriceRule;
+    use crypto_scenario::trigger::EntryRules;
+    let base = policy();
+    let mut card_policy = *base.card;
+    card_policy.entry_price = EntryPriceRule::TriggerClose;
+    let rules = EntryRules {
+        card: &card_policy,
+        ..base
+    };
+    let decide_with = |req: &IntentRequest<'_>, rules: &EntryRules<'_>| {
+        build_entry_intent(req, &mut TriggerLedger::default(), |_| true, rules)
+    };
+    let ctx = triggered(CardVariant::SbR)?;
+    let hit = confirmation_hit(&ctx)?;
+    let mut req = request(&ctx, &hit, None);
+    req.room_limit_px = p("103.0");
+    req.reference_px = Some(p("102.4"));
+    let (intent, limit) = expect_post(decide_with(&req, &rules)?)?;
+    assert_eq!(limit, p("102.4"), "the close, above the zone cap 101.3");
+    assert_eq!(intent.body.limit_policy.cap_px, p("102.4"));
+    assert!(intent.body.limit_policy.post_only);
+    req.reference_px = Some(p("103.4"));
+    let (_, limit) = expect_post(decide_with(&req, &rules)?)?;
+    assert_eq!(limit, p("103.0"), "bounded by p*");
+    req.reference_px = None;
+    assert!(decide_with(&req, &rules).is_err(), "no close, no TRIGGER_CLOSE price");
+    req.reference_px = Some(p("102.4"));
+    let (_, limit) = expect_post(decide_with(&req, &base)?)?;
+    assert_eq!(limit, p("101.3"), "ZONE_CAP keeps the edge cap");
     Ok(())
 }

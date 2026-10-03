@@ -20,12 +20,22 @@ use crypto_scenario::tags::SymbolCapabilities;
 
 /// One lane of the driver as the kernel reads it.
 pub struct LaneView<'l> {
+    pub trend: Option<crypto_scenario::bundle::facts::TrendObservation>,
     pub stf: Tf,
     pub lsm: &'l LsmBook,
     pub views: Option<&'l ViewSet>,
 }
 
 impl<'a> ScenarioDriver<'a> {
+    pub fn management_providers(
+        &self,
+        stf: Tf,
+    ) -> Option<(Ts, &[crypto_scenario::evidence::EvidenceRecord])> {
+        self.management_providers
+            .get(&stf)
+            .map(|(at, records)| (*at, records.as_slice()))
+    }
+
     /// Contract-vector map injection on the lane of `stf` (T101; `LsmLane::injection`).
     pub fn set_injection(&mut self, stf: Tf, injection: crate::dump::lsm::MapInjection) {
         for lane in &mut self.lanes {
@@ -93,6 +103,7 @@ impl<'a> ScenarioDriver<'a> {
         self.lanes
             .iter()
             .map(|lane| LaneView {
+                trend: lane.trend,
                 stf: lane.stf,
                 lsm: &lane.lane.lsm,
                 views: lane.lane.views.as_ref(),

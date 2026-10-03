@@ -18,6 +18,28 @@ use crate::replay::lines::view_ref;
 
 pub const LEVEL_EVENT_SCHEMA: &str = "crypto.v3.kernel.level_event.v1";
 
+pub const FUNDING_SETTLED_SCHEMA: &str = "crypto.v3.kernel.funding_settled.v1";
+
+/// One durable selection even when no campaign was exposed. Money uses e16 text, not JSON i128.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FundingSettledPayload {
+    pub schema: String,
+    pub source: crypto_domain::funding::FundingSource,
+    pub postings: Vec<FundingPosting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FundingPosting {
+    pub campaign_id: CampaignId,
+    pub pin: crypto_domain::campaign::CampaignPin,
+    pub side: Side,
+    pub inventory_e8: i64,
+    pub notional_e16: String,
+    pub amount_e16: String,
+}
+
 /// `LevelEvent` (§6-1).
 #[derive(Debug, Clone, Serialize)]
 pub struct LevelEventPayload {
@@ -91,6 +113,10 @@ pub struct QuarantinePayload {
 /// `OrderIntent` / `ShadowOrderCreated` of a risk-increasing stage order.
 #[derive(Debug, Clone, Serialize)]
 pub struct OrderPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<crypto_domain::ids::RecipeVersion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crypto_domain::strategy_activation::PackagePin>>,
     pub symbol: Symbol,
     pub campaign_id: CampaignId,
     /// The stage's card (`None` for a risk-reducing order).
@@ -111,6 +137,7 @@ pub struct OrderPayload {
 /// `ShadowOrderCanceled` (cancel, expiry, kill) of a working order.
 #[derive(Debug, Clone, Serialize)]
 pub struct OrderClosedPayload {
+    pub source_id: crypto_domain::ids::Digest32,
     pub symbol: Symbol,
     pub campaign_id: CampaignId,
     pub intent_hash: String,
@@ -140,6 +167,12 @@ pub struct FillPayload {
 /// `CampaignOpened` / `CampaignClosed` (§6-1).
 #[derive(Debug, Clone, Serialize)]
 pub struct CampaignPayload {
+    pub entry_card_revision: crypto_domain::ids::Revision,
+    pub current_management_scenario_revision: crypto_domain::ids::Revision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_recipe: Option<crypto_domain::ids::RecipeVersion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crypto_domain::strategy_activation::PackagePin>>,
     pub symbol: Symbol,
     pub campaign_id: CampaignId,
     pub card_id: CardId,
@@ -188,6 +221,12 @@ pub struct EvictionPayload {
 /// `ManageIntent` (§6-1): the decision bundle of one evaluation.
 #[derive(Debug, Clone, Serialize)]
 pub struct ManagePayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario_change_request: Option<crypto_domain::scenario::ScenarioChangeRequest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario_change_revision: Option<crypto_domain::ids::Revision>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario_change_refusal: Option<String>,
     pub symbol: Symbol,
     pub campaign_id: CampaignId,
     pub rule: ManageRule,

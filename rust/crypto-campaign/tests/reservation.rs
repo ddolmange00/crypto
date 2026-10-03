@@ -1,6 +1,8 @@
 //! BUILD reservation, PYRAMID limits and no carry-over (PLAN I29 C60-06; STRATEGY §6 MGMT-03 ·
 //! §8 RISK-00 1 · 4; T08 T16 T37 T40 T83). Amounts in USDT; `u(P)` values are synthetic.
 use std::collections::BTreeSet;
+#[path = "reservation/settlement.rs"]
+mod settlement;
 
 use crypto_campaign::reservation::{
     CampaignBudget, LegReservation, PyramidBlock, PyramidFacts, PyramidLeg, ReleaseReason,

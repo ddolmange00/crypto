@@ -33,7 +33,7 @@
 use crypto_campaign::feasibility::{
     IsolatedPosition, MaintenanceTerms, PositionLeg, compute_liq_buffer, compute_liquidation_price,
 };
-use crypto_campaign::manage::{DegradeFacts, GateFacts, MarginFacts, StfBar};
+use crypto_campaign::manage::{DegradeFacts, GateFacts, MarginFacts};
 use crypto_campaign::pyramid::{ConfirmedSwing, PyramidTrigger, evaluate_trigger};
 use crypto_domain::capability::{Capability, CapabilityState};
 use crypto_domain::num::{Px, Ts};
@@ -109,6 +109,8 @@ impl StepCampaign<'_> {
             || fact(None, Capability::Ohlcv1m);
         let minute_open = Ts(self.at.0 - crypto_domain::num::Dur::MINUTE.0);
         Ok(GateFacts {
+            package_unavailable: false,
+            package_add_blocked: false,
             data_gap,
             mark_unavailable: !lane.marks.contains_key(&minute_open),
             event_window: self.is_in_event_window(),
@@ -292,15 +294,10 @@ impl StepCampaign<'_> {
     /// PULLBACK_RESUME confirmed at this card-sTF close (module docs).
     pub(super) fn read_pullback_resume(
         &self,
-        lane: &SymbolLane<'_>,
         c: &CampaignState,
-        avg: Px,
-        stf_bar: Option<StfBar>,
+        trigger: Option<&PyramidTrigger>,
     ) -> bool {
-        stf_bar.is_some()
-            && self
-                .read_pullback_trigger(lane, c, avg)
-                .is_some_and(|trigger| evaluate_trigger(c.side, &trigger, self.at).is_ok())
+        trigger.is_some_and(|trigger| evaluate_trigger(c.side, trigger, self.at).is_ok())
     }
 
     /// The ② trigger of this card-sTF close (module docs): the confirmed pullback and internal
@@ -318,21 +315,28 @@ impl StepCampaign<'_> {
         let k = self.config.policies.entry.k_trail as usize;
         let pivots = compute_confirmed_pivots(bars, k);
         let (pullback, internal) = find_pullback_swings(c.side, &pivots, avg)?;
-        let confirmed = |pivot: &ConfirmedPivot| ConfirmedSwing {
-            px: pivot.price,
-            available_at: bars
-                .get(pivot.index + k)
-                .and_then(|bar| bar.close_time().ok())
-                .unwrap_or(self.at),
+        let confirmed = |pivot: &ConfirmedPivot| -> Option<ConfirmedSwing> {
+            Some(ConfirmedSwing {
+                px: pivot.price,
+                available_at: bars
+                    .get(pivot.index + k)
+                    .and_then(|bar| bar.close_time().ok())?,
+            })
         };
-        let previous_close = bars.len().checked_sub(2).map(|i| bars[i].close);
-        let first_beyond = previous_close.is_none_or(|prev| match c.side {
-            Side::Long => prev <= internal.price,
-            Side::Short => prev >= internal.price,
-        });
-        first_beyond.then(|| PyramidTrigger::PullbackResume {
-            pullback_swing: Some(confirmed(pullback)),
-            internal_swing: Some(confirmed(internal)),
+        let previous = bars.get(bars.len().checked_sub(2)?)?;
+        if previous.close_time().ok()? != bar.open_time {
+            return None;
+        }
+        let first_beyond = match c.side {
+            Side::Long => previous.close <= internal.price,
+            Side::Short => previous.close >= internal.price,
+        };
+        if !first_beyond {
+            return None;
+        }
+        Some(PyramidTrigger::PullbackResume {
+            pullback_swing: Some(confirmed(pullback)?),
+            internal_swing: Some(confirmed(internal)?),
             close: bar.close,
         })
     }

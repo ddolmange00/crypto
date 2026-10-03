@@ -43,18 +43,21 @@
 //!   rounding).
 mod build;
 pub mod pyramid_limit;
+mod settlement;
+pub use settlement::ReleasedReservationSource;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::CapitalRequest;
-use crypto_domain::ids::{CampaignId, LayerId, ReservationId};
+use crypto_domain::ids::{CampaignId, Digest32, LayerId, ReservationId};
 use crypto_domain::num::{E8, Money, NumError, Px, Qty, Rate, Rounding};
 use crypto_domain::scenario::EntryStage;
 
 use crate::policy::StageSplit;
 
 pub use pyramid_limit::{ContinuationKey, PyramidBlock, PyramidFacts, PyramidLeg};
+use settlement::ReservationSettlement;
 
 /// Reservation and PYRAMID parameters (STRATEGY §12 PARAM-00; all `# unverified initial`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +126,9 @@ impl ReservationPolicy {
 }
 
 /// Why a reservation ended; the unfilled remainder is dropped in every case.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum ReleaseReason {
     /// Filled as far as it will (time box over after fills, or fully filled).
     Completed,
@@ -149,7 +154,8 @@ pub enum StageStatus {
 }
 
 /// One open reservation (a BUILD stage or a PYRAMID layer).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reservation {
     pub reservation_id: ReservationId,
     pub layer_id: LayerId,
@@ -169,7 +175,8 @@ impl Reservation {
 }
 
 /// A closed reservation; `unfilled_risk` is dropped, not carried over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Released {
     pub reservation: Reservation,
     pub reason: ReleaseReason,
@@ -203,6 +210,11 @@ pub enum ReservationError {
     DuplicateReservation(ReservationId),
     #[error("reservation {0:?} is not open")]
     UnknownReservation(ReservationId),
+    #[error("reservation {reservation_id:?} settlement refused: {detail}")]
+    InvalidSettlement {
+        reservation_id: ReservationId,
+        detail: &'static str,
+    },
     /// T08 · SECONDARY: the card planned no such stage; nothing is interpolated or redistributed.
     #[error("stage {0:?} is not planned by the card")]
     StageNotPlanned(EntryStage),
@@ -261,7 +273,9 @@ pub struct CampaignBudget {
     policy: ReservationPolicy,
     stages: BTreeMap<EntryStage, StageStatus>,
     open: BTreeMap<ReservationId, Reservation>,
-    used_reservations: BTreeSet<ReservationId>,
+    /// Same original reservation identities, retaining grant and closed settlement evidence.
+    /// One projection per identity, not a second fill journal; no closed grant becomes open.
+    used_reservations: BTreeMap<ReservationId, ReservationSettlement>,
     r_filled: Money,
     pyramid_risk: BTreeMap<u8, Money>,
     cost_spent: Money,
@@ -300,7 +314,7 @@ impl CampaignBudget {
             policy,
             stages,
             open: BTreeMap::new(),
-            used_reservations: BTreeSet::new(),
+            used_reservations: BTreeMap::new(),
             r_filled: Money(0),
             pyramid_risk: BTreeMap::new(),
             cost_spent: Money(0),
@@ -381,50 +395,6 @@ impl CampaignBudget {
             .mul_rate(self.policy.cost_budget_r, Rounding::Floor)
     }
 
-    /// Records a fill against an open reservation; returns its risk `q × u`.
-    pub fn record_fill(
-        &mut self,
-        reservation_id: ReservationId,
-        qty: Qty,
-        u_px: Px,
-    ) -> Result<Money, ReservationError> {
-        if qty.0 <= 0 || u_px.0 <= 0 {
-            return Err(ReservationError::NotPositive);
-        }
-        let reservation = *self
-            .open
-            .get(&reservation_id)
-            .ok_or(ReservationError::UnknownReservation(reservation_id))?;
-        let risk = Money::notional(u_px, qty);
-        let filled_qty = reservation.filled_qty.checked_add(qty)?;
-        let filled_risk = reservation.filled_risk.checked_add(risk)?;
-        match reservation.kind {
-            LayerKind::Build(_) => {
-                let r_filled = self.r_filled.checked_add(risk)?;
-                if r_filled > self.r0_plan {
-                    return Err(ReservationError::FilledOverPlan {
-                        risk,
-                        r_filled: self.r_filled,
-                        r0_plan: self.r0_plan,
-                    });
-                }
-                self.r_filled = r_filled;
-            }
-            LayerKind::Pyramid(layer) => {
-                let layer_risk = self.pyramid_risk(layer).checked_add(risk)?;
-                self.pyramid_risk.insert(layer, layer_risk);
-                if reservation.filled_qty.0 == 0 {
-                    self.adds_filled = self.adds_filled.saturating_add(1);
-                }
-            }
-        }
-        if let Some(open) = self.open.get_mut(&reservation_id) {
-            open.filled_qty = filled_qty;
-            open.filled_risk = filled_risk;
-        }
-        Ok(risk)
-    }
-
     /// Paid fees and funding of the campaign (T40, MGMT-07 κ).
     pub fn record_cost(&mut self, amount: Money) -> Result<(), ReservationError> {
         if amount.0 < 0 {
@@ -447,11 +417,15 @@ impl CampaignBudget {
         if let LayerKind::Build(stage) = reservation.kind {
             self.stages.insert(stage, StageStatus::Closed(reason));
         }
-        Ok(Released {
+        let released = Released {
             reservation,
             reason,
             unfilled_risk: reservation.unfilled_risk()?,
-        })
+        };
+        if let Some(settlement) = self.used_reservations.get_mut(&reservation_id) {
+            settlement.released = Some(released);
+        }
+        Ok(released)
     }
 
     /// Closes every open reservation (kill: RISK-00 5 "증가 방향 미체결을 취소", T43).
@@ -476,7 +450,7 @@ impl CampaignBudget {
         if leg.qty.0 <= 0 || leg.u_px.0 <= 0 || leg.leg_cost.0 < 0 {
             return Err(ReservationError::NotPositive);
         }
-        if self.used_reservations.contains(&leg.reservation_id) {
+        if self.used_reservations.contains_key(&leg.reservation_id) {
             return Err(ReservationError::DuplicateReservation(leg.reservation_id));
         }
         Ok(())
@@ -494,8 +468,23 @@ impl CampaignBudget {
         Ok(())
     }
 
-    fn insert_reservation(&mut self, leg: LegReservation, kind: LayerKind, risk: Money) {
-        self.used_reservations.insert(leg.reservation_id);
+    fn insert_reservation(
+        &mut self,
+        leg: LegReservation,
+        kind: LayerKind,
+        risk: Money,
+        intent_hash: Digest32,
+    ) {
+        self.used_reservations.insert(
+            leg.reservation_id,
+            ReservationSettlement {
+                intent_hash,
+                target_qty: leg.qty,
+                filled_qty: Qty(0),
+                filled_risk: Money(0),
+                released: None,
+            },
+        );
         self.open.insert(
             leg.reservation_id,
             Reservation {

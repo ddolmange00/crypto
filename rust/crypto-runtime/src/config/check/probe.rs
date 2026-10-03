@@ -338,6 +338,18 @@ fn to_json<T: Serialize>(line: &T) -> Result<String, DumpError> {
 }
 
 impl ReplaySink for DecisionSink {
+    fn write_package_decision(
+        &mut self,
+        line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError> {
+        self.push_scenario(&to_json(line)?)
+    }
+    fn write_package_review(
+        &mut self,
+        line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError> {
+        self.push_scenario(&to_json(line)?)
+    }
     fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError> {
         self.counts.revisions += 1;
         if line.from == 0 {

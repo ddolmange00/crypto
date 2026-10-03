@@ -36,6 +36,8 @@ pub(crate) fn view_ref(view_id: ViewId) -> String {
 /// One revision and the fields of its snapshot the report reads.
 #[derive(Debug, Clone, Serialize)]
 pub struct RevisionLine {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crypto_domain::strategy_activation::PackagePin>>,
     pub schema: &'static str,
     pub symbol: Symbol,
     pub stf: Tf,
@@ -79,6 +81,7 @@ pub struct RevisionLine {
 pub fn build_revision_line(record: &RevisionRecord) -> RevisionLine {
     let (revision, card) = (&record.revision, &record.card);
     RevisionLine {
+        package: card.pin.package.clone(),
         schema: REVISION_SCHEMA,
         symbol: card.symbol,
         stf: card.scenario_tf,
@@ -174,6 +177,8 @@ fn format_reason(reason: &WhyNot) -> String {
             NotReadyCause::TrendContext => "NOT_READY:TREND_CONTEXT".to_string(),
         },
         WhyNot::NotActive => "NOT_ACTIVE".to_string(),
+        WhyNot::PackageIneligible => "PACKAGE_INELIGIBLE".to_string(),
+        WhyNot::PackageRoomFail => "PACKAGE_ROOM_FAIL".to_string(),
         WhyNot::NoTarget => "NO_TARGET".to_string(),
         WhyNot::RoomFail => "ROOM_FAIL".to_string(),
         WhyNot::CostFail => "COST_FAIL".to_string(),

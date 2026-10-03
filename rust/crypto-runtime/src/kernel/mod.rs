@@ -17,9 +17,9 @@
 //! 6. ⑤ every symbol's lane closes (map + LSM close rows) and ⑥ the BTC context prefix.
 //! 7. ⑦ scenario per symbol (book with `CampaignView` = previous step end state, stage fills since
 //!    the last book step), pinned thesis per campaign.
-//! 8. ⑧ scenario change requests: the book has no `ScenarioChangeRequest` input yet, so the re-run
-//!    count stays 0; a second request in one step is recorded `ORDER_AMBIGUOUS` (never occurs
-//!    while none is produced).
+//! 8. ⑧ scenario change requests: common management proposals are answered by the book's single
+//!    writer in one bounded pass, before new risk allocation/effects. A same-ACCEPT PROMOTE folds
+//!    REPLAN into one request; another revision of the same card/barrier is ORDER_AMBIGUOUS.
 //! 9. ⑨ campaign: management first (exits before new risk), then entries (trigger → intent →
 //!    sizing → feasibility → allocate → reserve → approve) ([`campaign`]).
 //! 10. ⑩ effect gate (`crypto_shadow::effect_gate`) → working orders, exits, cancels.
@@ -77,11 +77,13 @@ pub mod event;
 mod feed;
 mod funding;
 pub mod ledger;
+mod native_fills;
 pub mod payload;
 mod protection;
 pub mod quarantine;
 pub mod state;
 pub mod symbol;
+pub mod terminal_source;
 
 pub use event::{EventPayload, StepPayloads};
 pub use ledger::{LedgerQueuePolicy, LedgerSink, LedgerSinkError, LedgerStepReport};
@@ -165,6 +167,8 @@ pub struct KernelConfig {
     pub mmr: MmrTable,
     /// Pinned recipe versions per card kind (the recipe catalog).
     pub recipes: BTreeMap<CardKind, Vec<RecipeVersion>>,
+    /// I41 immutable full bodies and initial active generation. Consumer migration is I42/I43.
+    pub package_registry: crate::strategy_registry::PackageRegistry,
     /// v3 genesis instant (§6-3: inbox rows requested before it do not apply).
     pub genesis_at: Ts,
     /// Failure injection for the F22 / T104 tests; empty in every run.
@@ -222,6 +226,7 @@ pub enum KernelError {
 #[derive(Debug, Default)]
 pub struct StepWork {
     pub transitions: Vec<DurableTransition>,
+    pub(crate) run_key: Option<RunKey>,
 }
 
 impl StepWork {
@@ -249,6 +254,12 @@ pub struct Kernel<'a> {
     last_decision_at: Option<Ts>,
 }
 
+/// The decision boundary and its explicitly selected package authority travel together.
+struct BookBarrier<'a> {
+    at: Ts,
+    packages: &'a dyn crypto_scenario::book::CardPackageSelector,
+}
+
 impl<'a> Kernel<'a> {
     /// A kernel at genesis (`KILL_ENTRIES`, empty books); `sink` = the ledger, `None` in a replay
     /// that keeps the chain only.
@@ -263,10 +274,12 @@ impl<'a> Kernel<'a> {
         for source in sources {
             lanes.push(SymbolLane::create(config, source)?);
         }
+        let mut state = DecisionState::genesis(config.genesis_at);
+        state.package_registry = config.package_registry.clone();
         Ok(Kernel {
             config,
             lanes,
-            state: DecisionState::genesis(config.genesis_at),
+            state,
             ledger: LedgerTask::new(
                 HashChain::genesis(&config.run_key),
                 sink,
@@ -286,6 +299,11 @@ impl<'a> Kernel<'a> {
     /// Positions a freshly created kernel at a given decision state, chain head and last barrier
     /// (test fixtures that place a campaign; the queue is emptied).
     pub fn restore_state(&mut self, state: DecisionState, chain: HashChain, last: Option<Ts>) {
+        // A thin restore cannot rebuild lanes after a failed write. Keep the failed state's
+        // queue/chain/evidence intact; verified recovery uses a freshly created kernel.
+        if self.ledger.validate_writer_health().is_err() {
+            return;
+        }
         self.state = state;
         self.ledger.restore_chain(chain);
         self.last_decision_at = last;
@@ -344,14 +362,24 @@ impl<'a> Kernel<'a> {
         }
         self.ledger.validate_capacity()?;
         let inputs = event::sort_step_events(batch, payloads)?;
-        let mut work = StepWork::default();
+        let mut work = StepWork {
+            transitions: Vec::new(),
+            run_key: Some(self.config.run_key),
+        };
         let mut state = self.state.clone();
         authority::apply_commands(&mut state, &inputs.operators, self.config, at, &mut work)?;
         authority::apply_capabilities(&mut state, &inputs.capabilities, at, &mut work)?;
+        authority::apply_package_activations(
+            &mut state,
+            &inputs.package_activations,
+            self.config.genesis_at,
+            at,
+            &mut work,
+        )?;
         for lane in &mut self.lanes {
             lane.record_marks(&inputs, at);
         }
-        funding::apply_funding_settlements(&mut state, &self.lanes, self.config, at)?;
+        funding::apply_funding_settlements(&mut state, &self.lanes, self.config, at, &mut work)?;
         protection::apply_minute_fills(
             &mut state,
             &mut self.lanes,
@@ -364,14 +392,25 @@ impl<'a> Kernel<'a> {
         protection::evaluate_protection(&mut state, &self.lanes, self.config, at, &mut work)?;
         let views = self.state.build_campaign_views();
         let fills = state.pending_fill_facts.clone();
-        let symbol_out = self.apply_scenario_stages(&views, &fills, &inputs, at, &mut work)?;
+        let previous_registry = self.state.package_registry.clone();
+        let previous_capabilities = self.state.capabilities.clone();
+        let packages = crate::strategy_registry::RegistryCardSelector {
+            current: &state.package_registry,
+            previous: &previous_registry,
+            observed: &state.capabilities,
+            previous_observed: &previous_capabilities,
+            barrier: at,
+            previous_barrier: self.last_decision_at.or(Some(self.config.genesis_at)),
+        };
+        let symbol_out =
+            self.apply_scenario_stages(&views, &fills, &inputs, at, &packages, &mut work)?;
         for out in &symbol_out {
             if let (Some(symbol), true) = (out.symbol, out.book.is_some()) {
                 state.pending_fill_facts.remove(&symbol);
                 state.record_closures_reported(symbol, &views);
             }
         }
-        let mut step_campaign = StepCampaign::new(self.config, at);
+        let mut step_campaign = StepCampaign::new(self.config, at, &self.btc_states);
         step_campaign.apply(
             &mut state,
             &mut self.lanes,
@@ -379,6 +418,7 @@ impl<'a> Kernel<'a> {
             &self.quarantine.frozen(),
             &mut work,
         )?;
+        funding::retain_inventory_histories(&mut state, self.config)?;
         self.funnel
             .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
         let chained = self.ledger.submit(work.transitions)?;
@@ -395,10 +435,18 @@ impl<'a> Kernel<'a> {
         fills: &BTreeMap<Symbol, Vec<crypto_scenario::book::FillFact>>,
         inputs: &event::StepInputs,
         at: Ts,
+        packages: &dyn crypto_scenario::book::CardPackageSelector,
         work: &mut StepWork,
     ) -> Result<Vec<SymbolStepOut>, KernelError> {
-        let mut outs = self.apply_bar_stages(views, fills, inputs, at, work)?;
-        self.apply_book_stages(views, fills, inputs, at, &mut outs, work)?;
+        let mut outs = self.apply_bar_stages(views, fills, inputs, at, packages, work)?;
+        self.apply_book_stages(
+            views,
+            fills,
+            inputs,
+            BookBarrier { at, packages },
+            &mut outs,
+            work,
+        )?;
         for out in &outs {
             for transition in &out.transitions {
                 work.transitions.push(transition.clone());
@@ -414,6 +462,7 @@ impl<'a> Kernel<'a> {
         fills: &BTreeMap<Symbol, Vec<crypto_scenario::book::FillFact>>,
         inputs: &event::StepInputs,
         at: Ts,
+        packages: &dyn crypto_scenario::book::CardPackageSelector,
         work: &mut StepWork,
     ) -> Result<Vec<SymbolStepOut>, KernelError> {
         let faults = &self.config.faults;
@@ -427,7 +476,7 @@ impl<'a> Kernel<'a> {
                 campaigns: &campaigns,
                 fills: &symbol_fills,
                 btc: &self.btc_states,
-                recipes: &self.config.recipes,
+                packages,
                 late: true,
             };
             let guarded = self
@@ -463,10 +512,11 @@ impl<'a> Kernel<'a> {
         views: &BTreeMap<Symbol, Vec<crypto_domain::campaign::CampaignView>>,
         fills: &BTreeMap<Symbol, Vec<crypto_scenario::book::FillFact>>,
         inputs: &event::StepInputs,
-        at: Ts,
+        barrier: BookBarrier<'_>,
         outs: &mut [SymbolStepOut],
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
+        let BookBarrier { at, packages } = barrier;
         let faults = &self.config.faults;
         for (index, lane) in self.lanes.iter_mut().enumerate() {
             let symbol = lane.symbol();
@@ -477,12 +527,11 @@ impl<'a> Kernel<'a> {
             let campaigns = views.get(&symbol).cloned().unwrap_or_default();
             let fills = fills.get(&symbol).cloned().unwrap_or_default();
             let btc = &self.btc_states;
-            let recipes = &self.config.recipes;
             let out = &mut outs[index];
             let guarded = self
                 .quarantine
                 .run_guarded(symbol, event_id, at, faults, || {
-                    lane.apply_book(at, out, &campaigns, &fills, btc, recipes)
+                    lane.apply_book(at, out, &campaigns, &fills, btc, packages)
                 });
             match guarded {
                 quarantine::Guarded::Ran(result) => result?,

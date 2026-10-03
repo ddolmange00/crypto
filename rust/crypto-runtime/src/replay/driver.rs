@@ -49,6 +49,7 @@ use crate::dump::map_close::compute_warm_up_months;
 use crate::dump::map_close::{FactsMemo, FactsSource, MapSettings, ReplayGroup};
 use crate::dump::{DumpError, split_months};
 
+mod changes;
 mod kernel_api;
 mod step;
 
@@ -86,6 +87,14 @@ pub struct ReplaySettings<'a> {
 
 /// Receiver of the replay's lines and step timings.
 pub trait ReplaySink {
+    fn write_package_decision(
+        &mut self,
+        line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError>;
+    fn write_package_review(
+        &mut self,
+        line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError>;
     fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError>;
     fn write_funnel(&mut self, line: &FunnelLine) -> Result<(), DumpError>;
     fn write_error(&mut self, line: &ErrorLine) -> Result<(), DumpError>;
@@ -122,6 +131,8 @@ pub struct StepView<'s> {
 
 /// One sTF lane of the driver.
 struct Lane<'a> {
+    /// One bounded, confirmed observation; a failed close replaces it with missing.
+    trend: Option<crypto_scenario::bundle::facts::TrendObservation>,
     stf: Tf,
     lane: LsmLane,
     settings: LsmRunSettings<'a>,
@@ -154,6 +165,8 @@ pub struct ScenarioDriver<'a> {
     fresh: Vec<LevelEvent>,
     /// Map producer 7 runner (`super::context::liquidation`); `None` with the switch off.
     liq: Option<crypto_map::liquidation::LiqMapRunner>,
+    /// Bounded actual RF producer answers at the last book close (at most six records).
+    management_providers: BTreeMap<Tf, (Ts, Vec<crypto_scenario::evidence::EvidenceRecord>)>,
 }
 
 impl<'a> ScenarioDriver<'a> {
@@ -193,6 +206,7 @@ impl<'a> ScenarioDriver<'a> {
         let mut lanes = Vec::new();
         for stf in settings.stfs {
             lanes.push(Lane {
+                trend: None,
                 stf: *stf,
                 lane: LsmLane::create(settings.symbol, *stf)?,
                 settings: LsmRunSettings {
@@ -236,6 +250,7 @@ impl<'a> ScenarioDriver<'a> {
             record_fresh: false,
             fresh: Vec::new(),
             liq,
+            management_providers: BTreeMap::new(),
         })
     }
 
@@ -347,12 +362,11 @@ impl<'a> ScenarioDriver<'a> {
     fn apply_step(&mut self, at: Ts, sink: &mut dyn ReplaySink) -> Result<(), DumpError> {
         let closed = self.apply_lane_closes(at, sink)?;
         let btc = self.btc_in;
-        let recipes = BTreeMap::new();
         let ctx = BookContext {
             campaigns: &[],
             fills: &[],
             btc,
-            recipes: &recipes,
+            packages: &crypto_scenario::book::NoPackages,
             late: false,
         };
         self.apply_closed_lanes(at, closed, &ctx, sink)?;

@@ -56,7 +56,7 @@ impl CampaignBudget {
         self.evaluate_cost_budget(leg.leg_cost)?;
         self.stages
             .insert(stage, StageStatus::Reserved(leg.reservation_id));
-        self.insert_reservation(leg, LayerKind::Build(stage), risk);
+        self.insert_reservation(leg, LayerKind::Build(stage), risk, request.intent_hash);
         Ok(())
     }
 }

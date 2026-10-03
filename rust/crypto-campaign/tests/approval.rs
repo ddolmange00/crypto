@@ -178,6 +178,8 @@ fn refusals(result: Result<RiskApproval, ApprovalError>) -> Fallible<Vec<Approva
 
 fn order_for(approval: &RiskApproval) -> Result<OrderIntent, ContractError> {
     OrderIntent::seal(OrderIntentBody {
+        recipe: None,
+        package: None,
         campaign_id: CAMPAIGN,
         layer_id: LAYER,
         symbol: Symbol::BTC,

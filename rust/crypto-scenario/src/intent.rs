@@ -48,6 +48,8 @@ use crypto_domain::trend::Rank;
 use crypto_domain::trigger::{EntryIntent, EntryIntentBody, LimitPolicy};
 use crypto_map::lsm::geometry::compute_a_multiple;
 
+use crate::cards::policy::EntryPriceRule;
+
 use crate::trigger::{
     CardContext, Consumption, EntryRules, ScoutKey, TriggerBar, TriggerError, TriggerHit,
     TriggerLedger, validate_entry_rules,
@@ -90,6 +92,9 @@ pub struct IntentRequest<'a> {
     pub quote: Option<BestQuote>,
     /// Room-limit price of this stage (`risk_geometry`): long p*, short p*_short.
     pub room_limit_px: Px,
+    /// Last 1m close at the decision: the SCOUT · CONFIRMATION cap under
+    /// `EntryPriceRule::TriggerClose` (`None` = that rule refuses the stage input).
+    pub reference_px: Option<Px>,
     pub open_orders: &'a [OpenStageOrder],
     pub btc_support_held: Option<BtcSupportHeld>,
 }
@@ -191,7 +196,18 @@ pub fn build_entry_intent(
         return Ok(StageDecision::Refused(refusal));
     }
     let (ctx, stage) = (req.ctx, req.hit.stage);
-    let cap = compute_stage_cap(ctx, stage, policy)?;
+    let cap = match (policy.card.entry_price, stage) {
+        (EntryPriceRule::TriggerClose, EntryStage::Scout | EntryStage::Confirmation) => {
+            let reference = req.reference_px.ok_or(TriggerError::Input {
+                rule: "TRIGGER_CLOSE entry needs the decision's last 1m close",
+            })?;
+            match ctx.side() {
+                Side::Long => floor_to_tick(reference, ctx.tick)?,
+                Side::Short => ceil_to_tick(reference, ctx.tick)?,
+            }
+        }
+        _ => compute_stage_cap(ctx, stage, policy)?,
+    };
     let (room_limit, limit_px) = compute_limit(ctx, cap, req.room_limit_px, req.quote)?;
     match ledger.record_consumption(req.hit, req.decision_at) {
         Consumption::Recorded => {}
@@ -215,6 +231,7 @@ pub fn build_entry_intent(
         .valid_until
         .map_or(ctx.ttl_end, |end| end.min(ctx.ttl_end));
     let body = EntryIntentBody {
+        package: ctx.package.clone(),
         card_id: ctx.card_id,
         symbol: ctx.symbol,
         stage,

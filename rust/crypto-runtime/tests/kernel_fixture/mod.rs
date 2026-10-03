@@ -70,6 +70,7 @@ pub fn lake_spec(name: &str, from_us: i64, days: i64, clear: bool) -> KernelRunS
         ledger: root.join("config/v3/holdout_ledger.jsonl"),
         mmr_table: root.join("config/v3/mmr_table.v1.toml"),
         strategies_root: root.join("strategies"),
+        registry_manifest: root.join("config/v3/strategy_registry.v1.toml"),
         clear_at: clear.then_some(Ts(from_us)),
         policies: KernelPolicies::v3_initial(),
         faults: FaultPlan::default(),
@@ -148,6 +149,7 @@ pub fn synthetic_config() -> Fallible<KernelConfig> {
         specs: BTreeMap::from([(Symbol::BTC, spec)]),
         mmr,
         recipes: BTreeMap::new(),
+        package_registry: crypto_runtime::strategy_registry::PackageRegistry::default(),
         genesis_at: Ts(SYNTH_START),
         faults: FaultPlan::default(),
         injections: BTreeMap::new(),
@@ -241,6 +243,7 @@ pub fn synthetic_card(spec: &LongCampaign, geometry: EpisodeGeom) -> Fallible<Sc
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {
+            package: None,
             map_revision: Revision(1),
             recipe_versions: Vec::new(),
             config_hash: Digest32([0; 32]),
@@ -358,6 +361,7 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
     state.campaigns.insert(
         CAMPAIGN,
         CampaignState {
+            current_management_scenario_revision: Revision(1),
             campaign_id: CAMPAIGN,
             card_id: CardId(14),
             symbol: Symbol::BTC,
@@ -367,6 +371,8 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
             rank: Rank::Primary,
             entry_view: view,
             pin: CampaignPin {
+                entry_recipe: None,
+                package: None,
                 card_id: CardId(14),
                 card_revision: Revision(1),
                 map_revision: Revision(1),
@@ -558,6 +564,14 @@ pub struct RestingOrder {
 
 /// Reserves `order`'s stage in `budget` (the budget must plan that stage); returns `u_px`.
 pub fn reserve_order_stage(budget: &mut CampaignBudget, order: &RestingOrder) -> Fallible<Px> {
+    reserve_stage_for_intent(budget, order, Digest32([5 + order.layer as u8; 32]))
+}
+
+fn reserve_stage_for_intent(
+    budget: &mut CampaignBudget,
+    order: &RestingOrder,
+    intent_hash: Digest32,
+) -> Fallible<Px> {
     let u_px = Px(px(order.limit).0 - px(order.emergency).0);
     let request = CapitalRequest::try_from(CapitalRequestFields {
         campaign_id: CAMPAIGN,
@@ -572,7 +586,7 @@ pub fn reserve_order_stage(budget: &mut CampaignBudget, order: &RestingOrder) ->
         stage_fraction: ReservationPolicy::INITIAL.stage_share(order.stage),
         limit_px: px(order.limit),
         emergency_px: px(order.emergency),
-        intent_hash: Digest32([5 + order.layer as u8; 32]),
+        intent_hash,
         requested_at: Ts(order.at),
     })?;
     budget.reserve_stage(
@@ -602,8 +616,9 @@ pub fn rest_stage_order(
     use crypto_runtime::kernel::state::StageOrder;
     use crypto_shadow::limit_policy::{LimitTick, QuoteBasis, WorkingOrder};
     let campaign = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
-    let u_px = reserve_order_stage(&mut campaign.budget, order)?;
     let intent = OrderIntent::seal(OrderIntentBody {
+        recipe: campaign.pin.entry_recipe.clone(),
+        package: campaign.pin.package.clone(),
         campaign_id: CAMPAIGN,
         layer_id: LayerId(order.layer),
         symbol: Symbol::BTC,
@@ -621,6 +636,12 @@ pub fn rest_stage_order(
         }),
         created_at: Ts(order.at),
     })?;
+    let u_px = reserve_order_stage(&mut campaign.budget, order)?;
+    let approval_intent_hash = campaign
+        .budget
+        .reservation_source(ReservationId(order.reservation))
+        .ok_or("original approval source")?
+        .0;
     let emergency = px(order.emergency);
     let working = WorkingOrder::open(
         intent.clone(),
@@ -650,6 +671,8 @@ pub fn rest_stage_order(
         intent.intent_hash,
         StageOrder {
             order: posted.order,
+            approval_intent_hash,
+            consumed_fills: 0,
             campaign_id: CAMPAIGN,
             symbol: Symbol::BTC,
             kind: crypto_domain::campaign::LayerKind::Build(order.stage),

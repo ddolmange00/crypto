@@ -109,7 +109,7 @@ fn file_name(path: &Path) -> String {
 }
 
 /// Compiles the TOML of `dir` and checks the directory names; `Err` = refusal reason.
-fn compile_dir(dir: &Path) -> Result<Result<CompiledPackage, String>, RecipeCliError> {
+pub(crate) fn compile_dir(dir: &Path) -> Result<Result<CompiledPackage, String>, RecipeCliError> {
     let source = dir.join(SOURCE_FILE);
     let text = std::fs::read_to_string(&source).map_err(io_error(&source))?;
     let compiled = match compile_package(&text) {
@@ -137,7 +137,7 @@ fn build_files(compiled: &CompiledPackage) -> Result<[(&'static str, Vec<u8>); 2
     ])
 }
 
-fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, RecipeCliError> {
+pub(crate) fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, RecipeCliError> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),

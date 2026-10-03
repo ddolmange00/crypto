@@ -61,6 +61,20 @@ pub struct PolicyError {
     pub rule: &'static str,
 }
 
+/// SCOUT · CONFIRMATION entry price rule (hypothesis row 101, `exec.entry_price`; registered
+/// 2026-09-30 before any result of it was read). `ZoneCap` = canon ENTRY-19: post-only at the
+/// zone edge cap `min(hi + exec.peg_cap·A_s, p*)`. `TriggerClose` = post-only at the last 1m
+/// close at the trigger decision, bounded by p* (the room limit) — still a maker order (D-31: no
+/// taker entry); it tests whether resting at the zone edge fills only the trades that come back
+/// against the entry (session_20260930_entry_diag: filled triggered cards T1-first 30 % vs 55 %
+/// for the unfilled ones).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EntryPriceRule {
+    ZoneCap,
+    TriggerClose,
+}
+
 /// The book's policy (module doc). `Serialize` = the canonical field map of the replay
 /// `config_hash` (ARCHITECTURE §5-6); `slip` and `fees` are written field by field below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -114,6 +128,9 @@ pub struct ScenarioPolicy {
     /// SECONDARY), read by `crate::rank::evaluate_rank_with`.
     #[serde(skip_serializing_if = "is_range_rejection_rank_default")]
     pub range_rejection_rank: Rank,
+    /// `exec.entry_price` ([`EntryPriceRule`]), read by `crate::intent::build_entry_intent`.
+    #[serde(skip_serializing_if = "is_entry_price_default")]
+    pub entry_price: EntryPriceRule,
 }
 
 /// Default-off ablation switches (② ⑱) are left out of the config hash at their default
@@ -124,6 +141,10 @@ fn is_room_gate_default(room_gate: &bool) -> bool {
 
 fn is_range_rejection_rank_default(rank: &Rank) -> bool {
     *rank == Rank::Primary
+}
+
+fn is_entry_price_default(rule: &EntryPriceRule) -> bool {
+    *rule == EntryPriceRule::ZoneCap
 }
 
 /// `exec.slip` as its field map (every field, destructured so a new one cannot be missed).
@@ -190,6 +211,7 @@ impl ScenarioPolicy {
             funding_interval: Dur(8 * Dur::HOUR.0),
             room_gate: true,
             range_rejection_rank: Rank::Primary,
+            entry_price: EntryPriceRule::ZoneCap,
         }
     }
 

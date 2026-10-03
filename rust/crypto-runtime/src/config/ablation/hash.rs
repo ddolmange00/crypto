@@ -7,7 +7,9 @@ use serde::Serialize;
 
 use crypto_domain::ids::{Digest32, canonical_digest};
 use crypto_domain::num::{E8, Rate};
+use crypto_campaign::manage::RunnerTrailTf;
 use crypto_map::policy::{ChurnRule, ZoneGeometry};
+use crypto_scenario::cards::policy::EntryPriceRule;
 
 use super::AblationError;
 use super::policy_set::ArmPolicySet;
@@ -199,6 +201,19 @@ pub fn project_sections(
             format!("{:?}", set.thesis.acceptance),
         ),
     ];
+    let mut rows = rows;
+    // Hypothesis keys (`super::hypothesis`) join the projection only off their default, so every
+    // frozen R07-a row keeps its registered hash.
+    if set.scenario.entry_price != EntryPriceRule::ZoneCap {
+        let rule = match set.scenario.entry_price {
+            EntryPriceRule::ZoneCap => "ZONE_CAP",
+            EntryPriceRule::TriggerClose => "TRIGGER_CLOSE",
+        };
+        rows.push(("exec", "entry_price", rule.to_string()));
+    }
+    if set.management.runner_trail_tf != RunnerTrailTf::Stf {
+        rows.push(("mgmt", "runner_trail_tf", "M15".to_string()));
+    }
     let mut sections: BTreeMap<&'static str, BTreeMap<&'static str, String>> = BTreeMap::new();
     for (section, key, value) in rows {
         sections.entry(section).or_default().insert(key, value);

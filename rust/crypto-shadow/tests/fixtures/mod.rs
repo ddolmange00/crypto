@@ -106,6 +106,8 @@ pub fn increase_intent(
     created_at: Ts,
 ) -> Fallible<OrderIntent> {
     Ok(OrderIntent::seal(OrderIntentBody {
+        recipe: None,
+        package: None,
         campaign_id,
         layer_id: LAYER,
         symbol: Symbol::BTC,
@@ -126,6 +128,8 @@ pub fn reduce_intent(
     created_at: Ts,
 ) -> Fallible<OrderIntent> {
     Ok(OrderIntent::seal(OrderIntentBody {
+        recipe: None,
+        package: None,
         campaign_id,
         layer_id: LAYER,
         symbol: Symbol::BTC,

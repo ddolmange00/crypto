@@ -1,21 +1,20 @@
 //! Entry: stage selection, trigger qualification and the entry intent (`super` module docs).
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::CardId;
-use crypto_domain::num::{Dur, Px, Ts};
+use crypto_domain::num::{Px, Ts};
 use crypto_domain::scenario::{EntryStage, ScenarioCard, ScenarioLifecycle};
 use crypto_domain::time::Tf;
 use crypto_domain::transition::DurableTransitionKind as K;
 use crypto_map::atr::compute_wilder_atr;
 use crypto_scenario::book::CardContext as BookCardContext;
+use crypto_scenario::bundle::BundleIr;
+use crypto_scenario::cards::ScenarioPolicy;
 use crypto_scenario::intent::{IntentRequest, OpenStageOrder, StageDecision, build_entry_intent};
 use crypto_scenario::risk_geometry::{
     CostTerms, RoomVerdict, SlipInputs, entry_price_limit, estimate_fund_rate, estimate_slip,
     room_gate,
 };
-use crypto_scenario::trigger::{
-    CardContext, EntryRules, FeedSlice, FeedStatus, Qualification, StageInputs, TriggerBar,
-    TriggerFeed, TriggerHit, qualify_stage,
-};
+use crypto_scenario::trigger::{CardContext, EntryRules, FeedSlice, TriggerBar, TriggerHit};
 
 use super::{PostedStage, campaign_error, campaign_id_of};
 use crate::kernel::campaign::StepCampaign;
@@ -31,9 +30,9 @@ const TRIGGER_ATR_PERIOD: u32 = 14;
 /// `2·k_trail + 1` bars each side; 64 covers every PARAM-00 `k_trail` ≤ 8 with room).
 const STF_FEED_BARS: i64 = 64;
 /// 1m bars before the episode start kept in a trigger slice (one bar gives the pre-state).
-const MINUTE_MARGIN_BARS: i64 = 16;
+pub(super) const MINUTE_MARGIN_BARS: i64 = 16;
 
-fn slice_series(series: &Series, from: Ts) -> FeedSlice<'_> {
+pub(super) fn slice_series(series: &Series, from: Ts) -> FeedSlice<'_> {
     FeedSlice {
         status: series.status,
         bars: series.read_from(from),
@@ -41,11 +40,12 @@ fn slice_series(series: &Series, from: Ts) -> FeedSlice<'_> {
 }
 
 /// A card ready for qualification: its book view, snapshot, next stage and trigger context.
-struct StageCandidate<'l> {
-    book: BookCardContext<'l>,
-    card: ScenarioCard,
-    stage: EntryStage,
-    ctx: CardContext,
+pub(super) struct StageCandidate<'l> {
+    pub(super) book: BookCardContext<'l>,
+    pub(super) card: ScenarioCard,
+    pub(super) stage: EntryStage,
+    pub(super) ctx: CardContext,
+    pub(super) scenario_policy: ScenarioPolicy,
 }
 
 /// What a stage decision records in `TriggerObserved`.
@@ -60,7 +60,7 @@ struct TriggerRecord<'r> {
 impl StepCampaign<'_> {
     /// sTF bars of the trigger feed and `A_trig` for a card of `stf` whose episode started at
     /// `from`.
-    fn build_feed_parts(
+    pub(super) fn build_feed_parts(
         &self,
         lane: &SymbolLane<'_>,
         stf: Tf,
@@ -92,9 +92,9 @@ impl StepCampaign<'_> {
         &self,
         lane: &SymbolLane<'_>,
         book: &BookCardContext<'_>,
+        recipe: &crypto_domain::ids::RecipeId,
     ) -> Result<CardContext, &'static str> {
         let card = book.card;
-        let recipe = card.allowed_recipes.first().ok_or("NO_RECIPE")?;
         let lanes = lane.lanes();
         let track = lanes
             .iter()
@@ -157,6 +157,7 @@ impl StepCampaign<'_> {
         &self,
         state: &DecisionState,
         book: &BookCardContext<'_>,
+        bundle: &BundleIr,
     ) -> Option<EntryStage> {
         let card = book.card;
         let campaign_id = campaign_id_of(card.card_id);
@@ -168,7 +169,17 @@ impl StepCampaign<'_> {
                 .any(|o| o.campaign_id == campaign_id && o.kind == LayerKind::Build(stage))
         };
         card.stages.iter().copied().find(|stage| {
-            !book.filled.contains(stage)
+            bundle.entry.iter().any(|entry| {
+                entry.stage == *stage
+                    && card.pin.recipe_versions.iter().any(|version| {
+                        version.recipe_id.0 == entry.recipe_id
+                            && bundle.recipes.get(&entry.recipe_id).is_some_and(|recipe| {
+                                recipe.package.version == version.version
+                                    && recipe.stages.contains_key(stage)
+                                    && !recipe.package.stages.skipped.contains(stage)
+                            })
+                    })
+            }) && !book.filled.contains(stage)
                 && !working(*stage)
                 && self.config.policies.reservation.stage_share(*stage).0 > 0
                 && campaign.is_none_or(|c| {
@@ -198,69 +209,60 @@ impl StepCampaign<'_> {
         ) {
             return Ok(None);
         }
-        let Some(stage) = self.find_next_stage(state, &book) else {
+        let Some(pin) = &card.pin.package else {
+            self.bump_drop("trigger", "NO_PACKAGE_PIN");
             return Ok(None);
         };
-        match self.build_trigger_context(lane, &book) {
+        if !state.package_registry.can_increase(
+            pin,
+            card.symbol,
+            card.scenario_tf,
+            &state.capabilities,
+        ) {
+            self.bump_drop("trigger", "PACKAGE_INELIGIBLE");
+            return Ok(None);
+        }
+        if !book
+            .package_review
+            .is_some_and(|r| r.allows_entry(&card, self.at))
+        {
+            self.bump_drop("trigger", "PACKAGE_REVIEW_BLOCKED");
+            return Ok(None);
+        }
+        let bundle = state
+            .package_registry
+            .fetch_pinned(pin)
+            .map_err(campaign_error)?;
+        let Some(stage) = self.find_next_stage(state, &book, bundle.ir()) else {
+            return Ok(None);
+        };
+        let mut selected = None;
+        for entry in &bundle.ir().entry {
+            let recipe = &bundle.ir().recipes[&entry.recipe_id].package;
+            if entry.stage != stage
+                || !card.pin.recipe_versions.iter().any(|version| {
+                    version.recipe_id.0 == recipe.id && version.version == recipe.version
+                })
+            {
+                continue;
+            }
+            selected = Some(crypto_domain::ids::RecipeId(recipe.id.clone()));
+            break;
+        }
+        let Some(recipe) = selected else {
+            self.bump_drop("trigger", "NO_PACKAGE_STAGE");
+            return Ok(None);
+        };
+        match self.build_trigger_context(lane, &book, &recipe) {
             Ok(ctx) => Ok(Some(StageCandidate {
                 book,
                 card,
                 stage,
                 ctx,
+                scenario_policy: self.config.policies.scenario,
             })),
             Err(reason) => {
                 self.bump_drop("trigger", reason);
-                Ok(None)
-            }
-        }
-    }
-
-    /// `qualify_stage` of the candidate over the lane's trigger feed.
-    fn qualify_candidate(
-        &mut self,
-        lane: &SymbolLane<'_>,
-        candidate: &StageCandidate<'_>,
-    ) -> Result<Option<TriggerHit>, KernelError> {
-        let (card, ctx) = (&candidate.card, &candidate.ctx);
-        let (stf_bars, atr_15m) =
-            self.build_feed_parts(lane, card.scenario_tf, ctx.episode_start)?;
-        let from = Ts(ctx.episode_start.0 - MINUTE_MARGIN_BARS * Dur::MINUTE.0);
-        let feed = TriggerFeed {
-            m1: slice_series(&lane.feed.m1, from),
-            m5: slice_series(&lane.feed.m5, from),
-            m15: slice_series(&lane.feed.m15, from),
-            stf: FeedSlice {
-                status: if stf_bars.is_empty() {
-                    FeedStatus::Missing
-                } else {
-                    FeedStatus::Ready
-                },
-                bars: &stf_bars,
-            },
-            atr_15m_f64: atr_15m,
-        };
-        let triggered_by = candidate
-            .book
-            .triggered_by
-            .and_then(|key| lane.find_event(&key));
-        let level_events = lane.read_track_events(card.track_id);
-        let inputs = StageInputs {
-            decision_at: self.at,
-            feed,
-            triggered_by: triggered_by.as_ref(),
-            level_events: &level_events,
-        };
-        let policies = &self.config.policies;
-        let rules = EntryRules {
-            entry: &policies.entry,
-            lsm: &policies.lsm,
-            card: &policies.scenario,
-        };
-        match qualify_stage(ctx, candidate.stage, &inputs, &rules) {
-            Ok(Qualification::Qualified(hit)) => Ok(Some(hit)),
-            Ok(Qualification::NotQualified(_)) => Ok(None),
-            Err(error) => {
-                self.bump_drop("trigger", &format!("TRIGGER_ERROR:{error}"));
                 Ok(None)
             }
         }
@@ -296,7 +298,7 @@ impl StepCampaign<'_> {
         card_id: CardId,
         work: &mut StepWork,
     ) -> Result<Option<PostedStage>, KernelError> {
-        let Some(candidate) = self.select_stage(state, lane, card_id)? else {
+        let Some(mut candidate) = self.select_stage(state, lane, card_id)? else {
             return Ok(None);
         };
         if self.is_in_event_window() {
@@ -305,21 +307,31 @@ impl StepCampaign<'_> {
             self.bump_drop("trigger", "EVENT_WINDOW");
             return Ok(None);
         }
-        let Some(hit) = self.qualify_candidate(lane, &candidate)? else {
+        let Some((hit, evaluation)) =
+            self.evaluate_package_candidates(state, lane, &mut candidate, work)?
+        else {
             return Ok(None);
         };
+        let Some(terms) = self.compute_terms(lane, &candidate.card)? else {
+            self.bump_drop("economics", "NO_SLIP");
+            return Ok(None);
+        };
+        let posted = self.post_stage(state, lane, candidate, hit.clone(), terms, work)?;
         if state
             .trigger_ledgers
             .get(&lane.symbol())
             .is_some_and(|ledger| ledger.is_consumed(&hit.event.consume_key))
         {
-            return Ok(None);
+            let ledger = state.trigger_ledgers.entry(lane.symbol()).or_default();
+            for condition in evaluation.conditions {
+                if condition.reading.truth == crypto_scenario::bundle::program::Truth::True
+                    && let Some(key) = condition.consume_key
+                {
+                    ledger.record_condition_consumption(key);
+                }
+            }
         }
-        let Some(terms) = self.compute_terms(lane, &candidate.card)? else {
-            self.bump_drop("economics", "NO_SLIP");
-            return Ok(None);
-        };
-        self.post_stage(state, lane, candidate, hit, terms, work)
+        Ok(posted)
     }
 
     /// `build_entry_intent` at the stage's room limit (module docs) and its `TriggerObserved`.
@@ -334,7 +346,25 @@ impl StepCampaign<'_> {
     ) -> Result<Option<PostedStage>, KernelError> {
         let policies = &self.config.policies;
         let card = &candidate.card;
-        let thresholds = policies.scenario.gate_thresholds(card.alignment);
+        let mut thresholds = policies.scenario.gate_thresholds(card.alignment);
+        let pin = card
+            .pin
+            .package
+            .as_ref()
+            .ok_or_else(|| campaign_error("NO_PACKAGE_PIN"))?;
+        let bundle = state
+            .package_registry
+            .fetch_pinned(pin)
+            .map_err(campaign_error)?;
+        let floor = i64::try_from(bundle.ir().declaration.scenario.limits.min_room_r.e8)
+            .map_err(campaign_error)?;
+        let recipe = crypto_scenario::bundle::binding::bind_entry_recipe(
+            bundle.ir(),
+            &card.pin.recipe_versions,
+            &candidate.ctx.recipe_id,
+        )
+        .map_err(campaign_error)?;
+        thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
         let (side, t1, e) = (card.side, candidate.book.gate.t1_near, card.emergency_px);
         let room_limit = entry_price_limit(side, t1, e, &terms, thresholds, self.config.tick)
             .map_err(campaign_error)?;
@@ -345,6 +375,7 @@ impl StepCampaign<'_> {
             decision_at: self.at,
             quote: None,
             room_limit_px: room_limit,
+            reference_px: lane.read_mark_close_at(self.at),
             open_orders: &open_orders,
             btc_support_held: None,
         };
@@ -355,7 +386,7 @@ impl StepCampaign<'_> {
         let rules = EntryRules {
             entry: &policies.entry,
             lsm: &policies.lsm,
-            card: &policies.scenario,
+            card: &candidate.scenario_policy,
         };
         let ledger = state.trigger_ledgers.entry(lane.symbol()).or_default();
         let record = |decision: String, limit: Option<Px>| TriggerRecord {
@@ -379,6 +410,7 @@ impl StepCampaign<'_> {
             StageDecision::Post { intent, limit_px } => {
                 self.record_trigger(lane, record("POST".to_string(), Some(limit_px)), work)?;
                 Ok(Some(PostedStage {
+                    recipe,
                     intent,
                     stage: candidate.stage,
                     card: candidate.card.clone(),

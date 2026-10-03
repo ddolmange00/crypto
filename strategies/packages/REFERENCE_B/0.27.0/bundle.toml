@@ -1,0 +1,76 @@
+# Framework reference, unmeasured; differs in regime, scenario, entry and post-entry rules.
+schema = "crypto.v3.strategy_bundle.v1"
+id = "REFERENCE_B"
+version = "0.27.0"
+title = "확장·리테스트 전체 패키지 — 프레임워크 인수용"
+lifecycle = "DRAFT"
+
+[compatibility]
+engine_versions = ["crypto-runtime.kernel.v35"]
+[compatibility.primitives]
+MAP = "map:v3_initial:crypto-runtime.kernel.v35"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v35"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v35"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v35"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v35"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v35"
+RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
+
+[scope]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]
+variants = ["RB-R", "SX-A"]
+required_capabilities = ["OHLCV_1M"]
+optional_capabilities = ["BOOK_TICKER"]
+
+[[recipes]]
+key = { id = "B", version = "1.0.0" }
+content_hash = "1e44321fb2d6f54c285d46ba3102a3d11045e12769977e5190d6159aaa22fe38"
+
+[regime]
+eligible_when = { any = [{ fact = { direction = { timeframe = "H4", value = "UP" } } }, { fact = { direction = { timeframe = "H4", value = "DOWN" } } }] }
+
+[scenario]
+create_when = { not = { fact = { grade = "MINOR" } } }
+invalidate_when = { fact = { always = false } }
+ranking = "COMMON_TOTAL_ORDER"
+[scenario.limits]
+# unverified initial: same common-policy tighten-only bounds as reference A.
+min_room_r = "1.2"
+max_ttl_bars = 24
+
+[entry]
+cancellation = "SC_CORE_STAGE_TABLE"
+expiry = "SC_CORE_STAGE_TABLE"
+reentry = "SC_CORE_REENTRY_TABLE"
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+[[entry.stages]]
+recipe_id = "B"
+stage = "SCOUT"
+when = { condition = { recipe_id = "B", condition_id = "scout_close_break_15m" } }
+[[entry.stages]]
+recipe_id = "B"
+stage = "CONFIRMATION"
+when = { fact = { always = true } }
+[[entry.stages]]
+recipe_id = "B"
+stage = "CONVICTION"
+when = { fact = { always = true } }
+
+[management]
+rule = "CAMPAIGN_COMMON_MATRIX"
+[[management.bindings]]
+recipe_id = "B"
+build_when = { fact = { always = true } }
+pyramid_when = { fact = { always = false } }
+promote_when = { fact = { alignment = "WITH" } }
+replan_when = { fact = { always = true } }
+
+[verification]
+economic_status = "UNMEASURED"
+evidence_refs = []
+experiment_refs = []
+input_manifest_refs = []
+policy_fingerprint_refs = []
+fixtures = ["rust/crypto-scenario/tests/strategy_bundles.rs"]
+counterexamples = ["C90-26", "C90-27", "T01", "T19", "T38", "T127"]

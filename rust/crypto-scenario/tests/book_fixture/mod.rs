@@ -335,6 +335,7 @@ impl StfData {
 
 #[derive(Debug, Clone)]
 pub struct SymbolData {
+    pub trends: Vec<crypto_scenario::bundle::facts::TrendObservation>,
     pub symbol: Symbol,
     pub caps: SymbolCapabilities,
     pub costs: CostInputs,
@@ -345,6 +346,7 @@ impl SymbolData {
     pub fn btc(stfs: Vec<StfData>) -> Self {
         Self {
             symbol: Symbol::BTC,
+            trends: Vec::new(),
             caps: caps_ready(),
             costs: costs(),
             stfs,
@@ -361,13 +363,14 @@ pub struct Extras {
 }
 
 /// One book step over owned data with evidence feeds.
-pub fn run_step_evidence(
+pub fn run_step_selected(
     book: &mut ScenarioBook,
     decision_at: Ts,
     symbols: &[SymbolData],
     extras: &Extras,
     policy: &ScenarioPolicy,
     evidence: &[SymbolEvidence<'_>],
+    packages: &dyn crypto_scenario::book::CardPackageSelector,
 ) -> Result<StepOutput, BookError> {
     let stf_steps: Vec<Vec<StfStep<'_>>> = symbols
         .iter()
@@ -394,6 +397,7 @@ pub fn run_step_evidence(
         .iter()
         .zip(&stf_steps)
         .map(|(symbol, stfs)| SymbolStep {
+            trends: &symbol.trends,
             symbol: symbol.symbol,
             tick: tick(),
             capabilities: symbol.caps.clone(),
@@ -401,7 +405,6 @@ pub fn run_step_evidence(
             stfs,
         })
         .collect();
-    let recipes = BTreeMap::new();
     let input = StepInput {
         decision_at,
         map_revision: Revision(1),
@@ -411,9 +414,28 @@ pub fn run_step_evidence(
         fills: &extras.fills,
         btc: &extras.btc,
         macro_windows: &extras.windows,
-        recipes: &recipes,
+        packages,
     };
     book.apply_step_with_evidence(&input, evidence, policy, &lsm_policy())
+}
+
+pub fn run_step_evidence(
+    book: &mut ScenarioBook,
+    decision_at: Ts,
+    symbols: &[SymbolData],
+    extras: &Extras,
+    policy: &ScenarioPolicy,
+    evidence: &[SymbolEvidence<'_>],
+) -> Result<StepOutput, BookError> {
+    run_step_selected(
+        book,
+        decision_at,
+        symbols,
+        extras,
+        policy,
+        evidence,
+        &FixturePackages,
+    )
 }
 
 /// One book step over owned data.
@@ -451,6 +473,8 @@ pub fn campaign(
         side,
         lifecycle,
         entry_card_pin: CampaignPin {
+            entry_recipe: None,
+            package: None,
             card_id: entry_card,
             card_revision: Revision(1),
             map_revision: Revision(1),
@@ -573,4 +597,84 @@ pub fn bound_pair() -> Fallible<(ScenarioBook, ScenarioCard, ScenarioCard)> {
 
 pub fn book_new() -> ScenarioBook {
     ScenarioBook::create()
+}
+
+/// Synthetic identity for pure ScenarioBook grammar fixtures, never a runtime registry.
+#[derive(Debug)]
+pub(super) struct FixturePackages;
+impl crypto_scenario::book::CardPackageSelector for FixturePackages {
+    fn read_stage_plan(
+        &self,
+        _: &crypto_domain::strategy_activation::PackagePin,
+        request: &crypto_scenario::bundle::stages::PackageStageRequest<'_>,
+    ) -> Result<Vec<crypto_scenario::cards::StagePlanEntry>, BookError> {
+        use crypto_scenario::cards::{
+            build_stage_plan, compute_build_zone, is_build_zone_short_of_target, plan_stages,
+        };
+        let zone = compute_build_zone(request.side, request.anchor, request.common.build_zone_k)?;
+        let stages = plan_stages(
+            request.scout_allowed,
+            is_build_zone_short_of_target(request.side, zone, request.t1_near),
+        );
+        Ok(build_stage_plan(
+            &stages,
+            request.side,
+            request.anchor,
+            request.reference_px,
+            request.common,
+        )?)
+    }
+    fn read_limits(
+        &self,
+        _: &crypto_domain::strategy_activation::PackagePin,
+    ) -> Result<crypto_scenario::bundle::source::ScenarioLimits, BookError> {
+        Ok(crypto_scenario::bundle::source::ScenarioLimits {
+            min_room_r: crypto_scenario::recipe::decimal::DecimalText { e8: 0 },
+            max_ttl_bars: u32::MAX,
+        })
+    }
+    fn review(
+        &self,
+        r: crypto_scenario::book::CardPackageReviewRequest<'_>,
+    ) -> Result<crypto_scenario::book::CardPackageReview, BookError> {
+        use crypto_scenario::bundle::program::{AtomReading, ProgramEvaluation};
+        Ok(crypto_scenario::book::CardPackageReview {
+            limits: self.read_limits(r.pin)?,
+            invalidate: ProgramEvaluation {
+                truth: AtomReading::known(false, r.decision_at).truth,
+                atoms: Vec::new(),
+            },
+        })
+    }
+    fn select(
+        &self,
+        _: crypto_scenario::book::CardPackageRequest<'_>,
+    ) -> Result<crypto_scenario::book::CardPackageSelection, BookError> {
+        use crypto_domain::strategy_activation::PackagePin;
+        Ok(crypto_scenario::book::CardPackageSelection {
+            binding: Some(crypto_scenario::book::CardPackageBinding {
+                limits: crypto_scenario::bundle::source::ScenarioLimits {
+                    min_room_r: crypto_scenario::recipe::decimal::DecimalText { e8: 0 },
+                    max_ttl_bars: u32::MAX,
+                },
+                pin: PackagePin {
+                    key: crypto_domain::strategy::PackageKey {
+                        id: "GRAMMAR_FIXTURE".into(),
+                        version: "1".into(),
+                    },
+                    content_hash: Digest32([0; 32]),
+                    ir_hash: Digest32([0; 32]),
+                    ir_schema: "fixture".into(),
+                    engine_version: "fixture".into(),
+                    primitive_versions: BTreeMap::new(),
+                    common_policy_hash: Digest32([0; 32]),
+                    policy_fingerprint: Digest32([0; 32]),
+                    config_hash: Digest32([3; 32]),
+                    registry_generation: 0,
+                },
+                recipes: Vec::new(),
+            }),
+            assessments: Vec::new(),
+        })
+    }
 }

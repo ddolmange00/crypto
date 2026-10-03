@@ -264,6 +264,20 @@ fn plan_scenario(
 }
 
 impl ReplaySink for ScenarioPerfSink {
+    fn write_package_decision(
+        &mut self,
+        _line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError> {
+        // Explicitly discarded only by this performance sink, never the kernel evidence writer.
+        Ok(())
+    }
+    fn write_package_review(
+        &mut self,
+        _line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError> {
+        // Explicitly discarded only by this performance sink, never the kernel evidence writer.
+        Ok(())
+    }
     fn write_revision(&mut self, _line: &RevisionLine) -> Result<(), DumpError> {
         Ok(())
     }

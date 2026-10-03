@@ -57,9 +57,11 @@ pub use input::{
 };
 pub use matrix::{
     MatrixCell, compute_near_reject_price, compute_tactical_price, evaluate_matrix_cell,
-    evaluate_near_reject,
+    evaluate_near_reject, orient_t_event,
 };
-pub use policy::{BreakFailRealize, HtfReversalAction, MgmtPolicy, NearRejectPolicy, RunnerRule};
+pub use policy::{
+    BreakFailRealize, HtfReversalAction, MgmtPolicy, NearRejectPolicy, RunnerRule, RunnerTrailTf,
+};
 
 use crate::thesis_health::assess_thesis_health;
 

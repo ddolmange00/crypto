@@ -221,7 +221,9 @@ impl Gate<'_, '_> {
         if let Some(refusal) = evaluate_rearm_line(exposure, stop) {
             return EffectOutcome::Refused(refusal);
         }
-        let covered = qty.min(self.remaining(campaign_id).unwrap_or(Qty(0)));
+        // Admission of a reduce-only intent is not its fill. Protection covers the actual
+        // exposure until receipts reduce it; pending reductions only share the reduce limit.
+        let covered = qty.min(exposure.inventory);
         if covered.0 <= 0 {
             return EffectOutcome::NoOp(NoOpReason::NoInventory);
         }

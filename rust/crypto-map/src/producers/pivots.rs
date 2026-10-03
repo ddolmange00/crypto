@@ -22,13 +22,24 @@ pub struct ConfirmedPivot {
 }
 
 /// Every confirmed pivot of `bars` in time order (high before low on an outside bar). `k = 0` has
-/// no neighbours and yields nothing.
+/// no neighbours and yields nothing. Gapped or mixed/provisional windows cannot confirm a pivot.
 pub fn compute_confirmed_pivots(bars: &[Bar], k: usize) -> Vec<ConfirmedPivot> {
     let mut pivots = Vec::new();
-    if k == 0 || bars.len() <= 2 * k {
+    let Some(width) = pivot_window_width(k) else {
+        return pivots;
+    };
+    if bars.len() < width {
         return pivots;
     }
-    for index in k..bars.len() - k {
+    let mut run_start = 0;
+    for confirm in 0..bars.len() {
+        if confirm > 0 && !is_adjacent_finalized(&bars[confirm - 1], &bars[confirm]) {
+            run_start = confirm;
+        }
+        if confirm + 1 - run_start < width {
+            continue;
+        }
+        let index = confirm - k;
         let bar = &bars[index];
         let neighbours = || {
             bars[index - k..index]
@@ -51,6 +62,33 @@ pub fn compute_confirmed_pivots(bars: &[Bar], k: usize) -> Vec<ConfirmedPivot> {
         }
     }
     pivots
+}
+
+/// Whether the last bar has its actual consecutive 2k+1 finalized confirmation window.
+/// Callers still own the decision-time boundary; this does not make a future bar available.
+pub fn is_pivot_confirmation_observed(bars: &[Bar], k: usize) -> bool {
+    pivot_window_width(k)
+        .and_then(|width| bars.len().checked_sub(width))
+        .is_some_and(|start| {
+            bars[start..]
+                .windows(2)
+                .all(|pair| is_adjacent_finalized(&pair[0], &pair[1]))
+        })
+}
+
+fn pivot_window_width(k: usize) -> Option<usize> {
+    if k == 0 {
+        return None;
+    }
+    k.checked_mul(2)?.checked_add(1)
+}
+
+fn is_adjacent_finalized(left: &Bar, right: &Bar) -> bool {
+    left.finalized
+        && right.finalized
+        && left.series_id == right.series_id
+        && left.tf == right.tf
+        && left.close_time().ok() == Some(right.open_time)
 }
 
 /// Records the confirmed pivots of `series` as members (PH HIGH, PL LOW), run by run (module

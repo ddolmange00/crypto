@@ -87,6 +87,7 @@ pub struct CapabilityFact {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventPayload {
     Operator(OperatorCommand),
+    PackageActivation(crypto_domain::strategy_activation::PackageActivation),
     Capability(CapabilityFact),
     Bar(Bar),
     Mark(MarkFact),
@@ -96,7 +97,9 @@ impl EventPayload {
     /// Tape class of the body (§5-5 `class_rank`).
     pub fn class(&self) -> EventClass {
         match self {
-            EventPayload::Operator(_) => EventClass::AuthorityChanged,
+            EventPayload::Operator(_) | EventPayload::PackageActivation(_) => {
+                EventClass::AuthorityChanged
+            }
             EventPayload::Capability(_) => EventClass::Capability,
             EventPayload::Bar(_) => EventClass::Bar,
             EventPayload::Mark(_) => EventClass::Mark,
@@ -106,7 +109,9 @@ impl EventPayload {
     /// Registry stream of the body (§3-3).
     fn stream_id(&self) -> &'static str {
         match self {
-            EventPayload::Operator(_) | EventPayload::Capability(_) => "R11",
+            EventPayload::Operator(_)
+            | EventPayload::PackageActivation(_)
+            | EventPayload::Capability(_) => "R11",
             EventPayload::Bar(_) => "R1",
             EventPayload::Mark(_) => "R3",
         }
@@ -177,6 +182,7 @@ pub fn build_envelope(
 #[derive(Debug, Clone, Default)]
 pub struct StepInputs {
     pub operators: Vec<OperatorCommand>,
+    pub package_activations: Vec<crypto_domain::strategy_activation::PackageActivation>,
     pub capabilities: Vec<(Option<Symbol>, CapabilityFact)>,
     /// Confirmed 1m bars per symbol (open-time order) with their event ids.
     pub bars: BTreeMap<Symbol, Vec<(EventId, Bar)>>,
@@ -220,6 +226,13 @@ fn validate_point_in_time(
                 Err("mark minute closes after decision_at")
             } else if fact.official.is_some_and(|(_, at)| at > decision_at) {
                 Err("official mark published after decision_at")
+            } else {
+                Ok(())
+            }
+        }
+        EventPayload::PackageActivation(request) => {
+            if request.requested_at > envelope.available_at {
+                Err("package activation requested after its admission time")
             } else {
                 Ok(())
             }
@@ -281,6 +294,12 @@ pub fn sort_step_events(
     for (_, envelope, payload) in keyed {
         match (payload, envelope.symbol) {
             (EventPayload::Operator(command), _) => inputs.operators.push(command.clone()),
+            (EventPayload::PackageActivation(command), None) => {
+                inputs.package_activations.push(command.clone())
+            }
+            (EventPayload::PackageActivation(_), Some(_)) => {
+                return Err(refuse("package activation is process scoped".to_string()));
+            }
             (EventPayload::Capability(fact), symbol) => inputs.capabilities.push((symbol, *fact)),
             (EventPayload::Bar(bar), Some(symbol)) => inputs
                 .bars

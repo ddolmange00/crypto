@@ -39,6 +39,13 @@ pub enum BuildPhase {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CampaignPin {
+    /// Full bundle identity; None decodes historical/primitive records, never new runtime entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crate::strategy_activation::PackagePin>>,
+    /// Actual recipe of the first approved entry, distinct from the allowed recipe set.
+    /// None preserves historical decoding and grants no recipe-management authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_recipe: Option<RecipeVersion>,
     pub card_id: CardId,
     pub card_revision: Revision,
     pub map_revision: Revision,

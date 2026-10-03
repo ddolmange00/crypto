@@ -6,6 +6,7 @@
 
 pub mod arbitrate;
 pub mod book;
+pub mod bundle;
 pub mod cards;
 pub mod cross_venue_ctx;
 pub mod evidence;

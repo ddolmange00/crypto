@@ -3,9 +3,10 @@
 use crypto_campaign::checkpoint::CheckpointState;
 use crypto_campaign::checkpoint::fingerprint::FingerprintGrade;
 use crypto_campaign::manage::{
-    AccountingStatus, ContinuationFacts, ManageInput, PositionFacts, ProtectionFacts, StfBar,
-    TargetFacts, ThesisFacts, evaluate_near_reject,
+    AccountingStatus, ContinuationFacts, ManageInput, PositionFacts, ProtectionFacts,
+    RunnerTrailTf, StfBar, TargetFacts, ThesisFacts, evaluate_near_reject, orient_t_event,
 };
+use crypto_campaign::pyramid::PyramidTrigger;
 use crypto_campaign::pyramid::evaluate_retest_layer;
 use crypto_campaign::ratchet::close_stop::{CloseStopVerdict, evaluate_close_stop};
 use crypto_domain::campaign::TEvent;
@@ -13,7 +14,7 @@ use crypto_domain::ids::CampaignId;
 use crypto_domain::num::{E8, Px, Qty, Ts};
 use crypto_domain::shadow::ProtectionStatus;
 use crypto_domain::symbol::Side;
-use crypto_map::producers::pivots::compute_confirmed_pivots;
+use crypto_map::producers::pivots::{compute_confirmed_pivots, is_pivot_confirmation_observed};
 use crypto_scenario::book::CardSignal;
 use crypto_scenario::thesis::ThesisEmission;
 
@@ -27,6 +28,10 @@ use crate::kernel::symbol::{SymbolLane, SymbolStepOut};
 /// What the evaluation read that the campaign memory keeps after the decision.
 #[derive(Debug, Clone, Default)]
 pub(super) struct EvalMemo {
+    pub stf_close: bool,
+    pub new_stf_trail_swing: Option<Px>,
+    pub stf_swing_observed: bool,
+    pub pullback_trigger: Option<PyramidTrigger>,
     /// The higher-TF opposite flip this evaluation read (R7), its `available_at`.
     pub htf_flip: Option<Ts>,
     /// The checkpoint state R12 was evaluated from (`None` = not evaluated).
@@ -62,8 +67,16 @@ impl StepCampaign<'_> {
         let mark = lane.read_mark_close_at(self.at);
         let position = self.build_position_facts(state, c, avg)?;
         let target = self.build_target_facts(lane, c, out, stf_bar, avg)?;
-        let (thesis, htf_flip) =
-            self.build_thesis_facts(lane, c, out, (stf_bar, stf_close), avg, mark, signals)?;
+        let pullback_trigger = stf_bar.and_then(|_| self.read_pullback_trigger(lane, c, avg));
+        let (thesis, htf_flip, new_stf_trail_swing, stf_swing_observed) = self.build_thesis_facts(
+            lane,
+            c,
+            out,
+            (stf_bar, stf_close, pullback_trigger.as_ref()),
+            avg,
+            mark,
+            signals,
+        )?;
         let checkpoint = self.build_checkpoint(lane, c, stf_close, mark)?;
         let (advance, pyramid_blocks) = self.build_advance_facts(
             state,
@@ -78,6 +91,10 @@ impl StepCampaign<'_> {
             },
         )?;
         let memo = EvalMemo {
+            stf_close,
+            new_stf_trail_swing,
+            stf_swing_observed,
+            pullback_trigger,
             decided_at: self.at,
             pyramid_blocks,
             htf_flip,
@@ -96,6 +113,7 @@ impl StepCampaign<'_> {
             ),
         };
         let input = ManageInput {
+            permissions: crypto_scenario::bundle::management::ManagementPermissions::DENIED,
             campaign_id,
             side: c.side,
             decided_at: self.at,
@@ -156,11 +174,11 @@ impl StepCampaign<'_> {
         lane: &SymbolLane<'_>,
         c: &CampaignState,
         out: &SymbolStepOut,
-        (stf_bar, stf_close): (Option<StfBar>, bool),
+        (stf_bar, stf_close, pullback): (Option<StfBar>, bool, Option<&PyramidTrigger>),
         avg: Px,
         mark: Option<Px>,
         signals: Vec<ThesisEmission>,
-    ) -> Result<(ThesisFacts, Option<Ts>), KernelError> {
+    ) -> Result<(ThesisFacts, Option<Ts>, Option<Px>, bool), KernelError> {
         let close_stop = c.protection.and_then(|p| p.close_stop);
         let close_stop_verdict = match stf_bar {
             Some(bar) => {
@@ -173,7 +191,8 @@ impl StepCampaign<'_> {
                 CardSignal::ScoutUnconfirmed { card_id, .. } => *card_id == c.card_id,
             })
         });
-        let (latest, new_swing) = self.read_trail_swings(lane, c, avg, stf_close);
+        let (latest, new_swing, new_stf_trail_swing, stf_swing_observed) =
+            self.read_trail_swings(lane, c, avg, stf_close);
         let htf_flip = self.read_htf_opposite(lane, c, stf_close)?;
         let facts = ThesisFacts {
             signals,
@@ -186,10 +205,10 @@ impl StepCampaign<'_> {
             continuation: ContinuationFacts {
                 new_trail_swing: new_swing,
                 latest_trail_swing: latest,
-                pullback_resume: self.read_pullback_resume(lane, c, avg, stf_bar),
+                pullback_resume: self.read_pullback_resume(c, pullback),
             },
         };
-        Ok((facts, htf_flip))
+        Ok((facts, htf_flip, new_stf_trail_swing, stf_swing_observed))
     }
 
     fn build_target_facts(
@@ -284,7 +303,7 @@ impl StepCampaign<'_> {
                 .events
                 .iter()
                 .filter(|e| e.stf == c.stf && e.view_id == target.view_id)
-                .map(map_t_event)
+                .map(|e| orient_t_event(c.side, map_t_event(e), stf_bar, zone))
                 .rfind(|e| *e != TEvent::None);
             if let Some(event) = event {
                 return Ok(event);
@@ -312,14 +331,19 @@ impl StepCampaign<'_> {
         c: &CampaignState,
         avg: Px,
         stf_close: bool,
-    ) -> (Option<Px>, Option<Px>) {
+    ) -> (Option<Px>, Option<Px>, Option<Px>, bool) {
         let Some(opened) = c.opened_at else {
-            return (None, None);
+            return (None, None, None, false);
         };
         let Some(bars) = lane.bar_book().read_closed(c.stf, Ts(opened.0), self.at) else {
-            return (None, None);
+            return (None, None, None, false);
         };
         let k = self.config.policies.entry.k_trail as usize;
+        let stf_swing_observed = stf_close
+            && is_pivot_confirmation_observed(bars, k)
+            && bars
+                .last()
+                .is_some_and(|bar| bar.close_time().ok() == Some(self.at));
         let want_high = c.side == Side::Short;
         let favourable = |px: Px| match c.side {
             Side::Long => px > avg,
@@ -332,8 +356,58 @@ impl StepCampaign<'_> {
         let latest = pivots.last().map(|p| p.price);
         let new_swing = pivots
             .last()
-            .filter(|p| stf_close && p.index + k + 1 == bars.len())
+            .filter(|p| stf_swing_observed && p.index + k + 1 == bars.len())
             .map(|p| p.price);
-        (latest, new_swing)
+        let runner = self.read_runner_trail_swing(lane, c, avg, opened);
+        let new_stf_trail_swing = new_swing;
+        let new_swing = match (new_swing, runner) {
+            (Some(stf), Some(m15)) => Some(match c.side {
+                Side::Long => stf.max(m15),
+                Side::Short => stf.min(m15),
+            }),
+            (stf, m15) => stf.or(m15),
+        };
+        (latest, new_swing, new_stf_trail_swing, stf_swing_observed)
+    }
+
+    /// Hypothesis row 102 (`crypto_campaign::manage::RunnerTrailTf::M15`): once the management
+    /// target was reached, a 15m k_trail swing on the favourable side of the average confirmed by
+    /// the 15m bar closing at this step also feeds R13. `None` under the canon `Stf` rule.
+    fn read_runner_trail_swing(
+        &self,
+        lane: &SymbolLane<'_>,
+        c: &CampaignState,
+        avg: Px,
+        opened: Ts,
+    ) -> Option<Px> {
+        let policies = &self.config.policies;
+        if policies.management.runner_trail_tf != RunnerTrailTf::M15 || !c.mgmt.target_reached {
+            return None;
+        }
+        let bars: Vec<_> = lane
+            .feed
+            .m15
+            .read_from(opened)
+            .iter()
+            .filter(|bar| bar.available_at <= self.at)
+            .map(|bar| bar.bar.clone())
+            .collect();
+        if bars
+            .last()
+            .is_none_or(|bar| bar.close_time().ok() != Some(self.at))
+        {
+            return None;
+        }
+        let k = policies.entry.k_trail as usize;
+        let want_high = c.side == Side::Short;
+        compute_confirmed_pivots(&bars, k)
+            .into_iter()
+            .rfind(|p| p.high == want_high)
+            .filter(|p| p.index + k + 1 == bars.len())
+            .filter(|p| match c.side {
+                Side::Long => p.price > avg,
+                Side::Short => p.price < avg,
+            })
+            .map(|p| p.price)
     }
 }

@@ -3,15 +3,13 @@
 //! `StepInput` of the grid close with the context layer's capabilities, costs and per-symbol
 //! evidence feed (`super::super::context`, PLAN I38-a), the D-30 macro windows and the macro regime
 //! (`super::super::context::macro_ctx`, PLAN I38-c) and the step's output lines.
-use std::collections::BTreeMap;
 
 use crypto_domain::campaign::CampaignView;
 use crypto_domain::capability::CapabilityState;
 use crypto_domain::envelope::Provenance;
-use crypto_domain::ids::{LevelTrackId, RecipeVersion, Revision};
+use crypto_domain::ids::{LevelTrackId, Revision};
 use crypto_domain::level::{LevelEvent, LsmState};
 use crypto_domain::num::{Px, Ts};
-use crypto_domain::scenario::CardKind;
 use crypto_map::alignment::BtcZoneState;
 use crypto_map::liquidation::{LiqMapPolicy, LiqMapSnapshot};
 use crypto_map::views::ViewSet;
@@ -38,7 +36,7 @@ pub struct BookContext<'c> {
     pub campaigns: &'c [CampaignView],
     pub fills: &'c [FillFact],
     pub btc: &'c [BtcZoneState],
-    pub recipes: &'c BTreeMap<CardKind, Vec<RecipeVersion>>,
+    pub packages: &'c dyn crypto_scenario::book::CardPackageSelector,
     /// The book step runs for a close that passed before the kernel barrier (a restart's catch-up
     /// minutes, EXEC-05): its sTF steps are tagged LATE.
     pub late: bool,
@@ -67,6 +65,13 @@ impl ScenarioDriver<'_> {
     ) -> Result<Option<StepParts>, DumpError> {
         let settings = self.settings;
         let lane = &mut self.lanes[index];
+        let valid_until = lane.stf.bar_close(at)?;
+        lane.trend = Some(crypto_scenario::bundle::facts::TrendObservation {
+            tf: lane.stf,
+            value: None,
+            available_at: at,
+            valid_until,
+        });
         let events = std::mem::take(&mut lane.pending);
         let (Some(views), Some(price)) = (lane.lane.views.as_ref(), self.last_px) else {
             return Ok(None);
@@ -103,7 +108,14 @@ impl ScenarioDriver<'_> {
                     (None, Vec::new(), None)
                 }
             };
-        let lane = &self.lanes[index];
+        let lane = &mut self.lanes[index];
+        // A closed but gapped/refused lane cannot lend yesterday's healthy observation.
+        lane.trend = Some(crypto_scenario::bundle::facts::TrendObservation {
+            tf: lane.stf,
+            value: if gapped { None } else { trend },
+            available_at: at,
+            valid_until,
+        });
         let mut states: Vec<LsmState> = lane
             .lane
             .lsm
@@ -214,15 +226,23 @@ impl ScenarioDriver<'_> {
             stfs.push(build_stf_step(views, part, self.last_px, ctx.late));
         }
         let reading = self.read_step_context(at)?;
+        for lane in &self.lanes {
+            if lane.trend.is_some_and(|trend| trend.available_at == at) {
+                self.management_providers
+                    .insert(lane.stf, (at, reading.providers.clone()));
+            }
+        }
         let funding = reading.funding.unwrap_or(CapabilityState::Missing);
         let (costs, capabilities) =
             self.build_step_costs(at, (funding, reading.funding_per_interval));
+        let trends: Vec<_> = self.lanes.iter().filter_map(|lane| lane.trend).collect();
         let symbol_step = SymbolStep {
             symbol: settings.symbol,
             tick: settings.tick,
             capabilities,
             costs,
             stfs: &stfs,
+            trends: &trends,
         };
         let symbols = [symbol_step];
         let btc_end = ctx.btc.partition_point(|state| state.available_at <= at);
@@ -236,7 +256,7 @@ impl ScenarioDriver<'_> {
             fills: ctx.fills,
             btc: &ctx.btc[..btc_end],
             macro_windows: &windows,
-            recipes: ctx.recipes,
+            packages: ctx.packages,
         };
         self.counts.steps += 1;
         let regime = settings.macro_ctx.read_regime(at);
@@ -281,6 +301,12 @@ impl ScenarioDriver<'_> {
         output: &StepOutput,
         sink: &mut dyn ReplaySink,
     ) -> Result<(), DumpError> {
+        for record in &output.package_decisions {
+            sink.write_package_decision(record)?;
+        }
+        for record in &output.package_reviews {
+            sink.write_package_review(record)?;
+        }
         for record in &output.revisions {
             sink.write_revision(&build_revision_line(record))?;
         }

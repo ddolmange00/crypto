@@ -3,6 +3,9 @@
 //! amounts in USDT; the BUILD fills use a synthetic `u(P)` of 1 USDT/unit so `R_filled` = 75 USDT.
 use std::collections::BTreeSet;
 
+#[path = "pyramid/package.rs"]
+mod package;
+
 use crypto_campaign::checkpoint::fingerprint::FingerprintGrade;
 use crypto_campaign::checkpoint::gate::{
     IncreaseGateInputs, evaluate_increase_blocks, is_action_allowed,

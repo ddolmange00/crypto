@@ -42,9 +42,18 @@
 //! - Terminal cards leave the book at the end of the step that closed them (their last snapshot is
 //!   in the step output); branch firings, consumed keys and seen event keys are kept for the
 //!   longest TTL / conflict window and dropped with the track's LEVEL_EXPIRE.
+mod change;
 mod create;
 mod evidence;
 mod input;
+mod package_create;
+mod package_review;
+mod packages;
+pub use packages::{
+    CardPackageAssessment, CardPackageBinding, CardPackageRequest, CardPackageReview,
+    CardPackageReviewRequest, CardPackageSelection, CardPackageSelector, NoPackages,
+    PackageDecisionRecord, PackageReviewRecord,
+};
 mod lifecycle;
 mod pricing;
 mod revise;
@@ -106,6 +115,7 @@ fn input_error(rule: &'static str) -> BookError {
 #[derive(Debug, Clone)]
 pub(crate) struct BookCard {
     pub card: ScenarioCard,
+    pub package_review: Option<PackageReviewRecord>,
     /// The other card of the pair created by the same event, if it passed.
     pub pair: Option<CardId>,
     pub consume: ConsumeKey,
@@ -117,6 +127,8 @@ pub(crate) struct BookCard {
     pub triggered_by: Option<LevelEventKey>,
     /// `SCOUT_UNCONFIRMED` already signalled (T59).
     pub scout_unconfirmed: bool,
+    /// At most one management revision of this card per decision barrier (step ⑧).
+    pub management_changed_at: Option<Ts>,
 }
 
 impl BookCard {
@@ -222,6 +234,7 @@ impl ScenarioBook {
             for stf in stfs {
                 next.apply_stf_events(&mut ctx, symbol, stf)?;
                 next.apply_view_revisions(&mut ctx, symbol, stf)?;
+                next.apply_package_reviews(&mut ctx, symbol, stf)?;
             }
         }
         next.apply_arbitration(&mut ctx);
@@ -262,7 +275,11 @@ impl ScenarioBook {
             fields.supporting_evidence = supporting;
             fields.conflicting_evidence = conflicting;
         }
-        fields.revision = crypto_domain::ids::Revision(from.0 + 1);
+        fields.revision = crypto_domain::ids::Revision(
+            from.0
+                .checked_add(1)
+                .ok_or(input_error("revision does not overflow"))?,
+        );
         fields.revised_at = ctx.input.decision_at;
         let card = ScenarioCard::try_from(fields)?;
         let revision = ScenarioRevision::try_from(ScenarioRevisionFields {

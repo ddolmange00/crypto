@@ -131,6 +131,9 @@ impl LimitPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryIntentBody {
+    /// Full bundle identity; None decodes historical/primitive records, never new runtime entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crate::strategy_activation::PackagePin>>,
     pub card_id: CardId,
     pub symbol: Symbol,
     pub stage: EntryStage,

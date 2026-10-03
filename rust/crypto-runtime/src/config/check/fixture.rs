@@ -159,6 +159,7 @@ fn evaluate_range_ranks(set: &ArmPolicySet) -> String {
 /// A held long, T1 = [110, 112], S_close 99, nothing firing.
 fn build_manage_input(event: TEvent, alignment: Alignment, set: &ArmPolicySet) -> ManageInput {
     ManageInput {
+        permissions: crypto_scenario::bundle::management::ManagementPermissions::COMMON,
         campaign_id: CAMPAIGN,
         side: Side::Long,
         decided_at: Ts(10_000),

@@ -15,9 +15,9 @@
 //!   in the same step, before `CampaignClosed` (EXEC-04 "증가 주문 취소 먼저"), every working stage
 //!   order of the campaign is cancelled (`ShadowOrderCanceled`, cause `CAMPAIGN_CLOSED:<reason>`),
 //!   its pending exits, TACTICAL order and pending `E_rt` are dropped, and its remaining BUILD
-//!   reservations are released (`ReleaseReason::Cancelled`). A closed campaign never books another
-//!   fill: a stage fill of a closed campaign is refused (fail-closed; unreachable once its orders
-//!   are cancelled at close).
+//!   reservations are released (`ReleaseReason::Cancelled`). Checked original native receipts
+//!   may reconcile a released grant after closure. Closure, entry pin and plans remain terminal;
+//!   actual inventory receives common protection and a mandatory reduce, never a fresh grant.
 use crypto_campaign::accounting::{FillTarget, LedgerFill, Liquidity, ReduceCause, ReduceScope};
 use crypto_campaign::reservation::ReleaseReason;
 use crypto_domain::campaign::{BuildPhase, ExitReason, LayerKind};
@@ -74,6 +74,10 @@ pub(crate) fn build_campaign_payload(
     exit: Option<ExitReason>,
 ) -> Result<CampaignPayload, KernelError> {
     Ok(CampaignPayload {
+        entry_card_revision: campaign.pin.card_revision,
+        current_management_scenario_revision: campaign.current_management_scenario_revision,
+        entry_recipe: campaign.pin.entry_recipe.clone(),
+        package: campaign.pin.package.clone(),
         symbol: campaign.symbol,
         campaign_id: campaign.campaign_id,
         card_id: campaign.card_id,
@@ -137,7 +141,13 @@ pub(crate) fn book_stage_fill(
         .campaigns
         .get_mut(&order.campaign_id)
         .ok_or_else(|| campaign_error("stage fill of an unknown campaign"))?;
-    if campaign.closed.is_some() {
+    let closed = campaign.closed.is_some();
+    if closed
+        && campaign
+            .budget
+            .released_reservation(order.reservation_id)
+            .is_none()
+    {
         return Err(campaign_error("stage fill of a closed campaign"));
     }
     campaign
@@ -153,10 +163,35 @@ pub(crate) fn book_stage_fill(
             decision_mid: None,
         })
         .map_err(campaign_error)?;
-    campaign
+    if campaign
         .budget
-        .record_fill(order.reservation_id, fill.qty, order.u_px)
-        .map_err(campaign_error)?;
+        .released_reservation(order.reservation_id)
+        .is_some()
+    {
+        let layer = campaign
+            .ledger
+            .layer(order.layer_id)
+            .ok_or_else(|| campaign_error("native fill layer vanished"))?;
+        let settled = campaign
+            .budget
+            .reconcile_released_fill(
+                order.reservation_id,
+                order.approval_intent_hash,
+                layer.filled_qty,
+                layer.filled_risk,
+            )
+            .map_err(campaign_error)?;
+        if settled != crypto_domain::num::Money::notional(order.u_px, fill.qty) {
+            return Err(campaign_error(
+                "native fill risk differs from released settlement",
+            ));
+        }
+    } else {
+        campaign
+            .budget
+            .record_fill(order.reservation_id, fill.qty, order.u_px)
+            .map_err(campaign_error)?;
+    }
     campaign
         .budget
         .record_cost(fill.fee)
@@ -165,6 +200,24 @@ pub(crate) fn book_stage_fill(
         .debt
         .record_entry_fill(order.campaign_id, fill.qty, at)
         .map_err(campaign_error)?;
+    if closed {
+        state.fees_closed = state
+            .fees_closed
+            .checked_add(fill.fee)
+            .map_err(campaign_error)?;
+        work.push(
+            K::FillObserved,
+            at,
+            &build_fill_payload(
+                campaign,
+                fill,
+                false,
+                "CLOSED_NATIVE_RECONCILIATION",
+                Some(order.kind),
+            ),
+        )?;
+        return Ok(());
+    }
     match order.kind {
         LayerKind::Build(stage) => {
             campaign.stages_filled.insert(stage);
@@ -267,12 +320,20 @@ pub(crate) fn book_reduce_fill(
         .campaigns
         .get_mut(&campaign_id)
         .ok_or_else(|| campaign_error("reduce fill of an unknown campaign"))?;
+    let closed_realized = campaign
+        .closed
+        .map(|_| campaign.ledger.realized())
+        .transpose()
+        .map_err(campaign_error)?;
     campaign
         .ledger
         .record_fill(LedgerFill {
             fill,
             target: FillTarget::Reduce {
-                scope: ReduceScope::Campaign,
+                scope: match cause {
+                    ReduceCause::ProtectionStop => ReduceScope::Through(fill.filled_at),
+                    ReduceCause::Voluntary => ReduceScope::Campaign,
+                },
                 cause,
             },
             liquidity,
@@ -294,6 +355,22 @@ pub(crate) fn book_reduce_fill(
         at,
         &build_fill_payload(campaign, fill, true, &label, None),
     )?;
+    if let Some(before) = closed_realized {
+        let delta = campaign
+            .ledger
+            .realized()
+            .map_err(campaign_error)?
+            .checked_sub(before)
+            .map_err(campaign_error)?;
+        state.realized_closed = state
+            .realized_closed
+            .checked_add(delta)
+            .map_err(campaign_error)?;
+        state.fees_closed = state
+            .fees_closed
+            .checked_add(fill.fee)
+            .map_err(campaign_error)?;
+    }
     if campaign.inventory().0 == 0 {
         close_campaign(
             state,
@@ -372,13 +449,36 @@ fn cancel_campaign_orders(
         .map(|(key, _)| *key)
         .collect();
     for key in keys {
-        let Some(order) = state.orders.remove(&key) else {
+        let Some(order) = state.orders.get(&key).cloned() else {
             continue;
         };
+        let campaign = state
+            .campaigns
+            .get_mut(&campaign_id)
+            .ok_or_else(|| campaign_error("original closing campaign missing"))?;
+        if campaign
+            .budget
+            .released_reservation(order.reservation_id)
+            .is_none()
+        {
+            campaign
+                .budget
+                .release(order.reservation_id, ReleaseReason::Cancelled)
+                .map_err(campaign_error)?;
+        }
+        let source_id = crate::kernel::terminal_source::archive_stage_order(
+            state,
+            &order,
+            at,
+            crate::kernel::terminal_source::OrderRemoval::CampaignClosed(reason),
+            work,
+        )?;
+        state.orders.remove(&key);
         work.push(
             K::ShadowOrderCanceled,
             at,
             &OrderClosedPayload {
+                source_id,
                 symbol: order.symbol,
                 campaign_id,
                 intent_hash: order.order.intent_hash().to_hex(),

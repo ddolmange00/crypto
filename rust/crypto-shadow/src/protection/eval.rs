@@ -65,6 +65,10 @@ pub enum ProtectionError {
     MalformedMark(Ts),
     #[error("inventory must not be negative")]
     NegativeInventory,
+    #[error(
+        "surviving inventory history is unordered, future, negative or differs from current inventory"
+    )]
+    MalformedInventoryHistory,
     #[error(transparent)]
     LineHistory(#[from] LineHistoryError),
     /// The state's `E_rt` is not the latest reported line (its effective time is unknown).
@@ -129,6 +133,13 @@ impl ProtectionBook {
         self.campaign_id
     }
 
+    /// Earliest minute that can still produce a stop, including provisional S3 re-evaluation.
+    pub fn earliest_unsettled_minute(&self) -> Ts {
+        self.pending
+            .first_key_value()
+            .map_or(self.next_minute, |(at, _)| *at)
+    }
+
     /// Stop versions that already filled.
     pub fn filled_versions(&self) -> &BTreeSet<u64> {
         &self.filled_versions
@@ -162,6 +173,11 @@ pub struct ProtectionInput<'a> {
     pub line_history: &'a [StopLineAt],
     /// Reduce-only inventory of the campaign, fills of the closed minute included (T10).
     pub inventory: Qty,
+    /// Cumulative quantities of surviving entry cohorts. A historical minute may only stop
+    /// units that entered by its close and have not already been reduced on arrival.
+    pub inventory_history: &'a BTreeMap<Ts, Qty>,
+    /// Venue quantity quantum; cohort allocations may be fractions of the tradable step.
+    pub qty_step: Qty,
     /// Mark minutes of the symbol received so far, by open time.
     pub marks: &'a BTreeMap<Ts, MarkMinute>,
     pub decision_at: Ts,
@@ -188,10 +204,20 @@ pub struct ProtectionFill {
 pub struct ProtectionEval {
     pub book: ProtectionBook,
     pub fill: Option<ProtectionFill>,
+    /// Positive old exposure below one tradable unit: no past fill is fabricated; runtime
+    /// requests a common emergency reduction of the actual current inventory instead.
+    pub unfilled_breach: Option<ProtectionBreach>,
     /// Minutes newly `MARK_UNAVAILABLE` (open times).
     pub unavailable: Vec<Ts>,
     /// Unjudged minutes evicted by this evaluation.
     pub evicted: Option<BacklogEviction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtectionBreach {
+    pub minute_open: Ts,
+    pub stop: StopLine,
+    pub eligible_qty: Qty,
 }
 
 /// Contiguous unjudged minutes dropped from the backlog (never judged).
@@ -219,6 +245,7 @@ struct Walk<'a> {
     book: ProtectionBook,
     inventory: Qty,
     fill: Option<ProtectionFill>,
+    unfilled_breach: Option<ProtectionBreach>,
     unavailable: Vec<Ts>,
     evicted: Option<BacklogEviction>,
 }
@@ -310,7 +337,25 @@ impl Walk<'_> {
         }
         let direction = TradeDirection::of(side, true);
         let px = apply_adverse_slip(breach.px, self.input.slip, direction, self.input.tick)?;
-        let qty = self.inventory;
+        let eligible = self
+            .input
+            .inventory_history
+            .range(..=close)
+            .next_back()
+            .map_or(Qty(0), |(_, qty)| *qty);
+        let eligible = self.inventory.min(eligible);
+        if eligible.0 == 0 {
+            return Ok(false);
+        }
+        let qty = crypto_domain::num::floor_to_step(eligible, self.input.qty_step)?;
+        if qty.0 == 0 {
+            self.unfilled_breach = Some(ProtectionBreach {
+                minute_open: open,
+                stop,
+                eligible_qty: eligible,
+            });
+            return Ok(true);
+        }
         let fill = ShadowFill::try_from(ShadowFillFields {
             intent_hash: compute_protection_fill_key(self.book.campaign_id, stop.version)?,
             qty,
@@ -321,7 +366,7 @@ impl Walk<'_> {
             late,
         })?;
         self.book.filled_versions.insert(stop.version);
-        self.inventory = Qty(0);
+        self.inventory = self.inventory.checked_sub(qty)?;
         self.fill = Some(ProtectionFill {
             fill,
             campaign_id: self.book.campaign_id,
@@ -420,6 +465,21 @@ fn validate_input(
     if input.inventory.0 < 0 {
         return Err(ProtectionError::NegativeInventory);
     }
+    if input.qty_step.0 <= 0 {
+        return Err(ProtectionError::Num(NumError::NotPositive {
+            what: "quantity step",
+        }));
+    }
+    let mut previous = Qty(0);
+    for (at, qty) in input.inventory_history {
+        if *at > input.decision_at || *qty < previous || qty.0 < 0 {
+            return Err(ProtectionError::MalformedInventoryHistory);
+        }
+        previous = *qty;
+    }
+    if previous != input.inventory {
+        return Err(ProtectionError::MalformedInventoryHistory);
+    }
     for (key, minute) in input.marks {
         if minute.open_time != *key {
             return Err(ProtectionError::MinuteKeyMismatch {
@@ -470,6 +530,7 @@ pub fn protection_eval(
         book,
         inventory: input.inventory,
         fill: None,
+        unfilled_breach: None,
         unavailable: Vec::new(),
         evicted: None,
     };
@@ -484,6 +545,9 @@ pub fn protection_eval(
     for (open, minute) in pending {
         if judging {
             judging = walk.visit(open, minute)?;
+            if walk.fill.is_some() || walk.unfilled_breach.is_some() {
+                break;
+            }
         } else if minute.provisional.is_none() {
             walk.report_unavailable(open)?;
         }
@@ -491,6 +555,7 @@ pub fn protection_eval(
     Ok(ProtectionEval {
         book: walk.book,
         fill: walk.fill,
+        unfilled_breach: walk.unfilled_breach,
         unavailable: walk.unavailable,
         evicted: walk.evicted,
     })

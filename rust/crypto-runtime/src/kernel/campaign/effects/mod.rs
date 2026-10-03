@@ -68,6 +68,7 @@ enum Plan {
 }
 
 struct ApprovedEntryMeta {
+    approval_intent_hash: crypto_domain::ids::Digest32,
     campaign_id: CampaignId,
     symbol: crypto_domain::symbol::Symbol,
     kind: LayerKind,
@@ -105,6 +106,8 @@ impl StepCampaign<'_> {
             return Ok(None);
         }
         Ok(Some(OrderIntent::seal(OrderIntentBody {
+            recipe: c.pin.entry_recipe.clone(),
+            package: c.pin.package.clone(),
             campaign_id,
             layer_id: LayerId(0),
             symbol: c.symbol,
@@ -192,6 +195,7 @@ impl StepCampaign<'_> {
         }
         for entry in approved {
             plans.push(Plan::Increase(Box::new(ApprovedEntryMeta {
+                approval_intent_hash: entry.approval.intent_hash(),
                 campaign_id: entry.campaign_id,
                 symbol: entry.symbol,
                 kind: entry.kind,
@@ -214,10 +218,53 @@ impl StepCampaign<'_> {
         &mut self,
         state: &mut DecisionState,
         lanes: &[SymbolLane<'_>],
-        manage: Vec<ManageEffect>,
+        mut manage: Vec<ManageEffect>,
         approved: Vec<ApprovedEntry>,
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
+        // Native effects have already changed actual inventory. Protection acknowledgement must
+        // continue when a symbol's optional management is frozen by missing market inputs.
+        for campaign in state.campaigns.values().filter(|c| c.inventory().0 > 0) {
+            let campaign_id = campaign.campaign_id;
+            if campaign.closed.is_some()
+                || campaign.step_facts.realtime_stop_filled
+                || campaign.step_facts.unfilled_protection_breach
+            {
+                let exit = ManageEffect::Exit {
+                    campaign_id,
+                    qty: campaign.inventory(),
+                    reason: Some(crypto_domain::campaign::ExitReason::Emergency),
+                };
+                // Emergency precedence: an optional TACTICAL/partial exit must not consume the
+                // gate's reduction share before the mandatory full residual exit.
+                manage.retain(|effect| match effect {
+                    ManageEffect::Tactical {
+                        campaign_id: owner, ..
+                    } => *owner != campaign_id,
+                    ManageEffect::Exit {
+                        campaign_id: owner, ..
+                    } => *owner != campaign_id || *effect == exit,
+                    _ => true,
+                });
+                if !manage.contains(&exit) {
+                    manage.push(exit);
+                }
+                let cancel = ManageEffect::CancelIncreases { campaign_id };
+                if !manage.contains(&cancel) {
+                    manage.push(cancel);
+                }
+            }
+            if (state
+                .debt
+                .debt(campaign_id)
+                .map_err(effect_error)?
+                .is_some()
+                || campaign.step_facts.realtime_stop_filled)
+                && !manage.contains(&ManageEffect::Rearm { campaign_id })
+            {
+                manage.push(ManageEffect::Rearm { campaign_id });
+            }
+        }
         let (requests, plans) = self.build_requests(state, manage, approved)?;
         if requests.is_empty() {
             return Ok(());
@@ -225,7 +272,7 @@ impl StepCampaign<'_> {
         let exposures: BTreeMap<CampaignId, CampaignExposure> = state
             .campaigns
             .values()
-            .filter(|c| c.is_open())
+            .filter(|c| c.is_open() || c.inventory().0 > 0)
             .map(|c| {
                 (
                     c.campaign_id,

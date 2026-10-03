@@ -98,6 +98,8 @@ pub enum FillError {
     AlreadyFilled,
     #[error("fill belongs to another intent")]
     ForeignFill,
+    #[error("different fill content for the same order and native bar close {filled_at:?}")]
+    ConflictingFill { filled_at: Ts },
     #[error("a reduce-only exit needs a reduce-only intent")]
     NotReduceOnly,
     #[error(transparent)]
@@ -308,10 +310,29 @@ pub fn evaluate_order_bar(
 
 impl WorkingOrder {
     /// Adopts a fill reported after cancel / expiry (EXEC-04, T20): booked as inventory, the
-    /// terminal state kept; refused after FILLED or beyond the target.
+    /// terminal state kept; refused after FILLED or beyond the target. The native producer books
+    /// one fill per order/bar close. Re-delivery is a no-op before terminal checks; `late` is
+    /// arrival metadata, not another economic identity. Changed content for that key is refused.
     pub fn record_late_fill(&self, fill: ShadowFill) -> Result<WorkingOrder, FillError> {
         if fill.intent_hash != self.intent_hash() {
             return Err(FillError::ForeignFill);
+        }
+        if let Some(recorded) = self
+            .fills
+            .iter()
+            .find(|old| old.filled_at == fill.filled_at)
+        {
+            let mut original = recorded.into_fields();
+            let mut delivered = fill.into_fields();
+            original.late = false;
+            delivered.late = false;
+            return if original == delivered {
+                Ok(self.clone())
+            } else {
+                Err(FillError::ConflictingFill {
+                    filled_at: fill.filled_at,
+                })
+            };
         }
         if self.state == OrderState::Filled {
             return Err(FillError::AlreadyFilled);

@@ -100,6 +100,7 @@ fn card(spec: &Spec) -> Fallible<ScenarioCard> {
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {
+            package: None,
             map_revision: Revision(1),
             recipe_versions: Vec::new(),
             config_hash: Digest32([3; 32]),

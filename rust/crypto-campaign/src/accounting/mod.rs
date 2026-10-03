@@ -45,6 +45,7 @@
 //! - `Layer.filled_at` is the time of the layer's latest entry fill.
 mod book;
 pub mod identity;
+mod inventory;
 
 use std::collections::BTreeMap;
 
@@ -59,6 +60,7 @@ use crypto_scenario::risk_geometry::FeeSchedule;
 use crate::protection_debt::{ProtectionDebtBook, ProtectionDebtError};
 
 pub use book::LayerBook;
+pub use crypto_domain::funding::FundingBasis;
 pub use identity::{EquityClaim, Identity, build_equity_inputs};
 
 /// Maker (post-only resting) or taker fill (PARAM-00 `fees`).
@@ -84,6 +86,8 @@ pub enum ReduceScope {
     Campaign,
     /// One layer only (`PYRAMID_RETEST_FAIL`).
     Layer(LayerId),
+    /// Surviving inventory that entered no later than this protected minute's close.
+    Through(Ts),
 }
 
 /// What a fill does to the campaign.
@@ -128,14 +132,6 @@ pub struct FillPosting {
     pub debt: DebtPosting,
 }
 
-/// Where a funding amount came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum FundingBasis {
-    Observed,
-    /// No rate for the interval: `cost.funding_fallback` paid by either side (module decision).
-    FallbackAssumed,
-}
-
 /// A funding settlement of the open inventory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FundingSettlement {
@@ -149,6 +145,10 @@ pub struct FundingSettlement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FundingEntry {
     pub at: Ts,
+    pub mark: Px,
+    pub inventory: Qty,
+    /// None only for legacy pure accounting callers without a runtime selection.
+    pub source_id: Option<crypto_domain::ids::Digest32>,
     pub notional: Money,
     pub rate: Rate,
     pub amount: Money,
@@ -166,6 +166,8 @@ pub enum AccountingError {
     ProtectionDebt(#[from] ProtectionDebtError),
     #[error("mark price must be positive")]
     MarkNotPositive,
+    #[error("immutable funding source has no historical mark")]
+    FundingMarkUnavailable,
     #[error("u(P) must be positive")]
     UPxNotPositive,
     /// `cost.funding_fallback` is a positive paid rate (PARAM-00 "0.01%/8h 지불 가정").
@@ -179,6 +181,18 @@ pub enum AccountingError {
     LayerTermsChanged(LayerId),
     #[error("reduce {qty:?} exceeds inventory {inventory:?}")]
     ReduceExceedsInventory { qty: Qty, inventory: Qty },
+    #[error("inventory history is no longer retained at {0:?}")]
+    InventoryHistoryExpired(Ts),
+    #[error("inventory history becomes negative at {0:?}")]
+    NegativeHistoricalInventory(Ts),
+    #[error(
+        "inventory history differs from actual {qty:?}: economic={economic:?}, surviving={surviving:?}"
+    )]
+    InventoryHistoryMismatch {
+        qty: Qty,
+        economic: Qty,
+        surviving: Qty,
+    },
     #[error("accounting identity {identity:?} broken: {left} ≠ {right}")]
     IdentityBroken {
         identity: Identity,
@@ -201,6 +215,7 @@ pub struct CampaignLedger {
     fees_paid: Money,
     funding: Vec<FundingEntry>,
     execution_cost_vs_mid: Money,
+    inventory_history: inventory::InventoryHistory,
 }
 
 impl CampaignLedger {
@@ -216,6 +231,7 @@ impl CampaignLedger {
             fees_paid: Money(0),
             funding: Vec::new(),
             execution_cost_vs_mid: Money(0),
+            inventory_history: inventory::InventoryHistory::default(),
         }
     }
 
@@ -230,6 +246,22 @@ impl CampaignLedger {
     /// Inventory (sum of fills).
     pub fn open_qty(&self) -> Qty {
         self.open_qty
+    }
+
+    /// Actual surviving cohorts for the shadow evaluator; future entries are excluded by lookup.
+    pub fn protection_quantities(&self) -> &BTreeMap<Ts, Qty> {
+        self.inventory_history.surviving()
+    }
+
+    /// Holdings immediately before the settlement instant (funding precedes same-close fills).
+    pub fn inventory_before(&self, at: Ts) -> Result<Qty, AccountingError> {
+        self.inventory_history.before(at)
+    }
+
+    /// Compact a settled memory prefix; callers retain all pending protection/funding instants.
+    pub fn retain_inventory_from(&mut self, at: Ts) -> Result<(), AccountingError> {
+        self.inventory_history.retain_from(at)?;
+        self.inventory_history.validate_current(self.open_qty)
     }
 
     pub fn layer(&self, layer_id: LayerId) -> Option<&LayerBook> {
@@ -375,6 +407,7 @@ impl CampaignLedger {
                 .checked_add(Money::notional(adverse, shadow.qty))?;
         }
         next.validate_identities()?;
+        next.inventory_history.validate_current(next.open_qty)?;
         *self = next;
         Ok(FillPosting {
             fee: shadow.fee,
@@ -395,14 +428,44 @@ impl CampaignLedger {
         if fallback.0 <= 0 {
             return Err(AccountingError::FundingFallbackNotPositive(fallback));
         }
-        if self.open_qty.0 == 0 {
-            return Ok(None);
-        }
-        let notional = Money::notional(settlement.mark, self.open_qty);
         let (rate, basis) = match settlement.rate {
             Some(rate) => (rate, FundingBasis::Observed),
             None => (fallback, FundingBasis::FallbackAssumed),
         };
+        self.book_funding(settlement.at, settlement.mark, rate, basis, None)
+    }
+
+    /// Books the validated immutable runtime selection through the same cash-flow calculation.
+    pub fn record_funding_source(
+        &mut self,
+        source: &crypto_domain::funding::FundingSource,
+    ) -> Result<Option<FundingEntry>, AccountingError> {
+        let mark = source
+            .mark
+            .ok_or(AccountingError::FundingMarkUnavailable)?
+            .px;
+        self.book_funding(
+            source.settlement_at,
+            mark,
+            source.rate,
+            source.basis,
+            Some(source.source_id),
+        )
+    }
+
+    fn book_funding(
+        &mut self,
+        at: Ts,
+        mark: Px,
+        rate: Rate,
+        basis: FundingBasis,
+        source_id: Option<crypto_domain::ids::Digest32>,
+    ) -> Result<Option<FundingEntry>, AccountingError> {
+        let inventory = self.inventory_before(at)?;
+        if inventory.0 == 0 {
+            return Ok(None);
+        }
+        let notional = Money::notional(mark, inventory);
         let pays = match basis {
             FundingBasis::FallbackAssumed => true,
             FundingBasis::Observed => (rate.0 >= 0) == (self.side == Side::Long),
@@ -416,7 +479,10 @@ impl CampaignLedger {
             Money(-settle_cash_flow(notional, magnitude, CashFlow::Receive)?.0)
         };
         let entry = FundingEntry {
-            at: settlement.at,
+            at,
+            mark,
+            inventory,
+            source_id,
             notional,
             rate,
             amount,

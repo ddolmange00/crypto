@@ -169,6 +169,28 @@ pub fn compute_near_reject_price(
     })
 }
 
+/// A break-type T event (CLOSE_BREAK · ACCEPT · ACCEPT(RETEST_HOLD)) of the target track is a
+/// T1 break only when the sTF close sits beyond T in the campaign's direction (long: close > `hi`,
+/// retest hold close > `lo`; short mirrored). LSM events carry no crossing direction: a track that
+/// was approached from the far side — an episode that began before the entry, e.g. a long's
+/// resistance target broken and accepted downward — emits the same kinds for a crossing against
+/// the campaign, and reading it as T1 ACCEPT would ratchet `S_close` to `T.lo − ε` beyond the market.
+/// Such an event (or one without its sTF bar) is `TEvent::None`; other kinds pass unchanged.
+pub fn orient_t_event(side: Side, event: TEvent, bar: Option<StfBar>, zone: ZoneBand) -> TEvent {
+    let beyond = |edge_long: Px, edge_short: Px| {
+        bar.is_some_and(|bar| match side {
+            Side::Long => bar.close > edge_long,
+            Side::Short => bar.close < edge_short,
+        })
+    };
+    let favourable = match event {
+        TEvent::CloseBreak | TEvent::Accept => beyond(zone.hi, zone.lo),
+        TEvent::RetestHold => beyond(zone.lo, zone.hi),
+        _ => return event,
+    };
+    if favourable { event } else { TEvent::None }
+}
+
 /// MGMT-02 T1_NEAR_REJECT predicate: T untouched by the sTF bar ∧ `|T_near − c| ≤ arm_a·A_pin`
 /// ∧ CLV `(c − low)/(high − low) ≤ clv_max` (short: `(high − c)/(high − low)`). A zero-range bar
 /// has no CLV and is not a near reject. Exact integer ratio test.

@@ -50,6 +50,7 @@
 //!   registered 2026-09-28 before any options/cross-venue replay result.
 mod apply;
 pub mod grid;
+pub mod hypothesis;
 mod hash;
 mod policy_set;
 pub mod toml_subset;
@@ -317,6 +318,12 @@ config_keys! {
     LsmEpsK => "lsm.eps_k", RATE;
     /// R07-a rows 36-37: `LsmPolicy.n_arm` (× A_s; `n_leave` ≥ `n_arm` holds at 2.0).
     LsmNArm => "lsm.n_arm", RATE;
+    /// Hypothesis rows ([`hypothesis`]): `ScenarioPolicy.entry_price` (`crypto_scenario::cards::
+    /// policy::EntryPriceRule`). Hashed only off its default (the frozen R07-a hashes stand).
+    EntryPrice => "exec.entry_price", ValueKind::Choice(&["ZONE_CAP", "TRIGGER_CLOSE"]);
+    /// Hypothesis rows: `MgmtPolicy.runner_trail_tf` (`crypto_campaign::manage::RunnerTrailTf`).
+    /// Hashed only off its default.
+    RunnerTrailTf => "mgmt.runner_trail_tf", ValueKind::Choice(&["STF", "M15"]);
 }
 
 impl ConfigKey {

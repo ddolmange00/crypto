@@ -63,8 +63,10 @@ fn build_command(manifest: PathBuf, out: PathBuf, chunking: TapeChunking) -> Ker
         ledger: root.join("config/v3/holdout_ledger.jsonl"),
         mmr_table: root.join("config/v3/mmr_table.v1.toml"),
         strategies_root: root.join("strategies"),
+        registry_manifest: root.join("config/v3/strategy_registry.v1.toml"),
         chunking,
         grid: None,
+        resume: false,
     }
 }
 
@@ -117,7 +119,8 @@ fn same_manifest_twice_gives_identical_bytes_and_one_line_per_kst_midnight() -> 
         assert!(day["equity_e16"].is_string(), "equity marked");
         assert_eq!(day["bankrupt"], false);
     }
-    let summary = lines.last().ok_or("summary")?;
+    let summaries = lines_of(&lines, "crypto.v3.kernel_replay.summary.v1");
+    let summary = summaries.first().ok_or("summary")?;
     assert_eq!(summary["schema"], "crypto.v3.kernel_replay.summary.v1");
     assert_eq!(summary["days"], 7);
     assert_eq!(report.runs.len(), 1);
@@ -209,10 +212,17 @@ fn monthly_chunks_match_the_whole_tape_and_the_one_shot_kernel() -> Fallible<()>
         header["chunks"] = Value::Null;
     }
     assert_eq!(whole_header, monthly_header, "identity and steps");
+    // Completion seals also bind the chunking metadata in each header; semantic records agree.
+    let semantic_records = |lines: Vec<Value>| {
+        lines
+            .into_iter()
+            .skip(1)
+            .filter(|line| line["schema"] != "crypto.v3.kernel_replay.completed.v1")
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        whole_lines[1..],
-        monthly_lines[1..],
-        "every line after the header"
+        semantic_records(whole_lines.clone()),
+        semantic_records(monthly_lines)
     );
     assert_eq!(
         whole_report.runs[0].summary.decision_hash,

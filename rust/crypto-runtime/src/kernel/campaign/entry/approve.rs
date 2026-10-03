@@ -38,7 +38,7 @@ fn build_joint_check<'c>(
     let held: Vec<HeldLeg> = state
         .campaigns
         .values()
-        .filter(|c| c.is_open() && c.inventory().0 > 0)
+        .filter(|c| c.inventory().0 > 0)
         .filter_map(|c| {
             let avg = c.ledger.open_average().ok().flatten()?;
             let stop = c.protection.map(|p| p.realtime_stop.px)?;
@@ -102,6 +102,23 @@ impl StepCampaign<'_> {
         candidates: Vec<EntryCandidate>,
         work: &mut StepWork,
     ) -> Result<Vec<ApprovedEntry>, KernelError> {
+        let candidates: Vec<_> = candidates
+            .into_iter()
+            .filter(|candidate| {
+                candidate.card.pin.package.as_ref().is_some_and(|pin| {
+                    state.package_registry.can_increase(
+                        pin,
+                        candidate.card.symbol,
+                        candidate.card.scenario_tf,
+                        &state.capabilities,
+                    ) && state.package_registry.require_entry_programs(pin).is_ok()
+                        && state
+                            .campaigns
+                            .get(&candidate.request.campaign_id)
+                            .is_none_or(|campaign| campaign.pin.package.as_ref() == Some(pin))
+                })
+            })
+            .collect();
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
@@ -118,7 +135,7 @@ impl StepCampaign<'_> {
         let committed: Vec<MarginClaim> = state
             .campaigns
             .values()
-            .filter(|c| c.is_open())
+            .filter(|c| c.is_open() || c.inventory().0 > 0)
             .flat_map(|c| c.claims.iter().copied())
             .collect();
         let joint = build_joint_check(self.config, state, &by_hash);
@@ -261,6 +278,37 @@ impl StepCampaign<'_> {
         candidate: &EntryCandidate,
         work: &mut StepWork,
     ) -> Result<Option<ApprovedEntry>, KernelError> {
+        let pin = candidate
+            .card
+            .pin
+            .package
+            .as_ref()
+            .ok_or_else(|| campaign_error("NO_PACKAGE_PIN"))?;
+        let bundle = state
+            .package_registry
+            .fetch_pinned(pin)
+            .map_err(campaign_error)?;
+        let recipe = crypto_scenario::bundle::binding::bind_entry_recipe(
+            bundle.ir(),
+            &candidate.card.pin.recipe_versions,
+            &candidate.recipe.recipe_id,
+        )
+        .map_err(campaign_error)?;
+        if recipe != candidate.recipe {
+            return Err(campaign_error("entry candidate recipe version differs"));
+        }
+        if let Some(campaign) = state.campaigns.get(&candidate.request.campaign_id) {
+            if campaign.pin.package.as_ref() != Some(pin) {
+                return Err(campaign_error("existing campaign package differs"));
+            }
+            crypto_scenario::bundle::binding::validate_increase_recipe(
+                bundle.ir(),
+                &campaign.pin,
+                &candidate.recipe,
+                candidate.kind,
+            )
+            .map_err(campaign_error)?;
+        }
         let Some((budget, reservation_id)) = self.reserve_leg(state, candidate)? else {
             return Ok(None);
         };
@@ -270,6 +318,8 @@ impl StepCampaign<'_> {
         };
         let request = &candidate.request;
         let order = OrderIntent::seal(OrderIntentBody {
+            recipe: Some(candidate.recipe.clone()),
+            package: candidate.card.pin.package.clone(),
             campaign_id: request.campaign_id,
             layer_id: request.layer_id,
             symbol: request.symbol,
@@ -326,6 +376,8 @@ impl StepCampaign<'_> {
         let card = &candidate.card;
         let policies = &self.config.policies;
         let pin = CampaignPin {
+            entry_recipe: Some(candidate.recipe.clone()),
+            package: card.pin.package.clone(),
             card_id: card.card_id,
             card_revision: card.revision,
             map_revision: card.pin.map_revision,
@@ -335,6 +387,7 @@ impl StepCampaign<'_> {
             release_bundle_id: Digest32([0; 32]),
         };
         let campaign = CampaignState {
+            current_management_scenario_revision: card.revision,
             campaign_id,
             card_id: card.card_id,
             symbol: card.symbol,

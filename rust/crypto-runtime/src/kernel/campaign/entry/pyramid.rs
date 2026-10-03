@@ -25,9 +25,8 @@ use crypto_campaign::feasibility::{
     FeasibilityInput, FeasibilityVerdict, IsolatedPosition, PositionLeg, evaluate_feasibility,
 };
 use crypto_campaign::manage::PyramidPath;
-use crypto_campaign::pyramid::{
-    PyramidMarket, PyramidPlan, PyramidTrigger, evaluate_pyramid_event,
-};
+use crypto_campaign::pyramid::package::{PackagePyramidPlan, evaluate_package_pyramid_event};
+use crypto_campaign::pyramid::{PyramidMarket, PyramidPlan, PyramidTrigger};
 use crypto_campaign::sizing::{SizedStage, build_multipliers};
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::capital::{CapitalRequest, CapitalRequestFields};
@@ -107,6 +106,10 @@ impl StepCampaign<'_> {
         let Some(c) = state.campaigns.get(&pending.campaign_id) else {
             return Ok(None);
         };
+        if c.mgmt.scenario_change_refusal.is_some() {
+            self.bump_drop("pyramid", "SCENARIO_CHANGE_REFUSED");
+            return Ok(None);
+        }
         let (Some(protection), Some(avg), Some(mark), Some(spec)) = (
             c.protection,
             c.ledger.open_average().map_err(campaign_error)?,
@@ -120,6 +123,21 @@ impl StepCampaign<'_> {
             self.bump_drop("pyramid", "NO_POSITION");
             return Ok(None);
         }
+        let pin = c
+            .pin
+            .package
+            .as_ref()
+            .ok_or_else(|| campaign_error("NO_PACKAGE_PIN"))?;
+        let bundle = state
+            .package_registry
+            .fetch_pinned(pin)
+            .map_err(campaign_error)?;
+        let owner = crypto_scenario::bundle::binding::read_management_recipe(bundle.ir(), &c.pin)
+            .map_err(campaign_error)?;
+        let recipe = crypto_domain::ids::RecipeVersion {
+            recipe_id: crypto_domain::ids::RecipeId(owner.package.id.clone()),
+            version: owner.package.version.clone(),
+        };
         let Some(terms) = self.compute_terms(lane, &c.card)? else {
             self.bump_drop("pyramid", "NO_SLIP");
             return Ok(None);
@@ -175,25 +193,38 @@ impl StepCampaign<'_> {
             legs: &legs,
             spec,
         };
-        let order =
-            match evaluate_pyramid_event(&c.budget, &facts, &trigger, &market, &policies.pyramid)
-                .map_err(campaign_error)?
-            {
-                PyramidPlan::Planned(order) => order,
-                PyramidPlan::Wait(wait) => {
-                    self.bump_drop("pyramid", &format!("WAIT:{wait:?}"));
-                    return Ok(None);
-                }
-                PyramidPlan::Blocked(blocks) => {
-                    let names: Vec<String> = blocks.iter().map(|b| format!("{b:?}")).collect();
-                    self.bump_drop("pyramid", &format!("BLOCKED:{}", names.join("+")));
-                    return Ok(None);
-                }
-                PyramidPlan::Skipped(skip) => {
-                    self.bump_drop("pyramid", &format!("SKIPPED:{skip:?}"));
-                    return Ok(None);
-                }
-            };
+        let plan = match evaluate_package_pyramid_event(
+            &c.budget,
+            &owner.package,
+            &facts,
+            &trigger,
+            &market,
+            &policies.pyramid,
+        )
+        .map_err(campaign_error)?
+        {
+            PackagePyramidPlan::Refused(reason) => {
+                self.bump_drop("pyramid", &format!("PACKAGE:{reason:?}"));
+                return Ok(None);
+            }
+            PackagePyramidPlan::Common(plan) => plan,
+        };
+        let order = match plan {
+            PyramidPlan::Planned(order) => order,
+            PyramidPlan::Wait(wait) => {
+                self.bump_drop("pyramid", &format!("WAIT:{wait:?}"));
+                return Ok(None);
+            }
+            PyramidPlan::Blocked(blocks) => {
+                let names: Vec<String> = blocks.iter().map(|b| format!("{b:?}")).collect();
+                self.bump_drop("pyramid", &format!("BLOCKED:{}", names.join("+")));
+                return Ok(None);
+            }
+            PyramidPlan::Skipped(skip) => {
+                self.bump_drop("pyramid", &format!("SKIPPED:{skip:?}"));
+                return Ok(None);
+            }
+        };
         let layer_id = LayerId(PYRAMID_LAYER_BASE + u64::from(order.layer));
         let r_filled = c.budget.r_filled().0.max(1);
         let share = (order.layer_cap.0.max(1) * i128::from(E8) / r_filled).clamp(1, i128::from(E8));
@@ -239,6 +270,7 @@ impl StepCampaign<'_> {
             }
         };
         Ok(Some(EntryCandidate {
+            recipe,
             card: c.card.clone(),
             kind: LayerKind::Pyramid(order.layer),
             // BOOK MISSING in replay: the order rests at the fixed limit `anchor + k·A_pin`

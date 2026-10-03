@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 
 use crypto_domain::bar::Bar;
 use crypto_domain::campaign::CampaignView;
-use crypto_domain::ids::{LevelTrackId, RecipeVersion};
+use crypto_domain::ids::LevelTrackId;
 use crypto_domain::level::{LevelEvent, LevelEventKind, LsmPhase};
 use crypto_domain::num::Ts;
-use crypto_domain::scenario::{CardKind, ScenarioRevisionKind};
+use crypto_domain::scenario::ScenarioRevisionKind;
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 use crypto_domain::transition::DurableTransitionKind;
@@ -38,12 +38,28 @@ use crate::replay::lines::{ErrorLine, FunnelLine, RevisionLine, view_ref};
 /// Collects the driver's lines of one stage.
 #[derive(Debug, Default)]
 pub struct LineSink {
+    pub package_decisions: Vec<crypto_scenario::book::PackageDecisionRecord>,
+    pub package_reviews: Vec<crypto_scenario::book::PackageReviewRecord>,
     pub revisions: Vec<RevisionLine>,
     pub funnel: Vec<FunnelLine>,
     pub errors: Vec<ErrorLine>,
 }
 
 impl ReplaySink for LineSink {
+    fn write_package_decision(
+        &mut self,
+        line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError> {
+        self.package_decisions.push(line.clone());
+        Ok(())
+    }
+    fn write_package_review(
+        &mut self,
+        line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError> {
+        self.package_reviews.push(line.clone());
+        Ok(())
+    }
     fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError> {
         self.revisions.push(line.clone());
         Ok(())
@@ -107,8 +123,10 @@ pub struct SymbolLane<'a> {
     pub marks: BTreeMap<Ts, MarkMinute>,
     closed: Vec<(usize, bool)>,
     tracks: BTreeMap<LevelTrackId, TrackRecord>,
-    /// LevelEvents of the retention window (trigger invalidation and TRIGGERED lookups).
+    /// Native emissions, with an amortized stale prefix; readers use `recent_event_start`.
     recent_events: Vec<LevelEvent>,
+    /// Logical retention boundary, independent of physical prefix compaction.
+    recent_event_start: usize,
 }
 
 fn kind_of_revision(kind: ScenarioRevisionKind) -> DurableTransitionKind {
@@ -173,6 +191,7 @@ impl<'a> SymbolLane<'a> {
             closed: Vec::new(),
             tracks: BTreeMap::new(),
             recent_events: Vec::new(),
+            recent_event_start: 0,
         })
     }
 
@@ -182,6 +201,10 @@ impl<'a> SymbolLane<'a> {
 
     pub fn book(&self) -> &ScenarioBook {
         self.driver.book()
+    }
+
+    pub fn map_revision(&self) -> u64 {
+        self.driver.map_revision()
     }
 
     pub fn lanes(&self) -> Vec<LaneView<'_>> {
@@ -205,26 +228,74 @@ impl<'a> SymbolLane<'a> {
         self.driver.context()
     }
 
+    pub fn management_providers(
+        &self,
+        stf: Tf,
+    ) -> Option<(Ts, &[crypto_scenario::evidence::EvidenceRecord])> {
+        self.driver.management_providers(stf)
+    }
+
     /// Fixed history start of the window (trend readings of the management facts).
     pub fn history_start(&self) -> Ts {
         self.driver.history_start()
     }
 
     /// The mark at the instant `at`: the mark minute closing at `at` (S3 official when received,
-    /// else S4 last-trade close, `record_marks`), else the latest retained mark minute before it,
-    /// else the last confirmed 1m close; `None` before any bar.
+    /// else S4 last-trade close, `record_marks`), else the latest retained mark minute closing
+    /// no later than it, else the last confirmed 1m close no later than it. Sources are already
+    /// admitted behind the decision barrier; `at` bounds their economic time, not receipt time.
+    /// Returns `None` before any eligible close, including after older evidence was retained out.
     pub fn read_mark_close_at(&self, at: Ts) -> Option<crypto_domain::num::Px> {
+        self.read_funding_mark_at(at).map(|mark| mark.px)
+    }
+
+    /// Selected quote behind the same economic close boundary as read_mark_close_at.
+    /// Arrival is recorded only where the retained source actually provides it.
+    pub fn read_funding_mark_at(&self, at: Ts) -> Option<crypto_domain::funding::FundingMark> {
+        use crypto_domain::funding::FundingMark;
+        use crypto_domain::shadow::MarkSource;
+        let latest_open = at.checked_sub(crypto_domain::num::Dur::MINUTE).ok()?;
         let close_of = |minute: &MarkMinute| {
             minute
                 .official
-                .map(|official| official.bar.close)
-                .or(minute.last.map(|bar| bar.close))
+                .map(|official| {
+                    (
+                        official.bar,
+                        MarkSource::MarkOfficial,
+                        Some(official.received_at),
+                    )
+                })
+                .or(minute.last.map(|bar| (bar, MarkSource::Last1m, None)))
+                .map(|(bar, source, received)| FundingMark {
+                    minute_open: minute.open_time,
+                    source,
+                    open: bar.open,
+                    high: bar.high,
+                    low: bar.low,
+                    px: bar.close,
+                    official_received_at: received,
+                })
         };
         self.marks
-            .range(..at)
+            .range(..=latest_open)
             .rev()
             .find_map(|(_, minute)| close_of(minute))
-            .or_else(|| self.feed.m1.bars.last().map(|bar| bar.bar.close))
+            .or_else(|| {
+                let bars = &self.feed.m1.bars;
+                let end = bars.partition_point(|bar| bar.available_at <= at);
+                end.checked_sub(1).map(|index| {
+                    let bar = &bars[index].bar;
+                    FundingMark {
+                        minute_open: bar.open_time,
+                        source: MarkSource::Last1m,
+                        open: bar.open,
+                        high: bar.high,
+                        low: bar.low,
+                        px: bar.close,
+                        official_received_at: None,
+                    }
+                })
+            })
     }
 
     /// Fill arms of the symbol's orders at `at`: `crypto_scenario::micro::evaluate_scout_route`
@@ -257,18 +328,18 @@ impl<'a> SymbolLane<'a> {
         self.tracks.get(&track).map(|record| record.facts)
     }
 
-    /// Retained LevelEvents of `track`, emission order.
+    /// LevelEvents of `track` inside the logical retention window, emission order.
     pub fn read_track_events(&self, track: LevelTrackId) -> Vec<LevelEvent> {
-        self.recent_events
+        self.recent_events[self.recent_event_start..]
             .iter()
             .filter(|event| event.track_id == track)
             .cloned()
             .collect()
     }
 
-    /// The retained LevelEvent with idempotency key `key`.
+    /// The LevelEvent with `key` inside the logical retention window.
     pub fn find_event(&self, key: &crypto_domain::level::LevelEventKey) -> Option<LevelEvent> {
-        self.recent_events
+        self.recent_events[self.recent_event_start..]
             .iter()
             .rev()
             .find(|event| &event.idempotency_key() == key)
@@ -344,6 +415,20 @@ impl<'a> SymbolLane<'a> {
         };
         let closed = self.closed.clone();
         self.record_map_revisions(&closed, at, &mut out)?;
+        for record in &sink.package_decisions {
+            out.transitions.push(DurableTransition::build(
+                DurableTransitionKind::PackageEvaluated,
+                at,
+                record,
+            )?);
+        }
+        for record in &sink.package_reviews {
+            out.transitions.push(DurableTransition::build(
+                DurableTransitionKind::PackageEvaluated,
+                at,
+                record,
+            )?);
+        }
         for line in &sink.revisions {
             out.transitions.push(DurableTransition::build(
                 kind_of_revision(line.revision_kind),
@@ -369,6 +454,9 @@ impl<'a> SymbolLane<'a> {
             .partition_point(|event| event.available_at < from);
         if cut > 0 && cut * 2 >= self.recent_events.len() {
             self.recent_events.drain(..cut);
+            self.recent_event_start = 0;
+        } else {
+            self.recent_event_start = cut;
         }
         out.events = events;
         out.errors = sink.errors;
@@ -399,7 +487,7 @@ impl<'a> SymbolLane<'a> {
             campaigns: catchup.campaigns,
             fills: &fills,
             btc,
-            recipes: catchup.recipes,
+            packages: catchup.packages,
             late: true,
         };
         self.driver.step_book(close, closed, &ctx, sink)?;
@@ -484,6 +572,27 @@ impl<'a> SymbolLane<'a> {
     }
 
     /// Step ⑦ for this symbol (runs only when a lane closed at this barrier).
+    pub fn apply_management_change(
+        &mut self,
+        at: Ts,
+        campaign: &crypto_domain::campaign::Campaign,
+        request: &crypto_domain::scenario::ScenarioChangeRequest,
+        events: &[LevelEvent],
+        btc: &[BtcZoneState],
+        packages: &dyn crypto_scenario::book::CardPackageSelector,
+    ) -> Result<
+        (
+            crypto_scenario::book::RevisionRecord,
+            crypto_domain::campaign::Campaign,
+        ),
+        KernelError,
+    > {
+        Ok(self
+            .driver
+            .apply_management_change(at, campaign, request, events, btc, packages)?)
+    }
+
+    /// Step ⑦ for this symbol (runs only when a lane closed at this barrier).
     pub fn apply_book(
         &mut self,
         at: Ts,
@@ -491,7 +600,7 @@ impl<'a> SymbolLane<'a> {
         campaigns: &[CampaignView],
         fills: &[FillFact],
         btc: &[BtcZoneState],
-        recipes: &BTreeMap<CardKind, Vec<RecipeVersion>>,
+        packages: &dyn crypto_scenario::book::CardPackageSelector,
     ) -> Result<(), KernelError> {
         let closed = std::mem::take(&mut self.closed);
         if closed.is_empty() {
@@ -502,10 +611,24 @@ impl<'a> SymbolLane<'a> {
             campaigns,
             fills,
             btc,
-            recipes,
+            packages,
             late: false,
         };
         out.book = self.driver.step_book(at, closed, &ctx, &mut sink)?;
+        for record in &sink.package_decisions {
+            out.transitions.push(DurableTransition::build(
+                DurableTransitionKind::PackageEvaluated,
+                record.at,
+                record,
+            )?);
+        }
+        for record in &sink.package_reviews {
+            out.transitions.push(DurableTransition::build(
+                DurableTransitionKind::PackageEvaluated,
+                record.at,
+                record,
+            )?);
+        }
         for line in &sink.revisions {
             out.transitions.push(DurableTransition::build(
                 kind_of_revision(line.revision_kind),

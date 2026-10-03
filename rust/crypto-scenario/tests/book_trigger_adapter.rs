@@ -81,6 +81,7 @@ fn scenario_card(geometry: EpisodeGeom) -> Fallible<ScenarioCard> {
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {
+            package: None,
             map_revision: Revision(1),
             recipe_versions: Vec::new(),
             config_hash: Digest32([3; 32]),
@@ -166,6 +167,7 @@ fn book_view_feeds_trigger_and_intent() -> TestResult {
     let filled = BTreeSet::new();
     let view = BookCardContext {
         card: &card,
+        package_review: None,
         pair: None,
         consume: ConsumeKey::Touch(TOUCH),
         anchor: anchor(&geometry),
@@ -190,6 +192,7 @@ fn book_view_feeds_trigger_and_intent() -> TestResult {
         decision_at: at(70),
         quote: None,
         room_limit_px: p("105"),
+        reference_px: None,
         open_orders: &[],
         btc_support_held: None,
     };

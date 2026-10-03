@@ -346,7 +346,7 @@ fn leg(layer: u64, units: i64) -> LegReservation {
 }
 
 #[test]
-fn filled_risk_reconciles_with_the_budget_and_a_late_fill_after_cancel_breaks_it() -> TestResult {
+fn filled_risk_reconciles_after_cancel_without_reopening_the_released_grant() -> TestResult {
     let policy = ReservationPolicy::INITIAL;
     let mut budget = CampaignBudget::open(
         CAMPAIGN,
@@ -373,10 +373,15 @@ fn filled_risk_reconciles_with_the_budget_and_a_late_fill_after_cancel_breaks_it
         &request(2, policy.stage_split.confirmation)?,
         leg(2, 35),
     )?;
-    budget.release(ReservationId(2), ReleaseReason::Cancelled)?;
+    let original_release = budget.release(ReservationId(2), ReleaseReason::Cancelled)?;
     // A fill that raced the cancel is real inventory (EXEC-04): the ledger books it, the budget
-    // cannot, and the reconciliation identity fails (R0 RECONCILE).
-    let late = shadow(Qty(5 * E8), px(99), Liquidity::Maker, 2)?;
+    // cannot use its normal open-reservation path, so R0 RECONCILE detects the mismatch until
+    // the original grant's late cumulative settlement is recorded.
+    let late = ShadowFill::try_from(ShadowFillFields {
+        intent_hash: request(2, policy.stage_split.confirmation)?.intent_hash,
+        late: true,
+        ..shadow(Qty(5 * E8), px(99), Liquidity::Maker, 2)?.into_fields()
+    })?;
     book(
         &mut ledger,
         &late,
@@ -394,6 +399,37 @@ fn filled_risk_reconciles_with_the_budget_and_a_late_fill_after_cancel_breaks_it
             ..
         })
     ));
+    assert_eq!(
+        budget.reconcile_released_fill(
+            ReservationId(2),
+            late.intent_hash,
+            late.qty,
+            Money::notional(px(1), late.qty)
+        )?,
+        usdt(5)
+    );
+    ledger.validate_against_budget(&budget)?;
+    assert_eq!(budget.outstanding_risk()?, Money(0));
+    assert_eq!(
+        budget.released_reservation(ReservationId(2)),
+        Some(&original_release)
+    );
+    assert_eq!(
+        budget.stage_status(EntryStage::Confirmation),
+        Some(crypto_campaign::reservation::StageStatus::Closed(
+            ReleaseReason::Cancelled
+        ))
+    );
+    assert_eq!(
+        budget.reconcile_released_fill(
+            ReservationId(2),
+            late.intent_hash,
+            late.qty,
+            Money::notional(px(1), late.qty)
+        )?,
+        Money(0)
+    );
+    ledger.validate_against_budget(&budget)?;
     Ok(())
 }
 

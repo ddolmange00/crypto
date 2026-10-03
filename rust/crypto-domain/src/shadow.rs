@@ -62,6 +62,13 @@ pub struct Counterfactual {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrderIntentBody {
+    /// Full bundle identity; None decodes historical/primitive records, never new runtime entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<Box<crate::strategy_activation::PackagePin>>,
+    /// Exact BUILD winner or the campaign's pinned owner for PYRAMID. Historical None is
+    /// decoded unchanged; the runtime validates this binding before a new shadow increase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<crate::ids::RecipeVersion>,
     pub campaign_id: CampaignId,
     pub layer_id: LayerId,
     pub symbol: Symbol,

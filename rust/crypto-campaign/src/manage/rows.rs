@@ -128,7 +128,8 @@ impl<'a> Scan<'a> {
             .promotion
             .as_ref()
             .is_some_and(BTreeSet::is_empty);
-        Ok(eligible
+        Ok(self.input.permissions.promote
+            && eligible
             && self.blocks.is_empty()
             && self.column != Alignment::Against
             && compute_runner_qty(self.input)?.0 > 0)
@@ -306,8 +307,9 @@ fn read_r10_blocks(scan: &Scan) -> Vec<IncreaseBlock> {
         (gates.event_window, IncreaseBlock::EventWindow),
         (gates.storage_w4, IncreaseBlock::StorageW4),
         (gates.llm_fallback, IncreaseBlock::LlmFallback),
+        (gates.package_add_blocked, IncreaseBlock::ThesisDegrade),
         (
-            scan.cell == Some(MatrixCell::Unsupported),
+            gates.package_unavailable || scan.cell == Some(MatrixCell::Unsupported),
             IncreaseBlock::UnknownUnsupported,
         ),
         (
@@ -402,7 +404,8 @@ fn row_r15(scan: &mut Scan) -> RowResult {
         .health
         .continuation
         .contains(&ContinuationCause::PullbackResume);
-    let fires = proof
+    let fires = scan.input.permissions.pyramid_pullback
+        && proof
         && scan.input.advance.pyramid_pullback_eligible
         && scan.blocks.is_empty()
         && scan.column == Alignment::With;
@@ -418,7 +421,7 @@ fn row_r16(scan: &mut Scan) -> RowResult {
         .input
         .advance
         .build_stage
-        .filter(|_| scan.blocks.is_empty());
+        .filter(|_| scan.input.permissions.build && scan.blocks.is_empty());
     Ok(stage.map(|stage| {
         let mut draft = Draft::new(ManageRule::R16, Why::Build, &[A::Build]);
         draft.increase = Some(IncreaseKind::Build(stage));
@@ -428,7 +431,8 @@ fn row_r16(scan: &mut Scan) -> RowResult {
 
 fn row_r17(scan: &mut Scan) -> RowResult {
     let input = scan.input;
-    let fires = input.target.event == TEvent::Expire || input.advance.new_blocking_inside;
+    let fires = input.permissions.replan
+        && (input.target.event == TEvent::Expire || input.advance.new_blocking_inside);
     Ok(fires.then(|| Draft::new(ManageRule::R17, Why::Replan, &[A::Replan])))
 }
 

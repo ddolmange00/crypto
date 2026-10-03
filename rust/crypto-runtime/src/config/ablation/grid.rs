@@ -26,6 +26,9 @@ use serde::Serialize;
 use crypto_domain::num::Rate;
 
 use super::apply::{ArmConfig, build_delta_config};
+use super::hypothesis::{
+    HYPOTHESES, HYPOTHESES_FREEZE_SCHEMA, HYPOTHESES_REGISTERED_AT,
+};
 use super::hash::format_rate;
 use super::{AblationError, ArmValue, ConfigKey};
 use crate::config::check::{CONFIG_HASH_TAG, compute_arm_config_hash};
@@ -258,9 +261,13 @@ pub const R07A_GRID: [GridRow; 38] = [
     ),
 ];
 
-/// The registered row `row`, or `None` (T135 refusal by the caller).
+/// The registered row `row` (R07-a 1..=38 or a hypothesis row 101+, `super::hypothesis`), or
+/// `None` (T135 refusal by the caller).
 pub fn find_grid_row(row: u8) -> Option<&'static GridRow> {
-    R07A_GRID.iter().find(|candidate| candidate.row == row)
+    R07A_GRID
+        .iter()
+        .chain(HYPOTHESES.iter())
+        .find(|candidate| candidate.row == row)
 }
 
 /// The policies and section hashes of row `row` (module docs).
@@ -330,5 +337,17 @@ pub fn describe_grid() -> Result<GridFreeze, AblationError> {
         registered_at: GRID_REGISTERED_AT.to_string(),
         hash_tag: CONFIG_HASH_TAG.to_string(),
         rows: R07A_GRID.iter().map(describe_row).collect::<Result<_, _>>()?,
+    })
+}
+
+/// The hypothesis rows as their freeze file holds them (`super::hypothesis`).
+pub fn describe_hypotheses() -> Result<GridFreeze, AblationError> {
+    Ok(GridFreeze {
+        schema: HYPOTHESES_FREEZE_SCHEMA.to_string(),
+        canon: "STRATEGY §10 EVID-00 튜닝 규약 (새 가설 사전 등록) · session_20260930_entry_diag"
+            .to_string(),
+        registered_at: HYPOTHESES_REGISTERED_AT.to_string(),
+        hash_tag: CONFIG_HASH_TAG.to_string(),
+        rows: HYPOTHESES.iter().map(describe_row).collect::<Result<_, _>>()?,
     })
 }

@@ -144,6 +144,10 @@ pub struct ThesisFacts {
 /// R10 increase blockers other than kill (MGMT-01 R10 · MGMT-05 · MGMT-07 · §3 OBS-07).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GateFacts {
+    /// Missing/invalid pinned management consumer; R10 UNKNOWN_UNSUPPORTED, protection continues.
+    pub package_unavailable: bool,
+    /// Validated package soft/add or hard/emergency axes may only restrict increases.
+    pub package_add_blocked: bool,
     /// DATA_GAP (capability MISSING for the symbol). Filled by: runtime capability mask.
     pub data_gap: bool,
     /// `MARK_UNAVAILABLE` (MGMT-05 four mark sources missing). Filled by: crypto-shadow mark chain.
@@ -230,6 +234,8 @@ pub struct AdvanceFacts {
 /// Every fact of one evaluation (MGMT-00 입력 축).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManageInput {
+    /// Evaluated owner-bound package filters; never controls protection or reductions.
+    pub permissions: crypto_scenario::bundle::management::ManagementPermissions,
     pub campaign_id: CampaignId,
     pub side: Side,
     /// Decision instant (MGMT-07 네 개의 시간 `decision_at`). Filled by: runtime step clock.

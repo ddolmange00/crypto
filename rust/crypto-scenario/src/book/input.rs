@@ -1,9 +1,8 @@
 //! Step inputs and outputs of the scenario book (PLAN I26 C50-01 · C50-05; ARCHITECTURE §5-5
 //! step ⑦: scenario reads the previous step's `CampaignView`). Plain data; no IO.
-use std::collections::BTreeMap;
 
 use crypto_domain::campaign::CampaignView;
-use crypto_domain::ids::{CardId, Digest32, LevelTrackId, RecipeVersion, Revision, ViewId};
+use crypto_domain::ids::{CardId, Digest32, LevelTrackId, Revision, ViewId};
 use crypto_domain::level::{LevelEvent, LevelEventKey, LsmState};
 use crypto_domain::num::{Px, Rate, Ts};
 use crypto_domain::scenario::{CardKind, EntryStage, ScenarioCard, ScenarioRevision};
@@ -43,7 +42,7 @@ pub struct StepInput<'a> {
     pub btc: &'a [BtcZoneState],
     pub macro_windows: &'a [MacroWindow],
     /// Pinned recipe versions allowed per card kind (recipe layer's catalog).
-    pub recipes: &'a BTreeMap<CardKind, Vec<RecipeVersion>>,
+    pub packages: &'a dyn super::CardPackageSelector,
 }
 
 /// Cost inputs of one symbol (SC-CORE `slip`, `fund_rate`); the capability mask decides which
@@ -64,6 +63,8 @@ pub struct SymbolStep<'a> {
     pub capabilities: SymbolCapabilities,
     pub costs: CostInputs,
     pub stfs: &'a [StfStep<'a>],
+    /// Last confirmed observation per TF, including a missing/gapped close. Never a forming bar.
+    pub trends: &'a [crate::bundle::facts::TrendObservation],
 }
 
 /// One sTF of one symbol.
@@ -125,6 +126,9 @@ pub enum WhyNot {
     NotReady(NotReadyCause),
     /// ① the view is not an active (nearest anchor-eligible) level (N1).
     NotActive,
+    PackageIneligible,
+    /// Common gate passed, but the package's stricter room floor refused creation.
+    PackageRoomFail,
     /// ② no T1 beyond the anchor.
     NoTarget,
     RoomFail,
@@ -236,6 +240,8 @@ pub enum CardSignal {
 
 #[derive(Debug, Clone, Default)]
 pub struct StepOutput {
+    pub package_decisions: Vec<super::PackageDecisionRecord>,
+    pub package_reviews: Vec<super::PackageReviewRecord>,
     pub revisions: Vec<RevisionRecord>,
     pub funnel: Vec<FunnelRecord>,
     /// Arbitration of the cards created or TRIGGERED in this step, admission-key order per symbol.

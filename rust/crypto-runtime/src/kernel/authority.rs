@@ -109,3 +109,33 @@ pub(super) fn apply_capabilities(
     }
     Ok(())
 }
+
+/// Registry requests are not kill-clear/full-exit requests and cannot mutate the authority latch.
+pub(super) fn apply_package_activations(
+    state: &mut DecisionState,
+    commands: &[crypto_domain::strategy_activation::PackageActivation],
+    genesis: Ts,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    for command in commands {
+        let result = state
+            .package_registry
+            .apply_activation(
+                command,
+                at,
+                genesis,
+                state.authority.kill_epoch,
+                &state.capabilities,
+            )
+            .map_err(|error| KernelError::Campaign(error.to_string()))?;
+        if !result.duplicate {
+            work.push(
+                DurableTransitionKind::PackageActivation,
+                at,
+                &result.receipt,
+            )?;
+        }
+    }
+    Ok(())
+}

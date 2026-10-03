@@ -67,6 +67,60 @@ impl StepCampaign<'_> {
         meta: &ApprovedEntryMeta,
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
+        let pin = order
+            .body
+            .package
+            .as_ref()
+            .ok_or_else(|| effect_error("NO_PACKAGE_PIN: increase refused"))?;
+        state
+            .package_registry
+            .require_entry_programs(pin)
+            .map_err(effect_error)?;
+        let campaign = state
+            .campaigns
+            .get(&meta.campaign_id)
+            .ok_or_else(|| effect_error("increase campaign is present"))?;
+        if campaign.pin.package.as_ref() != Some(pin) {
+            return Err(effect_error("increase package differs from campaign pin"));
+        }
+        let recipe = order
+            .body
+            .recipe
+            .as_ref()
+            .ok_or_else(|| effect_error("increase has no selected recipe"))?;
+        let bundle = state
+            .package_registry
+            .fetch_pinned(pin)
+            .map_err(effect_error)?;
+        crypto_scenario::bundle::binding::validate_increase_recipe(
+            bundle.ir(),
+            &campaign.pin,
+            recipe,
+            meta.kind,
+        )
+        .map_err(effect_error)?;
+        if matches!(meta.kind, LayerKind::Build(_)) {
+            let card_id = state
+                .campaigns
+                .get(&meta.campaign_id)
+                .ok_or_else(|| effect_error("increase campaign is present"))?
+                .card_id;
+            let book = lanes
+                .iter()
+                .find(|lane| lane.symbol() == meta.symbol)
+                .ok_or_else(|| effect_error("increase symbol lane is present"))?
+                .book()
+                .read_card(card_id)
+                .map_err(effect_error)?
+                .ok_or_else(|| effect_error("increase card is present"))?;
+            if !book
+                .package_review
+                .is_some_and(|r| r.allows_entry(book.card, self.at))
+                || book.card.pin.package.as_ref() != Some(pin)
+            {
+                return Err(effect_error("PACKAGE_REVIEW_BLOCKED: increase refused"));
+            }
+        }
         let working = WorkingOrder::open(
             order.clone(),
             kill_epoch,
@@ -96,6 +150,8 @@ impl StepCampaign<'_> {
             .map_err(effect_error)?;
         let body = &order.body;
         let payload = OrderPayload {
+            recipe: body.recipe.clone(),
+            package: body.package.clone(),
             symbol: meta.symbol,
             campaign_id: meta.campaign_id,
             card_id: state.campaigns.get(&meta.campaign_id).map(|c| c.card_id),
@@ -119,6 +175,8 @@ impl StepCampaign<'_> {
             order.intent_hash,
             StageOrder {
                 order: step.order,
+                approval_intent_hash: meta.approval_intent_hash,
+                consumed_fills: 0,
                 campaign_id: meta.campaign_id,
                 symbol: meta.symbol,
                 kind: meta.kind,
@@ -280,7 +338,11 @@ impl StepCampaign<'_> {
         let emergency = stop_outward(raw, tick, side).ok()?;
         let resting = order.order.resting_px()?;
         let t1 = book.gate.t1_near;
-        let thresholds = policies.scenario.gate_thresholds(book.card.alignment);
+        let mut thresholds = policies.scenario.gate_thresholds(book.card.alignment);
+        let pin = book.card.pin.package.as_ref()?;
+        let bundle = state.package_registry.fetch_pinned(pin).ok()?;
+        let floor = i64::try_from(bundle.ir().declaration.scenario.limits.min_room_r.e8).ok()?;
+        thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
         let reading = room_gate(side, resting, emergency, t1, &terms, thresholds).ok()?;
         if reading.verdict != RoomVerdict::Pass || reading.u.0 <= 0 {
             return None;
@@ -322,6 +384,19 @@ impl StepCampaign<'_> {
             return Some(UpstreamCancel::MacroWindow);
         }
         let campaign = state.campaigns.get(&order.campaign_id)?;
+        let pin = &order.order.intent().body.package;
+        if pin != &campaign.pin.package
+            || !pin.as_ref().is_some_and(|pin| {
+                state.package_registry.can_increase(
+                    pin,
+                    order.symbol,
+                    campaign.stf,
+                    &state.capabilities,
+                )
+            })
+        {
+            return Some(UpstreamCancel::StageRecheckFailed);
+        }
         if matches!(order.kind, LayerKind::Pyramid(_)) {
             // A PYRAMID layer lives by its own time box (EXEC-00 `exec.time_box` PYRAMID ① 3 ·
             // ② 1 sTF bars), not the entry card's TTL: the card may have left the book while the
@@ -329,6 +404,12 @@ impl StepCampaign<'_> {
             return None;
         }
         let card = lane.and_then(|l| l.book().read_card(campaign.card_id).ok().flatten());
+        if card.as_ref().is_some_and(|ctx| {
+            ctx.package_review
+                .is_some_and(|review| !review.allows_entry(ctx.card, self.at))
+        }) {
+            return Some(UpstreamCancel::StageRecheckFailed);
+        }
         match card {
             None => Some(UpstreamCancel::Ttl),
             Some(ctx)
@@ -347,7 +428,6 @@ impl StepCampaign<'_> {
         order: &StageOrder,
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
-        state.orders.remove(&order.order.intent_hash());
         let booked = order.order.booked();
         let state_name = order.order.state();
         let reason = match (booked.0 > 0, state_name) {
@@ -356,18 +436,55 @@ impl StepCampaign<'_> {
             (false, _) if !state.authority.mode.allows_new_risk() => ReleaseReason::Killed,
             _ => ReleaseReason::Cancelled,
         };
-        if let Some(c) = state.campaigns.get_mut(&order.campaign_id) {
-            let _ = c.budget.release(order.reservation_id, reason);
+        if let Some(c) = state.campaigns.get_mut(&order.campaign_id)
+            && c.budget
+                .released_reservation(order.reservation_id)
+                .is_none()
+        {
+            c.budget
+                .release(order.reservation_id, reason)
+                .map_err(effect_error)?;
         }
+        let source_id = crate::kernel::terminal_source::archive_stage_order(
+            state,
+            order,
+            self.at,
+            crate::kernel::terminal_source::OrderRemoval::NativeTerminal,
+            work,
+        )?;
+        state.orders.remove(&order.order.intent_hash());
         if state_name != OrderState::Filled {
             work.push(
                 K::ShadowOrderCanceled,
                 self.at,
                 &OrderClosedPayload {
+                    source_id,
                     symbol: order.symbol,
                     campaign_id: order.campaign_id,
                     intent_hash: order.order.intent_hash().to_hex(),
-                    cause: format!("{state_name:?}:{reason:?}"),
+                    cause: if state
+                        .campaigns
+                        .get(&order.campaign_id)
+                        .is_some_and(|campaign| {
+                            order
+                                .order
+                                .intent()
+                                .body
+                                .package
+                                .as_ref()
+                                .is_some_and(|pin| {
+                                    !state.package_registry.can_increase(
+                                        pin,
+                                        order.symbol,
+                                        campaign.stf,
+                                        &state.capabilities,
+                                    )
+                                })
+                        }) {
+                        format!("PACKAGE_INELIGIBLE:{state_name:?}:{reason:?}")
+                    } else {
+                        format!("{state_name:?}:{reason:?}")
+                    },
                     booked_e8: booked.0,
                 },
             )?;

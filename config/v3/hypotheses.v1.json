@@ -1,0 +1,39 @@
+{
+  "schema": "crypto.v3.hypotheses.v1",
+  "canon": "STRATEGY §10 EVID-00 튜닝 규약 (새 가설 사전 등록) · session_20260930_entry_diag",
+  "registered_at": "2026-09-30",
+  "hash_tag": "crypto.v3.AblationConfig.v1",
+  "rows": [
+    {
+      "row": 101,
+      "axis": "H-ENTRY-1 exec.entry_price",
+      "label": "TRIGGER_CLOSE",
+      "delta": {
+        "exec.entry_price": "TRIGGER_CLOSE"
+      },
+      "config_hash": "d31efcb002043c45ae28269492aa2a1004391f15a725e26b8b15f167da6e3bd4",
+      "pending": null
+    },
+    {
+      "row": 102,
+      "axis": "H-RUN-1 mgmt.runner_trail_tf",
+      "label": "M15",
+      "delta": {
+        "mgmt.runner_trail_tf": "M15"
+      },
+      "config_hash": "9e84cb4b37c1663edcfc2aba574459815b75d87ddaaa007e1ad6b40cdb950e57",
+      "pending": null
+    },
+    {
+      "row": 103,
+      "axis": "H-ENTRY-1 × H-RUN-1",
+      "label": "TRIGGER_CLOSE · M15",
+      "delta": {
+        "exec.entry_price": "TRIGGER_CLOSE",
+        "mgmt.runner_trail_tf": "M15"
+      },
+      "config_hash": "49b54d0889d5c28f08be06776f1ef93a67ec407e5fc69bb1f0b8d6564b25d094",
+      "pending": null
+    }
+  ]
+}

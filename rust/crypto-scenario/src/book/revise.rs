@@ -27,7 +27,7 @@ use crypto_map::targets::select_nearer_t1;
 
 use super::create::select_card_targets;
 use super::input::{StfStep, SymbolStep};
-use super::pricing::{Reprice, compute_pricing, view_anchor};
+use super::pricing::{Reprice, compute_pricing, read_package_thresholds, view_anchor};
 use super::{BookError, ScenarioBook, StepContext};
 use crate::cards::build_card_targets;
 use crate::risk_geometry::{entry_price_limit, room_gate};
@@ -167,7 +167,7 @@ impl ScenarioBook {
             terms: pricing.terms,
             tick: symbol.tick,
         };
-        match self.evaluate_reprice(ctx.policy, card_id, &reprice)? {
+        match self.evaluate_reprice(ctx, card_id, &reprice)? {
             CardGateOutcome::Pass(_) => {
                 let cause = RevisionCause::MapRevision {
                     map_revision: ctx.input.map_revision,
@@ -203,7 +203,7 @@ impl ScenarioBook {
         };
         // I and E stay as they are (frozen at the first fill, re-derived at posting otherwise).
         let emergency = card.emergency_px;
-        let thresholds = ctx.policy.gate_thresholds(card.alignment);
+        let thresholds = read_package_thresholds(ctx, card)?;
         let terms = &pricing.terms;
         let reading = room_gate(side, entry_px, emergency, t1_near, terms, thresholds)?;
         let limit = entry_price_limit(side, t1_near, emergency, terms, thresholds, symbol.tick)?;

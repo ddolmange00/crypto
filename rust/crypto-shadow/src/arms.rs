@@ -31,6 +31,7 @@
 use crypto_domain::num::{E8, NumError, Px, Qty, Rate, Ts};
 use crypto_domain::shadow::FillArm;
 use crypto_domain::symbol::Side;
+use serde::{Deserialize, Serialize};
 
 /// Closed last-trade 1m bar (ARCHITECTURE §3-3 R1), `[open_time, open_time + 1m)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +139,7 @@ pub fn is_traded_through(side: Side, limit: Px, bar: &TradeBar) -> bool {
 }
 
 /// Whether the queue arm may still count fills.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QueueStatus {
     Active,
     /// The tape could not prove continuity (module decisions); no further queue fills.
@@ -146,7 +147,8 @@ pub enum QueueStatus {
 }
 
 /// Queue-arm state of one order at its current resting price.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QueueArm {
     /// Effective queue still ahead at the resting price.
     pub ahead: Qty,
@@ -275,7 +277,8 @@ pub fn advance_queue_arm(
 }
 
 /// Cumulative fill of each arm for one order (each arm is its own deterministic hypothesis).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArmCumulative {
     pub tob: Qty,
     pub trade_through: Qty,

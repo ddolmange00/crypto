@@ -80,11 +80,14 @@ pub const fn lane_of(kind: K) -> LedgerLane {
         | K::OrderIntent
         | K::ManageIntent
         | K::AuthorityChanged
+        | K::PackageActivation
         | K::HumanOverride => LedgerLane::P0,
         K::ShadowOrderCreated
         | K::ShadowOrderAmended
         | K::ShadowOrderCanceled
+        | K::ShadowOrderSourceArchived
         | K::FillObserved
+        | K::FundingSettled
         | K::EntryIntent
         | K::CapitalReserved
         | K::CapitalReleased
@@ -92,6 +95,7 @@ pub const fn lane_of(kind: K) -> LedgerLane {
         | K::CampaignClosed
         | K::EventQuarantined => LedgerLane::P1,
         K::MapRevision
+        | K::PackageEvaluated
         | K::LevelEvent
         | K::TrendRevision
         | K::BarRevised

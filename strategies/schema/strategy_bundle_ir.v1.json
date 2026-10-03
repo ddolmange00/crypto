@@ -1,0 +1,1223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "crypto.v3.strategy_bundle_ir.v1",
+  "title": "Compiled full strategy bundle IR v1",
+  "description": "Canonical compiled IR mirror. Loader must recompile complete declarations and embedded recipes; schema or hashes alone do not validate instructions/condition indices.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "engine_version",
+    "common_policy_hash",
+    "declaration",
+    "recipes",
+    "conditions",
+    "regime",
+    "scenario",
+    "entry",
+    "management"
+  ],
+  "properties": {
+    "schema": {
+      "const": "crypto.v3.strategy_bundle_ir.v1"
+    },
+    "engine_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "declaration": {
+      "$ref": "#/$defs/declaration"
+    },
+    "recipes": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/recipe_ir"
+      }
+    },
+    "conditions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "recipe_id",
+          "condition"
+        ],
+        "properties": {
+          "recipe_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "condition": {
+            "$ref": "strategy_package.v1.json#/$defs/condition"
+          }
+        }
+      },
+      "minItems": 1
+    },
+    "regime": {
+      "$ref": "#/$defs/program"
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "create",
+        "invalidate"
+      ],
+      "properties": {
+        "create": {
+          "$ref": "#/$defs/program"
+        },
+        "invalidate": {
+          "$ref": "#/$defs/program"
+        }
+      }
+    },
+    "entry": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "recipe_id",
+          "stage",
+          "when"
+        ],
+        "properties": {
+          "recipe_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "stage": {
+            "enum": [
+              "SCOUT",
+              "CONFIRMATION",
+              "CONVICTION"
+            ]
+          },
+          "when": {
+            "$ref": "#/$defs/program"
+          }
+        }
+      },
+      "minItems": 1
+    },
+    "management": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "build",
+          "pyramid",
+          "promote",
+          "replan"
+        ],
+        "properties": {
+          "build": {
+            "$ref": "#/$defs/program"
+          },
+          "pyramid": {
+            "$ref": "#/$defs/program"
+          },
+          "promote": {
+            "$ref": "#/$defs/program"
+          },
+          "replan": {
+            "$ref": "#/$defs/program"
+          }
+        }
+      }
+    },
+    "common_policy_hash": {
+      "$ref": "#/$defs/digest"
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "package_key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        }
+      }
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "condition_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipe_id",
+        "condition_id"
+      ],
+      "properties": {
+        "recipe_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "condition_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "fact": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "always"
+          ],
+          "properties": {
+            "always": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "direction"
+          ],
+          "properties": {
+            "direction": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "timeframe",
+                "value"
+              ],
+              "properties": {
+                "timeframe": {
+                  "enum": [
+                    "M1",
+                    "M5",
+                    "M15",
+                    "H1",
+                    "H4",
+                    "D1",
+                    "W1",
+                    "MO1"
+                  ]
+                },
+                "value": {
+                  "enum": [
+                    "UP",
+                    "DOWN",
+                    "RANGE",
+                    "TRANSITION",
+                    "UNKNOWN"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "health"
+          ],
+          "properties": {
+            "health": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "timeframe",
+                "value"
+              ],
+              "properties": {
+                "timeframe": {
+                  "enum": [
+                    "M1",
+                    "M5",
+                    "M15",
+                    "H1",
+                    "H4",
+                    "D1",
+                    "W1",
+                    "MO1"
+                  ]
+                },
+                "value": {
+                  "enum": [
+                    "HEALTHY",
+                    "WEAKENING",
+                    "BROKEN",
+                    "UNKNOWN"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "maturity"
+          ],
+          "properties": {
+            "maturity": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "timeframe",
+                "value"
+              ],
+              "properties": {
+                "timeframe": {
+                  "enum": [
+                    "M1",
+                    "M5",
+                    "M15",
+                    "H1",
+                    "H4",
+                    "D1",
+                    "W1",
+                    "MO1"
+                  ]
+                },
+                "value": {
+                  "enum": [
+                    "EARLY",
+                    "MID",
+                    "LATE",
+                    "EXHAUSTED",
+                    "UNKNOWN"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "alignment"
+          ],
+          "properties": {
+            "alignment": {
+              "enum": [
+                "AGAINST",
+                "NEUTRAL",
+                "WITH"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "grade"
+          ],
+          "properties": {
+            "grade": {
+              "enum": [
+                "MAJOR",
+                "MINOR"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level_phase"
+          ],
+          "properties": {
+            "level_phase": {
+              "enum": [
+                "IDLE",
+                "APPROACHING",
+                "TESTING",
+                "HELD",
+                "BROKEN_PROV",
+                "EXPIRED"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "level_event"
+          ],
+          "properties": {
+            "level_event": {
+              "enum": [
+                "LEVEL_APPROACH",
+                "TOUCH",
+                "CLOSE_BREAK",
+                "LEVEL_HELD",
+                "TEST_TIMEOUT",
+                "ACCEPT",
+                "ROLE_FLIP",
+                "RETEST_PENDING",
+                "BREAK_VOID",
+                "BREAK_FAIL",
+                "LEVEL_LEAVE",
+                "LEVEL_EXPIRE",
+                "CAPABILITY_GAP",
+                "ROLE_UNCERTAIN"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "variant"
+          ],
+          "properties": {
+            "variant": {
+              "description": "SX-C and RB-C are refused by the validator (D-31 default disabled)",
+              "enum": [
+                "SB-R",
+                "SB-S",
+                "SB-F",
+                "SX-A",
+                "SX-C",
+                "RB-R",
+                "RB-C",
+                "RF-R",
+                "RF-U",
+                "RF-F"
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "capability"
+          ],
+          "properties": {
+            "capability": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "capability",
+                "state"
+              ],
+              "properties": {
+                "capability": {
+                  "enum": [
+                    "TRADE",
+                    "OHLCV_1M",
+                    "ORDERBOOK_L2",
+                    "BOOK_TICKER",
+                    "MARK",
+                    "FUNDING",
+                    "OPEN_INTEREST",
+                    "BASIS",
+                    "LIQUIDATION_PRINTS",
+                    "MACRO_EVENT",
+                    "CROSS_ASSET",
+                    "TEXT",
+                    "TAPE",
+                    "STORAGE"
+                  ]
+                },
+                "state": {
+                  "enum": [
+                    "READY",
+                    "MISSING",
+                    "STALE",
+                    "GAPPED",
+                    "OUT_OF_ORDER",
+                    "CONFLICTED",
+                    "DEGRADED",
+                    "RECOVERING"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fact"
+          ],
+          "properties": {
+            "fact": {
+              "$ref": "#/$defs/fact"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "condition"
+          ],
+          "properties": {
+            "condition": {
+              "$ref": "#/$defs/condition_ref"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "all"
+          ],
+          "properties": {
+            "all": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expression"
+              },
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "any"
+          ],
+          "properties": {
+            "any": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/expression"
+              },
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "not"
+          ],
+          "properties": {
+            "not": {
+              "$ref": "#/$defs/expression"
+            }
+          }
+        }
+      ]
+    },
+    "package_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "content_hash"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/package_key"
+        },
+        "content_hash": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine_versions",
+        "primitives"
+      ],
+      "properties": {
+        "engine_versions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "primitives": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "MAP",
+            "LSM",
+            "TREND",
+            "SCENARIO",
+            "ENTRY",
+            "MANAGEMENT",
+            "RECIPE_ADAPTER"
+          ],
+          "properties": {
+            "MAP": {
+              "type": "string",
+              "minLength": 1
+            },
+            "LSM": {
+              "type": "string",
+              "minLength": 1
+            },
+            "TREND": {
+              "type": "string",
+              "minLength": 1
+            },
+            "SCENARIO": {
+              "type": "string",
+              "minLength": 1
+            },
+            "ENTRY": {
+              "type": "string",
+              "minLength": 1
+            },
+            "MANAGEMENT": {
+              "type": "string",
+              "minLength": 1
+            },
+            "RECIPE_ADAPTER": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbols",
+        "scenario_tfs",
+        "variants",
+        "required_capabilities",
+        "optional_capabilities"
+      ],
+      "properties": {
+        "symbols": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "BTC",
+              "ETH",
+              "SOL",
+              "XRP",
+              "BNB"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "scenario_tfs": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "H1",
+              "H4"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "description": "SX-C and RB-C are refused by the validator (D-31 default disabled)",
+            "enum": [
+              "SB-R",
+              "SB-S",
+              "SB-F",
+              "SX-A",
+              "SX-C",
+              "RB-R",
+              "RB-C",
+              "RF-R",
+              "RF-U",
+              "RF-F"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "required_capabilities": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "TRADE",
+              "OHLCV_1M",
+              "ORDERBOOK_L2",
+              "BOOK_TICKER",
+              "MARK",
+              "FUNDING",
+              "OPEN_INTEREST",
+              "BASIS",
+              "LIQUIDATION_PRINTS",
+              "MACRO_EVENT",
+              "CROSS_ASSET",
+              "TEXT",
+              "TAPE",
+              "STORAGE"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "optional_capabilities": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "TRADE",
+              "OHLCV_1M",
+              "ORDERBOOK_L2",
+              "BOOK_TICKER",
+              "MARK",
+              "FUNDING",
+              "OPEN_INTEREST",
+              "BASIS",
+              "LIQUIDATION_PRINTS",
+              "MACRO_EVENT",
+              "CROSS_ASSET",
+              "TEXT",
+              "TAPE",
+              "STORAGE"
+            ]
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      }
+    },
+    "regime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "eligible_when"
+      ],
+      "properties": {
+        "eligible_when": {
+          "$ref": "#/$defs/expression"
+        }
+      }
+    },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "create_when",
+        "invalidate_when",
+        "ranking",
+        "limits"
+      ],
+      "properties": {
+        "create_when": {
+          "$ref": "#/$defs/expression"
+        },
+        "invalidate_when": {
+          "$ref": "#/$defs/expression"
+        },
+        "ranking": {
+          "enum": [
+            "COMMON_TOTAL_ORDER"
+          ]
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "min_room_r",
+            "max_ttl_bars"
+          ],
+          "properties": {
+            "min_room_r": {
+              "type": "string",
+              "pattern": "^-?[0-9]+(?:\\.[0-9]{1,8})?$"
+            },
+            "max_ttl_bars": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          }
+        }
+      }
+    },
+    "entry_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipe_id",
+        "stage",
+        "when"
+      ],
+      "properties": {
+        "recipe_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stage": {
+          "enum": [
+            "SCOUT",
+            "CONFIRMATION",
+            "CONVICTION"
+          ]
+        },
+        "when": {
+          "$ref": "#/$defs/expression"
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stages",
+        "cancellation",
+        "expiry",
+        "reentry",
+        "risk_execution"
+      ],
+      "properties": {
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry_binding"
+          },
+          "minItems": 1
+        },
+        "cancellation": {
+          "enum": [
+            "SC_CORE_STAGE_TABLE"
+          ]
+        },
+        "expiry": {
+          "enum": [
+            "SC_CORE_STAGE_TABLE"
+          ]
+        },
+        "reentry": {
+          "enum": [
+            "SC_CORE_REENTRY_TABLE"
+          ]
+        },
+        "risk_execution": {
+          "enum": [
+            "CAMPAIGN_COMMON_POLICY"
+          ]
+        }
+      }
+    },
+    "management_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recipe_id",
+        "build_when",
+        "pyramid_when",
+        "promote_when",
+        "replan_when"
+      ],
+      "properties": {
+        "recipe_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "build_when": {
+          "$ref": "#/$defs/expression"
+        },
+        "pyramid_when": {
+          "$ref": "#/$defs/expression"
+        },
+        "promote_when": {
+          "$ref": "#/$defs/expression"
+        },
+        "replan_when": {
+          "$ref": "#/$defs/expression"
+        }
+      }
+    },
+    "management": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rule",
+        "bindings"
+      ],
+      "properties": {
+        "rule": {
+          "enum": [
+            "CAMPAIGN_COMMON_MATRIX"
+          ]
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/management_binding"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "economic_status",
+        "evidence_refs",
+        "experiment_refs",
+        "input_manifest_refs",
+        "policy_fingerprint_refs",
+        "fixtures",
+        "counterexamples"
+      ],
+      "properties": {
+        "economic_status": {
+          "enum": [
+            "UNMEASURED",
+            "INCONCLUSIVE",
+            "PASS",
+            "FAIL"
+          ]
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "experiment_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "input_manifest_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "policy_fingerprint_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "fixtures": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "counterexamples": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "id",
+        "version",
+        "title",
+        "lifecycle",
+        "compatibility",
+        "scope",
+        "recipes",
+        "regime",
+        "scenario",
+        "entry",
+        "management",
+        "verification"
+      ],
+      "properties": {
+        "schema": {
+          "const": "crypto.v3.strategy_bundle.v1"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lifecycle": {
+          "enum": [
+            "DRAFT",
+            "CONTRACT_TESTED",
+            "RESEARCH_EVALUATED",
+            "PAPER_CANDIDATE",
+            "ACCEPTED",
+            "REJECTED"
+          ]
+        },
+        "compatibility": {
+          "$ref": "#/$defs/compatibility"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "recipes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/package_ref"
+          },
+          "minItems": 1
+        },
+        "regime": {
+          "$ref": "#/$defs/regime"
+        },
+        "scenario": {
+          "$ref": "#/$defs/scenario"
+        },
+        "entry": {
+          "$ref": "#/$defs/entry"
+        },
+        "management": {
+          "$ref": "#/$defs/management"
+        },
+        "verification": {
+          "$ref": "#/$defs/verification"
+        }
+      }
+    },
+    "instruction": {
+      "oneOf": [
+        {
+          "enum": [
+            "not"
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fact"
+              ],
+              "properties": {
+                "fact": {
+                  "$ref": "#/$defs/fact"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "condition"
+              ],
+              "properties": {
+                "condition": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "all"
+              ],
+              "properties": {
+                "all": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "any"
+              ],
+              "properties": {
+                "any": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instructions",
+        "max_stack"
+      ],
+      "properties": {
+        "instructions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/instruction"
+          },
+          "minItems": 1
+        },
+        "max_stack": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "recipe_ir": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reference",
+        "package",
+        "stages",
+        "axes"
+      ],
+      "properties": {
+        "reference": {
+          "$ref": "#/$defs/package_ref"
+        },
+        "package": {
+          "$ref": "strategy_package.v1.json"
+        },
+        "stages": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "SCOUT",
+              "CONFIRMATION",
+              "CONVICTION"
+            ]
+          },
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "minItems": 1
+          }
+        },
+        "axes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "hard_invalidations",
+            "emergency_invalidations",
+            "soft_disqualifiers",
+            "add_blockers",
+            "continuation_proofs"
+          ],
+          "properties": {
+            "hard_invalidations": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "minItems": 0
+            },
+            "emergency_invalidations": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "minItems": 0
+            },
+            "soft_disqualifiers": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "minItems": 0
+            },
+            "add_blockers": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "minItems": 0
+            },
+            "continuation_proofs": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "minItems": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}

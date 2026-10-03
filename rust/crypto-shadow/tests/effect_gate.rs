@@ -38,6 +38,51 @@ fn scout_policy() -> crypto_domain::trigger::LimitPolicy {
     limit_policy(Side::Long, px(10_030), px(10_030), at(10))
 }
 
+#[test]
+fn pending_partial_and_full_reductions_keep_protection_on_the_actual_inventory() -> TestResult {
+    let clear = authority(2, KillMode::Clear)?;
+    let budgets = budgets()?;
+    let campaign_id = CampaignId(3);
+    let actual = exposure(Side::Long, 8);
+    let exposures = BTreeMap::from([(campaign_id, actual)]);
+    let ctx = EffectContext {
+        authority: &clear,
+        budgets: &budgets,
+        exposures: &exposures,
+        now: at(1),
+    };
+    for requested in [3, 8, 12] {
+        let result = outcomes(effect_gate(
+            vec![
+                EffectRequest::Reduce {
+                    order: reduce_intent(campaign_id, Side::Long, requested, at(1))?,
+                },
+                EffectRequest::ProtectionRearm {
+                    campaign_id,
+                    stop: actual.realtime_stop,
+                    qty: qty(12),
+                },
+            ],
+            &ctx,
+            &mut SpentIntents::new(),
+        ));
+        let EffectOutcome::Admitted(AdmittedEffect::Reduce { qty: reduced, .. }) = result[0].1
+        else {
+            return Err("reduction must be admitted".into());
+        };
+        assert_eq!(reduced, qty(requested.min(8)));
+        assert_eq!(
+            result[1].1,
+            EffectOutcome::Admitted(AdmittedEffect::ProtectionRearm {
+                campaign_id,
+                stop: actual.realtime_stop,
+                qty: actual.inventory,
+            })
+        );
+    }
+    Ok(())
+}
+
 /// (request index, outcome) in application order.
 fn outcomes(
     verdicts: Vec<crypto_shadow::effect_gate::EffectVerdict>,

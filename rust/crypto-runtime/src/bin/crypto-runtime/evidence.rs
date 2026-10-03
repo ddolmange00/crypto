@@ -40,7 +40,7 @@ pub(super) struct ReplayArgs {
     /// Run manifest (JSON, `crypto_runtime::replay::manifest`; its `stage` must match).
     #[arg(long)]
     run_manifest: PathBuf,
-    /// JSONL output file (created or truncated).
+    /// JSONL output file. Kernel stage refuses to replace existing research evidence.
     #[arg(long)]
     out: PathBuf,
     #[arg(long, default_value = "data/lake")]
@@ -53,6 +53,9 @@ pub(super) struct ReplayArgs {
     /// Kernel stage: strategies root holding the recipe packages.
     #[arg(long, default_value = "strategies")]
     strategies: PathBuf,
+    /// Explicit full-package registry setup, required for every kernel run.
+    #[arg(long, default_value = "config/v3/strategy_registry.v1.toml")]
+    registry_manifest: PathBuf,
     /// Kernel stage: Tape materialization — monthly (streamed, bounded memory; default) or whole
     /// (one Tape in memory, the one-shot path). Same output either way.
     #[arg(long, default_value = "monthly", value_parser = ["monthly", "whole"])]
@@ -62,6 +65,9 @@ pub(super) struct ReplayArgs {
     /// baseline policies.
     #[arg(long)]
     grid: Option<u8>,
+    /// Kernel stage: reuse a completed sealed output only when current run identities match.
+    #[arg(long)]
+    resume: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -139,6 +145,9 @@ pub(super) struct PerfReplayArgs {
     mmr_table: PathBuf,
     #[arg(long, default_value = "strategies")]
     strategies: PathBuf,
+    /// Explicit full-package registry setup, required for every kernel run.
+    #[arg(long, default_value = "config/v3/strategy_registry.v1.toml")]
+    registry_manifest: PathBuf,
     /// Do not record the operator KILL_CLEAR fixture row at --from (genesis KILL_ENTRIES stays).
     #[arg(long)]
     no_clear: bool,
@@ -292,6 +301,7 @@ pub(super) fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> 
     if args.stage == "kernel" {
         return execute_kernel_stage_args(args);
     }
+    anyhow::ensure!(!args.resume, "--resume is supported only by --stage kernel");
     let command = ScenarioReplayCommand {
         manifest: args.run_manifest,
         out: args.out,
@@ -315,13 +325,16 @@ fn execute_kernel_stage_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
         ledger: args.ledger,
         mmr_table: args.mmr_table,
         strategies_root: args.strategies,
+        registry_manifest: args.registry_manifest,
         chunking,
         grid: args.grid,
+        resume: args.resume,
     };
     let report = execute_kernel_stage_observed(&command, &mut |run| {
         eprintln!("{}", build_run_line(run));
     })?;
     println!("{}", build_kernel_stage_line(&report));
+    println!("replay reused={}", report.reused);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -361,6 +374,7 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
         ledger: args.ledger,
         mmr_table: args.mmr_table,
         strategies_root: args.strategies,
+        registry_manifest: args.registry_manifest,
         clear_at: (!args.no_clear).then_some(crypto_domain::num::Ts(from_us)),
         policies: crypto_runtime::kernel::KernelPolicies::v3_initial(),
         faults: crypto_runtime::kernel::FaultPlan::default(),

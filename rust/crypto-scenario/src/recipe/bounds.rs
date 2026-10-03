@@ -12,7 +12,7 @@ const fn hundredths(units: i128) -> DecimalText {
 }
 
 /// Ceilings of the common policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct CampaignCommonBounds {
     /// `mgmt.max_adds` = 2 (§12 row "mgmt.add_risk_r / mgmt.max_adds"; MGMT-03 적격 `n < 2`).
     /// `# unverified initial`

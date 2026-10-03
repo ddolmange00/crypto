@@ -5,6 +5,10 @@
 //! pinned thesis keeps the first-fill band and gives the correct verdict.
 //!
 //! One synthetic zone [10 000, 10 100] (mid 10 050), A = 100, ε = 25 at the `lsm.*` initial values.
+#[path = "thesis_signal/first_fill.rs"]
+mod first_fill;
+#[path = "thesis_signal/first_fill_held.rs"]
+mod first_fill_held;
 use std::collections::BTreeSet;
 use std::error::Error;
 
@@ -184,6 +188,7 @@ fn card(kind: CardKind, pinned: Option<EpisodeGeom>) -> Fallible<ScenarioCard> {
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {
+            package: None,
             map_revision: Revision(1),
             recipe_versions: Vec::new(),
             config_hash: Digest32([3; 32]),

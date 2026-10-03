@@ -45,9 +45,7 @@ use crypto_shadow::protection::{
     BacklogEviction, MarkBar, ProtectionFill, ProtectionInput, StopLineAt, protection_eval,
 };
 
-use super::campaign::booking::{
-    book_reduce_fill, book_stage_fill, build_protection_payload, close_campaign,
-};
+use super::campaign::booking::{book_reduce_fill, build_protection_payload, close_campaign};
 use super::event::StepInputs;
 use super::payload::EvictionPayload;
 use super::state::{CampaignState, CampaignStepFacts, DecisionState};
@@ -94,6 +92,7 @@ pub(super) fn apply_minute_fills(
     for campaign in state.campaigns.values_mut() {
         campaign.step_facts = CampaignStepFacts::default();
     }
+    super::native_fills::book_pending_native_fills(state, at, work)?;
     for lane in lanes.iter() {
         let symbol = lane.symbol();
         let Some(bars) = inputs.bars.get(&symbol) else {
@@ -168,9 +167,13 @@ fn apply_order_bars(
             Side::Long => next.sweep_extreme.min(bar.low),
             Side::Short => next.sweep_extreme.max(bar.high),
         };
-        if let Some(fill) = outcome.booked {
-            book_stage_fill(state, &next, &fill, outcome.ambiguity.is_some(), at, work)?;
-        }
+        super::native_fills::book_recorded_stage_fills(
+            state,
+            &mut next,
+            outcome.ambiguity.is_some(),
+            at,
+            work,
+        )?;
         state.orders.insert(key, next);
     }
     Ok(())
@@ -338,7 +341,7 @@ pub(super) fn evaluate_protection(
         let ids: Vec<_> = state
             .campaigns
             .values()
-            .filter(|c| c.symbol == lane.symbol() && c.is_open() && c.inventory().0 > 0)
+            .filter(|c| c.symbol == lane.symbol() && c.inventory().0 > 0)
             .map(|c| c.campaign_id)
             .collect();
         for campaign_id in ids {
@@ -353,6 +356,12 @@ pub(super) fn evaluate_protection(
                 state: &protection,
                 line_history: &campaign.stop_lines,
                 inventory: campaign.inventory(),
+                inventory_history: campaign.ledger.protection_quantities(),
+                qty_step: config
+                    .specs
+                    .get(&campaign.symbol)
+                    .ok_or_else(|| protection_error("protection instrument spec unavailable"))?
+                    .step,
                 marks: &lane.marks,
                 decision_at: at,
                 slip,
@@ -369,10 +378,45 @@ pub(super) fn evaluate_protection(
             if let Some(evicted) = eval.evicted {
                 record_backlog_eviction(campaign, &evicted, at, work)?;
             }
+            if let Some(breach) = eval.unfilled_breach {
+                campaign.step_facts.unfilled_protection_breach = true;
+                let protection = campaign
+                    .protection
+                    .ok_or_else(|| protection_error("breach without protection"))?;
+                let mut payload = build_protection_payload(campaign, &protection);
+                payload.realtime_stop_e8 = breach.stop.px.0;
+                payload.realtime_version = breach.stop.version;
+                payload.minute_open_us = Some(breach.minute_open.0);
+                payload.late = at
+                    > breach
+                        .minute_open
+                        .checked_add(crypto_domain::num::Dur::MINUTE)
+                        .map_err(protection_error)?;
+                work.push(K::ProtectionTriggered, at, &payload)?;
+            }
             if let Some(stop_fill) = eval.fill {
+                super::campaign::manage::package_axes::record_package_emergency(
+                    state,
+                    lane,
+                    &stop_fill,
+                    at,
+                    &config.policies.protection,
+                    work,
+                )?;
                 book_stop_fill(state, campaign_id, &stop_fill, at, work)?;
             }
         }
+    }
+    // Already-filled versions remain historical. Re-arm surviving closed inventory only after
+    // this boundary's evaluation, so the next-boundary line cannot rewrite the current minute.
+    let residuals: Vec<_> = state
+        .campaigns
+        .values()
+        .filter(|c| c.closed.is_some() && c.inventory().0 > 0)
+        .map(|c| c.campaign_id)
+        .collect();
+    for id in residuals {
+        rearm_historical_residual(state, id, at, work)?;
     }
     Ok(())
 }
@@ -386,6 +430,21 @@ fn book_stop_fill(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
+    if state
+        .funding_settled
+        .get(
+            &state
+                .campaigns
+                .get(&campaign_id)
+                .ok_or_else(|| protection_error("campaign vanished"))?
+                .symbol,
+        )
+        .is_some_and(|settled| *settled > stop_fill.fill.filled_at)
+    {
+        return Err(protection_error(
+            "funding correction required for historical stop",
+        ));
+    }
     let campaign = state
         .campaigns
         .get_mut(&campaign_id)
@@ -395,6 +454,8 @@ fn book_stop_fill(
     };
     campaign.step_facts.realtime_stop_filled = true;
     let mut payload = build_protection_payload(campaign, &protection);
+    payload.realtime_stop_e8 = stop_fill.stop.px.0;
+    payload.realtime_version = stop_fill.stop.version;
     payload.minute_open_us = Some(stop_fill.minute_open.0);
     payload.fill_e8 = Some(stop_fill.fill.px.0);
     payload.late = stop_fill.fill.late;
@@ -409,6 +470,7 @@ fn book_stop_fill(
         at,
         work,
     )?;
+    rearm_historical_residual(state, campaign_id, at, work)?;
     if state
         .campaigns
         .get(&campaign_id)
@@ -416,6 +478,61 @@ fn book_stop_fill(
     {
         close_campaign(state, campaign_id, ExitReason::Emergency, at, work)?;
     }
+    Ok(())
+}
+
+/// A past stop must not sell future entries at the past price. Their current residual gets a
+/// new coverage version at the next boundary and a common emergency reduce in step ⑩.
+fn rearm_historical_residual(
+    state: &mut DecisionState,
+    campaign_id: CampaignId,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    let c = state
+        .campaigns
+        .get_mut(&campaign_id)
+        .ok_or_else(|| protection_error("campaign vanished"))?;
+    if c.inventory().0 == 0 {
+        return Ok(());
+    }
+    let old = c
+        .protection
+        .ok_or_else(|| protection_error("residual has no protection"))?;
+    if !c
+        .protection_book
+        .as_ref()
+        .is_some_and(|book| book.filled_versions().contains(&old.realtime_stop.version))
+    {
+        return Ok(());
+    }
+    let version = old
+        .realtime_stop
+        .version
+        .checked_add(1)
+        .ok_or_else(|| protection_error("protection version overflow"))?;
+    let next = crypto_domain::shadow::ProtectionState::try_from(
+        crypto_domain::shadow::ProtectionStateFields {
+            realtime_stop: crypto_domain::shadow::StopLine {
+                px: old.realtime_stop.px,
+                version,
+            },
+            ..*old
+        },
+    )?;
+    if let Some(pending) = c.pending_stop.as_mut()
+        && pending.expected_version == old.realtime_stop.version
+    {
+        pending.expected_version = version;
+    }
+    c.stop_lines.push(StopLineAt {
+        effective_from: at
+            .checked_add(crypto_domain::num::Dur::MINUTE)
+            .map_err(protection_error)?,
+        line: next.realtime_stop,
+    });
+    c.protection = Some(next);
+    work.push(K::ProtectionMoved, at, &build_protection_payload(c, &next))?;
     Ok(())
 }
 

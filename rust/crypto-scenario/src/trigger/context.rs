@@ -17,6 +17,7 @@ use crate::book::CardContext as BookCardContext;
 #[derive(Debug, Clone)]
 pub struct CardContext {
     pub card_id: CardId,
+    pub package: Option<Box<crypto_domain::strategy_activation::PackagePin>>,
     pub symbol: Symbol,
     /// Recipe package that supplies the stage's trigger (PB-CORE "1차·2차·3차" row); the book picks
     /// it from the card's `allowed_recipes`.
@@ -101,6 +102,7 @@ impl CardContext {
         ))?;
         let ctx = CardContext {
             card_id: card.card_id,
+            package: card.pin.package.clone(),
             symbol: card.symbol,
             recipe_id: recipe_id.clone(),
             kind: card.kind,

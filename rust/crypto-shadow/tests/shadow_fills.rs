@@ -3,6 +3,8 @@
 //! `ORDER_AMBIGUOUS`; T10 T20 T21 T24 T97). Synthetic values, tick 0.01, BTC long unless noted.
 #[allow(dead_code)] // shared fixtures; each test file uses a part
 mod fixtures;
+#[path = "shadow_fills/late_settlement.rs"]
+mod late_settlement;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,7 +12,7 @@ use crypto_campaign::approval::SpentIntents;
 use crypto_campaign::protection_debt::ProtectionDebtBook;
 use crypto_domain::authority::{AuthorityState, KillMode};
 use crypto_domain::ids::ApprovalId;
-use crypto_domain::num::{E8, Money, Px, Rate, Ts};
+use crypto_domain::num::{E8, Money, Px, Qty, Rate, Ts};
 use crypto_domain::shadow::{
     CounterfactualPath, FillArm, OrderState, ShadowFill, ShadowFillFields, StopLine,
 };
@@ -536,8 +538,12 @@ fn t20_a_fill_racing_a_cancel_is_booked_a_late_fill_is_adopted_and_regressions_a
         (adopted.booked(), adopted.state()),
         (qty(3), OrderState::Canceled)
     );
+    let excess = ShadowFill::try_from(ShadowFillFields {
+        filled_at: at(4),
+        ..late_fill(&adopted, 6)?.into_fields()
+    })?;
     assert_eq!(
-        adopted.record_late_fill(late_fill(&adopted, 6)?),
+        adopted.record_late_fill(excess),
         Err(FillError::ExceedsTarget {
             qty: qty(6),
             open: qty(5)
@@ -580,6 +586,8 @@ fn t10_a_fill_and_a_stop_in_one_minute_are_order_ambiguous_and_the_stop_takes_th
         state: &state,
         line_history: &[],
         inventory: entry.qty,
+        inventory_history: &BTreeMap::from([(at(0), entry.qty)]),
+        qty_step: Qty(1),
         marks: &marks,
         decision_at: at(1),
         slip: px(5),

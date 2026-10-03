@@ -284,6 +284,7 @@ fn card_fields(kind: CardKind, variant: CardVariant, side: Side) -> ScenarioCard
         tags: BTreeSet::new(),
         ttl_bars: 24,
         pin: CardPin {
+            package: None,
             map_revision: Revision(7),
             recipe_versions: vec![],
             config_hash: Digest32([7; 32]),
@@ -382,6 +383,7 @@ fn limit_policy(side: Side) -> LimitPolicy {
 #[test]
 fn entry_intent_hash_is_its_content_digest() {
     let body = EntryIntentBody {
+        package: None,
         card_id: CardId(9),
         symbol: Symbol::ETH,
         stage: EntryStage::Confirmation,

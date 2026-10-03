@@ -41,10 +41,9 @@
 //!   PYRAMID ① / ② eligibility, R17 new blocking inside; `build_stage` stays `None` — BUILD stages
 //!   post through the entry path, which skips cards whose decision blocked increases this step).
 //!
-//! Still not built (reasoned remainder): the `ScenarioChangeRequest → ScenarioRevision` leg of
-//! PROMOTE / REPLAN (the book has no change-request input, ⑧ — the campaign-side policy delta and
-//! the target move are applied here instead) and `storage_w4` from a live census (read from the
-//! Tape's STORAGE capability fact only).
+//! PROMOTE/REPLAN use `changes`: one proposal per campaign, one scenario writer pass before new
+//! risk allocation, explicit answer/refusal in the ManageIntent and a durable scenario revision.
+//! `storage_w4` still reads the Tape's STORAGE capability fact rather than a live census.
 //!
 //! Effects: `CANCEL` cancels the campaign's working stage orders and its resting TACTICAL; `EXIT`
 //! = a marketable reduce-only exit of the whole inventory; `REDUCE` post-only = the resting
@@ -82,9 +81,13 @@ use crate::kernel::symbol::{SymbolLane, SymbolStepOut};
 use crate::kernel::{KernelError, StepWork};
 
 pub(crate) mod advance;
+pub(crate) mod changes;
 mod checkpoint;
 pub(crate) mod facts;
 mod input;
+mod package;
+pub(crate) mod package_axes;
+mod package_target;
 mod thesis;
 
 use input::EvalMemo;
@@ -187,16 +190,30 @@ impl StepCampaign<'_> {
             if let Some(c) = state.campaigns.get_mut(&campaign_id) {
                 self.ensure_blocking_snapshot(lane, c);
             }
-            let signals = emissions
+            let mut signals = emissions
                 .iter()
                 .find(|(id, _)| *id == campaign_id)
                 .map(|(_, s)| s.clone())
                 .unwrap_or_default();
-            let Some((input, memo)) =
+            if let Some(death) = state
+                .campaigns
+                .get(&campaign_id)
+                .and_then(|campaign| thesis::read_pending_thesis_death(campaign, self.at))
+                && !state
+                    .exits
+                    .iter()
+                    .any(|exit| exit.campaign_id == campaign_id)
+                && !signals.contains(&death)
+            {
+                signals.push(death);
+            }
+            let Some((mut input, memo)) =
                 self.build_manage_input(state, lane, out, campaign_id, signals)?
             else {
                 continue;
             };
+            self.record_package_target_events(state, lane, out, campaign_id)?;
+            self.apply_package_management_input(state, lane, &memo, &mut input, work)?;
             let decision =
                 manage_decide(&input, &self.config.policies.management).map_err(manage_error)?;
             for (path, blocks) in &memo.pyramid_blocks {
@@ -210,6 +227,11 @@ impl StepCampaign<'_> {
                     c.fill_unmanaged = false;
                 }
                 record_memo(c, &memo, &input.checkpoint, decision.bundle.rule);
+                if !input.permissions.build {
+                    outcome
+                        .blocked_cards
+                        .insert(c.card_id, "PACKAGE_BUILD_DENIED".into());
+                }
                 if !decision.increase_blocks.is_empty() {
                     let names: Vec<String> = decision
                         .increase_blocks
@@ -222,12 +244,20 @@ impl StepCampaign<'_> {
             self.apply_decision(
                 state,
                 lane,
+                out,
                 campaign_id,
                 &input,
                 &decision,
                 &mut outcome.effects,
                 work,
             )?;
+            if let Some(c) = state.campaigns.get(&campaign_id)
+                && c.mgmt.scenario_change_refusal.is_some()
+            {
+                outcome
+                    .blocked_cards
+                    .insert(c.card_id, "SCENARIO_CHANGE_REFUSED".into());
+            }
             if state
                 .debt
                 .debt(campaign_id)
@@ -246,6 +276,7 @@ impl StepCampaign<'_> {
         &mut self,
         state: &mut DecisionState,
         lane: &SymbolLane<'_>,
+        out: &SymbolStepOut,
         campaign_id: CampaignId,
         input: &ManageInput,
         decision: &ManageDecision,
@@ -264,17 +295,8 @@ impl StepCampaign<'_> {
         if only_hold {
             return Ok(());
         }
-        let mut close_stop_candidate = decision.close_stop_candidate;
-        if actions.contains(&ManageAction::Promote)
-            && let Some(c) = state.campaigns.get_mut(&campaign_id)
-        {
-            let floor = self.apply_promote(c)?;
-            let side = c.side;
-            close_stop_candidate = Some(close_stop_candidate.map_or(floor, |px| match side {
-                crypto_domain::symbol::Side::Long => px.max(floor),
-                crypto_domain::symbol::Side::Short => px.min(floor),
-            }));
-        }
+        let close_stop_candidate = decision.close_stop_candidate;
+        let change = self.build_management_change(state, lane, out, campaign_id, input, decision);
         if actions.contains(&ManageAction::Pyramid)
             && let Some(IncreaseKind::Pyramid(path)) = decision.increase
             && let Some(c) = state.campaigns.get(&campaign_id)
@@ -285,12 +307,6 @@ impl StepCampaign<'_> {
                 path,
                 flipped_zone: advance::target_zone(c),
             });
-        }
-        if actions.contains(&ManageAction::Replan)
-            && let Some(c) = state.campaigns.get_mut(&campaign_id)
-        {
-            let after_accept = decision.bundle.rule != ManageRule::R17;
-            self.apply_replan(lane, c, after_accept);
         }
         let exit_reason = decision.bundle.exit.map(|cause| cause.reason);
         if actions.contains(&ManageAction::Cancel) {
@@ -325,28 +341,44 @@ impl StepCampaign<'_> {
         if let Some(candidate) = close_stop_candidate {
             self.apply_close_stop(state, campaign_id, candidate, work)?;
         }
-        work.push(
-            K::ManageIntent,
-            self.at,
-            &ManagePayload {
-                symbol: lane.symbol(),
-                campaign_id,
-                rule: decision.bundle.rule,
-                reason: format!("{:?}", decision.reason),
-                actions: actions.into_iter().collect(),
-                exit: exit_reason,
-                reduce_e8: decision.order.map(|o| o.qty.0),
-                limit_e8: decision.order.and_then(|o| match o.style {
-                    OrderStyle::PostOnly { limit_px } => Some(limit_px.0),
-                    _ => None,
-                }),
-                close_stop_candidate_e8: decision.close_stop_candidate.map(|px| px.0),
-                decided_at_us: self.at.0,
-            },
-        )
+        let mut payload = ManagePayload {
+            scenario_change_request: None,
+            scenario_change_revision: None,
+            scenario_change_refusal: None,
+            symbol: lane.symbol(),
+            campaign_id,
+            rule: decision.bundle.rule,
+            reason: format!("{:?}", decision.reason),
+            actions: actions.into_iter().collect(),
+            exit: exit_reason,
+            reduce_e8: decision.order.map(|o| o.qty.0),
+            limit_e8: decision.order.and_then(|o| match o.style {
+                OrderStyle::PostOnly { limit_px } => Some(limit_px.0),
+                _ => None,
+            }),
+            close_stop_candidate_e8: decision.close_stop_candidate.map(|px| px.0),
+            decided_at_us: self.at.0,
+        };
+        match change {
+            Ok(Some(change)) => {
+                self.queue_management_change(change, payload);
+                Ok(())
+            }
+            Ok(None) => work.push(K::ManageIntent, self.at, &payload),
+            Err(error) => {
+                payload.scenario_change_refusal = Some(error.to_string());
+                if let Some(c) = state.campaigns.get_mut(&campaign_id) {
+                    c.mgmt.scenario_change_refusal = Some(error.to_string());
+                }
+                self.pending_pyramids
+                    .retain(|p| p.campaign_id != campaign_id);
+                self.bump_drop("manage", "SCENARIO_CHANGE_REFUSED");
+                work.push(K::ManageIntent, self.at, &payload)
+            }
+        }
     }
 
-    fn apply_close_stop(
+    pub(super) fn apply_close_stop(
         &mut self,
         state: &mut DecisionState,
         campaign_id: CampaignId,

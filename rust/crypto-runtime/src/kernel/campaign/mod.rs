@@ -24,20 +24,28 @@ pub type StepDrops = BTreeMap<(String, String), u64>;
 /// ⑨ ⑩ of one step.
 pub struct StepCampaign<'c> {
     pub(crate) config: &'c KernelConfig,
+    pub(crate) btc: &'c [crypto_map::alignment::BtcZoneState],
     pub(crate) at: Ts,
     pub drops: StepDrops,
     /// `PYRAMID` decisions of ⑨ management, planned into entry candidates after the step's equity
     /// snapshot (`entry::pyramid`).
     pub(crate) pending_pyramids: Vec<entry::pyramid::PendingPyramid>,
+    pub(crate) pending_scenario_changes: Vec<manage::changes::PendingScenarioChange>,
 }
 
 impl<'c> StepCampaign<'c> {
-    pub fn new(config: &'c KernelConfig, at: Ts) -> StepCampaign<'c> {
+    pub fn new(
+        config: &'c KernelConfig,
+        at: Ts,
+        btc: &'c [crypto_map::alignment::BtcZoneState],
+    ) -> StepCampaign<'c> {
         StepCampaign {
             config,
+            btc,
             at,
             drops: BTreeMap::new(),
             pending_pyramids: Vec::new(),
+            pending_scenario_changes: Vec::new(),
         }
     }
 
@@ -66,16 +74,18 @@ impl<'c> StepCampaign<'c> {
         let mut fees = state.fees_closed;
         let mut funding = state.funding_closed;
         let mut unrealized = Money(0);
-        for campaign in state.campaigns.values().filter(|c| c.is_open()) {
-            realized = realized
-                .checked_add(campaign.ledger.realized().map_err(error)?)
-                .map_err(error)?;
-            fees = fees
-                .checked_add(campaign.ledger.fees_paid())
-                .map_err(error)?;
-            funding = funding
-                .checked_add(campaign.ledger.funding_paid().map_err(error)?)
-                .map_err(error)?;
+        for campaign in state.campaigns.values() {
+            if campaign.is_open() {
+                realized = realized
+                    .checked_add(campaign.ledger.realized().map_err(error)?)
+                    .map_err(error)?;
+                fees = fees
+                    .checked_add(campaign.ledger.fees_paid())
+                    .map_err(error)?;
+                funding = funding
+                    .checked_add(campaign.ledger.funding_paid().map_err(error)?)
+                    .map_err(error)?;
+            }
             let mark = lanes
                 .iter()
                 .find(|lane| lane.symbol() == campaign.symbol)
@@ -108,6 +118,12 @@ impl<'c> StepCampaign<'c> {
     ) -> Result<(), KernelError> {
         let mut manage_effects = Vec::new();
         let mut blocked_cards = BTreeMap::new();
+        self.apply_observed_management_revisions(
+            state,
+            outs,
+            &mut manage_effects,
+            &mut blocked_cards,
+        );
         for (lane, out) in lanes.iter().zip(outs) {
             if frozen.contains(&lane.symbol()) || out.frozen {
                 continue;
@@ -117,6 +133,14 @@ impl<'c> StepCampaign<'c> {
             manage_effects.extend(outcome.effects);
             blocked_cards.extend(outcome.blocked_cards);
         }
+        self.apply_management_changes(
+            state,
+            lanes,
+            outs,
+            &mut blocked_cards,
+            &mut manage_effects,
+            work,
+        )?;
         let equity = self.compute_equity(state, lanes)?;
         let mut candidates = Vec::new();
         for (lane, out) in lanes.iter().zip(outs) {

@@ -28,6 +28,28 @@ pub struct TransitionRecord {
 }
 
 impl TransitionRecord {
+    /// Deterministic wire representation of a large payload, without IO. The writer must make
+    /// its CAS bytes durable before appending this reference. Replay uses the identical record.
+    pub fn storage_record(&self) -> Result<Self, LedgerError> {
+        let bytes = encode_payload(self.kind, &self.payload)?;
+        if bytes.len() <= super::schema::ROW_PAYLOAD_LIMIT_BYTES {
+            return Ok(self.clone());
+        }
+        let reference = super::blob::reference_of(bytes.as_bytes());
+        let reference =
+            serde_json::to_value(reference).map_err(|error| LedgerError::InvalidRecord {
+                kind: self.kind,
+                reason: error.to_string(),
+            })?;
+        let mut payload = serde_json::Map::new();
+        payload.insert(EXTERNAL_PAYLOAD_KEY.into(), reference);
+        Ok(Self {
+            kind: self.kind,
+            available_at: self.available_at,
+            payload: Value::Object(payload),
+        })
+    }
+
     /// Serializes a typed payload (a domain transition object).
     pub fn from_payload<T: Serialize>(
         kind: DurableTransitionKind,

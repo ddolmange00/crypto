@@ -20,6 +20,16 @@ pub struct LedgerReader {
 }
 
 impl LedgerReader {
+    /// One committed row by sequence; bounded lookup, no historical ledger scan.
+    pub fn read_row(&self, seq: u64) -> Result<Option<LedgerRow>, LedgerError> {
+        if seq == 0 {
+            return Ok(None);
+        }
+        Ok(read_page(&self.conn, &self.path, seq - 1, 1)?
+            .into_iter()
+            .find(|row| row.seq == seq))
+    }
+
     /// Opens an existing ledger read-only; a missing file is an error (nothing is created).
     pub fn open(path: &Path, policy: &LedgerPolicy) -> Result<LedgerReader, LedgerError> {
         policy.validate()?;

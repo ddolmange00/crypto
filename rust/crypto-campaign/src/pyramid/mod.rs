@@ -43,6 +43,7 @@
 //!   beyond the LH. Otherwise the plan waits and protection stays as it is (T13).
 //! - Retest fail (long): `close ≤ mid` with `mid = (lo + hi) / 2` compared exactly as
 //!   `2·close ≤ lo + hi`; short `2·close ≥ lo + hi`.
+pub mod package;
 pub mod sizing;
 
 use std::collections::BTreeSet;

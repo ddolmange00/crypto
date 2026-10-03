@@ -280,6 +280,7 @@ pub fn routed_intent(
         decision_at: hit.event.available_at,
         quote: route.stage_quote(quote),
         room_limit_px: p(room),
+        reference_px: None,
         open_orders: &[],
         btc_support_held: None,
     };

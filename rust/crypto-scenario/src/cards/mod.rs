@@ -215,6 +215,7 @@ pub struct CardSeed<'a> {
     pub map_revision: Revision,
     pub config_hash: Digest32,
     pub recipes: Vec<RecipeVersion>,
+    pub package: Option<Box<crypto_domain::strategy_activation::PackagePin>>,
     pub created_at: Ts,
 }
 
@@ -327,6 +328,7 @@ pub fn build_card(seed: &CardSeed<'_>, policy: &ScenarioPolicy) -> Result<CardBu
         tags: seed.tags.clone(),
         ttl_bars: read_ttl_bars(seed.stf, policy)?,
         pin: CardPin {
+            package: seed.package.clone(),
             map_revision: seed.map_revision,
             recipe_versions: seed.recipes.clone(),
             config_hash: seed.config_hash,

@@ -56,6 +56,18 @@ struct CampaignPerfSink {
 }
 
 impl ReplaySink for CampaignPerfSink {
+    fn write_package_decision(
+        &mut self,
+        line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError> {
+        self.scenario.write_package_decision(line)
+    }
+    fn write_package_review(
+        &mut self,
+        line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError> {
+        self.scenario.write_package_review(line)
+    }
     fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError> {
         self.scenario.write_revision(line)
     }

@@ -8,8 +8,9 @@
 //! windows are refused by the holdout evaluation guard, windows must lie in BURNED ∪ RESEARCH).
 //!
 //! Output ([`lines`]): per run a header, one account line per KST midnight (15:00:00Z) in
-//! `[from, to]` including no-trade days, one line per closed campaign, a summary last; then the
-//! next run. The kernel is the one `kernel_run` steps (`Kernel::step` over a lake Tape); this
+//! `[from, to]` including no-trade days, one line per closed campaign, summary and funnel; then
+//! the next run. One completion seal follows all runs. The kernel is the one `kernel_run`
+//! steps (`Kernel::step` over a lake Tape); this
 //! module only builds the Tape, reads the state at midnights ([`account`]) and writes lines.
 //!
 //! Decisions (canon silent):
@@ -47,6 +48,7 @@ use crate::kernel::{FaultPlan, Kernel, KernelPolicies};
 
 pub mod account;
 pub mod lines;
+mod reuse;
 
 use account::{AccountPath, US_PER_MINUTE, format_utc_minute, is_kst_midnight};
 use lines::{FUNNEL_SCHEMA, FunnelLine, RUN_SCHEMA, RunLine, SUMMARY_SCHEMA, SummaryLine};
@@ -90,11 +92,14 @@ pub struct KernelStageCommand {
     pub ledger: PathBuf,
     pub mmr_table: PathBuf,
     pub strategies_root: PathBuf,
+    pub registry_manifest: PathBuf,
     pub chunking: TapeChunking,
     /// R07-a grid row 1..=38 (`crate::config::ablation::grid`; PLAN C90-03 · T135): every run
     /// uses the row's policies and the header records the row and its config hash. `None` = the
     /// §12 baseline. A row outside the registry is refused before any read.
     pub grid: Option<u8>,
+    /// Reuse an existing sealed artifact only after recomputing its complete run identities.
+    pub resume: bool,
 }
 
 /// A resolved grid selection (module docs).
@@ -138,6 +143,7 @@ pub struct KernelStageReport {
     pub grid_row: Option<u8>,
     pub runs: Vec<RunReport>,
     pub elapsed_ms: u64,
+    pub reused: bool,
 }
 
 fn refuse(detail: impl ToString) -> ReplayError {
@@ -160,7 +166,18 @@ pub fn execute_kernel_stage_observed(
     let grid_row = resolve_grid(command.grid)?.map(|grid| grid.row);
     let ledger = HoldoutLedger::load(&command.ledger)?;
     let valid = load_manifest_for_stage(&command.manifest, &command.ledger, &ledger, STAGE)?;
-    let mut writer = JsonlWriter::create(&command.out)?;
+    if command.out.try_exists().map_err(|source| ReplayError::Io {
+        path: command.out.clone(),
+        source,
+    })? {
+        if !command.resume {
+            return Err(refuse(
+                "output already exists; --resume verifies sealed identities, or use a new path",
+            ));
+        }
+        return reuse::reuse_kernel_stage(command, &ledger, &valid, observer, started);
+    }
+    let mut writer = JsonlWriter::create_new(&command.out)?;
     let mut runs = Vec::new();
     for window in &valid.windows {
         let spec = build_run_spec(&valid, window, command)?;
@@ -169,6 +186,7 @@ pub fn execute_kernel_stage_observed(
         runs.push(report);
     }
     writer.finish()?;
+    reuse::seal_completed_output(&command.out, &valid.manifest_hash.to_hex())?;
     Ok(KernelStageReport {
         run_id: valid.manifest.run_id.clone(),
         manifest_hash: valid.manifest_hash.to_hex(),
@@ -176,6 +194,7 @@ pub fn execute_kernel_stage_observed(
         grid_row,
         runs,
         elapsed_ms: compute_elapsed_ms(started),
+        reused: false,
     })
 }
 
@@ -198,6 +217,7 @@ pub fn build_run_spec(
         ledger: command.ledger.clone(),
         mmr_table: command.mmr_table.clone(),
         strategies_root: command.strategies_root.clone(),
+        registry_manifest: command.registry_manifest.clone(),
         clear_at: Some(Ts(window.from_us)),
         policies: resolve_grid(command.grid)?
             .map_or_else(KernelPolicies::v3_initial, |grid| grid.policies),
@@ -291,11 +311,13 @@ pub fn execute_standalone_run(
     writer: &mut JsonlWriter,
 ) -> Result<RunReport, ReplayError> {
     let started = Instant::now();
+    let captured = super::kernel_input_identity::build_source_hashes(spec)?;
     let lakes = open_lakes(spec, ledger)?;
     let sources = load_run_sources(spec, ledger, &lakes)?;
     let chunks = build_chunks(spec, command.chunking)?;
     let identity = derive_identity(spec, &lakes, &chunks)?;
     let (config, fingerprint) = build_kernel_config_for_tape_hash(spec, identity.tape_hash)?;
+    super::kernel_input_identity::validate_source_hashes(&fingerprint, &captured)?;
     let load_ms = compute_elapsed_ms(started);
     let mut kernel = Kernel::create(&config, sources.build_sources()?, None).map_err(refuse)?;
     let symbol = window.symbol;
@@ -323,6 +345,12 @@ pub fn execute_standalone_run(
         &mut account,
         writer,
     )?;
+    let (_, current) = build_kernel_config_for_tape_hash(spec, identity.tape_hash)?;
+    if current != fingerprint {
+        return Err(refuse(
+            "replay inputs changed during the run; output remains incomplete",
+        ));
+    }
     let summary = build_summary(&kernel, spec, &account, config.run_key.0.to_hex(), steps)?;
     writer.write_line(&summary)?;
     writer.write_line(&FunnelLine {

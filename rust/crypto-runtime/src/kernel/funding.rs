@@ -2,7 +2,8 @@
 //! realized − fees + signed funding`; §12 PARAM-00 `cost.funding_fallback`; §21-3; PLAN I33 C90-02
 //! "비용 후" account path). Runs before the minute fills of a step (`super` module docs, step 3):
 //! every settlement instant of a symbol that became visible by the barrier is booked once on
-//! every open campaign holding inventory through `CampaignLedger::record_funding` — the one
+//! every campaign exposed just before the settlement, including campaigns already closed when
+//! the rate arrives, through `CampaignLedger::record_funding` — the one
 //! accounting path, so the ledger identities hold (`crypto_campaign::accounting::identity`).
 //!
 //! Settlement instants and rates = the lake's `funding_1m` rows as the context layer read them
@@ -12,7 +13,7 @@
 //! (`SymbolLane::read_mark_close_at`: S3 official when received, else S4 last-trade close — the
 //! replay's `LAST_1M`, `super` module docs "Mark in replay").
 //!
-//! Payment = `qty × mark × rate` on the inventory at booking, long pays when `rate > 0`, short
+//! Payment = `qty × mark × rate` on the inventory just before settlement, long pays when `rate > 0`, short
 //! receives (mirrored; the ledger rounds paid amounts up and received amounts down, §5-2).
 //!
 //! Fallback (canon): where the symbol's funding is MISSING for a settlement — the switch off (arm
@@ -26,20 +27,23 @@
 //!   if it lies more than `funding_grace` after it — a `calc_time` a few ms past the boundary and
 //!   the boundary itself are one settlement, and an observed row admitted after the fallback
 //!   already booked its grid instant is not booked a second time (the fallback stands).
-//! - **Inventory at booking**: the ledger keeps no inventory history, so a settlement is applied
-//!   to the inventory as it stands when its row is admitted (observed: the barrier after the
-//!   instant; fallback: `funding_grace` after it), before that step's fills.
-//! - **No durable transition**: `crypto_domain::transition::DurableTransitionKind` has no funding
-//!   kind; the settlement enters the state (and so every later decision, the checkpoint summary
-//!   and the closing campaign's `funding_e16`) and recovery re-executes it (`crate::recovery`).
-//!   A `FundingSettled` kind is a domain contract change (reported, not made here).
-use crypto_campaign::accounting::FundingSettlement;
-use crypto_domain::num::{Dur, Rate, Ts};
-use crypto_domain::symbol::Symbol;
+//! - **Settlement exposure**: the ledger's bounded economic inventory history is queried strictly
+//!   before the settlement instant, preserving funding-before-same-close-fill ordering. A rate
+//!   admitted after a campaign closes still books that historical exposure; closed totals receive
+//!   only the new funding delta. Corrections for newly arrived fills preceding an already settled
+//!   instant remain explicitly refused by native/protection booking until their I43 contract lands.
+//! - **First selection**: FundingSettled records the immutable rate and complete selected quote
+//!   through the common P1 ledger, including zero exposure and an explicit absent mark. Campaign
+//!   postings retain the original pin/exposure and link to that source. Only the latest source
+//!   per symbol is kept in memory; recovery compares it as part of the decision summary.
+use crypto_domain::funding::{FundingBasis, FundingSource, FundingSourceFields};
+use crypto_domain::ids::Digest32;
+use crypto_domain::num::{Dur, Money, Rate, Ts};
 
-use super::state::DecisionState;
+use super::payload::{FUNDING_SETTLED_SCHEMA, FundingPosting, FundingSettledPayload};
+use super::state::{CampaignState, DecisionState};
 use super::symbol::SymbolLane;
-use super::{KernelConfig, KernelError};
+use super::{KernelConfig, KernelError, StepWork};
 use crate::replay::context::ContextPolicy;
 
 fn funding_error(detail: impl ToString) -> KernelError {
@@ -51,6 +55,8 @@ fn funding_error(detail: impl ToString) -> KernelError {
 struct DueSettlement {
     at: Ts,
     rate: Option<Rate>,
+    rate_available_at: Option<Ts>,
+    rate_interval: Dur,
 }
 
 /// Books every settlement due at `at` for every lane (module docs).
@@ -59,6 +65,7 @@ pub(super) fn apply_funding_settlements(
     lanes: &[SymbolLane<'_>],
     config: &KernelConfig,
     at: Ts,
+    work: &mut StepWork,
 ) -> Result<(), KernelError> {
     let grace = ContextPolicy::INITIAL.funding_grace;
     for lane in lanes {
@@ -69,7 +76,36 @@ pub(super) fn apply_funding_settlements(
             .copied()
             .unwrap_or(config.genesis_at);
         for due in collect_due(lane, config, at, last, grace) {
-            book_settlement(state, lane, config, symbol, due)?;
+            let source = FundingSource::seal(FundingSourceFields {
+                source_id: Digest32([0; 32]),
+                run_key: config.run_key,
+                symbol,
+                settlement_at: due.at,
+                decided_at: at,
+                rate: due
+                    .rate
+                    .unwrap_or(config.policies.scenario.funding_fallback),
+                basis: if due.rate.is_some() {
+                    FundingBasis::Observed
+                } else {
+                    FundingBasis::FallbackAssumed
+                },
+                rate_available_at: due.rate_available_at,
+                rate_interval: due.rate_interval,
+                mark: lane.read_funding_mark_at(due.at),
+            })
+            .map_err(funding_error)?;
+            let postings = book_settlement(state, &source)?;
+            work.push(
+                crypto_domain::transition::DurableTransitionKind::FundingSettled,
+                at,
+                &FundingSettledPayload {
+                    schema: FUNDING_SETTLED_SCHEMA.to_string(),
+                    source: source.clone(),
+                    postings,
+                },
+            )?;
+            state.funding_sources.insert(symbol, source);
             state.funding_settled.insert(symbol, due.at);
         }
     }
@@ -95,6 +131,8 @@ fn collect_due(
             due.push(DueSettlement {
                 at: point.funding_time,
                 rate: Some(point.rate),
+                rate_available_at: Some(point.admitted_at),
+                rate_interval: point.interval,
             });
             last = point.funding_time;
         }
@@ -109,6 +147,8 @@ fn collect_due(
             due.push(DueSettlement {
                 at: grid,
                 rate: None,
+                rate_available_at: None,
+                rate_interval: config.policies.scenario.funding_interval,
             });
             last = grid;
         }
@@ -118,47 +158,107 @@ fn collect_due(
     due
 }
 
-/// Books `due` on every open campaign of `symbol` with inventory.
+/// Books the selected source on every campaign exposed just before settlement.
 fn book_settlement(
     state: &mut DecisionState,
-    lane: &SymbolLane<'_>,
-    config: &KernelConfig,
-    symbol: Symbol,
-    due: DueSettlement,
-) -> Result<(), KernelError> {
-    let fallback = config.policies.scenario.funding_fallback;
-    let holders: Vec<_> = state
+    source: &FundingSource,
+) -> Result<Vec<FundingPosting>, KernelError> {
+    let holders = state
         .campaigns
         .values()
-        .filter(|c| c.symbol == symbol && c.is_open() && c.inventory().0 > 0)
-        .map(|c| c.campaign_id)
-        .collect();
-    if holders.is_empty() {
-        return Ok(());
+        .filter(|c| c.symbol == source.symbol)
+        .map(|c| {
+            Ok((
+                c.campaign_id,
+                c.ledger
+                    .inventory_before(source.settlement_at)
+                    .map_err(funding_error)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, KernelError>>()?
+        .into_iter()
+        .filter_map(|(id, qty)| (qty.0 > 0).then_some(id))
+        .collect::<Vec<_>>();
+    let mut postings = Vec::new();
+    if !holders.is_empty() && source.mark.is_none() {
+        return Err(funding_error(format!(
+            "{}: no mark at {}",
+            source.symbol, source.settlement_at.0
+        )));
     }
-    let mark = lane
-        .read_mark_close_at(due.at)
-        .ok_or_else(|| funding_error(format!("{symbol}: no mark at {}", due.at.0)))?;
-    let settlement = FundingSettlement {
-        at: due.at,
-        mark,
-        rate: due.rate,
-    };
     for campaign_id in holders {
-        if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
-            let entry = campaign
-                .ledger
-                .record_funding(settlement, fallback)
-                .map_err(funding_error)?;
-            // Paid funding joins the campaign's cost budget (MGMT-07 κ "누적 펀딩+수수료"; received
-            // funding is not credited, `checkpoint` module docs).
-            if let Some(entry) = entry.filter(|entry| entry.amount.0 > 0) {
-                campaign
-                    .budget
-                    .record_cost(entry.amount)
-                    .map_err(funding_error)?;
-            }
-        }
+        let campaign = state
+            .campaigns
+            .get_mut(&campaign_id)
+            .ok_or_else(|| funding_error("selected holder vanished"))?;
+        let (posting, closed_delta) = book_campaign_funding(campaign, source)?;
+        state.funding_closed = state
+            .funding_closed
+            .checked_add(closed_delta)
+            .map_err(funding_error)?;
+        postings.push(posting);
+    }
+    Ok(postings)
+}
+
+fn book_campaign_funding(
+    campaign: &mut CampaignState,
+    source: &FundingSource,
+) -> Result<(FundingPosting, Money), KernelError> {
+    let entry = campaign
+        .ledger
+        .record_funding_source(source)
+        .map_err(funding_error)?
+        .ok_or_else(|| funding_error("selected holder lost settlement exposure"))?;
+    // Paid funding joins MGMT-07 costs; received funding never credits that budget.
+    if entry.amount.0 > 0 {
+        campaign
+            .budget
+            .record_cost(entry.amount)
+            .map_err(funding_error)?;
+    }
+    let closed_delta = if campaign.closed.is_some() {
+        entry.amount
+    } else {
+        Money(0)
+    };
+    Ok((
+        FundingPosting {
+            campaign_id: campaign.campaign_id,
+            pin: campaign.pin.clone(),
+            side: campaign.side,
+            inventory_e8: entry.inventory.0,
+            notional_e16: entry.notional.0.to_string(),
+            amount_e16: entry.amount.0.to_string(),
+        },
+        closed_delta,
+    ))
+}
+
+/// The oldest still-needed economic boundary, from existing protection/funding policies. This
+/// folds memory only, once per step; append-only trade evidence stays in the runtime ledger.
+pub(super) fn retain_inventory_histories(
+    state: &mut DecisionState,
+    config: &KernelConfig,
+) -> Result<(), KernelError> {
+    for campaign in state.campaigns.values_mut() {
+        let funding = state
+            .funding_settled
+            .get(&campaign.symbol)
+            .copied()
+            .unwrap_or(config.genesis_at);
+        let protection = campaign
+            .protection_book
+            .as_ref()
+            .filter(|_| campaign.is_open() || campaign.inventory().0 > 0)
+            .map(|book| book.earliest_unsettled_minute().checked_add(Dur::MINUTE))
+            .transpose()
+            .map_err(funding_error)?;
+        let floor = protection.map_or(funding, |at| funding.min(at));
+        campaign
+            .ledger
+            .retain_inventory_from(floor)
+            .map_err(funding_error)?;
     }
     Ok(())
 }

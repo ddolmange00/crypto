@@ -126,6 +126,7 @@ pub fn card(variant: CardVariant) -> Fallible<CardContext> {
     };
     Ok(CardContext {
         card_id: CardId(21),
+        package: None,
         symbol: Symbol::ETH,
         recipe_id: RecipeId("PB04".to_string()),
         kind,

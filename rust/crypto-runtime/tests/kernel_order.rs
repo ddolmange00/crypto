@@ -469,6 +469,8 @@ fn long_with_resting_conviction_and_exit(config: &KernelConfig) -> Fallible<Deci
     };
     rest_stage_order(&mut state, config, &conviction)?;
     let exit = OrderIntent::seal(OrderIntentBody {
+        recipe: None,
+        package: None,
         campaign_id: CAMPAIGN,
         layer_id: LayerId(0),
         symbol: Symbol::BTC,

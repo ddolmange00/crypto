@@ -35,6 +35,7 @@ pub mod context;
 pub mod driver;
 pub mod inputs;
 pub mod kernel_identity;
+pub mod kernel_input_identity;
 pub mod kernel_run;
 pub mod kernel_stage;
 pub mod lines;
@@ -98,6 +99,18 @@ struct FileSink {
 }
 
 impl ReplaySink for FileSink {
+    fn write_package_decision(
+        &mut self,
+        line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError> {
+        self.writer.write_line(line)
+    }
+    fn write_package_review(
+        &mut self,
+        line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError> {
+        self.writer.write_line(line)
+    }
     fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError> {
         self.writer.write_line(line)
     }

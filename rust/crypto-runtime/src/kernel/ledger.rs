@@ -70,7 +70,25 @@ pub struct WriterSink {
 
 impl LedgerSink for WriterSink {
     fn append(&mut self, batch: &[TransitionRecord]) -> Result<(), LedgerSinkError> {
-        match self.writer.append(batch, self.watermark) {
+        let mut stored = Vec::with_capacity(batch.len());
+        for record in batch {
+            let wire = record
+                .storage_record()
+                .map_err(|error| LedgerSinkError::Failed(error.to_string()))?;
+            let prepared = if wire.payload != record.payload {
+                self.writer.externalize(record, self.watermark)
+            } else {
+                Ok(wire)
+            };
+            match prepared {
+                Ok(record) => stored.push(record),
+                Err(error @ LedgerError::LaneShed { .. }) => {
+                    return Err(LedgerSinkError::Lagging(error.to_string()));
+                }
+                Err(error) => return Err(LedgerSinkError::Failed(error.to_string())),
+            }
+        }
+        match self.writer.append(&stored, self.watermark) {
             Ok(_) => Ok(()),
             Err(error @ LedgerError::LaneShed { .. }) => {
                 Err(LedgerSinkError::Lagging(error.to_string()))
@@ -128,6 +146,9 @@ pub struct LedgerTask<'a> {
     max_rows: usize,
     bound: LedgerQueuePolicy,
     report: LedgerStepReport,
+    /// Hard writer failure is terminal for this instance; replacing its sink cannot rebuild
+    /// the scenario lane or an uncommitted campaign step. Recovery creates a fresh kernel.
+    failed: Option<String>,
 }
 
 impl<'a> LedgerTask<'a> {
@@ -143,6 +164,7 @@ impl<'a> LedgerTask<'a> {
             max_rows: LedgerPolicy::default().max_rows_per_commit,
             bound,
             report: LedgerStepReport::default(),
+            failed: None,
         }
     }
 
@@ -153,6 +175,7 @@ impl<'a> LedgerTask<'a> {
 
     /// Refuses a new step while the queue is at its bound (module docs).
     pub fn validate_capacity(&self) -> Result<(), KernelError> {
+        self.validate_writer_health()?;
         if self.queue.len() >= self.bound.max_queued_rows {
             return Err(KernelError::Ledger(format!(
                 "ledger queue at its bound ({} rows)",
@@ -160,6 +183,15 @@ impl<'a> LedgerTask<'a> {
             )));
         }
         Ok(())
+    }
+
+    pub(super) fn validate_writer_health(&self) -> Result<(), KernelError> {
+        match &self.failed {
+            Some(detail) => Err(KernelError::Ledger(format!(
+                "ledger failed; verified recovery required: {detail}"
+            ))),
+            None => Ok(()),
+        }
     }
 
     pub fn chain(&self) -> &HashChain {
@@ -173,21 +205,30 @@ impl<'a> LedgerTask<'a> {
         file: crypto_store::ledger::CheckpointFile,
         at: crypto_domain::num::Ts,
     ) -> Result<(), KernelError> {
+        self.validate_writer_health()?;
         if !self.queue.is_empty() {
             return Err(KernelError::Ledger(
                 "checkpoint with rows still queued".to_string(),
             ));
         }
-        match self.sink.as_mut() {
-            Some(sink) => sink
-                .append_checkpoint(file, at)
-                .map_err(|error| KernelError::Ledger(error.to_string())),
-            None => Err(KernelError::Ledger("no ledger sink".to_string())),
+        let Some(sink) = self.sink.as_mut() else {
+            return Err(KernelError::Ledger("no ledger sink".to_string()));
+        };
+        match sink.append_checkpoint(file, at) {
+            Ok(()) => Ok(()),
+            Err(LedgerSinkError::Failed(detail)) => {
+                self.failed = Some(detail.clone());
+                Err(KernelError::Ledger(detail))
+            }
+            Err(error) => Err(KernelError::Ledger(error.to_string())),
         }
     }
 
     /// A given chain head with an empty queue (`Kernel::restore_state`).
     pub fn restore_chain(&mut self, chain: HashChain) {
+        if self.validate_writer_health().is_err() {
+            return;
+        }
         self.chain = chain;
         self.queue.clear();
     }
@@ -202,6 +243,7 @@ impl<'a> LedgerTask<'a> {
         &mut self,
         step: Vec<DurableTransition>,
     ) -> Result<Vec<DurableTransition>, KernelError> {
+        self.validate_writer_health()?;
         let mut rows: Vec<(LedgerLane, DurableTransition)> = self.queue.drain(..).collect();
         rows.extend(step.into_iter().map(|t| (lane_of(t.kind), t)));
         rows.sort_by_key(|(lane, _)| *lane);
@@ -231,6 +273,8 @@ impl<'a> LedgerTask<'a> {
                     Ok(()) => {}
                     Err(LedgerSinkError::Lagging(_)) => break,
                     Err(LedgerSinkError::Failed(detail)) => {
+                        self.failed = Some(detail.clone());
+                        self.update_report(committed.len());
                         return Err(KernelError::Ledger(detail));
                     }
                 }
@@ -241,6 +285,11 @@ impl<'a> LedgerTask<'a> {
             self.queue.drain(..take);
             committed.extend(batch);
         }
+        self.update_report(committed.len());
+        Ok(committed)
+    }
+
+    fn update_report(&mut self, committed: usize) {
         let queued_p0 = self
             .queue
             .iter()
@@ -248,12 +297,11 @@ impl<'a> LedgerTask<'a> {
             .count();
         let warn = self.bound.max_queued_rows as u128 * u128::from(self.bound.warn_permille);
         self.report = LedgerStepReport {
-            committed: committed.len(),
+            committed,
             queued: self.queue.len(),
             queued_p0,
             protection_degraded: queued_p0 > 0,
             queue_degraded: self.queue.len() as u128 * 1000 >= warn,
         };
-        Ok(committed)
     }
 }

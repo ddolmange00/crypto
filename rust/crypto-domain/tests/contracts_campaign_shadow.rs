@@ -34,6 +34,8 @@ const HOUR: i64 = 3_600_000_000;
 #[test]
 fn risk_increasing_order_needs_an_approval() {
     let body = |reduce_only, approval_id| OrderIntentBody {
+        recipe: None,
+        package: None,
         campaign_id: CampaignId(5),
         layer_id: LayerId(1),
         symbol: Symbol::SOL,
@@ -50,6 +52,44 @@ fn risk_increasing_order_needs_an_approval() {
     );
     assert!(OrderIntent::seal(body(false, None)).is_err());
     assert!(OrderIntent::seal(body(false, Some(ApprovalId(1)))).is_ok());
+}
+
+#[test]
+fn selected_recipe_is_sealed_into_order_identity_and_old_orders_decode_unchanged()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crypto_domain::ids::{RecipeId, RecipeVersion};
+    let old = OrderIntent::seal(OrderIntentBody {
+        recipe: None,
+        package: None,
+        campaign_id: CampaignId(5),
+        layer_id: LayerId(1),
+        symbol: Symbol::SOL,
+        side: Side::Long,
+        qty: Qty(100_000_000),
+        reduce_only: false,
+        approval_id: Some(ApprovalId(1)),
+        limit_policy: None,
+        created_at: H1_OPEN,
+    })?;
+    let old_json = serde_json::to_value(&old)?;
+    assert!(old_json["body"].get("recipe").is_none());
+    let decoded: OrderIntent = serde_json::from_value(old_json)?;
+    assert_eq!(decoded, old);
+    let mut body = old.body.clone();
+    body.recipe = Some(RecipeVersion {
+        recipe_id: RecipeId("A".into()),
+        version: "1.0.0".into(),
+    });
+    let selected = OrderIntent::seal(body)?;
+    assert_ne!(selected.intent_hash, old.intent_hash);
+    let mut altered = selected.clone().into_fields();
+    altered.body.recipe.as_mut().ok_or("recipe")?.version = "1.0.1".into();
+    assert!(OrderIntent::try_from(altered).is_err());
+    assert_eq!(
+        serde_json::from_slice::<OrderIntent>(&serde_json::to_vec(&selected)?)?,
+        selected
+    );
+    Ok(())
 }
 
 #[test]
@@ -378,6 +418,8 @@ fn campaign_r_filled_counts_build_layers_only() -> Result<(), ContractError> {
             side: Side::Long,
             lifecycle: CampaignLifecycle::Open,
             entry_card_pin: CampaignPin {
+                entry_recipe: None,
+                package: None,
                 card_id: CardId(1),
                 card_revision: Revision(1),
                 map_revision: Revision(1),

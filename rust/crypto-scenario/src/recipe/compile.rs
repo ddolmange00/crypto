@@ -81,7 +81,7 @@ impl CompiledPackage {
     }
 }
 
-fn freeze_value<T: Serialize>(value: &T) -> Result<Vec<u8>, RecipeError> {
+pub(crate) fn freeze_value<T: Serialize>(value: &T) -> Result<Vec<u8>, RecipeError> {
     let json = serde_json::to_value(value).map_err(|error| RecipeError::Shape {
         detail: error.to_string(),
     })?;

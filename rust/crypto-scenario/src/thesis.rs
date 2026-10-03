@@ -53,6 +53,11 @@ use serde::{Deserialize, Serialize};
 use crate::recipe::grammar::pair_fire_predicates;
 use crate::recipe::package::Predicate;
 
+mod first_fill;
+pub use first_fill::{
+    FirstFillBreakFailProof, FirstFillHeldProof, apply_first_fill_break_fail, apply_first_fill_held,
+};
+
 /// Why a thesis step was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ThesisError {
@@ -119,7 +124,7 @@ impl ThesisPolicy {
 }
 
 /// One thesis signal and the pinned LevelEvent it refers to (`signal.level_event` = its key).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThesisEmission {
     pub signal: ThesisSignal,
     pub event: LevelEvent,

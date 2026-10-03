@@ -29,7 +29,11 @@ pub enum DurableTransitionKind {
     ShadowOrderCreated,
     ShadowOrderAmended,
     ShadowOrderCanceled,
+    /// Original native producer, ownership and first grant release at terminal removal.
+    ShadowOrderSourceArchived,
     FillObserved,
+    /// First immutable funding selection and its campaign postings, including zero exposure.
+    FundingSettled,
     ProtectionArmed,
     ProtectionMoved,
     ProtectionTriggered,
@@ -40,6 +44,9 @@ pub enum DurableTransitionKind {
     CapabilityDegraded,
     CapabilityRecovered,
     AuthorityChanged,
+    PackageActivation,
+    /// Typed regime/create assessment of a candidate, including denied candidates.
+    PackageEvaluated,
     EventQuarantined,
     HumanOverride,
     RetentionApplied,

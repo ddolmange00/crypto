@@ -33,9 +33,20 @@ pub enum Consumption {
 pub struct TriggerLedger {
     consumed: BTreeSet<Digest32>,
     scouts: BTreeSet<ScoutKey>,
+    #[serde(default)]
+    conditions: BTreeSet<Digest32>,
 }
 
 impl TriggerLedger {
+    pub fn is_condition_consumed(&self, key: &Digest32) -> bool {
+        self.conditions.contains(key)
+    }
+
+    /// Append only: reset epochs produce new keys; old consumption is never erased.
+    pub fn record_condition_consumption(&mut self, key: Digest32) -> bool {
+        self.conditions.insert(key)
+    }
+
     pub fn is_consumed(&self, consume_key: &Digest32) -> bool {
         self.consumed.contains(consume_key)
     }

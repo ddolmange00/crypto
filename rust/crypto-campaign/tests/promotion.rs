@@ -62,6 +62,8 @@ fn usdt(amount: i128) -> Money {
 
 fn entry_pin() -> CampaignPin {
     CampaignPin {
+        entry_recipe: None,
+        package: None,
         card_id: CARD,
         card_revision: Revision(2),
         map_revision: Revision(9),
@@ -258,6 +260,8 @@ fn the_management_revision_moves_only_by_the_reducer_answer_to_this_request() ->
     // The entry pin is immutable: a request carrying another pin is refused.
     let repinned = ScenarioChangeRequest {
         entry_card_pin: CampaignPin {
+            entry_recipe: None,
+            package: None,
             map_revision: Revision(10),
             ..entry_pin()
         },
@@ -308,6 +312,7 @@ fn an_answer_that_revises_another_card_is_refused() -> TestResult {
 fn t07_a_card_that_moved_on_keeps_the_pinned_rules_and_is_reevaluated() -> TestResult {
     let held = campaign(false)?;
     let same = CardPin {
+        package: None,
         map_revision: Revision(9),
         recipe_versions: Vec::new(),
         config_hash: Digest32([1; 32]),
@@ -330,6 +335,7 @@ fn t07_a_card_that_moved_on_keeps_the_pinned_rules_and_is_reevaluated() -> TestR
 
     // The structure was re-drawn: new map revision, new E, a revision the campaign never asked for.
     let redrawn = CardPin {
+        package: None,
         map_revision: Revision(12),
         emergency_px: px(93),
         ..same.clone()

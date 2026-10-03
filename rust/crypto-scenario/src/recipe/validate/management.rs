@@ -179,12 +179,19 @@ pub(super) fn validate_build_zones(
     bounds: &CampaignCommonBounds,
 ) -> Result<(), RecipeError> {
     let mut ids = BTreeSet::new();
+    let mut uses = BTreeSet::new();
     for zone in &package.management.build_zones {
         require_text("build_zones.id", &zone.id)?;
         if !ids.insert(zone.id.as_str()) {
             return Err(RecipeError::rule(
                 "build_zones.unique",
                 format!("`{}` twice", zone.id),
+            ));
+        }
+        if !uses.insert(zone.serves) {
+            return Err(RecipeError::rule(
+                "build_zones.use",
+                "each build-zone use has one unambiguous band",
             ));
         }
         if zone.base != expected_base(zone.serves) || zone.width_a.e8 <= 0 {

@@ -59,6 +59,8 @@ fn evaluate(
         state,
         line_history: &[],
         inventory,
+        inventory_history: &BTreeMap::from([(at(0), inventory)]),
+        qty_step: Qty(1),
         marks,
         decision_at,
         slip: px(5),
@@ -66,6 +68,100 @@ fn evaluate(
         fees: &FEES,
     };
     Ok(protection_eval(book, &input, &POLICY)?)
+}
+
+#[test]
+fn a_past_breach_stops_only_surviving_entries_that_existed_at_that_minute() -> TestResult {
+    let state = protection_state(Side::Long, px(9_800))?;
+    let marks = marks_of([MarkMinute {
+        ws: Some(mark([9_900, 9_920, 9_700, 9_800])),
+        ..empty_minute(0)
+    }]);
+    let history = BTreeMap::from([(at(1), qty(3)), (at(3), qty(8))]);
+    let book = ProtectionBook::open(CAMPAIGN, at(0), state.realtime_stop)?;
+    let input = ProtectionInput {
+        state: &state,
+        line_history: &[],
+        inventory: qty(8),
+        inventory_history: &history,
+        qty_step: Qty(1),
+        marks: &marks,
+        decision_at: at(4),
+        slip: px(5),
+        tick: TICK,
+        fees: &FEES,
+    };
+    let result = protection_eval(&book, &input, &POLICY)?;
+    let fill = result.fill.ok_or("the old three units breach")?;
+    assert_eq!(
+        (fill.fill.qty, fill.fill.filled_at, fill.fill.late),
+        (qty(3), at(1), true)
+    );
+    assert_eq!(fill.fill.px, px(9_795));
+    let fractional = BTreeMap::from([(at(1), Qty(qty(3).0 + 1)), (at(3), qty(8))]);
+    let aligned = ProtectionInput {
+        inventory_history: &fractional,
+        qty_step: qty(1),
+        ..input
+    };
+    let result = protection_eval(&book, &aligned, &POLICY)?;
+    assert_eq!(
+        result.fill.ok_or("step aligned old exposure")?.fill.qty,
+        qty(3)
+    );
+    let tiny = BTreeMap::from([(at(1), Qty(qty(1).0 / 2)), (at(3), qty(8))]);
+    let tiny_input = ProtectionInput {
+        inventory_history: &tiny,
+        qty_step: qty(1),
+        ..input
+    };
+    let result = protection_eval(&book, &tiny_input, &POLICY)?;
+    assert!(result.fill.is_none());
+    assert_eq!(
+        result
+            .unfilled_breach
+            .ok_or("positive sub-step exposure")?
+            .eligible_qty,
+        Qty(qty(1).0 / 2)
+    );
+    assert!(
+        result.book.filled_versions().is_empty(),
+        "a signal is not a fill"
+    );
+    assert!(
+        protection_eval(
+            &book,
+            &ProtectionInput {
+                qty_step: Qty(0),
+                ..input
+            },
+            &POLICY
+        )
+        .is_err()
+    );
+    // Already exited old units are not available to a historical stop.
+    let new_only = BTreeMap::from([(at(3), qty(5))]);
+    let input = ProtectionInput {
+        inventory: qty(5),
+        inventory_history: &new_only,
+        qty_step: Qty(1),
+        ..input
+    };
+    assert!(protection_eval(&book, &input, &POLICY)?.fill.is_none());
+    // Unknown / future / non-monotonic quantity histories cannot become protection inputs.
+    for history in [
+        BTreeMap::new(),
+        BTreeMap::from([(at(5), qty(5))]),
+        BTreeMap::from([(at(0), qty(8)), (at(3), qty(5))]),
+    ] {
+        let input = ProtectionInput {
+            inventory_history: &history,
+            qty_step: Qty(1),
+            ..input
+        };
+        assert!(protection_eval(&book, &input, &POLICY).is_err());
+    }
+    Ok(())
 }
 
 fn marks_of(minutes: impl IntoIterator<Item = MarkMinute>) -> BTreeMap<Ts, MarkMinute> {
@@ -402,6 +498,8 @@ fn a_recovered_backlog_minute_is_judged_with_the_line_in_force_at_that_minute() 
         state: &v2,
         line_history: &history,
         inventory: qty(8),
+        inventory_history: &BTreeMap::from([(at(0), qty(8))]),
+        qty_step: Qty(1),
         marks: &marks,
         decision_at: at(2),
         slip: px(5),
@@ -434,6 +532,8 @@ fn an_outage_beyond_the_backlog_bound_evicts_the_oldest_minutes_and_surfaces_the
             state: &state,
             line_history: &[],
             inventory: qty(8),
+            inventory_history: &BTreeMap::from([(at(0), qty(8))]),
+            qty_step: Qty(1),
             marks: &empty,
             decision_at,
             slip: px(5),

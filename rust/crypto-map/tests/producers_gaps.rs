@@ -30,6 +30,38 @@ fn without(bars: &[Bar], holes: &[usize]) -> Vec<Bar> {
 }
 
 #[test]
+fn public_pivot_windows_keep_gap_local_and_recover_on_consecutive_bars() -> TestResult {
+    use crypto_map::producers::pivots::{compute_confirmed_pivots, is_pivot_confirmation_observed};
+    let rows: Vec<Row> = [1060, 1050, 1040, 1010, 1030, 1050, 1040, 1020, 1040, 1050]
+        .into_iter()
+        .map(|px| ([px, px + 1, px - 1, px], 1))
+        .collect();
+    let complete = build_bars(Tf::H1, day(2026, 9, 26)?, &rows)?;
+    assert!(
+        compute_confirmed_pivots(&complete[..6], 2)
+            .iter()
+            .any(|p| !p.high && p.index == 3)
+    );
+    let hole = without(&complete, &[2]);
+    assert!(!is_pivot_confirmation_observed(&hole[..5], 2));
+    assert!(compute_confirmed_pivots(&hole[..5], 2).is_empty());
+    assert!(is_pivot_confirmation_observed(&hole[..7], 2));
+    assert!(
+        !compute_confirmed_pivots(&hole[..7], 2)
+            .iter()
+            .any(|p| !p.high)
+    );
+    assert!(
+        compute_confirmed_pivots(&hole, 2)
+            .iter()
+            .any(|p| !p.high && p.price == tenths(1019))
+    );
+    assert!(!is_pivot_confirmation_observed(&hole, 0));
+    assert!(compute_confirmed_pivots(&hole, usize::MAX).is_empty());
+    Ok(())
+}
+
+#[test]
 fn gapped_bar_drops_only_the_pivots_whose_window_holds_it() -> TestResult {
     let fixture = SwingFixture::load()?;
     // Bar 34 lies in the window [28, 36] of the pivot low at 32, not in [22, 30] of the one at 26.

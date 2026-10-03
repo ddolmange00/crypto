@@ -120,6 +120,20 @@ struct Collect {
 }
 
 impl ReplaySink for Collect {
+    fn write_package_decision(
+        &mut self,
+        line: &crypto_scenario::book::PackageDecisionRecord,
+    ) -> Result<(), DumpError> {
+        self.lines.push(serde_json::to_string(line)?);
+        Ok(())
+    }
+    fn write_package_review(
+        &mut self,
+        line: &crypto_scenario::book::PackageReviewRecord,
+    ) -> Result<(), DumpError> {
+        self.lines.push(serde_json::to_string(line)?);
+        Ok(())
+    }
     fn write_revision(&mut self, line: &RevisionLine) -> Result<(), DumpError> {
         self.lines.push(serde_json::to_string(line)?);
         Ok(())

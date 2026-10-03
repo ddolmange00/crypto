@@ -186,6 +186,7 @@ impl StepCampaign<'_> {
         let policies = &self.config.policies;
         let target = build_target_pin(lane, &posted.card, &policies.lsm, self.config.tick);
         Ok(Some(EntryCandidate {
+            recipe: posted.recipe,
             kind: LayerKind::Build(posted.stage),
             limit_policy: posted.intent.body.limit_policy,
             request,

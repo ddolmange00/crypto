@@ -401,6 +401,22 @@ pub struct JsonlWriter {
 }
 
 impl JsonlWriter {
+    /// Creates an owned output without replacing any existing research evidence.
+    pub fn create_new(path: &Path) -> Result<Self, DumpError> {
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|source| DumpError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            out: BufWriter::new(file),
+        })
+    }
+
     pub fn create(path: &Path) -> Result<Self, DumpError> {
         let file = File::create(path).map_err(|source| DumpError::Io {
             path: path.to_path_buf(),

@@ -59,6 +59,19 @@ pub enum RunnerRule {
     B,
 }
 
+/// Timeframe of the R13 ratchet swings once T was reached (hypothesis row 102,
+/// `mgmt.runner_trail_tf`; registered 2026-09-30 before any result of it). `Stf` = canon D-2 ·
+/// D-14 (the scenario-TF k_trail swing is the only ratchet ruler). `M15` = after the management
+/// target was reached (TACTICAL realized or T touched), 15m k_trail swings on the favourable side
+/// of the average also feed R13 (the same no-retreat ratchet, `S_close` then `E_rt = S_close −
+/// emergency_m·A_pin`): it tests the runner giveback of session_20260930_entry_diag (stop-moved
+/// EMERGENCY exits MFE 3.3R → exit 0.7R).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunnerTrailTf {
+    Stf,
+    M15,
+}
+
 /// Management numbers of MGMT-01 · MGMT-02 · MGMT-04.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MgmtPolicy {
@@ -78,6 +91,8 @@ pub struct MgmtPolicy {
     pub protection_rearm_window: Dur,
     /// `HtfReversalAction::Degrade` (D-38 계약; ⑰ = `Exit`).
     pub htf_reversal: HtfReversalAction,
+    /// `mgmt.runner_trail_tf` ([`RunnerTrailTf`]; read by the kernel's R13 swing facts).
+    pub runner_trail_tf: RunnerTrailTf,
 }
 
 impl MgmtPolicy {
@@ -99,6 +114,7 @@ impl MgmtPolicy {
             },
             protection_rearm_window: Dur(5 * Dur::MINUTE.0),
             htf_reversal: HtfReversalAction::Degrade,
+            runner_trail_tf: RunnerTrailTf::Stf,
         }
     }
 

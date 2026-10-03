@@ -3,7 +3,7 @@
 //! path serves the R07-a grid rows ([`build_delta_config`], `super::grid`). Pure.
 use std::collections::BTreeMap;
 
-use crypto_campaign::manage::{HtfReversalAction, RunnerRule};
+use crypto_campaign::manage::{HtfReversalAction, RunnerRule, RunnerTrailTf};
 use crypto_campaign::sizing::RDenominator;
 use crypto_domain::config::FORBIDDEN_CONFIG_PREFIXES;
 use crypto_domain::ids::Digest32;
@@ -11,6 +11,7 @@ use crypto_domain::num::Rate;
 use crypto_domain::num::convert::parse_decimal_e8;
 use crypto_domain::trend::Rank;
 use crypto_map::policy::{ChurnRule, LevelScope, SingleHtfPivotBlocking, ZoneGeometry};
+use crypto_scenario::cards::policy::EntryPriceRule;
 use crypto_scenario::thesis::{AcceptanceDeath, RejectionDeath};
 
 use super::hash::compute_section_hashes;
@@ -254,6 +255,18 @@ fn apply_value(
         }
         K::PegCap => set.scenario.peg_cap_k = expect_rate(key, value)?,
         K::PegRule => set.pending.peg_rule = expect_choice(key, value)?,
+        K::RunnerTrailTf => {
+            set.management.runner_trail_tf = match expect_choice(key, value)? {
+                "M15" => RunnerTrailTf::M15,
+                _ => RunnerTrailTf::Stf,
+            };
+        }
+        K::EntryPrice => {
+            set.scenario.entry_price = match expect_choice(key, value)? {
+                "TRIGGER_CLOSE" => EntryPriceRule::TriggerClose,
+                _ => EntryPriceRule::ZoneCap,
+            };
+        }
         K::RDenominator => {
             set.sizing.r_denominator = match expect_choice(key, value)? {
                 "I" => RDenominator::Thesis,

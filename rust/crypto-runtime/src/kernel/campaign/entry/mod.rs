@@ -17,8 +17,11 @@
 //! approval is refused (T127) and the reservation is released.
 //!
 //! Decisions (canon silent), besides the C60-10 probe's (spec, cost terms, ids):
-//! - **Recipe** = the first of the card's `allowed_recipes` (catalog order); a card without one
-//!   has no trigger (`NO_RECIPE`).
+//! - **Recipe** = first qualified, program-eligible candidate in the pinned declaration order.
+//!   False/Unknown/no trigger permits the next candidate; common event consumption spans recipes.
+//!   A card without
+//!   a full package pin cannot increase risk. Until I42/I43 execute all declared programs,
+//!   technical activation is insufficient and entry is refused (`PACKAGE_PROGRAMS_UNBOUND`).
 //! - **Stage E** = the card's current `emergency_px` (the book re-prices it at TOUCH binding);
 //!   `T1_near` = the gate's tick-aligned one.
 //! - **BOOK MISSING** in replay: no quote, fixed edge (EXEC-00 BOOK row).
@@ -47,6 +50,7 @@ use crate::kernel::KernelError;
 use crate::kernel::state::TargetPin;
 
 mod approve;
+mod package;
 pub mod pyramid;
 mod sizing;
 mod trigger;
@@ -73,6 +77,7 @@ pub(crate) struct PyramidReservation {
 
 /// One posted BUILD stage or planned PYRAMID layer competing for capital (one path, MGMT-03).
 pub(crate) struct EntryCandidate {
+    pub recipe: crypto_domain::ids::RecipeVersion,
     pub card: ScenarioCard,
     pub kind: LayerKind,
     pub limit_policy: LimitPolicy,
@@ -93,6 +98,7 @@ pub(crate) struct EntryCandidate {
 
 /// A stage the intent builder posted, with the episode geometry of its trigger context.
 pub(crate) struct PostedStage {
+    pub recipe: crypto_domain::ids::RecipeVersion,
     pub intent: EntryIntent,
     pub stage: EntryStage,
     pub card: ScenarioCard,

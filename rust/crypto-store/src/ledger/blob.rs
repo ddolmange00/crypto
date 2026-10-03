@@ -26,7 +26,7 @@ pub fn blob_path(blob_dir: &Path, reference: &ExternalPayloadRef) -> PathBuf {
     blob_dir.join(format!("{}.json", reference.sha256.to_hex()))
 }
 
-fn reference_of(bytes: &[u8]) -> ExternalPayloadRef {
+pub(crate) fn reference_of(bytes: &[u8]) -> ExternalPayloadRef {
     ExternalPayloadRef {
         sha256: Digest32(Sha256::digest(bytes).into()),
         bytes: bytes.len() as u64,

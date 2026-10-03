@@ -51,6 +51,8 @@ pub struct CampaignState {
     pub rank: Rank,
     pub entry_view: ViewId,
     pub pin: CampaignPin,
+    /// Changed only after a scenario writer's explicit, validated management revision.
+    pub current_management_scenario_revision: crypto_domain::ids::Revision,
     pub planned: Vec<EntryStage>,
     pub r0_plan: Money,
     pub budget: CampaignBudget,
@@ -94,6 +96,24 @@ pub struct CampaignState {
 /// `campaign::manage::facts` module docs).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ManagementMemory {
+    /// Last refused explicit scenario change; mandatory protection/reductions remain available.
+    pub scenario_change_refusal: Option<String>,
+    /// One actual STF observation; expires at the next STF close, including a missing close.
+    pub package_stf_proof: Option<PackageStfProof>,
+    /// Last owner-bound optional permissions; included in the decision summary digest.
+    pub package_permissions: Option<crypto_scenario::bundle::management::ManagementPermissions>,
+    pub package_refusal: Option<String>,
+    pub package_axis_gates: Option<crypto_scenario::bundle::management_axes::ManagementAxisGates>,
+    /// One bounded predecessor from the actual pinned thesis producer, not the live map.
+    pub package_close_break: Option<crypto_domain::level::LevelEvent>,
+    /// Actual irreversible death proof retained while the common exit waits for a fill.
+    pub package_thesis_death: Option<crypto_scenario::thesis::ThesisEmission>,
+    pub package_pinned_touch: Option<crypto_domain::level::LevelEvent>,
+    pub package_break_void:
+        Option<crypto_scenario::bundle::management_event_conditions::PinnedVoidProof>,
+    /// One target identity and bounded event chain; replacement/track drift resets the chain.
+    pub package_target:
+        Option<crypto_scenario::bundle::management_event_conditions::TargetAxisProof>,
     /// HOLD_CHECKPOINT state since the first fill (`crypto_campaign::checkpoint`).
     pub checkpoint: Option<crypto_campaign::checkpoint::CheckpointState>,
     /// Last CONTINUATION_PROOF instant (an sTF close).
@@ -115,11 +135,22 @@ pub struct ManagementMemory {
     pub pyramid_retest: Option<(u8, ZoneBand)>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageStfProof {
+    pub bar: crypto_domain::bar::BarRef,
+    pub swing_observed: bool,
+    /// None with swing_observed means no new STF pivot; false observation means missing window.
+    pub new_trail_swing: Option<Px>,
+    pub pullback: Option<crypto_scenario::bundle::management_conditions::PullbackProof>,
+}
+
 /// Per-step facts of a campaign (reset at step start).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CampaignStepFacts {
     pub layer_filled: bool,
     pub realtime_stop_filled: bool,
+    /// Historical exposure breached but was below the instrument step; current emergency exit.
+    pub unfilled_protection_breach: bool,
     pub tactical_filled: Qty,
     /// BREAK_VOID on the pinned level in this step (`ThesisStep::checkpoint`, L13 · T55).
     pub break_void: bool,
@@ -139,6 +170,11 @@ impl CampaignState {
 #[derive(Debug, Clone)]
 pub struct StageOrder {
     pub order: WorkingOrder,
+    /// Economic intent of the admitted capital certificate, distinct from the sealed order hash.
+    pub approval_intent_hash: Digest32,
+    /// Native receipt prefix already joined to the campaign ledger/budget/debt.
+    /// Included in the order's decision digest; never inferred from open inventory after exits.
+    pub consumed_fills: usize,
     pub campaign_id: CampaignId,
     pub symbol: Symbol,
     pub kind: LayerKind,
@@ -179,6 +215,7 @@ pub struct TacticalOrder {
 #[derive(Debug, Clone)]
 pub struct DecisionState {
     pub authority: AuthorityState,
+    pub package_registry: crate::strategy_registry::PackageRegistry,
     pub last_inbox_seq: Option<i64>,
     pub capabilities: BTreeMap<(Option<Symbol>, Capability), CapabilityState>,
     pub campaigns: BTreeMap<CampaignId, CampaignState>,
@@ -198,6 +235,8 @@ pub struct DecisionState {
     /// Last funding settlement instant booked per symbol (`super::funding`; absent = none since
     /// genesis).
     pub funding_settled: BTreeMap<Symbol, Ts>,
+    /// At most one latest selection per CORE symbol. Older evidence remains in the ledger.
+    pub funding_sources: BTreeMap<Symbol, crypto_domain::funding::FundingSource>,
     pub last_decision_at: Option<Ts>,
 }
 
@@ -205,6 +244,7 @@ impl DecisionState {
     pub fn genesis(genesis_at: Ts) -> DecisionState {
         DecisionState {
             authority: AuthorityState::genesis(genesis_at),
+            package_registry: crate::strategy_registry::PackageRegistry::default(),
             last_inbox_seq: None,
             capabilities: BTreeMap::new(),
             campaigns: BTreeMap::new(),
@@ -219,6 +259,7 @@ impl DecisionState {
             fees_closed: Money(0),
             funding_closed: Money(0),
             funding_settled: BTreeMap::new(),
+            funding_sources: BTreeMap::new(),
             last_decision_at: None,
         }
     }
@@ -289,6 +330,8 @@ impl DecisionState {
             kill_epoch: self.authority.kill_epoch,
             mode: format!("{:?}", self.authority.mode),
             last_inbox_seq: self.last_inbox_seq,
+            package_registry: (!self.package_registry.is_pristine())
+                .then(|| self.package_registry.journal().clone()),
             campaigns: self.campaigns.values().map(summarize_campaign).collect(),
             orders: self.orders.keys().map(Digest32::to_hex).collect(),
             orders_digest: debug_digest(&self.orders.values().collect::<Vec<_>>()),
@@ -316,6 +359,7 @@ impl DecisionState {
                 .iter()
                 .map(|(symbol, at)| (*symbol, at.0))
                 .collect(),
+            funding_sources: self.funding_sources.values().cloned().collect(),
         }
     }
 }
@@ -336,6 +380,7 @@ pub const SUMMARY_DEBUG_TAG: &str = "crypto.v3.DecisionSummaryDebug.v1";
 fn summarize_campaign(c: &CampaignState) -> CampaignSummary {
     CampaignSummary {
         campaign_id: c.campaign_id,
+        current_management_scenario_revision: c.current_management_scenario_revision,
         inventory_e8: c.inventory().0,
         realtime_stop_e8: c.protection.map(|p| p.realtime_stop.px.0),
         realtime_version: c.protection.map(|p| p.realtime_stop.version),
@@ -352,6 +397,7 @@ fn summarize_campaign(c: &CampaignState) -> CampaignSummary {
         stages_filled: c.stages_filled.iter().copied().collect(),
         closed: c.closed.map(|reason| format!("{reason:?}")),
         objects_digest: debug_digest(&(
+            &c.pin,
             &c.budget,
             &c.ledger,
             &c.protection_book,
@@ -370,6 +416,8 @@ pub struct DecisionSummary {
     pub kill_epoch: u64,
     pub mode: String,
     pub last_inbox_seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_registry: Option<crate::strategy_registry::RegistryJournal>,
     pub campaigns: Vec<CampaignSummary>,
     pub orders: Vec<String>,
     pub orders_digest: String,
@@ -387,11 +435,14 @@ pub struct DecisionSummary {
     pub funding_closed_e16: String,
     /// `(symbol, funding_time_us)` of the last settlement booked per symbol.
     pub funding_settled: Vec<(Symbol, i64)>,
+    #[serde(default)]
+    pub funding_sources: Vec<crypto_domain::funding::FundingSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampaignSummary {
     pub campaign_id: CampaignId,
+    pub current_management_scenario_revision: crypto_domain::ids::Revision,
     pub inventory_e8: i64,
     pub realtime_stop_e8: Option<i64>,
     pub realtime_version: Option<u64>,

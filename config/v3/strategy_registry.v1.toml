@@ -1,0 +1,15 @@
+# Explicit startup state. No implicit package activation.
+schema = "crypto.v3.registry_setup.v1"
+purpose = "FRAMEWORK_QUALIFICATION"
+
+[limits]
+# unverified initial: bounded memory budgets, pending I34-b resident measurement.
+max_package_versions = 64
+max_frozen_bytes = 8388608
+max_active = 16
+max_command_receipts = 4096
+max_request_bytes = 65536
+
+[initial]
+generation = 0
+active = []

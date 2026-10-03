@@ -90,8 +90,24 @@ impl DurableTransition {
             Value::String(read_kind_name(self.kind)?),
         );
         object.insert("payload".to_string(), self.payload.clone());
-        let bytes =
+        let mut bytes =
             encode_canonical(&Value::Object(object)).map_err(|e| payload_error(self.kind, e))?;
+        // Small transitions keep the original encoding and hot-path cost. A large payload's
+        // wire CAS reference enters the same chain with and without a writer/recovery sink.
+        if bytes.len() > crypto_store::ledger::ROW_PAYLOAD_LIMIT_BYTES {
+            let stored = self
+                .to_record()
+                .storage_record()
+                .map_err(|e| payload_error(self.kind, e))?;
+            if stored.payload != self.payload {
+                let mut wire = Map::new();
+                wire.insert("available_at".into(), Value::from(self.available_at.0));
+                wire.insert("kind".into(), Value::String(read_kind_name(self.kind)?));
+                wire.insert("payload".into(), stored.payload);
+                bytes = encode_canonical(&Value::Object(wire))
+                    .map_err(|e| payload_error(self.kind, e))?;
+            }
+        }
         Ok(Digest32(tagged_hash(TRANSITION_TAG, &bytes)))
     }
 

@@ -3,7 +3,7 @@
 //! summary per run. Decision-relevant values are integers or e8 / e16 fixed-point decimal strings
 //! (ARCHITECTURE §5-1); no wall time in the file (the same manifest over the same lake gives
 //! identical bytes).
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const RUN_SCHEMA: &str = "crypto.v3.kernel_replay.run.v1";
@@ -120,11 +120,18 @@ pub struct CampaignLine {
     pub filled: bool,
     /// PYRAMID layers filled (`CampaignBudget::adds_filled`).
     pub pyramid_layers: u64,
+    /// BUILD stages filled (diagnostic, `account` module docs "Campaign trail").
+    pub stages_filled: Option<Value>,
+    /// The entry card as pinned at the first reservation (diagnostic).
+    pub card: Option<Value>,
+    /// The campaign's orders, fills, protection and management rows in chain order (diagnostic).
+    pub trail: Vec<Value>,
 }
 
-/// Summary of one run (last line of the run).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// Summary of one run (followed by its funnel).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryLine {
+    #[serde(skip_deserializing, default = "summary_schema")]
     pub schema: &'static str,
     pub run_name: String,
     pub symbol: String,
@@ -151,6 +158,10 @@ pub struct SummaryLine {
     pub final_equity_e16: Option<String>,
     pub bankrupt: bool,
     pub quarantined: Vec<String>,
+}
+
+fn summary_schema() -> &'static str {
+    SUMMARY_SCHEMA
 }
 
 /// The run's funnel (why-not drops, stage reasons, transition kinds) after the summary: the

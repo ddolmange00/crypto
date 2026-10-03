@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod bundle_cli;
 pub mod chain;
 pub mod config;
 pub mod dump;
@@ -26,3 +27,4 @@ pub mod perf;
 pub mod recipe_cli;
 pub mod recovery;
 pub mod replay;
+pub mod strategy_registry;

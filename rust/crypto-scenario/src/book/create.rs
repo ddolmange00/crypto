@@ -13,11 +13,13 @@ use crypto_map::targets::{TargetError, TargetGeometry, select_active_levels, sel
 
 use super::evidence::{CardEvidenceKey, build_card_evidence};
 use super::input::{FunnelRecord, RevisionRecord, StfStep, SymbolStep, WhyNot};
+use super::package_create::{PackageFrame, select_card_package};
 use super::pricing::{Pricing, Reprice, compute_pricing, frozen_anchor, read_sweep, view_anchor};
 use super::{BookCard, BookError, ScenarioBook, StepContext, input_error};
 use crate::arbitrate::is_campaign_live;
 use crate::arbitrate::{Absorber, DedupeKey, dedupe_key, evaluate_confirm_evidence};
-use crate::cards::{CardBuild, CardSeed, GateRejection, build_card, build_stage_plan};
+use crate::bundle::stages::PackageStageRequest;
+use crate::cards::{CardBuild, CardSeed, GateRejection, StagePlanEntry, build_card};
 use crate::cards::{build_target_plan, is_scout_planned};
 use crate::pairing::{ConsumeKey, compute_card_id, pair_kinds, select_creation_variant};
 use crate::rank::{RankInput, evaluate_rank_with};
@@ -52,6 +54,14 @@ struct SeedParts<'t> {
     targets: &'t TargetGeometry,
     pricing: Pricing,
     assessed: Assessed,
+}
+
+struct CreatedCard {
+    card: ScenarioCard,
+    gate: CardGate,
+    anchor: AnchorGeometry,
+    assessed: Assessed,
+    stage_plan: Vec<StagePlanEntry>,
 }
 
 /// ⑤ readiness, the sTF gap (T94) and ⑦'s trend input: `(SCOUT triggers available, trend)`.
@@ -273,6 +283,24 @@ impl ScenarioBook {
             branch: kind.branch(),
         };
         let variant = self.select_variant(candidate, kind);
+        let binding = select_card_package(
+            ctx,
+            symbol,
+            stf,
+            &PackageFrame {
+                event,
+                phase: candidate.state.phase,
+                kind,
+                variant,
+                alignment: assessed.alignment,
+            },
+        )?;
+        let Some(binding) = binding else {
+            return Self::reject(ctx, event, symbol, kind, WhyNot::PackageIneligible, None);
+        };
+        if binding.pin.config_hash != ctx.input.config_hash {
+            return Err(input_error("package pin and card configuration differ"));
+        }
         let suppressed = self.find_flip_suppression(ctx, key, variant, event.stf);
         let duplicate = || self.find_duplicate(ctx, key, event.track_id, event.stf);
         let targets = match suppressed.or_else(duplicate) {
@@ -295,7 +323,9 @@ impl ScenarioBook {
             pricing,
             assessed,
         };
-        let seed = self.build_seed(ctx, symbol, stf, candidate, parts)?;
+        let mut seed = self.build_seed(ctx, symbol, stf, candidate, parts)?;
+        seed.package = Some(Box::new(binding.pin));
+        seed.recipes = binding.recipes;
         match build_card(&seed, ctx.policy)? {
             CardBuild::Rejected { reason, gate } => {
                 let reason = match reason {
@@ -306,8 +336,58 @@ impl ScenarioBook {
                 Self::reject(ctx, event, symbol, kind, reason, Some(gate.reading))
             }
             CardBuild::Created { card, gate } => {
+                if i128::from(card.net_room_r.0) < binding.limits.min_room_r.e8 {
+                    return Self::reject(
+                        ctx,
+                        event,
+                        symbol,
+                        kind,
+                        WhyNot::PackageRoomFail,
+                        Some(gate.reading),
+                    );
+                }
+                let mut fields = card.into_fields();
+                let plan = ctx.input.packages.read_stage_plan(
+                    fields
+                        .pin
+                        .package
+                        .as_deref()
+                        .ok_or(input_error("created card has its package pin"))?,
+                    &PackageStageRequest {
+                        recipes: &fields.pin.recipe_versions,
+                        side: fields.side,
+                        anchor: &seed.anchor,
+                        scout_allowed: seed.scout,
+                        t1_near: gate.t1_near,
+                        reference_px: gate.reference_px,
+                        common: ctx.policy,
+                    },
+                )?;
+                if plan.is_empty() {
+                    return Self::reject(
+                        ctx,
+                        event,
+                        symbol,
+                        kind,
+                        WhyNot::PackageIneligible,
+                        Some(gate.reading),
+                    );
+                }
+                fields.stages = plan.iter().map(|entry| entry.stage).collect();
+                fields.ttl_bars = fields.ttl_bars.min(binding.limits.max_ttl_bars);
+                let card = ScenarioCard::try_from(fields)?;
                 let anchor = seed.anchor;
-                let created = self.insert_created(ctx, candidate, *card, gate, anchor, assessed)?;
+                let created = self.insert_created(
+                    ctx,
+                    candidate,
+                    CreatedCard {
+                        card,
+                        gate,
+                        anchor,
+                        assessed,
+                        stage_plan: plan,
+                    },
+                )?;
                 Ok(Some(created))
             }
         }
@@ -445,7 +525,8 @@ impl ScenarioBook {
             conflicting_evidence,
             map_revision: ctx.input.map_revision,
             config_hash: ctx.input.config_hash,
-            recipes: ctx.input.recipes.get(&kind).cloned().unwrap_or_default(),
+            recipes: Vec::new(),
+            package: None,
             created_at: at,
         })
     }
@@ -455,14 +536,17 @@ impl ScenarioBook {
         &mut self,
         ctx: &mut StepContext<'_, '_>,
         candidate: &Candidate<'_>,
-        card: ScenarioCard,
-        gate: CardGate,
-        anchor: AnchorGeometry,
-        assessed: Assessed,
+        created: CreatedCard,
     ) -> Result<CardId, BookError> {
-        let (card_id, kind, side) = (card.card_id, card.kind, card.side);
+        let CreatedCard {
+            card,
+            gate,
+            anchor,
+            assessed,
+            stage_plan,
+        } = created;
+        let (card_id, kind) = (card.card_id, card.kind);
         let policy = ctx.policy;
-        let stage_plan = build_stage_plan(&card.stages, side, &anchor, gate.reference_px, policy)?;
         let revision = ScenarioRevision::try_from(ScenarioRevisionFields {
             card_id,
             from: Revision(0),
@@ -476,6 +560,7 @@ impl ScenarioBook {
         });
         let entry = BookCard {
             card,
+            package_review: None,
             pair: None,
             consume: candidate.consume,
             anchor,
@@ -485,6 +570,7 @@ impl ScenarioBook {
             filled: Default::default(),
             triggered_by: None,
             scout_unconfirmed: false,
+            management_changed_at: None,
         };
         self.cards.insert(card_id, entry);
         let track = candidate.event.track_id;

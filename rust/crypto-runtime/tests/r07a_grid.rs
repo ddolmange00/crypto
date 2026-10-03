@@ -11,7 +11,9 @@ use std::path::PathBuf;
 
 use crypto_runtime::config::ablation::grid::{
     GRID_FREEZE_PATH, GRID_REGISTERED_AT, GridFreeze, R07A_GRID, build_grid_config, describe_grid,
+    describe_hypotheses,
 };
+use crypto_runtime::config::ablation::hypothesis::{HYPOTHESES, HYPOTHESES_FREEZE_PATH};
 use crypto_runtime::config::ablation::{AblationError, ArmConfig};
 use crypto_runtime::config::check::compute_arm_config_hash;
 use crypto_runtime::kernel::KernelPolicies;
@@ -86,5 +88,33 @@ fn the_registry_hashes_to_the_frozen_grid_file() -> Fallible<()> {
         );
     }
     assert_eq!(computed, frozen);
+    Ok(())
+}
+
+/// Hypothesis rows 101+ (`config::ablation::hypothesis`): each builds, differs from the baseline
+/// and from every R07-a row, and the registry hashes to `config/v3/hypotheses.v1.json`
+/// (`CRYPTO_GRID_FREEZE_WRITE=1` writes it at registration, before any result of the rows).
+#[test]
+fn hypothesis_rows_are_distinct_and_hash_to_their_frozen_file() -> Fallible<()> {
+    let baseline_hash = compute_arm_config_hash(&ArmConfig::baseline()?)?;
+    let mut hashes = BTreeSet::new();
+    for row in &R07A_GRID {
+        hashes.insert(compute_arm_config_hash(&build_grid_config(row.row)?)?);
+    }
+    for row in &HYPOTHESES {
+        assert!(row.row > 100, "hypothesis rows are numbered from 101");
+        let hash = compute_arm_config_hash(&build_grid_config(row.row)?)?;
+        assert_ne!(hash, baseline_hash, "row {}", row.row);
+        assert!(hashes.insert(hash), "row {}: distinct config hash", row.row);
+    }
+    let computed = describe_hypotheses()?;
+    let path = repo_root().join(HYPOTHESES_FREEZE_PATH);
+    let text = format!("{}
+", serde_json::to_string_pretty(&computed)?);
+    if std::env::var("CRYPTO_GRID_FREEZE_WRITE").as_deref() == Ok("1") {
+        std::fs::write(&path, &text)?;
+    }
+    let frozen: GridFreeze = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+    assert_eq!(computed, frozen, "the hypothesis registry changed after registration");
     Ok(())
 }

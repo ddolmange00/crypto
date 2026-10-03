@@ -1,0 +1,76 @@
+# Framework reference, unmeasured; never a promoted strategy or implicit activation.
+schema = "crypto.v3.strategy_bundle.v1"
+id = "REFERENCE_A"
+version = "0.14.0"
+title = "추세 눌림 전체 패키지 — 프레임워크 인수용"
+lifecycle = "DRAFT"
+
+[compatibility]
+engine_versions = ["crypto-runtime.kernel.v22"]
+[compatibility.primitives]
+MAP = "map:v3_initial:crypto-runtime.kernel.v22"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v22"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v22"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v22"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v22"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v22"
+RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
+
+[scope]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]
+variants = ["SB-R"]
+required_capabilities = ["OHLCV_1M"]
+optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
+
+[[recipes]]
+key = { id = "A", version = "1.0.0" }
+content_hash = "eafe792a7c66bc71e3c2101bdb1906fa78158b27d8db556cb041daf7ff898ead"
+
+[regime]
+eligible_when = { all = [{ fact = { health = { timeframe = "H4", value = "HEALTHY" } } }, { not = { fact = { maturity = { timeframe = "H4", value = "EXHAUSTED" } } } }] }
+
+[scenario]
+create_when = { fact = { grade = "MAJOR" } }
+invalidate_when = { fact = { always = false } }
+ranking = "COMMON_TOTAL_ORDER"
+[scenario.limits]
+# unverified initial: common room floor or stricter; TTL cap <= common H1/H4 ceilings.
+min_room_r = "1.2"
+max_ttl_bars = 24
+
+[entry]
+cancellation = "SC_CORE_STAGE_TABLE"
+expiry = "SC_CORE_STAGE_TABLE"
+reentry = "SC_CORE_REENTRY_TABLE"
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+[[entry.stages]]
+recipe_id = "A"
+stage = "SCOUT"
+when = { fact = { always = true } }
+[[entry.stages]]
+recipe_id = "A"
+stage = "CONFIRMATION"
+when = { fact = { always = true } }
+[[entry.stages]]
+recipe_id = "A"
+stage = "CONVICTION"
+when = { condition = { recipe_id = "A", condition_id = "swing_k_trail" } }
+
+[management]
+rule = "CAMPAIGN_COMMON_MATRIX"
+[[management.bindings]]
+recipe_id = "A"
+build_when = { fact = { always = true } }
+pyramid_when = { condition = { recipe_id = "A", condition_id = "proof_pullback_resume" } }
+promote_when = { fact = { alignment = "WITH" } }
+replan_when = { fact = { always = true } }
+
+[verification]
+economic_status = "UNMEASURED"
+evidence_refs = []
+experiment_refs = []
+input_manifest_refs = []
+policy_fingerprint_refs = []
+fixtures = ["rust/crypto-scenario/tests/strategy_bundles.rs"]
+counterexamples = ["C90-26", "C90-27", "T01", "T19", "T38", "T127"]

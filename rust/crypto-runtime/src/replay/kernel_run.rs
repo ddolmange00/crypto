@@ -81,7 +81,10 @@ use crate::perf::campaign::build_spec;
 /// decay^(n−1)`, campaign loss line, approval, post-only time-boxed order, fill and booking as
 /// `LayerKind::Pyramid(n)`); order, capital and fill payloads carry the layer kind; the campaign
 /// keeps its entry-card snapshot.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v8";
+// v9 separates the corrected short-side trigger/management and liquidation OI PIT semantics
+// from v8 research artifacts, which were produced on both sides of the direction correction.
+// v39 archives original native order/approval/release provenance before terminal removal.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v40";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
@@ -116,6 +119,7 @@ pub struct KernelRunSpec {
     pub ledger: PathBuf,
     pub mmr_table: PathBuf,
     pub strategies_root: PathBuf,
+    pub registry_manifest: PathBuf,
     /// Instant of the `KILL_CLEAR` inbox row recorded on the Tape (module docs).
     pub clear_at: Option<Ts>,
     pub policies: KernelPolicies,
@@ -444,6 +448,7 @@ pub fn load_kernel_run(
 ) -> Result<LoadedRun, ReplayError> {
     let started = Instant::now();
     let ledger = HoldoutLedger::load(&spec.ledger)?;
+    let captured = super::kernel_input_identity::build_source_hashes(spec)?;
     let lakes = open_lakes(spec, &ledger)?;
     let sources = load_run_sources(spec, &ledger, &lakes)?;
     let tape = build_lake_tape(spec, &lakes)?;
@@ -456,6 +461,7 @@ pub fn load_kernel_run(
         None => tape,
     };
     let (config, fingerprint) = build_kernel_config(spec, &tape)?;
+    super::kernel_input_identity::validate_source_hashes(&fingerprint, &captured)?;
     Ok(LoadedRun {
         config,
         fingerprint,
@@ -538,7 +544,12 @@ pub fn build_kernel_config_for_tape_hash(
         spec.policies.context,
         spec.to_us,
     )?;
-    let fingerprint = super::kernel_identity::build_fingerprint(
+    let text = std::fs::read_to_string(&spec.mmr_table).map_err(|source| ReplayError::Io {
+        path: spec.mmr_table.clone(),
+        source,
+    })?;
+    let mmr = crypto_campaign::feasibility::parse_mmr_table(&text).map_err(refuse)?;
+    let mut fingerprint = super::kernel_identity::build_fingerprint(
         spec,
         package_set_hash,
         &macro_ctx.identity(),
@@ -546,17 +557,42 @@ pub fn build_kernel_config_for_tape_hash(
         &options_ctx.identity(),
         &cross_venue_ctx.identity(),
     )?;
+    super::kernel_input_identity::bind_input_identity(&mut fingerprint, spec, &mmr)?;
+    let setup = crate::strategy_registry::bootstrap::RegistrySetup::load(
+        &spec.registry_manifest,
+        &spec.strategies_root,
+    )
+    .map_err(refuse)?;
+    let config_hash = super::manifest::compute_config_hash(spec.tick, spec.trend_bars)?;
+    let capabilities = spec
+        .symbols
+        .iter()
+        .map(|symbol| {
+            (
+                (
+                    Some(*symbol),
+                    crypto_domain::capability::Capability::Ohlcv1m,
+                ),
+                crypto_domain::capability::CapabilityState::Ready,
+            )
+        })
+        .collect();
+    let package_registry = setup
+        .assemble(
+            &fingerprint,
+            config_hash,
+            spec.symbols.iter().copied().collect(),
+            spec.stfs.iter().copied().collect(),
+            &spec.policies.scenario,
+            capabilities,
+        )
+        .map_err(refuse)?;
     let run_key = RunKey::derive(
         tape_hash,
         fingerprint.digest()?,
         package_set_hash,
         fingerprint.capability_mask_hash,
     );
-    let text = std::fs::read_to_string(&spec.mmr_table).map_err(|source| ReplayError::Io {
-        path: spec.mmr_table.clone(),
-        source,
-    })?;
-    let mmr = crypto_campaign::feasibility::parse_mmr_table(&text).map_err(refuse)?;
     let mut specs = BTreeMap::new();
     for symbol in &spec.symbols {
         specs.insert(*symbol, build_spec(spec.venue, *symbol, &mmr)?);
@@ -567,11 +603,12 @@ pub fn build_kernel_config_for_tape_hash(
         stfs: spec.stfs.clone(),
         tick: spec.tick,
         trend_bars: usize::try_from(spec.trend_bars).unwrap_or(usize::MAX),
-        config_hash: super::manifest::compute_config_hash(spec.tick, spec.trend_bars)?,
+        config_hash,
         policies: spec.policies,
         specs,
         mmr,
         recipes,
+        package_registry,
         genesis_at: Ts(spec.from_us),
         faults: spec.faults.clone(),
         injections: spec

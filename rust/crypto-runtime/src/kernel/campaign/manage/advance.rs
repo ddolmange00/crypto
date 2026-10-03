@@ -7,11 +7,10 @@
 //!   `Campaign` built from the kernel campaign (its layers, budget, protection, PROMOTE records,
 //!   R7 latch), with the alignment of this close from the map frame (`facts`); evaluated at a
 //!   card-sTF close only, `None` otherwise or when the frame cannot be read.
-//! - **PROMOTE effect** (the campaign side of MGMT-06): the management runner alignment becomes
-//!   WITH, PYRAMID is allowed (`promoted`), one PROMOTE record is kept, and the `S_close` floor
-//!   `T.lo − ε` goes through the ratchet. The `ScenarioChangeRequest → ScenarioRevision` leg (the
-//!   reducer re-creating the management card) is not built: the book has no change-request
-//!   input (⑧); the management target moves by the REPLAN rule below instead.
+//! - **PROMOTE/REPLAN effects** are requested through `manage::changes`: the scenario writer
+//!   answers the exact current revision, then the campaign consumes it. Entry geometry and pin
+//!   stay fixed; WITH alignment, promotion history and the accepted stop floor apply only after
+//!   that answer. Common deterministic protection and reductions do not depend on acceptance.
 //! - **REPLAN**: T := the nearest blocking view of the card sTF in the trade direction
 //!   (`ViewSet`, its own ε) — beyond the accepted T after a T ACCEPT (MGMT-04 "목표 연장"), beyond
 //!   the entry band on R17 (a new blocking view inside becomes the target, an expired T gives way
@@ -35,15 +34,13 @@ use std::collections::BTreeSet;
 
 use crypto_campaign::promotion::{PromoteBlock, PromotionFacts, evaluate_promotion};
 use crypto_campaign::reservation::PyramidFacts;
-use crypto_domain::campaign::{
-    Campaign, CampaignFields, CampaignLifecycle, PromotionRecord, TEvent,
-};
+use crypto_domain::campaign::{Campaign, CampaignFields, CampaignLifecycle, TEvent};
 use crypto_domain::ids::{ViewId, canonical_digest};
 use crypto_domain::level::LsmPhase;
 use crypto_domain::num::{Px, Qty};
 use crypto_domain::scenario::ZoneBand;
 use crypto_domain::symbol::Side;
-use crypto_domain::trend::{Alignment, Maturity};
+use crypto_domain::trend::Maturity;
 use crypto_map::lsm::geometry::compute_zone_eps;
 use crypto_scenario::risk_geometry::{RoomVerdict, room_gate};
 
@@ -95,7 +92,7 @@ pub(crate) fn target_zone(c: &CampaignState) -> ZoneBand {
 }
 
 /// The domain `Campaign` of `c` at `mark` (the promotion rule's input).
-fn build_domain_campaign(c: &CampaignState, mark: Px) -> Result<Campaign, KernelError> {
+pub(super) fn build_domain_campaign(c: &CampaignState, mark: Px) -> Result<Campaign, KernelError> {
     let protection = c
         .protection
         .ok_or_else(|| manage_error("promotion of an unprotected campaign"))?;
@@ -105,7 +102,7 @@ fn build_domain_campaign(c: &CampaignState, mark: Px) -> Result<Campaign, Kernel
         side: c.side,
         lifecycle: CampaignLifecycle::Open,
         entry_card_pin: c.pin.clone(),
-        current_management_scenario_revision: c.pin.card_revision,
+        current_management_scenario_revision: c.current_management_scenario_revision,
         r0_plan: c.r0_plan,
         r_filled: c.budget.r_filled(),
         build_state: build_phase(c),
@@ -157,7 +154,10 @@ fn find_blocking_beyond(
 }
 
 /// Blocking views strictly between the entry band and T (the R17 snapshot).
-fn snapshot_blocking_inside(lane: &SymbolLane<'_>, c: &CampaignState) -> BTreeSet<ViewId> {
+pub(super) fn snapshot_blocking_inside(
+    lane: &SymbolLane<'_>,
+    c: &CampaignState,
+) -> BTreeSet<ViewId> {
     let entry = ZoneBand {
         lo: c.geometry.lo,
         hi: c.geometry.hi,
@@ -359,52 +359,5 @@ impl StepCampaign<'_> {
         if c.mgmt.blocking_inside.is_none() && c.target.is_some() {
             c.mgmt.blocking_inside = Some(snapshot_blocking_inside(lane, c));
         }
-    }
-
-    /// PROMOTE effect (module docs); returns the `S_close` floor `T.lo − ε` of the accepted T.
-    pub(super) fn apply_promote(&self, c: &mut CampaignState) -> Result<Px, KernelError> {
-        let (zone, eps) = c
-            .target
-            .map_or((target_zone(c), c.geometry.eps), |t| (t.zone, t.eps));
-        let floor = crypto_campaign::promotion::compute_accept_stop_floor(
-            c.side,
-            zone,
-            eps,
-            self.config.tick,
-        )
-        .map_err(manage_error)?;
-        c.mgmt.promotions.push(PromotionRecord {
-            at: self.at,
-            from_revision: c.pin.card_revision,
-            to_revision: c.pin.card_revision,
-        });
-        c.mgmt.alignment = Some(Alignment::With);
-        Ok(floor)
-    }
-
-    /// REPLAN effect (module docs): T := the next blocking view beyond the accepted T
-    /// (`after_accept`) or beyond the entry band (R17); `true` when T moved.
-    pub(super) fn apply_replan(
-        &self,
-        lane: &SymbolLane<'_>,
-        c: &mut CampaignState,
-        after_accept: bool,
-    ) -> bool {
-        let beyond = if after_accept {
-            target_zone(c)
-        } else {
-            ZoneBand {
-                lo: c.geometry.lo,
-                hi: c.geometry.hi,
-            }
-        };
-        let Some(next) = self.find_target_beyond(lane, c, beyond) else {
-            return false;
-        };
-        c.target = Some(next);
-        c.mgmt.target_reached = false;
-        c.mgmt.pyramid_retest = None;
-        c.mgmt.blocking_inside = Some(snapshot_blocking_inside(lane, c));
-        true
     }
 }
