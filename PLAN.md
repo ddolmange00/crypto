@@ -2,15 +2,44 @@
 
 > 규격 = `~/aibrain/main/instructions/PROJECT_LAYOUT.md` §2·§7-1. **열린 것만 적는다.** 닫히면 줄을 지우고 [CHANGELOG.md](CHANGELOG.md)에 한 줄.
 > 목표 = [STRATEGY.md](STRATEGY.md) v3.1 · 구조 = [ARCHITECTURE.md](ARCHITECTURE.md) · 안전선 = [AGENTS.md](AGENTS.md) · 커서 = [aibrain/state/STATUS.md](aibrain/state/STATUS.md) · 화면 = [docs/cryptoplan.html](docs/cryptoplan.html)(`scripts/viz/build_cryptoplan.py`) · **게이트 명령·check 표·ID 상세 = [plan/scenario_first_v3.md](plan/scenario_first_v3.md)** · 반례 T = `STRATEGY.md` §13.
-> 2026-09-23 v3.1 설계 동결판. 옛 ID 이관 = plan §4.
+> 2026-10-01 대표님 지시 반영: **② 데스크·자동매매 환경 → ① 연구 환경 → 여러 ③ 전체 전략패키지**. 기존 v3.1 성과는 보존하고 새 패키지 계약·배선은 별도로 인수한다. 옛 ID 이관 = plan §4.
+> 2026-10-03 후속 검증 커서: 초기6target18384는새 fixture의 pure transition seq 접근 오류로611623 exit1 종료. verified reader의 committed row seq로 고쳤고 producer/회계/보호 계약은 유지했다. 직전 v39 archive 지원을 source에 보완했으며 현재5target35645가 live다. production12경로 safety dd67f3(env-key lint 제외)·소유16Rust fmt b0e7ba·과거186파일 불변은 확인, 새IR/registry·실제 동작/clippy와 문서 마감은 아직이다. retained-closed 구현을 완료로 올리지 않고 결과에 따라 다음을 결정한다. 증거=`pipeline/results/session_20261003_i43_closed_native.md`.
+> 2026-10-03 10:56 KST retained-closed native 정합 구현·검증 중: 원래 종료/핀/최초 release를 유지하는 추가 체결 기장→공통 보호/mandatory reduce와 closed 비용 delta·실제 계좌/공유 노출 연결을 구현했다. 초기 check8461/9498f3 exit0, 미래 rearm 순서를 보완한 실제6target18384는 빌드 중이다. CLI25903/12faa4 exit0 뒤 compile은 직전 v39 archive 지원 목록 누락으로 exit1이므로 아직 IR/자산/동작 인수가 아니다. 새 v40·A/B0.32.0은 초안이며 기존186파일을 고정한다. 제거된 orphan/기정산 funding correction·전체 복구/상주/desk/②는 후속, PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261003_i43_closed_native.md`.
+> 2026-10-02 15:10 KST 종료 원본 복구 조립 부분 인수: committed archive→원래 보존된 campaign/예약·누적 layer 대사→정규 Kernel의 추가 native 소비를 연결했다. 보강6target1186e0·card/view 보완 후최종2target89090d exit0, source8시험은 pinned/kill/frozen/writer 실패 포함5사례·음성12형·3+5 기장/비용/보호·원래 release/pin·SQL chain·최신 no-op/stale 거부를 확인했다. clippy35c3ad·safety02f6a8(env-key lint 제외)·fmt a832a6 통과, fresh CLI62unchanged/62match·186파일 불변. 현재 복구 상태 조립 API/fixture 인수이며 genesis 자동 전달/full-state·상주 source 전달은 미인수다. closed/orphan 보호전용·기정산 보정→단일 원장→readiness/정상 거래→후반②→①→여러③을 이어간다. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완. 증거=`pipeline/results/session_20261002_i43_terminal_restore.md`.
+> 2026-10-02 14:18 KST 상세 계획·B2 부분 인수: §1-14-7 맨 위에11단위의 확보/부족·소유 코드·작업/완료·인계를 정리했다. v39 종료 원본 보존/reader·순수 native 인계와 공통 CAS/hash의4target, 예정 보호선 보완 후10target82760/431f66 및6lib/19target clippy·source22 safety·33Rust fmt를 마감했다. fresh CLI62unchanged/62match·과거180/current186자산 불변. 다음=B2 원본 실제 소비→기정산 보정·closed/orphan 보호전용·단일 원장→readiness/첫 정상 거래→복구/상주/실제 desk·교체/공유 자본/5일 인수(②)→①→여러③. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완. 증거=`pipeline/results/session_20261002_i43_terminal_source.md`, 계획 검토=`pipeline/results/session_20261002_framework_plan_review.md`.
+> 2026-10-02 12:32 KST 최초 정산 근거 부분 인수: v38/참조 A·B0.30.0에서 노출0을 포함한 최초 rate/quote 선택과 캠페인 원래 pin/노출/현금 기장을 같은 P1 원장에 연결했다. actual13target86035/2da773·시험만 보완한2target1391/96482c·6lib/17target clippy3cbdd9 통과, production12경로 safety91148b PASS(env-key lint 제외)·60 compile/verify·기존174/current180자산 변경0. 최초 source/SQL/genesis 복구 인수이며 funding correction·terminal 원본·full-state/정상 거래·② 인수가 아니다. 다음=B2 종료 주문의 승인/pin/native prefix 보존→C/D/E 정확한 보정/보호/원장→F readiness/정상 거래→②→①→여러③. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+> 2026-10-02 11:47 KST 상세 계획 재대조: plan §1-14-7에서 현재 B를 최초 정산 근거(B1)→종료 주문 원본(B2)으로 분리하고 보정/보호/원장→필수 선언/readiness/정상 거래→복구/상주/실제 desk/공유 계좌·5일 인수→연구/여러 패키지의 인계 기준을 명시했다. 현재 source와 기존 증거의 대조이며 새 매매 시험/가동/완료율 갱신이 아니다. 증거=`pipeline/results/session_20261002_framework_plan_review.md`.
+> 2026-10-02 11:30 KST 과거 가격 경계 인수: v37/참조 A·B0.29.0의 실제100/이후200 lookahead 실패를 재현·보완했다. actual9target63229/eb8a53·실제 mark 보존 제거/정산 소비를 보강한4target81231/0843c7·3lib/12target clippyc7f90a 통과, source3 safety PASS·58 compile/verify·과거168/current174파일 불변을 마감했다. 지원 가격 조회와 실제 Kernel 정산의 격리 인수이며 최초 정산 원천/기정산 보정·terminal/orphan/closed source·전체 readiness/정상 신규 거래는 아니다. 다음=최초 정산/terminal 원본 보존→정확한 funding delta/보호전용 정합→단일 원장→readiness/정상 신규 거래→full-state/상주/실제 desk로②→①→여러③. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+> 2026-10-02 11:23 KST 현재 인수 커서: v37 과거 mark 마감/confirmed fallback 보완의 fresh CLI78626/866598 exit0(build5m17s), compile100b71 56unchanged/2written·verify42fabf 58match·과거168파일 불변/현재174파일을 확인했다. source3경로 manual safety14572/5ad3ad PASS·Rust13경로 fmt59ffdb exit0. 실제 runtime/shadow9target63229는 빌드 중이며 동작/clippy 마감은 아직이다. 다음=회귀 인수→최초 정산/terminal 원본 보존→기정산 funding delta/보호전용 정합→단일 원장→readiness/정상 신규 거래→②→①→여러③. 기존 CLI 대기 기록은 각 시각의 이력이다. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완 유지. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+> 2026-10-02 11:11 KST 구현 커서: v36 최종7target·CLI56 compile unchanged/verify match·과거162/current168파일 불변을 마감했다. 다음 과거 가격 조회를 actual30007/1a337d에서 expected100/actual200으로 재현했다. v37/참조 A·B0.29.0에서 mark minute의 마감 경계와 ordered confirmed feed의 partition_point를 연결해 이후 봉을 배제한다. lib/bin/5target check91ab84 exit0, fresh CLI build78626 진행 중이며 새 동작 시험/IR·자산 인수는 아직 아니다. 다음=시점 경계 실제 회귀→최초 정산/terminal 원본 보존→기정산 funding delta·보호전용 정합→단일 원장→readiness/정상 신규 거래→복구/상주/desk로②→①→여러③. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완 유지. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+> 2026-10-02 10:58 KST 상세 계획 갱신: 보존 배분 보완의 최종 accounting/Kernel7target55548/173e27 exit0(build12m59s)를 수거했다. 이번 계획 검토에서 새 매매 시험을 실행하지 않았다. 다음 임계 경로는 **과거 mark의 시점 적격 재현/보완 → 종료 주문·원래 정산 근거 보존 → 기정산 funding delta/보호전용 정합 → 단일 원장 → 필수 선언 readiness/정상 신규 거래 → full-state 복구 → 상주/저장 → 실제 desk/교체·공유 계좌/5일 인수(②) → 같은 커널 연구(①) → 여러③**다. 현재 mark 폴백의 시간 제한 누락은 정적 확인이며 실행 재현 전이다. 세부 작업·입력/기대 결과·인계는 상세 plan §1-14-7의 10:58 계획을 따른다. 신규 증가 guard 유지, I43/② 미완; 최신 CLI/자산 마감 대사는 아직 남는다. 계획 증거=`pipeline/results/session_20261002_framework_plan_review.md`.
+> 2026-10-02 10:38 KST 시간별 재고·보호 사건 부분 인수, 보존 배분 보완 검증 중: v36/참조 A·B0.28.0의 시간별 재고·과거 보호·step 내림/dust·frozen 감축·지연 funding/closed delta는18target66222/14760b에서 통과했다. 과거97 사건을 현재98로 기록하던 결함72276/190ca1은 당시 판정 가격/version을 기록하도록 수정하고 실제 Kernel4target58852/a88e08로 현재98 보호 보존까지 인수했다. 이어 prefix 접기 후 cohort 감축 배분이 달라지는 결함62101/2cb61b(folded1/reference0)을 재현해 레이어 내부 누적 비례 감축의 올림/인접 prefix 차이로 보완했다. 기존 레이어 간 pro-rata/평균 원가·actual 수량은 보존한다. 최초 accounting3target89116/64107c 통과, 수량2종×보존3경계×scope3종·반복 감축/새 진입18사례로 강화했다. 최신4lib/18target clippy64984/f92b4a exit0, 최종 accounting/Kernel7target55548 빌드 중이다. 다음=기정산 funding 보정/보호전용 takeover→terminal 원본/도착·orphan/closed 증가→단일 원장/복구→전체 readiness/정상 신규 거래→상주/실제 desk/②→①→여러③. PACKAGE_PROGRAMS_UNBOUND 유지, I43/② 미완. 증거=`pipeline/results/session_20261002_i43_inventory_history.md`.
+> 2026-10-02 09:03 KST 부분 인수·회귀1건 미해결: v35/참조 A·B0.27.0의 retained active native 원본→공통 booking/cursor→원래 승인/해제 grant 정산·actual 재고 보호를 연결했다. 56860/625927의 native 기장은 frozen 장애·열린/해제 예약·중복0·거부 step 불변을 통과했으나 package_binding38통과/1실패(activation_at_bar_close_keeps_fills_that_happened_before_the_command_boundary)다. 보호 시작분의 자료가 없는 복원 재고에 다음 분봉 새 체결을 합칠 때 inventory-history-required로 거부된다. 시간별 재고/과거 보호·funding을 다음 최우선으로 올렸으며 guard/기존 시험을 완화하지 않았다. 나머지7target1109dc 통과, 4lib/15target clippy e5ce17·production12경로 safety32055/38ecb0 PASS·54 compile unchanged/verify match·기존156파일 불변. test-only 명시 오류 수정 후 native41375/05a577 exit0(build1m03s). 그 뒤 종료 원본/도착·orphan/closed·단일 원장→전체 readiness/정상 신규 거래→I44/상주/실제 desk/②→①→여러③. I43/② 미완·PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_native_booking.md`.
+> 2026-10-02 07:44 계획 보완: 상세 plan §1-14-7의 다음 I43을 native 원본/승인 보존→공통 booking·해제 예약 정산→terminal/orphan/closed 재고 보호·감축→단일 원장/중복·장애→저장/성능 인계로 구체화했다. 이후 명시 readiness·정상 신규 거래→full-state 복구→상주/실제 데스크·교체/공유 계좌·5일 인수(②)→동일 커널 연구(①)→여러③ 순서다. 이번은 계획·정적 대조이며 매매 source/실행 인수 상태는 아래07:16 그대로다.
+> 2026-10-02 07:16 현재 커서: v34/참조 A·B0.26.0에서 native 늦은 체결의 반복 기장 결함을 보완하고 기존 예약 신원에 원래 grant·최초 해제 근거·cumulative 정산을 연결했다. 최종16target1335/69d70c·4lib/16target clippy16682/523d3f 통과, 추가 ledger↔budget 대사93973/ed29cb·clippy5cf4c7 통과, production7경로 safety51435/598f97 PASS·52 bundle match·과거150파일 불변. 순수 reducer/예약·native debt·회계 항등식 인수다. runtime 체결 원본/전달→terminal/orphan/closed 캠페인 회계·보호→단일 원장·복구가 다음 연결이며 아직 완료로 표시하지 않는다. 아래06:28은 직전 마감 이력이고 전체 I43/②/목표와 PACKAGE_PROGRAMS_UNBOUND는 미완/차단 유지. 상세 plan §1-14-7 및 `pipeline/results/session_20261002_i43_late_settlement.md`를 따른다.
+> 직전 원장 실패 마감 이력(2026-10-02 06:28; 현재 큐는 위07:16과 상세 plan §1-14-7). v33/참조 A·B0.25.0에서 실제 revision 쓰기 실패 뒤 sink 교체만으로8기록을 반환하던 결함과 실패 인스턴스 thin restore의 상태·기록 손실 경계를 보완했다. 최종 runtime6target29769/88562f·clippy9b7602·safety41933/d14039·fmt15경로 통과,50 bundle match·과거144파일 불변. hard failure 재사용/체크포인트 차단과 일시 지연 뒤 단일 revision/취소 flush·기존 관리/취소를 격리 인수했다. 다음은 post-terminal 새 체결의 내부 shadow 정합·revision 결정/지연 중 신규 적격 잔여 → 필수 선언 전체 readiness → 정상 첫 거래. 이후 full-state 복구·상주·실제 데스크·공유 계좌/장애·5일 인수 → 연구 → 여러③. I43/② 전체 미완이며 PACKAGE_PROGRAMS_UNBOUND 유지.
+> 상세 계획의 즉시 7개 작업은 소유 경계·구체 입력/기대 결과·마감 재료로 분할했다. 특히 첫 체결/실제 RETEST, owner PYRAMID 폭/실제 체결 횟수, TP/runner 권한, 취소 중 late fill, 정상 생산자/중재와 명시 readiness를 각각 인수한다. 한 거래 기술 인수와 전체 ② 인수는 구분한다.
+> 상세 계획 §1-14-7에 첫 실행 묶음을 구체화했다: revision·취소/late fill의 주문·예약·보호 대사 → 필수 선언 적격표와 명시 readiness → 정상 신규 승인부터 청산까지 전량 원장. 지원 primitive 조합의 패키지는 kernel/runtime/desk 변경 없이 교체하며, 새 primitive는 계약 확장으로 처리한다. 이 세 묶음 뒤 복구·상주·실제 데스크·공유 계좌/교체·5일 인수를 마친 다음 ①/여러③으로 넘어간다.
+> 2026-10-02 05:34 KST 커서: actual revision 뒤 미체결0.1BTC/부분체결 복원0.04BTC 증가 주문의 CANCEL_PENDING→terminal·예약 유지/잔여 해제·재고/보호·재기장0·P1/P2 인수를 마감했다(actual20059/0c6239·clippy2c9b32 exit0). 다음은 원장 hard failure/지연의 확정 경계→취소 후 새로 도착한 체결의 내부 shadow 정합→필수 선언 readiness→정상 첫 거래. v32/48버전144파일 변경0, PACKAGE_PROGRAMS_UNBOUND 유지. 생산 판단 코드를 바꾼 것으로 표시하지 않는다.
+> 2026-10-02 04:47 KST: 신규 진입의 무조건 PACKAGE_PROGRAMS_UNBOUND, summary/genesis 복구·surface 골격·desk mockup 경계는 유지한다. revision 실패는 복원 fixture의 target 누락, BLUE_SKY 결손, typed revision 비교를 구분해 해결했고 실제 PROMOTE 생산자의 target epsilon 시점 불일치를 수정했다. 정상 신규 거래·운영 가동·전체 교체/복구 인수와 구분한다.
 
 ## 0. 큰 그림 — 무엇을 만들면 끝인가
 
+현재 구현/검증과 남은 인수는 위 최신 커서 및 상세 plan §1-14-7을 따른다. 아래 02:48 기록은 당시 통과한 v30 TP 계약의 이력이다.
+
+현재 구현·검증(2026-10-02 02:48 KST): v30/참조 A·B0.22.0에서 원래 entry owner의 take_profit_events를 관리 평가에 연결했다. 공통 의무 TOUCH·T1_NEAR_REJECT·REJECT·BREAK_FAIL의 누락 및 ACCEPT 추가는 구체 비호환 사유와 선택 행동 DENIED로 기록하며 공통 보호·감축은 계속한다. 관리 receipt v3는 exact owner와 TP 사건을 보존한다. 실제 A/B 각각 WITH/NEUTRAL/AGAINST의 0.2BTC 재고→0.08/0.12/0.2BTC TACTICAL 체결·잔량·손익/비용·reduce-only·중복0·P2 roundtrip과 비호환5형/A·B의 의무 감축을 확인했다. 연속 보호 입력에서는 남은 runner의 실제 보호 체결·단일 종료·원래 pin 보존도 인수했다. 선택11target42250 exit0(build8m12s/package_binding35건·75.35s), 후속 강화actual2시험49180 exit0(build2m34s/0.27s), clippy86654 exit0(14.00s)·production6경로 manual safety PASS. fresh CLI compile42 unchanged/2 written·verify44 match, 과거126파일 byte/SHA256 변경0. 보호 시작분이 빠진 추가 fixture는 backlog가 대기하는 계약을 확인해 입력을 정정했고 생산 코드는 바꾸지 않았다. 복원된 보호 재고의 공통 TP 계약 인수이며 정상 신규 거래·필수 선언 전체 적격·durable revision/late fill·readiness·② 전체 인수는 아니다. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_take_profit_contract.md`.
+
+**계획 재검수(2026-10-02 01:06 KST).** 상세 plan §1-14-7에 현재 코드 근거별 부족점·첫 작업 묶음·인계 자료·세 완료 관문을 보완했다. 즉시 순서 = 실제 사건 보존 경계/필수 선언 적격표 → TP/runner → revision·late fill/예약·보호 → 정상 생산자/중재·명시 readiness/첫 전체 거래. 기존 PYRAMID/first-fill 격리 인수는 보존한다. 뒤 순서 = full-state/suffix 복구 → 상주/저장 → 실제 데스크 → 공유 계좌/교체/장애·백업/5일 soak(②) → 동일 커널 연구(①) → 반복 패키지 제작(여러③). 이번은 계획·정적 대조이며 새 매매 동작 인수/운영 상태/완료율을 주장하지 않는다. 결과=`pipeline/results/session_20261002_framework_plan_review.md`.
+
+현재 구현·검증(2026-10-02 01:37 KST): v29/참조 A·B0.21.0에서 다른 track의 새 사건 수에 따라 6일 경계를 지난 TOUCH가 계속 조회되는 실제 결함을 보완했다. private 논리 시작 index와 기존 일괄 물리 정리로 reader 경계를 분리한다. actual 경계 직전/정각 유지·직후 제외, 빈 입력 만료·같은 track의 아직 유효한 사건·회복 입력의 새 사건/old 부활0을 확인했다. 선택11target의 실행 결과를 분리 수거했다: arch/CLI·kernel_reuse 및 기존 package_binding32 회귀 통과, 시험 기대 보정 뒤 actual native2(40695) exit0(build3m46s/11.00s), 나머지6target95117 exit0(build6.04s). clippy3791 exit0(11.75s)·production3경로 manual safety PASS. fresh CLI compile40 unchanged/2 written·verify42 match, 과거120파일 byte/SHA256 변경0. synthetic warm-history/지도·국면 fixture의 실제 native producer→retained→reader 인수이며, first-fill 소비의 전체 결손/정상 신규 거래·full-state 복구·상주/desk 인수는 아니다. 다음은 필수 선언 소비/적격표→TP/runner→revision/late fill→정상 신규 거래/readiness. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_event_retention.md`.
+
+직전 first-fill HELD 구현·검증(2026-10-02 00:49 KST): v28/참조 A·B0.20.0에서 actual H2 TESTING RB 카드→승인 SCOUT 복원→H3 HELD first-fill의 dead=false/Hard UNKNOWN 실패를 보완했다. 확정 same-close L06·정확한 pin/track/view/STF/episode/Touch·actual 봉/available_at·native band·정본 pinned HELD shape를 검증해 기존 SC-CORE reader와 common R4→R5를 재사용한다. 실제 Hard TRUE·원래 핀/Touch·보호 재무장→전량 reduce-only THESIS{PAIR_HELD} 요청→단일 종료/재고·대기0을 확인했다. 최종11target actual Cargo57651 exit0(build0.89s/package_binding31건·12.52s), clippy19444 exit0(13.68s)·production5경로 safety33690 PASS. 준비45064 exit0(10m07s)는 동작 증거로 세지 않았다. fresh CLI compile38 unchanged/2 written·verify40 match, 과거114파일 byte/SHA256 변경0. A/B 조건26행의 producer→retained/frame→consumer 정적 대응표를 기록했다. same-close HELD의 required TOUCH 결손은 pure Missing/Unknown으로 유지하며 이를 실제6일 retention 인수로 표시하지 않는다. synthetic history·지도/국면 주입·승인 주문 복원 범위이며 정상 신규 승인 인수는 아니다. 실제 보존 구간 결손/필수 선언 적격표·TP/runner·revision/late fill·정상 신규 거래/readiness 및 전체 I43/②는 남는다. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_first_fill_held.md`.
+
 **최종 완성 형태** (`STRATEGY.md` §0-1 원문)
 
-> paper-shadow 런타임(mainnet 공개데이터 · 주문·서명 코드 0)이, 월·주·일봉 지도와 4H 흐름 위에 1H·4H 레벨 시나리오(지지 반등·지지 이탈·저항 돌파·돌파 실패)를 먼저 세우고, 시나리오가 대기 상태일 때만 15m·5m·1m 트리거(=전략)를 평가해 호가창 지정가로 단계 진입하며, 진입 뒤에도 다음 레벨의 같은 4시나리오로 불타기·익절·보호·승격·청산을 한 캠페인으로 관리하고, 같은 관측·같은 정책이면 같은 결정을 내리는(리플레이 = 라이브 동일 커널) 상태에서 측정 사다리 M0→M1→M2→M3를 통과한 상태.
+> 전체 전략패키지(국면·시나리오·진입·진입 후 관리)를 넣고 교체하는 ② paper-shadow 실행 환경·데스크를 먼저 완성한다. ① 같은 Rust 커널의 연구 환경을 완성한 뒤 여러 ③ 패키지를 생성·검증·개선한다. 공통 안전/회계·holdout·경제성 목표는 유지한다(D-39·D-40).
 
-**판정은 셋으로 나누고 합치지 않는다.** 설계 = D08(0% 시작점). 플랫폼 = §1 10행(100% = `PLATFORM_SHADOW_COMPLETE`: 동일 커널·복구·5일 soak·legacy authority zero). 경제성 = M0 측정 신뢰 · M1 미사용 holdout 비용 후 엣지 하한 > 0 · M2 월 로그수익 하한 ≥ log 1.5 · **M3 일 기하평균 하한 ≥ 10%**(`STRATEGY.md` §0-2 D-1), 표시 = plan §7. 90% 행은 M1 **판정 기록**만 요구한다. 24/7 shadow(I34-b) 진입 = `M0 PASS ∧ M1 ≠ FAIL`(D-33). M1 FAIL은 실패축을 귀속해 그 눈금으로 되돌린다(plan §1-12). 실거래는 없다(`AGENTS.md` §1).
+**판정은 셋으로 나누고 합치지 않는다.** 설계 = D08(0% 시작점). 플랫폼 = §1 10행(100% = `PLATFORM_SHADOW_COMPLETE`: 동일 커널·복구·5일 soak·legacy authority zero). 경제성 = M0 측정 신뢰 · M1 미사용 holdout 비용 후 엣지 하한 > 0 · M2 월 로그수익 하한 ≥ log 1.5 · **M3 일 기하평균 하한 ≥ 10%**(`STRATEGY.md` §0-2 D-1), 표시 = plan §7. 90/100은 전체 패키지 기술 인수와 상주 안전·복구·저장·데스크를 요구한다(D-39·D-40). M1은 별도 연구 판정이며 경제성 FAIL만으로 플랫폼 진행을 정지하지 않는다. 실제 계약 결함이 확인되면 소유 축을 수정한다. 실거래는 없다(`AGENTS.md` §1).
 
 **저장 원칙(대표님 2026-09-23 지시).** 모든 저장 경로는 보존 기간 · GB 상한 · 소유 writer 1개 · 디스크 워터마크 가드를 계약으로 가진다. 하나라도 비면 저장 금지(설계 미완). 활성 보존이 지난 데이터는 정비 태스크가 자동으로 봉인 → Parquet+ZSTD → 보관 계층 → 해시 검증 → 원본 제거하고 `RetentionApplied`를 남긴다. 거래 증거는 삭제하지 않고 압축 보관만 한다. 기존 약 86GB는 10% 눈금에서 감축한다(I20-d).
 
@@ -23,15 +52,17 @@
 | G5 시나리오 커널 | 카드 4종·여지 게이트·트리거 13사건·레시피 9·미세구조 | I26 · I27 · I28 |
 | G6 캠페인 커널 | 1R·feasibility·BUILD/PYRAMID·관리 R0~R19·회계 항등식·이관 동결 | I29 · I30-a · I30 |
 | G7 섀도우·재생 | 3-arm 체결·보호 판정·DecisionHash·Golden Tape·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a |
-| G8 검증·24/7 | 사다리 판정 기록(M0 PASS·M1 기록) · 24/7 shadow 코어·저장 정비 | I33 · R05 · R07-a · I33-p · I34-b |
-| G9 인수 | 데스크·dual-run 진단·failure matrix·5일 soak·legacy zero | I35 · I36 · I37 |
-| G10 지속 연구 | 레시피 추가·잔여 튜닝·양방향·포지셔닝(주력과 분리) | R06 · R07 · R08 · R09 |
+| G8 전체 패키지·24/7 | 패키지 IR 실제 평가·활성/핀·revision·복구·상주 shadow·저장 | I39~I44 · I34-b |
+| G9 실행 환경 인수 | 데스크·참조 A/B 교체·패키지 failure matrix·5일 soak·legacy zero | I35 · I45 · I46 · I37 |
+| G10 연구 환경·패키지 생성 | 재현 실행기·비용/통계/진단·검증 사다리·여러 패키지 생성/승격 | R10~R12 · I33 · R05~R09 · I33-p · I36 |
 
 **파이프라인** `지도(MO1/W1/D1) → 흐름(4H) → 레벨 시나리오(4H·1H) → 발화(15m/5m/1m) → 집행(호가) → 다음 레벨 관리`. 리스크 증가 = `scenario → campaign 승인 → shadow`, 감소 = `campaign → shadow`.
 
 ## 1. 진행률 — 체크포인트 10행
 
-**0% = 설계 동결(D08, 이번 커밋)** — 행이 아니라 시작점. 화면 진행률 = `완료` 행 수 ÷ 10. 행 `완료` = 그 눈금 check 전량 green ∧ ⑦ 전체 회귀 1회 ∧ lead 판정 ∧ 대표님 OK. 상태 = ⬜ 미착수 · 🟡 진행 · `완료`(✅ — 생성기 `build_cryptoplan.py`는 `완료` 한 단어만 세므로 칸에는 이 단어를 쓴다. 세부 g/n은 %에 더하지 않고 '다음 눈금 g/n'으로 따로 표시). 들어가는 조건·명령·기대 출력·반례 T·롤백 = plan §1.
+**주의: 현재 70%는 기존 v3.1 체크포인트 7/10의 기록이다. 전체 패키지 프레임워크 완성률이 아니다.** I39 신원/PIT와 I40 전체 패키지 계약/IR는 구현·격리 검증 중이며 I41은 명령/registry·full pin 경계를 구현했다. I42는 국면/create·무효화·재가격과 recipe 셋업/조건/단계 프로그램 부분 소비에 이어 단계 생략·구역 폭의 카드/qualification/intent/budget 연결을 격리 검증했다. 지원 근거/복수 실제 후보·전체 신규 진입 인수는 남는다. I43은 실제 관리 owner 보존과 네 관리 프로그램/declared PYRAMID 경로의 부분 소비를 구현·격리 검증했으며 나머지 관리 축/조건·revision 및 전체 거래 인수는 남는다. I44~I46은 열린 계획이다. 이 세부 진행으로 눈금 완료 상태를 올리지 않는다. 90/100의 열린 인수 계약을 확장하고 경제성 연구는 별도 트랙으로 옮긴다(D-39·D-40).
+
+**0% = 설계 동결(D08, 이번 커밋)** — 행이 아니라 시작점. 화면 진행률 = `완료` 행 수 ÷ 10. 행 `완료` = 그 눈금 check 전량 green ∧ 해당 눈금의 검증 증거 ∧ lead 판정 ∧ 대표님 OK. 상태 = ⬜ 미착수 · 🟡 진행 · `완료`(✅ — 생성기 `build_cryptoplan.py`는 `완료` 한 단어만 세므로 칸에는 이 단어를 쓴다. 세부 g/n은 %에 더하지 않고 '다음 눈금 g/n'으로 따로 표시). 들어가는 조건·명령·기대 출력·반례 T·롤백 = plan §1.
 
 | 눈금 | 이름 | 포함 ID | 수용 게이트 | 상태 |
 |---|---|---|---|---|
@@ -43,8 +74,8 @@
 | 60% | 미세구조 + 자본·리스크 | I28 · I29 | T03c T08 T14 T16 T19c T23 T36c T37 T40 T42 T43c T44c T46 T73 T83 T84 T96 T98 T102 T126 T127c T131 T132 T136 | 완료 |
 | 70% | 관리 문법·회계·절제 arm | I30 | T07 T12 T13 T15 T17 T21c T24c T31 T32 T35 T36 T79~T81 T85~T87 T88c T89~T91 T99 T103 T106 T108 T133 | 완료 |
 | 80% | 섀도우·재생·공개 ingest 기록기 | I31 · I32 · I32-p · I34-a | debug·release 같은 DecisionHash · 휠 스모크 · 기록기 24h bytes/day · T19 T20 T21 T24 T27 T38 T47 T82 T92 T93 T97 T101 T104 T116 T117 T118 T129c T130 | 완료 |
-| 90% | 검증 판정 기록 + 24/7 shadow 코어 | I38-a · I38-b · I38-c · I38-f · I38-d · I38-e · I33 · R05 · R07-a · I33-p · I34-b | 사다리 ①~⑦ · 동결·검정력·forward 원장 행 · M0 PASS · M1 기록 · T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 | 🟡 |
-| 100% | 데스크·dual-run 진단·soak·인수 | I35 · I36 · I37 | failure matrix 26/26 · 5일 soak(예산·divergence 0·저장 plateau) · 백업 복원 · legacy zero · T19~T27 E2E T25 T110 T122 | ⬜ |
+| 90% | 전체 패키지 실행 배선 + 24/7 shadow 코어 | I38-a · I38-b · I38-c · I38-f · I38-d · I38-e · I39 · I40 · I41 · I42 · I43 · I44 · I34-b | 내용 해시·조건/관리 실제 평가·패키지 핀·PIT/결정론·revision·복구·authority·저장 인수. M1 독립 | 🟡 |
+| 100% | 데스크·패키지 교체·오류·soak·인수 | I35 · I45 · I46 · I37 | 참조 A/B 실제 판단 차이·캠페인 핀 유지·failure matrix 확장·5일 soak(예산·divergence 0·저장 plateau)·복원·legacy zero | ⬜ |
 
 ## 2. 작업 ID (상세·check·명령 = `plan/scenario_first_v3.md` 같은 ID)
 
@@ -81,22 +112,46 @@
 | I38-f | 90 | 컨텍스트 층 ③ 보완: 거시 서프라이즈 — Kalshi 예측시장 내재 기대치(`MARKET_IMPLIED`, 설문 컨센서스와 구분, 발표 − 1h 이전 호가) + FRED 초판 실제값 → z(과거 이벤트만으로 σ) → 카드 증거 `MACRO_SURPRISE`(발표 뒤 24h, 기록 전용) | I38-c | C90-23 | 완료 — 대표님 "권장대로 하고 계속 진행하자" 2026-09-28 · 측정 CPI 57(2021-08~)·NFP 40(2024-01~)·PCE 18(2023-09~)·FOMC 27(2023-12~), z 산출 CPI 50·NFP 34·PCE 12·FOMC 21(σ 최소 표본 미달 = ABSTAIN) · 예: CPI 2022-06 내재 1.035% vs 초판 1.322% → z ≈ +1.83(위험자산 악재) · Kalshi GET 전용 경로 가드 시험 · 레지스트리 R15 · 절제 ㉖ · golden 재동결(전이 불변) · pytest 171 · Rust 크레이트별 전부 통과 — `pipeline/results/session_20260928_v3_i38f.md` |
 | I38-d | 90 | 컨텍스트 층 ④: 뉴스·공시 — Ollaya 상주 분류(§19 enum+확률, 텍스트 도착 시만) + Ollama 유휴 시간 배치(공시·뉴스 인용·근거) → `EVENT_IMPACT` 태그 · 숫자 브리핑(위험·미장·BTC 상황)은 규칙 계산 + 템플릿 자연어(LLM 없음) | I38-a | C90-20·21 | 완료 — 대표님 "계속 진행하자" 2026-09-28 · C90-20 공식 RSS 5종·Finnhub 수집, Ollaya laya 상주 1차 + Ollama 유휴 전용 2차(원문 인용 대조), append-only 아웃박스(재생 재호출 0), 카드 증거 `EVENT_IMPACT`·`text_fallback` 실값·절제 ㉗ · C90-21 숫자 브리핑(LLM 0): 거시 레짐·예정 발표·서프라이즈·옵션·거래소 + BTC·ETH 지도(커널 덤프: 추세·가까운 지지/저항·청산 밀집) · 평가 CSV 70건(사람 라벨 대기) · CRITICAL → 체크포인트는 I34-b — `pipeline/results/session_20260928_v3_i38d.md` |
 | I38-e | 90 | 컨텍스트 층 ⑤: 옵션(Deribit DVOL·감마 벽) · 여러 거래소 합산(Bybit·OKX OI·펀딩, 코인베이스 프리미엄) | I38-b | C90-22 | 완료 — 대표님 "계속 진행하자" 2026-09-28 · C90-22 공개 GET 수집기 + 경로 가드 · 백필(DVOL BTC·ETH 48,342행·Bybit OI·펀딩 2021-01~·OKX 보존 한도·코인베이스 일봉) · e8 고정소수 · 카드 증거 `VOL_REGIME`·`OPTIONS_GAMMA`·`CROSS_VENUE` · 절제 ㉘㉙ · golden 재동결(전이 불변) — `pipeline/results/session_20260928_v3_i38e.md` |
-| I33 | 90 | 검증 사다리 ①~⑦ → 동결 적격 → ⑧ 판정 기록 | I32 R07-a I38-a~f | C90-01·02·04·05·07·08 | ⬜ **게이트** |
-| R05 | 90 | 보정: evidence_score·강도 튜플·접근 성격(5년) | I32 | C90-03 | ⬜ |
-| R07-a | 90 | 사전 등록 격자 38개(결과 뒤 변경 금지) | I32 | C90-03 · T135 | ⬜ |
-| I33-p | 90 | 동결 사건·M1 검정력·forward 창 선언(대상 = H1 mask fingerprint) | I33 | C90-06 | ⬜ |
-| I34-b | 90 | 24/7 shadow 코어: 복구·supervisor·운영자 inbox·저장 정비 자동화·워터마크 | I33-p | C90-09~12 · T26 T39 T127 | ⬜ M0 PASS ∧ M1≠FAIL · 기동 승인 · 저장 방향(대표님 2026-09-27 제기): 실시간 입력(Tape·1m 요약)은 일일 자가 피드백 재현(DecisionHash 대조)·기록 뒤 삭제, 이상한 날만 해결까지 보관, 원장(판단 기록) 영구, 아카이브로 받는 1m 요약은 lake 중복 저장 안 함 → 착수 때 ARCHITECTURE §3 h행 개정 |
+| I39 | 90 | 커널 식별·PIT·측정 신뢰 차단점 정리 | I32 | C90-24·25 | 🟡 v9·MMR/dataset/history 지문·OI 시작 admission·봉인/정확 신원 재사용·실패 전파 구현. 유한 격리 커널/패키지 변경 검증. 기존 운영 레이크 golden 재동결·debug/release 대조·상주 예산 측정은 미실행. `pipeline/results/session_20261001_i39_identity_pit.md` |
+| I40 | 90 | 전체 패키지 schema·컴파일 IR·기존 레시피 어댑터 | I39 | C90-26·27 | 🟡 완전 선언·typed IR·내용/공통 정책 해시·9 레시피 의미 보존·봉인 본문 로더·A/B DRAFT 참조 구현. 등록/활성·실제 판단 소비는 I41~I43에 남음. `pipeline/results/session_20261001_i40_full_bundle_ir.md` |
+| I41 | 90 | 활성 레지스트리·선택·전체 핀·버전 교체 | I40 | C90-28·29 | 🟡 startup registry 신원·명시 selector·full pin 전달 코드·원래 본문 유지·교체 cancel handshake 구현/격리 검증. 신규 진입→campaign/order 실행 성공은 조건 프로그램 연결 후 인수. engine v10/A·B 0.2.0 추가, 과거 v9/0.1.0 보존. 조건/관리 미연결은 신규 증가 명시 거부. 실제 충돌 제안·완전 체결/관리 교체·durable 재기동 인수는 남음. `pipeline/results/session_20261001_i41_card_order_pins.md` |
+| I42 | 90 | 국면·시나리오·진입 조건 실제 배선 | I41 | C90-30·31 | 🟡 단계/구역에 이어 pinned recipe의 선언 순서 후보 qualification/program 소비 연결. 새 후보 4건·qualified/거부 P2 roundtrip·선택 17 target·clippy·14 bundle verify 통과(v15/0.7.0). 과거 12버전 36파일 불변. 조건 근거/정상 history·여러 패키지 중재·전체 신규 거래/관리 인수 남음. session_20261001_i42_candidates.md |
+| I43 | 90 | 패키지 관리·승격/재계획 revision·대기 주문 정합 | I42 | C90-32·33 | 🟡 v38 최초 정산/v39 종료 원본 인수 보존. committed source와 retained campaign의 복구 상태 조립→정규 Kernel 추가 native 소비를6target·최종2target/clippy/safety·62bundle로 부분 인수. 자동/full-state 전달은 남음. 다음=closed·orphan 보호전용/기정산 funding delta→단일 원장→필수 선언 readiness/정상 신규 거래→I44·후반②. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완. 증거=`pipeline/results/session_20261002_i43_terminal_restore.md`, 계획=상세 §1-14-7. |
+| I44 | 90 | 전체 상태 checkpoint·증분 복구·호환성 | I41 I43 | C90-34·35 | ⬜ |
+| I33 | 연구 | 검증 사다리 ①~⑦ → 동결 적격 → ⑧ 판정 기록 | R10 R07-a I38-a~f | 사다리·DSR·공유 자본·holdout 판정 | 🟡 기존 단독·가설 재생 결과 존재, 정식 사다리 완료 아님. 감사 `pipeline/results/session_20261001_progress_code_audit.md` |
+| R05 | 연구 | 보정: evidence_score·강도 튜플·접근 성격 | R10 | walk-forward artifact·PIT 적격 | ⬜ |
+| R07-a | 연구 | 사전 등록 격자 38개·탐색 이력 보존 | R10 | 기준선 일치·T135·선택 이력 | 🟡 기존 152 summary 존재; 커널 수정 전 결과의 신원/재사용 문제 해결 뒤 유효성 판정. 감사 `pipeline/results/session_20261001_progress_code_audit.md` |
+| I33-p | 연구 | 동결 사건·M1 검정력·forward 창 선언 | I33 | 검정력·동결 대상·forward 원장 계약 | ⬜ |
+| I34-b | 90 | 상주 입력→커널→shadow·supervisor·inbox·저장 정비 | I39 I42 I43 I44 | C90-09~12 · T26 T39 T127 | ⬜ 기술 측정·안전·복구 인수 + 기동 권한. M1 선행 없음. 입력 보존/봉인/정비는 ARCH §3 계약에 따라 구현하며 거래 증거 보존·삭제 권한 유지 |
 | I35 | 100 | crypto-surface(Axum·WS 델타·dist 서빙) + `ui/desk`(Svelte 5·Vite·TS) + 텔레그램 | I34-b | C100-01~03 · T25 | ⬜ I35-a~d(스키마·surface·셸·상태 위젯)는 20% 완료 뒤 선행 착수, 이후 눈금마다 해당 화면 연결(대표님 2026-09-24 승인) · 수용 판정은 100% |
-| I36 | 100 | dual-run 진단(비게이트): 기준선 창 v3 재생 vs 봉인 Arm A 원장 | I32 I20 | C100-04·05 | ⬜ |
-| I37 | 100 | failure matrix·5일 soak·백업 복원·legacy zero·레거시 처분 | I35 I36 | C100-06~12 · T110 T122 | ⬜ |
+| I36 | 연구 | dual-run 진단(비게이트): 기준선 창 v3 재생 vs 봉인 Arm A 원장 | R10 I20 | 기준선 창 divergence census | ⬜ |
+| I37 | 100 | failure matrix·5일 soak·백업 복원·legacy zero·레거시 처분 | I35 I45 I46 | C100-06~12 · T110 T122 | ⬜ |
+| I45 | 100 | 참조 전체 패키지 A/B·교체 E2E | I41 I42 I43 | C100-13~15 | ⬜ fixtures/참조 패키지 구성은 I40부터, 전체 인수는 100 |
+| I46 | 100 | 패키지 실패·공유 자본·데스크 명령 인수 | I34-b I35 I45 | C100-16~18 | ⬜ |
+| I47 | 연구 | 데이터 축 확장: 백필 가능 무료 원천 수집 + 자체 알고리즘 가공(PIT·출처 등급·저장 계약) | I22 I38-a~f | 축별 커널 증거 1개 이상이 실제로 읽음 · 저장 계약표 · PIT 시험 | ⬜ 대표님 2026-10-03. 원천·알고리즘 목록 = plan §2 I47. 백필 불가 원천은 별도 축적 수집 없이 I34-b 섀도우 실시간 입력으로만 |
+| I48 | 연구 | 데이터 자산 → 국면·시나리오 산출·진입·포지션관리 연결 설계(패키지 선언으로 소비) | I47 I42 I43 | 축→패키지 소비 지점 표 · 축 계열 중복 집계 1 | ⬜ 대표님 2026-10-03. 연결 설계 뒤 데스크 표시(I35)·연구 조합(R12) 순서 |
+| R10 | 연구 | 동일 커널 연구 실행기·manifest·재개·원인 진단 | I37 | 재현·신원 일치·창/버전 정합 | ⬜ ② 인수 뒤 ① 완성. I39의 기본 재생/측정 검증은 먼저 |
+| R11 | 연구 | 통계·체결/펀딩·cohort·텍스트 라벨 평가 | R10 | 비용·공유 계좌·검정력·인과 범위 | ⬜ |
+| R12 | 연구 | 패키지 제작/비교/승격·회귀·라이브러리 | R10 R11 | ③ 후보 생성→등록→검증→경제성 판정→활성 경계 | ⬜ |
 | R06 | 연구 | Tier A 레시피 추가 | I33 | T48 · 표준 사다리 | ⬜ |
 | R07 | 연구 | 잔여 파라미터 튜닝(M1 뒤) | I33 | 미측정 = INCONCLUSIVE | ⬜ |
 | R08 | 연구 | 양방향·헤지(T22 이관) | I30 I32 | T22 T28 | ⬜ |
-| R09 | 연구 | 포지셔닝·펀딩·이벤트·RS | I32 | 외부차단 자료 가정 0 | ⬜ 포지셔닝·펀딩·이벤트는 I38-b~e로 승격(2026-09-27), RS만 연구 |
+| R09 | 연구 | 포지셔닝·펀딩·이벤트·RS | I32 | 외부차단 자료 가정 0 | ⬜ 포지셔닝·펀딩·이벤트는 I38-b~e로 승격(2026-09-27), RS 수집·가공은 I47로 승격(2026-10-03), 조합 효과만 연구 |
 
 > **컨텍스트 층 원칙(대표님 2026-09-27)**: 목표 = 실제 트레이더의 탑다운(상위 구조 → 거시·일정 → 포지셔닝·청산맵·옵션 → 뉴스 → 시나리오 → 실시간 진입). 외부 유료·2차 가공 정보는 **무료 원천을 최대한 모아 직접 가공**해 유료급으로 만든다(직접 그릴 수 있으면 그린다). 컨텍스트는 시나리오 생성·순위·강도 입력이지 주문을 직접 내지 않으며, I33에서 넣은 버전/뺀 버전 비교로 남길지 정한다. LLM = Ollaya 상주 분류(메모리 작음) + Ollama는 컴퓨터 부하가 없을 때만 공시·뉴스 해석.
 
-작업 순서 = §1 눈금 순서, 눈금 안은 표 순서(DAG·병렬 줄기 = plan §1-11). 보고 = `ID / 이전 상태 / 변경 파일 / 동작 계약 / 실행 시험·결과 / 남은 제한 / rollback / 새 상태`. 코드 착수는 D08 OK 뒤.
+> **데이터 자산·진행 순서(대표님 2026-10-03)**: 목표 = 데이터를 AND 게이트로 묶지 않고 전문 트레이더처럼 시장을 읽고(국면) 시나리오를 정한 뒤 조건을 보며 롱/숏·짧게/길게·빠른 손절/손절선 대기·계획된 분할 진입·불타기를 판단할 **참고 데이터 선택지를 넓게** 만드는 것. 순서 = ⓐ 전략패키지 넣고 빼기(I39~I46) + 정확한 시장 데이터·지표 수집과 자체 알고리즘 가공(I47) → ⓑ 데이터 자산을 국면·시나리오 산출·진입·포지션관리에 연결하는 설계(I48) → ⓒ 데스크 표시(I35: 카드 = 계획서, 축별 지지/반대/모름 패널) → ⓓ 연구로 좋은 전략 조합·시장 해석 조합 파악(R12) → 자동매매 배선. 승률·보정은 지금 우선순위가 아니다.
+> - **백테스트 = 가용 자원 범위.** 백필 불가 원천(호가 원시·실현 청산·옵션 체인 스냅샷 등)은 몇 년 축적이 필요해 별도 축적 수집을 하지 않는다. 백테스트에서는 그 축을 MISSING으로 두고, 섀도우 매매의 실시간 입력으로 검증한다. 검증의 무게중심 = 섀도우 매매.
+> - **물타기**: 계획에 없는 물타기(사전 등록 build zone 밖·손실 방향 추가)는 금지(STRATEGY N4). 카드/패키지가 생성 때 선언한 build zone 안의 분할 진입(SCOUT→CONFIRMATION→CONVICTION, 총위험 R0_plan 불변, D-18)은 **계획된 물타기로 허용**한다. 패키지는 build zone·단계 비율을 선언으로 소유한다.
+> - **뉴스 가중치 낮게(D-41)**: 뉴스(`EVENT_IMPACT`)는 기록 전용 증거로 유지하고 크기·게이트·자동 청산에 쓰지 않는다. 뉴스 분류기 장애는 알림만(진입 보류 없음, OWN-O). 예정 거시 발표 창(D-30)은 뉴스 매매가 아닌 위험 창으로 유지.
+> - **데이터 축(크립토 10축)**: 가격·구조 · 미세구조 · 포지셔닝(OI·펀딩·롱숏) · 청산 · 거래소 간·베이시스 · 옵션 · 상대강도·주도 · 거시·유동성(스테이블코인 포함) · 자금흐름(ETF·COT) · 심리·텍스트. 각 증거는 축 계열 태그를 갖고 같은 원자료는 1로 센다(`confluence_families` 원칙 확장).
+> - **오픈소스 활용**: 공개 지표·차트·통계·체결 모델의 아이디어를 따와 우리 쪽에 맞게 재구현·가공한다(활용표 = plan §2 I47 E1~E12). 개인 전용·비상업·비배포라 라이선스의 상업 이용 제한은 판단 기준이 아니다(대표님 2026-10-03). 매매 판단은 Rust 커널만, 주문·서명 코드 금지는 유지.
+
+현재 작업 순서 = **I39 → I40 → I41 → I42 → I43 → I44/I34-b → I35/I45 → I46 → I37 → R10 → R11 → I33/I33-p·R12**(세부 선행 = plan §1-11·§2). 기존 20~80 primitive를 재사용한다. 연구 성과는 별도 기록하며 신규 인수 green으로 전용하지 않는다. 보고 = `ID / 이전 상태 / 변경 파일 / 동작 계약 / 실행 시험·결과 / 남은 제한 / rollback / 새 상태`.
+
+**2026-10-01 상세 실행 계획:** [plan §1-14](plan/scenario_first_v3.md)에 현재 부족점의 소스 근거, I42/I43의 평가기·카드·단계 진입·관리·실제 체결/교체 5개 작업 묶음, 복구/상주/저장/데스크/최종 인수의 인계 기준과 R10~R12 후속을 기록했다. 계획 증거 = `pipeline/results/session_20261001_framework_remaining_work_plan.md`. 후속 I42에서 평가기 결함을 수정하고 국면/create·생성 room/TTL 실제 소비를 격리 검증했다. 후속 수명 작업은 pinned invalidate·재가격 floor·미확인 보류·체결 카드 보존을 격리 검증했다. 단계 진입·관리 및 전체 인수는 남으며 전체 완료 상태/진행률을 올리지 않는다. 구현 증거 = `pipeline/results/session_20261001_i42_card_programs.md`, `pipeline/results/session_20261001_i42_card_lifecycle.md`.
+
+**현재 커서의 상세 작업 순서:** [plan §1-14-7](plan/scenario_first_v3.md)에 현재 소비 경계별 구현/인계·정상/거부/장애 인수 조건을 기록했다. 시간별 재고/보호·펀딩→종료 원본/승인·pin 보존과 orphan/closed 정합→단일 원장→필수 선언 readiness/정상 신규 거래→full-state 복구→상주/저장→실제 데스크→공유 계좌/교체/실패·5일 인수→동일 커널 연구→여러 패키지 생산 순서다. 최신 실제 결과는 위 커서와 세션 증거를 따른다.
 
 ## 3. 대표님 결정 대기
 
@@ -118,6 +173,8 @@
 | ID | 항목 | 내용 |
 |---|---|---|
 | OWN-B | 폐기 6문서 이관 | 옛 OWN-2. 38파일 참조 전수 갱신과 함께 한 번에(결정은 승인, 작업 순서 미정 — v3 진행에 막힘 없음) |
+| OWN-O | 뉴스 분류기 장애 = 알림만 | **결정 2026-10-03 대표님 "알림만 남기는 거로"** → STRATEGY D-41 반영. 코드 반영 대기: `crypto_campaign::promotion::llm_fallback` 보류 제거·`tags::SymbolCapabilities.text_fallback` 카드 보류 제거·MGMT-01 R10 사유 제거·T106 시험 갱신·알림 유지. 같은 크레이트를 고치는 I43 Codex 작업이 끝난 뒤 착수(동시 수정·공유 target 충돌 회피) |
+| OWN-P | 검증 무게중심 = 섀도우 | 대표님 2026-10-03 "검증은 섀도우 매매 안에서". STRATEGY D-1 측정 사다리(M0~M3)·holdout 잠금 문구를 개정할지 결정(현재 PLAN 순서만 반영, STRATEGY 미개정) |
 
 ## 4. 안전 경계 (불변)
 

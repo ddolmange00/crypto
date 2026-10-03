@@ -25,14 +25,15 @@
 ### §0-3 식
 - 플랫폼 % = `완료` 행 수 × 10(PLAN §1). 생성기는 상태 칸이 정확히 `완료`인 행만 센다.
 - 세부 표시(D08-b, 2026-09-24): g/n은 %에 **더하지 않고** `0% (다음 눈금 g/n)`처럼 따로 보인다(대표님 요청 0·10·…·100 눈금과 PLAN §1 식을 따름). 아래 k 정의는 '다음 눈금'을 고르는 데만 쓴다. 옛 식 `P = 10·k + ⌊10·g/n⌋`은 폐기.
-  - k = 자기 check와 그 아래 모든 눈금 check가 green인 가장 높은 눈금(눈금 PASS = check 전량 green ∧ 그 커밋의 ⑦ 전체 회귀 1회 green ∧ lead 판정 ∧ 대표님 OK).
+  - k = 자기 check와 그 아래 모든 눈금 check가 green인 가장 높은 눈금(눈금 PASS = check 전량 green ∧ 해당 커밋·눈금의 검증 증거 green ∧ lead 판정 ∧ 대표님 OK).
   - g/n = 눈금 k+10의 green check 수 ÷ 전체 check 수.
 - **n은 0% 시작점에서 동결한다.** 바꾸려면 재승인.
 
   | 눈금 | 10 | 20 | 30 | 40 | 50 | 60 | 70 | 80 | 90 | 100 |
   |---|---|---|---|---|---|---|---|---|---|---|
-  | n | 18 | 14 | 12 | 12 | 14 | 11 | 11 | 13 | 23 | 12 |
+  | n | 18 | 14 | 12 | 12 | 14 | 11 | 11 | 13 | 27 | 16 |
 - 90% n 13 → 23: 대표님 2026-09-27 "저대로 플랜에 넣고 일단 권장대로 가자"(컨텍스트 층 I38-a·b·c·d·e·f, C90-14~23) = 재승인.
+- 2026-10-01 대표님 3영역·전체 패키지·② 우선 지시(D-39·D-40): 연구 C90-01~08을 플랫폼 인수에서 분리하고 신규 C90-24~35 추가(90 n=27). 비게이트 I36 C100-04·05를 연구로 분리하고 C100-13~18 추가(100 n=16). 기존 연구 계약/증거는 삭제하지 않고 아래 해당 ID에 보존한다. 이번 계획 갱신은 새 check green이 아니다.
 - 위 눈금 check를 먼저 끝내면 %에 넣지 않고 `선행 green n건`으로 따로 보인다.
 - 회귀로 check가 red가 되면 k가 자동으로 내려간다. 내려간 이력은 `aibrain/state/STATUS.md`에 한 줄.
 
@@ -40,7 +41,7 @@
 증거 경로 없는 `완료` · 문서·계획·테스트 파일이 있기만 한 것 · `cargo check`만 통과한 것 · 재실행하지 않은 세션 기록 · 경제성 PASS.
 
 ### §0-5 판정 절차
-1. lead가 check 표와 ⑦ 회귀 요약 줄을 인용해 판정한다.
+1. lead가 check 표와 해당 검증 근거를 인용해 판정한다.
 2. 검수 채널 = AGENTS §11(전략 구역 astra · S0 구역 astra + safety-auditor · 인프라 opus code-reviewer). accepted S0·S1·S2 0건.
 3. 대표님 OK → PLAN §1 해당 행 상태 = `완료`.
 4. 눈금 안 세부 진행률은 lead가 ⑥ 커밋마다 갱신한다. 대표님 OK는 눈금 통과 때만.
@@ -73,7 +74,7 @@
 | 항목 | 내용 |
 |---|---|
 | 들어가는 조건 | 0% 커밋 ∧ 대표님 OK(OWN-E) ∧ `./ctl bot status` 미가동 |
-| 포함 ID · check | I20(C10-01~03·14) · I20-b(C10-04~06) · I20-c(C10-07~10·12) · I20-d(C10-15·16) · I20-f(C10-17·18) · I21-a(C10-11) · 공통 C10-13(⑦ 회귀). n = 18 |
+| 포함 ID · check | I20(C10-01~03·14) · I20-b(C10-04~06) · I20-c(C10-07~10·12) · I20-d(C10-15·16) · I20-f(C10-17·18) · I21-a(C10-11) · 공통 C10-13(회귀 검증 증거). n = 18 |
 | 수용 명령 → 기대 출력 | ① `./ctl bot status` → `미가동` ∧ 자동매매 의사 OFF(`data/auto_trade_runtime/autotrade_enabled` 없음 = 데스크·keepalive 자동 기동 불가) ∧ `T_stop_final` 뒤 `logs/v3_runtime.log`의 `crypto_ctl start` 마커 0 ∧ 두 실측 사이 `data/auto_trade_runtime/*.sqlite3*` 크기 합 변화 0B. **봇은 섀도우 완전 구현 전까지 켜지 않는다(대표님 2026-09-25) — 봇이 꺼진 동안 용량 변화 창을 기다리지 않는다**<br>② 봉인 매니페스트의 sha256·행수·PK 최소/최대 = 원본 읽기 전용 조회값<br>③ `crypto-runtime maintain --plan` → `unbounded=0 unowned=0 no_consumer=0 arch_mismatch=0`(뒤따르는 `overrides=<n> unattributed_bytes=<n>`은 정보 — 레거시 §3-9 바이트는 LG7까지 unattributed)<br>④ C: 여유 ≥ 115GB 실측. runway ≥ 30일은 크립토가 쓰는 동안에만 측정 가능 → 80% 기록기 24h bytes/day(C80-10·11)·정비 census 빠른 누수 규칙으로 이관(대표님 2026-09-25 "봇을 안켤건데 용량변화를 어캐보냐")<br>⑤ I20-d 단계마다 `du -sb` 전후 값 + `crypto-runtime archive verify` → `rows_equal=true logical_hash_equal=true sha256_equal=true`<br>⑥ `cargo test -p crypto-store --test retention` → ✓ok<br>⑦ `uv run --project python python -c "import duckdb,pyarrow,polars,scipy;print('ok')"` → `ok`<br>⑧ `cargo clippy --all-targets -- -D warnings` → exit 0<br>⑨ `cargo test -p crypto-shadow --test no_private_capability` · `cargo test -p crypto-runtime --test arch_deps --test arch_kernel_purity` → ✓ok<br>⑩ `crypto_etl holdout verify` → `chain=ok final_locked>=1` |
 | 반례 T | T112c(정비 멱등) · T113c(크래시 수렴) · T137(arch_deps) |
 | 대표님 확인(필수) | 봇 정지 유지 · COLD 매체(OWN-G) · 설치·의존(OWN-F) · 감축 단계별 삭제·이동(OWN-I·OWN-J) · OS 예약 작업(OWN-L) · LAB prereg v2(OWN-M) · kill 배선 S0 검수 |
@@ -157,22 +158,22 @@
 | 하지 않는 것 | 실제 주문 경로·private endpoint · L2 diff·bookTicker 원시 저장 · Kraken·Deribit 라이브 어댑터 · 기록기의 결정(capture-only) · 원장 update-in-place |
 | 롤백 | T38 hash 불일치 → 원인 귀속 전 90% 착수 금지 · census 기대값 불일치 → I34-a 수정 |
 
-### §1-9 90% — 검증 판정 기록 + 24/7 shadow 코어
+### §1-9 90% — 전체 패키지 배선 + 24/7 shadow 코어
 | 항목 | 내용 |
 |---|---|
-| 들어가는 조건 | 80% `완료`. C90-09~12(I34-b)는 `M0 PASS ∧ M1 ≠ FAIL`(D-33) 뒤에만 |
-| 포함 ID · check | I38-a(C90-14·15) · I38-b(C90-16·17) · I38-c(C90-18·19) · I38-f(C90-23) · I38-d(C90-20·21) · I38-e(C90-22) · I33(C90-01·02·04·05·07·08) · R05·R07-a(C90-03) · I33-p(C90-06) · I34-b(C90-09~12) · 공통 C90-13. n = 23 |
-| 수용 명령 → 기대 출력 | `pipeline/results/session_<d>_v3_validation_ladder.md` ①~⑦ · holdout 원장에 `FreezeEvent`·`PowerRegistration`·(`HoldoutOpened` 또는 `ForwardWindowDeclared`) 행, `crypto-runtime holdout verify` → `chain=ok` · M0 = PASS · M1 ∈ {PASS, INCONCLUSIVE, SAMPLE_INSUFFICIENT, PENDING_FORWARD} 기록 · `cargo test -p crypto-runtime --test recovery --test supervisor --test authority_inbox --test storage_watermark` → ✓ok |
+| 들어가는 조건 | 기존 80% primitive 완료 이력을 바탕으로 I39부터 확장 계약 검증. I34-b 구현은 I39·I42·I43·I44 뒤. 기동 전 해당 기술 측정·안전·복구·저장 검증과 기동 권한 필수. M1 선행 없음(D-40) |
+| 포함 ID · check | I38-a(C90-14·15) · I38-b(C90-16·17) · I38-c(C90-18·19) · I38-f(C90-23) · I38-d(C90-20·21) · I38-e(C90-22) · I34-b(C90-09~12) · 공통 C90-13 · I39(C90-24·25) · I40(C90-26·27) · I41(C90-28·29) · I42(C90-30·31) · I43(C90-32·33) · I44(C90-34·35). n = 27 |
+| 수용 명령 → 기대 출력 | 각 ID의 격리 fixture 계약 검증·현재 소스로 빌드한 대상 크레이트 검사 → hash/PIT/패키지 핀/조건/관리/revision/복구 일치. 운영 저장소 사용 0. recovery·supervisor·authority inbox·storage watermark 계약 검사. 실행한 명령·결과만 세션에 기록하며 과거 바이너리 통과로 새 배선을 완료 처리하지 않는다 |
 | 반례 T | T26 T39 T43 T44 T88 T112 T113 T119 T120 T121 T125 T127 T128 T135 |
-| 대표님 확인(필수) | 동결 사건 · M1 판정 보고 · 24/7 기동(OWN-L) · kill 입력 경로(AGENTS §1·§13) |
+| 대표님 확인(필수) | 24/7 기동 권한·kill 입력 경로(AGENTS §1·§13). 이번 계획 작성은 기동 명령 실행이 아니다 |
 | 하지 않는 것 | 미측정을 PASS로 표기 · 결과를 본 뒤 격자 변경 · historical FINAL 재개봉 · M1 INCONCLUSIVE·SAMPLE_INSUFFICIENT에서 튜닝 · full-tier 정책이 H1 mask의 M1 PASS를 승계 |
 | 롤백 | §1-12 |
 
-### §1-10 100% — 데스크·dual-run 진단·soak·인수
+### §1-10 100% — 데스크·패키지 교체·soak·인수
 | 항목 | 내용 |
 |---|---|
 | 들어가는 조건 | 90% `완료` |
-| 포함 ID · check | I35(C100-01~03) · I36(C100-04·05) · I37(C100-06~12). n = 12 |
+| 포함 ID · check | I35(C100-01~03) · I37(C100-06~12) · I45(C100-13~15) · I46(C100-16~18). n = 16 |
 | 수용 명령 → 기대 출력 | `cargo test --manifest-path rust/Cargo.toml --locked`(default-members) + `pytest python/tests` → 전부 green · `pnpm --dir ui/desk build` → exit 0 · failure matrix 26/26 · soak 5일 리포트 · 백업·복원 훈련 리포트 · `build_cryptoplan.py --check` → exit 0 |
 | 반례 T | T19~T27 E2E · T25 · T110 · T122 |
 | 대표님 확인(필수) | Node·pnpm 도구체인(OWN-F) · legacy 이동·레거시 처분 · 최종 OK |
@@ -180,6 +181,23 @@
 | 롤백 | soak divergence → soak 5일만 다시(% 유지) · failure matrix red → 그 항목 소유 눈금 |
 
 ### §1-11 의존 그래프
+
+**2026-10-01 현재 실행 순서(D-39·D-40)**. 아래 기존 그래프의 90% 연구→상주 선행은 이 그래프로 대체한다. 기존 20~80 작업·성과 이력은 유지한다.
+
+```text
+기존 domain/data/map/scenario/campaign/shadow/store/replay primitive
+  → I39 식별·PIT·측정 → I40 전체 패키지 계약 → I41 registry·핀
+  → I42 국면·시나리오·진입 → I43 관리·revision
+  → I44 전체 상태 복구 → I34-b 상주 입력/커널/효과/저장
+  → I35 surface·desk ＋ I45 참조 A/B 교체 인수
+  → I46 오류·공유 자본·명령 인수 → I37 soak·복원·② 완료
+  → R10 동일 커널 연구 환경 → R11 비용/통계/진단·① 완료
+  → I33/R05/R07-a/I33-p 및 R12/R06/R07/R08/R09·여러 ③ 생성
+```
+
+I35의 readmodel·API 계약과 I45 fixture 설계는 I41부터 진행 가능하다. 최종 화면 연결은 실제 projection과 검증한다. I44 checkpoint 스키마 설계는 I41 뒤 가능하되 전체 상태 검증은 I43 뒤다. 태스크 독립성이 성립할 때만 병행하며 별도 상주 루프·빌드 사본을 늘리지 않는다. 달력 소요시간은 신규 IR·복구 구현량과 실제 처리율을 확인하기 전 미확정이다.
+
+**아래 그래프/줄기 표는 v3.1 구현 이력 설명이며 현재 실행 우선순위가 아니다.**
 ```
 [0 D08 커밋]──(열린 항목 D08-b: 10% 완료 전)
  ├─►[10 I20 봉인 · I20-b 계약 → I20-f 압축 보관 → I20-d 감축 · I20-c · I21-a]
@@ -227,7 +245,7 @@
 | M1 FAIL | 사이징·feasibility | 60 | 〃 | 〃 |
 | M1 FAIL | 관리·회계 | 70 | 〃 | 〃 |
 | M1 FAIL | execution/cost(체결 모형) | 80 | 〃 | 〃 |
-| M1 FAIL | economic edge(결함 없음) | 되돌리지 않음. **90에서 정지**(I34-b 착수 금지) | 경제 배지 FAIL. 새 정책 = R06/R07 → 새 동결 → 새 forward 창 | 연구 트랙에서만 |
+| M1 FAIL | economic edge(결함 없음) | 플랫폼 완료율 되돌리지 않음·I34-b 구현 가능(D-40) | 경제 배지 FAIL, 해당 패키지 승격 불가. 새 정책 = 연구→새 동결→새 창 | 연구 트랙에서만 |
 | M1 INCONCLUSIVE | 결함 없음 | 되돌리지 않음. I34-b 진행(D-33) | forward 연장 | **금지**(발화를 늘리는 문턱 완화 차단) |
 | M1 SAMPLE_INSUFFICIENT | — | 되돌리지 않음 | PENDING_FORWARD, 연장 | 금지 |
 | DATA_UNAVAILABLE | 자료 | 20(I21) | 동결 전이면 창 재선언 | 자료만 |
@@ -246,6 +264,397 @@
 | 디스크 | C: 2026-09-23 12:40 여유 160GB. 09:45에는 17GB였고 다른 세션의 C:/pt 정리로 회복(주체 미확인). 디스크 게이트는 불안정 판정으로 FAIL |
 | 코드 | `rust/` workspace 골격(crate 10, 본문 70줄), 의존 등록만. `python/`·`ui/desk`·`strategies/` 없음 |
 | 검수 | 7렌즈 finding 147건(accepted 146·disputed 1·rejected 0, S0 0·S1 34·S2 91·S3 22), 비평 gap 21 → 부록 S-01~S-19로 해소 |
+
+### §1-14 세 영역의 실행 순서·완료 기준 (2026-10-01 현재 코드 재확인)
+
+최우선은 **② 전체 패키지가 실제로 돌아가는 paper-shadow 실행 환경과 데스크**다. 이 환경을 검증할 참조 A/B는 먼저 사용하고, 다수 전략 탐색·튜닝·경제성 승격은 ① 연구 환경 인수 뒤에 진행한다. 아래는 기존 ID의 실행 순서이며 새 backlog나 별도 완료율을 만들지 않는다. 현재 사실은 코드 정적 확인과 기존 세션의 실행 증거를 구분한다.
+
+| 순서·기존 ID | 현재 부족점 | 구현할 것 | 다음 묶음으로 넘길 증거 |
+|---|---|---|---|
+| 1 · I41 | full pin 전달·명시 후보 선택·교체 cancel handshake는 구현/격리 증거가 있음. 실제 복수 제안·체결 있는 교체·재기동 인수는 남음 | 기존 pin 경로를 재사용하고 복수 제안 중재·비활성화 시 대기 증가 주문/예약 정합을 실제 진입부터 검증 | 활성 집합이 비면 신규 위험 증가 0. A→B 뒤 신규 판단은 B, 기존 A 본문/관리 핀 유지. 중복 명령·우선순위·kill·부분체결 기대 결과 일치(C90-28·29) |
+| 2 · I42 | 국면/create·수명/재가격·recipe 셋업/조건/단계 부분 소비와 단계 생략/build zone의 card/qualification/intent/budget 연결 격리 검증. 지원 근거/복수 실제 후보·정상 생산자→전체 Tape 인수 남음 | 공통 지도/사건 사실에 패키지 조건 프로그램 적용. 남은 근거와 후보 중재를 실제 신규 진입/관리 인수로 연결 | 같은 Tape에서 A/B 선언 차이가 예상한 카드/진입 차이를 만들고 조건·입력·package hash로 설명됨. PIT/중복/심볼/kill 계약 유지(C90-30·31) |
+| 3 · I43 | 공통 관리 primitive·원래 owner의 when/axes·STF 확인/수명·PYRAMID 제한·actual RETEST·first-fill TOUCH/CLOSE_BREAK/L14는 부분 연결/격리 증거가 있음. HELD/보존 결손·필수 선언 지원 범위·TP/runner 및 request→revision/late fill·정상 신규 거래 인수 남음 | 기존 핀의 선언 소비를 실제 수량/effect까지 연결하고 revision writer·취소 중 체결/잔량/예약/보호 정합을 닫음 | 실제 관리 차이와 revision 원인 전량 추적. SL no-retreat·reduce-only·R0/회계·kill 뒤 감축/보호 유지(C90-32·33), 전체 readiness는 정상 신규 거래/교체 인수 뒤 |
+| 4 · I44 | 현재 checkpoint는 summary 검증+genesis Tape 재실행 | registry/핀·지도/카드/revision·포지션/layer·주문/예약·보호·authority·멱등/정산 cursor를 일관된 full-state checkpoint로 봉인하고 suffix 복구 | 전체 재생과 checkpoint+suffix의 hash/상태/회계/보호 일치. 손상·비호환·효과 전후 중단에도 중복 효과 0, 정합 전 신규 0(C90-34·35) |
+| 5 · I34-b | 공개 ingest/커널 부품과 상주 실행 통합 사이 연결·실측이 남음 | 입력→동일 커널→shadow→durable ledger→projection 상주 연결. supervisor/inbox·실제 capability 열화·저장/정비·bounded command index 연결 | 운영 권한을 받은 뒤 기존 지연/메모리/저장 예산 실측. 끊김·지연·디스크 부족에서 증가 차단과 보호 지속. replay와 동일 입력/명령 결과 일치(C90-09~12) |
+| 6 · I35/I45/I46/I37 | surface는 skeleton, desk는 mockup/preview. 체결 있는 교체·장애·최종 인수 미완 | 실제 read-model snapshot/WS delta·재연결·거부 사유·패키지/핀/authority 표시 및 감사되는 명령 ingress. A/B 교체 E2E, 5심볼 공유 자본, 정산/mark/gap 계약, failure matrix·복원·정본 5일 soak | package→entry→fill→manage→exit/회계→desk 전량 연결. 부분체결 교체/롤백·재부팅·공유 자본·장애 기대 결과, 저장 plateau/복원/legacy authority zero. 이때만 ② 완료 |
+| 7 · R10/R11/I33/R05/R07-a/I33-p/R12 | 연구 부품/옛 결과는 있지만 전체 패키지 연구·정합/통계·승격 워크플로 미완 | 같은 커널의 manifest/재개·사유 진단·사건/revision/pin join·공유 계좌/비용/통계·holdout 사다리 연결. 템플릿→선언→컴파일→비교→검증→승격→registry 연결 | ① 재현/분석 환경 인수와 패키지별 경제성 판정 분리. 이후 여러 ③ 패키지를 kernel/desk 수정 없이 생성·등록·비교할 수 있음 |
+
+**현재 실행 단위(2026-10-02).** 최신 구현/증거와 다음 계획은 §1-14-7의 최신 커서를 따른다. 04:47 v32/참조 A·B0.24.0은 당시 revision 인수 이력이다. 다음 v30 설명은 직전 통과한 계약의 이력이다. first-fill·actual RETEST·STF 확인/수명·owner PYRAMID 제한과 native6일 경계에 이어 TP 선언의 공통 계약 소비·실제 TACTICAL/runner 보호를 격리 인수했다. A/B26조건의 정적 경로와 필수 선언 전체 지원/입력 적격은 구분한다. 다음은 필수 선언 적격·durable revision/late fill→정상 생산자/복수 package 중재·명시 readiness/첫 신규 거래다. 기존 핀·공통 승인/shadow 효과 경로를 재사용하며 전체 교체/복구·상주/desk 인수는 뒤 큐다. operating lake golden 재동결은 미실행이다. 근거=`pipeline/results/session_20261002_i43_take_profit_contract.md`.
+
+**병행 및 제외:** I39의 golden/debug-release 결정론은 관련 판단 변경에 맞춰 검증하고 상주 자원 실측은 I34-b에서 한다. Desk 계약·표시 설계는 앞서 진행할 수 있으나 실제 통합 인수는 상주 경로 뒤다. 확인된 분류 CLI 배열/동시 멱등·kernel-stage 출력 계약 결함은 해당 소비자 연결 전에 수정·검증한다. 과거 격자 재실행·무차별 튜닝·경제성 입증을 ② 완성의 선행으로 두지 않는다. 운영 기동/정지·의존 변경·운영 데이터 삭제·FINAL 개봉 권한은 계획 승인과 구분한다.
+
+**현재 측정 한계:** startup의 Ohlcv1m READY는 replay의 선언된 tier이지 실제 모든 분의 coverage 증명이 아니다. 실제 입력 적격/열화 연결은 I42/I34-b에서 확인한다. registry 초기 활성 집합은 비어 있으며 신규 카드는 명시 selector만 소비한다. 기술 활성 패키지라도 조건/관리 프로그램 미연결은 PACKAGE_PROGRAMS_UNBOUND로 신규 증가를 거부한다. 이 차단을 패키지 실행 완료로 읽지 않는다. 70%는 기존 체크포인트 기록이며 전체 패키지 환경 완료율이 아니다. 고정 종료일·개선 성능 수치는 실측 전 제시하지 않는다.
+
+#### §1-14-1 현재 부족점의 근거와 착수 경계
+
+2026-10-01 08:20:33 KST 계획 검수는 정적 확인이었다. 아래는 후속 I42 구현·격리 시험 결과를 반영하며 당시 계획 작업과 실행 증거를 구분한다. 운영 상태 조회·운영 시장 데이터 재생 없음. 후속 증거 = `pipeline/results/session_20261001_i42_card_programs.md`, `pipeline/results/session_20261001_i42_card_lifecycle.md`.
+
+| 구분 | 현재 근거 | 착수할 때 해결할 것 |
+|---|---|---|
+| 조건 평가기 | 초안 index 결함 수정. registry→book 국면/create 및 수명 소비에 이어 `entry/package.rs`가 common hit의 setup/조건/stage 평가와 P2 receipt를 호출함. `conditions.rs`는 current hit의 WithCard/BAR와 일부 LevelEvent를 지원하고 다른 근거는 Unsupported/Unknown | schema/IR가 허용한 조건의 생산자·시각·앵커·방향·가격 기준별 지원표를 확정하고 부족한 소비 연결을 완료. 단계 생략/예산·더 좁은 build zone·복수 후보·실제 전체 진입은 별도 인수 |
+| 패키지 선택 | actual regime/create·pinned invalidate·생성/재가격 room·TTL 적용과 평가 trace 전달 검증. `require_entry_programs`는 명시 거부 유지 | recipe/entry/manage와 복수 제안 중재·전체 kernel→store 증거. 통합 전 증가 차단 유지 |
+| 상위 시간봉 사실 | lane별 확정 trend cache/next-close expiry 연결. 실제 빈/gapped driver의 H4 유지/교체 시험 통과 | 정상 history 생산자→H1/H4→전체 Tape 인수와 실제 capability coverage. 없는 lane의 관측을 만들어내지 않음 |
+| 관리 revision | `kernel/campaign/manage/mod.rs`는 ScenarioChangeRequest→ScenarioRevision 다리를 남은 작업으로 명시 | request 검증→북 revision→campaign 현재 revision→원장→projection 연결 |
+| 복구 | `recovery.rs`의 CheckpointBody는 DecisionSummary. recover_kernel은 genesis부터 Tape 재실행 | full-state 봉인·복원·suffix replay·효과/보호 정합 |
+| 실제 desk | `crypto-surface/src/lib.rs`는 intentionally empty skeleton. `ui/desk/package.json`은 Vite mockup/preview 스크립트 | Rust projection→snapshot/delta API→Svelte 실제 화면. 기존 Python 데스크와 구분 |
+| 정산·TEXT 잔여 | `kernel/funding.rs`는 정산행 admission 때 inventory 사용을 명시. TEXT CLI는 배열 분기 전 `.get`, outbox 중복 판정은 append 밖 | 정산 시각 inventory 계약은 I46 인수 전 해결. TEXT 배열/원자적 멱등은 I34-b 입력 연결 전에 보완 |
+
+#### §1-14-2 바로 진행할 I42/I43 작업 단위
+
+아래는 기존 ID의 하위 실행 묶음이다. 새 check/합격선을 추가하지 않으며 각 산출은 §2 C90-30~33에 귀속한다.
+
+| 순서 | 수정·연결 범위 | 구체 입력과 기대 결과 | 넘길 산출 |
+|---|---|---|---|
+| 1. 평가기·사실 공급 | scenario `bundle/{program,facts}` · map 생산자 · runtime `replay/driver`/book input | 알려진 true/false와 unknown을 구분. NOT unknown=unknown. future·expiry·중복 TF·GAP·잘못된 condition owner/index·stack를 거부. H4 close 이전 H1 판단에는 그 이전 확정 H4만 사용 | 컴파일 가능한 순수 평가기, 실제 생산자 사실 frame, 근거 ref/시각이 있는 평가 trace. 이름만 맞는 condition 통과 금지 |
+| 2. 카드 생성·수명 | registry selector · scenario `book/{create,revise,lifecycle}` · `cards` | 같은 Tape/같은 범위에서 국면/create가 다른 A/B는 정해 둔 카드 차이. 생성 뒤 invalidate/TTL이 달라지면 정확한 revision/만료 차이. package room/TTL 제한은 공통 안전선을 완화하지 않음 | 허용과 거부 모두 package hash·program·입력 ref·사유가 추적되는 카드/revision 증거 |
+| 3. 단계 진입 | scenario recipe condition/trigger/intent · runtime `kernel/campaign/entry` | 사건 종류뿐 아니라 TF·anchor·direction·price basis·confirmation·available_at·선행 사건·reset/consume 계약 확인. 공통 문법 qualification과 package stage program을 함께 충족해야 intent 생성 | package pin을 유지하는 단계별 진입/why-not. kill·중복·심볼/비용/여지/공유 자본 거부 반례 |
+| 4. 진입 후 관리 | pinned bundle management · campaign 관리/승격/ratchet · runtime manage/effects | 동일 체결 prefix에서 A/B의 선언한 관리 차이. 익절/러너/보호/종료는 기존 action과 clamp 안에서 평가. PROMOTE/REPLAN은 실제 scenario revision으로 연결 | 원래 pin과 entry 기하/E/R0 보존, request→revision→campaign→ledger 전량 추적 |
+| 5. 체결·교체 통합 | registry 명령 · entry/manage · shadow 예약/체결/보호 · kernel event | 실제 신규 entry→부분체결→A 비활성/B 활성→대기 증가 취소→잔량/예약 정합→A 감축/보호 지속→새 B entry. 취소 요청과 terminal 확인 사이 예약 유지; late fill 회계 누락/중복 0 | 진입/관리 소비 구현→명시 readiness 검증→격리 신규 거래 시험→인수 순서. 복원 prefix만 사용하는 pin 시험을 넘어 실제 entry부터 시작한 참조 A/B 통합 증거. 시험용 bypass나 무조건 허용으로 guard를 대체하지 않음 |
+
+판단 의미가 바뀌는 작업은 engine/primitive·package immutable version·manifest·golden을 함께 정합시킨다. 기존 v9/0.1.0과 v10/0.2.0 자산을 덮어쓰지 않는다. shared `rust/target` 하나와 기존 dependency를 사용하고, 운영 lake 전체 복사나 새 executor를 만들지 않는다.
+
+#### §1-14-3 실행 환경 후반 작업과 인수 순서
+
+| 묶음 | 선행·소유 | 실행할 작업 | 완료 판정 |
+|---|---|---|---|
+| 전체 상태 복구 | I44 · I43의 실제 상태/효과 계약 뒤 | checkpoint에 registry/artifact refs·지도/LSM·북/revision·campaign/layers·working orders/예약·protection·authority·consume/정산 cursor 저장. 일관된 seq 봉인 후 suffix 적용 | 무중단 전체 replay와 복원+suffix의 상태/hash/회계/보호 동일. 효과 전후 중단·손상·비호환 반례에서 정합 전 신규 0/중복 효과 0 |
+| 상주 실행 조립 | I34-b · I39/I42/I43/I44 뒤 | 기존 공개 ingest→barrier/capability→동일 Kernel→shadow ledger→projection. boot reconciliation·supervisor·inbox/kill 단일화·TEXT 선행 결함 보완 | 입력 지연/끊김·mark 결손·inbox 불가·writer 실패에서 정의된 보호전용/재연결. replay와 같은 입력/명령의 결과 일치. 실제 기동은 유효한 기동 권한 확인 뒤 |
+| 저장·성능 | I34-b · ARCH §3/§6 예산 | writer/활성 기간/GB 상한/워터마크를 실제 consumer와 연결. 자동 봉인·압축 보관·WAL/정비·bounded command index. ingest/step/commit/복구/RSS/bytes-day 측정 | 기존 상한·잠금 예산을 충족. 거래 증거 삭제 0. 저장 누적과 retention debt 설명 가능. 정해지지 않은 성능 값은 측정 뒤 잠금 |
+| 데스크 데이터 연결 | I35 · 계약 작업은 I41 뒤, 최종 연결은 I34-b 뒤 | 12축 readmodel과 pin/세대/authority/capability/사유/ledger ref → projection writer → Axum snapshot/WS delta → Svelte 화면. why-not와 관리 이력·데이터 신선도 표시 | 화면 재계산 0. snapshot/delta 세대 정합·out-of-order 거부·연결 복구 후 실제 커널 상태 일치. 브라우저 검수/빌드·기존 응답 예산 확인 |
+| 명령·회계·전체 교체 | I45/I46 · 실제 package/desk 연결 뒤 | 감사되는 명령 ingress(직접 executor 호출 없음)·중복/거부/stale 세대·부분체결 있는 A↔B 교체/롤백·5심볼 공유 자본. 펀딩 정산 시각 재고/mark/gap/terminal 및 비용 항등식 | 실제 package→국면→카드→entry→fill→manage→exit/회계→desk E2E. 신규 B와 기존 A 관리 공존, 중복 효과 0, 청산/gap 등 미정의 거래 상태 미해결 0 |
+| 최종 환경 인수 | I37 · I35/I45/I46 뒤 | 기존 failure matrix 26항목+패키지 반례 · 통합 회귀 · 백업/복원 · 정본 5일 soak · legacy authority zero 및 승인된 처분 | 미해결 divergence 0·protection debt/저장 plateau/retention debt/성능 예산 충족. 결과 문서로 ② 인수. 기동/정지·데이터 처분은 해당 권한과 별도 실행 경계 유지 |
+
+Desk 계약/fixture 설계와 복구 스키마는 앞서 작업 가능하다. 전체 관리 상태가 정해지기 전에 checkpoint 인수를 끝내거나 실제 readmodel 없이 화면 연결 완료로 처리하지 않는다. 분류 정확도 향상·새 데이터 확대·무차별 튜닝은 이 critical path를 대체하지 않는다.
+
+#### §1-14-4 ① 연구 환경과 ③ 패키지 생산의 인계
+
+② 인수 산출은 kernel/primitive/schema 버전·A/B 전체 pin/artifacts·실행/복구/원장/명령/desk 계약·정확한 capability 범위·실행 증거다. R10은 이 계약과 같은 커널을 사용한다.
+
+1. **R10 실행·재개·원인 진단:** manifest에 engine/코드/package/정책/데이터 revision/capability/비용/계좌/기간/실험 ID를 고정한다. 동일 신원만 resume하고 변경 결과 재사용을 거부한다. card 생성·trigger·revision·campaign·exit 관측 창과 사건/pin join을 정합시켜 왜 진입/거절/관리했는지 재현한다. I39의 기존 봉인/실패 전파를 재사용한다.
+2. **R11 분석·비교:** 5심볼 공유 계좌·체결/수수료/펀딩 스트레스·국면/시나리오/진입/관리 cohort·절제·보정 provenance·표본 부족을 동일 manifest에 연결한다. Parquet/열 계산·일괄 처리로 수행한다. 실행 실패, 데이터 미지원, 표본 부족, 경제성 미달을 각각 보고한다.
+3. **① 완료:** 동일 입력/핀/계좌의 결과 재현, 재개/실패 상태 분리, 사건/판본 조인과 비용/회계/분석 보고서의 정합을 인수한다. 특정 패키지 수익성이 양수인지는 별도 연구 판정이다.
+4. **R12 및 기존 I33/R05~R09/I33-p:** 템플릿→전체 선언→compile→기술 호환→RESEARCH→VALIDATION→동결/holdout 또는 forward→승격 상태→활성 명령을 연결한다. 여러 패키지는 동일 비교 기준·불변 버전·탐색 계보를 유지하며 생성한다. FINAL/holdout 잠금과 기존 경제성 기준은 그대로다.
+5. **③ 반복 생성의 완료 기준:** 지원 primitive로 새로운 국면/시나리오/진입/관리 조합을 선언하면 kernel/runtime/desk 수정 없이 compile·등록·비교·선택이 가능하다. 새로운 primitive가 필요할 때만 명시 호환 확장·회귀를 수행한다.
+
+매 작업 보고는 기존 ID·반영 파일·동작/거부 계약·실행한 검증·미해결/미실행·다음 인계로 남긴다. 고정 종료일은 구현량/처리율 측정 전 미확정이며, 정본 5일 soak 기간과 구현 소요를 구분한다. 이번 상세화는 인수 green이나 경제성 승격이 아니다.
+
+#### §1-14-5 현재 커서에서의 실행 작업과 마감 조건
+
+2026-10-01 10:44:49 KST 소스 재확인 기준이다. 이번 계획 갱신은 코드 정적 대조이며 새 Rust 회귀·운영 상태·경제성 측정을 실행한 결과가 아니다. 앞의 부분 구현 증거를 재사용하되 아직 남은 소비 경로와 인수를 아래 순서로 닫는다. 지원 범위는 승인된 schema/IR와 공통 primitive 계약으로 정한다. 패키지 작성 때마다 runtime에 전략별 분기를 추가하는 방식으로 완료하지 않는다.
+
+| 순서·귀속 | 실제 작업과 범위 | 입력 사례·기대 동작 | 이 작업의 마감 조건 |
+|---|---|---|---|
+| 1 · I42 단계 선택·구역 | `entry/trigger.rs`의 `find_next_stage`와 intent 가격 산출에 pinned recipe의 skipped 단계·단계 예산·build_zones 제한 연결. card/recipe/package 중 서로 다른 단계를 읽는 경로 정합 | SCOUT 생략 패키지는 정의된 다음 단계로 진행. 더 좁은 CONVICTION 구역 밖 가격은 거부. 공통 비용/여지/리스크 조건은 함께 유지 | 조건을 계산한 것뿐 아니라 실제 선택 단계·intent 가격/수량·예약이 선언과 일치. 생략 단계 대기 때문에 영구 정체하거나 다른 레시피로 대체되는 경우 0 |
+| 2 · I42 조건 근거 완성 | `bundle/conditions.rs`·recipe IR를 기준으로 조건별 생산자→저장/retained history→소비자 표를 기존 ID 증거에 기록. TF·앵커·방향·BAR/mark 등 가격 기준·확정·phase/보호/검증된 관리 근거를 허용 명세 범위에서 연결 | 현재 hit 외의 선행 근거·다른 anchor/방향도 실제 참조를 읽음. 미래/만료/누락/중복 충돌은 알려진 참으로 만들지 않음. raw evidence의 기록 전용 금지는 유지 | 허용된 각 조건에 실제 입력 ref/시각과 기대 결과가 있음. 미지원 항목은 구체 사유로 거부하며 전체 지원 완료와 구분. reset마다 의도한 재평가, 동일 사건 소비/중복 효과 방지 |
+| 3 · I41/I42 복수 후보·정상 입력 | `strategy_registry/selection`→book→entry의 후보 전체 중재 연결. 충분한 정상 history를 갖춘 격리 공개 형식 Tape에서 지도→추세/LSM→카드→trigger를 공급 | 선언 우선순위가 다른 두 패키지/복수 recipe가 같은 사건에 경합해도 결정론 유지. H4 미확정·coverage GAP·필수 capability 열화는 올바른 보류/거부 | 디렉터리 순서와 무관한 선택·PIT·왜 탈락했는지 전량 추적. D1 365봉 등 정상 warm-up 기준을 낮추지 않음. 주입 카드/복원된 포지션만으로 정상 신규 진입 인수를 대체하지 않음 |
+| 4 · I43 핀 관리 프로그램 | pinned `BundleIr.management`→공통 ManageInput/결정 목록→deterministic clamp→기존 effects 연결. BUILD/ADD·PYRAMID·익절·러너·SL·종료의 선언을 실제 소비 | 같은 체결 prefix에서 A/B의 관리 선언 차이가 기대 action/보호/수량 차이를 만듦. kill은 증가 차단, 감축/SL tightening은 유지 | 관리 사유·조건·pin·입력 ref 기록. SL no-retreat·reduce-only·부분체결·비용/자본 승인 유지. 관리 조건 Unknown/LLM 오류에서도 공통 안전 관리 유지 |
+| 5 · I43 revision·주문 정합 | PROMOTE/REPLAN request→scenario reducer→durable revision→campaign 현재 관리 revision→projection 연결. entry pin/E/R0는 보존 | target/revision 변경 중 부분체결·취소 요청 뒤 late fill·대기 증가 주문·예약이 함께 존재 | 실제 revision 변경을 원장에서 추적. 취소 terminal 전 예약 해제/late fill 누락/보호 수량 불일치/새 정책의 몰래 적용 0 |
+| 6 · I42/I43/I45 첫 전체 거래 인수 | 실제 pinned A/B로 국면→카드→진입→부분/완전 체결→관리→종료의 격리 커널 경로 완성. 소비 구현 후 `PACKAGE_PROGRAMS_UNBOUND`를 본문/호환/지원 조건/관리 배선의 명시 readiness 검증으로 대체. P2 작은 기록과 16KiB 초과 CAS 기록도 기존 writer/read 계약으로 검증 | A 기존 캠페인을 가진 상태에서 B 활성, A 비활성·대기 증가 취소, 새 B 진입. A는 원래 관리 pin 사용. 소비 미완/비호환 패키지는 readiness 거부 | 실제 신규 진입부터의 전량 증거와 회계/핀/보호 정합. readiness 구현→격리 E2E 실행→인수 순서이며 코드 존재만으로 인수하지 않음. 시험용 bypass·단순 guard 제거 금지 |
+| 7 · I44 전체 복구 | map/LSM·book/revision·registry/artifact·campaign/layer·order/예약·protection·authority·조건 소비·정산 cursor를 일관된 checkpoint로 봉인, suffix replay 연결 | 승인 전후/체결 전후/보호 재무장 중 강제 중단, artifact 누락·schema 비호환·snapshot 손상 | 전체 replay와 복원+suffix의 DecisionHash/계좌/상태/보호 일치. 이미 확정된 effect 재실행 0, 정합 전 신규 위험 0. 복구 시간/RSS/WAL을 기존 예산으로 확인 |
+| 8 · I34-b 상주·저장 | 기존 public recorder/barrier→Tape WAL→같은 Kernel→shadow/ledger→projection/checkpoint 조립. inbox/authority·supervisor·TEXT 입력 결함·실제 capability/freshness·W1~W5 정비 연결 | 연결 단절·입력 지연/중복·inbox 판독 불가·writer 실패·디스크 고갈과 복구 | 동일 입력의 replay/상주 결과 일치. 중복 기동 방지·보호전용 전환·정합 뒤 복귀. 경로마다 writer/보존 기간/GB 상한/워터마크, 거래 증거 삭제 0. 실제 기동은 해당 권한 범위 확인 후 |
+| 9 · I35 실제 데스크 | projection의 12축 schema/TS→crypto-surface snapshot/WS delta→Svelte 화면. pin/세대·국면/시나리오·진입 why-not·관리·포지션·회계·authority/capability·저장/건강 표시와 감사 명령 ingress | 화면 연결 끊김·역순 delta·누락 seq→snapshot resync. 활성 명령 성공/거부/중복과 runtime receipt 일치 | mockup이 아닌 실제 원장/projection과 화면 상태 일치. 화면 매매 재계산/직접 executor 호출 0. 핵심 거래·패키지·시스템 화면 인수 후 나머지 승인 화면/텔레그램까지 완료 |
+| 10 · I46 공유 계좌·실패 | 5 CORE_SYMBOLS/복수 패키지의 단일 계좌 예약/한도/보호 검증. 펀딩의 정산 시각 재고, mark 적격, gap/청산 terminal 계약 보완. 기존 26항목+패키지 실패 matrix | 5심볼 동시 진입·자본 소진·동일 intent·정산 직전/직후 fill·late funding·mark 결손·교체/복구/명령 실패 | wallet/수수료/펀딩/손익 항등식·한도·중복/보호 정합. 독립 계좌 합산을 공유 자본 검증으로 대체하지 않음. 미정의 거래 상태/미해결 실패 공개 |
+| 11 · I37 ② 최종 인수 | 운영 권한 경계 안에서 백업/복원·정본 5일 soak·지연/RSS/저장 plateau/retention debt·failure matrix·legacy authority zero 확인 | 거래/교체/입력 단절/복구를 포함한 승인된 인수 창 | C100 인수 증거와 남은 실패를 대조. 미해결 divergence 0 및 기존 안전·복구·저장/성능 기준 충족 때만 PLATFORM_SHADOW_COMPLETE. 기술 인수와 경제성 판정 별도 |
+| 12 · R10/R11→R12 ①·③ | 같은 커널 연구 manifest/실행·재개·사건/revision/pin join→비용/통계/cohort/공유 계좌→패키지 템플릿·비교·검증/승격·라이브러리 | 같은 manifest 재현, 변경 manifest 재사용 거부, 새 패키지 후보를 동일 데이터/비용/계좌로 비교 | ① 실행/원인 분석의 재현 인수 뒤 ③ 반복 제작. 불변 버전·탐색 이력·holdout/FINAL 잠금·경제성 기준 유지. 지원 primitive 조합의 새 패키지는 kernel/runtime/desk 변경 없이 등록/평가/교체 가능 |
+
+**작업 착수와 순서 조정.** 단계 1과 단계 3의 pinned recipe 후보 부분 검증을 재사용한다. 바로 다음은 단계 2의 조건 근거 → 단계 3의 정상 history/여러 패키지 중재 통합 → 4→5→6이다. 앞 recipe의 trigger/조건 탈락 뒤 다음 후보를 평가하는 경로는 v15 후속에서 연결했다. 복구 schema와 desk readmodel 설계는 상태 계약을 보며 앞서 진행할 수 있고, 펀딩 시각 결함은 해당 상태/정산 경로를 만질 때 먼저 보완한다. 최종 복구 인수는 관리/revision 상태가 정해진 뒤, 실제 화면 인수는 projection이 연결된 뒤 수행한다. 관련 계약이 먼저 확보되면 서로 독립인 작업 순서는 조정 가능하며 불필요하게 모든 작업을 직렬화하지 않는다.
+
+**보고할 완료 경계.** 단계 6 = 패키지의 한 거래 수명 전체가 격리 커널에서 작동, 단계 11 = 데스크를 포함한 ② 상주 실행 환경 인수, 단계 12 전반 = ① 연구 환경 인수, 이후 = ③ 여러 패키지 생산/검증. 앞 경계의 통과를 뒤 경계 완료나 수익성으로 표시하지 않는다. 기간 추정은 실제 구현 처리율과 빌드/입력량 측정 뒤 갱신하며, 정본 5일 soak는 별도 필수 인수 기간이다.
+
+**11:24:30 후속 커서.** 단계 1의 pinned 단계/구역을 실제 카드 생성·TOUCH 재가격·qualification/intent cap·production BUILD 예산에 연결하고 새 순수 5건·registry→book/budget 1건·선택 14 target 및 private capability 7건·clippy·12 bundle compile/verify를 통과했다. 첫 batch의 미참조 condition fixture 거부는 조건 참조를 정합시킨 유효 입력으로 수정했으며 compiler 계약은 유지했다. 이 시험은 실제 커널 신규 주문→체결/관리 전체 인수가 아니다. 다음은 단계 2/3의 지원 근거와 복수 실제 후보, 단계 4/5의 핀 관리/revision이다. 전체 I42/C90-30·31 완료나 눈금/경제성 인수로 올리지 않는다. 증거 = `pipeline/results/session_20261001_i42_stage_plan.md`.
+
+#### §1-14-6 패키지 교체 틀의 경계와 현재 우선 작업
+
+**12:13:29 후속 커서.** I42 pinned recipe의 실제 선언 순서 후보 평가를 연결했다. False/Unknown·좁은 구역 미발화 뒤 다음 후보, 첫 적격에서 정지, 잘못된 버전/future feed 거부, 기존 recipe-independent consume key에 의한 Post/Skipped 중복 방지의 새 4건 및 qualified/미발화 P2 원장 roundtrip·선택 17 target·clippy·14 bundle compile/verify가 통과했다. engine v15/참조 A·B 0.7.0, 과거 12버전 36파일 byte/hash 변경 0. 초기 시험의 recipe별 키 가정은 실제 공통 키에 반해 실패했고 생산 키를 확인해 신규 중복 ledger 구현을 제거했다. 다음은 남은 조건 근거·정상 history/여러 패키지 중재와 I43 핀 관리/revision이다. 아래 우선 표는 계획 당시 순서이며 첫 행의 전체 거래 인수는 아직 남는다. C90-30·31/전체 환경/경제성 인수로 올리지 않는다. 증거 = `pipeline/results/session_20261001_i42_candidates.md`.
+
+2026-10-01 11:34:15 KST 읽기 전용 소스 대조 기준. `selection.rs`→`entry/trigger.rs`→`entry/package.rs`, `bundle/conditions.rs`, runtime manage/recovery/funding, surface 및 desk package manifest를 확인했다. 기존 시험 결과는 각 세션 기록의 증거이며 이번 계획 작업에서 새 Rust 시험을 실행한 결과가 아니다.
+
+**패키지와 환경의 책임.** 패키지는 적용 국면·시나리오 생성/무효화·recipe/단계 진입·진입 후 관리/종료를 하나의 불변 버전으로 선언한다. 환경은 공통 사실 공급·평가·후보 중재·안전/자본 승인·shadow 체결·회계·복구·원장·데스크를 소유한다. 지원 primitive의 새 조합은 패키지 선언/산출물/활성 설정만 바꾼다. 새 사건이나 관리 primitive가 필요하면 schema/engine 호환 확장으로 별도 검증한다.
+
+**교체의 의미.** 등록은 실행과 다르며 활성 명령은 신규 판단의 대상 집합을 바꾼다. 비활성화는 새 위험 증가를 막고 대기 증가 주문을 취소/정합시킨다. 이미 체결된 캠페인은 원래 package pin으로 관리·보호·감축한다. 해당 불변 본문은 참조 중 보존한다. rollback도 이전 버전의 명시 활성 명령이며 과거 본문/원장을 덮어쓰지 않는다. 기존 포지션 정책 migration은 자동 교체 범위 밖이다.
+
+| 우선순위·기존 ID | 바로 할 작업 | 완료를 판별할 입력/결과 |
+|---|---|---|
+| 부분 검증 재사용 · I42 후보 평가 | v15의 `bundle/candidates`→`entry/package.rs`가 pinned recipe의 선언 순서 qualification/program을 평가한다. 이미 통과한 부분은 보존하고 실제 전체 커널 인수에 사용 | False/Unknown·미발화 뒤 다음 후보, 첫 적격에서 정지, 기존 recipe-independent consume key를 재사용한 중복 방지는 격리 증거가 있다. event window/kill/공유 예산 및 전체 신규 거래 인수는 함께 확인 |
+| 최우선 · I42 사실·정상 입력 | 조건을 진입용과 관리용으로 분류하고 아래 생산자/시각 표에 따라 실제 소비를 연결. 충분한 warm-up의 격리 Tape와 복수 패키지 제안 중재를 카드 생성부터 검증 | 미래·만료·누락·충돌은 Unknown/거부. 실제 map/LSM→card→trigger→package 평가가 연결되고 후보별 입력 ref로 이유를 재현. 관리 전용 조건을 진입 feed에 억지로 추가하지 않음 |
+| 다음 · I43 관리·revision | v17의 실제 entry_recipe owner와 네 management when/declared PYRAMID 소비를 재사용. 남은 5개 관리 근거 축·구역/익절/러너를 common action/clamp/effects에 연결하고 북 revision을 durable 전이로 연결 | 동일 체결에서 A/B 관리 차이, 원래 pin/E/R0 보존. 선택 관리 행동의 발생 경로를 전수 대조(R11 포함). package Unknown이 공통 보호/감축을 차단하지 않음. revision·late fill·취소/예약·보호 수량 정합 |
+| 첫 통합 이정표 · I42/I43/I45 | 정상 신규 진입→체결→관리→종료 및 부분체결 상태의 A→B 교체를 실제 kernel/writer에서 인수 | 새 B 판단과 기존 A 관리 공존. readiness는 전체 소비/안전 증거로 판정. `PACKAGE_PROGRAMS_UNBOUND` 삭제만으로 통과하지 않음 |
+| ② 인수 · I44/I34-b/I35/I46/I37 | full-state/suffix 복구→상주/저장→실제 desk→공유 계좌/장애→복원·5일 soak | 원장/projection/화면 일치, 명령 receipt·거부 사유 추적, 기존 성능/저장/복구 계약 충족. 정산 시각 재고·mark/gap 제한 해결 |
+| ① 이후 ③ · R10/R11/R12 | 같은 kernel 연구 실행·재개·원인/비용/통계 보고→템플릿/패키지 비교/승격 | 같은 manifest 재현 및 비용/회계 정합. 지원 primitive 조합의 새 패키지가 runtime/desk 수정 없이 등록·평가·교체됨. 패키지 경제성은 별도 판정 |
+
+**현재 완료와 남은 인수.** v14/참조 A·B 0.6.0의 단계 생략·구역과 v15/0.7.0의 recipe 후보 부분 검증을 다시 미구현으로 계획하지 않는다. 신규 증가 readiness는 현재 명시 거부다. recovery는 summary 대조와 genesis 재생이며 full-state/suffix는 남는다. 확인한 `crypto-surface`는 빈 skeleton, desk manifest는 mockup/preview다. 펀딩은 행 admission 때 재고를 사용하는 제한이 있다. 이 소스 범위의 사실을 저장소 전체 부재·운영 상태·경제성으로 확대하지 않는다.
+
+**2026-10-01 12:22:46 KST 계획 재대조 — 조건 소비의 책임 분류.** 이번 확인은 `recipe/validate/{mod,management}.rs`→`bundle/{recipe_ir,conditions}.rs`→runtime entry/manage의 정적 추적이다. 새 테스트 결과가 아니며 아래는 기존 I42/I43의 구현 순서와 인수 사례를 구체화한 것이다.
+
+| 근거·귀속 | 생산자에서 소비자까지 연결할 것 | 구체 인수 사례 |
+|---|---|---|
+| 진입 feed·I42 | common trigger/LSM 사건→카드의 exact recipe/단계→EntryConditionFrame→setup/feed/when→기존 intent·승인. 허용 feed는 WithCard와 stage anchor를 지킴 | 같은 사건이라도 TF·앵커·확정·가격 기준·available_at이 다르면 통과하지 않음. gap/future/만료/충돌은 명시 보류·거부 |
+| 선행 사건·I42/I43 | retained track/episode/touch 사건→required_sequence/reset epoch→각 진입/관리 평가 frame→기존 consume ledger | 다른 episode의 과거 사건·미래 사건으로 sequence를 채우지 않음. 원장 복원 뒤 같은 사건을 다시 소비해 새 효과를 만들지 않음 |
+| 논지 무효화·I43 | 원래 pinned geometry의 sTF LSM/thesis 사건→AgainstCard/PinnedZone hard invalidation→공통 관리 rule·효과 | 새 지도 구역으로 기존 논지를 몰래 교체하지 않음. 논지 무효화의 감축/종료와 진입 차단을 실제 원장으로 구분 |
+| 비상 보호·I43 | 1m mark와 현재 보호선 E_rt→Protection(ERtBreach)→공통 보호 판정/effects | BAR를 mark로 대체하지 않음. mark 결손/시각 불일치에서는 정의된 보호 정책 적용. package/LLM Unknown이 공통 보호를 차단하지 않음 |
+| 열화·지속 근거·I43 | 적격 evidence reading·sTF 사건·확정 swing→soft/add blocker/continuation axes→ManageInput·공통 clamp | 약화 근거만으로 비상 종료를 만들거나 새 ADD를 승인하지 않음. 기록 전용 raw evidence의 권한을 확대하지 않고 continuation proof와 증가 승인을 따로 확인 |
+
+**즉시 작업 산출.** 먼저 기존 지원 조건과 Unsupported 조건을 위 책임별로 전수 대조하고 실제 source ref/available_at/expiry/소비자를 남긴다. 진입에 필요한 부족분은 I42에서, 관리 전용 부족분은 I43에서 닫는다. 정상 warm-history와 실제 두 패키지 경합의 입력을 구성하고, 원래 owner의 관리 및 revision/취소·late fill 정합을 완성한다. 소비 구현→명시 readiness 검증→첫 신규 거래 원장/E2E 증거→인수 순서다. 무조건 거부를 둔 채 성공 신규 거래 증거를 먼저 요구하는 순환 선행은 피하고, 환경 플래그나 시험 우회로 성공시키지 않는다. 복구·상주·실제 데스크·공유 자본·soak 및 연구 인계는 위 순서를 유지한다. 구현 종료일이나 전체 완료율은 새로 산정하지 않는다.
+
+**13:17 후속 계획 대조.** 현재 v16/0.8.0의 선택 recipe→주문→캠페인 owner/원장 연결은 기존 구현 증거를 재사용한다. 이 작업은 관리 판단의 선행 신원이며 관리 본문 소비 완료가 아니다. 다음 I43 작업은 hard/emergency invalidation·soft disqualifier·add blocker·continuation proof 각각의 조건 frame과 공통 관리 의미를 연결하고, 네 가지 management when과 recipe의 구역/익절/러너 선언을 실제 행동에 적용한다. 공통 R11에서도 PYRAMID/PROMOTE/REPLAN이 발생하므로 R14~R17만 검사하는 구현은 부족하다. 모든 선택 행동의 발생 경로를 확인하되 의무 보호·감축 우선순위는 유지한다. 실제 수정/검증은 후속 구현에 귀속한다. 이번은 소스와 정본을 대조한 계획 갱신이며 새 Rust 시험·운영 가동·경제성 측정이 아니다.
+
+**14:06 현재 계획 대조 — 바로 다음 작업의 분할.** 이번은 현재 소스의 정적 추적이다. v17 네 관리 프로그램의 이전 실행 증거를 재사용하며 새 시험 결과로 기록하지 않는다. `manage/package.rs`는 실제 확정 cache/확인봉으로 네 when을 평가하지만 `management_conditions.rs`의 지원은 STF/BAR pullback proof에 한정된다. `recipe_ir.rs`의 5개 axes 선언 보존과 실제 관리 소비는 구분한다. I42의 후보 순차 평가를 새 구현으로 반복하지 않고 남은 근거/정상 입력 인수에 사용한다.
+
+| 다음 작업·기존 ID | 생산자→소비자·산출 | 합격 사례와 실패 사례 |
+|---|---|---|
+| 관리 논지·I43 | 원래 pinned geometry의 LSM/thesis 사건과 선행 CloseBreak 참조→hard invalidation 평가→기존 공통 종료/감축. track/episode·방향·sTF·시각·reset 계약을 함께 보존 | 실제 ACCEPT/RETEST_REJECT는 해당 원래 논지에만 적용. 다른 episode·미래/만료 사건·순서 역전으로 무효화를 만들지 않음. 새 지도 구역으로 entry 기하를 교체하지 않음 |
+| 비상 보호·I43 | 적격 1m mark와 해당 시각에 유효한 E_rt 보호선→emergency 평가·공통 protection/effect. 이미 보호 체결된 경우 중복 종료 효과를 만들지 않음 | mark breach와 BAR touch를 구분. 늦은 mark·누락·보호선 변경 전후를 검증. package 오류/Unknown에도 공통 보호 지속 |
+| 열화/추가 차단/지속·I43 | 실제 anchor risk·확정 swing/pullback·적격 evidence ref→soft/add/continuation frame→ManageInput·clamp·평가 근거 기록 | 기록 전용 RF 근거를 매매 권한으로 승격하지 않음. 선택적 evidence 누락과 필수 조건 결손을 구분. 지속 근거만으로 ADD 승인하지 않고 기존 자본/비용/kill 승인도 필요 |
+| 구역/익절/러너·I43 | 원래 recipe의 declared band·TP 사건·runner 정책→공통 zone/목표/잔량 판단→기존 관리 intent/effect | 동일 체결 prefix에서 A/B 선언 차이가 예상 수량/보호/관리 차이를 만듦. 수량 정밀도·잔량·SL no-retreat·reduce-only 및 R0 항등식 유지 |
+| revision/대기 주문·I43 | PROMOTE/REPLAN request→scenario reducer→durable revision→campaign 관리 revision→projection. 취소/late fill·예약·보호 수량 정합 | entry pin/E/R0 유지. 취소 terminal 전에 예약을 해제하지 않음. late fill을 누락/중복하지 않고 실제 체결량에 맞는 보호 유지 |
+| 남은 진입 근거/정상 경합·I42/I41 | 허용 조건 지원표·시점/ref/sequence/reset/consume 연결→충분한 warm-history map/LSM→card→trigger→복수 package/recipe 중재 | 미확정 H4/GAP/future/다른 owner 거부. 후보 순서·명시 priority와 사유가 결정론적으로 재현. 주입 카드/복원 포지션만으로 정상 신규 진입 인수하지 않음 |
+| 첫 전체 거래·I42/I43/I45 | 소비 구현 뒤 명시 readiness→격리 정상 신규 진입/체결/관리/종료→원장·작은 P2/큰 CAS→체결 있는 A→B 교체 | 지원 미완은 readiness 거부. 새 B 판단과 기존 A 핀 관리 공존. guard 삭제/시험 bypass로 통과시키지 않음. 회계/보호/중복/핀/원장 전량 정합 |
+
+첫 다섯 행은 현재 I43 관리 소비를 닫는 묶음이며 I42의 남은 사실 공급·정상 입력은 같은 생산자 계약을 보며 진행한다. 전체 신규 거래가 통과하면 §1-14-3의 I44 복구→I34-b 상주/저장→I35 실제 데스크·I45/I46 교체/공유 자본/장애→I37 복원/5일 soak로 넘긴다. 축을 기록한 것, 의도한 행동이 나온 것, 효과/원장까지 맞는 것을 각각 구분한다. 같은 분에 동일 평가 snapshot을 반복 누적하지 않으며 증거 크기/보존/상한은 기존 저장 계약으로 인수한다.
+
+**v18 후속 연결의 인계.** 원래 owner의 5개 축 평가와 실제 pinned thesis/공통 보호/확정 swing·pullback/RF 생산 참조를 부분 연결했다. 격리 커널에서 실제 CloseBreak→Accept→공통 종료, 체결 봉 없는 다음 분의 death 근거/증가 차단 유지, owner 결손에도 공통 보호 체결, H1/H4 근거 보존을 확인했다. 복원한 기존 캠페인 입력의 증거이며 정상 신규 거래 인수를 대체하지 않는다. 다음 I43은 (1) 일반 management when의 허용 condition adapter와 B BreakVoid의 선행/reset·target ACCEPT/RETEST·카드별 hard union 적용 범위, (2) 원래 owner의 build/pyramid zone·TP 사건·runner 선언, (3) PROMOTE/REPLAN→durable revision 및 취소/late fill·예약/보호 정합이다. 각각 기존 생산자를 추적해 Unknown/Unsupported와 명시 거부를 남기고 공통 관리/리스크 승인 경로에 연결한다. I42 정상 history/여러 패키지 경합과 첫 전체 거래는 위 연결 뒤 readiness를 명시 검증해 인수한다. PACKAGE_PROGRAMS_UNBOUND는 유지하며 I43/C90-32·33 전체 완료로 표시하지 않는다. 실행 범위/최종 회귀 = `pipeline/results/session_20261001_i43_management_axes.md`.
+
+**16:01 현재 부족점과 착수 순서.** 대표님 상세 계획 요청에 따라 현재 소스와 기존 증거를 대조했다. v19 조건 연결의 대상 2 test는 `--no-run` 빌드 exit 0이며 동작 시험 통과를 뜻하지 않는다. v18의 격리 관리 증거와 정상 신규 거래·운영 인수를 구분한다. 아래는 기존 I42/I43의 남은 작업을 구체화한 것이며 새 backlog/합격선을 만들지 않는다.
+
+| 우선·귀속 | 현재 부족점과 실행할 작업 | 구체 마감 증거 |
+|---|---|---|
+| 즉시 1 · I43 조건 연결 마감 | 일반 when과 5개 관리 축이 같은 실제 source ref를 읽도록 지원 범위 정합. BreakVoid의 CloseBreak 선행·episode reset, L14 BreakFail의 새 episode/동일 Touch, target CloseBreak→Accept→Retest의 방향·확정 시각을 대조. 현재 `manage/package_target.rs`는 target 관측 결손 때 캐시 전체를 지우므로, 같은 명시 target/track의 선행 근거 보존과 현재 관측 Unknown을 분리. target/track 교체에는 이전 근거 이식 금지 | 실제 LSM 사건의 허용/거부 및 GAP→회복 사례에서 미래 참조 0, 선행 근거 손실/다른 pin 이식 0. 일반 when/axis 판단 일치. 새 동작 시험, 불변 자산 compile/verify 및 과거 본문 해시 보존, 관련 회귀·안전 검사. 모두 통과 전 구현 마감으로 기록하지 않음 |
+| 즉시 2 · I42/I43 선언 소비 범위 | schema/recipe IR의 각 선언을 producer→retained/store→frame→program→common action/effect에 대응. 진입 feed와 관리 전용 근거 구분. TF/anchor/방향/가격 기준/available_at/sequence/reset/consume의 지원과 거부 사유 기록 | 참조 A/B가 요구하는 모든 선언은 실제 소비되거나 구체 비호환 사유로 거부. optional RF 누락은 필수 source 결손과 구분. raw evidence의 기록 전용 권한 유지. 지원표는 해당 세션 증거에 기록 |
+| 다음 1 · I43 구역·익절·러너 | 원래 owner의 build/pyramid 구역·TP 사건·runner 선언을 실제 가격/수량/잔량/보호 관리에 적용. 선택 행동이 발생하는 공통 R11 및 R14~R17 경로 대조 | 같은 체결 prefix의 A/B 선언 차이가 기대 intent/effect·원장 차이를 만들고 수량 정밀도·SL no-retreat·reduce-only·R0/회계 유지. package Unknown에도 공통 보호/감축 지속 |
+| 다음 2 · I43 revision·주문 정합 | PROMOTE/REPLAN request→scenario reducer→durable revision→campaign→projection 연결. 취소 요청부터 terminal/late fill까지 예약·잔량·보호 수량 정합 | 원래 entry pin/E/R0 보존. 취소 중 추가 체결 누락/중복 0, terminal 전 예약 조기 해제 0. revision 원인/버전이 원장까지 추적 |
+| 첫 통합 · I41/I42/I43/I45 | 정상 warm-history의 실제 map/LSM→국면/카드→복수 후보 중재→진입/체결/관리/종료. 완성된 소비 계약에 따라 명시 readiness 구현 후 격리 실행. 현재 `PACKAGE_PROGRAMS_UNBOUND`의 무조건 거부를 단순 삭제하거나 우회하지 않음 | 실제 첫 신규 거래의 package/recipe/입력 ref·승인·체결·보호·회계 전량 정합. 부분체결 A→B 교체 시 신규 B와 기존 A 관리 공존. 주입 카드/복원 캠페인 시험만으로 전체 인수하지 않음 |
+
+이후 의존 순서는 **I44 full-state/suffix 복구 → I34-b 상주·저장·입력/명령 연결 → I35 실제 surface/desk + I45/I46 공유 계좌·교체·장애 → I37 복원·5일 soak → R10/R11 연구 환경 → R12 반복 패키지 생성**이다. Desk read-model 계약/화면 및 복구 스키마 설계는 앞서 진행할 수 있다. 최종 인수는 실제 kernel/ledger/projection과 연결된 뒤 한다. 펀딩 정산 시각 재고·mark 적격·gap/terminal 회계는 I46 인수 전에 닫는다. 후반 각 묶음의 입력·범위·완료 판정은 §1-14-3~4와 해당 ID/C90·C100 계약을 그대로 사용한다.
+
+**v19 조건 연결의 인계(17:09).** 위 16:01 표는 당시 착수 계획이다. 이후 실제 pinned/target 사건을 일반 when과 축에 부분 연결했고 L14 episode/Touch lineage, gapped predecessor 거부, CampaignClose/NewEpisode 유지, target Accept→분봉 Touch의 선행 snapshot 보존·한 분 GAP→회복과 과거 Accept 만료를 검증했다. 관측 결손만으로 같은 target의 prior를 지우지 않는다. BreakVoid 입력의 공통 Checkpoint Exit, target retouch의 공통 T1RejectRunner를 억제하지 않는 별도 실제 사례를 확인했다. 최종 17 target/clippy/safety·22 bundle verify와 이전 60파일 byte/hash 대사 통과. 다음 I43은 전체 허용 조건/분 사이 STF swing·pullback 유효 기간 및 first-fill 선행 공급 대조→build/pyramid 구역·TP/runner 선언→durable revision/late fill이다. target RETEST의 단위 조건 시험과 실제 target ACCEPT/Touch 생산자 시험을 구분하며 실제 RETEST 전체 거래 인수는 남는다. I42 정상 history/복수 패키지→명시 readiness/첫 신규 거래와 뒤 ②/①/③ 순서는 유지한다. 근거 = `pipeline/results/session_20261001_i43_management_conditions.md`.
+
+**일정·관리 기준.** 구현 종료일은 처리율 근거가 없어 미확정이다. 단계 6의 첫 전체 거래, 단계 11의 ② 환경 인수, 단계 12의 ① 연구/③ 반복 생산을 구분하여 보고한다. 매 작업은 기존 ID·수정 범위·구체 동작/거부 사례·실행 증거·다음 인계를 남기고 관련 계약이 바뀔 때 해당 검증을 수행한다. 계획 수립으로 가동·설치·운영 데이터 삭제·FINAL 개봉 권한이 생기지 않는다.
+
+#### §1-14-7 현재 커서의 실행 계획 — ②→①→여러 ③(2026-10-01)
+
+**2026-10-03 10:56 KST C/D retained-closed 연결 구현·검증 중.** 종료된 원장·보호 state/book이 남아 있는 campaign의 checked native suffix는 원래 종료/핀·최초 release/누적 settlement를 유지하며 동일 consumer에서 기장/최신 archive 후 제거한다. 선택 전략/카드/예약은 재개하지 않고 actual inventory를 공통 보호·mandatory reduce·closed 비용/실현 delta·계좌 mark/공유 노출에 연결했다. 이전에 filled된 보호 version의 rearm은 현재 분 평가 뒤 다음 분부터 적용한다. 초기 check8461/9498f3은 통과했으며 현재 actual6target18384는 빌드 중이다. fresh CLI25903/12faa4 exit0 뒤 전체 compile은 직전 v39 archive 지원 누락으로 exit1이다. 새 v40/참조 A/B0.32.0 IR/불변 자산·실제 동작/clippy/safety 마감 전이므로 부분 인수로 올리지 않는다. 기존186파일 보존, 기정산 funding guard·orphan 명시 거부·full-state/상주 source 전달·② 전체는 유지한다. 이번 인수 후 남은 orphan/역사 정합·funding delta/단일 원장→readiness/정상 거래→후반②→①→여러③ 순서를 이어간다. 증거=`pipeline/results/session_20261003_i43_closed_native.md`.
+
+**2026-10-02 14:18 KST 현재 부족점과 상세 실행 계획 — 아래 과거 커서보다 우선.** 목적은 전체 패키지를 넣고 빼며 공통 paper-shadow 파이프라인과 실제 데스크에서 운용하는 ②다. 전략의 수익성 개선은 같은 커널의 ① 연구 환경을 인수한 뒤 여러 ③에서 반복한다. 참조 A/B는 틀 검증에 필요한 최소 기술 패키지이며 경제성 승격은 아니다. 이미 인수한 신원/IR·핀·부분 프로그램 소비·사건 보존·TP/runner·revision·최초 정산 근거를 다시 구현하지 않는다. 아래 표는 파일 존재가 아닌 실제 연결과 인수 경계 기준이다.
+
+**현재 B2 부분 인수.** v39/참조 A·B0.31.0의 종료 원본 보존/reader·native 인계와 공통 CAS/hash를 검증했다. 보존4target99409 통과, 넓은 회귀6target 통과 뒤 예정 보호선 경계 실패를 보완하고 후속10target82760/431f66 exit0(build6m02s)로 실제 native16사례·package_binding39·terminal6 및 scenario/shadow 회귀를 마감했다. 6lib/19target clippydce0eb exit0·source22 safety57d9db PASS(env-key lint 제외)·33Rust fmt029e0b·fresh CLI62unchanged/62match 통과. source 보존/순수 인계이며 terminal 경제 기장/closed 보호·full-state/정상 신규 거래/② 인수는 아니다. 다음 착수는 표1의 원본 소비다. 증거=`pipeline/results/session_20261002_i43_terminal_source.md`.
+
+**2026-10-02 15:10 KST B2 복구 조립 부분 인수.** `TerminalOrderSource.restore_recorded_stage_order`와 `DecisionState.restore_terminal_native_order`는 committed original source/정확한 current campaign·card/view·누적 layer/최초 release를 대조하여 아직 미소비인 terminal native prefix를 같은 정규 Kernel 소비로 전달한다. producer 전체 상태의 다른 변경·미확정 knowledge barrier·현재 주문 충돌은 거부한다. 보강6target1186e0·최종2target89090d exit0, source8시험에서 실제3+5 기장/비용/보호·SQL chain·원래 release/pin, 최신 source no-op/stale 거부·다음 step 추가 증가0 및 older pinned/kill/optional frozen/writer 실패5사례·음성12형을 확인했다. clippy35c3ad·safety02f6a8(env-key lint 제외)·fmt a832a6·fresh CLI62unchanged/62match·186파일 불변을 마감했다. 현재 retained campaign 복구 조립 API/fixture 범위다. genesis recover_kernel의 자동 전달/full-state·상주 source 전달은 미인수, closed/orphan는 명시 거부이며 C/D/E의 보호전용/기정산 보정은 유지한다. 원본을 같은 RunKey의 시장 Tape 입력으로 만들어 신원 자기참조를 만들지 않는다. 증거=`pipeline/results/session_20261002_i43_terminal_restore.md`.
+
+| 순서·기존 ID | 현재 확보/부족한 경계 | 진행할 일·소유 경로 | 완료 기준·다음 인계 |
+|---|---|---|---|
+| 1 · I43 B2 소비 | 종료 원본 보존/reader와 retained campaign 복구 조립→정규 Kernel의3+5 실제 기장/보호를 격리 인수. 자동 source/full-state 전달·closed/orphan 회계 연결은 남음 | 원래 승인·최초 release·pin/card/view·layer/u·소비 prefix를 검증한 원본만 기존 `native_fills`→`campaign/booking`에 전달. 제거된 주문을 새 승인/전략 재개로 복원하지 않음. 최신 committed archive와 확정 barrier를 I44에 인계 | 원래 target8 중3+5 정확히1회·다음 step 증가0, 음성12형 상태 불변·writer 실패 미확정 기장/소비0을 확인. closed/orphan는 현재 명시 거부이며 C/D/E에서 원래 실제 재고의 보호전용 상태와 funding 정합을 완성 |
+| 2 · I43 C/D/E | 최초 funding 선택과 시간별 재고/과거 보호는 확보. 기정산 이전 새 native fill은 아직 guard로 거부, closed campaign 신규 기장도 거부 | `campaign/accounting`·runtime `funding/protection/booking/ledger`: 원래 정산 조건으로 경제 시각별 노출 재구성→전액 차이 append→실제 잔여 보호전용 인계. cursor/비용/효과/chain을 동일 확정 경계에 연결 | 지급 올림/수취 내림 후 전액 차이, 정산 전/동시/후 fill·늦은 stop·부분 감축·노출0→양수·closed 합계 일치. kill/교체/frozen에서도 reduce-only·SL no-retreat. writer 실패 뒤 확정 P0 보존/미확정 상태 전진0 |
+| 3 · I42/I43 F 선언 적격 | 국면/create·수명·조건/단계·owner 관리의 부분 소비는 확보. `require_entry_programs`는 무조건 PACKAGE_PROGRAMS_UNBOUND | package 선언→생산자→retained facts→평가기→행동/원장 대응표 마감. setup/stage/zone/when/limits/policy_delta/TP의 실제 미지원만 보완하고 호환·기술 지원·결정별 입력 적격·안전/자본·연구 상태를 분리 판정 | 지원 선언은 같은 공통 경로로 실행, 미지원/Missing/Unknown/future/GAP은 사유 있는 증가 거부. 단순 등록/활성/필드 복사를 실행 인수로 쓰지 않음. 무조건 guard 삭제 없이 명시 readiness 구현 |
+| 4 · I41/I42/I43/I45 첫 정상 거래 | 기존 시험은 synthetic history/지도·국면 주입 또는 승인 주문/포지션 복원 범위 | 정상 warm-history→actual 지도/LSM→국면/카드/trigger→복수 후보 중재→공통 승인→native fill→관리→exit/회계·P1/P2/CAS 연결 | 주입 카드/복원 주문 없이 신규 거래 한 사이클. A/B 선언 차이·탈락 사유·부분체결 교체의 원래 A 관리/새 B 판단·잔량/보호/회계/중복0. 기능 연결 관문이며 ② 전체 완료는 아님 |
+| 5 · I44 full-state 복구 | 현재 `recovery.rs`는 summary checkpoint 검증+genesis Tape 재생 | registry/artifact·지도/LSM·book/revision·campaign/layer·order/예약·protection·authority·소비/정산 cursor·durable seq를 일관된 checkpoint로 봉인하고 suffix 복구 | full replay와 checkpoint+suffix의 DecisionHash/상태/계좌/보호 동일. 승인/체결/보호 전후 장애·손상/비호환/자료 결손 검출. 확정 효과 재실행0, 기존 시간/RSS/WAL 예산 실측 |
+| 6 · I34-b 상주/저장 | 공개 `live` 입력/기록기는 capture-only, 커널 부품과 저장 계약은 존재 | 공개 ingest/barrier→Tape WAL→동일 Kernel/shadow→단일 원장/checkpoint/projection 조립. supervisor/inbox·freshness/capability·boot reconciliation·봉인/압축 정비 연결 | 같은 입력/명령의 replay와 상주 결과 동일. 끊김/지연/중복·disk watermark·writer/inbox 장애에서 증가 차단/보호 지속·복귀 정합. writer/기간/GB 상한/자동 보관과 실제 지연/RSS/bytes-day 확인 |
+| 7 · I35 실제 데스크 | `crypto-surface/src/lib.rs`는 빈 골격, `ui/desk/package.json`은 mockup/preview | Rust projection→Axum snapshot/WS→Svelte 화면. 패키지/활성 세대·원래 pin·국면/시나리오·why-not·포지션/관리·계좌/비용·capability/저장/건강과 감사 명령 receipt 연결 | 화면과 실제 projection/원장 일치. delta 역순/누락·끊김→snapshot resync, 명령 성공/거부/중복 표시 일치. 화면의 매매 재계산/직접 executor 호출0. 브라우저 동작 인수 |
+| 8 · I45/I46 교체/공유 자본 | 개별 핀/교체 경계 시험은 존재. 정상 전체 거래·실제 desk·단일 공유 계좌 인수는 남음 | 5 CORE_SYMBOLS·복수 패키지 단일 계좌, A→B→비활성→롤백·부분체결·대기 주문/예약·재부팅. 기존26행+패키지 failure matrix 실행 | 기존 A 재고는 A pin, 신규 B는 B pin. 동시 자본 경합/동일 intent·stale 명령/본문 결손·정산/가격 gap/보호·desk 장애에서 정의된 상태·항등식·증거 유지. 독립 계좌 평균으로 대체하지 않음 |
+| 9 · I37 ② 최종 인수 | 전체 환경 인수 미완. 기존70%는 과거 체크포인트 기록 | 백업/복원·legacy authority zero·정본5일 soak·복구/저장 plateau/지연/RSS 검증 | 정본 안전/패키지/복구/저장/성능·교체/desk 전량 충족 때만 PLATFORM_SHADOW_COMPLETE. 경제성 M1 판정은 별도. 단일 거래 성공/테스트 개수로 ② 완료 선언하지 않음 |
+| 10 · R10/R11 ① 연구 환경 | Rust replay·Python 통계/진단·Parquet·holdout 부품 존재. pooled는 standalone_equal_weight | ②의 같은 커널에 manifest/재현/재개·정확한 사건/revision/pin join·단일 공유 계좌/비용·cohort/절제·통계/탐색 이력/holdout 사다리 연결 | 동일 manifest 동일 hash/회계, 변경 신원 재사용 거부, 중단/실패 구분·join 충돌/미매칭 공개. 실행 신원에 연결된 재현 보고서. 기존 FINAL 잠금·경제성 기준 유지 |
+| 11 · R12 여러 ③ | 전체 패키지 선언/compile/불변 catalog는 존재. 반복 연구·제작/승격 워크플로 인수는 남음 | template→가설/국면/시나리오/진입/관리→compile→기술 검증→동일 조건 비교→VALIDATION/동결/경제성→승격 상태→명시 활성/롤백 라이브러리 | 지원 primitive 조합의 새 패키지마다 kernel/runtime/desk 수정 없이 제작·평가·등록·교체. 새 primitive는 명시 계약 확장. 기존 버전/탐색 등록 덮어쓰기0, FAIL/미측정 승격0 |
+
+**첫 묶음의 실제 실행 단위.** B2 원본/예정 보호선·CAS/hash와 retained campaign의 committed source→복구 조립→정규 native 소비, 원래 grant/current settlement·prefix/소비 cursor 대사는 위 부분 인수로 닫았다. 자동 source 전달/full-state 조립은 I44 인계에 남긴다. 다음 (a) 이미 닫힌 campaign 또는 미진입 orphan의 경제 정합/실제 잔여 보호전용 상태 명시; (b) B1 원래 요율/가격으로 기정산 전액 차이·지급 비용/closed 합계를 append; (c) source/소비 cursor/효과/회계의 중복·역순·writer 부분 commit 확인. 이 연결을 닫은 뒤 표3~4의 readiness/첫 정상 거래로 간다. guard를 먼저 제거하거나 임의 receipt/전략별 executor를 추가하지 않는다.
+
+**작업 인계와 일정.** 각 기존 ID에는 소유 경로·구체 입력/기대 결과·실행 결과·미해결 경계·다음 소비자의 자료를 남긴다. 상태 계약이 확정된 복구/read-model 설계는 앞서 가능하나 동작 인수는 실제 생산자/원장 연결 뒤다. 정본5일 soak 외 일수·완료일·전체 완료율은 미측정이므로 산정하지 않는다. 실제 기동/정지·설치·데이터 처분·FINAL 개봉 권한은 각 작업의 명시 승인 범위를 유지한다. 이번 계획은 새 수익 전략 탐색을 ② 완료의 선행으로 넣지 않는다.
+
+**2026-10-02 13:19 KST B2 구현·검증 중.** v39의 `TerminalOrderSource`는 원래 순수 native producer/승인/최초 reservation release·campaign full pin/card/기하·stage cursor를 finalize와 campaign-close 제거 전에 기존 P1 원장에 보존한다. seq1행/verified CAS reader로 원본 인계 경로를 만들며 매 틱 전체 종료 이력 scan/무제한 terminal map은 없다. 실제96994/601000에서 source actual0/expected1을 재현했고 check62233/eaedd1은 통과했다. actual4target80144·fresh CLI/새 A/B0.31.0 IR·불변180자산/회귀 마감은 남는다. original native state와 campaign-close tombstone을 구분한다. terminal 실제 소비/closed·orphan 보호전용 정합/기정산 보정은 다음 C/D/E이며 source 보존을 full-state/정상 거래/② 인수로 바꾸어 읽지 않는다. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완. 증거=`pipeline/results/session_20261002_i43_terminal_source.md`.
+
+**2026-10-02 12:32 KST B1 최초 선택 부분 인수.** v38/참조 A·B0.30.0의 FundingSource/FundingSettled는 노출0·가격 결손을 포함한 최초 선택과 original campaign pin/당시 노출/현금 기장을 공통 P1 원장에 보존한다. actual13target86035/2da773 exit0(build11m51s), 새 fixture unwrap을 명시 오류 반환으로 고친2target1391/96482c exit0(build1m22s), 6lib/17target clippy3cbdd9 exit0·production12경로 safety91148b PASS(env-key lint 제외)·24경로 fmt 통과다. 실제2정산 뒤 최신 source1개/과거 SQL 원본2개·genesis checkpoint 복구, 공식 receipt/미래 거부·가정 불변·노출0 결손/양수 결손 거부·원래 pin/금액·writer failure latch를 확인했다. 60 compile/verify·기존174/current180자산 불변이며 정상 신규 거래/terminal/correction/full-state/② 인수가 아니다. B1을 다음 착수점으로 되돌리지 않고 B2 원래 종료 주문/승인/native prefix 보존→C/D/E 보정·보호·원장→F readiness/정상 거래→후반②→①→여러③을 이어간다. 신규 증가/기정산 원본 guard 유지. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+
+**2026-10-02 11:47 KST 계획 재대조·착수 단위 확정.** 현재 source와 기존 인수 기록을 대조한 계획 작업이며 새 매매 시험/운영 측정이 아니다. v37 과거 가격 경계는 아래11:30의 기존 인수로 보존한다. 아래10:58 표의 재현 전/마감 대기 표현은 당시 기록이다. 현재 착수점은 B이며 다음처럼 나눠 각 소비 경계까지 닫는다.
+
+| 즉시 작업·소유 | 구체 산출 | 실행 인수·다음 인계 |
+|---|---|---|
+| B1 최초 정산 근거 · domain/campaign/runtime/store | 최초 선택 요율·관측/가정·가격 원천·정산/선택/도착 시각·신원을 같은 append-only 원장에 남긴다. 캠페인별 당시 노출/금액을 연결하고 노출0도 선택 근거를 보존한다. 빠른 경로는 bounded 최신 projection, 과거 원본은 기존 영속 저장 계약에 귀속 | 노출0/양수·관측/가정·가격 결손·늦은 관측·동일 정산 반복을 실제 Kernel/원장 읽기로 확인. 원래 선택 불변, 결손을 사후 최신 가격으로 채우지 않음. 과거 원본·신원·검증 reader를 C의 보정 입력으로 인계 |
+| B2 종료 주문 원본 · shadow/runtime/store | finalize/cancel/orphan 제거 전 원래 승인·full pin·예약/최초 해제·layer/u·native prefix/소비 cursor를 보존한다. active/terminal의 검증된 원본은 같은 consumer로 전달 | cancel 전3+후5 총8 정확히1회, foreign/변조/목표 초과/future/승인 결손 거부. 매 틱 전체 종료 이력 순회/복사0. 영속 원본·소비 신원·실제 잔여를 C/D에 인계 |
+| C/D/E 보정·보호·단일 원장 · campaign/runtime | B1/B2의 원본으로 경제 시각별 노출을 정합하고 funding 전액 차이만 append한다. closed/orphan의 실제 잔여는 원래 pin의 공통 보호/감축에 인계한다. source/cursor/회계/효과를 동일 확정 경계에 연결 | 지급 올림/수취 내림 후 전액 차이·지급 비용/closed 합계 일치. 원래 정산/종료/release 수정0. kill/교체/frozen에서도 reduce-only·SL no-retreat 유지. 중복/역순/충돌/writer 장애 뒤 효과0 또는 정의된 보류. I44에 필요한 상태/확정 seq를 인계 |
+| F 필수 선언·readiness·정상 거래 · scenario/runtime | 선언별 생산자→retained facts→평가기→행동/원장 대응표를 마감한다. 정상 warm-history의 지도/LSM→국면/카드→복수 후보 중재→승인→체결→관리→종료를 연결 | 복원 주문/주입 캠페인 없이 신규 거래 전체 수명, A/B 선언 차이·탈락 사유·부분체결·원래 A 관리/새 B 판단 확인. guard 삭제/시험 우회로 합격시키지 않음. 첫 거래는 기능 연결 관문이며② 전체 인수가 아님 |
+
+**readiness의 다섯 판정.** (1) 불변 본문/engine/schema 호환, (2) 필수 국면·시나리오·진입·관리 프로그램의 기술 지원/배선, (3) 결정 시점의 PIT·coverage·필수 capability 적격, (4) kill/리스크/공유 자본 승인, (5) 연구 승격 상태를 구분한다. DRAFT 기술 참조를 수익성 승격으로 표시하지 않고, 등록/활성을 실행 가능으로 바꾸어 읽지 않는다. 기술 적격을 구현한 뒤 격리 신규 거래를 인수하며 무조건 거부를 둔 채 성공을 요구하는 순환 선행도 피한다.
+
+**후반 작업의 인계 자료.** I44는 registry/artifact·지도/LSM·book/revision·campaign/layer·order/예약·protection·authority·consume/정산 상태의 일관된 full-state checkpoint와 suffix 동치 증거를 받는다. I34-b는 이를 공개 ingest/barrier→동일 Kernel/shadow→원장/projection에 연결하고 boot reconciliation/supervisor/inbox·저장 정비를 완성한다. 지연/RSS/복구/bytes-day 및 저장 상한은 정본 예산으로 실측한다. I35는 실제12축 projection/snapshot/WS와 명령 receipt를 받아 화면 재계산 없이 why-not·pin·관리·포지션/회계·capability/저장 상태를 보여 준다. snapshot 재동기화/역순 delta와 실제 브라우저 인수를 포함한다. I45/I46은5심볼/복수 패키지의 단일 공유 계좌·교체/롤백·중복/거부/stale 명령·실패 matrix를 확인한다. I37은 백업/복원·legacy authority zero·정본5일 soak까지 충족했을 때만② 완료로 판정한다.
+
+**①/③ 인계와 완료 정의.** R10/R11은②의 같은 Rust 커널과 불변 신원으로 manifest/실행/재개·사건/revision/pin 원인 분석·비용/공유 계좌·통계/cohort·탐색/holdout 보고를 연결한다. 기존 standalone_equal_weight는 독립 계좌 평균으로 유지하며 공유 자본 성과로 표시하지 않는다. R12는 템플릿→전체 선언→불변 compile/등록→같은 조건 비교→검증/승격→활성/롤백의 반복 제작 흐름을 완성한다. 지원 primitive 조합의 새 패키지는 kernel/runtime/desk 수정 없이 제작·평가·교체 가능해야 한다. 새 primitive는 별도 호환 계약 확장이다. 기존 재고는 교체 뒤에도 원래 pin으로 관리하고 해당 본문을 보존한다.
+
+**진행 관리.** 첫 묶음=B1→B2→C/D/E, 다음=F, 환경 마감=I44→I34-b→I35/I45/I46→I37, 이후=R10/R11→R12다. 상태 계약이 고정된 복구/readmodel 설계는 선행 가능하나 동작 인수는 실제 생산자 연결 뒤다. 각 작업은 소유 코드·구체 입력/기대 결과·실행 증거·남은 경계·다음 인계로 보고한다. 기존 검증 기능을 다시 미구현으로 돌리거나 새 전략 탐색을② 완료의 선행으로 넣지 않는다. 고정 종료일/전체 완료율은 실측 없이 제시하지 않으며5일 soak는 별도 필수 기간이다. 실제 기동/정지·설치·데이터 처분·FINAL 개봉은 각각 명시 권한 범위에서 수행한다.
+
+**2026-10-02 11:30 KST 현재 인수 커서.** v37/참조 A·B0.29.0의 과거 가격 경계를 actual9target63229/eb8a53와 보강4target81231/0843c7·3lib/12target clippyc7f90a로 마감했다. 원래200/expected100 실패를 재현·보완, 실제 mark 원천을 채웠다가 보존 제거한 뒤 과거 confirmed100 폴백/GAP 결손None과 실제 Kernel 정산100.2를 확인했다. source3 safety PASS·58 compile/verify·과거168/current174파일 SHA256/크기 변경0이다. 아래 A의 가격 경계와 v36 마감은 닫고 B의 최초 정산 선택/0노출 근거·terminal 원래 승인/pin/prefix를 기존 원장에 보존하는 구현으로 넘어간다. 기정산 correction·closed/지급 비용·보호전용 인계·단일 원장→F/readiness/정상 신규 거래→후반②→①→여러③는 미완이다. 신규 증가 guard를 유지한다. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+
+**2026-10-02 11:23 KST 현재 인수 커서.** v37 과거 가격 보완의 fresh CLI78626/866598 exit0(build5m17s), compile100b71은56unchanged/2written·verify42fabf는58match, 과거168파일 변경0/현재174파일을 확인했다. source3경로 manual safety14572/5ad3ad PASS·Rust13경로 fmt59ffdb exit0. 실제 runtime/shadow9target63229는 빌드 중이며 동작/clippy는 아직 수거 전이다. 가격 조회 회귀의 실제 mark 보존 제거 사례는 원천을 채운 뒤 제거를 확인하는 입력까지 마감한다. A 인수 뒤 B~F와②→①→여러③ 순서를 이어간다. 종료 source는 현재 OrderClosedPayload의5필드(symbol/campaign/intent/cause/booked)만으로 원래 승인/prefix를 복원했다고 주장하지 않으며, 기존 ledger writer의 큰 payload→digest 경로 및 read-only paged reader를 활용하되 매 틱 전체 원장 순회는 하지 않는다. PACKAGE_PROGRAMS_UNBOUND·전체I43/② 미완. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+
+**2026-10-02 11:11 KST 구현 커서.** v36 시간별 재고 작업은 최종7target·CLI56 compile unchanged/verify match·기존162/current168파일 SHA256/크기 변경0으로 부분 인수 마감했다. 아래 A의 가격 경계는 actual30007/1a337d exit1로 expected100/actual200을 재현했고 v37/참조 A·B0.29.0에서 mark 마감과 fallback confirmed close의 경제 시각을 제한하도록 보완했다. lib/bin/5target check91ab84 exit0, fresh CLI78626 진행 중이며 새 실제 동작/IR·자산 검증은 아직 수거 전이다. 아래10:58의 정적 확인/재현 전과 v36 CLI 대기 상태는 당시 기록으로만 읽는다. 현재 실제 인수 후 B~F/후반②→①→여러③의 전체 순서를 이어간다. PACKAGE_PROGRAMS_UNBOUND·I43/② 미완 유지. 증거=`pipeline/results/session_20261002_i43_funding_source.md`.
+
+**2026-10-02 10:58 KST 최신 계획 — 아래 과거 커서보다 우선.** 보존 배분 보완 뒤 최종 accounting/Kernel7target55548/173e27 exit0(build12m59s)를 수거했다. identity10·inventory6(수량2종×보존3경계×scope3종의18사례 포함)·reservation11·funding4·reuse5·native1(16사례)·package_binding39 통과다. 이번 계획 검토는 현재 source와 그 실행 출력의 대조이며 새 매매 시험·운영 실측이 아니다. v36 최신 CLI/자산 불변 마감은 별도 남고 I43/② 전체는 미완이다. 아래 기존12행의 목표·소유 경계·인수 기준을 유지하고, 즉시 순서를 현재 확인된 의존관계로 보완한다.
+
+| 현재 부족점·확인한 경계 | 계획에 반영할 조치 |
+|---|---|
+| `symbol.rs::read_mark_close_at`는 mark 조회 뒤 최신 확정 봉으로 폴백하지만 그 봉의 마감이 요청 시각 이하인지 검사하지 않는다. 과거 정산의 미래 가격 사용 가능성은 정적 확인이며 실행 재현 전 | 먼저 짧은 synthetic 과거100/이후200 봉으로 과거 조회·최초 봉 이전·정각·중간 시각을 재현한다. 실제 실패가 확인되면 경제 시각과 해당 결정의 available_at에 맞는 확정 원천만 선택하도록 보완한다. 미래 가격을 비용/원장에 섞는 상태로 인수를 진행하지 않는다 |
+| `funding.rs`는 정산 watermark를 보존하지만 최초 선택한 요율/mark의 원천 신원을 별도 보존하지 않는다. 노출0이면 mark 조회 전 반환한다. `FundingEntry`는 at/notional/rate/amount/basis이며 원래 노출/mark/원천 신원은 없다 | 원래 정산의 선택 시각·원천·관측/가정 구분·가격/요율·노출 및 보정 연결 신원을 기존 원장/store 계약에 귀속시킨다. 노출0도 정산 선택 근거를 보존한다. 당시 mark 미확보는 명시 결손이며 사후 최신 가격으로 채우지 않는다. fallback 뒤 늦게 온 관측 요율로 원래 가정을 자동 교체하지 않는다 |
+| `native_fills.rs`는 active order의 미소비 원본만 읽는다. finalize는 active order를 제거하고 미진입 orphan campaign도 제거하며 `book_stage_fill`은 closed campaign을 거부한다 | terminal 제거 전에 원래 주문/승인/예약·entry pin·layer/u·소비 cursor를 보존하고 검증된 native 원본만 같은 consumer로 전달한다. 미확인 재고는 원래 신원으로 회계 정합하고 보호/감축 대상으로 연결한다. 새 승인·전략 재개·별도 executor를 만들지 않는다 |
+| 기정산 시각 이전 native fill/과거 stop은 explicit 거부다. 보존 floor 이전 재고는 현재 projection만으로 복원할 수 없다 | 최초 정산 근거와 필요한 재고 원본을 확보한 뒤 append-only delta로 보정한다. floor 이전은 영속 원본으로 제한 구간 재구성하거나 명시 정합 보류한다. guard를 먼저 지워 합격시키지 않고 보호전용 인계의 실패 조건도 인수한다 |
+| `require_entry_programs`는 무조건 PACKAGE_PROGRAMS_UNBOUND, 복구는 summary+genesis, 공개 recorder는 capture-only, surface는 빈 골격, desk는 mockup/preview | 각각 실행 적격/정상 거래·full-state/suffix·상주 조립·실제 projection/명령 receipt로 별도 인수한다. 부품 존재와 활성 상태를 해당 경로의 완료 근거로 쓰지 않는다 |
+| 연구의 `ladder_daily.py` pooled 결과는 standalone_equal_weight이며 독립 계좌 평균이라고 명시한다 | ② 인수 뒤 R10/R11에서 같은 Rust 커널의 단일 공유 계좌·동시 예약/한도·전체 비용을 평가한다. 기존 통계 부품은 재사용하며 그 평균을 공유 자본 성과로 바꾸어 부르지 않는다 |
+
+**바로 실행할 I43 묶음과 인계.** v36의 최신 패키지 compile/verify·과거 자산 불변/소유 재료 마감을 먼저 수거한다. 아래는 새 primitive나 수익 전략 탐색을 앞당기지 않고 현재 경로를 닫는 구현 큐다.
+
+| 순서·소유 | 작업 | 구체 입력·기대 결과/마감 |
+|---|---|---|
+| A · symbol/funding의 과거 원천 | 위 mark 시점 경계를 재현하고 적격 원천 조회를 보완한다. 기존 official/last 우선순위와 결손의 명시 거부를 유지한다 | 과거100·이후200일 때 과거 정산은100, 최초 적격 봉 이전은None. 미래/미도착 mark는 사용0. 현재 시각 조회와 기존 funding 회귀 보존. 이 신규 경계는 기존 funding4 통과로 대신하지 않음 |
+| B · terminal/정산 원본 보존 | 주문/캠페인 제거 전 원래 승인·full pin·예약·native prefix/cursor를 보존한다. 같은 원장에 최초 정산 선택/0노출 근거와 correction lineage를 연결한다 | cancel 전3+후5의 원본은 총8 정확히1회. active/terminal/orphan/closed에서 foreign·변조·목표 초과·future 거부. 동일 원본 재전달은 효과0. 저장은 기존 writer/활성 보존/GB 상한/워터마크 안에서 bounded hot projection+영속 원본; 매 틱 전체 종료 이력 순회/복제0 |
+| C · 회계/funding 보정 | 검증된 새 원본으로 경제 시각별 노출을 보완하고 최초 정산 조건의 전체 금액을 다시 계산해 이미 기장한 금액과의 차이만 append한다 | 지급 올림/수취 내림을 적용한 보정 후 전액−원래 전액이 delta이며 delta 수량을 독립 반올림하지 않음. long/short·정산 전/동시/후 fill·늦은 stop·부분 감축·노출0→양수·closed 사례 확인. 지급 비용 budget도 실제 지급 차이만 정합하고 수취를 임의 비용 credit으로 쓰지 않음. 원래 funding/종료/release 행 변경0·closed 전체 재합산/중복0 |
+| D · 보호전용 정합/공통 gate | terminal/closed에서 뒤늦게 확인된 재고는 전략 재개 없이 실제 잔여의 protection debt/공통 감축으로 넘긴다. 원본/과거 자료 결손 시 신규 증가와 회계 확정을 보류하되 알려진 현재 재고 보호의 안전한 인계 경계를 정의한다 | kill/비활성/A→B 교체/optional frozen/기정산 보정 거부에서 원래 pin·R0 보존, 실제 잔여만 reduce-only 정리. 미래 수량/보호선의 과거 사용0, SL retreat0, 중복 감축0. 보호 takeover는 명시된 상태/효과 계약으로 구현하며 오류를 삼키는 catch-all 폴백0 |
+| E · 단일 원장/장애·복구 인계 | 원본 선택·소비 cursor·회계 delta·보호 효과·registry 신원을 DecisionHash/원장에 함께 연결한다. 영속 전후의 확정/미확정 구간과 I44에 필요한 상태를 명시한다 | 중복/역순/충돌·writer lag/hard failure·부분 commit에 상태/chain/비용 일치. 기존 확정 효과 재실행0. 격리 원장 roundtrip과 genesis 재생을 먼저 인수하고 full-state/suffix는 I44에서 별도 대조 |
+| F · readiness/첫 정상 거래 | A~E 및 참조 A/B 필수 선언의 실제 소비를 닫은 범위에 명시 기술 적격을 구현한다. 정상 warm-history의 지도/LSM→국면/카드/trigger→복수 후보 중재→승인→체결→관리→종료를 연결한다 | 선언/호환 적격, 결정별 PIT/입력 적격, 안전/공유 자본 승인, 연구 승격 상태를 구분. guard를 무조건 삭제하지 않음. 복원 주문/주입 캠페인 없이 새 거래 생성, 부분체결·A→B 교체·원래 A 관리·새 B 판단·최종 회계/원장 인수. 완료는 기능 연결 관문이며 ② 전체 인수가 아님 |
+
+**후반 실행 순서와 완료 범위.** F 뒤 I44(full-state checkpoint+suffix 동치)→I34-b(공개 ingest→같은 Kernel/shadow·supervisor/inbox·bounded 저장)→I35(실제 snapshot/WS/명령 receipt의 desk)→I45/I46(패키지 교체·5 CORE_SYMBOLS 공유 계좌·실패 matrix)→I37(백업/복원·legacy authority zero·기존5일 soak)로 ②를 인수한다. 상태 계약이 고정된 read-model/복구 형식 설계는 앞서 진행할 수 있지만 동작 인수는 실제 생산자/원장 연결 뒤다. ①=R10 재현 실행/재개/원인 join+R11 비용/공유 계좌·통계/탐색 이력/holdout, 이후 R12에서 여러③을 반복 제작·비교·승격/교체한다. 지원 primitive 조합의 새 패키지마다 kernel/runtime/desk 수정이 필요하면 교체 틀은 미완이다. 새 primitive는 명시 계약 확장으로 다룬다.
+
+**일정과 진행 관리.** 날짜를 임의 산정하지 않고 A~F와 후반 ID마다 실제 인계 결과로 순서를 갱신한다. 필수5일 soak 외 소요는 실제 구현/빌드/입력 처리량 확인 뒤 산정한다. 보고는 현재 ID·닫힌 계약·남은 경계·다음 인수 입력이며 기존70%를 이 전체 틀의 완료율로 사용하지 않는다. 이번 계획은 실행 중인 봇/킬/포지션 상태, 새 수익성 결과, 운영 기동·설치·FINAL 개봉·commit/push 권한을 주장하지 않는다.
+
+2026-10-02 10:38 KST 시간별 재고·보호 사건 부분 인수, 보존 배분 보완 검증 중: v36/참조 A·B0.28.0의 시간별 재고·과거 보호·step 내림/dust·frozen 감축·지연 funding/closed delta는18target66222/14760b에서 통과했다. 과거97 사건을 현재98로 기록하던 결함72276/190ca1은 당시 판정 가격/version을 기록하도록 수정하고 실제 Kernel4target58852/a88e08로 현재98 보호 보존까지 인수했다. 이어 prefix 접기 후 cohort 감축 배분이 달라지는 결함62101/2cb61b(folded1/reference0)을 재현해 레이어 내부 누적 비례 감축의 올림/인접 prefix 차이로 보완했다. 기존 레이어 간 pro-rata/평균 원가·actual 수량은 보존한다. 최초 accounting3target89116/64107c 통과, 수량2종×보존3경계×scope3종·반복 감축/새 진입18사례로 강화했다. 최신4lib/18target clippy64984/f92b4a exit0, 최종 accounting/Kernel7target55548 빌드 중이다. 다음=기정산 funding 보정/보호전용 takeover→terminal 원본/도착·orphan/closed 증가→단일 원장/복구→전체 readiness/정상 신규 거래→상주/실제 desk/②→①→여러③. PACKAGE_PROGRAMS_UNBOUND 유지, I43/② 미완. 증거=`pipeline/results/session_20261002_i43_inventory_history.md`.
+2026-10-02 09:03 KST 부분 인수·회귀1건 미해결: v35/참조 A·B0.27.0의 retained active native 원본→공통 booking/cursor→원래 승인/해제 grant 정산·actual 재고 보호를 연결했다. 56860/625927의 native 기장은 frozen 장애·열린/해제 예약·중복0·거부 step 불변을 통과했으나 package_binding38통과/1실패(activation_at_bar_close_keeps_fills_that_happened_before_the_command_boundary)다. 보호 시작분의 자료가 없는 복원 재고에 다음 분봉 새 체결을 합칠 때 inventory-history-required로 거부된다. 시간별 재고/과거 보호·funding을 다음 최우선으로 올렸으며 guard/기존 시험을 완화하지 않았다. 나머지7target1109dc 통과, 4lib/15target clippy e5ce17·production12경로 safety32055/38ecb0 PASS·54 compile unchanged/verify match·기존156파일 불변. test-only 명시 오류 수정 후 native41375/05a577 exit0(build1m03s). 그 뒤 종료 원본/도착·orphan/closed·단일 원장→전체 readiness/정상 신규 거래→I44/상주/실제 desk/②→①→여러③. I43/② 미완·PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_native_booking.md`.
+
+**2026-10-02 07:44 KST 계획 대조.** 목표와 기존 ID 순서는 유지한다. 이번은 현재 source와 기존 실행 증거의 읽기 전용 대조 및 계획 보완이다. 신규 거래·복구·상주 시험이나 운영 상태 실측이 아니다. `strategy_registry/selection.rs::require_entry_programs`는 현재도 무조건 거부하고, `recovery.rs`는 summary 검증+genesis 재생, `crypto-surface/src/lib.rs`는 골격, `ui/desk/package.json`은 mockup/preview 범위다. v34의 순수 늦은 체결 정산 인수를 runtime 연결 완료로 올리지 않는다. 즉시 구현 단위와 마감 조건은 아래 공통 기장 연결표를 따른다.
+
+**07:44 당시 I43 구현 경계 — 이후 변경은 위 최신 커서 우선.** 당시 생산 경로는 `crypto-shadow::fills::evaluate_order_bar → kernel/protection.rs::apply_order_bars → campaign/booking.rs::book_stage_fill`이었다. 열린 예약의 `record_fill`을 호출하고 closed campaign을 거부하며, `effects/orders.rs::finalize_order`와 `booking.rs::cancel_campaign_orders`는 active order를 제거한다. finalize는 미진입 orphan campaign도 제거한다. 당시 runtime의 released 정산 호출 미발견은 v35의 공통 native consumer→booking 연결로 갱신됐다. terminal archive/도착·orphan/closed 처리는 여전히 아래 연결 대상이다. 새 raw receipt 입력이 임의 체결을 만들거나 원래 승인 없이 위험을 늘릴 수 있는 설계를 채택하지 않는다.
+
+| 순서·기존 소유 경계 | 구현할 내용 | 해당 단위의 마감 조건 |
+|---|---|---|
+| 1 · shadow 생산자/runtime 원본 보존 | 기존 native fill 원본과 원래 주문·예약·campaign/package/recipe pin·layer/u(P)·발생/도착/available_at을 연결한다. 정상 체결과 지연 전달은 같은 검증·기장 소비자를 쓴다. 주문 제거 전에 원래 승인과 소비 prefix를 보존한다 | 실제 native 생산 원본만 채택. 다른 intent/owner·변조·목표 초과·future·없는 승인 거부. 동일 경제 payload 재전달은 상태와 무관하게 효과0. 발생 시각과 도착 시각을 섞지 않음 |
+| 2 · booking/예약/ledger | 정상 경로는 기존 열린 예약 정산을 유지하고, 해제된 예약의 검증된 cumulative prefix는 기존 released-grant 정산에 연결한다. 제거된 orphan과 이미 closed campaign은 원래 신원을 기준으로 회계 정합한다 | ledger 재고·layer risk·budget·수수료가 일치. 원래 해제와 종료 사유 유지, 신규 승인·예약 재개0. closed 합산 손익/비용은 새 delta만 반영하고 재종료·전체 합계 중복0 |
+| 3 · 보호/공통 effect gate | 새로 확인된 실제 재고를 protection debt와 기존 보호·감축 경로에 연결한다. terminal/closed 정합 재고는 전략의 새 진입으로 다루지 않는다 | 실제 재고만큼 보호·reduce-only 정리, kill/비활성/교체에서도 공통 감축 유지. SL no-retreat·중복 guard 보존. 늦게 확인한 수량이나 이후 보호선을 이전 시각의 판단에 사용하지 않음 |
+| 4 · 단일 원장·재생/장애 | 원본 신원·소비 cursor·기장·보호/감축 효과를 같은 DecisionHash/원장에 연결한다. 쓰기 실패/미확정 queue와 이미 commit된 효과를 분리하고 I44 checkpoint 계약으로 인계한다 | source native3+5가 cancel 전/후·orphan·closed 경계에서 총8을 정확히1회 기장. 반복/역순/충돌·writer 실패·kill·A→B 교체를 격리 Kernel step과 원장으로 확인. 복원 fixture의 연결 인수와 정상 신규 승인·full-state/suffix 복구를 구분 |
+| 5 · 저장/성능 인계 | 소비 대기 상태만 빠른 경로에서 조회하고 전체 종료 이력을 매 틱 순회·복제하지 않는다. 보존 자료는 기존 writer/store 계약에 귀속하며 활성 보존·GB 상한·워터마크·봉인/압축 정책을 명시한다 | 별도 executor/백그라운드 loop/틱별 전체 snapshot append0. 거래 증거 삭제0. I34-b에서 원본 전달·보관과 정상 지연/RSS/저장 상한을 실제 측정하고 아직 미인수인 부분을 공개 |
+
+이 연결 뒤 필수 선언별 지원/호환/소비 근거와 결정별 PIT/필수 입력 적격을 분리한 readiness를 구현한다. 그다음 정상 warm-history의 실제 지도/LSM에서 신규 승인→체결→관리→종료/회계 전량 경로를 인수한다. 지원 primitive로 만든 패키지를 넣을 때 공통 kernel/runtime/desk를 다시 고쳐야 하는 경로가 남으면 교체 틀을 완료로 판정하지 않는다. 이미 닫은 계약을 반복 검수하는 데 머무르지 않고 다음 소비 경계와 인계 증거를 만든다.
+
+**v35에서 확인한 다음 최우선 알고리즘 작업 — 시간별 재고와 종료 원본.** `ProtectionInput.inventory`는 미확정 과거 분봉을 판정할 때도 현재 수량 하나를 읽는다. `Kernel::step`은 funding을 native 기장보다 먼저 처리한다. 따라서 서로 다른 시각의 부분체결·과거 S3·이미 정산된 funding을 현재 재고만으로 합치지 않는다. 현재 history-required 거부는 오염 방지 경계이며 정상 연속 부분체결을 지원하는 완성 구현이 아니다. 이 거부로 전체 step이 멈출 수 있으므로 보호전용 takeover도 별도 인수한다.
+
+| I43 다음 단위 | 구현·연결 대상 | 구체 인수와 인계 |
+|---|---|---|
+| 경제 시각별 재고 | 원래 승인 native 증가와 실제 reduce 체결을 경제 시각/도착 시각으로 구분해 누계·미확정 구간에 연결한다. 감축 요청은 재고를 바꾸지 않는다 | 시각 t1의3단위와 t2의5단위는 해당 시각부터만 존재. 현재 재고=증가 체결−실제 감축, 원본 반복은0. pin/승인/cursor 및 비용·예산 대사 유지 |
+| 보호의 과거 수량·선 | 기존 stop line history와 함께 해당 분봉의 재고를 사용한다. S3 지연 판정·새 stop version·이미 감축된 잔여를 공통 보호 소비자에서 정합한다 | t2 수량/보호선을 t1 판정에 사용하지 않음. 현재 inventory보다 큰 감축0, 버전별 중복0, kill·frozen에서도 실제 잔여 보호. history-required를 제거하는 조건은 이 계약의 실제 통과 |
+| 펀딩·종료 합계 | 정산 시각의 노출을 읽고 늦은 증거는 같은 원장에 delta로 반영한다. 기존 종료 집계는 새 변화분만 보정 | 펀딩 전/동시/후 체결의 정본 순서와 비용 일치, 같은 evidence 재전달 비용0. 최초 종료 사유·R0·해제 근거 유지, closed 재합산 중복0 |
+| terminal 원본 전달 | finalize/cancel/orphan 제거 전에 원래 승인·order·package/recipe pin·소비 prefix를 기존 소유 store에 보존한다. 검증된 native 원본을 같은 consumer로 전달한다 | active/cancel/terminal/orphan/closed에서 총3+5 정확히8을 한 번 기장. 없는 승인·foreign·변조·초과 거부. closed 정합 재고는 전략 재개 없이 공통 보호·감축 |
+| 실패·복구·자원 | 원본·재고 이력·보호/펀딩 delta·cursor를 DecisionHash/단일 원장과 I44 full-state에 연결한다. 조회는 미소비/미확정 범위로 제한한다 | 오류 step의 상태/chain 불변, writer 실패 뒤 미확정 효과 재사용0. checkpoint+suffix가 genesis와 같음. 원장 증거 보존·저장 상한/워터마크·지연/RSS는 I34-b에서 측정 |
+
+이 단위들의 경계 시험은 운영 저장소 복사/기동 없이 격리 native producer와 Kernel로 먼저 인수한다. 종료 원본의 보존 형식·보존 기간·상한은 기존 저장 계약에 귀속시키고 별도 raw executor/상주 loop를 만들지 않는다. 정상 신규 승인과 실제 상주·데스크 인수는 뒤 관문으로 유지한다.
+
+**현재 늦은 체결 정산 인수(2026-10-02 07:16 KST).** v34/참조 A·B0.26.0의 native receipt3+5단위가 취소 terminal 뒤 정확히1회 채택되고, 동일 receipt/late annotation/과거 receipt의 FILLED 뒤 재전달은 no-op, 신원 충돌/foreign은 명시 거부임을 인수했다. 기존 예약 신원은 원래 intent/target 수량·체결 누계·최초 release를 보존한다. closed grant cumulative 정산은 새 risk만 반영하고 닫힌 stage/최초 release/R0/미사용 budget을 다시 열지 않는다. budget/debt 및 실제 CampaignLedger의 늦은 체결 뒤 BuildRiskFilled 대사 실패→새 정산 뒤 항등식 일치·반복 정산0을 확인했다. 최종 runtime6/campaign3/shadow4/scenario3의16target1335/69d70c exit0(build10m18s/package_binding39·31.59s), 4lib/16target clippy16682/523d3f exit0(10.57s), 추가 accounting_identity93973/ed29cb exit0·해당 clippy5cf4c7 exit0. production7경로 safety51435/598f97 PASS·소유21Rust fmt 통과. fresh CLI64159/45b103·compile4819e7 50unchanged/2written·verifyd29ee8 52match·과거150파일 SHA256/크기 변경0. 순수 producer/reducer/budget/debt/ledger 계약 인수이며 runtime 전달·실제 포지션 보호/원장·복구 인수가 아니다. 다음은 원본/원래 order·pin·발생/도착 시각·u(P) 보존→terminal/orphan/closed 캠페인의 실제 기장/보호/정리→단일 원장·중복/재생/장애 정합이다. 그 뒤 전체 readiness→정상 첫 거래→I44/상주/desk/②→①→여러③. PACKAGE_PROGRAMS_UNBOUND와 I43/②/목표 미완 유지. 증거=`pipeline/results/session_20261002_i43_late_settlement.md`.
+
+**늦은 체결 정산 구현·최종 검증 중(2026-10-02 06:56 KST).** native producer의 실제3단위 receipt 반복이6단위로 증가하고 FILLED 뒤 재전달이 AlreadyFilled로 실패하는 결함을47571/ba27cd exit1로 재현했다. 원래 주문/봉 마감 신원의 동일 receipt는 late annotation과 terminal 상태에 관계없이 no-op, 내용 변경/foreign은 명시 거부하도록 보완했다. CampaignBudget은 기존 예약 신원당 원래 승인 intent/수량·체결 누계·최초 release를 보존하고 검증된 cumulative prefix의 새 risk만 정산한다. 닫힌 stage·최초 release·R0·outstanding/미사용 예산은 재개하지 않는다. shadow4target60269 및 budget/native/debt79223의1차 인수는 통과했다. native fixture의 u(P)/E를 원래 주문과 맞춘 최종 입력 및 v34/참조 A·B0.26.0·선택 회귀/불변 자산 검증은 진행 중이다. 현재는 순수 reducer/정산 인수이며 runtime receipt 전달·실제 캠페인 회계/보호·원장/복구 인수가 아니다. 다음=내부 원본/원래 pin·발생/도착 시각 보존→terminal/orphan/closed 정합→기존 booking/보호·단일 원장·재생→필수 선언 readiness→정상 첫 거래. PACKAGE_PROGRAMS_UNBOUND와 I43/②/전체 목표 미완 유지. 증거=`pipeline/results/session_20261002_i43_late_settlement.md`.
+
+**최종 인수 갱신(2026-10-02 06:28 KST).** 아래 06:11 인수 뒤 thin restore의 상태·chain·미commit queue 손실 경계를 추가 보완했다. hard failure 인스턴스는 복원 입력을 반영하지 않으며 verified recovery의 새 Kernel이 필요하다. 빈 주문/캠페인·genesis chain·None 시각을 전달해 기존 state/committed chain/queue report와 실패 latch 보존을 검증했다. 최종 runtime6target29769/88562f exit0(build11m58s/package_binding39·28.69s), clippy9b7602 exit0(6.81s), production4+새시험 safety41933/d14039 PASS·fmt15경로 ea534f exit0. scenario3target24820/ebad66·clippy2cb6e1 이후 해당 source 변경0. fresh CLI ce3141 exit0·compile f11176 50unchanged·verify878cbc 50match, 과거144파일 및 새6파일 크기/SHA256 변경0. 아래 작업2는 실제 finalize_order/booking 경계를 바탕으로 원래 주문·예약 정산/제거된 campaign·내부 체결 원본 보존을 구체화했다. 정상 신규 승인·지연 중 신규 위험·full-state/suffix·상주 takeover·post-terminal 새 체결은 미인수다. 다음 순서와 PACKAGE_PROGRAMS_UNBOUND/I43·② 미완을 유지한다. 증거=`pipeline/results/session_20261002_i43_ledger_failure.md`.
+
+**현재 원장 실패 경계 인수(2026-10-02 06:11 KST).** v32 실제 H6 revision write failure 뒤 sink만 바꾸자8개 기록을 반환하고 관리 revision2에 남는 결함을 actual66971/420baf exit1로 재현했다. v33/참조 A·B0.25.0은 hard writer failure를 instance에 고정하고 next step/submit/checkpoint와 sink 교체/thin restore 재사용을 차단한다. partial commit/미commit queue를 보존하고 report를 갱신하며 verified recovery의 새 Kernel을 사용한다. 최종 runtime6target34954/54d50e exit0(build7m15s/package_binding39·29.04s), scenario3target24820/ebad66 exit0(build1m33s), 각 clippy0199c4/2cb6e1 exit0·production3+새시험 safety33778/2ff4db PASS·fmt14경로 exit0. 실제 revision failure·실제 checkpoint pointer failure의 state/chain/원래 예약 보존, 일시P2 지연 중 보호/예약 유지→단일 revision/취소 flush를 인수했다. fresh CLI48074/3db2f3 exit0·50 bundle match·과거144파일 크기/SHA256 변경0. 정상 신규 승인/지연 중 신규 위험·full-state/suffix/상주 보호전용 takeover·post-terminal 새 체결은 별도 인수다. 다음=post-terminal 새 체결 내부 정합·revision 결정/지연 중 신규 적격 잔여→전체 선언 readiness→정상 첫 거래→I44/상주/desk/전체②→①→여러③. PACKAGE_PROGRAMS_UNBOUND와 I43/② 미완 유지. 증거=`pipeline/results/session_20261002_i43_ledger_failure.md`.
+
+**현재 취소 경계 인수(2026-10-02 05:34 KST).** 기존 actual revision 시험에 H6 직전 승인 CONVICTION 주문을 복원해 REPLAN의 미체결0.1BTC와 PROMOTE+REPLAN의 부분체결0.04/목표0.1BTC를 인수했다. H6의 CANCEL_PENDING 동안 정확한 예약·booked/target·원래 pin·재고·R_filled·보호 debt를 유지하고 H6+1m terminal에서 잔여 예약만 해제한다. 기존 체결분 재기장0·terminal 기록1회, 실제 SQLite의 revision P2/취소 P1 roundtrip을 확인했다. 최종 actual20059/0c6239 exit0(build2m43s·19.37s), clippy2c9b32 exit0(2.42s), 변경 시험 safety79104/5a3a33 PASS·fmt check exit0, v32의48버전144파일 크기/SHA256 변경0. 부분체결분은 복원 상태이며 취소 후 새로 도착한 체결 인수가 아니다. 다음은 원장 hard failure/지연과 확정 경계→사후 늦은 체결의 내부 shadow 생산·보존·합류/보호→필수 선언 readiness→정상 첫 거래다. 전체 I43/②는 미완이고 PACKAGE_PROGRAMS_UNBOUND 유지.
+
+**검증 마감·계획 보완(2026-10-02 05:15 KST).** 아래 v32 실제 revision 연결 인수 뒤 관련 runtime/scenario/campaign/shadow 회귀와 clippy를 마감했다. writer의 expect를 명시 오류 반환으로 바꾼 최종 source에서 book_changes68343/5fbbb5 exit0(2계약), actual PROMOTE/REPLAN62632/fae2d3 exit0(세 입력·21.08s), fresh CLI c2e2a1 exit0 및48 bundle compile/verify exit0을 재확인했다. 생산18경로 safety16048/99d781 PASS·소유 Rust21경로 fmt check exit0. 첫 실행 묶음과 단계별 인계는 아래를 따른다. 취소 중 체결/원장 실패 통합, 필수 선언 readiness, 정상 신규 거래·I43/② 전체는 열린 상태다. 모든 실행 결과·검증 범위는 기존 revision 세션 결과에 보존한다.
+
+**현재 revision 연결 인수(2026-10-02 04:47 KST).** v32/참조 A·B0.24.0 actual23982/f96a17 exit0(build7m00s·동작19.47s). 정상 T1/T2의 REPLAN, native D1/H4 정렬에 따른 PROMOTE+REPLAN 한 요청/한 revision, campaign 현재 관리 revision, 원래 entry pin·기하·E/R0 보존과 P2 기록을 확인했다. BLUE_SKY 확정 leg 결손은 명시 거부·기존 목표 유지·증가 차단/보호 지속으로 인수했다. PROMOTE 요청의 ε 시점을 ACCEPT current view로 맞추고 strict writer/no-retreat를 유지했다. 합성 이력·주입 지도/진입 정렬·승인 주문 복원 범위이며 정상 신규 승인 증거가 아니다. fresh CLI5896b3 exit0·compile c67062 exit0·verify afdda8 48match·과거138파일 byte/SHA256 변경0(99f3cb). 관련 회귀/clippy의 최종 결과는 세션 기록을 따른다. 다음은 취소 중 부분/late fill·예약/보호·원장 실패→필수 선언 전체 적격/readiness→정상 생산자/중재·첫 전체 거래다. I43/② 전체는 미완이며 PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_scenario_revision.md`.
+
+**직전 실패 커서(2026-10-02 04:03 KST 이력).** v31/참조 A·B0.23.0에 기존 공통 PROMOTE/REPLAN 요청 API→ScenarioBook 단일 writer→campaign의 별도 관리 revision→원장 payload 경로를 반영했다. fresh CLI 빌드·46 bundle match·과거132파일 크기/SHA256 불변을 확인했다. 그러나 실제 커널 REPLAN 시험83285/47d9c1은 exit1이다. `receipts=[] refusals=[]`로 요청 생성에 도달하지 않았으며 원인은 아직 확정하지 않았다. 단일 writer의 이전 순수 동작 통과와 실제 커널 연결 인수를 구분한다. 현재 변경은 인수 전이고 I43/②는 미완, PACKAGE_PROGRAMS_UNBOUND는 유지한다. 아래 03:09의 직접 변경/미연결 설명은 수정 전 이력이다. 최신 실행 증거=`pipeline/results/session_20261002_i43_scenario_revision.md`.
+
+**바로 진행할 순서와 마감 조건.** 기존 표의 revision 1~5와 전체 실행 큐를 아래 현재 상태에 맞춰 수행한다. 정상 신규 거래가 없는 상태에서 복구·상주·화면을 먼저 완료로 올리지 않는다.
+
+**대표님 요청에 따른 실행 묶음 구체화(2026-10-02).** 최우선 산출물은 전략 교체가 가능한 ② 환경이다. 참조 A/B는 이 환경의 인수 재료로 사용한다. 현재 지원 primitive를 조합한 새 패키지는 kernel/runtime/desk 수정 없이 넣고 뺄 수 있어야 하며, 새 primitive는 명시적인 계약 확장으로 다룬다. 패키지가 국면·시나리오·진입·진입 후 관리의 의미를 소유하고 공통 커널은 안전·계좌·집행·복구를 소유한다.
+
+먼저 다음 세 묶음을 순서대로 닫는다. 첫째, 실제 revision 변경과 증가 주문 취소를 연결해 `cancel 요청 → 부분체결/late fill → terminal`을 재현한다. 각 시점의 원래 주문 pin, 체결 ID/수량, 미체결 잔량, 예약, 실제 재고, 보호 수량을 같은 원장으로 대사한다. 원장 쓰기 실패와 중복 입력도 포함하며, 확정되지 않은 변경으로 신규 위험을 늘리지 않는지 확인한다. 둘째, 참조 A/B의 필수 선언마다 생산자·보존·판단 소비·효과를 확인하고 지원/호환/필수 입력/시점 적격을 분리한 readiness를 만든다. `require_entry_programs`의 무조건 거부를 임의 삭제하지 않고 완전한 소비 근거로 대체한다. 셋째, 정상 이력의 실제 map/LSM에서 신규 카드와 주문을 생성해 진입 승인부터 청산까지 한 거래 전체를 인수한다. 여러 package/recipe의 선택과 탈락 사유를 함께 기록한다.
+
+이 세 묶음의 마감 재료는 기존 세션 결과에 남기는 선언별 적격표, 시간순 주문/예약/보호 대사, 정상 거래 전량 원장과 선택·거부 사유다. 주문 복원·지도 주입 시험은 그 범위로 유지한다. 이 마감 뒤 full-state 복구, 상주/저장, 실제 desk, 교체/공유 계좌/장애, 5일 인수를 이어가며 각 단계의 입력·기대 결과·다음 단계 인계는 아래 표를 따른다. ① 연구와 여러 ③ 제작의 완료 조건도 같은 표에 유지한다.
+
+| 우선·기존 ID | 현재 부족점과 구체 작업 | 다음 단계로 넘길 증거 |
+|---|---|---|
+| 1 · I43 revision 연결 마감 | actual REPLAN/PROMOTE+REPLAN 및 관리 revision/P2·취소 인수에 이어 v33 hard writer/checkpoint failure의 재사용 차단과 일시 지연의 단일 flush를 닫았다. 다음은 결정 재평가 순서, 다른 마감/뷰 변경·거부 후 정합과 지연 중 신규 위험 적격을 주문 상태와 함께 인수한다 | 확정 기록 전 신규 위험0, 반복 적용/무한 재평가0. hard failure는 sink 교체/thin restore로 풀지 않음. 원래 entry pin·기하·E/R0와 strict writer/no-retreat 보존. 복원 주문 증거와 정상 신규 승인/전체 복구를 구분 |
+| 2 · I43 취소·늦은 체결 | actual revision 이후 미체결/부분체결 복원 주문의 CANCEL_PENDING→terminal·예약/재고/보호·P1/P2 및 v34 native reducer/해제 grant·debt·ledger 대사의 순수 인수는 닫았다. 다음은 내부 shadow가 만든 체결 원본의 발생/도착 시각·불변 신원·중복 cursor를 보존하고 terminal 이후 기존 booking/보호로 합류시킨다. 현재 finalize_order는 주문 제거·예약 해제와 미진입 orphan campaign 제거를 수행하므로 원래 order/pin·예약 정산 근거의 보존부터 연결한다. 기존 record_late_fill은 shadow 순수 함수이며 runtime source에서 호출이 확인되지 않았다. 결정 중 취소 경쟁도 인수한다. 외부 주문/서명 adapter를 추가하지 않는다 | terminal 전 예약 유지, post-terminal 새 체결은 원래 pin·수량 상한으로 정확히1회 기장하며 해제된 예약/제거된 campaign도 정합. 실제 fill 누락/중복0·재고와 보호 수량 일치, 반복 도착/복구 뒤 중복 효과0. 취소 기록과 체결 원본을 덮어쓰지 않음. 복원 snapshot 인수를 새 체결 인수로 전용하지 않음. revision/ledger 실패 시 확정 전 신규 위험0, 요청 거부에도 공통 보호·감축 유지 |
+| 3 · I42/I43 적격 명세 | 조건뿐 아니라 setup/feed/stage/zone/when/axes/limit/policy delta/TP 등 참조 패키지의 필수 선언을 producer→retained/store→frame→program→common action/effect까지 대조한다. 미지원·입력 결손·Unknown을 구체 사유로 구분한다 | 각 필수 선언의 실제 source ref/available_at/expiry/sequence/reset/consume와 허용·거부 사례. 원래 owner 소비·필수 입력·호환 검증을 바탕으로 명시 readiness 구현. 무조건 차단을 삭제하는 것으로 대체하지 않음 |
+| 4 · I41/I42/I43/I45 첫 거래·중재 | 충분한 정상 warm-history와 실제 지도/추세/LSM에서 A/B·복수 recipe 경합을 만든다. 적격 패키지의 신규 승인부터 관리·청산까지 연결한다 | 국면→카드→trigger→risk→신규 주문→fill→manage→exit/회계의 전량 원장, 선택·탈락 사유 결정론. 복원 주문/주입 지도 시험을 정상 신규 승인으로 대체하지 않음 |
+| 5 · I44 복구 | 위에서 확정한 registry/pin·지도/LSM/book/revision·campaign/layers·주문/예약·보호·authority·멱등/정산 cursor를 일관된 full-state checkpoint로 봉인한다 | 전체 재생과 checkpoint+suffix의 상태/hash/회계/보호 일치. 효과 전후 중단·손상·비호환에서 중복 효과0·정합 전 신규0 |
+| 6 · I34-b 상주·저장 | 공개 입력→barrier/capability→같은 Kernel→shadow ledger→projection을 연결한다. boot reconciliation·supervisor/inbox·지연/끊김·저장 워터마크·봉인/압축·command index를 연결한다 | replay와 동일 입력/명령 결과, 기존 지연/RSS/저장 상한 실측. 입력·디스크·writer 장애에서 증가 차단/보호 지속. 실제 상주 기동은 별도 명시 권한 아래 실행 |
+| 7 · I35/I45/I46 실제 데스크·교체 | 실제 readmodel snapshot/WS delta와 Svelte 화면·감사되는 명령 ingress 연결. A 비활성/B 활성·롤백 중 기존 A 관리, 부분체결, 5심볼 공유 자본·펀딩/mark/gap/장애 인수 | 화면과 원장/projection 일치·재연결 정합·명령 성공/거부/중복 receipt. 별도 전략 executor0, 계좌/비용/보호 항등식·교체/장애 기대 결과 충족 |
+| 8 · I37 ② 완료 | 기존 failure matrix·백업 복원·정본5일 soak·저장 plateau/retention debt·legacy authority zero를 통합 인수한다 | package→전체 거래 수명→복구→실제 desk 전량 연결 및 기존 안전/성능/저장 기준 충족 시에만 PLATFORM_SHADOW_COMPLETE |
+| 9 · R10/R11 ① 완료 | 같은 Rust 커널의 manifest/실행/재개/실패·사유 진단과 비용/공유 계좌/통계/cohort/절제 분석을 연결한다. Parquet 열 계산·일괄 처리 사용 | 동일 신원 재현·변경 신원 재사용 거부·사건/pin/revision join·비용/회계/분석 정합. 경제성 미달과 연구 환경 결함을 구분 |
+| 10 · R12 여러③ | 전체 패키지 템플릿→선언→compile→기술 검증→연구/validation→동결/holdout·경제성→승격/registry 활성의 제작 흐름을 연결한다 | 지원 primitive 조합의 새 패키지를 kernel/runtime/desk 수정 없이 제작·등록·비교·교체. 불변 버전·탐색 계보·holdout 잠금 보존 |
+
+복구 스키마와 desk 계약 설계는 앞선 상태 계약을 읽으며 준비할 수 있다. 최종 인수는 위 선행 증거 뒤다. 고정 종료일/전체 완료율은 실제 구현량·처리율 확인 전 미확정이며 필수5일 soak와 구분한다. 이미 인수한 first-fill·사건 보존·TP/runner 계약은 재작성하지 않고 관련 변경에 필요한 회귀만 수행한다.
+
+**직전 통과한 TP 선언 관리 소비 인수(2026-10-02 02:48 KST).** v30/참조 A·B0.22.0에서 원래 entry owner의 take_profit_events를 관리 평가에 연결했다. 공통 의무 TOUCH·T1_NEAR_REJECT·REJECT·BREAK_FAIL의 누락 및 ACCEPT 추가는 구체 비호환 사유와 선택 행동 DENIED로 기록하며 공통 보호·감축은 계속한다. 관리 receipt v3는 exact owner와 TP 사건을 보존한다. 실제 A/B 각각 WITH/NEUTRAL/AGAINST의 0.2BTC 재고→0.08/0.12/0.2BTC TACTICAL 체결·잔량·손익/비용·reduce-only·중복0·P2 roundtrip과 비호환5형/A·B의 의무 감축을 확인했다. 연속 보호 입력에서는 남은 runner의 실제 보호 체결·단일 종료·원래 pin 보존도 인수했다. 선택11target42250 exit0(build8m12s/package_binding35건·75.35s), 후속 강화actual2시험49180 exit0(build2m34s/0.27s), clippy86654 exit0(14.00s)·production6경로 manual safety PASS. fresh CLI compile42 unchanged/2 written·verify44 match, 과거126파일 byte/SHA256 변경0. 보호 시작분이 빠진 추가 fixture는 backlog가 대기하는 계약을 확인해 입력을 정정했고 생산 코드는 바꾸지 않았다. 복원된 보호 재고의 공통 TP 계약 인수이며 정상 신규 거래·필수 선언 전체 적격·durable revision/late fill·readiness·② 전체 인수는 아니다. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_take_profit_contract.md`.
+
+**수정 전 revision 작업의 경계(2026-10-02 03:09 KST 정적 확인 이력).** 현재 `manage/advance.rs::apply_promote`는 alignment와 promotions를 변경하며 from/to revision이 같고, `apply_replan`은 campaign target을 직접 변경한다. 같은 파일의 domain Campaign 구성도 current_management_scenario_revision에 원래 entry pin revision을 넣는다. `kernel/mod.rs`의 ⑧에는 요청 입력/재실행 소비가 아직 없다고 기록되어 있다. domain에 있는 ScenarioChangeRequest·ScenarioRevision·current_management_scenario_revision 계약을 실제 producer→scenario writer→원장→campaign 소비로 연결한다. 기존 entry pin·E/R0를 덮어쓰지 않으며 취소/late fill·terminal 예약 해제·보호 수량과 함께 인수한다. 필수 선언 전체 지원/입력 적격과 정상 생산자 인수도 열린 큐로 유지한다.
+
+| I43 revision 세부 순서 | 변경할 소유 경계 | 구체 완료 조건 |
+|---|---|---|
+| 1 · 제안과 현재 revision 분리 | campaign 관리가 기존 닫힌 action/PolicyDelta로 요청을 만들고 runtime이 전달. entry_card_pin은 고정하고 관리 revision은 실제 확정 기록으로만 변경 | PROMOTE/REPLAN의 적격·거부 입력에서 요청/사유/현재 revision을 확인. 관리가 독자적으로 ScenarioRevision을 생성하거나 원래 E/R0·entry recipe/package pin을 수정하지 않음 |
+| 2 · scenario 단일 writer | ScenarioBook의 실제 카드·revision·지도/사건 시각을 검증하고 확정 revision을 산출. target 변경 때 카드 target·gate·target_plan의 정합 확인 | 정상 카드에서 from→to의 단일 증가·원인 추적. 다른 owner/카드·stale revision·future·중복·결손 요청은 구체 사유로 거부. 원래 진입 기하 보존 |
+| 3 · 한 결정의 순서와 내구성 | kernel ⑧/⑨의 요청 생성·최대 1회 재평가·관리/신규 증가 적용 순서를 정본에 맞게 확정. revision과 캠페인 반영을 ledger/DecisionHash에 연결 | PROMOTE와 REPLAN이 같은 결정에 필요한 경우의 결과를 명시. 중복 적용·무한 재평가 없음, 모호한 순서는 기존 ORDER_AMBIGUOUS. 원장 기록 실패 후 확정되지 않은 revision으로 신규 증가하지 않음 |
+| 4 · 취소 중 체결/예약/보호 | 영향받는 증가 주문은 기존 cancel handshake를 사용. 실제 fill은 원래 주문/핀으로 회계에 반영하고 terminal에서 예약 해제 | cancel 요청→partial fill→late fill→terminal을 재현. 체결 누락/중복·예약 조기 해제 0, 실제 재고와 보호 수량 일치. 선택 행동 거부 중에도 공통 보호·감축 지속 |
+| 5 · 실제 소비 증거 | 실제 book 생산 카드에서 요청→확정 revision→campaign current revision→효과/원장까지 연결. projection 스키마에 원래 entry와 관리 revision을 구분 | 주입 카드/복원 재고 시험은 해당 범위로 표기. 실제 desk 표시는 I35, full-state/suffix 복구는 I44에서 별도 인수. helper/API 존재나 필드 복사만으로 I43 완료하지 않음 |
+
+**현재 실제 사건 보존 경계 인수(2026-10-02 01:37 KST).** v29/참조 A·B0.21.0에서 다른 track의 새 사건 수에 따라 6일 경계를 지난 TOUCH가 계속 조회되는 실제 결함을 보완했다. private 논리 시작 index와 기존 일괄 물리 정리로 reader 경계를 분리한다. actual 경계 직전/정각 유지·직후 제외, 빈 입력 만료·같은 track의 아직 유효한 사건·회복 입력의 새 사건/old 부활0을 확인했다. 선택11target의 실행 결과를 분리 수거했다: arch/CLI·kernel_reuse 및 기존 package_binding32 회귀 통과, 시험 기대 보정 뒤 actual native2(40695) exit0(build3m46s/11.00s), 나머지6target95117 exit0(build6.04s). clippy3791 exit0(11.75s)·production3경로 manual safety PASS. fresh CLI compile40 unchanged/2 written·verify42 match, 과거120파일 byte/SHA256 변경0. synthetic warm-history/지도·국면 fixture의 실제 native producer→retained→reader 인수이며, first-fill 소비의 전체 결손/정상 신규 거래·full-state 복구·상주/desk 인수는 아니다. 다음은 필수 선언 소비/적격표→TP/runner→revision/late fill→정상 신규 거래/readiness. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_event_retention.md`.
+
+**직전 first-fill HELD 인수(2026-10-02 00:49 KST).** v28/참조 A·B0.20.0에서 actual H2 TESTING RB 카드→승인 SCOUT 복원→H3 HELD first-fill의 dead=false/Hard UNKNOWN 실패를 보완했다. 확정 same-close L06·정확한 pin/track/view/STF/episode/Touch·actual 봉/available_at·native band·정본 pinned HELD shape를 검증해 기존 SC-CORE reader와 common R4→R5를 재사용한다. 실제 Hard TRUE·원래 핀/Touch·보호 재무장→전량 reduce-only THESIS{PAIR_HELD} 요청→단일 종료/재고·대기0을 확인했다. 최종11target actual Cargo57651 exit0(build0.89s/package_binding31건·12.52s), clippy19444 exit0(13.68s)·production5경로 safety33690 PASS. 준비45064 exit0(10m07s)는 동작 증거로 세지 않았다. fresh CLI compile38 unchanged/2 written·verify40 match, 과거114파일 byte/SHA256 변경0. A/B 조건26행의 producer→retained/frame→consumer 정적 대응표를 기록했다. same-close HELD의 required TOUCH 결손은 pure Missing/Unknown으로 유지하며 이를 실제6일 retention 인수로 표시하지 않는다. synthetic history·지도/국면 주입·승인 주문 복원 범위이며 정상 신규 승인 인수는 아니다. 실제 보존 구간 결손/필수 선언 적격표·TP/runner·revision/late fill·정상 신규 거래/readiness 및 전체 I43/②는 남는다. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261002_i43_first_fill_held.md`.
+
+**v20 STF 수명 연결의 인계.** 분 사이 STF 근거를 actual close에서만 생성하는 캠페인별 bounded cache와 NextStfClose validity에 연결했다. 공통/패키지는 한 pullback producer 결과를 재사용하고 M15와 STF를 구분한다. engine v20·A/B 0.12.0의 최종 관련 10 target 회귀/clippy/safety·fresh CLI 24 bundle 검증·이전 66자산 불변 대사 통과. actual 높은 저점 swing/pullback의 다음 분 유지·다음 마감/누락 만료도 확인했다. 전체 I43 인수 green이 아니다. 다음 source 지원표에서는 FINALIZED 목록의 hole을 건너뛴 k_trail 확인 창과 실제 first-fill 공급/RETEST를 대조한다. 구역 작업은 원래 owner의 PYRAMID 폭을 common offset/cap과 min으로 적용하고 max_pyramid_adds 소비를 닫는다. 별도 가격/승인/effect 경로를 만들지 않는다. 구체 입력/범위 = `pipeline/results/session_20261001_i43_stf_proof_lifetime.md`. 이후 TP/runner·revision·정상 신규 거래 및 ②→①→여러 ③ 전체 순서를 유지한다.
+
+**목표.** ②는 전체 전략패키지를 교체하며 paper-shadow 거래 수명을 실행·관측·복구하는 환경과 실제 데스크다. ①은 같은 커널로 패키지를 연구하는 환경, ③은 국면·시나리오·진입·진입 후 관리를 묶은 불변 버전 패키지다. ②를 먼저 인수하고 ①을 완성한 뒤 여러 ③을 만든다. 플랫폼 검증용 A/B는 지금 사용하되 다수 전략 탐색을 선행 작업으로 만들지 않는다. 아래는 기존 ID의 현재 실행 큐이며 새 backlog/합격선이 아니다. 이전 시각의 계획은 이력이다.
+
+**직전 사실·검증 경계(22:28).** v26/참조 A·B0.18.0에서 실제 첫 체결과 CLOSE_BREAK가 같은 마감인 초기 위험의 UNKNOWN 실패를 보완했다. 일반 post-fill swing/hard/pullback 시점 제한과 Hard UNKNOWN은 유지한다. 관련10target clippy/manual safety 통과, scenario65054 관리12건 exit0(build54.63s), 나머지9target23612 exit0(build1.56s/package_binding29건·25.63s). actual 초기 위험 Add TRUE/추가 거부·reduce-only 보호·보유/exit0 및 기존 TOUCH/RETEST/runner·L14/BreakVoid·STF/GAP·owner/교체 회귀를 확인했다. fresh CLI36 bundle/과거102파일 불변 통과. L14/보존 결손의 first-fill·필수 선언 지원표·TP/runner·revision/late fill·정상 신규 거래/readiness·전체 I43/②는 남는다. PACKAGE_PROGRAMS_UNBOUND 유지. 증거=`pipeline/results/session_20261001_i43_first_fill_risk.md`. full-state/suffix·상주/실제 desk/공유 계좌/soak와 연구·여러 패키지 제작은 뒤 인수다.
+
+**교체 가능한 틀의 소유 경계.** 패키지는 적용 국면·시나리오 생성/무효화·진입 단계/조건·진입 후 추가/익절/러너/보호/승격/재계획 조건을 한 버전으로 소유한다. 공통 커널은 입력 시점·조건 평가·중재·안전/자본 승인·shadow 효과·회계·복구를 소유하고 데스크는 기록된 상태와 사유를 표시한다. 지원 primitive 조합 안의 새 패키지는 runtime/desk 코드 수정 없이 등록·비교·교체되어야 한다. 새 primitive는 명시적인 커널 호환 확장이다. 패키지 교체의 기본 동작은 새 판단부터 적용하고 기존 캠페인은 원래 핀을 유지하는 것이다. 비활성/교체 때 증가 대기 주문과 예약은 terminal까지 정합시키며 기존 재고의 보호·감축은 계속한다.
+
+**2026-10-02 01:06 KST 계획 재검수 — 현재 부족점과 완료 경계.** 이번 요청은 계획 수립이다. 현재 소스와 이전 구현 세션의 실행 기록을 대조했으며 이번에 새 매매 테스트·운영 실측을 수행한 것은 아니다. 아래 부족점은 확인한 경로에 한정한다. v28의 first-fill 보완을 다시 미완으로 돌리지 않고, 격리 부품 인수와 전체 정상 거래 인수를 구분한다.
+
+| 영역·근거 | 현재 확보한 것 | 부족점과 계획상 처리 |
+|---|---|---|
+| 패키지 신원·등록 · `strategy_registry/{admission,selection}.rs`, `bundle/` | 내용/IR·engine/primitive/common policy 호환 검사, 활성 priority·generation, 원래 package pin 조회 | `require_entry_programs`는 아직 무조건 PACKAGE_PROGRAMS_UNBOUND를 반환한다. 등록 가능과 실행 적격은 별개다. 필수 선언의 실제 소비/입력 적격을 검증하는 판정으로 교체하고 미지원·결손·비호환 사유를 기록해야 한다 |
+| 진입·관리 · `kernel/campaign/{entry/package,manage/package,manage/thesis}.rs`와 v28 결과 | 국면/카드/조건/단계/owner 및 관리 축의 부분 소비, 실제 same-close first-fill TOUCH/CLOSE_BREAK/L14/HELD 격리 인수 | 정상 warm-history의 생산자가 만든 카드에서 신규 승인→체결→관리→종료까지의 전체 인수가 남는다. 주입 지도/국면이나 승인 주문 복원은 이 증거를 대신하지 않는다 |
+| 사건 보존 · `kernel/{symbol,feed}.rs`, `bundle/conditions.rs` | v29에서6일 논리 만료/일괄 물리 정리를 분리하고 actual 경계·공백/회복·동일 track 유효 사건 보존을 인수 | native producer→retained→reader 보존 경계는 닫았다. first-fill/복구 소비의 필수 선행 결손과 나머지 선언 적격은 각 소비 계약으로 대조한다. 기존 campaign의 검증된 근거 보존과 신규 seed 조회를 섞지 않는다 |
+| 익절·러너 · `recipe/package.rs`→`bundle/recipe_ir.rs`→`bundle/take_profit.rs`→runtime/campaign 관리 | v30에서 exact owner의 공통 TP 계약 소비/비호환 거부를 관리 평가·receipt v3에 연결. A/B의 세 정렬 실제 TACTICAL·잔량·비용/손익·P2와 잔여 runner 보호 종료를 격리 인수 | 복원 inventory 범위다. 공통 runner_fraction 소유는 유지하며 임의 TP 변형/전체 신규 거래 인수로 표시하지 않는다. 필수 선언 전체 적격·revision/late fill·정상 producer/명시 readiness는 남는다 |
+| revision·주문 정합 · I43 | 요청·카드/주문/캠페인 pin 관련 기존 경계 | PROMOTE/REPLAN의 durable revision과 취소 중 부분체결/late fill, 예약 해제·보호 재무장의 전체 연결 인수는 남는다. terminal 이전 예약 조기 해제와 실제 체결 누락/중복이 없어야 한다 |
+| 복구 · `recovery.rs` | 원장 해시/신원 검사와 summary 체크포인트, genesis Tape 재실행 복구 | full-state checkpoint에서 suffix만 재생하는 I44를 완성해야 한다. 기존 genesis 재생을 증분 복구 완료로 재표시하지 않는다 |
+| 상주·실제 데스크 · `live/`, `crypto-surface/src/lib.rs`, `ui/desk/package.json` | 공개 ingest/기록 부품, surface 골격, Vite mockup/계획·저장 미리보기 | I34-b의 상주 Kernel/shadow·supervisor/inbox·저장 인수와 I35의 실제 projection/snapshot/WS/Svelte 화면이 남는다. 미리보기 파일은 거래 데스크 인수 증거가 아니다 |
+| 연구·패키지 제작 · `python/src/crypto_research/`, R10~R12 | 재생·통계·진단의 기존 부품 | 실행 manifest/재개/사건 join·공유 계좌 비용 평가·탐색 이력/holdout·패키지 제작/승격을 한 워크플로로 인수해야 한다. 기존 독립 계좌 equal-weight 통계를 공유 자본 검증으로 사용하지 않는다 |
+
+**첫 작업 묶음의 현재 착수/마감 순서.** v29의 native 사건 보존과 v30의 TP/runner 격리 인수를 출발점으로 삼는다. ① 참조 A/B의 필수 선언을 setup/stage/zone/when/limits/policy_delta/TP까지 대조하고 source/consumer·지원 버전·필수 입력·결손/거부 사유를 확정한다. 이미 닫은 소비는 재구현하지 않고 실제 미지원만 보완한다. ② 위 revision 5단위와 cancel/late fill/예약/보호 정합을 닫는다. ③ 정상 warm-history의 actual map/LSM·복수 후보 중재를 연결한다. ④ `require_entry_programs`의 무조건 차단을 검증된 지원/호환성 판정으로 교체하고, 매 결정의 데이터 시점/입력 적격과 안전/자본 승인을 별도로 확인한다. ⑤ 첫 신규 거래 수명과 A→B 교체를 인수한다. 기존 first-fill·STF/GAP·PYRAMID 폭/실제 adds_filled·보존·TP/runner 인수는 관련 회귀로 보존한다. 정상 거래 실패가 근거를 드러내면 해당 소비 경계로 돌아가며 guard 삭제/시험 우회로 통과시키지 않는다.
+
+**readiness의 완료 재료.** 불변 package/engine/primitive/common-policy 호환, 필수 선언별 실제 소비, 해당 결정에서 필요한 입력의 PIT/available_at·유효기간을 구분해 기록한다. 등록/활성 상태가 실행 적격을 대신하지 않는다. 입력 Missing/Unknown·미지원·stale generation·내용 결손의 증가 거부 사유와 정상 지원 선언의 승인 경로를 함께 확인한다. runtime/desk 재수정 없이 지원 primitive로 만든 새 패키지가 이 판정과 같은 단일 실행 경로를 사용해야 한다.
+
+**각 묶음의 인계 자료.** 선언 또는 상태 계약, 소유 source/consumer 경로, 정상·거부/결손·경계 입력의 기대 결과, 실제 실행 기록, 판단→주문/효과→원장 연결, 남은 미지원 범위를 함께 남긴다. 의미 변경 시 immutable engine/package/manifest를 맞추고 기존 자산 불변을 확인한다. readiness는 컴파일 성공·등록 성공·활성 상태만으로 부여하지 않는다. 조건 Unknown은 신규 증가를 거부하되 공통 의무 보호/감축을 막지 않는다.
+
+**진행 판정 세 관문.** (가) 첫 전체 거래 = ②의 기능 연결 마감. (나) full-state/suffix 복구·상주/저장·실제 데스크·공유 계좌/교체·장애·백업/복원·기존 5일 soak = ② 전체 인수. (다) 동일 커널 재현/원인 분석·비용/통계/탐색 이력/holdout 보고 = ① 인수. 이후 R12에서 지원 primitive 조합의 여러 ③을 kernel/runtime/desk 수정 없이 반복 제작·비교·등록·교체한다. 연구용 참조 A/B는 앞선 ② 인수에 필요한 최소 패키지이며, 수익 전략 다수 탐색을 지금 선행시키지 않는다.
+
+| 순서·귀속 | 구현 범위와 산출 | 실제 인수 입력·기대 결과 | 마감/다음 연결 |
+|---|---|---|---|
+| 1 · I42/I43 조건 지원·시점 | schema/recipe IR→producer→retained/store→frame→program→common action/effect 지원표. actual STF swing/pullback은 campaign별 bounded 확정 근거와 available_at/valid_until/reset을 연결. first-fill 선행 공급·실제 target RETEST도 대조 | 확정 STF close→다음 분→다음 STF close 및 GAP/회복. 선언된 reset까지 유지·경계에서 교체/만료, future/다른 pin/다른 episode 거부. M15 runner swing을 STF로 대체하지 않음. 관측 결손과 관측된 false 구분. 실제 RETEST는 actual 선행 Accept 필요 | 지원된 조건은 실제 source/ref/시각으로 설명되고 미지원은 구체 비호환 거부. 일반 when/axis 정합. 공통 의무 보호/감축 유지. 참조 A/B 필수 선언의 미지원 0인 범위만 readiness 후보 |
+| 2 · I43 구역·익절·러너 | 원래 entry owner의 BUILD/PYRAMID band·TP 사건·runner 선언→공통 zone/목표/잔량 판단→기존 intent/승인/shadow effect/원장 | 동일 체결 prefix에 A/B 선언 차이를 적용하여 예상 구역·추가 수량·분할 익절·잔량·보호/종료 차이 확인. 거부/Unknown에도 공통 보호/감축 작동 | 선언 소비와 실제 수량/effect 차이 추적. tick/step/min-notional·SL no-retreat·reduce-only·R0/회계 항등식 유지. 선언별 허용과 거부를 기록 |
+| 3 · I43 revision·주문 | PROMOTE/REPLAN request→scenario reducer 검증→durable revision→campaign current revision→projection. revision에 영향을 받는 주문/예약/보호 수량 연결 | 승격/재계획 및 취소 요청→부분체결/late fill→terminal. 원래 entry package/recipe pin·E/R0 보존. terminal 전 예약 조기 해제 0, 체결 누락/중복 0, 실제 재고만큼 보호 | request·revision·주문·effect·회계가 같은 결정/원장 순서로 추적. 새 지도나 패키지로 기존 entry 근거를 덮어쓰지 않음 |
+| 4 · I41/I42/I43/I45 첫 전체 거래 | 정상 warm-history의 actual map/LSM→국면/카드→trigger→복수 package/recipe 중재→승인→fill→manage→exit. 소비/호환 범위에 따른 명시 readiness 구현 | 실제 새 거래를 처음부터 생성. 빈 활성 집합/미지원 거부, 여러 제안의 priority/중복/공유 예약 정합. 부분체결 A→B 교체에서 기존 A 관리와 새 B 판단 공존 | 첫 거래 수명·원장/작은 P2/큰 CAS·회계/보호 인수. 복원 캠페인/주입 카드 시험을 정상 신규 진입 증거로 대체하지 않음. 무조건 guard 삭제·시험 bypass 금지 |
+| 5 · I44 전체 상태 복구 | registry/artifact refs·map/LSM·book/revision·campaign/layers·orders/예약·protection·authority·consume/정산 cursor와 durable seq를 일관된 full-state checkpoint로 봉인, suffix 복구 | 승인/체결/effect/보호 재무장 전후 중단, artifact 결손·손상·비호환. full replay와 checkpoint+suffix의 상태/DecisionHash/계좌/보호 일치 | 이미 확정된 효과 재실행 0, 정합 전 신규 증가 0. 시간/RSS/WAL은 기존 예산 실측. genesis 재생 성공을 suffix 복구 완료로 포장하지 않음 |
+| 6 · I34-b 상주 실행·저장 | 기존 공개 ingest/barrier→Tape WAL→동일 Kernel→shadow ledger→checkpoint/projection. supervisor/inbox·capability/freshness·bounded 명령 멱등·TEXT 배열/원자적 중복 처리 연결 | 입력 지연/끊김/중복·writer/inbox 실패·disk watermark. replay와 상주 어댑터에 동일 입력/명령을 넣어 결과 대조. 증가 차단·보호 지속·복귀 정합 | 상주 기술 예산, 모든 저장 경로의 writer/기간/GB 상한/워터마크와 자동 봉인·압축 계약. 거래 증거 삭제 0. 실제 운영 기동은 별도 명시 권한 안에서만 |
+| 7 · I35 실제 데스크 | Rust projection→snapshot/WS delta→Svelte 화면. 패키지/활성 세대·원래 pin·국면/시나리오·why-not·포지션/관리·계좌/비용·authority/capability·건강/저장 표시. 운영 명령은 감사 ingress/receipt 연결 | snapshot→delta, 역순/누락 seq·연결 단절→resync. 활성/비활성/교체 명령의 성공·거부·중복이 runtime receipt와 일치. 승인된 화면/텔레그램 범위 인수 | 실제 원장/projection과 화면 일치. 데스크의 별도 매매 판단/직접 executor 호출 0. mockup·계획 HTML을 실제 데스크 완료로 표시하지 않음 |
+| 8 · I45/I46 교체·공유 계좌·장애 | 5 CORE_SYMBOLS·복수 패키지의 단일 계좌·예약/한도·교체/롤백 E2E. 펀딩 정산 시각 재고·mark 적격·gap/청산 terminal. 기존 26행+패키지 failure matrix | 동시 진입/자본 소진/동일 intent·정산 직전후 fill/late funding·부분체결 교체·missing artifact/stale generation·복구/desk 장애. 회계/보호/멱등 기대 결과 대조 | 독립 계좌 손익 합산으로 대체하지 않음. 수수료/펀딩/손익/재고 항등식, 미해결 divergence/미정의 상태 공개. 기술 적격과 경제성 상태 분리 |
+| 9 · I37 ② 최종 인수 | 백업/복원·정본 5일 soak·지연/RSS·저장 plateau/retention debt·legacy authority zero | 승인된 인수 창에 정상 거래/교체/입력 장애/재기동 복구 포함. 기존 C100 안전/저장/복구/성능 계약 대조 | 전체 경로와 필수 계약 통과 때만 PLATFORM_SHADOW_COMPLETE. 단일 정상 거래·테스트 통과·부품 존재로 ② 완료 선언하지 않음 |
+| 10 · R10 ① 연구 실행 | 같은 Rust 커널의 manifest/등록·실행·재개·실패 상태·사유 진단. code/engine/package/policy/data revision/capability/비용/계좌/창/실험 ID 고정 | 동일 manifest 재현, 변경 신원 재사용 거부, 중단/완료 구분. card/trigger/revision/campaign/exit를 exact 사건/핀으로 join | 두 번째 매매 엔진 없이 재현/원인 분석 연결. join 충돌/미매칭·창 불일치 검출. 과거 결과를 현재 엔진 성과로 재표시하지 않음 |
+| 11 · R11/R05/I33/R07-a/I33-p ① 평가 | 공유 계좌/비용·펀딩/체결 스트레스·cohort·절제·보정 provenance·통계/검정력·탐색 이력·holdout 사다리 연결. Parquet 열 계산/일괄 처리 | 국면/방향/시나리오/entry/manage별 결과와 실패 비용/수익 반납 비교. 실행 실패·데이터 미지원·표본 부족·경제성 미달 구분 | 신원 연결된 재현 보고서까지 ① 인수. holdout/FINAL 잠금·DSR/PBO·기존 경제성 기준 유지. 수익성 합격은 환경 완성과 별도 판정 |
+| 12 · R12 여러 ③ 제작 | template→국면/시나리오/진입/관리 선언→compile→기술 검증→RESEARCH/VALIDATION→동결/경제성 판정→승격 상태→명시 registry 활성. immutable 버전/계보 라이브러리 | 새 패키지를 같은 데이터/비용/계좌로 비교·구성요소 절제·기존 campaign 호환 확인. 검증 실패는 승격 거부 | 지원 primitive 조합의 새 패키지는 kernel/runtime/desk 수정 없이 제작·등록·비교·교체. 새 primitive 필요 시 명시 호환 확장. 결과를 본 뒤 기존 버전/탐색 등록 덮어쓰기 금지 |
+
+**바로 다음 작업의 구체 순서.** 아래는 표의 1~4를 닫는 세부 실행 단위다. 선언 검증·실제 판단 소비·효과/원장 인수를 구분한다.
+
+| 순서·기존 ID | 작업과 사용할 경계 | 인수 입력·기대 결과 및 완료 재료 |
+|---|---|---|
+| ① I43 · 현재 수정 검증 | v25 TOUCH·v26 초기 위험·v27 L14·v28 HELD same-close first-fill 인수는 닫음. 최종11target actual/clippy/safety·40 bundle/과거114파일 불변 통과. native producer/조회6일 경계는 v29에서 추가 인수. 다음은 ②의 필수 선언 소비/적격표 | HELD 실제 Hard TRUE/원래 pin·Touch/보호 재무장→전량 THESIS{PAIR_HELD} 요청→단일 종료/재고·대기0. 기존 TOUCH/초기 위험/L14·RETEST/runner·STF/GAP·owner/교체 회귀 유지. synthetic history/지도·국면 주입·승인 주문 복원 범위이며 정상 신규 승인/readiness는 별도 |
+| ② I42/I43 · 조건·첫 체결 | A/B26조건의 producer→retained/store→frame→program→common action/effect 정적 대응표를 기록했다. TOUCH/CLOSE_BREAK/L14/HELD는 actual first-fill 경계를 인수. v29 actual 보존 경계/공백·회복 인수는 producer/reader 범위다. 다음은 first-fill/복구 소비의 필수 선행 결손과 setup/stage/zone/when/limit/policy_delta/TP 등 필수 선언의 지원/적격 | 정확한 실제 계보만 소비하고 다른 track/view/episode·future·gap·재소비 거부. 선행 결손은 package Unknown/증가 거부를 유지하며 실제 current 사건으로 검증된 common 의무 청산/보호를 veto하지 않음. 임의 PairFired/선행 사건 생성0. source/ref/시각·expiry/reset/consume·미지원/적격 사유를 남김. pure 결손 시험을 actual6일 retention으로, 승인 주문 복원 시험을 정상 신규 승인으로 대체하지 않음 |
+| ③ I43 · PYRAMID 구역·횟수 | 원래 owner/event의 zone use/base/width와 policy_delta를 기존 common pricing·budget·approval 경로에 적용. retest offset=min(common offset, owner width), pullback cap=min(common cap, owner width), offset≤cap. max_pyramid_adds는 실제 adds_filled로 제한 | long/short 같은 체결 prefix에서 더 좁은 폭이 실제 후보 가격/적격 결과를 바꿈. max=1이면 첫 추가에 일부라도 체결된 뒤 둘째 추가 거부, 미체결 요청을 체결 횟수로 세지 않음. common 한도·open-order 중복·continuation 소비·kill·보호·R0 제한 유지. 단순 필드 복사 확인으로 완료하지 않음 |
+| ④ I43 · TP/runner | v30의 bind_take_profit_contract가 원래 entry owner의 TOUCH·T1_NEAR_REJECT·REJECT·BREAK_FAIL 선언을 관리 평가/receipt v3에 전달한다. 의무 사건 누락/ACCEPT 추가는 구체 비호환→선택 행동 DENIED이며 common 감축/보호는 유지한다. 공통 runner_fraction은 ScenarioPolicy→campaign/input/matrix 소유이고 A/B TP 선언은 동일하다 | A/B의 실제 세 정렬 qty/잔량·회계·P2와 비호환5형의 의무 TACTICAL/runner 보호 체결을 격리 인수. 임의 TP 변형/정상 신규 거래 완료가 아니다. 같은 선언 축의 A/B 차이를 강제하지 않음. 다음은 필수 선언 전체 적격 및⑤ revision/주문 정합 |
+| ⑤ I43 · revision·주문 | PROMOTE/REPLAN request→scenario reducer→durable revision→campaign→projection. 영향받는 증가 주문의 cancel handshake·예약·잔량·보호 연결 | 취소 요청 뒤 부분체결/late fill→terminal까지 추적. terminal 전 예약 조기 해제 0, 실제 fill 누락/중복 0, 실제 재고만큼 보호. entry package/recipe pin·E/R0 불변. revision 원인이 원장/화면까지 설명됨 |
+| ⑥ I41/I42 · 정상 입력·중재 | 충분한 warm-history의 actual map/LSM→국면/카드/trigger, 복수 package/recipe의 priority·선언 순서·공유 예약 연결 | 적격/거부 후보가 공존하는 입력에서 선택과 why-not 결정론적 재현. 빈 활성 집합·미확정 H4·GAP·중복 intent·다른 owner/future 참조 거부. 주입 카드/복원 포지션을 정상 첫 진입 증거로 대체하지 않음 |
+| ⑦ I41/I42/I43/I45 · 첫 전체 거래 | 소비 계약을 닫은 범위에 대해 지원/호환/필수 입력으로 명시 readiness 판정 후 격리 신규 거래와 교체 실행 | 국면→카드→진입 승인→fill→관리→exit/회계가 실제 원장에 연결. 부분체결 A→B 교체에서 기존 A 관리와 새 B 판단 공존. 작은 P2/큰 CAS·보호·중복·회계 인수. 무조건 guard 삭제/환경 플래그/시험 우회 금지. 이 마감은 표의 4이며 ② 전체 완료는 표의 9 |
+**순서와 병행.** 위 ①~⑦로 표의 1~4를 닫는다. 복구 스키마와 desk read-model/화면 설계는 상태 계약을 보며 앞서 진행 가능하되, 복구 동작 인수는 revision/주문 상태 정합 뒤, 실제 데스크 인수는 projection 연결 뒤다. 정산 시각 결함은 관련 회계 경로를 만질 때 보완하며 늦어도 8 전에 닫는다. 별도 워커/다른 프로젝트 변경은 이 계획에서 요구하지 않는다.
+
+**작업별 마감 재료.** 해당 기존 ID 상태·변경 파일·실행한 구체 입력/기대 결과·실제 결과·남은 미지원/위험을 세션 결과 1건에 기록한다. 판단 의미 변경은 engine/primitive/package immutable 버전·manifest를 맞추고 과거 자산 해시를 보존한다. 관련 격리 검증·안전 검사·필요한 golden 대조만 수행하고 운영 데이터 복사/새 빌드 사본을 만들지 않는다. 소유 임시물 정리와 확보 용량을 기록한다. 계획 통과를 인수 green으로 올리지 않는다.
+
+**일정 산정과 완료 경계.** 고정 종료일·전체 완료율은 측정 없이 제시하지 않는다. 4 = 한 거래 수명의 기술 인수, 9 = ② 전체 환경/데스크 인수, 10~11 = ① 연구 환경 인수, 12 = 여러 ③ 반복 제작. 기존 5일 soak는 필수 기간이며 나머지는 실제 구현 범위/처리율·빌드/입력량 확인 뒤 갱신한다. 실거래·의존 변경·운영 기동·킬 변경·데이터 삭제·FINAL 개봉·commit/push 권한은 이 계획 작업에서 새로 생기지 않는다.
 
 ## §2. ID 상세
 
@@ -326,7 +735,7 @@
 | C10-08 | `rust/Cargo.toml` lints·profile(overflow-checks, `[profile.dev] debug="line-tables-only"`, `[profile.dev.package."*"] debug=false`), 의존 재배치(data IO 0, datafusion은 `sql` optional 기본 off, rand 제거), arrow/parquet feature 통일 | `rust/Cargo.toml`, crate `Cargo.toml` | clippy exit 0 |
 | C10-09 | `no_private_capability.rs` 확장(범위·토큰, 파일 읽기 실패 = FAIL) | `rust/crypto-shadow/tests/` | ✓ok |
 | C10-10 | `arch_deps.rs`(의존 그래프가 `domain←data←map←scenario←campaign←shadow`의 부분그래프, scenario→campaign 0) · `arch_kernel_purity.rs` | `rust/crypto-runtime/tests/` | T137 |
-| C10-12 | AGENTS §10에 `cargo test -p <crate> --locked`(⑤)·default-members 전체(⑦)와 basetemp 고정 이름 재사용 규약(ARCH §10-7) 추가 | `AGENTS.md` — 2026-09-23 반영(대표님 "문서들 전부 업데이트" 지시) | 지침 diff ✅ |
+| C10-12 | AGENTS §10에 Rust 검증 도구 참조와 짧은 basetemp 규약을 제공(모델·검수 횟수·고정 실행 순서 강제 없음) | `AGENTS.md` — 2026-09-23 반영(대표님 "문서들 전부 업데이트" 지시) | 지침 diff ✅ |
 
 ### I20-d · 레거시 데이터 감축 (10%)
 - 목표(`# unverified initial`): 저장소 `data/` 약 86GB → 10% 끝 ≤ 15GB → 20% 끝(I20-e COLD 이동 뒤) 로컬 레거시 ≤ 5GB. 저장소 기타(.git·Kraken zip·rust/target·research) 약 19GB → ≤ 10GB. `C:/pt` 크립토 몫 → 상한 10GB 유지(I20-b).
@@ -600,7 +1009,9 @@
 |---|---|---|---|
 | C90-22 | Deribit DVOL·감마 벽 · Bybit·OKX OI·펀딩 합산 · 코인베이스 프리미엄 | `live/*`, `crypto_etl`, `crypto-map` | 절제 on/off |
 
-### I33 · 검증 사다리 (90%, 게이트)
+### I33 · 검증 사다리 (연구, 경제성 게이트)
+
+2026-10-01: ② 완료 뒤 R10에서 실행 신원/진단을 정합시킨 후 정식 사다리를 이어간다. 아래 C90-01~08은 **기존 연구 check ID를 보존한 것**이며 현재 90% 플랫폼 check 집합에는 포함하지 않는다. 기존 단독/가설/격자 결과는 존재하지만 현행 커널의 최종 성과·동결 적격·M1 판정으로 전용하지 않는다.
 - **FINAL 개봉 전 확인(2026-09-24 holdout 시드 때 발견)**: 2026-08-21 데스크가 BTC 일봉 전체 이력(2019-09-08~)을 레벨 계산 문맥으로 읽은 기록(`pipeline/results/session_20260821_atlas_desk_ui_redesign.md:183`)이 HF1-KRAKEN FINAL(BTC 2018-01-01~2020-01-01)과 일봉 단위로 겹친다. 성과 열람이 아니라 노출로 보지 않았으나(B05 정의), 개봉 전에 astra 채널로 판정을 받는다. 다른 심볼 열람 여부는 미확인.
 | check | 작업(순서 고정) | T·증거 |
 |---|---|---|
@@ -613,10 +1024,10 @@
 - BTC 2026-09-18은 `CONTRACT_REGRESSION_FIXTURE`로만 쓴다. 복기 문서의 27.7R/35R 가정은 M1·튜닝·holdout 성과에서 제외한다.
 - DSR·PBO 불합격이면 동결 사건을 쓸 수 없고 격자도 바꿀 수 없다. 새 사전 등록이 필요하다.
 
-### R05 · 보정 (90%)
+### R05 · 보정 (연구)
 - evidence_score 버킷별 실현 · 강도 튜플 vs 반응 · 접근 성격 가설 재검증(표본 3일 → 5년) → calibrated_probability 셀 승격 기준. check = C90-03(R07-a와 공유, walk-forward artifact).
 
-### R07-a · 사전 등록 격자 (90%)
+### R07-a · 사전 등록 격자 (연구)
 - 선택 가능한 설정 = DSR의 N = **38개**. 기준 설정에서 1요인씩 바꾸고 상호작용 모서리 4개만 예외. 축: 기준 1 · room_min_r 3 · mgmt.emergency_m 2 · 러너 ⑦ 3 · ⑧ 1 · ⑨ 1 · map.core_cap 2 · map.fatigue_tau_max 2 · ⑭ 1 · map.link 2 · 페그 ⑩ 3 · mgmt.k_trail 2 · horizon 2 · κ 2 · ⑰ R7 EXIT 1 · ⑫ 1 · 모서리 4 · lsm.eps_k 2 · lsm.n_arm 2 · ⑱ 1. 값 = STRATEGY §12.
 - 선택 기준(사전 등록): RESEARCH 창 D-1식 일 로그수익 하한(arm ③)의 DSR 조정값 최대, 동률이면 바뀐 파라미터가 적은 쪽. VALIDATION에서는 선택안 vs 기준 1회만.
 - 나머지 파라미터는 `# unverified initial`로 고정하고 R07 잔여(M1 뒤)로 둔다.
@@ -625,15 +1036,19 @@
 |---|---|---|
 | C90-03 | 격자 38개 사전 등록(결과를 본 뒤 변경 금지) + R05 walk-forward artifact. 목록 밖 config_hash 재생 요청 → 거부 | T135 |
 
-### I33-p · 동결 사건·검정력·forward 선언 (90%)
-- M1 판정 대상 = `policy_fingerprint`(SemanticFingerprint에서 `latency_model_version`을 뺀 해시; latency는 Tape 속성) 중 capability mask = **H1 tier**{BOOK: MISSING, aggTrades 수신시각: MISSING, TEXT: MISSING, mark: A_OFFICIAL 아카이브 또는 B_RECONSTRUCTED}. full-tier(호가 페그·큐 arm) 정책은 M1 PASS를 승계하지 않고 I34-b 시작 때 자기 forward 창을 `declare-forward`로 선언한다.
+### I33-p · 동결 사건·검정력·forward 선언 (연구)
+- M1 판정 대상 = `policy_fingerprint`(SemanticFingerprint에서 `latency_model_version`을 뺀 해시; latency는 Tape 속성) 중 capability mask = **H1 tier**{BOOK: MISSING, aggTrades 수신시각: MISSING, TEXT: MISSING, mark: A_OFFICIAL 아카이브 또는 B_RECONSTRUCTED}. full-tier 정책은 H1의 M1 PASS를 승계하지 않고 해당 경제성 평가 전에 자기 동결/forward 창을 선언한다. I34-b 구현의 선행이 아니다(D-40).
 
 | check | 작업 | T·증거 |
 |---|---|---|
 | C90-06 | 검정력 등록: σ̂_ℓ, VIF, n\*, MDE_FINAL을 holdout 원장에 기록 + H1 mask fingerprint 등록 | 원장 `PowerRegistration` |
 
 ### I34-b · 24/7 shadow 코어 (90%)
-- 선행 = `M0 PASS ∧ M1 ≠ FAIL`(D-33). 1차 운용 정책 = H1 mask fingerprint(라이브에서도 R7·R10 호가를 결정에서 가리고 경계 고정가).
+- 선행 = I39·I42·I43·I44의 기술 측정·안전·패키지·복구 계약. M1 선행 없음(D-40). 참조 패키지 capability mask를 명시적으로 핀하고, H1과 full-tier 성과를 섞지 않는다.
+- 기존 capture-only recorder를 데이터 수집 경로로 재사용하여 공개 수신→입력 시점/순번→Tape WAL→Kernel::step→원장/effect→projection→checkpoint를 하나의 상주 경로로 연결한다. collector가 살아 있다는 사실을 자동매매 환경 가동 증거로 쓰지 않는다.
+- live census→실제 STORAGE/capability·freshness 입력을 커널에 전달하고 supervisor 장애 시 신규 위험 차단·기존 보호/청산 유지, 중복 시작/종료·inbox 재처리·AuthorityState 대사를 검증한다.
+- semantic outbox 보존/상한/월별 봉인·호가/Tape·projection 저장 상한·W1~W5를 runtime 정비에 연결한다. compaction orphan은 소유/manifest/hash를 확인하여 보고하고 승인 없이 삭제하지 않는다. 디스크 고갈 시 증거 없는 효과를 만들지 않는다.
+- ctl 진단은 Arm A 상태와 새 Rust authority를 구분하고 불일치/판정 불가를 표시한다. 로그 tail은 전체 330MB 파일 로드와 `[-0:]` 동작을 수정한다. 봇 기동·중지 권한 및 단일 진입점은 유지한다.
 
 | check | 작업 | T·증거 |
 |---|---|---|
@@ -645,6 +1060,10 @@
 ### I35 · crypto-surface + 데스크 + 텔레그램 (100%)
 - 스택: Rust `crypto-surface`(Axum read model · WS 델타 · `ui/desk` 정적 dist 서빙 · 명령 경계) + **Svelte 5 + Vite + TS(pnpm)** `ui/desk`. Python 화면 서버 0. 화면 구성·기능 = §6.
 - 참고(읽기만): 스톡봇 대시보드 구현 · rewampui(글자 모션·로딩창·앱 실행창·위젯 박스·팝업).
+- 현재 확인 범위: `crypto-surface/src/lib.rs`는 빈 골격, `ui/desk`는 preview 설정/스크립트이며 실제 Svelte 운영 화면은 이 경로에서 미발견이다. 아래 작업을 운영 데스크 완료로 세려면 실제 projection을 연결해야 한다.
+- 구현 순서: I41부터 package pin/registry generation·국면/시나리오/조건/관리 사유·authority/capability·ledger ref가 담긴 readmodel 계약 → crypto-store projection writer → Axum snapshot/API/WS delta → Svelte 셸 및 §6 기존 12축 → why-not/캠페인 관리/패키지 registry 화면 → operator command 감사/거부/중복/재연결.
+- 화면에는 현재 활성 패키지와 열린 캠페인 핀 버전, 기술 적격과 경제성 상태, 패키지 전환 시 새 판단/기존 캠페인 적용 범위를 각각 표시한다. 모든 사유는 커널이 기록한 증거를 읽으며 화면에서 신호·포지션·손익을 재계산하지 않는다.
+- telegram은 기존 승인 범위/비밀 경계를 유지한 알림 이관이다. 임의 수신자 발송이나 새로운 credential 설정은 이번 계획 작업에서 수행하지 않는다.
 
 | check | 작업 | T·증거 |
 |---|---|---|
@@ -652,7 +1071,7 @@
 | C100-02 | LLM 격리, 화면 재계산 0, why-not 응답에 사유 코드 포함 + p95 응답시간 측정 | T25 |
 | C100-03 | 텔레그램 알림 이관(읽기 전용, kill은 `operator_command`) | — |
 
-### I36 · dual-run 진단 (100%, 비게이트)
+### I36 · dual-run 진단 (연구, 비게이트)
 | check | 작업 | T·증거 |
 |---|---|---|
 | C100-04 | 기준선 창 입력으로 v3를 재생한 결과 vs 봉인한 Arm A 원장(같은 기준선 창) divergence census. Arm A 후보 ↔ v3 카드 상태 교차표, fixture 창 제외, BURNED이므로 M1 증거 아님 | 리포트 |
@@ -668,13 +1087,234 @@
 | C100-09 | 백업·복원 훈련 | T122 |
 | C100-10 | legacy authority zero: 봉인 해시 대조, `00_auto_trade` → `legacy/`, legacy 쓰기 0 | 해시 |
 | C100-11 | 승인받은 레거시 처분 실행, 문서·화면 재생성, `--check` exit 0 | exit 0 |
-| C100-12 | ⑦ 전체 회귀 | 요약 줄 |
+| C100-12 | 최종 통합·전체 회귀 검증 | 실행 증거 |
 
 ### R06 · R07 · R08 · R09 (연구, 막대 밖)
 - R06 레시피 연구: 추세선(L3)·밴드 회귀(RF1)·naked POC 자석(L2)·옵션 만기(R_gex)·이벤트(PB06) 부품을 Tier A 패키지 후보로. 착수 조건 = T48, 표준 사다리 통과 시만.
 - R07 잔여 튜닝: R07-a 밖 파라미터, M1 뒤, 사전 등록 실험. 미측정 = INCONCLUSIVE.
 - R08 양방향·헤지: 격리 simulator, 무손절 원안 R00 vs 제한안 R01, T22(헤지, D-27 심볼당 one-way에 따라 이관)·T28.
 - R09 포지셔닝·펀딩·이벤트·상대강도. 옵션·forceOrder 원시는 승인 시 `data/research_v3/lake_optional/` 별도 예산.
+
+### I39 · 식별·PIT·측정 신뢰 차단점 (90%)
+
+**부족한 점과 근거.** `crypto-runtime/src/replay/kernel_run.rs`의 엔진 v8이 판단 의미 변경 뒤에도 같아 이전/이후 RunKey가 같은 사례를 확인했다. `scripts/research/r07a_grid_run.sh`는 summary 존재만으로 재사용한다. `crypto-map/src/liquidation/interval.rs`의 시작 OI 조회는 종료 조회와 달리 admitted_at 필터가 없다. 현재 데이터에서 실제 누출 발생은 미확인이나 수정 데이터에서 미래정보를 읽을 수 있는 경로를 닫아야 한다. 상세 추적 = 10-01 감사 세션.
+
+- 수정 범위: 엔진/primitive 의미 버전·전체 패키지 content hash·데이터 manifest/capability·정책 fingerprint가 실행 신원에 포함되는 계약을 확인하고 보완한다. 배포 빌드 ID만 바뀐 경우와 판단 의미 변경을 구분한다.
+- 구 결과는 덮어쓰지 않고 기존 엔진/오염 가능성/사용 가능한 증거 범위를 기록한다. 새 신원 결과만 별도 생성하고, 미완료/실패 출력은 재사용 완료로 읽지 않는다. 프로세스 exit code를 보존한다.
+- OI·관측·모델·수정 레코드의 available/admitted_at을 같은 decision_at 계약으로 검사한다. HOLDOUT 잠금은 유지하며 운영 데이터 재생/개봉은 이번 작업에 포함하지 않는다.
+- 대규모 fresh build 전 공유 target 용량을 실측한다. 감사 때 12.9GB로 Z11 8GB 초과였다. 소유 debug/증분 캐시 정리는 기존 권한 범위를 확인하고 처리하며 새 target 사본을 만들지 않는다.
+
+| check | 구현·판정 |
+|---|---|
+| C90-24 | 같은 의미·입력은 같은 신원/DecisionHash, 패키지 내용·정책 의미·엔진 의미가 달라지면 다른 신원. 구 summary를 새 실행 성공으로 오인하지 않는 fixture |
+| C90-25 | 초기/종료 OI·late/corrected row가 decision_at 뒤면 배제. 동일 커널의 유한 격리 Tape 결정론·기존 안전/PIT 계약을 현재 소스로 검사 |
+
+**구현 진행(2026-10-01, I39 🟡).** v9 신원·파싱 MMR 조건·venue seal/history 지문·source 로딩 전후 대조를 추가했다. 시작 OI admission 필터를 종료 OI와 맞췄다. kernel-stage는 기존 출력 덮어쓰기 대신 completion 봉인과 현재 기대 header 일치를 확인한 `--resume`만 허용하며, runner는 child 실패를 보존한다. 실제 커널의 유한 격리 lake fixture에서 동일 출력/DecisionHash·패키지 관리 파라미터/정책/MMR/warm-up 변경 거부·로딩 중 source 변경 거부를 검사했다. 전체 패키지 평가/활성화 완료로 해석하지 않는다. 기존 운영 lake golden 재동결·debug/release 비교·상주 성능 예산은 이번 범위에서 미실행이며 최종 플랫폼 인수에 남긴다. 실행한 시험과 제한의 정본 = `pipeline/results/session_20261001_i39_identity_pit.md`. 눈금/경제성 상태 변화 없음.
+
+### I40 · 전체 패키지 계약·컴파일 IR (90%)
+
+**부족한 점.** 현재 RecipePackage 스키마/컴파일러는 트리거 중심이고 국면·시나리오·진입 후 관리 전체를 런타임에 공급하는 계약이 아니다. 기존 9 레시피·조건 enum·stage·관리 primitive를 재사용한다.
+
+- 범위: `strategies/schema/`, `strategies/packages/`, domain 식별/IR 계약, scenario 컴파일러. 새 full-package schema와 레시피 어댑터의 호환표를 확정한다. 기존 경로·레시피 자산을 조용히 삭제하거나 같은 버전에 다른 의미를 넣지 않는다.
+- manifest에 식별/내용 hash/schema/engine 호환/필수 capability/심볼·TF/국면/시나리오/진입/관리/검증 계보를 포함한다. 정책과 데이터 artifact의 버전/시점/출처를 묶는다.
+- 기존 predicate/primitive를 조합하는 형식 있는 조건/상태전이 IR를 컴파일한다. 미지원 표현·누락 섹션·잘못된 임계값·비호환 primitive는 구체 사유로 실패한다. 빠진 조건을 공통 기본값으로 몰래 바꿔 통과시키지 않는다.
+- 숫자는 manifest/계층 설정에 두고 근거 또는 unverified initial 표기를 유지한다. 패키지에서 공통 kill/symbol/approval 보호를 바꾸는 선언은 거부한다. 새 런타임 언어·의존성 설치는 계획만으로 하지 않는다.
+
+| check | 구현·판정 |
+|---|---|
+| C90-26 | A/B fixture의 동일 선언이 정준 IR/hash로 재현되고, 국면·시나리오·entry·management 모든 섹션이 검증·보존됨 |
+| C90-27 | 누락/비호환/범위 밖/금지 권한/중복 ID-version 내용 변경 거부. 기존 레시피 어댑터 의미 일치 |
+
+**구현 진행(2026-10-01, I40 🟡).** `strategy_bundle.v1` → `strategy_bundle_ir.v1` 계약/컴파일, 7 primitive 호환표, 참조 레시피 전체 본문·관리 축/단계 인덱스, All/Any/Not 프로그램, 내용/공통 정책/IR hash, 불변 catalog와 봉인 파일 로더를 구현했다. DRAFT·UNMEASURED A/B 참조 선언과 산출물은 기술 인수용이며 현재 매매 결정 경로에 활성화하지 않는다. 모든 섹션 누락·비호환·범위/권한·미선언 capability·조건 phase/소유 위반·동일 버전 덮어쓰기·변조 IR는 거부한다. C90-26·27에 대한 격리 compiler/CLI fixture 증거를 기록하며 눈금 완료·경제성 승격을 선언하지 않는다. JSON schema는 계약 mirror/root 정합을 검사했고 별도 표준 validator 설치/전수 검증은 하지 않았다. 실제 등록/핀·평가/관리·E2E는 I41~I45에 남는다. 근거 = `pipeline/results/session_20261001_i40_full_bundle_ir.md`.
+
+### I41 · 레지스트리·선택·활성화·핀 (90%)
+
+**부족한 점.** 기존 첫 recipe 경로를 명시 registry selector와 full pin 전달로 전환 중이다. 조건/관리 IR 프로그램 소비가 남아 있어 신규 위험 증가는 명시 거부한다. 복수 실제 제안 arbitration, 체결 있는 전체 교체와 durable 재기동 인수는 남는다.
+
+- registry는 컴파일된 전체 IR와 immutable package handle을 보관한다. 단순 ID 목록만 커널에 전달하지 않는다. 시작 시 명시적 활성 집합을 읽고 schema/engine·필수 입력·심볼·TF·lifecycle을 검사한다.
+- 활성 집합 변경은 command ID/nonce·요청 세대·검증 결과를 기록하고 step 경계에서 새 generation을 적용한다. 동일 명령 재전송은 동일 결과이고 유효하지 않은 집합은 부분 적용하지 않는다.
+- 복수 패키지/카드가 같은 심볼/방향/사건을 제안할 때 명시적 우선순위·기존 arbitration·intent 멱등·공유 자본 승인을 적용한다. 디렉터리 이름·파일 열거 순서를 의사결정으로 쓰지 않는다.
+- 신규 카드/intent/주문/campaign의 전체 pin을 영속화한다. deactivate는 신규 위험 제안 차단 및 대기 증가 intent 정합, 기존 캠페인은 핀 평가기로 관리한다. 참조되지 않는 버전의 정리는 소유/보존 계약을 충족한 별도 작업이다.
+
+| check | 구현·판정 |
+|---|---|
+| C90-28 | 디렉터리 순서와 무관한 선택·적격성 거부·충돌 arbitration·활성 명령 중복/부분 적용 방지 |
+| C90-29 | A→B 교체 후 신규 판단 B, 기존 A 캠페인/부분체결/대기 intent 핀 유지·정합. 재기동해도 동일 |
+
+**구현 진행(2026-10-01, I41 🟡).** bounded registry·활성 명령·startup 신원에 full PackagePin을 카드/intent/campaign/order 및 durable revision/order/campaign payload로 연결했다. 선택은 priority/key와 entry 선언 순서이며 catch-up 카드에 미래 세대 명령을 적용하지 않는다. deactivate된 본문/원래 캠페인 pin은 보존한다. 대기 증가 주문은 기존 cancel handshake를 통해 취소하며 이미 체결된 수량과 보호를 유지한다. engine v10·참조 A/B 0.2.0을 추가하고 v9/0.1.0은 읽기 가능한 과거 자산으로 보존한다. 기존 primitive/과거 기록의 pin None은 decode하되 신규 runtime 증가는 허용하지 않는다. standalone diagnostic ScenarioDriver는 NoPackages로 카드 생성 권한이 없으며 R10은 registry를 명시 조립해야 한다.
+
+I41 인수 당시 국면·시나리오·진입 및 관리 프로그램은 실제 평가하지 않았다. 후속 I42에서 국면/create·생성 room/TTL 및 pinned 무효화·재가격 floor를 소비했으며 단계 진입·관리는 남는다. I42/I43 통합 인수 전에는 기술 활성에도 PACKAGE_PROGRAMS_UNBOUND로 BUILD/PYRAMID 신규 증가를 거부하며 공통 정책으로 대신 실행하지 않는다. 기존 캠페인의 보호/위험 감소는 기존 결정적 경로이며 핀 관리 프로그램의 완료 증거가 아니다. source identity/startup 및 격리 pin/교체 시험의 상세 결과와 제한 = `pipeline/results/session_20261001_i41_card_order_pins.md`. C90-28·29 전량 완료, 실제 판단 차이, full-state checkpoint/suffix 복구 또는 경제성 승격을 선언하지 않는다. 기존 명령 경계 증거 = `pipeline/results/session_20261001_i41_registry_boundary.md`.
+
+### I42 · 국면·시나리오·진입 실제 평가 (90%)
+
+**부족한 점.** current hit의 pinned recipe setup/조건/stage 평가와 P2 receipt에 이어 단계 생략·구역을 카드 생성/재가격·runtime 선택·qualification/intent/budget에 연결했다. v15 후속은 선언 순서의 복수 recipe 후보를 평가하고 False/Unknown/미발화 뒤 다음 후보를 검사한다. 조건 어댑터의 남은 근거·여러 패키지 경합·정상 생산자부터의 전체 진입 인수는 남는다. `require_entry_programs`는 관리 등 통합 미완료로 명시 거부를 유지한다.
+
+- `crypto-map`의 관측/구조/LSM/추세 사실을 그대로 공급하고, `crypto-scenario`에서 패키지 국면 해석·카드 생성/우선순위·무효화·TTL을 평가한다. 패키지별 미래 관측·별도 collector는 없다.
+- 카드가 허용한 패키지 pin으로 조건과 stage를 평가하고, 관찰→후보→발화→무효/만료→EntryIntent로 전달한다. `qualify_stage`·기하·가격/비용/여지·동일 사건 consume primitive를 재사용한다.
+- 현행 `bundle/expression.rs`의 postfix Program을 순수 평가하고 사실은 참/거짓/미확인으로 구분한다. 미확인의 NOT도 미확인이며 신규 위험 허용으로 바꾸지 않는다. `max_stack`/operand/condition index/소유 검증을 유지한다. direction/health/maturity의 TF별 확인 시각, LSM/level event, alignment/grade/variant, capability는 실제 생산 경로의 `available_at ≤ decision_at` 사실만 읽는다. H1 판단에서 H4가 닫히지 않은 시점도 최신 확인 H4와 결손/열화 상태를 명시적으로 공급하고, 미래·결측·다른 recipe condition을 공통 기본값으로 대신하지 않는다.
+- selector의 scope/recipe metadata 적격을 국면/시나리오 조건 통과로 쓰지 않는다. 실제 program 결과와 참조 사실/거부 사유를 기록하고, 패키지별 조건/단계/관리 파라미터가 결정에 영향 주는 것을 동일 유한 Tape의 기대 결과로 검사한다. I42/I43 통합 인수 전 `PACKAGE_PROGRAMS_UNBOUND` 차단을 유지한다.
+- 첫 참조 A는 기존 시나리오 우선 의미를 옮겨 parity를 확인한다. 참조 B는 한 국면/시나리오/진입 정책을 명시적으로 달리하여 같은 Tape에서 기대 판단 차이를 증명한다. 이름/metadata 차이만으로 교체를 증명하지 않는다.
+- 예외·저신뢰·입력 결측은 declared capability와 공통 안전 규칙에 따라 관망/보호전용으로 닫고 reason/evidence ref를 projection에 남긴다.
+
+| check | 구현·판정 |
+|---|---|
+| C90-30 | 패키지 선언 변경 → 국면/카드/조건/단계/진입 결정의 기대 변화. 원인이 package hash·조건·입력 ref로 추적됨 |
+| C90-31 | 무효화·만료·미지원 capability·kill·중복·5심볼 제한에서도 단일 campaign 승인 경로 유지, 결정론/PIT PASS |
+
+**I42 구현 진행(2026-10-01, 🟡).** 순수 three-valued/PIT 평가기→실제 registry→ScenarioBook 국면/create와 생성 room/TTL을 연결했다. lane별 확정 trend 관측·결손/만료 시각을 공급하며 허용/거부 PackageDecisionRecord를 P2 PackageEvaluated로 전달하는 코드를 추가했다. 동일 유한 book 입력의 선언 차이, 실제 빈/gapped driver cache, 순수 평가기 및 기존 계약 16개 target 격리 실행 통과. engine v11·참조 A/B 0.3.0 compile/verify 통과, 과거 자산 보존. 후속 수명 구현(v12/A·B 0.4.0)은 참→미체결 Invalidated, 미확인→entry 보류, 체결 카드의 핀/I/E/기하·단계 보존과 invalidate latch를 연결했다. 다음 close/관측 expiry까지의 평가만 인정하며 digest로 revision 원인을 연결한다. common floor와 package floor의 max를 재가격·nearer T1·stage limit·sweep 계산에 적용했다. 새 수명/재가격 6건 및 선택 16 target 격리 실행·clippy·8개 version compile/verify 통과. recipe/entry·실제 coverage/정상 생산자→진입·kernel→store 평가 기록 E2E·큰 trace의 16KB/CAS 계약·I43 관리는 남는다. C90-30·31 전량 완료나 전체 Tape 진입/경제성 인수가 아니다. 근거 = `pipeline/results/session_20261001_i42_card_programs.md`, `pipeline/results/session_20261001_i42_card_lifecycle.md`.
+
+I42 후속 단계 평가(v13/A·B 0.5.0)는 실제 common hit의 TF·앵커·방향·가격 기준·확정 방식·시각·선행 사건과 recipe setup을 대조하고 stage any_of AND bundle when를 평가한다. reset epoch별 조건 소비 키와 이전 ledger decode를 연결했으며 runtime은 intent 소비 전에 PackageEntryRecord를 P2로 전달한다. 현재 alignment 사실은 실제 trend 관측/BTC context에서 읽고 expiry를 유지한다. 단계/부정·이력 결손·소비·CONFIRMATION/CONVICTION 6건과 pinned IR→격리 실제 writer roundtrip 1건·선택 14 target 회귀 및 10개 불변 버전 compile/verify 통과. 현재 common hit 외의 근거, phase/보호/증거/다른 앵커·방향, package skipped 단계/더 좁은 build zone, 실제 coverage/정상 생산자→kernel 신규 진입·체결·관리 E2E는 남는다. D1 최소 365봉 등 warm-up 계약을 짧은 fixture로 완화하지 않는다. PACKAGE_PROGRAMS_UNBOUND 유지, C90-30·31 전량 완료 아님. 증거 = `pipeline/results/session_20261001_i42_entry_programs.md`.
+
+I42 후속 단계 계획(v14/A·B 0.6.0)은 feeds/skipped와 exact recipe version·자기 build zone의 tighten-only 폭을 카드 생성/재가격과 runtime 후보 선택·qualification/intent cap으로 전달한다. book.stage_plan과 campaign BUILD 예산/계획이 같은 card.stages를 읽고 미사용 위험은 재배분하지 않는다. 새 순수 5·registry→TOUCH reprice→production budget 1과 선택 14 target/private 7·clippy·12 version compile/verify 통과. 과거 30파일 byte/hash 변경 0. 실제 전체 신규 주문/체결/관리와 복수 실제 후보 전체 평가는 남는다. 증거 = `pipeline/results/session_20261001_i42_stage_plan.md`.
+
+### I43 · 진입 후 관리·revision·주문 정합 (90%)
+
+**소유 신원 선행 연결(2026-10-01).** 관리 본문 소비 전 실제 선택 recipe의 손실을 보완했다. v16/참조 A·B 0.8.0은 winner를 exact version으로 PostedStage/EntryCandidate·승인 주문에 전달하고 CampaignPin.entry_recipe를 첫 승인에서 고정한다. 후속 BUILD의 선택은 자기 주문에 기록하되 원래 owner를 덮어쓰지 않는다. PYRAMID는 원래 owner를 읽는다. 기존 캠페인과 단계/버전/허용 집합 정합을 예약 전 및 effect 경계에서 검사한다. None/추측/버전 변경은 신규 증가의 관리 신원으로 쓸 수 없다. 1차 선택 회귀·archive 검증과 최종 보완 회귀를 구분하며 actual axes/program·revision·정상 신규 거래 인수는 남긴다. 증거 = `pipeline/results/session_20261001_i43_recipe_owner.md`. I42의 남은 조건/정상 history 작업을 완료로 올리거나 I43 전체 선행을 충족했다는 뜻이 아니다.
+
+**선택 관리 프로그램 부분 소비(2026-10-01 13:54).** v17/참조 A·B 0.9.0은 원래 entry owner의 네 management when과 declared PYRAMID event를 실제 runtime ManageInput에 전달한다. R11 ACCEPT와 전용 행의 BUILD/PYRAMID/PROMOTE/REPLAN을 함께 제한하며 공통 보호·취소·감축·재무장·ratchet/비상 종료는 계속한다. 실제 확인봉/선행 swing의 STF/BAR pullback condition과 확정 cache 사실을 읽고 다른 관리 조건은 Unsupported다. 관리 owner 오류 시 DENIED/R10 UNKNOWN_UNSUPPORTED, P2 신원/평가 근거·동일 분 trace 미누적을 격리 kernel/writer에서 확인했다. 초기 감축 fixture의 대기 수량 0/감축 기대를 실제 대기 수량으로 정합한 뒤 선택 15 target·clippy/safety·18 bundle verify 통과, 과거 48파일 byte/hash 변경 0. 정상 첫 신규 진입→체결 관리 인수가 아니며 PACKAGE_PROGRAMS_UNBOUND 유지. 증거 = `pipeline/results/session_20261001_i43_management_programs.md`.
+
+**현재 부족한 점(v19 기준).** 네 선택 관리 프로그램과 5개 축의 실제 근거 일부는 연결했다. 축 전체를 미구현으로 취급하지 않는다. 남은 것은 허용 조건/속성의 지원 범위·분 사이 STF swing/pullback 유효 기간·first-fill 선행 공급·실제 target RETEST, BUILD/PYRAMID 구역·익절/러너 선언 소비, PROMOTE/REPLAN의 ScenarioChangeRequest→ScenarioRevision 및 주문 정합, 정상 신규 거래 전체 인수다. 부분 소비와 해당 상태전이 전체 배선을 구분한다. 최신 증거 = `pipeline/results/session_20261001_i43_management_conditions.md`.
+
+- 패키지 pin의 BUILD/추가·PYRAMID·익절·러너·SL·승격·재계획·종료 조건을 평가하고 기존 닫힌 action enum의 ManageIntent로 출력한다. 공통 deterministic clamp·위험/자본 승인·SL no-retreat·reduce-only를 최종 적용한다.
+- PROMOTE/REPLAN: request 생성→scenario reducer 검사→revision durable 기록→campaign current revision 반영→projection까지 같은 결정 순서로 연결한다. entry card pin·E/R0 불변은 유지한다.
+- 카드/관리 revision 변경 시 미체결·예약·취소중 체결·부분체결 잔량·보호 수량을 정합시킨다. 거래 원장 update/delete로 교정하지 않는다.
+- LLM 출력이 있더라도 schema·시점·confidence·clamp 계약을 적용하고 실패 시 기존 정적 안전 관리로 간다. 경제성 미입증이라는 이유로 별도 위험 승인 우회나 새 action을 만들지 않는다.
+
+| check | 구현·판정 |
+|---|---|
+| C90-32 | 같은 체결 뒤 A/B 관리 차이, PROMOTE/REPLAN의 request→revision→campaign→ledger→desk 원인 추적 |
+| C90-33 | ADD/부분체결/late fill·kill 이후 감축·보호·SL no-retreat·reduce-only·예약/잔량·R0/회계 항등식 |
+
+### I44 · 전체 상태 checkpoint·복구 (90%)
+
+**부족한 점.** 기존 recovery는 checkpoint/ledger를 검증한 뒤 genesis부터 Tape를 재생한다. checkpoint summary를 전체 커널 상태 복원으로 읽을 수 없다. 기존 chain 검증은 보존한다.
+
+- full-state checkpoint에 map/LSM episode·scenario book/revision·registry/패키지 artifact refs·campaign/layer·order/fill/예약·protection·authority epoch·consume/idempotency·정산 cursor와 durable sequence를 담는다. 중복 데이터 전체를 틱마다 append하지 않는다.
+- 일관된 checkpoint 봉인 후 suffix Tape/원장 대사로 복구한다. 효과가 확정된 seq와 아직 확정되지 않은 제안을 구분하여 shadow effect 정확히 1회를 유지한다.
+- schema/engine/패키지 artifact 불일치·손상·raw 누락을 검출하고 복구 검증 전 신규 0, 기존 protection은 승인된 정합 정책으로 유지한다. genesis 재생은 명시적 진단 경로로 남기되 성공을 가장하는 silent fallback은 없다.
+- 시간·메모리·WAL 증가량을 실제 측정하여 ARCH 예산을 충족한다. 새 임의 성능 합격선을 만들지 않는다. 모든 store 작업은 격리 fixture 대상이다.
+
+| check | 구현·판정 |
+|---|---|
+| C90-34 | full replay와 checkpoint+suffix의 DecisionHash/상태/계좌/보호 일치, package pin/authority/중복 cursor 보존 |
+| C90-35 | 승인 전후·체결/응답 유실·보호 재무장·snapshot 손상/비호환·disk-full 장애 주입의 정합/보호전용·기존 예산 |
+
+### I45 · 참조 전체 패키지 A/B와 교체 E2E (100%)
+
+- A = 현재 시나리오 우선 기준 정책을 전체 패키지로 묶은 참조 버전. B = 국면/시나리오·진입·관리 중 기대 차이를 fixture에 명시한 참조 버전. 시장 수익을 주장하는 새 전략 개발은 아니다.
+- 두 버전은 실제 compiled IR·공통 kernel·shadow·projection을 통과한다. 테스트용 별도 executor/대체 kernel은 만들지 않는다. fixture는 격리된 공개 형식 Tape이며 FINAL/운영 store를 읽지 않는다.
+- 운영자 활성 집합 A→B→비활성/롤백을 command 경계로 검증한다. 열려 있는 A 캠페인은 A로 유지, 새 B 캠페인은 B로 생성, 대기 위험 증가 취소/정합과 감축·보호는 독립 확인한다.
+
+| check | 구현·판정 |
+|---|---|
+| C100-13 | package→국면→카드→발화→entry→fill→management→exit/회계→desk의 참조 A/B E2E |
+| C100-14 | 부분체결/대기 주문/기존 캠페인이 있는 교체·비활성·재부팅·롤백에서 핀·멱등·증거 유지 |
+| C100-15 | 동일 활성 사건·Tape로 replay와 상주 입력 어댑터 결과 일치, 기술 적격/경제성 상태 분리 표시 |
+
+### I46 · 패키지 실패·공유 자본·명령 인수 (100%)
+
+- 확인된 회계/시점 제한도 인수 전에 처리한다. 펀딩 이벤트의 정확한 정산 시각 재고를 기준으로 비용을 한 번만 기록하고, 정산 직전/직후 체결·부분체결·late arrival를 검증한다. LAST_1M과 실제 mark를 동일 입력으로 취급하지 않으며 필요한 mark가 없으면 capability/평가 적격을 명시한다. margin feasibility와 별도로 청산/가격 gap/보호 사건의 회계·terminal 계약을 점검하고, 미지원 경로는 정의된 정합 대기/보호전용으로 닫는다. 거래 상태나 손익이 정의되지 않는 경로가 남으면 플랫폼 완료로 처리하지 않는다.
+- 기존 failure matrix 26항목을 보존하고 패키지 계층의 구체 실패를 추가한다. 금지 schema/권한·hash 위조·missing pinned artifact·활성 command stale generation·중복 command·복수 패키지 동일 intent·교체 중 partial fill·checkpoint 호환 실패·필수 capability 이탈을 포함한다. 고정 모델/검수 횟수를 추가하지 않는다.
+- CORE_SYMBOLS 5개와 여러 패키지 후보가 하나의 계좌에서 경합하는 유한 fixture를 사용한다. 독립 계좌 4개 손익 합산을 공유 자본 인수로 쓰지 않는다.
+- desk 연결 끊김·out-of-order delta·snapshot resync·명령 거부/중복·inbox 장애 시 표시와 authority 정합을 검사한다. 화면은 신호/포지션을 재계산하거나 execution을 직접 호출하지 않는다.
+
+| check | 구현·판정 |
+|---|---|
+| C100-16 | 기존+패키지 failure matrix 기대 결과·실측 증거·미해결 red 기록. 실패를 fallback/숨김으로 통과시키지 않음 |
+| C100-17 | 5심볼·공유 자본·복수 패키지 예약·중복·부분체결·보호·정산 시점 재고·mark 적격·청산/gap terminal·손익/펀딩/수수료 항등식 |
+| C100-18 | surface/desk snapshot+delta·authority/활성 명령 경계·거부 사유·재연결 일치 |
+
+### R10 · 연구 실행기·재현·원인 진단 (연구)
+
+**② I37 인수 뒤 ①의 주 작업.** 기본 replay/PIT/결정론 검증(I39)은 먼저 해야 한다. 기존 Python 연구·Rust replay·Parquet 레이크·holdout 원장을 재사용하며 두 번째 매매 엔진을 만들지 않는다.
+
+- 실행 manifest: 코드/engine/primitive·package bundle·입력 manifest/수정판·capability·정책/비용·기간·초기 계좌·실험 등록을 묶는다. 동일 신원의 완료/실패/중단을 분리하고 resume는 검증한 동일 신원에만 적용한다.
+- I39에서 반영한 `r07a_grid_run.sh`의 Rust `--resume` 위임·exit code 실패 전파와 완료 출력 봉인을 재사용한다. 이를 다시 미구현으로 처리하지 않는다. 연구 소비자가 summary 뒤 funnel/봉인 구조를 올바르게 읽는지, 분석기의 glob 기반 최신 revision 접근이 정확한 manifest/PIT 신원으로 연결되는지 검증한다. manifest PIT reader가 승인한 데이터만 소비한다.
+- `entry_diag.py`의 진입/종료/TTL/outcome 관측 창을 공통 card creation·trigger·revision·campaign event로 정렬한다. card_id 단독 join 대신 정확한 사건/판본/핀 기준으로 연결하고 미매칭/상충을 명시적으로 집계한다.
+- 후보→관망/탈락→진입→구축→관리→종료의 사유를 연결해 왜 진입했고 왜 안 했는지, 어느 관리가 결과를 바꿨는지 비교한다. large row 처리는 Parquet/열 계산·일괄 집계를 쓴다.
+- 완료: 같은 manifest 재생 동일 hash/회계·변경 manifest 재사용 거부·중단/재개 정합·연결 안 된 이벤트 검출·분석 창 불일치 0 또는 명시적 제외 사유. 구 연구 수치를 새 엔진의 성과로 재표시하지 않는다.
+
+### R11 · 연구 통계·체결/펀딩·cohort 평가 (연구)
+
+- standalone은 심볼별 격리 진단으로 유지하고 공유 5심볼 계좌 평가를 별도로 완성한다. 비용/체결 arm·펀딩 정산 시각의 실제 보유 수량·mark/청산 모형의 가용 데이터/오차를 명시한다. margin feasibility 구현을 전체 청산 사건 모형 완료로 세지 않는다.
+- 회계/정산 모형 결함은 경제성 결과 해석 전에 해결한다. 공통 execution·정산·보호 구현이 바뀌면 관련 I39/I43/I46 계약을 다시 검증하며 연구 영역에 우회 모형을 만들지 않는다.
+- 레짐/방향/시나리오/entry/manage 단계별 cohort·실패 비용·수익 반납·반사실 비교를 정의한다. 지금 관측된 음의 총손익만으로 선택 편향을 원인이라고 단정하지 않는다.
+- R05 보정 artifact·70건 텍스트 human-label 평가·ablation은 라벨/훈련/평가 창을 분리하고 시점/holdout 적격을 검증한다. 미측정은 미측정이며 TEXT 결측 시 결정적 안전 경로를 유지한다.
+- 탐색 이력·38격자 등록·DSR/PBO·검정력·M1 대상 fingerprint·FINAL 1회·새 forward 창을 유지한다. 누적 연구 실패와 정식 M1 FAIL을 구분한다. 새 후보는 새 연구 ID로 등록한다.
+- 완료: 실행 신원에 연결된 통계/원인/비용/공유 계좌 보고서·artifact provenance·부재 데이터/표본 부족 상태가 재현되며 경제성 승인 기준을 완화하지 않는다.
+
+### R12 · 패키지 생성·비교·검증·승격 (연구)
+
+- 연구 template→가설/국면/시나리오/진입/관리 선언→full-package compile→기술 호환→RESEARCH 비교→VALIDATION→동결/holdout 경제성→승격 상태→명시 활성 명령을 같은 registry 계약으로 연결한다.
+- 패키지끼리 공통 기준선·동일 데이터/비용/계좌로 비교하고 각 구성요소 절제와 사유 변화·리스크/회계·기존 캠페인 호환성을 기록한다. 평가 결과를 본 뒤 기존 prereg/버전을 덮어쓰지 않는다.
+- 패키지 라이브러리는 immutable 버전·실험 계보·기술 적격·경제성 상태를 표시한다. 기술 참조/연구 FAIL을 성과 검증 패키지로 승격하지 않는다. 반복 생성은 매번 kernel/runtime/desk를 수정하지 않아도 되어야 한다.
+- 기존 R06/R07/R08/R09는 이 환경을 소비하는 개별 연구 주제로 유지한다. 새로운 primitive가 필요하면 호환 버전·증거·회귀가 있는 명시 확장으로 처리한다.
+
+### I47 · 데이터 축 확장: 무료 원천 수집 + 자체 가공 (연구)
+
+대표님 2026-10-03 지시. 원칙 = PLAN "데이터 자산·진행 순서". 새 원천마다 소유 writer·보존·GB 상한·워터마크(ARCH §3), 출처 등급(`A_OBSERVED`/`B_RECONSTRUCTED`/`C_MODELLED`/`D_ESTIMATED`), `available_at ≤ 결정 시각`(I1) 시험을 갖춘다. **완료 = 커널 증거 항목이 실제로 읽음**(AGENTS §5). 백필 불가 원천은 축적 수집 없이 I34-b 실시간 입력으로만 쓰고 재생에서는 MISSING. 확인 표기: ✔ = 2026-10-03 원문/목록 직접 확인, ? = 미확인(착수 전 확인).
+
+**A. 백필 가능 — 우선 (이미 쓰는 Binance 아카이브 = klines·aggTrades·fundingRate·markPriceKlines·metrics)**
+
+| # | 원천 | 확인 | 만들 지표(축) |
+|---|---|---|---|
+| A1 | data.binance.vision `futures/um` `premiumIndexKlines`·`indexPriceKlines` (BTCUSDT 1h 월별 2020-01~2026-09) | ✔ | 프리미엄·perp 베이시스·연율 캐리(거래소 간·베이시스) |
+| A2 | data.binance.vision `futures/um/daily/bookDepth` (BTCUSDT 2023-01-01~, ±% 깊이 스냅샷; 필드 ?) | ✔ 시작일 | 호가 깊이 비대칭·유동성 얇음(미세구조, 2023 이후만) |
+| A3 | data.binance.vision `bookTicker`·`trades` | ✔ 존재 / 기간 ? | 스프레드·미시가격 이력(미세구조) |
+| A4 | data.binance.vision `option/daily/EOHSummary`(BTCUSDT 2023-05-18~, 끝 ?)·`BVOLIndex`(BTC·ETH) | ✔ 시작일 | Binance 옵션 IV·그릭스 이력 → skew·기간구조 부분 백필(옵션) |
+| A5 | DefiLlama `stablecoins.llama.fi/stablecoincharts/all` (키 없음, 2017-11-29~, `totalCirculatingUSD`) | ✔ (이용약관 ?) | 스테이블코인 공급 증감 = 유동성 레짐(거시·유동성) |
+| A6 | 자체 OHLCV로 계산: BTC 도미넌스 근사·ETH/BTC·5심볼 상대강도·주도/상관·분산 | 원천 보유 | 상대강도·주도 축(구 R09 RS) |
+| A7 | CFTC COT Socrata `publicreporting.cftc.gov/resource` TFF-Combined `yw9f-hn96` (주간, 화요일 기준·금요일 공개) | ✔ 데이터셋 / CME BTC·ETH 코드 ? | CME 참가자별 포지셔닝(자금흐름, 느린 레짐) |
+| A8 | alternative.me `api.alternative.me/fng/?limit=0` (전체 일별 이력, 상업 이용 시 표시 옆 출처 표기 의무) | ✔ | 공포탐욕(심리, 느린 맥락) |
+| A9 | Bybit `public.bybit.com` (`trading`·`premium_index`) · OKX historical-data | 디렉터리 ✔ / 기간·필드 ? | 거래소 간 체결·CVD 이력 |
+| A10 | ETF 흐름: 운용사 공개 발행주식수·NAV(순가치 추정, 가격 효과 분리) · SoSoValue(?) | ? | 현물 ETF 순유입(자금흐름) |
+
+**B. 이미 받는 자료로 자체 가공 (원천 추가 없음)**
+- B1 거래소 합산 OI: Bybit(현재 코인 수량 저장)·OKX(USD 저장)·Binance를 같은 단위·시각·집계 기준으로 통일, 누락 거래소 ≠ 0, 수량 변화와 가격 효과 분리(현재 `cross_venue.py`는 단위가 서로 다름).
+- B2 가중 펀딩·거래소 간 펀딩 편차(정산 간격 환산, 예상/확정 분리).
+- B3 옵션: Deribit `public/get_book_summary_by_currency`(✔ 공개, `mark_iv`·`open_interest`·`underlying_price`)로 25Δ 리스크리버설·기간구조·풋콜 OI·맥스페인. 스냅샷은 실시간만(백필 = A4 부분).
+- B4 실현 변동성: Parkinson(1980)·Garman-Klass(1980)·Yang-Zhang(2000) 범위 추정 + HAR-RV(Corsi 2009).
+- B5 미세구조: OFI(Cont·Kukanov·Stoikov 2014, 기존 OFI 정의 대조) · microprice(Stoikov 2018) · Kyle λ·Amihud 비유동성. VPIN(Easley·López de Prado·O'Hara 2012)은 Andersen·Bondarenko 비판이 있어 보조로만.
+- B6 구조 정의 참고: smart-money-concepts(joshyattridge, MIT ✔: FVG·스윙·BOS/CHoCH·오더블록·유동성·세션)·LuxAlgo 공개 지표의 정의를 읽고 Rust PIT 생산자로 재구현한다(E표 E1). 외부 코드를 판단 경로에 직접 넣지 않는 이유는 라이선스가 아니라 이중 계산·리페인트·PIT 위반 위험이다.
+
+**C. 백필 불가 — 섀도우 실시간 입력으로만 (I34-b, 축적 수집 없음)**
+- C1 실현 청산: Bybit `allLiquidation.{symbol}`(✔ 500ms, 전 청산) · Binance `forceOrder`(1초 최신 1건 스냅샷, 과소 집계) — 자체 청산맵의 사후 대조용. 이 호스트 WS 수신 여부 먼저 확인(2026-09-05 bookTicker·depth 외 프레임 0 기록).
+- C2 Deribit 옵션 체인 스냅샷 · Binance 호가 원시(depth) 히트맵.
+
+**D. 검증 도구 후보(채택 전 대표님 승인, OWN-F 범위 확인)**
+- hftbacktest(MIT ✔, Rust/Python, L2/L3·큐 위치·지연 모델) — 지정가 체결 가정 대조용. nautilus_trader·barter-rs·cryptofeed·ccxt는 커널과 중복이라 도입하지 않음.
+- 업체 공개 오픈소스(2026-10-03 조사, 라이선스는 GitHub 표시 기준·원문 LICENSE 미열람 = ?): TradingView `lightweight-charts`(Apache-2.0, 플러그인 = 사용자 시리즈·primitive, I35 기본 차트) + `fancy-canvas`(MIT) · LuxAlgo `Vela`(Apache-2.0, 워터마크는 같은 화면에 동등한 'Vela™' 표기가 있을 때만 끌 수 있음 ✔, 프레임워크 무관 DOM 마운트) · LuxAlgo `edge-stats`(MIT ✔: 표본 수 없는 % 출력 금지·n<30 경고·n<10 추정 금지·Wilson 95%·전후반 안정성 분할 — 데스크 적중률 표시 규칙의 참고) · `polars_ta_extension`(MIT, TA-Lib 201종 Polars 식, 오프라인 지표 기준선) · `ta-lib-rs`/crate `polars-ta`(MIT, Rust TA-Lib 158종 포팅, PIT 대조 뒤 커널 후보, 개인 프로젝트) · Nixtla `statsforecast`·`coreforecast`(Apache-2.0, 오프라인) · `databento/dbn`(Apache-2.0)·tardis-dev 클라이언트(MPL-2.0) = 틱·호가·청산 정규화 스키마 참고 · `binance-sbe-rust-sample-app`(MIT, Binance SBE 바이너리 시세 디코더). 서명·주문 코드가 든 거래소 SDK·LuxAlgo `broker-sdk`/`trade-relay`는 금지(AGENTS §1~§2).
+- 라이선스(대표님 2026-10-03): 개인 전용·비상업·비배포 프로젝트라 비상업(NC)·AGPL·GPL·Commons Clause 제약은 사용 판단에 쓰지 않는다. 외부 공개·배포·서비스화할 때만 재검토. 제외는 안전선 기준만: 서명·주문·계좌 코드(LuxAlgo `broker-sdk`/`trade-relay`, 거래소 SDK 서명 경로) 금지(AGENTS §1~§2).
+
+**E. 오픈소스 활용 계획 (대표님 2026-10-03 "아이디어 따와서 우리 쪽에 맞게 가공")**
+
+공통 규칙: ① 매매 판단은 Rust 커널만 한다. 외부 코드는 아이디어 재구현·오프라인 연구·화면 부품으로만 쓴다. ② 재구현 지표는 확정봉만·`available_at ≤ 결정 시각`·리페인트 0 시험과 기준 구현(TA-Lib 등) 수치 대조를 통과해야 커널 증거가 된다. ③ 의존 추가는 OWN-F 승인 범위(uv·pnpm·Rust 재배치)에서 하되 커널 크레이트에는 새 의존을 넣지 않고 재구현을 기본으로 한다. ④ 단계 ⓐ~ⓓ = PLAN "데이터 자산·진행 순서".
+
+| # | 원천 | 따올 것 | 우리 쪽 형태 | 단계 | 귀속 |
+|---|---|---|---|---|---|
+| E1 | LuxAlgo 공개 지표(SMC·S/R·유동성·추세선) · smart-money-concepts | 스윙·BOS/CHoCH·FVG·오더블록·유동성 스윕·이전 고저·세션 정의 | Rust PIT 구조 생산자 → 레벨 강도 수정자·카드 증거 후보(기존 지도 생산자와 같은 원자료면 1로 셈) | ⓐ 가공 → ⓑ 연결 | I47 · I48 · crypto-map |
+| E2 | PineTS · pinets-cli · Vela-pinets | 공개 Pine 지표를 우리 레이크 OHLCV로 돌려 빠른 아이디어 스크리닝(`request.security` lookahead 끔·확정봉만) | 오프라인 연구 도구(`scripts/research/`·python 레인). 결과는 연구 기록, 유망하면 E1처럼 Rust 재구현 | ⓓ | R12 · R09 |
+| E3 | polars_ta_extension(TA-Lib 201종) · ta-lib-rs(158종) · Vela 70+ studies | 지표 정의·수치 기준값 | 오프라인 지표 계산 + Rust 재구현의 수치 대조 기준(oracle). 커널 지표는 필요한 것만 재구현 | ⓐ | I47 |
+| E4 | Flowsurface · gregorian-09/orderflow | 풋프린트·델타·호가 히트맵 집계·화면 구성 | 섀도우 실시간 호가·체결로 풋프린트/히트맵 집계(백필 불가 축) + 데스크 하단 패널 | ⓐ 실시간 → ⓒ 화면 | I34-b · I35 |
+| E5 | TradingView lightweight-charts 플러그인 · fancy-canvas · Vela | 사용자 시리즈·primitive(구역·히트맵·볼륨프로파일·이벤트 마커) | 데스크 차트: 레벨/진입 구역·1/2/3차·손절 2선·T1/T2·청산 구역·거시 이벤트 마커를 같은 시간축에. LWC 기본, Vela는 같은 화면 렌더 성능 측정 뒤 선택 | ⓒ | I35 |
+| E6 | LuxAlgo edge-stats | n 없는 % 금지·n<30 경고·n<10 미표시·Wilson 95%·전후반 안정성·최근 구간 비교 | 데스크·연구 통계 표시 규칙(레벨 적중·카드 결과 표시 계약) | ⓒ·ⓓ | I35 · R11 |
+| E7 | LuxAlgo whale-options | 흐름 점수를 구성요소로 분해해 설명하는 방식 | Deribit 옵션·파생 증거의 '왜 지지/반대인가' 설명 필드(점수를 크기에 쓰지 않음, I14) | ⓑ·ⓒ | I48 · I35 |
+| E8 | hftbacktest | 지정가 큐 위치·지연 모델 | 섀도우 체결 가정(arm ③ TRADE_THROUGH 비관)과의 오프라인 대조 실험 | ⓓ | R11 |
+| E9 | Freqtrade(`adjust_trade_position`·ROI 표·트레일링) · Hummingbot controllers · Lean 지표·관리 | 계획된 분할 진입·익절 사다리·트레일링·포지션 조정 패턴 | 패키지 관리 선언(I40 IR)의 후보 primitive 목록 → 새 primitive는 계약 확장으로만 | ⓓ | R12 · I43 이후 |
+| E10 | vectorbt · Nixtla statsforecast/coreforecast | 대량 파라미터 스크리닝·변동성/레짐 통계 모델 | 오프라인 1차 스크리닝·피처 연구. 최종 판정은 동일 커널 재생 | ⓓ | R10 · R11 |
+| E11 | databento/dbn · tardis-dev 정규화 스키마 | 체결·호가·청산·파생 티커 정규화 필드 | I47 신규 원천 저장 스키마·출처 등급 설계 참고 | ⓐ | I47 |
+| E12 | binance-sbe-rust-sample-app | Binance SBE 바이너리 시세 디코딩 | 실시간 입력 지연·대역폭 개선 후보. 이 호스트 수신 여부 확인 뒤(공개 시세만, 서명 코드 제거) | ⓐ | I34-b |
+
+착수 순서: I43 종료 뒤 E11→E3→E1(가공 기반) → E12·E4(실시간 입력, I34-b와 함께) → E7·E1 연결(I48) → E5·E6·E4 화면(I35) → E2·E8·E9·E10(연구). 각 항목 완료 = 우리 코드가 실제로 읽거나 화면에 표시함(외부 저장소 내려받기·설치만으로 완료 아님).
+
+### I48 · 데이터 자산 → 국면·시나리오·진입·관리 연결 설계 (연구)
+
+대표님 2026-10-03 지시.
+
+- 축마다 소비 지점을 표로 고정한다: 국면(map_bias·레짐) · 시나리오 생성/순위(rank·강도 수정자) · 진입 조건(레시피 선택 절) · 관리(짧게/길게 목표 선택, `thesis_I`/`emergency_E` 대기, 계획된 BUILD, PYRAMID 자격, 감축). 소비는 전부 패키지 선언(I40 IR)으로 하며 kernel/runtime 분기 신설 금지.
+- 증거는 `지지/반대/해당 없음/모름(사유)`으로 카드에 기록하고 AND 게이트로 쓰지 않는다. 크기·확률 사용은 기존 I14·EVID-04 그대로.
+- 축 계열 태그로 같은 원자료 중복 집계를 1로 제한한다. 뉴스·텍스트 계열은 기록 전용(PLAN 원칙).
+- 산출: 축→소비 지점 표, 데스크(I35) 카드 = 계획서 화면 필드 목록(자리·조건·손절 2선·1/2/3차·T1/T2·근거·모름 사유), R12 연구 조합 등록 단위(축 계열 묶음).
 
 ## §3. 산출물 위치
 | 종류 | 위치 |
@@ -1218,7 +1858,7 @@
 - historical FINAL = D-35 (a) 셀 묶음 1회. 채택되면 forward 창은 보강 증거로 강등된다. FINAL이 소모됐거나 셀이 `DATA_UNAVAILABLE`이면 forward 창 [T_f, T_f+n\*)으로 판정한다(동결 시각 T_f 뒤 달력 창을 공개 아카이브에서 다시 적재해 같은 커널로 재생).
 - 배지와 함께 보이는 값: policy fingerprint(짧게) · historical FINAL 잔여(1 또는 0) · forward 창과 경과 일수 · 하한 L(α 0.0125, arm ③) · MDE와 μ_target · DSR·PBO 공시값.
 - M2·M3는 M1 PASS 뒤에 평가한다. 플랫폼 100%의 조건이 아니다. 막대와 평균 내지 않는다.
-- 24/7 shadow 진입 = `M0 PASS ∧ M1 ≠ FAIL`(D-33). M1 FAIL(economic edge) = 90%에서 정지, 새 정책은 연구 트랙 → 새 동결 → 새 forward 창.
+- ② 플랫폼 구현/인수는 패키지 기술 적격·동일 커널 측정·안전·복구·저장·데스크 계약으로 판정한다(D-40). M1 FAIL은 해당 패키지 승격을 막고 새 정책은 연구→새 동결→새 창으로 평가한다. 기동 권한은 별도로 유지한다.
 
 ```
 플랫폼  ██████░░░░ 60%   (60 완료 · 다음 눈금 70: 3/11 · 선행 green 4)

@@ -10,7 +10,19 @@
 
 ### §0-1. 한 줄 목표
 
-> **paper-shadow 런타임(mainnet 공개데이터 · 주문·서명 코드 0)이, 월·주·일봉 지도와 4H 흐름 위에 1H·4H 레벨 시나리오(지지 반등·지지 이탈·저항 돌파·돌파 실패)를 먼저 세우고, 시나리오가 대기 상태일 때만 15m·5m·1m 트리거(=전략)를 평가해 호가창 지정가로 단계 진입하며, 진입 뒤에도 다음 레벨의 같은 4시나리오로 불타기·익절·보호·승격·청산을 한 캠페인으로 관리하고, 같은 관측·같은 정책이면 같은 결정을 내리는(리플레이 = 라이브 동일 커널) 상태에서 측정 사다리 M0→M1→M2→M3를 통과한 상태.** 목표 함수 = 수수료·체결비용·펀딩·미실현손익을 모두 넣은 계좌의 지속 가능한 로그 성장. "완벽" = 입력·판단·행동·오류·복구에 정의되지 않은 경로가 없는 상태이지 손실 없는 거래가 아니다(§1).
+> **국면·시나리오·진입·진입 후 관리를 한 전략패키지로 넣고 교체할 수 있는 Rust 단일 커널 기반 paper-shadow 실행 환경과 트레이딩 데스크를 먼저 완성한다. 그다음 같은 커널의 연구·백테스트 환경을 완성하여 여러 패키지를 생성·검증·비교·개선한다.** 실행 환경 완성과 개별 패키지의 경제성은 따로 판정한다. 최종 경제적 목표는 비용·펀딩·미실현손익을 포함한 계좌 성장과 M1→M2→M3이며 수치·holdout 계약은 유지한다(D-1·D-39·D-40).
+
+### §0-1a. 세 영역과 책임 경계 (2026-10-01 대표님 지시)
+
+| 영역 | 목적·책임 | 완료 구분 |
+|---|---|---|
+| ① 연구·백테스트 | 과거 입력·동일 패키지·동일 Rust 커널을 재생하고 비용·국면·관리·공유 자본·통계·holdout을 비교한다. Python은 ETL·분석·모델 산출만 담당 | 재현 가능한 연구 환경 / 패키지별 경제성 판정은 별도 |
+| ② 데스크·자동매매 환경 | 공개 입력 → 패키지 평가 → 공통 승인 → 내부 shadow 체결 → 보호·회계·증거 → 복구·데스크까지 상주 연결 | **최우선**. 참조 패키지 A/B의 서로 다른 실제 판단·교체·기존 캠페인 핀·오류·복구 인수로 판정 |
+| ③ 전략패키지 | 국면 해석·시나리오 생성/무효화·진입 조건/단계·진입 후 추가/익절/보호/승격/재계획/종료를 버전 있는 하나의 배포 단위로 묶는다 | 참조 패키지는 ② 연결 검증에 필요한 범위로 먼저 만들고, 다수 패키지 연구는 ① 뒤 |
+
+공통 관측·지도·사건 계산은 플랫폼이 제공한다. 패키지는 이를 해석하여 판단을 제안하며 공통 심볼·kill·데이터 적격·위험 승인·중복·no-retreat·reduce-only·수치 정합·회계·shadow 효과 경계를 우회할 수 없다. 같은 초기 패키지는 기존 시나리오 우선 정책을 보존한다. 새 국면/시나리오 문법은 기존 primitive의 조합으로 표현하고, 표현 불가능하면 명시적 계약 개정으로 확장한다. 임의 스크립트 실행이나 패키지별 broker/executor는 허용하지 않는다.
+
+이 절과 D-39·D-40은 이후 본문 중 **전략=트리거 레시피**, **경제성 검증 뒤 플랫폼 구현**이라는 좁은 범위·순서보다 우선한다. §3~§6의 기존 판단 문법은 첫 참조 패키지와 재사용 primitive의 명세로 유지한다. 기존 설계 동결 0%와 체크포인트 70%는 과거 기준의 기록이며 확장한 패키지 프레임워크의 진척률로 전용하지 않는다.
 
 **대표님 원문(2026-09-23, 착각 금지용 인용)**: "시장을 읽고 계획을 세우고. 계획에 맞는 전략들 후보를 세우고 전략발화조건과 무효조건 등등을 보면서 여러가지 시나리오를 세운 뒤 … 지지 저항선 파악만 해두고 지지선 반등 시나리오, 지지선 반등실패 시나리오, 저항선 돌파 시나리오, 저항선 돌파 실패 시나리오 이렇게 크게 네가지에서 각 네가지를 지지하는 상황들을 전략으로 만들고 그 조건에 맞게 전략을 발화한다" · "월봉, 주봉, 일봉 이런거로 흐름을 읽고 4시간봉으로 흐름 읽고 이제 1시간봉으로 시나리오를 세우고 그 밑에서 15분, 5분, 1분, 호가창으로 지정가 진입" · "진입해서도 끝이 아니라 진입 하고나서도 불타기나 익절 시나리오를 만드는게 중요" · "발화가 적어도 진입 시드라던가 비율 그리고 심볼 수는 5개로도 충분" · "지금처럼 하면 추세 끝물에서 추세진입해서 잠깐 꺾일 때 손절 나는 것밖에 안 되고 추세도 길게 못 먹고 익절도 손절도 제대로 못하는 어중간한 시스템".
 
@@ -21,7 +33,7 @@
 | D-1 | 목표 숫자 SSOT | **측정 사다리 1개**: M0 측정 신뢰 → M1 미사용 holdout 비용 후 엣지·계좌 로그성장 하한 > 0 → M2 비중첩 달력월 로그수익 하한 ≥ log 1.5 → **M3 일 기하평균 하한 ≥ 10%(+3·5% 이정표)** → M4 하한 ≥ 20% ∧ P(일수익 ≥ 20%) 하한 ≥ 95% = 연장선. 단계당 α = 0.0125, 분모 = 전체 KST 달력일(무거래일·파산 포함). 근거 `01_flow_V3/DESIGN_V2_REBUILD.md`:346,357(대표님 09-08 판정). "일 +10%"(07-26)·"일 +20%/월 +50%"(09-07)·"일일 +50%"(09-05)는 **역사 표기**로만 남긴다. 개발 완료(설계·구현·증거 3배지)와 수익 목표 도달은 섞지 않는다(§13). | §1·§10 |
 | D-2 | 고정 R 본전(BE)·자동 불타기 | 핵심 정책 = **구조 보호선**(`S_new = max(S_old, 확정 풀백 저점 − 노이즈 버퍼)`, §6). 현행 `position/breakeven_stop`(1.0R BE)과 R 도달 기반 불타기는 **비교 기준선 정책 버전**으로 분리해 A/B 한다. v3에서 보호선의 자(尺)는 **시나리오 TF(1H/4H) 확정 스윙**이다(D-14). | §5·§6 |
 | D-3 | 스캘핑 8종 주력 제외 | 계획으로 채택. 실측 로스터 ACTIVE 8(B·BM2·RF3·L1·S·A·A5·A6) 중 스캘프 2종(BM2·RF3)의 상태 변경은 **별도 승인 + 재기동**으로만. v3에서는 D-19 처분표로 흡수하되 현행 봇(Arm A)의 로스터는 cutover 전까지 바꾸지 않는다. | §5·§15 |
-| D-4 | 전략↔도면 1:1 → 소유권 계약 | v3 재정의: **시나리오 카드 1 = 레벨 1 · 방향 1 · 결과 분기 1 · 관리 정책 1**에 귀속. 레시피(=전략)는 카드에 붙는 트리거 부품이며 여러 카드가 같은 레시피를 쓸 수 있다. 범용 빌더가 이름만 바꿔 같은 좌표를 찍는 것은 계속 금지. | §2·§5 |
+| D-4 | 전략패키지와 레시피 | D-39 기준 전체 전략패키지가 국면·시나리오·진입·관리를 소유한다. 기존 레시피는 패키지가 재사용하는 트리거 부품이다. 카드 1은 레벨·방향·분기·관리 정책 및 패키지 핀에 귀속한다. 이름만 바꿔 같은 좌표를 찍는 범용 빌더 금지는 유지 | §0-1a·§5 |
 | D-5 | 정본 파일 | 루트 `STRATEGY.md`(이 파일). `PHASE.md`·`01_flow_V3/*`는 현행 Python V3의 역사·층별 설계로 보존, 목표 권위는 이 파일. **권위 순서 충돌 해소(v3)**: `AGENTS.md` §6의 "PHASE → 01_flow_V3/PLAN"은 현행 봇 운용 문서의 순서이고, **목표·계획 권위는 STRATEGY.md → PLAN.md**다. | 전체 |
 | D-6 | 원본 보존 | `docs/research/2026-09-16-target-v1/` + v3 근거 `docs/research/2026-09-23-scenario-first-v3/`. | §17 |
 | D-7 | 검수 채널 | 전략·시나리오·관리 diff = `AGENTS.md` §11 표(astra 토론). 이번 v3 문서는 lead 직접 작성 → 대표님 검수. | — |
@@ -36,7 +48,7 @@
 | **D-17** | **여지(room) 게이트** | 단위를 섞지 않는다. 카드 생성 시 1단위 계약 기준 `risk_value = u(P) = 거리(P, E) + slip + f_m·P + f_t·E`(E = 비상선, 진입 maker·비상 청산 taker 수수료 포함), `target_value = 거리(P, T1_near)`(T1_near = 상대 위치 기준 가장 가까운 blocking 구역의 근접 경계), `roundtrip_cost_value = f_m·P + f_t·T1_near + slip + 보유 시간 모형 펀딩`을 같은 결제통화 가치로 환산하고 `net_room_r = (target_value - roundtrip_cost_value) / risk_value`를 계산한다. `net_room_r < room_min_r[정렬]` 또는 `target_value < cost_multiple × roundtrip_cost_value`면 **카드를 만들지 않는다**(초기값 `room_min_r` = WITH 0.8 · NEUTRAL 1.0 · AGAINST 1.2(D-24), `cost_multiple=3`, 둘 다 `# unverified initial`). 모든 진입·추가 주문가는 이 식을 가격에 대해 푼 p* 이내다(EXEC-00). 현금 위험 `R0_cash`와 가격/단위 위험거리를 같은 "R"로 더하지 않는다. 이것이 "추세 끝물 마지막 진입" 차단 장치다. v2 A1은 사후 RR 필터이고, 이 게이트는 시나리오 생성 조건이라 층이 다르다. | §5 SC-CORE·§12 |
 | **D-18** | **캠페인 = 총위험 불변 단계 구축(BUILD) + 승자 확대(PYRAMID) + 다음 레벨 관리** | **BUILD** = 카드 생성 때 사전 등록된 SCOUT/CONFIRMATION/CONVICTION 단계(초기 비율 40/35/25, `# unverified initial`)를 완성하는 과정이다. mark PnL이 음수여도 "싸져서"가 아니라 **새 evidence stage가 상승했고, 원 thesis가 intact이며, 사전 등록 B/C 구역 안이고, 계획보다 불리한 가격으로 추격하지 않으며, 총 R0 예산 안**일 때만 다음 단계를 허용한다. **PYRAMID** = 최초 구축 뒤 구조가 실제로 진행된 승자를 키우는 추가이며 ①T1 돌파→ACCEPT→RETEST_HOLD ②보유 중 눌림→PULLBACK_RESUME 두 사건만 후보가 된다. PYRAMID는 손실 중/손실 회복 목적이면 0, 최대 2회, 추가 전 미체결 예약 회수. 크기는 수량이 아니라 **위험 단위**로 제한한다: 레이어 위험 ≤ 0.5 × R_filled × 0.5^(n−1), 캠페인 합산 E_rt 손실 ≤ R0_plan(RISK-00). **R0_plan**(계획 위험, 첫 CapitalRequest 때 고정·불변)과 **R_filled**(체결분 위험 합)를 분리하고, 미체결 BUILD 예산은 이월하지 않는다. 익절 = 목표 레벨 거부 발화 시 TACTICAL 몫 실현, 러너는 정렬 태그별. PROMOTE = 역추세·레인지 카드가 목표 레벨을 돌파·수용해 새 목적을 얻는 revision. | §6 |
 | **D-19** | **무기 19 처분(v3)** | 트리거 레시피로 흡수 9(A·A5·A6·B·BM2·C1·C2·L1·S) · 증거 제공자 3(RF3·RF4·RF6) · 은퇴/연구 7(BM1·BM3·L2·L3·L4·R_gex·RF1). **현행 봇 로스터는 cutover 전까지 불변**(D-3). | §15 |
-| **D-20** | **구현 언어·순서** | 새 커널은 **Rust 단일 엔진**(리플레이·백테스트·라이브 섀도우가 같은 상태전이). Python은 ETL·통계·보정·연구다. 커널과의 주 경계는 프로세스·파일이고, PyO3는 순수 함수 호출에만 쓴다. **기존 19무기의 Rust 1:1 parity 포팅은 중단**(전략 우선 의미론을 보존하는 일이라 방향과 반대). 현행 Python V3는 **Arm A 기준선 자산**으로 동결 보존하며 라이브는 영구 정지한다(D-36, 2026-09-23 14:24:01 KST 정지). 순서 = 지도·시나리오·캠페인·섀도우·리플레이 커널 → 5심볼×5년 검증 사다리(M0/M1 게이트) → 그 뒤에 **24/7 공개데이터 paper-shadow runtime 배선**·데스크(P6 진입 = D-33: M0 PASS ∧ M1 ≠ FAIL). M1 통과가 실제 주문·private/signature capability를 여는 일은 없다. 근거: Python production 재생 30틱 424초(`docs/research/2026-09-23-scenario-first-v3/gpt/SCENARIO_FIRST_MASTER_SPEC.md` §27)로는 검증 사다리 자체가 불가능하다. | `ARCHITECTURE.md`·`PLAN.md` |
+| **D-20** | **구현 언어·순서** | 새 커널은 **Rust 단일 엔진**(리플레이·백테스트·라이브 섀도우가 같은 상태전이). Python은 ETL·통계·보정·연구다. 커널과의 주 경계는 프로세스·파일이고, PyO3는 순수 함수 호출에만 쓴다. **기존 19무기의 Rust 1:1 parity 포팅은 중단**(전략 우선 의미론을 보존하는 일이라 방향과 반대). 현행 Python V3는 **Arm A 기준선 자산**으로 동결 보존하며 라이브는 영구 정지한다(D-36, 2026-09-23 14:24:01 KST 정지). 순서(D-39·D-40) = 기존 primitive 재사용 → 전체 패키지 계약/평가·기술 측정 → **② 공개데이터 paper-shadow runtime·데스크 인수** → **① 동일 커널 연구 환경 완성** → 여러 **③ 전체 패키지 연구·경제성 검증**. 플랫폼 구현에 M1 선행을 두지 않는다. M1 통과가 실제 주문·private/signature capability를 여는 일은 없다. 근거: Python production 재생 30틱 424초(`docs/research/2026-09-23-scenario-first-v3/gpt/SCENARIO_FIRST_MASTER_SPEC.md` §27)로는 검증 사다리 자체가 불가능하다. | `ARCHITECTURE.md`·`PLAN.md` |
 | **D-21** | **비용 예산** | 계좌 실측(2026-09-23 원장): 시드 10,000 → 9,218.59, 누적 수수료 798.10 > 실현손익 +18.11. 따라서 ①카드 생성에 비용 하한(D-17) ②진입은 구역 안 post-only 지정가 우선 ③캠페인당 비용 예산 ④회전율·수수료/총이익 비율을 1급 지표로 둔다. | §5·§9·§10 |
 | **D-22** | **v3 전환 = 기존 논리 폐기 아닌 의미론 이관** | Python V3를 백지에서 다시 만드는 rewrite로 취급하지 않는다. 기존 자산은 **KEEP-AS-IS / PORT-SEMANTICS / ADAPT / DEMOTE-TO-EVIDENCE / RETIRE-RESEARCH** 5등급으로 전수 분류한다. no-retreat·회계·exactly-once·부분체결·복구 같은 불변식은 보존/포팅하고, 3m 관리처럼 자가 잘못된 로직은 sTF로 ADAPT하며, RF3/4/6처럼 매매권한이 과한 것은 evidence로 강등한다. 옛 19무기 전체 정책 parity는 하지 않지만 **재사용하는 순수 event predicate·상태기계·위험/회계 primitive는 Python golden vector → Rust contract parity**를 요구한다. I30 전 관리층 이관 감사에서 실제 runtime 코드 기준 누락 0을 확인한다. | §6·§14·§16 · PLAN I30-a |
 | **D-23** | **논지 확인 봉 수** | 거부형(SB·RF) = sTF 2봉 반대 수용(ACCEPT_against). 돌파형(RB·SX) = ACCEPT 전은 FAILED·HELD, ACCEPT 후는 뒤집힌 구역 2봉. 1봉 반대 돌파는 RISK 상태로만 둔다. 손실은 E 분모로 계획 1R 안에 묶인다. 대안 = 절제 ⑧(1봉)·⑨(돌파형 mid 1종가) | §5·§6·§10 |
@@ -49,17 +61,22 @@
 | **D-30** | **이벤트 창** | 예정 거시 발표만. CPI·NFP·PCE −5/+15분, FOMC −15/+30분. 창 안 위험 증가 0(감축·보호는 정상). 펀딩 정산은 창이 아니라 비용 | §4·§18·§21-1·§22 A20 |
 | **D-31** | **taker 진입** | 기본 0. EXEC-02 maker 체결확률이 "측정됨"인 셀의 실험 arm만 후보 | §9 |
 | **D-32** | **지도 밀도 게이트** | 30% 체크포인트에서 카드 생성률을 실측한다. 사전 등록 하한(`density.min_cards` = 심볼당 월 1장) 미달이면 밀도 파라미터 조정을 대표님 결정으로 올린다(자동 조정 금지). 근거 FX-0918-A: 2026-09-18~19 BTC 1H·4H 카드 0건 | §10·§12 |
-| **D-33** | **P6(24/7 섀도우) 진입** | M0 PASS ∧ M1 ≠ FAIL. M1 PASS를 요구하지 않는다(forward 창 길이 때문에 순환) | §10·PLAN |
+| **D-33** | **P6(24/7 섀도우) 진입** | D-40으로 순서 개정: 플랫폼 측정·안전·복구·저장·패키지 핀 인수와 기동 권한을 충족해야 한다. M1 결과는 패키지 경제성 상태이며 플랫폼 구현·인수의 선행 조건이 아니다. 경제성 미입증/FAIL 패키지는 연구용으로 명시하고 승격 상태를 부여하지 않는다 | §10·PLAN |
 | **D-34** | **2025-04-01~09-30 구간** | LAB Phase-2 FINAL이 소비한다(`phase2_prereg_v1.md:25-26`). v3에서는 BURNED(B08) | §10 |
 | **D-35** | **historical FINAL** | (a) Kraken 2018-01-01~2019-12-31 BTC/ETH/XRP(현물 USD, H1 tier) + I21-a가 확정한 미노출 Binance perp 셀(BNB, 2021-06-02 이전 ETH/SOL/XRP)을 같은 1회 개봉으로 잠근다. 셀 조건 = EVID-00. 선행 = LAB prereg v2로 ERA-A를 2013-10-06~2017-12-31로 축소 | §10 |
 | **D-36** | **Arm A** | 라이브 영구 정지. I36 = 기준선 창 입력으로 v3를 재생한 결과 대 봉인한 Arm A 원장의 divergence census(비게이트). Arm A 라이브·Arm A 재생은 하지 않는다 | §10·PLAN I20·I36 |
 | **D-37** | **PB04** | RANGE 출처 SB·RF = 주 카드 유지. "대형 코인 = 모멘텀"(§23-1)은 외부 문헌 가설이고 이 시스템 실측이 아니다. 비교 = 절제 ⑱(부 카드) | §5·§14-4·§23 |
 | **D-38** | **R7 상위 TF 반대 구조** | EXIT가 아니라 THESIS_DEGRADE 강등: 상위 TF 반대 구조 CONFIRMED(1H 카드 = 4H, 4H 카드 = D1)면 증가 취소, `runner_fraction := 0`(다음 T 사건부터 TACTICAL 100%), PROMOTE·PYRAMID 금지, HOLD(`HTF_REVERSAL_DEGRADE`). 청산은 짝 발화 때만. EXIT안 = 절제 ⑰ | §6·§10 |
+| **D-39** | **3영역·전체 전략패키지** | ② 실행 환경·데스크 → ① 연구 환경 → 여러 ③ 전략패키지. 패키지 범위 = 국면·시나리오·진입·진입 후 관리 전체. 레시피는 하위 부품. 패키지 내용까지 실제 평가 경로에 연결되어야 구현 완료 | §0-1a·ARCHITECTURE §2-1·PLAN |
+| **D-40** | **플랫폼 인수와 경제성 분리** | 참조 A/B로 기술 호환·교체·안전·결정론·복구를 인수한다. M1 FAIL만으로 플랫폼 개발을 정지하지 않는다. 원인으로 실제 PIT·회계·안전 결함이 확인되면 그 소유 계약을 수정한다. 경제성 수치·탐색 이력·FINAL 잠금·승격 기준은 유지하며 기동 승인을 대체하지 않는다 | §10·PLAN·plan §7 |
+| **D-41** | **뉴스 가중치 낮게 · LLM 폴백 = 알림만** | 뉴스(`EVENT_IMPACT`)는 기록 전용 증거, 크기·게이트·자동 청산 미사용. 뉴스 분류기 장애(FALLBACK)는 알림만 하고 SCOUT·신규 카드 보류·R10 차단을 하지 않는다(옛 SAF-15 1800초 보류 폐지). 예정 거시 발표 창 D-30은 유지 | §3 OBS-07·§6 MGMT-01 R10·§12·T106 |
 
 ### §0-3. 개정 이력
 
 | 일자 | 절 | 왜 | 근거 | 대안 | 영향 계약 | 검증 | 발효 | 기존 캠페인 |
 |---|---|---|---|---|---|---|---|---|
+| **2026-10-03** | **D-41 뉴스 가중치 낮게 · LLM 폴백 알림만** | 대표님 지시: 뉴스는 늦어서 가중치를 크게 주지 않는다, 분류기 장애로 진입을 막지 말고 알림만 | 이번 대화의 명시 지시 | 1800초 보류 유지 | OBS-07 TEXT/LLM · MGMT-01 R10 · PARAM `llm.fallback_block_s` · T106 | T106 갱신 시험 | 코드 반영 시(PLAN OWN-O) | 없음(보호·축소 무영향) |
+| **2026-10-01** | **D-39·D-40, 3영역·전체 전략패키지·실행 환경 우선** | 대표님 지시: ② 데스크·자동매매 환경을 먼저 완성하고 ① 연구 환경에서 ③ 국면·시나리오·진입·진입 후 관리를 묶은 패키지를 계속 생성·교체한다 | 이번 대화의 명시 지시 · `pipeline/results/session_20261001_progress_code_audit.md` 패키지 생산자→소비자 추적 | 수익성 확보 후 플랫폼 배선 / 트리거 레시피만 교체 — 대표님 목적과 달라 채택하지 않음 | D-4의 전략 범위 확장 · D-20 순서 변경 · D-33의 플랫폼 경제성 선행 해제 · 공통 안전·수치·holdout 계약 유지 | 문서 교차 대조·생성기 검사; 신규 구현·기동·성과 증명은 별도 작업 | **이번 대표님 계획 수립 지시부터 제품 명세에 발효**, 코드 적용은 PLAN 작업별 증거로 판정 | 기존 캠페인은 생성 시 패키지 내용 해시·정책·엔진 버전을 핀; 자동 교체 금지, 호환 불가 시 보호전용 |
 | 2026-09-16 | 전체 신설(v1) | 목표 3갈래·큐 3중화로 계획이 목표를 흔듦 | `docs/research/2026-09-16-target-v1/` | 기존 `PLAN.md` §0 M 사다리만 유지 | 없음(문서) | `validate_bundle.py` PASS | 커밋 시 | 없음 |
 | 2026-09-16 | §0-5·§18~§23(v2) | 대표님 2차 지시(리스크=진입 정밀도·LLM 배치·크립토만) | GPT 외부 검수 4묶음 | — | D-8 플래그 계약 | lead 검수 | 검수 대기 승계 | 없음 |
 | **2026-09-23** | **§0~§6·§14·§15 전면 재작성, §7~§13·§16~§23에 v3 조항 삽입(v3)** | 대표님 지시 "전략 우선 → 시나리오 우선(생성형)으로 갈아엎어라. 월·주·일봉 지도 → 4H → 1H 시나리오 4종 → 15m/5m/1m 발화 → 호가 지정가, 진입 후 불타기·익절 시나리오". 진단: ①현행 가설은 전략 의견에서 사후 생성(`app/loops/scan_loop.py:1903-1915`) ②레벨 장부 M1~H4뿐, D1/W1/MO1 없음(`structure/book.py:50-62`) ③손절·트레일·불타기의 자가 15m/3m(`setup/geometry_primitives/structural_stop.py:375-380`, `position/payoff.py:624-626`) ④수수료 798 > 실현 +18 ⑤LAB 측정 A 롱 PF 0.548·PB01 PF 0.639(둘 다 비용 후 음수) ⑥BTC 09-18 +14.09R은 관리 워커 34h 정지로 생긴 러너(저항 돌파→리테스트 진입이었다면 ≈27.7R, 불타기 포함 ≈35R 가정 계산) | `docs/research/2026-09-23-scenario-first-v3/` 5파일 · `pipeline/results/session_20260923_scenario_first_v3_design.md` | ①관문형 A/B(GPT안) — 기각: 전략이 쏘지 않은 자리를 켜지 못함 ②Python으로 먼저 프로토타입 — 기각: 재생 속도(30틱 424초)로 검증 불가 ③19무기 Rust parity 후 시나리오 — 기각: 전략 우선 의미론 보존에 노력 소모 | D-4 소유권 재정의 · D-13~D-22 신설/보강 · A1은 대체 아님(D-17) · §12 시간대 역할 행 교체 | 문서: `python scripts/viz/build_cryptoplan.py` 5장 재생성·파싱 실패 0 · 코드 변경 0 · 테스트 실행 0(문서 작업) | **대표님 검수 통과 시**(그 전 코드·로스터 불변) | 현행 봇 열린 캠페인은 현행(Arm A) 정책 유지. v3 커널 캠페인은 P5 검증 뒤 시작 |
@@ -452,7 +469,7 @@ IDLE·APPROACHING ─L03 GAP_THROUGH─▶ BROKEN_PROV · ─L18 구역 소멸�
 | FUNDING | MISSING | — | 비용식 펀딩 = 방향 무관 0.01%/8h 지불 가정(`ESTIMATED`) | HOLD_CHECKPOINT 누적도 같은 값 |
 | OPEN_INTEREST | MISSING | — | 파생 증거 `UNKNOWN`. 카드 생성 가능, rank는 §4 STATE-03 전함수 그대로 | — |
 | 거시 달력 | 파일 없음 | — | 부팅 실패(`INCOMPLETE_PROFILE`) | — |
-| TEXT/LLM | FALLBACK | — | 입력 instrument_ids ∩ CORE에 한해 `llm.fallback_block_s` 동안 SCOUT·신규 카드 보류(SAF-15, T106) | 보호 무영향 |
+| TEXT/LLM | FALLBACK | — | 알림만(D-41). 진입·카드 보류 없음, 그 봉투의 `EVENT_IMPACT` 증거 없음(T106) | 보호 무영향 |
 | kill inbox | 판독 불가 | — | 신규 0(fail-closed) | 보호·축소 허용 |
 | 디스크 워터마크 W3 | C: 여유 < 20GB | — | SCOUT 금지(큐 arm 원천인 사건 슬라이스 중지) | 보호·축소 허용 |
 | 디스크 워터마크 W4 | C: 여유 < 10GB | — | 신규 위험 0 | 보호·축소 허용 |
@@ -804,7 +821,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | MARK | STALE | feasibility 불가 → CapitalRequest 거절 |
 | FUNDING | MISSING | 비용식 펀딩 = 방향 무관 0.01%/8h 지불 가정(`ESTIMATED`) |
 | 거시 달력 | 파일 없음 | 부팅 실패(`INCOMPLETE_PROFILE`) |
-| TEXT/LLM | FALLBACK | 입력 instrument_ids ∩ CORE에 한해 `llm.fallback_block_s`(1800초) 동안 SCOUT·신규 카드 보류(T106) |
+| TEXT/LLM | FALLBACK | 알림만(D-41, T106). SCOUT·신규 카드 보류 없음 |
 | kill inbox | 판독 불가 | 신규 0(fail-closed). 보호·축소 허용 |
 
 결손은 태그일 뿐 0·NEUTRAL이 아니다(I13). kill 2종(KILL_ENTRIES·KILL_FLATTEN)은 모두 신규 진입 0이며 세부는 §8 RISK-06.
@@ -1104,7 +1121,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 | R7 | 상위 TF 반대 구조 CONFIRMED(1H 카드 = 4H, 4H 카드 = D1) | 증가 취소, `runner_fraction := 0`(다음 T 사건부터 TACTICAL 100%), PROMOTE·PYRAMID 금지를 **캠페인 래치**로 기록. R10과 같이 아래 감축·보호·재계획 행(R11~R13·R17)은 계속 평가하고 증가 행(R14~R16)만 차단. 해당 행이 없으면 HOLD | `HTF_REVERSAL_DEGRADE` |
 | R8 | TTL ∧ 미TRIGGERED ∧ 재고 있음 | 이번 sTF 종가에 EXIT | `SCOUT_UNCONFIRMED` |
 | R9 | 앵커 RISK(진입 구역 1봉 반대 BEYOND 종가) | BUILD·PYRAMID 미체결 취소, HOLD | `RISK` |
-| R10 | KILL_ENTRIES · DATA_GAP · `MARK_UNAVAILABLE`(MGMT-05) · 이벤트 창(MGMT-07) · 저장 워터마크 W4(§3 OBS-07) · LLM 폴백 · `UNKNOWN_UNSUPPORTED` | 증가 주문 취소. 아래 감축·보호 행은 계속 평가하고 증가 행(R14·R15·R16)만 차단 | 해당 사유 |
+| R10 | KILL_ENTRIES · DATA_GAP · `MARK_UNAVAILABLE`(MGMT-05) · 이벤트 창(MGMT-07) · 저장 워터마크 W4(§3 OBS-07) · `UNKNOWN_UNSUPPORTED`(LLM 폴백은 D-41로 제외) | 증가 주문 취소. 아래 감축·보호 행은 계속 평가하고 증가 행(R14·R15·R16)만 차단 | 해당 사유 |
 | R11 | T 사건(MGMT-02) | 매트릭스 칸 | `T_*` |
 | R12 | HOLD_CHECKPOINT 발화(MGMT-07) | `checkpoint_decide` | `CHECKPOINT` |
 | R13 | 새 k_trail 스윙 확정 | ADJUST_PROTECTION(MGMT-05 ratchet) | `RATCHET` |
@@ -1136,7 +1153,7 @@ p*_short = [T1_near(1 + f_t) + slip + r·(E(1 + f_t) + slip)] / [1 − f_m − f
 |---|---|
 | fingerprint 불일치 | config_hash만 다르면 핀 config로 관리 계속. engine·schema·campaign_policy가 다르면 `PROTECT_ONLY`(S_close·E_rt·논지 규칙 핀 유지, 증가 0, 알림) → explicit migration으로만 해제 |
 | 독소 사건 | 같은 event_id에서 panic 3회 → `EventQuarantined{event_id, symbol, panic_hash}`. 해당 심볼의 scenario/campaign reducer만 동결, 보호 판정·알림은 계속. 재생 hash에 격리 사실 포함 |
-| LLM 폴백 | 입력 instrument_ids ∩ CORE에 한정해 `llm.fallback_block_s` 동안 SCOUT·신규 카드 보류(R10). 교집합이 비면 알림만. 보호·축소 무영향. 역사 재생은 TEXT capability = MISSING(차단 아님) |
+| LLM 폴백 | 알림만(D-41). SCOUT·신규 카드 보류와 R10 차단 없음. 보호·축소 무영향. 역사 재생은 TEXT capability = MISSING(차단 아님) |
 
 ### MGMT-02 · T 사건 × 정렬 매트릭스 (롱 기준, 숏은 미러)
 T = 현재 관리 목표(T1, 연장 뒤 T_k). 열 머리의 비율은 TACTICAL / 러너(`mgmt.runner_fraction` WITH 0.6 · NEUTRAL 0.4 · AGAINST 0, 절제 ⑤). R7 래치가 걸린 캠페인은 다음 T 사건부터 모든 열을 AGAINST 열로 처리한다.
@@ -1407,7 +1424,7 @@ feasible ⇔ |P̄ − liq(Σq, P̄, margin, mmr, cum)| ≥ |P̄ − E_rt| + stre
 | D-8 B군 | 설정 키가 아니라 코드 불변식이다. `manual_kill`·`thesis_invalidation`·`data_eligibility`·`liquidity_eligibility`·`duplicate_guard` 접두 키가 있으면 부팅 실패다(T105, I19) |
 | 거시 창(D-30) | 창 안 위험 증가 0. 창이 시작되면 증가 주문을 취소한다. 감축·보호는 막지 않는다(I12) |
 | 비핵심 심볼 | CORE 5 밖 의도 = `SYMBOL_NOT_ALLOWED`(T45) |
-| LLM 폴백 | 입력 instrument_ids ∩ CORE에 한정해 `llm.fallback_block_s` 동안 SCOUT·신규 카드를 보류한다. 교집합이 비면 알림만 한다. 보호·축소는 영향이 없다(T106) |
+| LLM 폴백 | 알림만 한다(D-41). SCOUT·신규 카드를 보류하지 않는다. 보호·축소는 영향이 없다(T106) |
 
 ### RISK-01 · 목적함수와 권한
 리스크층은 모든 위험 증가 의도의 유일한 승인자다. 플레이북은 상대적 역할·우선순위·허용 구조·의도를 내며, 리스크층이 실제 목표 수량·명목·증거금·레버리지와 각 레이어의 배분을 결정한다. 구조를 좁혀 수량을 맞추는 역산은 하지 않는다.
@@ -1614,14 +1631,14 @@ Hedge 모드와 one-way 모드는 같은 주문 플래그로 처리하지 않는
 ### EVID-00 · v3.1 검증 사다리·holdout·절제 축·1급 지표 (D-20·D-21·D-32~D-36)
 **같은 커널로 재생한다.** 재생·백테스트·라이브 섀도우는 `rust/crypto-runtime`의 한 상태전이를 쓴다(`ARCHITECTURE.md` §5). 같은 Event Tape + 같은 semantic fingerprint + 같은 패키지 집합 → 같은 decision hash(T38). 불일치는 어느 계약 축이 달랐는지(divergence axis)를 남긴다.
 
-**순서(PLAN I33)**: ① 자료 무결·PIT ② 지도 Python 참조구현 parity(지도만. 옛 무기 parity는 하지 않는다) ③ 카드 단독(standalone, 심볼별 $10k 격리) ④ 절제(ablation) ①~⑲ ⑤ 레짐 버킷(D1 UP/DOWN/RANGE) ⑥ 비용·펀딩·슬리피지 스트레스 ⑦ 공유 자본 5심볼 $50k ⑧ historical FINAL 1회 개봉(holdout 원장) ⑨ 전방 섀도우 P6(진입 = D-33: M0 PASS ∧ M1 ≠ FAIL) ⑩ Arm A divergence census I36(비게이트, D-36).
+**순서(PLAN I33)**: ① 자료 무결·PIT ② 지도 Python 참조구현 parity(지도만. 옛 무기 parity는 하지 않는다) ③ 카드 단독(standalone, 심볼별 $10k 격리) ④ 절제(ablation) ①~⑲ ⑤ 레짐 버킷(D1 UP/DOWN/RANGE) ⑥ 비용·펀딩·슬리피지 스트레스 ⑦ 공유 자본 5심볼 $50k ⑧ historical FINAL 1회 개봉(holdout 원장) ⑨ 패키지별 전방 섀도우 측정(P6 플랫폼은 D-40의 기술 인수·기동 권한으로 별도 진행) ⑩ Arm A divergence census I36(비게이트, D-36).
 
-**P5 산출은 3값이다**: PASS / FAIL / `INCONCLUSIVE_NO_UNTOUCHED`. `INCONCLUSIVE_NO_UNTOUCHED`면 P6 진입은 허용하되 목적을 M1 forward-shadow 측정으로 한정한다.
+**P5 연구 산출은 3값이다**: PASS / FAIL / `INCONCLUSIVE_NO_UNTOUCHED`. 패키지 경제성 승격 여부와 forward 측정 계획에 사용한다. 이 결과로 ② 플랫폼 구현·인수를 정지하지 않는다(D-40). 기술 결함은 소유 계약에 귀속하여 수정한다.
 
 **M1 판정 대상** (부록 S-07)
 - 대상 = `policy_fingerprint`(SemanticFingerprint에서 `latency_model_version`을 뺀 해시. latency는 Tape 속성)이며 capability mask = **H1 tier**{BOOK: MISSING, aggTrades 수신시각: MISSING, TEXT: MISSING, mark: A_OFFICIAL 아카이브 또는 B_RECONSTRUCTED}다.
 - full-tier(호가 페그·큐 arm) 정책은 M1 PASS를 승계하지 않는다. 호가 페그는 체결률과 역선택을 바꾸는 정책 변경이기 때문이다.
-- I34-b 1차 운용 정책 = H1 mask fingerprint다. 라이브에서도 호가를 결정에서 가리고 경계 고정가를 쓴다. full-tier fingerprint는 I34-b 시작 시각에 자기 forward 창을 선언해야 한다(`declare-forward`).
+- 기존 H1 연구 정책은 호가를 결정에서 가리고 경계 고정가를 쓰는 별도 fingerprint로 유지한다. ② 참조 패키지는 명시된 capability mask를 핀한다. full-tier 경제성은 H1의 판정을 승계하지 않으며, 해당 평가 시작 전에 자체 동결/forward 창을 선언한다.
 - EVALUATION_WINDOW 소비자는 I36·T38(라이브 Tape 재생 = 라이브 원장 체인)로 한정한다. 대상 = soak 5일 Tape, 상한 1.5GB.
 
 **holdout 원장과 분류** (D-34·D-35, 부록 S-08)
@@ -1883,7 +1900,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `alignment.rule` | map_bias = D1 → W1 폴백, flow = 4H | — | STATE-04(정렬 단일 규칙이 정본) | — |
 | `event.window` | CPI·NFP·PCE −5/+15 · FOMC −15/+30 | 분 | D-30 | — |
 | `prot.unverified_alert` | 5 | 분 | SAF-06 | — |
-| `llm.fallback_block_s` | 1800 | 초 | SAF-15 | — |
+| `llm.fallback_block_s` | 폐지(D-41) | 초 | 옛 SAF-15 1800초 보류. 코드 제거는 PLAN OWN-O | — |
 | `density.min_cards` | 심볼당 월 1장(1H+4H) | 장/월 | D-32 | 대표님 결정 |
 | `mgmt.be_fallback_mfe_r` | 0.75 | R | D-2 비교 arm 전용(절제 ⑦ B). 정책 경로에서 읽는 코드 0 | — |
 
@@ -2155,7 +2172,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | T103 | +0.7R에서 새 HL | ratchet(proof_r 없음) | §F-2 | I30 |
 | T104 | 독소 사건 3회 panic | `EventQuarantined`, 심볼 reducer 동결, 보호 판정 계속 | §F-12 | I32·I34 |
 | T105 | D-8 B군 설정 키 존재 | 부팅 실패 | §F-12 | I22 |
-| T106 | LLM 폴백 | instrument_ids ∩ CORE에 fallback_block_s 동안 SCOUT·신규 보류, 보호 무영향 | §F-12 | I30 |
+| T106 | LLM 폴백 | 알림 1건, SCOUT·신규 보류 0·R10 차단 0, 보호 무영향(D-41) | §F-12 | I30 |
 | T107 | HELD 다음 종가 BEYOND | 같은 봉 새 에피소드 TOUCH + CLOSE_BREAK | §C-4 | I24 |
 | T108 | RB SCOUT(TESTING 중 체결) 뒤 sTF HELD(저항 거부) | RF 발화 = RB 논지 사망 → EXIT | §D-2 | I24 |
 | T109 | map_bias_source = TRANSITION | 4카드 전부 SECONDARY(RANGE 행보다 우선) | §D-0 | I25 |

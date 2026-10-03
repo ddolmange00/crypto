@@ -1,0 +1,26 @@
+# 2026-10-02 I43 — native 원본의 공통 runtime 기장
+
+## 목표·확인 범위
+
+지속 목표=② 전체 패키지 paper-shadow 실행 환경/실제 데스크→같은 커널① 연구→여러③. 직전 순수 late reducer/released grant 정산을 실제 runtime 소비로 연결한다. 이번은 기존 native 원본을 보존한 active 주문의 기장 경계다. 제거된 terminal source archive·orphan/closed 재고 복원·완전한 시간별 재고/펀딩 정합·I44/상주/desk 인수는 후속이며 무조건 PACKAGE_PROGRAMS_UNBOUND는 유지한다. 운영 기동/실주문·외부 adapter·킬/비밀·설치·FINAL·commit/push 변경 없음.
+
+## 실제 실패와 수정
+
+- 새 native_fill_booking target은 짧은 synthetic BarBook과 복원된 승인 주문을 사용한다. 실제 evaluate_order_bar가 만든0.1BTC receipt는 원래 WorkingOrder에 있지만 campaign은 기존1BTC만 기장한 상태다. actual19210/55183d exit1(build1m06s): terminal 제거 뒤 재고1BTC, 기대1.1BTC. 실제 Kernel 경계를 재현했다. 정상 신규 승인 인수가 아니다.
+- 원래 producer의 WorkingOrder.fills()를 단일 kernel/native_fills.rs 소비자로 연결했다. 주문의 consumed_fills를 DecisionHash가 읽는 상태에 보존하고 누계 layer 수량과 대사한다. 봉 반환 booked만 읽던 direct 기장은 제거했다. 새 bar가 없는 barrier의 소비 배선도 terminal tick보다 앞선다(정적 연결 확인; 이번 새 시험은 봉이 있는 barrier만 실행). 새로운 raw receipt ingress·executor·background loop·저장 경로를 추가하지 않았다.
+- 열린 예약은 기존 record_fill, 해제된 예약은 기존 cumulative 정산을 실제 booking에서 호출한다. 새 정산 delta가 receipt risk와 다르면 전체 Kernel step을 거부한다. 원래 release·closed stage·R0·unused budget을 재개하지 않는다.
+- actual43743/136e81 exit1(build5m48s): runtime 재고·ledger 대사는 통과했지만 보호 debt가 남았다. 당시 cold/frozen 관리 생략을 원인으로 가정했으나 후속36020/4308d8의 실제 로그가 R11 관리·재무장 실행을 확인해 그 원인 가정을 기각했다. 실제 재고1.1BTC의 TACTICAL 감축0.44BTC는 아직 대기인데 gate가 예정 잔량0.66BTC만 rearm하고 debt0.44BTC를 남겼다. 공통 gate의 보호 상한을 actual exposure로 보완하고, planned remaining은 reduce 중복/한도용으로 유지했다. partial/full/over-quantity 감축 요청 뒤에도 실제 재고만 보호하는 인수를 추가했다. frozen lane의 의무 Rearm 전달은 별도 장애 입력으로 통과했으며 같은 요청은 추가하지 않는다.
+- 실제 certificate 경로에서 CapitalRequest의 경제 intent와 봉인 OrderIntent의 hash가 다름을 읽었다. ApprovedOrderIntent.intent_hash→effect meta→StageOrder의 approval_intent_hash를 보존하고, native receipt는 sealed order hash에 연결한다. fixture도 두 신원을 구분하며 같은 hash라는 가정으로 생산 경로를 거부하지 않는다.
+- sealed body 변경·원래 예약/owner 불일치·future/unordered source·수량/cursor 불일치를 명시 거부한다. 보호의 미확정/provisional S3 구간에 더 늦은 수량을 적용하거나 이미 정산된 펀딩을 잘못 기장하는 경우는 inventory-history-required 오류다. 새 source 첫 체결도 여러 시각의 수량을 최초분에 몰아 적용하지 않는다. 이 거부는 완전한 시간별 재고/보호전용 takeover 구현을 대신하지 않으며 해당 경로의 I43 인수는 남는다.
+
+## 변경·신원·검증
+
+runtime native_fills·state·protection·booking·effects/orders·effects/mod, campaign reservation/settlement의 readonly source 접근자, shadow protection/eval의 earliest_unsettled_minute, kernel module/engine/archive compatibility를 수정했다. 기존 승인 주문 fixture와 두 부분체결 복원 fixture에 승인 신원/소비 cursor를 맞추고 native Kernel 시험을 추가했다. 현재 metadata9경로와 참조 A/B source는 engine v35/0.27.0이다. 공개 strategy primitive/schema를 바꾸거나 기존 패키지를 덮어쓰지 않았다.
+
+새 CLI62342/772265 exit0(build5m27s), compile6732dc exit0(52 unchanged/2 written), verify48b2c0 exit0(54 match). 자산0ceb3b:162파일, 이전156파일 크기/SHA256 변경0. 최초 보호분 guard와 이후 actual inventory rearm을 추가 수정했으므로 그 뒤 최종 release binary/관련 검증을 아래처럼 수거했다. 선택15target55465/731620 exit1(build14m18s): accounting10·reservation11·arch_deps18·purity15·bundle_cli3·kernel_reuse5는 통과했고 native 기장의 보호 debt 실패에서 멈췄다. package_binding/registry·shadow3·scenario3는 그 실행에서 미실행이다. 후속 diagnostic36020/4308d8 exit1(build1m04s)이 예정/실제 잔량 원인을 확인했다. 수정 후 native/effect_gate2target73215/54325e exit0(build6m06s). active source의 열린/해제 예약 기장·수수료/예산·보호와 실제 다음 분봉 감축 뒤 재기장0을 통과했다. 별도 frozen 장애 case를 추가한 선택15target56860/625927 exit1(build9m54s): native8입력(열린/해제/frozen와5거부) 통과, package_binding38통과/1실패(26.31s). frozen 뒤 actual1.1BTC·보호 debt0·원래 pin·native 중복0을 확인했다. 실패=activation_at_bar_close_keeps_fills_that_happened_before_the_command_boundary의 inventory-history-required다. 복원 캠페인은 minute0부터 보호하지만 BarBook은 minute1부터이며 미확정 minute0 위에 minute1 새 수량을 합치려다 거부된다. 가드/기존 입력을 바꿔 통과시키지 않고 시간별 재고·과거 보호/펀딩을 다음 최우선으로 올렸다. 중단 뒤 미실행7target은1109dc exit0로 별도 통과했다. 합쳐 선택15target 중14target 통과, package_binding1실패이며 전체 회귀 통과가 아니다. 마지막 test-only expect_err를 명시 오류로 바꾼 뒤 native41375/05a577 exit0(build1m03s). 첫 명령fbf375는 test target 이름 오류로 exit1이며 시험 인수가 아니다. 실제 protection/no_private_capability로 정정했다. actual-gate 수정 전 production11경로 safety83863/ccde2a exit0 PASS·fmt0250af/03d377 exit0, 수정 후 fmt d5640c exit0. 최종production12경로 safety32055/38ecb0 exit0 PASS. 4lib/선택15target clippy e5ce17 exit0(1.58s), owned26Rust fmt5e316d exit0. 첫 clippy b2a3f0은 새 시험의 expect_err 금지 위반 exit1이며 명시 오류 반환으로 수정했다. 최종 CLI compile c24b3a exit0(54unchanged/0written), verify2bfdb7 exit0(54match), 자산40ce28:162파일·이전156파일 및 이번 새6파일 크기/SHA256 변경0. scoped git diff --check af814a exit0·own new-source/session whitespace f04386 PASS. 회귀1건 미해결은 별도 열린 인수다.
+
+## 남은 작업·정리
+
+현재 native source를 보존한 active 주문까지만 연결했다. 다음 최우선=시간별 재고/과거 보호·펀딩 대사와 실패 회귀 해결→terminal source/원래 승인·pin archive와 도착 경로→orphan/closed 정합/의무 감축→단일 원장/복구→전체 선언 readiness→정상 신규 거래→I44/상주/실제 desk/공유 계좌·장애/5일 인수로②→①→여러③. 정상 다중 partial fill의 과거 보호/S3 수량·late funding과 이미 제거된 주문의 반복 도착을 이번 범위의 통과로 표시하지 않는다.
+
+공유 rust/target 하나만 사용했다. 새 scratch/worktree/빌드 사본/download·운영 데이터 사본 없음. 09:05 KST 실측e0a026: 공유target6,984,197,012B(<8GB), C:여유328,520,990,720B. 선택 crypto_i4* 시험 TempDir 잔존0이며 무명 TempDir는 기존 RAII 소유를 유지했다. 직접 삭제/확보0B. 최종 scoped diff --check02e831 exit0. 기존5HTML 재생성c6fe4f exit0·검사29c788 exit0(parse/evidence/state3종0). 기존 bigpicture147,792자/120,000자 초과 경고는 유지하며 요청 범위 밖 재작성/삭제는 하지 않았다. 화면70%는 과거7/10 체크포인트이며 전체 프레임워크 완성률이 아니다. 기존 미커밋 변경과 다른 프로세스 보존, 목표 active.
