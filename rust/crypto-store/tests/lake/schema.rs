@@ -66,7 +66,7 @@ fn only_registered_lake_streams_have_a_handle() -> TestResult {
     for stream in LakeStream::ALL {
         assert!(is_lake_registry_stream(stream.registry_id()));
     }
-    for id in ["R2", "R7", "R8", "R11", "R16", "r1", ""] {
+    for id in ["R2", "R7", "R8", "R11", "R20", "r1", ""] {
         assert!(
             !is_lake_registry_stream(id),
             "{id} is not a lake registry stream"

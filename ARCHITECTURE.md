@@ -150,7 +150,7 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | `DurableTransition` | §6-1 목록 · kind_rank | 전 커널 → 원장·체인 |
 | `FundingSource` | run_key·symbol·정산/선택 시각·요율/관측 또는 가정·실제 admission/interval·선택 OHLC/원천·canonical source_id. 노출0도 선택, 당시 가격 결손은 None | domain 검증 → runtime 선택 → campaign 단일 회계 → P1 원장 |
 | `RetentionPolicy` / 보존 클래스 | stream_id · class(§3-5) · active_ttl · rollup · cap_bytes(구역) · budget_bytes_per_day · consumers[] · archive_rule | domain(const) → store(강제) |
-| `StreamRegistry` | R1~R14(§3-3) const 표. 레지스트리 밖 스트림은 표현 불가 | domain → store·runtime::live |
+| `StreamRegistry` | R1~R19(§3-3) const 표. 레지스트리 밖 스트림은 표현 불가 | domain → store·runtime::live |
 | `ModelArtifact` | artifact_id · kind · schema_version · trained_window[] · excluded_windows[] · trained_through · available_at · embargo_us · input_manifest_hash · code_hash · sha256. 확률 = Rate e8 | Python → Rust 로더(§10-6) |
 | `ClassificationEnvelopeV1` | TEXT 분류 enum · 인용 hash · instrument_ids | crypto_semantic → runtime 재검증 → Tape |
 | `SemanticFingerprint` / `RunKey` / `DecisionChain` / `ReleaseBundle` | §5-7 | runtime |
@@ -322,16 +322,21 @@ Rust 문서·코드 주석에는 매매 의미(식·임계·전이 조건)를 �
 | R13 | Hyperliquid 공개 자산 컨텍스트 1m 샘플(`metaAndAssetCtxs`: OI · 펀딩 · mark · oracle · 최대 레버리지; `POST /info` 읽기 전용 형식만, `/exchange`·서명·지갑 0; 전진 수집 전용 — 수집 시작 전 재생은 MISSING) | 청산맵 생산자 7(교차 venue OI, PLAN I38-b) | 레이크 영구(`hyperliquid/hl_asset_ctx_1m`) |
 | R14 | 미 거시 일간 초판(FRED/ALFRED: SP500 · VIXCLS · DGS10 · DTWEXBGS; vintage = 초판, `available_at` = 첫 공개일 끝(ET), ALFRED가 없는 SP500은 관측일 + 평일 2일 끝) | 거시 레짐 증거 `MACRO_REGIME`(기록, PLAN I38-c) | 레이크 영구(`macro/us_macro_daily.v1.json`) |
 | R15 | Kalshi 예측시장 내재 `MARKET_IMPLIED` 예상값(CPI·PCE·NFP 사다리, FOMC 결과) · FRED/Kalshi 초판 실제값 · z 서프라이즈(§18-0 2, vintage = 발표일, `available_at` = `release_at`) | 거시 서프라이즈 증거 `MACRO_SURPRISE`(기록, PLAN I38-f) | 레이크 영구(`macro/macro_expectation.v1.json` · `macro_actual.v1.json` · `macro_surprise.v1.json`) |
+| R16 | Alternative.me 일별 공포탐욕 지수(`available_at` = 값 시각 + 15분 `# unverified initial`) | 심리 증거 `FEAR_GREED`(기록, I14; `SentimentContext::read → evaluate_sentiment`, PLAN I47 A8) | 레이크 영구(`sentiment/fear_greed.v1.json`) |
+| R17 | DefiLlama 일별 총 스테이블코인 공급(USD e8, i128; `available_at` = 일 시작 + 24h + 6h `# unverified initial`) | 유동성 증거 `STABLECOIN_LIQUIDITY`(기록; `LiquidityContext::read → evaluate_liquidity`, PLAN I47 A5) | 레이크 영구(`liquidity/stablecoin_supply.v1.json`) |
+| R18 | CFTC TFF Futures Only BTC/ETH 주간 포지션(시장 코드별 base 단위, `available_at` = 금요일 공개 + 30분, 순방향 관측은 max(공개, 첫 관측)) — BTC/ETH 외 구조적 MISSING | 자금흐름 증거 `COT_POSITIONING`(기록; `CotContext::read → evaluate_cot`, PLAN I47 A7) | 레이크 영구(`positioning/cftc_tff_{btc,eth}.v1.json`) |
+| R19 | Binance·Bybit 닫힌 시간 합산 OI(한쪽 기준 코인 수량)·OI 가중 확정 펀딩(`available_at` = 기여 행 최댓값, Bybit는 수신 시각) — OKX는 수량 기준 확인 전 제외 | 포지셔닝 증거 `OI_AGGREGATE_FUNDING`(기록, RF4와 같은 펀딩 계열 = 계열 집계 1회; `OiAggregateContext::read → evaluate_oi_aggregate`, PLAN I47 B1/B2) | 레이크 영구(`cross_venue/oi_aggregate_<symbol>.v1.json`) |
 
 - mark 원천 사슬(S-12): S1 WS `markPrice@1s`(이 호스트 no_delivery) → S2 REST `premiumIndex` 5초 폴링(`# unverified initial`) → S3 REST `/fapi/v1/markPriceKlines` 1m(**`PublicEndpoint` enum 신규 등록 필요**, 이 호스트 응답 미확인) → S4 REST `klines` last 1m. 판정 규칙 = STRATEGY EXEC-01. 원장에는 원천 전이(`ProtectionSourceChanged`, 히스테리시스 60초)만 쓰고 분마다 쓰지 않는다.
 - 거시(R11 달력 · R14 일간 · R15 예상값·실제값·서프라이즈)는 레이크 `macro/` 아래 버전된 JSON 산출물이다(`crypto_etl macro calendar|daily|expectation|actual|surprise`, §10-2). 심볼·1m 분할 `LakeStream`이 아닌 전역 사건·일간 자료(수백 KB)라 Parquet 스트림으로 만들지 않았다. 파일 다이제스트와 규칙 상수가 run fingerprint에 들어가고, 달력 범위 밖 run은 거부된다(PLAN I38-c). R15는 대표님 2026-09-28 승인(설문 컨센서스 대신 Kalshi 예측시장 내재값을 `MARKET_IMPLIED`로 구분해 쓴다, PLAN I38-f).
+- I47 축(R16 심리 · R17 유동성 · R18 COT · R19 합산 OI·가중 펀딩)도 같은 방식의 레이크 버전 JSON 산출물이다(`crypto_etl fear-greed|stablecoin-supply|cftc-tff|cross-venue oi-aggregate`, 2026-10-04 실측 전체 약 2MB). run의 컨텍스트 스위치(기본 OFF)가 켜질 때만 로드하며, 켜면 산출물 다이제스트와 규칙 상수가 run fingerprint에 들어간다. 오래된 관측(주기의 2배 초과)·결손·미공개는 Unknown이며 중립값으로 바꾸지 않는다. 네 축 모두 기록 전용(I14)이고 크기·게이트·자동 청산에 쓰지 않는다 — 판단 반영은 PLAN I48.
 - 옵션·forceOrder는 R06/R09 승인 시 `data/research_v3/lake_optional/`에 연구 전용·별도 예산으로만 둔다(현재 0).
 
 ### §3-4. 저장 금지 목록
 
 | # | 금지 | 근거(86GB 실측, §3-9) | 대신 |
 |---|---|---|---|
-| N1 | 레지스트리(R1~R15) 밖 스트림 저장 · 소비자 0 저장 | source_availability 12.46GB·liquidation_estimates 3.44GB·capture_completeness 2.8GB 모두 매매 소비자 0 | 저장 0 |
+| N1 | 레지스트리(R1~R19) 밖 스트림 저장 · 소비자 0 저장 | source_availability 12.46GB·liquidation_estimates 3.44GB·capture_completeness 2.8GB 모두 매매 소비자 0 | 저장 0 |
 | N2 | REST/WS 원시 응답 전문을 증거로 영구 저장 | source_availability: 모든 REST 응답을 틱마다, 메타 3중 | 롤업·결정 전이만 |
 | N3 | 화면(HTTP·readmodel) 응답 아카이브 | ollama_desk_brief 8.32GB, 하루 7.44GB | readmodel 최근 2세대 |
 | N4 | 전체 상태 스냅샷을 틱·스캔마다 기록 | hypothesis_sets 2.6~3.7MB/스캔 | 원장 = 전이만, 체크포인트 = 1H·수명 전이·종료 |

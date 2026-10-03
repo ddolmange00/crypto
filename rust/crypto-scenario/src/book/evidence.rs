@@ -2,6 +2,8 @@
 //! `conflicting_evidence[]`; §15 D-19 RF3 · RF4 · RF6 evidence providers; PLAN I28 C60-01
 //! microstructure features). Recorded only: never a size, score or probability (I14), and
 //! `evidence_score` stays 0.
+//! I47 FEAR_GREED, STABLECOIN_LIQUIDITY, COT_POSITIONING and OI_AGGREGATE_FUNDING
+//! use the same record-only lists. The last shares RF4's funding family (count once).
 //!
 //! Decisions (canon silent):
 //! - Items come from the step's per-symbol feed: the microstructure split
@@ -339,6 +341,9 @@ pub(crate) fn build_card_evidence(
         .as_ref()
         .and_then(|r| cross_venue_item(r, side))
     {
+        items.entry(item.source).or_insert(item);
+    }
+    for item in feed.data_axes.items(side) {
         items.entry(item.source).or_insert(item);
     }
     if items.values().any(|item| item.available_at > decision_at) {

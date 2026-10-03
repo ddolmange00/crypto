@@ -68,6 +68,35 @@ pub(super) struct ReplayArgs {
     /// Kernel stage: reuse a completed sealed output only when current run identities match.
     #[arg(long)]
     resume: bool,
+    #[command(flatten)]
+    data_axes: DataAxisArgs,
+}
+
+/// I47 record-only replay inputs. These flags never enable gates, sizing or exits.
+#[derive(Debug, Default, Args)]
+pub(super) struct DataAxisArgs {
+    /// Kernel replay: daily contrarian Fear & Greed evidence (I47 A8).
+    #[arg(long)]
+    sentiment_context: bool,
+    /// Kernel replay: 30-day stablecoin supply change evidence (I47 A5).
+    #[arg(long)]
+    liquidity_context: bool,
+    /// Kernel replay: CFTC BTC/ETH positioning evidence (I47 A7).
+    #[arg(long)]
+    cot_context: bool,
+    /// Kernel replay: OI-weighted settled funding evidence (I47 B1/B2, RF4 family).
+    #[arg(long)]
+    oi_aggregate_context: bool,
+}
+impl DataAxisArgs {
+    fn switches(&self) -> crypto_runtime::replay::context::data_axes::DataAxisSwitches {
+        crypto_runtime::replay::context::data_axes::DataAxisSwitches {
+            sentiment: self.sentiment_context,
+            liquidity: self.liquidity_context,
+            cot: self.cot_context,
+            oi_aggregate: self.oi_aggregate_context,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -302,6 +331,10 @@ pub(super) fn execute_replay_args(args: ReplayArgs) -> anyhow::Result<ExitCode> 
         return execute_kernel_stage_args(args);
     }
     anyhow::ensure!(!args.resume, "--resume is supported only by --stage kernel");
+    anyhow::ensure!(
+        !args.data_axes.switches().is_any_on(),
+        "I47 context flags are supported only by --stage kernel"
+    );
     let command = ScenarioReplayCommand {
         manifest: args.run_manifest,
         out: args.out,
@@ -319,6 +352,7 @@ fn execute_kernel_stage_args(args: ReplayArgs) -> anyhow::Result<ExitCode> {
     let chunking = TapeChunking::parse(&args.tape_chunking)
         .with_context(|| format!("--tape-chunking {}", args.tape_chunking))?;
     let command = KernelStageCommand {
+        data_axes: args.data_axes.switches(),
         manifest: args.run_manifest,
         out: args.out,
         lake_root: args.lake_root,

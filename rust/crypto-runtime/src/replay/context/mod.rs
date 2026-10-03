@@ -49,10 +49,16 @@ use serde::Serialize;
 
 use crate::dump::{DumpError, LakeMonths};
 
+mod axis_artifact;
+pub mod cot_ctx;
 pub mod cross_venue_ctx;
+pub mod data_axes;
 pub mod liquidation;
+pub mod liquidity_ctx;
 pub mod macro_ctx;
+pub mod oi_aggregate_ctx;
 pub mod options_ctx;
+pub mod sentiment_ctx;
 pub mod stats;
 pub mod step;
 pub mod text_ctx;
@@ -96,10 +102,26 @@ pub struct ContextSwitches {
     /// `context.cross_venue` (arm ㉙ OFF, PLAN I38-e): the Coinbase-vs-Binance premium — the `CROSS_VENUE`
     /// card evidence item.
     pub cross_venue_context: bool,
+    /// I47 A8 contrarian sentiment, default OFF. Omitted when OFF to preserve base identity.
+    #[serde(skip_serializing_if = "is_off")]
+    pub sentiment: bool,
+    /// I47 A5 stablecoin liquidity, default OFF (record only).
+    #[serde(skip_serializing_if = "is_off")]
+    pub liquidity: bool,
+    /// I47 A7 CFTC BTC/ETH positioning, default OFF (record only).
+    #[serde(skip_serializing_if = "is_off")]
+    pub cot: bool,
+    /// I47 B1/B2 cross-venue OI-weighted funding, default OFF (record only).
+    #[serde(skip_serializing_if = "is_off")]
+    pub oi_aggregate: bool,
+}
+
+fn is_off(on: &bool) -> bool {
+    !*on
 }
 
 impl ContextSwitches {
-    /// Every layer on (module docs).
+    /// Established layers ON; I47 optional axes OFF (base replay identity unchanged).
     pub const V3_INITIAL: ContextSwitches = ContextSwitches {
         funding: true,
         providers: true,
@@ -111,6 +133,10 @@ impl ContextSwitches {
         text_layer: true,
         options_context: true,
         cross_venue_context: true,
+        sentiment: false,
+        liquidity: false,
+        cot: false,
+        oi_aggregate: false,
     };
 
     /// `true` when some switch reads the lake's context streams.
@@ -128,6 +154,10 @@ impl ContextSwitches {
             || self.text_layer
             || self.options_context
             || self.cross_venue_context
+            || self.sentiment
+            || self.liquidity
+            || self.cot
+            || self.oi_aggregate
     }
 }
 

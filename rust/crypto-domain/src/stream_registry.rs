@@ -1,4 +1,4 @@
-//! Kernel input registry R1~R15 (ARCHITECTURE.md §3-3). No IO.
+//! Kernel input registry R1~R19 (ARCHITECTURE.md §3-3, I47). No IO.
 //!
 //! A stream that is not in [`STREAM_REGISTRY`] has no store handle (§3-3, DP-2 "선언 먼저"), and
 //! the lake rows of the storage contract (§3-2) derive from this table only. Input and consumer
@@ -42,7 +42,7 @@ impl StreamStorage {
 /// One registry row (§3-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamSpec {
-    /// `R1` … `R15`.
+    /// `R1` … `R19`.
     pub id: &'static str,
     /// §3-3 "입력".
     pub input: &'static str,
@@ -51,7 +51,7 @@ pub struct StreamSpec {
     pub storage: StreamStorage,
 }
 
-/// Registry R1~R15 in §3-3 order.
+/// Registry R1~R19 in §3-3 order.
 pub const STREAM_REGISTRY: &[StreamSpec] = &[
     StreamSpec {
         id: "R1",
@@ -146,6 +146,34 @@ pub const STREAM_REGISTRY: &[StreamSpec] = &[
         consumers: &["거시 서프라이즈 증거 MACRO_SURPRISE(기록, PLAN I38-f)"],
         storage: StreamStorage::LakePermanent,
     },
+    StreamSpec {
+        id: "R16",
+        input: "Alternative.me 일별 공포탐욕(available_at PIT, I47 A8)",
+        consumers: &["crypto_scenario::sentiment_ctx::evaluate_sentiment → FEAR_GREED(기록)"],
+        storage: StreamStorage::LakePermanent,
+    },
+    StreamSpec {
+        id: "R17",
+        input: "DefiLlama 총 스테이블코인 공급(i128 USD e8, I47 A5)",
+        consumers: &[
+            "crypto_scenario::liquidity_ctx::evaluate_liquidity → STABLECOIN_LIQUIDITY(기록)",
+        ],
+        storage: StreamStorage::LakePermanent,
+    },
+    StreamSpec {
+        id: "R18",
+        input: "CFTC TFF BTC/ETH 시장별 주간 포지션(공개 시각 PIT, I47 A7)",
+        consumers: &["crypto_scenario::cot_ctx::evaluate_cot → COT_POSITIONING(기록)"],
+        storage: StreamStorage::LakePermanent,
+    },
+    StreamSpec {
+        id: "R19",
+        input: "Binance/Bybit 닫힌 시간 합산 OI·가중 확정 펀딩(I47 B1/B2)",
+        consumers: &[
+            "crypto_scenario::oi_aggregate_ctx::evaluate_oi_aggregate → OI_AGGREGATE_FUNDING(기록, RF4 동일 계열)",
+        ],
+        storage: StreamStorage::LakePermanent,
+    },
 ];
 
 /// Registry row with this id (`"R7"`), `None` for an unregistered stream.
@@ -158,9 +186,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registry_lists_r1_to_r15_in_order_with_consumers() {
+    fn registry_lists_r1_to_r19_in_order_with_consumers() {
         let ids: Vec<&str> = STREAM_REGISTRY.iter().map(|spec| spec.id).collect();
-        let expected: Vec<String> = (1..=15).map(|n| format!("R{n}")).collect();
+        let expected: Vec<String> = (1..=19).map(|n| format!("R{n}")).collect();
         assert_eq!(ids, expected);
         assert!(
             STREAM_REGISTRY
@@ -175,7 +203,7 @@ mod tests {
             find_stream("R9").map(|spec| spec.storage),
             Some(StreamStorage::RollupPermanentRawEventSlice)
         );
-        assert!(find_stream("R16").is_none());
+        assert!(find_stream("R20").is_none());
         assert!(find_stream("r1").is_none());
         assert!(!StreamStorage::NotPersisted.is_persisted());
         assert!(StreamStorage::NotPersisted.store_rows().is_empty());

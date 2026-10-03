@@ -124,6 +124,8 @@ pub struct KernelRunSpec {
     pub registry_manifest: PathBuf,
     /// Instant of the `KILL_CLEAR` inbox row recorded on the Tape (module docs).
     pub clear_at: Option<Ts>,
+    /// Context axes are selected through `policies.context`; I47 sentiment/liquidity/cot/
+    /// oi_aggregate default OFF and feed only the scenario evidence lists.
     pub policies: KernelPolicies,
     pub faults: FaultPlan,
     /// Contract-vector map injection of every symbol's lane of that sTF (T101); `None` in every
@@ -529,10 +531,11 @@ pub fn build_kernel_config_for_tape_hash(
 ) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
     let (recipes, package_set_hash) =
         crate::recipe_cli::load_recipe_catalog(&spec.strategies_root).map_err(refuse)?;
-    let macro_ctx = super::context::MacroContext::load(
+    let macro_ctx = super::context::MacroContext::load_for_symbols(
         &spec.lake_root,
         spec.policies.context,
         (spec.from_us, spec.to_us),
+        &spec.symbols,
     )?;
     let text_ctx = super::context::TextContext::load(
         &super::context::text_ctx::outbox_dir(&spec.lake_root),
@@ -541,10 +544,11 @@ pub fn build_kernel_config_for_tape_hash(
     )?;
     let options_ctx =
         super::context::OptionsContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
-    let cross_venue_ctx = super::context::CrossVenueContext::load(
+    let cross_venue_ctx = super::context::CrossVenueContext::load_for_symbols(
         &spec.lake_root,
         spec.policies.context,
         spec.to_us,
+        &spec.symbols,
     )?;
     let text = std::fs::read_to_string(&spec.mmr_table).map_err(|source| ReplayError::Io {
         path: spec.mmr_table.clone(),

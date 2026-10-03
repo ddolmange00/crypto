@@ -110,6 +110,14 @@ fn build_config_hashes(
         let (name, digest) = digest_section("cross_venue", cross_venue_identity)?;
         hashes.insert(name, digest);
     }
+    if let Some(identity) = &macro_identity.data_axes {
+        let (name, digest) = digest_section("i47_slow", identity)?;
+        hashes.insert(name, digest);
+    }
+    if let Some(identity) = &cross_venue_identity.oi_aggregate {
+        let (name, digest) = digest_section("oi_aggregate", identity)?;
+        hashes.insert(name, digest);
+    }
     if let Some(digest) = digest_policy_delta(p)? {
         hashes.insert("policy_delta".to_string(), digest);
     }
@@ -164,6 +172,17 @@ pub fn build_capability_mask(spec: &KernelRunSpec) -> Vec<(String, String)> {
         ("CROSS_VENUE_PREMIUM", tier(switches.cross_venue_context)),
     ] {
         mask.push((name.to_string(), state.to_string()));
+    }
+    // Default-OFF axes add no legacy mask entries, preserving base fingerprint bytes.
+    for (name, on) in [
+        ("FEAR_GREED", switches.sentiment),
+        ("STABLECOIN_SUPPLY", switches.liquidity),
+        ("CFTC_TFF", switches.cot),
+        ("OI_AGGREGATE", switches.oi_aggregate),
+    ] {
+        if on {
+            mask.push((name.to_string(), tier(true).to_string()));
+        }
     }
     mask
 }

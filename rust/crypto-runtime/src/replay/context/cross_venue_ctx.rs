@@ -61,12 +61,15 @@ struct PremiumDoc {
 pub struct CrossVenueContext {
     rows: std::collections::BTreeMap<Symbol, Vec<PremiumRow>>,
     digest: Option<Digest32>,
+    /// I47 OI/funding context uses the existing cross-venue transport.
+    pub oi_aggregate: Option<super::oi_aggregate_ctx::OiAggregateContext>,
 }
 
 /// No cross-venue inputs (synthetic kernels, runs with the switch off).
 pub static EMPTY_CROSS_VENUE: CrossVenueContext = CrossVenueContext {
     rows: std::collections::BTreeMap::new(),
     digest: None,
+    oi_aggregate: None,
 };
 
 fn refuse(detail: impl ToString) -> ReplayError {
@@ -136,6 +139,12 @@ fn compute_digest(
 /// What the fingerprint pins of the cross-venue inputs (artifact digest and the direction threshold).
 #[derive(Debug, Clone, Serialize)]
 pub struct CrossVenueIdentity {
+    /// Pinned separately; never changes the legacy premium section.
+    #[serde(skip)]
+    pub oi_aggregate: Option<(
+        Vec<String>,
+        crypto_scenario::oi_aggregate_ctx::OiAggregatePolicy,
+    )>,
     pub artifact: Option<String>,
     pub premium_threshold_e8: i64,
 }
@@ -147,8 +156,33 @@ impl CrossVenueContext {
         switches: ContextSwitches,
         window_end: i64,
     ) -> Result<CrossVenueContext, ReplayError> {
+        Self::load_for_symbols(
+            lake_root,
+            switches,
+            window_end,
+            &crypto_domain::symbol::CORE_SYMBOLS,
+        )
+    }
+    /// I47 files are required only for the symbols of the run, not unrelated assets.
+    pub fn load_for_symbols(
+        lake_root: &Path,
+        switches: ContextSwitches,
+        window_end: i64,
+        symbols: &[Symbol],
+    ) -> Result<CrossVenueContext, ReplayError> {
+        let oi_aggregate = switches
+            .oi_aggregate
+            .then(|| {
+                super::oi_aggregate_ctx::OiAggregateContext::load_for_symbols(
+                    lake_root, window_end, symbols,
+                )
+            })
+            .transpose()?;
         if !switches.cross_venue_context {
-            return Ok(CrossVenueContext::default());
+            return Ok(CrossVenueContext {
+                oi_aggregate,
+                ..Self::default()
+            });
         }
         let mut rows = std::collections::BTreeMap::new();
         for symbol in crypto_domain::symbol::CORE_SYMBOLS {
@@ -158,7 +192,11 @@ impl CrossVenueContext {
             );
         }
         let digest = Some(compute_digest(&rows)?);
-        Ok(CrossVenueContext { rows, digest })
+        Ok(CrossVenueContext {
+            rows,
+            digest,
+            oi_aggregate,
+        })
     }
 
     /// The premium reading `symbol` reads at `at` (module doc); `None` = off, no Coinbase listing, or UNKNOWN.
@@ -170,6 +208,12 @@ impl CrossVenueContext {
     /// Fingerprint section (module doc); `artifact: None` with the switch off.
     pub fn identity(&self) -> CrossVenueIdentity {
         CrossVenueIdentity {
+            oi_aggregate: self.oi_aggregate.as_ref().map(|c| {
+                (
+                    c.digests(),
+                    crypto_scenario::oi_aggregate_ctx::OiAggregatePolicy::INITIAL,
+                )
+            }),
             artifact: self.digest.map(|d| d.to_hex()),
             premium_threshold_e8: CrossVenuePolicy::INITIAL.premium_threshold_e8,
         }

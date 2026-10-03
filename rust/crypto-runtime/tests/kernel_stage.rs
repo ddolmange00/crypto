@@ -57,6 +57,7 @@ fn write_manifest(dir: &Path, stage: &str, windows: &[(&str, &str, &str)]) -> Fa
 fn build_command(manifest: PathBuf, out: PathBuf, chunking: TapeChunking) -> KernelStageCommand {
     let root = repo_root();
     KernelStageCommand {
+        data_axes: Default::default(),
         manifest,
         out,
         lake_root: root.join("data/lake"),

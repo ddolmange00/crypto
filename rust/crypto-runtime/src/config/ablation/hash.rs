@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crypto_campaign::manage::RunnerTrailTf;
 use crypto_domain::ids::{Digest32, canonical_digest};
 use crypto_domain::num::{E8, Rate};
-use crypto_campaign::manage::RunnerTrailTf;
 use crypto_map::policy::{ChurnRule, ZoneGeometry};
 use crypto_scenario::cards::policy::EntryPriceRule;
 
@@ -202,6 +202,17 @@ pub fn project_sections(
         ),
     ];
     let mut rows = rows;
+    // Default-OFF I47 keys enter the projection only when enabled: frozen base hashes stay intact.
+    for (key, on) in [
+        ("sentiment", set.context.sentiment),
+        ("liquidity", set.context.liquidity),
+        ("cot", set.context.cot),
+        ("oi_aggregate", set.context.oi_aggregate),
+    ] {
+        if on {
+            rows.push(("context", key, on.to_string()));
+        }
+    }
     // Hypothesis keys (`super::hypothesis`) join the projection only off their default, so every
     // frozen R07-a row keeps its registered hash.
     if set.scenario.entry_price != EntryPriceRule::ZoneCap {

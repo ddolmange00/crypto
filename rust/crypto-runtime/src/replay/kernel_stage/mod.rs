@@ -86,6 +86,8 @@ impl TapeChunking {
 /// Inputs of `replay --stage kernel`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KernelStageCommand {
+    /// I47 optional record-only axes (default OFF).
+    pub data_axes: super::context::data_axes::DataAxisSwitches,
     pub manifest: PathBuf,
     pub out: PathBuf,
     pub lake_root: PathBuf,
@@ -204,6 +206,9 @@ pub fn build_run_spec(
     window: &RunWindow,
     command: &KernelStageCommand,
 ) -> Result<KernelRunSpec, ReplayError> {
+    let mut policies =
+        resolve_grid(command.grid)?.map_or_else(KernelPolicies::v3_initial, |grid| grid.policies);
+    command.data_axes.apply(&mut policies.context);
     Ok(KernelRunSpec {
         name: build_run_name(&valid.manifest.run_id, window)?,
         venue: valid.venue,
@@ -219,8 +224,7 @@ pub fn build_run_spec(
         strategies_root: command.strategies_root.clone(),
         registry_manifest: command.registry_manifest.clone(),
         clear_at: Some(Ts(window.from_us)),
-        policies: resolve_grid(command.grid)?
-            .map_or_else(KernelPolicies::v3_initial, |grid| grid.policies),
+        policies,
         faults: FaultPlan::default(),
         injection: None,
     })

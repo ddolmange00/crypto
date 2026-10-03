@@ -259,7 +259,7 @@ impl ScenarioDriver<'_> {
         let vol_regime = settings.options_ctx.read_vol_regime(settings.symbol, at);
         let gamma = settings.options_ctx.read_gamma(settings.symbol, at);
         let cross_venue = settings.cross_venue_ctx.read(settings.symbol, at);
-        let feeds = build_evidence_feed(
+        let mut feeds = build_evidence_feed(
             settings.symbol,
             &reading,
             liquidation.as_ref(),
@@ -269,6 +269,13 @@ impl ScenarioDriver<'_> {
             vol_regime,
             gamma,
             cross_venue,
+        );
+        feeds[0].data_axes = super::super::context::data_axes::read_data_axes(
+            &settings.macro_ctx.data_axes,
+            settings.cross_venue_ctx.oi_aggregate.as_ref(),
+            settings.switches,
+            settings.symbol,
+            at,
         );
         let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
@@ -356,6 +363,7 @@ fn build_evidence_feed<'r>(
         vol_regime,
         gamma,
         cross_venue,
+        data_axes: Default::default(),
     }]
 }
 

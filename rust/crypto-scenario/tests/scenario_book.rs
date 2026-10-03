@@ -1243,6 +1243,7 @@ fn card_evidence_lists_come_from_micro_and_provider_verdicts() -> TestResult {
         vol_regime: None,
         gamma: None,
         cross_venue: None,
+        data_axes: Default::default(),
     }];
     let mut book = book_new();
     let symbols = btc_1h(vec![approaching()], vec![approach(hour(1))?], hour(1))?;

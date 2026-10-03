@@ -337,6 +337,10 @@ fn apply_value(
         K::ContextText => set.context.text_layer = expect_bool(key, value)?,
         K::ContextOptions => set.context.options_context = expect_bool(key, value)?,
         K::ContextCrossVenue => set.context.cross_venue_context = expect_bool(key, value)?,
+        K::ContextSentiment => set.context.sentiment = expect_bool(key, value)?,
+        K::ContextLiquidity => set.context.liquidity = expect_bool(key, value)?,
+        K::ContextCot => set.context.cot = expect_bool(key, value)?,
+        K::ContextOiAggregate => set.context.oi_aggregate = expect_bool(key, value)?,
         // R07-a numeric axes (PARAM-00 rows; `super::grid`).
         K::RoomMinRWith => set.scenario.room_min_r.with = expect_rate(key, value)?,
         K::RoomMinRNeutral => set.scenario.room_min_r.neutral = expect_rate(key, value)?,

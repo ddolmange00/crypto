@@ -123,6 +123,8 @@ pub struct MacroContext {
     pub calendar: Option<LoadedCalendar>,
     pub daily: Option<LoadedDaily>,
     pub surprise: Option<LoadedSurprise>,
+    /// I47 global/slow context, sharing this run-level transport only; never macro windows.
+    pub data_axes: super::data_axes::SlowDataContext,
 }
 
 /// The regime constants the fingerprint pins (`crypto_scenario::macro_ctx::RegimePolicy::INITIAL`).
@@ -141,6 +143,9 @@ pub struct RegimeConstants {
 /// What the fingerprint pins of the macro inputs (artifact digests and the rule constants).
 #[derive(Debug, Clone, Serialize)]
 pub struct MacroIdentity {
+    /// Pinned separately by kernel_identity; excluded from the legacy macro section.
+    #[serde(skip)]
+    pub data_axes: Option<super::data_axes::SlowDataIdentity>,
     pub calendar: Option<String>,
     /// D-30 minutes `(data before, data after, FOMC before, FOMC after)`.
     pub windows_min: Option<[i64; 4]>,
@@ -156,6 +161,7 @@ pub static EMPTY_MACRO: MacroContext = MacroContext {
     calendar: None,
     daily: None,
     surprise: None,
+    data_axes: super::data_axes::SlowDataContext::EMPTY,
 };
 
 fn refuse(detail: impl ToString) -> ReplayError {
@@ -428,7 +434,24 @@ impl MacroContext {
         switches: ContextSwitches,
         window: (i64, i64),
     ) -> Result<MacroContext, ReplayError> {
+        Self::load_for_symbols(
+            lake_root,
+            switches,
+            window,
+            &crypto_domain::symbol::CORE_SYMBOLS,
+        )
+    }
+    /// Load COT only for BTC/ETH present in this run; other symbols are structurally Missing.
+    pub fn load_for_symbols(
+        lake_root: &Path,
+        switches: ContextSwitches,
+        window: (i64, i64),
+        symbols: &[crypto_domain::symbol::Symbol],
+    ) -> Result<MacroContext, ReplayError> {
         Ok(MacroContext {
+            data_axes: super::data_axes::SlowDataContext::load_for_symbols(
+                lake_root, switches, window.1, symbols,
+            )?,
             calendar: switches
                 .event_window
                 .then(|| load_calendar(lake_root, window))
@@ -474,6 +497,7 @@ impl MacroContext {
         let minutes = |d: Dur| d.0 / Dur::MINUTE.0;
         let days = |d: Dur| d.0 / Dur::DAY.0;
         MacroIdentity {
+            data_axes: self.data_axes.identity(),
             calendar: self.calendar.as_ref().map(|c| c.digest.to_hex()),
             windows_min: self
                 .calendar

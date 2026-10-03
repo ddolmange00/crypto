@@ -50,8 +50,8 @@
 //!   registered 2026-09-28 before any options/cross-venue replay result.
 mod apply;
 pub mod grid;
-pub mod hypothesis;
 mod hash;
+pub mod hypothesis;
 mod policy_set;
 pub mod toml_subset;
 
@@ -296,6 +296,11 @@ config_keys! {
     ContextOptions => "context.options", ValueKind::Bool;
     /// ㉙ `ContextSwitches.cross_venue_context`.
     ContextCrossVenue => "context.cross_venue", ValueKind::Bool;
+    /// I47 optional record-only context axes (default OFF).
+    ContextSentiment => "context.sentiment", ValueKind::Bool;
+    ContextLiquidity => "context.liquidity", ValueKind::Bool;
+    ContextCot => "context.cot", ValueKind::Bool;
+    ContextOiAggregate => "context.oi_aggregate", ValueKind::Bool;
     /// R07-a rows 2-4: `ScenarioPolicy.room_min_r` (D-24; room gate and checkpoint read it).
     RoomMinRWith => "card.room_min_r.with", RATE;
     RoomMinRNeutral => "card.room_min_r.neutral", RATE;

@@ -247,6 +247,16 @@ pub enum EvidenceSource {
     /// through the card's side (STRATEGY §21-2; PLAN I38-e C90-22). Record only (I14); BNB has no Coinbase spot
     /// listing (structurally MISSING).
     CrossVenue,
+    /// Alternative.me Fear & Greed contrarian context (I47 A8). Record only (I14).
+    FearGreed,
+    /// Thirty-day total stablecoin supply change (I47 A5). Record only (I14).
+    StablecoinLiquidity,
+    /// CFTC TFF leveraged-funds net / OI, trailing published-week z (I47 A7).
+    /// BTC/ETH only; record only (I14).
+    CotPositioning,
+    /// Cross-venue OI-weighted settled funding (I47 B1/B2). Record only (I14).
+    /// Overlaps RF4's funding family: count that family once.
+    OiAggregateFunding,
 }
 
 /// Side-naming verdict of an evidence item. SILENT and UNKNOWN items are never card evidence:

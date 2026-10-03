@@ -34,6 +34,7 @@ fn calendar_around(at: Ts) -> MacroContext {
         }),
         daily: None,
         surprise: None,
+        data_axes: Default::default(),
     }
 }
 

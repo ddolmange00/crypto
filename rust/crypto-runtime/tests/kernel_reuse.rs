@@ -168,6 +168,7 @@ fn command(root: &Path) -> Fallible<KernelStageCommand> {
         &registry_manifest,
     )?;
     Ok(KernelStageCommand {
+        data_axes: Default::default(),
         manifest,
         out: root.join("result.jsonl"),
         lake_root: root.join("lake"),

@@ -186,6 +186,8 @@ pub struct SymbolEvidence<'a> {
     /// Coinbase-vs-Binance premium reading (`crate::cross_venue_ctx`, PLAN I38-e); `None` = switched off, no
     /// Coinbase spot listing (BNB), or UNKNOWN (no row yet or stale).
     pub cross_venue: Option<CrossVenueReading>,
+    /// I47 record-only axes. Unknown/off readings carry no card item (I13/I14).
+    pub data_axes: crate::data_axes::DataAxisReadings,
 }
 
 /// A `VALID` §19 classification feed of a step (module doc).
