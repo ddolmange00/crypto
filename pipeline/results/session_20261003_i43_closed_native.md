@@ -19,3 +19,23 @@ check8461/9498f3 exit0(11.17s)로 초기 lib/source target 컴파일을 확인�
 범위=runtime terminal assembler/native consumer/booking/protection/effect·equity/shared exposure/계좌 projection, engine version, source tests/새 closed fixture, 최신 registry 참조와 신규 불변 A/B. 지침/기존 미커밋 변경·과거 package 자산을 보존한다. runtime/collector 기동·킬·비밀·설치/의존·운영 데이터·FINAL·commit/push 변경0. 공유 rust/target 하나만 사용한다.
 
 2026-10-03 11:07:17 +09:00 임시물 prefix 잔여0·C 여유323729948672B·공유 target7114785836B를 실측했다. 별도 빌드/worktree/download/운영 데이터 사본0·직접 삭제/회수0B, 다른 작업자의 자료를 정리하지 않았다. 현재5target35645는 live 검증 중이므로 최종 시험/임시물·IR/문서 마감 전이다. PLAN/상세plan/STATUS/ARCHITECTURE에는 미인수 초안과 기존 인수를 구분해 기록했다. 소유 tracked 경로 diff --check d7f4be exit0(CRLF 안내만 출력). 새 실행 의미의 동작 결과를 수거한 다음 최신 CLI/archive/IR·registry와 필요한 관련 회귀/clippy·자산/HTML 검사를 닫는다.
+
+## 2026-10-04 마감 — C/D retained-closed 부분 인수 (engine v40 · 참조 A/B 0.32.0)
+
+대표님 2026-10-03 /goal "계획한거 쭉 이어가자" 승인. 코드 보존 체크포인트 `bbd1bfcc` 위에서 남은 검증을 닫았다.
+
+**수정 2건**
+1. `kernel/terminal_source/restore.rs::restore_recorded_stage_order` — 보관(archive) 시각보다 앞선 캡처를 무조건 오류로 끊던 경계 검사를 계약(plan §1-14-7 B2 "동일 원본 재전달 = 효과 0", "최신 no-op / stale 거부")에 맞췄다. 보관 시각보다 앞선 캡처는 보관 당시 원본과 체결 목록이 **완전히 같을 때만** 무효과(`None`), 그 밖에는 `restoration capture predates the committed archive`로 거부한다. 실행 키·알려진 시각 경계, 종료 사유·보호·원장 대사(`validate_campaign`)는 그 앞에서 그대로 검사한다. 이전에는 새 시험 `closed_native_inventory_is_accounted_protected_and_reduced_without_reopening`이 같은 캡처 재전달에서 오류로 실패했다(10-03 작업 중 한 번도 통과 기록 없음).
+2. v39→v40 상향 때 갱신되지 않은 "최신 참조 패키지" 시험 고정값 `0.31.0` → `0.32.0`: `tests/kernel_reuse.rs`·`package_binding.rs`·`package_programs/{mod.rs, management.rs ×2, limits.rs}`. 이것 때문에 `package_binding` 16건이 `unknown package version`/`bundle.compatibility`로 실패했다. `crypto-scenario/tests/bundle_*`는 패키지 0.31.0 ↔ 엔진 문자열 v39를 짝으로 고정한 시험이라 바꾸지 않는다(바꿨다가 되돌림, 재실행 통과).
+
+**실행한 검증** (공유 `rust/target`, release는 `-- --test-threads=2`; debug 기본 병렬 실행은 호스트 메모리 부족으로 Claude Code가 중단시킴)
+- release: `terminal_order_source` 9 passed · `package_binding` 39 passed · `kernel_reuse` 5 passed · `native_fill_booking` 1 passed · `strategy_registry` 6 passed · `crypto-shadow no_private_capability` 7 passed · `crypto-scenario bundle_entry` 6 · `bundle_management` 12 · `bundle_stages` 5 passed.
+- debug: `bundle_cli` 3 · `kernel_funding` 8 · `kernel_funding_source` 7 passed.
+- `cargo clippy -p crypto-runtime --all-targets -- -D warnings` exit 0 · `rustfmt --check restore.rs` exit 0.
+- `crypto-runtime bundle verify --root strategies` 64/64 `status=match` exit 0 · `bundle compile --root strategies` 전부 `unchanged` exit 0 · `git status -- strategies` 변경 0(기존 패키지 자산 불변).
+
+**알려진 red (설계)**: 운영 lake 구간 `kernel_order::t93_*`·`t127_*` = 주문 0. `strategy_registry/selection.rs::require_entry_programs`가 I41부터 무조건 `PACKAGE_PROGRAMS_UNBOUND`로 신규 진입을 거부(설계 결정)하며, I41 이후 세션들이 운영 lake 대상 시험을 실행하지 않아 드러나지 않았다. 가드는 유지하고 **F(첫 정상 거래) 인수 조건**으로 이관.
+
+**독립 검수**: opencode muse-spark-1.3 xhigh(읽기 전용) — S0·S1 0, S2 1(종료 캠페인 보유 중 정상 funding 정산·종료 경로 변조/외부/미래/초과 거부 시험 공백 → 슬라이스 C 브리프에 포함). kill·reduce-only·SL no-retreat·append-only·PIT·계좌/공유 노출 1회·신원 6항목은 파일:줄 근거로 이상 없음. 원문 `C:/pt/review/i43cd_muse.md`(임시).
+
+**아직 아닌 것**: C(기정산 funding 보정, 현재는 명시 거부 유지) · D(orphan 보호전용 인계) · E(단일 원장·장애) · F(필수 선언 적격·첫 정상 거래) · full-state/상주/desk. PACKAGE_PROGRAMS_UNBOUND 유지.

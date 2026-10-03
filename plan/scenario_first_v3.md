@@ -432,6 +432,8 @@ Desk 계약/fixture 설계와 복구 스키마는 앞서 작업 가능하다. �
 
 #### §1-14-7 현재 커서의 실행 계획 — ②→①→여러 ③(2026-10-01)
 
+**2026-10-04 C/D retained-closed 부분 인수(v40·참조 A/B 0.32.0).** 아래 10-03 설명의 미마감 항목을 닫았다: 같은 캡처 재전달 = 무효과 / 보관보다 오래된 다른 캡처 = 거부(`restore.rs`), 최신 참조 패키지 시험 고정값 0.32.0, release `terminal_order_source` 9·`package_binding` 39·`kernel_reuse` 5·`strategy_registry` 6 등 통과, clippy exit 0, `bundle verify` 64 match·compile 불변. 남음 = C 기정산 funding 보정 → D orphan 보호전용 → E 단일 원장 → F 필수 선언·첫 정상 거래(운영 lake `kernel_order` t93·t127을 F 인수 조건으로 포함). 증거 = `pipeline/results/session_20261003_i43_closed_native.md` 마감 절.
+
 **2026-10-03 10:56 KST C/D retained-closed 연결 구현·검증 중.** 종료된 원장·보호 state/book이 남아 있는 campaign의 checked native suffix는 원래 종료/핀·최초 release/누적 settlement를 유지하며 동일 consumer에서 기장/최신 archive 후 제거한다. 선택 전략/카드/예약은 재개하지 않고 actual inventory를 공통 보호·mandatory reduce·closed 비용/실현 delta·계좌 mark/공유 노출에 연결했다. 이전에 filled된 보호 version의 rearm은 현재 분 평가 뒤 다음 분부터 적용한다. 초기 check8461/9498f3은 통과했으며 현재 actual6target18384는 빌드 중이다. fresh CLI25903/12faa4 exit0 뒤 전체 compile은 직전 v39 archive 지원 누락으로 exit1이다. 새 v40/참조 A/B0.32.0 IR/불변 자산·실제 동작/clippy/safety 마감 전이므로 부분 인수로 올리지 않는다. 기존186파일 보존, 기정산 funding guard·orphan 명시 거부·full-state/상주 source 전달·② 전체는 유지한다. 이번 인수 후 남은 orphan/역사 정합·funding delta/단일 원장→readiness/정상 거래→후반②→①→여러③ 순서를 이어간다. 증거=`pipeline/results/session_20261003_i43_closed_native.md`.
 
 **2026-10-02 14:18 KST 현재 부족점과 상세 실행 계획 — 아래 과거 커서보다 우선.** 목적은 전체 패키지를 넣고 빼며 공통 paper-shadow 파이프라인과 실제 데스크에서 운용하는 ②다. 전략의 수익성 개선은 같은 커널의 ① 연구 환경을 인수한 뒤 여러 ③에서 반복한다. 참조 A/B는 틀 검증에 필요한 최소 기술 패키지이며 경제성 승격은 아니다. 이미 인수한 신원/IR·핀·부분 프로그램 소비·사건 보존·TP/runner·revision·최초 정산 근거를 다시 구현하지 않는다. 아래 표는 파일 존재가 아닌 실제 연결과 인수 경계 기준이다.

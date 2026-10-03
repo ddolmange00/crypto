@@ -24,10 +24,7 @@ impl TerminalOrderSource {
     ) -> Result<Option<StageOrder>, KernelError> {
         let original = self.body();
         let stage = &original.stage;
-        if original.run_key != run_key
-            || original.archived_at > updated.fields().captured_at
-            || updated.fields().captured_at > known_at
-        {
+        if original.run_key != run_key || updated.fields().captured_at > known_at {
             return Err(source_error(
                 "restoration run or knowledge boundary differs",
             ));
@@ -53,6 +50,17 @@ impl TerminalOrderSource {
             ));
         }
         validate_campaign(self, campaign)?;
+        if original.archived_at > updated.fields().captured_at {
+            // A capture older than the committed archive can only repeat what that archive already
+            // holds: same-source re-delivery has no effect (plan §1-14-7 B2); anything else is stale.
+            return if updated.fields().fills == original.native.fields().fills {
+                Ok(None)
+            } else {
+                Err(source_error(
+                    "restoration capture predates the committed archive",
+                ))
+            };
+        }
         let order = restore_extension(&original.native, updated, campaign.closed.is_some())?;
         if updated.fields().fills.len() == stage.consumed_fills {
             return Ok(None);
