@@ -1264,7 +1264,7 @@ I42 후속 단계 계획(v14/A·B 0.6.0)은 feeds/skipped와 exact recipe versio
 | A4 | data.binance.vision `option/daily/EOHSummary`(BTCUSDT 2023-05-18~, 끝 ?)·`BVOLIndex`(BTC·ETH) | ✔ 시작일 | Binance 옵션 IV·그릭스 이력 → skew·기간구조 부분 백필(옵션) |
 | A5 | DefiLlama `stablecoins.llama.fi/stablecoincharts/all` (키 없음, 2017-11-29~, `totalCirculatingUSD`) | ✔ (이용약관 ?) | 스테이블코인 공급 증감 = 유동성 레짐(거시·유동성) |
 | A6 | 자체 OHLCV로 계산: BTC 도미넌스 근사·ETH/BTC·5심볼 상대강도·주도/상관·분산 | 원천 보유 | 상대강도·주도 축(구 R09 RS) |
-| A7 | CFTC COT Socrata `publicreporting.cftc.gov/resource` TFF-Combined `yw9f-hn96` (주간, 화요일 기준·금요일 공개) | ✔ 데이터셋 / CME BTC·ETH 코드 ? | CME 참가자별 포지셔닝(자금흐름, 느린 레짐) |
+| A7 | CFTC COT Socrata `publicreporting.cftc.gov/resource` TFF-Combined `yw9f-hn96` (주간, 화요일 기준·금요일 공개) | ✔ 데이터셋 / CME BTC·ETH 코드 ? · **구현(5b4ffdb0) = TFF Futures Only `gpe5-46if`**(옵션 포함 Combined는 별도 산출물로 추가 가능) | CME 참가자별 포지셔닝(자금흐름, 느린 레짐) |
 | A8 | alternative.me `api.alternative.me/fng/?limit=0` (전체 일별 이력, 상업 이용 시 표시 옆 출처 표기 의무) | ✔ | 공포탐욕(심리, 느린 맥락) |
 | A9 | Bybit `public.bybit.com` (`trading`·`premium_index`) · OKX historical-data | 디렉터리 ✔ / 기간·필드 ? | 거래소 간 체결·CVD 이력 |
 | A10 | ETF 흐름: 운용사 공개 발행주식수·NAV(순가치 추정, 가격 효과 분리) · SoSoValue(?) | ? | 현물 ETF 순유입(자금흐름) |

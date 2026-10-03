@@ -1,7 +1,9 @@
 # STATUS — crypto 커서
 
 > 목표 = [STRATEGY.md](../../STRATEGY.md) D-39·D-40 · 구조 = [ARCHITECTURE.md](../../ARCHITECTURE.md) · 큐 = [PLAN.md](../../PLAN.md) · 상세 = [plan/scenario_first_v3.md](../../plan/scenario_first_v3.md).
-> 갱신 기준 2026-10-03 10:56 KST(retained-closed native 정합 구현·검증 중). 과거 기록은 각 시각을 따른다. 운영 상태는 별도 실측으로만 판정한다.
+> 갱신 기준 2026-10-04 01:5x KST(체크포인트·D-42·I47 ⓐ 커밋, I43 C/D 검증은 호스트 메모리로 중단). 과거 기록은 각 시각을 따른다. 운영 상태는 별도 실측으로만 판정한다.
+
+- **2026-10-04 01:5x KST 커서(대표님 2026-10-03 /goal "계획한거 쭉 이어가자" 승인·A/B/C 승인)**: 커밋 = `bbd1bfcc` I39~I43 미커밋 코드 체크포인트(420파일, 보존이며 인수 아님; `cargo check -p crypto-runtime --tests` error·warning 0) · `c4a9d167` STRATEGY D-42 검증 무게중심 = 전방 섀도우(OWN-P 결정, holdout 잠금 불변) · `5b4ffdb0` I47 ⓐ 파이썬 수집·가공 통합(167+36+11 pass). I43 C/D(v40) 검증: debug `bundle_cli 3`·`kernel_funding 8`·`kernel_funding_source 7`·`native_fill_booking 1` 통과, `kernel_order` 8 pass / 2 fail = 운영 lake 구간 t93·t127(주문 0) — `strategy_registry/selection.rs::require_entry_programs`가 I41부터 무조건 `PACKAGE_PROGRAMS_UNBOUND`(설계)라 그 뒤 실행하지 않던 시험이 드러난 것, **F(첫 정상 거래) 인수 조건으로 이관**(가드 유지). `package_binding`·`terminal_order_source`·`strategy_registry`는 호스트 메모리 부족으로 Claude Code가 실행을 중단(재실행은 대표님 지시 대기; 무거운 통합 시험은 release + `--test-threads=2` 권장). muse 독립 검수(C/D): S0·S1 0, S2 1(종료 캠페인 정상 funding 정산·종료 경로 변조/미래/초과 거부 시험 공백 → 슬라이스 C 브리프에 포함). 다음 = I43 C/D 남은 시험 → OWN-O(v41, Sonnet) → I43 C(astra) ∥ I47 ⓑ 커널 리더(sol, worktree) — 브리프 준비 완료.
 
 - **후속 검증 중**: 초기6target18384는 fixture seq 접근 오류611623 exit1로 끝났다. verified committed row seq로 보완하고 v39 archive 지원을 source에 추가했다. 현재 actual5target35645는 own handle에서 live 확인. production12경로 safety dd67f3(env-key lint 제외)·소유16Rust fmt b0e7ba·과거186파일 불변/새TOML2개를 확인했다. 실제 체결/보호 인수·최신 CLI/IR/registry·clippy/마감은 아직이며 전체 scope/guard는 아래와 같다.
 
