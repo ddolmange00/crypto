@@ -1,4 +1,6 @@
 //! Temporal quantities, selective historical protection, ordinary pro-rata and memory compaction.
+#[path = "accounting_inventory/funding.rs"]
+mod funding;
 use crypto_campaign::accounting::{
     CampaignLedger, FillTarget, FundingSettlement, LedgerFill, Liquidity, ReduceCause, ReduceScope,
 };

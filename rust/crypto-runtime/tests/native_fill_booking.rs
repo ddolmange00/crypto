@@ -216,6 +216,35 @@ fn native_fill_already_in_the_order_is_booked_before_terminal_removal_once() -> 
         let chain = *kernel.chain();
         let step = kernel_fixture::bar_step(&bars[3])?;
         let result = kernel.step(&step.batch, &step.payloads);
+        if case == "funding" {
+            let rows = result?;
+            let hold = &kernel.state().funding_holds[&CAMPAIGN];
+            assert!(hold.reason.contains("settled funding"));
+            assert_eq!(
+                kernel.state().campaigns[&CAMPAIGN].ledger.fees_paid(),
+                fees_before
+            );
+            assert_eq!(
+                kernel.state().campaigns[&CAMPAIGN].budget.cost_spent(),
+                cost_before
+            );
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            assert_eq!(
+                rows.iter()
+                    .filter(|r| r.kind == K::FundingReconciliationHeld)
+                    .count(),
+                1
+            );
+            let next = kernel_fixture::bars_step(Ts(step.batch.decision_at.0 + MINUTE), &[])?;
+            assert!(
+                kernel
+                    .step(&next.batch, &next.payloads)?
+                    .iter()
+                    .all(|r| r.kind != K::FundingReconciliationHeld)
+            );
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            continue;
+        }
         if !matches!(case, "open" | "released" | "frozen" | "backlog") && !historical {
             let error = match result {
                 Err(error) => error.to_string(),
@@ -224,7 +253,6 @@ fn native_fill_already_in_the_order_is_booked_before_terminal_removal_once() -> 
             let reason = match case {
                 "wrong-grant" => "original reservation",
                 "future" => "future",
-                "funding" => "settled funding",
                 "cursor" => "cumulative layer quantity",
                 _ => unreachable!(),
             };

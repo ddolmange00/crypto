@@ -44,6 +44,7 @@
 //!   ([`CampaignLedger::execution_cost_vs_mid`]) outside every identity (T24).
 //! - `Layer.filled_at` is the time of the layer's latest entry fill.
 mod book;
+mod funding;
 pub mod identity;
 mod inventory;
 
@@ -61,6 +62,7 @@ use crate::protection_debt::{ProtectionDebtBook, ProtectionDebtError};
 
 pub use book::LayerBook;
 pub use crypto_domain::funding::FundingBasis;
+pub use funding::FundingCorrection;
 pub use identity::{EquityClaim, Identity, build_equity_inputs};
 
 /// Maker (post-only resting) or taker fill (PARAM-00 `fees`).
@@ -168,6 +170,8 @@ pub enum AccountingError {
     MarkNotPositive,
     #[error("immutable funding source has no historical mark")]
     FundingMarkUnavailable,
+    #[error("funding source differs from the original settlement")]
+    FundingSourceMismatch,
     #[error("u(P) must be positive")]
     UPxNotPositive,
     /// `cost.funding_fallback` is a positive paid rate (PARAM-00 "0.01%/8h 지불 가정").
@@ -214,6 +218,8 @@ pub struct CampaignLedger {
     sold: Money,
     fees_paid: Money,
     funding: Vec<FundingEntry>,
+    funding_corrections: Vec<FundingCorrection>,
+    funding_current: BTreeMap<crypto_domain::ids::Digest32, FundingEntry>,
     execution_cost_vs_mid: Money,
     inventory_history: inventory::InventoryHistory,
 }
@@ -230,6 +236,8 @@ impl CampaignLedger {
             sold: Money(0),
             fees_paid: Money(0),
             funding: Vec::new(),
+            funding_corrections: Vec::new(),
+            funding_current: BTreeMap::new(),
             execution_cost_vs_mid: Money(0),
             inventory_history: inventory::InventoryHistory::default(),
         }
@@ -258,6 +266,11 @@ impl CampaignLedger {
         self.inventory_history.before(at)
     }
 
+    /// Earliest economic instant still covered by this projection.
+    pub fn inventory_history_floor(&self) -> Option<Ts> {
+        self.inventory_history.floor()
+    }
+
     /// Compact a settled memory prefix; callers retain all pending protection/funding instants.
     pub fn retain_inventory_from(&mut self, at: Ts) -> Result<(), AccountingError> {
         self.inventory_history.retain_from(at)?;
@@ -284,7 +297,9 @@ impl CampaignLedger {
     pub fn funding_paid(&self) -> Result<Money, NumError> {
         self.funding
             .iter()
-            .try_fold(Money(0), |sum, entry| sum.checked_add(entry.amount))
+            .map(|entry| entry.amount)
+            .chain(self.funding_corrections.iter().map(|entry| entry.delta))
+            .try_fold(Money(0), |sum, amount| sum.checked_add(amount))
     }
 
     /// Σ realized price PnL (before fees and funding).
@@ -414,82 +429,6 @@ impl CampaignLedger {
             realized,
             debt,
         })
-    }
-
-    /// Settles funding on the inventory; `None` when there is no inventory.
-    pub fn record_funding(
-        &mut self,
-        settlement: FundingSettlement,
-        fallback: Rate,
-    ) -> Result<Option<FundingEntry>, AccountingError> {
-        if settlement.mark.0 <= 0 {
-            return Err(AccountingError::MarkNotPositive);
-        }
-        if fallback.0 <= 0 {
-            return Err(AccountingError::FundingFallbackNotPositive(fallback));
-        }
-        let (rate, basis) = match settlement.rate {
-            Some(rate) => (rate, FundingBasis::Observed),
-            None => (fallback, FundingBasis::FallbackAssumed),
-        };
-        self.book_funding(settlement.at, settlement.mark, rate, basis, None)
-    }
-
-    /// Books the validated immutable runtime selection through the same cash-flow calculation.
-    pub fn record_funding_source(
-        &mut self,
-        source: &crypto_domain::funding::FundingSource,
-    ) -> Result<Option<FundingEntry>, AccountingError> {
-        let mark = source
-            .mark
-            .ok_or(AccountingError::FundingMarkUnavailable)?
-            .px;
-        self.book_funding(
-            source.settlement_at,
-            mark,
-            source.rate,
-            source.basis,
-            Some(source.source_id),
-        )
-    }
-
-    fn book_funding(
-        &mut self,
-        at: Ts,
-        mark: Px,
-        rate: Rate,
-        basis: FundingBasis,
-        source_id: Option<crypto_domain::ids::Digest32>,
-    ) -> Result<Option<FundingEntry>, AccountingError> {
-        let inventory = self.inventory_before(at)?;
-        if inventory.0 == 0 {
-            return Ok(None);
-        }
-        let notional = Money::notional(mark, inventory);
-        let pays = match basis {
-            FundingBasis::FallbackAssumed => true,
-            FundingBasis::Observed => (rate.0 >= 0) == (self.side == Side::Long),
-        };
-        let magnitude = Rate(rate.0.checked_abs().ok_or(NumError::Overflow {
-            op: "|funding rate|",
-        })?);
-        let amount = if pays {
-            settle_cash_flow(notional, magnitude, CashFlow::Pay)?
-        } else {
-            Money(-settle_cash_flow(notional, magnitude, CashFlow::Receive)?.0)
-        };
-        let entry = FundingEntry {
-            at,
-            mark,
-            inventory,
-            source_id,
-            notional,
-            rate,
-            amount,
-            basis,
-        };
-        self.funding.push(entry);
-        Ok(Some(entry))
     }
 
     /// Applies a fill's posting to the protection-debt book.

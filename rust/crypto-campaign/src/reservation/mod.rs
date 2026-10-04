@@ -279,6 +279,8 @@ pub struct CampaignBudget {
     r_filled: Money,
     pyramid_risk: BTreeMap<u8, Money>,
     cost_spent: Money,
+    /// Actual paid funding by immutable settlement identity; receipts never credit fee costs.
+    funding_costs: BTreeMap<Digest32, Money>,
     build_ended: bool,
     adds_filled: u8,
     continuations: BTreeSet<ContinuationKey>,
@@ -318,6 +320,7 @@ impl CampaignBudget {
             r_filled: Money(0),
             pyramid_risk: BTreeMap::new(),
             cost_spent: Money(0),
+            funding_costs: BTreeMap::new(),
             build_ended: false,
             adds_filled: 0,
             continuations: BTreeSet::new(),
@@ -402,6 +405,29 @@ impl CampaignBudget {
         }
         self.cost_spent = self.cost_spent.checked_add(amount)?;
         Ok(())
+    }
+
+    /// Reconciles this settlement's full paid cost, including refunds of its own prior payment.
+    /// A received settlement contributes zero; it cannot offset fees or another settlement.
+    pub fn reconcile_funding_cost(
+        &mut self,
+        source_id: Digest32,
+        full_amount: Money,
+    ) -> Result<Money, ReservationError> {
+        let previous = self
+            .funding_costs
+            .get(&source_id)
+            .copied()
+            .unwrap_or(Money(0));
+        let paid = Money(full_amount.0.max(0));
+        let delta = paid.checked_sub(previous)?;
+        let next = self.cost_spent.checked_add(delta)?;
+        if next.0 < 0 {
+            return Err(ReservationError::NotPositive);
+        }
+        self.cost_spent = next;
+        self.funding_costs.insert(source_id, paid);
+        Ok(delta)
     }
 
     /// Closes a reservation; its unfilled risk is dropped (RISK-00 1 "이월하지 않는다", T83).

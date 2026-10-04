@@ -218,6 +218,8 @@ pub enum KernelError {
     Ledger(String),
     #[error("campaign stage: {0}")]
     Campaign(String),
+    #[error("funding reconciliation held: {0:?}")]
+    FundingHold(Box<funding::correction::FundingHold>),
     #[error("protection stage: {0}")]
     Protection(String),
 }
@@ -379,6 +381,7 @@ impl<'a> Kernel<'a> {
         for lane in &mut self.lanes {
             lane.record_marks(&inputs, at);
         }
+        native_fills::record_pending_funding_holds(&mut state, at, &mut work)?;
         funding::apply_funding_settlements(&mut state, &self.lanes, self.config, at, &mut work)?;
         protection::apply_minute_fills(
             &mut state,
@@ -418,7 +421,7 @@ impl<'a> Kernel<'a> {
             &self.quarantine.frozen(),
             &mut work,
         )?;
-        funding::retain_inventory_histories(&mut state, self.config)?;
+        funding::retain_inventory_histories(&mut state, self.config, at)?;
         self.funnel
             .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
         let chained = self.ledger.submit(work.transitions)?;

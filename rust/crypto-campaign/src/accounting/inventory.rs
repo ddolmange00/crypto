@@ -19,6 +19,10 @@ pub(super) struct InventoryHistory {
 }
 
 impl InventoryHistory {
+    pub(super) fn floor(&self) -> Option<Ts> {
+        self.floor
+    }
+
     pub(super) fn before(&self, at: Ts) -> Result<Qty, AccountingError> {
         self.validate_time(at)?;
         Ok(self

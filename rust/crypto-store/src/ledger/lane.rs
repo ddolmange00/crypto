@@ -88,6 +88,8 @@ pub const fn lane_of(kind: K) -> LedgerLane {
         | K::ShadowOrderSourceArchived
         | K::FillObserved
         | K::FundingSettled
+        | K::FundingCorrected
+        | K::FundingReconciliationHeld
         | K::EntryIntent
         | K::CapitalReserved
         | K::CapitalReleased

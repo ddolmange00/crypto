@@ -137,6 +137,31 @@ pub(crate) fn book_stage_fill(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
+    let sources = crate::kernel::funding::correction::prepare_inventory_change(
+        state,
+        order.campaign_id,
+        fill,
+        at,
+    )?;
+    book_stage_inventory(state, order, fill, ambiguous, at, work)?;
+    crate::kernel::funding::correction::apply_inventory_corrections(
+        state,
+        order.campaign_id,
+        fill,
+        &sources,
+        at,
+        work,
+    )
+}
+
+fn book_stage_inventory(
+    state: &mut DecisionState,
+    order: &StageOrder,
+    fill: &ShadowFill,
+    ambiguous: bool,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
     let campaign = state
         .campaigns
         .get_mut(&order.campaign_id)
@@ -315,6 +340,66 @@ pub(crate) fn book_reduce_fill(
     reason: Option<ExitReason>,
     at: Ts,
     work: &mut StepWork,
+) -> Result<bool, KernelError> {
+    let Some(sources) = crate::kernel::funding::correction::assess_inventory_change(
+        state,
+        campaign_id,
+        fill,
+        at,
+        work,
+    )?
+    else {
+        return Ok(false);
+    };
+    book_prepared_reduce_fill(
+        state,
+        campaign_id,
+        fill,
+        cause,
+        liquidity,
+        reason,
+        &sources,
+        at,
+        work,
+    )?;
+    Ok(true)
+}
+
+/// Book the exact preparation already accepted by the caller, without reassessing a hold.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn book_prepared_reduce_fill(
+    state: &mut DecisionState,
+    campaign_id: CampaignId,
+    fill: &ShadowFill,
+    cause: ReduceCause,
+    liquidity: Liquidity,
+    reason: Option<ExitReason>,
+    sources: &[crypto_domain::funding::FundingSource],
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    book_reduce_inventory(state, campaign_id, fill, cause, liquidity, reason, at, work)?;
+    crate::kernel::funding::correction::apply_inventory_corrections(
+        state,
+        campaign_id,
+        fill,
+        sources,
+        at,
+        work,
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn book_reduce_inventory(
+    state: &mut DecisionState,
+    campaign_id: CampaignId,
+    fill: &ShadowFill,
+    cause: ReduceCause,
+    liquidity: Liquidity,
+    reason: Option<ExitReason>,
+    at: Ts,
+    work: &mut StepWork,
 ) -> Result<(), KernelError> {
     let campaign = state
         .campaigns
@@ -391,6 +476,10 @@ pub(crate) fn close_campaign(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
+    // Known inventory may become flat, but unresolved native/cost history cannot be finalized.
+    if state.funding_holds.contains_key(&campaign_id) {
+        return Ok(());
+    }
     let campaign = state
         .campaigns
         .get_mut(&campaign_id)

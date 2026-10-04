@@ -45,7 +45,9 @@ use crypto_shadow::protection::{
     BacklogEviction, MarkBar, ProtectionFill, ProtectionInput, StopLineAt, protection_eval,
 };
 
-use super::campaign::booking::{book_reduce_fill, build_protection_payload, close_campaign};
+use super::campaign::booking::{
+    book_prepared_reduce_fill, book_reduce_fill, build_protection_payload, close_campaign,
+};
 use super::event::StepInputs;
 use super::payload::EvictionPayload;
 use super::state::{CampaignState, CampaignStepFacts, DecisionState};
@@ -115,6 +117,7 @@ fn select_live_orders(state: &DecisionState, symbol: Symbol) -> Vec<Digest32> {
         .iter()
         .filter(|(_, order)| {
             order.symbol == symbol
+                && !state.has_funding_hold(symbol)
                 && state
                     .campaigns
                     .get(&order.campaign_id)
@@ -167,13 +170,16 @@ fn apply_order_bars(
             Side::Long => next.sweep_extreme.min(bar.low),
             Side::Short => next.sweep_extreme.max(bar.high),
         };
-        super::native_fills::book_recorded_stage_fills(
+        if !super::native_fills::book_recorded_stage_fills(
             state,
             &mut next,
             outcome.ambiguity.is_some(),
             at,
             work,
-        )?;
+        )? {
+            state.orders.insert(key, next);
+            continue;
+        }
         state.orders.insert(key, next);
     }
     Ok(())
@@ -212,7 +218,7 @@ fn apply_exit_fills(
             &config.policies.fees,
         )
         .map_err(protection_error)?;
-        book_reduce_fill(
+        if !book_reduce_fill(
             state,
             exit.campaign_id,
             &fill,
@@ -221,7 +227,9 @@ fn apply_exit_fills(
             exit.reason,
             at,
             work,
-        )?;
+        )? {
+            state.exits.push(exit);
+        }
     }
     Ok(())
 }
@@ -275,11 +283,7 @@ fn apply_tactical_fills(
             filled_at: bar.close_time()?,
             late: false,
         })?;
-        state.tactical.remove(&campaign_id);
-        if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
-            campaign.step_facts.tactical_filled = qty;
-        }
-        book_reduce_fill(
+        if book_reduce_fill(
             state,
             campaign_id,
             &fill,
@@ -288,7 +292,12 @@ fn apply_tactical_fills(
             Some(ExitReason::TacticalTp),
             at,
             work,
-        )?;
+        )? {
+            state.tactical.remove(&campaign_id);
+            if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
+                campaign.step_facts.tactical_filled = qty;
+            }
+        }
     }
     Ok(())
 }
@@ -370,6 +379,26 @@ pub(super) fn evaluate_protection(
             };
             let eval = protection_eval(book, &input, &config.policies.protection)
                 .map_err(protection_error)?;
+            let prepared_stop = if let Some(fill) = eval.fill {
+                let Some(sources) = super::funding::correction::assess_inventory_change(
+                    state,
+                    campaign_id,
+                    &fill.fill,
+                    at,
+                    work,
+                )?
+                else {
+                    // Preserve the unbookable historical fill/book. The existing emergency gate
+                    // admits a current reduce of known inventory, independently of this hold.
+                    if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
+                        campaign.step_facts.unfilled_protection_breach = true;
+                    }
+                    continue;
+                };
+                Some((fill, sources))
+            } else {
+                None
+            };
             let campaign = state
                 .campaigns
                 .get_mut(&campaign_id)
@@ -394,7 +423,7 @@ pub(super) fn evaluate_protection(
                         .map_err(protection_error)?;
                 work.push(K::ProtectionTriggered, at, &payload)?;
             }
-            if let Some(stop_fill) = eval.fill {
+            if let Some((stop_fill, sources)) = prepared_stop {
                 super::campaign::manage::package_axes::record_package_emergency(
                     state,
                     lane,
@@ -403,7 +432,7 @@ pub(super) fn evaluate_protection(
                     &config.policies.protection,
                     work,
                 )?;
-                book_stop_fill(state, campaign_id, &stop_fill, at, work)?;
+                book_stop_fill(state, campaign_id, &stop_fill, &sources, at, work)?;
             }
         }
     }
@@ -427,24 +456,10 @@ fn book_stop_fill(
     state: &mut DecisionState,
     campaign_id: CampaignId,
     stop_fill: &ProtectionFill,
+    sources: &[crypto_domain::funding::FundingSource],
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
-    if state
-        .funding_settled
-        .get(
-            &state
-                .campaigns
-                .get(&campaign_id)
-                .ok_or_else(|| protection_error("campaign vanished"))?
-                .symbol,
-        )
-        .is_some_and(|settled| *settled > stop_fill.fill.filled_at)
-    {
-        return Err(protection_error(
-            "funding correction required for historical stop",
-        ));
-    }
     let campaign = state
         .campaigns
         .get_mut(&campaign_id)
@@ -460,13 +475,14 @@ fn book_stop_fill(
     payload.fill_e8 = Some(stop_fill.fill.px.0);
     payload.late = stop_fill.fill.late;
     work.push(K::ProtectionTriggered, at, &payload)?;
-    book_reduce_fill(
+    book_prepared_reduce_fill(
         state,
         campaign_id,
         &stop_fill.fill,
         ReduceCause::ProtectionStop,
         Liquidity::Taker,
         Some(ExitReason::Emergency),
+        sources,
         at,
         work,
     )?;

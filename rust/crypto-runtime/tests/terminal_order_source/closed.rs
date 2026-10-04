@@ -127,16 +127,58 @@ fn verify_closed_receipts(case: &str) -> Fallible<()> {
     kernel.replace_sink(Some(sink));
     let step = bar_step(&bars[6])?;
     let result = kernel.step(&step.batch, &step.payloads);
-    if matches!(case, "failure" | "funding") {
+    if case == "funding" {
+        let rows = result?;
+        assert!(
+            kernel.state().funding_holds[&CAMPAIGN]
+                .reason
+                .contains("original sources required for settled funding")
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r.kind == K::FundingReconciliationHeld)
+                .count(),
+            1
+        );
+        assert_eq!(
+            kernel.state().orders[&original.intent_hash()].consumed_fills,
+            0
+        );
+        let c = &kernel.state().campaigns[&CAMPAIGN];
+        assert_eq!(c.inventory(), Qty(0));
+        assert_eq!(c.closed, reason);
+        assert_eq!(
+            c.budget.released_reservation(ReservationId(2)),
+            Some(&release)
+        );
+        assert_eq!(kernel.state().fees_closed, old_fees);
+        let next = bars_step(Ts(SYNTH_START + 8 * MINUTE), &[])?;
+        assert!(
+            kernel
+                .step(&next.batch, &next.payloads)?
+                .iter()
+                .all(|r| r.kind != K::FundingReconciliationHeld)
+        );
+        let reader = LedgerReader::open(&path, &LedgerPolicy::default())?;
+        assert_eq!(reader.verify()?.chain.head, kernel.chain().head());
+        assert_eq!(
+            TerminalOrderSource::read_at(
+                &reader,
+                archived.seq,
+                config.run_key,
+                original.intent_hash()
+            )?
+            .source_id(),
+            source.source_id()
+        );
+        return Ok(());
+    }
+    if case == "failure" {
         let error = match result {
             Err(error) => error,
             Ok(_) => return Err("uncommitted reconciliation was accepted".into()),
         };
-        let expected = if case == "failure" {
-            "closed native writer failure"
-        } else {
-            "inventory history required for settled funding"
-        };
+        let expected = "closed native writer failure";
         assert!(error.to_string().contains(expected), "{error}");
         assert_eq!(kernel.state().build_summary(), uncommitted);
         assert_eq!(
@@ -322,5 +364,208 @@ fn assert_closed_totals(
             .checked_sub(c.ledger.fees_paid())?
             .checked_sub(c.ledger.funding_paid()?)?
     );
+    Ok(())
+}
+
+#[test]
+fn closed_inventory_receives_normal_funding_and_correction_deltas_exactly_once() -> Fallible<()> {
+    for correction in [false, true] {
+        verify_closed_funding(correction)?;
+    }
+    Ok(())
+}
+
+fn verify_closed_funding(correction: bool) -> Fallible<()> {
+    let archived = archive_state("closed", false)?;
+    let config = synthetic_config()?;
+    let native = archived.source.body().native.restore_order();
+    let (partial, _) = fixture::partial_native_order(&native, &archived.state.authority, &config)?;
+    let fill = *partial.fills().first().ok_or("partial")?;
+    let known = Ts(SYNTH_START + 6 * MINUTE);
+    let updated = native.record_late_fill(fill)?.capture_source(known)?;
+    let mut state = archived.state.clone();
+    if !correction {
+        state.restore_terminal_native_order(&archived.source, &updated, config.run_key, known)?;
+    }
+    let bars = (0..7)
+        .map(|i| minute_bar(SYNTH_START + i * MINUTE, 100.0, 100.5, 99.5, 100.0))
+        .collect::<Fallible<Vec<_>>>()?;
+    let book = synthetic_book(&bars)?;
+    let context = crypto_runtime::replay::context::ContextSeries {
+        funding: vec![crypto_runtime::replay::context::FundingPoint {
+            funding_time: Ts(SYNTH_START + if correction { 7 } else { 8 } * MINUTE),
+            admitted_at: Ts(SYNTH_START + if correction { 7 } else { 9 } * MINUTE),
+            rate: crypto_domain::num::Rate(10_000),
+            interval: crypto_domain::num::Dur::HOUR,
+        }],
+        ..Default::default()
+    };
+    let mut kernel = Kernel::create(
+        &config,
+        vec![SymbolSource {
+            symbol: Symbol::BTC,
+            book: &book,
+            history_start: Ts(SYNTH_START),
+            last_close: Ts(SYNTH_START + 10 * MINUTE),
+            context: &context,
+        }],
+        None,
+    )?;
+    for bar in &bars[..6] {
+        let step = bar_step(bar)?;
+        kernel.step(&step.batch, &step.payloads)?;
+    }
+    kernel.restore_state(state, archived.chain, Some(known));
+    let path = archived.dir.path().join("ledger.sqlite3");
+    kernel.replace_sink(Some(Box::new(WriterSink {
+        writer: open_ledger_writer(&path, config.run_key)?,
+        watermark: Watermark::W0,
+    })));
+    let step = bar_step(&bars[6])?;
+    kernel.step(&step.batch, &step.payloads)?;
+    let c = &kernel.state().campaigns[&CAMPAIGN];
+    assert!(c.closed.is_some());
+    assert_eq!(c.inventory(), if correction { Qty(0) } else { fill.qty });
+    let before = (
+        kernel.state().funding_closed,
+        kernel.state().fees_closed,
+        kernel.state().realized_closed,
+        c.budget.cost_spent(),
+    );
+    if correction {
+        assert!(c.ledger.funding_entries().is_empty());
+        let mut state = kernel.state().clone();
+        state.restore_terminal_native_order(
+            &archived.source,
+            &updated,
+            config.run_key,
+            Ts(SYNTH_START + 7 * MINUTE),
+        )?;
+        kernel.restore_state(state, *kernel.chain(), Some(Ts(SYNTH_START + 7 * MINUTE)));
+    }
+    let reader = LedgerReader::open(&path, &LedgerPolicy::default())?;
+    let originals = reader.rows_after(0).collect::<Result<Vec<_>, _>>()?;
+    drop(reader);
+    let first = bars_step(Ts(SYNTH_START + 9 * MINUTE), &[])?;
+    let rows = kernel.step(&first.batch, &first.payloads)?;
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.kind
+                == if correction {
+                    K::FundingCorrected
+                } else {
+                    K::FundingSettled
+                })
+            .count(),
+        1
+    );
+    let c = &kernel.state().campaigns[&CAMPAIGN];
+    let funding = c.ledger.funding_paid()?;
+    assert_eq!(funding, Money(3_000_000_000_000));
+    assert_eq!(c.ledger.funding_entries().len(), usize::from(!correction));
+    let fee_delta = if correction { fill.fee } else { Money(0) };
+    assert_eq!(
+        kernel.state().funding_closed,
+        before.0.checked_add(funding)?
+    );
+    assert_eq!(kernel.state().fees_closed, before.1.checked_add(fee_delta)?);
+    assert_eq!(kernel.state().realized_closed, before.2);
+    assert_eq!(
+        c.budget.cost_spent(),
+        before.3.checked_add(funding)?.checked_add(fee_delta)?
+    );
+    assert_eq!(c.closed, archived.state.campaigns[&CAMPAIGN].closed);
+    let next = bars_step(Ts(SYNTH_START + 10 * MINUTE), &[])?;
+    assert!(
+        kernel
+            .step(&next.batch, &next.payloads)?
+            .iter()
+            .all(|r| !matches!(r.kind, K::FundingSettled | K::FundingCorrected))
+    );
+    assert_eq!(
+        kernel.state().funding_closed,
+        before.0.checked_add(funding)?
+    );
+    assert_eq!(
+        kernel.state().campaigns[&CAMPAIGN].ledger.funding_paid()?,
+        funding
+    );
+    let reader = LedgerReader::open(&path, &LedgerPolicy::default())?;
+    assert_eq!(reader.verify()?.chain.head, kernel.chain().head());
+    assert_eq!(
+        serde_json::to_value(TerminalOrderSource::read_at(
+            &reader,
+            archived.seq,
+            config.run_key,
+            native.intent_hash()
+        )?)?,
+        serde_json::to_value(&archived.source)?
+    );
+    for row in originals {
+        assert_eq!(
+            reader.read_row(row.seq)?.ok_or("original row")?.payload,
+            row.payload
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn closed_campaign_refuses_tampered_foreign_future_and_over_target_native_suffixes() -> Fallible<()>
+{
+    use crypto_shadow::order_source::WorkingOrderSource;
+    let archived = archive_state("closed", false)?;
+    let config = synthetic_config()?;
+    let original = archived.source.body().native.restore_order();
+    let (partial, _) =
+        fixture::partial_native_order(&original, &archived.state.authority, &config)?;
+    let fill = *partial.fills().first().ok_or("partial")?;
+    let at = Ts(SYNTH_START + 6 * MINUTE);
+    let valid = original.record_late_fill(fill)?.capture_source(at)?;
+    let path = archived.dir.path().join("ledger.sqlite3");
+    let reader = LedgerReader::open(&path, &LedgerPolicy::default())?;
+    let chain = reader.verify()?.chain.head;
+    for case in ["tampered", "foreign", "future", "over-target"] {
+        let mut state = archived.state.clone();
+        let before = state.build_summary();
+        let mut fields = valid.fields().clone();
+        match case {
+            "tampered" => fields.kill_epoch += 1,
+            "foreign" => {
+                let mut body = fields.intent.body.clone();
+                body.campaign_id = crypto_domain::ids::CampaignId(99);
+                fields.intent = crypto_domain::shadow::OrderIntent::seal(body)?;
+                fields.fills[0] = crypto_domain::shadow::ShadowFill::try_from(
+                    crypto_domain::shadow::ShadowFillFields {
+                        intent_hash: fields.intent.intent_hash,
+                        ..fields.fills[0].into_fields()
+                    },
+                )?;
+            }
+            "future" => fields.captured_at = Ts(at.0 + MINUTE),
+            _ => {
+                fields.booked = Qty(fields.target.0 + 1);
+                fields.fills[0] = crypto_domain::shadow::ShadowFill::try_from(
+                    crypto_domain::shadow::ShadowFillFields {
+                        qty: fields.booked,
+                        ..fields.fills[0].into_fields()
+                    },
+                )?;
+            }
+        }
+        let refused = (|| -> Fallible<()> {
+            let source = WorkingOrderSource::try_from(fields)?;
+            state.restore_terminal_native_order(&archived.source, &source, config.run_key, at)?;
+            Ok(())
+        })();
+        assert!(refused.is_err(), "{case}");
+        assert_eq!(state.build_summary(), before, "{case}");
+        assert!(
+            state.orders.is_empty(),
+            "{case}: no consumed cursor installed"
+        );
+        assert_eq!(archived.source.body().stage.consumed_fills, 0);
+        assert_eq!(reader.verify()?.chain.head, chain, "{case}");
+    }
     Ok(())
 }

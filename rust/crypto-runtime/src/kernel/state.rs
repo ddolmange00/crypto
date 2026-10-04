@@ -237,6 +237,9 @@ pub struct DecisionState {
     pub funding_settled: BTreeMap<Symbol, Ts>,
     /// At most one latest selection per CORE symbol. Older evidence remains in the ledger.
     pub funding_sources: BTreeMap<Symbol, crypto_domain::funding::FundingSource>,
+    pub funding_history: super::funding::FundingHistory,
+    /// Permanent accounting holds in C. Known inventory protection continues; D/E owns release.
+    pub funding_holds: BTreeMap<CampaignId, super::funding::correction::FundingHold>,
     pub last_decision_at: Option<Ts>,
 }
 
@@ -260,8 +263,16 @@ impl DecisionState {
             funding_closed: Money(0),
             funding_settled: BTreeMap::new(),
             funding_sources: BTreeMap::new(),
+            funding_history: super::funding::FundingHistory::default(),
+            funding_holds: BTreeMap::new(),
             last_decision_at: None,
         }
+    }
+
+    pub(crate) fn has_funding_hold(&self, symbol: Symbol) -> bool {
+        self.funding_holds
+            .values()
+            .any(|hold| hold.symbol == symbol)
     }
 
     /// `CampaignView`s of every symbol (T137: views only) in id order: the open campaigns, and a
@@ -360,6 +371,8 @@ impl DecisionState {
                 .map(|(symbol, at)| (*symbol, at.0))
                 .collect(),
             funding_sources: self.funding_sources.values().cloned().collect(),
+            funding_history_digest: debug_digest(&self.funding_history),
+            funding_holds: self.funding_holds.clone(),
         }
     }
 }
@@ -437,6 +450,10 @@ pub struct DecisionSummary {
     pub funding_settled: Vec<(Symbol, i64)>,
     #[serde(default)]
     pub funding_sources: Vec<crypto_domain::funding::FundingSource>,
+    #[serde(default)]
+    pub funding_history_digest: String,
+    #[serde(default)]
+    pub funding_holds: BTreeMap<CampaignId, super::funding::correction::FundingHold>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

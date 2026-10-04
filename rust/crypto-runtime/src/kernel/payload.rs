@@ -14,6 +14,8 @@ use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Rank};
 use serde::Serialize;
 
+pub use super::funding::correction::{FundingCorrectionPayload, FundingHold};
+
 use crate::replay::lines::view_ref;
 
 pub const LEVEL_EVENT_SCHEMA: &str = "crypto.v3.kernel.level_event.v1";

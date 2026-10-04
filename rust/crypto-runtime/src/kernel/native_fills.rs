@@ -19,6 +19,7 @@ pub(super) fn book_pending_native_fills(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
+    record_pending_funding_holds(state, at, work)?;
     let keys: Vec<_> = state
         .orders
         .iter()
@@ -31,7 +32,9 @@ pub(super) fn book_pending_native_fills(
             .get(&key)
             .cloned()
             .ok_or_else(|| receipt_error("source order vanished"))?;
-        book_recorded_stage_fills(state, &mut order, false, at, work)?;
+        if !book_recorded_stage_fills(state, &mut order, false, at, work)? {
+            continue;
+        }
         if let Some(reason) = state.campaigns[&order.campaign_id].closed {
             super::terminal_source::archive_stage_order(
                 state,
@@ -48,6 +51,25 @@ pub(super) fn book_pending_native_fills(
     Ok(())
 }
 
+/// Preflight before funding and again before native consumption, using immutable pending fills.
+/// A hold discovered here prevents this campaign's new settlement or any partial cursor advance.
+pub(super) fn record_pending_funding_holds(
+    state: &mut DecisionState,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    let orders: Vec<_> = state
+        .orders
+        .values()
+        .filter(|order| order.consumed_fills != order.order.fills().len())
+        .cloned()
+        .collect();
+    for order in orders {
+        can_book_recorded_stage_fills(state, &order, at, work)?;
+    }
+    Ok(())
+}
+
 /// Book only the unconsumed immutable native prefix, then advance its decision-state cursor.
 /// A failure leaves the enclosing Kernel step uncommitted; cursor never advances past a failure.
 pub(super) fn book_recorded_stage_fills(
@@ -56,14 +78,42 @@ pub(super) fn book_recorded_stage_fills(
     ambiguous: bool,
     at: Ts,
     work: &mut StepWork,
-) -> Result<(), KernelError> {
-    validate_native_prefix(state, order, at)?;
+) -> Result<bool, KernelError> {
+    if !can_book_recorded_stage_fills(state, order, at, work)? {
+        return Ok(false);
+    }
     while order.consumed_fills < order.order.fills().len() {
         let fill = order.order.fills()[order.consumed_fills];
         book_stage_fill(state, order, &fill, ambiguous, at, work)?;
         order.consumed_fills += 1;
     }
-    Ok(())
+    Ok(true)
+}
+
+fn can_book_recorded_stage_fills(
+    state: &mut DecisionState,
+    order: &StageOrder,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<bool, KernelError> {
+    validate_native_prefix(state, order, at)?;
+    if state.funding_holds.contains_key(&order.campaign_id) {
+        return Ok(false);
+    }
+    for fill in &order.order.fills()[order.consumed_fills..] {
+        if super::funding::correction::assess_inventory_change(
+            state,
+            order.campaign_id,
+            fill,
+            at,
+            work,
+        )?
+        .is_none()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn validate_native_prefix(
@@ -118,16 +168,6 @@ fn validate_native_prefix(
             || previous.is_some_and(|t| fill.filled_at <= t)
         {
             return Err(receipt_error("foreign, future or unordered native source"));
-        }
-        if fill.filled_at < at
-            && state
-                .funding_settled
-                .get(&order.symbol)
-                .is_some_and(|settled| *settled > fill.filled_at)
-        {
-            return Err(receipt_error(
-                "inventory history required for settled funding",
-            ));
         }
         new_qty = new_qty
             .checked_add(fill.qty)

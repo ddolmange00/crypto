@@ -242,6 +242,10 @@ impl StepCampaign<'_> {
             let Some(order) = state.orders.get(&key).cloned() else {
                 continue;
             };
+            if state.funding_holds.contains_key(&order.campaign_id) {
+                self.bump_drop("fill", crate::kernel::funding::correction::HOLD_REASON);
+                continue;
+            }
             let lane = lanes.iter().find(|lane| lane.symbol() == order.symbol);
             let mut next = order.clone();
             if order.posted_at < self.at && !order.order.is_terminal() {
@@ -376,6 +380,9 @@ impl StepCampaign<'_> {
         lane: Option<&SymbolLane<'_>>,
         order: &StageOrder,
     ) -> Option<UpstreamCancel> {
+        if state.has_funding_hold(order.symbol) {
+            return Some(UpstreamCancel::StageRecheckFailed);
+        }
         if order.pending_cancel {
             return Some(UpstreamCancel::Exit);
         }

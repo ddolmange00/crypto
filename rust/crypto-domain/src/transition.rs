@@ -34,6 +34,10 @@ pub enum DurableTransitionKind {
     FillObserved,
     /// First immutable funding selection and its campaign postings, including zero exposure.
     FundingSettled,
+    /// Economic inventory correction under the immutable first settlement conditions.
+    FundingCorrected,
+    /// Accounting cannot advance without the missing original economic interval.
+    FundingReconciliationHeld,
     ProtectionArmed,
     ProtectionMoved,
     ProtectionTriggered,

@@ -30,15 +30,18 @@
 //! - **Settlement exposure**: the ledger's bounded economic inventory history is queried strictly
 //!   before the settlement instant, preserving funding-before-same-close-fill ordering. A rate
 //!   admitted after a campaign closes still books that historical exposure; closed totals receive
-//!   only the new funding delta. Corrections for newly arrived fills preceding an already settled
-//!   instant remain explicitly refused by native/protection booking until their I43 contract lands.
+//!   only the new funding delta. Late inventory changes reuse covered first selections and append
+//!   full-amount differences; unavailable historical intervals create an explicit hold.
 //! - **First selection**: FundingSettled records the immutable rate and complete selected quote
 //!   through the common P1 ledger, including zero exposure and an explicit absent mark. Campaign
 //!   postings retain the original pin/exposure and link to that source. Only the latest source
-//!   per symbol is kept in memory; recovery compares it as part of the decision summary.
+//!   per symbol is exposed as latest; correction history is bounded by the protection backlog.
+pub mod correction;
+mod history;
 use crypto_domain::funding::{FundingBasis, FundingSource, FundingSourceFields};
 use crypto_domain::ids::Digest32;
 use crypto_domain::num::{Dur, Money, Rate, Ts};
+pub use history::FundingHistory;
 
 use super::payload::{FUNDING_SETTLED_SCHEMA, FundingPosting, FundingSettledPayload};
 use super::state::{CampaignState, DecisionState};
@@ -105,6 +108,12 @@ pub(super) fn apply_funding_settlements(
                     postings,
                 },
             )?;
+            let previous = state
+                .funding_settled
+                .get(&symbol)
+                .copied()
+                .unwrap_or(config.genesis_at);
+            state.funding_history.record(&source, previous)?;
             state.funding_sources.insert(symbol, source);
             state.funding_settled.insert(symbol, due.at);
         }
@@ -166,7 +175,7 @@ fn book_settlement(
     let holders = state
         .campaigns
         .values()
-        .filter(|c| c.symbol == source.symbol)
+        .filter(|c| c.symbol == source.symbol && !state.funding_holds.contains_key(&c.campaign_id))
         .map(|c| {
             Ok((
                 c.campaign_id,
@@ -211,12 +220,10 @@ fn book_campaign_funding(
         .map_err(funding_error)?
         .ok_or_else(|| funding_error("selected holder lost settlement exposure"))?;
     // Paid funding joins MGMT-07 costs; received funding never credits that budget.
-    if entry.amount.0 > 0 {
-        campaign
-            .budget
-            .record_cost(entry.amount)
-            .map_err(funding_error)?;
-    }
+    campaign
+        .budget
+        .reconcile_funding_cost(source.source_id, entry.amount)
+        .map_err(funding_error)?;
     let closed_delta = if campaign.closed.is_some() {
         entry.amount
     } else {
@@ -240,7 +247,16 @@ fn book_campaign_funding(
 pub(super) fn retain_inventory_histories(
     state: &mut DecisionState,
     config: &KernelConfig,
+    at: Ts,
 ) -> Result<(), KernelError> {
+    // Reuse the existing bounded historical-protection horizon for both sides of reconciliation.
+    // No new tuning number and no per-tick persistent snapshot.
+    let horizon = Dur(i64::from(config.policies.protection.max_backlog_minutes) * Dur::MINUTE.0);
+    let correction_floor = at
+        .checked_sub(horizon)
+        .map_err(funding_error)?
+        .max(config.genesis_at);
+    state.funding_history.retain_from(correction_floor);
     for campaign in state.campaigns.values_mut() {
         let funding = state
             .funding_settled
@@ -254,7 +270,9 @@ pub(super) fn retain_inventory_histories(
             .map(|book| book.earliest_unsettled_minute().checked_add(Dur::MINUTE))
             .transpose()
             .map_err(funding_error)?;
-        let floor = protection.map_or(funding, |at| funding.min(at));
+        let floor = protection
+            .map_or(funding, |at| funding.min(at))
+            .min(correction_floor);
         campaign
             .ledger
             .retain_inventory_from(floor)
