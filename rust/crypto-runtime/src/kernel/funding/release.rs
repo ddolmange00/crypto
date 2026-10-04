@@ -17,6 +17,7 @@ use crate::kernel::{KernelConfig, KernelError, StepWork};
 pub struct FundingReleasePayload {
     pub campaign_id: CampaignId,
     pub through_seq: u64,
+    pub confirmed_boundary: crate::kernel::boundary::ConfirmedAccountingBoundary,
     pub hold: correction::FundingHold,
     pub stage_action: String,
 }
@@ -26,6 +27,7 @@ pub struct VerifiedFundingInterval {
     campaign_id: CampaignId,
     known_at: Ts,
     through_seq: u64,
+    confirmed_boundary: crate::kernel::boundary::ConfirmedAccountingBoundary,
     floor: Ts,
     through: Option<Ts>,
     hold: correction::FundingHold,
@@ -67,7 +69,12 @@ impl VerifiedFundingInterval {
         if reader.meta().genesis != config.run_key {
             return Err(funding_error("release interval belongs to another run"));
         }
-        let tail = reader.verify().map_err(funding_error)?;
+        let (through_seq, _, confirmed_boundary) =
+            crate::kernel::boundary::AccountingBoundary::read_latest(
+                reader,
+                config.run_key,
+                known_at,
+            )?;
         let hold = state.funding_holds[&id].clone();
         let c = state
             .campaigns
@@ -84,7 +91,7 @@ impl VerifiedFundingInterval {
         // the bounded proof; the existing ledger queue bound limits recovery assembly memory.
         for row in reader.rows_after(0) {
             let row = row.map_err(funding_error)?;
-            if row.seq > tail.last_seq {
+            if row.seq > through_seq {
                 break;
             }
             if row.available_at > known_at {
@@ -182,7 +189,8 @@ impl VerifiedFundingInterval {
         Ok(Self {
             campaign_id: id,
             known_at,
-            through_seq: tail.last_seq,
+            through_seq,
+            confirmed_boundary,
             hold,
             floor: config.genesis_at,
             through,
@@ -250,6 +258,7 @@ pub(crate) fn apply_verified_releases(
             &FundingReleasePayload {
                 campaign_id: id,
                 through_seq: proof.through_seq,
+                confirmed_boundary: proof.confirmed_boundary,
                 hold: proof.hold,
                 stage_action: "CANCEL_RELEASED_CAMPAIGN_STAGES_KEEP_OTHER_CAMPAIGNS".into(),
             },

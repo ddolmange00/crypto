@@ -2,6 +2,9 @@
 //! (hand-built minutes, bar book and a campaign placed through `Kernel::restore_state`, the
 //! recovery `apply` target) for the step-order counterexamples.
 #![allow(dead_code)]
+mod confirmation;
+#[allow(unused_imports)]
+pub use confirmation::verify_accounting_boundary;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -680,6 +683,7 @@ pub fn rest_campaign_stage_order(
     state.orders.insert(
         intent.intent_hash,
         StageOrder {
+            terminal_source_id: None,
             order: posted.order,
             approval_intent_hash,
             consumed_fills: 0,

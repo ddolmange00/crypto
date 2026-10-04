@@ -94,6 +94,7 @@ pub const fn lane_of(kind: K) -> LedgerLane {
         | K::ProtectionTakenOver
         | K::ProtectionNetHeld
         | K::ProtectionNetExit
+        | K::AccountingBoundary
         | K::EntryIntent
         | K::CapitalReserved
         | K::CapitalReleased

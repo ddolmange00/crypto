@@ -71,6 +71,7 @@ impl TerminalOrderSource {
             return Ok(None);
         }
         Ok(Some(StageOrder {
+            terminal_source_id: Some(self.source_id()),
             order,
             approval_intent_hash: stage.approval_intent_hash,
             consumed_fills: stage.consumed_fills,

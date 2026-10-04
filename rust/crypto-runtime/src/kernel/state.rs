@@ -170,6 +170,8 @@ impl CampaignState {
 #[derive(Debug, Clone)]
 pub struct StageOrder {
     pub order: WorkingOrder,
+    /// Committed terminal archive selected by recovery; absent for the active producer.
+    pub terminal_source_id: Option<Digest32>,
     /// Economic intent of the admitted capital certificate, distinct from the sealed order hash.
     pub approval_intent_hash: Digest32,
     /// Native receipt prefix already joined to the campaign ledger/budget/debt.

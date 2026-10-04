@@ -44,6 +44,8 @@ pub enum OrderRemoval {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageOrderOrigin {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_source_id: Option<Digest32>,
     pub approval_intent_hash: Digest32,
     pub consumed_fills: usize,
     pub campaign_id: CampaignId,
@@ -178,6 +180,7 @@ pub(crate) fn archive_stage_order(
         removal,
         native: order.order.capture_source(at).map_err(source_error)?,
         stage: StageOrderOrigin {
+            terminal_source_id: order.terminal_source_id,
             approval_intent_hash: order.approval_intent_hash,
             consumed_fills: order.consumed_fills,
             campaign_id: order.campaign_id,

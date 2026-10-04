@@ -259,6 +259,7 @@ fn opposite_inventory_case(net_intent_already_spent: bool) -> Fallible<()> {
     })));
     let first = bar_step(&bars[6])?;
     let rows = kernel.step(&first.batch, &first.payloads)?;
+    verify_accounting_boundary(&kernel, &path)?;
     let superseded_key = ("effect".into(), "OPPOSITE_NET_EXIT_SUPERSEDED".into());
     assert_eq!(
         kernel.funnel().stage_reasons().get(&superseded_key),
@@ -303,6 +304,16 @@ fn opposite_inventory_case(net_intent_already_spent: bool) -> Fallible<()> {
         kernel.state().campaigns[&CampaignId(17)].inventory(),
         Qty(3_000_000)
     );
+    let boundary = verify_accounting_boundary(&kernel, &path)?;
+    assert_eq!(boundary.opposite_inventory.len(), 2);
+    for held in &boundary.opposite_inventory {
+        let c = &kernel.state().campaigns[&held.campaign_id];
+        assert_eq!(held.inventory_e8, 3_000_000);
+        assert_eq!(held.pin, c.pin);
+        assert_eq!(held.open_basis_e16, c.ledger.open_basis()?.0.to_string());
+        assert_eq!(held.cost_spent_e16, c.budget.cost_spent().0.to_string());
+        assert_eq!(held.funding_e16, c.ledger.funding_paid()?.0.to_string());
+    }
     let next = bar_step(&bars[8])?;
     assert!(
         kernel

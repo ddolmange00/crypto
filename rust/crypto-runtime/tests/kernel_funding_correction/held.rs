@@ -301,6 +301,7 @@ fn with_hold(
 }
 
 fn verify_ledger(kernel: &Kernel<'_>, path: &Path) -> Fallible<()> {
+    verify_accounting_boundary(kernel, path)?;
     let reader = LedgerReader::open(path, &LedgerPolicy::default())?;
     let rows = reader.rows_after(0).collect::<Result<Vec<_>, _>>()?;
     assert_eq!(

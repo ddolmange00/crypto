@@ -1,4 +1,6 @@
 //! I43 C: actual native booking and delayed reductions against immutable first settlements.
+#[path = "kernel_funding_correction/confirmation.rs"]
+mod confirmation;
 #[path = "kernel_funding_correction/held.rs"]
 mod held;
 mod kernel_fixture;
@@ -173,6 +175,15 @@ fn native_before_at_after_settlement_corrects_only_prior_exposure_including_zero
             kernel.restore_state(state, *kernel.chain(), Some(Ts(KNOWN)));
             let step = bars_step(Ts(KNOWN + MINUTE), &[])?;
             let rows = kernel.step(&step.batch, &step.payloads)?;
+            let boundary = verify_accounting_boundary(&kernel, &path)?;
+            assert_eq!(boundary.native_consumptions.len(), 1);
+            assert_eq!(
+                (
+                    boundary.native_consumptions[0].from,
+                    boundary.native_consumptions[0].through
+                ),
+                (0, 1)
+            );
             let corrections: Vec<_> = rows
                 .iter()
                 .filter(|row| row.kind == K::FundingCorrected)

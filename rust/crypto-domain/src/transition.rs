@@ -42,6 +42,8 @@ pub enum DurableTransitionKind {
     ProtectionTakenOver,
     ProtectionNetHeld,
     ProtectionNetExit,
+    /// P1 confirmation of one barrier's source/cursor, accounting and protection effects.
+    AccountingBoundary,
     ProtectionArmed,
     ProtectionMoved,
     ProtectionTriggered,

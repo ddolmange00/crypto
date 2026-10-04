@@ -72,6 +72,7 @@ use crate::dump::book::BarBook;
 use crate::funnel::FunnelLedger;
 
 mod authority;
+pub mod boundary;
 pub mod campaign;
 pub mod event;
 mod feed;
@@ -229,6 +230,7 @@ pub enum KernelError {
 #[derive(Debug, Default)]
 pub struct StepWork {
     pub transitions: Vec<DurableTransition>,
+    pub(crate) native_consumptions: Vec<boundary::NativeConsumption>,
     pub(crate) run_key: Option<RunKey>,
     /// Earlier protection-stage drops join the same funnel as campaign/effect-stage drops.
     pub(crate) drops: campaign::StepDrops,
@@ -341,6 +343,12 @@ impl<'a> Kernel<'a> {
         self.ledger.report()
     }
 
+    /// Durable chain/last P1 accounting boundary versus queued, unconfirmed work. This is
+    /// persistence metadata, never a trading input (lag does not change decision semantics).
+    pub fn confirmation(&self) -> boundary::LedgerConfirmation {
+        self.ledger.confirmation()
+    }
+
     pub fn quarantined(&self) -> BTreeSet<Symbol> {
         self.quarantine.frozen()
     }
@@ -426,6 +434,8 @@ impl<'a> Kernel<'a> {
             &mut work,
         )?;
         funding::retain_inventory_histories(&mut state, self.config, at)?;
+        self.ledger
+            .bind_accounting(&state, self.config.run_key, at, &mut work)?;
         for (key, count) in work.drops {
             *step_campaign.drops.entry(key).or_default() += count;
         }

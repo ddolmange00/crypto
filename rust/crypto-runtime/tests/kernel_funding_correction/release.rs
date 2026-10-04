@@ -105,6 +105,7 @@ fn verify_release(with_never_held_campaign: bool) -> Fallible<()> {
     kernel.restore_state(state, *kernel.chain(), Some(Ts(KNOWN + MINUTE)));
     let release = bars_step(Ts(KNOWN + 2 * MINUTE), &[])?;
     let rows = kernel.step(&release.batch, &release.payloads)?;
+    verify_accounting_boundary(&kernel, &path)?;
     assert_eq!(
         rows.iter()
             .filter(|r| r.kind == K::FundingReconciliationReleased)

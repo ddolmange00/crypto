@@ -73,7 +73,7 @@ fn registry() -> Fallible<PackageRegistry> {
 fn binding(id: &str) -> Fallible<ActivePackage> {
     let key = PackageKey {
         id: id.to_string(),
-        version: "0.35.0".to_string(),
+        version: "0.36.0".to_string(),
     };
     let catalog = catalog()?;
     let bundle = catalog.fetch(&key).ok_or("missing reference bundle")?;
@@ -355,13 +355,13 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
         "../../../strategies/packages/A/1.0.0/strategy.toml"
     ))?)?;
     let first = compile_bundle(
-        include_str!("../../../strategies/packages/REFERENCE_A/0.35.0/bundle.toml"),
+        include_str!("../../../strategies/packages/REFERENCE_A/0.36.0/bundle.toml"),
         &dependencies,
         &AvailablePrimitives::v3_initial(KERNEL_ENGINE_VERSION),
         &CampaignCommonBounds::INITIAL,
         &ScenarioPolicy::v3_initial(),
     )?;
-    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.35.0/bundle.toml")
+    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.36.0/bundle.toml")
         .replace("id = \"REFERENCE_A\"", "id = \"REFERENCE_SECOND\"");
     let second = compile_bundle(
         &text,
@@ -482,7 +482,7 @@ fn actual_kernel_tape_receipts_checkpoint_and_recovery_keep_registry_and_kill_la
             None,
         )?,
     ];
-    let (journal, head, summary);
+    let (journal, head, summary, confirmation);
     {
         let sink = WriterSink {
             writer: kernel_fixture::open_ledger_writer(&ledger, config.run_key)?,
@@ -495,7 +495,12 @@ fn actual_kernel_tape_receipts_checkpoint_and_recovery_keep_registry_and_kill_la
             if index == 1 {
                 assert!(rows.is_empty());
             } else {
-                assert_eq!(rows.len(), 1);
+                use crypto_domain::transition::DurableTransitionKind as K;
+                assert_eq!(
+                    rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+                    vec![K::PackageActivation, K::AccountingBoundary]
+                );
+                kernel_fixture::verify_accounting_boundary(&kernel, &ledger)?;
             }
         }
         assert_eq!(kernel.state().authority, authority);
@@ -508,6 +513,7 @@ fn actual_kernel_tape_receipts_checkpoint_and_recovery_keep_registry_and_kill_la
         journal = kernel.state().package_registry.journal().clone();
         head = kernel.chain().head();
         summary = kernel.state().build_summary();
+        confirmation = kernel.confirmation();
     }
     let tape = Tape {
         steps,
@@ -515,7 +521,8 @@ fn actual_kernel_tape_receipts_checkpoint_and_recovery_keep_registry_and_kill_la
     };
     let recovered = recover_kernel(&config, Vec::new(), &tape, &ledger, dir.path())?;
     assert_eq!(recovered.next_step, 3);
-    assert_eq!(recovered.verified, 2);
+    assert_eq!(recovered.verified, 4);
+    assert_eq!(recovered.kernel.confirmation(), confirmation);
     recovered
         .kernel
         .state()

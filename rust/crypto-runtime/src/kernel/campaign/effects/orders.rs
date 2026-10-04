@@ -174,6 +174,7 @@ impl StepCampaign<'_> {
         state.orders.insert(
             order.intent_hash,
             StageOrder {
+                terminal_source_id: None,
                 order: step.order,
                 approval_intent_hash: meta.approval_intent_hash,
                 consumed_fills: 0,

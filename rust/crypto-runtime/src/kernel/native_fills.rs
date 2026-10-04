@@ -95,10 +95,17 @@ pub(super) fn book_recorded_stage_fills(
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
     assess_recorded_stage_fills(state, order, at, work)?;
+    let from = order.consumed_fills;
     while order.consumed_fills < order.order.fills().len() {
         let fill = order.order.fills()[order.consumed_fills];
         book_stage_fill(state, order, &fill, ambiguous, at, work)?;
         order.consumed_fills += 1;
+    }
+    if order.consumed_fills != from {
+        work.native_consumptions
+            .push(super::boundary::NativeConsumption::capture(
+                order, from, at,
+            )?);
     }
     Ok(())
 }

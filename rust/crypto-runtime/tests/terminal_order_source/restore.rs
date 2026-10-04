@@ -210,6 +210,12 @@ fn verify_restoration(case: &str) -> Fallible<()> {
     let reader = LedgerReader::open(&path, &LedgerPolicy::default())?;
     let tail = reader.verify()?;
     assert_eq!(tail.chain.head, kernel.chain().head());
+    let boundary = verify_accounting_boundary(&kernel, &path)?;
+    assert_eq!(boundary.native_consumptions.len(), 1);
+    let cursor = &boundary.native_consumptions[0];
+    assert_eq!((cursor.from, cursor.through), (1, 2));
+    assert_eq!(cursor.terminal_source_id, Some(source.source_id()));
+    assert_eq!(cursor.intent_hash, updated.fields().intent.intent_hash);
     assert_eq!(
         TerminalOrderSource::read_at(
             &reader,

@@ -99,6 +99,8 @@ pub struct CheckpointBody {
     pub steps: u64,
     pub decision: DecisionSummary,
     pub decision_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounting_boundary: Option<crate::kernel::boundary::ConfirmedAccountingBoundary>,
 }
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> RecoveryError + '_ {
@@ -115,6 +117,13 @@ pub fn build_checkpoint_body(
     steps: u64,
     at: Ts,
 ) -> Result<CheckpointBody, RecoveryError> {
+    let confirmation = kernel.confirmation();
+    if confirmation.queued_rows != 0 || confirmation.failed.is_some() {
+        return Err(RecoveryError::Checkpoint {
+            path: String::new(),
+            reason: "unconfirmed ledger work cannot become a checkpoint".into(),
+        });
+    }
     let decision = kernel.state().build_summary();
     let digest = canonical_digest(DECISION_SUMMARY_TAG, &decision)?;
     Ok(CheckpointBody {
@@ -126,6 +135,7 @@ pub fn build_checkpoint_body(
         steps,
         decision,
         decision_digest: digest.to_hex(),
+        accounting_boundary: confirmation.accounting,
     })
 }
 
@@ -343,7 +353,10 @@ fn validate_checkpoint_state(
     body: &CheckpointBody,
 ) -> Result<(), RecoveryError> {
     let digest = canonical_digest(DECISION_SUMMARY_TAG, &kernel.state().build_summary())?;
-    if digest.to_hex() != body.decision_digest || kernel.chain().count() != body.chain_seq {
+    if digest.to_hex() != body.decision_digest
+        || kernel.chain().count() != body.chain_seq
+        || kernel.confirmation().accounting != body.accounting_boundary
+    {
         return Err(RecoveryError::Checkpoint {
             path: String::new(),
             reason: "rebuilt decision state differs from the checkpoint".to_string(),

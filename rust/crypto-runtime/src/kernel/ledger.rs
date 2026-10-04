@@ -3,8 +3,9 @@
 //!
 //! Queue order: a step's transitions are appended to the queue, and the queue is kept in lane
 //! order P0 → P3 (`crypto_store::ledger::lane_of`), stable within a lane — "P0는 대기열 맨 앞". A
-//! flush commits the P0 rows first as their own batch (P0 synchronous), then the other rows in
-//! batches of at most `max_rows_per_commit`. The chain is pushed as rows commit, so the chain
+//! flush commits the P0 rows first as their own batch (P0 synchronous), then each other lane in
+//! batches of at most `max_rows_per_commit`. P2 shedding cannot strand a P1 accounting fence.
+//! The chain is prepared before append and installed only as rows commit, so the chain
 //! order is the ledger order (§5-7 "입력 = … 원장 순서"). Without a sink (a replay that keeps the
 //! chain only) every row commits at once.
 //!
@@ -32,8 +33,10 @@ use crypto_store::ledger::{
     LedgerError, LedgerLane, LedgerPolicy, LedgerWriter, TransitionRecord, Watermark, lane_of,
 };
 
-use super::KernelError;
+use super::boundary::{self, AccountingBoundary, ConfirmedAccountingBoundary, LedgerConfirmation};
+use super::{KernelError, StepWork};
 use crate::chain::{DurableTransition, HashChain};
+use crypto_domain::ids::Digest32;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LedgerSinkError {
@@ -149,6 +152,8 @@ pub struct LedgerTask<'a> {
     /// Hard writer failure is terminal for this instance; replacing its sink cannot rebuild
     /// the scenario lane or an uncommitted campaign step. Recovery creates a fresh kernel.
     failed: Option<String>,
+    confirmed_accounting: Option<ConfirmedAccountingBoundary>,
+    pending_sources_digest: Option<Digest32>,
 }
 
 impl<'a> LedgerTask<'a> {
@@ -165,6 +170,8 @@ impl<'a> LedgerTask<'a> {
             bound,
             report: LedgerStepReport::default(),
             failed: None,
+            confirmed_accounting: None,
+            pending_sources_digest: None,
         }
     }
 
@@ -229,12 +236,61 @@ impl<'a> LedgerTask<'a> {
         if self.validate_writer_health().is_err() {
             return;
         }
+        if self.chain != chain {
+            self.confirmed_accounting = None;
+            self.pending_sources_digest = None;
+        }
         self.chain = chain;
         self.queue.clear();
+        self.update_report(0);
     }
 
     pub fn report(&self) -> LedgerStepReport {
         self.report
+    }
+
+    pub fn confirmation(&self) -> LedgerConfirmation {
+        LedgerConfirmation {
+            chain_seq: self.chain.count(),
+            chain_head: self.chain.head(),
+            accounting: self.confirmed_accounting,
+            queued_rows: self.queue.len(),
+            pending_boundaries: self
+                .queue
+                .iter()
+                .filter(|(_, row)| {
+                    row.kind == crypto_domain::transition::DurableTransitionKind::AccountingBoundary
+                })
+                .count(),
+            first_pending_at: self.queue.iter().map(|(_, r)| r.available_at).min(),
+            last_pending_at: self.queue.iter().map(|(_, r)| r.available_at).max(),
+            failed: self.failed.clone(),
+        }
+    }
+
+    pub(super) fn bind_accounting(
+        &mut self,
+        state: &super::state::DecisionState,
+        run_key: crypto_domain::fingerprint::RunKey,
+        at: crypto_domain::num::Ts,
+        work: &mut StepWork,
+    ) -> Result<(), KernelError> {
+        let pending = boundary::pending_digest(state)?;
+        let changed = self
+            .pending_sources_digest
+            .map_or(!state.terminal_pending.is_empty(), |previous| {
+                previous != pending
+            });
+        if changed || boundary::needs_boundary(work) {
+            let payload = boundary::build_boundary(state, run_key, at, pending, work)?;
+            work.push(
+                crypto_domain::transition::DurableTransitionKind::AccountingBoundary,
+                at,
+                &payload,
+            )?;
+        }
+        self.pending_sources_digest = Some(pending);
+        Ok(())
     }
 
     /// Queues the step's transitions (lane order) and flushes (module docs); returns the rows
@@ -250,15 +306,12 @@ impl<'a> LedgerTask<'a> {
         self.queue = rows.into();
         let mut committed = Vec::new();
         while !self.queue.is_empty() {
-            let p0 = self
-                .queue
-                .front()
-                .is_some_and(|(lane, _)| *lane == LedgerLane::P0);
+            let lane = self.queue.front().map(|(lane, _)| *lane);
             let take = self
                 .queue
                 .iter()
                 .take(self.max_rows)
-                .take_while(|(lane, _)| !p0 || *lane == LedgerLane::P0)
+                .take_while(|(candidate, _)| Some(*candidate) == lane)
                 .count();
             let batch: Vec<DurableTransition> = self
                 .queue
@@ -266,6 +319,9 @@ impl<'a> LedgerTask<'a> {
                 .take(take)
                 .map(|(_, t)| t.clone())
                 .collect();
+            // No fallible hash/decoding work after an acknowledged append: a partially
+            // committed prefix must always have exactly the same in-memory chain.
+            let (chain, confirmed) = self.prepare_batch(&batch)?;
             if let Some(sink) = self.sink.as_mut() {
                 let records: Vec<TransitionRecord> =
                     batch.iter().map(DurableTransition::to_record).collect();
@@ -279,14 +335,36 @@ impl<'a> LedgerTask<'a> {
                     }
                 }
             }
-            for transition in &batch {
-                self.chain.push(transition)?;
-            }
+            self.chain = chain;
+            self.confirmed_accounting = confirmed;
             self.queue.drain(..take);
             committed.extend(batch);
         }
         self.update_report(committed.len());
         Ok(committed)
+    }
+
+    fn prepare_batch(
+        &self,
+        batch: &[DurableTransition],
+    ) -> Result<(HashChain, Option<ConfirmedAccountingBoundary>), KernelError> {
+        let mut chain = self.chain;
+        let mut confirmed = self.confirmed_accounting;
+        for row in batch {
+            chain.push(row)?;
+            if row.kind == crypto_domain::transition::DurableTransitionKind::AccountingBoundary {
+                let boundary = AccountingBoundary::decode(row)?;
+                confirmed = Some(ConfirmedAccountingBoundary {
+                    chain_seq: chain.count(),
+                    chain_head: chain.head(),
+                    boundary_id: boundary.digest()?,
+                    decision_at: boundary.decision_at,
+                    decision_digest: boundary.decision_digest,
+                    registry_digest: boundary.registry_digest,
+                });
+            }
+        }
+        Ok((chain, confirmed))
     }
 
     fn update_report(&mut self, committed: usize) {
