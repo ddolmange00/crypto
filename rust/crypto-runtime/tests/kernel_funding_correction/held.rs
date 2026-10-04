@@ -296,7 +296,7 @@ fn with_hold(
         1
     );
     assert_eq!(kernel.state().funding_holds.len(), 1);
-    assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+    assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
     test(&mut kernel, &config, &path, hash)
 }
 
@@ -333,8 +333,12 @@ fn held_btc_allows_eth_protective_stop_on_the_next_barrier() -> Fallible<()> {
             && r.payload["reduce"] == true));
         assert_eq!(kernel.state().campaigns[&OTHER].inventory(), Qty(0));
         assert!(kernel.state().campaigns[&OTHER].closed.is_some());
-        assert_eq!(kernel.state().campaigns[&CAMPAIGN].ledger, btc_ledger);
-        assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+        let btc = &kernel.state().campaigns[&CAMPAIGN].ledger;
+        assert_eq!(btc.open_qty(), Qty(0));
+        assert!(btc.fees_paid() > btc_ledger.fees_paid());
+        assert_eq!(btc.funding_entries(), btc_ledger.funding_entries());
+        assert_eq!(btc.funding_corrections(), btc_ledger.funding_corrections());
+        assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
         verify_ledger(kernel, path)
     })
 }
@@ -350,6 +354,10 @@ fn operator_kill_and_clear_allow_held_known_inventory_reduces_and_stop_tightenin
                 .realtime_stop;
             let known = kernel.state().campaigns[&CAMPAIGN].inventory();
             let mut state = kernel.state().clone();
+            // Exercise current stop protection with no already-admitted market exit.
+            if stop {
+                state.exits.clear();
+            }
             let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
             let before = c.ledger.clone();
             let cost_before = c.budget.cost_spent();
@@ -437,7 +445,7 @@ fn operator_kill_and_clear_allow_held_known_inventory_reduces_and_stop_tightenin
                 c.closed.is_none(),
                 "unresolved terminal accounting stays held"
             );
-            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
             let hold = kernel.state().funding_holds[&CAMPAIGN].clone();
             let clear = step(
                 Ts(HOLD_AT.0 + 2 * MINUTE),
@@ -455,7 +463,7 @@ fn operator_kill_and_clear_allow_held_known_inventory_reduces_and_stop_tightenin
             assert_eq!(
                 kernel.state().funding_holds[&CAMPAIGN],
                 hold,
-                "C holds are permanent"
+                "P0 cannot release funding reconciliation"
             );
             verify_ledger(kernel, path)
         })?;
@@ -464,7 +472,7 @@ fn operator_kill_and_clear_allow_held_known_inventory_reduces_and_stop_tightenin
 }
 
 #[test]
-fn held_symbol_rejects_increases_keeps_accounting_cursor_and_records_hold_once() -> Fallible<()> {
+fn held_symbol_rejects_increases_reduces_known_suffix_and_records_hold_once() -> Fallible<()> {
     with_hold(|kernel, _, path, hash| {
         let ledger = kernel.state().campaigns[&CAMPAIGN].ledger.clone();
         let budget = kernel.state().campaigns[&CAMPAIGN].budget.clone();
@@ -479,16 +487,24 @@ fn held_symbol_rejects_increases_keeps_accounting_cursor_and_records_hold_once()
             assert!(rows.iter().all(|r| !matches!(
                 r.kind,
                 K::FundingReconciliationHeld
-                    | K::FillObserved
                     | K::FundingCorrected
                     | K::CampaignClosed
                     | K::ShadowOrderSourceArchived
                     | K::CapitalReleased
                     | K::ShadowOrderCreated
             )));
-            assert_eq!(kernel.state().campaigns[&CAMPAIGN].ledger, ledger);
-            assert_eq!(kernel.state().campaigns[&CAMPAIGN].budget, budget);
-            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            let fills: Vec<_> = rows.iter().filter(|r| r.kind == K::FillObserved).collect();
+            assert_eq!(fills.len(), usize::from(minute == 7));
+            if let Some(fill) = fills.first() {
+                assert_eq!(fill.payload["reduce"], true);
+                assert_eq!(fill.payload["qty_e8"], ledger.open_qty().0);
+            }
+            let c = &kernel.state().campaigns[&CAMPAIGN];
+            assert_eq!(c.inventory(), Qty(0));
+            assert_eq!(c.ledger.funding_entries(), ledger.funding_entries());
+            assert_eq!(c.ledger.funding_corrections(), ledger.funding_corrections());
+            assert_eq!(c.budget.r_filled(), budget.r_filled());
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
             assert_eq!(
                 kernel.state().orders[&hash].order.fills(),
                 source.fields().fills
@@ -498,7 +514,7 @@ fn held_symbol_rejects_increases_keeps_accounting_cursor_and_records_hold_once()
             kernel
                 .funnel()
                 .stage_reasons()
-                .get(&("trigger".into(), "FUNDING_RECONCILIATION_HELD".into()))
+                .get(&("trigger".into(), "TERMINAL_SOURCE_PENDING".into()))
                 .copied()
                 .unwrap_or(0)
                 > 0

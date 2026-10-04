@@ -29,6 +29,49 @@ pub(super) struct ReservationSettlement {
 }
 
 impl CampaignBudget {
+    /// Reconstruct an orphan that never had a booked fill. The original released grant stays
+    /// released; all unrequested stages are forgone, so this object cannot authorize increases.
+    pub fn restore_unfilled_release(
+        campaign_id: crypto_domain::ids::CampaignId,
+        r0_plan: Money,
+        policy: super::ReservationPolicy,
+        source: ReleasedReservationSource,
+    ) -> Result<Self, ReservationError> {
+        let r = source.first_release.reservation;
+        if source.filled_qty != Qty(0)
+            || source.filled_risk != Money(0)
+            || r.filled_qty != Qty(0)
+            || r.filled_risk != Money(0)
+            || source.target_qty.0 <= 0
+            || r.reserved_risk.0 <= 0
+            || source.first_release.unfilled_risk != r.reserved_risk
+        {
+            return Err(ReservationError::InvalidSettlement {
+                reservation_id: r.reservation_id,
+                detail: "orphan release is not unfilled",
+            });
+        }
+        let mut budget = Self::open(campaign_id, r0_plan, &[], policy)?;
+        budget.build_ended = true;
+        if let LayerKind::Build(stage) = r.kind {
+            budget.stages.insert(
+                stage,
+                super::StageStatus::Closed(source.first_release.reason),
+            );
+        }
+        budget.used_reservations.insert(
+            r.reservation_id,
+            ReservationSettlement {
+                intent_hash: source.intent_hash,
+                target_qty: source.target_qty,
+                filled_qty: source.filled_qty,
+                filled_risk: source.filled_risk,
+                released: Some(source.first_release),
+            },
+        );
+        Ok(budget)
+    }
+
     pub fn read_released_source(&self, id: ReservationId) -> Option<ReleasedReservationSource> {
         let source = self.used_reservations.get(&id)?;
         Some(ReleasedReservationSource {

@@ -63,7 +63,7 @@ pub fn original_state(
         c.stages_filled.clear();
         state.debt = crypto_campaign::protection_debt::ProtectionDebtBook::new();
     }
-    if case == "pinned" || case == "partial-pinned" {
+    if orphan || case == "pinned" || case == "partial-pinned" {
         bind_original_package(&mut state)?;
     }
     let hash = rest_stage_order(

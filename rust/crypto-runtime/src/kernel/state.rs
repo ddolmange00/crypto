@@ -238,8 +238,17 @@ pub struct DecisionState {
     /// At most one latest selection per CORE symbol. Older evidence remains in the ledger.
     pub funding_sources: BTreeMap<Symbol, crypto_domain::funding::FundingSource>,
     pub funding_history: super::funding::FundingHistory,
-    /// Permanent accounting holds in C. Known inventory protection continues; D/E owns release.
+    /// Campaign accounting holds. Known inventory stays protected; a verified original interval
+    /// is reconciled by `funding::release` before this campaign can finalize.
     pub funding_holds: BTreeMap<CampaignId, super::funding::correction::FundingHold>,
+    /// Terminal receipts and refused restorations freeze increases of the whole symbol.
+    pub terminal_pending: BTreeMap<Digest32, super::takeover::PendingTerminalSource>,
+    /// Explicit ownership of protection-only inventory; never reopens a strategy or grant.
+    pub protection_takeovers: BTreeMap<CampaignId, super::takeover::ProtectionTakeover>,
+    /// Opposite booked inventories await E/I44 reconciliation, even after net becomes zero.
+    pub opposite_holds: BTreeSet<Symbol>,
+    pub(crate) funding_releases:
+        BTreeMap<CampaignId, super::funding::release::VerifiedFundingInterval>,
     pub last_decision_at: Option<Ts>,
 }
 
@@ -265,6 +274,10 @@ impl DecisionState {
             funding_sources: BTreeMap::new(),
             funding_history: super::funding::FundingHistory::default(),
             funding_holds: BTreeMap::new(),
+            terminal_pending: BTreeMap::new(),
+            protection_takeovers: BTreeMap::new(),
+            opposite_holds: BTreeSet::new(),
+            funding_releases: BTreeMap::new(),
             last_decision_at: None,
         }
     }
@@ -275,15 +288,32 @@ impl DecisionState {
             .any(|hold| hold.symbol == symbol)
     }
 
+    pub fn has_terminal_source_pending(&self, symbol: Symbol) -> bool {
+        self.has_funding_hold(symbol)
+            || self
+                .terminal_pending
+                .values()
+                .any(|pending| pending.symbol == symbol)
+            || self.opposite_holds.contains(&symbol)
+            || self.protection_takeovers.keys().any(|id| {
+                self.campaigns
+                    .get(id)
+                    .is_some_and(|c| c.symbol == symbol && c.inventory().0 > 0)
+            })
+            || self
+                .orders
+                .values()
+                .any(|o| o.symbol == symbol && o.consumed_fills < o.order.fills().len())
+    }
+
     /// `CampaignView`s of every symbol (T137: views only) in id order: the open campaigns, and a
     /// closed one as `CLOSED` until a book step of its symbol has read it.
     pub fn build_campaign_views(&self) -> BTreeMap<Symbol, Vec<CampaignView>> {
         let mut views: BTreeMap<Symbol, Vec<CampaignView>> = BTreeMap::new();
-        for campaign in self
-            .campaigns
-            .values()
-            .filter(|c| c.is_open() || !c.closure_reported)
-        {
+        for campaign in self.campaigns.values().filter(|c| {
+            !self.protection_takeovers.contains_key(&c.campaign_id)
+                && (c.is_open() || !c.closure_reported)
+        }) {
             let lifecycle = match (campaign.is_open(), campaign.opened_at) {
                 (false, _) => CampaignLifecycle::Closed,
                 (true, Some(_)) => CampaignLifecycle::Open,
@@ -373,6 +403,11 @@ impl DecisionState {
             funding_sources: self.funding_sources.values().cloned().collect(),
             funding_history_digest: debug_digest(&self.funding_history),
             funding_holds: self.funding_holds.clone(),
+            terminal_pending: self.terminal_pending.clone(),
+            protection_takeovers: self.protection_takeovers.clone(),
+            opposite_holds: self.opposite_holds.clone(),
+            funding_releases_digest: (!self.funding_releases.is_empty())
+                .then(|| debug_digest(&self.funding_releases)),
         }
     }
 }
@@ -454,6 +489,14 @@ pub struct DecisionSummary {
     pub funding_history_digest: String,
     #[serde(default)]
     pub funding_holds: BTreeMap<CampaignId, super::funding::correction::FundingHold>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub terminal_pending: BTreeMap<Digest32, super::takeover::PendingTerminalSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub protection_takeovers: BTreeMap<CampaignId, super::takeover::ProtectionTakeover>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub opposite_holds: BTreeSet<Symbol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding_releases_digest: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

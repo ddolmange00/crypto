@@ -47,6 +47,7 @@ mod book;
 mod funding;
 pub mod identity;
 mod inventory;
+mod reconstruction;
 
 use std::collections::BTreeMap;
 
@@ -66,14 +67,16 @@ pub use funding::FundingCorrection;
 pub use identity::{EquityClaim, Identity, build_equity_inputs};
 
 /// Maker (post-only resting) or taker fill (PARAM-00 `fees`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Liquidity {
     Maker,
     Taker,
 }
 
 /// Why inventory is being reduced (protection debt treats the two differently, D19).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReduceCause {
     /// Reduce-only exit, REDUCE, TACTICAL, checkpoint.
     Voluntary,
@@ -82,7 +85,7 @@ pub enum ReduceCause {
 }
 
 /// Which inventory a reduce-only fill takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ReduceScope {
     /// Pro-rata over every layer (module decision).
     Campaign,
@@ -93,7 +96,7 @@ pub enum ReduceScope {
 }
 
 /// What a fill does to the campaign.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FillTarget {
     /// Risk-increasing fill of a BUILD stage or PYRAMID layer at the granted `u(P)` per unit.
     Increase {
@@ -172,6 +175,8 @@ pub enum AccountingError {
     FundingMarkUnavailable,
     #[error("funding source differs from the original settlement")]
     FundingSourceMismatch,
+    #[error("reconstructed inventory interval differs from booked cash or layers")]
+    InventoryReconstructionMismatch,
     #[error("u(P) must be positive")]
     UPxNotPositive,
     /// `cost.funding_fallback` is a positive paid rate (PARAM-00 "0.01%/8h 지불 가정").
@@ -369,6 +374,28 @@ impl CampaignLedger {
 
     /// Books one fill and re-checks the identities (module doc).
     pub fn record_fill(&mut self, fill: LedgerFill<'_>) -> Result<FillPosting, AccountingError> {
+        self.record_fill_at(fill, None)
+    }
+
+    /// Known native inventory whose older economic interval is unavailable. Cash/quantity use
+    /// the immutable fill; only its provisional protection cohort starts at discovery. Funding
+    /// must remain held until a verified reconstruction replaces the history.
+    pub fn record_protection_increase(
+        &mut self,
+        fill: LedgerFill<'_>,
+        known_at: Ts,
+    ) -> Result<FillPosting, AccountingError> {
+        if !matches!(fill.target, FillTarget::Increase { .. }) || known_at < fill.fill.filled_at {
+            return Err(AccountingError::InventoryHistoryExpired(known_at));
+        }
+        self.record_fill_at(fill, Some(known_at))
+    }
+
+    fn record_fill_at(
+        &mut self,
+        fill: LedgerFill<'_>,
+        cohort_at: Option<Ts>,
+    ) -> Result<FillPosting, AccountingError> {
         let shadow = fill.fill;
         let notional = Money::notional(shadow.px, shadow.qty);
         let rate = match fill.liquidity {
@@ -389,7 +416,13 @@ impl CampaignLedger {
                 kind,
                 u_px,
             } => {
-                next.book_increase(layer_id, kind, u_px, shadow)?;
+                next.book_increase(
+                    layer_id,
+                    kind,
+                    u_px,
+                    shadow,
+                    cohort_at.unwrap_or(shadow.filled_at),
+                )?;
                 (
                     Money(0),
                     DebtPosting::Entry(shadow.qty),

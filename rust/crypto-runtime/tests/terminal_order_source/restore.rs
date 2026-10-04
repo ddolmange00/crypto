@@ -247,7 +247,10 @@ fn verify_restoration(case: &str) -> Fallible<()> {
             .restore_terminal_native_order(source, &updated, config.run_key, step.batch.decision_at)
             .is_err()
     );
-    assert_eq!(recovered.build_summary(), snapshot);
+    assert!(recovered.has_terminal_source_pending(Symbol::BTC));
+    let mut refused = recovered.build_summary();
+    refused.terminal_pending = snapshot.terminal_pending.clone();
+    assert_eq!(refused, snapshot);
     let second = bar_step(&bars[7])?;
     let rows = kernel.step(&second.batch, &second.payloads)?;
     assert!(
@@ -277,6 +280,7 @@ fn restoration_refuses_changed_producer_owner_future_or_unavailable_campaign() -
         "owner",
         "card",
         "view",
+        "stop-retreat",
         "run",
         "future",
         "future-source",
@@ -329,6 +333,14 @@ fn restoration_refuses_changed_producer_owner_future_or_unavailable_campaign() -
                     .entry_view
                     .level_id = crypto_domain::ids::LevelId(99)
             }
+            "stop-retreat" => {
+                let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
+                let mut protection = c.protection.ok_or("protection")?.into_fields();
+                protection.realtime_stop.px = px(96.0);
+                c.protection = Some(crypto_domain::shadow::ProtectionState::try_from(
+                    protection,
+                )?);
+            }
             "future" => at = Ts(known_at.0 - MINUTE),
             "future-source" => {
                 let mut fields = native.fields().clone();
@@ -337,8 +349,12 @@ fn restoration_refuses_changed_producer_owner_future_or_unavailable_campaign() -
             }
             "unconfirmed" => at = Ts(known_at.0 + MINUTE),
             "closed" => {
-                state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?.closed =
-                    Some(crypto_domain::campaign::ExitReason::Emergency)
+                let original = fixture::original_state(&config, "partial")?.0;
+                let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
+                // D may already have flattened the terminal inventory. Recreate the invalid
+                // non-flat closed annotation this negative case is intended to reject.
+                c.ledger = original.campaigns[&CAMPAIGN].ledger.clone();
+                c.closed = Some(crypto_domain::campaign::ExitReason::Emergency);
             }
             "orphan" => {
                 state.campaigns.remove(&CAMPAIGN);
@@ -354,7 +370,11 @@ fn restoration_refuses_changed_producer_owner_future_or_unavailable_campaign() -
                 .is_err(),
             "{case}"
         );
-        assert_eq!(state.build_summary(), before, "{case}");
+        let mut after = state.build_summary();
+        assert!(state.has_terminal_source_pending(Symbol::BTC));
+        // D records a symbol freeze on a refused restore; accounting/strategy remain unchanged.
+        after.terminal_pending = before.terminal_pending.clone();
+        assert_eq!(after, before, "{case}");
     }
     Ok(())
 }

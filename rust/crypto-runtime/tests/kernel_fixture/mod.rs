@@ -574,7 +574,7 @@ fn reserve_stage_for_intent(
 ) -> Fallible<Px> {
     let u_px = Px(px(order.limit).0 - px(order.emergency).0);
     let request = CapitalRequest::try_from(CapitalRequestFields {
-        campaign_id: CAMPAIGN,
+        campaign_id: budget.campaign_id(),
         layer_id: LayerId(order.layer),
         symbol: Symbol::BTC,
         side: Side::Long,
@@ -610,16 +610,26 @@ pub fn rest_stage_order(
     config: &KernelConfig,
     order: &RestingOrder,
 ) -> Fallible<Digest32> {
+    rest_campaign_stage_order(state, config, CAMPAIGN, order)
+}
+
+/// The same approved resting-stage fixture for a specified campaign on BTC.
+pub fn rest_campaign_stage_order(
+    state: &mut DecisionState,
+    config: &KernelConfig,
+    campaign_id: CampaignId,
+    order: &RestingOrder,
+) -> Fallible<Digest32> {
     use crypto_domain::ids::ApprovalId;
     use crypto_domain::shadow::{FillArm, OrderIntent, OrderIntentBody};
     use crypto_domain::trigger::LimitPolicy;
     use crypto_runtime::kernel::state::StageOrder;
     use crypto_shadow::limit_policy::{LimitTick, QuoteBasis, WorkingOrder};
-    let campaign = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
+    let campaign = state.campaigns.get_mut(&campaign_id).ok_or("campaign")?;
     let intent = OrderIntent::seal(OrderIntentBody {
         recipe: campaign.pin.entry_recipe.clone(),
         package: campaign.pin.package.clone(),
-        campaign_id: CAMPAIGN,
+        campaign_id,
         layer_id: LayerId(order.layer),
         symbol: Symbol::BTC,
         side: Side::Long,
@@ -673,7 +683,7 @@ pub fn rest_stage_order(
             order: posted.order,
             approval_intent_hash,
             consumed_fills: 0,
-            campaign_id: CAMPAIGN,
+            campaign_id,
             symbol: Symbol::BTC,
             kind: crypto_domain::campaign::LayerKind::Build(order.stage),
             retest_zone: None,

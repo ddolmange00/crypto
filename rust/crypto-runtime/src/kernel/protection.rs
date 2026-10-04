@@ -95,6 +95,16 @@ pub(super) fn apply_minute_fills(
         campaign.step_facts = CampaignStepFacts::default();
     }
     super::native_fills::book_pending_native_fills(state, at, work)?;
+    super::takeover::record_opposite_holds(state, at, work)?;
+    if !state.opposite_holds.is_empty() {
+        super::campaign::StepCampaign::new(config, at, &[]).apply_effects(
+            state,
+            lanes,
+            Vec::new(),
+            Vec::new(),
+            work,
+        )?;
+    }
     for lane in lanes.iter() {
         let symbol = lane.symbol();
         let Some(bars) = inputs.bars.get(&symbol) else {
@@ -117,7 +127,8 @@ fn select_live_orders(state: &DecisionState, symbol: Symbol) -> Vec<Digest32> {
         .iter()
         .filter(|(_, order)| {
             order.symbol == symbol
-                && !state.has_funding_hold(symbol)
+                && !state.has_terminal_source_pending(symbol)
+                && !state.protection_takeovers.contains_key(&order.campaign_id)
                 && state
                     .campaigns
                     .get(&order.campaign_id)
@@ -170,16 +181,13 @@ fn apply_order_bars(
             Side::Long => next.sweep_extreme.min(bar.low),
             Side::Short => next.sweep_extreme.max(bar.high),
         };
-        if !super::native_fills::book_recorded_stage_fills(
+        super::native_fills::book_recorded_stage_fills(
             state,
             &mut next,
             outcome.ambiguity.is_some(),
             at,
             work,
-        )? {
-            state.orders.insert(key, next);
-            continue;
-        }
+        )?;
         state.orders.insert(key, next);
     }
     Ok(())
@@ -204,7 +212,11 @@ fn apply_exit_fills(
         let Some(campaign) = state.campaigns.get(&exit.campaign_id) else {
             continue;
         };
-        let qty = exit.qty.min(campaign.inventory());
+        let qty = exit.qty.min(super::takeover::reduce_limit_at(
+            state,
+            exit.campaign_id,
+            bar.open_time,
+        ));
         if qty.0 <= 0 {
             continue;
         }
@@ -262,7 +274,11 @@ fn apply_tactical_fills(
         if !is_traded_through(sell_side, order.limit_px, &trade_bar(bar)) {
             continue;
         }
-        let qty = order.qty.min(campaign.inventory());
+        let qty = order.qty.min(super::takeover::reduce_limit_at(
+            state,
+            campaign_id,
+            bar.close_time()?,
+        ));
         if qty.0 <= 0 {
             state.tactical.remove(&campaign_id);
             continue;
@@ -354,6 +370,17 @@ pub(super) fn evaluate_protection(
             .map(|c| c.campaign_id)
             .collect();
         for campaign_id in ids {
+            // The common mandatory net exit owns protection of an opposite-inventory hold.
+            // A zero net has no exchange-side remainder; neither campaign may buy/sell it.
+            let opposite = super::takeover::has_opposite(state, campaign_id);
+            if opposite {
+                let symbol = state.campaigns[&campaign_id].symbol;
+                if state.exits.iter().any(|exit| exit.symbol == symbol)
+                    || super::takeover::net_owner(state, symbol) != Some(campaign_id)
+                {
+                    continue;
+                }
+            }
             let Some(campaign) = state.campaigns.get(&campaign_id) else {
                 continue;
             };
@@ -379,7 +406,28 @@ pub(super) fn evaluate_protection(
             };
             let eval = protection_eval(book, &input, &config.policies.protection)
                 .map_err(protection_error)?;
-            let prepared_stop = if let Some(fill) = eval.fill {
+            let prepared_stop = if let Some(mut fill) = eval.fill {
+                if opposite {
+                    let qty = fill.fill.qty.min(super::takeover::reduce_limit_at(
+                        state,
+                        campaign_id,
+                        fill.fill.filled_at,
+                    ));
+                    if qty.0 <= 0 {
+                        continue;
+                    }
+                    fill.fill = ShadowFill::try_from(ShadowFillFields {
+                        qty,
+                        fee: compute_fill_fee(
+                            fill.fill.px,
+                            qty,
+                            ShadowLiquidity::Taker,
+                            &config.policies.fees,
+                        )
+                        .map_err(protection_error)?,
+                        ..*fill.fill
+                    })?;
+                }
                 let Some(sources) = super::funding::correction::assess_inventory_change(
                     state,
                     campaign_id,

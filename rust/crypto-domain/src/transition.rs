@@ -38,6 +38,10 @@ pub enum DurableTransitionKind {
     FundingCorrected,
     /// Accounting cannot advance without the missing original economic interval.
     FundingReconciliationHeld,
+    FundingReconciliationReleased,
+    ProtectionTakenOver,
+    ProtectionNetHeld,
+    ProtectionNetExit,
     ProtectionArmed,
     ProtectionMoved,
     ProtectionTriggered,

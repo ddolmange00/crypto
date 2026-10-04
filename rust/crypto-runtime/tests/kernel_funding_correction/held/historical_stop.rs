@@ -14,6 +14,17 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
                 .ledger
                 .clone();
             c.ledger.record_funding_source(&original_source)?;
+            let native = state.orders[&hash].order.fills()[0];
+            c.ledger.record_fill(LedgerFill {
+                fill: &native,
+                target: FillTarget::Increase {
+                    layer_id: LayerId(2),
+                    kind: LayerKind::Build(EntryStage::Conviction),
+                    u_px: px(3.0),
+                },
+                liquidity: Liquidity::Maker,
+                decision_mid: None,
+            })?;
             let original_entries = c.ledger.funding_entries().to_vec();
             c.protection_book = Some(ProtectionBook::open(
                 CAMPAIGN,
@@ -23,6 +34,8 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
             if missing_source {
                 state.funding_history = Default::default();
             }
+            // Isolate a late stop receipt before any current exit is admitted.
+            state.exits.clear();
             kernel.restore_state(state, *kernel.chain(), Some(HOLD_AT));
             let mut next = step(
                 Ts(HOLD_AT.0 + MINUTE),
@@ -77,7 +90,7 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
                 assert_eq!(fill.payload["reduce"], true);
                 assert_eq!(fill.payload["filled_at_us"], SYNTH_START + 2 * MINUTE);
                 assert_eq!(fill.payload["qty_e8"], base_order().qty);
-                assert_eq!(kernel.state().campaigns[&CAMPAIGN].inventory(), Qty(0));
+                assert_eq!(kernel.state().campaigns[&CAMPAIGN].inventory(), native.qty);
                 assert_eq!(
                     kernel.state().campaigns[&CAMPAIGN].ledger.funding_entries(),
                     original_entries
@@ -88,13 +101,13 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
                         .funding_corrections()
                         .is_empty()
                 );
-                assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+                assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
                 return verify_ledger(kernel, path);
             }
             assert!(rows.iter().all(|r| r.kind != K::FillObserved));
             assert_eq!(
                 kernel.state().campaigns[&CAMPAIGN].inventory(),
-                Qty(base_order().qty)
+                Qty(base_order().qty + native.qty.0)
             );
             let exit = kernel
                 .state()
@@ -103,7 +116,7 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
                 .find(|exit| exit.campaign_id == CAMPAIGN)
                 .ok_or("current emergency reduce")?;
             assert!(exit.intent.body.reduce_only);
-            assert_eq!(exit.qty, Qty(base_order().qty));
+            assert_eq!(exit.qty, Qty(base_order().qty + native.qty.0));
             let admitted_at = exit.intent.body.created_at;
             assert_eq!(admitted_at, next.batch.decision_at);
             let fill_bar = symbol_bar(Symbol::BTC, 8, 99.5)?;
@@ -129,13 +142,13 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
             assert!(fill_bar.open_time < current.batch.decision_at);
             // This short fixture has no ATR yet: the existing slip policy uses one tick.
             assert_eq!(fill.payload["px_e8"], fill_bar.open.0 - config.tick.0);
-            assert_eq!(fill.payload["qty_e8"], base_order().qty);
+            assert_eq!(fill.payload["qty_e8"], base_order().qty + native.qty.0);
             assert_eq!(kernel.state().campaigns[&CAMPAIGN].inventory(), Qty(0));
             assert_eq!(
                 kernel.state().campaigns[&CAMPAIGN].ledger.funding_entries(),
                 original_entries
             );
-            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
             assert!(
                 kernel.state().campaigns[&CAMPAIGN]
                     .ledger

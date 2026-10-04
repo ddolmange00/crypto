@@ -12,11 +12,8 @@ use super::funding_error;
 use crate::kernel::state::DecisionState;
 use crate::kernel::{KernelError, StepWork};
 
-pub(crate) const HOLD_REASON: &str = "FUNDING_RECONCILIATION_HELD";
-
-/// C never releases a hold. Known reductions still book inventory, realized PnL and fees;
-/// their funding corrections and later settlement postings remain deferred. D/E must reconcile
-/// all funding from the hold point using verified original sources and immutable native fills.
+/// Known reductions still book inventory, realized PnL and fees; funding stays deferred until
+/// D's verified original interval is reconciled by `release` in a regular staged step.
 /// The hold freezes unresolved accounting, not authority or protection of known inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -69,9 +66,21 @@ pub(crate) fn assess_inventory_change(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<Option<Vec<FundingSource>>, KernelError> {
+    if state.funding_holds.contains_key(&campaign_id)
+        && state
+            .last_decision_at
+            .is_some_and(|last| fill.filled_at >= last)
+        && state.campaigns.get(&campaign_id).is_some_and(|c| {
+            c.ledger
+                .inventory_history_floor()
+                .is_none_or(|floor| fill.filled_at >= floor)
+        })
+    {
+        return Ok(Some(Vec::new()));
+    }
     match prepare_inventory_change(state, campaign_id, fill, at) {
         Ok(sources) => {
-            // Native increases are frozen before reaching here. A known reduce must still book,
+            // New increases are frozen; verified native takeover defers its funding. A known reduce must book,
             // including when its bar opens before a settlement selected in this same step.
             if state.funding_holds.contains_key(&campaign_id) {
                 return Ok(Some(Vec::new()));

@@ -51,7 +51,7 @@ fn default_off_identity_matches_base_commit() -> TestResult {
     // Captured before the I47 source changes at base 8438fd6231841b56c89ce13c71955dd86c9dbb70 (engine v40);
     // the only later difference is OWN-O's engine bump to v41 (02fe3cd6): the merged OFF fingerprint equals
     // that capture with the eight `kernel.v40` strings replaced by `kernel.v41`, byte for byte (2026-10-04).
-    // I43 slice C bumped the engine to v42: the eight strings now read `kernel.v42`; this test fails if any
+    // I43 slice D bumped the engine to v43: the eight strings now read `kernel.v43`; this test fails if any
     // other OFF fingerprint field moved. Re-capture at every engine bump.
     assert_eq!(
         serde_json::to_string(&fingerprint)?,

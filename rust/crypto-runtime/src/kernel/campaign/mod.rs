@@ -144,8 +144,8 @@ impl<'c> StepCampaign<'c> {
         let equity = self.compute_equity(state, lanes)?;
         let mut candidates = Vec::new();
         for (lane, out) in lanes.iter().zip(outs) {
-            if state.has_funding_hold(lane.symbol()) {
-                self.bump_drop("trigger", crate::kernel::funding::correction::HOLD_REASON);
+            if state.has_terminal_source_pending(lane.symbol()) {
+                self.bump_drop("trigger", crate::kernel::takeover::PENDING_REASON);
                 continue;
             }
             if frozen.contains(&lane.symbol()) || out.frozen {
@@ -183,8 +183,8 @@ impl<'c> StepCampaign<'c> {
             let Some((lane, out)) = lane else {
                 continue;
             };
-            if state.has_funding_hold(lane.symbol()) {
-                self.bump_drop("pyramid", crate::kernel::funding::correction::HOLD_REASON);
+            if state.has_terminal_source_pending(lane.symbol()) {
+                self.bump_drop("pyramid", crate::kernel::takeover::PENDING_REASON);
                 continue;
             }
             if out.minutes.iter().any(|bar| bar.late) {

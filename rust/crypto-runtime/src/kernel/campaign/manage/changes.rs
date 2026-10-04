@@ -54,11 +54,12 @@ impl StepCampaign<'_> {
             if matches!(record.revision.cause, RevisionCause::ChangeRequest { .. }) {
                 continue;
             }
-            for c in state
-                .campaigns
-                .values_mut()
-                .filter(|c| c.is_open() && c.card_id == record.card.card_id)
-            {
+            for c in state.campaigns.values_mut().filter(|c| {
+                c.is_open()
+                    && c.card_id == record.card.card_id
+                    && !state.protection_takeovers.contains_key(&c.campaign_id)
+                    && !state.opposite_holds.contains(&c.symbol)
+            }) {
                 if record.revision.from != c.current_management_scenario_revision
                     || record.card.pin.package != c.pin.package
                     || record.card.pin.recipe_versions != c.pin.recipe_versions

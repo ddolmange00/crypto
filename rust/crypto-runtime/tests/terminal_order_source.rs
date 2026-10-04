@@ -7,6 +7,8 @@ mod fixture;
 mod kernel_fixture;
 #[path = "terminal_order_source/restore.rs"]
 mod restore;
+#[path = "terminal_order_source/takeover.rs"]
+mod takeover;
 
 use crypto_campaign::reservation::{CampaignBudget, ReleaseReason, ReservationPolicy};
 use crypto_domain::ids::{Digest32, ReservationId, canonical_digest};
@@ -167,7 +169,7 @@ fn archive_state(case: &str, large: bool) -> Fallible<ArchivedCase> {
         source.body().native.fields().fills.len()
     );
     if !matches!(case, "orphan" | "cancelled" | "expired") {
-        let expected = if case == "closed" {
+        let expected = if case == "closed" || original_native.is_terminal() {
             original_native
         } else {
             evaluate_order_bar(
@@ -421,7 +423,36 @@ fn archive_writer_failure_preserves_durable_p0_and_uncommitted_source_state() ->
     kernel.restore_state(state, *kernel.chain(), Some(bars[3].open_time));
     let before = kernel.state().build_summary();
     let chain = *kernel.chain();
-    let step = bar_step(&bars[3])?;
+    let mut step = bar_step(&bars[3])?;
+    // D never resumes optional management of this terminal inventory. Supply an actual P0
+    // operator command so this remains a durable-prefix failure test, independent of strategy.
+    let payload = crypto_runtime::kernel::EventPayload::Operator(
+        crypto_domain::authority::OperatorCommand::try_from(
+            crypto_domain::authority::OperatorCommandFields {
+                seq: 1,
+                nonce: "D-writer-kill".into(),
+                command: crypto_domain::authority::OperatorCommandKind::KillEntries,
+                reason: "terminal writer failure".into(),
+                requested_by: "synthetic operator".into(),
+                requested_at_us: step.batch.decision_at,
+            },
+        )?,
+    );
+    let envelope = crypto_runtime::kernel::event::build_envelope(
+        crypto_runtime::kernel::event::EnvelopeFacts {
+            venue: crypto_domain::symbol::Venue::BinanceUm,
+            symbol: None,
+            source_event_time: None,
+            available_at: step.batch.decision_at,
+            ingest_seq: None,
+            provenance: crypto_domain::envelope::Provenance::ADirect,
+        },
+        &payload,
+    )?;
+    step.payloads.insert(envelope.event_id, payload);
+    let mut batch = step.batch.clone().into_fields();
+    batch.events.push(envelope);
+    step.batch = crypto_domain::step::StepBatch::try_from(batch)?;
     let error = kernel
         .step(&step.batch, &step.payloads)
         .err()
@@ -440,7 +471,7 @@ fn archive_writer_failure_preserves_durable_p0_and_uncommitted_source_state() ->
     assert_ne!(kernel.chain().head(), chain.head());
     let rows = reader.rows_after(0).collect::<Result<Vec<_>, _>>()?;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].kind, K::ManageIntent);
+    assert_eq!(rows[0].kind, K::AuthorityChanged);
     assert!(rows.iter().all(|r| r.kind != K::ShadowOrderSourceArchived));
     assert!(kernel.state().orders.contains_key(&hash));
     assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);

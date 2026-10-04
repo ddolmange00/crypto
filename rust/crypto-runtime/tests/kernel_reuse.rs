@@ -372,7 +372,7 @@ fn explicit_registry_startup_is_pinned_and_source_changes_or_missing_setup_are_r
     let mut declared: RegistryDeclaration = toml::from_str(&text)?;
     let key = PackageKey {
         id: "REFERENCE_A".to_string(),
-        version: "0.34.0".to_string(),
+        version: "0.35.0".to_string(),
     };
     let catalog = load_bundle_catalog(&command.strategies_root)?;
     let bundle = catalog.fetch(&key).ok_or("reference A")?;

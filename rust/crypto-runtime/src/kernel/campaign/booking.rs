@@ -110,8 +110,15 @@ fn build_fill_payload(
     reduce: bool,
     cause: &str,
     layer_kind: Option<LayerKind>,
+    posting: LedgerFill<'_>,
 ) -> FillPayload {
     FillPayload {
+        accounting: Some(crate::kernel::payload::FillAccountingSource {
+            fill: *fill,
+            target: posting.target,
+            liquidity: posting.liquidity,
+            pin: campaign.pin.clone(),
+        }),
         symbol: campaign.symbol,
         campaign_id: campaign.campaign_id,
         intent_hash: fill.intent_hash.to_hex(),
@@ -137,12 +144,17 @@ pub(crate) fn book_stage_fill(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
-    let sources = crate::kernel::funding::correction::prepare_inventory_change(
-        state,
-        order.campaign_id,
-        fill,
-        at,
-    )?;
+    let held = state.funding_holds.contains_key(&order.campaign_id);
+    let sources = if held {
+        Vec::new()
+    } else {
+        crate::kernel::funding::correction::prepare_inventory_change(
+            state,
+            order.campaign_id,
+            fill,
+            at,
+        )?
+    };
     book_stage_inventory(state, order, fill, ambiguous, at, work)?;
     crate::kernel::funding::correction::apply_inventory_corrections(
         state,
@@ -162,6 +174,11 @@ fn book_stage_inventory(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
+    let protection_only = state.protection_takeovers.contains_key(&order.campaign_id)
+        || state.funding_holds.contains_key(&order.campaign_id)
+        || state
+            .terminal_pending
+            .contains_key(&order.order.intent_hash());
     let campaign = state
         .campaigns
         .get_mut(&order.campaign_id)
@@ -175,19 +192,26 @@ fn book_stage_inventory(
     {
         return Err(campaign_error("stage fill of a closed campaign"));
     }
-    campaign
+    let posting = LedgerFill {
+        fill,
+        target: FillTarget::Increase {
+            layer_id: order.layer_id,
+            kind: order.kind,
+            u_px: order.u_px,
+        },
+        liquidity: Liquidity::Maker,
+        decision_mid: None,
+    };
+    if campaign
         .ledger
-        .record_fill(LedgerFill {
-            fill,
-            target: FillTarget::Increase {
-                layer_id: order.layer_id,
-                kind: order.kind,
-                u_px: order.u_px,
-            },
-            liquidity: Liquidity::Maker,
-            decision_mid: None,
-        })
-        .map_err(campaign_error)?;
+        .inventory_history_floor()
+        .is_some_and(|floor| fill.filled_at < floor)
+    {
+        campaign.ledger.record_protection_increase(posting, at)
+    } else {
+        campaign.ledger.record_fill(posting)
+    }
+    .map_err(campaign_error)?;
     if campaign
         .budget
         .released_reservation(order.reservation_id)
@@ -225,11 +249,22 @@ fn book_stage_inventory(
         .debt
         .record_entry_fill(order.campaign_id, fill.qty, at)
         .map_err(campaign_error)?;
-    if closed {
-        state.fees_closed = state
-            .fees_closed
-            .checked_add(fill.fee)
-            .map_err(campaign_error)?;
+    if closed || protection_only {
+        if closed {
+            state.fees_closed = state
+                .fees_closed
+                .checked_add(fill.fee)
+                .map_err(campaign_error)?;
+        }
+        if campaign.protection.is_none() {
+            arm_protection(
+                campaign,
+                order.order.emergency_px(),
+                fill.filled_at,
+                at,
+                work,
+            )?;
+        }
         work.push(
             K::FillObserved,
             at,
@@ -237,9 +272,25 @@ fn book_stage_inventory(
                 campaign,
                 fill,
                 false,
-                "CLOSED_NATIVE_RECONCILIATION",
+                if closed {
+                    "CLOSED_NATIVE_RECONCILIATION"
+                } else {
+                    "PROTECTION_ONLY_NATIVE"
+                },
                 Some(order.kind),
+                posting,
             ),
+        )?;
+        crate::kernel::takeover::record_takeover(
+            state,
+            order.campaign_id,
+            at,
+            if closed {
+                "CLOSED_NATIVE"
+            } else {
+                "TERMINAL_OR_HELD_NATIVE"
+            },
+            work,
         )?;
         return Ok(());
     }
@@ -265,7 +316,7 @@ fn book_stage_inventory(
     work.push(
         K::FillObserved,
         at,
-        &build_fill_payload(campaign, fill, false, cause, Some(order.kind)),
+        &build_fill_payload(campaign, fill, false, cause, Some(order.kind), posting),
     )?;
     if let LayerKind::Build(stage) = order.kind {
         state
@@ -298,6 +349,21 @@ fn open_campaign(
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
     campaign.opened_at = Some(filled_at);
+    work.push(
+        K::CampaignOpened,
+        at,
+        &build_campaign_payload(campaign, None)?,
+    )?;
+    arm_protection(campaign, emergency, filled_at, at, work)
+}
+
+fn arm_protection(
+    campaign: &mut CampaignState,
+    emergency: Px,
+    filled_at: Ts,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
     let protection = ProtectionState::try_from(ProtectionStateFields {
         campaign_id: campaign.campaign_id,
         side: campaign.side,
@@ -315,11 +381,6 @@ fn open_campaign(
         ProtectionBook::open(campaign.campaign_id, first_minute, protection.realtime_stop)
             .map_err(|e| KernelError::Protection(e.to_string()))?,
     );
-    work.push(
-        K::CampaignOpened,
-        at,
-        &build_campaign_payload(campaign, None)?,
-    )?;
     work.push(
         K::ProtectionArmed,
         at,
@@ -410,20 +471,18 @@ fn book_reduce_inventory(
         .map(|_| campaign.ledger.realized())
         .transpose()
         .map_err(campaign_error)?;
+    let posting = LedgerFill {
+        fill,
+        target: FillTarget::Reduce {
+            scope: ReduceScope::Through(fill.filled_at),
+            cause,
+        },
+        liquidity,
+        decision_mid: None,
+    };
     campaign
         .ledger
-        .record_fill(LedgerFill {
-            fill,
-            target: FillTarget::Reduce {
-                scope: match cause {
-                    ReduceCause::ProtectionStop => ReduceScope::Through(fill.filled_at),
-                    ReduceCause::Voluntary => ReduceScope::Campaign,
-                },
-                cause,
-            },
-            liquidity,
-            decision_mid: None,
-        })
+        .record_fill(posting)
         .map_err(campaign_error)?;
     campaign
         .budget
@@ -438,7 +497,7 @@ fn book_reduce_inventory(
     work.push(
         K::FillObserved,
         at,
-        &build_fill_payload(campaign, fill, true, &label, None),
+        &build_fill_payload(campaign, fill, true, &label, None, posting),
     )?;
     if let Some(before) = closed_realized {
         let delta = campaign
@@ -464,6 +523,9 @@ fn book_reduce_inventory(
             at,
             work,
         )?;
+    }
+    if state.protection_takeovers.contains_key(&campaign_id) {
+        crate::kernel::takeover::update_protection_claim(state, campaign_id)?;
     }
     Ok(())
 }
@@ -537,10 +599,53 @@ fn cancel_campaign_orders(
         .filter(|(_, order)| order.campaign_id == campaign_id)
         .map(|(key, _)| *key)
         .collect();
+    cancel_archived_orders(
+        state,
+        keys,
+        crate::kernel::terminal_source::OrderRemoval::CampaignClosed(reason),
+        &format!("CAMPAIGN_CLOSED:{reason:?}"),
+        at,
+        work,
+    )
+}
+
+/// Same removal/release/archive boundary as campaign closure. Already-produced receipts must
+/// be consumed first; the verified release checks that condition before any state changes.
+pub(crate) fn cancel_reconciled_orders(
+    state: &mut DecisionState,
+    campaign_id: CampaignId,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    let keys = state
+        .orders
+        .iter()
+        .filter(|(_, o)| o.campaign_id == campaign_id)
+        .map(|(key, _)| *key)
+        .collect();
+    cancel_archived_orders(
+        state,
+        keys,
+        crate::kernel::terminal_source::OrderRemoval::FundingReconciled,
+        "FUNDING_RECONCILED",
+        at,
+        work,
+    )
+}
+
+fn cancel_archived_orders(
+    state: &mut DecisionState,
+    keys: Vec<crypto_domain::ids::Digest32>,
+    removal: crate::kernel::terminal_source::OrderRemoval,
+    cause: &str,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
     for key in keys {
         let Some(order) = state.orders.get(&key).cloned() else {
             continue;
         };
+        let campaign_id = order.campaign_id;
         let campaign = state
             .campaigns
             .get_mut(&campaign_id)
@@ -555,14 +660,10 @@ fn cancel_campaign_orders(
                 .release(order.reservation_id, ReleaseReason::Cancelled)
                 .map_err(campaign_error)?;
         }
-        let source_id = crate::kernel::terminal_source::archive_stage_order(
-            state,
-            &order,
-            at,
-            crate::kernel::terminal_source::OrderRemoval::CampaignClosed(reason),
-            work,
-        )?;
+        let source_id =
+            crate::kernel::terminal_source::archive_stage_order(state, &order, at, removal, work)?;
         state.orders.remove(&key);
+        state.terminal_pending.remove(&key);
         work.push(
             K::ShadowOrderCanceled,
             at,
@@ -571,7 +672,7 @@ fn cancel_campaign_orders(
                 symbol: order.symbol,
                 campaign_id,
                 intent_hash: order.order.intent_hash().to_hex(),
-                cause: format!("CAMPAIGN_CLOSED:{reason:?}"),
+                cause: cause.into(),
                 booked_e8: order.order.booked().0,
             },
         )?;

@@ -102,6 +102,7 @@ impl StepCampaign<'_> {
         let Some(c) = state.campaigns.get(&campaign_id) else {
             return Ok(None);
         };
+        let qty = qty.min(crate::kernel::takeover::reduce_limit(state, campaign_id));
         if qty.0 <= 0 {
             return Ok(None);
         }
@@ -147,7 +148,12 @@ impl StepCampaign<'_> {
                 qty,
                 reason,
             } => {
-                if let Some(order) = self.build_reduce_intent(state, campaign_id, qty)? {
+                if !state
+                    .exits
+                    .iter()
+                    .any(|exit| exit.campaign_id == campaign_id)
+                    && let Some(order) = self.build_reduce_intent(state, campaign_id, qty)?
+                {
                     requests.push(EffectRequest::Reduce { order });
                     plans.push(Plan::Exit { reason });
                 }
@@ -227,6 +233,8 @@ impl StepCampaign<'_> {
         for campaign in state.campaigns.values().filter(|c| c.inventory().0 > 0) {
             let campaign_id = campaign.campaign_id;
             if campaign.closed.is_some()
+                || state.protection_takeovers.contains_key(&campaign_id)
+                || state.opposite_holds.contains(&campaign.symbol)
                 || campaign.step_facts.realtime_stop_filled
                 || campaign.step_facts.unfilled_protection_breach
             {
@@ -265,6 +273,19 @@ impl StepCampaign<'_> {
                 manage.push(ManageEffect::Rearm { campaign_id });
             }
         }
+        // Opposite inventories share one net-side intent. It replaces both per-campaign stops
+        // and optional reductions; the shadow gate and fill consumer both clamp actual net.
+        manage.retain(|effect| match effect {
+            ManageEffect::Exit { campaign_id, .. } => {
+                let c = &state.campaigns[campaign_id];
+                !state.opposite_holds.contains(&c.symbol)
+                    || crate::kernel::takeover::net_owner(state, c.symbol) == Some(*campaign_id)
+            }
+            ManageEffect::Tactical { campaign_id, .. } => !state
+                .opposite_holds
+                .contains(&state.campaigns[campaign_id].symbol),
+            _ => true,
+        });
         let (requests, plans) = self.build_requests(state, manage, approved)?;
         if requests.is_empty() {
             return Ok(());
@@ -365,6 +386,16 @@ impl StepCampaign<'_> {
                 Ok(())
             }
             (EffectOutcome::Admitted(AdmittedEffect::Reduce { order, qty }), plan) => {
+                if state.opposite_holds.contains(&order.body.symbol) {
+                    work.push(
+                        crypto_domain::transition::DurableTransitionKind::ProtectionNetExit,
+                        self.at,
+                        &crate::kernel::takeover::ProtectionNetExitPayload {
+                            intent: order.clone(),
+                            qty,
+                        },
+                    )?;
+                }
                 self.apply_admitted_reduce(state, order, qty, plan);
                 Ok(())
             }

@@ -22,6 +22,26 @@ pub struct FundingHistory {
 }
 
 impl FundingHistory {
+    pub(super) fn restore_verified(
+        &mut self,
+        symbol: Symbol,
+        floor: Ts,
+        through: Ts,
+        sources: &[FundingSource],
+    ) {
+        self.symbols.insert(
+            symbol,
+            SymbolHistory {
+                floor,
+                through,
+                sources: sources
+                    .iter()
+                    .filter(|s| s.settlement_at > floor)
+                    .map(|s| (s.settlement_at, s.clone()))
+                    .collect(),
+            },
+        );
+    }
     pub(super) fn record(
         &mut self,
         source: &FundingSource,

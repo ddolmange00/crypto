@@ -105,8 +105,8 @@ impl StepCampaign<'_> {
         let candidates: Vec<_> = candidates
             .into_iter()
             .filter(|candidate| {
-                if state.has_funding_hold(candidate.card.symbol) {
-                    self.bump_drop("approval", crate::kernel::funding::correction::HOLD_REASON);
+                if state.has_terminal_source_pending(candidate.card.symbol) {
+                    self.bump_drop("approval", crate::kernel::takeover::PENDING_REASON);
                     return false;
                 }
                 candidate.card.pin.package.as_ref().is_some_and(|pin| {

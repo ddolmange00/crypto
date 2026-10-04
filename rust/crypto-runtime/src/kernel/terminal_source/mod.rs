@@ -2,6 +2,7 @@
 //! Native terminal state and campaign-close removal are distinct. Reading/restoring provenance
 //! never reopens a campaign, grants risk or accepts an arbitrary external fill.
 mod origin;
+mod orphan;
 mod restore;
 pub use origin::CampaignOrderOrigin;
 
@@ -36,6 +37,8 @@ fn ensure(holds: bool, object: &'static str, rule: &'static str) -> Result<(), C
 pub enum OrderRemoval {
     NativeTerminal,
     CampaignClosed(ExitReason),
+    /// Explicit cancellation of frozen stages after verified funding reconciliation.
+    FundingReconciled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

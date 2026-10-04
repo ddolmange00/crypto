@@ -83,6 +83,7 @@ mod protection;
 pub mod quarantine;
 pub mod state;
 pub mod symbol;
+pub mod takeover;
 pub mod terminal_source;
 
 pub use event::{EventPayload, StepPayloads};
@@ -229,6 +230,8 @@ pub enum KernelError {
 pub struct StepWork {
     pub transitions: Vec<DurableTransition>,
     pub(crate) run_key: Option<RunKey>,
+    /// Earlier protection-stage drops join the same funnel as campaign/effect-stage drops.
+    pub(crate) drops: campaign::StepDrops,
 }
 
 impl StepWork {
@@ -365,8 +368,8 @@ impl<'a> Kernel<'a> {
         self.ledger.validate_capacity()?;
         let inputs = event::sort_step_events(batch, payloads)?;
         let mut work = StepWork {
-            transitions: Vec::new(),
             run_key: Some(self.config.run_key),
+            ..StepWork::default()
         };
         let mut state = self.state.clone();
         authority::apply_commands(&mut state, &inputs.operators, self.config, at, &mut work)?;
@@ -381,6 +384,7 @@ impl<'a> Kernel<'a> {
         for lane in &mut self.lanes {
             lane.record_marks(&inputs, at);
         }
+        funding::release::apply_verified_releases(&mut state, at, &mut work)?;
         native_fills::record_pending_funding_holds(&mut state, at, &mut work)?;
         funding::apply_funding_settlements(&mut state, &self.lanes, self.config, at, &mut work)?;
         protection::apply_minute_fills(
@@ -422,6 +426,9 @@ impl<'a> Kernel<'a> {
             &mut work,
         )?;
         funding::retain_inventory_histories(&mut state, self.config, at)?;
+        for (key, count) in work.drops {
+            *step_campaign.drops.entry(key).or_default() += count;
+        }
         self.funnel
             .record_step(&work.transitions, &symbol_out, &step_campaign.drops);
         let chained = self.ledger.submit(work.transitions)?;

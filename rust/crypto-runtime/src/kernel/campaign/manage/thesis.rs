@@ -29,7 +29,13 @@ impl StepCampaign<'_> {
         let ids: Vec<CampaignId> = state
             .campaigns
             .values()
-            .filter(|c| c.symbol == lane.symbol() && c.is_open() && c.opened_at.is_some())
+            .filter(|c| {
+                c.symbol == lane.symbol()
+                    && c.is_open()
+                    && c.opened_at.is_some()
+                    && !state.protection_takeovers.contains_key(&c.campaign_id)
+                    && !state.opposite_holds.contains(&c.symbol)
+            })
             .map(|c| c.campaign_id)
             .collect();
         let mut emissions = Vec::new();

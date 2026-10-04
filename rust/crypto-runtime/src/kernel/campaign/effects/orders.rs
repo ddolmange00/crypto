@@ -217,6 +217,8 @@ impl StepCampaign<'_> {
                 },
             )?;
             if c.opened_at.is_none()
+                && c.inventory().0 == 0
+                && !state.protection_takeovers.contains_key(&meta.campaign_id)
                 && !state
                     .orders
                     .values()
@@ -243,10 +245,16 @@ impl StepCampaign<'_> {
                 continue;
             };
             if state.funding_holds.contains_key(&order.campaign_id) {
-                self.bump_drop("fill", crate::kernel::funding::correction::HOLD_REASON);
+                self.bump_drop("fill", crate::kernel::takeover::PENDING_REASON);
                 continue;
             }
             let lane = lanes.iter().find(|lane| lane.symbol() == order.symbol);
+            if state.has_terminal_source_pending(order.symbol)
+                && !order.pending_cancel
+                && !order.order.is_terminal()
+            {
+                continue;
+            }
             let mut next = order.clone();
             if order.posted_at < self.at && !order.order.is_terminal() {
                 let arms = read_fill_arms(lanes, order.symbol, self.at)?;
@@ -499,7 +507,8 @@ impl StepCampaign<'_> {
         let orphan = state
             .campaigns
             .get(&order.campaign_id)
-            .is_some_and(|c| c.opened_at.is_none())
+            .is_some_and(|c| c.opened_at.is_none() && c.inventory().0 == 0)
+            && !state.protection_takeovers.contains_key(&order.campaign_id)
             && !state
                 .orders
                 .values()
@@ -507,6 +516,7 @@ impl StepCampaign<'_> {
         if orphan {
             state.campaigns.remove(&order.campaign_id);
         }
+        state.terminal_pending.remove(&order.order.intent_hash());
         Ok(())
     }
 }

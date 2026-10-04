@@ -222,13 +222,18 @@ fn native_fill_already_in_the_order_is_booked_before_terminal_removal_once() -> 
             assert!(hold.reason.contains("settled funding"));
             assert_eq!(
                 kernel.state().campaigns[&CAMPAIGN].ledger.fees_paid(),
-                fees_before
+                fees_before.checked_add(fill.fee)?
             );
             assert_eq!(
                 kernel.state().campaigns[&CAMPAIGN].budget.cost_spent(),
-                cost_before
+                cost_before.checked_add(fill.fee)?
             );
-            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
+            assert_eq!(
+                kernel.state().campaigns[&CAMPAIGN].inventory(),
+                Qty(base.qty + fill.qty.0)
+            );
+            assert_eq!(kernel.state().exits.len(), 1);
             assert_eq!(
                 rows.iter()
                     .filter(|r| r.kind == K::FundingReconciliationHeld)
@@ -242,7 +247,7 @@ fn native_fill_already_in_the_order_is_booked_before_terminal_removal_once() -> 
                     .iter()
                     .all(|r| r.kind != K::FundingReconciliationHeld)
             );
-            assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
+            assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
             continue;
         }
         if !matches!(case, "open" | "released" | "frozen" | "backlog") && !historical {
@@ -398,16 +403,9 @@ fn native_fill_already_in_the_order_is_booked_before_terminal_removal_once() -> 
                 .all(|r| r.kind != K::FillObserved || r.payload["intent_hash"] != hash.to_hex())
         );
         let c = &kernel.state().campaigns[&CAMPAIGN];
-        // The common TACTICAL requested 40% in the first step; it becomes an actual reduce
-        // only now. Native entry quantities/risk stay cumulative and are not booked twice.
-        assert_eq!(
-            c.inventory(),
-            Qty(if case == "frozen" {
-                110_000_000
-            } else {
-                66_000_000
-            })
-        );
+        // D hands a terminal native suffix to mandatory protection-only reduction, including
+        // an optional freeze. Cumulative original entry quantity/risk never gets booked twice.
+        assert_eq!(c.inventory(), Qty(0));
         assert_eq!(
             c.ledger
                 .layer(crypto_domain::ids::LayerId(2))

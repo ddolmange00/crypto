@@ -88,6 +88,39 @@ pub struct CampaignExposure {
     pub realtime_stop: StopLine,
 }
 
+/// Shared one-way predicate for admission and protection of already booked inventory.
+pub fn has_opposite_inventory(
+    mut inventory: impl Iterator<Item = (Symbol, Side, Qty)>,
+    symbol: Symbol,
+    side: Side,
+) -> bool {
+    inventory.any(|(s, direction, qty)| s == symbol && direction != side && qty.0 > 0)
+}
+
+/// A reduce must never cross zero or increase absolute symbol exposure, including recovery
+/// states with opposite campaign inventories. No virtual offsetting or accounting transfer.
+pub fn calculate_reduce_limit(
+    inventory: impl Iterator<Item = (Symbol, Side, Qty)> + Clone,
+    symbol: Symbol,
+    side: Side,
+    own: Qty,
+) -> Qty {
+    if !has_opposite_inventory(inventory.clone(), symbol, side) {
+        return own;
+    }
+    let net: i128 = inventory
+        .filter(|(s, _, _)| *s == symbol)
+        .map(|(_, direction, qty)| {
+            if direction == side {
+                i128::from(qty.0)
+            } else {
+                -i128::from(qty.0)
+            }
+        })
+        .sum();
+    Qty(net.max(0).min(i128::from(own.0)) as i64)
+}
+
 /// State the gate reads.
 #[derive(Debug, Clone, Copy)]
 pub struct EffectContext<'a> {
@@ -205,7 +238,16 @@ impl Gate<'_, '_> {
         }
         self.spent.record_spent(order.intent_hash);
         let left = self.remaining(body.campaign_id).unwrap_or(Qty(0));
-        let qty = body.qty.min(left);
+        let limit = calculate_reduce_limit(
+            self.ctx
+                .exposures
+                .iter()
+                .map(|(id, e)| (e.symbol, e.side, self.remaining(*id).unwrap_or(Qty(0)))),
+            body.symbol,
+            body.side,
+            left,
+        );
+        let qty = body.qty.min(limit);
         if qty.0 == 0 {
             return EffectOutcome::NoOp(NoOpReason::NoInventory);
         }
@@ -235,11 +277,14 @@ impl Gate<'_, '_> {
     }
 
     fn has_opposite_inventory(&self, symbol: Symbol, side: Side) -> bool {
-        self.ctx.exposures.iter().any(|(campaign_id, exposure)| {
-            exposure.symbol == symbol
-                && exposure.side != side
-                && self.remaining(*campaign_id).is_some_and(|qty| qty.0 > 0)
-        })
+        has_opposite_inventory(
+            self.ctx
+                .exposures
+                .iter()
+                .map(|(id, e)| (e.symbol, e.side, self.remaining(*id).unwrap_or(Qty(0)))),
+            symbol,
+            side,
+        )
     }
 
     fn apply_increase(

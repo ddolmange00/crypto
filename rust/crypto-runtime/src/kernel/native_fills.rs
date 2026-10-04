@@ -1,6 +1,6 @@
 //! One consumer for receipts retained by the native shadow producer, including recovered orders.
 //! Checked removed orders of retained campaigns use this consumer as well. Closed campaigns
-//! keep their closure and reconcile actual inventory only; orphan reconstruction remains I43.
+//! keep their closure and reconcile actual inventory only; verified orphans use the same path.
 //! No raw receipt ingress, new approval, executor or retrospective increase from a late bar.
 use crypto_domain::num::{Qty, Ts};
 
@@ -32,10 +32,10 @@ pub(super) fn book_pending_native_fills(
             .get(&key)
             .cloned()
             .ok_or_else(|| receipt_error("source order vanished"))?;
-        if !book_recorded_stage_fills(state, &mut order, false, at, work)? {
-            continue;
-        }
-        if let Some(reason) = state.campaigns[&order.campaign_id].closed {
+        book_recorded_stage_fills(state, &mut order, false, at, work)?;
+        if let Some(reason) = state.campaigns[&order.campaign_id].closed
+            && !state.funding_holds.contains_key(&order.campaign_id)
+        {
             super::terminal_source::archive_stage_order(
                 state,
                 &order,
@@ -44,6 +44,7 @@ pub(super) fn book_pending_native_fills(
                 work,
             )?;
             state.orders.remove(&key);
+            state.terminal_pending.remove(&key);
         } else {
             state.orders.insert(key, order);
         }
@@ -52,7 +53,7 @@ pub(super) fn book_pending_native_fills(
 }
 
 /// Preflight before funding and again before native consumption, using immutable pending fills.
-/// A hold discovered here prevents this campaign's new settlement or any partial cursor advance.
+/// A hold defers this campaign's funding/finalization; verified inventory still gets protection.
 pub(super) fn record_pending_funding_holds(
     state: &mut DecisionState,
     at: Ts,
@@ -65,7 +66,21 @@ pub(super) fn record_pending_funding_holds(
         .cloned()
         .collect();
     for order in orders {
-        can_book_recorded_stage_fills(state, &order, at, work)?;
+        if order.order.is_terminal()
+            || state
+                .campaigns
+                .get(&order.campaign_id)
+                .is_some_and(|c| c.closed.is_some())
+        {
+            state
+                .terminal_pending
+                .entry(order.order.intent_hash())
+                .or_insert_with(|| super::takeover::PendingTerminalSource {
+                    symbol: order.symbol,
+                    reason: "UNCONSUMED_NATIVE_SUFFIX".into(),
+                });
+        }
+        assess_recorded_stage_fills(state, &order, at, work)?;
     }
     Ok(())
 }
@@ -78,27 +93,25 @@ pub(super) fn book_recorded_stage_fills(
     ambiguous: bool,
     at: Ts,
     work: &mut StepWork,
-) -> Result<bool, KernelError> {
-    if !can_book_recorded_stage_fills(state, order, at, work)? {
-        return Ok(false);
-    }
+) -> Result<(), KernelError> {
+    assess_recorded_stage_fills(state, order, at, work)?;
     while order.consumed_fills < order.order.fills().len() {
         let fill = order.order.fills()[order.consumed_fills];
         book_stage_fill(state, order, &fill, ambiguous, at, work)?;
         order.consumed_fills += 1;
     }
-    Ok(true)
+    Ok(())
 }
 
-fn can_book_recorded_stage_fills(
+fn assess_recorded_stage_fills(
     state: &mut DecisionState,
     order: &StageOrder,
     at: Ts,
     work: &mut StepWork,
-) -> Result<bool, KernelError> {
+) -> Result<(), KernelError> {
     validate_native_prefix(state, order, at)?;
     if state.funding_holds.contains_key(&order.campaign_id) {
-        return Ok(false);
+        return Ok(());
     }
     for fill in &order.order.fills()[order.consumed_fills..] {
         if super::funding::correction::assess_inventory_change(
@@ -110,10 +123,10 @@ fn can_book_recorded_stage_fills(
         )?
         .is_none()
         {
-            return Ok(false);
+            return Ok(());
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 fn validate_native_prefix(

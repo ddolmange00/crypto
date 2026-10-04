@@ -38,6 +38,7 @@
 //!   per symbol is exposed as latest; correction history is bounded by the protection backlog.
 pub mod correction;
 mod history;
+pub mod release;
 use crypto_domain::funding::{FundingBasis, FundingSource, FundingSourceFields};
 use crypto_domain::ids::Digest32;
 use crypto_domain::num::{Dur, Money, Rate, Ts};

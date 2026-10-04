@@ -148,8 +148,10 @@ pub struct OrderClosedPayload {
 }
 
 /// `FillObserved` (§6-1).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct FillPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounting: Option<FillAccountingSource>,
     pub symbol: Symbol,
     pub campaign_id: CampaignId,
     pub intent_hash: String,
@@ -164,6 +166,15 @@ pub struct FillPayload {
     pub inventory_after_e8: i64,
     /// The layer an increase fill opened (`None` for a reduce).
     pub layer_kind: Option<LayerKind>,
+}
+
+/// Immutable original receipt and allocation context for I43 held-interval reconstruction.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub struct FillAccountingSource {
+    pub fill: crypto_domain::shadow::ShadowFill,
+    pub target: crypto_campaign::accounting::FillTarget,
+    pub liquidity: crypto_campaign::accounting::Liquidity,
+    pub pin: crypto_domain::campaign::CampaignPin,
 }
 
 /// `CampaignOpened` / `CampaignClosed` (§6-1).

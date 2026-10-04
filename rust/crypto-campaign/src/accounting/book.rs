@@ -65,6 +65,7 @@ impl CampaignLedger {
         kind: LayerKind,
         u_px: Px,
         fill: &ShadowFill,
+        cohort_at: Ts,
     ) -> Result<(), AccountingError> {
         if u_px.0 <= 0 {
             return Err(AccountingError::UPxNotPositive);
@@ -105,7 +106,7 @@ impl CampaignLedger {
         book.last_filled_at = book.last_filled_at.max(fill.filled_at);
         self.open_qty = self.open_qty.checked_add(fill.qty)?;
         self.inventory_history
-            .increase(layer_id, fill.filled_at, fill.qty)?;
+            .increase(layer_id, cohort_at, fill.qty)?;
         Ok(())
     }
 

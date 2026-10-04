@@ -142,16 +142,18 @@ fn verify_closed_receipts(case: &str) -> Fallible<()> {
         );
         assert_eq!(
             kernel.state().orders[&original.intent_hash()].consumed_fills,
-            0
+            1
         );
         let c = &kernel.state().campaigns[&CAMPAIGN];
-        assert_eq!(c.inventory(), Qty(0));
+        assert_eq!(c.inventory(), qty);
         assert_eq!(c.closed, reason);
         assert_eq!(
             c.budget.released_reservation(ReservationId(2)),
             Some(&release)
         );
-        assert_eq!(kernel.state().fees_closed, old_fees);
+        assert_eq!(kernel.state().fees_closed, old_fees.checked_add(fill.fee)?);
+        assert_eq!(kernel.state().exits.len(), 1);
+        assert!(kernel.state().exits[0].intent.body.reduce_only);
         let next = bars_step(Ts(SYNTH_START + 8 * MINUTE), &[])?;
         assert!(
             kernel
@@ -559,7 +561,12 @@ fn closed_campaign_refuses_tampered_foreign_future_and_over_target_native_suffix
             Ok(())
         })();
         assert!(refused.is_err(), "{case}");
-        assert_eq!(state.build_summary(), before, "{case}");
+        let mut after = state.build_summary();
+        if case != "over-target" {
+            assert!(state.has_terminal_source_pending(Symbol::BTC));
+        }
+        after.terminal_pending = before.terminal_pending.clone();
+        assert_eq!(after, before, "{case}");
         assert!(
             state.orders.is_empty(),
             "{case}: no consumed cursor installed"

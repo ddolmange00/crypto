@@ -87,7 +87,7 @@ use crate::perf::campaign::build_spec;
 // v41 (PLAN OWN-O, STRATEGY D-41): a FALLBACK classification is an alert only — no SCOUT / new-card
 // hold (`SymbolCapabilities.text_fallback`) and no MGMT-01 R10 increase block (`llm_fallback`).
 // v42 (I43 C): immutable-source funding full-amount corrections and explicit history holds.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v42";
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v43";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).

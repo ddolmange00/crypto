@@ -2,6 +2,8 @@
 #[path = "kernel_funding_correction/held.rs"]
 mod held;
 mod kernel_fixture;
+#[path = "kernel_funding_correction/release.rs"]
+mod release;
 use crypto_campaign::accounting::CampaignLedger;
 use crypto_campaign::reservation::{CampaignBudget, ReservationPolicy};
 use crypto_domain::ids::{Digest32, LayerId, ReservationId};
@@ -382,10 +384,15 @@ fn expired_inventory_or_absent_original_mark_records_one_hold_without_finalizati
                 .count(),
             1
         );
-        assert_eq!(kernel.state().campaigns[&CAMPAIGN].ledger, before.ledger);
-        assert_eq!(kernel.state().campaigns[&CAMPAIGN].budget, before.budget);
-        assert_eq!(kernel.state().orders[&hash].consumed_fills, 0);
-        assert_eq!(kernel.state().campaigns[&CAMPAIGN].inventory(), Qty(0));
+        let after = kernel.state().campaigns[&CAMPAIGN].clone();
+        assert_eq!(after.inventory(), Qty(10_000_000));
+        assert_eq!(
+            after.ledger.funding_entries(),
+            before.ledger.funding_entries()
+        );
+        assert!(after.ledger.funding_corrections().is_empty());
+        assert_eq!(kernel.state().orders[&hash].consumed_fills, 1);
+        assert_eq!(kernel.state().exits.len(), 1);
         assert_ne!(*kernel.chain(), original_chain);
         let recorded_hold = hold.clone();
         let repeat = bars_step(Ts(KNOWN + MINUTE), &[])?;
@@ -396,8 +403,8 @@ fn expired_inventory_or_absent_original_mark_records_one_hold_without_finalizati
                 .all(|r| r.kind != K::FundingReconciliationHeld)
         );
         assert_eq!(kernel.state().funding_holds[&CAMPAIGN], recorded_hold);
-        assert_eq!(kernel.state().campaigns[&CAMPAIGN].ledger, before.ledger);
-        assert_eq!(kernel.state().campaigns[&CAMPAIGN].budget, before.budget);
+        assert_eq!(kernel.state().campaigns[&CAMPAIGN].ledger, after.ledger);
+        assert_eq!(kernel.state().campaigns[&CAMPAIGN].budget, after.budget);
         let reader = LedgerReader::open(&path, &LedgerPolicy::default())?;
         let rows = reader.rows_after(0).collect::<Result<Vec<_>, _>>()?;
         assert_eq!(
@@ -406,10 +413,10 @@ fn expired_inventory_or_absent_original_mark_records_one_hold_without_finalizati
                 .count(),
             1
         );
-        assert!(rows.iter().all(|row| !matches!(
-            row.kind,
-            K::FundingCorrected | K::FillObserved | K::CampaignClosed
-        )));
+        assert!(
+            rows.iter()
+                .all(|row| !matches!(row.kind, K::FundingCorrected | K::CampaignClosed))
+        );
         assert_eq!(reader.verify()?.chain.head, kernel.chain().head());
     }
     Ok(())

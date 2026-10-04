@@ -42,7 +42,8 @@ impl TerminalOrderSource {
         if campaign.closed.is_some()
             && ((campaign.inventory().0 != 0 && original.campaign.closed != campaign.closed)
                 || campaign.protection.is_none()
-                || campaign.opened_at.is_none()
+                || (campaign.opened_at.is_none()
+                    && campaign.ledger.layers().map_err(source_error)?.is_empty())
                 || campaign.protection_book.is_none())
         {
             return Err(source_error(
@@ -61,7 +62,11 @@ impl TerminalOrderSource {
                 ))
             };
         }
-        let order = restore_extension(&original.native, updated, campaign.closed.is_some())?;
+        let order = restore_extension(
+            &original.native,
+            updated,
+            campaign.closed.is_some() || original.removal == OrderRemoval::FundingReconciled,
+        )?;
         if updated.fields().fills.len() == stage.consumed_fills {
             return Ok(None);
         }
@@ -94,19 +99,62 @@ impl DecisionState {
         run_key: RunKey,
         known_at: Ts,
     ) -> Result<bool, KernelError> {
+        self.restore_terminal_order_inner(source, updated, run_key, known_at, None)
+    }
+
+    /// Recovery assembly with the original run's policies, required for an unfilled orphan.
+    pub fn restore_terminal_protection_order(
+        &mut self,
+        source: &TerminalOrderSource,
+        updated: &WorkingOrderSource,
+        config: &crate::kernel::KernelConfig,
+        known_at: Ts,
+    ) -> Result<bool, KernelError> {
+        self.restore_terminal_order_inner(source, updated, config.run_key, known_at, Some(config))
+    }
+
+    fn restore_terminal_order_inner(
+        &mut self,
+        source: &TerminalOrderSource,
+        updated: &WorkingOrderSource,
+        run_key: RunKey,
+        known_at: Ts,
+        config: Option<&crate::kernel::KernelConfig>,
+    ) -> Result<bool, KernelError> {
+        let symbol = source.body().stage.symbol;
+        // An explicit hold marker survives refused assembly; cash/cursors/strategy are unchanged.
+        let source_key = source.body().native.fields().intent.intent_hash;
+        self.terminal_pending.entry(source_key).or_insert_with(|| {
+            crate::kernel::takeover::PendingTerminalSource {
+                symbol,
+                reason: "RESTORE_PENDING".into(),
+            }
+        });
         if self.last_decision_at != Some(known_at) {
             return Err(source_error(
                 "native knowledge differs from the restored state's barrier",
             ));
         }
         let stage = &source.body().stage;
+        let orphan = if self.campaigns.contains_key(&stage.campaign_id) {
+            None
+        } else {
+            Some(super::orphan::build_orphan(
+                source,
+                config.ok_or_else(|| {
+                    source_error("orphan source needs original run configuration")
+                })?,
+            )?)
+        };
         let campaign = self
             .campaigns
             .get(&stage.campaign_id)
-            .ok_or_else(|| source_error("orphan source needs protection-only reconstruction"))?;
+            .or(orphan.as_ref())
+            .ok_or_else(|| source_error("original campaign unavailable"))?;
         let Some(order) =
             source.restore_recorded_stage_order(updated, campaign, run_key, known_at)?
         else {
+            self.terminal_pending.remove(&source_key);
             return Ok(false);
         };
         let key = order.order.intent_hash();
@@ -122,6 +170,9 @@ impl DecisionState {
             ));
         }
         self.orders.insert(key, order);
+        if let Some(c) = orphan {
+            self.campaigns.insert(c.campaign_id, c);
+        }
         Ok(true)
     }
 }
@@ -155,6 +206,24 @@ fn validate_campaign(
     let body = source.body();
     let origin = &body.campaign;
     let stage = &body.stage;
+    if let Some(original) = origin.protection {
+        let current = campaign
+            .protection
+            .ok_or_else(|| source_error("original protection missing"))?;
+        let retreat = match origin.side {
+            crypto_domain::symbol::Side::Long => {
+                current.realtime_stop.px < original.realtime_stop.px
+            }
+            crypto_domain::symbol::Side::Short => {
+                current.realtime_stop.px > original.realtime_stop.px
+            }
+        };
+        if retreat || current.realtime_stop.version < original.realtime_stop.version {
+            return Err(source_error(
+                "original protection line retreated or regressed",
+            ));
+        }
+    }
     let geometry_matches =
         canonical_digest("crypto.v3.TerminalOrderGeometry.v1", &campaign.geometry)?
             == canonical_digest("crypto.v3.TerminalOrderGeometry.v1", &origin.geometry)?;

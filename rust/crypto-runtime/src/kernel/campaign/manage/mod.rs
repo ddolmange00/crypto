@@ -182,7 +182,13 @@ impl StepCampaign<'_> {
         let ids: Vec<CampaignId> = state
             .campaigns
             .values()
-            .filter(|c| c.symbol == lane.symbol() && c.is_open() && c.inventory().0 > 0)
+            .filter(|c| {
+                c.symbol == lane.symbol()
+                    && c.is_open()
+                    && c.inventory().0 > 0
+                    && !state.protection_takeovers.contains_key(&c.campaign_id)
+                    && !state.opposite_holds.contains(&c.symbol)
+            })
             .map(|c| c.campaign_id)
             .collect();
         let mut outcome = ManageOutcome::default();

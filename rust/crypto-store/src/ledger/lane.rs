@@ -90,6 +90,10 @@ pub const fn lane_of(kind: K) -> LedgerLane {
         | K::FundingSettled
         | K::FundingCorrected
         | K::FundingReconciliationHeld
+        | K::FundingReconciliationReleased
+        | K::ProtectionTakenOver
+        | K::ProtectionNetHeld
+        | K::ProtectionNetExit
         | K::EntryIntent
         | K::CapitalReserved
         | K::CapitalReleased

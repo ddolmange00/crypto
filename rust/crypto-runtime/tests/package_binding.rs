@@ -34,7 +34,7 @@ fn binding(id: &str) -> Fallible<ActivePackage> {
     let catalog = load_bundle_catalog(&kernel_fixture::repo_root().join("strategies"))?;
     let key = PackageKey {
         id: id.into(),
-        version: "0.34.0".into(),
+        version: "0.35.0".into(),
     };
     let bundle = catalog.fetch(&key).ok_or("reference")?;
     Ok(ActivePackage {
