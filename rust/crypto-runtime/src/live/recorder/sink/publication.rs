@@ -55,6 +55,16 @@ impl StoreRollupSink {
             .read_readiness(core)
     }
 
+    pub(in crate::live::recorder) fn describe_trade_recovery_wait(
+        &self,
+        core: &super::super::core::RecorderCore,
+    ) -> String {
+        self.trade_publications.as_ref().map_or_else(
+            || "trade reconciliation not prepared".into(),
+            |t| t.describe_waiting(core),
+        )
+    }
+
     /// Trade proof only; this grants no kernel/session/transport execution authority.
     pub fn confirm_trade_publications(
         &self,

@@ -154,6 +154,31 @@ impl TradePublicationReplay {
         })
     }
 
+    /// What the readiness above is still waiting for, by value (resident progress line).
+    pub(in crate::live::recorder) fn describe_waiting(&self, core: &RecorderCore) -> String {
+        let mut out = format!(
+            "through={} pending={} first_pending={:?}",
+            self.through.0,
+            self.pending.len(),
+            self.pending
+                .iter()
+                .next()
+                .map(|(s, t)| (s.to_string(), t.0)),
+        );
+        for symbol in CORE_SYMBOLS {
+            if let Some(native) = core.trades.get(&symbol).map(|t| t.capture_snapshot()) {
+                out.push_str(&format!(
+                    " {symbol}:[required={} catchup_until={:?} covered={:?} open={:?}]",
+                    native.poll_coverage_required,
+                    native.catchup_until.map(|t| t.0),
+                    native.poll_covered_through.map(|t| t.0),
+                    native.open.map(|o| o.open_time.0),
+                ));
+            }
+        }
+        out
+    }
+
     pub(in crate::live::recorder) fn confirm(&self, core: &RecorderCore) -> Result<(), LiveError> {
         match self.read_readiness(core)? {
             TradeRecoveryReadiness::Ready => Ok(()),
@@ -165,6 +190,13 @@ impl TradePublicationReplay {
 }
 
 impl RecorderCore {
+    pub(in crate::live::recorder) fn describe_mark_selectors(&self) -> String {
+        self.selectors
+            .iter()
+            .map(|(symbol, selector)| format!(" sel:{symbol}:[{}]", selector.describe()))
+            .collect()
+    }
+
     pub(in crate::live::recorder) fn prepare_publication_reconciliation(
         &self,
         history: &PublicationHistory,

@@ -299,6 +299,22 @@ impl MarkRowSelector {
         self.pending.values()
     }
 
+    /// Pending/emitted/backfill state by value (resident progress line).
+    pub(crate) fn describe(&self) -> String {
+        format!(
+            "pending={} first={:?} last_emitted={:?} backfill={:?}",
+            self.pending.len(),
+            self.pending.keys().next().map(|t| t.0),
+            self.last_emitted.map(|t| t.0),
+            self.backfill.as_ref().map(|p| (
+                p.start.0,
+                p.through.0,
+                p.finished,
+                p.window.is_some()
+            )),
+        )
+    }
+
     /// `official_window` = 60 s (STRATEGY EXEC-01 §5 "마감 +60초 안에 S3").
     pub fn new(official_window: Dur) -> MarkRowSelector {
         MarkRowSelector {

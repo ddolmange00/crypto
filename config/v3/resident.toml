@@ -29,7 +29,12 @@ max_checkpoint_file_bytes = 805306368 # 768MiB ceiling, physical Z5 peak still e
 max_checkpoint_tokens = 128000000
 max_snapshot_entries = 20000000
 margin_source_limit = 1024 # unverified initial original grant sources per campaign; exhaustion holds new risk.
-max_snapshot_text_bytes = 33554432
+# Checkpoint text (strings/bytes) bound. 32MiB (2026-10-07, no basis) failed every lineage about two decision
+# hours after catch-up: measured +~4MB text per decision hour (live_liquidation/feed/five/inputs; 20:58->21:03
+# 21.0->25.1MB, 00:32->00:40 16.2->25.9MB). 256MiB = ~57h headroom at that rate; file grew ~0.6MB per MB text
+# (87MB at 25MB text) so the 768MiB file ceiling and the Z5 peak check still bind. Steady state under each
+# section cap not yet measured. # unverified initial
+max_snapshot_text_bytes = 268435456
 
 [history_starts_us]
 BTC = 1693526400000000 # 2023-09-01T00:00:00Z, original 36-month warmup.

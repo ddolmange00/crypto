@@ -33,6 +33,8 @@ pub struct RecoveryDecisionRun<'a> {
     close_checkpointed: bool,
     resident_catchup_checkpointed: bool,
     resident_admission_checkpoint_due: bool,
+    /// Last printed handoff wait (the resident writes no other progress while it waits).
+    handoff_wait: Option<String>,
     recovered_operator_receipts: Option<crate::projection::operator::OperatorReceiptCache>,
     recovered_activation_receipts: Option<crate::projection::activation::ActivationReceiptCache>,
 }
@@ -59,6 +61,7 @@ impl<'a> RecoveryDecisionRun<'a> {
             close_checkpointed: false,
             resident_catchup_checkpointed: false,
             resident_admission_checkpoint_due: false,
+            handoff_wait: None,
             recovered_operator_receipts,
             recovered_activation_receipts,
         })
@@ -180,6 +183,21 @@ impl<'a> RecoveryDecisionRun<'a> {
             owner.check_health()?;
             let readiness = owner.sink.read_trade_recovery_readiness(owner.core())?;
             if readiness == TradeRecoveryReadiness::Waiting || owner.held_mark_count() != 0 {
+                // Coverage instants move every poll; print when the waiting condition itself changes.
+                let wait = format!(
+                    "recovery handoff waiting: trade={readiness:?} held_marks={}{}",
+                    owner.held_mark_count(),
+                    owner.sink.describe_held_marks(),
+                );
+                let detail = format!(
+                    "{}{}",
+                    owner.sink.describe_trade_recovery_wait(owner.core()),
+                    owner.core().describe_mark_selectors(),
+                );
+                if self.handoff_wait.as_deref() != Some(wait.as_str()) {
+                    eprintln!("{} {wait} {detail}", now.0);
+                    self.handoff_wait = Some(wait);
+                }
                 return Ok(false);
             }
             let Some(Phase::Market(owner)) = self.phase.take() else {

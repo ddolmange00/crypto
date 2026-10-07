@@ -226,6 +226,29 @@ impl StoreRollupSink {
         self.recovery.as_ref().map_or(0, |r| r.held_marks.len())
     }
 
+    /// Held marks by symbol: count, first/last open and sources (resident progress line).
+    pub(in crate::live::recorder) fn describe_held_marks(&self) -> String {
+        let Some(recovery) = &self.recovery else {
+            return String::new();
+        };
+        let mut by: BTreeMap<Symbol, (usize, i64, i64, std::collections::BTreeSet<String>)> =
+            BTreeMap::new();
+        for (&(symbol, open), row) in &recovery.held_marks {
+            let e = by
+                .entry(symbol)
+                .or_insert((0, i64::MAX, i64::MIN, Default::default()));
+            e.0 += 1;
+            e.1 = e.1.min(open.0);
+            e.2 = e.2.max(open.0);
+            e.3.insert(format!("{:?}", row.mark_source));
+        }
+        by.iter()
+            .map(|(s, (n, lo, hi, src))| {
+                format!(" held:{s}:[n={n} first={lo} last={hi} src={src:?}]")
+            })
+            .collect()
+    }
+
     pub(super) fn accept_recovered_mark(
         &mut self,
         symbol: Symbol,
