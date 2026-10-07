@@ -190,6 +190,19 @@ impl TradePublicationReplay {
 }
 
 impl RecorderCore {
+    /// The selector's startup minute backfill is unfinished and has not reached this minute,
+    /// so `release_due` still holds its pending row (`MarkRowSelector::release_due`).
+    pub(in crate::live::recorder) fn is_mark_minute_blocked_by_backfill(
+        &self,
+        symbol: Symbol,
+        open: Ts,
+    ) -> bool {
+        self.selectors
+            .get(&symbol)
+            .and_then(|selector| selector.backfill_proof())
+            .is_some_and(|proof| !proof.finished && open >= proof.start)
+    }
+
     pub(in crate::live::recorder) fn describe_mark_selectors(&self) -> String {
         self.selectors
             .iter()

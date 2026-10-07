@@ -16,15 +16,19 @@ impl RecoveryPublications {
     pub(in crate::live::recorder) fn entry_count(&self) -> Result<usize, LiveError> {
         self.held_marks
             .len()
-            .checked_add(self.quarantined_trades.len())
+            .checked_add(self.deferred_marks.len())
+            .and_then(|n| n.checked_add(self.quarantined_trades.len()))
             .ok_or_else(|| sink_error("recovery publication count overflow"))
     }
 
     pub(in crate::live::recorder) fn capture_snapshot(&self) -> RecoveryPublicationsSnapshot {
         RecoveryPublicationsSnapshot {
+            // Deferred marks are still selector-pending held authority; a later recovery
+            // recomputes which of them the unfinished backfill blocks.
             held_marks: self
                 .held_marks
                 .iter()
+                .chain(&self.deferred_marks)
                 .map(|(&(symbol, _), row)| (symbol, row.clone()))
                 .collect(),
             quarantined_trades: self

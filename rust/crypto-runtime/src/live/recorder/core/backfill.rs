@@ -57,7 +57,20 @@ impl RecorderCore {
         let Some(window) = proof.window else {
             return Ok(None);
         };
-        window.validate_frames(RestEndpoint::MarkPriceKlines1m, *symbol, *at, frames)?;
+        // The page receipt is its frames' reply receipt; `at` is the poller's later observation
+        // (`ingest/minute_poll.rs` reads the clock after decoding), as in `validate_backfill_input`.
+        // Passing `at` failed every page by a few ms (2026-10-08 01:54 "page hole, order or
+        // receipt differs": frame 061361378 vs page 061371997).
+        let receipt = frames
+            .first()
+            .ok_or_else(|| LiveError::frame("empty startup minute page"))?
+            .received_at;
+        if receipt > *at {
+            return Err(LiveError::frame(
+                "startup minute receipt is after poll observation",
+            ));
+        }
+        window.validate_frames(RestEndpoint::MarkPriceKlines1m, *symbol, receipt, frames)?;
         let first_unemitted = selector
             .read_last_emitted_close()?
             .unwrap_or(proof.preserved_mark_through)
@@ -66,7 +79,7 @@ impl RecorderCore {
             symbol: *symbol,
             first_unemitted,
             window,
-            receipt: *at,
+            receipt,
         }))
     }
 

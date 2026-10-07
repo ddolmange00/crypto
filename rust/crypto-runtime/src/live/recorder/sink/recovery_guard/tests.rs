@@ -494,3 +494,40 @@ fn recheckpoint_roundtrip_preserves_held_receipts_and_unreleased_old_and_new_tra
     assert!(sink.trades.is_empty());
     Ok(())
 }
+
+#[test]
+fn backfill_deferred_held_mark_accepts_an_official_upgrade_while_others_stay_exact() -> TestResult {
+    // 2026-10-08: resumes stalled forever on held marks an unfinished startup backfill blocked.
+    let directory = tempfile::tempdir()?;
+    let original = held_mark()?;
+    let held = BTreeMap::from([
+        ((Symbol::BTC, at(60)), original.clone()),
+        ((Symbol::ETH, at(60)), original.clone()),
+    ]);
+    let mut sink = guarded_sink(directory.path(), held, 2)?;
+    let moved = sink.defer_backfill_held_marks(|symbol, _| symbol == Symbol::BTC);
+    assert_eq!(moved, 1);
+    assert_eq!(sink.held_mark_count(), 1, "only the unblocked mark still gates the handoff");
+    assert_eq!(sink.deferred_mark_count(), 1);
+    assert_eq!(
+        sink.recovery.as_ref().unwrap().entry_count()?,
+        2,
+        "deferred authority still counts and is checkpointed with the held marks"
+    );
+    let mut official = original.clone();
+    official.mark_source = MarkSource::MarkOfficial;
+    official.available_at_us += 30_000_000;
+    let mut downgrade = original.clone();
+    downgrade.mark_source = MarkSource::MarkSampled;
+    assert!(sink.record_mark(Symbol::BTC, downgrade).is_err());
+    assert!(
+        sink.record_mark(Symbol::ETH, official.clone()).is_err(),
+        "a held (not deferred) mark keeps exact authority"
+    );
+    sink.record_mark(Symbol::BTC, official.clone())?;
+    assert_eq!(sink.deferred_mark_count(), 0);
+    assert!(sink.record_mark(Symbol::BTC, official).is_err(), "consumed once");
+    sink.record_mark(Symbol::ETH, original)?;
+    assert_eq!(sink.held_mark_count(), 0);
+    Ok(())
+}

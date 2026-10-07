@@ -182,6 +182,28 @@ impl<'a> RecoveryDecisionRun<'a> {
         if let Some(Phase::Market(owner)) = &self.phase {
             owner.check_health()?;
             let readiness = owner.sink.read_trade_recovery_readiness(owner.core())?;
+            if readiness == TradeRecoveryReadiness::Ready {
+                // Held marks the unfinished startup backfill blocks can only resolve after the
+                // handoff (closed-minute polling waits in Market), so carry them instead of
+                // waiting for them forever (2026-10-08 01:1x-01:3x resumes stalled on 53-63).
+                let Some(Phase::Market(owner)) = self.phase.as_mut() else {
+                    return Err(missing());
+                };
+                let core = &owner.recovery.checkpoint_core;
+                let moved = owner.sink.defer_backfill_held_marks(|symbol, open| {
+                    core.is_mark_minute_blocked_by_backfill(symbol, open)
+                });
+                if moved > 0 {
+                    eprintln!(
+                        "{} recovery handoff: {moved} held marks deferred to the unfinished startup backfill (total {})",
+                        now.0,
+                        owner.sink.deferred_mark_count(),
+                    );
+                }
+            }
+            let Some(Phase::Market(owner)) = &self.phase else {
+                return Err(missing());
+            };
             if readiness == TradeRecoveryReadiness::Waiting || owner.held_mark_count() != 0 {
                 // Coverage instants move every poll; print when the waiting condition itself changes.
                 let wait = format!(

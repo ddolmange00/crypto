@@ -11,6 +11,11 @@ mod tests;
 
 pub(in crate::live::recorder) struct RecoveryPublications {
     held_marks: BTreeMap<(Symbol, Ts), MarkRow>,
+    /// Held marks of minutes an unfinished startup minute backfill still blocks (selector
+    /// `release_due` waits for it, and the backfill only continues after the decision handoff).
+    /// They keep checkpoint authority past the handoff; the selector's backfill proof decides
+    /// admission, so an official row admitted by it may replace the held sampled/WS row.
+    deferred_marks: BTreeMap<(Symbol, Ts), MarkRow>,
     quarantined_trades: BTreeMap<(Symbol, Ts), TradeRow>,
     max_entries: usize,
     released: bool,
@@ -47,6 +52,7 @@ impl RecoveryPublications {
         }
         Ok(Self {
             held_marks,
+            deferred_marks: BTreeMap::new(),
             quarantined_trades: BTreeMap::new(),
             max_entries,
             released: false,
@@ -175,7 +181,11 @@ impl StoreRollupSink {
         }
         validate(symbol, &row)?;
         let key = (symbol, Ts(row.open_time_us));
-        let Some(original) = recovery.held_marks.get(&key) else {
+        let Some(original) = recovery
+            .held_marks
+            .get(&key)
+            .or_else(|| recovery.deferred_marks.get(&key))
+        else {
             if row.available_at_us > history.availability_cutoff_us()
                 && boundary.is_some_and(|boundary| boundary.permits(symbol, &row))
             {
@@ -213,8 +223,36 @@ impl StoreRollupSink {
             }
         }
         recovery.held_marks.remove(&key);
+        recovery.deferred_marks.remove(&key);
         self.buffer(|sink| &mut sink.marks, symbol, row);
         Ok(())
+    }
+
+    /// Moves held marks whose minute `blocked` reports as still waiting for the selector's
+    /// unfinished startup backfill into the deferred set; returns how many were moved.
+    pub(in crate::live::recorder) fn defer_backfill_held_marks(
+        &mut self,
+        blocked: impl Fn(Symbol, Ts) -> bool,
+    ) -> usize {
+        let Some(recovery) = self.recovery.as_mut() else {
+            return 0;
+        };
+        let keys: Vec<_> = recovery
+            .held_marks
+            .keys()
+            .copied()
+            .filter(|&(symbol, open)| blocked(symbol, open))
+            .collect();
+        for key in &keys {
+            if let Some(row) = recovery.held_marks.remove(key) {
+                recovery.deferred_marks.insert(*key, row);
+            }
+        }
+        keys.len()
+    }
+
+    pub(in crate::live::recorder) fn deferred_mark_count(&self) -> usize {
+        self.recovery.as_ref().map_or(0, |r| r.deferred_marks.len())
     }
 
     pub fn quarantined_trade_count(&self) -> usize {
@@ -266,6 +304,23 @@ impl StoreRollupSink {
         }
         validate(symbol, row)?;
         let key = (symbol, Ts(row.open_time_us));
+        if let Some(original) = recovery.deferred_marks.get(&key) {
+            use crypto_domain::shadow::MarkSource;
+            let upgrade = matches!(
+                (original.mark_source, row.mark_source),
+                (
+                    MarkSource::MarkSampled,
+                    MarkSource::MarkWs | MarkSource::MarkOfficial
+                ) | (MarkSource::MarkWs, MarkSource::MarkOfficial)
+            );
+            if original != row && (!upgrade || row.available_at_us < original.available_at_us) {
+                return Err(sink_error(
+                    "deferred held mark replaced by a non-upgrade row",
+                ));
+            }
+            recovery.deferred_marks.remove(&key);
+            return Ok(true);
+        }
         let original = recovery
             .held_marks
             .get(&key)
