@@ -110,3 +110,5 @@ v58 상주는 실시간 약 54분 뒤 15:01 `rollup sink: bar history: map repla
 
 ## 커맨더센터 제어 연결
 `crypto-surface`에 읽기 전용 `/api/v1/control`(+ `/control/{bot|live|autotrade|kill}` 200/503) — 의사 파일 존재와 health 투영의 권한 모드만 읽음(아키텍처 순수성 시험 PASS). `scripts/ops/crypto_operator.py` = ctl 호출 후 적용 확인 대기: 봇 켜기/끄기(의사 ON/OFF), 자동매매 켜기/끄기(CLEAR / KILL_ENTRIES — 보유 포지션 보호·관리는 유지), 킬스위치 켜기/끄기(KILL_FLATTEN / 해제 시 CLEAR→ENTRIES 연속 기록으로 자동매매 꺼진 상태 복귀; 두 기록 사이에 컷이 끼면 한 컷 동안 CLEAR가 될 수 있음 — paper-shadow 영향). 킬스위치가 켜져 있으면 자동매매 켜기는 거부.
+- 16:00 실시간 1시간 마감 통과 확인(16:03 PID 27692 생존, heartbeat 2 s). 커맨더센터(orca/control 미커밋): crypto 서비스 = 데스크·봇·자동매매·킬 4줄(`crypto_operator.py`), 구 kill(desk_api 9103) 제거, Arm A 수집 job 5개 퇴역, `crypto-native-keepalive` 추가, `crypto/dashboard` 보류 해제. 커맨더 `/api/project?id=crypto`에서 4줄 상태 확인(데스크 켜짐·봇 켜짐·자동매매 꺼짐·킬 꺼짐). 조작 경로는 `--dry-run`으로만 검증(대표님 조작 사항이라 실제 kill/clear 기록 0).
+- 데스크 UI 재설계: 대표님 지적("데이터 나열·색감·눈 아픔") → 6화면 전체 목업 아티팩트 https://claude.ai/artifact/JtwoMyoLTpns1XDzzquRf1 (시작 화면 스크램블·레일 접힘 260 ms·화면 전환·시세 번쩍임·카운트업, 포지션 = 심볼·롱/숏·격리 레버리지·평단·현재가·수량/명목·ROE·손익·RR(현재/계획)·손절/목표·청산가). 승인 뒤 ui/desk에 구현.
