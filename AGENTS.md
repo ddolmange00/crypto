@@ -1,7 +1,7 @@
 # CRYPTO PROJECT — 도메인 지침 (Claude·Codex 공통 정본)
 
 > 작업 방식: Claude = `~/aibrain/main/instructions/PRINCIPLES.md` · Codex = `~/.codex/AGENTS.md`(원본 `CODEX.md`).
-> **7단계 흐름: 브리핑·승인 → 승인 범위만 실행 → 외부 검수·토론 브리핑 → 반영 → 해당 테스트 1회 → 커밋 → 최종 검수(전체 회귀 1회) → 대표님 OK.**
+> 공통 작업 방식·모델 선택·검수 금지사항 = `~/aibrain/main/instructions/PRINCIPLES.md`. 이 파일은 도메인 안전선·계약·명령만 소유한다.
 > 이 파일 = CRYPTO 안전선·경계·명령의 단일 정본. Claude는 `CLAUDE.md`의 `@AGENTS.md` import로 읽는다. 2026-09-14 재작성. 수정은 대표님 지시로만, ≤ 16KB.
 
 ## 0. 추정 금지
@@ -57,7 +57,7 @@ crypto-domain ← crypto-data ← crypto-map ← crypto-scenario ← crypto-camp
 
 ## 5. 목적과 우선순위
 - 목적: 코인 선물 자동매매 **수익** (paper-shadow로 검증 중).
-- 우선순위(대표님 2026-09-14): ① 전략·시나리오·포지션관리 — 나쁜 자리 진입·조기 손절·수익 반납을 트레이더 사고로 고친다 ② 각 과정 최적화 ③ 테스트는 흐름대로만(해당 테스트 1회 + 끝에 전체 회귀 1회), 그 이상 늘리지 않는다.
+- 우선순위(대표님 2026-09-14): ① 전략·시나리오·포지션관리 — 나쁜 자리 진입·조기 손절·수익 반납을 트레이더 사고로 고친다 ② 각 과정 최적화 ③ 검증은 목표와 영향 범위에 맞게 선택하되 매매·안전·인수 계약을 약화하지 않는다.
 - 인프라·데이터 수집·UI는 대표님 지시가 있을 때만. 새 데이터는 매매 판단 코드가 실제로 읽어야 완료다.
 
 ## 6. 권위 문서
@@ -106,33 +106,21 @@ Temporary files go to a scratch directory, never the repo root.
 - PostToolUse `.claude/hooks/posttooluse_pycheck.py`: `py_compile` + safety invariant check after Python edits; reports only, cannot block.
 - A hook denial means the attempt is forbidden — fix the change, never bypass the hook. Codex sessions have no hooks: run `safety_invariant_check.py` manually.
 
-## 10. 검증 명령
+## 10. 검증 도구 참조 — 실행 순서·횟수 강제 아님
+검수의 공통 금지사항은 전역 `PRINCIPLES.md` §4에만 둔다. 아래는 필요한 범위에 선택하는 명령 예시다. 인수·수치 기준은 `STRATEGY.md`·`ARCHITECTURE.md`·승인된 `PLAN.md`가 소유한다.
 ```bash
-# ⑤ 해당 테스트 1회
 .venv-win/Scripts/python.exe -m pytest -o addopts= -q tests/auto_trade/<layer>/test_<대상>.py --basetemp=C:/pt/<짧은이름>
-# ⑦ 전체 회귀 1회 (저우선순위 — 봇 CPU 보호)
-.venv-win/Scripts/python.exe C:/pt/lowprio.py -- .venv-win/Scripts/python.exe -m pytest -o addopts= -q tests/auto_trade --basetemp=C:/pt/reg
-# 실행·리스크·LLM 관리 변경
-python3 scripts/diagnostics/safety_invariant_check.py --paths <변경 파일>
-# v3 Rust(해당 crate 1회 · ⑦ 전체)
 cargo test --manifest-path rust/Cargo.toml --locked -p <crate>
-cargo clippy --manifest-path rust/Cargo.toml --locked -- -D warnings
-# 지침·프롬프트 문서 변경
-python3 scripts/diagnostics/prompt_drift_audit.py
+cargo clippy --manifest-path rust/Cargo.toml --locked -p <crate> -- -D warnings
+python3 scripts/diagnostics/safety_invariant_check.py --paths <변경 파일>
 ```
-- `--basetemp` = 슬래시 + 짧은 **고정 이름 재사용**(백슬래시 = 루트 오염, 긴 경로 = MAX_PATH, 새 이름마다 = C:/pt 누적).
-- 테스트 실패 → 원인 수정 후 재실행. 같은 원인으로 2회 실패하면 멈추고 보고. 저우선순위 묶음에서만 빨간 타이밍 테스트는 일반 우선순위 단독 재실행으로 분류.
-- 개수는 pytest 요약 줄을 인용한 뒤에만 쓴다. 안 돌린 검증은 안 돌렸다고 쓴다.
-- 영역별 필수 케이스 — 리스크: 거절·레버리지/수량 상한·SL no-retreat·킬스위치 · 실행: private/order endpoint 부재·중복 가드·부분체결·재시도/타임아웃·reduce-only · LLM 관리: malformed/unknown action/low confidence/stale/invalid TP-SL → 폴백 · scanner/signal: 실행·리스크 동작 무변경.
+테스트는 운영 저장소를 쓰지 않는 격리 환경에서 실행한다. `--basetemp`는 짧은 슬래시 경로를 쓰고 불필요한 임시 디렉터리를 누적하지 않는다. 실패를 숨기거나 테스트 개수로 완료를 판정하지 않는다.
 
-## 11. 외부 검수 채널 (③) — 대표님 2026-09-14 배정
-| 변경 영역 | Claude가 lead일 때 | Codex가 lead일 때 |
-|---|---|---|
-| 전략·시나리오·포지션관리 (`strategies/` `setup/` `entry/` `structure/` `position/`) | `codex exec -m gpt-6-astra` (xhigh) 검수·토론 | Claude 또는 `grok` |
-| S0 위험 구역 (`risk/` `execution/` `app/*_execution.py` `research/learn/` · v3 `crypto-campaign` 승인·`crypto-shadow`·`crypto-runtime` 복구/kill) | astra + `safety-auditor`(opus) | Claude 또는 `grok` + 수동 `safety_invariant_check.py` |
-| 인프라·핫픽스·데스크·관측 저장소 (v3 `crypto-store`·`crypto-surface`·`ui/desk`) | opus `code-reviewer` (astra 사용 금지) | Claude `code-reviewer` |
-- 외부 모델 브리핑은 자기완결로 쓰고 stdin으로 넣은 뒤 닫는다. 검수 프로세스가 도는 동안 커밋하지 않고, 끝나면 `git status`로 의도치 않은 변경이 없는지 확인한다.
-- finding 판정·심각도·⑦ 체크리스트 = `.claude/rules/review_stack.md`.
+## 11. 반드시 보존할 매매 계약
+- 검수 모델·호출 수·단계가 아니라 실제 계약 위반 여부로 판단한다. 전략 의미·비용·사이징·시각 정렬을 확인하지 않고 실행 성공을 수익성이나 전략 정합 증거로 쓰지 않는다.
+- kill/리스크·심볼 제한·SL no-retreat·reduce-only·부분체결·중복·복구 계약을 검수 간소화 명분으로 생략하지 않는다. 계좌·주문·서명·private endpoint 금지는 §1~§3 그대로다.
+- 홀드아웃 잠금·탐색 이력·승격 조건은 정본 설계대로 유지한다. 옛 역할 프롬프트로 새 검수 횟수나 수치 합격선을 추가하지 않는다.
+- 지침 정리는 전략 코드·생산 런타임·기존 동결 기준선·LAB C-E1 수정 승인이 아니다.
 
 ## 12. 수치 다이얼 · env
 - 튜닝 = `config/runtime_tuning.json`(없으면 코드 기본값, 예시 `config/runtime_tuning.example.json`). 오타·범위 밖·미등록 키 = 부팅 실패. 키/범위 = `storage/config.py` `NUMERIC_TUNING_KEYS`·`NUMERIC_TUNING_BOUNDS`. 적용은 재기동(승인 필요).
