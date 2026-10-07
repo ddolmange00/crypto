@@ -14,8 +14,15 @@ fn check(
     }
     Ok(())
 }
+/// The failing check is named by its source line (many checks share this refusal).
+#[track_caller]
 fn refuse() -> LiveError {
-    LiveError::frame("invalid live rollup snapshot")
+    let at = std::panic::Location::caller();
+    LiveError::frame(format!(
+        "invalid live rollup snapshot ({}:{})",
+        at.file(),
+        at.line()
+    ))
 }
 fn closed(open: Ts, at: Ts) -> Result<(), LiveError> {
     if !Tf::M1.is_bar_open(open)? || minute_close(open)? > at {
@@ -180,7 +187,15 @@ impl MarkRowSelector {
             } else {
                 tail.is_some_and(|tail| tail > proof.through)
             } {
-                return Err(refuse());
+                return Err(LiveError::frame(format!(
+                    "invalid live rollup snapshot: mark backfill/emission tail differ: tail={:?}                      start={} through={} finished={} window={:?} pending={}",
+                    tail.map(|t| t.0),
+                    proof.start.0,
+                    proof.through.0,
+                    proof.finished,
+                    proof.window.map(|w| (w.start.0, w.end.0)),
+                    dto.pending.len(),
+                )));
             }
         }
         if let Some(last) = dto.last_emitted {

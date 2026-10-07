@@ -316,7 +316,16 @@ fn validate_windows<R: LakeRow>(
                 || received > at.0
                 || previous_row.is_some_and(|previous| previous >= row.key())
             {
-                return Err(sink_error("invalid store buffer row time/key"));
+                return Err(sink_error(format!(
+                    "invalid store buffer row time/key: stream={} symbol={} window=[{},{}) open={open}                      revision={} received={received} at={} previous={previous_row:?} key={:?}",
+                    R::STREAM.name(),
+                    held.symbol,
+                    start,
+                    held.window.t1_us,
+                    row.revision(),
+                    at.0,
+                    row.key(),
+                )));
             }
             parse_epoch(open, EpochUnit::Micros, MARKET_DATA_EPOCH_WINDOW)?;
             row.validate_values()
