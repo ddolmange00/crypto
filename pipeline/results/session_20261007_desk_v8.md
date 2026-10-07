@@ -30,3 +30,10 @@
 6. 레이크 매크로 예상치 단위 결함(FOMC 비스케일 bp, NFP ×1000) — 데스크에서 정규화, 원천 미수정.
 7. 구조: `shell.js` 템플릿 + `desk.js`(시안 이식 JS)를 Svelte가 올리는 방식. 화면별 Svelte 컴포넌트 분리는 후속.
 8. 국면 배경 셰이더는 CSS 그라데이션만(npm `shaders` 추가는 의존성 승인 대상).
+
+## 후속 사고 (20:4x)
+- 19:54 상주 FAILED `resident checkpoint budget: storage plan is not clean` — ARCHITECTURE §3-2에 row z(데스크 피드)만 넣고 `config/v3/storage_policy.toml`에 같은 store가 없어서 arch_mismatch. 정책에 store z 추가 → `maintain --plan` arch_mismatch=0(커밋 d19c549a).
+- 재기동은 `minute backfill has no bounded contiguous admission proof`로 거부(40분 공백을 이어 붙이지 못함) → 상태를 `data/runtime_v3_archive/v58_20261007b`로 이동(삭제 0, README) 후 새 genesis(20:43, PID 38596). surface는 세대 번호 역행(GENERATION_REGRESSION)으로 재시작 필요했음. 21:06 runtime_live=true, 진입 차단.
+- `LATE_BARS_NO_ENTRY` 카운터는 새 genesis 따라잡기 구간에서 이미 10,815 — 따라잡기(과거 재생)도 셈에 들어간다. 실시간 구간에서 진입이 막히는지는 이 합계만으로 판단할 수 없음(정정).
+- 매크로 갱신: `expectation` = Kalshi 옛 티커 응답 없음으로 실패, `actual` = FRED가 HTML 응답으로 실패, `surprise`만 성공 → 지표 실제값 자동 갱신은 아직 동작하지 않음.
+- 커맨더는 job을 순차 실행 → 긴 매크로 갱신이 봇 keepalive를 막지 않게 분리 실행으로 바꿈(b82b2a1d), 매시 27분.
