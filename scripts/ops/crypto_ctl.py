@@ -78,6 +78,11 @@ _IS_WINDOWS = sys.platform == "win32"
 HEARTBEAT_WARN_SEC = 300.0
 
 DEFAULT_GRACE_SEC = 20.0
+# native resident: a clean stop writes one full checkpoint before closing (resident/command.rs). Measured
+# 2026-10-07: consecutive debug-build checkpoints ~30 s apart (85 MB), stop-file poll <= 5 s; every 20 s stop
+# was force-killed mid-write (.checkpoint-39200-9.partial 61/85 MB) and the next resume started from an older
+# checkpoint. Still a bounded wait; the hard kill follows it.
+NATIVE_STOP_GRACE_SEC = 120.0
 DEFAULT_LOG_LINES = 8
 # Unverified initial diagnostic resource bounds; no trading parameter or logfile rewrite.
 LOG_TAIL_CHUNK_BYTES = 64 << 10
@@ -1475,7 +1480,8 @@ def stop_native(config: NativeConfig, args: argparse.Namespace, *, record_desire
                 os.close(fd)
         return True
 
-    return _stop_procs("native", procs, args.grace, args.dry_run, graceful_request=request_stop)
+    grace = NATIVE_STOP_GRACE_SEC if args.grace == DEFAULT_GRACE_SEC else args.grace  # explicit --grace wins
+    return _stop_procs("native", procs, grace, args.dry_run, graceful_request=request_stop)
 
 
 def dispatch_native(action: str, args: argparse.Namespace) -> int:
