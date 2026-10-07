@@ -1,0 +1,40 @@
+# I44 — map, LSM and scenario book checkpoint owners
+
+Status: this map/LSM/scenario-book composition slice is verified. I44 and the original trading/desk objective remain open. This component import does not constitute full cold boot; production recovery still verifies its summary and replays Tape from genesis.
+
+## Changes and purpose
+
+Restored scenario books must retain the original card pair, revisions, filled stages and consumed level events. Otherwise a restart could repeat a trigger, lose a filled scout's expiry duty or change the geometry used by the next decision.
+
+- `crypto-scenario/src/book/snapshot.rs` and `snapshot/{card,validate}.rs` retain all six ScenarioBook owners: open cards, consumed creation keys, last-created times, branch firings, seen events and the step cursor. Card state includes the original package review, pair/consume/event identity, exact anchor statistics, integer gate arithmetic, stage/target plans, filled stages, scout warning and management revision cursor. Restore validates owner identity, time, arithmetic, pair consistency, bounded collections/text and duplicate history before constructing the book. A historical review can be stale after a management revision; restore preserves it without creating a new permission. Review atoms are checked at their original assessment time, including future/expired UNKNOWN classifications.
+- `crypto-map/src/snapshot.rs` retains ViewSet geometry/statistics, source members, anchors, exclusions and scales. The native constructor and invariant checks still enforce member visibility, scenario timeframe, nonoverlapping views and width constraints. `crypto-map/src/lsm/book_snapshot.rs` composes the existing exact LevelTrack snapshots with the whole LsmBook's close/gap cursors. A recorded gap may legitimately be newer than the last applied close; the next native event remains idempotent.
+- `crypto-domain/src/snapshot/trend.rs` retains both room statistics inside TrendContext using the shared fixed-width float-bit codec. Inspection found that reusing TrendContext's normal wire rounded these nested distances through stat-e8. The new regression reproduces that precision loss and verifies exact checkpoint restoration; nonfinite/negative distances are refused. Existing display/Tape wire contracts are unchanged. Exact bits also retain the map ATR and card anchor; the gate's i128 price arithmetic uses the existing lossless Money wire.
+- `crypto-runtime/src/replay/driver/book_snapshot.rs` composes map/LSM/trend/scenario state with pending lane events, consumed-feed flags, expired dropped tracks and map revision. Restore checks symbol/config/cut/timeframe ownership and lane view/LSM cursor coherence, while preserving the driver's existing static configuration and injection sources.
+- `crypto-runtime/src/kernel/book_snapshot.rs` captures only at a completed kernel cut with a healthy, empty ledger queue. It verifies all symbol sections and retained package pins before applying any section. A later-symbol failure therefore cannot partly replace earlier-symbol books. This section neither repairs a failed writer nor alters decision owners, ledger history or input ownership.
+
+The enclosing full checkpoint must still bind authenticated artifact bytes, trusted configuration, seed/history and the exact ledger/Tape cut. These checked DTOs provide structural validation, not historical authority. Byte limits must be enforced before decoding. Collection/text limits are allocation bounds, not new storage-retention caps. No engine behavior/version or package activation changes are included.
+
+## Executed verification
+
+All Cargo commands use `--manifest-path rust/Cargo.toml --locked --offline -j1`, the one existing `rust/target`, and this task's scratch location. Kernel tests use `--test-threads=1`.
+
+- Domain `state_snapshots`: 7 passed, including the new normal-wire rounding counterexample, exact room bits and invalid-distance refusal.
+- Scenario `book_snapshot`: 3 passed. Native pair creation, touch binding, one branch firing, opposite-card invalidation and duplicate event suppression match after JSON restoration. Filled SCOUT expiry warns once even after its partner disappears. Corrupt arithmetic/identity/history/cut/budget, future known review readings and oversized condition text are refused.
+- Scenario `book_changes`: 2 passed after adding a JSON roundtrip after the real management revision; duplicate/stale requests retain their original refusal behavior. Existing `scenario_book`: 23 passed earlier in this slice.
+- Map `map_books_snapshot`: 2 passed; exact ATR/member bounds and a gap newer than the applied close retain identical next native events. Existing `lsm_snapshot`: 4 passed.
+- Runtime `kernel_first_trade` / `kernel_pyramid`: final exact nested-trend revision passed (1 / 3, 95.41 s / 3.12 s). The first-trade test uses actual producers over 6,200 BTC/ETH bars, periodically imports books from JSON, and continues its original admission, fill, strategy swap, cancellation, protection and one-ledger close assertions. At the active cut it corrupts the second symbol after a valid first-symbol change and verifies byte-for-byte atomic refusal. The pyramid case restores decision and book owners at each cut and compares subsequent transitions/hash with uninterrupted execution.
+- Runtime `arch_deps` / `arch_kernel_purity`: 18 / 15 passed.
+- Final 18 touched production paths: manual safety invariant check PASS with the unrelated environment-key lint excluded. Owned 24 Rust paths: formatting check passed. Scoped whitespace verification passed (existing LF/CRLF notices only).
+- Clippy with `-D warnings`: runtime `--features live --lib --test kernel_first_trade --test kernel_pyramid`; scenario `--lib --test book_snapshot --test book_changes`; map `--lib --test map_books_snapshot --test lsm_snapshot`; domain `--lib --test state_snapshots` all passed. The first map run found an unnecessary clone of a Copy value in the new test; removing it resolved the warning without changing production behavior. Runtime/scenario checks had already passed and were not repeated for that test-only fix.
+
+The normal-history test retains resident input producers/history. The pyramid comparison likewise retains its input owners. Their successful component roundtrips must not be described as new-process full-state-plus-suffix recovery, operational readiness or profitability.
+
+## Remaining work and resources
+
+Remaining owners include driver history/producer state, sweeps/recent bars/outcomes, market/BTC/context/liquidity state, symbol trigger feeds/marks/track and retained-event cursors, and kernel quarantine/funnel/context. Compose those with decision/books/ledger owners and immutable seed/Tape/artifact references, then connect Arrow IPC/zstd sealing and suffix recovery. Resident CLI/supervisor/authority and actual desk integration remain downstream. No runtime, collector, live-store replay, dependency install or commit was performed.
+
+At 2026-10-05 21:22:53 KST C: had 268,428,312,576 bytes free; at 21:23:18 free physical memory was 3,488,720 KiB. These are host observations, not resident performance measurements. Immediately reused build caches and the 50,384-byte package baseline remain; no duplicate build tree was created. Test stores use automatic TempDir cleanup. Explicit reclaimed capacity this slice is 0 bytes.
+
+The four previous scratch directories (57,496 bytes total) remain because automatic approval review rejected their deletion in the preceding slice. No retry or alternative deletion method was attempted. Existing staged/unstaged work, unrelated data and processes were preserved. Previously assigned agents were still usage-limited; they were not retried or escalated to paid service.
+
+Final scratch inspection at 21:31:22 KST showed only those four retained directories and the package baseline; this slice left no additional test-store directory. PLAN, ARCHITECTURE §6-4 and the existing I44 detail were updated; the task ledger remains `in_progress`.

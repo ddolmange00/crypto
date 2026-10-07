@@ -1,0 +1,66 @@
+# 2026-10-07 매매 0회 설계 감사 — 지도·카드 생성·정렬·트리거
+
+목표: v56 + MAJOR_REJECTION 1.0.9 CORE5 11일 기본 백테스트(`session_20261006_resident_completion_assets/major_core5_basic_backtest_v56_1_0_9_11d.json`)의 주문 0건이 전략 문제인지 설계·구현 문제인지 판정한다. 읽기 전용(코드 수정·커밋·기동 0). 검증 = 결과 JSON 집계, `crypto-runtime map dump`/`lsm dump`(BTC H1 2026-08-20~22, 복사본 바이너리), 코드·STRATEGY.md 대조(4개 read-only 감사).
+
+## 퍼널 (11일 전수)
+2597(이벤트×카드종류, 이벤트 1개 = 짝 2종) → NOT_ACTIVE 1478 · NOT_READY 74 · PACKAGE_INELIGIBLE 958 · ROOM_FAIL 54 · COST_FAIL 24 · PACKAGE_ROOM_FAIL 6 · DUP 1 → 카드 2. trigger 단계 PACKAGE_REVIEW_BLOCKED 1500은 카드 2장의 1분 반복 집계.
+
+## 지도 실측 (BTC H1, 48 마감)
+뷰 중앙값 30개, 현재가 ±5% 안 8개, 인접 간격 중앙값 1.03·A_s(A_s = H1 ATR ≈ 0.92%), 폭 중앙값 0.5·A_s, MAJOR 81%. 가격이 뷰 안에 있는 마감 22/49. map_bias DOWN · flow UP 48/48.
+
+## 원인 (영향 순)
+| # | 내용 | 구분 | 근거 |
+|---|---|---|---|
+| 1 | 패키지 1.0.7부터 `alignment = WITH`(또는 근거)를 regime·create·SCOUT·CONFIRMATION·build·pyramid 6곳에서 사실상 필수. 1.0.6은 `always = true` + grade MAJOR | 패키지가 스펙(STATE-01 `STRATEGY.md:498`, STATE-04 정렬 = 다이얼) 위반 | `MAJOR_REJECTION/1.0.9/bundle.toml:33,36,52,56,66,69`; 표본 regime 통과 38 = WITH TRUE 38 |
+| 2 | WITH = 카드 방향 = map_bias(D1, 없으면 W1) ∧ 4H 같은 방향/RANGE. 방향 = EMA·기울기·스윙 3중 만장일치, 히스테리시스 없음 | 스펙 정의상 희소 + 스펙 요구 히스테리시스 미구현 | `crypto-map/src/alignment.rs:94-107`, `trend/mod.rs:185-216`, `STRATEGY.md:511` |
+| 3 | 지도가 sTF 척도로 촘촘(1H 피벗 7일도 앵커 적격, 상위TF 레벨도 0.5·A_1H로 재작도) + 활성 = 최근접 blocking 1개 + T1 = 건너뛰기 금지 최근접 blocking | 스펙 자체(OBS-03/04 D-29, SC-CORE ①·T1) | `crypto-map/src/targets.rs:51-75,325-342`, `views.rs:304-311` |
+| 4 | 손절 u = 구역폭 + 0.9·A(+스윕), 목표 = 최근접 다음 레벨(≈1·A), 기준가 = cap(hi+0.15·A) → 1.2R 구조적 불가 | 스펙 산식 + 구현의 cap 기준 선택 | `risk_geometry.rs:202-271`, `room_gate.rs:10-15,115` |
+| 5 | 패키지 리뷰가 `net_room_r < min_room_r`면 카드 전체 entry 차단(TTL까지 좀비). 스펙은 단계 SKIPPED + 지정가 ≤ min(cap,p*) | 코드가 스펙 위반 | `book/package_review.rs:122-124`; `revise.rs:11-13` 주석과도 모순; `STRATEGY.md:632,716,763` |
+| 6 | TRIGGERED 전이가 `stages`에서 SCOUT를 빼지 않아 `find_next_stage`가 계속 SCOUT 선택 → CONFIRMATION 미평가 | 코드 결함(이번 런 미발현) | `book/lifecycle.rs:224-238`, `kernel/campaign/entry/trigger.rs:161-198`; `STRATEGY.md:654,703` |
+| 7 | 생성이 발생 시점 `event.view_id`로 활성 판정, 마감 시 재키잉된 뷰와 불일치 → NOT_ACTIVE 증가 | 코드 결함 | `book/create.rs:206-207` vs `revise.rs:38-42` |
+| 8 | 스테이블코인 유효 48h < 공개 지연 30h + 주기 24h → 매일 6h STALE; optional 근거 Unknown이 any 안에서 False와 동일하게 거부 | 정책 불일치 / 술어층 불투명 | `liquidity_ctx.rs:45`, `python/src/crypto_etl/stablecoin_liquidity.py:47`, `bundle/program.rs:26-35` |
+| 9 | room 검사 6회·문턱 2종(공통 0.8/1.0/1.2, 패키지 1.2), 진입까지 관문 약 24개, PACKAGE_INELIGIBLE·NO_GEOMETRY 라벨이 여러 원인 혼합 | 과설계 | 감사 4 표 |
+
+롱/숏 부호·T1 방향 오류는 확인 범위(pairing·targets·room_gate·risk_geometry·intent)에서 없음.
+
+## 미확인
+카드 2장의 room 하락 원인(RevisionCause), NOT_ACTIVE 1478의 분해(비-blocking·가려짐·view_id), PACKAGE_INELIGIBLE 958의 범위 밖/등급/정렬 비중, 다른 심볼·시점 지도 밀도, 백테스트 활성 패키지 목록.
+
+## 다음
+설계 결정(앵커 = 상위TF 레벨인가, T1 건너뛰기, 손절 위치, 정렬 = 문인가 다이얼인가)은 대표님과 하나씩 확정. 5·6·7·8은 스펙과 무관한 결함이라 수정 대상이며, 현재 Codex가 같은 트리를 수정 중이므로 조율 후 진행.
+
+# 2차 — 결함 수정(격리 worktree)·실험군 백테스트·레벨 조사 (02:15 KST)
+
+대표님 지시 "고칠 거 고치고 자체 조사해서 결정사항 들고 와라". Codex가 같은 트리를 가동 중이라 작업 트리 전체를 임시 인덱스로 스냅샷(`46e719ac`, 미병합 전용)해 `C:/pt/wt_zero`에서 수정했다. 본 트리 변경 0. 패치 = `session_20261007_zero_trade_design_audit_assets/kernel_fixes.patch`(5파일 +31/−12, 02:15 기준 본 트리에 `git apply --check` 통과, 미적용).
+
+## 수정 4건
+1. `book/package_review.rs`: 리뷰 `entry_allowed`에서 `net_room_r ≥ min_room_r` 제거(무효화만 남김). room은 단계 게시가에서 p*·패키지 하한으로 재검사되고 실패 시 SKIPPED(STRATEGY.md:632·716·763).
+2. `intent.rs`: p*가 논지선 I를 넘는 지정가는 SKIPPED(RoomGate) — 1번으로 p*가 실제로 쓰이게 되면서 필요한 하한.
+3. `kernel/campaign/entry/trigger.rs`: TRIGGERED 카드는 미체결 SCOUT를 다음 단계로 고르지 않음(T68 취소와 정합, STRATEGY.md:654·703).
+4. `book/create.rs`: 생성의 활성 판정·T1·중복키·카드 view_id를 트랙의 현재(재키잉 후) view_id로. 퍼널 기록은 원래 event.view_id 유지.
+5. `liquidity_ctx.rs`: 스테이블코인 max_age 48h→54h(공개 지연 30h + 주기 24h 근거 주석).
+
+엔진 버전 bump·114 번들 재컴파일·golden 갱신은 하지 않았다(통합 시 필요). 단위 시험: `cargo test -p crypto-scenario` 210 PASS/8 FAIL — 8건(bundle_candidates 2, recipe_packages 6)은 수정 전 스냅샷에서도 동일 실패(기존). 새 계약 전용 시험은 미작성.
+
+## 백테스트 4개 군 (BURNED 2026-08-20..31, CORE5, `--single`, 요약 `backtest_arms_summary.json`)
+| 군 | 카드 | 주문 의도/섀도우 주문 | 체결 | 캠페인 | 순손익 | 주요 탈락 |
+|---|---|---|---|---|---|---|
+| 수정 전 · 1.0.9(WITH 필수) | 2 | 0/0 | 0 | 0 | 0 | REVIEW_BLOCKED 1500 |
+| 수정 후 · 1.0.9 | 2 | 1/1(취소) | 0 | 0 | 0 | trigger Expired 1318 |
+| 수정 전 · 1.0.10(정렬 = 다이얼, 1.0.6 술어) | 26 | 4/4 | 2 | 1 | −$17.35 | REVIEW_BLOCKED 16142, PhaseNotEligible 2640, ROOM_FAIL 348 |
+| 수정 후 · 1.0.10 | 26 | 6/6 | 2 | 1 | −$17.35 | Expired 24152, PhaseNotEligible 60, ROOM_FAIL 348 |
+
+1.0.10은 worktree 안에서만 만든 실험 패키지(REJECTION·ACCEPTANCE)다. 수정 전 군은 기존 v56 결과(카드 2·REVIEW_BLOCKED 1500)를 재현했다. 체결 2건·캠페인 1개라 손익은 판단 불가(INCONCLUSIVE).
+
+## 레벨 조사 (BURNED 2022-01..2025-12, BTC·ETH·SOL·XRP 1m, `level_study.py`·`confirm_study.py`)
+- 첫 접촉 지정가 진입(`level_touch_study.txt`, HTF n=18,405 / 1H 포함 MIXED n=54,659): 1.5R 40%·2R 33%·3R 25% 승률 = 랜덤워크 1/(1+R). 모든 손절·목표 조합 순기대값 −0.03~−0.31R(수수료만큼 음수).
+- 1H 반전봉 확인 진입(`level_confirm_study.txt`): HTF 1.5R 39.2%·MIXED 39.3%·무작위 40.8%. 레벨 + 반전봉만으로는 우위 0.
+- 다음 레벨까지 거리(확인 진입 손절 기준): HTF 중앙값 1.65R(≥1.2R 61%), MIXED 0.45R(≥1.2R 17%). 지도 밀도가 room 실패의 직접 원인.
+- 지도 덤프(11일): 레벨 간격은 TF와 무관하게 ≈1.0~1.2·A_sTF(BTC H1 0.87%, H4 1.77%). H4 MAJOR 92~97%.
+
+## 2차 남은 결함·한계
+- CONFIRMATION 시간상자(1 sTF봉)가 지나면 `trigger/mod.rs:219`가 매분 Expired를 내고, 그 단계를 은퇴시키는 경로가 없어 CONVICTION이 평가되지 않는다(SCOUT 고착과 같은 유형). Expired 24,152건은 카드 26장의 분 단위 반복. 미수정 — 시간상자 정책 결정과 함께.
+- 1.0.10의 `PACKAGE_ENTRY_UNKNOWN` 540~600: SCOUT `when` 레시피 조건이 Unknown → 3값 논리상 차단.
+- 수정 검증 수준: 리뷰 차단 제거 = 실행 확인(1500→0, 첫 OrderIntent), SCOUT 고착 = 부분 확인(PhaseNotEligible 2640→60), view_id = NOT_ACTIVE 14건 이동, 스테이블코인 = perf에서 축 OFF라 미실행.
+- 레벨 조사 범위: 진입 정의 2종(첫 접촉 지정가, 1H 종가 반전 확인)만, 레벨 집합은 Python 재구성(HVN/POC 없음·피벗 k 상이), 보유 3일, 확인 진입은 실제로는 taker라 결과가 약간 더 음수. "레벨 매매 무의미"가 아니라 "이 두 진입 정의에는 정보가 없음"이다. 명세가 기대는 하위TF 트리거 구조·추세 맥락·관리/러너는 시험하지 않았다.
+- 정리: worktree 4,168MB·바이너리 104MB·scratch 97MB 삭제. 공용 `C:/pt/target_wt` 12G→13G(유지). 스냅샷 커밋 `46e719ac`은 참조 없음(GC 대상, 패치는 자체 완결).

@@ -1,0 +1,33 @@
+BTC {'HTF': 4532, 'MIXED': 14253, 'RANDOM': 3424}
+ETH {'HTF': 4568, 'MIXED': 14238, 'RANDOM': 3436}
+SOL {'HTF': 4823, 'MIXED': 14160, 'RANDOM': 3428}
+XRP {'HTF': 5561, 'MIXED': 16146, 'RANDOM': 3454}
+C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\site-packages\numpy\_core\fromnumeric.py:3862: RuntimeWarning: Mean of empty slice
+  return _methods._mean(a, axis=axis, dtype=dtype,
+C:\Users\ddolm\AppData\Local\Programs\Python\Python312\Lib\site-packages\numpy\_core\_methods.py:142: RuntimeWarning: invalid value encountered in scalar divide
+  ret = ret.dtype.type(ret / rcount)
+
+== HTF confirmed n=19484  stop distance median 0.83% (p25 0.55 p75 1.31)
+  target 1.0  : win  48.8%  avg net -0.073%  avg R -0.105  n=19484
+  target 1.5  : win  39.2%  avg net -0.079%  avg R -0.108  n=19484
+  target 2.0  : win  33.0%  avg net -0.076%  avg R -0.107  n=19484
+  target 3.0  : win  25.5%  avg net -0.074%  avg R -0.105  n=19484
+  target next : win  40.9%  avg net -0.092%  avg R -0.122  n=19484
+  next level in R: median 1.65  share >=1.2R 61%
+
+== MIXED confirmed n=58797  stop distance median 0.73% (p25 0.47 p75 1.14)
+  target 1.0  : win  49.0%  avg net -0.072%  avg R -0.113  n=58797
+  target 1.5  : win  39.3%  avg net -0.080%  avg R -0.117  n=58797
+  target 2.0  : win  32.9%  avg net -0.081%  avg R -0.120  n=58797
+  target 3.0  : win  25.3%  avg net -0.074%  avg R -0.114  n=58797
+  target next : win  65.1%  avg net -0.068%  avg R -0.106  n=58797
+  next level in R: median 0.45  share >=1.2R 17%
+
+== RANDOM confirmed n=13742  stop distance median 0.47% (p25 0.26 p75 0.82)
+  target 1.0  : win  50.1%  avg net -0.066%  avg R -0.168  n=13742
+  target 1.5  : win  40.8%  avg net -0.058%  avg R -0.163  n=13742
+  target 2.0  : win  34.0%  avg net -0.063%  avg R -0.171  n=13742
+  target 3.0  : win  25.6%  avg net -0.070%  avg R -0.182  n=13742
+  target next : win   nan%  avg net +nan%  avg R +nan  n=0
+
+[exited with code 0]
