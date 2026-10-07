@@ -28,7 +28,27 @@ def load_env_key(name: str) -> str | None:
     return None
 
 
+LOCK = ROOT / "data" / "runtime_v3" / "macro_refresh.lock"
+
+
 def main() -> int:
+    # one writer at a time: a run still going (manual or job) owns the lake macro files
+    try:
+        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(fd, str(os.getpid()).encode()); os.close(fd)
+    except FileExistsError:
+        if time.time() - LOCK.stat().st_mtime < 3600:
+            print("다른 갱신이 진행 중 — 건너뜀")
+            return 0
+        LOCK.unlink(missing_ok=True)
+        return main()
+    try:
+        return run()
+    finally:
+        LOCK.unlink(missing_ok=True)
+
+
+def run() -> int:
     env = dict(os.environ)
     key = os.environ.get("FRED_API_KEY") or load_env_key("FRED_API_KEY")
     if key:

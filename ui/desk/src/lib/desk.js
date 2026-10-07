@@ -413,7 +413,7 @@ export async function startDesk() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
 
   // ── 관찰 ──
-  let obsSym = 'BTC', tf = 'h4', mainChart = null; const autoSel = {};
+  let obsSym = 'BTC', tf = 'h4', mainChart = null, keepRange = null; const autoSel = {};
   const OV = [['strong', '강한 지지·저항 구간', '제안 · 1년 매물대+스윙', 'var(--accent)', true], ['short', '단기 지지·저항', '1시간 이하 봉에서 · 1H 스윙·3일 매물', 'var(--down)', true], ['vpvr', 'VPVR 1년', '', '#c8c6c0', true],
     ['liq', '청산 군집', '', 'var(--up)', true], ['refs', '지난주·지난달 고저', '', '#b0aea8', false], ['engine', '엔진 지도(현재)', '봇이 지금 보는 구역', 'var(--bad)', false],
     ['plan', '손익비 박스', '고른 시나리오', 'var(--ok)', true], ['pat', '패턴', '시안 계산 · 봇 미사용', 'var(--vio)', false], ['ema', 'EMA 20·50', '', '#d9a441', true], ['vwap', 'VWAP(일)', '', '#9b7bd6', false], ['bb', '볼린저 20·2', '', '#6e8bb3', false]];
@@ -483,7 +483,8 @@ export async function startDesk() {
     $('#paneVol').innerHTML = `거래량 · <span style="color:var(--accent)">테이커 순매수 누적(CVD)</span>`;
     $('#paneOi').innerHTML = `<span class="okc">미결제약정</span> ${L0.oi == null ? '' : L0.oi.toLocaleString('en-US', { maximumFractionDigits: 0 })} (7일 ${pct(oiChange7(s), 1)}) · 롱숏비 ${L0.lsr == null ? '' : L0.lsr.toFixed(2)}`;
     $('#paneFund').innerHTML = `펀딩 ${L0.funding_pct == null ? '' : L0.funding_pct.toFixed(4) + '%'}`;
-    chart.timeScale().setVisibleLogicalRange({ from: bars.length - SPAN[tf], to: bars.length + 28 });
+    // 1분 갱신 때는 보던 확대·위치를 유지한다
+    chart.timeScale().setVisibleLogicalRange(keepRange || { from: bars.length - SPAN[tf], to: bars.length + 28 }); keepRange = null;
     applyOv(); buildBook(s); buildSynth(s); buildLadder(s); buildDeriv(s); buildOpt(s);
   }
   // 오더북: 공개 스냅샷에서 시작, 이후 움직임은 시안용 흉내(실제 데스크 = 상주 엔진 depth 스트림)
@@ -962,7 +963,7 @@ export async function startDesk() {
       ticks++; if (ticks % 5 === 0) await D.reloadFeed();
       await refreshLive(D);
       for (const k in scCache) delete scCache[k]; for (const k in plCache) delete plCache[k];
-      renderGbar(); if (!(dlg().open)) renderPage(page);
+      renderGbar(); if (!(dlg().open)) { if (page === 'obs' && mainChart) keepRange = mainChart.timeScale().getVisibleLogicalRange(); renderPage(page); }
     } catch (e) { console.warn('[desk] 갱신 실패', e); }
   }, 60000);
 
