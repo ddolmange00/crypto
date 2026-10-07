@@ -39,6 +39,10 @@ use crypto_domain::envelope::Provenance;
 use crypto_domain::num::{Rate, Ts};
 use crypto_domain::symbol::Side;
 
+pub mod context;
+pub mod snapshot;
+pub use snapshot::EvidenceRecordSnapshot;
+
 /// The three demoted weapons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum EvidenceProvider {
@@ -48,6 +52,71 @@ pub enum EvidenceProvider {
     Rf4,
     #[serde(rename = "RF6")]
     Rf6,
+    #[serde(rename = "FEAR_GREED")]
+    FearGreed,
+    #[serde(rename = "STABLECOIN_LIQUIDITY")]
+    StablecoinLiquidity,
+    #[serde(rename = "COT_POSITIONING")]
+    CotPositioning,
+    #[serde(rename = "OI_AGGREGATE_FUNDING")]
+    OiAggregateFunding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EvidenceFamily {
+    Crowd,
+    Funding,
+    LongShort,
+    Sentiment,
+    Liquidity,
+    Cot,
+}
+impl EvidenceProvider {
+    pub const fn is_context(self) -> bool {
+        matches!(
+            self,
+            Self::FearGreed
+                | Self::StablecoinLiquidity
+                | Self::CotPositioning
+                | Self::OiAggregateFunding
+        )
+    }
+    pub const fn family(self) -> EvidenceFamily {
+        match self {
+            Self::Rf3 => EvidenceFamily::Crowd,
+            Self::Rf4 | Self::OiAggregateFunding => EvidenceFamily::Funding,
+            Self::Rf6 => EvidenceFamily::LongShort,
+            Self::FearGreed => EvidenceFamily::Sentiment,
+            Self::StablecoinLiquidity => EvidenceFamily::Liquidity,
+            Self::CotPositioning => EvidenceFamily::Cot,
+        }
+    }
+    pub const fn source(self) -> crypto_domain::scenario::EvidenceSource {
+        use crypto_domain::scenario::EvidenceSource as S;
+        match self {
+            Self::Rf3 => S::Rf3,
+            Self::Rf4 => S::Rf4,
+            Self::Rf6 => S::Rf6,
+            Self::FearGreed => S::FearGreed,
+            Self::StablecoinLiquidity => S::StablecoinLiquidity,
+            Self::CotPositioning => S::CotPositioning,
+            Self::OiAggregateFunding => S::OiAggregateFunding,
+        }
+    }
+    pub const fn from_source(source: crypto_domain::scenario::EvidenceSource) -> Option<Self> {
+        use crypto_domain::scenario::EvidenceSource as S;
+        match source {
+            S::Rf3 => Some(Self::Rf3),
+            S::Rf4 => Some(Self::Rf4),
+            S::Rf6 => Some(Self::Rf6),
+            S::FearGreed => Some(Self::FearGreed),
+            S::StablecoinLiquidity => Some(Self::StablecoinLiquidity),
+            S::CotPositioning => Some(Self::CotPositioning),
+            S::OiAggregateFunding => Some(Self::OiAggregateFunding),
+            _ => None,
+        }
+    }
 }
 
 /// Provider thresholds; every value `# unverified initial`, source on the field.
@@ -141,6 +210,7 @@ pub enum UnknownCause {
     InputMissing(EvidenceInput),
     NotYetAvailable(EvidenceInput),
     InvalidInput(EvidenceInput),
+    ContextNotSupplied,
 }
 
 /// Why a verdict is SILENT (why-not record).
@@ -320,6 +390,13 @@ pub fn evaluate_evidence(
         EvidenceProvider::Rf3 => (find_rf3(&mut admission), RF3_SOURCE),
         EvidenceProvider::Rf4 => (find_rf4(&mut admission), RF4_SOURCE),
         EvidenceProvider::Rf6 => (find_rf6(&mut admission), RF6_SOURCE),
+        EvidenceProvider::FearGreed
+        | EvidenceProvider::StablecoinLiquidity
+        | EvidenceProvider::CotPositioning
+        | EvidenceProvider::OiAggregateFunding => (
+            Err(UnknownCause::ContextNotSupplied),
+            "I48:typed_context_frame",
+        ),
     };
     let (verdict, unknown_cause, silent_reason) = match finding {
         Err(cause) => (EvidenceVerdict::Unknown, Some(cause), None),

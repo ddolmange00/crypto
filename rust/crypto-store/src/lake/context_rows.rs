@@ -27,7 +27,8 @@ const FIVE_MINUTES_US: i64 = 5 * MINUTE_US;
 const FUNDING_INTERVAL_HOURS: std::ops::RangeInclusive<i32> = 1..=24;
 
 /// One `funding_1m` row (registry R4 settlement, `funding_rate.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FundingRow {
     pub open_time_us: i64,
     pub revision: i32,
@@ -40,7 +41,8 @@ pub struct FundingRow {
 }
 
 /// One `positioning_1m` row (registry R12, `positioning.v1`): a 5m snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PositioningRow {
     /// Snapshot instant (a whole 5m boundary) = the minute label.
     pub open_time_us: i64,
@@ -51,7 +53,8 @@ pub struct PositioningRow {
 }
 
 /// One `open_interest_hist_1m` row (registry R12, `open_interest_hist.v1`): a 5m OI snapshot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenInterestHistRow {
     /// Snapshot instant (a whole 5m boundary) = the minute label.
     pub open_time_us: i64,

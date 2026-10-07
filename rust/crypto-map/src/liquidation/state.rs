@@ -26,6 +26,11 @@ use super::policy::LiqMapPolicy;
 const PPM: i128 = 1_000_000;
 const PPB: i128 = 1_000_000_000;
 const E8: i128 = 100_000_000;
+fn arithmetic_overflow() -> LiqMapError {
+    LiqMapError::Order {
+        detail: "liquidation input arithmetic overflow",
+    }
+}
 
 /// Per-bucket mass of one side.
 type Side = BTreeMap<i64, i128>;
@@ -67,11 +72,6 @@ impl LiqAccumulator {
         }
     }
 
-    /// Total mass of both sides.
-    pub(crate) fn total_mass(&self) -> i128 {
-        self.long.values().chain(self.short.values()).sum()
-    }
-
     /// Removes the buckets a minute ranging `[low, high]` reached (module docs); returns the mass.
     pub(crate) fn consume_range(&mut self, low: Px, high: Px) -> i128 {
         let Some(width) = self.width else {
@@ -87,49 +87,70 @@ impl LiqAccumulator {
         consume_side(&mut self.long, long_keys) + consume_side(&mut self.short, short_keys)
     }
 
-    fn scale(&mut self, keep_num: i128, keep_den: i128, floor: Money) {
+    fn scale(&mut self, keep_num: i128, keep_den: i128, floor: Money) -> Result<(), LiqMapError> {
         for side in [&mut self.long, &mut self.short] {
             for mass in side.values_mut() {
-                *mass = *mass * keep_num / keep_den;
+                *mass = mass.checked_mul(keep_num).ok_or_else(arithmetic_overflow)? / keep_den;
             }
             side.retain(|_, mass| *mass >= floor.0 && *mass > 0);
         }
+        Ok(())
     }
 
-    fn ensure_width(&mut self, entry: Px, bucket_bp: i64) {
+    fn ensure_width(&mut self, entry: Px, bucket_bp: i64) -> Result<(), LiqMapError> {
         if self.width.is_none() {
-            self.width = Some((entry.0 * bucket_bp / 10_000).max(1));
+            self.width = Some(
+                i64::try_from(i128::from(entry.0) * i128::from(bucket_bp) / 10_000)
+                    .map_err(|_| arithmetic_overflow())?
+                    .max(1),
+            );
         }
+        Ok(())
     }
 
-    fn add_mass(&mut self, is_long: bool, price: i64, mass: i128) {
+    fn add_mass(&mut self, is_long: bool, price: i64, mass: i128) -> Result<(), LiqMapError> {
         let Some(width) = self.width else {
-            return;
+            return Ok(());
         };
         if price <= 0 || mass <= 0 {
-            return;
+            return Ok(());
         }
         let side = if is_long {
             &mut self.long
         } else {
             &mut self.short
         };
-        *side.entry(price.div_euclid(width)).or_default() += mass;
+        let total = side.entry(price.div_euclid(width)).or_default();
+        *total = total.checked_add(mass).ok_or_else(arithmetic_overflow)?;
+        Ok(())
     }
 
     /// Adds the new leveraged exposure `notional` opened at `entry` (module docs, step 2).
-    fn add_exposure(&mut self, entry: Px, notional: i128, p_long_ppm: i128, step: &VenueStep) {
+    fn add_exposure(
+        &mut self,
+        entry: Px,
+        notional: i128,
+        p_long_ppm: i128,
+        step: &VenueStep,
+    ) -> Result<(), LiqMapError> {
         for tier in step.tiers.iter() {
-            let base = notional * i128::from(tier.weight_ppm) / PPM;
-            let long_mass = base * p_long_ppm / PPM;
+            let base = notional
+                .checked_mul(i128::from(tier.weight_ppm))
+                .ok_or_else(arithmetic_overflow)?
+                / PPM;
+            let long_mass = base
+                .checked_mul(p_long_ppm)
+                .ok_or_else(arithmetic_overflow)?
+                / PPM;
             let short_mass = base - long_mass;
             if let Some(price) = compute_liq_price(entry, tier.leverage, step.mmr_ppm, true) {
-                self.add_mass(true, price, long_mass);
+                self.add_mass(true, price, long_mass)?;
             }
             if let Some(price) = compute_liq_price(entry, tier.leverage, step.mmr_ppm, false) {
-                self.add_mass(false, price, short_mass);
+                self.add_mass(false, price, short_mass)?;
             }
         }
+        Ok(())
     }
 
     /// Applies one 5m interval (module docs).
@@ -143,31 +164,49 @@ impl LiqAccumulator {
                 detail: "interval before the accumulator's processed end",
             });
         }
-        let mass_before = self.total_mass();
+        let mass_before = self
+            .long
+            .values()
+            .chain(self.short.values())
+            .try_fold(0i128, |n, m| n.checked_add(*m))
+            .ok_or_else(arithmetic_overflow)?;
         self.scale(
             i128::from(policy.decay_per_step_ppb),
             PPB,
             policy.prune_floor,
-        );
+        )?;
         let mut consumed = 0i128;
         for slice in &plan.slices {
             consumed += self.consume_range(slice.low, slice.high);
-            self.ensure_width(slice.vwap, plan.bucket_bp);
+            self.ensure_width(slice.vwap, plan.bucket_bp)?;
             for step in plan.venues.iter().filter(|v| v.delta > 0) {
-                let coins = step.delta * slice.volume_share_num / plan.volume_total.max(1);
-                let notional = coins * i128::from(slice.vwap.0) / E8;
-                self.add_exposure(slice.vwap, notional, i128::from(slice.p_long_ppm), step);
+                let coins = step
+                    .delta
+                    .checked_mul(slice.volume_share_num)
+                    .ok_or_else(arithmetic_overflow)?
+                    / plan.volume_total.max(1);
+                let notional = coins
+                    .checked_mul(i128::from(slice.vwap.0))
+                    .ok_or_else(arithmetic_overflow)?
+                    / E8;
+                self.add_exposure(slice.vwap, notional, i128::from(slice.p_long_ppm), step)?;
             }
         }
-        if let Some(share_ppm) = plan.reduction_share_ppm() {
+        if let Some(share_ppm) = plan.checked_reduction_share_ppm()? {
             let consumed_ppm = if mass_before > 0 {
-                consumed * PPM / mass_before
+                consumed.checked_mul(PPM).ok_or_else(arithmetic_overflow)? / mass_before
             } else {
                 0
             };
             let net = (share_ppm - consumed_ppm).clamp(0, PPM);
-            self.scale(PPM - net, PPM, policy.prune_floor);
+            self.scale(PPM - net, PPM, policy.prune_floor)?;
         }
+        self.long
+            .values()
+            .chain(self.short.values())
+            .try_fold(0i128, |n, m| n.checked_add(*m))
+            .and_then(|total| total.checked_mul(PPB))
+            .ok_or_else(arithmetic_overflow)?;
         self.intervals += 1;
         self.intervals_with_oi += u32::from(plan.has_primary_oi);
         self.intervals_with_venue += u32::from(plan.has_venue_oi);

@@ -40,22 +40,51 @@ fn spec() -> KernelRunSpec {
 
 #[test]
 fn default_off_identity_matches_base_commit() -> TestResult {
-    let fingerprint = build_fingerprint(
-        &spec(),
-        Digest32([7; 32]),
-        &MacroContext::default().identity(),
-        &TextContext::default(),
-        &OptionsContext::default().identity(),
-        &CrossVenueContext::default().identity(),
-    )?;
-    // Captured before the I47 source changes at base 8438fd6231841b56c89ce13c71955dd86c9dbb70 (engine v40);
-    // the only later difference is OWN-O's engine bump to v41 (02fe3cd6): the merged OFF fingerprint equals
-    // that capture with the eight `kernel.v40` strings replaced by `kernel.v41`, byte for byte (2026-10-04).
-    // I43 slice D bumped the engine to v43: the eight strings now read `kernel.v43`; this test fails if any
-    // other OFF fingerprint field moved. Re-capture at every engine bump.
+    let build = |spec: &KernelRunSpec| {
+        build_fingerprint(
+            spec,
+            Digest32([7; 32]),
+            &MacroContext::default().identity(),
+            &TextContext::default(),
+            &OptionsContext::default().identity(),
+            &CrossVenueContext::default().identity(),
+        )
+    };
+    let mut spec = spec();
+    let mut fingerprint = build(&spec)?;
+    let original_digest = fingerprint.digest()?;
+    let original_quota = fingerprint
+        .config_hashes
+        .remove("margin_source_limit")
+        .ok_or("margin source quota identity missing")?;
+    spec.policies.margin_source_limit += 1;
+    let mut changed = build(&spec)?;
+    assert_ne!(
+        original_digest,
+        changed.digest()?,
+        "quota changes run identity"
+    );
+    let changed_quota = changed
+        .config_hashes
+        .remove("margin_source_limit")
+        .ok_or("changed margin source quota identity missing")?;
+    assert_ne!(original_quota, changed_quota);
     assert_eq!(
         serde_json::to_string(&fingerprint)?,
-        include_str!("fixtures/i47/default_off_fingerprint.json").trim()
+        serde_json::to_string(&changed)?
+    );
+
+    // Preserve the historical v47 capture. Rebase only its eight explicit engine labels;
+    // v54's separate quota identity is checked above. All older OFF fields remain byte exact.
+    let historical = include_str!("fixtures/i47/default_off_fingerprint.json").trim();
+    let old_engine = "crypto-runtime.kernel.v47";
+    assert_eq!(historical.matches(old_engine).count(), 8);
+    assert_eq!(
+        serde_json::to_string(&fingerprint)?,
+        historical.replace(
+            old_engine,
+            crypto_runtime::replay::kernel_run::KERNEL_ENGINE_VERSION
+        )
     );
     Ok(())
 }

@@ -18,6 +18,8 @@
 //! fundingRate R4, Hyperliquid asset contexts R13 (venue `hyperliquid`). Classes (§5-5): Bar (kline,
 //! tf 1m), Mark (mark samples and klines), Book (bookTicker, depth, aggTrade — see
 //! `endpoint::ws_event_class`), Deriv (open interest, positioning, settlements, asset contexts).
+mod snapshot;
+pub use snapshot::IngestSequencerSnapshot;
 pub(crate) mod fields;
 pub mod rest;
 pub mod ws;
@@ -57,12 +59,25 @@ pub struct DepthDiff {
     pub first_update_id: u64,
     pub final_update_id: u64,
     pub prev_final_update_id: u64,
+    /// Venue transaction time `T`, distinct from output time `E` and local receipt.
+    pub transaction_time: Ts,
+    pub bids: Vec<(Px, Qty)>,
+    pub asks: Vec<(Px, Qty)>,
+}
+
+/// Public REST L2 snapshot used to bridge the buffered diff stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepthSnapshot {
+    pub last_update_id: u64,
+    /// Venue transaction time `T`; the frame's source event time remains output time `E`.
+    pub transaction_time: Ts,
     pub bids: Vec<(Px, Qty)>,
     pub asks: Vec<(Px, Qty)>,
 }
 
 /// Mark · index · funding sample (WS markPrice or REST premiumIndex).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MarkSample {
     pub mark: Px,
     pub index: Px,
@@ -113,6 +128,7 @@ pub struct AggTrade {
 pub enum MarketPayload {
     BookTicker(BookTop),
     DepthDiff(DepthDiff),
+    DepthSnapshot(DepthSnapshot),
     MarkSample(MarkSample),
     Kline(KlineBar),
     MarkKline(MarkKline),
@@ -219,12 +235,29 @@ impl IngestSequencer {
     pub fn peek_next(&self) -> u64 {
         self.next
     }
+    /// Reserve an input identity for a derived decision snapshot in the same dequeue order.
+    pub(crate) fn allocate_sequence(&mut self, minimum: u64) -> Result<u64, LiveError> {
+        let sequence = self.next.max(minimum);
+        self.next = sequence
+            .checked_add(1)
+            .ok_or_else(|| LiveError::frame("ingest sequence exhausted"))?;
+        Ok(sequence)
+    }
 
     /// Gives `frame` the next `ingest_seq` and the census `quality` of its source at dequeue, and
     /// builds its envelope.
     pub fn assign(&mut self, frame: DecodedFrame, quality: CapabilityState) -> SequencedFrame {
         let ingest_seq = self.next;
         self.next = self.next.saturating_add(1);
+        self.assign_reserved(frame, quality, ingest_seq)
+    }
+
+    pub(crate) fn assign_reserved(
+        &self,
+        frame: DecodedFrame,
+        quality: CapabilityState,
+        ingest_seq: u64,
+    ) -> SequencedFrame {
         let venue = venue_of(frame.source);
         let envelope = EventEnvelope {
             event_id: compute_event_id(venue, frame.symbol, frame.stream, frame.payload_hash),

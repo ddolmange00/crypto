@@ -11,6 +11,7 @@ mod management;
 mod management_axes;
 mod management_events;
 mod management_stf_lifetime;
+mod readiness;
 mod scenario_changes;
 mod stages;
 mod take_profit;
@@ -53,7 +54,7 @@ fn real_registry_programs_refuse_missing_future_expired_and_exhausted_h4() -> Fa
         let assessment = selected.assessments.first().ok_or("denied trace")?;
         assert_eq!(assessment.regime.truth, truth);
         assert_eq!(assessment.regime.atoms[0].reading.issue, issue);
-        assert_eq!(assessment.package.key.version, "0.36.0");
+        assert_eq!(assessment.package.key.version, "0.39.0");
     }
     Ok(())
 }

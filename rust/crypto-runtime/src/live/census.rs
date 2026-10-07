@@ -21,6 +21,9 @@
 //! charging a reconnect gap"), never the state; a frame or gap first applies the transitions its
 //! preceding silence implies (the gap happened even if nobody evaluated it), so the result does
 //! not depend on how often `evaluate` ran.
+mod snapshot;
+pub use snapshot::{CapabilityCensusSnapshot, CensusEntrySnapshot, CensusSourceSnapshot};
+
 use std::collections::BTreeMap;
 
 use crypto_domain::capability::{CapabilityState, MaskState};
@@ -128,6 +131,17 @@ pub struct CapabilityCensus {
 }
 
 impl CapabilityCensus {
+    pub(crate) fn read_policy(&self) -> &LivePolicy {
+        &self.policy
+    }
+
+    pub(crate) fn latest_observation_at(&self) -> Option<Ts> {
+        self.entries
+            .values()
+            .flat_map(|e| [Some(e.watched_since), e.last_frame_at, e.recovering_since])
+            .flatten()
+            .max()
+    }
     pub fn new(policy: LivePolicy) -> CapabilityCensus {
         CapabilityCensus {
             policy,

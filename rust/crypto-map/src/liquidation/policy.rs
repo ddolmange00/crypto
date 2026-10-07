@@ -5,6 +5,7 @@
 //! with/without comparison (ablation arm ㉓), never a reproduction of a vendor model.
 use crypto_domain::num::{Dur, Money};
 use crypto_domain::symbol::Symbol;
+use serde::Serialize;
 
 use super::LiqMapError;
 
@@ -76,7 +77,7 @@ pub fn hyperliquid_mmr_ppm(max_leverage: u32) -> i64 {
 }
 
 /// Every scalar the map depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LiqMapPolicy {
     /// Mass kept per 5m step (ppb): `2^(-5 min / half-life)` with half-life 24 h = 0.997596133
     /// (computed offline: `round(2 ** (-5 / 1440) * 1e9)`; the kernel uses no transcendental,

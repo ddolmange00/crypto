@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.derivs.v1",
+  "title": "Readmodel derivs v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "value": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "available_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "provenance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "price_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "value_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "secondary_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rate_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "percentile_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "received_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "admitted_cut_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "taker_buy_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "taker_sell_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "first_trade_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_trade_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "assessed_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "epoch_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "lo_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hi_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "long_liq_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "short_liq_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "bucket_width_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "intervals": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "intervals_with_oi": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "intervals_with_venue": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "total_rows": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "visible_rows": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "evidence_fed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "direction": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "complete": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "venues_expected": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "venues_present": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "funding_venues": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

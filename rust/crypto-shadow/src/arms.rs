@@ -53,7 +53,8 @@ impl TradeBar {
 }
 
 /// One price level of a coherent top-N book revision (ARCHITECTURE §3-3 R7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BookLevel {
     pub px: Px,
     pub qty: Qty,
@@ -61,7 +62,8 @@ pub struct BookLevel {
 
 /// Coherent top-N book: bids descending, asks ascending, best first (OBS-07 "같은 coherent book
 /// revision").
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BookSnapshot {
     pub bids: Vec<BookLevel>,
     pub asks: Vec<BookLevel>,
@@ -97,7 +99,8 @@ impl BookSnapshot {
 }
 
 /// One public aggregate trade (ARCHITECTURE §3-3 R9 raw, order-active window).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AggTrade {
     pub agg_id: u64,
     pub px: Px,

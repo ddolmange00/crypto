@@ -4,8 +4,11 @@
 //! contain authenticated order, signature or private-endpoint capability.
 #![forbid(unsafe_code)]
 
+pub mod checkpoint;
+pub mod control_inbox;
 pub mod holdout;
 pub mod lake;
 pub mod ledger;
+pub mod readmodel;
 pub mod retention;
 pub mod tape;

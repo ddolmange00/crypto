@@ -42,6 +42,9 @@ use crypto_scenario::tags::SymbolCapabilities;
 
 use crate::dump::DumpError;
 
+mod snapshot;
+pub use snapshot::{FiveMinuteBarsSnapshot, SweepBookSnapshot, TrackSweepSnapshot};
+
 /// 1m bars kept for `ATR_1m` (Wilder `map.atr` = 14 needs 15; the rest absorbs the seed).
 pub const RECENT_MINUTES: usize = 64;
 /// 5m bars kept for `ATR_5m` (same reading as [`RECENT_MINUTES`]).

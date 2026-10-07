@@ -23,6 +23,22 @@ pub struct DataAxisSwitches {
     pub oi_aggregate: bool,
 }
 impl DataAxisSwitches {
+    pub fn from_providers(
+        providers: impl IntoIterator<Item = crypto_scenario::evidence::EvidenceProvider>,
+    ) -> Self {
+        let mut switches = Self::default();
+        for provider in providers {
+            use crypto_scenario::evidence::EvidenceProvider as P;
+            match provider {
+                P::FearGreed => switches.sentiment = true,
+                P::StablecoinLiquidity => switches.liquidity = true,
+                P::CotPositioning => switches.cot = true,
+                P::OiAggregateFunding => switches.oi_aggregate = true,
+                _ => {}
+            }
+        }
+        switches
+    }
     pub fn apply(self, context: &mut ContextSwitches) {
         context.sentiment = self.sentiment;
         context.liquidity = self.liquidity;
@@ -88,6 +104,7 @@ impl SlowDataContext {
             liquidity: self.liquidity.as_ref().and_then(|c| c.read(at)),
             cot: self.cot.as_ref().and_then(|c| c.read(symbol, at)),
             oi_aggregate: None,
+            package_evidence: None,
         }
     }
     pub fn identity(&self) -> Option<SlowDataIdentity> {
@@ -116,22 +133,93 @@ pub fn read_data_axes(
     symbol: Symbol,
     at: Ts,
 ) -> DataAxisReadings {
+    use crypto_scenario::data_axes::{AxisAssessment as A, AxisUnknownReason as U};
+    use crypto_scenario::evidence::context::PackageEvidenceFrame;
+    if !switches.sentiment && !switches.liquidity && !switches.cot && !switches.oi_aggregate {
+        return DataAxisReadings::default();
+    }
+    let selected = |on: bool, loaded: Option<A>| {
+        if !on {
+            A::unavailable(U::Disabled)
+        } else {
+            loaded.unwrap_or_else(|| A::unavailable(U::Missing))
+        }
+    };
+    let frame = PackageEvidenceFrame {
+        assessed_at: at,
+        sentiment: selected(
+            switches.sentiment,
+            switches
+                .sentiment
+                .then(|| {
+                    slow.sentiment.as_ref().map(|c| {
+                        crypto_scenario::sentiment_ctx::assess_sentiment(
+                            &c.rows,
+                            at,
+                            &SentimentPolicy::INITIAL,
+                        )
+                    })
+                })
+                .flatten(),
+        ),
+        liquidity: selected(
+            switches.liquidity,
+            switches
+                .liquidity
+                .then(|| {
+                    slow.liquidity.as_ref().map(|c| {
+                        crypto_scenario::liquidity_ctx::assess_liquidity(
+                            &c.rows,
+                            at,
+                            &LiquidityPolicy::INITIAL,
+                        )
+                    })
+                })
+                .flatten(),
+        ),
+        cot: if switches.cot && !matches!(symbol, Symbol::BTC | Symbol::ETH) {
+            A::unavailable(U::StructuralMissing)
+        } else {
+            selected(
+                switches.cot,
+                switches
+                    .cot
+                    .then(|| {
+                        slow.cot
+                            .as_ref()
+                            .and_then(|c| c.series.get(&symbol))
+                            .map(|s| {
+                                crypto_scenario::cot_ctx::assess_cot(
+                                    &s.rows,
+                                    at,
+                                    &CotPolicy::INITIAL,
+                                )
+                            })
+                    })
+                    .flatten(),
+            )
+        },
+        oi_aggregate: selected(
+            switches.oi_aggregate,
+            switches
+                .oi_aggregate
+                .then(|| {
+                    oi.and_then(|c| c.series.get(&symbol)).map(|s| {
+                        crypto_scenario::oi_aggregate_ctx::assess_oi_aggregate(
+                            &s.rows,
+                            at,
+                            &crypto_scenario::oi_aggregate_ctx::OiAggregatePolicy::INITIAL,
+                        )
+                    })
+                })
+                .flatten(),
+        ),
+    };
     DataAxisReadings {
-        sentiment: switches
-            .sentiment
-            .then(|| slow.sentiment.as_ref().and_then(|c| c.read(at)))
-            .flatten(),
-        liquidity: switches
-            .liquidity
-            .then(|| slow.liquidity.as_ref().and_then(|c| c.read(at)))
-            .flatten(),
-        cot: switches
-            .cot
-            .then(|| slow.cot.as_ref().and_then(|c| c.read(symbol, at)))
-            .flatten(),
-        oi_aggregate: switches
-            .oi_aggregate
-            .then(|| oi.and_then(|c| c.read(symbol, at)))
-            .flatten(),
+        sentiment: frame.sentiment.reading,
+        liquidity: frame.liquidity.reading,
+        cot: frame.cot.reading,
+        oi_aggregate: frame.oi_aggregate.reading,
+        package_evidence: Some(frame),
     }
 }

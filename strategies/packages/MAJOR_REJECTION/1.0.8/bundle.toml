@@ -1,0 +1,80 @@
+# Structural rejection campaign; authored, economically unmeasured.
+schema = "crypto.v3.strategy_bundle.v1"
+id = "MAJOR_REJECTION"
+version = "1.0.8"
+title = "메이저 구조 반전 — 지지 반등 롱 · 저항 거부 숏 · 확인된 눌림 재개 확대"
+lifecycle = "DRAFT"
+
+[compatibility]
+engine_versions = ["crypto-runtime.kernel.v55"]
+[compatibility.primitives]
+MAP = "map:v3_initial:crypto-runtime.kernel.v55"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v55"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v55"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v55"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v55"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v55"
+RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
+
+[scope]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]
+variants = ["SB-R", "RF-R"]
+required_capabilities = ["OHLCV_1M"]
+optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
+
+[[recipes]]
+key = { id = "MJR_REJECTION", version = "1.0.0" }
+content_hash = "1d093af9103e53666f5c7a768c60e07ff3c0577b60d939f62ce584d32a9051b5"
+
+[regime]
+# unverified initial thesis: aligned rejection or independently supportive liquidity.
+# Missing context stays Unknown on its branch; common risk/alignment remains authoritative.
+eligible_when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "STABLECOIN_LIQUIDITY", stance = "SUPPORTING", phase = "REGIME", optional = true } } }] }
+
+[scenario]
+create_when = { all = [{ fact = { grade = "MAJOR" } }, { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "FEAR_GREED", stance = "SUPPORTING", phase = "SCENARIO_CREATE", optional = true } } }] }] }
+invalidate_when = { all = [{ fact = { alignment = "AGAINST" } }, { fact = { evidence = { source = "OI_AGGREGATE_FUNDING", stance = "CONFLICTING", phase = "SCENARIO_INVALIDATE", optional = true } } }] }
+ranking = "COMMON_TOTAL_ORDER"
+[scenario.limits]
+# unverified initial: retained reference bounds; net room includes trading costs.
+min_room_r = "1.2"
+max_ttl_bars = 24
+
+[entry]
+cancellation = "SC_CORE_STAGE_TABLE"
+expiry = "SC_CORE_STAGE_TABLE"
+reentry = "SC_CORE_REENTRY_TABLE"
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+[[entry.stages]]
+recipe_id = "MJR_REJECTION"
+stage = "SCOUT"
+when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "FEAR_GREED", stance = "SUPPORTING", phase = "ENTRY", optional = true } } }] }
+[[entry.stages]]
+recipe_id = "MJR_REJECTION"
+stage = "CONFIRMATION"
+when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "OI_AGGREGATE_FUNDING", stance = "SUPPORTING", phase = "ENTRY", optional = true } } }] }
+[[entry.stages]]
+recipe_id = "MJR_REJECTION"
+stage = "CONVICTION"
+when = { condition = { recipe_id = "MJR_REJECTION", condition_id = "swing_k_trail" } }
+
+[management]
+rule = "CAMPAIGN_COMMON_MATRIX"
+[[management.bindings]]
+recipe_id = "MJR_REJECTION"
+build_when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "OI_AGGREGATE_FUNDING", stance = "SUPPORTING", phase = "MANAGEMENT", optional = true } } }] }
+# Fresh confirmed pivots and directional resumption are additional requirements;
+# permission never replaces the shared profitable-inventory/risk/no-retreat gates.
+pyramid_when = { all = [{ condition = { recipe_id = "MJR_REJECTION", condition_id = "proof_pullback_resume" } }, { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "COT_POSITIONING", stance = "SUPPORTING", phase = "MANAGEMENT", optional = true } } }] }] }
+promote_when = { fact = { alignment = "WITH" } }
+replan_when = { fact = { always = true } }
+
+[verification]
+economic_status = "UNMEASURED"
+evidence_refs = []
+experiment_refs = []
+input_manifest_refs = []
+policy_fingerprint_refs = []
+fixtures = ["rust/crypto-runtime/tests/major_structure.rs"]
+counterexamples = ["T01", "T12", "T13", "T19", "T38", "T50", "T53", "T54", "T127"]

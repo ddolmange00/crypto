@@ -7,6 +7,17 @@ use crypto_domain::ids::LayerId;
 use crypto_domain::num::{Qty, Ts};
 
 use super::{AccountingError, ReduceScope};
+use crate::snapshot::{SnapshotBudget, SnapshotError, financial, ordered_map, require};
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InventoryHistorySnapshot {
+    pub floor: Option<Ts>,
+    pub before_floor: Qty,
+    pub economic: Vec<(Ts, Qty)>,
+    pub cohorts: Vec<(LayerId, Vec<(Ts, Qty)>)>,
+    pub surviving: Vec<(Ts, Qty)>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct InventoryHistory {
@@ -19,6 +30,142 @@ pub(super) struct InventoryHistory {
 }
 
 impl InventoryHistory {
+    pub(super) fn capture_snapshot(&self) -> InventoryHistorySnapshot {
+        InventoryHistorySnapshot {
+            floor: self.floor,
+            before_floor: self.before_floor,
+            economic: self.economic.iter().map(|(at, qty)| (*at, *qty)).collect(),
+            cohorts: self
+                .cohorts
+                .iter()
+                .map(|(id, lots)| (*id, lots.iter().map(|(at, qty)| (*at, *qty)).collect()))
+                .collect(),
+            surviving: self.surviving.iter().map(|(at, qty)| (*at, *qty)).collect(),
+        }
+    }
+
+    pub(super) fn restore_snapshot_checked(
+        snapshot: InventoryHistorySnapshot,
+        budget: &mut SnapshotBudget,
+    ) -> Result<Self, SnapshotError> {
+        budget.charge(snapshot.economic.len())?;
+        budget.charge(snapshot.cohorts.len())?;
+        budget.charge(snapshot.surviving.len())?;
+        for (_, lots) in &snapshot.cohorts {
+            budget.charge(lots.len())?;
+        }
+        require(
+            snapshot.before_floor.0 >= 0,
+            "negative inventory before history floor",
+        )?;
+        require(
+            snapshot.floor.is_some() || snapshot.before_floor.0 == 0,
+            "unbounded history has nonzero prior inventory",
+        )?;
+        let economic = ordered_map(snapshot.economic)?;
+        let surviving = ordered_map(snapshot.surviving)?;
+        let cohorts = ordered_map(snapshot.cohorts)?
+            .into_iter()
+            .map(|(id, lots)| Ok((id, ordered_map(lots)?)))
+            .collect::<Result<BTreeMap<_, _>, SnapshotError>>()?;
+        let inside = |at: Ts| snapshot.floor.is_none_or(|floor| at >= floor);
+        require(
+            economic.iter().all(|(at, qty)| inside(*at) && qty.0 >= 0),
+            "invalid economic inventory point",
+        )?;
+        require(
+            cohorts
+                .values()
+                .all(|lots| lots.iter().all(|(at, qty)| inside(*at) && qty.0 > 0)),
+            "invalid surviving cohort",
+        )?;
+        require(
+            surviving.iter().all(|(at, qty)| inside(*at) && qty.0 > 0),
+            "invalid cumulative surviving inventory",
+        )?;
+        let mut restored = Self {
+            floor: snapshot.floor,
+            before_floor: snapshot.before_floor,
+            economic,
+            cohorts,
+            surviving: BTreeMap::new(),
+        };
+        restored.rebuild_surviving().map_err(financial)?;
+        require(
+            restored.surviving == surviving,
+            "surviving curve differs from entry cohorts",
+        )?;
+        restored.validate_surviving_economic_curve()?;
+        Ok(restored)
+    }
+
+    // Through(t) includes entry cohorts at t; compare with economic holdings after all changes
+    // at t. Folded pre-floor cohorts sit at floor and use before_floor plus any floor changes.
+    fn validate_surviving_economic_curve(&self) -> Result<(), SnapshotError> {
+        let mut economic = self.economic.iter().peekable();
+        let mut surviving = self.surviving.iter().peekable();
+        let mut held = self.before_floor;
+        let mut eligible = Qty(0);
+        loop {
+            let next = match (economic.peek(), surviving.peek()) {
+                (Some((at, _)), Some((entry, _))) => **at.min(entry),
+                (Some((at, _)), None) | (None, Some((at, _))) => **at,
+                (None, None) => break,
+            };
+            if economic.peek().is_some_and(|(at, _)| **at == next)
+                && let Some((_, qty)) = economic.next()
+            {
+                held = *qty;
+            }
+            if surviving.peek().is_some_and(|(at, _)| **at == next)
+                && let Some((_, qty)) = surviving.next()
+            {
+                eligible = *qty;
+            }
+            require(
+                eligible <= held,
+                "surviving cohorts precede economic inventory",
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_layers(
+        &self,
+        layers: &BTreeMap<LayerId, super::LayerBook>,
+    ) -> Result<(), SnapshotError> {
+        require(
+            self.cohorts.keys().all(|id| layers.contains_key(id)),
+            "inventory cohort names an unknown layer",
+        )?;
+        let filled = layers.values().try_fold(0_i128, |sum, layer| {
+            sum.checked_add(i128::from(layer.filled_qty.0))
+                .ok_or(SnapshotError::Invalid("cumulative entry quantity overflow"))
+        })?;
+        require(
+            i128::from(self.before_floor.0) <= filled
+                && self
+                    .economic
+                    .values()
+                    .all(|qty| i128::from(qty.0) <= filled),
+            "historical inventory exceeds all recorded entry fills",
+        )?;
+        for (id, layer) in layers {
+            let total = self
+                .cohorts
+                .get(id)
+                .into_iter()
+                .flat_map(|lots| lots.values())
+                .try_fold(Qty(0), |sum, qty| sum.checked_add(*qty))
+                .map_err(financial)?;
+            require(
+                total == layer.open_qty,
+                "layer inventory differs from surviving cohorts",
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn floor(&self) -> Option<Ts> {
         self.floor
     }

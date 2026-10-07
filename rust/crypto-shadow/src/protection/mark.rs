@@ -18,6 +18,9 @@
 use crypto_domain::num::{Dur, NumError, Px, Ts};
 use crypto_domain::shadow::MarkSource;
 use crypto_domain::symbol::{Side, Symbol};
+use serde::{Deserialize, Serialize};
+
+mod snapshot;
 
 /// Protection-evaluator policy (STRATEGY §9 EXEC-00 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,12 +100,14 @@ impl MarkMinute {
 }
 
 /// How a minute was judged (`PROT_UNION` = S2 ∨ S4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum JudgeBasis {
     MarkWs,
     MarkSampled,
     ProtUnion,
     MarkOfficial,
+    #[serde(rename = "LAST_1M")]
     Last1m,
 }
 

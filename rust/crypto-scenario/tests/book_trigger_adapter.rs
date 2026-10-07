@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use crypto_domain::ids::{CardId, Digest32, LevelId, RecipeId, Revision, ViewId};
 use crypto_domain::level::StructuralRole;
 use crypto_domain::level::{ApproachSide, EpisodeGeom, EpisodeGeomFields, LsmPhase, LsmState};
+use crypto_domain::level::{LevelEventKey, LevelEventKind};
 use crypto_domain::num::{Px, Rate};
 use crypto_domain::scenario::{
     CardPin, CardVariant, EntryStage, FirstTargetRef, ScenarioCard, ScenarioCardFields,
@@ -168,6 +169,13 @@ fn book_view_feeds_trigger_and_intent() -> TestResult {
     let view = BookCardContext {
         card: &card,
         package_review: None,
+        created_by: LevelEventKey {
+            track_id: TRACK,
+            stf: Tf::H1,
+            episode_id: EPISODE,
+            kind: LevelEventKind::Touch,
+            bar_close_time: at(60),
+        },
         pair: None,
         consume: ConsumeKey::Touch(TOUCH),
         anchor: anchor(&geometry),

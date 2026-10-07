@@ -6,13 +6,15 @@
 //! crashed job converges to the same functional state as an uninterrupted run (same jobs, states,
 //! paths, hashes and generation; only the `*_at_ms` fields carry the rerun's clock).
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crypto_domain::canonical::encode_canonical;
 use serde::{Deserialize, Serialize};
 
 use super::archive::{
-    StagedCopy, VerifyReport, build_dst_path, is_name, is_partition, validate_source_path,
+    ArchiveBounds, StagedCopy, VerifyReport, build_dst_path, is_name, is_partition,
+    validate_source_path,
 };
 use super::durable::{create_dir_all, write_file_atomic};
 use super::error::RetentionError;
@@ -243,10 +245,62 @@ pub fn manifest_path(archive_root: &Path, store: &str) -> PathBuf {
 /// `source_removed` job whose rule keeps its originals — only
 /// [`SourceRemovalRule::AfterGrace`] jobs ever reach that state.
 pub fn load_manifest(archive_root: &Path, store: &str) -> Result<ArchiveManifest, RetentionError> {
-    let path = manifest_path(archive_root, store);
-    let bytes = match std::fs::read(&path) {
+    load_manifest_impl(archive_root, store, None)
+}
+
+/// Owner-supplied bounds apply before reading or decoding the canonical manifest. Missing
+/// manifests remain empty; existing public wire and validation are shared with the legacy API.
+pub fn load_manifest_bounded(
+    archive_root: &Path,
+    store: &str,
+    bounds: &ArchiveBounds,
+) -> Result<ArchiveManifest, RetentionError> {
+    bounds.validate()?;
+    load_manifest_impl(archive_root, store, Some(bounds))
+}
+
+fn load_manifest_impl(
+    archive_root: &Path,
+    store: &str,
+    bounds: Option<&ArchiveBounds>,
+) -> Result<ArchiveManifest, RetentionError> {
+    load_manifest_at(
+        archive_root,
+        &manifest_path(archive_root, store),
+        store,
+        bounds,
+        false,
+    )
+}
+
+/// A replica changes only the physical read location. Source/destination layout validation
+/// still uses the immutable origin root, and a missing replica manifest is never an empty one.
+pub(crate) fn load_replica_manifest_bounded(
+    origin_root: &Path,
+    physical_path: &Path,
+    store: &str,
+    bounds: &ArchiveBounds,
+) -> Result<ArchiveManifest, RetentionError> {
+    bounds.validate()?;
+    load_manifest_at(origin_root, physical_path, store, Some(bounds), true)
+}
+
+fn load_manifest_at(
+    archive_root: &Path,
+    physical_path: &Path,
+    store: &str,
+    bounds: Option<&ArchiveBounds>,
+    required: bool,
+) -> Result<ArchiveManifest, RetentionError> {
+    if bounds.is_some() && !is_name(store, false) {
+        return Err(RetentionError::InvalidRequest(
+            "invalid archive store owner".into(),
+        ));
+    }
+    let path = physical_path.to_path_buf();
+    let bytes = match read_manifest_bytes(&path, bounds) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => {
             return Ok(ArchiveManifest::new(store));
         }
         Err(e) => return Err(RetentionError::io(&path)(e)),
@@ -277,7 +331,63 @@ pub fn load_manifest(archive_root: &Path, store: &str) -> Result<ArchiveManifest
             )));
         }
     }
+    if let Some(bounds) = bounds {
+        validate_manifest_bounds(&manifest, bounds)?;
+    }
     Ok(manifest)
+}
+
+fn read_manifest_bytes(path: &Path, bounds: Option<&ArchiveBounds>) -> std::io::Result<Vec<u8>> {
+    let Some(bounds) = bounds else {
+        return std::fs::read(path);
+    };
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(bounds.max_manifest_bytes + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > bounds.max_manifest_bytes {
+        return Err(std::io::Error::other(
+            "archive manifest exceeds its byte bound",
+        ));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn validate_manifest_bounds(
+    manifest: &ArchiveManifest,
+    bounds: &ArchiveBounds,
+) -> Result<(), RetentionError> {
+    bounds.validate()?;
+    let invalid = || RetentionError::InvalidRequest("archive manifest exceeds owner bounds".into());
+    if manifest.jobs.len() > bounds.max_jobs
+        || manifest.generation < 0
+        || manifest.generation == i64::MAX
+    {
+        return Err(invalid());
+    }
+    let mut ids = BTreeSet::new();
+    for job in &manifest.jobs {
+        let bytes = job.sources.iter().try_fold(0_u64, |n, s| {
+            u64::try_from(s.bytes).ok().and_then(|b| n.checked_add(b))
+        });
+        if !ids.insert(&job.job_id)
+            || job.part_gen == i64::MAX
+            || job.sources.is_empty()
+            || job.sources.len() > bounds.max_sources
+            || bytes.is_none_or(|n| n > bounds.max_source_bytes)
+            || u64::try_from(job.row_count)
+                .ok()
+                .is_none_or(|n| n == 0 || n > bounds.max_rows)
+            || job.dst_bytes.is_some_and(|n| {
+                u64::try_from(n)
+                    .ok()
+                    .is_none_or(|n| n == 0 || n > bounds.max_copy_bytes)
+            })
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
 }
 
 /// Upserts `entry` and durably replaces the manifest file. Returns `false` (nothing written)
@@ -286,6 +396,24 @@ pub(crate) fn update_manifest_job(
     archive_root: &Path,
     manifest: &mut ArchiveManifest,
     entry: &ArchiveJobEntry,
+) -> Result<bool, RetentionError> {
+    update_manifest_job_impl(archive_root, manifest, entry, None)
+}
+
+pub(crate) fn update_manifest_job_bounded(
+    archive_root: &Path,
+    manifest: &mut ArchiveManifest,
+    entry: &ArchiveJobEntry,
+    bounds: &ArchiveBounds,
+) -> Result<bool, RetentionError> {
+    update_manifest_job_impl(archive_root, manifest, entry, Some(bounds))
+}
+
+fn update_manifest_job_impl(
+    archive_root: &Path,
+    manifest: &mut ArchiveManifest,
+    entry: &ArchiveJobEntry,
+    bounds: Option<&ArchiveBounds>,
 ) -> Result<bool, RetentionError> {
     let mut next = manifest.clone();
     let was_published = match next.jobs.iter_mut().find(|job| job.job_id == entry.job_id) {
@@ -302,13 +430,24 @@ pub(crate) fn update_manifest_job(
         }
     };
     if was_published != entry.state.is_published() {
-        next.generation += 1;
+        next.generation = next.generation.checked_add(1).ok_or_else(|| {
+            RetentionError::InvalidRequest("archive manifest generation exhausted".into())
+        })?;
+    }
+    let bytes = encode_manifest(&next)?;
+    if let Some(bounds) = bounds {
+        validate_manifest_bounds(&next, bounds)?;
+        if bytes.len() as u64 > bounds.max_manifest_bytes {
+            return Err(RetentionError::InvalidRequest(
+                "archive manifest publication exceeds its byte bound".into(),
+            ));
+        }
     }
     let path = manifest_path(archive_root, &manifest.store);
     if let Some(parent) = path.parent() {
         create_dir_all(parent)?;
     }
-    write_file_atomic(&path, &encode_manifest(&next)?)?;
+    write_file_atomic(&path, &bytes)?;
     *manifest = next;
     Ok(true)
 }

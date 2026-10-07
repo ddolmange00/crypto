@@ -48,6 +48,7 @@ fn four_items_change_evidence_only_through_creation_and_trigger() -> TestResult 
         liquidity: reading(AxisDirection::SupportsShort),
         cot: reading(AxisDirection::SupportsLong),
         oi_aggregate: reading(AxisDirection::SupportsShort),
+        package_evidence: None,
     };
     let mut on = book_new();
     let mut off = book_new();

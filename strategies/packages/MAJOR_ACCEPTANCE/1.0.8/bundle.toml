@@ -1,0 +1,82 @@
+# Structural breakout/breakdown campaign; authored, economically unmeasured.
+# Package permission is followed by common risk, capital, kill and shadow effect approval.
+schema = "crypto.v3.strategy_bundle.v1"
+id = "MAJOR_ACCEPTANCE"
+version = "1.0.8"
+title = "메이저 구조 돌파 — 저항 돌파 롱 · 지지 이탈 숏 · 목표 수용 후 리테스트 확대"
+lifecycle = "DRAFT"
+
+[compatibility]
+engine_versions = ["crypto-runtime.kernel.v55"]
+[compatibility.primitives]
+MAP = "map:v3_initial:crypto-runtime.kernel.v55"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v55"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v55"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v55"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v55"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v55"
+RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
+
+[scope]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]
+variants = ["RB-R", "SX-A"]
+required_capabilities = ["OHLCV_1M"]
+optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
+
+[[recipes]]
+key = { id = "B", version = "1.0.0" }
+content_hash = "1e44321fb2d6f54c285d46ba3102a3d11045e12769977e5190d6159aaa22fe38"
+
+[regime]
+# unverified initial thesis: trend alignment or independently supportive liquidity.
+# Departure/retest/ACCEPT and the common risk gates still qualify every actual entry.
+eligible_when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "STABLECOIN_LIQUIDITY", stance = "SUPPORTING", phase = "REGIME", optional = true } } }] }
+
+[scenario]
+create_when = { all = [{ fact = { grade = "MAJOR" } }, { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "FEAR_GREED", stance = "SUPPORTING", phase = "SCENARIO_CREATE", optional = true } } }] }] }
+invalidate_when = { all = [{ fact = { alignment = "AGAINST" } }, { fact = { evidence = { source = "OI_AGGREGATE_FUNDING", stance = "CONFLICTING", phase = "SCENARIO_INVALIDATE", optional = true } } }] }
+ranking = "COMMON_TOTAL_ORDER"
+[scenario.limits]
+# unverified initial: retained reference bounds, not an optimized profit claim.
+min_room_r = "1.2"
+max_ttl_bars = 24
+
+[entry]
+cancellation = "SC_CORE_STAGE_TABLE"
+expiry = "SC_CORE_STAGE_TABLE"
+reentry = "SC_CORE_REENTRY_TABLE"
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+[[entry.stages]]
+recipe_id = "B"
+stage = "SCOUT"
+when = { all = [{ condition = { recipe_id = "B", condition_id = "scout_close_break_15m" } }, { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "FEAR_GREED", stance = "SUPPORTING", phase = "ENTRY", optional = true } } }] }] }
+[[entry.stages]]
+recipe_id = "B"
+stage = "CONFIRMATION"
+when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "OI_AGGREGATE_FUNDING", stance = "SUPPORTING", phase = "ENTRY", optional = true } } }] }
+[[entry.stages]]
+recipe_id = "B"
+stage = "CONVICTION"
+when = { condition = { recipe_id = "B", condition_id = "swing_k_trail" } }
+
+[management]
+rule = "CAMPAIGN_COMMON_MATRIX"
+[[management.bindings]]
+recipe_id = "B"
+build_when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "OI_AGGREGATE_FUNDING", stance = "SUPPORTING", phase = "MANAGEMENT", optional = true } } }] }
+# B declares ACCEPT/retest only. R11 requires the actual target ACCEPT, profitable
+# WITH/promoted inventory, next-target room and common PYRAMID risk eligibility.
+# Posting the retest limit is distinct from its later native fill.
+pyramid_when = { any = [{ fact = { alignment = "WITH" } }, { fact = { evidence = { source = "COT_POSITIONING", stance = "SUPPORTING", phase = "MANAGEMENT", optional = true } } }] }
+promote_when = { fact = { alignment = "WITH" } }
+replan_when = { fact = { always = true } }
+
+[verification]
+economic_status = "UNMEASURED"
+evidence_refs = []
+experiment_refs = []
+input_manifest_refs = []
+policy_fingerprint_refs = []
+fixtures = ["rust/crypto-runtime/tests/major_structure.rs"]
+counterexamples = ["T01", "T19", "T33", "T38", "T55", "T71", "T95", "T127"]

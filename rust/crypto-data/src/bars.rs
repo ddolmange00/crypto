@@ -63,20 +63,23 @@ use crypto_domain::error::ContractError;
 use crypto_domain::num::{NumError, Ts};
 use crypto_domain::symbol::Venue;
 use crypto_domain::time::{Tf, TimeError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 mod aggregate;
 mod aggregator;
 mod hash;
 
-pub use aggregator::{BarAggregator, MinuteApplied, WorkingSetSize};
+pub use aggregator::{
+    BAR_AGGREGATOR_SNAPSHOT_VERSION, BarAggregator, BarAggregatorSnapshot, BarIntervalKey,
+    DerivedIntervalSnapshot, MinuteApplied, SealedDayRange, WorkingSetSize,
+};
 pub use hash::{BAR_SERIES_HASH_TAG, compute_series_hash};
 
 /// Derived timeframes (R2 = the §5-5 Bar order without 1m), highest first (`tf_rank` order).
 pub const DERIVED_TFS: [Tf; 7] = [Tf::MO1, Tf::W1, Tf::D1, Tf::H4, Tf::H1, Tf::M15, Tf::M5];
 
 /// Meaning of a source minute without a bar (§3-10 `empty_interval_semantics`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmptyIntervalSemantics {
     /// Data missing (Binance kline): a derived interval that lacks it is not complete.
     Gap,
@@ -96,7 +99,8 @@ impl EmptyIntervalSemantics {
 }
 
 /// Source minutes behind a derived interval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Coverage {
     /// Applied 1m bars inside the interval (up to the boundary for a provisional record).
     pub present: u32,
@@ -111,7 +115,7 @@ impl Coverage {
 }
 
 /// Lifecycle of a derived interval (see the module rules).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BarStatus {
     /// Interval still open at the boundary; never finalized.
@@ -186,6 +190,10 @@ impl DerivedInterval {
 /// Why a bar operation was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BarError {
+    #[error("seed-tail reconstruction refused: {reason}")]
+    SeedTailReconstruction { reason: &'static str },
+    #[error("invalid bar aggregator snapshot: {reason}")]
+    InvalidSnapshot { reason: &'static str },
     #[error(transparent)]
     Contract(#[from] ContractError),
     #[error(transparent)]

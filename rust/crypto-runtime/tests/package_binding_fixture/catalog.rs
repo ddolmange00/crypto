@@ -8,9 +8,10 @@ pub fn load_catalog() -> Result<BundleCatalog, Box<dyn std::error::Error>> {
     let archived = load_bundle_catalog(&root.join("strategies"))?;
     let mut selected = BundleCatalog::default();
     for (key, bundle) in archived.iter() {
-        if key.version == "0.1.0"
-            || bundle.ir().engine_version
-                == crypto_runtime::replay::kernel_run::KERNEL_ENGINE_VERSION
+        if matches!(key.id.as_str(), "REFERENCE_A" | "REFERENCE_B")
+            && (key.version == "0.1.0"
+                || bundle.ir().engine_version
+                    == crypto_runtime::replay::kernel_run::KERNEL_ENGINE_VERSION)
         {
             selected.insert(bundle.clone())?;
         }

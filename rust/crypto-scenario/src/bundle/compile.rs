@@ -1,5 +1,7 @@
 //! TOML declaration + content-pinned recipes -> canonical, resolved full-bundle IR. Pure compiler.
-use super::expression::{ConditionRef, Program, compile_expression};
+use super::expression::{
+    ConditionRef, EvidencePhase, Program, compile_expression_for_phase as compile_expression,
+};
 use super::recipe_ir::{RecipeIr, ResolvedCondition, build_recipe_ir, load_referenced_recipe};
 use super::source::BundleDeclaration;
 use super::validate::{validate_declaration, validate_recipe_coverage};
@@ -142,10 +144,25 @@ fn compile_declaration(
         );
     }
     validate_recipe_coverage(&source, &recipes, common)?;
-    let regime = compile_expression(&source.regime.eligible_when, &index, None)?;
+    let regime = compile_expression(
+        &source.regime.eligible_when,
+        &index,
+        None,
+        EvidencePhase::Regime,
+    )?;
     let scenario = ScenarioPrograms {
-        create: compile_expression(&source.scenario.create_when, &index, None)?,
-        invalidate: compile_expression(&source.scenario.invalidate_when, &index, None)?,
+        create: compile_expression(
+            &source.scenario.create_when,
+            &index,
+            None,
+            EvidencePhase::ScenarioCreate,
+        )?,
+        invalidate: compile_expression(
+            &source.scenario.invalidate_when,
+            &index,
+            None,
+            EvidencePhase::ScenarioInvalidate,
+        )?,
     };
     let entry = source
         .entry
@@ -155,7 +172,12 @@ fn compile_declaration(
             Ok(EntryProgram {
                 recipe_id: binding.recipe_id.clone(),
                 stage: binding.stage,
-                when: compile_expression(&binding.when, &index, Some(&binding.recipe_id))?,
+                when: compile_expression(
+                    &binding.when,
+                    &index,
+                    Some(&binding.recipe_id),
+                    EvidencePhase::Entry,
+                )?,
             })
         })
         .collect::<Result<_, RecipeError>>()?;
@@ -171,21 +193,25 @@ fn compile_declaration(
                         &binding.build_when,
                         &index,
                         Some(&binding.recipe_id),
+                        EvidencePhase::Management,
                     )?,
                     pyramid: compile_expression(
                         &binding.pyramid_when,
                         &index,
                         Some(&binding.recipe_id),
+                        EvidencePhase::Management,
                     )?,
                     promote: compile_expression(
                         &binding.promote_when,
                         &index,
                         Some(&binding.recipe_id),
+                        EvidencePhase::Management,
                     )?,
                     replan: compile_expression(
                         &binding.replan_when,
                         &index,
                         Some(&binding.recipe_id),
+                        EvidencePhase::Management,
                     )?,
                 },
             ))

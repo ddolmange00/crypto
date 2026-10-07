@@ -86,7 +86,8 @@ pub enum ViewError {
 }
 
 /// `A_s`-scaled OBS-04 widths on the e8 grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ViewScales {
     /// `w_m = map.member_w · A_s`, ceil.
     pub member_w: Px,

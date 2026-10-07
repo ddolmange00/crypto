@@ -14,14 +14,12 @@
 //! planning (REST serves what the host does not deliver over WS) · [`rollup`] capture-only 1m
 //! rollups · [`recorder`] the capture loop, its start mode and its dry-run plan.
 //!
-//! Host reality this build expects (Arm A `binance_streams.py` "SUBSCRIBED != DELIVERED", measured
-//! 2026-09-05 on this host): bookTicker and depth deliver; markPrice@1s, kline_1m and aggTrade
-//! connect but deliver 0 frames. The census turns the silent kinds MISSING, drops them from the
-//! next subscription, and MARK / OHLCV_1M / TRADE are served by REST (premiumIndex, klines,
-//! aggTrades). This is verified against synthetic frames only; the real host census is the
-//! C80-11 run (needs approval).
+//! Delivery is measured by the census for each routed source. Historical results from the old
+//! single route do not establish availability of the current public/market routes.
+pub mod books;
 pub mod census;
 pub mod clock;
+pub mod depth_fetch;
 pub mod endpoint;
 pub mod error;
 pub mod hyperliquid;

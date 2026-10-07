@@ -41,7 +41,7 @@ repository = "local"
 [workspace.dependencies]
 anyhow = "1.0.104"
 arrow = { version = "59.3.0", default-features = false, features = ["ipc", "ipc_compression"] }
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 clap = { version = "4.6.7", features = ["derive"] }
 datafusion = "55.1.0"

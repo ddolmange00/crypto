@@ -47,6 +47,9 @@ pub struct CardPackageAssessment {
     pub regime: ProgramEvaluation,
     pub create: ProgramEvaluation,
     pub eligible: bool,
+    pub readiness: crate::bundle::readiness::PackageReadiness,
+    /// Eligible alternatives are still evaluated; only the highest priority/key binds.
+    pub drop_reason: Option<String>,
 }
 
 /// Candidate context identifies the producer facts even when no card was admitted.
@@ -81,7 +84,7 @@ pub struct CardPackageReview {
 pub struct PackageReviewRecord {
     pub schema: String,
     pub at: Ts,
-    /// The next scenario close or the earliest predicate-observation expiry, whichever is sooner.
+    /// The next scenario close or the expiry of the deciding invalidation proof, whichever is sooner.
     pub valid_until: Ts,
     pub card_id: CardId,
     pub card_revision: Revision,

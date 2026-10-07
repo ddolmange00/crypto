@@ -202,8 +202,22 @@ fn a_barrier_without_a_mark_minute_blocks_increases_and_cancels_the_resting_buil
         state,
     )?;
     let intents = manage_intents(&run);
-    assert_eq!(intents.len(), 1, "{intents:?}");
-    let (at, payload) = &intents[0];
+    // This primitive fixture deliberately has no package owner. Its two priced minutes
+    // already block optional increases; the subsequent missing-mark barrier keeps its own reason.
+    assert_eq!(intents.len(), 3, "{intents:?}");
+    for (index, (at, payload)) in intents[..2].iter().enumerate() {
+        assert_eq!(*at, Ts(SYNTH_START + (index as i64 + 1) * MINUTE));
+        assert_eq!(payload["rule"], "R10");
+        assert_eq!(payload["reason"], "Blocked(UnknownUnsupported)");
+        assert!(
+            !payload["actions"]
+                .as_array()
+                .ok_or("actions")?
+                .iter()
+                .any(|a| a == "EXIT" || a == "REDUCE")
+        );
+    }
+    let (at, payload) = &intents[2];
     assert_eq!(
         *at,
         Ts(SYNTH_START + 3 * MINUTE),

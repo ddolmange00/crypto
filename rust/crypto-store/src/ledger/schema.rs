@@ -133,6 +133,42 @@ pub(crate) fn initialize(
 /// Refuses a file without the ledger tables, the append-only triggers, WAL mode or
 /// `auto_vacuum=NONE`, or with another format label; returns its identity.
 pub(crate) fn validate_schema(conn: &Connection, path: &Path) -> Result<LedgerMeta, LedgerError> {
+    validate_schema_with_read_mode(conn, path, false)
+}
+
+/// Immutable SQLite connections may report transient DELETE mode although the original
+/// main-file header attests WAL. Only this explicit standalone snapshot reader has that case.
+pub(crate) fn validate_immutable_schema(
+    conn: &Connection,
+    path: &Path,
+) -> Result<LedgerMeta, LedgerError> {
+    validate_wal_snapshot_header(path)?;
+    validate_schema_with_read_mode(conn, path, true)
+}
+
+pub(crate) fn validate_wal_snapshot_header(path: &Path) -> Result<(), LedgerError> {
+    use std::io::Read;
+    let mut header = [0_u8; 20];
+    std::fs::File::open(path)
+        .map_err(LedgerError::io(path))?
+        .read_exact(&mut header)
+        .map_err(LedgerError::io(path))?;
+    if &header[..16] != b"SQLite format 3\0" || header[18] != 2 || header[19] != 2 {
+        return Err(LedgerError::NotALedger {
+            path: path.to_path_buf(),
+            reason:
+                "cold immutable main-file header does not attest SQLite WAL read/write versions"
+                    .into(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_schema_with_read_mode(
+    conn: &Connection,
+    path: &Path,
+    immutable: bool,
+) -> Result<LedgerMeta, LedgerError> {
     let not_ledger = |reason: String| LedgerError::NotALedger {
         path: path.to_path_buf(),
         reason,
@@ -159,7 +195,9 @@ pub(crate) fn validate_schema(conn: &Connection, path: &Path) -> Result<LedgerMe
     let auto_vacuum: i64 = conn
         .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
         .map_err(sqlite())?;
-    if !mode.eq_ignore_ascii_case("wal") || auto_vacuum != 0 {
+    let valid_mode =
+        mode.eq_ignore_ascii_case("wal") || (immutable && mode.eq_ignore_ascii_case("delete"));
+    if !valid_mode || auto_vacuum != 0 {
         return Err(not_ledger(format!(
             "journal_mode {mode} / auto_vacuum {auto_vacuum}, expected wal / 0"
         )));

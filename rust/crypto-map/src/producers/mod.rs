@@ -68,13 +68,18 @@ pub mod profile;
 mod replay;
 pub mod round_levels;
 mod series;
+mod snapshot;
+mod stream;
 mod swing;
 mod volume;
 mod zone;
 
 use observation::Timeline;
+pub use replay::MapReplaySnapshot;
 pub use replay::{BookCounts, MapReplay, ReplayCounts};
 use series::SeriesSet;
+pub use snapshot::artifact::{deserialize_bar_fields_artifact, serialize_bar_fields_artifact};
+pub use stream::{MapStream, MapStreamSnapshot, StreamLimits};
 
 /// Timeframes with pivots: OBS-03 #1 lists MO1·W1·D1·4H·1H, but `map.pivot_k` (§12) has no MO1
 /// value and the canon forbids guessing one, so MO1 produces no pivots.
@@ -148,7 +153,9 @@ pub enum ProducerError {
 
 /// Direction the last rejection went (Arm A `held_direction`): `Up` = a floor held (pivot low
 /// closed above the band), `Down` = a ceiling held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum HeldDirection {
     Up,
     Down,
@@ -157,7 +164,8 @@ pub enum HeldDirection {
 /// `held_direction` · `held_intact` lineage of a pivot cluster (OBS-03 #1). The domain `LevelZone`
 /// has no field for it, so it travels beside each revision. It is a lineage fact, not the break
 /// judgement (OBS-05 owns CLOSE_BREAK / ACCEPT).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeldFacts {
     pub direction: HeldDirection,
     /// Close of the pivot bar of the latest rejection.

@@ -90,18 +90,7 @@ pub(crate) fn update_protection_claim(
         .campaigns
         .get_mut(&id)
         .ok_or_else(|| KernelError::Campaign("protection claim campaign unavailable".into()))?;
-    let Some(protection) = c.protection else {
-        return Ok(());
-    };
-    // 1 is the exchange's unlevered lower bound. An absent old leverage can only claim MORE
-    // margin (full notional), never make booked debt disappear from the shared capital gate.
-    c.claims = c
-        .ledger
-        .calculate_margin_claim(c.mgmt.leverage.max(1), protection.realtime_stop.px)
-        .map_err(|e| KernelError::Campaign(e.to_string()))?
-        .into_iter()
-        .collect();
-    Ok(())
+    crate::kernel::commitment::refresh(c)
 }
 
 pub(crate) fn reduce_limit(state: &DecisionState, id: CampaignId) -> Qty {

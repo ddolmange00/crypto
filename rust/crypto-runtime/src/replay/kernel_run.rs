@@ -22,6 +22,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+mod original;
+pub use original::OriginalAuxiliaryInputs;
+
 use crypto_domain::authority::{OperatorCommand, OperatorCommandFields, OperatorCommandKind};
 use crypto_domain::canonical::tagged_hash;
 use crypto_domain::envelope::{EventEnvelope, Provenance};
@@ -36,12 +39,13 @@ use serde::Serialize;
 
 use super::manifest::read_history_start;
 use super::{ReplayError, compute_grid_closes};
-use crate::dump::lsm::{LakeMinutes, MinuteFeed, load_history_book};
+use crate::dump::lsm::{LakeMinutes, MinuteFeed, load_replay_history_book};
 use crate::dump::{DumpSource, LakeMonths, split_months};
 use crate::funnel::FunnelReport;
 use crate::kernel::event::{EnvelopeFacts, EventPayload, StepPayloads, build_envelope};
 use crate::kernel::{FaultPlan, Kernel, KernelConfig, KernelPolicies, LedgerSink, SymbolSource};
 use crate::perf::campaign::build_spec;
+use crate::strategy_registry::bootstrap::RegistrySetup;
 
 /// Fingerprint bump handle (module docs). v2 (2026-09-27): every `u64_id!` serializes as 16 hex
 /// digits and ≥ 2^63 card ids seal (`campaign_id` = `card_id`); a closing campaign cancels its
@@ -87,7 +91,17 @@ use crate::perf::campaign::build_spec;
 // v41 (PLAN OWN-O, STRATEGY D-41): a FALLBACK classification is an alert only — no SCOUT / new-card
 // hold (`SymbolCapabilities.text_fallback`) and no MGMT-01 R10 increase block (`llm_fallback`).
 // v42 (I43 C): immutable-source funding full-amount corrections and explicit history holds.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v44";
+// v47: late R3 revisions preserve an already admitted native minute's S4 last-trade mark.
+// v48: native R4 observations join durable cuts and bounded restored funding consumers.
+// v49: receipt-ordered inbox authority and native R12/R13 context consumption.
+// v50: sealed R9 trade-minute publication feeds the same native micro/RF3 consumers.
+// v51: native current STF geometry retains its close; live evidence uses the actual decision cut.
+// v52: macro daily evidence requires both original publication and economic day at the cut.
+// v53: owned PIT seed consumes its checked one-minute late tail once through native deltas.
+// v54: exact grant commitments and selected PIT context providers share native decision owners.
+// v55: frozen grant/execution terms and decisive context proof expiry preserve native admission.
+// v56: native orders use symbol exchange precision; catch-up retains pending source identities.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v56";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
@@ -149,6 +163,8 @@ pub struct KernelRunOutcome {
     pub checkpoint_hashes: Vec<(u64, String)>,
     pub funnel: FunnelReport,
     pub quarantined: Vec<Symbol>,
+    pub economics: crate::kernel::economics::EconomicReport,
+    pub final_orders: crate::kernel::order_report::NativeOrderReport,
     #[serde(skip)]
     pub fingerprint: Option<SemanticFingerprint>,
     #[serde(skip)]
@@ -429,7 +445,7 @@ pub fn load_run_sources(
         let lake = lakes.get(symbol).ok_or_else(|| refuse("lake"))?;
         books.insert(
             *symbol,
-            load_history_book(lake, &source, history_start, last)?,
+            load_replay_history_book(lake, &source, history_start, last)?,
         );
         contexts.insert(
             *symbol,
@@ -451,8 +467,17 @@ pub fn load_kernel_run(
     spec: &KernelRunSpec,
     transform: Option<&dyn Fn(Tape) -> Tape>,
 ) -> Result<LoadedRun, ReplayError> {
+    load_kernel_run_with_registry(spec, transform, None)
+}
+
+fn load_kernel_run_with_registry(
+    spec: &KernelRunSpec,
+    transform: Option<&dyn Fn(Tape) -> Tape>,
+    registry: Option<RegistrySetup>,
+) -> Result<LoadedRun, ReplayError> {
     let started = Instant::now();
     let ledger = HoldoutLedger::load(&spec.ledger)?;
+    validate_kernel_evaluation(spec, &ledger)?;
     let captured = super::kernel_input_identity::build_source_hashes(spec)?;
     let lakes = open_lakes(spec, &ledger)?;
     let sources = load_run_sources(spec, &ledger, &lakes)?;
@@ -465,7 +490,8 @@ pub fn load_kernel_run(
         }
         None => tape,
     };
-    let (config, fingerprint) = build_kernel_config(spec, &tape)?;
+    let (config, fingerprint) =
+        build_kernel_config_for_tape_hash_with_registry(spec, tape.tape_hash, registry)?;
     super::kernel_input_identity::validate_source_hashes(&fingerprint, &captured)?;
     Ok(LoadedRun {
         config,
@@ -477,6 +503,33 @@ pub fn load_kernel_run(
         last_close: sources.last_close,
         load_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     })
+}
+
+/// Economic replay follows the same evaluation-purpose guard as the registered kernel stage.
+/// Resident original loading has its separate zero-width/read-only contract.
+pub fn validate_kernel_evaluation(
+    spec: &KernelRunSpec,
+    ledger: &HoldoutLedger,
+) -> Result<(), ReplayError> {
+    if spec.from_us >= spec.to_us || spec.symbols.is_empty() {
+        return Err(ReplayError::Manifest {
+            rule: "kernel evaluation window",
+            detail: "expected symbols and a nonempty window".into(),
+        });
+    }
+    for symbol in &spec.symbols {
+        ledger.validate_evaluation(*symbol, spec.from_us, spec.to_us)?;
+        if !ledger.is_research_readable(*symbol, spec.from_us, spec.to_us) {
+            return Err(ReplayError::Manifest {
+                rule: "window outside BURNED ∪ RESEARCH",
+                detail: format!(
+                    "{symbol} [{}, {}) is not classified for evaluation",
+                    spec.from_us, spec.to_us
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Context rows of one symbol of `spec` (`super::context`, warm-up from the history start).
@@ -503,7 +556,39 @@ pub fn execute_kernel_run_observed(
     transform: Option<&dyn Fn(Tape) -> Tape>,
     observer: TransitionObserver<'_>,
 ) -> Result<KernelRunOutcome, ReplayError> {
-    let loaded = load_kernel_run(spec, transform)?;
+    execute_kernel_run_observed_with_registry_owner(spec, sink, transform, None, observer)
+}
+
+/// The selected provider switches and auxiliary inputs come from this immutable registry owner.
+/// Evaluation holdout checks still precede all lake and auxiliary data reads.
+pub fn execute_kernel_run_observed_with_registry(
+    spec: &KernelRunSpec,
+    registry: RegistrySetup,
+    sink: Option<Box<dyn LedgerSink>>,
+    transform: Option<&dyn Fn(Tape) -> Tape>,
+    observer: TransitionObserver<'_>,
+) -> Result<KernelRunOutcome, ReplayError> {
+    let mut selected = spec.policies.context;
+    super::context::data_axes::DataAxisSwitches::from_providers(
+        registry.read_selected_context_providers().map_err(refuse)?,
+    )
+    .apply(&mut selected);
+    if selected != spec.policies.context {
+        return Err(refuse(
+            "selected registry providers differ from replay context switches",
+        ));
+    }
+    execute_kernel_run_observed_with_registry_owner(spec, sink, transform, Some(registry), observer)
+}
+
+fn execute_kernel_run_observed_with_registry_owner(
+    spec: &KernelRunSpec,
+    sink: Option<Box<dyn LedgerSink>>,
+    transform: Option<&dyn Fn(Tape) -> Tape>,
+    registry: Option<RegistrySetup>,
+    observer: TransitionObserver<'_>,
+) -> Result<KernelRunOutcome, ReplayError> {
+    let loaded = load_kernel_run_with_registry(spec, transform, registry)?;
     let sources = loaded.build_sources()?;
     run_tape(
         spec,
@@ -530,46 +615,109 @@ pub fn build_kernel_config_for_tape_hash(
     spec: &KernelRunSpec,
     tape_hash: Digest32,
 ) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
-    let (recipes, package_set_hash) =
-        crate::recipe_cli::load_recipe_catalog(&spec.strategies_root).map_err(refuse)?;
-    let macro_ctx = super::context::MacroContext::load_for_symbols(
-        &spec.lake_root,
-        spec.policies.context,
-        (spec.from_us, spec.to_us),
-        &spec.symbols,
-    )?;
-    let text_ctx = super::context::TextContext::load(
-        &super::context::text_ctx::outbox_dir(&spec.lake_root),
-        spec.policies.context,
-        spec.to_us,
-    )?;
-    let options_ctx =
-        super::context::OptionsContext::load(&spec.lake_root, spec.policies.context, spec.to_us)?;
-    let cross_venue_ctx = super::context::CrossVenueContext::load_for_symbols(
-        &spec.lake_root,
-        spec.policies.context,
-        spec.to_us,
-        &spec.symbols,
-    )?;
-    let text = std::fs::read_to_string(&spec.mmr_table).map_err(|source| ReplayError::Io {
-        path: spec.mmr_table.clone(),
-        source,
-    })?;
-    let mmr = crypto_campaign::feasibility::parse_mmr_table(&text).map_err(refuse)?;
+    build_kernel_config_for_tape_hash_with_registry(spec, tape_hash, None)
+}
+
+fn build_kernel_config_for_tape_hash_with_registry(
+    spec: &KernelRunSpec,
+    tape_hash: Digest32,
+    registry: Option<RegistrySetup>,
+) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
+    let source_hashes = super::kernel_input_identity::build_source_hashes(spec)?;
+    let derive_identity = |fingerprint: &mut SemanticFingerprint, _: KernelIdentityContext<'_>| {
+        Ok(RunKey::derive(
+            tape_hash,
+            fingerprint.digest()?,
+            fingerprint.recipe_set_hash,
+            fingerprint.capability_mask_hash,
+        ))
+    };
+    match registry {
+        None => assemble_kernel_config(spec, source_hashes, derive_identity),
+        Some(setup) => assemble_kernel_config_with_original(
+            spec,
+            source_hashes,
+            Some(OriginalAuxiliaryInputs::load_with_registry(spec, setup)?),
+            derive_identity,
+        ),
+    }
+}
+
+/// The exact auxiliary inputs loaded for native configuration assembly.
+pub(crate) struct KernelIdentityContext<'a> {
+    pub macro_ctx: &'a super::context::MacroContext,
+    pub text_ctx: &'a super::context::TextContext,
+    pub options_ctx: &'a super::context::OptionsContext,
+    pub cross_venue_ctx: &'a super::context::CrossVenueContext,
+}
+
+/// Assemble native configuration before freezing registry state. The identity callback can
+/// bind the exact loaded auxiliary inputs without a second read or a full context clone.
+pub(crate) fn assemble_kernel_config(
+    spec: &KernelRunSpec,
+    source_hashes: BTreeMap<String, Digest32>,
+    derive_identity: impl FnOnce(
+        &mut SemanticFingerprint,
+        KernelIdentityContext<'_>,
+    ) -> Result<RunKey, ReplayError>,
+) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
+    assemble_kernel_config_with_original(spec, source_hashes, None, derive_identity)
+}
+
+/// One native builder for fresh and authenticated original inputs. An original owner never
+/// falls back to mutable source files or a newly discovered package version.
+pub(crate) fn assemble_kernel_config_with_original(
+    spec: &KernelRunSpec,
+    source_hashes: BTreeMap<String, Digest32>,
+    original: Option<OriginalAuxiliaryInputs>,
+    derive_identity: impl FnOnce(
+        &mut SemanticFingerprint,
+        KernelIdentityContext<'_>,
+    ) -> Result<RunKey, ReplayError>,
+) -> Result<(KernelConfig, SemanticFingerprint), ReplayError> {
+    let original = match original {
+        Some(original) => original,
+        None => OriginalAuxiliaryInputs::load(spec)?,
+    };
+    let OriginalAuxiliaryInputs {
+        macro_ctx,
+        text_ctx,
+        options_ctx,
+        cross_venue_ctx,
+        mmr,
+        recipes: originals,
+        setup,
+    } = original;
+    let (recipes, package_set_hash) = originals.build_catalog().map_err(refuse)?;
+    let identity_context = KernelIdentityContext {
+        macro_ctx: &macro_ctx,
+        text_ctx: &text_ctx,
+        options_ctx: &options_ctx,
+        cross_venue_ctx: &cross_venue_ctx,
+    };
     let mut fingerprint = super::kernel_identity::build_fingerprint(
         spec,
         package_set_hash,
-        &macro_ctx.identity(),
-        &text_ctx,
-        &options_ctx.identity(),
-        &cross_venue_ctx.identity(),
+        &identity_context.macro_ctx.identity(),
+        identity_context.text_ctx,
+        &identity_context.options_ctx.identity(),
+        &identity_context.cross_venue_ctx.identity(),
     )?;
-    super::kernel_input_identity::bind_input_identity(&mut fingerprint, spec, &mmr)?;
-    let setup = crate::strategy_registry::bootstrap::RegistrySetup::load(
-        &spec.registry_manifest,
-        &spec.strategies_root,
-    )
-    .map_err(refuse)?;
+    fingerprint.config_hashes.extend(source_hashes);
+    fingerprint.config_hashes.insert(
+        "mmr".to_string(),
+        super::kernel_input_identity::hash_mmr_terms(&mmr)?,
+    );
+    let registry_identity = setup.identity_hash().map_err(refuse)?;
+    if fingerprint.config_hashes.get("registry_input") != Some(&registry_identity) {
+        return Err(refuse(
+            "registry_input differs from actual loaded registry setup",
+        ));
+    }
+    let run_key = derive_identity(&mut fingerprint, identity_context)?;
+    if fingerprint.config_hashes.get("registry_input") != Some(&registry_identity) {
+        return Err(refuse("derived identity changed actual registry_input"));
+    }
     let config_hash = super::manifest::compute_config_hash(spec.tick, spec.trend_bars)?;
     let capabilities = spec
         .symbols
@@ -594,12 +742,6 @@ pub fn build_kernel_config_for_tape_hash(
             capabilities,
         )
         .map_err(refuse)?;
-    let run_key = RunKey::derive(
-        tape_hash,
-        fingerprint.digest()?,
-        package_set_hash,
-        fingerprint.capability_mask_hash,
-    );
     let mut specs = BTreeMap::new();
     for symbol in &spec.symbols {
         specs.insert(*symbol, build_spec(spec.venue, *symbol, &mmr)?);
@@ -673,6 +815,8 @@ fn run_tape(
         checkpoint_hashes: marks,
         funnel: kernel.funnel().build_report(Some(open)),
         quarantined: kernel.quarantined().into_iter().collect(),
+        economics: kernel.read_economic_report().map_err(refuse)?,
+        final_orders: kernel.read_order_report().map_err(refuse)?,
         fingerprint: Some(fingerprint),
         step_us,
         load_ms,

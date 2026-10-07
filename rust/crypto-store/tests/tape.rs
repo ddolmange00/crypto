@@ -1,5 +1,11 @@
 //! Active Tape tests (ARCHITECTURE.md §3-2 row h · §5-5 "적용 전에 Tape에 기록" · §5-6; storage
 //! policy row h). Every test works in its own temporary directory.
+#[path = "tape/eof_boundary.rs"]
+mod eof_boundary;
+#[path = "tape/ingest_lease.rs"]
+mod ingest_lease;
+#[path = "tape/sealed.rs"]
+mod sealed;
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -20,6 +26,26 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+#[test]
+fn archived_prefix_start_is_explicit_and_reopen_keeps_only_available_identity() -> TestResult {
+    let dir = TempDir::new()?;
+    let mut configured = options(TapePolicy::default(), 9 * GIB);
+    configured.sealed_through = 100;
+    let mut writer = TapeWriter::open(dir.path(), configured)?;
+    assert_eq!(writer.next_seq(), 101);
+    assert_eq!(writer.prefix()?.first_seq, 101);
+    let receipt = writer.append(&records(H13, 1, 2)?)?;
+    assert_eq!(receipt.seqs, Some((101, 102)));
+    assert_eq!(receipt.prefix.first_seq, 101);
+    writer.close()?;
+    let mut configured = options(TapePolicy::default(), 9 * GIB);
+    configured.sealed_through = 100;
+    let reopened = TapeWriter::open(dir.path(), configured)?;
+    assert_eq!(reopened.prefix()?, receipt.prefix);
+    assert_eq!(reopened.next_seq(), 103);
+    Ok(())
+}
 
 const GIB: u64 = 1 << 30;
 /// 2026-09-25T13:00:00Z (an hour boundary).
@@ -98,6 +124,9 @@ fn appends_read_back_in_tape_seq_order_across_the_hour_roll() -> TestResult {
     let second = records(H13 + 500, 3, 3)?;
     let a = writer.append(&first)?;
     let b = writer.append(&second)?;
+    assert_eq!(a.prefix.first_seq, 1);
+    assert_eq!(writer.prefix()?, b.prefix);
+    assert_ne!(a.prefix.digest, b.prefix.digest);
     assert_eq!(a.seqs, Some((1, 2)));
     assert_eq!(b.seqs, Some((3, 5)));
     assert_ne!(a.segment, b.segment, "the UTC hour changed");
@@ -130,6 +159,13 @@ fn appends_read_back_in_tape_seq_order_across_the_hour_roll() -> TestResult {
     );
     let ends: Vec<SegmentEnd> = reader.scan()?.into_iter().map(|s| s.end).collect();
     assert_eq!(ends, vec![SegmentEnd::Terminated, SegmentEnd::Terminated]);
+    let mut prefix = crypto_store::tape::TapePrefix::new(1)?;
+    for (seq, record) in &read {
+        prefix.append_canonical(&crypto_store::tape::physical_row_bytes(*seq, record)?);
+    }
+    assert_eq!(prefix, b.prefix);
+    let reopened = open(dir.path())?;
+    assert_eq!(reopened.prefix()?, b.prefix);
     Ok(())
 }
 
@@ -158,6 +194,28 @@ fn a_second_writer_is_refused_and_a_reopen_continues_in_a_new_segment() -> TestR
     let scan = TapeReader::open(dir.path())?.scan()?;
     assert_eq!(scan[0].end, SegmentEnd::Unterminated);
     assert_eq!(read_all(dir.path())?.len(), 3);
+    let mut smaller = TapeWriter::open(
+        dir.path(),
+        options(
+            TapePolicy {
+                max_record_bytes: 1,
+                ..TapePolicy::default()
+            },
+            9 * GIB,
+        ),
+    )?;
+    assert_eq!(
+        smaller.prefix()?,
+        receipt.prefix,
+        "future append cap cannot reject historical prefix"
+    );
+    assert_eq!(smaller.next_seq(), 4);
+    assert!(matches!(
+        smaller.append(&records(H13 + 20_000, 4, 1)?),
+        Err(TapeError::InvalidRecord { .. })
+    ));
+    assert_eq!(smaller.prefix()?, receipt.prefix);
+    assert_eq!(smaller.next_seq(), 4);
     Ok(())
 }
 
@@ -165,7 +223,7 @@ fn a_second_writer_is_refused_and_a_reopen_continues_in_a_new_segment() -> TestR
 fn a_torn_tail_loses_only_the_unacknowledged_append() -> TestResult {
     let dir = TempDir::new()?;
     let mut writer = open(dir.path())?;
-    writer.append(&records(H13, 1, 2)?)?;
+    let first = writer.append(&records(H13, 1, 2)?)?;
     writer.append(&records(H13 + 5_000, 3, 2)?)?;
     drop(writer);
     let (_, path) = TapeReader::open(dir.path())?.segments()[0].clone();
@@ -181,6 +239,11 @@ fn a_torn_tail_loses_only_the_unacknowledged_append() -> TestResult {
     assert_eq!(scan[0].seqs, Some((1, 2)));
     let mut reopened = open(dir.path())?;
     assert_eq!(reopened.next_seq(), 3);
+    assert_eq!(
+        reopened.prefix()?,
+        first.prefix,
+        "torn unacknowledged rows do not enter restored prefix"
+    );
     reopened.append(&records(H13 + 9_000, 3, 1)?)?;
     reopened.close()?;
     let seqs: Vec<u64> = read_all(dir.path())?
@@ -195,16 +258,24 @@ fn a_torn_tail_loses_only_the_unacknowledged_append() -> TestResult {
 fn a_missing_segment_breaks_continuity_and_segments_are_size_bounded() -> TestResult {
     let dir = TempDir::new()?;
     let policy = TapePolicy {
-        max_segment_bytes: 1,
+        max_segment_bytes: 8192,
         ..TapePolicy::default()
     };
     let mut writer = TapeWriter::open(dir.path(), options(policy, 9 * GIB))?;
     for i in 0..3u64 {
-        writer.append(&records(H13 + i as i64 * 1_000, i + 1, 1)?)?;
+        let mut row = record(H13 + i as i64 * 1_000, i + 1)?;
+        row.payload = json!({"blob": "x".repeat(4096)});
+        writer.append(&[row])?;
     }
     writer.close()?;
     let reader = TapeReader::open(dir.path())?;
     assert_eq!(reader.segments().len(), 3, "one full segment per append");
+    assert!(
+        reader
+            .segments()
+            .iter()
+            .all(|(_, path)| fs::metadata(path).is_ok_and(|m| m.len() <= policy.max_segment_bytes))
+    );
     fs::remove_file(&reader.segments()[1].1)?;
     let broken = read_all(dir.path());
     assert!(
@@ -218,6 +289,7 @@ fn a_missing_segment_breaks_continuity_and_segments_are_size_bounded() -> TestRe
 fn refused_records_and_a_full_zone_write_nothing() -> TestResult {
     let dir = TempDir::new()?;
     let mut writer = open(dir.path())?;
+    let before = writer.prefix()?;
     let mut mismatch = record(H13, 1)?;
     mismatch.key.available_at = Ts(H13 + 1);
     let mut float = record(H13, 1)?;
@@ -234,15 +306,19 @@ fn refused_records_and_a_full_zone_write_nothing() -> TestResult {
         );
     }
     assert_eq!(writer.next_seq(), 1);
+    assert_eq!(writer.prefix()?, before);
+    assert_eq!(writer.append(&[])?.prefix, before);
     assert!(TapeReader::open(dir.path())?.segments().is_empty());
 
     let full_dir = TempDir::new()?;
     let mut full = TapeWriter::open(full_dir.path(), options(TapePolicy::default(), 1024))?;
+    let full_before = full.prefix()?;
     let refused = full.append(&records(H13, 1, 1)?);
     assert!(
         matches!(refused, Err(TapeError::ZoneFull { .. })),
         "{refused:?}"
     );
+    assert_eq!(full.prefix()?, full_before);
     Ok(())
 }
 
@@ -250,12 +326,14 @@ fn refused_records_and_a_full_zone_write_nothing() -> TestResult {
 fn a_missing_first_segment_is_detected_unless_the_seal_names_it() -> TestResult {
     let dir = TempDir::new()?;
     let policy = TapePolicy {
-        max_segment_bytes: 1,
+        max_segment_bytes: 8192,
         ..TapePolicy::default()
     };
     let mut writer = TapeWriter::open(dir.path(), options(policy, 9 * GIB))?;
     for i in 0..3u64 {
-        writer.append(&records(H13 + i as i64 * 1_000, i + 1, 1)?)?;
+        let mut row = record(H13 + i as i64 * 1_000, i + 1)?;
+        row.payload = json!({"blob": "x".repeat(4096)});
+        writer.append(&[row])?;
     }
     writer.close()?;
     fs::remove_file(&TapeReader::open(dir.path())?.segments()[0].1)?;

@@ -74,7 +74,7 @@ use crypto_map::lsm::LsmError;
 
 pub use ambiguity::{SameBarOrder, SameBarReach, evaluate_same_bar_order};
 pub use context::{CardContext, TrackFacts};
-pub use ledger::{Consumption, ScoutKey, TriggerLedger};
+pub use ledger::{Consumption, ScoutKey, TriggerLedger, TriggerLedgerSnapshot};
 pub use policy::{EntryPolicy, EntryRules, validate_entry_policy, validate_entry_rules};
 pub use series::{CONSUME_KEY_TAG, ConsumeKeyFields, compute_consume_key};
 

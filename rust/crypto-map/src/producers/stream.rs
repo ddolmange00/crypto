@@ -1,0 +1,141 @@
+//! Incremental counterpart of MapReplay, sharing the same producer formulas and ZoneBook.
+//! Owns bounded confirmed TF history and advances only newly closed bars. Corrections and a
+//! rolling history-origin change require explicit reconstruction, never silent stale output.
+mod series;
+mod snapshot;
+mod timeline;
+pub use snapshot::MapStreamSnapshot;
+
+use crypto_domain::bar::Bar;
+use crypto_domain::num::{Px, Ts};
+use crypto_domain::symbol::Symbol;
+
+use super::cluster::ZoneBook;
+use super::{BookCounts, PitFacts, ProducerError, validate_policy};
+use crate::policy::MapPolicy;
+use series::OwnedSeriesSet;
+use timeline::DeltaTimeline;
+
+/// Caller-declared resource bounds; the resident history owner chooses a measured budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamLimits {
+    pub max_bars_per_tf: usize,
+    pub max_zones: usize,
+    pub max_revisions: usize,
+    pub max_live_members: usize,
+}
+
+pub struct MapStream<'a> {
+    symbol: Symbol,
+    tick: Px,
+    policy: &'a MapPolicy,
+    limits: StreamLimits,
+    series: OwnedSeriesSet,
+    timeline: DeltaTimeline,
+    book: ZoneBook<'a>,
+    at: Option<Ts>,
+    unscaled: u32,
+    refusal: Option<ProducerError>,
+}
+
+impl<'a> MapStream<'a> {
+    pub fn new(
+        symbol: Symbol,
+        tick: Px,
+        policy: &'a MapPolicy,
+        limits: StreamLimits,
+    ) -> Result<Self, ProducerError> {
+        validate_policy(policy)?;
+        if tick.0 <= 0 {
+            return Err(ProducerError::Tick { tick });
+        }
+        if [
+            limits.max_bars_per_tf,
+            limits.max_zones,
+            limits.max_revisions,
+            limits.max_live_members,
+        ]
+        .contains(&0)
+        {
+            return Err(ProducerError::Replay {
+                rule: "stream resource limits must be nonzero",
+            });
+        }
+        Ok(Self {
+            symbol,
+            tick,
+            policy,
+            limits,
+            series: OwnedSeriesSet::new(policy.atr_period)?,
+            timeline: DeltaTimeline::default(),
+            book: ZoneBook::new(symbol, policy),
+            at: None,
+            unscaled: 0,
+            refusal: None,
+        })
+    }
+
+    /// All newly closed map TF bars available in this cut. Every later cut must advance time.
+    /// On failure this instance stays refused; reconstruct from validated history and retry there.
+    pub fn apply_closed(
+        &mut self,
+        bars: &[Bar],
+        decision_at: Ts,
+    ) -> Result<PitFacts, ProducerError> {
+        if let Some(error) = &self.refusal {
+            return Err(error.clone());
+        }
+        let result = self.advance(bars, decision_at);
+        if let Err(error) = &result {
+            self.refusal = Some(error.clone());
+            // A refused batch is never a readable resident state. Release the derived RAM,
+            // including an over-budget tentative batch; prior caller-held facts remain immutable.
+            self.book = ZoneBook::new(self.symbol, self.policy);
+            self.series.release();
+            self.timeline = DeltaTimeline::default();
+        }
+        result
+    }
+
+    fn advance(&mut self, bars: &[Bar], at: Ts) -> Result<PitFacts, ProducerError> {
+        if self.at.is_some_and(|last| at <= last) {
+            return Err(ProducerError::Replay {
+                rule: "stream decision time must advance",
+            });
+        }
+        self.series
+            .append(bars, self.symbol, at, self.at, self.limits.max_bars_per_tf)?;
+        let series = self.series.view(at);
+        let batches = self
+            .timeline
+            .build(&series, self.tick, self.policy, self.at, at)?;
+        for (due, batch) in batches {
+            if self.at.is_some_and(|last| due <= last) || due > at {
+                return Err(ProducerError::Replay {
+                    rule: "delta batch outside the new decision interval",
+                });
+            }
+            self.unscaled = self.unscaled.saturating_add(batch.unscaled);
+            self.book.apply_batch(&series, due, batch)?;
+            let counts = self.book.measure();
+            if counts.zones > self.limits.max_zones
+                || counts.revisions > self.limits.max_revisions
+                || counts.live_members > self.limits.max_live_members
+            {
+                return Err(ProducerError::Replay {
+                    rule: "stream producer capacity reached; rebase required",
+                });
+            }
+        }
+        self.at = Some(at);
+        Ok(self.book.build_pit_facts(at, self.unscaled))
+    }
+
+    pub fn measure_book(&self) -> BookCounts {
+        self.book.measure()
+    }
+    pub fn retained_bars(&self) -> usize {
+        self.series.len()
+    }
+}

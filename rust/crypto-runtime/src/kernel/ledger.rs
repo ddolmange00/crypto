@@ -30,13 +30,16 @@
 use std::collections::VecDeque;
 
 use crypto_store::ledger::{
-    LedgerError, LedgerLane, LedgerPolicy, LedgerWriter, TransitionRecord, Watermark, lane_of,
+    LedgerError, LedgerHealth, LedgerLane, LedgerPolicy, LedgerWriter, TransitionRecord,
+    WalCheckpoint, Watermark, lane_of,
 };
 
 use super::boundary::{self, AccountingBoundary, ConfirmedAccountingBoundary, LedgerConfirmation};
 use super::{KernelError, StepWork};
 use crate::chain::{DurableTransition, HashChain};
 use crypto_domain::ids::Digest32;
+
+pub mod snapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LedgerSinkError {
@@ -47,9 +50,40 @@ pub enum LedgerSinkError {
     Failed(String),
 }
 
+/// Physical WAL work does not consume a cut or mutate the decision queue/chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LedgerWalAttempt {
+    Unsupported,
+    DeferredQueued {
+        queued_rows: usize,
+        queued_p0: usize,
+    },
+    /// `busy` is an actual unsuccessful checkpoint attempt, not an append failure.
+    Attempted(WalCheckpoint),
+    /// Actual checkpoint SQL failure with the original writer policy restored and a known
+    /// transient SQLite cause. This is maintenance debt, never permission to ignore an append.
+    CheckpointFailed(String),
+}
+
 /// Where the ledger task commits (the ledger writer, or a test double).
 pub trait LedgerSink {
     fn append(&mut self, batch: &[TransitionRecord]) -> Result<(), LedgerSinkError>;
+
+    /// The resident census reaches the single existing writer before its next append.
+    fn set_watermark(&mut self, _watermark: Watermark) {}
+
+    /// Probe the original writer only; a replay/test sink has no physical health by default.
+    fn read_ledger_health(&self) -> Result<Option<LedgerHealth>, LedgerSinkError> {
+        Ok(None)
+    }
+
+    /// One original-connection busy_timeout=0 attempt. Unsupported is never a success.
+    /// In this hook only, `Lagging` means an actual checkpoint SQL failure whose original
+    /// timeout was restored and whose typed SQLite cause is transient. `Failed` is terminal.
+    /// Append's existing lag/queue semantics are unchanged.
+    fn try_truncate_wal(&mut self) -> Result<Option<WalCheckpoint>, LedgerSinkError> {
+        Ok(None)
+    }
 
     /// The pointer row of a checkpoint written and fsynced outside the ledger (§4-2); a sink
     /// without checkpoints refuses.
@@ -72,6 +106,28 @@ pub struct WriterSink {
 }
 
 impl LedgerSink for WriterSink {
+    fn set_watermark(&mut self, watermark: Watermark) {
+        self.watermark = watermark;
+    }
+    fn read_ledger_health(&self) -> Result<Option<LedgerHealth>, LedgerSinkError> {
+        self.writer
+            .read_health()
+            .map(Some)
+            .map_err(|error| LedgerSinkError::Failed(error.to_string()))
+    }
+
+    fn try_truncate_wal(&mut self) -> Result<Option<WalCheckpoint>, LedgerSinkError> {
+        self.writer
+            .try_truncate_wal_checked()
+            .map(Some)
+            .map_err(|error| {
+                if error.is_checkpoint_debt() {
+                    LedgerSinkError::Lagging(error.to_string())
+                } else {
+                    LedgerSinkError::Failed(error.to_string())
+                }
+            })
+    }
     fn append(&mut self, batch: &[TransitionRecord]) -> Result<(), LedgerSinkError> {
         let mut stored = Vec::with_capacity(batch.len());
         for record in batch {
@@ -178,6 +234,49 @@ impl<'a> LedgerTask<'a> {
     /// Installs another sink; the queue is kept (recovery hands its unreceived rows on).
     pub fn replace_sink(&mut self, sink: Option<Box<dyn LedgerSink + 'a>>) {
         self.sink = sink;
+    }
+
+    pub(super) fn set_watermark(&mut self, watermark: Watermark) {
+        if let Some(sink) = &mut self.sink {
+            sink.set_watermark(watermark);
+        }
+    }
+
+    pub(super) fn read_ledger_health(&self) -> Result<Option<LedgerHealth>, KernelError> {
+        self.validate_writer_health()?;
+        self.sink.as_ref().map_or(Ok(None), |sink| {
+            sink.read_ledger_health()
+                .map_err(|error| KernelError::Ledger(error.to_string()))
+        })
+    }
+
+    /// P3 never flushes pending P0/P1 work, repairs a failure, or advances either chain.
+    pub(super) fn try_ledger_wal_maintenance(&mut self) -> Result<LedgerWalAttempt, KernelError> {
+        self.validate_writer_health()?;
+        if !self.queue.is_empty() {
+            return Ok(LedgerWalAttempt::DeferredQueued {
+                queued_rows: self.queue.len(),
+                queued_p0: self.report.queued_p0,
+            });
+        }
+        let Some(sink) = self.sink.as_mut() else {
+            return Ok(LedgerWalAttempt::Unsupported);
+        };
+        match sink.try_truncate_wal() {
+            Ok(result) => {
+                Ok(result.map_or(LedgerWalAttempt::Unsupported, LedgerWalAttempt::Attempted))
+            }
+            Err(LedgerSinkError::Lagging(detail)) => Ok(LedgerWalAttempt::CheckpointFailed(detail)),
+            Err(LedgerSinkError::Failed(detail)) => {
+                self.record_writer_failure(detail.clone());
+                Err(KernelError::Ledger(detail))
+            }
+        }
+    }
+
+    /// One-way latch for the same detached/attached writer. Never changes rows or queued work.
+    pub(super) fn record_writer_failure(&mut self, detail: String) {
+        self.failed.get_or_insert(detail);
     }
 
     /// Refuses a new step while the queue is at its bound (module docs).

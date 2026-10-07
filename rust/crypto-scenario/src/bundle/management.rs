@@ -2,7 +2,9 @@
 use super::binding::read_management_recipe;
 use super::compile::BundleIr;
 use super::expression::Fact;
-use super::program::{AtomReading, ProgramEvaluation, Truth, evaluate_program};
+use super::program::{
+    AtomReading, ProgramEvaluation, Truth, evaluate_program_for_phase as evaluate_program,
+};
 use super::recipe_ir::ResolvedCondition;
 use super::take_profit::{TakeProfitContract, bind_take_profit_contract};
 use crate::recipe::RecipeError;
@@ -70,6 +72,7 @@ pub fn evaluate_management_programs(
             &ir.conditions,
             Some(owner),
             at,
+            super::expression::EvidencePhase::Management,
             &mut fact,
             &mut condition,
         )

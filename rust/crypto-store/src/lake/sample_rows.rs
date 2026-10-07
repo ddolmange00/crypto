@@ -22,7 +22,8 @@ use super::schema::LakeStream;
 const MINUTE_US: i64 = 60_000_000;
 
 /// One `trades_1m` row (registry R9 rollup, `agg_trade_flow.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TradeRow {
     pub open_time_us: i64,
     pub revision: i32,
@@ -36,7 +37,8 @@ pub struct TradeRow {
 }
 
 /// One `open_interest_1m` row (registry R5, `open_interest.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OpenInterestRow {
     pub open_time_us: i64,
     pub revision: i32,
@@ -46,7 +48,8 @@ pub struct OpenInterestRow {
 }
 
 /// One `premium_1m` row (registry R6, `premium_index.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PremiumRow {
     pub open_time_us: i64,
     pub revision: i32,

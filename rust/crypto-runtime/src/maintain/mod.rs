@@ -33,6 +33,28 @@ use disk_usage::{ArchiveUsage, StoreUsage, UnattributedUsage, compute_disk_usage
 /// Defect codes counted in the summary line (the rest are listed and also fail the plan).
 const SUMMARY_DEFECT_CODES: [&str; 3] = ["unbounded", "unowned", "no_consumer"];
 
+/// One actual storage census, shared by native ingest and its read-only projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatermarkSample {
+    pub at: crypto_domain::num::Ts,
+    pub watermark: crypto_store::ledger::Watermark,
+    /// Why the step holds (`census_failed: ...` for a failed census).
+    pub reasons: Vec<String>,
+    pub free_bytes: Option<u64>,
+    pub budget_used: u64,
+    pub budget_total: u64,
+}
+
+/// Resource clocks remain separate from the confirmed native decision cut.
+#[derive(Debug, Clone)]
+pub(crate) struct StorageObservation {
+    pub sample: WatermarkSample,
+    pub zone_as_of: Option<crypto_domain::num::Ts>,
+    pub free_observed_at: Option<crypto_domain::num::Ts>,
+    pub zone_every_us: i64,
+    pub free_every_us: i64,
+}
+
 /// Size state of one row against its own cap (zone totals are in [`ZonePlan`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowStatus {

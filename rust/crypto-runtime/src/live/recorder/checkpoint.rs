@@ -1,0 +1,323 @@
+//! One bounded authenticated artifact for all dequeue/decision owners at a shared observation cut.
+//! Loading is not WAL reconciliation or permission to attach a writer/start transport.
+pub mod recovery;
+use std::path::Path;
+
+use crypto_domain::{fingerprint::RunKey, num::Ts, snapshot::SnapshotLimits};
+use crypto_store::checkpoint::CheckpointLimits;
+use crypto_store::ledger::{CheckpointFile, LedgerReader};
+use serde::{Deserialize, Serialize};
+
+use super::core::{RecorderCore, RecorderCoreSnapshot};
+use super::resident::ResidentPolicy;
+use super::session::{DecisionSessionSnapshot, PreparedDecisionSession};
+use super::sink::{PreparedStoreBuffers, StoreSinkSnapshot};
+use crate::kernel::snapshot::artifact::{
+    LoadedKernelCheckpoint, read_kernel_checkpoint_with_companion_bounded,
+};
+use crate::kernel::snapshot::{CapturedKernelState, KernelSnapshotLimits};
+use crate::live::error::LiveError;
+
+const SCHEMA: &str = "crypto.v3.RecorderCheckpointCompanion.v3";
+
+#[derive(Debug, Clone, Copy)]
+pub struct RecorderCheckpointLimits {
+    pub artifact: CheckpointLimits,
+    pub kernel: KernelSnapshotLimits,
+    /// Combined core, session and optional store buffers; separate from native kernel owners.
+    pub live: SnapshotLimits,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecorderCompanion {
+    schema: String,
+    pub observation_at: Ts,
+    /// Attested from the native sequencer while the session/core exclusive borrow is held.
+    /// This is an ingest high-water mark, never a physical Tape row number.
+    pub last_allocated_input_sequence: Option<u64>,
+    pub core: RecorderCoreSnapshot,
+    pub session: DecisionSessionSnapshot,
+    /// Legacy owner-only artifacts have no durable output-buffer claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<StoreSinkSnapshot>,
+}
+
+/// Only a healthy native session can create this handle; arbitrary DTOs cannot mint it.
+pub struct CapturedRecorderCheckpoint {
+    kernel: CapturedKernelState,
+    companion: RecorderCompanion,
+}
+
+pub(super) fn refuse(detail: impl std::fmt::Display) -> LiveError {
+    LiveError::frame(format!("recorder checkpoint: {detail}"))
+}
+
+pub(super) fn session_budget(
+    core: &RecorderCoreSnapshot,
+    sink: Option<&StoreSinkSnapshot>,
+    limits: SnapshotLimits,
+) -> Result<SnapshotLimits, LiveError> {
+    let usage = core.budget_usage()?;
+    let sink_usage = sink
+        .map(StoreSinkSnapshot::budget_usage)
+        .transpose()?
+        .unwrap_or(SnapshotLimits {
+            max_entries: 0,
+            max_string_bytes: 0,
+        });
+    Ok(SnapshotLimits {
+        max_entries: limits
+            .max_entries
+            .checked_sub(usage.max_entries)
+            .and_then(|n| n.checked_sub(sink_usage.max_entries))
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(|| refuse("joint live entry budget"))?,
+        max_string_bytes: limits
+            .max_string_bytes
+            .checked_sub(usage.max_string_bytes)
+            .and_then(|n| n.checked_sub(sink_usage.max_string_bytes))
+            .and_then(|n| n.checked_sub(SCHEMA.len()))
+            .ok_or_else(|| refuse("joint live string budget"))?,
+    })
+}
+
+impl CapturedRecorderCheckpoint {
+    pub(super) fn from_native(
+        kernel: CapturedKernelState,
+        core: RecorderCoreSnapshot,
+        session: DecisionSessionSnapshot,
+        sink: Option<StoreSinkSnapshot>,
+    ) -> Result<Self, LiveError> {
+        if kernel.sections().ledger != session.kernel_ledger
+            || kernel.sections().captured_at != session.reference_at()
+            || core.captured_at != session.captured_at
+            || core.last_decision_position != session.last_position
+            || core.sequencer.next != session.next_input_sequence
+        {
+            return Err(refuse("native owners differ at capture"));
+        }
+        if let Some(sink) = &sink {
+            validate_sink_binding(sink, &core, &session)?;
+        }
+        Ok(Self {
+            kernel,
+            companion: RecorderCompanion {
+                schema: SCHEMA.into(),
+                observation_at: session.captured_at,
+                last_allocated_input_sequence: core.sequencer.next.checked_sub(1),
+                core,
+                session,
+                sink,
+            },
+        })
+    }
+
+    pub fn observation_at(&self) -> Ts {
+        self.companion.observation_at
+    }
+    pub fn decision_at(&self) -> Option<Ts> {
+        self.companion
+            .session
+            .last_position
+            .as_ref()
+            .map(|p| p.decision_at)
+    }
+    pub fn reference_at(&self) -> Ts {
+        self.kernel.sections().captured_at
+    }
+
+    /// Uses the existing typed Arrow IPC/ZSTD store codec; no JSON snapshot tree/copy.
+    /// Publish the returned file pointer only after this fsynced file succeeds.
+    pub fn write_file(
+        &self,
+        root: &Path,
+        relative_dir: &str,
+        limits: CheckpointLimits,
+    ) -> Result<CheckpointFile, LiveError> {
+        self.kernel
+            .write_file_with_companion(
+                root,
+                relative_dir,
+                self.companion.session.cuts,
+                self.companion.session.last_position.as_ref(),
+                &self.companion,
+                limits,
+            )
+            .map_err(refuse)
+    }
+}
+
+/// Authenticated checkpoint owners only. The caller must restore the original kernel and
+/// validate the returned session against it; later Tape/ledger suffixes remain unapplied here.
+pub struct LoadedRecorderCheckpoint {
+    kernel: LoadedKernelCheckpoint,
+    core: RecorderCore,
+    session: PreparedDecisionSession,
+    sink: Option<PreparedStoreBuffers>,
+}
+impl LoadedRecorderCheckpoint {
+    pub fn kernel(&self) -> &LoadedKernelCheckpoint {
+        &self.kernel
+    }
+    pub fn core(&self) -> &RecorderCore {
+        &self.core
+    }
+    /// No writer or suffix authority is added. Bind the prepared session only to this restored cut.
+    pub fn into_parts(
+        self,
+    ) -> (
+        LoadedKernelCheckpoint,
+        RecorderCore,
+        PreparedDecisionSession,
+        Option<PreparedStoreBuffers>,
+    ) {
+        (self.kernel, self.core, self.session, self.sink)
+    }
+}
+
+pub fn read_recorder_checkpoint(
+    root: &Path,
+    ledger: &LedgerReader,
+    checkpoint_seq: u64,
+    run_key: RunKey,
+    seed_at: Ts,
+    policy: &ResidentPolicy,
+    limits: RecorderCheckpointLimits,
+) -> Result<LoadedRecorderCheckpoint, LiveError> {
+    let loaded = read_kernel_checkpoint_with_companion_bounded::<RecorderCompanion>(
+        root,
+        ledger,
+        checkpoint_seq,
+        run_key,
+        limits.artifact,
+        limits.kernel.owner,
+    )
+    .map_err(refuse)?;
+    let (kernel, companion) = loaded.into_parts();
+    let (core, session, sink) = prepare_owners(&kernel, companion, seed_at, policy, limits.live)?;
+    Ok(LoadedRecorderCheckpoint {
+        kernel,
+        core,
+        session,
+        sink,
+    })
+}
+
+fn prepare_owners(
+    kernel: &LoadedKernelCheckpoint,
+    companion: RecorderCompanion,
+    seed_at: Ts,
+    policy: &ResidentPolicy,
+    live_limits: SnapshotLimits,
+) -> Result<
+    (
+        RecorderCore,
+        PreparedDecisionSession,
+        Option<PreparedStoreBuffers>,
+    ),
+    LiveError,
+> {
+    prepare_owners_with_locations(kernel, companion, seed_at, policy, live_limits, None)
+}
+
+fn prepare_owners_with_locations(
+    kernel: &LoadedKernelCheckpoint,
+    companion: RecorderCompanion,
+    seed_at: Ts,
+    policy: &ResidentPolicy,
+    live_limits: SnapshotLimits,
+    replica: Option<&crypto_store::retention::CheckedColdReplica>,
+) -> Result<
+    (
+        RecorderCore,
+        PreparedDecisionSession,
+        Option<PreparedStoreBuffers>,
+    ),
+    LiveError,
+> {
+    let session_limits = session_budget(&companion.core, companion.sink.as_ref(), live_limits)?;
+    let legacy = companion.session.last_position.is_some()
+        && (companion.schema == "crypto.v3.RecorderCheckpointCompanion.v2"
+            || (companion.schema == "crypto.v3.RecorderCheckpointCompanion.v1"
+                && companion.sink.is_none()));
+    if (companion.schema != SCHEMA && !legacy)
+        || companion.observation_at != companion.core.captured_at
+        || companion.observation_at != companion.session.captured_at
+        || companion.observation_at < kernel.captured().sections().captured_at
+        || kernel.last_cut() != companion.session.last_position.as_ref()
+        || kernel.captured().sections().captured_at != companion.session.reference_at()
+        || kernel.completed_steps() != companion.session.cuts
+        || kernel.captured().sections().ledger != companion.session.kernel_ledger
+        || companion.session.next_input_sequence != companion.core.sequencer.next
+        || companion.last_allocated_input_sequence != companion.core.sequencer.next.checked_sub(1)
+    {
+        return Err(refuse(
+            "authenticated companion/kernel cut or cursor differs",
+        ));
+    }
+    if let Some(sink) = &companion.sink {
+        validate_sink_binding(sink, &companion.core, &companion.session)?;
+    }
+    let sink = companion
+        .sink
+        .map(|s| match replica {
+            Some(replica) => {
+                s.validate_checked_with_cold_replica(companion.observation_at, live_limits, replica)
+            }
+            None => s.validate_checked(companion.observation_at, live_limits),
+        })
+        .transpose()?;
+    let core = RecorderCore::restore_snapshot_checked(
+        companion.core,
+        companion.observation_at,
+        &policy.live,
+        &policy.recorder,
+        kernel.last_cut(),
+        companion.last_allocated_input_sequence,
+        live_limits,
+    )?;
+    let session = companion
+        .session
+        .prepare_restoration(
+            &core,
+            companion.observation_at,
+            seed_at,
+            policy.inputs,
+            session_limits,
+        )?
+        .with_kernel_binding(kernel.captured().sections().binding.clone());
+    Ok((core, session, sink))
+}
+
+fn validate_sink_binding(
+    sink: &StoreSinkSnapshot,
+    core: &RecorderCoreSnapshot,
+    session: &DecisionSessionSnapshot,
+) -> Result<(), LiveError> {
+    if let Some(saved) = &sink.reconciliation {
+        if let Some(replay) = &saved.replay {
+            replay.validate_native_checkpoint(core)?;
+        }
+        if let Some(recovery) = &saved.recovery {
+            recovery.validate_native_checkpoint(core)?;
+        }
+    }
+    let valid_tape = match &session.last_position {
+        Some(cut) => {
+            sink.next_tape_seq > cut.last_seq
+                && sink.tape_prefix.first_seq == cut.prefix_first_seq
+                && (sink.next_tape_seq != cut.last_seq.saturating_add(1)
+                    || sink.tape_prefix.digest == cut.prefix_digest)
+        }
+        None => session.cuts == 0 && sink.next_tape_seq >= 1 && sink.tape_prefix.first_seq == 1,
+    };
+    let settle = core
+        .policy
+        .rollup_close_grace
+        .checked_add(core.policy.mark_official_window)?;
+    if sink.captured_at != core.captured_at || sink.settle != settle || !valid_tape {
+        return Err(refuse("sink buffer policy/Tape/cut binding differs"));
+    }
+    Ok(())
+}

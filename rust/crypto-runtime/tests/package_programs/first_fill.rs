@@ -79,12 +79,22 @@ fn actual_first_fill_before_and_at_stf_close_pins_real_touch_and_consumes_the_fi
         assert!(kernel.state().pending_fill_facts.is_empty());
         assert!(kernel.state().orders.is_empty());
         assert_eq!(kernel.state().campaigns[&CAMPAIGN].stages_filled.len(), 1);
-        let refusal = config
-            .package_registry
-            .require_entry_programs(card.pin.package.as_deref().ok_or("pin")?)
-            .err()
-            .ok_or("first-fill recovery must not authorize new package entries")?;
-        assert!(refusal.to_string().contains("PACKAGE_PROGRAMS_UNBOUND"));
+        let pin = card.pin.package.as_deref().ok_or("pin")?;
+        config.package_registry.require_entry_programs(pin)?;
+        let missing = std::collections::BTreeMap::from([(
+            (
+                Some(Symbol::BTC),
+                crypto_domain::capability::Capability::Ohlcv1m,
+            ),
+            crypto_domain::capability::CapabilityState::Missing,
+        )]);
+        assert_eq!(
+            config
+                .package_registry
+                .assess_increase_inputs(pin, Symbol::BTC, crypto_domain::time::Tf::H1, &missing)
+                .reason(),
+            Some("PACKAGE_REQUIRED_CAPABILITY:Ohlcv1m:Missing")
+        );
     }
     Ok(())
 }

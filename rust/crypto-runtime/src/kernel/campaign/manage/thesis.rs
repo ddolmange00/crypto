@@ -207,7 +207,42 @@ fn pin_thesis(lane: &SymbolLane<'_>, campaign: &CampaignState) -> Option<PinnedT
         .find(|l| l.stf == campaign.stf)?
         .lsm
         .read_track(book.card.view_id)?;
-    create_pinned_thesis(campaign.campaign_id, book.card, track).ok()
+    if book.card.pinned_geometry.is_some() {
+        return create_pinned_thesis(campaign.campaign_id, book.card, track).ok();
+    }
+    // A SCOUT may fill before the next sTF book close applies its actual TOUCH. The book
+    // then preserves the filled card's original revision; waiting for a rebind loses the thesis.
+    // Use only the already-sized geometry and the retained TOUCH of the live first-fill track.
+    let geom = track.state.geom?;
+    let sized = campaign.geometry;
+    if geom.lo != sized.lo
+        || geom.hi != sized.hi
+        || geom.mid != sized.mid
+        || geom.eps != sized.eps
+        || geom.a_f64.to_bits() != sized.a_f64.to_bits()
+    {
+        return None;
+    }
+    let opened = campaign.opened_at?;
+    let touch = lane
+        .read_track_events(book.card.track_id)
+        .into_iter()
+        .find(|event| {
+            event.kind == LevelEventKind::Touch
+                && !event.gapped
+                && event.available_at <= opened
+                && event.stf == campaign.stf
+                && event.view_id == track.state.view_id
+                && event.episode_id == track.state.episode_id
+                && event.touch_id == track.state.touch_id
+        })?;
+    let mut fields = book.card.clone().into_fields();
+    fields.pinned_geometry = Some(geom);
+    fields.touch_id = touch.touch_id;
+    fields.episode_id = touch.episode_id;
+    // A projection for the existing thesis constructor, never a new book revision or approval.
+    let bound = crypto_domain::scenario::ScenarioCard::try_from(fields).ok()?;
+    create_pinned_thesis(campaign.campaign_id, &bound, track).ok()
 }
 
 /// Common R4 protection re-arm can precede R5. Keep the actual pair fire until campaign close;
@@ -329,7 +364,7 @@ fn first_fill_held(
 
 /// The sTF close of `stf` at `at`: the confirmed bar, or GAPPED.
 fn build_stf_close<'s>(
-    lane: &SymbolLane<'s>,
+    lane: &'s SymbolLane<'_>,
     stf: Tf,
     at: Ts,
 ) -> Result<StfClose<'s>, KernelError> {

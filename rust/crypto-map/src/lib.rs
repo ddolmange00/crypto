@@ -14,6 +14,7 @@ pub mod member;
 pub mod members;
 pub mod policy;
 pub mod producers;
+pub mod snapshot;
 pub mod targets;
 pub mod trend;
 pub mod views;

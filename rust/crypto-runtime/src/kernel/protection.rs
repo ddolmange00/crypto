@@ -19,9 +19,9 @@
 //!   (소급 위험 축소 즉시).
 //! - **Queue arm in replay**: the arms are the SCOUT route's (`SymbolLane::fill_arms`,
 //!   `crypto_scenario::micro::evaluate_scout_route`): the queue arm needs BOOK and TRADE READY and the
-//!   lake has no book (and only 1m aggTrades rollups, no prints), so it is never allowed and the
-//!   booked fill is the trade-through arm's (the canon's conservative arm); TOB is never booked
-//!   (EXEC-03).
+//!   bar-only lake has no book or individual prints. Explicit PIT Book/Trade facts admit the
+//!   existing queue arm, bounded to this minute and resting generation; otherwise the existing
+//!   trade-through rule applies. One native fill per order per closed minute; TOB is never booked.
 //! - **TACTICAL fill model**: a resting reduce-only post-only limit fills its whole resting
 //!   quantity when a bar trades through the limit (sell: `high > limit`), at the limit, maker fee;
 //!   no queue model for reduces (conservative: a touch does not fill).
@@ -69,17 +69,27 @@ fn trade_bar(bar: &Bar) -> TradeBar {
 }
 
 /// `exec.slip` of `lane` (module docs).
-pub(super) fn compute_exit_slip(lane: &SymbolLane<'_>, config: &KernelConfig) -> Px {
-    let costs = lane.costs();
+pub(super) fn compute_exit_slip(
+    lane: &SymbolLane<'_>,
+    config: &KernelConfig,
+    at: Ts,
+) -> Result<Px, KernelError> {
+    let tick = config
+        .specs
+        .get(&lane.symbol())
+        .ok_or_else(|| protection_error("exit instrument spec unavailable"))?
+        .tick;
+    let mut costs = lane.costs();
+    costs.spread_p95 = lane.read_market(at).spread_p95;
     let inputs = SlipInputs {
         spread_p95: costs.spread_p95,
         atr_1m: costs.atr_1m,
         atr_5m: costs.atr_5m,
     };
-    match estimate_slip(inputs, config.policies.scenario.slip) {
-        Ok(Some(estimate)) => estimate.slip.max(config.tick),
-        _ => config.tick,
-    }
+    Ok(match estimate_slip(inputs, config.policies.scenario.slip) {
+        Ok(Some(estimate)) => estimate.slip.max(tick),
+        _ => tick,
+    })
 }
 
 /// Fills of the minute that just closed (module docs).
@@ -105,7 +115,7 @@ pub(super) fn apply_minute_fills(
             work,
         )?;
     }
-    for lane in lanes.iter() {
+    for lane in lanes.iter_mut() {
         let symbol = lane.symbol();
         let Some(bars) = inputs.bars.get(&symbol) else {
             continue;
@@ -114,6 +124,7 @@ pub(super) fn apply_minute_fills(
             apply_order_bars(state, lane, config, bar, at, work)?;
             apply_exit_fills(state, lane, config, symbol, bar, at, work)?;
             apply_tactical_fills(state, config, symbol, bar, at, work)?;
+            lane.driver.market.consume_through(bar.close_time()?);
         }
     }
     Ok(())
@@ -166,15 +177,23 @@ fn apply_order_bars(
                 .or(minute.official.map(|o| o.bar))
                 .or(minute.last)
         });
+        let window = lane.driver.market.read_window(
+            bar.open_time,
+            bar.close_time()?,
+            order.order.resting_since(),
+            at,
+            &config.policies.market_input,
+        );
         let facts = BarFacts {
             bar: trade_bar(bar),
-            trades: None,
+            trades: window.prints.as_deref(),
             fill_arms: &arms,
             mark: mark.map(|m: MarkBar| m),
             stop_line,
         };
         let outcome = evaluate_order_bar(&order.order, &facts, &config.policies.fees)
             .map_err(protection_error)?;
+        super::market::record_order_inputs(work, at, key, "CLOSED_MINUTE", &window.evidence)?;
         let mut next = order.clone();
         next.order = outcome.order;
         next.sweep_extreme = match next.order.side() {
@@ -203,7 +222,12 @@ fn apply_exit_fills(
     at: Ts,
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
-    let slip = compute_exit_slip(lane, config);
+    let slip = compute_exit_slip(lane, config, at)?;
+    let tick = config
+        .specs
+        .get(&symbol)
+        .ok_or_else(|| protection_error("exit instrument spec unavailable"))?
+        .tick;
     let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut state.exits)
         .into_iter()
         .partition(|exit| exit.symbol == symbol && bar.open_time >= exit.intent.body.created_at);
@@ -226,7 +250,7 @@ fn apply_exit_fills(
             qty,
             &trade_bar(bar),
             slip,
-            config.tick,
+            tick,
             &config.policies.fees,
         )
         .map_err(protection_error)?;
@@ -362,7 +386,7 @@ pub(super) fn evaluate_protection(
     work: &mut StepWork,
 ) -> Result<(), KernelError> {
     for lane in lanes {
-        let slip = compute_exit_slip(lane, config);
+        let slip = compute_exit_slip(lane, config, at)?;
         let ids: Vec<_> = state
             .campaigns
             .values()
@@ -388,20 +412,20 @@ pub(super) fn evaluate_protection(
             else {
                 continue;
             };
+            let spec = config
+                .specs
+                .get(&campaign.symbol)
+                .ok_or_else(|| protection_error("protection instrument spec unavailable"))?;
             let input = ProtectionInput {
                 state: &protection,
                 line_history: &campaign.stop_lines,
                 inventory: campaign.inventory(),
                 inventory_history: campaign.ledger.protection_quantities(),
-                qty_step: config
-                    .specs
-                    .get(&campaign.symbol)
-                    .ok_or_else(|| protection_error("protection instrument spec unavailable"))?
-                    .step,
+                qty_step: spec.step,
                 marks: &lane.marks,
                 decision_at: at,
                 slip,
-                tick: config.tick,
+                tick: spec.tick,
                 fees: &config.policies.fees,
             };
             let eval = protection_eval(book, &input, &config.policies.protection)

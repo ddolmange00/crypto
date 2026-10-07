@@ -101,6 +101,49 @@ fn verify_release(with_never_held_campaign: bool) -> Fallible<()> {
         "assembly alone cannot release"
     );
     assert_eq!(state.campaigns[&CAMPAIGN].ledger, before);
+    let limits = crypto_runtime::kernel::state::snapshot::CampaignSnapshotLimits {
+        max_entries: 4096,
+        max_string_bytes: 65536,
+        protection: crypto_shadow::protection::ProtectionSnapshotLimits {
+            max_pending_minutes: 4096,
+            max_line_history: 4096,
+            max_filled_versions: 4096,
+        },
+    };
+    let snapshot = state.capture_snapshot(&config, Ts(KNOWN + MINUTE), limits)?;
+    assert_eq!(snapshot.funding_releases.len(), 1);
+    assert!(
+        DecisionState::restore_snapshot_checked(
+            snapshot.clone(),
+            &config,
+            Ts(KNOWN + MINUTE),
+            limits,
+            None
+        )
+        .is_err()
+    );
+    let mut corrupt = snapshot.clone();
+    corrupt.funding_releases[0].proof_digest = Digest32([9; 32]);
+    assert!(
+        DecisionState::restore_snapshot_checked(
+            corrupt,
+            &config,
+            Ts(KNOWN + MINUTE),
+            limits,
+            Some(&reader)
+        )
+        .is_err()
+    );
+    let restored = DecisionState::restore_snapshot_checked(
+        serde_json::from_slice(&serde_json::to_vec(&snapshot)?)?,
+        &config,
+        Ts(KNOWN + MINUTE),
+        limits,
+        Some(&reader),
+    )?;
+    assert_eq!(restored.build_summary(), state.build_summary());
+    assert_eq!(restored.campaigns[&CAMPAIGN].ledger, before);
+    state = restored;
     drop(reader);
     kernel.restore_state(state, *kernel.chain(), Some(Ts(KNOWN + MINUTE)));
     let release = bars_step(Ts(KNOWN + 2 * MINUTE), &[])?;

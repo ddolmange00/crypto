@@ -8,14 +8,38 @@ use crypto_scenario::bundle::CompiledBundle;
 use std::collections::BTreeMap;
 
 impl PackageRegistry {
-    /// I41 can bind immutable identities, but the I42/I43 program consumers are not
-    /// integrated yet. Technical activation must never authorize a common-policy
-    /// fallback that ignores the package's declared regime, entry or management.
+    /// Static compatibility and consumer support only; never an input or capital approval.
     pub fn require_entry_programs(&self, pin: &PackagePin) -> Result<(), RegistryError> {
-        self.fetch_pinned(pin)?;
-        Err(refused(
-            "PACKAGE_PROGRAMS_UNBOUND: I42/I43 execution is unavailable",
-        ))
+        let bundle = self
+            .fetch_pinned(pin)
+            .map_err(|e| refused(format!("PACKAGE_COMPATIBILITY:{e}")))?;
+        self.validate_current_compatibility(bundle)?;
+        self.program_support
+            .get(&pin.key)
+            .ok_or_else(|| refused("PACKAGE_PROGRAM_UNSUPPORTED:body"))?
+            .clone()
+            .map_err(refused)
+    }
+
+    pub(super) fn validate_current_compatibility(
+        &self,
+        bundle: &CompiledBundle,
+    ) -> Result<(), RegistryError> {
+        let context = self
+            .context
+            .as_ref()
+            .ok_or_else(|| refused("PACKAGE_COMPATIBILITY:context"))?;
+        let ir = bundle.ir();
+        if ir.schema != crypto_domain::strategy::BUNDLE_IR_SCHEMA
+            || ir.engine_version != context.available.engine_version
+            || ir.declaration.compatibility.primitives != context.available.versions
+            || ir.common_policy_hash != context.common_policy_hash
+        {
+            return Err(refused(
+                "PACKAGE_COMPATIBILITY:engine/schema/primitive/common_policy",
+            ));
+        }
+        Ok(())
     }
 
     /// Ordered by declared priority, then immutable key; input directory order has no authority.
@@ -26,6 +50,23 @@ impl PackageRegistry {
         variant: CardVariant,
         kind: CardKind,
         observed: &BTreeMap<(Option<Symbol>, Capability), CapabilityState>,
+    ) -> Result<Vec<PackagePin>, RegistryError> {
+        Ok(self
+            .select_scoped_pins(symbol, tf, variant, kind)?
+            .into_iter()
+            .filter(|pin| {
+                self.assess_increase_inputs(pin, symbol, tf, observed)
+                    .passed()
+            })
+            .collect())
+    }
+
+    pub(super) fn select_scoped_pins(
+        &self,
+        symbol: Symbol,
+        tf: Tf,
+        variant: CardVariant,
+        kind: CardKind,
     ) -> Result<Vec<PackagePin>, RegistryError> {
         let context = self
             .context
@@ -44,15 +85,6 @@ impl PackageRegistry {
                     recipe.package.scope.card_kinds.contains(&kind)
                         && recipe.package.scope.variants.contains(&variant)
                 })
-                || bundle
-                    .ir()
-                    .declaration
-                    .scope
-                    .required_capabilities
-                    .iter()
-                    .any(|cap| {
-                        self.capability_state(symbol, *cap, observed) != CapabilityState::Ready
-                    })
             {
                 continue;
             }
@@ -118,6 +150,9 @@ impl PackageRegistry {
         tf: Tf,
         observed: &BTreeMap<(Option<Symbol>, Capability), CapabilityState>,
     ) -> bool {
+        if Self::has_process_data_gap(observed) || self.assess_readiness(pin).refusal().is_some() {
+            return false;
+        }
         let Ok(bundle) = self.fetch_pinned(pin) else {
             return false;
         };

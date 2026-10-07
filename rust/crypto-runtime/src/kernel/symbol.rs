@@ -10,6 +10,8 @@
 //! with `CLOSE_BREAK[GAPPED]`.
 use std::collections::BTreeMap;
 
+pub mod snapshot;
+
 use crypto_domain::bar::Bar;
 use crypto_domain::campaign::CampaignView;
 use crypto_domain::ids::LevelTrackId;
@@ -27,7 +29,7 @@ use crypto_shadow::protection::MarkMinute;
 use super::event::{MarkOhlc, StepInputs};
 use super::feed::TriggerSeries;
 use super::payload::{MapRevisionPayload, build_level_event_payload};
-use super::{KernelConfig, KernelError, SymbolSource};
+use super::{KernelConfig, KernelError, OwnedSymbolSource, SymbolSource};
 use crate::chain::DurableTransition;
 use crate::dump::DumpError;
 use crate::replay::driver::{
@@ -88,6 +90,8 @@ pub struct SymbolStepOut {
     pub events: Vec<LevelEvent>,
     /// sTFs whose lane closed at this barrier.
     pub closed_stfs: Vec<Tf>,
+    /// Original economic boundary of the current deferred book step.
+    pub closed_boundary: Option<Ts>,
     pub book: Option<StepOutput>,
     pub funnel: Vec<FunnelLine>,
     pub revisions: Vec<RevisionLine>,
@@ -117,7 +121,7 @@ struct TrackRecord {
 /// One symbol in the kernel (module docs).
 pub struct SymbolLane<'a> {
     symbol: Symbol,
-    driver: ScenarioDriver<'a>,
+    pub(super) driver: ScenarioDriver<'a>,
     pub feed: TriggerSeries,
     /// Mark minutes by open time (R3, or S4 from the Tape bar), retained for the late window.
     pub marks: BTreeMap<Ts, MarkMinute>,
@@ -156,37 +160,72 @@ const MARK_RETENTION_US: i64 = 24 * 3_600_000_000;
 
 impl<'a> SymbolLane<'a> {
     pub fn create(config: &'a KernelConfig, source: SymbolSource<'a>) -> Result<Self, KernelError> {
+        let settings =
+            Self::build_settings(config, source.symbol, source.history_start, source.context);
+        let driver = ScenarioDriver::create(source.book, settings, source.last_close, &[])?;
+        Self::create_with_driver(config, source.symbol, driver)
+    }
+
+    pub fn create_owned(
+        config: &'a KernelConfig,
+        source: OwnedSymbolSource<'a>,
+    ) -> Result<Self, KernelError> {
+        let settings =
+            Self::build_settings(config, source.symbol, source.history_start, source.context);
+        let driver = ScenarioDriver::create_owned(
+            source.book,
+            settings,
+            source.last_close,
+            &[],
+            source.limits,
+        )?;
+        Self::create_with_driver(config, source.symbol, driver)
+    }
+
+    fn build_settings(
+        config: &'a KernelConfig,
+        symbol: Symbol,
+        history_start: Ts,
+        context: &'a crate::replay::context::ContextSeries,
+    ) -> ReplaySettings<'a> {
         let policies = &config.policies;
-        let settings = ReplaySettings {
+        ReplaySettings {
             venue: config.venue,
-            symbol: source.symbol,
+            symbol,
             tick: config.tick,
             map: &policies.map,
             lsm: &policies.lsm,
             trend: &policies.trend,
             scenario: &policies.scenario,
             stfs: &config.stfs,
-            history_start: source.history_start,
+            history_start,
             trend_bars: config.trend_bars,
             config_hash: config.config_hash,
-            context: source.context,
+            context,
             switches: policies.context,
             macro_ctx: &config.macro_ctx,
             text_ctx: &config.text_ctx,
             options_ctx: &config.options_ctx,
             cross_venue_ctx: &config.cross_venue_ctx,
-        };
-        let mut driver = ScenarioDriver::create(source.book, settings, source.last_close, &[])?;
+        }
+    }
+
+    fn create_with_driver(
+        config: &'a KernelConfig,
+        symbol: Symbol,
+        mut driver: ScenarioDriver<'a>,
+    ) -> Result<Self, KernelError> {
+        driver.market_policy = config.policies.market_input;
         driver.enable_fresh_events();
-        for ((symbol, stf), injection) in &config.injections {
-            if *symbol == source.symbol {
+        for ((owner, stf), injection) in &config.injections {
+            if *owner == symbol {
                 driver.set_injection(*stf, injection.clone());
             }
         }
         Ok(SymbolLane {
-            symbol: source.symbol,
+            symbol,
             driver,
-            feed: TriggerSeries::new(config.venue, source.symbol)?,
+            feed: TriggerSeries::new(config.venue, symbol)?,
             marks: BTreeMap::new(),
             closed: Vec::new(),
             tracks: BTreeMap::new(),
@@ -215,8 +254,12 @@ impl<'a> SymbolLane<'a> {
         self.driver.book().read_open_card_ids().len()
     }
 
-    pub fn bar_book(&self) -> &'a crate::dump::book::BarBook {
+    pub fn bar_book(&self) -> &crate::dump::book::BarBook {
         self.driver.bar_book()
+    }
+
+    pub fn read_seed_tail_reconstruction_ready(&self) -> bool {
+        self.driver.read_seed_tail_reconstruction_ready()
     }
 
     pub fn costs(&self) -> crypto_scenario::book::CostInputs {
@@ -233,6 +276,14 @@ impl<'a> SymbolLane<'a> {
         stf: Tf,
     ) -> Option<(Ts, &[crypto_scenario::evidence::EvidenceRecord])> {
         self.driver.management_providers(stf)
+    }
+
+    pub fn read_package_evidence(
+        &self,
+    ) -> Option<crypto_scenario::evidence::context::PackageEvidenceFrame> {
+        self.driver
+            .last_evaluated_context()
+            .and_then(|v| v.data_axes.package_evidence)
     }
 
     /// Fixed history start of the window (trend readings of the management facts).
@@ -306,7 +357,12 @@ impl<'a> SymbolLane<'a> {
         at: Ts,
     ) -> Result<std::collections::BTreeSet<crypto_domain::shadow::FillArm>, KernelError> {
         let (_, caps) = self.step_costs(at)?;
-        let trade = self.driver.step_trade_state(at);
+        // Rollup readiness cannot stand in for individual prints.
+        let trade = self
+            .driver
+            .market
+            .read(at, &self.driver.market_policy)
+            .trade_state;
         Ok(crypto_scenario::micro::evaluate_scout_route(&caps, trade).fill_arms)
     }
 
@@ -322,6 +378,19 @@ impl<'a> SymbolLane<'a> {
         KernelError,
     > {
         Ok(self.driver.step_costs(at)?)
+    }
+
+    pub fn read_market(&self, at: Ts) -> crate::replay::market_input::MarketReading<'_> {
+        self.driver.market.read(at, &self.driver.market_policy)
+    }
+
+    pub fn read_best_quote(&self, at: Ts) -> Option<crypto_scenario::intent::BestQuote> {
+        let (bid, ask) = self.read_market(at).book?.best_quote()?;
+        Some(crypto_scenario::intent::BestQuote { bid, ask })
+    }
+
+    pub(super) fn market_evidence(&self, at: Ts) -> crate::replay::market_input::MarketEvidence {
+        self.driver.market.evidence(at, &self.driver.market_policy)
     }
 
     pub fn track_facts(&self, track: LevelTrackId) -> Option<TrackFacts> {
@@ -353,7 +422,13 @@ impl<'a> SymbolLane<'a> {
     /// Mark minutes of the step: R3 bodies, else S4 from the Tape's 1m bar of the minute.
     pub fn record_marks(&mut self, inputs: &StepInputs, at: Ts) {
         for fact in inputs.marks.get(&self.symbol).into_iter().flatten() {
-            self.marks.insert(fact.open_time, fact.to_minute());
+            let mut minute = fact.to_minute();
+            // A later R3 revision owns S1/S2/S3, not the already admitted native bar's S4.
+            // Losing S4 here can make protection/funding fall back to an older minute.
+            if minute.last.is_none() {
+                minute.last = self.marks.get(&fact.open_time).and_then(|old| old.last);
+            }
+            self.marks.insert(fact.open_time, minute);
         }
         for (_, bar) in inputs.bars.get(&self.symbol).into_iter().flatten() {
             self.marks
@@ -397,22 +472,35 @@ impl<'a> SymbolLane<'a> {
             ..SymbolStepOut::default()
         };
         let mut sink = LineSink::default();
+        let current_close = inputs.boundary.unwrap_or(Tf::M1.bar_open(at)?);
+        let mut current_closed = Vec::new();
+        let mut current_is_late = false;
         for (_, bar) in inputs.bars.get(&self.symbol).into_iter().flatten() {
             self.feed.apply_minute(bar)?;
             self.driver.feed_minute(bar, &mut sink)?;
             out.minutes.push(bar.clone());
             let close = bar.close_time()?;
-            if close < at && self.driver.has_close_at(close)? {
+            current_is_late |= close == current_close && bar.late;
+            if (close < at || bar.late) && self.driver.has_close_at(close)? {
                 let closed = self.driver.close_lanes(close, &mut sink)?;
-                self.record_map_revisions(&closed, at, &mut out)?;
-                self.step_catchup_book(close, closed, catchup, &mut sink)?;
+                if !bar.late && close == current_close {
+                    // A current confirmed bar keeps its boundary even when dequeue latency
+                    // exceeds 1m. Older or restart-fenced bars keep historical late cuts.
+                    current_closed = closed;
+                } else {
+                    self.record_map_revisions(&closed, at, &mut out)?;
+                    self.step_catchup_book(close, closed, catchup, &mut sink)?;
+                }
             }
         }
-        self.closed = if self.driver.has_close_at(at)? {
-            self.driver.close_lanes(at, &mut sink)?
+        self.closed = if !current_closed.is_empty() {
+            current_closed
+        } else if self.driver.has_close_at(current_close)? && !current_is_late {
+            self.driver.close_lanes(current_close, &mut sink)?
         } else {
             Vec::new()
         };
+        out.closed_boundary = (!self.closed.is_empty()).then_some(current_close);
         let closed = self.closed.clone();
         self.record_map_revisions(&closed, at, &mut out)?;
         for record in &sink.package_decisions {
@@ -614,7 +702,10 @@ impl<'a> SymbolLane<'a> {
             packages,
             late: false,
         };
-        out.book = self.driver.step_book(at, closed, &ctx, &mut sink)?;
+        let close = out.closed_boundary.unwrap_or(Tf::M1.bar_open(at)?);
+        out.book = self
+            .driver
+            .step_book_at(close, at, closed, &ctx, &mut sink)?;
         for record in &sink.package_decisions {
             out.transitions.push(DurableTransition::build(
                 DurableTransitionKind::PackageEvaluated,

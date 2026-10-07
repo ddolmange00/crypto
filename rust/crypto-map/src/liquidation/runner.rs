@@ -15,9 +15,17 @@ use crypto_domain::num::{Money, Px, Ts};
 use crypto_domain::symbol::Symbol;
 
 use super::LiqMapError;
-use super::interval::{LiqInputs, STEP_US, build_interval_plan};
+use super::input_view::LiqInputView;
+use super::interval::build_interval_plan_view;
+use super::interval::{LiqInputs, STEP_US};
 use super::policy::LiqMapPolicy;
 use super::state::LiqAccumulator;
+
+#[path = "binding.rs"]
+mod binding;
+#[path = "snapshot.rs"]
+mod snapshot;
+pub use snapshot::{LiqAccumulatorSnapshot, LiqRunnerSnapshot, PreparedLiqMapSnapshot};
 
 /// One price bucket of a snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +77,7 @@ impl LiqMapSnapshot {
 /// The map runner of one symbol (module docs).
 #[derive(Debug, Clone)]
 pub struct LiqMapRunner {
+    input_binding: crypto_domain::ids::Digest32,
     symbol: Symbol,
     policy: LiqMapPolicy,
     inputs: LiqInputs,
@@ -94,6 +103,7 @@ impl LiqMapRunner {
             });
         }
         Ok(LiqMapRunner {
+            input_binding: binding::calculate_input_binding(symbol, &policy, &inputs, data_start)?,
             symbol,
             policy,
             inputs,
@@ -128,6 +138,69 @@ impl LiqMapRunner {
 
     /// Applies every interval admitted by `at` (module docs).
     pub fn advance(&mut self, at: Ts) -> Result<(), LiqMapError> {
+        self.advance_view(at, None)
+    }
+
+    pub fn next_interval_start(&self) -> Ts {
+        self.next_start
+    }
+
+    /// Immutable seed observations cannot be corrected through the native tail.
+    pub fn validate_native_inputs(&self, native: &LiqInputs) -> Result<(), LiqMapError> {
+        let differs = native.minutes.iter().any(|row| {
+            self.inputs
+                .minutes
+                .binary_search_by_key(&row.open_time, |r| r.open_time)
+                .ok()
+                .is_some_and(|i| {
+                    let old = self.inputs.minutes[i];
+                    (
+                        old.high,
+                        old.low,
+                        old.volume,
+                        old.quote_volume,
+                        old.taker_buy_quote,
+                    ) != (
+                        row.high,
+                        row.low,
+                        row.volume,
+                        row.quote_volume,
+                        row.taker_buy_quote,
+                    )
+                })
+        }) || native.oi.iter().any(|row| {
+            self.inputs
+                .oi
+                .binary_search_by_key(&row.at, |r| r.at)
+                .ok()
+                .is_some_and(|i| self.inputs.oi[i].open_interest != row.open_interest)
+        }) || native.top.iter().any(|row| {
+            self.inputs
+                .top
+                .binary_search_by_key(&row.at, |r| r.at)
+                .ok()
+                .is_some_and(|i| self.inputs.top[i].ratio != row.ratio)
+        }) || native.hyperliquid.iter().any(|row| {
+            self.inputs
+                .hyperliquid
+                .binary_search_by_key(&row.sample_time, |r| r.sample_time)
+                .ok()
+                .is_some_and(|i| {
+                    (
+                        self.inputs.hyperliquid[i].open_interest,
+                        self.inputs.hyperliquid[i].max_leverage,
+                    ) != (row.open_interest, row.max_leverage)
+                })
+        });
+        if differs {
+            return Err(LiqMapError::Order {
+                detail: "native source differs from immutable seed",
+            });
+        }
+        Ok(())
+    }
+
+    fn advance_view(&mut self, at: Ts, native: Option<&LiqInputs>) -> Result<(), LiqMapError> {
         if self.last_read.is_some_and(|last| at < last) {
             return Err(LiqMapError::Order {
                 detail: "reads advance in decision time",
@@ -135,8 +208,12 @@ impl LiqMapRunner {
         }
         self.last_read = Some(at);
         let epoch = self.policy.epoch.0;
+        let inputs = native.map_or_else(
+            || LiqInputView::seed(&self.inputs),
+            |tail| LiqInputView::with_native(&self.inputs, tail, at),
+        );
         while let Some(plan) =
-            build_interval_plan(&self.inputs, self.symbol, self.next_start, &self.policy)
+            build_interval_plan_view(inputs, self.symbol, self.next_start, &self.policy)
         {
             if plan.admitted_at > at {
                 break;
@@ -157,18 +234,35 @@ impl LiqMapRunner {
 
     /// The snapshot a decision at `at` reads; `None` without an accumulator of the reading epoch.
     pub fn read_snapshot(&mut self, at: Ts) -> Result<Option<LiqMapSnapshot>, LiqMapError> {
-        self.advance(at)?;
+        self.read_snapshot_view(at, None)
+    }
+
+    pub fn read_snapshot_with_inputs(
+        &mut self,
+        at: Ts,
+        native: &LiqInputs,
+    ) -> Result<Option<LiqMapSnapshot>, LiqMapError> {
+        self.validate_native_inputs(native)?;
+        self.read_snapshot_view(at, Some(native))
+    }
+
+    fn read_snapshot_view(
+        &mut self,
+        at: Ts,
+        native: Option<&LiqInputs>,
+    ) -> Result<Option<LiqMapSnapshot>, LiqMapError> {
+        self.advance_view(at, native)?;
         let epoch = self.reading_epoch(at);
         let Some(acc) = self.accs.iter().find(|acc| acc.epoch == epoch) else {
             return Ok(None);
         };
         let mut view = acc.clone();
         let mut available_at = acc.processed_admitted;
-        let from = self
-            .inputs
-            .minutes
-            .partition_point(|m| m.open_time < acc.processed_end);
-        for minute in &self.inputs.minutes[from..] {
+        let inputs = native.map_or_else(
+            || LiqInputView::seed(&self.inputs),
+            |tail| LiqInputView::with_native(&self.inputs, tail, at),
+        );
+        for minute in inputs.minutes(acc.processed_end, Ts(i64::MAX)) {
             if minute.admitted_at > at {
                 break;
             }

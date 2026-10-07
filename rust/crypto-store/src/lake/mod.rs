@@ -41,6 +41,7 @@ pub mod manifest;
 pub(crate) mod months;
 pub(crate) mod part;
 pub mod paths;
+pub mod publication;
 pub(crate) mod publish;
 pub mod reader;
 pub mod rows;
@@ -71,6 +72,10 @@ pub use part::VerifyFailure;
 pub use paths::{
     INFLIGHT_DIR, JOB_FILE, MANIFESTS_DIR, MonthPartition, PartPath, STAGING_DIR,
     lake_manifest_path, resolve_lake_path, staging_job_dir,
+};
+pub use publication::{
+    PublicationBudget, PublicationDisposition, PublicationHistory, PublicationHistorySnapshot,
+    PublicationRequest,
 };
 pub use reader::{LakeRead, LakeReadGuard, LakeReader, select_visible_revisions};
 pub use rows::{BarRow, DecodeFailure, LakeRow, MarkRow, mark_source_name};

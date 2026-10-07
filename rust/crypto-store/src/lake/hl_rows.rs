@@ -24,7 +24,8 @@ const MINUTE_US: i64 = 60_000_000;
 const MAX_LEVERAGE: std::ops::RangeInclusive<i32> = 1..=200;
 
 /// One `hl_asset_ctx_1m` row (registry R13, `hl_asset_ctx.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HlAssetCtxRow {
     pub open_time_us: i64,
     pub revision: i32,

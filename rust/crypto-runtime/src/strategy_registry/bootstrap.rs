@@ -35,7 +35,78 @@ pub struct RegistrySetup {
     catalog: BundleCatalog,
 }
 
+#[derive(Serialize)]
+pub(crate) struct RegistrySetupCapture<'a> {
+    declaration: &'a RegistryDeclaration,
+    bundles: Vec<(
+        &'a crypto_scenario::bundle::BundleIr,
+        &'a crypto_scenario::bundle::BundleManifest,
+    )>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegistrySetupSnapshot {
+    declaration: RegistryDeclaration,
+    bundles: Vec<(
+        crypto_scenario::bundle::BundleIr,
+        crypto_scenario::bundle::BundleManifest,
+    )>,
+}
+
+impl RegistrySetupSnapshot {
+    /// Restore through the original frozen-body validator. This never re-reads declarations,
+    /// changes membership, selects a newer version, or activates a registry command.
+    pub(crate) fn restore(self) -> Result<RegistrySetup, RegistryError> {
+        if self.declaration.schema != SETUP_SCHEMA
+            || self.bundles.len() > self.declaration.limits.max_package_versions
+            || self.declaration.initial.active
+                != super::admission::order_active(self.declaration.initial.active.clone())
+        {
+            return Err(refused(
+                "original registry declaration/membership budget differs",
+            ));
+        }
+        let mut catalog = BundleCatalog::default();
+        let mut remaining = self.declaration.limits.max_frozen_bytes;
+        for (ir, manifest) in self.bundles {
+            let bytes = crypto_domain::canonical::encode_canonical(
+                &serde_json::to_value(&ir).map_err(|e| refused(e.to_string()))?,
+            )
+            .map_err(|e| refused(e.to_string()))?;
+            remaining = remaining
+                .checked_sub(bytes.len())
+                .ok_or_else(|| refused("original catalog frozen-byte budget exceeded"))?;
+            let available = AvailablePrimitives::v3_initial(&ir.engine_version);
+            let bundle = crypto_scenario::bundle::load_frozen_bundle(
+                &bytes,
+                &available,
+                &CampaignCommonBounds::INITIAL,
+                &ScenarioPolicy::v3_initial(),
+            )
+            .map_err(|e| refused(e.to_string()))?;
+            if &manifest != bundle.manifest() {
+                return Err(refused("original compiled bundle manifest/body differs"));
+            }
+            catalog.insert(bundle).map_err(|e| refused(e.to_string()))?;
+        }
+        Ok(RegistrySetup {
+            declaration: self.declaration,
+            catalog,
+        })
+    }
+}
+
 impl RegistrySetup {
+    pub(crate) fn capture(&self) -> RegistrySetupCapture<'_> {
+        RegistrySetupCapture {
+            declaration: &self.declaration,
+            bundles: self
+                .catalog
+                .iter()
+                .map(|(_, bundle)| (bundle.ir(), bundle.manifest()))
+                .collect(),
+        }
+    }
     pub fn load(path: &Path, packages: &Path) -> Result<Self, RegistryError> {
         let bytes = crate::bundle_cli::read_bounded(path, MAX_SETUP_BYTES)
             .map_err(|e| refused(e.to_string()))?;
@@ -77,6 +148,25 @@ impl RegistrySetup {
             .collect();
         canonical_digest("crypto.v3.RegistrySetup.v1", &(&self.declaration, members))
             .map_err(|e| refused(e.to_string()))
+    }
+
+    /// Selected immutable bodies only; no provider files or current registry are re-read.
+    pub fn read_selected_context_providers(
+        &self,
+    ) -> Result<BTreeSet<crypto_scenario::evidence::EvidenceProvider>, RegistryError> {
+        let mut providers = BTreeSet::new();
+        for active in &self.declaration.initial.active {
+            let bundle = self.catalog.fetch(&active.key)
+                .ok_or_else(|| refused("selected context package body missing"))?;
+            if bundle.manifest().content_hash != active.content_hash
+                || bundle.manifest().ir_hash != active.ir_hash
+                || bundle.ir().engine_version != crate::replay::kernel_run::KERNEL_ENGINE_VERSION {
+                return Err(refused("selected context package identity/engine differs"));
+            }
+            providers.extend(crypto_scenario::bundle::support::read_selected_context_providers(bundle.ir())
+                .map_err(refused)?);
+        }
+        Ok(providers)
     }
     pub fn assemble(
         self,

@@ -17,12 +17,23 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WRITER = PurePosixPath("python/src/crypto_contracts/operator_inbox.py")
 KILL_MODULE = PurePosixPath("00_auto_trade/src/auto_trade/storage/kill.py")
-#: §4-3 호출자 허용목록 as built so far. The v3 surface Telegram (subprocess) and the P7 CLI join when
-#: they exist (C100-03 · C100-10); adding a file here is the explicit, reviewed act.
-ALLOWED_CALLERS = frozenset({KILL_MODULE})
+CTL_MODULE = PurePosixPath("scripts/ops/crypto_ctl.py")
+#: §4-3 호출자 허용목록: Arm A bridge and the native CLI wrapper (C100-10).
+#: The v3 surface Telegram caller joins only when implemented and explicitly approved (C100-03).
+ALLOWED_CALLERS = frozenset({KILL_MODULE, CTL_MODULE})
 #: §3-2 row e reader = "runtime RO". The crypto-runtime control module joins here when it is built
 #: (C90-10) — as a reader only: the table-write rule below still applies to it.
-INBOX_READERS: frozenset[PurePosixPath] = frozenset()
+INBOX_READERS: frozenset[PurePosixPath] = frozenset(map(PurePosixPath, (
+    "rust/crypto-store/src/lib.rs",
+    "rust/crypto-store/src/control_inbox.rs",
+    "rust/crypto-runtime/src/lib.rs",
+    "rust/crypto-runtime/src/control.rs",
+    "rust/crypto-runtime/src/projection/operator.rs",
+    "rust/crypto-runtime/src/live/recorder/resident/config.rs",
+    "rust/crypto-runtime/src/live/recorder/resident/command.rs",
+    "rust/crypto-runtime/src/live/recorder/resident/run.rs",
+    "scripts/ops/crypto_ctl.py",
+)))
 #: kill.py "2곳": operator_command is called only inside this bridge, the bridge only from these two.
 KILL_BRIDGE = "_record_operator_command"
 KILL_BOTTLENECKS = ("clear_manual", "trip_manual")
@@ -32,10 +43,12 @@ CODE_SUFFIXES = frozenset(
      ".bat", ".cmd"}
 )
 INBOX_FILE_MARKER = b"control_inbox"
+TEST_MODULE = PurePosixPath("rust/crypto-runtime/src/live/recorder/session/operator_tests.rs")
+TEST_MODULE_PARENT = PurePosixPath("rust/crypto-runtime/src/live/recorder/session.rs")
 #: SQL write forms only (``UPDATE … SET``), so prose such as "update `operator_command`" is not a hit.
 TABLE_WRITE = re.compile(
-    rb"\b(?:(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO|DELETE\s+FROM)\s+[\"'`\[]?operator_command\b"
-    rb"|\bUPDATE\s+[\"'`\[]?operator_command[\"'`\]]?\s+SET\b",
+    rb"\b(?:(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO|DELETE\s+FROM)\s+[\"'`\[]?(?:operator_command|package_activation)\b"
+    rb"|\bUPDATE\s+[\"'`\[]?(?:operator_command|package_activation)[\"'`\]]?\s+SET\b",
     re.IGNORECASE,
 )
 
@@ -63,6 +76,10 @@ def sources() -> dict[PurePosixPath, bytes]:
             continue
         rel = PurePosixPath(raw.decode("utf-8"))
         path = REPO_ROOT / rel
+        if rel == TEST_MODULE:
+            parent = (REPO_ROOT / TEST_MODULE_PARENT).read_bytes()
+            assert re.search(rb"#\[cfg\(test\)\]\s*mod operator_tests;", parent), "receipt fixture became production"
+            continue
         if "tests" in rel.parts[:-1] or not path.is_file() or not _is_code(path, rel):
             continue
         files[rel] = path.read_bytes()
@@ -90,7 +107,7 @@ def _uses_writer(tree: ast.AST) -> bool:
             for alias in node.names
         ):
             return True
-        if isinstance(node, ast.Call) and _callee(node) == "operator_command":
+        if isinstance(node, ast.Call) and _callee(node) in ("operator_command", "package_activation"):
             return True
     return False
 
@@ -129,6 +146,9 @@ def test_table_write_matcher_bites_on_sql_and_ignores_prose() -> None:
         b"REPLACE INTO operator_command VALUES (1)",
         b"DELETE FROM [operator_command]",
         b"UPDATE operator_command SET reason = ''",
+        b"INSERT INTO package_activation (nonce) VALUES (?)",
+        b"DELETE FROM package_activation",
+        b"UPDATE package_activation SET request_body = ''",
     ):
         assert TABLE_WRITE.search(sql), sql
     for prose in (
@@ -170,3 +190,26 @@ def test_kill_module_reaches_the_writer_from_its_two_bottlenecks_only(sources) -
         ast.unparse(node) for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
     ]
     assert not [line for line in top_level_imports if "crypto_contracts" in line]
+
+
+def test_native_cli_reaches_the_writer_from_one_explicit_wrapper_only(sources) -> None:
+    tree = ast.parse(sources[CTL_MODULE], filename=str(CTL_MODULE))
+    assert _call_sites(tree, "operator_command") == ["queue_native_operator"]
+    assert _call_sites(tree, "queue_native_operator") == ["dispatch_native"]
+    assert _call_sites(tree, "package_activation") == ["queue_native_activation"]
+    assert _call_sites(tree, "queue_native_activation") == ["dispatch_native"]
+    top_level_imports = [
+        ast.unparse(node) for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
+    assert not [line for line in top_level_imports if "crypto_contracts" in line]
+
+
+def test_both_tables_share_one_private_connection_owner_and_are_append_only(sources) -> None:
+    tree = ast.parse(sources[WRITER], filename=str(WRITER))
+    assert _call_sites(tree, "connect") == ["_write_connection"]
+    assert sorted(_call_sites(tree, "_write_connection")) == ["operator_command", "package_activation"]
+    assert not re.search(
+        rb"\b(?:DELETE\s+FROM|UPDATE)\s+(?:operator_command|package_activation)\b",
+        sources[WRITER], re.IGNORECASE,
+    )
+    assert _call_sites(ast.parse(sources[KILL_MODULE]), "package_activation") == []

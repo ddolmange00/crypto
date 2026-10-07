@@ -1,9 +1,12 @@
 //! Pure full-package registry. Bodies are shared and retained across deactivation; no effects.
 mod admission;
 mod cards;
+mod checkpoint;
 mod commands;
+mod readiness;
 mod selection;
 pub use cards::RegistryCardSelector;
+pub use checkpoint::RegistryOwnerSnapshot;
 pub mod bootstrap;
 pub use commands::CommandResult;
 use crypto_domain::capability::{Capability, CapabilityState};
@@ -66,6 +69,7 @@ pub struct RegistryJournal {
 #[derive(Debug, Clone, Default)]
 pub struct PackageRegistry {
     catalog: Arc<BundleCatalog>,
+    program_support: Arc<BTreeMap<crypto_domain::strategy::PackageKey, Result<(), String>>>,
     context: Option<Arc<RegistryContext>>,
     limits: Option<RegistryLimits>,
     journal: Arc<RegistryJournal>,
@@ -93,8 +97,18 @@ impl PackageRegistry {
         if bytes > limits.max_frozen_bytes {
             return Err(refused("catalog frozen-byte budget exceeded"));
         }
+        let program_support = catalog
+            .iter()
+            .map(|(key, bundle)| {
+                (
+                    key.clone(),
+                    crypto_scenario::bundle::support::validate_program_support(bundle.ir()),
+                )
+            })
+            .collect();
         let mut result = Self {
             catalog: Arc::new(catalog),
+            program_support: Arc::new(program_support),
             context: Some(Arc::new(context)),
             limits: Some(limits),
             journal: Arc::new(RegistryJournal::default()),
@@ -118,6 +132,9 @@ impl PackageRegistry {
     }
     pub fn snapshot(&self) -> &RegistrySnapshot {
         &self.journal.snapshot
+    }
+    pub fn read_limits(&self) -> Option<RegistryLimits> {
+        self.limits
     }
     pub fn is_pristine(&self) -> bool {
         self.journal.as_ref() == &RegistryJournal::default()

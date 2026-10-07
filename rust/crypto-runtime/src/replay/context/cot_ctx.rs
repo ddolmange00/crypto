@@ -104,9 +104,26 @@ fn build_week(rows: &[&MarketRow], codes: &[&str]) -> Result<CotWeek, ReplayErro
 pub type CotSeries = LoadedAxis<CotWeek>;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CotContext {
-    series: BTreeMap<Symbol, CotSeries>,
+    pub(super) series: BTreeMap<Symbol, CotSeries>,
 }
 impl CotContext {
+    pub fn capture_snapshot_identity(
+        &self,
+    ) -> Result<crypto_domain::ids::Digest32, crypto_domain::error::ContractError> {
+        let mut hash =
+            super::immutable_identity::SemanticHasher::new("crypto.v3.CotContextSemantic.v1");
+        hash.value(&CotPolicy::INITIAL)?;
+        hash.value(&self.series.len())?;
+        for (symbol, series) in &self.series {
+            hash.value(symbol)?;
+            // The loader discards source market contributions/grade after deriving weeks.
+            // Retain that source commitment AND hash actual mutable loaded week semantics.
+            hash.value(&series.digest)?;
+            hash.rows("weeks", &series.rows)?;
+        }
+        Ok(hash.finish())
+    }
+
     pub const EMPTY: Self = Self {
         series: BTreeMap::new(),
     };
@@ -176,6 +193,11 @@ impl CotContext {
     }
     pub fn read(&self, symbol: Symbol, at: Ts) -> Option<AxisReading> {
         evaluate_cot(&self.series.get(&symbol)?.rows, at, &CotPolicy::INITIAL)
+    }
+    pub fn rows(&self, symbol: Symbol) -> &[CotWeek] {
+        self.series
+            .get(&symbol)
+            .map_or(&[], |series| series.rows.as_slice())
     }
     pub fn digests(&self) -> Vec<String> {
         self.series.values().map(|s| s.digest.to_hex()).collect()

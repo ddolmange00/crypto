@@ -198,6 +198,16 @@ fn management_request_revises_real_card_and_coherent_gate_without_rewriting_entr
             .card
             .clone();
         let record = apply(&mut book, &symbol, &campaign, &request)?;
+        let snapshot = book.capture_snapshot(hour(2))?;
+        book = ScenarioBook::restore_snapshot_checked(
+            serde_json::from_slice(&serde_json::to_vec(&snapshot)?)?,
+            hour(2),
+            crypto_domain::snapshot::SnapshotLimits {
+                max_entries: 4096,
+                max_string_bytes: 65536,
+            },
+        )?;
+        assert_eq!(book.capture_snapshot(hour(2))?, snapshot);
         assert_eq!(record.revision.from, before.revision);
         assert_eq!(record.revision.to, Revision(before.revision.0 + 1));
         assert_eq!(

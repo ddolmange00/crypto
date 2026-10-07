@@ -23,11 +23,14 @@ use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, MapBiasSource, Rank};
 use crypto_scenario::book::RevisionRecord;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+pub mod snapshot;
+pub use snapshot::{OutcomeLineSnapshot, OutcomeTrackerSnapshot, TrackedSnapshot, TriggerSnapshot};
 
 pub const OUTCOME_SCHEMA: &str = "crypto.v3.scenario_replay.outcome.v1";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Outcome {
     T1,

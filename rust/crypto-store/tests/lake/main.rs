@@ -7,6 +7,7 @@ mod fixture;
 mod ingest;
 mod ingest_refusals;
 mod live_staging;
+mod publication;
 mod reader;
 mod row_rules;
 mod schema;

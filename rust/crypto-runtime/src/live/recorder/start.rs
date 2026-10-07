@@ -8,7 +8,9 @@
 //!   zone caps of rows g (Z7) and h (Z2), `[preflight]`, one UTC-hour staging window, capture id =
 //!   the run's boot id (`rec-<started_at µs>-<pid>`);
 //! - watermark guard: the `maintain --once` census ([`read_watermark_sample`]: bytes per zone,
-//!   free bytes, §3-7 step) at start and every `[census] zone_bytes_interval`; each step reaches
+//!   free bytes, §3-7 step) at start and every `[census] zone_bytes_interval`; the resident also
+//!   refreshes volume free bytes at `[census] free_space_interval` using the last actual zone
+//!   sample. Each step reaches
 //!   the sink before its next staging write ([`WatermarkGatedSink`]); W4 or worse at start refuses
 //!   the run, during the run stops it (§3-7 W4 "나머지 중지"). A census that fails = W1 (§4-2);
 //! - stop: the duration elapses, the stop file appears (polled every [`STOP_FILE_POLL`]), Ctrl-C,
@@ -29,13 +31,15 @@ use crypto_domain::symbol::Symbol;
 use crypto_store::lake::{BarRow, MarkRow, OpenInterestRow, PremiumRow, STAGING_DIR, ZoneCap};
 use crypto_store::ledger::{LockOwner, Watermark};
 use crypto_store::retention::{
-    FreeSpaceProbe, StoragePolicy, SystemFreeSpaceProbe, load_storage_policy,
+    ArchiveBounds, FreeSpaceProbe, RetentionClass, SourceRole, StoragePolicy, SystemFreeSpaceProbe,
+    load_storage_policy,
 };
-use crypto_store::tape::{TAPE_WRITER_LOCK, TapeOptions, TapePolicy, TapeRecord};
+use crypto_store::tape::{SealedTapeLimits, TAPE_WRITER_LOCK, TapeOptions, TapePolicy, TapeRecord};
 use tokio::sync::watch;
 
 use super::RecorderPolicy;
 use super::core::RollupSink;
+use super::decision_sink::DecisionCutSink;
 use super::run::{RecorderRunEnd, execute_recorder};
 use super::sink::{SinkCounters, StoreRollupSink, StoreSinkConfig};
 use crate::archive::{find_policy_store, validate_source_locations};
@@ -45,14 +49,34 @@ use crate::live::error::LiveError;
 use crate::live::policy::LivePolicy;
 use crate::live::rollup::TradeMinute;
 use crate::live::transport::to_std_duration;
+pub use crate::maintain::WatermarkSample;
 use crate::maintain::build_policy_plan;
 use crate::maintain::disk_usage::{
     LOCATION_SEPARATOR, LocationPrefix, build_prefix_path, compute_location_prefix,
 };
 use crate::maintain::once::{compute_census, locate_lake_root};
 
+mod storage_watch;
+pub(crate) use storage_watch::StorageObservation;
+use storage_watch::{CensusTask, FreeSpaceWatch, spawn_census, take_census, tick_free_space};
+pub use storage_watch::{FreeSpaceFn, StorageWatch, build_storage_watch, read_free_space_sample};
+
 /// Storage contract row of the Tape (ARCHITECTURE.md §3-2 row h).
 pub const TAPE_STORE_ROW: &str = "h";
+pub const SEALED_TAPE_STORE_ROW: &str = "i";
+
+/// # unverified initial reader/job admission bounds, not measured production throughput.
+/// Evidence remains seq1→EOF; reaching a bound refuses admission rather than dropping history.
+pub const RESIDENT_SEALED_TAPE_LIMITS: SealedTapeLimits = SealedTapeLimits {
+    max_catalog_bytes: 16 << 20,
+    max_catalog_hours: 366 * 24,
+    max_sources_per_hour: 256,
+    max_rows_per_hour: 1_000_000,
+    max_source_bytes_per_hour: 64 << 20,
+    max_parquet_bytes_per_hour: 128 << 20,
+    max_record_bytes: 64 << 10,
+    read_batch_rows: 1024,
+};
 /// Producer name in every staging job of the recorder.
 pub const RECORDER_PRODUCER: &str = "crypto-runtime record";
 /// Stop-file poll period: 5 s = the upper bound the C80-11 run brief (2026-09-27) sets for noticing
@@ -71,18 +95,6 @@ pub struct RecordRunCommand {
     pub duration: Dur,
     /// The run stops once this file exists (`<report>.stop`).
     pub stop_file: PathBuf,
-}
-
-/// One watermark census.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WatermarkSample {
-    pub at: Ts,
-    pub watermark: Watermark,
-    /// Why the step holds (`census_failed: …` for a failed census).
-    pub reasons: Vec<String>,
-    pub free_bytes: Option<u64>,
-    pub budget_used: u64,
-    pub budget_total: u64,
 }
 
 /// Why the run stopped.
@@ -175,10 +187,145 @@ pub fn build_store_sink_config(
             owner: LockOwner::current(capture_id),
             policy: TapePolicy::default(),
             zone: tape_zone,
-            // No Tape seal job exists yet (§4-2, not wired): every segment is present.
+            // Explicit resident composition restores every physical row from seq1. Legacy
+            // capture callers retain the active-only constructor, not an archived-seq offset.
             sealed_through: 0,
         },
         window: Dur::HOUR,
+    })
+}
+
+/// The explicit resident owner: policy rows h+i must share the same Z2 cap and row i's only
+/// legacy and bounded-part templates must be below the original lake_root/tape. No scheduler or write.
+pub fn build_resident_sealed_tape_owner(
+    policy: &StoragePolicy,
+    repo_root: &Path,
+    sink: &StoreSinkConfig,
+) -> Result<(PathBuf, SealedTapeLimits), LiveError> {
+    let active = find_policy_store(policy, TAPE_STORE_ROW).map_err(policy_error)?;
+    let sealed = find_policy_store(policy, SEALED_TAPE_STORE_ROW).map_err(policy_error)?;
+    let active_zone = find_lake_zone_cap(policy, active).map_err(policy_error)?;
+    let sealed_zone = find_lake_zone_cap(policy, sealed).map_err(policy_error)?;
+    if active_zone.zone != "Z2"
+        || active.zone.as_deref() != Some("Z2")
+        || sealed.zone.as_deref() != Some("Z2")
+        || active_zone != sealed_zone
+        || active_zone != sink.tape.zone
+        || active_zone.cap_bytes == 0
+        || sink.tape.sealed_through != 0
+        || locate_tape_root(&active.path, repo_root)? != sink.tape_root
+        || locate_lake_root(policy, repo_root).map_err(policy_error)? != sink.lake_root
+    {
+        return Err(policy_error(
+            "resident active/sealed Tape owners must share the same declared Z2 cap and original roots",
+        ));
+    }
+    let expected = sink.lake_root.join("tape");
+    let locations: Vec<_> = sealed.path.split(LOCATION_SEPARATOR).collect();
+    let expected_locations = [
+        "date=<yyyy-mm-dd>/hour=<HH>.parquet",
+        "date=<yyyy-mm-dd>/hour=<HH>-part=<seg>.parquet",
+    ];
+    if locations.len() != expected_locations.len() {
+        return Err(policy_error(
+            "sealed Tape owner requires exactly the legacy-hour and bounded-part locations",
+        ));
+    }
+    for (location, expected_location) in locations.iter().zip(expected_locations) {
+        let location = location.trim();
+        let LocationPrefix::Relative(prefix) = compute_location_prefix(location) else {
+            return Err(policy_error(
+                "sealed Tape owner must have a repository-relative fixed prefix",
+            ));
+        };
+        if build_prefix_path(repo_root, &prefix) != expected
+            || location.strip_prefix(&format!("{prefix}/")) != Some(expected_location)
+        {
+            return Err(policy_error(
+                "sealed Tape owner differs from its exact legacy/part templates",
+            ));
+        }
+    }
+    validate_source_locations(sealed, std::slice::from_ref(&expected), repo_root)
+        .map_err(policy_error)?;
+    let mut limits = RESIDENT_SEALED_TAPE_LIMITS;
+    limits.max_source_bytes_per_hour = limits.max_source_bytes_per_hour.min(active_zone.cap_bytes);
+    limits.max_parquet_bytes_per_hour =
+        limits.max_parquet_bytes_per_hour.min(active_zone.cap_bytes);
+    limits.max_record_bytes = sink.tape.policy.max_record_bytes;
+    limits.validate().map_err(policy_error)?;
+    Ok((expected, limits))
+}
+
+/// Explicit row-h/i/s assembly. Admission is not persisted in the native snapshot or wire:
+/// every cold open authenticates the original seq1 origin and counts actual declared tier bytes.
+pub struct ResidentTapeArchive {
+    pub sealed_root: PathBuf,
+    pub limits: SealedTapeLimits,
+    pub archive: crypto_store::tape::sealed::TapeArchiveOwner,
+    pub admission: crypto_store::tape::sealed::TapeArchiveAdmission,
+    pub policy_id: String,
+}
+pub fn build_resident_archive_tape_owner(
+    policy: &StoragePolicy,
+    repo_root: &Path,
+    sink: &StoreSinkConfig,
+) -> Result<ResidentTapeArchive, LiveError> {
+    let (sealed_root, limits) = build_resident_sealed_tape_owner(policy, repo_root, sink)?;
+    let active = find_policy_store(policy, TAPE_STORE_ROW).map_err(policy_error)?;
+    let sealed = find_policy_store(policy, SEALED_TAPE_STORE_ROW).map_err(policy_error)?;
+    let tier = find_policy_store(policy, "s").map_err(policy_error)?;
+    let expected = [
+        "data/archive/<class>/<store>/year=<yyyy>/month=<mm>/part-<gen>.parquet",
+        "data/archive/_manifest/<store>.json",
+        "data/archive/retention_log.jsonl",
+    ];
+    let actual: Vec<_> = tier.path.split(LOCATION_SEPARATOR).map(str::trim).collect();
+    let tier_cap_bytes = tier
+        .cap
+        .bytes
+        .ok_or_else(|| policy_error("local archive tier requires its declared finite byte cap"))?
+        .0;
+    if actual.as_slice() != expected
+        || tier_cap_bytes == 0
+        || tier.zone.is_some()
+        || tier.cap.zone.is_some()
+        || tier.class != RetentionClass::SorPermanent
+        || tier.source_role != SourceRole::Original
+        || active.class != RetentionClass::RawRolling
+        || sealed.class != RetentionClass::RawRolling
+        || active.source_role != SourceRole::Original
+        || sealed.source_role != SourceRole::Original
+        || policy.policy_id.trim().is_empty()
+    {
+        return Err(policy_error(
+            "resident archive differs from exact original h/i/s storage ownership",
+        ));
+    }
+    let archive = crypto_store::tape::sealed::TapeArchiveOwner {
+        root: repo_root.join("data/archive"),
+        store: active.id.clone(),
+        bounds: ArchiveBounds {
+            max_manifest_bytes: limits.max_catalog_bytes,
+            max_jobs: limits.max_catalog_hours,
+            max_sources: limits.max_sources_per_hour,
+            max_source_bytes: limits.max_source_bytes_per_hour,
+            max_rows: limits.max_rows_per_hour,
+            max_copy_bytes: limits.max_parquet_bytes_per_hour,
+            read_batch_rows: limits.read_batch_rows,
+        },
+    };
+    archive.bounds.validate().map_err(policy_error)?;
+    let admission = crypto_store::tape::sealed::TapeArchiveAdmission {
+        tier_cap_bytes,
+        stores: policy.stores.iter().map(|store| store.id.clone()).collect(),
+    };
+    Ok(ResidentTapeArchive {
+        sealed_root,
+        limits,
+        archive,
+        admission,
+        policy_id: format!("{}/{}", policy.policy_id, active.id),
     })
 }
 
@@ -245,12 +392,8 @@ fn build_census_failure(at: Ts, detail: String) -> WatermarkSample {
 
 /// One census off the runtime threads (the zone walk is blocking IO).
 async fn run_census(census: &CensusFn, clock: &Arc<dyn WallClock>) -> WatermarkSample {
-    let census = Arc::clone(census);
-    let at = clock.read_now();
-    match tokio::task::spawn_blocking(move || census(at)).await {
-        Ok(sample) => sample,
-        Err(error) => build_census_failure(at, format!("census task: {error}")),
-    }
+    let mut pending = Some(spawn_census(census, clock));
+    take_census(&mut pending).await
 }
 
 /// Waits for the first stop condition; every census is pushed to `history` and published on
@@ -262,11 +405,103 @@ pub async fn watch_stop_conditions(
     watermark_tx: &watch::Sender<Watermark>,
     history: &mut Vec<WatermarkSample>,
 ) -> StopReason {
+    watch_stop_observed(
+        conditions,
+        census,
+        None,
+        clock,
+        watermark_tx,
+        |sample, _, _| history.push(sample),
+    )
+    .await
+}
+
+/// The resident uses the same stop loop and watermark channel, retaining one zone census and
+/// one latest observation. A free-space refresh does not walk any directory or manufacture a
+/// new zone sample. The finite capture API keeps its original observation history.
+#[cfg(test)]
+pub(in crate::live::recorder) async fn watch_stop_latest_with_storage(
+    conditions: &StopConditions,
+    storage: StorageWatch,
+    clock: Arc<dyn WallClock>,
+    watermark_tx: &watch::Sender<Watermark>,
+    latest: &mut WatermarkSample,
+) -> StopReason {
+    watch_stop_storage(conditions, storage, clock, watermark_tx, latest, None).await
+}
+
+/// The same watcher sends one latest typed observation; no additional loop or probe.
+pub(in crate::live::recorder) async fn watch_stop_latest_with_storage_observation(
+    conditions: &StopConditions,
+    storage: StorageWatch,
+    clock: Arc<dyn WallClock>,
+    watermark_tx: &watch::Sender<Watermark>,
+    latest: &mut WatermarkSample,
+    observations: &watch::Sender<StorageObservation>,
+) -> StopReason {
+    watch_stop_storage(
+        conditions,
+        storage,
+        clock,
+        watermark_tx,
+        latest,
+        Some(observations),
+    )
+    .await
+}
+
+async fn watch_stop_storage(
+    conditions: &StopConditions,
+    storage: StorageWatch,
+    clock: Arc<dyn WallClock>,
+    watermark_tx: &watch::Sender<Watermark>,
+    latest: &mut WatermarkSample,
+    observations: Option<&watch::Sender<StorageObservation>>,
+) -> StopReason {
+    let free_every_us = storage.free_space_every.0;
+    let free_space = Some(FreeSpaceWatch::new(
+        storage.free_space,
+        storage.free_space_every,
+        latest.clone(),
+    ));
+    watch_stop_observed(
+        conditions,
+        storage.census,
+        free_space,
+        clock,
+        watermark_tx,
+        |sample, zone_as_of, free_observed_at| {
+            if let Some(sender) = observations {
+                sender.send_replace(StorageObservation {
+                    sample: sample.clone(),
+                    zone_as_of,
+                    free_observed_at,
+                    zone_every_us: conditions.census_every.0,
+                    free_every_us,
+                });
+            }
+            *latest = sample;
+        },
+    )
+    .await
+}
+
+async fn watch_stop_observed<F: FnMut(WatermarkSample, Option<Ts>, Option<Ts>)>(
+    conditions: &StopConditions,
+    census: CensusFn,
+    mut free_space: Option<FreeSpaceWatch>,
+    clock: Arc<dyn WallClock>,
+    watermark_tx: &watch::Sender<Watermark>,
+    mut observe: F,
+) -> StopReason {
     let deadline = tokio::time::sleep(to_std_duration(conditions.duration));
     tokio::pin!(deadline);
     let mut poll = tokio::time::interval(to_std_duration(conditions.stop_file_poll));
     let mut census_tick = tokio::time::interval(to_std_duration(conditions.census_every));
+    census_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     census_tick.tick().await;
+    tick_free_space(&mut free_space).await;
+    let mut pending_census: Option<CensusTask> = None;
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
     let mut interrupt_armed = true;
@@ -278,11 +513,34 @@ pub async fn watch_stop_conditions(
                     return StopReason::StopFile;
                 }
             }
-            _ = census_tick.tick() => {
-                let sample = run_census(&census, &clock).await;
+            _ = census_tick.tick(), if pending_census.is_none() => {
+                pending_census = Some(spawn_census(&census, &clock));
+            }
+            sample = take_census(&mut pending_census), if pending_census.is_some() => {
+                let (sample, zone_as_of) = if let Some(free) = &mut free_space {
+                    free.observe_zone(sample);
+                    (free.read(&clock).await, free.zone_as_of())
+                } else {
+                    let zone_at = (sample.budget_total > 0).then_some(sample.at);
+                    (sample, zone_at)
+                };
                 let step = sample.watermark;
                 watermark_tx.send_replace(step);
-                history.push(sample);
+                let free_observed_at = sample.free_bytes.map(|_| sample.at);
+                observe(sample, zone_as_of, free_observed_at);
+                if step.is_ledger_p0_p1_only() {
+                    return StopReason::Watermark(step);
+                }
+            }
+            _ = tick_free_space(&mut free_space), if free_space.is_some() => {
+                let (sample, zone_as_of) = match free_space.as_mut() {
+                    Some(free) => (free.read(&clock).await, free.zone_as_of()),
+                    None => continue,
+                };
+                let step = sample.watermark;
+                watermark_tx.send_replace(step);
+                let free_observed_at = sample.free_bytes.map(|_| sample.at);
+                observe(sample, zone_as_of, free_observed_at);
                 if step.is_ledger_p0_p1_only() {
                     return StopReason::Watermark(step);
                 }
@@ -308,6 +566,25 @@ impl WatermarkGatedSink<'_> {
         let step = *self.watermark.borrow();
         self.inner.set_watermark(step);
         self.inner
+    }
+}
+
+impl super::decision_sink::IngestSequenceSink for WatermarkGatedSink<'_> {
+    fn allocate_ingest_sequence(&mut self, minimum: u64, at: Ts) -> Result<u64, LiveError> {
+        super::decision_sink::IngestSequenceSink::allocate_ingest_sequence(
+            self.apply_step(),
+            minimum,
+            at,
+        )
+    }
+}
+
+impl DecisionCutSink for WatermarkGatedSink<'_> {
+    fn write_decision_cut(
+        &mut self,
+        records: &[TapeRecord],
+    ) -> Result<crypto_store::tape::TapeReceipt, LiveError> {
+        self.apply_step().write_decision_cut(records)
     }
 }
 
@@ -437,6 +714,7 @@ pub async fn execute_record_run(command: &RecordRunCommand) -> Result<RecordRunR
     let started_at = clock.read_now();
     let capture_id = format!("rec-{}-{}", started_at.0, std::process::id());
     let config = build_store_sink_config(&policy, &repo_root, &capture_id)?;
+    let archive_owner = build_resident_archive_tape_owner(&policy, &repo_root, &config)?;
     let census = build_census_fn(policy, command.arch_path.clone(), repo_root);
     let first = run_census(&census, &clock).await;
     if first.watermark.is_ledger_p0_p1_only() {
@@ -449,7 +727,12 @@ pub async fn execute_record_run(command: &RecordRunCommand) -> Result<RecordRunR
     let roots = vec![config.tape_root.clone(), config.lake_root.join(STAGING_DIR)];
     let before = read_sizes_blocking(roots.clone()).await?;
     let recorder = RecorderPolicy::initial();
-    let mut sink = StoreRollupSink::open(config, &recorder, Box::new(SystemFreeSpaceProbe))?;
+    let mut sink = StoreRollupSink::open_with_archive(
+        config,
+        &recorder,
+        Box::new(SystemFreeSpaceProbe),
+        archive_owner,
+    )?;
     let conditions = StopConditions {
         duration: command.duration,
         stop_file: command.stop_file.clone(),
@@ -527,6 +810,83 @@ fn build_census_fn(policy: StoragePolicy, arch_path: PathBuf, repo_root: PathBuf
     Arc::new(move |at| {
         read_watermark_sample(&policy, &arch_path, &repo_root, &SystemFreeSpaceProbe, at)
     })
+}
+
+#[cfg(test)]
+mod sealed_owner_tests {
+    use super::*;
+    use crypto_store::retention::{ByteSize, parse_storage_policy};
+
+    #[test]
+    fn resident_owns_exact_hourly_root_shared_cap_and_finite_bounds_without_writing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let policy =
+            parse_storage_policy(include_str!("../../../../../config/v3/storage_policy.toml"))?;
+        let sink = build_store_sink_config(&policy, root.path(), "sealed-owner-fixture")?;
+        let (sealed, limits) = build_resident_sealed_tape_owner(&policy, root.path(), &sink)?;
+        assert_eq!(sealed, sink.lake_root.join("tape"));
+        limits.validate()?;
+        assert_eq!(limits.max_record_bytes, sink.tape.policy.max_record_bytes);
+        assert!(limits.max_source_bytes_per_hour <= sink.tape.zone.cap_bytes);
+        assert!(limits.max_parquet_bytes_per_hour <= sink.tape.zone.cap_bytes);
+        let archive = build_resident_archive_tape_owner(&policy, root.path(), &sink)?;
+        assert_eq!(archive.archive.root, root.path().join("data/archive"));
+        assert_eq!(archive.archive.store, TAPE_STORE_ROW);
+        assert_eq!(
+            archive.archive.bounds.max_copy_bytes,
+            limits.max_parquet_bytes_per_hour
+        );
+        assert_eq!(
+            archive.admission.tier_cap_bytes,
+            find_policy_store(&policy, "s")?
+                .cap
+                .bytes
+                .ok_or("archive cap")?
+                .0
+        );
+        assert_eq!(archive.admission.stores.len(), policy.stores.len());
+        for change in 0..4 {
+            let mut changed = policy.clone();
+            let tier = changed
+                .stores
+                .iter_mut()
+                .find(|row| row.id == "s")
+                .ok_or("row s")?;
+            match change {
+                0 => tier.path = tier.path.replace("data/archive", "data/foreign-archive"),
+                1 => tier.cap.bytes = Some(ByteSize(0)),
+                2 => tier.zone = Some("Z2".into()),
+                _ => tier.source_role = SourceRole::StagingExport,
+            }
+            assert!(build_resident_archive_tape_owner(&changed, root.path(), &sink).is_err());
+        }
+        assert!(!root.path().join("data").exists());
+        for change in 0..4 {
+            let mut changed = policy.clone();
+            let sealed = changed
+                .stores
+                .iter_mut()
+                .find(|row| row.id == SEALED_TAPE_STORE_ROW)
+                .ok_or("row i")?;
+            match change {
+                0 => {
+                    sealed.zone = Some("Z3".into());
+                    sealed.cap.zone = Some("Z3".into());
+                }
+                1 => sealed.cap.bytes = Some(ByteSize(sink.tape.zone.cap_bytes - 1)),
+                2 => {
+                    sealed.path =
+                        "data/lake/another-tape/date=<yyyy-mm-dd>/hour=<HH>.parquet".into()
+                }
+                _ => sealed
+                    .path
+                    .push_str(" · data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet"),
+            }
+            assert!(build_resident_sealed_tape_owner(&changed, root.path(), &sink).is_err());
+        }
+        Ok(())
+    }
 }
 
 /// The recorder loop against the stop conditions; the first to finish decides the reason.

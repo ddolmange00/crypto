@@ -32,12 +32,11 @@
 //! late bar and evaluates no entry in a step with late bars (소급 진입 0, T93); protection and
 //! exits still read them (소급 위험 축소 즉시, `_LATE`).
 //!
-//! Decision (canon silent / API gap): the decision state holds shadow-crate objects without a
-//! serialized form (`WorkingOrder`, `ProtectionBook`, `CampaignLedger`, `CampaignBudget`), and the
-//! scenario reducers' books have none either, so the checkpoint body is the summary of the decision
-//! state, and the state itself is rebuilt by deterministic re-execution of the Tape verified row by
-//! row against the ledger — the checkpoint anchors that verification instead of replacing it. A
-//! body with the full state needs serde on those objects (reported).
+//! This module preserves historical JSON summary checkpoints and genesis replay. The separate
+//! [`full_state`] entrypoints authenticate typed compressed native-owner files, verify the
+//! original physical Tape prefix, and reconcile only the committed suffix into a fresh kernel.
+//! Both return without a writer. Resident CLI integration and archived-prefix source assembly
+//! remain separate work; the legacy entrypoint does not become a full-state boot implicitly.
 use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -57,6 +56,8 @@ use crate::kernel::ledger::{LedgerSink, LedgerSinkError};
 use crate::kernel::state::DecisionSummary;
 use crate::kernel::{Kernel, KernelConfig, SymbolSource};
 use crate::replay::kernel_run::Tape;
+
+pub mod full_state;
 
 pub const CHECKPOINT_SCHEMA: &str = "crypto.v3.kernel.checkpoint.v1";
 /// Content-address tag of a checkpoint file: `CheckpointFile.sha256` = `SHA-256(tag ‖ 0x00 ‖
@@ -101,6 +102,10 @@ pub struct CheckpointBody {
     pub decision_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accounting_boundary: Option<crate::kernel::boundary::ConfirmedAccountingBoundary>,
+    /// Optional for historical summary checkpoints. Captured on new checkpoints and
+    /// cross-checked after replay; other owner sections are still required for suffix boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_task: Option<crate::kernel::ledger::snapshot::LedgerTaskSnapshot>,
 }
 
 fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> RecoveryError + '_ {
@@ -124,6 +129,12 @@ pub fn build_checkpoint_body(
             reason: "unconfirmed ledger work cannot become a checkpoint".into(),
         });
     }
+    let ledger_task = kernel.capture_ledger_snapshot(at)?;
+    if ledger_task.run_key != run_key {
+        return Err(RecoveryError::Lineage(
+            "checkpoint run differs from kernel".into(),
+        ));
+    }
     let decision = kernel.state().build_summary();
     let digest = canonical_digest(DECISION_SUMMARY_TAG, &decision)?;
     Ok(CheckpointBody {
@@ -136,6 +147,7 @@ pub fn build_checkpoint_body(
         decision,
         decision_digest: digest.to_hex(),
         accounting_boundary: confirmation.accounting,
+        ledger_task: Some(ledger_task),
     })
 }
 
@@ -196,6 +208,9 @@ pub fn read_checkpoint(
     if body.chain_seq != record.chain.seq || body.chain_head != record.chain.head.to_hex() {
         return Err(fail("body chain differs from its pointer row"));
     }
+    if body.schema != CHECKPOINT_SCHEMA {
+        return Err(fail("unknown checkpoint schema"));
+    }
     Ok(body)
 }
 
@@ -230,9 +245,13 @@ impl LedgerReplaySink {
     /// A sink over the ledger's chained `heads` from the genesis of `run_key`; `matched` counts
     /// the rows taken.
     pub fn new(run_key: &RunKey, heads: Vec<Digest32>, matched: Rc<Cell<usize>>) -> Self {
+        Self::resume(HashChain::genesis(run_key), heads, matched)
+    }
+
+    fn resume(chain: HashChain, heads: Vec<Digest32>, matched: Rc<Cell<usize>>) -> Self {
         LedgerReplaySink {
             heads,
-            chain: HashChain::genesis(run_key),
+            chain,
             matched,
         }
     }
@@ -317,6 +336,7 @@ pub fn recover_kernel<'a>(
     let sink = LedgerReplaySink::new(&config.run_key, heads, matched.clone());
     let mut kernel = Kernel::create(config, sources, Some(Box::new(sink)))?;
     let mut next_step = 0;
+    let mut checkpoint_checked = checkpoint.is_none();
     for step in &tape.steps {
         let at = step.batch.decision_at;
         let checkpoint_due = checkpoint_at.is_some_and(|c| at <= c);
@@ -328,9 +348,11 @@ pub fn recover_kernel<'a>(
         next_step += 1;
         if let Some(body) = checkpoint.as_ref().filter(|b| b.decision_at_us == at.0) {
             validate_checkpoint_state(&kernel, body)?;
+            checkpoint_checked = true;
         }
     }
-    if matched.get() != total
+    if !checkpoint_checked
+        || matched.get() != total
         || kernel.chain().count() != tail.chain.last_seq
         || kernel.chain().head() != tail.chain.head
     {
@@ -355,11 +377,20 @@ fn validate_checkpoint_state(
     let digest = canonical_digest(DECISION_SUMMARY_TAG, &kernel.state().build_summary())?;
     if digest.to_hex() != body.decision_digest
         || kernel.chain().count() != body.chain_seq
+        || kernel.chain().head().to_hex() != body.chain_head
         || kernel.confirmation().accounting != body.accounting_boundary
     {
         return Err(RecoveryError::Checkpoint {
             path: String::new(),
             reason: "rebuilt decision state differs from the checkpoint".to_string(),
+        });
+    }
+    if let Some(expected) = &body.ledger_task
+        && &kernel.capture_ledger_snapshot(Ts(body.decision_at_us))? != expected
+    {
+        return Err(RecoveryError::Checkpoint {
+            path: String::new(),
+            reason: "rebuilt ledger owner differs from the checkpoint".into(),
         });
     }
     Ok(())

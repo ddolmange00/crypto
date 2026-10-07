@@ -12,9 +12,11 @@ pub mod management_axis_conditions;
 pub mod management_conditions;
 pub mod management_event_conditions;
 pub mod program;
+pub mod readiness;
 pub mod recipe_ir;
 pub mod source;
 pub mod stages;
+pub mod support;
 pub mod take_profit;
 mod validate;
 

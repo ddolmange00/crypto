@@ -215,7 +215,8 @@ pub struct ErrorLine {
 }
 
 /// Counts of one symbol window.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WindowCounts {
     pub symbol: String,
     pub from_us: i64,

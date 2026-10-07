@@ -85,6 +85,9 @@ pub struct RestPollPolicy {
     /// `limit` of the per-bar klines / markPriceKlines request: the closed bar and the forming
     /// one (the forming row is dropped, LOOKAHEAD 0). 2 keeps the request at weight 1.
     pub one_minute_limit: u16,
+    /// Maximum rows in a startup range request. Endpoint maximum; the input owner further
+    /// constrains each window by its existing pending/byte/identity budgets.
+    pub one_minute_catchup_limit: u16,
     /// aggTrades per symbol with a `fromId` cursor. `# unverified initial` 10 s: canon silent;
     /// 5 symbols × 6 polls/min × weight 20 = 600 weight/min, a quarter of the 2400/min
     /// REQUEST_WEIGHT limit Binance USDⓈ-M publishes in `exchangeInfo.rateLimits`.
@@ -145,6 +148,7 @@ impl LivePolicy {
                 one_minute_every: Dur::MINUTE,
                 one_minute_offset: Dur::SECOND,
                 one_minute_limit: 2,
+                one_minute_catchup_limit: KLINES_MAX_LIMIT,
                 agg_trades_every: Dur(10 * Dur::SECOND.0),
                 agg_trades_limit: 1000,
                 agg_trades_max_pages: 5,
@@ -198,6 +202,10 @@ impl LivePolicy {
                 "one_minute_limit in 1..=1500 (klines / markPriceKlines max)",
             ),
             (
+                (1..=KLINES_MAX_LIMIT).contains(&r.one_minute_catchup_limit),
+                "one_minute_catchup_limit in 1..=1500",
+            ),
+            (
                 (1..=AGG_TRADES_MAX_LIMIT).contains(&r.agg_trades_limit),
                 "agg_trades_limit in 1..=1000 (aggTrades max)",
             ),
@@ -227,22 +235,26 @@ impl LivePolicy {
     /// (Arm A `_STREAM_MAX_PUBLICATION_INTERVAL_SECONDS`, `binance_streams.py:139`: markPrice@1s
     /// 1 s, depth@100ms 1 s, bookTicker 60 s "a core symbol's touch cannot go a full minute
     /// without moving", kline_1m 60 s). aggTrade: canon and Arm A silent; event driven like
-    /// bookTicker, so the same 60 s bound. REST sources: their own poll cadence.
+    /// bookTicker, so the same 60 s bound. REST sources: their own poll cadence, or the transport
+    /// deadline for demand-only snapshot responses (no periodic census lane is started).
     pub fn max_publication_interval(&self, source: CensusSource) -> Dur {
         match source {
             CensusSource::Ws(WsStreamKind::MarkPrice1s | WsStreamKind::Depth100ms) => Dur::SECOND,
             CensusSource::Ws(
                 WsStreamKind::BookTicker | WsStreamKind::Kline1m | WsStreamKind::AggTrade,
             ) => Dur::MINUTE,
-            CensusSource::Rest(endpoint) => self.poll_every(endpoint),
+            CensusSource::Rest(RestEndpoint::DepthSnapshot) => self.transport.rest_timeout,
+            CensusSource::Rest(endpoint) => self
+                .poll_every(endpoint)
+                .unwrap_or(self.transport.rest_timeout),
             CensusSource::Hyperliquid(_) => self.rest_poll.hyperliquid_every,
         }
     }
 
-    /// Poll cadence of a REST endpoint.
-    pub fn poll_every(&self, endpoint: RestEndpoint) -> Dur {
+    /// Poll cadence of a REST endpoint, or `None` for demand-only depth synchronization.
+    pub fn poll_every(&self, endpoint: RestEndpoint) -> Option<Dur> {
         let r = &self.rest_poll;
-        match endpoint {
+        Some(match endpoint {
             RestEndpoint::PremiumIndex => r.premium_index_every,
             RestEndpoint::Klines1m | RestEndpoint::MarkPriceKlines1m => r.one_minute_every,
             RestEndpoint::AggTrades => r.agg_trades_every,
@@ -251,7 +263,8 @@ impl LivePolicy {
             | RestEndpoint::GlobalLongShortAccountRatio5m
             | RestEndpoint::TopLongShortPositionRatio5m
             | RestEndpoint::FundingRate => Dur(5 * Dur::MINUTE.0),
-        }
+            RestEndpoint::DepthSnapshot => return None,
+        })
     }
 
     /// READY → STALE bound of a source.

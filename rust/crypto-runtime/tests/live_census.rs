@@ -9,6 +9,18 @@
 //! `record --run` tests stop at clap usage errors or drive the stop conditions with a fake census.
 #![cfg(feature = "live")]
 
+#[path = "live_census/route_lifecycle.rs"]
+mod route_lifecycle;
+
+#[path = "live_census/publication.rs"]
+mod publication;
+
+#[path = "live_census/publication_replay.rs"]
+mod publication_replay;
+
+#[path = "live_census/publication_context.rs"]
+mod publication_context;
+
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::Path;
@@ -25,7 +37,7 @@ use crypto_runtime::live::census::{CapabilityCensus, CensusKey, CensusSource};
 use crypto_runtime::live::clock::WallClock;
 use crypto_runtime::live::endpoint::{
     PUBLIC_REST_BASE, PUBLIC_WS_BASE, PublicRestRequest, PublicWsSubscription, RestEndpoint,
-    WsStreamKind, parse_stream_name,
+    WsRoute, WsStreamKind, parse_stream_name,
 };
 use crypto_runtime::live::error::LiveError;
 use crypto_runtime::live::hyperliquid::{HlInfoType, decode_asset_ctxs};
@@ -134,6 +146,12 @@ struct MemorySink {
     premium: Vec<(Symbol, PremiumRow)>,
 }
 
+// Synthetic test authority: the recorder owns ordering; this fixture grants no durable lease.
+impl crypto_runtime::live::recorder::decision_sink::IngestSequenceSink for MemorySink {
+    fn allocate_ingest_sequence(&mut self, minimum: u64, _: Ts) -> Result<u64, LiveError> {
+        Ok(minimum)
+    }
+}
 impl RollupSink for MemorySink {
     fn write_ahead(&mut self, record: &TapeRecord) -> Result<(), LiveError> {
         self.tape.push(record.clone());
@@ -180,10 +198,28 @@ impl RollupSink for MemorySink {
 
 fn rest_polled(request: &PublicRestRequest, body: &str, at: Ts) -> Result<IngestInput, LiveError> {
     let frames = decode_rest_body(request, body.as_bytes(), at)?;
+    let trade_poll = (request.endpoint() == RestEndpoint::AggTrades).then(|| {
+        crypto_runtime::live::ingest::AggTradePollReceipt {
+            limit: LivePolicy::initial().rest_poll.agg_trades_limit,
+            pages: vec![crypto_runtime::live::ingest::AggTradePageReceipt {
+                from_id: request
+                    .url()
+                    .split('&')
+                    .find_map(|part| part.strip_prefix("fromId="))
+                    .and_then(|value| value.parse().ok()),
+                first_id: frames.first().and_then(|frame| frame.venue_seq),
+                last_id: frames.last().and_then(|frame| frame.venue_seq),
+                row_count: frames.len(),
+                requested_at: at,
+                received_at: at,
+            }],
+        }
+    });
     Ok(IngestInput::RestPolled {
         endpoint: request.endpoint(),
         symbol: request.symbol(),
         frames,
+        trade_poll,
         at,
     })
 }
@@ -224,12 +260,12 @@ fn every_url_is_a_public_market_data_get_or_stream_of_a_core_symbol() -> TestRes
     let subscription = PublicWsSubscription::combined(pairs)?;
     assert_eq!(
         subscription.url(),
-        format!("{PUBLIC_WS_BASE}/stream?streams=btcusdt@bookTicker")
+        format!("{PUBLIC_WS_BASE}/public/stream?streams=btcusdt@bookTicker")
     );
     assert!(
         subscription
             .handshake_url()
-            .starts_with("https://fstream.binance.com/stream?")
+            .starts_with("https://fstream.binance.com/public/stream?")
     );
     assert!(PublicWsSubscription::combined(BTreeSet::new()).is_err());
     assert!(
@@ -371,17 +407,26 @@ fn feed_context(
 }
 
 fn simulate_host(core: &mut RecorderCore, sink: &mut dyn RollupSink) -> Result<(), Box<dyn Error>> {
-    let pairs: BTreeSet<_> = CORE_SYMBOLS
-        .iter()
-        .flat_map(|s| WsStreamKind::ALL.into_iter().map(move |k| (*s, k)))
-        .collect();
-    core.apply_input(
-        IngestInput::WsConnected {
-            pairs,
-            at: at_ms(0),
-        },
-        sink,
-    )?;
+    for route in WsRoute::ALL {
+        let pairs: BTreeSet<_> = CORE_SYMBOLS
+            .iter()
+            .flat_map(|s| {
+                WsStreamKind::ALL
+                    .into_iter()
+                    .filter(move |kind| kind.route() == route)
+                    .map(move |kind| (*s, kind))
+            })
+            .collect();
+        core.apply_input(
+            IngestInput::WsConnected {
+                route,
+                epoch: 1,
+                pairs,
+                at: at_ms(0),
+            },
+            sink,
+        )?;
+    }
     let mut update_ids = [1_000u64; 5];
     let mut trade_ids = [1u64; 5];
     for step in 0..1200i64 {
@@ -446,12 +491,20 @@ fn simulate_host(core: &mut RecorderCore, sink: &mut dyn RollupSink) -> Result<(
 }
 
 fn ws_input(text: String, received_at: Ts) -> IngestInput {
-    IngestInput::WsFrame(crypto_runtime::live::transport::ws::WsDelivery { text, received_at })
+    let route = if text.contains("@bookTicker") || text.contains("@depth@100ms") {
+        WsRoute::Public
+    } else {
+        WsRoute::Market
+    };
+    IngestInput::WsFrame {
+        route,
+        epoch: 1,
+        delivery: crypto_runtime::live::transport::ws::WsDelivery { text, received_at },
+    }
 }
 
 #[test]
-fn census_matches_host_reality_book_ready_mark_kline_aggtrade_missing_served_by_rest() -> TestResult
-{
+fn census_preserves_measured_silence_without_discarding_healthy_routed_feeds() -> TestResult {
     let mut core = RecorderCore::new(LivePolicy::initial(), RecorderPolicy::initial(), at_ms(0));
     let mut sink = MemorySink::default();
     simulate_host(&mut core, &mut sink)?;
@@ -522,7 +575,8 @@ fn census_matches_host_reality_book_ready_mark_kline_aggtrade_missing_served_by_
     .into_iter()
     .collect();
     assert_eq!(dropped, silent);
-    let next = tick.subscription.ok_or("no subscription")?;
+    assert_eq!(tick.subscriptions.len(), 1);
+    let next = tick.subscriptions.first().ok_or("no subscription")?;
     assert!(
         next.pairs()
             .iter()
@@ -798,7 +852,8 @@ fn record_dry_run_prints_the_plan_and_the_modes_are_exclusive() -> TestResult {
     let text = String::from_utf8(dry.stdout)?;
     for needle in [
         "no connection is opened",
-        "wss://fstream.binance.com/stream?streams=btcusdt@bookTicker",
+        "wss://fstream.binance.com/public/stream?streams=btcusdt@bookTicker",
+        "wss://fstream.binance.com/market/stream?streams=btcusdt@markPrice@1s",
         "/fapi/v1/premiumIndex",
         "storage row f",
         "storage row g",
@@ -962,13 +1017,20 @@ fn store_sink_writes_consumed_frames_ahead_and_stages_every_rollup_stream() -> T
     core.evaluate(at_ms(600_000), &mut sink)?;
     let counters = sink.close(at_ms(600_000))?;
     assert_eq!(core.counters().tape_failures, 0);
-    assert_eq!(counters.tape_records, core.counters().tape_records);
 
-    // Tape: only the kernel-consumed kinds, in ingest_seq (dequeue) order.
+    // Typed leases have no market sequence. Every other row keeps the original capture kinds
+    // and ingest order; an unknown row is never silently accepted as lease metadata.
     let mut kinds = BTreeSet::new();
     let mut last_ingest = None;
+    let mut lease_rows = 0u64;
+    let mut market_rows = 0u64;
     for stored in TapeReader::open(&tape_root)?.records() {
         let record = stored?.record;
+        if crypto_store::tape::decode_ingest_lease(&record)?.is_some() {
+            lease_rows += 1;
+            continue;
+        }
+        market_rows += 1;
         kinds.insert(record.payload["kind"].as_str().unwrap_or("?").to_string());
         assert!(record.envelope.ingest_seq > last_ingest);
         last_ingest = record.envelope.ingest_seq;
@@ -978,6 +1040,12 @@ fn store_sink_writes_consumed_frames_ahead_and_stages_every_rollup_stream() -> T
         .map(String::from)
         .collect();
     assert_eq!(kinds, expected);
+    assert!(
+        lease_rows > 0,
+        "the actual Store owner must persist sequence leases"
+    );
+    assert_eq!(market_rows, core.counters().tape_records);
+    assert_eq!(counters.tape_records, market_rows + lease_rows);
 
     // Staging: one live capture job per (symbol, stream), every one accepted by lake ingest.
     let staging = lake_root.join("_staging");

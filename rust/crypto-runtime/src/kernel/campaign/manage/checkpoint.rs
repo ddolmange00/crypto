@@ -110,7 +110,7 @@ impl StepCampaign<'_> {
             mark,
             t_near: target_near(c),
             e_rt: protection.realtime_stop.px,
-            slip: crate::kernel::protection::compute_exit_slip(lane, self.config),
+            slip: crate::kernel::protection::compute_exit_slip(lane, self.config, self.at)?,
             taker: policies.fees.taker,
             fund_rate: fund.fund_rate,
             room_min_r: policies.scenario.room_min_r.read(alignment),

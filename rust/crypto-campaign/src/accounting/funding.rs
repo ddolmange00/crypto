@@ -133,7 +133,7 @@ impl CampaignLedger {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn calculate_funding(
+pub(super) fn calculate_funding(
     side: Side,
     at: Ts,
     mark: Px,

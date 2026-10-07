@@ -16,6 +16,9 @@
 //! admitted at their close, a positioning snapshot `T` (240 s + 60 s) at `T + 5m`. The admitted
 //! barrier is the `available_at` handed to the scenario crate, whose own checks (`≤ decision_at`,
 //! I1) then hold by construction. No lookahead: nothing admitted after `decision_at` is read.
+//! Historical 1m bars use a borrowed pre-materialized book, so their original publications
+//! must be revision zero within the close's barrier window. Both warmup and Tape reads reject
+//! bars outside that model. Native resident arrival handling uses owned history and is separate.
 //!
 //! **Coverage.** Outside the collected spans of a series (the union of its applied job windows)
 //! the capability is MISSING; inside, a missing settlement or snapshot shows as an old last row
@@ -53,17 +56,24 @@ mod axis_artifact;
 pub mod cot_ctx;
 pub mod cross_venue_ctx;
 pub mod data_axes;
+pub mod immutable_identity;
 pub mod liquidation;
 pub mod liquidity_ctx;
+pub mod live_funding;
+pub mod live_liquidation;
+pub mod live_positioning;
+pub mod live_trades;
 pub mod macro_ctx;
 pub mod oi_aggregate_ctx;
 pub mod options_ctx;
+pub(crate) mod original;
 pub mod sentiment_ctx;
 pub mod stats;
 pub mod step;
 pub mod text_ctx;
 
 pub use cross_venue_ctx::{CrossVenueContext, EMPTY_CROSS_VENUE};
+pub use immutable_identity::AuxContextSnapshotIdentity;
 pub use liquidation::{LiqSeries, load_liq_series};
 pub use macro_ctx::{EMPTY_MACRO, MacroContext};
 pub use options_ctx::{EMPTY_OPTIONS, OptionsContext};
@@ -164,6 +174,15 @@ impl ContextSwitches {
 /// Context policy (not ablation keys); every value's source is on its field.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContextPolicy {
+    /// Native accepted sealed R9 rows per symbol; resource guard. `# unverified initial` 4096.
+    pub live_trade_max_points: usize,
+    /// Bounded native map input rows per symbol, resource guard. `# unverified initial` 65536.
+    pub live_liquidation_max_points: usize,
+    /// Native joined R12 identities per symbol; resource guard. `# unverified initial` 4096.
+    pub live_positioning_max_points: usize,
+    /// Bounded live settlement identities per symbol; resource guard, not a trading threshold.
+    /// `# unverified initial` 4096. Settled history is retained by the existing warmup duration.
+    pub live_funding_max_points: usize,
     /// Warm-up read before the window: the RF3 crowd baseline (288 × 5m = 24 h) plus a margin.
     /// `# unverified initial` 2 days.
     pub warmup: Dur,
@@ -187,6 +206,10 @@ pub struct ContextPolicy {
 
 impl ContextPolicy {
     pub const INITIAL: ContextPolicy = ContextPolicy {
+        live_trade_max_points: 4096,
+        live_liquidation_max_points: 65536,
+        live_positioning_max_points: 4096,
+        live_funding_max_points: 4096,
         warmup: Dur(2 * Dur::DAY.0),
         funding_grace: Dur(2 * Dur::MINUTE.0),
         positioning_max_age: Dur(10 * Dur::MINUTE.0),

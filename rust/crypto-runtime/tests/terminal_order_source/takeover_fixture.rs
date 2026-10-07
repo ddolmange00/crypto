@@ -210,6 +210,7 @@ pub fn add_working(
     state.orders.insert(
         intent.intent_hash,
         StageOrder {
+            margin_source: None,
             terminal_source_id: None,
             order,
             approval_intent_hash: approval,

@@ -202,6 +202,12 @@ struct ContextSink {
     rows: Vec<ContextRow>,
 }
 
+// Synthetic test authority: the recorder owns ordering; this fixture grants no durable lease.
+impl crypto_runtime::live::recorder::decision_sink::IngestSequenceSink for ContextSink {
+    fn allocate_ingest_sequence(&mut self, minimum: u64, _: Ts) -> Result<u64, LiveError> {
+        Ok(minimum)
+    }
+}
 impl RollupSink for ContextSink {
     fn write_ahead(&mut self, _record: &TapeRecord) -> Result<(), LiveError> {
         Ok(())
@@ -243,6 +249,7 @@ fn polled(request: &PublicRestRequest, body: &str, at: Ts) -> Result<IngestInput
         endpoint: request.endpoint(),
         symbol: request.symbol(),
         frames: decode_rest_body(request, body.as_bytes(), at)?,
+        trade_poll: None,
         at,
     })
 }

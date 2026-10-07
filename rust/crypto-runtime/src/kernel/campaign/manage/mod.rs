@@ -397,12 +397,18 @@ impl StepCampaign<'_> {
         let Some(protection) = c.protection else {
             return Ok(());
         };
+        let tick = self
+            .config
+            .specs
+            .get(&c.symbol)
+            .ok_or_else(|| manage_error("stop instrument spec unavailable"))?
+            .tick;
         let geometry = RatchetGeometry {
             side: c.side,
             eps: c.geometry.eps,
             a_pin: c.geometry.a_f64,
             emergency_m: self.config.policies.scenario.emergency_m,
-            tick: self.config.tick,
+            tick,
         };
         let expected = protection.close_stop.map_or(0, |line| line.version);
         let outcome = ratchet_close_stop(

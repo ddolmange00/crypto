@@ -1,7 +1,10 @@
 //! DefiLlama total circulating USD → 30-day supply context, I47 A5, record only.
 //! Source supply stays i128 throughout; percentage arithmetic is checked integer e8.
 //! Every intervening daily observation must be published; gaps are Unknown, never filled.
-use crate::data_axes::{AxisDirection, AxisReading, AxisRow, is_fresh, read_visible_tail};
+use crate::data_axes::{
+    AxisAssessment, AxisDirection, AxisReading, AxisRow, AxisUnknownReason, is_fresh,
+    read_visible_tail, unavailable_tail,
+};
 use crypto_domain::envelope::Provenance;
 use crypto_domain::num::{Dur, E8, Ts, Vol};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -47,36 +50,56 @@ pub fn evaluate_liquidity(
     at: Ts,
     policy: &LiquidityPolicy,
 ) -> Option<AxisReading> {
-    let end = read_visible_tail(rows, at)?;
-    let start = end.checked_sub(policy.change_days)?;
-    let window = &rows[start..=end];
-    let last = window.last()?;
-    if !is_fresh(last.at(), at, policy.max_age)
-        || window
-            .iter()
-            .any(|r| r.available_at() > at || r.total_circulating_usd_e8.0 <= 0)
-        || window
-            .windows(2)
-            .any(|p| p[1].at_us.checked_sub(p[0].at_us) != Some(policy.cadence.0))
-    {
-        return None;
-    }
-    let first = window.first()?.total_circulating_usd_e8.0;
-    let change = last.total_circulating_usd_e8.0.checked_sub(first)?;
-    let scaled = change.checked_mul(i128::from(E8))?;
-    let value_e8 = i64::try_from(scaled.checked_div(first)?).ok()?;
-    // Compare the exact numerator, so rounding cannot turn a sub-threshold change into a stance.
-    let direction = if scaled >= first.checked_mul(i128::from(policy.long_change_e8))? {
-        AxisDirection::SupportsLong
-    } else if scaled <= first.checked_mul(i128::from(policy.short_change_e8))? {
-        AxisDirection::SupportsShort
-    } else {
-        AxisDirection::Silent
+    assess_liquidity(rows, at, policy).reading
+}
+pub fn assess_liquidity(rows: &[SupplyRow], at: Ts, policy: &LiquidityPolicy) -> AxisAssessment {
+    let Some(end) = read_visible_tail(rows, at) else {
+        return unavailable_tail(rows, at, policy.max_age);
     };
-    Some(AxisReading {
-        direction,
-        value_e8,
-        available_at: window.iter().map(AxisRow::available_at).max()?,
-        provenance: Provenance::CModelled,
-    })
+    let last = &rows[end];
+    let mut assessment = AxisAssessment::observed(last.at(), last.available_at(), policy.max_age);
+    if !is_fresh(last.at(), at, policy.max_age) {
+        return assessment.refuse(AxisUnknownReason::Stale);
+    }
+    let Some(start) = end.checked_sub(policy.change_days) else {
+        return assessment.refuse(AxisUnknownReason::InsufficientHistory);
+    };
+    let window = &rows[start..=end];
+    assessment.available_at = window.iter().map(AxisRow::available_at).max();
+    if window.iter().any(|r| r.available_at() > at) {
+        return assessment.refuse(AxisUnknownReason::NotYetAvailable);
+    }
+    if window.iter().any(|r| r.total_circulating_usd_e8.0 <= 0) {
+        return assessment.refuse(AxisUnknownReason::InvalidObservation);
+    }
+    if window
+        .windows(2)
+        .any(|p| p[1].at_us.checked_sub(p[0].at_us) != Some(policy.cadence.0))
+    {
+        return assessment.refuse(AxisUnknownReason::Gap);
+    }
+    let calculated = (|| {
+        let first = rows[start].total_circulating_usd_e8.0;
+        let change = last.total_circulating_usd_e8.0.checked_sub(first)?;
+        let scaled = change.checked_mul(i128::from(E8))?;
+        let value_e8 = i64::try_from(scaled.checked_div(first)?).ok()?;
+        // Compare the exact numerator, so rounding cannot turn a sub-threshold change into a stance.
+        let direction = if scaled >= first.checked_mul(i128::from(policy.long_change_e8))? {
+            AxisDirection::SupportsLong
+        } else if scaled <= first.checked_mul(i128::from(policy.short_change_e8))? {
+            AxisDirection::SupportsShort
+        } else {
+            AxisDirection::Silent
+        };
+        Some(AxisReading {
+            direction,
+            value_e8,
+            available_at: window.iter().map(AxisRow::available_at).max()?,
+            provenance: Provenance::CModelled,
+        })
+    })();
+    match calculated {
+        Some(reading) => assessment.known(reading),
+        None => assessment.refuse(AxisUnknownReason::Arithmetic),
+    }
 }

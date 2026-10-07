@@ -4,6 +4,7 @@
 //! `lake_schema_sha256`, `content_hash`, `content_hash_algorithm`, `retention_class`. The sha256 of
 //! a file is hashed from the bytes as they are written, so a later re-read is compared with an
 //! independent record.
+pub(crate) mod publication;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::BufWriter;

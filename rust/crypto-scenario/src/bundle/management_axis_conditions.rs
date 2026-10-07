@@ -57,6 +57,8 @@ pub struct ManagementAxisFrame {
     pub stf_swing_observed: bool,
     pub providers_at: Option<Ts>,
     pub providers: Vec<EvidenceRecord>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_evidence: Option<crate::evidence::context::PackageEvidenceFrame>,
 }
 
 impl ManagementAxisFrame {
@@ -215,6 +217,18 @@ impl ManagementAxisFrame {
             || !c.required_sequence.is_empty()
         {
             return AtomReading::unknown(FactIssue::Unsupported);
+        }
+        if provider.is_context() {
+            let Some(context) = self.context_evidence else {
+                return AtomReading::unknown(FactIssue::Missing);
+            };
+            return super::facts::read_context_evidence(
+                context,
+                provider,
+                self.frame.side,
+                crypto_domain::scenario::EvidenceStance::Conflicting,
+                self.frame.decision_at,
+            );
         }
         let Some(at) = self.providers_at else {
             return AtomReading::unknown(FactIssue::Missing);

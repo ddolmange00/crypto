@@ -2,8 +2,11 @@
 //! §6-4; STRATEGY §6 MGMT-05 평가 순서 · §9 EXEC-05; T10 T27 T93 T127 T130).
 //!
 //! Synthetic cases run a one-symbol kernel over hand-built minutes with a campaign placed through
-//! `Kernel::restore_state` (the recovery `apply` target); lake cases replay BTC binance_um windows.
+//! `Kernel::restore_state` (the recovery `apply` target); kill/recovery cases use F-1 normal producers.
+#[allow(dead_code)]
+mod first_trade_fixture;
 mod kernel_fixture;
+mod kernel_order_fixture;
 
 use std::collections::BTreeSet;
 
@@ -17,7 +20,6 @@ use crypto_runtime::chain::{DurableTransition, HashChain};
 use crypto_runtime::kernel::state::DecisionState;
 use crypto_runtime::kernel::{Kernel, KernelConfig, SymbolSource};
 use crypto_runtime::replay::context::EMPTY_CONTEXT;
-use crypto_runtime::replay::kernel_run::execute_kernel_run_observed;
 use kernel_fixture::*;
 
 /// Chained transitions per barrier.
@@ -230,15 +232,18 @@ fn t10_a_fill_and_a_stop_breach_in_one_minute_book_the_fill_then_the_stop_in_the
 
 #[test]
 fn t127_genesis_kill_entries_opens_nothing_until_an_operator_clear_row() -> Fallible<()> {
+    let fixture = kernel_order_fixture::normal_trade()?;
     let count_orders = |clear: bool| -> Fallible<usize> {
-        let spec = lake_spec("t127", AUG_20_2026, 7, clear);
+        let tape = fixture.tape(clear)?;
+        let mut kernel = Kernel::create(&fixture.config, fixture.sources(), None)?;
         let mut orders = 0;
-        execute_kernel_run_observed(&spec, None, None, &mut |_, transitions| {
-            orders += transitions
+        for step in &tape.steps {
+            orders += kernel
+                .step(&step.batch, &step.payloads)?
                 .iter()
                 .filter(|t| format!("{:?}", t.kind) == "OrderIntent")
                 .count();
-        })?;
+        }
         Ok(orders)
     };
     assert_eq!(count_orders(false)?, 0, "genesis KILL_ENTRIES");
@@ -275,15 +280,14 @@ fn t93_t27_recovery_rebuilds_from_checkpoint_and_ledger_refuses_lineage_breaks_a
     use crypto_runtime::recovery::{
         RecoveryError, build_checkpoint_body, recover_kernel, write_checkpoint_file,
     };
-    use crypto_runtime::replay::kernel_run::load_kernel_run;
     use crypto_store::ledger::Watermark;
 
-    let spec = lake_spec("recovery", AUG_20_2026, 7, true);
-    let loaded = load_kernel_run(&spec, None)?;
-    let config = &loaded.config;
-    let steps = &loaded.tape.steps;
+    let fixture = kernel_order_fixture::normal_trade()?;
+    let config = &fixture.config;
+    let tape = fixture.tape(true)?;
+    let steps = &tape.steps;
     // Reference: the uninterrupted run and its first order.
-    let mut kernel = Kernel::create(config, loaded.build_sources()?, None)?;
+    let mut kernel = Kernel::create(config, fixture.sources(), None)?;
     let mut reference = Vec::new();
     for step in steps {
         reference.push((
@@ -292,6 +296,11 @@ fn t93_t27_recovery_rebuilds_from_checkpoint_and_ledger_refuses_lineage_breaks_a
         ));
     }
     let (t_post, card, stage) = first_order(&reference).ok_or("the window posts an order")?;
+    drop(kernel); // Reference rows suffice; release its lanes before assembling the writer run.
+    assert!(
+        !card.is_empty() && !stage.is_empty(),
+        "the first normal order identifies its card and stage"
+    );
     let crash = steps
         .iter()
         .position(|s| s.batch.decision_at.0 == t_post.0 - MINUTE)
@@ -305,7 +314,7 @@ fn t93_t27_recovery_rebuilds_from_checkpoint_and_ledger_refuses_lineage_breaks_a
             writer: open_ledger_writer(&ledger_path, config.run_key)?,
             watermark: Watermark::W0,
         };
-        let mut kernel = Kernel::create(config, loaded.build_sources()?, Some(Box::new(sink)))?;
+        let mut kernel = Kernel::create(config, fixture.sources(), Some(Box::new(sink)))?;
         for (index, step) in steps[..=crash].iter().enumerate() {
             kernel.step(&step.batch, &step.payloads)?;
             if index == checkpoint_step {
@@ -319,21 +328,9 @@ fn t93_t27_recovery_rebuilds_from_checkpoint_and_ledger_refuses_lineage_breaks_a
     // T27: another run's key or an altered checkpoint is refused, never repaired.
     let mut foreign = synthetic_config()?;
     foreign.run_key = crypto_domain::fingerprint::RunKey(crypto_domain::ids::Digest32([1; 32]));
-    let lineage = recover_kernel(
-        &foreign,
-        loaded.build_sources()?,
-        &loaded.tape,
-        &ledger_path,
-        dir.path(),
-    );
+    let lineage = recover_kernel(&foreign, fixture.sources(), &tape, &ledger_path, dir.path());
     assert!(matches!(lineage, Err(RecoveryError::Lineage(_))));
-    let recovered = recover_kernel(
-        config,
-        loaded.build_sources()?,
-        &loaded.tape,
-        &ledger_path,
-        dir.path(),
-    )?;
+    let recovered = recover_kernel(config, fixture.sources(), &tape, &ledger_path, dir.path())?;
     assert!(recovered.checkpoint.is_some());
     let reference_count: usize = reference.iter().take(crash + 1).map(|(_, t)| t.len()).sum();
     assert_eq!(
@@ -357,12 +354,14 @@ fn t93_t27_recovery_rebuilds_from_checkpoint_and_ledger_refuses_lineage_breaks_a
         }
     }
     let mut kernel = recovered.kernel;
+    let mut restart_step = kernel_order_fixture::late_step(restart_at, &late)?;
+    kernel_order_fixture::append_downtime_inputs(
+        &mut restart_step,
+        &steps[recovered.next_step..=restart],
+    )?;
     let mut continued = vec![(
         restart_at,
-        kernel.step(
-            &bars_step(restart_at, &late)?.batch,
-            &bars_step(restart_at, &late)?.payloads,
-        )?,
+        kernel.step(&restart_step.batch, &restart_step.payloads)?,
     )];
     for step in &steps[restart + 1..] {
         continued.push((
@@ -388,13 +387,7 @@ fn t93_t27_recovery_rebuilds_from_checkpoint_and_ledger_refuses_lineage_breaks_a
     let mut bytes = std::fs::read(&file)?;
     bytes.push(b' ');
     std::fs::write(&file, bytes)?;
-    let altered = recover_kernel(
-        config,
-        loaded.build_sources()?,
-        &loaded.tape,
-        &ledger_path,
-        dir.path(),
-    );
+    let altered = recover_kernel(config, fixture.sources(), &tape, &ledger_path, dir.path());
     assert!(matches!(altered, Err(RecoveryError::Checkpoint { .. })));
     Ok(())
 }

@@ -75,6 +75,10 @@ fn initial_state(config: &KernelConfig, zero: bool) -> Fallible<DecisionState> {
     }
     let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
     c.budget = budget;
+    c.planned = vec![EntryStage::Confirmation, EntryStage::Conviction];
+    let mut card = c.card.clone().into_fields();
+    card.stages = c.planned.clone();
+    c.card = crypto_domain::scenario::ScenarioCard::try_from(card)?;
     if zero {
         c.ledger = CampaignLedger::open(CAMPAIGN, Side::Long, config.policies.scenario.fees);
         c.opened_at = None;

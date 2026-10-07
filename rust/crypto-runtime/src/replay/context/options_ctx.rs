@@ -99,17 +99,17 @@ struct GammaDoc {
 
 /// One currency's loaded options inputs.
 #[derive(Debug, Clone, Default, PartialEq)]
-struct LoadedCurrency {
-    dvol: Vec<DvolObservation>,
-    gamma: Vec<GammaSnapshot>,
+pub(super) struct LoadedCurrency {
+    pub(super) dvol: Vec<DvolObservation>,
+    pub(super) gamma: Vec<GammaSnapshot>,
 }
 
 /// Options inputs of one run (module doc); empty per currency when its files are absent or the switch is off.
 #[derive(Debug, Clone, Default)]
 pub struct OptionsContext {
-    btc: LoadedCurrency,
-    eth: LoadedCurrency,
-    digest: Option<Digest32>,
+    pub(super) btc: LoadedCurrency,
+    pub(super) eth: LoadedCurrency,
+    pub(super) digest: Option<Digest32>,
 }
 
 /// No options inputs (synthetic kernels, runs with the switch off).
@@ -124,6 +124,47 @@ pub static EMPTY_OPTIONS: OptionsContext = OptionsContext {
     },
     digest: None,
 };
+
+impl OptionsContext {
+    pub fn capture_snapshot_identity(
+        &self,
+    ) -> Result<Digest32, crypto_domain::error::ContractError> {
+        use super::immutable_identity::SemanticHasher;
+        let mut hash = SemanticHasher::new("crypto.v3.OptionsContextSemantic.v1");
+        let policy = VolRegimePolicy::INITIAL;
+        hash.value(&(
+            policy.window,
+            policy.min_samples,
+            policy.high_pct_e8,
+            policy.low_pct_e8,
+            policy.max_age,
+            self.digest.is_some(),
+        ))?;
+        for (currency, loaded) in [("BTC", &self.btc), ("ETH", &self.eth)] {
+            hash.value(&currency)?;
+            hash.rows(
+                "dvol",
+                loaded
+                    .dvol
+                    .iter()
+                    .map(|row| (row.at, row.close_e8, row.available_at)),
+            )?;
+            hash.rows(
+                "gamma",
+                loaded.gamma.iter().map(|row| {
+                    (
+                        row.snapshot_at,
+                        row.available_at,
+                        row.gex_total_e8,
+                        row.call_wall,
+                        row.put_wall,
+                    )
+                }),
+            )?;
+        }
+        Ok(hash.finish())
+    }
+}
 
 fn refuse(detail: impl ToString) -> ReplayError {
     ReplayError::Manifest {
@@ -212,7 +253,7 @@ fn load_gamma(
     Ok(rows)
 }
 
-fn compute_digest(btc: &LoadedCurrency, eth: &LoadedCurrency) -> Result<Digest32, ReplayError> {
+pub(super) fn compute_digest(btc: &LoadedCurrency, eth: &LoadedCurrency) -> Result<Digest32, ReplayError> {
     type DvolRow = (i64, i64);
     type GammaRow = (i64, i64, Option<i64>, Option<i64>);
     let dvol_rows = |c: &LoadedCurrency| -> Vec<DvolRow> {

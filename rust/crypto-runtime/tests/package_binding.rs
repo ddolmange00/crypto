@@ -34,7 +34,7 @@ fn binding(id: &str) -> Fallible<ActivePackage> {
     let catalog = load_bundle_catalog(&kernel_fixture::repo_root().join("strategies"))?;
     let key = PackageKey {
         id: id.into(),
-        version: "0.36.0".into(),
+        version: "0.39.0".into(),
     };
     let bundle = catalog.fetch(&key).ok_or("reference")?;
     Ok(ActivePackage {
@@ -110,6 +110,8 @@ fn card_request(
     variant: CardVariant,
     trends: &[TrendObservation],
 ) -> CardPackageRequest<'_> {
+    static CAPS: std::sync::LazyLock<crypto_scenario::tags::SymbolCapabilities> =
+        std::sync::LazyLock::new(book_fixture::caps_ready);
     CardPackageRequest {
         decision_at: at,
         symbol: Symbol::BTC,
@@ -118,6 +120,7 @@ fn card_request(
         kind: variant.kind(),
         alignment: Alignment::With,
         facts: FactSnapshot {
+            capabilities: Some(&CAPS),
             trends,
             grade: Some(Observation {
                 value: crypto_domain::level::Grade::Major,
@@ -162,11 +165,23 @@ fn scenario_book_pins_a_and_new_b_cards_without_rebinding_a_and_rejects_empty_or
     let a = book_fixture::card_of(&out, CardKind::SB)?;
     let a_pin = a.pin.package.clone().ok_or("A card pin")?;
     assert_eq!(a_pin.key.id, "REFERENCE_A");
-    let refusal = registry
-        .require_entry_programs(&a_pin)
-        .err()
-        .ok_or("unbound entry admitted")?;
-    assert!(refusal.to_string().contains("PACKAGE_PROGRAMS_UNBOUND"));
+    registry.require_entry_programs(&a_pin)?;
+    let ready = registry.assess_readiness(&a_pin);
+    assert!(ready.compatibility.passed() && ready.programs.passed());
+    assert!(ready.research.judgment.passed() && !ready.research.promoted);
+    assert!(
+        !ready.ready(),
+        "technical eligibility is not common approval"
+    );
+    let mut foreign = (*a_pin).clone();
+    foreign.ir_hash = Digest32([7; 32]);
+    assert!(
+        registry
+            .assess_readiness(&foreign)
+            .compatibility
+            .reason()
+            .is_some_and(|reason| reason.starts_with("PACKAGE_COMPATIBILITY:"))
+    );
     assert_eq!(a.pin.recipe_versions[0].recipe_id.0, "A");
     let line = crypto_runtime::replay::lines::build_revision_line(&out.revisions[0]);
     assert_eq!(line.package.as_ref(), Some(&a_pin));

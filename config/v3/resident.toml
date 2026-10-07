@@ -1,0 +1,45 @@
+# Prepared paper-shadow configuration; no start or kill release is implied by this file.
+# Source cutoff = the last complete local M1 day observed in the lake manifest.
+# Resource ceilings are unverified initial declarations, enforced before publication.
+schema = "crypto.v3.resident.v1"
+name = "core5_major_draft_shadow"
+seed_at_us = 1791244800000000 # 2026-10-06T00:00:00Z; generation60 CORE5 M1/mark coverage, live freshness is separate.
+stfs = ["H1", "H4"]
+trend_bars = 1500
+tick_e8 = 1 # native map grid, not an override of per-symbol exchange constraints.
+lake_root = "data/lake"
+holdout_ledger = "config/v3/holdout_ledger.jsonl"
+mmr_table = "config/v3/mmr_table.v1.toml"
+strategies_root = "strategies"
+registry_manifest = "config/v3/strategy_registry.major_draft.v1.toml"
+storage_policy = "config/v3/storage_policy.toml"
+architecture = "ARCHITECTURE.md"
+ledger_path = "data/runtime_v3/ledger.sqlite3"
+genesis_path = "data/runtime_v3/checkpoints/resident_genesis.json"
+origin_path = "data/runtime_v3/checkpoints/resident_original_inputs.json"
+checkpoint_root = "."
+checkpoint_directory = "data/runtime_v3/checkpoints"
+readmodel_root = "data/runtime_v3/readmodel"
+control_inbox = "data/runtime_v3/control_inbox.sqlite3"
+max_pending_events = 65536
+max_pending_bytes = 67108864
+retained_minutes = 765
+checkpoint_every_us = 3600000000
+max_checkpoint_file_bytes = 805306368 # 768MiB ceiling, physical Z5 peak still enforced.
+max_checkpoint_tokens = 128000000
+max_snapshot_entries = 20000000
+margin_source_limit = 1024 # unverified initial original grant sources per campaign; exhaustion holds new risk.
+max_snapshot_text_bytes = 33554432
+
+[history_starts_us]
+BTC = 1693526400000000 # 2023-09-01T00:00:00Z, original 36-month warmup.
+ETH = 1693526400000000
+SOL = 1693526400000000
+XRP = 1693526400000000
+BNB = 1774713600000000 # 2026-03-28T16:00:00Z, FINAL_LOCK end; D1 readiness is not relaxed.
+
+[stream]
+max_bars_per_tf = 65536
+max_zones = 65536
+max_revisions = 262144
+max_live_members = 65536

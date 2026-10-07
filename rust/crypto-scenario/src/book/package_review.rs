@@ -51,6 +51,12 @@ fn build_review_facts<'a>(
         .rev()
         .find(|v| v.track_id == card.track_id);
     FactSnapshot {
+        context_evidence: ctx
+            .evidence
+            .iter()
+            .find(|feed| feed.symbol == symbol.symbol)
+            .and_then(|feed| feed.data_axes.package_evidence)
+            .map(|e| (e, card.side)),
         trends: symbol.trends,
         capabilities: Some(&symbol.capabilities),
         alignment,
@@ -123,10 +129,8 @@ impl ScenarioBook {
                     .map_err(|_| {
                         super::input_error("package review has a valid next scenario close")
                     })?;
-            for atom in &assessment.invalidate.atoms {
-                if let Some(expiry) = atom.reading.valid_until {
-                    valid_until = valid_until.min(expiry);
-                }
+            if let Some(expiry) = assessment.invalidate.valid_until {
+                valid_until = valid_until.min(expiry);
             }
             let record = PackageReviewRecord {
                 schema: "crypto.v3.package_review.v1".into(),

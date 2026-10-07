@@ -6,20 +6,23 @@
 use std::path::{Path, PathBuf};
 
 use super::archive::{
-    ArchiveRequest, CopyExpectation, SealRecord, VerifyReport, apply_promotion, build_job_entry,
-    compute_job_id, compute_seal, create_staged_copy, is_same_partition, path_text,
-    resolve_archive_path, validate_archive_copy, validate_archive_request, validate_same_job,
+    ArchiveBounds, ArchiveControl, ArchiveRequest, ArchiveStage, CopyExpectation, SealRecord,
+    VerifyReport, apply_promotion, build_job_entry, compute_job_id, compute_seal,
+    compute_seal_controlled, create_staged_copy, create_staged_copy_checked, is_same_partition,
+    path_text, resolve_archive_path, validate_archive_copy, validate_archive_copy_controlled,
+    validate_archive_request, validate_same_job,
 };
 use super::budget::{FreeSpaceProbe, validate_storage_budget};
 use super::durable::{compute_file_sha256, remove_file_inside, temp_path_of};
 use super::error::RetentionError;
 use super::log::{RetentionAction, record_retention_applied, remove_torn_log_tail};
 use super::manifest::{
-    ArchiveJobEntry, ArchiveManifest, JobState, load_manifest, manifest_path, update_manifest_job,
+    ArchiveJobEntry, ArchiveManifest, JobState, load_manifest, load_manifest_bounded,
+    manifest_path, update_manifest_job, update_manifest_job_bounded,
 };
 use super::removal::{
     SourceDisposition, SourceRemoval, evaluate_source_disposition, execute_source_removal,
-    remove_orphan_staging,
+    remove_orphan_staging, require_generic_removal_authority,
 };
 use super::writer_lock::create_writer_lock;
 
@@ -97,6 +100,78 @@ pub fn execute_archive_job(
     })
 }
 
+/// A copy published under the archive lock. This receipt grants no source-removal permission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedArchiveCopy {
+    pub entry: ArchiveJobEntry,
+    pub generation: i64,
+}
+
+/// Publish only: the same stage/promotion/three-way verification primitives, with explicit
+/// owner bounds and a second full source SHA/bytes/EOS seal before promotion. No original
+/// removal, orphan GC, retention-log repair or post-publication maintenance is called.
+pub fn publish_verified_copy(
+    request: &ArchiveRequest,
+    bounds: &ArchiveBounds,
+    free_space: &dyn FreeSpaceProbe,
+    now_ms: i64,
+) -> Result<PublishedArchiveCopy, RetentionError> {
+    publish_verified_copy_controlled(request, bounds, free_space, now_ms, None)
+}
+pub(crate) fn publish_verified_copy_controlled(
+    request: &ArchiveRequest,
+    bounds: &ArchiveBounds,
+    free_space: &dyn FreeSpaceProbe,
+    now_ms: i64,
+    control: Option<&dyn ArchiveControl>,
+) -> Result<PublishedArchiveCopy, RetentionError> {
+    validate_archive_request(request)?;
+    bounds.validate()?;
+    let root = request.archive_root.as_path();
+    let _writer_lock = create_writer_lock(root)?;
+    if let Some(control) = control {
+        control.reserve()?;
+    }
+    let mut manifest = load_manifest_bounded(root, &request.store, bounds)?;
+    let seal = compute_seal_controlled(&request.sources, bounds, control)?;
+    let job_id = compute_job_id(&request.store, &request.partition, &seal.input_gen)?;
+    let entry = match manifest.find_job(&job_id) {
+        Some(existing) if existing.state.is_published() => {
+            validate_same_job(existing, request, &seal.sources)?;
+            let expected = CopyExpectation {
+                row_count: seal.row_count,
+                logical_hash: seal.logical_hash.clone(),
+                sha256: existing.dst_sha256.clone().ok_or_else(|| {
+                    RetentionError::InvalidRequest("published archive has no SHA".into())
+                })?,
+            };
+            let report = validate_archive_copy_controlled(
+                &resolve_archive_path(root, &existing.dst_path),
+                &expected,
+                bounds,
+                control,
+            );
+            if !report.is_match() {
+                return Err(RetentionError::VerifyMismatch { job_id, report });
+            }
+            existing.clone()
+        }
+        _ => create_verified_copy_checked(
+            request,
+            free_space,
+            &mut manifest,
+            &seal,
+            &job_id,
+            now_ms,
+            (Some(bounds), control),
+        )?,
+    };
+    Ok(PublishedArchiveCopy {
+        entry,
+        generation: manifest.generation,
+    })
+}
+
 /// Post-publication steps of a published job (caller holds the writer lock and has removed a
 /// torn log tail), shared by [`execute_archive_job`] and the manifest-driven maintenance run:
 /// log `archived` if missing → when the removal is due, or an interrupted unlink left sources:
@@ -111,6 +186,12 @@ pub(crate) fn apply_published_job(
     grace_ms: i64,
     now_ms: i64,
 ) -> Result<Vec<RetentionAction>, RetentionError> {
+    if evaluate_source_disposition(entry, grace_ms, now_ms) == SourceDisposition::RemovalDue
+        || entry.state == JobState::SourceRemoved
+    {
+        entry.validate_layout(root, &manifest.store)?;
+        require_generic_removal_authority(&manifest.store, entry)?;
+    }
     let mut recorded = Vec::new();
     if record_retention_applied(root, entry, RetentionAction::Archived, now_ms)? {
         recorded.push(RetentionAction::Archived);
@@ -232,6 +313,27 @@ fn create_verified_copy(
     job_id: &str,
     now_ms: i64,
 ) -> Result<ArchiveJobEntry, RetentionError> {
+    create_verified_copy_checked(
+        request,
+        free_space,
+        manifest,
+        seal,
+        job_id,
+        now_ms,
+        (None, None),
+    )
+}
+
+fn create_verified_copy_checked(
+    request: &ArchiveRequest,
+    free_space: &dyn FreeSpaceProbe,
+    manifest: &mut ArchiveManifest,
+    seal: &SealRecord,
+    job_id: &str,
+    now_ms: i64,
+    checked: (Option<&ArchiveBounds>, Option<&dyn ArchiveControl>),
+) -> Result<ArchiveJobEntry, RetentionError> {
+    let (bounds, control) = checked;
     let root = request.archive_root.as_path();
     let mut entry = build_job_entry(request, manifest, seal, job_id, now_ms)?;
     let planned_write_bytes = u64::try_from(entry.source_bytes()).map_err(|_| {
@@ -240,20 +342,67 @@ fn create_verified_copy(
             entry.source_bytes()
         ))
     })?;
+    let planned_write_bytes = if let Some(bounds) = bounds {
+        bounds
+            .max_copy_bytes
+            .checked_add(bounds.max_manifest_bytes.checked_mul(2).ok_or_else(|| {
+                RetentionError::InvalidRequest("archive peak budget overflows".into())
+            })?)
+            .ok_or_else(|| RetentionError::InvalidRequest("archive peak budget overflows".into()))?
+    } else {
+        planned_write_bytes
+    };
     validate_storage_budget(free_space, root, &request.preflight, planned_write_bytes)?;
-    update_manifest_job(root, manifest, &entry)?;
-    let staged = create_staged_copy(request, &entry, seal)?;
+    update_copy_manifest(root, manifest, &entry, bounds)?;
+    let staged = if let Some(bounds) = bounds {
+        let staged = create_staged_copy_checked(request, &entry, seal, Some(bounds), control)?;
+        let actual = compute_seal_controlled(&request.sources, bounds, control)?;
+        if actual.sources != seal.sources
+            || actual.schema != seal.schema
+            || actual.row_count != seal.row_count
+            || actual.logical_hash != seal.logical_hash
+            || actual.input_gen != seal.input_gen
+        {
+            return Err(RetentionError::InvalidRequest(
+                "archive source changed during bounded conversion".into(),
+            ));
+        }
+        staged
+    } else {
+        create_staged_copy(request, &entry, seal)?
+    };
+    if let Some(control) = control {
+        control.checkpoint(ArchiveStage::Publish)?;
+    }
     let dst = apply_promotion(root, &request.store, &entry, &staged)?;
     let expected = CopyExpectation {
         row_count: seal.row_count,
         logical_hash: seal.logical_hash.clone(),
         sha256: staged.sha256.clone(),
     };
-    let report = validate_archive_copy(&dst, &expected);
+    let report = if let Some(bounds) = bounds {
+        validate_archive_copy_controlled(&dst, &expected, bounds, control)
+    } else {
+        validate_archive_copy(&dst, &expected)
+    };
     if report.is_match() {
+        if let Some(control) = control {
+            control.checkpoint(ArchiveStage::Publish)?;
+        }
         entry.transition_to_verified(&staged, report, now_ms)?;
-        update_manifest_job(root, manifest, &entry)?;
+        update_copy_manifest(root, manifest, &entry, bounds)?;
         return Ok(entry);
+    }
+    if bounds.is_some() {
+        entry.transition_to_failed(
+            report.clone(),
+            "bounded archive copy does not match its sources",
+        );
+        update_copy_manifest(root, manifest, &entry, bounds)?;
+        return Err(RetentionError::VerifyMismatch {
+            job_id: entry.job_id,
+            report,
+        });
     }
     Err(record_failed_copy(
         root,
@@ -262,6 +411,19 @@ fn create_verified_copy(
         report,
         "archive copy does not match its sources",
     ))
+}
+
+fn update_copy_manifest(
+    root: &Path,
+    manifest: &mut ArchiveManifest,
+    entry: &ArchiveJobEntry,
+    bounds: Option<&ArchiveBounds>,
+) -> Result<bool, RetentionError> {
+    if let Some(bounds) = bounds {
+        update_manifest_job_bounded(root, manifest, entry, bounds)
+    } else {
+        update_manifest_job(root, manifest, entry)
+    }
 }
 
 /// Sources already (partly) removed: the job must be the latest published one recorded for

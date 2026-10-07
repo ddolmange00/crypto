@@ -186,10 +186,14 @@ _DEAD_SCENARIO_REAP_GRACE_SECONDS = 1800.0
 #: How long a SUPERSEDED ``hypothesis_sets`` row is kept (``reap_hypothesis_sets``). The newest row
 #: per symbol is never reaped at any age — it is the runtime's live episode state — so this bounds
 #: HISTORY only, and history has exactly one consumer: the Desk's decision timeline
-#: (``desk_data.market_decision_read_model``, 100 rows). 30 days keeps a month of "why did it think
-#: that" well past the window anyone reviews, while capping a table that otherwise grows forever at
-#: one row per set change per symbol.  # unverified initial
-_HYPOTHESIS_SET_RETENTION_SECONDS = 30.0 * 86400.0
+#: (``desk_data.market_decision_read_model``, 100 rows). The 30-day initial guess bounded this
+#: journal in TIME while ignoring its PHYSICAL size: one row carries the whole hypothesis-set
+#: payload (2.6~3.6MB measured), i.e. ~6.2GB/day of history that retention refused to trim. That
+#: grew runtime.sqlite3 to 42.5GB and starved every other writer on the same file with
+#: ``database is locked`` — manage/exit ticks timed out, marks went stale past the 90s bound, and
+#: the kill latched on ``worker_critical:manage``. 2 days still covers the Desk's 100-row timeline
+#: many times over at a fraction of the cost.  # measured 2026-09-20
+_HYPOTHESIS_SET_RETENTION_SECONDS = 2.0 * 86400.0
 
 #: Per-call delete cap, mirroring ``reap_dead_scenarios``: a first sweep over an already-large table
 #: must not hold ``BEGIN IMMEDIATE`` long enough to starve a concurrent ``record_hypotheses``. A

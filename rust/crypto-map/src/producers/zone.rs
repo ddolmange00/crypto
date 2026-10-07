@@ -83,6 +83,8 @@ pub(crate) fn producer_of(source: MemberSource) -> LevelProducer {
 }
 
 /// One live member of a zone.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ZoneMember {
     pub observation: Observation,
     /// Pivot members only.
@@ -99,6 +101,8 @@ impl ZoneMember {
 
 /// Mutable state of one first-layer zone (its recorded revisions live in the book's shared
 /// [`ZoneLineage`](super::ZoneLineage), `cluster`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ZoneState {
     pub level_id: LevelId,
     pub producer: LevelProducer,

@@ -1,11 +1,16 @@
-//! Capture-only recorder (PLAN I34-a C80-11; ARCHITECTURE §3-2 rows f · g, §3-3, §3-4 N7, §3-7).
+//! Public recorder and shared-kernel loop adapter (PLAN I34; ARCHITECTURE §3-2, §3-7, §5-5).
 //!
-//! What it does when started: one combined WebSocket connection over the five core symbols
-//! (bookTicker, depth@100ms, markPrice@1s, kline_1m, aggTrade), REST pollers for klines,
+//! What it does when started: two routed WebSocket connections over the five core symbols
+//! (/public: bookTicker, depth@100ms; /market: markPrice@1s, kline_1m, aggTrade), REST pollers for klines,
 //! markPriceKlines, premiumIndex, aggTrades, openInterest, the `/futures/data` 5m snapshots and
 //! fundingRate, the read-only Hyperliquid info poller (PLAN I38-b), the capability census with
 //! hysteresis, and 1m rollups (R1 bars, R3 mark, R9 trade minutes, R5 open interest and R6
-//! premium samples). It decides nothing and persists no raw bookTicker or L2 frame. A WS kind
+//! premium samples). Public depth also drives bounded in-memory snapshot/diff reconstruction.
+//! It persists no raw bookTicker or L2 frame. [`run::execute_decision_recorder`] shares this
+//! receive loop with a caller-bootstrapped [`session::DecisionSession`], persisting exact cuts
+//! through the same Tape owner before applying the kernel. The `record --run` CLI remains
+//! capture-only until resident identity, seed and recovery bootstrap are connected.
+//! A WS kind
 //! silent on every symbol for the silence window is dropped from the next subscription (REST stays
 //! its source).
 //!
@@ -21,11 +26,18 @@
 //! Start mode: `crypto-runtime record --run --for <d> --report <p>` ([`start`]: sink from the
 //! storage policy, watermark guard, stop on duration / `<report>.stop` / Ctrl-C, bytes/day report
 //! [`report`]). Starting the recorder needs 대표님 approval (OWN-L); `--dry-run` prints the plan.
+pub mod checkpoint;
 pub mod context;
 pub mod core;
+pub mod decision;
+pub mod decision_sink;
+pub mod inputs;
+pub mod projection;
 pub mod report;
+pub mod resident;
 pub mod run;
 pub mod samples;
+pub mod session;
 pub mod sink;
 pub mod start;
 pub mod tape;
@@ -37,12 +49,13 @@ use crypto_domain::num::Dur;
 use crypto_domain::symbol::CORE_SYMBOLS;
 use crypto_store::retention::StoragePolicy;
 
-use super::endpoint::{PublicWsSubscription, RestEndpoint, WsStreamKind};
+use super::endpoint::{PublicWsSubscription, RestEndpoint, WsRoute, WsStreamKind};
 use super::error::LiveError;
 use super::policy::LivePolicy;
 
 /// Recorder numbers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecorderPolicy {
     /// An official S3 mark row replaces the sampled row of its minute when it arrives within
     /// close + this window. `# unverified initial` 60 s = STRATEGY EXEC-01 §5 "마감 +60초 안에 S3".
@@ -103,24 +116,29 @@ pub fn build_recorder_plan_report(
 }
 
 fn write_stream_lines(out: &mut String, live: &LivePolicy) -> Result<(), LiveError> {
-    let pairs: BTreeSet<_> = CORE_SYMBOLS
-        .iter()
-        .flat_map(|symbol| {
-            WsStreamKind::ALL
-                .into_iter()
-                .map(move |kind| (*symbol, kind))
-        })
-        .collect();
-    let subscription = PublicWsSubscription::combined(pairs)?;
-    let _ = writeln!(out, "ws connect: {}", subscription.url());
+    for route in WsRoute::ALL {
+        let pairs: BTreeSet<_> = CORE_SYMBOLS
+            .iter()
+            .flat_map(|symbol| {
+                WsStreamKind::ALL
+                    .into_iter()
+                    .filter(|kind| kind.route() == route)
+                    .map(move |kind| (*symbol, kind))
+            })
+            .collect();
+        let subscription = PublicWsSubscription::combined(pairs)?;
+        let _ = writeln!(out, "ws connect: {}", subscription.url());
+    }
     let silence = live.census.silence_floor.0 / Dur::SECOND.0;
     let _ = writeln!(
         out,
-        "ws drop rule: a kind silent on all 5 symbols for >= {silence} s leaves the next subscription (expected on this host: markPrice@1s, kline_1m, aggTrade)"
+        "ws drop rule: a kind silent on all 5 symbols for >= {silence} s leaves its routed subscription; delivery state is measured after connecting"
     );
     let mut total = 0u32;
-    for endpoint in RestEndpoint::ALL {
-        let every = live.poll_every(endpoint);
+    for endpoint in RestEndpoint::PERIODIC {
+        let Some(every) = live.poll_every(endpoint) else {
+            continue;
+        };
         let per_min = u32::try_from(Dur::MINUTE.0 / every.0.max(1))
             .unwrap_or(u32::MAX)
             .max(1);
@@ -135,6 +153,12 @@ fn write_stream_lines(out: &mut String, live: &LivePolicy) -> Result<(), LiveErr
         );
     }
     let extra_pages = u32::from(live.rest_poll.agg_trades_max_pages.saturating_sub(1));
+    let _ = writeln!(
+        out,
+        "rest GET {}: on-demand snapshot/resync only, limit 1000, weight {} each; at most one outstanding per CORE5 symbol, shared cooldown",
+        RestEndpoint::DepthSnapshot.path(),
+        RestEndpoint::DepthSnapshot.weight(),
+    );
     let _ = writeln!(
         out,
         "rest weight/min: {total} base (aggTrades catch-up pages up to +{extra_pages} per poll), published limit {PUBLISHED_WEIGHT_PER_MINUTE}"

@@ -177,6 +177,7 @@ impl StepCampaign<'_> {
             });
         let providers = lane.management_providers(c.stf);
         ManagementAxisFrame {
+            context_evidence: lane.read_package_evidence(),
             frame,
             closed_bar,
             thesis,

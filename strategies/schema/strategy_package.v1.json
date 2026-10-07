@@ -197,7 +197,7 @@
     "card_variant": { "description": "SX-C and RB-C are refused by the validator (D-31 default disabled)", "enum": ["SB-R", "SB-S", "SB-F", "SX-A", "SX-C", "RB-R", "RB-C", "RF-R", "RF-U", "RF-F"] },
     "entry_stage": { "enum": ["SCOUT", "CONFIRMATION", "CONVICTION"] },
     "capability": { "enum": ["TRADE", "OHLCV_1M", "ORDERBOOK_L2", "BOOK_TICKER", "MARK", "FUNDING", "OPEN_INTEREST", "BASIS", "LIQUIDATION_PRINTS", "MACRO_EVENT", "CROSS_ASSET", "TEXT", "TAPE", "STORAGE"] },
-    "evidence_provider": { "enum": ["RF3", "RF4", "RF6"] },
+    "evidence_provider": { "enum": ["RF3", "RF4", "RF6", "FEAR_GREED", "STABLECOIN_LIQUIDITY", "COT_POSITIONING", "OI_AGGREGATE_FUNDING"] },
     "lsm_phase": { "enum": ["IDLE", "APPROACHING", "TESTING", "HELD", "BROKEN_PROV", "EXPIRED"] },
     "trigger_event": { "enum": ["LEVEL_APPROACH", "LEVEL_LEAVE", "TOUCH", "CLOSE_BREAK", "GAP_THROUGH", "ACCEPT", "RETEST_HOLD", "RETEST_REJECT", "REJECT", "SWEEP_RECLAIM", "SWEEP_RETURN", "DEPART", "RECLAIM", "BREAK_FAIL", "BREAK_VOID", "TEST_TIMEOUT", "PULLBACK_RESUME", "NEW_SWING_CONFIRMED", "INVALIDATE", "STALE", "EXPIRE"] },
     "level_event": { "enum": ["LEVEL_APPROACH", "TOUCH", "CLOSE_BREAK", "LEVEL_HELD", "TEST_TIMEOUT", "ACCEPT", "ROLE_FLIP", "RETEST_PENDING", "BREAK_VOID", "BREAK_FAIL", "LEVEL_LEAVE", "LEVEL_EXPIRE", "CAPABILITY_GAP", "ROLE_UNCERTAIN"] },

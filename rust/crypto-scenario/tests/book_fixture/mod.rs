@@ -642,6 +642,7 @@ impl crypto_scenario::book::CardPackageSelector for FixturePackages {
             invalidate: ProgramEvaluation {
                 truth: AtomReading::known(false, r.decision_at).truth,
                 atoms: Vec::new(),
+                valid_until: None,
             },
         })
     }

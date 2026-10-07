@@ -87,6 +87,10 @@ impl StepCampaign<'_> {
             Ok(request) => Ok(Some((request, r0_plan))),
             Err(_) => {
                 self.bump_drop("economics", "REQUEST_INVALID");
+                self.record_approval_judgment(
+                    card.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused("REQUEST_INVALID"),
+                );
                 Ok(None)
             }
         }
@@ -130,6 +134,12 @@ impl StepCampaign<'_> {
             StageSizing::Sized(sized) => sized,
             StageSizing::Skipped(skip) => {
                 self.bump_drop("economics", &format!("SIZE_SKIPPED:{skip:?}"));
+                self.record_approval_judgment(
+                    card.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "SIZE_SKIPPED:{skip:?}"
+                    )),
+                );
                 return Ok(None);
             }
         };
@@ -157,6 +167,12 @@ impl StepCampaign<'_> {
             FeasibilityVerdict::Feasible(grant) => Ok(Some((sized, grant, a_s))),
             FeasibilityVerdict::Denied(denial) => {
                 self.bump_drop("economics", &format!("FEASIBILITY:{denial:?}"));
+                self.record_approval_judgment(
+                    card.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "FEASIBILITY:{denial:?}"
+                    )),
+                );
                 Ok(None)
             }
         }

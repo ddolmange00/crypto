@@ -27,6 +27,85 @@ pub struct LaneView<'l> {
 }
 
 impl<'a> ScenarioDriver<'a> {
+    /// Last successful native apply+write; read-only projection never re-evaluates a producer.
+    pub fn last_evaluated_context(&self) -> Option<&super::evaluated_context::EvaluatedContext> {
+        self.evaluated_context.as_ref()
+    }
+
+    pub fn evaluated_text_envelope(
+        &self,
+    ) -> Option<&crypto_domain::semantic::ClassificationEnvelopeV1> {
+        let selected = self.evaluated_context.as_ref()?.text.as_ref()?;
+        let envelope = self
+            .settings
+            .text_ctx
+            .selected_envelope(selected.row_index)?;
+        (envelope.input_hash == selected.input_hash
+            && envelope.available_at == selected.available_at
+            && envelope.expires_at == selected.expires_at)
+            .then_some(envelope)
+    }
+
+    pub fn macro_context(&self) -> &'a super::super::context::MacroContext {
+        self.settings.macro_ctx
+    }
+    pub fn text_context(&self) -> &'a super::super::context::TextContext {
+        self.settings.text_ctx
+    }
+    pub fn options_context(&self) -> &'a super::super::context::OptionsContext {
+        self.settings.options_ctx
+    }
+    pub fn cross_venue_context(&self) -> &'a super::super::context::CrossVenueContext {
+        self.settings.cross_venue_ctx
+    }
+
+    /// The same PIT context reader used by the book, without advancing any map owner.
+    pub fn read_context_at(
+        &self,
+        at: Ts,
+    ) -> Result<super::super::context::ContextReading, DumpError> {
+        self.read_step_context(at)
+    }
+
+    pub fn live_funding_sources(
+        &self,
+    ) -> impl Iterator<Item = &super::super::context::live_funding::FundingEntry> {
+        self.live_funding.entries()
+    }
+
+    pub fn live_positioning_sources(
+        &self,
+    ) -> impl Iterator<Item = &super::super::context::live_positioning::PositioningEntry> {
+        self.live_positioning.entries()
+    }
+
+    pub fn live_liquidation_sources(
+        &self,
+    ) -> impl Iterator<Item = &super::super::context::live_liquidation::LiquidationEntry> {
+        self.live_liquidation.entries()
+    }
+
+    pub fn live_trade_sources(
+        &self,
+    ) -> impl Iterator<Item = &super::super::context::live_trades::TradeEntry> {
+        self.live_trades.entries()
+    }
+
+    pub(crate) fn liquidation_cursor(&self) -> Option<Ts> {
+        self.liq.as_ref().map(|runner| runner.next_interval_start())
+    }
+
+    pub(crate) fn validate_liquidation_inputs(
+        &self,
+        native: &crypto_map::liquidation::LiqInputs,
+    ) -> Result<(), DumpError> {
+        if let Some(runner) = &self.liq {
+            runner
+                .validate_native_inputs(native)
+                .map_err(|e| DumpError::History(e.to_string()))?;
+        }
+        Ok(())
+    }
     pub fn management_providers(
         &self,
         stf: Tf,
@@ -75,6 +154,33 @@ impl<'a> ScenarioDriver<'a> {
         self.apply_closed_lanes(at, closed, ctx, sink)
     }
 
+    /// Native current close: bar/map/trend geometry uses `close`, while every live reading and
+    /// resulting decision uses the original actual cut. Archive/backfill callers keep step_book.
+    pub fn step_book_at(
+        &mut self,
+        close: Ts,
+        decision_at: Ts,
+        closed: Vec<(usize, bool)>,
+        ctx: &BookContext<'_>,
+        sink: &mut dyn ReplaySink,
+    ) -> Result<Option<StepOutput>, DumpError> {
+        if decision_at < close {
+            return Err(DumpError::History(
+                "native book cut precedes its economic close".into(),
+            ));
+        }
+        let mut parts = Vec::new();
+        for (index, applied) in closed {
+            if let Some(part) = self.build_parts(index, close, !applied, sink)? {
+                parts.push(part);
+            }
+            if let Some(trend) = &mut self.lanes[index].trend {
+                trend.available_at = decision_at;
+            }
+        }
+        self.apply_book_step(decision_at, parts, ctx, sink)
+    }
+
     /// LevelEvents produced since the last call (kernel mode).
     pub fn take_fresh(&mut self) -> Vec<LevelEvent> {
         std::mem::take(&mut self.fresh)
@@ -95,8 +201,8 @@ impl<'a> ScenarioDriver<'a> {
         &self.scenario
     }
 
-    pub fn bar_book(&self) -> &'a BarBook {
-        self.book
+    pub fn bar_book(&self) -> &BarBook {
+        self.history.book()
     }
 
     pub fn lanes(&self) -> Vec<LaneView<'_>> {
@@ -128,7 +234,7 @@ impl<'a> ScenarioDriver<'a> {
 
     /// TRADE capability at `at` (`super::super::context::read_trade_state`).
     pub fn step_trade_state(&self, at: Ts) -> crypto_domain::capability::CapabilityState {
-        super::super::context::read_trade_state(self.settings.context, at)
+        self.live_trades.view(self.settings.context).state(at)
     }
 
     /// Cost inputs and capability mask of a step at `at` (the book's, with the context's funding).

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "crypto.v3.strategy_bundle.v1",
   "title": "Full strategy bundle declaration v1",
-  "description": "BundleDeclaration mirror. Every section is explicit. Semantic compiler enforces primitive/engine compatibility, reference content hashes, recipe/stage/management coverage, tighten-only limits and evidence authority. Raw evidence gates are unsupported (I14); use validated recipe management axes. Economic PASS references are declarations, never automatic activation or proof. Source is bundle.toml; compiled whole-body IR is bundle.spkir.json.",
+  "description": "BundleDeclaration mirror. Every section is explicit. Semantic compiler enforces primitive/engine compatibility, reference content hashes, recipe/stage/management coverage, tighten-only limits and evidence authority. I48 optional context facts require an explicit selected provider and actual evaluation phase; other raw evidence gates remain unsupported. Economic PASS references are declarations, never automatic activation or proof. Source is bundle.toml; compiled whole-body IR is bundle.spkir.json.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -402,6 +402,19 @@
               }
             }
           }
+        }
+        ,{
+          "type": "object", "additionalProperties": false, "required": ["evidence"],
+          "properties": { "evidence": {
+            "type": "object", "additionalProperties": false,
+            "required": ["source", "stance", "phase", "optional"],
+            "properties": {
+              "source": { "enum": ["FEAR_GREED", "STABLECOIN_LIQUIDITY", "COT_POSITIONING", "OI_AGGREGATE_FUNDING"] },
+              "stance": { "enum": ["SUPPORTING", "CONFLICTING"] },
+              "phase": { "enum": ["REGIME", "SCENARIO_CREATE", "SCENARIO_INVALIDATE", "ENTRY", "MANAGEMENT"] },
+              "optional": { "const": true }
+            }
+          } }
         }
       ]
     },

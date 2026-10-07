@@ -40,6 +40,7 @@ pub mod kernel_run;
 pub mod kernel_stage;
 pub mod lines;
 pub mod manifest;
+pub mod market_input;
 pub mod outcome;
 
 use context::{ContextSeries, ContextSwitches};

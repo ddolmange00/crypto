@@ -10,6 +10,7 @@
 //! segments are all present ([`TapeReader::open`]), or the seq after the last record the seal job
 //! archived and removed ([`TapeReader::open_after`]), so a missing first segment is detected too.
 //! Limitation: damage inside the newest segment reads as a torn tail.
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use arrow::ipc::reader::StreamReader;
 
 use super::error::TapeError;
 use super::record::{StoredTapeRecord, TAPE_SCHEMA, decode_batch};
+use super::sealed::{HourSeal, SealedCursor, SealedTapeLimits};
 use super::segment::{SegmentId, list_segments};
 use crate::lake::staged_rows::EndOfStreamProbe;
 
@@ -46,49 +48,86 @@ type SegmentInput = EndOfStreamProbe<BufReader<File>>;
 struct SegmentCursor {
     path: PathBuf,
     reader: Option<StreamReader<SegmentInput>>,
+    complete_bytes: u64,
     end: Option<SegmentEnd>,
+    sealed: Option<SealedCursor>,
 }
 
 impl SegmentCursor {
-    fn open(path: &Path) -> Result<SegmentCursor, TapeError> {
+    fn open(
+        path: &Path,
+        certificate: Option<&HourSeal>,
+        limits: Option<&SealedTapeLimits>,
+    ) -> Result<SegmentCursor, TapeError> {
+        if let Some(certificate) = certificate {
+            let limits =
+                limits.ok_or_else(|| TapeError::Policy("sealed reader has no bounds".into()))?;
+            return Ok(SegmentCursor {
+                path: path.to_path_buf(),
+                reader: None,
+                complete_bytes: 0,
+                end: None,
+                sealed: Some(SealedCursor::open(path, certificate, limits)?),
+            });
+        }
         let file = File::open(path).map_err(TapeError::io(path))?;
         let input = EndOfStreamProbe::new(BufReader::new(file));
         match StreamReader::try_new(input, None) {
-            Ok(reader) => {
+            Ok(mut reader) => {
                 if reader.schema().fields() != TAPE_SCHEMA.fields() {
                     return Err(TapeError::corrupt(
                         path,
                         "schema differs from the Tape schema",
                     ));
                 }
+                let complete_bytes = reader.get_mut().bytes_read();
                 Ok(SegmentCursor {
                     path: path.to_path_buf(),
                     reader: Some(reader),
+                    complete_bytes,
                     end: None,
+                    sealed: None,
                 })
             }
             // A crash right after the segment was created: no complete schema message.
             Err(error) => Ok(SegmentCursor {
                 path: path.to_path_buf(),
                 reader: None,
+                complete_bytes: 0,
                 end: Some(SegmentEnd::TornTail {
                     detail: error.to_string(),
                 }),
+                sealed: None,
             }),
         }
     }
 
     fn read_next(&mut self) -> Result<Option<Vec<StoredTapeRecord>>, TapeError> {
+        if let Some(sealed) = self.sealed.as_mut() {
+            let batch = sealed.read_next()?;
+            if batch.is_none() {
+                self.end = Some(SegmentEnd::Terminated);
+            }
+            return Ok(batch);
+        }
         let Some(reader) = self.reader.as_mut() else {
             return Ok(None);
         };
         match reader.next() {
             None => {
-                let unterminated = reader.get_mut().reached_end_of_file;
-                self.end = Some(if unterminated {
+                let input = reader.get_mut();
+                let consumed = input.bytes_read();
+                self.end = Some(if !input.reached_end_of_file {
+                    SegmentEnd::Terminated
+                } else if consumed == self.complete_bytes {
                     SegmentEnd::Unterminated
                 } else {
-                    SegmentEnd::Terminated
+                    SegmentEnd::TornTail {
+                        detail: format!(
+                            "IPC EOF inside next message: completed byte {}, read byte {consumed}",
+                            self.complete_bytes
+                        ),
+                    }
                 });
                 self.reader = None;
                 Ok(None)
@@ -100,9 +139,12 @@ impl SegmentCursor {
                 self.reader = None;
                 Ok(None)
             }
-            Some(Ok(batch)) => decode_batch(&batch)
-                .map(Some)
-                .map_err(|reason| TapeError::corrupt(&self.path, reason)),
+            Some(Ok(batch)) => {
+                let records = decode_batch(&batch)
+                    .map_err(|reason| TapeError::corrupt(&self.path, reason))?;
+                self.complete_bytes = reader.get_mut().bytes_read();
+                Ok(Some(records))
+            }
         }
     }
 }
@@ -111,6 +153,9 @@ impl SegmentCursor {
 pub struct TapeReader {
     segments: Vec<(SegmentId, PathBuf)>,
     sealed_through: u64,
+    certificates: BTreeMap<PathBuf, HourSeal>,
+    limits: Option<SealedTapeLimits>,
+    last_complete_hour: Option<SegmentId>,
 }
 
 impl TapeReader {
@@ -122,10 +167,104 @@ impl TapeReader {
     /// A Tape whose records up to `sealed_through` were sealed and removed (the seq the seal
     /// record names): its first record is `sealed_through + 1`.
     pub fn open_after(root: &Path, sealed_through: u64) -> Result<TapeReader, TapeError> {
-        Ok(TapeReader {
-            segments: list_segments(root)?,
+        Ok(Self::from_active_segments(
+            list_segments(root)?,
             sealed_through,
-        })
+        ))
+    }
+
+    pub(super) fn from_active_segments(
+        segments: Vec<(SegmentId, PathBuf)>,
+        sealed_through: u64,
+    ) -> TapeReader {
+        TapeReader {
+            segments,
+            sealed_through,
+            certificates: BTreeMap::new(),
+            limits: None,
+            last_complete_hour: None,
+        }
+    }
+
+    /// Full seq 1→EOF recovery across certified hourly Parquet and active IPC. Only exact
+    /// certified originals are deduplicated; neither holes nor arbitrary overlap are accepted.
+    /// This explicit composition leaves the active-only constructors unchanged.
+    pub fn open_with_sealed(
+        active_root: &Path,
+        sealed_root: &Path,
+        limits: &SealedTapeLimits,
+    ) -> Result<TapeReader, TapeError> {
+        let (segments, certificates, last_complete_hour) =
+            super::sealed::read_layout(active_root, sealed_root, limits)?;
+        let mut reader = Self::from_layout(segments, certificates, limits);
+        reader.last_complete_hour = last_complete_hour;
+        Ok(reader)
+    }
+
+    /// Explicit archive owner, composed into the same seq1→EOF reader and decoder.
+    pub fn open_with_archive(
+        active_root: &Path,
+        sealed_root: &Path,
+        limits: &SealedTapeLimits,
+        owner: &super::sealed::TapeArchiveOwner,
+    ) -> Result<TapeReader, TapeError> {
+        let (segments, certificates, last_complete_hour) =
+            super::sealed::archive::read_layout(active_root, sealed_root, limits, owner)?;
+        let mut reader = Self::from_layout(segments, certificates, limits);
+        reader.last_complete_hour = last_complete_hour;
+        Ok(reader)
+    }
+
+    /// Same seq1→EOF decoder over a checked Tape replica. This does not restore a native
+    /// checkpoint/ledger bundle, grant retirement, or consult inaccessible original files.
+    pub fn open_with_cold_replica(
+        active_origin: &Path,
+        sealed_origin: &Path,
+        limits: &SealedTapeLimits,
+        owner: &super::sealed::TapeArchiveOwner,
+        replica: &crate::retention::CheckedColdReplica,
+    ) -> Result<TapeReader, TapeError> {
+        let (segments, certificates, last_complete_hour) =
+            super::sealed::archive::read_cold_layout(
+                active_origin,
+                sealed_origin,
+                limits,
+                owner,
+                replica,
+            )?;
+        let mut reader = Self::from_layout(segments, certificates, limits);
+        reader.last_complete_hour = last_complete_hour;
+        Ok(reader)
+    }
+
+    pub(super) fn from_layout(
+        segments: Vec<(SegmentId, PathBuf)>,
+        certificates: BTreeMap<PathBuf, HourSeal>,
+        limits: &SealedTapeLimits,
+    ) -> TapeReader {
+        let last_complete_hour = certificates.values().map(HourSeal::id).max();
+        TapeReader {
+            segments,
+            sealed_through: 0,
+            certificates,
+            limits: Some(limits.clone()),
+            last_complete_hour,
+        }
+    }
+
+    pub(super) fn last_sealed_hour(&self) -> Option<SegmentId> {
+        self.last_complete_hour
+    }
+
+    pub(super) fn last_certified_seq(&self) -> u64 {
+        self.certificates
+            .values()
+            .map(|c| c.last_seq)
+            .max()
+            .unwrap_or(0)
+    }
+    pub(super) fn last_certified_hour(&self) -> Option<SegmentId> {
+        self.certificates.values().map(HourSeal::id).max()
     }
 
     pub fn segments(&self) -> &[(SegmentId, PathBuf)] {
@@ -135,7 +274,7 @@ impl TapeReader {
     /// Every record in `tape_seq` order (streamed batch by batch).
     pub fn records(&self) -> TapeRecords<'_> {
         TapeRecords {
-            segments: &self.segments,
+            tape: self,
             index: 0,
             cursor: None,
             pending: Vec::new().into_iter(),
@@ -146,10 +285,83 @@ impl TapeReader {
 
     /// One pass over every segment: per-segment summary and continuity (the writer's open scan).
     pub fn scan(&self) -> Result<Vec<SegmentSummary>, TapeError> {
+        self.scan_with_prefix(None)
+    }
+
+    /// Scan the original physical sequence and prefix in one bounded native pass. Callers
+    /// inspecting a closed source must hold its writer lease and require terminated segments.
+    pub fn scan_with_prefix(
+        &self,
+        prefix: Option<&mut super::TapePrefix>,
+    ) -> Result<Vec<SegmentSummary>, TapeError> {
+        self.scan_observed(prefix, |_| Ok(()))
+    }
+
+    pub(super) fn scan_observed(
+        &self,
+        prefix: Option<&mut super::TapePrefix>,
+        observe: impl FnMut(&StoredTapeRecord) -> Result<(), TapeError>,
+    ) -> Result<Vec<SegmentSummary>, TapeError> {
+        self.scan_observed_segments(prefix, observe, |_, _, _| Ok(()))
+    }
+
+    pub(super) fn scan_closed_sources(
+        &self,
+        prefix: &mut super::TapePrefix,
+        observe: impl FnMut(&StoredTapeRecord) -> Result<(), TapeError>,
+    ) -> Result<
+        (
+            Vec<SegmentSummary>,
+            Vec<super::writer::closed_sources::ClosedSourceProof>,
+        ),
+        TapeError,
+    > {
+        let mut proofs = Vec::new();
+        let scan =
+            self.scan_observed_segments(Some(prefix), observe, |summary, before, after| {
+                if !self.certificates.contains_key(&summary.path)
+                    && summary.end == SegmentEnd::Terminated
+                    && let Some((first_seq, last_seq)) = summary.seqs
+                {
+                    let (sha256, bytes) =
+                        crate::retention::durable::compute_file_sha256(&summary.path)
+                            .map_err(|e| TapeError::corrupt(&summary.path, e.to_string()))?;
+                    proofs.push(super::writer::closed_sources::ClosedSourceProof {
+                        id: summary.id,
+                        bytes,
+                        sha256,
+                        first_seq,
+                        last_seq,
+                        rows: summary.records,
+                        prefix_before: before.ok_or_else(|| {
+                            TapeError::Policy("closed source prefix missing".into())
+                        })?,
+                        prefix_after: after.ok_or_else(|| {
+                            TapeError::Policy("closed source prefix missing".into())
+                        })?,
+                    });
+                }
+                Ok(())
+            })?;
+        Ok((scan, proofs))
+    }
+
+    fn scan_observed_segments(
+        &self,
+        mut prefix: Option<&mut super::TapePrefix>,
+        mut observe: impl FnMut(&StoredTapeRecord) -> Result<(), TapeError>,
+        mut segment: impl FnMut(
+            &SegmentSummary,
+            Option<super::TapePrefix>,
+            Option<super::TapePrefix>,
+        ) -> Result<(), TapeError>,
+    ) -> Result<Vec<SegmentSummary>, TapeError> {
         let mut out = Vec::new();
         let mut last_seq = self.sealed_through;
         for (id, path) in &self.segments {
-            let mut cursor = SegmentCursor::open(path)?;
+            let before = prefix.as_deref().copied();
+            let mut cursor =
+                SegmentCursor::open(path, self.certificates.get(path), self.limits.as_ref())?;
             let mut summary = SegmentSummary {
                 id: *id,
                 path: path.clone(),
@@ -160,6 +372,15 @@ impl TapeReader {
             while let Some(batch) = cursor.read_next()? {
                 for record in batch {
                     validate_continuity(path, last_seq, record.tape_seq)?;
+                    observe(&record)?;
+                    if let Some(prefix) = prefix.as_deref_mut() {
+                        // Historical rows obey their original writer policy. The reopen
+                        // policy bounds future appends, not already decoded physical rows.
+                        prefix.append_canonical(&super::physical_row_bytes(
+                            record.tape_seq,
+                            &record.record,
+                        )?);
+                    }
                     last_seq = record.tape_seq;
                     summary.records += 1;
                     let first = summary.seqs.map_or(record.tape_seq, |(first, _)| first);
@@ -167,6 +388,7 @@ impl TapeReader {
                 }
             }
             summary.end = cursor.end.unwrap_or(SegmentEnd::Unterminated);
+            segment(&summary, before, prefix.as_deref().copied())?;
             out.push(summary);
         }
         Ok(out)
@@ -185,7 +407,7 @@ fn validate_continuity(path: &Path, last: u64, seq: u64) -> Result<(), TapeError
 
 /// Iterator of [`TapeReader::records`]; stops after the first error.
 pub struct TapeRecords<'a> {
-    segments: &'a [(SegmentId, PathBuf)],
+    tape: &'a TapeReader,
     index: usize,
     cursor: Option<SegmentCursor>,
     pending: std::vec::IntoIter<StoredTapeRecord>,
@@ -197,11 +419,15 @@ impl TapeRecords<'_> {
     fn fill(&mut self) -> Result<bool, TapeError> {
         loop {
             if self.cursor.is_none() {
-                let Some((_, path)) = self.segments.get(self.index) else {
+                let Some((_, path)) = self.tape.segments.get(self.index) else {
                     return Ok(false);
                 };
                 self.index += 1;
-                self.cursor = Some(SegmentCursor::open(path)?);
+                self.cursor = Some(SegmentCursor::open(
+                    path,
+                    self.tape.certificates.get(path),
+                    self.tape.limits.as_ref(),
+                )?);
             }
             if let Some(cursor) = self.cursor.as_mut() {
                 match cursor.read_next()? {

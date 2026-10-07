@@ -48,8 +48,16 @@ pub const POLICY_DELTA_TAG: &str = "crypto.v3.KernelPolicyDelta.v1";
 /// management, checkpoint, PYRAMID), as their `Debug` text.
 fn format_policy_delta(p: &KernelPolicies) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-        p.entry, p.thesis, p.risk, p.reservation, p.sizing, p.management, p.checkpoint, p.pyramid
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        p.entry,
+        p.thesis,
+        p.risk,
+        p.reservation,
+        p.sizing,
+        p.management,
+        p.checkpoint,
+        p.pyramid,
+        p.market_input
     )
 }
 
@@ -87,6 +95,7 @@ fn build_config_hashes(
         digest_section("trend", &p.trend)?,
         digest_section("scenario", &p.scenario)?,
         digest_section("context", &p.context)?,
+        digest_section("margin_source_limit", &p.margin_source_limit)?,
         (
             "kernel".to_string(),
             canonical_digest("crypto.v3.KernelShape.v1", &shape)?,

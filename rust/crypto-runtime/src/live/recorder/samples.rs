@@ -8,6 +8,9 @@
 //! sample for a minute already emitted is dropped and counted (`dropped_late`). A minute is emitted
 //! when a sample of a later minute arrives (`available_at` = that receipt, never before the close)
 //! or at close + grace (`available_at` = the evaluation instant).
+mod snapshot;
+pub use snapshot::{LastSampleBuilderSnapshot, OpenSampleSnapshot};
+
 use crypto_domain::num::{Dur, Ts};
 use crypto_domain::shadow::MarkSource;
 use crypto_domain::time::Tf;
@@ -38,6 +41,7 @@ struct OpenMinute<S> {
 pub struct LastSampleBuilder<S> {
     open: Option<OpenMinute<S>>,
     last_emitted: Option<Ts>,
+    interrupted_through: Option<Ts>,
     dropped_late: u64,
 }
 
@@ -46,6 +50,7 @@ impl<S> Default for LastSampleBuilder<S> {
         LastSampleBuilder {
             open: None,
             last_emitted: None,
+            interrupted_through: None,
             dropped_late: 0,
         }
     }
@@ -54,6 +59,28 @@ impl<S> Default for LastSampleBuilder<S> {
 impl<S: Clone> LastSampleBuilder<S> {
     pub fn dropped_late(&self) -> u64 {
         self.dropped_late
+    }
+
+    /// Abandons the open sample without advancing the published-minute cursor. A newer sample
+    /// in the same minute remains complete; delayed samples at or before this fence are dropped.
+    pub fn interrupt_open(&mut self, at: Ts) -> Result<(), LiveError> {
+        if self.interrupted_through.is_some_and(|fence| at < fence)
+            || self.open.as_ref().is_some_and(|open| at < open.sample_time)
+        {
+            return Err(LiveError::frame(
+                "sample interruption precedes observed state",
+            ));
+        }
+        if let Some(last) = self.last_emitted
+            && last.checked_add(Dur::MINUTE)? > at
+        {
+            return Err(LiveError::frame(
+                "sample interruption precedes published close",
+            ));
+        }
+        self.open = None;
+        self.interrupted_through = Some(at);
+        Ok(())
     }
 
     /// Adds a sample; returns the previous minute when this sample opens a later one.
@@ -68,7 +95,12 @@ impl<S: Clone> LastSampleBuilder<S> {
             .open
             .as_ref()
             .is_some_and(|open| minute < open.open_time);
-        if late_open || self.last_emitted.is_some_and(|last| minute <= last) {
+        if late_open
+            || self.last_emitted.is_some_and(|last| minute <= last)
+            || self
+                .interrupted_through
+                .is_some_and(|fence| event_time <= fence)
+        {
             self.dropped_late += 1;
             return Ok(None);
         }

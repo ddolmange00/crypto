@@ -29,6 +29,7 @@ use crate::retention::durable::HashingReader;
 pub(crate) struct EndOfStreamProbe<R> {
     pub(crate) inner: R,
     pub(crate) reached_end_of_file: bool,
+    bytes_read: u64,
 }
 
 impl<R> EndOfStreamProbe<R> {
@@ -36,13 +37,23 @@ impl<R> EndOfStreamProbe<R> {
         Self {
             inner,
             reached_end_of_file: false,
+            bytes_read: 0,
         }
+    }
+
+    /// Bytes delivered to the decoder, excluding any inner reader's read-ahead.
+    pub(crate) fn bytes_read(&self) -> u64 {
+        self.bytes_read
     }
 }
 
 impl<R: Read> Read for EndOfStreamProbe<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.read(buf)?;
+        self.bytes_read = self
+            .bytes_read
+            .checked_add(read as u64)
+            .ok_or_else(|| io::Error::other("IPC read byte counter overflow"))?;
         if read == 0 && !buf.is_empty() {
             self.reached_end_of_file = true;
         }
@@ -64,10 +75,7 @@ impl<R: LakeRow> StagedFileReader<R> {
     /// Opens `path` and checks its IPC schema against the lake schema.
     pub fn open(path: &Path, schema: &LakeSchema) -> Result<Self, LakeError> {
         let file = File::open(path).map_err(LakeError::io(path))?;
-        let input = EndOfStreamProbe {
-            inner: HashingReader::new(BufReader::new(file)),
-            reached_end_of_file: false,
-        };
+        let input = EndOfStreamProbe::new(HashingReader::new(BufReader::new(file)));
         let reader = StreamReader::try_new(input, None).map_err(LakeError::arrow(path))?;
         validate_lake_arrow_schema(schema, &reader.schema(), path)?;
         Ok(Self {

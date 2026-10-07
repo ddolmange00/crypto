@@ -4,11 +4,12 @@
 //! (㉓) changes card evidence only — card creation, gates and funnel are the same with it off.
 mod kernel_fixture;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_data::barrier::BarrierPolicy;
 use crypto_domain::capability::CapabilityState;
 use crypto_domain::num::{Dur, Ts};
+use crypto_domain::strategy_activation::ActivePackage;
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::transition::DurableTransitionKind;
 use crypto_runtime::dump::{DumpSource, LakeMonths};
@@ -16,6 +17,9 @@ use crypto_runtime::replay::context::{
     ContextSeries, ContextSwitches, admit_at_barrier, read_context,
 };
 use crypto_runtime::replay::kernel_run::execute_kernel_run_observed;
+use crypto_runtime::replay::kernel_run::{KERNEL_ENGINE_VERSION, KernelRunSpec};
+use crypto_runtime::strategy_registry::AdmissionPurpose;
+use crypto_runtime::strategy_registry::bootstrap::RegistryDeclaration;
 use crypto_scenario::evidence::{EvidenceProvider, EvidenceVerdict};
 use crypto_store::holdout::HoldoutLedger;
 use kernel_fixture::*;
@@ -167,9 +171,51 @@ fn tally_cards(switches: ContextSwitches) -> Fallible<(String, BTreeMap<String, 
     Ok((tally.hash, tally.sources, tally.estimated))
 }
 
+/// Explicit framework fixture membership; operational startup remains intentionally inactive.
+/// These sealed current-engine bodies pass the original registry admission and native data gates.
+fn context_registry(spec: &mut KernelRunSpec) -> Fallible<tempfile::TempDir> {
+    let mut declaration: RegistryDeclaration =
+        toml::from_str(&std::fs::read_to_string(&spec.registry_manifest)?)?;
+    let catalog = crypto_runtime::bundle_cli::load_bundle_catalog_bounded(
+        &spec.strategies_root,
+        declaration.limits.max_package_versions,
+        declaration.limits.max_frozen_bytes,
+    )?;
+    declaration.purpose = AdmissionPurpose::FrameworkQualification;
+    declaration.initial.generation = 0;
+    declaration.initial.active.clear();
+    for id in ["REFERENCE_A", "REFERENCE_B"] {
+        let mut matching = catalog.iter().filter(|(key, bundle)| {
+            key.id == id && bundle.ir().engine_version == KERNEL_ENGINE_VERSION
+        });
+        let (_, bundle) = matching
+            .next()
+            .ok_or("missing current-engine context fixture bundle")?;
+        if matching.next().is_some() {
+            return Err("ambiguous current-engine context fixture bundle".into());
+        }
+        declaration.initial.active.push(ActivePackage {
+            key: bundle.manifest().key.clone(),
+            content_hash: bundle.manifest().content_hash,
+            ir_hash: bundle.manifest().ir_hash,
+            // Fixture total order only; both packages retain their native regime/create programs.
+            priority: 5,
+            symbols: BTreeSet::from([Symbol::BTC]),
+            scenario_tfs: spec.stfs.iter().copied().collect(),
+        });
+    }
+    let fixture = tempfile::Builder::new()
+        .prefix("crypto_context_registry_")
+        .tempdir()?;
+    spec.registry_manifest = fixture.path().join("registry.toml");
+    std::fs::write(&spec.registry_manifest, toml::to_string(&declaration)?)?;
+    Ok(fixture)
+}
+
 fn tally_cards_full(switches: ContextSwitches) -> Fallible<CardTally> {
     let mut spec = lake_spec("context_arm", AUG_20_2026, 4, true);
     spec.policies.context = switches;
+    let _registry = context_registry(&mut spec)?;
     let mut sources: BTreeMap<String, usize> = BTreeMap::new();
     let mut estimated = 0usize;
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();

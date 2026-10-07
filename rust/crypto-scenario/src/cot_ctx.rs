@@ -5,7 +5,10 @@
 //! week, population standard deviation. Incomplete historical weeks are skipped; the
 //! CURRENT incomplete week or fewer than 26 published complete weeks is Unknown.
 //! Historical revised source values remain B_RECONSTRUCTED; the rule output is C_MODELLED.
-use crate::data_axes::{AxisDirection, AxisReading, AxisRow, is_fresh};
+use crate::data_axes::{
+    AxisAssessment, AxisDirection, AxisReading, AxisRow, AxisUnknownReason, is_fresh,
+    unavailable_tail,
+};
 use crypto_domain::envelope::Provenance;
 use crypto_domain::num::convert::{e8_to_f64, stat_to_hash_e8};
 use crypto_domain::num::{Dur, E8, Ts};
@@ -51,14 +54,23 @@ impl CotPolicy {
 }
 
 pub fn evaluate_cot(rows: &[CotWeek], at: Ts, policy: &CotPolicy) -> Option<AxisReading> {
+    assess_cot(rows, at, policy).reading
+}
+pub fn assess_cot(rows: &[CotWeek], at: Ts, policy: &CotPolicy) -> AxisAssessment {
     // A partially published newest week is Unknown; do not replace it with the older stance.
-    let end = rows.partition_point(|row| row.at() <= at).checked_sub(1)?;
+    let Some(end) = rows.partition_point(|row| row.at() <= at).checked_sub(1) else {
+        return unavailable_tail(rows, at, policy.max_age);
+    };
     let last = &rows[end];
+    let mut assessment = AxisAssessment::observed(last.at(), last.available_at(), policy.max_age);
     if !is_fresh(last.at(), at, policy.max_age) {
-        return None;
+        return assessment.refuse(AxisUnknownReason::Stale);
     }
-    if last.available_at() > at || last.net_oi_e8.is_none() {
-        return None;
+    if last.available_at() > at {
+        return assessment.refuse(AxisUnknownReason::NotYetAvailable);
+    }
+    if last.net_oi_e8.is_none() {
+        return assessment.refuse(AxisUnknownReason::Incomplete);
     }
     let mut published: Vec<_> = rows[..=end]
         .iter()
@@ -67,29 +79,39 @@ pub fn evaluate_cot(rows: &[CotWeek], at: Ts, policy: &CotPolicy) -> Option<Axis
         .take(policy.history_weeks)
         .collect();
     published.reverse();
-    if published.len() < policy.min_weeks
-        || published.windows(2).any(|p| {
-            p[1].as_of_us
-                .checked_sub(p[0].as_of_us)
-                .filter(|d| *d > 0)
-                .and_then(|d| d.checked_rem(policy.cadence.0))
-                != Some(0)
-        })
-    {
-        return None;
+    assessment.available_at = published.iter().map(|r| r.available_at()).max();
+    if published.len() < policy.min_weeks {
+        return assessment.refuse(AxisUnknownReason::InsufficientHistory);
     }
-    let values: Vec<f64> = published
+    if published.windows(2).any(|p| {
+        p[1].as_of_us
+            .checked_sub(p[0].as_of_us)
+            .filter(|d| *d > 0)
+            .and_then(|d| d.checked_rem(policy.cadence.0))
+            != Some(0)
+    }) {
+        return assessment.refuse(AxisUnknownReason::Gap);
+    }
+    let Some(values): Option<Vec<f64>> = published
         .iter()
         .map(|r| r.net_oi_e8.map(|value| e8_to_f64(i128::from(value))))
-        .collect::<Option<_>>()?;
+        .collect()
+    else {
+        return assessment.refuse(AxisUnknownReason::Incomplete);
+    };
     let mean = values.iter().sum::<f64>() / values.len() as f64;
     let variance =
         values.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / values.len() as f64;
     if !variance.is_finite() || variance <= 0.0 {
-        return None;
+        return assessment.refuse(AxisUnknownReason::DegenerateStatistic);
     }
-    let z = (e8_to_f64(i128::from(last.net_oi_e8?)) - mean) / variance.sqrt();
-    let value_e8 = stat_to_hash_e8(z).ok()?;
+    let Some(net) = last.net_oi_e8 else {
+        return assessment.refuse(AxisUnknownReason::Incomplete);
+    };
+    let z = (e8_to_f64(i128::from(net)) - mean) / variance.sqrt();
+    let Ok(value_e8) = stat_to_hash_e8(z) else {
+        return assessment.refuse(AxisUnknownReason::Arithmetic);
+    };
     let direction = if value_e8 >= policy.extreme_z_e8 {
         AxisDirection::SupportsShort
     } else if value_e8 <= -policy.extreme_z_e8 {
@@ -97,10 +119,13 @@ pub fn evaluate_cot(rows: &[CotWeek], at: Ts, policy: &CotPolicy) -> Option<Axis
     } else {
         AxisDirection::Silent
     };
-    Some(AxisReading {
+    let Some(available_at) = assessment.available_at else {
+        return assessment.refuse(AxisUnknownReason::InsufficientHistory);
+    };
+    assessment.known(AxisReading {
         direction,
         value_e8,
-        available_at: published.iter().map(|r| r.available_at()).max()?,
+        available_at,
         provenance: Provenance::CModelled,
     })
 }

@@ -40,6 +40,23 @@ impl PackageRegistry {
         active: &[ActivePackage],
         observed: &BTreeMap<(Option<Symbol>, Capability), CapabilityState>,
     ) -> Result<(), RegistryError> {
+        self.validate_active_bindings(active, Some(observed))
+    }
+
+    /// Immutable body/context validation, also used for historical checkpoint bindings.
+    /// Current input readiness remains the responsibility of activation and increase gates.
+    pub(super) fn validate_active_structure(
+        &self,
+        active: &[ActivePackage],
+    ) -> Result<(), RegistryError> {
+        self.validate_active_bindings(active, None)
+    }
+
+    fn validate_active_bindings(
+        &self,
+        active: &[ActivePackage],
+        observed: Option<&BTreeMap<(Option<Symbol>, Capability), CapabilityState>>,
+    ) -> Result<(), RegistryError> {
         let context = self
             .context
             .as_ref()
@@ -93,14 +110,16 @@ impl PackageRegistry {
                     "verified paper promotion evidence is not yet supplied (R12)",
                 ));
             }
-            for symbol in &binding.symbols {
-                for capability in &ir.declaration.scope.required_capabilities {
-                    if self.capability_state(*symbol, *capability, observed)
-                        != CapabilityState::Ready
-                    {
-                        return Err(refused(format!(
-                            "required capability {symbol:?}/{capability:?} is not READY"
-                        )));
+            if let Some(observed) = observed {
+                for symbol in &binding.symbols {
+                    for capability in &ir.declaration.scope.required_capabilities {
+                        if self.capability_state(*symbol, *capability, observed)
+                            != CapabilityState::Ready
+                        {
+                            return Err(refused(format!(
+                                "required capability {symbol:?}/{capability:?} is not READY"
+                            )));
+                        }
                     }
                 }
             }

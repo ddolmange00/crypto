@@ -46,6 +46,10 @@ pub struct FactSnapshot<'a> {
     pub phase: Option<Observation<LsmPhase>>,
     pub event: Option<Observation<LevelEventKind>>,
     pub variant: Option<Observation<CardVariant>>,
+    pub context_evidence: Option<(
+        crate::evidence::context::PackageEvidenceFrame,
+        crypto_domain::symbol::Side,
+    )>,
 }
 fn compare<T: Copy + PartialEq>(
     observation: Option<Observation<T>>,
@@ -128,7 +132,57 @@ impl FactSnapshot<'_> {
                     |v| AtomReading::known(v == f.state, at),
                 )
             }
-            Fact::Evidence(_) => AtomReading::unknown(FactIssue::RecordOnly),
+            Fact::Evidence(selection) => {
+                let Some(provider) = selection
+                    .provider()
+                    .filter(|_| selection.is_selected_for(selection.phase))
+                else {
+                    return AtomReading::unknown(FactIssue::RecordOnly);
+                };
+                let Some((frame, side)) = self.context_evidence else {
+                    return AtomReading::unknown(FactIssue::Missing);
+                };
+                read_context_evidence(frame, provider, side, selection.stance, at)
+            }
         }
     }
+}
+
+pub fn read_context_evidence(
+    frame: crate::evidence::context::PackageEvidenceFrame,
+    provider: crate::evidence::EvidenceProvider,
+    side: crypto_domain::symbol::Side,
+    stance: crypto_domain::scenario::EvidenceStance,
+    at: Ts,
+) -> AtomReading {
+    use crate::data_axes::AxisUnknownReason as U;
+    use crate::evidence::EvidenceVerdict as V;
+    use crypto_domain::scenario::EvidenceStance as S;
+    let Some(observation) = frame.read(provider, side, at) else {
+        return AtomReading::unknown(FactIssue::RecordOnly);
+    };
+    let issue = observation.unknown_reason.map(|reason| match reason {
+        U::NotYetAvailable => FactIssue::Future,
+        U::Stale => FactIssue::Expired,
+        U::InvalidObservation | U::Arithmetic | U::DegenerateStatistic => {
+            FactIssue::InvalidObservation
+        }
+        _ => FactIssue::Missing,
+    });
+    let truth = if observation.verdict == V::Unknown {
+        super::program::Truth::Unknown
+    } else {
+        super::program::Truth::from_bool(matches!(
+            (observation.verdict, stance),
+            (V::Supporting, S::Supporting) | (V::Conflicting, S::Conflicting)
+        ))
+    };
+    AtomReading {
+        truth,
+        available_at: observation.available_at,
+        valid_until: observation.valid_until,
+        issue,
+        evidence: Some(observation),
+    }
+    .assess_at(at)
 }

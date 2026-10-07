@@ -70,27 +70,96 @@ pub fn outbox_dir(lake_root: &Path) -> PathBuf {
 
 /// One outbox row as the loader keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct TextRow {
-    instrument_ids: Vec<String>,
-    envelope: ClassificationEnvelopeV1,
+pub(super) struct TextRow {
+    pub(super) instrument_ids: Vec<String>,
+    pub(super) envelope: ClassificationEnvelopeV1,
 }
 
 /// The loaded outbox (module doc).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedText {
-    rows: Vec<TextRow>,
-    alerts: Vec<FallbackAlert>,
-    digest: Digest32,
+    pub(super) rows: Vec<TextRow>,
+    pub(super) alerts: Vec<FallbackAlert>,
+    pub(super) digest: Digest32,
 }
 
 /// TEXT inputs of one run (module doc); `None` = switched off.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextContext {
-    loaded: Option<LoadedText>,
+    pub(super) loaded: Option<LoadedText>,
 }
 
 /// No TEXT inputs (synthetic kernels, runs with the switch off).
 pub static EMPTY_TEXT: TextContext = TextContext { loaded: None };
+
+/// The exact original row selected by the existing VALID/PIT rule.
+#[derive(Debug, Clone, Copy)]
+pub struct SelectedTextEnvelope<'a> {
+    pub row_index: usize,
+    pub envelope: &'a ClassificationEnvelopeV1,
+}
+
+impl<'a> SelectedTextEnvelope<'a> {
+    pub fn feed(&self) -> Option<TextFeed<'a>> {
+        self.envelope
+            .classification
+            .as_ref()
+            .map(|classification| TextFeed {
+                classification,
+                available_at: self.envelope.available_at,
+            })
+    }
+}
+
+impl TextContext {
+    pub fn capture_snapshot_identity(
+        &self,
+    ) -> Result<Digest32, crypto_domain::error::ContractError> {
+        use super::immutable_identity::SemanticHasher;
+        let mut hash = SemanticHasher::new("crypto.v3.TextContextSemantic.v1");
+        hash.value(&self.loaded.is_some())?;
+        if let Some(loaded) = &self.loaded {
+            hash.value(&loaded.rows.len())?;
+            for row in &loaded.rows {
+                hash.rows("instrument_ids", &row.instrument_ids)?;
+                let envelope = &row.envelope;
+                hash.value(&(
+                    &envelope.validation_status,
+                    &envelope.fallback_reason,
+                    &envelope.model,
+                    &envelope.prompt_version,
+                    envelope.input_hash,
+                    envelope.generated_at,
+                    envelope.available_at,
+                    envelope.expires_at,
+                    envelope.classification.is_some(),
+                ))?;
+                if let Some(body) = &envelope.classification {
+                    hash.rows("quotes", &body.evidence_quotes)?;
+                    hash.rows("affected", &body.affected)?;
+                    hash.value(&(
+                        &body.reasoning,
+                        body.event_kind,
+                        body.direction,
+                        body.magnitude,
+                        body.risk,
+                        body.horizon,
+                        body.confidence,
+                        body.policy_tone,
+                    ))?;
+                }
+            }
+            hash.rows(
+                "fallback_alerts",
+                loaded
+                    .alerts
+                    .iter()
+                    .map(|alert| (&alert.symbols, alert.available_at, alert.reason)),
+            )?;
+        }
+        Ok(hash.finish())
+    }
+}
 
 fn refuse(detail: impl ToString) -> ReplayError {
     ReplayError::Manifest {
@@ -133,7 +202,7 @@ fn list_month_files(dir: &Path) -> Result<Option<Vec<PathBuf>>, ReplayError> {
 
 /// Whole rows (input manifest + the full envelope, classification body included): two outboxes that differ in any
 /// value a run can read never share a fingerprint.
-fn compute_digest(rows: &[TextRow]) -> Result<Digest32, ReplayError> {
+pub(super) fn compute_digest(rows: &[TextRow]) -> Result<Digest32, ReplayError> {
     let entries: Vec<(&[String], &ClassificationEnvelopeV1)> = rows
         .iter()
         .map(|row| (row.instrument_ids.as_slice(), &row.envelope))
@@ -221,12 +290,21 @@ impl TextContext {
     /// never yields an evidence item and never masks another row; its alert is
     /// [`TextContext::read_fallback_alerts`]).
     pub fn read_active(&self, symbol: Symbol, at: Ts) -> Option<TextFeed<'_>> {
+        self.read_active_selection(symbol, at)?.feed()
+    }
+
+    pub fn read_active_selection(
+        &self,
+        symbol: Symbol,
+        at: Ts,
+    ) -> Option<SelectedTextEnvelope<'_>> {
         let loaded = self.loaded.as_ref()?;
         loaded
             .rows
             .iter()
+            .enumerate()
             .rev()
-            .find(|row| {
+            .find(|(_, row)| {
                 row.envelope.validation_status == ValidationStatus::Valid
                     && row.envelope.available_at <= at
                     && at < row.envelope.expires_at
@@ -242,15 +320,37 @@ impl TextContext {
                                 .any(|core| core == symbol)
                         })
             })
-            .and_then(|row| {
-                row.envelope
-                    .classification
-                    .as_ref()
-                    .map(|classification| TextFeed {
-                        classification,
-                        available_at: row.envelope.available_at,
-                    })
+            .map(|(row_index, row)| SelectedTextEnvelope {
+                row_index,
+                envelope: &row.envelope,
             })
+    }
+
+    /// Original loaded order, including FALLBACK rows; callers apply their own PIT display cut.
+    pub fn envelopes(&self) -> impl DoubleEndedIterator<Item = (usize, &ClassificationEnvelopeV1)> {
+        self.loaded
+            .as_ref()
+            .map_or(&[][..], |loaded| loaded.rows.as_slice())
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (index, &row.envelope))
+    }
+
+    /// Borrow one previously selected row without making another selection.
+    pub fn selected_envelope(&self, row_index: usize) -> Option<&ClassificationEnvelopeV1> {
+        self.loaded
+            .as_ref()?
+            .rows
+            .get(row_index)
+            .map(|row| &row.envelope)
+    }
+
+    pub fn instrument_ids(&self, row_index: usize) -> Option<&[String]> {
+        self.loaded
+            .as_ref()?
+            .rows
+            .get(row_index)
+            .map(|row| row.instrument_ids.as_slice())
     }
 
     /// The alerts of the FALLBACK rows the run reads, oldest `available_at` first (module doc, D-41, T106); empty

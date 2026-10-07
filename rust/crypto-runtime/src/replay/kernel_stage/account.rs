@@ -91,6 +91,21 @@ pub struct AccountSnapshot {
     pub equity: Option<Money>,
 }
 
+/// Shared account balances. Quantities remain in their own instrument units.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedAccountSnapshot {
+    pub realized: Money,
+    pub fees: Money,
+    pub funding: Money,
+    pub funding_settlements: u64,
+    pub funding_fallback_settlements: u64,
+    pub unrealized: Option<Money>,
+    pub open_qty: BTreeMap<Symbol, Qty>,
+    pub open_campaigns: u64,
+    pub wallet: Money,
+    pub equity: Option<Money>,
+}
+
 /// `(settlements, fallback settlements)` booked on every campaign `state` holds (closed campaigns
 /// stay in the state, so the counts are cumulative over the run).
 pub fn count_funding_settlements(state: &DecisionState) -> (u64, u64) {
@@ -110,13 +125,45 @@ pub fn read_account(
     init: Money,
     mark: Option<Px>,
 ) -> Result<AccountSnapshot, ReplayError> {
+    let symbols = state
+        .campaigns
+        .values()
+        .map(|c| (c.symbol, mark))
+        .collect::<BTreeMap<_, _>>();
+    if symbols.len() > 1 {
+        return Err(refuse(
+            "standalone account cannot mark multiple instruments with one price",
+        ));
+    }
+    let shared = read_account_by_symbol(state, init, &symbols)?;
+    Ok(AccountSnapshot {
+        realized: shared.realized,
+        fees: shared.fees,
+        funding: shared.funding,
+        funding_settlements: shared.funding_settlements,
+        funding_fallback_settlements: shared.funding_fallback_settlements,
+        unrealized: shared.unrealized,
+        open_qty: shared.open_qty.values().next().copied().unwrap_or(Qty(0)),
+        open_campaigns: shared.open_campaigns,
+        wallet: shared.wallet,
+        equity: shared.equity,
+    })
+}
+
+/// Read the same native balances using each campaign's original symbol and its PIT mark.
+/// Any missing mark for nonzero inventory makes account equity unknown, never zero or flat.
+pub fn read_account_by_symbol(
+    state: &DecisionState,
+    init: Money,
+    marks: &BTreeMap<Symbol, Option<Px>>,
+) -> Result<SharedAccountSnapshot, ReplayError> {
     let add = |a: Money, b: Money| a.checked_add(b).map_err(money_error);
     let sub = |a: Money, b: Money| a.checked_sub(b).map_err(money_error);
     let mut realized = state.realized_closed;
     let mut fees = state.fees_closed;
     let mut funding = state.funding_closed;
     let mut unrealized = Some(Money(0));
-    let mut open_qty = 0i64;
+    let mut open_qty = BTreeMap::<Symbol, Qty>::new();
     let mut open_campaigns = 0u64;
     let (funding_settlements, funding_fallback_settlements) = count_funding_settlements(state);
     for campaign in state.campaigns.values() {
@@ -133,12 +180,13 @@ pub fn read_account(
         if inventory.0 == 0 {
             continue;
         }
-        open_qty = match campaign.side {
-            Side::Long => open_qty.checked_add(inventory.0),
-            Side::Short => open_qty.checked_sub(inventory.0),
+        let quantity = open_qty.entry(campaign.symbol).or_insert(Qty(0));
+        quantity.0 = match campaign.side {
+            Side::Long => quantity.0.checked_add(inventory.0),
+            Side::Short => quantity.0.checked_sub(inventory.0),
         }
         .ok_or_else(|| refuse("account path: open quantity overflow"))?;
-        unrealized = match (unrealized, mark) {
+        unrealized = match (unrealized, marks.get(&campaign.symbol).copied().flatten()) {
             (Some(sum), Some(mark)) => Some(add(
                 sum,
                 campaign
@@ -154,14 +202,14 @@ pub fn read_account(
         Some(value) => Some(add(wallet, value)?),
         None => None,
     };
-    Ok(AccountSnapshot {
+    Ok(SharedAccountSnapshot {
         realized,
         fees,
         funding,
         funding_settlements,
         funding_fallback_settlements,
         unrealized,
-        open_qty: Qty(open_qty),
+        open_qty,
         open_campaigns,
         wallet,
         equity,

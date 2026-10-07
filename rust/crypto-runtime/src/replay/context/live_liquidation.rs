@@ -1,0 +1,271 @@
+//! Native source identities for the existing pure map runner. No inferred bars, OI or venue samples.
+use super::ContextPolicy;
+use crate::kernel::event::{EventPayload, LiquidationEvent, LiquidationFact, PositioningEvent};
+use crypto_domain::envelope::EventEnvelope;
+use crypto_domain::num::Ts;
+use crypto_domain::snapshot::SnapshotLimits;
+use crypto_domain::symbol::Symbol;
+use crypto_map::liquidation::{
+    LiqInputs, LiqMapPolicy, LiqMinute, LiqOiPoint, LiqTopPoint, LiqVenuePoint,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+const SCHEMA: &str = "crypto.v3.LiveLiquidationTail.v1";
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiquidationEntry {
+    pub envelope: EventEnvelope,
+    pub body: EventPayload,
+    pub admitted_cut: Ts,
+}
+impl LiquidationEntry {
+    fn key(&self) -> Result<(u8, Ts), String> {
+        match self.body {
+            EventPayload::Liquidation(fact) => Ok(fact.key()),
+            EventPayload::Positioning(fact) => Ok((2, fact.snapshot_at)),
+            _ => Err("unsupported native liquidation body".into()),
+        }
+    }
+    fn validate(&self, symbol: Symbol, at: Ts) -> Result<(), String> {
+        if self.envelope.symbol != Some(symbol) || self.admitted_cut > at {
+            return Err("foreign/future native map entry".into());
+        }
+        match self.body {
+            EventPayload::Liquidation(f) => f.validate(&self.envelope, self.admitted_cut)?,
+            EventPayload::Positioning(f) => f.validate(&self.envelope, self.admitted_cut)?,
+            _ => return Err("unsupported map observation".into()),
+        }
+        Ok(())
+    }
+    fn same_value(&self, other: &Self) -> bool {
+        match (&self.body, &other.body) {
+            (EventPayload::Liquidation(a), EventPayload::Liquidation(b)) => a.same_value(*b),
+            (EventPayload::Positioning(a), EventPayload::Positioning(b)) => {
+                (a.snapshot_at, a.crowd, a.top) == (b.snapshot_at, b.crowd, b.top)
+            }
+            _ => false,
+        }
+    }
+}
+#[derive(Debug, Clone, Default)]
+pub struct LiquidationTail {
+    rows: BTreeMap<(u8, Ts), LiquidationEntry>,
+    retained_from: Option<Ts>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiquidationTailSnapshot {
+    pub schema: String,
+    pub captured_at: Ts,
+    pub retained_from: Option<Ts>,
+    pub rows: Vec<LiquidationEntry>,
+}
+impl LiquidationTailSnapshot {
+    pub fn budget_usage(&self) -> Result<SnapshotLimits, String> {
+        let max_string_bytes = self.rows.iter().try_fold(self.schema.len(), |n, row| {
+            n.checked_add(row.envelope.stream.as_str().len())
+                .ok_or("map string budget overflow")
+        })?;
+        Ok(SnapshotLimits {
+            max_entries: self.rows.len(),
+            max_string_bytes,
+        })
+    }
+}
+impl LiquidationTail {
+    /// Original native identities, without copying or advancing the consuming owner.
+    pub fn entries(&self) -> impl Iterator<Item = &LiquidationEntry> {
+        self.rows.values()
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        events: &[LiquidationEvent],
+        positioning: &[PositioningEvent],
+        symbol: Symbol,
+        at: Ts,
+        next_start: Option<Ts>,
+    ) -> Result<Option<Self>, String> {
+        if !events.iter().any(|e| e.envelope.symbol == Some(symbol))
+            && !positioning
+                .iter()
+                .any(|e| e.envelope.symbol == Some(symbol))
+        {
+            return Ok(None);
+        }
+        let mut next = self.clone();
+        let floor = if let Some(t) = next_start {
+            t.checked_sub(crypto_domain::num::Dur(
+                crypto_map::liquidation::interval::STEP_US,
+            ))
+            .and_then(|t| t.checked_sub(LiqMapPolicy::INITIAL.venue_sample_max_age))
+        } else {
+            at.checked_sub(ContextPolicy::INITIAL.warmup)
+        }
+        .map_err(|e| e.to_string())?;
+        {
+            if next.retained_from.is_some_and(|old| floor < old) {
+                return Err("native map retention regressed".into());
+            }
+            next.rows.retain(|(_, time), _| *time >= floor);
+            next.retained_from = Some(floor);
+        }
+        for event in events.iter().filter(|e| e.envelope.symbol == Some(symbol)) {
+            next.insert(
+                LiquidationEntry {
+                    envelope: event.envelope.clone(),
+                    body: EventPayload::Liquidation(event.fact),
+                    admitted_cut: at,
+                },
+                symbol,
+                at,
+            )?;
+        }
+        for event in positioning
+            .iter()
+            .filter(|e| e.envelope.symbol == Some(symbol))
+        {
+            next.insert(
+                LiquidationEntry {
+                    envelope: event.envelope.clone(),
+                    body: EventPayload::Positioning(event.fact),
+                    admitted_cut: at,
+                },
+                symbol,
+                at,
+            )?;
+        }
+        Ok(Some(next))
+    }
+    fn insert(&mut self, row: LiquidationEntry, symbol: Symbol, at: Ts) -> Result<(), String> {
+        row.validate(symbol, at)?;
+        let key = row.key()?;
+        if let Some(old) = self.rows.get(&key) {
+            if !old.same_value(&row) || row.envelope.received_at < old.envelope.received_at {
+                return Err("native map source correction or receipt regression".into());
+            }
+            return Ok(());
+        }
+        if self.retained_from.is_some_and(|floor| key.1 < floor) {
+            return Ok(());
+        }
+        if self.rows.len() >= ContextPolicy::INITIAL.live_liquidation_max_points {
+            return Err("native map source capacity exceeded".into());
+        }
+        self.rows.insert(key, row);
+        Ok(())
+    }
+    pub fn inputs(&self) -> LiqInputs {
+        let mut inputs = LiqInputs::default();
+        for row in self.rows.values() {
+            match row.body {
+                EventPayload::Liquidation(LiquidationFact::Minute {
+                    open_time,
+                    high,
+                    low,
+                    volume,
+                    quote_volume,
+                    taker_buy_quote,
+                    ..
+                }) => inputs.minutes.push(LiqMinute {
+                    open_time,
+                    high,
+                    low,
+                    volume,
+                    quote_volume,
+                    taker_buy_quote,
+                    admitted_at: row.admitted_cut,
+                }),
+                EventPayload::Liquidation(LiquidationFact::OpenInterest {
+                    snapshot_at,
+                    open_interest,
+                    ..
+                }) => inputs.oi.push(LiqOiPoint {
+                    at: snapshot_at,
+                    open_interest,
+                    admitted_at: row.admitted_cut,
+                }),
+                EventPayload::Positioning(f) => inputs.top.push(LiqTopPoint {
+                    at: f.snapshot_at,
+                    ratio: f.top,
+                    admitted_at: row.admitted_cut,
+                }),
+                EventPayload::Liquidation(LiquidationFact::Hyperliquid {
+                    sample_time,
+                    open_interest,
+                    max_leverage,
+                    ..
+                }) => inputs.hyperliquid.push(LiqVenuePoint {
+                    sample_time,
+                    open_interest,
+                    max_leverage,
+                    admitted_at: row.admitted_cut,
+                }),
+                _ => {}
+            }
+        }
+        inputs
+    }
+    pub fn capture_snapshot(&self, at: Ts) -> Result<LiquidationTailSnapshot, String> {
+        if self.rows.values().any(|r| r.admitted_cut > at)
+            || self.retained_from.is_some_and(|floor| floor > at)
+        {
+            return Err("future native map snapshot".into());
+        }
+        Ok(LiquidationTailSnapshot {
+            schema: SCHEMA.into(),
+            captured_at: at,
+            retained_from: self.retained_from,
+            rows: self.rows.values().cloned().collect(),
+        })
+    }
+    pub fn restore_snapshot_checked(
+        saved: LiquidationTailSnapshot,
+        symbol: Symbol,
+        at: Ts,
+        limits: SnapshotLimits,
+    ) -> Result<Self, String> {
+        let usage = saved.budget_usage()?;
+        if saved.schema != SCHEMA
+            || saved.captured_at != at
+            || usage.max_entries > limits.max_entries
+            || usage.max_string_bytes > limits.max_string_bytes
+            || saved.rows.len() > ContextPolicy::INITIAL.live_liquidation_max_points
+            || saved.retained_from.is_some_and(|f| f > at)
+        {
+            return Err("native map snapshot identity/budget differs".into());
+        }
+        let mut owner = Self {
+            rows: BTreeMap::new(),
+            retained_from: saved.retained_from,
+        };
+        let mut previous = None;
+        for row in saved.rows {
+            let key = row.key()?;
+            if previous.is_some_and(|old| key <= old)
+                || owner.retained_from.is_some_and(|f| key.1 < f)
+            {
+                return Err("native map snapshot source order/retention differs".into());
+            }
+            owner.insert(row, symbol, at)?;
+            previous = Some(key);
+        }
+        Ok(owner)
+    }
+
+    pub(crate) fn validate_retention(&self, next_start: Ts) -> Result<(), String> {
+        let required = next_start
+            .checked_sub(crypto_domain::num::Dur(
+                crypto_map::liquidation::interval::STEP_US,
+            ))
+            .and_then(|t| t.checked_sub(LiqMapPolicy::INITIAL.venue_sample_max_age))
+            .map_err(|e| e.to_string())?;
+        if self.retained_from.is_some_and(|floor| floor > required) {
+            return Err("native map retention omits processed interval sources".into());
+        }
+        Ok(())
+    }
+}

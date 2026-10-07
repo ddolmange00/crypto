@@ -11,8 +11,8 @@ use super::error::RetentionError;
 
 const READ_BUFFER_BYTES: usize = 1 << 20;
 
-/// Hex sha256 and byte length of a whole file.
-pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), RetentionError> {
+/// Plain SHA-256 (hex) and byte length of the exact whole file, read as a stream.
+pub fn compute_file_sha256(path: &Path) -> Result<(String, u64), RetentionError> {
     let file = File::open(path).map_err(RetentionError::io(path))?;
     let mut reader = HashingReader::new(BufReader::with_capacity(READ_BUFFER_BYTES, file));
     let (digest, bytes) = reader.finish().map_err(RetentionError::io(path))?;
@@ -20,14 +20,14 @@ pub(crate) fn compute_file_sha256(path: &Path) -> Result<(String, u64), Retentio
 }
 
 /// Read adapter that hashes and counts every byte handed to its consumer.
-pub(crate) struct HashingReader<R> {
+pub struct HashingReader<R> {
     inner: R,
     hasher: Sha256,
     bytes: u64,
 }
 
 impl<R: Read> HashingReader<R> {
-    pub(crate) fn new(inner: R) -> Self {
+    pub fn new(inner: R) -> Self {
         Self {
             inner,
             hasher: Sha256::new(),
@@ -42,7 +42,7 @@ impl<R: Read> HashingReader<R> {
 
     /// Consumes the unread tail so the digest covers the whole input, then returns
     /// (sha256, total bytes).
-    pub(crate) fn finish(&mut self) -> io::Result<([u8; 32], u64)> {
+    pub fn finish(&mut self) -> io::Result<([u8; 32], u64)> {
         let mut buffer = vec![0u8; 64 * 1024];
         while self.read(&mut buffer)? > 0 {}
         let digest: [u8; 32] = std::mem::take(&mut self.hasher).finalize().into();

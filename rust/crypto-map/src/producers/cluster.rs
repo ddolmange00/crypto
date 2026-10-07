@@ -29,6 +29,8 @@ use super::{PitFacts, ProducerError, ZoneLineage};
 use crate::member::MapMember;
 use crate::policy::MapPolicy;
 
+pub(super) mod snapshot;
+
 /// Zone states and their revision chains. `lineages[i]` is the chain of `zones[i]`; the chains and
 /// the id index are shared with the [`PitFacts`] snapshots ([`ZoneBook::build_pit_facts`]) and
 /// copied on write only while a snapshot is still held (`Arc::make_mut`).

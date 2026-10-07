@@ -16,12 +16,17 @@
 //! labelled `T` and received at `T + 30 s` is usable from `T + 1m` — later than the receipt, never
 //! earlier. Rows older than the last emitted one of their (symbol, stream) are dropped (the REST
 //! pages overlap by design: `limit` covers more than one poll interval).
+mod snapshot;
+pub use snapshot::{ContextRollupsSnapshot, PendingPairSnapshot};
+
 use std::collections::BTreeMap;
 
 use crypto_domain::num::{Dur, Rate, Ts, Vol};
-use crypto_domain::symbol::Symbol;
+use crypto_domain::symbol::{CORE_SYMBOLS, Symbol};
 use crypto_domain::time::Tf;
-use crypto_store::lake::{FundingRow, HlAssetCtxRow, LakeRow, OpenInterestHistRow, PositioningRow};
+use crypto_store::lake::{
+    FundingRow, HlAssetCtxRow, LakeRow, LakeStream, OpenInterestHistRow, PositioningRow,
+};
 
 use super::samples::{ClosedSample, LastSampleBuilder};
 use crate::live::census::CensusSource;
@@ -74,6 +79,24 @@ pub struct ContextRollups {
     pub positioning_unpaired: u64,
 }
 
+/// Lent only by the original native owner before a matching public poll advances its cursor.
+/// An empty cursor authenticates no previous output; it does not attest source coverage.
+pub(in crate::live::recorder) struct NativeContextBoundary {
+    symbol: Symbol,
+    stream: LakeStream,
+    first_unemitted: Option<Ts>,
+}
+
+impl NativeContextBoundary {
+    pub(in crate::live::recorder) fn permits<R: LakeRow>(&self, symbol: Symbol, row: &R) -> bool {
+        self.symbol == symbol
+            && self.stream == R::STREAM
+            && self
+                .first_unemitted
+                .is_none_or(|floor| row.open_time_us() >= floor.0)
+    }
+}
+
 fn available(open_time: Ts, received_at: Ts) -> Result<Ts, LiveError> {
     Ok(received_at.max(open_time.checked_add(Dur::MINUTE)?))
 }
@@ -95,6 +118,86 @@ fn is_new(last: &mut BTreeMap<Symbol, Ts>, symbol: Symbol, at: Ts) -> bool {
 }
 
 impl ContextRollups {
+    pub(super) fn read_publication_boundary(
+        &self,
+        endpoint: RestEndpoint,
+        symbol: Symbol,
+    ) -> Result<Option<NativeContextBoundary>, LiveError> {
+        let (stream, cursor, funding) = match endpoint {
+            RestEndpoint::OpenInterestHist5m => (
+                LakeStream::OpenInterestHist1m,
+                self.last_oi.get(&symbol),
+                false,
+            ),
+            RestEndpoint::GlobalLongShortAccountRatio5m
+            | RestEndpoint::TopLongShortPositionRatio5m => (
+                LakeStream::Positioning1m,
+                self.last_positioning.get(&symbol),
+                false,
+            ),
+            RestEndpoint::FundingRate => {
+                (LakeStream::Funding1m, self.last_funding.get(&symbol), true)
+            }
+            _ => return Ok(None),
+        };
+        let first_unemitted = cursor
+            .map(|cursor| {
+                let label = if funding {
+                    Tf::M1.bar_open(cursor.checked_sub(Dur(1))?)?
+                } else {
+                    *cursor
+                };
+                Ok::<Ts, LiveError>(label.checked_add(Dur::MINUTE)?)
+            })
+            .transpose()?;
+        Ok(Some(NativeContextBoundary {
+            symbol,
+            stream,
+            first_unemitted,
+        }))
+    }
+
+    /// Reuse the existing join and preserve the later original partner receipt for native input.
+    pub(super) fn apply_observed(
+        &mut self,
+        symbol: Symbol,
+        source: CensusSource,
+        payload: &MarketPayload,
+        received_at: Ts,
+    ) -> Result<(Vec<ContextRow>, Ts), LiveError> {
+        let joined_receipt = match payload {
+            MarketPayload::LongShortRatio { at, .. } => self
+                .pending
+                .get(&(symbol, *at))
+                .map(|pair| {
+                    pair.global
+                        .into_iter()
+                        .chain(pair.top)
+                        .fold(received_at, |at, (_, receipt)| at.max(receipt))
+                })
+                .unwrap_or(received_at),
+            _ => received_at,
+        };
+        Ok((
+            self.apply(symbol, source, payload, received_at)?,
+            joined_receipt,
+        ))
+    }
+
+    /// Interrupts only open Hyperliquid samples. Completed-row cursors and original ratio
+    /// halves remain intact; every builder is checked before replacing the native HL map.
+    pub fn interrupt_open_samples(&mut self, at: Ts) -> Result<(), LiveError> {
+        let mut hl = self.hl.clone();
+        for symbol in CORE_SYMBOLS {
+            hl.entry(symbol).or_default();
+        }
+        for builder in hl.values_mut() {
+            builder.interrupt_open(at)?;
+        }
+        self.hl = hl;
+        Ok(())
+    }
+
     /// The rows a decoded context frame completes (module docs).
     pub fn apply(
         &mut self,

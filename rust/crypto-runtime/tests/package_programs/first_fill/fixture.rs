@@ -316,6 +316,7 @@ pub(crate) fn restore_stage_order(
     state.campaigns.insert(
         CAMPAIGN,
         CampaignState {
+            margin_sources: None,
             current_management_scenario_revision: card.revision,
             campaign_id: CAMPAIGN,
             card_id: card.card_id,

@@ -74,7 +74,8 @@ impl HlInfoType {
 }
 
 /// One Hyperliquid coin's asset context.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HlAssetCtx {
     /// Open interest in coins × 1e8.
     pub open_interest: Vol,
@@ -111,6 +112,7 @@ impl HlInfoClient {
         let transport = |error: reqwest::Error| LiveError::Transport {
             detail: error.to_string(),
         };
+        let requested_at = clock.read_now();
         let response = self
             .http
             .post(HL_INFO_URL)
@@ -141,6 +143,7 @@ impl HlInfoClient {
         let body = response.bytes().await.map_err(transport)?.to_vec();
         Ok(RestReply {
             body,
+            requested_at,
             received_at: clock.read_now(),
         })
     }

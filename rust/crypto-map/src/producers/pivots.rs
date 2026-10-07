@@ -7,7 +7,7 @@
 //! each run of contiguous bars only, so a pivot whose `2k + 1` window holds a GAPPED or missing
 //! interval is not formed (the hole is never bridged); every other pivot is unchanged.
 use crypto_domain::bar::Bar;
-use crypto_domain::num::Px;
+use crypto_domain::num::{Px, Ts};
 
 use super::observation::{MemberBand, MemberKey, Observation, PivotSide, PivotTrack, Timeline};
 use super::series::TfSeries;
@@ -95,47 +95,85 @@ fn is_adjacent_finalized(left: &Bar, right: &Bar) -> bool {
 /// docs). A pivot whose confirming bar has no ATR (series warm-up, or the bar right after a hole)
 /// has no scale and is counted as unscaled.
 pub(crate) fn record_pivots(timeline: &mut Timeline, series: &TfSeries<'_>, k: usize) {
-    let pivots = series.runs().flat_map(|run| {
-        let offset = run.start;
-        compute_confirmed_pivots(&series.bars[run], k)
-            .into_iter()
-            .map(move |pivot| ConfirmedPivot {
-                index: pivot.index + offset,
-                ..pivot
-            })
-    });
-    for pivot in pivots {
-        // `compute_confirmed_pivots` only returns `index + k` inside the run.
-        let confirm_index = pivot.index + k;
-        let Some(atr) = series.atr[confirm_index] else {
-            timeline.record_unscaled(series.closes[confirm_index], 1);
-            continue;
-        };
-        let bar = &series.bars[pivot.index];
-        let (side, kind) = if pivot.high {
-            (PivotSide::High, AnchorKind::High)
-        } else {
-            (PivotSide::Low, AnchorKind::Low)
-        };
-        timeline.record(Observation {
-            key: MemberKey {
-                source: MemberSource::SwingPivot,
-                tf: series.tf,
-                formed_at: bar.open_time,
-                kind,
-                ordinal: 0,
-            },
-            anchor: pivot.price,
-            available_at: series.closes[confirm_index],
-            retires_at: None,
-            atr,
-            band: MemberBand::Swing,
-            reference_close: bar.close,
-            pivot: Some(PivotTrack {
-                side,
-                index: pivot.index,
-                confirm_index,
-            }),
-        });
+    record_pivots_after(timeline, series, k, None);
+}
+
+/// Records only pivots whose confirming close is strictly after `after`. The bounded overlap
+/// preserves the full confirmation window and maps every pivot back to its global series index.
+pub(crate) fn record_pivots_after(
+    timeline: &mut Timeline,
+    series: &TfSeries<'_>,
+    k: usize,
+    after: Option<Ts>,
+) {
+    let Some(width) = pivot_window_width(k) else {
+        return;
+    };
+    let Some(after) = after else {
+        for run in series.runs() {
+            let offset = run.start;
+            for pivot in compute_confirmed_pivots(&series.bars[run], k) {
+                record_pivot(
+                    timeline,
+                    series,
+                    k,
+                    ConfirmedPivot {
+                        index: pivot.index + offset,
+                        ..pivot
+                    },
+                );
+            }
+        }
+        return;
+    };
+    let first_new = series.closes.partition_point(|close| *close <= after);
+    if first_new == series.bars.len() {
+        return;
     }
+    let offset = first_new.saturating_sub(width - 1);
+    let pivots = compute_confirmed_pivots(&series.bars[offset..], k)
+        .into_iter()
+        .map(|pivot| ConfirmedPivot {
+            index: pivot.index + offset,
+            ..pivot
+        })
+        .filter(|pivot| pivot.index + k >= first_new);
+    for pivot in pivots {
+        record_pivot(timeline, series, k, pivot);
+    }
+}
+
+fn record_pivot(timeline: &mut Timeline, series: &TfSeries<'_>, k: usize, pivot: ConfirmedPivot) {
+    // `compute_confirmed_pivots` only returns `index + k` inside a contiguous run.
+    let confirm_index = pivot.index + k;
+    let Some(atr) = series.atr[confirm_index] else {
+        timeline.record_unscaled(series.closes[confirm_index], 1);
+        return;
+    };
+    let bar = &series.bars[pivot.index];
+    let (side, kind) = if pivot.high {
+        (PivotSide::High, AnchorKind::High)
+    } else {
+        (PivotSide::Low, AnchorKind::Low)
+    };
+    timeline.record(Observation {
+        key: MemberKey {
+            source: MemberSource::SwingPivot,
+            tf: series.tf,
+            formed_at: bar.open_time,
+            kind,
+            ordinal: 0,
+        },
+        anchor: pivot.price,
+        available_at: series.closes[confirm_index],
+        retires_at: None,
+        atr,
+        band: MemberBand::Swing,
+        reference_close: bar.close,
+        pivot: Some(PivotTrack {
+            side,
+            index: pivot.index,
+            confirm_index,
+        }),
+    });
 }

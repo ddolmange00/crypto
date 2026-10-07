@@ -3,7 +3,8 @@
 //! microstructure features). Recorded only: never a size, score or probability (I14), and
 //! `evidence_score` stays 0.
 //! I47 FEAR_GREED, STABLECOIN_LIQUIDITY, COT_POSITIONING and OI_AGGREGATE_FUNDING
-//! use the same record-only lists. The last shares RF4's funding family (count once).
+//! use the same lists and explicit I48 phase-selected typed facts. The last shares RF4's
+//! funding family (count once); lists still supply no size, score or probability.
 //!
 //! Decisions (canon silent):
 //! - Items come from the step's per-symbol feed: the microstructure split
@@ -93,11 +94,7 @@ const fn micro_source(feature: MicroFeature) -> EvidenceSource {
 }
 
 const fn provider_source(provider: EvidenceProvider) -> EvidenceSource {
-    match provider {
-        EvidenceProvider::Rf3 => EvidenceSource::Rf3,
-        EvidenceProvider::Rf4 => EvidenceSource::Rf4,
-        EvidenceProvider::Rf6 => EvidenceSource::Rf6,
-    }
+    provider.source()
 }
 
 const fn stance(verdict: EvidenceVerdict) -> Option<EvidenceStance> {
@@ -274,6 +271,17 @@ pub(crate) fn build_card_evidence(
     key: CardEvidenceKey,
     decision_at: Ts,
 ) -> Result<EvidenceLists, BookError> {
+    if let Some(frame) = feed.data_axes.package_evidence
+        && (frame.assessed_at != decision_at
+            || frame.sentiment.reading != feed.data_axes.sentiment
+            || frame.liquidity.reading != feed.data_axes.liquidity
+            || frame.cot.reading != feed.data_axes.cot
+            || frame.oi_aggregate.reading != feed.data_axes.oi_aggregate)
+    {
+        return Err(input_error(
+            "card evidence uses the original same-assessment context",
+        ));
+    }
     let side = key.kind.side();
     let mut items: BTreeMap<EvidenceSource, EvidenceItem> = BTreeMap::new();
     if let Some(micro) = feed.micro {
@@ -344,6 +352,11 @@ pub(crate) fn build_card_evidence(
         items.entry(item.source).or_insert(item);
     }
     for item in feed.data_axes.items(side) {
+        // The selected aggregate reading represents the funding family once. Raw RF4 remains
+        // intact in provider traces and retains its original optional-management semantics.
+        if item.source == EvidenceSource::OiAggregateFunding {
+            items.remove(&EvidenceSource::Rf4);
+        }
         items.entry(item.source).or_insert(item);
     }
     if items.values().any(|item| item.available_at > decision_at) {

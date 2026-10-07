@@ -121,7 +121,7 @@ cap = "10GB"
 [[zone]]
 id = "Z11"
 name = "rust/target"
-cap = "8GB"
+cap = "8GB" # 2026-10-05 대표님: 계획 기준. 초과만으로 빌드 중단·재사용 캐시 삭제 금지.
 
 [[zone]]
 id = "Z12"
@@ -251,16 +251,16 @@ tests = ["T123"]
 [[store]]
 id = "e"
 name = "운영자 inbox"
-path = "data/runtime_v3/control_inbox.sqlite3"
+path = "data/runtime_v3/control_inbox.sqlite3 · data/runtime_v3/control_inbox.sqlite3-wal · data/runtime_v3/control_inbox.sqlite3-shm · data/runtime_v3/control_inbox.sqlite3-journal · data/runtime_v3/control_inbox.sqlite3.lock"
 format = "SQLite"
-writer = "operator_command() 단일 함수(§4-3)"
+writer = "crypto_contracts.operator_inbox 공유 단일 local writer(§4-3)"
 readers = ["runtime RO"]
 class = "SOR_PERMANENT"
 active_ttl = "permanent"
-cap = { alarm = "64KB", zone = "Z5" } # ARCH "수 KB(Z5)" — 정책값(I34 실측으로 확정)
+cap = { bytes = "50MB", alarm = "64KB", zone = "Z5" } # 기존 native reader total-file 상한; 증설 아님.
 zone = "Z5"
 on_expiry = "없음"
-on_cap = "— (alarm 초과 = 경보만)"
+on_cap = "기존 Z5·preflight·총 물리 상한으로 쓰기 전 거부. 기존 행 삭제·한도 완화 0"
 tests = ["T127", "T128"]
 
 [[store]]
@@ -307,14 +307,16 @@ class = "RAW_ROLLING"
 active_ttl = { lifecycle = "해당 시간" }
 cap = { zone = "Z2" }
 zone = "Z2"
-on_expiry = "시간 마감 +2분 봉인 → data/lake/tape/date=/hour=HH.parquet(ZSTD) → 논리 해시 대조 → .arrows 삭제"
+on_expiry = "시간 마감 +2분 원본 segment 범위별 봉인 → data/lake/tape/date=/hour=HH-part=seg.parquet(ZSTD) → 원본 seq/prefix·논리 해시 대조; 원본 제거는 보호 구간·유예·승인 조건을 갖춘 retirement에 위임"
 on_cap = "쓰기 실패 = CapabilityDegraded(TAPE) → 신규 위험 0, 보호 유지"
 tests = ["T114"]
 
 [[store]]
 id = "i"
 name = "봉인 Tape"
-path = "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet"
+# Legacy whole-hour files and bounded original-segment parts share this single owner/Z2 cap.
+# The part id is the first original segment index, authenticated by the native certificate.
+path = "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet · data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>-part=<seg>.parquet"
 format = "Parquet + ZSTD"
 writer = "crypto-store"
 readers = ["replay"]
@@ -330,7 +332,7 @@ tests = ["T110"]
 id = "j"
 name = "soak Tape 보류"
 # Same files as row i (the soak 5-day subset marked EVALUATION_WINDOW); measured under row i.
-path = "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet"
+path = "data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>.parquet · data/lake/tape/date=<yyyy-mm-dd>/hour=<HH>-part=<seg>.parquet"
 format = "봉인 Tape 중 soak 5일분(EVALUATION_WINDOW 표시)"
 writer = "crypto-store"
 readers = ["I36", "T38"]
@@ -514,11 +516,11 @@ format = "cargo 빌드 산출"
 writer = "cargo"
 readers = ["—"] # ARCH reader "—"; BUILD_ARTIFACT = consumer rule exempt
 class = "BUILD_ARTIFACT"
-active_ttl = { lifecycle = "— (상한 관측, 정리는 cargo clean 별도 호출)" }
+active_ttl = { lifecycle = "다음 빌드 재사용 여부로 판단; 곧 재생성할 캐시 유지" }
 cap = { bytes = "8GB", zone = "Z11" }
 zone = "Z11"
 on_expiry = "—"
-on_cap = "cargo clean 별도 호출"
+on_cap = "계획 기준 초과 알림. 실제 여유·메모리·다음 재사용 여부로 판단하고, 당장 재생성하지 않을 소유 산출물만 선별 정리"
 tests = []
 
 [[store]]

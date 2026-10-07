@@ -13,6 +13,9 @@ use crate::kernel::payload::{FillPayload, FundingSettledPayload};
 use crate::kernel::state::DecisionState;
 use crate::kernel::{KernelConfig, KernelError, StepWork};
 
+mod checkpoint;
+pub use checkpoint::FundingReleaseReference;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FundingReleasePayload {
     pub campaign_id: CampaignId,
@@ -63,19 +66,48 @@ impl VerifiedFundingInterval {
         id: CampaignId,
         config: &KernelConfig,
     ) -> Result<Self, KernelError> {
+        Self::read_bound(reader, state, id, config, None)
+    }
+
+    fn read_bound(
+        reader: &LedgerReader,
+        state: &DecisionState,
+        id: CampaignId,
+        config: &KernelConfig,
+        physical_seq: Option<u64>,
+    ) -> Result<Self, KernelError> {
         let known_at = state
             .last_decision_at
             .ok_or_else(|| funding_error("release barrier missing"))?;
         if reader.meta().genesis != config.run_key {
             return Err(funding_error("release interval belongs to another run"));
         }
-        let (through_seq, _, confirmed_boundary) =
-            crate::kernel::boundary::AccountingBoundary::read_latest(
-                reader,
-                config.run_key,
-                known_at,
-            )?;
-        let hold = state.funding_holds[&id].clone();
+        let (through_seq, confirmed_boundary) = match physical_seq {
+            Some(seq) => {
+                let (_, confirmed) = crate::kernel::boundary::AccountingBoundary::read_at(
+                    reader,
+                    seq,
+                    config.run_key,
+                )?;
+                if confirmed.decision_at > known_at {
+                    return Err(funding_error("release checkpoint boundary is future"));
+                }
+                (seq, confirmed)
+            }
+            None => {
+                let (seq, _, confirmed) = crate::kernel::boundary::AccountingBoundary::read_latest(
+                    reader,
+                    config.run_key,
+                    known_at,
+                )?;
+                (seq, confirmed)
+            }
+        };
+        let hold = state
+            .funding_holds
+            .get(&id)
+            .ok_or_else(|| funding_error("release hold missing"))?
+            .clone();
         let c = state
             .campaigns
             .get(&id)

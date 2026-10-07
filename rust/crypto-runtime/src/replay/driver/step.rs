@@ -22,7 +22,8 @@ use crypto_scenario::macro_ctx::{MacroRegime, MacroSurprise};
 use crypto_scenario::options_ctx::{DvolRegime, GammaSnapshot};
 use crypto_scenario::tags::SymbolCapabilities;
 
-use super::super::context::{ContextReading, read_context, read_funding_cost};
+use super::super::context::ContextReading;
+use super::super::context::step::{read_context_views, read_funding_cost_view};
 use super::super::inputs::{build_capabilities, build_costs, build_leg, build_origins};
 use super::super::lines::{build_funnel_line, build_revision_line};
 use super::{ReplaySink, ScenarioDriver};
@@ -77,7 +78,7 @@ impl ScenarioDriver<'_> {
             return Ok(None);
         };
         let request = TrendRequest {
-            book: self.book,
+            book: self.history.book(),
             history_start: settings.history_start,
             map: settings.map,
             trend: settings.trend,
@@ -152,15 +153,22 @@ impl ScenarioDriver<'_> {
     }
 
     /// The context of a step at `at` (`super::super::context`).
-    fn read_step_context(&self, at: Ts) -> Result<ContextReading, DumpError> {
+    pub(super) fn read_step_context(&self, at: Ts) -> Result<ContextReading, DumpError> {
         let settings = self.settings;
         let interval = settings.scenario.funding_interval;
-        read_context(settings.context, settings.switches, at, interval).map_err(|detail| {
-            DumpError::Context {
-                symbol: settings.symbol,
-                at_us: at.0,
-                detail,
-            }
+        read_context_views(
+            settings.context,
+            self.live_funding.view(settings.context),
+            self.live_positioning.view(settings.context),
+            self.live_trades.view(settings.context),
+            settings.switches,
+            at,
+            interval,
+        )
+        .map_err(|detail| DumpError::Context {
+            symbol: settings.symbol,
+            at_us: at.0,
+            detail,
         })
     }
 
@@ -168,9 +176,10 @@ impl ScenarioDriver<'_> {
     /// `None` with the switch off or before an epoch is covered.
     fn read_step_liquidation(&mut self, at: Ts) -> Result<Option<LiqMapSnapshot>, DumpError> {
         let symbol = self.settings.symbol;
+        let native = self.live_liquidation.inputs();
         match self.liq.as_mut() {
             Some(runner) => runner
-                .read_snapshot(at)
+                .read_snapshot_with_inputs(at, &native)
                 .map_err(|error| DumpError::Context {
                     symbol,
                     at_us: at.0,
@@ -187,21 +196,31 @@ impl ScenarioDriver<'_> {
     ) -> Result<(CostInputs, SymbolCapabilities), DumpError> {
         let settings = self.settings;
         let interval = settings.scenario.funding_interval;
-        let funding = read_funding_cost(settings.context, settings.switches, at, interval);
-        Ok(self.build_step_costs(funding))
+        let funding = read_funding_cost_view(
+            self.live_funding.view(settings.context),
+            settings.switches,
+            at,
+            interval,
+        );
+        Ok(self.build_step_costs(funding, at))
     }
 
     fn build_step_costs(
         &self,
         (funding, rate): (CapabilityState, Option<crypto_domain::num::Rate>),
+        at: Ts,
     ) -> (CostInputs, SymbolCapabilities) {
-        let costs = build_costs(
+        let mut costs = build_costs(
             &self.recent,
             self.five.read(),
             self.settings.map.atr_period,
             rate,
         );
-        (costs, build_capabilities(funding))
+        let reading = self.market.read(at, &self.market_policy);
+        costs.spread_p95 = reading.spread_p95;
+        let mut caps = build_capabilities(funding);
+        caps.book = reading.book_state;
+        (costs, caps)
     }
 
     pub(super) fn apply_book_step(
@@ -228,7 +247,8 @@ impl ScenarioDriver<'_> {
             }
         }
         let funding = reading.funding.unwrap_or(CapabilityState::Missing);
-        let (costs, capabilities) = self.build_step_costs((funding, reading.funding_per_interval));
+        let (costs, capabilities) =
+            self.build_step_costs((funding, reading.funding_per_interval), at);
         let trends: Vec<_> = self.lanes.iter().filter_map(|lane| lane.trend).collect();
         let symbol_step = SymbolStep {
             symbol: settings.symbol,
@@ -255,7 +275,10 @@ impl ScenarioDriver<'_> {
         self.counts.steps += 1;
         let regime = settings.macro_ctx.read_regime(at);
         let surprise = settings.macro_ctx.read_surprise(at);
-        let text_event = settings.text_ctx.read_active(settings.symbol, at);
+        let text_selection = settings.text_ctx.read_active_selection(settings.symbol, at);
+        let text_event = text_selection
+            .as_ref()
+            .and_then(|selection| selection.feed());
         let vol_regime = settings.options_ctx.read_vol_regime(settings.symbol, at);
         let gamma = settings.options_ctx.read_gamma(settings.symbol, at);
         let cross_venue = settings.cross_venue_ctx.read(settings.symbol, at);
@@ -270,13 +293,14 @@ impl ScenarioDriver<'_> {
             gamma,
             cross_venue,
         );
-        feeds[0].data_axes = super::super::context::data_axes::read_data_axes(
+        let data_axes = super::super::context::data_axes::read_data_axes(
             &settings.macro_ctx.data_axes,
             settings.cross_venue_ctx.oi_aggregate.as_ref(),
             settings.switches,
             settings.symbol,
             at,
         );
+        feeds[0].data_axes = data_axes;
         let fed = settings.switches.is_feed_on();
         let evidence: &[SymbolEvidence<'_>] = if fed { &feeds } else { &[] };
         match self.scenario.apply_step_with_evidence(
@@ -287,6 +311,18 @@ impl ScenarioDriver<'_> {
         ) {
             Ok(output) => {
                 self.write_output(&output, sink)?;
+                self.evaluated_context = Some(super::evaluated_context::EvaluatedContext {
+                    assessed_at: at,
+                    evidence_fed: fed,
+                    liquidation,
+                    macro_regime: regime,
+                    macro_surprise: surprise,
+                    vol_regime,
+                    gamma,
+                    cross_venue,
+                    data_axes,
+                    text: text_selection.map(super::evaluated_context::EvaluatedText::capture),
+                });
                 Ok(Some(output))
             }
             Err(error) => {

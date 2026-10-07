@@ -9,12 +9,16 @@
 //!   a GAPPED stretch for minutes that were never offered.
 use crypto_data::bars::{BarAggregator, BarStatus, DerivedInterval, WorkingSetSize};
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
-use crypto_domain::num::{Px, Ts, Vol};
+use crypto_domain::num::{Dur, Px, Ts, Vol};
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_domain::time::Tf;
 use crypto_store::lake::BarRow;
 
 use super::{DumpError, UnreadKind, UnreadSpan};
+
+mod snapshot;
+pub(crate) use snapshot::artifact;
+pub use snapshot::{BarBookSnapshot, BarBookTfSnapshot, UnreadKindSnapshot, UnreadSpanSnapshot};
 
 /// Timeframes the map reads (`crypto_map::producers::MapBars`).
 pub const MAP_TFS: [Tf; 5] = [Tf::MO1, Tf::W1, Tf::D1, Tf::H4, Tf::H1];
@@ -60,6 +64,7 @@ pub struct BarBook {
     aggregator: BarAggregator,
     series: [TfBars; 5],
     unread: Vec<UnreadSpan>,
+    latest_minute_close: Option<Ts>,
 }
 
 impl BarBook {
@@ -74,13 +79,77 @@ impl BarBook {
             aggregator: BarAggregator::new(source)?,
             series: Default::default(),
             unread: Vec::new(),
+            latest_minute_close: None,
         })
     }
 
     /// One finalized native 1m bar of the book's source.
     pub fn apply_minute(&mut self, bar: Bar) -> Result<(), DumpError> {
+        let close = bar.close_time()?;
         self.aggregator.apply_minute(bar)?;
+        self.latest_minute_close =
+            Some(self.latest_minute_close.map_or(close, |old| old.max(close)));
         Ok(())
+    }
+
+    /// Greatest native close ever admitted, including minutes inside an unfinished higher TF.
+    pub fn latest_minute_close(&self) -> Option<Ts> {
+        self.latest_minute_close
+    }
+
+    /// Read-only capability of the original normalized PIT owner. Only its sole missing tail
+    /// minute can repair seed GAPPED closes; unread ranges and admitted/finalized rows stay fixed.
+    pub fn read_seed_tail_reconstruction_ready(&self, seed: Ts) -> bool {
+        let Ok(tail) = seed.checked_sub(Dur::MINUTE) else {
+            return false;
+        };
+        self.latest_minute_close == Some(tail)
+            && self.find_unread(tail.0, seed.0, true).is_none()
+            && self
+                .aggregator
+                .validate_seed_tail_reconstruction(tail, seed)
+                .is_ok()
+    }
+
+    /// Explicit original-seed reconstruction, delegated to the same minute/derived SSOT.
+    /// The caller owns the genuine receipt; this API requires its existing LATE bar unchanged.
+    pub(crate) fn apply_seed_tail_checked(
+        &mut self,
+        bar: &Bar,
+        seed: Ts,
+    ) -> Result<Vec<DerivedInterval>, DumpError> {
+        if !self.read_seed_tail_reconstruction_ready(seed)
+            || bar.open_time != seed.checked_sub(Dur::MINUTE)?
+            || bar.close_time()? != seed
+            || !bar.late
+            || bar.bar_source_revision != 0
+        {
+            return Err(DumpError::History(
+                "original unadmitted LATE seed tail differs".into(),
+            ));
+        }
+        self.apply_minute(bar.clone())?;
+        self.materialize_through(seed)
+    }
+
+    pub(crate) fn has_consumed_seed_tail(&self, seed: Ts) -> Result<bool, DumpError> {
+        Ok(self.latest_minute_close.is_some_and(|close| close >= seed)
+            && self.aggregator.has_consumed_seed_tail(seed)?)
+    }
+
+    pub fn source(&self) -> SeriesId {
+        self.source
+    }
+
+    /// Original unread insertion order, for immutable-history checkpoint binding.
+    pub fn read_unread(&self) -> &[UnreadSpan] {
+        &self.unread
+    }
+
+    pub(crate) fn capture_aggregator_identity(
+        &self,
+    ) -> Result<crypto_domain::ids::Digest32, crypto_domain::error::ContractError> {
+        self.aggregator.capture_snapshot_identity()
     }
 
     /// Lake rows (`bar_ohlcv.v1`) as native 1m bars, in order.

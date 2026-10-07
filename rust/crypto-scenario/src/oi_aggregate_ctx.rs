@@ -4,7 +4,10 @@
 //! for ALL expected OI venues. Mean weighted funding/hour × 8 is compared against
 //! RF4's per-interval bound (0.0005/8h). Time-mean and this normalization are
 //! # unverified initial (lead instruction 2026-10-04); never use estimated funding.
-use crate::data_axes::{AxisDirection, AxisReading, AxisRow, is_fresh, read_visible_tail};
+use crate::data_axes::{
+    AxisAssessment, AxisDirection, AxisReading, AxisRow, AxisUnknownReason, is_fresh,
+    read_visible_tail, unavailable_tail,
+};
 use crate::evidence::EvidencePolicy;
 use crypto_domain::envelope::Provenance;
 use crypto_domain::num::{Dur, Ts, Vol};
@@ -59,15 +62,36 @@ pub fn evaluate_oi_aggregate(
     at: Ts,
     policy: &OiAggregatePolicy,
 ) -> Option<AxisReading> {
-    let end = read_visible_tail(rows, at)?;
-    let start = (end + 1).checked_sub(policy.window_hours)?;
-    let window = &rows[start..=end];
-    if !is_fresh(window.last()?.at(), at, policy.max_age)
-        || window
-            .windows(2)
-            .any(|p| p[1].at_us.checked_sub(p[0].at_us) != Some(policy.cadence.0))
+    assess_oi_aggregate(rows, at, policy).reading
+}
+pub fn assess_oi_aggregate(
+    rows: &[OiAggregateRow],
+    at: Ts,
+    policy: &OiAggregatePolicy,
+) -> AxisAssessment {
+    let Some(end) = read_visible_tail(rows, at) else {
+        return unavailable_tail(rows, at, policy.max_age);
+    };
+    let last = &rows[end];
+    let mut assessment = AxisAssessment::observed(last.at(), last.available_at(), policy.max_age);
+    if !is_fresh(last.at(), at, policy.max_age) {
+        return assessment.refuse(AxisUnknownReason::Stale);
+    }
+    let Some(start) = end
+        .checked_add(1)
+        .and_then(|n| n.checked_sub(policy.window_hours))
+    else {
+        return assessment.refuse(AxisUnknownReason::InsufficientHistory);
+    };
+    let Some(window) = rows.get(start..=end) else {
+        return assessment.refuse(AxisUnknownReason::InsufficientHistory);
+    };
+    assessment.available_at = window.iter().map(AxisRow::available_at).max();
+    if window
+        .windows(2)
+        .any(|p| p[1].at_us.checked_sub(p[0].at_us) != Some(policy.cadence.0))
     {
-        return None;
+        return assessment.refuse(AxisUnknownReason::Gap);
     }
     let mut total = 0i128;
     for row in window {
@@ -78,31 +102,45 @@ pub fn evaluate_oi_aggregate(
                     .iter()
                     .all(|venue| v.iter().any(|x| x == venue))
         };
-        if row.available_at() > at
-            || !row.complete
-            || row.aggregate_single_base_e8? <= 0
+        if row.available_at() > at {
+            return assessment.refuse(AxisUnknownReason::NotYetAvailable);
+        }
+        if !row.complete
+            || row.aggregate_single_base_e8.is_none_or(|v| v <= 0)
             || !all_venues(&row.venues_expected)
             || !all_venues(&row.venues_present)
             || !all_venues(&row.weighted_funding_venues)
         {
-            return None;
+            return assessment.refuse(AxisUnknownReason::Incomplete);
         }
-        total = total.checked_add(i128::from(row.weighted_funding_per_hour_e8?))?;
+        let Some(rate) = row.weighted_funding_per_hour_e8 else {
+            return assessment.refuse(AxisUnknownReason::Incomplete);
+        };
+        let Some(next) = total.checked_add(i128::from(rate)) else {
+            return assessment.refuse(AxisUnknownReason::Arithmetic);
+        };
+        total = next;
     }
-    let scaled = total.checked_mul(i128::from(policy.interval_hours))?;
-    let count = i128::try_from(policy.window_hours).ok()?;
-    let bound = i128::from(policy.funding_extreme_e8).checked_mul(count)?;
-    let direction = if scaled >= bound {
-        AxisDirection::SupportsShort
-    } else if scaled <= -bound {
-        AxisDirection::SupportsLong
-    } else {
-        AxisDirection::Silent
-    };
-    Some(AxisReading {
-        direction,
-        value_e8: i64::try_from(scaled.checked_div(count)?).ok()?,
-        available_at: window.iter().map(AxisRow::available_at).max()?,
-        provenance: Provenance::CModelled,
-    })
+    let calculated = (|| {
+        let scaled = total.checked_mul(i128::from(policy.interval_hours))?;
+        let count = i128::try_from(policy.window_hours).ok()?;
+        let bound = i128::from(policy.funding_extreme_e8).checked_mul(count)?;
+        let direction = if scaled >= bound {
+            AxisDirection::SupportsShort
+        } else if scaled <= -bound {
+            AxisDirection::SupportsLong
+        } else {
+            AxisDirection::Silent
+        };
+        Some(AxisReading {
+            direction,
+            value_e8: i64::try_from(scaled.checked_div(count)?).ok()?,
+            available_at: window.iter().map(AxisRow::available_at).max()?,
+            provenance: Provenance::CModelled,
+        })
+    })();
+    match calculated {
+        Some(reading) => assessment.known(reading),
+        None => assessment.refuse(AxisUnknownReason::Arithmetic),
+    }
 }

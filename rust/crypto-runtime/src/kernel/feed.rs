@@ -17,6 +17,12 @@ use crypto_scenario::trigger::{FeedStatus, TriggerBar};
 
 use super::KernelError;
 
+mod snapshot;
+pub use snapshot::{
+    TRIGGER_SERIES_SNAPSHOT_VERSION, TriggerBarSnapshot, TriggerFeedStatusSnapshot,
+    TriggerSeriesSnapshot, TriggerTfSnapshot,
+};
+
 /// One trigger TF series.
 #[derive(Debug, Clone)]
 pub struct Series {

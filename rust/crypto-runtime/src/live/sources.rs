@@ -12,7 +12,7 @@
 //!
 //! REST pollers run whatever the WS state is (they are the canonical source of R1 · R3 S3 · R4 ·
 //! R5 · R6 · R9), so a WS kind that is MISSING on this host is served by REST without a switch;
-//! [`plan_ws_subscription`] only stops asking for a kind the host never delivers.
+//! [`plan_ws_subscriptions`] stops asking for silent kinds within their routed public feeds.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_domain::capability::{Capability, CapabilityMask, MaskState};
@@ -21,7 +21,7 @@ use crypto_domain::shadow::MarkSource;
 use crypto_domain::symbol::Symbol;
 
 use super::census::{CapabilityCensus, CensusKey, CensusSource};
-use super::endpoint::{PublicWsSubscription, RestEndpoint, WsStreamKind};
+use super::endpoint::{PublicWsSubscription, RestEndpoint, WsRoute, WsStreamKind};
 use super::error::LiveError;
 
 /// Capabilities this ingest observes.
@@ -113,32 +113,35 @@ pub fn build_capability_masks(census: &CapabilityCensus) -> BTreeMap<Symbol, Cap
     out
 }
 
-/// Next combined subscription over `symbols`: every WS kind except those silent on every symbol
+/// Next subscriptions, separated by Binance public/market route: every WS kind except those silent on every symbol
 /// for their silence window ([`CapabilityCensus::is_ws_kind_silent`]). The drop lasts for the
-/// process only — a restart asks for everything again (Arm A "never durable"). `Ok(None)` when
+/// process only — a restart asks for everything again (Arm A "never durable"). Empty when
 /// every kind is dropped.
-pub fn plan_ws_subscription(
+pub fn plan_ws_subscriptions(
     census: &CapabilityCensus,
     symbols: &[Symbol],
     now: Ts,
     dropped: &mut BTreeSet<WsStreamKind>,
-) -> Result<Option<PublicWsSubscription>, LiveError> {
+) -> Result<Vec<PublicWsSubscription>, LiveError> {
     for kind in WsStreamKind::ALL {
         if census.is_ws_kind_silent(kind, symbols, now) {
             dropped.insert(kind);
         }
     }
-    let pairs: BTreeSet<(Symbol, WsStreamKind)> = symbols
-        .iter()
-        .flat_map(|symbol| {
-            WsStreamKind::ALL
-                .into_iter()
-                .filter(|kind| !dropped.contains(kind))
-                .map(move |kind| (*symbol, kind))
-        })
-        .collect();
-    if pairs.is_empty() {
-        return Ok(None);
+    let mut subscriptions = Vec::new();
+    for route in WsRoute::ALL {
+        let pairs = symbols
+            .iter()
+            .flat_map(|symbol| {
+                WsStreamKind::ALL
+                    .into_iter()
+                    .filter(|kind| kind.route() == route && !dropped.contains(kind))
+                    .map(move |kind| (*symbol, kind))
+            })
+            .collect::<BTreeSet<_>>();
+        if !pairs.is_empty() {
+            subscriptions.push(PublicWsSubscription::combined(pairs)?);
+        }
     }
-    PublicWsSubscription::combined(pairs).map(Some)
+    Ok(subscriptions)
 }

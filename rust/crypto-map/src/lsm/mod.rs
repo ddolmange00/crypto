@@ -94,12 +94,14 @@
 //! - Not here: `lsm_pinned_step` (campaign thesis), approach character ORDERLY / PANIC (recorded
 //!   only until R05, inputs missing in the H1 tier).
 mod book;
+mod book_snapshot;
 mod close;
 mod continuity;
 mod drift;
 pub mod geometry;
 mod intrabar;
 mod pinned;
+mod snapshot;
 mod work;
 
 use crypto_domain::bar::{Bar, BarRef};
@@ -114,9 +116,11 @@ use serde::{Deserialize, Serialize};
 use crate::policy::LsmPolicy;
 use crate::views::ViewEntry;
 pub use book::{LsmBook, LsmCloseStep};
+pub use book_snapshot::LsmBookSnapshot;
 pub use drift::apply_identity_drift;
 use geometry::PriceRange;
 pub use pinned::{PinnedBar, create_pinned_track, lsm_pinned_step};
+pub use snapshot::{LevelTrackSnapshot, LevelTrackSnapshotError, LsmStateSnapshot};
 use work::{Qualifiers, Work, ZoneSource};
 
 /// The break bar is ACCEPT count #1 (OBS-05 전이표 "`lsm.accept_bars` 2(돌파 봉 = #1)").

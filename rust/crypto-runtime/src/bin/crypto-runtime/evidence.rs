@@ -10,6 +10,7 @@ use clap::{Args, Subcommand};
 use crypto_data::bars::DERIVED_TFS;
 use crypto_domain::num::{Dur, Px, Ts};
 use crypto_domain::time::Tf;
+use crypto_domain::transition::DurableTransitionKind;
 use crypto_runtime::config::check::{AblationCheckCommand, execute_ablation_check};
 use crypto_runtime::dump::bars::{BarsDumpCommand, build_bars_dump_line, execute_bars_dump};
 use crypto_runtime::dump::liqmap::{
@@ -29,6 +30,10 @@ use crypto_runtime::replay::kernel_stage::{
 use crypto_runtime::replay::{ScenarioReplayCommand, build_replay_line, execute_scenario_replay};
 
 use super::exit_code_for;
+
+#[path = "evidence/package_trace.rs"]
+mod package_trace;
+use package_trace::PackageTrace;
 
 #[derive(Debug, Args)]
 pub(super) struct ReplayArgs {
@@ -180,7 +185,7 @@ pub(super) struct PerfReplayArgs {
     /// Do not record the operator KILL_CLEAR fixture row at --from (genesis KILL_ENTRIES stays).
     #[arg(long)]
     no_clear: bool,
-    /// One run: print its outcome (identity, DecisionHash, funnel) instead of the timing report.
+    /// One run: selected package contexts, identity, economics and bounded native order observations.
     #[arg(long)]
     single: bool,
     #[arg(long)]
@@ -389,13 +394,19 @@ pub(super) fn execute_lsm_dump_args(args: LsmDumpArgs) -> anyhow::Result<ExitCod
 }
 
 pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<ExitCode> {
+    if let Some(out) = &args.out {
+        anyhow::ensure!(
+            !out.try_exists()?,
+            "replay evidence already exists; use a new output path"
+        );
+    }
     let from_us = parse_minute_instant("from", &args.from)?;
     let symbols = args
         .symbols
         .split(',')
         .map(parse_symbol_arg)
         .collect::<Result<Vec<_>, _>>()?;
-    let spec = crypto_runtime::replay::kernel_run::KernelRunSpec {
+    let mut spec = crypto_runtime::replay::kernel_run::KernelRunSpec {
         name: format!("perf_replay_{}", args.symbols.replace(',', "_")),
         venue: parse_venue_arg(&args.venue)?,
         symbols,
@@ -415,18 +426,210 @@ pub(super) fn execute_perf_replay_args(args: PerfReplayArgs) -> anyhow::Result<E
         injection: None,
     };
     let line = if args.single {
-        let outcome = crypto_runtime::replay::kernel_run::execute_kernel_run(&spec, None)?;
-        serde_json::to_string(&outcome)?
+        let registry = crypto_runtime::strategy_registry::bootstrap::RegistrySetup::load(
+            &spec.registry_manifest,
+            &spec.strategies_root,
+        )?;
+        crypto_runtime::replay::context::data_axes::DataAxisSwitches::from_providers(
+            registry.read_selected_context_providers()?,
+        )
+        .apply(&mut spec.policies.context);
+        let mut order_trace = OrderTrace::new();
+        let mut package_trace = PackageTrace::new();
+        let outcome =
+            crypto_runtime::replay::kernel_run::execute_kernel_run_observed_with_registry(
+                &spec,
+                registry,
+                None,
+                None,
+                &mut |at, rows| {
+                    order_trace.record(at, rows);
+                    package_trace.record(at, rows);
+                },
+            )?;
+        #[derive(serde::Serialize)]
+        struct ObservedRun<'a> {
+            #[serde(flatten)]
+            outcome: &'a crypto_runtime::replay::kernel_run::KernelRunOutcome,
+            order_trace: &'a OrderTrace,
+            package_trace: &'a PackageTrace,
+        }
+        serde_json::to_string(&ObservedRun {
+            outcome: &outcome,
+            order_trace: &order_trace,
+            package_trace: &package_trace,
+        })?
     } else {
         serde_json::to_string(&crypto_runtime::perf::replay_run::execute_perf_replay(
             &spec,
         )?)?
     };
     if let Some(out) = &args.out {
-        std::fs::write(out, format!("{line}\n")).with_context(|| out.display().to_string())?;
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(out)
+            .with_context(|| out.display().to_string())?;
+        writeln!(file, "{line}").with_context(|| out.display().to_string())?;
+        file.sync_all().with_context(|| out.display().to_string())?;
     }
     println!("{line}");
     Ok(ExitCode::SUCCESS)
+}
+
+// Unverified initial resource policy: selected trace rows only, independent of trading policy.
+const MAX_ORDER_TRACE_ROWS: usize = 4096;
+const MAX_ORDER_TRACE_ROW_BYTES: usize = 8 << 10;
+const MAX_ORDER_TRACE_BYTES: usize = 2 << 20;
+
+#[derive(serde::Serialize)]
+struct OrderTrace {
+    schema: &'static str,
+    scope: &'static str,
+    max_rows: usize,
+    max_row_bytes: usize,
+    max_rows_bytes: usize,
+    rows_seen: usize,
+    truncated_rows: usize,
+    oversized_rows: usize,
+    serialization_failed_rows: usize,
+    counter_overflowed: bool,
+    rows_bytes: usize,
+    rows: Vec<serde_json::Value>,
+}
+
+impl OrderTrace {
+    fn new() -> Self {
+        Self {
+            schema: "crypto.v3.native_order_trace.v1",
+            scope: "SELECTED_CHAINED_ORDER_AND_FILL_FIELDS; NO_INFERRED_TICK_ACTION",
+            max_rows: MAX_ORDER_TRACE_ROWS,
+            max_row_bytes: MAX_ORDER_TRACE_ROW_BYTES,
+            max_rows_bytes: MAX_ORDER_TRACE_BYTES,
+            rows_seen: 0,
+            truncated_rows: 0,
+            oversized_rows: 0,
+            serialization_failed_rows: 0,
+            counter_overflowed: false,
+            rows_bytes: 0,
+            rows: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, at: Ts, rows: &[crypto_runtime::chain::DurableTransition]) {
+        for row in rows.iter().filter(|row| {
+            matches!(
+                row.kind,
+                DurableTransitionKind::OrderIntent
+                    | DurableTransitionKind::ShadowOrderCreated
+                    | DurableTransitionKind::ShadowOrderAmended
+                    | DurableTransitionKind::ShadowOrderCanceled
+                    | DurableTransitionKind::FillObserved
+            )
+        }) {
+            self.counter_overflowed |= self.rows_seen == usize::MAX;
+            self.rows_seen = self.rows_seen.saturating_add(1);
+            if self.rows.len() >= MAX_ORDER_TRACE_ROWS || self.rows_bytes >= MAX_ORDER_TRACE_BYTES {
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+                continue;
+            }
+            let Some(fields) = read_order_trace_fields(&row.payload) else {
+                self.oversized_rows = self.oversized_rows.saturating_add(1);
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+                continue;
+            };
+            let selected = serde_json::json!({
+                "kind": format!("{:?}", row.kind),
+                "decision_at_us": at.0,
+                "available_at_us": row.available_at.0,
+                "fields": fields,
+            });
+            let Ok(bytes) = serde_json::to_vec(&selected) else {
+                self.serialization_failed_rows = self.serialization_failed_rows.saturating_add(1);
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+                continue;
+            };
+            if bytes.len() > MAX_ORDER_TRACE_ROW_BYTES {
+                self.oversized_rows = self.oversized_rows.saturating_add(1);
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+            } else if bytes.len() > MAX_ORDER_TRACE_BYTES - self.rows_bytes {
+                self.truncated_rows = self.truncated_rows.saturating_add(1);
+            } else {
+                self.rows_bytes += bytes.len();
+                self.rows.push(selected);
+            }
+        }
+    }
+}
+
+fn read_order_trace_fields(
+    payload: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const FIELDS: &[&str] = &[
+        "schema",
+        "intent_hash",
+        "source_id",
+        "symbol",
+        "campaign_id",
+        "card_id",
+        "side",
+        "stage",
+        "reduce_only",
+        "reduce",
+        "qty_e8",
+        "limit_e8",
+        "emergency_e8",
+        "time_box_end_us",
+        "kill_epoch",
+        "cause",
+        "booked_e8",
+        "px_e8",
+        "arm",
+        "fee_e16",
+        "filled_at_us",
+        "inventory_after_e8",
+        "purpose",
+        "input_digest",
+    ];
+    let mut fields = serde_json::Map::new();
+    let mut text_bytes = 0usize;
+    for &name in FIELDS {
+        let Some(value) = payload.get(name) else {
+            continue;
+        };
+        if value.is_array() || value.is_object() {
+            continue;
+        }
+        text_bytes = text_bytes.checked_add(value.as_str().map_or(0, str::len))?;
+        if text_bytes > MAX_ORDER_TRACE_ROW_BYTES {
+            return None;
+        }
+        let value = if name.ends_with("_e8") {
+            value
+                .as_i64()
+                .map(|value| serde_json::Value::String(value.to_string()))
+                .unwrap_or_else(|| value.clone())
+        } else {
+            value.clone()
+        };
+        fields.insert(name.to_string(), value);
+    }
+    if let Some(inputs) = payload.get("inputs") {
+        fields.insert(
+            "book_present".into(),
+            serde_json::json!(!inputs["book"].is_null()),
+        );
+        fields.insert(
+            "trade_events_count".into(),
+            serde_json::json!(inputs["trades"].as_array().map_or(0, Vec::len)),
+        );
+        fields.insert(
+            "market_states_count".into(),
+            serde_json::json!(inputs["states"].as_array().map_or(0, Vec::len)),
+        );
+    }
+    Some(fields)
 }
 
 pub(super) fn execute_perf_step_args(args: PerfStepArgs) -> anyhow::Result<ExitCode> {

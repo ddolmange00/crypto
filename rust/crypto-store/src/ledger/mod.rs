@@ -89,4 +89,7 @@ pub use record::{
     LedgerRow, TransitionRecord,
 };
 pub use schema::{LEDGER_FORMAT, LedgerMeta, ROW_PAYLOAD_LIMIT_BYTES};
-pub use writer::{AppendReceipt, LedgerHealth, LedgerOptions, LedgerWriter, WalCheckpoint};
+pub use writer::{
+    AppendReceipt, LedgerHealth, LedgerOptions, LedgerWriter, WalCheckpoint, WalCheckpointError,
+    WalCheckpointStage,
+};

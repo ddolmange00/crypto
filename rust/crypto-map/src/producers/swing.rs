@@ -36,7 +36,8 @@ use super::zone::{ZoneState, compute_touch_id};
 use super::{HeldDirection, HeldFacts, ProducerError};
 
 /// Reaction of one pivot member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Reaction {
     /// Largest favourable excursion so far, e8 price units, `>= 0`.
     pub excursion: i64,
@@ -49,7 +50,8 @@ pub(crate) struct Reaction {
 }
 
 /// One touch of a pivot cluster: the union of the overlapping pivot bars.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Touch {
     pub id: TouchId,
     /// Open of the first pivot bar of the touch.
@@ -59,7 +61,8 @@ pub(crate) struct Touch {
 }
 
 /// `held_direction` · `held_intact` with the cursor that keeps `intact` up to date.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct HeldState {
     pub facts: HeldFacts,
     /// Timeframe of the rejected pivot (its closes are counted).

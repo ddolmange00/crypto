@@ -19,6 +19,9 @@ use crypto_domain::error::ContractError;
 
 use crate::float_sum::compute_neumaier_sum;
 
+pub mod snapshot;
+pub use snapshot::WilderStateSnapshot;
+
 /// Why an ATR series was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AtrError {
@@ -32,6 +35,48 @@ pub enum AtrError {
     Contract(#[from] ContractError),
 }
 
+/// Shared Wilder recurrence for batch and append-only confirmed-bar producers. The raw value
+/// (including zero) remains in the recurrence; only the published width must be usable.
+pub struct WilderState {
+    period: u32,
+    seed: Vec<f64>,
+    atr: Option<f64>,
+}
+
+impl WilderState {
+    pub fn new(period: u32) -> Result<Self, AtrError> {
+        if period < 2 {
+            return Err(AtrError::Period { period });
+        }
+        Ok(Self {
+            period,
+            seed: Vec::with_capacity(period as usize),
+            atr: None,
+        })
+    }
+
+    pub fn advance(&mut self, previous: &Bar, current: &Bar) -> Result<Option<f64>, AtrError> {
+        if current.open_time > previous.close_time()? {
+            self.seed.clear();
+            return Ok(None);
+        }
+        let period = f64::from(self.period);
+        let tr = compute_true_range(previous, current);
+        let next = match self.atr {
+            Some(atr) => ((period - 1.0) * atr + tr) / period,
+            None => {
+                self.seed.push(tr);
+                if self.seed.len() < self.period as usize {
+                    return Ok(None);
+                }
+                compute_neumaier_sum(self.seed.iter().copied()) / period
+            }
+        };
+        self.atr = Some(next);
+        Ok(select_usable(next))
+    }
+}
+
 /// ATR at every bar, aligned 1:1 with `bars` (confirmed bars of one series in time order; a hole
 /// between two bars is a gap, see the module docs).
 pub fn compute_wilder_atr_series(bars: &[Bar], period: u32) -> Result<Vec<Option<f64>>, AtrError> {
@@ -41,35 +86,15 @@ pub fn compute_wilder_atr_series(bars: &[Bar], period: u32) -> Result<Vec<Option
     if let Some(index) = bars.iter().position(|bar| !bar.finalized) {
         return Err(AtrError::NotFinalized { index });
     }
-    let seed_len = period as usize;
-    let period_f = f64::from(period);
     let mut values = vec![None; bars.len()];
-    let mut seed: Vec<f64> = Vec::with_capacity(seed_len);
-    let mut atr: Option<f64> = None;
+    let mut state = WilderState::new(period)?;
     for (index, pair) in bars.windows(2).enumerate() {
         let (previous, current) = (&pair[0], &pair[1]);
         let previous_close = previous.close_time()?;
         if current.open_time < previous_close {
             return Err(AtrError::Disorder { index: index + 1 });
         }
-        if current.open_time > previous_close {
-            // No true range across a hole: the seed restarts, a seeded recurrence skips it.
-            seed.clear();
-            continue;
-        }
-        let tr = compute_true_range(previous, current);
-        let next = match atr {
-            Some(atr) => ((period_f - 1.0) * atr + tr) / period_f,
-            None => {
-                seed.push(tr);
-                if seed.len() < seed_len {
-                    continue;
-                }
-                compute_neumaier_sum(seed.iter().copied()) / period_f
-            }
-        };
-        atr = Some(next);
-        values[index + 1] = select_usable(next);
+        values[index + 1] = state.advance(previous, current)?;
     }
     Ok(values)
 }

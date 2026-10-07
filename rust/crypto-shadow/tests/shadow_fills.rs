@@ -5,6 +5,8 @@
 mod fixtures;
 #[path = "shadow_fills/late_settlement.rs"]
 mod late_settlement;
+#[path = "shadow_fills/queue_recovery.rs"]
+mod queue_recovery;
 
 use std::collections::{BTreeMap, BTreeSet};
 

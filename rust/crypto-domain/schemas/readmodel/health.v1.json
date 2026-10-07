@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.health.v1",
+  "title": "Readmodel health v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "value": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "as_of_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "kill_epoch": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "authority_mode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "run_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decision_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registry_generation": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "technical_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "economic_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "used_bytes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cap_bytes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "watermark": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "heartbeat_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "observed_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "zone_as_of_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "free_observed_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "zone_every_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "free_every_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "free_bytes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "db_bytes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wal_bytes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "wal_alarm": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "wal_degraded": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "attempts": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "busy_attempts": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "failed_attempts": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_attempt_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "last_success_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "failure_since_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "wal_busy": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "wal_frames": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "checkpointed_frames": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "applied_inbox_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "writes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_published_cut_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "history_scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evicted_receipts": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "inbox_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nonce": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "requested_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "requested_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "operator_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confirmed_cut_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "receipt_detail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode_changed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "before_inbox_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cut_authority_before": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cut_authority_after": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cut_epoch_before": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cut_epoch_after": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "applied_authority_mode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "applied_kill_epoch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confirmed_chain_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confirmed_decision_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_event_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_payload_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_received_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "source_available_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "source_ingest_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tape_first_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tape_last_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tape_content_digest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tape_prefix_digest": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "transport_seq": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "command_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "request_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "submitted_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "expected_generation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_kill_epoch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "activation_applied_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "activation_generation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "activation_verdict": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "before_registry_generation": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ir_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "priority": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "symbols": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scenario_tfs": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

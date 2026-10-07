@@ -1,4 +1,6 @@
 //! I41 registry + actual Tape/ledger/recovery. No operational store or market-data process.
+#[path = "../../crypto-scenario/tests/book_fixture/mod.rs"]
+mod book_fixture;
 mod kernel_fixture;
 use crypto_domain::capability::{Capability, CapabilityState};
 use crypto_domain::envelope::Provenance;
@@ -73,7 +75,7 @@ fn registry() -> Fallible<PackageRegistry> {
 fn binding(id: &str) -> Fallible<ActivePackage> {
     let key = PackageKey {
         id: id.to_string(),
-        version: "0.36.0".to_string(),
+        version: "0.39.0".to_string(),
     };
     let catalog = catalog()?;
     let bundle = catalog.fetch(&key).ok_or("missing reference bundle")?;
@@ -108,6 +110,111 @@ fn apply(
         1,
         &BTreeMap::new(),
     )?)
+}
+
+#[test]
+fn checkpoint_rebind_keeps_old_pins_refusals_nonces_and_live_readiness() -> Fallible<()> {
+    let bootstrap = registry()?;
+    let mut original = bootstrap.clone();
+    let first = request("checkpoint-a", 0, vec![binding("REFERENCE_A")?]);
+    apply(&mut original, &first)?;
+    let old = original
+        .select_pins(
+            Symbol::BTC,
+            Tf::H1,
+            CardVariant::SbR,
+            CardKind::SB,
+            &BTreeMap::new(),
+        )?
+        .pop()
+        .ok_or("original pin")?;
+    apply(
+        &mut original,
+        &request("checkpoint-b", 1, vec![binding("REFERENCE_B")?]),
+    )?;
+    let stale = request("checkpoint-stale", 0, Vec::new());
+    apply(&mut original, &stale)?;
+    let at = Ts(kernel_fixture::SYNTH_START + 60_000_000);
+    let snapshot = original.capture_owner_snapshot(at)?;
+    let bytes = serde_json::to_vec(&snapshot)?;
+    let mut restored =
+        bootstrap.restore_owner_snapshot_checked(serde_json::from_slice(&bytes)?, at)?;
+    assert_eq!(restored.journal(), original.journal());
+    assert_eq!(restored.fetch_pinned(&old)?.manifest().ir_hash, old.ir_hash);
+    assert!(!restored.can_increase(&old, Symbol::BTC, Tf::H1, &BTreeMap::new()));
+    assert_eq!(apply(&mut restored, &first)?, apply(&mut original, &first)?);
+    assert_eq!(apply(&mut restored, &stale)?, apply(&mut original, &stale)?);
+    let next = request("checkpoint-next", 2, vec![binding("REFERENCE_A")?]);
+    assert_eq!(apply(&mut restored, &next)?, apply(&mut original, &next)?);
+    let current = restored
+        .select_pins(
+            Symbol::BTC,
+            Tf::H1,
+            CardVariant::SbR,
+            CardKind::SB,
+            &BTreeMap::new(),
+        )?
+        .pop()
+        .ok_or("current pin")?;
+    let missing = BTreeMap::from([(
+        (Some(Symbol::BTC), Capability::Ohlcv1m),
+        CapabilityState::Missing,
+    )]);
+    assert!(!restored.can_increase(&current, Symbol::BTC, Tf::H1, &missing));
+    assert!(
+        restored.fetch_pinned(&current).is_ok(),
+        "input loss cannot remove pinned management body"
+    );
+    let snapshot = restored.capture_owner_snapshot(at)?;
+    assert_eq!(
+        bootstrap
+            .restore_owner_snapshot_checked(snapshot, at)?
+            .state_hash()?,
+        original.state_hash()?
+    );
+    Ok(())
+}
+
+#[test]
+fn checkpoint_rebind_refuses_missing_generation_receipt_and_foreign_context() -> Fallible<()> {
+    let bootstrap = registry()?;
+    let mut live = bootstrap.clone();
+    apply(&mut live, &request("a", 0, vec![binding("REFERENCE_A")?]))?;
+    apply(&mut live, &request("b", 1, vec![binding("REFERENCE_B")?]))?;
+    let at = Ts(kernel_fixture::SYNTH_START + 60_000_000);
+    let valid = live.capture_owner_snapshot(at)?;
+    let mut cases = Vec::new();
+    let mut bad = valid.clone();
+    bad.binding_hash = Digest32([9; 32]);
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.journal.generations.remove(&1);
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.journal.receipts.remove("a");
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.journal.receipts.get_mut("a").ok_or("a")?.applied_at = Ts(at.0 + 1);
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.journal.receipts.get_mut("b").ok_or("b")?.nonce = "nonce-a".into();
+    cases.push(bad);
+    let mut bad = valid.clone();
+    bad.journal.snapshot.active.clear();
+    cases.push(bad);
+    for bad in cases {
+        assert!(bootstrap.restore_owner_snapshot_checked(bad, at).is_err());
+    }
+    let mut other_context = context()?;
+    other_context.config_hash = Digest32([8; 32]);
+    let foreign = PackageRegistry::create(
+        catalog()?,
+        other_context,
+        limits(),
+        RegistrySnapshot::default(),
+    )?;
+    assert!(foreign.restore_owner_snapshot_checked(valid, at).is_err());
+    Ok(())
 }
 
 #[test]
@@ -355,13 +462,13 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
         "../../../strategies/packages/A/1.0.0/strategy.toml"
     ))?)?;
     let first = compile_bundle(
-        include_str!("../../../strategies/packages/REFERENCE_A/0.36.0/bundle.toml"),
+        include_str!("../../../strategies/packages/REFERENCE_A/0.39.0/bundle.toml"),
         &dependencies,
         &AvailablePrimitives::v3_initial(KERNEL_ENGINE_VERSION),
         &CampaignCommonBounds::INITIAL,
         &ScenarioPolicy::v3_initial(),
     )?;
-    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.36.0/bundle.toml")
+    let text = include_str!("../../../strategies/packages/REFERENCE_A/0.39.0/bundle.toml")
         .replace("id = \"REFERENCE_A\"", "id = \"REFERENCE_SECOND\"");
     let second = compile_bundle(
         &text,
@@ -370,62 +477,114 @@ fn declared_priority_and_key_tie_break_are_independent_of_catalog_order() -> Fal
         &CampaignCommonBounds::INITIAL,
         &ScenarioPolicy::v3_initial(),
     )?;
-    let mut active = vec![
-        binding("REFERENCE_A")?,
-        ActivePackage {
-            key: second.manifest().key.clone(),
-            content_hash: second.manifest().content_hash,
-            ir_hash: second.manifest().ir_hash,
-            priority: 10,
-            symbols: BTreeSet::from([Symbol::BTC]),
-            scenario_tfs: BTreeSet::from([Tf::H1]),
-        },
-    ];
-    let mut left = BundleCatalog::default();
-    left.insert(first.clone())?;
-    left.insert(second.clone())?;
-    let mut right = BundleCatalog::default();
-    right.insert(second)?;
-    right.insert(first)?;
-    let left = PackageRegistry::create(
-        left,
-        context()?,
-        limits(),
-        RegistrySnapshot {
-            generation: 1,
-            active: active.clone(),
-        },
-    )?;
-    active.reverse();
-    let right = PackageRegistry::create(
-        right,
-        context()?,
-        limits(),
-        RegistrySnapshot {
-            generation: 1,
-            active,
-        },
-    )?;
-    let expected = left.select_pins(
-        Symbol::BTC,
-        Tf::H1,
-        CardVariant::SbR,
-        CardKind::SB,
-        &BTreeMap::new(),
-    )?;
-    assert_eq!(
-        expected,
-        right.select_pins(
-            Symbol::BTC,
-            Tf::H1,
-            CardVariant::SbR,
-            CardKind::SB,
-            &BTreeMap::new()
-        )?
-    );
-    assert_eq!(expected[0].key.id, "REFERENCE_SECOND");
-    assert_eq!(left.active_hash()?, right.active_hash()?);
+    for (priority, winner) in [(10, "REFERENCE_SECOND"), (5, "REFERENCE_A")] {
+        let active = vec![
+            binding("REFERENCE_A")?,
+            ActivePackage {
+                key: second.manifest().key.clone(),
+                content_hash: second.manifest().content_hash,
+                ir_hash: second.manifest().ir_hash,
+                priority,
+                symbols: BTreeSet::from([Symbol::BTC]),
+                scenario_tfs: BTreeSet::from([Tf::H1]),
+            },
+        ];
+        let mut selections = Vec::new();
+        for reverse in [false, true] {
+            let mut catalog = BundleCatalog::default();
+            let mut bodies = [first.clone(), second.clone()];
+            let mut active = active.clone();
+            if reverse {
+                bodies.reverse();
+                active.reverse();
+            }
+            for body in bodies {
+                catalog.insert(body)?;
+            }
+            let registry = PackageRegistry::create(
+                catalog,
+                context()?,
+                limits(),
+                RegistrySnapshot {
+                    generation: 1,
+                    active,
+                },
+            )?;
+            selections.push(verify_candidate_order(&registry, winner)?);
+        }
+        assert_eq!(selections[0], selections[1]);
+    }
     Ok(())
+}
+
+fn verify_candidate_order(
+    registry: &PackageRegistry,
+    winner: &str,
+) -> Fallible<Vec<crypto_domain::strategy_activation::PackagePin>> {
+    use crypto_domain::trend::{Alignment, Direction, MapBias, MapBiasSource};
+    use crypto_scenario::book::{CardPackageRequest, CardPackageSelector};
+    use crypto_scenario::bundle::facts::{FactSnapshot, Observation, TrendObservation};
+    let at = book_fixture::hour(1);
+    let trends = [TrendObservation {
+        tf: Tf::H4,
+        value: Some(book_fixture::trend(
+            Tf::H4,
+            MapBias::Up,
+            MapBiasSource::D1,
+            Direction::Up,
+        )),
+        available_at: book_fixture::hour(0),
+        valid_until: book_fixture::hour(4),
+    }];
+    let observed = BTreeMap::new();
+    let selector = crypto_runtime::strategy_registry::RegistryCardSelector {
+        current: registry,
+        previous: registry,
+        observed: &observed,
+        previous_observed: &observed,
+        barrier: at,
+        previous_barrier: None,
+    };
+    let selected = selector.select(CardPackageRequest {
+        decision_at: at,
+        symbol: Symbol::BTC,
+        scenario_tf: Tf::H1,
+        variant: CardVariant::SbR,
+        kind: CardKind::SB,
+        alignment: Alignment::With,
+        facts: FactSnapshot {
+            trends: &trends,
+            capabilities: Some(&book_fixture::caps_ready()),
+            grade: Some(Observation {
+                value: crypto_domain::level::Grade::Major,
+                available_at: at,
+                valid_until: None,
+            }),
+            ..FactSnapshot::default()
+        },
+    })?;
+    assert_eq!(selected.binding.ok_or("winner")?.pin.key.id, winner);
+    assert_eq!(
+        selected.assessments.len(),
+        2,
+        "the selector evaluates the eligible loser too"
+    );
+    assert!(selected.assessments.iter().all(|a| a.eligible));
+    assert_eq!(
+        selected.assessments[1].drop_reason.as_deref(),
+        Some("PACKAGE_PRIORITY_RANKED_OUT")
+    );
+    assert!(
+        selected
+            .assessments
+            .iter()
+            .all(|a| !a.readiness.ready() && !a.readiness.research.promoted)
+    );
+    Ok(selected
+        .assessments
+        .into_iter()
+        .map(|a| *a.package)
+        .collect())
 }
 
 fn command_step(request: PackageActivation, at: Ts, symbol: Option<Symbol>) -> Fallible<TapeStep> {

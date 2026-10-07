@@ -131,12 +131,13 @@ pub fn validate_series(series: &[DailyObservation]) -> Result<(), usize> {
     Ok(())
 }
 
-/// Readable prefix at `at`, `None` when empty or its newest day is older than `max_age`.
+/// Prefix with both receipt and observation day at/before `at`; empty or stale means UNKNOWN.
 fn readable(series: &[DailyObservation], at: Ts, max_age: Dur) -> Option<&[DailyObservation]> {
-    let end = series.partition_point(|o| o.available_at <= at);
+    let end = series.partition_point(|o| o.available_at <= at && o.day <= at);
     let prefix = &series[..end];
     let last = prefix.last()?;
-    (at.0 - last.day.0 <= max_age.0).then_some(prefix)
+    let age = at.0.checked_sub(last.day.0)?;
+    (age <= max_age.0).then_some(prefix)
 }
 
 /// `(last, mean of the last n)`; `None` with fewer than `n` observations.
@@ -296,6 +297,41 @@ mod tests {
         );
         assert!(evaluate_macro_regime(&spiked, Ts(270 * DAY), &policy).is_none());
         assert_eq!(validate_series(&spiked.vix), Ok(()));
+    }
+
+    #[test]
+    fn a_future_observation_day_cannot_enter_a_readable_prefix() {
+        let policy = RegimePolicy::INITIAL;
+        let at = Ts(256 * DAY);
+        let original = set(15 * E8, 101 * E8, 100 * E8, 4 * E8);
+        let expected = evaluate_macro_regime(&original, at, &policy);
+        assert_eq!(
+            expected.map(|reading| reading.risk),
+            Some(RiskRegime::RiskOn)
+        );
+        let future = DailyObservation {
+            day: Ts(257 * DAY),
+            value: 45 * E8,
+            available_at: at,
+            segment: 0,
+        };
+        let mut appended = original;
+        appended.vix.push(future);
+        assert_eq!(validate_series(&appended.vix), Ok(()));
+        assert_eq!(evaluate_macro_regime(&appended, at, &policy), expected);
+        appended.vix = vec![future];
+        assert!(evaluate_macro_regime(&appended, at, &policy).is_none());
+    }
+
+    #[test]
+    fn an_observation_age_outside_i64_is_unknown() {
+        let old = [DailyObservation {
+            day: Ts(-DAY),
+            value: 15 * E8,
+            available_at: Ts(0),
+            segment: 0,
+        }];
+        assert!(readable(&old, Ts(i64::MAX), Dur(i64::MAX)).is_none());
     }
 
     #[test]

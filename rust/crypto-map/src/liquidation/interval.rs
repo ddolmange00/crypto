@@ -13,8 +13,10 @@
 //! the *leveraged directional* side of the new exposure, the passive counterparty being taken as
 //! hedged (Arm A `liquidation_estimate.py` module docs; R1 §1.2). Funding is not a direction input
 //! (R1 §1.2 "Funding sign은 … 방향 증거가 아님").
+use super::input_view::LiqInputView;
 use crypto_domain::num::{Px, Rate, Ts, Vol};
 use crypto_domain::symbol::Symbol;
+use serde::Serialize;
 
 use super::policy::{
     LeverageTier, LiqMapPolicy, binance_mmr_ppm, hyperliquid_mmr_ppm, leverage_tiers,
@@ -26,7 +28,7 @@ const E8: i128 = 100_000_000;
 pub const STEP_US: i64 = 5 * 60_000_000;
 
 /// One confirmed 1m bar (R1 `bars_1m`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LiqMinute {
     pub open_time: Ts,
     pub admitted_at: Ts,
@@ -39,7 +41,7 @@ pub struct LiqMinute {
 }
 
 /// One Binance 5m OI snapshot (R12 `open_interest_hist_1m`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LiqOiPoint {
     pub at: Ts,
     pub admitted_at: Ts,
@@ -48,7 +50,7 @@ pub struct LiqOiPoint {
 }
 
 /// One top-trader position long/short ratio snapshot (R12 `positioning_1m`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LiqTopPoint {
     pub at: Ts,
     pub admitted_at: Ts,
@@ -56,7 +58,7 @@ pub struct LiqTopPoint {
 }
 
 /// One Hyperliquid asset context sample (R13 `hl_asset_ctx_1m`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct LiqVenuePoint {
     pub sample_time: Ts,
     pub admitted_at: Ts,
@@ -66,7 +68,7 @@ pub struct LiqVenuePoint {
 }
 
 /// Every input of one symbol, each sorted by its time field.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LiqInputs {
     pub minutes: Vec<LiqMinute>,
     pub oi: Vec<LiqOiPoint>,
@@ -112,6 +114,32 @@ pub struct IntervalPlan {
 }
 
 impl IntervalPlan {
+    pub(crate) fn checked_reduction_share_ppm(&self) -> Result<Option<i128>, super::LiqMapError> {
+        let refuse = || super::LiqMapError::Order {
+            detail: "liquidation OI arithmetic overflow",
+        };
+        let delta = self
+            .venues
+            .iter()
+            .try_fold(0i128, |n, v| n.checked_add(v.delta))
+            .ok_or_else(refuse)?;
+        let start = self
+            .venues
+            .iter()
+            .try_fold(0i128, |n, v| n.checked_add(v.oi_start))
+            .ok_or_else(refuse)?;
+        if delta < 0 && start > 0 {
+            Ok(Some(
+                delta
+                    .checked_neg()
+                    .and_then(|d| d.checked_mul(i128::from(PPM)))
+                    .ok_or_else(refuse)?
+                    / start,
+            ))
+        } else {
+            Ok(None)
+        }
+    }
     /// Combined OI decrease share (ppm) of the venues with a step, `None` when OI did not fall.
     pub fn reduction_share_ppm(&self) -> Option<i128> {
         let delta: i128 = self.venues.iter().map(|v| v.delta).sum();
@@ -120,16 +148,10 @@ impl IntervalPlan {
     }
 }
 
-fn find_exact<T>(items: &[T], at: Ts, time: impl Fn(&T) -> Ts) -> Option<&T> {
-    let index = items.partition_point(|item| time(item) < at);
-    items.get(index).filter(|item| time(item) == at)
-}
-
 /// Admission of the interval's OI end: the snapshot at `end`, else the first later one (a proven
 /// gap); `None` while no such snapshot exists.
-fn oi_end_admission(oi: &[LiqOiPoint], end: Ts) -> Option<Ts> {
-    let index = oi.partition_point(|p| p.at < end);
-    oi.get(index).map(|p| p.admitted_at)
+fn oi_end_admission(inputs: LiqInputView<'_>, end: Ts) -> Option<Ts> {
+    inputs.first_oi_at_or_after(end).map(|p| p.admitted_at)
 }
 
 /// Top-trader position long share (ppm) of a ratio `r` = `r / (1 + r)`.
@@ -138,9 +160,10 @@ fn long_share_ppm(ratio: Rate) -> Option<i64> {
     (r > 0).then(|| i64::try_from(r * i128::from(PPM) / (r + E8)).unwrap_or(0))
 }
 
-fn top_tilt_ppm(inputs: &LiqInputs, start: Ts, end: Ts, admitted: Ts, gain: i64) -> i64 {
+fn top_tilt_ppm(inputs: LiqInputView<'_>, start: Ts, end: Ts, admitted: Ts, gain: i64) -> i64 {
     let read = |at: Ts| {
-        find_exact(&inputs.top, at, |p| p.at)
+        inputs
+            .top_at(at)
             .filter(|p| p.admitted_at <= admitted)
             .and_then(|p| long_share_ppm(p.ratio))
     };
@@ -155,8 +178,8 @@ fn build_slice(minute: &LiqMinute, tilt: i64, bound: i64) -> Option<PlanSlice> {
     if volume <= 0 || quote <= 0 {
         return None;
     }
-    let vwap = i64::try_from(quote * E8 / volume).ok()?;
-    let buy = i64::try_from(minute.taker_buy_quote.0 * i128::from(PPM) / quote).ok()?;
+    let vwap = i64::try_from(quote.checked_mul(E8)? / volume).ok()?;
+    let buy = i64::try_from(minute.taker_buy_quote.0.checked_mul(i128::from(PPM))? / quote).ok()?;
     Some(PlanSlice {
         open_time: minute.open_time,
         low: minute.low,
@@ -165,18 +188,6 @@ fn build_slice(minute: &LiqMinute, tilt: i64, bound: i64) -> Option<PlanSlice> {
         volume_share_num: volume,
         p_long_ppm: (buy + tilt).clamp(PPM - bound, bound),
     })
-}
-
-fn venue_sample(
-    samples: &[LiqVenuePoint],
-    boundary: Ts,
-    admitted: Ts,
-    max_age: i64,
-) -> Option<&LiqVenuePoint> {
-    let index = samples.partition_point(|p| p.sample_time <= boundary);
-    let sample = samples.get(index.checked_sub(1)?)?;
-    (boundary.0 - sample.sample_time.0 <= max_age && sample.admitted_at <= admitted)
-        .then_some(sample)
 }
 
 /// Hyperliquid tiers: the symbol's prior with every grid point above the venue's max leverage
@@ -197,14 +208,14 @@ fn capped_tiers(symbol: Symbol, max_leverage: u32) -> Vec<LeverageTier> {
 }
 
 fn build_venues(
-    inputs: &LiqInputs,
+    inputs: LiqInputView<'_>,
     symbol: Symbol,
     (start, end, admitted): (Ts, Ts, Ts),
     policy: &LiqMapPolicy,
 ) -> (Vec<VenueStep>, bool, bool) {
     let mut venues = Vec::with_capacity(2);
-    let first = find_exact(&inputs.oi, start, |p| p.at).filter(|p| p.admitted_at <= admitted);
-    let last = find_exact(&inputs.oi, end, |p| p.at).filter(|p| p.admitted_at <= admitted);
+    let first = inputs.oi_at(start).filter(|p| p.admitted_at <= admitted);
+    let last = inputs.oi_at(end).filter(|p| p.admitted_at <= admitted);
     let primary = matches!((first, last), (Some(_), Some(_)));
     if let (Some(a), Some(b)) = (first, last) {
         venues.push(VenueStep {
@@ -215,8 +226,8 @@ fn build_venues(
         });
     }
     let age = policy.venue_sample_max_age.0;
-    let a = venue_sample(&inputs.hyperliquid, start, admitted, age);
-    let b = venue_sample(&inputs.hyperliquid, end, admitted, age);
+    let a = inputs.venue_before(start, admitted, age);
+    let b = inputs.venue_before(end, admitted, age);
     let venue = matches!((a, b), (Some(_), Some(_)));
     if let (Some(a), Some(b)) = (a, b) {
         venues.push(VenueStep {
@@ -237,17 +248,25 @@ pub fn build_interval_plan(
     start: Ts,
     policy: &LiqMapPolicy,
 ) -> Option<IntervalPlan> {
+    build_interval_plan_view(LiqInputView::seed(inputs), symbol, start, policy)
+}
+
+pub fn build_interval_plan_view(
+    inputs: LiqInputView<'_>,
+    symbol: Symbol,
+    start: Ts,
+    policy: &LiqMapPolicy,
+) -> Option<IntervalPlan> {
     let end = Ts(start.0 + STEP_US);
-    let from = inputs.minutes.partition_point(|m| m.open_time < start);
-    let to = inputs.minutes.partition_point(|m| m.open_time < end);
-    let minutes = &inputs.minutes[from..to];
-    let minute_admitted = minutes.iter().map(|m| m.admitted_at).max().unwrap_or(end);
-    let admitted_at = oi_end_admission(&inputs.oi, end)?
-        .max(minute_admitted)
-        .max(end);
+    let minute_admitted = inputs
+        .minutes(start, end)
+        .map(|m| m.admitted_at)
+        .max()
+        .unwrap_or(end);
+    let admitted_at = oi_end_admission(inputs, end)?.max(minute_admitted).max(end);
     let tilt = top_tilt_ppm(inputs, start, end, admitted_at, policy.top_tilt_gain_ppm);
-    let slices: Vec<PlanSlice> = minutes
-        .iter()
+    let slices: Vec<PlanSlice> = inputs
+        .minutes(start, end)
         .filter_map(|m| build_slice(m, tilt, policy.p_long_bound_ppm))
         .collect();
     let volume_total = slices.iter().map(|s| s.volume_share_num).sum();

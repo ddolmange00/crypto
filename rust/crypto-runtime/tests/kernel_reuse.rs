@@ -6,7 +6,9 @@ use crypto_domain::canonical::encode_canonical;
 use crypto_domain::num::Px;
 use crypto_domain::symbol::{Symbol, Venue};
 use crypto_runtime::replay::kernel_input_identity::hash_mmr_terms;
-use crypto_runtime::replay::kernel_run::load_kernel_run;
+use crypto_runtime::replay::kernel_run::{
+    KernelRunSpec, build_lake_tape, load_kernel_run, open_lakes,
+};
 use crypto_runtime::replay::kernel_stage::{
     KernelStageCommand, TapeChunking, build_run_spec, execute_kernel_stage,
 };
@@ -32,9 +34,19 @@ impl FreeSpaceProbe for Plenty {
 }
 
 fn ingest_bars(root: &Path, start: i64, count: i64, price: i64) -> Fallible<()> {
+    ingest_transformed_bars(root, start, count, price, None)
+}
+
+fn ingest_transformed_bars(
+    root: &Path,
+    start: i64,
+    count: i64,
+    price: i64,
+    transform: Option<&dyn Fn(&mut BarRow)>,
+) -> Fallible<()> {
     let lake = root.join("lake");
     std::fs::create_dir_all(&lake)?;
-    let rows: Vec<_> = (0..count)
+    let mut rows: Vec<_> = (0..count)
         .map(|index| BarRow {
             open_time_us: start + index * MIN,
             revision: 0,
@@ -50,6 +62,11 @@ fn ingest_bars(root: &Path, start: i64, count: i64, price: i64) -> Fallible<()> 
             taker_buy_quote_volume_e8: Some(i128::from(price) / 2),
         })
         .collect();
+    if let Some(transform) = transform {
+        for row in &mut rows {
+            transform(row);
+        }
+    }
     let preflight = Preflight {
         min_free: ByteSize(1024 * 1024),
         write_multiplier: DecimalMilli(1500),
@@ -95,6 +112,13 @@ fn ingest_bars(root: &Path, start: i64, count: i64, price: i64) -> Fallible<()> 
 }
 
 fn command(root: &Path) -> Fallible<KernelStageCommand> {
+    command_with_bar_transform(root, None)
+}
+
+fn command_with_bar_transform(
+    root: &Path,
+    transform: Option<&dyn Fn(&mut BarRow)>,
+) -> Fallible<KernelStageCommand> {
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let ledger = root.join("holdout.jsonl");
     let mut seed = encode_canonical(&json!({
@@ -161,7 +185,7 @@ fn command(root: &Path) -> Fallible<KernelStageCommand> {
             "schema": "crypto.v3.macro_surprise.v1", "rows": []
         }))?,
     )?;
-    ingest_bars(root, FROM, 60, 4_200_000_000_000)?;
+    ingest_transformed_bars(root, FROM, 60, 4_200_000_000_000, transform)?;
     let registry_manifest = root.join("registry.toml");
     std::fs::copy(
         repo.join("config/v3/strategy_registry.v1.toml"),
@@ -312,6 +336,128 @@ fn first_header(path: &Path) -> Fallible<Value> {
     Ok(serde_json::from_str(text.lines().next().ok_or("header")?)?)
 }
 
+fn isolated_spec(command: &KernelStageCommand) -> Fallible<KernelRunSpec> {
+    let ledger = HoldoutLedger::load(&command.ledger)?;
+    let valid = load_manifest_for_stage(&command.manifest, &command.ledger, &ledger, "kernel")?;
+    Ok(build_run_spec(&valid, &valid.windows[0], command)?)
+}
+
+#[test]
+fn archive_replay_checks_run_and_warmup_receipts_before_using_borrowed_history() -> Fallible<()> {
+    assert_supported_receipt_boundary()?;
+    assert_unsupported_run_receipts()?;
+    assert_unsupported_warmup_receipt()?;
+    assert_receipt_after_run_end_is_not_admitted()?;
+    Ok(())
+}
+
+fn assert_supported_receipt_boundary() -> Fallible<()> {
+    let baseline_dir = tempfile::tempdir()?;
+    let baseline_command = command(baseline_dir.path())?;
+    let baseline = load_kernel_run(&isolated_spec(&baseline_command)?, None)?;
+    let delayed_dir = tempfile::tempdir()?;
+    let at = FROM + 3 * MIN;
+    let transform = |row: &mut BarRow| {
+        if row.open_time_us == at - MIN {
+            row.available_at_us = at + 3_000_000;
+        }
+    };
+    let delayed_command = command_with_bar_transform(delayed_dir.path(), Some(&transform))?;
+    let delayed = load_kernel_run(&isolated_spec(&delayed_command)?, None)?;
+    let step = delayed.tape.steps.get(2).ok_or("third minute")?;
+    assert_eq!(step.batch.decision_at.0, at);
+    assert_eq!(step.batch.boundary.0, at);
+    assert!(step.batch.events.iter().any(|event| {
+        matches!(
+            step.payloads.get(&event.event_id),
+            Some(crypto_runtime::kernel::EventPayload::Bar(bar))
+                if bar.open_time.0 == at - MIN && !bar.late
+        )
+    }));
+    assert_eq!(delayed.tape.tape_hash, baseline.tape.tape_hash);
+    assert_ne!(
+        delayed.fingerprint.config_hashes.get("datasets"),
+        baseline.fingerprint.config_hashes.get("datasets"),
+        "source identity retains the receipt even within the same modeled barrier"
+    );
+    Ok(())
+}
+
+fn assert_unsupported_run_receipts() -> Fallible<()> {
+    for delay in [3_000_001, 3_400_000, 61_000_000] {
+        let dir = tempfile::tempdir()?;
+        let transform = |row: &mut BarRow| {
+            if row.open_time_us == FROM + 2 * MIN {
+                row.available_at_us += delay;
+            }
+        };
+        let command = command_with_bar_transform(dir.path(), Some(&transform))?;
+        let spec = isolated_spec(&command)?;
+        let failure = load_kernel_run(&spec, None)
+            .err()
+            .ok_or("future source receipt entered borrowed replay history")?;
+        assert!(
+            failure.to_string().contains("replay.pit.v1 rejects"),
+            "delay={delay}: {failure}"
+        );
+        let ledger = HoldoutLedger::load(&spec.ledger)?;
+        let lakes = open_lakes(&spec, &ledger)?;
+        let failure = build_lake_tape(&spec, &lakes)
+            .err()
+            .ok_or("future source receipt entered the original close's Tape cut")?;
+        assert!(
+            failure.to_string().contains("replay.pit.v1 rejects"),
+            "delay={delay}: {failure}"
+        );
+    }
+    Ok(())
+}
+
+fn assert_unsupported_warmup_receipt() -> Fallible<()> {
+    let dir = tempfile::tempdir()?;
+    let command = command(dir.path())?;
+    let start = FROM - 60 * MIN;
+    let transform = |row: &mut BarRow| {
+        if row.open_time_us == start + 2 * MIN {
+            row.available_at_us += 3_400_000;
+        }
+    };
+    ingest_transformed_bars(dir.path(), start, 60, 4_100_000_000_000, Some(&transform))?;
+    let spec = isolated_spec(&command)?;
+    let failure = load_kernel_run(&spec, None)
+        .err()
+        .ok_or("late warmup source was materialized into earlier higher-timeframe history")?;
+    assert!(
+        failure.to_string().contains("replay.pit.v1 rejects"),
+        "{failure}"
+    );
+    Ok(())
+}
+
+fn assert_receipt_after_run_end_is_not_admitted() -> Fallible<()> {
+    let dir = tempfile::tempdir()?;
+    let transform = |row: &mut BarRow| {
+        if row.open_time_us == FROM + 59 * MIN {
+            row.available_at_us += 250_000;
+        }
+    };
+    let command = command_with_bar_transform(dir.path(), Some(&transform))?;
+    let spec = isolated_spec(&command)?;
+    let loaded = load_kernel_run(&spec, None)?;
+    assert_eq!(loaded.tape.steps.len(), 60);
+    assert!(loaded.tape.steps.windows(2).all(|pair| {
+        pair[0].batch.decision_at < pair[1].batch.decision_at
+            && pair[0].batch.boundary < pair[1].batch.boundary
+    }));
+    let last = loaded.tape.steps.last().ok_or("final cut")?;
+    assert_eq!(last.batch.decision_at.0, spec.to_us);
+    assert!(
+        last.payloads.is_empty(),
+        "receipt after --to must remain unseen"
+    );
+    Ok(())
+}
+
 #[test]
 fn mmr_semantics_change_identity_but_comments_do_not() -> Fallible<()> {
     let dir = tempfile::tempdir()?;
@@ -372,7 +518,7 @@ fn explicit_registry_startup_is_pinned_and_source_changes_or_missing_setup_are_r
     let mut declared: RegistryDeclaration = toml::from_str(&text)?;
     let key = PackageKey {
         id: "REFERENCE_A".to_string(),
-        version: "0.36.0".to_string(),
+        version: "0.46.0".to_string(),
     };
     let catalog = load_bundle_catalog(&command.strategies_root)?;
     let bundle = catalog.fetch(&key).ok_or("reference A")?;

@@ -4,8 +4,8 @@
 //! temp + fsync + rename, and the ledger row carries only [`ExternalPayloadRef`]. Writing the
 //! same content twice is a no-op after verifying the existing file; a file with the right name
 //! but other content is refused, never overwritten.
-use std::fs;
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use crypto_domain::ids::Digest32;
@@ -62,10 +62,40 @@ pub(crate) fn read_blob(
     reference: &ExternalPayloadRef,
 ) -> Result<Vec<u8>, LedgerError> {
     let path = blob_path(blob_dir, reference);
-    let bytes = fs::read(&path).map_err(LedgerError::io(&path))?;
+    read_blob_at(&path, reference, reference.bytes)
+}
+
+/// The caller's original payload bound is checked before allocating the declared body.
+pub(crate) fn read_blob_at(
+    path: &Path,
+    reference: &ExternalPayloadRef,
+    max_bytes: u64,
+) -> Result<Vec<u8>, LedgerError> {
+    let invalid = |reason: &str| LedgerError::ExternalPayload {
+        path: path.to_path_buf(),
+        reason: reason.into(),
+    };
+    if reference.bytes > max_bytes {
+        return Err(invalid("declared payload exceeds reader policy"));
+    }
+    let length = usize::try_from(reference.bytes)
+        .map_err(|_| invalid("declared payload does not fit allocation size"))?;
+    let mut file = File::open(path).map_err(LedgerError::io(path))?;
+    if file.metadata().map_err(LedgerError::io(path))?.len() != reference.bytes {
+        return Err(invalid("external payload byte count differs"));
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(length)
+        .map_err(|_| invalid("external payload allocation refused"))?;
+    bytes.resize(length, 0);
+    file.read_exact(&mut bytes).map_err(LedgerError::io(path))?;
+    if file.read(&mut [0; 1]).map_err(LedgerError::io(path))? != 0 {
+        return Err(invalid("external payload grew while reading"));
+    }
     if reference_of(&bytes) != *reference {
         return Err(LedgerError::ExternalPayload {
-            path,
+            path: path.to_path_buf(),
             reason: format!(
                 "content does not match sha256 {} / {} bytes",
                 reference.sha256.to_hex(),

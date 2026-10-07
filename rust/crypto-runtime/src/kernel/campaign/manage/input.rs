@@ -154,7 +154,7 @@ impl StepCampaign<'_> {
             build: crate::kernel::campaign::booking::build_phase(c),
             inventory: c.inventory(),
             avg_px: avg,
-            tick: self.config.tick,
+            tick: spec.tick,
             step: spec.step,
             resting_increase: state
                 .orders
@@ -229,7 +229,7 @@ impl StepCampaign<'_> {
             ),
             |t| (t.zone, t.eps),
         );
-        let slip = crate::kernel::protection::compute_exit_slip(lane, self.config);
+        let slip = crate::kernel::protection::compute_exit_slip(lane, self.config, self.at)?;
         let rate = self.config.policies.fees.maker.0 + self.config.policies.fees.taker.0;
         let per_unit = (i128::from(avg.0) * i128::from(rate) + i128::from(E8) - 1) / i128::from(E8);
         let c_rt = Px(i64::try_from(per_unit).map_err(manage_error)? + slip.0);

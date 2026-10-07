@@ -33,13 +33,20 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import json
 import os
 import re
+import shlex
 import signal
 import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
@@ -72,6 +79,18 @@ HEARTBEAT_WARN_SEC = 300.0
 
 DEFAULT_GRACE_SEC = 20.0
 DEFAULT_LOG_LINES = 8
+# Unverified initial diagnostic resource bounds; no trading parameter or logfile rewrite.
+LOG_TAIL_CHUNK_BYTES = 64 << 10
+LOG_TAIL_MAX_BYTES = 1 << 20
+
+# Resident config parser and ledger payload bounds match native owners.
+NATIVE_CONFIG_BYTES = 128 << 10
+NATIVE_AUTHORITY_BYTES = 16 << 10
+DEFAULT_NATIVE_CONFIG = "config/v3/resident.toml"
+NATIVE_OPERATOR_ACTIONS = frozenset({"kill-manual", "kill-clear"})
+_V3_CONTRACTS_SRC = ROOT / "python" / "src"
+_NATIVE_OPERATOR_SOURCE = "native:scripts.ops.crypto_ctl.queue_native_operator"
+_NATIVE_ACTIVATION_SOURCE = "native:scripts.ops.crypto_ctl.queue_native_activation"
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -648,13 +667,31 @@ def heartbeat_age_sec() -> Optional[float]:
 
 
 def log_tail(path: Path, lines: int) -> List[str]:
-    if not path.exists():
+    if lines <= 0:
         return []
     try:
-        content = path.read_text(encoding="utf-8", errors="replace")
+        with path.open("rb") as stream:
+            position = stream.seek(0, os.SEEK_END)
+            chunks: List[bytes] = []
+            read_bytes = newline_count = 0
+            while position > 0 and read_bytes < LOG_TAIL_MAX_BYTES and newline_count <= lines:
+                size = min(position, LOG_TAIL_CHUNK_BYTES, LOG_TAIL_MAX_BYTES - read_bytes)
+                position -= size
+                stream.seek(position)
+                chunk = stream.read(size)
+                chunks.append(chunk)
+                read_bytes += len(chunk)
+                newline_count += chunk.count(b"\n")
     except OSError:
         return []
-    return content.splitlines()[-lines:]
+    tail = b"".join(reversed(chunks)).decode("utf-8", errors="replace").splitlines()
+    if position > 0:
+        # The leading fragment may begin inside a UTF-8 character or physical log line.
+        tail = tail[1:]
+    selected = tail[-lines:]
+    if position > 0 and len(selected) < lines:
+        selected.insert(0, f"[로그 tail 범위 제한: 마지막 {LOG_TAIL_MAX_BYTES}bytes만 확인]")
+    return selected
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -720,6 +757,8 @@ def status_bot(log_lines: int) -> int:
     else:
         say(f"  kill 상태: ✅ 정상 (kill_entries=0, epoch={ks['kill_epoch']})")
 
+    print_authority_comparison(ks, DEFAULT_NATIVE_CONFIG)
+
     pos = open_positions()
     say(f"  열린 포지션: {pos if pos is not None else '미확인'}")
 
@@ -728,7 +767,7 @@ def status_bot(log_lines: int) -> int:
     for line in tail:
         say(f"      | {line}")
     if not tail:
-        say("      | (비어 있음)")
+        say("      | (표시 생략: --log-lines 0)" if log_lines <= 0 else "      | (읽을 로그 없음 또는 조회 불가)")
 
     # 한 줄 종합 판정 — 대표님이 이 줄만 봐도 되게.
     working = bool(procs) and hb is not None and hb <= HEARTBEAT_WARN_SEC
@@ -923,14 +962,15 @@ def _stop_procs(
     dry_run: bool,
     *,
     windows_graceful_request=None,
+    graceful_request=None,
 ) -> int:
     if not procs:
         say(f"  {label}: 미가동 — 종료할 프로세스 없음")
         return 0
     pids = [p.pid for p in procs]
     soft_label = (
-        "local named-event"
-        if _IS_WINDOWS and windows_graceful_request is not None
+        "resident stopfile" if graceful_request is not None else "local named-event"
+        if graceful_request is not None or (_IS_WINDOWS and windows_graceful_request is not None)
         else ("taskkill" if _IS_WINDOWS else "SIGTERM")
     )
     hard_label = "taskkill /F" if _IS_WINDOWS else "SIGKILL"
@@ -946,7 +986,17 @@ def _stop_procs(
         return 0
 
     requested = False
-    if _IS_WINDOWS and windows_graceful_request is not None:
+    if graceful_request is not None:
+        # A failed ownership-proven stopfile must not fall through to an unrelated stop method.
+        try:
+            requested = bool(graceful_request())
+        except OSError as exc:
+            say(f"  ⛔ resident stopfile 요청 실패 ({exc})")
+            return 2
+        if not requested:
+            return 2
+        say("  resident stopfile → native graceful cleanup 요청")
+    elif _IS_WINDOWS and windows_graceful_request is not None:
         try:
             requested = bool(windows_graceful_request())
             if requested:
@@ -1013,6 +1063,456 @@ def stop_bot(grace: float, dry_run: bool, *, record_desire: bool = True) -> int:
     )
 
 
+@dataclass(frozen=True)
+class NativeConfig:
+    path: Path
+    ledger: Path
+    lifecycle: Path
+    control_inbox: Path
+    storage_policy: Path
+
+    @property
+    def lock(self) -> Path:
+        path = Path(str(self.ledger) + ".lock")
+        if path.is_symlink():
+            raise ValueError("native ledger lease cannot be a symlink")
+        _native_path(str(path))
+        return path
+
+    @property
+    def desired(self) -> Path:
+        path = self.lifecycle / "autotrade_enabled"
+        if path.is_symlink():
+            raise ValueError("native lifecycle desire cannot be a symlink")
+        return path
+
+
+def _native_path(value: object, *, allow_repository_root: bool = False) -> Path:
+    if not isinstance(value, str) or not value.strip() or "\0" in value:
+        raise ValueError("native path must be nonblank text")
+    path = Path(value)
+    if ".." in path.parts:
+        raise ValueError("native parent path is forbidden")
+    root = ROOT.resolve(strict=True)
+    resolved = (path if path.is_absolute() else root / path).resolve()
+    if not resolved.is_relative_to(root) or (resolved == root and not allow_repository_root):
+        raise ValueError("native path escapes repository")
+    return resolved
+
+
+def read_native_config(value: str = DEFAULT_NATIVE_CONFIG) -> NativeConfig:
+    path = _native_path(value)
+    with path.open("rb") as stream:
+        raw = stream.read(NATIVE_CONFIG_BYTES + 1)
+    if len(raw) > NATIVE_CONFIG_BYTES:
+        raise ValueError("resident config byte limit")
+    config = tomllib.loads(raw.decode("utf-8"))
+    if (config.get("schema") != "crypto.v3.resident.v1" or not isinstance(config.get("name"), str)
+            or not config["name"].strip() or len(config["name"].encode("utf-8")) > 128):
+        raise ValueError("resident config schema/name")
+    for field in ("seed_at_us", "checkpoint_every_us", "max_checkpoint_file_bytes", "max_checkpoint_tokens",
+                  "max_snapshot_entries", "max_snapshot_text_bytes", "max_pending_events",
+                  "max_pending_bytes", "retained_minutes", "trend_bars", "tick_e8"):
+        value = config.get(field)
+        if type(value) is not int or value < (0 if field == "seed_at_us" else 1):
+            raise ValueError(f"resident config invalid {field}")
+    paths = {field: _native_path(config.get(field), allow_repository_root=field == "checkpoint_root") for field in (
+        "lake_root", "holdout_ledger", "mmr_table", "strategies_root", "registry_manifest",
+        "storage_policy", "architecture", "ledger_path", "genesis_path", "origin_path", "checkpoint_root",
+        "readmodel_root", "control_inbox")}
+    if len({paths[field] for field in ("ledger_path", "genesis_path", "origin_path", "control_inbox")}) != 4:
+        raise ValueError("resident writer/source paths alias")
+    directory = config.get("checkpoint_directory")
+    if (not isinstance(directory, str) or not directory or any(c in directory for c in "\\:")
+            or directory.startswith("/") or any(p in ("", ".", "..") for p in directory.split("/"))):
+        raise ValueError("resident checkpoint directory")
+    return NativeConfig(path, paths["ledger_path"], _native_path("data/runtime_v3/lifecycle"),
+                        paths["control_inbox"], paths["storage_policy"])
+
+
+def queue_native_operator(config: NativeConfig, action: str, args: argparse.Namespace) -> int:
+    """ONE allowlisted CLI call site; an inbox commit is QUEUED, never Kernel confirmation."""
+    if action not in NATIVE_OPERATOR_ACTIONS:
+        raise ValueError("unsupported native operator action")
+    if getattr(args, "entries_only", False) and action != "kill-manual":
+        raise ValueError("--entries-only applies to kill-manual only")
+    reason = getattr(args, "reason", None)
+    nonce = getattr(args, "nonce", None)
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError('native operator command requires --reason "<note>"')
+    if nonce is not None and (not isinstance(nonce, str) or not nonce.strip()):
+        raise ValueError("native operator nonce must be nonblank text")
+    mode = ("KILL_CLEAR" if action == "kill-clear" else
+            "KILL_ENTRIES" if getattr(args, "entries_only", False) else "KILL_FLATTEN")
+    # stdlib-only contracts; loading them neither imports Arm A nor reads credentials.
+    if str(_V3_CONTRACTS_SRC) not in sys.path:
+        sys.path.append(str(_V3_CONTRACTS_SRC))
+    from crypto_contracts.operator_inbox import inbox_path, operator_command
+
+    data_root = _native_path("data")
+    if not data_root.is_dir():
+        raise ValueError("native operator data root must already exist")
+    writer_path = _native_path(str(inbox_path(data_root)))
+    if writer_path != config.control_inbox or _native_path(str(config.control_inbox)) != writer_path:
+        raise ValueError("resident control_inbox differs from the single writer canonical path")
+    if args.dry_run:
+        say(f"  [dry-run] native operator {mode}: 기록하지 않음; inbox={writer_path}")
+        return 0
+    record = operator_command(mode, reason, _NATIVE_OPERATOR_SOURCE,
+                              data_root=data_root, nonce=nonce, storage_policy=config.storage_policy)
+    say("  native operator " + json.dumps({
+        "status": "QUEUED", "seq": record.seq, "nonce": record.nonce,
+        "command": record.command, "reason": record.reason,
+        "requested_by": record.requested_by, "requested_at_us": record.requested_at_us,
+    }, ensure_ascii=False, separators=(",", ":")))
+    say("  기록 성공은 적용/권한 해제 증거가 아닙니다. 확정 cut의 applied_inbox_seq "
+        "(Kernel.last_inbox_seq)와 실제 AuthorityChanged를 구분해 확인하십시오"
+        "(no-op은 mode 변경 행이 없음).")
+    return 0
+
+
+def queue_native_activation(config: NativeConfig, args: argparse.Namespace) -> int:
+    """Fixed local caller; original PackageActivation body is separate from kill commands."""
+    if (getattr(args, "reason", None) is not None or getattr(args, "nonce", None) is not None
+            or getattr(args, "entries_only", False)):
+        raise ValueError("activation time/nonce come from its original request; kill options are forbidden")
+    request_path = _native_path(getattr(args, "activation_request", None))
+    if not request_path.is_file():
+        raise ValueError("activation request must be an existing repository file")
+    if str(_V3_CONTRACTS_SRC) not in sys.path:
+        sys.path.append(str(_V3_CONTRACTS_SRC))
+    from crypto_contracts.operator_inbox import (
+        MAX_ACTIVATION_REQUEST_BYTES, inbox_path, package_activation, read_activation_request,
+    )
+
+    data_root = _native_path("data")
+    if not data_root.is_dir():
+        raise ValueError("native activation data root must already exist")
+    writer_path = _native_path(str(inbox_path(data_root)))
+    if writer_path != config.control_inbox or _native_path(str(config.control_inbox)) != writer_path:
+        raise ValueError("resident control_inbox differs from the single writer canonical path")
+    with request_path.open("rb") as stream:
+        raw = stream.read(MAX_ACTIVATION_REQUEST_BYTES + 1)
+    request, _body, request_hash = read_activation_request(raw)
+    if args.dry_run:
+        say(f"  [dry-run] native activation: 기록하지 않음; inbox={writer_path}, "
+            f"command_id={request['command_id']!r}, request_hash={request_hash}")
+        return 0
+    record = package_activation(raw, _NATIVE_ACTIVATION_SOURCE, data_root=data_root,
+                                storage_policy=config.storage_policy)
+    from dataclasses import asdict
+
+    say("  native activation " + json.dumps({
+        "status": "QUEUED", "transport_seq": record.seq, "command_id": record.command_id,
+        "nonce": record.nonce, "request_hash": record.request_hash,
+        "requested_at": request["requested_at"], "requested_by": record.requested_by,
+        "submitted_at_us": record.submitted_at_us,
+        "storage_admission": asdict(record.storage),
+    }, ensure_ascii=False, separators=(",", ":")))
+    say("  이것은 local transport 기록입니다. transport_seq는 kill cursor가 아니며 "
+        "원래 RegistryJournal/Tape의 확정 PackageActivation 수신증만 적용/거부를 증명합니다.")
+    return 0
+
+
+def _native_binary() -> Path:
+    return _native_path("rust/target/debug/crypto-runtime.exe" if _IS_WINDOWS else
+                        "rust/target/debug/crypto-runtime")
+
+
+def _native_argv(command: str) -> list[str]:
+    return [p.strip('"') for p in shlex.split(command, posix=not _IS_WINDOWS)]
+
+
+def _native_report(command: str, config: NativeConfig) -> Optional[Path]:
+    try:
+        argv = _native_argv(command)
+        if len(argv) < 2 or _native_path(argv[0]) != _native_binary() or argv[1] != "resident":
+            return None
+        args = argv[2:]
+        # Exact root-owned native resident contract; admin/dry-run commands cannot match.
+        if args.count("--run") != 1 or args.count("--config") != 1 or args.count("--report") != 1:
+            return None
+        if args.count("--for") != 1 or len(args) != 7:
+            return None
+        if _native_path(args[args.index("--config") + 1]) != config.path:
+            return None
+        report = _native_path(args[args.index("--report") + 1])
+        if report.parent != config.lifecycle or report.suffix != ".json":
+            return None
+        return report
+    except (ValueError, IndexError, OSError):
+        return None
+
+
+def _native_lock_operation(fd: int, *, unlock: bool = False) -> None:
+    if _IS_WINDOWS:
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def native_lock_is_held(path: Path) -> Optional[bool]:
+    try:
+        fd = os.open(path, os.O_RDWR)  # Never create/truncate the ledger owner's lease.
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        try:
+            _native_lock_operation(fd)
+        except OSError as exc:
+            return True if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) else None
+        _native_lock_operation(fd, unlock=True)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _native_lock_pid(config: NativeConfig) -> Optional[int]:
+    try:
+        with config.lock.open("rb") as stream:
+            raw = stream.read(4097)  # Diagnostic owner identity only; OS lock remains authority.
+        if len(raw) > 4096:
+            return None
+        owner = json.loads(raw)
+        if (type(owner.get("pid")) is int and owner["pid"] > 0
+                and isinstance(owner.get("boot_id"), str)
+                and re.fullmatch(r"resident-[0-9a-f]{64}", owner["boot_id"])):
+            return owner["pid"]
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def find_native_processes(config: NativeConfig) -> List[ProcessMatch]:
+    owner = _native_lock_pid(config) if native_lock_is_held(config.lock) is True else None
+    matches = []
+    for pid, etime, command in _ps_lines():
+        if pid == os.getpid() or _native_report(command, config) is None:
+            continue
+        cwd = proc_cwd(pid)
+        if cwd is not None:
+            try:
+                if Path(cwd).resolve() != ROOT.resolve():
+                    continue
+            except OSError as exc:
+                raise ProcessEnumerationUnavailable("native cwd 검증 불가") from exc
+        proofs = (["cwd"] if cwd is not None else []) + (["ledger-lock"] if pid == owner else [])
+        if proofs:
+            matches.append(ProcessMatch(pid, etime, command, cwd, proofs))
+        else:
+            raise ProcessEnumerationUnavailable(f"native PID {pid} cwd/ledger lease 소유 미확인")
+    return matches
+
+
+def _native_json(raw: object) -> object:
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate native JSON key")
+            result[key] = value
+        return result
+    return json.loads(raw, object_pairs_hook=unique_pairs)
+
+
+def native_authority(config: NativeConfig) -> Optional[dict]:
+    """Latest durable AuthorityChanged row, bounded and RO; current checkpoint cursor is separate."""
+    db = _ro_connect(config.ledger)
+    if db is None:
+        return None
+    try:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        meta = db.execute("SELECT format,genesis_run_key FROM ledger_meta WHERE id=1").fetchone()
+        if not meta or meta[0] != "crypto.v3.ledger.v1" or not re.fullmatch(r"[0-9a-f]{64}", meta[1]):
+            return None
+        row = db.execute("SELECT seq,available_at_us,CASE WHEN length(CAST(payload AS BLOB)) <= ? "
+                         "THEN payload ELSE NULL END FROM ledger WHERE kind='AuthorityChanged' "
+                         "ORDER BY seq DESC LIMIT 1", (NATIVE_AUTHORITY_BYTES,)).fetchone()
+        if row is None or type(row[0]) is not int or row[0] <= 0 or type(row[1]) is not int:
+            return None
+        payload = _native_json(row[2])
+        state = payload["state"]
+        if (set(payload) != {"inbox_seq", "state"} or set(state) != {
+                "kill_epoch", "mode", "reason", "tripped_at", "available_at"}
+                or type(state["kill_epoch"]) is not int or state["kill_epoch"] < 1
+                or state["mode"] not in ("CLEAR", "KILL_ENTRIES", "KILL_FLATTEN")
+                or not isinstance(state["reason"], str) or not state["reason"].strip()
+                or any(type(state[k]) is not int or state[k] < 0 for k in ("tripped_at", "available_at"))
+                or state["available_at"] != row[1] or state["tripped_at"] > state["available_at"]
+                or (payload["inbox_seq"] is not None and (
+                    type(payload["inbox_seq"]) is not int or payload["inbox_seq"] < 1))):
+            return None
+        return {**state, "ledger_seq": row[0], "inbox_seq": payload["inbox_seq"]}
+    except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    finally:
+        db.close()
+
+
+def print_authority_comparison(arm: Optional[dict], config_path: str) -> Optional[dict]:
+    try:
+        native = native_authority(read_native_config(config_path))
+    except (OSError, ValueError):
+        native = None
+    arm_mode = None
+    if arm is not None:
+        if not arm["kill_entries"]:
+            arm_mode = "CLEAR"
+        else:
+            flatten = kill_flattens(arm)
+            arm_mode = None if flatten is None else "KILL_FLATTEN" if flatten else "KILL_ENTRIES"
+    say(f"  Arm A authority: mode={arm_mode or '미확인'}, epoch={arm['kill_epoch'] if arm else '미확인'}")
+    if native is None:
+        say("  native v3 durable authority: 미확인 (config/원장 AuthorityChanged 조회·검증 불가)")
+        say("  authority 비교: 미확인 — 해제나 동기화로 해석하지 않습니다.")
+    else:
+        say(f"  native v3 durable authority: mode={native['mode']}, epoch={native['kill_epoch']}, "
+            f"reason={native['reason']!r}, ledger_seq={native['ledger_seq']} "
+            f"(마지막 AuthorityChanged inbox_seq={native['inbox_seq']})")
+        mismatch = arm is None or arm_mode != native["mode"] or arm["kill_epoch"] != native["kill_epoch"]
+        say("  authority 비교: " + ("⚠️ 불일치/미확인 — 두 authority를 별도로 확인하십시오." if mismatch
+                                  else "mode·epoch 일치 (각각 독립된 authority)"))
+    return native
+
+
+@contextmanager
+def _native_lifecycle_lease(config: NativeConfig, dry_run: bool):
+    if dry_run:
+        yield
+        return
+    config.lifecycle.mkdir(parents=True, exist_ok=True)
+    lease = config.lifecycle / "ctl.lock"
+    if lease.is_symlink():
+        raise ValueError("native lifecycle lease cannot be a symlink")
+    fd = os.open(_native_path(str(lease)), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        _native_lock_operation(fd)
+        try:
+            yield
+        finally:
+            _native_lock_operation(fd, unlock=True)
+    finally:
+        os.close(fd)
+
+
+def _native_desire(config: NativeConfig, enabled: bool, dry: bool) -> None:
+    if dry:
+        say(f"  [dry-run] native 운영 의사 → {'ON' if enabled else 'OFF'} ({config.desired})")
+    elif enabled:
+        _native_path(str(config.desired)).write_text(str(config.path) + "\n", encoding="utf-8")
+    else:
+        _native_path(str(config.desired))
+        config.desired.unlink(missing_ok=True)
+
+
+def _native_duration(value: str) -> str:
+    # Match native CLI's bounded positive duration argument; no shell evaluation.
+    if not re.fullmatch(r"[1-9][0-9]*(?:s|m|h)", value):
+        raise ValueError("native --for requires a positive duration (s/m/h)")
+    return value
+
+
+def start_native(config: NativeConfig, args: argparse.Namespace, *, record_desire: bool) -> int:
+    duration = _native_duration(getattr(args, "native_for", "24h"))
+    procs = find_native_processes(config)
+    if procs:
+        say(f"  native 이미 실행중 (PID {', '.join(str(p.pid) for p in procs)}) — 중복 기동 차단")
+        if record_desire:
+            _native_desire(config, True, args.dry_run)
+        return 0 if len(procs) == 1 else 2
+    held = native_lock_is_held(config.lock)
+    if held is not False:
+        say(f"  ⛔ native ledger lease {'점유 중' if held else '미확인'} — 기동 중단")
+        return 2
+    binary = _native_binary()
+    if not binary.is_file():
+        say(f"  ⛔ native binary 미확인 ({binary})")
+        return 2
+    report_arg = getattr(args, "native_report", None)
+    report = (_native_path(report_arg) if report_arg else
+              config.lifecycle / f"resident-{uuid.uuid4().hex}.json")
+    if report.parent != config.lifecycle or report.suffix != ".json":
+        raise ValueError("native report must be a .json file in owned runtime_v3/lifecycle")
+    if report.exists() or Path(str(report) + ".stop").exists():
+        raise ValueError("native report/stopfile already exists; existing evidence is preserved")
+    cmd = [str(binary), "resident", "--config", str(config.path), "--run", "--for", duration,
+           "--report", str(report)]
+    pid = _spawn(cmd, _native_path(str(LOG_DIR / "native_resident.log")),
+                 child_env(with_dotenv=False), args.dry_run)
+    if record_desire:
+        _native_desire(config, True, args.dry_run)
+    if pid is not None:
+        say(f"  native 기동 PID {pid}; report={report}")
+    return 0
+
+
+def stop_native(config: NativeConfig, args: argparse.Namespace, *, record_desire: bool) -> int:
+    procs = find_native_processes(config)
+    if not procs and native_lock_is_held(config.lock) is not False:
+        say("  ⛔ native 소유 프로세스 미확인 + ledger lease 점유/미확인 — 종료 판정 보류")
+        return 2
+    if record_desire:
+        _native_desire(config, False, args.dry_run)
+
+    def request_stop() -> bool:
+        reports = {_native_report(proc.command, config) for proc in procs}
+        if None in reports:
+            raise OSError("native process report ownership changed")
+        for report in reports:
+            stopfile = _native_path(str(report) + ".stop")
+            # Exclusivity preserves any existing operator file. Runtime receives only this run's fact.
+            fd = os.open(stopfile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, b"ctl native graceful stop\n")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        return True
+
+    return _stop_procs("native", procs, args.grace, args.dry_run, graceful_request=request_stop)
+
+
+def dispatch_native(action: str, args: argparse.Namespace) -> int:
+    try:
+        config = read_native_config(getattr(args, "config", DEFAULT_NATIVE_CONFIG))
+        if action in NATIVE_OPERATOR_ACTIONS:
+            return queue_native_operator(config, action, args)
+        if action == "activate":
+            return queue_native_activation(config, args)
+        if action == "status":
+            procs = find_native_processes(config)
+            _print_procs("native resident", procs)
+            held = native_lock_is_held(config.lock)
+            say(f"  native ledger lease: {'점유 중' if held is True else '해제됨' if held is False else '미확인'}")
+            authority = print_authority_comparison(kill_state(), str(config.path))
+            say("  native 종합: 프로세스·durable authority 관측; 시장 하트비트/실행 건강은 별도 확인")
+            return 0 if authority is not None and (bool(procs) == (held is True)) else 2
+        with _native_lifecycle_lease(config, args.dry_run):
+            if action == "keepalive":
+                if not config.desired.is_file():
+                    say("  native 운영 의사 OFF — 기동하지 않습니다.")
+                    return 0
+                desire = _native_path(str(config.desired))
+                if desire.stat().st_size > NATIVE_CONFIG_BYTES:
+                    raise ValueError("native lifecycle desire byte limit")
+                if desire.read_text(encoding="utf-8").strip() != str(config.path):
+                    raise ValueError("native keepalive config differs from durable lifecycle desire")
+            if action in ("stop", "restart"):
+                rc = stop_native(config, args, record_desire=action == "stop")
+                if rc != 0 or action == "stop":
+                    return rc
+            return start_native(config, args, record_desire=action == "start")
+    except (OSError, ValueError, sqlite3.Error, ImportError, ProcessEnumerationUnavailable) as exc:
+        say(f"  ⛔ native 제어 판정 보류: {exc}")
+        return 2
+
+
 # ──────────────────────────────────────────────────────────────────────
 # 디스패치
 # ──────────────────────────────────────────────────────────────────────
@@ -1035,6 +1535,12 @@ def dispatch(target: str, action: str, args: argparse.Namespace) -> int:
     except ProcessEnumerationUnavailable as exc:
         say(f"  ⛔ 프로세스 열람 불가 — {exc}")
         say("  ▶ 종합: 판정 보류(봇 가동 여부 미확인 — 미가동이 아니다).")
+        return 2
+
+    if getattr(args, "backend", "arm-a") == "native":
+        return dispatch_native(action, args)
+    if action in NATIVE_OPERATOR_ACTIONS or action == "activate":
+        say("  native operator 명령에는 --backend native가 필요합니다(Arm A 변경 없음).")
         return 2
 
     if action == "status":
@@ -1060,16 +1566,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="crypto_ctl",
         description="CRYPTO_PROJECT V3 운영 제어 — 봇 기동·종료·상태",
+        epilog="native kill-manual/kill-clear는 대표님 승인 후 호출하는 요청 기록이며 적용 확인은 별도입니다.",
     )
     parser.add_argument("target", choices=["bot"])
-    parser.add_argument("action", choices=["start", "stop", "restart", "status", "keepalive"])
+    parser.add_argument("action", choices=["start", "stop", "restart", "status", "keepalive",
+                                           "kill-manual", "kill-clear", "activate"])
+    parser.add_argument("--backend", choices=["arm-a", "native"], default="arm-a")
+    parser.add_argument("--config", default=DEFAULT_NATIVE_CONFIG, help="native resident TOML (repo root 기준)")
+    parser.add_argument("--for", dest="native_for", default="24h",
+                        help="native resident 최대 실행 시간 (예: 1h; 기본 24h, unverified initial)")
+    parser.add_argument("--report", dest="native_report", help="native runtime_v3/lifecycle/*.json 보고 경로")
     parser.add_argument("--dry-run", action="store_true",
-                        help="실제로 기동·종료하지 않고 수행할 절차만 출력")
+                        help="실제로 기동·종료·operator 기록하지 않고 수행할 절차만 출력")
     parser.add_argument("--grace", type=float, default=DEFAULT_GRACE_SEC,
                         help=f"SIGTERM 후 SIGKILL 까지 유예 초 (기본 {DEFAULT_GRACE_SEC:.0f})")
     parser.add_argument("--log-lines", type=int, default=DEFAULT_LOG_LINES,
                         help=f"status 에서 보여줄 로그 tail 줄수 (기본 {DEFAULT_LOG_LINES})")
+    parser.add_argument("--reason", help="native kill-manual/kill-clear 원래 운영자 사유(필수)")
+    parser.add_argument("--nonce", help="native operator 원래 멱등키; 같은 내용 재시도에 재사용")
+    parser.add_argument("--entries-only", action="store_true",
+                        help="native kill-manual만: 신규 증가 차단; 전체 감축 래치 해제 아님")
+    parser.add_argument("--activation-request", help="native activate: 원래 PackageActivation JSON 파일")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.action not in NATIVE_OPERATOR_ACTIONS and (args.reason is not None or
+                                                      args.nonce is not None or args.entries_only):
+        parser.error("operator options apply to native kill-manual/kill-clear only")
+    if args.action != "activate" and args.activation_request is not None:
+        parser.error("--activation-request applies to native activate only")
 
     say(f"CRYPTO_PROJECT ops :: {args.target} {args.action}"
         f"{' [dry-run]' if args.dry_run else ''}  (root={ROOT} | python={sys.executable})")

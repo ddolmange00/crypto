@@ -11,7 +11,7 @@
 //! period's levels still retire at that period's close (grid), so the absence is visible and never
 //! filled by older levels. The period after a hole has no ATR (its true range needs the missing
 //! close): its levels are unscaled and counted, like the series warm-up.
-use crypto_domain::num::{Px, Rate, Rounding};
+use crypto_domain::num::{Px, Rate, Rounding, Ts};
 use crypto_domain::time::Tf;
 
 use super::ProducerError;
@@ -26,8 +26,20 @@ pub(crate) fn record_period_levels(
     tick: Px,
     period_width: Rate,
 ) -> Result<(), ProducerError> {
+    record_period_levels_after(timeline, series, tick, period_width, None)
+}
+
+/// Records levels and unscaled counts only for period closes strictly after `after`.
+pub(crate) fn record_period_levels_after(
+    timeline: &mut Timeline,
+    series: &TfSeries<'_>,
+    tick: Px,
+    period_width: Rate,
+    after: Option<Ts>,
+) -> Result<(), ProducerError> {
     let with_close = matches!(series.tf, Tf::W1 | Tf::MO1);
-    for (index, bar) in series.bars.iter().enumerate() {
+    let first = after.map_or(0, |at| series.closes.partition_point(|close| *close <= at));
+    for (index, bar) in series.bars.iter().enumerate().skip(first) {
         let Some(atr) = series.atr[index] else {
             timeline.record_unscaled(series.closes[index], if with_close { 3 } else { 2 });
             continue;

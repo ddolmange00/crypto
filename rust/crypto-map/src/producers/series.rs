@@ -11,6 +11,7 @@ use crypto_domain::bar::Bar;
 use crypto_domain::num::Ts;
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
+use std::borrow::Cow;
 
 use super::{ProducerError, ProducerInput};
 use crate::atr::compute_wilder_atr_series;
@@ -20,12 +21,12 @@ pub(crate) struct TfSeries<'a> {
     pub tf: Tf,
     pub bars: &'a [Bar],
     /// `closes[i]` = exclusive end of `bars[i]` = its earliest `available_at`.
-    pub closes: Vec<Ts>,
-    pub atr: Vec<Option<f64>>,
+    pub closes: Cow<'a, [Ts]>,
+    pub atr: Cow<'a, [Option<f64>]>,
     /// Decision time of the input (every bar closed by it).
     pub decision_at: Ts,
     /// First bar index of every run of contiguous bars (0 and each bar that follows a hole).
-    run_starts: Vec<usize>,
+    pub(super) run_starts: Cow<'a, [usize]>,
 }
 
 impl<'a> TfSeries<'a> {
@@ -68,10 +69,10 @@ impl<'a> TfSeries<'a> {
         Ok(TfSeries {
             tf,
             bars,
-            closes,
-            atr,
+            closes: Cow::Owned(closes),
+            atr: Cow::Owned(atr),
             decision_at,
-            run_starts,
+            run_starts: Cow::Owned(run_starts),
         })
     }
 
@@ -163,6 +164,15 @@ pub(crate) struct SeriesSet<'a> {
 }
 
 impl<'a> SeriesSet<'a> {
+    pub(super) fn from_series([mo1, w1, d1, h4, h1]: [TfSeries<'a>; 5]) -> Self {
+        Self {
+            mo1,
+            w1,
+            d1,
+            h4,
+            h1,
+        }
+    }
     pub fn load(
         input: &ProducerInput<'a>,
         atr_period: u32,

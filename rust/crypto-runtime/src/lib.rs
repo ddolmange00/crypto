@@ -11,10 +11,15 @@
 //! `src/bin/crypto-runtime.rs` only parses arguments.
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+extern crate self as crypto_runtime;
+
 pub mod archive;
 pub mod bundle_cli;
 pub mod chain;
 pub mod config;
+pub mod control;
+pub mod decision_tape;
 pub mod dump;
 pub mod error;
 pub mod funnel;
@@ -24,6 +29,7 @@ pub mod lake;
 pub mod live;
 pub mod maintain;
 pub mod perf;
+pub mod projection;
 pub mod recipe_cli;
 pub mod recovery;
 pub mod replay;

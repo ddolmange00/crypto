@@ -39,9 +39,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crypto_data::barrier::BarrierPolicy;
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
 use crypto_domain::level::LevelEvent;
-use crypto_domain::num::{Px, Ts, Vol};
+use crypto_domain::num::{Dur, Px, Ts, Vol};
 use crypto_domain::time::Tf;
 use crypto_map::policy::{LsmPolicy, MapPolicy, TrendPolicy};
 use crypto_map::views::ViewSet;
@@ -155,6 +156,7 @@ impl MinuteFeed for LakeMinutes<'_, '_> {
 
 /// A lake row (`bar_ohlcv.v1`) as a finalized native 1m bar (as `BarBook::apply_rows`).
 fn build_minute_bar(source: SeriesId, row: &BarRow) -> Result<Bar, DumpError> {
+    validate_replay_publication(row)?;
     let revision = u32::try_from(row.revision).map_err(|_| DumpError::Revision {
         open_time_us: row.open_time_us,
         revision: row.revision,
@@ -172,6 +174,22 @@ fn build_minute_bar(source: SeriesId, row: &BarRow) -> Result<Bar, DumpError> {
         bar_source_revision: revision,
         late: false,
     })?)
+}
+
+/// Borrowed historical books cannot replay delayed publications or later corrections: they
+/// materialize the whole source before stepping. Enforce the declared replay.pit.v1 close
+/// barrier model before discarding publication metadata, rather than admit unsupported rows
+/// into an earlier cut. Native owned resident history retains its separate arrival path.
+fn validate_replay_publication(row: &BarRow) -> Result<(), DumpError> {
+    let close = Ts(row.open_time_us).checked_add(Dur::MINUTE)?;
+    let deadline = close.checked_add(BarrierPolicy::INITIAL.barrier_timeout)?;
+    if row.revision != 0 || row.available_at_us < close.0 || row.available_at_us > deadline.0 {
+        return Err(DumpError::History(format!(
+            "replay.pit.v1 rejects bar open={} revision={} available_at={}; expected revision 0 published in [{}, {}]; delayed/corrected bars require admission-aware owned history",
+            row.open_time_us, row.revision, row.available_at_us, close.0, deadline.0
+        )));
+    }
+    Ok(())
 }
 
 /// Runs `lsm dump` and writes `command.out` (summary line last).
@@ -211,7 +229,7 @@ pub fn execute_lsm_dump(command: &LsmDumpCommand) -> Result<LsmDumpSummary, Dump
     let ledger = HoldoutLedger::load(&source.ledger)?;
     let lake = LakeMonths::open(source, &ledger)?;
     let mut writer = JsonlWriter::create(&command.out)?;
-    let book = load_history_book(&lake, source, history_start, closes.1)?;
+    let book = load_replay_history_book(&lake, source, history_start, closes.1)?;
     let mut minutes = LakeMinutes::new(&lake, source);
     let counts = compute_lsm_closes(&book, &run, closes, &mut minutes, &mut writer)?;
     let summary = LsmDumpSummary {
@@ -238,11 +256,40 @@ pub fn load_history_book(
     history_start: Ts,
     last_close: Ts,
 ) -> Result<BarBook, DumpError> {
+    materialize_history_book(lake, source, history_start, last_close, false)
+}
+
+/// Borrowed replay history with its original publication model checked over warmup and run.
+/// A native resident seed uses load_history_book: all its selected rows are visible at the
+/// seed cut, and later arrivals are applied by its owned history rather than a preloaded book.
+pub fn load_replay_history_book(
+    lake: &LakeMonths<'_>,
+    source: &DumpSource,
+    history_start: Ts,
+    last_close: Ts,
+) -> Result<BarBook, DumpError> {
+    materialize_history_book(lake, source, history_start, last_close, true)
+}
+
+fn materialize_history_book(
+    lake: &LakeMonths<'_>,
+    source: &DumpSource,
+    history_start: Ts,
+    last_close: Ts,
+    validate_replay: bool,
+) -> Result<BarBook, DumpError> {
     let mut book = BarBook::new(source.venue, source.symbol)?;
     for (t0, t1) in split_months(history_start.0, last_close.0)? {
         for part in lake.read_window(t0, t1)? {
             match part {
-                MonthPart::Rows(rows) => book.apply_rows(&rows)?,
+                MonthPart::Rows(rows) => {
+                    if validate_replay {
+                        for row in &rows {
+                            validate_replay_publication(row)?;
+                        }
+                    }
+                    book.apply_rows(&rows)?;
+                }
                 MonthPart::Unread(span) => book.record_unread(span)?,
             }
         }
@@ -400,4 +447,42 @@ pub fn build_lsm_dump_line(summary: &LsmDumpSummary, out: &Path) -> String {
         summary.elapsed_ms,
         out.display()
     )
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use crypto_domain::symbol::{Symbol, Venue};
+
+    #[test]
+    fn a_later_revision_cannot_enter_the_close_barrier_as_original_ohlcv()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = SeriesId {
+            venue: Venue::BinanceUm,
+            symbol: Symbol::BTC,
+            origin: SeriesOrigin::Native,
+        };
+        let mut row = BarRow {
+            open_time_us: 0,
+            revision: 0,
+            available_at_us: Dur::MINUTE.0 + 250_000,
+            open_e8: 100_000_000,
+            high_e8: 110_000_000,
+            low_e8: 90_000_000,
+            close_e8: 105_000_000,
+            volume_e8: 1_000_000_000,
+            quote_volume_e8: None,
+            trade_count: None,
+            taker_buy_volume_e8: None,
+            taker_buy_quote_volume_e8: None,
+        };
+        let original = build_minute_bar(source, &row)?;
+        assert_eq!(original.close, Px(row.close_e8));
+        row.revision = 1;
+        row.close_e8 = 95_000_000;
+        let error =
+            build_minute_bar(source, &row).expect_err("correction cannot be an original bar");
+        assert!(error.to_string().contains("replay.pit.v1 rejects"));
+        Ok(())
+    }
 }

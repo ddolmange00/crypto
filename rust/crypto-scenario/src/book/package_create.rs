@@ -22,8 +22,10 @@ fn build_facts<'a>(
     symbol: &'a SymbolStep<'_>,
     stf: &StfStep<'_>,
     frame: &PackageFrame<'_>,
+    context_evidence: Option<crate::evidence::context::PackageEvidenceFrame>,
 ) -> FactSnapshot<'a> {
     FactSnapshot {
+        context_evidence: context_evidence.map(|e| (e, frame.kind.side())),
         trends: symbol.trends,
         capabilities: Some(&symbol.capabilities),
         alignment: Some(Observation {
@@ -71,7 +73,16 @@ pub(super) fn select_card_package(
         variant: frame.variant,
         kind: frame.kind,
         alignment: frame.alignment,
-        facts: build_facts(at, symbol, stf, frame),
+        facts: build_facts(
+            at,
+            symbol,
+            stf,
+            frame,
+            ctx.evidence
+                .iter()
+                .find(|feed| feed.symbol == symbol.symbol)
+                .and_then(|feed| feed.data_axes.package_evidence),
+        ),
     })?;
     ctx.out
         .package_decisions

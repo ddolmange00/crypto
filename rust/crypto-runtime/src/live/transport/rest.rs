@@ -15,6 +15,7 @@ use super::to_std_duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestReply {
     pub body: Vec<u8>,
+    pub requested_at: crypto_domain::num::Ts,
     pub received_at: crypto_domain::num::Ts,
 }
 
@@ -50,6 +51,7 @@ impl RestClient {
         let transport = |error: reqwest::Error| LiveError::Transport {
             detail: error.to_string(),
         };
+        let requested_at = clock.read_now();
         let response = self
             .http
             .get(request.url())
@@ -78,6 +80,7 @@ impl RestClient {
         let body = response.bytes().await.map_err(transport)?.to_vec();
         Ok(RestReply {
             body,
+            requested_at,
             received_at: clock.read_now(),
         })
     }

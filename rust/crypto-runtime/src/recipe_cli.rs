@@ -217,8 +217,33 @@ pub fn load_recipe_catalog(
     ),
     RecipeCliError,
 > {
-    let mut catalog: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
-    let mut members = Vec::new();
+    load_original_recipe_catalog(root)?.build_catalog()
+}
+
+/// Exact packages compiled by the original scan. Recovery never scans mutable membership.
+pub(crate) struct OriginalRecipeCatalog {
+    packages: Vec<CompiledPackage>,
+}
+#[derive(serde::Serialize)]
+pub(crate) struct RecipeCatalogCapture<'a> {
+    packages: Vec<(
+        &'a crypto_scenario::recipe::RecipePackage,
+        &'a crypto_scenario::recipe::PackageManifest,
+    )>,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecipeCatalogSnapshot {
+    packages: Vec<(
+        crypto_scenario::recipe::RecipePackage,
+        crypto_scenario::recipe::PackageManifest,
+    )>,
+}
+
+pub(crate) fn load_original_recipe_catalog(
+    root: &Path,
+) -> Result<OriginalRecipeCatalog, RecipeCliError> {
+    let mut packages = Vec::new();
     for dir in find_package_dirs(root)? {
         let compiled = match compile_dir(&dir)? {
             Ok(compiled) => compiled,
@@ -229,25 +254,105 @@ pub fn load_recipe_catalog(
                 });
             }
         };
-        members.push((
-            compiled.manifest.id.0.clone(),
-            compiled.manifest.version.clone(),
-            compiled.manifest.fingerprint.to_hex(),
-        ));
-        for kind in &compiled.package.scope.card_kinds {
-            catalog
-                .entry(*kind)
-                .or_default()
-                .push(compiled.recipe_version());
+        packages.push(compiled);
+    }
+    Ok(OriginalRecipeCatalog { packages })
+}
+impl OriginalRecipeCatalog {
+    pub(crate) fn capture(&self) -> RecipeCatalogCapture<'_> {
+        RecipeCatalogCapture {
+            packages: self
+                .packages
+                .iter()
+                .map(|p| (&p.package, &p.manifest))
+                .collect(),
         }
     }
-    members.sort();
-    let digest =
-        crypto_domain::ids::canonical_digest(PACKAGE_SET_TAG, &members).map_err(|error| {
-            RecipeCliError::Refused {
-                dir: root.display().to_string(),
-                reason: error.to_string(),
+    pub(crate) fn build_catalog(
+        &self,
+    ) -> Result<
+        (
+            std::collections::BTreeMap<
+                crypto_domain::scenario::CardKind,
+                Vec<crypto_domain::ids::RecipeVersion>,
+            >,
+            crypto_domain::ids::Digest32,
+        ),
+        RecipeCliError,
+    > {
+        let mut catalog: std::collections::BTreeMap<_, Vec<_>> = std::collections::BTreeMap::new();
+        let mut members = Vec::new();
+        for compiled in &self.packages {
+            members.push((
+                compiled.manifest.id.0.clone(),
+                compiled.manifest.version.clone(),
+                compiled.manifest.fingerprint.to_hex(),
+            ));
+            for kind in &compiled.package.scope.card_kinds {
+                catalog
+                    .entry(*kind)
+                    .or_default()
+                    .push(compiled.recipe_version());
             }
-        })?;
-    Ok((catalog, digest))
+        }
+        members.sort();
+        let digest =
+            crypto_domain::ids::canonical_digest(PACKAGE_SET_TAG, &members).map_err(|error| {
+                RecipeCliError::Refused {
+                    dir: "original recipe catalog".into(),
+                    reason: error.to_string(),
+                }
+            })?;
+        Ok((catalog, digest))
+    }
+}
+impl RecipeCatalogSnapshot {
+    pub(crate) fn restore(self) -> Result<OriginalRecipeCatalog, RecipeCliError> {
+        let refuse = |e: &dyn std::fmt::Display| RecipeCliError::Refused {
+            dir: "original recipe catalog".into(),
+            reason: e.to_string(),
+        };
+        let mut unique = std::collections::BTreeSet::new();
+        let mut previous = None;
+        let mut packages = Vec::with_capacity(self.packages.len());
+        for (package, manifest) in self.packages {
+            let key = (manifest.id.0.clone(), manifest.version.clone());
+            if previous.as_ref().is_some_and(|last| last >= &key) {
+                return Err(refuse(&"original recipe membership is not in source order"));
+            }
+            previous = Some(key);
+            let bytes = crypto_domain::canonical::encode_canonical(
+                &serde_json::to_value(&package).map_err(|e| refuse(&e))?,
+            )
+            .map_err(|e| refuse(&e))?;
+            let package = crypto_scenario::recipe::load_frozen_package(
+                &bytes,
+                &crypto_scenario::recipe::CampaignCommonBounds::INITIAL,
+            )
+            .map_err(|e| refuse(&e))?;
+            if manifest.schema != crypto_scenario::recipe::compile::MANIFEST_SCHEMA
+                || package.id != manifest.id.0
+                || package.version != manifest.version
+                || package.lifecycle != manifest.lifecycle
+                || crypto_domain::ids::canonical_digest(
+                    crypto_scenario::recipe::PACKAGE_TAG,
+                    &package,
+                )
+                .map_err(|e| refuse(&e))?
+                    != manifest.fingerprint
+                || !unique.insert((manifest.id.clone(), manifest.version.clone()))
+            {
+                return Err(refuse(&"original recipe body/manifest/membership differs"));
+            }
+            packages.push(CompiledPackage {
+                package,
+                manifest,
+                frozen: bytes,
+            });
+        }
+        if packages.is_empty() {
+            return Err(refuse(&"original recipe catalog empty"));
+        }
+        Ok(OriginalRecipeCatalog { packages })
+    }
 }

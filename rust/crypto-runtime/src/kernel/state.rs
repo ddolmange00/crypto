@@ -31,6 +31,9 @@ use crypto_scenario::thesis::PinnedThesis;
 use crypto_shadow::limit_policy::WorkingOrder;
 use crypto_shadow::protection::{ProtectionBook, StopLineAt};
 
+pub mod decision_snapshot;
+pub mod snapshot;
+
 /// The management target the campaign pinned at its first stage (MGMT-02: T1 of the card).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TargetPin {
@@ -61,7 +64,8 @@ pub struct CampaignState {
     pub geometry: EpisodeGeom,
     pub target: Option<TargetPin>,
     pub runner_fraction: AlignmentTable<crypto_domain::num::Rate>,
-    /// First fill instant (`CampaignOpened`); `None` while only orders exist.
+    /// First normal fill instant (`CampaignOpened`). Protection-only native takeovers retain
+    /// `None` even with inventory; their separate takeover owner authorizes protection/reduction.
     pub opened_at: Option<Ts>,
     pub protection: Option<ProtectionState>,
     pub protection_book: Option<ProtectionBook>,
@@ -75,6 +79,8 @@ pub struct CampaignState {
     pub step_facts: CampaignStepFacts,
     /// Margin claims of the granted stages (committed against the equity snapshot).
     pub claims: Vec<crypto_campaign::feasibility::MarginClaim>,
+    /// Exact original reservation/layer/approval ownership. None is legacy, never inferred.
+    pub margin_sources: Option<super::commitment::GrantedMarginBook>,
     /// Every `E_rt` change since open with its effective time (`ProtectionInput::line_history`;
     /// empty while the opening line stands).
     pub stop_lines: Vec<StopLineAt>,
@@ -169,6 +175,8 @@ impl CampaignState {
 /// A working risk-increasing order: a BUILD stage or a PYRAMID layer (one order path, MGMT-03).
 #[derive(Debug, Clone)]
 pub struct StageOrder {
+    /// Original native feasibility source, independent of current aggregate margin.
+    pub margin_source: Option<super::commitment::GrantedMarginSource>,
     pub order: WorkingOrder,
     /// Committed terminal archive selected by recovery; absent for the active producer.
     pub terminal_source_id: Option<Digest32>,
@@ -452,6 +460,7 @@ fn summarize_campaign(c: &CampaignState) -> CampaignSummary {
             &c.ledger,
             &c.protection_book,
             &c.claims,
+            &c.margin_sources,
             &c.thesis,
             (c.htf_latch, c.next_reservation, c.opened_at, &c.target),
             (c.fill_unmanaged, c.closure_reported),

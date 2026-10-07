@@ -107,6 +107,7 @@ impl ArmPolicySet {
             management: self.management,
             protection: ProtectionPolicy::INITIAL,
             fill: FillPolicy::INITIAL,
+            market_input: crate::replay::market_input::MarketInputPolicy::INITIAL,
             fees: ShadowFeeSchedule {
                 maker: self.scenario.fees.maker,
                 taker: self.scenario.fees.taker,
@@ -114,6 +115,7 @@ impl ArmPolicySet {
             checkpoint: self.checkpoint,
             pyramid: PyramidPolicy::INITIAL,
             ledger_queue: LedgerQueuePolicy::INITIAL,
+            margin_source_limit: crate::kernel::INITIAL_MARGIN_SOURCE_LIMIT,
             context: self.context,
         }
     }

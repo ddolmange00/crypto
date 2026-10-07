@@ -19,18 +19,30 @@
 //! 2. Order = write order (`tape_seq`), not a re-sort by the §5-5 key: the key is recorded per
 //!    record, but live dequeue order is what the kernel consumed, so replay must feed that order.
 //! 3. The hour of a segment follows the newest `available_at` of an append and never goes back.
-//! 4. Not implemented here: the hourly seal to `data/lake/tape/…parquet` (row i) and the deletion
-//!    of sealed segments (§4-2 "Tape 봉인" maintenance task).
+//! 4. Explicit hourly seal/composition APIs use certified `date=…/hour=….parquet` copies
+//!    ([`sealed`]). Runtime scheduling and source removal remain the runtime owner's work.
 pub mod error;
+pub mod ingest_lease;
 pub mod policy;
+pub mod prefix;
 pub mod reader;
 pub mod record;
+pub mod sealed;
 pub mod segment;
 pub mod writer;
 
 pub use error::TapeError;
+pub use ingest_lease::{
+    INGEST_LEASE_VERSION, IngestLease, build_ingest_lease, decode_ingest_lease,
+};
 pub use policy::TapePolicy;
+pub use prefix::{TapePrefix, physical_row_bytes};
 pub use reader::{SegmentEnd, SegmentSummary, TapeReader, TapeRecords};
 pub use record::{StoredTapeRecord, TAPE_SCHEMA, TapeRecord};
+pub use sealed::{
+    HourSeal, SealedTapeLimits, SealedTapeSource, TAPE_CATALOG_FILE, TAPE_SEAL_GRACE,
+    TAPE_ZSTD_LEVEL, TapeSealBudget, TapeSealCompletion, TapeSealControl, TapeSealJob,
+    TapeSealPhase, TapeSealStage, TapeSealStatus, UninterruptedTapeSeal,
+};
 pub use segment::{MAX_SEGMENT_INDEX, SEGMENT_SUFFIX, SegmentId, TAPE_WRITER_LOCK, list_segments};
 pub use writer::{TapeOptions, TapeReceipt, TapeWriter};

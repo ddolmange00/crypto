@@ -14,9 +14,11 @@
 //! - `.writer.lock` — single-writer lock (DP-1), held for a whole write run.
 //!
 //! [`execute_archive_job`] and [`execute_archive_maintenance`] are the only public entry points
-//! that write, rename or delete; the remaining public functions only read.
+//! that may remove originals. `publish_verified_copy` writes only its bounded copy/manifest
+//! using the same primitives; it performs no original removal or generic GC.
 pub mod archive;
 pub mod budget;
+pub mod cold_replica;
 pub(crate) mod durable;
 pub mod error;
 pub mod job;
@@ -30,14 +32,20 @@ pub mod units;
 pub mod writer_lock;
 
 pub use archive::{
-    ARCHIVE_ZSTD_LEVEL, ArchiveRequest, CopyExpectation, INPUT_GEN_TAG, JOB_ID_TAG, STAGING_DIR,
-    SealRecord, StagedCopy, VerifyReport, build_job_entry, compute_job_id, compute_seal,
-    is_same_partition, is_staging_export_path, resolve_archive_path, staging_dir,
-    validate_archive_copy, validate_archive_request,
+    ARCHIVE_ZSTD_LEVEL, ArchiveBounds, ArchiveRequest, CopyExpectation, INPUT_GEN_TAG, JOB_ID_TAG,
+    STAGING_DIR, SealRecord, StagedCopy, VerifyReport, build_job_entry, compute_job_id,
+    compute_seal, compute_seal_bounded, is_same_partition, is_staging_export_path,
+    resolve_archive_path, staging_dir, validate_archive_copy, validate_archive_copy_bounded,
+    validate_archive_request,
 };
 pub use budget::{FreeSpaceProbe, SystemFreeSpaceProbe, compute_required_free_bytes};
+pub use cold_replica::{
+    COLD_REPLICA_FILE, COLD_REPLICA_FORMAT, CheckedColdReplica, ColdReplicaBudget, ColdReplicaFile,
+    ColdReplicaReceipt, ColdReplicaRoot,
+};
+pub use durable::{HashingReader, compute_file_sha256};
 pub use error::RetentionError;
-pub use job::{ArchiveOutcome, execute_archive_job};
+pub use job::{ArchiveOutcome, PublishedArchiveCopy, execute_archive_job, publish_verified_copy};
 pub use log::{
     ARCHIVE_TIER_WARM, RETENTION_LOG_FILE, RetentionAction, RetentionAppliedRecord,
     RetentionLogSummary, retention_log_path, validate_retention_log,
@@ -48,7 +56,7 @@ pub use maintenance::{
 };
 pub use manifest::{
     ArchiveJobEntry, ArchiveManifest, JobState, MANIFEST_DIR, MANIFEST_FORMAT, SourceRecord,
-    load_manifest, manifest_path,
+    load_manifest, load_manifest_bounded, manifest_path,
 };
 pub use policy::{
     ActiveTtl, CapSpec, CensusSpec, DefectKind, PolicyDefect, Preflight, RetentionClass,

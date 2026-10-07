@@ -23,7 +23,7 @@
 //! step 6.
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -52,13 +52,88 @@ use super::rows::LogicalHasher;
 /// Archive-tier ZSTD level (ARCHITECTURE.md §3-6 ③).
 /// Source: https://github.com/facebook/zstd/blob/dev/README.md — decompression speed holds at every
 /// level; a copy is written once, read many times (pyarrow 25, 10M rows: 3 → 9 = −0.13% size).
+/// Internal bridge to the original worker's pressure, cancellation and actual I/O accounting.
+/// Public generic APIs delegate with no bridge and retain their existing behavior.
+pub(crate) trait ArchiveControl: Sync {
+    fn checkpoint(&self, stage: ArchiveStage) -> Result<(), RetentionError>;
+    /// Called under the existing archive-root writer lock, before any mutation.
+    fn reserve(&self) -> Result<(), RetentionError> {
+        Ok(())
+    }
+    fn read(&self, bytes: u64, source: bool) -> std::io::Result<()>;
+    fn write(&self, bytes: u64) -> std::io::Result<()>;
+}
+#[derive(Clone, Copy)]
+pub(crate) enum ArchiveStage {
+    InspectOrigin,
+    CopyBatch,
+    VerifyBatch,
+    Publish,
+}
+struct ArchiveRead<'a, R> {
+    inner: R,
+    control: Option<&'a dyn ArchiveControl>,
+    source: bool,
+    stage: ArchiveStage,
+}
+impl<R: Read> Read for ArchiveRead<'_, R> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(control) = self.control {
+            control
+                .checkpoint(self.stage)
+                .map_err(std::io::Error::other)?;
+        }
+        let n = self.inner.read(bytes)?;
+        if let Some(control) = self.control {
+            control.read(n as u64, self.source)?;
+        }
+        Ok(n)
+    }
+}
 pub const ARCHIVE_ZSTD_LEVEL: i32 = 9;
 pub const JOB_ID_TAG: &str = "crypto.v3.archive.job.v1";
+/// The existing archive job identity is the first 32 hexadecimal characters of its digest.
+pub const JOB_ID_HEX_LEN: usize = 32;
 pub const INPUT_GEN_TAG: &str = "crypto.v3.archive.input_gen.v1";
 pub const STAGING_DIR: &str = "_staging";
 const JOB_KIND_ARCHIVE: &str = "archive";
 pub(crate) const STAGING_MARKER: &str = ".archive_job.json";
 const STAGED_FILE: &str = "part.parquet";
+
+/// Explicit finite bounds for one copy and its owner manifest. They never authorize
+/// source removal or shorten a native evidence prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveBounds {
+    pub max_manifest_bytes: u64,
+    pub max_jobs: usize,
+    pub max_sources: usize,
+    pub max_source_bytes: u64,
+    pub max_rows: u64,
+    pub max_copy_bytes: u64,
+    pub read_batch_rows: usize,
+}
+
+impl ArchiveBounds {
+    pub fn validate(&self) -> Result<(), RetentionError> {
+        if self.max_manifest_bytes == 0
+            || self.max_manifest_bytes == u64::MAX
+            || self.max_jobs == 0
+            || self.max_sources == 0
+            || self.read_batch_rows == 0
+            || self.max_source_bytes == 0
+            || self.max_source_bytes > i64::MAX as u64
+            || self.max_rows == 0
+            || self.max_rows > i64::MAX as u64
+            || self.max_copy_bytes == 0
+            || self.max_copy_bytes > i64::MAX as u64
+        {
+            return Err(RetentionError::InvalidRequest(
+                "archive owner bounds must be positive and finite".into(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 /// One archive job request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,13 +419,65 @@ pub(crate) fn path_text(path: &Path) -> Result<String, RetentionError> {
 /// instead — cut before the marker, or followed by 1~3 stray bytes, which arrow-ipc reads as a
 /// clean end — is [`RetentionError::MissingEndOfStream`]. Neither is ever silently hashed.
 pub fn compute_seal(sources: &[PathBuf]) -> Result<SealRecord, RetentionError> {
+    compute_seal_checked(sources, None, None)
+}
+
+pub fn compute_seal_bounded(
+    sources: &[PathBuf],
+    bounds: &ArchiveBounds,
+) -> Result<SealRecord, RetentionError> {
+    compute_seal_controlled(sources, bounds, None)
+}
+pub(crate) fn compute_seal_controlled(
+    sources: &[PathBuf],
+    bounds: &ArchiveBounds,
+    control: Option<&dyn ArchiveControl>,
+) -> Result<SealRecord, RetentionError> {
+    bounds.validate()?;
+    if sources.is_empty() || sources.len() > bounds.max_sources {
+        return Err(RetentionError::InvalidRequest(
+            "archive source count exceeds its bound".into(),
+        ));
+    }
+    let bytes = sources.iter().try_fold(0_u64, |n, p| {
+        let b = std::fs::metadata(p).map_err(RetentionError::io(p))?.len();
+        n.checked_add(b)
+            .ok_or_else(|| RetentionError::InvalidRequest("archive source bytes overflow".into()))
+    })?;
+    if bytes > bounds.max_source_bytes {
+        return Err(RetentionError::InvalidRequest(
+            "archive source bytes exceed their bound".into(),
+        ));
+    }
+    compute_seal_checked(sources, Some(bounds), control)
+}
+
+fn compute_seal_checked(
+    sources: &[PathBuf],
+    bounds: Option<&ArchiveBounds>,
+    control: Option<&dyn ArchiveControl>,
+) -> Result<SealRecord, RetentionError> {
     let mut records = Vec::with_capacity(sources.len());
     let mut schema: Option<SchemaRef> = None;
     let mut hasher: Option<LogicalHasher> = None;
     let mut digests = Vec::with_capacity(sources.len() * 32);
+    let mut decoded_rows = 0_u64;
     for source in sources {
         let file = File::open(source).map_err(RetentionError::io(source))?;
-        let input = EndOfFileProbe::new(HashingReader::new(BufReader::new(file)));
+        let expected_bytes = file.metadata().map_err(RetentionError::io(source))?.len();
+        let read_limit = if bounds.is_some() {
+            expected_bytes.checked_add(1).ok_or_else(|| {
+                RetentionError::InvalidRequest("archive source byte bound overflows".into())
+            })?
+        } else {
+            u64::MAX
+        };
+        let input = EndOfFileProbe::new(HashingReader::new(BufReader::new(ArchiveRead {
+            inner: file.take(read_limit),
+            control,
+            source: true,
+            stage: ArchiveStage::InspectOrigin,
+        })));
         let mut reader = StreamReader::try_new(input, None)?;
         let source_schema = reader.schema();
         match &schema {
@@ -369,12 +496,28 @@ pub fn compute_seal(sources: &[PathBuf]) -> Result<SealRecord, RetentionError> {
             return Err(RetentionError::InvalidRequest("no schema".to_string()));
         };
         for batch in reader.by_ref() {
-            rows.update_batch(&batch?)?;
+            let batch = batch?;
+            decoded_rows = decoded_rows
+                .checked_add(batch.num_rows() as u64)
+                .ok_or_else(|| {
+                    RetentionError::InvalidRequest("archive row count overflows".into())
+                })?;
+            if bounds.is_some_and(|b| decoded_rows > b.max_rows) {
+                return Err(RetentionError::InvalidRequest(
+                    "archive source rows exceed their bound".into(),
+                ));
+            }
+            rows.update_batch(&batch)?;
         }
         let input = reader.get_mut();
         let stream_bytes = input.inner.bytes_read();
         let ended_at_end_of_file = input.reached_end_of_file;
         let (digest, bytes) = input.inner.finish().map_err(RetentionError::io(source))?;
+        if bounds.is_some() && bytes != expected_bytes {
+            return Err(RetentionError::InvalidRequest(
+                "archive source changed its bounded physical size".into(),
+            ));
+        }
         if bytes != stream_bytes {
             return Err(RetentionError::TrailingBytesAfterStream {
                 path: source.clone(),
@@ -400,6 +543,11 @@ pub fn compute_seal(sources: &[PathBuf]) -> Result<SealRecord, RetentionError> {
         ));
     };
     let (row_count, logical_hash) = rows.finalize();
+    if bounds.is_some_and(|b| row_count == 0 || row_count > b.max_rows) {
+        return Err(RetentionError::InvalidRequest(
+            "archive source rows exceed their bound".into(),
+        ));
+    }
     Ok(SealRecord {
         sources: records,
         schema,
@@ -450,7 +598,7 @@ pub fn compute_job_id(
         "input_gen": input_gen,
     });
     let hash = encode_hex(&tagged_hash(JOB_ID_TAG, &encode_canonical(&identity)?));
-    Ok(hash[..32].to_string())
+    Ok(hash[..JOB_ID_HEX_LEN].to_string())
 }
 
 /// Step 2 (plan): the `staged` entry of this job. A `staged`/`failed` entry keeps its reserved
@@ -579,6 +727,16 @@ pub(crate) fn create_staged_copy(
     entry: &ArchiveJobEntry,
     seal: &SealRecord,
 ) -> Result<StagedCopy, RetentionError> {
+    create_staged_copy_checked(request, entry, seal, None, None)
+}
+
+pub(crate) fn create_staged_copy_checked(
+    request: &ArchiveRequest,
+    entry: &ArchiveJobEntry,
+    seal: &SealRecord,
+    bounds: Option<&ArchiveBounds>,
+    control: Option<&dyn ArchiveControl>,
+) -> Result<StagedCopy, RetentionError> {
     let root = request.archive_root.as_path();
     let staging = staging_dir(root, &entry.job_id);
     remove_dir_inside(root, &staging)?;
@@ -589,14 +747,36 @@ pub(crate) fn create_staged_copy(
     let path = staging.join(STAGED_FILE);
     let file = File::create(&path).map_err(RetentionError::io(&path))?;
     let mut writer = ArrowWriter::try_new(
-        BufWriter::new(HashingWriter::new(file)),
+        BufWriter::new(HashingWriter::new(ArchiveOutput {
+            file,
+            remaining: bounds.map(|b| b.max_copy_bytes),
+            control,
+        })),
         Arc::clone(&seal.schema),
         Some(build_writer_properties(entry)?),
     )?;
     for source in &entry.sources {
         let source_path = PathBuf::from(&source.path);
         let file = File::open(&source_path).map_err(RetentionError::io(&source_path))?;
-        let reader = StreamReader::try_new(BufReader::new(file), None)?;
+        let read_limit = if bounds.is_some() {
+            u64::try_from(source.bytes)
+                .ok()
+                .and_then(|n| n.checked_add(1))
+                .ok_or_else(|| {
+                    RetentionError::InvalidRequest("archive source byte bound overflows".into())
+                })?
+        } else {
+            u64::MAX
+        };
+        let reader = StreamReader::try_new(
+            BufReader::new(ArchiveRead {
+                inner: file.take(read_limit),
+                control,
+                source: true,
+                stage: ArchiveStage::CopyBatch,
+            }),
+            None,
+        )?;
         if reader.schema() != seal.schema {
             return Err(RetentionError::SchemaMismatch { path: source_path });
         }
@@ -609,13 +789,51 @@ pub(crate) fn create_staged_copy(
         .into_inner()
         .map_err(|e| RetentionError::io(&path)(e.into_error()))?
         .finish();
-    file.sync_all().map_err(RetentionError::io(&path))?;
+    file.file.sync_all().map_err(RetentionError::io(&path))?;
     drop(file);
     Ok(StagedCopy {
         path,
         bytes,
         sha256: encode_hex(&digest),
     })
+}
+
+/// The same physical output writer is used by both APIs. The checked path rejects a write
+/// before disk when it exceeds the owner limit, including the Parquet footer.
+struct ArchiveOutput<'a> {
+    file: File,
+    remaining: Option<u64>,
+    control: Option<&'a dyn ArchiveControl>,
+}
+impl Write for ArchiveOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // BufWriter may flush while a failed worker unwinds. Calling its control again
+        // could panic twice and abort the resident before the supervisor can reap it.
+        if std::thread::panicking() {
+            return Err(std::io::Error::other(
+                "archive output refused during unwinding",
+            ));
+        }
+        if self.remaining.is_some_and(|n| bytes.len() as u64 > n) {
+            return Err(std::io::Error::other("archive copy exceeds its byte bound"));
+        }
+        if let Some(control) = self.control {
+            control
+                .checkpoint(ArchiveStage::CopyBatch)
+                .map_err(std::io::Error::other)?;
+        }
+        let written = self.file.write(bytes)?;
+        if let Some(control) = self.control {
+            control.write(written as u64)?;
+        }
+        if let Some(n) = &mut self.remaining {
+            *n -= written as u64;
+        }
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 fn build_writer_properties(entry: &ArchiveJobEntry) -> Result<WriterProperties, RetentionError> {
@@ -672,17 +890,64 @@ pub(crate) fn apply_promotion(
 
 /// Step 5: re-reads the copy. Unreadable = mismatch with `read_error`, never a pass.
 pub fn validate_archive_copy(path: &Path, expected: &CopyExpectation) -> VerifyReport {
+    validate_archive_copy_checked(path, expected, None, None)
+}
+
+pub fn validate_archive_copy_bounded(
+    path: &Path,
+    expected: &CopyExpectation,
+    bounds: &ArchiveBounds,
+) -> VerifyReport {
+    validate_archive_copy_checked(path, expected, Some(bounds), None)
+}
+
+pub(crate) fn validate_archive_copy_controlled(
+    path: &Path,
+    expected: &CopyExpectation,
+    bounds: &ArchiveBounds,
+    control: Option<&dyn ArchiveControl>,
+) -> VerifyReport {
+    validate_archive_copy_checked(path, expected, Some(bounds), control)
+}
+fn validate_archive_copy_checked(
+    path: &Path,
+    expected: &CopyExpectation,
+    bounds: Option<&ArchiveBounds>,
+    control: Option<&dyn ArchiveControl>,
+) -> VerifyReport {
     let mut report = VerifyReport {
         rows_equal: false,
         logical_hash_equal: false,
         sha256_equal: false,
         read_error: None,
     };
-    match compute_file_sha256(path) {
+    if let Some(bounds) = bounds {
+        let admissible = bounds.validate().and_then(|_| {
+            let bytes = std::fs::metadata(path)
+                .map_err(RetentionError::io(path))?
+                .len();
+            if bytes == 0 || bytes > bounds.max_copy_bytes || expected.row_count > bounds.max_rows {
+                return Err(RetentionError::InvalidRequest(
+                    "archive copy exceeds its read bounds".into(),
+                ));
+            }
+            Ok(())
+        });
+        if let Err(error) = admissible {
+            report.read_error = Some(error.to_string());
+            return report;
+        }
+    }
+    let physical = if let Some(bounds) = bounds {
+        compute_bounded_file_sha256(path, bounds.max_copy_bytes, control)
+    } else {
+        compute_file_sha256(path)
+    };
+    match physical {
         Ok((sha256, _)) => report.sha256_equal = sha256 == expected.sha256,
         Err(e) => report.read_error = Some(e.to_string()),
     }
-    match compute_parquet_logical_hash(path) {
+    match compute_parquet_logical_hash(path, bounds, control) {
         Ok((rows, hash)) => {
             report.rows_equal = rows == expected.row_count;
             report.logical_hash_equal = hash == expected.logical_hash;
@@ -694,12 +959,40 @@ pub fn validate_archive_copy(path: &Path, expected: &CopyExpectation) -> VerifyR
     report
 }
 
-fn compute_parquet_logical_hash(path: &Path) -> Result<(u64, String), RetentionError> {
+fn compute_parquet_logical_hash(
+    path: &Path,
+    bounds: Option<&ArchiveBounds>,
+    control: Option<&dyn ArchiveControl>,
+) -> Result<(u64, String), RetentionError> {
     let file = File::open(path).map_err(RetentionError::io(path))?;
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    let mut builder = ParquetRecordBatchReaderBuilder::try_new(file)?;
+    if let Some(bounds) = bounds {
+        if u64::try_from(builder.metadata().file_metadata().num_rows())
+            .ok()
+            .is_none_or(|n| n > bounds.max_rows)
+        {
+            return Err(RetentionError::InvalidRequest(
+                "archive Parquet declared rows exceed their bound".into(),
+            ));
+        }
+        builder = builder.with_batch_size(bounds.read_batch_rows);
+    }
     let mut hasher = LogicalHasher::try_new(builder.schema())?;
+    let mut rows = 0_u64;
     for batch in builder.build()? {
-        hasher.update_batch(&batch?)?;
+        if let Some(control) = control {
+            control.checkpoint(ArchiveStage::VerifyBatch)?;
+        }
+        let batch = batch?;
+        rows = rows
+            .checked_add(batch.num_rows() as u64)
+            .ok_or_else(|| RetentionError::InvalidRequest("archive row count overflow".into()))?;
+        if bounds.is_some_and(|b| rows > b.max_rows) {
+            return Err(RetentionError::InvalidRequest(
+                "archive Parquet rows exceed their bound".into(),
+            ));
+        }
+        hasher.update_batch(&batch)?;
     }
     Ok(hasher.finalize())
 }
@@ -720,4 +1013,38 @@ pub fn resolve_archive_path(archive_root: &Path, relative: &str) -> PathBuf {
 fn to_i64(value: u64) -> Result<i64, RetentionError> {
     i64::try_from(value)
         .map_err(|_| RetentionError::InvalidRequest(format!("{value} exceeds the i64 range")))
+}
+
+fn compute_bounded_file_sha256(
+    path: &Path,
+    bound: u64,
+    control: Option<&dyn ArchiveControl>,
+) -> Result<(String, u64), RetentionError> {
+    let file = File::open(path).map_err(RetentionError::io(path))?;
+    let read_limit = bound
+        .checked_add(1)
+        .ok_or_else(|| RetentionError::InvalidRequest("archive SHA read bound overflows".into()))?;
+    let mut input = HashingReader::new(BufReader::new(ArchiveRead {
+        inner: file.take(read_limit),
+        control,
+        source: false,
+        stage: ArchiveStage::VerifyBatch,
+    }));
+    let (digest, bytes) = input.finish().map_err(RetentionError::io(path))?;
+    if bytes > bound {
+        return Err(RetentionError::InvalidRequest(
+            "archive SHA read exceeds owner bound".into(),
+        ));
+    }
+    Ok((encode_hex(&digest), bytes))
+}
+
+pub(crate) fn publish_copy_controlled(
+    request: &ArchiveRequest,
+    bounds: &ArchiveBounds,
+    free_space: &dyn super::budget::FreeSpaceProbe,
+    now_ms: i64,
+    control: &dyn ArchiveControl,
+) -> Result<super::job::PublishedArchiveCopy, RetentionError> {
+    super::job::publish_verified_copy_controlled(request, bounds, free_space, now_ms, Some(control))
 }

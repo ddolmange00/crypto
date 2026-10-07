@@ -19,9 +19,9 @@
 //! Decisions (canon silent), besides the C60-10 probe's (spec, cost terms, ids):
 //! - **Recipe** = first qualified, program-eligible candidate in the pinned declaration order.
 //!   False/Unknown/no trigger permits the next candidate; common event consumption spans recipes.
-//!   A card without
-//!   a full package pin cannot increase risk. Until I42/I43 execute all declared programs,
-//!   technical activation is insufficient and entry is refused (`PACKAGE_PROGRAMS_UNBOUND`).
+//!   A card without a full package pin cannot increase risk. Five separate readiness judgments
+//!   preserve compatibility, wired programs, decision inputs, common approval and research state.
+//!   Activation alone does not grant permission; unsupported declarations keep explicit refusals.
 //! - **Stage E** = the card's current `emergency_px` (the book re-prices it at TOUCH binding);
 //!   `T1_near` = the gate's tick-aligned one.
 //! - **BOOK MISSING** in replay: no quote, fixed edge (EXEC-00 BOOK row).
@@ -52,6 +52,7 @@ use crate::kernel::state::TargetPin;
 mod approve;
 mod package;
 pub mod pyramid;
+pub(crate) mod readiness;
 mod sizing;
 mod trigger;
 
@@ -109,6 +110,7 @@ pub(crate) struct PostedStage {
 
 /// An approved increase for ⑩.
 pub(crate) struct ApprovedEntry {
+    pub margin_source: crate::kernel::commitment::GrantedMarginSource,
     pub campaign_id: CampaignId,
     pub symbol: Symbol,
     pub kind: LayerKind,

@@ -48,6 +48,7 @@ mod funding;
 pub mod identity;
 mod inventory;
 mod reconstruction;
+mod snapshot;
 
 use std::collections::BTreeMap;
 
@@ -65,6 +66,10 @@ pub use book::LayerBook;
 pub use crypto_domain::funding::FundingBasis;
 pub use funding::FundingCorrection;
 pub use identity::{EquityClaim, Identity, build_equity_inputs};
+pub use inventory::InventoryHistorySnapshot;
+pub use snapshot::{
+    CampaignLedgerSnapshot, FundingCorrectionSnapshot, FundingEntrySnapshot, LayerBookSnapshot,
+};
 
 /// Maker (post-only resting) or taker fill (PARAM-00 `fees`).
 #[derive(
@@ -254,6 +259,11 @@ impl CampaignLedger {
 
     pub fn side(&self) -> Side {
         self.side
+    }
+
+    /// The original ledger's immutable fee schedule; no cash or grant is changed.
+    pub fn fee_schedule(&self) -> FeeSchedule {
+        self.fees
     }
 
     /// Inventory (sum of fills).

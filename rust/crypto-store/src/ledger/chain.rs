@@ -16,8 +16,8 @@ use serde_json::Value;
 use super::blob::{blob_dir_of, read_blob};
 use super::error::LedgerError;
 use super::record::{
-    CheckpointRecord, LedgerRow, claims_external_key, compute_transition_digest, kind_name,
-    parse_external_ref,
+    CheckpointRecord, ExternalPayloadRef, LedgerRow, claims_external_key,
+    compute_transition_digest, kind_name, parse_external_ref,
 };
 use super::schema::{ROW_PAYLOAD_LIMIT_BYTES, read_page};
 
@@ -50,6 +50,19 @@ pub(crate) fn verify_ledger(
     genesis: &RunKey,
     page_rows: usize,
 ) -> Result<LedgerTail, LedgerError> {
+    verify_ledger_with_payload_reader(conn, path, genesis, page_rows, |reference| {
+        read_blob(&blob_dir_of(path), reference).map(|_| ())
+    })
+}
+
+/// Same row/chain pass; a checked read owner supplies only physical payload lookup.
+pub(crate) fn verify_ledger_with_payload_reader(
+    conn: &Connection,
+    path: &Path,
+    genesis: &RunKey,
+    page_rows: usize,
+    mut read_payload: impl FnMut(&ExternalPayloadRef) -> Result<(), LedgerError>,
+) -> Result<LedgerTail, LedgerError> {
     let mut tail = LedgerTail::genesis(genesis);
     loop {
         let page = read_page(conn, path, tail.last_seq, page_rows)?;
@@ -57,7 +70,7 @@ pub(crate) fn verify_ledger(
             return Ok(tail);
         }
         for row in &page {
-            tail = verify_row(path, tail, row)?;
+            tail = verify_row(path, tail, row, &mut read_payload)?;
         }
     }
 }
@@ -66,6 +79,7 @@ fn verify_row(
     path: &Path,
     mut tail: LedgerTail,
     row: &LedgerRow,
+    read_payload: &mut impl FnMut(&ExternalPayloadRef) -> Result<(), LedgerError>,
 ) -> Result<LedgerTail, LedgerError> {
     let corrupt = |reason: String| LedgerError::corrupt(path, row.seq, reason);
     if row.seq != tail.last_seq + 1 {
@@ -79,7 +93,7 @@ fn verify_row(
     if claims_external_key(&value) {
         let reference = parse_external_ref(&value)
             .ok_or_else(|| corrupt("malformed digest-path reference".to_string()))?;
-        read_blob(&blob_dir_of(path), &reference)
+        read_payload(&reference)
             .map_err(|error| corrupt(format!("digest-path content: {error}")))?;
     }
     match row.kind {

@@ -14,8 +14,28 @@ use super::archive::{
 use super::durable::{compute_file_sha256, remove_dir_inside, sync_parent_dir};
 use super::error::RetentionError;
 use super::manifest::{ArchiveJobEntry, JobState};
-use super::policy::SourceRemovalRule;
+use super::policy::{SourceRemovalRule, SourceRole};
 
+/// Native physical seq1/certificate/lease lineage cannot be retired by generic AfterGrace.
+/// A future native retirement API must own protection spans, grace and authenticated COLD proof.
+pub const NATIVE_TAPE_RETIREMENT_PROOF_REQUIRED: &str = "NATIVE_TAPE_RETIREMENT_PROOF_REQUIRED";
+
+pub(crate) fn require_generic_removal_authority(
+    store: &str,
+    entry: &ArchiveJobEntry,
+) -> Result<(), RetentionError> {
+    // Production store h is policy-owned Tape. Native schema also protects explicitly named
+    // legacy composition namespaces. Neither a renamed class nor elapsed grace grants authority.
+    if entry.source_role == SourceRole::Original
+        && (store == "h" || entry.schema_version == "crypto.v3.tape.v1")
+    {
+        return Err(RetentionError::InvalidRequest(format!(
+            "{NATIVE_TAPE_RETIREMENT_PROOF_REQUIRED}: store {store} job {} keeps original Tape; native protection/grace/COLD retirement proof is absent",
+            entry.job_id
+        )));
+    }
+    Ok(())
+}
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Reader-protection grace between verification and source removal (§3-6 ⑥).
 /// Source: https://hudi.apache.org/docs/cleaning — outlast the longest reader (one writer here);
@@ -109,6 +129,8 @@ pub(crate) fn execute_source_removal(
     grace_ms: i64,
     now_ms: i64,
 ) -> Result<SourceRemoval, RetentionError> {
+    entry.validate_layout(archive_root, store)?;
+    require_generic_removal_authority(store, entry)?;
     let disposition = evaluate_source_disposition(entry, grace_ms, now_ms);
     if !matches!(
         disposition,
@@ -119,7 +141,6 @@ pub(crate) fn execute_source_removal(
             entry.job_id
         )));
     }
-    entry.validate_layout(archive_root, store)?;
     let (Some(dst_sha256), Ok(row_count)) = (&entry.dst_sha256, u64::try_from(entry.row_count))
     else {
         return Err(RetentionError::InvalidRequest(format!(

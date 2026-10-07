@@ -54,7 +54,7 @@ impl ScenarioDriver<'_> {
             .copied()
             .collect();
         let trend_request = crate::dump::lsm::TrendRequest {
-            book: self.book,
+            book: self.history.book(),
             history_start: self.settings.history_start,
             map: self.settings.map,
             trend: self.settings.trend,

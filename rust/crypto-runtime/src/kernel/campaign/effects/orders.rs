@@ -1,5 +1,8 @@
 //! ⑩ working stage orders: posting an admitted increase, the per-step tick, the end of an order,
 //! the re-arm acknowledgement (`super` module docs).
+use crypto_campaign::feasibility::{
+    IsolatedPosition, compute_liq_buffer, resolve_outermost_emergency,
+};
 use crypto_campaign::reservation::ReleaseReason;
 use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::{CampaignId, Digest32};
@@ -16,6 +19,7 @@ use crypto_shadow::limit_policy::{
 use super::{ApprovedEntryMeta, effect_error, read_fill_arms};
 use crate::kernel::campaign::StepCampaign;
 use crate::kernel::campaign::booking::build_protection_payload;
+use crate::kernel::commitment::{self, CertifiedExecutionTerms, SweepCertification};
 use crate::kernel::payload::{CapitalPayload, OrderClosedPayload, OrderPayload};
 use crate::kernel::state::{DecisionState, StageOrder};
 use crate::kernel::symbol::SymbolLane;
@@ -67,59 +71,15 @@ impl StepCampaign<'_> {
         meta: &ApprovedEntryMeta,
         work: &mut StepWork,
     ) -> Result<(), KernelError> {
-        let pin = order
-            .body
-            .package
-            .as_ref()
-            .ok_or_else(|| effect_error("NO_PACKAGE_PIN: increase refused"))?;
-        state
-            .package_registry
-            .require_entry_programs(pin)
-            .map_err(effect_error)?;
-        let campaign = state
-            .campaigns
-            .get(&meta.campaign_id)
-            .ok_or_else(|| effect_error("increase campaign is present"))?;
-        if campaign.pin.package.as_ref() != Some(pin) {
-            return Err(effect_error("increase package differs from campaign pin"));
-        }
-        let recipe = order
-            .body
-            .recipe
-            .as_ref()
-            .ok_or_else(|| effect_error("increase has no selected recipe"))?;
-        let bundle = state
-            .package_registry
-            .fetch_pinned(pin)
-            .map_err(effect_error)?;
-        crypto_scenario::bundle::binding::validate_increase_recipe(
-            bundle.ir(),
-            &campaign.pin,
-            recipe,
-            meta.kind,
-        )
-        .map_err(effect_error)?;
-        if matches!(meta.kind, LayerKind::Build(_)) {
-            let card_id = state
-                .campaigns
-                .get(&meta.campaign_id)
-                .ok_or_else(|| effect_error("increase campaign is present"))?
-                .card_id;
-            let book = lanes
-                .iter()
-                .find(|lane| lane.symbol() == meta.symbol)
-                .ok_or_else(|| effect_error("increase symbol lane is present"))?
-                .book()
-                .read_card(card_id)
-                .map_err(effect_error)?
-                .ok_or_else(|| effect_error("increase card is present"))?;
-            if !book
-                .package_review
-                .is_some_and(|r| r.allows_entry(book.card, self.at))
-                || book.card.pin.package.as_ref() != Some(pin)
-            {
-                return Err(effect_error("PACKAGE_REVIEW_BLOCKED: increase refused"));
+        if let Err(reason) = self.validate_increase_binding(state, lanes, &order, meta) {
+            self.bump_drop("effect", &reason);
+            if let Some(c) = state.campaigns.get(&meta.campaign_id) {
+                self.record_approval_judgment(
+                    c.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(reason.clone()),
+                );
             }
+            return self.release_reservation(state, meta, ReleaseReason::Cancelled, &reason, work);
         }
         let working = WorkingOrder::open(
             order.clone(),
@@ -128,6 +88,8 @@ impl StepCampaign<'_> {
             meta.emergency_px,
         )
         .map_err(effect_error)?;
+        let lane = lanes.iter().find(|lane| lane.symbol() == meta.symbol);
+        let book = lane.and_then(|lane| lane.read_market(self.at).book);
         let last = lanes
             .iter()
             .find(|lane| lane.symbol() == meta.symbol)
@@ -135,10 +97,16 @@ impl StepCampaign<'_> {
             .map_or(meta.emergency_px, |bar| bar.bar.close);
         let arms = read_fill_arms(lanes, meta.symbol, self.at)?;
         let authority = state.authority.clone();
+        let venue_tick = self
+            .config
+            .specs
+            .get(&meta.symbol)
+            .ok_or_else(|| effect_error("no instrument spec"))?
+            .tick;
         let tick = LimitTick {
             now: self.at,
-            tick: self.config.tick,
-            quote: QuoteBasis::LastTrade(last),
+            tick: venue_tick,
+            quote: book.map_or(QuoteBasis::LastTrade(last), QuoteBasis::Book),
             authority: &authority,
             mark_extreme: None,
             sweep_extreme: None,
@@ -171,9 +139,19 @@ impl StepCampaign<'_> {
         };
         work.push(K::OrderIntent, self.at, &payload)?;
         work.push(K::ShadowOrderCreated, self.at, &payload)?;
+        if let Some(lane) = lane {
+            crate::kernel::market::record_order_inputs(
+                work,
+                self.at,
+                order.intent_hash,
+                "POST",
+                &lane.market_evidence(self.at),
+            )?;
+        }
         state.orders.insert(
             order.intent_hash,
             StageOrder {
+                margin_source: Some(meta.margin_source),
                 terminal_source_id: None,
                 order: step.order,
                 approval_intent_hash: meta.approval_intent_hash,
@@ -204,6 +182,7 @@ impl StepCampaign<'_> {
         if let Some(c) = state.campaigns.get_mut(&meta.campaign_id)
             && c.budget.release(meta.reservation_id, reason).is_ok()
         {
+            crate::kernel::commitment::refresh(c)?;
             work.push(
                 K::CapitalReleased,
                 self.at,
@@ -269,25 +248,33 @@ impl StepCampaign<'_> {
                         Side::Long => bar.bar.low,
                         Side::Short => bar.bar.high,
                     });
+                let venue_tick = self
+                    .config
+                    .specs
+                    .get(&order.symbol)
+                    .ok_or_else(|| effect_error("no instrument spec"))?
+                    .tick;
                 let tick = LimitTick {
                     now: self.at,
-                    tick: self.config.tick,
-                    quote: QuoteBasis::LastTrade(last),
+                    tick: venue_tick,
+                    quote: lane
+                        .and_then(|lane| lane.read_market(self.at).book)
+                        .map_or(QuoteBasis::LastTrade(last), QuoteBasis::Book),
                     authority: &authority,
                     mark_extreme,
                     sweep_extreme: Some(order.sweep_extreme),
                     cancel,
                     fill_arms: &arms,
                 };
-                let mut replanned_u: Option<Px> = None;
+                let mut replanned_terms: Option<CertifiedExecutionTerms> = None;
                 let step = order
                     .order
                     .evaluate_tick(
                         &tick,
                         |sweep| {
-                            let (replan, u_px) =
+                            let (replan, terms) =
                                 self.compute_sweep_replan(state, lane, &order, sweep)?;
-                            replanned_u = Some(u_px);
+                            replanned_terms = Some(terms);
                             Some(replan)
                         },
                         &self.config.policies.fill,
@@ -298,13 +285,39 @@ impl StepCampaign<'_> {
                         self.bump_drop("fill", &format!("ORDER_CANCEL:{cause:?}"));
                     }
                     LimitAction::ReplaceOnSweep { .. } => {
-                        if let Some(u_px) = replanned_u {
-                            next.u_px = u_px;
-                        }
+                        let terms = replanned_terms
+                            .ok_or_else(|| effect_error("native T97 terms missing"))?;
+                        let campaign = state
+                            .campaigns
+                            .get_mut(&order.campaign_id)
+                            .ok_or_else(|| effect_error("native T97 campaign missing"))?;
+                        commitment::record_sweep_terms(
+                            campaign,
+                            &order,
+                            &step,
+                            terms,
+                            self.config,
+                        )?;
+                        next.u_px = terms.u_px;
                         next.sweep_extreme = order.sweep_extreme;
                         self.bump_drop("fill", "ORDER_SWEEP_REPLAN");
                     }
                     _ => {}
+                }
+                if matches!(
+                    step.action,
+                    LimitAction::Post { .. }
+                        | LimitAction::Requote { .. }
+                        | LimitAction::ReplaceOnSweep { .. }
+                ) && let Some(lane) = lane
+                {
+                    crate::kernel::market::record_order_inputs(
+                        work,
+                        self.at,
+                        key,
+                        "REQUOTE",
+                        &lane.market_evidence(self.at),
+                    )?;
                 }
                 next.order = step.order;
             }
@@ -327,13 +340,17 @@ impl StepCampaign<'_> {
         lane: Option<&SymbolLane<'_>>,
         order: &StageOrder,
         sweep: Px,
-    ) -> Option<(SweepReplan, Px)> {
+    ) -> Option<(SweepReplan, CertifiedExecutionTerms)> {
         let lane = lane?;
         let c = state.campaigns.get(&order.campaign_id)?;
+        if !commitment::may_replan(c, order) {
+            return None;
+        }
         let book = lane.book().read_card(c.card_id).ok()??;
         let terms = self.compute_terms(lane, book.card).ok()??;
         let policies = &self.config.policies;
-        let tick = self.config.tick;
+        let spec = self.config.specs.get(&order.symbol)?;
+        let tick = spec.tick;
         let buffer = compute_a_buffer(policies.scenario.emergency_m, c.geometry.a_f64)
             .ok()?
             .max(tick);
@@ -364,7 +381,6 @@ impl StepCampaign<'_> {
         let u_px = Px(i64::try_from((reading.u.0 + scale - 1) / scale).ok()?);
         let risk = Money::notional(order.u_px, order.order.target());
         let units = i64::try_from(risk.0.div_euclid(i128::from(u_px.0))).ok()?;
-        let spec = self.config.specs.get(&c.symbol)?;
         let qty = floor_to_step(Qty(units), spec.step)
             .ok()?
             .min(order.order.target());
@@ -373,13 +389,89 @@ impl StepCampaign<'_> {
         }
         let room_limit_px =
             entry_price_limit(side, t1, emergency, &terms, thresholds, tick).ok()?;
-        Some((
-            SweepReplan {
-                emergency_px: emergency,
-                qty,
-                room_limit_px,
+        let replan = SweepReplan {
+            emergency_px: emergency,
+            qty,
+            room_limit_px,
+        };
+        let (joint_position, joint_emergency) = self.read_sweep_joint(state, order, &replan)?;
+        let certificate = commitment::assess_sweep_terms(
+            c,
+            order,
+            SweepCertification {
+                replan,
+                u_px,
+                sweep_basis: sweep,
+                at: self.at,
+                joint_position,
+                joint_emergency,
+                liquidation_buffer: compute_liq_buffer(
+                    &policies.risk,
+                    terms.slip,
+                    c.geometry.a_f64,
+                )
+                .ok()?,
             },
-            u_px,
+            self.config,
+        )
+        .ok()?;
+        Some((replan, certificate))
+    }
+
+    /// The same symbol's actual open cost bases and still-working reservation quantities.
+    /// This reads existing owners at this cut; no new grant, leverage choice or aggregate history.
+    fn read_sweep_joint(
+        &self,
+        state: &DecisionState,
+        order: &StageOrder,
+        replan: &SweepReplan,
+    ) -> Option<(IsolatedPosition, Px)> {
+        let mut qty = Qty(0);
+        let mut cost = Money(0);
+        let mut lines = vec![replan.emergency_px];
+        for c in state
+            .campaigns
+            .values()
+            .filter(|c| c.symbol == order.symbol && c.side == order.order.side())
+        {
+            if c.inventory().0 > 0 {
+                qty = qty.checked_add(c.inventory()).ok()?;
+                cost = cost.checked_add(c.ledger.open_basis().ok()?).ok()?;
+                lines.push(c.protection?.realtime_stop.px);
+            }
+            for reservation in c.budget.open_reservations() {
+                let book = c.margin_sources.as_ref()?;
+                let source = book.sources.get(&reservation.reservation_id)?;
+                let current = book.current_terms(source);
+                let (pending, emergency) = if c.campaign_id == order.campaign_id
+                    && reservation.reservation_id == order.reservation_id
+                {
+                    (replan.qty, replan.emergency_px)
+                } else {
+                    (
+                        current
+                            .target_qty
+                            .checked_sub(reservation.filled_qty)
+                            .ok()?,
+                        current.emergency_px,
+                    )
+                };
+                if pending.0 > 0 {
+                    qty = qty.checked_add(pending).ok()?;
+                    cost = cost
+                        .checked_add(Money::notional(source.limit_px, pending))
+                        .ok()?;
+                    lines.push(emergency);
+                }
+            }
+        }
+        Some((
+            IsolatedPosition {
+                side: order.order.side(),
+                qty,
+                cost,
+            },
+            resolve_outermost_emergency(order.order.side(), &lines)?,
         ))
     }
 
@@ -460,6 +552,7 @@ impl StepCampaign<'_> {
             c.budget
                 .release(order.reservation_id, reason)
                 .map_err(effect_error)?;
+            crate::kernel::commitment::refresh(c)?;
         }
         let source_id = crate::kernel::terminal_source::archive_stage_order(
             state,

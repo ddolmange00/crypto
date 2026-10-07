@@ -5,16 +5,22 @@
 //! `LH + 0.10·A_pin` under the layer cap `add_risk_r × R_filled`, the fill books
 //! `LayerKind::Pyramid(1)` with the protection line intact and re-armed; under `KILL_ENTRIES`
 //! nothing posts.
+#[allow(dead_code)]
+mod first_trade_fixture;
 mod kernel_fixture;
+mod kernel_pyramid_owner;
 
+use crypto_campaign::feasibility::{IsolatedPosition, compute_margin_claim};
 use crypto_campaign::reservation::ReleaseReason;
 use crypto_domain::authority::AuthorityState;
 use crypto_domain::bar::Bar;
+use crypto_domain::campaign::LayerKind;
 use crypto_domain::ids::{LevelId, ReservationId, ViewId};
-use crypto_domain::num::{E8, Qty, Ts};
+use crypto_domain::num::{E8, Money, Px, Qty, Ts};
 use crypto_domain::scenario::ZoneBand;
 use crypto_domain::symbol::Symbol;
 use crypto_runtime::chain::{DurableTransition, HashChain};
+use crypto_runtime::kernel::commitment;
 use crypto_runtime::kernel::state::{DecisionState, TargetPin};
 use crypto_runtime::kernel::{Kernel, KernelConfig, SymbolSource};
 use crypto_runtime::replay::context::EMPTY_CONTEXT;
@@ -26,6 +32,15 @@ fn run_synthetic(
     config: &KernelConfig,
     bars: &[Bar],
     state: DecisionState,
+) -> Fallible<(StepTransitions, DecisionState)> {
+    run_with_campaign_restore(config, bars, state, false)
+}
+
+fn run_with_campaign_restore(
+    config: &KernelConfig,
+    bars: &[Bar],
+    state: DecisionState,
+    restore_campaigns: bool,
 ) -> Fallible<(StepTransitions, DecisionState)> {
     let book = synthetic_book(bars)?;
     let last_close = bars.last().ok_or("bars")?.close_time()?;
@@ -46,8 +61,59 @@ fn run_synthetic(
         let step = bar_step(bar)?;
         let chained = kernel.step(&step.batch, &step.payloads)?;
         out.push((step.batch.decision_at, chained));
+        if restore_campaigns {
+            let limits = crypto_runtime::kernel::state::snapshot::CampaignSnapshotLimits {
+                max_entries: 4096,
+                max_string_bytes: 65536,
+                protection: crypto_shadow::protection::ProtectionSnapshotLimits {
+                    max_pending_minutes: 4096,
+                    max_line_history: 4096,
+                    max_filled_versions: 4096,
+                },
+            };
+            let bytes = serde_json::to_vec(&kernel.state().capture_snapshot(
+                config,
+                step.batch.decision_at,
+                limits,
+            )?)?;
+            let restored = DecisionState::restore_snapshot_checked(
+                serde_json::from_slice(&bytes)?,
+                config,
+                step.batch.decision_at,
+                limits,
+                None,
+            )?;
+            kernel.restore_state(restored, *kernel.chain(), Some(step.batch.decision_at));
+            let books = kernel.capture_books_snapshot(step.batch.decision_at)?;
+            kernel.restore_books_snapshot_checked(
+                serde_json::from_slice(&serde_json::to_vec(&books)?)?,
+                step.batch.decision_at,
+                crypto_domain::snapshot::SnapshotLimits {
+                    max_entries: 4096,
+                    max_string_bytes: 65536,
+                },
+            )?;
+        }
     }
     Ok((out, kernel.state().clone()))
+}
+
+#[test]
+fn campaign_wire_restore_keeps_actual_pyramid_proof_ratchet_and_fill_identical() -> Fallible<()> {
+    let mut config = first_trade_fixture::config()?;
+    config.policies.risk = crypto_campaign::policy::CampaignRiskPolicy::v3_initial();
+    let initial = pyramid_ready_state(&config)?;
+    let bars = path_bars()?;
+    let (expected, state) = run_with_campaign_restore(&config, &bars, initial.clone(), false)?;
+    let (actual, restored) = run_with_campaign_restore(&config, &bars, initial, true)?;
+    assert!(
+        find_kind(&expected, "FillObserved", 1).is_some(),
+        "positive actual PYRAMID fill"
+    );
+    assert_eq!(actual, expected);
+    assert_eq!(restored.build_summary(), state.build_summary());
+    assert_eq!(restored.campaigns[&CAMPAIGN].budget.adds_filled(), 1);
+    Ok(())
 }
 
 /// Hourly path (open, close, high, low): impulse top 103 (3rd hour), correction with the internal
@@ -124,6 +190,7 @@ fn pyramid_ready_state(config: &KernelConfig) -> Fallible<DecisionState> {
         },
         eps: px(0.25),
     });
+    kernel_pyramid_owner::bind_reference_owner(&mut state, config)?;
     Ok(state)
 }
 
@@ -145,8 +212,15 @@ fn find_kind<'r>(
 #[test]
 fn pullback_resume_posts_a_pyramid_layer_under_the_layer_cap_and_the_fill_books_it_protected()
 -> Fallible<()> {
-    let config = synthetic_config()?;
+    let mut config = first_trade_fixture::config()?;
+    config.policies.risk = crypto_campaign::policy::CampaignRiskPolicy::v3_initial();
     let state = pyramid_ready_state(&config)?;
+    let held_source = state.campaigns[&CAMPAIGN]
+        .margin_sources
+        .as_ref()
+        .and_then(|book| book.sources.get(&ReservationId(1)))
+        .copied()
+        .ok_or("original held grant")?;
     let (run, after) = run_synthetic(&config, &path_bars()?, state)?;
     let r15 = run
         .iter()
@@ -224,12 +298,72 @@ fn pullback_resume_posts_a_pyramid_layer_under_the_layer_cap_and_the_fill_books_
         "re-armed after the fill"
     );
     assert!(campaign.is_open());
+    let sources = campaign.margin_sources.as_ref().ok_or("margin sources")?;
+    assert_eq!(sources.sources.get(&ReservationId(1)), Some(&held_source));
+    let add_source = sources
+        .sources
+        .values()
+        .find(|source| source.kind == LayerKind::Pyramid(1))
+        .ok_or("original ADD grant")?;
+    assert_eq!(add_source.target_qty, Qty(reserved_qty));
+    assert_eq!(add_source.limit_px, px(102.2));
+    assert_eq!(add_source.emergency_px, Px(e_rt_at_post));
+    assert_ne!(
+        add_source.leverage, held_source.leverage,
+        "the new joint approval cannot replace the original held L*"
+    );
+    assert_eq!(
+        add_source.claim(),
+        compute_margin_claim(
+            &IsolatedPosition {
+                side: campaign.side,
+                qty: Qty(reserved_qty),
+                cost: Money::notional(px(102.2), Qty(reserved_qty)),
+            },
+            add_source.leverage,
+            Px(e_rt_at_post),
+            campaign.ledger.fee_schedule(),
+        )?,
+        "the ADD source must claim only the newly reserved leg"
+    );
+    let fill_px = Px(fill.payload["px_e8"]
+        .as_i64()
+        .ok_or("actual ADD fill price")?);
+    let current_emergency = protection.realtime_stop.px;
+    let expected_held = compute_margin_claim(
+        &IsolatedPosition {
+            side: campaign.side,
+            qty: Qty(10 * E8),
+            cost: Money::notional(px(100.0), Qty(10 * E8)),
+        },
+        held_source.leverage,
+        current_emergency,
+        campaign.ledger.fee_schedule(),
+    )?;
+    let expected_add = compute_margin_claim(
+        &IsolatedPosition {
+            side: campaign.side,
+            qty: Qty(reserved_qty),
+            cost: Money::notional(fill_px, Qty(reserved_qty)),
+        },
+        add_source.leverage,
+        current_emergency,
+        campaign.ledger.fee_schedule(),
+    )?;
+    assert_eq!(campaign.claims, vec![expected_held, expected_add]);
+    assert_eq!(commitment::validate_sources(campaign), Ok(()));
+    assert_eq!(
+        commitment::refusal(campaign),
+        None,
+        "the actual first ADD must not block subsequent increases with a source mismatch"
+    );
     Ok(())
 }
 
 #[test]
 fn kill_entries_leaves_the_pyramid_unposted() -> Fallible<()> {
-    let config = synthetic_config()?;
+    let mut config = first_trade_fixture::config()?;
+    config.policies.risk = crypto_campaign::policy::CampaignRiskPolicy::v3_initial();
     let mut state = pyramid_ready_state(&config)?;
     state.authority = AuthorityState::genesis(Ts(SYNTH_START));
     let (run, after) = run_synthetic(&config, &path_bars()?, state)?;

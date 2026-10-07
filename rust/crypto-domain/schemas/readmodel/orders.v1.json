@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.orders.v1",
+  "title": "Readmodel orders v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "campaign_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "side": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "state": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reduce_only": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "created_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "intent_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "layer_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reservation_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pending_cancel": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "consumed_fills": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "fill_price_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fee_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "filled_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "late": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "arm": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "card_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "grant_qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "current_target_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "booked_qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "remaining_qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "unfilled_qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "original_emergency_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "original_u_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "current_emergency_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "current_u_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "original_leverage": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "execution_terms_basis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "execution_certified_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

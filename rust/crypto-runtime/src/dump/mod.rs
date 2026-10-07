@@ -46,6 +46,8 @@ pub mod map_close;
 /// Why a dump was refused or failed (exit 2).
 #[derive(Debug, thiserror::Error)]
 pub enum DumpError {
+    #[error("bar history: {0}")]
+    History(String),
     #[error("--{name} {value:?}: {rule}")]
     Argument {
         name: &'static str,

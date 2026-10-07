@@ -9,9 +9,19 @@
 //! Kinds the 80 % kernel consumes: an inbox command (R11, class `AuthorityChanged`), a
 //! capability fact (R11, class `Capability`), a confirmed 1m bar (R1, class `Bar`; higher TFs are
 //! derived, ARCHITECTURE §3-10) and a mark minute (R3, class `Mark`, sources S1~S4 as
-//! `crypto_shadow::protection::MarkMinute`).
+//! `crypto_shadow::protection::MarkMinute`), and bounded PIT Book/Trade facts (both Book class).
 use std::collections::BTreeMap;
+mod funding;
+pub use funding::{FundingEvent, FundingFact};
+mod positioning;
+pub use positioning::{PositioningEvent, PositioningFact};
+mod liquidation;
+pub use liquidation::{LiquidationEvent, LiquidationFact};
+mod trade_minute;
+pub use trade_minute::{TradeMinuteEvent, TradeMinuteFact, TradeMinuteIds, TradeMinuteStatsFact};
 
+pub use crate::replay::market_input::{BookFact, BookSource, TradeFact};
+use crate::replay::market_input::{MarketEvent, MarketFact};
 use crypto_domain::authority::OperatorCommand;
 use crypto_domain::bar::Bar;
 use crypto_domain::capability::{Capability, CapabilityState};
@@ -82,27 +92,47 @@ pub struct CapabilityFact {
     pub state: CapabilityState,
 }
 
+/// Local readonly inbox health, recorded with its observation receipt. Recovery cannot clear kill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxAvailability {
+    pub readable: bool,
+    pub reason: String,
+}
+
 /// The body of one Tape event (module docs).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventPayload {
     Operator(OperatorCommand),
+    InboxAvailability(InboxAvailability),
     PackageActivation(crypto_domain::strategy_activation::PackageActivation),
     Capability(CapabilityFact),
     Bar(Bar),
     Mark(MarkFact),
+    Book(BookFact),
+    Trade(TradeFact),
+    TradeMinute(TradeMinuteFact),
+    Funding(FundingFact),
+    Positioning(PositioningFact),
+    Liquidation(LiquidationFact),
 }
 
 impl EventPayload {
     /// Tape class of the body (§5-5 `class_rank`).
     pub fn class(&self) -> EventClass {
         match self {
-            EventPayload::Operator(_) | EventPayload::PackageActivation(_) => {
-                EventClass::AuthorityChanged
-            }
+            EventPayload::Operator(_)
+            | EventPayload::InboxAvailability(_)
+            | EventPayload::PackageActivation(_) => EventClass::AuthorityChanged,
             EventPayload::Capability(_) => EventClass::Capability,
             EventPayload::Bar(_) => EventClass::Bar,
             EventPayload::Mark(_) => EventClass::Mark,
+            EventPayload::Book(_) | EventPayload::Trade(_) => EventClass::Book,
+            EventPayload::TradeMinute(_) => EventClass::Deriv,
+            EventPayload::Funding(_) | EventPayload::Positioning(_) => EventClass::Deriv,
+            EventPayload::Liquidation(LiquidationFact::Minute { .. }) => EventClass::Bar,
+            EventPayload::Liquidation(_) => EventClass::Deriv,
         }
     }
 
@@ -110,15 +140,37 @@ impl EventPayload {
     fn stream_id(&self) -> &'static str {
         match self {
             EventPayload::Operator(_)
+            | EventPayload::InboxAvailability(_)
             | EventPayload::PackageActivation(_)
             | EventPayload::Capability(_) => "R11",
             EventPayload::Bar(_) => "R1",
             EventPayload::Mark(_) => "R3",
+            EventPayload::Book(_) => "R7",
+            EventPayload::Trade(_) | EventPayload::TradeMinute(_) => "R9",
+            EventPayload::Funding(_) => "R4",
+            EventPayload::Positioning(_) => "R12",
+            EventPayload::Liquidation(fact) => fact.stream(),
         }
     }
 
     pub fn digest(&self) -> Result<Digest32, crypto_domain::error::ContractError> {
         canonical_digest(PAYLOAD_TAG, self)
+    }
+
+    pub fn tf(&self) -> Option<crypto_domain::time::Tf> {
+        match self {
+            Self::Bar(bar) => Some(bar.tf),
+            Self::Liquidation(LiquidationFact::Minute { .. }) => Some(crypto_domain::time::Tf::M1),
+            _ => None,
+        }
+    }
+
+    fn market_fact(&self) -> Option<MarketFact> {
+        match self {
+            Self::Book(b) => Some(MarketFact::Book(b.clone())),
+            Self::Trade(t) => Some(MarketFact::Trade(*t)),
+            _ => None,
+        }
     }
 }
 
@@ -143,6 +195,7 @@ pub fn build_envelope(
     payload: &EventPayload,
 ) -> Result<EventEnvelope, crypto_domain::error::ContractError> {
     let payload_hash = payload.digest()?;
+    let market = payload.market_fact();
     let stream = payload.stream_id();
     let event_id = EventId(canonical_digest(
         EVENT_ID_TAG,
@@ -164,10 +217,21 @@ pub fn build_envelope(
         venue: facts.venue,
         symbol: facts.symbol,
         stream,
-        source_event_time: facts.source_event_time,
-        received_at: facts.available_at,
+        source_event_time: market
+            .as_ref()
+            .map(MarketFact::source_time)
+            .or(facts.source_event_time),
+        received_at: match payload {
+            EventPayload::Funding(funding) => funding.received_at,
+            EventPayload::Positioning(fact) => fact.received_at,
+            EventPayload::Liquidation(fact) => fact.received_at(),
+            EventPayload::TradeMinute(fact) => fact.available_at,
+            _ => market
+                .as_ref()
+                .map_or(facts.available_at, MarketFact::received_at),
+        },
         available_at: facts.available_at,
-        venue_seq: None,
+        venue_seq: market.as_ref().map(MarketFact::id),
         ingest_seq: facts.ingest_seq,
         schema_version: 1,
         source_revision: 0,
@@ -181,12 +245,22 @@ pub fn build_envelope(
 /// The bodies of one step, split by class and symbol in Tape order (§5-5 total-order key).
 #[derive(Debug, Clone, Default)]
 pub struct StepInputs {
+    /// Original economic barrier, distinct from the actual receipt/dequeue decision cut.
+    pub boundary: Option<Ts>,
     pub operators: Vec<OperatorCommand>,
+    pub inbox: Vec<InboxAvailability>,
+    /// Original Tape order across commands and health, including the observation instant.
+    pub authority: Vec<(Ts, EventPayload)>,
     pub package_activations: Vec<crypto_domain::strategy_activation::PackageActivation>,
     pub capabilities: Vec<(Option<Symbol>, CapabilityFact)>,
     /// Confirmed 1m bars per symbol (open-time order) with their event ids.
     pub bars: BTreeMap<Symbol, Vec<(EventId, Bar)>>,
     pub marks: BTreeMap<Symbol, Vec<MarkFact>>,
+    pub market: Vec<MarketEvent>,
+    pub funding: Vec<FundingEvent>,
+    pub positioning: Vec<PositioningEvent>,
+    pub liquidation: Vec<LiquidationEvent>,
+    pub trade_minutes: Vec<TradeMinuteEvent>,
 }
 
 impl StepInputs {
@@ -237,7 +311,35 @@ fn validate_point_in_time(
                 Ok(())
             }
         }
-        EventPayload::Operator(_) | EventPayload::Capability(_) => Ok(()),
+        EventPayload::Operator(command) => {
+            if envelope.symbol.is_some() || command.requested_at_us > envelope.available_at {
+                Err("operator command source/time differs")
+            } else {
+                Ok(())
+            }
+        }
+        EventPayload::InboxAvailability(fact) => {
+            if envelope.symbol.is_some() || fact.reason.is_empty() || fact.reason.len() > 256 {
+                Err("inbox observation scope/reason differs")
+            } else {
+                Ok(())
+            }
+        }
+        EventPayload::Capability(_) => Ok(()),
+        EventPayload::Funding(fact) => fact.validate(envelope, decision_at),
+        EventPayload::Positioning(fact) => fact.validate(envelope, decision_at),
+        EventPayload::Liquidation(fact) => fact.validate(envelope, decision_at),
+        EventPayload::TradeMinute(fact) => fact.validate(envelope, decision_at),
+        EventPayload::Book(_) | EventPayload::Trade(_) => {
+            if payload
+                .market_fact()
+                .is_some_and(|f| f.validate_point_in_time(envelope, decision_at))
+            {
+                Ok(())
+            } else {
+                Err("market source/receipt/availability identity is not point-in-time")
+            }
+        }
     }
 }
 
@@ -252,6 +354,11 @@ fn read_checked_body<'p>(
     let payload = payloads
         .get(&envelope.event_id)
         .ok_or_else(|| refuse(format!("no body for event {id}")))?;
+    // Market input failures are capabilities. sort_step_events preserves the rejected
+    // identity but never admits its book/prints to a decision reading.
+    if payload.market_fact().is_some() {
+        return Ok(payload);
+    }
     if payload.digest()? != envelope.payload_hash {
         return Err(refuse(format!(
             "body of event {id} does not match its payload_hash"
@@ -272,12 +379,34 @@ pub fn sort_step_events(
 ) -> Result<StepInputs, super::KernelError> {
     let refuse = |detail: String| super::KernelError::Batch(detail);
     let mut keyed = Vec::new();
+    let mut inputs = StepInputs {
+        boundary: Some(batch.boundary),
+        ..StepInputs::default()
+    };
     for envelope in &batch.events {
+        if matches!(envelope.stream.as_str(), "R7" | "R9")
+            && !payloads
+                .get(&envelope.event_id)
+                .is_some_and(|p| p.market_fact().is_some() || matches!(p, EventPayload::TradeMinute(_)))
+        {
+            let caps: &[Capability] = if envelope.stream.as_str() == "R9" {
+                &[Capability::Trade]
+            } else {
+                &[Capability::BookTicker, Capability::OrderbookL2]
+            };
+            inputs.capabilities.extend(caps.iter().map(|capability| {
+                (
+                    envelope.symbol,
+                    CapabilityFact {
+                        capability: *capability,
+                        state: CapabilityState::Degraded,
+                    },
+                )
+            }));
+            continue;
+        }
         let payload = read_checked_body(envelope, payloads, batch.decision_at)?;
-        let tf = match payload {
-            EventPayload::Bar(bar) => Some(bar.tf),
-            _ => None,
-        };
+        let tf = payload.tf();
         let key = crypto_domain::envelope::TapeOrderKey::new(
             envelope.available_at,
             payload.class(),
@@ -290,10 +419,25 @@ pub fn sort_step_events(
         keyed.push((key, envelope, payload));
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.event_id.cmp(&b.1.event_id)));
-    let mut inputs = StepInputs::default();
     for (_, envelope, payload) in keyed {
         match (payload, envelope.symbol) {
-            (EventPayload::Operator(command), _) => inputs.operators.push(command.clone()),
+            (EventPayload::Operator(command), None) => {
+                inputs.operators.push(command.clone());
+                inputs
+                    .authority
+                    .push((envelope.available_at, payload.clone()));
+            }
+            (EventPayload::InboxAvailability(fact), None) => {
+                inputs.inbox.push(fact.clone());
+                inputs
+                    .authority
+                    .push((envelope.available_at, payload.clone()));
+            }
+            (EventPayload::Operator(_) | EventPayload::InboxAvailability(_), Some(_)) => {
+                return Err(refuse(
+                    "local control observation needs global scope".into(),
+                ));
+            }
             (EventPayload::PackageActivation(command), None) => {
                 inputs.package_activations.push(command.clone())
             }
@@ -308,6 +452,39 @@ pub fn sort_step_events(
                 .push((envelope.event_id, bar.clone())),
             (EventPayload::Mark(fact), Some(symbol)) => {
                 inputs.marks.entry(symbol).or_default().push(*fact)
+            }
+            (EventPayload::Funding(fact), Some(_)) => inputs.funding.push(FundingEvent {
+                envelope: envelope.clone(),
+                fact: *fact,
+            }),
+            (EventPayload::Positioning(fact), Some(_)) => {
+                inputs.positioning.push(PositioningEvent {
+                    envelope: envelope.clone(),
+                    fact: *fact,
+                })
+            }
+            (EventPayload::Liquidation(fact), Some(_)) => {
+                inputs.liquidation.push(LiquidationEvent {
+                    envelope: envelope.clone(),
+                    fact: *fact,
+                })
+            }
+            (EventPayload::TradeMinute(fact), Some(_)) => {
+                inputs.trade_minutes.push(TradeMinuteEvent { envelope: envelope.clone(), fact: *fact })
+            }
+            (EventPayload::Book(_) | EventPayload::Trade(_), _) => {
+                if let Some(fact) = payload.market_fact() {
+                    inputs.market.push(MarketEvent {
+                        envelope: envelope.clone(),
+                        fact,
+                        valid: envelope.symbol.is_some()
+                            && envelope.stream.as_str() == payload.stream_id()
+                            && payload
+                                .digest()
+                                .is_ok_and(|digest| digest == envelope.payload_hash)
+                            && validate_point_in_time(envelope, payload, batch.decision_at).is_ok(),
+                    });
+                }
             }
             (_, None) => return Err(refuse("a bar or mark event needs a symbol".to_string())),
         }

@@ -164,6 +164,94 @@ pub static EMPTY_MACRO: MacroContext = MacroContext {
     data_axes: super::data_axes::SlowDataContext::EMPTY,
 };
 
+impl MacroContext {
+    pub fn capture_snapshot_identity(
+        &self,
+    ) -> Result<Digest32, crypto_domain::error::ContractError> {
+        use super::immutable_identity::SemanticHasher;
+        let mut hash = SemanticHasher::new("crypto.v3.MacroContextSemantic.v1");
+        let windows = EventWindowPolicy::D30;
+        let regime = RegimePolicy::INITIAL;
+        hash.value(&(
+            windows.data_before,
+            windows.data_after,
+            windows.fomc_before,
+            windows.fomc_after,
+        ))?;
+        hash.value(&(
+            regime.trend_window,
+            regime.vix_high,
+            regime.vix_low,
+            regime.change_window,
+            regime.dollar_stress_bp,
+            regime.rates_stress_bp,
+            regime.max_age,
+            regime.dollar_max_age,
+        ))?;
+        hash.value(&SurprisePolicy::INITIAL.post_release_horizon)?;
+        hash.value(&(
+            self.calendar.is_some(),
+            self.daily.is_some(),
+            self.surprise.is_some(),
+        ))?;
+        if let Some(calendar) = &self.calendar {
+            hash.value(&calendar.coverage)?;
+            hash.rows(
+                "events",
+                calendar
+                    .events
+                    .iter()
+                    .map(|row| (row.release_at, row.kind.code(), row.available_at)),
+            )?;
+        }
+        if let Some(daily) = &self.daily {
+            for (label, rows) in [
+                ("sp500", &daily.set.sp500),
+                ("vix", &daily.set.vix),
+                ("ust10y", &daily.set.ust10y),
+                ("dollar", &daily.set.dollar),
+            ] {
+                hash.rows(
+                    label,
+                    rows.iter()
+                        .map(|row| (row.day, row.value, row.available_at, row.segment)),
+                )?;
+            }
+        }
+        if let Some(surprise) = &self.surprise {
+            hash.rows(
+                "surprise",
+                surprise.rows.iter().map(|row| {
+                    let direction = match row.direction {
+                        SurpriseDirection::SupportsLong => "LONG",
+                        SurpriseDirection::SupportsShort => "SHORT",
+                        SurpriseDirection::Neutral => "NEUTRAL",
+                        SurpriseDirection::Mixed => "MIXED",
+                    };
+                    (row.kind.code(), row.release_at, direction, row.z_e8)
+                }),
+            )?;
+        }
+        hash.value(&(
+            self.data_axes.sentiment.is_some(),
+            self.data_axes.liquidity.is_some(),
+            self.data_axes.cot.is_some(),
+        ))?;
+        if let Some(sentiment) = &self.data_axes.sentiment {
+            hash.value(&crypto_scenario::sentiment_ctx::SentimentPolicy::INITIAL)?;
+            hash.rows("sentiment", &sentiment.rows)?;
+        }
+        if let Some(liquidity) = &self.data_axes.liquidity {
+            hash.value(&crypto_scenario::liquidity_ctx::LiquidityPolicy::INITIAL)?;
+            hash.rows("liquidity", &liquidity.rows)?;
+        }
+        if let Some(cot) = &self.data_axes.cot {
+            hash.value(&cot.capture_snapshot_identity()?)?;
+        }
+        Ok(hash.finish())
+    }
+}
+
 fn refuse(detail: impl ToString) -> ReplayError {
     ReplayError::Manifest {
         rule: "macro context",
@@ -322,7 +410,7 @@ fn load_daily(root: &Path, window: (i64, i64)) -> Result<LoadedDaily, ReplayErro
     Ok(LoadedDaily { set, digest })
 }
 
-fn compute_daily_digest(set: &MacroDailySet) -> Result<Digest32, ReplayError> {
+pub(super) fn compute_daily_digest(set: &MacroDailySet) -> Result<Digest32, ReplayError> {
     let rows: Vec<(&str, i64, i64, i64, u8)> = MacroSeriesKind::ALL
         .into_iter()
         .flat_map(|kind| {

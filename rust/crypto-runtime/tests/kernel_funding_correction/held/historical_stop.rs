@@ -6,6 +6,11 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
 -> Fallible<()> {
     for missing_source in [false, true] {
         with_hold(|kernel, config, path, hash| {
+            let tick = config.specs.get(&Symbol::BTC).ok_or("BTC spec")?.tick;
+            assert!(
+                tick.0 > config.tick.0,
+                "venue tick differs from map geometry tick"
+            );
             let original_source = kernel.state().funding_sources[&Symbol::BTC].clone();
             let mut state = kernel.state().clone();
             let c = state.campaigns.get_mut(&CAMPAIGN).ok_or("campaign")?;
@@ -90,6 +95,14 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
                 assert_eq!(fill.payload["reduce"], true);
                 assert_eq!(fill.payload["filled_at_us"], SYNTH_START + 2 * MINUTE);
                 assert_eq!(fill.payload["qty_e8"], base_order().qty);
+                let fill_px = fill.payload["px_e8"]
+                    .as_i64()
+                    .ok_or("historical stop price")?;
+                assert_eq!(
+                    fill_px % tick.0,
+                    0,
+                    "historical protection fills on venue grid"
+                );
                 assert_eq!(kernel.state().campaigns[&CAMPAIGN].inventory(), native.qty);
                 assert_eq!(
                     kernel.state().campaigns[&CAMPAIGN].ledger.funding_entries(),
@@ -140,8 +153,10 @@ fn historical_stop_books_known_inventory_or_defers_to_current_emergency_when_sou
             // shadow::evaluate_exit_fill uses that next bar's open, not the reporting close.
             assert_eq!(fill.payload["filled_at_us"], fill_bar.open_time.0);
             assert!(fill_bar.open_time < current.batch.decision_at);
-            // This short fixture has no ATR yet: the existing slip policy uses one tick.
-            assert_eq!(fill.payload["px_e8"], fill_bar.open.0 - config.tick.0);
+            // This short fixture has no ATR yet: the existing slip policy uses one venue tick.
+            assert_eq!(fill.payload["px_e8"], fill_bar.open.0 - tick.0);
+            let fill_px = fill.payload["px_e8"].as_i64().ok_or("current exit price")?;
+            assert_eq!(fill_px % tick.0, 0, "current reduce fills on venue grid");
             assert_eq!(fill.payload["qty_e8"], base_order().qty + native.qty.0);
             assert_eq!(kernel.state().campaigns[&CAMPAIGN].inventory(), Qty(0));
             assert_eq!(

@@ -1,10 +1,10 @@
-//! Receive tasks of the public ingest: one WebSocket lane and one REST poller per endpoint. They
+//! Receive tasks of the public ingest: a WebSocket lane per route and REST pollers. They
 //! only receive and forward; every decision about the data (census, sequencing, rollups) happens
 //! in the single dequeue loop that owns the [`IngestInput`] receiver (ARCHITECTURE §4-1 "tokio는
 //! live IO에만").
 //!
 //! - The WS lane reads its next subscription from a `watch` channel the dequeue loop updates
-//!   (`sources::plan_ws_subscription`), reconnects with [`ReconnectBackoff`] and resets the backoff
+//!   (`sources::plan_ws_subscriptions`), reconnects with [`ReconnectBackoff`] and resets the backoff
 //!   after a connection that delivered frames.
 //! - A REST poller visits the core symbols in `symbol_rank` order at its cadence
 //!   ([`next_poll_at`]); aggTrades keep a per-symbol `fromId` cursor from the last decoded id and
@@ -19,38 +19,118 @@ use crypto_domain::time::Tf;
 use tokio::sync::{mpsc, watch};
 
 use super::clock::WallClock;
-use super::endpoint::{PublicRestRequest, PublicWsSubscription, RestEndpoint, WsStreamKind};
+use super::depth_fetch::SnapshotRequest;
+use super::endpoint::{
+    PublicRestRequest, PublicWsSubscription, RestEndpoint, WsRoute, WsStreamKind,
+};
 use super::error::LiveError;
 use super::hyperliquid::{HlInfoClient, HlInfoType, decode_asset_ctxs};
 use super::normalize::DecodedFrame;
 use super::normalize::rest::decode_rest_body;
 use super::policy::LivePolicy;
-use super::transport::rest::RestClient;
+use super::transport::rest::{RestClient, RestReply};
 use super::transport::ws::{WsConnector, WsDelivery, WsLaneEnd, read_ws_frames};
 use super::transport::{ReconnectBackoff, to_std_duration};
+mod closed_minutes;
+mod trade_poll;
+pub use closed_minutes::{
+    ClosedMinutePlan, ClosedMinutePollCommand, MinuteAdmissionReceipt, MinuteBackfillProof,
+};
+mod minute_poll;
+pub use crate::decision_tape::WorkerTermination;
+pub use minute_poll::run_minute_rest_poller;
+pub use trade_poll::{AggTradePageReceipt, AggTradePollReceipt};
+
+struct PolledFrames {
+    frames: Vec<DecodedFrame>,
+    trade_poll: Option<AggTradePollReceipt>,
+}
+
+/// The thirteen receive tasks already owned by the recorder loop; no native cursor or authority.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub enum TransportWorker {
+    Ws(WsRoute),
+    Rest(RestEndpoint),
+    Depth,
+    Hyperliquid,
+}
+
+impl TransportWorker {
+    pub const COUNT: usize = WsRoute::ALL.len() + RestEndpoint::PERIODIC.len() + 2;
+
+    pub fn all() -> Vec<Self> {
+        let mut workers = Vec::with_capacity(Self::COUNT);
+        workers.extend(WsRoute::ALL.map(Self::Ws));
+        workers.extend(RestEndpoint::PERIODIC.map(Self::Rest));
+        workers.extend([Self::Depth, Self::Hyperliquid]);
+        workers.sort_unstable();
+        workers
+    }
+
+    pub fn is_valid(self) -> bool {
+        match self {
+            Self::Rest(endpoint) => RestEndpoint::PERIODIC.contains(&endpoint),
+            _ => true,
+        }
+    }
+}
 
 /// Everything the receive tasks hand to the dequeue loop.
 #[derive(Debug)]
 pub enum IngestInput {
+    /// JoinSet ownership authenticated by the existing loop, before its next decision cut.
+    WorkerTerminated {
+        worker: TransportWorker,
+        cause: WorkerTermination,
+        at: Ts,
+    },
+    WsConnecting {
+        route: WsRoute,
+        epoch: u64,
+        at: Ts,
+    },
     WsConnected {
+        route: WsRoute,
+        epoch: u64,
         pairs: BTreeSet<(Symbol, WsStreamKind)>,
         at: Ts,
     },
-    WsFrame(WsDelivery),
+    WsFrame {
+        route: WsRoute,
+        epoch: u64,
+        delivery: WsDelivery,
+    },
     WsEnded {
+        route: WsRoute,
+        epoch: u64,
         end: WsLaneEnd,
         delivered: u64,
         at: Ts,
     },
     WsConnectFailed {
+        route: WsRoute,
+        epoch: u64,
         detail: String,
         at: Ts,
+    },
+    DepthSnapshot {
+        request: SnapshotRequest,
+        frame: DecodedFrame,
+    },
+    DepthSnapshotFailed {
+        request: SnapshotRequest,
+        detail: String,
+        at: Ts,
+        retry_at: Ts,
     },
     /// One successful poll: decoded frames (possibly none, e.g. no new trade).
     RestPolled {
         endpoint: RestEndpoint,
         symbol: Symbol,
         frames: Vec<DecodedFrame>,
+        trade_poll: Option<AggTradePollReceipt>,
         at: Ts,
     },
     RestFailed {
@@ -87,7 +167,12 @@ pub fn next_poll_at(policy: &LivePolicy, endpoint: RestEndpoint, now: Ts) -> Res
                 .checked_add(Dur(5 * Dur::MINUTE.0))?
                 .checked_add(offset)?)
         }
-        other => Ok(now.checked_add(policy.poll_every(other))?),
+        other => {
+            let cadence = policy.poll_every(other).ok_or_else(|| LiveError::Policy {
+                detail: "depth snapshot is demand-only, not a polling endpoint".to_string(),
+            })?;
+            Ok(now.checked_add(cadence)?)
+        }
     }
 }
 
@@ -107,8 +192,10 @@ pub async fn run_ws_lane(
     sender: mpsc::Sender<IngestInput>,
     clock: Arc<dyn WallClock>,
     mut stop: watch::Receiver<bool>,
+    initial_epoch: u64,
 ) {
     let mut backoff = ReconnectBackoff::new(&policy.transport);
+    let mut epoch = initial_epoch;
     while !*stop.borrow() {
         let current = subscription.borrow_and_update().clone();
         let Some(plan) = current else {
@@ -122,49 +209,125 @@ pub async fn run_ws_lane(
                 _ = stop.changed() => return,
             }
         };
-        let input = match connector.connect(&plan).await {
-            Ok(io) => {
-                let connected = IngestInput::WsConnected {
-                    pairs: plan.pairs().clone(),
+        let Some(next_epoch) = epoch.checked_add(1) else {
+            return;
+        };
+        epoch = next_epoch;
+        let route = plan.route();
+        // The outer select cancels handshake, frame reads AND a saturated dequeue send.
+        // Dropping the reader cancels its blocking bridge (transport::ws), closing this route.
+        let connection = async {
+            sender
+                .send(IngestInput::WsConnecting {
+                    route,
+                    epoch,
                     at: clock.read_now(),
-                };
-                if sender.send(connected).await.is_err() {
-                    return;
+                })
+                .await
+                .ok()?;
+            match connector.connect(&plan).await {
+                Ok(io) => {
+                    sender
+                        .send(IngestInput::WsConnected {
+                            route,
+                            epoch,
+                            pairs: plan.pairs().clone(),
+                            at: clock.read_now(),
+                        })
+                        .await
+                        .ok()?;
+                    let (end, delivered) =
+                        forward_connection(io, &policy, &sender, &clock, route, epoch).await?;
+                    Some(IngestInput::WsEnded {
+                        route,
+                        epoch,
+                        end,
+                        delivered,
+                        at: clock.read_now(),
+                    })
                 }
-                let Some((end, delivered)) =
-                    forward_connection(io, &policy, &sender, &clock, &mut stop).await
-                else {
-                    return;
-                };
-                if delivered > 0 {
-                    backoff.reset();
-                }
-                let at = clock.read_now();
-                IngestInput::WsEnded { end, delivered, at }
+                Err(error) => Some(IngestInput::WsConnectFailed {
+                    route,
+                    epoch,
+                    detail: error.to_string(),
+                    at: clock.read_now(),
+                }),
             }
-            Err(error) => IngestInput::WsConnectFailed {
-                detail: error.to_string(),
-                at: clock.read_now(),
+        };
+        let input = tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            changed = subscription.changed() => {
+                if !send_subscription_ended(&sender, route, epoch, &clock, &mut stop).await
+                    || changed.is_err() { return; }
+                continue;
+            }
+            input = connection => match input {
+                Some(input) => input,
+                None => return,
             },
         };
-        if sender.send(input).await.is_err() {
-            return;
+        if matches!(&input, IngestInput::WsEnded { delivered, .. } if *delivered > 0) {
+            backoff.reset();
+        }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            changed = subscription.changed() => {
+                if !send_subscription_ended(&sender, route, epoch, &clock, &mut stop).await
+                    || changed.is_err() { return; }
+                continue;
+            }
+            sent = sender.send(input) => if sent.is_err() { return; },
         }
         let resume = clock.read_now().0.saturating_add(backoff.next_delay().0);
-        if !sleep_until(clock.as_ref(), Ts(resume), &mut stop).await {
-            return;
+        tokio::select! {
+            changed = subscription.changed() => {
+                if !send_subscription_ended(&sender, route, epoch, &clock, &mut stop).await
+                    || changed.is_err() { return; }
+            },
+            resumed = sleep_until(clock.as_ref(), Ts(resume), &mut stop) => {
+                if !resumed { return; }
+            }
         }
     }
 }
 
-/// Forwards one connection's frames until it ends; `None` when the lane must stop (shutdown or
-/// the dequeue side is gone).
+/// Invalidate the removed/replaced route before waiting for its next subscription or backoff.
+/// Repeated watch updates cannot cancel this bounded send; shutdown still can.
+async fn send_subscription_ended(
+    sender: &mpsc::Sender<IngestInput>,
+    route: WsRoute,
+    epoch: u64,
+    clock: &Arc<dyn WallClock>,
+    stop: &mut watch::Receiver<bool>,
+) -> bool {
+    if *stop.borrow() {
+        return false;
+    }
+    let input = IngestInput::WsEnded {
+        route,
+        epoch,
+        end: WsLaneEnd::ReceiverGone,
+        delivered: 0,
+        at: clock.read_now(),
+    };
+    tokio::select! {
+        biased;
+        _ = stop.changed() => false,
+        sent = sender.send(input) => sent.is_ok(),
+    }
+}
+
+/// Forwards one connection's frames until it ends; the caller's select owns stop/resubscription.
+/// `None` means the dequeue side is gone. Dropping this future closes its frame receiver.
 async fn forward_connection(
     io: reqwest::Upgraded,
     policy: &LivePolicy,
     sender: &mpsc::Sender<IngestInput>,
     clock: &Arc<dyn WallClock>,
-    stop: &mut watch::Receiver<bool>,
+    route: WsRoute,
+    epoch: u64,
 ) -> Option<(WsLaneEnd, u64)> {
     let idle = to_std_duration(policy.transport.ws_idle_timeout);
     let (frames_tx, mut frames_rx) = mpsc::channel(policy.transport.channel_capacity);
@@ -174,13 +337,19 @@ async fn forward_connection(
         tokio::select! {
             result = &mut reader => break result,
             Some(delivery) = frames_rx.recv() => {
-                sender.send(IngestInput::WsFrame(delivery)).await.ok()?;
+                sender.send(IngestInput::WsFrame { route, epoch, delivery }).await.ok()?;
             }
-            _ = stop.changed() => return None,
         }
     };
     while let Ok(delivery) = frames_rx.try_recv() {
-        sender.send(IngestInput::WsFrame(delivery)).await.ok()?;
+        sender
+            .send(IngestInput::WsFrame {
+                route,
+                epoch,
+                delivery,
+            })
+            .await
+            .ok()?;
     }
     Some(result)
 }
@@ -193,8 +362,9 @@ pub async fn run_rest_poller(
     sender: mpsc::Sender<IngestInput>,
     clock: Arc<dyn WallClock>,
     mut stop: watch::Receiver<bool>,
+    initial_cursors: BTreeMap<Symbol, u64>,
 ) {
-    let mut cursors: BTreeMap<Symbol, u64> = BTreeMap::new();
+    let mut cursors = initial_cursors;
     while !*stop.borrow() {
         let mut pause: Option<Dur> = None;
         for symbol in CORE_SYMBOLS {
@@ -209,10 +379,11 @@ pub async fn run_rest_poller(
             .await;
             let at = clock.read_now();
             let input = match outcome {
-                Ok(frames) => IngestInput::RestPolled {
+                Ok(polled) => IngestInput::RestPolled {
                     endpoint,
                     symbol,
-                    frames,
+                    frames: polled.frames,
+                    trade_poll: polled.trade_poll,
                     at,
                 },
                 Err(error) => {
@@ -264,7 +435,26 @@ async fn poll_symbol(
     policy: &LivePolicy,
     cursors: &mut BTreeMap<Symbol, u64>,
     clock: &dyn WallClock,
-) -> Result<Vec<DecodedFrame>, LiveError> {
+) -> Result<PolledFrames, LiveError> {
+    poll_symbol_with_fetch(endpoint, symbol, policy, cursors, |request| async move {
+        client.fetch(&request, clock).await
+    })
+    .await
+}
+
+/// Only publish a cursor for the complete returned frame batch. A later page error or
+/// cancellation discards that batch, so its tentative cursor must be discarded too.
+async fn poll_symbol_with_fetch<F, Fut>(
+    endpoint: RestEndpoint,
+    symbol: Symbol,
+    policy: &LivePolicy,
+    cursors: &mut BTreeMap<Symbol, u64>,
+    mut fetch: F,
+) -> Result<PolledFrames, LiveError>
+where
+    F: FnMut(PublicRestRequest) -> Fut,
+    Fut: std::future::Future<Output = Result<RestReply, LiveError>>,
+{
     let r = &policy.rest_poll;
     let pages = if endpoint == RestEndpoint::AggTrades {
         r.agg_trades_max_pages
@@ -272,6 +462,8 @@ async fn poll_symbol(
         1
     };
     let mut frames = Vec::new();
+    let mut receipts = Vec::new();
+    let mut pending_cursor = cursors.get(&symbol).copied();
     for _ in 0..pages {
         let request = match endpoint {
             RestEndpoint::Klines1m => PublicRestRequest::klines_1m(symbol, r.one_minute_limit)?,
@@ -289,23 +481,87 @@ async fn poll_symbol(
                 PublicRestRequest::funding_rate(symbol, r.funding_rate_limit)?
             }
             RestEndpoint::AggTrades => {
-                let from_id = cursors.get(&symbol).map(|id| id.saturating_add(1));
+                let from_id = pending_cursor
+                    .map(|id| {
+                        id.checked_add(1)
+                            .ok_or_else(|| LiveError::frame("aggregate trade cursor exhausted"))
+                    })
+                    .transpose()?;
                 PublicRestRequest::agg_trades(symbol, from_id, r.agg_trades_limit)?
             }
+            RestEndpoint::DepthSnapshot => {
+                return Err(LiveError::Policy {
+                    detail: "depth snapshot requires a synchronization request".to_string(),
+                });
+            }
         };
-        let reply = client.fetch(&request, clock).await?;
+        let reply = fetch(request.clone()).await?;
         let page = decode_rest_body(&request, &reply.body, reply.received_at)?;
+        if endpoint == RestEndpoint::AggTrades {
+            let from_id = pending_cursor
+                .map(|id| {
+                    id.checked_add(1)
+                        .ok_or_else(|| LiveError::frame("aggregate trade cursor exhausted"))
+                })
+                .transpose()?;
+            if page.len() > usize::from(r.agg_trades_limit)
+                || (!page.is_empty()
+                    && from_id.is_some()
+                    && page.first().and_then(|f| f.venue_seq) != from_id)
+                || reply.requested_at > reply.received_at
+                || receipts
+                    .last()
+                    .is_some_and(|previous: &AggTradePageReceipt| {
+                        reply.requested_at < previous.received_at
+                    })
+                || page.last().and_then(|f| f.venue_seq) == Some(u64::MAX)
+            {
+                return Err(LiveError::frame("invalid aggregate trade page receipt"));
+            }
+            receipts.push(AggTradePageReceipt {
+                from_id,
+                first_id: page.first().and_then(|f| f.venue_seq),
+                last_id: page.last().and_then(|f| f.venue_seq),
+                row_count: page.len(),
+                requested_at: reply.requested_at,
+                received_at: reply.received_at,
+            });
+        } else if reply.requested_at > reply.received_at {
+            return Err(LiveError::frame("REST reply clock moved backwards"));
+        }
         let full = page.len() >= usize::from(r.agg_trades_limit);
         if let Some(last) = page.last().and_then(|frame| frame.venue_seq) {
-            cursors.insert(symbol, last);
+            pending_cursor = Some(last);
         }
         frames.extend(page);
         if endpoint != RestEndpoint::AggTrades || !full {
             break;
         }
     }
-    Ok(frames)
+    let trade_poll = if endpoint == RestEndpoint::AggTrades {
+        let receipt = AggTradePollReceipt {
+            limit: r.agg_trades_limit,
+            pages: receipts,
+        };
+        let at = receipt
+            .pages
+            .last()
+            .ok_or_else(|| LiveError::frame("empty trade poll"))?
+            .received_at;
+        receipt.validate(&frames, symbol, at, policy)?;
+        Some(receipt)
+    } else {
+        None
+    };
+    if let Some(last) = pending_cursor {
+        cursors.insert(symbol, last);
+    }
+    Ok(PolledFrames { frames, trade_poll })
 }
+
+#[cfg(test)]
+#[path = "ingest/pagination_tests.rs"]
+mod pagination_tests;
 
 /// Wait after a Hyperliquid rate-limit answer (the Binance rule of [`compute_rate_limit_pause`]).
 fn compute_hl_pause(error: &LiveError, policy: &LivePolicy) -> Option<Dur> {

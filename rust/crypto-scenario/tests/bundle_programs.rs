@@ -14,12 +14,15 @@ use crypto_scenario::recipe::compile_package;
 type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn assess(program: &Program, readings: &[AtomReading]) -> Fallible<ProgramEvaluation> {
+    assess_at(program, readings, Ts(10))
+}
+fn assess_at(program: &Program, readings: &[AtomReading], at: Ts) -> Fallible<ProgramEvaluation> {
     let mut next = readings.iter();
     Ok(evaluate_program(
         program,
         &[],
         None,
-        Ts(10),
+        at,
         |_| {
             next.next()
                 .copied()
@@ -27,6 +30,115 @@ fn assess(program: &Program, readings: &[AtomReading]) -> Fallible<ProgramEvalua
         },
         |_| AtomReading::unknown(FactIssue::Unsupported),
     )?)
+}
+
+#[test]
+fn logical_proof_expiry_tracks_deciding_and_required_witnesses() -> Fallible<()> {
+    let timed = |truth, end| AtomReading {
+        valid_until: Some(Ts(end)),
+        ..reading(truth)
+    };
+    let stale = AtomReading {
+        available_at: Some(Ts(1)),
+        valid_until: Some(Ts(5)),
+        ..AtomReading::unknown(FactIssue::Expired)
+    };
+    use Truth::{False as F, True as T, Unknown as U};
+    for (operator, inputs, truth, expiry) in [
+        (Instruction::All(2), [timed(F, 20), stale], F, Some(Ts(20))),
+        (Instruction::Any(2), [timed(T, 20), stale], T, Some(Ts(20))),
+        (
+            Instruction::All(2),
+            [timed(T, 20), timed(T, 30)],
+            T,
+            Some(Ts(20)),
+        ),
+        (
+            Instruction::Any(2),
+            [timed(F, 20), timed(F, 30)],
+            F,
+            Some(Ts(20)),
+        ),
+        (
+            Instruction::All(2),
+            [timed(F, 20), timed(F, 30)],
+            F,
+            Some(Ts(30)),
+        ),
+        (
+            Instruction::Any(2),
+            [timed(T, 20), timed(T, 30)],
+            T,
+            Some(Ts(30)),
+        ),
+        (Instruction::All(2), [timed(T, 20), stale], U, None),
+        (Instruction::Any(2), [timed(F, 20), stale], U, None),
+        (Instruction::All(2), [reading(F), timed(F, 20)], F, None),
+        (
+            Instruction::All(2),
+            [reading(T), timed(T, 20)],
+            T,
+            Some(Ts(20)),
+        ),
+    ] {
+        let program = Program {
+            instructions: vec![
+                Instruction::Fact(Fact::Always(true)),
+                Instruction::Fact(Fact::Always(true)),
+                operator,
+            ],
+            max_stack: 2,
+        };
+        let result = assess(&program, &inputs)?;
+        assert_eq!(result.truth, truth);
+        assert_eq!(result.valid_until, expiry);
+        for (atom, original) in result.atoms.iter().zip(inputs) {
+            assert_eq!(atom.reading.available_at, original.available_at);
+            assert_eq!(atom.reading.valid_until, original.valid_until);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_negation_and_alternative_proof_expiry_never_revive_expired_witnesses() -> Fallible<()> {
+    let bounded = |value, end| AtomReading {
+        valid_until: Some(Ts(end)),
+        ..AtomReading::known(value, Ts(1))
+    };
+    let atom = Instruction::Fact(Fact::Always(true));
+    let mut program = Program {
+        instructions: vec![
+            atom.clone(),
+            atom.clone(),
+            Instruction::All(2),
+            Instruction::Not,
+        ],
+        max_stack: 2,
+    };
+    let inputs = [bounded(false, 20), bounded(true, 5)];
+    let result = assess(&program, &inputs)?;
+    assert_eq!(result.truth, Truth::True);
+    assert_eq!(result.valid_until, Some(Ts(20)));
+    assert_eq!(result.atoms[1].reading.issue, Some(FactIssue::Expired));
+    let expired = assess_at(&program, &inputs, Ts(20))?;
+    assert_eq!(expired.truth, Truth::Unknown);
+    assert_eq!(expired.valid_until, None);
+    program.instructions.pop();
+    let alternatives = [bounded(false, 20), bounded(false, 30)];
+    let survivor = assess_at(&program, &alternatives, Ts(20))?;
+    assert_eq!(survivor.truth, Truth::False);
+    assert_eq!(survivor.valid_until, Some(Ts(30)));
+    let exhausted = assess_at(&program, &alternatives, Ts(30))?;
+    assert_eq!(exhausted.truth, Truth::Unknown);
+    assert_eq!(exhausted.valid_until, None);
+    program.instructions.push(atom);
+    program.instructions.push(Instruction::Any(2));
+    let mixed = [bounded(false, 20), bounded(true, 5), bounded(true, 30)];
+    let result = assess(&program, &mixed)?;
+    assert_eq!(result.truth, Truth::True);
+    assert_eq!(result.valid_until, Some(Ts(30)));
+    Ok(())
 }
 fn reading(value: Truth) -> AtomReading {
     match value {

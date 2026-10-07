@@ -72,22 +72,33 @@ use crate::dump::book::BarBook;
 use crate::funnel::FunnelLedger;
 
 mod authority;
+pub mod aux_snapshot;
+pub mod book_snapshot;
 pub mod boundary;
 pub mod campaign;
+pub mod commitment;
+pub mod economics;
 pub mod event;
-mod feed;
+pub mod feed;
 mod funding;
+pub mod history_snapshot;
+pub mod input_snapshot;
 pub mod ledger;
+mod market;
 mod native_fills;
+pub mod order_report;
 pub mod payload;
+mod projection;
 mod protection;
 pub mod quarantine;
+pub mod snapshot;
 pub mod state;
 pub mod symbol;
 pub mod takeover;
 pub mod terminal_source;
 
 pub use event::{EventPayload, StepPayloads};
+pub use funding::{FundingHistory, FundingHistorySnapshot, FundingSymbolHistorySnapshot};
 pub use ledger::{LedgerQueuePolicy, LedgerSink, LedgerSinkError, LedgerStepReport};
 pub use quarantine::FaultPlan;
 pub use state::{CampaignState, DecisionState};
@@ -97,8 +108,11 @@ use ledger::LedgerTask;
 use quarantine::QuarantineBook;
 use symbol::{SymbolLane, SymbolStepOut};
 
-/// Every policy the kernel reads, each the owner's struct (§12 initial values or an ablation
-/// arm's).
+/// Original reservation sources per campaign; # unverified initial resource ceiling.
+/// This does not allocate storage or change sizing. Exhaustion blocks new risk only.
+pub const INITIAL_MARGIN_SOURCE_LIMIT: usize = 1_024;
+
+/// Every policy the kernel reads, each the owner's struct (§12 initial values or an ablation arm).
 #[derive(Debug, Clone, Copy)]
 pub struct KernelPolicies {
     pub map: MapPolicy,
@@ -113,12 +127,15 @@ pub struct KernelPolicies {
     pub management: MgmtPolicy,
     pub protection: ProtectionPolicy,
     pub fill: FillPolicy,
+    pub market_input: crate::replay::market_input::MarketInputPolicy,
     pub fees: ShadowFeeSchedule,
     /// HOLD_CHECKPOINT (R12, MGMT-07; `crypto_campaign::checkpoint`).
     pub checkpoint: CheckpointPolicy,
     /// PYRAMID prices and time boxes (MGMT-03; `crypto_campaign::pyramid`).
     pub pyramid: PyramidPolicy,
     pub ledger_queue: ledger::LedgerQueuePolicy,
+    /// Bounded original grant provenance, included in the native policy binding.
+    pub margin_source_limit: usize,
     /// Context layer switches (`crate::replay::context`, PLAN I38-a).
     pub context: crate::replay::context::ContextSwitches,
 }
@@ -139,6 +156,7 @@ impl KernelPolicies {
             management: MgmtPolicy::v3_initial(),
             protection: ProtectionPolicy::INITIAL,
             fill: FillPolicy::INITIAL,
+            market_input: crate::replay::market_input::MarketInputPolicy::INITIAL,
             checkpoint: CheckpointPolicy::INITIAL,
             pyramid: PyramidPolicy::INITIAL,
             fees: ShadowFeeSchedule {
@@ -146,6 +164,7 @@ impl KernelPolicies {
                 taker: scenario.fees.taker,
             },
             ledger_queue: ledger::LedgerQueuePolicy::INITIAL,
+            margin_source_limit: INITIAL_MARGIN_SOURCE_LIMIT,
             context: crate::replay::context::ContextSwitches::V3_INITIAL,
         }
     }
@@ -202,6 +221,16 @@ pub struct SymbolSource<'a> {
     pub context: &'a crate::replay::context::ContextSeries,
 }
 
+/// Native seed history transferred to the kernel, then extended from its admitted minute Tape.
+pub struct OwnedSymbolSource<'a> {
+    pub symbol: Symbol,
+    pub book: BarBook,
+    pub history_start: Ts,
+    pub last_close: Ts,
+    pub context: &'a crate::replay::context::ContextSeries,
+    pub limits: crypto_map::producers::StreamLimits,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
     #[error("step batch: {0}")]
@@ -252,6 +281,7 @@ impl StepWork {
 /// The kernel of one run (module docs).
 pub struct Kernel<'a> {
     config: &'a KernelConfig,
+    snapshot_binding: Result<snapshot::KernelStateBinding, String>,
     lanes: Vec<SymbolLane<'a>>,
     state: DecisionState,
     ledger: LedgerTask<'a>,
@@ -281,10 +311,37 @@ impl<'a> Kernel<'a> {
         for source in sources {
             lanes.push(SymbolLane::create(config, source)?);
         }
+        Self::create_with_lanes(config, lanes, sink)
+    }
+
+    /// Same decision/effect pipeline with sources owned by the kernel for incremental history.
+    pub fn create_owned(
+        config: &'a KernelConfig,
+        mut sources: Vec<OwnedSymbolSource<'a>>,
+        sink: Option<Box<dyn LedgerSink + 'a>>,
+    ) -> Result<Kernel<'a>, KernelError> {
+        sources.sort_by_key(|source| crypto_domain::symbol::symbol_rank(source.symbol));
+        let mut lanes = Vec::new();
+        for source in sources {
+            lanes.push(SymbolLane::create_owned(config, source)?);
+        }
+        Self::create_with_lanes(config, lanes, sink)
+    }
+
+    fn create_with_lanes(
+        config: &'a KernelConfig,
+        lanes: Vec<SymbolLane<'a>>,
+        sink: Option<Box<dyn LedgerSink + 'a>>,
+    ) -> Result<Kernel<'a>, KernelError> {
+        // A binding failure blocks checkpoint import/export; it never substitutes a default
+        // identity or changes the normal decision reducer's behavior.
+        let snapshot_binding =
+            snapshot::binding::capture(config, &lanes).map_err(|error| error.to_string());
         let mut state = DecisionState::genesis(config.genesis_at);
         state.package_registry = config.package_registry.clone();
         Ok(Kernel {
             config,
+            snapshot_binding,
             lanes,
             state,
             ledger: LedgerTask::new(
@@ -322,8 +379,53 @@ impl<'a> Kernel<'a> {
         self.ledger.replace_sink(sink);
     }
 
+    /// Apply the resident census to the existing ledger owner; this grants no execution right.
+    pub fn set_storage_watermark(&mut self, watermark: crypto_store::ledger::Watermark) {
+        self.ledger.set_watermark(watermark);
+    }
+
+    /// Physical health from the original sink; no new writer or execution right.
+    pub fn read_ledger_health(&self) -> Result<Option<crypto_store::ledger::LedgerHealth>, KernelError> {
+        self.ledger.read_ledger_health()
+    }
+
+    /// One P3 WAL attempt; queued work and the native chain remain unchanged.
+    pub fn try_ledger_wal_maintenance(&mut self) -> Result<ledger::LedgerWalAttempt, KernelError> {
+        self.ledger.try_ledger_wal_maintenance()
+    }
+
+    /// One-way terminal failure from the original writer; verified recovery is required.
+    pub fn record_ledger_writer_failure(&mut self, detail: String) {
+        self.ledger.record_writer_failure(detail);
+    }
+
+    pub fn genesis_at(&self) -> Ts {
+        self.config.genesis_at
+    }
+
     pub fn state(&self) -> &DecisionState {
         &self.state
+    }
+
+    /// Actual admitted M1 history tails; transport plans must not infer them from a cut clock.
+    pub fn read_native_minute_tails(&self) -> BTreeMap<Symbol, Option<Ts>> {
+        self.lanes
+            .iter()
+            .map(|lane| (lane.symbol(), lane.bar_book().latest_minute_close()))
+            .collect()
+    }
+
+    /// All original owned lanes can reconstruct exactly their first, unadmitted seed minute.
+    pub fn read_seed_tail_reconstruction_ready(&self) -> bool {
+        self.lanes.len() == crypto_domain::symbol::CORE_SYMBOLS.len()
+            && self
+                .lanes
+                .iter()
+                .all(|lane| lane.read_seed_tail_reconstruction_ready())
+    }
+
+    pub fn read_run_key(&self) -> crypto_domain::fingerprint::RunKey {
+        self.config.run_key
     }
 
     pub fn funnel(&self) -> &FunnelLedger {
@@ -347,6 +449,19 @@ impl<'a> Kernel<'a> {
     /// persistence metadata, never a trading input (lag does not change decision semantics).
     pub fn confirmation(&self) -> boundary::LedgerConfirmation {
         self.ledger.confirmation()
+    }
+
+    /// The confirmed ledger owner section; scenario/market/decision owners are separate.
+    pub fn capture_ledger_snapshot(
+        &self,
+        at: Ts,
+    ) -> Result<ledger::snapshot::LedgerTaskSnapshot, KernelError> {
+        if self.last_decision_at.unwrap_or(self.config.genesis_at) != at {
+            return Err(KernelError::Ledger(
+                "checkpoint is not at the last completed cut".into(),
+            ));
+        }
+        self.ledger.capture_snapshot(self.config.run_key, at)
     }
 
     pub fn quarantined(&self) -> BTreeSet<Symbol> {
@@ -375,13 +490,22 @@ impl<'a> Kernel<'a> {
         }
         self.ledger.validate_capacity()?;
         let inputs = event::sort_step_events(batch, payloads)?;
+        funding::apply_observations(&mut self.lanes, &inputs, at)?;
         let mut work = StepWork {
             run_key: Some(self.config.run_key),
             ..StepWork::default()
         };
         let mut state = self.state.clone();
-        authority::apply_commands(&mut state, &inputs.operators, self.config, at, &mut work)?;
+        authority::apply_authority(&mut state, &inputs, self.config, at, &mut work)?;
         authority::apply_capabilities(&mut state, &inputs.capabilities, at, &mut work)?;
+        market::apply_market_inputs(
+            &mut state,
+            &mut self.lanes,
+            self.config,
+            &inputs,
+            at,
+            &mut work,
+        )?;
         authority::apply_package_activations(
             &mut state,
             &inputs.package_activations,
@@ -445,6 +569,7 @@ impl<'a> Kernel<'a> {
         state.last_decision_at = Some(at);
         self.state = state;
         self.last_decision_at = Some(at);
+        funding::retain_observations(&mut self.lanes, &self.state, at);
         Ok(chained)
     }
 

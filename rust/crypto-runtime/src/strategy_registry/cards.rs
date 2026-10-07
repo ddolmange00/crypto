@@ -8,7 +8,11 @@ use crypto_scenario::book::{
     BookError, CardPackageAssessment, CardPackageBinding, CardPackageRequest, CardPackageSelection,
     CardPackageSelector,
 };
-use crypto_scenario::bundle::program::{AtomReading, FactIssue, Truth, evaluate_program};
+use crypto_scenario::bundle::expression::EvidencePhase;
+use crypto_scenario::bundle::program::{
+    AtomReading, FactIssue, Truth, evaluate_program_for_phase as evaluate_program,
+};
+use crypto_scenario::bundle::readiness::Judgment;
 use crypto_scenario::recipe::package::ScenarioTf;
 use std::collections::BTreeMap;
 
@@ -77,6 +81,7 @@ impl CardPackageSelector for RegistryCardSelector<'_> {
             &bundle.ir().conditions,
             None,
             r.decision_at,
+            EvidencePhase::ScenarioInvalidate,
             |fact| r.facts.read(fact, r.decision_at),
             |_| AtomReading::unknown(FactIssue::Unsupported),
         )
@@ -109,7 +114,7 @@ impl CardPackageSelector for RegistryCardSelector<'_> {
             return Ok(CardPackageSelection::default());
         }
         let pins = registry
-            .select_pins(r.symbol, r.scenario_tf, r.variant, r.kind, observed)
+            .select_scoped_pins(r.symbol, r.scenario_tf, r.variant, r.kind)
             .map_err(|_| BookError::Input {
                 rule: "package selection identity is invalid",
             })?;
@@ -123,12 +128,13 @@ impl CardPackageSelector for RegistryCardSelector<'_> {
             let bundle = registry.fetch_pinned(&pin).map_err(|_| BookError::Input {
                 rule: "selected package body is invalid",
             })?;
-            let evaluate = |program| {
+            let evaluate = |program, phase| {
                 evaluate_program(
                     program,
                     &bundle.ir().conditions,
                     None,
                     r.decision_at,
+                    phase,
                     |fact| r.facts.read(fact, r.decision_at),
                     |_| AtomReading::unknown(FactIssue::Unsupported),
                 )
@@ -136,15 +142,36 @@ impl CardPackageSelector for RegistryCardSelector<'_> {
                     rule: "package creation program is invalid",
                 })
             };
-            let regime = evaluate(&bundle.ir().regime)?;
-            let create = evaluate(&bundle.ir().scenario.create)?;
-            let eligible = regime.truth == Truth::True && create.truth == Truth::True;
+            let regime = evaluate(&bundle.ir().regime, EvidencePhase::Regime)?;
+            let create = evaluate(&bundle.ir().scenario.create, EvidencePhase::ScenarioCreate)?;
+            let mut readiness = registry.assess_readiness(&pin);
+            readiness.inputs =
+                registry.assess_increase_inputs(&pin, r.symbol, r.scenario_tf, observed);
+            if readiness.inputs.passed() {
+                readiness.inputs = crypto_scenario::bundle::readiness::assess_required_capabilities(
+                    bundle.ir(),
+                    &r.facts,
+                    r.decision_at,
+                );
+            }
+            if readiness.inputs.passed()
+                && (regime.truth != Truth::True || create.truth != Truth::True)
+            {
+                readiness.inputs = Judgment::refused(format!(
+                    "PACKAGE_CREATION_INPUTS:regime={:?}:create={:?}",
+                    regime.truth, create.truth
+                ));
+            }
+            let eligible = readiness.refusal().is_none();
+            let drop_reason = readiness.refusal().map(str::to_owned);
             selected.assessments.push(CardPackageAssessment {
                 limits: bundle.ir().declaration.scenario.limits.clone(),
                 package: Box::new(pin.clone()),
                 regime,
                 create,
                 eligible,
+                readiness,
+                drop_reason,
             });
             if !eligible {
                 continue;
@@ -168,16 +195,20 @@ impl CardPackageSelector for RegistryCardSelector<'_> {
                     recipes.push(version);
                 }
             }
-            if !recipes.is_empty() {
+            if !recipes.is_empty() && selected.binding.is_none() {
                 selected.binding = Some(CardPackageBinding {
                     pin,
                     recipes,
                     limits: bundle.ir().declaration.scenario.limits.clone(),
                 });
-                return Ok(selected);
-            }
-            if let Some(assessment) = selected.assessments.last_mut() {
-                assessment.eligible = false;
+            } else if let Some(assessment) = selected.assessments.last_mut() {
+                if recipes.is_empty() {
+                    assessment.eligible = false;
+                    assessment.drop_reason = Some("PACKAGE_RECIPE_SCOPE".into());
+                    assessment.readiness.inputs = Judgment::refused("PACKAGE_RECIPE_SCOPE");
+                } else {
+                    assessment.drop_reason = Some("PACKAGE_PRIORITY_RANKED_OUT".into());
+                }
             }
         }
         Ok(selected)

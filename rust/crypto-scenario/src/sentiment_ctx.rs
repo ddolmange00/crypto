@@ -1,5 +1,8 @@
 //! Alternative.me daily index → contrarian context, I47 A8, record only (I14).
-use crate::data_axes::{AxisDirection, AxisReading, AxisRow, is_fresh, read_visible_tail};
+use crate::data_axes::{
+    AxisAssessment, AxisDirection, AxisReading, AxisRow, AxisUnknownReason, is_fresh,
+    read_visible_tail, unavailable_tail,
+};
 use crypto_domain::envelope::Provenance;
 use crypto_domain::num::{Dur, E8, Ts};
 use serde::{Deserialize, Serialize};
@@ -39,9 +42,20 @@ pub fn evaluate_sentiment(
     at: Ts,
     policy: &SentimentPolicy,
 ) -> Option<AxisReading> {
-    let row = &rows[read_visible_tail(rows, at)?];
-    if row.value > 100 || !is_fresh(row.at(), at, policy.max_age) {
-        return None;
+    assess_sentiment(rows, at, policy).reading
+}
+
+pub fn assess_sentiment(rows: &[SentimentRow], at: Ts, policy: &SentimentPolicy) -> AxisAssessment {
+    let Some(end) = read_visible_tail(rows, at) else {
+        return unavailable_tail(rows, at, policy.max_age);
+    };
+    let row = &rows[end];
+    let assessment = AxisAssessment::observed(row.at(), row.available_at(), policy.max_age);
+    if row.value > 100 {
+        return assessment.refuse(AxisUnknownReason::InvalidObservation);
+    }
+    if !is_fresh(row.at(), at, policy.max_age) {
+        return assessment.refuse(AxisUnknownReason::Stale);
     }
     let direction = if row.value <= policy.fear_max {
         AxisDirection::SupportsLong
@@ -50,7 +64,7 @@ pub fn evaluate_sentiment(
     } else {
         AxisDirection::Silent
     };
-    Some(AxisReading {
+    assessment.known(AxisReading {
         direction,
         value_e8: i64::from(row.value) * E8,
         available_at: row.available_at(),

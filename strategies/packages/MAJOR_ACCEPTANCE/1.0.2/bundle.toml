@@ -1,0 +1,82 @@
+# Structural breakout/breakdown campaign; authored, economically unmeasured.
+# Package permission is followed by common risk, capital, kill and shadow effect approval.
+schema = "crypto.v3.strategy_bundle.v1"
+id = "MAJOR_ACCEPTANCE"
+version = "1.0.2"
+title = "메이저 구조 돌파 — 저항 돌파 롱 · 지지 이탈 숏 · 목표 수용 후 리테스트 확대"
+lifecycle = "DRAFT"
+
+[compatibility]
+engine_versions = ["crypto-runtime.kernel.v49"]
+[compatibility.primitives]
+MAP = "map:v3_initial:crypto-runtime.kernel.v49"
+LSM = "lsm:v3_initial:crypto-runtime.kernel.v49"
+TREND = "trend:v3_initial:crypto-runtime.kernel.v49"
+SCENARIO = "scenario:v3_initial:crypto-runtime.kernel.v49"
+ENTRY = "entry:v3_initial:crypto-runtime.kernel.v49"
+MANAGEMENT = "campaign:v3_initial:crypto-runtime.kernel.v49"
+RECIPE_ADAPTER = "crypto.v3.recipe_adapter.v1"
+
+[scope]
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]
+variants = ["RB-R", "SX-A"]
+required_capabilities = ["OHLCV_1M"]
+optional_capabilities = ["BOOK_TICKER", "FUNDING", "OPEN_INTEREST", "TRADE"]
+
+[[recipes]]
+key = { id = "B", version = "1.0.0" }
+content_hash = "1e44321fb2d6f54c285d46ba3102a3d11045e12769977e5190d6159aaa22fe38"
+
+[regime]
+# A range can break before the H4 trend label changes. Actual departure, retest and
+# confirmed ACCEPT qualify entries; common alignment controls size/runner/pyramiding.
+eligible_when = { fact = { always = true } }
+
+[scenario]
+create_when = { fact = { grade = "MAJOR" } }
+invalidate_when = { fact = { always = false } }
+ranking = "COMMON_TOTAL_ORDER"
+[scenario.limits]
+# unverified initial: retained reference bounds, not an optimized profit claim.
+min_room_r = "1.2"
+max_ttl_bars = 24
+
+[entry]
+cancellation = "SC_CORE_STAGE_TABLE"
+expiry = "SC_CORE_STAGE_TABLE"
+reentry = "SC_CORE_REENTRY_TABLE"
+risk_execution = "CAMPAIGN_COMMON_POLICY"
+[[entry.stages]]
+recipe_id = "B"
+stage = "SCOUT"
+when = { condition = { recipe_id = "B", condition_id = "scout_close_break_15m" } }
+[[entry.stages]]
+recipe_id = "B"
+stage = "CONFIRMATION"
+when = { fact = { always = true } }
+[[entry.stages]]
+recipe_id = "B"
+stage = "CONVICTION"
+when = { condition = { recipe_id = "B", condition_id = "swing_k_trail" } }
+
+[management]
+rule = "CAMPAIGN_COMMON_MATRIX"
+[[management.bindings]]
+recipe_id = "B"
+build_when = { fact = { always = true } }
+# B declares ACCEPT/retest only. R11 requires the actual target ACCEPT, profitable
+# WITH/promoted inventory, next-target room and common PYRAMID risk eligibility.
+# Posting the retest limit is distinct from its later native fill.
+pyramid_when = { fact = { always = true } }
+promote_when = { fact = { alignment = "WITH" } }
+replan_when = { fact = { always = true } }
+
+[verification]
+economic_status = "UNMEASURED"
+evidence_refs = []
+experiment_refs = []
+input_manifest_refs = []
+policy_fingerprint_refs = []
+fixtures = ["rust/crypto-runtime/tests/major_structure.rs"]
+counterexamples = ["T01", "T19", "T33", "T38", "T55", "T71", "T95", "T127"]

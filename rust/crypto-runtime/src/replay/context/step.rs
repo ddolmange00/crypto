@@ -23,6 +23,9 @@ use crypto_scenario::micro::{
     MicroEvidenceLists, MicroInputs, MicroPolicy, evaluate_flow_evidence, split_micro_evidence,
 };
 
+use super::live_funding::FundingView;
+use super::live_positioning::PositioningView;
+use super::live_trades::TradeView;
 use super::stats::{compute_log_divergence, compute_robust_z, compute_taker_delta_z};
 use super::{ContextPolicy, ContextSeries, ContextSwitches, is_covered};
 
@@ -51,19 +54,20 @@ fn reading<T>(value: T, available_at: Ts) -> Reading<T> {
 
 /// FUNDING state and the per-8h rate at `at` (module docs).
 fn read_funding(
-    series: &ContextSeries,
+    funding: FundingView<'_>,
     at: Ts,
     book_interval: Dur,
     policy: &ContextPolicy,
 ) -> (CapabilityState, Option<Reading<Rate>>) {
-    if !is_covered(&series.funding_coverage, at) {
-        return (CapabilityState::Missing, None);
-    }
-    let visible = series.funding.partition_point(|p| p.admitted_at <= at);
-    let Some(point) = visible.checked_sub(1).and_then(|i| series.funding.get(i)) else {
+    let Some(point) = funding.latest(at) else {
         return (CapabilityState::Missing, None);
     };
-    if at.0 - point.funding_time.0 > point.interval.0 + policy.funding_grace.0 {
+    if !funding.is_covered(at) && !funding.has_native_rate(point, at) {
+        return (CapabilityState::Missing, None);
+    }
+    if i128::from(at.0) - i128::from(point.funding_time.0)
+        > i128::from(point.interval.0) + i128::from(policy.funding_grace.0)
+    {
         return (CapabilityState::Stale, None);
     }
     let scaled = i128::from(point.rate.0) * i128::from(book_interval.0);
@@ -78,17 +82,17 @@ fn read_funding(
 
 /// RF3 crowd and RF6 long/short readings at `at` (fresh snapshot only).
 fn read_positioning(
-    series: &ContextSeries,
+    positioning: PositioningView<'_>,
     at: Ts,
     policy: &ContextPolicy,
 ) -> (Option<Reading<CrowdPositioning>>, Option<Reading<Rate>>) {
-    let visible =
-        &series.positioning[..series.positioning.partition_point(|p| p.admitted_at <= at)];
+    let visible = positioning.points(at, policy.crowd_window);
     let Some(last) = visible.last() else {
         return (None, None);
     };
-    if !is_covered(&series.positioning_coverage, at)
-        || at.0 - last.snapshot_at.0 > policy.positioning_max_age.0
+    if (!positioning.is_covered(at) && !positioning.has_native_point(*last, at))
+        || i128::from(at.0) - i128::from(last.snapshot_at.0)
+            > i128::from(policy.positioning_max_age.0)
     {
         return (None, None);
     }
@@ -163,10 +167,19 @@ pub fn read_funding_cost(
     at: Ts,
     book_interval: Dur,
 ) -> (CapabilityState, Option<Rate>) {
+    read_funding_cost_view(FundingView::seed(series), switches, at, book_interval)
+}
+
+pub(crate) fn read_funding_cost_view(
+    funding: FundingView<'_>,
+    switches: ContextSwitches,
+    at: Ts,
+    book_interval: Dur,
+) -> (CapabilityState, Option<Rate>) {
     if !switches.funding {
         return (CapabilityState::Missing, None);
     }
-    let (state, rate) = read_funding(series, at, book_interval, &ContextPolicy::INITIAL);
+    let (state, rate) = read_funding(funding, at, book_interval, &ContextPolicy::INITIAL);
     (state, rate.map(|r| r.value))
 }
 
@@ -186,15 +199,52 @@ pub fn read_context(
     at: Ts,
     book_interval: Dur,
 ) -> Result<ContextReading, String> {
+    read_context_view(
+        series,
+        FundingView::seed(series),
+        PositioningView::seed(series),
+        switches,
+        at,
+        book_interval,
+    )
+}
+
+pub(crate) fn read_context_view(
+    series: &ContextSeries,
+    funding: FundingView<'_>,
+    positioning: PositioningView<'_>,
+    switches: ContextSwitches,
+    at: Ts,
+    book_interval: Dur,
+) -> Result<ContextReading, String> {
+    read_context_views(
+        series,
+        funding,
+        positioning,
+        TradeView::seed(series),
+        switches,
+        at,
+        book_interval,
+    )
+}
+
+pub(crate) fn read_context_views(
+    _series: &ContextSeries,
+    funding: FundingView<'_>,
+    positioning: PositioningView<'_>,
+    trade: TradeView<'_>,
+    switches: ContextSwitches,
+    at: Ts,
+    book_interval: Dur,
+) -> Result<ContextReading, String> {
     let policy = ContextPolicy::INITIAL;
     let (funding_state, funding_rate) = if switches.funding {
-        read_funding(series, at, book_interval, &policy)
+        read_funding(funding, at, book_interval, &policy)
     } else {
         (CapabilityState::Missing, None)
     };
-    let trade_state = read_trade_state(series, at);
-    let end = series.trades.partition_point(|m| m.available_at <= at);
-    let trades = &series.trades[end.saturating_sub(TRADE_TAIL_MINUTES)..end];
+    let trade_state = trade.state(at);
+    let trades = trade.points(at, TRADE_TAIL_MINUTES);
     let mut out = ContextReading {
         funding: switches.funding.then_some(funding_state),
         funding_per_interval: funding_rate.map(|r| r.value),
@@ -202,8 +252,8 @@ pub fn read_context(
         ..ContextReading::default()
     };
     if switches.providers {
-        let (crowd, long_short_ratio) = read_positioning(series, at, &policy);
-        let taker_flow = compute_taker_delta_z(trades, at, policy.flow_bars, policy.z_min_samples)
+        let (crowd, long_short_ratio) = read_positioning(positioning, at, &policy);
+        let taker_flow = compute_taker_delta_z(&trades, at, policy.flow_bars, policy.z_min_samples)
             .map(|(z, admitted)| reading(TakerFlow { delta_z_f64: z }, admitted));
         let inputs = EvidenceInputs {
             crowd,
@@ -218,7 +268,7 @@ pub fn read_context(
             decision_at: at,
             trade: trade_state,
             book: CapabilityState::Missing,
-            trades,
+            trades: &trades,
             books: &[],
         };
         let micro_policy = MicroPolicy::v3_initial();

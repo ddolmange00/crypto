@@ -38,6 +38,7 @@
 //! data; the leverage prior and the direction prior are engineering priors; realized liquidation
 //! prints (`forceOrder`) are not read (no allowlisted endpoint); Hyperliquid samples exist only from
 //! the first live capture (MISSING in replay before it).
+pub mod input_view;
 pub mod interval;
 pub mod policy;
 pub mod pressure;
@@ -47,6 +48,7 @@ pub mod state;
 pub use interval::{LiqInputs, LiqMinute, LiqOiPoint, LiqTopPoint, LiqVenuePoint};
 pub use policy::LiqMapPolicy;
 pub use pressure::{ZonePressure, ZoneSide, evaluate_zone_pressure};
+pub use runner::{LiqAccumulatorSnapshot, LiqRunnerSnapshot, PreparedLiqMapSnapshot};
 pub use runner::{LiqBucket, LiqMapRunner, LiqMapSnapshot};
 
 /// Why the map refused.

@@ -1,7 +1,7 @@
 //! Ordered recipe qualification and package evaluation. No consumption or effect authority.
 use super::BundleIr;
 use super::conditions::EntryConditionFrame;
-use super::entry::{EntryProgramEvaluation, evaluate_entry_program};
+use super::entry::{EntryProgramEvaluation, evaluate_entry_program_from_creation};
 use super::expression::Fact;
 use super::program::AtomReading;
 use super::stages::tighten_entry_policy;
@@ -27,7 +27,7 @@ pub struct CandidateRequest<'a> {
 }
 
 /// A refusal carries its recipe and reason even when no trigger exists. Qualified candidates
-/// also retain the complete program reading. The final item is the first eligible candidate.
+/// also retain the complete program reading, including eligible lower-priority alternatives.
 #[derive(Debug, Clone)]
 pub struct CandidateAssessment {
     pub recipe: RecipeId,
@@ -40,6 +40,16 @@ pub struct CandidateAssessment {
 pub fn evaluate_candidates(
     ir: &BundleIr,
     request: &CandidateRequest<'_>,
+    mut fact: impl FnMut(&Fact) -> AtomReading,
+) -> Result<Vec<CandidateAssessment>, RecipeError> {
+    evaluate_candidates_from_creation(ir, request, None, &mut fact)
+}
+
+/// Runtime supplies the immutable CREATED cause retained by ScenarioBook.
+pub fn evaluate_candidates_from_creation(
+    ir: &BundleIr,
+    request: &CandidateRequest<'_>,
+    origin: Option<crypto_domain::level::LevelEventKey>,
     mut fact: impl FnMut(&Fact) -> AtomReading,
 ) -> Result<Vec<CandidateAssessment>, RecipeError> {
     let error = |detail| RecipeError::rule("bundle.entry_candidates", detail);
@@ -86,16 +96,9 @@ pub fn evaluate_candidates(
         {
             assessment.reason = Some("BUILD_ZONE_NO_ROOM".into());
         } else {
-            evaluate_candidate(ir, request, &context, &mut assessment, &mut fact)?;
+            evaluate_candidate(ir, request, &context, origin, &mut assessment, &mut fact)?;
         }
-        let eligible = assessment
-            .evaluation
-            .as_ref()
-            .is_some_and(|evaluation| evaluation.eligible);
         assessments.push(assessment);
-        if eligible {
-            break;
-        }
     }
     Ok(assessments)
 }
@@ -121,6 +124,7 @@ fn evaluate_candidate(
     ir: &BundleIr,
     request: &CandidateRequest<'_>,
     context: &CardContext,
+    origin: Option<crypto_domain::level::LevelEventKey>,
     assessment: &mut CandidateAssessment,
     fact: &mut impl FnMut(&Fact) -> AtomReading,
 ) -> Result<(), RecipeError> {
@@ -145,7 +149,7 @@ fn evaluate_candidate(
         assessment.hit = Some(hit);
         return Ok(());
     }
-    let evaluation = evaluate_entry_program(
+    let evaluation = evaluate_entry_program_from_creation(
         ir,
         &EntryConditionFrame {
             card: context,
@@ -156,6 +160,7 @@ fn evaluate_candidate(
             decision_at: request.inputs.decision_at,
             ledger: request.ledger,
         },
+        origin,
         fact,
     )?;
     assessment.hit = Some(hit);

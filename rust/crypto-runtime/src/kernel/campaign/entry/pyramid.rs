@@ -21,8 +21,11 @@
 //!   request's `stage_fraction` is the layer cap as a share of `R_filled`.
 //! - The candidate's single-leg feasibility is the combined position (every filled layer plus the
 //!   add) against the current `E_rt`, as the joint line of `allocate` (RISK-00 3, T131).
+//!   Its capital reservation covers only the new leg at that joint approval's original L*;
+//!   existing held legs retain their own original grants.
 use crypto_campaign::feasibility::{
-    FeasibilityInput, FeasibilityVerdict, IsolatedPosition, PositionLeg, evaluate_feasibility,
+    FeasibilityInput, FeasibilityVerdict, IsolatedPosition, PositionLeg, compute_margin_claim,
+    evaluate_feasibility,
 };
 use crypto_campaign::manage::PyramidPath;
 use crypto_campaign::pyramid::package::{PackagePyramidPlan, evaluate_package_pyramid_event};
@@ -106,8 +109,18 @@ impl StepCampaign<'_> {
         let Some(c) = state.campaigns.get(&pending.campaign_id) else {
             return Ok(None);
         };
+        if let Some(reason) = self.assess_card_readiness(state, &c.card) {
+            self.bump_drop("pyramid", &reason);
+            return Ok(None);
+        }
         if c.mgmt.scenario_change_refusal.is_some() {
             self.bump_drop("pyramid", "SCENARIO_CHANGE_REFUSED");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_PYRAMID_INPUTS:SCENARIO_CHANGE_REFUSED",
+                ),
+            );
             return Ok(None);
         }
         let (Some(protection), Some(avg), Some(mark), Some(spec)) = (
@@ -117,37 +130,102 @@ impl StepCampaign<'_> {
             self.config.specs.get(&c.symbol),
         ) else {
             self.bump_drop("pyramid", "NO_POSITION");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_PYRAMID_INPUTS:NO_POSITION",
+                ),
+            );
             return Ok(None);
         };
         if !c.is_open() || c.inventory().0 <= 0 {
             self.bump_drop("pyramid", "NO_POSITION");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_PYRAMID_INPUTS:NO_POSITION",
+                ),
+            );
             return Ok(None);
         }
-        let pin = c
-            .pin
-            .package
-            .as_ref()
-            .ok_or_else(|| campaign_error("NO_PACKAGE_PIN"))?;
+        let Some(pin) = c.pin.package.as_ref() else {
+            self.bump_drop("pyramid", "PACKAGE_COMPATIBILITY:NO_PACKAGE_PIN");
+            return Ok(None);
+        };
+        if c.card.pin.package.as_ref() != Some(pin) {
+            self.bump_drop("pyramid", "PACKAGE_CAMPAIGN_PIN_DIFFERS");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_CAMPAIGN_PIN_DIFFERS",
+                ),
+            );
+            return Ok(None);
+        }
         let bundle = state
             .package_registry
             .fetch_pinned(pin)
             .map_err(campaign_error)?;
-        let owner = crypto_scenario::bundle::binding::read_management_recipe(bundle.ir(), &c.pin)
-            .map_err(campaign_error)?;
+        let (_, caps) = lane.step_costs(self.at)?;
+        let required = crypto_scenario::bundle::readiness::assess_required_capabilities(
+            bundle.ir(),
+            &crypto_scenario::bundle::facts::FactSnapshot {
+                capabilities: Some(&caps),
+                ..Default::default()
+            },
+            self.at,
+        );
+        if let Some(reason) = required.reason() {
+            self.bump_drop("pyramid", reason);
+            self.record_input_judgment(c.card_id, required);
+            return Ok(None);
+        }
+        let owner =
+            match crypto_scenario::bundle::binding::read_management_recipe(bundle.ir(), &c.pin) {
+                Ok(owner) => owner,
+                Err(error) => {
+                    self.record_input_judgment(
+                        c.card_id,
+                        crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                            "PACKAGE_RECIPE_BINDING:{error}"
+                        )),
+                    );
+                    self.bump_drop("pyramid", "PACKAGE_RECIPE_BINDING");
+                    return Ok(None);
+                }
+            };
         let recipe = crypto_domain::ids::RecipeVersion {
             recipe_id: crypto_domain::ids::RecipeId(owner.package.id.clone()),
             version: owner.package.version.clone(),
         };
         let Some(terms) = self.compute_terms(lane, &c.card)? else {
             self.bump_drop("pyramid", "NO_SLIP");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_PYRAMID_INPUTS:NO_SLIP",
+                ),
+            );
             return Ok(None);
         };
         let Some(trigger) = self.build_pyramid_trigger(lane, c, pending, avg) else {
             self.bump_drop("pyramid", "NO_TRIGGER");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_PYRAMID_INPUTS:NO_TRIGGER",
+                ),
+            );
             return Ok(None);
         };
         let Some((t_near, target)) = self.read_pyramid_target(lane, c, pending) else {
             self.bump_drop("pyramid", "BLUE_SKY");
+            self.record_input_judgment(
+                c.card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused(
+                    "PACKAGE_PYRAMID_INPUTS:BLUE_SKY",
+                ),
+            );
             return Ok(None);
         };
         let policies = &self.config.policies;
@@ -182,8 +260,11 @@ impl StepCampaign<'_> {
         let market = PyramidMarket {
             side: c.side,
             a_pin: c.geometry.a_f64,
-            tick: self.config.tick,
-            best_quote: None,
+            tick: spec.tick,
+            best_quote: lane.read_best_quote(self.at).map(|q| match c.side {
+                crypto_domain::symbol::Side::Long => q.bid,
+                crypto_domain::symbol::Side::Short => q.ask,
+            }),
             e_rt: protection.realtime_stop.px,
             t_near,
             terms,
@@ -205,6 +286,12 @@ impl StepCampaign<'_> {
         {
             PackagePyramidPlan::Refused(reason) => {
                 self.bump_drop("pyramid", &format!("PACKAGE:{reason:?}"));
+                self.record_input_judgment(
+                    c.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "PACKAGE:{reason:?}"
+                    )),
+                );
                 return Ok(None);
             }
             PackagePyramidPlan::Common(plan) => plan,
@@ -213,15 +300,32 @@ impl StepCampaign<'_> {
             PyramidPlan::Planned(order) => order,
             PyramidPlan::Wait(wait) => {
                 self.bump_drop("pyramid", &format!("WAIT:{wait:?}"));
+                self.record_input_judgment(
+                    c.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!("WAIT:{wait:?}")),
+                );
                 return Ok(None);
             }
             PyramidPlan::Blocked(blocks) => {
                 let names: Vec<String> = blocks.iter().map(|b| format!("{b:?}")).collect();
                 self.bump_drop("pyramid", &format!("BLOCKED:{}", names.join("+")));
+                self.record_input_judgment(
+                    c.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "BLOCKED:{}",
+                        names.join("+")
+                    )),
+                );
                 return Ok(None);
             }
             PyramidPlan::Skipped(skip) => {
                 self.bump_drop("pyramid", &format!("SKIPPED:{skip:?}"));
+                self.record_input_judgment(
+                    c.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "SKIPPED:{skip:?}"
+                    )),
+                );
                 return Ok(None);
             }
         };
@@ -266,9 +370,30 @@ impl StepCampaign<'_> {
             FeasibilityVerdict::Feasible(grant) => grant,
             FeasibilityVerdict::Denied(denial) => {
                 self.bump_drop("pyramid", &format!("FEASIBILITY:{denial:?}"));
+                self.record_approval_judgment(
+                    c.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "FEASIBILITY:{denial:?}"
+                    )),
+                );
                 return Ok(None);
             }
         };
+        let claim = compute_margin_claim(
+            &IsolatedPosition {
+                side: c.side,
+                qty: order.size.qty,
+                cost: Money::notional(order.price.post_px, order.size.qty),
+            },
+            grant.leverage,
+            protection.realtime_stop.px,
+            policies.scenario.fees,
+        )
+        .map_err(campaign_error)?;
+        self.record_input_judgment(
+            c.card_id,
+            crypto_scenario::bundle::readiness::Judgment::Passed,
+        );
         Ok(Some(EntryCandidate {
             recipe,
             card: c.card.clone(),
@@ -293,7 +418,7 @@ impl StepCampaign<'_> {
                 notional: Money::notional(order.price.post_px, order.size.qty),
                 gate: order.gate,
             },
-            claim: grant.margin_claim,
+            claim,
             leverage: grant.leverage,
             r0_plan: c.r0_plan,
             terms,

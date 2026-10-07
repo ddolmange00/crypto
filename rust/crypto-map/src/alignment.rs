@@ -107,7 +107,8 @@ pub fn evaluate_alignment(side: Side, frame: &MapFrame) -> Alignment {
 }
 
 /// One BTC view's LSM state as entered by a LevelEvent (STATE-04 BTC 컨텍스트).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BtcZoneState {
     pub view_id: ViewId,
     pub stf: Tf,

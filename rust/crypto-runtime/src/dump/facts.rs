@@ -15,6 +15,10 @@ use crypto_map::producers::{
 use super::book::{BarBook, MAP_TFS};
 use super::map_close::MapSettings;
 
+mod snapshot;
+pub use snapshot::FactsMemoSnapshot;
+pub(crate) use snapshot::calculate_history_binding;
+
 /// Where the producer facts of a close come from (module docs).
 pub enum FactsSource<'g, 'b> {
     /// `build_pit_facts` over the close's own history (the oracle).
@@ -23,6 +27,8 @@ pub enum FactsSource<'g, 'b> {
     Group(&'g mut ReplayGroup<'b>),
     /// The replay of the close's group, shared by several sTF cards of one close.
     Memo(&'g mut FactsMemo<'b>),
+    /// Exact incremental snapshot shared by the lanes of this close.
+    Snapshot(&'g PitFacts),
 }
 
 impl FactsSource<'_, '_> {
@@ -35,6 +41,14 @@ impl FactsSource<'_, '_> {
             FactsSource::PerClose => build_pit_facts(input, policy),
             FactsSource::Group(group) => group.fetch_facts(input, policy),
             FactsSource::Memo(memo) => memo.fetch_facts(input, policy),
+            FactsSource::Snapshot(facts)
+                if facts.decision_at() == input.decision_at && facts.symbol() == input.symbol =>
+            {
+                Ok((*facts).clone())
+            }
+            FactsSource::Snapshot(_) => Err(ProducerError::Replay {
+                rule: "incremental facts do not match the requested symbol/close",
+            }),
         }
     }
 }
@@ -84,6 +98,7 @@ impl<'b> FactsMemo<'b> {
 /// close; the load also applies the history before that close (`MapReplay::apply_before`), so a
 /// close pays only its own batches.
 pub struct ReplayGroup<'b> {
+    history_binding: Result<crypto_domain::ids::Digest32, String>,
     book: &'b BarBook,
     policy: &'b MapPolicy,
     symbol: Symbol,
@@ -116,6 +131,8 @@ impl<'b> ReplayGroup<'b> {
         end: Ts,
     ) -> ReplayGroup<'b> {
         ReplayGroup {
+            history_binding: snapshot::calculate_history_binding(book, settings, start, end)
+                .map_err(|error| error.to_string()),
             book,
             policy: settings.policy,
             symbol: settings.symbol,

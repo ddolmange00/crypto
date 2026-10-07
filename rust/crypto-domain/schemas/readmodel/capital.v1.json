@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.capital.v1",
+  "title": "Readmodel capital v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "campaign_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "planned_risk_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "filled_risk_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "realized_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fees_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "funding_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reservation_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "layer_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "layer_kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "outstanding_risk_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reserved_risk_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cost_spent_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cost_budget_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "margin_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_fees_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "claim_total_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "equity_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "net_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "unrealized_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notional_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mark_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

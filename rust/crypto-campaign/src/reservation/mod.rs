@@ -44,7 +44,12 @@
 mod build;
 pub mod pyramid_limit;
 mod settlement;
+mod snapshot;
 pub use settlement::ReleasedReservationSource;
+pub use snapshot::{
+    CampaignBudgetSnapshot, ReservationPolicySnapshot, ReservationSettlementSnapshot,
+    StageStatusSnapshot,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 

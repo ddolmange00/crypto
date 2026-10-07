@@ -1,12 +1,12 @@
-//! The recorder process loop: spawns the WS lane, one REST poller per endpoint and the read-only
+//! The recorder process loop: spawns one WS lane per public/market route, REST pollers and the read-only
 //! Hyperliquid info poller (PLAN I38-b), owns the
 //! [`IngestInput`] receiver and a [`RecorderCore`], and evaluates the census every
 //! `census.evaluate_every`. The caller is [`super::start::execute_record_run`]
 //! (`crypto-runtime record --run`, whose start needs 대표님 approval, OWN-L); it passes the sink
 //! (production: [`super::sink::StoreRollupSink`] behind the watermark gate, closed with
 //! `StoreRollupSink::close` after this returns).
-//! It must run on a multi-thread tokio runtime (the WS lane holds one blocking thread).
-use std::collections::BTreeSet;
+//! It must run on a multi-thread tokio runtime (each WS lane holds one blocking thread).
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crypto_domain::capability::CapabilityState;
@@ -14,9 +14,10 @@ use tokio::sync::{mpsc, watch};
 
 use crate::live::census::CensusKey;
 use crate::live::clock::WallClock;
-use crate::live::endpoint::{RestEndpoint, WsStreamKind};
+use crate::live::endpoint::{RestEndpoint, WsRoute, WsStreamKind};
 use crate::live::error::LiveError;
 use crate::live::hyperliquid::HlInfoClient;
+use crate::live::ingest::{ClosedMinutePollCommand, run_minute_rest_poller};
 use crate::live::ingest::{IngestInput, run_hl_poller, run_rest_poller, run_ws_lane};
 use crate::live::policy::LivePolicy;
 use crate::live::transport::rest::RestClient;
@@ -25,6 +26,13 @@ use crate::live::transport::ws::WsConnector;
 
 use super::RecorderPolicy;
 use super::core::{RecorderCore, RecorderCounters, RollupSink};
+use super::decision_sink::DecisionCutSink;
+use super::session::{DecisionSession, RecorderConsumer};
+pub(in crate::live::recorder) mod driver;
+mod maintenance;
+pub(in crate::live::recorder) mod seal;
+mod workers;
+use driver::{BorrowedDriver, RecorderLoopDriver};
 
 /// What the loop leaves behind for the run report.
 #[derive(Debug, Clone)]
@@ -37,72 +45,252 @@ pub struct RecorderRunEnd {
 }
 
 /// Runs until `stop` flips to `true`; returns the final counters, census states and dropped kinds.
-pub async fn execute_recorder(
+pub async fn execute_recorder<S: RollupSink>(
     live: LivePolicy,
     policy: RecorderPolicy,
-    sink: &mut dyn RollupSink,
+    sink: &mut S,
+    clock: Arc<dyn WallClock>,
+    stop: watch::Receiver<bool>,
+) -> Result<RecorderRunEnd, LiveError> {
+    let mut core = RecorderCore::new(live.clone(), policy.clone(), clock.read_now());
+    execute_recorder_loop(
+        live,
+        policy,
+        clock,
+        stop,
+        &mut BorrowedDriver {
+            core: &mut core,
+            sink,
+            consumer: &mut (),
+        },
+    )
+    .await
+}
+
+/// The existing receiver/transport loop with a bootstrapped shared Kernel decision owner.
+/// Starting this function has the same explicit runtime-start permission requirement.
+pub async fn execute_decision_recorder<S: RollupSink + DecisionCutSink>(
+    live: LivePolicy,
+    policy: RecorderPolicy,
+    sink: &mut S,
+    clock: Arc<dyn WallClock>,
+    stop: watch::Receiver<bool>,
+    session: &mut DecisionSession<'_, '_>,
+) -> Result<RecorderRunEnd, LiveError> {
+    let mut core = RecorderCore::new(live.clone(), policy.clone(), clock.read_now());
+    execute_decision_recorder_from_core(live, policy, sink, clock, stop, session, &mut core).await
+}
+
+/// Resume the existing transport loop with the caller's authenticated and reconciled owners.
+/// This validates owner binding but does not authenticate artifacts or attach a ledger writer.
+/// Starting it requires the same explicit runtime-start permission as the fresh entrypoint.
+pub async fn execute_decision_recorder_from_core<S: RollupSink + DecisionCutSink>(
+    live: LivePolicy,
+    policy: RecorderPolicy,
+    sink: &mut S,
+    clock: Arc<dyn WallClock>,
+    stop: watch::Receiver<bool>,
+    session: &mut DecisionSession<'_, '_>,
+    core: &mut RecorderCore,
+) -> Result<RecorderRunEnd, LiveError> {
+    core.validate_run_policy(&live, &policy)?;
+    session.validate_recorder_binding(core)?;
+    execute_recorder_loop(
+        live,
+        policy,
+        clock,
+        stop,
+        &mut BorrowedDriver {
+            core,
+            sink,
+            consumer: session,
+        },
+    )
+    .await
+}
+
+/// Continues the single transport loop with a checked recovery phase owner.
+/// Starting this function requires explicit runtime-start permission.
+pub async fn execute_recovery_decision_recorder(
+    live: LivePolicy,
+    policy: RecorderPolicy,
+    clock: Arc<dyn WallClock>,
+    stop: watch::Receiver<bool>,
+    driver: &mut super::checkpoint::recovery::RecoveryDecisionRun<'_>,
+) -> Result<RecorderRunEnd, LiveError> {
+    execute_recorder_loop(live, policy, clock, stop, driver).await
+}
+
+/// The same native loop with a read-only publisher after committed cuts.
+#[allow(clippy::too_many_arguments)] // Keep the explicit existing owner/transport API.
+pub async fn execute_projected_decision_recorder<S: RollupSink + DecisionCutSink>(
+    live: LivePolicy,
+    policy: RecorderPolicy,
+    sink: &mut S,
+    clock: Arc<dyn WallClock>,
+    stop: watch::Receiver<bool>,
+    session: &mut DecisionSession<'_, '_>,
+    core: &mut RecorderCore,
+    publisher: &mut crate::projection::ProjectionPublisher,
+) -> Result<RecorderRunEnd, LiveError> {
+    core.validate_run_policy(&live, &policy)?;
+    session.validate_recorder_binding(core)?;
+    let mut consumer = super::projection::ProjectedSession { session, publisher };
+    execute_recorder_loop(
+        live,
+        policy,
+        clock,
+        stop,
+        &mut BorrowedDriver {
+            core,
+            sink,
+            consumer: &mut consumer,
+        },
+    )
+    .await
+}
+
+/// Recovery uses the identical phase owner and receiver; publishing cannot grant authority.
+pub async fn execute_projected_recovery_recorder(
+    live: LivePolicy,
+    policy: RecorderPolicy,
+    clock: Arc<dyn WallClock>,
+    stop: watch::Receiver<bool>,
+    recovery: &mut super::checkpoint::recovery::RecoveryDecisionRun<'_>,
+    publisher: &mut crate::projection::ProjectionPublisher,
+) -> Result<RecorderRunEnd, LiveError> {
+    let mut driver = super::projection::ProjectedRecovery {
+        recovery,
+        publisher,
+    };
+    execute_recorder_loop(live, policy, clock, stop, &mut driver).await
+}
+
+pub(in crate::live::recorder) async fn execute_recorder_loop<D: RecorderLoopDriver>(
+    live: LivePolicy,
+    policy: RecorderPolicy,
     clock: Arc<dyn WallClock>,
     mut stop: watch::Receiver<bool>,
+    driver: &mut D,
 ) -> Result<RecorderRunEnd, LiveError> {
     live.validate()?;
+    driver.read_core()?.validate_run_policy(&live, &policy)?;
+    if *stop.borrow() {
+        return Ok(RecorderRunEnd {
+            counters: driver.read_core()?.counters().clone(),
+            census_states: driver.read_core()?.census().states(),
+            dropped_ws: driver.read_core()?.dropped_ws_kinds().clone(),
+        });
+    }
+    let restart_epochs = driver.prepare_transport(clock.read_now())?;
+    let initial_minutes = driver.prepare_closed_minute_poll(clock.read_now())?;
+    let (minute_plans_tx, minute_plans_rx) = watch::channel(initial_minutes);
     let rest = RestClient::build(&live.transport)?;
     let hyperliquid = HlInfoClient::build(&live.transport)?;
     let connector = WsConnector::build(&live.transport)?;
-    let mut core = RecorderCore::new(live.clone(), policy, clock.read_now());
-    let first = core.evaluate(clock.read_now(), sink)?;
-    let (subscription_tx, subscription_rx) = watch::channel(first.subscription);
+    driver
+        .read_core_mut()?
+        .arm_worker_supervision(clock.read_now())?;
+    let first = driver.evaluate(clock.read_now())?;
     let (sender, mut receiver) = mpsc::channel::<IngestInput>(live.transport.channel_capacity);
-    let mut tasks = tokio::task::JoinSet::new();
-    tasks.spawn(run_ws_lane(
+    let mut tasks = workers::WorkerTasks::new(&live);
+    let mut transports = workers::WorkerTransports::new(
+        rest,
+        hyperliquid,
         connector,
         live.clone(),
-        subscription_rx,
-        sender.clone(),
+        sender,
         Arc::clone(&clock),
         stop.clone(),
-    ));
-    for endpoint in RestEndpoint::ALL {
-        tasks.spawn(run_rest_poller(
-            rest.clone(),
-            endpoint,
-            live.clone(),
-            sender.clone(),
-            Arc::clone(&clock),
-            stop.clone(),
-        ));
+        minute_plans_rx,
+        &first,
+    );
+    for worker in crate::live::ingest::TransportWorker::all() {
+        transports.spawn(
+            worker,
+            &mut tasks,
+            driver.read_core()?,
+            Some(&restart_epochs),
+        )?;
     }
-    tasks.spawn(run_hl_poller(
-        hyperliquid,
-        live.clone(),
-        sender.clone(),
-        Arc::clone(&clock),
-        stop.clone(),
-    ));
-    drop(sender);
     let mut tick = tokio::time::interval(to_std_duration(live.census.evaluate_every));
-    loop {
+    let mut maintenance = maintenance::LoopTapeMaintenance::new(driver, stop.clone());
+    let outcome: Result<(), LiveError> = async { loop {
+        if *stop.borrow() { break; }
+        maintenance.pressure.observe_backlog(receiver.len());
         tokio::select! {
+            biased;
+            _ = stop.changed() => break,
+            joined = tasks.join_next(), if !tasks.is_empty() => {
+                if let Some(joined) = joined {
+                    tasks.record_join(joined, clock.read_now(), receiver.len())?;
+                }
+            },
             input = receiver.recv() => match input {
-                Some(input) => { core.apply_input(input, sink)?; }
-                None => break,
+                Some(input) => {
+                    maintenance.pressure.observe_backlog(receiver.len());
+                    let _native_step = maintenance.pressure.enter_step();
+                    driver.apply_input(input)?;
+                    tasks.received_original_input();
+                }
+                None => return Err(LiveError::frame("original ingest receiver closed unexpectedly")),
             },
             _ = tick.tick() => {
-                let result = core.evaluate(clock.read_now(), sink)?;
-                subscription_tx.send_if_modified(|current| {
-                    let changed = *current != result.subscription;
-                    if changed {
-                        current.clone_from(&result.subscription);
-                    }
+                if !tasks.is_draining_original_inputs() {
+                    let _native_step = maintenance.pressure.enter_step();
+                    let result = driver.evaluate(clock.read_now())?;
+                    transports.update_subscriptions(&result);
+                }
+            }
+        }
+        if *stop.borrow() { break; }
+        {
+            let _native_step = maintenance.pressure.enter_step();
+            workers::reap_ready(&mut tasks, driver, clock.as_ref(), receiver.len())?;
+        }
+        // All sends committed by the terminal worker are in this fixed bounded FIFO prefix.
+        // Consume them before reconstructing its R9 cursor/epochs; no cut races that drain.
+        if tasks.is_draining_original_inputs() {
+            maintenance.poll(driver, clock.read_now());
+            continue;
+        }
+        let now = clock.read_now();
+        for worker in tasks.read_due(driver.read_core()?, now) {
+            transports.spawn(worker, &mut tasks, driver.read_core()?, None)?;
+        }
+        {
+            let _native_step = maintenance.pressure.enter_step();
+            // Catchup may publish several cuts. Reap before EACH cut, not only per outer tick.
+            for _ in 0..live.rest_poll.one_minute_catchup_limit {
+                if *stop.borrow() { break; }
+                workers::reap_ready(&mut tasks, driver, clock.as_ref(), receiver.len())?;
+                if tasks.is_draining_original_inputs() { break; }
+                let before = driver.read_closed_minute_confirmed_through()?;
+                driver.advance(clock.read_now())?;
+                let command = driver.prepare_closed_minute_poll(clock.read_now())?;
+                minute_plans_tx.send_if_modified(|current| {
+                    let changed = *current != command;
+                    if changed { *current = command; }
                     changed
                 });
+                if !matches!(command, ClosedMinutePollCommand::Range(_))
+                    || before == driver.read_closed_minute_confirmed_through()?
+                { break; }
             }
-            _ = stop.changed() => break,
+            if !tasks.is_draining_original_inputs() {
+                transports.submit_snapshots(driver.read_core_mut()?, now);
+            }
         }
+        maintenance.pressure.observe_backlog(receiver.len());
+        maintenance.poll(driver, clock.read_now());
     }
+    Ok(()) }.await;
+    maintenance.drain(driver).await;
     tasks.shutdown().await;
+    outcome?;
     Ok(RecorderRunEnd {
-        counters: core.counters().clone(),
-        census_states: core.census().states(),
-        dropped_ws: core.dropped_ws_kinds().clone(),
+        counters: driver.read_core()?.counters().clone(),
+        census_states: driver.read_core()?.census().states(),
+        dropped_ws: driver.read_core()?.dropped_ws_kinds().clone(),
     })
 }

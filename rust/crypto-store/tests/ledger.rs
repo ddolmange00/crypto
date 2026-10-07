@@ -220,6 +220,262 @@ fn t116_payload_above_16_kib_is_refused_and_the_digest_path_carries_it() -> Test
 }
 
 #[test]
+fn t116_checked_cold_ledger_keeps_absent_origin_blob_membership_hash_bytes_and_policy_fence()
+-> TestResult {
+    use crypto_domain::canonical::encode_hex;
+    use crypto_store::lake::ZoneCap;
+    use crypto_store::retention::{
+        COLD_REPLICA_FILE, COLD_REPLICA_FORMAT, CheckedColdReplica, ColdReplicaBudget,
+        ColdReplicaFile, ColdReplicaReceipt, ColdReplicaRoot,
+    };
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    let dir = TempDir::new()?;
+    let origin = dir.path().join("original");
+    fs::create_dir_all(&origin)?;
+    let origin = fs::canonicalize(origin)?;
+    let path = origin.join("ledger.sqlite3");
+    let big = record(K::MapRevision, 0, json!({"zones":"z".repeat(17 * 1024)}));
+    let mut writer = open_writer(&path)?;
+    let digest_record = writer.externalize(&big, Watermark::W0)?;
+    writer.append(&[digest_record], Watermark::W0)?;
+    let expected_tail = writer.tail();
+    let reference = read_all(&path)?[0]
+        .external_payload()
+        .ok_or("original digest reference")?;
+    drop(writer);
+    // The fixture closes every SQL connection before copying its small coherent database.
+    // This is not a runtime backup publisher or authority to copy an active WAL database.
+    assert!(!origin.join("ledger.sqlite3-wal").exists());
+    assert!(!origin.join("ledger.sqlite3-shm").exists());
+    let blob =
+        crypto_store::ledger::blob_path(&crypto_store::ledger::blob_dir_of(&path), &reference);
+    let cold = dir.path().join("cold 한글 space %#");
+    fs::create_dir_all(cold.join("ledger"))?;
+    let mut receipt = ColdReplicaReceipt {
+        format: COLD_REPLICA_FORMAT.into(),
+        roots: vec![ColdReplicaRoot {
+            origin_root: origin.clone(),
+            replica_path: "ledger".into(),
+        }],
+        files: vec![],
+    };
+    for source in [&path, &blob] {
+        let relative = source.strip_prefix(&origin)?;
+        let target = cold.join("ledger").join(relative);
+        fs::create_dir_all(target.parent().ok_or("replica parent")?)?;
+        fs::copy(source, &target)?;
+        let bytes = fs::read(&target)?;
+        receipt.files.push(ColdReplicaFile {
+            root: 0,
+            path: relative
+                .to_str()
+                .ok_or("UTF-8 fixture path")?
+                .replace('\\', "/"),
+            bytes: bytes.len() as u64,
+            sha256: encode_hex(&Sha256::digest(bytes)),
+        });
+    }
+    let policy = LedgerPolicy::default();
+    let zone = ZoneCap {
+        zone: "Z1".into(),
+        cap_bytes: GIB,
+    };
+    let preflight = Preflight {
+        min_free: ByteSize(10 * GIB),
+        write_multiplier: DecimalMilli(1500),
+    };
+    let read_checked =
+        |receipt: &ColdReplicaReceipt| -> Result<Arc<CheckedColdReplica>, Box<dyn Error>> {
+            let bytes = encode_canonical(&serde_json::to_value(receipt)?)?;
+            fs::write(cold.join(COLD_REPLICA_FILE), &bytes)?;
+            Ok(Arc::new(CheckedColdReplica::read(
+                &cold,
+                &[origin.clone()],
+                &encode_hex(&Sha256::digest(bytes)),
+                &ColdReplicaBudget {
+                    max_receipt_bytes: policy.max_bytes_per_commit,
+                    max_files: policy.max_rows_per_commit,
+                    max_file_bytes: policy.max_external_payload_bytes,
+                    max_text_bytes: policy.max_bytes_per_commit as usize,
+                    zone: &zone,
+                    preflight: &preflight,
+                    free_space: &FakeFree(100 * GIB),
+                },
+            )?))
+        };
+    let checked = read_checked(&receipt)?;
+    assert!(origin.starts_with(fs::canonicalize(dir.path())?));
+    fs::rename(&origin, dir.path().join("retained-original"))?;
+    assert!(!origin.exists());
+    assert!(LedgerReader::open(&path, &policy).is_err());
+    let native_payload = encode_canonical(&big.payload)?;
+    let sidecar_names = || -> Result<Vec<&'static str>, Box<dyn Error>> {
+        let mut found = Vec::new();
+        for name in ["ledger.sqlite3-wal", "ledger.sqlite3-shm"] {
+            if cold.join("ledger").join(name).try_exists()? {
+                found.push(name);
+            }
+        }
+        Ok(found)
+    };
+    assert!(
+        sidecar_names()?.is_empty(),
+        "fixture has no pre-open SQLite sidecars"
+    );
+    let reader = LedgerReader::open_with_cold_replica(&path, &policy, Arc::clone(&checked))?;
+    assert!(
+        sidecar_names()?.is_empty(),
+        "native checked cold SQL open created sidecars: {:?}",
+        sidecar_names()?
+    );
+    let physical_db = checked.read_file(&path)?;
+    let mut header = [0_u8; 20];
+    io::Read::read_exact(&mut fs::File::open(&physical_db)?, &mut header)?;
+    assert_eq!(&header[..16], b"SQLite format 3\0");
+    assert_eq!(
+        &header[18..20],
+        &[2, 2],
+        "the native file retains WAL read/write versions"
+    );
+    // Observe the actual SQLite immutable connection mode without exposing another runtime API.
+    // The independently built URI is fixture-only; the native reader above supplies schema,
+    // membership, blob and chain validation through the single production cold path.
+    let physical_text = physical_db.to_str().ok_or("UTF-8 cold SQL path")?;
+    let physical_text = physical_text
+        .strip_prefix("\\\\?\\")
+        .unwrap_or(physical_text)
+        .replace('\\', "/");
+    let mut filename = String::new();
+    for byte in physical_text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+            filename.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            write!(&mut filename, "%{byte:02X}")?;
+        }
+    }
+    let separator = if filename.starts_with('/') { "" } else { "/" };
+    let connection = Connection::open_with_flags(
+        format!("file://{separator}{filename}?mode=ro&immutable=1"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    let auto_vacuum: i64 = connection.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
+    assert!(
+        mode.eq_ignore_ascii_case("delete") || mode.eq_ignore_ascii_case("wal"),
+        "{mode}"
+    );
+    assert_eq!(auto_vacuum, 0);
+    eprintln!(
+        "native cold SQL: header_versions={:?}, connection_journal_mode={mode}, auto_vacuum={auto_vacuum}",
+        &header[18..20]
+    );
+    drop(connection);
+    assert!(sidecar_names()?.is_empty());
+    assert_eq!(reader.read_external_payload(&reference)?, native_payload);
+    assert_eq!(reader.verify()?, expected_tail);
+    let mut unreceipted = reference.clone();
+    unreceipted.sha256 = Digest32([1; 32]);
+    assert!(
+        matches!(
+            reader.read_external_payload(&unreceipted),
+            Err(LedgerError::Budget(_))
+        ),
+        "a blob absent from the pinned membership cannot use a sibling/hot fallback"
+    );
+    let mut small = policy;
+    small.max_external_payload_bytes = reference.bytes - 1;
+    let bounded = LedgerReader::open_with_cold_replica(&path, &small, Arc::clone(&checked))?;
+    let refusal = bounded.read_external_payload(&reference);
+    assert!(
+        matches!(refusal, Err(LedgerError::ExternalPayload { ref reason, .. })
+        if reason == "declared payload exceeds reader policy"),
+        "{refusal:?}"
+    );
+    assert!(bounded.verify().is_err());
+    assert!(
+        matches!(bounded.read_external_payload(&unreceipted),
+        Err(LedgerError::ExternalPayload { ref reason, .. })
+        if reason == "declared payload exceeds reader policy"),
+        "the allocation bound is checked before any unreceipted path lookup"
+    );
+    drop(bounded);
+    let physical_blob = checked.read_file(&blob)?;
+    let retained = dir.path().join("retained-blob");
+    fs::rename(&physical_blob, &retained)?;
+    assert!(reader.read_external_payload(&reference).is_err());
+    assert!(reader.verify().is_err());
+    fs::rename(&retained, &physical_blob)?;
+    let mut changed = native_payload.clone();
+    changed[0] ^= 1;
+    fs::write(&physical_blob, &changed)?;
+    assert!(
+        reader.read_external_payload(&reference).is_err(),
+        "original receipt SHA mismatch"
+    );
+    drop(reader);
+    assert!(
+        sidecar_names()?.is_empty(),
+        "native checked cold SQL readers dropped but sidecars remain: {:?}",
+        sidecar_names()?
+    );
+    // Even a newly pinned replica receipt cannot rewrite the native ledger's blob identity.
+    receipt.files[1].sha256 = encode_hex(&Sha256::digest(&changed));
+    let changed_receipt = read_checked(&receipt)?;
+    let changed_reader = LedgerReader::open_with_cold_replica(&path, &policy, changed_receipt)?;
+    assert!(
+        matches!(
+            changed_reader.read_external_payload(&reference),
+            Err(LedgerError::ExternalPayload { .. })
+        ),
+        "native blob SHA mismatch"
+    );
+    assert!(changed_reader.verify().is_err());
+    drop(changed_reader);
+    changed.pop();
+    fs::write(&physical_blob, &changed)?;
+    receipt.files[1].bytes = changed.len() as u64;
+    receipt.files[1].sha256 = encode_hex(&Sha256::digest(&changed));
+    let shorter_receipt = read_checked(&receipt)?;
+    let shorter_reader = LedgerReader::open_with_cold_replica(&path, &policy, shorter_receipt)?;
+    assert!(
+        matches!(
+            shorter_reader.read_external_payload(&reference),
+            Err(LedgerError::ExternalPayload { .. })
+        ),
+        "native declared byte mismatch"
+    );
+    assert!(shorter_reader.verify().is_err());
+    drop(shorter_reader);
+    assert!(sidecar_names()?.is_empty());
+    // Physical WAL/SHM presence is a hard refusal, even when the receipted main DB still
+    // matches. Retain each fixture sidecar outside the replica instead of deleting it.
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = cold.join("ledger").join(format!("ledger.sqlite3{suffix}"));
+        fs::write(&sidecar, b"unapplied fixture sidecar")?;
+        let refused = LedgerReader::open_with_cold_replica(&path, &policy, Arc::clone(&checked));
+        assert!(
+            matches!(refused,
+            Err(LedgerError::NotALedger { ref reason, .. })
+            if reason.contains("standalone database without WAL/SHM sidecars")),
+            "{suffix} must not be silently ignored"
+        );
+        assert!(sidecar.try_exists()?);
+        assert!(sidecar.starts_with(&cold));
+        fs::rename(
+            sidecar,
+            dir.path().join(format!("retained-sidecar{suffix}")),
+        )?;
+    }
+    assert!(sidecar_names()?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn second_writer_is_refused_and_a_reopen_continues_seq_and_chain() -> TestResult {
     let dir = TempDir::new()?;
     let path = dir.path().join("ledger.sqlite3");

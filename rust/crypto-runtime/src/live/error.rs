@@ -3,7 +3,7 @@ use crypto_domain::error::ContractError;
 use crypto_domain::num::NumError;
 use crypto_domain::time::TimeError;
 
-use super::endpoint::RestEndpoint;
+use super::endpoint::{RestEndpoint, WsRoute};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LiveError {
@@ -11,6 +11,8 @@ pub enum LiveError {
     LimitOutOfRange { limit: u16, max: u16 },
     #[error("a combined WebSocket subscription needs at least one stream")]
     EmptySubscription,
+    #[error("a combined WebSocket subscription mixes {expected:?} and {found:?} routes")]
+    MixedWsRoutes { expected: WsRoute, found: WsRoute },
     #[error("stream `{id}` is not in the kernel input registry R1~R14")]
     UnregisteredStream { id: &'static str },
     #[error("malformed frame: {detail}")]

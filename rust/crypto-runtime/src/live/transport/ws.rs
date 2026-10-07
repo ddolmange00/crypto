@@ -10,6 +10,8 @@
 //! handle. Each read carries the idle deadline, so a silent socket ends the lane with
 //! [`WsLaneEnd::IdleTimeout`] and the thread exits; pings are answered with pongs (tungstenite
 //! queues the pong, the lane flushes it at once — Binance drops a connection that does not pong).
+//! Dropping the reader cancels the blocking worker's IO and channel send, so resubscription or
+//! shutdown also releases an idle, ping-only or backpressured socket.
 //! The bridge blocks a `spawn_blocking` thread on the runtime handle, so the lane needs a
 //! multi-thread tokio runtime (the recorder start path, once approved, must build one; the duplex
 //! test runs on one).
@@ -23,7 +25,7 @@ use reqwest::header::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocket};
@@ -64,6 +66,48 @@ pub struct BlockingIo<S> {
     inner: S,
     handle: Handle,
     idle: Duration,
+    cancellation: Option<IoCancellation>,
+}
+
+struct IoCancellation {
+    stop: watch::Receiver<bool>,
+    deliveries: mpsc::Sender<WsDelivery>,
+}
+
+struct CancelReaderOnDrop(watch::Sender<bool>);
+
+impl Drop for CancelReaderOnDrop {
+    fn drop(&mut self) {
+        self.0.send_replace(true);
+    }
+}
+
+#[derive(Debug)]
+struct CancelledIo;
+
+impl std::fmt::Display for CancelledIo {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("WebSocket reader cancelled")
+    }
+}
+
+impl std::error::Error for CancelledIo {}
+
+fn cancelled_io() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, CancelledIo)
+}
+
+async fn wait_for_cancellation(cancellation: &mut Option<IoCancellation>) {
+    let Some(cancellation) = cancellation else {
+        return std::future::pending().await;
+    };
+    if *cancellation.stop.borrow() {
+        return;
+    }
+    tokio::select! {
+        _ = cancellation.stop.changed() => {}
+        _ = cancellation.deliveries.closed() => {}
+    }
 }
 
 impl<S> BlockingIo<S> {
@@ -72,7 +116,19 @@ impl<S> BlockingIo<S> {
             inner,
             handle,
             idle,
+            cancellation: None,
         }
+    }
+
+    fn send_delivery(&mut self, sender: &mpsc::Sender<WsDelivery>, delivery: WsDelivery) -> bool {
+        let cancellation = &mut self.cancellation;
+        self.handle.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = wait_for_cancellation(cancellation) => false,
+                result = sender.send(delivery) => result.is_ok(),
+            }
+        })
     }
 }
 
@@ -80,21 +136,41 @@ impl<S: AsyncRead + Unpin> Read for BlockingIo<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let idle = self.idle;
         let inner = &mut self.inner;
-        self.handle
-            .block_on(async move { tokio::time::timeout(idle, inner.read(buf)).await })
-            .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "idle deadline")))
+        let cancellation = &mut self.cancellation;
+        self.handle.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = wait_for_cancellation(cancellation) => Err(cancelled_io()),
+                result = tokio::time::timeout(idle, inner.read(buf)) => result
+                    .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "idle deadline"))),
+            }
+        })
     }
 }
 
 impl<S: AsyncWrite + Unpin> Write for BlockingIo<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let inner = &mut self.inner;
-        self.handle.block_on(async move { inner.write(buf).await })
+        let cancellation = &mut self.cancellation;
+        self.handle.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = wait_for_cancellation(cancellation) => Err(cancelled_io()),
+                result = inner.write(buf) => result,
+            }
+        })
     }
 
     fn flush(&mut self) -> io::Result<()> {
         let inner = &mut self.inner;
-        self.handle.block_on(async move { inner.flush().await })
+        let cancellation = &mut self.cancellation;
+        self.handle.block_on(async move {
+            tokio::select! {
+                biased;
+                _ = wait_for_cancellation(cancellation) => Err(cancelled_io()),
+                result = inner.flush() => result,
+            }
+        })
     }
 }
 
@@ -176,7 +252,8 @@ impl WsConnector {
 }
 
 /// Reads text frames from an upgraded connection until it ends; each frame is sent with its
-/// receipt instant. Returns why the lane ended and how many text frames it delivered.
+/// receipt instant. Returns why the lane ended and how many text frames it enqueued. Dropping
+/// this future cancels the socket worker; receiver closure returns [`WsLaneEnd::ReceiverGone`].
 pub async fn read_ws_frames<S>(
     io: S,
     idle: Duration,
@@ -186,7 +263,13 @@ pub async fn read_ws_frames<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let bridge = BlockingIo::new(io, Handle::current(), idle);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let _cancel_on_drop = CancelReaderOnDrop(stop_tx);
+    let mut bridge = BlockingIo::new(io, Handle::current(), idle);
+    bridge.cancellation = Some(IoCancellation {
+        stop: stop_rx,
+        deliveries: sender.clone(),
+    });
     tokio::task::spawn_blocking(move || read_frames_blocking(bridge, &sender, clock.as_ref()))
         .await
         .unwrap_or_else(|error| (WsLaneEnd::Failed(error.to_string()), 0))
@@ -203,17 +286,21 @@ where
     let mut socket = WebSocket::from_raw_socket(bridge, Role::Client, None);
     let mut delivered = 0u64;
     loop {
+        if sender.is_closed() {
+            return (WsLaneEnd::ReceiverGone, delivered);
+        }
         let end = match socket.read() {
             Ok(Message::Text(text)) => {
                 let delivery = WsDelivery {
                     text: text.as_str().to_string(),
                     received_at: clock.read_now(),
                 };
-                delivered += 1;
-                sender
-                    .blocking_send(delivery)
-                    .err()
-                    .map(|_| WsLaneEnd::ReceiverGone)
+                if socket.get_mut().send_delivery(sender, delivery) {
+                    delivered += 1;
+                    None
+                } else {
+                    Some(WsLaneEnd::ReceiverGone)
+                }
             }
             Ok(Message::Ping(_)) => socket.flush().err().map(classify_error),
             Ok(Message::Close(_)) => Some(WsLaneEnd::ClosedByPeer),
@@ -228,6 +315,13 @@ where
 
 fn classify_error(error: WsError) -> WsLaneEnd {
     match error {
+        WsError::Io(io_error)
+            if io_error
+                .get_ref()
+                .is_some_and(|source| source.is::<CancelledIo>()) =>
+        {
+            WsLaneEnd::ReceiverGone
+        }
         WsError::Io(io_error) if io_error.kind() == io::ErrorKind::TimedOut => {
             WsLaneEnd::IdleTimeout
         }

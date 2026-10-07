@@ -198,6 +198,13 @@ enum Quote {
 }
 
 impl WorkingOrder {
+    /// Losing BOOK or individual TRADE continuity invalidates this resting generation.
+    /// Recovery cannot invent a new ahead position at an unchanged resting price.
+    pub fn invalidate_queue(&mut self) {
+        if let Some(queue) = self.arms.queue.as_mut() {
+            queue.status = crate::arms::QueueStatus::Broken;
+        }
+    }
     /// Opens an admitted increase: `kill_epoch` is the approval's epoch, `emergency_px` and
     /// `sweep_basis` the E the order was sized with and the sweep extreme it came from.
     pub fn open(
@@ -246,6 +253,9 @@ impl WorkingOrder {
     }
     pub fn resting_px(&self) -> Option<Px> {
         self.resting_px
+    }
+    pub fn resting_since(&self) -> Ts {
+        self.resting_since
     }
     pub fn emergency_px(&self) -> Px {
         self.emergency_px

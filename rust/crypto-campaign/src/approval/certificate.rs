@@ -22,6 +22,9 @@
 //!   (intent_hash, reservation_id, kill_epoch))`, the full `u64`, so the same approval inputs name
 //!   the same id on replay (ids are 16-hex strings in canonical JSON, lead decision 2026-09-27).
 //! - An order may ask for less than the approved quantity, never more.
+mod snapshot;
+pub use snapshot::SpentIntentsSnapshot;
+
 use std::collections::BTreeSet;
 
 use serde::Serialize;

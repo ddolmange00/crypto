@@ -82,9 +82,15 @@ fn decode_ws_payload(
                 first_update_id: read_u64(read_field(data, "U")?, "U")?,
                 final_update_id: read_u64(read_field(data, "u")?, "u")?,
                 prev_final_update_id: read_u64(read_field(data, "pu")?, "pu")?,
+                transaction_time: read_ms_time(read_field(data, "T")?, "T")?,
                 bids: read_levels(read_field(data, "b")?, "b")?,
                 asks: read_levels(read_field(data, "a")?, "a")?,
             };
+            if diff.transaction_time > event_time {
+                return Err(LiveError::frame(
+                    "depth transaction time T is after output time E",
+                ));
+            }
             let seq = diff.final_update_id;
             (MarketPayload::DepthDiff(diff), Some(seq))
         }

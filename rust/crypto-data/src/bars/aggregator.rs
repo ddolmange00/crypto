@@ -4,11 +4,18 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_domain::bar::{Bar, SeriesId, SeriesOrigin};
-use crypto_domain::num::Ts;
+use crypto_domain::num::{Dur, Ts};
 use crypto_domain::time::{Tf, TimeError, tf_rank};
 
 use super::aggregate::{DerivedTarget, build_gap, compute_interval};
 use super::{BarError, BarStatus, DERIVED_TFS, DerivedInterval, EmptyIntervalSemantics};
+
+#[path = "snapshot.rs"]
+mod snapshot;
+pub use snapshot::{
+    BAR_AGGREGATOR_SNAPSHOT_VERSION, BarAggregatorSnapshot, BarIntervalKey,
+    DerivedIntervalSnapshot, SealedDayRange,
+};
 
 /// Effect of one offered source minute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +100,59 @@ impl BarAggregator {
 
     pub fn semantics(&self) -> EmptyIntervalSemantics {
         self.target.semantics
+    }
+
+    /// Narrow resident seed repair: the sole unadmitted minute immediately before the original
+    /// seed cut. This only checks ownership; ordinary apply/revision and retention rules remain
+    /// unchanged. An already finalized, pending or sealed interval cannot be reconstructed.
+    pub fn validate_seed_tail_reconstruction(&self, tail: Ts, seed: Ts) -> Result<(), BarError> {
+        let require = |ok, reason| {
+            if ok {
+                Ok(())
+            } else {
+                Err(BarError::SeedTailReconstruction { reason })
+            }
+        };
+        require(
+            self.target.semantics == EmptyIntervalSemantics::Gap
+                && self.boundary == Some(seed)
+                && tail.checked_add(Dur::MINUTE)? == seed
+                && Tf::M1.is_bar_open(tail)?
+                && self.first_minute.is_some()
+                && self.minutes.range(tail..).next().is_none(),
+            "expected exactly one absent native minute at the original normalized seed cut",
+        )?;
+        let intervals = DERIVED_TFS
+            .into_iter()
+            .map(|tf| Ok((tf, tf.bar_open(tail)?)))
+            .collect::<Result<Vec<_>, TimeError>>()?;
+        self.validate_unsealed(tail, &intervals)?;
+        for (tf, open) in intervals {
+            let close = tf.bar_close(open)?;
+            if close <= seed {
+                require(
+                    close == seed
+                        && !self.pending.contains(&(tf, open))
+                        && self
+                            .materialized
+                            .get(&(tf, open))
+                            .is_some_and(|record| record.status == BarStatus::Gapped),
+                    "seed-tail reconstruction may only complete a settled original GAPPED close",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The native tail is still retained or its whole UTC day was sealed by the ordinary
+    /// verified retention contract. No minute values are rewritten or synthesized here.
+    pub fn has_consumed_seed_tail(&self, seed: Ts) -> Result<bool, BarError> {
+        let open = seed.checked_sub(Dur::MINUTE)?;
+        Ok(self
+            .minutes
+            .get(&open)
+            .is_some_and(|bar| bar.finalized && bar.late && bar.bar_source_revision == 0)
+            || find_sealed_overlap(&self.sealed, open, seed).is_some())
     }
 
     /// Applies a finalized native 1m bar: a new minute, a correction (higher revision) or an

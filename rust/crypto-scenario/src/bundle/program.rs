@@ -1,5 +1,5 @@
 //! Deterministic, bounded postfix evaluation. Unknown observations are never false-by-default.
-use super::expression::{ConditionRef, Fact, Instruction, Program};
+use super::expression::{ConditionRef, EvidencePhase, Fact, Instruction, Program};
 use super::recipe_ir::ResolvedCondition;
 use crate::recipe::RecipeError;
 use crypto_domain::num::Ts;
@@ -53,6 +53,8 @@ pub struct AtomReading {
     pub available_at: Option<Ts>,
     pub valid_until: Option<Ts>,
     pub issue: Option<FactIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<crate::evidence::context::EvidenceObservation>,
 }
 impl AtomReading {
     pub fn known(value: bool, at: Ts) -> Self {
@@ -61,6 +63,7 @@ impl AtomReading {
             available_at: Some(at),
             valid_until: None,
             issue: None,
+            evidence: None,
         }
     }
     pub fn unknown(issue: FactIssue) -> Self {
@@ -69,6 +72,7 @@ impl AtomReading {
             available_at: None,
             valid_until: None,
             issue: Some(issue),
+            evidence: None,
         }
     }
     /// Recheck the provider's time evidence at the evaluator boundary, including negated atoms.
@@ -104,6 +108,52 @@ pub struct AtomEvaluation {
 pub struct ProgramEvaluation {
     pub truth: Truth,
     pub atoms: Vec<AtomEvaluation>,
+    /// Expiry of the known proof that decides `truth`; Unknown carries no permission proof.
+    /// None on a known result means its deciding proof has no observation expiry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<Ts>,
+}
+
+#[derive(Clone, Copy)]
+struct ProgramValue {
+    truth: Truth,
+    valid_until: Option<Ts>,
+}
+impl ProgramValue {
+    fn from_reading(reading: AtomReading) -> Self {
+        Self {
+            truth: reading.truth,
+            valid_until: if reading.truth == Truth::Unknown {
+                None
+            } else {
+                reading.valid_until
+            },
+        }
+    }
+    fn combine(self, other: Self, all: bool) -> Self {
+        let truth = self.truth.combine(other.truth, all);
+        let deciding = if all { Truth::False } else { Truth::True };
+        let valid_until = if truth == Truth::Unknown {
+            None
+        } else if truth == deciding {
+            if self.truth != deciding {
+                other.valid_until
+            } else if other.truth != deciding {
+                self.valid_until
+            } else {
+                match (self.valid_until, other.valid_until) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ => None,
+                }
+            }
+        } else {
+            match (self.valid_until, other.valid_until) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (value, None) | (None, value) => value,
+            }
+        };
+        Self { truth, valid_until }
+    }
 }
 
 fn invalid(detail: &str) -> RecipeError {
@@ -116,6 +166,38 @@ pub fn evaluate_program<F, C>(
     conditions: &[ResolvedCondition],
     owner: Option<&str>,
     at: Ts,
+    fact: F,
+    condition: C,
+) -> Result<ProgramEvaluation, RecipeError>
+where
+    F: FnMut(&Fact) -> AtomReading,
+    C: FnMut(&ResolvedCondition) -> AtomReading,
+{
+    evaluate_program_checked(program, conditions, owner, at, None, fact, condition)
+}
+
+pub fn evaluate_program_for_phase<F, C>(
+    program: &Program,
+    conditions: &[ResolvedCondition],
+    owner: Option<&str>,
+    at: Ts,
+    phase: EvidencePhase,
+    fact: F,
+    condition: C,
+) -> Result<ProgramEvaluation, RecipeError>
+where
+    F: FnMut(&Fact) -> AtomReading,
+    C: FnMut(&ResolvedCondition) -> AtomReading,
+{
+    evaluate_program_checked(program, conditions, owner, at, Some(phase), fact, condition)
+}
+
+fn evaluate_program_checked<F, C>(
+    program: &Program,
+    conditions: &[ResolvedCondition],
+    owner: Option<&str>,
+    at: Ts,
+    phase: Option<EvidencePhase>,
     mut fact: F,
     mut condition: C,
 ) -> Result<ProgramEvaluation, RecipeError>
@@ -135,10 +217,15 @@ where
         match instruction {
             Instruction::Fact(predicate) => {
                 let reading = match predicate {
-                    Fact::Evidence(_) => AtomReading::unknown(FactIssue::RecordOnly),
+                    Fact::Evidence(evidence) if !evidence.is_selected_for(phase) => {
+                        AtomReading::unknown(FactIssue::RecordOnly)
+                    }
+                    Fact::Evidence(selection) => {
+                        validate_context_reading(selection, fact(predicate), at)
+                    }
                     _ => fact(predicate).assess_at(at),
                 };
-                stack.push(reading.truth);
+                stack.push(ProgramValue::from_reading(reading));
                 atoms.push(AtomEvaluation {
                     instruction: u32::try_from(index)
                         .map_err(|_| invalid("instruction overflow"))?,
@@ -157,7 +244,7 @@ where
                     return Err(invalid("condition owner differs"));
                 }
                 let reading = condition(resolved).assess_at(at);
-                stack.push(reading.truth);
+                stack.push(ProgramValue::from_reading(reading));
                 atoms.push(AtomEvaluation {
                     instruction: u32::try_from(index)
                         .map_err(|_| invalid("instruction overflow"))?,
@@ -170,7 +257,10 @@ where
             }
             Instruction::Not => {
                 let value = stack.pop().ok_or_else(|| invalid("not stack underflow"))?;
-                stack.push(value.negate());
+                stack.push(ProgramValue {
+                    truth: value.truth.negate(),
+                    ..value
+                });
             }
             Instruction::All(count) | Instruction::Any(count) => {
                 let count =
@@ -180,12 +270,13 @@ where
                 }
                 let all = matches!(instruction, Instruction::All(_));
                 let start = stack.len() - count;
-                let value = stack[start..]
-                    .iter()
-                    .copied()
-                    .fold(if all { Truth::True } else { Truth::False }, |a, b| {
-                        a.combine(b, all)
-                    });
+                let value = stack[start..].iter().copied().fold(
+                    ProgramValue {
+                        truth: if all { Truth::True } else { Truth::False },
+                        valid_until: None,
+                    },
+                    |a, b| a.combine(b, all),
+                );
                 stack.truncate(start);
                 stack.push(value);
             }
@@ -199,7 +290,64 @@ where
         return Err(invalid("stack result or bound differs"));
     }
     Ok(ProgramEvaluation {
-        truth: stack[0],
+        truth: stack[0].truth,
         atoms,
+        valid_until: stack[0].valid_until,
     })
+}
+
+fn validate_context_reading(
+    selection: &super::expression::EvidenceFact,
+    reading: AtomReading,
+    at: Ts,
+) -> AtomReading {
+    use crate::evidence::EvidenceVerdict as V;
+    use crypto_domain::scenario::EvidenceStance as S;
+    let Some(observation) = reading.evidence else {
+        return if reading.truth == Truth::Unknown {
+            reading.assess_at(at)
+        } else {
+            AtomReading::unknown(FactIssue::InvalidObservation)
+        };
+    };
+    let directional = matches!(
+        (observation.verdict, selection.stance),
+        (V::Supporting, S::Supporting) | (V::Conflicting, S::Conflicting)
+    );
+    let expected = if observation.verdict == V::Unknown {
+        Truth::Unknown
+    } else {
+        Truth::from_bool(directional)
+    };
+    if selection.provider() != Some(observation.provider)
+        || observation.source != selection.source
+        || observation.family != observation.provider.family()
+        || observation.source_ref.provider() != observation.provider
+        || reading.available_at != observation.available_at
+        || reading.valid_until != observation.valid_until
+        || reading.truth != expected
+        || (observation.verdict == V::Unknown) != observation.unknown_reason.is_some()
+        || (observation.verdict == V::Unknown
+            && (observation.value_e8.is_some() || observation.provenance.is_some()))
+        || (observation.verdict != V::Unknown
+            && (observation.value_e8.is_none()
+                || observation.assessed_at > at
+                || observation.provenance != Some(crypto_domain::envelope::Provenance::CModelled)
+                || observation
+                    .source_at
+                    .is_none_or(|v| v > observation.assessed_at)
+                || observation
+                    .available_at
+                    .is_none_or(|v| v > observation.assessed_at)
+                || observation.source_at > observation.available_at
+                || observation
+                    .valid_until
+                    .is_none_or(|v| observation.available_at.is_none_or(|a| v <= a))))
+    {
+        return AtomReading {
+            evidence: Some(observation),
+            ..AtomReading::unknown(FactIssue::InvalidObservation)
+        };
+    }
+    reading.assess_at(at)
 }

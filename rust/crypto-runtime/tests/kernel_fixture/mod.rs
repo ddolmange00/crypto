@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crypto_campaign::accounting::{CampaignLedger, FillTarget, LedgerFill, Liquidity};
-use crypto_campaign::feasibility::parse_mmr_table;
+use crypto_campaign::feasibility::{IsolatedPosition, compute_margin_claim, parse_mmr_table};
 use crypto_campaign::reservation::{CampaignBudget, LegReservation, ReservationPolicy};
 use crypto_domain::authority::{AuthorityState, AuthorityStateFields, KillMode};
 use crypto_domain::bar::{Bar, BarFields, SeriesId, SeriesOrigin};
@@ -34,6 +34,7 @@ use crypto_domain::time::Tf;
 use crypto_domain::trend::{Alignment, Rank};
 use crypto_runtime::chain::DurableTransition;
 use crypto_runtime::dump::book::BarBook;
+use crypto_runtime::kernel::commitment::{GrantedMarginBook, GrantedMarginSource};
 use crypto_runtime::kernel::event::{EnvelopeFacts, EventPayload, StepPayloads, build_envelope};
 use crypto_runtime::kernel::state::{CampaignState, CampaignStepFacts, DecisionState};
 use crypto_runtime::kernel::{FaultPlan, KernelConfig, KernelPolicies};
@@ -269,6 +270,9 @@ pub struct LongCampaign {
 }
 
 pub const CAMPAIGN: CampaignId = CampaignId(7);
+// The original synthetic filled/resting fixture has always used unlevered L*=1. Capture it
+// when constructing that grant; never recover leverage from today's inventory or ordinal.
+const FIXTURE_ORIGINAL_LEVERAGE: u32 = 1;
 
 /// A filled, protected long BTC campaign (1H card), placed as a decision state.
 pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallible<DecisionState> {
@@ -311,6 +315,30 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
             leg_cost: Money(0),
         },
     )?;
+    let claim = compute_margin_claim(
+        &IsolatedPosition {
+            side: request.side,
+            qty,
+            cost: Money::notional(request.limit_px, qty),
+        },
+        FIXTURE_ORIGINAL_LEVERAGE,
+        request.emergency_px,
+        fees,
+    )?;
+    let mut margin_sources = GrantedMarginBook::new(config.policies.margin_source_limit)?;
+    margin_sources.register(GrantedMarginSource {
+        reservation_id: ReservationId(1),
+        layer_id: request.layer_id,
+        approval_intent_hash: request.intent_hash,
+        kind: LayerKind::Build(EntryStage::Confirmation),
+        target_qty: qty,
+        limit_px: request.limit_px,
+        emergency_px: request.emergency_px,
+        u_px,
+        leverage: FIXTURE_ORIGINAL_LEVERAGE,
+        margin: claim.margin,
+        expected_fees: claim.expected_fees,
+    })?;
     budget.record_fill(ReservationId(1), qty, u_px)?;
     let mut ledger = CampaignLedger::open(CAMPAIGN, Side::Long, fees);
     let fee = compute_fill_fee(entry, qty, ShadowLiquidity::Maker, &config.policies.fees)?;
@@ -364,6 +392,7 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
     state.campaigns.insert(
         CAMPAIGN,
         CampaignState {
+            margin_sources: Some(margin_sources),
             current_management_scenario_revision: Revision(1),
             campaign_id: CAMPAIGN,
             card_id: CardId(14),
@@ -405,12 +434,12 @@ pub fn long_campaign_state(config: &KernelConfig, spec: &LongCampaign) -> Fallib
             next_reservation: 2,
             closed: None,
             step_facts: CampaignStepFacts::default(),
-            claims: Vec::new(),
+            claims: vec![claim],
             stop_lines: Vec::new(),
             fill_unmanaged: false,
             closure_reported: false,
             mgmt: crypto_runtime::kernel::state::ManagementMemory {
-                leverage: 1,
+                leverage: FIXTURE_ORIGINAL_LEVERAGE,
                 ..Default::default()
             },
             card: synthetic_card(spec, geometry)?,
@@ -656,6 +685,37 @@ pub fn rest_campaign_stage_order(
         .ok_or("original approval source")?
         .0;
     let emergency = px(order.emergency);
+    let original_claim = compute_margin_claim(
+        &IsolatedPosition {
+            side: campaign.side,
+            qty: Qty(order.qty),
+            cost: Money::notional(px(order.limit), Qty(order.qty)),
+        },
+        FIXTURE_ORIGINAL_LEVERAGE,
+        emergency,
+        config.policies.scenario.fees,
+    )?;
+    let original_source = GrantedMarginSource {
+        reservation_id: ReservationId(order.reservation),
+        layer_id: LayerId(order.layer),
+        approval_intent_hash,
+        kind: LayerKind::Build(order.stage),
+        target_qty: Qty(order.qty),
+        limit_px: px(order.limit),
+        emergency_px: emergency,
+        u_px,
+        leverage: FIXTURE_ORIGINAL_LEVERAGE,
+        margin: original_claim.margin,
+        expected_fees: original_claim.expected_fees,
+    };
+    let margin_source = if let Some(book) = campaign.margin_sources.as_mut() {
+        book.register(original_source)?;
+        Some(original_source)
+    } else {
+        // An explicitly legacy owner stays legacy. One new reservation cannot invent its
+        // missing earlier grant sources; those tests must retain the conservative refusal.
+        None
+    };
     let working = WorkingOrder::open(
         intent.clone(),
         state.authority.kill_epoch,
@@ -680,9 +740,18 @@ pub fn rest_campaign_stage_order(
     if posted.order.resting_px() != Some(px(order.limit)) {
         return Err("the order rests at its limit".into());
     }
+    campaign.next_reservation = campaign.next_reservation.max(
+        order
+            .reservation
+            .checked_add(1)
+            .ok_or("reservation cursor")?,
+    );
+    crypto_runtime::kernel::commitment::refresh(campaign)?;
+    state.spent.record_spent(approval_intent_hash);
     state.orders.insert(
         intent.intent_hash,
         StageOrder {
+            margin_source,
             terminal_source_id: None,
             order: posted.order,
             approval_intent_hash,

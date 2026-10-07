@@ -9,13 +9,14 @@ use crypto_domain::ids::LevelId;
 use crypto_domain::num::{Px, Ts};
 use crypto_domain::symbol::Symbol;
 use crypto_domain::time::{Tf, tf_rank};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::series::TfSeries;
 use crate::member::{AnchorKind, MapMember, MemberSource};
 
 /// Identity of one anchor within the supplied history; unique per member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct MemberKey {
     pub source: MemberSource,
     pub tf: Tf,
@@ -39,14 +40,15 @@ impl MemberKey {
 }
 
 /// Side of a confirmed pivot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PivotSide {
     High,
     Low,
 }
 
 /// Where a pivot member sits in its timeframe series.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct PivotTrack {
     pub side: PivotSide,
     /// Pivot bar.
@@ -56,7 +58,8 @@ pub(crate) struct PivotTrack {
 }
 
 /// First-layer band rule of a member (OBS-03 "1층 구역 폭").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) enum MemberBand {
     /// Pivot: the zone applies `max(cluster width, map.member_w × ATR_TF)`.
     Swing,
@@ -65,7 +68,8 @@ pub(crate) enum MemberBand {
 }
 
 /// One producer anchor.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Observation {
     pub key: MemberKey,
     pub anchor: Px,
@@ -74,6 +78,7 @@ pub(crate) struct Observation {
     /// visit of a naked POC); `None` = live through `decision_at`.
     pub retires_at: Option<Ts>,
     /// ATR of the member timeframe at `available_at`: reaction unit and join ruler.
+    #[serde(with = "super::snapshot::exact_float")]
     pub atr: f64,
     pub band: MemberBand,
     /// Close of the last bar behind the anchor (initial role of a CENTER founder).

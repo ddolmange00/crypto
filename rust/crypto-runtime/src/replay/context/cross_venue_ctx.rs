@@ -59,8 +59,8 @@ struct PremiumDoc {
 /// symbol has no Coinbase listing (BNB), or the switch is off.
 #[derive(Debug, Clone, Default)]
 pub struct CrossVenueContext {
-    rows: std::collections::BTreeMap<Symbol, Vec<PremiumRow>>,
-    digest: Option<Digest32>,
+    pub(super) rows: std::collections::BTreeMap<Symbol, Vec<PremiumRow>>,
+    pub(super) digest: Option<Digest32>,
     /// I47 OI/funding context uses the existing cross-venue transport.
     pub oi_aggregate: Option<super::oi_aggregate_ctx::OiAggregateContext>,
 }
@@ -71,6 +71,34 @@ pub static EMPTY_CROSS_VENUE: CrossVenueContext = CrossVenueContext {
     digest: None,
     oi_aggregate: None,
 };
+
+impl CrossVenueContext {
+    pub fn capture_snapshot_identity(
+        &self,
+    ) -> Result<Digest32, crypto_domain::error::ContractError> {
+        use super::immutable_identity::SemanticHasher;
+        let mut hash = SemanticHasher::new("crypto.v3.CrossVenueContextSemantic.v1");
+        let policy = CrossVenuePolicy::INITIAL;
+        hash.value(&(
+            policy.premium_threshold_e8,
+            policy.max_age,
+            self.digest.is_some(),
+            self.rows.len(),
+            self.oi_aggregate.is_some(),
+        ))?;
+        for (symbol, rows) in &self.rows {
+            hash.value(symbol)?;
+            hash.rows(
+                "premium",
+                rows.iter().map(|row| (row.at, row.premium_vs_perp_pct_e8)),
+            )?;
+        }
+        if let Some(oi) = &self.oi_aggregate {
+            hash.value(&oi.capture_snapshot_identity()?)?;
+        }
+        Ok(hash.finish())
+    }
+}
 
 fn refuse(detail: impl ToString) -> ReplayError {
     ReplayError::Manifest {
@@ -118,7 +146,7 @@ fn load_premium(
     Ok(rows)
 }
 
-fn compute_digest(
+pub(super) fn compute_digest(
     rows: &std::collections::BTreeMap<Symbol, Vec<PremiumRow>>,
 ) -> Result<Digest32, ReplayError> {
     let payload: Vec<(&'static str, Vec<(i64, i64)>)> = rows

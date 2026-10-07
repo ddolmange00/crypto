@@ -77,6 +77,12 @@ mod evidence;
 mod holdout_cli;
 #[path = "crypto-runtime/bundle_cli.rs"]
 mod bundle_cli;
+#[cfg(feature = "live")]
+#[path = "crypto-runtime/cold_verify_cli.rs"]
+mod cold_verify_cli;
+#[cfg(feature = "live")]
+#[path = "crypto-runtime/cold_source_pins.rs"]
+mod cold_source_pins;
 
 use evidence::{
     AblationCommand, BarsCommand, LiqMapCommand, LsmCommand, MapCommand, PerfCommand, ReplayArgs,
@@ -139,6 +145,34 @@ enum Command {
     /// (public GET/WS only), which needs 대표님 approval (OWN-L).
     #[cfg(feature = "live")]
     Record(RecordArgs),
+    /// Resident paper-shadow decisions through the shared Kernel and public-data recorder.
+    #[cfg(feature = "live")]
+    Resident(ResidentArgs),
+    /// Verify caller-pinned native COLD owners read-only; never starts a resident or writer.
+    #[cfg(feature = "live")]
+    ColdVerify(cold_verify_cli::ColdVerifyArgs),
+    /// Read a closed native Tape's original prefix under its existing writer leases.
+    #[cfg(feature = "live")]
+    ColdSourcePins(cold_source_pins::ColdSourcePinsArgs),
+}
+
+#[cfg(feature = "live")]
+#[derive(Debug,Args)]
+#[command(group(clap::ArgGroup::new("resident_mode").required(true).args(["dry_run","run"])))]
+struct ResidentArgs {
+    #[arg(long)]
+    dry_run:bool,
+    /// Starts public market-data IO and internal shadow only; lifecycle ingress is ./ctl.
+    #[arg(long,requires_all=["run_for","report"])]
+    run:bool,
+    #[arg(long,default_value="config/v3/resident.toml")]
+    config:PathBuf,
+    #[arg(long,default_value=".")]
+    root:PathBuf,
+    #[arg(long="for",conflicts_with="dry_run",value_parser=parse_run_duration)]
+    run_for:Option<crypto_domain::num::Dur>,
+    #[arg(long,conflicts_with="dry_run")]
+    report:Option<PathBuf>,
 }
 
 #[cfg(feature = "live")]
@@ -405,7 +439,41 @@ fn execute_command(command: Command) -> anyhow::Result<ExitCode> {
         Command::Record(args) if args.run => execute_record_run_args(&args),
         #[cfg(feature = "live")]
         Command::Record(args) => execute_record_dry_run(&args),
+        #[cfg(feature = "live")]
+        Command::Resident(args) => execute_resident_args(&args),
+        #[cfg(feature = "live")]
+        Command::ColdVerify(args) => cold_verify_cli::execute_cold_verify(&args),
+        #[cfg(feature = "live")]
+        Command::ColdSourcePins(args) => cold_source_pins::read_closed_native_tape_pins(&args),
     }
+}
+
+#[cfg(feature = "live")]
+fn execute_resident_args(args:&ResidentArgs)->anyhow::Result<ExitCode> {
+    use crypto_runtime::live::recorder::resident::command::{
+        ResidentRunCommand,build_resident_plan,execute_resident_command,
+    };
+    if args.dry_run {
+        println!("{}",serde_json::to_string_pretty(&build_resident_plan(&args.config,&args.root)?)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let (Some(duration),Some(path))=(args.run_for,args.report.as_ref()) else {
+        anyhow::bail!("resident --run needs --for and --report");
+    };
+    anyhow::ensure!(!path.try_exists()?,"resident report already exists; use a new lifecycle report");
+    let root=args.root.canonicalize()?;
+    let report_path=crypto_runtime::live::recorder::resident::config::ResidentConfig::validate_report_path(&root,path)?;
+    let parent=report_path.parent().context("resident report directory missing")?;
+    std::fs::create_dir_all(parent)?;
+    anyhow::ensure!(parent.canonicalize()?.starts_with(&root),"resident report link escapes repository");
+    let mut stop_file=report_path.clone().into_os_string();stop_file.push(".stop");
+    let report=execute_resident_command(&ResidentRunCommand {config_path:args.config.clone(),repo_root:root,
+        duration,stop_file:PathBuf::from(stop_file)})?;
+    use std::io::Write;
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&report_path)?;
+    file.write_all((serde_json::to_string_pretty(&report)?+"\n").as_bytes())?;file.sync_all()?;
+    println!("resident run={} phase={} cuts={} report={}",report.run_key,report.phase,report.committed_cuts,report_path.display());
+    Ok(exit_code_for(report.runtime_error.is_none() && matches!(report.stop_reason.as_str(),"DurationElapsed"|"StopFile"|"Interrupted")))
 }
 
 /// `record --dry-run`: the recorder plan text (`crypto_runtime::live::recorder`); exit 0, or 2 when

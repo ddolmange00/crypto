@@ -45,6 +45,10 @@ pub enum OrderRemoval {
 #[serde(deny_unknown_fields)]
 pub struct StageOrderOrigin {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin_source: Option<crate::kernel::commitment::GrantedMarginSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_terms: Option<crate::kernel::commitment::CertifiedExecutionTerms>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_source_id: Option<Digest32>,
     pub approval_intent_hash: Digest32,
     pub consumed_fills: usize,
@@ -169,6 +173,17 @@ pub(crate) fn archive_stage_order(
         .campaigns
         .get(&order.campaign_id)
         .ok_or_else(|| source_error("original campaign missing before removal"))?;
+    if order.margin_source.is_some() != campaign.margin_sources.is_some()
+        || order.margin_source.as_ref()
+            != campaign
+                .margin_sources
+                .as_ref()
+                .and_then(|book| book.sources.get(&order.reservation_id))
+    {
+        return Err(source_error(
+            "original margin source missing or differs before removal",
+        ));
+    }
     let reservation = campaign
         .budget
         .read_released_source(order.reservation_id)
@@ -180,6 +195,12 @@ pub(crate) fn archive_stage_order(
         removal,
         native: order.order.capture_source(at).map_err(source_error)?,
         stage: StageOrderOrigin {
+            margin_source: order.margin_source,
+            execution_terms: campaign
+                .margin_sources
+                .as_ref()
+                .and_then(|book| book.execution_terms.get(&order.reservation_id))
+                .copied(),
             terminal_source_id: order.terminal_source_id,
             approval_intent_hash: order.approval_intent_hash,
             consumed_fills: order.consumed_fills,
@@ -245,6 +266,55 @@ fn validate_body(b: &TerminalOrderBody) -> Result<(), ContractError> {
         OBJECT,
         "original approval, layer, reservation and pricing basis agree",
     )?;
+    if let Some(source) = stage.margin_source {
+        ensure(
+            source.reservation_id == stage.reservation_id
+                && source.layer_id == stage.layer_id
+                && source.kind == stage.kind
+                && source.approval_intent_hash == stage.approval_intent_hash
+                && source.target_qty == grant.target_qty
+                && source.limit_px.0 > 0
+                && source.emergency_px.0 > 0
+                && source.leverage > 0
+                && source.leverage <= c.leverage
+                && source.margin.0 >= 0
+                && source.expected_fees.0 >= 0
+                && source.claim().total().is_ok(),
+            OBJECT,
+            "original margin grant, pricing and leverage ownership agree",
+        )?;
+        crate::kernel::commitment::validate_native_terms(
+            &source,
+            stage.execution_terms.as_ref(),
+            native,
+            stage.u_px,
+        )
+        .map_err(|_| ContractError::Invariant {
+            object: OBJECT,
+            rule: "native execution terms differ from the original/certified owner",
+        })?;
+        if let Some(terms) = stage.execution_terms {
+            ensure(
+                terms.target_qty <= source.target_qty
+                    && terms.target_qty.0 > 0
+                    && terms.margin.0 >= 0
+                    && terms.expected_fees.0 >= 0
+                    && terms.margin <= source.margin
+                    && terms.expected_fees <= source.expected_fees
+                    && Money::notional(terms.u_px, terms.target_qty)
+                        <= Money::notional(source.u_px, source.target_qty)
+                    && c.opened_at.is_none_or(|at| terms.certified_at <= at),
+                OBJECT,
+                "certified current terms preserve original capital/risk and first fill",
+            )?;
+        }
+    } else {
+        ensure(
+            stage.execution_terms.is_none(),
+            OBJECT,
+            "legacy source cannot invent T97 terms",
+        )?;
+    }
     let prefix = native
         .fills
         .get(..stage.consumed_fills)

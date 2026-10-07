@@ -464,6 +464,19 @@
             }
           }
         }
+        ,{
+          "type": "object", "additionalProperties": false, "required": ["evidence"],
+          "properties": { "evidence": {
+            "type": "object", "additionalProperties": false,
+            "required": ["source", "stance", "phase", "optional"],
+            "properties": {
+              "source": { "enum": ["FEAR_GREED", "STABLECOIN_LIQUIDITY", "COT_POSITIONING", "OI_AGGREGATE_FUNDING"] },
+              "stance": { "enum": ["SUPPORTING", "CONFLICTING"] },
+              "phase": { "enum": ["REGIME", "SCENARIO_CREATE", "SCENARIO_INVALIDATE", "ENTRY", "MANAGEMENT"] },
+              "optional": { "const": true }
+            }
+          } }
+        }
       ]
     },
     "expression": {

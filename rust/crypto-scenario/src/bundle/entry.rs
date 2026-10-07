@@ -2,7 +2,9 @@
 use super::compile::BundleIr;
 use super::conditions::{ConditionEvaluation, EntryConditionFrame, SetupEvaluation};
 use super::expression::{Fact, Instruction};
-use super::program::{AtomReading, ProgramEvaluation, Truth, evaluate_program};
+use super::program::{
+    AtomReading, ProgramEvaluation, Truth, evaluate_program_for_phase as evaluate_program,
+};
 use crate::recipe::RecipeError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,6 +22,8 @@ pub struct PackageEntryRecord {
     pub stage: crypto_domain::scenario::EntryStage,
     pub trigger: crypto_domain::trigger::TriggerEvent,
     pub evaluation: EntryProgramEvaluation,
+    /// Static consumer support only. The separate package_readiness receipt carries input,
+    /// common approval and research judgments; this pre-approval flag is never a grant.
     pub execution_ready: bool,
 }
 
@@ -51,6 +55,40 @@ pub fn evaluate_entry_program(
     frame: &EntryConditionFrame<'_>,
     mut fact: impl FnMut(&Fact) -> AtomReading,
 ) -> Result<EntryProgramEvaluation, RecipeError> {
+    evaluate_entry_program_from_creation(ir, frame, None, &mut fact)
+}
+
+/// Only the retained CREATED cause opens the pre-close evidence window. The trigger itself
+/// still must be available at/after card creation; no historical trigger is retroactively posted.
+pub fn evaluate_entry_program_from_creation(
+    ir: &BundleIr,
+    frame: &EntryConditionFrame<'_>,
+    origin: Option<crypto_domain::level::LevelEventKey>,
+    mut fact: impl FnMut(&Fact) -> AtomReading,
+) -> Result<EntryProgramEvaluation, RecipeError> {
+    let created_at = frame.card_created_at;
+    let start = origin
+        .and_then(|key| {
+            frame.level_events.iter().find(|event| {
+                event.idempotency_key() == key
+                    && event.track_id == frame.card.track_id
+                    && event.stf == frame.card.stf
+                    && event.bar_ref.symbol == frame.card.symbol
+                    && !event.gapped
+                    && event.available_at <= created_at
+                    && event.bar_ref.close_time <= event.available_at
+                    && matches!(
+                        event.kind,
+                        crypto_domain::level::LevelEventKind::LevelApproach
+                            | crypto_domain::level::LevelEventKind::Touch
+                    )
+            })
+        })
+        .map_or(created_at, |event| event.available_at);
+    let frame = EntryConditionFrame {
+        card_created_at: start,
+        ..*frame
+    };
     let error = |detail| RecipeError::rule("bundle.entry_evaluation", detail);
     let recipe_id = &frame.card.recipe_id.0;
     let recipe = ir
@@ -105,13 +143,15 @@ pub fn evaluate_entry_program(
         &ir.conditions,
         Some(recipe_id),
         frame.decision_at,
+        super::expression::EvidencePhase::Entry,
         &mut fact,
         |resolved| frame.evaluate(&resolved.condition).reading,
     )?;
     let conditions = readings.into_values().collect();
     let setup = frame.evaluate_setup(&recipe.package.setup);
     Ok(EntryProgramEvaluation {
-        eligible: setup.reading.truth == Truth::True
+        eligible: frame.hit.event.available_at >= created_at
+            && setup.reading.truth == Truth::True
             && recipe_truth == Truth::True
             && program.truth == Truth::True,
         setup,

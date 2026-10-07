@@ -23,6 +23,9 @@ use crate::chain::DurableTransition;
 use crate::kernel::campaign::StepDrops;
 use crate::kernel::symbol::SymbolStepOut;
 
+pub mod snapshot;
+pub use snapshot::FunnelLedgerSnapshot;
+
 /// Funnel of a run so far (module docs).
 #[derive(Debug, Clone, Default)]
 pub struct FunnelLedger {

@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.campaigns.v1",
+  "title": "Readmodel campaigns v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "side": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "average_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "realtime_stop_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "close_stop_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "realized_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fees_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "funding_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recipe": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "management_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "opened_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ir_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registry_generation": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "card_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "technical_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "economic_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "campaign_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "event_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "event": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "net_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "unrealized_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "equity_delta_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mark_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "layer_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "layer_kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "filled_qty_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "filled_risk_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entry_notional_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "open_basis_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entry_average_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "funding_rate_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "notional_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "funding_basis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "price_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stop_version": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "from_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "to_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "management_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "target_lo_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target_hi_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "target_reached": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "thesis_dead": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "thesis_risk_active": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "thesis_phase": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "thesis_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_proof_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "leverage": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "history_scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pending_stop_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pending_stop_from_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "card_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

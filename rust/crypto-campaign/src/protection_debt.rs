@@ -24,6 +24,9 @@
 //!   re-arm under 5 minutes, reduce-only EXIT after) reads it in `manage` (C70-01); nothing here
 //!   exits on time.
 //! - A campaign whose inventory returns to zero leaves the book (no inventory, no obligation).
+mod snapshot;
+pub use snapshot::{ProtectionCoverageSnapshot, ProtectionDebtBookSnapshot};
+
 use std::collections::BTreeMap;
 
 use crypto_domain::ids::CampaignId;

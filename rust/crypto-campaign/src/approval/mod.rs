@@ -37,5 +37,6 @@ pub use allocate::{
 };
 pub use certificate::{
     AdmittedIncrease, ApprovedOrderIntent, EffectRefusal, RiskApproval, SpentIntents,
+    SpentIntentsSnapshot,
 };
 pub use gate::{ApprovalError, ApprovalRefusal, IncreaseContext, approve_risk_increase};

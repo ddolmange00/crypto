@@ -24,6 +24,8 @@ pub struct CardContext<'a> {
     pub card: &'a ScenarioCard,
     /// Latest package lifecycle assessment; absent/stale cannot authorize runtime entry.
     pub package_review: Option<&'a super::PackageReviewRecord>,
+    /// Exact retained cause of the CREATED revision, before the book close when applicable.
+    pub created_by: LevelEventKey,
     /// The other card created by the same event (the invalidation watcher, T30), if it passed.
     pub pair: Option<CardId>,
     pub consume: ConsumeKey,
@@ -53,6 +55,7 @@ impl ScenarioBook {
         Ok(Some(CardContext {
             card,
             package_review: entry.package_review.as_ref(),
+            created_by: entry.created_by,
             pair: entry.pair,
             consume: entry.consume,
             anchor: entry.anchor,

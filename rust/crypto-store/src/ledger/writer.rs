@@ -61,6 +61,71 @@ pub struct WalCheckpoint {
     pub checkpointed_frames: i64,
 }
 
+/// Which operation failed on the original writer connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalCheckpointStage {
+    SetNonblocking,
+    Checkpoint,
+    RestorePolicy,
+}
+
+/// A SQL checkpoint failure is debt only after the configured writer timeout was restored.
+/// If restoration fails, both failures remain available and this owner must stop writing.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "ledger WAL {stage:?}: {source}; checkpoint failure before restoration: {checkpoint_error:?}"
+)]
+pub struct WalCheckpointError {
+    pub stage: WalCheckpointStage,
+    #[source]
+    pub source: Box<LedgerError>,
+    pub checkpoint_error: Option<Box<LedgerError>>,
+}
+
+impl WalCheckpointError {
+    /// Only known transient SQLite checkpoint causes can be debt. Unknown errors and
+    /// configuration/restoration failures cannot establish a healthy original writer.
+    pub fn is_checkpoint_debt(&self) -> bool {
+        self.stage == WalCheckpointStage::Checkpoint
+            && matches!(self.source.as_ref(), LedgerError::Sqlite { source, .. }
+                if matches!(source.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy
+                        | rusqlite::ErrorCode::DatabaseLocked
+                        | rusqlite::ErrorCode::OperationInterrupted)))
+    }
+
+    /// The compatibility API returns the same primary error as before: restoration takes
+    /// precedence when it also failed. The checked API retains the checkpoint error too.
+    pub fn into_ledger_error(self) -> LedgerError {
+        *self.source
+    }
+}
+
+fn try_checkpoint_with_policy(
+    set_nonblocking: impl FnOnce() -> Result<(), LedgerError>,
+    checkpoint: impl FnOnce() -> Result<WalCheckpoint, LedgerError>,
+    restore_policy: impl FnOnce() -> Result<(), LedgerError>,
+) -> Result<WalCheckpoint, WalCheckpointError> {
+    set_nonblocking().map_err(|source| WalCheckpointError {
+        stage: WalCheckpointStage::SetNonblocking,
+        source: Box::new(source),
+        checkpoint_error: None,
+    })?;
+    let result = checkpoint();
+    if let Err(source) = restore_policy() {
+        return Err(WalCheckpointError {
+            stage: WalCheckpointStage::RestorePolicy,
+            source: Box::new(source),
+            checkpoint_error: result.err().map(Box::new),
+        });
+    }
+    result.map_err(|source| WalCheckpointError {
+        stage: WalCheckpointStage::Checkpoint,
+        source: Box::new(source),
+        checkpoint_error: None,
+    })
+}
+
 /// Sizes of the ledger files and the §4-2 WAL thresholds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedgerHealth {
@@ -257,24 +322,36 @@ impl LedgerWriter {
     /// One `PRAGMA wal_checkpoint(TRUNCATE)` with busy_timeout 0 (§4-2: never delays a P0
     /// commit), then the writer busy timeout is restored.
     pub fn try_truncate_wal(&mut self) -> Result<WalCheckpoint, LedgerError> {
-        let sqlite = || LedgerError::sqlite(&self.path);
-        self.conn
-            .busy_timeout(std::time::Duration::ZERO)
-            .map_err(sqlite())?;
-        let result = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                Ok(WalCheckpoint {
-                    busy: row.get::<_, i64>(0)? != 0,
-                    wal_frames: row.get(1)?,
-                    checkpointed_frames: row.get(2)?,
-                })
-            })
-            .map_err(sqlite());
-        self.conn
-            .busy_timeout(self.policy.writer_busy_timeout)
-            .map_err(sqlite())?;
-        result
+        self.try_truncate_wal_checked()
+            .map_err(WalCheckpointError::into_ledger_error)
+    }
+
+    /// Same original-connection attempt, with the failure stage and policy restoration proof.
+    /// A file-size probe alone cannot replace this proof after a checkpoint SQL error.
+    pub fn try_truncate_wal_checked(&mut self) -> Result<WalCheckpoint, WalCheckpointError> {
+        try_checkpoint_with_policy(
+            || {
+                self.conn
+                    .busy_timeout(std::time::Duration::ZERO)
+                    .map_err(LedgerError::sqlite(&self.path))
+            },
+            || {
+                self.conn
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                        Ok(WalCheckpoint {
+                            busy: row.get::<_, i64>(0)? != 0,
+                            wal_frames: row.get(1)?,
+                            checkpointed_frames: row.get(2)?,
+                        })
+                    })
+                    .map_err(LedgerError::sqlite(&self.path))
+            },
+            || {
+                self.conn
+                    .busy_timeout(self.policy.writer_busy_timeout)
+                    .map_err(LedgerError::sqlite(&self.path))
+            },
+        )
     }
 
     /// Current file sizes and the WAL alarm / degraded flags of §4-2.
@@ -515,4 +592,150 @@ fn validate_checkpoint_path(path: &str) -> Result<(), LedgerError> {
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod wal_tests {
+    use super::*;
+    use crate::retention::{ByteSize, DecimalMilli};
+    use crypto_domain::ids::Digest32;
+    use std::cell::Cell;
+
+    fn sqlite_failure(code: i32) -> LedgerError {
+        LedgerError::sqlite(Path::new("isolated-ledger.sqlite3"))(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+
+    #[test]
+    fn injected_wal_stages_preserve_restoration_failure_and_original_sql_cause() {
+        let called = Cell::new(false);
+        let error = try_checkpoint_with_policy(
+            || Err(sqlite_failure(rusqlite::ffi::SQLITE_NOMEM)),
+            || {
+                called.set(true);
+                Err(sqlite_failure(rusqlite::ffi::SQLITE_LOCKED))
+            },
+            || {
+                called.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.stage, WalCheckpointStage::SetNonblocking);
+        assert!(!called.get());
+        assert!(!error.is_checkpoint_debt());
+        let error = try_checkpoint_with_policy(
+            || Ok(()),
+            || Err(sqlite_failure(rusqlite::ffi::SQLITE_LOCKED)),
+            || Err(sqlite_failure(rusqlite::ffi::SQLITE_NOMEM)),
+        )
+        .unwrap_err();
+        assert_eq!(error.stage, WalCheckpointStage::RestorePolicy);
+        assert!(!error.is_checkpoint_debt());
+        assert!(
+            matches!(error.checkpoint_error.as_deref(), Some(LedgerError::Sqlite { source, .. })
+            if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseLocked))
+        );
+        assert!(
+            matches!(error.into_ledger_error(), LedgerError::Sqlite { source, .. }
+            if source.sqlite_error_code() == Some(rusqlite::ErrorCode::OutOfMemory))
+        );
+    }
+
+    #[test]
+    fn injected_checkpoint_causes_never_treat_corrupt_or_unclassified_writer_as_debt() {
+        for code in [
+            rusqlite::ffi::SQLITE_LOCKED,
+            rusqlite::ffi::SQLITE_CORRUPT,
+            rusqlite::ffi::SQLITE_NOTADB,
+            rusqlite::ffi::SQLITE_IOERR,
+            rusqlite::ffi::SQLITE_FULL,
+            rusqlite::ffi::SQLITE_ERROR,
+        ] {
+            let error =
+                try_checkpoint_with_policy(|| Ok(()), || Err(sqlite_failure(code)), || Ok(()))
+                    .unwrap_err();
+            assert_eq!(error.stage, WalCheckpointStage::Checkpoint);
+            assert_eq!(
+                error.is_checkpoint_debt(),
+                code == rusqlite::ffi::SQLITE_LOCKED
+            );
+        }
+    }
+
+    struct Free;
+    impl FreeSpaceProbe for Free {
+        fn read_available_bytes(&self, _: &Path) -> io::Result<u64> {
+            Ok(100 << 30)
+        }
+    }
+
+    type StoredRows = Vec<(i64, String, i64, String, i64, Vec<u8>)>;
+    fn rows(writer: &LedgerWriter) -> Result<StoredRows, rusqlite::Error> {
+        writer.conn.prepare("SELECT seq,kind,available_at_us,payload,chain_seq,chain_head FROM ledger ORDER BY seq")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?,
+                row.get(3)?, row.get(4)?, row.get(5)?)))?.collect()
+    }
+
+    #[test]
+    fn actual_same_connection_locked_checkpoint_restores_timeout_and_preserves_rows()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let policy = LedgerPolicy::default();
+        let expected_ms = i64::try_from(policy.writer_busy_timeout.as_millis())?;
+        let mut writer = LedgerWriter::open(
+            &directory.path().join("ledger.sqlite3"),
+            LedgerOptions {
+                genesis: RunKey(Digest32([7; 32])),
+                owner: LockOwner::current("wal-stage-fixture"),
+                policy,
+                preflight: Preflight {
+                    min_free: ByteSize(1 << 30),
+                    write_multiplier: DecimalMilli(1500),
+                },
+                free_space: Box::new(Free),
+            },
+        )?;
+        let record = TransitionRecord {
+            kind: DurableTransitionKind::ProtectionMoved,
+            available_at: Ts(1),
+            payload: serde_json::json!({"stop": 3}),
+        };
+        writer.append(std::slice::from_ref(&record), Watermark::W0)?;
+        let before = rows(&writer)?;
+        let tail = writer.tail();
+        writer.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let error = writer.try_truncate_wal_checked().unwrap_err();
+        assert_eq!(error.stage, WalCheckpointStage::Checkpoint);
+        assert!(error.is_checkpoint_debt());
+        assert!(
+            matches!(error.source.as_ref(), LedgerError::Sqlite { source, .. }
+            if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseLocked))
+        );
+        assert_eq!(
+            writer
+                .conn
+                .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))?,
+            expected_ms
+        );
+        assert_eq!(rows(&writer)?, before);
+        assert_eq!(writer.tail(), tail);
+        // Compatibility wrapper delegates to the same checked policy-restoration path.
+        assert!(writer.try_truncate_wal().is_err());
+        assert_eq!(
+            writer
+                .conn
+                .query_row("PRAGMA busy_timeout", [], |row| row.get::<_, i64>(0))?,
+            expected_ms
+        );
+        writer.conn.execute_batch("ROLLBACK")?;
+        assert!(!writer.try_truncate_wal_checked()?.busy);
+        assert_eq!(rows(&writer)?, before);
+        assert_eq!(writer.tail(), tail);
+        writer.append(&[record], Watermark::W0)?;
+        assert_eq!(writer.tail().chain.last_seq, tail.chain.last_seq + 1);
+        Ok(())
+    }
 }

@@ -23,7 +23,7 @@
 //! sink turns into a `trades_1m` lake row (`agg_trade_flow.v1`,
 //! `crate::live::recorder::samples::build_trade_row`). The R5 / R6 minute samples live in
 //! `crate::live::recorder::samples`.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crypto_domain::num::{Dur, NumError, Px, Ts, Vol};
 use crypto_domain::shadow::MarkSource;
@@ -87,6 +87,17 @@ impl BarDeduper {
     }
 }
 
+mod backfill;
+mod publication;
+mod state_snapshot;
+pub use state_snapshot::{
+    BarDeduperSnapshot, MarkRowSelectorSnapshot, MarkRowSnapshot, TradeMinuteBuilderSnapshot,
+    TradeMinuteSnapshot,
+};
+
+pub mod mark_snapshot;
+pub use mark_snapshot::MarkMinuteBuilderSnapshot;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MinuteOhlc {
     open_time: Ts,
@@ -114,6 +125,7 @@ impl MinuteOhlc {
 /// Folds one symbol's mark samples of one source into 1m OHLC rows.
 #[derive(Debug, Clone)]
 pub struct MarkMinuteBuilder {
+    interrupted_through: Option<Ts>,
     source: MarkSource,
     open: Option<MinuteOhlc>,
     /// Open time of the last emitted minute; samples at or before it are late.
@@ -128,6 +140,7 @@ impl MarkMinuteBuilder {
     /// `source` = `MARK_WS` (S1) or `MARK_SAMPLED` (S2).
     pub fn new(source: MarkSource) -> MarkMinuteBuilder {
         MarkMinuteBuilder {
+            interrupted_through: None,
             source,
             open: None,
             last_emitted: None,
@@ -143,6 +156,38 @@ impl MarkMinuteBuilder {
 
     pub fn dropped_partial(&self) -> u64 {
         self.dropped_partial
+    }
+
+    pub(crate) fn read_interrupted_through(&self) -> Option<Ts> {
+        self.interrupted_through
+    }
+
+    pub(crate) fn read_finalized_through(&self) -> Option<Ts> {
+        self.last_emitted
+    }
+
+    pub(crate) fn interrupt_open(&mut self, at: Ts) -> Result<(), LiveError> {
+        if self.interrupted_through.is_some_and(|old| at < old)
+            || self.open.is_some_and(|open| at < open.open_time)
+            || self
+                .last_emitted
+                .map(minute_close)
+                .transpose()?
+                .is_some_and(|close| at < close)
+        {
+            return Err(LiveError::frame("mark restart precedes observed state"));
+        }
+        let dropped_partial = self
+            .dropped_partial
+            .checked_add(u64::from(self.open.is_some()))
+            .ok_or(NumError::Overflow {
+                op: "mark restart dropped_partial",
+            })?;
+        self.open = None;
+        self.dropped_partial = dropped_partial;
+        self.first_is_partial = true;
+        self.interrupted_through = Some(at);
+        Ok(())
     }
 
     /// Row of a closed minute, or `None` for the partial first minute.
@@ -162,6 +207,13 @@ impl MarkMinuteBuilder {
         mark: Px,
         received_at: Ts,
     ) -> Result<Option<MarkRow>, LiveError> {
+        if self
+            .interrupted_through
+            .is_some_and(|fence| event_time <= fence)
+        {
+            self.dropped_late += 1;
+            return Ok(None);
+        }
         let minute = Tf::M1.bar_open(event_time)?;
         if self.last_emitted.is_some_and(|last| minute <= last) {
             self.dropped_late += 1;
@@ -200,9 +252,30 @@ impl MarkMinuteBuilder {
 
     /// Releases the open minute once `now ≥ close + grace` (no later sample came).
     pub fn close_due(&mut self, now: Ts, grace: Dur) -> Result<Option<MarkRow>, LiveError> {
+        self.close_due_with_ceiling(now, grace, None)
+    }
+    pub fn close_due_before(
+        &mut self,
+        now: Ts,
+        grace: Dur,
+        close_ceiling: Ts,
+    ) -> Result<Option<MarkRow>, LiveError> {
+        self.close_due_with_ceiling(now, grace, Some(close_ceiling))
+    }
+    fn close_due_with_ceiling(
+        &mut self,
+        now: Ts,
+        grace: Dur,
+        close_ceiling: Option<Ts>,
+    ) -> Result<Option<MarkRow>, LiveError> {
         let Some(acc) = self.open else {
             return Ok(None);
         };
+        if let Some(ceiling) = close_ceiling
+            && minute_close(acc.open_time)? > ceiling
+        {
+            return Ok(None);
+        }
         if now < minute_close(acc.open_time)?.checked_add(grace)? {
             return Ok(None);
         }
@@ -217,20 +290,34 @@ pub struct MarkRowSelector {
     official_window: Dur,
     pending: BTreeMap<Ts, MarkRow>,
     last_emitted: Option<Ts>,
+    reconciled_published: BTreeSet<Ts>,
+    backfill: Option<crate::live::ingest::MinuteBackfillProof>,
 }
 
 impl MarkRowSelector {
+    pub(crate) fn pending_rows(&self) -> impl ExactSizeIterator<Item = &MarkRow> {
+        self.pending.values()
+    }
+
     /// `official_window` = 60 s (STRATEGY EXEC-01 §5 "마감 +60초 안에 S3").
     pub fn new(official_window: Dur) -> MarkRowSelector {
         MarkRowSelector {
             official_window,
             pending: BTreeMap::new(),
             last_emitted: None,
+            reconciled_published: BTreeSet::new(),
+            backfill: None,
         }
     }
 
     fn is_emitted(&self, open_time: Ts) -> bool {
         self.last_emitted.is_some_and(|last| last >= open_time)
+            || self.reconciled_published.contains(&open_time)
+    }
+
+    fn advance_emitted(&mut self, open_time: Ts) {
+        self.last_emitted = Some(open_time);
+        self.reconciled_published.retain(|open| *open > open_time);
     }
 
     /// Holds a sampled row until its official row arrives or the window passes. An S1 (`MARK_WS`)
@@ -261,8 +348,17 @@ impl MarkRowSelector {
     ) -> Result<Vec<MarkRow>, LiveError> {
         let close = minute_close(bar.open_time)?;
         let late = received_at > close.checked_add(self.official_window)?;
-        if self.is_emitted(bar.open_time) || received_at < close || late {
+        let admitted_backfill = self
+            .backfill
+            .as_ref()
+            .is_some_and(|proof| proof.can_admit(bar.open_time, received_at));
+        if self.is_emitted(bar.open_time) || received_at < close || late && !admitted_backfill {
             return Ok(Vec::new());
+        }
+        if self.backfill.as_ref().is_some_and(|proof| !proof.finished) && !admitted_backfill {
+            return Err(LiveError::frame(
+                "official mark lies outside current startup range",
+            ));
         }
         let mut out = self.release_before(bar.open_time);
         let ohlc = MinuteOhlc {
@@ -273,8 +369,16 @@ impl MarkRowSelector {
             close: bar.close,
         };
         let row = ohlc.to_row(MarkSource::MarkOfficial, received_at)?;
+        if admitted_backfill {
+            self.backfill
+                .as_mut()
+                .ok_or_else(|| {
+                    LiveError::frame("official mark lies outside current startup range")
+                })?
+                .record(bar.open_time, received_at)?;
+        }
         self.pending.remove(&bar.open_time);
-        self.last_emitted = Some(bar.open_time);
+        self.advance_emitted(bar.open_time);
         out.push(row);
         Ok(out)
     }
@@ -288,15 +392,41 @@ impl MarkRowSelector {
 
     /// Sampled rows whose window has passed at `now`, in minute order.
     pub fn release_due(&mut self, now: Ts) -> Result<Vec<MarkRow>, LiveError> {
+        self.release_due_with_ceiling(now, None)
+    }
+    pub fn release_due_before(
+        &mut self,
+        now: Ts,
+        close_ceiling: Ts,
+    ) -> Result<Vec<MarkRow>, LiveError> {
+        self.release_due_with_ceiling(now, Some(close_ceiling))
+    }
+    fn release_due_with_ceiling(
+        &mut self,
+        now: Ts,
+        close_ceiling: Option<Ts>,
+    ) -> Result<Vec<MarkRow>, LiveError> {
         let mut out = Vec::new();
         while let Some((open, _)) = self.pending.first_key_value() {
             let open = *open;
+            if let Some(ceiling) = close_ceiling
+                && minute_close(open)? > ceiling
+            {
+                break;
+            }
+            if self
+                .backfill
+                .as_ref()
+                .is_some_and(|proof| !proof.finished && open >= proof.start)
+            {
+                break;
+            }
             let due = minute_close(open)?.checked_add(self.official_window)?;
             if now < due {
                 break;
             }
             if let Some(row) = self.pending.remove(&open) {
-                self.last_emitted = Some(open);
+                self.advance_emitted(open);
                 out.push(row);
             }
         }
@@ -322,8 +452,12 @@ pub struct TradeMinute {
 /// Folds one symbol's aggregate trades into [`TradeMinute`]s with id continuity.
 #[derive(Debug, Clone)]
 pub struct TradeMinuteBuilder {
+    catchup_until: Option<Ts>,
+    poll_covered_through: Option<Ts>,
+    poll_coverage_required: bool,
     symbol: Symbol,
     last_id: Option<u64>,
+    last_trade_time: Option<Ts>,
     open: Option<TradeMinute>,
     /// Open time of the last emitted minute; trades at or before it are late.
     last_emitted: Option<Ts>,
@@ -336,8 +470,12 @@ pub struct TradeMinuteBuilder {
 impl TradeMinuteBuilder {
     pub fn new(symbol: Symbol) -> TradeMinuteBuilder {
         TradeMinuteBuilder {
+            catchup_until: None,
+            poll_covered_through: None,
+            poll_coverage_required: false,
             symbol,
             last_id: None,
+            last_trade_time: None,
             open: None,
             last_emitted: None,
             first_is_partial: true,
@@ -349,6 +487,54 @@ impl TradeMinuteBuilder {
     /// `fromId` of the next REST page.
     pub fn next_from_id(&self) -> Option<u64> {
         self.last_id.map(|id| id.saturating_add(1))
+    }
+
+    pub(crate) fn read_last_id(&self) -> Option<u64> {
+        self.last_id
+    }
+
+    pub(crate) fn read_last_trade_time(&self) -> Option<Ts> {
+        self.last_trade_time
+    }
+
+    pub(crate) fn await_catchup(&mut self, at: Ts) -> Result<(), LiveError> {
+        Tf::M1.bar_open(at)?;
+        if self.catchup_until.is_some_and(|old| at < old)
+            || self.last_trade_time.is_some_and(|last| at < last)
+            || self
+                .poll_covered_through
+                .is_some_and(|covered| at < covered)
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|open| at < open.open_time || at < open.available_at)
+            || self
+                .last_emitted
+                .map(minute_close)
+                .transpose()?
+                .is_some_and(|close| at < close)
+        {
+            return Err(LiveError::frame("trade restart precedes observed state"));
+        }
+        self.catchup_until = Some(at);
+        self.poll_coverage_required = true;
+        self.poll_covered_through = None;
+        Ok(())
+    }
+
+    pub(crate) fn require_poll_coverage(&mut self) {
+        self.poll_coverage_required = true;
+    }
+
+    /// A checked, fully applied poll proves coverage through its query-start instant.
+    pub(crate) fn record_poll_coverage(&mut self, at: Ts) -> Result<(), LiveError> {
+        Tf::M1.bar_open(at)?;
+        self.poll_coverage_required = true;
+        self.poll_covered_through = Some(self.poll_covered_through.map_or(at, |old| old.max(at)));
+        if self.catchup_until.is_some_and(|until| at >= until) {
+            self.catchup_until = None;
+        }
+        Ok(())
     }
 
     pub fn dropped_late(&self) -> u64 {
@@ -365,7 +551,10 @@ impl TradeMinuteBuilder {
     /// trade, so their trade times may fall inside it (aggTrade times only grow with the id) —
     /// the minute is not provably complete. Minutes before it were already emitted.
     pub fn reset_after_gap(&mut self) {
+        self.poll_covered_through = None;
+        self.poll_coverage_required = true;
         self.last_id = None;
+        self.last_trade_time = None;
         if self.open.take().is_some() {
             self.dropped_partial += 1;
         }
@@ -405,6 +594,7 @@ impl TradeMinuteBuilder {
             }
         }
         self.last_id = Some(trade.id);
+        self.last_trade_time = Some(trade.trade_time);
         let minute = Tf::M1.bar_open(trade.trade_time)?;
         let late_open = self.open.as_ref().is_some_and(|acc| minute < acc.open_time);
         if late_open || self.last_emitted.is_some_and(|last| minute <= last) {
@@ -449,10 +639,19 @@ impl TradeMinuteBuilder {
 
     /// Releases the open minute once `now ≥ close + grace`.
     pub fn close_due(&mut self, now: Ts, grace: Dur) -> Result<Option<TradeMinute>, LiveError> {
+        if self.catchup_until.is_some() {
+            return Ok(None);
+        }
         let Some(acc) = self.open.as_ref() else {
             return Ok(None);
         };
-        if now < minute_close(acc.open_time)?.checked_add(grace)? {
+        let due = minute_close(acc.open_time)?.checked_add(grace)?;
+        if now < due
+            || self.poll_coverage_required
+                && self
+                    .poll_covered_through
+                    .is_none_or(|covered| covered < due)
+        {
             return Ok(None);
         }
         let done = acc.clone();

@@ -68,7 +68,7 @@ fn custom_registry_with_recipe_limits(
         .retain(|condition| used.contains(&condition.id));
     let compiled = compile_package(&toml::to_string(&recipe)?)?;
     recipes.insert(compiled)?;
-    let text = include_str!("../../../../strategies/packages/REFERENCE_A/0.36.0/bundle.toml")
+    let text = include_str!("../../../../strategies/packages/REFERENCE_A/0.39.0/bundle.toml")
         .replace("max_ttl_bars = 24", &format!("max_ttl_bars = {ttl}"))
         .replace("min_room_r = \"1.2\"", &format!("min_room_r = \"{room}\""))
         .replace(

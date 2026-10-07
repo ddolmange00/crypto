@@ -147,7 +147,7 @@ impl StepCampaign<'_> {
         let terms = MaintenanceTerms::from(spec);
         let liquidation =
             compute_liquidation_price(&position, c.mgmt.leverage, &terms).map_err(manage_error)?;
-        let slip = crate::kernel::protection::compute_exit_slip(lane, self.config);
+        let slip = crate::kernel::protection::compute_exit_slip(lane, self.config, self.at)?;
         let buffer = compute_liq_buffer(&self.config.policies.risk, slip, c.geometry.a_f64)
             .map_err(manage_error)?;
         let e_rt = protection.realtime_stop.px;

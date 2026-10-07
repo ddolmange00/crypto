@@ -80,7 +80,8 @@ pub trait LakeRow: Clone + PartialEq + Eq + fmt::Debug + Sized {
 }
 
 /// One `bars_1m` row (registry R1, `bar_ohlcv.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BarRow {
     pub open_time_us: i64,
     pub revision: i32,
@@ -97,7 +98,8 @@ pub struct BarRow {
 }
 
 /// One `mark_1m` row (registry R3, `mark_ohlc.v1`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MarkRow {
     pub open_time_us: i64,
     pub revision: i32,

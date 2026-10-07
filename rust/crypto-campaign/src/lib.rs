@@ -16,4 +16,5 @@ pub mod pyramid;
 pub mod ratchet;
 pub mod reservation;
 pub mod sizing;
+pub mod snapshot;
 pub mod thesis_health;

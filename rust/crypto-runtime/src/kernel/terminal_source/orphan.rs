@@ -25,6 +25,20 @@ pub(super) fn build_orphan(
         body.reservation,
     )
     .map_err(source_error)?;
+    let margin_sources = body
+        .stage
+        .margin_source
+        .map(|original| {
+            let mut book = crate::kernel::commitment::GrantedMarginBook::new(
+                config.policies.margin_source_limit,
+            )?;
+            book.register(original)?;
+            if let Some(terms) = body.stage.execution_terms {
+                book.execution_terms.insert(original.reservation_id, terms);
+            }
+            Ok::<_, KernelError>(book)
+        })
+        .transpose()?;
     Ok(CampaignState {
         campaign_id: c.campaign_id,
         card_id: c.card.card_id,
@@ -60,6 +74,7 @@ pub(super) fn build_orphan(
         closed: None,
         step_facts: Default::default(),
         claims: Vec::new(),
+        margin_sources,
         stop_lines: Vec::new(),
         fill_unmanaged: false,
         closure_reported: true,

@@ -20,6 +20,7 @@
 pub mod eval;
 pub mod lines;
 pub mod mark;
+pub mod snapshot;
 
 pub use eval::{
     BacklogEviction, PROTECTION_FILL_TAG, ProtectionBook, ProtectionError, ProtectionEval,
@@ -30,4 +31,9 @@ pub use mark::{
     Breach, JudgeBasis, MarkBar, MarkMinute, MarkSourceTracker, MinuteReadiness, OfficialMark,
     ProtectionPolicy, ProtectionSourceChanged, assess_minute, evaluate_basis_breach,
     evaluate_breach, observed_source,
+};
+pub use snapshot::{
+    MarkSourceCandidateSnapshot, MarkSourceTrackerSnapshot, PendingMinuteSnapshot,
+    ProtectionBookSnapshot, ProtectionSnapshotError, ProtectionSnapshotLimits, StopLineAtSnapshot,
+    StopLineHistorySnapshot,
 };

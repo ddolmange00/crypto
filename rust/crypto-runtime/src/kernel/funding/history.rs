@@ -8,6 +8,9 @@ use crypto_domain::symbol::Symbol;
 use super::funding_error;
 use crate::kernel::KernelError;
 
+mod snapshot;
+pub use snapshot::{FundingHistorySnapshot, FundingSymbolHistorySnapshot};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SymbolHistory {
     floor: Ts,

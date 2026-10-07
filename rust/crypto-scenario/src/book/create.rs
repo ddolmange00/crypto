@@ -561,6 +561,7 @@ impl ScenarioBook {
         let entry = BookCard {
             card,
             package_review: None,
+            created_by: candidate.event.idempotency_key(),
             pair: None,
             consume: candidate.consume,
             anchor,

@@ -27,6 +27,9 @@ use crypto_domain::symbol::Symbol;
 
 use super::payload::QuarantinePayload;
 
+pub mod snapshot;
+pub use snapshot::QuarantineBookSnapshot;
+
 /// Panics on the same event before quarantine (§5-9 "3회").
 pub const QUARANTINE_PANICS: u8 = 3;
 /// Hash tag of a panic message.

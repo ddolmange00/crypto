@@ -101,7 +101,7 @@ pub fn is_scout_planned(rank: Rank, btc_exception: bool, scout_triggers: bool) -
 }
 
 /// The structural price reference of a planned stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StageAnchor {
     /// Peg toward the anchor edge, capped at `cap` (and at p*, `CardGate::order_limit`).
     EntryBand { cap: Px },
@@ -109,7 +109,8 @@ pub enum StageAnchor {
     BuildZone { band: ZoneBand },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StagePlanEntry {
     pub stage: EntryStage,
     pub anchor: StageAnchor,
@@ -137,7 +138,7 @@ pub fn build_stage_plan(
 }
 
 /// PYRAMID eligibility by alignment (SC-SB/RB 정렬별).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PyramidEligibility {
     Eligible,
     AfterPromote,
@@ -145,7 +146,8 @@ pub enum PyramidEligibility {
 }
 
 /// T1 / runner split and size multiplier of a card (T37c).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TargetPlan {
     /// Share taken at T1 (TACTICAL; AGAINST = 1.0, "T1 전량 resting").
     pub t1_fraction: Rate,

@@ -174,6 +174,7 @@ impl StepCampaign<'_> {
         });
         let (_, caps) = lane.step_costs(self.at)?;
         let facts = FactSnapshot {
+            context_evidence: frame.context_evidence.map(|e| (e, c.side)),
             trends: &trends,
             capabilities: Some(&caps),
             alignment,

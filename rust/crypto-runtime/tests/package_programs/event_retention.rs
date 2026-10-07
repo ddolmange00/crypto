@@ -105,6 +105,7 @@ fn actual_retention_boundary_hides_expired_touch_while_fresh_other_tracks_remain
     for bar in &bars[120..] {
         let at = bar.close_time()?;
         fresh.extend(apply_at(&config, &mut lane, Some(bar), at)?.events);
+        restore_inputs(&config, &mut lane, at)?;
         if at <= boundary {
             assert_eq!(lane.find_event(&old.idempotency_key()), Some(old));
             assert!(lane.read_track_events(old.track_id).contains(&old));
@@ -141,6 +142,7 @@ fn actual_retention_expires_during_input_gap_and_accepts_fresh_recovery_events()
     assert!(lane.read_track_events(old.track_id).contains(&old));
     let quiet = apply_at(&config, &mut lane, None, Ts(boundary.0 + MINUTE))?;
     assert!(quiet.events.is_empty());
+    restore_inputs(&config, &mut lane, Ts(boundary.0 + MINUTE))?;
     assert_eq!(lane.find_event(&old.idempotency_key()), None);
     let retained = lane.read_track_events(old.track_id);
     assert!(!retained.contains(&old));
@@ -160,5 +162,23 @@ fn actual_retention_expires_during_input_gap_and_accepts_fresh_recovery_events()
     }
     assert_eq!(lane.find_event(&old.idempotency_key()), None);
     assert!(!lane.read_track_events(old.track_id).contains(&old));
+    Ok(())
+}
+
+fn restore_inputs(config: &KernelConfig, lane: &mut SymbolLane<'_>, at: Ts) -> Fallible<()> {
+    let bytes = serde_json::to_vec(&lane.capture_input_snapshot(config.venue, at)?)?;
+    lane.restore_input_snapshot_checked(
+        serde_json::from_slice(&bytes)?,
+        config.venue,
+        at,
+        crypto_domain::snapshot::SnapshotLimits {
+            max_entries: 65536,
+            max_string_bytes: 65536,
+        },
+    )?;
+    assert_eq!(
+        serde_json::to_vec(&lane.capture_input_snapshot(config.venue, at)?)?,
+        bytes
+    );
     Ok(())
 }

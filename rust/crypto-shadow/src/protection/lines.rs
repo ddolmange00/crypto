@@ -15,6 +15,8 @@
 use crypto_domain::num::Ts;
 use crypto_domain::shadow::StopLine;
 
+mod snapshot;
+
 /// One `E_rt` line and the instant it took effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopLineAt {

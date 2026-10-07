@@ -42,7 +42,7 @@ pub mod release;
 use crypto_domain::funding::{FundingBasis, FundingSource, FundingSourceFields};
 use crypto_domain::ids::Digest32;
 use crypto_domain::num::{Dur, Money, Rate, Ts};
-pub use history::FundingHistory;
+pub use history::{FundingHistory, FundingHistorySnapshot, FundingSymbolHistorySnapshot};
 
 use super::payload::{FUNDING_SETTLED_SCHEMA, FundingPosting, FundingSettledPayload};
 use super::state::{CampaignState, DecisionState};
@@ -134,8 +134,16 @@ fn collect_due(
     let mut due = Vec::new();
     let mut last = last;
     if config.policies.context.funding {
-        for point in &lane.context().funding {
-            if point.admitted_at > at || !is_due(point.funding_time, last) {
+        let mut points: Vec<_> = lane
+            .driver
+            .live_funding
+            .view(lane.context())
+            .points_after(last, at)
+            .filter(|point| is_due(point.funding_time, last))
+            .collect();
+        points.sort_by_key(|point| point.funding_time);
+        for point in points {
+            if !is_due(point.funding_time, last) {
                 continue;
             }
             due.push(DueSettlement {
@@ -166,6 +174,92 @@ fn collect_due(
     }
     due.sort_by_key(|d| d.at);
     due
+}
+
+/// All symbols prepare their native additions before any mutable owner is replaced.
+pub(super) fn apply_observations(
+    lanes: &mut [SymbolLane<'_>],
+    inputs: &super::event::StepInputs,
+    at: Ts,
+) -> Result<(), KernelError> {
+    if inputs
+        .funding
+        .iter()
+        .map(|event| &event.envelope)
+        .chain(inputs.positioning.iter().map(|event| &event.envelope))
+        .chain(inputs.liquidation.iter().map(|event| &event.envelope))
+        .chain(inputs.trade_minutes.iter().map(|event| &event.envelope))
+        .any(|event| !lanes.iter().any(|lane| event.symbol == Some(lane.symbol())))
+    {
+        return Err(KernelError::Batch(
+            "funding symbol has no native owner".into(),
+        ));
+    }
+    let prepared = lanes
+        .iter()
+        .enumerate()
+        .map(|(index, lane)| {
+            lane.driver
+                .live_funding
+                .prepare(&inputs.funding, lane.context(), lane.symbol(), at)
+                .and_then(|funding| {
+                    lane.driver
+                        .live_positioning
+                        .prepare(&inputs.positioning, lane.context(), lane.symbol(), at)
+                        .and_then(|positioning| {
+                            lane.driver
+                                .live_liquidation
+                                .prepare(
+                                    &inputs.liquidation,
+                                    &inputs.positioning,
+                                    lane.symbol(),
+                                    at,
+                                    lane.driver.liquidation_cursor(),
+                                )
+                                .and_then(|liquidation| {
+                                    if let Some(tail) = &liquidation {
+                                        lane.driver
+                                            .validate_liquidation_inputs(&tail.inputs())
+                                            .map_err(|e| e.to_string())?;
+                                    }
+                                    let trades = lane.driver.live_trades.prepare(
+                                        &inputs.trade_minutes,
+                                        lane.context(),
+                                        lane.symbol(),
+                                        at,
+                                    )?;
+                                    Ok((index, funding, positioning, liquidation, trades))
+                                })
+                        })
+                })
+                .map_err(KernelError::Batch)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, funding, positioning, liquidation, trades) in prepared {
+        if let Some(tail) = funding {
+            lanes[index].driver.live_funding = tail;
+        }
+        if let Some(tail) = positioning {
+            lanes[index].driver.live_positioning = tail;
+        }
+        if let Some(tail) = liquidation {
+            lanes[index].driver.live_liquidation = tail;
+        }
+        if let Some(tail) = trades {
+            lanes[index].driver.live_trades = tail;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn retain_observations(lanes: &mut [SymbolLane<'_>], state: &DecisionState, at: Ts) {
+    for lane in lanes {
+        if let Some(&selected) = state.funding_settled.get(&lane.symbol()) {
+            lane.driver
+                .live_funding
+                .retain_after_settlement(selected, at);
+        }
+    }
 }
 
 /// Books the selected source on every campaign exposed just before settlement.

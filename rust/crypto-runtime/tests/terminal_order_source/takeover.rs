@@ -36,6 +36,7 @@ fn orphan_takeover_preserves_original_ownership_under_kill_swap_deactivation_and
         let updated = order.capture_source(known)?;
         let mut state = archived.state.clone();
         let command = setup::activation(&mut state, &config, known, case)?;
+        config.package_registry = state.package_registry.clone();
         if case == "kill" {
             let mut fields = state.authority.clone().into_fields();
             fields.mode = crypto_domain::authority::KillMode::Entries;
@@ -121,6 +122,48 @@ fn orphan_takeover_preserves_original_ownership_under_kill_swap_deactivation_and
         if case == "deactivate" {
             assert!(kernel.state().package_registry.snapshot().active.is_empty());
         }
+        // Preserve the protection-only owner across a whole decision wire roundtrip.
+        let limits = crypto_runtime::kernel::state::snapshot::CampaignSnapshotLimits {
+            max_entries: 4096,
+            max_string_bytes: 65536,
+            protection: crypto_shadow::protection::ProtectionSnapshotLimits {
+                max_pending_minutes: 4096,
+                max_line_history: 4096,
+                max_filled_versions: 4096,
+            },
+        };
+        let cut = step.batch.decision_at;
+        let snapshot = kernel.state().capture_snapshot(&config, cut, limits)?;
+        let mut missing_owner = snapshot.clone();
+        missing_owner.protection_takeovers.clear();
+        assert!(
+            DecisionState::restore_snapshot_checked(missing_owner, &config, cut, limits, None)
+                .is_err()
+        );
+        let restored = DecisionState::restore_snapshot_checked(
+            serde_json::from_slice(&serde_json::to_vec(&snapshot)?)?,
+            &config,
+            cut,
+            limits,
+            None,
+        )?;
+        assert_eq!(restored.build_summary(), kernel.state().build_summary());
+        assert!(restored.campaigns[&CAMPAIGN].opened_at.is_none());
+        kernel.restore_state(restored, *kernel.chain(), Some(cut));
+        let inputs = kernel.capture_input_snapshot(cut)?;
+        let bytes = serde_json::to_vec(&inputs)?;
+        kernel.restore_input_snapshot_checked(
+            serde_json::from_slice(&bytes)?,
+            cut,
+            crypto_domain::snapshot::SnapshotLimits {
+                max_entries: 65536,
+                max_string_bytes: 65536,
+            },
+        )?;
+        assert_eq!(
+            serde_json::to_vec(&kernel.capture_input_snapshot(cut)?)?,
+            bytes
+        );
         // An empty barrier cannot duplicate a pending reduction.
         let empty = bars_step(Ts(known.0 + 2 * MINUTE), &[])?;
         kernel.step(&empty.batch, &empty.payloads)?;

@@ -50,6 +50,8 @@ use crate::costs::{
     CostError, Liquidity, ShadowFeeSchedule, TradeDirection, apply_adverse_slip, compute_fill_fee,
 };
 
+mod snapshot;
+
 /// Hash tag of a protection fill key `(campaign_id, stop_version)`.
 pub const PROTECTION_FILL_TAG: &str = "crypto.v3.ProtectionFill.v1";
 

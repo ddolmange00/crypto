@@ -19,6 +19,12 @@ use super::series::TfSeries;
 use super::volume::SessionProfile;
 use crate::member::{AnchorKind, MemberSource};
 
+pub(super) struct NakedObservation {
+    pub observation: Observation,
+    pub band_low: f64,
+    pub band_high: f64,
+}
+
 /// Records one naked-POC member per D1 session of `sessions` (profiled from `h1`), scaled by the
 /// D1 ATR at the session close.
 pub(crate) fn record_naked_pocs(
@@ -28,19 +34,39 @@ pub(crate) fn record_naked_pocs(
     d1: &TfSeries<'_>,
 ) -> Result<(), ProducerError> {
     for session in sessions {
-        let Some(atr) = d1.atr_at(session.close)? else {
+        let Some(NakedObservation {
+            mut observation,
+            band_low,
+            band_high,
+        }) = build_naked_observation(session, d1)?
+        else {
             timeline.record_unscaled(session.close, 1);
             continue;
         };
-        let half = session.profile.bin_size / 2.0;
-        let (band_low, band_high) = (session.profile.poc - half, session.profile.poc + half);
         let visited_at = find_first_visit(h1, session.last_index, band_low, band_high);
         let unknown_at = h1.first_hole_after(session.last_index)?;
-        let retires_at = match (visited_at, unknown_at) {
+        observation.retires_at = match (visited_at, unknown_at) {
             (Some(visit), Some(hole)) => Some(visit.min(hole)),
             (visit, hole) => visit.or(hole),
         };
-        timeline.record(Observation {
+        timeline.record(observation);
+    }
+    Ok(())
+}
+
+/// Same anchor/band for batch and incremental publication. Keep raw profile bounds for visits:
+/// rounded e8 display bands must not expand the interval used by the existing visit predicate.
+pub(super) fn build_naked_observation(
+    session: &SessionProfile,
+    d1: &TfSeries<'_>,
+) -> Result<Option<NakedObservation>, ProducerError> {
+    let Some(atr) = d1.atr_at(session.close)? else {
+        return Ok(None);
+    };
+    let half = session.profile.bin_size / 2.0;
+    let (band_low, band_high) = (session.profile.poc - half, session.profile.poc + half);
+    Ok(Some(NakedObservation {
+        observation: Observation {
             key: MemberKey {
                 source: MemberSource::NakedPoc,
                 tf: Tf::D1,
@@ -50,7 +76,7 @@ pub(crate) fn record_naked_pocs(
             },
             anchor: Px::from_stat(session.profile.poc, Rounding::Floor)?,
             available_at: session.close,
-            retires_at,
+            retires_at: None,
             atr,
             band: MemberBand::Fixed {
                 lo: Px::from_stat(band_low, Rounding::Floor)?,
@@ -58,9 +84,10 @@ pub(crate) fn record_naked_pocs(
             },
             reference_close: session.reference_close,
             pivot: None,
-        });
-    }
-    Ok(())
+        },
+        band_low,
+        band_high,
+    }))
 }
 
 /// Close of the first 1H bar after `last_index` whose range overlaps `[band_low, band_high]`.

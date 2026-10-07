@@ -99,10 +99,23 @@ pub(crate) fn record_window_profiles(
     window: usize,
     policy: &MapPolicy,
 ) -> Result<(), ProducerError> {
+    record_window_profiles_after(timeline, series, window, policy, None)
+}
+
+/// Computes only windows whose final close is strictly after `after`, retaining their older
+/// bars as window input without re-emitting older arrivals or unscaled counts.
+pub(crate) fn record_window_profiles_after(
+    timeline: &mut Timeline,
+    series: &TfSeries<'_>,
+    window: usize,
+    policy: &MapPolicy,
+    after: Option<Ts>,
+) -> Result<(), ProducerError> {
     let Some(first_end) = window.checked_sub(1) else {
         return Ok(());
     };
-    for end in first_end..series.bars.len() {
+    let first_new = after.map_or(0, |at| series.closes.partition_point(|close| *close <= at));
+    for end in first_end.max(first_new)..series.bars.len() {
         if !series.is_contiguous(end - first_end, end) {
             continue;
         }
@@ -143,8 +156,25 @@ pub(crate) fn build_session_profiles(
     session_tf: Tf,
     policy: &MapPolicy,
 ) -> Result<Vec<SessionProfile>, ProducerError> {
+    build_session_profiles_after(sub, session_tf, policy, None)
+}
+
+/// Profiles completed sessions strictly after `after`, starting with its containing session
+/// so a cutoff within a day/week/month keeps that session's complete input.
+pub(crate) fn build_session_profiles_after(
+    sub: &TfSeries<'_>,
+    session_tf: Tf,
+    policy: &MapPolicy,
+    after: Option<Ts>,
+) -> Result<Vec<SessionProfile>, ProducerError> {
     let mut sessions = Vec::new();
-    let mut start = 0;
+    let mut start = match after {
+        Some(at) => {
+            let first_open = session_tf.bar_open(at)?;
+            sub.bars.partition_point(|bar| bar.open_time < first_open)
+        }
+        None => 0,
+    };
     while start < sub.bars.len() {
         let open = session_tf.bar_open(sub.bars[start].open_time)?;
         let close = session_tf.bar_close(open)?;
@@ -161,6 +191,7 @@ pub(crate) fn build_session_profiles(
             && sub.closes[last_index] == close
             && sub.is_contiguous(start, last_index);
         if complete
+            && after.is_none_or(|at| close > at)
             && let Some(profile) =
                 build_volume_profile(&sub.bars[start..end], policy.vp_bins, &policy.vp_nodes)
             && !profile.abstained

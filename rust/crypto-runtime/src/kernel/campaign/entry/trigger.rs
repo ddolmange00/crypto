@@ -102,8 +102,13 @@ impl StepCampaign<'_> {
             .and_then(|l| l.lsm.read_track(card.view_id))
             .ok_or("NO_TRACK")?;
         let facts = lane.track_facts(card.track_id).ok_or("NO_TRACK_FACTS")?;
-        CardContext::from_book(book, &track.state, facts, recipe, self.config.tick)
-            .map_err(|_| "NO_GEOMETRY")
+        let tick = self
+            .config
+            .specs
+            .get(&lane.symbol())
+            .ok_or("NO_INSTRUMENT_SPEC")?
+            .tick;
+        CardContext::from_book(book, &track.state, facts, recipe, tick).map_err(|_| "NO_GEOMETRY")
     }
 
     /// Cost terms of a card side at this barrier (the C60-10 probe's rule; the inputs the step's
@@ -209,24 +214,23 @@ impl StepCampaign<'_> {
         ) {
             return Ok(None);
         }
-        let Some(pin) = &card.pin.package else {
-            self.bump_drop("trigger", "NO_PACKAGE_PIN");
-            return Ok(None);
-        };
-        if !state.package_registry.can_increase(
-            pin,
-            card.symbol,
-            card.scenario_tf,
-            &state.capabilities,
-        ) {
-            self.bump_drop("trigger", "PACKAGE_INELIGIBLE");
+        if let Some(reason) = self.assess_card_readiness(state, &card) {
+            self.bump_drop("trigger", &reason);
             return Ok(None);
         }
+        let Some(pin) = &card.pin.package else {
+            self.bump_drop("trigger", "PACKAGE_COMPATIBILITY:NO_PACKAGE_PIN");
+            return Ok(None);
+        };
         if !book
             .package_review
             .is_some_and(|r| r.allows_entry(&card, self.at))
         {
             self.bump_drop("trigger", "PACKAGE_REVIEW_BLOCKED");
+            self.record_input_judgment(
+                card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused("PACKAGE_REVIEW_BLOCKED"),
+            );
             return Ok(None);
         }
         let bundle = state
@@ -251,6 +255,10 @@ impl StepCampaign<'_> {
         }
         let Some(recipe) = selected else {
             self.bump_drop("trigger", "NO_PACKAGE_STAGE");
+            self.record_input_judgment(
+                card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused("PACKAGE_STAGE_MISSING"),
+            );
             return Ok(None);
         };
         match self.build_trigger_context(lane, &book, &recipe) {
@@ -263,6 +271,12 @@ impl StepCampaign<'_> {
             })),
             Err(reason) => {
                 self.bump_drop("trigger", reason);
+                self.record_input_judgment(
+                    card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "PACKAGE_TRIGGER_INPUTS:{reason}"
+                    )),
+                );
                 Ok(None)
             }
         }
@@ -305,6 +319,10 @@ impl StepCampaign<'_> {
             // D-30: no stage posts inside a macro window; the trigger is not qualified, so it is not
             // consumed and is evaluated again after the window (SC-CORE 「창·결손에서의 진입」).
             self.bump_drop("trigger", "EVENT_WINDOW");
+            self.record_input_judgment(
+                card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused("EVENT_WINDOW"),
+            );
             return Ok(None);
         }
         let Some((hit, evaluation)) =
@@ -314,6 +332,10 @@ impl StepCampaign<'_> {
         };
         let Some(terms) = self.compute_terms(lane, &candidate.card)? else {
             self.bump_drop("economics", "NO_SLIP");
+            self.record_input_judgment(
+                card_id,
+                crypto_scenario::bundle::readiness::Judgment::refused("PACKAGE_INPUTS:NO_SLIP"),
+            );
             return Ok(None);
         };
         let posted = self.post_stage(state, lane, candidate, hit.clone(), terms, work)?;
@@ -366,14 +388,14 @@ impl StepCampaign<'_> {
         .map_err(campaign_error)?;
         thresholds.room_min_r = thresholds.room_min_r.max(crypto_domain::num::Rate(floor));
         let (side, t1, e) = (card.side, candidate.book.gate.t1_near, card.emergency_px);
-        let room_limit = entry_price_limit(side, t1, e, &terms, thresholds, self.config.tick)
+        let room_limit = entry_price_limit(side, t1, e, &terms, thresholds, candidate.ctx.tick)
             .map_err(campaign_error)?;
         let open_orders = self.build_open_orders(state, card.card_id);
         let request = IntentRequest {
             ctx: &candidate.ctx,
             hit: &hit,
             decision_at: self.at,
-            quote: None,
+            quote: lane.read_best_quote(self.at),
             room_limit_px: room_limit,
             reference_px: lane.read_mark_close_at(self.at),
             open_orders: &open_orders,
@@ -402,6 +424,12 @@ impl StepCampaign<'_> {
                 // The trigger qualified and the intent builder refused it (a contract
                 // refusal, reported): a durable fact.
                 self.bump_drop("trigger", &format!("INTENT_ERROR:{error}"));
+                self.record_input_judgment(
+                    card.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "INTENT_ERROR:{error}"
+                    )),
+                );
                 self.record_trigger(lane, record(format!("INTENT_ERROR:{error}"), None), work)?;
                 return Ok(None);
             }
@@ -423,12 +451,24 @@ impl StepCampaign<'_> {
                 limit_px, reason, ..
             } => {
                 self.bump_drop("economics", &format!("STAGE_SKIPPED:{reason:?}"));
+                self.record_input_judgment(
+                    card.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "STAGE_SKIPPED:{reason:?}"
+                    )),
+                );
                 let name = format!("SKIPPED:{reason:?}");
                 self.record_trigger(lane, record(name, Some(limit_px)), work)?;
                 Ok(None)
             }
             StageDecision::Refused(refusal) => {
                 self.bump_drop("trigger", &format!("STAGE_REFUSED:{refusal:?}"));
+                self.record_input_judgment(
+                    card.card_id,
+                    crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                        "STAGE_REFUSED:{refusal:?}"
+                    )),
+                );
                 Ok(None)
             }
         }

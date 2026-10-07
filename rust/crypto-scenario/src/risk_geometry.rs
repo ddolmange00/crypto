@@ -278,7 +278,9 @@ pub struct GateThresholds {
 }
 
 /// Room gate verdict (SC-CORE ③ and module decision "Fail class").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum RoomVerdict {
     Pass,
     RoomFail,

@@ -71,6 +71,7 @@ impl TerminalOrderSource {
             return Ok(None);
         }
         Ok(Some(StageOrder {
+            margin_source: stage.margin_source,
             terminal_source_id: Some(self.source_id()),
             order,
             approval_intent_hash: stage.approval_intent_hash,
@@ -252,6 +253,22 @@ fn validate_campaign(
     if campaign.budget.read_released_source(stage.reservation_id) != Some(body.reservation) {
         return Err(source_error(
             "released settlement differs: use its current committed archive",
+        ));
+    }
+    if stage.margin_source.is_some() != campaign.margin_sources.is_some()
+        || stage.margin_source.as_ref()
+            != campaign
+                .margin_sources
+                .as_ref()
+                .and_then(|book| book.sources.get(&stage.reservation_id))
+        || stage.execution_terms.as_ref()
+            != campaign
+                .margin_sources
+                .as_ref()
+                .and_then(|book| book.execution_terms.get(&stage.reservation_id))
+    {
+        return Err(source_error(
+            "original margin source differs from retained grant owner",
         ));
     }
     let consumed = &body.native.fields().fills[..stage.consumed_fills];

@@ -20,8 +20,11 @@ use crypto_domain::shadow::{OrderIntent, OrderIntentBody};
 use crypto_domain::symbol::{Side, Symbol};
 use crypto_domain::transition::DurableTransitionKind as K;
 
+use crypto_scenario::bundle::readiness::Judgment;
+
 use super::{ApprovedEntry, EntryCandidate, campaign_error};
 use crate::kernel::campaign::StepCampaign;
+use crate::kernel::commitment::{self, GrantedMarginBook, GrantedMarginSource, MarginRefusal};
 use crate::kernel::payload::CapitalPayload;
 use crate::kernel::state::{CampaignState, CampaignStepFacts, DecisionState, ManagementMemory};
 use crate::kernel::{KernelConfig, KernelError, StepWork};
@@ -102,27 +105,61 @@ impl StepCampaign<'_> {
         candidates: Vec<EntryCandidate>,
         work: &mut StepWork,
     ) -> Result<Vec<ApprovedEntry>, KernelError> {
-        let candidates: Vec<_> = candidates
-            .into_iter()
-            .filter(|candidate| {
-                if state.has_terminal_source_pending(candidate.card.symbol) {
-                    self.bump_drop("approval", crate::kernel::takeover::PENDING_REASON);
-                    return false;
-                }
-                candidate.card.pin.package.as_ref().is_some_and(|pin| {
-                    state.package_registry.can_increase(
-                        pin,
-                        candidate.card.symbol,
-                        candidate.card.scenario_tf,
-                        &state.capabilities,
-                    ) && state.package_registry.require_entry_programs(pin).is_ok()
-                        && state
-                            .campaigns
-                            .get(&candidate.request.campaign_id)
-                            .is_none_or(|campaign| campaign.pin.package.as_ref() == Some(pin))
+        // All symbols share this capital book. An unknown original grant cannot release
+        // capacity merely because its campaign's next candidate belongs to another symbol.
+        let mut capital_refusal = None;
+        for campaign in state
+            .campaigns
+            .values_mut()
+            .filter(|c| c.is_open() || c.inventory().0 > 0)
+        {
+            commitment::refresh(campaign)?;
+            capital_refusal = capital_refusal.or(commitment::refusal(campaign));
+        }
+        let mut eligible = Vec::new();
+        for candidate in candidates {
+            let reason = if let Some(refusal) = capital_refusal {
+                Some(refusal.code().to_owned())
+            } else if let Err(reason) = self.validate_exchange_candidate(&candidate) {
+                Some(reason)
+            } else if state
+                .campaigns
+                .get(&candidate.request.campaign_id)
+                .is_some_and(|c| {
+                    c.margin_sources
+                        .as_ref()
+                        .is_some_and(|book| book.sources.len() >= book.source_limit)
                 })
-            })
-            .collect();
+            {
+                Some(MarginRefusal::SourceBudget.code().to_owned())
+            } else if state.has_terminal_source_pending(candidate.card.symbol) {
+                Some(crate::kernel::takeover::PENDING_REASON.to_owned())
+            } else if let Some(pin) = candidate.card.pin.package.as_ref() {
+                let mut readiness = state.package_registry.assess_readiness(pin);
+                readiness.inputs = state.package_registry.assess_increase_inputs(
+                    pin,
+                    candidate.card.symbol,
+                    candidate.card.scenario_tf,
+                    &state.capabilities,
+                );
+                readiness.refusal().map(str::to_owned).or_else(|| {
+                    state
+                        .campaigns
+                        .get(&candidate.request.campaign_id)
+                        .filter(|c| c.pin.package.as_ref() != Some(pin))
+                        .map(|_| "PACKAGE_CAMPAIGN_PIN_DIFFERS".to_owned())
+                })
+            } else {
+                Some("NO_PACKAGE_PIN".to_owned())
+            };
+            if let Some(reason) = reason {
+                self.bump_drop("approval", &reason);
+                self.record_approval_judgment(candidate.card.card_id, Judgment::refused(reason));
+            } else {
+                eligible.push(candidate);
+            }
+        }
+        let candidates = eligible;
         if candidates.is_empty() {
             return Ok(Vec::new());
         }
@@ -156,6 +193,10 @@ impl StepCampaign<'_> {
             match &row.verdict {
                 AllocationVerdict::Denied(reason) => {
                     self.bump_drop("capacity", &format!("ALLOCATION:{reason:?}"));
+                    self.record_approval_judgment(
+                        candidate.card.card_id,
+                        Judgment::refused(format!("ALLOCATION:{reason:?}")),
+                    );
                 }
                 AllocationVerdict::Admitted => {
                     if let Some(entry) = self.reserve_and_approve(state, candidate, work)? {
@@ -165,6 +206,30 @@ impl StepCampaign<'_> {
             }
         }
         Ok(approved)
+    }
+
+    // Refuse an inconsistent producer before allocation or reservation. Do not round an
+    // already sized/feasible candidate: that would change its original risk and fee proof.
+    fn validate_exchange_candidate(&self, candidate: &EntryCandidate) -> Result<(), String> {
+        let request = &candidate.request;
+        let spec = self
+            .config
+            .specs
+            .get(&request.symbol)
+            .ok_or("EXCHANGE_SPEC:MISSING")?;
+        if spec.symbol != request.symbol || spec.venue != self.config.venue {
+            return Err("EXCHANGE_SPEC:IDENTITY".into());
+        }
+        if request.limit_px.0 <= 0 || request.limit_px.0.rem_euclid(spec.tick.0) != 0 {
+            return Err("EXCHANGE_SPEC:LIMIT_TICK".into());
+        }
+        let qty = spec
+            .floor_qty(candidate.sized.qty, request.limit_px)
+            .map_err(|error| format!("EXCHANGE_SPEC:{error}"))?;
+        if qty != candidate.sized.qty {
+            return Err("EXCHANGE_SPEC:QTY_STEP".into());
+        }
+        Ok(())
     }
 
     /// The campaign budget with the candidate's stage reserved: `(budget, reservation id)`, or a
@@ -222,6 +287,10 @@ impl StepCampaign<'_> {
             Ok(()) => Ok(Some((budget, reservation_id))),
             Err(error) => {
                 self.bump_drop("capacity", &format!("RESERVE:{error:?}"));
+                self.record_approval_judgment(
+                    candidate.card.card_id,
+                    Judgment::refused(format!("RESERVE:{error:?}")),
+                );
                 Ok(None)
             }
         }
@@ -269,6 +338,10 @@ impl StepCampaign<'_> {
             Err(ApprovalError::Refused(refusals)) => {
                 let names: Vec<String> = refusals.iter().map(|r| format!("{r:?}")).collect();
                 self.bump_drop("approval", &format!("APPROVAL:{}", names.join("+")));
+                self.record_approval_judgment(
+                    candidate.card.card_id,
+                    Judgment::refused(format!("APPROVAL:{}", names.join("+"))),
+                );
                 Ok(None)
             }
             Err(error) => Err(campaign_error(error)),
@@ -282,36 +355,24 @@ impl StepCampaign<'_> {
         candidate: &EntryCandidate,
         work: &mut StepWork,
     ) -> Result<Option<ApprovedEntry>, KernelError> {
-        let pin = candidate
-            .card
-            .pin
-            .package
-            .as_ref()
-            .ok_or_else(|| campaign_error("NO_PACKAGE_PIN"))?;
-        let bundle = state
-            .package_registry
-            .fetch_pinned(pin)
-            .map_err(campaign_error)?;
-        let recipe = crypto_scenario::bundle::binding::bind_entry_recipe(
-            bundle.ir(),
-            &candidate.card.pin.recipe_versions,
-            &candidate.recipe.recipe_id,
-        )
-        .map_err(campaign_error)?;
-        if recipe != candidate.recipe {
-            return Err(campaign_error("entry candidate recipe version differs"));
+        if state
+            .campaigns
+            .get(&candidate.request.campaign_id)
+            .is_some_and(|c| {
+                c.margin_sources
+                    .as_ref()
+                    .is_none_or(|book| book.sources.len() >= book.source_limit)
+            })
+        {
+            let reason = MarginRefusal::SourceBudget.code();
+            self.bump_drop("approval", reason);
+            self.record_approval_judgment(candidate.card.card_id, Judgment::refused(reason));
+            return Ok(None);
         }
-        if let Some(campaign) = state.campaigns.get(&candidate.request.campaign_id) {
-            if campaign.pin.package.as_ref() != Some(pin) {
-                return Err(campaign_error("existing campaign package differs"));
-            }
-            crypto_scenario::bundle::binding::validate_increase_recipe(
-                bundle.ir(),
-                &campaign.pin,
-                &candidate.recipe,
-                candidate.kind,
-            )
-            .map_err(campaign_error)?;
+        if let Err(reason) = self.validate_candidate_binding(state, candidate) {
+            self.bump_drop("approval", &reason);
+            self.record_input_judgment(candidate.card.card_id, Judgment::refused(reason));
+            return Ok(None);
         }
         let Some((budget, reservation_id)) = self.reserve_leg(state, candidate)? else {
             return Ok(None);
@@ -320,6 +381,7 @@ impl StepCampaign<'_> {
         else {
             return Ok(None);
         };
+        self.record_approval_judgment(candidate.card.card_id, Judgment::Passed);
         let request = &candidate.request;
         let order = OrderIntent::seal(OrderIntentBody {
             recipe: Some(candidate.recipe.clone()),
@@ -347,8 +409,22 @@ impl StepCampaign<'_> {
                 reason: "RESERVED".to_string(),
             },
         )?;
-        self.install_campaign(state, candidate, budget, reservation_id.0 + 1);
+        let margin_source = GrantedMarginSource {
+            reservation_id,
+            layer_id: request.layer_id,
+            approval_intent_hash: request.intent_hash,
+            kind: candidate.kind,
+            target_qty: candidate.sized.qty,
+            limit_px: request.limit_px,
+            emergency_px: request.emergency_px,
+            u_px: candidate.sized.u_px,
+            leverage: candidate.leverage,
+            margin: candidate.claim.margin,
+            expected_fees: candidate.claim.expected_fees,
+        };
+        self.install_campaign(state, candidate, budget, margin_source)?;
         Ok(Some(ApprovedEntry {
+            margin_source,
             campaign_id: request.campaign_id,
             symbol: request.symbol,
             kind: candidate.kind,
@@ -367,15 +443,24 @@ impl StepCampaign<'_> {
         state: &mut DecisionState,
         candidate: &EntryCandidate,
         budget: CampaignBudget,
-        next_reservation: u64,
-    ) {
+        margin_source: GrantedMarginSource,
+    ) -> Result<(), KernelError> {
+        let next_reservation = margin_source
+            .reservation_id
+            .0
+            .checked_add(1)
+            .ok_or_else(|| campaign_error("reservation cursor overflow"))?;
         let campaign_id = candidate.request.campaign_id;
         if let Some(campaign) = state.campaigns.get_mut(&campaign_id) {
+            let sources = campaign
+                .margin_sources
+                .as_mut()
+                .ok_or_else(|| campaign_error("original margin source missing after approval"))?;
+            sources.register(margin_source)?;
             campaign.budget = budget;
             campaign.next_reservation = next_reservation;
-            campaign.claims.push(candidate.claim);
             campaign.mgmt.leverage = campaign.mgmt.leverage.max(candidate.leverage);
-            return;
+            return commitment::refresh(campaign);
         }
         let card = &candidate.card;
         let policies = &self.config.policies;
@@ -390,7 +475,9 @@ impl StepCampaign<'_> {
             config_hash: card.pin.config_hash,
             release_bundle_id: Digest32([0; 32]),
         };
-        let campaign = CampaignState {
+        let mut margin_sources = GrantedMarginBook::new(policies.margin_source_limit)?;
+        margin_sources.register(margin_source)?;
+        let mut campaign = CampaignState {
             current_management_scenario_revision: card.revision,
             campaign_id,
             card_id: card.card_id,
@@ -419,6 +506,7 @@ impl StepCampaign<'_> {
             closed: None,
             step_facts: CampaignStepFacts::default(),
             claims: vec![candidate.claim],
+            margin_sources: Some(margin_sources),
             stop_lines: Vec::new(),
             fill_unmanaged: false,
             closure_reported: false,
@@ -428,6 +516,8 @@ impl StepCampaign<'_> {
             },
             card: card.clone(),
         };
+        commitment::refresh(&mut campaign)?;
         state.campaigns.insert(campaign_id, campaign);
+        Ok(())
     }
 }

@@ -27,6 +27,31 @@ pub struct CapabilityFact {
 pub struct EvidenceFact {
     pub source: EvidenceSource,
     pub stance: EvidenceStance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<EvidencePhase>,
+    #[serde(default, skip_serializing_if = "is_required")]
+    pub optional: bool,
+}
+fn is_required(optional: &bool) -> bool {
+    !*optional
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EvidencePhase {
+    Regime,
+    ScenarioCreate,
+    ScenarioInvalidate,
+    Entry,
+    Management,
+}
+impl EvidenceFact {
+    pub fn provider(&self) -> Option<crate::evidence::EvidenceProvider> {
+        crate::evidence::EvidenceProvider::from_source(self.source).filter(|p| p.is_context())
+    }
+    pub fn is_selected_for(&self, phase: Option<EvidencePhase>) -> bool {
+        self.optional && self.phase.is_some() && self.phase == phase && self.provider().is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,16 +115,34 @@ pub fn compile_expression(
     conditions: &BTreeMap<ConditionRef, u32>,
     condition_owner: Option<&str>,
 ) -> Result<Program, RecipeError> {
+    compile_expression_checked(expression, conditions, condition_owner, None)
+}
+
+pub fn compile_expression_for_phase(
+    expression: &Expression,
+    conditions: &BTreeMap<ConditionRef, u32>,
+    condition_owner: Option<&str>,
+    phase: EvidencePhase,
+) -> Result<Program, RecipeError> {
+    compile_expression_checked(expression, conditions, condition_owner, Some(phase))
+}
+
+fn compile_expression_checked(
+    expression: &Expression,
+    conditions: &BTreeMap<ConditionRef, u32>,
+    condition_owner: Option<&str>,
+    phase: Option<EvidencePhase>,
+) -> Result<Program, RecipeError> {
     let mut work = vec![Task::Visit(expression)];
     let mut instructions = Vec::new();
     while let Some(task) = work.pop() {
         match task {
             Task::Emit(instruction) => instructions.push(instruction),
             Task::Visit(Expression::Fact(fact)) => {
-                if matches!(fact, Fact::Evidence(_)) {
+                if matches!(fact, Fact::Evidence(evidence) if !evidence.is_selected_for(phase)) {
                     return Err(RecipeError::rule(
                         "bundle.evidence_authority",
-                        "raw evidence is record-only (I14); use validated recipe management axes",
+                        "I48 context requires an optional selected provider in its actual phase; other raw evidence remains record-only",
                     ));
                 }
                 instructions.push(Instruction::Fact(fact.clone()))

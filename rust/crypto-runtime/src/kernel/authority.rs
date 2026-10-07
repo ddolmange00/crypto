@@ -54,7 +54,11 @@ pub(super) fn apply_commands(
             continue;
         }
         let next = AuthorityState::try_from(AuthorityStateFields {
-            kill_epoch: state.authority.kill_epoch + 1,
+            kill_epoch: state
+                .authority
+                .kill_epoch
+                .checked_add(1)
+                .ok_or_else(|| KernelError::Batch("kill epoch exhausted".into()))?,
             mode,
             reason: command.reason.clone(),
             tripped_at: command.requested_at_us,
@@ -69,6 +73,54 @@ pub(super) fn apply_commands(
             },
         )?;
         state.authority = next;
+    }
+    Ok(())
+}
+
+/// Commands and health share original Tape order. A later readable observation never undoes
+/// an unreadable latch; only a subsequently observed explicit CLEAR can release it.
+pub(super) fn apply_authority(
+    state: &mut DecisionState,
+    inputs: &super::event::StepInputs,
+    config: &KernelConfig,
+    at: Ts,
+    work: &mut StepWork,
+) -> Result<(), KernelError> {
+    if inputs.inbox.is_empty() {
+        return apply_commands(state, &inputs.operators, config, at, work);
+    }
+    for (observed_at, body) in &inputs.authority {
+        match body {
+            super::event::EventPayload::Operator(command) => {
+                apply_commands(state, std::slice::from_ref(command), config, at, work)?;
+            }
+            super::event::EventPayload::InboxAvailability(fact)
+                if !fact.readable && state.authority.mode == KillMode::Clear =>
+            {
+                let epoch = state
+                    .authority
+                    .kill_epoch
+                    .checked_add(1)
+                    .ok_or_else(|| KernelError::Batch("kill epoch exhausted".into()))?;
+                let next = AuthorityState::try_from(AuthorityStateFields {
+                    kill_epoch: epoch,
+                    mode: KillMode::Entries,
+                    reason: crypto_domain::authority::INBOX_UNREADABLE_REASON.into(),
+                    tripped_at: *observed_at,
+                    available_at: at,
+                })?;
+                work.push(
+                    DurableTransitionKind::AuthorityChanged,
+                    at,
+                    &AuthorityChanged {
+                        inbox_seq: None,
+                        state: next.clone(),
+                    },
+                )?;
+                state.authority = next;
+            }
+            _ => {}
+        }
     }
     Ok(())
 }

@@ -35,6 +35,9 @@ use super::series::SeriesSet;
 use super::{PitFacts, ProducerError, ProducerInput, build_timeline, validate_policy};
 use crate::policy::MapPolicy;
 
+mod snapshot;
+pub use snapshot::MapReplaySnapshot;
+
 /// Sizes of the one-time build: input bars and timeline entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct ReplayCounts {
@@ -61,6 +64,7 @@ pub struct BookCounts {
 
 /// Producer replay of one symbol over one range (module docs).
 pub struct MapReplay<'a> {
+    input_binding: crypto_domain::ids::Digest32,
     series: SeriesSet<'a>,
     batches: Peekable<btree_map::IntoIter<Ts, Batch>>,
     book: ZoneBook<'a>,
@@ -99,6 +103,7 @@ impl<'a> MapReplay<'a> {
             unscaled: measured.unscaled,
         };
         Ok(MapReplay {
+            input_binding: snapshot::calculate_input_binding(input, policy)?,
             series,
             batches: timeline.into_batches().peekable(),
             book: ZoneBook::new(input.symbol, policy),

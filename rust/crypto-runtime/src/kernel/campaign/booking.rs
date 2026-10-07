@@ -338,7 +338,7 @@ fn book_stage_inventory(
             work,
         )?;
     }
-    Ok(())
+    crate::kernel::commitment::refresh(campaign)
 }
 
 fn open_campaign(
@@ -524,9 +524,7 @@ fn book_reduce_inventory(
             work,
         )?;
     }
-    if state.protection_takeovers.contains_key(&campaign_id) {
-        crate::kernel::takeover::update_protection_claim(state, campaign_id)?;
-    }
+    crate::kernel::takeover::update_protection_claim(state, campaign_id)?;
     Ok(())
 }
 
@@ -560,6 +558,7 @@ pub(crate) fn close_campaign(
         .map_err(campaign_error)?;
     campaign.closed = Some(reason);
     campaign.pending_stop = None;
+    crate::kernel::commitment::refresh(campaign)?;
     let realized = campaign.ledger.realized().map_err(campaign_error)?;
     let fees = campaign.ledger.fees_paid();
     let funding = campaign.ledger.funding_paid().map_err(campaign_error)?;
@@ -660,6 +659,7 @@ fn cancel_archived_orders(
                 .release(order.reservation_id, ReleaseReason::Cancelled)
                 .map_err(campaign_error)?;
         }
+        crate::kernel::commitment::refresh(campaign)?;
         let source_id =
             crate::kernel::terminal_source::archive_stage_order(state, &order, at, removal, work)?;
         state.orders.remove(&key);

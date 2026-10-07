@@ -18,7 +18,7 @@ use crypto_store::ledger::{LedgerPolicy, LedgerReader, TransitionRecord, Waterma
 use std::collections::BTreeMap;
 
 #[test]
-fn pinned_stage_receipt_roundtrips_through_real_p2_writer_without_execution_permission()
+fn pinned_stage_receipt_roundtrips_with_technical_readiness_and_missing_feed_refusal()
 -> Fallible<()> {
     let registry = registry(Some("REFERENCE_A"), Digest32([3; 32]))?;
     let pin = registry
@@ -74,6 +74,7 @@ fn pinned_stage_receipt_roundtrips_through_real_p2_writer_without_execution_perm
         },
     )?;
     assert!(evaluation.eligible);
+    verify_creation_window(body.ir(), &ctx, &hit, &history, &ledger)?;
     assert_eq!(ledger, TriggerLedger::default());
     let record = PackageEntryRecord {
         schema: "crypto.v3.package_entry.v1".into(),
@@ -87,7 +88,12 @@ fn pinned_stage_receipt_roundtrips_through_real_p2_writer_without_execution_perm
         evaluation,
         execution_ready: registry.require_entry_programs(&pin).is_ok(),
     };
-    assert!(!record.execution_ready);
+    assert!(record.execution_ready);
+    let readiness = registry.assess_readiness(&pin);
+    assert!(
+        !readiness.ready(),
+        "a stage receipt does not approve risk/capital"
+    );
     // An actual missing feed never reaches the program. Its recipe/pin refusal is still durable.
     let versions = [crypto_domain::ids::RecipeVersion {
         recipe_id: ctx.recipe_id.clone(),
@@ -164,5 +170,63 @@ fn pinned_stage_receipt_roundtrips_through_real_p2_writer_without_execution_perm
     let tail = reader.verify()?;
     assert_eq!(tail.chain.head, rows[1].chain_head);
     assert_eq!(tail.chain.last_seq, 2);
+    Ok(())
+}
+
+fn verify_creation_window(
+    ir: &crypto_scenario::bundle::BundleIr,
+    ctx: &crypto_scenario::trigger::CardContext,
+    hit: &crypto_scenario::trigger::TriggerHit,
+    history: &[LevelEvent; 2],
+    ledger: &TriggerLedger,
+) -> Fallible<()> {
+    use crypto_scenario::bundle::entry::evaluate_entry_program_from_creation;
+    let exact = history[0].idempotency_key();
+    let mut foreign = exact;
+    foreign.track_id.0 += 1;
+    for (origin, created, foreign_symbol, future, eligible) in [
+        (Some(exact), 65, false, false, true),
+        (None, 65, false, false, false),
+        (Some(foreign), 65, false, false, false),
+        (Some(exact), 65, true, false, false),
+        (Some(exact), 65, false, true, false),
+        (Some(exact), 75, false, false, false),
+    ] {
+        let mut evidence = *history;
+        let mut fields = evidence[0].into_fields();
+        if foreign_symbol {
+            let mut bar = fields.bar_ref.into_fields();
+            bar.symbol = Symbol::BTC;
+            assert_ne!(bar.symbol, ctx.symbol);
+            fields.bar_ref = crypto_domain::bar::BarRef::try_from(bar)?;
+        }
+        if future {
+            fields.available_at = trigger_fixture::at(80);
+        }
+        evidence[0] = LevelEvent::try_from(fields)?;
+        let result = evaluate_entry_program_from_creation(
+            ir,
+            &EntryConditionFrame {
+                card: ctx,
+                card_created_at: trigger_fixture::at(created),
+                hit,
+                level_events: &evidence,
+                triggered_by: None,
+                decision_at: trigger_fixture::at(80),
+                ledger,
+            },
+            origin,
+            |fact| match fact {
+                crypto_scenario::bundle::expression::Fact::Always(value) => {
+                    AtomReading::known(*value, trigger_fixture::at(80))
+                }
+                _ => AtomReading::unknown(FactIssue::Missing),
+            },
+        )?;
+        assert_eq!(
+            result.eligible, eligible,
+            "origin={origin:?} created={created} foreign_symbol={foreign_symbol} future={future}: {result:?}"
+        );
+    }
     Ok(())
 }

@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.interpretation.v1",
+  "title": "Readmodel interpretation v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "statement": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "available_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "provenance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "card_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "stance": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "axis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "series": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "event": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "direction": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "horizon": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "policy_tone": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prompt_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "input_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "evidence_quote": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "affected_symbols": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "instrument_ids": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confidence_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "value_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "z_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dollar_change_bp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rates_change_bp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "assessed_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "generated_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "expires_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "release_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "coverage_start_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "coverage_end_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "window_start_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "window_end_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "segment": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "magnitude": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "above_trend": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "dollar_stress": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "rates_stress": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "evidence_fed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  }
+}

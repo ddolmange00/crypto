@@ -10,6 +10,9 @@ use crypto_domain::num::Ts;
 
 use super::TriggerHit;
 
+mod snapshot;
+pub use snapshot::TriggerLedgerSnapshot;
+
 /// `(card_id, episode_id)` of an armed SCOUT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

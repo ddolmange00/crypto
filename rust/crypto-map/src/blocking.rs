@@ -58,7 +58,9 @@ pub enum BlockingError {
 }
 
 /// `map.mo1` tag (OBS-02 MO1 row, T41).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Mo1Status {
     Ready,
     /// MO1 below its minimum history with D1 complete: grade one step lower, no W1 stand-in.
@@ -149,7 +151,7 @@ pub fn compute_crossing_count(
 }
 
 /// Why a visible member is not in any view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ExclusionReason {
     /// TF below the card sTF: trigger layer only (OBS-03, N7).
     BelowStf,
@@ -157,7 +159,8 @@ pub enum ExclusionReason {
     Fatigue { tau: u32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExcludedMember {
     pub member: MapMember,
     pub reason: ExclusionReason,

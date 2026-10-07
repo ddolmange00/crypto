@@ -31,6 +31,7 @@ pub struct StepCampaign<'c> {
     /// snapshot (`entry::pyramid`).
     pub(crate) pending_pyramids: Vec<entry::pyramid::PendingPyramid>,
     pub(crate) pending_scenario_changes: Vec<manage::changes::PendingScenarioChange>,
+    pub(crate) readiness: BTreeMap<crypto_domain::ids::CardId, entry::readiness::ReadinessRecord>,
 }
 
 impl<'c> StepCampaign<'c> {
@@ -46,6 +47,7 @@ impl<'c> StepCampaign<'c> {
             drops: BTreeMap::new(),
             pending_pyramids: Vec::new(),
             pending_scenario_changes: Vec::new(),
+            readiness: BTreeMap::new(),
         }
     }
 
@@ -64,7 +66,7 @@ impl<'c> StepCampaign<'c> {
     }
 
     /// Equity snapshot at this barrier (module docs of [`entry`]).
-    fn compute_equity(
+    pub(crate) fn compute_equity(
         &self,
         state: &DecisionState,
         lanes: &[SymbolLane<'_>],
@@ -141,6 +143,10 @@ impl<'c> StepCampaign<'c> {
             &mut manage_effects,
             work,
         )?;
+        // Stop ratchets change emergency fees; allocation consumes the same current book.
+        for campaign in state.campaigns.values_mut() {
+            super::commitment::refresh(campaign)?;
+        }
         let equity = self.compute_equity(state, lanes)?;
         let mut candidates = Vec::new();
         for (lane, out) in lanes.iter().zip(outs) {
@@ -157,6 +163,19 @@ impl<'c> StepCampaign<'c> {
             }
             for card_id in lane.book().read_open_card_ids() {
                 if let Some(blocks) = blocked_cards.get(&card_id) {
+                    if let Some(book) = lane
+                        .book()
+                        .read_card(card_id)
+                        .map_err(|e| KernelError::Campaign(e.to_string()))?
+                        && self.assess_card_readiness(state, book.card).is_none()
+                    {
+                        self.record_input_judgment(
+                            card_id,
+                            crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                                "PACKAGE_MANAGEMENT_INPUTS:{blocks}"
+                            )),
+                        );
+                    }
                     // MGMT-01 R7 · R9 · R10 · R18: the management decision blocked increases of
                     // this campaign in this step, so no BUILD stage posts (the trigger is not
                     // consumed and is evaluated again once the block lifts). The funnel names
@@ -197,6 +216,11 @@ impl<'c> StepCampaign<'c> {
         }
         let approved = self.approve_entries(state, equity, candidates, work)?;
         self.apply_effects(state, lanes, manage_effects, approved, work)?;
-        self.apply_order_ticks(state, lanes, work)
+        self.flush_readiness(work)?;
+        self.apply_order_ticks(state, lanes, work)?;
+        for campaign in state.campaigns.values_mut() {
+            super::commitment::refresh(campaign)?;
+        }
+        Ok(())
     }
 }

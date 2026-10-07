@@ -2,12 +2,13 @@
 use crypto_domain::num::{Dur, Ts};
 use crypto_domain::transition::DurableTransitionKind as K;
 use crypto_map::alignment::{MapFrame, apply_btc_context, evaluate_alignment};
-use crypto_scenario::bundle::candidates::{CandidateRequest, evaluate_candidates};
+use crypto_scenario::bundle::candidates::{CandidateRequest, evaluate_candidates_from_creation};
 use crypto_scenario::bundle::entry::{
     EntryProgramEvaluation, PackageCandidateRejection, PackageEntryRecord,
 };
 use crypto_scenario::bundle::facts::{FactSnapshot, Observation};
 use crypto_scenario::bundle::program::Truth;
+use crypto_scenario::bundle::readiness::Judgment;
 use crypto_scenario::trigger::{
     EntryRules, FeedSlice, FeedStatus, StageInputs, TriggerFeed, TriggerHit,
 };
@@ -83,6 +84,7 @@ impl StepCampaign<'_> {
             .get(&lane.symbol())
             .unwrap_or(&empty_ledger);
         let facts = FactSnapshot {
+            context_evidence: lane.read_package_evidence().map(|e| (e, card.side)),
             trends: &trends,
             capabilities: Some(&caps),
             grade,
@@ -103,6 +105,16 @@ impl StepCampaign<'_> {
                 valid_until: None,
             }),
         };
+        let required = crypto_scenario::bundle::readiness::assess_required_capabilities(
+            bundle.ir(),
+            &facts,
+            self.at,
+        );
+        if let Some(reason) = required.reason() {
+            self.bump_drop("trigger", reason);
+            self.record_input_judgment(card.card_id, required);
+            return Ok(None);
+        }
         let (stf_bars, atr_15m) =
             self.build_feed_parts(lane, card.scenario_tf, candidate.ctx.episode_start)?;
         let from = Ts(candidate.ctx.episode_start.0 - MINUTE_MARGIN_BARS * Dur::MINUTE.0);
@@ -130,7 +142,7 @@ impl StepCampaign<'_> {
             lsm: &self.config.policies.lsm,
             card: &self.config.policies.scenario,
         };
-        let assessments = evaluate_candidates(
+        let assessments = match evaluate_candidates_from_creation(
             bundle.ir(),
             &CandidateRequest {
                 context: &candidate.ctx,
@@ -142,10 +154,20 @@ impl StepCampaign<'_> {
                 ledger,
                 rules: &rules,
             },
+            Some(candidate.book.created_by),
             |fact| facts.read(fact, self.at),
-        )
-        .map_err(campaign_error)?;
-        let ready = state.package_registry.require_entry_programs(pin).is_ok();
+        ) {
+            Ok(assessments) => assessments,
+            Err(error) => {
+                let reason = format!("PACKAGE_RECIPE_BINDING:{error}");
+                self.bump_drop("trigger", &reason);
+                self.record_input_judgment(card.card_id, Judgment::refused(reason));
+                return Ok(None);
+            }
+        };
+        // Static programs were checked by select_stage; this receipt remains pre-approval.
+        let ready = true;
+        let mut selected = None;
         for assessment in assessments {
             let (hit, evaluation) = match (assessment.hit, assessment.evaluation) {
                 (Some(hit), Some(evaluation)) => (hit, evaluation),
@@ -154,6 +176,12 @@ impl StepCampaign<'_> {
                         .reason
                         .ok_or_else(|| campaign_error("candidate refusal lacks reason"))?;
                     self.bump_drop("trigger", &reason);
+                    if selected.is_none() {
+                        self.record_input_judgment(
+                            card.card_id,
+                            Judgment::refused(format!("PACKAGE_TRIGGER_INPUTS:{reason}")),
+                        );
+                    }
                     work.push(
                         K::PackageEvaluated,
                         self.at,
@@ -196,16 +224,35 @@ impl StepCampaign<'_> {
                     "PACKAGE_ENTRY_FALSE"
                 };
                 self.bump_drop("trigger", reason);
+                if selected.is_none() {
+                    self.record_input_judgment(card.card_id, Judgment::refused(reason));
+                }
                 continue;
             }
-            if !ready {
-                self.bump_drop("trigger", "PACKAGE_PROGRAMS_UNBOUND");
-                return Ok(None);
+            if selected.is_some() {
+                self.bump_drop("trigger", "PACKAGE_RECIPE_RANKED_OUT");
+                work.push(
+                    K::PackageEvaluated,
+                    self.at,
+                    &PackageCandidateRejection {
+                        schema: "crypto.v3.package_candidate_rejection.v1".into(),
+                        at: self.at,
+                        card_id: card.card_id,
+                        card_revision: card.revision,
+                        package: pin.clone(),
+                        recipe: assessment.recipe,
+                        stage: candidate.stage,
+                        trigger: Some(hit.event),
+                        reason: "PACKAGE_RECIPE_RANKED_OUT".into(),
+                    },
+                )?;
+                continue;
             }
+            self.record_input_judgment(card.card_id, Judgment::Passed);
             candidate.ctx.recipe_id = assessment.recipe;
             candidate.scenario_policy = assessment.policy;
-            return Ok(Some((hit, evaluation)));
+            selected = Some((hit, evaluation));
         }
-        Ok(None)
+        Ok(selected)
     }
 }

@@ -1,0 +1,31 @@
+# Explicit authored DRAFT bindings for framework qualification and basic paper-shadow tests.
+# This is not promotion evidence. The default strategy_registry.v1.toml remains active=[].
+schema = "crypto.v3.registry_setup.v1"
+purpose = "FRAMEWORK_QUALIFICATION"
+
+[limits]
+# unverified initial, same bounded owner contract as the existing startup registry.
+max_package_versions = 256
+max_frozen_bytes = 8388608
+max_active = 16
+max_command_receipts = 4096
+max_request_bytes = 65536
+
+[initial]
+generation = 0
+
+[[initial.active]]
+key = { id = "MAJOR_REJECTION", version = "1.0.9" }
+content_hash = "f3f3be759b9acd1f6aa597e5535cf9b69b7ee0bb3167a74e1162bc1d5d6cf41b"
+ir_hash = "bee23b3cce4116bcd23305864861045e54ff3102998d913546bc01e2831d7737"
+priority = 5
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]
+
+[[initial.active]]
+key = { id = "MAJOR_ACCEPTANCE", version = "1.0.9" }
+content_hash = "56ed19678bd88b63c23131b500b7d30e3e9c64ddca14b547ebf86a0574a75c7e"
+ir_hash = "b67ff6a5d9705bd72799e54d9dcb8dcec555a1ddec98d7e49b8a2d096a69d1cc"
+priority = 5
+symbols = ["BTC", "ETH", "SOL", "XRP", "BNB"]
+scenario_tfs = ["H1", "H4"]

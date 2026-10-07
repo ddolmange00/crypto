@@ -45,12 +45,19 @@ use super::lines::{ERROR_SCHEMA, ErrorLine, FunnelLine, RevisionLine, WindowCoun
 use super::outcome::{OutcomeLine, OutcomeTracker};
 use crate::dump::book::BarBook;
 use crate::dump::lsm::{LsmLane, LsmRunSettings, MinuteFeed};
+use crate::dump::map_close::MapSettings;
 use crate::dump::map_close::compute_warm_up_months;
-use crate::dump::map_close::{FactsMemo, FactsSource, MapSettings, ReplayGroup};
 use crate::dump::{DumpError, split_months};
 
+pub mod aux_snapshot;
+pub mod book_snapshot;
+pub mod borrowed_history_snapshot;
 mod changes;
+pub mod evaluated_context;
+mod history;
+pub mod history_snapshot;
 mod kernel_api;
+mod snapshot_identity;
 mod step;
 
 pub use kernel_api::LaneView;
@@ -145,10 +152,15 @@ struct Lane<'a> {
 
 /// The driver of one symbol window.
 pub struct ScenarioDriver<'a> {
-    book: &'a BarBook,
+    pub(crate) live_funding: super::context::live_funding::FundingTail,
+    pub(crate) live_positioning: super::context::live_positioning::PositioningTail,
+    pub(crate) live_liquidation: super::context::live_liquidation::LiquidationTail,
+    pub(crate) live_trades: super::context::live_trades::TradeTail,
+    pub(crate) market: super::market_input::MarketInputState,
+    pub(crate) market_policy: super::market_input::MarketInputPolicy,
+    history: history::DriverHistory<'a>,
     settings: ReplaySettings<'a>,
     lanes: Vec<Lane<'a>>,
-    memo: FactsMemo<'a>,
     scenario: ScenarioBook,
     sweeps: SweepBook,
     recent: Vec<Bar>,
@@ -167,6 +179,7 @@ pub struct ScenarioDriver<'a> {
     liq: Option<crypto_map::liquidation::LiqMapRunner>,
     /// Bounded actual RF producer answers at the last book close (at most six records).
     management_providers: BTreeMap<Tf, (Ts, Vec<crypto_scenario::evidence::EvidenceRecord>)>,
+    evaluated_context: Option<evaluated_context::EvaluatedContext>,
 }
 
 impl<'a> ScenarioDriver<'a> {
@@ -191,6 +204,27 @@ impl<'a> ScenarioDriver<'a> {
         book: &'a BarBook,
         settings: ReplaySettings<'a>,
         last_close: Ts,
+        btc_in: &'a [BtcZoneState],
+    ) -> Result<ScenarioDriver<'a>, DumpError> {
+        let history = history::DriverHistory::borrowed(book, settings, last_close);
+        Self::create_with_history(history, settings, btc_in)
+    }
+
+    /// Same driver with a bounded owned source extended only by admitted confirmed minutes.
+    pub fn create_owned(
+        book: BarBook,
+        settings: ReplaySettings<'a>,
+        seed_at: Ts,
+        btc_in: &'a [BtcZoneState],
+        limits: crypto_map::producers::StreamLimits,
+    ) -> Result<ScenarioDriver<'a>, DumpError> {
+        let history = history::DriverHistory::owned(book, settings, seed_at, limits)?;
+        Self::create_with_history(history, settings, btc_in)
+    }
+
+    fn create_with_history(
+        history: history::DriverHistory<'a>,
+        settings: ReplaySettings<'a>,
         btc_in: &'a [BtcZoneState],
     ) -> Result<ScenarioDriver<'a>, DumpError> {
         let map_settings = |stf: Tf| MapSettings {
@@ -222,20 +256,27 @@ impl<'a> ScenarioDriver<'a> {
         }
         let liq = match (&settings.context.liquidation, settings.switches.liquidation) {
             (Some(series), true) => Some(series.build_runner(settings.symbol)?),
+            (None, true) => Some(
+                crypto_map::liquidation::LiqMapRunner::new(
+                    settings.symbol,
+                    crypto_map::liquidation::LiqMapPolicy::INITIAL,
+                    crypto_map::liquidation::LiqInputs::default(),
+                    Tf::M5.bar_open(settings.history_start)?,
+                )
+                .map_err(|e| DumpError::History(e.to_string()))?,
+            ),
             _ => None,
         };
-        let grid = settings.stfs.first().copied().unwrap_or(Tf::H1);
-        let group = ReplayGroup::new(
-            book,
-            &map_settings(grid),
-            settings.history_start,
-            last_close,
-        );
         Ok(ScenarioDriver {
-            book,
+            live_funding: super::context::live_funding::FundingTail::default(),
+            live_positioning: super::context::live_positioning::PositioningTail::default(),
+            live_liquidation: super::context::live_liquidation::LiquidationTail::default(),
+            live_trades: super::context::live_trades::TradeTail::default(),
+            market: super::market_input::MarketInputState::default(),
+            market_policy: super::market_input::MarketInputPolicy::INITIAL,
+            history,
             settings,
             lanes,
-            memo: FactsMemo::new(group),
             scenario: ScenarioBook::create(),
             sweeps: SweepBook::default(),
             recent: Vec::with_capacity(RECENT_MINUTES + 1),
@@ -251,6 +292,7 @@ impl<'a> ScenarioDriver<'a> {
             fresh: Vec::new(),
             liq,
             management_providers: BTreeMap::new(),
+            evaluated_context: None,
         })
     }
 
@@ -279,7 +321,7 @@ impl<'a> ScenarioDriver<'a> {
                 }
                 self.apply_step(next, sink)?;
                 let elapsed = u64::try_from(clock.elapsed().as_micros()).unwrap_or(u64::MAX);
-                let load = self.memo.group_mut().take_load_us();
+                let load = self.history.take_load_us();
                 sink.record_step(elapsed.saturating_sub(load.unwrap_or(0)), load);
                 sink.inspect_step(&StepView {
                     decision_at: next,
@@ -289,7 +331,7 @@ impl<'a> ScenarioDriver<'a> {
                     scenario: self.settings.scenario,
                     lsm: self.settings.lsm,
                     tick: self.settings.tick,
-                    bars: self.book,
+                    bars: self.history.book(),
                     minutes: &bars[interval_start..cursor],
                     lanes: self
                         .lanes
@@ -321,6 +363,7 @@ impl<'a> ScenarioDriver<'a> {
     }
 
     fn apply_minute(&mut self, bar: &Bar, sink: &mut dyn ReplaySink) -> Result<(), DumpError> {
+        self.history.apply_minute(bar)?;
         let close = bar.close_time()?;
         if let Err(error) = self.outcomes.apply_minute(bar) {
             self.write_error(sink, (None, close, "OUTCOME"), error)?;
@@ -358,6 +401,11 @@ impl<'a> ScenarioDriver<'a> {
         Ok(())
     }
 
+    /// Read-only admission capability derived from the exact original PIT history owner.
+    pub fn read_seed_tail_reconstruction_ready(&self) -> bool {
+        self.history.read_seed_tail_reconstruction_ready()
+    }
+
     /// Lane closes at `at`, then one book step (module docs).
     fn apply_step(&mut self, at: Ts, sink: &mut dyn ReplaySink) -> Result<(), DumpError> {
         let closed = self.apply_lane_closes(at, sink)?;
@@ -389,7 +437,7 @@ impl<'a> ScenarioDriver<'a> {
             applied_any |= applied;
             closed.push((index, applied));
         }
-        self.memo.clear();
+        self.history.clear();
         if applied_any {
             self.map_revision += 1;
         }
@@ -421,10 +469,10 @@ impl<'a> ScenarioDriver<'a> {
         sink: &mut dyn ReplaySink,
     ) -> Result<bool, DumpError> {
         let lane = &mut self.lanes[index];
-        let facts = &mut FactsSource::Memo(&mut self.memo);
+        let (book, mut facts) = self.history.read(at)?;
         let out = lane
             .lane
-            .apply_close(self.book, &lane.settings, (at, lane.fed), facts)?;
+            .apply_close(book, &lane.settings, (at, lane.fed), &mut facts)?;
         lane.fed = false;
         let stf = lane.stf;
         if let Some(bar) = out.stf_bar {
@@ -455,11 +503,13 @@ impl<'a> ScenarioDriver<'a> {
         if let Some(map_close) = out.map {
             lane.lane.commit(map_close);
         }
-        if let Some(error) = out.error {
+        let map_error = out.error;
+        let refusals = out.refusals;
+        if let Some(error) = map_error {
             self.counts.map_errors += 1;
             self.write_error(sink, (Some(stf), at, "MAP"), error)?;
         }
-        for refusal in out.refusals {
+        for refusal in refusals {
             self.counts.lsm_errors += 1;
             self.write_error(sink, (Some(stf), at, "LSM"), refusal)?;
         }

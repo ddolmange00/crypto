@@ -338,6 +338,8 @@ fn condition_resolution_is_phase_specific_and_unsupported_evidence_has_no_gate_a
                 crypto_scenario::bundle::expression::EvidenceFact {
                     source: crypto_domain::scenario::EvidenceSource::EventImpact,
                     stance: crypto_domain::scenario::EvidenceStance::Supporting,
+                    phase: None,
+                    optional: false,
                 },
             ));
         })

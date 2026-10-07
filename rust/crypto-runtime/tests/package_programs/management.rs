@@ -61,11 +61,11 @@ pub(super) fn registry_with_recipe_change(
     let (recipe_source, bundle_source) = match owner {
         "A" => (
             include_str!("../../../../strategies/packages/A/1.0.0/strategy.toml"),
-            include_str!("../../../../strategies/packages/REFERENCE_A/0.36.0/bundle.toml"),
+            include_str!("../../../../strategies/packages/REFERENCE_A/0.38.0/bundle.toml"),
         ),
         "B" => (
             include_str!("../../../../strategies/packages/B/1.0.0/strategy.toml"),
-            include_str!("../../../../strategies/packages/REFERENCE_B/0.36.0/bundle.toml"),
+            include_str!("../../../../strategies/packages/REFERENCE_B/0.38.0/bundle.toml"),
         ),
         _ => return Err("fixture owner".into()),
     };

@@ -57,6 +57,7 @@ pub use packages::{
 mod lifecycle;
 mod pricing;
 mod revise;
+pub mod snapshot;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -116,6 +117,7 @@ fn input_error(rule: &'static str) -> BookError {
 pub(crate) struct BookCard {
     pub card: ScenarioCard,
     pub package_review: Option<PackageReviewRecord>,
+    pub created_by: LevelEventKey,
     /// The other card of the pair created by the same event, if it passed.
     pub pair: Option<CardId>,
     pub consume: ConsumeKey,

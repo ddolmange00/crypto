@@ -25,14 +25,17 @@ use crypto_domain::time::{EpochUnit, MARKET_DATA_EPOCH_WINDOW, parse_epoch};
 use serde_json::Value;
 
 use super::fields::{
-    read_array, read_bool, read_field, read_index, read_ms_time, read_object, read_px, read_qty,
-    read_rate, read_str, read_u64, read_vol,
+    read_array, read_bool, read_field, read_index, read_levels, read_ms_time, read_object, read_px,
+    read_qty, read_rate, read_str, read_u64, read_vol,
 };
 use super::{
-    AggTrade, DecodedFrame, KlineBar, MarkKline, MarkSample, MarketPayload, compute_payload_hash,
+    AggTrade, DecodedFrame, DepthSnapshot, KlineBar, MarkKline, MarkSample, MarketPayload,
+    compute_payload_hash,
 };
 use crate::live::census::CensusSource;
-use crate::live::endpoint::{PublicRestRequest, RestEndpoint, registry_stream};
+use crate::live::endpoint::{
+    DEPTH_SNAPSHOT_MAX_LIMIT, PublicRestRequest, RestEndpoint, registry_stream,
+};
 use crate::live::error::LiveError;
 
 /// Decodes the body of `request` received at `received_at`.
@@ -56,6 +59,7 @@ pub fn decode_rest_body(
             decode_futures_data(request.endpoint(), symbol, &root, received_at)
         }
         RestEndpoint::FundingRate => decode_funding_rate(symbol, &root, received_at),
+        RestEndpoint::DepthSnapshot => decode_depth_snapshot(symbol, &root, received_at),
     }
 }
 
@@ -87,6 +91,50 @@ fn build_frame(
         payload_hash: compute_payload_hash(row)?,
         payload,
     })
+}
+
+fn decode_depth_snapshot(
+    symbol: Symbol,
+    root: &Value,
+    received_at: Ts,
+) -> Result<Vec<DecodedFrame>, LiveError> {
+    let object = read_object(root, "depth snapshot")?;
+    for side in ["bids", "asks"] {
+        if read_array(read_field(object, side)?, side)?.len()
+            > usize::from(DEPTH_SNAPSHOT_MAX_LIMIT)
+        {
+            return Err(LiveError::frame(format!(
+                "depth snapshot {side} exceeds venue maximum"
+            )));
+        }
+    }
+    let snapshot = DepthSnapshot {
+        last_update_id: read_u64(read_field(object, "lastUpdateId")?, "lastUpdateId")?,
+        transaction_time: read_ms_time(read_field(object, "T")?, "T")?,
+        bids: read_levels(read_field(object, "bids")?, "bids")?,
+        asks: read_levels(read_field(object, "asks")?, "asks")?,
+    };
+    let event_time = read_ms_time(read_field(object, "E")?, "E")?;
+    if snapshot.transaction_time > event_time {
+        return Err(LiveError::frame(
+            "depth transaction time T is after output time E",
+        ));
+    }
+    let meta = FrameMeta {
+        symbol,
+        endpoint: RestEndpoint::DepthSnapshot,
+        stream: "R10",
+        class: EventClass::Book,
+        tf: None,
+        received_at,
+    };
+    Ok(vec![build_frame(
+        &meta,
+        root,
+        Some(event_time),
+        Some(snapshot.last_update_id),
+        MarketPayload::DepthSnapshot(snapshot),
+    )?])
 }
 
 /// True when the 1m bar opened at `open_time` has closed by `received_at`.

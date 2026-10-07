@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.assets.v1",
+  "title": "Readmodel assets v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "price_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "last_close_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "open_cards": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "open_time_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "open_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "high_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "low_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "close_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "volume_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "price_basis": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "price_as_of_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  }
+}

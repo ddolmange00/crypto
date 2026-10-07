@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "readmodel.cardbook.v1",
+  "title": "Readmodel cardbook v1 row",
+  "type": "object",
+  "required": [
+    "key"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "side": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tf": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "variant": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recipe": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ir_hash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "registry_generation": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "card_revision": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "technical_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "economic_status": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "card_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ordinal": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "stage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "filled": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "anchor_kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "entry_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lo_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hi_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "order_limit_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "thesis_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "emergency_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t1_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t2_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t2_kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "net_room_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cost_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "risk_unit_e16": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "room_verdict": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "trigger_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "creation_source": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ttl_deadline_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "created_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "revised_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "alignment": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rank": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "t1_fraction_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runner_fraction_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "size_mult_e8": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "promote_allowed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "entry_allowed": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "review_at_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "review_valid_until_us": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "campaign_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "plan_scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ttl_bars": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

@@ -170,7 +170,62 @@ pub(super) fn axis_frame() -> Fallible<ManagementAxisFrame> {
         stf_swing_observed: true,
         providers_at: None,
         providers: vec![],
+        context_evidence: None,
     })
+}
+
+#[test]
+fn selected_context_degradation_uses_its_original_assessment_without_requiring_raw_rf()
+-> Fallible<()> {
+    use crypto_domain::num::Dur;
+    use crypto_scenario::data_axes::{AxisAssessment, AxisUnknownReason};
+    use crypto_scenario::evidence::context::PackageEvidenceFrame;
+    use crypto_scenario::sentiment_ctx::{SentimentPolicy, SentimentRow, assess_sentiment};
+    let bundle = body(|_| {})?;
+    let mut condition = bundle
+        .ir()
+        .conditions
+        .iter()
+        .find(|c| matches!(c.condition.predicate, Predicate::EvidenceConflict(_)))
+        .ok_or("optional evidence condition")?
+        .condition
+        .clone();
+    condition.predicate = Predicate::EvidenceConflict(EvidenceProvider::FearGreed);
+    let mut native = axis_frame()?;
+    let at = native.frame.decision_at;
+    let missing = AxisAssessment::unavailable(AxisUnknownReason::Disabled);
+    for (value, conflicts) in [(20, false), (80, true)] {
+        native.context_evidence = Some(PackageEvidenceFrame {
+            assessed_at: at,
+            sentiment: assess_sentiment(
+                &[SentimentRow {
+                    at_us: at.0 - 1,
+                    available_at_us: at.0,
+                    value,
+                }],
+                at,
+                &SentimentPolicy::INITIAL,
+            ),
+            liquidity: missing,
+            cot: missing,
+            oi_aggregate: missing,
+        });
+        let reading = native.read(A::Soft, &condition);
+        assert_eq!(reading.truth, Truth::from_bool(conflicts));
+        assert_eq!(
+            reading.evidence.ok_or("typed context")?.source_at,
+            Some(Ts(at.0 - 1))
+        );
+        assert!(native.providers_at.is_none());
+    }
+    native.frame.decision_at = Ts(at.0 + 2 * Dur::DAY.0 + 1);
+    assert_eq!(
+        native.read(A::Add, &condition).issue,
+        Some(FactIssue::Expired)
+    );
+    native.context_evidence = None;
+    assert_eq!(native.read(A::Soft, &condition).truth, Truth::Unknown);
+    Ok(())
 }
 
 #[test]

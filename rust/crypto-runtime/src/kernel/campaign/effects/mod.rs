@@ -15,7 +15,7 @@
 //!   protection PROTECTED (`ProtectionMoved` when the status changes).
 //! - **Working order posting**: an admitted increase opens its `WorkingOrder` (sweep basis = its
 //!   E; no sweep record precedes the post) and ticks at once (price posted at the barrier, fillable
-//!   from the next bar); quote basis = the last trade (BOOK MISSING in replay).
+//!   from the next bar); quote basis = the explicit PIT book when READY, else last trade.
 //! - **Tick cancels**: the campaign's `CANCEL` → `Exit`; card no longer open in the book →
 //!   `Ttl`; SCOUT while the card is TRIGGERED → `Triggered` (T68). A deeper sweep re-computes
 //!   E·q and re-runs the gate (`orders::compute_sweep_replan`, SC-CORE 「논지선 I와 비상선 E」
@@ -42,6 +42,7 @@ use crate::kernel::symbol::SymbolLane;
 use crate::kernel::{KernelError, StepWork};
 
 mod orders;
+mod readiness;
 
 /// `E_rt` reference of a campaign without protection yet (working orders only, zero inventory):
 /// no re-arm is requested for it (`push_manage_request`), so the gate never compares this line.
@@ -68,6 +69,7 @@ enum Plan {
 }
 
 struct ApprovedEntryMeta {
+    margin_source: crate::kernel::commitment::GrantedMarginSource,
     approval_intent_hash: crypto_domain::ids::Digest32,
     campaign_id: CampaignId,
     symbol: crypto_domain::symbol::Symbol,
@@ -201,6 +203,7 @@ impl StepCampaign<'_> {
         }
         for entry in approved {
             plans.push(Plan::Increase(Box::new(ApprovedEntryMeta {
+                margin_source: entry.margin_source,
                 approval_intent_hash: entry.approval.intent_hash(),
                 campaign_id: entry.campaign_id,
                 symbol: entry.symbol,
@@ -417,6 +420,14 @@ impl StepCampaign<'_> {
             }
             (EffectOutcome::Refused(refusal), Plan::Increase(meta)) => {
                 self.bump_drop("effect", &format!("REFUSED:{refusal:?}"));
+                if let Some(c) = state.campaigns.get(&meta.campaign_id) {
+                    self.record_approval_judgment(
+                        c.card_id,
+                        crypto_scenario::bundle::readiness::Judgment::refused(format!(
+                            "EFFECT_REFUSED:{refusal:?}"
+                        )),
+                    );
+                }
                 let reason = ReleaseReason::Cancelled;
                 self.release_reservation(state, &meta, reason, "EFFECT_REFUSED", work)
             }

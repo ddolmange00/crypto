@@ -12,9 +12,26 @@ use std::path::Path;
 pub const SCHEMA: &str = "crypto.v3.cross_venue_oi_aggregate.v1";
 #[derive(Debug, Clone, Default)]
 pub struct OiAggregateContext {
-    series: BTreeMap<Symbol, LoadedAxis<OiAggregateRow>>,
+    pub(super) series: BTreeMap<Symbol, LoadedAxis<OiAggregateRow>>,
 }
 impl OiAggregateContext {
+    pub fn capture_snapshot_identity(
+        &self,
+    ) -> Result<crypto_domain::ids::Digest32, crypto_domain::error::ContractError> {
+        let mut hash = super::immutable_identity::SemanticHasher::new(
+            "crypto.v3.OiAggregateContextSemantic.v1",
+        );
+        hash.value(&OiAggregatePolicy::INITIAL)?;
+        hash.value(&self.series.len())?;
+        for (symbol, series) in &self.series {
+            hash.value(symbol)?;
+            hash.value(&series.digest)?;
+            // Venue membership vectors are part of each physical row, not cached digests.
+            hash.rows("oi", &series.rows)?;
+        }
+        Ok(hash.finish())
+    }
+
     pub const EMPTY: Self = Self {
         series: BTreeMap::new(),
     };
@@ -56,5 +73,10 @@ impl OiAggregateContext {
     }
     pub fn digests(&self) -> Vec<String> {
         self.series.values().map(|s| s.digest.to_hex()).collect()
+    }
+    pub fn rows(&self, symbol: Symbol) -> &[OiAggregateRow] {
+        self.series
+            .get(&symbol)
+            .map_or(&[], |series| series.rows.as_slice())
     }
 }
