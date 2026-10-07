@@ -64,3 +64,13 @@
 - 수정 검증 수준: 리뷰 차단 제거 = 실행 확인(1500→0, 첫 OrderIntent), SCOUT 고착 = 부분 확인(PhaseNotEligible 2640→60), view_id = NOT_ACTIVE 14건 이동, 스테이블코인 = perf에서 축 OFF라 미실행.
 - 레벨 조사 범위: 진입 정의 2종(첫 접촉 지정가, 1H 종가 반전 확인)만, 레벨 집합은 Python 재구성(HVN/POC 없음·피벗 k 상이), 보유 3일, 확인 진입은 실제로는 taker라 결과가 약간 더 음수. "레벨 매매 무의미"가 아니라 "이 두 진입 정의에는 정보가 없음"이다. 명세가 기대는 하위TF 트리거 구조·추세 맥락·관리/러너는 시험하지 않았다.
 - 정리: worktree 4,168MB·바이너리 104MB·scratch 97MB 삭제. 공용 `C:/pt/target_wt` 12G→13G(유지). 스냅샷 커밋 `46e719ac`은 참조 없음(GC 대상, 패치는 자체 완결).
+
+# 3차 — Codex 커밋 정리·engine v57 통합 (2026-10-07 오후)
+
+대표님 "코덱스 작업 끝, 커밋 및 작업 끝까지". 결정 1~5는 "오케이"를 승인으로 읽고 진행한다. v57 = 커널 결함 4건 + 결정 5(CONFIRMATION 만료 은퇴) + 결정 4(정렬 = 다이얼, MAJOR_REJECTION/ACCEPTANCE 1.0.10 = 1.0.6 술어). 결정 1~3(지도 앵커·T1·손절)은 v58로 분리.
+
+커밋 정리: 4e3302c3 지침 · 02ba37c1 커널/패키지/설정(Codex /goal 누적) · e74ba3af 데스크 · 871cc6f8 문서/세션. 제외(미커밋 보존): research/lab 캐시·연구 빌드 산출물(약 7.9GB), pipeline/scratch, 9월 결과물, GPTfeedback/, SCENARIO_FIRST_MASTER_SPEC.md, research/lab timeframes.py(09-29 별개 수정). `git config core.safecrlf false`를 실수로 설정했다가 즉시 `--unset`(이전 값 미확인, 기본값으로 복귀).
+
+v57 변경: 결함 패치 5파일 + `trigger.rs` CONFIRMATION 시간상자(+1 sTF봉) 경과 시 단계 은퇴 → CONVICTION 평가, `book/snapshot/validate.rs` 복원 검증식에서 room 제거(리뷰 허가식과 일치), KERNEL_ENGINE_VERSION v57, bundle_cli 허용 v56, REFERENCE_A/B 0.48.0, MAJOR_* 1.0.10, draft 레지스트리 1.0.10, `shared_economics` 축 보호 시험을 축 선택 v57 임시 패키지로 고정.
+
+검증: 11일 BURNED CORE5 `--single`(`v57_backtest_summary.json`) = 카드 26·주문 의도 7·체결 2·캠페인 1·순손익 −$17.35(INCONCLUSIVE). CONFIRMATION 만료 반복 24,152→1,250, CONVICTION 평가 시작(NoQualifyingEvent 20,351·BUILD_ZONE_NO_ROOM 3,061). `cargo test -p crypto-scenario -p crypto-runtime --no-fail-fast` = 585 PASS/48 FAIL → 같은 묶음을 커밋 HEAD(v56) worktree에서 실행해 대조: 새 실패 2건(위 두 수정으로 해소, 재실행 PASS), 나머지 46건은 v56에서도 실패(`v57_preexisting_red_tests.txt`; golden 2건은 refreeze가 v8에서 멈춤). 기준선 worktree는 data/ 부재로 lake 의존 시험이 추가 실패해 "v57이 고친 것" 목록은 무의미.

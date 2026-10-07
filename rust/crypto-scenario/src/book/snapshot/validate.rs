@@ -116,11 +116,11 @@ pub(super) fn card(e: &BookCard, at: Ts, limits: SnapshotLimits) -> Result<(), B
         )?;
         // A management revision can make this assessment stale. Preserve it, do not grant
         // entry or recompute its historical truth from current observations.
+        // Room is re-checked per stage at its actual limit (v57), so it is not part of the grant.
         require(
             !r.entry_allowed
                 || (!r.invalidation_latched
-                    && r.assessment.invalidate.truth == crate::bundle::program::Truth::False
-                    && i128::from(r.net_room_r.0) >= r.assessment.limits.min_room_r.e8),
+                    && r.assessment.invalidate.truth == crate::bundle::program::Truth::False),
             "package review permission contradicts its assessment",
         )?;
         let atoms = &r.assessment.invalidate.atoms;

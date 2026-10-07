@@ -42,7 +42,10 @@ impl LiquidityPolicy {
         cadence: Dur::DAY,
         long_change_e8: 2 * E8 / 100,
         short_change_e8: -E8 / 100,
-        max_age: Dur(2 * Dur::DAY.0),
+        // Row D (at = D 00:00 UTC) becomes visible at D+30h (`stablecoin_liquidity.py`
+        // available_at = at + DAY + PUBLISH_LAG 6h) and is superseded by row D+1 at D+54h; a
+        // 2-day age refused every row for the last 6h of each day (STALE with complete data).
+        max_age: Dur(2 * Dur::DAY.0 + 6 * Dur::HOUR.0),
     };
 }
 pub fn evaluate_liquidity(

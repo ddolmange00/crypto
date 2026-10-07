@@ -214,7 +214,11 @@ fn selected_registry_refuses_missing_axes_before_market_reads_and_keeps_holdout_
 
     let isolated = tempfile::tempdir()?;
     let mut spec = lake_spec("selected-economic-guard", AUG_20_2026, 1, true);
-    spec.registry_manifest = repo_root().join("config/v3/strategy_registry.major_draft.v1.toml");
+    // The live draft packages treat alignment as a dial and select no data axes (v57), so the
+    // guard is exercised on a compiled current-engine package whose regime reads one axis.
+    let (strategies_root, registry_manifest) = build_axis_selecting_registry(isolated.path())?;
+    spec.strategies_root = strategies_root;
+    spec.registry_manifest = registry_manifest;
     spec.ledger = isolated.path().join("absent-holdout.jsonl");
     spec.lake_root = isolated.path().join("absent-lake");
     let setup = RegistrySetup::load(&spec.registry_manifest, &spec.strategies_root)?;
@@ -252,4 +256,65 @@ fn selected_registry_refuses_missing_axes_before_market_reads_and_keeps_holdout_
         crypto_runtime::replay::ReplayError::Holdout(_)
     ));
     Ok(())
+}
+
+/// A temporary strategies root with MAJOR_REJECTION at the current engine whose regime reads the
+/// STABLECOIN_LIQUIDITY axis, compiled, and an explicit registry setup activating it.
+fn build_axis_selecting_registry(
+    root: &std::path::Path,
+) -> Fallible<(std::path::PathBuf, std::path::PathBuf)> {
+    let repo = repo_root();
+    let strategies = root.join("strategies");
+    let recipe = strategies.join("packages/MJR_REJECTION/1.0.0");
+    std::fs::create_dir_all(&recipe)?;
+    std::fs::copy(
+        repo.join("strategies/packages/MJR_REJECTION/1.0.0/strategy.toml"),
+        recipe.join("strategy.toml"),
+    )?;
+    let bundle = strategies.join("packages/MAJOR_REJECTION/9.0.0");
+    std::fs::create_dir_all(&bundle)?;
+    let source =
+        std::fs::read_to_string(repo.join("strategies/packages/MAJOR_REJECTION/1.0.10/bundle.toml"))?;
+    let eligible = "eligible_when = { fact = { always = true } }";
+    if !source.contains(eligible) || !source.contains("version = \"1.0.10\"") {
+        return Err("MAJOR_REJECTION 1.0.10 source changed".into());
+    }
+    let source = source.replacen("version = \"1.0.10\"", "version = \"9.0.0\"", 1).replacen(
+        eligible,
+        "eligible_when = { any = [{ fact = { alignment = \"WITH\" } }, { fact = { evidence = { source = \"STABLECOIN_LIQUIDITY\", stance = \"SUPPORTING\", phase = \"REGIME\", optional = true } } }] }",
+        1,
+    );
+    std::fs::write(bundle.join("bundle.toml"), source)?;
+    crypto_runtime::bundle_cli::execute_bundle_compile(&strategies)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("bundle_manifest.json"))?)?;
+    let hash = |key: &str| {
+        manifest[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("manifest lacks {key}"))
+    };
+    let draft =
+        std::fs::read_to_string(repo.join("config/v3/strategy_registry.major_draft.v1.toml"))?;
+    let head = draft
+        .split("[[initial.active]]")
+        .next()
+        .ok_or("draft registry has no active block")?;
+    let registry = root.join("registry.toml");
+    std::fs::write(
+        &registry,
+        format!(
+            "{head}[[initial.active]]
+key = {{ id = \"MAJOR_REJECTION\", version = \"9.0.0\" }}
+content_hash = \"{}\"
+ir_hash = \"{}\"
+priority = 5
+symbols = [\"BTC\", \"ETH\", \"SOL\", \"XRP\", \"BNB\"]
+scenario_tfs = [\"H1\", \"H4\"]
+",
+            hash("content_hash")?,
+            hash("ir_hash")?,
+        ),
+    )?;
+    Ok((strategies, registry))
 }

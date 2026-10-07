@@ -204,7 +204,9 @@ impl ScenarioBook {
             scout_triggers,
         };
         let active = select_active_levels(stf.views, stf.last_px);
-        let is_active = [active.below, active.above].contains(&Some(event.view_id));
+        // Intrabar events carry the view id of the previous close; the track's state is re-keyed
+        // to this close's view set (`lsm::continuity`), the same set `active` reads.
+        let is_active = [active.below, active.above].contains(&Some(state.view_id));
         let mut created = Vec::new();
         for kind in kinds {
             if !is_active {
@@ -245,7 +247,7 @@ impl ScenarioBook {
             .fixed_interval()
             .ok_or(input_error("sTF has a fixed interval"))?;
         let window = interval.checked_mul(i64::from(ctx.policy.tf_conflict_bars))?;
-        let level = candidate.event.view_id.level_id;
+        let level = candidate.state.view_id.level_id;
         let card = (symbol.symbol, level, stf, kind.branch());
         let tf_conflict = is_tf_conflict(&self.firings, card, at, window);
         let rank_input = RankInput {
@@ -278,7 +280,7 @@ impl ScenarioBook {
         let assessed = self.assess_card_rank(ctx, symbol, candidate, kind)?;
         let key = DedupeKey {
             symbol: symbol.symbol,
-            level_id: event.view_id.level_id,
+            level_id: candidate.state.view_id.level_id,
             side: kind.side(),
             branch: kind.branch(),
         };
@@ -305,7 +307,7 @@ impl ScenarioBook {
         let duplicate = || self.find_duplicate(ctx, key, event.track_id, event.stf);
         let targets = match suppressed.or_else(duplicate) {
             Some(reason) => Err(reason),
-            None => select_card_targets(stf, event.view_id, kind)?,
+            None => select_card_targets(stf, candidate.state.view_id, kind)?,
         };
         let pricing = compute_pricing(symbol, kind.side(), event.stf, ctx.policy)?;
         let (targets, pricing) = match (targets, pricing) {
@@ -470,7 +472,7 @@ impl ScenarioBook {
         let anchor = match touch {
             Some((_, geom)) => frozen_anchor(&geom),
             None => {
-                let view = stf.views.read_view(event.view_id);
+                let view = stf.views.read_view(state.view_id);
                 let view = view.ok_or(input_error("active view is in the view set"))?;
                 view_anchor(view, symbol.tick, ctx.lsm)?
             }
@@ -504,7 +506,7 @@ impl ScenarioBook {
             card_id: compute_card_id(symbol.symbol, event.stf, event.track_id, kind, consume)?,
             symbol: symbol.symbol,
             stf: event.stf,
-            view_id: event.view_id,
+            view_id: state.view_id,
             track_id: event.track_id,
             episode_id: event.episode_id,
             touch,

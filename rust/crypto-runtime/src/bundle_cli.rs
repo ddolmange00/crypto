@@ -128,6 +128,7 @@ fn archive_primitives(engine: &str) -> Option<AvailablePrimitives> {
                 | "crypto-runtime.kernel.v53"
                 | "crypto-runtime.kernel.v54"
                 | "crypto-runtime.kernel.v55"
+                | "crypto-runtime.kernel.v56"
         ))
     .then(|| AvailablePrimitives::v3_initial(engine))
 }

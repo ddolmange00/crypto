@@ -119,9 +119,10 @@ impl ScenarioBook {
                     .package_review
                     .as_ref()
                     .is_some_and(|r| r.invalidation_latched);
-            let entry_allowed = !invalidated
-                && assessment.invalidate.truth == Truth::False
-                && i128::from(card.net_room_r.0) >= assessment.limits.min_room_r.e8;
+            // Room is not a card-level entry gate: each stage re-checks it at its actual limit,
+            // bounded by p* with the package floor, and a failing stage is SKIPPED
+            // (STRATEGY.md:632 T66, :716 T67, :763 I17). `net_room_r` stays on the record.
+            let entry_allowed = !invalidated && assessment.invalidate.truth == Truth::False;
             let no_fill = entry.filled.is_empty();
             let mut valid_until =
                 card.scenario_tf

@@ -173,8 +173,26 @@ impl StepCampaign<'_> {
                 .values()
                 .any(|o| o.campaign_id == campaign_id && o.kind == LayerKind::Build(stage))
         };
+        // TRIGGERED retires an unfilled SCOUT (T68 cancels it), so CONFIRMATION becomes the next
+        // stage instead of SCOUT holding the slot forever (STRATEGY.md:654, :703).
+        let scout_retired = card.lifecycle == ScenarioLifecycle::Triggered;
+        // CONFIRMATION's time box is `stage_time_box_stf_bars` from the TRIGGERED event; once it
+        // has surely lapsed (one extra bar covers an `available_at` after the close), CONVICTION
+        // is evaluated on its own qualifying event instead of an expired CONFIRMATION holding the
+        // slot (STRATEGY.md SC-CORE 「진입 단계 × 카드」: each stage has its own event and box).
+        let confirmation_retired = scout_retired
+            && self.has_confirmation_box_lapsed(card.scenario_tf, book.triggered_by.as_ref());
+        let retired = |stage: EntryStage| {
+            !book.filled.contains(&stage)
+                && match stage {
+                    EntryStage::Scout => scout_retired,
+                    EntryStage::Confirmation => confirmation_retired,
+                    EntryStage::Conviction => false,
+                }
+        };
         card.stages.iter().copied().find(|stage| {
-            bundle.entry.iter().any(|entry| {
+            !retired(*stage)
+                && bundle.entry.iter().any(|entry| {
                 entry.stage == *stage
                     && card.pin.recipe_versions.iter().any(|version| {
                         version.recipe_id.0 == entry.recipe_id
@@ -194,6 +212,20 @@ impl StepCampaign<'_> {
                             Some(crypto_campaign::reservation::StageStatus::Open)
                         )
                 })
+        })
+    }
+
+    fn has_confirmation_box_lapsed(
+        &self,
+        stf: Tf,
+        triggered_by: Option<&crypto_domain::level::LevelEventKey>,
+    ) -> bool {
+        let bars = i64::from(self.config.policies.entry.stage_time_box_stf_bars) + 1;
+        triggered_by.is_some_and(|key| {
+            stf.fixed_interval()
+                .and_then(|interval| interval.checked_mul(bars).ok())
+                .and_then(|span| key.bar_close_time.checked_add(span).ok())
+                .is_some_and(|end| self.at >= end)
         })
     }
 

@@ -219,7 +219,9 @@ pub fn build_entry_intent(
     if stage == EntryStage::Scout {
         ledger.record_scout_armed(scout_key(ctx));
     }
-    if !room_gate(limit_px) {
+    // p* only guarantees the target side of E; a limit past the thesis line I would fill only
+    // after the zone already failed, so that stage is skipped as a room failure too.
+    if !room_gate(limit_px) || !is_before_thesis(ctx, limit_px) {
         return Ok(StageDecision::Skipped {
             stage,
             limit_px,
@@ -318,6 +320,13 @@ fn is_t69_exception(req: &IntentRequest<'_>) -> bool {
                 && held.available_at <= req.decision_at
                 && held.available_at >= ctx.episode_start
         })
+}
+
+fn is_before_thesis(ctx: &CardContext, limit: Px) -> bool {
+    match ctx.side() {
+        Side::Long => limit > ctx.thesis_px,
+        Side::Short => limit < ctx.thesis_px,
+    }
 }
 
 fn has_unfilled_scout(orders: &[OpenStageOrder]) -> bool {
