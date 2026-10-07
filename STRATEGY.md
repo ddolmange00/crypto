@@ -71,11 +71,14 @@
 | **D-40** | **플랫폼 인수와 경제성 분리** | 참조 A/B로 기술 호환·교체·안전·결정론·복구를 인수한다. M1 FAIL만으로 플랫폼 개발을 정지하지 않는다. 원인으로 실제 PIT·회계·안전 결함이 확인되면 그 소유 계약을 수정한다. 경제성 수치·탐색 이력·FINAL 잠금·승격 기준은 유지하며 기동 승인을 대체하지 않는다 | §10·PLAN·plan §7 |
 | **D-41** | **뉴스 가중치 낮게 · LLM 폴백 = 알림만** | 뉴스(`EVENT_IMPACT`)는 기록 전용 증거, 크기·게이트·자동 청산 미사용. 뉴스 분류기 장애(FALLBACK)는 알림만 하고 SCOUT·신규 카드 보류·R10 차단을 하지 않는다(옛 SAF-15 1800초 보류 폐지). 예정 거시 발표 창 D-30은 유지 | §3 OBS-07·§6 MGMT-01 R10·§12·T106 |
 | **D-42** | **검증 무게중심 = 전방 섀도우** | D-1의 M0~M4 숫자 정의·α·분모는 그대로 두고 **판정 원천의 우선순위만** 바꾼다. 패키지 경제성 M1~M3의 1차 증거 = 사전 선언한 forward 창의 **전방 paper-shadow 측정**(EVID-00 ⑨: 단일 공유 계좌·수수료·펀딩·미실현 포함). 선택적 중단·다중 관측 오류 관리와 소프트 경고→보류→중단 전이의 사전 등록은 PLAN I33-p 소관이며, 등록 전에는 forward 창을 M 판정에 쓰지 않는다. 과거 재생 사다리 ①~⑦ = 섀도우에 올릴 후보 선별·결함 발견용 사전 선별이며 그 결과만으로 M1 PASS를 주지 않는다(대량 격자·장기 축적 연구 지양). ⑧ historical FINAL = 선택 확인(1회·사전 등록 그대로, holdout 원장·BURNED 분류·로더 거부 T123·T134 불변). FAIL/미측정 승격 0·탐색 이력 기록·기동 권한(D-33·D-40)은 유지한다 | §0-1·§10 EVID-00·§10 전방 감시·PLAN I33·I33-p·R10~R12 |
+| **D-43** | **지도 앵커·목표 = 상위 TF, 정렬 = 다이얼** | 스윙·HVN 멤버는 TF ≥ max(sTF, D1)일 때만 blocking이다(앵커·T1·T2). 1H·4H 구조는 비-blocking 뷰로 지도에 남아 LSM 추적·관리·트리거 구조에 쓰인다. 기간 레벨(D1 이상)은 그대로 blocking. 추세 정렬은 진입 문이 아니라 room·크기·러너 다이얼이다(STATE-01·04, 패키지 술어에서 WITH 필수 제거). 근거: 11일 퍼널(카드 2·주문 0)과 4년 레벨 조사(1.2R 이상 여지 61% vs 17%), `pipeline/results/session_20261007_zero_trade_design_audit.md` | §3 OBS-04·§5 SC-CORE ①②·STATE-04 |
+| **D-44** | **비상선 여유 0.1·A_pin** | `mgmt.emergency_m` 0.5→0.1. 확인 진입의 측정 손절 = 트리거 극값 + 0.1·ATR(4년 조사 중앙값 0.83%). 여지 게이트가 진입·청산 수수료를 양쪽 항에 넣으므로 별도 최소 손절폭은 두지 않는다. 엔진 v57 이하 패키지는 동결 당시 정책(0.5)으로만 검증한다 | §5 「논지선 I와 비상선 E」·§12 |
 
 ### §0-3. 개정 이력
 
 | 일자 | 절 | 왜 | 근거 | 대안 | 영향 계약 | 검증 | 발효 | 기존 캠페인 |
 |---|---|---|---|---|---|---|---|---|
+| **2026-10-07** | **D-43·D-44 지도 앵커 상위 TF·정렬 다이얼·비상선 0.1** | 대표님 "설계 문제 같다, 고칠 거 고치고 결정사항 들고 와라" → 결정 1~5 권고 승인("오케이") | 매매 0회 설계 감사·4년 레벨 조사(`session_20261007_zero_trade_design_audit*`) | 1H 앵커 유지·등급 기반 T1 건너뛰기(H4 MAJOR 92~97%라 무효) | OBS-04 blocking 표·SC-CORE E·§12 emergency_m | 11일 BURNED CORE5 재생 v56 카드 2·주문 0 → v58 카드 51·체결 13·캠페인 5 | engine v58 | 없음(새 genesis) |
 | **2026-10-03** | **D-42 검증 무게중심 = 전방 섀도우** | 대표님 지시 "검증은 섀도우 매매 안에서"(PLAN OWN-P), 같은 날 23:4x 개정 승인 | 이번 대화의 명시 지시 · PLAN §3 OWN-P(2026-10-03 결정 대기 → 승인) | ⑧ historical FINAL 중심 판정 유지 — 장기 과거 연구가 프로젝트 기간·데이터 자산 방향과 맞지 않아 채택하지 않음 | D-1 판정 원천 순서 · EVID-00 ⑨ 우선 · PLAN I33/I33-p 순서 · holdout 잠금·승격 기준 불변 | 문서 교차 대조·생성기 검사 | 즉시(제품 명세). 섀도우 측정 개시는 I33-p 사전 등록과 I34-b 기동 승인 뒤 | 없음(매매 행동 무변경) |
 | **2026-10-03** | **D-41 뉴스 가중치 낮게 · LLM 폴백 알림만** | 대표님 지시: 뉴스는 늦어서 가중치를 크게 주지 않는다, 분류기 장애로 진입을 막지 말고 알림만 | 이번 대화의 명시 지시 | 1800초 보류 유지 | OBS-07 TEXT/LLM · MGMT-01 R10 · PARAM `llm.fallback_block_s` · T106 | T106 갱신 시험 | 코드 반영 시(PLAN OWN-O) | 없음(보호·축소 무영향) |
 | **2026-10-01** | **D-39·D-40, 3영역·전체 전략패키지·실행 환경 우선** | 대표님 지시: ② 데스크·자동매매 환경을 먼저 완성하고 ① 연구 환경에서 ③ 국면·시나리오·진입·진입 후 관리를 묶은 패키지를 계속 생성·교체한다 | 이번 대화의 명시 지시 · `pipeline/results/session_20261001_progress_code_audit.md` 패키지 생산자→소비자 추적 | 수익성 확보 후 플랫폼 배선 / 트리거 레시피만 교체 — 대표님 목적과 달라 채택하지 않음 | D-4의 전략 범위 확장 · D-20 순서 변경 · D-33의 플랫폼 경제성 선행 해제 · 공통 안전·수치·holdout 계약 유지 | 문서 교차 대조·생성기 검사; 신규 구현·기동·성과 증명은 별도 작업 | **이번 대표님 계획 수립 지시부터 제품 명세에 발효**, 코드 적용은 PLAN 작업별 증거로 판정 | 기존 캠페인은 생성 시 패키지 내용 해시·정책·엔진 버전을 핀; 자동 교체 금지, 호환 불가 시 보호전용 |
@@ -316,9 +319,10 @@ L5 관리   시나리오 TF      캠페인의 다음 사건 = 목표 레벨의 4
 
 | 후보 | blocking | 비고 |
 |---|---|---|
-| 확정 스윙 클러스터(단일 피벗 포함), TF ≥ sTF | 예 | 절제 ⑭ arm: 단일 상위 TF 피벗은 MAJOR일 때만 blocking(`map.single_htf_pivot_blocking` 기본 = 엄격, 전부) |
+| 확정 스윙 클러스터(단일 피벗 포함), TF ≥ max(sTF, D1) (D-43) | 예 | 절제 ⑭ arm: 단일 상위 TF 피벗은 MAJOR일 때만 blocking(`map.single_htf_pivot_blocking` 기본 = 엄격, 전부) |
 | D1 이상 기간 레벨(PDH/PDL/PWH/PWL/PMH/PML·주/월 마감) | 예 | — |
-| VP HVN, TF ≥ sTF | 예 | — |
+| VP HVN, TF ≥ max(sTF, D1) (D-43) | 예 | — |
+| sTF·4H 스윙·HVN(D1 미만) | 아니오(D-43) | 지도에 남아 LSM·관리·트리거 구조에 쓰임. 앵커·T1·T2 불가 |
 | VP LVN · 라운드 · 근거리 다중 터치 · sTF 미만 구역 | 아니오 | 라운드는 강도 보정만 |
 | naked POC | 아니오 | TACTICAL·목표 후보 |
 | **접근 기원 극점**(SB·RF 카드의 T1 계산에서만) | 예(`provisional`) | 마지막 반대 확정 피벗 이후 APPROACH 직전까지의 확정봉 극값. `available_at` = 그 봉 마감(진행 중 봉 제외). 앵커·논지 근거로는 쓰지 않는다. 확정되면 정식 구역으로 대체되고, 넘어서면 소멸한다. **RB·SX에는 적용하지 않는다**(T64·T65) |
@@ -722,7 +726,7 @@ PB01 PULLBACK_RESUME은 진입 카드가 아니다. CONVICTION(새 HL)과 §6 MG
 #### 논지선 I와 비상선 E
 ```
 I_long  = lo − ε (핀 기하),   I_short = hi + ε
-E_long  = min(I_long, sweep_low_since_TOUCH)  − max(m·A_pin, tick),   m = mgmt.emergency_m = 0.5
+E_long  = min(I_long, sweep_low_since_TOUCH)  − max(m·A_pin, tick),   m = mgmt.emergency_m = 0.1 (D-44)
 E_short = max(I_short, sweep_high_since_TOUCH) + max(m·A_pin, tick)
 산출 시점 = 단계 주문 게시 시점.
 게시~체결 사이 스윕이 E 산출값보다 깊어지면 cancel/replace로 E·q 재산출 + 게이트 재실행(실패 → 취소)(T97).
@@ -1888,7 +1892,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 | `risk.leverage_rule` | L* = 청산가가 E_rt 바깥에 남는 최고 레버리지(≤ max_leverage). L* < 1 → DENY | — | `risk/liquidation.py:67` | 계약 고정 |
 | `mmr_table.v1` | BTC 0.004 · ETH 0.005 · SOL 0.010 · XRP 0.006 · BNB 0.010 · cum 0 · 단일 티어 | 비율 | `venue_bracket.py` `_MEASURED_MMR_BY_SYMBOL`, BNB = `_CONSERVATIVE_FALLBACK_MMR` 0.01(provenance C_MODELLED) | 버전된 정적 config |
 | D-8 A군 플래그 | `daily_loss_kill.enabled` · `heat_limit.enabled` · `cluster_limit.enabled` · `risk.max_total_margin_fraction` = false(측정·표시만) | — | D-8. B군은 설정 키 없음(T105) | — |
-| `mgmt.emergency_m` | 0.5(논지선 I 기준) | ×A_pin | ENTRY-04·MGMT-02 | {0.35, 0.5, 0.75} |
+| `mgmt.emergency_m` | 0.1(논지선 I 기준, D-44) | ×A_pin | ENTRY-04·MGMT-02 | {0.1, 0.25, 0.5} |
 | `mgmt.k_trail` | 2 | sTF봉 | MGMT-07 | {1, 2, 3} |
 | `mgmt.runner_rule` | C | — | D-25 | 절제 ⑦ |
 | `mgmt.runner_fraction` | WITH 0.6 · NEUTRAL 0.4 · AGAINST 0 | — | 구 PARAM-00 | 절제 ⑤ |
@@ -1916,7 +1920,7 @@ A_s = 카드 sTF의 동결 ATR, A_pin = 캠페인 핀 ATR이다. "후보 격자"
 |---|---|---|---|
 | 1 | 기준(위 표 초기값) | — | 1 |
 | 2-4 | `card.room_min_r`(WITH/NEUTRAL/AGAINST) | 0.6/0.8/1.0 · 1.0/1.2/1.4 · 1.2/1.4/1.6 | 3 |
-| 5-6 | `mgmt.emergency_m` | 0.35 · 0.75 | 2 |
+| 5-6 | `mgmt.emergency_m` | 0.25 · 0.5 | 2 |
 | 7-9 | 러너 ⑦ | A · B · 하위 TF 트레일 | 3 |
 | 10 | ⑧ 거부형 논지 1봉 | — | 1 |
 | 11 | ⑨ 돌파형 mid 1종가 | — | 1 |

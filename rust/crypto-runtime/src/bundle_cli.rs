@@ -129,6 +129,7 @@ fn archive_primitives(engine: &str) -> Option<AvailablePrimitives> {
                 | "crypto-runtime.kernel.v54"
                 | "crypto-runtime.kernel.v55"
                 | "crypto-runtime.kernel.v56"
+                | "crypto-runtime.kernel.v57"
         ))
     .then(|| AvailablePrimitives::v3_initial(engine))
 }
@@ -163,7 +164,7 @@ fn compile_sources(root: &Path) -> Result<Vec<(PathBuf, CompiledBundle)>, Recipe
             &recipes,
             &available,
             &CampaignCommonBounds::INITIAL,
-            &ScenarioPolicy::v3_initial(),
+            &ScenarioPolicy::for_engine(engine),
         )
         .map_err(|error| refused(&dir, error))?;
         let key = &bundle.manifest().key;
@@ -295,7 +296,7 @@ pub fn load_bundle_catalog_bounded(
             &bytes,
             &available,
             &CampaignCommonBounds::INITIAL,
-            &ScenarioPolicy::v3_initial(),
+            &ScenarioPolicy::for_engine(&header.engine_version),
         )
         .map_err(|error| refused(&dir, error))?;
         let path = dir.join(BUNDLE_MANIFEST);

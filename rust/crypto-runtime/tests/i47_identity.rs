@@ -79,12 +79,21 @@ fn default_off_identity_matches_base_commit() -> TestResult {
     let historical = include_str!("fixtures/i47/default_off_fingerprint.json").trim();
     let old_engine = "crypto-runtime.kernel.v47";
     assert_eq!(historical.matches(old_engine).count(), 8);
+    // v58 (D-44) lowered `mgmt.emergency_m` 0.5 → 0.1, the one intended change to the scenario
+    // policy hash; every other OFF field stays byte exact.
+    let (v47_scenario, v58_scenario) = (
+        "42a56b507669b2d8d6733237c2cb1039daa14cc6847b82cdfaecaaf8e3b4d088",
+        "61ea602c503b92c1e9c86fa7a110cdc334b9d7c4e63665085d80c60e3b59cc14",
+    );
+    assert_eq!(historical.matches(v47_scenario).count(), 1);
     assert_eq!(
         serde_json::to_string(&fingerprint)?,
-        historical.replace(
-            old_engine,
-            crypto_runtime::replay::kernel_run::KERNEL_ENGINE_VERSION
-        )
+        historical
+            .replace(
+                old_engine,
+                crypto_runtime::replay::kernel_run::KERNEL_ENGINE_VERSION
+            )
+            .replace(v47_scenario, v58_scenario)
     );
     Ok(())
 }

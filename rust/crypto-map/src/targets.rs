@@ -171,15 +171,21 @@ pub fn compute_approach_origin(
     Ok(ApproachOriginOutcome::Candidate(origin))
 }
 
-/// The extreme bar is now a visible confirmed sTF swing pivot of the extreme's kind.
+/// The extreme bar is now a confirmed sTF swing pivot of the extreme's kind inside a blocking view,
+/// so the formal zone can replace the provisional target. Since D-43 an sTF (< D1) pivot view is
+/// not blocking: the approach origin then stays the rejection card's T1 candidate instead of
+/// vanishing.
 fn is_confirmed_pivot(set: &ViewSet, bar_open: Ts, high: bool) -> bool {
     let kind = if high {
         AnchorKind::High
     } else {
         AnchorKind::Low
     };
-    let members = set.views.iter().flat_map(|entry| entry.members.iter());
-    let mut visible = members.chain(set.excluded.iter().map(|excluded| &excluded.member));
+    let mut visible = set
+        .views
+        .iter()
+        .filter(|entry| entry.view.blocking)
+        .flat_map(|entry| entry.members.iter());
     visible.any(|member| {
         member.source == MemberSource::SwingPivot
             && member.tf == set.stf

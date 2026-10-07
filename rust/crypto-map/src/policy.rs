@@ -89,6 +89,32 @@ fn is_zero_rate(rate: &Rate) -> bool {
     rate.0 == 0
 }
 
+/// `map.anchor_tf_floor` (STRATEGY D-43): lowest TF whose swing/HVN members (and first-layer
+/// parents) block — anchors, T1 and T2 come only from blocking views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AnchorTfFloor {
+    /// TF ≥ max(sTF, D1) (default since v58).
+    #[default]
+    D1,
+    /// TF ≥ sTF (the v57 rule; kept for ablation and pre-v58 history fixtures).
+    Stf,
+}
+
+impl AnchorTfFloor {
+    fn is_default(&self) -> bool {
+        *self == AnchorTfFloor::D1
+    }
+
+    /// The lowest blocking TF on a card of `stf`.
+    pub fn floor(self, stf: Tf) -> Tf {
+        match self {
+            AnchorTfFloor::D1 => stf.max(Tf::D1),
+            AnchorTfFloor::Stf => stf,
+        }
+    }
+}
+
 /// `map.level_scope` (ablation ① "지도(D1 이상 레벨) → 4H·1H 구역만").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum LevelScope {
@@ -171,6 +197,9 @@ pub struct MapPolicy {
     /// `map.level_scope` D1 and above (ablation ①: 4H · 1H only).
     #[serde(skip_serializing_if = "LevelScope::is_default")]
     pub level_scope: LevelScope,
+    /// `map.anchor_tf_floor` D1 (D-43). Not serialized at its default.
+    #[serde(skip_serializing_if = "AnchorTfFloor::is_default")]
+    pub anchor_tf_floor: AnchorTfFloor,
     /// `map.zone_geometry` sTF projection (D-29; ablation ⑯ MapRaw). Not serialized at its default
     /// (the baseline policy bytes do not change).
     #[serde(skip_serializing_if = "ZoneGeometry::is_default")]
@@ -237,6 +266,7 @@ impl MapPolicy {
             churn: ChurnRule::Off,
             single_htf_pivot_blocking: SingleHtfPivotBlocking::Strict,
             level_scope: LevelScope::D1AndAbove,
+            anchor_tf_floor: AnchorTfFloor::D1,
             zone_geometry: ZoneGeometry::StfProjection,
             near_major: hundredths(100),
             vp_window: BarsPerTf {

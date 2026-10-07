@@ -74,3 +74,27 @@
 v57 변경: 결함 패치 5파일 + `trigger.rs` CONFIRMATION 시간상자(+1 sTF봉) 경과 시 단계 은퇴 → CONVICTION 평가, `book/snapshot/validate.rs` 복원 검증식에서 room 제거(리뷰 허가식과 일치), KERNEL_ENGINE_VERSION v57, bundle_cli 허용 v56, REFERENCE_A/B 0.48.0, MAJOR_* 1.0.10, draft 레지스트리 1.0.10, `shared_economics` 축 보호 시험을 축 선택 v57 임시 패키지로 고정.
 
 검증: 11일 BURNED CORE5 `--single`(`v57_backtest_summary.json`) = 카드 26·주문 의도 7·체결 2·캠페인 1·순손익 −$17.35(INCONCLUSIVE). CONFIRMATION 만료 반복 24,152→1,250, CONVICTION 평가 시작(NoQualifyingEvent 20,351·BUILD_ZONE_NO_ROOM 3,061). `cargo test -p crypto-scenario -p crypto-runtime --no-fail-fast` = 585 PASS/48 FAIL → 같은 묶음을 커밋 HEAD(v56) worktree에서 실행해 대조: 새 실패 2건(위 두 수정으로 해소, 재실행 PASS), 나머지 46건은 v56에서도 실패(`v57_preexisting_red_tests.txt`; golden 2건은 refreeze가 v8에서 멈춤). 기준선 worktree는 data/ 부재로 lake 의존 시험이 추가 실패해 "v57이 고친 것" 목록은 무의미.
+
+# 4차 — engine v58(결정 1~3)·상주 첫 실시간 도달·데스크 교체 (2026-10-07 오후)
+
+## v57 상주 기동 (12:29~12:45 KST)
+v56 상주 상태(원장·CP·Tape·readmodel 601MB)는 엔진 불일치로 복원 불가라 `data/runtime_v3_archive/v56_20261007/`로 이동(삭제 0). `--features live` 빌드 뒤 ctl native 24h 기동 PID 20688: fresh genesis(KILL_ENTRIES), BTC·ETH·SOL·XRP Ready, BNB D1 190<365 NOT_READY. 과거 27h를 따라잡아 1,664 cut·CP 6회·DECISION 단계(실시간) 도달 후 12:45 `malformed frame: confirmed bar correction requires reconstruction`로 종료(lifecycle `resident-665cbad1…json`), ctl stop으로 의사 해제.
+원인 측정: 공개 `fapi/v1/klines` 직전 1분봉을 경계 +0.3~45 s에 10회×2심볼 표본 — 종가·거래량·체결 수가 +6 s까지 바뀌고 +7 s 이후 0회. REST 행을 수신 시각 ≥ open+60 s로 확정 처리해 미완 값이 먼저 들어가고 최종 값이 "정정"으로 판정됨. 교정: `live/normalize/rest.rs` 확정 여유 10 s(측정 최대 6 s + 4 s). 정정 거부 보호선은 유지.
+
+## v58
+- D-43 `crypto-map/src/blocking.rs`: 스윙·HVN blocking = TF ≥ max(sTF, D1), 부모 blocking도 D1 하한. 1H·4H 구조는 비-blocking 뷰로 지도에 남음.
+- 접근 기원 극점(`targets.rs`): 확정 피벗이 blocking 뷰일 때만 정식 구역이 대체 — sTF 피벗 확정으로 거부형 T1이 사라지지 않게.
+- D-44 `cards/policy.rs` emergency_m 0.5→0.1. 공통 정책 해시가 모든 번들에 들어가므로 `ScenarioPolicy::before_v58()`(0.5)로 v57 이하 번들을 검증 → 기존 118개 번들 바이트 불변, 신규 REFERENCE_A/B 0.49.0·MAJOR_* 1.0.11 컴파일.
+- STRATEGY.md D-43·D-44·개정 이력·blocking 표·E 식·§12 행 갱신. draft 레지스트리 1.0.11.
+- 지도 시험: FX-0918-A golden을 새 규칙으로 재고정(blocking 뷰 104·121·124·129, 이전 인접 T1 간격 0 → 1,308.225), T63~T66·T77·T41 D1 픽스처 + 1H 비-blocking 확인. `cargo test -p crypto-map` 전부 PASS.
+
+11일 BURNED CORE5 `--single`(`v58_backtest_summary.json`): 카드 51·주문 의도 11·체결 11·캠페인 4(전부 청산)·실현 +$69.10·수수료 $4.97·순손익 +$64.88(원금 $10,000 기준 +0.65%). 표본 4캠페인이라 경제성 INCONCLUSIVE.
+
+## 데스크 교체
+`scripts/ops/crypto_surface.py --ensure/--teardown/--status`(repo crypto-surface.exe + :9113 listener만 소유로 인정, BELOW_NORMAL). Tailscale `:8446 → 127.0.0.1:9113`(tailnet 전용) — HTTP 200·WS 101 확인. orca/control 레지스트리(projects crypto 항목 health·dashboard 서비스·패널 readmodel 3종, surfaces, keepalive job)·DASHBOARDS.md 갱신, 커맨더 `/api/project?id=crypto` health ok. control 저장소에는 다른 작업의 미커밋 변경이 섞여 있어 커밋하지 않음. 구 Arm A 자동매매 토글·kill 버튼(9103)은 퇴역 대기(native kill/clear는 승인 사항).
+
+## v58 시험
+`cargo test -p crypto-map` 전부 PASS. `-p crypto-scenario -p crypto-runtime` 572 PASS/61 FAIL → v57 대비 새 실패 13건 중 9건 교정 후 PASS(지도 픽스처는 D1 멤버로, 설계 예제·book 픽스처는 `ScenarioPolicy::before_v58()`로 고정, 비상선 식 시험은 새 E=965, 동결 번들 재검증·레지스트리 복원·terminal 픽스처는 `ScenarioPolicy::for_engine`, i47 지문은 scenario 해시 1개만 명시 재기준). 남은 새 실패 4건(`v58_known_red_tests.txt` 포함 50건 목록):
+- `r07a_grid` 2건: 09-30 사전 등록 격자·가설의 config hash가 v57 정책 기준. 등록일을 유지한 채 덮어쓰면 등록 위조라 고치지 않음 — 다음 연구 실행 때 EVID-00대로 새로 등록.
+- `kernel_core5_capital` 2건: 원래 창의 BTC A SCOUT가 v58 기하(E 0.1·A)에서 QUEUE 부분 체결 대신 전량 체결(캠페인 열림·닫힘)되어 I46 부분 해제 회귀의 시나리오 자체가 사라짐. 정책 해시 때문에 시험만 0.5로 되돌릴 수 없음 — 새 창으로 픽스처 이전이 후속 과제.
+`map.anchor_tf_floor`(D1 기본, Stf = v57 규칙) 정책 값을 추가했으나 ablation 설정 배선은 하지 않음.

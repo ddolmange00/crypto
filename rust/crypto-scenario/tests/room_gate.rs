@@ -103,7 +103,8 @@ fn t40c_target_below_three_costs_is_cost_fail() -> TestResult {
 /// slip 15.3, NEUTRAL → u ≈ 1,032.4, cost ≈ 81.6, net ≈ 0.205 → ROOM_FAIL.
 #[test]
 fn fx_0918_a_ztop_rb_row_is_room_fail() -> TestResult {
-    let policy = ScenarioPolicy::v3_initial();
+    // The design row was computed at the v57 emergency margin 0.5·A (D-44 lowered it to 0.1).
+    let policy = ScenarioPolicy::before_v58();
     let input = CardGateInput {
         side: Side::Long,
         anchor: AnchorGeometry {
@@ -159,7 +160,8 @@ fn emergency_line_within_a_tick_of_the_thesis_is_incomplete_profile() -> TestRes
     };
     let normal = evaluate_card_gate(&input)?;
     assert!(matches!(normal, CardGateOutcome::Pass(_)));
-    assert_eq!(normal.gate().emergency_px, px("925")?);
+    // I = 1000 − 25 = 975, E = I − m·A = 975 − 0.1·100 (D-44).
+    assert_eq!(normal.gate().emergency_px, px("965")?);
     input.emergency_m = Rate(0);
     let degenerate = evaluate_card_gate(&input)?;
     assert!(matches!(degenerate, CardGateOutcome::IncompleteProfile(_)));

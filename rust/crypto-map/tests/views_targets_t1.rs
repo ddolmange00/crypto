@@ -19,9 +19,9 @@ use views_targets_fixture::{
 #[test]
 fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
     let rows = [
-        (401, Tf::H4, SwingPivot, Low, "100", -50), // anchor [100, 105]
-        (402, Tf::H1, SwingPivot, High, "112", -20), // near MINOR [107, 112]
-        (403, Tf::D1, SwingPivot, High, "150", -200), // far MAJOR [145, 150]
+        (401, Tf::D1, SwingPivot, Low, "100", -50), // anchor [100, 105]
+        (402, Tf::D1, SwingPivot, High, "112", -20), // near blocking [107, 112]
+        (403, Tf::W1, SwingPivot, High, "150", -200), // far blocking [145, 150]
     ];
     let set = Fixture::small(&rows, &[403])?.build(&no_fatigue())?;
     let targets = select_targets(&set, vid(&set, 401)?, CardKind::SB, None, None)?;
@@ -32,7 +32,7 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
     };
     assert_eq!(
         targets.t1, near_minor,
-        "more room to the far MAJOR does not skip the MINOR"
+        "more room to the far level does not skip the nearer blocking view"
     );
     assert_eq!((targets.t1_near, targets.t1_gap), (px("107")?, px("2")?));
     assert_eq!(
@@ -61,6 +61,20 @@ fn t63_nearest_minor_blocking_is_t1_and_is_never_skipped() -> TestResult {
         leg("90", "140")?,
     )?;
     assert_eq!(past_poc.t1_near, px("145")?);
+    // D-43: a 1H swing (< D1) stays on the map but is not blocking, so T1 passes over it.
+    let mut ltf_rows = rows;
+    ltf_rows[1] = (405, Tf::H1, SwingPivot, High, "112", -20);
+    let ltf_set = Fixture::small(&ltf_rows, &[403])?.build(&no_fatigue())?;
+    let ltf_view = ltf_set.read_view(vid(&ltf_set, 405)?).ok_or("1H view")?;
+    assert!(!ltf_view.view.blocking, "1H swing is not blocking (D-43)");
+    let past_ltf = select_targets(
+        &ltf_set,
+        vid(&ltf_set, 401)?,
+        CardKind::SB,
+        None,
+        leg("90", "140")?,
+    )?;
+    assert_eq!(past_ltf.t1_near, px("145")?);
     // BLUE_SKY: nothing beyond T1 → anchor far edge + last confirmed leg height.
     let blue = select_targets(&set, vid(&set, 402)?, CardKind::RB, None, leg("90", "140")?)?;
     assert_eq!(
@@ -108,25 +122,23 @@ fn t64_rejection_card_takes_the_unconfirmed_approach_origin_high_as_t1() -> Test
     let beyond = approach_bars(129, 131)?;
     let exceeded = compute_approach_origin(&set, &window(CardKind::SB, &beyond))?;
     assert_eq!(exceeded, ApproachOriginOutcome::Exceeded);
-    // Confirmed as a 1H pivot: the formal zone replaces it.
+    // Confirmed as a 1H pivot: since D-43 that zone is not blocking, so it cannot replace the
+    // provisional target — the origin stays the rejection card's T1 instead of vanishing.
     let mut rows = SUPPORT_AND_RESISTANCE.to_vec();
     rows.push((503, Tf::H1, SwingPivot, High, "129", -6));
     let confirmed_set = Fixture::small(&rows, &[502])?.build(&no_fatigue())?;
-    let confirmed = compute_approach_origin(&confirmed_set, &window(CardKind::SB, &bars))?;
-    assert_eq!(confirmed, ApproachOriginOutcome::Confirmed);
-    let formal = select_targets(
+    let kept = compute_approach_origin(&confirmed_set, &window(CardKind::SB, &bars))?;
+    let ApproachOriginOutcome::Candidate(kept_origin) = kept else {
+        return Err(format!("expected the origin to stay a candidate, got {kept:?}").into());
+    };
+    let still = select_targets(
         &confirmed_set,
         vid(&confirmed_set, 501)?,
         CardKind::SB,
-        None,
+        Some(&kept_origin),
         None,
     )?;
-    let formal_zone = FirstTarget::View {
-        view_id: vid(&confirmed_set, 503)?,
-        lo: px("124")?,
-        hi: px("129")?,
-    };
-    assert_eq!(formal.t1, formal_zone);
+    assert_eq!(still.t1, FirstTarget::Provisional(kept_origin));
     Ok(())
 }
 
@@ -175,7 +187,7 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
     let detect = |set: &ViewSet| select_nearer_t1(set, Side::Long, band, anchor_id, pinned.t1_near);
     assert_eq!(detect(&base.build(&policy)?), None);
     let new_blocking =
-        base.build_with_new_member((503, Tf::H1, SwingPivot, High, "125", -1), &policy)?;
+        base.build_with_new_member((503, Tf::D1, SwingPivot, High, "125", -1), &policy)?;
     let expected = NearerT1 {
         view_id: vid(&new_blocking, 503)?,
         near: px("120")?,
@@ -195,24 +207,27 @@ fn t66_new_blocking_view_between_entry_band_and_t1_is_detected() -> TestResult {
     assert_eq!(revised.t1_near, expected.near);
     let poc = base.build_with_new_member((504, Tf::D1, NakedPoc, Center, "125", -1), &policy)?;
     assert_eq!(detect(&poc), None, "a non-blocking view does not change T1");
-    let far = base.build_with_new_member((505, Tf::H1, SwingPivot, High, "170", -1), &policy)?;
+    let far = base.build_with_new_member((505, Tf::D1, SwingPivot, High, "170", -1), &policy)?;
     assert_eq!(detect(&far), None, "a view beyond T1 does not change T1");
+    let ltf = base.build_with_new_member((506, Tf::H1, SwingPivot, High, "125", -1), &policy)?;
+    assert_eq!(detect(&ltf), None, "a 1H swing is not blocking (D-43) and does not change T1");
     Ok(())
 }
 
 #[test]
 fn t77_nearest_of_four_mixed_blocking_kinds_is_t1() -> TestResult {
     let positions = [120, 135, 150, 165];
-    // Kinds: 0 swing (4H PH) · 1 period (PDH) · 2 VP HVN (1H window) · 3 approach-origin extreme.
+    // Kinds: 0 swing (D1 PH) · 1 period (PDH) · 2 VP HVN (D1 session) · 3 approach-origin
+    // extreme (D-43: swing/HVN blocking needs TF ≥ D1).
     for rotation in 0..4 {
         let place = |kind: usize| positions[(kind + rotation) % 4];
         let text: Vec<String> = (0..3).map(|kind| place(kind).to_string()).collect();
         let rows = [
-            (701, Tf::H4, SwingPivot, Low, "100", -50), // anchor [100, 105]
+            (701, Tf::D1, SwingPivot, Low, "100", -50), // anchor [100, 105]
             (702, Tf::D1, NakedPoc, Center, "109", -30), // nearest, not blocking
-            (703, Tf::H4, SwingPivot, High, text[0].as_str(), -80),
+            (703, Tf::D1, SwingPivot, High, text[0].as_str(), -80),
             (704, Tf::D1, PeriodHigh, High, text[1].as_str(), -27),
-            (705, Tf::H1, VolumeHvn, Center, text[2].as_str(), -10),
+            (705, Tf::D1, VolumeHvn, Center, text[2].as_str(), -10),
         ];
         let set = Fixture::small(&rows, &[704])?.build(&no_fatigue())?;
         let bars = approach_bars(place(3), 107)?;

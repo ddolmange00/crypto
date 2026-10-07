@@ -349,6 +349,6 @@ pub fn stacked() -> Fallible<Fixture> {
 }
 
 pub const SUPPORT_AND_RESISTANCE: [Row<'static>; 2] = [
-    (501, Tf::H4, SwingPivot, Low, "100", -50),
-    (502, Tf::D1, SwingPivot, High, "150", -200),
+    (501, Tf::D1, SwingPivot, Low, "100", -50), // D-43: anchors are D1+ blocking views
+    (502, Tf::W1, SwingPivot, High, "150", -200),
 ];

@@ -81,7 +81,7 @@ impl RegistrySetupSnapshot {
                 &bytes,
                 &available,
                 &CampaignCommonBounds::INITIAL,
-                &ScenarioPolicy::v3_initial(),
+                &ScenarioPolicy::for_engine(&ir.engine_version),
             )
             .map_err(|e| refused(e.to_string()))?;
             if &manifest != bundle.manifest() {

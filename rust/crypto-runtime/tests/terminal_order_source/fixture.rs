@@ -110,7 +110,7 @@ fn bind_original_package(state: &mut DecisionState) -> Fallible<()> {
         &std::fs::read(dir.join("bundle.spkir.json"))?,
         &crypto_domain::strategy::AvailablePrimitives::v3_initial("crypto-runtime.kernel.v38"),
         &crypto_scenario::recipe::CampaignCommonBounds::INITIAL,
-        &crypto_scenario::cards::policy::ScenarioPolicy::v3_initial(),
+        &crypto_scenario::cards::policy::ScenarioPolicy::for_engine("crypto-runtime.kernel.v38"),
     )?;
     let ir = bundle.ir();
     let pin = PackagePin {

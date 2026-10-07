@@ -74,8 +74,10 @@ pub fn vid(level: u64) -> ViewId {
     }
 }
 
+/// The book fixtures' geometry (E = 925 on the 1,000 anchor, …) was derived at the v57
+/// emergency margin 0.5·A; D-44 changed only that parameter, not the book mechanics.
 pub fn policy() -> ScenarioPolicy {
-    ScenarioPolicy::v3_initial()
+    ScenarioPolicy::before_v58()
 }
 
 pub fn lsm_policy() -> LsmPolicy {

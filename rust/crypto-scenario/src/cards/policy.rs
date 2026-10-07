@@ -99,7 +99,7 @@ pub struct ScenarioPolicy {
     /// `fees` maker 0.0002 · taker 0.0005 (`app/fees.py:57-58`).
     #[serde(serialize_with = "serialize_fees")]
     pub fees: FeeSchedule,
-    /// `mgmt.emergency_m` 0.5 × A_pin (ENTRY-04 · MGMT-02).
+    /// `mgmt.emergency_m` 0.1 × A_pin (ENTRY-04 · MGMT-02).
     pub emergency_m: Rate,
     /// `risk.alignment_mult` 1.0 / 0.7 / 0.5 (구 PARAM-00, 클램프 삭제).
     pub alignment_mult: AlignmentTable<Rate>,
@@ -172,6 +172,27 @@ fn serialize_fees<S: serde::Serializer>(
 }
 
 impl ScenarioPolicy {
+    /// The common policy a package of `engine` was frozen against: engines up to v57 used
+    /// `mgmt.emergency_m` 0.5 (v58 lowered it to 0.1, D-44), so archived bodies verify
+    /// byte-for-byte while the running kernel uses `v3_initial`.
+    pub fn for_engine(engine: &str) -> Self {
+        let generation = engine
+            .strip_prefix("crypto-runtime.kernel.v")
+            .and_then(|n| n.parse::<u32>().ok());
+        match generation {
+            Some(n) if n < 58 => Self::before_v58(),
+            _ => Self::v3_initial(),
+        }
+    }
+
+    /// The common policy packages of engines up to v57 were frozen against (`mgmt.emergency_m`
+    /// 0.5); only archived bundle verification reads it.
+    pub const fn before_v58() -> Self {
+        let mut policy = Self::v3_initial();
+        policy.emergency_m = hundredths(50);
+        policy
+    }
+
     /// The §12 initial values (all `# unverified initial`).
     pub const fn v3_initial() -> Self {
         Self {
@@ -193,7 +214,10 @@ impl ScenarioPolicy {
                 maker: Rate(20_000),
                 taker: Rate(50_000),
             },
-            emergency_m: hundredths(50),
+            // 0.1·A beyond min(I, sweep): the measured stop of confirmed level entries is the
+            // trigger extreme + 0.1·ATR (decision 2026-10-07 ③, level_confirm_study.txt); the room
+            // gate already charges entry/exit fees in both terms, so no separate distance floor.
+            emergency_m: hundredths(10),
             alignment_mult: AlignmentTable {
                 with: hundredths(100),
                 neutral: hundredths(70),

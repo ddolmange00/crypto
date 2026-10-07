@@ -14,7 +14,7 @@ use crypto_map::member::AnchorKind::{Center, High, Low};
 use crypto_map::member::MapMember;
 use crypto_map::member::MemberSource::{PeriodClose, SwingPivot};
 use crypto_map::policy::MapPolicy;
-use crypto_map::targets::{select_active_levels, select_targets};
+use crypto_map::targets::{TargetError, select_active_levels, select_targets};
 use crypto_map::views::ViewSet;
 use views_targets_fixture::{
     Fixture, STACKED, T, TestResult, at, flat_bars, leg, no_fatigue, px, stacked, vid,
@@ -26,23 +26,25 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
     use RelativePosition::{Above, Below, Inside};
     let policy = MapPolicy::v3_initial();
     let set = stacked()?.build(&policy)?;
+    // Blocking since D-43: only views holding a D1+ member (W1/MO1 period close, D1 PDH,
+    // W1/MO1 period high, D1 pivot); 1H/4H-only views stay on the map as non-blocking.
     let expected = [
-        (104, "76565.95", "77149.8", Major, Above), // Zlow: 77,149.8 fragment absorbed
-        (114, "77149.8", "77783.25", Major, Inside), // Ztop: cut at Zlow; 4H ≥ 2 ∧ 1.2·ATR_4H
-        (120, "78131.75", "78314.9", Minor, Below), // T78315
-        (121, "78458.025", "78801.25", Major, Below),
-        (123, "79983.85", "80167", Minor, Below),
-        (124, "80227.65", "80536.1", Major, Below), // Z3
-        (126, "81087.35", "81270.5", Minor, Below),
-        (129, "81316.85", "81500", Major, Below),
+        (104, "76565.95", "77149.8", Major, Above, true), // Zlow: 77,149.8 fragment absorbed
+        (114, "77149.8", "77783.25", Major, Inside, false), // Ztop: 4H ≥ 2 ∧ 1.2·ATR_4H, no D1+
+        (120, "78131.75", "78314.9", Minor, Below, false), // T78315 (4H)
+        (121, "78458.025", "78801.25", Major, Below, true), // MO1 close
+        (123, "79983.85", "80167", Minor, Below, false),
+        (124, "80227.65", "80536.1", Major, Below, true), // Z3: W1 high
+        (126, "81087.35", "81270.5", Minor, Below, false),
+        (129, "81316.85", "81500", Major, Below, true),
     ];
     assert_eq!(set.views.len(), expected.len());
-    for (entry, (id, lo, hi, grade, position)) in set.views.iter().zip(expected) {
+    for (entry, (id, lo, hi, grade, position, blocking)) in set.views.iter().zip(expected) {
         let view = &entry.view;
         assert_eq!(view.view_id, vid(&set, id)?);
         assert_eq!((view.lo, view.hi), (px(lo)?, px(hi)?), "{id}");
         assert_eq!((view.grade, view.relative_position), (grade, position));
-        assert!(view.blocking);
+        assert_eq!(view.blocking, blocking, "{id}");
     }
     let reasons: Vec<_> = set
         .excluded
@@ -85,43 +87,46 @@ fn stacked_fx0918a_map_keeps_the_seven_step_invariants_and_is_deterministic() ->
 #[test]
 fn stacked_fx0918a_active_levels_and_adjacent_t1_geometry() -> TestResult {
     let set = stacked()?.build(&MapPolicy::v3_initial())?;
-    // Active levels and the FX-0918-A card geometry (Zlow RB, Ztop RB · RF).
-    let inside = select_active_levels(&set, px("77349")?);
-    assert_eq!(
-        (inside.below, inside.above),
-        (Some(vid(&set, 114)?), Some(vid(&set, 114)?))
-    );
-    let between = select_active_levels(&set, px("78000")?);
-    assert_eq!(
-        (between.below, between.above),
-        (Some(vid(&set, 114)?), Some(vid(&set, 120)?))
-    );
+    // FX-0918-A under D-43: the 1H/4H-only Ztop (114) is no anchor, so the active pair is the
+    // D1+ Zlow (104) below and the MO1 close (121) above — at 77,349 and at 78,000 alike.
+    for price in ["77349", "78000"] {
+        let active = select_active_levels(&set, px(price)?);
+        assert_eq!(
+            (active.below, active.above),
+            (Some(vid(&set, 104)?), Some(vid(&set, 121)?)),
+            "{price}"
+        );
+    }
+    // The former adjacent T1 (gap 0, no card) now has room: Zlow RB → 121 at 78,458.025.
     let zlow_rb = select_targets(&set, vid(&set, 104)?, CardKind::RB, None, None)?;
-    assert_eq!((zlow_rb.t1_near, zlow_rb.t1_gap), (px("77149.8")?, Px(0)));
-    assert!(
-        zlow_rb.is_t1_adjacent(),
-        "adjacent T1: target <= 0, no card"
-    );
-    let ztop_rb = select_targets(&set, vid(&set, 114)?, CardKind::RB, None, None)?;
-    assert_eq!(ztop_rb.t1_near, px("78131.75")?);
-    assert!(!ztop_rb.is_t1_adjacent());
-    let near = px("78458.025")?;
     assert_eq!(
-        ztop_rb.t2,
+        (zlow_rb.t1_near, zlow_rb.t1_gap),
+        (px("78458.025")?, px("1308.225")?)
+    );
+    assert!(!zlow_rb.is_t1_adjacent());
+    assert_eq!(
+        zlow_rb.t2,
         SecondTarget::View {
-            view_id: vid(&set, 121)?,
-            near
+            view_id: vid(&set, 124)?,
+            near: px("80227.65")?
         }
     );
-    let ztop_rf = select_targets(
+    let mo1_rf = select_targets(
         &set,
-        vid(&set, 114)?,
+        vid(&set, 121)?,
         CardKind::RF,
         None,
-        leg("77783", "76283")?,
+        leg("78800", "76283")?,
     )?;
-    assert_eq!(ztop_rf.t1_near, px("77149.8")?);
-    assert!(ztop_rf.is_t1_adjacent());
+    assert_eq!(
+        (mo1_rf.t1_near, mo1_rf.t1_gap),
+        (px("77149.8")?, px("1308.225")?)
+    );
+    // A non-blocking view cannot anchor a card.
+    assert!(matches!(
+        select_targets(&set, vid(&set, 114)?, CardKind::RB, None, None),
+        Err(TargetError::Anchor { .. })
+    ));
     Ok(())
 }
 
@@ -247,6 +252,7 @@ fn t41_mo1_missing_lowers_the_grade_without_w1_substitution() -> TestResult {
         Some((Grade::Minor, true)),
         "W1 does not stand in"
     );
-    assert_eq!(verdict(&degraded, 802), Some((Grade::Minor, true)));
+    // A 4H swing is not blocking on any map since D-43 (TF < D1).
+    assert_eq!(verdict(&degraded, 802), Some((Grade::Minor, false)));
     Ok(())
 }

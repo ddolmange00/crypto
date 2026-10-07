@@ -28,7 +28,7 @@ use crypto_domain::symbol::Symbol;
 use crypto_domain::time::Tf;
 
 use crate::member::{MapMember, MemberSource};
-use crate::policy::{ChurnRule, MajorRule, MapPolicy, SingleHtfPivotBlocking};
+use crate::policy::{AnchorTfFloor, ChurnRule, MajorRule, MapPolicy, SingleHtfPivotBlocking};
 use crate::views::{ViewScales, compute_member_band, member_order_key};
 
 /// Why member selection or a blocking / grade verdict was refused.
@@ -100,10 +100,13 @@ pub const fn apply_mo1_degradation(grade: Grade, mo1: Mo1Status) -> Grade {
     }
 }
 
-/// Blocking table row of one member.
-pub fn is_member_blocking(member: &MapMember, stf: Tf) -> bool {
+/// Blocking table row of one member. Swing and HVN members block only at TF ≥ max(sTF, D1): anchors
+/// and targets are the higher-TF map; 1H/4H structure stays on the map as non-blocking views
+/// (decision 2026-10-07 ①, OBS-04 blocking table; room ≥ 1.2R share 61% vs 17% in
+/// `session_20261007_zero_trade_design_audit_assets/level_confirm_study.txt`).
+pub fn is_member_blocking(member: &MapMember, stf: Tf, floor: AnchorTfFloor) -> bool {
     match member.source {
-        MemberSource::SwingPivot | MemberSource::VolumeHvn => member.tf >= stf,
+        MemberSource::SwingPivot | MemberSource::VolumeHvn => member.tf >= floor.floor(stf),
         MemberSource::PeriodHigh | MemberSource::PeriodLow | MemberSource::PeriodClose => {
             member.tf >= Tf::D1
         }
@@ -373,11 +376,16 @@ pub fn evaluate_view_verdict(
         raw_grade = Grade::Major;
     }
     let arm = policy.single_htf_pivot_blocking;
-    let own_blocking = is_own_blocking(input.members, input.stf, raw_grade, arm);
+    let floor = policy.anchor_tf_floor;
+    let own_blocking = is_own_blocking(input.members, input.stf, raw_grade, arm, floor);
     let churned = is_churned(input, policy.churn)?;
     Ok(ViewVerdict {
         grade: apply_mo1_degradation(raw_grade, input.mo1),
-        blocking: (own_blocking || view_parent.blocking) && !churned,
+        // v57 (`Stf`) took the parent's producer row as is; D-43 holds it to the same D1 floor.
+        blocking: (own_blocking
+            || (view_parent.blocking
+                && (floor == AnchorTfFloor::Stf || view_parent.tf >= floor.floor(input.stf))))
+            && !churned,
     })
 }
 
@@ -415,6 +423,7 @@ fn is_own_blocking(
     stf: Tf,
     grade: Grade,
     arm: SingleHtfPivotBlocking,
+    floor: AnchorTfFloor,
 ) -> bool {
     let htf_pivots = members
         .iter()
@@ -423,7 +432,7 @@ fn is_own_blocking(
     let gate_single = arm == SingleHtfPivotBlocking::MajorOnly && htf_pivots == 1;
     members.iter().any(|member| {
         let gated = gate_single && is_htf_pivot(member, stf) && grade == Grade::Minor;
-        is_member_blocking(member, stf) && !gated
+        is_member_blocking(member, stf, floor) && !gated
     })
 }
 

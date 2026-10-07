@@ -103,7 +103,8 @@ use crate::strategy_registry::bootstrap::RegistrySetup;
 // v56: native orders use symbol exchange precision; catch-up retains pending source identities.
 // v57: room re-checks per stage at p* (no card-level review block), TRIGGERED retires SCOUT and a
 // lapsed CONFIRMATION, creation reads the re-keyed view, stablecoin rows live one publication cycle.
-pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v57";
+// v58: swing/HVN blocking (anchors, T1) needs TF ≥ max(sTF, D1); emergency margin 0.1·A_pin.
+pub const KERNEL_ENGINE_VERSION: &str = "crypto-runtime.kernel.v58";
 /// Hash tag of the Tape chain.
 pub const TAPE_TAG: &str = "crypto.v3.TapeHash.v1";
 /// Chained transitions between two recorded partial-chain marks (the ledger policy's value).
