@@ -61,3 +61,11 @@
 - **미해결 ④ 정지 절차** — 오늘 모든 정지가 20초 유예를 넘겨 taskkill /F(체크포인트 `.partial` 남고 종료 보고서 없음). 상주는 진행 로그를 안 남기고 보고서는 종료 때만 써서, 재개 결함 하나 확인에 15분씩 걸림 → 진행 로그가 다음 첫 수정 대상.
 - 서비스 복구: 상태를 `data/runtime_v3_archive/v58_20261008a`로 이동(README) 후 새 genesis 00:2x — 재개를 고친 게 아니라 우회.
 - 재현용 임시물(C:/pt/resume_root 2.4GB·C:/pt/target_repro 5.4GB, 이 작업이 만든 것) 삭제.
+
+## 재개 근본 원인 추적 2차 (2026-10-08 00:50~02:45)
+- **체크포인트 텍스트 상한**(858759cb): `max_snapshot_text_bytes` 32MiB(근거 없음)가 판단 2시간쯤마다 모든 계보를 체크포인트에서 멈춤 — 실측 +~4MB/판단 시간. 256MiB로(근거 주석). 정상 상주가 체크포인트를 계속 쓰는지는 다음 실행에서 확인.
+- **정지 유예**(850c1c16): 20초 → 120초. 라이브 중 정상 정지 2번 graceful 완료 확인. 단 catch-up·recovery 중 정지는 120초도 넘김(2번 taskkill) — 원인 미확인.
+- **재개 인계 순환 대기**(69a04f72): 진행 줄로 값 확인 — 시작 분봉 백필 미완료(finished=false) 체크포인트에서 재개하면 백필이 막은 pending mark(held 53~63)가 0이어야 Decision으로 넘어가는데 백필은 Decision에서만 이어짐. 백필에 막힌 held mark는 deferred로 넘겨 sampled/WS→official 승격만 받음(시험 추가). 운영에서는 아직 그 경로를 안 탐(held 0이었음).
+- **분봉 페이지 수신 시각**(69a04f72): 실측 frame 061361378 vs page 061371997 — mark 경계가 poller의 늦은 관측 시각을 페이지 수신 시각으로 씀. 첫 frame 수신 시각으로. → **01:55 재개가 02:01 처음으로 live 도달**.
+- **미해결**: ① 그 실행이 02:10:52 `invalid store buffer row time/key`로 FAILED(값 넣은 빌드 배포 전이라 값 없음) ② 이후 재개 전부 `invalid live rollup snapshot` — 백필 증명 finished through=02:10인데 셀렉터 방출 꼬리 02:09, pending 0(방출 안 된 분까지 끝냈다고 기록) ③ 테이프 봉인: `earliest unsealed Tape hour has an unclosed/torn original source`로 디스패치 0 — 봉인 성공은 아직 운영에서 한 번도 없음 ④ catch-up·recovery 중 정지 120초 초과 ⑤ 체크포인트 텍스트 정상 상태(보존 상한 안 수렴) 미측정.
+- 서비스: 상태를 `v58_20261008a/b/c`로 이동(삭제 0, README) 후 새 genesis, 02:41 live·진입 차단·자동매매 꺼짐. 재개는 아직 운영 경로로 믿을 수 없음 — 정지하면 새 genesis가 필요하다는 전제로 운영.
