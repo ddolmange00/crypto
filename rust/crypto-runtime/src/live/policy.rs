@@ -78,9 +78,12 @@ pub struct RestPollPolicy {
     pub premium_index_every: Dur,
     /// klines / markPriceKlines per symbol: once per 1m bar (R1 · R3 are 1m series).
     pub one_minute_every: Dur,
-    /// Poll offset after each 1m boundary so the just-closed bar is served. `# unverified initial`
-    /// 1 s: canon silent; below the 3 s `step.barrier_timeout` (`crypto-data::barrier`) so a
-    /// REST-served bar can still make its barrier. I34 replaces it with the measured close lag.
+    /// Poll offset after each 1m boundary so the just-closed bar is served final. 8 s = the
+    /// measured close lag (2026-10-07, `fapi/v1/klines` BTC·XRP, 10 boundaries: the just-closed
+    /// row changed up to +6 s, never from +7 s) + 1 s, so the first admitted value is final (an
+    /// earlier +1 s poll admitted a forming value whose final row then tripped "confirmed bar
+    /// correction requires reconstruction", resident 2026-10-07 12:45); the resident barrier
+    /// (`LIVE_BARRIER`, 12 s) still closes after it.
     pub one_minute_offset: Dur,
     /// `limit` of the per-bar klines / markPriceKlines request: the closed bar and the forming
     /// one (the forming row is dropped, LOOKAHEAD 0). 2 keeps the request at weight 1.
@@ -146,7 +149,7 @@ impl LivePolicy {
             rest_poll: RestPollPolicy {
                 premium_index_every: Dur(5 * Dur::SECOND.0),
                 one_minute_every: Dur::MINUTE,
-                one_minute_offset: Dur::SECOND,
+                one_minute_offset: Dur(8 * Dur::SECOND.0),
                 one_minute_limit: 2,
                 one_minute_catchup_limit: KLINES_MAX_LIMIT,
                 agg_trades_every: Dur(10 * Dur::SECOND.0),

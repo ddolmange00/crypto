@@ -203,8 +203,11 @@ fn selected_provider_flags_restore_from_original_without_current_registry_and_qu
 
     let root = tempfile::tempdir()?;
     let mut spec = fixture(root.path())?;
-    spec.registry_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../config/v3/strategy_registry.major_draft.v1.toml");
+    // The live draft packages select no data axis since v57 (alignment = dial); restore is
+    // exercised on a current-engine copy of the four-axis MAJOR_REJECTION 1.0.9 declaration.
+    let (strategies, registry) = build_four_axis_registry(root.path())?;
+    spec.strategies_root = strategies;
+    spec.registry_manifest = registry;
     DataAxisSwitches::default().apply(&mut spec.policies.context);
     let setup = RegistrySetup::load(&spec.registry_manifest, &spec.strategies_root)?;
     let providers = setup.read_selected_context_providers()?;
@@ -398,4 +401,61 @@ fn original_global_artifact_rejects_validly_encoded_changed_native_owners_and_bo
         .is_err()
     );
     Ok(())
+}
+
+/// MAJOR_REJECTION 1.0.9 (FEAR_GREED · STABLECOIN_LIQUIDITY · OI_AGGREGATE_FUNDING · COT) at the
+/// current engine in a temporary strategies root, compiled, and a registry setup activating it.
+fn build_four_axis_registry(root: &std::path::Path) -> Fallible<(PathBuf, PathBuf)> {
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let strategies = root.join("four-axis-strategies");
+    let recipe = strategies.join("packages/MJR_REJECTION/1.0.0");
+    std::fs::create_dir_all(&recipe)?;
+    std::fs::copy(
+        repo.join("strategies/packages/MJR_REJECTION/1.0.0/strategy.toml"),
+        recipe.join("strategy.toml"),
+    )?;
+    let bundle = strategies.join("packages/MAJOR_REJECTION/9.0.0");
+    std::fs::create_dir_all(&bundle)?;
+    let source = std::fs::read_to_string(
+        repo.join("strategies/packages/MAJOR_REJECTION/1.0.9/bundle.toml"),
+    )?
+    .replacen("version = \"1.0.9\"", "version = \"9.0.0\"", 1)
+    .replace(
+        "crypto-runtime.kernel.v56",
+        crate::replay::kernel_run::KERNEL_ENGINE_VERSION,
+    );
+    std::fs::write(bundle.join("bundle.toml"), source)?;
+    crate::bundle_cli::execute_bundle_compile(&strategies)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("bundle_manifest.json"))?)?;
+    let hash = |key: &str| {
+        manifest[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("manifest lacks {key}"))
+    };
+    let draft = std::fs::read_to_string(
+        repo.join("config/v3/strategy_registry.major_draft.v1.toml"),
+    )?;
+    let head = draft
+        .split("[[initial.active]]")
+        .next()
+        .ok_or("draft registry has no active block")?;
+    let registry = root.join("four-axis-registry.toml");
+    std::fs::write(
+        &registry,
+        format!(
+            "{head}[[initial.active]]
+key = {{ id = \"MAJOR_REJECTION\", version = \"9.0.0\" }}
+content_hash = \"{}\"
+ir_hash = \"{}\"
+priority = 5
+symbols = [\"BTC\", \"ETH\", \"SOL\", \"XRP\", \"BNB\"]
+scenario_tfs = [\"H1\", \"H4\"]
+",
+            hash("content_hash")?,
+            hash("ir_hash")?,
+        ),
+    )?;
+    Ok((strategies, registry))
 }

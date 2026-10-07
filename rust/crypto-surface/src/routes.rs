@@ -17,18 +17,99 @@ use crate::readmodel_reader::{AXES, ReadmodelReader, SurfaceError};
 pub struct SurfaceState {
     pub reader: ReadmodelReader,
     pub dist: Arc<PathBuf>,
+    /// `ctl` lifecycle directory; only the existence of its desire file is read.
+    pub lifecycle: Option<Arc<PathBuf>>,
 }
 
 pub fn build_router(reader: ReadmodelReader, dist: impl Into<PathBuf>) -> Router {
+    build_router_with_control(reader, dist, None)
+}
+
+/// Same GET-only surface plus `/api/v1/control` read from the health projection and the ctl
+/// desire file — the commander center's probes. Operator commands stay with `ctl`.
+pub fn build_router_with_control(
+    reader: ReadmodelReader,
+    dist: impl Into<PathBuf>,
+    lifecycle: Option<PathBuf>,
+) -> Router {
     Router::new()
         .route("/api/v1/health", get(read_health))
+        .route("/api/v1/control", get(read_control))
+        .route("/api/v1/control/{probe}", get(read_control_probe))
         .route("/api/v1/rm/{axis}", get(read_axis))
         .route("/api/v1/ws", get(crate::ws::subscribe))
         .fallback(get(read_static))
         .with_state(SurfaceState {
             reader,
             dist: Arc::new(dist.into()),
+            lifecycle: lifecycle.map(Arc::new),
         })
+}
+
+/// Desire file `ctl bot start --backend native` writes and `stop` removes.
+const DESIRE_FILE: &str = "autotrade_enabled";
+/// A runtime heartbeat older than this is not live (resident publishes every completed cut).
+const LIVE_AGE_US: i64 = 180_000_000;
+
+fn read_control_document(state: &SurfaceState) -> serde_json::Value {
+    let desired = state
+        .lifecycle
+        .as_ref()
+        .map(|dir| dir.join(DESIRE_FILE).is_file());
+    let health = state.reader.load("health").ok();
+    let mode = health.as_ref().and_then(|snapshot| {
+        snapshot
+            .rows
+            .iter()
+            .find_map(|row| row.get("authority_mode").and_then(|v| v.as_str()))
+            .map(str::to_owned)
+    });
+    let now_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let age_us = health.as_ref().map(|s| now_us.saturating_sub(s.as_of));
+    let live = age_us.is_some_and(|age| (0..LIVE_AGE_US).contains(&age));
+    let normalized = mode.as_deref().map(|m| m.to_ascii_uppercase());
+    let clear = normalized.as_deref().is_some_and(|m| m == "CLEAR");
+    let flatten = normalized.as_deref().is_some_and(|m| m == "FLATTEN" || m == "KILL_FLATTEN");
+    json!({"bot_desired": desired, "runtime_live": live, "heartbeat_age_s": age_us.map(|a| a / 1_000_000),
+        "authority_mode": mode, "autotrade_on": clear, "kill_flatten": flatten})
+}
+
+async fn read_control(State(state): State<SurfaceState>) -> Response {
+    match tokio::task::spawn_blocking(move || read_control_document(&state)).await {
+        Ok(document) => {
+            let mut response = Json(document).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(_) => error_response(SurfaceError::new("READER_BUSY", "control task unavailable")),
+    }
+}
+
+/// 200 when the named state holds, 503 otherwise (`bot` = desire ON, `live` = fresh heartbeat,
+/// `autotrade` = authority CLEAR, `kill` = KILL_FLATTEN).
+async fn read_control_probe(
+    State(state): State<SurfaceState>,
+    Path(probe): Path<String>,
+) -> Response {
+    let field = match probe.as_str() {
+        "bot" => "bot_desired",
+        "live" => "runtime_live",
+        "autotrade" => "autotrade_on",
+        "kill" => "kill_flatten",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let document = match tokio::task::spawn_blocking(move || read_control_document(&state)).await {
+        Ok(document) => document,
+        Err(_) => return error_response(SurfaceError::new("READER_BUSY", "control task unavailable")),
+    };
+    let holds = document.get(field).and_then(|v| v.as_bool()) == Some(true);
+    let status = if holds { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (status, Json(json!({"probe": probe, "holds": holds, "control": document}))).into_response()
 }
 
 #[derive(Debug, Deserialize)]

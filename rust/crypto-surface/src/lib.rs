@@ -7,4 +7,4 @@ pub mod routes;
 pub mod ws;
 
 pub use readmodel_reader::{ReaderLimits, ReadmodelReader, ReadmodelSnapshot, SurfaceError};
-pub use routes::build_router;
+pub use routes::{build_router, build_router_with_control};

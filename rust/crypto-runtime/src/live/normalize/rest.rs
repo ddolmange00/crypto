@@ -137,19 +137,12 @@ fn decode_depth_snapshot(
     )?])
 }
 
-/// Settle margin after a 1m close before a REST row counts as final. Measured 2026-10-07 on
-/// `fapi/v1/klines` (BTC·XRP, 10 boundaries, samples at +0.3…45 s): the just-closed row's
-/// close/volume/trade count still changed up to +6 s and never from +7 s; +4 s covers local
-/// clock skew and transport. A row taken earlier was admitted as closed and its later final
-/// value tripped "confirmed bar correction requires reconstruction" (resident 2026-10-07 12:45).
-const REST_CLOSE_SETTLE: Dur = Dur(10 * 1_000_000);
-
-/// True when the 1m bar opened at `open_time` has closed and settled by `received_at`.
+/// True when the 1m bar opened at `open_time` has closed by `received_at`. A row fetched in the
+/// first seconds after its close may still change (measured up to +6 s, 2026-10-07); the live
+/// poller therefore fetches at +8 s (`RestPollPolicy::one_minute_offset`) so the first admitted
+/// value is already final.
 fn is_closed(open_time: Ts, received_at: Ts) -> Result<bool, LiveError> {
-    Ok(open_time
-        .checked_add(Dur::MINUTE)?
-        .checked_add(REST_CLOSE_SETTLE)?
-        <= received_at)
+    Ok(open_time.checked_add(Dur::MINUTE)? <= received_at)
 }
 
 fn decode_klines(

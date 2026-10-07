@@ -58,6 +58,14 @@ pub struct ResidentConfig {
     pub max_snapshot_text_bytes: usize,
 }
 
+
+/// The resident's live cut barrier: the REST 1m poll runs at +8 s (`RestPollPolicy`), so the
+/// barrier closes when every bar arrived or at +12 s (8 s + 4 s fetch budget). The replay identity
+/// keeps `BarrierPolicy::INITIAL` (3 s); live Tapes record their actual `closed_at`.
+pub const LIVE_BARRIER: BarrierPolicy = BarrierPolicy {
+    barrier_timeout: crypto_domain::num::Dur(12 * crypto_domain::num::Dur::SECOND.0),
+};
+
 impl ResidentConfig {
     /// Validate a report destination through existing ancestors without creating it.
     /// Canonical Windows paths and ordinary absolute paths name the same owned root.
@@ -246,7 +254,7 @@ impl ResidentConfig {
         ResidentPolicy {
             stream: self.stream,
             inputs: DecisionInputPolicy {
-                barrier: BarrierPolicy::INITIAL,
+                barrier: LIVE_BARRIER,
                 max_pending_events: self.max_pending_events,
                 max_pending_bytes: self.max_pending_bytes,
                 retained_minutes: self.retained_minutes,

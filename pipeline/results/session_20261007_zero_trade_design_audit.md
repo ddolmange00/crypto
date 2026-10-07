@@ -103,3 +103,10 @@ ablation 배선 없는 `map.anchor_tf_floor` 정책 값은 추가했다가 제�
 v57 상태(568MB)는 `data/runtime_v3_archive/v57_20261007/`로 이동 후 v58 fresh genesis 기동(ctl native, PID 25012, 13:52 KST, 24h). 과거 구간 따라잡기 뒤 14:07경 실시간 도달, 14:20까지 정상(readmodel as_of 지연 약 30~45 s, 12축 중 READY 8·EMPTY 3(카드·주문·캠페인)·UNSUPPORTED 1(replay 미게시)). v57이 실시간 직후 멈춘 봉 정정 오류는 재발하지 않음. 디버그 빌드라 CPU 약 1코어 상시 사용.
 데스크(crypto-surface PID 39328, BELOW_NORMAL)는 Tailscale `https://node.tail9d635c.ts.net:8446`에서 실데이터 표시 확인(가격 5종·거시 지표·권한 `Entries e1`). 자동화 브라우저 탭은 hidden 상태라 앱이 의도적으로 그리기를 멈춰 첫 확인에서 LOADING으로 보였음(가시 탭에서는 정상).
 신규 genesis 권한 = KILL_ENTRIES(epoch 1): 섀도우 신규 진입 0. 해제(kill-clear)는 대표님 승인 사항이라 하지 않음.
+
+## v58 상주 2차 정지와 실시간 타이밍 교정 (15:01 KST)
+v58 상주는 실시간 약 54분 뒤 15:01 `rollup sink: bar history: map replay: stream decision time must advance`로 정지(lifecycle `resident-b1812fae…json`, 1,800 cut). 원인은 오전 교정(REST 봉 확정 여유 10 s)이 기존 실시간 타이밍(REST 1분 폴링 +1 s, 컷 장벽 +3 s)과 충돌한 것: +1 s에 받은 직전 봉이 미확정으로 버려지고 다음 폴링은 1분 뒤라 모든 봉이 컷 뒤 LATE로 도착 → 실시간 첫 1시간 마감(15:00)에서 같은 마감이 두 번 처리됨. 교정: 확정 판정은 원래대로(+60 s), 대신 폴링을 +8 s(실측 최대 +6 s 변동 + 1 s)로 늦춰 첫 수신 값이 이미 최종이 되게 하고, 상주 전용 장벽 `LIVE_BARRIER` 12 s(재생 정체성의 `BarrierPolicy::INITIAL` 3 s는 불변). 남은 잠재 결함: sTF 마감 직전 봉이 LATE로 오면 같은 마감을 두 번 읽어 정지 — REST 장애 시 재현 가능, 후속 과제.
+시험: `--features live` lib `live::` 66 PASS, live 통합 5묶음 중 `live_decision_session` 2건 실패는 HEAD에서도 동일(기존).
+
+## 커맨더센터 제어 연결
+`crypto-surface`에 읽기 전용 `/api/v1/control`(+ `/control/{bot|live|autotrade|kill}` 200/503) — 의사 파일 존재와 health 투영의 권한 모드만 읽음(아키텍처 순수성 시험 PASS). `scripts/ops/crypto_operator.py` = ctl 호출 후 적용 확인 대기: 봇 켜기/끄기(의사 ON/OFF), 자동매매 켜기/끄기(CLEAR / KILL_ENTRIES — 보유 포지션 보호·관리는 유지), 킬스위치 켜기/끄기(KILL_FLATTEN / 해제 시 CLEAR→ENTRIES 연속 기록으로 자동매매 꺼진 상태 복귀; 두 기록 사이에 컷이 끼면 한 컷 동안 CLEAR가 될 수 있음 — paper-shadow 영향). 킬스위치가 켜져 있으면 자동매매 켜기는 거부.
