@@ -591,3 +591,18 @@ cap = { bytes = "10GB" } # staging 동시 보유 상한 — 정책값(I34 실측
 on_expiry = "staging: 3중 검증 + 유예 24h 뒤 .arrows 제거(원천 역할 staging_export) · 보관 사본: 365일 경과 = 정책 삭제(요약 1행만)"
 on_cap = "새 export 거부"
 tests = []
+
+[[store]]
+id = "z"
+name = "데스크 피드"
+path = "data/runtime_v3/deskfeed/{market.json, sym/<SYM>.json}"
+format = "JSON 스냅샷(덮어쓰기, tmp→replace 원자 교체, 추가 0)"
+writer = "scripts/ops/crypto_desk_feed.py(커맨더 job crypto-desk-feed 5분)"
+readers = ["crypto-surface /api/v1/feed/{name}(읽기 전용)"]
+class = "DERIVED_REBUILDABLE"
+active_ttl = { generations = 1 }
+cap = { bytes = "40MB", zone = "Z6" }
+zone = "Z6"
+on_expiry = "없음(덮어쓰기)"
+on_cap = "상한 초과 스냅샷은 쓰지 않고 이전 것 유지 + 경보 출력"
+tests = []

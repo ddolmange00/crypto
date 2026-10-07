@@ -276,7 +276,8 @@ export async function startDesk() {
   const PAGES = [['brief', '브리핑'], ['obs', '관찰'], ['trade', '자동매매'], ['strat', '전략'], ['bt', '백테스트'], ['sys', '시스템'], ['log', '기록']];
   $('#menu').innerHTML = PAGES.map(([id, l]) => `<button class="mi" data-go="${id}">${l}</button>`).join('');
   const built = {}; let page = 'brief';
-  function renderPage(id) { try { if (id === 'brief') buildBrief(); if (id === 'obs') buildObs(obsSym); if (id === 'trade') buildTrade(); if (id === 'strat') buildStrat(); if (id === 'bt') buildBt(); if (id === 'sys') buildSys(); if (id === 'log') { drawTL(); if (!built.log) { built.log = 1; buildLog(); } } } catch (e) { console.error('[desk] 화면 그리기 실패', id, e); } }
+  function capSvgs(root) { (root || document).querySelectorAll('svg[viewBox]').forEach(s => { const w = +s.getAttribute('viewBox').split(/\s+/)[2]; if (w) s.style.maxWidth = Math.round(w * 1.15) + 'px'; }); }
+  function renderPage(id) { try { if (id === 'brief') buildBrief(); if (id === 'obs') buildObs(obsSym); if (id === 'trade') buildTrade(); if (id === 'strat') buildStrat(); if (id === 'bt') buildBt(); if (id === 'sys') buildSys(); if (id === 'log') { drawTL(); if (!built.log) { built.log = 1; buildLog(); } } capSvgs($('#pg-' + id)); } catch (e) { console.error('[desk] 화면 그리기 실패', id, e); } }
   function go(id) {
     PAGES.forEach(([p]) => { $('#pg-' + p).hidden = p !== id; });
     $$('.mi').forEach(b => b.dataset.go === id ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
@@ -367,8 +368,14 @@ export async function startDesk() {
       if (!pts.length) return;
       const mx = Math.max(...pts.map(p => Math.abs(p.dp)), 1) * 1.15, my = Math.max(...pts.map(p => Math.abs(p.doi)), 1) * 1.15;
       $('#quadMeta').textContent = '7일 변화';
-      pts.forEach(p => { const x = cx + p.dp / mx * (cx - 60), y = cy - p.doi / my * (cy - 44), g = mk('g', {}, svg);
-        mk('circle', { cx: x, cy: y, r: 6, fill: css('--accent') }, g); mk('text', { x: x + 9, y: y + 4, fill: css('--ink'), 'font-size': 12, 'font-weight': 600, 'font-family': 'IBM Plex Mono' }, g).textContent = `${p.s} ${pct(p.doi, 0)}`; });
+      const boxes = [], hit = b => boxes.some(o => b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y);
+      const P2 = pts.map(p => ({ ...p, x: cx + p.dp / mx * (cx - 60), y: cy - p.doi / my * (cy - 44) }));
+      P2.forEach(p => boxes.push({ x: p.x - 6, y: p.y - 6, w: 12, h: 12 }));
+      P2.forEach(p => { const g = mk('g', {}, svg), label = `${p.s} ${pct(p.doi, 0)}`, w = label.length * 7.2, h = 14;
+        mk('circle', { cx: p.x, cy: p.y, r: 6, fill: css('--accent') }, g);
+        const cand = [[p.x + 9, p.y - 7, 'start'], [p.x - 9 - w, p.y - 7, 'start'], [p.x - w / 2, p.y - 24, 'start'], [p.x - w / 2, p.y + 10, 'start'], [p.x + 9, p.y - 22, 'start'], [p.x + 9, p.y + 8, 'start']];
+        const c = cand.find(([x, y]) => !hit({ x, y, w, h }) && x >= 0 && x + w <= W) || cand[0]; boxes.push({ x: c[0], y: c[1], w, h });
+        mk('text', { x: c[0], y: c[1] + 11, fill: css('--ink'), 'font-size': 12, 'font-weight': 600, 'font-family': 'IBM Plex Mono' }, g).textContent = label; });
       const b = pts.find(p => p.s === 'BTC');
       $('#quadNote').textContent = b ? `BTC 가격 ${pct(b.dp)}, 미결제약정 ${pct(b.doi)} — ${b.dp >= 0 ? (b.doi >= 0 ? '신규 레버리지 롱 유입' : '숏 커버링 성격') : (b.doi >= 0 ? '신규 숏 유입' : '롱 청산 성격')}. 점 옆 숫자 = OI 7일 변화.` : '';
     })();
@@ -563,7 +570,7 @@ export async function startDesk() {
       ['롱숏 비율 (전체 · 상위)', `${L0.lsr == null ? '—' : L0.lsr.toFixed(2)} · ${L0.top_lsr == null ? '—' : L0.top_lsr.toFixed(2)}`, L0.lsr > 2 ? '개인 롱 쏠림' : '균형', f(S[s].lsr), '#c4c2bc'],
       ['하이퍼리퀴드 OI', L0.hl_oi == null ? '—' : L0.hl_oi.toLocaleString('en-US', { maximumFractionDigits: 0 }), L0.oi ? `바이낸스의 ${(L0.hl_oi / L0.oi * 100).toFixed(0)}%` : '', [], ''],
       ['최근 1분 테이커', L0.trades.length ? (() => { const t = L0.trades[L0.trades.length - 1]; return `${(t[1] / (t[1] + t[2]) * 100).toFixed(0)}% 매수`; })() : '—', '체결 공격 방향', L0.trades.map(t => [t[0], t[1] / (t[1] + t[2] || 1)]), css('--up')]];
-    $('#derivBox').innerHTML = rows.map(([k, v, d], i) => `<div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:10px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px"><div><span class="faint" style="font-size:12.5px">${k}</span><div><b class="num" style="font-size:18px">${v}</b> <span class="muted" style="font-size:12.5px">${d}</span></div></div><svg viewBox="0 0 120 34" style="width:120px;height:34px" id="dv${i}"></svg></div>`).join('');
+    $('#derivBox').innerHTML = rows.map(([k, v, d], i) => `<div style="display:grid;grid-template-columns:auto 120px;justify-content:start;gap:14px;align-items:center;border-bottom:1px solid var(--line);padding-bottom:10px"><div><span class="faint" style="font-size:12.5px">${k}</span><div><b class="num" style="font-size:18px">${v}</b> <span class="muted" style="font-size:12.5px">${d}</span></div></div><svg viewBox="0 0 120 34" style="width:120px;height:34px" id="dv${i}"></svg></div>`).join('');
     rows.forEach((r, i) => { if (r[3].length) miniLine($('#dv' + i), r[3], 120, 34, r[4]); });
   }
   // ── BTC 옵션(데리비트 공개 호가 요약으로 계산): 행사가별 미결제·감마, 감마 반전, 만기별 맥스페인·ATM IV·25델타 스큐 ──
@@ -580,7 +587,7 @@ export async function startDesk() {
     let svg = `<svg viewBox="0 0 ${W} ${Hh}" class="svgbox"><line x1="40" x2="${W - 20}" y1="100" y2="100" stroke="${css('--line2')}"/>`;
     ks.forEach(k => { const cx = x(k[0]); svg += `<rect x="${cx - 2}" y="${100 - k[1] / mo * 80}" width="4" height="${k[1] / mo * 80}" fill="${css('--up')}" opacity="0.75"/><rect x="${cx - 2}" y="100" width="4" height="${k[2] / mo * 80}" fill="${css('--down')}" opacity="0.75"/>`;
       svg += `<rect x="${cx - 2}" y="${k[3] >= 0 ? 205 - k[3] / mg * 20 : 205}" width="4" height="${Math.abs(k[3]) / mg * 20}" fill="${k[3] >= 0 ? css('--ok') : css('--bad')}"/>`; });
-    [[p, css('--accent'), '현재'], [O.flip, css('--vio'), '감마 반전'], [nx ? nx[2] : null, css('--ink2'), '맥스페인']].forEach(([v, c, t], i) => { if (v == null) return; svg += `<line x1="${x(v)}" x2="${x(v)}" y1="14" y2="${Hh - 6}" stroke="${c}" stroke-dasharray="${i ? '3 3' : ''}"/><text x="${x(v) + 4}" y="${12 + i * 12}" fill="${c}" font-size="11" font-family="IBM Plex Sans KR">${t} ${fp(s, v)}</text>`; });
+    [[p, css('--accent'), '현재'], [O.flip, css('--vio'), '감마 반전'], [nx ? nx[2] : null, css('--ink2'), '맥스페인']].forEach(([v, c, t], i) => { if (v == null) return; svg += `<line x1="${x(v)}" x2="${x(v)}" y1="14" y2="${Hh - 6}" stroke="${c}" stroke-dasharray="${i ? '3 3' : ''}"/><text x="${x(v) + 4}" y="${12 + i * 15}" fill="${c}" font-size="11" font-family="IBM Plex Sans KR">${t} ${fp(s, v)}</text>`; });
     [p * 0.8, p * 0.9, p * 1.1, p * 1.2].forEach(v => { svg += `<text x="${x(v)}" y="${Hh - 2}" fill="${css('--ink3')}" font-size="10" text-anchor="middle" font-family="IBM Plex Mono">${Math.round(v / 1000)}k</text>`; });
     svg += `<text x="0" y="60" fill="${css('--up')}" font-size="10.5" font-family="IBM Plex Sans KR">콜</text><text x="0" y="140" fill="${css('--down')}" font-size="10.5" font-family="IBM Plex Sans KR">풋</text><text x="0" y="205" fill="${css('--ok')}" font-size="10.5" font-family="IBM Plex Sans KR">순감마</text></svg>`;
     $('#optStrike').innerHTML = svg;
@@ -588,9 +595,9 @@ export async function startDesk() {
     const tm = O.term.filter(t => t[4] > 300), W2 = 420, H2 = 200, ivs = tm.map(t => t[2]), lo = Math.min(...ivs) - 2, hi = Math.max(...ivs) + 2, xx = i => 30 + i / Math.max(1, tm.length - 1) * (W2 - 50), yy = v => 20 + (hi - v) / (hi - lo) * 110;
     let s2 = `<svg viewBox="0 0 ${W2} ${H2}" class="svgbox"><path d="M${tm.map((t, i) => `${xx(i)},${yy(t[2])}`).join('L')}" fill="none" stroke="${css('--accent')}" stroke-width="1.8"/>`;
     tm.forEach((t, i) => { s2 += `<circle cx="${xx(i)}" cy="${yy(t[2])}" r="2.5" fill="${css('--accent')}"/><text x="${xx(i)}" y="${yy(t[2]) - 6}" fill="${css('--ink2')}" font-size="10" text-anchor="middle" font-family="IBM Plex Mono">${t[2]}</text>`;
-      if (t[3] != null) s2 += `<rect x="${xx(i) - 5}" y="${t[3] >= 0 ? 165 - t[3] * 10 : 165}" width="10" height="${Math.abs(t[3]) * 10}" fill="${t[3] >= 0 ? css('--down') : css('--up')}" opacity="0.8"/>`;
+      if (t[3] != null) s2 += `<rect x="${xx(i) - 5}" y="${t[3] >= 0 ? 165 - Math.min(20, t[3] * 8) : 165}" width="10" height="${Math.min(20, Math.abs(t[3]) * 8)}" fill="${t[3] >= 0 ? css('--down') : css('--up')}" opacity="0.8"/>`;
       s2 += `<text x="${xx(i)}" y="${H2 - 2}" fill="${css('--ink3')}" font-size="9.5" text-anchor="middle" font-family="IBM Plex Mono">${t[1] < 1 ? '<1' : t[1].toFixed(0)}일</text>`; });
-    s2 += `<line x1="20" x2="${W2 - 10}" y1="165" y2="165" stroke="${css('--line2')}"/><text x="0" y="14" fill="${css('--accent')}" font-size="10.5" font-family="IBM Plex Sans KR">ATM 내재변동성(%)</text><text x="0" y="150" fill="${css('--ink3')}" font-size="10.5" font-family="IBM Plex Sans KR">25델타 스큐 · 파랑 = 풋이 비쌈</text></svg>`;
+    s2 += `<line x1="20" x2="${W2 - 10}" y1="165" y2="165" stroke="${css('--line2')}"/><text x="0" y="14" fill="${css('--accent')}" font-size="10.5" font-family="IBM Plex Sans KR">ATM 내재변동성(%)</text><text x="0" y="138" fill="${css('--ink3')}" font-size="10.5" font-family="IBM Plex Sans KR">25델타 스큐 · 파랑 = 풋이 비쌈</text></svg>`;
     $('#optTerm').innerHTML = s2;
     $('#optPain').innerHTML = `<table class="t"><thead><tr><th>만기</th><th>남은 일</th><th>맥스페인</th><th>현재가 대비</th><th>미결제(BTC)</th></tr></thead><tbody>${O.pains.map(r => `<tr><td class="num">${r[0]}</td><td class="num">${r[1].toFixed(0)}</td><td class="num">${fp(s, r[2])}</td><td class="num ${cls(r[2] - p)}">${pct((r[2] / p - 1) * 100, 1)}</td><td class="num muted">${Math.round(r[3]).toLocaleString('en-US')}</td></tr>`).join('')}</tbody></table>`;
   }

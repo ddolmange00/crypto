@@ -68,14 +68,14 @@ export default `<section class="splash" id="splash" aria-label="시작"><canvas 
     </aside>
   </div>
   <div class="pn" style="margin-top:18px"><div class="pn-h"><h2>지금 유의미한 시나리오</h2><span class="meta">장기 층(강한 구간) + 단기 층(단기 레벨) 중 여유 R 1.2↑ · 가까움 · 점수와 반대 아님만 · 누르면 자세히, "차트에 표시"로 손익비 박스 <span class="calc">시안 계산</span></span></div><div class="scen" id="scenGrid"></div></div>
-  <div class="row2" style="margin-top:18px" id="obsLower">
+  <div class="row2" style="margin-top:18px;grid-template-columns:minmax(0,440px) minmax(0,1fr)" id="obsLower">
     <div class="pn"><div class="pn-h"><h2>구조 사다리</h2><span class="meta">±15% · 왼쪽 = 제안 구조 · 오른쪽 = 엔진 지도(현재)</span></div><svg class="ladder" id="ladder" viewBox="0 0 360 420" style="max-height:520px"></svg></div>
-    <div class="pn"><div class="pn-h"><h2>파생</h2><span class="meta">바이낸스 USDⓈ-M · 미니 차트 7일 <span class="real">실제</span></span></div><div id="derivBox" style="display:grid;gap:12px"></div></div>
+    <div class="pn"><div class="pn-h"><h2>파생</h2><span class="meta">바이낸스 USDⓈ-M · 미니 차트 7일 <span class="real">실제</span></span></div><div id="derivBox" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px 28px"></div></div>
   </div>
   <div class="pn" id="optSection" style="margin-top:18px"><div class="pn-h"><h2>BTC 옵션</h2><span class="meta">데리비트 공개 호가 요약 944종목으로 계산 · 딜러 = 콜 매수·풋 매도 가정 <span class="real">실제</span></span></div>
     <div class="row3" id="optChips" style="grid-template-columns:repeat(6,minmax(0,1fr));gap:10px 16px"></div>
     <div class="row2" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)"><div><div class="pn-h"><span class="faint" style="font-size:12.5px">행사가별 미결제(콜 위·풋 아래)와 순감마</span></div><div id="optStrike"></div></div><div><div class="pn-h"><span class="faint" style="font-size:12.5px">만기 구조</span></div><div id="optTerm"></div></div></div>
-    <div class="tbl-wrap" id="optPain"></div>
+    <div class="tbl-wrap" id="optPain" style="max-width:760px"></div>
   </div>
 </section>
 
