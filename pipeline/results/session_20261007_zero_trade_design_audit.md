@@ -98,3 +98,8 @@ v56 상주 상태(원장·CP·Tape·readmodel 601MB)는 엔진 불일치로 복�
 - `r07a_grid` 2건: 09-30 사전 등록 격자·가설의 config hash가 v57 정책 기준. 등록일을 유지한 채 덮어쓰면 등록 위조라 고치지 않음 — 다음 연구 실행 때 EVID-00대로 새로 등록.
 - `kernel_core5_capital` 2건: 원래 창의 BTC A SCOUT가 v58 기하(E 0.1·A)에서 QUEUE 부분 체결 대신 전량 체결(캠페인 열림·닫힘)되어 I46 부분 해제 회귀의 시나리오 자체가 사라짐. 정책 해시 때문에 시험만 0.5로 되돌릴 수 없음 — 새 창으로 픽스처 이전이 후속 과제.
 `map.anchor_tf_floor`(D1 기본, Stf = v57 규칙) 정책 값을 추가했으나 ablation 설정 배선은 하지 않음.
+
+## v58 상주 실가동·데스크 연결 확인 (14:20 KST)
+v57 상태(568MB)는 `data/runtime_v3_archive/v57_20261007/`로 이동 후 v58 fresh genesis 기동(ctl native, PID 25012, 13:52 KST, 24h). 과거 구간 따라잡기 뒤 14:07경 실시간 도달, 14:20까지 정상(readmodel as_of 지연 약 30~45 s, 12축 중 READY 8·EMPTY 3(카드·주문·캠페인)·UNSUPPORTED 1(replay 미게시)). v57이 실시간 직후 멈춘 봉 정정 오류는 재발하지 않음. 디버그 빌드라 CPU 약 1코어 상시 사용.
+데스크(crypto-surface PID 39328, BELOW_NORMAL)는 Tailscale `https://node.tail9d635c.ts.net:8446`에서 실데이터 표시 확인(가격 5종·거시 지표·권한 `Entries e1`). 자동화 브라우저 탭은 hidden 상태라 앱이 의도적으로 그리기를 멈춰 첫 확인에서 LOADING으로 보였음(가시 탭에서는 정상).
+신규 genesis 권한 = KILL_ENTRIES(epoch 1): 섀도우 신규 진입 0. 해제(kill-clear)는 대표님 승인 사항이라 하지 않음.
