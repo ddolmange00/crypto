@@ -86,5 +86,18 @@ def run() -> int:
     return rc
 
 
+def detach() -> int:
+    """The commander runs jobs one after another; a 10-minute FRED/Kalshi pass must not hold the bot keepalive.
+    The job starts the worker detached (log: logs/crypto_macro_refresh.log) and returns at once."""
+    if LOCK.exists() and time.time() - LOCK.stat().st_mtime < 3600:
+        print("갱신이 이미 진행 중")
+        return 0
+    log = open(ROOT / "logs" / "crypto_macro_refresh.log", "ab")
+    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker"], cwd=ROOT, stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=flags)
+    print(f"갱신 시작 pid={child.pid}")
+    return 0
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main() if "--worker" in sys.argv else detach())
